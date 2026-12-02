@@ -1,3 +1,6 @@
+from shapely.ops import triangulate
+
+
 VYNL - a small CAD-style 3D viewer with outline edges and decal / texture stickers.
 
 Run:   python vynl.py
@@ -26,7 +29,7 @@ from PIL import Image
 # geometry helpers (no Qt, so they can be tested headless)
 # ----------------------------------------------------------------------------
 def prepare_mesh(mesh, target_cells=20000):
-    """Triangulate, subdivide so decals have enough resolution, split hard edges."""
+    """triangulate, subdivide so decals have enough resolution, split hard edges."""
     mesh = mesh.extract_surface(algorithm="dataset_surface").triangulate().clean()
     if mesh.n_cells < target_cells:
         levels = int(np.ceil(np.log(target_cells / max(mesh.n_cells, 1)) / np.log(4)))

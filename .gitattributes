@@ -1,0 +1,6 @@
+# Store text files with LF in the repository (Windows checkouts still get CRLF), so editors that switch
+# line endings don't turn every auto-sync into a whole-file change.
+* text=auto
+*.bat text eol=crlf
+*.png binary
+*.jpg binary

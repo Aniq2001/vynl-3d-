@@ -41,7 +41,8 @@ Both Open buttons accept every format, projects (`.vynl`) included.
 | **Paint** | B | Click a wall or roof: that building gets the material chosen under *Surface material*. |
 
 **Snap** rounds drawn corners and drag distances to the grid, catches existing corners, and turns in 15° steps.
-Every tool can be undone with **Ctrl+Z**. A drag tool only takes the mouse when you press on a building;
+The toolbar starts with **Undo**, **Redo** and **Delete** (removes the selected buildings, with their stickers, or the
+selected sticker); they are greyed out when there is nothing to do. Every tool can be undone (also **Ctrl+Z**). A drag tool only takes the mouse when you press on a building;
 dragging anywhere else still orbits the view.
 
 Mouse: left-drag orbit · wheel/right-drag zoom · middle-drag or Shift+left-drag pan.

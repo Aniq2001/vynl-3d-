@@ -41,10 +41,27 @@ STEP_HINTS = {
     "start": "Step 1 · Open a LAS / BIN / OBJ file (or File → Generate demo files)",
     "loaded": "Step 2 · Outlines tab → Extract outlines",
     "outlines": "Step 3 · Check the outlines, delete the wrong ones, then Build 3D blocks",
-    "model": "Step 4 · Stickers & Textures tab → add a sticker · click a building to select it",
-    "place": "Click on a wall or roof to place the sticker · drag to rotate the view",
-    "move": "Drag a sticker along the walls · or click where the selected sticker should go",
+    "model": "Step 4 · Stickers & Textures tab → add a sticker · or use the modelling tools in the toolbar",
+    "empty": "Empty scene · Rectangle (R) or Polygon (L) to draw a building, then Push/Pull (U) its roof",
 }
+
+# (mode, toolbar label, shortcut, what it does). The same list drives the toolbar, the hints and the
+# buttons on the Stickers tab. Drag tools take the mouse when pressed on the model; elsewhere it orbits.
+TOOLS = [
+    ("select", "Select", "Esc", "Click a building or sticker to select it (Ctrl+click adds) · drag to orbit"),
+    ("rect", "Rectangle", "R", "Click two corners on the ground to draw a new building · Esc cancels"),
+    ("poly", "Polygon", "L", "Click the corners of a new building · click the first corner or press Enter to finish"),
+    ("pushpull", "Push/Pull", "U", "Drag a roof up or down to change the height · drag a wall in or out"),
+    ("movebld", "Move", "M", "Drag a building to move it (selected buildings move together)"),
+    ("rotatebld", "Rotate", "Q", "Drag around a building to turn it (15° steps while snapping is on)"),
+    ("tape", "Measure", "T", "Click two points to measure the distance between them"),
+    ("paint", "Paint", "B", "Click a wall or roof to give that building the material set under Surface material"),
+    ("place", "Place sticker", "K", "Click on a wall or roof to place the selected sticker · drag to orbit"),
+    ("move", "Move sticker", "J", "Drag a sticker along the walls · or click where the selected sticker should go"),
+]
+STEP_HINTS.update({mode: tip for mode, _label, _key, tip in TOOLS})
+DRAG_TOOLS = {"move", "pushpull", "movebld", "rotatebld"}
+MODEL_TOOLS = {"pushpull", "movebld", "rotatebld", "paint", "place", "move"}  # need 3D blocks / a mesh
 
 
 # =========================================================================== small helpers
@@ -225,9 +242,16 @@ class MainWindow(QtWidgets.QMainWindow):
         self.project = Project()
         self.synchronous = False  # run "background" work inline (self-test)
         self._tasks = []
-        self.click_mode = "rotate"
+        self.click_mode = "select"
         self._press_pos = None
-        self._dragging = None  # sticker being dragged
+        self._drag = None  # what a drag tool is doing right now (dict), or None
+        self._draw_pts = []  # corners clicked so far with Rectangle / Polygon
+        self._tape_start = None
+        self.measurements = []  # [(a, b, distance)]
+        self._measure_names = []
+        self.ground_actor = None
+        self.grid_actor = None
+        self._shadows_on = False
         self.library = []  # [{"name", "image"}]
         self.model_actors = []
         self.model_objs = []  # SceneObjects behind model_actors (for picking buildings)
@@ -247,6 +271,7 @@ class MainWindow(QtWidgets.QMainWindow):
 
         self._setup_plotter()
         self._build_panel()
+        self._build_toolbar()
         self._build_menu()
         self.progress = QtWidgets.QProgressBar(maximumWidth=160)
         self.progress.setRange(0, 0)
@@ -289,6 +314,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.tabs.addTab(self._scroll(self._outline_tab()), "2 · Outlines")
         self.tabs.addTab(self._scroll(self._sticker_tab()), "3 · Stickers && Textures")
         self.tabs.addTab(self._scroll(self._export_tab()), "4 · Export")
+        self.tabs.addTab(self._scroll(self._sun_tab()), "5 · Sun")
         dock = QtWidgets.QDockWidget("Workflow", self)
         dock.setFeatures(QtWidgets.QDockWidget.DockWidgetMovable | QtWidgets.QDockWidget.DockWidgetFloatable)
         dock.setWidget(self.tabs)
@@ -459,20 +485,17 @@ class MainWindow(QtWidgets.QMainWindow):
         g.setStyleSheet("QPushButton:checked { background: #2f7de1; color: white; font-weight: bold; }")
         gv = QtWidgets.QHBoxLayout(g)
         gv.setSpacing(2)
-        self.mode_group = QtWidgets.QButtonGroup(self)
-        for i, (text, key, tip) in enumerate([
-                ("Rotate view", "rotate", "Clicks only turn the view"),
-                ("Place sticker", "place", "Click a wall or roof to stick the selected library image there"),
-                ("Move sticker", "move", "Click the model to move the selected placed sticker")]):
-            rb = QtWidgets.QPushButton(text)
+        self.mode_buttons = {}
+        for key in ("select", "place", "move"):
+            label, tip = next((lbl, t) for m, lbl, _k, t in TOOLS if m == key)
+            rb = QtWidgets.QPushButton(label)
             rb.setCheckable(True)
             rb.setMinimumHeight(32)
             rb.setToolTip(tip)
-            rb.setProperty("mode", key)
-            self.mode_group.addButton(rb, i)
+            rb.clicked.connect(lambda _=False, k=key: self.set_mode(k))
+            self.mode_buttons[key] = rb
             gv.addWidget(rb)
-        self.mode_group.button(0).setChecked(True)
-        self.mode_group.buttonToggled.connect(self._mode_changed)
+        self.mode_buttons["select"].setChecked(True)
         v.addWidget(g)
 
         g = QtWidgets.QGroupBox("Sticker size")

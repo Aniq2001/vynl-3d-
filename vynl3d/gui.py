@@ -5,6 +5,7 @@ import os
 
 os.environ.setdefault("QT_API", "pyside6")
 
+import math
 import sys
 import tempfile
 import traceback
@@ -12,13 +13,17 @@ from pathlib import Path
 
 import numpy as np
 import pyvista as pv
+import shapely
 import vtk
 from PySide6 import QtCore, QtGui, QtWidgets
 from PySide6.QtCore import Qt
 from pyvistaqt import QtInteractor
+from shapely.geometry import Polygon
 
 from . import demo_data
 from .loaders import SUPPORTED_EXTS, PointCloud, load_file
+from .modeling import (edge_geometry, line_ray_param, nearest_edge, ray_plane_z, rectangle, snap_point,
+                       sun_direction)
 from .outlines import ROOF, WALL, OutlineParams
 from .project import Project
 from .texturing import PRESETS, load_image, preset_texture, text_image
@@ -600,9 +605,82 @@ class MainWindow(QtWidgets.QMainWindow):
         v.addStretch(1)
         return w
 
+    def _sun_tab(self):
+        w = QtWidgets.QWidget()
+        v = QtWidgets.QVBoxLayout(w)
+        g = QtWidgets.QGroupBox("Sun and shadows")
+        f = QtWidgets.QFormLayout(g)
+        self.sun_on = QtWidgets.QCheckBox("Show sun and shadows")
+        self.sun_lat = spin(-89, 89, 40.0, 0.5, 2, "°", "Latitude of the site (north positive, south negative)")
+        self.sun_date = QtWidgets.QDateEdit(QtCore.QDate.currentDate())
+        self.sun_date.setCalendarPopup(True)
+        self.sun_date.setDisplayFormat("d MMMM")
+        self.sun_time = QtWidgets.QSlider(Qt.Horizontal)
+        self.sun_time.setRange(4 * 4, 20 * 4)  # quarter hours
+        self.sun_time.setValue(14 * 4)
+        self.sun_time_label = QtWidgets.QLabel()
+        self.sun_info = QtWidgets.QLabel()
+        self.sun_info.setWordWrap(True)
+        f.addRow(self.sun_on)
+        f.addRow("Latitude", self.sun_lat)
+        f.addRow("Date", self.sun_date)
+        f.addRow("Time", self.sun_time)
+        f.addRow("", self.sun_time_label)
+        f.addRow(self.sun_info)
+        for sig in (self.sun_on.toggled, self.sun_lat.valueChanged, self.sun_date.dateChanged, self.sun_time.valueChanged):
+            sig.connect(lambda *_: self.apply_sun())
+        v.addWidget(g)
+        note = QtWidgets.QLabel("North is +Y (up in the top view, as in projected LAS coordinates). "
+                                "Times are local solar time: 12:00 is when the sun is highest.")
+        note.setWordWrap(True)
+        note.setStyleSheet("color: gray;")
+        v.addWidget(note)
+        v.addStretch(1)
+        self._update_sun_labels()
+        return w
+
+    def _build_toolbar(self):
+        tb = QtWidgets.QToolBar("Modelling tools", self)
+        tb.setObjectName("tools")
+        tb.setMovable(False)
+        tb.setToolButtonStyle(Qt.ToolButtonTextOnly)
+        tb.setStyleSheet("QToolButton:checked { background: #2f7de1; color: white; font-weight: bold; }"
+                         "QToolButton { padding: 4px 8px; }")
+        self.addToolBar(Qt.TopToolBarArea, tb)
+        group = QtGui.QActionGroup(self)
+        group.setExclusive(True)
+        self.tool_actions = {}
+        for mode, label, key, tip in TOOLS:
+            act = QtGui.QAction(label, self, checkable=True)
+            act.setShortcut(QtGui.QKeySequence(key))
+            act.setToolTip(f"{label} ({key}) · {tip}")
+            act.triggered.connect(lambda _=False, m=mode: self.set_mode(m))
+            group.addAction(act)
+            tb.addAction(act)
+            self.tool_actions[mode] = act
+            if mode in ("tape", "paint"):
+                tb.addSeparator()
+        self.tool_actions["select"].setChecked(True)
+        tb.addSeparator()
+        tb.addWidget(QtWidgets.QLabel(" Snap "))
+        self.snap = QtWidgets.QComboBox()
+        for label, step in (("Off", 0.0), ("0.1 m", 0.1), ("0.5 m", 0.5), ("1 m", 1.0)):
+            self.snap.addItem(label, step)
+        self.snap.setCurrentIndex(2)
+        self.snap.setToolTip("Round drawn corners and drag distances; also snaps to existing corners and 15° turns")
+        tb.addWidget(self.snap)
+        tb.addWidget(QtWidgets.QLabel("  New height "))
+        self.new_h = spin(0.5, 500, 6.0, 0.5, 1, " m", "Height of buildings drawn with Rectangle / Polygon")
+        tb.addWidget(self.new_h)
+        finish = QtGui.QAction("Finish polygon", self)
+        finish.setShortcuts([QtGui.QKeySequence(Qt.Key_Return), QtGui.QKeySequence(Qt.Key_Enter)])
+        finish.triggered.connect(self.finish_polygon)
+        self.addAction(finish)
+
     def _build_menu(self):
         mb = self.menuBar()
         m = mb.addMenu("&File")
+        m.addAction("New empty scene", self.new_scene, QtGui.QKeySequence.New)
         m.addAction("Open data…", lambda: self.open_data(), QtGui.QKeySequence.Open)
         m.addAction("Open project…", self.open_project)
         m.addAction("Save project…", self.save_project, QtGui.QKeySequence.Save)
@@ -614,11 +692,20 @@ class MainWindow(QtWidgets.QMainWindow):
         m = mb.addMenu("&Edit")
         m.addAction("Undo", self.undo, QtGui.QKeySequence.Undo)
         m.addAction("Redo", self.redo, QtGui.QKeySequence("Ctrl+Y"))
+        m.addSeparator()
+        m.addAction("Delete selected", self.delete_selection, QtGui.QKeySequence(Qt.Key_Delete))
+        m = mb.addMenu("&Tools")
+        for mode, _label, _key, _tip in TOOLS:
+            m.addAction(self.tool_actions[mode])
         m = mb.addMenu("&View")
-        m.addAction("Reset view", self.reset_view, "R")
-        m.addAction("Top view", lambda: (self.plotter.view_xy(), self.plotter.render()), "T")
+        m.addAction("Reset view", self.reset_view, QtGui.QKeySequence(Qt.Key_Home))
+        m.addAction("Top view", lambda: (self.plotter.view_xy(), self.plotter.render()), "V")
         m.addAction("Toggle points", lambda: self.show_points.toggle(), "P")
         m.addAction("Toggle outlines", lambda: self.show_outlines.toggle(), "O")
+        self.show_ground = QtGui.QAction("Ground and grid", self, checkable=True, checked=True)
+        self.show_ground.toggled.connect(lambda *_: self.render_ground())
+        m.addAction(self.show_ground)
+        m.addAction("Clear measurements", self.clear_measurements)
         m = mb.addMenu("&Help")
         m.addAction("Quick guide", self.show_guide, QtGui.QKeySequence.HelpContents)
 
@@ -759,9 +846,14 @@ class MainWindow(QtWidgets.QMainWindow):
                   *self.sticker_actors.values()]:
             if a is not None:
                 self.plotter.remove_actor(a, render=False)
+        for name in ("ground", "grid", "dims", "preview", "preview_label"):
+            self.plotter.remove_actor(name, render=False)
         self.points_actor = self.outline_actor = self.highlight_actor = None
         self.model_actors = []
+        self.model_objs = []
         self.sticker_actors = {}
+        self._draw_pts, self._tape_start = [], None
+        self.clear_measurements(render=False)
 
     def render_points(self):
         if self.points_actor is not None:
@@ -791,7 +883,7 @@ class MainWindow(QtWidgets.QMainWindow):
     def _toggle_points(self, on):
         if self.points_actor is not None:
             self.points_actor.SetVisibility(on)
-            self.plotter.render()
+        self.render_ground()
 
     def _point_size_changed(self, size):
         if self.points_actor is not None:
@@ -812,7 +904,40 @@ class MainWindow(QtWidgets.QMainWindow):
                 rgb = np.array(o.color if o.color is not None else (200, 200, 200)) / 255
                 actor = self.plotter.add_mesh(mesh, color=rgb, **common)
             self.model_actors.append(actor)
+        self.render_ground(render=False)
         self.plotter.render()
+
+    def render_ground(self, render=True):
+        """Ground plane + 5 m grid under the model (hidden while scan points are shown)."""
+        for name in ("ground", "grid"):
+            self.plotter.remove_actor(name, render=False)
+        prj = self.project
+        points_visible = self.points_actor is not None and self.show_points.isChecked()
+        if not self.show_ground.isChecked() or points_visible or (prj.building_mesh is None and not prj.is_mesh):
+            if render:
+                self.plotter.render()
+            return
+        pts = [np.asarray(b.polygon.exterior.coords) for b in prj.buildings]
+        if prj.is_mesh:
+            pts.append(prj.data.combined()[0][:, :2])
+        xy = np.vstack(pts)[:, :2] if pts else np.zeros((1, 2))
+        lo, hi = xy.min(axis=0), xy.max(axis=0)
+        size = max(60.0, float((hi - lo).max()) * 2.5)
+        cx, cy = (lo + hi) / 2
+        step = 5.0
+        cx, cy = round(cx / step) * step, round(cy / step) * step
+        size = np.ceil(size / (2 * step)) * 2 * step
+        z = prj.ground_z() - 0.02
+        plane = pv.Plane(center=(cx, cy, z), direction=(0, 0, 1), i_size=size, j_size=size)
+        self.plotter.add_mesh(plane, color="#8b9481", ambient=0.35, diffuse=0.7, pickable=False, name="ground",
+                              reset_camera=False)
+        ticks = np.arange(-size / 2, size / 2 + step / 2, step)
+        lines = [np.array([[cx + t, cy - size / 2, z + 0.01], [cx + t, cy + size / 2, z + 0.01]]) for t in ticks]
+        lines += [np.array([[cx - size / 2, cy + t, z + 0.01], [cx + size / 2, cy + t, z + 0.01]]) for t in ticks]
+        self.plotter.add_mesh(lines_mesh(lines), color="#a6ae9c", line_width=1, pickable=False, name="grid",
+                              reset_camera=False, lighting=False, opacity=0.6)
+        if render:
+            self.plotter.render()
 
     def _outline_polylines(self, buildings):
         polys = []
@@ -842,7 +967,24 @@ class MainWindow(QtWidgets.QMainWindow):
             self.highlight_actor = self.plotter.add_mesh(lines_mesh(self._outline_polylines(hb)), color="#ff3df2",
                                                          line_width=5, pickable=False, name="highlight",
                                                          reset_camera=False, lighting=False)
+        self._render_dimensions(hb[0] if len(hb) == 1 else None)
         self.plotter.render()
+
+    def _render_dimensions(self, b):
+        """Wall lengths and height of the one selected building."""
+        self.plotter.remove_actor("dims", render=False)
+        if b is None:
+            return
+        ring = np.asarray(b.polygon.exterior.coords)[:, :2]
+        pts, labels = [], []
+        for p, q in zip(ring[:-1], ring[1:]):
+            pts.append([*(p + q) / 2, b.roof_z + 0.4])
+            labels.append(f"{np.linalg.norm(q - p):.2f} m")
+        pts.append([*ring[0], (b.base_z + b.roof_z) / 2])
+        labels.append(f"height {b.height:.2f} m")
+        self.plotter.add_point_labels(np.array(pts), labels, name="dims", font_size=13, text_color="white",
+                                      shape_color="#2b2f38", shape_opacity=0.75, show_points=False,
+                                      always_visible=True, reset_camera=False)
 
     def _render_sticker(self, st, render=True):
         key = id(st)
@@ -911,7 +1053,8 @@ class MainWindow(QtWidgets.QMainWindow):
         else:
             self._hint("No buildings found — try a smaller min height / area, or untick classification")
 
-    def _refresh_building_list(self):
+    def _refresh_building_list(self, select=None):
+        keep = set(self._selected_building_ids()) if select is None else set(select)
         self.bld_list.blockSignals(True)
         self.bld_list.clear()
         for b in self.project.buildings:
@@ -920,6 +1063,7 @@ class MainWindow(QtWidgets.QMainWindow):
                 f"#{b.id}   {b.area:,.0f} m²   height {b.height:.1f} m   {len(b.polygon.exterior.coords) - 1} corners{holes}")
             item.setData(Qt.UserRole, b.id)
             self.bld_list.addItem(item)
+            item.setSelected(b.id in keep)
         self.bld_list.blockSignals(False)
 
     def _selected_building_ids(self):
@@ -936,13 +1080,9 @@ class MainWindow(QtWidgets.QMainWindow):
         ids = self._selected_building_ids()
         if not ids:
             return
-        self.project.remove_buildings(ids)
-        self._refresh_building_list()
-        self.render_outlines()
-        if self.project.building_mesh is not None:
-            self.render_model()
-            self.render_stickers()
-        self._sync_enabled()
+        self.project.remove_buildings(ids)  # their stickers go too
+        self.placed_list.setCurrentRow(-1)
+        self._after_model_change(select=[])
 
     def set_building_height(self):
         for i, bid in enumerate(self._selected_building_ids()):  # one undo step for the whole selection
@@ -981,7 +1121,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.lib_list.addItem(item)
         self.lib_list.setCurrentRow(self.lib_list.count() - 1)
         self.placed_list.setCurrentRow(-1)
-        self.mode_group.button(1).setChecked(True)
+        self.set_mode("place")
 
     def add_library_images(self):
         paths, _ = QtWidgets.QFileDialog.getOpenFileNames(self, "Sticker images", "", IMAGE_FILTER)
@@ -1014,11 +1154,23 @@ class MainWindow(QtWidgets.QMainWindow):
         row = self.placed_list.currentRow()
         return self.project.stickers[row] if 0 <= row < len(self.project.stickers) else None
 
-    def _mode_changed(self, *_):
-        btn = self.mode_group.checkedButton()
-        self.click_mode = btn.property("mode") if btn else "rotate"
-        self._hint({"rotate": "model" if self.project.target_mesh() is not None else "start",
-                    "place": "place", "move": "move"}[self.click_mode])
+    def set_mode(self, mode):
+        """Switch the tool used by the left mouse button (toolbar, Stickers tab and shortcuts)."""
+        self._cancel_drawing()
+        self.click_mode = mode
+        act = self.tool_actions.get(mode)
+        if act is not None and not act.isChecked():
+            act.setChecked(True)
+        for key, btn in self.mode_buttons.items():
+            btn.setChecked(key == mode)
+        if mode == "select":
+            prj = self.project
+            self._hint("model" if prj.target_mesh() is not None else ("empty" if prj.data is None and
+                                                                      prj.building_mesh is not None else "start"))
+        elif mode in MODEL_TOOLS and self.project.target_mesh() is None:
+            self._hint("This tool works on 3D buildings: draw one, or Outlines tab → Build 3D blocks")
+        else:
+            self._hint(mode)
 
     def _width_changed(self, *_):
         aspect = self._current_aspect()
@@ -1088,36 +1240,37 @@ class MainWindow(QtWidgets.QMainWindow):
             super().keyPressEvent(e)
 
     # ------------------------------------------------------------------ mouse on the 3D view
-    # Clicks (press + release without moving) select or place; in "Move sticker" mode a press on the
-    # model starts dragging the sticker and the camera is held still until the button is released.
+    # A click (press + release without moving) is a tool action: select, draw, measure, paint or place.
+    # Drag tools (Push/Pull, Move, Rotate, Move sticker) take the mouse when pressed on the model and
+    # hold the camera still until release; a press anywhere else orbits the view as usual.
     def _abort(self, name):
         self.plotter.iren.interactor.GetCommand(self._obs[name]).SetAbortFlag(1)
 
     def _on_left_press(self, obj, _event):
         x, y = obj.GetEventPosition()
         self._press_pos = (x, y)
-        if self.click_mode == "move" and self._begin_drag(x, y):
+        if self.click_mode in DRAG_TOOLS and self._begin_drag(x, y):
             self._abort("press")
 
     def _on_mouse_move(self, obj, _event):
-        if self._dragging is None:
-            return
-        self._drag_to(*obj.GetEventPosition())
-        self._abort("move")
+        x, y = obj.GetEventPosition()
+        if self._drag is not None:
+            self._drag_update(x, y)
+            self._abort("move")
+        elif self._draw_pts or self._tape_start is not None:
+            self._update_preview(x, y)
 
     def _on_left_release(self, obj, _event):
-        """Release seen by the interactor: ends sticker drags (the camera never had the mouse then)."""
-        if self._dragging is not None:
-            self._dragging = None
-            self._press_pos = None
+        """Release seen by the interactor: ends drags (the camera never had the mouse then)."""
+        if self._drag is not None:
+            self._end_drag()
             self._abort("release")
-            self.statusBar().showMessage("Sticker moved (Ctrl+Z to undo)")
             return
         self._release_click()
 
     def _on_style_release(self, *_):
         """Release seen by the camera control, which captures the mouse while rotating."""
-        if self._dragging is None:
+        if self._drag is None:
             self._release_click()
 
     def _release_click(self):
@@ -1132,6 +1285,7 @@ class MainWindow(QtWidgets.QMainWindow):
         ctrl = bool(iren.GetControlKey())
         QtCore.QTimer.singleShot(0, lambda: self.click_at(x, y, ctrl))
 
+    # ---- what is under the mouse
     def _pick(self, x, y, actors):
         """(actor, cell id, position, unit normal) under display point (x, y), or None."""
         actors = [a for a in actors if a is not None]
@@ -1164,24 +1318,67 @@ class MainWindow(QtWidgets.QMainWindow):
         hit = self._pick(x, y, list(self.sticker_actors.values()))
         return None if hit is None else by_actor.get(_addr(hit[0]))
 
-    def _building_at(self, x, y):
+    def _model_hit(self, x, y):
+        """{"bid", "pos", "normal"} for the model under the mouse (bid is None for plain meshes)."""
         hit = self._pick(x, y, self.model_actors)
         if hit is None:
             return None
-        addr, cell = _addr(hit[0]), hit[1]
-        for actor, obj in zip(self.model_actors, self.model_objs):
-            if _addr(actor) == addr and obj.building_ids is not None and 0 <= cell < len(obj.building_ids):
-                return int(obj.building_ids[cell])
-        return None
+        actor, cell, pos, n = hit
+        bid, addr = None, _addr(actor)
+        for a, obj in zip(self.model_actors, self.model_objs):
+            if _addr(a) == addr and obj.building_ids is not None and 0 <= cell < len(obj.building_ids):
+                bid = int(obj.building_ids[cell])
+        return {"bid": bid, "pos": pos, "normal": n}
 
+    def _building_at(self, x, y):
+        hit = self._model_hit(x, y)
+        return None if hit is None else hit["bid"]
+
+    def _display_ray(self, x, y):
+        ren = self.plotter.renderer
+        pts = []
+        for depth in (0.0, 1.0):
+            ren.SetDisplayPoint(x, y, depth)
+            ren.DisplayToWorld()
+            w = ren.GetWorldPoint()
+            pts.append(np.array(w[:3]) / w[3])
+        d = pts[1] - pts[0]
+        return pts[0], d / np.linalg.norm(d)
+
+    def _ground_point(self, x, y):
+        o, d = self._display_ray(x, y)
+        return ray_plane_z(o, d, self.project.ground_z())
+
+    def _snap_step(self) -> float:
+        return float(self.snap.currentData() or 0.0)
+
+    def _snap_xy(self, xy):
+        step = self._snap_step()
+        if not step:
+            return np.asarray(xy, float)[:2]
+        rings = [np.asarray(r.coords)[:, :2] for b in self.project.buildings
+                 for r in [b.polygon.exterior, *b.polygon.interiors]]
+        verts = np.vstack(rings) if rings else None
+        return np.array(snap_point(xy, grid=step, vertices=verts, radius=max(0.3, step)))
+
+    # ---- clicks
     def click_at(self, x, y, ctrl=False):
-        """A click at display coordinates (x, y): place a sticker, or select a sticker / building."""
-        if not self.model_actors and self.click_mode != "rotate":
-            self._hint("Build the 3D model first (Outlines tab → Build 3D blocks)")
+        """A click at display coordinates (x, y), handled by the current tool."""
+        mode = self.click_mode
+        if mode == "rect":
+            return self._rect_click(x, y)
+        if mode == "poly":
+            return self._poly_click(x, y)
+        if mode == "tape":
+            return self._tape_click(x, y)
+        if mode in MODEL_TOOLS and not self.model_actors:
+            self._hint("This tool works on 3D buildings: draw one, or Outlines tab → Build 3D blocks")
             return False
-        if self.click_mode == "place":
+        if mode == "place":
             hit = self._surface_hit(x, y)
             return hit is not None and self._place_sticker(*hit)
+        if mode == "paint":
+            return self._paint_click(x, y)
         st = self._sticker_at(x, y)
         if st is not None:
             self._select_sticker(st)
@@ -1190,34 +1387,9 @@ class MainWindow(QtWidgets.QMainWindow):
         if bid is not None:
             self._select_building(bid, toggle=ctrl)
             return True
+        if mode == "select" and not ctrl:
+            self.bld_list.clearSelection()
         return False
-
-    def _begin_drag(self, x, y):
-        st = self._sticker_at(x, y)
-        if st is not None:
-            self._select_sticker(st)
-        else:
-            st = self.current_sticker()
-            if st is None or self._surface_hit(x, y) is None:
-                return False
-        self.project.checkpoint()
-        self._dragging = st
-        self._drag_to(x, y)
-        return True
-
-    def _drag_to(self, x, y):
-        st, hit = self._dragging, self._surface_hit(x, y)
-        if st is None or hit is None:
-            return
-        pos, n, two_sided = hit
-        old = (st.center, st.normal, st.two_sided)
-        try:
-            self.project.update_sticker(st, checkpoint=False, center=pos, normal=n, two_sided=two_sided)
-            if len(st.decal.faces) == 0:  # nothing to stick to here: stay where it was
-                self.project.update_sticker(st, checkpoint=False, center=old[0], normal=old[1], two_sided=old[2])
-        except Exception:
-            return
-        self._render_sticker(st)
 
     def _select_sticker(self, st):
         if st in self.project.stickers:
@@ -1234,6 +1406,342 @@ class MainWindow(QtWidgets.QMainWindow):
                 self.bld_list.scrollToItem(item)
         n = len(self._selected_building_ids())
         self.statusBar().showMessage(f"{n} building(s) selected · Ctrl+click to add or remove")
+
+    # ---- drawing new buildings
+    def _rect_click(self, x, y):
+        p = self._ground_point(x, y)
+        if p is None:
+            return False
+        xy = self._snap_xy(p[:2])
+        if not self._draw_pts:
+            self._draw_pts = [xy]
+            self._hint("Click the opposite corner · Esc cancels")
+            return True
+        poly = rectangle(self._draw_pts[0], xy)
+        self._cancel_drawing()
+        return poly.area >= 0.01 and self._create_building(poly)
+
+    def _poly_click(self, x, y):
+        p = self._ground_point(x, y)
+        if p is None:
+            return False
+        xy = self._snap_xy(p[:2])
+        pts = self._draw_pts
+        if len(pts) >= 3 and np.linalg.norm(xy - pts[0]) <= max(0.3, self._snap_step()):
+            return self.finish_polygon()
+        if pts and np.linalg.norm(xy - pts[-1]) < 1e-6:
+            return False
+        pts.append(xy)
+        self._update_preview(x, y)
+        self._hint(f"{len(pts)} corner(s) · click the first corner or press Enter to finish · Esc cancels")
+        return True
+
+    def finish_polygon(self):
+        if self.click_mode != "poly" or len(self._draw_pts) < 3:
+            return False
+        poly = Polygon(self._draw_pts).buffer(0)
+        self._cancel_drawing()
+        if not isinstance(poly, Polygon) or poly.area < 0.01:
+            self._hint("That shape crosses itself · try again")
+            return False
+        return self._create_building(poly)
+
+    def _create_building(self, poly):
+        try:
+            b = self.project.add_building(poly, self.new_h.value())
+        except ValueError as e:
+            self._hint(str(e))
+            return False
+        self._after_model_change(select=[b.id])
+        self._hint(f"Building #{b.id} added ({poly.area:,.1f} m²) · Push/Pull (U) its roof to change the height")
+        return True
+
+    def _after_model_change(self, select=None):
+        self.render_model()
+        self.render_stickers()
+        self._refresh_building_list(select=select)
+        row = self.placed_list.currentRow()
+        self._refresh_placed_list(select=row if 0 <= row < len(self.project.stickers) else None)
+        self.render_outlines()
+        self._sync_enabled()
+
+    def _cancel_drawing(self):
+        self._draw_pts, self._tape_start = [], None
+        for name in ("preview", "preview_label"):
+            self.plotter.remove_actor(name, render=False)
+        self.plotter.render()
+
+    def _show_preview(self, lines, label_pts, labels):
+        self.plotter.add_mesh(lines_mesh(lines), color="#00e5ff", line_width=3, pickable=False, name="preview",
+                              reset_camera=False, lighting=False)
+        self.plotter.add_point_labels(np.asarray(label_pts, float), labels, name="preview_label", font_size=13,
+                                      text_color="white", shape_color="#00718a", shape_opacity=0.85,
+                                      show_points=False, always_visible=True, reset_camera=False)
+        self.plotter.render()
+
+    def _update_preview(self, x, y):
+        if self._tape_start is not None:
+            b = self._tape_point(x, y)
+            if b is not None:
+                a = self._tape_start
+                self._show_preview([np.vstack([a, b])], [(a + b) / 2], [f"{np.linalg.norm(b - a):.2f} m"])
+            return
+        p = self._ground_point(x, y)
+        if p is None or not self._draw_pts:
+            return
+        z = p[2] + 0.05
+        cur = self._snap_xy(p[:2])
+        first = self._draw_pts[0]
+        if self.click_mode == "rect":
+            r = np.asarray(rectangle(first, cur).exterior.coords)[:, :2]
+            w, h = np.abs(cur - first)
+            self._show_preview([np.column_stack([r, np.full(len(r), z)])], [[*(cur + first) / 2, z]],
+                               [f"{w:.2f} × {h:.2f} m"])
+        else:
+            pts = np.vstack([*self._draw_pts, cur])
+            seg = np.linalg.norm(cur - self._draw_pts[-1])
+            self._show_preview([np.column_stack([pts, np.full(len(pts), z)])], [[*cur, z]], [f"{seg:.2f} m"])
+
+    # ---- tape measure
+    def _tape_point(self, x, y):
+        hit = self._pick(x, y, self.model_actors + list(self.sticker_actors.values()))
+        return hit[2] if hit is not None else self._ground_point(x, y)
+
+    def _tape_click(self, x, y):
+        p = self._tape_point(x, y)
+        if p is None:
+            return False
+        if self._tape_start is None:
+            self._tape_start = p
+            self._hint("Click the second point · Esc cancels")
+            return True
+        a = self._tape_start
+        self._cancel_drawing()
+        self._add_measurement(a, p)
+        self._hint("tape")
+        return True
+
+    def _add_measurement(self, a, b):
+        dist = float(np.linalg.norm(b - a))
+        i = len(self._measure_names)
+        line_name, label_name = f"measure_{i}", f"measure_label_{i}"
+        self.measurements.append((a, b, dist))
+        self.plotter.add_mesh(lines_mesh([np.vstack([a, b])]), color="#ffe14d", line_width=3, pickable=False,
+                              name=line_name, reset_camera=False, lighting=False)
+        self.plotter.add_point_labels(np.array([(a + b) / 2]), [f"{dist:.2f} m"], name=label_name, font_size=14,
+                                      text_color="black", shape_color="#ffe14d", shape_opacity=0.9,
+                                      show_points=False, always_visible=True, reset_camera=False)
+        self._measure_names += [line_name, label_name]
+        d = np.abs(b - a)
+        self.statusBar().showMessage(f"Distance {dist:.3f} m   (across {d[0]:.2f} · {d[1]:.2f} m, up {d[2]:.2f} m)")
+        self.plotter.render()
+
+    def clear_measurements(self, render=True):
+        for name in self._measure_names:
+            self.plotter.remove_actor(name, render=False)
+        self._measure_names, self.measurements = [], []
+        if render:
+            self.plotter.render()
+
+    # ---- paint bucket
+    def _current_material(self):
+        name = self.t_source.currentText()
+        if name in PRESETS:
+            return name, preset_texture(name)[0]
+        return self._custom_texture
+
+    def _paint_click(self, x, y):
+        hit = self._model_hit(x, y)
+        if hit is None or hit["bid"] is None:
+            self._hint("Click a wall or roof of a 3D building")
+            return False
+        mat = self._current_material()
+        if mat is None:
+            self.error("Choose a material first (Stickers & Textures tab → Surface material).")
+            return False
+        name, img = mat
+        nz = hit["normal"][2]
+        kind = "roof" if nz > 0.5 else ("floor" if nz < -0.5 else "walls")
+        self.project.set_surface_texture(kind, img, self.t_w.value(), self.t_h.value(), name,
+                                         building_ids=[hit["bid"]])
+        self.render_model()
+        self.statusBar().showMessage(f"Painted the {kind} of building #{hit['bid']} with {name} (Ctrl+Z to undo)")
+        return True
+
+    # ---- drag tools
+    def _begin_drag(self, x, y):
+        if self.click_mode == "move":
+            return self._begin_sticker_drag(x, y)
+        hit = self._model_hit(x, y)
+        if hit is None or hit["bid"] is None:
+            return False
+        bid, pos, n = hit["bid"], hit["pos"], hit["normal"]
+        b = self.project.building(bid)
+        if b is None:
+            return False
+        if self.click_mode == "pushpull":
+            if n[2] > 0.7:
+                drag = {"kind": "roof", "ids": [bid], "pos": pos, "dir": np.array([0.0, 0.0, 1.0]), "h0": b.height}
+            elif abs(n[2]) < 0.3:
+                ring, edge = nearest_edge(b.polygon, pos[:2])
+                en = edge_geometry(b.polygon, ring, edge)[2]
+                drag = {"kind": "wall", "ids": [bid], "pos": pos, "dir": np.array([en[0], en[1], 0.0]),
+                        "ring": ring, "edge": edge}
+            else:
+                return False
+            self._select_building(bid)
+        else:
+            ids = self._selected_building_ids()
+            if bid not in ids:
+                ids = [bid]
+                self._select_building(bid)
+            ctr = shapely.union_all([self.project.building(i).polygon for i in ids]).centroid
+            drag = {"kind": "move" if self.click_mode == "movebld" else "rotate", "ids": ids, "pos": pos,
+                    "origin": np.array([ctr.x, ctr.y]), "a0": math.atan2(pos[1] - ctr.y, pos[0] - ctr.x)}
+        self.project.checkpoint()
+        drag["base"] = self.project.building_pose(drag["ids"])
+        self._drag = drag
+        return True
+
+    def _drag_update(self, x, y):
+        d = self._drag
+        if d["kind"] == "sticker":
+            return self._drag_sticker_to(x, y)
+        o, ray = self._display_ray(x, y)
+        step = self._snap_step()
+
+        def snap(v):
+            return round(v / step) * step if step else v
+
+        prj = self.project
+        try:
+            if d["kind"] == "roof":
+                h = max(0.5, snap(d["h0"] + line_ray_param(d["pos"], d["dir"], o, ray)))
+                prj.set_building_height(d["ids"][0], h, checkpoint=False)
+                msg = f"Height {h:.2f} m"
+            elif d["kind"] == "wall":
+                t = snap(line_ray_param(d["pos"], d["dir"], o, ray))
+                prj.push_pull_wall(d["ids"][0], d["ring"], d["edge"], t, checkpoint=False, base=d["base"])
+                msg = f"Wall {'pushed out' if t >= 0 else 'pulled in'} {abs(t):.2f} m"
+            else:
+                p = ray_plane_z(o, ray, d["pos"][2])
+                if p is None:
+                    return
+                if d["kind"] == "move":
+                    dx, dy = snap(p[0] - d["pos"][0]), snap(p[1] - d["pos"][1])
+                    prj.move_buildings(d["ids"], dx, dy, checkpoint=False, base=d["base"])
+                    msg = f"Moved {math.hypot(dx, dy):.2f} m"
+                else:
+                    a = math.degrees(math.atan2(p[1] - d["origin"][1], p[0] - d["origin"][0]) - d["a0"])
+                    a = (a + 180.0) % 360.0 - 180.0
+                    if step:
+                        a = round(a / 15.0) * 15.0
+                    prj.rotate_buildings(d["ids"], a, origin=d["origin"], checkpoint=False, base=d["base"])
+                    msg = f"Turned {a:.0f}°"
+        except ValueError as e:
+            self.statusBar().showMessage(str(e))
+            return
+        self.render_model()
+        self.render_stickers()
+        self.render_outlines()
+        self.statusBar().showMessage(msg)
+
+    def _end_drag(self):
+        d, self._drag = self._drag, None
+        self._press_pos = None
+        if d["kind"] == "sticker":
+            self.statusBar().showMessage("Sticker moved (Ctrl+Z to undo)")
+            return
+        self._after_model_change()
+
+    def _begin_sticker_drag(self, x, y):
+        st = self._sticker_at(x, y)
+        if st is not None:
+            self._select_sticker(st)
+        else:
+            st = self.current_sticker()
+            if st is None or self._surface_hit(x, y) is None:
+                return False
+        self.project.checkpoint()
+        self._drag = {"kind": "sticker", "st": st}
+        self._drag_sticker_to(x, y)
+        return True
+
+    def _drag_sticker_to(self, x, y):
+        st, hit = self._drag["st"], self._surface_hit(x, y)
+        if hit is None:
+            return
+        pos, n, two_sided = hit
+        old = (st.center, st.normal, st.two_sided)
+        try:
+            self.project.update_sticker(st, checkpoint=False, center=pos, normal=n, two_sided=two_sided)
+            if len(st.decal.faces) == 0:  # nothing to stick to here: stay where it was
+                self.project.update_sticker(st, checkpoint=False, center=old[0], normal=old[1], two_sided=old[2])
+        except Exception:
+            return
+        self._render_sticker(st)
+
+    def delete_selection(self):
+        """Delete key: the sticker selected in its list, else the selected buildings, else the sticker."""
+        if self.placed_list.hasFocus() and self.current_sticker() is not None:
+            self.delete_sticker()
+        elif self._selected_building_ids():
+            self.delete_buildings()
+        elif self.current_sticker() is not None:
+            self.delete_sticker()
+
+    # ---- new scene and sun
+    def new_scene(self):
+        self.project.new_scene()
+        self._clear_scene()
+        self._refresh_building_list(select=[])
+        self._refresh_placed_list()
+        self.info.setText("<b>Empty scene</b><br>Draw buildings with Rectangle or Polygon in the toolbar.")
+        self._sync_enabled()
+        self.render_model()
+        cam = self.plotter.camera
+        cam.focal_point, cam.position, cam.up = (0, 0, 0), (40, -60, 45), (0, 0, 1)
+        self.plotter.reset_camera_clipping_range()
+        self.plotter.render()
+        self.set_mode("rect")
+
+    def _sun_params(self):
+        return self.sun_lat.value(), self.sun_date.date().dayOfYear(), self.sun_time.value() / 4.0
+
+    def _update_sun_labels(self):
+        lat, doy, hour = self._sun_params()
+        self.sun_time_label.setText(f"{int(hour):02d}:{int(round((hour % 1) * 60)):02d} solar time")
+        _vec, el, az = sun_direction(lat, doy, hour)
+        names = ["north", "north-east", "east", "south-east", "south", "south-west", "west", "north-west"]
+        side = names[int(((az + 22.5) % 360) // 45)]
+        self.sun_info.setText(f"Sun {el:.0f}° above the horizon, in the {side} ({az:.0f}°)." if el > 0
+                              else "The sun is below the horizon at this time.")
+
+    def apply_sun(self):
+        self._update_sun_labels()
+        p = self.plotter
+        if not self.sun_on.isChecked():
+            if self._shadows_on:
+                p.disable_shadows()
+                p.remove_all_lights()
+                p.enable_lightkit()
+                p.enable_depth_peeling(number_of_peels=6)
+                self._shadows_on = False
+                p.render()
+            return
+        lat, doy, hour = self._sun_params()
+        vec, el, _az = sun_direction(lat, doy, hour)
+        b = np.array(p.bounds)
+        center = (b[::2] + b[1::2]) / 2
+        size = max(10.0, float(np.max(b[1::2] - b[::2])))
+        p.remove_all_lights()
+        p.add_light(pv.Light(position=tuple(center + vec * size * 3), focal_point=tuple(center), color="white",
+                             intensity=1.0 if el > 0 else 0.0, light_type="scene light"))
+        if not self._shadows_on:
+            p.disable_depth_peeling()
+            p.enable_shadows()
+            self._shadows_on = True
+        p.render()
 
     def _place_sticker(self, pos, n, two_sided):
         row = self.lib_list.currentRow()
@@ -1262,7 +1770,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self._undo_redo(self.project.redo, "Redone", "Nothing to redo")
 
     def _undo_redo(self, fn, done, nothing):
-        if self._dragging is not None:
+        if self._drag is not None:
             return
         row = self.placed_list.currentRow()
         if not fn():
@@ -1586,3 +2094,4 @@ def main(argv=None) -> int:
         elif p.suffix.lower() in SUPPORTED_EXTS:
             win.open_data(str(p))
     return app.exec()
+                                                                                                            

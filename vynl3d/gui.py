@@ -309,6 +309,18 @@ class MainWindow(QtWidgets.QMainWindow):
         self.statusBar().addPermanentWidget(self.progress)
         self._hint("start")
         self._sync_enabled()
+        # keep Undo / Redo / Delete greyed out when they have nothing to do
+        self.bld_list.itemSelectionChanged.connect(self._update_edit_actions)
+        self.placed_list.currentRowChanged.connect(self._update_edit_actions)
+        self._edit_timer = QtCore.QTimer(self, interval=200, timeout=self._update_edit_actions)
+        self._edit_timer.start()
+        self._update_edit_actions()
+
+    def _update_edit_actions(self):
+        idle = self._drag is None
+        self.undo_act.setEnabled(idle and self.project.can_undo)
+        self.redo_act.setEnabled(idle and self.project.can_redo)
+        self.delete_act.setEnabled(bool(self._selected_building_ids()) or self.current_sticker() is not None)
 
     # ------------------------------------------------------------------ setup
     def _setup_plotter(self):
@@ -674,6 +686,17 @@ class MainWindow(QtWidgets.QMainWindow):
         tb.setStyleSheet("QToolButton:checked { background: #2f7de1; color: white; font-weight: bold; }"
                          "QToolButton { padding: 4px 8px; }")
         self.addToolBar(Qt.TopToolBarArea, tb)
+        # Undo / Redo / Delete: one action each, shared with the Edit menu so every shortcut exists once
+        self.undo_act = QtGui.QAction("Undo", self, shortcut=QtGui.QKeySequence.Undo, toolTip="Undo (Ctrl+Z)")
+        self.redo_act = QtGui.QAction("Redo", self, shortcut=QtGui.QKeySequence("Ctrl+Y"), toolTip="Redo (Ctrl+Y)")
+        self.delete_act = QtGui.QAction("Delete", self, shortcut=QtGui.QKeySequence(Qt.Key_Delete),
+                                        toolTip="Delete the selected buildings or sticker (Delete)")
+        self.undo_act.triggered.connect(self.undo)
+        self.redo_act.triggered.connect(self.redo)
+        self.delete_act.triggered.connect(self.delete_selection)
+        for act in (self.undo_act, self.redo_act, self.delete_act):
+            tb.addAction(act)
+        tb.addSeparator()
         group = QtGui.QActionGroup(self)
         group.setExclusive(True)
         self.tool_actions = {}
@@ -717,10 +740,10 @@ class MainWindow(QtWidgets.QMainWindow):
         m.addSeparator()
         m.addAction("Quit", self.close, QtGui.QKeySequence.Quit)
         m = mb.addMenu("&Edit")
-        m.addAction("Undo", self.undo, QtGui.QKeySequence.Undo)
-        m.addAction("Redo", self.redo, QtGui.QKeySequence("Ctrl+Y"))
+        m.addAction(self.undo_act)
+        m.addAction(self.redo_act)
         m.addSeparator()
-        m.addAction("Delete selected", self.delete_selection, QtGui.QKeySequence(Qt.Key_Delete))
+        m.addAction(self.delete_act)
         m = mb.addMenu("&Tools")
         for mode, _label, _key, _tip in TOOLS:
             m.addAction(self.tool_actions[mode])
@@ -2250,7 +2273,30 @@ def selftest(screenshot: str) -> int:
     win.redo()
     print("polygon: L-shaped 96 m² building drawn; undo/redo OK")
 
+    # toolbar buttons: Delete the selected building, Undo brings it back, Redo removes it again
     win.set_mode("select")
+    bar = win.findChild(QtWidgets.QToolBar, "tools").actions()
+    assert all(a in bar for a in (win.undo_act, win.redo_act, win.delete_act)), "edit buttons missing"
+    n = len(win.project.buildings)
+    win.bld_list.clearSelection()
+    QTest.qWait(300)
+    assert not win.delete_act.isEnabled(), "Delete should be greyed out with nothing selected"
+    win._select_building(win.project.buildings[-1].id)
+    QTest.qWait(300)
+    assert win.delete_act.isEnabled() and win.undo_act.isEnabled()
+    win.delete_act.trigger()
+    QTest.qWait(300)
+    assert len(win.project.buildings) == n - 1 and win.redo_act.isEnabled() is False
+    win.undo_act.trigger()
+    QTest.qWait(300)
+    assert len(win.project.buildings) == n and win.redo_act.isEnabled()
+    win.redo_act.trigger()
+    QTest.qWait(300)
+    assert len(win.project.buildings) == n - 1
+    win.undo_act.trigger()
+    QTest.qWait(300)
+    print("toolbar Undo / Redo / Delete buttons OK")
+
     win.sun_on.setChecked(True)
     win.sun_time.setValue(15 * 4)
     win.reset_view()

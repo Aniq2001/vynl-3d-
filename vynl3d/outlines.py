@@ -467,6 +467,11 @@ class BuildingMesh:
     building_ids: np.ndarray  # (M,)
 
 
+def triangulate_polygon(poly: Polygon) -> np.ndarray:
+    """(n, 3, 2) counter-clockwise triangles covering a polygon (holes respected)."""
+    return _triangulate(poly)
+
+
 def _triangulate(poly: Polygon) -> np.ndarray:
     tris = shapely.get_parts(shapely.constrained_delaunay_triangles(poly))
     if len(tris) == 0:

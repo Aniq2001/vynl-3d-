@@ -22,9 +22,9 @@ from shapely.geometry import Polygon
 
 from . import demo_data
 from .loaders import SUPPORTED_EXTS, PointCloud, load_file
-from .modeling import (edge_geometry, line_ray_param, nearest_edge, ray_plane_z, rectangle, snap_point,
-                       sun_direction)
-from .outlines import ROOF, WALL, OutlineParams
+from .modeling import (edge_geometry, line_ray_param, nearest_edge, ray_plane_z, rectangle, shadow_polygon,
+                       snap_point, sun_direction)
+from .outlines import ROOF, WALL, OutlineParams, triangulate_polygon
 from .project import Project
 from .texturing import PRESETS, load_image, preset_texture, text_image
 
@@ -46,7 +46,7 @@ STEP_HINTS = {
     "start": "Step 1 · Open a LAS / BIN / OBJ file (or File → Generate demo files)",
     "loaded": "Step 2 · Outlines tab → Extract outlines",
     "outlines": "Step 3 · Check the outlines, delete the wrong ones, then Build 3D blocks",
-    "model": "Step 4 · Stickers & Textures tab → add a sticker · or use the modelling tools in the toolbar",
+    "model": "Click a building or sticker to select it · draw and edit with the toolbar · decorate in the Stickers tab",
     "empty": "Empty scene · Rectangle (R) or Polygon (L) to draw a building, then Push/Pull (U) its roof",
 }
 
@@ -317,7 +317,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.tabs = QtWidgets.QTabWidget()
         self.tabs.addTab(self._scroll(self._data_tab()), "1 · Data")
         self.tabs.addTab(self._scroll(self._outline_tab()), "2 · Outlines")
-        self.tabs.addTab(self._scroll(self._sticker_tab()), "3 · Stickers && Textures")
+        self.tabs.addTab(self._scroll(self._sticker_tab()), "3 · Stickers")
         self.tabs.addTab(self._scroll(self._export_tab()), "4 · Export")
         self.tabs.addTab(self._scroll(self._sun_tab()), "5 · Sun")
         dock = QtWidgets.QDockWidget("Workflow", self)
@@ -846,7 +846,7 @@ class MainWindow(QtWidgets.QMainWindow):
                   *self.sticker_actors.values()]:
             if a is not None:
                 self.plotter.remove_actor(a, render=False)
-        for name in ("ground", "grid", "dims", "preview", "preview_label"):
+        for name in ("ground", "grid", "dims", "preview", "preview_label", "shadows"):
             self.plotter.remove_actor(name, render=False)
         self.points_actor = self.outline_actor = self.highlight_actor = None
         self.model_actors = []
@@ -905,6 +905,7 @@ class MainWindow(QtWidgets.QMainWindow):
                 actor = self.plotter.add_mesh(mesh, color=rgb, **common)
             self.model_actors.append(actor)
         self.render_ground(render=False)
+        self.render_shadows(render=False)
         self.plotter.render()
 
     def render_ground(self, render=True):
@@ -1557,7 +1558,7 @@ class MainWindow(QtWidgets.QMainWindow):
             return False
         mat = self._current_material()
         if mat is None:
-            self.error("Choose a material first (Stickers & Textures tab → Surface material).")
+            self.error("Choose a material first (Stickers tab → Surface material).")
             return False
         name, img = mat
         nz = hit["normal"][2]
@@ -1718,14 +1719,14 @@ class MainWindow(QtWidgets.QMainWindow):
                               else "The sun is below the horizon at this time.")
 
     def apply_sun(self):
+        """Light the scene from the sun and draw the buildings' shadows on the ground."""
         self._update_sun_labels()
         p = self.plotter
         if not self.sun_on.isChecked():
             if self._shadows_on:
-                p.disable_shadows()
+                p.remove_actor("shadows", render=False)
                 p.remove_all_lights()
                 p.enable_lightkit()
-                p.enable_depth_peeling(number_of_peels=6)
                 self._shadows_on = False
                 p.render()
             return
@@ -1735,13 +1736,38 @@ class MainWindow(QtWidgets.QMainWindow):
         center = (b[::2] + b[1::2]) / 2
         size = max(10.0, float(np.max(b[1::2] - b[::2])))
         p.remove_all_lights()
-        p.add_light(pv.Light(position=tuple(center + vec * size * 3), focal_point=tuple(center), color="white",
-                             intensity=1.0 if el > 0 else 0.0, light_type="scene light"))
-        if not self._shadows_on:
-            p.disable_depth_peeling()
-            p.enable_shadows()
-            self._shadows_on = True
-        p.render()
+        if el > 0:
+            p.add_light(pv.Light(position=tuple(center + vec * size * 3), focal_point=tuple(center), color="white",
+                                 intensity=0.85, light_type="scene light"))
+        p.add_light(pv.Light(light_type="headlight", intensity=0.35 if el > 0 else 0.6))  # soft fill
+        self._shadows_on = True
+        self._sun_vec = vec if el > 0 else None
+        self.render_shadows()
+
+    def render_shadows(self, render=True):
+        """Shadows of the 3D blocks on the ground (exact for flat-roofed blocks)."""
+        self.plotter.remove_actor("shadows", render=False)
+        vec = getattr(self, "_sun_vec", None)
+        prj = self.project
+        if self._shadows_on and vec is not None and prj.buildings and prj.building_mesh is not None:
+            by_level = {}
+            for b in prj.buildings:
+                by_level.setdefault(round(b.base_z, 1), []).append(shadow_polygon(b.polygon, b.height, vec))
+            verts, faces, n0 = [], [], 0
+            for z, polys in by_level.items():
+                for poly in shapely.get_parts(shapely.union_all(polys)):
+                    if not isinstance(poly, Polygon) or poly.is_empty:
+                        continue
+                    tri = triangulate_polygon(poly)
+                    k = len(tri) * 3
+                    verts.append(np.column_stack([tri.reshape(-1, 2), np.full(k, z + 0.015)]))
+                    faces.append(np.arange(k).reshape(-1, 3) + n0)
+                    n0 += k
+            if verts:
+                self.plotter.add_mesh(poly_mesh(np.vstack(verts), np.vstack(faces)), color="black", opacity=0.45,
+                                      lighting=False, pickable=False, name="shadows", reset_camera=False)
+        if render:
+            self.plotter.render()
 
     def _place_sticker(self, pos, n, two_sided):
         row = self.lib_list.currentRow()
@@ -1907,14 +1933,21 @@ class MainWindow(QtWidgets.QMainWindow):
             "   Big projected coordinates are recentred automatically.\n\n"
             "2. Outlines: Extract outlines. Select wrong ones and delete them; fix heights if needed.\n"
             "   Build 3D blocks turns the outlines into a solid model (meshes can be decorated directly).\n\n"
-            "3. Stickers & Textures: add an image or a text sticker, choose 'Place sticker' and click a wall.\n"
-            "   With 'Rotate view' on, click a sticker to select it (then resize/rotate it) or click a building\n"
+            "3. Stickers: add an image or a text sticker, choose 'Place sticker' and click a wall.\n"
+            "   With 'Select' on, click a sticker to select it (then resize/rotate it) or click a building\n"
             "   to select it (Ctrl+click for more). With 'Move sticker' on, drag a sticker along the walls.\n"
             "   Surface material tiles a texture over walls or roofs (sizes in metres), on all buildings or\n"
             "   only the selected ones.\n\n"
             "4. Export: outlines to GeoJSON/DXF, the decorated model to GLB/OBJ, or a screenshot.\n\n"
-            "Mouse: left-drag rotate · right-drag / wheel zoom · middle-drag or Shift+left-drag pan.\n"
-            "Keys: Ctrl+Z / Ctrl+Y undo / redo · R reset view · T top view · P points · O outlines."))
+            "Modelling toolbar (File > New empty scene starts from nothing):\n"
+            "   Rectangle (R) / Polygon (L): click corners on the ground to draw a building.\n"
+            "   Push/Pull (U): drag a roof up/down, or a wall in/out.   Move (M) / Rotate (Q): drag a building.\n"
+            "   Measure (T): click two points.   Paint (B): click a wall or roof to give it the chosen material.\n"
+            "   Snap rounds to the grid and to existing corners (15° steps when rotating).\n"
+            "   5 · Sun: date, time and latitude for sunlight and shadows.\n\n"
+            "Mouse: left-drag orbit · right-drag / wheel zoom · middle-drag or Shift+left-drag pan.\n"
+            "Keys: Esc select / cancel · Enter finish polygon · Delete remove selection · Ctrl+Z / Ctrl+Y undo / redo\n"
+            "      Home reset view · V top view · P points · O outlines."))
 
     def dragEnterEvent(self, e):
         if e.mimeData().hasUrls():
@@ -2011,7 +2044,7 @@ def selftest(screenshot: str) -> int:
     print(f"click placed sticker {st.width:.2f} x {st.height:.2f} m, {len(st.decal.faces)} faces")
 
     # 2) real mouse drag in "Move sticker" mode: sticker follows, camera stays put
-    win.mode_group.button(2).setChecked(True)
+    win.set_mode("move")
     cam_before = np.array(cam.position)
     goal = target + np.array([*d, 0.0]) * 4.0
     QTest.mousePress(widget, Qt.LeftButton, Qt.NoModifier, qt_point(target))
@@ -2030,7 +2063,7 @@ def selftest(screenshot: str) -> int:
     print("undo/redo of the drag OK")
 
     # 3) real mouse click in "Rotate view" mode selects the building, then a per-building material
-    win.mode_group.button(0).setChecked(True)
+    win.set_mode("select")
     QTest.mouseClick(widget, Qt.LeftButton, Qt.NoModifier, qt_point(target - np.array([*d, 0.0]) * 6.0))
     settle()
     assert win._selected_building_ids() == [b.id], f"click selected {win._selected_building_ids()}, not {b.id}"
@@ -2072,6 +2105,88 @@ def selftest(screenshot: str) -> int:
     win.project.export_3d(tmp / "selftest.glb")
     win.project.save(tmp / "selftest.vynl")
     print(f"buildings: {[round(b.area) for b in win.project.buildings]}")
+
+    # 5) modelling tools in an empty scene, all driven by real mouse clicks and drags
+    def look(focal, offset=(30, -45, 35)):
+        cam.focal_point, cam.position, cam.up = focal, tuple(np.add(focal, offset)), (0, 0, 1)
+        win.plotter.reset_camera_clipping_range()
+        win.plotter.render()
+        settle()
+
+    def click(world):
+        QTest.mouseClick(widget, Qt.LeftButton, Qt.NoModifier, qt_point(np.asarray(world, float)))
+        settle()
+
+    def drag(a, b, steps=5):
+        a, b = np.asarray(a, float), np.asarray(b, float)
+        QTest.mousePress(widget, Qt.LeftButton, Qt.NoModifier, qt_point(a))
+        settle()
+        for t in np.linspace(0, 1, steps + 1)[1:]:
+            QTest.mouseMove(widget, qt_point(a + (b - a) * t))
+            settle()
+        QTest.mouseRelease(widget, Qt.LeftButton, Qt.NoModifier, qt_point(b))
+        settle()
+
+    def bounds():
+        return np.round(win.project.buildings[0].polygon.bounds, 2)
+
+    win.new_scene()
+    win.snap.setCurrentIndex(3)  # 1 m
+    look((6, 4, 0))
+    win.set_mode("rect")
+    click((0.2, -0.1, 0))
+    click((11.8, 8.1, 0))
+    assert len(win.project.buildings) == 1 and np.allclose(bounds(), (0, 0, 12, 8)), bounds()
+    assert abs(win.project.buildings[0].height - 6) < 1e-6
+    print("rectangle: 12 x 8 m building drawn by two clicks")
+
+    win.set_mode("pushpull")
+    drag((6, 4, 6), (6, 4, 10))
+    assert abs(win.project.buildings[0].height - 10) < 1e-6, win.project.buildings[0].height
+    drag((6, 0, 3), (6, -3, 3))
+    assert np.allclose(bounds(), (0, -3, 12, 8)), bounds()
+    print("push/pull: roof dragged to 10 m, south wall pushed out 3 m")
+
+    win.set_mode("movebld")
+    drag((6, 2.5, 10), (16, 2.5, 10))
+    assert np.allclose(bounds(), (10, -3, 22, 8)), bounds()
+    win.set_mode("rotatebld")
+    drag((20, 2.5, 10), (16, 6.5, 10))
+    assert np.allclose(bounds(), (10.5, -3.5, 21.5, 8.5)), bounds()
+    print("move 10 m east and rotate 90 degrees by dragging")
+
+    win.set_mode("tape")
+    click((0, -15, 0))
+    click((10, -15, 0))
+    dist = win.measurements[-1][2]
+    assert abs(dist - 10) < 0.25, dist
+    print(f"tape measure: {dist:.2f} m")
+
+    win.t_source.setCurrentText("Brick")
+    win.set_mode("paint")
+    click((16, 2.5, 10))
+    bid = win.project.buildings[0].id
+    assert win.project.building_textures[bid]["roof"].name == "Brick"
+    print("paint bucket: roof painted with Brick")
+
+    look((-15, 6, 0))
+    win.set_mode("poly")
+    for xy in [(-20, 0), (-10, 0), (-10, 6), (-14, 6), (-14, 12), (-20, 12), (-20, 0)]:
+        click((*xy, 0))
+    assert len(win.project.buildings) == 2 and abs(win.project.buildings[1].area - 96) < 1e-6
+    win.undo()
+    assert len(win.project.buildings) == 1
+    win.redo()
+    print("polygon: L-shaped 96 m² building drawn; undo/redo OK")
+
+    win.set_mode("select")
+    win.sun_on.setChecked(True)
+    win.sun_time.setValue(15 * 4)
+    win.reset_view()
+    settle()
+    assert win._shadows_on
+    win.grab().save(str(shot.with_name(shot.stem + "_modelling.png")))
+    print(f"sun: {win.sun_info.text()}")
     print(f"outputs in {tmp}")
     win.close()
     return 0
@@ -2094,4 +2209,3 @@ def main(argv=None) -> int:
         elif p.suffix.lower() in SUPPORTED_EXTS:
             win.open_data(str(p))
     return app.exec()
-                                                                                                            

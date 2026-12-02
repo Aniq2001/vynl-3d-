@@ -5,6 +5,7 @@ import math
 
 import numpy as np
 import shapely
+from shapely import affinity
 from shapely.geometry import Polygon, box
 from shapely.geometry.polygon import orient
 
@@ -109,6 +110,22 @@ def line_ray_param(line_point, line_dir, ray_origin, ray_dir) -> float:
 
 
 # =========================================================================== sun
+def shadow_polygon(poly: Polygon, height: float, sun_vec) -> Polygon:
+    """Shadow a flat-roofed block casts on the ground it stands on: the footprint swept along the sun rays."""
+    s = np.asarray(sun_vec, float)
+    if s[2] <= 1e-6 or height <= 0:
+        return Polygon()
+    off = -s[:2] * (height / s[2])
+    parts = [poly, affinity.translate(poly, off[0], off[1])]
+    for ring in [poly.exterior, *poly.interiors]:
+        c = np.asarray(ring.coords)[:, :2]
+        for p, q in zip(c[:-1], c[1:]):
+            quad = Polygon([p, q, q + off, p + off])
+            if quad.area > 1e-12:
+                parts.append(quad.buffer(0))
+    return shapely.union_all(parts)
+
+
 def sun_direction(latitude: float, day_of_year: int, solar_hour: float):
     """Unit vector towards the sun (x = east, y = north, z = up), elevation and azimuth in degrees.
 

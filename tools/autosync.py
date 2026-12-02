@@ -1,0 +1,175 @@
+"""Keep GitHub up to date: commit every change in this repository, pull, then push.
+
+Run by the "Vynl 3D GitHub auto-sync" scheduled task every few minutes:
+    pythonw tools/autosync.py [path-to-repo]
+
+Safety rules
+  * files listed in .gitignore are never synced (point clouds, exports, editor settings ...)
+  * files bigger than MAX_FILE_MB are skipped (GitHub refuses files over 100 MB)
+  * changes made on GitHub are pulled in before pushing; if the same lines were changed on
+    both sides, syncing pauses and GITHUB-SYNC-PAUSED.txt explains what to do. Nothing is lost.
+  * a log is kept in .git/autosync.log
+"""
+from __future__ import annotations
+
+import datetime as dt
+import os
+import subprocess
+import sys
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+
+MAX_FILE_MB = 50
+NOTE = "GITHUB-SYNC-PAUSED.txt"
+LOCK_STALE_S = 15 * 60
+NO_WINDOW = 0x08000000 if os.name == "nt" else 0  # no console flashing when run by the scheduler
+
+
+@dataclass
+class SyncResult:
+    committed: bool = False
+    pushed: bool = False
+    conflict: bool = False
+    skipped: list = field(default_factory=list)
+    message: str = ""
+
+
+class GitError(RuntimeError):
+    pass
+
+
+def _git(repo: Path, *args, check=True, timeout=180):
+    env = dict(os.environ, GIT_TERMINAL_PROMPT="0", GCM_INTERACTIVE="never")
+    r = subprocess.run(["git", *args], cwd=repo, capture_output=True, text=True, env=env,
+                       creationflags=NO_WINDOW, timeout=timeout)
+    if check and r.returncode != 0:
+        raise GitError(f"git {' '.join(args)} failed: {(r.stderr or r.stdout).strip()}")
+    return r
+
+
+def _log(repo: Path, text: str):
+    log = repo / ".git" / "autosync.log"
+    lines = log.read_text(encoding="utf-8").splitlines()[-999:] if log.exists() else []
+    lines.append(f"{dt.datetime.now():%Y-%m-%d %H:%M:%S}  {text}")
+    log.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def _write_note(repo: Path, text: str):
+    exclude = repo / ".git" / "info" / "exclude"  # keep the note itself out of git
+    exclude.parent.mkdir(parents=True, exist_ok=True)
+    current = exclude.read_text(encoding="utf-8") if exclude.exists() else ""
+    if NOTE not in current.splitlines():
+        exclude.write_text(current + ("" if current.endswith("\n") or not current else "\n") + NOTE + "\n",
+                           encoding="utf-8")
+    (repo / NOTE).write_text(text, encoding="utf-8")
+
+
+def _busy(repo: Path) -> str | None:
+    g = repo / ".git"
+    for name, what in (("rebase-merge", "a rebase"), ("rebase-apply", "a rebase"), ("MERGE_HEAD", "a merge"),
+                       ("CHERRY_PICK_HEAD", "a cherry-pick")):
+        if (g / name).exists():
+            return what
+    return None
+
+
+def _stage(repo: Path, max_mb: float) -> list:
+    """git add -A, then unstage files that are too big. Returns the skipped paths."""
+    _git(repo, "add", "-A")
+    out = _git(repo, "diff", "--cached", "--name-only", "--diff-filter=AM", "-z").stdout
+    skipped = []
+    for path in filter(None, out.split("\0")):
+        f = repo / path
+        if f.is_file() and f.stat().st_size > max_mb * 1024 * 1024:
+            _git(repo, "reset", "-q", "--", path)
+            skipped.append(path)
+    return skipped
+
+
+def _summary(names: list) -> str:
+    shown = ", ".join(names[:3])
+    return shown + (f" (+{len(names) - 3} more)" if len(names) > 3 else "")
+
+
+def sync(repo, max_mb: float = MAX_FILE_MB) -> SyncResult:
+    repo = Path(repo).resolve()
+    res = SyncResult()
+    what = _busy(repo)
+    if what:
+        res.message = f"paused: {what} is in progress"
+        return res
+
+    res.skipped = _stage(repo, max_mb)
+    staged = [n for n in _git(repo, "diff", "--cached", "--name-only").stdout.splitlines() if n]
+    if staged:
+        _git(repo, "commit", "-q", "-m", f"Auto-sync {dt.datetime.now():%Y-%m-%d %H:%M}: {_summary(staged)}")
+        res.committed = True
+
+    branch = _git(repo, "rev-parse", "--abbrev-ref", "HEAD").stdout.strip()
+    if branch == "HEAD":
+        res.message = "paused: not on a branch"
+        return res
+    has_upstream = _git(repo, "rev-parse", "--abbrev-ref", "@{u}", check=False).returncode == 0
+    if has_upstream:
+        _git(repo, "fetch", "-q", "origin")
+        ahead, behind = (int(x) for x in _git(repo, "rev-list", "--left-right", "--count", "HEAD...@{u}").stdout.split())
+        if behind:
+            r = _git(repo, "rebase", "--autostash", "@{u}", check=False)
+            if r.returncode != 0:
+                _git(repo, "rebase", "--abort", check=False)
+                res.conflict = True
+                res.message = "paused: the same lines were changed here and on GitHub"
+                _write_note(repo, (
+                    "Automatic GitHub sync is paused.\n\n"
+                    "The same part of a file was changed on this PC and on GitHub, so the sync did not guess\n"
+                    "which version to keep. Your local work is safe and committed on this PC.\n\n"
+                    "To fix it: open the Source Control panel in VS Code and run 'Pull', resolve the conflict\n"
+                    "markers, commit, and push. Syncing resumes by itself afterwards and this file goes away.\n\n"
+                    f"git said:\n{(r.stderr or r.stdout).strip()}\n"))
+                return res
+            ahead = int(_git(repo, "rev-list", "--count", "@{u}..HEAD").stdout.strip())
+        if ahead:
+            _git(repo, "push", "-q", "origin", f"HEAD:{branch}")
+            res.pushed = True
+    elif res.committed or _git(repo, "rev-list", "--count", "HEAD").stdout.strip() != "0":
+        _git(repo, "push", "-q", "-u", "origin", branch)
+        res.pushed = True
+
+    (repo / NOTE).unlink(missing_ok=True)
+    parts = []
+    if res.committed:
+        parts.append(f"committed {_summary(staged)}")
+    if res.pushed:
+        parts.append("pushed")
+    if res.skipped:
+        parts.append(f"skipped (over {max_mb:g} MB): {', '.join(res.skipped)}")
+    res.message = "; ".join(parts) or "up to date"
+    return res
+
+
+def run(repo) -> SyncResult:
+    """sync() with a lock (no overlapping runs), logging and a note on errors. Never raises."""
+    repo = Path(repo).resolve()
+    lock = repo / ".git" / "autosync.lock"
+    try:
+        if lock.exists() and time.time() - lock.stat().st_mtime < LOCK_STALE_S:
+            return SyncResult(message="skipped: another sync is running")
+        lock.write_text(str(os.getpid()))
+        try:
+            res = sync(repo)
+        finally:
+            lock.unlink(missing_ok=True)
+    except Exception as e:  # network down, signed out, ...
+        res = SyncResult(message=f"error: {e}")
+        _write_note(repo, "Automatic GitHub sync could not finish. It retries by itself every few minutes.\n\n"
+                          f"Last error:\n{e}\n\nIf this keeps happening, you may need to sign in to GitHub again:\n"
+                          "push once from VS Code's Source Control panel and accept the sign-in window.\n")
+    if res.message != "up to date":
+        _log(repo, res.message)
+    return res
+
+
+if __name__ == "__main__":
+    target = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(__file__).resolve().parent.parent
+    print(run(target).message)

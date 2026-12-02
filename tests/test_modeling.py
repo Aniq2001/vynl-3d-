@@ -90,6 +90,30 @@ def test_closest_point_on_a_vertical_line_to_a_ray():
     assert t == pytest.approx(7)
 
 
+# ---------------------------------------------------------------- shadows
+def test_shadow_of_a_block_with_the_sun_45_degrees_up_in_the_south():
+    sun = np.array([0, -1, 1]) / np.sqrt(2)  # from the south, 45° high
+
+    shadow = modeling.shadow_polygon(box(0, 0, 10, 10), height=10, sun_vec=sun)
+
+    assert shadow.bounds == pytest.approx((0, 0, 10, 20))  # 10 m tall -> 10 m long shadow to the north
+    assert shadow.area == pytest.approx(200)
+
+
+def test_shadow_of_an_l_shape_is_the_swept_footprint():
+    l_shape = Polygon([(0, 0), (10, 0), (10, 4), (4, 4), (4, 10), (0, 10)])
+    sun = np.array([-1, 0, 1]) / np.sqrt(2)  # from the west: shadow goes east
+
+    shadow = modeling.shadow_polygon(l_shape, height=2, sun_vec=sun)
+
+    assert shadow.bounds == pytest.approx((0, 0, 12, 10))
+    assert shadow.contains(l_shape.buffer(-0.01))
+
+
+def test_no_shadow_when_the_sun_is_down():
+    assert modeling.shadow_polygon(box(0, 0, 5, 5), 10, np.array([0, 1, -0.2])).is_empty
+
+
 # ---------------------------------------------------------------- sun
 def test_sun_is_overhead_at_the_equator_at_noon_on_the_equinox():
     _vec, elevation, _az = modeling.sun_direction(latitude=0, day_of_year=80, solar_hour=12)

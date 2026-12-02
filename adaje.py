@@ -10,3 +10,7 @@ if vynl3d is not None:
 else:
     print("vynl3d is not available.")
 monyet file tok
+apahal 
+gg
+ashton gay
+hush hushb 

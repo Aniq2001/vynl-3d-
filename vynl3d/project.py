@@ -8,11 +8,13 @@ from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 
 import numpy as np
-from shapely import wkt
+import shapely
+from shapely import affinity, wkt
 
 from . import export as exp
 from .loaders import MeshModel, PointCloud, load_file
-from .outlines import (FLOOR, ROOF, WALL, Building, BuildingMesh, OutlineParams, extrude_buildings,
+from .modeling import edge_geometry, push_pull_polygon, rotate_xy
+from .outlines import (FLOOR, ROOF, WALL, Building, BuildingMesh, GroundModel, OutlineParams, extrude_buildings,
                        outlines_from_mesh, outlines_from_points)
 from .texturing import Decal, box_uv, make_decal, surface_kinds
 
@@ -34,6 +36,7 @@ class Sticker:
     rotation: float = 0.0
     opacity: float = 1.0
     two_sided: bool = False
+    building_id: int | None = None  # the building it is stuck on: moves, turns and goes away with it
     decal: Decal | None = field(default=None, repr=False)
 
 
@@ -95,6 +98,7 @@ class Project:
         self.sticker_offset = 0.01  # metres in front of the surface
         self._undo: list[dict] = []
         self._redo: list[dict] = []
+        self._ground: GroundModel | None = None  # terrain of a loaded scan, for drawing new buildings
 
     # ------------------------------------------------------------------ undo / redo
     def _state(self) -> dict:
@@ -167,9 +171,39 @@ class Project:
         self.stickers = []
         self.textures = {}
         self.building_textures = {}
+        self._ground = None
         self._undo.clear()
         self._redo.clear()
         return self.data
+
+    def new_scene(self):
+        """Start from nothing: an empty modelling scene to draw buildings in."""
+        self.data = None
+        self.source = None
+        self.offset = np.zeros(3)
+        self.buildings = []
+        self.building_mesh = extrude_buildings([])
+        self.stickers = []
+        self.textures = {}
+        self.building_textures = {}
+        self._ground = None
+        self._undo.clear()
+        self._redo.clear()
+
+    def ground_z(self, xy=None) -> float:
+        """Ground height for new buildings: the scanned terrain if there is a point cloud."""
+        if self.is_point_cloud:
+            if self._ground is None:
+                p, pts, cls = self.outline_params, self.data.points, self.data.classification
+                ground_pts = pts[cls == 2] if cls is not None and np.count_nonzero(cls == 2) >= 10 else pts
+                self._ground = GroundModel(ground_pts, pts[:, :2], p.ground_cell, p.max_building_size)
+            xy = self.data.points[:, :2].mean(axis=0) if xy is None else np.asarray(xy, float)[:2]
+            return float(self._ground.sample(xy[None, :])[0])
+        if self.buildings:
+            return float(min(b.base_z for b in self.buildings))
+        if self.is_mesh:
+            return float(self.data.combined()[0][:, 2].min())
+        return 0.0
 
     # ------------------------------------------------------------------ outlines
     def extract_outlines(self, params: OutlineParams | None = None, mesh_method: str = "footprint",
@@ -187,6 +221,8 @@ class Project:
             self.buildings = outlines_from_mesh(v, f, method=mesh_method, section_height=section_height,
                                                 regularize=mesh_regularize, angle_tol=p.angle_tol)
         self.building_textures = {}
+        for st in self.stickers:
+            st.building_id = self._building_near(st.center)
         if self.building_mesh is not None:
             self._rebuild()
         return self.buildings
@@ -195,10 +231,94 @@ class Project:
         ids = set(ids)
         self.checkpoint()
         self.buildings = [b for b in self.buildings if b.id not in ids]
+        self.stickers = [st for st in self.stickers if st.building_id not in ids]
         for bid in ids:
             self.building_textures.pop(bid, None)
         if self.building_mesh is not None:
             self._rebuild()
+
+    def building(self, bid: int) -> Building | None:
+        return next((b for b in self.buildings if b.id == bid), None)
+
+    def _building_near(self, point, tol: float = 0.2) -> int | None:
+        if not self.buildings:
+            return None
+        pt = shapely.Point(float(point[0]), float(point[1]))
+        best = min(self.buildings, key=lambda b: b.polygon.distance(pt))
+        return best.id if best.polygon.distance(pt) <= tol else None
+
+    # ------------------------------------------------------------------ modelling tools
+    def add_building(self, polygon, height: float, base_z: float | None = None, checkpoint: bool = True):
+        """Draw a new building (footprint + height); it stands on the ground unless *base_z* is given."""
+        if polygon.is_empty or polygon.area <= 0:
+            raise ValueError("A building needs a footprint with some area.")
+        if checkpoint:
+            self.checkpoint()
+        c = polygon.representative_point()
+        base = self.ground_z((c.x, c.y)) if base_z is None else float(base_z)
+        b = Building(polygon=shapely.geometry.polygon.orient(polygon, 1.0), base_z=base, roof_z=base + float(height),
+                     id=max((x.id for x in self.buildings), default=0) + 1)
+        self.buildings.append(b)
+        self._rebuild()
+        return b
+
+    def building_pose(self, ids) -> dict:
+        """Copy of buildings and their stickers; pass it as *base* to drag tools so steps don't add up."""
+        ids = {int(i) for i in ids}
+        return {"buildings": {b.id: replace(b) for b in self.buildings if b.id in ids},
+                "stickers": {i: (np.array(st.center, float), np.array(st.normal, float))
+                             for i, st in enumerate(self.stickers) if st.building_id in ids}}
+
+    def _apply_pose(self, base, poly_fn, sticker_fn):
+        for i, b in enumerate(self.buildings):
+            if b.id in base["buildings"]:
+                b0 = base["buildings"][b.id]
+                self.buildings[i] = replace(b0, polygon=poly_fn(b0))
+        for i, (c, n) in base["stickers"].items():
+            if i < len(self.stickers):
+                self.stickers[i].center, self.stickers[i].normal = sticker_fn(c.copy(), n.copy())
+        self._rebuild()
+
+    def move_buildings(self, ids, dx: float, dy: float, checkpoint: bool = True, base=None):
+        if checkpoint:
+            self.checkpoint()
+        base = base or self.building_pose(ids)
+        self._apply_pose(base, lambda b: affinity.translate(b.polygon, dx, dy),
+                         lambda c, n: (c + np.array([dx, dy, 0.0]), n))
+
+    def rotate_buildings(self, ids, angle_deg: float, origin=None, checkpoint: bool = True, base=None):
+        """Turn buildings about *origin* (default: the middle of their footprints)."""
+        if checkpoint:
+            self.checkpoint()
+        base = base or self.building_pose(ids)
+        if origin is None:
+            ctr = shapely.union_all([b.polygon for b in base["buildings"].values()]).centroid
+            origin = (ctr.x, ctr.y)
+        origin = (float(origin[0]), float(origin[1]))
+
+        def turn_sticker(c, n):
+            c[:2] = rotate_xy(c[None, :2], angle_deg, origin)[0]
+            n[:2] = rotate_xy(n[None, :2], angle_deg, (0.0, 0.0))[0]
+            return c, n
+
+        self._apply_pose(base, lambda b: affinity.rotate(b.polygon, angle_deg, origin=origin), turn_sticker)
+
+    def push_pull_wall(self, bid: int, ring: int, edge: int, distance: float, checkpoint: bool = True, base=None):
+        """Push one wall out (distance > 0) or pull it in; stickers on that wall move with it."""
+        base = base or self.building_pose([bid])
+        b0 = base["buildings"][bid]
+        new_poly = push_pull_polygon(b0.polygon, ring, edge, distance)  # raises before anything changes
+        if checkpoint:
+            self.checkpoint()
+        p, q, n = edge_geometry(b0.polygon, ring, edge)
+        seg = shapely.LineString([p, q])
+
+        def move_sticker(c, nn):
+            if seg.distance(shapely.Point(c[0], c[1])) < 0.05 and float(np.dot(nn[:2], n)) > 0.9:
+                c[:2] += n * distance
+            return c, nn
+
+        self._apply_pose(base, lambda b: new_poly, move_sticker)
 
     def set_building_height(self, bid: int, height: float, checkpoint: bool = True):
         if checkpoint:
@@ -247,6 +367,7 @@ class Project:
         st = Sticker(name=name, image=image, center=np.asarray(center, float), normal=np.asarray(normal, float),
                      width=float(width), height=float(height), rotation=float(rotation), opacity=float(opacity),
                      two_sided=bool(two_sided))
+        st.building_id = self._building_near(st.center)
         st.decal = self._decal_for(st)
         if len(st.decal.faces) == 0:
             raise ValueError("Nothing to stick to there. Click straight onto a wall or roof.")
@@ -428,7 +549,7 @@ class Project:
                 doc["stickers"].append({"name": st.name, "file": fn, "center": st.center.tolist(),
                                         "normal": st.normal.tolist(), "width": st.width, "height": st.height,
                                         "rotation": st.rotation, "opacity": st.opacity,
-                                        "two_sided": st.two_sided})
+                                        "two_sided": st.two_sided, "building_id": st.building_id})
             z.writestr("project.json", json.dumps(doc, indent=1))
 
     @classmethod
@@ -461,7 +582,8 @@ class Project:
             for s in doc.get("stickers", []):
                 st = Sticker(name=s["name"], image=_png_array(z.read(s["file"])), center=np.asarray(s["center"]),
                              normal=np.asarray(s["normal"]), width=s["width"], height=s["height"],
-                             rotation=s["rotation"], opacity=s["opacity"], two_sided=s.get("two_sided", False))
+                             rotation=s["rotation"], opacity=s["opacity"], two_sided=s.get("two_sided", False),
+                             building_id=s.get("building_id"))
                 prj.stickers.append(st)
         prj._refresh_stickers()
         return prj

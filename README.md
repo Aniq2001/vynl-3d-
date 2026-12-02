@@ -3,6 +3,7 @@
 Desktop app that turns **LAS/LAZ point clouds, `.bin` LiDAR scans and OBJ meshes** into **building outlines**,
 builds simple 3D buildings from them, lets you **model buildings** with push/pull style tools, and **put stickers
 and textures on the 3D buildings**.
+Outlines already drawn and saved in **CloudCompare / Cloud Mapper (`.bin`)** open straight as 3D blocks, ready for stickers.
 
 ## Install and run
 
@@ -12,8 +13,9 @@ python -m vynl3d
 ```
 
 Or double-click **`Vynl 3D.bat`** (you can also drop a data file onto it).
-No data yet? Use **File → Generate demo files** to make a demo `.las`, `.bin` and `.obj`, or
-**File → New empty scene** to draw buildings from scratch.
+No data yet? Use **File → Generate demo files** to make a demo `.las`, `.bin`, `.obj` and a CloudCompare outline
+file `demo_outlines.bin`, or **File → New empty scene** to draw buildings from scratch.
+Both Open buttons accept every format, projects (`.vynl`) included.
 
 ## Workflow
 
@@ -50,7 +52,15 @@ Keys: **Ctrl+Z / Ctrl+Y** undo / redo · **Delete** removes the selection · **H
 
 * **`.las` / `.laz`**: uses class 6 (building) and class 2 (ground) when the file is classified; otherwise finds ground
   itself and keeps things that stand above it. Trees are removed using multi-return info and a "flat surfaces" test.
-* **`.bin`**: raw binary points: float32 X Y Z I (KITTI/Velodyne), float32 X Y Z, float64 X Y Z or X Y Z I.
+* **`.bin` from CloudCompare / Cloud Mapper** (recognised automatically):
+  * **Saved building outlines** open as 3D blocks you can sticker right away, and the lines are drawn as saved.
+    * Cloud Mapper outlines use their Base Z / Eave Z metadata, cut out courtyards and stack towers on the roof.
+    * PostTerra outlines use the ground outline and the roof edge, and add the upper roof parts and columns.
+    * Any other closed, level polylines become footprints, with heights taken from the saved scan if there is one.
+  * A scan or GLB mesh saved in the same file is shown too. A textured mesh can take stickers directly; use
+    *Build 3D blocks* to sticker the outlines instead.
+  * Files with only a mesh or only points open like any other mesh or point cloud.
+* **`.bin`** (other): raw binary points: float32 X Y Z I (KITTI/Velodyne), float32 X Y Z, float64 X Y Z or X Y Z I.
 * **`.obj`, `.ply`, `.stl`, `.glb/.gltf`, `.off`**: meshes (textures kept for display/export). A PLY with only
   vertices is treated as a point cloud. Meshes can be decorated directly; *Build 3D blocks* is optional.
 * **`.xyz` / `.pts`**: text point clouds (X Y Z [R G B]).
@@ -78,11 +88,11 @@ the scanned ground.
 ## Development
 
 ```
-python -m pytest -p no:anyio          # 102 tests: loaders, outlines, stickers, export, project, undo, modelling, sync
+python -m pytest -p no:anyio          # 110 tests: loaders, CloudCompare BIN, outlines, stickers, export, project, undo, modelling, sync
 python -m vynl3d --selftest out.png   # drives the real window with real mouse clicks/drags and saves screenshots
 ```
 
-Code: `vynl3d/loaders.py` (file reading) · `outlines.py` (footprints, regularisation, extrusion) ·
-`modeling.py` (push/pull, snapping, picking rays, sun and shadows) · `texturing.py` (decals, tiling, presets, text) ·
-`export.py` · `project.py` (job state, undo, modelling operations, save/open) · `gui.py` ·
-`tools/autosync.py` (GitHub auto-sync).
+Code: `vynl3d/loaders.py` (file reading) · `ccbin.py` (CloudCompare BIN reader/writer) · `outlines.py` (footprints,
+regularisation, extrusion) · `modeling.py` (push/pull, snapping, picking rays, sun and shadows) ·
+`texturing.py` (decals, tiling, presets, text) · `export.py` · `project.py` (job state, undo, modelling operations,
+save/open) · `gui.py` · `tools/autosync.py` (GitHub auto-sync).

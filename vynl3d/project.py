@@ -381,6 +381,8 @@ class Project:
             self.checkpoint()
         for k, v in changes.items():
             setattr(st, k, np.array(v, float) if k in ("center", "normal") else v)
+        if "center" in changes:
+            st.building_id = self._building_near(st.center)
         st.decal = self._decal_for(st)
         return st
 

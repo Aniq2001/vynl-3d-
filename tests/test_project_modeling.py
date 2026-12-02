@@ -66,6 +66,15 @@ def test_a_sticker_remembers_its_building(house):
     assert st.building_id == b.id
 
 
+def test_a_sticker_moved_onto_another_building_belongs_to_it(house):
+    scene, _b, st = house
+    other = scene.add_building(box(20, 0, 30, 6), height=8)
+
+    scene.update_sticker(st, center=(25, 0, 4))
+
+    assert st.building_id == other.id
+
+
 def test_deleting_a_building_deletes_its_stickers(house):
     scene, b, _st = house
 

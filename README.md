@@ -7,7 +7,7 @@ builds simple 3D buildings from them, and lets you **put stickers and textures o
 
 ```
 python -m pip install -r requirements.txt
-python vynl.py
+python -m vynl3d
 ```
 
 Or double-click **`Vynl 3D.bat`** (you can also drop a data file onto it).
@@ -55,7 +55,7 @@ coordinates; 3D exports do when *Use real-world coordinates* is ticked.
 
 ```
 python -m pytest -p no:anyio        # 63 tests for loaders, outlines, stickers, export, project, undo
-python vynl.py --selftest out.png   # drives the real window with real mouse clicks/drags and saves screenshots
+python -m vynl3d --selftest out.png   # drives the real window with real mouse clicks/drags and saves screenshots
 ```
 
 Code: `vynl3d/loaders.py` (file reading) · `outlines.py` (footprints, regularisation, extrusion) ·

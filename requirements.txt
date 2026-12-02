@@ -1,0 +1,11 @@
+numpy
+scipy
+shapely>=2.1
+contourpy
+trimesh
+laspy[lazrs]
+pillow
+pyvista
+pyvistaqt
+PySide6
+pytest

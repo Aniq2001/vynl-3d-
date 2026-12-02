@@ -1,0 +1,21 @@
+[project]
+name = "vynl3d"
+version = "0.1.0"
+description = "Building outlines from LAS/BIN/OBJ and stickers/textures on 3D buildings"
+requires-python = ">=3.10"
+dependencies = [
+    "numpy",
+    "scipy",
+    "shapely>=2.1",
+    "contourpy",
+    "trimesh",
+    "laspy[lazrs]",
+    "pillow",
+    "pyvista",
+    "pyvistaqt",
+    "PySide6",
+]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]

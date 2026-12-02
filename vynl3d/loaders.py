@@ -5,7 +5,7 @@ Projected coordinates (UTM etc.) are recentred so the 3D viewer keeps precision.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import numpy as np
@@ -59,6 +59,19 @@ class MeshModel:
         if not verts:
             return np.zeros((0, 3)), np.zeros((0, 3), dtype=np.int64)
         return np.vstack(verts), np.vstack(faces).astype(np.int64)
+
+
+@dataclass
+class OutlineFile:
+    """Outlines saved in a CloudCompare / Cloud Mapper BIN, plus the scan and mesh saved with them."""
+
+    lines: list  # ccbin.Polyline, local coordinates
+    buildings: list  # outlines.Building made from the lines, local coordinates
+    offset: np.ndarray = field(default_factory=lambda: np.zeros(3))
+    cloud: PointCloud | None = None
+    mesh: MeshModel | None = None
+    layout: str = ""  # "Cloud Mapper", "PostTerra" or "Polylines"
+    source: str = ""
 
 
 # --------------------------------------------------------------------------- helpers
@@ -228,14 +241,116 @@ def load_mesh(path, up_axis: str = "auto"):
     return MeshModel(parts=parts, offset=off, source=str(path))
 
 
+# --------------------------------------------------------------------------- CloudCompare BIN
+def _png_to_array(png: bytes) -> np.ndarray | None:
+    import io
+
+    from PIL import Image
+
+    try:
+        with Image.open(io.BytesIO(png)) as im:
+            return np.asarray(im.convert("RGBA")).copy()
+    except Exception:
+        return None
+
+
+def _cc_mesh_parts(mesh, offset) -> list:
+    """Split a CloudCompare mesh into one MeshPart per material (textured parts get per-corner UVs)."""
+    V = mesh.vertices - offset
+    F = mesh.triangles
+    mat = mesh.tri_materials if mesh.tri_materials is not None and len(mesh.tri_materials) == len(F) \
+        else np.full(len(F), -1)
+    tex_ok = mesh.uv is not None and mesh.tri_texcoords is not None and len(mesh.tri_texcoords) == len(F)
+    parts = []
+    for mi in np.unique(mat):
+        sel = mat == mi
+        mtl = mesh.materials[mi] if 0 <= mi < len(mesh.materials) else None
+        color = tuple(int(round(c * 255)) for c in mtl["diffuse"][:3]) if mtl else None
+        png = mesh.textures.get(mtl["texture"]) if mtl and mtl.get("texture") else None
+        image = _png_to_array(png) if png is not None and tex_ok else None
+        name = f"{mesh.name}_{mtl['name']}" if mtl else mesh.name
+        faces = F[sel]
+        if image is not None:
+            tc = mesh.tri_texcoords[sel]
+            good = ((tc >= 0) & (tc < len(mesh.uv))).all(axis=1)
+            faces, tc = faces[good], tc[good]
+            key = faces.ravel() * (len(mesh.uv) + 1) + tc.ravel()  # one vertex per (position, UV) pair
+            uniq, inv = np.unique(key, return_inverse=True)
+            vi, ti = uniq // (len(mesh.uv) + 1), uniq % (len(mesh.uv) + 1)
+            parts.append(MeshPart(vertices=V[vi], faces=inv.reshape(-1, 3).astype(np.int64),
+                                  uv=mesh.uv[ti].astype(np.float64), image=image, color=color, name=name))
+        else:
+            used, inv = np.unique(faces.ravel(), return_inverse=True)
+            if color is None and mesh.vertex_colors is not None:
+                color = tuple(int(c) for c in np.median(mesh.vertex_colors[used], axis=0))
+            parts.append(MeshPart(vertices=V[used], faces=inv.reshape(-1, 3).astype(np.int64), color=color,
+                                  name=name))
+    return parts
+
+
+def _cc_point_cloud(node, offset, source) -> PointCloud:
+    sf = node.scalar_fields
+
+    def field_of(*names, dtype=np.uint8):
+        for n in names:
+            if n in sf and len(sf[n]) == len(node.points):
+                return np.nan_to_num(sf[n]).astype(dtype)
+        return None
+
+    return PointCloud(points=node.global_points() - offset, offset=offset,
+                      classification=field_of("Classification"),
+                      colors=None if node.colors is None else np.ascontiguousarray(node.colors),
+                      return_number=field_of("Return Number", "Return number"),
+                      number_of_returns=field_of("Number Of Returns", "Number of returns"),
+                      source=str(source))
+
+
+def load_cc_bin(path):
+    """Load a CloudCompare / Cloud Mapper BIN.
+
+    Saved outlines give an OutlineFile (with the scan and the mesh from the same file, if any).
+    A file with only a mesh gives a MeshModel, one with only points a PointCloud.
+    """
+    from .ccbin import meshes_of, polylines_of, read_cc_bin, scan_clouds
+    from .outlines import outlines_from_polylines
+
+    root = read_cc_bin(path)
+    lines, meshes, clouds = polylines_of(root), meshes_of(root), scan_clouds(root)
+    sample = [p.points for p in lines] + [m.vertices[::max(1, len(m.vertices) // 10000)] for m in meshes]
+    if clouds:
+        sample.append(clouds[0].global_points()[::max(1, clouds[0].point_count // 10000)])
+    if not sample:
+        raise ValueError(f"{Path(path).name} has no outlines, meshes or points that can be shown.")
+    off = _recentre_offset(np.vstack(sample))
+
+    cloud = _cc_point_cloud(clouds[0], off, path) if clouds else None
+    mesh = None
+    if meshes:
+        parts = [part for m in meshes for part in _cc_mesh_parts(m, off)]
+        mesh = MeshModel(parts=parts, offset=off, source=str(path)) if parts else None
+    if lines:
+        local = [replace(p, points=p.points - off) for p in lines]
+        buildings, layout = outlines_from_polylines(local, offset=off, cloud=cloud)
+        return OutlineFile(lines=local, buildings=buildings, offset=off, cloud=cloud, mesh=mesh, layout=layout,
+                           source=str(path))
+    if mesh is not None:
+        return mesh
+    return cloud
+
+
 # --------------------------------------------------------------------------- entry point
 def load_file(path, up_axis: str = "auto", bin_layout: str = "auto"):
-    """Load any supported file. Returns a PointCloud or a MeshModel."""
+    """Load any supported file. Returns a PointCloud, a MeshModel or (CloudCompare BIN with outlines) an
+    OutlineFile."""
     path = Path(path)
     ext = path.suffix.lower()
     if ext in (".las", ".laz"):
         return load_las(path)
     if ext == ".bin":
+        from .ccbin import is_cc_bin
+
+        if is_cc_bin(path):
+            return load_cc_bin(path)
         return load_bin(path, bin_layout)
     if ext in (".xyz", ".pts"):
         return load_xyz_text(path)

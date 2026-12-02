@@ -112,8 +112,41 @@ def _colors_for(points, cls):
     return col
 
 
+DEMO_ORIGIN = np.array([500000.0, 4100000.0, 120.0])  # pretend UTM coordinates
+
+
+def write_demo_outline_bin(path, origin=DEMO_ORIGIN):
+    """A CloudCompare BIN laid out like Cloud Mapper's building outlines.
+
+    One closed polyline per building (metadata Base Z / Eave Z / Roof Z), the courtyard as a
+    child polyline, and a tower standing on the first building's roof.
+    """
+    from .ccbin import write_cc_bin
+
+    def ring(coords, z):
+        xy = np.asarray(coords)[:-1]  # shapely repeats the first point; CloudCompare closes the loop itself
+        return np.column_stack([xy, np.full(len(xy), z)]) + origin
+
+    items = []
+    for i, (poly, h) in enumerate(demo_footprints(), start=1):
+        eave = h - 1.5
+        meta = {"Building ID": i, "Base Z": float(origin[2]), "Eave Z": float(origin[2] + eave),
+                "Roof Z": float(origin[2] + h), "Height (m)": h, "Area (m2)": round(poly.area, 1)}
+        children = [("polyline", (f"Courtyard {k}", {}, ring(hole.coords, eave), True, (0, 200, 255)))
+                    for k, hole in enumerate(poly.interiors, start=1)]
+        if i == 1:
+            c = poly.centroid
+            sq = box(c.x - 2, c.y - 2, c.x + 2, c.y + 2).exterior.coords
+            tower = np.vstack([ring(sq, eave), ring(sq, eave + 8.0)])
+            children.append(("polyline", ("Building 1 tower 1 (on the roof)", {}, tower, False, (255, 120, 0))))
+        items.append(("polyline", (f"Building {i} ({poly.area:.0f} m², {h:.1f} m high)", meta,
+                                   ring(poly.exterior.coords, eave), True, (255, 210, 31), children)))
+    write_cc_bin(path, ("group", ("Buildings", {}, items)))
+    return Path(path)
+
+
 def write_demo_files(folder) -> dict:
-    """Write demo.las, demo_kitti.bin and demo_buildings.obj into *folder*."""
+    """Write demo.las, demo_kitti.bin, demo_buildings.obj and demo_outlines.bin into *folder*."""
     import laspy
     import trimesh
 
@@ -124,7 +157,7 @@ def write_demo_files(folder) -> dict:
     folder.mkdir(parents=True, exist_ok=True)
     fps = demo_footprints()
     pts, cls, rn, nr = make_point_cloud(fps, trees=DEMO_TREES)
-    world = pts + np.array([500000.0, 4100000.0, 120.0])  # pretend UTM coordinates
+    world = pts + DEMO_ORIGIN
 
     header = laspy.LasHeader(point_format=3, version="1.2")
     header.offsets = world.min(axis=0)
@@ -147,4 +180,5 @@ def write_demo_files(folder) -> dict:
     bm = extrude_buildings(blds)
     obj_path = folder / "demo_buildings.obj"
     trimesh.Trimesh(z_up_to_y_up(bm.vertices), bm.faces, process=True).export(obj_path)
-    return {"las": las_path, "bin": bin_path, "obj": obj_path}
+    outline_path = write_demo_outline_bin(folder / "demo_outlines.bin")
+    return {"las": las_path, "bin": bin_path, "obj": obj_path, "outlines": outline_path}

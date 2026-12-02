@@ -21,7 +21,7 @@ from pyvistaqt import QtInteractor
 from shapely.geometry import Polygon
 
 from . import demo_data
-from .loaders import SUPPORTED_EXTS, PointCloud, load_file
+from .loaders import SUPPORTED_EXTS, OutlineFile, PointCloud, load_file
 from .modeling import (edge_geometry, line_ray_param, nearest_edge, ray_plane_z, rectangle, shadow_polygon,
                        snap_point, sun_direction)
 from .outlines import ROOF, WALL, OutlineParams, triangulate_polygon
@@ -31,7 +31,14 @@ from .texturing import PRESETS, load_image, preset_texture, text_image
 APP_NAME = "Vynl 3D"
 MAX_DISPLAY_POINTS = 3_000_000
 IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff", ".webp", ".gif"}
-DATA_FILTER = "3D data (*.las *.laz *.bin *.obj *.ply *.stl *.glb *.gltf *.off *.xyz *.pts);;All files (*)"
+_POINT_GLOBS = "*.las *.laz *.bin *.xyz *.pts"
+_MESH_GLOBS = "*.obj *.ply *.stl *.glb *.gltf *.off"
+# one filter for every Open dialog: projects and data files can be opened from either button
+OPEN_FILTER = (f"All supported files (*.vynl {_POINT_GLOBS} {_MESH_GLOBS});;"
+               "Vynl 3D project (*.vynl);;"
+               f"Point clouds, CloudCompare / Cloud Mapper BIN ({_POINT_GLOBS});;"
+               f"Meshes ({_MESH_GLOBS});;"
+               "All files (*)")
 IMAGE_FILTER = "Images (*.png *.jpg *.jpeg *.bmp *.tif *.tiff *.webp *.gif)"
 
 CLASS_COLORS = np.full((256, 3), 170, np.uint8)
@@ -45,6 +52,11 @@ CLASS_COLORS[9] = (60, 120, 220)  # water
 STEP_HINTS = {
     "start": "Step 1 · Open a LAS / BIN / OBJ file (or File → Generate demo files)",
     "loaded": "Step 2 · Outlines tab → Extract outlines",
+    "outline_file": "Outlines loaded from the file as 3D blocks · Stickers & Textures tab → add a sticker, "
+                    "then click a wall",
+    "outline_file_mesh": "Outlines + mesh loaded · put stickers straight on the mesh, or Outlines tab → "
+                         "Build 3D blocks to sticker the outlines",
+    "outline_file_empty": "No buildings could be made from the lines in this file",
     "outlines": "Step 3 · Check the outlines, delete the wrong ones, then Build 3D blocks",
     "model": "Click a building or sticker to select it · draw and edit with the toolbar · decorate in the Stickers tab",
     "empty": "Empty scene · Rectangle (R) or Polygon (L) to draw a building, then Push/Pull (U) its roof",
@@ -119,8 +131,21 @@ def lines_mesh(polylines) -> pv.PolyData:
         pts.append(pl)
         cells.append(np.concatenate([[n], np.arange(base, base + n)]))
         base += n
-    m = pv.PolyData(np.vstack(pts))
-    m.lines = np.concatenate(cells)
+    # lines only: building PolyData from bare points would add a vertex cell per point as well
+    return pv.PolyData(np.vstack(pts), lines=np.concatenate(cells))
+
+
+def saved_lines_mesh(lines) -> pv.PolyData:
+    """Polylines from a CloudCompare file, closed ones closed, each in its saved colour."""
+    polys, colors = [], []
+    for ln in lines:
+        pts = ln.points
+        if len(pts) < 2:
+            continue
+        polys.append(np.vstack([pts, pts[:1]]) if ln.closed and len(pts) > 2 else pts)
+        colors.append(ln.color if ln.color is not None else (255, 210, 31))
+    m = lines_mesh(polys)
+    m.cell_data["rgb"] = np.asarray(colors, np.uint8)
     return m
 
 
@@ -330,7 +355,7 @@ class MainWindow(QtWidgets.QMainWindow):
     def _data_tab(self):
         w = QtWidgets.QWidget()
         v = QtWidgets.QVBoxLayout(w)
-        b = QtWidgets.QPushButton("Open LAS / BIN / OBJ…")
+        b = QtWidgets.QPushButton("Open LAS / BIN / OBJ / project…")
         b.setMinimumHeight(36)
         b.clicked.connect(lambda: self.open_data())
         v.addWidget(b)
@@ -347,6 +372,8 @@ class MainWindow(QtWidgets.QMainWindow):
         for label, key in [("Auto detect", "auto"), ("float32 X Y Z I (KITTI / Velodyne)", "xyzi_f4"),
                            ("float32 X Y Z", "xyz_f4"), ("float64 X Y Z", "xyz_f8"), ("float64 X Y Z I", "xyzi_f8")]:
             self.bin_layout.addItem(label, key)
+        self.bin_layout.setToolTip("For raw .bin scans. CloudCompare / Cloud Mapper .bin files (outlines, "
+                                   "meshes, clouds) are recognised automatically.")
         f.addRow("Up axis", self.up_axis)
         f.addRow(".bin layout", self.bin_layout)
         v.addWidget(g)
@@ -681,7 +708,7 @@ class MainWindow(QtWidgets.QMainWindow):
         mb = self.menuBar()
         m = mb.addMenu("&File")
         m.addAction("New empty scene", self.new_scene, QtGui.QKeySequence.New)
-        m.addAction("Open data…", lambda: self.open_data(), QtGui.QKeySequence.Open)
+        m.addAction("Open…", lambda: self.open_data(), QtGui.QKeySequence.Open)
         m.addAction("Open project…", self.open_project)
         m.addAction("Save project…", self.save_project, QtGui.QKeySequence.Save)
         m.addSeparator()
@@ -774,35 +801,51 @@ class MainWindow(QtWidgets.QMainWindow):
         self.unbuild_btn.setEnabled(prj.building_mesh is not None)
 
     # ------------------------------------------------------------------ data
+    def _ask_open_path(self, title):
+        path, _ = QtWidgets.QFileDialog.getOpenFileName(self, title, "", OPEN_FILTER)
+        return path
+
     def open_data(self, path=None):
         if path is None:
-            path, _ = QtWidgets.QFileDialog.getOpenFileName(self, "Open 3D data", "", DATA_FILTER)
+            path = self._ask_open_path("Open file")
             if not path:
                 return
+        if Path(path).suffix.lower() == ".vynl":
+            return self.open_project(path)
         up = {0: "auto", 1: "z", 2: "y"}[self.up_axis.currentIndex()]
         layout = self.bin_layout.currentData()
         self.run_task(f"Loading {Path(path).name}…", lambda: load_file(path, up_axis=up, bin_layout=layout),
                       lambda data: self._data_loaded(data, path, up, layout))
 
     def _data_loaded(self, data, path, up, layout):
-        self.project.set_data(data, path, up, layout)
+        prj = self.project
+        prj.set_data(data, path, up, layout)
         self._clear_scene()
-        if self.project.is_point_cloud:
+        pc = prj.points_data
+        if pc is not None:
             self.color_mode.blockSignals(True)
-            self.color_mode.setCurrentIndex(0 if data.colors is not None else 1)
+            self.color_mode.setCurrentIndex(0 if pc.colors is not None else 1)
             self.color_mode.blockSignals(False)
-            self.show_points.setChecked(True)
+            # an outline file with blocks or a mesh starts with its scan hidden (P shows it)
+            self.show_points.setChecked(prj.target_mesh() is None)
             self.render_points()
-        else:
-            self.render_model()
+        self.render_model()
         self.render_outlines()
         self._refresh_building_list()
         self._refresh_placed_list()
         self._update_info()
         self._sync_enabled()
         self.reset_view()
-        self.tabs.setCurrentIndex(1)
-        self._hint("loaded")
+        if not prj.is_outline_file:
+            self.tabs.setCurrentIndex(1)
+            self._hint("loaded")
+        elif not prj.buildings:
+            self.tabs.setCurrentIndex(1)
+            self._hint("outline_file_empty")
+        else:
+            self.tabs.setCurrentIndex(2)
+            self._hint("outline_file" if prj.building_mesh is not None else "outline_file_mesh")
+            self.statusBar().showMessage(f"{len(prj.buildings)} building block(s) from {data.layout} outlines")
 
     def _update_info(self):
         prj = self.project
@@ -811,7 +854,18 @@ class MainWindow(QtWidgets.QMainWindow):
             self.info.setText("No data loaded.")
             return
         name = Path(prj.source).name
-        if isinstance(d, PointCloud):
+        if isinstance(d, OutlineFile):
+            pts = np.vstack([p.points for p in d.lines]) if d.lines else np.zeros((0, 3))
+            kind = (f"Saved outlines ({d.layout or 'not recognised'}) · {len(d.lines)} lines → "
+                    f"{len(d.buildings)} building block(s)")
+            extra = []
+            if d.cloud is not None:
+                extra.append(f"Scan: {len(d.cloud.points):,} points")
+            if d.mesh is not None:
+                textured = sum(1 for p in d.mesh.parts if p.image is not None)
+                extra.append(f"Mesh: {sum(len(p.faces) for p in d.mesh.parts):,} triangles, "
+                             f"{textured} textured part(s)")
+        elif isinstance(d, PointCloud):
             pts = d.points
             kind = f"Point cloud · {len(pts):,} points"
             extra = []
@@ -859,8 +913,8 @@ class MainWindow(QtWidgets.QMainWindow):
         if self.points_actor is not None:
             self.plotter.remove_actor(self.points_actor, render=False)
             self.points_actor = None
-        pc = self.project.data
-        if not isinstance(pc, PointCloud):
+        pc = self.project.points_data
+        if pc is None:
             return
         step = max(1, int(np.ceil(len(pc.points) / MAX_DISPLAY_POINTS)))
         sl = slice(None, None, step)
@@ -958,7 +1012,12 @@ class MainWindow(QtWidgets.QMainWindow):
                 self.plotter.remove_actor(a, render=False)
         self.outline_actor = self.highlight_actor = None
         blds = self.project.buildings
-        if blds and self.show_outlines.isChecked():
+        saved = self.project.data.lines if self.project.is_outline_file else []
+        if saved and self.show_outlines.isChecked():  # the lines exactly as saved, in their own colours
+            self.outline_actor = self.plotter.add_mesh(saved_lines_mesh(saved), scalars="rgb", rgb=True,
+                                                       line_width=2, pickable=False, name="outlines",
+                                                       reset_camera=False, lighting=False)
+        elif blds and self.show_outlines.isChecked():
             self.outline_actor = self.plotter.add_mesh(lines_mesh(self._outline_polylines(blds)), color="#ffd21f",
                                                        line_width=2, pickable=False, name="outlines",
                                                        reset_camera=False, lighting=False)
@@ -1060,8 +1119,10 @@ class MainWindow(QtWidgets.QMainWindow):
         self.bld_list.clear()
         for b in self.project.buildings:
             holes = f" · {len(b.polygon.interiors)} courtyard(s)" if len(b.polygon.interiors) else ""
+            name = f"   {b.name}" if b.name else ""
             item = QtWidgets.QListWidgetItem(
-                f"#{b.id}   {b.area:,.0f} m²   height {b.height:.1f} m   {len(b.polygon.exterior.coords) - 1} corners{holes}")
+                f"#{b.id}{name}   {b.area:,.0f} m²   height {b.height:.1f} m   "
+                f"{len(b.polygon.exterior.coords) - 1} corners{holes}")
             item.setData(Qt.UserRole, b.id)
             self.bld_list.addItem(item)
             item.setSelected(b.id in keep)
@@ -1100,7 +1161,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.project.build_3d()
         self.render_model()
         self.render_stickers()
-        if self.project.is_point_cloud:
+        if self.project.points_data is not None:
             self.show_points.setChecked(False)
         self._sync_enabled()
         self.tabs.setCurrentIndex(2)
@@ -1110,7 +1171,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.project.clear_3d()
         self.render_model()
         self.render_stickers()
-        if self.project.is_point_cloud:
+        if self.project.points_data is not None:
             self.show_points.setChecked(True)
         self._sync_enabled()
 
@@ -1909,9 +1970,11 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def open_project(self, path=None):
         if path is None:
-            path, _ = QtWidgets.QFileDialog.getOpenFileName(self, "Open project", "", "Vynl 3D project (*.vynl)")
+            path = self._ask_open_path("Open project or data file")
             if not path:
                 return
+        if Path(path).suffix.lower() != ".vynl":  # a LAS / BIN / OBJ … picked from the same dialog
+            return self.open_data(path)
         self.run_task("Opening project…", lambda: Project.open(path), self._project_opened)
 
     def _project_opened(self, prj):
@@ -1930,7 +1993,8 @@ class MainWindow(QtWidgets.QMainWindow):
     def show_guide(self):
         QtWidgets.QMessageBox.information(self, "Quick guide", (
             "1. Data: open a LAS/LAZ point cloud, a .bin scan (KITTI-style float32) or an OBJ/PLY/GLB mesh.\n"
-            "   Big projected coordinates are recentred automatically.\n\n"
+            "   A CloudCompare / Cloud Mapper .bin with saved building outlines opens straight as 3D blocks\n"
+            "   (with its scan and mesh, if saved in the same file). Big coordinates are recentred.\n\n"
             "2. Outlines: Extract outlines. Select wrong ones and delete them; fix heights if needed.\n"
             "   Build 3D blocks turns the outlines into a solid model (meshes can be decorated directly).\n\n"
             "3. Stickers: add an image or a text sticker, choose 'Place sticker' and click a wall.\n"
@@ -1995,6 +2059,13 @@ def selftest(screenshot: str) -> int:
         win.extract_outlines()
         print(f"{key}: {len(win.project.buildings)} buildings")
         assert len(win.project.buildings) == 3, (key, win.project.buildings)
+
+    # a CloudCompare BIN with saved outlines opens straight as 3D blocks, ready for stickers
+    win.open_project(str(files["outlines"]))  # data files open from the project dialog too
+    prj = win.project
+    assert prj.is_outline_file and prj.building_mesh is not None and len(prj.buildings) == 4, prj.buildings
+    assert win.tabs.currentIndex() == 2 and win.outline_actor is not None
+    print(f"outlines: {len(prj.buildings)} blocks from {prj.data.layout} outlines")
 
     win.open_data(str(files["las"]))
     win.extract_outlines()

@@ -12,7 +12,7 @@ import shapely
 from shapely import affinity, wkt
 
 from . import export as exp
-from .loaders import MeshModel, PointCloud, load_file
+from .loaders import MeshModel, OutlineFile, PointCloud, load_file
 from .modeling import edge_geometry, push_pull_polygon, rotate_xy
 from .outlines import (FLOOR, ROOF, WALL, Building, BuildingMesh, GroundModel, OutlineParams, extrude_buildings,
                        outlines_from_mesh, outlines_from_points)
@@ -86,7 +86,7 @@ class Project:
         self.source: str | None = None
         self.up_axis = "auto"
         self.bin_layout = "auto"
-        self.data: PointCloud | MeshModel | None = None
+        self.data: PointCloud | MeshModel | OutlineFile | None = None
         self.offset = np.zeros(3)
         self.buildings: list[Building] = []
         self.building_mesh: BuildingMesh | None = None
@@ -156,6 +156,25 @@ class Project:
     def is_mesh(self) -> bool:
         return isinstance(self.data, MeshModel)
 
+    @property
+    def is_outline_file(self) -> bool:
+        """A CloudCompare / Cloud Mapper BIN with saved outlines."""
+        return isinstance(self.data, OutlineFile)
+
+    @property
+    def points_data(self) -> PointCloud | None:
+        """The point cloud to show: the file itself, or the scan saved with the outlines."""
+        if isinstance(self.data, OutlineFile):
+            return self.data.cloud
+        return self.data if isinstance(self.data, PointCloud) else None
+
+    @property
+    def mesh_data(self) -> MeshModel | None:
+        """The mesh to show: the file itself, or the mesh saved with the outlines."""
+        if isinstance(self.data, OutlineFile):
+            return self.data.mesh
+        return self.data if isinstance(self.data, MeshModel) else None
+
     def load(self, path, up_axis: str = "auto", bin_layout: str = "auto"):
         data = load_file(path, up_axis=up_axis, bin_layout=bin_layout)
         return self.set_data(data, path, up_axis, bin_layout)
@@ -174,6 +193,10 @@ class Project:
         self._ground = None
         self._undo.clear()
         self._redo.clear()
+        if isinstance(data, OutlineFile):
+            self.buildings = [replace(b) for b in data.buildings]
+            if self.buildings and data.mesh is None:  # walls ready for stickers straight away
+                self.building_mesh = extrude_buildings(self.buildings)
         return self.data
 
     def new_scene(self):
@@ -214,7 +237,9 @@ class Project:
         if params is not None:
             self.outline_params = params
         p = self.outline_params
-        if self.is_point_cloud:
+        if self.is_outline_file:  # the outlines saved in the file
+            self.buildings = [replace(b) for b in self.data.buildings]
+        elif self.is_point_cloud:
             self.buildings = outlines_from_points(self.data, p)
         else:
             v, f = self.data.combined()
@@ -348,8 +373,8 @@ class Project:
         """(vertices, faces) that stickers and textures go on, or None."""
         if self.building_mesh is not None and len(self.building_mesh.faces):
             return self.building_mesh.vertices, self.building_mesh.faces
-        if self.is_mesh:
-            return self.data.combined()
+        if self.mesh_data is not None:
+            return self.mesh_data.combined()
         return None
 
     # ------------------------------------------------------------------ stickers
@@ -470,8 +495,8 @@ class Project:
         if self.building_mesh is not None and len(self.building_mesh.faces):
             return self._building_mesh_objects()
         out = []
-        if self.is_mesh:
-            for part in self.data.parts:
+        if self.mesh_data is not None:
+            for part in self.mesh_data.parts:
                 if not self.textures:
                     out.append(exp.SceneObject(part.name, part.vertices, part.faces, uv=part.uv, image=part.image,
                                                color=part.color or self.colors[WALL]))
@@ -523,8 +548,8 @@ class Project:
             "bin_layout": self.bin_layout,
             "offset": self.offset.tolist(),
             "outline_params": asdict(self.outline_params),
-            "buildings": [{"id": b.id, "wkt": b.polygon.wkt, "base_z": b.base_z, "roof_z": b.roof_z}
-                          for b in self.buildings],
+            "buildings": [{"id": b.id, "wkt": b.polygon.wkt, "base_z": b.base_z, "roof_z": b.roof_z,
+                           "top_z": b.top_z, "name": b.name} for b in self.buildings],
             "built_3d": self.building_mesh is not None,
             "colors": {KIND_NAMES[k]: list(v) for k, v in self.colors.items()},
             "textures": {},
@@ -565,10 +590,10 @@ class Project:
             prj.offset = np.asarray(doc.get("offset", [0, 0, 0]), float)
             prj.outline_params = OutlineParams(**doc.get("outline_params", {}))
             prj.colors = {NAME_KINDS[k]: tuple(v) for k, v in doc.get("colors", {}).items()} or dict(DEFAULT_COLORS)
-            prj.buildings = [Building(polygon=wkt.loads(b["wkt"]), base_z=b["base_z"], roof_z=b["roof_z"], id=b["id"])
+            prj.buildings = [Building(polygon=wkt.loads(b["wkt"]), base_z=b["base_z"], roof_z=b["roof_z"], id=b["id"],
+                                      top_z=b.get("top_z"), name=b.get("name", ""))
                              for b in doc.get("buildings", [])]
-            if doc.get("built_3d"):
-                prj.building_mesh = extrude_buildings(prj.buildings)
+            prj.building_mesh = extrude_buildings(prj.buildings) if doc.get("built_3d") else None
 
             loaded = {}
 

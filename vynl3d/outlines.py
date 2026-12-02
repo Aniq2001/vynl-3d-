@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import math
+import re
 from dataclasses import dataclass
 
 import contourpy
@@ -24,6 +25,7 @@ class Building:
     roof_z: float
     id: int = 0
     top_z: float | None = None
+    name: str = ""  # e.g. the outline's name in a CloudCompare file
 
     @property
     def height(self) -> float:
@@ -456,6 +458,189 @@ def outlines_from_mesh(vertices, faces, method: str = "footprint", section_heigh
         out.append(Building(polygon=poly, base_z=float(zs.min()), roof_z=float(zs.max()),
                             top_z=float(zs.max()), id=len(out) + 1))
     return out
+
+
+# =========================================================================== saved outlines (polylines)
+_NUMBER = re.compile(r"-?\d+(?:\.\d+)?")
+
+
+def _ring_polygon(points) -> Polygon:
+    """Plan-view polygon of a closed 3D ring (largest valid piece)."""
+    xy = np.asarray(points, float)[:, :2]
+    if len(xy) < 3:
+        return Polygon()
+    return orient(_largest(Polygon(xy).buffer(0)), 1.0)
+
+
+def _hull_polygon(points) -> Polygon:
+    hull = shapely.MultiPoint(np.asarray(points, float)[:, :2]).convex_hull
+    return orient(hull, 1.0) if isinstance(hull, Polygon) else Polygon()
+
+
+def _number_after(text: str, word: str):
+    """First number after *word* in *text* ("upper part 2 at 57.56" -> 57.56), or None."""
+    i = text.lower().find(word)
+    if i < 0:
+        return None
+    m = _NUMBER.search(text, i + len(word))
+    return float(m.group()) if m else None
+
+
+def _cloud_mapper_buildings(lines, z_off: float, min_area: float) -> list:
+    """Cloud Mapper: a closed polyline per building with Base Z / Eave Z / Roof Z metadata.
+
+    Its child polylines hold the courtyards (holes) and the towers standing on the roof.
+    """
+    kids: dict = {}
+    for q in lines:
+        kids.setdefault(q.parent_key, []).append(q)
+    out = []
+    for p in lines:
+        if not p.closed or "Base Z" not in p.meta:
+            continue
+        poly = _ring_polygon(p.points)
+        if poly.is_empty or poly.area < min_area:
+            continue
+        children = kids.get(p.key, [])
+        holes = [_ring_polygon(q.points) for q in children if q.closed and q.name.lower().startswith("courtyard")]
+        holes = [h for h in holes if not h.is_empty]
+        if holes:
+            poly = orient(_largest(poly.difference(shapely.union_all(holes))), 1.0)
+        meta = p.meta
+        base = float(meta["Base Z"]) - z_off
+        eave = meta.get("Eave Z")
+        roof = meta.get("Roof Z")
+        roof_z = float(eave if eave is not None else roof if roof is not None else p.points[:, 2].max() + z_off) - z_off
+        top_z = float(roof) - z_off if roof is not None else roof_z
+        if roof_z <= base:
+            roof_z = max(top_z, base + 3.0)
+        out.append(Building(polygon=poly, base_z=base, roof_z=roof_z, top_z=top_z, name=p.name))
+        for q in children:
+            low = q.name.lower()
+            if "tower" in low and "spire" not in low and len(q.points) >= 3:
+                hull = _hull_polygon(q.points)
+                z0, z1 = float(q.points[:, 2].min()), float(q.points[:, 2].max())
+                if hull.area >= 0.5 and z1 - z0 > 0.5:
+                    out.append(Building(polygon=hull, base_z=z0, roof_z=z1, top_z=z1, name=q.name))
+    return out
+
+
+def _postterra_buildings(lines, min_area: float) -> list:
+    """PostTerra: one group per building holding 'outline at the ground (z)', 'roof edge at a to b',
+    'upper part n at z' (higher roof levels, stacked on the eaves) and 'column' boxes."""
+    groups: dict = {}
+    for q in lines:
+        for depth in range(len(q.group_meta) - 1, -1, -1):
+            if q.group_meta[depth].get("PT.OutlineBuilding"):
+                groups.setdefault(tuple(q.group[:depth + 1]), []).append(q)
+                break
+    out = []
+    for key, members in groups.items():
+        def first(prefix, closed=True):
+            return next((q for q in members if q.name.lower().startswith(prefix) and (q.closed or not closed)), None)
+
+        ground, edge, walls = first("outline at the ground"), first("roof edge"), first("walls", closed=False)
+        src = ground or edge
+        if src is None:
+            continue
+        poly = _ring_polygon(src.points)
+        if poly.is_empty or poly.area < min_area:
+            continue
+        all_z = np.concatenate([q.points[:, 2] for q in members])
+        if ground is not None:
+            base = float(np.median(ground.points[:, 2]))
+        else:
+            base = float((walls or src).points[:, 2].min())
+        eave = float(edge.points[:, 2].min()) if edge is not None else float(np.median(all_z))
+        if eave <= base + 0.5:
+            eave = float(np.median(all_z[all_z > base + 0.5])) if (all_z > base + 0.5).any() else base + 3.0
+        name = key[-1]
+        out.append(Building(polygon=poly, base_z=base, roof_z=eave, top_z=float(all_z.max()), name=name))
+
+        for q in members:
+            low = q.name.lower()
+            if q.closed and low.startswith("upper part") and not low.endswith("walls"):
+                part = _ring_polygon(q.points)
+                level = _number_after(q.name, " at ")
+                level = float(np.median(q.points[:, 2])) if level is None else level
+                if not part.is_empty and part.area >= 0.5 and level > eave + 0.05:
+                    out.append(Building(polygon=part, base_z=eave, roof_z=level, top_z=level,
+                                        name=f"{name} · {q.name}"))
+            elif low.startswith("column") and len(q.points) >= 3:
+                hull = _hull_polygon(q.points)
+                z0, z1 = float(q.points[:, 2].min()), float(q.points[:, 2].max())
+                if hull.area >= 0.01 and z1 - z0 > 0.5:
+                    out.append(Building(polygon=hull, base_z=z0, roof_z=z1, top_z=z1, name=f"{name} · {q.name}"))
+    return out
+
+
+def _generic_buildings(lines, min_area: float, default_height: float, cloud=None) -> list:
+    """Any other file: every closed, roughly level polyline is a footprint.
+
+    Heights come from the point cloud saved with it when there is one, else the polyline's
+    height is the base and *default_height* is added.
+    """
+    cands = []
+    for q in lines:
+        if not q.closed or len(q.points) < 3:
+            continue
+        poly = _ring_polygon(q.points)
+        if poly.is_empty or poly.area < min_area:
+            continue
+        zr = float(np.ptp(q.points[:, 2]))
+        if zr > max(1.0, 0.25 * math.sqrt(poly.area)):  # a wall, window or other upright shape
+            continue
+        cands.append((poly, q))
+    cands.sort(key=lambda c: c[0].area, reverse=True)
+    kept = []
+    for poly, q in cands:  # drop copies of the same outline (e.g. "true edge" next to the simplified one)
+        if any(poly.intersection(k).area > 0.8 * poly.area for k, _ in kept):
+            continue
+        kept.append((poly, q))
+
+    pts = getattr(cloud, "points", None)
+    out = []
+    for poly, q in kept:
+        z = float(np.median(q.points[:, 2]))
+        base, roof = z, z + default_height
+        if pts is not None and len(pts):
+            x0, y0, x1, y1 = poly.bounds
+            m = (pts[:, 0] >= x0 - 3) & (pts[:, 0] <= x1 + 3) & (pts[:, 1] >= y0 - 3) & (pts[:, 1] <= y1 + 3)
+            near = pts[m]
+            if len(near) > 20:
+                inside = shapely.contains_xy(poly, near[:, 0], near[:, 1])
+                ring = ~inside & shapely.contains_xy(poly.buffer(3.0), near[:, 0], near[:, 1])
+                if inside.sum() > 10:
+                    base = float(np.percentile(near[ring, 2], 5)) if ring.sum() > 10 else float(near[inside, 2].min())
+                    roof = float(np.median(near[inside, 2]))
+                    if roof < base + 1.0:
+                        roof = float(near[inside, 2].max())
+            if roof <= base + 0.5:
+                base, roof = z, z + default_height
+        out.append(Building(polygon=poly, base_z=base, roof_z=roof, top_z=roof, name=q.name))
+    return out
+
+
+def outlines_from_polylines(lines, offset=(0.0, 0.0, 0.0), min_area: float = 1.0, default_height: float = 10.0,
+                            cloud=None):
+    """Buildings from outlines saved as polylines (CloudCompare / Cloud Mapper BIN files).
+
+    *lines* are ``ccbin.Polyline`` objects already in local coordinates; *offset* is what was
+    subtracted (heights in the metadata are real-world). Understands the Cloud Mapper and
+    PostTerra layouts, and falls back to "every closed, level polyline is a footprint".
+
+    Returns ``(buildings, layout)`` where layout is "Cloud Mapper", "PostTerra" or "Polylines".
+    """
+    z_off = float(offset[2])
+    for layout, blds in (("Cloud Mapper", lambda: _cloud_mapper_buildings(lines, z_off, min_area)),
+                         ("PostTerra", lambda: _postterra_buildings(lines, min_area)),
+                         ("Polylines", lambda: _generic_buildings(lines, min_area, default_height, cloud))):
+        found = blds()
+        if found:
+            for i, b in enumerate(found, start=1):
+                b.id = i
+            return found, layout
+    return [], ""
 
 
 # =========================================================================== extrusion

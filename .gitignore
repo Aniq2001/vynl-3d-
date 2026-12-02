@@ -4,3 +4,30 @@ __pycache__/
 .vscode/
 *.vynl
 vynl_selftest*.png
+
+# 3D data and exports: can be huge (GitHub refuses files over 100 MB)
+*.las
+*.laz
+*.bin
+*.xyz
+*.pts
+*.ply
+*.stl
+*.obj
+*.mtl
+*.glb
+*.gltf
+*.off
+*.dae
+*.geojson
+*.dxf
+
+# secrets must never be pushed
+.env
+*.env
+*.pem
+*.key
+credentials*.json
+
+# written by tools/autosync.py when syncing pauses
+GITHUB-SYNC-PAUSED.txt

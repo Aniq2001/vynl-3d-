@@ -1,6 +1,4 @@
-from shapely.ops import triangulate
-
-
+"""
 VYNL - a small CAD-style 3D viewer with outline edges and decal / texture stickers.
 
 Run:   python vynl.py
@@ -23,6 +21,7 @@ import sys
 import numpy as np
 import pyvista as pv
 from PIL import Image
+from shapely.ops import triangulate  # noqa: F401  (kept: added for upcoming work)
 
 
 # ----------------------------------------------------------------------------

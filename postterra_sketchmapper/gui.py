@@ -1393,6 +1393,7 @@ class MainWindow(CadTools, QtWidgets.QMainWindow):
         m.addAction("Clear measurements", self.clear_measurements)
         m = mb.addMenu("&Help")
         m.addAction("Quick guide", self.show_guide, QtGui.QKeySequence.HelpContents)
+        th.round_menu(self.main_menu)  # rounded glass corners on the ☰ menu and its submenus
         self.menuBar().hide()  # the ☰ button in the top bar opens this menu
 
         # the menu is only shown on demand, so its shortcuts must also live on the window
@@ -1442,8 +1443,8 @@ class MainWindow(CadTools, QtWidgets.QMainWindow):
         tp.SetFontSize(13)
         tp.SetColor(*QtGui.QColor(vs.label_text).getRgbF()[:3])
         tp.SetBackgroundColor(*QtGui.QColor(vs.label_bg).getRgbF()[:3])
-        tp.SetBackgroundOpacity(0.9)
-        tp.SetFrame(True)
+        tp.SetBackgroundOpacity(0.72)
+        tp.SetFrame(False)
         tp.SetFrameColor(*QtGui.QColor(pal["line"]).getRgbF()[:3])
         tp.SetFrameWidth(1)
 

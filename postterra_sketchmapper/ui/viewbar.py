@@ -38,7 +38,7 @@ class ViewBar(QtWidgets.QWidget):
         self.show_btn = QtWidgets.QToolButton(text="Show", toolTip="What the views draw")
         self.show_btn.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
         self.show_btn.setPopupMode(QtWidgets.QToolButton.InstantPopup)
-        self.show_btn.setMenu(self.show_menu)
+        self.show_btn.setMenu(th.round_menu(self.show_menu))
         lay.addWidget(self.show_btn)
 
     def index(self) -> int:

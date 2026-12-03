@@ -138,3 +138,26 @@ def wall_counts(walls: list[Wall], stickers_on_building: list) -> dict[int, int]
         if k is not None:
             counts[k] += 1
     return counts
+
+
+def nearest_wall(buildings, xy, max_dist: float, skip=()) -> tuple[int, int] | None:
+    """(building id, wall index) of the wall edge nearest to the ground point *xy*, if it is within *max_dist*.
+    Only buildings whose bounds come that near are looked at, so a click stays quick in a big scene. Buildings
+    whose id is in *skip* (hidden ones) are left out."""
+    p = np.asarray(xy, float)[:2]
+    x, y = float(p[0]), float(p[1])
+    best = None
+    for b in buildings:
+        if b.id in skip:
+            continue
+        x0, y0, x1, y1 = b.polygon.bounds
+        if x < x0 - max_dist or x > x1 + max_dist or y < y0 - max_dist or y > y1 + max_dist:
+            continue
+        for w in building_walls(b.polygon):
+            for a, c in w.segments:
+                d = c - a
+                t = min(1.0, max(0.0, float((p - a) @ d) / max(float(d @ d), 1e-12)))
+                dist = float(np.hypot(*(p - (a + t * d))))
+                if dist <= max_dist and (best is None or dist < best[0]):
+                    best = (dist, b.id, w.index)
+    return None if best is None else (best[1], best[2])

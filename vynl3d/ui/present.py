@@ -9,7 +9,7 @@ from PySide6 import QtCore, QtGui, QtWidgets
 from PySide6.QtCore import Qt
 
 from . import theme as th
-from .widgets import Segmented
+from .widgets import Segmented, elide
 
 MONTHS = ("January", "February", "March", "April", "May", "June", "July", "August", "September", "October",
           "November", "December")
@@ -69,9 +69,14 @@ class TitleCard(QtWidgets.QFrame):
         for w in (self.title, self.editor, self.subtitle):
             v.addWidget(w)
         self._editing = False
+        self._full = ""  # the whole title (the label may show it shortened)
 
     def set_title(self, text: str) -> None:
-        self.title.setText(text)
+        self._full = str(text)
+        shown = elide(self._full, 40)
+        self.title.setText(shown)
+        tip = "Double-click to change the title"
+        self.title.setToolTip(tip if shown == self._full else f"{self._full}\n{tip}")
 
     def set_subtitle(self, text: str) -> None:
         self.subtitle.setText(text)
@@ -81,7 +86,7 @@ class TitleCard(QtWidgets.QFrame):
 
     def start_editing(self) -> None:
         self._editing = True
-        self.editor.setText(self.title.text())
+        self.editor.setText(self._full)
         self.editor.setMinimumWidth(max(220, self.title.sizeHint().width() + 24))
         self.title.hide()
         self.editor.show()

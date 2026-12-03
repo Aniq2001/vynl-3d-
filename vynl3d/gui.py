@@ -325,6 +325,9 @@ class MainWindow(QtWidgets.QMainWindow):
         self.view_bar_layout.setSpacing(2)
         lay.addWidget(self.view_bar)
         self.plotter = QtInteractor(central)
+        # PyVista's 3D widget grabs dropped files and can only read plain meshes (a LAS drop silently failed);
+        # let drops through to this window, which opens LAS/BIN/OBJ, images and projects.
+        self.plotter.interactor.setAcceptDrops(False)
         lay.addWidget(self.plotter.interactor)
         self.setCentralWidget(central)
 
@@ -2517,6 +2520,15 @@ def selftest(screenshot: str) -> int:
     app.processEvents()
     tmp = Path(tempfile.mkdtemp(prefix="vynl_selftest_"))
     files = demo_data.write_demo_files(tmp)
+
+    # dropping a LAS file must open it: the 3D view must not swallow the drop with its own mesh reader
+    assert not win.plotter.interactor.acceptDrops(), "the 3D view would grab dropped files"
+    mime = QtCore.QMimeData()
+    mime.setUrls([QtCore.QUrl.fromLocalFile(str(files["las"]))])
+    drop = QtGui.QDropEvent(QtCore.QPointF(10, 10), Qt.CopyAction, mime, Qt.LeftButton, Qt.NoModifier)
+    win.dropEvent(drop)
+    assert isinstance(win.project.data, PointCloud) and Path(win.project.source).name == "demo.las"
+    print("drag and drop: LAS file opened")
 
     shot = Path(screenshot)
     for key in ("bin", "obj"):

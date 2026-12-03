@@ -1,7 +1,10 @@
 """The window's building blocks: segmented switches, fold-outs, step bar, top bar and tool rail."""
+import numpy as np
 from PySide6 import QtGui, QtWidgets
 from PySide6.QtCore import Qt
 
+from vynl3d.library import StickerLibrary
+from vynl3d.ui.library_panel import LibraryPanel
 from vynl3d.ui.rightpanel import RightPanel, visible_sections
 from vynl3d.ui.toolrail import ToolRail
 from vynl3d.ui.topbar import StepBar, TopBar
@@ -117,3 +120,57 @@ def test_right_panel_shows_only_the_named_sections_under_the_tree(qapp):
     assert tree.isVisibleTo(panel)
     panel.show_sections([])
     assert not any(w.isVisibleTo(panel) for w in parts.values())
+
+
+def _red(w=16, h=8):
+    img = np.zeros((h, w, 4), np.uint8)
+    img[..., 0], img[..., 3] = 220, 255
+    return img
+
+
+def test_library_panel_filters_and_reports_picks(qapp, tmp_path):
+    store = StickerLibrary(tmp_path)
+    store.ensure_starters()
+    grid, picked = QtWidgets.QListWidget(), []
+    panel = LibraryPanel(store, grid)
+    panel.picked.connect(picked.append)
+    assert grid.count() == 6
+    panel._search.setText("sa")
+    assert [i.name for i in panel.shown()] == ["SALE"] and grid.count() == 1
+    panel._search.setText("")
+    panel._chips.set_index(3)  # Signs
+    panel._chips.changed.emit(3)
+    assert {i.name for i in panel.shown()} == {"OPEN", "SALE", "Arrow"}
+    grid.setCurrentRow(0)
+    assert picked and picked[-1].category == "Signs"
+
+
+def test_library_panel_adds_to_the_chosen_category_and_selects_it(qapp, tmp_path):
+    store = StickerLibrary(tmp_path)
+    store.ensure_starters()
+    grid, picked = QtWidgets.QListWidget(), []
+    panel = LibraryPanel(store, grid)
+    panel.picked.connect(picked.append)
+    logo = panel.add_image("logo", _red())  # "All" is chosen: it goes to Logos
+    assert logo.category == "Logos" and picked[-1].path == logo.path
+    panel._chips.set_index(4)  # Patterns
+    panel._chips.changed.emit(4)
+    assert panel.add_image("tiles", _red()).category == "Patterns"
+    assert panel.add_image("Hello", _red(), "Text").category == "Text"
+    panel._search.setText("zzz")
+    panel.select(logo)  # hidden by the search and the chip: both are cleared so it can be seen
+    assert panel.query() == "" and panel.category() is None
+    assert panel.shown()[grid.currentRow()].path == logo.path
+
+
+def test_library_panel_rename_move_and_remove_keep_the_grid_in_step(qapp, tmp_path):
+    store = StickerLibrary(tmp_path)
+    grid = QtWidgets.QListWidget()
+    panel = LibraryPanel(store, grid)
+    it = panel.add_image("a", _red())
+    it = panel.rename_item(it, "b")
+    assert [i.name for i in panel.shown()] == ["b"] and grid.currentRow() == 0
+    it = panel.move_item(it, "Signs")
+    assert panel.shown()[grid.currentRow()].category == "Signs"
+    panel.remove_item(it)
+    assert panel.shown() == [] and grid.count() == 0

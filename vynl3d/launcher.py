@@ -265,7 +265,16 @@ def bring_to_front(hwnd) -> bool:
     finally:
         if attached:
             _user32.AttachThreadInput(me, fg_thread, False)
-    return _user32.GetForegroundWindow() == hwnd
+    return _same_process(_user32.GetForegroundWindow(), hwnd)  # its Open dialog in front counts too
+
+
+def _same_process(a, b) -> bool:
+    if not a or not b:
+        return False
+    pa, pb = wintypes.DWORD(), wintypes.DWORD()
+    _user32.GetWindowThreadProcessId(a, ctypes.byref(pa))
+    _user32.GetWindowThreadProcessId(b, ctypes.byref(pb))
+    return pa.value == pb.value
 
 
 # ---------------------------------------------------------------------------------------------- state
@@ -363,7 +372,7 @@ class Launcher:
         path = self.demo_dir() / name
         try:
             if not path.is_file():
-                self.busy = "Preparing the demo data (first time only)..."
+                self.busy = "Making the demo data (first time only, about half a minute)..."
                 code = ("import sys; from vynl3d.demo_data import write_demo_files; "
                         "write_demo_files(sys.argv[1])")
                 r = subprocess.run([self.python, "-c", code, str(self.demo_dir())], cwd=self.repo,

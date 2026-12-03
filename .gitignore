@@ -33,3 +33,6 @@ credentials*.json
 
 # written by tools/autosync.py when syncing pauses
 GITHUB-SYNC-PAUSED.txt
+
+# Rust build output (tools/build_rust.py copies the module to postterra_sketchmapper/_core.pyd)
+rust/target/

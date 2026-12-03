@@ -69,6 +69,12 @@ def main(out: str) -> int:
         win.set_theme(theme)
         for i, name in enumerate(STEPS):
             win.go_to_step(i)
+            if i == 2:  # Stickers: the placed sticker is selected, as in mockup 1
+                win.bld_list.clearSelection()
+                win.placed_list.setCurrentRow(0)
+            else:  # the other steps: the biggest building is selected, as in mockup 3
+                win.placed_list.setCurrentRow(-1)
+                win._select_building(b.id)
             app.processEvents()
             win.plotter.render()
             app.processEvents()

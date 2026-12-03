@@ -2,6 +2,7 @@
 from PySide6 import QtGui, QtWidgets
 from PySide6.QtCore import Qt
 
+from vynl3d.ui.rightpanel import RightPanel, visible_sections
 from vynl3d.ui.toolrail import ToolRail
 from vynl3d.ui.topbar import StepBar, TopBar
 from vynl3d.ui.widgets import Fold, OkCard, Segmented, elide
@@ -93,3 +94,26 @@ def test_tool_rail_draws_each_tools_icon_in_the_theme_colours(qapp):
     on = acts[0].icon().pixmap(24, 24, QtGui.QIcon.Normal, QtGui.QIcon.On).toImage()
     off = acts[0].icon().pixmap(24, 24, QtGui.QIcon.Normal, QtGui.QIcon.Off).toImage()
     assert on != off  # the chosen tool is drawn in the accent colour
+
+
+def test_sections_follow_selection_tool_and_sun():
+    assert visible_sections(False, 0, "select", False) == []
+    assert visible_sections(True, 0, "select", False) == ["sticker"]
+    assert visible_sections(False, 2, "select", False) == ["building"]
+    assert visible_sections(True, 1, "rect", True) == ["sticker", "building", "drawing", "sun"]
+    assert visible_sections(False, 0, "paint", False) == []
+    assert all(visible_sections(False, 0, m, False) == ["drawing"]
+               for m in ("rect", "poly", "pushpull", "movebld", "rotatebld"))
+
+
+def test_right_panel_shows_only_the_named_sections_under_the_tree(qapp):
+    tree = QtWidgets.QLabel("tree")
+    parts = {k: QtWidgets.QLabel(k) for k in ("sticker", "building", "drawing", "sun")}
+    panel = RightPanel(tree, parts)
+    panel.resize(300, 800)
+    panel.show()
+    panel.show_sections(["building", "sun"])
+    assert [k for k, w in parts.items() if w.isVisibleTo(panel)] == ["building", "sun"]
+    assert tree.isVisibleTo(panel)
+    panel.show_sections([])
+    assert not any(w.isVisibleTo(panel) for w in parts.values())

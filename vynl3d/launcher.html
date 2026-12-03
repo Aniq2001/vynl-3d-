@@ -72,6 +72,7 @@ a { color: var(--accent-text); }
 .card-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin-bottom: 10px; }
 .card-head h3 { font-size: 15px; font-weight: 650; }
 .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+.grid2 > .card { margin-top: 0; }
 @media (max-width: 760px) { .grid2 { grid-template-columns: 1fr; } }
 
 /* hero */
@@ -475,7 +476,7 @@ function renderApp(s, force) {
     if (s.busy) {
       status.replaceChildren(spinner(), s.busy);
     } else if (starting.length || (pending && !running.length)) {
-      status.replaceChildren(spinner(), "Starting Vynl 3D… the window opens in a few seconds.");
+      status.replaceChildren(spinner(), "Starting Vynl 3D… the window can take up to half a minute to open.");
     } else if (running.length) {
       status.className = "app-status on";
       const names = running.map((r) => r.name).filter(Boolean);

@@ -84,6 +84,7 @@ def _copy_sticker(st: Sticker) -> Sticker:
 class Project:
     def __init__(self):
         self.source: str | None = None
+        self.title = ""  # the design's name, shown in Present mode
         self.up_axis = "auto"
         self.bin_layout = "auto"
         self.data: PointCloud | MeshModel | OutlineFile | None = None
@@ -179,10 +180,18 @@ class Project:
         data = load_file(path, up_axis=up_axis, bin_layout=bin_layout)
         return self.set_data(data, path, up_axis, bin_layout)
 
+    @property
+    def display_title(self) -> str:
+        """The title, else the data file's name, else "Untitled design"."""
+        if self.title.strip():
+            return self.title.strip()
+        return Path(self.source).stem if self.source else "Untitled design"
+
     def set_data(self, data, path, up_axis: str = "auto", bin_layout: str = "auto"):
         """Use already-loaded data (lets the GUI load in a background thread)."""
         self.data = data
         self.source = str(Path(path).resolve())
+        self.title = ""  # a new file is a new design
         self.up_axis, self.bin_layout = up_axis, bin_layout
         self.offset = np.asarray(self.data.offset, float)
         self.buildings = []
@@ -203,6 +212,7 @@ class Project:
         """Start from nothing: an empty modelling scene to draw buildings in."""
         self.data = None
         self.source = None
+        self.title = ""
         self.offset = np.zeros(3)
         self.buildings = []
         self.building_mesh = extrude_buildings([])
@@ -464,7 +474,7 @@ class Project:
             return exp.SceneObject(name, v, f, uv=uv, image=tex.image, color=(255, 255, 255))
         return exp.SceneObject(name, V, F, uv=base_uv, image=base_image, color=color)
 
-    def _building_mesh_objects(self, hidden=None) -> list:
+    def _building_mesh_objects(self, hidden=None, plain: bool = False) -> list:
         bm = self.building_mesh
         base_of = {b.id: b.base_z for b in self.buildings}
         face_base = np.array([base_of.get(int(i), 0.0) for i in bm.building_ids])
@@ -474,8 +484,8 @@ class Project:
             kmask = (bm.kinds == kind) & shown
             if not kmask.any():
                 continue
-            groups = {None: [self.textures.get(kname), kmask.copy()]}  # texture identity -> [texture, faces]
-            for bid, overrides in self.building_textures.items():
+            groups = {None: [None if plain else self.textures.get(kname), kmask.copy()]}  # texture id -> [tex, faces]
+            for bid, overrides in ({} if plain else self.building_textures).items():
                 tex = overrides.get(kname)
                 if tex is None:
                     continue
@@ -492,14 +502,16 @@ class Project:
                 out.append(obj)
         return out
 
-    def model_objects(self, hidden=None) -> list:
-        """Surfaces to draw or export; *hidden* building ids are left out (the viewer's hide boxes)."""
+    def model_objects(self, hidden=None, plain: bool = False) -> list:
+        """Surfaces to draw or export; *hidden* building ids are left out (the viewer's hide boxes).
+        *plain*: buildings in their plain wall and roof colours, without surface textures (Present mode's Before);
+        an imported mesh keeps its own textures."""
         if self.building_mesh is not None and len(self.building_mesh.faces):
-            return self._building_mesh_objects(hidden)
+            return self._building_mesh_objects(hidden, plain)
         out = []
         if self.mesh_data is not None:
             for part in self.mesh_data.parts:
-                if not self.textures:
+                if plain or not self.textures:
                     out.append(exp.SceneObject(part.name, part.vertices, part.faces, uv=part.uv, image=part.image,
                                                color=part.color or self.colors[WALL]))
                     continue
@@ -574,6 +586,7 @@ class Project:
         doc = {
             "version": 2,
             "source": self.source,
+            "title": self.title,
             "up_axis": self.up_axis,
             "bin_layout": self.bin_layout,
             "offset": self.offset.tolist(),
@@ -617,6 +630,7 @@ class Project:
             if doc.get("source") and Path(doc["source"]).exists():
                 prj.load(doc["source"], doc.get("up_axis", "auto"), doc.get("bin_layout", "auto"))
             prj.source = doc.get("source")
+            prj.title = str(doc.get("title", "") or "")
             prj.offset = np.asarray(doc.get("offset", [0, 0, 0]), float)
             prj.outline_params = OutlineParams(**doc.get("outline_params", {}))
             prj.colors = {NAME_KINDS[k]: tuple(v) for k, v in doc.get("colors", {}).items()} or dict(DEFAULT_COLORS)

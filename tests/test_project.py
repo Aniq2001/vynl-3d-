@@ -132,3 +132,52 @@ def test_save_and_reopen_keeps_outlines_textures_and_stickers(demo_files, tmp_pa
     assert decal_area(st) == pytest.approx(2.0, rel=1e-3)
     assert again.textures["walls"].tile_w == 3.0
     assert again.data is not None  # source cloud re-loaded from its path
+
+
+def test_title_is_saved_and_old_files_still_open(demo_files, tmp_path):
+    import json
+    import zipfile
+
+    prj = Project()
+    prj.load(demo_files["las"])
+    prj.extract_outlines()
+    prj.title = "St Peter Church"
+    prj.save(tmp_path / "a.vynl")
+    assert Project.open(tmp_path / "a.vynl").title == "St Peter Church"
+    # a file saved before titles existed has no "title" key: it opens with an empty title
+    with zipfile.ZipFile(tmp_path / "a.vynl") as z:
+        doc = json.loads(z.read("project.json"))
+    del doc["title"]
+    with zipfile.ZipFile(tmp_path / "old.vynl", "w") as z:
+        z.writestr("project.json", json.dumps(doc))
+    assert Project.open(tmp_path / "old.vynl").title == ""
+
+
+def test_display_title_falls_back_to_the_file_name():
+    p = Project()
+    assert p.display_title == "Untitled design"
+    p.source = "C:/data/St Peter outline.bin"
+    assert p.display_title == "St Peter outline"
+    p.title = "St Peter Church"
+    assert p.display_title == "St Peter Church"
+
+
+def test_plain_objects_drop_surface_textures(demo_files):
+    prj = Project()
+    prj.load(demo_files["las"])
+    blds = prj.extract_outlines()
+    prj.build_3d()
+    prj.set_surface_texture("walls", red_image(16, 16), tile_w=2.0)
+    prj.set_surface_texture("roof", red_image(8, 8), tile_w=2.0, building_ids=[blds[0].id])
+    assert any(o.image is not None for o in prj.model_objects())
+    plain = prj.model_objects(plain=True)
+    assert plain and all(o.image is None for o in plain)
+    assert sum(len(o.faces) for o in plain) == sum(len(o.faces) for o in prj.model_objects())
+
+
+def test_plain_leaves_an_imported_mesh_alone(demo_files):
+    prj = Project()
+    prj.load(demo_files["obj"], up_axis="y")
+    assert not prj.buildings
+    shown = lambda objs: [(o.name, o.image is None) for o in objs]
+    assert shown(prj.model_objects(plain=True)) == shown(prj.model_objects())

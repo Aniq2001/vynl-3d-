@@ -1079,6 +1079,11 @@ class MainWindow(CadTools, QtWidgets.QMainWindow):
         self.s_h = spin(0.05, 500, 2.0, 0.25, 2, " m")
         self.s_lock = QtWidgets.QCheckBox("Keep proportions")
         self.s_lock.setChecked(True)
+        self.s_wrap = QtWidgets.QCheckBox("Wrap round corners")
+        self.s_wrap.setChecked(True)
+        self.s_wrap.setToolTip("Like vinyl: on a building wall the sticker goes on round its corners and over the "
+                               "roof edge, instead of stopping at the edge")
+        self.s_wrap.toggled.connect(self._wrap_toggled)
         self.s_rot = spin(-180, 180, 0, 5, 0, "°")
         self.s_rot_slider = QtWidgets.QSlider(Qt.Horizontal)
         self.s_rot_slider.setRange(-180, 180)
@@ -1162,9 +1167,11 @@ class MainWindow(CadTools, QtWidgets.QMainWindow):
         group("3D model: buildings, models, stickers and textures",
               [(f"{label} (*{ext})…", lambda _=False, e=ext: self.export_model_dialog(e))
                for ext, label in export_formats().items()], extra=self.georef)
-        group("Footprints (2D plan)",
-              [("DXF… (CAD programs)", lambda: self.export_outlines(".dxf")),
-               ("GeoJSON… (maps and GIS)", lambda: self.export_outlines(".geojson"))])
+        group("Building outlines (real-world coordinates)",
+              [("Footprints, DXF… (CAD programs)", lambda: self.export_outlines(".dxf")),
+               ("Footprints, GeoJSON… (maps and GIS)", lambda: self.export_outlines(".geojson")),
+               ("3D outlines, DXF… (roof, base and corners)", lambda: self.export_outlines(".dxf", three_d=True)),
+               ("3D outlines, GeoJSON…", lambda: self.export_outlines(".geojson", three_d=True))])
         group("Picture", [("Save screenshot…", self.save_screenshot)])
         group("Project (everything, to keep working later)",
               [("Save project…", self.save_project), ("Open project…", lambda: self.open_project())])
@@ -2432,6 +2439,7 @@ class MainWindow(CadTools, QtWidgets.QMainWindow):
             size.addWidget(box, 1)
         v.addLayout(size)
         v.addWidget(self.s_lock)
+        v.addWidget(self.s_wrap)
         f = QtWidgets.QFormLayout()
         rot = QtWidgets.QHBoxLayout()
         rot.addWidget(self.s_rot_slider, 1)
@@ -2472,6 +2480,10 @@ class MainWindow(CadTools, QtWidgets.QMainWindow):
         sun = getattr(self, "sun_act", None)
         names = visible_sections(st is not None, len(ids), self.click_mode, sun is not None and sun.isChecked())
         if st is not None:
+            self.s_wrap.blockSignals(True)
+            self.s_wrap.setChecked(st.wrap)
+            self.s_wrap.setEnabled(st.building_id is not None)  # wrapping follows a building's walls
+            self.s_wrap.blockSignals(False)
             self.st_thumb.setPixmap(thumb_icon(st.image, 48).pixmap(48, 48))
             self.st_name.setText(st.name)
             b = self.project.building(st.building_id) if st.building_id is not None else None
@@ -2926,6 +2938,16 @@ class MainWindow(CadTools, QtWidgets.QMainWindow):
     def _sticker_edit(self, *_):
         if self.current_sticker() is not None:
             self._sticker_timer.start()
+
+    def _wrap_toggled(self, on):
+        st = self.current_sticker()
+        if st is None or st.wrap == bool(on):
+            return
+        self._guard(self.project.update_sticker, st, wrap=bool(on))
+        self._render_sticker(st)
+        self._stickers_changed()
+        self.statusBar().showMessage(("Sticker wraps round corners" if on else "Sticker stops at the edges")
+                                     + " (Ctrl+Z to undo)")
 
     def _apply_sticker_edits(self):
         st = self.current_sticker()
@@ -3931,13 +3953,14 @@ class MainWindow(CadTools, QtWidgets.QMainWindow):
             path += suffix
         return path
 
-    def export_outlines(self, suffix):
+    def export_outlines(self, suffix, three_d=False):
+        """Footprints, or with *three_d* 3D outlines (roof and base rings, and the corner edges from roof to bottom)."""
         if not self.project.buildings:
-            return self.error("Extract outlines first.")
+            return self.error("There are no buildings yet: draw one, or Find outlines in a scan.")
         filt = "GeoJSON (*.geojson)" if suffix == ".geojson" else "DXF (*.dxf)"
-        path = self._save_path("Export outlines", suffix, filt)
+        path = self._save_path("Export 3D outlines" if three_d else "Export footprints", suffix, filt)
         if path:
-            self._guard(self.project.export_outlines, path)
+            self._guard(self.project.export_outlines, path, three_d=three_d)
             self.statusBar().showMessage(f"Saved {path}")
 
     def export_3d(self, suffix):
@@ -4249,6 +4272,30 @@ def selftest(screenshot: str) -> int:
     win.build_3d()
     assert prj.building_mesh is not None and len(win.model_actors) > 0
     print("scan: dropped LAS opened, Find outlines found 3 buildings, Build 3D blocks made them")
+    # a sticker placed 1 m before a corner wraps round it, like vinyl; the panel's tick box turns that off
+    b = min(prj.buildings, key=lambda x: x.area)
+    ring = np.asarray(shapely.geometry.polygon.orient(b.polygon, 1.0).exterior.coords)[:, :2]
+    a, c = ring[0], ring[1]
+    d = (c - a) / np.linalg.norm(c - a)
+    out = np.array([d[1], -d[0]])
+    st = prj.add_sticker(text_image("WRAP", color=(255, 255, 255), background=(200, 30, 45)),
+                         center=[*(c - d * 1.0), (b.base_z + b.roof_z) / 2], normal=[*out, 0.0], width=4.0)
+
+    def round_the_corner(s):  # sticker points on the next wall lie behind the face of the first one
+        rel = s.decal.vertices[:, :2] - a
+        return int(np.count_nonzero((rel @ -out) > 0.05))
+
+    assert st.wrap and round_the_corner(st) > 0, "the sticker did not wrap round the corner"
+    win._refresh_placed_list(select=len(prj.stickers) - 1)
+    win._refresh_sections()
+    assert win.s_wrap.isChecked() and win.s_wrap.isEnabled()
+    win.s_wrap.setChecked(False)
+    assert not prj.stickers[-1].wrap and round_the_corner(prj.stickers[-1]) == 0
+    win.undo()
+    assert prj.stickers[-1].wrap and round_the_corner(prj.stickers[-1]) > 0
+    win.project.export_outlines(tmp / "outlines_3d.dxf", three_d=True)
+    assert (tmp / "outlines_3d.dxf").read_text().count("EDGES") >= 4 * 3
+    print("wrap: a sticker by a corner goes round it, the tick box turns it off, Undo; 3D outlines exported")
     win.open_data(str(files["bin"]))  # a raw KITTI-style .bin
     win.extract_outlines()
     assert isinstance(win.project.data, PointCloud) and len(win.project.buildings) == 3, win.project.buildings

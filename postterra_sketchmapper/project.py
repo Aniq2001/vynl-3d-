@@ -1325,13 +1325,16 @@ class Project:
             raise ValueError("Nothing to export yet.")
         exp.export_mesh(objs, path, offset=self.offset if georeferenced else None)
 
-    def export_outlines(self, path):
+    def export_outlines(self, path, three_d: bool = False):
+        """The buildings' outlines as DXF or GeoJSON, in real-world coordinates: flat footprints, or with *three_d*
+        the roof and base rings and the corner edges from roof to bottom."""
         if not self.buildings:
-            raise ValueError("Extract outlines first.")
-        if Path(path).suffix.lower() == ".dxf":
-            exp.export_dxf(self.buildings, path, offset=self.offset)
+            raise ValueError("There are no buildings yet: draw one, or Find outlines in a scan.")
+        dxf = Path(path).suffix.lower() == ".dxf"
+        if three_d:
+            (exp.export_dxf_3d if dxf else exp.export_geojson_3d)(self.buildings, path, offset=self.offset)
         else:
-            exp.export_geojson(self.buildings, path, offset=self.offset)
+            (exp.export_dxf if dxf else exp.export_geojson)(self.buildings, path, offset=self.offset)
 
     # ------------------------------------------------------------------ save / open
     def save(self, path):

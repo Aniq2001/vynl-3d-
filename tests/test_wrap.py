@@ -23,13 +23,13 @@ def on_east(d):
 
 
 def test_a_sticker_by_a_corner_wraps_round_it_and_keeps_its_size():
-    # 4 x 2 m, centred 1 m before the south-east corner: 3 m stay on the south wall, 1 m goes round
+    # 4 x 2 m, centred 1 m before the south-east corner: 3 m (x 7..10) stay on the south wall, 1 m goes round
     d = wrap_decal(BLOCK, 0, 8, center=(9, 0, 4), normal=(0, -1, 0), width=4, height=2, offset=0.01)
 
     assert area(d) == pytest.approx(8.0, rel=1e-6)
     south, east = on_south(d), on_east(d)
     assert (south | east).all()
-    assert d.vertices[south, 0].min() == pytest.approx(6.0) and d.vertices[east, 1].max() == pytest.approx(1.0)
+    assert d.vertices[south, 0].min() == pytest.approx(7.0) and d.vertices[east, 1].max() == pytest.approx(1.0)
     # the picture runs on across the corner: u is 3/4 of the way at the corner, 1 at the far end
     corner = south & np.isclose(d.vertices[:, 0], 10.0, atol=0.02)
     assert np.allclose(d.uv[corner, 0], 0.75) and d.uv[east, 0].max() == pytest.approx(1.0)
@@ -43,11 +43,12 @@ def test_a_sticker_in_the_middle_of_a_wall_is_like_before():
 
 def test_it_wraps_round_an_inside_corner_too():
     l_shape = Polygon([(0, 0), (10, 0), (10, 4), (4, 4), (4, 10), (0, 10)])
-    # on the wall x 4..10 at y = 4 (faces +Y), next to the inside corner at (4, 4)
+    # on the wall x 4..10 at y = 4 (faces +Y), 1 m from the inside corner at (4, 4): seen from outside its right
+    # runs towards that corner, so the last 1 m turns up the wall x = 4
     d = wrap_decal(l_shape, 0, 6, center=(5, 4, 3), normal=(0, 1, 0), width=4, height=2, offset=0.0)
     assert area(d) == pytest.approx(8.0, rel=1e-6)
     up_the_other_wall = np.isclose(d.vertices[:, 0], 4.0)
-    assert up_the_other_wall.any() and d.vertices[up_the_other_wall, 1].max() == pytest.approx(7.0)
+    assert up_the_other_wall.any() and d.vertices[up_the_other_wall, 1].max() == pytest.approx(5.0)
 
 
 def test_it_wraps_past_the_point_where_the_ring_starts():

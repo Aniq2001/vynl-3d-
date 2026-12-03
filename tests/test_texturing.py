@@ -88,6 +88,73 @@ def test_two_sided_decal_works_on_inside_out_faces():
     assert np.allclose(two.vertices[:, 1], -0.01)  # still pushed towards the viewer
 
 
+def porch_in_front(x0=4, x1=6, depth=3, height=2):
+    """A small block standing against WALL (y = 0), its front face *depth* metres closer to the viewer."""
+    box = trimesh.creation.box(extents=[x1 - x0, depth, height])
+    box.apply_translation([(x0 + x1) / 2, -depth / 2, height / 2])
+    return box
+
+
+def test_decal_stays_on_the_clicked_wall_not_on_a_building_in_front():
+    # like St Peter: a big sticker on the church wall must not also print on the porch standing in front of it
+    porch = porch_in_front()
+    v = np.vstack([WALL_V, porch.vertices])
+    f = np.vstack([WALL_F, porch.faces + len(WALL_V)])
+
+    d = texturing.make_decal(v, f, center=(5, 0, 3), normal=(0, -1, 0), width=8, height=4, offset=0.01)
+
+    assert np.allclose(d.vertices[:, 1], -0.01)  # all of it on the wall plane
+    assert mesh_area(d.vertices, d.faces) == pytest.approx(32.0, rel=1e-6)
+
+
+def test_decal_clicked_on_the_porch_stays_on_the_porch():
+    porch = porch_in_front()
+    v = np.vstack([WALL_V, porch.vertices])
+    f = np.vstack([WALL_F, porch.faces + len(WALL_V)])
+
+    d = texturing.make_decal(v, f, center=(5, -3, 1), normal=(0, -1, 0), width=1.5, height=1, offset=0.01)
+
+    assert np.allclose(d.vertices[:, 1], -3.01)
+    assert mesh_area(d.vertices, d.faces) == pytest.approx(1.5, rel=1e-6)
+
+
+def test_decal_still_covers_small_bumps_near_the_wall():
+    # a sign board 0.2 m in front of the wall, not joined to it: the sticker goes over it, as before
+    sign_v = np.array([[4, -0.2, 2], [6, -0.2, 2], [6, -0.2, 4], [4, -0.2, 4]], float)
+    v = np.vstack([WALL_V, sign_v])
+    f = np.vstack([WALL_F, WALL_F + 4])
+
+    d = texturing.make_decal(v, f, center=(5, 0, 3), normal=(0, -1, 0), width=8, height=4, offset=0.0)
+
+    assert np.isclose(d.vertices[:, 1], -0.2).any() and np.isclose(d.vertices[:, 1], 0.0).any()
+
+
+def test_decal_still_wraps_round_a_curved_tower():
+    tower = trimesh.creation.cylinder(radius=3, height=10, sections=96)  # axis along Z, centred on 0
+    d = texturing.make_decal(tower.vertices, tower.faces, center=(0, -3, 0), normal=(0, -1, 0), width=4, height=2)
+
+    # the edges of a 4 m sticker sit ~0.76 m behind the front of the tower, joined to where it was clicked
+    assert d.uv[:, 0].min() == pytest.approx(0, abs=1e-6) and d.uv[:, 0].max() == pytest.approx(1, abs=1e-6)
+    assert d.vertices[:, 1].max() > -2.4
+
+
+def test_decal_on_extruded_buildings_skips_the_annex_in_front():
+    from shapely.geometry import box
+
+    from vynl3d.project import Project
+
+    prj = Project()
+    prj.new_scene()
+    church = prj.add_building(box(0, 0, 20, 10), height=10)
+    prj.add_building(box(8, -3, 12, 0), height=4)  # an annex against the south wall
+    img = np.zeros((20, 40, 4), np.uint8)
+    img[..., 3] = 255
+    st = prj.add_sticker(img, center=(10, 0, 6), normal=(0, -1, 0), width=12)  # 12 x 6 m, down to z = 3
+
+    assert st.building_id == church.id
+    assert np.abs(st.decal.vertices[:, 1]).max() < 0.05  # nothing out on the annex front at y = -3
+
+
 def test_box_uv_tiles_walls_by_metres():
     v, f, uv = texturing.box_uv(WALL_V, WALL_F, tile_w=2.0, tile_h=3.0)
 

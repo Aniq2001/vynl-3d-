@@ -38,9 +38,10 @@ from .ui.rightpanel import RightPanel, visible_sections
 from .ui.toolrail import ToolRail
 from .ui.topbar import TopBar
 from .ui.viewbar import ViewBar
-from .ui.widgets import Fold, HintCard, OkCard, card
+from .ui.wallbar import WallBar
+from .ui.widgets import Fold, HintCard, OkCard, card, elide
 from .walls import ROOF as ON_ROOF
-from .walls import building_walls, sticker_wall
+from .walls import building_walls, sticker_wall, wall_counts
 
 APP_NAME = "Vynl 3D"
 MAX_DISPLAY_POINTS = 3_000_000
@@ -356,6 +357,14 @@ class MainWindow(QtWidgets.QMainWindow):
         # let drops through to this window, which opens LAS/BIN/OBJ, images and projects.
         self.plotter.interactor.setAcceptDrops(False)
         lay.addWidget(self.plotter.interactor)
+        self._wall_bar_bid = None  # the building whose walls the bar lists
+        self._wall_bar_key = None
+        self.wall_bar = WallBar()
+        self.wall_bar.wallClicked.connect(
+            lambda k: self.focus_wall(self._wall_bar_bid, k) if self._wall_bar_bid is not None else None)
+        self.wall_bar.hide()
+        lay.addWidget(self.wall_bar)
+        self._flash_timer = QtCore.QTimer(self, singleShot=True, interval=700, timeout=self._end_wall_flash)
         self.setCentralWidget(central)
 
         self._tree_timer = QtCore.QTimer(self, singleShot=True, interval=60, timeout=self._refresh_scene_tree)
@@ -1132,6 +1141,85 @@ class MainWindow(QtWidgets.QMainWindow):
             return f"{len(blds)} buildings · {sum(b.area for b in blds):,.0f} m²"
         return None
 
+    def _refresh_wall_bar(self):
+        """List the walls of the selected building (or of the selected sticker's building) under the views."""
+        prj = self.project
+        if not prj.buildings:
+            self._wall_bar_bid = self._wall_bar_key = None
+            self.wall_bar.hide()
+            return
+        st = self.current_sticker()
+        ids = self._selected_building_ids()
+        bid = st.building_id if st is not None and st.building_id is not None else (ids[0] if len(ids) == 1 else None)
+        b = prj.building(bid) if bid is not None else None
+        self._wall_bar_bid = None if b is None else b.id
+        if b is None:
+            key = ("tip",)
+            if key != self._wall_bar_key:
+                self.wall_bar.show_tip("Select a building to see its walls.")
+        else:
+            walls = building_walls(b.polygon)
+            counts = wall_counts(walls, [s for s in prj.stickers if s.building_id == b.id])
+            sel = self.selected_wall[1] if self.selected_wall is not None and self.selected_wall[0] == b.id else None
+            name = b.name or f"Building #{b.id}"
+            key = (b.id, name, tuple(w.name for w in walls), tuple(sorted(counts.items())), sel)
+            if key != self._wall_bar_key:
+                self.wall_bar.show_building(name, walls, counts, sel)
+        self._wall_bar_key = key
+        self.wall_bar.show()
+
+    def focus_wall(self, bid, index):
+        """Turn the main 3D view to face a wall from outside (or look down on the roof) and flash its outline.
+        The current tool stays as it is."""
+        b = self.project.building(bid)
+        if b is None:
+            return
+        walls = building_walls(b.polygon)
+        h = max(float(b.roof_z - b.base_z), 0.5)
+        mv = self.main_view
+        cam = mv.renderer.GetActiveCamera()
+        if mv.kind != "3D":  # facing a wall is a 3D look
+            mv.kind = "3D"
+            cam.SetParallelProjection(False)
+            self._build_view_bar()
+        if not 0 <= index < len(walls):
+            index = ON_ROOF
+            c = b.polygon.centroid
+            x0, y0, x1, y1 = b.polygon.bounds
+            size = max(x1 - x0, y1 - y0, h)
+            focal = np.array([c.x, c.y, b.roof_z])
+            cam.SetFocalPoint(*focal)
+            cam.SetPosition(*(focal + np.array([0.0, -0.01 * size, 2.2 * size])))
+            cam.SetViewUp(0, 1, 0)
+            flash = [np.column_stack([np.asarray(r.coords)[:, :2], np.full(len(r.coords), b.roof_z + 0.05)])
+                     for r in [b.polygon.exterior, *b.polygon.interiors]]
+        else:
+            w = walls[index]
+            a, e = max(w.segments, key=lambda sg: float(np.hypot(*(sg[1] - sg[0]))))
+            d = e - a
+            n = np.array([d[1], -d[0]]) / (np.hypot(*d) or 1.0)
+            mid = (a + e) / 2
+            focal = np.array([mid[0], mid[1], b.base_z + h / 2])
+            dist = max(w.length, h) * 1.6
+            cam.SetFocalPoint(*focal)
+            cam.SetPosition(*(focal + np.array([n[0] * dist, n[1] * dist, 0.25 * h])))
+            cam.SetViewUp(0, 0, 1)
+            flash = [np.array([[*s0, z], [*s1, z]]) for s0, s1 in w.segments
+                     for z in (b.base_z + 0.05, b.roof_z + 0.05)]
+        mv.renderer.ResetCameraClippingRange()
+        self.plotter.add_mesh(lines_mesh(flash), color=th.PALETTES[self.theme_name]["accent"], line_width=6,
+                              pickable=False, name="wallflash", reset_camera=False, lighting=False)
+        self._flash_timer.start()
+        self.selected_wall = (b.id, index)
+        self.wall_bar.set_selected(index)
+        self._wall_bar_key = None
+        self.render_plan()
+        self.plotter.render()
+
+    def _end_wall_flash(self):
+        self.plotter.remove_actor("wallflash", render=False)
+        self.plotter.render()
+
     def _refresh_chip(self):
         text = self._selection_chip_text()
         self.set_status_chip(text if text is not None else getattr(self, "_last_hint", ""))
@@ -1188,6 +1276,8 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def _sync_enabled(self):
         prj = self.project
+        if hasattr(self, "wall_bar"):
+            self._refresh_wall_bar()
         self.pc_group.setEnabled(prj.is_point_cloud)
         self.mesh_group.setEnabled(prj.is_mesh)
         self.extract_btn.setEnabled(prj.data is not None)
@@ -1971,8 +2061,10 @@ class MainWindow(QtWidgets.QMainWindow):
         self.st_thumb.setFixedSize(48, 48)
         self.st_name = QtWidgets.QLabel()
         self.st_name.setStyleSheet("font-weight: 600;")
+        self.st_name.setWordWrap(True)
         self.st_where = QtWidgets.QLabel()
         self.st_where.setProperty("muted", True)
+        self.st_where.setWordWrap(True)  # building names from files run long: wrap, never widen the panel
         names = QtWidgets.QVBoxLayout()
         names.addWidget(self.st_name)
         names.addWidget(self.st_where)
@@ -2007,6 +2099,7 @@ class MainWindow(QtWidgets.QMainWindow):
                            ("walls_mat", "Wall material"), ("roof_mat", "Roof material")):
             self.bi[key] = QtWidgets.QLabel()
             self.bi[key].setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+            self.bi[key].setWordWrap(True)  # several materials, long names: wrap, never widen the panel
             f.addRow(label, self.bi[key])
         b = QtWidgets.QPushButton("Delete")
         b.setToolTip("Delete the selected buildings (Delete)")
@@ -2027,7 +2120,12 @@ class MainWindow(QtWidgets.QMainWindow):
             self.st_thumb.setPixmap(thumb_icon(st.image, 48).pixmap(48, 48))
             self.st_name.setText(st.name)
             b = self.project.building(st.building_id) if st.building_id is not None else None
-            self.st_where.setText((b.name or f"Building #{b.id}") if b is not None else "On the scan / mesh")
+            where = (b.name or f"Building #{b.id}") if b is not None else "On the scan / mesh"
+            if b is not None:
+                walls = building_walls(b.polygon)
+                k = sticker_wall(walls, st.center, st.normal)
+                where += " · roof" if k == ON_ROOF else (f" · {walls[k].name.lower()}" if k is not None else "")
+            self.st_where.setText(where)
         if ids:
             self._fill_building_box(ids)
         if names != self.right_panel.shown():
@@ -2044,11 +2142,14 @@ class MainWindow(QtWidgets.QMainWindow):
         z0 = float(self.project.offset[2]) if self.project.offset is not None else 0.0
         if len(blds) == 1:
             b = blds[0]
-            self.building_box.setTitle(b.name or f"Building #{b.id}")
+            name = b.name or f"Building #{b.id}"
+            self.building_box.setTitle(elide(name, 30))  # names from files run long
+            self.building_box.setToolTip(name)
             height = f"{b.height:.1f} m"
             ground = f"{b.base_z + z0:.1f} m"
         else:
             self.building_box.setTitle(f"{len(blds)} buildings selected")
+            self.building_box.setToolTip("")
             hs = [b.height for b in blds]
             gs = [b.base_z + z0 for b in blds]
             height = f"{min(hs):.1f} – {max(hs):.1f} m"
@@ -2056,7 +2157,7 @@ class MainWindow(QtWidgets.QMainWindow):
         mats = lambda key: ", ".join(sorted({str(rows[b.id][key]) for b in blds if b.id in rows})) or "–"
         self.bi["area"].setText(f"{sum(b.area for b in blds):,.0f} m²")
         self.bi["height"].setText(height)
-        self.bi["walls"].setText(str(sum(len(b.polygon.exterior.coords) - 1 for b in blds)))
+        self.bi["walls"].setText(str(sum(len(building_walls(b.polygon)) for b in blds)))
         self.bi["ground"].setText(ground)
         self.bi["walls_mat"].setText(mats("walls"))
         self.bi["roof_mat"].setText(mats("roof"))
@@ -2274,7 +2375,9 @@ class MainWindow(QtWidgets.QMainWindow):
         if ids:
             b = next(b for b in self.project.buildings if b.id == ids[0])
             self.bld_height.setValue(b.height)
-        if self.selected_wall is not None and self.selected_wall[0] not in ids:
+        st = self.current_sticker()
+        keep = set(ids) | ({st.building_id} if st is not None else set())
+        if self.selected_wall is not None and self.selected_wall[0] not in keep:
             self.selected_wall = None
         self._sync_selected_building_box(ids)
         self.render_outlines()
@@ -2295,6 +2398,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.hide_bld.setText("Show" if hidden else "Hide")
         self._refresh_sections()
         self._refresh_chip()
+        self._refresh_wall_bar()
 
     def rename_selected_building(self):
         ids = self._selected_building_ids()
@@ -2464,8 +2568,18 @@ class MainWindow(QtWidgets.QMainWindow):
             for wdg, val in ((self.s_w, st.width), (self.s_h, st.height), (self.s_rot, st.rotation),
                              (self.s_rot_slider, int(round(st.rotation))), (self.s_op, int(round(st.opacity * 100)))):
                 self._sync_pair(wdg, val)
+        b = self.project.building(st.building_id) if st is not None and st.building_id is not None else None
+        if b is not None:
+            k = sticker_wall(building_walls(b.polygon), st.center, st.normal)
+            self.selected_wall = (b.id, k) if k is not None else None
+        elif self.selected_wall is not None and self.selected_wall[0] not in self._selected_building_ids():
+            self.selected_wall = None
         self._refresh_sections()
         self._refresh_chip()
+        self._refresh_wall_bar()
+        if any(self._is_plan(v) for v in self.order):
+            self.render_plan()
+            self.plotter.render()
 
     def _refresh_placed_list(self, select=None):
         self.placed_list.blockSignals(True)
@@ -3355,6 +3469,8 @@ def selftest(screenshot: str) -> int:
     shot = Path(screenshot)
     for key in ("bin", "obj"):
         win.open_data(str(files[key]))
+        if key == "obj":
+            assert not win.wall_bar.isVisibleTo(win), "the wall bar should hide for a mesh with no buildings"
         win.extract_outlines()
         print(f"{key}: {len(win.project.buildings)} buildings")
         assert len(win.project.buildings) == 3, (key, win.project.buildings)
@@ -3442,10 +3558,20 @@ def selftest(screenshot: str) -> int:
     assert win.library[win.lib_list.currentRow()]["name"] == "OPEN" and win.click_mode == "place"
     assert win.library_panel.current().category == "Logos", "an upload under All belongs in Logos"
     win.s_w.setValue(8.0)
+    settle()  # the library grid grows a row on a zero-timer; let the layout settle before aiming the click
+    win.plotter.render()
     QTest.mouseClick(widget, Qt.LeftButton, Qt.NoModifier, qt_point(target))
     settle()
     assert len(win.project.stickers) == 1, "a mouse click did not place the sticker"
     assert win.sticker_box.isVisibleTo(win), "the Selected sticker section should open for the new sticker"
+    sa, b0 = win.right_panel._scroll, win.project.building(win.project.stickers[0].building_id)
+    old_name, b0.name = b0.name, "Building 3 (1056 m², 14.0 m high) from the outline file"  # names in files run long
+    win._refresh_sections()
+    settle()
+    b0.name = old_name
+    assert sa.widget().minimumSizeHint().width() <= sa.viewport().width(), \
+        f"a long building name pushes the right panel past its edge " \
+        f"({sa.widget().minimumSizeHint().width()} px needed, {sa.viewport().width()} px there)"
     # the panel edits the placed sticker: the rotation slider and its number box move together
     win.s_rot_slider.setValue(30)
     assert win.s_rot.value() == 30
@@ -3716,6 +3842,15 @@ def selftest(screenshot: str) -> int:
     settle()
     assert win._selected_building_ids() == [pick.id], f"plan click selected {win._selected_building_ids()}"
     assert "walls" in win.status_chip.GetInput(), win.status_chip.GetInput()
+    chips = win.wall_bar.chips()
+    south = next((c for c in chips if c.text().startswith("South")), chips[0])
+    cam_before = np.array(win.main_view.renderer.GetActiveCamera().GetPosition())
+    south.click()
+    QTest.qWait(50)
+    assert not np.allclose(cam_before, win.main_view.renderer.GetActiveCamera().GetPosition()), "camera did not turn"
+    assert win.selected_wall == (pick.id, south.property("wallIndex")), win.selected_wall
+    assert "wallflash" in win.plotter.actors, "the wall was not highlighted"
+    print(f"wall bar: '{south.text()}' turns the 3D view to that wall")
     win.set_theme("dark")
     assert np.allclose(plan.renderer.GetBackground(), QtGui.QColor(th.view_style("dark").plan_bg).getRgbF()[:3],
                        atol=0.01), "the plan did not take the dark theme"

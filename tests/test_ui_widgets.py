@@ -2,6 +2,7 @@
 import numpy as np
 from PySide6 import QtGui, QtWidgets
 from PySide6.QtCore import Qt
+from shapely.geometry import box
 
 from vynl3d.library import StickerLibrary
 from vynl3d.ui.library_panel import LibraryPanel
@@ -9,6 +10,8 @@ from vynl3d.ui.rightpanel import RightPanel, visible_sections
 from vynl3d.ui.toolrail import ToolRail
 from vynl3d.ui.topbar import StepBar, TopBar
 from vynl3d.ui.viewbar import ViewBar
+from vynl3d.ui.wallbar import WallBar
+from vynl3d.walls import ROOF, building_walls
 from vynl3d.ui.widgets import Fold, OkCard, Segmented, elide
 
 
@@ -189,3 +192,33 @@ def test_view_bar_switches_layouts_fits_and_holds_the_show_menu(qapp):
     bar.fit_btn.click()
     assert layouts == [1] and fits == [1]
     assert [a.text() for a in bar.show_menu.actions()] == ["Scan points", "Outlines"]
+
+
+def test_wall_bar_lists_walls_with_sticker_counts_and_the_roof(qapp):
+    ws = building_walls(box(0, 0, 10, 6))
+    bar, got = WallBar(), []
+    bar.wallClicked.connect(got.append)
+    bar.show_building("A very long building name from Cloud Mapper", ws, {2: 1}, selected=2)
+    texts = [b.text() for b in bar.chips()]
+    assert texts == ["North wall", "East wall", "South wall · 1 sticker", "West wall", "Roof"]
+    assert bar.chips()[2].isChecked() and not bar.chips()[0].isChecked()
+    bar.chips()[-1].click()
+    assert got == [ROOF] and bar.chips()[-1].isChecked()
+    assert bar.label.text().endswith(":") and len(bar.label.text()) <= 25
+
+
+def test_wall_bar_counts_roof_stickers_and_shows_a_tip(qapp):
+    ws = building_walls(box(0, 0, 10, 6))
+    bar = WallBar()
+    bar.show_building("A", ws, {0: 2, ROOF: 1}, selected=None)
+    assert [b.text() for b in bar.chips()][0] == "North wall · 2 stickers" and bar.chips()[-1].text() == "Roof · 1 sticker"
+    bar.show_tip("Select a building to see its walls.")
+    assert bar.chips() == [] and bar.label.text() == "Select a building to see its walls."
+
+
+def test_wall_bar_drops_the_old_chips_straight_away(qapp):
+    bar = WallBar()
+    bar.show_building("Big", building_walls(box(0, 0, 20, 6).union(box(0, 0, 6, 20))), {}, selected=None)
+    bar.show_building("Small", building_walls(box(0, 0, 10, 6)), {}, selected=None)
+    row = [bar._row_lay.itemAt(i).widget() for i in range(bar._row_lay.count())]
+    assert [w.text() for w in row if w is not None] == [b.text() for b in bar.chips()]

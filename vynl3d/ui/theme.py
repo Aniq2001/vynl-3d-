@@ -165,6 +165,9 @@ QFrame#StepLine, QFrame#RailLine { background: $line; border: none; }
 #WallBar, #WallBar > QWidget { background: $panel; }
 #ViewBar { background: $bg; border-bottom: 1px solid $line; }
 #ViewSwitchBar { background: $panel; border-bottom: 1px solid $line; }
+#WallBar { background: $panel; border-top: 1px solid $line; }
+#WallBar QLabel#WallBarLabel { color: $muted; }
+QScrollArea#WallBarScroll, QScrollArea#WallBarScroll > QWidget > QWidget { background: transparent; }
 #PresentBar, #TitleCard { background: $bg; border: 1px solid $line; border-radius: 10px; }
 """)
 

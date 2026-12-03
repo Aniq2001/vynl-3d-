@@ -126,3 +126,53 @@ def test_ignored_files_stay_out(repos):
 
     assert remote_file(remote, "scan.las") is None
     assert remote_file(remote, ".gitignore") == "*.las\n"
+
+
+def add_mirror(work, tmp_path, name="copy"):
+    """A second GitHub repository that only receives pushes (like the w412157-hub copy)."""
+    mirror = tmp_path / f"{name}.git"
+    git(tmp_path, "init", "-q", "--bare", "-b", "main", str(mirror))
+    git(work, "remote", "add", name, str(mirror))
+    git(work, "config", "--add", "autosync.mirror", name)
+    return mirror
+
+
+def test_changes_are_also_pushed_to_the_second_github_copy(repos):
+    remote, work, tmp_path = repos
+    mirror = add_mirror(work, tmp_path)
+    (work / "app.py").write_text("print('v2')\n")
+
+    result = autosync.sync(work)
+
+    assert result.pushed and "copy" in result.message
+    assert remote_file(mirror, "app.py") == "print('v2')\n"
+    assert git(mirror, "rev-parse", "main") == git(remote, "rev-parse", "main")
+
+
+def test_the_copy_catches_up_even_when_nothing_changed_here(repos):
+    remote, work, tmp_path = repos
+    mirror = add_mirror(work, tmp_path)  # added after the first push: still empty
+
+    result = autosync.sync(work)
+
+    assert remote_file(mirror, "app.py") == "print('v1')\n"
+    assert autosync.sync(work).message == "up to date"  # and no second push once it matches
+
+
+def test_a_copy_with_other_commits_is_never_overwritten(repos):
+    remote, work, tmp_path = repos
+    mirror = add_mirror(work, tmp_path)
+    autosync.sync(work)
+    other = clone(mirror, tmp_path / "collaborator")
+    (other / "theirs.py").write_text("y = 2\n")
+    git(other, "add", "-A")
+    git(other, "commit", "-q", "-m", "theirs")
+    git(other, "push", "-q", "origin", "main")
+    (work / "app.py").write_text("print('v3')\n")
+
+    result = autosync.sync(work)
+
+    assert remote_file(remote, "app.py") == "print('v3')\n"  # the main repository still gets the change
+    assert remote_file(mirror, "theirs.py") == "y = 2\n"  # their commit is still there
+    assert "copy" in result.message and "not updated" in result.message
+    assert (work / autosync.NOTE).exists()

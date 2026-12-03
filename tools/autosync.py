@@ -9,6 +9,8 @@ Safety rules
   * changes made on GitHub are pulled in before pushing; if the same lines were changed on
     both sides, syncing pauses and GITHUB-SYNC-PAUSED.txt explains what to do. Nothing is lost.
   * a log is kept in .git/autosync.log
+  * extra GitHub copies get every push too:  git config --add autosync.mirror <remote-name>
+    A copy is never force-pushed; if someone else pushed to it, syncing to that copy pauses and the note says so.
 """
 from __future__ import annotations
 
@@ -137,15 +139,56 @@ def sync(repo, max_mb: float = MAX_FILE_MB) -> SyncResult:
         res.pushed = True
 
     (repo / NOTE).unlink(missing_ok=True)
+    copied, failed = _push_mirrors(repo, branch)
     parts = []
     if res.committed:
         parts.append(f"committed {_summary(staged)}")
     if res.pushed:
         parts.append("pushed")
+    if copied:
+        parts.append(f"copied to {', '.join(copied)}")
+    for name, why in failed:
+        parts.append(f"copy {name} not updated: {why.splitlines()[-1] if why else 'unknown error'}")
     if res.skipped:
         parts.append(f"skipped (over {max_mb:g} MB): {', '.join(res.skipped)}")
+    if failed:
+        _write_note(repo, _mirror_note(failed))
     res.message = "; ".join(parts) or "up to date"
     return res
+
+
+def _mirrors(repo: Path) -> list:
+    """Extra GitHub repositories that get a copy of every push (git config --add autosync.mirror <remote>)."""
+    out = _git(repo, "config", "--get-all", "autosync.mirror", check=False).stdout
+    return [m.strip() for m in out.splitlines() if m.strip()]
+
+
+def _push_mirrors(repo: Path, branch: str):
+    """Push the branch to every copy that is behind. Never forces: commits pushed there by others are kept."""
+    head = _git(repo, "rev-parse", "HEAD").stdout.strip()
+    copied, failed = [], []
+    for name in _mirrors(repo):
+        known = _git(repo, "rev-parse", "-q", "--verify", f"refs/remotes/{name}/{branch}", check=False).stdout.strip()
+        if known == head:
+            continue
+        r = _git(repo, "push", "-q", name, f"HEAD:{branch}", check=False)
+        if r.returncode == 0:
+            copied.append(name)
+        else:
+            failed.append((name, (r.stderr or r.stdout).strip()))
+    return copied, failed
+
+
+def _mirror_note(failed) -> str:
+    lines = ["Your main GitHub repository is up to date, but a copy could not be updated.\n"]
+    for name, why in failed:
+        if any(w in why for w in ("rejected", "fetch first", "non-fast-forward")):
+            lines.append(f"* {name}: it has commits that are not on this PC (someone pushed to it).\n"
+                         "  It was NOT overwritten. Pull those commits into this PC, or ask before replacing them.")
+        else:
+            lines.append(f"* {name}: {why}\n  This retries every few minutes. If it keeps happening, sign in to that\n"
+                         "  GitHub account again (push once from VS Code's Source Control panel).")
+    return "\n".join(lines) + "\n"
 
 
 def run(repo) -> SyncResult:

@@ -69,6 +69,9 @@ def main(out: str) -> int:
         win.set_theme(theme)
         for i, name in enumerate(STEPS):
             win.go_to_step(i)
+            if hasattr(win, "view_bar_widget"):  # Stickers in Plan + 3D, as in mockup 1
+                win.set_view_count(2 if i == 2 else 1)
+                win.reset_view()
             if i == 2:  # Stickers: the placed sticker is selected, as in mockup 1
                 win.bld_list.clearSelection()
                 win.placed_list.setCurrentRow(0)

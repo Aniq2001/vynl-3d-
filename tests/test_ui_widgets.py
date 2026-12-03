@@ -8,6 +8,7 @@ from vynl3d.ui.library_panel import LibraryPanel
 from vynl3d.ui.rightpanel import RightPanel, visible_sections
 from vynl3d.ui.toolrail import ToolRail
 from vynl3d.ui.topbar import StepBar, TopBar
+from vynl3d.ui.viewbar import ViewBar
 from vynl3d.ui.widgets import Fold, OkCard, Segmented, elide
 
 
@@ -174,3 +175,17 @@ def test_library_panel_rename_move_and_remove_keep_the_grid_in_step(qapp, tmp_pa
     assert panel.shown()[grid.currentRow()].category == "Signs"
     panel.remove_item(it)
     assert panel.shown() == [] and grid.count() == 0
+
+
+def test_view_bar_switches_layouts_fits_and_holds_the_show_menu(qapp):
+    acts = [QtGui.QAction(t, checkable=True) for t in ("Scan points", "Outlines")]
+    bar, layouts, fits = ViewBar(acts), [], []
+    bar.layoutChanged.connect(layouts.append)
+    bar.fitClicked.connect(lambda: fits.append(1))
+    assert [b.text() for b in bar.switch._buttons] == ["3D", "Plan + 3D", "3 views"]
+    bar.set_index(2)
+    assert bar.index() == 2 and layouts == []  # set from code (Ctrl+3): no signal
+    bar.switch._buttons[1].click()
+    bar.fit_btn.click()
+    assert layouts == [1] and fits == [1]
+    assert [a.text() for a in bar.show_menu.actions()] == ["Scan points", "Outlines"]

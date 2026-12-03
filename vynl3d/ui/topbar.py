@@ -1,0 +1,170 @@
+"""The bar across the top of the window: ☰ menu, file name, steps, undo/redo, Design/Present, theme, Export."""
+from __future__ import annotations
+
+from PySide6 import QtCore, QtGui, QtWidgets
+from PySide6.QtCore import Qt
+
+from . import theme as th
+from .widgets import Segmented, elide, repolish
+
+
+def _step_icon(state: str, number: int, p: dict, size: int = 22) -> QtGui.QIcon:
+    """The round marker of a step: ✓ when done, the number in accent colour when current, grey otherwise."""
+    scale = 2
+    pm = QtGui.QPixmap(size * scale, size * scale)
+    pm.fill(QtGui.QColor(0, 0, 0, 0))
+    qp = QtGui.QPainter(pm)
+    qp.setRenderHint(QtGui.QPainter.Antialiasing)
+    r = QtCore.QRectF(1, 1, size * scale - 2, size * scale - 2)
+    if state == "done":
+        qp.setPen(Qt.NoPen)
+        qp.setBrush(QtGui.QColor(p["ok"]))
+        qp.drawEllipse(r)
+        pen = QtGui.QPen(QtGui.QColor(p["ok_text"]), 2.6 * scale / 2)
+        pen.setCapStyle(Qt.RoundCap)
+        pen.setJoinStyle(Qt.RoundJoin)
+        qp.setPen(pen)
+        s = size * scale
+        qp.drawPolyline([QtCore.QPointF(s * 0.30, s * 0.52), QtCore.QPointF(s * 0.44, s * 0.66),
+                         QtCore.QPointF(s * 0.70, s * 0.38)])
+    else:
+        if state == "current":
+            qp.setPen(Qt.NoPen)
+            qp.setBrush(QtGui.QColor(p["accent"]))
+            colour = QtGui.QColor("#ffffff")
+        else:
+            qp.setPen(QtGui.QPen(QtGui.QColor(p["line"]), 2))
+            qp.setBrush(Qt.NoBrush)
+            colour = QtGui.QColor(p["muted"])
+        qp.drawEllipse(r)
+        f = QtGui.QFont("Segoe UI")
+        f.setPixelSize(int(size * scale * 0.5))
+        qp.setFont(f)
+        qp.setPen(colour)
+        qp.drawText(r, Qt.AlignCenter, str(number))
+    qp.end()
+    pm.setDevicePixelRatio(scale)
+    return QtGui.QIcon(pm)
+
+
+class StepBar(QtWidgets.QWidget):
+    """✓ Open file ─ ✓ Buildings ─ ③ Stickers ─ ④ Export. Any step can be clicked at any time."""
+
+    stepClicked = QtCore.Signal(int)
+
+    def __init__(self, names, parent=None):
+        super().__init__(parent)
+        self._palette = th.PALETTES["light"]
+        lay = QtWidgets.QHBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(6)
+        self._buttons = []
+        self._states = ["todo"] * len(names)
+        for i, name in enumerate(names):
+            if i:
+                line = QtWidgets.QFrame()
+                line.setObjectName("StepLine")
+                line.setFixedSize(28, 1)
+                lay.addWidget(line, 0, Qt.AlignVCenter)
+            b = QtWidgets.QToolButton(text=name)
+            b.setProperty("step", True)
+            b.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+            b.setIconSize(QtCore.QSize(22, 22))
+            b.setCursor(Qt.PointingHandCursor)
+            b.clicked.connect(lambda _=False, i=i: self.stepClicked.emit(i))
+            lay.addWidget(b)
+            self._buttons.append(b)
+        self._refresh()
+
+    def set_palette(self, palette: dict) -> None:
+        self._palette = palette
+        self._refresh()
+
+    def set_state(self, done, current) -> None:
+        self._states = ["current" if i == current else ("done" if i in done else "todo")
+                        for i in range(len(self._buttons))]
+        self._refresh()
+
+    def step_state(self, i: int) -> str:
+        return self._states[i]
+
+    def _refresh(self) -> None:
+        for i, (b, state) in enumerate(zip(self._buttons, self._states)):
+            b.setIcon(_step_icon(state, i + 1, self._palette))
+            if b.property("state") != state:
+                b.setProperty("state", state)
+                repolish(b)
+
+
+class TopBar(QtWidgets.QWidget):
+    presentToggled = QtCore.Signal(bool)
+    themeToggled = QtCore.Signal()
+    exportClicked = QtCore.Signal()
+
+    def __init__(self, menu: QtWidgets.QMenu, undo: QtGui.QAction, redo: QtGui.QAction, steps, parent=None):
+        super().__init__(parent)
+        self.setObjectName("TopBar")
+        self.setAttribute(Qt.WA_StyledBackground, True)
+        self.setFixedHeight(54)
+        self._undo, self._redo = undo, redo
+        lay = QtWidgets.QHBoxLayout(self)
+        lay.setContentsMargins(8, 0, 12, 0)
+        lay.setSpacing(8)
+        self.menu_btn = QtWidgets.QToolButton(toolTip="Menu")
+        self.menu_btn.setMenu(menu)
+        self.menu_btn.setPopupMode(QtWidgets.QToolButton.InstantPopup)
+        self.menu_btn.setStyleSheet("QToolButton::menu-indicator { image: none; width: 0; }")
+        self.menu_btn.setIconSize(QtCore.QSize(20, 20))
+        if not th.icon("menu-2", "#000000").isNull():
+            self.menu_btn.setText("")
+        else:
+            self.menu_btn.setText("☰")
+        app = QtWidgets.QLabel("Vynl 3D")
+        app.setObjectName("AppName")
+        self.file_label = QtWidgets.QLabel("")
+        self.file_label.setProperty("muted", True)
+        self.step_bar = StepBar(steps)
+        self.undo_btn = QtWidgets.QToolButton()
+        self.undo_btn.setDefaultAction(undo)
+        self.redo_btn = QtWidgets.QToolButton()
+        self.redo_btn.setDefaultAction(redo)
+        for b in (self.undo_btn, self.redo_btn):
+            b.setToolButtonStyle(Qt.ToolButtonIconOnly)
+            b.setIconSize(QtCore.QSize(20, 20))
+        self.mode_seg = Segmented(["Design", "Present"])
+        self.mode_seg.setToolTip("Present: show the design to a customer (F5)")
+        self.mode_seg.changed.connect(lambda i: self.presentToggled.emit(i == 1))
+        self.theme_btn = QtWidgets.QToolButton(toolTip="Switch between light and dark")
+        self.theme_btn.setIconSize(QtCore.QSize(20, 20))
+        self.theme_btn.clicked.connect(self.themeToggled.emit)
+        self.export_btn = QtWidgets.QPushButton("Export")
+        self.export_btn.setProperty("primary", True)
+        self.export_btn.setCursor(Qt.PointingHandCursor)
+        self.export_btn.clicked.connect(self.exportClicked.emit)
+        lay.addWidget(self.menu_btn)
+        lay.addWidget(app)
+        lay.addWidget(self.file_label)
+        lay.addStretch(1)
+        lay.addWidget(self.step_bar)
+        lay.addStretch(1)
+        for w in (self.undo_btn, self.redo_btn, self.mode_seg, self.theme_btn, self.export_btn):
+            lay.addWidget(w)
+        self.retint("light")
+
+    def set_file_name(self, name: str) -> None:
+        self.file_label.setText(elide(name, 40))
+        self.file_label.setToolTip(name)
+
+    def set_present(self, on: bool) -> None:
+        self.mode_seg.set_index(1 if on else 0)
+
+    def retint(self, theme_name: str) -> None:
+        p = th.PALETTES["dark" if theme_name == "dark" else "light"]
+        self.menu_btn.setIcon(th.icon("menu-2", p["text"]))
+        self._undo.setIcon(th.icon("arrow-back-up", p["text"]))
+        self._redo.setIcon(th.icon("arrow-forward-up", p["text"]))
+        self.theme_btn.setIcon(th.icon("sun" if theme_name == "dark" else "moon", p["text"]))
+        if self.theme_btn.icon().isNull():
+            self.theme_btn.setText("Light" if theme_name == "dark" else "Dark")
+        self.export_btn.setIcon(th.icon("download", "#ffffff", 16))
+        self.step_bar.set_palette(p)

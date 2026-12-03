@@ -89,3 +89,10 @@ def test_main_colour_ignores_transparent_pixels():
     assert main_color(img) == (255, 0, 0)
     assert main_color(np.zeros((2, 2, 4), np.uint8)) == (128, 128, 128)
     assert main_color(np.full((2, 2, 3), 7, np.uint8)) == (7, 7, 7)  # no alpha: every pixel counts
+
+
+def test_selected_wall_of_an_unselected_building_still_gets_its_name(scene):
+    # a selected sticker marks its wall (as in mockup 1) without selecting the whole building
+    prj, a, south = scene
+    texts = [t for _p, t in plan_geometry(prj.buildings, prj.stickers, set(), (a.id, south)).labels]
+    assert texts == ["South wall · 10 m"]

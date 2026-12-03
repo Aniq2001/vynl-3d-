@@ -102,10 +102,13 @@ def plan_geometry(buildings, stickers, selected_ids: set[int], selected_wall: tu
             g.marks.append((i, mid - half * u, mid + half * u, rgb))
             break
 
-    for bid in sorted(selected_ids):
-        if bid not in by_id:
-            continue
+    labelled = sorted(b for b in selected_ids if b in by_id)
+    if selected_wall is not None and selected_wall[0] in by_id and selected_wall[0] not in selected_ids:
+        labelled.append(selected_wall[0])  # e.g. the wall of the selected sticker: only that wall is named
+    for bid in labelled:
         for w in walls(bid):
+            if bid not in selected_ids and selected_wall != (bid, w.index):
+                continue
             a, b = max(w.segments, key=lambda s: float(np.hypot(*(s[1] - s[0]))))
             d = b - a
             normal = np.array([d[1], -d[0]]) / (np.hypot(*d) or 1.0)

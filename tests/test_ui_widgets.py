@@ -4,8 +4,14 @@ from PySide6 import QtGui, QtWidgets
 from PySide6.QtCore import Qt
 from shapely.geometry import box
 
+import datetime
+
+from PySide6.QtCore import QPoint
+from PySide6.QtTest import QTest
+
 from vynl3d.library import StickerLibrary
 from vynl3d.ui.library_panel import LibraryPanel
+from vynl3d.ui.present import PresentOverlay, TitleCard, present_subtitle, quarter_time
 from vynl3d.ui.rightpanel import RightPanel, visible_sections
 from vynl3d.ui.toolrail import ToolRail
 from vynl3d.ui.topbar import StepBar, TopBar
@@ -222,3 +228,100 @@ def test_wall_bar_drops_the_old_chips_straight_away(qapp):
     bar.show_building("Small", building_walls(box(0, 0, 10, 6)), {}, selected=None)
     row = [bar._row_lay.itemAt(i).widget() for i in range(bar._row_lay.count())]
     assert [w.text() for w in row if w is not None] == [b.text() for b in bar.chips()]
+
+
+def test_a_dropped_wall_bar_is_cleaned_up_safely(qapp):
+    def make():
+        bar = WallBar()
+        bar.show_building("A", building_walls(box(0, 0, 10, 6)), {}, selected=None)
+        bar.show_tip("Select a building to see its walls.")
+    make()
+    QTest.qWait(20)  # crashed: deleting an old chip dropped the last reference to its bar, which deleted it again
+
+
+def test_present_subtitle_and_sun_time_read_like_the_mockup():
+    assert present_subtitle(datetime.date(2026, 12, 3)) == "Vinyl design · 3 December 2026"
+    assert quarter_time(60) == "15:00" and quarter_time(57) == "14:15"
+
+
+def test_title_card_double_click_edits_the_title(qapp):
+    card, got = TitleCard(), []
+    card.titleEdited.connect(got.append)
+    card.set_title("St Peter outline")
+    card.show()
+    QTest.mouseDClick(card.title, Qt.LeftButton)
+    assert card.is_editing() and card.editor.text() == "St Peter outline"
+    card.editor.setText("St Peter Church")
+    QTest.keyClick(card.editor, Qt.Key_Return)
+    assert got == ["St Peter Church"] and not card.is_editing() and card.title.isVisibleTo(card)
+    QTest.mouseDClick(card.title, Qt.LeftButton)
+    card.cancel_editing()
+    assert got == ["St Peter Church"] and not card.editor.isVisibleTo(card)
+
+
+def test_title_editor_keeps_return_and_esc_from_window_shortcuts(qapp):
+    win = QtWidgets.QMainWindow()
+    card = TitleCard()
+    win.setCentralWidget(card)
+    fired = []
+    for key in (Qt.Key_Return, Qt.Key_Escape):  # the main window uses both (Finish polygon, Select tool)
+        act = QtGui.QAction(win, shortcut=QtGui.QKeySequence(key))
+        act.triggered.connect(lambda _=False, k=key: fired.append(k))
+        win.addAction(act)
+    got = []
+    card.titleEdited.connect(got.append)
+    card.set_title("A")
+    win.show()
+    win.activateWindow()
+    QTest.qWaitForWindowActive(win)
+    card.start_editing()
+    card.editor.setText("B")
+    QTest.keyClick(card.editor, Qt.Key_Return)
+    assert got == ["B"] and fired == []
+    card.start_editing()
+    QTest.keyClick(card.editor, Qt.Key_Escape)
+    assert not card.is_editing() and got == ["B"] and fired == []
+    win.close()
+
+
+def test_present_overlay_floats_over_the_view_and_leaves_its_middle_to_the_camera(qapp):
+    host = QtWidgets.QWidget()
+    host.resize(900, 640)
+    view = QtWidgets.QWidget(host)
+    view.setGeometry(0, 40, 900, 600)
+    ov = PresentOverlay(host, view, sun_range=(16, 80))
+    host.show()
+    ov.show()
+    assert ov.geometry() == view.geometry()
+    mask = ov.mask()
+    assert not mask.contains(QPoint(450, 300)), "the middle of the view must stay free for orbit and zoom"
+    for w in (ov.title_card, ov.bar, ov.full_btn):
+        assert w.isVisibleTo(ov) and mask.contains(w.geometry().center())
+    assert ov.title_card.geometry().top() < 40 and ov.title_card.geometry().left() < 40  # top left
+    assert ov.full_btn.geometry().right() > 860  # top right
+    assert abs(ov.bar.geometry().center().x() - 450) <= 1 and ov.bar.geometry().bottom() > 540  # bottom centre
+    view.setGeometry(0, 40, 700, 500)
+    assert ov.geometry() == view.geometry() and abs(ov.bar.geometry().center().x() - 350) <= 1
+
+
+def test_present_bar_controls_send_their_signals(qapp):
+    host = QtWidgets.QWidget()
+    view = QtWidgets.QWidget(host)
+    ov = PresentOverlay(host, view, sun_range=(16, 80))
+    got = []
+    ov.turnToggled.connect(lambda on: got.append(("turn", on)))
+    ov.beforeToggled.connect(lambda on: got.append(("before", on)))
+    ov.sunChanged.connect(lambda v: got.append(("sun", v)))
+    ov.saveClicked.connect(lambda: got.append("save"))
+    ov.fullClicked.connect(lambda: got.append("full"))
+    bar = ov.bar
+    assert bar.before_after.index() == 1  # After
+    bar.turn_btn.click()
+    bar.before_after._buttons[0].click()
+    bar.sun_slider.setValue(60)
+    bar.save_btn.click()
+    ov.full_btn.click()
+    assert got == [("turn", True), ("before", True), ("sun", 60), "save", "full"]
+    assert bar.sun_label.text() == "15:00"
+    ov.set_sun(57)
+    assert bar.sun_slider.value() == 57 and bar.sun_label.text() == "14:15" and got[-1] == "full"  # silent

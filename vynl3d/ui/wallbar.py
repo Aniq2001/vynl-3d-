@@ -48,11 +48,11 @@ class WallBar(QtWidgets.QWidget):
         return list(self._chips)
 
     def _clear(self) -> None:
-        for b in self._chips:  # take them out now: deleteLater alone leaves them on screen until the next event loop
+        for b in self._chips:  # take them out now: deleteLater alone left them on screen until the next event loop
             self._group.removeButton(b)
             self._row_lay.removeWidget(b)
             b.hide()
-            b.deleteLater()
+            b.setParent(None)  # no longer the bar's: dropped with the list below
         self._chips = []
 
     def show_tip(self, text: str) -> None:
@@ -72,11 +72,16 @@ class WallBar(QtWidgets.QWidget):
             b.setCursor(Qt.PointingHandCursor)
             b.setToolTip(f"Turn the 3D view to the {text.lower()}" + (f" ({length:.1f} m)" if length else ""))
             b.setChecked(index == selected)
-            b.clicked.connect(lambda _=False, i=index: self.wallClicked.emit(i))
+            b.clicked.connect(self._chip_clicked)  # a method, not a lambda holding the bar alive from its own chip
             self._group.addButton(b)
             self._row_lay.insertWidget(self._row_lay.count() - 1, b)
             self._chips.append(b)
         self._scroll.show()
+
+    def _chip_clicked(self) -> None:
+        b = self.sender()
+        if b is not None:
+            self.wallClicked.emit(int(b.property("wallIndex")))
 
     def set_selected(self, index: int | None) -> None:
         for b in self._chips:

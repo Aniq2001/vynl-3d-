@@ -3968,10 +3968,27 @@ def _world_to_display(plotter, point, renderer=None):
     return int(round(x)), int(round(y))
 
 
+APP_ICON = Path(__file__).resolve().parent / "icons" / "app.ico"
+
+
+def setup_app_icon(app) -> None:
+    """The app's own icon for its windows, and on Windows its own taskbar button (not Python's)."""
+    if sys.platform == "win32":
+        try:
+            import ctypes
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("PostTerra.SketchMapper")
+        except (AttributeError, OSError):
+            pass
+    if APP_ICON.exists():
+        app.setWindowIcon(QtGui.QIcon(str(APP_ICON)))
+
+
 def selftest(screenshot: str) -> int:
     """Drive the whole workflow on demo data and save a screenshot (used for verification)."""
     os.environ["POSTTERRA_HOME"] = str(Path(tempfile.mkdtemp(prefix="postterra_home_")))  # keep the user's settings
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication(sys.argv)
+    setup_app_icon(app)
+    assert not app.windowIcon().isNull(), "the app icon did not load"
     th.apply_theme(app, store.theme())
     win = MainWindow()
     win.synchronous = True
@@ -4657,6 +4674,7 @@ def main(argv=None) -> int:
         return selftest(argv[i + 1] if i + 1 < len(argv) else "postterra_selftest.png")
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication(argv)
     app.setApplicationName(APP_NAME)
+    setup_app_icon(app)
     th.apply_theme(app, store.theme())
     win = MainWindow()
     win.show()

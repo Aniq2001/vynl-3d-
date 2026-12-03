@@ -119,6 +119,16 @@ class TopBar(QtWidgets.QWidget):
             self.menu_btn.setText("")
         else:
             self.menu_btn.setText("☰")
+        logo = QtWidgets.QLabel()
+        logo_file = th.ICON_DIR / "app.png"
+        if logo_file.exists():
+            dpr = self.devicePixelRatioF()
+            pm = QtGui.QPixmap(str(logo_file)).scaled(int(26 * dpr), int(26 * dpr), Qt.KeepAspectRatio,
+                                                       Qt.SmoothTransformation)
+            pm.setDevicePixelRatio(dpr)
+            logo.setPixmap(pm)
+        logo.setToolTip("PostTerra SketchMapper")
+        self.logo = logo
         app = QtWidgets.QLabel("PostTerra SketchMapper")
         app.setObjectName("AppName")
         self.file_label = QtWidgets.QLabel("")
@@ -142,6 +152,7 @@ class TopBar(QtWidgets.QWidget):
         self.export_btn.setCursor(Qt.PointingHandCursor)
         self.export_btn.clicked.connect(self.exportClicked.emit)
         lay.addWidget(self.menu_btn)
+        lay.addWidget(logo)
         lay.addWidget(app)
         lay.addWidget(self.file_label)
         lay.addStretch(1)

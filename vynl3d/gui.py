@@ -30,6 +30,7 @@ from .steps import STEPS, buildings_summary, done_steps
 from .texturing import PRESETS, load_image, preset_texture, text_image
 from .ui import store
 from .ui import theme as th
+from .ui.rightpanel import RightPanel, visible_sections
 from .ui.toolrail import ToolRail
 from .ui.topbar import TopBar
 from .ui.widgets import Fold, HintCard, OkCard, card
@@ -324,7 +325,6 @@ class MainWindow(QtWidgets.QMainWindow):
         self.theme_name = store.theme()
         self.view_style = th.view_style(self.theme_name)
         self._step_key = None  # what the step bar shows now (redrawn only when it changes)
-        self._step_before_sun = 0
         self.step_hints = {}  # step index -> HintCard on that step's page
         self.next_buttons = {}  # step index -> "Next: … →" button
 
@@ -372,6 +372,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.dock.dockLocationChanged.connect(self._sync_panel_actions)
         self._sync_panel_actions()
         self._build_view_bar()
+        self.resizeDocks([self.dock, self.scene_dock], [340, 290], Qt.Horizontal)
         self.set_theme(self.theme_name)
 
     def _update_edit_actions(self):
@@ -396,7 +397,6 @@ class MainWindow(QtWidgets.QMainWindow):
         if key != self._step_key:
             self._step_key = key
             self.top_bar.step_bar.set_state(*key)
-        self.sun_act.setChecked(i == 4)
         self.summary_card.set_text(*buildings_summary(prj))
         scan = prj.points_data is not None or prj.mesh_data is not None
         self.find_btn.setVisible(scan)
@@ -412,13 +412,10 @@ class MainWindow(QtWidgets.QMainWindow):
             if self.step_hints[step].text() != text:
                 self.step_hints[step].set_text(text)
 
-    def _toggle_sun_page(self, on):
-        if on:
-            if self.tabs.currentIndex() < len(STEPS):
-                self._step_before_sun = self.tabs.currentIndex()
-            self.tabs.setCurrentIndex(4)
-        else:
-            self.tabs.setCurrentIndex(self._step_before_sun)
+    def _toggle_sun(self, on):
+        """The Sun button on the rail opens the Sun section and switches sun and shadows on (and off again)."""
+        self.sun_on.setChecked(bool(on))
+        self._refresh_sections()
 
     def _renderer_colours(self, r):
         vs = self.view_style
@@ -482,13 +479,12 @@ class MainWindow(QtWidgets.QMainWindow):
         self.tabs.addTab(self._scroll(self._outline_tab()), "2 · Outlines")
         self.tabs.addTab(self._scroll(self._sticker_tab()), "3 · Stickers")
         self.tabs.addTab(self._scroll(self._export_tab()), "4 · Export")
-        self.tabs.addTab(self._scroll(self._sun_tab()), "5 · Sun")
         self.tabs.tabBar().hide()  # the step bar in the top bar picks the page
         dock = QtWidgets.QDockWidget("Workflow", self)
         dock.setFeatures(QtWidgets.QDockWidget.DockWidgetMovable | QtWidgets.QDockWidget.DockWidgetFloatable)
         dock.setWidget(self.tabs)
-        dock.setMinimumWidth(410)
-        self.addDockWidget(Qt.RightDockWidgetArea, dock)
+        dock.setMinimumWidth(330)
+        self.addDockWidget(Qt.LeftDockWidgetArea, dock)  # the step panel sits on the left
         self.dock = dock
 
     # ------------------------------------------------------------------ step pages
@@ -785,38 +781,30 @@ class MainWindow(QtWidgets.QMainWindow):
         self.mode_buttons["select"].setChecked(True)
         v.addWidget(g)
 
-        g = QtWidgets.QGroupBox("Sticker size")
-        f = QtWidgets.QFormLayout(g)
+        # the size of the selected sticker: shown in the right panel's "Selected sticker" section
         self.s_w = spin(0.05, 500, 4.0, 0.25, 2, " m")
         self.s_h = spin(0.05, 500, 2.0, 0.25, 2, " m")
-        self.s_lock = QtWidgets.QCheckBox("Keep image proportions")
+        self.s_lock = QtWidgets.QCheckBox("Keep proportions")
         self.s_lock.setChecked(True)
         self.s_rot = spin(-180, 180, 0, 5, 0, "°")
+        self.s_rot_slider = QtWidgets.QSlider(Qt.Horizontal)
+        self.s_rot_slider.setRange(-180, 180)
         self.s_op = QtWidgets.QSlider(Qt.Horizontal)
         self.s_op.setRange(5, 100)
         self.s_op.setValue(100)
-        f.addRow("Width", self.s_w)
-        f.addRow("Height", self.s_h)
-        f.addRow(self.s_lock)
-        f.addRow("Rotation", self.s_rot)
-        f.addRow("Opacity", self.s_op)
         self.s_w.valueChanged.connect(self._width_changed)
         self.s_h.valueChanged.connect(self._height_changed)
         self.s_lock.toggled.connect(lambda *_: self._width_changed())
         self.s_rot.valueChanged.connect(self._sticker_edit)
+        self.s_rot.valueChanged.connect(lambda val: self._sync_pair(self.s_rot_slider, int(round(val))))
+        self.s_rot_slider.valueChanged.connect(lambda val: self.s_rot.setValue(val))
         self.s_op.valueChanged.connect(self._sticker_edit)
-        v.addWidget(g)
 
-        g = QtWidgets.QGroupBox("Placed stickers")
-        gv = QtWidgets.QVBoxLayout(g)
+        # the placed stickers: an internal list (the Scene tree shows them under their building)
         self.placed_list = QtWidgets.QListWidget()
-        self.placed_list.setMinimumHeight(90)
         self.placed_list.currentRowChanged.connect(self._placed_changed)
-        gv.addWidget(self.placed_list)
-        b = QtWidgets.QPushButton("Delete sticker")
-        b.clicked.connect(self.delete_sticker)
-        gv.addWidget(b)
-        v.addWidget(g)
+        self.placed_list.hide()
+        v.addWidget(self.placed_list)
 
         g = QtWidgets.QGroupBox("Surface material")
         f = QtWidgets.QFormLayout(g)
@@ -888,9 +876,8 @@ class MainWindow(QtWidgets.QMainWindow):
         v.addStretch(1)
         return w
 
-    def _sun_tab(self):
-        w = QtWidgets.QWidget()
-        v = QtWidgets.QVBoxLayout(w)
+    def _build_sun_box(self):
+        """The Sun and shadows section of the right panel (the Sun button on the tool rail opens it)."""
         g = QtWidgets.QGroupBox("Sun and shadows")
         f = QtWidgets.QFormLayout(g)
         self.sun_on = QtWidgets.QCheckBox("Show sun and shadows")
@@ -912,15 +899,14 @@ class MainWindow(QtWidgets.QMainWindow):
         f.addRow(self.sun_info)
         for sig in (self.sun_on.toggled, self.sun_lat.valueChanged, self.sun_date.dateChanged, self.sun_time.valueChanged):
             sig.connect(lambda *_: self.apply_sun())
-        v.addWidget(g)
         note = QtWidgets.QLabel("North is +Y (up in the top view, as in projected LAS coordinates). "
                                 "Times are local solar time: 12:00 is when the sun is highest.")
         note.setWordWrap(True)
-        note.setStyleSheet("color: gray;")
-        v.addWidget(note)
-        v.addStretch(1)
+        note.setProperty("muted", True)
+        f.addRow(note)
         self._update_sun_labels()
-        return w
+        self.sun_box = g
+        return g
 
     def _build_toolbar(self):
         # Undo / Redo / Delete: one action each, shared by the top bar and the ☰ Edit menu so every shortcut
@@ -953,7 +939,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.tool_actions["select"].setChecked(True)
         self.sun_act = QtGui.QAction("Sun", self, checkable=True, toolTip="Sun and shadows")
         self.sun_act.setProperty("tablerIcon", "sun")
-        self.sun_act.triggered.connect(self._toggle_sun_page)
+        self.sun_act.triggered.connect(self._toggle_sun)
         self.rail = ToolRail(rail_actions, bottom=[self.sun_act])
         tb = QtWidgets.QToolBar("Tools", self)
         tb.setObjectName("RailHolder")
@@ -1117,9 +1103,9 @@ class MainWindow(QtWidgets.QMainWindow):
             box.setDetailedText(details)
         box.exec()
 
-    def _guard(self, fn, *args):
+    def _guard(self, fn, *args, **kwargs):
         try:
-            return fn(*args)
+            return fn(*args, **kwargs)
         except Exception as e:
             self.error(str(e), traceback.format_exc())
 
@@ -1610,23 +1596,128 @@ class MainWindow(QtWidgets.QMainWindow):
         tree.itemChanged.connect(self._tree_item_changed)
         tree.customContextMenuRequested.connect(self._tree_menu)
         self.scene_tree = tree
-        note = QtWidgets.QLabel("Tick = visible · double-click a name to rename · right-click for more")
+        tree.setHeaderHidden(True)  # the dock title already says "Scene"
+        self.scene_note = note = QtWidgets.QLabel("Tick = visible · double-click a name to rename · "
+                                                  "right-click for more")
         note.setWordWrap(True)
-        note.setStyleSheet("color: gray; padding: 2px 4px;")
+        note.setProperty("muted", True)
+        note.setStyleSheet("padding: 2px 4px;")
         w = QtWidgets.QWidget()
         v = QtWidgets.QVBoxLayout(w)
         v.setContentsMargins(0, 0, 0, 0)
         v.addWidget(tree)
         v.addWidget(note)
-        v.addWidget(self._build_drawing_box())
+        self.right_panel = RightPanel(w, {"sticker": self._build_sticker_box(),
+                                          "building": self._build_building_box(),
+                                          "drawing": self._build_drawing_box(),
+                                          "sun": self._build_sun_box()})
         dock = QtWidgets.QDockWidget("Scene", self)
         dock.setObjectName("scene")
         dock.setFeatures(QtWidgets.QDockWidget.DockWidgetMovable | QtWidgets.QDockWidget.DockWidgetFloatable
                          | QtWidgets.QDockWidget.DockWidgetClosable)
-        dock.setWidget(w)
-        dock.setMinimumWidth(230)
-        self.addDockWidget(Qt.LeftDockWidgetArea, dock)
+        dock.setWidget(self.right_panel)
+        dock.setMinimumWidth(270)
+        self.addDockWidget(Qt.RightDockWidgetArea, dock)  # Scene + properties on the right
         self.scene_dock = dock
+
+    def _build_sticker_box(self):
+        """Selected sticker: picture, name, where it is, size, rotation, opacity and Delete."""
+        g = QtWidgets.QGroupBox("Selected sticker")
+        v = QtWidgets.QVBoxLayout(g)
+        head = QtWidgets.QHBoxLayout()
+        self.st_thumb = QtWidgets.QLabel()
+        self.st_thumb.setFixedSize(48, 48)
+        self.st_name = QtWidgets.QLabel()
+        self.st_name.setStyleSheet("font-weight: 600;")
+        self.st_where = QtWidgets.QLabel()
+        self.st_where.setProperty("muted", True)
+        names = QtWidgets.QVBoxLayout()
+        names.addWidget(self.st_name)
+        names.addWidget(self.st_where)
+        head.addWidget(self.st_thumb)
+        head.addLayout(names, 1)
+        v.addLayout(head)
+        size = QtWidgets.QHBoxLayout()
+        for label, box in (("W", self.s_w), ("H", self.s_h)):
+            size.addWidget(QtWidgets.QLabel(label))
+            size.addWidget(box, 1)
+        v.addLayout(size)
+        v.addWidget(self.s_lock)
+        f = QtWidgets.QFormLayout()
+        rot = QtWidgets.QHBoxLayout()
+        rot.addWidget(self.s_rot_slider, 1)
+        rot.addWidget(self.s_rot)
+        f.addRow("Rotation", rot)
+        f.addRow("Opacity", self.s_op)
+        v.addLayout(f)
+        b = QtWidgets.QPushButton("Delete sticker")
+        b.clicked.connect(self.delete_sticker)
+        v.addWidget(b)
+        self.sticker_box = g
+        return g
+
+    def _build_building_box(self):
+        """Selected building(s): area, height, walls, ground height, materials and Delete."""
+        g = QtWidgets.QGroupBox("Selected building")
+        f = QtWidgets.QFormLayout(g)
+        self.bi = {}
+        for key, label in (("area", "Area"), ("height", "Height"), ("walls", "Walls"), ("ground", "Ground at"),
+                           ("walls_mat", "Wall material"), ("roof_mat", "Roof material")):
+            self.bi[key] = QtWidgets.QLabel()
+            self.bi[key].setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+            f.addRow(label, self.bi[key])
+        b = QtWidgets.QPushButton("Delete")
+        b.setToolTip("Delete the selected buildings (Delete)")
+        b.clicked.connect(self.delete_buildings)
+        f.addRow(b)
+        self.building_box = g
+        return g
+
+    def _refresh_sections(self):
+        """Show the right panel's sections for what is selected / active, and fill them in."""
+        if not hasattr(self, "right_panel"):
+            return
+        ids = self._selected_building_ids()
+        st = self.current_sticker()
+        sun = getattr(self, "sun_act", None)
+        names = visible_sections(st is not None, len(ids), self.click_mode, sun is not None and sun.isChecked())
+        if st is not None:
+            self.st_thumb.setPixmap(thumb_icon(st.image, 48).pixmap(48, 48))
+            self.st_name.setText(st.name)
+            b = self.project.building(st.building_id) if st.building_id is not None else None
+            self.st_where.setText((b.name or f"Building #{b.id}") if b is not None else "On the scan / mesh")
+        if ids:
+            self._fill_building_box(ids)
+        if names != self.right_panel.shown():
+            self.right_panel.show_sections(names)
+        n = len(self.project.buildings)
+        self.scene_note.setText(f"{n} building{'s' if n != 1 else ''} · tick = visible · double-click a name to "
+                                "rename · right-click for more")
+
+    def _fill_building_box(self, ids):
+        blds = [b for b in self.project.buildings if b.id in set(ids)]
+        if not blds:
+            return
+        rows = {r["id"]: r for r in self.project.scene_outline()["buildings"]}
+        z0 = float(self.project.offset[2]) if self.project.offset is not None else 0.0
+        if len(blds) == 1:
+            b = blds[0]
+            self.building_box.setTitle(b.name or f"Building #{b.id}")
+            height = f"{b.height:.1f} m"
+            ground = f"{b.base_z + z0:.1f} m"
+        else:
+            self.building_box.setTitle(f"{len(blds)} buildings selected")
+            hs = [b.height for b in blds]
+            gs = [b.base_z + z0 for b in blds]
+            height = f"{min(hs):.1f} – {max(hs):.1f} m"
+            ground = f"{min(gs):.1f} – {max(gs):.1f} m"
+        mats = lambda key: ", ".join(sorted({str(rows[b.id][key]) for b in blds if b.id in rows})) or "–"
+        self.bi["area"].setText(f"{sum(b.area for b in blds):,.0f} m²")
+        self.bi["height"].setText(height)
+        self.bi["walls"].setText(str(sum(len(b.polygon.exterior.coords) - 1 for b in blds)))
+        self.bi["ground"].setText(ground)
+        self.bi["walls_mat"].setText(mats("walls"))
+        self.bi["roof_mat"].setText(mats("roof"))
 
     def _tree_items(self, parent=None):
         parent = parent or self.scene_tree.invisibleRootItem()
@@ -1858,6 +1949,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.bld_name.setPlaceholderText(f"Building #{one.id}" if one is not None else "Click a building first")
         hidden = bool(ids) and all(bid in self.hidden_ids for bid in ids)
         self.hide_bld.setText("Show" if hidden else "Hide")
+        self._refresh_sections()
 
     def rename_selected_building(self):
         ids = self._selected_building_ids()
@@ -1975,6 +2067,7 @@ class MainWindow(QtWidgets.QMainWindow):
             self._hint("This tool works on 3D buildings: draw one, or Buildings step → Build 3D blocks")
         else:
             self._hint(mode)
+        self._refresh_sections()
 
     def _width_changed(self, *_):
         aspect = self._current_aspect()
@@ -2004,17 +2097,20 @@ class MainWindow(QtWidgets.QMainWindow):
                     rotation=self.s_rot.value(), opacity=self.s_op.value() / 100)
         self._render_sticker(st)
 
+    @staticmethod
+    def _sync_pair(widget, value):
+        """Set *widget* without its signals (keeps the rotation spin box and slider in step)."""
+        widget.blockSignals(True)
+        widget.setValue(value)
+        widget.blockSignals(False)
+
     def _placed_changed(self, row):
         st = self.current_sticker()
-        if st is None:
-            return
-        for wdg, val in ((self.s_w, st.width), (self.s_h, st.height), (self.s_rot, st.rotation)):
-            wdg.blockSignals(True)
-            wdg.setValue(val)
-            wdg.blockSignals(False)
-        self.s_op.blockSignals(True)
-        self.s_op.setValue(int(round(st.opacity * 100)))
-        self.s_op.blockSignals(False)
+        if st is not None:
+            for wdg, val in ((self.s_w, st.width), (self.s_h, st.height), (self.s_rot, st.rotation),
+                             (self.s_rot_slider, int(round(st.rotation))), (self.s_op, int(round(st.opacity * 100)))):
+                self._sync_pair(wdg, val)
+        self._refresh_sections()
 
     def _refresh_placed_list(self, select=None):
         self.placed_list.blockSignals(True)
@@ -2026,6 +2122,7 @@ class MainWindow(QtWidgets.QMainWindow):
         if select is not None:
             self.placed_list.setCurrentRow(select)
         self._tree_timer.start()
+        self._refresh_sections()
 
     def delete_sticker(self):
         st = self.current_sticker()
@@ -2907,6 +3004,17 @@ def selftest(screenshot: str) -> int:
     QTest.mouseClick(widget, Qt.LeftButton, Qt.NoModifier, qt_point(target))
     settle()
     assert len(win.project.stickers) == 1, "a mouse click did not place the sticker"
+    assert win.sticker_box.isVisibleTo(win), "the Selected sticker section should open for the new sticker"
+    # the panel edits the placed sticker: the rotation slider and its number box move together
+    win.s_rot_slider.setValue(30)
+    assert win.s_rot.value() == 30
+    QTest.qWait(400)
+    assert abs(win.project.stickers[0].rotation - 30) < 1e-6, "the rotation did not reach the sticker"
+    win.s_rot.setValue(0)
+    assert win.s_rot_slider.value() == 0
+    QTest.qWait(400)
+    assert abs(win.project.stickers[0].rotation) < 1e-6
+    print("selected sticker panel: rotation slider edits the sticker")
     st = win.project.stickers[0]
     print(f"click placed sticker {st.width:.2f} x {st.height:.2f} m, {len(st.decal.faces)} faces")
 
@@ -3001,6 +3109,7 @@ def selftest(screenshot: str) -> int:
     win.snap.setCurrentIndex(3)  # 1 m
     look((6, 4, 0))
     win.set_mode("rect")
+    assert win.drawing_box.isVisibleTo(win), "Snap / New height should show while drawing"
     click((0.2, -0.1, 0))
     click((11.8, 8.1, 0))
     assert len(win.project.buildings) == 1 and np.allclose(bounds(), (0, 0, 12, 8)), bounds()
@@ -3130,7 +3239,8 @@ def selftest(screenshot: str) -> int:
     win.grab().save(str(shot.with_name(shot.stem + "_views.png")))
     print("split view: three views share the model, move left/right, rectangle drawn in the Top view")
 
-    win.sun_on.setChecked(True)
+    win.sun_act.trigger()  # the Sun button on the rail opens the Sun section and switches the sun on
+    assert win.sun_on.isChecked() and win.sun_box.isVisibleTo(win)
     win.sun_time.setValue(15 * 4)
     win.reset_view()
     settle()

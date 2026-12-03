@@ -54,6 +54,18 @@ def test_spin_box_arrows_and_ticks_get_small_drawn_icons():
     assert theme.control_icon("down", "#000000") != down  # one file per colour
 
 
+def test_menus_and_their_submenus_get_see_through_corners_so_they_can_be_round(qapp):
+    from PySide6 import QtWidgets
+
+    menu = QtWidgets.QMenu()
+    menu.addAction("Open…")
+    sub = menu.addMenu("View")
+    assert theme.round_menu(menu) is menu
+    for m in (menu, sub):
+        assert m.testAttribute(QtCore.Qt.WA_TranslucentBackground)
+        assert m.windowFlags() & QtCore.Qt.FramelessWindowHint
+
+
 def test_a_palette_colour_reads_as_a_qcolor():
     assert theme.qcolor("rgba(255, 255, 255, 50%)").alpha() in (127, 128)
     assert theme.qcolor("rgba(10, 20, 30, 0.25)").getRgb() == (10, 20, 30, 64)

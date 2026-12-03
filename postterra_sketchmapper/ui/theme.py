@@ -172,6 +172,8 @@ QPushButton[primary="true"]:hover { background: qlineargradient(x1:0, y1:0, x2:0
 QLineEdit, QAbstractSpinBox, QComboBox { background: $glass_strong; border: 1px solid $glass_line; border-radius: 10px;
     padding: 4px 8px; selection-background-color: $accent; selection-color: #ffffff; }
 QLineEdit:focus, QAbstractSpinBox:focus, QComboBox:focus { border-color: $accent; }
+QPlainTextEdit, QTextEdit { background: $glass_strong; border: 1px solid $glass_line; border-radius: 12px;
+    padding: 4px 6px; selection-background-color: $accent; selection-color: #ffffff; }
 QAbstractSpinBox { padding: 3px 1px 3px 5px; }
 QAbstractSpinBox::up-button, QAbstractSpinBox::down-button { subcontrol-origin: border; width: 13px; border: none;
     background: transparent; }
@@ -309,6 +311,18 @@ def stylesheet(name: str) -> str:
     icons = {"icon_down": control_icon("down", p["muted"]), "icon_up": control_icon("up", p["muted"]),
              "icon_check": control_icon("check", "#ffffff")}
     return _QSS.substitute(p, **icons)
+
+
+def round_menu(menu: QtWidgets.QMenu) -> QtWidgets.QMenu:
+    """Make *menu* and its submenus see-through around the edges before they first show, so the stylesheet's rounded
+    corners are round (and drop Windows' square shadow, which would show around them). Returns *menu*."""
+    for m in [menu, *menu.findChildren(QtWidgets.QMenu)]:
+        if not m.property("roundMenu"):
+            m.setProperty("roundMenu", True)
+            m.setWindowFlag(QtCore.Qt.FramelessWindowHint, True)
+            m.setWindowFlag(QtCore.Qt.NoDropShadowWindowHint, True)
+            m.setAttribute(QtCore.Qt.WA_TranslucentBackground, True)
+    return menu
 
 
 def apply_theme(app: QtWidgets.QApplication, name: str) -> None:

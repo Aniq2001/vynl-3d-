@@ -1,0 +1,346 @@
+<title>Vynl 3D prototype test</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Barlow+Semi+Condensed:wght@600;700&family=Barlow:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+/* VOICE work: a QA run sheet for testers of a desktop prototype
+   IDEA a building facade, as in the app itself: every test is a window that lights up when tested
+   PICTURE the facade, one floor per area of the app, windows green/red/hatched, click to jump
+   COLOUR the app's viewport slate (#1d2127 to #465061), its blue #2f7de1, outline yellow #ffd21f; white or near-black ground below
+   TYPE Barlow Semi Condensed 700 for titles and figures + Barlow for text
+   LAYOUT laptop: title, figures and tester fields left, facade right in a dark band; tests below in one column. phone: title, facade, figures, fields */
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#121418);--ink:light-dark(#15181c,#e8ebf0);--muted:light-dark(#5a6472,#9aa4b2);--line:light-dark(#dde2e9,#2a3038);--card:light-dark(#ffffff,#181b21);--blue:#2f7de1;--yellow:#ffd21f;--pass:#25a964;--fail:#e5484d;--skip:#8a94a3;--slate1:#465061;--slate0:#1d2127}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{background:var(--bg);color:var(--ink);font:16px/1.55 Barlow,"Segoe UI",system-ui,sans-serif;margin:0;overflow-x:clip}
+h1,h2,h3,.fig-num{font-family:"Barlow Semi Condensed","Segoe UI",system-ui,sans-serif;letter-spacing:-.02em;line-height:1.05;margin:0}
+button,input,textarea{font:inherit;color:inherit}
+.band{padding-block:clamp(24px,4vw,48px);padding-left:max(5vw,16px,env(safe-area-inset-left,0px));padding-right:max(5vw,16px,env(safe-area-inset-right,0px))}
+.top{background:linear-gradient(180deg,var(--slate1),var(--slate0));color:#eef2f7;margin-top:calc(-1*env(safe-area-inset-top,0px));padding-top:calc(env(safe-area-inset-top,0px) + clamp(24px,4vw,44px))}
+.top-in{max-width:1240px;margin:0 auto;display:grid;gap:20px 40px;grid-template-areas:"title" "fig" "side"}
+@media(min-width:900px){.top-in{grid-template-columns:minmax(0,1fr) minmax(0,1.15fr);grid-template-areas:"title fig" "side fig";align-items:start}}
+.title{grid-area:title}.title h1{font-size:clamp(34px,4.4vw,50px)}.title p{margin:10px 0 0;color:#c9d2de;max-width:46ch}
+.side{grid-area:side;display:grid;gap:18px}
+.figs{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px}
+.fig{background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.12);border-radius:8px;padding:10px 12px}
+.fig-num{font-size:clamp(26px,3vw,34px);font-weight:700;display:flex;align-items:center;gap:8px}
+.fig-num i{width:12px;height:12px;border-radius:3px;display:inline-block}
+.fig span{font-size:13px;color:#c9d2de}
+.env{display:grid;grid-template-columns:repeat(auto-fit,minmax(11em,1fr));gap:10px}
+.env label{display:grid;gap:4px;font-size:13px;color:#c9d2de}
+.env input{background:rgba(0,0,0,.25);border:1px solid rgba(255,255,255,.2);border-radius:6px;padding:8px 10px;font-size:16px;color:#fff}
+.actions{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.btn{border:1px solid rgba(255,255,255,.28);background:rgba(255,255,255,.08);border-radius:6px;padding:8px 14px;min-height:40px;cursor:pointer;font-weight:500}
+.btn:hover{background:rgba(255,255,255,.16)}.btn.primary{background:var(--blue);border-color:var(--blue);color:#fff}.btn.primary:hover{filter:brightness(1.08)}
+.btn:focus-visible,.seg button:focus-visible,.win:focus-visible,.tab:focus-visible{outline:3px solid var(--yellow);outline-offset:2px}
+.status{font-size:13px;color:#c9d2de}
+.facade-wrap{grid-area:fig;display:flex;justify-content:center}
+.facade{display:grid;grid-template-columns:auto auto;gap:0 10px;align-items:stretch}
+.flabel{font-size:13px;color:#c9d2de;text-align:right;align-self:center;white-space:nowrap}
+.roof{grid-column:2;height:14px;background:#2b313b;border-radius:3px 3px 0 0;box-shadow:inset 0 -3px 0 #3a424e}
+.floor{grid-column:2;display:flex;gap:clamp(5px,.9vw,9px);padding:clamp(6px,1vw,10px) clamp(8px,1.2vw,14px);background:linear-gradient(90deg,#c3cad4,#d5dbe3 60%,#bcc4cf);border-bottom:3px solid #9aa4b1}
+.plinth{grid-column:2;height:12px;background:#6b7380;border-radius:0 0 3px 3px}
+.street{grid-column:1/3;height:2px;background:rgba(255,255,255,.25);margin-top:6px}
+.win{width:clamp(22px,3vw,34px);height:clamp(28px,3.8vw,42px);border:2px solid #f2f4f7;border-radius:2px;background:linear-gradient(160deg,#3c5068,#243241);cursor:pointer;padding:0;box-shadow:inset 0 -6px 0 rgba(0,0,0,.18)}
+.win.pass{background:linear-gradient(160deg,#4fd08d,var(--pass))}
+.win.fail{background:linear-gradient(160deg,#ff7b7f,var(--fail))}
+.win.skip{background:repeating-linear-gradient(135deg,#9aa3b0 0 4px,#c8ced7 4px 8px)}
+.win.cur{outline:3px solid var(--yellow);outline-offset:1px}
+.tabs{display:flex;gap:4px;border-bottom:1px solid var(--line);max-width:1100px;margin:0 auto}
+.tab{background:none;border:0;border-bottom:3px solid transparent;padding:12px 14px;cursor:pointer;font-weight:600;color:var(--muted)}
+.tab[aria-selected=true]{color:var(--ink);border-bottom-color:var(--blue)}
+.main{max-width:1100px;margin:0 auto}
+.sec{margin-top:28px}.sec h2{font-size:clamp(24px,2.6vw,30px);display:flex;justify-content:space-between;gap:12px;align-items:baseline}
+.sec h2 small{font:500 14px Barlow,system-ui,sans-serif;color:var(--muted);letter-spacing:0}
+.test{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px 18px;padding:16px 0;border-top:1px solid var(--line);scroll-margin-top:16px}
+.test.flash{animation:flash 1.2s}
+@keyframes flash{0%{background:color-mix(in srgb,var(--yellow) 35%,transparent)}100%{background:transparent}}
+@media(prefers-reduced-motion:reduce){.test.flash{animation:none}}
+.test h3{font-size:20px;font-weight:700;display:flex;gap:10px}.test h3 b{color:var(--muted);font-weight:600;min-width:2.2em}
+.test ol{margin:6px 0 0;padding-left:1.3em;color:var(--ink)}
+.exp{margin:6px 0 0;color:var(--muted)}.exp strong{color:var(--ink);font-weight:600}
+.seg{display:flex;border:1px solid var(--line);border-radius:8px;overflow:hidden;align-self:start}
+.seg button{border:0;background:var(--card);padding:8px 14px;min-height:44px;cursor:pointer;font-weight:600;border-left:1px solid var(--line)}
+.seg button:first-child{border-left:0}
+.seg button[aria-pressed=true][data-s=pass]{background:var(--pass);color:#fff}
+.seg button[aria-pressed=true][data-s=fail]{background:var(--fail);color:#fff}
+.seg button[aria-pressed=true][data-s=skip]{background:var(--skip);color:#fff}
+.notes{grid-column:1/-1;width:100%;border:1px solid var(--line);border-radius:6px;padding:8px 10px;background:var(--card);font-size:16px;min-height:42px;resize:vertical}
+@media(max-width:600px){.test{grid-template-columns:1fr}.seg{justify-self:start}.figs{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.people{display:grid;gap:10px;margin-top:20px}
+.person{display:grid;grid-template-columns:minmax(8em,14em) minmax(0,1fr) auto;gap:12px;align-items:center}
+.bar{height:12px;background:color-mix(in srgb,var(--muted) 18%,transparent);border-radius:6px;overflow:hidden;display:flex}
+.bar i{display:block;height:100%}
+.num{white-space:nowrap;font-variant-numeric:tabular-nums;color:var(--muted);font-size:14px}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%;margin-top:18px;font-size:15px}
+th,td{text-align:left;padding:10px 8px;border-top:1px solid var(--line);vertical-align:top}
+th{font-weight:600;color:var(--muted);font-size:14px}
+td.n{font-variant-numeric:tabular-nums;white-space:nowrap}
+.fails{margin:4px 0 0;padding:0;list-style:none;color:var(--muted);font-size:14px}
+.empty{color:var(--muted);margin-top:20px}
+@media(max-width:600px){table{font-size:13px}th,td{padding:6px 4px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px}.stack td{display:flex;justify-content:space-between;gap:12px;border:0;padding:2px 0}.stack td::before{content:attr(data-l);color:var(--muted)}.person{grid-template-columns:1fr auto}.person .bar{grid-column:1/-1;order:3}}
+</style>
+
+<header class="band top">
+  <div class="top-in">
+    <div class="title">
+      <h1>Vynl 3D prototype test</h1>
+      <p>Go through each test in the desktop app, then mark it Pass, Fail or Skip. Every window on the building is one test; click a window to jump to it.</p>
+    </div>
+    <div class="facade-wrap"><div class="facade" id="facade" aria-label="Test progress, one window per test"></div></div>
+    <div class="side">
+      <div class="figs" id="figs"></div>
+      <div class="env">
+        <label>Windows version<input id="env-os" placeholder="Windows 11 23H2" autocomplete="off"></label>
+        <label>Computer / graphics<input id="env-pc" placeholder="Laptop, Intel Iris Xe" autocomplete="off"></label>
+        <label>Data you tested with<input id="env-data" placeholder="Demo files + museum.las" autocomplete="off"></label>
+      </div>
+      <div class="actions">
+        <button class="btn primary" id="export">Download results</button>
+        <button class="btn" id="copy">Copy as text</button>
+        <button class="btn" id="reset">Start over</button>
+        <span class="status" id="status" role="status">Loading…</span>
+      </div>
+    </div>
+  </div>
+</header>
+
+<div class="band" style="padding-block:0">
+  <div class="tabs" role="tablist">
+    <button class="tab" role="tab" id="tab-mine" aria-selected="true">My test run</button>
+    <button class="tab" role="tab" id="tab-team" aria-selected="false">All testers</button>
+  </div>
+</div>
+<main class="band main" style="padding-top:0">
+  <div id="mine"></div>
+  <div id="team" hidden></div>
+</main>
+
+<script>
+{
+const SECTIONS = [
+ {id:"start", name:"Start", tests:[
+  ["Start the app", ["Double-click Vynl 3D.bat (or run python -m vynl3d)."], "The window opens with the toolbar on top, the Scene panel on the left and the Workflow panel on the right. No error box."],
+  ["Demo files", ["File → Generate demo files…", "Pick an empty folder."], "demo.las opens and coloured points appear. The folder also holds demo_kitti.bin and demo_buildings.obj."]]},
+ {id:"files", name:"Open files", tests:[
+  ["Drop a LAS file", ["Drag a .las file from Explorer onto the 3D view."], "The points appear and the Data tab shows how many points there are."],
+  ["Open a .bin scan", ["File → Open… → demo_kitti.bin, with .bin layout on Auto detect."], "The points load. Extract outlines later finds 3 buildings."],
+  ["Open an OBJ model", ["Open demo_buildings.obj with Up axis on Auto."], "The buildings stand upright, not lying on their side."],
+  ["Your own scan", ["Open a real LAS or LAZ file of your own."], "It loads. Write the file name, point count and how long it took in the notes."]]},
+ {id:"outlines", name:"Outlines", tests:[
+  ["Extract outlines", ["Open demo.las.", "Outlines tab → Extract outlines."], "3 buildings: a turned block, an L-shape and a square with a courtyard (a hole in the middle)."],
+  ["Fix the list", ["Select one outline and Set height to 20 m.", "Delete selected.", "Press Ctrl+Z twice."], "The height and the deletion happen, and undo brings both back."],
+  ["Build 3D blocks", ["Click Build 3D blocks."], "Solid buildings replace the points; the yellow outlines stay."],
+  ["Outlines on your scan", ["Extract outlines on your own scan."], "Outlines follow the real buildings. Note any trees, terraces or missing buildings."]]},
+ {id:"model", name:"Modelling", tests:[
+  ["New empty scene", ["File → New empty scene."], "Empty ground with a 5 m grid, and the Rectangle tool is active."],
+  ["Rectangle", ["Click two corners on the ground."], "A building appears at the New height (6 m). While you move, a preview shows its size."],
+  ["Polygon", ["Polygon (L): click 5 or 6 corners.", "Click the first corner again, or press Enter."], "A building with that outline. Esc cancels a half-drawn shape."],
+  ["Push/Pull a roof", ["Push/Pull (U): drag a roof up and down."], "The height follows the mouse in snap steps and the status bar shows it."],
+  ["Push/Pull a wall", ["Drag a wall outwards, then inwards."], "The building grows and shrinks. The view does not spin while you drag."],
+  ["Move and Rotate", ["Move (M): drag a building.", "Rotate (Q): drag around it."], "It moves and turns (15° steps with Snap on). Stickers on it come along."],
+  ["Measure", ["Measure (T): click two corners of a building."], "A yellow line with the distance in metres."],
+  ["Undo, Redo, Delete", ["Make a few edits, then use Undo and Redo on the toolbar.", "Select a building and press Delete."], "Each button does its job and is greyed out when there is nothing to do."]]},
+ {id:"stickers", name:"Stickers", tests:[
+  ["Image sticker", ["Stickers tab → Add image… (a PNG with transparency).", "Click a wall."], "The picture lies flat on the wall, not mirrored, and the clear parts are see-through."],
+  ["Text sticker", ["Add text…, type a word, pick colours.", "Click a wall."], "Readable text on the wall."],
+  ["Edit a sticker", ["With Select on, click the sticker.", "Change width, rotation and opacity."], "The sticker changes on the wall straight away."],
+  ["Move a sticker", ["Move sticker: drag it along the wall and round a corner."], "It follows the mouse and never ends up inside or behind the wall."],
+  ["Material for all", ["Surface material: Walls, Facade windows, Apply to All buildings → Apply."], "All walls get windows, with the rows lined up with the floors."],
+  ["Paint one building", ["Paint (B) with Brick chosen: click one building's wall."], "Only that building gets brick."]]},
+ {id:"views", name:"Scene & views", tests:[
+  ["Scene tree", ["In the Scene panel, click a building.", "Untick another one.", "Double-click a name and rename it."], "The selection matches the 3D view, the unticked building disappears and the new name shows."],
+  ["Zoom to", ["Right-click a building in the Scene panel → Zoom to."], "Every view frames that building."],
+  ["Three views", ["Press Ctrl+3."], "3D, Top and Front views side by side, each with its own camera."],
+  ["Rearrange views", ["Use ◀ ▶ above a view.", "Switch one view to Right."], "The views swap places and the view type changes."],
+  ["Draw in the Top view", ["Rectangle tool: click two points in the Top view."], "The new building shows in all three views."],
+  ["Panels left or right", ["View → Panels → Swap left and right.", "Drag a panel by its title to the other side."], "The panels change sides and stay docked."]]},
+ {id:"sun", name:"Sun", tests:[
+  ["Sun and shadows", ["Sun tab → tick Show sun and shadows.", "Move the time slider."], "Shadows on the ground swing round as the time changes, and the text says where the sun is."],
+  ["Your latitude", ["Set your site's latitude and today's date."], "Noon shadows are short near the equator and longer further from it."]]},
+ {id:"export", name:"Save & export", tests:[
+  ["GLB export", ["Export tab → GLB…", "Open the file in Windows 3D Viewer or Blender."], "Buildings, materials and stickers all appear."],
+  ["OBJ export", ["Export OBJ + MTL + PNG… and open it in another program."], "The same model, with its textures."],
+  ["Outlines to GIS", ["Export GeoJSON… and open it in QGIS or geojson.io."], "Outlines with height and area, in the right place when the scan had real coordinates."],
+  ["DXF", ["Export DXF… and open it in a CAD program."], "Closed outlines, one per wall ring."],
+  ["Save and reopen", ["Save project…, close the app, then Open project…"], "Outlines, 3D blocks, materials and stickers all come back."],
+  ["Screenshot", ["File → Save screenshot…"], "A PNG of the 3D view."]]},
+ {id:"overall", name:"Overall", tests:[
+  ["Speed", ["Use the app for 10 minutes with your own data."], "No freezes longer than a few seconds. Note anything slow."],
+  ["Crashes and errors", ["Watch for any error box or crash while testing."], "None. If one happens, write what you did just before it."]]}
+];
+let n = 0;
+const TESTS = [];
+SECTIONS.forEach(s => s.tests = s.tests.map(([t, steps, exp]) => { n++; const x = {id: "t" + n, n, t, steps, exp}; TESTS.push(x); return x; }));
+const LABEL = {pass: "Pass", fail: "Fail", skip: "Skip"};
+const KEY = "vynl3d-prototype-test";
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#39;"}[c]));
+
+let state = {results: {}, env: {os: "", pc: "", data: ""}};
+let mode = "local", db = null, user = null, me = null, downloads = null, runs = [], saveTimer = null, queue = Promise.resolve();
+
+function loadLocal() { try { const s = JSON.parse(localStorage.getItem(KEY) || "null"); if (s && s.results) state = {results: s.results, env: {...state.env, ...s.env}}; } catch (e) {} }
+function saveLocal() { try { localStorage.setItem(KEY, JSON.stringify(state)); } catch (e) {} }
+function counts(results) {
+  const c = {pass: 0, fail: 0, skip: 0, left: 0};
+  TESTS.forEach(t => { const s = results[t.id]?.s; s ? c[s]++ : c.left++; });
+  return c;
+}
+function setStatus(t) { $("status").textContent = t; }
+
+function renderFacade() {
+  const rows = [...SECTIONS].reverse();
+  let h = '<div></div><div class="roof"></div>';
+  rows.forEach(s => {
+    h += `<div class="flabel">${esc(s.name)}</div><div class="floor">` + s.tests.map(t => {
+      const st = state.results[t.id]?.s || "";
+      return `<button class="win ${st}" data-go="${t.id}" title="${t.n}. ${esc(t.t)}${st ? " · " + LABEL[st] : ""}" aria-label="Test ${t.n}: ${esc(t.t)}${st ? ", " + LABEL[st] : ", not tested"}"></button>`;
+    }).join("") + "</div>";
+  });
+  h += '<div></div><div class="plinth"></div><div class="street"></div>';
+  $("facade").innerHTML = h;
+}
+function renderFigs() {
+  const c = counts(state.results);
+  const f = [["pass", "Passed", "var(--pass)"], ["fail", "Failed", "var(--fail)"], ["skip", "Skipped", "var(--skip)"], ["left", "Not tested", "#3c5068"]];
+  $("figs").innerHTML = f.map(([k, l, col]) => `<div class="fig"><div class="fig-num"><i style="background:${col}"></i>${c[k]}</div><span>${l}</span></div>`).join("");
+}
+function renderMine() {
+  $("mine").innerHTML = SECTIONS.map(s => {
+    const done = s.tests.length - s.tests.filter(t => !state.results[t.id]?.s).length;
+    return `<section class="sec" id="sec-${s.id}"><h2>${esc(s.name)}<small>${done} of ${s.tests.length} done</small></h2>` + s.tests.map(t => {
+      const r = state.results[t.id] || {};
+      return `<article class="test" id="${t.id}">
+        <div><h3><b>${t.n}</b>${esc(t.t)}</h3><ol>${t.steps.map(x => `<li>${esc(x)}</li>`).join("")}</ol><p class="exp"><strong>Expected:</strong> ${esc(t.exp)}</p></div>
+        <div class="seg" role="group" aria-label="Result for test ${t.n}">${["pass", "fail", "skip"].map(k => `<button data-t="${t.id}" data-s="${k}" aria-pressed="${r.s === k}">${LABEL[k]}</button>`).join("")}</div>
+        <textarea class="notes" id="n-${t.id}" data-t="${t.id}" rows="1" placeholder="${r.s === "fail" ? "What went wrong? What did you do just before?" : "Notes (optional)"}">${esc(r.n || "")}</textarea>
+      </article>`;
+    }).join("") + "</section>";
+  }).join("");
+}
+function renderTop() { renderFacade(); renderFigs(); }
+
+async function renderTeam() {
+  const el = $("team");
+  if (mode === "local") {
+    el.innerHTML = `<p class="empty">Shared results appear here when this page is opened in Claude by someone with Contributor access. Until then your answers stay in this browser; use Download results to send them.</p>`;
+    return;
+  }
+  const docs = runs.filter(r => r.data && r.data.results);
+  if (!docs.length) { el.innerHTML = `<p class="empty">No one has saved results yet. Answers show up here as testers mark their tests.</p>`; return; }
+  const ps = user ? await user.profiles(docs.map(r => r.id)) : {};
+  const who = id => (ps[id] && ps[id].name) || (id === me ? "You" : "A tester");
+  const total = TESTS.length;
+  let h = `<div class="people">` + docs.map(r => {
+    const c = counts(r.data.results);
+    const when = r.data.updated ? new Date(r.data.updated).toLocaleString([], {dateStyle: "medium", timeStyle: "short"}) : "";
+    return `<div class="person"><div><strong>${esc(who(r.id))}</strong><div class="num">${esc(when)}</div></div>
+      <div class="bar" title="${c.pass} passed, ${c.fail} failed, ${c.skip} skipped"><i style="width:${c.pass / total * 100}%;background:var(--pass)"></i><i style="width:${c.fail / total * 100}%;background:var(--fail)"></i><i style="width:${c.skip / total * 100}%;background:var(--skip)"></i></div>
+      <div class="num">${total - c.left} / ${total}</div></div>`;
+  }).join("") + `</div>`;
+  h += `<div class="scroll"><table class="stack"><thead><tr><th>Test</th><th>Pass</th><th>Fail</th><th>Skip</th><th>What failed</th></tr></thead><tbody>` + TESTS.map(t => {
+    let p = 0, f = 0, s = 0; const notes = [];
+    docs.forEach(r => { const x = r.data.results[t.id]; if (!x) return; if (x.s === "pass") p++; if (x.s === "fail") { f++; notes.push(`<li>${esc(who(r.id))}: ${esc(x.n || "no note")}</li>`); } if (x.s === "skip") s++; });
+    return `<tr><td data-l="Test">${t.n}. ${esc(t.t)}</td><td class="n" data-l="Pass">${p}</td><td class="n" data-l="Fail" style="${f ? "color:var(--fail);font-weight:600" : ""}">${f}</td><td class="n" data-l="Skip">${s}</td><td data-l="What failed">${notes.length ? `<ul class="fails">${notes.join("")}</ul>` : ""}</td></tr>`;
+  }).join("") + `</tbody></table></div>`;
+  el.innerHTML = h;
+}
+
+function scheduleSave() { saveLocal(); clearTimeout(saveTimer); setStatus("Saving…"); saveTimer = setTimeout(pushShared, 800); }
+function pushShared() {
+  if (mode !== "shared") { setStatus("Saved in this browser"); return; }
+  const c = counts(state.results);
+  const body = {results: state.results, env: state.env, done: TESTS.length - c.left, total: TESTS.length, updated: new Date().toISOString()};
+  queue = queue.then(() => db.doc("runs/" + me).set(body)).then(
+    () => setStatus("Saved to the shared results"),
+    e => {
+      if (e && e.code === "invalid_argument") { mode = "readonly"; setStatus("You can see the shared results but not add to them (you need Contributor access). Your answers are kept in this browser."); }
+      else if (e && e.code === "quota_exceeded") setStatus("The shared results are full; your answers are kept in this browser.");
+      else setStatus("Couldn't reach the shared results just now; your answers are kept here and saved with your next change.");
+    });
+}
+
+function setResult(id, s) {
+  const r = state.results[id] || {};
+  if (r.s === s) delete r.s; else r.s = s;
+  if (!r.s && !r.n) delete state.results[id]; else state.results[id] = r;
+  const card = $(id);
+  card.querySelectorAll(".seg button").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.s === r.s)));
+  card.querySelector(".notes").placeholder = r.s === "fail" ? "What went wrong? What did you do just before?" : "Notes (optional)";
+  const sec = card.closest(".sec"), s0 = SECTIONS.find(x => "sec-" + x.id === sec.id);
+  sec.querySelector("h2 small").textContent = `${s0.tests.filter(t => state.results[t.id]?.s).length} of ${s0.tests.length} done`;
+  renderTop(); scheduleSave();
+  if (r.s === "fail") card.querySelector(".notes").focus();
+}
+
+function report() {
+  const c = counts(state.results), e = state.env, lines = ["# Vynl 3D prototype test results", "", `Date: ${new Date().toLocaleString()}`];
+  if (e.os) lines.push(`Windows: ${e.os}`); if (e.pc) lines.push(`Computer: ${e.pc}`); if (e.data) lines.push(`Data: ${e.data}`);
+  lines.push("", `${c.pass} passed, ${c.fail} failed, ${c.skip} skipped, ${c.left} not tested (of ${TESTS.length})`);
+  SECTIONS.forEach(s => { lines.push("", "## " + s.name); s.tests.forEach(t => { const r = state.results[t.id] || {}; lines.push(`- ${t.n}. ${t.t}: ${r.s ? LABEL[r.s].toUpperCase() : "not tested"}${r.n ? " — " + r.n.replace(/\s+/g, " ") : ""}`); }); });
+  return lines.join("\n") + "\n";
+}
+
+document.addEventListener("click", ev => {
+  const b = ev.target.closest("button"); if (!b) return;
+  if (b.dataset.go) { const t = $(b.dataset.go); showTab("mine"); t.scrollIntoView({behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth", block: "center"}); t.classList.remove("flash"); void t.offsetWidth; t.classList.add("flash"); return; }
+  if (b.dataset.t && b.dataset.s) setResult(b.dataset.t, b.dataset.s);
+});
+document.addEventListener("input", ev => {
+  const el = ev.target;
+  if (el.classList.contains("notes")) { const id = el.dataset.t, r = state.results[id] || {}; r.n = el.value; if (!r.s && !r.n) delete state.results[id]; else state.results[id] = r; scheduleSave(); }
+  if (el.id && el.id.startsWith("env-")) { state.env[el.id.slice(4)] = el.value; scheduleSave(); }
+});
+function showTab(which) {
+  $("mine").hidden = which !== "mine"; $("team").hidden = which !== "team";
+  $("tab-mine").setAttribute("aria-selected", String(which === "mine")); $("tab-team").setAttribute("aria-selected", String(which === "team"));
+  if (which === "team") renderTeam();
+}
+$("tab-mine").onclick = () => showTab("mine");
+$("tab-team").onclick = () => showTab("team");
+$("export").onclick = async () => {
+  const data = report(), filename = "vynl3d-test-results.md";
+  if (downloads) {
+    try { await downloads.save({filename, data}); setStatus("Results downloaded"); }
+    catch (e) { setStatus(e && e.code === "declined" ? "Download cancelled" : "Download isn't available here; use Copy as text"); }
+    return;
+  }
+  const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([data], {type: "text/markdown"})); a.download = filename; a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000); setStatus("Results file created");
+};
+$("copy").onclick = async () => { try { await navigator.clipboard.writeText(report()); setStatus("Copied; paste it into a message or document"); } catch (e) { setStatus("Copying isn't allowed here; use Download results"); } };
+let armed = false;
+$("reset").onclick = () => {
+  if (!armed) { armed = true; $("reset").textContent = "Click again to clear all answers"; setTimeout(() => { armed = false; $("reset").textContent = "Start over"; }, 4000); return; }
+  armed = false; $("reset").textContent = "Start over"; state = {results: {}, env: {os: "", pc: "", data: ""}};
+  ["os", "pc", "data"].forEach(k => $("env-" + k).value = ""); renderMine(); renderTop(); scheduleSave();
+};
+
+loadLocal();
+["os", "pc", "data"].forEach(k => $("env-" + k).value = state.env[k] || "");
+renderMine(); renderTop(); setStatus("Answers are kept in this browser");
+
+(async () => {
+  const c = window.claude;
+  if (!c || typeof c.use !== "function") return;
+  [db, user, downloads] = await Promise.all([c.use("db"), c.use("user"), c.use("downloads")]);
+  me = user ? await user.id() : null;
+  if (!db || !me) { setStatus("Answers are kept in this browser (sign in to share them)"); return; }
+  mode = "shared";
+  setStatus("Connecting to the shared results…");
+  const timer = setTimeout(() => setStatus("The shared results can't be reached yet; your answers are kept here"), 10000);
+  try {
+    const own = await db.doc("runs/" + me).get();
+    if (own.exists) { const d = own.data(); const local = Object.keys(state.results).length; if (d.results && !local) { state = {results: JSON.parse(JSON.stringify(d.results)), env: {...state.env, ...(d.env || {})}}; ["os", "pc", "data"].forEach(k => $("env-" + k).value = state.env[k] || ""); renderMine(); renderTop(); saveLocal(); } }
+    else if (Object.keys(state.results).length) pushShared();
+  } catch (e) { /* the listener below reports reachability */ }
+  db.collection("runs").onSnapshot(snap => {
+    if (!snap.metadata.fromCache) { clearTimeout(timer); if ($("status").textContent.startsWith("Connecting") || $("status").textContent.startsWith("The shared")) setStatus(`Saving to the shared results · ${snap.size} tester${snap.size === 1 ? "" : "s"} so far`); }
+    runs = snap.docs.map(d => ({id: d.id, data: d.data()}));
+    if (!$("team").hidden) renderTeam();
+  }, e => { clearTimeout(timer); mode = "local"; setStatus("Shared results unavailable; answers are kept in this browser"); });
+})();
+}
+</script>

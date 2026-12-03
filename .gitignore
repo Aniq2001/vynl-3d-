@@ -2,8 +2,9 @@ __pycache__/
 *.py[cod]
 .pytest_cache/
 .vscode/
-*.vynl
 *.ptsm
+*.ptview
+*.vynl
 postterra_selftest*.png
 
 # 3D data and exports: can be huge (GitHub refuses files over 100 MB)

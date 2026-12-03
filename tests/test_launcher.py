@@ -197,9 +197,9 @@ def test_a_reload_after_goodbye_keeps_it_running(helper, monkeypatch):
 
 
 def test_github_links_never_include_names_or_tokens():
-    assert L.github_web_url("https://github.com/Anthony03s/vynl-3d.git") == "https://github.com/Anthony03s/vynl-3d"
-    assert L.github_web_url("https://w412157-hub@github.com/w412157-hub/vynl-3d.git") == \
-        "https://github.com/w412157-hub/vynl-3d"
+    assert L.github_web_url("https://github.com/Anthony03s/postterra-sketchmapper.git") == "https://github.com/Anthony03s/postterra-sketchmapper"
+    assert L.github_web_url("https://w412157-hub@github.com/w412157-hub/postterra-sketchmapper.git") == \
+        "https://github.com/w412157-hub/postterra-sketchmapper"
     assert L.github_web_url("https://user:ghp_secret@github.com/a/b.git") == "https://github.com/a/b"
     assert L.github_web_url("git@github.com:a/b.git") == "https://github.com/a/b"
     assert L.github_web_url("https://evil.example/a/b") is None

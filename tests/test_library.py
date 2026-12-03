@@ -17,9 +17,9 @@ def test_categories():
 
 def test_added_stickers_are_kept_on_disk(tmp_path):
     lib = StickerLibrary(tmp_path)
-    lib.add("VYNL", red_img(40, 20), "Logos")
+    lib.add("PostTerra", red_img(40, 20), "Logos")
     again = StickerLibrary(tmp_path).items()
-    assert [(i.name, i.category) for i in again] == [("VYNL", "Logos")] and again[0].image.shape == (20, 40, 4)
+    assert [(i.name, i.category) for i in again] == [("PostTerra", "Logos")] and again[0].image.shape == (20, 40, 4)
 
 
 def test_rename_move_remove(tmp_path):

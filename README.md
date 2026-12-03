@@ -31,36 +31,64 @@ listens on 127.0.0.1 only, so other computers can't reach it. It only accepts re
 the page's secret token, and only does the fixed jobs listed above. It stops when you close the page, or with
 **Close launcher**.
 
+## The window
+
+```
+☰  PostTerra SketchMapper  file │ ✓ Start ─ ✓ Model ─ ③ Stickers ─ ④ Export │ ↶ ↷  Design|Present  ☾  Export
+tool │ step panel        │ 3D | Plan + 3D | 3 views          Fit  Show ▾ │ Scene
+rail │ (changes with     │ ┌ Plan ─────┐┌ 3D ───────────────────────┐ │ Selected sticker /
+     │  the step)        │ └───────────┘└────────────── status chip ─┘ │ building / Drawing /
+ Sun │ Next: … →         │ wall bar · command line · SNAP GRID ORTHO OSNAP │ Sun and shadows
+```
+
+* **Top bar**: **☰** opens the menus (File, Edit, Tools, View, Help); every shortcut works without opening it. Then
+  the steps, **Undo / Redo**, the **Design | Present** switch, the **theme** button and **Export** (jumps to step 4).
+* **Left**: the tool rail and the step panel. **Centre**: the views, the wall bar and the **command line**.
+  **Right**: the Scene list and the properties of whatever is selected.
+* The **moon / sun** button switches between the **light** theme (the default) and the **dark** theme; the 3D
+  background, the plan, the labels and the outline colours follow it, and the choice is kept for the next start.
+
 ## Steps
+
+The steps across the top choose what the step panel shows. A step gets a tick once it has something in it, and you
+can visit them in any order. Each page ends with a hint card and a **Next: … →** button.
 
 | Step | What you do |
 |---|---|
-| **Start** | **New empty scene**, **Import 3D model…** (Ctrl+I, as many as you like), **Open project…**, or **Add a sample model**. *Import options*: the up axis and the units the file was drawn in (m, cm, mm, in, ft). |
-| **Model** | Draw and edit buildings, move / turn / scale models. The selected building or model shows its name, height, layer and colour. **Layers**: tick = visible, *Locked* stops edits, *New*, *Make current*, *Move selection here*, *Colour…*, *Delete*. |
-| **Stickers** | Pick a sticker (or upload a picture, or make a text one), then click a wall or roof. *Surface material* tiles brick, windows, glass, roof tiles or your own picture over buildings. *Paint* gives a model the material's colour. |
-| **Export** | The whole scene as **OBJ, GLB, glTF, STL, PLY, OFF, 3MF** or **Collada (DAE)**; footprints as a **DXF** or **GeoJSON** plan; a screenshot; the project (`.ptsm`, older `.vynl` projects still open). |
+| **Start** | **New empty scene**, **Import 3D model…** (Ctrl+I, as many as you like), **Open project…**, **Add a sample model**, or a **recent file**. *Import options ▸*: the up axis and the units the file was drawn in (m, cm, mm, in, ft). |
+| **Model** | The selected building (name, height, hide, delete) or model (name, layer, colour, hide, delete). **Layers**: tick = visible, *Locked* stops edits, *New*, *Make current*, *Move selection here*, *Colour…*, *Delete*. |
+| **Stickers** | The **sticker library** (below): click a sticker, then a wall or roof. *Surface material ▸* tiles brick, windows, glass, roof tiles, concrete or your own picture over all buildings or the selected ones. |
+| **Export** | The whole scene as **OBJ, GLB, glTF, STL, PLY, OFF, 3MF** or **Collada (DAE)**; footprints as a **DXF** or **GeoJSON** plan; a screenshot; the project (`.ptsm`; older `.vynl` projects still open). |
 
 ## Tool rail
 
 | Tool | Key | Use |
 |---|---|---|
-| **Select** | Esc | Click a building, model or sticker (Ctrl+click adds more). Esc also cancels a drawing or a command. |
+| **Select** | Esc | Click a building, model or sticker (Ctrl+click adds more). A selected sticker gets handles to resize and turn it. Esc also cancels a drawing or a command. |
 | **Rectangle** | R | Click two corners on the ground, or type them: `0,0` then `@12,8`. |
 | **Polygon** | L | Click or type the corners (`@10<90` = 10 m at 90°); click the first corner or press Enter to finish. |
 | **Push/Pull** | U | Drag a roof up/down to change the height, or a wall out/in. |
 | **Move** | M | Drag the selected buildings and models together. Their stickers come along. |
 | **Rotate** | Q | Drag around them to turn them (15° steps while Snap is on). |
-| **Measure** | T | Click two points for the distance. |
+| **Measure** | T | Click two points for the distance (Show ▾ → *Clear measurements*). |
 | **Paint** | B | Click a wall or roof (that building gets the material), or a model (it takes the material's colour). |
+| **Place sticker** | K | Click a wall or roof to place the sticker chosen in the library. |
+| **Move sticker** | J | Drag a sticker along the walls, or click where the selected sticker should go. |
+| **Sun** | | At the bottom of the rail: sunlight and shadows, with date, time and latitude in the right panel. |
+
+**Snap** and **New height** are in the right panel's *Drawing* section while a drawing or drag tool is on. A drag
+tool only takes the mouse when you press on a building or model; dragging anywhere else still orbits the view.
 
 Mouse: left-drag orbit · wheel/right-drag zoom · middle-drag or Shift+left-drag pan.
-Keys: **Ctrl+Z / Ctrl+Y** undo / redo · **Delete** removes the selection · **Ctrl+I** import · **Ctrl+E** export ·
-**Home** reset view · **V** top view · **O** edges on/off.
+Keys: **Ctrl+Z / Ctrl+Y** undo / redo · **Delete** removes the selection · **Enter** finishes a polygon ·
+**Ctrl+I** import · **Ctrl+E** export · **Home** reset view · **V** top view · **O** edges on/off · **Ctrl+1 / 2 / 3**
+views · **F2** rename in the Scene list · **F5** Present · **Ctrl+N** new · **Ctrl+O** open · **Ctrl+S** save ·
+**F1** quick guide · **F3 / F7 / F8 / F9** object snap, grid, ortho, snap.
 
 ## Command line (AutoCAD style)
 
-Under the 3D view. Type a command and press Enter; **Space** in the 3D view jumps to it, and typing numbers there
-goes to it by itself. Enter on an empty line repeats the last command; Esc stops one; ↑ ↓ go through earlier entries.
+Under the views. Type a command and press Enter; **Space** in the 3D view jumps to it, and typing numbers there goes
+to it by itself. Enter on an empty line repeats the last command; Esc stops one; ↑ ↓ go through earlier entries.
 With something selected, a command works on it straight away; otherwise it asks you to click objects (or type `ALL`)
 and press Enter.
 
@@ -84,15 +112,40 @@ lengths can have units and sums (`2.5m`, `1200mm`, `3+4.5`).
 along X or Y) · **OSNAP** F3: snaps to the **endpoint**, **midpoint**, **centre** and **intersection** of edges and to the
 **perpendicular** from the base point; a green marker shows which.
 
-## Scene tree and split view
+## Scene and properties (right panel)
 
-* **Scene tree** (right panel): every building with its materials and stickers, and every imported model. Click to
-  select, untick to hide, double-click to rename, right-click for *Zoom to*, *Hide/Show*, *Delete*.
-* **Split view** (View → Split view, **Ctrl+1 / 2 / 3**): up to three views side by side, each **3D / Top / Front /
-  Back / Left / Right**. All tools and commands work in every view, e.g. draw in the Top view.
-* **Panels left or right**: drag a panel by its title, or View → Panels.
-* **Present** (F5): one big view on a sky, with Before/After, for showing a design to a customer.
-* **Sun**: date, time and latitude light the scene; buildings cast shadows on the ground.
+* **Scene**: every building with its materials and stickers, and every imported model. Click to select, untick to
+  hide, double-click (or F2) to rename, right-click for *Zoom to*, *Hide/Show*, *Delete*.
+* Under it, sections appear for what is selected or switched on: **Selected sticker** (where it is, size, rotation,
+  opacity), **Selected building** (area, height, walls, materials), **Drawing** (New height, Snap) and **Sun and
+  shadows**.
+* **Panels left or right**: drag a panel by its title, or ☰ View → Panels.
+
+## Views, plan and wall bar
+
+* **View bar**: **3D**, **Plan + 3D** or **3 views** (Plan, 3D, Front). **Fit** fits every view; **Show ▾** turns edges,
+  ground and grid and measurements on or off. Each view can be **3D / Plan (top) / Front / Back / Left / Right**,
+  moved with **◀ ▶**, or fitted. All tools and commands work in every view, e.g. draw in the plan.
+* The **plan** is a flat drawing seen from above: footprints, the selection in the accent colour, a mark under each
+  sticker, wall lengths, a north arrow and a scale bar. Click a footprint to select it, or near a wall to pick that wall.
+* The **wall bar** lists the selected building's walls by the way they face ("South wall · 1 sticker"), then **Roof**;
+  click one to turn the 3D view towards it.
+
+## Sticker library and handles
+
+* Search by name, pick a category (**All, Logos, Text, Signs, Patterns**) and click a thumbnail: one click on a wall
+  places it. You can also drag a thumbnail onto the 3D view. **Upload image** (PNG with transparency works) and
+  **Add text** add stickers; right-click a thumbnail to *Rename*, *Move to category* or *Remove from library*. The
+  library is kept between sessions (in the app's data folder) and starts with a few starter stickers.
+* With **Select** on, the selected sticker shows handles: drag a **corner** to resize it, the **top handle** to turn
+  it, the **middle** to move it along the walls. Each drag is one undo step. Stickers on a model move with it.
+
+## Present mode
+
+For showing a design to a customer: **Design | Present** in the top bar, ☰ View → *Present to a customer*, or **F5**.
+One 3D view against a sky, with a title card, **Turn around**, **Before | After** (Before hides the stickers and the
+materials you added), a **sun** slider and **Save picture**. **Esc** leaves full screen, then Present mode; the
+panels, views, camera and sun come back as they were.
 
 ## Limits
 
@@ -113,6 +166,6 @@ python -m vynl3d --selftest out.png    # drives the real window with real mouse 
 Code (the Python package is still called `vynl3d`): `cad.py` (typed coordinates, commands, object snaps) ·
 `project.py` (scene, models, layers, undo, save/open) · `loaders.py` / `export.py` (3D model formats) ·
 `outlines.py` (building blocks) · `modeling.py` (push/pull, picking, sun) · `texturing.py` (stickers, tiling) ·
-`gui.py` + `ui/` (the window; `ui/cadtools.py` is the command line, snaps, models and layers) ·
-`launcher.py` + `launcher.html` (the launcher page) · `tools/autosync.py` (GitHub auto-sync; extra GitHub copies:
-`git config --add autosync.mirror <remote>`).
+`handles.py` (sticker handles) · `gui.py` + `ui/` (the window; `ui/cadtools.py` is the command line, snaps, models
+and layers) · `launcher.py` + `launcher.html` (the launcher page) · `tools/autosync.py` (GitHub auto-sync; extra GitHub
+copies: `git config --add autosync.mirror <remote>`).

@@ -6,7 +6,7 @@ import numpy as np
 from shapely import affinity
 from shapely.geometry import Point, Polygon, box
 
-from vynl3d.walls import DIRECTIONS, ROOF, building_walls, sticker_wall, wall_counts
+from vynl3d.walls import DIRECTIONS, ROOF, building_walls, nearest_wall, sticker_wall, wall_counts
 
 
 def test_rectangle_walls_face_the_four_directions():
@@ -82,3 +82,20 @@ def test_many_big_buildings_are_fast():
     t = time.perf_counter()
     [building_walls(p) for p in polys]
     assert time.perf_counter() - t < 0.5
+
+
+def test_nearest_wall_finds_the_wall_beside_a_click():
+    a, b = SimpleNamespace(id=1, polygon=box(0, 0, 10, 5)), SimpleNamespace(id=2, polygon=box(20, 0, 30, 5))
+    hit = nearest_wall([a, b], (5, -0.3), 1.0)
+    assert hit is not None and hit[0] == 1 and building_walls(a.polygon)[hit[1]].name == "South wall"
+    assert nearest_wall([a, b], (15, 2.5), 1.0) is None  # between the two, too far from both
+    assert nearest_wall([a, b], (5, -0.3), 1.0, skip={1}) is None  # hidden buildings are left out
+
+
+def test_nearest_wall_is_quick_in_a_big_scene():
+    blds = [SimpleNamespace(id=i, polygon=Point(i % 25 * 40, i // 25 * 40).buffer(12, 12)) for i in range(500)]
+    t = time.perf_counter()
+    for _ in range(10):
+        hit = nearest_wall(blds, (12.2, 0.0), 1.0)
+    assert hit is not None and hit[0] == 0
+    assert (time.perf_counter() - t) / 10 < 0.02, "a click in the plan must not test every wall of the scene"

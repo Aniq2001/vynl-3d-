@@ -13,6 +13,23 @@ python -m vynl3d
 ```
 
 Or double-click **`Vynl 3D.bat`** (you can also drop a data file onto it).
+
+### Launcher page
+
+Double-click **`Vynl 3D Launcher.bat`** (or run `python -m vynl3d.launcher`). Your web browser opens a page where you can:
+
+* **Start Vynl 3D**, or **Open a file…** (the app opens straight into its Open dialog);
+* reopen a **recent file**, or try the **demo data** (LiDAR `.las`, raw `.bin` scan, `.obj` model; made on first use);
+* run the **checks**: setup (are all parts installed, with an *Install missing parts* button), the window self-test
+  (with its screenshot) and the unit tests. Handy on a tester's PC;
+* open the **tester checklist** (`docs/prototype-test.html`) and see the **GitHub sync** state.
+
+If Vynl 3D crashes on start, the page shows the error so it can be copied and sent.
+A web page can't start programs by itself, so a small helper (`vynl3d/launcher.py`) does it for the page. The helper
+listens on 127.0.0.1 only, so other computers can't reach it. It only accepts requests from its own page that carry
+the page's secret token, and only does the fixed jobs listed above. It stops when you close the page, or with
+**Close launcher**.
+
 No data yet? Use **File → Generate demo files** to make a demo `.las`, `.bin`, `.obj` and a CloudCompare outline
 file `demo_outlines.bin`, or **File → New empty scene** to draw buildings from scratch.
 Both Open buttons accept every format, projects (`.vynl`) included.
@@ -107,4 +124,5 @@ python -m vynl3d --selftest out.png   # drives the real window with real mouse c
 Code: `vynl3d/loaders.py` (file reading) · `ccbin.py` (CloudCompare BIN reader/writer) · `outlines.py` (footprints,
 regularisation, extrusion) · `modeling.py` (push/pull, snapping, picking rays, sun and shadows) ·
 `texturing.py` (decals, tiling, presets, text) · `export.py` · `project.py` (job state, undo, modelling operations,
-save/open) · `gui.py` · `tools/autosync.py` (GitHub auto-sync).
+save/open) · `gui.py` · `launcher.py` + `launcher.html` (the launcher page) · `tools/autosync.py` (GitHub auto-sync;
+extra GitHub copies: `git config --add autosync.mirror <remote>`).

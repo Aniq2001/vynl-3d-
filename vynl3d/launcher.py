@@ -464,7 +464,7 @@ class Launcher:
             task.summary = pytest_summary(out) or ("All tests passed" if ok else "Tests failed")
         elif name == "selftest":
             ok = ok and (self.work_dir / "selftest.png").is_file()
-            task.summary = (f"Every step worked ({sum(1 for s in out if s.strip())} checks)" if ok
+            task.summary = ("Every step worked" if ok
                             else (out[-1] if out else "The self-test stopped with an error"))
         else:
             self.setup = check_setup()

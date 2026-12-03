@@ -259,6 +259,19 @@ def test_title_card_double_click_edits_the_title(qapp):
     assert got == ["St Peter Church"] and not card.editor.isVisibleTo(card)
 
 
+def test_a_long_title_is_shortened_but_kept_whole_for_the_tooltip_and_editing(qapp):
+    card = TitleCard()
+    long = "St Peter's church, north side, with the new entrance canopy and the parish hall annexe (option 3)"
+    card.set_title(long)
+    assert card.title.text().endswith("…") and len(card.title.text()) <= 40, card.title.text()
+    assert long in card.title.toolTip()
+    card.start_editing()
+    assert card.editor.text() == long
+    card.cancel_editing()
+    card.set_title("St Peter outline")
+    assert card.title.text() == "St Peter outline"
+
+
 def test_title_editor_keeps_return_and_esc_from_window_shortcuts(qapp):
     win = QtWidgets.QMainWindow()
     card = TitleCard()

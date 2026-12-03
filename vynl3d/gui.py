@@ -44,7 +44,7 @@ from .ui.wallbar import WallBar
 from .ui.present import PresentOverlay, present_subtitle
 from .ui.widgets import Fold, HintCard, OkCard, card, elide
 from .walls import ROOF as ON_ROOF
-from .walls import building_walls, sticker_wall, wall_counts
+from .walls import building_walls, nearest_wall, sticker_wall, wall_counts
 
 APP_NAME = "Vynl 3D"
 MAX_DISPLAY_POINTS = 3_000_000
@@ -447,8 +447,6 @@ class MainWindow(QtWidgets.QMainWindow):
         self._cancel_drawing()
         mv = self.main_view
         cam = mv.renderer.GetActiveCamera()
-        marks = [a for name, a in self.plotter.actors.items()
-                 if name.startswith(("highlight", "dims", "wallflash")) and a.GetVisibility()]  # selection marks
         self._present_state = {
             "shown": {w: w.isVisible() for w in self._present_widgets()},
             "order": list(self.order),
@@ -461,7 +459,6 @@ class MainWindow(QtWidgets.QMainWindow):
             "maximized": self.isMaximized(),
             "mode": self.click_mode,
             "axes": bool(self.plotter.renderer.axes_enabled),
-            "marks": marks,
         }
         for w in self._present_widgets():
             w.hide()
@@ -475,8 +472,9 @@ class MainWindow(QtWidgets.QMainWindow):
             mv.kind = "3D"
             cam.SetParallelProjection(False)
             self._fit_view(mv)
-        for a in marks:
-            a.SetVisibility(False)
+        self._flash_timer.stop()
+        self.plotter.remove_actor("wallflash", render=False)
+        self.render_outlines()  # without the outlines and the selection marks while presenting
         self.plotter.renderer.hide_axes()
         vs = self.view_style
         self.plotter.set_background(vs.sky_bottom, top=vs.sky_top)
@@ -536,8 +534,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.sun_on.setChecked(st["sun_on"])
         vs = self.view_style
         self.plotter.set_background(vs.bg, top=vs.bg_top)
-        for a in st["marks"]:
-            a.SetVisibility(True)
+        self.render_outlines()  # the outlines and the selection marks come back
         if st["axes"]:
             self.plotter.renderer.show_axes()
         self.status_chip.SetInput("")  # wrap the chip again: it was kept hidden
@@ -618,6 +615,15 @@ class MainWindow(QtWidgets.QMainWindow):
     def go_to_step(self, i):
         """Show the page of step *i* (0 Open file, 1 Buildings, 2 Stickers, 3 Export)."""
         self.tabs.setCurrentIndex(int(i))
+
+    def _show_step(self, i):
+        """A click on a step or on Export: leave Present and open the step panel if it was closed, then show the
+        step's page (a page in a hidden panel would show nothing)."""
+        if self.is_presenting:
+            self.leave_present()
+        if not self.dock.isVisible():
+            self.dock.show()
+        self.go_to_step(i)
 
     def refresh_steps(self):
         """Step bar ticks, the Buildings summary, Find outlines and the hint cards follow the project."""
@@ -1209,8 +1215,8 @@ class MainWindow(QtWidgets.QMainWindow):
         tb.addWidget(self.top_bar)
         self.addToolBar(Qt.TopToolBarArea, tb)
         self.top_bar_holder = tb
-        self.top_bar.step_bar.stepClicked.connect(self.go_to_step)
-        self.top_bar.exportClicked.connect(lambda: self.go_to_step(3))
+        self.top_bar.step_bar.stepClicked.connect(self._show_step)
+        self.top_bar.exportClicked.connect(lambda: self._show_step(3))
         self.top_bar.themeToggled.connect(lambda: self.set_theme("light" if self.theme_name == "dark" else "dark"))
         self.tabs.currentChanged.connect(lambda *_: self.refresh_steps())
         self.top_bar.set_file_name("No file open")
@@ -1258,7 +1264,7 @@ class MainWindow(QtWidgets.QMainWindow):
         vg = QtGui.QActionGroup(self)
         for n, label in ((1, "One view"), (2, "Two views side by side"), (3, "Three views side by side")):
             act = QtGui.QAction(label, self, checkable=True, shortcut=QtGui.QKeySequence(f"Ctrl+{n}"))
-            act.triggered.connect(lambda _=False, n=n: self.set_view_count(n))
+            act.triggered.connect(lambda _=False, n=n: self.choose_layout(n))
             vg.addAction(act)
             views.addAction(act)
             self.view_count_actions[n] = act
@@ -1414,6 +1420,18 @@ class MainWindow(QtWidgets.QMainWindow):
             cam.SetViewUp(0, 1, 0)
             flash = [np.column_stack([np.asarray(r.coords)[:, :2], np.full(len(r.coords), b.roof_z + 0.05)])
                      for r in [b.polygon.exterior, *b.polygon.interiors]]
+        elif walls[index].courtyard:  # its edges face every way: look down into the courtyard instead
+            w = walls[index]
+            hole = max((Polygon(r) for r in b.polygon.interiors), key=lambda p: p.area)
+            c = hole.centroid if hole.contains(hole.centroid) else hole.representative_point()
+            x0, y0, x1, y1 = hole.bounds
+            size = max(x1 - x0, y1 - y0, h)
+            focal = np.array([c.x, c.y, b.base_z])
+            cam.SetFocalPoint(*focal)
+            cam.SetPosition(*(focal + np.array([0.0, -0.01 * size, h + 1.5 * size])))
+            cam.SetViewUp(0, 1, 0)
+            flash = [np.array([[*s0, z], [*s1, z]]) for s0, s1 in w.segments
+                     for z in (b.base_z + 0.05, b.roof_z + 0.05)]
         else:
             w = walls[index]
             a, e = max(w.segments, key=lambda sg: float(np.hypot(*(sg[1] - sg[0]))))
@@ -1619,6 +1637,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self.model_objs = []
         self.sticker_actors = {}
         self._draw_pts, self._tape_start = [], None
+        self.selected_wall = None  # a wall of the old scene
+        self._wall_bar_key = None
         self.clear_measurements(render=False)
 
     def render_points(self):
@@ -1728,23 +1748,25 @@ class MainWindow(QtWidgets.QMainWindow):
         blds = self.project.buildings
         vs = self.view_style
         saved = self.project.data.lines if self.project.is_outline_file else []
-        if saved and self.show_outlines.isChecked():  # the lines exactly as saved, in their own colours
+        presenting = self.is_presenting  # Present shows the buildings only, no editing marks
+        show = self.show_outlines.isChecked() and not presenting
+        if saved and show:  # the lines exactly as saved, in their own colours
             default = QtGui.QColor(vs.outline).getRgb()[:3]
             self.outline_actor = self.plotter.add_mesh(saved_lines_mesh(saved, self.theme_name, default),
                                                        scalars="rgb", rgb=True,
                                                        line_width=2, pickable=False, name="outlines",
                                                        reset_camera=False, lighting=False)
-        elif blds and self.show_outlines.isChecked():
+        elif blds and show:
             self.outline_actor = self.plotter.add_mesh(lines_mesh(self._outline_polylines(blds)), color=vs.outline,
                                                        line_width=2, pickable=False, name="outlines",
                                                        reset_camera=False, lighting=False)
         sel = set(self._selected_building_ids())
         hb = [b for b in blds if b.id in sel]
-        if hb:  # selected buildings are always shown, even with outlines hidden
+        if hb and not presenting:  # selected buildings are always shown, even with outlines hidden
             self.highlight_actor = self.plotter.add_mesh(lines_mesh(self._outline_polylines(hb)), color=vs.highlight,
                                                          line_width=5, pickable=False, name="highlight",
                                                          reset_camera=False, lighting=False)
-        self._render_dimensions(hb[0] if len(hb) == 1 else None)
+        self._render_dimensions(hb[0] if len(hb) == 1 and not presenting else None)
         self.render_plan()
         self.plotter.render()
 
@@ -1816,6 +1838,14 @@ class MainWindow(QtWidgets.QMainWindow):
         r.SetUseDepthPeeling(True)
         r.SetMaximumNumberOfPeels(6)
         return r
+
+    def choose_layout(self, n):
+        """3D | Plan + 3D | 3 views (the view bar, Ctrl+1/2/3): the extra views start as Plan, then Front, whatever
+        kind they were last given in their headers."""
+        for v, kind in zip(self.extra_views, DEFAULT_EXTRA_VIEWS[: max(0, int(n) - 1)]):
+            if v.kind != kind:
+                v.kind, v.fitted = kind, False
+        self.set_view_count(n)
 
     def set_view_count(self, n):
         """Show 1, 2 or 3 views side by side."""
@@ -2145,7 +2175,7 @@ class MainWindow(QtWidgets.QMainWindow):
         clear.triggered.connect(lambda *_: self.clear_measurements())
         self.view_bar_widget = ViewBar([self.show_points_act, self.show_outlines_act, self.show_ground,
                                         self.show_measures_act, None, clear])
-        self.view_bar_widget.layoutChanged.connect(lambda i: self.set_view_count(i + 1))
+        self.view_bar_widget.layoutChanged.connect(lambda i: self.choose_layout(i + 1))
         self.view_bar_widget.fitClicked.connect(self.reset_view)
         self._central_layout.insertWidget(0, self.view_bar_widget)
 
@@ -2423,12 +2453,13 @@ class MainWindow(QtWidgets.QMainWindow):
             return c
 
         for row in out["buildings"]:
-            it = QtWidgets.QTreeWidgetItem([row["name"] or f"Building #{row['id']}",
+            label = row["name"] or f"Building #{row['id']}"
+            it = QtWidgets.QTreeWidgetItem([label,
                                             f"{row['area']:,.0f} m² · {row['height']:.1f} m"])
             it.setData(0, Qt.UserRole, ("building", row["id"]))
             it.setFlags(it.flags() | Qt.ItemIsEditable | Qt.ItemIsUserCheckable)
             it.setCheckState(0, Qt.Unchecked if row["id"] in self.hidden_ids else Qt.Checked)
-            it.setToolTip(0, f"#{row['id']} · double-click to rename · untick to hide")
+            it.setToolTip(0, f"{label}\n#{row['id']} · double-click to rename · untick to hide")
             for label, value in (("Walls", row["walls"]), ("Roof", row["roof"])):
                 c = QtWidgets.QTreeWidgetItem([f"{label}: {value}", ""])
                 c.setData(0, Qt.UserRole, ("part", row["id"]))
@@ -2620,9 +2651,12 @@ class MainWindow(QtWidgets.QMainWindow):
         one = self.project.building(ids[0]) if len(ids) == 1 else None
         self.sel_box.setEnabled(bool(ids))
         if one is not None:
-            self.sel_title.setText(one.name or f"Building #{one.id}")
+            name = one.name or f"Building #{one.id}"
+            self.sel_title.setText(elide(name, 30))  # a long name must not widen the panel
+            self.sel_title.setToolTip(name)
         else:
             self.sel_title.setText(f"{len(ids)} buildings selected" if ids else "Selected building")
+            self.sel_title.setToolTip("")
         self.bld_name.setEnabled(one is not None)
         self.bld_name.setText(one.name if one is not None else "")
         self.bld_name.setPlaceholderText(f"Building #{one.id}" if one is not None else "Click a building first")
@@ -2731,8 +2765,8 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def _current_aspect(self):
         st = self.current_sticker()
-        img = st.image if st is not None else (self.library[self.lib_list.currentRow()]["image"]
-                                               if self.lib_list.currentRow() >= 0 else None)
+        item = self.library_panel.current() if st is None else None  # one picture, not the whole library
+        img = st.image if st is not None else (item.image if item is not None else None)
         return img.shape[0] / img.shape[1] if img is not None else None
 
     # ------------------------------------------------------------------ sticker editing
@@ -2788,6 +2822,13 @@ class MainWindow(QtWidgets.QMainWindow):
         self._guard(self.project.update_sticker, st, width=self.s_w.value(), height=self.s_h.value(),
                     rotation=self.s_rot.value(), opacity=self.s_op.value() / 100)
         self._render_sticker(st)
+        self._stickers_changed()
+
+    def _stickers_changed(self):
+        """A sticker was resized, moved or removed: the plan, the status chip and the wall bar follow."""
+        self._refresh_chip()
+        self._refresh_wall_bar()
+        self.render_plan()
 
     @staticmethod
     def _sync_pair(widget, value):
@@ -2836,6 +2877,7 @@ class MainWindow(QtWidgets.QMainWindow):
             self.plotter.remove_actor(self.sticker_actors.pop(key))
         self.project.remove_sticker(st)
         self._refresh_placed_list()
+        self._stickers_changed()
         self.plotter.render()
 
     def keyPressEvent(self, e):
@@ -2962,23 +3004,12 @@ class MainWindow(QtWidgets.QMainWindow):
             return False
         ren = self._view_at(x, y).renderer
         mpp = 2 * ren.GetActiveCamera().GetParallelScale() / max(ren.GetSize()[1], 1)
-        xy, best = np.asarray(p[:2], float), None
-        for b in self.project.buildings:
-            if b.id in self.hidden_ids:
-                continue
-            for w in building_walls(b.polygon):
-                for a, c in w.segments:
-                    d = c - a
-                    t = min(1.0, max(0.0, float((xy - a) @ d) / max(float(d @ d), 1e-12)))
-                    dist = float(np.hypot(*(xy - (a + t * d))))
-                    if best is None or dist < best[0]:
-                        best = (dist, b.id, w.index)
-        if best is not None and best[0] <= 8 * mpp:
-            if best[1] not in self._selected_building_ids():
-                self._select_building(best[1], toggle=ctrl)
-            self.selected_wall = (best[1], best[2])
-            self.render_plan()
-            self.plotter.render()
+        xy = np.asarray(p[:2], float)
+        hit = nearest_wall(self.project.buildings, xy, 8 * mpp, skip=self.hidden_ids)
+        if hit is not None:
+            if hit[0] not in self._selected_building_ids():
+                self._select_building(hit[0], toggle=ctrl)
+            self.focus_wall(*hit)  # as if the wall's chip were clicked: the 3D view turns to it
             return True
         bid = self._footprint_at(xy)
         if bid is not None:
@@ -3338,12 +3369,15 @@ class MainWindow(QtWidgets.QMainWindow):
         if d["kind"] == "sticker":
             if d.get("started", True):
                 self.statusBar().showMessage("Sticker moved (Ctrl+Z to undo)")
+                self._stickers_changed()
+                self.plotter.render()
             return
         if d["kind"] == "handle":
             st = d["st"]
             self.statusBar().showMessage(f"Sticker turned to {st.rotation:.0f}° (Ctrl+Z to undo)" if d["handle"] == 4
                                          else f"Sticker resized to {st.width:.2f} × {st.height:.2f} m (Ctrl+Z to undo)")
-            self._refresh_chip()
+            self._stickers_changed()
+            self.plotter.render()
             return
         self._after_model_change()
 
@@ -3513,6 +3547,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.info.setText("<b>Empty scene</b><br>Draw buildings with Rectangle or Polygon in the tool rail.")
         self._sync_enabled()
         self.render_model()
+        self._stickers_changed()  # the plan, the chip and the wall bar of the empty scene
         cam = self.plotter.camera
         cam.focal_point, cam.position, cam.up = (0, 0, 0), (40, -60, 45), (0, 0, 1)
         self.plotter.reset_camera_clipping_range()
@@ -3585,16 +3620,15 @@ class MainWindow(QtWidgets.QMainWindow):
             self.plotter.render()
 
     def _place_sticker(self, pos, n, two_sided):
-        row = self.lib_list.currentRow()
-        if row < 0:
+        item = self.library_panel.current()
+        if item is None:
             self._hint("Pick a sticker in the library first (Stickers step)")
             return False
-        item = self.library[row]
         width = self.s_w.value()
         height = self.s_h.value() if not self.s_lock.isChecked() else None
         try:
-            st = self.project.add_sticker(item["image"], pos, n, width, height, rotation=self.s_rot.value(),
-                                          opacity=self.s_op.value() / 100, name=item["name"], two_sided=two_sided)
+            st = self.project.add_sticker(item.image, pos, n, width, height, rotation=self.s_rot.value(),
+                                          opacity=self.s_op.value() / 100, name=item.name, two_sided=two_sided)
         except ValueError as e:
             self._hint(str(e))
             return False
@@ -4400,6 +4434,10 @@ def selftest(screenshot: str) -> int:
     QTest.qWait(200)
     assert plan.own_props and win._is_plan(win.order[0])
     print("plan view: drawn like a plan, click selects a building, dark theme, status chip OK")
+    from . import selftest_more
+    selftest_more.run(win, files)
+    print(f"more checks: {len(selftest_more.CHECKS)} OK (stickers redraw the plan, courtyard, long names, Present, "
+          "library, plan walls, layouts, Export)")
     print(f"outputs in {tmp}")
     win.close()
     return 0

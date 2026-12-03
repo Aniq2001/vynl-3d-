@@ -122,7 +122,8 @@ on/off · **Ctrl+1 / 2 / 3** one, two or three views · **F2** rename in the Sce
   with **◀ ▶**, or **Fit** it.
 * The **plan** is a flat drawing seen from above: footprints, the selected buildings in the accent colour, a
   coloured mark on the wall under each sticker, the selected building's wall lengths, a north arrow and a scale bar.
-  Click a footprint to select its building, or near a wall to pick that wall. Rectangle, Polygon, Measure, Move and
+  Click a footprint to select its building, or near a wall to pick that wall (the 3D view turns to it, as with its
+  chip). Rectangle, Polygon, Measure, Move and
   Rotate work in the plan; the other tools need the 3D view.
 * The **wall bar** under the views lists the selected building's walls by the way they face, with how many stickers
   each has ("South wall · 1 sticker"), then **Roof**. Click one to turn the 3D view towards it.
@@ -152,13 +153,13 @@ Each drag is one undo step, and the right panel shows the new size and rotation.
 For showing a design to a customer. Turn it on with **Design | Present** in the top bar, ☰ View → *Present to a
 customer*, or **F5**.
 
-* The panels, the tool rail, the steps and the wall bar go away. One 3D view is shown against a sky. Orbit and zoom
-  still work, but clicks don't change anything.
+* The panels, the tool rail, the steps, the wall bar, the outlines and the selection marks go away. One 3D view is
+  shown against a sky. Orbit and zoom still work, but clicks don't change anything.
 * The **title card** (top left) shows the design's title and today's date. The title starts as the file name;
   double-click it to change it. *Save project* keeps it.
-* The bar at the bottom: **Turn around** (a slow orbit), **Before | After** (Before hides the stickers and shows the
-  walls and roofs plain; on an imported mesh it only hides the stickers), the **sun** slider (time of day, with
-  shadows) and **Save picture** (the 3D view without the overlays).
+* The bar at the bottom: **Turn around** (a slow orbit), **Before | After** (Before hides the stickers and the
+  materials you added, so walls and roofs look plain; an imported mesh keeps its own textures), the **sun** slider
+  (time of day, with shadows) and **Save picture** (the 3D view without the overlays).
 * The button at the top right goes full screen. **Esc** leaves full screen first, then Present mode; clicking
   **Design** leaves it too. The panels, views, camera and sun come back as they were.
 

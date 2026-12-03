@@ -42,10 +42,11 @@ class ToolRail(QtWidgets.QWidget):
         return list(self._buttons)
 
     def retint(self, color: str, active: str) -> None:
-        """Draw each action's icon (its "icon" property names a Tabler icon) in the theme colours."""
+        """Draw each action's icon in the theme colours. Its "tablerIcon" property names the Tabler icon
+        (QAction already has a property called "icon", so that name cannot be used)."""
         for b in self._buttons:
             act = b.defaultAction()
-            name = act.property("icon")
+            name = act.property("tablerIcon")
             if not name:
                 continue
             off, on = th._svg_pixmap(name, color, 24), th._svg_pixmap(name, active, 24)

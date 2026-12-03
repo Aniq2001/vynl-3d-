@@ -28,6 +28,7 @@ from .modeling import (edge_geometry, line_ray_param, nearest_edge, ray_plane_z,
                        snap_point, sun_direction)
 from .outlines import ROOF, WALL, OutlineParams, triangulate_polygon
 from .project import Project
+from .handles import resize_from_point, rotation_from_point, sticker_handles
 from .library import StickerLibrary
 from .plan import plan_geometry, scale_bar_length
 from .steps import STEPS, buildings_summary, done_steps
@@ -116,6 +117,7 @@ class _View:
 
 
 DRAG_TOOLS = {"move", "pushpull", "movebld", "rotatebld"}
+HANDLE_PICK_PX = 8  # how near (screen pixels) the mouse must be to grab a sticker handle
 MODEL_TOOLS = {"pushpull", "movebld", "rotatebld", "paint", "place", "move"}  # need 3D blocks / a mesh
 
 
@@ -341,6 +343,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self.selected_wall = None  # (building id, wall index) picked in the plan or the wall bar
         self._plan_tri_cache = {}  # footprint WKB -> triangles, so redrawing the plan stays quick
         self._present_state = None  # what Present mode changed, to put back on leaving (None: not presenting)
+        self._handles_key = None  # what the sticker handles show now (redrawn only when it changes)
+        self._handle_props = []  # their 2D actors, drawn over the main 3D view
         self._before = False  # Present's Before: plain buildings, no stickers
 
         central = QtWidgets.QWidget()
@@ -465,6 +469,7 @@ class MainWindow(QtWidgets.QMainWindow):
             act.setEnabled(False)
         self.present_esc_act.setEnabled(True)
         self.click_mode = "present"
+        self.render_handles(render=False)
         self.set_view_count(1)
         if mv.kind != "3D":  # Present is a 3D look
             mv.kind = "3D"
@@ -666,6 +671,7 @@ class MainWindow(QtWidgets.QMainWindow):
         if self.is_presenting:
             self.plotter.set_background(vs.sky_bottom, top=vs.sky_top)
         self.present_overlay.retint(name)
+        self.render_handles()
         for v in self.extra_views:
             self._renderer_colours(v.renderer)
         pal = th.PALETTES[name]
@@ -1345,7 +1351,8 @@ class MainWindow(QtWidgets.QMainWindow):
                 walls = building_walls(b.polygon)
                 k = sticker_wall(walls, st.center, st.normal)
                 where = " on the roof" if k == ON_ROOF else (f" on the {walls[k].name.lower()}" if k is not None else "")
-            return f"{st.name}{where} · {st.width:.1f} × {st.height:.1f} m · drag corners to resize"
+            tip = "drag corners to resize" if self.click_mode == "select" else "Select tool (Esc) to resize or turn"
+            return f"{st.name}{where} · {st.width:.1f} × {st.height:.1f} m · {tip}"
         blds = [b for b in self.project.buildings if b.id in set(self._selected_building_ids())]
         if len(blds) == 1:
             b = blds[0]
@@ -1605,6 +1612,7 @@ class MainWindow(QtWidgets.QMainWindow):
                 self.plotter.remove_actor(a, render=False)
         for name in ("ground", "grid", "dims", "preview", "preview_label", "shadows"):
             self.plotter.remove_actor(name, render=False)
+        self._clear_handles()
         self.points_actor = self.outline_actor = self.highlight_actor = None
         self.hidden_ids = set()
         self.model_actors = []
@@ -1769,6 +1777,8 @@ class MainWindow(QtWidgets.QMainWindow):
                                       reset_camera=False, ambient=0.3, diffuse=0.8, smooth_shading=False)
         actor.mapper.SetRelativeCoincidentTopologyPolygonOffsetParameters(-2.0, -8.0)
         self.sticker_actors[key] = actor
+        if st is self.current_sticker():
+            self.render_handles(render=False)
         if render:
             self.plotter.render()
 
@@ -2189,6 +2199,8 @@ class MainWindow(QtWidgets.QMainWindow):
             p = props.GetNextProp()
             if p is not None and not isinstance(p, (vtk.vtkTextActor, vtk.vtkCornerAnnotation)):
                 wanted[_addr(p)] = p
+        handles = {_addr(a) for a in self._handle_props}
+        wanted = {k: p for k, p in wanted.items() if k not in handles}  # the handles belong to the main view
         # a plan view shows its own drawing, plus the scan points (when shown), drawing previews and measurements
         plan_names = {"preview", "preview_label", *self._measure_names}
         plan_ok = {_addr(a) for name, a in self.plotter.actors.items() if name in plan_names}
@@ -2349,6 +2361,7 @@ class MainWindow(QtWidgets.QMainWindow):
             self._fill_building_box(ids)
         if names != self.right_panel.shown():
             self.right_panel.show_sections(names)
+        self.render_handles()
         n = len(self.project.buildings)
         self.scene_note.setText(f"{n} building{'s' if n != 1 else ''} · tick = visible · double-click a name to "
                                 "rename · right-click for more")
@@ -2841,7 +2854,9 @@ class MainWindow(QtWidgets.QMainWindow):
     def _on_left_press(self, obj, _event):
         x, y = obj.GetEventPosition()
         self._press_pos = (x, y)
-        if self.click_mode in DRAG_TOOLS and self._begin_drag(x, y):
+        if self.click_mode == "select" and self._begin_select_drag(x, y):
+            self._abort("press")
+        elif self.click_mode in DRAG_TOOLS and self._begin_drag(x, y):
             self._abort("press")
 
     def _on_mouse_move(self, obj, _event):
@@ -2851,6 +2866,8 @@ class MainWindow(QtWidgets.QMainWindow):
             self._abort("move")
         elif self._draw_pts or self._tape_start is not None:
             self._update_preview(x, y)
+        elif self._handles_key is not None:
+            self._handle_cursor(x, y)
 
     def _on_left_release(self, obj, _event):
         """Release seen by the interactor: ends drags (the camera never had the mouse then)."""
@@ -3266,7 +3283,15 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def _drag_update(self, x, y):
         d = self._drag
+        if d["kind"] == "handle":
+            return self._drag_handle_to(x, y)
         if d["kind"] == "sticker":
+            if not d.get("started", True):  # Select: a press on the sticker is a click until the mouse moves
+                px, py = d["press"]
+                if abs(x - px) + abs(y - py) <= 4:
+                    return
+                self.project.checkpoint()
+                d["started"] = True
             return self._drag_sticker_to(x, y)
         o, ray = self._display_ray(x, y)
         step = self._snap_step()
@@ -3311,9 +3336,134 @@ class MainWindow(QtWidgets.QMainWindow):
         d, self._drag = self._drag, None
         self._press_pos = None
         if d["kind"] == "sticker":
-            self.statusBar().showMessage("Sticker moved (Ctrl+Z to undo)")
+            if d.get("started", True):
+                self.statusBar().showMessage("Sticker moved (Ctrl+Z to undo)")
+            return
+        if d["kind"] == "handle":
+            st = d["st"]
+            self.statusBar().showMessage(f"Sticker turned to {st.rotation:.0f}° (Ctrl+Z to undo)" if d["handle"] == 4
+                                         else f"Sticker resized to {st.width:.2f} × {st.height:.2f} m (Ctrl+Z to undo)")
+            self._refresh_chip()
             return
         self._after_model_change()
+
+    # ---- the selected sticker's handles (Select tool)
+    def _handle_points(self, st):
+        """The 4 corners and the rotate handle of *st*."""
+        return sticker_handles(st.center, st.normal, st.width, st.height, st.rotation)
+
+    def _clear_handles(self):
+        for a in self._handle_props:
+            self.plotter.renderer.RemoveViewProp(a)
+        self._handle_props = []
+        self._handles_key = None
+
+    def render_handles(self, render=True):
+        """Outline, corner handles and rotate handle of the selected sticker, in the main 3D view, while the Select
+        tool is on; nothing otherwise. Redrawn only when the sticker, the tool or the theme changed."""
+        st = self.current_sticker()
+        key = None
+        if st is not None and self.click_mode == "select" and id(st) in self.sticker_actors:
+            key = (id(st), *np.round(st.center, 4), *np.round(st.normal, 4), round(st.width, 4),
+                   round(st.height, 4), round(st.rotation, 3), self.theme_name)
+        if key == self._handles_key:
+            return
+        self._clear_handles()
+        self._handles_key = key
+        if key is not None:
+            # screen overlays at world positions: never hidden by the wall or the sticker, same size at any zoom
+            corners, rot = self._handle_points(st)
+            top = (corners[2] + corners[3]) / 2
+            accent = QtGui.QColor(th.PALETTES[self.theme_name]["accent"]).getRgbF()[:3]
+            pts = pv.PolyData(np.vstack([corners, rot[None]]))
+            outline = lines_mesh([np.vstack([corners, corners[:1]]), np.array([top, rot])])
+            for layer, (poly, rgb, size) in enumerate(((outline, accent, 1), (pts, accent, 13), (pts, (1, 1, 1), 8))):
+                where = vtk.vtkCoordinate()
+                where.SetCoordinateSystemToWorld()
+                mapper = vtk.vtkPolyDataMapper2D()
+                mapper.SetInputData(poly)
+                mapper.SetTransformCoordinate(where)
+                a = vtk.vtkActor2D()
+                a.SetMapper(mapper)
+                a.SetLayerNumber(layer)
+                prop = a.GetProperty()
+                prop.SetColor(*rgb)
+                prop.SetPointSize(size)
+                prop.SetLineWidth(2)
+                self.plotter.renderer.AddViewProp(a)
+                self._handle_props.append(a)
+        if render:
+            self.plotter.render()
+
+    def _handle_at(self, x, y):
+        """The handle of the selected sticker under display point (x, y): 0-3 the corners (bottom-left, bottom-right,
+        top-right, top-left), 4 the rotate handle, None if none is within a few pixels. Screen distance, no picking."""
+        st = self.current_sticker()
+        if st is None or self._handles_key is None or self._view_at(x, y) is not self.main_view:
+            return None
+        corners, rot = self._handle_points(st)
+        tol = HANDLE_PICK_PX * self.plotter.interactor.devicePixelRatioF()
+        best = None
+        for i, point in enumerate([*corners, rot]):
+            px, py = _world_to_display(self.plotter, point)
+            dist = math.hypot(px - x, py - y)
+            if dist <= tol and (best is None or dist < best[0]):
+                best = (dist, i)
+        return None if best is None else best[1]
+
+    def _handle_cursor(self, x, y):
+        i = self._handle_at(x, y)
+        it = self.plotter.interactor
+        if i is None:
+            if it.cursor().shape() != Qt.ArrowCursor:
+                it.unsetCursor()
+        else:
+            it.setCursor(Qt.PointingHandCursor if i == 4 else (Qt.SizeBDiagCursor if i in (1, 3)
+                                                               else Qt.SizeFDiagCursor))
+
+    def _begin_select_drag(self, x, y):
+        """Select tool: a press on a handle of the selected sticker resizes or turns it; a press on the sticker itself
+        moves it once the mouse moves (a click just selects)."""
+        st = self.current_sticker()
+        if st is None or self._view_at(x, y) is not self.main_view:
+            return False
+        i = self._handle_at(x, y)
+        if i is not None:
+            self.project.checkpoint()
+            self._drag = {"kind": "handle", "st": st, "handle": i,
+                          "aspect": (st.height / st.width) if st.width > 0 else None}
+            return True
+        if self._sticker_at(x, y) is st:
+            self._drag = {"kind": "sticker", "st": st, "press": (x, y), "started": False}
+            return True
+        return False
+
+    def _drag_handle_to(self, x, y):
+        d = self._drag
+        st = d["st"]
+        o, ray = self._display_ray(x, y)
+        n = np.asarray(st.normal, float) / (np.linalg.norm(st.normal) or 1.0)
+        denom = float(np.dot(ray, n))
+        if abs(denom) < 1e-9:
+            return
+        t = float(np.dot(np.asarray(st.center, float) - o, n)) / denom
+        if t <= 0:
+            return
+        point = o + t * np.asarray(ray, float)  # where the mouse meets the sticker's plane
+        if d["handle"] == 4:
+            changes = {"rotation": rotation_from_point(st.center, n, point)}
+        else:
+            w, h = resize_from_point(st.center, n, st.rotation, point,
+                                     d["aspect"] if self.s_lock.isChecked() else None)
+            changes = {"width": w, "height": h}
+        try:
+            self.project.update_sticker(st, checkpoint=False, **changes)
+        except Exception:
+            return
+        for wdg, val in ((self.s_w, st.width), (self.s_h, st.height), (self.s_rot, st.rotation),
+                         (self.s_rot_slider, int(round(st.rotation)))):
+            self._sync_pair(wdg, val)
+        self._render_sticker(st)
 
     def _begin_sticker_drag(self, x, y):
         st = self._sticker_at(x, y)
@@ -3837,6 +3987,72 @@ def selftest(screenshot: str) -> int:
     assert len(win.project.stickers) == 1
     print("library tile dropped on the 3D view places the sticker")
 
+    # 2b) handles: in Select the selected sticker shows its outline, 4 corner handles and a rotate handle; dragging a
+    #     corner resizes it and the top handle turns it, one undo step each; a click on it leaves it where it is
+    win.set_mode("select")
+    win.placed_list.setCurrentRow(0)
+    settle()
+    win.plotter.render()
+    st = win.project.stickers[0]
+    assert len(win._handle_props) == 3, "the selected sticker shows no handles"
+    dpr = widget.devicePixelRatioF()
+
+    def qt_disp(xy):
+        return QtCore.QPoint(int(round(xy[0] / dpr)), int(round(widget.height() - 1 - xy[1] / dpr)))
+
+    def drag_disp(path):
+        QTest.mousePress(widget, Qt.LeftButton, Qt.NoModifier, qt_disp(path[0]))
+        for xy in path[1:]:
+            QTest.mouseMove(widget, qt_disp(xy))
+            settle()
+        QTest.mouseRelease(widget, Qt.LeftButton, Qt.NoModifier, qt_disp(path[-1]))
+        settle()
+
+    corners, rot = win._handle_points(st)
+    c_d = np.array(_world_to_display(win.plotter, np.asarray(st.center, float)))
+    k_d = np.array(_world_to_display(win.plotter, corners[2]))
+    assert win._handle_at(*k_d) == 2 and win._handle_at(*c_d) is None
+    w0, center0 = st.width, np.array(st.center)
+    out = (k_d - c_d) / np.linalg.norm(k_d - c_d)
+    drag_disp([k_d + out * 30 * dpr * t for t in (0, 0.33, 0.66, 1.0)])
+    st = win.project.stickers[0]
+    assert st.width > w0 + 0.1, f"dragging the corner left the width at {st.width:.2f} m (was {w0:.2f})"
+    assert abs(win.s_w.value() - st.width) < 0.01, "the W box did not follow the corner"
+    assert np.allclose(st.center, center0), "resizing moved the sticker"
+    win.undo()
+    assert abs(win.project.stickers[0].width - w0) < 1e-6, "undo did not bring the size back"
+    print(f"corner handle: {w0:.2f} m wide grew to {st.width:.2f} m; undo OK")
+    win.placed_list.setCurrentRow(0)
+    settle()
+    st = win.project.stickers[0]
+    corners, rot = win._handle_points(st)
+    r_d = np.array(_world_to_display(win.plotter, rot))
+    c_d = np.array(_world_to_display(win.plotter, np.asarray(st.center, float)))
+    rad, a0 = float(np.linalg.norm(r_d - c_d)), math.atan2(*(r_d - c_d)[::-1])
+    drag_disp([c_d + rad * np.array([math.cos(a0 + da), math.sin(a0 + da)])
+               for da in np.radians(np.linspace(0, 90, 7))])
+    turned = win.project.stickers[0].rotation
+    assert abs(abs(turned) - 90) <= 10, f"a quarter turn of the top handle turned the sticker {turned:.0f}°"
+    win.undo()
+    print(f"rotate handle: a quarter turn turned the sticker {turned:.0f}°; undo OK")
+    win.placed_list.setCurrentRow(0)
+    settle()
+    c0 = np.array(win.project.stickers[0].center)
+    QTest.mouseClick(widget, Qt.LeftButton, Qt.NoModifier, qt_point(c0))
+    settle()
+    assert np.allclose(win.project.stickers[0].center, c0), "a click on the selected sticker moved it"
+    goal2 = c0 + np.array([*d, 0.0]) * 2.0
+    QTest.mousePress(widget, Qt.LeftButton, Qt.NoModifier, qt_point(c0))
+    for t in np.linspace(0.25, 1.0, 4):
+        QTest.mouseMove(widget, qt_point(c0 + (goal2 - c0) * t))
+        settle()
+    QTest.mouseRelease(widget, Qt.LeftButton, Qt.NoModifier, qt_point(goal2))
+    settle()
+    moved = float(np.linalg.norm(win.project.stickers[0].center - c0))
+    assert 1.0 < moved < 3.0, f"dragging the middle of the selected sticker moved it {moved:.2f} m, not ~2 m"
+    win.undo()
+    print("select tool: a click keeps the sticker in place, dragging its middle moves it")
+
     # 3) real mouse click in "Rotate view" mode selects the building, then a per-building material
     win.set_mode("select")
     QTest.mouseClick(widget, Qt.LeftButton, Qt.NoModifier, qt_point(target - np.array([*d, 0.0]) * 6.0))
@@ -3851,6 +4067,9 @@ def selftest(screenshot: str) -> int:
     print(f"click selected building #{b.id}; per-building material applied: {names}")
     win.undo()  # back to the window facade for the screenshot
     win.bld_list.clearSelection()
+    win.placed_list.setCurrentRow(-1)  # nothing selected: a drag on the sticker turns the view, not the sticker
+    settle()
+    assert not win._handle_props, "the handles stayed after the sticker was deselected"
 
     # 4) rotating with the mouse still works and stops when the button is released
     centre = QtCore.QPoint(widget.width() // 2, widget.height() // 2)
@@ -4143,12 +4362,19 @@ def selftest(screenshot: str) -> int:
     if win.isMinimized():  # someone minimised the test window: full screen needs it on screen
         win.showNormal()
         settle()
+    def wait_until(cond, ms=1500):  # window state changes reach Windows and come back a little later
+        for _ in range(ms // 50):
+            if cond():
+                break
+            QTest.qWait(50)
+        QTest.qWait(200)
+
     ov.full_btn.click()
-    settle()
+    wait_until(win.isFullScreen)
     assert win.isFullScreen(), win.windowState()
     QTest.keyClick(win, Qt.Key_Escape)  # Esc: full screen first
-    settle()
-    assert not win.isFullScreen() and win.is_presenting
+    wait_until(lambda: not win.isFullScreen())
+    assert not win.isFullScreen() and win.is_presenting, (win.windowState(), win.is_presenting)
     QTest.keyClick(win, Qt.Key_Escape)  # then Present
     settle()
     assert not win.is_presenting and win.dock.isVisible() and win.scene_dock.isVisible() and win.rail_bar.isVisible()

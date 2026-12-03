@@ -5,6 +5,7 @@ import os
 
 os.environ.setdefault("QT_API", "pyside6")
 
+import datetime as _dt
 import math
 import sys
 import tempfile
@@ -39,6 +40,7 @@ from .ui.toolrail import ToolRail
 from .ui.topbar import TopBar
 from .ui.viewbar import ViewBar
 from .ui.wallbar import WallBar
+from .ui.present import PresentOverlay, present_subtitle
 from .ui.widgets import Fold, HintCard, OkCard, card, elide
 from .walls import ROOF as ON_ROOF
 from .walls import building_walls, sticker_wall, wall_counts
@@ -338,6 +340,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self.next_buttons = {}  # step index -> "Next: … →" button
         self.selected_wall = None  # (building id, wall index) picked in the plan or the wall bar
         self._plan_tri_cache = {}  # footprint WKB -> triangles, so redrawing the plan stays quick
+        self._present_state = None  # what Present mode changed, to put back on leaving (None: not presenting)
+        self._before = False  # Present's Before: plain buildings, no stickers
 
         central = QtWidgets.QWidget()
         lay = QtWidgets.QVBoxLayout(central)
@@ -375,6 +379,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self._build_menu()
         self._build_top_bar()
         self._build_view_switch()
+        self._build_present()
         self.progress = QtWidgets.QProgressBar(maximumWidth=160)
         self.progress.setRange(0, 0)
         self.progress.hide()
@@ -396,11 +401,212 @@ class MainWindow(QtWidgets.QMainWindow):
         self.resizeDocks([self.dock, self.scene_dock], [340, 290], Qt.Horizontal)
         self.set_theme(self.theme_name)
 
+    # ------------------------------------------------------------------ Present mode
+    def _build_present(self):
+        """Present mode: the floating title card and bar over the 3D view; F5 turns it on and off, Esc leaves."""
+        it = self.plotter.interactor
+        self.present_overlay = ov = PresentOverlay(it.parentWidget(), it,
+                                                   (self.sun_time.minimum(), self.sun_time.maximum()))
+        ov.titleEdited.connect(self._present_title_edited)
+        ov.turnToggled.connect(self._set_turning)
+        ov.beforeToggled.connect(self.set_before)
+        ov.sunChanged.connect(self._present_sun)
+        ov.saveClicked.connect(self.save_picture)
+        ov.fullClicked.connect(self.toggle_full_screen)
+        self._turn_timer = QtCore.QTimer(self, interval=30, timeout=self._turn_step)
+        self.present_act = QtGui.QAction("Present to a customer", self, shortcut=QtGui.QKeySequence(Qt.Key_F5),
+                                         toolTip="Show the design big, without the editing panels (F5)")
+        self.present_act.triggered.connect(lambda: self.leave_present() if self.is_presenting else self.enter_present())
+        self.addAction(self.present_act)
+        # Esc is also the Select tool's key: the tools are switched off while presenting, so only this one fires
+        self.present_esc_act = QtGui.QAction("Leave full screen / Present", self,
+                                             shortcut=QtGui.QKeySequence(Qt.Key_Escape), enabled=False)
+        self.present_esc_act.triggered.connect(self._present_escape)
+        self.addAction(self.present_esc_act)
+        self.top_bar.presentToggled.connect(lambda on: self.enter_present() if on else self.leave_present())
+
+    @property
+    def is_presenting(self) -> bool:
+        return getattr(self, "_present_state", None) is not None
+
+    def _present_widgets(self):
+        """What Present hides: the rail, both docks, the view bars, the wall bar, the step bar and the status bar."""
+        return (self.dock, self.scene_dock, self.rail_bar, self.view_bar_widget, self.view_bar, self.wall_bar,
+                self.top_bar.step_bar, self.statusBar())
+
+    def enter_present(self):
+        """Show the design to a customer: one big 3D view on a sky, a title card and a few controls; clicks don't
+        edit anything, orbit and zoom work as usual."""
+        if self.is_presenting:
+            self.top_bar.set_present(True)
+            return
+        self._cancel_drawing()
+        mv = self.main_view
+        cam = mv.renderer.GetActiveCamera()
+        marks = [a for name, a in self.plotter.actors.items()
+                 if name.startswith(("highlight", "dims", "wallflash")) and a.GetVisibility()]  # selection marks
+        self._present_state = {
+            "shown": {w: w.isVisible() for w in self._present_widgets()},
+            "order": list(self.order),
+            "main_kind": mv.kind,
+            "camera": (cam.GetPosition(), cam.GetFocalPoint(), cam.GetViewUp(), cam.GetViewAngle(),
+                       cam.GetParallelProjection(), cam.GetParallelScale()),
+            "sun_on": self.sun_on.isChecked(),
+            "sun_time": self.sun_time.value(),
+            "full": self.isFullScreen(),
+            "maximized": self.isMaximized(),
+            "mode": self.click_mode,
+            "axes": bool(self.plotter.renderer.axes_enabled),
+            "marks": marks,
+        }
+        for w in self._present_widgets():
+            w.hide()
+        for act in self.tool_actions.values():
+            act.setEnabled(False)
+        self.present_esc_act.setEnabled(True)
+        self.click_mode = "present"
+        self.set_view_count(1)
+        if mv.kind != "3D":  # Present is a 3D look
+            mv.kind = "3D"
+            cam.SetParallelProjection(False)
+            self._fit_view(mv)
+        for a in marks:
+            a.SetVisibility(False)
+        self.plotter.renderer.hide_axes()
+        vs = self.view_style
+        self.plotter.set_background(vs.sky_bottom, top=vs.sky_top)
+        ov = self.present_overlay
+        ov.set_title(self.project.display_title)
+        ov.set_subtitle(present_subtitle(_dt.date.today()))
+        ov.set_sun(self.sun_time.value())
+        ov.set_before(False)
+        ov.set_turning(False)
+        ov.set_full_screen(self.isFullScreen())
+        ov.show()
+        ov.raise_()
+        self.top_bar.set_present(True)
+        self.plotter.render()
+
+    def leave_present(self):
+        """Back to Design: the panels, the views and their kinds, the camera, the sun and the tool as they were."""
+        st = self._present_state
+        if st is None:
+            self.top_bar.set_present(False)
+            return
+        self._turn_timer.stop()
+        ov = self.present_overlay
+        ov.title_card.cancel_editing()
+        ov.hide()
+        if self._before:
+            self._before = False
+            self.render_model()
+            self.render_stickers()
+        if self.isFullScreen() and not st["full"]:
+            self.showMaximized() if st["maximized"] else self.showNormal()
+        self._present_state = None
+        self.present_esc_act.setEnabled(False)
+        for act in self.tool_actions.values():
+            act.setEnabled(True)
+        for w, shown in st["shown"].items():
+            w.setVisible(shown)
+        mv = self.main_view
+        mv.kind = st["main_kind"]
+        order = st["order"]
+        self.set_view_count(len(order))
+        if [id(v) for v in self.order] != [id(v) for v in order]:  # the user had moved the views around
+            self.order = list(order)
+            self._apply_viewports()
+            self._build_view_bar()
+            self._sync_view_props()
+        cam = mv.renderer.GetActiveCamera()
+        pos, focal, up, angle, parallel, scale = st["camera"]
+        cam.SetPosition(*pos)
+        cam.SetFocalPoint(*focal)
+        cam.SetViewUp(*up)
+        cam.SetViewAngle(angle)
+        cam.SetParallelProjection(parallel)
+        cam.SetParallelScale(scale)
+        mv.renderer.ResetCameraClippingRange()
+        self.sun_time.setValue(st["sun_time"])
+        self.sun_on.setChecked(st["sun_on"])
+        vs = self.view_style
+        self.plotter.set_background(vs.bg, top=vs.bg_top)
+        for a in st["marks"]:
+            a.SetVisibility(True)
+        if st["axes"]:
+            self.plotter.renderer.show_axes()
+        self.status_chip.SetInput("")  # wrap the chip again: it was kept hidden
+        self.set_mode(st["mode"])
+        self._refresh_wall_bar()
+        self.top_bar.set_present(False)
+        self.render_plan()
+        self.plotter.render()
+
+    def set_before(self, on):
+        """Present's Before | After: Before shows the buildings in their plain colours without the stickers (an
+        imported mesh keeps its own textures); After shows everything."""
+        self._before = bool(on)
+        self.render_model()
+        for a in self.sticker_actors.values():
+            a.SetVisibility(not self._before)
+        self.present_overlay.set_before(self._before)
+        self.plotter.render()
+
+    def _set_turning(self, on):
+        if on:
+            self._turn_timer.start()
+        else:
+            self._turn_timer.stop()
+
+    def _turn_step(self):
+        if not self.is_presenting:
+            self._turn_timer.stop()
+            return
+        self.main_view.renderer.GetActiveCamera().Azimuth(0.4)
+        self.main_view.renderer.ResetCameraClippingRange()
+        self.plotter.render()
+
+    def _present_sun(self, value):
+        """The bar's sun slider: the time of day, with sun and shadows on."""
+        self.sun_time.setValue(int(value))
+        if not self.sun_on.isChecked():
+            self.sun_on.setChecked(True)
+
+    def _present_title_edited(self, text):
+        self.project.title = text
+        self.present_overlay.set_title(self.project.display_title)
+
+    def toggle_full_screen(self):
+        if self.isFullScreen():
+            st = self._present_state or {}
+            self.showMaximized() if st.get("maximized") else self.showNormal()
+        else:
+            if self._present_state is not None:
+                self._present_state["maximized"] = self.isMaximized()
+            self.showFullScreen()
+        self.present_overlay.set_full_screen(self.isFullScreen())
+
+    def _present_escape(self):
+        """Esc in Present: stop editing the title, else leave full screen, else leave Present."""
+        if self.present_overlay.title_card.is_editing():
+            self.present_overlay.title_card.cancel_editing()
+        elif self.isFullScreen():
+            self.toggle_full_screen()
+        else:
+            self.leave_present()
+
+    def save_picture(self):
+        """Present's Save picture: the 3D view at its size (the floating controls are not part of it)."""
+        path = self._save_path("Save picture", ".png", "PNG image (*.png)")
+        if path:
+            self.plotter.screenshot(path)
+
     def _update_edit_actions(self):
         idle = self._drag is None
         self.undo_act.setEnabled(idle and self.project.can_undo)
         self.redo_act.setEnabled(idle and self.project.can_redo)
-        self.delete_act.setEnabled(bool(self._selected_building_ids()) or self.current_sticker() is not None)
+        self.delete_act.setEnabled(not self.is_presenting and (bool(self._selected_building_ids())
+                                                               or self.current_sticker() is not None))
         self.refresh_steps()  # stickers, undo and redo change which steps are done
 
     # ------------------------------------------------------------------ steps and theme
@@ -457,6 +663,9 @@ class MainWindow(QtWidgets.QMainWindow):
         if app is not None:
             th.apply_theme(app, name)
         self.plotter.set_background(vs.bg, top=vs.bg_top)
+        if self.is_presenting:
+            self.plotter.set_background(vs.sky_bottom, top=vs.sky_top)
+        self.present_overlay.retint(name)
         for v in self.extra_views:
             self._renderer_colours(v.renderer)
         pal = th.PALETTES[name]
@@ -997,7 +1206,6 @@ class MainWindow(QtWidgets.QMainWindow):
         self.top_bar.step_bar.stepClicked.connect(self.go_to_step)
         self.top_bar.exportClicked.connect(lambda: self.go_to_step(3))
         self.top_bar.themeToggled.connect(lambda: self.set_theme("light" if self.theme_name == "dark" else "dark"))
-        self.top_bar.mode_seg.setEnabled(False)  # Present mode is switched on in a later part
         self.tabs.currentChanged.connect(lambda *_: self.refresh_steps())
         self.top_bar.set_file_name("No file open")
 
@@ -1038,6 +1246,7 @@ class MainWindow(QtWidgets.QMainWindow):
             m.addAction(self.tool_actions[mode])
         m = mb.addMenu("&View")
         m.addAction("Reset view", self.reset_view, QtGui.QKeySequence(Qt.Key_Home))
+        m.addAction("Present to a customer (F5)", self.enter_present)
         m.addAction("Plan (top) view", lambda: self._set_view_kind(self.main_view, "Top"), "V")
         views = m.addMenu("Split view")
         vg = QtGui.QActionGroup(self)
@@ -1099,6 +1308,11 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def _wrap_chip(self, *_):
         """Fit the chip's text to the 3D view's width (re-checked before every frame, as views change size)."""
+        if self.is_presenting:  # Present shows only the design
+            if self.status_chip.GetVisibility():
+                self.status_chip.SetVisibility(False)
+                return True
+            return False
         text = getattr(self, "_chip_raw", "")
         width = self.plotter.renderer.GetSize()[0]
         chars = max(24, int((width - 40) / 7.5)) if width > 0 else 120
@@ -1144,7 +1358,7 @@ class MainWindow(QtWidgets.QMainWindow):
     def _refresh_wall_bar(self):
         """List the walls of the selected building (or of the selected sticker's building) under the views."""
         prj = self.project
-        if not prj.buildings:
+        if not prj.buildings or self.is_presenting:
             self._wall_bar_bid = self._wall_bar_key = None
             self.wall_bar.hide()
             return
@@ -1291,6 +1505,8 @@ class MainWindow(QtWidgets.QMainWindow):
         return path
 
     def open_data(self, path=None):
+        if self.is_presenting:
+            self.leave_present()
         if path is None:
             path = self._ask_open_path("Open file")
             if not path:
@@ -1436,7 +1652,7 @@ class MainWindow(QtWidgets.QMainWindow):
         for a in self.model_actors:
             self.plotter.remove_actor(a, render=False)
         self.model_actors = []
-        self.model_objs = self.project.model_objects(hidden=self.hidden_ids)
+        self.model_objs = self.project.model_objects(hidden=self.hidden_ids, plain=self._before)
         for i, o in enumerate(self.model_objs):
             mesh = poly_mesh(o.vertices, o.faces, o.uv if o.image is not None else None)
             common = dict(name=f"model_{i}", reset_camera=False, smooth_shading=False, ambient=0.25, diffuse=0.85)
@@ -1562,6 +1778,9 @@ class MainWindow(QtWidgets.QMainWindow):
         self.sticker_actors = {}
         for st in self.project.stickers:
             self._render_sticker(st, render=False)
+        if self._before:  # Present's Before: the buildings without the stickers
+            for a in self.sticker_actors.values():
+                a.SetVisibility(False)
         self.render_plan()
         self.plotter.render()
 
@@ -2510,6 +2729,8 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def set_mode(self, mode):
         """Switch the tool used by the left mouse button (tool rail, ☰ Tools menu and shortcuts)."""
+        if self.is_presenting:
+            return
         self._cancel_drawing()
         self.click_mode = mode
         act = self.tool_actions.get(mode)
@@ -2786,6 +3007,8 @@ class MainWindow(QtWidgets.QMainWindow):
     def click_at(self, x, y, ctrl=False):
         """A click at display coordinates (x, y), handled by the current tool."""
         mode = self.click_mode
+        if mode == "present":
+            return False
         if self._in_plan(x, y):
             if mode in ("pushpull", "paint", "place", "move"):
                 self._hint("Use the 3D view for this tool")
@@ -3130,6 +3353,8 @@ class MainWindow(QtWidgets.QMainWindow):
 
     # ---- new scene and sun
     def new_scene(self):
+        if self.is_presenting:
+            self.leave_present()
         self.project.new_scene()
         self.top_bar.set_file_name("Empty scene")
         self._clear_scene()
@@ -3348,6 +3573,8 @@ class MainWindow(QtWidgets.QMainWindow):
             self.statusBar().showMessage(f"Saved {path}")
 
     def open_project(self, path=None):
+        if self.is_presenting:
+            self.leave_present()
         if path is None:
             path = self._ask_open_path("Open project or data file")
             if not path:
@@ -3862,6 +4089,82 @@ def selftest(screenshot: str) -> int:
     assert "3D view" in win.status_chip.GetInput(), win.status_chip.GetInput()
     win.set_mode("select")
     win.grab().save(str(shot.with_name(shot.stem + "_plan.png")))
+
+    # Present mode: one big 3D view on a sky, the title card and the bar; Before hides the stickers; Esc leaves
+    # full screen, then Present, which puts the panels, the Plan + 3D views, the camera, the sun and the tool back
+    w0 = next(w for w in building_walls(pick.polygon) if not w.courtyard)
+    a0, e0 = max(w0.segments, key=lambda sg: float(np.hypot(*(sg[1] - sg[0]))))
+    win.project.add_sticker(text_image("SALE", color=(255, 255, 255), background=(30, 120, 200)),
+                            np.array([*(a0 + e0) / 2, (pick.base_z + pick.roof_z) / 2]),
+                            np.array([*w0.normal, 0.0]), width=2.0, name="SALE")
+    win.render_stickers()
+    assert win.sticker_actors
+    plain_before = [o.image is None for o in win.model_objs]
+    kinds_before = [v.kind for v in win.order]
+    mcam = win.main_view.renderer.GetActiveCamera()
+    cam_before = np.array(mcam.GetPosition())
+    sun_before = (win.sun_on.isChecked(), win.sun_time.value())
+    win.top_bar.mode_seg._buttons[1].click()  # Design | Present
+    settle()
+    assert win.is_presenting and len(win.order) == 1 and win.order[0] is win.main_view
+    hidden = (win.dock, win.scene_dock, win.rail_bar, win.view_bar_widget, win.wall_bar, win.top_bar.step_bar)
+    assert not any(w.isVisible() for w in hidden), [type(w).__name__ for w in hidden if w.isVisible()]
+    ov = win.present_overlay
+    assert ov.isVisible() and ov.title_card.title.text() == win.project.display_title
+    assert ov.title_card.subtitle.text().startswith("Vinyl design · ")
+    win.plotter.render()
+    assert not win.status_chip.GetVisibility(), "the status chip shows in Present"
+    marks = [n for n, a in win.plotter.actors.items() if n.startswith(("highlight", "dims")) and a.GetVisibility()]
+    assert not marks, f"selection marks show in Present: {marks}"
+    sky = QtGui.QColor(win.view_style.sky_top).getRgbF()[:3]
+    assert np.allclose(win.main_view.renderer.GetBackground2(), sky, atol=0.01), "no sky behind the buildings"
+    sel = win._selected_building_ids()
+    assert win.click_at(*_world_to_display(win.plotter, np.array([c.x, c.y, pick.roof_z]))) is False
+    assert win._selected_building_ids() == sel and win.click_mode == "present", "a click edited the design"
+    win.set_before(True)
+    assert not any(a.GetVisibility() for a in win.sticker_actors.values()), "Before still shows the stickers"
+    assert all(o.image is None for o in win.model_objs), "Before still shows the materials"
+    ov.bar.sun_slider.setValue(10 * 4)
+    assert win.sun_on.isChecked() and win.sun_time.value() == 40
+    ov.bar.turn_btn.click()
+    QTest.qWait(250)
+    ov.bar.turn_btn.click()
+    assert not np.allclose(cam_before, mcam.GetPosition()), "Turn around did not turn the view"
+    card = ov.title_card
+    card.start_editing()
+    card.editor.setText("Selftest Church")
+    QTest.keyClick(card.editor, Qt.Key_Return)
+    assert win.project.title == "Selftest Church" and card.title.text() == "Selftest Church"
+    win._save_path = lambda *a: str(tmp / "present.png")
+    ov.bar.save_btn.click()
+    del win._save_path
+    assert (tmp / "present.png").exists(), "Save picture saved nothing"
+    win.grab().save(str(shot.with_name(shot.stem + "_present.png")))
+    if win.isMinimized():  # someone minimised the test window: full screen needs it on screen
+        win.showNormal()
+        settle()
+    ov.full_btn.click()
+    settle()
+    assert win.isFullScreen(), win.windowState()
+    QTest.keyClick(win, Qt.Key_Escape)  # Esc: full screen first
+    settle()
+    assert not win.isFullScreen() and win.is_presenting
+    QTest.keyClick(win, Qt.Key_Escape)  # then Present
+    settle()
+    assert not win.is_presenting and win.dock.isVisible() and win.scene_dock.isVisible() and win.rail_bar.isVisible()
+    assert [v.kind for v in win.order] == kinds_before and win._is_plan(win.order[0]), "Plan + 3D did not come back"
+    assert all(a.GetVisibility() for a in win.sticker_actors.values()), "the stickers did not come back"
+    assert [o.image is None for o in win.model_objs] == plain_before, "the materials did not come back"
+    assert np.allclose(cam_before, mcam.GetPosition()), "the camera did not come back"
+    assert (win.sun_on.isChecked(), win.sun_time.value()) == sun_before and win.click_mode == "select"
+    assert win.wall_bar.isVisible() and win.top_bar.mode_seg.index() == 0
+    QTest.keyClick(win, Qt.Key_F5)
+    settle()
+    assert win.is_presenting, "F5 did not start Present"
+    win.open_data(str(files["outlines"]))
+    settle()
+    assert not win.is_presenting and win.dock.isVisible(), "opening a file did not leave Present"
+    print("present: one big view on a sky, Before hides the stickers, Esc and F5, leaving restores the views")
     win.open_data(str(files["las"]))  # a scan with no buildings: the plan still draws (grid, points)
     QTest.qWait(200)
     assert plan.own_props and win._is_plan(win.order[0])

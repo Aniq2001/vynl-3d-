@@ -168,7 +168,12 @@ QFrame#StepLine, QFrame#RailLine { background: $line; border: none; }
 #WallBar { background: $panel; border-top: 1px solid $line; }
 #WallBar QLabel#WallBarLabel { color: $muted; }
 QScrollArea#WallBarScroll, QScrollArea#WallBarScroll > QWidget > QWidget { background: transparent; }
-#PresentBar, #TitleCard { background: $bg; border: 1px solid $line; border-radius: 10px; }
+#PresentBar, #PresentTitle { background: $panel; border: 1px solid $line; border-radius: 12px; }
+#PresentBar { border-radius: 20px; }
+#PresentTitle QLabel#PresentTitleText { font-size: 20px; font-weight: 600; }
+#PresentTitle QLabel#PresentSubtitle { color: $muted; }
+#PresentBar QToolButton { padding: 4px 8px; border-radius: 8px; }
+QToolButton#PresentFull { background: $panel; border: 1px solid $line; border-radius: 8px; padding: 6px; }
 """)
 
 

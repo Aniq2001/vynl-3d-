@@ -24,7 +24,7 @@ from pyvistaqt import QtInteractor
 from shapely.geometry import Polygon
 
 from . import demo_data
-from .loaders import SUPPORTED_EXTS, OutlineFile, PointCloud, load_file
+from .loaders import POINT_EXTS, SUPPORTED_EXTS, OutlineFile, PointCloud, load_file
 from .modeling import (edge_geometry, line_ray_param, nearest_edge, ray_plane_z, rectangle, shadow_polygon,
                        snap_point, sun_direction)
 from .outlines import ROOF, WALL, OutlineParams, triangulate_polygon
@@ -55,8 +55,14 @@ _POINT_GLOBS = "*.las *.laz *.bin *.xyz *.pts"
 _MESH_GLOBS = "*.obj *.ply *.stl *.glb *.gltf *.off"
 PROJECT_EXTS = (".ptsm", ".vynl")  # .vynl: projects saved before the rename still open
 MODEL_EXTS = set(model_exts())
-# the Open dialog: projects, and 3D models (which are imported into the scene)
-OPEN_FILTER = ("PostTerra SketchMapper project (*.ptsm *.vynl);;" + model_filter())
+SCAN_EXTS = set(POINT_EXTS)  # point clouds (and CloudCompare / Cloud Mapper .bin) always open as a scan
+_SCAN_GLOBS = " ".join(f"*{e}" for e in sorted(SCAN_EXTS))
+_ALL_GLOBS = " ".join(["*.ptsm", "*.vynl", _SCAN_GLOBS] + [f"*{e}" for e in sorted(MODEL_EXTS)])
+# the Open dialog: projects, scans, and 3D models (which are imported into the scene)
+OPEN_FILTER = (f"Everything it opens ({_ALL_GLOBS});;PostTerra SketchMapper project (*.ptsm *.vynl);;"
+               f"Scans: LAS, LAZ, BIN, XYZ, PTS ({_SCAN_GLOBS});;" + model_filter())
+SCAN_FILTER = (f"Scans and meshes ({_SCAN_GLOBS} {' '.join(f'*{e}' for e in sorted(MODEL_EXTS))});;"
+               f"Point clouds ({_SCAN_GLOBS});;Meshes ({' '.join(f'*{e}' for e in sorted(MODEL_EXTS))});;All files (*)")
 IMAGE_FILTER = "Images (*.png *.jpg *.jpeg *.bmp *.tif *.tiff *.webp *.gif)"
 
 CLASS_COLORS = np.full((256, 3), 170, np.uint8)
@@ -68,15 +74,16 @@ CLASS_COLORS[6] = (230, 80, 60)  # building
 CLASS_COLORS[9] = (60, 120, 220)  # water
 
 STEP_HINTS = {
-    "start": "Start · draw with Rectangle (R) or Polygon (L), import a 3D model (Ctrl+I), or type a command below",
-    "loaded": "Step 2 · Buildings step → Find outlines",
+    "start": "Start · draw with Rectangle (R) or Polygon (L), open a scan, import a 3D model (Ctrl+I), or type a "
+             "command below",
+    "loaded": "Scan open · Model step → Find outlines, then Build 3D blocks",
     "outline_file": "Outlines loaded from the file as 3D blocks · Stickers step → add a sticker, "
                     "then click a wall",
-    "outline_file_mesh": "Outlines + mesh loaded · put stickers straight on the mesh, or Buildings step → "
+    "outline_file_mesh": "Outlines + mesh loaded · put stickers straight on the mesh, or Model step → "
                          "Build 3D blocks to sticker the outlines",
     "outline_file_empty": "No buildings could be made from the lines in this file",
-    "outlines": "Step 2 · Check the outlines, delete the wrong ones, then Build 3D blocks",
-    "built": "Step 2 · Check the heights and names, delete the wrong ones, then go on to Stickers",
+    "outlines": "Check the outlines, delete the wrong ones, then Build 3D blocks",
+    "built": "Check the heights and names, delete the wrong ones, then go on to Stickers",
     "model": "Click a building or model to select it · edit with the tool rail or type commands below (HELP)",
     "empty": "Empty scene · draw with Rectangle (R) or Polygon (L), import a 3D model (Ctrl+I), or type HELP below",
 }
@@ -638,10 +645,17 @@ class MainWindow(CadTools, QtWidgets.QMainWindow):
             self._step_key = key
             self.top_bar.step_bar.set_state(*key)
         self.summary_card.set_text(*buildings_summary(prj))
-        self.find_btn.setVisible(False)  # no more scans to find outlines in
-        self.find_fold.setVisible(False)
-        hints = {0: STEP_HINTS["start"],
-                 1: STEP_HINTS["model" if prj.buildings or getattr(prj, "models", []) else "empty"]}
+        scan = prj.points_data is not None or prj.mesh_data is not None
+        self.find_btn.setVisible(scan)  # outlines are found in a scan; drawn and imported things are 3D already
+        self.find_fold.setVisible(scan)
+        self.build_btn.setVisible(prj.data is not None)
+        self.unbuild_btn.setVisible(prj.data is not None)
+        self.build_btn.setText("Rebuild 3D blocks" if prj.building_mesh is not None else "Build 3D blocks")
+        if prj.data is not None and not getattr(prj, "models", []):
+            step1 = ("built" if prj.building_mesh is not None else "outlines") if prj.buildings else "loaded"
+        else:
+            step1 = "model" if prj.buildings or getattr(prj, "models", []) else "empty"
+        hints = {0: STEP_HINTS["start"], 1: STEP_HINTS[step1]}
         item = self.library_panel.current()
         hints[2] = (f"Now click a wall to place {item.name}. Drag its corners to resize." if item is not None
                     else "Pick a sticker, then click a wall to place it.")
@@ -782,9 +796,8 @@ class MainWindow(CadTools, QtWidgets.QMainWindow):
         """Step 1 · Start: a new scene, a 3D model to import, a saved project, recent files."""
         w = QtWidgets.QWidget()
         v = QtWidgets.QVBoxLayout(w)
-        v.addWidget(self._heading("Start a design", "Draw buildings, import 3D models (" +
-                                  ", ".join(e[1:].upper() for e in sorted(MODEL_EXTS)) +
-                                  ") and decorate them with stickers and materials."))
+        v.addWidget(self._heading("Start a design", "Draw buildings, open a scan (LAS, LAZ, BIN, OBJ…) to find its "
+                                                   "building outlines, import 3D models, and decorate them."))
         b = QtWidgets.QPushButton("Import 3D model…")
         b.setProperty("primary", True)
         b.setMinimumHeight(38)
@@ -792,6 +805,13 @@ class MainWindow(CadTools, QtWidgets.QMainWindow):
         b.setToolTip("Add a 3D model to the scene (Ctrl+I) · you can import several")
         b.clicked.connect(lambda: self.import_model_dialog())
         v.addWidget(b)
+        scan = QtWidgets.QPushButton("Open a scan… (LAS, LAZ, BIN, OBJ)")
+        scan.setMinimumHeight(34)
+        scan.setCursor(Qt.PointingHandCursor)
+        scan.setToolTip("A point cloud, a CloudCompare / Cloud Mapper .bin, or a mesh to find building outlines in "
+                        "(Ctrl+Shift+O)")
+        scan.clicked.connect(lambda: self.open_scan())
+        v.addWidget(scan)
         row = QtWidgets.QHBoxLayout()
         empty = QtWidgets.QPushButton("New empty scene")
         empty.clicked.connect(self.new_scene)
@@ -803,42 +823,68 @@ class MainWindow(CadTools, QtWidgets.QMainWindow):
         sample = QtWidgets.QPushButton("Add a sample model")
         sample.setToolTip("Import a small block of sample buildings to try the tools on")
         sample.clicked.connect(self.add_sample_model)
-        v.addWidget(sample)
+        demo = QtWidgets.QPushButton("Try the demo scan")
+        demo.setToolTip("A small LiDAR scan (.las) with three buildings and some trees, to try Find outlines")
+        demo.clicked.connect(self.generate_demo)
+        sample_row = QtWidgets.QHBoxLayout()
+        sample_row.addWidget(sample)
+        sample_row.addWidget(demo)
+        v.addLayout(sample_row)
 
         v.addWidget(self._label("Recent files"))
         self.recent_list = QtWidgets.QListWidget()
         self.recent_list.setMaximumHeight(150)
         self.recent_list.setToolTip("Click a file to open it again")
         self.recent_list.itemClicked.connect(self._open_recent)
-        self.recent_empty = QtWidgets.QLabel("Projects and models you open appear here.")
+        self.recent_empty = QtWidgets.QLabel("Projects, scans and models you open appear here.")
         self.recent_empty.setProperty("muted", True)
         v.addWidget(self.recent_list)
         v.addWidget(self.recent_empty)
         self._refresh_recent()
 
         v.addWidget(Fold("Import options", self._build_import_options()))
+        v.addWidget(Fold("Scan options", self._build_scan_options()))
         self.info = QtWidgets.QLabel()
         self.info.setWordWrap(True)
         self.info.setTextFormat(Qt.RichText)
         v.addWidget(self._label("This design"))
         v.addWidget(card(self.info))
-        self._legacy_controls()
         v.addStretch(1)
         self._page_end(v, 0, "Model")
         return w
 
-    def _legacy_controls(self):
-        """Point-cloud settings are gone from the app; hidden stand-ins until the code that reads them goes."""
-        self.bin_layout = QtWidgets.QComboBox(self)
-        self.bin_layout.addItem("Auto detect", "auto")
-        self.color_mode = QtWidgets.QComboBox(self)
+    def _build_scan_options(self):
+        """The .bin layout for raw scans, and how the points are drawn."""
+        w = QtWidgets.QWidget()
+        av = QtWidgets.QVBoxLayout(w)
+        av.setContentsMargins(0, 0, 0, 0)
+        g = QtWidgets.QGroupBox("Reading scans")
+        f = QtWidgets.QFormLayout(g)
+        self.bin_layout = QtWidgets.QComboBox()
+        for label, key in [("Auto detect", "auto"), ("float32 X Y Z I (KITTI / Velodyne)", "xyzi_f4"),
+                           ("float32 X Y Z", "xyz_f4"), ("float64 X Y Z", "xyz_f8"), ("float64 X Y Z I", "xyzi_f8")]:
+            self.bin_layout.addItem(label, key)
+        self.bin_layout.setToolTip("For raw .bin scans. CloudCompare / Cloud Mapper .bin files (outlines, meshes, "
+                                   "clouds) are recognised automatically.")
+        f.addRow(".bin layout", self.bin_layout)
+        av.addWidget(g)
+        g = QtWidgets.QGroupBox("Point display")
+        f = QtWidgets.QFormLayout(g)
+        self.color_mode = QtWidgets.QComboBox()
         self.color_mode.addItems(["RGB", "Elevation", "Classification"])
-        self.point_size = QtWidgets.QSpinBox(self)
+        self.color_mode.currentIndexChanged.connect(lambda *_: self.render_points())
+        self.point_size = QtWidgets.QSpinBox()
+        self.point_size.setRange(1, 12)
         self.point_size.setValue(2)
-        self.show_points = QtWidgets.QCheckBox(self)
+        self.point_size.valueChanged.connect(self._point_size_changed)
+        self.show_points = QtWidgets.QCheckBox("Show points")
         self.show_points.setChecked(True)
-        for wdg in (self.bin_layout, self.color_mode, self.point_size, self.show_points):
-            wdg.hide()
+        self.show_points.toggled.connect(self._toggle_points)
+        f.addRow("Colour by", self.color_mode)
+        f.addRow("Point size", self.point_size)
+        f.addRow(self.show_points)
+        av.addWidget(g)
+        return w
 
     def add_sample_model(self):
         """Import the sample block of buildings (written to the app's data folder the first time)."""
@@ -917,8 +963,6 @@ class MainWindow(CadTools, QtWidgets.QMainWindow):
         self.unbuild_btn.clicked.connect(self.clear_3d)
         row.addWidget(self.build_btn, 2)
         row.addWidget(self.unbuild_btn, 1)
-        self.build_btn.hide()  # drawn and imported things are 3D from the start
-        self.unbuild_btn.hide()
         v.addLayout(row)
         self.show_outlines = QtWidgets.QCheckBox("Show edges")
         self.show_outlines.setChecked(True)
@@ -1243,9 +1287,11 @@ class MainWindow(CadTools, QtWidgets.QMainWindow):
         m.addAction("Open project…", lambda: self.open_project(), QtGui.QKeySequence.Open)
         m.addAction("Save project…", self.save_project, QtGui.QKeySequence.Save)
         m.addSeparator()
+        m.addAction("Open a scan… (LAS, LAZ, BIN, OBJ)", lambda: self.open_scan(), QtGui.QKeySequence("Ctrl+Shift+O"))
         m.addAction("Import 3D model…", lambda: self.import_model_dialog(), QtGui.QKeySequence("Ctrl+I"))
         m.addAction("Export 3D model…", lambda: self.export_model_dialog(), QtGui.QKeySequence("Ctrl+E"))
         m.addAction("Add a sample model", self.add_sample_model)
+        m.addAction("Try the demo scan", self.generate_demo)
         m.addSeparator()
         m.addAction("Save screenshot…", self.save_screenshot)
         m.addSeparator()
@@ -1290,6 +1336,7 @@ class MainWindow(CadTools, QtWidgets.QMainWindow):
         panels.addSeparator()
         panels.addAction(self.scene_dock.toggleViewAction())
         panels.addAction(self.dock.toggleViewAction())
+        m.addAction("Toggle points", lambda: self.show_points.toggle(), "P")
         m.addAction("Toggle edges", lambda: self.show_outlines.toggle(), "O")
         self.show_ground = QtGui.QAction("Ground and grid", self, checkable=True, checked=True)
         self.show_ground.toggled.connect(lambda *_: self.render_ground())
@@ -1541,14 +1588,34 @@ class MainWindow(CadTools, QtWidgets.QMainWindow):
         ext = Path(path).suffix.lower()
         if ext in PROJECT_EXTS:
             return self.open_project(path)
+        if ext in SCAN_EXTS:
+            return self.open_scan(path)
         if ext in MODEL_EXTS:
             return self.import_model_dialog(path)
-        return self.error(f"{APP_NAME} opens 3D models ({', '.join(e[1:].upper() for e in sorted(MODEL_EXTS))}) "
-                          "and projects (.ptsm). Point clouds such as LAS and BIN are not supported.")
+        return self.error(f"{APP_NAME} can't open {Path(path).name}. It opens projects (.ptsm), scans "
+                          f"({', '.join(e[1:].upper() for e in sorted(SCAN_EXTS))}) and 3D models "
+                          f"({', '.join(e[1:].upper() for e in sorted(MODEL_EXTS))}).")
+
+    def open_scan(self, path=None):
+        """Open a scan as the design's base: a point cloud, a CloudCompare / Cloud Mapper .bin, or a mesh to find
+        building outlines in. It starts a new design (Import 3D model adds to the current one instead)."""
+        if self.is_presenting:
+            self.leave_present()
+        if path is None:
+            path, _ = QtWidgets.QFileDialog.getOpenFileName(self, "Open a scan", "", SCAN_FILTER)
+            if not path:
+                return
+        self.cancel_command(quiet=True)
+        up = {0: "auto", 1: "z", 2: "y"}[self.up_axis.currentIndex()]
+        layout = self.bin_layout.currentData()
+        self.run_task(f"Loading {Path(path).name}…", lambda: load_file(path, up_axis=up, bin_layout=layout),
+                      lambda data: self._data_loaded(data, path, up, layout))
 
     def _data_loaded(self, data, path, up, layout):
         prj = self.project
         prj.set_data(data, path, up, layout)
+        self.selected_models, self.hidden_models = set(), set()
+        self._refresh_layers()
         self.top_bar.set_file_name(Path(path).name)
         self._remember_file(path)
         self._clear_scene()
@@ -1582,11 +1649,14 @@ class MainWindow(CadTools, QtWidgets.QMainWindow):
         """The "This design" card on the Start page."""
         prj = self.project
         models = getattr(prj, "models", [])
-        if not prj.buildings and not models:
-            self.info.setText("<b>Empty scene</b><br>Draw buildings with Rectangle or Polygon, or import a 3D model.")
+        if not prj.buildings and not models and prj.data is None:
+            self.info.setText("<b>Empty scene</b><br>Draw buildings with Rectangle or Polygon, open a scan, or "
+                              "import a 3D model.")
             return
-        lines = [f"<b>{html.escape(prj.display_title)}</b>",
-                 f"{len(prj.buildings)} building(s) · {len(models)} model(s) · {len(prj.stickers)} sticker(s)"]
+        lines = [f"<b>{html.escape(prj.display_title)}</b>"]
+        if prj.data is not None:
+            lines += [html.escape(s) for s in self._scan_lines()]
+        lines.append(f"{len(prj.buildings)} building(s) · {len(models)} model(s) · {len(prj.stickers)} sticker(s)")
         if models:
             lines.append(f"{sum(len(p.faces) for m in models for p in m.parts):,} triangles in the models")
         layers = getattr(prj, "layers", [])
@@ -1594,13 +1664,39 @@ class MainWindow(CadTools, QtWidgets.QMainWindow):
             lines.append(f"{len(layers)} layers · current: {html.escape(prj.current_layer)}")
         self.info.setText("<br>".join(lines))
 
+    def _scan_lines(self) -> list:
+        """What the open scan is: kind, size, points or triangles (plain text, one line each)."""
+        d = self.project.data
+        if isinstance(d, OutlineFile):
+            pts = np.vstack([p.points for p in d.lines]) if d.lines else np.zeros((0, 3))
+            out = [f"Saved outlines ({d.layout or 'not recognised'}) · {len(d.lines)} lines → "
+                   f"{len(d.buildings)} building block(s)"]
+            if d.cloud is not None:
+                out.append(f"Scan: {len(d.cloud.points):,} points")
+            if d.mesh is not None:
+                out.append(f"Mesh: {sum(len(p.faces) for p in d.mesh.parts):,} triangles")
+        elif isinstance(d, PointCloud):
+            pts = d.points
+            out = [f"Point cloud · {len(pts):,} points",
+                   "Classified" if d.classification is not None else "No classes",
+                   "Colours: yes" if d.colors is not None else "Colours: no"]
+        else:
+            pts, faces = d.combined()
+            out = [f"Mesh scan · {len(faces):,} triangles · {len(d.parts)} part(s)"]
+        ext = pts.max(0) - pts.min(0) if len(pts) else np.zeros(3)
+        out.insert(0, f"Scan: {Path(self.project.source).name}")
+        out.append(f"Size: {ext[0]:.1f} × {ext[1]:.1f} × {ext[2]:.1f} m")
+        if np.any(d.offset):
+            out.append(f"Recentred by ({d.offset[0]:,.0f}, {d.offset[1]:,.0f}); exports can restore it")
+        return out
+
     def generate_demo(self):
-        folder = QtWidgets.QFileDialog.getExistingDirectory(self, "Folder for demo files")
-        if not folder:
-            return
-        files = demo_data.write_demo_files(folder)
-        self.statusBar().showMessage(f"Demo files written to {folder}")
-        self.open_data(str(files["las"]))
+        """Open the demo LiDAR scan (written to the app's data folder the first time)."""
+        folder = store.app_data_dir() / "samples" / "demo_scan"
+        if not (folder / "demo.las").exists():
+            self._guard(demo_data.write_demo_files, folder)
+        if (folder / "demo.las").exists():
+            self.open_scan(str(folder / "demo.las"))
 
     # ------------------------------------------------------------------ rendering
     def _clear_scene(self):
@@ -2805,7 +2901,8 @@ class MainWindow(CadTools, QtWidgets.QMainWindow):
             self._hint("model" if prj.target_mesh() is not None else ("empty" if prj.data is None and
                                                                       prj.building_mesh is not None else "start"))
         elif mode in MODEL_TOOLS and self.project.target_mesh() is None:
-            self._hint("This tool works on buildings and models: draw a building or import a model first")
+            self._hint("This tool works on buildings and models: draw a building, import a model, or Find "
+                       "outlines and Build 3D blocks in a scan")
         else:
             self._hint(mode)
         self._refresh_sections()
@@ -3093,7 +3190,8 @@ class MainWindow(CadTools, QtWidgets.QMainWindow):
         if mode == "tape":
             return self._tape_click(x, y)
         if mode in MODEL_TOOLS and not self.model_actors:
-            self._hint("This tool works on buildings and models: draw a building or import a model first")
+            self._hint("This tool works on buildings and models: draw a building, import a model, or Find "
+                       "outlines and Build 3D blocks in a scan")
             return False
         if mode == "place":
             hit = self._surface_hit(x, y)
@@ -4013,13 +4111,7 @@ def selftest(screenshot: str) -> int:
     assert win.recent_list.count() >= 1 and win.recent_list.item(0).toolTip() == str(sample)
     win._refresh_scene_tree()
     assert any(win._tree_key(it) == ("model", mid) for it in win._tree_items()), "the model is not in the Scene"
-    try:
-        win.open_data(str(tmp / "scan.las"))
-    except RuntimeError as e:  # error() raises in the self-test
-        assert "not supported" in str(e), e
-    else:
-        raise AssertionError("a LAS file should be refused")
-    print("import: a dropped OBJ became a selected model in the scene; LAS files are refused")
+    print("import: a dropped OBJ became a selected model in the scene")
 
     # typed commands, AutoCAD style: with the model already selected they ask for points straight away
     def low(i=mid):
@@ -4141,6 +4233,32 @@ def selftest(screenshot: str) -> int:
     win.bld_list.clearSelection()
     win._clear_model_selection()
     print("erase: buildings and models together, one Undo")
+
+    # scans: a dropped LAS opens as the design's scan, Find outlines finds its buildings, Build 3D makes them blocks
+    files = demo_data.write_demo_files(tmp / "scans")
+    mime = QtCore.QMimeData()
+    mime.setUrls([QtCore.QUrl.fromLocalFile(str(files["las"]))])
+    win.dropEvent(QtGui.QDropEvent(QtCore.QPointF(10, 10), Qt.CopyAction, mime, Qt.LeftButton, Qt.NoModifier))
+    prj = win.project
+    assert isinstance(prj.data, PointCloud) and Path(prj.source).name == "demo.las", prj.data
+    assert win.points_actor is not None and win.find_btn.isVisibleTo(win), "the scan's points or Find outlines are missing"
+    assert not prj.models and win.summary_card.text() == "No buildings yet: Find outlines.", win.summary_card.text()
+    win.extract_outlines()
+    assert len(prj.buildings) == 3 and prj.building_mesh is None, prj.buildings
+    assert win.build_btn.isVisibleTo(win) and win.summary_card.text().startswith("3 outlines found")
+    win.build_3d()
+    assert prj.building_mesh is not None and len(win.model_actors) > 0
+    print("scan: dropped LAS opened, Find outlines found 3 buildings, Build 3D blocks made them")
+    win.open_data(str(files["bin"]))  # a raw KITTI-style .bin
+    win.extract_outlines()
+    assert isinstance(win.project.data, PointCloud) and len(win.project.buildings) == 3, win.project.buildings
+    win.open_data(str(files["outlines"]))  # CloudCompare / Cloud Mapper outlines open as blocks straight away
+    assert win.project.is_outline_file and len(win.project.buildings) == 4 and win.project.building_mesh is not None
+    win.open_scan(str(files["obj"]))  # an OBJ opened as a scan, to find outlines in
+    win.extract_outlines()
+    assert win.project.is_mesh and len(win.project.buildings) == 3, win.project.buildings
+    assert "Mesh scan" in win.info.text()
+    print("scans: raw .bin, CloudCompare outline .bin and an OBJ mesh scan all give their buildings")
 
     # the new frame: one rail button per tool plus Sun, and the light / dark switch recolours the 3D view
     assert len(win.rail.buttons()) == len(TOOLS) + 1

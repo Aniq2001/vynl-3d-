@@ -93,7 +93,7 @@ def test_status_lists_setup_demos_tasks_and_sync(helper):
 
     assert code == 200
     assert s["setup"]["ok"] and s["setup"]["count"] == len(L.REQUIRED)
-    assert [d["kind"] for d in s["demos"]] == ["obj"]
+    assert [d["kind"] for d in s["demos"]] == ["las", "bin", "obj"]
     assert set(s["tasks"]) == {"selftest", "tests", "install"}
     assert s["app"] == {"running": 0, "runs": []}
     assert s["recent"] == []  # fresh settings folder

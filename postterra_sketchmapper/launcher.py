@@ -52,11 +52,14 @@ REQUIRED = [("numpy", "numpy"), ("scipy", "scipy"), ("shapely", "shapely"), ("co
             ("trimesh", "trimesh"), ("laspy", "laspy"), ("lazrs", "lazrs"), ("PIL", "pillow"),
             ("vtk", "vtk"), ("pyvista", "pyvista"), ("pyvistaqt", "pyvistaqt"), ("PySide6", "PySide6")]
 
-KINDS = {".ply": "PLY model", ".obj": "OBJ model", ".stl": "STL model", ".glb": "glTF model",
+KINDS = {".las": "LAS point cloud", ".laz": "LAZ point cloud", ".bin": "BIN scan", ".xyz": "XYZ points",
+         ".pts": "PTS points", ".ply": "PLY model", ".obj": "OBJ model", ".stl": "STL model", ".glb": "glTF model",
          ".gltf": "glTF model", ".off": "OFF model", ".3mf": "3MF model", ".dae": "Collada model",
          ".ptsm": "Project", ".vynl": "Project (older)"}
 
-DEMOS = {  # kind: (file written by demo_data.write_demo_obj, title, what it is)
+DEMOS = {  # kind: (file the demo writers make, title, what it is)
+    "las": ("demo.las", "LiDAR scan", "Classified points with trees: open it, then Find outlines"),
+    "bin": ("demo_kitti.bin", "Raw scan", "Plain points with no classes, like a KITTI .bin"),
     "obj": ("sample_buildings.obj", "Sample buildings", "A small block of buildings as an OBJ model, ready to edit"),
 }
 
@@ -369,10 +372,17 @@ class Launcher:
         path = self.demo_dir() / name
         try:
             if not path.is_file():
-                self.busy = "Making the sample model (first time only)..."
-                code = ("import sys; from postterra_sketchmapper.demo_data import write_demo_obj; "
-                        "write_demo_obj(sys.argv[1])")
-                r = subprocess.run([self.python, "-c", code, str(path)], cwd=self.repo,
+                if kind == "obj":
+                    self.busy = "Making the sample model (first time only)..."
+                    code = ("import sys; from postterra_sketchmapper.demo_data import write_demo_obj; "
+                            "write_demo_obj(sys.argv[1])")
+                    target = path
+                else:
+                    self.busy = "Making the demo scans (first time only, about half a minute)..."
+                    code = ("import sys; from postterra_sketchmapper.demo_data import write_demo_files; "
+                            "write_demo_files(sys.argv[1])")
+                    target = self.demo_dir()
+                r = subprocess.run([self.python, "-c", code, str(target)], cwd=self.repo,
                                    capture_output=True, text=True, timeout=300, creationflags=NO_WINDOW,
                                    encoding="utf-8", errors="replace")
                 if r.returncode != 0 or not path.is_file():

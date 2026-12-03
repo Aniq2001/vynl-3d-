@@ -1,8 +1,8 @@
-﻿"""Vynl 3D - building outlines and decorated 3D buildings."""
+﻿"""PostTerra SketchMapper - a 3D modeller with drafting tools, stickers and textures."""
 
 
 def run(argv=None):
-    """Open the Vynl 3D app (same as `python -m vynl3d`)."""
+    """Open the PostTerra SketchMapper app (same as `python -m vynl3d`)."""
     from .gui import main
 
     return main(argv)

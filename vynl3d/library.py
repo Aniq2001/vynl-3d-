@@ -160,7 +160,7 @@ _STARTERS = (
     ("OPEN", "Signs", lambda: text_image("OPEN", color=_WHITE, background=_rgb("#D4537E"))),
     ("SALE", "Signs", lambda: text_image("SALE", color=_WHITE, background=_rgb("#EF9F27"))),
     ("WELCOME", "Text", lambda: text_image("WELCOME", color=_WHITE)),
-    ("VYNL", "Logos", lambda: text_image("VYNL", color=_WHITE, background=_rgb("#E24B4A"))),
+    ("PostTerra", "Logos", lambda: text_image("PostTerra", color=_WHITE, background=_rgb("#E24B4A"))),
     ("Arrow", "Signs", _arrow_image),
     ("Stripes", "Patterns", _stripes_image),
 )

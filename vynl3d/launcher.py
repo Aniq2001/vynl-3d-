@@ -1,7 +1,7 @@
-"""Vynl 3D launcher: a page in your web browser for starting the app.
+"""PostTerra SketchMapper launcher: a page in your web browser for starting the app.
 
-Double-click "Vynl 3D Launcher.bat" (or run ``python -m vynl3d.launcher``). The browser opens a page
-where you can start Vynl 3D, reopen recent files, try the demo data, run the checks (setup, window
+Double-click "PostTerra SketchMapper Launcher.bat" (or run ``python -m vynl3d.launcher``). The browser opens a page
+where you can start PostTerra SketchMapper, reopen recent files, try the demo data, run the checks (setup, window
 self-test, unit tests), open the tester checklist and see the GitHub sync state.
 
 A web page can't start programs by itself, so this small helper does it for the page:
@@ -511,7 +511,7 @@ PAGE_CSP = ("default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-i
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "Vynl3DLauncher"
+    server_version = "PostTerraLauncher"
     protocol_version = "HTTP/1.1"
 
     @property
@@ -607,7 +607,7 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError as e:
             return self._json(400, {"error": str(e)})
         except OSError as e:
-            L.error = f"Couldn't start Vynl 3D: {e}"
+            L.error = f"Couldn't start PostTerra SketchMapper: {e}"
             return self._json(500, {"error": L.error})
         return self._json(404, {"error": "not found"})
 
@@ -700,7 +700,7 @@ def running_launcher() -> tuple | None:
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="python -m vynl3d.launcher",
-                                 description="Open the Vynl 3D launcher page in your web browser.")
+                                 description="Open the PostTerra SketchMapper launcher page in your web browser.")
     ap.add_argument("--port", type=int, default=DEFAULT_PORT, help=f"port to use (default {DEFAULT_PORT})")
     ap.add_argument("--no-browser", action="store_true", help="print the page address instead of opening it")
     args = ap.parse_args(argv)

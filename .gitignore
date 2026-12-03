@@ -3,6 +3,7 @@ __pycache__/
 .pytest_cache/
 .vscode/
 *.vynl
+*.ptsm
 vynl_selftest*.png
 
 # 3D data and exports: can be huge (GitHub refuses files over 100 MB)

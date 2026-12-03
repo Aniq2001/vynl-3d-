@@ -1,1 +1,1 @@
-"""Widgets and helpers for the Vynl 3D window (theme, top bar, tool rail, panels)."""
+"""Widgets and helpers for the PostTerra SketchMapper window (theme, top bar, tool rail, panels)."""

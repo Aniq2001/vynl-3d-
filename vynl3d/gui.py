@@ -1,4 +1,4 @@
-"""Vynl 3D desktop app: PySide6 window with a PyVista 3D view."""
+"""PostTerra SketchMapper desktop app: PySide6 window with a PyVista 3D view."""
 from __future__ import annotations
 
 import os
@@ -45,7 +45,7 @@ from .ui.widgets import Fold, HintCard, OkCard, card, elide
 from .walls import ROOF as ON_ROOF
 from .walls import building_walls, sticker_wall, wall_counts
 
-APP_NAME = "Vynl 3D"
+APP_NAME = "PostTerra SketchMapper"
 MAX_DISPLAY_POINTS = 3_000_000
 IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff", ".webp", ".gif"}
 _POINT_GLOBS = "*.las *.laz *.bin *.xyz *.pts"

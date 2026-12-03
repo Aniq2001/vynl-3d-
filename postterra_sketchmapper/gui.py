@@ -43,8 +43,9 @@ from .ui.topbar import TopBar
 from .ui.viewbar import ViewBar
 from .ui.wallbar import WallBar
 from .ui.cadtools import CadTools, export_formats, model_exts, model_filter
+from .ui.glass import GlassBackdrop, ViewCorners
 from .ui.present import PresentOverlay, present_subtitle
-from .ui.widgets import Fold, HintCard, OkCard, card, elide
+from .ui.widgets import Fold, HintCard, OkCard, card, elide, repolish
 from .walls import ROOF as ON_ROOF
 from .walls import building_walls, nearest_wall, sticker_wall, wall_counts
 
@@ -311,7 +312,32 @@ class TextStickerDialog(QtWidgets.QDialog):
 
 
 # =========================================================================== main window
+def _glass_sheet(dock: QtWidgets.QDockWidget, content: QtWidgets.QWidget) -> QtWidgets.QFrame:
+    """A side panel's content on a rounded sheet of glass. A panel pulled out into its own window has no backdrop
+    to see through, so its sheet turns solid ("floating" in the stylesheet)."""
+    sheet = QtWidgets.QFrame()
+    sheet.setObjectName("GlassSheet")
+    sheet.setAttribute(Qt.WA_StyledBackground, True)
+    lay = QtWidgets.QVBoxLayout(sheet)
+    lay.setContentsMargins(6, 8, 6, 8)
+    lay.addWidget(content)
+
+    def floating(on):
+        dock.setProperty("floating", bool(on))
+        repolish(sheet)
+
+    dock.topLevelChanged.connect(floating)
+    return sheet
+
+
 class MainWindow(CadTools, QtWidgets.QMainWindow):
+    def paintEvent(self, e):
+        """The soft colour backdrop that the glass panels let through."""
+        p = QtGui.QPainter(self)
+        p.drawImage(QtCore.QPoint(0, 0), th.backdrop(getattr(self, "theme_name", "light"), self.size()))
+        p.end()
+        super().paintEvent(e)
+
     def __init__(self):
         super().__init__()
         self.setWindowTitle(APP_NAME)
@@ -392,6 +418,8 @@ class MainWindow(CadTools, QtWidgets.QMainWindow):
         self._build_top_bar()
         self._build_view_switch()
         self._build_present()
+        self.view_corners = ViewCorners(self.plotter.interactor, 14, lambda: self.theme_name, self)
+        self.setContentsMargins(0, 0, 8, 2)  # a strip of backdrop between the glass panels and the window's edge
         self.progress = QtWidgets.QProgressBar(maximumWidth=160)
         self.progress.setRange(0, 0)
         self.progress.hide()
@@ -420,6 +448,11 @@ class MainWindow(CadTools, QtWidgets.QMainWindow):
         it = self.plotter.interactor
         self.present_overlay = ov = PresentOverlay(it.parentWidget(), it,
                                                    (self.sun_time.minimum(), self.sun_time.maximum()))
+        # real frosted glass: what the 3D view shows behind each control, blurred (see ui/glass.py)
+        self.glass = GlassBackdrop(self.plotter, it, lambda: th.PALETTES[self.theme_name], self)
+        self.glass.attach(ov.title_card, 18)
+        self.glass.attach(ov.bar, 24)
+        self.glass.attach(ov.full_btn, 14)
         ov.titleEdited.connect(self._present_title_edited)
         ov.turnToggled.connect(self._set_turning)
         ov.beforeToggled.connect(self.set_before)
@@ -700,6 +733,9 @@ class MainWindow(CadTools, QtWidgets.QMainWindow):
         self.view_bar_widget.retint(name)
         self._style_chip()
         store.set_theme(name)
+        self.update()  # the backdrop behind the glass
+        for patch in self.view_corners.patches:
+            patch.update()
         self.render_ground(render=False)
         self.render_outlines()
 
@@ -751,7 +787,7 @@ class MainWindow(CadTools, QtWidgets.QMainWindow):
         self.tabs.tabBar().hide()  # the step bar in the top bar picks the page
         dock = QtWidgets.QDockWidget("Workflow", self)
         dock.setFeatures(QtWidgets.QDockWidget.DockWidgetMovable | QtWidgets.QDockWidget.DockWidgetFloatable)
-        dock.setWidget(self.tabs)
+        dock.setWidget(_glass_sheet(dock, self.tabs))
         dock.setMinimumWidth(330)
         self.addDockWidget(Qt.LeftDockWidgetArea, dock)  # the step panel sits on the left
         self.dock = dock
@@ -2409,7 +2445,7 @@ class MainWindow(CadTools, QtWidgets.QMainWindow):
         dock.setObjectName("scene")
         dock.setFeatures(QtWidgets.QDockWidget.DockWidgetMovable | QtWidgets.QDockWidget.DockWidgetFloatable
                          | QtWidgets.QDockWidget.DockWidgetClosable)
-        dock.setWidget(self.right_panel)
+        dock.setWidget(_glass_sheet(dock, self.right_panel))
         dock.setMinimumWidth(270)
         self.addDockWidget(Qt.RightDockWidgetArea, dock)  # Scene + properties on the right
         self.scene_dock = dock

@@ -1,0 +1,1320 @@
+"""Drafting tools for the main window: the command line, typed coordinates, object snaps and Ortho, imported 3D
+models (selection, highlight, import / export) and layers.
+
+MainWindow mixes this in (``class MainWindow(CadTools, QMainWindow)``) and calls the ``_cad_*`` hooks from its
+click, mouse-move and drag code. A command runs step by step: each step asks for a point, a number, an angle, a
+choice or a selection, answered by a click in the 3D view or by typing in the command line (``10,5``, ``@3,4``,
+``@10<30``, or just a distance in the direction of the mouse).
+"""
+from __future__ import annotations
+
+import inspect
+import math
+from pathlib import Path
+
+import numpy as np
+import pyvista as pv
+from PySide6 import QtCore, QtGui, QtWidgets
+from PySide6.QtCore import Qt
+
+from .. import cad
+from ..cad import CadInputError
+
+UNITS = (("Metres", 1.0), ("Centimetres", 0.01), ("Millimetres", 0.001), ("Inches", 0.0254), ("Feet", 0.3048))
+TOGGLES = (("SNAP", "F9", "Snap to the grid step and to corners"), ("GRID", "F7", "Show the ground grid"),
+           ("ORTHO", "F8", "Keep lines straight along X or Y"),
+           ("OSNAP", "F3", "Snap to ends, middles, centres and crossings of edges"))
+SNAP_COLOUR = "#22c55e"
+TYPE_KEYS = set("0123456789@-.,<+")
+
+
+def model_exts() -> list:
+    from .. import loaders
+    return sorted(getattr(loaders, "MODEL_EXTS", loaders.MESH_EXTS))
+
+
+def export_formats() -> dict:
+    from .. import export
+    return dict(getattr(export, "EXPORT_FORMATS", {".obj": "Wavefront OBJ", ".glb": "glTF binary"}))
+
+
+def model_filter() -> str:
+    globs = " ".join(f"*{e}" for e in model_exts())
+    return f"3D models ({globs});;All files (*)"
+
+
+def _lines(polylines) -> pv.PolyData:
+    pts, cells, n = [], [], 0
+    for pl in polylines:
+        pl = np.asarray(pl, float)
+        pts.append(pl)
+        cells += [len(pl), *range(n, n + len(pl))]
+        n += len(pl)
+    return pv.PolyData(np.vstack(pts), lines=np.array(cells)) if pts else pv.PolyData()
+
+
+def _box_edges(lo, hi):
+    (x0, y0, z0), (x1, y1, z1) = lo, hi
+    c = np.array([[x0, y0, z0], [x1, y0, z0], [x1, y1, z0], [x0, y1, z0],
+                  [x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1]])
+    return [c[[0, 1, 2, 3, 0]], c[[4, 5, 6, 7, 4]], *[c[[i, i + 4]] for i in range(4)]]
+
+
+def _marker(kind, x, y, z, s):
+    """Small 2D shapes (lines on the ground) for the snap marker, like CAD programs draw them."""
+    shape = cad.SNAP_MARKERS.get(kind, "square")
+    P = lambda pts: np.array([[x + a * s, y + b * s, z] for a, b in pts])
+    if shape == "square":
+        return [P([(-1, -1), (1, -1), (1, 1), (-1, 1), (-1, -1)])]
+    if shape == "triangle":
+        return [P([(-1, -0.8), (1, -0.8), (0, 1), (-1, -0.8)])]
+    if shape == "circle":
+        t = np.linspace(0, 2 * np.pi, 25)
+        return [P(list(zip(np.cos(t), np.sin(t))))]
+    if shape == "x":
+        return [P([(-1, -1), (1, 1)]), P([(-1, 1), (1, -1)])]
+    if shape == "perp":
+        return [P([(-1, 1), (-1, -1), (1, -1)]), P([(-1, 0), (0, 0), (0, -1)])]
+    return [P([(-1, 1), (1, 1), (-1, -1), (1, -1), (-1, 1)])]  # hourglass: nearest
+
+
+class _Ask:
+    """What the running command is waiting for."""
+
+    def __init__(self, kind, prompt, base=None, default=None, options=None, unit="length", optional=False):
+        self.kind, self.prompt, self.base, self.default = kind, prompt, base, default
+        self.options, self.unit, self.optional = options or [], unit, optional
+
+    def full_prompt(self) -> str:
+        text = self.prompt
+        if self.options:
+            text += " [" + "/".join(label for _key, label in self.options) + "]"
+        if self.default is not None:
+            shown = self.default if isinstance(self.default, str) else f"{self.default:g}"
+            text += f" <{shown}>"
+        return text
+
+
+class CommandLineEdit(QtWidgets.QLineEdit):
+    """The typing box: Enter, Esc and the arrow keys belong to it, not to the window's shortcuts."""
+
+    submitted = QtCore.Signal(str)
+    cancelled = QtCore.Signal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.history: list[str] = []
+        self._hist_pos = 0
+        names = sorted({c.name for c in cad.COMMANDS} | {a for c in cad.COMMANDS for a in c.aliases})
+        comp = QtWidgets.QCompleter(names, self)
+        comp.setCaseSensitivity(Qt.CaseInsensitive)
+        comp.setCompletionMode(QtWidgets.QCompleter.InlineCompletion)
+        self.setCompleter(comp)
+
+    def event(self, e):
+        if e.type() == QtCore.QEvent.ShortcutOverride and e.key() in (
+                Qt.Key_Return, Qt.Key_Enter, Qt.Key_Escape, Qt.Key_Up, Qt.Key_Down, Qt.Key_Space):
+            e.accept()
+            return True
+        return super().event(e)
+
+    def keyPressEvent(self, e):
+        key = e.key()
+        if key in (Qt.Key_Return, Qt.Key_Enter) or (key == Qt.Key_Space and not self.text().strip()
+                                                    and not e.modifiers()):
+            text = self.text()
+            if text.strip():
+                self.history.append(text.strip())
+            self._hist_pos = len(self.history)
+            self.submitted.emit(text)
+            return
+        if key == Qt.Key_Escape:
+            self.clear()
+            self.cancelled.emit()
+            return
+        if key in (Qt.Key_Up, Qt.Key_Down) and self.history:
+            self._hist_pos = max(0, min(len(self.history), self._hist_pos + (-1 if key == Qt.Key_Up else 1)))
+            self.setText(self.history[self._hist_pos] if self._hist_pos < len(self.history) else "")
+            return
+        super().keyPressEvent(e)
+
+
+class CommandBar(QtWidgets.QWidget):
+    """Under the 3D view: the last few messages, the prompt, the typing box and the drafting toggles."""
+
+    toggled = QtCore.Signal(str, bool)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setObjectName("CommandBar")
+        self.setAttribute(Qt.WA_StyledBackground, True)
+        v = QtWidgets.QVBoxLayout(self)
+        v.setContentsMargins(8, 4, 8, 6)
+        v.setSpacing(3)
+        self.history = QtWidgets.QPlainTextEdit(readOnly=True)
+        self.history.setObjectName("CommandHistory")
+        self.history.setMaximumBlockCount(300)
+        self.history.setFocusPolicy(Qt.NoFocus)
+        mono = QtGui.QFontDatabase.systemFont(QtGui.QFontDatabase.FixedFont)
+        mono.setPointSizeF(max(8.5, mono.pointSizeF() - 0.5))
+        self.history.setFont(mono)
+        self.history.setFixedHeight(int(QtGui.QFontMetrics(mono).lineSpacing() * 3.6) + 6)
+        self.history.setFrameShape(QtWidgets.QFrame.NoFrame)
+        v.addWidget(self.history)
+        row = QtWidgets.QHBoxLayout()
+        row.setSpacing(6)
+        self.prompt = QtWidgets.QLabel("Command:")
+        self.prompt.setStyleSheet("font-weight: 600;")
+        self.edit = CommandLineEdit()
+        self.edit.setFont(mono)
+        self.edit.setPlaceholderText("Type a command (HELP lists them) or a point like 10,5 · Space jumps here")
+        row.addWidget(self.prompt)
+        row.addWidget(self.edit, 1)
+        self.buttons = {}
+        for name, key, tip in TOGGLES:
+            b = QtWidgets.QToolButton(text=name, checkable=True)
+            b.setToolTip(f"{tip} ({key})")
+            b.setCursor(Qt.PointingHandCursor)
+            b.setStyleSheet("QToolButton { padding: 2px 7px; font-size: 11px; font-weight: 600; }")
+            b.toggled.connect(lambda on, n=name: self.toggled.emit(n, on))
+            self.buttons[name] = b
+            row.addWidget(b)
+        v.addLayout(row)
+
+    def log(self, text):
+        self.history.appendPlainText(str(text))
+        self.history.verticalScrollBar().setValue(self.history.verticalScrollBar().maximum())
+
+    def set_prompt(self, text):
+        text = text if text.endswith(":") else text + ":"
+        self.prompt.setText(text if len(text) <= 90 else text[:87] + "…:")
+        self.prompt.setToolTip(text)
+
+    def set_toggle(self, name, on):
+        b = self.buttons[name]
+        if b.isChecked() != bool(on):
+            b.blockSignals(True)
+            b.setChecked(bool(on))
+            b.blockSignals(False)
+
+
+class _TypeToCommandLine(QtCore.QObject):
+    """Typing numbers or coordinates over the 3D view goes to the command line; Space jumps there."""
+
+    def __init__(self, win):
+        super().__init__(win)
+        self.win = win
+
+    def eventFilter(self, obj, e):
+        if e.type() == QtCore.QEvent.KeyPress and not (e.modifiers() & (Qt.ControlModifier | Qt.AltModifier)):
+            if e.key() == Qt.Key_Space:
+                self.win.focus_command_line()
+                return True
+            if e.text() and e.text() in TYPE_KEYS:
+                self.win.focus_command_line(e.text())
+                return True
+        return False
+
+
+class CadTools:
+    """Mixed into MainWindow (see the module docstring)."""
+
+    # ------------------------------------------------------------------ state and setup
+    def _cad_state(self):
+        if hasattr(self, "selected_models"):
+            return
+        self.selected_models: set = set()
+        self.hidden_models: set = set()
+        self.osnap_on = True
+        self.osnap_kinds = cad.ALL_SNAPS - {cad.NEAREST}  # running snaps; Nearest catches every click near a wall
+        self.ortho_on = False
+        self._cmd = None  # the running command (a generator) and what it waits for
+        self._ask = None
+        self._cmd_name = None
+        self._last_cmd = None
+        self._last_pt = None  # last point picked or typed, for @ relative input
+        self._cursor_xy = None
+        self._snap_hit = None
+        self._snap_cache = None
+        self._marker_key = None
+        self._grid_step = 0.5
+        self._import_queue = []
+        self._importing = False
+
+    def _init_cad(self):
+        """Build the command bar under the 3D view and the drafting shortcuts (after the rest of the window)."""
+        self._cad_state()
+        self.cmd_bar = CommandBar()
+        self._central_layout.addWidget(self.cmd_bar)
+        self.cmd_bar.edit.submitted.connect(self._cmd_submit)
+        self.cmd_bar.edit.cancelled.connect(lambda: self.cancel_command(back_to_view=True))
+        self.cmd_bar.toggled.connect(self._set_toggle)
+        for name, key, _tip in TOGGLES:
+            act = QtGui.QAction(name, self, shortcut=QtGui.QKeySequence(key))
+            act.triggered.connect(lambda _=False, n=name: self._set_toggle(n, not self._toggle_state(n)))
+            self.addAction(act)
+        self._type_filter = _TypeToCommandLine(self)
+        self.plotter.interactor.installEventFilter(self._type_filter)
+        self.snap.currentIndexChanged.connect(lambda *_: self._sync_toggles())
+        self.show_ground.toggled.connect(lambda *_: self._sync_toggles())
+        self._sync_toggles()
+        self.cmd_bar.log("Type a command (HELP lists them all) · while drawing, type points like 10,5 or @4,3 "
+                         "or a length · F3 object snap, F8 ortho, F9 snap")
+        self._idle_prompt()
+
+    def focus_command_line(self, text=""):
+        self.cmd_bar.edit.setFocus()
+        if text:
+            self.cmd_bar.edit.insert(text)
+
+    # ---- toggles
+    def _toggle_state(self, name) -> bool:
+        return {"SNAP": self._snap_step() > 0, "GRID": self.show_ground.isChecked(), "ORTHO": self.ortho_on,
+                "OSNAP": self.osnap_on}[name]
+
+    def _set_toggle(self, name, on):
+        if name == "SNAP":
+            if on and self._snap_step() == 0:
+                i = self.snap.findData(self._grid_step)
+                self.snap.setCurrentIndex(i if i >= 0 else 2)
+            elif not on and self._snap_step() > 0:
+                self._grid_step = self._snap_step()
+                self.snap.setCurrentIndex(0)
+        elif name == "GRID":
+            self.show_ground.setChecked(bool(on))
+        elif name == "ORTHO":
+            self.ortho_on = bool(on)
+        elif name == "OSNAP":
+            self.osnap_on = bool(on)
+            if not on:
+                self._clear_marker()
+        self._sync_toggles()
+        self.statusBar().showMessage(f"{name} {'on' if self._toggle_state(name) else 'off'}")
+
+    def _sync_toggles(self):
+        if hasattr(self, "cmd_bar"):
+            for name, _key, _tip in TOGGLES:
+                self.cmd_bar.set_toggle(name, self._toggle_state(name))
+
+    # ------------------------------------------------------------------ the command runner
+    def _idle_prompt(self):
+        self.cmd_bar.set_prompt("Command")
+
+    @property
+    def command_running(self) -> bool:
+        return self._cmd is not None
+
+    def run_command(self, text) -> bool:
+        """Start a command by name or alias (command line, menus, self-test)."""
+        spec = cad.resolve_command(str(text).strip())
+        if spec is None:
+            self.cmd_bar.log(f'Unknown command "{text}". Type HELP for the list.')
+            return False
+        if self.is_presenting:
+            return False
+        self.cancel_command(quiet=True)
+        self._last_cmd = spec.name
+        self.cmd_bar.log(f"Command: {spec.title.upper()}")
+        result = getattr(self, f"_cmd_{spec.name}")()
+        if inspect.isgenerator(result):
+            self._cmd, self._cmd_name = result, spec.title
+            self._cmd_step(None, first=True)
+        else:
+            self._cmd_finished()
+        return True
+
+    def _cmd_step(self, value, first=False):
+        try:
+            ask = next(self._cmd) if first else self._cmd.send(value)
+        except StopIteration:
+            return self._cmd_finished()
+        except (CadInputError, ValueError) as e:
+            self.cmd_bar.log(str(e))
+            return self._cmd_finished()
+        self._ask = ask
+        self.cmd_bar.set_prompt(ask.full_prompt())
+        self._hint(f"{self._cmd_name}: {ask.full_prompt()} · Esc stops")
+        if ask.kind in ("number", "angle", "choice"):
+            self.focus_command_line()
+        elif self.cmd_bar.edit.hasFocus():
+            self.plotter.interactor.setFocus()
+
+    def _cmd_finished(self):
+        self._cmd = self._ask = None
+        self._cmd_name = None
+        self._clear_cmd_preview()
+        self._idle_prompt()
+        self._hint(self.click_mode)
+        if self.cmd_bar.edit.hasFocus():
+            self.plotter.interactor.setFocus()
+
+    def cancel_command(self, quiet=False, back_to_view=False):
+        if self._cmd is not None:
+            self._cmd.close()
+            if not quiet:
+                self.cmd_bar.log("*Cancelled*")
+            self._cmd_finished()
+        elif back_to_view:
+            self.plotter.interactor.setFocus()
+
+    def _cmd_submit(self, text):
+        text = text.strip()
+        self.cmd_bar.edit.clear()
+        if self._cmd is None:
+            if not text:
+                if self._last_cmd:
+                    self.run_command(self._last_cmd)
+                return
+            if self.click_mode in ("rect", "poly", "tape") and (text[0] in TYPE_KEYS or self._draw_pts):
+                return self._tool_typed(text)
+            self.run_command(text)
+            return
+        ask = self._ask
+        self.cmd_bar.log(f"{ask.full_prompt()}: {text}")
+        try:
+            value = self._parse_answer(ask, text)
+        except CadInputError as e:
+            self.cmd_bar.log(str(e))
+            return
+        if ask.kind in ("point", "points") and value is not None:
+            self._last_pt = tuple(float(c) for c in value)
+        self._cmd_step(value)
+
+    def _parse_answer(self, ask, text):
+        if not text:
+            if ask.default is not None:
+                return ask.default
+            if ask.optional or ask.kind in ("select", "points"):
+                return None
+            raise CadInputError("Type a value, or press Esc to stop")
+        if ask.kind in ("point", "points"):
+            return self._typed_point(text, ask.base)
+        if ask.kind == "number":
+            if ask.unit == "count":
+                n = cad.parse_length(text)
+                if n < 1 or abs(n - round(n)) > 1e-9:
+                    raise CadInputError("Type a whole number like 3")
+                return int(round(n))
+            n = cad.parse_length(text)
+            if ask.unit == "factor" and n <= 0:
+                raise CadInputError("The scale factor must be more than 0, like 2 or 0.5")
+            return n
+        if ask.kind == "angle":
+            return cad.parse_angle(text)
+        if ask.kind == "choice":
+            t = text.lower()
+            for key, label in ask.options:
+                if t == key.lower() or label.lower().startswith(t):
+                    return key
+            raise CadInputError("Type one of: " + ", ".join(label for _k, label in ask.options))
+        if ask.kind == "select":
+            if text.lower() in ("all", "a"):
+                self._select_everything()
+                return None
+            raise CadInputError("Click objects, type ALL, or press Enter when done")
+        raise CadInputError("Click in the view")
+
+    def _typed_point(self, text, base=None):
+        """A typed point: x,y / @dx,dy / @d<a / d<a, or a bare length in the direction of the mouse from *base*."""
+        z0 = float(base[2]) if base is not None and len(base) > 2 else self.project.ground_z()
+        if base is not None and not any(c in text for c in ",<@"):
+            length = cad.parse_length(text)
+            toward = self._cursor_xy if self._cursor_xy is not None else (base[0] + 1.0, base[1])
+            x, y = cad.direction_point(base[:2], toward, length)
+            if self.ortho_on:
+                x, y = cad.ortho(base[:2], (x, y))
+                x, y = cad.direction_point(base[:2], (x, y), length)
+            return np.array([x, y, z0])
+        last = self._last_pt if self._last_pt is not None else (tuple(base) if base is not None else None)
+        x, y, z = cad.parse_point(text, last=last)
+        return np.array([x, y, z0 if z is None else z])
+
+    # ---- clicks and mouse moves from the 3D view
+    def _cad_click(self, x, y, ctrl=False) -> bool:
+        """A click while a command runs answers it. Returns True when the click was used."""
+        ask = self._ask
+        if ask is None:
+            return False
+        if ask.kind in ("point", "points", "angle"):
+            p = self._cad_point_at(x, y, ask.base)
+            if p is None:
+                return True
+            if ask.kind == "angle":
+                if ask.base is None or np.allclose(p[:2], ask.base[:2]):
+                    return True
+                value = math.degrees(math.atan2(p[1] - ask.base[1], p[0] - ask.base[0]))
+                self.cmd_bar.log(f"{ask.full_prompt()}: {value:.2f}°")
+            else:
+                value = p
+                self._last_pt = tuple(float(c) for c in p)
+                self.cmd_bar.log(f"{ask.full_prompt()}: {cad.format_point(p)}")
+            self._cmd_step(value)
+            return True
+        if ask.kind == "select":
+            hit = self._model_hit(x, y)
+            if hit is not None and hit.get("mid") is not None:
+                self._select_model(hit["mid"], toggle=True)
+            elif hit is not None and hit.get("bid") is not None:
+                self._select_building(hit["bid"], toggle=True)
+            n = len(self._selected_building_ids()) + len(self.selected_models)
+            self.cmd_bar.set_prompt(f"{ask.full_prompt()} ({n} selected)")
+            return True
+        self.cmd_bar.log("Type the value in the command line (or press Esc)")
+        return True
+
+    def _cad_mouse_move(self, x, y):
+        """Snap marker and the command's rubber band follow the mouse."""
+        drawing = self.click_mode in ("rect", "poly")
+        ask = self._ask
+        wants_point = ask is not None and ask.kind in ("point", "points", "angle")
+        if not (drawing or wants_point):
+            if self._marker_key is not None:
+                self._clear_marker()
+                self.plotter.render()
+            return
+        g = self._ground_point(x, y)
+        if g is None:
+            return
+        self._cursor_xy = np.asarray(g[:2], float)
+        base = ask.base if wants_point else (np.array([*self._draw_pts[-1], g[2]]) if self._draw_pts else None)
+        xy, snap = self._cad_xy(g[:2], base, (x, y))
+        changed = self._show_marker(snap, g[2], (x, y))
+        if wants_point and ask.base is not None:
+            b = np.asarray(ask.base, float)
+            a = np.array([xy[0], xy[1], b[2]])
+            lines = [np.vstack([b, a])]
+            label = cad.format_length(float(np.linalg.norm(a[:2] - b[:2])))
+            if ask.kind == "angle":
+                label = f"{math.degrees(math.atan2(a[1] - b[1], a[0] - b[0])):.1f}°"
+            self._show_cmd_preview(lines, (a + b) / 2, label)
+        elif changed:
+            self.plotter.render()
+
+    def _cad_point_at(self, x, y, base=None):
+        g = self._ground_point(x, y)
+        if g is None:
+            return None
+        xy, _snap = self._cad_xy(g[:2], base, (x, y))
+        return np.array([xy[0], xy[1], g[2]])
+
+    def _cad_xy(self, xy, base=None, screen=None):
+        """Where a click at ground point *xy* really goes: object snap, else grid snap, then Ortho from *base*."""
+        snap = None
+        if self.osnap_on:
+            segs, centers = self._snap_geometry()
+            if len(segs) or len(centers):
+                snap = cad.find_snap(tuple(xy[:2]), segs, centers, tolerance=self._pick_tolerance(screen),
+                                     kinds=self.osnap_kinds,
+                                     base=None if base is None else tuple(np.asarray(base, float)[:2]))
+        if snap is not None:
+            out = np.array(snap.point, float)
+        else:
+            out = np.asarray(self._snap_xy(xy), float)
+            if base is not None and self.ortho_on:
+                out = np.array(cad.ortho(tuple(np.asarray(base, float)[:2]), tuple(out)), float)
+        self._snap_hit = snap
+        return out, snap
+
+    def _pick_tolerance(self, screen, pixels=12) -> float:
+        if screen is None:
+            return 0.5
+        a, b = self._ground_point(*screen), self._ground_point(screen[0] + pixels, screen[1])
+        if a is None or b is None:
+            return 0.5
+        return float(max(0.02, np.linalg.norm(np.asarray(b[:2]) - np.asarray(a[:2]))))
+
+    def _snap_geometry(self):
+        """Edges and centres that object snap looks at: building footprints and model outlines (cached)."""
+        if self._snap_cache is None:
+            segs, centers = [], []
+            hidden_b, hidden_m = self._hidden_now()
+            for b in self.project.buildings:
+                if b.id in hidden_b:
+                    continue
+                segs += cad.polygon_segments(b.polygon)
+                c = b.polygon.centroid
+                centers.append((c.x, c.y))
+            for m in getattr(self.project, "models", []):
+                if m.id in hidden_m:
+                    continue
+                lo, hi = m.bounds()
+                corners = [(lo[0], lo[1]), (hi[0], lo[1]), (hi[0], hi[1]), (lo[0], hi[1])]
+                segs += list(zip(corners, corners[1:] + corners[:1]))
+                centers.append(((lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2))
+            self._snap_cache = (segs, centers)
+        return self._snap_cache
+
+    def _cad_model_changed(self):
+        """render_model() calls this: snapping must look at the new shapes."""
+        self._snap_cache = None
+        if hasattr(self, "cmd_bar"):
+            self._render_model_highlight()
+
+    def _hidden_now(self):
+        hb, hm = set(self.hidden_ids), set(getattr(self, "hidden_models", set()))
+        if hasattr(self.project, "hidden_items"):
+            lb, lm = self.project.hidden_items()
+            hb |= set(lb)
+            hm |= set(lm)
+        return hb, hm
+
+    def _show_marker(self, snap, z, screen) -> bool:
+        key = None if snap is None else (snap.kind, round(snap.point[0], 4), round(snap.point[1], 4))
+        if key == self._marker_key:
+            return False
+        self._marker_key = key
+        self.plotter.remove_actor("osnap_marker", render=False)
+        self.plotter.remove_actor("osnap_label", render=False)
+        if snap is not None:
+            s = self._pick_tolerance(screen, 7)
+            self.plotter.add_mesh(_lines(_marker(snap.kind, *snap.point, z + 0.06, s)), color=SNAP_COLOUR,
+                                  line_width=3, pickable=False, name="osnap_marker", reset_camera=False,
+                                  lighting=False)
+            self.plotter.add_point_labels(np.array([[snap.point[0], snap.point[1], z + 0.06]]),
+                                          [cad.SNAP_LABELS.get(snap.kind, snap.kind)], name="osnap_label",
+                                          font_size=11, text_color="white", shape_color=SNAP_COLOUR,
+                                          shape_opacity=0.9, show_points=False, always_visible=True,
+                                          reset_camera=False)
+        return True
+
+    def _clear_marker(self):
+        self._marker_key = None
+        self.plotter.remove_actor("osnap_marker", render=False)
+        self.plotter.remove_actor("osnap_label", render=False)
+
+    def _show_cmd_preview(self, lines, label_at, label):
+        self.plotter.add_mesh(_lines(lines), color="#00e5ff", line_width=3, pickable=False, name="cmd_preview",
+                              reset_camera=False, lighting=False)
+        self.plotter.add_point_labels(np.asarray([label_at], float), [label], name="cmd_preview_label",
+                                      font_size=13, text_color="white", shape_color="#00718a", shape_opacity=0.85,
+                                      show_points=False, always_visible=True, reset_camera=False)
+        self.plotter.render()
+
+    def _clear_cmd_preview(self):
+        self._clear_marker()
+        for name in ("cmd_preview", "cmd_preview_label", "cmd_area"):
+            self.plotter.remove_actor(name, render=False)
+        self.plotter.render()
+
+    # ---- typing points while the Rectangle / Polygon / Measure tools draw
+    def _tool_typed(self, text):
+        mode = self.click_mode
+        base = None
+        if mode in ("rect", "poly") and self._draw_pts:
+            base = np.array([*self._draw_pts[-1], self.project.ground_z()])
+        elif mode == "tape" and self._tape_start is not None:
+            base = np.asarray(self._tape_start, float)
+        self.cmd_bar.log(f"{dict(rect='Rectangle', poly='Polygon', tape='Measure')[mode]}: {text}")
+        try:
+            p = self._typed_point(text, base)
+        except CadInputError as e:
+            self.cmd_bar.log(str(e))
+            return False
+        self._last_pt = tuple(float(c) for c in p)
+        if mode == "rect":
+            return self._rect_xy(p[:2])
+        if mode == "poly":
+            return self._poly_xy(p[:2])
+        return self._tape_at(p)
+
+    # ------------------------------------------------------------------ selection of buildings and models
+    def _selection(self):
+        return list(self._selected_building_ids()), sorted(self.selected_models)
+
+    def _has_selection(self) -> bool:
+        return bool(self._selected_building_ids() or self.selected_models)
+
+    def _select_model(self, mid, toggle=False):
+        if toggle:
+            self.selected_models ^= {mid}
+        else:
+            self.bld_list.clearSelection()
+            self.selected_models = {mid}
+        self._model_selection_changed()
+        m = self.project.model(mid)
+        if m is not None and mid in self.selected_models:
+            self.statusBar().showMessage(f"Selected model '{m.name}' · Ctrl+click adds more")
+
+    def _clear_model_selection(self):
+        if self.selected_models:
+            self.selected_models = set()
+            self._model_selection_changed()
+
+    def _model_selection_changed(self):
+        self.selected_models &= {m.id for m in getattr(self.project, "models", [])}
+        self._render_model_highlight()
+        self._sync_model_box()
+        if not getattr(self, "_tree_busy", False):
+            self._tree_timer.start()
+        self._update_edit_actions()
+
+    def _select_everything(self):
+        hb, hm = self._hidden_now()
+        for i in range(self.bld_list.count()):
+            item = self.bld_list.item(i)
+            item.setSelected(item.data(Qt.UserRole) not in hb)
+        self.selected_models = {m.id for m in self.project.models if m.id not in hm}
+        self._model_selection_changed()
+
+    def _render_model_highlight(self):
+        self.plotter.remove_actor("model_highlight", render=False)
+        boxes = []
+        for mid in sorted(self.selected_models):
+            m = self.project.model(mid)
+            if m is not None and mid not in self.hidden_models:
+                lo, hi = m.bounds()
+                boxes += _box_edges(np.asarray(lo) - 0.05, np.asarray(hi) + 0.05)
+        if boxes:
+            self.plotter.add_mesh(_lines(boxes), color=self.view_style.highlight, line_width=4, pickable=False,
+                                  name="model_highlight", reset_camera=False, lighting=False)
+        self.plotter.render()
+
+    def _items_after_change(self, bids, mids, message=""):
+        """Redraw after a command changed buildings / models, and select what it made or moved."""
+        self._after_model_change(select=list(bids))
+        self.selected_models = set(mids)
+        self._model_selection_changed()
+        if message:
+            self.cmd_bar.log(message)
+            self.statusBar().showMessage(message + " (Ctrl+Z to undo)")
+
+    def delete_items(self, bids, mids):
+        """Erase buildings and models (one undo step)."""
+        prj = self.project
+        if not bids and not mids:
+            return False
+        if bids and mids:
+            prj.checkpoint()
+            undo_len = len(prj._undo)
+            prj.remove_buildings(bids)
+            prj.remove_models(mids)
+            del prj._undo[undo_len:]  # the two removals undo together
+        elif bids:
+            prj.remove_buildings(bids)
+        else:
+            prj.remove_models(mids)
+        self.hidden_models -= set(mids)
+        self.placed_list.setCurrentRow(-1)
+        self._items_after_change([], [], f"Erased {len(bids) + len(mids)} object(s)")
+        return True
+
+    # ------------------------------------------------------------------ the commands
+    def _select_step(self, what="objects"):
+        if self._has_selection():
+            return self._selection()
+        yield _Ask("select", f"Select {what}: click buildings or models (or type ALL), then press Enter")
+        bids, mids = self._selection()
+        if not bids and not mids:
+            raise CadInputError("Nothing selected")
+        return bids, mids
+
+    def _cmd_rectangle(self):
+        self.set_mode("rect")
+        self.cmd_bar.log("Click or type the first corner (e.g. 0,0), then the opposite corner (e.g. @12,8)")
+
+    def _cmd_polygon(self):
+        self.set_mode("poly")
+        self.cmd_bar.log("Click or type the corners (e.g. 0,0 then @10<0, @6<90 …) · Enter finishes")
+
+    def _cmd_pushpull(self):
+        self.set_mode("pushpull")
+
+    def _cmd_paint(self):
+        self.set_mode("paint")
+
+    def _cmd_sticker(self):
+        self.set_mode("place")
+
+    def _cmd_select(self):
+        self.set_mode("select")
+
+    def _cmd_height(self):
+        bids, _mids = yield from self._select_step("buildings")
+        if not bids:
+            raise CadInputError("HEIGHT works on buildings: select one first")
+        h0 = self.project.building(bids[0]).height
+        h = yield _Ask("number", "New height in metres", default=round(h0, 2))
+        if h <= 0:
+            raise CadInputError("The height must be more than 0")
+        for i, bid in enumerate(bids):
+            self.project.set_building_height(bid, h, checkpoint=(i == 0))
+        self._items_after_change(bids, [], f"Height set to {cad.format_length(h)} on {len(bids)} building(s)")
+
+    def _cmd_move(self):
+        bids, mids = yield from self._select_step()
+        base = yield _Ask("point", "Base point")
+        to = yield _Ask("point", "Second point (or type @dx,dy or a distance)", base=base)
+        d = np.asarray(to, float) - np.asarray(base, float)
+        self.project.move_items(bids, mids, float(d[0]), float(d[1]), float(d[2]))
+        self._items_after_change(bids, mids, f"Moved {len(bids) + len(mids)} object(s) "
+                                             f"{cad.format_length(float(np.linalg.norm(d)))}")
+
+    def _cmd_copy(self):
+        bids, mids = yield from self._select_step()
+        base = yield _Ask("point", "Base point")
+        made_b, made_m = [], []
+        while True:
+            to = yield _Ask("point", "Second point (Enter when done)", base=base, optional=True)
+            if to is None:
+                break
+            d = np.asarray(to, float) - np.asarray(base, float)
+            nb, nm = self.project.copy_items(bids, mids, float(d[0]), float(d[1]), float(d[2]))
+            made_b += list(nb)
+            made_m += list(nm)
+            self._items_after_change(bids, mids, f"Copied {len(nb) + len(nm)} object(s)")
+        if made_b or made_m:
+            self._items_after_change(made_b, made_m)
+
+    def _cmd_rotate(self):
+        bids, mids = yield from self._select_step()
+        base = yield _Ask("point", "Base point (the turning point)")
+        angle = yield _Ask("angle", "Rotation angle in degrees (or click the new direction)", base=base)
+        self.project.rotate_items(bids, mids, float(angle), origin=(float(base[0]), float(base[1])))
+        self._items_after_change(bids, mids, f"Rotated {len(bids) + len(mids)} object(s) {angle:.2f}°")
+
+    def _cmd_scale(self):
+        bids, mids = yield from self._select_step()
+        base = yield _Ask("point", "Base point (stays where it is)")
+        f = yield _Ask("number", "Scale factor (2 = twice as big, 0.5 = half)", unit="factor")
+        self.project.scale_items(bids, mids, float(f), origin=(float(base[0]), float(base[1])))
+        self._items_after_change(bids, mids, f"Scaled {len(bids) + len(mids)} object(s) by {f:g}")
+
+    def _cmd_mirror(self):
+        bids, mids = yield from self._select_step()
+        p1 = yield _Ask("point", "First point of the mirror line")
+        p2 = yield _Ask("point", "Second point of the mirror line", base=p1)
+        keep = yield _Ask("choice", "Keep the original objects?", options=[("yes", "Yes"), ("no", "No")],
+                          default="yes")
+        nb, nm = self.project.mirror_items(bids, mids, (float(p1[0]), float(p1[1])), (float(p2[0]), float(p2[1])),
+                                           keep_original=(keep == "yes"))
+        self._items_after_change(nb, nm, f"Mirrored {len(bids) + len(mids)} object(s)"
+                                         + (" (originals kept)" if keep == "yes" else ""))
+
+    def _selection_size(self, bids, mids):
+        lo, hi = np.full(2, np.inf), np.full(2, -np.inf)
+        for bid in bids:
+            x0, y0, x1, y1 = self.project.building(bid).polygon.bounds
+            lo, hi = np.minimum(lo, (x0, y0)), np.maximum(hi, (x1, y1))
+        for mid in mids:
+            a, b = self.project.model(mid).bounds()
+            lo, hi = np.minimum(lo, a[:2]), np.maximum(hi, b[:2])
+        return (hi - lo) if np.all(np.isfinite(lo)) else np.array([10.0, 10.0])
+
+    def _cmd_array(self):
+        bids, mids = yield from self._select_step()
+        kind = yield _Ask("choice", "Array type", options=[("r", "Rectangular"), ("p", "Polar")], default="r")
+        if kind == "r":
+            w, d = self._selection_size(bids, mids) + 2.0
+            rows = yield _Ask("number", "Number of rows (along Y)", unit="count", default=1)
+            cols = yield _Ask("number", "Number of columns (along X)", unit="count", default=3)
+            dy = 0.0
+            if rows > 1:
+                dy = yield _Ask("number", "Distance between rows (m)", default=round(float(d), 2))
+            dx = 0.0
+            if cols > 1:
+                dx = yield _Ask("number", "Distance between columns (m)", default=round(float(w), 2))
+            nb, nm = self.project.array_items(bids, mids, int(rows), int(cols), float(dx), float(dy))
+        else:
+            center = yield _Ask("point", "Centre of the array")
+            count = yield _Ask("number", "Number of items, the original included", unit="count", default=6)
+            total = yield _Ask("angle", "Angle to fill (degrees)", default=360.0)
+            nb, nm = self.project.polar_array_items(bids, mids, int(count), (float(center[0]), float(center[1])),
+                                                    float(total))
+        self._items_after_change(list(bids) + list(nb), list(mids) + list(nm),
+                                 f"Array made {len(nb) + len(nm)} new object(s)")
+
+    def _cmd_offset(self):
+        bids, _mids = yield from self._select_step("buildings")
+        if not bids:
+            raise CadInputError("OFFSET works on building footprints: select a building")
+        dist = yield _Ask("number", "Offset distance (+ grows the walls out, - pulls them in)", default=1.0)
+        self.project.offset_buildings(bids, float(dist))
+        self._items_after_change(bids, [], f"Walls of {len(bids)} building(s) offset by {cad.format_length(dist)}")
+
+    def _cmd_erase(self):
+        bids, mids = yield from self._select_step()
+        self.delete_items(bids, mids)
+
+    def _cmd_undo(self):
+        self.undo()
+
+    def _cmd_redo(self):
+        self.redo()
+
+    def _cmd_distance(self):
+        a = yield _Ask("point", "First point")
+        b = yield _Ask("point", "Second point", base=a)
+        info = cad.distance_info(tuple(a), tuple(b))
+        self.cmd_bar.log(f"Distance = {cad.format_length(info['distance'], 3)} · angle {info['angle']:.1f}° · "
+                         f"ΔX {info['dx']:.3f}, ΔY {info['dy']:.3f}, ΔZ {info['dz']:.3f}")
+        self._add_measurement(np.asarray(a, float), np.asarray(b, float))
+
+    def _cmd_area(self):
+        pts = []
+        while True:
+            p = yield _Ask("points", f"Corner {len(pts) + 1}" + (" (Enter to finish)" if len(pts) >= 3 else ""),
+                           base=pts[-1] if pts else None, optional=len(pts) >= 3)
+            if p is None:
+                if len(pts) >= 3:
+                    break
+                continue
+            pts.append(np.asarray(p, float))
+            if len(pts) >= 2:
+                ring = np.vstack([*pts, pts[0]])
+                self.plotter.add_mesh(_lines([ring + [0, 0, 0.06]]), color="#f59e0b", line_width=3,
+                                      pickable=False, name="cmd_area", reset_camera=False, lighting=False)
+                self.plotter.render()
+        info = cad.area_info([tuple(p[:2]) for p in pts])
+        self.cmd_bar.log(f"Area = {info['area']:,.2f} m² · perimeter {cad.format_length(info['perimeter'])}")
+        self.statusBar().showMessage(f"Area {info['area']:,.2f} m², perimeter {info['perimeter']:.2f} m")
+
+    def _cmd_zoom(self):
+        how = yield _Ask("choice", "Zoom to", options=[("e", "Extents"), ("s", "Selected")], default="e")
+        if how == "s" and self._has_selection():
+            self.zoom_to_selection()
+        else:
+            self.reset_view()
+
+    def zoom_to_selection(self):
+        bids, mids = self._selection()
+        lo, hi = np.full(3, np.inf), np.full(3, -np.inf)
+        for bid in bids:
+            b = self.project.building(bid)
+            x0, y0, x1, y1 = b.polygon.bounds
+            lo, hi = np.minimum(lo, (x0, y0, b.base_z)), np.maximum(hi, (x1, y1, b.roof_z))
+        for mid in mids:
+            a, b = self.project.model(mid).bounds()
+            lo, hi = np.minimum(lo, a), np.maximum(hi, b)
+        if not np.all(np.isfinite(lo)):
+            return
+        pad = 0.15 * max(float((hi - lo).max()), 1.0)
+        bounds = (lo[0] - pad, hi[0] + pad, lo[1] - pad, hi[1] + pad, lo[2], hi[2] + pad)
+        for v in self.order:
+            self._fit_view(v, bounds)
+        self.plotter.render()
+
+    def _cmd_layer(self):
+        self.go_to_step(1)
+        self.layer_tree.setFocus()
+        self.cmd_bar.log("Layers are on the Model page: tick = visible, New, Make current, Move selection here")
+
+    def _cmd_import(self):
+        self.import_model_dialog()
+
+    def _cmd_export(self):
+        self.export_model_dialog()
+
+    def _cmd_new(self):
+        self.new_scene()
+
+    def _cmd_open(self):
+        self.open_project()
+
+    def _cmd_save(self):
+        self.save_project()
+
+    def _cmd_ortho(self):
+        self._set_toggle("ORTHO", not self.ortho_on)
+
+    def _cmd_osnap(self):
+        self._set_toggle("OSNAP", not self.osnap_on)
+
+    def _cmd_grid(self):
+        self._set_toggle("GRID", not self.show_ground.isChecked())
+
+    def _cmd_help(self):
+        self.cmd_bar.log("Commands (short form in brackets):")
+        for c in cad.COMMANDS:
+            short = f" ({', '.join(c.aliases)})" if c.aliases else ""
+            self.cmd_bar.log(f"  {c.name.upper()}{short} - {c.help}")
+        self.cmd_bar.log("Points: 10,5 absolute · @3,4 from the last point · @10<30 distance<angle · "
+                         "or a length in the direction of the mouse")
+
+    # ------------------------------------------------------------------ importing and exporting models
+    def import_model_dialog(self, path=None):
+        if self.is_presenting:
+            self.leave_present()
+        if path is None:
+            path, _ = QtWidgets.QFileDialog.getOpenFileName(self, "Import 3D model", "", model_filter())
+            if not path:
+                return
+        up = {0: "auto", 1: "z", 2: "y"}[self.up_axis.currentIndex()]
+        unit = float(self.import_units.currentData() or 1.0)
+        self._import_queue.append((str(path), up, unit))
+        if not self._importing:
+            self._next_import()
+
+    def _next_import(self):
+        """Imports run one after another (several dropped files must not change the project at once)."""
+        if not self._import_queue:
+            self._importing = False
+            return
+        self._importing = True
+        path, up, unit = self._import_queue.pop(0)
+        prj = self.project
+
+        def work():
+            try:
+                return prj.import_model(path, up_axis=up, unit_scale=unit), None
+            except Exception as e:  # reported on the main thread, and the queue goes on
+                return None, e
+
+        def done(result):
+            model, err = result
+            try:
+                if err is not None:
+                    self.error(f"Couldn't import {Path(path).name}: {err}")
+                else:
+                    self._model_imported(model, path)
+            finally:
+                self._next_import()
+
+        self.run_task(f"Importing {Path(path).name}…", work, done)
+
+    def _model_imported(self, m, path):
+        self._remember_file(path)
+        self._after_model_change()
+        self.selected_models = {m.id}
+        self._model_selection_changed()
+        self.reset_view()
+        self.go_to_step(1)
+        tris = sum(len(p.faces) for p in m.parts)
+        msg = f"Imported '{m.name}' ({tris:,} triangles)"
+        self.cmd_bar.log(msg + " · MOVE, ROTATE, SCALE or drag it with Move (M)")
+        self.statusBar().showMessage(msg + " (Ctrl+Z to undo)")
+
+    def export_model_dialog(self, suffix=None):
+        formats = export_formats()
+        order = list(formats)
+        if suffix is not None:
+            order = [suffix] + [e for e in order if e != suffix]
+        filters = [f"{formats[e]} (*{e})" for e in order]
+        base = Path(self.project.source).stem if self.project.source else "design"
+        path, chosen = QtWidgets.QFileDialog.getSaveFileName(self, "Export 3D model", base + order[0],
+                                                             ";;".join(filters))
+        if not path:
+            return
+        if Path(path).suffix.lower() not in formats:
+            path += order[filters.index(chosen)] if chosen in filters else order[0]
+        georef = self.georef.isChecked()
+        self.run_task("Exporting…", lambda: self.project.export_3d(path, georeferenced=georef),
+                      lambda _r: (self.statusBar().showMessage(f"Saved {path}"),
+                                  self.cmd_bar.log(f"Exported {Path(path).name}")))
+
+    # ------------------------------------------------------------------ the Model page: selected model + layers
+    def _build_import_options(self):
+        g = QtWidgets.QGroupBox("Import options")
+        f = QtWidgets.QFormLayout(g)
+        self.up_axis = QtWidgets.QComboBox()
+        self.up_axis.addItems(["Auto (OBJ/GLB/DAE: Y up, others: Z up)", "Z up", "Y up"])
+        self.up_axis.setToolTip("Which axis points to the sky in the model file.")
+        self.import_units = QtWidgets.QComboBox()
+        for label, scale in UNITS:
+            self.import_units.addItem(label, scale)
+        self.import_units.setToolTip("The unit the model file was drawn in; it is converted to metres.")
+        f.addRow("Up axis", self.up_axis)
+        f.addRow("File units", self.import_units)
+        return g
+
+    def _build_model_box(self):
+        self._cad_state()
+        g = QtWidgets.QGroupBox("Selected model")
+        v = QtWidgets.QVBoxLayout(g)
+        f = QtWidgets.QFormLayout()
+        self.mdl_name = QtWidgets.QLineEdit(placeholderText="Name")
+        self.mdl_name.setToolTip("Type a name and press Enter")
+        self.mdl_name.returnPressed.connect(self._rename_selected_model)
+        self.mdl_info = QtWidgets.QLabel()
+        self.mdl_info.setWordWrap(True)
+        self.mdl_info.setProperty("muted", True)
+        self.mdl_layer = QtWidgets.QComboBox()
+        self.mdl_layer.activated.connect(lambda *_: self._move_selection_to_layer(self.mdl_layer.currentText()))
+        f.addRow("Name", self.mdl_name)
+        f.addRow("Layer", self.mdl_layer)
+        v.addLayout(f)
+        v.addWidget(self.mdl_info)
+        row = QtWidgets.QHBoxLayout()
+        colour = QtWidgets.QPushButton("Colour…")
+        colour.clicked.connect(self._pick_model_colour)
+        own = QtWidgets.QPushButton("File colours")
+        own.setToolTip("Go back to the colours and textures from the file")
+        own.clicked.connect(lambda: self._set_model_colour(None))
+        row.addWidget(colour)
+        row.addWidget(own)
+        v.addLayout(row)
+        row = QtWidgets.QHBoxLayout()
+        hide = QtWidgets.QPushButton("Hide")
+        hide.clicked.connect(self._toggle_selected_models_hidden)
+        delete = QtWidgets.QPushButton("Delete")
+        delete.clicked.connect(lambda: self.delete_items([], sorted(self.selected_models)))
+        row.addWidget(hide)
+        row.addWidget(delete)
+        v.addLayout(row)
+        self.mdl_hide_btn = hide
+        self.model_box = g
+        g.setVisible(False)
+        return g
+
+    def _sync_model_box(self):
+        if not hasattr(self, "model_box"):
+            return
+        mids = sorted(self.selected_models)
+        self.model_box.setVisible(bool(mids))
+        if not mids:
+            return
+        models = [self.project.model(i) for i in mids]
+        models = [m for m in models if m is not None]
+        one = models[0] if len(models) == 1 else None
+        self.model_box.setTitle("Selected model" if one is not None else f"{len(models)} models selected")
+        self.mdl_name.setEnabled(one is not None)
+        self.mdl_name.setText(one.name if one is not None else "")
+        tris = sum(len(p.faces) for m in models for p in m.parts)
+        size = ""
+        if one is not None:
+            lo, hi = one.bounds()
+            e = np.asarray(hi) - np.asarray(lo)
+            size = f" · {e[0]:.2f} × {e[1]:.2f} × {e[2]:.2f} m"
+            if one.source:
+                size += f"\nFrom {Path(one.source).name}"
+        self.mdl_info.setText(f"{tris:,} triangles{size}")
+        self._fill_layer_combo(self.mdl_layer, one.layer if one is not None else None)
+        hidden = all(m.id in self.hidden_models for m in models)
+        self.mdl_hide_btn.setText("Show" if hidden else "Hide")
+
+    def _rename_selected_model(self):
+        if len(self.selected_models) == 1:
+            mid = next(iter(self.selected_models))
+            self.project.rename_model(mid, self.mdl_name.text().strip() or self.project.model(mid).name)
+            self._tree_timer.start()
+            self.statusBar().showMessage("Model renamed (Ctrl+Z to undo)")
+
+    def _pick_model_colour(self):
+        if not self.selected_models:
+            return
+        m = self.project.model(next(iter(self.selected_models)))
+        start = QtGui.QColor(*(m.color or (200, 200, 200)))
+        c = QtWidgets.QColorDialog.getColor(start, self, "Model colour")
+        if c.isValid():
+            self._set_model_colour((c.red(), c.green(), c.blue()))
+
+    def _set_model_colour(self, rgb):
+        for i, mid in enumerate(sorted(self.selected_models)):
+            self.project.set_model_color(mid, rgb)
+            if i == 0 and len(self.selected_models) > 1:
+                pass
+        self.render_model()
+        self.statusBar().showMessage("Model colour changed (Ctrl+Z to undo)")
+
+    def _toggle_selected_models_hidden(self):
+        mids = set(self.selected_models)
+        hide = not all(m in self.hidden_models for m in mids)
+        self.hidden_models = (self.hidden_models | mids) if hide else (self.hidden_models - mids)
+        self.render_model()
+        self.render_stickers()
+        self._sync_model_box()
+
+    def set_model_hidden(self, mid, hidden=True):
+        (self.hidden_models.add if hidden else self.hidden_models.discard)(mid)
+        self.render_model()
+        self.render_stickers()
+        self._sync_model_box()
+
+    # ---- layers
+    def _build_layers_box(self):
+        self._cad_state()
+        g = QtWidgets.QGroupBox("Layers")
+        v = QtWidgets.QVBoxLayout(g)
+        t = QtWidgets.QTreeWidget()
+        t.setColumnCount(2)
+        t.setHeaderLabels(["Layer (tick = visible)", "Locked"])
+        t.header().setSectionResizeMode(0, QtWidgets.QHeaderView.Stretch)
+        t.header().setSectionResizeMode(1, QtWidgets.QHeaderView.ResizeToContents)
+        t.setRootIsDecorated(False)
+        t.setMaximumHeight(150)
+        t.setEditTriggers(QtWidgets.QAbstractItemView.DoubleClicked | QtWidgets.QAbstractItemView.EditKeyPressed)
+        t.itemChanged.connect(self._layer_item_changed)
+        t.itemDoubleClicked.connect(lambda item, col: self._make_layer_current(item) if col == 1 else None)
+        self.layer_tree = t
+        v.addWidget(t)
+        grid = QtWidgets.QGridLayout()
+        buttons = (("New", self._new_layer, "Add a layer"),
+                   ("Make current", lambda: self._make_layer_current(self.layer_tree.currentItem()),
+                    "New buildings and imported models go on the current layer"),
+                   ("Move selection here", lambda: self._move_selection_to_layer(self._current_layer_item_name()),
+                    "Put the selected buildings and models on this layer"),
+                   ("Colour…", self._pick_layer_colour, "The colour of this layer's outlines"),
+                   ("Delete", self._delete_layer, "Delete the layer; what is on it moves to layer 0"))
+        for i, (text, fn, tip) in enumerate(buttons):
+            b = QtWidgets.QPushButton(text)
+            b.setToolTip(tip)
+            b.clicked.connect(fn)
+            grid.addWidget(b, i // 2, i % 2)
+        v.addLayout(grid)
+        self.layers_box = g
+        self._refresh_layers()
+        return g
+
+    def _refresh_layers(self):
+        if not hasattr(self, "layer_tree") or not hasattr(self.project, "layers"):
+            return
+        t = self.layer_tree
+        keep = self._current_layer_item_name()
+        t.blockSignals(True)
+        t.clear()
+        for layer in self.project.layers:
+            current = layer.name == self.project.current_layer
+            it = QtWidgets.QTreeWidgetItem([layer.name + ("  (current)" if current else ""), ""])
+            it.setData(0, Qt.UserRole, layer.name)
+            flags = it.flags() | Qt.ItemIsUserCheckable
+            if layer.name != "0":
+                flags |= Qt.ItemIsEditable
+            it.setFlags(flags)
+            it.setCheckState(0, Qt.Checked if layer.visible else Qt.Unchecked)
+            it.setCheckState(1, Qt.Checked if layer.locked else Qt.Unchecked)
+            pm = QtGui.QPixmap(12, 12)
+            pm.fill(QtGui.QColor(*layer.color))
+            it.setIcon(0, QtGui.QIcon(pm))
+            if current:
+                font = it.font(0)
+                font.setBold(True)
+                it.setFont(0, font)
+            t.addTopLevelItem(it)
+            if layer.name == keep:
+                t.setCurrentItem(it)
+        t.blockSignals(False)
+        for combo in (getattr(self, "mdl_layer", None),):
+            if combo is not None:
+                one = self.project.model(next(iter(self.selected_models))) if len(self.selected_models) == 1 else None
+                self._fill_layer_combo(combo, one.layer if one is not None else None)
+
+    def _fill_layer_combo(self, combo, current):
+        combo.blockSignals(True)
+        combo.clear()
+        for layer in self.project.layers:
+            combo.addItem(layer.name)
+        if current is not None:
+            combo.setCurrentText(current)
+        else:
+            combo.setCurrentIndex(-1)
+        combo.blockSignals(False)
+
+    def _current_layer_item_name(self):
+        it = self.layer_tree.currentItem() if hasattr(self, "layer_tree") else None
+        return it.data(0, Qt.UserRole) if it is not None else None
+
+    def _layer_item_changed(self, item, col):
+        name = item.data(0, Qt.UserRole)
+        layer = self.project.layer(name)
+        if layer is None:
+            return
+        try:
+            if col == 0 and (item.checkState(0) == Qt.Checked) != layer.visible:
+                self.project.set_layer_visible(name, item.checkState(0) == Qt.Checked)
+                self._layers_changed(f"Layer {name} {'shown' if layer.visible else 'hidden'}")
+                return
+            if col == 1 and (item.checkState(1) == Qt.Checked) != layer.locked:
+                self.project.set_layer_locked(name, item.checkState(1) == Qt.Checked)
+                self._layers_changed(f"Layer {name} {'locked' if layer.locked else 'unlocked'}")
+                return
+            text = item.text(0).replace("  (current)", "").strip()
+            if col == 0 and text and text != name:
+                self.project.rename_layer(name, text)
+                self._layers_changed(f"Layer renamed to {text}")
+        except ValueError as e:
+            self.statusBar().showMessage(str(e))
+            QtCore.QTimer.singleShot(0, self._refresh_layers)
+
+    def _layers_changed(self, message=""):
+        self._snap_cache = None
+        self._refresh_layers()
+        self.render_model()
+        self.render_stickers()
+        self.render_outlines()
+        self._tree_timer.start()
+        if message:
+            self.statusBar().showMessage(message + " (Ctrl+Z to undo)")
+
+    def _new_layer(self):
+        n = 1
+        names = {l.name for l in self.project.layers}
+        while f"Layer {n}" in names:
+            n += 1
+        name, ok = QtWidgets.QInputDialog.getText(self, "New layer", "Name", text=f"Layer {n}")
+        if ok and name.strip():
+            try:
+                self.project.add_layer(name.strip())
+                self.project.set_current_layer(name.strip())
+            except ValueError as e:
+                return self.error(str(e))
+            self._layers_changed(f"Layer {name.strip()} added and made current")
+
+    def _make_layer_current(self, item):
+        if item is not None:
+            self.project.set_current_layer(item.data(0, Qt.UserRole))
+            self._refresh_layers()
+            self.statusBar().showMessage(f"Current layer: {self.project.current_layer}")
+
+    def _move_selection_to_layer(self, name):
+        bids, mids = self._selection()
+        if not name or not (bids or mids):
+            self.statusBar().showMessage("Select buildings or models first")
+            return
+        self.project.move_to_layer(bids, mids, name)
+        self._layers_changed(f"{len(bids) + len(mids)} object(s) moved to layer {name}")
+        self._sync_model_box()
+
+    def _pick_layer_colour(self):
+        name = self._current_layer_item_name()
+        layer = self.project.layer(name) if name else None
+        if layer is None:
+            return
+        c = QtWidgets.QColorDialog.getColor(QtGui.QColor(*layer.color), self, f"Colour of layer {name}")
+        if c.isValid():
+            self.project.set_layer_color(name, (c.red(), c.green(), c.blue()))
+            self._layers_changed()
+
+    def _delete_layer(self):
+        name = self._current_layer_item_name()
+        if not name:
+            return
+        try:
+            self.project.remove_layer(name)
+        except ValueError as e:
+            return self.error(str(e))
+        self._layers_changed(f"Layer {name} deleted (what was on it is on layer 0 now)")
+
+    def _layer_outline_colour(self, layer_name):
+        layer = self.project.layer(layer_name) if hasattr(self.project, "layer") else None
+        return None if layer is None or layer.name == "0" else tuple(c / 255 for c in layer.color)
+
+    # ---- the scene tree's model rows (gui._refresh_scene_tree calls these)
+    def _add_model_tree_items(self, tree, outline):
+        for row in outline.get("models", []):
+            layer = f" · {row['layer']}" if row.get("layer", "0") != "0" else ""
+            it = QtWidgets.QTreeWidgetItem([row["name"], f"{row['triangles']:,} triangles{layer}"])
+            it.setData(0, Qt.UserRole, ("model", row["id"]))
+            it.setFlags(it.flags() | Qt.ItemIsEditable | Qt.ItemIsUserCheckable)
+            it.setCheckState(0, Qt.Unchecked if row["id"] in self.hidden_models else Qt.Checked)
+            it.setToolTip(0, "3D model · double-click to rename · untick to hide")
+            for s in row.get("stickers", []):
+                c = QtWidgets.QTreeWidgetItem([f"Sticker: {s['name']}", ""])
+                c.setData(0, Qt.UserRole, ("sticker", s["index"]))
+                c.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable)
+                it.addChild(c)
+            tree.addTopLevelItem(it)
+            it.setSelected(row["id"] in self.selected_models)
+
+    def _model_tree_item_changed(self, item, mid) -> None:
+        m = self.project.model(mid)
+        if m is None:
+            return
+        visible = item.checkState(0) == Qt.Checked
+        if visible == (mid in self.hidden_models):
+            self.set_model_hidden(mid, not visible)
+            return
+        text = item.text(0).strip()
+        if text and text != m.name:
+            self.project.rename_model(mid, text)
+            self._tree_timer.start()
+            self._sync_model_box()
+            self.statusBar().showMessage(f"Model renamed to {text} (Ctrl+Z to undo)")

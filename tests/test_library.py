@@ -55,7 +55,7 @@ def test_items_are_sorted_by_category_then_name(tmp_path):
     lib = StickerLibrary(tmp_path)
     lib.ensure_starters()
     assert [(i.category, i.name) for i in lib.items()] == [
-        ("Logos", "VYNL"), ("Text", "WELCOME"), ("Signs", "Arrow"), ("Signs", "OPEN"), ("Signs", "SALE"),
+        ("Logos", "PostTerra"), ("Text", "WELCOME"), ("Signs", "Arrow"), ("Signs", "OPEN"), ("Signs", "SALE"),
         ("Patterns", "Stripes")]
 
 

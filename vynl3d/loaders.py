@@ -14,6 +14,28 @@ POINT_EXTS = {".las", ".laz", ".bin", ".xyz", ".pts"}
 MESH_EXTS = {".obj", ".ply", ".stl", ".glb", ".gltf", ".off", ".dae"}
 SUPPORTED_EXTS = POINT_EXTS | MESH_EXTS
 
+
+def _importable(*modules) -> bool:
+    import importlib.util
+
+    try:
+        return all(importlib.util.find_spec(m) is not None for m in modules)
+    except (ImportError, ValueError):
+        return False
+
+
+def collada_available() -> bool:
+    """True when the Collada (.dae) reader/writer (pycollada) is installed."""
+    return _importable("collada")
+
+
+# 3D models that Project.import_model can bring in on this install
+MODEL_EXTS = {".obj", ".stl", ".ply", ".glb", ".gltf", ".off"}
+if _importable("lxml", "networkx"):  # trimesh's 3MF reader needs both
+    MODEL_EXTS.add(".3mf")
+if collada_available():
+    MODEL_EXTS.add(".dae")
+
 BIN_LAYOUTS = {
     "xyzi_f4": (np.float32, 4),  # KITTI / Velodyne
     "xyz_f4": (np.float32, 3),
@@ -197,12 +219,59 @@ def _material_color(geom):
     return None
 
 
+_UNIT_METRES = {"micron": 1e-6, "millimeter": 1e-3, "centimeter": 1e-2, "inch": 0.0254, "foot": 0.3048,
+                "meter": 1.0}
+
+
+def _file_head(path, size: int = 65536) -> str:
+    with open(path, "rb") as fh:
+        return fh.read(size).decode("utf-8", "ignore")
+
+
+def _declared_up_axis(path) -> str | None:
+    """Which way is up ('y' / 'z') when a Collada file says so (SketchUp writes Z_UP), else None."""
+    import re
+
+    try:
+        m = re.search(r"<up_axis>\s*([XYZ])_UP\s*</up_axis>", _file_head(path))
+    except OSError:
+        return None
+    return {"Y": "y", "Z": "z"}.get(m.group(1)) if m else None
+
+
+def declared_unit_scale(path) -> float | None:
+    """Metres per file unit when the file says (Collada <unit meter=...>, 3MF unit=..., which defaults to
+    millimetres), else None. Handy as the default unit_scale for Project.import_model."""
+    import re
+    import zipfile
+
+    ext = Path(path).suffix.lower()
+    try:
+        if ext == ".dae":
+            m = re.search(r"<unit\b[^>]*\bmeter\s*=\s*[\"']([0-9.eE+-]+)[\"']", _file_head(path))
+            return float(m.group(1)) if m and float(m.group(1)) > 0 else None
+        if ext == ".3mf":
+            with zipfile.ZipFile(path) as z:
+                name = next((n for n in z.namelist() if n.lower().endswith(".model")), None)
+                if name is None:
+                    return None
+                with z.open(name) as fh:
+                    head = fh.read(65536).decode("utf-8", "ignore")
+            m = re.search(r"<model\b[^>]*\bunit\s*=\s*[\"'](\w+)[\"']", head)
+            return _UNIT_METRES.get(m.group(1).lower() if m else "millimeter")
+    except (OSError, ValueError, zipfile.BadZipFile):
+        return None
+    return None
+
+
 def load_mesh(path, up_axis: str = "auto"):
     import trimesh
 
     ext = Path(path).suffix.lower()
     if up_axis == "auto":
         up_axis = "y" if ext in (".obj", ".gltf", ".glb", ".dae") else "z"
+        if ext == ".dae":  # Collada says which way is up
+            up_axis = _declared_up_axis(path) or up_axis
 
     scene = trimesh.load_scene(str(path))
     geoms = scene.dump(concatenate=False) if hasattr(scene, "dump") else [scene]

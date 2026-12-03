@@ -1,8 +1,10 @@
-"""The working state of one job: source data, outlines, 3D model, textures and stickers."""
+"""The working state of one job: buildings, imported 3D models, layers, textures and stickers
+(plus, for now, the point cloud / mesh file the outlines came from)."""
 from __future__ import annotations
 
 import io
 import json
+import math
 import zipfile
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
@@ -10,9 +12,10 @@ from pathlib import Path
 import numpy as np
 import shapely
 from shapely import affinity, wkt
+from shapely.geometry.polygon import orient
 
 from . import export as exp
-from .loaders import MeshModel, OutlineFile, PointCloud, load_file
+from .loaders import MODEL_EXTS, MeshModel, MeshPart, OutlineFile, PointCloud, load_file, load_mesh
 from .modeling import edge_geometry, push_pull_polygon, rotate_xy
 from .outlines import (FLOOR, ROOF, WALL, Building, BuildingMesh, GroundModel, OutlineParams, extrude_buildings,
                        outlines_from_mesh, outlines_from_points)
@@ -23,6 +26,92 @@ NAME_KINDS = {v: k for k, v in KIND_NAMES.items()}
 
 DEFAULT_COLORS = {WALL: (222, 214, 200), ROOF: (150, 82, 66), FLOOR: (110, 110, 110)}
 UNDO_LIMIT = 50
+
+PROJECT_EXT = ".ptsm"  # new project files
+LEGACY_PROJECT_EXTS = (".vynl",)  # still open
+PROJECT_VERSION = 3
+DEFAULT_LAYER = "0"
+LAYER_PALETTE = [(231, 111, 81), (42, 157, 143), (233, 196, 106), (69, 123, 157), (244, 162, 97),
+                 (138, 106, 176), (106, 153, 78), (214, 110, 140), (96, 165, 205), (190, 140, 90)]
+MODEL_GAP = 2.0  # metres between the scene and a newly imported model
+STICKER_MODEL_GROW = 0.1  # a sticker belongs to a model when its centre is this close to the model's box
+
+
+@dataclass
+class Layer:
+    name: str
+    color: tuple = (120, 120, 120)
+    visible: bool = True
+    locked: bool = False
+
+
+@dataclass(eq=False)
+class ModelObject:
+    """An imported 3D model placed in the scene."""
+
+    id: int
+    name: str
+    parts: list  # loaders.MeshPart in LOCAL coordinates (Z-up, metres, base centre at the origin); never modified
+    matrix: np.ndarray  # 4x4 float, local -> world
+    layer: str = DEFAULT_LAYER
+    source: str = ""  # file it came from
+    color: tuple | None = None  # paint override (rgb) for all its parts, None = the file's own colours
+    _bounds_cache: tuple | None = field(default=None, init=False, repr=False)
+
+    def __post_init__(self):
+        self.matrix = np.array(self.matrix, float).reshape(4, 4)
+
+    @property
+    def mirrored(self) -> bool:
+        return float(np.linalg.det(self.matrix[:3, :3])) < 0
+
+    def _to_world(self, v, matrix=None) -> np.ndarray:
+        m = self.matrix if matrix is None else np.asarray(matrix, float)
+        return np.asarray(v, float) @ m[:3, :3].T + m[:3, 3]
+
+    def world_parts(self) -> list:
+        """[(name, V_world, F, uv, image, color)] per part; faces turned round when the matrix mirrors.
+        *color* is the part's own colour (Project.model_objects applies the model's paint)."""
+        flip = self.mirrored
+        out = []
+        for p in self.parts:
+            f = np.asarray(p.faces, np.int64)
+            out.append((p.name, self._to_world(p.vertices), np.ascontiguousarray(f[:, ::-1]) if flip else f,
+                        p.uv, p.image, p.color))
+        return out
+
+    def world_mesh(self) -> tuple:
+        """(V, F): all parts in one mesh, world coordinates."""
+        V, F, base = [], [], 0
+        for _name, v, f, *_ in self.world_parts():
+            V.append(v)
+            F.append(f + base)
+            base += len(v)
+        if not V:
+            return np.zeros((0, 3)), np.zeros((0, 3), np.int64)
+        return np.vstack(V), np.vstack(F).astype(np.int64)
+
+    def _bounds_for(self, matrix) -> tuple:
+        matrix = np.asarray(matrix, float)
+        key = matrix.tobytes()
+        if self._bounds_cache is not None and self._bounds_cache[0] == key:
+            return self._bounds_cache[1].copy(), self._bounds_cache[2].copy()
+        pts = [self._to_world(p.vertices, matrix) for p in self.parts if len(p.vertices)]
+        if pts:
+            allv = np.vstack(pts)
+            lo, hi = allv.min(axis=0), allv.max(axis=0)
+        else:
+            lo = hi = matrix[:3, 3].copy()
+        self._bounds_cache = (key, lo, hi)
+        return lo.copy(), hi.copy()
+
+    def bounds(self) -> tuple:
+        """(min xyz, max xyz) in world coordinates."""
+        return self._bounds_for(self.matrix)
+
+    @property
+    def triangles(self) -> int:
+        return int(sum(len(p.faces) for p in self.parts))
 
 
 @dataclass
@@ -37,6 +126,7 @@ class Sticker:
     opacity: float = 1.0
     two_sided: bool = False
     building_id: int | None = None  # the building it is stuck on: moves, turns and goes away with it
+    model_id: int | None = None  # the imported model it is stuck on: moves, turns, scales and goes away with it
     decal: Decal | None = field(default=None, repr=False)
 
 
@@ -81,6 +171,102 @@ def _copy_sticker(st: Sticker) -> Sticker:
     return replace(st, center=np.array(st.center, float), normal=np.array(st.normal, float))
 
 
+def _copy_model(m: ModelObject) -> ModelObject:
+    return replace(m, matrix=np.array(m.matrix, float), parts=list(m.parts))  # parts arrays are shared
+
+
+# ---------------------------------------------------------------------- transforms (4x4, world)
+def _num(value, what: str = "number") -> float:
+    try:
+        x = float(value)
+    except (TypeError, ValueError):
+        raise ValueError(f"The {what} must be a number.") from None
+    if not math.isfinite(x):
+        raise ValueError(f"The {what} must be a finite number.")
+    return x
+
+
+def _xy(point, what: str = "point") -> np.ndarray:
+    try:
+        p = [float(point[0]), float(point[1])]
+    except (TypeError, ValueError, IndexError):
+        raise ValueError(f"The {what} must be an (x, y) pair.") from None
+    if not all(math.isfinite(c) for c in p):
+        raise ValueError(f"The {what} must be finite numbers.")
+    return np.array(p)
+
+
+def _translation(dx, dy, dz=0.0) -> np.ndarray:
+    a = np.eye(4)
+    a[:3, 3] = (dx, dy, dz)
+    return a
+
+
+def _rotation_z(angle_deg, origin) -> np.ndarray:
+    t = math.radians(angle_deg)
+    c, s = math.cos(t), math.sin(t)
+    a = np.eye(4)
+    a[:2, :2] = [[c, -s], [s, c]]
+    o = np.array([origin[0], origin[1]], float)
+    a[:2, 3] = o - a[:2, :2] @ o
+    return a
+
+
+def _scaling(factor, origin) -> np.ndarray:
+    o = np.asarray(origin, float)[:3]
+    a = np.eye(4)
+    a[:3, :3] *= factor
+    a[:3, 3] = o - factor * o
+    return a
+
+
+def _reflection(p1, p2) -> np.ndarray:
+    """Mirror in the vertical plane through the plan line p1-p2."""
+    p1, p2 = np.asarray(p1, float)[:2], np.asarray(p2, float)[:2]
+    d = (p2 - p1) / np.linalg.norm(p2 - p1)
+    r = 2.0 * np.outer(d, d) - np.eye(2)
+    a = np.eye(4)
+    a[:2, :2] = r
+    a[:2, 3] = p1 - r @ p1
+    return a
+
+
+def _transform_building(b: Building, a: np.ndarray) -> Building:
+    """*b* under a transform that keeps walls vertical (move, turn about Z, uniform scale, vertical mirror)."""
+    poly = affinity.affine_transform(b.polygon, [a[0, 0], a[0, 1], a[1, 0], a[1, 1], a[0, 3], a[1, 3]])
+    zs, zo = float(a[2, 2]), float(a[2, 3])
+    return replace(b, polygon=orient(poly, 1.0), base_z=zs * b.base_z + zo, roof_z=zs * b.roof_z + zo,
+                   top_z=None if b.top_z is None else zs * b.top_z + zo)
+
+
+def _transform_sticker_frame(a: np.ndarray, center, normal) -> tuple:
+    c = a[:3, :3] @ np.asarray(center, float) + a[:3, 3]
+    n = a[:3, :3] @ np.asarray(normal, float)
+    length = np.linalg.norm(n)
+    return c, (n / length if length > 0 else np.asarray(normal, float))
+
+
+def _scale_of(a: np.ndarray) -> float:
+    return abs(float(np.linalg.det(a[:3, :3]))) ** (1.0 / 3.0)
+
+
+def _count(value, what: str) -> int:
+    x = _num(value, what)
+    if x != int(x):
+        raise ValueError(f"The {what} must be a whole number.")
+    return int(x)
+
+
+def _rgb(rgb) -> tuple:
+    try:
+        c = tuple(int(round(float(v))) for v in list(rgb)[:3])
+    except (TypeError, ValueError):
+        raise ValueError("A colour is three numbers 0..255 (red, green, blue).") from None
+    if len(c) != 3 or not all(0 <= v <= 255 for v in c):
+        raise ValueError("A colour is three numbers 0..255 (red, green, blue).")
+    return c
+
+
 class Project:
     def __init__(self):
         self.source: str | None = None
@@ -91,6 +277,9 @@ class Project:
         self.offset = np.zeros(3)
         self.buildings: list[Building] = []
         self.building_mesh: BuildingMesh | None = None
+        self.models: list[ModelObject] = []  # imported 3D models
+        self.layers: list[Layer] = [Layer(DEFAULT_LAYER)]  # always includes "0"
+        self.current_layer: str = DEFAULT_LAYER  # where new buildings and models go
         self.textures: dict[str, SurfaceTexture] = {}  # surface name -> texture, all buildings
         self.building_textures: dict[int, dict[str, SurfaceTexture]] = {}  # building id -> overrides
         self.stickers: list[Sticker] = []
@@ -110,6 +299,9 @@ class Project:
             "building_textures": {bid: dict(d) for bid, d in self.building_textures.items()},
             "stickers": [_copy_sticker(st) for st in self.stickers],
             "colors": dict(self.colors),
+            "models": [_copy_model(m) for m in self.models],
+            "layers": [replace(lay) for lay in self.layers],
+            "current_layer": self.current_layer,
         }
 
     def _restore(self, s: dict):
@@ -119,6 +311,9 @@ class Project:
         self.building_textures = {bid: dict(d) for bid, d in s["building_textures"].items()}
         self.stickers = [_copy_sticker(st) for st in s["stickers"]]
         self.colors = dict(s["colors"])
+        self.models = [_copy_model(m) for m in s.get("models", [])]
+        self.layers = [replace(lay) for lay in s.get("layers", [Layer(DEFAULT_LAYER)])]
+        self.current_layer = s.get("current_layer", DEFAULT_LAYER)
 
     def checkpoint(self):
         """Remember the current state so the next change can be undone."""
@@ -196,6 +391,7 @@ class Project:
         self.offset = np.asarray(self.data.offset, float)
         self.buildings = []
         self.building_mesh = None
+        self._reset_models_and_layers()
         self.stickers = []
         self.textures = {}
         self.building_textures = {}
@@ -216,12 +412,18 @@ class Project:
         self.offset = np.zeros(3)
         self.buildings = []
         self.building_mesh = extrude_buildings([])
+        self._reset_models_and_layers()
         self.stickers = []
         self.textures = {}
         self.building_textures = {}
         self._ground = None
         self._undo.clear()
         self._redo.clear()
+
+    def _reset_models_and_layers(self):
+        self.models = []
+        self.layers = [Layer(DEFAULT_LAYER)]
+        self.current_layer = DEFAULT_LAYER
 
     def ground_z(self, xy=None) -> float:
         """Ground height for new buildings: the scanned terrain if there is a point cloud."""
@@ -257,13 +459,18 @@ class Project:
                                                 regularize=mesh_regularize, angle_tol=p.angle_tol)
         self.building_textures = {}
         for st in self.stickers:
-            st.building_id = self._building_near(st.center)
+            if st.model_id is None:
+                st.building_id = self._building_near(st.center)
         if self.building_mesh is not None:
             self._rebuild()
         return self.buildings
 
     def remove_buildings(self, ids):
-        ids = set(ids)
+        """Delete buildings (and their stickers); buildings on locked layers are left alone."""
+        asked = {int(i) for i in ids}
+        ids = asked - self.locked_items()[0]
+        if asked and not ids:
+            return
         self.checkpoint()
         self.buildings = [b for b in self.buildings if b.id not in ids]
         self.stickers = [st for st in self.stickers if st.building_id not in ids]
@@ -282,6 +489,36 @@ class Project:
         best = min(self.buildings, key=lambda b: b.polygon.distance(pt))
         return best.id if best.polygon.distance(pt) <= tol else None
 
+    def _model_at(self, point, grow: float = STICKER_MODEL_GROW) -> int | None:
+        """The model whose world box (grown by *grow*) holds *point*; the smallest box wins."""
+        c = np.asarray(point, float)[:3]
+        best = None
+        for m in self.models:
+            lo, hi = m.bounds()
+            lo, hi = lo - grow, hi + grow
+            if np.all(c >= lo) and np.all(c <= hi):
+                size = float(np.prod(hi - lo))
+                if best is None or size < best[0]:
+                    best = (size, m.id)
+        return None if best is None else best[1]
+
+    def _owner_at(self, point) -> tuple:
+        """(building id, model id) a sticker centred at *point* sticks to: a building first, else a model."""
+        c = np.asarray(point, float)
+        bid = self._building_near(c)
+        if bid is not None:
+            b = self.building(bid)
+            top = max(b.roof_z, b.top_z if b.top_z is not None else b.roof_z)
+            if len(c) < 3 or not self.models or b.base_z - 0.2 <= c[2] <= top + 0.2:
+                return bid, None
+        mid = self._model_at(c) if len(c) >= 3 else None
+        if mid is not None:
+            return None, mid
+        return bid, None
+
+    def _attach(self, st: Sticker):
+        st.building_id, st.model_id = self._owner_at(st.center)
+
     # ------------------------------------------------------------------ modelling tools
     def add_building(self, polygon, height: float, base_z: float | None = None, checkpoint: bool = True):
         """Draw a new building (footprint + height); it stands on the ground unless *base_z* is given."""
@@ -292,7 +529,7 @@ class Project:
         c = polygon.representative_point()
         base = self.ground_z((c.x, c.y)) if base_z is None else float(base_z)
         b = Building(polygon=shapely.geometry.polygon.orient(polygon, 1.0), base_z=base, roof_z=base + float(height),
-                     id=max((x.id for x in self.buildings), default=0) + 1)
+                     id=max((x.id for x in self.buildings), default=0) + 1, layer=self.current_layer)
         self.buildings.append(b)
         self._rebuild()
         return b
@@ -364,6 +601,431 @@ class Project:
         if self.building_mesh is not None:
             self._rebuild()
 
+    # ------------------------------------------------------------------ imported 3D models
+    def model(self, mid: int) -> ModelObject | None:
+        return next((m for m in self.models if m.id == mid), None)
+
+    def _unique_model_name(self, base: str) -> str:
+        base = str(base).strip() or "Model"
+        taken = {m.name for m in self.models}
+        if base not in taken:
+            return base
+        k = 2
+        while f"{base} {k}" in taken:
+            k += 1
+        return f"{base} {k}"
+
+    def _next_model_id(self) -> int:
+        return max((m.id for m in self.models), default=0) + 1
+
+    def scene_bounds(self) -> tuple | None:
+        """(min xyz, max xyz) of every building and model, or None for an empty scene."""
+        lo, hi = [], []
+        for b in self.buildings:
+            x0, y0, x1, y1 = b.polygon.bounds
+            lo.append([x0, y0, b.base_z])
+            hi.append([x1, y1, max(b.roof_z, b.top_z if b.top_z is not None else b.roof_z)])
+        for m in self.models:
+            a, b = m.bounds()
+            lo.append(a)
+            hi.append(b)
+        if not lo:
+            return None
+        return np.min(lo, axis=0), np.max(hi, axis=0)
+
+    def import_model(self, path, up_axis: str = "auto", unit_scale: float = 1.0, position=None) -> ModelObject:
+        """Bring a 3D model file into the scene (one undo step).
+
+        It is scaled by *unit_scale* (e.g. 0.001 for a file in millimetres) and stands with the middle of its
+        base at *position* (x, y[, z]); by default at the origin in an empty scene, else 2 m to the +X side of
+        everything already there. It goes on the current layer."""
+        path = Path(path)
+        ext = path.suffix.lower()
+        if ext not in MODEL_EXTS:
+            kinds = ", ".join(sorted(MODEL_EXTS))
+            raise ValueError(f"{path.name}: {ext or 'this'} files can't be imported. Use one of {kinds}.")
+        scale = _num(unit_scale, "unit scale")
+        if scale <= 0:
+            raise ValueError("The unit scale must be more than 0.")
+        if position is not None:
+            pos = [_num(c, "position") for c in list(position)[:3]]
+            if len(pos) < 2:
+                raise ValueError("The position must be (x, y) or (x, y, z).")
+            pos = (pos + [0.0])[:3]
+        if not path.is_file():
+            raise ValueError(f"{path.name} was not found.")
+        try:
+            data = load_mesh(path, up_axis)
+        except ValueError as e:
+            raise ValueError(f"{path.name} has no surfaces (triangles) to import.") from e
+        except Exception as e:  # a broken or unreadable file
+            raise ValueError(f"Could not read {path.name}: {e}") from e
+        if isinstance(data, PointCloud):
+            raise ValueError(f"{path.name} is a point cloud, not a 3D model: it has no surfaces to import.")
+        parts = [p for p in data.parts if len(p.faces)]
+        if not parts:
+            raise ValueError(f"{path.name} has no surfaces (triangles) to import.")
+        allv = np.vstack([np.asarray(p.vertices, float) for p in parts]) * scale
+        lo, hi = allv.min(axis=0), allv.max(axis=0)
+        base = np.array([(lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2, lo[2]])
+        local = [MeshPart(vertices=np.asarray(p.vertices, float) * scale - base,
+                          faces=np.asarray(p.faces, np.int64), uv=p.uv, image=p.image, color=p.color,
+                          name=p.name or f"part{i}")
+                 for i, p in enumerate(parts)]
+        if position is None:
+            sb = self.scene_bounds()
+            pos = [0.0, 0.0, 0.0] if sb is None else \
+                [float(sb[1][0]) + MODEL_GAP + (hi[0] - lo[0]) / 2, float(sb[0][1] + sb[1][1]) / 2, 0.0]
+        self.checkpoint()
+        m = ModelObject(id=self._next_model_id(), name=self._unique_model_name(path.stem), parts=local,
+                        matrix=_translation(*pos), layer=self.current_layer, source=str(path.resolve()))
+        self.models.append(m)
+        return m
+
+    def remove_models(self, ids):
+        """Delete models and the stickers on them (one undo step); models on locked layers stay."""
+        asked = {int(i) for i in ids} & {m.id for m in self.models}
+        if not asked:
+            raise ValueError("Select a model first.")
+        ids = asked - self.locked_items()[1]
+        if not ids:
+            return
+        self.checkpoint()
+        self.models = [m for m in self.models if m.id not in ids]
+        self.stickers = [st for st in self.stickers if st.model_id not in ids]
+
+    def _need_model(self, mid) -> ModelObject:
+        m = self.model(int(mid))
+        if m is None:
+            raise ValueError(f"There is no model #{mid}.")
+        return m
+
+    def rename_model(self, mid: int, name: str):
+        m = self._need_model(mid)
+        name = str(name).strip()
+        if not name:
+            raise ValueError("Give the model a name.")
+        self.checkpoint()
+        self._need_model(mid).name = name
+
+    def set_model_color(self, mid: int, rgb):
+        """Paint the whole model one colour (rgb 0..255), or None for the file's own colours and textures."""
+        self._need_model(mid)
+        color = None if rgb is None else _rgb(rgb)
+        self.checkpoint()
+        self._need_model(mid).color = color
+
+    # ------------------------------------------------------------------ layers
+    def layer(self, name) -> Layer | None:
+        return next((lay for lay in self.layers if lay.name == name), None)
+
+    def _need_layer(self, name) -> Layer:
+        lay = self.layer(name)
+        if lay is None:
+            raise ValueError(f"There is no layer called {name!r}.")
+        return lay
+
+    def _layer_name_free(self, name: str, ignore: str | None = None) -> str:
+        name = str(name).strip()
+        if not name:
+            raise ValueError("Give the layer a name.")
+        if any(lay.name.lower() == name.lower() and lay.name != ignore for lay in self.layers):
+            raise ValueError(f"There is already a layer called {name!r}.")
+        return name
+
+    def _next_layer_color(self) -> tuple:
+        used = {tuple(lay.color) for lay in self.layers}
+        free = [c for c in LAYER_PALETTE if c not in used]
+        return free[0] if free else LAYER_PALETTE[len(self.layers) % len(LAYER_PALETTE)]
+
+    def add_layer(self, name, color=None) -> Layer:
+        name = self._layer_name_free(name)
+        lay = Layer(name, self._next_layer_color() if color is None else _rgb(color))
+        self.checkpoint()
+        self.layers.append(lay)
+        return lay
+
+    def rename_layer(self, old, new):
+        """Rename a layer; its buildings and models follow. Layer "0" keeps its name."""
+        lay = self._need_layer(old)
+        if lay.name == DEFAULT_LAYER:
+            raise ValueError('Layer "0" can\'t be renamed.')
+        new = self._layer_name_free(new, ignore=lay.name)
+        if new == lay.name:
+            return
+        self.checkpoint()
+        self._relayer(lay.name, new)
+        self._need_layer(old).name = new
+
+    def remove_layer(self, name):
+        """Delete a layer; its buildings and models go to layer "0". Layer "0" can't be deleted."""
+        lay = self._need_layer(name)
+        if lay.name == DEFAULT_LAYER:
+            raise ValueError('Layer "0" can\'t be deleted.')
+        self.checkpoint()
+        self._relayer(lay.name, DEFAULT_LAYER)
+        self.layers = [x for x in self.layers if x.name != lay.name]
+
+    def _relayer(self, old: str, new: str):
+        self.buildings = [replace(b, layer=new) if b.layer == old else b for b in self.buildings]
+        for m in self.models:
+            if m.layer == old:
+                m.layer = new
+        if self.current_layer == old:
+            self.current_layer = new
+
+    def _set_layer_attr(self, name, attr: str, value):
+        lay = self._need_layer(name)
+        if getattr(lay, attr) == value:
+            return
+        self.checkpoint()
+        setattr(self._need_layer(name), attr, value)
+
+    def set_layer_visible(self, name, visible: bool):
+        self._set_layer_attr(name, "visible", bool(visible))
+
+    def set_layer_locked(self, name, locked: bool):
+        self._set_layer_attr(name, "locked", bool(locked))
+
+    def set_layer_color(self, name, rgb):
+        self._set_layer_attr(name, "color", _rgb(rgb))
+
+    def set_current_layer(self, name):
+        """Where new buildings and models go (not an undo step of its own)."""
+        self.current_layer = self._need_layer(name).name
+
+    def move_to_layer(self, bids, mids, name):
+        lay = self._need_layer(name)
+        bids, mids = self._selection(bids, mids)
+        self.checkpoint()
+        self.buildings = [replace(b, layer=lay.name) if b.id in bids else b for b in self.buildings]
+        for m in self.models:
+            if m.id in mids:
+                m.layer = lay.name
+
+    def _layer_flag_items(self, flag) -> tuple:
+        names = {lay.name for lay in self.layers if flag(lay)}
+        return ({b.id for b in self.buildings if b.layer in names}, {m.id for m in self.models if m.layer in names})
+
+    def hidden_items(self) -> tuple:
+        """(building ids, model ids) on hidden layers."""
+        return self._layer_flag_items(lambda lay: not lay.visible)
+
+    def locked_items(self) -> tuple:
+        """(building ids, model ids) on locked layers."""
+        return self._layer_flag_items(lambda lay: lay.locked)
+
+    # ------------------------------------------------------------------ move / rotate / scale / mirror / copy
+    def _selection(self, bids, mids) -> tuple:
+        bids = {int(i) for i in (bids or ())} & {b.id for b in self.buildings}
+        mids = {int(i) for i in (mids or ())} & {m.id for m in self.models}
+        if not bids and not mids:
+            raise ValueError("Select a building or a model first.")
+        return bids, mids
+
+    def _unlocked(self, bids, mids) -> tuple:
+        lb, lm = self.locked_items()
+        return bids - lb, mids - lm
+
+    def item_pose(self, bids, mids) -> dict:
+        """Copy of buildings, model placements and their stickers; pass it as *base* to the drag tools
+        (move_items, rotate_items, scale_items) so the steps of a drag don't add up."""
+        bids = {int(i) for i in (bids or ())}
+        mids = {int(i) for i in (mids or ())}
+        mine = [i for i, st in enumerate(self.stickers)
+                if (st.building_id is not None and st.building_id in bids)
+                or (st.model_id is not None and st.model_id in mids)]
+        return {"buildings": {b.id: replace(b) for b in self.buildings if b.id in bids},
+                "models": {m.id: np.array(m.matrix, float) for m in self.models if m.id in mids},
+                "stickers": {i: (np.array(self.stickers[i].center, float), np.array(self.stickers[i].normal, float))
+                             for i in mine},
+                "sticker_sizes": {i: (self.stickers[i].width, self.stickers[i].height) for i in mine}}
+
+    def _pose_bounds(self, base) -> tuple | None:
+        """(min xyz, max xyz) of the items in a pose that may move (not locked)."""
+        lb, lm = self.locked_items()
+        lo, hi = [], []
+        for bid, b in base.get("buildings", {}).items():
+            if bid in lb:
+                continue
+            x0, y0, x1, y1 = b.polygon.bounds
+            lo.append([x0, y0, b.base_z])
+            hi.append([x1, y1, max(b.roof_z, b.top_z if b.top_z is not None else b.roof_z)])
+        for mid, matrix in base.get("models", {}).items():
+            m = self.model(mid)
+            if m is None or mid in lm:
+                continue
+            a, b = m._bounds_for(matrix)
+            lo.append(a)
+            hi.append(b)
+        if not lo:
+            return None
+        return np.min(lo, axis=0), np.max(hi, axis=0)
+
+    def _apply_transform(self, base, a: np.ndarray):
+        """Put the (unlocked) items of *base* where transform *a* takes them, with their stickers."""
+        lb, lm = self.locked_items()
+        scale = _scale_of(a)
+        moved_buildings = False
+        for i, b in enumerate(self.buildings):
+            if b.id in base.get("buildings", {}) and b.id not in lb:
+                self.buildings[i] = _transform_building(base["buildings"][b.id], a)
+                moved_buildings = True
+        for m in self.models:
+            if m.id in base.get("models", {}) and m.id not in lm:
+                m.matrix = a @ base["models"][m.id]
+        sizes = base.get("sticker_sizes", {})
+        moved = set()
+        for i, (c, n) in base.get("stickers", {}).items():
+            if i >= len(self.stickers):
+                continue
+            st = self.stickers[i]
+            if (st.building_id is not None and st.building_id in lb) or (st.model_id is not None and st.model_id in lm):
+                continue
+            st.center, st.normal = _transform_sticker_frame(a, c, n)
+            if i in sizes:
+                st.width, st.height = sizes[i][0] * scale, sizes[i][1] * scale
+            moved.add(i)
+        if moved_buildings:
+            self._rebuild()
+        else:
+            self._refresh_stickers(only=moved)
+
+    def _transform_items(self, bids, mids, make, checkpoint: bool, base) -> None:
+        """Shared by move/rotate/scale: *make(base)* gives the 4x4 transform once the pose is known."""
+        bids, mids = self._selection(bids, mids)
+        bids, mids = self._unlocked(bids, mids)
+        if not bids and not mids:
+            return  # everything picked is on a locked layer
+        base = base or self.item_pose(bids, mids)
+        a = make(base)
+        if checkpoint:
+            self.checkpoint()
+        self._apply_transform(base, a)
+
+    def _xy_centre(self, base) -> tuple:
+        bounds = self._pose_bounds(base)
+        if bounds is None:
+            return 0.0, 0.0
+        lo, hi = bounds
+        return float(lo[0] + hi[0]) / 2, float(lo[1] + hi[1]) / 2
+
+    def move_items(self, bids, mids, dx: float, dy: float, dz: float = 0.0, checkpoint: bool = True, base=None):
+        """Move buildings and models (with their stickers); dz lifts buildings' base and roof too."""
+        d = (_num(dx, "distance"), _num(dy, "distance"), _num(dz, "distance"))
+        self._transform_items(bids, mids, lambda _b: _translation(*d), checkpoint, base)
+
+    def rotate_items(self, bids, mids, angle_deg: float, origin=None, checkpoint: bool = True, base=None):
+        """Turn about the vertical axis through *origin* (x, y); default: the middle of the items' box."""
+        angle = _num(angle_deg, "angle")
+        o = None if origin is None else _xy(origin, "centre of rotation")
+        self._transform_items(bids, mids, lambda b: _rotation_z(angle, self._xy_centre(b) if o is None else o),
+                              checkpoint, base)
+
+    def scale_items(self, bids, mids, factor: float, origin=None, checkpoint: bool = True, base=None):
+        """Scale uniformly about (x, y) of *origin* (default: middle of the items' box) at the items' lowest z."""
+        f = _num(factor, "scale factor")
+        if f <= 0:
+            raise ValueError("The scale factor must be more than 0.")
+        o = None if origin is None else _xy(origin, "base point")
+
+        def make(base):
+            x, y = self._xy_centre(base) if o is None else o
+            bounds = self._pose_bounds(base)
+            z = float(bounds[0][2]) if bounds is not None else 0.0
+            return _scaling(f, (x, y, z))
+
+        self._transform_items(bids, mids, make, checkpoint, base)
+
+    def mirror_items(self, bids, mids, p1, p2, keep_original: bool = True) -> tuple:
+        """Mirror in the vertical plane through the plan line p1-p2. keep_original=True makes mirrored copies
+        (returns their ids); False mirrors the items themselves (returns their ids)."""
+        p1, p2 = _xy(p1, "first mirror point"), _xy(p2, "second mirror point")
+        if np.linalg.norm(p2 - p1) < 1e-9:
+            raise ValueError("Pick two different points for the mirror line.")
+        a = _reflection(p1, p2)
+        if keep_original:
+            return self._copy_with(bids, mids, [a])
+        bids, mids = self._selection(bids, mids)
+        bids, mids = self._unlocked(bids, mids)
+        if not bids and not mids:
+            return [], []
+        base = self.item_pose(bids, mids)
+        self.checkpoint()
+        self._apply_transform(base, a)
+        return [b.id for b in self.buildings if b.id in bids], [m.id for m in self.models if m.id in mids]
+
+    def _copy_with(self, bids, mids, transforms) -> tuple:
+        """One copy of the items (with stickers and building materials) per transform, in one undo step."""
+        bids, mids = self._selection(bids, mids)
+        if not transforms:
+            return [], []
+        src_b = [b for b in self.buildings if b.id in bids]
+        src_m = [m for m in self.models if m.id in mids]
+        src_st = [st for st in self.stickers
+                  if (st.building_id is not None and st.building_id in bids)
+                  or (st.model_id is not None and st.model_id in mids)]
+        self.checkpoint()
+        next_b = max((b.id for b in self.buildings), default=0) + 1
+        next_m = self._next_model_id()
+        new_b, new_m, first_new_sticker = [], [], len(self.stickers)
+        for a in transforms:
+            bmap, mmap, scale = {}, {}, _scale_of(a)
+            for b in src_b:
+                nb = replace(_transform_building(b, a), id=next_b)
+                next_b += 1
+                self.buildings.append(nb)
+                bmap[b.id] = nb.id
+                new_b.append(nb.id)
+                if b.id in self.building_textures:
+                    self.building_textures[nb.id] = dict(self.building_textures[b.id])
+            for m in src_m:
+                nm = ModelObject(id=next_m, name=self._unique_model_name(f"{m.name} copy"), parts=list(m.parts),
+                                 matrix=a @ m.matrix, layer=m.layer, source=m.source, color=m.color)
+                next_m += 1
+                self.models.append(nm)
+                mmap[m.id] = nm.id
+                new_m.append(nm.id)
+            for st in src_st:
+                c, n = _transform_sticker_frame(a, st.center, st.normal)
+                self.stickers.append(replace(st, center=c, normal=n, width=st.width * scale,
+                                             height=st.height * scale, building_id=bmap.get(st.building_id),
+                                             model_id=mmap.get(st.model_id), decal=None))
+        if new_b:
+            self._rebuild()
+        else:
+            self._refresh_stickers(only=set(range(first_new_sticker, len(self.stickers))))
+        return new_b, new_m
+
+    def copy_items(self, bids, mids, dx: float, dy: float, dz: float = 0.0) -> tuple:
+        """Copies moved by (dx, dy, dz): new ids, same layer, stickers and per-building materials copied too."""
+        d = (_num(dx, "distance"), _num(dy, "distance"), _num(dz, "distance"))
+        return self._copy_with(bids, mids, [_translation(*d)])
+
+    def array_items(self, bids, mids, rows: int, cols: int, dx: float, dy: float) -> tuple:
+        """rows x cols grid: copies at (c * dx, r * dy), the original being the (0, 0) one."""
+        rows, cols = _count(rows, "rows"), _count(cols, "columns")
+        if rows < 1 or cols < 1:
+            raise ValueError("An array needs at least 1 row and 1 column.")
+        dx, dy = _num(dx, "spacing"), _num(dy, "spacing")
+        offsets = [(c * dx, r * dy) for r in range(rows) for c in range(cols) if (r, c) != (0, 0)]
+        self._selection(bids, mids)
+        return self._copy_with(bids, mids, [_translation(x, y) for x, y in offsets])
+
+    def polar_array_items(self, bids, mids, count: int, center, total_angle: float = 360.0) -> tuple:
+        """*count* items around *center* (the original is one): a full circle spreads them evenly, a smaller
+        angle puts the last copy at that angle."""
+        count = _count(count, "number of items")
+        if count < 2:
+            raise ValueError("A polar array needs at least 2 items.")
+        total = _num(total_angle, "angle")
+        if total == 0:
+            raise ValueError("The angle to fill can't be 0.")
+        c = _xy(center, "centre")
+        step = total / count if math.isclose(abs(total), 360.0) else total / (count - 1)
+        self._selection(bids, mids)
+        return self._copy_with(bids, mids, [_rotation_z(step * i, c) for i in range(1, count)])
+
     # ------------------------------------------------------------------ 3D model
     def _rebuild(self):
         self.building_mesh = extrude_buildings(self.buildings)
@@ -380,18 +1042,31 @@ class Project:
         self._refresh_stickers()
 
     def target_mesh(self):
-        """(vertices, faces) that stickers and textures go on, or None."""
+        """(vertices, faces) that stickers go on: the buildings (or, before they are built, the loaded mesh file)
+        plus every imported model, all in one mesh; None if there is nothing."""
+        meshes = []
         if self.building_mesh is not None and len(self.building_mesh.faces):
-            return self.building_mesh.vertices, self.building_mesh.faces
-        if self.mesh_data is not None:
-            return self.mesh_data.combined()
-        return None
+            meshes.append((self.building_mesh.vertices, self.building_mesh.faces))
+        elif self.mesh_data is not None:
+            meshes.append(self.mesh_data.combined())
+        meshes += [m.world_mesh() for m in self.models]
+        meshes = [(v, f) for v, f in meshes if len(f)]
+        if not meshes:
+            return None
+        if len(meshes) == 1:
+            return meshes[0]
+        V, F, base = [], [], 0
+        for v, f in meshes:
+            V.append(np.asarray(v, float))
+            F.append(np.asarray(f, np.int64) + base)
+            base += len(v)
+        return np.vstack(V), np.vstack(F)
 
     # ------------------------------------------------------------------ stickers
-    def _decal_for(self, st: Sticker) -> Decal:
-        tm = self.target_mesh()
+    def _decal_for(self, st: Sticker, tm=None) -> Decal:
+        tm = self.target_mesh() if tm is None else tm
         if tm is None:
-            raise ValueError("Build the 3D model first (Outlines tab → Build 3D).")
+            raise ValueError("Nothing to stick it on yet: draw a building or import a 3D model first.")
         return make_decal(tm[0], tm[1], st.center, st.normal, st.width, st.height, st.rotation,
                           offset=self.sticker_offset, two_sided=st.two_sided)
 
@@ -402,7 +1077,7 @@ class Project:
         st = Sticker(name=name, image=image, center=np.asarray(center, float), normal=np.asarray(normal, float),
                      width=float(width), height=float(height), rotation=float(rotation), opacity=float(opacity),
                      two_sided=bool(two_sided))
-        st.building_id = self._building_near(st.center)
+        self._attach(st)
         st.decal = self._decal_for(st)
         if len(st.decal.faces) == 0:
             raise ValueError("Nothing to stick to there. Click straight onto a wall or roof.")
@@ -417,7 +1092,7 @@ class Project:
         for k, v in changes.items():
             setattr(st, k, np.array(v, float) if k in ("center", "normal") else v)
         if "center" in changes:
-            st.building_id = self._building_near(st.center)
+            self._attach(st)
         st.decal = self._decal_for(st)
         return st
 
@@ -425,13 +1100,14 @@ class Project:
         self.checkpoint()
         self.stickers.remove(st)
 
-    def _refresh_stickers(self):
-        if self.target_mesh() is None:
-            for st in self.stickers:
-                st.decal = None
+    def _refresh_stickers(self, only=None):
+        """Project the stickers onto target_mesh() again (*only*: just the stickers with those indices)."""
+        if only is not None and not only:
             return
-        for st in self.stickers:
-            st.decal = self._decal_for(st)
+        tm = self.target_mesh()
+        for i, st in enumerate(self.stickers):
+            if only is None or i in only:
+                st.decal = None if tm is None else self._decal_for(st, tm)
 
     # ------------------------------------------------------------------ surface materials
     def set_surface_texture(self, kind: str, image, tile_w: float, tile_h: float | None = None, name: str = "",
@@ -502,12 +1178,33 @@ class Project:
                 out.append(obj)
         return out
 
-    def model_objects(self, hidden=None, plain: bool = False) -> list:
-        """Surfaces to draw or export; *hidden* building ids are left out (the viewer's hide boxes).
-        *plain*: buildings in their plain wall and roof colours, without surface textures (Present mode's Before);
-        an imported mesh keeps its own textures."""
+    def _hidden_sets(self, hidden, hidden_models) -> tuple:
+        hb, hm = self.hidden_items()
+        return set(hidden or ()) | hb, set(hidden_models or ()) | hm
+
+    def model_objects(self, hidden=None, plain: bool = False, hidden_models=None) -> list:
+        """Surfaces to draw or export; *hidden* building ids and *hidden_models* model ids are left out (the
+        viewer's hide boxes), and so is everything on a hidden layer.
+        *plain*: buildings in their plain wall and roof colours, without surface textures (Present mode's Before),
+        models without their paint colour; an imported mesh keeps its own textures."""
+        hidden, hidden_models = self._hidden_sets(hidden, hidden_models)
         if self.building_mesh is not None and len(self.building_mesh.faces):
-            return self._building_mesh_objects(hidden, plain)
+            out = self._building_mesh_objects(hidden, plain)
+        else:
+            out = self._mesh_data_objects(plain)
+        for m in self.models:
+            if m.id in hidden_models:
+                continue
+            painted = m.color is not None and not plain
+            for name, v, f, uv, image, color in m.world_parts():
+                if painted:
+                    out.append(exp.SceneObject(f"{m.name}_{name}", v, f, color=tuple(m.color), model_id=m.id))
+                else:
+                    out.append(exp.SceneObject(f"{m.name}_{name}", v, f, uv=uv, image=image,
+                                               color=color or self.colors[WALL], model_id=m.id))
+        return out
+
+    def _mesh_data_objects(self, plain: bool) -> list:
         out = []
         if self.mesh_data is not None:
             for part in self.mesh_data.parts:
@@ -526,12 +1223,15 @@ class Project:
                                                     part.color or self.colors[kind], uv, part.image))
         return out
 
-    def sticker_objects(self, hidden=None) -> list:
-        hidden = hidden or set()
+    def sticker_objects(self, hidden=None, hidden_models=None) -> list:
+        """Sticker surfaces; those on hidden buildings / models (or on hidden layers) are left out."""
+        hidden, hidden_models = self._hidden_sets(hidden, hidden_models)
         return [exp.SceneObject(f"sticker_{st.name}", st.decal.vertices, st.decal.faces, uv=st.decal.uv,
                                 image=st.image, opacity=st.opacity)
                 for st in self.stickers
-                if st.decal is not None and len(st.decal.faces) and st.building_id not in hidden]
+                if st.decal is not None and len(st.decal.faces)
+                and not (st.building_id is not None and st.building_id in hidden)
+                and not (st.model_id is not None and st.model_id in hidden_models)]
 
     # ------------------------------------------------------------------ scene tree
     def rename_building(self, bid: int, name: str):
@@ -550,14 +1250,21 @@ class Project:
             return f"{tex.name or 'custom image'} (all buildings)" if tex is not None else "colour"
 
         ids = {b.id for b in self.buildings}
+        mids = {m.id for m in self.models}
         rows = [{"id": b.id, "name": b.name, "label": f"{b.name}  (#{b.id})" if b.name else f"#{b.id}",
-                 "area": b.area, "height": b.height,
+                 "area": b.area, "height": b.height, "layer": b.layer,
                  "walls": material(b.id, "walls"), "roof": material(b.id, "roof"),
                  "stickers": [{"index": i, "name": st.name} for i, st in enumerate(self.stickers)
                               if st.building_id == b.id]}
                 for b in self.buildings]
-        others = [{"index": i, "name": st.name} for i, st in enumerate(self.stickers) if st.building_id not in ids]
-        return {"buildings": rows, "other_stickers": others}
+        models = [{"id": m.id, "name": m.name, "label": f"{m.name}  (model)", "layer": m.layer,
+                   "triangles": m.triangles,
+                   "stickers": [{"index": i, "name": st.name} for i, st in enumerate(self.stickers)
+                                if st.model_id == m.id]}
+                  for m in self.models]
+        others = [{"index": i, "name": st.name} for i, st in enumerate(self.stickers)
+                  if st.building_id not in ids and st.model_id not in mids]
+        return {"buildings": rows, "models": models, "other_stickers": others}
 
     def scene_objects(self) -> list:
         return self.model_objects() + self.sticker_objects()
@@ -567,11 +1274,7 @@ class Project:
         objs = self.scene_objects()
         if not objs:
             raise ValueError("Nothing to export yet.")
-        offset = self.offset if georeferenced else None
-        if Path(path).suffix.lower() == ".obj":
-            exp.export_obj(objs, path, offset=offset)
-        else:
-            exp.export_glb(objs, path, offset=offset)
+        exp.export_mesh(objs, path, offset=self.offset if georeferenced else None)
 
     def export_outlines(self, path):
         if not self.buildings:
@@ -583,8 +1286,10 @@ class Project:
 
     # ------------------------------------------------------------------ save / open
     def save(self, path):
+        """Save the project (zip, version 3): settings in project.json, images as PNG, each model's geometry
+        as models/model_<id>.npz, so the project does not need the original model files."""
         doc = {
-            "version": 2,
+            "version": PROJECT_VERSION,
             "source": self.source,
             "title": self.title,
             "up_axis": self.up_axis,
@@ -592,12 +1297,16 @@ class Project:
             "offset": self.offset.tolist(),
             "outline_params": asdict(self.outline_params),
             "buildings": [{"id": b.id, "wkt": b.polygon.wkt, "base_z": b.base_z, "roof_z": b.roof_z,
-                           "top_z": b.top_z, "name": b.name} for b in self.buildings],
+                           "top_z": b.top_z, "name": b.name, "layer": b.layer} for b in self.buildings],
             "built_3d": self.building_mesh is not None,
             "colors": {KIND_NAMES[k]: list(v) for k, v in self.colors.items()},
             "textures": {},
             "building_textures": {},
             "stickers": [],
+            "layers": [{"name": lay.name, "color": list(lay.color), "visible": lay.visible, "locked": lay.locked}
+                       for lay in self.layers],
+            "current_layer": self.current_layer,
+            "models": [],
         }
         with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
             written = {}
@@ -619,25 +1328,67 @@ class Project:
                 doc["stickers"].append({"name": st.name, "file": fn, "center": st.center.tolist(),
                                         "normal": st.normal.tolist(), "width": st.width, "height": st.height,
                                         "rotation": st.rotation, "opacity": st.opacity,
-                                        "two_sided": st.two_sided, "building_id": st.building_id})
+                                        "two_sided": st.two_sided, "building_id": st.building_id,
+                                        "model_id": st.model_id})
+
+            geometry, images = {}, {}  # copies share their parts: geometry and images are written once
+            for m in self.models:
+                key = tuple(id(p) for p in m.parts)
+                if key not in geometry:
+                    fn = f"models/model_{m.id}.npz"
+                    arrays, parts = {}, []
+                    for i, p in enumerate(m.parts):
+                        arrays[f"v{i}"] = np.asarray(p.vertices, float)
+                        arrays[f"f{i}"] = np.asarray(p.faces, np.int64)
+                        if p.uv is not None:
+                            arrays[f"uv{i}"] = np.asarray(p.uv, float)
+                        img = None
+                        if p.image is not None:
+                            if id(p.image) not in images:
+                                images[id(p.image)] = f"models/model_{m.id}_part{i}.png"
+                                z.writestr(images[id(p.image)], _png_bytes(np.asarray(p.image, np.uint8)))
+                            img = images[id(p.image)]
+                        parts.append({"name": p.name, "color": None if p.color is None else list(p.color),
+                                      "image": img})
+                    buf = io.BytesIO()
+                    np.savez_compressed(buf, **arrays)
+                    z.writestr(fn, buf.getvalue())
+                    geometry[key] = (fn, parts)
+                fn, parts = geometry[key]
+                doc["models"].append({"id": m.id, "name": m.name, "layer": m.layer, "source": m.source,
+                                      "color": None if m.color is None else list(m.color),
+                                      "matrix": np.asarray(m.matrix, float).tolist(), "file": fn, "parts": parts})
             z.writestr("project.json", json.dumps(doc, indent=1))
 
     @classmethod
     def open(cls, path):
+        """Open a project: version 3 (.ptsm) or an older .vynl file. In an old file whose source was a 3D model
+        file, that file comes in as a model where it was; a point cloud source is left out (the buildings stay)."""
         prj = cls()
         with zipfile.ZipFile(path) as z:
             doc = json.loads(z.read("project.json"))
-            if doc.get("source") and Path(doc["source"]).exists():
-                prj.load(doc["source"], doc.get("up_axis", "auto"), doc.get("bin_layout", "auto"))
-            prj.source = doc.get("source")
+            version = int(doc.get("version", 1))
+            src = doc.get("source")
+            src_ok = bool(src) and Path(src).exists()
+            legacy_model = None
+            if version >= 3:
+                if src_ok:  # the data file of an outlines-from-a-scan job
+                    prj.load(src, doc.get("up_axis", "auto"), doc.get("bin_layout", "auto"))
+            elif src_ok and Path(src).suffix.lower() in MODEL_EXTS:
+                legacy_model = src
+            prj.source = src
             prj.title = str(doc.get("title", "") or "")
+            prj.up_axis = doc.get("up_axis", "auto")
+            prj.bin_layout = doc.get("bin_layout", "auto")
             prj.offset = np.asarray(doc.get("offset", [0, 0, 0]), float)
             prj.outline_params = OutlineParams(**doc.get("outline_params", {}))
             prj.colors = {NAME_KINDS[k]: tuple(v) for k, v in doc.get("colors", {}).items()} or dict(DEFAULT_COLORS)
             prj.buildings = [Building(polygon=wkt.loads(b["wkt"]), base_z=b["base_z"], roof_z=b["roof_z"], id=b["id"],
-                                      top_z=b.get("top_z"), name=b.get("name", ""))
+                                      top_z=b.get("top_z"), name=b.get("name", ""),
+                                      layer=str(b.get("layer", DEFAULT_LAYER)))
                              for b in doc.get("buildings", [])]
-            prj.building_mesh = extrude_buildings(prj.buildings) if doc.get("built_3d") else None
+            built = doc.get("built_3d") or (version < 3 and bool(src) and legacy_model is None and bool(prj.buildings))
+            prj.building_mesh = extrude_buildings(prj.buildings) if built else None
 
             loaded = {}
 
@@ -650,11 +1401,68 @@ class Project:
                 prj.textures[k] = tex_from(t)
             for bid, overrides in doc.get("building_textures", {}).items():
                 prj.building_textures[int(bid)] = {k: tex_from(t) for k, t in overrides.items()}
+
+            prj.layers = [Layer(str(lay["name"]), tuple(lay.get("color", (120, 120, 120))),
+                                bool(lay.get("visible", True)), bool(lay.get("locked", False)))
+                          for lay in doc.get("layers", [])]
+            prj.models = prj._models_from(z, doc.get("models", []))
+            if legacy_model is not None:
+                prj._add_legacy_model(legacy_model, doc.get("up_axis", "auto"))
+            prj._tidy_layers(doc.get("current_layer", DEFAULT_LAYER))
+
             for s in doc.get("stickers", []):
                 st = Sticker(name=s["name"], image=_png_array(z.read(s["file"])), center=np.asarray(s["center"]),
                              normal=np.asarray(s["normal"]), width=s["width"], height=s["height"],
                              rotation=s["rotation"], opacity=s["opacity"], two_sided=s.get("two_sided", False),
-                             building_id=s.get("building_id"))
+                             building_id=s.get("building_id"), model_id=s.get("model_id"))
+                if legacy_model is not None and st.building_id is None and st.model_id is None:
+                    st.model_id = prj._model_at(st.center)
                 prj.stickers.append(st)
         prj._refresh_stickers()
         return prj
+
+    @staticmethod
+    def _models_from(z: zipfile.ZipFile, rows) -> list:
+        arrays, images, models = {}, {}, []
+        for r in rows:
+            fn = r["file"]
+            if fn not in arrays:
+                with np.load(io.BytesIO(z.read(fn))) as npz:
+                    data = {k: npz[k] for k in npz.files}
+                parts = []
+                for i, pinfo in enumerate(r.get("parts", [])):
+                    img = pinfo.get("image")
+                    if img and img not in images:
+                        images[img] = _png_array(z.read(img))
+                    parts.append(MeshPart(vertices=data[f"v{i}"], faces=data[f"f{i}"], uv=data.get(f"uv{i}"),
+                                          image=images.get(img) if img else None,
+                                          color=None if pinfo.get("color") is None else tuple(pinfo["color"]),
+                                          name=pinfo.get("name", f"part{i}")))
+                arrays[fn] = parts
+            models.append(ModelObject(id=int(r["id"]), name=str(r.get("name", "Model")), parts=list(arrays[fn]),
+                                      matrix=np.asarray(r["matrix"], float), layer=str(r.get("layer", DEFAULT_LAYER)),
+                                      source=str(r.get("source", "")),
+                                      color=None if r.get("color") is None else tuple(r["color"])))
+        return models
+
+    def _add_legacy_model(self, path, up_axis: str):
+        """An old project's mesh file, as a model with its original (file) coordinates so stickers line up."""
+        try:
+            data = load_mesh(path, up_axis)
+        except Exception:
+            return None
+        if not isinstance(data, MeshModel) or not data.parts:
+            return None
+        m = ModelObject(id=self._next_model_id(), name=self._unique_model_name(Path(path).stem),
+                        parts=list(data.parts), matrix=np.eye(4), layer=DEFAULT_LAYER, source=str(path))
+        self.models.append(m)
+        return m
+
+    def _tidy_layers(self, current: str):
+        """Layer "0" first, a layer for every layer name in use, a current layer that exists."""
+        if self.layer(DEFAULT_LAYER) is None:
+            self.layers.insert(0, Layer(DEFAULT_LAYER))
+        for name in [b.layer for b in self.buildings] + [m.layer for m in self.models]:
+            if self.layer(name) is None:
+                self.layers.append(Layer(name, self._next_layer_color()))
+        self.current_layer = current if self.layer(current) is not None else DEFAULT_LAYER

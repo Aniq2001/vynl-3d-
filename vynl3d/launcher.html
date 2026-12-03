@@ -207,16 +207,16 @@ body.offline main .btn, body.offline main .row { pointer-events: none; opacity: 
   <main>
     <section class="card hero">
       <div>
-        <h2>Building outlines from scans, then stickers and textures on the 3D buildings.</h2>
-        <p class="lead">Open a LAS, BIN or OBJ file, find the building outlines, build the 3D model and decorate its walls.</p>
+        <h2>Model buildings in 3D, bring in 3D models, and decorate them with stickers and textures.</h2>
+        <p class="lead">Draw with SketchUp-style tools or AutoCAD-style typed commands, import and export OBJ, STL, PLY, glTF, 3MF and more.</p>
         <div class="actions">
           <button class="btn primary big" id="start" type="button"><svg class="ico"><use href="#i-play"/></svg><span id="start-label">Start PostTerra SketchMapper</span></button>
-          <button class="btn big" id="open" type="button"><svg class="ico"><use href="#i-folder"/></svg>Open a file…</button>
+          <button class="btn big" id="open" type="button"><svg class="ico"><use href="#i-folder"/></svg>Open a project or model…</button>
         </div>
         <div class="app-status" id="app-status" role="status" aria-live="polite"></div>
         <div id="app-alert"></div>
       </div>
-      <svg class="hero-art" viewBox="40 52 175 152" role="img" aria-label="A scanned building turned into a 3D block with a sticker on its wall">
+      <svg class="hero-art" viewBox="40 52 175 152" role="img" aria-label="A 3D building block with a sticker on its wall">
         <g fill="var(--art-dots)">
           <circle cx="52" cy="160" r="1.6"/><circle cx="64" cy="172" r="1.6"/><circle cx="80" cy="182" r="1.6"/>
           <circle cx="98" cy="190" r="1.6"/><circle cx="120" cy="198" r="1.6"/><circle cx="150" cy="190" r="1.6"/>
@@ -248,7 +248,7 @@ body.offline main .btn, body.offline main .row { pointer-events: none; opacity: 
         <ul class="rows" id="recent"></ul>
       </section>
       <section class="card">
-        <div class="card-head"><h3>Try the demo data</h3><span class="muted small">Made on this PC</span></div>
+        <div class="card-head"><h3>Try a sample</h3><span class="muted small">Made on this PC</span></div>
         <ul class="rows" id="demos"></ul>
       </section>
     </div>
@@ -532,7 +532,7 @@ function renderRecent(s) {
         class: "row", type: "button", disabled: !f.exists, title: f.path,
         onclick: (e) => launch({ file: f.path }, e.currentTarget),
       },
-        h("span", { class: "tile" }, icon(f.kind === "Vynl project" ? "cube" : /point|scan|points/i.test(f.kind) ? "dots" : "file")),
+        h("span", { class: "tile" }, icon(/project/i.test(f.kind) ? "cube" : "file")),
         h("span", { style: "min-width:0" }, h("div", { class: "name", text: f.name }), h("div", { class: "sub", text: f.folder })),
         h("span", { class: "side" }, f.exists ? [f.kind, h("br"), size(f.size)] : "Not found")))));
   });
@@ -542,7 +542,7 @@ function renderDemos(s) {
   paint("demos", s.demos, () => {
     $("demos").replaceChildren(...s.demos.map((d) => h("li", {},
       h("button", { class: "row", type: "button", onclick: (e) => launch({ demo: d.kind }, e.currentTarget) },
-        h("span", { class: "tile" }, icon(d.kind === "obj" ? "cube" : "dots")),
+        h("span", { class: "tile" }, icon("cube")),
         h("span", { style: "min-width:0" },
           h("div", { class: "name" }, d.title + " ", h("span", { class: "chip", text: d.file })),
           h("div", { class: "sub", text: d.about })),
@@ -611,14 +611,14 @@ function renderChecks(s) {
       loadShot(T.selftest.finished);
     }
     const selfRow = checkRow("chk-selftest", { title: "Window self-test",
-      about: "Opens PostTerra SketchMapper and clicks through every step on the demo data by itself (about a minute).",
+      about: "Opens PostTerra SketchMapper and clicks through every tool and command by itself (about a minute).",
       ...selfView, extra: selfExtra,
       button: taskButton("selftest", T.selftest.state === "idle" ? "Run self-test" : "Run again",
         T.selftest.state === "running" || !setup.ok) });
 
     const tests = taskView(T.tests);
     const testRow = checkRow("chk-tests", { title: "Unit tests",
-      about: "Checks outline finding, stickers, saving, export and GitHub sync (about a minute).",
+      about: "Checks modelling, commands, layers, import and export, stickers and saving (about a minute).",
       ...tests,
       button: taskButton("tests", T.tests.state === "idle" ? "Run tests" : "Run again",
         T.tests.state === "running" || !setup.ok) });

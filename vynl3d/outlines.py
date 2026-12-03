@@ -26,6 +26,7 @@ class Building:
     id: int = 0
     top_z: float | None = None
     name: str = ""  # e.g. the outline's name in a CloudCompare file
+    layer: str = "0"  # the layer it is on (Project.layers)
 
     @property
     def height(self) -> float:

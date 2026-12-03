@@ -6,6 +6,7 @@ import os
 os.environ.setdefault("QT_API", "pyside6")
 
 import datetime as _dt
+import html
 import math
 import sys
 import tempfile
@@ -40,6 +41,7 @@ from .ui.toolrail import ToolRail
 from .ui.topbar import TopBar
 from .ui.viewbar import ViewBar
 from .ui.wallbar import WallBar
+from .ui.cadtools import CadTools, export_formats, model_exts, model_filter
 from .ui.present import PresentOverlay, present_subtitle
 from .ui.widgets import Fold, HintCard, OkCard, card, elide
 from .walls import ROOF as ON_ROOF
@@ -50,12 +52,10 @@ MAX_DISPLAY_POINTS = 3_000_000
 IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff", ".webp", ".gif"}
 _POINT_GLOBS = "*.las *.laz *.bin *.xyz *.pts"
 _MESH_GLOBS = "*.obj *.ply *.stl *.glb *.gltf *.off"
-# one filter for every Open dialog: projects and data files can be opened from either button
-OPEN_FILTER = (f"All supported files (*.vynl {_POINT_GLOBS} {_MESH_GLOBS});;"
-               "Vynl 3D project (*.vynl);;"
-               f"Point clouds, CloudCompare / Cloud Mapper BIN ({_POINT_GLOBS});;"
-               f"Meshes ({_MESH_GLOBS});;"
-               "All files (*)")
+PROJECT_EXTS = (".ptsm", ".vynl")  # .vynl: projects saved before the rename still open
+MODEL_EXTS = set(model_exts())
+# the Open dialog: projects, and 3D models (which are imported into the scene)
+OPEN_FILTER = ("PostTerra SketchMapper project (*.ptsm *.vynl);;" + model_filter())
 IMAGE_FILTER = "Images (*.png *.jpg *.jpeg *.bmp *.tif *.tiff *.webp *.gif)"
 
 CLASS_COLORS = np.full((256, 3), 170, np.uint8)
@@ -67,7 +67,7 @@ CLASS_COLORS[6] = (230, 80, 60)  # building
 CLASS_COLORS[9] = (60, 120, 220)  # water
 
 STEP_HINTS = {
-    "start": "Step 1 · Open a LAS / BIN / OBJ file, start an empty scene, or try the demo files",
+    "start": "Start · draw with Rectangle (R) or Polygon (L), import a 3D model (Ctrl+I), or type a command below",
     "loaded": "Step 2 · Buildings step → Find outlines",
     "outline_file": "Outlines loaded from the file as 3D blocks · Stickers step → add a sticker, "
                     "then click a wall",
@@ -76,8 +76,8 @@ STEP_HINTS = {
     "outline_file_empty": "No buildings could be made from the lines in this file",
     "outlines": "Step 2 · Check the outlines, delete the wrong ones, then Build 3D blocks",
     "built": "Step 2 · Check the heights and names, delete the wrong ones, then go on to Stickers",
-    "model": "Click a building or sticker to select it · draw and edit with the tool rail · decorate in the Stickers step",
-    "empty": "Empty scene · Rectangle (R) or Polygon (L) to draw a building, then Push/Pull (U) its roof",
+    "model": "Click a building or model to select it · edit with the tool rail or type commands below (HELP)",
+    "empty": "Empty scene · draw with Rectangle (R) or Polygon (L), import a 3D model (Ctrl+I), or type HELP below",
 }
 
 # (mode, tool rail label, shortcut, what it does). The same list drives the tool rail, the ☰ Tools menu and
@@ -302,7 +302,7 @@ class TextStickerDialog(QtWidgets.QDialog):
 
 
 # =========================================================================== main window
-class MainWindow(QtWidgets.QMainWindow):
+class MainWindow(CadTools, QtWidgets.QMainWindow):
     def __init__(self):
         super().__init__()
         self.setWindowTitle(APP_NAME)
@@ -342,6 +342,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self._plan_tri_cache = {}  # footprint WKB -> triangles, so redrawing the plan stays quick
         self._present_state = None  # what Present mode changed, to put back on leaving (None: not presenting)
         self._before = False  # Present's Before: plain buildings, no stickers
+        self._cad_state()
 
         central = QtWidgets.QWidget()
         lay = QtWidgets.QVBoxLayout(central)
@@ -398,6 +399,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.dock.dockLocationChanged.connect(self._sync_panel_actions)
         self._sync_panel_actions()
         self._build_view_bar()
+        self._init_cad()
         self.resizeDocks([self.dock, self.scene_dock], [340, 290], Qt.Horizontal)
         self.set_theme(self.theme_name)
 
@@ -432,7 +434,7 @@ class MainWindow(QtWidgets.QMainWindow):
     def _present_widgets(self):
         """What Present hides: the rail, both docks, the view bars, the wall bar, the step bar and the status bar."""
         return (self.dock, self.scene_dock, self.rail_bar, self.view_bar_widget, self.view_bar, self.wall_bar,
-                self.top_bar.step_bar, self.statusBar())
+                self.top_bar.step_bar, self.statusBar(), self.cmd_bar)
 
     def enter_present(self):
         """Show the design to a customer: one big 3D view on a sky, a title card and a few controls; clicks don't
@@ -605,7 +607,7 @@ class MainWindow(QtWidgets.QMainWindow):
         idle = self._drag is None
         self.undo_act.setEnabled(idle and self.project.can_undo)
         self.redo_act.setEnabled(idle and self.project.can_redo)
-        self.delete_act.setEnabled(not self.is_presenting and (bool(self._selected_building_ids())
+        self.delete_act.setEnabled(not self.is_presenting and (self._has_selection()
                                                                or self.current_sticker() is not None))
         self.refresh_steps()  # stickers, undo and redo change which steps are done
 
@@ -625,13 +627,10 @@ class MainWindow(QtWidgets.QMainWindow):
             self._step_key = key
             self.top_bar.step_bar.set_state(*key)
         self.summary_card.set_text(*buildings_summary(prj))
-        scan = prj.points_data is not None or prj.mesh_data is not None
-        self.find_btn.setVisible(scan)
-        self.find_fold.setVisible(scan)
-        self.build_btn.setText("Rebuild 3D blocks" if prj.building_mesh is not None else "Build 3D blocks")
+        self.find_btn.setVisible(False)  # no more scans to find outlines in
+        self.find_fold.setVisible(False)
         hints = {0: STEP_HINTS["start"],
-                 1: STEP_HINTS[("built" if prj.building_mesh is not None else "outlines") if prj.buildings
-                               else "loaded"]}
+                 1: STEP_HINTS["model" if prj.buildings or getattr(prj, "models", []) else "empty"]}
         item = self.library_panel.current()
         hints[2] = (f"Now click a wall to place {item.name}. Drag its corners to resize." if item is not None
                     else "Pick a sticker, then click a wall to place it.")
@@ -768,80 +767,74 @@ class MainWindow(QtWidgets.QMainWindow):
             v.addWidget(b)
 
     def _data_tab(self):
+        """Step 1 · Start: a new scene, a 3D model to import, a saved project, recent files."""
         w = QtWidgets.QWidget()
         v = QtWidgets.QVBoxLayout(w)
-        v.addWidget(self._heading("Open a file", "A point cloud (LAS, LAZ, BIN), a mesh (OBJ, PLY, GLB), a "
-                                                 "CloudCompare / Cloud Mapper outline file or a saved project."))
-        b = QtWidgets.QPushButton("Open file…")
+        v.addWidget(self._heading("Start a design", "Draw buildings, import 3D models (" +
+                                  ", ".join(e[1:].upper() for e in sorted(MODEL_EXTS)) +
+                                  ") and decorate them with stickers and materials."))
+        b = QtWidgets.QPushButton("Import 3D model…")
         b.setProperty("primary", True)
         b.setMinimumHeight(38)
         b.setCursor(Qt.PointingHandCursor)
-        b.clicked.connect(lambda: self.open_data())
+        b.setToolTip("Add a 3D model to the scene (Ctrl+I) · you can import several")
+        b.clicked.connect(lambda: self.import_model_dialog())
         v.addWidget(b)
         row = QtWidgets.QHBoxLayout()
         empty = QtWidgets.QPushButton("New empty scene")
         empty.clicked.connect(self.new_scene)
-        demo = QtWidgets.QPushButton("Generate demo files…")
-        demo.clicked.connect(self.generate_demo)
+        proj = QtWidgets.QPushButton("Open project…")
+        proj.clicked.connect(lambda: self.open_project())
         row.addWidget(empty)
-        row.addWidget(demo)
+        row.addWidget(proj)
         v.addLayout(row)
+        sample = QtWidgets.QPushButton("Add a sample model")
+        sample.setToolTip("Import a small block of sample buildings to try the tools on")
+        sample.clicked.connect(self.add_sample_model)
+        v.addWidget(sample)
 
         v.addWidget(self._label("Recent files"))
         self.recent_list = QtWidgets.QListWidget()
         self.recent_list.setMaximumHeight(150)
         self.recent_list.setToolTip("Click a file to open it again")
         self.recent_list.itemClicked.connect(self._open_recent)
-        self.recent_empty = QtWidgets.QLabel("Files you open appear here.")
+        self.recent_empty = QtWidgets.QLabel("Projects and models you open appear here.")
         self.recent_empty.setProperty("muted", True)
         v.addWidget(self.recent_list)
         v.addWidget(self.recent_empty)
         self._refresh_recent()
 
-        adv = QtWidgets.QWidget()
-        av = QtWidgets.QVBoxLayout(adv)
-        av.setContentsMargins(0, 0, 0, 0)
-        g = QtWidgets.QGroupBox("Import options")
-        f = QtWidgets.QFormLayout(g)
-        self.up_axis = QtWidgets.QComboBox()
-        self.up_axis.addItems(["Auto (OBJ/GLB: Y up, others: Z up)", "Z up", "Y up"])
-        self.up_axis.setToolTip("Which axis points to the sky in the mesh file.")
-        self.bin_layout = QtWidgets.QComboBox()
-        for label, key in [("Auto detect", "auto"), ("float32 X Y Z I (KITTI / Velodyne)", "xyzi_f4"),
-                           ("float32 X Y Z", "xyz_f4"), ("float64 X Y Z", "xyz_f8"), ("float64 X Y Z I", "xyzi_f8")]:
-            self.bin_layout.addItem(label, key)
-        self.bin_layout.setToolTip("For raw .bin scans. CloudCompare / Cloud Mapper .bin files (outlines, "
-                                   "meshes, clouds) are recognised automatically.")
-        f.addRow("Up axis", self.up_axis)
-        f.addRow(".bin layout", self.bin_layout)
-        av.addWidget(g)
-
-        self.info = QtWidgets.QLabel("No data loaded.")
+        v.addWidget(Fold("Import options", self._build_import_options()))
+        self.info = QtWidgets.QLabel()
         self.info.setWordWrap(True)
         self.info.setTextFormat(Qt.RichText)
-        v.addWidget(self._label("This file"))
+        v.addWidget(self._label("This design"))
         v.addWidget(card(self.info))
-
-        g = QtWidgets.QGroupBox("Point display")
-        f = QtWidgets.QFormLayout(g)
-        self.color_mode = QtWidgets.QComboBox()
-        self.color_mode.addItems(["RGB", "Elevation", "Classification"])
-        self.color_mode.currentIndexChanged.connect(lambda *_: self.render_points())
-        self.point_size = QtWidgets.QSpinBox()
-        self.point_size.setRange(1, 12)
-        self.point_size.setValue(2)
-        self.point_size.valueChanged.connect(self._point_size_changed)
-        self.show_points = QtWidgets.QCheckBox("Show points")
-        self.show_points.setChecked(True)
-        self.show_points.toggled.connect(self._toggle_points)
-        f.addRow("Colour by", self.color_mode)
-        f.addRow("Point size", self.point_size)
-        f.addRow(self.show_points)
-        av.addWidget(g)
-        v.addWidget(Fold("Advanced", adv))
+        self._legacy_controls()
         v.addStretch(1)
-        self._page_end(v, 0, "Buildings")
+        self._page_end(v, 0, "Model")
         return w
+
+    def _legacy_controls(self):
+        """Point-cloud settings are gone from the app; hidden stand-ins until the code that reads them goes."""
+        self.bin_layout = QtWidgets.QComboBox(self)
+        self.bin_layout.addItem("Auto detect", "auto")
+        self.color_mode = QtWidgets.QComboBox(self)
+        self.color_mode.addItems(["RGB", "Elevation", "Classification"])
+        self.point_size = QtWidgets.QSpinBox(self)
+        self.point_size.setValue(2)
+        self.show_points = QtWidgets.QCheckBox(self)
+        self.show_points.setChecked(True)
+        for wdg in (self.bin_layout, self.color_mode, self.point_size, self.show_points):
+            wdg.hide()
+
+    def add_sample_model(self):
+        """Import the sample block of buildings (written to the app's data folder the first time)."""
+        path = store.app_data_dir() / "samples" / "sample_buildings.obj"
+        if not path.exists():
+            self._guard(demo_data.write_demo_obj, path)
+        if path.exists():
+            self.import_model_dialog(str(path))
 
     def _refresh_recent(self):
         self.recent_list.clear()
@@ -859,7 +852,7 @@ class MainWindow(QtWidgets.QMainWindow):
     def _open_recent(self, item):
         path = item.data(Qt.UserRole)
         if path:
-            (self.open_project if Path(path).suffix.lower() == ".vynl" else self.open_data)(path)
+            self.open_data(path)
 
     def _remember_file(self, path):
         store.add_recent_file(path)
@@ -868,8 +861,8 @@ class MainWindow(QtWidgets.QMainWindow):
     def _outline_tab(self):
         w = QtWidgets.QWidget()
         v = QtWidgets.QVBoxLayout(w)
-        v.addWidget(self._heading("Check your buildings", "Click a building in the 3D view or the Scene list to "
-                                                          "check its height, rename it or fix it."))
+        v.addWidget(self._heading("Model", "Draw buildings with the tool rail or typed commands, import 3D "
+                                           "models and keep them on layers. Click something to select it."))
         self.summary_card = OkCard()
         v.addWidget(self.summary_card)
 
@@ -902,6 +895,7 @@ class MainWindow(QtWidgets.QMainWindow):
         row.addWidget(self.hide_bld)
         bv.addLayout(row)
         v.addWidget(box)
+        v.addWidget(self._build_model_box())
 
         row = QtWidgets.QHBoxLayout()
         self.build_btn = QtWidgets.QPushButton("Build 3D blocks")
@@ -911,8 +905,10 @@ class MainWindow(QtWidgets.QMainWindow):
         self.unbuild_btn.clicked.connect(self.clear_3d)
         row.addWidget(self.build_btn, 2)
         row.addWidget(self.unbuild_btn, 1)
+        self.build_btn.hide()  # drawn and imported things are 3D from the start
+        self.unbuild_btn.hide()
         v.addLayout(row)
-        self.show_outlines = QtWidgets.QCheckBox("Show outlines")
+        self.show_outlines = QtWidgets.QCheckBox("Show edges")
         self.show_outlines.setChecked(True)
         self.show_outlines.toggled.connect(lambda *_: self.render_outlines())
         v.addWidget(self.show_outlines)
@@ -970,6 +966,8 @@ class MainWindow(QtWidgets.QMainWindow):
         av.addWidget(g)
         self.find_fold = Fold("Advanced: find outlines in a scan", adv)
         v.addWidget(self.find_fold)
+
+        v.addWidget(self._build_layers_box())
 
         # the selection list behind the Scene tree: kept for selection, not shown
         self.bld_list = QtWidgets.QListWidget()
@@ -1090,7 +1088,8 @@ class MainWindow(QtWidgets.QMainWindow):
     def _export_tab(self):
         w = QtWidgets.QWidget()
         v = QtWidgets.QVBoxLayout(w)
-        v.addWidget(self._heading("Export", "Save the outlines, the decorated 3D model, a picture or the project."))
+        v.addWidget(self._heading("Export", "Save the 3D model in the format you need, the footprints as a 2D "
+                                            "plan, a picture or the project."))
 
         def group(title, buttons, extra=None):
             parts = [self._label(title)]
@@ -1102,16 +1101,17 @@ class MainWindow(QtWidgets.QMainWindow):
                 parts.append(b)
             v.addWidget(card(*parts))
 
-        group("Building outlines (2D, real-world coordinates)",
-              [("GeoJSON… (QGIS, ArcGIS, web maps)", lambda: self.export_outlines(".geojson")),
-               ("DXF… (AutoCAD, CAD tools)", lambda: self.export_outlines(".dxf"))])
         self.georef = QtWidgets.QCheckBox("Use real-world coordinates (otherwise centred near 0,0)")
-        group("3D model with stickers & textures",
-              [("GLB… (Blender, web, SketchUp, Windows 3D Viewer)", lambda: self.export_3d(".glb")),
-               ("OBJ + MTL + PNG…", lambda: self.export_3d(".obj"))], extra=self.georef)
+        self.georef.hide()  # only projects saved from scans have real-world coordinates
+        group("3D model: buildings, models, stickers and textures",
+              [(f"{label} (*{ext})…", lambda _=False, e=ext: self.export_model_dialog(e))
+               for ext, label in export_formats().items()], extra=self.georef)
+        group("Footprints (2D plan)",
+              [("DXF… (CAD programs)", lambda: self.export_outlines(".dxf")),
+               ("GeoJSON… (maps and GIS)", lambda: self.export_outlines(".geojson"))])
         group("Picture", [("Save screenshot…", self.save_screenshot)])
-        group("Project (outlines, stickers, materials)",
-              [("Save project…", self.save_project), ("Open project…", self.open_project)])
+        group("Project (everything, to keep working later)",
+              [("Save project…", self.save_project), ("Open project…", lambda: self.open_project())])
         v.addStretch(1)
         return w
 
@@ -1228,11 +1228,13 @@ class MainWindow(QtWidgets.QMainWindow):
         mb = self.main_menu = QtWidgets.QMenu("Menu", self)
         m = mb.addMenu("&File")
         m.addAction("New empty scene", self.new_scene, QtGui.QKeySequence.New)
-        m.addAction("Open…", lambda: self.open_data(), QtGui.QKeySequence.Open)
-        m.addAction("Open project…", self.open_project)
+        m.addAction("Open project…", lambda: self.open_project(), QtGui.QKeySequence.Open)
         m.addAction("Save project…", self.save_project, QtGui.QKeySequence.Save)
         m.addSeparator()
-        m.addAction("Generate demo files…", self.generate_demo)
+        m.addAction("Import 3D model…", lambda: self.import_model_dialog(), QtGui.QKeySequence("Ctrl+I"))
+        m.addAction("Export 3D model…", lambda: self.export_model_dialog(), QtGui.QKeySequence("Ctrl+E"))
+        m.addAction("Add a sample model", self.add_sample_model)
+        m.addSeparator()
         m.addAction("Save screenshot…", self.save_screenshot)
         m.addSeparator()
         m.addAction("Quit", self.close, QtGui.QKeySequence.Quit)
@@ -1244,6 +1246,9 @@ class MainWindow(QtWidgets.QMainWindow):
         m = mb.addMenu("&Tools")
         for mode, _label, _key, _tip in TOOLS:
             m.addAction(self.tool_actions[mode])
+        m.addSeparator()
+        m.addAction("Command line (or press Space in the 3D view)", lambda: self.focus_command_line())
+        m.addAction("List the commands", lambda: self.run_command("help"))
         m = mb.addMenu("&View")
         m.addAction("Reset view", self.reset_view, QtGui.QKeySequence(Qt.Key_Home))
         m.addAction("Present to a customer (F5)", self.enter_present)
@@ -1273,8 +1278,7 @@ class MainWindow(QtWidgets.QMainWindow):
         panels.addSeparator()
         panels.addAction(self.scene_dock.toggleViewAction())
         panels.addAction(self.dock.toggleViewAction())
-        m.addAction("Toggle points", lambda: self.show_points.toggle(), "P")
-        m.addAction("Toggle outlines", lambda: self.show_outlines.toggle(), "O")
+        m.addAction("Toggle edges", lambda: self.show_outlines.toggle(), "O")
         self.show_ground = QtGui.QAction("Ground and grid", self, checkable=True, checked=True)
         self.show_ground.toggled.connect(lambda *_: self.render_ground())
         m.addAction(self.show_ground)
@@ -1508,15 +1512,14 @@ class MainWindow(QtWidgets.QMainWindow):
         if self.is_presenting:
             self.leave_present()
         if path is None:
-            path = self._ask_open_path("Open file")
-            if not path:
-                return
-        if Path(path).suffix.lower() == ".vynl":
+            return self.open_project()
+        ext = Path(path).suffix.lower()
+        if ext in PROJECT_EXTS:
             return self.open_project(path)
-        up = {0: "auto", 1: "z", 2: "y"}[self.up_axis.currentIndex()]
-        layout = self.bin_layout.currentData()
-        self.run_task(f"Loading {Path(path).name}…", lambda: load_file(path, up_axis=up, bin_layout=layout),
-                      lambda data: self._data_loaded(data, path, up, layout))
+        if ext in MODEL_EXTS:
+            return self.import_model_dialog(path)
+        return self.error(f"{APP_NAME} opens 3D models ({', '.join(e[1:].upper() for e in sorted(MODEL_EXTS))}) "
+                          "and projects (.ptsm). Point clouds such as LAS and BIN are not supported.")
 
     def _data_loaded(self, data, path, up, layout):
         prj = self.project
@@ -1551,42 +1554,19 @@ class MainWindow(QtWidgets.QMainWindow):
             self.statusBar().showMessage(f"{len(prj.buildings)} building block(s) from {data.layout} outlines")
 
     def _update_info(self):
+        """The "This design" card on the Start page."""
         prj = self.project
-        d = prj.data
-        if d is None:
-            self.info.setText("No data loaded.")
+        models = getattr(prj, "models", [])
+        if not prj.buildings and not models:
+            self.info.setText("<b>Empty scene</b><br>Draw buildings with Rectangle or Polygon, or import a 3D model.")
             return
-        name = Path(prj.source).name
-        if isinstance(d, OutlineFile):
-            pts = np.vstack([p.points for p in d.lines]) if d.lines else np.zeros((0, 3))
-            kind = (f"Saved outlines ({d.layout or 'not recognised'}) · {len(d.lines)} lines → "
-                    f"{len(d.buildings)} building block(s)")
-            extra = []
-            if d.cloud is not None:
-                extra.append(f"Scan: {len(d.cloud.points):,} points")
-            if d.mesh is not None:
-                textured = sum(1 for p in d.mesh.parts if p.image is not None)
-                extra.append(f"Mesh: {sum(len(p.faces) for p in d.mesh.parts):,} triangles, "
-                             f"{textured} textured part(s)")
-        elif isinstance(d, PointCloud):
-            pts = d.points
-            kind = f"Point cloud · {len(pts):,} points"
-            extra = []
-            if d.classification is not None:
-                cls, cnt = np.unique(d.classification, return_counts=True)
-                extra.append("Classes: " + ", ".join(f"{c}: {n:,}" for c, n in zip(cls, cnt)))
-            extra.append("Colours: yes" if d.colors is not None else "Colours: no")
-            if len(pts) > MAX_DISPLAY_POINTS:
-                extra.append(f"Showing every {int(np.ceil(len(pts) / MAX_DISPLAY_POINTS))}th point")
-        else:
-            pts, faces = d.combined()
-            textured = sum(1 for p in d.parts if p.image is not None)
-            kind = f"Mesh · {len(faces):,} triangles · {len(d.parts)} part(s), {textured} textured"
-            extra = []
-        ext = pts.max(0) - pts.min(0) if len(pts) else np.zeros(3)
-        lines = [f"<b>{name}</b>", kind, f"Size: {ext[0]:.1f} × {ext[1]:.1f} × {ext[2]:.1f} m", *extra]
-        if np.any(d.offset):
-            lines.append(f"Recentred by ({d.offset[0]:,.0f}, {d.offset[1]:,.0f}) — exports can restore it")
+        lines = [f"<b>{html.escape(prj.display_title)}</b>",
+                 f"{len(prj.buildings)} building(s) · {len(models)} model(s) · {len(prj.stickers)} sticker(s)"]
+        if models:
+            lines.append(f"{sum(len(p.faces) for m in models for p in m.parts):,} triangles in the models")
+        layers = getattr(prj, "layers", [])
+        if len(layers) > 1:
+            lines.append(f"{len(layers)} layers · current: {html.escape(prj.current_layer)}")
         self.info.setText("<br>".join(lines))
 
     def generate_demo(self):
@@ -1652,7 +1632,8 @@ class MainWindow(QtWidgets.QMainWindow):
         for a in self.model_actors:
             self.plotter.remove_actor(a, render=False)
         self.model_actors = []
-        self.model_objs = self.project.model_objects(hidden=self.hidden_ids, plain=self._before)
+        self.model_objs = self.project.model_objects(hidden=self.hidden_ids, plain=self._before,
+                                                     hidden_models=self.hidden_models)
         for i, o in enumerate(self.model_objs):
             mesh = poly_mesh(o.vertices, o.faces, o.uv if o.image is not None else None)
             common = dict(name=f"model_{i}", reset_camera=False, smooth_shading=False, ambient=0.25, diffuse=0.85)
@@ -1666,6 +1647,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.render_shadows(render=False)
         self.plotter.render()
         self._tree_timer.start()
+        self._cad_model_changed()
 
     def render_ground(self, render=True):
         """Ground plane + 5 m grid under the model (hidden while scan points are shown)."""
@@ -1673,14 +1655,17 @@ class MainWindow(QtWidgets.QMainWindow):
             self.plotter.remove_actor(name, render=False)
         prj = self.project
         points_visible = self.points_actor is not None and self.show_points.isChecked()
-        if not self.show_ground.isChecked() or points_visible or (prj.building_mesh is None and not prj.is_mesh):
+        if not self.show_ground.isChecked() or points_visible:
             if render:
                 self.plotter.render()
             return
         pts = [np.asarray(b.polygon.exterior.coords) for b in prj.buildings]
         if prj.is_mesh:
             pts.append(prj.data.combined()[0][:, :2])
-        xy = np.vstack(pts)[:, :2] if pts else np.zeros((1, 2))
+        for m in getattr(prj, "models", []):
+            lo, hi = m.bounds()
+            pts.append(np.array([lo[:2], hi[:2]]))
+        xy = np.vstack([p[:, :2] for p in pts]) if pts else np.zeros((1, 2))
         lo, hi = xy.min(axis=0), xy.max(axis=0)
         size = max(60.0, float((hi - lo).max()) * 2.5)
         cx, cy = (lo + hi) / 2
@@ -1727,9 +1712,22 @@ class MainWindow(QtWidgets.QMainWindow):
                                                        line_width=2, pickable=False, name="outlines",
                                                        reset_camera=False, lighting=False)
         elif blds and self.show_outlines.isChecked():
-            self.outline_actor = self.plotter.add_mesh(lines_mesh(self._outline_polylines(blds)), color=vs.outline,
-                                                       line_width=2, pickable=False, name="outlines",
-                                                       reset_camera=False, lighting=False)
+            on_hidden_layers = self._hidden_now()[0]
+            default = np.array(QtGui.QColor(vs.outline).getRgbF()[:3])
+            polys, cols = [], []
+            for b in blds:
+                if b.id in on_hidden_layers:
+                    continue
+                pl = self._outline_polylines([b])
+                c = self._layer_outline_colour(getattr(b, "layer", "0"))
+                polys += pl
+                cols += [np.tile(default if c is None else c, (len(p), 1)) for p in pl]
+            if polys:
+                mesh = lines_mesh(polys)
+                mesh["rgb"] = (np.vstack(cols) * 255).astype(np.uint8)
+                self.outline_actor = self.plotter.add_mesh(mesh, scalars="rgb", rgb=True, line_width=2,
+                                                           pickable=False, name="outlines", reset_camera=False,
+                                                           lighting=False)
         sel = set(self._selected_building_ids())
         hb = [b for b in blds if b.id in sel]
         if hb:  # selected buildings are always shown, even with outlines hidden
@@ -2427,8 +2425,9 @@ class MainWindow(QtWidgets.QMainWindow):
             tree.addTopLevelItem(it)
             it.setExpanded(row["id"] in expanded)
             it.setSelected(row["id"] in selected)
+        self._add_model_tree_items(tree, out)
         if out["other_stickers"]:
-            g = QtWidgets.QTreeWidgetItem(["Stickers on the scan / mesh", ""])
+            g = QtWidgets.QTreeWidgetItem(["Other stickers", ""])
             g.setData(0, Qt.UserRole, ("group", None))
             g.setFlags(Qt.ItemIsEnabled)
             for s in out["other_stickers"]:
@@ -2446,17 +2445,20 @@ class MainWindow(QtWidgets.QMainWindow):
             return
         keys = [self._tree_key(it) for it in self.scene_tree.selectedItems()]
         bids = [k for kind, k in keys if kind == "building"]
+        mids = [k for kind, k in keys if kind == "model"]
         stickers = [k for kind, k in keys if kind == "sticker"]
         self._tree_busy = True
         try:
             if stickers:
                 self.placed_list.setCurrentRow(stickers[-1])
-            if bids or not stickers:
+            if bids or mids or not stickers:
                 self.bld_list.clearSelection()
                 for i in range(self.bld_list.count()):
                     item = self.bld_list.item(i)
                     if item.data(Qt.UserRole) in bids:
                         item.setSelected(True)
+                self.selected_models = set(mids)
+                self._model_selection_changed()
         finally:
             self._tree_busy = False
 
@@ -2469,7 +2471,8 @@ class MainWindow(QtWidgets.QMainWindow):
             self.scene_tree.blockSignals(True)
             for it in self._tree_items():
                 kind, key = self._tree_key(it)
-                it.setSelected((kind == "building" and key in selected) or (kind == "sticker" and key == current))
+                it.setSelected((kind == "building" and key in selected) or (kind == "sticker" and key == current)
+                               or (kind == "model" and key in self.selected_models))
             self.scene_tree.blockSignals(False)
             self.scene_tree.viewport().update()
         finally:
@@ -2477,6 +2480,8 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def _tree_item_changed(self, item, _column):
         kind, bid = self._tree_key(item)
+        if kind == "model":
+            return self._model_tree_item_changed(item, bid)
         b = self.project.building(bid) if kind == "building" else None
         if b is None:
             return
@@ -2529,6 +2534,14 @@ class MainWindow(QtWidgets.QMainWindow):
                 menu.addAction("Rename", lambda: self.scene_tree.editItem(item, 0))
             menu.addSeparator()
             menu.addAction("Delete building", lambda: (self._select_building(bid), self.delete_buildings()))
+        elif kind == "model":
+            mid = key
+            menu.addAction("Zoom to", lambda: (self._select_model(mid), self.zoom_to_selection()))
+            menu.addAction("Show" if mid in self.hidden_models else "Hide",
+                           lambda: (self.set_model_hidden(mid, mid not in self.hidden_models), self._tree_timer.start()))
+            menu.addAction("Rename", lambda: self.scene_tree.editItem(item, 0))
+            menu.addSeparator()
+            menu.addAction("Delete model", lambda: self.delete_items([], [mid]))
         elif kind == "sticker":
             menu.addAction("Delete sticker", lambda: (self.placed_list.setCurrentRow(key), self.delete_sticker()))
         if self.hidden_ids:
@@ -2732,6 +2745,8 @@ class MainWindow(QtWidgets.QMainWindow):
         if self.is_presenting:
             return
         self._cancel_drawing()
+        if self.command_running:  # picking another tool stops a typed command
+            self.cancel_command()
         self.click_mode = mode
         act = self.tool_actions.get(mode)
         if act is not None and not act.isChecked():
@@ -2743,7 +2758,7 @@ class MainWindow(QtWidgets.QMainWindow):
             self._hint("model" if prj.target_mesh() is not None else ("empty" if prj.data is None and
                                                                       prj.building_mesh is not None else "start"))
         elif mode in MODEL_TOOLS and self.project.target_mesh() is None:
-            self._hint("This tool works on 3D buildings: draw one, or Buildings step → Build 3D blocks")
+            self._hint("This tool works on buildings and models: draw a building or import a model first")
         else:
             self._hint(mode)
         self._refresh_sections()
@@ -2849,8 +2864,10 @@ class MainWindow(QtWidgets.QMainWindow):
         if self._drag is not None:
             self._drag_update(x, y)
             self._abort("move")
-        elif self._draw_pts or self._tape_start is not None:
+            return
+        if self._draw_pts or self._tape_start is not None:
             self._update_preview(x, y)
+        self._cad_mouse_move(x, y)
 
     def _on_left_release(self, obj, _event):
         """Release seen by the interactor: ends drags (the camera never had the mouse then)."""
@@ -2924,11 +2941,15 @@ class MainWindow(QtWidgets.QMainWindow):
         if hit is None:
             return None
         actor, cell, pos, n = hit
-        bid, addr = None, _addr(actor)
+        bid, mid, addr = None, None, _addr(actor)
         for a, obj in zip(self.model_actors, self.model_objs):
-            if _addr(a) == addr and obj.building_ids is not None and 0 <= cell < len(obj.building_ids):
+            if _addr(a) != addr:
+                continue
+            if obj.building_ids is not None and 0 <= cell < len(obj.building_ids):
                 bid = int(obj.building_ids[cell])
-        return {"bid": bid, "pos": pos, "normal": n}
+            if getattr(obj, "model_id", None) is not None:
+                mid = int(obj.model_id)
+        return {"bid": bid, "mid": mid, "pos": pos, "normal": n}
 
     def _footprint_at(self, xy):
         """The visible building whose footprint holds the point (the smallest one, e.g. a tower on a roof)."""
@@ -3009,6 +3030,8 @@ class MainWindow(QtWidgets.QMainWindow):
         mode = self.click_mode
         if mode == "present":
             return False
+        if self._cad_click(x, y, ctrl):  # a running command takes the click
+            return True
         if self._in_plan(x, y):
             if mode in ("pushpull", "paint", "place", "move"):
                 self._hint("Use the 3D view for this tool")
@@ -3022,7 +3045,7 @@ class MainWindow(QtWidgets.QMainWindow):
         if mode == "tape":
             return self._tape_click(x, y)
         if mode in MODEL_TOOLS and not self.model_actors:
-            self._hint("This tool works on 3D buildings: draw one, or Buildings step → Build 3D blocks")
+            self._hint("This tool works on buildings and models: draw a building or import a model first")
             return False
         if mode == "place":
             hit = self._surface_hit(x, y)
@@ -3033,12 +3056,19 @@ class MainWindow(QtWidgets.QMainWindow):
         if st is not None:
             self._select_sticker(st)
             return True
-        bid = self._building_at(x, y)
+        hit = self._model_hit(x, y)
+        if hit is not None and hit.get("mid") is not None:
+            self._select_model(hit["mid"], toggle=ctrl)
+            return True
+        bid = None if hit is None else hit["bid"]
         if bid is not None:
+            if not ctrl:
+                self._clear_model_selection()
             self._select_building(bid, toggle=ctrl)
             return True
         if mode == "select" and not ctrl:
             self.bld_list.clearSelection()
+            self._clear_model_selection()
         return False
 
     def _select_sticker(self, st):
@@ -3062,10 +3092,15 @@ class MainWindow(QtWidgets.QMainWindow):
         p = self._ground_point(x, y)
         if p is None:
             return False
-        xy = self._snap_xy(p[:2])
+        base = np.array([*self._draw_pts[0], p[2]]) if self._draw_pts else None
+        return self._rect_xy(self._cad_xy(p[:2], base, (x, y))[0])
+
+    def _rect_xy(self, xy):
+        """A corner of the Rectangle tool, clicked or typed in the command line."""
+        xy = np.asarray(xy, float)[:2]
         if not self._draw_pts:
             self._draw_pts = [xy]
-            self._hint("Click the opposite corner · Esc cancels")
+            self._hint("Click or type the opposite corner (e.g. @12,8) · Esc cancels")
             return True
         poly = rectangle(self._draw_pts[0], xy)
         self._cancel_drawing()
@@ -3075,18 +3110,29 @@ class MainWindow(QtWidgets.QMainWindow):
         p = self._ground_point(x, y)
         if p is None:
             return False
-        xy = self._snap_xy(p[:2])
+        base = np.array([*self._draw_pts[-1], p[2]]) if self._draw_pts else None
+        if not self._poly_xy(self._cad_xy(p[:2], base, (x, y))[0]):
+            return False
+        self._update_preview(x, y)
+        return True
+
+    def _poly_xy(self, xy):
+        """A corner of the Polygon tool, clicked or typed in the command line."""
+        xy = np.asarray(xy, float)[:2]
         pts = self._draw_pts
         if len(pts) >= 3 and np.linalg.norm(xy - pts[0]) <= max(0.3, self._snap_step()):
             return self.finish_polygon()
         if pts and np.linalg.norm(xy - pts[-1]) < 1e-6:
             return False
         pts.append(xy)
-        self._update_preview(x, y)
-        self._hint(f"{len(pts)} corner(s) · click the first corner or press Enter to finish · Esc cancels")
+        self._hint(f"{len(pts)} corner(s) · click or type the next (e.g. @6<90) · click the first corner or press "
+                   "Enter to finish · Esc cancels")
         return True
 
     def finish_polygon(self):
+        if self.command_running:  # Enter also answers a running command (e.g. ends a selection)
+            self._cmd_submit("")
+            return True
         if self.click_mode != "poly" or len(self._draw_pts) < 3:
             return False
         poly = Polygon(self._draw_pts).buffer(0)
@@ -3114,6 +3160,9 @@ class MainWindow(QtWidgets.QMainWindow):
         self._refresh_placed_list(select=row if 0 <= row < len(self.project.stickers) else None)
         self.render_outlines()
         self._sync_enabled()
+        self._update_info()
+        self._refresh_layers()
+        self._model_selection_changed()
 
     def _cancel_drawing(self):
         self._draw_pts, self._tape_start = [], None
@@ -3140,7 +3189,8 @@ class MainWindow(QtWidgets.QMainWindow):
         if p is None or not self._draw_pts:
             return
         z = p[2] + 0.05
-        cur = self._snap_xy(p[:2])
+        anchor = self._draw_pts[0] if self.click_mode == "rect" else self._draw_pts[-1]
+        cur = self._cad_xy(p[:2], np.array([*anchor, p[2]]), (x, y))[0]
         first = self._draw_pts[0]
         if self.click_mode == "rect":
             r = np.asarray(rectangle(first, cur).exterior.coords)[:, :2]
@@ -3158,9 +3208,13 @@ class MainWindow(QtWidgets.QMainWindow):
         return hit[2] if hit is not None else self._ground_point(x, y)
 
     def _tape_click(self, x, y):
-        p = self._tape_point(x, y)
+        return self._tape_at(self._tape_point(x, y))
+
+    def _tape_at(self, p):
+        """A point of the Measure tool, clicked or typed in the command line."""
         if p is None:
             return False
+        p = np.asarray(p, float)
         if self._tape_start is None:
             self._tape_start = p
             self._hint("Click the second point · Esc cancels")
@@ -3211,8 +3265,18 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def _paint_click(self, x, y):
         hit = self._model_hit(x, y)
+        if hit is not None and hit.get("mid") is not None:  # models take the material's colour
+            mat = self._current_material()
+            if mat is None:
+                self.error("Choose a material first (Stickers step → Surface material).")
+                return False
+            rgb = tuple(int(c) for c in np.asarray(mat[1])[..., :3].reshape(-1, 3).mean(axis=0))
+            self.project.set_model_color(hit["mid"], rgb)
+            self.render_model()
+            self.statusBar().showMessage(f"Painted the model in the colour of {mat[0]} (Ctrl+Z to undo)")
+            return True
         if hit is None or hit["bid"] is None:
-            self._hint("Click a wall or roof of a 3D building")
+            self._hint("Click a wall or roof of a building, or a model")
             return False
         mat = self._current_material()
         if mat is None:
@@ -3234,7 +3298,11 @@ class MainWindow(QtWidgets.QMainWindow):
         if self.click_mode == "move":
             return self._begin_sticker_drag(x, y)
         hit = self._model_hit(x, y)
-        if hit is None or hit["bid"] is None:
+        if hit is None:
+            return False
+        if self.click_mode in ("movebld", "rotatebld"):
+            return self._begin_item_drag(hit)
+        if hit["bid"] is None:
             return False
         bid, pos, n = hit["bid"], hit["pos"], hit["normal"]
         b = self.project.building(bid)
@@ -3290,14 +3358,17 @@ class MainWindow(QtWidgets.QMainWindow):
                     return
                 if d["kind"] == "move":
                     dx, dy = snap(p[0] - d["pos"][0]), snap(p[1] - d["pos"][1])
-                    prj.move_buildings(d["ids"], dx, dy, checkpoint=False, base=d["base"])
+                    if self.ortho_on:  # only along X or along Y
+                        dx, dy = (dx, 0.0) if abs(dx) >= abs(dy) else (0.0, dy)
+                    prj.move_items(d["ids"], d.get("mids", []), dx, dy, checkpoint=False, base=d["base"])
                     msg = f"Moved {math.hypot(dx, dy):.2f} m"
                 else:
                     a = math.degrees(math.atan2(p[1] - d["origin"][1], p[0] - d["origin"][0]) - d["a0"])
                     a = (a + 180.0) % 360.0 - 180.0
                     if step:
                         a = round(a / 15.0) * 15.0
-                    prj.rotate_buildings(d["ids"], a, origin=d["origin"], checkpoint=False, base=d["base"])
+                    prj.rotate_items(d["ids"], d.get("mids", []), a, origin=tuple(d["origin"]), checkpoint=False,
+                                     base=d["base"])
                     msg = f"Turned {a:.0f}°"
         except ValueError as e:
             self.statusBar().showMessage(str(e))
@@ -3306,6 +3377,34 @@ class MainWindow(QtWidgets.QMainWindow):
         self.render_stickers()
         self.render_outlines()
         self.statusBar().showMessage(msg)
+
+    def _begin_item_drag(self, hit):
+        """Move / Rotate tools: drag the selection (buildings and models together), or just what was pressed."""
+        bids, mids = self._selection()
+        bid, mid = hit.get("bid"), hit.get("mid")
+        if mid is not None and mid not in mids:
+            self._select_model(mid)
+            bids, mids = [], [mid]
+        elif mid is None and bid is not None and bid not in bids:
+            self._clear_model_selection()
+            self._select_building(bid)
+            bids, mids = [bid], []
+        if not bids and not mids:
+            return False
+        lo, hi = np.full(2, np.inf), np.full(2, -np.inf)
+        for i in bids:
+            x0, y0, x1, y1 = self.project.building(i).polygon.bounds
+            lo, hi = np.minimum(lo, (x0, y0)), np.maximum(hi, (x1, y1))
+        for i in mids:
+            a, b = self.project.model(i).bounds()
+            lo, hi = np.minimum(lo, a[:2]), np.maximum(hi, b[:2])
+        ctr, pos = (lo + hi) / 2, hit["pos"]
+        self.project.checkpoint()
+        self._drag = {"kind": "move" if self.click_mode == "movebld" else "rotate", "ids": list(bids),
+                      "mids": list(mids), "pos": pos, "origin": ctr,
+                      "a0": math.atan2(pos[1] - ctr[1], pos[0] - ctr[0]),
+                      "base": self.project.item_pose(list(bids), list(mids))}
+        return True
 
     def _end_drag(self):
         d, self._drag = self._drag, None
@@ -3346,8 +3445,8 @@ class MainWindow(QtWidgets.QMainWindow):
         """Delete key: the sticker selected in its list, else the selected buildings, else the sticker."""
         if self.placed_list.hasFocus() and self.current_sticker() is not None:
             self.delete_sticker()
-        elif self._selected_building_ids():
-            self.delete_buildings()
+        elif self._has_selection():
+            self.delete_items(*self._selection())
         elif self.current_sticker() is not None:
             self.delete_sticker()
 
@@ -3355,12 +3454,16 @@ class MainWindow(QtWidgets.QMainWindow):
     def new_scene(self):
         if self.is_presenting:
             self.leave_present()
+        self.cancel_command(quiet=True)
         self.project.new_scene()
-        self.top_bar.set_file_name("Empty scene")
+        self.selected_models, self.hidden_models = set(), set()
+        self.top_bar.set_file_name("Untitled design")
         self._clear_scene()
         self._refresh_building_list(select=[])
         self._refresh_placed_list()
-        self.info.setText("<b>Empty scene</b><br>Draw buildings with Rectangle or Polygon in the tool rail.")
+        self._update_info()
+        self._refresh_layers()
+        self._sync_model_box()
         self._sync_enabled()
         self.render_model()
         cam = self.plotter.camera
@@ -3474,6 +3577,9 @@ class MainWindow(QtWidgets.QMainWindow):
         self.render_outlines()
         self._refresh_placed_list(select=row if 0 <= row < len(self.project.stickers) else None)
         self._sync_enabled()
+        self._refresh_layers()
+        self._model_selection_changed()
+        self._update_info()
         self.statusBar().showMessage(done)
 
     # ------------------------------------------------------------------ surface materials
@@ -3537,7 +3643,7 @@ class MainWindow(QtWidgets.QMainWindow):
 
     # ------------------------------------------------------------------ export / project
     def _save_path(self, title, suffix, filt):
-        base = Path(self.project.source).stem if self.project.source else "vynl"
+        base = Path(self.project.source).stem if self.project.source else "design"
         path, _ = QtWidgets.QFileDialog.getSaveFileName(self, title, base + suffix, filt)
         if path and not path.lower().endswith(suffix):
             path += suffix
@@ -3567,7 +3673,7 @@ class MainWindow(QtWidgets.QMainWindow):
             self.statusBar().showMessage(f"Saved {path}")
 
     def save_project(self):
-        path = self._save_path("Save project", ".vynl", "Vynl 3D project (*.vynl)")
+        path = self._save_path("Save project", ".ptsm", "PostTerra SketchMapper project (*.ptsm)")
         if path:
             self._guard(self.project.save, path)
             self.statusBar().showMessage(f"Saved {path}")
@@ -3576,15 +3682,17 @@ class MainWindow(QtWidgets.QMainWindow):
         if self.is_presenting:
             self.leave_present()
         if path is None:
-            path = self._ask_open_path("Open project or data file")
+            path = self._ask_open_path("Open project")
             if not path:
                 return
-        if Path(path).suffix.lower() != ".vynl":  # a LAS / BIN / OBJ … picked from the same dialog
+        if Path(path).suffix.lower() not in PROJECT_EXTS:  # a 3D model picked from the same dialog
             return self.open_data(path)
         self.run_task("Opening project…", lambda: Project.open(path), lambda prj: self._project_opened(prj, path))
 
     def _project_opened(self, prj, path=None):
+        self.cancel_command(quiet=True)
         self.project = prj
+        self.selected_models, self.hidden_models = set(), set()
         if path:
             self.top_bar.set_file_name(Path(path).name)
             self._remember_file(path)
@@ -3593,9 +3701,11 @@ class MainWindow(QtWidgets.QMainWindow):
         self._refresh_building_list()
         self._refresh_placed_list()
         self._update_info()
+        self._refresh_layers()
+        self._sync_model_box()
         self._sync_enabled()
         self.reset_view()
-        if prj.data is None and prj.source:
+        if prj.data is None and prj.source and Path(prj.source).suffix.lower() in MODEL_EXTS:
             self.statusBar().showMessage(f"Source file not found: {prj.source} (outlines and stickers kept)")
 
     # ------------------------------------------------------------------ misc
@@ -3636,12 +3746,10 @@ class MainWindow(QtWidgets.QMainWindow):
         for url in e.mimeData().urls():
             p = Path(url.toLocalFile())
             ext = p.suffix.lower()
-            if ext in SUPPORTED_EXTS:
-                self.open_data(str(p))
-            elif ext in IMAGE_EXTS:
+            if ext in IMAGE_EXTS:
                 self._guard(lambda p=p: self.add_library_image(p.stem, load_image(p)))
-            elif ext == ".vynl":
-                self.open_project(str(p))
+            else:
+                self.open_data(str(p))
 
     def _drop_sticker_at(self, pos):
         """Place the chosen library sticker where its tile was dropped (*pos* in window coordinates)."""
@@ -3681,54 +3789,153 @@ def selftest(screenshot: str) -> int:
     win.show()
     app.processEvents()
     tmp = Path(tempfile.mkdtemp(prefix="vynl_selftest_"))
-    files = demo_data.write_demo_files(tmp)
+    sample = demo_data.write_demo_obj(tmp / "sample.obj")
+    from PySide6.QtTest import QTest
 
-    # dropping a LAS file must open it: the 3D view must not swallow the drop with its own mesh reader
+    # dropping a 3D model imports it: the 3D view must not swallow the drop with its own mesh reader
     assert not win.plotter.interactor.acceptDrops(), "the 3D view would grab dropped files"
     mime = QtCore.QMimeData()
-    mime.setUrls([QtCore.QUrl.fromLocalFile(str(files["las"]))])
-    drop = QtGui.QDropEvent(QtCore.QPointF(10, 10), Qt.CopyAction, mime, Qt.LeftButton, Qt.NoModifier)
-    win.dropEvent(drop)
-    assert isinstance(win.project.data, PointCloud) and Path(win.project.source).name == "demo.las"
-    assert win.find_btn.isVisibleTo(win), "Find outlines should be offered for a point cloud"
-    print("drag and drop: LAS file opened")
-
-    shot = Path(screenshot)
-    for key in ("bin", "obj"):
-        win.open_data(str(files[key]))
-        if key == "obj":
-            assert not win.wall_bar.isVisibleTo(win), "the wall bar should hide for a mesh with no buildings"
-        win.extract_outlines()
-        print(f"{key}: {len(win.project.buildings)} buildings")
-        assert len(win.project.buildings) == 3, (key, win.project.buildings)
-
-    # a CloudCompare BIN with saved outlines opens straight as 3D blocks, ready for stickers
-    win.open_project(str(files["outlines"]))  # data files open from the project dialog too
+    mime.setUrls([QtCore.QUrl.fromLocalFile(str(sample))])
+    win.dropEvent(QtGui.QDropEvent(QtCore.QPointF(10, 10), Qt.CopyAction, mime, Qt.LeftButton, Qt.NoModifier))
     prj = win.project
-    assert prj.is_outline_file and prj.building_mesh is not None and len(prj.buildings) == 4, prj.buildings
-    assert win.tabs.currentIndex() == 2 and win.outline_actor is not None
-    assert win.tabs.tabBar().isHidden() and win.top_bar.step_bar.step_state(2) == "current"
-    assert [win.top_bar.step_bar.step_state(i) for i in (0, 1)] == ["done", "done"]
-    assert win.top_bar.file_label.toolTip() == "demo_outlines.bin"
-    assert not win.find_btn.isVisibleTo(win), "Find outlines is only for point clouds and meshes"
-    assert win.summary_card.text().startswith("4 buildings"), win.summary_card.text()
-    assert win.recent_list.count() >= 1 and win.recent_list.item(0).toolTip() == str(files["outlines"])
-    # the Buildings page renames and hides the selected building
-    first = prj.buildings[0].id
-    old_name = prj.building(first).name
-    win._select_building(first)
-    win.bld_name.setText("Main hall")
-    win.rename_selected_building()
-    assert prj.building(first).name == "Main hall" and win.sel_title.text() == "Main hall"
-    win.toggle_selected_hidden()
-    assert first in win.hidden_ids and win.hide_bld.text() == "Show"
-    win.toggle_selected_hidden()
-    assert not win.hidden_ids and win.hide_bld.text() == "Hide"
-    win.undo()  # the rename
-    assert prj.building(first).name == old_name
+    assert len(prj.models) == 1 and prj.models[0].name == "sample", prj.models
+    mid = prj.models[0].id
+    assert win.selected_models == {mid} and win.model_box.isVisibleTo(win), "the imported model is not selected"
+    assert any(getattr(o, "model_id", None) == mid for o in win.model_objs), "the model is not drawn"
+    assert win.tabs.currentIndex() == 1 and win.summary_card.text() == "1 model", win.summary_card.text()
+    assert win.top_bar.step_bar.step_state(0) == "done"
+    assert win.recent_list.count() >= 1 and win.recent_list.item(0).toolTip() == str(sample)
+    assert win.scene_tree.topLevelItemCount() >= 1
+    win._refresh_scene_tree()
+    assert any(win._tree_key(it) == ("model", mid) for it in win._tree_items()), "the model is not in the Scene"
+    try:
+        win.open_data(str(tmp / "scan.las"))
+    except RuntimeError as e:  # error() raises in the self-test
+        assert "not supported" in str(e), e
+    else:
+        raise AssertionError("a LAS file should be refused")
+    print("import: a dropped OBJ became a selected model in the scene; LAS files are refused")
+
+    # typed commands, AutoCAD style: with the model already selected they ask for points straight away
+    def low(i=mid):
+        return np.asarray(prj.model(i).bounds()[0])
+
+    def size(i=mid):
+        a, b = prj.model(i).bounds()
+        return np.asarray(b) - np.asarray(a)
+
+    def typed(*answers):
+        for a in answers:
+            win._cmd_submit(a)
+
+    lo0, e0 = low(), size()
+    win.run_command("m")
+    assert win.command_running and win._ask.kind == "point", "MOVE should ask for the base point"
+    typed("0,0", "@10,5")
+    assert not win.command_running and np.allclose(low() - lo0, [10, 5, 0]), low() - lo0
+    win.undo()
+    assert np.allclose(low(), lo0)
+    win._select_model(mid)
+    typed("rotate", "0,0", "90")
+    assert np.allclose(size()[:2], e0[[1, 0]], atol=1e-6), (size(), e0)
+    win.undo()
+    win._select_model(mid)
+    typed("sc", "0,0", "2")
+    assert np.allclose(size(), 2 * e0), size()
+    win.undo()
+    win._select_model(mid)
+    typed("co", "0,0", "@0,200", "")
+    assert len(prj.models) == 2 and win.selected_models != {mid}, "COPY made no copy"
+    win.undo()
+    assert len(prj.models) == 1
+    win._select_model(mid)
+    typed("ar", "r", "1", "3", "150")
+    assert len(prj.models) == 3, "a 1 x 3 ARRAY should make two copies"
+    win.undo()
+    win._select_model(mid)
+    typed("mi", "-20,0", "-20,10", "")
+    assert len(prj.models) == 2, "MIRROR keeps the original by default"
+    win.undo()
+    assert len(prj.models) == 1 and np.allclose(low(), lo0)
+    print("commands: MOVE, ROTATE, SCALE, COPY, ARRAY, MIRROR on a model, each one Undo")
+
+    # typing into the 3D view goes to the command line; the line edit runs commands with Enter
+    win.plotter.interactor.setFocus()
+    QTest.keyClick(win.plotter.interactor, Qt.Key_5)
+    assert win.cmd_bar.edit.text() == "5" and win.cmd_bar.edit.hasFocus(), "digits should go to the command line"
+    win.cmd_bar.edit.clear()
+    QTest.keyClicks(win.cmd_bar.edit, "help")
+    QTest.keyClick(win.cmd_bar.edit, Qt.Key_Return)
+    assert "MIRROR (mi)" in win.cmd_bar.history.toPlainText(), "HELP did not list the commands"
+    QTest.keyClick(win.cmd_bar.edit, Qt.Key_Escape)
+
+    # drawing with typed points: a rectangle, a polygon from distances and angles, then its height
+    win.set_mode("rect")
+    typed("300,0", "@12,8")
+    assert len(prj.buildings) == 1 and abs(prj.buildings[0].area - 96) < 1e-6, prj.buildings
+    win.set_mode("poly")
+    typed("400,0", "@10<0", "@10<90", "@10<180")
+    win.finish_polygon()
+    assert len(prj.buildings) == 2 and abs(prj.buildings[1].area - 100) < 1e-6, prj.buildings
+    bid = prj.buildings[1].id
+    win._clear_model_selection()
+    win._select_building(bid)
+    typed("h", "9")
+    assert abs(prj.building(bid).height - 9) < 1e-9
+    typed("o", "1")
+    assert abs(prj.building(bid).area - 144) < 1e-6, prj.building(bid).area
+    win.undo()
+    # object snap finds the corner of the drawn rectangle; Ortho keeps a line straight
+    xy, snap = win._cad_xy(np.array([300.2, 0.15]))
+    assert snap is not None and snap.kind == "endpoint" and np.allclose(xy, (300, 0)), (xy, snap)
+    win._set_toggle("OSNAP", False)
+    win._set_toggle("ORTHO", True)
+    xy, _ = win._cad_xy(np.array([355.0, 52.0]), base=np.array([340.0, 50.0, 0.0]))
+    assert abs(xy[1] - 50.0) < 0.51, xy
+    win._set_toggle("ORTHO", False)
+    win._set_toggle("OSNAP", True)
+    typed("di", "0,0", "3,4")
+    assert "Distance = 5.000 m" in win.cmd_bar.history.toPlainText()
+    print("drawing: typed rectangle and polygon, HEIGHT, OFFSET, object snap, Ortho, DISTANCE")
+
+    # layers: move the model to a new layer, hide the layer, show it again
+    prj.add_layer("Context")
+    win._select_model(mid)
+    win._move_selection_to_layer("Context")
+    assert prj.model(mid).layer == "Context"
+    win._refresh_layers()
+    assert win.layer_tree.topLevelItemCount() == 2
+    item = next(win.layer_tree.topLevelItem(i) for i in range(2)
+                if win.layer_tree.topLevelItem(i).data(0, Qt.UserRole) == "Context")
+    item.setCheckState(0, Qt.Unchecked)  # the tick box hides the layer
+    assert not prj.layer("Context").visible
+    assert not any(getattr(o, "model_id", None) == mid for o in win.model_objs), "a hidden layer still shows"
+    item = next(win.layer_tree.topLevelItem(i) for i in range(2)
+                if win.layer_tree.topLevelItem(i).data(0, Qt.UserRole) == "Context")
+    item.setCheckState(0, Qt.Checked)
+    assert any(getattr(o, "model_id", None) == mid for o in win.model_objs)
+    print("layers: move to a layer, hide and show it from the Layers list")
+
+    # every export format, then the project with models and layers round trip
+    for ext in export_formats():
+        out = tmp / f"scene{ext}"
+        win.project.export_3d(out)
+        assert out.exists() and out.stat().st_size > 0, out
+    win.project.save(tmp / "models.ptsm")
+    win.open_project(str(tmp / "models.ptsm"))
+    prj = win.project
+    assert len(prj.models) == 1 and len(prj.buildings) == 2 and prj.layer("Context") is not None
+    print(f"export: {', '.join(export_formats())} · project with models and layers saved and opened again")
+
+    # erase everything with the command (one Undo brings both kinds back)
+    win._select_everything()
+    typed("e")
+    assert not prj.models and not prj.buildings
+    win.undo()
+    assert len(prj.models) == 1 and len(prj.buildings) == 2
     win.bld_list.clearSelection()
-    print("step pages: Find outlines, summary, recent files, rename and hide OK")
-    print(f"outlines: {len(prj.buildings)} blocks from {prj.data.layout} outlines")
+    win._clear_model_selection()
+    print("erase: buildings and models together, one Undo")
 
     # the new frame: one rail button per tool plus Sun, and the light / dark switch recolours the 3D view
     assert len(win.rail.buttons()) == len(TOOLS) + 1
@@ -3741,13 +3948,16 @@ def selftest(screenshot: str) -> int:
     assert bg == th.view_style("light").bg, bg
     print("frame: top bar steps, tool rail and light / dark theme OK")
 
-    win.open_data(str(files["las"]))
-    win.extract_outlines()
+    shot = Path(screenshot)
+    win.new_scene()
+    win.set_mode("select")
+    for poly, h in demo_data.demo_footprints():  # the demo block, drawn
+        win.project.add_building(poly, h)
+    win._after_model_change()
     assert len(win.project.buildings) == 3, win.project.buildings
     win.bld_list.setCurrentRow(0)
     app.processEvents()
     win.grab().save(str(shot.with_name(shot.stem + "_outlines.png")))
-    win.build_3d()
     win.apply_surface("walls", *preset_texture("Facade windows"), "Facade windows")
     win.apply_surface("roof", *preset_texture("Roof tiles"), "Roof tiles")
 
@@ -3766,8 +3976,6 @@ def selftest(screenshot: str) -> int:
     cam.up = (0, 0, 1)
     win.plotter.render()
     app.processEvents()
-
-    from PySide6.QtTest import QTest
 
     widget = win.plotter.interactor
 
@@ -3878,7 +4086,7 @@ def selftest(screenshot: str) -> int:
     app.processEvents()
     win.grab().save(str(shot.with_name(shot.stem + "_window.png")))
     win.project.export_3d(tmp / "selftest.glb")
-    win.project.save(tmp / "selftest.vynl")
+    win.project.save(tmp / "selftest.ptsm")
     print(f"buildings: {[round(b.area) for b in win.project.buildings]}")
 
     # 5) modelling tools in an empty scene, all driven by real mouse clicks and drags
@@ -4161,11 +4369,11 @@ def selftest(screenshot: str) -> int:
     QTest.keyClick(win, Qt.Key_F5)
     settle()
     assert win.is_presenting, "F5 did not start Present"
-    win.open_data(str(files["outlines"]))
+    win.open_data(str(tmp / "selftest.ptsm"))
     settle()
-    assert not win.is_presenting and win.dock.isVisible(), "opening a file did not leave Present"
+    assert not win.is_presenting and win.dock.isVisible(), "opening a project did not leave Present"
     print("present: one big view on a sky, Before hides the stickers, Esc and F5, leaving restores the views")
-    win.open_data(str(files["las"]))  # a scan with no buildings: the plan still draws (grid, points)
+    win.new_scene()  # nothing in the scene: the plan still draws (the grid)
     QTest.qWait(200)
     assert plan.own_props and win._is_plan(win.order[0])
     print("plan view: drawn like a plan, click selects a building, dark theme, status chip OK")
@@ -4184,12 +4392,11 @@ def main(argv=None) -> int:
     th.apply_theme(app, store.theme())
     win = MainWindow()
     win.show()
+    win.new_scene()  # a modeller starts with an empty scene to draw in
+    win.set_mode("select")
     for arg in argv[1:]:
-        p = Path(arg)
-        if p.suffix.lower() == ".vynl":
-            win.open_project(str(p))
-        elif p.suffix.lower() in SUPPORTED_EXTS:
-            win.open_data(str(p))
-    if "--open" in argv[1:]:  # the launcher's "Open a file..." button
-        QtCore.QTimer.singleShot(0, win.open_data)
+        if not arg.startswith("--"):
+            win.open_data(arg)
+    if "--open" in argv[1:]:  # the launcher's "Open a file..." button: a project or a 3D model
+        QtCore.QTimer.singleShot(0, win.open_project)
     return app.exec()

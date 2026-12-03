@@ -93,7 +93,7 @@ def test_status_lists_setup_demos_tasks_and_sync(helper):
 
     assert code == 200
     assert s["setup"]["ok"] and s["setup"]["count"] == len(L.REQUIRED)
-    assert [d["kind"] for d in s["demos"]] == ["las", "bin", "obj"]
+    assert [d["kind"] for d in s["demos"]] == ["obj"]
     assert set(s["tasks"]) == {"selftest", "tests", "install"}
     assert s["app"] == {"running": 0, "runs": []}
     assert s["recent"] == []  # fresh settings folder
@@ -132,14 +132,14 @@ def test_only_recent_files_can_be_opened(helper, tmp_path):
     launcher, server, tmp = helper
     from vynl3d.ui import store
 
-    las = tmp / "site.las"
+    las = tmp / "site.obj"
     las.write_bytes(b"x")
-    other = tmp / "other.las"
+    other = tmp / "other.obj"
     other.write_bytes(b"x")
     store.add_recent_file(str(las))
 
     code, s = call(server, "GET", "/api/status", token=launcher.token)
-    assert [f["name"] for f in s["recent"]] == ["site.las"] and s["recent"][0]["kind"] == "LAS point cloud"
+    assert [f["name"] for f in s["recent"]] == ["site.obj"] and s["recent"][0]["kind"] == "OBJ model"
 
     code, r = call(server, "POST", "/api/launch", {"file": str(other)}, token=launcher.token)
     assert code == 400 and "recent" in r["error"]

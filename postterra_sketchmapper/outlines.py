@@ -12,6 +12,8 @@ from scipy import ndimage
 from shapely.geometry import Polygon
 from shapely.geometry.polygon import orient
 
+from . import fast
+
 WALL, ROOF, FLOOR = 0, 1, 2
 
 # LAS classes that are never buildings (ground, vegetation, noise, water, bridge, high noise)
@@ -209,10 +211,7 @@ class _Grid:
         return cls(origin, cell, shape)
 
     def index(self, xy):
-        idx = np.floor((xy - self.origin) / self.cell).astype(np.int64)
-        idx[:, 0] = np.clip(idx[:, 0], 0, self.shape[0] - 1)
-        idx[:, 1] = np.clip(idx[:, 1], 0, self.shape[1] - 1)
-        return idx
+        return fast.grid_index(xy, self.origin, self.cell, self.shape)
 
     def centers(self, ii, jj):
         return np.column_stack([self.origin[0] + (ii + 0.5) * self.cell, self.origin[1] + (jj + 0.5) * self.cell])
@@ -223,9 +222,8 @@ class GroundModel:
 
     def __init__(self, ground_points, extent_xy, cell=1.0, window_m=60.0):
         self.grid = _Grid.covering(extent_xy, cell)
-        idx = self.grid.index(ground_points[:, :2])
-        zmin = np.full(self.grid.shape, np.inf)
-        np.minimum.at(zmin, (idx[:, 0], idx[:, 1]), ground_points[:, 2])
+        zmin = fast.grid_min(ground_points[:, :2], ground_points[:, 2], self.grid.origin, self.grid.cell,
+                             self.grid.shape)
         valid = np.isfinite(zmin)
         if not valid.any():
             zmin[:] = 0.0
@@ -281,12 +279,8 @@ def _has_building_class(pc, p: OutlineParams) -> bool:
 def surface_variation(points: np.ndarray, kdtree, samples: np.ndarray, k: int = 12) -> np.ndarray:
     """λ_min / Σλ of each sample's k-neighbourhood: ~0 on flat surfaces (roofs, walls), up to 1/3 in foliage."""
     k = min(k, len(points))
-    _, idx = kdtree.query(samples, k=k)
-    nb = points[idx]
-    nb = nb - nb.mean(axis=1, keepdims=True)
-    cov = np.einsum("ski,skj->sij", nb, nb) / k
-    ev = np.linalg.eigvalsh(cov)
-    return ev[:, 0] / np.maximum(ev.sum(axis=1), 1e-12)
+    _, idx = kdtree.query(samples, k=k, workers=-1)  # every CPU core
+    return fast.surface_variation(points, idx)
 
 
 def building_candidates(pc, p: OutlineParams, ground: GroundModel) -> np.ndarray:
@@ -325,8 +319,7 @@ def outlines_from_points(pc, params: OutlineParams | None = None) -> list:
     idx = grid.index(bp[:, :2])
     occ = np.zeros(grid.shape, bool)
     occ[idx[:, 0], idx[:, 1]] = True
-    zmax = np.full(grid.shape, -np.inf)
-    np.maximum.at(zmax, (idx[:, 0], idx[:, 1]), bp[:, 2])
+    zmax = fast.grid_max(bp[:, :2], bp[:, 2], grid.origin, grid.cell, grid.shape)
 
     occ = _close_and_fill(occ, p.cell_size, p.gap_fill, p.min_hole_area)
     labels, n = ndimage.label(occ)
@@ -341,9 +334,12 @@ def outlines_from_points(pc, params: OutlineParams | None = None) -> list:
 
         tree = cKDTree(bp)
         pt_lab = labels[idx[:, 0], idx[:, 1]]
+        order = np.argsort(pt_lab, kind="stable")  # each building's points together, in their original order
+        by_label = pt_lab[order]
         rng = np.random.default_rng(0)
         for k in np.nonzero(areas >= p.min_area)[0] + 1:
-            members = np.nonzero(pt_lab == k)[0]
+            lo, hi = np.searchsorted(by_label, [k, k + 1])
+            members = order[lo:hi]
             if len(members) < 12:
                 continue
             if len(members) > 2000:

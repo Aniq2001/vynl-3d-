@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Vynl 3D Launcher</title>
+<title>PostTerra SketchMapper Launcher</title>
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <style>
 :root {
@@ -191,7 +191,7 @@ body.offline main .btn, body.offline main .row { pointer-events: none; opacity: 
   <header class="top">
     <div class="brand">
       <div class="tile"><svg class="ico"><use href="#i-cube"/></svg></div>
-      <div><h1>Vynl 3D</h1><p>Launcher</p></div>
+      <div><h1>PostTerra SketchMapper</h1><p>Launcher</p></div>
     </div>
     <div class="pills">
       <span class="pill" id="version-pill" hidden></span>
@@ -210,7 +210,7 @@ body.offline main .btn, body.offline main .row { pointer-events: none; opacity: 
         <h2>Building outlines from scans, then stickers and textures on the 3D buildings.</h2>
         <p class="lead">Open a LAS, BIN or OBJ file, find the building outlines, build the 3D model and decorate its walls.</p>
         <div class="actions">
-          <button class="btn primary big" id="start" type="button"><svg class="ico"><use href="#i-play"/></svg><span id="start-label">Start Vynl 3D</span></button>
+          <button class="btn primary big" id="start" type="button"><svg class="ico"><use href="#i-play"/></svg><span id="start-label">Start PostTerra SketchMapper</span></button>
           <button class="btn big" id="open" type="button"><svg class="ico"><use href="#i-folder"/></svg>Open a file…</button>
         </div>
         <div class="app-status" id="app-status" role="status" aria-live="polite"></div>
@@ -254,7 +254,7 @@ body.offline main .btn, body.offline main .row { pointer-events: none; opacity: 
     </div>
 
     <section class="card">
-      <div class="card-head"><h3>Checks</h3><span class="muted small">Make sure Vynl 3D works on this computer</span></div>
+      <div class="card-head"><h3>Checks</h3><span class="muted small">Make sure PostTerra SketchMapper works on this computer</span></div>
       <div id="checks"></div>
     </section>
 
@@ -389,16 +389,16 @@ function setOnline(yes, why) {
   $("helper-text").textContent = yes ? "Helper running" : "Helper stopped";
   if (yes) { $("banner").hidden = true; return; }
   if (why === "file") {
-    showBanner("Open this page with “Vynl 3D Launcher”",
-      "A web page can't start programs by itself. Double-click “Vynl 3D Launcher” in the Vynl 3D folder; it opens this page with a small helper that starts the app.");
+    showBanner("Open this page with “PostTerra SketchMapper Launcher”",
+      "A web page can't start programs by itself. Double-click “PostTerra SketchMapper Launcher” in the PostTerra SketchMapper folder; it opens this page with a small helper that starts the app.");
   } else if (why === "stale") {
     showBanner("This page is from an earlier launcher",
-      "Double-click “Vynl 3D Launcher” in the Vynl 3D folder to open a fresh page.");
+      "Double-click “PostTerra SketchMapper Launcher” in the PostTerra SketchMapper folder to open a fresh page.");
   } else if (why === "closed") {
-    showBanner("The launcher is closed", "You can close this tab. Double-click “Vynl 3D Launcher” to open it again.");
+    showBanner("The launcher is closed", "You can close this tab. Double-click “PostTerra SketchMapper Launcher” to open it again.");
   } else {
     showBanner("The launcher helper isn't running",
-      "Double-click “Vynl 3D Launcher” in the Vynl 3D folder to start it again.");
+      "Double-click “PostTerra SketchMapper Launcher” in the PostTerra SketchMapper folder to start it again.");
   }
 }
 
@@ -467,7 +467,7 @@ function renderApp(s, force) {
   const running = runs.filter((r) => r.running);
   const starting = running.filter((r) => !r.window);
   const pending = Date.now() < pendingUntil;
-  $("start-label").textContent = running.length ? "Open another window" : "Start Vynl 3D";
+  $("start-label").textContent = running.length ? "Open another window" : "Start PostTerra SketchMapper";
 
   const status = $("app-status");
   const data = { busy: s.busy, starting: starting.length, running: running.map((r) => [r.pid, r.name, r.in_front]), pending };
@@ -476,11 +476,11 @@ function renderApp(s, force) {
     if (s.busy) {
       status.replaceChildren(spinner(), s.busy);
     } else if (starting.length || (pending && !running.length)) {
-      status.replaceChildren(spinner(), "Starting Vynl 3D… the window can take up to half a minute to open.");
+      status.replaceChildren(spinner(), "Starting PostTerra SketchMapper… the window can take up to half a minute to open.");
     } else if (running.length) {
       status.className = "app-status on";
       const names = running.map((r) => r.name).filter(Boolean);
-      let text = running.length > 1 ? `Vynl 3D is open (${running.length} windows)` : "Vynl 3D is open";
+      let text = running.length > 1 ? `PostTerra SketchMapper is open (${running.length} windows)` : "PostTerra SketchMapper is open";
       if (names.length) text += " · " + names.join(", ");
       if (running.some((r) => r.in_front === false)) text += ". If you can't see it, click it on the taskbar.";
       status.replaceChildren(h("span", { class: "dot on" }), text);
@@ -498,7 +498,7 @@ function renderApp(s, force) {
     } else if (crashed) {
       const text = (crashed.log || []).join("\n");
       box.replaceChildren(h("div", { class: "alert" },
-        h("strong", { text: `Vynl 3D closed with an error (code ${crashed.exit_code})` }),
+        h("strong", { text: `PostTerra SketchMapper closed with an error (code ${crashed.exit_code})` }),
         "Send the details below to whoever looks after the app.",
         logBox(crashed.log, "Show the error"),
         text ? h("button", { class: "btn", type: "button", onclick: (e) => copyText(text, e.currentTarget) }, "Copy error") : null));
@@ -523,7 +523,7 @@ function renderRecent(s) {
     $("recent-note").textContent = s.recent.length ? "Click to open" : "";
     if (!s.recent.length) {
       const why = s.setup.missing.includes("PySide6") ? "Install the missing parts below to see your recent files."
-        : "Files you open in Vynl 3D show up here.";
+        : "Files you open in PostTerra SketchMapper show up here.";
       list.replaceChildren(h("li", { class: "empty", text: why }));
       return;
     }
@@ -587,10 +587,10 @@ function renderChecks(s) {
     const install = taskView(T.install);
     let setupRow;
     if (T.install.state === "running") {
-      setupRow = checkRow("chk-setup", { title: "Setup", about: "Installing the parts Vynl 3D needs (this can take a few minutes).", ...install });
+      setupRow = checkRow("chk-setup", { title: "Setup", about: "Installing the parts PostTerra SketchMapper needs (this can take a few minutes).", ...install });
     } else if (setup.ok) {
       setupRow = checkRow("chk-setup", { title: "Setup", state: "ok", about: `Python ${setup.python}`,
-        result: `All ${setup.count} parts Vynl 3D needs are installed`, resultClass: "ok" });
+        result: `All ${setup.count} parts PostTerra SketchMapper needs are installed`, resultClass: "ok" });
     } else {
       setupRow = checkRow("chk-setup", { title: "Setup", state: "bad", about: `Python ${setup.python}`,
         result: "Missing: " + setup.missing.join(", "), resultClass: "bad",
@@ -601,17 +601,17 @@ function renderChecks(s) {
     const selfView = taskView(T.selftest);
     const selfExtra = selfView.extra || [];
     if (T.selftest.state === "running") {
-      selfExtra.push(h("div", { class: "small muted", text: "Leave the Vynl 3D window alone until it closes by itself." }));
+      selfExtra.push(h("div", { class: "small muted", text: "Leave the PostTerra SketchMapper window alone until it closes by itself." }));
     }
     if (T.selftest.state === "passed" && s.selftest_png) {
-      const img = h("img", { class: "shot", id: "shot", alt: "Screenshot of Vynl 3D at the end of the self-test",
+      const img = h("img", { class: "shot", id: "shot", alt: "Screenshot of PostTerra SketchMapper at the end of the self-test",
         title: "Click to see it full size", onclick: () => shot.url && window.open(shot.url, "_blank") });
       if (shot.url && shot.finished === T.selftest.finished) img.src = shot.url;
       selfExtra.push(img);
       loadShot(T.selftest.finished);
     }
     const selfRow = checkRow("chk-selftest", { title: "Window self-test",
-      about: "Opens Vynl 3D and clicks through every step on the demo data by itself (about a minute).",
+      about: "Opens PostTerra SketchMapper and clicks through every step on the demo data by itself (about a minute).",
       ...selfView, extra: selfExtra,
       button: taskButton("selftest", T.selftest.state === "idle" ? "Run self-test" : "Run again",
         T.selftest.state === "running" || !setup.ok) });

@@ -1,0 +1,423 @@
+"""Drafting aids for the modeller: typed numbers and points, ortho/polar/grid locks, object snaps,
+measuring, offsets, arrays and the command-line command list.
+
+Pure logic (numpy + shapely), no GUI code. Units are metres, angles are degrees counter-clockwise
+from +X, and points are tuples of floats.
+"""
+from __future__ import annotations
+
+import ast
+import math
+import operator
+import re
+from dataclasses import dataclass
+
+import numpy as np
+import shapely
+
+
+class CadInputError(ValueError):
+    """Something the user typed could not be used. The message is shown to them as-is."""
+
+
+# ---------------------------------------------------------------- typed numbers
+
+LENGTH_HINT = "Type a distance like 5 or 2.5m"
+ANGLE_HINT = "Type an angle in degrees like 30 or -45"
+POINT_HINT = "Type a point like 10,5 or @3,4 or @5<30"
+NO_LAST_POINT = "There is no previous point yet: type an absolute point like 10,5"
+
+# a unit suffix becomes a bit of arithmetic glued to its number, so "1200mm" reads as (1200/1000)
+_LENGTH_UNITS = {"mm": "/1000", "cm": "/100", "m": "", "km": "*1000"}
+_ANGLE_UNITS = {"deg": "", "d": "", "°": "", "rad": f"*180/{math.pi!r}"}
+_OPERATORS = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul, ast.Div: operator.truediv}
+
+
+def _unit_pattern(units: dict[str, str]) -> re.Pattern:
+    names = "|".join(re.escape(u) for u in sorted(units, key=len, reverse=True))
+    return re.compile(rf"(?<![\w.])(\d+\.?\d*|\.\d+)\s*({names})(?![a-z])")
+
+
+_LENGTH_RE, _ANGLE_RE = _unit_pattern(_LENGTH_UNITS), _unit_pattern(_ANGLE_UNITS)
+
+
+def _calculate(node: ast.AST) -> float:
+    """Work out a parsed expression that may only hold numbers, + - * / and brackets."""
+    if isinstance(node, ast.Expression):
+        return _calculate(node.body)
+    if isinstance(node, ast.Constant) and type(node.value) in (int, float):
+        return float(node.value)
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.UAdd, ast.USub)):
+        value = _calculate(node.operand)
+        return -value if isinstance(node.op, ast.USub) else value
+    if isinstance(node, ast.BinOp) and type(node.op) in _OPERATORS:
+        left, right = _calculate(node.left), _calculate(node.right)
+        if isinstance(node.op, ast.Div) and right == 0:
+            raise ZeroDivisionError
+        return _OPERATORS[type(node.op)](left, right)
+    raise TypeError("not allowed")
+
+
+def _evaluate(text: str, units: dict[str, str], pattern: re.Pattern, hint: str) -> float:
+    """Read a number with optional unit suffixes and simple arithmetic; never uses eval."""
+    raw = (text or "").strip()
+    if not raw:
+        raise CadInputError(hint)
+    expression = pattern.sub(lambda m: f"({m.group(1)}{units[m.group(2)]})", raw.lower())
+    try:
+        value = _calculate(ast.parse(expression, mode="eval"))
+    except ZeroDivisionError:
+        raise CadInputError(f"You can't divide by zero. {hint}") from None
+    except (SyntaxError, ValueError, TypeError, OverflowError, RecursionError, MemoryError):
+        raise CadInputError(f'Can\'t read "{raw[:30]}". {hint}') from None
+    if not math.isfinite(value):
+        raise CadInputError(f"That number is too large. {hint}")
+    return value
+
+
+def parse_length(text: str) -> float:
+    """A distance in metres from text like "12", "35cm", "1200mm", "0.5km" or "2*3m"."""
+    return _evaluate(text, _LENGTH_UNITS, _LENGTH_RE, LENGTH_HINT)
+
+
+def parse_angle(text: str) -> float:
+    """An angle in degrees from text like "30", "-45", "30deg" or "1.5708rad"."""
+    return _evaluate(text, _ANGLE_UNITS, _ANGLE_RE, ANGLE_HINT)
+
+
+def _cos_sin(angle_deg: float) -> tuple[float, float]:
+    """Cosine and sine of an angle, exact on the axes so 90 degrees gives (0, 1) and not (6e-17, 1)."""
+    if angle_deg % 90 == 0:
+        return [(1.0, 0.0), (0.0, 1.0), (-1.0, 0.0), (0.0, -1.0)][int(angle_deg // 90) % 4]
+    rad = math.radians(angle_deg)
+    return math.cos(rad), math.sin(rad)
+
+
+def _xyz(point) -> tuple[float, float, float | None]:
+    z = point[2] if len(point) > 2 else None
+    return float(point[0]), float(point[1]), None if z is None else float(z)
+
+
+def parse_point(text: str, last: tuple | None = None) -> tuple[float, float, float | None]:
+    """A point typed AutoCAD-style: "x,y", "x,y,z", "@dx,dy[,dz]", "@d<a", "d<a" or "@".
+
+    The @ forms are relative to `last`. z is None when it was not typed (or carried over from `last`).
+    """
+    raw = (text or "").strip()
+    if not raw:
+        raise CadInputError(POINT_HINT)
+    relative = raw.startswith("@")
+    body = raw[1:].strip() if relative else raw
+    if relative and last is None:
+        raise CadInputError(NO_LAST_POINT)
+    lx, ly, lz = _xyz(last) if relative else (0.0, 0.0, None)
+    if relative and not body:
+        return lx, ly, lz
+    try:
+        if "<" in body:
+            distance, angle = body.split("<", 1)
+            cos_a, sin_a = _cos_sin(parse_angle(angle))
+            d = parse_length(distance)
+            return lx + d * cos_a, ly + d * sin_a, lz
+        parts = [parse_length(part) for part in body.split(",")]
+    except CadInputError:
+        raise CadInputError(f'Can\'t read "{raw[:30]}". {POINT_HINT}') from None
+    if len(parts) not in (2, 3):
+        raise CadInputError(POINT_HINT)
+    z = parts[2] if len(parts) == 3 else None
+    if not relative:
+        return parts[0], parts[1], z
+    if z is not None:
+        z += lz or 0.0  # a typed dz on a point without height starts from 0
+    return lx + parts[0], ly + parts[1], z if z is not None else lz
+
+
+# ---------------------------------------------------------------- drawing locks
+
+def direction_point(base, toward, length: float) -> tuple[float, float]:
+    """The point `length` away from `base` in the direction of `toward` (+X when they coincide)."""
+    dx, dy = toward[0] - base[0], toward[1] - base[1]
+    norm = math.hypot(dx, dy)
+    ux, uy = (dx / norm, dy / norm) if norm > 1e-12 else (1.0, 0.0)
+    return float(base[0] + ux * length), float(base[1] + uy * length)
+
+
+def ortho(base, point) -> tuple[float, float]:
+    """Lock `point` to the X or Y axis through `base`, whichever it is closer to."""
+    dx, dy = point[0] - base[0], point[1] - base[1]
+    if abs(dx) >= abs(dy):
+        return float(point[0]), float(base[1])
+    return float(base[0]), float(point[1])
+
+
+def polar_snap(base, point, step_deg: float = 15.0) -> tuple[float, float]:
+    """Keep the distance from `base` but round the direction to the nearest `step_deg`."""
+    dx, dy = point[0] - base[0], point[1] - base[1]
+    distance = math.hypot(dx, dy)
+    if step_deg <= 0 or distance == 0:
+        return float(point[0]), float(point[1])
+    angle = round(math.degrees(math.atan2(dy, dx)) / step_deg) * step_deg
+    cos_a, sin_a = _cos_sin(angle)
+    return float(base[0] + distance * cos_a), float(base[1] + distance * sin_a)
+
+
+def grid_snap(point, step: float) -> tuple[float, float]:
+    """Round x and y to the nearest multiple of `step` (no change when step <= 0)."""
+    if step <= 0:
+        return float(point[0]), float(point[1])
+    return tuple(float(math.floor(v / step + 0.5) * step) for v in point[:2])
+
+
+# ---------------------------------------------------------------- object snaps
+
+ENDPOINT, MIDPOINT, CENTER, INTERSECTION, PERPENDICULAR, NEAREST = (
+    "endpoint", "midpoint", "center", "intersection", "perpendicular", "nearest")
+ALL_SNAPS = frozenset({ENDPOINT, MIDPOINT, CENTER, INTERSECTION, PERPENDICULAR, NEAREST})
+SNAP_LABELS = {ENDPOINT: "Endpoint", MIDPOINT: "Midpoint", CENTER: "Center",
+               INTERSECTION: "Intersection", PERPENDICULAR: "Perpendicular", NEAREST: "Nearest"}
+SNAP_MARKERS = {ENDPOINT: "square", MIDPOINT: "triangle", CENTER: "circle",
+                INTERSECTION: "x", PERPENDICULAR: "perp", NEAREST: "hourglass"}
+# lower wins: a corner a little further away still beats "somewhere on the edge"
+SNAP_WEIGHTS = {ENDPOINT: 0.6, INTERSECTION: 0.7, MIDPOINT: 0.8, CENTER: 0.9, PERPENDICULAR: 1.0, NEAREST: 1.3}
+_MAX_CROSSING_SEGMENTS = 300  # keeps the pairwise intersection test small when zoomed far out
+
+
+@dataclass(frozen=True)
+class Snap:
+    kind: str
+    point: tuple[float, float]
+
+
+def polygon_segments(geom) -> list[tuple[tuple[float, float], tuple[float, float]]]:
+    """Every edge of a shapely (Multi)Polygon, including holes, or of a (Multi)LineString."""
+    if geom is None or geom.is_empty:
+        return []
+    if hasattr(geom, "geoms"):
+        return [seg for part in geom.geoms for seg in polygon_segments(part)]
+    if geom.geom_type == "Polygon":
+        return [seg for ring in (geom.exterior, *geom.interiors) for seg in polygon_segments(ring)]
+    coords = [(float(c[0]), float(c[1])) for c in geom.coords]
+    return [(a, b) for a, b in zip(coords, coords[1:]) if a != b]
+
+
+def _segment_array(segments) -> np.ndarray:
+    arr = np.asarray(segments, dtype=float)
+    return arr.reshape(-1, 4) if arr.size else np.empty((0, 4))
+
+
+def _closest_on_segments(a: np.ndarray, b: np.ndarray, p: np.ndarray, clip: bool = True):
+    """For each segment a-b: the parameter t of the foot of p (clipped to the segment when `clip`)."""
+    d = b - a
+    length2 = np.einsum("ij,ij->i", d, d)
+    t = np.divide(np.einsum("ij,ij->i", p - a, d), length2, out=np.zeros(len(a)), where=length2 > 0)
+    return (np.clip(t, 0.0, 1.0) if clip else t), length2
+
+
+def _crossings(seg: np.ndarray) -> np.ndarray:
+    """Points where two segments properly cross (touching at a shared endpoint does not count)."""
+    if len(seg) < 2:
+        return np.empty((0, 2))
+    i, j = np.triu_indices(len(seg), 1)
+    p, r = seg[i, :2], seg[i, 2:] - seg[i, :2]
+    q, s = seg[j, :2], seg[j, 2:] - seg[j, :2]
+    denom = r[:, 0] * s[:, 1] - r[:, 1] * s[:, 0]
+    qp = q - p
+    with np.errstate(divide="ignore", invalid="ignore"):
+        t = (qp[:, 0] * s[:, 1] - qp[:, 1] * s[:, 0]) / denom
+        u = (qp[:, 0] * r[:, 1] - qp[:, 1] * r[:, 0]) / denom
+    eps = 1e-9
+    ok = np.abs(denom) > 1e-12 * np.hypot(*r.T) * np.hypot(*s.T)
+    ok &= (t >= -eps) & (t <= 1 + eps) & (u >= -eps) & (u <= 1 + eps)
+    ok &= ~(((t < eps) | (t > 1 - eps)) & ((u < eps) | (u > 1 - eps)))
+    return p[ok] + t[ok, None] * r[ok]
+
+
+def find_snap(cursor, segments, centers=(), tolerance: float = 0.5, kinds=ALL_SNAPS,
+              base=None) -> Snap | None:
+    """The best snap point within `tolerance` of the cursor, or None.
+
+    `segments` is a list of ((x1, y1), (x2, y2)) (or an (n, 4) array), `centers` extra points for
+    CENTER, and `base` the previous point, needed for PERPENDICULAR. Each candidate is scored by its
+    distance times its SNAP_WEIGHTS weight and the lowest score wins.
+    """
+    kinds = set(kinds)
+    c = np.array([float(cursor[0]), float(cursor[1])])
+    seg = _segment_array(segments)
+    lo, hi = np.minimum(seg[:, :2], seg[:, 2:]), np.maximum(seg[:, :2], seg[:, 2:])
+    near = seg[np.all((lo - tolerance <= c) & (c <= hi + tolerance), axis=1)]
+    a, b = near[:, :2], near[:, 2:]
+    found = []
+
+    def offer(kind: str, points: np.ndarray) -> None:
+        if kind not in kinds or len(points) == 0:
+            return
+        distance = np.hypot(*(points - c).T)
+        k = int(np.argmin(distance))
+        if distance[k] <= tolerance:
+            found.append((distance[k] * SNAP_WEIGHTS[kind], SNAP_WEIGHTS[kind], kind, points[k]))
+
+    t, _ = _closest_on_segments(a, b, c)
+    nearest = a + t[:, None] * (b - a)
+    offer(ENDPOINT, np.vstack([a, b]))
+    offer(MIDPOINT, (a + b) / 2)
+    offer(NEAREST, nearest)
+    centers = list(centers)
+    if centers:
+        offer(CENTER, np.asarray(centers, dtype=float).reshape(len(centers), -1)[:, :2])
+    if base is not None and PERPENDICULAR in kinds:
+        t_base, length2 = _closest_on_segments(a, b, np.array([base[0], base[1]], dtype=float), clip=False)
+        on = (length2 > 0) & (t_base >= 0) & (t_base <= 1)
+        offer(PERPENDICULAR, a[on] + t_base[on, None] * (b - a)[on])
+    if INTERSECTION in kinds and len(near) > 1:
+        gap = np.hypot(*(nearest - c).T)
+        close = np.flatnonzero(gap <= tolerance)
+        close = close[np.argsort(gap[close])[:_MAX_CROSSING_SEGMENTS]]
+        offer(INTERSECTION, _crossings(near[close]))
+    if not found:
+        return None
+    _, _, kind, point = min(found, key=lambda f: (f[0], f[1]))
+    return Snap(kind, (float(point[0]), float(point[1])))
+
+
+# ---------------------------------------------------------------- measuring and editing
+
+def distance_info(p1, p2) -> dict:
+    """Distance, deltas and XY angle (0-360) from p1 to p2; 3D distance when both have a z."""
+    x1, y1, z1 = _xyz(p1)
+    x2, y2, z2 = _xyz(p2)
+    dx, dy = x2 - x1, y2 - y1
+    dz = z2 - z1 if z1 is not None and z2 is not None else 0.0
+    angle = math.degrees(math.atan2(dy, dx)) % 360.0 if (dx or dy) else 0.0
+    return {"distance": math.sqrt(dx * dx + dy * dy + dz * dz), "dx": dx, "dy": dy, "dz": dz, "angle": angle}
+
+
+def area_info(points) -> dict:
+    """Area and perimeter of the closed polygon through the given (x, y) points."""
+    pts = [(float(p[0]), float(p[1])) for p in points]
+    if len(pts) < 3:
+        raise CadInputError("Pick at least 3 points to measure an area")
+    pairs = list(zip(pts, pts[1:] + pts[:1]))
+    area = abs(sum(x1 * y2 - x2 * y1 for (x1, y1), (x2, y2) in pairs)) / 2
+    perimeter = sum(math.hypot(x2 - x1, y2 - y1) for (x1, y1), (x2, y2) in pairs)
+    return {"area": area, "perimeter": perimeter}
+
+
+def offset_footprint(poly, distance: float):
+    """`poly` grown (distance > 0) or shrunk (< 0) with sharp corners; the largest piece if it splits."""
+    grown = poly.buffer(distance, join_style="mitre")
+    parts = [p for p in shapely.get_parts(grown) if p.geom_type == "Polygon" and p.area > 0]
+    if not parts:
+        raise CadInputError("That offset leaves nothing of the shape")
+    return max(parts, key=lambda p: p.area)
+
+
+def rect_array_offsets(rows: int, cols: int, dx: float, dy: float) -> list[tuple[float, float]]:
+    """Offsets of every copy in a rows x cols grid, row by row, leaving out the original at (0, 0)."""
+    if rows < 1 or cols < 1:
+        raise CadInputError("An array needs at least 1 row and 1 column")
+    return [(c * dx, r * dy) for r in range(rows) for c in range(cols) if (r, c) != (0, 0)]
+
+
+def polar_array_angles(count: int, total_angle: float = 360.0) -> list[float]:
+    """Rotation angles of the copies (not the original) for `count` items spread over `total_angle`."""
+    if count < 2:
+        raise CadInputError("A polar array needs at least 2 items")
+    if total_angle == 0:
+        raise CadInputError("Type an angle to fill other than 0, like 360 or 180")
+    full = math.isclose(abs(total_angle), 360.0)
+    step = total_angle / count if full else total_angle / (count - 1)
+    return [step * i for i in range(1, count)]
+
+
+def _number(value: float, decimals: int) -> str:
+    return f"{round(float(value), decimals) + 0.0:.{decimals}f}"  # + 0.0 turns -0.00 into 0.00
+
+
+def format_length(value: float, decimals: int = 2) -> str:
+    """A length for display, like "12.35 m"."""
+    return f"{_number(value, decimals)} m"
+
+
+def format_point(p, decimals: int = 2) -> str:
+    """A point for display, like "12.35, 4.00" (with ", z" when it has a height)."""
+    values = [p[0], p[1]] + ([p[2]] if len(p) > 2 and p[2] is not None else [])
+    return ", ".join(_number(v, decimals) for v in values)
+
+
+# ---------------------------------------------------------------- commands
+
+@dataclass(frozen=True)
+class CommandSpec:
+    name: str
+    aliases: tuple
+    title: str
+    help: str
+
+
+def _cmd(name: str, aliases: str, help_text: str, title: str = "") -> CommandSpec:
+    return CommandSpec(name, tuple(aliases.split()), title or name.capitalize(), help_text)
+
+
+COMMANDS: tuple[CommandSpec, ...] = (
+    _cmd("rectangle", "rec rect", "Draw a rectangle: pick one corner, then the opposite one (or type @width,depth)."),
+    _cmd("polygon", "pol pl", "Draw a shape corner by corner, clicking or typing each point; Enter closes it."),
+    _cmd("pushpull", "pp p", "Push or pull a flat shape into a block: pick it, then drag or type the distance.",
+         "Push/Pull"),
+    _cmd("height", "h", "Set the exact height of the selected objects, like 3 or 2.5m."),
+    _cmd("move", "m", "Move the selected objects: pick a base point, then where it goes (or type @dx,dy)."),
+    _cmd("copy", "co cp", "Copy the selected objects: pick a base point, then where each copy goes."),
+    _cmd("rotate", "ro", "Turn the selected objects around a point: pick the center, then pick or type the angle."),
+    _cmd("scale", "sc", "Make the selected objects bigger or smaller from a base point, like 2 or 0.5."),
+    _cmd("mirror", "mi", "Flip the selected objects across a line you pick with two points."),
+    _cmd("array", "ar", "Make many copies of the selection in rows and columns or around a center point."),
+    _cmd("offset", "o", "Grow or shrink a footprint by a distance; a negative distance shrinks it."),
+    _cmd("erase", "e del", "Delete the selected objects."),
+    _cmd("undo", "u", "Take back the last change."),
+    _cmd("redo", "re", "Put back the change you just undid."),
+    _cmd("distance", "di dist", "Measure the distance and angle between two points."),
+    _cmd("area", "aa", "Measure the area and perimeter of a shape you pick point by point."),
+    _cmd("zoom", "z", "Zoom to fit everything, or just the selected objects."),
+    _cmd("layer", "la", "Show, hide or choose the layer that new objects go on."),
+    _cmd("import", "imp i", "Bring in a model or point cloud file."),
+    _cmd("export", "exp", "Save the model as a file that other programs can open."),
+    _cmd("paint", "b", "Paint a color or material onto a face."),
+    _cmd("sticker", "st", "Place an image sticker on a face."),
+    _cmd("ortho", "or", "Turn ortho on or off: lines then only run along the X and Y directions."),
+    _cmd("osnap", "os", "Choose which points the cursor snaps to, such as endpoints and midpoints.",
+         "Object Snap"),
+    _cmd("grid", "gr", "Turn the snap grid on or off, or change its spacing."),
+    _cmd("select", "sel", "Pick the objects the next command will work on."),
+    _cmd("help", "?", "List every command with its short forms."),
+    _cmd("new", "", "Start a new, empty project."),
+    _cmd("open", "", "Open a saved project."),
+    _cmd("save", "", "Save the project."),
+)
+
+
+def resolve_command(text: str) -> CommandSpec | None:
+    """The command for typed text: an exact name or alias, or a unique name prefix of 3+ letters."""
+    word = (text or "").strip().lower()
+    if not word:
+        return None
+    for spec in COMMANDS:
+        if word == spec.name or word in spec.aliases:
+            return spec
+    matches = [spec for spec in COMMANDS if spec.name.startswith(word)] if len(word) >= 3 else []
+    return matches[0] if len(matches) == 1 else None
+
+
+def suggestions(prefix: str, limit: int = 6) -> list[CommandSpec]:
+    """Commands whose name or alias starts with `prefix`: exact matches first, then name prefixes,
+    then alias prefixes, alphabetical within each group."""
+    word = (prefix or "").strip().lower()
+    if not word or limit <= 0:
+        return []
+    ranked = []
+    for spec in COMMANDS:
+        if word == spec.name or word in spec.aliases:
+            ranked.append((0, spec.name, spec))
+        elif spec.name.startswith(word):
+            ranked.append((1, spec.name, spec))
+        elif any(alias.startswith(word) for alias in spec.aliases):
+            ranked.append((2, spec.name, spec))
+    return [spec for _, _, spec in sorted(ranked, key=lambda r: r[:2])][:limit]

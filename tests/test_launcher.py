@@ -64,7 +64,7 @@ def test_the_page_is_served_without_a_token_but_holds_no_secrets(helper):
     launcher, server, _ = helper
     code, html = call(server, "GET", "/")
 
-    assert code == 200 and b"Vynl 3D Launcher" in html
+    assert code == 200 and b"PostTerra SketchMapper Launcher" in html
     assert launcher.token.encode() not in html
 
 
@@ -228,5 +228,5 @@ def test_pytest_summary_line():
 
 def test_the_page_file_and_starter_exist():
     assert L.PAGE.is_file()
-    bat = Path(L.REPO, "Vynl 3D Launcher.bat").read_text()
+    bat = Path(L.REPO, "PostTerra SketchMapper Launcher.bat").read_text()
     assert "vynl3d.launcher" in bat

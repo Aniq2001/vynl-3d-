@@ -1,7 +1,7 @@
 [project]
-name = "vynl3d"
+name = "postterra-sketchmapper"
 version = "0.1.0"
-description = "Building outlines from LAS/BIN/OBJ and stickers/textures on 3D buildings"
+description = "PostTerra SketchMapper: a 3D modeller with drafting tools, model import/export, stickers and textures"
 requires-python = ">=3.10"
 dependencies = [
     "numpy",

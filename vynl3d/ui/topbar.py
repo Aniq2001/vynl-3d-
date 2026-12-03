@@ -119,7 +119,7 @@ class TopBar(QtWidgets.QWidget):
             self.menu_btn.setText("")
         else:
             self.menu_btn.setText("☰")
-        app = QtWidgets.QLabel("Vynl 3D")
+        app = QtWidgets.QLabel("PostTerra SketchMapper")
         app.setObjectName("AppName")
         self.file_label = QtWidgets.QLabel("")
         self.file_label.setProperty("muted", True)

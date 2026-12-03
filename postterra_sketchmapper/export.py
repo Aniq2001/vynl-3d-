@@ -64,6 +64,67 @@ def export_dxf(buildings, path, offset=(0, 0, 0), layer: str = "BUILDINGS"):
     Path(path).write_text("\n".join(out) + "\n")
 
 
+def outline_3d_lines(b, offset=(0, 0, 0)) -> dict:
+    """A building's 3D outline: closed roof and base rings (one per ring of the footprint, courtyards included)
+    and the vertical edge at every corner, from the roof down to the ground. Points are (x, y, z) tuples."""
+    ox, oy, oz = (float(o) for o in offset)
+    roof_z, base_z = float(b.roof_z) + oz, float(b.base_z) + oz
+    roof, base, edges = [], [], []
+    for ring in [b.polygon.exterior, *b.polygon.interiors]:
+        xy = [(float(x) + ox, float(y) + oy) for x, y in np.asarray(ring.coords)[:-1, :2]]
+        roof.append([(x, y, roof_z) for x, y in xy])
+        base.append([(x, y, base_z) for x, y in xy])
+        edges += [((x, y, roof_z), (x, y, base_z)) for x, y in xy]
+    return {"roof": roof, "base": base, "edges": edges}
+
+
+def export_dxf_3d(buildings, path, offset=(0, 0, 0)):
+    """AutoCAD R12 DXF of 3D outlines: closed 3D polylines for the roof (layer ROOF) and base (BASE) of every
+    building, and a LINE from roof to ground at every corner (EDGES)."""
+    out = ["0", "SECTION", "2", "ENTITIES"]
+
+    def polyline3d(points, layer):
+        rows = ["0", "POLYLINE", "8", layer, "66", "1", "10", "0.0", "20", "0.0", "30", "0.0", "70", "9"]  # 3D, closed
+        for x, y, z in points:
+            rows += ["0", "VERTEX", "8", layer, "10", f"{x:.3f}", "20", f"{y:.3f}", "30", f"{z:.3f}", "70", "32"]
+        return rows + ["0", "SEQEND", "8", layer]
+
+    for b in buildings:
+        lines = outline_3d_lines(b, offset)
+        for ring in lines["roof"]:
+            out += polyline3d(ring, "ROOF")
+        for ring in lines["base"]:
+            out += polyline3d(ring, "BASE")
+        for (x1, y1, z1), (x2, y2, z2) in lines["edges"]:
+            out += ["0", "LINE", "8", "EDGES", "10", f"{x1:.3f}", "20", f"{y1:.3f}", "30", f"{z1:.3f}",
+                    "11", f"{x2:.3f}", "21", f"{y2:.3f}", "31", f"{z2:.3f}"]
+    out += ["0", "ENDSEC", "0", "EOF"]
+    Path(path).write_text("\n".join(out) + "\n")
+
+
+def export_geojson_3d(buildings, path, offset=(0, 0, 0)):
+    """GeoJSON of 3D outlines: one MultiLineString Z per building (roof rings, base rings, corner edges)."""
+    feats = []
+    for b in buildings:
+        lines = outline_3d_lines(b, offset)
+        parts = [[*ring, ring[0]] for ring in lines["roof"]] + [[*ring, ring[0]] for ring in lines["base"]]
+        parts += [list(edge) for edge in lines["edges"]]
+        feats.append({
+            "type": "Feature",
+            "geometry": {"type": "MultiLineString",
+                         "coordinates": [[[round(c, 3) for c in p] for p in part] for part in parts]},
+            "properties": {
+                "id": int(b.id),
+                "name": getattr(b, "name", "") or "",
+                "base_z": round(float(b.base_z) + float(offset[2]), 3),
+                "roof_z": round(float(b.roof_z) + float(offset[2]), 3),
+                "height": round(float(b.height), 3),
+                "area": round(float(b.area), 2),
+            },
+        })
+    Path(path).write_text(json.dumps({"type": "FeatureCollection", "features": feats}, indent=1))
+
+
 # =========================================================================== 3D
 def _prep_vertices(v, offset, y_up):
     v = np.asarray(v, float)

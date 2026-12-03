@@ -182,3 +182,18 @@ def write_demo_files(folder) -> dict:
     trimesh.Trimesh(z_up_to_y_up(bm.vertices), bm.faces, process=True).export(obj_path)
     outline_path = write_demo_outline_bin(folder / "demo_outlines.bin")
     return {"las": las_path, "bin": bin_path, "obj": obj_path, "outlines": outline_path}
+
+
+def write_demo_obj(path) -> Path:
+    """Just the sample block of buildings as an OBJ model (Y up, like most OBJ files)."""
+    import trimesh
+
+    from .loaders import z_up_to_y_up
+    from .outlines import Building, extrude_buildings
+
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    blds = [Building(polygon=p, base_z=0.0, roof_z=h, id=i + 1) for i, (p, h) in enumerate(demo_footprints())]
+    bm = extrude_buildings(blds)
+    trimesh.Trimesh(z_up_to_y_up(bm.vertices), bm.faces, process=True).export(path)
+    return path

@@ -3,6 +3,7 @@ scipy
 shapely>=2.1
 contourpy
 trimesh
+pycollada
 laspy[lazrs]
 pillow
 pyvista

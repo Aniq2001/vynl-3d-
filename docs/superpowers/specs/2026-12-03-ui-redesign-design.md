@@ -217,7 +217,7 @@ Each page lists the existing widgets, regrouped:
 
 - The **hint card** in the step panel shows guidance for the current step (from `STEP_HINTS`).
 - The **status chip** in the bottom-left of the 3D view shows the active tool's hint, or what is selected. For example:
-  "VYNL on the south wall · 4.0 × 2.0 m · drag corners to resize".
+  "PostTerra on the south wall · 4.0 × 2.0 m · drag corners to resize".
 - The top-left 3D overlay text is removed. `_hint()` routes the text to these two places.
 
 ### 4.5 Tool rail

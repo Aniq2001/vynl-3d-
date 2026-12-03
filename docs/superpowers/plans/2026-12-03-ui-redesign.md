@@ -115,7 +115,7 @@ that owns the code.
 - Behaviour:
   - When `POSTTERRA_HOME` is set, `settings()` is `QSettings(<home>/settings.ini, IniFormat)` and `app_data_dir()` is
     `<home>/data`.
-  - Otherwise `settings()` is `QSettings("Vynl3D", "PostTerra SketchMapper")` and `app_data_dir()` is
+  - Otherwise `settings()` is `QSettings("PostTerra", "PostTerra SketchMapper")` and `app_data_dir()` is
     `QStandardPaths.AppDataLocation`.
   - The directory is created on first use.
 
@@ -458,7 +458,7 @@ def test_summary_for_a_mesh_without_buildings():    # demo_buildings.obj loaded,
     - after `win.set_theme("dark")`, `win.plotter.renderer.GetBackground()` matches `#1d2127`; then go back to light.
 - [ ] **Step 3: Run the tests and the self-test.**
   - `python -m pytest -p no:anyio`: all pass.
-  - `python -m postterra_sketchmapper --selftest %TEMP%\vynl_phase1.png`: exit code 0.
+  - `python -m postterra_sketchmapper --selftest %TEMP%\postterra_phase1.png`: exit code 0.
 - [ ] **Step 4: Compare with the mockups.** Run `python tools/ui_screens.py %TEMP%\postterra_screens` and compare the
   light and dark screenshots with mockups 1 and 2. Check that the top bar, rail and colours match, and that there is
   no white-on-white text.
@@ -611,7 +611,7 @@ def test_sections_follow_selection_tool_and_sun():
   | OPEN | Signs | white text on `#D4537E` |
   | SALE | Signs | white text on `#EF9F27` |
   | WELCOME | Text | white text, transparent background |
-  | VYNL | Logos | white text on `#E24B4A` |
+  | PostTerra | Logos | white text on `#E24B4A` |
   | Arrow | Signs | white arrow on `#7F77DD` |
   | Stripes | Patterns | diagonal `#378ADD` / white stripes |
 
@@ -622,9 +622,9 @@ def test_sections_follow_selection_tool_and_sun():
 ```python
 def test_added_stickers_are_kept_on_disk(tmp_path):
     lib = StickerLibrary(tmp_path)
-    lib.add("VYNL", red_img(40, 20), "Logos")
+    lib.add("PostTerra", red_img(40, 20), "Logos")
     again = StickerLibrary(tmp_path).items()
-    assert [(i.name, i.category) for i in again] == [("VYNL", "Logos")] and again[0].image.shape == (20, 40, 4)
+    assert [(i.name, i.category) for i in again] == [("PostTerra", "Logos")] and again[0].image.shape == (20, 40, 4)
 
 def test_rename_move_remove(tmp_path):
     lib = StickerLibrary(tmp_path); it = lib.add("a", red_img(), "Logos")

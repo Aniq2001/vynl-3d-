@@ -119,7 +119,7 @@ def test_save_and_reopen_keeps_outlines_textures_and_stickers(demo_files, tmp_pa
     centre, normal = wall_spot(blds[1])
     prj.add_sticker(red_image(), centre, normal, width=2.0, rotation=10, opacity=0.5, name="logo", two_sided=True)
     prj.set_surface_texture("walls", red_image(16, 16), tile_w=3.0, tile_h=3.0)
-    path = tmp_path / "job.vynl"
+    path = tmp_path / "job.ptsm"
 
     prj.save(path)
     again = Project.open(path)
@@ -142,10 +142,10 @@ def test_title_is_saved_and_old_files_still_open(demo_files, tmp_path):
     prj.load(demo_files["las"])
     prj.extract_outlines()
     prj.title = "St Peter Church"
-    prj.save(tmp_path / "a.vynl")
-    assert Project.open(tmp_path / "a.vynl").title == "St Peter Church"
+    prj.save(tmp_path / "a.ptsm")
+    assert Project.open(tmp_path / "a.ptsm").title == "St Peter Church"
     # a file saved before titles existed has no "title" key: it opens with an empty title
-    with zipfile.ZipFile(tmp_path / "a.vynl") as z:
+    with zipfile.ZipFile(tmp_path / "a.ptsm") as z:
         doc = json.loads(z.read("project.json"))
     del doc["title"]
     with zipfile.ZipFile(tmp_path / "old.vynl", "w") as z:

@@ -2,15 +2,22 @@
 
 Setting the environment variable ``POSTTERRA_HOME`` moves everything into that folder, so tests and the
 window self-test never touch the user's real profile.
+
+The app was called "Vynl 3D" before it became PostTerra SketchMapper. The first start after the rename copies the
+settings and the sticker library from the old place, so nothing is lost; the old names below exist only for that.
 """
 from __future__ import annotations
 
 import os
+import shutil
 from pathlib import Path
 
 from PySide6 import QtCore
 
 MAX_RECENT = 8
+ORG, APP = "PostTerra", "PostTerra SketchMapper"
+_OLD_ORG, _OLD_APP = "Vynl3D", "Vynl 3D"  # before the rename: only read, to copy settings and stickers over
+_MIGRATED = "migrated_from_old_name"
 
 
 def _home() -> Path | None:
@@ -23,17 +30,51 @@ def settings() -> QtCore.QSettings:
     if home is not None:
         home.mkdir(parents=True, exist_ok=True)
         return QtCore.QSettings(str(home / "settings.ini"), QtCore.QSettings.IniFormat)
-    return QtCore.QSettings("Vynl3D", "PostTerra SketchMapper")
+    s = QtCore.QSettings(ORG, APP)
+    if not s.value(_MIGRATED, False, type=bool):
+        copy_old_settings(s, QtCore.QSettings(_OLD_ORG, _OLD_APP))
+    return s
+
+
+def copy_old_settings(new: QtCore.QSettings, old: QtCore.QSettings) -> None:
+    """Once: copy every setting from the old name that the new one doesn't have yet."""
+    for key in old.allKeys():
+        if not new.contains(key):
+            new.setValue(key, old.value(key))
+    new.setValue(_MIGRATED, True)
+    new.sync()
+
+
+def _data_dir_for(app: str) -> Path:
+    if os.name == "nt" and os.environ.get("APPDATA"):
+        return Path(os.environ["APPDATA"]) / app
+    loc = QtCore.QStandardPaths.writableLocation(QtCore.QStandardPaths.GenericDataLocation)
+    return (Path(loc) if loc else Path.home() / ".local" / "share") / app
 
 
 def app_data_dir() -> Path:
     home = _home()
     if home is not None:
         path = home / "data"
-    else:
-        loc = QtCore.QStandardPaths.writableLocation(QtCore.QStandardPaths.AppDataLocation)
-        path = Path(loc) if loc else Path.home() / ".postterra_sketchmapper"
+        path.mkdir(parents=True, exist_ok=True)
+        return path
+    path = _data_dir_for(APP)
     path.mkdir(parents=True, exist_ok=True)
+    marker = path / ".migrated"
+    if not marker.exists():
+        old = _data_dir_for(_OLD_APP)
+        if old.is_dir():  # bring the sticker library along; never overwrite anything already here
+            for src in old.rglob("*"):
+                dst = path / src.relative_to(old)
+                if src.is_dir():
+                    dst.mkdir(parents=True, exist_ok=True)
+                elif not dst.exists():
+                    dst.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(src, dst)
+        try:
+            marker.write_text("settings and stickers copied from the app's old name\n", encoding="utf-8")
+        except OSError:
+            pass
     return path
 
 

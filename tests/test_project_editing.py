@@ -152,7 +152,7 @@ def test_every_model_face_knows_its_building(built):
 def test_per_building_materials_survive_save_and_open(built, tmp_path):
     b1 = built.buildings[0]
     built.set_surface_texture("roof", red_image(16, 16), 1.5, name="Special", building_ids=[b1.id])
-    path = tmp_path / "per_building.vynl"
+    path = tmp_path / "per_building.ptsm"
 
     built.save(path)
     again = Project.open(path)

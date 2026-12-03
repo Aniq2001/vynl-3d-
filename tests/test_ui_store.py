@@ -28,3 +28,42 @@ def test_recent_files_newest_first_without_duplicates_and_at_most_8(tmp_path, mo
     r = store.recent_files()
     assert r[0].endswith("f3.bin") and r[1].endswith("f9.bin")
     assert len(r) == 8 and len(set(r)) == 8
+
+
+def test_settings_from_the_old_name_are_copied_once(tmp_path):
+    from PySide6 import QtCore
+
+    old = QtCore.QSettings(str(tmp_path / "old.ini"), QtCore.QSettings.IniFormat)
+    old.setValue("theme", "dark")
+    old.setValue("recent", ["a.obj"])
+    new = QtCore.QSettings(str(tmp_path / "new.ini"), QtCore.QSettings.IniFormat)
+    new.setValue("recent", ["b.obj"])
+
+    store.copy_old_settings(new, old)
+
+    assert new.value("theme") == "dark"
+    assert new.value("recent") in (["b.obj"], "b.obj")  # what the new name already had is kept
+    assert new.value(store._MIGRATED, False, type=bool)
+
+
+def test_stickers_from_the_old_name_are_copied_once(tmp_path, monkeypatch):
+    monkeypatch.delenv("POSTTERRA_HOME", raising=False)
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+    monkeypatch.setattr(store.os, "name", "nt")
+    old = tmp_path / store._OLD_APP / "stickers"
+    old.mkdir(parents=True)
+    (old / "logo.png").write_bytes(b"old logo")
+    (old / "sign.png").write_bytes(b"old sign")
+    new = tmp_path / store.APP / "stickers"
+    new.mkdir(parents=True)
+    (new / "sign.png").write_bytes(b"new sign")
+
+    folder = store.app_data_dir()
+
+    assert folder == tmp_path / store.APP
+    assert (new / "logo.png").read_bytes() == b"old logo"
+    assert (new / "sign.png").read_bytes() == b"new sign"  # never overwritten
+    (old / "later.png").write_bytes(b"x")
+    store.app_data_dir()
+    assert not (new / "later.png").exists()  # only the first time
+

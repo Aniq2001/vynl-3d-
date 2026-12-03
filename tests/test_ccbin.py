@@ -121,7 +121,7 @@ def test_project_builds_blocks_and_takes_stickers(demo_bin, tmp_path):
     decal = trimesh.Trimesh(st.decal.vertices, st.decal.faces, process=False)
     assert decal.area == pytest.approx(3.0 * 1.5, rel=0.05)  # 3 m wide, image is 2:1
 
-    path = tmp_path / "p.vynl"
+    path = tmp_path / "p.ptsm"
     prj.save(path)
     again = Project.open(path)
     assert [x.name for x in again.buildings] == [x.name for x in prj.buildings]

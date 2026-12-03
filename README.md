@@ -163,7 +163,7 @@ python -m pytest -p no:cacheprovider   # unit tests: commands and snaps, models,
 python -m postterra_sketchmapper --selftest out.png    # drives the real window with real mouse clicks and typed commands, saves screenshots
 ```
 
-Code (the Python package is still called `postterra_sketchmapper`): `cad.py` (typed coordinates, commands, object snaps) ·
+Code (in the `postterra_sketchmapper` package): `cad.py` (typed coordinates, commands, object snaps) ·
 `project.py` (scene, models, layers, undo, save/open) · `loaders.py` / `export.py` (3D model formats) ·
 `outlines.py` (building blocks) · `modeling.py` (push/pull, picking, sun) · `texturing.py` (stickers, tiling) ·
 `handles.py` (sticker handles) · `gui.py` + `ui/` (the window; `ui/cadtools.py` is the command line, snaps, models

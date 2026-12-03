@@ -179,6 +179,20 @@ python -m pytest -p no:cacheprovider   # unit tests: commands and snaps, models,
 python -m postterra_sketchmapper --selftest out.png    # drives the real window with real mouse clicks and typed commands, saves screenshots
 ```
 
+### Rust speed-ups
+
+The number-crunching parts of finding outlines (gridding millions of points, and the "flat surfaces" test that
+drops trees) are also written in Rust, in `rust/`. `postterra_sketchmapper/fast.py` uses the Rust module when it is
+built and the NumPy versions otherwise: same results (the tests check this), only slower. With Rust, finding
+outlines in a 2.4 million point scan takes about 0.9 s.
+
+```
+python tools/build_rust.py    # needs Rust (https://rustup.rs); writes postterra_sketchmapper/_core.pyd
+```
+
+The built `_core.pyd` is kept in the repository (one file for Python 3.10 and later on Windows), so the app is fast
+without Rust installed. Set `POSTTERRA_NO_RUST=1` to compare with the NumPy versions.
+
 Code (in the `postterra_sketchmapper` package): `cad.py` (typed coordinates, commands, object snaps) ·
 `project.py` (scene, models, layers, undo, save/open) · `loaders.py` / `export.py` (3D model formats) ·
 `outlines.py` (building blocks) · `modeling.py` (push/pull, picking, sun) · `texturing.py` (stickers, tiling) ·

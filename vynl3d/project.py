@@ -683,16 +683,56 @@ class Project:
         return m
 
     def remove_models(self, ids):
-        """Delete models and the stickers on them (one undo step); models on locked layers stay."""
+        """Delete models and the stickers on them (one undo step); models on locked layers stay.
+        Like remove_buildings, no ids (or unknown ones) is not an error: nothing happens."""
         asked = {int(i) for i in ids} & {m.id for m in self.models}
-        if not asked:
-            raise ValueError("Select a model first.")
         ids = asked - self.locked_items()[1]
         if not ids:
             return
         self.checkpoint()
         self.models = [m for m in self.models if m.id not in ids]
         self.stickers = [st for st in self.stickers if st.model_id not in ids]
+
+    def remove_items(self, bids, mids):
+        """Erase buildings and models together, with their stickers (one undo step). Things on locked layers stay."""
+        locked_b, locked_m = self.locked_items()
+        bids = ({int(i) for i in bids} & {b.id for b in self.buildings}) - locked_b
+        mids = ({int(i) for i in mids} & {m.id for m in self.models}) - locked_m
+        if not bids and not mids:
+            return
+        self.checkpoint()
+        self.buildings = [b for b in self.buildings if b.id not in bids]
+        self.models = [m for m in self.models if m.id not in mids]
+        self.stickers = [st for st in self.stickers if st.building_id not in bids and st.model_id not in mids]
+        for bid in bids:
+            self.building_textures.pop(bid, None)
+        if self.building_mesh is not None:
+            self._rebuild()
+        else:
+            self._refresh_stickers()
+
+    def offset_buildings(self, ids, distance: float):
+        """Move every wall of the buildings out (distance > 0) or in, keeping sharp corners (one undo step).
+        Stickers on the walls move with them; buildings on locked layers stay."""
+        from .cad import offset_footprint
+
+        locked = self.locked_items()[0]
+        ids = [int(i) for i in ids if self.building(int(i)) is not None and int(i) not in locked]
+        if not ids:
+            raise ValueError("Select a building first.")
+        new = {i: offset_footprint(self.building(i).polygon, float(distance)) for i in ids}  # may raise: nothing changed
+        self.checkpoint()
+        for k, b in enumerate(self.buildings):
+            if b.id in new:
+                self.buildings[k] = replace(b, polygon=shapely.geometry.polygon.orient(new[b.id], 1.0))
+        for st in self.stickers:
+            n = np.asarray(st.normal, float)
+            flat = float(np.hypot(n[0], n[1]))
+            if st.building_id in new and abs(n[2]) < 0.5 and flat > 1e-9:  # a wall sticker, not a roof one
+                c = np.array(st.center, float)
+                c[:2] += n[:2] / flat * float(distance)
+                st.center = c
+        self._rebuild()
 
     def _need_model(self, mid) -> ModelObject:
         m = self.model(int(mid))
@@ -706,14 +746,14 @@ class Project:
         if not name:
             raise ValueError("Give the model a name.")
         self.checkpoint()
-        self._need_model(mid).name = name
+        m.name = name
 
     def set_model_color(self, mid: int, rgb):
         """Paint the whole model one colour (rgb 0..255), or None for the file's own colours and textures."""
-        self._need_model(mid)
+        m = self._need_model(mid)
         color = None if rgb is None else _rgb(rgb)
         self.checkpoint()
-        self._need_model(mid).color = color
+        m.color = color
 
     # ------------------------------------------------------------------ layers
     def layer(self, name) -> Layer | None:

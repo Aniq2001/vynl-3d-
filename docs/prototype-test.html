@@ -1,4 +1,4 @@
-<title>Vynl 3D prototype test</title>
+<title>PostTerra SketchMapper prototype test</title>
 <meta name="claude:viewport-fit-sides" content="cover">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Barlow+Semi+Condensed:wght@600;700&family=Barlow:wght@400;500;600&display=swap" rel="stylesheet">
@@ -85,7 +85,7 @@ td.n{font-variant-numeric:tabular-nums;white-space:nowrap}
 <header class="band top">
   <div class="top-in">
     <div class="title">
-      <h1>Vynl 3D prototype test</h1>
+      <h1>PostTerra SketchMapper prototype test</h1>
       <p>Go through each test in the desktop app, then mark it Pass, Fail or Skip. Every window on the building is one test; click a window to jump to it.</p>
     </div>
     <div class="facade-wrap"><div class="facade" id="facade" aria-label="Test progress, one window per test"></div></div>
@@ -94,7 +94,7 @@ td.n{font-variant-numeric:tabular-nums;white-space:nowrap}
       <div class="env">
         <label>Windows version<input id="env-os" placeholder="Windows 11 23H2" autocomplete="off"></label>
         <label>Computer / graphics<input id="env-pc" placeholder="Laptop, Intel Iris Xe" autocomplete="off"></label>
-        <label>Data you tested with<input id="env-data" placeholder="Demo files + museum.las" autocomplete="off"></label>
+        <label>Models you tested with<input id="env-data" placeholder="Sample model + my own OBJ" autocomplete="off"></label>
       </div>
       <div class="actions">
         <button class="btn primary" id="export">Download results</button>
@@ -121,60 +121,64 @@ td.n{font-variant-numeric:tabular-nums;white-space:nowrap}
 {
 const SECTIONS = [
  {id:"start", name:"Start", tests:[
-  ["Start the app", ["Double-click Vynl 3D.bat (or run python -m vynl3d)."], "The window opens with the toolbar on top, the Scene panel on the left and the Workflow panel on the right. No error box."],
-  ["Demo files", ["File → Generate demo files…", "Pick an empty folder."], "demo.las opens and coloured points appear. The folder also holds demo_kitti.bin and demo_buildings.obj."]]},
- {id:"files", name:"Open files", tests:[
-  ["Drop a LAS file", ["Drag a .las file from Explorer onto the 3D view."], "The points appear and the Data tab shows how many points there are."],
-  ["Open a .bin scan", ["File → Open… → demo_kitti.bin, with .bin layout on Auto detect."], "The points load. Extract outlines later finds 3 buildings."],
-  ["Open an OBJ model", ["Open demo_buildings.obj with Up axis on Auto."], "The buildings stand upright, not lying on their side."],
-  ["Your own scan", ["Open a real LAS or LAZ file of your own."], "It loads. Write the file name, point count and how long it took in the notes."]]},
- {id:"outlines", name:"Outlines", tests:[
-  ["Extract outlines", ["Open demo.las.", "Outlines tab → Extract outlines."], "3 buildings: a turned block, an L-shape and a square with a courtyard (a hole in the middle)."],
-  ["Fix the list", ["Select one outline and Set height to 20 m.", "Delete selected.", "Press Ctrl+Z twice."], "The height and the deletion happen, and undo brings both back."],
-  ["Build 3D blocks", ["Click Build 3D blocks."], "Solid buildings replace the points; the yellow outlines stay."],
-  ["Outlines on your scan", ["Extract outlines on your own scan."], "Outlines follow the real buildings. Note any trees, terraces or missing buildings."]]},
+  ["Start the app", ["Double-click PostTerra SketchMapper.bat (or run python -m vynl3d)."], "The window opens on an empty scene with a grid: tool rail on the left, Scene panel on the right, command line under the 3D view. No error box."],
+  ["Launcher page", ["Double-click PostTerra SketchMapper Launcher.bat.", "Click Start."], "The launcher opens in your browser and the app opens in front of it."],
+  ["Sample model", ["Start page → Add a sample model."], "A block of three buildings appears and is selected (blue box)."]]},
+ {id:"files", name:"Import models", tests:[
+  ["Import an OBJ", ["Ctrl+I (or Start → Import 3D model…) and pick an .obj file."], "The model stands upright next to what is already there, and is selected."],
+  ["Drop several models", ["Drag two or three model files (OBJ, STL, GLB, PLY, 3MF…) onto the 3D view."], "Each one comes in, one after another, and shows in the Scene list."],
+  ["Units", ["Import options → File units: Millimetres.", "Import a model drawn in millimetres."], "It comes in at the right size, not 1000 times too big."],
+  ["Your own model", ["Import a 3D model of your own."], "It loads. Write the format, the size and how long it took in the notes."],
+  ["Point clouds refused", ["Drop a .las file onto the 3D view."], "A message says point clouds aren't supported. Nothing breaks."]]},
  {id:"model", name:"Modelling", tests:[
-  ["New empty scene", ["File → New empty scene."], "Empty ground with a 5 m grid, and the Rectangle tool is active."],
-  ["Rectangle", ["Click two corners on the ground."], "A building appears at the New height (6 m). While you move, a preview shows its size."],
+  ["Rectangle", ["Rectangle (R): click two corners on the ground."], "A building appears at the New height (6 m). While you move, a preview shows its size."],
   ["Polygon", ["Polygon (L): click 5 or 6 corners.", "Click the first corner again, or press Enter."], "A building with that outline. Esc cancels a half-drawn shape."],
   ["Push/Pull a roof", ["Push/Pull (U): drag a roof up and down."], "The height follows the mouse in snap steps and the status bar shows it."],
   ["Push/Pull a wall", ["Drag a wall outwards, then inwards."], "The building grows and shrinks. The view does not spin while you drag."],
-  ["Move and Rotate", ["Move (M): drag a building.", "Rotate (Q): drag around it."], "It moves and turns (15° steps with Snap on). Stickers on it come along."],
+  ["Move and Rotate", ["Select a building and a model (Ctrl+click).", "Move (M): drag one of them. Rotate (Q): drag around them."], "Both move and turn together. Stickers on them come along."],
   ["Measure", ["Measure (T): click two corners of a building."], "A yellow line with the distance in metres."],
-  ["Undo, Redo, Delete", ["Make a few edits, then use Undo and Redo on the toolbar.", "Select a building and press Delete."], "Each button does its job and is greyed out when there is nothing to do."]]},
+  ["Undo, Redo, Delete", ["Make a few edits, then use Undo and Redo.", "Select a model and press Delete."], "Each does its job and is greyed out when there is nothing to do."]]},
+ {id:"commands", name:"Commands", tests:[
+  ["Typed rectangle", ["Rectangle (R), type 0,0 and Enter, then @12,8 and Enter."], "A 12 × 8 m building (96 m²) starting at 0,0."],
+  ["Typed polygon", ["Polygon (L), type 20,0 then @10<0, @10<90, @10<180, each with Enter.", "Press Enter."], "A 10 × 10 m square."],
+  ["MOVE", ["Select a model, press Space, type M and Enter.", "Click a base point, then type @10,0 and Enter."], "It moves exactly 10 m along X. Ctrl+Z puts it back."],
+  ["COPY and ARRAY", ["CO: click a base point, then two places, then Enter.", "AR → R, 1 row, 4 columns, 15 m apart."], "Copies land where you clicked; the array adds 3 more in a row."],
+  ["ROTATE, SCALE, MIRROR", ["RO with 90, then SC with 2, then MI with two points and Yes."], "Turned a quarter, twice as big, then a mirrored copy."],
+  ["OFFSET and HEIGHT", ["Select a building: O with 1, then H with 20."], "The walls move out 1 m all round; the building is 20 m tall."],
+  ["Object snap", ["OSNAP on (F3). Start a rectangle near another building's corner."], "A green square marks the corner and the new rectangle starts exactly on it."],
+  ["Ortho", ["Press F8, then draw a polygon."], "Every edge goes straight along X or Y."],
+  ["DISTANCE and AREA", ["DI: click two points.", "AA: click 4 corners, then Enter."], "The command line prints the distance, then the area and perimeter."],
+  ["Typing goes to the command line", ["Click in the 3D view and type 12.", "Press Esc. Type HELP and Enter."], "12 appears in the command line; HELP lists every command with its short form."]]},
+ {id:"layers", name:"Layers & scene", tests:[
+  ["New layer", ["Model page → Layers → New (it becomes current).", "Draw a building."], "The building is on the new layer."],
+  ["Hide and lock", ["Untick a layer.", "Tick Locked on another and try to move what's on it."], "Hidden things disappear; locked things stay put."],
+  ["Move to a layer", ["Select a model, pick a layer in Selected model → Layer."], "The model moves to that layer (its row in the Scene list says so)."],
+  ["Scene tree", ["In the Scene panel, click a model.", "Untick a building.", "Double-click a name and rename it."], "The selection matches the 3D view, the unticked one disappears and the new name shows."],
+  ["Three views", ["Press Ctrl+3.", "Draw a rectangle in the Top view."], "3D, Top and Front side by side; the new building shows in all three."],
+  ["Panels left or right", ["View → Panels → Swap left and right."], "The panels change sides and stay docked."]]},
  {id:"stickers", name:"Stickers", tests:[
-  ["Image sticker", ["Stickers tab → Add image… (a PNG with transparency).", "Click a wall."], "The picture lies flat on the wall, not mirrored, and the clear parts are see-through."],
-  ["Text sticker", ["Add text…, type a word, pick colours.", "Click a wall."], "Readable text on the wall."],
-  ["Edit a sticker", ["With Select on, click the sticker.", "Change width, rotation and opacity."], "The sticker changes on the wall straight away."],
-  ["Move a sticker", ["Move sticker: drag it along the wall and round a corner."], "It follows the mouse and never ends up inside or behind the wall."],
-  ["Material for all", ["Surface material: Walls, Facade windows, Apply to All buildings → Apply."], "All walls get windows, with the rows lined up with the floors."],
-  ["Paint one building", ["Paint (B) with Brick chosen: click one building's wall."], "Only that building gets brick."]]},
- {id:"views", name:"Scene & views", tests:[
-  ["Scene tree", ["In the Scene panel, click a building.", "Untick another one.", "Double-click a name and rename it."], "The selection matches the 3D view, the unticked building disappears and the new name shows."],
-  ["Zoom to", ["Right-click a building in the Scene panel → Zoom to."], "Every view frames that building."],
-  ["Three views", ["Press Ctrl+3."], "3D, Top and Front views side by side, each with its own camera."],
-  ["Rearrange views", ["Use ◀ ▶ above a view.", "Switch one view to Right."], "The views swap places and the view type changes."],
-  ["Draw in the Top view", ["Rectangle tool: click two points in the Top view."], "The new building shows in all three views."],
-  ["Panels left or right", ["View → Panels → Swap left and right.", "Drag a panel by its title to the other side."], "The panels change sides and stay docked."]]},
+  ["Image sticker", ["Stickers step: pick or upload a picture (a PNG with transparency).", "Click a wall."], "The picture lies flat on the wall, not mirrored, and the clear parts are see-through."],
+  ["Sticker on a model", ["Place a sticker on an imported model, then move the model."], "The sticker stays on the model."],
+  ["Edit a sticker", ["With Select on, click the sticker.", "Change width, rotation and opacity."], "The sticker changes straight away."],
+  ["Move a sticker", ["Move sticker (J): drag it along a wall and round a corner."], "It follows the mouse and never ends up inside or behind the wall."],
+  ["Materials", ["Surface material: Walls, Facade windows, All buildings → Apply.", "Paint (B) with Brick: click one building, then a model."], "All walls get windows; the clicked building gets brick; the model takes a brick colour."]]},
  {id:"sun", name:"Sun", tests:[
-  ["Sun and shadows", ["Sun tab → tick Show sun and shadows.", "Move the time slider."], "Shadows on the ground swing round as the time changes, and the text says where the sun is."],
-  ["Your latitude", ["Set your site's latitude and today's date."], "Noon shadows are short near the equator and longer further from it."]]},
+  ["Sun and shadows", ["Sun button on the rail → tick Show sun and shadows.", "Move the time slider."], "Shadows on the ground swing round as the time changes."]]},
  {id:"export", name:"Save & export", tests:[
-  ["GLB export", ["Export tab → GLB…", "Open the file in Windows 3D Viewer or Blender."], "Buildings, materials and stickers all appear."],
-  ["OBJ export", ["Export OBJ + MTL + PNG… and open it in another program."], "The same model, with its textures."],
-  ["Outlines to GIS", ["Export GeoJSON… and open it in QGIS or geojson.io."], "Outlines with height and area, in the right place when the scan had real coordinates."],
-  ["DXF", ["Export DXF… and open it in a CAD program."], "Closed outlines, one per wall ring."],
-  ["Save and reopen", ["Save project…, close the app, then Open project…"], "Outlines, 3D blocks, materials and stickers all come back."],
-  ["Screenshot", ["File → Save screenshot…"], "A PNG of the 3D view."]]},
+  ["Export formats", ["Export step: save the scene as OBJ, GLB, STL and 3MF.", "Open them in Windows 3D Viewer, Blender or a slicer."], "Each opens with buildings, models and stickers (STL and 3MF without textures)."],
+  ["DXF plan", ["Export → DXF… and open it in a CAD program."], "Closed footprints of the buildings."],
+  ["Save and reopen", ["Save project… (.ptsm), close the app, then Open project…"], "Buildings, models, layers, materials and stickers all come back."],
+  ["Present", ["Press F5, try Before/After, then Esc."], "One big view on a sky; Esc brings everything back."]]},
  {id:"overall", name:"Overall", tests:[
-  ["Speed", ["Use the app for 10 minutes with your own data."], "No freezes longer than a few seconds. Note anything slow."],
+  ["Speed", ["Use the app for 10 minutes with your own models."], "No freezes longer than a few seconds. Note anything slow."],
   ["Crashes and errors", ["Watch for any error box or crash while testing."], "None. If one happens, write what you did just before it."]]}
 ];
+
 let n = 0;
 const TESTS = [];
 SECTIONS.forEach(s => s.tests = s.tests.map(([t, steps, exp]) => { n++; const x = {id: "t" + n, n, t, steps, exp}; TESTS.push(x); return x; }));
 const LABEL = {pass: "Pass", fail: "Fail", skip: "Skip"};
-const KEY = "vynl3d-prototype-test";
+const KEY = "postterra-prototype-test";
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#39;"}[c]));
 
@@ -276,7 +280,7 @@ function setResult(id, s) {
 }
 
 function report() {
-  const c = counts(state.results), e = state.env, lines = ["# Vynl 3D prototype test results", "", `Date: ${new Date().toLocaleString()}`];
+  const c = counts(state.results), e = state.env, lines = ["# PostTerra SketchMapper prototype test results", "", `Date: ${new Date().toLocaleString()}`];
   if (e.os) lines.push(`Windows: ${e.os}`); if (e.pc) lines.push(`Computer: ${e.pc}`); if (e.data) lines.push(`Data: ${e.data}`);
   lines.push("", `${c.pass} passed, ${c.fail} failed, ${c.skip} skipped, ${c.left} not tested (of ${TESTS.length})`);
   SECTIONS.forEach(s => { lines.push("", "## " + s.name); s.tests.forEach(t => { const r = state.results[t.id] || {}; lines.push(`- ${t.n}. ${t.t}: ${r.s ? LABEL[r.s].toUpperCase() : "not tested"}${r.n ? " — " + r.n.replace(/\s+/g, " ") : ""}`); }); });
@@ -301,7 +305,7 @@ function showTab(which) {
 $("tab-mine").onclick = () => showTab("mine");
 $("tab-team").onclick = () => showTab("team");
 $("export").onclick = async () => {
-  const data = report(), filename = "vynl3d-test-results.md";
+  const data = report(), filename = "postterra-test-results.md";
   if (downloads) {
     try { await downloads.save({filename, data}); setStatus("Results downloaded"); }
     catch (e) { setStatus(e && e.code === "declined" ? "Download cancelled" : "Download isn't available here; use Copy as text"); }

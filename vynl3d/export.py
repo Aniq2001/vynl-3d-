@@ -172,11 +172,12 @@ def base_rgba(o: SceneObject) -> tuple:
     alpha = int(round(255 * float(o.opacity)))
     if o.uv is not None and o.image is not None and np.asarray(o.image).size:
         img = np.asarray(o.image)
+        img = img[..., None] if img.ndim == 2 else img
         step = max(1, max(img.shape[:2]) // 256)
-        small = img[::step, ::step]
-        rgb = small[..., :3].reshape(-1, 3).astype(float) if small.ndim == 3 else \
-            np.repeat(small.reshape(-1, 1).astype(float), 3, axis=1)
-        w = small[..., 3].reshape(-1).astype(float) if small.ndim == 3 and small.shape[2] == 4 else None
+        small = img[::step, ::step].astype(float)
+        ch = small.shape[2]
+        rgb = (small[..., :3] if ch >= 3 else np.repeat(small[..., :1], 3, axis=2)).reshape(-1, 3)
+        w = small[..., 3 if ch == 4 else 1].reshape(-1) if ch in (2, 4) else None
         mean = (rgb * w[:, None]).sum(0) / w.sum() if w is not None and w.sum() > 0 else rgb.mean(0)
         tint = np.asarray(o.color if o.color is not None else (255, 255, 255), float) / 255.0
         r, g, b = (int(round(c)) for c in np.clip(mean * tint, 0, 255))
@@ -315,7 +316,7 @@ def _export_dae(objects, path, offset):
         geom.primitives.append(geom.createTriangleSet(indices, inputs, "materialref"))
         c.geometries.append(geom)
         binding = scene.MaterialNode("materialref", mat, inputs=[("UVSET0", "TEXCOORD", "0")] if textured else [])
-        nodes.append(scene.Node(f"{_safe(o.name)}_{i}", children=[scene.GeometryNode(geom, [binding])]))
+        nodes.append(scene.Node(f"node{i}_{_safe(o.name)}", children=[scene.GeometryNode(geom, [binding])]))
     sc = scene.Scene("scene", nodes)
     c.scenes.append(sc)
     c.scene = sc

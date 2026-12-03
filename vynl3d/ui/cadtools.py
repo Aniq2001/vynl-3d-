@@ -20,7 +20,8 @@ from PySide6.QtCore import Qt
 from .. import cad
 from ..cad import CadInputError
 
-UNITS = (("Metres", 1.0), ("Centimetres", 0.01), ("Millimetres", 0.001), ("Inches", 0.0254), ("Feet", 0.3048))
+UNITS = (("Auto (as the file says, else metres)", None), ("Metres", 1.0), ("Centimetres", 0.01),
+         ("Millimetres", 0.001), ("Inches", 0.0254), ("Feet", 0.3048))
 TOGGLES = (("SNAP", "F9", "Snap to the grid step and to corners"), ("GRID", "F7", "Show the ground grid"),
            ("ORTHO", "F8", "Keep lines straight along X or Y"),
            ("OSNAP", "F3", "Snap to ends, middles, centres and crossings of edges"))
@@ -680,19 +681,9 @@ class CadTools:
 
     def delete_items(self, bids, mids):
         """Erase buildings and models (one undo step)."""
-        prj = self.project
         if not bids and not mids:
             return False
-        if bids and mids:
-            prj.checkpoint()
-            undo_len = len(prj._undo)
-            prj.remove_buildings(bids)
-            prj.remove_models(mids)
-            del prj._undo[undo_len:]  # the two removals undo together
-        elif bids:
-            prj.remove_buildings(bids)
-        else:
-            prj.remove_models(mids)
+        self.project.remove_items(bids, mids)
         self.hidden_models -= set(mids)
         self.placed_list.setCurrentRow(-1)
         self._items_after_change([], [], f"Erased {len(bids) + len(mids)} object(s)")
@@ -939,8 +930,11 @@ class CadTools:
             if not path:
                 return
         up = {0: "auto", 1: "z", 2: "y"}[self.up_axis.currentIndex()]
-        unit = float(self.import_units.currentData() or 1.0)
-        self._import_queue.append((str(path), up, unit))
+        unit = self.import_units.currentData()
+        if unit is None:  # Auto: 3MF files say millimetres, Collada files say their unit; others are metres
+            from ..loaders import declared_unit_scale
+            unit = declared_unit_scale(path) or 1.0
+        self._import_queue.append((str(path), up, float(unit)))
         if not self._importing:
             self._next_import()
 

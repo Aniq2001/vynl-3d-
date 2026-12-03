@@ -51,7 +51,7 @@ def scene():
 
 @pytest.fixture
 def stl(tmp_path):
-    return box_file(tmp_path)
+    return box_file(tmp_path, ".ply")  # PLY keeps the box's colour
 
 
 @pytest.fixture
@@ -419,7 +419,8 @@ def test_export_formats_are_listed_in_order():
 def test_export_round_trip(full, tmp_path, ext):
     scene, *_ = full
     objs = scene.scene_objects()
-    out = tmp_path / f"scene{ext}"
+    (tmp_path / "out").mkdir()
+    out = tmp_path / "out" / f"scene{ext}"
 
     scene.export_3d(out)
 
@@ -432,7 +433,7 @@ def test_export_round_trip(full, tmp_path, ext):
     assert loaded.bounds[0] == pytest.approx(v.min(axis=0), abs=1e-3)
     assert loaded.bounds[1] == pytest.approx(v.max(axis=0), abs=1e-3)
     if ext == ".gltf":
-        assert [p.name for p in tmp_path.iterdir()] == ["scene.gltf"]  # one self-contained file
+        assert [p.name for p in out.parent.iterdir()] == ["scene.gltf"]  # one self-contained file
     if ext in (".ply", ".3mf"):
         assert len(geoms) == (1 if ext == ".ply" else len(objs))
 

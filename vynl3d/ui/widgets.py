@@ -27,6 +27,7 @@ class Segmented(QtWidgets.QWidget):
         super().__init__(parent)
         self.setObjectName("Segmented")
         self.setAttribute(Qt.WA_StyledBackground, True)
+        self.setSizePolicy(QtWidgets.QSizePolicy.Maximum, QtWidgets.QSizePolicy.Fixed)  # no stretching in bars
         lay = QtWidgets.QHBoxLayout(self)
         lay.setContentsMargins(3, 3, 3, 3)
         lay.setSpacing(2)

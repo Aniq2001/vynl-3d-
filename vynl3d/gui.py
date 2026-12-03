@@ -26,7 +26,12 @@ from .modeling import (edge_geometry, line_ray_param, nearest_edge, ray_plane_z,
                        snap_point, sun_direction)
 from .outlines import ROOF, WALL, OutlineParams, triangulate_polygon
 from .project import Project
+from .steps import STEPS, done_steps
 from .texturing import PRESETS, load_image, preset_texture, text_image
+from .ui import store
+from .ui import theme as th
+from .ui.toolrail import ToolRail
+from .ui.topbar import TopBar
 
 APP_NAME = "Vynl 3D"
 MAX_DISPLAY_POINTS = 3_000_000
@@ -153,15 +158,16 @@ def lines_mesh(polylines) -> pv.PolyData:
     return pv.PolyData(np.vstack(pts), lines=np.concatenate(cells))
 
 
-def saved_lines_mesh(lines) -> pv.PolyData:
-    """Polylines from a CloudCompare file, closed ones closed, each in its saved colour."""
+def saved_lines_mesh(lines, theme: str = "dark", default=(255, 210, 31)) -> pv.PolyData:
+    """Polylines from a CloudCompare file, closed ones closed, each in its saved colour
+    (very light colours are darkened on the light theme so they stay visible)."""
     polys, colors = [], []
     for ln in lines:
         pts = ln.points
         if len(pts) < 2:
             continue
         polys.append(np.vstack([pts, pts[:1]]) if ln.closed and len(pts) > 2 else pts)
-        colors.append(ln.color if ln.color is not None else (255, 210, 31))
+        colors.append(th.readable_outline_rgb(ln.color, theme) if ln.color is not None else tuple(default))
     m = lines_mesh(polys)
     m.cell_data["rgb"] = np.asarray(colors, np.uint8)
     return m
@@ -313,12 +319,18 @@ class MainWindow(QtWidgets.QMainWindow):
         self.highlight_actor = None
         self._custom_texture = None
         self._sticker_timer = QtCore.QTimer(self, singleShot=True, interval=150, timeout=self._apply_sticker_edits)
+        self.theme_name = store.theme()
+        self.view_style = th.view_style(self.theme_name)
+        self._step_key = None  # what the step bar shows now (redrawn only when it changes)
+        self._step_before_sun = 0
 
         central = QtWidgets.QWidget()
         lay = QtWidgets.QVBoxLayout(central)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(0)
         self.view_bar = QtWidgets.QWidget()
+        self.view_bar.setObjectName("ViewBar")
+        self.view_bar.setAttribute(Qt.WA_StyledBackground, True)
         self.view_bar.setFixedHeight(30)
         self.view_bar_layout = QtWidgets.QHBoxLayout(self.view_bar)
         self.view_bar_layout.setContentsMargins(0, 0, 0, 0)
@@ -337,6 +349,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self._build_scene_dock()
         self._build_toolbar()
         self._build_menu()
+        self._build_top_bar()
         self.progress = QtWidgets.QProgressBar(maximumWidth=160)
         self.progress.setRange(0, 0)
         self.progress.hide()
@@ -355,17 +368,66 @@ class MainWindow(QtWidgets.QMainWindow):
         self.dock.dockLocationChanged.connect(self._sync_panel_actions)
         self._sync_panel_actions()
         self._build_view_bar()
+        self.set_theme(self.theme_name)
 
     def _update_edit_actions(self):
         idle = self._drag is None
         self.undo_act.setEnabled(idle and self.project.can_undo)
         self.redo_act.setEnabled(idle and self.project.can_redo)
         self.delete_act.setEnabled(bool(self._selected_building_ids()) or self.current_sticker() is not None)
+        self.refresh_steps()  # stickers, undo and redo change which steps are done
+
+    # ------------------------------------------------------------------ steps and theme
+    def go_to_step(self, i):
+        """Show the page of step *i* (0 Open file, 1 Buildings, 2 Stickers, 3 Export)."""
+        self.tabs.setCurrentIndex(int(i))
+
+    def refresh_steps(self):
+        if not hasattr(self, "top_bar"):
+            return
+        i = self.tabs.currentIndex()
+        key = (frozenset(done_steps(self.project)), i if 0 <= i < len(STEPS) else None)
+        if key != self._step_key:
+            self._step_key = key
+            self.top_bar.step_bar.set_state(*key)
+        self.sun_act.setChecked(i == 4)
+
+    def _toggle_sun_page(self, on):
+        if on:
+            if self.tabs.currentIndex() < len(STEPS):
+                self._step_before_sun = self.tabs.currentIndex()
+            self.tabs.setCurrentIndex(4)
+        else:
+            self.tabs.setCurrentIndex(self._step_before_sun)
+
+    def _renderer_colours(self, r):
+        vs = self.view_style
+        r.GradientBackgroundOn()
+        r.SetBackground(*QtGui.QColor(vs.bg).getRgbF()[:3])
+        r.SetBackground2(*QtGui.QColor(vs.bg_top).getRgbF()[:3])
+
+    def set_theme(self, name):
+        """Switch the whole window, and the 3D views, between the light and the dark look."""
+        name = "dark" if name == "dark" else "light"
+        self.theme_name = name
+        self.view_style = vs = th.view_style(name)
+        app = QtWidgets.QApplication.instance()
+        if app is not None:
+            th.apply_theme(app, name)
+        self.plotter.set_background(vs.bg, top=vs.bg_top)
+        for v in self.extra_views:
+            self._renderer_colours(v.renderer)
+        pal = th.PALETTES[name]
+        self.rail.retint(pal["text"], pal["accent_text"])
+        self.top_bar.retint(name)
+        store.set_theme(name)
+        self.render_ground(render=False)
+        self.render_outlines()
 
     # ------------------------------------------------------------------ setup
     def _setup_plotter(self):
         p = self.plotter
-        p.set_background("#1d2127", top="#465061")
+        p.set_background(self.view_style.bg, top=self.view_style.bg_top)
         p.add_axes()
         p.enable_depth_peeling(number_of_peels=6)
         vtk.vtkMapper.SetResolveCoincidentTopologyToPolygonOffset()
@@ -401,6 +463,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.tabs.addTab(self._scroll(self._sticker_tab()), "3 · Stickers")
         self.tabs.addTab(self._scroll(self._export_tab()), "4 · Export")
         self.tabs.addTab(self._scroll(self._sun_tab()), "5 · Sun")
+        self.tabs.tabBar().hide()  # the step bar in the top bar picks the page
         dock = QtWidgets.QDockWidget("Workflow", self)
         dock.setFeatures(QtWidgets.QDockWidget.DockWidgetMovable | QtWidgets.QDockWidget.DockWidgetFloatable)
         dock.setWidget(self.tabs)
@@ -723,14 +786,8 @@ class MainWindow(QtWidgets.QMainWindow):
         return w
 
     def _build_toolbar(self):
-        tb = QtWidgets.QToolBar("Modelling tools", self)
-        tb.setObjectName("tools")
-        tb.setMovable(False)
-        tb.setToolButtonStyle(Qt.ToolButtonTextOnly)
-        tb.setStyleSheet("QToolButton:checked { background: #2f7de1; color: white; font-weight: bold; }"
-                         "QToolButton { padding: 4px 8px; }")
-        self.addToolBar(Qt.TopToolBarArea, tb)
-        # Undo / Redo / Delete: one action each, shared with the Edit menu so every shortcut exists once
+        # Undo / Redo / Delete: one action each, shared by the top bar and the ☰ Edit menu so every shortcut
+        # exists once
         self.undo_act = QtGui.QAction("Undo", self, shortcut=QtGui.QKeySequence.Undo, toolTip="Undo (Ctrl+Z)")
         self.redo_act = QtGui.QAction("Redo", self, shortcut=QtGui.QKeySequence("Ctrl+Y"), toolTip="Redo (Ctrl+Y)")
         self.delete_act = QtGui.QAction("Delete", self, shortcut=QtGui.QKeySequence(Qt.Key_Delete),
@@ -739,40 +796,75 @@ class MainWindow(QtWidgets.QMainWindow):
         self.redo_act.triggered.connect(self.redo)
         self.delete_act.triggered.connect(self.delete_selection)
         for act in (self.undo_act, self.redo_act, self.delete_act):
-            tb.addAction(act)
-        tb.addSeparator()
+            self.addAction(act)
         group = QtGui.QActionGroup(self)
         group.setExclusive(True)
         self.tool_actions = {}
+        rail_actions = []
         for mode, label, key, tip in TOOLS:
             act = QtGui.QAction(label, self, checkable=True)
             act.setShortcut(QtGui.QKeySequence(key))
             act.setToolTip(f"{label} ({key}) · {tip}")
+            act.setProperty("tablerIcon", th.TOOL_ICONS[mode])
             act.triggered.connect(lambda _=False, m=mode: self.set_mode(m))
             group.addAction(act)
-            tb.addAction(act)
+            self.addAction(act)
             self.tool_actions[mode] = act
+            rail_actions.append(act)
             if mode in ("tape", "paint"):
-                tb.addSeparator()
+                rail_actions.append(None)
         self.tool_actions["select"].setChecked(True)
-        tb.addSeparator()
-        tb.addWidget(QtWidgets.QLabel(" Snap "))
-        self.snap = QtWidgets.QComboBox()
-        for label, step in (("Off", 0.0), ("0.1 m", 0.1), ("0.5 m", 0.5), ("1 m", 1.0)):
-            self.snap.addItem(label, step)
-        self.snap.setCurrentIndex(2)
-        self.snap.setToolTip("Round drawn corners and drag distances; also snaps to existing corners and 15° turns")
-        tb.addWidget(self.snap)
-        tb.addWidget(QtWidgets.QLabel("  New height "))
-        self.new_h = spin(0.5, 500, 6.0, 0.5, 1, " m", "Height of buildings drawn with Rectangle / Polygon")
-        tb.addWidget(self.new_h)
+        self.sun_act = QtGui.QAction("Sun", self, checkable=True, toolTip="Sun and shadows")
+        self.sun_act.setProperty("tablerIcon", "sun")
+        self.sun_act.triggered.connect(self._toggle_sun_page)
+        self.rail = ToolRail(rail_actions, bottom=[self.sun_act])
+        tb = QtWidgets.QToolBar("Tools", self)
+        tb.setObjectName("RailHolder")
+        tb.setMovable(False)
+        tb.setFloatable(False)
+        tb.toggleViewAction().setVisible(False)
+        tb.addWidget(self.rail)
+        self.addToolBar(Qt.LeftToolBarArea, tb)
+        self.rail_bar = tb
         finish = QtGui.QAction("Finish polygon", self)
         finish.setShortcuts([QtGui.QKeySequence(Qt.Key_Return), QtGui.QKeySequence(Qt.Key_Enter)])
         finish.triggered.connect(self.finish_polygon)
         self.addAction(finish)
 
+    def _build_top_bar(self):
+        self.top_bar = TopBar(self.main_menu, self.undo_act, self.redo_act, STEPS)
+        tb = QtWidgets.QToolBar("Top bar", self)
+        tb.setObjectName("TopBarHolder")
+        tb.setMovable(False)
+        tb.setFloatable(False)
+        tb.toggleViewAction().setVisible(False)
+        tb.addWidget(self.top_bar)
+        self.addToolBar(Qt.TopToolBarArea, tb)
+        self.top_bar_holder = tb
+        self.top_bar.step_bar.stepClicked.connect(self.go_to_step)
+        self.top_bar.exportClicked.connect(lambda: self.go_to_step(3))
+        self.top_bar.themeToggled.connect(lambda: self.set_theme("light" if self.theme_name == "dark" else "dark"))
+        self.top_bar.mode_seg.setEnabled(False)  # Present mode is switched on in a later part
+        self.tabs.currentChanged.connect(lambda *_: self.refresh_steps())
+        self.top_bar.set_file_name("No file open")
+
+    def _build_drawing_box(self):
+        """Snap and New height, for the Rectangle / Polygon / Push-Pull tools (bottom of the Scene panel)."""
+        g = QtWidgets.QGroupBox("Drawing")
+        f = QtWidgets.QFormLayout(g)
+        self.snap = QtWidgets.QComboBox()
+        for label, step in (("Off", 0.0), ("0.1 m", 0.1), ("0.5 m", 0.5), ("1 m", 1.0)):
+            self.snap.addItem(label, step)
+        self.snap.setCurrentIndex(2)
+        self.snap.setToolTip("Round drawn corners and drag distances; also snaps to existing corners and 15° turns")
+        self.new_h = spin(0.5, 500, 6.0, 0.5, 1, " m", "Height of buildings drawn with Rectangle / Polygon")
+        f.addRow("Snap", self.snap)
+        f.addRow("New height", self.new_h)
+        self.drawing_box = g
+        return g
+
     def _build_menu(self):
-        mb = self.menuBar()
+        mb = self.main_menu = QtWidgets.QMenu("Menu", self)
         m = mb.addMenu("&File")
         m.addAction("New empty scene", self.new_scene, QtGui.QKeySequence.New)
         m.addAction("Open…", lambda: self.open_data(), QtGui.QKeySequence.Open)
@@ -827,21 +919,27 @@ class MainWindow(QtWidgets.QMainWindow):
         m.addAction("Clear measurements", self.clear_measurements)
         m = mb.addMenu("&Help")
         m.addAction("Quick guide", self.show_guide, QtGui.QKeySequence.HelpContents)
+        self.menuBar().hide()  # the ☰ button in the top bar opens this menu
+
+        # the menu is only shown on demand, so its shortcuts must also live on the window
+        def walk(menu):
+            for act in menu.actions():
+                if act.menu() is not None:
+                    walk(act.menu())
+                elif not act.isSeparator() and not act.shortcut().isEmpty() and act not in self.actions():
+                    self.addAction(act)
+        walk(mb)
 
     # ------------------------------------------------------------------ status / tasks
     def _hint(self, key_or_text):
         text = STEP_HINTS.get(key_or_text, key_or_text)
         self._last_hint = text
-        if len(getattr(self, "order", ())) <= 1:
-            overlay = text.replace("→", ">")  # the 3D view's font has no arrow glyph
-            self.plotter.add_text(overlay, position="upper_left", font_size=10, color="#f0f0f0", name="hint")
-        else:  # too narrow in a split view: the status bar shows it
-            self.plotter.remove_actor("hint", render=False)
         self.statusBar().showMessage(text)
 
     def _busy(self, on, label=""):
         self.dock.setEnabled(not on)
-        self.menuBar().setEnabled(not on)
+        self.top_bar_holder.setEnabled(not on)
+        self.rail_bar.setEnabled(not on)
         self.progress.setVisible(on)
         if on:
             QtWidgets.QApplication.setOverrideCursor(Qt.WaitCursor)
@@ -895,6 +993,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.extract_btn.setEnabled(prj.data is not None)
         self.build_btn.setEnabled(bool(prj.buildings))
         self.unbuild_btn.setEnabled(prj.building_mesh is not None)
+        self.refresh_steps()
 
     # ------------------------------------------------------------------ data
     def _ask_open_path(self, title):
@@ -916,6 +1015,8 @@ class MainWindow(QtWidgets.QMainWindow):
     def _data_loaded(self, data, path, up, layout):
         prj = self.project
         prj.set_data(data, path, up, layout)
+        self.top_bar.set_file_name(Path(path).name)
+        store.add_recent_file(path)
         self._clear_scene()
         pc = prj.points_data
         if pc is not None:
@@ -1082,12 +1183,13 @@ class MainWindow(QtWidgets.QMainWindow):
         size = np.ceil(size / (2 * step)) * 2 * step
         z = prj.ground_z() - 0.02
         plane = pv.Plane(center=(cx, cy, z), direction=(0, 0, 1), i_size=size, j_size=size)
-        self.plotter.add_mesh(plane, color="#8b9481", ambient=0.35, diffuse=0.7, pickable=False, name="ground",
+        vs = self.view_style
+        self.plotter.add_mesh(plane, color=vs.ground, ambient=0.35, diffuse=0.7, pickable=False, name="ground",
                               reset_camera=False)
         ticks = np.arange(-size / 2, size / 2 + step / 2, step)
         lines = [np.array([[cx + t, cy - size / 2, z + 0.01], [cx + t, cy + size / 2, z + 0.01]]) for t in ticks]
         lines += [np.array([[cx - size / 2, cy + t, z + 0.01], [cx + size / 2, cy + t, z + 0.01]]) for t in ticks]
-        self.plotter.add_mesh(lines_mesh(lines), color="#a6ae9c", line_width=1, pickable=False, name="grid",
+        self.plotter.add_mesh(lines_mesh(lines), color=vs.grid, line_width=1, pickable=False, name="grid",
                               reset_camera=False, lighting=False, opacity=0.6)
         if render:
             self.plotter.render()
@@ -1110,19 +1212,22 @@ class MainWindow(QtWidgets.QMainWindow):
                 self.plotter.remove_actor(a, render=False)
         self.outline_actor = self.highlight_actor = None
         blds = self.project.buildings
+        vs = self.view_style
         saved = self.project.data.lines if self.project.is_outline_file else []
         if saved and self.show_outlines.isChecked():  # the lines exactly as saved, in their own colours
-            self.outline_actor = self.plotter.add_mesh(saved_lines_mesh(saved), scalars="rgb", rgb=True,
+            default = QtGui.QColor(vs.outline).getRgb()[:3]
+            self.outline_actor = self.plotter.add_mesh(saved_lines_mesh(saved, self.theme_name, default),
+                                                       scalars="rgb", rgb=True,
                                                        line_width=2, pickable=False, name="outlines",
                                                        reset_camera=False, lighting=False)
         elif blds and self.show_outlines.isChecked():
-            self.outline_actor = self.plotter.add_mesh(lines_mesh(self._outline_polylines(blds)), color="#ffd21f",
+            self.outline_actor = self.plotter.add_mesh(lines_mesh(self._outline_polylines(blds)), color=vs.outline,
                                                        line_width=2, pickable=False, name="outlines",
                                                        reset_camera=False, lighting=False)
         sel = set(self._selected_building_ids())
         hb = [b for b in blds if b.id in sel]
         if hb:  # selected buildings are always shown, even with outlines hidden
-            self.highlight_actor = self.plotter.add_mesh(lines_mesh(self._outline_polylines(hb)), color="#ff3df2",
+            self.highlight_actor = self.plotter.add_mesh(lines_mesh(self._outline_polylines(hb)), color=vs.highlight,
                                                          line_width=5, pickable=False, name="highlight",
                                                          reset_camera=False, lighting=False)
         self._render_dimensions(hb[0] if len(hb) == 1 else None)
@@ -1140,8 +1245,9 @@ class MainWindow(QtWidgets.QMainWindow):
             labels.append(f"{np.linalg.norm(q - p):.2f} m")
         pts.append([*ring[0], (b.base_z + b.roof_z) / 2])
         labels.append(f"height {b.height:.2f} m")
-        self.plotter.add_point_labels(np.array(pts), labels, name="dims", font_size=13, text_color="white",
-                                      shape_color="#2b2f38", shape_opacity=0.75, show_points=False,
+        vs = self.view_style
+        self.plotter.add_point_labels(np.array(pts), labels, name="dims", font_size=13, text_color=vs.label_text,
+                                      shape_color=vs.label_bg, shape_opacity=0.85, show_points=False,
                                       always_visible=True, reset_camera=False)
 
     def _render_sticker(self, st, render=True):
@@ -1185,9 +1291,7 @@ class MainWindow(QtWidgets.QMainWindow):
     # (mirrored from the main view before each frame) through its own camera.
     def _new_view_renderer(self):
         r = vtk.vtkRenderer()
-        r.GradientBackgroundOn()
-        r.SetBackground(0x1D / 255, 0x21 / 255, 0x27 / 255)
-        r.SetBackground2(0x46 / 255, 0x50 / 255, 0x61 / 255)
+        self._renderer_colours(r)
         r.SetUseDepthPeeling(True)
         r.SetMaximumNumberOfPeels(6)
         return r
@@ -1247,7 +1351,7 @@ class MainWindow(QtWidgets.QMainWindow):
         n = len(self.order)
         for i, v in enumerate(self.order):
             seg = QtWidgets.QFrame()
-            seg.setStyleSheet("QFrame { background: #2b2f38; } QToolButton { padding: 0 6px; }")
+            seg.setStyleSheet("QToolButton { padding: 0 6px; }")
             h = QtWidgets.QHBoxLayout(seg)
             h.setContentsMargins(6, 1, 4, 1)
             h.setSpacing(2)
@@ -1377,6 +1481,7 @@ class MainWindow(QtWidgets.QMainWindow):
         v.setContentsMargins(0, 0, 0, 0)
         v.addWidget(tree)
         v.addWidget(note)
+        v.addWidget(self._build_drawing_box())
         dock = QtWidgets.QDockWidget("Scene", self)
         dock.setObjectName("scene")
         dock.setFeatures(QtWidgets.QDockWidget.DockWidgetMovable | QtWidgets.QDockWidget.DockWidgetFloatable
@@ -2218,6 +2323,7 @@ class MainWindow(QtWidgets.QMainWindow):
     # ---- new scene and sun
     def new_scene(self):
         self.project.new_scene()
+        self.top_bar.set_file_name("Empty scene")
         self._clear_scene()
         self._refresh_building_list(select=[])
         self._refresh_placed_list()
@@ -2440,10 +2546,13 @@ class MainWindow(QtWidgets.QMainWindow):
                 return
         if Path(path).suffix.lower() != ".vynl":  # a LAS / BIN / OBJ … picked from the same dialog
             return self.open_data(path)
-        self.run_task("Opening project…", lambda: Project.open(path), self._project_opened)
+        self.run_task("Opening project…", lambda: Project.open(path), lambda prj: self._project_opened(prj, path))
 
-    def _project_opened(self, prj):
+    def _project_opened(self, prj, path=None):
         self.project = prj
+        if path:
+            self.top_bar.set_file_name(Path(path).name)
+            store.add_recent_file(path)
         self._sync_color_buttons()
         self.render_all()
         self._refresh_building_list()
@@ -2512,8 +2621,9 @@ def _world_to_display(plotter, point, renderer=None):
 
 def selftest(screenshot: str) -> int:
     """Drive the whole workflow on demo data and save a screenshot (used for verification)."""
+    os.environ["VYNL3D_HOME"] = str(Path(tempfile.mkdtemp(prefix="vynl_home_")))  # keep the user's settings
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication(sys.argv)
-    app.setStyle("Fusion")
+    th.apply_theme(app, store.theme())
     win = MainWindow()
     win.synchronous = True
     win.show()
@@ -2542,7 +2652,21 @@ def selftest(screenshot: str) -> int:
     prj = win.project
     assert prj.is_outline_file and prj.building_mesh is not None and len(prj.buildings) == 4, prj.buildings
     assert win.tabs.currentIndex() == 2 and win.outline_actor is not None
+    assert win.tabs.tabBar().isHidden() and win.top_bar.step_bar.step_state(2) == "current"
+    assert [win.top_bar.step_bar.step_state(i) for i in (0, 1)] == ["done", "done"]
+    assert win.top_bar.file_label.toolTip() == "demo_outlines.bin"
     print(f"outlines: {len(prj.buildings)} blocks from {prj.data.layout} outlines")
+
+    # the new frame: one rail button per tool plus Sun, and the light / dark switch recolours the 3D view
+    assert len(win.rail.buttons()) == len(TOOLS) + 1
+    win.set_theme("dark")
+    bg = QtGui.QColor.fromRgbF(*win.plotter.renderer.GetBackground()).name()
+    assert bg == "#1d2127", bg
+    assert store.theme() == "dark"
+    win.set_theme("light")
+    bg = QtGui.QColor.fromRgbF(*win.plotter.renderer.GetBackground()).name()
+    assert bg == th.view_style("light").bg, bg
+    print("frame: top bar steps, tool rail and light / dark theme OK")
 
     win.open_data(str(files["las"]))
     win.extract_outlines()
@@ -2727,10 +2851,12 @@ def selftest(screenshot: str) -> int:
     win.redo()
     print("polygon: L-shaped 96 m² building drawn; undo/redo OK")
 
-    # toolbar buttons: Delete the selected building, Undo brings it back, Redo removes it again
+    # Undo / Redo in the top bar, Delete on the window: Delete the selected building, Undo brings it back,
+    # Redo removes it again
     win.set_mode("select")
-    bar = win.findChild(QtWidgets.QToolBar, "tools").actions()
-    assert all(a in bar for a in (win.undo_act, win.redo_act, win.delete_act)), "edit buttons missing"
+    assert win.top_bar.undo_btn.defaultAction() is win.undo_act, "Undo button missing"
+    assert win.top_bar.redo_btn.defaultAction() is win.redo_act, "Redo button missing"
+    assert all(a in win.actions() for a in (win.undo_act, win.redo_act, win.delete_act)), "edit shortcuts missing"
     n = len(win.project.buildings)
     win.bld_list.clearSelection()
     QTest.qWait(300)
@@ -2828,7 +2954,7 @@ def main(argv=None) -> int:
         return selftest(argv[i + 1] if i + 1 < len(argv) else "vynl_selftest.png")
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication(argv)
     app.setApplicationName(APP_NAME)
-    app.setStyle("Fusion")
+    th.apply_theme(app, store.theme())
     win = MainWindow()
     win.show()
     for arg in argv[1:]:

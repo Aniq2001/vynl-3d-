@@ -81,3 +81,15 @@ def test_tool_rail_has_one_button_per_action_with_words_under_icons(qapp):
     acts[1].setCheckable(True)
     rail.buttons()[1].click()
     assert acts[1].isChecked()  # the button drives the real action
+
+
+def test_tool_rail_draws_each_tools_icon_in_the_theme_colours(qapp):
+    acts = [QtGui.QAction(t) for t in ("Select", "Rectangle")]
+    acts[0].setProperty("tablerIcon", "pointer")
+    acts[1].setProperty("tablerIcon", "square")
+    rail = ToolRail(acts)
+    rail.retint("#2C2C2A", "#0C447C")
+    assert all(not a.icon().isNull() for a in acts)
+    on = acts[0].icon().pixmap(24, 24, QtGui.QIcon.Normal, QtGui.QIcon.On).toImage()
+    off = acts[0].icon().pixmap(24, 24, QtGui.QIcon.Normal, QtGui.QIcon.Off).toImage()
+    assert on != off  # the chosen tool is drawn in the accent colour

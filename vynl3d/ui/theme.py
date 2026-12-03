@@ -153,6 +153,7 @@ QFrame#OkCard[kind="ok"] { background: $ok; }
 QFrame#OkCard[kind="ok"] QLabel { color: $ok_text; }
 QFrame#Card { background: $bg; border: 1px solid $line; border-radius: 8px; }
 #Fold QToolButton#FoldHeader { color: $muted; padding: 4px 0px; }
+QFrame#StepLine, QFrame#RailLine { background: $line; border: none; }
 #WallBar, #WallBar > QWidget { background: $panel; }
 #ViewBar { background: $bg; border-bottom: 1px solid $line; }
 #PresentBar, #TitleCard { background: $bg; border: 1px solid $line; border-radius: 10px; }

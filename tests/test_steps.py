@@ -3,7 +3,8 @@ import numpy as np
 import pytest
 from shapely.geometry import box
 
-from postterra_sketchmapper.demo_data import write_demo_obj
+from postterra_sketchmapper.demo_data import write_demo_files, write_demo_obj
+from postterra_sketchmapper.loaders import load_file
 from postterra_sketchmapper.project import Project
 from postterra_sketchmapper.steps import STEPS, buildings_summary, done_steps
 
@@ -12,6 +13,17 @@ def img(w=8, h=8):
     a = np.zeros((h, w, 4), np.uint8)
     a[..., 3] = 255
     return a
+
+
+@pytest.fixture(scope="module")
+def demo(tmp_path_factory):
+    return write_demo_files(tmp_path_factory.mktemp("scans"))
+
+
+def opened(path):
+    prj = Project()
+    prj.set_data(load_file(path), path)
+    return prj
 
 
 @pytest.fixture(scope="module")
@@ -64,7 +76,8 @@ def test_a_material_alone_ticks_stickers():
 
 
 def test_summary_without_a_scene():
-    assert buildings_summary(Project()) == ("Start a new scene, import a 3D model or open a project first.", "todo")
+    assert buildings_summary(Project()) == (
+        "Start a new scene, open a scan, import a 3D model or open a project first.", "todo")
 
 
 def test_summary_for_an_empty_scene():
@@ -88,3 +101,33 @@ def test_summary_counts_buildings_and_models(sample_obj):
     prj.add_building(box(20, 0, 30, 6), height=8)
     prj.import_model(sample_obj)
     assert buildings_summary(prj) == ("2 buildings · 1 model", "ok")
+
+
+def test_summary_for_an_outline_file(demo):
+    prj = opened(demo["outlines"])
+    assert prj.data.layout == "Cloud Mapper"
+    assert done_steps(prj) == {0, 1}
+    assert buildings_summary(prj) == ("4 buildings read from the file · Cloud Mapper outlines", "ok")
+
+
+def test_summary_for_a_mesh_scan_without_buildings(demo):
+    prj = opened(demo["obj"])
+    assert done_steps(prj) == {0, 1}  # stickers can go straight on the mesh
+    assert buildings_summary(prj) == (
+        "No buildings yet: Find outlines, or put stickers straight on the mesh.", "todo")
+
+
+def test_summary_for_a_point_cloud_without_buildings(demo):
+    prj = opened(demo["las"])
+    assert done_steps(prj) == {0}
+    assert buildings_summary(prj) == ("No buildings yet: Find outlines.", "todo")
+
+
+def test_summary_for_outlines_not_built_yet(demo):
+    prj = opened(demo["las"])
+    prj.extract_outlines()
+    assert 1 not in done_steps(prj)
+    assert buildings_summary(prj) == ("3 outlines found: Build 3D to make the blocks.", "todo")
+    prj.build_3d()
+    assert 1 in done_steps(prj) and buildings_summary(prj) == ("3 buildings", "ok")
+

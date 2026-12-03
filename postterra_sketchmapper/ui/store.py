@@ -88,6 +88,22 @@ def set_theme(name: str) -> None:
     s.sync()
 
 
+def motion() -> bool:
+    """Animations on or off; until chosen, as Windows' own "Animation effects" setting says."""
+    value = settings().value("motion", None)
+    if value is None:
+        from .motion import system_default
+
+        return system_default()
+    return str(value).lower() in ("true", "1")
+
+
+def set_motion(on: bool) -> None:
+    s = settings()
+    s.setValue("motion", bool(on))
+    s.sync()
+
+
 def recent_files() -> list[str]:
     value = settings().value("recent", [])
     if isinstance(value, str):  # QSettings returns a single-item list as a plain string

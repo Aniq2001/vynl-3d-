@@ -172,14 +172,14 @@ QPushButton[primary="true"]:hover { background: qlineargradient(x1:0, y1:0, x2:0
 QLineEdit, QAbstractSpinBox, QComboBox { background: $glass_strong; border: 1px solid $glass_line; border-radius: 10px;
     padding: 4px 8px; selection-background-color: $accent; selection-color: #ffffff; }
 QLineEdit:focus, QAbstractSpinBox:focus, QComboBox:focus { border-color: $accent; }
-QAbstractSpinBox { padding-right: 24px; }
-QAbstractSpinBox::up-button, QAbstractSpinBox::down-button { subcontrol-origin: border; width: 20px; border: none;
+QAbstractSpinBox { padding: 3px 1px 3px 5px; }
+QAbstractSpinBox::up-button, QAbstractSpinBox::down-button { subcontrol-origin: border; width: 13px; border: none;
     background: transparent; }
-QAbstractSpinBox::up-button { subcontrol-position: top right; margin: 3px 3px 0px 0px; }
-QAbstractSpinBox::down-button { subcontrol-position: bottom right; margin: 0px 3px 3px 0px; }
+QAbstractSpinBox::up-button { subcontrol-position: top right; margin: 2px 2px 0px 0px; }
+QAbstractSpinBox::down-button { subcontrol-position: bottom right; margin: 0px 2px 2px 0px; }
 QAbstractSpinBox::up-button:hover, QAbstractSpinBox::down-button:hover { background: $glass_hover; border-radius: 6px; }
-QAbstractSpinBox::up-arrow { image: url($icon_up); width: 9px; height: 9px; }
-QAbstractSpinBox::down-arrow { image: url($icon_down); width: 9px; height: 9px; }
+QAbstractSpinBox::up-arrow { image: url($icon_up); width: 7px; height: 7px; }
+QAbstractSpinBox::down-arrow { image: url($icon_down); width: 7px; height: 7px; }
 QAbstractSpinBox::up-arrow:disabled, QAbstractSpinBox::up-arrow:off { image: none; }
 QAbstractSpinBox::down-arrow:disabled, QAbstractSpinBox::down-arrow:off { image: none; }
 QComboBox { padding-right: 26px; }
@@ -232,7 +232,8 @@ QLabel[heading="true"] { font-size: 11pt; font-weight: 600; }
 #ToolRail { background: $glass; border: 1px solid $glass_edge; border-radius: 18px; }
 #ToolRail QToolButton { color: $muted; font-size: 8pt; padding: 6px 0px; border-radius: 12px; }
 #ToolRail QToolButton:hover { background: $glass_hover; border-color: transparent; }
-#ToolRail QToolButton:checked { background: transparent; color: $accent_text; border-color: transparent; }
+#ToolRail QToolButton:checked { background: $accent_soft; color: $accent_text; border-color: transparent; }
+QToolButton[pilled="true"]:checked { background: transparent; border-color: transparent; }
 #Segmented { background: $glass_track; border: 1px solid $glass_line; border-radius: 12px; }
 #Segmented QToolButton { padding: 4px 14px; color: $muted; border: none; border-radius: 9px; background: transparent; }
 #Segmented QToolButton:hover { color: $text; background: transparent; }

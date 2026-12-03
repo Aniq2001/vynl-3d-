@@ -34,7 +34,7 @@ from .library import StickerLibrary
 from .plan import plan_geometry, scale_bar_length
 from .steps import STEPS, buildings_summary, done_steps
 from .texturing import PRESETS, load_image, preset_texture, text_image
-from .ui import store
+from .ui import motion, store
 from .ui import theme as th
 from .ui.library_panel import LibraryPanel
 from .ui.rightpanel import RightPanel, visible_sections
@@ -319,7 +319,7 @@ def _glass_sheet(dock: QtWidgets.QDockWidget, content: QtWidgets.QWidget) -> QtW
     sheet.setObjectName("GlassSheet")
     sheet.setAttribute(Qt.WA_StyledBackground, True)
     lay = QtWidgets.QVBoxLayout(sheet)
-    lay.setContentsMargins(6, 8, 6, 8)
+    lay.setContentsMargins(3, 6, 3, 6)
     lay.addWidget(content)
 
     def floating(on):
@@ -439,7 +439,7 @@ class MainWindow(CadTools, QtWidgets.QMainWindow):
         self._sync_panel_actions()
         self._build_view_bar()
         self._init_cad()
-        self.resizeDocks([self.dock, self.scene_dock], [340, 290], Qt.Horizontal)
+        self.resizeDocks([self.dock, self.scene_dock], [340, 312], Qt.Horizontal)
         self.set_theme(self.theme_name)
 
     # ------------------------------------------------------------------ Present mode
@@ -529,6 +529,7 @@ class MainWindow(CadTools, QtWidgets.QMainWindow):
         ov.set_full_screen(self.isFullScreen())
         ov.show()
         ov.raise_()
+        ov.float_in(done=lambda: self.plotter.render() if self.is_presenting else None)  # re-read the glass
         self.top_bar.set_present(True)
         self.plotter.render()
 
@@ -1306,6 +1307,7 @@ class MainWindow(CadTools, QtWidgets.QMainWindow):
         self.top_bar.exportClicked.connect(lambda: self._show_step(3))
         self.top_bar.themeToggled.connect(lambda: self.set_theme("light" if self.theme_name == "dark" else "dark"))
         self.tabs.currentChanged.connect(lambda *_: self.refresh_steps())
+        self.tabs.currentChanged.connect(lambda *_: motion.fade_in(self.tabs.currentWidget(), rise=8))
         self.top_bar.set_file_name("No file open")
 
     def _build_drawing_box(self):
@@ -1384,6 +1386,10 @@ class MainWindow(CadTools, QtWidgets.QMainWindow):
         self.show_ground = QtGui.QAction("Ground and grid", self, checkable=True, checked=True)
         self.show_ground.toggled.connect(lambda *_: self.render_ground())
         m.addAction(self.show_ground)
+        self.motion_act = QtGui.QAction("Animations", self, checkable=True, checked=motion.enabled(),
+                                        toolTip="Smooth glides and fades (off: everything changes at once)")
+        self.motion_act.toggled.connect(motion.set_enabled)
+        m.addAction(self.motion_act)
         m.addAction("Clear measurements", self.clear_measurements)
         m = mb.addMenu("&Help")
         m.addAction("Quick guide", self.show_guide, QtGui.QKeySequence.HelpContents)
@@ -4862,7 +4868,7 @@ def selftest(screenshot: str) -> int:
     from . import selftest_more
     selftest_more.run(win, {"outlines": tmp / "selftest.ptsm"})  # the demo block, saved as a project
     print(f"more checks: {len(selftest_more.CHECKS)} OK (stickers redraw the plan, courtyard, long names, Present, "
-          "library, plan walls, layouts, Export)")
+          "library, plan walls, layouts, Export, Present glass, glass pills)")
     print(f"outputs in {tmp}")
     win.close()
     return 0

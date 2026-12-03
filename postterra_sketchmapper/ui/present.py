@@ -8,6 +8,7 @@ import datetime as _dt
 from PySide6 import QtCore, QtGui, QtWidgets
 from PySide6.QtCore import Qt
 
+from . import motion
 from . import theme as th
 from .widgets import Segmented, elide
 
@@ -238,8 +239,21 @@ class PresentOverlay(QtWidgets.QWidget):
         self.relayout()
         self.raise_()
 
+    def float_in(self, done=None) -> None:
+        """The controls drift into place with a spring and fade in as Present starts; *done* runs when the bar has
+        arrived (the window then re-reads the glass behind them)."""
+        self.relayout()
+        for w, dy in ((self.title_card, -16), (self.full_btn, -16), (self.bar, 26)):
+            motion.fade_in(w, ms=320)
+            at = w.pos()
+            motion.animate(w, b"pos", at, ms=560, start=at + QtCore.QPoint(0, dy),
+                           done=done if w is self.bar else None)
+
     def eventFilter(self, obj, e):
-        if e.type() in (QtCore.QEvent.Resize, QtCore.QEvent.Move, QtCore.QEvent.LayoutRequest) and (
-                obj is self._view or obj in (self.title_card, self.bar, self.full_btn)):
+        # the view moving or resizing, or a control changing size (a longer title, the title editor), lays them out
+        # again; a control merely moving is the float-in glide, which must not be put straight back
+        if (obj is self._view and e.type() in (QtCore.QEvent.Resize, QtCore.QEvent.Move)) or (
+                obj in (self.title_card, self.bar, self.full_btn)
+                and e.type() in (QtCore.QEvent.Resize, QtCore.QEvent.LayoutRequest)):
             self.relayout()
         return False

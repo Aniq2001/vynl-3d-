@@ -9,11 +9,14 @@ look. Each check opens the demo outline file itself, so the checks can run on th
 * choosing a library sticker reads one picture, not the whole library;
 * a click on a wall in the plan acts like that wall's chip;
 * "Plan + 3D" and "3 views" always start with a plan;
-* Export and the step buttons show their page, from Present or with the panel closed.
+* Export and the step buttons show their page, from Present or with the panel closed;
+* the liquid glass under Present's controls shows the 3D view behind them, once they have floated in;
+* the glass pills slide to the chosen tool and view layout (and jump there with Animations off).
 """
 from __future__ import annotations
 
 import numpy as np
+from PySide6 import QtCore, QtGui, QtWidgets
 from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
 from shapely.geometry import Point, Polygon
@@ -217,6 +220,65 @@ def check_export_and_the_steps_show_their_page(win, files):
     assert win.dock.isVisible() and win.tabs.currentIndex() == 1, "a step click left the panel closed"
 
 
+def _pixels(img):
+    img = img.convertToFormat(QtGui.QImage.Format_RGB888)
+    return np.frombuffer(img.constBits(), np.uint8, img.sizeInBytes()).reshape(img.height(), img.bytesPerLine())[
+        :, : img.width() * 3].astype(float)
+
+
+def check_present_glass_shows_the_3d_view_behind_it(win, files):
+    from .ui import glass
+    from .ui.present import MARGIN
+
+    _open(win, files)
+    win.enter_present()
+    _settle(900)  # the controls float in, then the window reads the glass again
+    ov, view = win.present_overlay, win.plotter.interactor
+    try:
+        bar = ov.bar
+        want = QtCore.QPoint((view.width() - bar.width()) // 2, view.height() - bar.height() - MARGIN)
+        assert bar.pos() == want, f"the Present bar stopped at {bar.pos()}, not {want}"
+        dpr = view.devicePixelRatioF()
+        for w in (ov.title_card, bar, ov.full_btn):
+            raw, soft = win.glass.pictures(w)
+            assert raw is not None and soft is not None, f"no glass behind {w.objectName()}"
+            assert abs(raw.width() - w.width() * dpr) <= 2 and abs(raw.height() - w.height() * dpr) <= 2,                 f"the glass behind {w.objectName()} is {raw.size()}, the control {w.size()} at {dpr}x"
+        at = view.mapFromGlobal(bar.mapToGlobal(QtCore.QPoint(0, 0)))
+        now = glass.read_pixels(win.plotter.ren_win, *glass.render_rect(QtCore.QRect(at, bar.size()), dpr,
+                                                                        win.plotter.ren_win.GetSize()))
+        raw, _ = win.glass.pictures(bar)
+        assert raw.size() == now.size() and np.abs(_pixels(raw) - _pixels(now)).mean() < 2.0,             "the glass under the Present bar does not show what the 3D view shows there"
+    finally:
+        win.leave_present()
+
+
+def check_glass_pills_follow_the_chosen_tool_and_view_switch(win, files):
+    from .ui import motion
+
+    _open(win, files)
+    rail, switch = win.rail, win.view_bar_widget.switch
+
+    def tool_button(mode):
+        return next(b for b in rail.buttons() if b.defaultAction() is win.tool_actions[mode])
+
+    win.set_mode("rect")
+    _settle(700)
+    assert rail.pill.widget.geometry() == tool_button("rect").geometry(), "the rail pill did not reach Rectangle"
+    switch._buttons[1].click()
+    _settle(700)
+    assert switch.pill.widget.geometry() == switch._buttons[1].geometry(), "the view switch pill did not move"
+    was = motion.enabled()
+    motion.set_enabled(False, remember=False)
+    try:
+        win.set_mode("select")
+        QtWidgets.QApplication.processEvents()
+        assert rail.pill.widget.geometry() == tool_button("select").geometry(),             "with Animations off the pill should jump straight to the tool"
+    finally:
+        motion.set_enabled(was, remember=False)
+        switch._buttons[0].click()
+        _settle()
+
+
 CHECKS = (
     check_sticker_edits_redraw_the_plan_chip_and_wall_bar,
     check_opening_a_file_forgets_the_chosen_wall,
@@ -227,6 +289,8 @@ CHECKS = (
     check_a_click_on_a_wall_in_the_plan_acts_like_its_chip,
     check_plan_and_3d_always_starts_with_a_plan,
     check_export_and_the_steps_show_their_page,
+    check_present_glass_shows_the_3d_view_behind_it,
+    check_glass_pills_follow_the_chosen_tool_and_view_switch,
 )
 
 

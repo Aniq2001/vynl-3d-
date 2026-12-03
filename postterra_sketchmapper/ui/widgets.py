@@ -4,6 +4,8 @@ from __future__ import annotations
 from PySide6 import QtCore, QtWidgets
 from PySide6.QtCore import Qt
 
+from . import motion
+
 
 def elide(text: str, max_chars: int) -> str:
     """Shorten *text* to at most *max_chars* characters, ending in "…" when cut."""
@@ -40,6 +42,7 @@ class Segmented(QtWidgets.QWidget):
             self._group.addButton(b, i)
             lay.addWidget(b)
             self._buttons.append(b)
+        self.pill = motion.SlidingPill(self, self._buttons)  # glass under the chosen one, sliding when it changes
         if self._buttons:
             self._buttons[0].setChecked(True)
         self._group.idClicked.connect(self.changed.emit)

@@ -4,6 +4,7 @@ from __future__ import annotations
 from PySide6 import QtCore, QtGui, QtWidgets
 from PySide6.QtCore import Qt
 
+from . import motion
 from . import theme as th
 
 
@@ -24,9 +25,12 @@ class ToolRail(QtWidgets.QWidget):
                 lay.addWidget(line)
                 continue
             lay.addWidget(self._button(act), 0, Qt.AlignHCenter)
+        tools = list(self._buttons)
         lay.addStretch(1)
         for act in bottom:
             lay.addWidget(self._button(act), 0, Qt.AlignHCenter)
+        # a tinted glass pill slides to the chosen tool; the Sun below is on or off by itself and keeps its own look
+        self.pill = motion.SlidingPill(self, tools, accent=True)
 
     def _button(self, act: QtGui.QAction) -> QtWidgets.QToolButton:
         b = QtWidgets.QToolButton()

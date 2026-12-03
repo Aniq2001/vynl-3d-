@@ -26,12 +26,13 @@ from .modeling import (edge_geometry, line_ray_param, nearest_edge, ray_plane_z,
                        snap_point, sun_direction)
 from .outlines import ROOF, WALL, OutlineParams, triangulate_polygon
 from .project import Project
-from .steps import STEPS, done_steps
+from .steps import STEPS, buildings_summary, done_steps
 from .texturing import PRESETS, load_image, preset_texture, text_image
 from .ui import store
 from .ui import theme as th
 from .ui.toolrail import ToolRail
 from .ui.topbar import TopBar
+from .ui.widgets import Fold, HintCard, OkCard, card
 
 APP_NAME = "Vynl 3D"
 MAX_DISPLAY_POINTS = 3_000_000
@@ -55,20 +56,21 @@ CLASS_COLORS[6] = (230, 80, 60)  # building
 CLASS_COLORS[9] = (60, 120, 220)  # water
 
 STEP_HINTS = {
-    "start": "Step 1 · Open a LAS / BIN / OBJ file (or File → Generate demo files)",
-    "loaded": "Step 2 · Outlines tab → Extract outlines",
-    "outline_file": "Outlines loaded from the file as 3D blocks · Stickers & Textures tab → add a sticker, "
+    "start": "Step 1 · Open a LAS / BIN / OBJ file, start an empty scene, or try the demo files",
+    "loaded": "Step 2 · Buildings step → Find outlines",
+    "outline_file": "Outlines loaded from the file as 3D blocks · Stickers step → add a sticker, "
                     "then click a wall",
-    "outline_file_mesh": "Outlines + mesh loaded · put stickers straight on the mesh, or Outlines tab → "
+    "outline_file_mesh": "Outlines + mesh loaded · put stickers straight on the mesh, or Buildings step → "
                          "Build 3D blocks to sticker the outlines",
     "outline_file_empty": "No buildings could be made from the lines in this file",
-    "outlines": "Step 3 · Check the outlines, delete the wrong ones, then Build 3D blocks",
-    "model": "Click a building or sticker to select it · draw and edit with the toolbar · decorate in the Stickers tab",
+    "outlines": "Step 2 · Check the outlines, delete the wrong ones, then Build 3D blocks",
+    "built": "Step 2 · Check the heights and names, delete the wrong ones, then go on to Stickers",
+    "model": "Click a building or sticker to select it · draw and edit with the tool rail · decorate in the Stickers step",
     "empty": "Empty scene · Rectangle (R) or Polygon (L) to draw a building, then Push/Pull (U) its roof",
 }
 
-# (mode, toolbar label, shortcut, what it does). The same list drives the toolbar, the hints and the
-# buttons on the Stickers tab. Drag tools take the mouse when pressed on the model; elsewhere it orbits.
+# (mode, tool rail label, shortcut, what it does). The same list drives the tool rail, the ☰ Tools menu and
+# the hints. Drag tools take the mouse when pressed on the model; elsewhere it orbits.
 TOOLS = [
     ("select", "Select", "Esc", "Click a building or sticker to select it (Ctrl+click adds) · drag to orbit"),
     ("rect", "Rectangle", "R", "Click two corners on the ground to draw a new building · Esc cancels"),
@@ -323,6 +325,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self.view_style = th.view_style(self.theme_name)
         self._step_key = None  # what the step bar shows now (redrawn only when it changes)
         self._step_before_sun = 0
+        self.step_hints = {}  # step index -> HintCard on that step's page
+        self.next_buttons = {}  # step index -> "Next: … →" button
 
         central = QtWidgets.QWidget()
         lay = QtWidgets.QVBoxLayout(central)
@@ -383,14 +387,30 @@ class MainWindow(QtWidgets.QMainWindow):
         self.tabs.setCurrentIndex(int(i))
 
     def refresh_steps(self):
+        """Step bar ticks, the Buildings summary, Find outlines and the hint cards follow the project."""
         if not hasattr(self, "top_bar"):
             return
+        prj = self.project
         i = self.tabs.currentIndex()
-        key = (frozenset(done_steps(self.project)), i if 0 <= i < len(STEPS) else None)
+        key = (frozenset(done_steps(prj)), i if 0 <= i < len(STEPS) else None)
         if key != self._step_key:
             self._step_key = key
             self.top_bar.step_bar.set_state(*key)
         self.sun_act.setChecked(i == 4)
+        self.summary_card.set_text(*buildings_summary(prj))
+        scan = prj.points_data is not None or prj.mesh_data is not None
+        self.find_btn.setVisible(scan)
+        self.find_fold.setVisible(scan)
+        self.build_btn.setText("Rebuild 3D blocks" if prj.building_mesh is not None else "Build 3D blocks")
+        hints = {0: STEP_HINTS["start"],
+                 1: STEP_HINTS[("built" if prj.building_mesh is not None else "outlines") if prj.buildings
+                               else "loaded"]}
+        item = self.lib_list.currentItem()
+        hints[2] = (f"Now click a wall to place {item.text()}. Drag its corners to resize." if item is not None
+                    else "Pick a sticker, then click a wall to place it.")
+        for step, text in hints.items():
+            if self.step_hints[step].text() != text:
+                self.step_hints[step].set_text(text)
 
     def _toggle_sun_page(self, on):
         if on:
@@ -471,17 +491,76 @@ class MainWindow(QtWidgets.QMainWindow):
         self.addDockWidget(Qt.RightDockWidgetArea, dock)
         self.dock = dock
 
+    # ------------------------------------------------------------------ step pages
+    @staticmethod
+    def _heading(text, intro=""):
+        w = QtWidgets.QWidget()
+        v = QtWidgets.QVBoxLayout(w)
+        v.setContentsMargins(0, 0, 0, 4)
+        v.setSpacing(2)
+        h = QtWidgets.QLabel(text)
+        h.setProperty("heading", True)
+        v.addWidget(h)
+        if intro:
+            m = QtWidgets.QLabel(intro, wordWrap=True)
+            m.setProperty("muted", True)
+            v.addWidget(m)
+        return w
+
+    @staticmethod
+    def _label(text):
+        lbl = QtWidgets.QLabel(text)
+        lbl.setStyleSheet("font-weight: 600; margin-top: 6px;")
+        return lbl
+
+    def _page_end(self, v, i, next_name=None):
+        """Every step page ends with its hint card (unless placed earlier) and a "Next: … →" button."""
+        if i not in self.step_hints:
+            self.step_hints[i] = HintCard()
+            v.addWidget(self.step_hints[i])
+        if next_name:
+            b = QtWidgets.QPushButton(f"Next: {next_name} →")
+            b.setProperty("primary", True)
+            b.setMinimumHeight(34)
+            b.setCursor(Qt.PointingHandCursor)
+            b.clicked.connect(lambda: self.go_to_step(i + 1))
+            self.next_buttons[i] = b
+            v.addWidget(b)
+
     def _data_tab(self):
         w = QtWidgets.QWidget()
         v = QtWidgets.QVBoxLayout(w)
-        b = QtWidgets.QPushButton("Open LAS / BIN / OBJ / project…")
-        b.setMinimumHeight(36)
+        v.addWidget(self._heading("Open a file", "A point cloud (LAS, LAZ, BIN), a mesh (OBJ, PLY, GLB), a "
+                                                 "CloudCompare / Cloud Mapper outline file or a saved project."))
+        b = QtWidgets.QPushButton("Open file…")
+        b.setProperty("primary", True)
+        b.setMinimumHeight(38)
+        b.setCursor(Qt.PointingHandCursor)
         b.clicked.connect(lambda: self.open_data())
         v.addWidget(b)
+        row = QtWidgets.QHBoxLayout()
+        empty = QtWidgets.QPushButton("New empty scene")
+        empty.clicked.connect(self.new_scene)
         demo = QtWidgets.QPushButton("Generate demo files…")
         demo.clicked.connect(self.generate_demo)
-        v.addWidget(demo)
+        row.addWidget(empty)
+        row.addWidget(demo)
+        v.addLayout(row)
 
+        v.addWidget(self._label("Recent files"))
+        self.recent_list = QtWidgets.QListWidget()
+        self.recent_list.setMaximumHeight(150)
+        self.recent_list.setToolTip("Click a file to open it again")
+        self.recent_list.itemClicked.connect(self._open_recent)
+        self.recent_empty = QtWidgets.QLabel("Files you open appear here.")
+        self.recent_empty.setProperty("muted", True)
+        v.addWidget(self.recent_list)
+        v.addWidget(self.recent_empty)
+        self._refresh_recent()
+
+        adv = QtWidgets.QWidget()
+        av = QtWidgets.QVBoxLayout(adv)
+        av.setContentsMargins(0, 0, 0, 0)
         g = QtWidgets.QGroupBox("Import options")
         f = QtWidgets.QFormLayout(g)
         self.up_axis = QtWidgets.QComboBox()
@@ -495,13 +574,13 @@ class MainWindow(QtWidgets.QMainWindow):
                                    "meshes, clouds) are recognised automatically.")
         f.addRow("Up axis", self.up_axis)
         f.addRow(".bin layout", self.bin_layout)
-        v.addWidget(g)
+        av.addWidget(g)
 
         self.info = QtWidgets.QLabel("No data loaded.")
         self.info.setWordWrap(True)
         self.info.setTextFormat(Qt.RichText)
-        self.info.setStyleSheet("padding: 6px; background: rgba(127,127,127,0.12); border-radius: 4px;")
-        v.addWidget(self.info)
+        v.addWidget(self._label("This file"))
+        v.addWidget(card(self.info))
 
         g = QtWidgets.QGroupBox("Point display")
         f = QtWidgets.QFormLayout(g)
@@ -518,13 +597,95 @@ class MainWindow(QtWidgets.QMainWindow):
         f.addRow("Colour by", self.color_mode)
         f.addRow("Point size", self.point_size)
         f.addRow(self.show_points)
-        v.addWidget(g)
+        av.addWidget(g)
+        v.addWidget(Fold("Advanced", adv))
         v.addStretch(1)
+        self._page_end(v, 0, "Buildings")
         return w
+
+    def _refresh_recent(self):
+        self.recent_list.clear()
+        for path in store.recent_files():
+            if not Path(path).exists():  # moved or deleted since: leave it out
+                continue
+            item = QtWidgets.QListWidgetItem(Path(path).name)
+            item.setToolTip(path)
+            item.setData(Qt.UserRole, path)
+            self.recent_list.addItem(item)
+        has = self.recent_list.count() > 0
+        self.recent_list.setVisible(has)
+        self.recent_empty.setVisible(not has)
+
+    def _open_recent(self, item):
+        path = item.data(Qt.UserRole)
+        if path:
+            (self.open_project if Path(path).suffix.lower() == ".vynl" else self.open_data)(path)
+
+    def _remember_file(self, path):
+        store.add_recent_file(path)
+        self._refresh_recent()
 
     def _outline_tab(self):
         w = QtWidgets.QWidget()
         v = QtWidgets.QVBoxLayout(w)
+        v.addWidget(self._heading("Check your buildings", "Click a building in the 3D view or the Scene list to "
+                                                          "check its height, rename it or fix it."))
+        self.summary_card = OkCard()
+        v.addWidget(self.summary_card)
+
+        # the selected building: name, height, delete / hide
+        self.sel_box = box = QtWidgets.QWidget()
+        bv = QtWidgets.QVBoxLayout(box)
+        bv.setContentsMargins(0, 0, 0, 0)
+        self.sel_title = self._label("Selected building")
+        bv.addWidget(self.sel_title)
+        f = QtWidgets.QFormLayout()
+        self.bld_name = QtWidgets.QLineEdit(placeholderText="Name")
+        self.bld_name.setToolTip("Type a name and press Enter")
+        self.bld_name.returnPressed.connect(self.rename_selected_building)
+        self.bld_height = spin(1, 500, 10, 0.5, 1, " m")
+        self.set_h = QtWidgets.QPushButton("Set")
+        self.set_h.setToolTip("Give the selected buildings this height")
+        self.set_h.clicked.connect(self.set_building_height)
+        hrow = QtWidgets.QHBoxLayout()
+        hrow.addWidget(self.bld_height, 1)
+        hrow.addWidget(self.set_h)
+        f.addRow("Name", self.bld_name)
+        f.addRow("Height", hrow)
+        bv.addLayout(f)
+        row = QtWidgets.QHBoxLayout()
+        self.del_bld = QtWidgets.QPushButton("Delete")
+        self.del_bld.clicked.connect(self.delete_buildings)
+        self.hide_bld = QtWidgets.QPushButton("Hide")
+        self.hide_bld.clicked.connect(self.toggle_selected_hidden)
+        row.addWidget(self.del_bld)
+        row.addWidget(self.hide_bld)
+        bv.addLayout(row)
+        v.addWidget(box)
+
+        row = QtWidgets.QHBoxLayout()
+        self.build_btn = QtWidgets.QPushButton("Build 3D blocks")
+        self.build_btn.setMinimumHeight(34)
+        self.build_btn.clicked.connect(self.build_3d)
+        self.unbuild_btn = QtWidgets.QPushButton("Remove 3D blocks")
+        self.unbuild_btn.clicked.connect(self.clear_3d)
+        row.addWidget(self.build_btn, 2)
+        row.addWidget(self.unbuild_btn, 1)
+        v.addLayout(row)
+        self.show_outlines = QtWidgets.QCheckBox("Show outlines")
+        self.show_outlines.setChecked(True)
+        self.show_outlines.toggled.connect(lambda *_: self.render_outlines())
+        v.addWidget(self.show_outlines)
+
+        self.find_btn = self.extract_btn = QtWidgets.QPushButton("Find outlines")
+        self.find_btn.setMinimumHeight(34)
+        self.find_btn.setToolTip("Find the building outlines in the point cloud or mesh")
+        self.find_btn.clicked.connect(self.extract_outlines)
+        v.addWidget(self.find_btn)
+
+        adv = QtWidgets.QWidget()
+        av = QtWidgets.QVBoxLayout(adv)
+        av.setContentsMargins(0, 0, 0, 0)
         d = OutlineParams()
         self.pc_group = g = QtWidgets.QGroupBox("Point cloud settings")
         f = QtWidgets.QFormLayout(g)
@@ -554,7 +715,7 @@ class MainWindow(QtWidgets.QMainWindow):
         f.addRow(self.p_cls)
         f.addRow(self.p_veg)
         f.addRow(self.p_rough)
-        v.addWidget(g)
+        av.addWidget(g)
 
         self.mesh_group = g = QtWidgets.QGroupBox("Mesh settings")
         f = QtWidgets.QFormLayout(g)
@@ -566,52 +727,24 @@ class MainWindow(QtWidgets.QMainWindow):
         f.addRow("Method", self.m_method)
         f.addRow("Section height", self.m_sec)
         f.addRow(self.m_reg)
-        v.addWidget(g)
+        av.addWidget(g)
+        self.find_fold = Fold("Advanced: find outlines in a scan", adv)
+        v.addWidget(self.find_fold)
 
-        self.extract_btn = QtWidgets.QPushButton("Extract outlines")
-        self.extract_btn.setMinimumHeight(36)
-        self.extract_btn.clicked.connect(self.extract_outlines)
-        v.addWidget(self.extract_btn)
-
-        g = QtWidgets.QGroupBox("Buildings")
-        gv = QtWidgets.QVBoxLayout(g)
+        # the selection list behind the Scene tree: kept for selection, not shown
         self.bld_list = QtWidgets.QListWidget()
         self.bld_list.setSelectionMode(QtWidgets.QAbstractItemView.ExtendedSelection)
-        self.bld_list.setMinimumHeight(150)
         self.bld_list.itemSelectionChanged.connect(self._building_selection_changed)
-        gv.addWidget(self.bld_list)
-        row = QtWidgets.QHBoxLayout()
-        self.del_bld = QtWidgets.QPushButton("Delete selected")
-        self.del_bld.clicked.connect(self.delete_buildings)
-        self.bld_height = spin(1, 500, 10, 0.5, 1, " m")
-        self.set_h = QtWidgets.QPushButton("Set height")
-        self.set_h.clicked.connect(self.set_building_height)
-        row.addWidget(self.del_bld)
-        row.addStretch(1)
-        row.addWidget(self.bld_height)
-        row.addWidget(self.set_h)
-        gv.addLayout(row)
-        v.addWidget(g)
-
-        row = QtWidgets.QHBoxLayout()
-        self.build_btn = QtWidgets.QPushButton("Build 3D blocks")
-        self.build_btn.setMinimumHeight(36)
-        self.build_btn.clicked.connect(self.build_3d)
-        self.unbuild_btn = QtWidgets.QPushButton("Remove 3D blocks")
-        self.unbuild_btn.clicked.connect(self.clear_3d)
-        row.addWidget(self.build_btn, 2)
-        row.addWidget(self.unbuild_btn, 1)
-        v.addLayout(row)
-        self.show_outlines = QtWidgets.QCheckBox("Show outlines")
-        self.show_outlines.setChecked(True)
-        self.show_outlines.toggled.connect(lambda *_: self.render_outlines())
-        v.addWidget(self.show_outlines)
+        self.bld_list.hide()
+        v.addWidget(self.bld_list)
         v.addStretch(1)
+        self._page_end(v, 1, "Stickers")
         return w
 
     def _sticker_tab(self):
         w = QtWidgets.QWidget()
         v = QtWidgets.QVBoxLayout(w)
+        v.addWidget(self._heading("Add stickers", "Logos, signs and pictures, placed on the walls and roofs."))
 
         g = QtWidgets.QGroupBox("Sticker library")
         gv = QtWidgets.QVBoxLayout(g)
@@ -631,9 +764,12 @@ class MainWindow(QtWidgets.QMainWindow):
             row.addWidget(b)
         gv.addLayout(row)
         v.addWidget(g)
+        self.step_hints[2] = HintCard()
+        v.addWidget(self.step_hints[2])
 
+        # Select / Place / Move sticker: kept in step with the tool rail, which is the visible way to choose
         g = QtWidgets.QGroupBox("Mouse click on the model")
-        g.setStyleSheet("QPushButton:checked { background: #2f7de1; color: white; font-weight: bold; }")
+        g.hide()
         gv = QtWidgets.QHBoxLayout(g)
         gv.setSpacing(2)
         self.mode_buttons = {}
@@ -718,25 +854,26 @@ class MainWindow(QtWidgets.QMainWindow):
         row.addWidget(self.wall_color)
         row.addWidget(self.roof_color)
         f.addRow(row)
-        v.addWidget(g)
+        v.addWidget(Fold("Surface material (brick, glass…)", g))
         self._texture_source_changed()
         v.addStretch(1)
+        self._page_end(v, 2, "Export")
         return w
 
     def _export_tab(self):
         w = QtWidgets.QWidget()
         v = QtWidgets.QVBoxLayout(w)
+        v.addWidget(self._heading("Export", "Save the outlines, the decorated 3D model, a picture or the project."))
 
         def group(title, buttons, extra=None):
-            g = QtWidgets.QGroupBox(title)
-            gv = QtWidgets.QVBoxLayout(g)
+            parts = [self._label(title)]
             if extra is not None:
-                gv.addWidget(extra)
+                parts.append(extra)
             for text, fn in buttons:
                 b = QtWidgets.QPushButton(text)
                 b.clicked.connect(fn)
-                gv.addWidget(b)
-            v.addWidget(g)
+                parts.append(b)
+            v.addWidget(card(*parts))
 
         group("Building outlines (2D, real-world coordinates)",
               [("GeoJSON… (QGIS, ArcGIS, web maps)", lambda: self.export_outlines(".geojson")),
@@ -1016,7 +1153,7 @@ class MainWindow(QtWidgets.QMainWindow):
         prj = self.project
         prj.set_data(data, path, up, layout)
         self.top_bar.set_file_name(Path(path).name)
-        store.add_recent_file(path)
+        self._remember_file(path)
         self._clear_scene()
         pc = prj.points_data
         if pc is not None:
@@ -1606,6 +1743,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.render_model()
         self.render_stickers()
         self.statusBar().showMessage(f"Building #{bid} {'hidden' if hidden else 'shown'}")
+        self._sync_selected_building_box()
 
     def show_all_buildings(self):
         self.hidden_ids.clear()
@@ -1693,6 +1831,7 @@ class MainWindow(QtWidgets.QMainWindow):
             item.setSelected(b.id in keep)
         self.bld_list.blockSignals(False)
         self._tree_timer.start()
+        self._sync_selected_building_box()
 
     def _selected_building_ids(self):
         return [it.data(Qt.UserRole) for it in self.bld_list.selectedItems()]
@@ -1702,7 +1841,44 @@ class MainWindow(QtWidgets.QMainWindow):
         if ids:
             b = next(b for b in self.project.buildings if b.id == ids[0])
             self.bld_height.setValue(b.height)
+        self._sync_selected_building_box(ids)
         self.render_outlines()
+
+    def _sync_selected_building_box(self, ids=None):
+        """The "Selected building" part of the Buildings page: name, height, Delete and Hide / Show."""
+        ids = self._selected_building_ids() if ids is None else ids
+        one = self.project.building(ids[0]) if len(ids) == 1 else None
+        self.sel_box.setEnabled(bool(ids))
+        if one is not None:
+            self.sel_title.setText(one.name or f"Building #{one.id}")
+        else:
+            self.sel_title.setText(f"{len(ids)} buildings selected" if ids else "Selected building")
+        self.bld_name.setEnabled(one is not None)
+        self.bld_name.setText(one.name if one is not None else "")
+        self.bld_name.setPlaceholderText(f"Building #{one.id}" if one is not None else "Click a building first")
+        hidden = bool(ids) and all(bid in self.hidden_ids for bid in ids)
+        self.hide_bld.setText("Show" if hidden else "Hide")
+
+    def rename_selected_building(self):
+        ids = self._selected_building_ids()
+        if len(ids) != 1:
+            return
+        self.project.rename_building(ids[0], self.bld_name.text())
+        self._refresh_building_list()
+        self._sync_selected_building_box(ids)
+        self.statusBar().showMessage(f"Building #{ids[0]} renamed")
+
+    def toggle_selected_hidden(self):
+        """Hide the selected buildings (or show them again when they are all hidden)."""
+        ids = self._selected_building_ids()
+        hide = not all(bid in self.hidden_ids for bid in ids)
+        for bid in ids:
+            (self.hidden_ids.add if hide else self.hidden_ids.discard)(bid)
+        self.render_model()
+        self.render_stickers()
+        self._tree_timer.start()
+        self._sync_selected_building_box(ids)
+        self.statusBar().showMessage(f"{len(ids)} building(s) {'hidden' if hide else 'shown'}")
 
     def delete_buildings(self):
         ids = self._selected_building_ids()
@@ -1783,7 +1959,7 @@ class MainWindow(QtWidgets.QMainWindow):
         return self.project.stickers[row] if 0 <= row < len(self.project.stickers) else None
 
     def set_mode(self, mode):
-        """Switch the tool used by the left mouse button (toolbar, Stickers tab and shortcuts)."""
+        """Switch the tool used by the left mouse button (tool rail, ☰ Tools menu and shortcuts)."""
         self._cancel_drawing()
         self.click_mode = mode
         act = self.tool_actions.get(mode)
@@ -1796,7 +1972,7 @@ class MainWindow(QtWidgets.QMainWindow):
             self._hint("model" if prj.target_mesh() is not None else ("empty" if prj.data is None and
                                                                       prj.building_mesh is not None else "start"))
         elif mode in MODEL_TOOLS and self.project.target_mesh() is None:
-            self._hint("This tool works on 3D buildings: draw one, or Outlines tab → Build 3D blocks")
+            self._hint("This tool works on 3D buildings: draw one, or Buildings step → Build 3D blocks")
         else:
             self._hint(mode)
 
@@ -2002,7 +2178,7 @@ class MainWindow(QtWidgets.QMainWindow):
         if mode == "tape":
             return self._tape_click(x, y)
         if mode in MODEL_TOOLS and not self.model_actors:
-            self._hint("This tool works on 3D buildings: draw one, or Outlines tab → Build 3D blocks")
+            self._hint("This tool works on 3D buildings: draw one, or Buildings step → Build 3D blocks")
             return False
         if mode == "place":
             hit = self._surface_hit(x, y)
@@ -2187,7 +2363,7 @@ class MainWindow(QtWidgets.QMainWindow):
             return False
         mat = self._current_material()
         if mat is None:
-            self.error("Choose a material first (Stickers tab → Surface material).")
+            self.error("Choose a material first (Stickers step → Surface material).")
             return False
         name, img = mat
         nz = hit["normal"][2]
@@ -2327,7 +2503,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self._clear_scene()
         self._refresh_building_list(select=[])
         self._refresh_placed_list()
-        self.info.setText("<b>Empty scene</b><br>Draw buildings with Rectangle or Polygon in the toolbar.")
+        self.info.setText("<b>Empty scene</b><br>Draw buildings with Rectangle or Polygon in the tool rail.")
         self._sync_enabled()
         self.render_model()
         cam = self.plotter.camera
@@ -2464,18 +2640,18 @@ class MainWindow(QtWidgets.QMainWindow):
         if self.t_scope.currentData() == "all":
             return None
         if self.project.building_mesh is None:
-            self.error("Materials per building need 3D blocks (Outlines tab → Build 3D blocks).")
+            self.error("Materials per building need 3D blocks (Buildings step → Build 3D blocks).")
             return False
         ids = self._selected_building_ids()
         if not ids:
             self.error("Select buildings first: click them in the 3D view with 'Rotate view' on "
-                       "(Ctrl+click for more), or pick them in the Outlines tab.")
+                       "(Ctrl+click for more), or pick them in the Scene list.")
             return False
         return ids
 
     def apply_surface_from_ui(self):
         if self.project.target_mesh() is None:
-            return self.error("Build the 3D model first (Outlines tab → Build 3D blocks).")
+            return self.error("Build the 3D model first (Buildings step → Build 3D blocks).")
         name = self.t_source.currentText()
         if name in PRESETS:
             img = preset_texture(name)[0]
@@ -2552,7 +2728,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.project = prj
         if path:
             self.top_bar.set_file_name(Path(path).name)
-            store.add_recent_file(path)
+            self._remember_file(path)
         self._sync_color_buttons()
         self.render_all()
         self._refresh_building_list()
@@ -2638,6 +2814,7 @@ def selftest(screenshot: str) -> int:
     drop = QtGui.QDropEvent(QtCore.QPointF(10, 10), Qt.CopyAction, mime, Qt.LeftButton, Qt.NoModifier)
     win.dropEvent(drop)
     assert isinstance(win.project.data, PointCloud) and Path(win.project.source).name == "demo.las"
+    assert win.find_btn.isVisibleTo(win), "Find outlines should be offered for a point cloud"
     print("drag and drop: LAS file opened")
 
     shot = Path(screenshot)
@@ -2655,6 +2832,24 @@ def selftest(screenshot: str) -> int:
     assert win.tabs.tabBar().isHidden() and win.top_bar.step_bar.step_state(2) == "current"
     assert [win.top_bar.step_bar.step_state(i) for i in (0, 1)] == ["done", "done"]
     assert win.top_bar.file_label.toolTip() == "demo_outlines.bin"
+    assert not win.find_btn.isVisibleTo(win), "Find outlines is only for point clouds and meshes"
+    assert win.summary_card.text().startswith("4 buildings"), win.summary_card.text()
+    assert win.recent_list.count() >= 1 and win.recent_list.item(0).toolTip() == str(files["outlines"])
+    # the Buildings page renames and hides the selected building
+    first = prj.buildings[0].id
+    old_name = prj.building(first).name
+    win._select_building(first)
+    win.bld_name.setText("Main hall")
+    win.rename_selected_building()
+    assert prj.building(first).name == "Main hall" and win.sel_title.text() == "Main hall"
+    win.toggle_selected_hidden()
+    assert first in win.hidden_ids and win.hide_bld.text() == "Show"
+    win.toggle_selected_hidden()
+    assert not win.hidden_ids and win.hide_bld.text() == "Hide"
+    win.undo()  # the rename
+    assert prj.building(first).name == old_name
+    win.bld_list.clearSelection()
+    print("step pages: Find outlines, summary, recent files, rename and hide OK")
     print(f"outlines: {len(prj.buildings)} blocks from {prj.data.layout} outlines")
 
     # the new frame: one rail button per tool plus Sun, and the light / dark switch recolours the 3D view

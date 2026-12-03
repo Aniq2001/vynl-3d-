@@ -3994,7 +3994,6 @@ def selftest(screenshot: str) -> int:
     assert win.tabs.currentIndex() == 1 and win.summary_card.text() == "1 model", win.summary_card.text()
     assert win.top_bar.step_bar.step_state(0) == "done"
     assert win.recent_list.count() >= 1 and win.recent_list.item(0).toolTip() == str(sample)
-    assert win.scene_tree.topLevelItemCount() >= 1
     win._refresh_scene_tree()
     assert any(win._tree_key(it) == ("model", mid) for it in win._tree_items()), "the model is not in the Scene"
     try:

@@ -6,7 +6,7 @@ import numpy as np
 from shapely import affinity
 from shapely.geometry import Point, Polygon, box
 
-from vynl3d.walls import DIRECTIONS, ROOF, building_walls, nearest_wall, sticker_wall, wall_counts
+from postterra_sketchmapper.walls import DIRECTIONS, ROOF, building_walls, nearest_wall, sticker_wall, wall_counts
 
 
 def test_rectangle_walls_face_the_four_directions():

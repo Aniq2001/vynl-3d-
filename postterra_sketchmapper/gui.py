@@ -3970,14 +3970,14 @@ def _world_to_display(plotter, point, renderer=None):
 
 def selftest(screenshot: str) -> int:
     """Drive the whole workflow on demo data and save a screenshot (used for verification)."""
-    os.environ["VYNL3D_HOME"] = str(Path(tempfile.mkdtemp(prefix="vynl_home_")))  # keep the user's settings
+    os.environ["POSTTERRA_HOME"] = str(Path(tempfile.mkdtemp(prefix="postterra_home_")))  # keep the user's settings
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication(sys.argv)
     th.apply_theme(app, store.theme())
     win = MainWindow()
     win.synchronous = True
     win.show()
     app.processEvents()
-    tmp = Path(tempfile.mkdtemp(prefix="vynl_selftest_"))
+    tmp = Path(tempfile.mkdtemp(prefix="postterra_selftest_"))
     sample = demo_data.write_demo_obj(tmp / "sample.obj")
     from PySide6.QtTest import QTest
 
@@ -4654,7 +4654,7 @@ def main(argv=None) -> int:
     argv = list(sys.argv if argv is None else argv)
     if "--selftest" in argv:
         i = argv.index("--selftest")
-        return selftest(argv[i + 1] if i + 1 < len(argv) else "vynl_selftest.png")
+        return selftest(argv[i + 1] if i + 1 < len(argv) else "postterra_selftest.png")
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication(argv)
     app.setApplicationName(APP_NAME)
     th.apply_theme(app, store.theme())

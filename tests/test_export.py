@@ -5,8 +5,8 @@ import pytest
 import trimesh
 from shapely.geometry import box
 
-from vynl3d import export
-from vynl3d.outlines import Building
+from postterra_sketchmapper import export
+from postterra_sketchmapper.outlines import Building
 
 OFFSET = np.array([500000.0, 4100000.0, 0.0])
 

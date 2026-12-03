@@ -1,6 +1,6 @@
 """PostTerra SketchMapper launcher: a page in your web browser for starting the app.
 
-Double-click "PostTerra SketchMapper Launcher.bat" (or run ``python -m vynl3d.launcher``). The browser opens a page
+Double-click "PostTerra SketchMapper Launcher.bat" (or run ``python -m postterra_sketchmapper.launcher``). The browser opens a page
 where you can start PostTerra SketchMapper, reopen recent files, try the demo data, run the checks (setup, window
 self-test, unit tests), open the tester checklist and see the GitHub sync state.
 
@@ -43,7 +43,7 @@ DEFAULT_PORT = 47830  # a fixed port keeps the checklist's saved answers (browse
 IDLE_EXIT_S = 10 * 60
 BYE_GRACE_S = 10
 WINDOW_WAIT_S = 120
-WORK_DIR = Path(tempfile.gettempdir()) / "vynl3d-launcher"
+WORK_DIR = Path(tempfile.gettempdir()) / "postterra-launcher"
 STATE_FILE = WORK_DIR / "launcher.json"
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)  # no console windows popping up
 
@@ -311,7 +311,7 @@ class Launcher:
         self.work_dir = Path(work_dir)
         self.work_dir.mkdir(parents=True, exist_ok=True)
         self.python = python or console_python()
-        self.app_prefix = list(app_prefix or [gui_python(), "-m", "vynl3d"])
+        self.app_prefix = list(app_prefix or [gui_python(), "-m", "postterra_sketchmapper"])
         self.token = secrets.token_urlsafe(24)
         self.lock = threading.Lock()
         self.apps: list[AppRun] = []
@@ -370,7 +370,7 @@ class Launcher:
         try:
             if not path.is_file():
                 self.busy = "Making the sample model (first time only)..."
-                code = ("import sys; from vynl3d.demo_data import write_demo_obj; "
+                code = ("import sys; from postterra_sketchmapper.demo_data import write_demo_obj; "
                         "write_demo_obj(sys.argv[1])")
                 r = subprocess.run([self.python, "-c", code, str(path)], cwd=self.repo,
                                    capture_output=True, text=True, timeout=300, creationflags=NO_WINDOW,
@@ -424,7 +424,7 @@ class Launcher:
         if name == "selftest":
             png = self.work_dir / "selftest.png"
             png.unlink(missing_ok=True)
-            cmd = [self.python, "-m", "vynl3d", "--selftest", str(png)]
+            cmd = [self.python, "-m", "postterra_sketchmapper", "--selftest", str(png)]
         elif name == "tests":
             cmd = [self.python, "-m", "pytest", "-q", "-p", "no:cacheprovider"]
         else:
@@ -531,7 +531,7 @@ class Handler(BaseHTTPRequestHandler):
         return origin is None or origin in {f"http://{h}" for h in self._allowed_hosts()}
 
     def _token_ok(self, query: dict) -> bool:
-        given = self.headers.get("X-Vynl-Token") or (query.get("t") or [""])[0]
+        given = self.headers.get("X-PostTerra-Token") or (query.get("t") or [""])[0]
         return secrets.compare_digest(given.encode(), self.launcher.token.encode())
 
     # ---- replies
@@ -583,7 +583,7 @@ class Handler(BaseHTTPRequestHandler):
         L.seen()
         if self.command == "GET":
             if path == "/api/ping":
-                return self._json(200, {"ok": True, "app": "vynl3d-launcher"})
+                return self._json(200, {"ok": True, "app": "postterra-launcher"})
             if path == "/api/status":
                 return self._json(200, L.status())
             if path == "/api/selftest.png":
@@ -686,9 +686,9 @@ def running_launcher() -> tuple | None:
     try:
         state = json.loads(STATE_FILE.read_text(encoding="utf-8"))
         port, token = int(state["port"]), str(state["token"])
-        req = Request(f"http://127.0.0.1:{port}/api/ping", headers={"X-Vynl-Token": token})
+        req = Request(f"http://127.0.0.1:{port}/api/ping", headers={"X-PostTerra-Token": token})
         with build_opener(ProxyHandler({})).open(req, timeout=1.5) as r:
-            if json.loads(r.read()).get("app") == "vynl3d-launcher":
+            if json.loads(r.read()).get("app") == "postterra-launcher":
                 return port, token
     except Exception:
         pass
@@ -696,7 +696,7 @@ def running_launcher() -> tuple | None:
 
 
 def main(argv=None) -> int:
-    ap = argparse.ArgumentParser(prog="python -m vynl3d.launcher",
+    ap = argparse.ArgumentParser(prog="python -m postterra_sketchmapper.launcher",
                                  description="Open the PostTerra SketchMapper launcher page in your web browser.")
     ap.add_argument("--port", type=int, default=DEFAULT_PORT, help=f"port to use (default {DEFAULT_PORT})")
     ap.add_argument("--no-browser", action="store_true", help="print the page address instead of opening it")

@@ -9,14 +9,14 @@ Its tools are made from scratch to work in a familiar way; no code or files come
 
 ```
 python -m pip install -r requirements.txt
-python -m vynl3d
+python -m postterra_sketchmapper
 ```
 
 Or double-click **`PostTerra SketchMapper.bat`** (you can also drop a 3D model or a project file onto it).
 
 ### Launcher page
 
-Double-click **`PostTerra SketchMapper Launcher.bat`** (or run `python -m vynl3d.launcher`). Your web browser opens a
+Double-click **`PostTerra SketchMapper Launcher.bat`** (or run `python -m postterra_sketchmapper.launcher`). Your web browser opens a
 page where you can:
 
 * **Start** the app, or **Open a project or model…** (the app opens straight into its Open dialog);
@@ -26,7 +26,7 @@ page where you can:
 * open the **tester checklist** (`docs/prototype-test.html`) and see the **GitHub sync** state.
 
 If the app crashes on start, the page shows the error so it can be copied and sent.
-A web page can't start programs by itself, so a small helper (`vynl3d/launcher.py`) does it for the page. The helper
+A web page can't start programs by itself, so a small helper (`postterra_sketchmapper/launcher.py`) does it for the page. The helper
 listens on 127.0.0.1 only, so other computers can't reach it. It only accepts requests from its own page that carry
 the page's secret token, and only does the fixed jobs listed above. It stops when you close the page, or with
 **Close launcher**.
@@ -160,10 +160,10 @@ panels, views, camera and sun come back as they were.
 
 ```
 python -m pytest -p no:cacheprovider   # unit tests: commands and snaps, models, layers, import/export, stickers, undo, sync
-python -m vynl3d --selftest out.png    # drives the real window with real mouse clicks and typed commands, saves screenshots
+python -m postterra_sketchmapper --selftest out.png    # drives the real window with real mouse clicks and typed commands, saves screenshots
 ```
 
-Code (the Python package is still called `vynl3d`): `cad.py` (typed coordinates, commands, object snaps) ·
+Code (the Python package is still called `postterra_sketchmapper`): `cad.py` (typed coordinates, commands, object snaps) ·
 `project.py` (scene, models, layers, undo, save/open) · `loaders.py` / `export.py` (3D model formats) ·
 `outlines.py` (building blocks) · `modeling.py` (push/pull, picking, sun) · `texturing.py` (stickers, tiling) ·
 `handles.py` (sticker handles) · `gui.py` + `ui/` (the window; `ui/cadtools.py` is the command line, snaps, models

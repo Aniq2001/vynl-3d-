@@ -2,9 +2,9 @@
 import numpy as np
 import pytest
 
-from vynl3d import demo_data
-from vynl3d.outlines import WALL
-from vynl3d.project import Project
+from postterra_sketchmapper import demo_data
+from postterra_sketchmapper.outlines import WALL
+from postterra_sketchmapper.project import Project
 
 
 @pytest.fixture(scope="module")

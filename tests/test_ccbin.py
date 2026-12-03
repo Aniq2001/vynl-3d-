@@ -6,11 +6,11 @@ import pytest
 import trimesh
 from PIL import Image
 
-from vynl3d import demo_data
-from vynl3d.ccbin import CCMesh, is_cc_bin, polylines_of, read_cc_bin, write_cc_bin
-from vynl3d.loaders import MeshModel, OutlineFile, PointCloud, _cc_mesh_parts, load_file
-from vynl3d.outlines import outlines_from_polylines
-from vynl3d.project import Project
+from postterra_sketchmapper import demo_data
+from postterra_sketchmapper.ccbin import CCMesh, is_cc_bin, polylines_of, read_cc_bin, write_cc_bin
+from postterra_sketchmapper.loaders import MeshModel, OutlineFile, PointCloud, _cc_mesh_parts, load_file
+from postterra_sketchmapper.outlines import outlines_from_polylines
+from postterra_sketchmapper.project import Project
 
 ORIGIN = np.array([428650.0, 171550.0, 30.0])
 
@@ -72,7 +72,7 @@ def test_cloud_mapper_outlines_open_as_blocks(demo_bin):
 
 
 def test_postterra_layout():
-    from vynl3d.ccbin import Polyline
+    from postterra_sketchmapper.ccbin import Polyline
 
     def pl(name, pts, closed=True):
         return Polyline(name=name, points=pts - ORIGIN, closed=closed, color=(255, 255, 255), meta={},
@@ -156,7 +156,7 @@ def test_textured_mesh_parts_get_one_vertex_per_uv_corner():
 
 def test_mesh_only_file_is_a_mesh_model(monkeypatch, tmp_path):
     """A BIN with a mesh but no outlines opens like any other mesh."""
-    import vynl3d.ccbin as cc
+    import postterra_sketchmapper.ccbin as cc
 
     mesh = CCMesh(name="m", vertices=np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0]], float) + ORIGIN,
                   triangles=np.array([[0, 1, 2]]), uv=None, tri_texcoords=None, tri_materials=None,

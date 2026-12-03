@@ -1,5 +1,5 @@
 """Light and dark themes, readable outline colours and tinted icons."""
-from vynl3d.ui import theme
+from postterra_sketchmapper.ui import theme
 
 
 def _lum(rgb):
@@ -40,6 +40,6 @@ def test_icons_are_tinted_and_a_missing_icon_gives_a_null_icon(qapp):
 
 
 def test_every_tool_has_an_icon_file():
-    from vynl3d.gui import TOOLS
+    from postterra_sketchmapper.gui import TOOLS
     for mode, *_ in TOOLS:
         assert (theme.ICON_DIR / f"{theme.TOOL_ICONS[mode]}.svg").exists(), mode

@@ -9,16 +9,16 @@ import datetime
 from PySide6.QtCore import QPoint
 from PySide6.QtTest import QTest
 
-from vynl3d.library import StickerLibrary
-from vynl3d.ui.library_panel import LibraryPanel
-from vynl3d.ui.present import PresentOverlay, TitleCard, present_subtitle, quarter_time
-from vynl3d.ui.rightpanel import RightPanel, visible_sections
-from vynl3d.ui.toolrail import ToolRail
-from vynl3d.ui.topbar import StepBar, TopBar
-from vynl3d.ui.viewbar import ViewBar
-from vynl3d.ui.wallbar import WallBar
-from vynl3d.walls import ROOF, building_walls
-from vynl3d.ui.widgets import Fold, OkCard, Segmented, elide
+from postterra_sketchmapper.library import StickerLibrary
+from postterra_sketchmapper.ui.library_panel import LibraryPanel
+from postterra_sketchmapper.ui.present import PresentOverlay, TitleCard, present_subtitle, quarter_time
+from postterra_sketchmapper.ui.rightpanel import RightPanel, visible_sections
+from postterra_sketchmapper.ui.toolrail import ToolRail
+from postterra_sketchmapper.ui.topbar import StepBar, TopBar
+from postterra_sketchmapper.ui.viewbar import ViewBar
+from postterra_sketchmapper.ui.wallbar import WallBar
+from postterra_sketchmapper.walls import ROOF, building_walls
+from postterra_sketchmapper.ui.widgets import Fold, OkCard, Segmented, elide
 
 
 def test_elide_keeps_short_names_and_shortens_long_ones():

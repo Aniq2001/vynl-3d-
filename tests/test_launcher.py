@@ -1,4 +1,4 @@
-"""vynl3d/launcher.py: the helper behind the launcher page. A stand-in program plays the app."""
+"""postterra_sketchmapper/launcher.py: the helper behind the launcher page. A stand-in program plays the app."""
 import http.client
 import json
 import sys
@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from vynl3d import launcher as L
+from postterra_sketchmapper import launcher as L
 
 # writes its arguments to argv.json next to the log, then exits with the code in EXIT (default 0)
 FAKE_APP = ("import json, os, sys, pathlib; "
@@ -20,7 +20,7 @@ FAKE_APP = ("import json, os, sys, pathlib; "
 
 @pytest.fixture
 def helper(tmp_path, monkeypatch):
-    monkeypatch.setenv("VYNL3D_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("POSTTERRA_HOME", str(tmp_path / "home"))
     monkeypatch.setenv("FAKE_OUT", str(tmp_path / "argv.json"))
     launcher = L.Launcher(work_dir=tmp_path / "work", app_prefix=[sys.executable, "-c", FAKE_APP])
     server = L.make_server(launcher, 0)
@@ -36,7 +36,7 @@ def call(server, method, path, body=None, token=None, host=None, origin=None, la
     conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
     headers = {"Host": host or f"127.0.0.1:{port}"}
     if token is not None:
-        headers["X-Vynl-Token"] = token
+        headers["X-PostTerra-Token"] = token
     if origin:
         headers["Origin"] = origin
     data = None
@@ -130,7 +130,7 @@ def test_a_crash_is_shown_with_its_output(helper, monkeypatch):
 
 def test_only_recent_files_can_be_opened(helper, tmp_path):
     launcher, server, tmp = helper
-    from vynl3d.ui import store
+    from postterra_sketchmapper.ui import store
 
     las = tmp / "site.obj"
     las.write_bytes(b"x")
@@ -208,13 +208,13 @@ def test_github_links_never_include_names_or_tokens():
 def test_sync_state_comes_from_the_autosync_log(tmp_path):
     (tmp_path / ".git").mkdir()
     (tmp_path / ".git" / "autosync.log").write_text(
-        "2026-12-03 08:49:39  committed vynl3d/gui.py; pushed\n"
+        "2026-12-03 08:49:39  committed postterra_sketchmapper/gui.py; pushed\n"
         "2026-12-03 11:58:02  error: git fetch -q origin failed: HTTP2 framing\n")
 
     s = L.sync_info(tmp_path)
 
     assert s["enabled"] and not s["paused"]
-    assert s["last_ok"] == {"time": "2026-12-03 08:49:39", "message": "committed vynl3d/gui.py; pushed"}
+    assert s["last_ok"] == {"time": "2026-12-03 08:49:39", "message": "committed postterra_sketchmapper/gui.py; pushed"}
     assert s["last_error"]["time"] == "2026-12-03 11:58:02"
     (tmp_path / "GITHUB-SYNC-PAUSED.txt").write_text("paused because ...")
     assert L.sync_info(tmp_path)["paused"] and L.sync_info(tmp_path)["note"] == "paused because ..."
@@ -229,4 +229,4 @@ def test_pytest_summary_line():
 def test_the_page_file_and_starter_exist():
     assert L.PAGE.is_file()
     bat = Path(L.REPO, "PostTerra SketchMapper Launcher.bat").read_text()
-    assert "vynl3d.launcher" in bat
+    assert "postterra_sketchmapper.launcher" in bat

@@ -1,4 +1,4 @@
-"""vynl3d/cad.py: typed input, drawing locks, object snaps, measuring, arrays and commands."""
+"""postterra_sketchmapper/cad.py: typed input, drawing locks, object snaps, measuring, arrays and commands."""
 import math
 import random
 import time
@@ -6,8 +6,8 @@ import time
 import pytest
 from shapely.geometry import LineString, MultiPolygon, Polygon, box
 
-from vynl3d import cad
-from vynl3d.cad import CadInputError
+from postterra_sketchmapper import cad
+from postterra_sketchmapper.cad import CadInputError
 
 
 # ---------------------------------------------------------------- lengths and angles

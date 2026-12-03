@@ -4,8 +4,8 @@ import pytest
 import trimesh
 from shapely.geometry import box
 
-from vynl3d import demo_data, modeling
-from vynl3d.project import Project
+from postterra_sketchmapper import demo_data, modeling
+from postterra_sketchmapper.project import Project
 
 
 def red(w=40, h=20):

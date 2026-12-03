@@ -3,9 +3,9 @@ import numpy as np
 import pytest
 from shapely.geometry import box
 
-from vynl3d.demo_data import write_demo_obj
-from vynl3d.project import Project
-from vynl3d.steps import STEPS, buildings_summary, done_steps
+from postterra_sketchmapper.demo_data import write_demo_obj
+from postterra_sketchmapper.project import Project
+from postterra_sketchmapper.steps import STEPS, buildings_summary, done_steps
 
 
 def img(w=8, h=8):

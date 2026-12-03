@@ -6,8 +6,8 @@ import trimesh
 from shapely.geometry import Polygon, box
 from shapely import affinity
 
-from vynl3d import demo_data, outlines
-from vynl3d.loaders import PointCloud
+from postterra_sketchmapper import demo_data, outlines
+from postterra_sketchmapper.loaders import PointCloud
 
 
 def corner_angles(poly):

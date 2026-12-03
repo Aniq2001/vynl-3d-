@@ -4,7 +4,7 @@ __pycache__/
 .vscode/
 *.vynl
 *.ptsm
-vynl_selftest*.png
+postterra_selftest*.png
 
 # 3D data and exports: can be huge (GitHub refuses files over 100 MB)
 *.las

@@ -4,9 +4,9 @@ rem From there you can start PostTerra SketchMapper, open recent files or the de
 pushd "%~dp0"
 where pythonw >nul 2>nul
 if %errorlevel%==0 (
-    start "" pythonw -m vynl3d.launcher %*
+    start "" pythonw -m postterra_sketchmapper.launcher %*
 ) else (
-    python -m vynl3d.launcher %*
+    python -m postterra_sketchmapper.launcher %*
     if errorlevel 1 pause
 )
 popd

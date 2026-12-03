@@ -82,7 +82,7 @@ def export_obj(objects, path, offset=None, y_up: bool = True):
 
     path = Path(path)
     stem = path.stem
-    mtl_lines, obj_lines = [], [f"# Vynl 3D export", f"mtllib {stem}.mtl"]
+    mtl_lines, obj_lines = [], [f"# PostTerra SketchMapper export", f"mtllib {stem}.mtl"]
     vbase = tbase = 1
     for i, o in enumerate(objects):
         mat = f"mat_{i}_{_safe(o.name)}"

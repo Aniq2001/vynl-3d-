@@ -1,9 +1,9 @@
 """Where the UI keeps its settings: a test-safe home folder, the theme and the recent files."""
-from vynl3d.ui import store
+from postterra_sketchmapper.ui import store
 
 
 def test_home_override_keeps_settings_and_data_out_of_the_real_profile(tmp_path, monkeypatch):
-    monkeypatch.setenv("VYNL3D_HOME", str(tmp_path))
+    monkeypatch.setenv("POSTTERRA_HOME", str(tmp_path))
     s = store.settings()
     s.setValue("probe", 1)
     s.sync()
@@ -12,7 +12,7 @@ def test_home_override_keeps_settings_and_data_out_of_the_real_profile(tmp_path,
 
 
 def test_theme_defaults_to_light_and_is_remembered(tmp_path, monkeypatch):
-    monkeypatch.setenv("VYNL3D_HOME", str(tmp_path))
+    monkeypatch.setenv("POSTTERRA_HOME", str(tmp_path))
     assert store.theme() == "light"
     store.set_theme("dark")
     assert store.theme() == "dark"
@@ -21,7 +21,7 @@ def test_theme_defaults_to_light_and_is_remembered(tmp_path, monkeypatch):
 
 
 def test_recent_files_newest_first_without_duplicates_and_at_most_8(tmp_path, monkeypatch):
-    monkeypatch.setenv("VYNL3D_HOME", str(tmp_path))
+    monkeypatch.setenv("POSTTERRA_HOME", str(tmp_path))
     for i in range(10):
         store.add_recent_file(f"C:/x/f{i}.bin")
     store.add_recent_file("C:/x/f3.bin")

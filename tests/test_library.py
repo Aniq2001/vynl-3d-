@@ -1,7 +1,7 @@
 """The sticker library: pictures kept on disk between sessions, in four categories, with starter stickers."""
 import numpy as np
 
-from vynl3d.library import CATEGORIES, StickerLibrary
+from postterra_sketchmapper.library import CATEGORIES, StickerLibrary
 
 
 def red_img(w=16, h=8):

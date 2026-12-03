@@ -4,6 +4,8 @@ from __future__ import annotations
 from PySide6 import QtCore, QtWidgets
 from PySide6.QtCore import Qt
 
+from . import motion
+
 DRAWING_MODES = {"rect", "poly", "pushpull", "movebld", "rotatebld"}  # tools that use Snap / New height
 SECTION_ORDER = ("sticker", "building", "drawing", "sun")
 
@@ -46,12 +48,16 @@ class RightPanel(QtWidgets.QWidget):
 
     def show_sections(self, names) -> None:
         names = [n for n in names if n in self.sections]
+        before = set(self._shown)
         for key, w in self.sections.items():
             w.setVisible(key in names)
         self._shown = names
         self._scroll.setVisible(bool(names))
         QtCore.QTimer.singleShot(0, self._fit)
         self._fit()
+        for key in names:
+            if key not in before:  # a section that just appeared fades in
+                motion.fade_in(self.sections[key], rise=6)
 
     def shown(self) -> list[str]:
         return list(self._shown)

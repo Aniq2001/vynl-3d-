@@ -1,0 +1,262 @@
+"""The sticker library on the Stickers step: search, category chips, a grid of tiles, Upload image and Add text."""
+from __future__ import annotations
+
+import math
+
+import numpy as np
+from PySide6 import QtCore, QtGui, QtWidgets
+from PySide6.QtCore import Qt
+
+from ..library import CATEGORIES, LibraryItem, StickerLibrary
+from . import theme as th
+from .widgets import Segmented
+
+CHIPS = ("All", *CATEGORIES)
+COLUMNS = 3
+MAX_ROWS = 3  # taller libraries scroll
+
+
+def _qimage(img: np.ndarray) -> QtGui.QImage:
+    img = np.ascontiguousarray(img)
+    if img.ndim == 2:
+        img = np.ascontiguousarray(np.dstack([img] * 3))
+    h, w = img.shape[:2]
+    if img.shape[2] == 3:
+        img = np.ascontiguousarray(np.dstack([img, np.full((h, w), 255, np.uint8)]))
+    return QtGui.QImage(img.data, w, h, 4 * w, QtGui.QImage.Format_RGBA8888).copy()
+
+
+def tile_pixmap(img: np.ndarray, size: int = 96) -> QtGui.QPixmap:
+    """A square tile: the sticker fitted inside, on its own edge colour when that is solid (so a sign fills the
+    tile), otherwise on dark grey (so white text on a clear background still shows)."""
+    corners = img[[0, 0, -1, -1], [0, -1, 0, -1]] if img.ndim == 3 else None
+    solid = (corners is not None and img.shape[2] == 4 and corners[:, 3].min() > 250
+             and np.ptp(corners[:, :3].astype(int), axis=0).max() < 12)
+    bg = QtGui.QColor(*map(int, corners[0, :3])) if solid else QtGui.QColor("#555a62")
+    canvas = QtGui.QPixmap(size, size)
+    canvas.fill(Qt.transparent)
+    p = QtGui.QPainter(canvas)
+    p.setRenderHint(QtGui.QPainter.Antialiasing)
+    p.setRenderHint(QtGui.QPainter.SmoothPixmapTransform)
+    path = QtGui.QPainterPath()
+    path.addRoundedRect(QtCore.QRectF(0, 0, size, size), size * 0.09, size * 0.09)
+    p.setClipPath(path)
+    p.fillRect(canvas.rect(), bg)
+    pm = QtGui.QPixmap.fromImage(_qimage(img))
+    inner = int(size * (0.86 if solid else 0.8))
+    pm = pm.scaled(inner, inner, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+    p.drawPixmap((size - pm.width()) // 2, (size - pm.height()) // 2, pm)
+    p.end()
+    return canvas
+
+
+class LibraryPanel(QtWidgets.QWidget):
+    """Search box, category chips, the tile grid (the window's ``lib_list``) and the two add buttons."""
+
+    picked = QtCore.Signal(object)  # LibraryItem
+    uploadClicked = QtCore.Signal()
+    textClicked = QtCore.Signal()
+    listChanged = QtCore.Signal()  # the tiles shown were rebuilt
+
+    def __init__(self, store: StickerLibrary, grid: QtWidgets.QListWidget, parent=None):
+        super().__init__(parent)
+        self.setObjectName("LibraryPanel")
+        self.store = store
+        self.grid = grid
+        self._items: list[LibraryItem] = []
+        self._icons: dict = {}
+        self._pressed_row = None
+
+        lay = QtWidgets.QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(8)
+        self._search = QtWidgets.QLineEdit()
+        self._search.setPlaceholderText("Search stickers")
+        self._search.setClearButtonEnabled(True)
+        self._search_icon = self._search.addAction(QtGui.QIcon(), QtWidgets.QLineEdit.LeadingPosition)
+        self._search.textChanged.connect(lambda *_: self.refresh())
+        lay.addWidget(self._search)
+
+        self._chips = Segmented(CHIPS)
+        self._chips.setObjectName("Chips")
+        self._chips.layout().setContentsMargins(0, 0, 0, 0)
+        self._chips.layout().setSpacing(6)
+        self._chips.changed.connect(lambda *_: self.refresh())
+        lay.addWidget(self._chips)
+
+        g = self.grid
+        g.setViewMode(QtWidgets.QListView.IconMode)
+        g.setMovement(QtWidgets.QListView.Static)  # (this also turns dragging off, so turn it back on below)
+        g.setResizeMode(QtWidgets.QListView.Adjust)
+        g.setWrapping(True)
+        g.setUniformItemSizes(True)
+        g.setSelectionMode(QtWidgets.QAbstractItemView.SingleSelection)
+        g.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        g.setFrameShape(QtWidgets.QFrame.NoFrame)
+        g.setObjectName("LibraryGrid")
+        g.setDragEnabled(True)  # drag a tile onto the 3D view to place it there
+        g.setDragDropMode(QtWidgets.QAbstractItemView.DragOnly)
+        g.setDefaultDropAction(Qt.CopyAction)
+        g.setContextMenuPolicy(Qt.CustomContextMenu)
+        g.customContextMenuRequested.connect(self._menu)
+        g.currentRowChanged.connect(self._row_changed)
+        g.itemClicked.connect(self._item_clicked)
+        g.viewport().installEventFilter(self)
+        lay.addWidget(g)
+
+        row = QtWidgets.QHBoxLayout()
+        row.setSpacing(8)
+        self.upload_btn = QtWidgets.QPushButton("Upload image")
+        self.text_btn = QtWidgets.QPushButton("Add text")
+        for b, sig in ((self.upload_btn, self.uploadClicked), (self.text_btn, self.textClicked)):
+            b.setProperty("dashed", True)
+            b.clicked.connect(sig.emit)
+            row.addWidget(b)
+        lay.addLayout(row)
+        self.refresh()
+
+    # -- state --------------------------------------------------------------------------------------------
+    def category(self) -> str | None:
+        i = self._chips.index()
+        return None if i <= 0 else CHIPS[i]
+
+    def query(self) -> str:
+        return self._search.text().strip()
+
+    def shown(self) -> list[LibraryItem]:
+        return list(self._items)
+
+    def current(self) -> LibraryItem | None:
+        row = self.grid.currentRow()
+        return self._items[row] if 0 <= row < len(self._items) else None
+
+    # -- building the grid ------------------------------------------------------------------------------------
+    def _icon(self, it: LibraryItem) -> QtGui.QIcon:
+        try:
+            key = (str(it.path), it.path.stat().st_mtime_ns)
+        except OSError:
+            key = (str(it.path), 0)
+        if key not in self._icons:
+            pm = tile_pixmap(it.image)
+            icon = QtGui.QIcon(pm)
+            icon.addPixmap(pm, QtGui.QIcon.Selected)  # the chosen tile gets a blue ring, not a dimmed picture
+            self._icons[key] = icon
+        return self._icons[key]
+
+    def refresh(self) -> None:
+        """Rebuild the tiles for the chosen category and search text, keeping the chosen tile if it is still
+        shown."""
+        keep = self.current()
+        self._items = self.store.items(self.category(), self.query())
+        self.grid.blockSignals(True)
+        self.grid.clear()
+        for it in self._items:
+            w = QtWidgets.QListWidgetItem(self._icon(it), "")
+            w.setToolTip(f"{it.name}  ·  {it.category}")
+            w.setData(Qt.AccessibleTextRole, it.name)
+            self.grid.addItem(w)
+        row = next((i for i, it in enumerate(self._items) if keep is not None and it.path == keep.path), -1)
+        self.grid.setCurrentRow(row)
+        self.grid.blockSignals(False)
+        self._fit_grid()
+        self.listChanged.emit()
+
+    def _fit_grid(self) -> None:
+        """Three tiles per row, as wide as the panel allows; up to three rows show before the grid scrolls."""
+        width = self.grid.viewport().width()
+        if width <= 0:
+            return
+        cell = max(48, (width - 2) // COLUMNS)
+        if self.grid.gridSize().width() != cell:
+            self.grid.setGridSize(QtCore.QSize(cell, cell))
+            self.grid.setIconSize(QtCore.QSize(cell - 10, cell - 10))
+        need = math.ceil(len(self._items) / COLUMNS)
+        self.grid.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded if need > MAX_ROWS else Qt.ScrollBarAlwaysOff)
+        rows = max(1, min(MAX_ROWS, need))
+        self.grid.setFixedHeight(rows * cell + 2 * self.grid.frameWidth() + 6)
+
+    def eventFilter(self, obj, e):
+        if obj is self.grid.viewport() and e.type() == QtCore.QEvent.Resize:
+            QtCore.QTimer.singleShot(0, self._fit_grid)
+        return super().eventFilter(obj, e)
+
+    # -- picking ----------------------------------------------------------------------------------------------
+    def _row_changed(self, row: int) -> None:
+        self._pressed_row = row
+        if 0 <= row < len(self._items):
+            self.picked.emit(self._items[row])
+
+    def _item_clicked(self, w) -> None:
+        """A click on the tile that is already chosen picks it again (for example after using another tool)."""
+        row = self.grid.row(w)
+        if row != self._pressed_row and 0 <= row < len(self._items):
+            self.picked.emit(self._items[row])
+        self._pressed_row = None
+
+    def select(self, item: LibraryItem) -> None:
+        """Choose *item*'s tile; when the search or the chip hides it, they are cleared first."""
+        if not any(i.path == item.path for i in self._items):
+            self._search.blockSignals(True)
+            self._search.clear()
+            self._search.blockSignals(False)
+            self._chips.set_index(0)
+            self.refresh()
+        row = next((i for i, it in enumerate(self._items) if it.path == item.path), -1)
+        if row < 0:
+            return
+        if self.grid.currentRow() == row:
+            self.picked.emit(self._items[row])
+        else:
+            self.grid.setCurrentRow(row)
+        self.grid.scrollToItem(self.grid.item(row))
+
+    # -- changing the library ---------------------------------------------------------------------------------
+    def add_image(self, name: str, image, category: str | None = None) -> LibraryItem:
+        """Save a new sticker (in *category*, else the chosen chip, else Logos) and choose it."""
+        it = self.store.add(name, image, category or self.category() or "Logos")
+        self.refresh()
+        self.select(it)
+        return it
+
+    def rename_item(self, item: LibraryItem, name: str) -> LibraryItem:
+        new = self.store.rename(item, name)
+        self.refresh()
+        self.select(new)
+        return new
+
+    def move_item(self, item: LibraryItem, category: str) -> LibraryItem:
+        new = self.store.move(item, category)
+        self.refresh()
+        self.select(new)
+        return new
+
+    def remove_item(self, item: LibraryItem) -> None:
+        self.store.remove(item)
+        self.refresh()
+
+    def _ask_rename(self, item: LibraryItem) -> None:
+        name, ok = QtWidgets.QInputDialog.getText(self, "Rename sticker", "Name:", text=item.name)
+        if ok and name.strip():
+            self.rename_item(item, name.strip())
+
+    def _menu(self, pos) -> None:
+        w = self.grid.itemAt(pos)
+        if w is None:
+            return
+        it = self._items[self.grid.row(w)]
+        m = QtWidgets.QMenu(self)
+        m.addAction("Rename…", lambda: self._ask_rename(it))
+        sub = m.addMenu("Move to category")
+        for cat in CATEGORIES:
+            act = sub.addAction(cat, lambda c=cat: self.move_item(it, c))
+            act.setEnabled(cat != it.category)
+        m.addSeparator()
+        m.addAction("Remove from library", lambda: self.remove_item(it))
+        m.exec(self.grid.viewport().mapToGlobal(pos))
+
+    # -- theme ------------------------------------------------------------------------------------------------
+    def retint(self, theme_name: str) -> None:
+        p = th.PALETTES["dark" if theme_name == "dark" else "light"]
+        self._search_icon.setIcon(th.icon("search", p["muted"], 16))
+        self.upload_btn.setIcon(th.icon("upload", p["text"], 16))
+        self.text_btn.setIcon(th.icon("typography", p["text"], 16))

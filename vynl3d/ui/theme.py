@@ -146,6 +146,14 @@ QToolButton[step="true"][state="current"] { color: $accent_text; font-weight: 60
 QToolButton[step="true"][state="done"] { color: $text; background: transparent; }
 QToolButton[chip="true"] { border: 1px solid $line; border-radius: 7px; padding: 3px 10px; color: $text; background: $field; }
 QToolButton[chip="true"]:checked { background: $accent_soft; color: $accent_text; border-color: transparent; }
+#Chips { background: transparent; }
+#Chips QToolButton { border: 1px solid $line; border-radius: 11px; padding: 2px 10px; color: $text; background: $field; }
+#Chips QToolButton:checked { background: $accent_soft; color: $accent_text; border-color: transparent; }
+QPushButton[dashed="true"] { border: 1px dashed $line; background: transparent; }
+QPushButton[dashed="true"]:hover { border-color: $accent; }
+QListWidget#LibraryGrid { background: transparent; }
+QListWidget#LibraryGrid::item { padding: 2px; border: 2px solid transparent; border-radius: 9px; }
+QListWidget#LibraryGrid::item:selected { background: transparent; border: 2px solid $accent; }
 QFrame#HintCard { background: $accent_soft; border-radius: 8px; }
 QFrame#HintCard QLabel { color: $accent_text; }
 QFrame#OkCard { background: $chip; border-radius: 8px; }

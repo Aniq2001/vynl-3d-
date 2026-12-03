@@ -26,10 +26,12 @@ from .modeling import (edge_geometry, line_ray_param, nearest_edge, ray_plane_z,
                        snap_point, sun_direction)
 from .outlines import ROOF, WALL, OutlineParams, triangulate_polygon
 from .project import Project
+from .library import StickerLibrary
 from .steps import STEPS, buildings_summary, done_steps
 from .texturing import PRESETS, load_image, preset_texture, text_image
 from .ui import store
 from .ui import theme as th
+from .ui.library_panel import LibraryPanel
 from .ui.rightpanel import RightPanel, visible_sections
 from .ui.toolrail import ToolRail
 from .ui.topbar import TopBar
@@ -309,7 +311,6 @@ class MainWindow(QtWidgets.QMainWindow):
         self.ground_actor = None
         self.grid_actor = None
         self._shadows_on = False
-        self.library = []  # [{"name", "image"}]
         self.model_actors = []
         self.model_objs = []  # SceneObjects behind model_actors (for picking buildings)
         self.sticker_actors = {}
@@ -405,8 +406,8 @@ class MainWindow(QtWidgets.QMainWindow):
         hints = {0: STEP_HINTS["start"],
                  1: STEP_HINTS[("built" if prj.building_mesh is not None else "outlines") if prj.buildings
                                else "loaded"]}
-        item = self.lib_list.currentItem()
-        hints[2] = (f"Now click a wall to place {item.text()}. Drag its corners to resize." if item is not None
+        item = self.library_panel.current()
+        hints[2] = (f"Now click a wall to place {item.name}. Drag its corners to resize." if item is not None
                     else "Pick a sticker, then click a wall to place it.")
         for step, text in hints.items():
             if self.step_hints[step].text() != text:
@@ -437,6 +438,7 @@ class MainWindow(QtWidgets.QMainWindow):
         pal = th.PALETTES[name]
         self.rail.retint(pal["text"], pal["accent_text"])
         self.top_bar.retint(name)
+        self.library_panel.retint(name)
         store.set_theme(name)
         self.render_ground(render=False)
         self.render_outlines()
@@ -742,24 +744,19 @@ class MainWindow(QtWidgets.QMainWindow):
         v = QtWidgets.QVBoxLayout(w)
         v.addWidget(self._heading("Add stickers", "Logos, signs and pictures, placed on the walls and roofs."))
 
-        g = QtWidgets.QGroupBox("Sticker library")
-        gv = QtWidgets.QVBoxLayout(g)
+        # the sticker library, kept on disk between sessions (starter stickers on the very first run)
+        self.sticker_store = StickerLibrary(store.app_data_dir() / "stickers")
+        try:
+            self.sticker_store.ensure_starters()
+        except OSError as e:  # a read-only profile folder: the library still works for this session's view
+            print(f"Could not add the starter stickers: {e}", file=sys.stderr)
         self.lib_list = QtWidgets.QListWidget()
-        self.lib_list.setViewMode(QtWidgets.QListView.IconMode)
-        self.lib_list.setIconSize(QtCore.QSize(64, 64))
-        self.lib_list.setResizeMode(QtWidgets.QListView.Adjust)
-        self.lib_list.setMovement(QtWidgets.QListView.Static)
-        self.lib_list.setFixedHeight(110)
-        self.lib_list.currentRowChanged.connect(self._library_changed)
-        gv.addWidget(self.lib_list)
-        row = QtWidgets.QHBoxLayout()
-        for text, fn in [("Add image…", self.add_library_images), ("Add text…", self.add_text_sticker),
-                         ("Remove", self.remove_library_item)]:
-            b = QtWidgets.QPushButton(text)
-            b.clicked.connect(fn)
-            row.addWidget(b)
-        gv.addLayout(row)
-        v.addWidget(g)
+        self.library_panel = LibraryPanel(self.sticker_store, self.lib_list)
+        self.library_panel.picked.connect(self._library_picked)
+        self.library_panel.uploadClicked.connect(self.add_library_images)
+        self.library_panel.textClicked.connect(self.add_text_sticker)
+        self.library_panel.listChanged.connect(lambda: self.refresh_steps() if hasattr(self, "top_bar") else None)
+        v.addWidget(self.library_panel)
         self.step_hints[2] = HintCard()
         v.addWidget(self.step_hints[2])
 
@@ -2010,14 +2007,24 @@ class MainWindow(QtWidgets.QMainWindow):
         self._sync_enabled()
 
     # ------------------------------------------------------------------ sticker library
-    def add_library_image(self, name, image):
-        self.library.append({"name": name, "image": image})
-        item = QtWidgets.QListWidgetItem(thumb_icon(image), name[:14])
-        item.setToolTip(name)
-        self.lib_list.addItem(item)
-        self.lib_list.setCurrentRow(self.lib_list.count() - 1)
+    @property
+    def library(self):
+        """The stickers shown in the library grid, in grid order: [{"name", "image"}]."""
+        return [{"name": it.name, "image": it.image} for it in self.library_panel.shown()]
+
+    def add_library_image(self, name, image, category=None):
+        """Save a picture in the library (the chosen category, or Logos under "All") and pick it for placing."""
+        try:
+            self.library_panel.add_image(name, image, category)
+        except OSError as e:
+            self._hint(f"Could not save '{name}' in the sticker library: {e}")
+
+    def _library_picked(self, item):
+        """A tile was chosen: the next click on a wall places it."""
         self.placed_list.setCurrentRow(-1)
+        self._library_changed(self.lib_list.currentRow())
         self.set_mode("place")
+        self.refresh_steps()
 
     def add_library_images(self):
         paths, _ = QtWidgets.QFileDialog.getOpenFileNames(self, "Sticker images", "", IMAGE_FILTER)
@@ -2027,13 +2034,12 @@ class MainWindow(QtWidgets.QMainWindow):
     def add_text_sticker(self):
         dlg = TextStickerDialog(self)
         if dlg.exec() == QtWidgets.QDialog.Accepted:
-            self.add_library_image(dlg.name(), dlg.image())
+            self.add_library_image(dlg.name(), dlg.image(), "Text")
 
     def remove_library_item(self):
-        row = self.lib_list.currentRow()
-        if row >= 0:
-            self.library.pop(row)
-            self.lib_list.takeItem(row)
+        item = self.library_panel.current()
+        if item is not None:
+            self.library_panel.remove_item(item)
 
     def _library_changed(self, row):
         if row >= 0 and self.s_lock.isChecked() and self.current_sticker() is None:
@@ -2677,7 +2683,7 @@ class MainWindow(QtWidgets.QMainWindow):
     def _place_sticker(self, pos, n, two_sided):
         row = self.lib_list.currentRow()
         if row < 0:
-            self._hint("Add a sticker image or text first")
+            self._hint("Pick a sticker in the library first (Stickers step)")
             return False
         item = self.library[row]
         width = self.s_w.value()
@@ -2864,10 +2870,13 @@ class MainWindow(QtWidgets.QMainWindow):
             "      Home reset view · V top view · P points · O outlines."))
 
     def dragEnterEvent(self, e):
-        if e.mimeData().hasUrls():
+        if e.mimeData().hasUrls() or e.source() is self.lib_list:
             e.acceptProposedAction()
 
     def dropEvent(self, e):
+        if e.source() is self.lib_list:  # a library tile dropped on the 3D view
+            self._drop_sticker_at(e.position().toPoint())
+            return
         for url in e.mimeData().urls():
             p = Path(url.toLocalFile())
             ext = p.suffix.lower()
@@ -2877,6 +2886,20 @@ class MainWindow(QtWidgets.QMainWindow):
                 self._guard(lambda p=p: self.add_library_image(p.stem, load_image(p)))
             elif ext == ".vynl":
                 self.open_project(str(p))
+
+    def _drop_sticker_at(self, pos):
+        """Place the chosen library sticker where its tile was dropped (*pos* in window coordinates)."""
+        widget = self.plotter.interactor
+        local = widget.mapFrom(self, pos)
+        if not widget.rect().contains(local) or self.library_panel.current() is None:
+            return False
+        s = widget.devicePixelRatioF()
+        self.set_mode("place")
+        hit = self._surface_hit(local.x() * s, (widget.height() - 1 - local.y()) * s)
+        if hit is None:
+            self._hint("Drop the sticker on a wall or a roof")
+            return False
+        return self._place_sticker(*hit)
 
     def closeEvent(self, e):
         self.plotter.close()
@@ -2999,7 +3022,10 @@ def selftest(screenshot: str) -> int:
         QTest.qWait(60)  # simulated input goes through the OS event queue; give it time to arrive
 
     # 1) real mouse click in "Place sticker" mode
+    assert win.lib_list.count() >= 6, "the starter stickers are missing from the library"
     win.add_library_image("OPEN", text_image("OPEN 24/7", color=(255, 255, 255), background=(200, 30, 45)))
+    assert win.library[win.lib_list.currentRow()]["name"] == "OPEN" and win.click_mode == "place"
+    assert win.library_panel.current().category == "Logos", "an upload under All belongs in Logos"
     win.s_w.setValue(8.0)
     QTest.mouseClick(widget, Qt.LeftButton, Qt.NoModifier, qt_point(target))
     settle()
@@ -3036,6 +3062,12 @@ def selftest(screenshot: str) -> int:
     assert np.allclose(win.project.stickers[0].center, target, atol=0.5), "undo did not revert the drag"
     win.redo()
     print("undo/redo of the drag OK")
+    # a library tile dropped on the wall places a second sticker there
+    assert win._drop_sticker_at(widget.mapTo(win, qt_point(target))), "dropping a tile did not place it"
+    assert len(win.project.stickers) == 2
+    win.undo()
+    assert len(win.project.stickers) == 1
+    print("library tile dropped on the 3D view places the sticker")
 
     # 3) real mouse click in "Rotate view" mode selects the building, then a per-building material
     win.set_mode("select")

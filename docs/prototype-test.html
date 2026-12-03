@@ -124,12 +124,15 @@ const SECTIONS = [
   ["Start the app", ["Double-click PostTerra SketchMapper.bat (or run python -m postterra_sketchmapper)."], "The window opens on an empty scene with a grid: tool rail on the left, Scene panel on the right, command line under the 3D view. No error box."],
   ["Launcher page", ["Double-click PostTerra SketchMapper Launcher.bat.", "Click Start."], "The launcher opens in your browser and the app opens in front of it."],
   ["Sample model", ["Start page → Add a sample model."], "A block of three buildings appears and is selected (blue box)."]]},
- {id:"files", name:"Import models", tests:[
+ {id:"files", name:"Open files", tests:[
   ["Import an OBJ", ["Ctrl+I (or Start → Import 3D model…) and pick an .obj file."], "The model stands upright next to what is already there, and is selected."],
   ["Drop several models", ["Drag two or three model files (OBJ, STL, GLB, PLY, 3MF…) onto the 3D view."], "Each one comes in, one after another, and shows in the Scene list."],
   ["Units", ["Import options → File units: Millimetres.", "Import a model drawn in millimetres."], "It comes in at the right size, not 1000 times too big."],
   ["Your own model", ["Import a 3D model of your own."], "It loads. Write the format, the size and how long it took in the notes."],
-  ["Point clouds refused", ["Drop a .las file onto the 3D view."], "A message says point clouds aren't supported. Nothing breaks."]]},
+  ["Open a LAS scan", ["Start → Try the demo scan (or Open a scan… with your own .las)."], "Coloured points appear and the Model page offers Find outlines."],
+  ["Find outlines", ["Model page → Find outlines, then Build 3D blocks."], "3 buildings: a turned block, an L-shape and a square with a courtyard; then solid blocks."],
+  ["BIN scans", ["Open a scan… → a raw .bin, then a CloudCompare / Cloud Mapper outline .bin."], "The raw scan shows points and Find outlines works; the outline file opens straight as 3D blocks."],
+  ["OBJ as a scan", ["Open a scan… → an .obj model of buildings, then Find outlines."], "Its building footprints are found."]]},
  {id:"model", name:"Modelling", tests:[
   ["Rectangle", ["Rectangle (R): click two corners on the ground."], "A building appears at the New height (6 m). While you move, a preview shows its size."],
   ["Polygon", ["Polygon (L): click 5 or 6 corners.", "Click the first corner again, or press Enter."], "A building with that outline. Esc cancels a half-drawn shape."],
@@ -161,12 +164,14 @@ const SECTIONS = [
   ["Sticker on a model", ["Place a sticker on an imported model, then move the model."], "The sticker stays on the model."],
   ["Edit a sticker", ["With Select on, click the sticker.", "Change width, rotation and opacity."], "The sticker changes straight away."],
   ["Move a sticker", ["Move sticker (J): drag it along a wall and round a corner."], "It follows the mouse and never ends up inside or behind the wall."],
-  ["Materials", ["Surface material: Walls, Facade windows, All buildings → Apply.", "Paint (B) with Brick: click one building, then a model."], "All walls get windows; the clicked building gets brick; the model takes a brick colour."]]},
+  ["Materials", ["Surface material: Walls, Facade windows, All buildings → Apply.", "Paint (B) with Brick: click one building, then a model."], "All walls get windows; the clicked building gets brick; the model takes a brick colour."],
+  ["Wrap round a corner", ["Place a wide sticker close to a building corner, and one near the top of a wall.", "Untick Wrap round corners in the sticker's panel, then tick it again."], "It carries on round the corner and over the roof edge without stretching; unticked, it stops at the edge."]]},
  {id:"sun", name:"Sun", tests:[
   ["Sun and shadows", ["Sun button on the rail → tick Show sun and shadows.", "Move the time slider."], "Shadows on the ground swing round as the time changes."]]},
  {id:"export", name:"Save & export", tests:[
   ["Export formats", ["Export step: save the scene as OBJ, GLB, STL and 3MF.", "Open them in Windows 3D Viewer, Blender or a slicer."], "Each opens with buildings, models and stickers (STL and 3MF without textures)."],
-  ["DXF plan", ["Export → DXF… and open it in a CAD program."], "Closed footprints of the buildings."],
+  ["DXF plan", ["Export → Footprints, DXF… and open it in a CAD program."], "Closed footprints of the buildings."],
+  ["3D outlines", ["Export → 3D outlines, DXF… and open it in a CAD program (or the GeoJSON one in a GIS)."], "Each building has its roof and base outlines and a line at every corner from roof to bottom (layers ROOF, BASE, EDGES)."],
   ["Save and reopen", ["Save project… (.ptsm), close the app, then Open project…"], "Buildings, models, layers, materials and stickers all come back."],
   ["Present", ["Press F5, try Before/After, then Esc."], "One big view on a sky; Esc brings everything back."]]},
  {id:"overall", name:"Overall", tests:[

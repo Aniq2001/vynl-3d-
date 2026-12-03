@@ -464,13 +464,14 @@ class Project:
             return exp.SceneObject(name, v, f, uv=uv, image=tex.image, color=(255, 255, 255))
         return exp.SceneObject(name, V, F, uv=base_uv, image=base_image, color=color)
 
-    def _building_mesh_objects(self) -> list:
+    def _building_mesh_objects(self, hidden=None) -> list:
         bm = self.building_mesh
         base_of = {b.id: b.base_z for b in self.buildings}
         face_base = np.array([base_of.get(int(i), 0.0) for i in bm.building_ids])
+        shown = ~np.isin(bm.building_ids, list(hidden)) if hidden else np.ones(len(bm.kinds), bool)
         out = []
         for kind, kname in KIND_NAMES.items():
-            kmask = bm.kinds == kind
+            kmask = (bm.kinds == kind) & shown
             if not kmask.any():
                 continue
             groups = {None: [self.textures.get(kname), kmask.copy()]}  # texture identity -> [texture, faces]
@@ -491,9 +492,10 @@ class Project:
                 out.append(obj)
         return out
 
-    def model_objects(self) -> list:
+    def model_objects(self, hidden=None) -> list:
+        """Surfaces to draw or export; *hidden* building ids are left out (the viewer's hide boxes)."""
         if self.building_mesh is not None and len(self.building_mesh.faces):
-            return self._building_mesh_objects()
+            return self._building_mesh_objects(hidden)
         out = []
         if self.mesh_data is not None:
             for part in self.mesh_data.parts:
@@ -512,10 +514,38 @@ class Project:
                                                     part.color or self.colors[kind], uv, part.image))
         return out
 
-    def sticker_objects(self) -> list:
+    def sticker_objects(self, hidden=None) -> list:
+        hidden = hidden or set()
         return [exp.SceneObject(f"sticker_{st.name}", st.decal.vertices, st.decal.faces, uv=st.decal.uv,
                                 image=st.image, opacity=st.opacity)
-                for st in self.stickers if st.decal is not None and len(st.decal.faces)]
+                for st in self.stickers
+                if st.decal is not None and len(st.decal.faces) and st.building_id not in hidden]
+
+    # ------------------------------------------------------------------ scene tree
+    def rename_building(self, bid: int, name: str):
+        self.checkpoint()
+        for i, b in enumerate(self.buildings):
+            if b.id == bid:
+                self.buildings[i] = replace(b, name=str(name).strip())
+
+    def scene_outline(self) -> dict:
+        """What the scene tree shows: every building with its materials and stickers."""
+        def material(bid, kname):
+            tex = self.building_textures.get(bid, {}).get(kname)
+            if tex is not None:
+                return tex.name or "custom image"
+            tex = self.textures.get(kname)
+            return f"{tex.name or 'custom image'} (all buildings)" if tex is not None else "colour"
+
+        ids = {b.id for b in self.buildings}
+        rows = [{"id": b.id, "name": b.name, "label": f"{b.name}  (#{b.id})" if b.name else f"#{b.id}",
+                 "area": b.area, "height": b.height,
+                 "walls": material(b.id, "walls"), "roof": material(b.id, "roof"),
+                 "stickers": [{"index": i, "name": st.name} for i, st in enumerate(self.stickers)
+                              if st.building_id == b.id]}
+                for b in self.buildings]
+        others = [{"index": i, "name": st.name} for i, st in enumerate(self.stickers) if st.building_id not in ids]
+        return {"buildings": rows, "other_stickers": others}
 
     def scene_objects(self) -> list:
         return self.model_objects() + self.sticker_objects()

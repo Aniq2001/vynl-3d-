@@ -1,8 +1,10 @@
 # PostTerra SketchMapper
 
-A desktop **3D modeller** in the spirit of SketchUp, with **AutoCAD-style drafting**: draw buildings with
-push/pull tools or typed commands and exact coordinates, **import and export 3D models** (OBJ, STL, PLY, glTF/GLB,
-OFF, 3MF, Collada), keep things on **layers**, and decorate them with **stickers and textures**.
+A desktop **3D modeller** in the spirit of SketchUp, with **AutoCAD-style drafting**: open **scans** (LAS/LAZ point
+clouds, `.bin` scans, CloudCompare / Cloud Mapper outline files, OBJ meshes) and find their **building outlines**, draw
+buildings with push/pull tools or typed commands and exact coordinates, **import and export 3D models** (OBJ, STL,
+PLY, glTF/GLB, OFF, 3MF, Collada), keep things on **layers**, and decorate them with **stickers and textures** that
+wrap round the buildings like vinyl.
 Its tools are made from scratch to work in a familiar way; no code or files come from SketchUp or AutoCAD.
 
 ## Install and run
@@ -55,10 +57,10 @@ can visit them in any order. Each page ends with a hint card and a **Next: … �
 
 | Step | What you do |
 |---|---|
-| **Start** | **New empty scene**, **Import 3D model…** (Ctrl+I, as many as you like), **Open project…**, **Add a sample model**, or a **recent file**. *Import options ▸*: the up axis and the units the file was drawn in (m, cm, mm, in, ft). |
-| **Model** | The selected building (name, height, hide, delete) or model (name, layer, colour, hide, delete). **Layers**: tick = visible, *Locked* stops edits, *New*, *Make current*, *Move selection here*, *Colour…*, *Delete*. |
-| **Stickers** | The **sticker library** (below): click a sticker, then a wall or roof. *Surface material ▸* tiles brick, windows, glass, roof tiles, concrete or your own picture over all buildings or the selected ones. |
-| **Export** | The whole scene as **OBJ, GLB, glTF, STL, PLY, OFF, 3MF** or **Collada (DAE)**; footprints as a **DXF** or **GeoJSON** plan; a screenshot; the project (`.ptsm`; older `.vynl` projects still open). |
+| **Start** | **New empty scene**, **Open a scan…** (Ctrl+Shift+O: LAS, LAZ, BIN, XYZ, PTS, or a mesh), **Import 3D model…** (Ctrl+I, as many as you like), **Open project…**, **Add a sample model**, **Try the demo scan**, or a **recent file**. *Import options ▸*: the up axis and the units the file was drawn in. *Scan options ▸*: the `.bin` layout and how points are drawn (RGB, elevation or LAS class; point size; P shows / hides them). |
+| **Model** | With a scan open: **Find outlines** (its settings under *Advanced ▸*), then **Build 3D blocks**. The selected building (name, height, hide, delete) or model (name, layer, colour, hide, delete). **Layers**: tick = visible, *Locked* stops edits, *New*, *Make current*, *Move selection here*, *Colour…*, *Delete*. |
+| **Stickers** | The **sticker library** (below): click a sticker, then a wall or roof. On a building wall it **wraps round corners and over the roof edge** like vinyl (untick *Wrap round corners* in the sticker's panel to stop it at the edge). *Surface material ▸* tiles brick, windows, glass, roof tiles, concrete or your own picture over all buildings or the selected ones. |
+| **Export** | The whole scene as **OBJ, GLB, glTF, STL, PLY, OFF, 3MF** or **Collada (DAE)**; building **footprints** or **3D outlines** (roof and base rings plus every corner edge from roof to bottom) as **DXF** or **GeoJSON**, in real-world coordinates; a screenshot; the project (`.ptsm`; older `.vynl` projects still open). |
 
 ## Tool rail
 
@@ -154,7 +156,21 @@ panels, views, camera and sun come back as they were.
 * Running object snaps look at building footprints and the outline of each model's box, on the ground.
 * Shadows fall on the ground only. Sun times are local solar time (12:00 = sun highest), north is +Y.
 * STL, PLY, OFF and 3MF keep colours but not textures; OBJ, GLB/glTF and Collada keep textures.
-* Point clouds (LAS, LAZ, BIN) are no longer opened.
+* Opening a scan starts a new design (Import 3D model adds to the current one). Wrapping works on building walls;
+  stickers on a roof or on an imported model are projected flat.
+
+## Scans
+
+* **`.las` / `.laz`**: uses class 6 (building) and class 2 (ground) when the file is classified; otherwise finds ground
+  itself and keeps things that stand above it. Trees are removed using multi-return info and a "flat surfaces" test.
+* **`.bin` from CloudCompare / Cloud Mapper** (recognised automatically): saved building outlines open as 3D blocks you
+  can sticker right away (Cloud Mapper Base Z / Eave Z metadata, PostTerra ground outline and roof edge, or any closed
+  level polylines); a scan or mesh saved in the same file is shown too.
+* **`.bin`** (other): raw binary points, float32 X Y Z I (KITTI/Velodyne), float32 X Y Z, float64 X Y Z or X Y Z I.
+* **`.xyz` / `.pts`**: text point clouds (X Y Z [R G B]).
+* **Meshes** (OBJ, PLY, STL, GLB/glTF, OFF, 3MF, DAE) opened with *Open a scan…* are used to find outlines in
+  (footprint or a section through the walls); with *Import 3D model…* they become movable models instead.
+* Large projected coordinates (UTM etc.) are moved near 0,0 for display; outline exports put them back.
 
 ## Development
 

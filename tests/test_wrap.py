@@ -39,6 +39,9 @@ def test_a_sticker_in_the_middle_of_a_wall_is_like_before():
     d = wrap_decal(BLOCK, 0, 8, center=(5, 0, 4), normal=(0, -1, 0), width=4, height=2)
     assert area(d) == pytest.approx(8.0) and on_south(d).all()
     assert d.uv.min(0) == pytest.approx([0, 0]) and d.uv.max(0) == pytest.approx([1, 1])
+    # the picture's right is the viewer's right (+x on a south wall) and its top is up, as with flat stickers
+    assert np.allclose(d.uv[np.isclose(d.vertices[:, 0], 7.0), 0], 1.0)
+    assert np.allclose(d.uv[np.isclose(d.vertices[:, 2], 5.0), 1], 1.0)
 
 
 def test_it_wraps_round_an_inside_corner_too():

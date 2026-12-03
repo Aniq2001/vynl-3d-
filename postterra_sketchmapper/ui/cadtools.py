@@ -1206,23 +1206,29 @@ class CadTools:
         try:
             if col == 0 and (item.checkState(0) == Qt.Checked) != layer.visible:
                 self.project.set_layer_visible(name, item.checkState(0) == Qt.Checked)
-                self._layers_changed(f"Layer {name} {'shown' if layer.visible else 'hidden'}")
+                self._layers_changed(f"Layer {name} {'shown' if layer.visible else 'hidden'}", later=True)
                 return
             if col == 1 and (item.checkState(1) == Qt.Checked) != layer.locked:
                 self.project.set_layer_locked(name, item.checkState(1) == Qt.Checked)
-                self._layers_changed(f"Layer {name} {'locked' if layer.locked else 'unlocked'}")
+                self._layers_changed(f"Layer {name} {'locked' if layer.locked else 'unlocked'}", later=True)
                 return
             text = item.text(0).replace("  (current)", "").strip()
             if col == 0 and text and text != name:
                 self.project.rename_layer(name, text)
-                self._layers_changed(f"Layer renamed to {text}")
+                self._layers_changed(f"Layer renamed to {text}", later=True)
         except ValueError as e:
             self.statusBar().showMessage(str(e))
             QtCore.QTimer.singleShot(0, self._refresh_layers)
 
-    def _layers_changed(self, message=""):
+    def _layers_changed(self, message="", later=False):
+        """Redraw after a layer change. *later*: the change came from a row of the Layers list, which Qt is still
+        updating, so the list is rebuilt once that is over (rebuilding it now deletes that row under Qt's feet and
+        can crash the app)."""
         self._snap_cache = None
-        self._refresh_layers()
+        if later:
+            QtCore.QTimer.singleShot(0, self._refresh_layers)
+        else:
+            self._refresh_layers()
         self.render_model()
         self.render_stickers()
         self.render_outlines()

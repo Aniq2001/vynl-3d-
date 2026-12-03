@@ -49,6 +49,17 @@ Mouse: left-drag orbit · wheel/right-drag zoom · middle-drag or Shift+left-dra
 Keys: **Ctrl+Z / Ctrl+Y** undo / redo · **Delete** removes the selection · **Home** reset view · **V** top view ·
 **P** points on/off · **O** outlines on/off.
 
+## Scene tree and split view
+
+* **Scene tree** (left panel): every building with its wall/roof material and its stickers. Click to select,
+  untick to hide (hidden buildings are still exported), double-click (or F2) to rename, right-click for
+  *Zoom to*, *Hide/Show*, *Delete*.
+* **Split view** (View → Split view, **Ctrl+1 / 2 / 3**): one, two or three views side by side, each with its own
+  camera. Above each view: choose **3D / Top / Front / Back / Left / Right**, move it with **◀ ▶**, or **Fit** it.
+  All tools work in every view, e.g. draw rectangles in the Top view.
+* **Panels left or right**: drag a panel by its title, or use View → Panels (*on the left / on the right*,
+  *Swap left and right*, show/hide).
+
 ## Supported input
 
 * **`.las` / `.laz`**: uses class 6 (building) and class 2 (ground) when the file is classified; otherwise finds ground

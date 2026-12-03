@@ -1,7 +1,7 @@
 """
-VYNL - a small CAD-style 3D viewer with outline edges and decal / texture stickers.
+PostTerra SketchMapper viewer - a small CAD-style 3D viewer with outline edges and decal / texture stickers.
 
-Run:   python vynl.py
+Run:   python postterra_viewer.py
 Needs: pip install pyvista pyvistaqt PyQt6 pillow numpy
 
 What it does
@@ -12,7 +12,7 @@ What it does
     image is PROJECTED onto the surface (it follows curves, it is not a flat plane)
   * Select a decal in the list to move its size / rotation live, delete it, or
     texture the whole object with an image
-  * Save screenshot, export the textured model, save/load the project (.vynl)
+  * Save screenshot, export the textured model, save/load the project (.ptview; older .vynl files still open)
 """
 import json
 import os
@@ -160,7 +160,7 @@ def run_app():
     class Window(QtWidgets.QMainWindow):
         def __init__(self):
             super().__init__()
-            self.setWindowTitle("VYNL - 3D outline & decal studio")
+            self.setWindowTitle("PostTerra SketchMapper viewer - 3D outline & decal studio")
             self.resize(1300, 800)
             self.mesh = None
             self.model_tex = None
@@ -446,13 +446,13 @@ def run_app():
         # ---- output -------------------------------------------------------
         def save_screenshot(self):
             path, _ = QtWidgets.QFileDialog.getSaveFileName(
-                self, "Screenshot", "vynl.png", "PNG (*.png)")
+                self, "Screenshot", "postterra.png", "PNG (*.png)")
             if path:
                 self.plotter.screenshot(path)
 
         def export_model(self):
             path, _ = QtWidgets.QFileDialog.getSaveFileName(
-                self, "Export", "vynl_model.stl", "STL (*.stl);;OBJ (*.obj);;PLY (*.ply)")
+                self, "Export", "postterra_model.stl", "STL (*.stl);;OBJ (*.obj);;PLY (*.ply)")
             if path:
                 try:
                     if path.lower().endswith(".stl"):
@@ -465,7 +465,7 @@ def run_app():
 
         def save_project(self):
             path, _ = QtWidgets.QFileDialog.getSaveFileName(
-                self, "Save project", "project.vynl", "VYNL project (*.vynl)")
+                self, "Save project", "project.ptview", "PostTerra viewer project (*.ptview)")
             if not path:
                 return
             base = os.path.splitext(path)[0]
@@ -483,7 +483,7 @@ def run_app():
 
         def open_project(self):
             path, _ = QtWidgets.QFileDialog.getOpenFileName(
-                self, "Open project", "", "VYNL project (*.vynl)")
+                self, "Open project", "", "PostTerra viewer project (*.ptview *.vynl)")
             if not path:
                 return
             with open(path) as f:

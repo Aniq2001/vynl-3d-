@@ -1,8 +1,8 @@
 import numpy as np
 import pytest
 
-from vynl3d.handles import resize_from_point, rotation_from_point, sticker_handles
-from vynl3d.texturing import decal_frame
+from postterra_sketchmapper.handles import resize_from_point, rotation_from_point, sticker_handles
+from postterra_sketchmapper.texturing import decal_frame
 
 
 def test_corners_of_an_upright_sticker_on_a_south_wall():

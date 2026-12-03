@@ -2,8 +2,8 @@ import numpy as np
 import pytest
 import trimesh
 
-from vynl3d import texturing
-from vynl3d.outlines import WALL, ROOF, FLOOR
+from postterra_sketchmapper import texturing
+from postterra_sketchmapper.outlines import WALL, ROOF, FLOOR
 
 # a 10 m x 6 m wall in the XZ plane, facing -Y, made of just two big triangles
 WALL_V = np.array([[0, 0, 0], [10, 0, 0], [10, 0, 6], [0, 0, 6]], float)
@@ -141,7 +141,7 @@ def test_decal_still_wraps_round_a_curved_tower():
 def test_decal_on_extruded_buildings_skips_the_annex_in_front():
     from shapely.geometry import box
 
-    from vynl3d.project import Project
+    from postterra_sketchmapper.project import Project
 
     prj = Project()
     prj.new_scene()

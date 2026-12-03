@@ -5,9 +5,9 @@ import numpy as np
 import pytest
 from shapely.geometry import box
 
-from vynl3d.outlines import Building
-from vynl3d.plan import length_label, main_color, plan_geometry, scale_bar_length
-from vynl3d.walls import building_walls
+from postterra_sketchmapper.outlines import Building
+from postterra_sketchmapper.plan import length_label, main_color, plan_geometry, scale_bar_length
+from postterra_sketchmapper.walls import building_walls
 
 
 def red(w=20, h=10):

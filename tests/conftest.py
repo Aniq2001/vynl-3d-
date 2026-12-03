@@ -13,5 +13,5 @@ def qapp():
 
 
 @pytest.fixture(autouse=True)
-def _vynl_home(tmp_path, monkeypatch):
-    monkeypatch.setenv("VYNL3D_HOME", str(tmp_path / "vynl_home"))
+def _postterra_home(tmp_path, monkeypatch):
+    monkeypatch.setenv("POSTTERRA_HOME", str(tmp_path / "postterra_home"))

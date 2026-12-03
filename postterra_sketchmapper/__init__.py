@@ -2,7 +2,7 @@
 
 
 def run(argv=None):
-    """Open the PostTerra SketchMapper app (same as `python -m vynl3d`)."""
+    """Open the PostTerra SketchMapper app (same as `python -m postterra_sketchmapper`)."""
     from .gui import main
 
     return main(argv)

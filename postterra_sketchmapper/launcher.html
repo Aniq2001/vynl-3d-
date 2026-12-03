@@ -169,7 +169,7 @@ body.offline main .btn, body.offline main .row { pointer-events: none; opacity: 
 </style>
 </head>
 <body>
-<!-- Tabler icons (MIT, see vynl3d/icons/LICENSE-tabler.txt) -->
+<!-- Tabler icons (MIT, see postterra_sketchmapper/icons/LICENSE-tabler.txt) -->
 <svg width="0" height="0" style="position:absolute" aria-hidden="true">
   <symbol id="i-cube" viewBox="0 0 24 24"><path d="M21 16.008v-8.018a1.98 1.98 0 0 0 -1 -1.717l-7 -4.008a2.016 2.016 0 0 0 -2 0l-7 4.008c-.619 .355 -1 1.01 -1 1.718v8.018c0 .709 .381 1.363 1 1.717l7 4.008a2.016 2.016 0 0 0 2 0l7 -4.008c.619 -.355 1 -1.01 1 -1.718z"/><path d="M12 22v-10"/><path d="M12 12l8.73 -5.04"/><path d="M3.27 6.96l8.73 5.04"/></symbol>
   <symbol id="i-play" viewBox="0 0 24 24"><path d="M7 4v16l13 -8z"/></symbol>
@@ -279,7 +279,7 @@ body.offline main .btn, body.offline main .row { pointer-events: none; opacity: 
 <script>
 "use strict";
 const NS = "http://www.w3.org/2000/svg";
-const TOKEN_KEY = "vynl3d-launcher-token";
+const TOKEN_KEY = "postterra-launcher-token";
 const $ = (id) => document.getElementById(id);
 
 const query = new URLSearchParams(location.search);
@@ -360,7 +360,7 @@ function logBox(lines, label) {
 
 // ------------------------------------------------------------------ talking to the helper
 async function api(path, body) {
-  const opts = { headers: { "X-Vynl-Token": token }, cache: "no-store" };
+  const opts = { headers: { "X-PostTerra-Token": token }, cache: "no-store" };
   if (body !== undefined) {
     opts.method = "POST";
     opts.headers["Content-Type"] = "application/json";
@@ -631,7 +631,7 @@ async function loadShot(finished) {
   if (shot.finished === finished && shot.url) return;
   shot.finished = finished;
   try {
-    const r = await fetch("/api/selftest.png?v=" + finished, { headers: { "X-Vynl-Token": token }, cache: "no-store" });
+    const r = await fetch("/api/selftest.png?v=" + finished, { headers: { "X-PostTerra-Token": token }, cache: "no-store" });
     if (!r.ok) return;
     const blob = await r.blob();
     if (shot.url) URL.revokeObjectURL(shot.url);

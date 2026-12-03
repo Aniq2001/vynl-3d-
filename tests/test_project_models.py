@@ -8,9 +8,9 @@ import pytest
 import trimesh
 from shapely.geometry import box
 
-from vynl3d import export
-from vynl3d.loaders import MODEL_EXTS, z_up_to_y_up
-from vynl3d.project import DEFAULT_LAYER, PROJECT_EXT, Project
+from postterra_sketchmapper import export
+from postterra_sketchmapper.loaders import MODEL_EXTS, z_up_to_y_up
+from postterra_sketchmapper.project import DEFAULT_LAYER, PROJECT_EXT, Project
 
 Y_UP = {".obj", ".gltf", ".glb", ".dae"}
 

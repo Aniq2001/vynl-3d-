@@ -1,4 +1,4 @@
-"""More window checks for the self-test (``python -m vynl3d --selftest``), added after the final review of the new
+"""More window checks for the self-test (``python -m postterra_sketchmapper --selftest``), added after the final review of the new
 look. Each check opens the demo outline file itself, so the checks can run on their own and in any order:
 
 * the plan, the status chip and the wall bar follow sticker edits, deletes and New empty scene;

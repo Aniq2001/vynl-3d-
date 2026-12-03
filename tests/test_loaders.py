@@ -3,7 +3,7 @@ import laspy
 import pytest
 import trimesh
 
-from vynl3d import loaders
+from postterra_sketchmapper import loaders
 
 
 def write_las(path, xyz, classification=None, rgb=None):

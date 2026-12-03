@@ -1,6 +1,6 @@
 """Keep GitHub up to date: commit every change in this repository, pull, then push.
 
-Run by the "Vynl 3D GitHub auto-sync" scheduled task every few minutes:
+Run by the "PostTerra SketchMapper GitHub auto-sync" scheduled task every few minutes:
     pythonw tools/autosync.py [path-to-repo]
 
 Safety rules

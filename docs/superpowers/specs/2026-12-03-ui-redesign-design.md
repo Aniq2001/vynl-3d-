@@ -1,4 +1,4 @@
-# Vynl 3D UI/UX redesign: "Sticker studio" mix (A + B + C + E + F)
+# PostTerra SketchMapper UI/UX redesign: "Sticker studio" mix (A + B + C + E + F)
 
 Date: 2026-12-03 · Status: draft for approval
 
@@ -15,7 +15,7 @@ The mockups are the reference for layout and look. Where this text and a mockup 
 
 ## 1. Intent
 
-The user asked to "mainly change the UI/UX" of Vynl 3D. Today the app works, but it looks and feels like an engineering
+The user asked to "mainly change the UI/UX" of PostTerra SketchMapper. Today the app works, but it looks and feels like an engineering
 tool:
 
 - The dark 3D view sits next to light-grey default Qt widgets.
@@ -69,13 +69,13 @@ obvious and pleasant, and make the result easy to show to a customer (Present mo
 
 ## 3. Constraints
 
-- **Shared code, shared branch.** `vynl3d/gui.py` (~2,830 lines) is edited by Anthony at the same time. His
+- **Shared code, shared branch.** `postterra_sketchmapper/gui.py` (~2,830 lines) is edited by Anthony at the same time. His
   `tools/autosync.py` commits and pushes to `main` every few minutes. The user wants to stay on `main`, without
   branches. So the work must:
   - land in small phases (section 7), each one pushed soon after it is done, using fetch + rebase as described in the
     collaboration notes;
   - put new UI code in new files, so the diffs in `gui.py` stay small.
-- **Keep the attribute names other code relies on.** The window self-test (`python -m vynl3d --selftest out.png`) and
+- **Keep the attribute names other code relies on.** The window self-test (`python -m postterra_sketchmapper --selftest out.png`) and
   Anthony's code use these `MainWindow` attributes, so they must keep the same names and types:
   - `tabs`, `bld_list`, `placed_list`, `lib_list`
   - `s_w`, `s_h`, `s_rot`, `s_op`
@@ -93,7 +93,7 @@ obvious and pleasant, and make the result easy to show to a customer (Present mo
 - **Platform.** Windows first, with Qt's Fusion style (already used) plus one app-wide stylesheet per theme. The font is
   Segoe UI, falling back to the system font.
 - **Icons.** Use the free Tabler icon set (MIT licence), the same icons as in the mockups. Only the ~30 SVG files that
-  are needed go into `vynl3d/icons/`, together with Tabler's licence file. Each icon is tinted to the theme colour when
+  are needed go into `postterra_sketchmapper/icons/`, together with Tabler's licence file. Each icon is tinted to the theme colour when
   it is loaded. If an icon file is missing, the button shows its text only. *Getting the SVGs is a one-time download;
   ask the user before downloading.*
 - **Tests.** The current pytest suite (110+ tests) must keep passing. New pure-logic code needs unit tests. The window
@@ -114,7 +114,7 @@ obvious and pleasant, and make the result easy to show to a customer (Present mo
 From top to bottom, left to right (see picture 1):
 
 ```
-┌ Top bar: ☰  Vynl 3D  file name │  ✓ Open file ─ ✓ Buildings ─ ③ Stickers ─ ④ Export  │ ↶ ↷  [Design|Present]  ☾  [Export] ┐
+┌ Top bar: ☰  PostTerra SketchMapper  file name │  ✓ Open file ─ ✓ Buildings ─ ③ Stickers ─ ④ Export  │ ↶ ↷  [Design|Present]  ☾  [Export] ┐
 ├ Tool rail │ Step panel (left)        │ View bar: [3D | Plan + 3D | 3 views]      Fit  Show ▾ │ Scene (tree)            ┤
 │ (icon +   │ – changes with the step  │ ┌ Plan (top) ┐┌ 3D ───────────────────────────────┐ │                         │
 │  word)    │ – hint card              │ │            ││                     status chip    │ │ Selected sticker /      │
@@ -163,7 +163,7 @@ From top to bottom, left to right (see picture 1):
 
 From left to right:
 - ☰ menu
-- "Vynl 3D" and the open file or project name
+- "PostTerra SketchMapper" and the open file or project name
 - the **step bar** (section 4.4)
 - Undo and Redo icons, using the existing `undo_act` / `redo_act`, greyed out as they are now
 - **Design | Present** switch (section 4.10)
@@ -405,7 +405,7 @@ They picked E, then asked for a mix of A + B + C + E + F, and approved the mixed
 **How it gets built** (builder's call, recommended here):
 1. *Restyle in place, all inside `gui.py`.* Smallest number of files, but `gui.py` grows past 3,500 lines and every
    change collides with Anthony's edits.
-2. **New `vynl3d/ui/` package with the new widgets, wired in from `MainWindow` (recommended).** Proposed modules:
+2. **New `postterra_sketchmapper/ui/` package with the new widgets, wired in from `MainWindow` (recommended).** Proposed modules:
    - `theme.py` (stylesheets, colours, theme switching, icon loading)
    - `stepbar.py`
    - `toolrail.py`
@@ -438,7 +438,7 @@ the picture, not the 3D model seen from above; stay on PySide6 + PyVista; work o
 - Sun moves to the rail and right panel;
 - the status chip replaces the 3D overlay hint;
 - Tabler icons;
-- the `vynl3d/ui/` package;
+- the `postterra_sketchmapper/ui/` package;
 - the phase order below.
 
 **Left to the builder:**

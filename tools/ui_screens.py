@@ -16,17 +16,17 @@ from pathlib import Path
 def main(out: str) -> int:
     out_dir = Path(out)
     out_dir.mkdir(parents=True, exist_ok=True)
-    os.environ["VYNL3D_HOME"] = tempfile.mkdtemp(prefix="vynl_home_")
+    os.environ["POSTTERRA_HOME"] = tempfile.mkdtemp(prefix="postterra_home_")
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
     import numpy as np
     from PySide6 import QtWidgets
 
-    from vynl3d import demo_data
-    from vynl3d.gui import MainWindow
-    from vynl3d.steps import STEPS
-    from vynl3d.texturing import text_image
-    from vynl3d.ui import theme as th
+    from postterra_sketchmapper import demo_data
+    from postterra_sketchmapper.gui import MainWindow
+    from postterra_sketchmapper.steps import STEPS
+    from postterra_sketchmapper.texturing import text_image
+    from postterra_sketchmapper.ui import theme as th
 
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication(sys.argv)
     th.apply_theme(app, "light")
@@ -37,7 +37,7 @@ def main(out: str) -> int:
     app.processEvents()
 
     # the demo outline file, with one sticker on the biggest building, which is selected
-    files = demo_data.write_demo_files(Path(tempfile.mkdtemp(prefix="vynl_screens_")))
+    files = demo_data.write_demo_files(Path(tempfile.mkdtemp(prefix="postterra_screens_")))
     win.open_data(str(files["outlines"]))
     prj = win.project
     b = max(prj.buildings, key=lambda b: b.area)
@@ -99,4 +99,4 @@ def main(out: str) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1] if len(sys.argv) > 1 else "vynl_screens"))
+    sys.exit(main(sys.argv[1] if len(sys.argv) > 1 else "postterra_screens"))

@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 from shapely.geometry import Polygon, box
 
-from vynl3d import modeling
+from postterra_sketchmapper import modeling
 
 
 # ---------------------------------------------------------------- push / pull

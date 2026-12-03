@@ -1,14 +1,14 @@
-# Vynl 3D UI Redesign Implementation Plan
+# PostTerra SketchMapper UI Redesign Implementation Plan
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Rebuild the Vynl 3D window as the approved "Sticker studio" mix (A + B + C + E + F): light/dark themes, a
+**Goal:** Rebuild the PostTerra SketchMapper window as the approved "Sticker studio" mix (A + B + C + E + F): light/dark themes, a
 step bar, a tool rail, a sticker library, Scene + properties on the right, Plan + 3D with a wall bar, Present mode,
 and sticker handles in 3D.
 
-**Architecture:** The new widgets live in a new `vynl3d/ui/` package. The geometry and storage logic that needs no
+**Architecture:** The new widgets live in a new `postterra_sketchmapper/ui/` package. The geometry and storage logic that needs no
 window goes in plain modules (`steps.py`, `walls.py`, `plan.py`, `handles.py`, `library.py`) with unit tests.
-`MainWindow` in `vynl3d/gui.py` keeps its logic and every public attribute name; only its build and wiring code
+`MainWindow` in `postterra_sketchmapper/gui.py` keeps its logic and every public attribute name; only its build and wiring code
 changes. There are 7 phases, each of which leaves `main` working and is pushed when it is done.
 
 **Tech Stack:** Python 3.10+, PySide6 (QtWidgets, QtSvg), PyVista / pyvistaqt / VTK, shapely, numpy, PIL, pytest.
@@ -60,15 +60,15 @@ changes. There are 7 phases, each of which leaves `main` working and is pushed w
 - Qt style "Fusion" plus the theme stylesheet. Font "Segoe UI".
 
 **Icons**
-- Tabler icons (MIT) as SVG files in `vynl3d/icons/`, with `vynl3d/icons/LICENSE-tabler.txt`.
+- Tabler icons (MIT) as SVG files in `postterra_sketchmapper/icons/`, with `postterra_sketchmapper/icons/LICENSE-tabler.txt`.
 - Downloading them needs the user's OK first. If a file is missing, show text only.
 
 **Tests and dependencies**
 - No new pip dependencies.
-- Tests and the self-test never touch the real profile: the environment variable `VYNL3D_HOME` points settings and
+- Tests and the self-test never touch the real profile: the environment variable `POSTTERRA_HOME` points settings and
   library storage at a temporary folder.
 - `python -m pytest -p no:anyio` must pass after every task.
-- `python -m vynl3d --selftest <png>` must pass at the end of every phase. Its modelling part was already flaky
+- `python -m postterra_sketchmapper --selftest <png>` must pass at the end of every phase. Its modelling part was already flaky
   before this work, about 1 run in 3; re-run once before treating a failure as new.
 
 **Behaviour that must not change**
@@ -100,10 +100,10 @@ that owns the code.
 
 ## Phase 1: Theme and frame
 
-### Task 1: Settings store (`vynl3d/ui/store.py`)
+### Task 1: Settings store (`postterra_sketchmapper/ui/store.py`)
 
 **Files:**
-- Create: `vynl3d/ui/__init__.py` (empty) and `vynl3d/ui/store.py`
+- Create: `postterra_sketchmapper/ui/__init__.py` (empty) and `postterra_sketchmapper/ui/store.py`
 - Test: `tests/test_ui_store.py`
 
 **Interfaces:**
@@ -113,9 +113,9 @@ that owns the code.
   - `theme() -> str` (`"light"` | `"dark"`) and `set_theme(name: str) -> None`
   - `recent_files() -> list[str]` and `add_recent_file(path: str) -> None`
 - Behaviour:
-  - When `VYNL3D_HOME` is set, `settings()` is `QSettings(<home>/settings.ini, IniFormat)` and `app_data_dir()` is
+  - When `POSTTERRA_HOME` is set, `settings()` is `QSettings(<home>/settings.ini, IniFormat)` and `app_data_dir()` is
     `<home>/data`.
-  - Otherwise `settings()` is `QSettings("Vynl3D", "Vynl 3D")` and `app_data_dir()` is
+  - Otherwise `settings()` is `QSettings("Vynl3D", "PostTerra SketchMapper")` and `app_data_dir()` is
     `QStandardPaths.AppDataLocation`.
   - The directory is created on first use.
 
@@ -123,22 +123,22 @@ that owns the code.
 
 ```python
 def test_home_override_keeps_settings_and_data_out_of_the_real_profile(tmp_path, monkeypatch):
-    monkeypatch.setenv("VYNL3D_HOME", str(tmp_path))
-    from vynl3d.ui import store
+    monkeypatch.setenv("POSTTERRA_HOME", str(tmp_path))
+    from postterra_sketchmapper.ui import store
     s = store.settings(); s.setValue("probe", 1); s.sync()
     assert (tmp_path / "settings.ini").exists()
     assert store.app_data_dir() == tmp_path / "data" and (tmp_path / "data").is_dir()
 
 def test_theme_defaults_to_light_and_is_remembered(tmp_path, monkeypatch):
-    monkeypatch.setenv("VYNL3D_HOME", str(tmp_path))
-    from vynl3d.ui import store
+    monkeypatch.setenv("POSTTERRA_HOME", str(tmp_path))
+    from postterra_sketchmapper.ui import store
     assert store.theme() == "light"
     store.set_theme("dark")
     assert store.theme() == "dark"
 
 def test_recent_files_newest_first_without_duplicates_and_at_most_8(tmp_path, monkeypatch):
-    monkeypatch.setenv("VYNL3D_HOME", str(tmp_path))
-    from vynl3d.ui import store
+    monkeypatch.setenv("POSTTERRA_HOME", str(tmp_path))
+    from postterra_sketchmapper.ui import store
     for i in range(10):
         store.add_recent_file(f"C:/x/f{i}.bin")
     store.add_recent_file("C:/x/f3.bin")
@@ -147,18 +147,18 @@ def test_recent_files_newest_first_without_duplicates_and_at_most_8(tmp_path, mo
 ```
 
 - [ ] **Step 2: Run them and see them fail.** Run `python -m pytest -p no:anyio tests/test_ui_store.py -v`.
-  Expected: FAIL with `ModuleNotFoundError: vynl3d.ui`.
+  Expected: FAIL with `ModuleNotFoundError: postterra_sketchmapper.ui`.
 - [ ] **Step 3: Implement `store.py` with the interfaces above.**
   - `theme()` returns `"light"` for anything other than `"dark"`.
   - Recent paths are stored as a list under the key `recent`.
 - [ ] **Step 4: Run them and see them pass.** Run the same command. Expected: 3 passed.
-- [ ] **Step 5: Commit.** `git add vynl3d/ui tests/test_ui_store.py`, then
+- [ ] **Step 5: Commit.** `git add postterra_sketchmapper/ui tests/test_ui_store.py`, then
   `git commit -m "Add the UI settings store (theme, recent files, test-safe home folder)"`
 
-### Task 2: Theme and icons (`vynl3d/ui/theme.py`, `vynl3d/icons/`)
+### Task 2: Theme and icons (`postterra_sketchmapper/ui/theme.py`, `postterra_sketchmapper/icons/`)
 
 **Files:**
-- Create: `vynl3d/ui/theme.py` and `vynl3d/icons/*.svg` + `vynl3d/icons/LICENSE-tabler.txt`
+- Create: `postterra_sketchmapper/ui/theme.py` and `postterra_sketchmapper/icons/*.svg` + `postterra_sketchmapper/icons/LICENSE-tabler.txt`
 - Test: `tests/test_ui_theme.py`
 
 **Interfaces:**
@@ -202,13 +202,13 @@ def test_recent_files_newest_first_without_duplicates_and_at_most_8(tmp_path, mo
 - [ ] **Step 1: Ask the user's OK** to download the listed SVGs and the licence from
   `https://unpkg.com/@tabler/icons@3.19.0/icons/outline/<name>.svg` and
   `https://unpkg.com/@tabler/icons@3.19.0/LICENSE`. State the total size (about 30 small files, under 50 KB).
-  Download them into `vynl3d/icons/` only after the user says yes. Without a yes, skip the icons; the code below
+  Download them into `postterra_sketchmapper/icons/` only after the user says yes. Without a yes, skip the icons; the code below
   falls back to text.
 - [ ] **Step 2: Write the failing tests**
 
 ```python
 import os; os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-from vynl3d.ui import theme
+from postterra_sketchmapper.ui import theme
 
 def test_palettes_have_the_spec_colours():
     assert theme.PALETTES["light"]["accent"] == "#185FA5" and theme.PALETTES["dark"]["accent"] == "#378ADD"
@@ -230,7 +230,7 @@ def test_icons_are_tinted_and_a_missing_icon_gives_a_null_icon(qapp):
         assert not theme.icon("pointer", "#185FA5").isNull()
 
 def test_every_tool_has_an_icon_name():
-    from vynl3d.gui import TOOLS
+    from postterra_sketchmapper.gui import TOOLS
     assert {mode for mode, *_ in TOOLS} <= set(theme.TOOL_ICONS)
 ```
 
@@ -250,13 +250,13 @@ def test_every_tool_has_an_icon_name():
     - the object names used by later tasks: `#TopBar`, `#ToolRail`, `#HintCard`, `#OkCard`, `#StatusChip`,
       `#WallBar`, `#ViewBar`, `#PresentBar`, `#TitleCard`.
 - [ ] **Step 5: Run them and see them pass.** Expected: 5 passed.
-- [ ] **Step 6: Commit.** `git add vynl3d/ui/theme.py vynl3d/icons tests/test_ui_theme.py tests/conftest.py`, then
+- [ ] **Step 6: Commit.** `git add postterra_sketchmapper/ui/theme.py postterra_sketchmapper/icons tests/test_ui_theme.py tests/conftest.py`, then
   `git commit -m "Add light/dark themes and Tabler icons"`
 
-### Task 3: Frame widgets (`vynl3d/ui/widgets.py`, `topbar.py`, `toolrail.py`)
+### Task 3: Frame widgets (`postterra_sketchmapper/ui/widgets.py`, `topbar.py`, `toolrail.py`)
 
 **Files:**
-- Create: `vynl3d/ui/widgets.py`, `vynl3d/ui/topbar.py`, `vynl3d/ui/toolrail.py`
+- Create: `postterra_sketchmapper/ui/widgets.py`, `postterra_sketchmapper/ui/topbar.py`, `postterra_sketchmapper/ui/toolrail.py`
 - Test: `tests/test_ui_widgets.py`
 
 **Interfaces:**
@@ -330,7 +330,7 @@ def test_tool_rail_has_one_button_per_action_with_words_under_icons(qapp):
     the steps.
   - `TopBar` lays out, from left to right:
     - ☰ (`QToolButton` with `menu`, popup mode instant)
-    - "Vynl 3D" in bold, then the file name in muted text (elided to 40 characters, full name as the tooltip)
+    - "PostTerra SketchMapper" in bold, then the file name in muted text (elided to 40 characters, full name as the tooltip)
     - stretch, `step_bar`, stretch
     - undo and redo tool buttons (icon only)
     - a `Segmented(["Design", "Present"])`
@@ -339,10 +339,10 @@ def test_tool_rail_has_one_button_per_action_with_words_under_icons(qapp):
 - [ ] **Step 4: Run them and see them pass.** Expected: 6 passed.
 - [ ] **Step 5: Commit.** `git commit -m "Add top bar, step bar, tool rail and small UI widgets"`
 
-### Task 4: Step state (`vynl3d/steps.py`)
+### Task 4: Step state (`postterra_sketchmapper/steps.py`)
 
 **Files:**
-- Create: `vynl3d/steps.py`
+- Create: `postterra_sketchmapper/steps.py`
 - Test: `tests/test_steps.py`
 
 **Interfaces:**
@@ -392,7 +392,7 @@ def test_summary_for_a_mesh_without_buildings():    # demo_buildings.obj loaded,
 ### Task 5: Wire the frame into `MainWindow`
 
 **Files:**
-- Modify: `vynl3d/gui.py`:
+- Modify: `postterra_sketchmapper/gui.py`:
   - `__init__` (around lines 284–355)
   - `_setup_plotter` (around line 363)
   - `_build_panel` (around line 394)
@@ -448,7 +448,7 @@ def test_summary_for_a_mesh_without_buildings():    # demo_buildings.obj loaded,
   - **File name.** `_data_loaded`, `_project_opened` and `new_scene` call `top_bar.set_file_name(...)` and
     `store.add_recent_file(path)` (the latter for real files only).
 - [ ] **Step 2: Update the self-test.**
-  - At the very start of `selftest`: `os.environ["VYNL3D_HOME"] = str(Path(tempfile.mkdtemp(prefix="vynl_home_")))`.
+  - At the very start of `selftest`: `os.environ["POSTTERRA_HOME"] = str(Path(tempfile.mkdtemp(prefix="postterra_home_")))`.
   - Undo / Redo / Delete are now found as the same `QAction` objects through `win.undo_act` etc., not on the
     `"tools"` toolbar.
   - Add these checks:
@@ -458,8 +458,8 @@ def test_summary_for_a_mesh_without_buildings():    # demo_buildings.obj loaded,
     - after `win.set_theme("dark")`, `win.plotter.renderer.GetBackground()` matches `#1d2127`; then go back to light.
 - [ ] **Step 3: Run the tests and the self-test.**
   - `python -m pytest -p no:anyio`: all pass.
-  - `python -m vynl3d --selftest %TEMP%\vynl_phase1.png`: exit code 0.
-- [ ] **Step 4: Compare with the mockups.** Run `python tools/ui_screens.py %TEMP%\vynl_screens` and compare the
+  - `python -m postterra_sketchmapper --selftest %TEMP%\vynl_phase1.png`: exit code 0.
+- [ ] **Step 4: Compare with the mockups.** Run `python tools/ui_screens.py %TEMP%\postterra_screens` and compare the
   light and dark screenshots with mockups 1 and 2. Check that the top bar, rail and colours match, and that there is
   no white-on-white text.
 - [ ] **Step 5: Commit, then push phase 1** as described in Global Constraints. Commit message:
@@ -470,7 +470,7 @@ def test_summary_for_a_mesh_without_buildings():    # demo_buildings.obj loaded,
 ### Task 6: Regroup the four step pages
 
 **Files:**
-- Modify: `vynl3d/gui.py`: `_data_tab`, `_outline_tab`, `_sticker_tab`, `_export_tab`, `_data_loaded`,
+- Modify: `postterra_sketchmapper/gui.py`: `_data_tab`, `_outline_tab`, `_sticker_tab`, `_export_tab`, `_data_loaded`,
   `_sync_enabled`, `_building_selection_changed`
 - Test: the self-test additions below. The pure parts are already tested in Task 4.
 
@@ -534,8 +534,8 @@ def test_summary_for_a_mesh_without_buildings():    # demo_buildings.obj loaded,
 ### Task 7: Scene + properties dock
 
 **Files:**
-- Create: `vynl3d/ui/rightpanel.py`
-- Modify: `vynl3d/gui.py`: `_build_scene_dock`, `_build_panel` (default dock sides), `_placed_changed`,
+- Create: `postterra_sketchmapper/ui/rightpanel.py`
+- Modify: `postterra_sketchmapper/gui.py`: `_build_scene_dock`, `_build_panel` (default dock sides), `_placed_changed`,
   `_building_selection_changed`, `set_mode`, `sun_act` handling, `_sun_tab`
 - Test: `tests/test_ui_widgets.py` (add to it)
 
@@ -585,10 +585,10 @@ def test_sections_follow_selection_tool_and_sun():
 
 ## Phase 4: Sticker library
 
-### Task 8: Library store (`vynl3d/library.py`)
+### Task 8: Library store (`postterra_sketchmapper/library.py`)
 
 **Files:**
-- Create: `vynl3d/library.py`
+- Create: `postterra_sketchmapper/library.py`
 - Test: `tests/test_library.py`
 
 **Interfaces:**
@@ -662,8 +662,8 @@ def test_starters_are_made_once(tmp_path):
 ### Task 9: Library panel (Canva-style) wired into the Stickers step
 
 **Files:**
-- Create: `vynl3d/ui/library_panel.py`
-- Modify: `vynl3d/gui.py`: `_sticker_tab`, `add_library_image`, `add_library_images`, `add_text_sticker`,
+- Create: `postterra_sketchmapper/ui/library_panel.py`
+- Modify: `postterra_sketchmapper/gui.py`: `_sticker_tab`, `add_library_image`, `add_library_images`, `add_text_sticker`,
   `remove_library_item`, `_library_changed`, `_place_sticker`, `dropEvent`
 - Test: `tests/test_ui_widgets.py` (add to it)
 
@@ -719,10 +719,10 @@ def test_library_panel_filters_and_reports_picks(qapp, tmp_path):
 
 ## Phase 5: Views and wall bar
 
-### Task 10: Wall grouping and naming (`vynl3d/walls.py`)
+### Task 10: Wall grouping and naming (`postterra_sketchmapper/walls.py`)
 
 **Files:**
-- Create: `vynl3d/walls.py`
+- Create: `postterra_sketchmapper/walls.py`
 - Test: `tests/test_walls.py`
 
 **Interfaces:**
@@ -799,10 +799,10 @@ def test_many_big_buildings_are_fast():
 - [ ] **Step 4: Run them and see them pass.**
 - [ ] **Step 5: Commit.** `git commit -m "Name building walls by the direction they face"`
 
-### Task 11: Plan geometry (`vynl3d/plan.py`)
+### Task 11: Plan geometry (`postterra_sketchmapper/plan.py`)
 
 **Files:**
-- Create: `vynl3d/plan.py`
+- Create: `postterra_sketchmapper/plan.py`
 - Test: `tests/test_plan.py`
 
 **Interfaces:**
@@ -864,13 +864,13 @@ def test_main_colour_ignores_transparent_pixels():
 ### Task 12: Plan view, view bar and status chip in the GUI
 
 **Files:**
-- Modify: `vynl3d/gui.py`:
+- Modify: `postterra_sketchmapper/gui.py`:
   - `_View` (add `own_props: list`), and a new method `MainWindow._is_plan(view) -> bool`
     (`view is not self.main_view and view.kind == "Top"`)
   - `_sync_view_props`, `_build_view_bar`, `set_view_count`
   - `click_at`, `_hint`
   - `render_outlines`, `render_stickers`, `_after_model_change`
-- Create: `vynl3d/ui/viewbar.py` (`ViewBar` with `Segmented(["3D", "Plan + 3D", "3 views"])`, Fit, and a Show ▾ menu)
+- Create: `postterra_sketchmapper/ui/viewbar.py` (`ViewBar` with `Segmented(["3D", "Plan + 3D", "3 views"])`, Fit, and a Show ▾ menu)
 
 **Interfaces:**
 - Consumes: `plan_geometry`, `scale_bar_length`, `view_style`, `building_walls`.
@@ -930,8 +930,8 @@ def test_main_colour_ignores_transparent_pixels():
 ### Task 13: Wall bar
 
 **Files:**
-- Create: `vynl3d/ui/wallbar.py`
-- Modify: `vynl3d/gui.py`: the central layout (under the views), `_building_selection_changed`,
+- Create: `postterra_sketchmapper/ui/wallbar.py`
+- Modify: `postterra_sketchmapper/gui.py`: the central layout (under the views), `_building_selection_changed`,
   `_placed_changed`, `sticker_box` "where" text, `building_box` walls count
 - Test: `tests/test_ui_widgets.py` (add to it)
 
@@ -989,7 +989,7 @@ def test_wall_bar_lists_walls_with_sticker_counts_and_the_roof(qapp):
 ### Task 14: Project title and plain model objects
 
 **Files:**
-- Modify: `vynl3d/project.py`: `Project.__init__`, `save`, `open`, `model_objects`, `_building_mesh_objects`
+- Modify: `postterra_sketchmapper/project.py`: `Project.__init__`, `save`, `open`, `model_objects`, `_building_mesh_objects`
 - Test: `tests/test_project.py` (add to it)
 
 **Interfaces:**
@@ -1029,8 +1029,8 @@ def test_plain_leaves_an_imported_mesh_alone():  # demo_buildings.obj loaded wit
 ### Task 15: Present mode
 
 **Files:**
-- Create: `vynl3d/ui/present.py`
-- Modify: `vynl3d/gui.py`: `render_model` (honours `self._before`), `render_stickers` (skipped while
+- Create: `postterra_sketchmapper/ui/present.py`
+- Modify: `postterra_sketchmapper/gui.py`: `render_model` (honours `self._before`), `render_stickers` (skipped while
   `self._before`), the `keyPressEvent` / shortcuts, the `TopBar.presentToggled` wiring, `open_data`, `open_project`,
   `new_scene` (leave Present first)
 
@@ -1088,10 +1088,10 @@ def test_plain_leaves_an_imported_mesh_alone():  # demo_buildings.obj loaded wit
 
 ## Phase 7: Sticker handles in 3D
 
-### Task 16: Handle geometry (`vynl3d/handles.py`)
+### Task 16: Handle geometry (`postterra_sketchmapper/handles.py`)
 
 **Files:**
-- Create: `vynl3d/handles.py`
+- Create: `postterra_sketchmapper/handles.py`
 - Test: `tests/test_handles.py`
 
 **Interfaces:**
@@ -1133,7 +1133,7 @@ def test_rotation_follows_the_handle(r):
 ### Task 17: Handles in the 3D view
 
 **Files:**
-- Modify: `vynl3d/gui.py`:
+- Modify: `postterra_sketchmapper/gui.py`:
   - `_placed_changed`, `_render_sticker` (redraw the handles of the current sticker)
   - `_on_left_press`, `_on_mouse_move`, `_on_left_release`, `_end_drag`
   - `set_theme`
@@ -1178,7 +1178,7 @@ def test_rotation_follows_the_handle(r):
 **Files:**
 - Modify: `README.md` (Workflow table → the 4 steps; Modelling toolbar → tool rail; Scene tree and split view section
   → right panel, Plan + 3D, wall bar; new sections for themes, the sticker library and Present mode)
-- Modify: `vynl3d/gui.py` `show_guide` text
+- Modify: `postterra_sketchmapper/gui.py` `show_guide` text
 
 **Steps**
 - [ ] **Step 1: Rewrite the affected README sections and the quick guide** for the new layout. Keep every shortcut

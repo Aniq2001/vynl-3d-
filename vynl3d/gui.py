@@ -828,8 +828,12 @@ class MainWindow(QtWidgets.QMainWindow):
     # ------------------------------------------------------------------ status / tasks
     def _hint(self, key_or_text):
         text = STEP_HINTS.get(key_or_text, key_or_text)
-        overlay = text.replace("→", ">")  # the 3D view's font has no arrow glyph
-        self.plotter.add_text(overlay, position="upper_left", font_size=10, color="#f0f0f0", name="hint")
+        self._last_hint = text
+        if len(getattr(self, "order", ())) <= 1:
+            overlay = text.replace("→", ">")  # the 3D view's font has no arrow glyph
+            self.plotter.add_text(overlay, position="upper_left", font_size=10, color="#f0f0f0", name="hint")
+        else:  # too narrow in a split view: the status bar shows it
+            self.plotter.remove_actor("hint", render=False)
         self.statusBar().showMessage(text)
 
     def _busy(self, on, label=""):
@@ -1209,6 +1213,7 @@ class MainWindow(QtWidgets.QMainWindow):
                 self._fit_view(v)
         if n in self.view_count_actions:
             self.view_count_actions[n].setChecked(True)
+        self._hint(getattr(self, "_last_hint", "start"))
         self.plotter.render()
 
     def _apply_viewports(self):
@@ -2466,6 +2471,9 @@ class MainWindow(QtWidgets.QMainWindow):
             "   Measure (T): click two points.   Paint (B): click a wall or roof to give it the chosen material.\n"
             "   Snap rounds to the grid and to existing corners (15° steps when rotating).\n"
             "   5 · Sun: date, time and latitude for sunlight and shadows.\n\n"
+            "Scene tree (left): select, tick to hide, double-click to rename, right-click to zoom to / delete.\n"
+            "Split view (View menu, Ctrl+1/2/3): up to three views; each has 3D/Top/Front/... and ◀ ▶ to move it.\n"
+            "Panels: drag by the title or View > Panels to put them on the left or right.\n\n"
             "Mouse: left-drag orbit · right-drag / wheel zoom · middle-drag or Shift+left-drag pan.\n"
             "Keys: Esc select / cancel · Enter finish polygon · Delete remove selection · Ctrl+Z / Ctrl+Y undo / redo\n"
             "      Home reset view · V top view · P points · O outlines."))

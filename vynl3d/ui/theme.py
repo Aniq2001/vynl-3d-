@@ -164,6 +164,7 @@ QFrame#Card { background: $bg; border: 1px solid $line; border-radius: 8px; }
 QFrame#StepLine, QFrame#RailLine { background: $line; border: none; }
 #WallBar, #WallBar > QWidget { background: $panel; }
 #ViewBar { background: $bg; border-bottom: 1px solid $line; }
+#ViewSwitchBar { background: $panel; border-bottom: 1px solid $line; }
 #PresentBar, #TitleCard { background: $bg; border: 1px solid $line; border-radius: 10px; }
 """)
 

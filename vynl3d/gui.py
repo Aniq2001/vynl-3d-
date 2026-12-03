@@ -8,6 +8,7 @@ os.environ.setdefault("QT_API", "pyside6")
 import math
 import sys
 import tempfile
+import textwrap
 import traceback
 from pathlib import Path
 
@@ -27,6 +28,7 @@ from .modeling import (edge_geometry, line_ray_param, nearest_edge, ray_plane_z,
 from .outlines import ROOF, WALL, OutlineParams, triangulate_polygon
 from .project import Project
 from .library import StickerLibrary
+from .plan import plan_geometry, scale_bar_length
 from .steps import STEPS, buildings_summary, done_steps
 from .texturing import PRESETS, load_image, preset_texture, text_image
 from .ui import store
@@ -35,7 +37,10 @@ from .ui.library_panel import LibraryPanel
 from .ui.rightpanel import RightPanel, visible_sections
 from .ui.toolrail import ToolRail
 from .ui.topbar import TopBar
+from .ui.viewbar import ViewBar
 from .ui.widgets import Fold, HintCard, OkCard, card
+from .walls import ROOF as ON_ROOF
+from .walls import building_walls, sticker_wall
 
 APP_NAME = "Vynl 3D"
 MAX_DISPLAY_POINTS = 3_000_000
@@ -103,6 +108,8 @@ class _View:
 
     def __init__(self, renderer, kind):
         self.renderer, self.kind, self.fitted = renderer, kind, False
+        self.own_props = []  # drawn only in this view (the plan drawing); never copied from or to other views
+        self.overlay = None  # the plan's north arrow and scale bar, kept up to date before every frame
 
 
 DRAG_TOOLS = {"move", "pushpull", "movebld", "rotatebld"}
@@ -328,11 +335,14 @@ class MainWindow(QtWidgets.QMainWindow):
         self._step_key = None  # what the step bar shows now (redrawn only when it changes)
         self.step_hints = {}  # step index -> HintCard on that step's page
         self.next_buttons = {}  # step index -> "Next: … →" button
+        self.selected_wall = None  # (building id, wall index) picked in the plan or the wall bar
+        self._plan_tri_cache = {}  # footprint WKB -> triangles, so redrawing the plan stays quick
 
         central = QtWidgets.QWidget()
         lay = QtWidgets.QVBoxLayout(central)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(0)
+        self._central_layout = lay
         self.view_bar = QtWidgets.QWidget()
         self.view_bar.setObjectName("ViewBar")
         self.view_bar.setAttribute(Qt.WA_StyledBackground, True)
@@ -355,6 +365,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self._build_toolbar()
         self._build_menu()
         self._build_top_bar()
+        self._build_view_switch()
         self.progress = QtWidgets.QProgressBar(maximumWidth=160)
         self.progress.setRange(0, 0)
         self.progress.hide()
@@ -418,8 +429,12 @@ class MainWindow(QtWidgets.QMainWindow):
         self.sun_on.setChecked(bool(on))
         self._refresh_sections()
 
-    def _renderer_colours(self, r):
+    def _renderer_colours(self, r, plan=False):
         vs = self.view_style
+        if plan:  # a plan is drawn on paper: one flat colour
+            r.GradientBackgroundOff()
+            r.SetBackground(*QtGui.QColor(vs.plan_bg).getRgbF()[:3])
+            return
         r.GradientBackgroundOn()
         r.SetBackground(*QtGui.QColor(vs.bg).getRgbF()[:3])
         r.SetBackground2(*QtGui.QColor(vs.bg_top).getRgbF()[:3])
@@ -439,6 +454,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self.rail.retint(pal["text"], pal["accent_text"])
         self.top_bar.retint(name)
         self.library_panel.retint(name)
+        self.view_bar_widget.retint(name)
+        self._style_chip()
         store.set_theme(name)
         self.render_ground(render=False)
         self.render_outlines()
@@ -447,13 +464,20 @@ class MainWindow(QtWidgets.QMainWindow):
     def _setup_plotter(self):
         p = self.plotter
         p.set_background(self.view_style.bg, top=self.view_style.bg_top)
-        p.add_axes()
+        p.add_axes(viewport=(0.86, 0.0, 1.0, 0.14))  # lower right: the lower left holds the status chip
         p.enable_depth_peeling(number_of_peels=6)
         vtk.vtkMapper.SetResolveCoincidentTopologyToPolygonOffset()
         self.main_view = _View(p.renderer, "3D")
         self.main_view.fitted = True
         self.order = [self.main_view]
         p.renderer.AddObserver("StartEvent", self._sync_view_props)
+        p.renderer.AddObserver("StartEvent", self._wrap_chip)
+        # the status chip: the active tool's hint, or what is selected, in the 3D view's lower-left corner
+        self.status_chip = vtk.vtkTextActor()
+        self.status_chip.GetPositionCoordinate().SetCoordinateSystemToViewport()
+        self.status_chip.SetPosition(12, 12)
+        self.status_chip.PickableOff()
+        p.renderer.AddViewProp(self.status_chip)
         self.picker = vtk.vtkCellPicker()
         self.picker.SetTolerance(0.0005)
         self.picker.PickFromListOn()
@@ -1005,7 +1029,7 @@ class MainWindow(QtWidgets.QMainWindow):
             m.addAction(self.tool_actions[mode])
         m = mb.addMenu("&View")
         m.addAction("Reset view", self.reset_view, QtGui.QKeySequence(Qt.Key_Home))
-        m.addAction("Top view", lambda: self._set_view_kind(self.main_view, "Top"), "V")
+        m.addAction("Plan (top) view", lambda: self._set_view_kind(self.main_view, "Top"), "V")
         views = m.addMenu("Split view")
         vg = QtGui.QActionGroup(self)
         for n, label in ((1, "One view"), (2, "Two views side by side"), (3, "Three views side by side")):
@@ -1052,9 +1076,65 @@ class MainWindow(QtWidgets.QMainWindow):
 
     # ------------------------------------------------------------------ status / tasks
     def _hint(self, key_or_text):
+        """Tool and step hints go to the status chip in the 3D view (other messages stay in the status bar)."""
         text = STEP_HINTS.get(key_or_text, key_or_text)
         self._last_hint = text
-        self.statusBar().showMessage(text)
+        self.set_status_chip(text)
+
+    def set_status_chip(self, text):
+        # the 3D view's fonts only have Latin-1 letters
+        text = (text or "").replace("→", ">").replace("…", "...").replace("–", "-").replace("—", "-")
+        self._chip_raw = text.encode("latin-1", "replace").decode("latin-1")
+        if self._wrap_chip():
+            self.plotter.render()
+
+    def _wrap_chip(self, *_):
+        """Fit the chip's text to the 3D view's width (re-checked before every frame, as views change size)."""
+        text = getattr(self, "_chip_raw", "")
+        width = self.plotter.renderer.GetSize()[0]
+        chars = max(24, int((width - 40) / 7.5)) if width > 0 else 120
+        lines = textwrap.wrap(text, chars) if text else []
+        shown = "\n".join(f"  {ln}  " for ln in lines)
+        if self.status_chip.GetInput() == shown:
+            return False
+        self.status_chip.SetInput(shown)
+        self.status_chip.SetVisibility(bool(lines))
+        return True
+
+    def _style_chip(self):
+        vs, pal = self.view_style, th.PALETTES[self.theme_name]
+        tp = self.status_chip.GetTextProperty()
+        tp.SetFontSize(13)
+        tp.SetColor(*QtGui.QColor(vs.label_text).getRgbF()[:3])
+        tp.SetBackgroundColor(*QtGui.QColor(vs.label_bg).getRgbF()[:3])
+        tp.SetBackgroundOpacity(0.9)
+        tp.SetFrame(True)
+        tp.SetFrameColor(*QtGui.QColor(pal["line"]).getRgbF()[:3])
+        tp.SetFrameWidth(1)
+
+    def _selection_chip_text(self):
+        """What the status chip says about the selected sticker or buildings (None when nothing is selected)."""
+        st = self.current_sticker()
+        if st is not None:
+            where = ""
+            b = self.project.building(st.building_id) if st.building_id is not None else None
+            if b is not None:
+                walls = building_walls(b.polygon)
+                k = sticker_wall(walls, st.center, st.normal)
+                where = " on the roof" if k == ON_ROOF else (f" on the {walls[k].name.lower()}" if k is not None else "")
+            return f"{st.name}{where} · {st.width:.1f} × {st.height:.1f} m · drag corners to resize"
+        blds = [b for b in self.project.buildings if b.id in set(self._selected_building_ids())]
+        if len(blds) == 1:
+            b = blds[0]
+            return (f"{b.name or f'Building #{b.id}'} · {b.area:,.0f} m² · {b.height:.1f} m high · "
+                    f"{len(building_walls(b.polygon))} walls")
+        if blds:
+            return f"{len(blds)} buildings · {sum(b.area for b in blds):,.0f} m²"
+        return None
+
+    def _refresh_chip(self):
+        text = self._selection_chip_text()
+        self.set_status_chip(text if text is not None else getattr(self, "_last_hint", ""))
 
     def _busy(self, on, label=""):
         self.dock.setEnabled(not on)
@@ -1351,6 +1431,7 @@ class MainWindow(QtWidgets.QMainWindow):
                                                          line_width=5, pickable=False, name="highlight",
                                                          reset_camera=False, lighting=False)
         self._render_dimensions(hb[0] if len(hb) == 1 else None)
+        self.render_plan()
         self.plotter.render()
 
     def _render_dimensions(self, b):
@@ -1391,6 +1472,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.sticker_actors = {}
         for st in self.project.stickers:
             self._render_sticker(st, render=False)
+        self.render_plan()
         self.plotter.render()
 
     def render_all(self):
@@ -1422,8 +1504,7 @@ class MainWindow(QtWidgets.QMainWindow):
         while len(self.extra_views) < n - 1:
             self.extra_views.append(_View(self._new_view_renderer(), DEFAULT_EXTRA_VIEWS[len(self.extra_views)]))
         keep = self.extra_views[: n - 1]
-        order = [v for v in self.order if v is self.main_view or any(v is k for k in keep)]
-        order += [v for v in keep if not any(v is o for o in order)]
+        order = [keep[0], self.main_view, *keep[1:]] if keep else [self.main_view]  # Plan | 3D | Front
         ren_win = self.plotter.ren_win
         for v in self.extra_views:
             shown = any(v is o for o in order)
@@ -1440,11 +1521,14 @@ class MainWindow(QtWidgets.QMainWindow):
                 self._fit_view(v)
         if n in self.view_count_actions:
             self.view_count_actions[n].setChecked(True)
+        if hasattr(self, "view_bar_widget"):
+            self.view_bar_widget.set_index(n - 1)
+        self.render_plan()
         self._hint(getattr(self, "_last_hint", "start"))
         self.plotter.render()
 
     def _apply_viewports(self):
-        n, gap = len(self.order), 0.0015
+        n, gap = len(self.order), 0.0  # no gap: nothing draws there, so it showed stale pixels
         for i, v in enumerate(self.order):
             v.renderer.SetViewport(i / n + (gap if i else 0.0), 0.0, (i + 1) / n - (gap if i < n - 1 else 0.0), 1.0)
 
@@ -1461,6 +1545,7 @@ class MainWindow(QtWidgets.QMainWindow):
         view.kind = kind
         self._fit_view(view)
         self._build_view_bar()
+        self.render_plan()
         self.plotter.render()
 
     def _build_view_bar(self):
@@ -1476,10 +1561,11 @@ class MainWindow(QtWidgets.QMainWindow):
             h.setContentsMargins(6, 1, 4, 1)
             h.setSpacing(2)
             combo = QtWidgets.QComboBox()
-            combo.addItems(list(VIEW_KINDS))
-            combo.setCurrentText(v.kind)
+            for kind in VIEW_KINDS:
+                combo.addItem("Plan (top)" if kind == "Top" else kind, kind)
+            combo.setCurrentIndex(list(VIEW_KINDS).index(v.kind))
             combo.setToolTip("What this view looks at")
-            combo.currentTextChanged.connect(lambda k, v=v: self._set_view_kind(v, k))
+            combo.currentIndexChanged.connect(lambda i, v=v, c=combo: self._set_view_kind(v, c.itemData(i)))
             h.addWidget(combo)
             h.addStretch(1)
             for text, step, tip in (("◀", -1, "Move this view to the left"), ("▶", 1, "Move this view to the right")):
@@ -1491,6 +1577,258 @@ class MainWindow(QtWidgets.QMainWindow):
             fit.clicked.connect(lambda _=False, v=v: (self._fit_view(v), self.plotter.render()))
             h.addWidget(fit)
             self.view_bar_layout.addWidget(seg, 1)
+
+    # ------------------------------------------------------------------ the plan (top) view
+    def _is_plan(self, view):
+        """An extra view looking from the top shows the flat plan; the main view always shows the 3D model."""
+        return view is not self.main_view and view.kind == "Top"
+
+    def _view_at(self, x, y):
+        a = _addr(self._renderer_at(x, y))
+        return next((v for v in self.order if _addr(v.renderer) == a), self.main_view)
+
+    def _in_plan(self, x, y):
+        return len(self.order) > 1 and self._is_plan(self._view_at(x, y))
+
+    def _plan_triangles(self, b):
+        key = b.polygon.wkb
+        tris = self._plan_tri_cache.get(key)
+        if tris is None:
+            if len(self._plan_tri_cache) > 5000:
+                self._plan_tri_cache.clear()
+            tris = self._plan_tri_cache[key] = triangulate_polygon(b.polygon)
+        return tris
+
+    @staticmethod
+    def _plan_actor(mesh, colour=None, width=1.0, cell_rgb=None):
+        if cell_rgb is not None:
+            mesh.cell_data["rgb"] = np.asarray(cell_rgb, np.uint8)
+            mesh.set_active_scalars("rgb", preference="cell")
+        mapper = vtk.vtkPolyDataMapper()
+        mapper.SetInputData(mesh)
+        if cell_rgb is not None:
+            mapper.SetScalarModeToUseCellData()
+            mapper.SetColorModeToDirectScalars()
+            mapper.ScalarVisibilityOn()
+        else:
+            mapper.ScalarVisibilityOff()
+        actor = vtk.vtkActor()
+        actor.SetMapper(mapper)
+        actor.PickableOff()
+        prop = actor.GetProperty()
+        prop.LightingOff()
+        prop.SetLineWidth(width)
+        if colour is not None:
+            prop.SetColor(*colour)
+        return actor
+
+    @staticmethod
+    def _plan_lines_mesh(lines, z):
+        pts, cells, k = [], [], 0
+        for line in lines:
+            line = np.asarray(line, float)[:, :2]
+            n = len(line)
+            pts.append(np.column_stack([line, np.full(n, float(z))]))
+            cells.append(np.concatenate([[n], np.arange(k, k + n)]))
+            k += n
+        return pv.PolyData(np.vstack(pts), lines=np.concatenate(cells).astype(np.int64))
+
+    @staticmethod
+    def _plan_tris_mesh(tri_sets):
+        """[(triangles (n, 3, 2), z)] -> one triangle mesh."""
+        pts = [np.column_stack([t.reshape(-1, 2), np.full(len(t) * 3, float(z))]) for t, z in tri_sets if len(t)]
+        if not pts:
+            return None
+        pts = np.vstack(pts)
+        faces = np.column_stack([np.full(len(pts) // 3, 3), np.arange(len(pts)).reshape(-1, 3)])
+        return pv.PolyData(pts, faces=faces.ravel().astype(np.int64))
+
+    def _plan_props(self, g, blds):
+        """VTK actors for one plan view, from the plan geometry."""
+        vs, pal = self.view_style, th.PALETTES[self.theme_name]
+
+        def rgb(c):
+            return QtGui.QColor(c).getRgbF()[:3]
+
+        props = []
+        ground = float(self.project.ground_z())
+        z0 = max([b.base_z for b in blds] + [ground])
+        zlow = min([b.base_z for b in blds] + [ground])
+        # the light grid, 1 / 5 / 10 m apart depending on how big the scene is
+        if g.footprints:
+            xy = np.vstack([f[1] for f in g.footprints])
+            lo, hi = xy.min(axis=0), xy.max(axis=0)
+        else:
+            bb = self._content_bounds()
+            lo, hi = np.array([bb[0], bb[2]]), np.array([bb[1], bb[3]])
+        extent = max(float(np.max(hi - lo)), 1.0)
+        step = 1.0 if extent <= 60 else 5.0 if extent <= 300 else 10.0
+        margin = max(extent * 2.0, 60.0) + step  # wide enough to fill the view when zoomed out
+        gx = np.arange(math.floor((lo[0] - margin) / step) * step, hi[0] + margin + step, step)
+        gy = np.arange(math.floor((lo[1] - margin) / step) * step, hi[1] + margin + step, step)
+        grid = [((x, gy[0]), (x, gy[-1])) for x in gx] + [((gx[0], y), (gx[-1], y)) for y in gy]
+        props.append(self._plan_actor(self._plan_lines_mesh(grid, zlow - 0.05), rgb(vs.plan_grid), 1.0))
+        # footprints: towers and higher buildings on top
+        order = sorted(blds, key=lambda b: (b.base_z, -b.polygon.area))
+        plain, chosen = [], []
+        for i, b in enumerate(order):
+            (chosen if b.id in g.selected else plain).append((self._plan_triangles(b), z0 + 0.02 + i * 0.001))
+        for sets, colour in ((plain, vs.plan_fill), (chosen, pal["accent_soft"])):
+            mesh = self._plan_tris_mesh(sets)
+            if mesh is not None:
+                props.append(self._plan_actor(mesh, rgb(colour)))
+        ztop = z0 + 0.03 + len(order) * 0.001
+        rings = {False: [], True: []}
+        for bid, ext, holes in g.footprints:
+            rings[bid in g.selected] += [ext, *holes]
+        if rings[False]:
+            props.append(self._plan_actor(self._plan_lines_mesh(rings[False], ztop), rgb(vs.plan_line), 2.0))
+        if rings[True]:
+            props.append(self._plan_actor(self._plan_lines_mesh(rings[True], ztop + 0.002), rgb(pal["accent"]), 3.0))
+        if self.selected_wall is not None:  # the wall picked in the plan or the wall bar: thicker
+            b = self.project.building(self.selected_wall[0])
+            walls = building_walls(b.polygon) if b is not None else []
+            if 0 <= self.selected_wall[1] < len(walls):
+                segs = walls[self.selected_wall[1]].segments
+                props.append(self._plan_actor(self._plan_lines_mesh(segs, ztop + 0.004), rgb(pal["accent"]), 6.0))
+        if g.marks:  # each sticker as a short bar on its wall, in the sticker's main colour
+            mesh = self._plan_lines_mesh([(p0, p1) for _i, p0, p1, _c in g.marks], ztop + 0.006)
+            props.append(self._plan_actor(mesh, width=6.0, cell_rgb=[m[3] for m in g.marks]))
+        if g.roof_marks:
+            squares = []
+            for _i, c, size, _rgb in g.roof_marks:
+                h = size / 2
+                a, b2, c2, d = c + (-h, -h), c + (h, -h), c + (h, h), c + (-h, h)
+                squares.append((np.array([[a, b2, c2], [a, c2, d]]), ztop + 0.008))
+            mesh = self._plan_tris_mesh(squares)
+            props.append(self._plan_actor(mesh, cell_rgb=[m[3] for m in g.roof_marks for _ in range(2)]))
+        for pos, text in g.labels:  # wall lengths round the selected building
+            t = vtk.vtkTextActor()
+            t.SetInput(f" {text} ")
+            t.GetPositionCoordinate().SetCoordinateSystemToWorld()
+            t.GetPositionCoordinate().SetValue(float(pos[0]), float(pos[1]), ztop + 0.01)
+            tp = t.GetTextProperty()
+            tp.SetFontSize(12)
+            tp.SetJustificationToCentered()
+            tp.SetVerticalJustificationToCentered()
+            tp.SetColor(*rgb(vs.label_text))
+            tp.SetBackgroundColor(*rgb(vs.label_bg))
+            tp.SetBackgroundOpacity(0.85)
+            t.PickableOff()
+            props.append(t)
+        return props
+
+    def _plan_overlay(self, v):
+        """The north arrow and scale bar of a plan view (made once, recoloured here, moved before each frame)."""
+        colour = QtGui.QColor(self.view_style.label_text).getRgbF()[:3]
+        if v.overlay is None:
+            ov = {}
+            for key in ("bar", "north"):
+                pd = vtk.vtkPolyData()
+                pd.SetPoints(vtk.vtkPoints())
+                pd.SetLines(vtk.vtkCellArray())
+                coord = vtk.vtkCoordinate()
+                coord.SetCoordinateSystemToViewport()
+                mapper = vtk.vtkPolyDataMapper2D()
+                mapper.SetInputData(pd)
+                mapper.SetTransformCoordinate(coord)
+                actor = vtk.vtkActor2D()
+                actor.SetMapper(mapper)
+                actor.GetProperty().SetLineWidth(2)
+                text = vtk.vtkTextActor()
+                text.GetPositionCoordinate().SetCoordinateSystemToViewport()
+                text.GetTextProperty().SetFontSize(12)
+                ov[key] = (pd, actor, text)
+            ov["north"][2].SetInput("N")
+            ov["north"][2].GetTextProperty().SetJustificationToCentered()
+            ov["north"][2].GetTextProperty().BoldOn()
+            v.overlay = ov
+            v.renderer.AddObserver("StartEvent", lambda *_a, v=v: self._update_plan_overlay(v))
+        items = []
+        for _pd, actor, text in v.overlay.values():
+            actor.GetProperty().SetColor(*colour)
+            text.GetTextProperty().SetColor(*colour)
+            items += [actor, text]
+        self._update_plan_overlay(v)
+        return items
+
+    def _update_plan_overlay(self, v):
+        """Scale bar (a round length that fits the zoom) in the lower left, north arrow in the upper right."""
+        if v.overlay is None or not self._is_plan(v):
+            return
+        w, h = v.renderer.GetSize()
+        cam = v.renderer.GetActiveCamera()
+        if w <= 0 or h <= 0 or not cam.GetParallelProjection():
+            return
+        mpp = 2 * cam.GetParallelScale() / h
+        length = scale_bar_length(mpp * w)
+        px = length / mpp
+
+        def polyline(pd, points):
+            pts = vtk.vtkPoints()
+            for x, y in points:
+                pts.InsertNextPoint(float(x), float(y), 0.0)
+            lines = vtk.vtkCellArray()
+            lines.InsertNextCell(len(points))
+            for i in range(len(points)):
+                lines.InsertCellPoint(i)
+            pd.SetPoints(pts)
+            pd.SetLines(lines)
+            pd.Modified()
+
+        x0, y0 = 18, 18
+        pd, _a, text = v.overlay["bar"]
+        polyline(pd, [(x0, y0 + 6), (x0, y0), (x0 + px, y0), (x0 + px, y0 + 6)])
+        text.SetInput(f"{length:g} m")
+        text.SetPosition(x0 + px + 8, y0 - 5)
+        pd, _a, text = v.overlay["north"]
+        nx = w - 30
+        polyline(pd, [(nx, h - 70), (nx, h - 44)])
+        text.SetPosition(nx, h - 40)
+
+    def render_plan(self):
+        """Redraw every Plan (top) view: footprints, sticker bars, wall lengths, grid, north arrow, scale bar."""
+        if not hasattr(self, "extra_views") or not hasattr(self, "bld_list"):
+            return
+        for v in self.extra_views:
+            for p in v.own_props:
+                v.renderer.RemoveViewProp(p)
+            v.own_props = []
+            if not self._is_plan(v):
+                self._renderer_colours(v.renderer)
+        plans = [v for v in self.order if self._is_plan(v)]
+        if not plans:
+            return
+        prj = self.project
+        blds = [b for b in prj.buildings if b.id not in self.hidden_ids]
+        stickers = [s for s in prj.stickers if s.building_id not in self.hidden_ids]
+        g = plan_geometry(blds, stickers, set(self._selected_building_ids()), self.selected_wall)
+        for v in plans:
+            self._renderer_colours(v.renderer, plan=True)
+            v.own_props = self._plan_props(g, blds) + self._plan_overlay(v)
+            for p in v.own_props:
+                v.renderer.AddViewProp(p)
+            v.renderer.ResetCameraClippingRange()
+
+    def _build_view_switch(self):
+        """[3D | Plan + 3D | 3 views], Fit and Show ▾ above the views."""
+        def mirror(text, box):
+            act = QtGui.QAction(text, self, checkable=True, checked=box.isChecked())
+            act.toggled.connect(box.setChecked)
+            box.toggled.connect(act.setChecked)
+            return act
+
+        self.show_points_act = mirror("Scan points", self.show_points)
+        self.show_outlines_act = mirror("Outlines", self.show_outlines)
+        self.show_measures_act = QtGui.QAction("Measurements", self, checkable=True, checked=True)
+        self.show_measures_act.toggled.connect(self._show_measurements)
+        clear = QtGui.QAction("Clear measurements", self)
+        clear.triggered.connect(lambda *_: self.clear_measurements())
+        self.view_bar_widget = ViewBar([self.show_points_act, self.show_outlines_act, self.show_ground,
+                                        self.show_measures_act, None, clear])
+        self.view_bar_widget.layoutChanged.connect(lambda i: self.set_view_count(i + 1))
+        self.view_bar_widget.fitClicked.connect(self.reset_view)
+        self._central_layout.insertWidget(0, self.view_bar_widget)
 
     def _content_bounds(self):
         actors = [*self.model_actors, *self.sticker_actors.values()]
@@ -1542,7 +1880,14 @@ class MainWindow(QtWidgets.QMainWindow):
             p = props.GetNextProp()
             if p is not None and not isinstance(p, (vtk.vtkTextActor, vtk.vtkCornerAnnotation)):
                 wanted[_addr(p)] = p
+        # a plan view shows its own drawing, plus the scan points (when shown), drawing previews and measurements
+        plan_names = {"preview", "preview_label", *self._measure_names}
+        plan_ok = {_addr(a) for name, a in self.plotter.actors.items() if name in plan_names}
+        if self.points_actor is not None and self.points_actor.GetVisibility():
+            plan_ok.add(_addr(self.points_actor))
         for v in extras:
+            own = {_addr(p) for p in v.own_props}
+            show = {k: p for k, p in wanted.items() if k in plan_ok} if self._is_plan(v) else wanted
             have = {}
             hp = v.renderer.GetViewProps()
             hp.InitTraversal()
@@ -1551,10 +1896,10 @@ class MainWindow(QtWidgets.QMainWindow):
                 have[_addr(p)] = p
             changed = False
             for key, p in have.items():
-                if key not in wanted:
+                if key not in show and key not in own:
                     v.renderer.RemoveViewProp(p)
                     changed = True
-            for key, p in wanted.items():
+            for key, p in show.items():
                 if key not in have:
                     v.renderer.AddViewProp(p)
                     changed = True
@@ -1929,6 +2274,8 @@ class MainWindow(QtWidgets.QMainWindow):
         if ids:
             b = next(b for b in self.project.buildings if b.id == ids[0])
             self.bld_height.setValue(b.height)
+        if self.selected_wall is not None and self.selected_wall[0] not in ids:
+            self.selected_wall = None
         self._sync_selected_building_box(ids)
         self.render_outlines()
 
@@ -1947,6 +2294,7 @@ class MainWindow(QtWidgets.QMainWindow):
         hidden = bool(ids) and all(bid in self.hidden_ids for bid in ids)
         self.hide_bld.setText("Show" if hidden else "Hide")
         self._refresh_sections()
+        self._refresh_chip()
 
     def rename_selected_building(self):
         ids = self._selected_building_ids()
@@ -2117,6 +2465,7 @@ class MainWindow(QtWidgets.QMainWindow):
                              (self.s_rot_slider, int(round(st.rotation))), (self.s_op, int(round(st.opacity * 100)))):
                 self._sync_pair(wdg, val)
         self._refresh_sections()
+        self._refresh_chip()
 
     def _refresh_placed_list(self, select=None):
         self.placed_list.blockSignals(True)
@@ -2229,6 +2578,13 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def _model_hit(self, x, y):
         """{"bid", "pos", "normal"} for the model under the mouse (bid is None for plain meshes)."""
+        if self._in_plan(x, y):  # the plan has no 3D blocks to pick: use the footprints on the ground
+            p = self._ground_point(x, y)
+            bid = self._footprint_at(None if p is None else p[:2])
+            if bid is None:
+                return None
+            return {"bid": bid, "pos": np.array([p[0], p[1], self.project.building(bid).base_z]),
+                    "normal": np.array([0.0, 0.0, 1.0])}
         hit = self._pick(x, y, self.model_actors)
         if hit is None:
             return None
@@ -2238,6 +2594,48 @@ class MainWindow(QtWidgets.QMainWindow):
             if _addr(a) == addr and obj.building_ids is not None and 0 <= cell < len(obj.building_ids):
                 bid = int(obj.building_ids[cell])
         return {"bid": bid, "pos": pos, "normal": n}
+
+    def _footprint_at(self, xy):
+        """The visible building whose footprint holds the point (the smallest one, e.g. a tower on a roof)."""
+        if xy is None:
+            return None
+        pt = shapely.Point(float(xy[0]), float(xy[1]))
+        inside = [b for b in self.project.buildings if b.id not in self.hidden_ids and b.polygon.contains(pt)]
+        return min(inside, key=lambda b: b.polygon.area).id if inside else None
+
+    def _plan_select(self, x, y, ctrl=False):
+        """Select in a plan view: near a wall edge picks that wall too; inside a footprint picks the building."""
+        p = self._ground_point(x, y)
+        if p is None:
+            return False
+        ren = self._view_at(x, y).renderer
+        mpp = 2 * ren.GetActiveCamera().GetParallelScale() / max(ren.GetSize()[1], 1)
+        xy, best = np.asarray(p[:2], float), None
+        for b in self.project.buildings:
+            if b.id in self.hidden_ids:
+                continue
+            for w in building_walls(b.polygon):
+                for a, c in w.segments:
+                    d = c - a
+                    t = min(1.0, max(0.0, float((xy - a) @ d) / max(float(d @ d), 1e-12)))
+                    dist = float(np.hypot(*(xy - (a + t * d))))
+                    if best is None or dist < best[0]:
+                        best = (dist, b.id, w.index)
+        if best is not None and best[0] <= 8 * mpp:
+            if best[1] not in self._selected_building_ids():
+                self._select_building(best[1], toggle=ctrl)
+            self.selected_wall = (best[1], best[2])
+            self.render_plan()
+            self.plotter.render()
+            return True
+        bid = self._footprint_at(xy)
+        if bid is not None:
+            self._select_building(bid, toggle=ctrl)
+            return True
+        if not ctrl:
+            self.bld_list.clearSelection()
+            self.placed_list.setCurrentRow(-1)
+        return False
 
     def _building_at(self, x, y):
         hit = self._model_hit(x, y)
@@ -2274,6 +2672,12 @@ class MainWindow(QtWidgets.QMainWindow):
     def click_at(self, x, y, ctrl=False):
         """A click at display coordinates (x, y), handled by the current tool."""
         mode = self.click_mode
+        if self._in_plan(x, y):
+            if mode in ("pushpull", "paint", "place", "move"):
+                self._hint("Use the 3D view for this tool")
+                return False
+            if mode == "select":
+                return self._plan_select(x, y, ctrl)
         if mode == "rect":
             return self._rect_click(x, y)
         if mode == "poly":
@@ -2430,7 +2834,16 @@ class MainWindow(QtWidgets.QMainWindow):
         self._hint("tape")
         return True
 
+    def _show_measurements(self, on):
+        for name in self._measure_names:
+            actor = self.plotter.actors.get(name)
+            if actor is not None:
+                actor.SetVisibility(bool(on))
+        self.plotter.render()
+
     def _add_measurement(self, a, b):
+        if hasattr(self, "show_measures_act") and not self.show_measures_act.isChecked():
+            self.show_measures_act.setChecked(True)  # a new measurement shows the hidden ones again
         dist = float(np.linalg.norm(b - a))
         i = len(self._measure_names)
         line_name, label_name = f"measure_{i}", f"measure_label_{i}"
@@ -2479,6 +2892,8 @@ class MainWindow(QtWidgets.QMainWindow):
 
     # ---- drag tools
     def _begin_drag(self, x, y):
+        if self.click_mode in ("pushpull", "move") and self._in_plan(x, y):
+            return False  # these need the walls and roofs of the 3D view
         if self.click_mode == "move":
             return self._begin_sticker_drag(x, y)
         hit = self._model_hit(x, y)
@@ -3245,7 +3660,9 @@ def selftest(screenshot: str) -> int:
     win.set_view_count(3)
     QTest.qWait(200)
     assert len(win.order) == 3 and all(win.plotter.ren_win.HasRenderer(v.renderer) for v in win.order)
-    assert win.order[1].renderer.GetViewProps().IsItemPresent(win.model_actors[0]), "views do not share the model"
+    assert win._is_plan(win.order[0]) and win.order[1] is win.main_view and win.order[2].kind == "Front"
+    assert win.order[2].renderer.GetViewProps().IsItemPresent(win.model_actors[0]), "views do not share the model"
+    assert not win.order[0].renderer.GetViewProps().IsItemPresent(win.model_actors[0]), "the plan shows 3D blocks"
     kinds = [v.kind for v in win.order]
     win.move_view(0, +1)
     assert [v.kind for v in win.order] == [kinds[1], kinds[0], kinds[2]]
@@ -3279,6 +3696,41 @@ def selftest(screenshot: str) -> int:
     assert win._shadows_on
     win.grab().save(str(shot.with_name(shot.stem + "_modelling.png")))
     print(f"sun: {win.sun_info.text()}")
+
+    # the plan view: Plan + 3D from the view bar; a click in the plan selects a building; the theme reaches it
+    win.set_view_count(1)
+    win.view_bar_widget.switch._buttons[1].click()
+    QTest.qWait(200)
+    assert len(win.order) == 2 and win._is_plan(win.order[0]) and win.order[1] is win.main_view
+    assert win.view_bar_widget.index() == 1
+    plan = win.order[0]
+    assert plan.own_props, "the plan view draws nothing"
+    assert not plan.renderer.GetViewProps().IsItemPresent(win.model_actors[0]), "the plan shows the 3D blocks"
+    pick = next(b for b in win.project.buildings
+                if sum(o.polygon.contains(b.polygon.representative_point()) for o in win.project.buildings) == 1)
+    c = pick.polygon.representative_point()
+    win.set_mode("select")
+    win.bld_list.clearSelection()
+    QTest.mouseClick(widget, Qt.LeftButton, Qt.NoModifier,
+                     qt_point_in(plan, np.array([c.x, c.y, win.project.ground_z()])))
+    settle()
+    assert win._selected_building_ids() == [pick.id], f"plan click selected {win._selected_building_ids()}"
+    assert "walls" in win.status_chip.GetInput(), win.status_chip.GetInput()
+    win.set_theme("dark")
+    assert np.allclose(plan.renderer.GetBackground(), QtGui.QColor(th.view_style("dark").plan_bg).getRgbF()[:3],
+                       atol=0.01), "the plan did not take the dark theme"
+    win.set_theme("light")
+    win.set_mode("pushpull")
+    QTest.mouseClick(widget, Qt.LeftButton, Qt.NoModifier,
+                     qt_point_in(plan, np.array([c.x, c.y, win.project.ground_z()])))
+    settle()
+    assert "3D view" in win.status_chip.GetInput(), win.status_chip.GetInput()
+    win.set_mode("select")
+    win.grab().save(str(shot.with_name(shot.stem + "_plan.png")))
+    win.open_data(str(files["las"]))  # a scan with no buildings: the plan still draws (grid, points)
+    QTest.qWait(200)
+    assert plan.own_props and win._is_plan(win.order[0])
+    print("plan view: drawn like a plan, click selects a building, dark theme, status chip OK")
     print(f"outputs in {tmp}")
     win.close()
     return 0

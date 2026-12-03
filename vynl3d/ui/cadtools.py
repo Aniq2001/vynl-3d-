@@ -149,6 +149,7 @@ class CommandBar(QtWidgets.QWidget):
         super().__init__(parent)
         self.setObjectName("CommandBar")
         self.setAttribute(Qt.WA_StyledBackground, True)
+        self.setSizePolicy(QtWidgets.QSizePolicy.Preferred, QtWidgets.QSizePolicy.Fixed)  # the views get the room
         v = QtWidgets.QVBoxLayout(self)
         v.setContentsMargins(8, 4, 8, 6)
         v.setSpacing(3)
@@ -247,6 +248,7 @@ class CadTools:
         self._cad_state()
         self.cmd_bar = CommandBar()
         self._central_layout.addWidget(self.cmd_bar)
+        self._central_layout.setStretchFactor(self.plotter.interactor, 1)
         self.cmd_bar.edit.submitted.connect(self._cmd_submit)
         self.cmd_bar.edit.cancelled.connect(lambda: self.cancel_command(back_to_view=True))
         self.cmd_bar.toggled.connect(self._set_toggle)

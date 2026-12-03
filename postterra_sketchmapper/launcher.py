@@ -498,11 +498,7 @@ class Launcher:
 
 
 # ---------------------------------------------------------------------------------------------- web server
-FAVICON = ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#185FA5" '
-           'stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 16.008v-8.018a1.98 1.98 0 0 0 '
-           '-1 -1.717l-7 -4.008a2.016 2.016 0 0 0 -2 0l-7 4.008c-.619 .355 -1 1.01 -1 1.718v8.018c0 .709 .381 1.363 1 '
-           '1.717l7 4.008a2.016 2.016 0 0 0 2 0l7 -4.008c.619 -.355 1 -1.01 1 -1.718z"/><path d="M12 22v-10"/>'
-           '<path d="M12 12l8.73 -5.04"/><path d="M3.27 6.96l8.73 5.04"/></svg>')
+FAVICON = PKG / "icons" / "app.svg"  # the app icon, for the browser tab and the page
 PAGE_CSP = ("default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' blob: data:; "
             "connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
 
@@ -572,7 +568,7 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/checklist" and CHECKLIST.is_file():
                 return self._file(CHECKLIST, "text/html; charset=utf-8", {"Content-Security-Policy": "frame-ancestors 'none'"})
             if path == "/favicon.svg":
-                return self._send(200, FAVICON.encode(), "image/svg+xml")
+                return self._file(FAVICON, "image/svg+xml")
             return self._json(404, {"error": "not found"})
         if not (self._origin_ok() and self._token_ok(query)):
             return self._json(403, {"error": "not allowed"})

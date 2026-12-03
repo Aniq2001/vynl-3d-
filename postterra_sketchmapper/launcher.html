@@ -50,6 +50,7 @@ a { color: var(--accent-text); }
 .brand .tile { width: 38px; height: 38px; border-radius: 10px; background: var(--primary); color: #fff;
   display: grid; place-items: center; }
 .brand .tile svg.ico { width: 22px; height: 22px; }
+.brand .logo { width: 40px; height: 40px; flex: none; display: block; }
 .brand h1 { font-size: 17px; font-weight: 650; letter-spacing: -.01em; line-height: 1.2; }
 .brand p { font-size: 12.5px; color: var(--muted); }
 .pills { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; justify-content: flex-end; }
@@ -190,7 +191,7 @@ body.offline main .btn, body.offline main .row { pointer-events: none; opacity: 
 <div class="wrap">
   <header class="top">
     <div class="brand">
-      <div class="tile"><svg class="ico"><use href="#i-cube"/></svg></div>
+      <img class="logo" src="/favicon.svg" alt="" width="40" height="40">
       <div><h1>PostTerra SketchMapper</h1><p>Launcher</p></div>
     </div>
     <div class="pills">

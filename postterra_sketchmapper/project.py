@@ -19,6 +19,7 @@ from .loaders import MODEL_EXTS, MeshModel, MeshPart, OutlineFile, PointCloud, l
 from .modeling import edge_geometry, push_pull_polygon, rotate_xy
 from .outlines import (FLOOR, ROOF, WALL, Building, BuildingMesh, GroundModel, OutlineParams, extrude_buildings,
                        outlines_from_mesh, outlines_from_points)
+from .wrap import wrap_decal
 from .texturing import Decal, box_uv, make_decal, surface_kinds
 
 KIND_NAMES = {WALL: "walls", ROOF: "roof", FLOOR: "floor"}
@@ -127,6 +128,7 @@ class Sticker:
     two_sided: bool = False
     building_id: int | None = None  # the building it is stuck on: moves, turns and goes away with it
     model_id: int | None = None  # the imported model it is stuck on: moves, turns, scales and goes away with it
+    wrap: bool = True  # on a building wall: wraps round its corners and over the roof edge, like vinyl
     decal: Decal | None = field(default=None, repr=False)
 
 
@@ -1104,6 +1106,13 @@ class Project:
 
     # ------------------------------------------------------------------ stickers
     def _decal_for(self, st: Sticker, tm=None) -> Decal:
+        if st.wrap and st.building_id is not None and self.building_mesh is not None:
+            b = self.building(st.building_id)
+            if b is not None:
+                d = wrap_decal(b.polygon, b.base_z, b.roof_z, st.center, st.normal, st.width, st.height,
+                               st.rotation, offset=self.sticker_offset)
+                if d is not None and len(d.faces):
+                    return d  # otherwise (on the roof, say) it is projected as before
         tm = self.target_mesh() if tm is None else tm
         if tm is None:
             raise ValueError("Nothing to stick it on yet: draw a building or import a 3D model first.")
@@ -1368,7 +1377,7 @@ class Project:
                 doc["stickers"].append({"name": st.name, "file": fn, "center": st.center.tolist(),
                                         "normal": st.normal.tolist(), "width": st.width, "height": st.height,
                                         "rotation": st.rotation, "opacity": st.opacity,
-                                        "two_sided": st.two_sided, "building_id": st.building_id,
+                                        "two_sided": st.two_sided, "wrap": st.wrap, "building_id": st.building_id,
                                         "model_id": st.model_id})
 
             geometry, images = {}, {}  # copies share their parts: geometry and images are written once
@@ -1454,6 +1463,7 @@ class Project:
                 st = Sticker(name=s["name"], image=_png_array(z.read(s["file"])), center=np.asarray(s["center"]),
                              normal=np.asarray(s["normal"]), width=s["width"], height=s["height"],
                              rotation=s["rotation"], opacity=s["opacity"], two_sided=s.get("two_sided", False),
+                             wrap=s.get("wrap", True),
                              building_id=s.get("building_id"), model_id=s.get("model_id"))
                 if legacy_model is not None and st.building_id is None and st.model_id is None:
                     st.model_id = prj._model_at(st.center)

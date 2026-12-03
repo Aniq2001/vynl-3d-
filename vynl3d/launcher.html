@@ -1,0 +1,723 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Vynl 3D Launcher</title>
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<style>
+:root {
+  color-scheme: light;
+  --bg: #f4f3ef; --card: #ffffff; --line: #e4e2da; --line-strong: #D3D1C7;
+  --text: #2C2C2A; --muted: #6b6a65; --chip: #F1EFE8;
+  --accent: #185FA5; --primary: #185FA5; --primary-hover: #134d86; --accent-soft: #E6F1FB; --accent-text: #0C447C;
+  --ok: #3B6D11; --ok-bg: #EAF3DE; --ok-text: #27500A;
+  --bad: #C93434; --bad-bg: #FCEBEB; --bad-text: #A32D2D;
+  --warn-bg: #FAEEDA; --warn-text: #854F0B;
+  --art-top: #E6F1FB; --art-left: #cfe1f4; --art-right: #b5d0ec; --art-sticker: #D85A30; --art-dots: #a9a69b;
+  --shadow: 0 1px 2px rgba(40, 38, 30, .05), 0 4px 16px rgba(40, 38, 30, .04);
+}
+[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #121418; --card: #1c1f26; --line: #2a2f38; --line-strong: #3a404a;
+  --text: #e4e6ea; --muted: #8b919a; --chip: #262b33;
+  --accent: #378ADD; --primary: #2f78c4; --primary-hover: #3a86d4; --accent-soft: #2d3d55; --accent-text: #9cc6f0;
+  --ok: #97C459; --ok-bg: #1f3a24; --ok-text: #b4d98a;
+  --bad: #F09595; --bad-bg: #3a1f22; --bad-text: #F4AAAA;
+  --warn-bg: #3a2e1a; --warn-text: #EFB45F;
+  --art-top: #2d3d55; --art-left: #26354a; --art-right: #1f2c3e; --art-sticker: #D85A30; --art-dots: #59606b;
+  --shadow: none;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; }
+body {
+  background: var(--bg); color: var(--text);
+  font: 14px/1.5 "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+.wrap { max-width: 980px; margin: 0 auto; padding: 22px 24px 40px; }
+svg.ico { width: 18px; height: 18px; flex: none; fill: none; stroke: currentColor; stroke-width: 2;
+  stroke-linecap: round; stroke-linejoin: round; }
+.muted { color: var(--muted); }
+.small { font-size: 12.5px; }
+h1, h2, h3, p { margin: 0; }
+a { color: var(--accent-text); }
+[data-theme="dark"] a { color: var(--accent-text); }
+
+/* top bar */
+.top { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 18px; }
+.brand { display: flex; align-items: center; gap: 12px; }
+.brand .tile { width: 38px; height: 38px; border-radius: 10px; background: var(--primary); color: #fff;
+  display: grid; place-items: center; }
+.brand .tile svg.ico { width: 22px; height: 22px; }
+.brand h1 { font-size: 17px; font-weight: 650; letter-spacing: -.01em; line-height: 1.2; }
+.brand p { font-size: 12.5px; color: var(--muted); }
+.pills { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; justify-content: flex-end; }
+.pill { display: inline-flex; align-items: center; gap: 7px; height: 28px; padding: 0 11px; border-radius: 999px;
+  background: var(--card); border: 1px solid var(--line); font-size: 12.5px; color: var(--muted); white-space: nowrap; }
+.dot { width: 8px; height: 8px; border-radius: 50%; background: var(--line-strong); flex: none; }
+.dot.on { background: #3fae5a; box-shadow: 0 0 0 3px rgba(63, 174, 90, .18); }
+.dot.bad { background: var(--bad); }
+
+/* banners */
+.banner { display: flex; gap: 12px; align-items: flex-start; padding: 14px 16px; border-radius: 12px; margin-bottom: 16px;
+  background: var(--warn-bg); color: var(--warn-text); border: 1px solid transparent; }
+.banner strong { display: block; margin-bottom: 2px; }
+.banner[hidden] { display: none; }
+
+/* cards */
+.card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 20px 22px;
+  box-shadow: var(--shadow); }
+.card + .card, .grid2 + .card, .card + .grid2, .grid2 + .grid2 { margin-top: 16px; }
+.card-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin-bottom: 10px; }
+.card-head h3 { font-size: 15px; font-weight: 650; }
+.grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+@media (max-width: 760px) { .grid2 { grid-template-columns: 1fr; } }
+
+/* hero */
+.hero { display: grid; grid-template-columns: 1fr 250px; gap: 24px; align-items: center; padding: 26px 28px; }
+.hero h2 { font-size: 23px; line-height: 1.25; font-weight: 650; letter-spacing: -.015em; max-width: 30ch; }
+.hero .lead { margin-top: 8px; color: var(--muted); max-width: 52ch; }
+.hero-art { width: 100%; height: auto; }
+@media (max-width: 680px) { .hero { grid-template-columns: 1fr; } .hero-art { display: none; } }
+.actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 20px; }
+.app-status { display: flex; align-items: center; gap: 9px; margin-top: 16px; min-height: 22px; color: var(--muted); }
+.app-status.on { color: var(--ok-text); }
+
+/* buttons */
+button { font: inherit; color: inherit; }
+.btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; height: 34px; padding: 0 14px;
+  border-radius: 8px; border: 1px solid var(--line-strong); background: var(--card); color: var(--text);
+  font-weight: 600; cursor: pointer; white-space: nowrap; transition: background .12s, border-color .12s; }
+.btn:hover { background: var(--chip); }
+.btn.primary { background: var(--primary); border-color: var(--primary); color: #fff; }
+.btn.primary:hover { background: var(--primary-hover); border-color: var(--primary-hover); }
+.btn.big { height: 42px; padding: 0 18px; font-size: 15px; border-radius: 10px; }
+.btn.ghost { border-color: transparent; background: transparent; color: var(--muted); }
+.btn.ghost:hover { background: var(--chip); color: var(--text); }
+.btn:disabled { opacity: .5; cursor: default; }
+.btn.primary:disabled:hover { background: var(--primary); }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* lists of files */
+.rows { list-style: none; margin: 0 -10px; padding: 0; }
+.row { display: grid; grid-template-columns: 36px minmax(0, 1fr) auto; align-items: center; gap: 12px; width: 100%;
+  padding: 9px 10px; border: 0; border-radius: 9px; background: none; text-align: left; cursor: pointer; }
+.row:hover:not(:disabled) { background: var(--chip); }
+.row:disabled { cursor: default; opacity: .55; }
+.row .tile { width: 36px; height: 36px; border-radius: 9px; background: var(--accent-soft); color: var(--accent-text);
+  display: grid; place-items: center; }
+.row .name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.row .sub { font-size: 12.5px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.row .side { font-size: 12.5px; color: var(--muted); text-align: right; white-space: nowrap; }
+.row .go { color: var(--accent-text); font-weight: 600; }
+.empty { padding: 18px 0 8px; color: var(--muted); }
+
+/* checks */
+.check { display: grid; grid-template-columns: 28px minmax(0, 1fr) auto; gap: 14px; padding: 16px 0;
+  border-top: 1px solid var(--line); align-items: start; }
+.check:first-child { border-top: 0; padding-top: 6px; }
+.check .state { width: 28px; height: 28px; border-radius: 50%; display: grid; place-items: center;
+  background: var(--chip); color: var(--muted); }
+.check .state.ok { background: var(--ok-bg); color: var(--ok); }
+.check .state.bad { background: var(--bad-bg); color: var(--bad); }
+.check .state.run { background: var(--accent-soft); color: var(--accent-text); }
+.check .state svg.ico { width: 16px; height: 16px; }
+.check h4 { margin: 0; font-size: 14px; font-weight: 650; }
+.check .about { color: var(--muted); margin-top: 1px; }
+.result { margin-top: 6px; font-weight: 600; }
+.result.ok { color: var(--ok-text); }
+.result.bad { color: var(--bad-text); }
+.result.run { color: var(--accent-text); font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.shot { display: block; margin-top: 10px; max-width: 320px; width: 100%; border-radius: 8px; border: 1px solid var(--line);
+  cursor: zoom-in; }
+
+details { margin-top: 8px; }
+summary { cursor: pointer; color: var(--muted); font-size: 12.5px; }
+pre.log { margin: 8px 0 0; padding: 10px 12px; max-height: 240px; overflow: auto; border-radius: 8px;
+  background: var(--chip); color: var(--text); font: 12px/1.45 "Cascadia Mono", Consolas, monospace; white-space: pre-wrap;
+  word-break: break-word; }
+
+.alert { margin-top: 14px; padding: 12px 14px; border-radius: 10px; background: var(--bad-bg); color: var(--bad-text); }
+.alert strong { display: block; }
+.alert .btn { margin-top: 8px; height: 30px; }
+
+.spin { width: 14px; height: 14px; border-radius: 50%; border: 2px solid currentColor; border-right-color: transparent;
+  animation: spin .8s linear infinite; flex: none; }
+@keyframes spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .spin { animation-duration: 3s; } }
+
+/* testing + github */
+.line-item { display: flex; gap: 12px; align-items: flex-start; padding: 12px 0; border-top: 1px solid var(--line); }
+.line-item:first-of-type { border-top: 0; padding-top: 2px; }
+.line-item .tile { width: 34px; height: 34px; border-radius: 9px; background: var(--chip); color: var(--muted);
+  display: grid; place-items: center; flex: none; }
+.line-item .body { min-width: 0; flex: 1; }
+.line-item .title { font-weight: 600; }
+.links { display: flex; flex-wrap: wrap; gap: 6px 14px; margin-top: 6px; font-size: 13px; }
+.links a { display: inline-flex; align-items: center; gap: 4px; text-decoration: none; font-weight: 600; }
+.links a:hover { text-decoration: underline; }
+.links svg.ico { width: 14px; height: 14px; }
+.status-line { display: flex; align-items: center; gap: 8px; }
+.chip { display: inline-block; padding: 1px 8px; border-radius: 6px; background: var(--chip); font-size: 12px;
+  color: var(--muted); font-family: "Cascadia Mono", Consolas, monospace; }
+
+footer { margin-top: 26px; display: flex; justify-content: space-between; align-items: center; gap: 16px;
+  flex-wrap: wrap; color: var(--muted); font-size: 12.5px; }
+body.offline main .btn, body.offline main .row { pointer-events: none; opacity: .45; }
+</style>
+</head>
+<body>
+<!-- Tabler icons (MIT, see vynl3d/icons/LICENSE-tabler.txt) -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-cube" viewBox="0 0 24 24"><path d="M21 16.008v-8.018a1.98 1.98 0 0 0 -1 -1.717l-7 -4.008a2.016 2.016 0 0 0 -2 0l-7 4.008c-.619 .355 -1 1.01 -1 1.718v8.018c0 .709 .381 1.363 1 1.717l7 4.008a2.016 2.016 0 0 0 2 0l7 -4.008c.619 -.355 1 -1.01 1 -1.718z"/><path d="M12 22v-10"/><path d="M12 12l8.73 -5.04"/><path d="M3.27 6.96l8.73 5.04"/></symbol>
+  <symbol id="i-play" viewBox="0 0 24 24"><path d="M7 4v16l13 -8z"/></symbol>
+  <symbol id="i-folder" viewBox="0 0 24 24"><path d="M5 19l2.757 -7.351a1 1 0 0 1 .936 -.649h12.307a1 1 0 0 1 .986 1.164l-.996 5.211a2 2 0 0 1 -1.964 1.625h-14.026a2 2 0 0 1 -2 -2v-11a2 2 0 0 1 2 -2h4l3 3h7a2 2 0 0 1 2 2v2"/></symbol>
+  <symbol id="i-file" viewBox="0 0 24 24"><path d="M14 3v4a1 1 0 0 0 1 1h4"/><path d="M17 21h-10a2 2 0 0 1 -2 -2v-14a2 2 0 0 1 2 -2h7l5 5v11a2 2 0 0 1 -2 2z"/></symbol>
+  <symbol id="i-dots" viewBox="0 0 24 24"><path d="M5 7m-1 0a1 1 0 1 0 2 0a1 1 0 1 0 -2 0"/><path d="M12 5m-1 0a1 1 0 1 0 2 0a1 1 0 1 0 -2 0"/><path d="M19 8m-1 0a1 1 0 1 0 2 0a1 1 0 1 0 -2 0"/><path d="M7 13m-1 0a1 1 0 1 0 2 0a1 1 0 1 0 -2 0"/><path d="M14 12m-1 0a1 1 0 1 0 2 0a1 1 0 1 0 -2 0"/><path d="M18 15m-1 0a1 1 0 1 0 2 0a1 1 0 1 0 -2 0"/><path d="M5 18m-1 0a1 1 0 1 0 2 0a1 1 0 1 0 -2 0"/><path d="M11 19m-1 0a1 1 0 1 0 2 0a1 1 0 1 0 -2 0"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12l5 5l10 -10"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="M18 6l-12 12"/><path d="M6 6l12 12"/></symbol>
+  <symbol id="i-minus" viewBox="0 0 24 24"><path d="M5 12l14 0"/></symbol>
+  <symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 9v4"/><path d="M10.363 3.591l-8.106 13.534a1.914 1.914 0 0 0 1.636 2.871h16.214a1.914 1.914 0 0 0 1.636 -2.87l-8.106 -13.536a1.914 1.914 0 0 0 -3.274 0z"/><path d="M12 16h.01"/></symbol>
+  <symbol id="i-list" viewBox="0 0 24 24"><path d="M3.5 5.5l1.5 1.5l2.5 -2.5"/><path d="M3.5 11.5l1.5 1.5l2.5 -2.5"/><path d="M3.5 17.5l1.5 1.5l2.5 -2.5"/><path d="M11 6l9 0"/><path d="M11 12l9 0"/><path d="M11 18l9 0"/></symbol>
+  <symbol id="i-cloud" viewBox="0 0 24 24"><path d="M7 18a4.6 4.4 0 0 1 0 -9a5 4.5 0 0 1 11 2h1a3.5 3.5 0 0 1 0 7h-1"/><path d="M9 15l3 -3l3 3"/><path d="M12 12l0 9"/></symbol>
+  <symbol id="i-git" viewBox="0 0 24 24"><path d="M16 12m-1 0a1 1 0 1 0 2 0a1 1 0 1 0 -2 0"/><path d="M12 8m-1 0a1 1 0 1 0 2 0a1 1 0 1 0 -2 0"/><path d="M12 16m-1 0a1 1 0 1 0 2 0a1 1 0 1 0 -2 0"/><path d="M12 15v-6"/><path d="M15 11l-2 -2"/><path d="M11 7l-1.9 -1.9"/><path d="M13.446 2.6l7.955 7.954a2.045 2.045 0 0 1 0 2.892l-7.955 7.955a2.045 2.045 0 0 1 -2.892 0l-7.955 -7.955a2.045 2.045 0 0 1 0 -2.892l7.955 -7.955a2.045 2.045 0 0 1 2.892 0z"/></symbol>
+  <symbol id="i-external" viewBox="0 0 24 24"><path d="M12 6h-6a2 2 0 0 0 -2 2v10a2 2 0 0 0 2 2h10a2 2 0 0 0 2 -2v-6"/><path d="M11 13l9 -9"/><path d="M15 4h5v5"/></symbol>
+  <symbol id="i-power" viewBox="0 0 24 24"><path d="M7 6a7.75 7.75 0 1 0 10 0"/><path d="M12 4l0 8"/></symbol>
+</svg>
+
+<div class="wrap">
+  <header class="top">
+    <div class="brand">
+      <div class="tile"><svg class="ico"><use href="#i-cube"/></svg></div>
+      <div><h1>Vynl 3D</h1><p>Launcher</p></div>
+    </div>
+    <div class="pills">
+      <span class="pill" id="version-pill" hidden></span>
+      <span class="pill" id="helper-pill"><span class="dot" id="helper-dot"></span><span id="helper-text">Connecting…</span></span>
+    </div>
+  </header>
+
+  <div class="banner" id="banner" role="alert" hidden>
+    <svg class="ico"><use href="#i-alert"/></svg>
+    <div><strong id="banner-title"></strong><span id="banner-text"></span></div>
+  </div>
+
+  <main>
+    <section class="card hero">
+      <div>
+        <h2>Building outlines from scans, then stickers and textures on the 3D buildings.</h2>
+        <p class="lead">Open a LAS, BIN or OBJ file, find the building outlines, build the 3D model and decorate its walls.</p>
+        <div class="actions">
+          <button class="btn primary big" id="start" type="button"><svg class="ico"><use href="#i-play"/></svg><span id="start-label">Start Vynl 3D</span></button>
+          <button class="btn big" id="open" type="button"><svg class="ico"><use href="#i-folder"/></svg>Open a file…</button>
+        </div>
+        <div class="app-status" id="app-status" role="status" aria-live="polite"></div>
+        <div id="app-alert"></div>
+      </div>
+      <svg class="hero-art" viewBox="40 52 175 152" role="img" aria-label="A scanned building turned into a 3D block with a sticker on its wall">
+        <g fill="var(--art-dots)">
+          <circle cx="52" cy="160" r="1.6"/><circle cx="64" cy="172" r="1.6"/><circle cx="80" cy="182" r="1.6"/>
+          <circle cx="98" cy="190" r="1.6"/><circle cx="120" cy="198" r="1.6"/><circle cx="150" cy="190" r="1.6"/>
+          <circle cx="172" cy="178" r="1.6"/><circle cx="192" cy="168" r="1.6"/><circle cx="204" cy="156" r="1.6"/>
+          <circle cx="200" cy="140" r="1.6"/><circle cx="58" cy="146" r="1.6"/><circle cx="110" cy="200" r="1.6"/>
+          <circle cx="182" cy="182" r="1.6"/><circle cx="72" cy="184" r="1.6"/><circle cx="140" cy="200" r="1.6"/>
+        </g>
+        <polygon points="110,111.6 197.3,162 134.2,198.4 47,148" fill="none" stroke="var(--accent)" stroke-width="1.4"
+                 stroke-dasharray="4 3" stroke-linejoin="round"/>
+        <g stroke="var(--accent)" stroke-width="1.6" stroke-linejoin="round">
+          <polygon points="61.5,148 134.2,190 134.2,134 61.5,92" fill="var(--art-left)"/>
+          <polygon points="182.7,162 134.2,190 134.2,134 182.7,106" fill="var(--art-right)"/>
+          <polygon points="110,64 182.7,106 134.2,134 61.5,92" fill="var(--art-top)"/>
+        </g>
+        <g fill="var(--card)" stroke="var(--accent)" stroke-width="1.2" stroke-linejoin="round">
+          <polygon points="173,145.2 163.3,150.8 163.3,134 173,128.4"/>
+          <polygon points="153.6,156.4 143.9,162 143.9,145.2 153.6,139.6"/>
+        </g>
+        <polygon points="79.7,141.7 110,159.2 110,136.8 79.7,119.3" fill="var(--art-sticker)"/>
+        <g stroke="#fff" stroke-width="2" stroke-linecap="round" opacity=".9">
+          <line x1="86" y1="129" x2="103" y2="139"/><line x1="86" y1="136" x2="98" y2="143"/>
+        </g>
+      </svg>
+    </section>
+
+    <div class="grid2">
+      <section class="card">
+        <div class="card-head"><h3>Recent files</h3><span class="muted small" id="recent-note"></span></div>
+        <ul class="rows" id="recent"></ul>
+      </section>
+      <section class="card">
+        <div class="card-head"><h3>Try the demo data</h3><span class="muted small">Made on this PC</span></div>
+        <ul class="rows" id="demos"></ul>
+      </section>
+    </div>
+
+    <section class="card">
+      <div class="card-head"><h3>Checks</h3><span class="muted small">Make sure Vynl 3D works on this computer</span></div>
+      <div id="checks"></div>
+    </section>
+
+    <div class="grid2">
+      <section class="card">
+        <div class="card-head"><h3>Testing</h3></div>
+        <div id="testing"></div>
+      </section>
+      <section class="card">
+        <div class="card-head"><h3>GitHub</h3></div>
+        <div id="github"></div>
+      </section>
+    </div>
+  </main>
+
+  <footer>
+    <span>This page talks only to a small helper on this computer (127.0.0.1). The helper stops when you close this page.</span>
+    <button class="btn ghost" id="quit" type="button"><svg class="ico"><use href="#i-power"/></svg>Close launcher</button>
+  </footer>
+</div>
+
+<script>
+"use strict";
+const NS = "http://www.w3.org/2000/svg";
+const TOKEN_KEY = "vynl3d-launcher-token";
+const $ = (id) => document.getElementById(id);
+
+const query = new URLSearchParams(location.search);
+let token = query.get("t") || sessionStorage.getItem(TOKEN_KEY) || "";
+if (query.get("t")) {
+  sessionStorage.setItem(TOKEN_KEY, token);
+  history.replaceState(null, "", location.pathname);  // keep the token out of the address bar
+}
+
+let state = null;
+let online = false;
+let closed = false;
+let pollTimer = 0;
+let pendingUntil = 0;
+const painted = {};
+let shot = { finished: null, url: null };
+
+// ------------------------------------------------------------------ small helpers
+function icon(name) {
+  const s = document.createElementNS(NS, "svg");
+  s.setAttribute("class", "ico");
+  s.setAttribute("aria-hidden", "true");
+  const u = document.createElementNS(NS, "use");
+  u.setAttribute("href", "#i-" + name);
+  s.appendChild(u);
+  return s;
+}
+
+function h(tag, attrs, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v == null || v === false) continue;
+    if (k === "class") e.className = v;
+    else if (k === "text") e.textContent = v;
+    else if (k.startsWith("on")) e.addEventListener(k.slice(2), v);
+    else e.setAttribute(k, v === true ? "" : v);
+  }
+  for (const kid of kids.flat()) {
+    if (kid == null || kid === false) continue;
+    e.append(kid instanceof Node ? kid : document.createTextNode(String(kid)));
+  }
+  return e;
+}
+
+function paint(id, data, fn) {  // re-draw a section only when its data changed
+  const key = JSON.stringify(data);
+  if (painted[id] === key) return;
+  painted[id] = key;
+  fn();
+}
+
+function ago(seconds) {
+  const d = Date.now() / 1000 - seconds;
+  if (d < 45) return "just now";
+  if (d < 3600) return Math.round(d / 60) + " min ago";
+  if (d < 86400) return Math.round(d / 3600) + " h ago";
+  return new Date(seconds * 1000).toLocaleDateString(undefined, { day: "numeric", month: "short" });
+}
+
+function localTime(text) {  // "2026-12-03 11:58:02" from the sync log -> seconds
+  const t = Date.parse(text.replace(" ", "T"));
+  return isNaN(t) ? null : t / 1000;
+}
+
+function size(bytes) {
+  if (bytes == null) return "";
+  if (bytes >= 1e9) return (bytes / 1e9).toFixed(1) + " GB";
+  if (bytes >= 1e6) return (bytes / 1e6).toFixed(1) + " MB";
+  return Math.max(1, Math.round(bytes / 1e3)) + " KB";
+}
+
+function spinner() { return h("span", { class: "spin", "aria-hidden": "true" }); }
+
+function logBox(lines, label) {
+  if (!lines || !lines.length) return null;
+  return h("details", {}, h("summary", { text: label || "Show details" }), h("pre", { class: "log", text: lines.join("\n") }));
+}
+
+// ------------------------------------------------------------------ talking to the helper
+async function api(path, body) {
+  const opts = { headers: { "X-Vynl-Token": token }, cache: "no-store" };
+  if (body !== undefined) {
+    opts.method = "POST";
+    opts.headers["Content-Type"] = "application/json";
+    opts.body = JSON.stringify(body);
+  }
+  const r = await fetch(path, opts);
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) {
+    const err = new Error(data.error || r.statusText);
+    err.status = r.status;
+    throw err;
+  }
+  return data;
+}
+
+function showBanner(title, text) {
+  $("banner-title").textContent = title;
+  $("banner-text").textContent = text;
+  $("banner").hidden = false;
+}
+
+function setOnline(yes, why) {
+  online = yes;
+  document.body.classList.toggle("offline", !yes);
+  $("helper-dot").className = "dot" + (yes ? " on" : "");
+  $("helper-text").textContent = yes ? "Helper running" : "Helper stopped";
+  if (yes) { $("banner").hidden = true; return; }
+  if (why === "file") {
+    showBanner("Open this page with “Vynl 3D Launcher”",
+      "A web page can't start programs by itself. Double-click “Vynl 3D Launcher” in the Vynl 3D folder; it opens this page with a small helper that starts the app.");
+  } else if (why === "stale") {
+    showBanner("This page is from an earlier launcher",
+      "Double-click “Vynl 3D Launcher” in the Vynl 3D folder to open a fresh page.");
+  } else if (why === "closed") {
+    showBanner("The launcher is closed", "You can close this tab. Double-click “Vynl 3D Launcher” to open it again.");
+  } else {
+    showBanner("The launcher helper isn't running",
+      "Double-click “Vynl 3D Launcher” in the Vynl 3D folder to start it again.");
+  }
+}
+
+function isBusy(s) {
+  if (!s) return false;
+  return !!s.busy || Object.values(s.tasks).some((t) => t.state === "running") ||
+    s.app.runs.some((r) => r.running && !r.window) || Date.now() < pendingUntil;
+}
+
+async function poll() {
+  clearTimeout(pollTimer);
+  if (closed) return;
+  try {
+    const s = await api("/api/status");
+    state = s;
+    setOnline(true);
+    render(s);
+  } catch (e) {
+    setOnline(false, e.status === 403 ? "stale" : "down");
+  }
+  pollTimer = setTimeout(poll, document.hidden ? 15000 : isBusy(state) ? 700 : 2000);
+}
+
+async function act(path, body, button) {
+  if (button) button.disabled = true;
+  try {
+    await api(path, body);
+  } catch (e) {
+    const box = $("app-alert");
+    box.replaceChildren(h("div", { class: "alert" }, h("strong", { text: "That didn't work" }), e.message));
+    painted.alert = null;
+  } finally {
+    setTimeout(() => { if (button) button.disabled = false; }, 1200);
+    poll();
+  }
+}
+
+function launch(body, button) {
+  pendingUntil = Date.now() + 3000;
+  renderApp(state || { app: { runs: [] }, busy: "", error: "" }, true);
+  act("/api/launch", body, button);
+}
+
+// ------------------------------------------------------------------ drawing the page
+function render(s) {
+  if (s.theme === "dark" || s.theme === "light") document.documentElement.dataset.theme = s.theme;
+  renderTop(s);
+  renderApp(s);
+  renderRecent(s);
+  renderDemos(s);
+  renderChecks(s);
+  renderTesting(s);
+  renderGitHub(s);
+}
+
+function renderTop(s) {
+  const pill = $("version-pill");
+  if (!s.version) { pill.hidden = true; return; }
+  pill.hidden = false;
+  pill.replaceChildren(icon("git"), "Version " + s.version.commit);
+  pill.title = s.version.subject;
+}
+
+function renderApp(s, force) {
+  const runs = s.app.runs;
+  const running = runs.filter((r) => r.running);
+  const starting = running.filter((r) => !r.window);
+  const pending = Date.now() < pendingUntil;
+  $("start-label").textContent = running.length ? "Open another window" : "Start Vynl 3D";
+
+  const status = $("app-status");
+  const data = { busy: s.busy, starting: starting.length, running: running.map((r) => [r.pid, r.name, r.in_front]), pending };
+  paint("status", force ? Math.random() : data, () => {
+    status.className = "app-status";
+    if (s.busy) {
+      status.replaceChildren(spinner(), s.busy);
+    } else if (starting.length || (pending && !running.length)) {
+      status.replaceChildren(spinner(), "Starting Vynl 3D… the window opens in a few seconds.");
+    } else if (running.length) {
+      status.className = "app-status on";
+      const names = running.map((r) => r.name).filter(Boolean);
+      let text = running.length > 1 ? `Vynl 3D is open (${running.length} windows)` : "Vynl 3D is open";
+      if (names.length) text += " · " + names.join(", ");
+      if (running.some((r) => r.in_front === false)) text += ". If you can't see it, click it on the taskbar.";
+      status.replaceChildren(h("span", { class: "dot on" }), text);
+    } else {
+      status.replaceChildren(h("span", { class: "dot" }), "Not running.");
+    }
+  });
+
+  const last = runs[runs.length - 1];
+  const crashed = last && !last.running && last.exit_code !== 0 && last.exit_code != null ? last : null;
+  paint("alert", { error: s.error, crashed: crashed && crashed.pid }, () => {
+    const box = $("app-alert");
+    if (s.error) {
+      box.replaceChildren(h("div", { class: "alert" }, h("strong", { text: "Something went wrong" }), s.error));
+    } else if (crashed) {
+      const text = (crashed.log || []).join("\n");
+      box.replaceChildren(h("div", { class: "alert" },
+        h("strong", { text: `Vynl 3D closed with an error (code ${crashed.exit_code})` }),
+        "Send the details below to whoever looks after the app.",
+        logBox(crashed.log, "Show the error"),
+        text ? h("button", { class: "btn", type: "button", onclick: (e) => copyText(text, e.currentTarget) }, "Copy error") : null));
+    } else {
+      box.replaceChildren();
+    }
+  });
+}
+
+async function copyText(text, button) {
+  try {
+    await navigator.clipboard.writeText(text);
+    button.textContent = "Copied";
+  } catch {
+    button.textContent = "Couldn't copy";
+  }
+}
+
+function renderRecent(s) {
+  paint("recent", s.recent, () => {
+    const list = $("recent");
+    $("recent-note").textContent = s.recent.length ? "Click to open" : "";
+    if (!s.recent.length) {
+      const why = s.setup.missing.includes("PySide6") ? "Install the missing parts below to see your recent files."
+        : "Files you open in Vynl 3D show up here.";
+      list.replaceChildren(h("li", { class: "empty", text: why }));
+      return;
+    }
+    list.replaceChildren(...s.recent.map((f) => h("li", {},
+      h("button", {
+        class: "row", type: "button", disabled: !f.exists, title: f.path,
+        onclick: (e) => launch({ file: f.path }, e.currentTarget),
+      },
+        h("span", { class: "tile" }, icon(f.kind === "Vynl project" ? "cube" : /point|scan|points/i.test(f.kind) ? "dots" : "file")),
+        h("span", { style: "min-width:0" }, h("div", { class: "name", text: f.name }), h("div", { class: "sub", text: f.folder })),
+        h("span", { class: "side" }, f.exists ? [f.kind, h("br"), size(f.size)] : "Not found")))));
+  });
+}
+
+function renderDemos(s) {
+  paint("demos", s.demos, () => {
+    $("demos").replaceChildren(...s.demos.map((d) => h("li", {},
+      h("button", { class: "row", type: "button", onclick: (e) => launch({ demo: d.kind }, e.currentTarget) },
+        h("span", { class: "tile" }, icon(d.kind === "obj" ? "cube" : "dots")),
+        h("span", { style: "min-width:0" },
+          h("div", { class: "name" }, d.title + " ", h("span", { class: "chip", text: d.file })),
+          h("div", { class: "sub", text: d.about })),
+        h("span", { class: "side go", text: "Open" })))));
+  });
+}
+
+function checkRow(id, opts) {
+  // opts: title, about, state (ok|bad|run|idle), result, resultClass, button, extra[]
+  const stateIcon = { ok: icon("check"), bad: icon("x"), run: spinner(), idle: icon("minus") }[opts.state || "idle"];
+  return h("div", { class: "check", id },
+    h("span", { class: "state " + (opts.state || "") }, stateIcon),
+    h("div", { style: "min-width:0" },
+      h("h4", { text: opts.title }),
+      h("div", { class: "about small", text: opts.about }),
+      opts.result ? h("div", { class: "result " + (opts.resultClass || ""), text: opts.result }) : null,
+      ...(opts.extra || [])),
+    opts.button || h("span"));
+}
+
+function taskButton(name, label, disabled) {
+  return h("button", { class: "btn", type: "button", disabled, onclick: (e) => act("/api/run", { task: name }, e.currentTarget) }, label);
+}
+
+function taskView(t) {
+  if (t.state === "running") {
+    const secs = Math.round(Date.now() / 1000 - t.started);
+    const lastLine = t.output.length ? " · " + t.output[t.output.length - 1] : "";
+    return { state: "run", result: `Running for ${secs} s${lastLine}`, resultClass: "run" };
+  }
+  if (t.state === "passed") return { state: "ok", result: `${t.summary} · ${ago(t.finished)}`, resultClass: "ok" };
+  if (t.state === "failed") return { state: "bad", result: `${t.summary} · ${ago(t.finished)}`, resultClass: "bad",
+    extra: [logBox(t.output, "Show the output")] };
+  return { state: "idle" };
+}
+
+function renderChecks(s) {
+  const T = s.tasks;
+  const tick = Object.values(T).some((t) => t.state === "running") ? Math.floor(Date.now() / 1000) : 0;
+  paint("checks", { setup: s.setup, T, tick, minute: Math.floor(Date.now() / 60000) }, () => {
+    const setup = s.setup;
+    const install = taskView(T.install);
+    let setupRow;
+    if (T.install.state === "running") {
+      setupRow = checkRow("chk-setup", { title: "Setup", about: "Installing the parts Vynl 3D needs (this can take a few minutes).", ...install });
+    } else if (setup.ok) {
+      setupRow = checkRow("chk-setup", { title: "Setup", state: "ok", about: `Python ${setup.python}`,
+        result: `All ${setup.count} parts Vynl 3D needs are installed`, resultClass: "ok" });
+    } else {
+      setupRow = checkRow("chk-setup", { title: "Setup", state: "bad", about: `Python ${setup.python}`,
+        result: "Missing: " + setup.missing.join(", "), resultClass: "bad",
+        extra: T.install.state === "failed" ? [logBox(T.install.output, "Show what went wrong")] : [],
+        button: taskButton("install", "Install missing parts") });
+    }
+
+    const selfView = taskView(T.selftest);
+    const selfExtra = selfView.extra || [];
+    if (T.selftest.state === "running") {
+      selfExtra.push(h("div", { class: "small muted", text: "Leave the Vynl 3D window alone until it closes by itself." }));
+    }
+    if (T.selftest.state === "passed" && s.selftest_png) {
+      const img = h("img", { class: "shot", id: "shot", alt: "Screenshot of Vynl 3D at the end of the self-test",
+        title: "Click to see it full size", onclick: () => shot.url && window.open(shot.url, "_blank") });
+      if (shot.url && shot.finished === T.selftest.finished) img.src = shot.url;
+      selfExtra.push(img);
+      loadShot(T.selftest.finished);
+    }
+    const selfRow = checkRow("chk-selftest", { title: "Window self-test",
+      about: "Opens Vynl 3D and clicks through every step on the demo data by itself (about a minute).",
+      ...selfView, extra: selfExtra,
+      button: taskButton("selftest", T.selftest.state === "idle" ? "Run self-test" : "Run again",
+        T.selftest.state === "running" || !setup.ok) });
+
+    const tests = taskView(T.tests);
+    const testRow = checkRow("chk-tests", { title: "Unit tests",
+      about: "Checks outline finding, stickers, saving, export and GitHub sync (about a minute).",
+      ...tests,
+      button: taskButton("tests", T.tests.state === "idle" ? "Run tests" : "Run again",
+        T.tests.state === "running" || !setup.ok) });
+
+    $("checks").replaceChildren(setupRow, selfRow, testRow);
+  });
+}
+
+async function loadShot(finished) {
+  if (shot.finished === finished && shot.url) return;
+  shot.finished = finished;
+  try {
+    const r = await fetch("/api/selftest.png?v=" + finished, { headers: { "X-Vynl-Token": token }, cache: "no-store" });
+    if (!r.ok) return;
+    const blob = await r.blob();
+    if (shot.url) URL.revokeObjectURL(shot.url);
+    shot.url = URL.createObjectURL(blob);
+    const img = $("shot");
+    if (img) img.src = shot.url;
+  } catch { /* the screenshot is a nice extra */ }
+}
+
+function safeLink(url, text) {
+  if (!/^https:\/\//.test(url || "")) return null;
+  return h("a", { href: url, target: "_blank", rel: "noopener noreferrer" }, text, icon("external"));
+}
+
+function renderTesting(s) {
+  paint("testing", [s.checklist, s.online_checklist], () => {
+    const items = [];
+    items.push(h("div", { class: "line-item" },
+      h("span", { class: "tile" }, icon("list")),
+      h("div", { class: "body" },
+        h("div", { class: "title", text: "Tester checklist" }),
+        h("div", { class: "small muted", text: "40 short tests to click through, with Pass / Fail / Skip and notes. Answers stay in this browser; use Download results to send them." }),
+        h("div", { class: "links" },
+          s.checklist ? h("a", { href: "/checklist", target: "_blank", rel: "noopener" }, "Open the checklist", icon("external")) : null,
+          safeLink(s.online_checklist, "Online copy to share with testers")))));
+    $("testing").replaceChildren(...items);
+  });
+}
+
+function renderGitHub(s) {
+  const minute = Math.floor(Date.now() / 60000);
+  paint("github", [s.sync, s.version, minute], () => {
+    const sync = s.sync, v = s.version;
+    const items = [];
+    let line;
+    if (!sync.enabled) {
+      line = [h("span", { class: "dot" }), "Auto-sync isn't set up on this computer."];
+    } else if (sync.paused) {
+      line = [h("span", { class: "dot bad" }), "Auto-sync is paused"];
+    } else {
+      line = [h("span", { class: "dot on" }), "Auto-sync is on (every 5 minutes)"];
+    }
+    const lastOk = sync.last_ok;
+    const okWhen = lastOk && localTime(lastOk.time);
+    items.push(h("div", { class: "line-item" },
+      h("span", { class: "tile" }, icon("cloud")),
+      h("div", { class: "body" },
+        h("div", { class: "title status-line" }, ...line),
+        lastOk ? h("div", { class: "small muted", text: `Last upload ${okWhen ? ago(okWhen) : lastOk.time}: ${lastOk.message}` }) : null,
+        sync.paused && sync.note ? h("details", { open: true }, h("summary", { text: "Why it paused" }), h("pre", { class: "log", text: sync.note })) : null,
+        v && v.changed ? h("div", { class: "small muted", text: `${v.changed} changed file${v.changed > 1 ? "s" : ""} waiting for the next sync.` }) : null)));
+    if (v) {
+      items.push(h("div", { class: "line-item" },
+        h("span", { class: "tile" }, icon("git")),
+        h("div", { class: "body" },
+          h("div", { class: "title" }, "This copy ", h("span", { class: "chip", text: v.commit })),
+          h("div", { class: "small muted", text: `${v.subject} · ${v.author}, ${ago(v.time)}` }),
+          v.remotes.length ? h("div", { class: "links" }, ...v.remotes.map((r) =>
+            safeLink(r.url, r.url.replace("https://github.com/", "")))) : null)));
+    }
+    $("github").replaceChildren(...items);
+  });
+}
+
+// ------------------------------------------------------------------ buttons and start-up
+$("start").addEventListener("click", (e) => launch({}, e.currentTarget));
+$("open").addEventListener("click", (e) => launch({ open: true }, e.currentTarget));
+$("quit").addEventListener("click", async (e) => {
+  e.currentTarget.disabled = true;
+  try { await api("/api/quit", {}); } catch { /* already gone */ }
+  closed = true;
+  clearTimeout(pollTimer);
+  setOnline(false, "closed");
+});
+document.addEventListener("visibilitychange", () => { if (!document.hidden && !closed) poll(); });
+window.addEventListener("pageshow", (e) => { if (e.persisted && !closed) poll(); });
+window.addEventListener("pagehide", () => {
+  if (online && token) navigator.sendBeacon("/api/bye?t=" + encodeURIComponent(token));
+});
+
+if (window.matchMedia && matchMedia("(prefers-color-scheme: dark)").matches) document.documentElement.dataset.theme = "dark";
+if (location.protocol === "file:") {
+  closed = true;
+  setOnline(false, "file");
+} else {
+  poll();
+}
+</script>
+</body>
+</html>

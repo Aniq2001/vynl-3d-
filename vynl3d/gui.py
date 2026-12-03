@@ -3887,4 +3887,6 @@ def main(argv=None) -> int:
             win.open_project(str(p))
         elif p.suffix.lower() in SUPPORTED_EXTS:
             win.open_data(str(p))
+    if "--open" in argv[1:]:  # the launcher's "Open a file..." button
+        QtCore.QTimer.singleShot(0, win.open_data)
     return app.exec()

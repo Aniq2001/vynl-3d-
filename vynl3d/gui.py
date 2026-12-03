@@ -77,6 +77,24 @@ TOOLS = [
     ("move", "Move sticker", "J", "Drag a sticker along the walls · or click where the selected sticker should go"),
 ]
 STEP_HINTS.update({mode: tip for mode, _label, _key, tip in TOOLS})
+VIEW_KINDS = {  # direction from the model to the camera, and the screen's up direction
+    "3D": ((1.0, 1.0, 1.0), (0, 0, 1)),
+    "Top": ((0.0, 0.0, 1.0), (0, 1, 0)),
+    "Front": ((0.0, -1.0, 0.0), (0, 0, 1)),
+    "Back": ((0.0, 1.0, 0.0), (0, 0, 1)),
+    "Left": ((-1.0, 0.0, 0.0), (0, 0, 1)),
+    "Right": ((1.0, 0.0, 0.0), (0, 0, 1)),
+}
+DEFAULT_EXTRA_VIEWS = ["Top", "Front", "Right"]
+
+
+class _View:
+    """One of the side-by-side views: a VTK renderer with its own camera and view direction."""
+
+    def __init__(self, renderer, kind):
+        self.renderer, self.kind, self.fitted = renderer, kind, False
+
+
 DRAG_TOOLS = {"move", "pushpull", "movebld", "rotatebld"}
 MODEL_TOOLS = {"pushpull", "movebld", "rotatebld", "paint", "place", "move"}  # need 3D blocks / a mesh
 
@@ -286,6 +304,10 @@ class MainWindow(QtWidgets.QMainWindow):
         self.model_actors = []
         self.model_objs = []  # SceneObjects behind model_actors (for picking buildings)
         self.sticker_actors = {}
+        self.hidden_ids = set()  # buildings hidden with the scene tree's tick boxes
+        self._tree_busy = False
+        self.extra_views = []
+        self.view_count_actions = {}
         self.points_actor = None
         self.outline_actor = None
         self.highlight_actor = None
@@ -295,12 +317,21 @@ class MainWindow(QtWidgets.QMainWindow):
         central = QtWidgets.QWidget()
         lay = QtWidgets.QVBoxLayout(central)
         lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(0)
+        self.view_bar = QtWidgets.QWidget()
+        self.view_bar.setFixedHeight(30)
+        self.view_bar_layout = QtWidgets.QHBoxLayout(self.view_bar)
+        self.view_bar_layout.setContentsMargins(0, 0, 0, 0)
+        self.view_bar_layout.setSpacing(2)
+        lay.addWidget(self.view_bar)
         self.plotter = QtInteractor(central)
         lay.addWidget(self.plotter.interactor)
         self.setCentralWidget(central)
 
+        self._tree_timer = QtCore.QTimer(self, singleShot=True, interval=60, timeout=self._refresh_scene_tree)
         self._setup_plotter()
         self._build_panel()
+        self._build_scene_dock()
         self._build_toolbar()
         self._build_menu()
         self.progress = QtWidgets.QProgressBar(maximumWidth=160)
@@ -315,6 +346,12 @@ class MainWindow(QtWidgets.QMainWindow):
         self._edit_timer = QtCore.QTimer(self, interval=200, timeout=self._update_edit_actions)
         self._edit_timer.start()
         self._update_edit_actions()
+        self.bld_list.itemSelectionChanged.connect(self._select_tree_from_lists)
+        self.placed_list.currentRowChanged.connect(self._select_tree_from_lists)
+        self.scene_dock.dockLocationChanged.connect(self._sync_panel_actions)
+        self.dock.dockLocationChanged.connect(self._sync_panel_actions)
+        self._sync_panel_actions()
+        self._build_view_bar()
 
     def _update_edit_actions(self):
         idle = self._drag is None
@@ -329,6 +366,10 @@ class MainWindow(QtWidgets.QMainWindow):
         p.add_axes()
         p.enable_depth_peeling(number_of_peels=6)
         vtk.vtkMapper.SetResolveCoincidentTopologyToPolygonOffset()
+        self.main_view = _View(p.renderer, "3D")
+        self.main_view.fitted = True
+        self.order = [self.main_view]
+        p.renderer.AddObserver("StartEvent", self._sync_view_props)
         self.picker = vtk.vtkCellPicker()
         self.picker.SetTolerance(0.0005)
         self.picker.PickFromListOn()
@@ -749,7 +790,32 @@ class MainWindow(QtWidgets.QMainWindow):
             m.addAction(self.tool_actions[mode])
         m = mb.addMenu("&View")
         m.addAction("Reset view", self.reset_view, QtGui.QKeySequence(Qt.Key_Home))
-        m.addAction("Top view", lambda: (self.plotter.view_xy(), self.plotter.render()), "V")
+        m.addAction("Top view", lambda: self._set_view_kind(self.main_view, "Top"), "V")
+        views = m.addMenu("Split view")
+        vg = QtGui.QActionGroup(self)
+        for n, label in ((1, "One view"), (2, "Two views side by side"), (3, "Three views side by side")):
+            act = QtGui.QAction(label, self, checkable=True, shortcut=QtGui.QKeySequence(f"Ctrl+{n}"))
+            act.triggered.connect(lambda _=False, n=n: self.set_view_count(n))
+            vg.addAction(act)
+            views.addAction(act)
+            self.view_count_actions[n] = act
+        self.view_count_actions[1].setChecked(True)
+        panels = m.addMenu("Panels")
+        self.scene_side_actions, self.workflow_side_actions = {}, {}
+        for dock, title, acts in ((self.scene_dock, "Scene tree", self.scene_side_actions),
+                                  (self.dock, "Workflow panel", self.workflow_side_actions)):
+            g = QtGui.QActionGroup(self)
+            for side in ("left", "right"):
+                act = QtGui.QAction(f"{title} on the {side}", self, checkable=True)
+                act.triggered.connect(lambda _=False, d=dock, s=side: self.set_panel_side(d, s))
+                g.addAction(act)
+                panels.addAction(act)
+                acts[side] = act
+            panels.addSeparator()
+        panels.addAction("Swap left and right", self.swap_panels)
+        panels.addSeparator()
+        panels.addAction(self.scene_dock.toggleViewAction())
+        panels.addAction(self.dock.toggleViewAction())
         m.addAction("Toggle points", lambda: self.show_points.toggle(), "P")
         m.addAction("Toggle outlines", lambda: self.show_outlines.toggle(), "O")
         self.show_ground = QtGui.QAction("Ground and grid", self, checkable=True, checked=True)
@@ -926,6 +992,7 @@ class MainWindow(QtWidgets.QMainWindow):
         for name in ("ground", "grid", "dims", "preview", "preview_label", "shadows"):
             self.plotter.remove_actor(name, render=False)
         self.points_actor = self.outline_actor = self.highlight_actor = None
+        self.hidden_ids = set()
         self.model_actors = []
         self.model_objs = []
         self.sticker_actors = {}
@@ -971,7 +1038,7 @@ class MainWindow(QtWidgets.QMainWindow):
         for a in self.model_actors:
             self.plotter.remove_actor(a, render=False)
         self.model_actors = []
-        self.model_objs = self.project.model_objects()
+        self.model_objs = self.project.model_objects(hidden=self.hidden_ids)
         for i, o in enumerate(self.model_objs):
             mesh = poly_mesh(o.vertices, o.faces, o.uv if o.image is not None else None)
             common = dict(name=f"model_{i}", reset_camera=False, smooth_shading=False, ambient=0.25, diffuse=0.85)
@@ -984,6 +1051,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.render_ground(render=False)
         self.render_shadows(render=False)
         self.plotter.render()
+        self._tree_timer.start()
 
     def render_ground(self, render=True):
         """Ground plane + 5 m grid under the model (hidden while scan points are shown)."""
@@ -1073,7 +1141,7 @@ class MainWindow(QtWidgets.QMainWindow):
         key = id(st)
         if key in self.sticker_actors:
             self.plotter.remove_actor(self.sticker_actors.pop(key), render=False)
-        if st.decal is None or len(st.decal.faces) == 0:
+        if st.decal is None or len(st.decal.faces) == 0 or st.building_id in self.hidden_ids:
             return
         mesh = poly_mesh(st.decal.vertices, st.decal.faces, st.decal.uv)
         actor = self.plotter.add_mesh(mesh, texture=make_texture(st.image, False), color="white",
@@ -1100,9 +1168,370 @@ class MainWindow(QtWidgets.QMainWindow):
         self.render_stickers()
 
     def reset_view(self):
-        self.plotter.reset_camera()
-        self.plotter.view_isometric()
+        """Fit every visible view to the model (keeping each view's direction)."""
+        for v in self.order:
+            self._fit_view(v)
         self.plotter.render()
+
+    # ------------------------------------------------------------------ split views
+    # One render window, split into side-by-side viewports. Every view shows the same actors
+    # (mirrored from the main view before each frame) through its own camera.
+    def _new_view_renderer(self):
+        r = vtk.vtkRenderer()
+        r.GradientBackgroundOn()
+        r.SetBackground(0x1D / 255, 0x21 / 255, 0x27 / 255)
+        r.SetBackground2(0x46 / 255, 0x50 / 255, 0x61 / 255)
+        r.SetUseDepthPeeling(True)
+        r.SetMaximumNumberOfPeels(6)
+        return r
+
+    def set_view_count(self, n):
+        """Show 1, 2 or 3 views side by side."""
+        n = max(1, min(3, int(n)))
+        while len(self.extra_views) < n - 1:
+            self.extra_views.append(_View(self._new_view_renderer(), DEFAULT_EXTRA_VIEWS[len(self.extra_views)]))
+        keep = self.extra_views[: n - 1]
+        order = [v for v in self.order if v is self.main_view or any(v is k for k in keep)]
+        order += [v for v in keep if not any(v is o for o in order)]
+        ren_win = self.plotter.ren_win
+        for v in self.extra_views:
+            shown = any(v is o for o in order)
+            if shown and not ren_win.HasRenderer(v.renderer):
+                ren_win.AddRenderer(v.renderer)
+            elif not shown and ren_win.HasRenderer(v.renderer):
+                ren_win.RemoveRenderer(v.renderer)
+        self.order = order
+        self._apply_viewports()
+        self._build_view_bar()
+        self._sync_view_props()
+        for v in order:
+            if not v.fitted:
+                self._fit_view(v)
+        if n in self.view_count_actions:
+            self.view_count_actions[n].setChecked(True)
+        self.plotter.render()
+
+    def _apply_viewports(self):
+        n, gap = len(self.order), 0.0015
+        for i, v in enumerate(self.order):
+            v.renderer.SetViewport(i / n + (gap if i else 0.0), 0.0, (i + 1) / n - (gap if i < n - 1 else 0.0), 1.0)
+
+    def move_view(self, index, step):
+        """Swap a view with its neighbour on the left (step -1) or right (+1)."""
+        j = index + step
+        if 0 <= index < len(self.order) and 0 <= j < len(self.order):
+            self.order[index], self.order[j] = self.order[j], self.order[index]
+            self._apply_viewports()
+            self._build_view_bar()
+            self.plotter.render()
+
+    def _set_view_kind(self, view, kind):
+        view.kind = kind
+        self._fit_view(view)
+        self._build_view_bar()
+        self.plotter.render()
+
+    def _build_view_bar(self):
+        while self.view_bar_layout.count():
+            w = self.view_bar_layout.takeAt(0).widget()
+            if w is not None:
+                w.deleteLater()
+        n = len(self.order)
+        for i, v in enumerate(self.order):
+            seg = QtWidgets.QFrame()
+            seg.setStyleSheet("QFrame { background: #2b2f38; } QToolButton { padding: 0 6px; }")
+            h = QtWidgets.QHBoxLayout(seg)
+            h.setContentsMargins(6, 1, 4, 1)
+            h.setSpacing(2)
+            combo = QtWidgets.QComboBox()
+            combo.addItems(list(VIEW_KINDS))
+            combo.setCurrentText(v.kind)
+            combo.setToolTip("What this view looks at")
+            combo.currentTextChanged.connect(lambda k, v=v: self._set_view_kind(v, k))
+            h.addWidget(combo)
+            h.addStretch(1)
+            for text, step, tip in (("◀", -1, "Move this view to the left"), ("▶", 1, "Move this view to the right")):
+                b = QtWidgets.QToolButton(text=text, toolTip=tip)
+                b.setEnabled(0 <= i + step < n)
+                b.clicked.connect(lambda _=False, i=i, s=step: self.move_view(i, s))
+                h.addWidget(b)
+            fit = QtWidgets.QToolButton(text="Fit", toolTip="Fit the model in this view")
+            fit.clicked.connect(lambda _=False, v=v: (self._fit_view(v), self.plotter.render()))
+            h.addWidget(fit)
+            self.view_bar_layout.addWidget(seg, 1)
+
+    def _content_bounds(self):
+        actors = [*self.model_actors, *self.sticker_actors.values()]
+        if self.points_actor is not None and self.points_actor.GetVisibility():
+            actors.append(self.points_actor)
+        boxes = [np.array(a.GetBounds()) for a in actors]
+        boxes = [b for b in boxes if np.all(np.isfinite(b)) and b[0] <= b[1]]
+        if not boxes:
+            b = np.array(self.plotter.renderer.ComputeVisiblePropBounds())
+            return b if b[0] <= b[1] else np.array([-30.0, 30.0, -30.0, 30.0, 0.0, 10.0])
+        boxes = np.array(boxes)
+        return np.ravel(np.column_stack([boxes[:, ::2].min(axis=0), boxes[:, 1::2].max(axis=0)]))
+
+    def _fit_view(self, view, bounds=None):
+        b = np.asarray(self._content_bounds() if bounds is None else bounds, float)
+        center = (b[::2] + b[1::2]) / 2
+        d, up = VIEW_KINDS[view.kind]
+        d = np.asarray(d, float) / np.linalg.norm(d)
+        size = max(float(np.max(b[1::2] - b[::2])), 1.0)
+        cam = view.renderer.GetActiveCamera()
+        cam.SetFocalPoint(*center)
+        cam.SetPosition(*(center + d * size * 3))
+        cam.SetViewUp(*up)
+        cam.SetParallelProjection(view.kind != "3D")
+        view.renderer.ResetCamera(*b)
+        view.renderer.ResetCameraClippingRange()
+        view.fitted = True
+
+    def _renderer_at(self, x, y):
+        """The view under display point (x, y)."""
+        if len(self.order) == 1:
+            return self.plotter.renderer
+        w, h = self.plotter.ren_win.GetSize()
+        for v in self.order:
+            x0, y0, x1, y1 = v.renderer.GetViewport()
+            if x0 * w <= x <= x1 * w and y0 * h <= y <= y1 * h:
+                return v.renderer
+        return self.plotter.renderer
+
+    def _sync_view_props(self, *_):
+        """Show the main view's actors in the other views too (runs before every frame)."""
+        extras = [v for v in self.order if v is not self.main_view]
+        if not extras:
+            return
+        wanted = {}
+        props = self.plotter.renderer.GetViewProps()
+        props.InitTraversal()
+        for _ in range(props.GetNumberOfItems()):
+            p = props.GetNextProp()
+            if p is not None and not isinstance(p, (vtk.vtkTextActor, vtk.vtkCornerAnnotation)):
+                wanted[_addr(p)] = p
+        for v in extras:
+            have = {}
+            hp = v.renderer.GetViewProps()
+            hp.InitTraversal()
+            for _ in range(hp.GetNumberOfItems()):
+                p = hp.GetNextProp()
+                have[_addr(p)] = p
+            changed = False
+            for key, p in have.items():
+                if key not in wanted:
+                    v.renderer.RemoveViewProp(p)
+                    changed = True
+            for key, p in wanted.items():
+                if key not in have:
+                    v.renderer.AddViewProp(p)
+                    changed = True
+            if changed:
+                v.renderer.ResetCameraClippingRange()
+
+    # ------------------------------------------------------------------ dock panels left / right
+    def set_panel_side(self, dock, side):
+        dock.setFloating(False)
+        self.addDockWidget(Qt.LeftDockWidgetArea if side == "left" else Qt.RightDockWidgetArea, dock)
+        dock.show()
+        self._sync_panel_actions()
+
+    def swap_panels(self):
+        left = self.dockWidgetArea(self.scene_dock) == Qt.LeftDockWidgetArea
+        self.set_panel_side(self.scene_dock, "right" if left else "left")
+        self.set_panel_side(self.dock, "left" if left else "right")
+
+    def _sync_panel_actions(self, *_):
+        for dock, acts in ((self.scene_dock, self.scene_side_actions), (self.dock, self.workflow_side_actions)):
+            side = "left" if self.dockWidgetArea(dock) == Qt.LeftDockWidgetArea else "right"
+            acts[side].setChecked(True)
+
+    # ------------------------------------------------------------------ scene tree
+    def _build_scene_dock(self):
+        tree = QtWidgets.QTreeWidget()
+        tree.setColumnCount(2)
+        tree.setHeaderLabels(["Scene", ""])
+        tree.header().setStretchLastSection(False)
+        tree.header().setSectionResizeMode(0, QtWidgets.QHeaderView.Stretch)
+        tree.header().setSectionResizeMode(1, QtWidgets.QHeaderView.ResizeToContents)
+        tree.setSelectionMode(QtWidgets.QAbstractItemView.ExtendedSelection)
+        tree.setEditTriggers(QtWidgets.QAbstractItemView.DoubleClicked | QtWidgets.QAbstractItemView.EditKeyPressed)
+        tree.setContextMenuPolicy(Qt.CustomContextMenu)
+        tree.itemSelectionChanged.connect(self._tree_selection_changed)
+        tree.itemChanged.connect(self._tree_item_changed)
+        tree.customContextMenuRequested.connect(self._tree_menu)
+        self.scene_tree = tree
+        note = QtWidgets.QLabel("Tick = visible · double-click a name to rename · right-click for more")
+        note.setWordWrap(True)
+        note.setStyleSheet("color: gray; padding: 2px 4px;")
+        w = QtWidgets.QWidget()
+        v = QtWidgets.QVBoxLayout(w)
+        v.setContentsMargins(0, 0, 0, 0)
+        v.addWidget(tree)
+        v.addWidget(note)
+        dock = QtWidgets.QDockWidget("Scene", self)
+        dock.setObjectName("scene")
+        dock.setFeatures(QtWidgets.QDockWidget.DockWidgetMovable | QtWidgets.QDockWidget.DockWidgetFloatable
+                         | QtWidgets.QDockWidget.DockWidgetClosable)
+        dock.setWidget(w)
+        dock.setMinimumWidth(230)
+        self.addDockWidget(Qt.LeftDockWidgetArea, dock)
+        self.scene_dock = dock
+
+    def _tree_items(self, parent=None):
+        parent = parent or self.scene_tree.invisibleRootItem()
+        for i in range(parent.childCount()):
+            item = parent.child(i)
+            yield item
+            yield from self._tree_items(item)
+
+    @staticmethod
+    def _tree_key(item):
+        data = item.data(0, Qt.UserRole)
+        return tuple(data) if data else (None, None)
+
+    def _refresh_scene_tree(self):
+        tree = self.scene_tree
+        out = self.project.scene_outline()
+        expanded = {self._tree_key(it)[1] for it in self._tree_items()
+                    if self._tree_key(it)[0] == "building" and it.isExpanded()}
+        selected = set(self._selected_building_ids())
+        current_sticker = self.placed_list.currentRow()
+        tree.blockSignals(True)
+        tree.clear()
+
+        def sticker_item(s):
+            c = QtWidgets.QTreeWidgetItem([f"Sticker: {s['name']}", ""])
+            c.setData(0, Qt.UserRole, ("sticker", s["index"]))
+            c.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable)
+            return c
+
+        for row in out["buildings"]:
+            it = QtWidgets.QTreeWidgetItem([row["name"] or f"Building #{row['id']}",
+                                            f"{row['area']:,.0f} m² · {row['height']:.1f} m"])
+            it.setData(0, Qt.UserRole, ("building", row["id"]))
+            it.setFlags(it.flags() | Qt.ItemIsEditable | Qt.ItemIsUserCheckable)
+            it.setCheckState(0, Qt.Unchecked if row["id"] in self.hidden_ids else Qt.Checked)
+            it.setToolTip(0, f"#{row['id']} · double-click to rename · untick to hide")
+            for label, value in (("Walls", row["walls"]), ("Roof", row["roof"])):
+                c = QtWidgets.QTreeWidgetItem([f"{label}: {value}", ""])
+                c.setData(0, Qt.UserRole, ("part", row["id"]))
+                c.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable)
+                it.addChild(c)
+            for s in row["stickers"]:
+                c = sticker_item(s)
+                it.addChild(c)
+            tree.addTopLevelItem(it)
+            it.setExpanded(row["id"] in expanded)
+            it.setSelected(row["id"] in selected)
+        if out["other_stickers"]:
+            g = QtWidgets.QTreeWidgetItem(["Stickers on the scan / mesh", ""])
+            g.setData(0, Qt.UserRole, ("group", None))
+            g.setFlags(Qt.ItemIsEnabled)
+            for s in out["other_stickers"]:
+                g.addChild(sticker_item(s))
+            tree.addTopLevelItem(g)
+            g.setExpanded(True)
+        for it in self._tree_items():
+            kind, key = self._tree_key(it)
+            if kind == "sticker" and key == current_sticker:
+                it.setSelected(True)
+        tree.blockSignals(False)
+
+    def _tree_selection_changed(self):
+        if self._tree_busy:
+            return
+        keys = [self._tree_key(it) for it in self.scene_tree.selectedItems()]
+        bids = [k for kind, k in keys if kind == "building"]
+        stickers = [k for kind, k in keys if kind == "sticker"]
+        self._tree_busy = True
+        try:
+            if stickers:
+                self.placed_list.setCurrentRow(stickers[-1])
+            if bids or not stickers:
+                self.bld_list.clearSelection()
+                for i in range(self.bld_list.count()):
+                    item = self.bld_list.item(i)
+                    if item.data(Qt.UserRole) in bids:
+                        item.setSelected(True)
+        finally:
+            self._tree_busy = False
+
+    def _select_tree_from_lists(self, *_):
+        if self._tree_busy:
+            return
+        self._tree_busy = True
+        try:
+            selected, current = set(self._selected_building_ids()), self.placed_list.currentRow()
+            self.scene_tree.blockSignals(True)
+            for it in self._tree_items():
+                kind, key = self._tree_key(it)
+                it.setSelected((kind == "building" and key in selected) or (kind == "sticker" and key == current))
+            self.scene_tree.blockSignals(False)
+            self.scene_tree.viewport().update()
+        finally:
+            self._tree_busy = False
+
+    def _tree_item_changed(self, item, _column):
+        kind, bid = self._tree_key(item)
+        b = self.project.building(bid) if kind == "building" else None
+        if b is None:
+            return
+        visible = item.checkState(0) == Qt.Checked
+        if visible == (bid in self.hidden_ids):  # the tick box changed
+            self.set_building_hidden(bid, not visible)
+            return
+        text, default = item.text(0).strip(), f"Building #{b.id}"
+        if text != (b.name or default):
+            self.project.rename_building(bid, "" if text == default else text)
+            self._refresh_building_list()
+            self._tree_timer.start()
+            self.statusBar().showMessage(f"Building #{bid} renamed (Ctrl+Z to undo)")
+
+    def set_building_hidden(self, bid, hidden=True):
+        (self.hidden_ids.add if hidden else self.hidden_ids.discard)(bid)
+        self.render_model()
+        self.render_stickers()
+        self.statusBar().showMessage(f"Building #{bid} {'hidden' if hidden else 'shown'}")
+
+    def show_all_buildings(self):
+        self.hidden_ids.clear()
+        self.render_model()
+        self.render_stickers()
+
+    def zoom_to_building(self, bid):
+        b = self.project.building(bid)
+        if b is None:
+            return
+        x0, y0, x1, y1 = b.polygon.bounds
+        pad = 0.15 * max(x1 - x0, y1 - y0, b.height, 1.0)
+        bounds = (x0 - pad, x1 + pad, y0 - pad, y1 + pad, b.base_z, b.roof_z + pad)
+        for v in self.order:
+            self._fit_view(v, bounds)
+        self.plotter.render()
+
+    def _tree_menu(self, pos):
+        item = self.scene_tree.itemAt(pos)
+        if item is None:
+            return
+        kind, key = self._tree_key(item)
+        menu = QtWidgets.QMenu(self)
+        if kind in ("building", "part"):
+            bid = key
+            menu.addAction("Zoom to", lambda: self.zoom_to_building(bid))
+            menu.addAction("Show" if bid in self.hidden_ids else "Hide",
+                           lambda: (self.set_building_hidden(bid, bid not in self.hidden_ids), self._tree_timer.start()))
+            if kind == "building":
+                menu.addAction("Rename", lambda: self.scene_tree.editItem(item, 0))
+            menu.addSeparator()
+            menu.addAction("Delete building", lambda: (self._select_building(bid), self.delete_buildings()))
+        elif kind == "sticker":
+            menu.addAction("Delete sticker", lambda: (self.placed_list.setCurrentRow(key), self.delete_sticker()))
+        if self.hidden_ids:
+            menu.addSeparator()
+            menu.addAction("Show all buildings", lambda: (self.show_all_buildings(), self._tree_timer.start()))
+        if not menu.isEmpty():
+            menu.exec(self.scene_tree.viewport().mapToGlobal(pos))
 
     # ------------------------------------------------------------------ outlines
     def outline_params(self) -> OutlineParams:
@@ -1150,6 +1579,7 @@ class MainWindow(QtWidgets.QMainWindow):
             self.bld_list.addItem(item)
             item.setSelected(b.id in keep)
         self.bld_list.blockSignals(False)
+        self._tree_timer.start()
 
     def _selected_building_ids(self):
         return [it.data(Qt.UserRole) for it in self.bld_list.selectedItems()]
@@ -1306,6 +1736,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.placed_list.blockSignals(False)
         if select is not None:
             self.placed_list.setCurrentRow(select)
+        self._tree_timer.start()
 
     def delete_sticker(self):
         st = self.current_sticker()
@@ -1379,7 +1810,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.picker.InitializePickList()
         for a in actors:
             self.picker.AddPickList(a)
-        if not self.picker.Pick(x, y, 0, self.plotter.renderer):
+        if not self.picker.Pick(x, y, 0, self._renderer_at(x, y)):
             return None
         n = np.array(self.picker.GetPickNormal())
         length = np.linalg.norm(n)
@@ -1394,7 +1825,8 @@ class MainWindow(QtWidgets.QMainWindow):
             return None
         _actor, _cell, pos, n = hit
         two_sided = False
-        if np.dot(n, np.array(self.plotter.camera.position) - pos) < 0:  # inside-out face
+        cam_pos = np.array(self._renderer_at(x, y).GetActiveCamera().GetPosition())
+        if np.dot(n, cam_pos - pos) < 0:  # inside-out face
             n, two_sided = -n, True
         return pos, n, two_sided
 
@@ -1420,7 +1852,7 @@ class MainWindow(QtWidgets.QMainWindow):
         return None if hit is None else hit["bid"]
 
     def _display_ray(self, x, y):
-        ren = self.plotter.renderer
+        ren = self._renderer_at(x, y)
         pts = []
         for depth in (0.0, 1.0):
             ren.SetDisplayPoint(x, y, depth)
@@ -1836,6 +2268,8 @@ class MainWindow(QtWidgets.QMainWindow):
         if self._shadows_on and vec is not None and prj.buildings and prj.building_mesh is not None:
             by_level = {}
             for b in prj.buildings:
+                if b.id in self.hidden_ids:
+                    continue
                 by_level.setdefault(round(b.base_z, 1), []).append(shadow_polygon(b.polygon, b.height, vec))
             verts, faces, n0 = [], [], 0
             for z, polys in by_level.items():
@@ -2057,8 +2491,8 @@ class MainWindow(QtWidgets.QMainWindow):
 
 
 # =========================================================================== entry points
-def _world_to_display(plotter, point):
-    ren = plotter.renderer
+def _world_to_display(plotter, point, renderer=None):
+    ren = renderer or plotter.renderer
     ren.SetWorldPoint(*point, 1.0)
     ren.WorldToDisplay()
     x, y, _ = ren.GetDisplayPoint()
@@ -2296,6 +2730,64 @@ def selftest(screenshot: str) -> int:
     win.undo_act.trigger()
     QTest.qWait(300)
     print("toolbar Undo / Redo / Delete buttons OK")
+
+    # scene tree: lists the buildings; select, hide and rename from it; panels move left / right
+    def tree_row(bid):
+        return next(it for it in win._tree_items() if win._tree_key(it) == ("building", bid))
+
+    win._refresh_scene_tree()
+    rows = [it for it in win._tree_items() if win._tree_key(it)[0] == "building"]
+    assert len(rows) == len(win.project.buildings), (len(rows), len(win.project.buildings))
+    first = win.project.buildings[0].id
+    win.scene_tree.clearSelection()
+    tree_row(first).setSelected(True)
+    QTest.qWait(200)
+    assert win._selected_building_ids() == [first], win._selected_building_ids()
+    tree_row(first).setCheckState(0, Qt.Unchecked)
+    QTest.qWait(200)
+    drawn = set(np.concatenate([o.building_ids for o in win.model_objs]).tolist()) if win.model_objs else set()
+    assert first not in drawn, "a hidden building is still drawn"
+    tree_row(first).setCheckState(0, Qt.Checked)
+    QTest.qWait(200)
+    tree_row(first).setText(0, "Tower")
+    QTest.qWait(200)
+    assert win.project.building(first).name == "Tower"
+    win.set_panel_side(win.scene_dock, "right")
+    assert win.dockWidgetArea(win.scene_dock) == Qt.RightDockWidgetArea
+    win.swap_panels()
+    assert win.dockWidgetArea(win.scene_dock) == Qt.LeftDockWidgetArea
+    assert win.dockWidgetArea(win.dock) == Qt.RightDockWidgetArea
+    print("scene tree: select, hide/show and rename OK; panels move left and right")
+
+    # split view: three views share the model, can be reordered, and the tools work in each of them
+    win.set_view_count(3)
+    QTest.qWait(200)
+    assert len(win.order) == 3 and all(win.plotter.ren_win.HasRenderer(v.renderer) for v in win.order)
+    assert win.order[1].renderer.GetViewProps().IsItemPresent(win.model_actors[0]), "views do not share the model"
+    kinds = [v.kind for v in win.order]
+    win.move_view(0, +1)
+    assert [v.kind for v in win.order] == [kinds[1], kinds[0], kinds[2]]
+    win.move_view(1, -1)
+    win.reset_view()
+    QTest.qWait(200)
+    top = next(v for v in win.order if v.kind == "Top")
+
+    def qt_point_in(view, world):
+        x, y = _world_to_display(win.plotter, world, view.renderer)
+        s = widget.devicePixelRatioF()
+        return QtCore.QPoint(int(round(x / s)), int(round(widget.height() - 1 - y / s)))
+
+    win.set_mode("rect")
+    n = len(win.project.buildings)
+    for corner in ((0.2, -12.1, 0.0), (5.9, -7.8, 0.0)):
+        QTest.mouseClick(widget, Qt.LeftButton, Qt.NoModifier, qt_point_in(top, np.array(corner)))
+        settle()
+    assert len(win.project.buildings) == n + 1, "drawing in the Top view did not add a building"
+    assert np.allclose(np.round(win.project.buildings[-1].polygon.bounds, 2), (0, -12, 6, -8)), \
+        win.project.buildings[-1].polygon.bounds
+    win.set_mode("select")
+    win.grab().save(str(shot.with_name(shot.stem + "_views.png")))
+    print("split view: three views share the model, move left/right, rectangle drawn in the Top view")
 
     win.sun_on.setChecked(True)
     win.sun_time.setValue(15 * 4)

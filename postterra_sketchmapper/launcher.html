@@ -590,7 +590,8 @@ function renderChecks(s) {
     if (T.install.state === "running") {
       setupRow = checkRow("chk-setup", { title: "Setup", about: "Installing the parts PostTerra SketchMapper needs (this can take a few minutes).", ...install });
     } else if (setup.ok) {
-      setupRow = checkRow("chk-setup", { title: "Setup", state: "ok", about: `Python ${setup.python}`,
+      setupRow = checkRow("chk-setup", { title: "Setup", state: "ok",
+        about: `Python ${setup.python} · Rust speed-ups ${setup.rust ? "on" : "not built (python tools/build_rust.py)"}`,
         result: `All ${setup.count} parts PostTerra SketchMapper needs are installed`, resultClass: "ok" });
     } else {
       setupRow = checkRow("chk-setup", { title: "Setup", state: "bad", about: `Python ${setup.python}`,

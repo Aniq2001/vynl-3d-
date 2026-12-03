@@ -99,7 +99,9 @@ def tail(path: Path, n: int = 30) -> list:
 def check_setup() -> dict:
     missing = [pip for mod, pip in REQUIRED if find_spec(mod) is None]
     v = sys.version_info
-    return {"ok": not missing, "missing": missing, "count": len(REQUIRED), "python": f"{v.major}.{v.minor}.{v.micro}"}
+    rust = any(PKG.glob("_core*.pyd")) or any(PKG.glob("_core*.so"))  # tools/build_rust.py made it
+    return {"ok": not missing, "missing": missing, "count": len(REQUIRED), "python": f"{v.major}.{v.minor}.{v.micro}",
+            "rust": bool(rust)}
 
 
 def _store():

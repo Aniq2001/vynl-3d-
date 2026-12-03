@@ -276,10 +276,10 @@ def _has_building_class(pc, p: OutlineParams) -> bool:
     return bool(p.use_classification and cls is not None and np.count_nonzero(cls == 6) >= 10)
 
 
-def surface_variation(points: np.ndarray, kdtree, samples: np.ndarray, k: int = 12) -> np.ndarray:
+def surface_variation(points: np.ndarray, kdtree, samples: np.ndarray, k: int = 12, workers: int = 1) -> np.ndarray:
     """λ_min / Σλ of each sample's k-neighbourhood: ~0 on flat surfaces (roofs, walls), up to 1/3 in foliage."""
     k = min(k, len(points))
-    _, idx = kdtree.query(samples, k=k, workers=-1)  # every CPU core
+    _, idx = kdtree.query(samples, k=k, workers=workers)
     return fast.surface_variation(points, idx)
 
 
@@ -337,6 +337,7 @@ def outlines_from_points(pc, params: OutlineParams | None = None) -> list:
         order = np.argsort(pt_lab, kind="stable")  # each building's points together, in their original order
         by_label = pt_lab[order]
         rng = np.random.default_rng(0)
+        picks = []  # (label, sample points) of every big enough blob
         for k in np.nonzero(areas >= p.min_area)[0] + 1:
             lo, hi = np.searchsorted(by_label, [k, k + 1])
             members = order[lo:hi]
@@ -344,8 +345,14 @@ def outlines_from_points(pc, params: OutlineParams | None = None) -> list:
                 continue
             if len(members) > 2000:
                 members = rng.choice(members, 2000, replace=False)
-            sv = surface_variation(bp, tree, bp[members])
-            rough[k] = np.mean(sv > p.rough_threshold) > p.rough_fraction
+            picks.append((k, members))
+        if picks:  # one neighbour search for all blobs, on every CPU core
+            sv_all = surface_variation(bp, tree, bp[np.concatenate([m for _, m in picks])], workers=-1)
+            start = 0
+            for k, members in picks:
+                sv = sv_all[start:start + len(members)]
+                start += len(members)
+                rough[k] = np.mean(sv > p.rough_threshold) > p.rough_fraction
 
     out = []
     for k, sl in enumerate(ndimage.find_objects(labels), start=1):

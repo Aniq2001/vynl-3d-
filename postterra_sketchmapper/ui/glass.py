@@ -64,8 +64,10 @@ def read_pixels(ren_win, x0: int, y0: int, x1: int, y1: int) -> QtGui.QImage:
     arr = vtkUnsignedCharArray()
     ren_win.GetPixelData(x0, y0, x1, y1, 1, arr, 0)
     w, h = x1 - x0 + 1, y1 - y0 + 1
-    a = np.ascontiguousarray(vtk_to_numpy(arr).reshape(h, w, 3)[::-1])
-    return QtGui.QImage(a.tobytes(), w, h, w * 3, QtGui.QImage.Format_RGB888).copy()
+    a = vtk_to_numpy(arr).reshape(h, w, 3)
+    img = QtGui.QImage(a.data, w, h, w * 3, QtGui.QImage.Format_RGB888)  # over VTK's pixels, not a copy
+    # turned top row first: one copy, which owns its pixels (the array goes with this function)
+    return img.flipped(Qt.Vertical) if hasattr(img, "flipped") else img.mirrored(False, True)
 
 
 def paint_glass(painter: QtGui.QPainter, rect: QtCore.QRectF, radius: float, blurred: QtGui.QImage | None,

@@ -298,11 +298,11 @@ class FaceTools:
         self._after_model_change()
         self.reset_view()
         roofs = ", ".join(f"{n} {k}" for k, n in sorted(report["roofs"].items(), key=lambda kv: -kv[1]))
-        parts = [f"{report['blocks']} block(s) from {report['buildings']} building(s)"]
+        parts = [f"{report['blocks']} building(s)"]
         if roofs:
             parts.append(f"roofs: {roofs}")
-        if report["levels"]:
-            parts.append(f"{report['levels']} with several heights")
+        if report.get("shaped"):
+            parts.append(f"{report['shaped']} with their own roof faces (Push/Pull and Move work on them)")
         if report["trees"]:
             parts.append(f"{report['trees']} tree(s)")
         msg = "Auto 3D model: " + " · ".join(parts)

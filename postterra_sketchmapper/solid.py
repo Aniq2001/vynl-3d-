@@ -1,0 +1,594 @@
+"""Buildings made of faces, like SketchUp: push/pull any face, draw a shape on a face to split it, split a face with a
+line, offset a face's edge inwards, move an edge (pull a ridge line up for a gable roof).
+
+A Solid is a list of planar faces over shared vertices. Each face is one outer loop (counter-clockwise seen from
+outside) and any number of hole loops; neighbouring faces share their vertices, so the model stays closed. Every
+operation returns a new Solid (undo keeps the old one) or raises FaceError with a sentence for the user.
+
+The building's footprint, base and roof heights are worked out from its faces (see outlines.Building), so plans,
+wall stickers and exports keep working.
+"""
+from __future__ import annotations
+
+import numpy as np
+import shapely
+from shapely.geometry import LineString, MultiPolygon, Point, Polygon
+from shapely.geometry.polygon import orient
+
+WELD = 1e-6  # vertices closer than this are the same vertex (m)
+ON_EDGE = 1e-5  # a vertex this close to another face's edge is inserted into it
+PERPENDICULAR = 1e-3  # |n1 · n2| below this: the faces are at right angles
+
+
+class FaceError(ValueError):
+    """An operation that can't be done on these faces (the message says why)."""
+
+
+def _pairs(loop):
+    return zip(loop, loop[1:] + loop[:1])
+
+
+def _newell(points: np.ndarray) -> np.ndarray:
+    """Normal of a (possibly slightly bent) loop; its length is twice the area."""
+    p = np.asarray(points, float)
+    q = np.roll(p, -1, axis=0)
+    return np.array([np.sum((p[:, 1] - q[:, 1]) * (p[:, 2] + q[:, 2])),
+                     np.sum((p[:, 2] - q[:, 2]) * (p[:, 0] + q[:, 0])),
+                     np.sum((p[:, 0] - q[:, 0]) * (p[:, 1] + q[:, 1]))])
+
+
+def face_axes(normal) -> tuple:
+    """(u, v): in-plane axes, u horizontal when the face is not flat, so (u, v, normal) is right-handed."""
+    n = np.asarray(normal, float)
+    n = n / np.linalg.norm(n)
+    if abs(n[2]) < 0.99:
+        u = np.cross([0.0, 0.0, 1.0], n)
+    else:
+        u = np.array([1.0, 0.0, 0.0]) - n * n[0]
+    u /= np.linalg.norm(u)
+    return u, np.cross(n, u)
+
+
+def envelope_facets(polygon: Polygon, planes, upper: bool = False) -> list:
+    """Roof facets from planes z = a·x + b·y + c: each plane where it is the lowest (gable, hip, shed and pyramid
+    roofs), or with *upper* the highest (valley and butterfly roofs). Returns [(2D polygon, (a, b, c))]."""
+    planes = [np.asarray(p, float) for p in planes]
+    x0, y0, x1, y1 = polygon.bounds
+    big = max(x1 - x0, y1 - y0) * 4 + 10.0
+    cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
+    out = []
+    for i, pi in enumerate(planes):
+        region = polygon
+        for j, pj in enumerate(planes):
+            if i == j:
+                continue
+            # pi <= pj (or >= for upper):  (ai-aj) x + (bi-bj) y + (ci-cj) <= 0
+            a, b, c = (pi - pj) * (-1 if upper else 1)
+            norm = np.hypot(a, b)
+            if norm < 1e-12:
+                if c > 1e-9 or (abs(c) <= 1e-9 and j < i):
+                    region = Polygon()
+                    break
+                continue
+            # the half-plane as a big polygon: points with a x + b y + c <= 0
+            nx, ny = a / norm, b / norm
+            d = -(a * cx + b * cy + c) / norm  # signed distance from the centre to the line, along -n
+            px, py = cx + nx * d, cy + ny * d  # a point on the line
+            tx, ty = -ny, nx
+            half = Polygon([(px + tx * big, py + ty * big), (px - tx * big, py - ty * big),
+                            (px - tx * big - nx * big, py - ty * big - ny * big),
+                            (px + tx * big - nx * big, py + ty * big - ny * big)])
+            region = region.intersection(half)
+            if region.is_empty:
+                break
+        out += [(p, tuple(pi)) for p in _polygons(region, 1e-4)]
+    return out
+
+
+def _polygons(geom, min_area=1e-6) -> list:
+    if geom is None or geom.is_empty:
+        return []
+    if isinstance(geom, Polygon):
+        return [geom] if geom.area > min_area else []
+    if isinstance(geom, MultiPolygon) or hasattr(geom, "geoms"):
+        return [g for part in geom.geoms for g in _polygons(part, min_area)]
+    return []
+
+
+class Solid:
+    __slots__ = ("vertices", "faces")
+
+    def __init__(self, vertices, faces):
+        self.vertices = np.asarray(vertices, float).reshape(-1, 3)
+        self.faces = [[[int(i) for i in loop] for loop in face] for face in faces]
+
+    # ------------------------------------------------------------------ making one
+    @classmethod
+    def from_prism(cls, polygon: Polygon, z0: float, z1: float) -> "Solid":
+        """A block: floor, flat roof and one wall per footprint edge (courtyard walls face the courtyard)."""
+        poly = orient(polygon, 1.0)
+        V, floor, roof, walls = [], [], [], []
+        for ring in [poly.exterior, *poly.interiors]:
+            xy = np.asarray(ring.coords)[:-1, :2]
+            n = len(xy)
+            base = len(V)
+            V += [(x, y, z0) for x, y in xy] + [(x, y, z1) for x, y in xy]
+            bottom = list(range(base, base + n))
+            top = list(range(base + n, base + 2 * n))
+            floor.append(bottom[::-1])
+            roof.append(top)
+            walls += [[[bottom[k], bottom[(k + 1) % n], top[(k + 1) % n], top[k]]] for k in range(n)]
+        return cls._cleaned(V, [floor, roof, *walls])
+
+    @classmethod
+    def from_roof(cls, polygon: Polygon, base_z: float, facets) -> "Solid":
+        """A building with a shaped roof. *facets*: [(2D polygon, (a, b, c))] covering the footprint, each the part
+        of the roof on the plane z = a·x + b·y + c. The walls follow the roof along the footprint."""
+        poly = orient(polygon, 1.0)
+        facets = [(orient(p, 1.0), np.asarray(abc, float)) for p, abc in facets if p.area > 1e-6]
+        if not facets:
+            raise FaceError("The roof has no faces.")
+        shapes = [p for p, _ in facets]
+
+        def z_at(x, y):
+            pt = Point(x, y)
+            k = int(np.argmin([s.distance(pt) for s in shapes]))
+            a, b, c = facets[k][1]
+            return a * x + b * y + c
+
+        V, faces = [], []
+
+        def vid(p):
+            V.append(tuple(float(c) for c in p))
+            return len(V) - 1
+
+        corners = np.vstack([np.asarray(p.exterior.coords)[:, :2] for p in shapes] +
+                            [np.asarray(r.coords)[:, :2] for p in shapes for r in p.interiors])
+        floor = []
+        for ring in [poly.exterior, *poly.interiors]:
+            xy = np.asarray(ring.coords)[:-1, :2]
+            line = LineString(np.vstack([xy, xy[:1]]))
+            on = corners[shapely.distance(shapely.points(corners), line) < 1e-6]
+            n = len(xy)
+            bottom = [vid((x, y, base_z)) for x, y in xy]
+            floor.append(bottom[::-1])
+            for k in range(n):
+                p, q = xy[k], xy[(k + 1) % n]
+                d = q - p
+                length2 = float(d @ d)
+                t = ((on - p) @ d) / length2
+                off = np.linalg.norm(on - (p + t[:, None] * d), axis=1)
+                mid = on[(t > 1e-9) & (t < 1 - 1e-9) & (off < 1e-6)]
+                mid = mid[np.argsort(((mid - p) @ d))] if len(mid) else mid
+                tops = [vid((x, y, z_at(x, y))) for x, y in [p, *mid, q]]
+                faces.append([[bottom[k], bottom[(k + 1) % n]] + tops[::-1]])
+        for shape, (a, b, c) in facets:
+            loops = []
+            for ring in [shape.exterior, *shape.interiors]:
+                xy = np.asarray(ring.coords)[:-1, :2]
+                loops.append([vid((x, y, a * x + b * y + c)) for x, y in xy])
+            faces.append(loops)
+        faces.append(floor)
+        return cls._cleaned(V, faces)
+
+    def copy(self) -> "Solid":
+        return Solid(self.vertices.copy(), self.faces)
+
+    # ------------------------------------------------------------------ saving
+    def to_dict(self) -> dict:
+        return {"v": np.round(self.vertices, 6).tolist(), "f": self.faces}
+
+    @classmethod
+    def from_dict(cls, d) -> "Solid":
+        return cls(np.asarray(d["v"], float), d["f"])
+
+    # ------------------------------------------------------------------ looking at it
+    def loop_points(self, f: int, i: int = 0) -> np.ndarray:
+        return self.vertices[self.faces[f][i]]
+
+    def normal(self, f: int) -> np.ndarray:
+        n = _newell(self.loop_points(f))
+        length = np.linalg.norm(n)
+        return n / length if length > 0 else np.array([0.0, 0.0, 1.0])
+
+    def area(self, f: int) -> float:
+        return float(self.polygon2d(f)[0].area)
+
+    def polygon2d(self, f: int) -> tuple:
+        """(Polygon in the face's own axes, origin, u, v)."""
+        n = self.normal(f)
+        u, v = face_axes(n)
+        o = self.vertices[self.faces[f][0][0]]
+        rings = [np.column_stack([(p - o) @ u, (p - o) @ v]) for p in (self.vertices[loop] for loop in self.faces[f])]
+        return Polygon(rings[0], rings[1:]), o, u, v
+
+    def centroid(self, f: int) -> np.ndarray:
+        poly, o, u, v = self.polygon2d(f)
+        if not poly.is_valid:
+            poly = max(_polygons(poly.buffer(0)) or [poly.convex_hull], key=lambda p: p.area)
+        c = poly.representative_point()
+        return o + c.x * u + c.y * v
+
+    @property
+    def bounds(self) -> tuple:
+        return self.vertices.min(0), self.vertices.max(0)
+
+    def face_at(self, point, normal=None, tol: float = 0.05) -> int | None:
+        """The face under *point* (that faces the way of *normal*, if given)."""
+        p = np.asarray(point, float)
+        best = None
+        for f in range(len(self.faces)):
+            n = self.normal(f)
+            if normal is not None and float(np.dot(n, normal)) < 0.8:
+                continue
+            poly, o, u, v = self.polygon2d(f)
+            dist = abs(float(np.dot(p - o, n)))
+            if dist > tol:
+                continue
+            q = Point(float((p - o) @ u), float((p - o) @ v))
+            inside = poly.buffer(0).distance(q) if not poly.is_valid else poly.distance(q)
+            if inside > tol:
+                continue
+            score = dist + inside
+            if best is None or score < best[0]:
+                best = (score, f)
+        return None if best is None else best[1]
+
+    def edges(self) -> list:
+        """Every edge once, as (vertex a, vertex b)."""
+        seen = set()
+        out = []
+        for face in self.faces:
+            for loop in face:
+                for a, b in _pairs(loop):
+                    k = (min(a, b), max(a, b))
+                    if k not in seen:
+                        seen.add(k)
+                        out.append(k)
+        return out
+
+    def _edge_faces(self) -> dict:
+        out = {}
+        for f, face in enumerate(self.faces):
+            for loop in face:
+                for a, b in _pairs(loop):
+                    out.setdefault((min(a, b), max(a, b)), []).append(f)
+        return out
+
+    def feature_edges(self, angle_deg: float = 1.0) -> list:
+        """Edges between faces that are not flat with each other (the lines SketchUp draws): [(a, b)]."""
+        cos = np.cos(np.radians(angle_deg))
+        normals = [self.normal(f) for f in range(len(self.faces))]
+        out = []
+        for (a, b), fs in self._edge_faces().items():
+            if len(fs) != 2 or float(np.dot(normals[fs[0]], normals[fs[1]])) < cos:
+                out.append((a, b))
+        return out
+
+    def nearest_edge(self, point, max_dist: float = np.inf, skip_floor: bool = True):
+        """(a, b, distance) of the edge nearest *point*, or None if none is within *max_dist*."""
+        p = np.asarray(point, float)
+        zmin = self.vertices[:, 2].min()
+        best = None
+        for a, b in self.edges():  # lines drawn on a flat face count too
+            pa, pb = self.vertices[a], self.vertices[b]
+            if skip_floor and pa[2] - zmin < 1e-6 and pb[2] - zmin < 1e-6:
+                continue
+            d = pb - pa
+            t = float(np.clip(np.dot(p - pa, d) / max(np.dot(d, d), 1e-12), 0.0, 1.0))
+            dist = float(np.linalg.norm(p - (pa + t * d)))
+            if dist <= max_dist and (best is None or dist < best[2]):
+                best = (a, b, dist)
+        return best
+
+    def triangles(self) -> tuple:
+        """(vertices, (n, 3) faces, face index of each triangle) for drawing; outward normals."""
+        from .outlines import triangulate_polygon
+
+        V = [self.vertices]
+        extra = len(self.vertices)
+        F, owner = [], []
+        for f, face in enumerate(self.faces):
+            poly, o, u, v = self.polygon2d(f)
+            if not poly.is_valid:
+                poly = _polygons(poly.buffer(0))
+                poly = max(poly, key=lambda p: p.area) if poly else None
+            if poly is None or poly.area < 1e-9:
+                continue
+            ids = [i for loop in face for i in loop]
+            pts = self.vertices[ids]
+            xy = np.column_stack([(pts - o) @ u, (pts - o) @ v])
+            lookup = {(round(x, 6), round(y, 6)): i for (x, y), i in zip(xy, ids)}
+            tris = triangulate_polygon(poly)
+            for t in tris:
+                row = []
+                for x, y in t:
+                    i = lookup.get((round(x, 6), round(y, 6)))
+                    if i is None:
+                        k = int(np.argmin(np.hypot(xy[:, 0] - x, xy[:, 1] - y)))
+                        if np.hypot(xy[k, 0] - x, xy[k, 1] - y) < 1e-4:
+                            i = ids[k]
+                        else:
+                            V.append((o + x * u + y * v)[None])
+                            i = extra
+                            extra += 1
+                    row.append(i)
+                F.append(row)
+                owner.append(f)
+        verts = np.vstack(V)
+        if not F:
+            return verts, np.zeros((0, 3), np.int64), np.zeros(0, np.int64)
+        return verts, np.asarray(F, np.int64), np.asarray(owner, np.int64)
+
+    def footprint(self) -> Polygon:
+        """The ground outline: the floor faces seen from above (or, without a floor, everything seen from above)."""
+        zmin = float(self.vertices[:, 2].min())
+        parts = []
+        for f, face in enumerate(self.faces):
+            n = self.normal(f)
+            if n[2] < -0.7 and np.all(self.vertices[face[0], 2] - zmin < 0.05):
+                parts.append(Polygon(self.vertices[face[0], :2], [self.vertices[h, :2] for h in face[1:]]).buffer(0))
+        if not parts:
+            parts = [Polygon(self.vertices[face[0], :2]).buffer(0) for f, face in enumerate(self.faces)
+                     if abs(self.normal(f)[2]) > 0.1]
+        geom = shapely.union_all([p for p in parts if not p.is_empty]) if parts else Polygon()
+        polys = _polygons(geom)
+        if not polys:
+            return Polygon()
+        return orient(max(polys, key=lambda p: p.area).simplify(1e-6), 1.0)
+
+    def heights(self) -> tuple:
+        """(base, roof, top): the lowest point, the lowest roof edge (eaves) and the highest point."""
+        z = self.vertices[:, 2]
+        base, top = float(z.min()), float(z.max())
+        roof_z = [float(self.vertices[i, 2]) for f, face in enumerate(self.faces) if self.normal(f)[2] > 0.3
+                  for i in face[0] if self.vertices[i, 2] > base + 0.05]
+        return base, (min(roof_z) if roof_z else top), top
+
+    # ------------------------------------------------------------------ changing it (each returns a new Solid)
+    def transformed(self, a) -> "Solid":
+        """Under a 4×4 transform; a mirror turns the loops round so the faces still face out."""
+        a = np.asarray(a, float)
+        v = self.vertices @ a[:3, :3].T + a[:3, 3]
+        faces = self.faces
+        if np.linalg.det(a[:3, :3]) < 0:
+            faces = [[loop[::-1] for loop in face] for face in faces]
+        return Solid(v, faces)
+
+    def push_pull(self, f: int, distance: float) -> "Solid":
+        """Move face *f* out along its normal (in, if negative). Neighbouring faces at right angles stretch with
+        it; along other edges new side faces are made (a step, a bump-out or a recess)."""
+        d = float(distance)
+        if abs(d) < 1e-9:
+            return self.copy()
+        n = self.normal(f)
+        normals = [self.normal(g) for g in range(len(self.faces))]
+        faces = [[list(loop) for loop in face] for face in self.faces]
+        loops = faces[f]
+        owner = {}
+        for g, face in enumerate(faces):
+            for loop in face:
+                for a, b in _pairs(loop):
+                    owner[(a, b)] = g
+        stretch = {}
+        for loop in loops:
+            for a, b in _pairs(loop):
+                g = owner.get((b, a))
+                if g is not None and g != f and abs(float(np.dot(normals[g], n))) < PERPENDICULAR:
+                    stretch[(a, b)] = g
+        side = [(a, b) for loop in loops for a, b in _pairs(loop) if (a, b) not in stretch]
+        on_side = {v for e in side for v in e}
+        fverts = sorted({v for loop in loops for v in loop})
+        new = {v: len(self.vertices) + k for k, v in enumerate(fverts)}
+        V = np.vstack([self.vertices, self.vertices[fverts] + n * d])
+        moved = {v for v in fverts if v not in on_side}
+        for g, face in enumerate(faces):
+            if g != f:
+                for loop in face:
+                    loop[:] = [new[v] if v in moved else v for v in loop]
+        for (a, b), g in stretch.items():
+            A = new[a] if a in moved else a
+            B = new[b] if b in moved else b
+            insert = ([new[b]] if b not in moved else []) + ([new[a]] if a not in moved else [])
+            if not insert:
+                continue
+            for loop in faces[g]:
+                k = next((i for i in range(len(loop)) if loop[i] == B and loop[(i + 1) % len(loop)] == A), None)
+                if k is not None:
+                    loop[k + 1:k + 1] = insert
+                    break
+        faces[f] = [[new[v] for v in loop] for loop in loops]
+        faces += [[[a, b, new[b], new[a]]] for a, b in side]
+        raw = Solid(V, faces)
+        for g in set(stretch.values()):  # a wall pushed through the floor turns inside out
+            if float(np.dot(raw.normal(g), normals[g])) < 0.5 or np.linalg.norm(_newell(V[faces[g][0]])) < 1e-9:
+                raise FaceError("Can't push that far: faces would pass through each other.")
+        out = Solid._cleaned(V, faces, drop_degenerate=True)
+        out._check("push that far")
+        return out
+
+    def draw_on_face(self, f: int, points) -> "Solid":
+        """Split face *f* by a shape drawn on it (3D points in its plane): the shape becomes its own face."""
+        poly, o, u, v = self.polygon2d(f)
+        q = np.asarray(points, float) - o
+        shape = Polygon(np.column_stack([q @ u, q @ v])).buffer(0)
+        inside = _polygons(poly.intersection(shape))
+        if not inside:
+            raise FaceError("Draw the shape on the face.")
+        rest = _polygons(poly.difference(shape))
+        if not rest:
+            return self.copy()
+        return self._replace_face(f, inside + rest)
+
+    def split_face(self, f: int, a, b) -> "Solid":
+        """Split face *f* with the line from *a* to *b* (both on its edges)."""
+        poly, o, u, v = self.polygon2d(f)
+        a2 = np.array([(np.asarray(a) - o) @ u, (np.asarray(a) - o) @ v])
+        b2 = np.array([(np.asarray(b) - o) @ u, (np.asarray(b) - o) @ v])
+        length = np.linalg.norm(b2 - a2)
+        if length < 1e-3:
+            raise FaceError("Draw a longer line.")
+        d = (b2 - a2) / length
+        line = LineString([a2 - d * 1e-4, b2 + d * 1e-4])
+        from shapely.ops import split
+
+        parts = _polygons(split(poly, line))
+        if len(parts) < 2:
+            raise FaceError("Draw the line from one edge of the face to another.")
+        return self._replace_face(f, parts)
+
+    def offset_face(self, f: int, distance: float) -> "Solid":
+        """A copy of the face's outline *distance* inside it, making a ring face and an inner face."""
+        if distance <= 0:
+            raise FaceError("Offset goes inwards: give a distance above 0.")
+        poly, o, u, v = self.polygon2d(f)
+        inner = _polygons(poly.buffer(-float(distance), join_style="mitre", mitre_limit=10.0))
+        if not inner:
+            raise FaceError(f"The face is too small for an offset of {distance:g} m.")
+        rest = _polygons(poly.difference(shapely.union_all(inner)))
+        return self._replace_face(f, inner + rest)
+
+    def move_vertices(self, ids, delta) -> "Solid":
+        """Move vertices (an edge, a corner); faces that bend are folded into triangles, as SketchUp does."""
+        V = self.vertices.copy()
+        ids = sorted({int(i) for i in ids})
+        V[ids] += np.asarray(delta, float)
+        moved = Solid(V, self.faces)
+        faces = []
+        for f, face in enumerate(moved.faces):
+            if not set(ids) & {i for loop in face for i in loop} or moved._planar(f):
+                faces.append(face)
+                continue
+            _v, tris, owner = Solid(V, [face]).triangles()
+            faces += [[list(t)] for t in tris]
+        out = Solid._cleaned(V, faces, drop_degenerate=True)
+        out._check("move it that far")
+        return out
+
+    def scaled_z(self, base: float, factor: float) -> "Solid":
+        V = self.vertices.copy()
+        V[:, 2] = base + (V[:, 2] - base) * float(factor)
+        return Solid(V, self.faces)
+
+    # ------------------------------------------------------------------ helpers
+    def _planar(self, f: int, tol: float = 1e-4) -> bool:
+        n = self.normal(f)
+        p = self.vertices[[i for loop in self.faces[f] for i in loop]]
+        return bool(np.all(np.abs((p - p.mean(0)) @ n) < tol))
+
+    def _replace_face(self, f: int, polys2d) -> "Solid":
+        """Face *f* becomes *polys2d* (in its own axes); points that were corners keep their vertex."""
+        poly, o, u, v = self.polygon2d(f)
+        n = self.normal(f)
+        old = [i for loop in self.faces[f] for i in loop]
+        oxy = np.column_stack([(self.vertices[old] - o) @ u, (self.vertices[old] - o) @ v])
+        V = [self.vertices]
+        count = len(self.vertices)
+        new_faces = []
+        for p in polys2d:
+            p = orient(p, 1.0)
+            loops = []
+            for ring in [p.exterior, *p.interiors]:
+                loop = []
+                for x, y in np.asarray(ring.coords)[:-1]:
+                    k = int(np.argmin(np.hypot(oxy[:, 0] - x, oxy[:, 1] - y)))
+                    if np.hypot(oxy[k, 0] - x, oxy[k, 1] - y) < 1e-7:
+                        loop.append(old[k])
+                    else:
+                        V.append((o + x * u + y * v)[None])
+                        loop.append(count)
+                        count += 1
+                loops.append(loop)
+            new_faces.append(loops)
+        faces = [list(face) for face in self.faces]
+        faces[f] = new_faces[0]
+        faces += new_faces[1:]
+        out = Solid._cleaned(np.vstack(V), faces)
+        if float(np.dot(out.normal(f), n)) < 0.9:  # the new parts must still face the same way
+            raise FaceError("That shape doesn't fit on the face.")
+        return out
+
+    def _check(self, what: str):
+        for f in range(len(self.faces)):
+            poly = self.polygon2d(f)[0]
+            if not poly.is_valid and self._planar(f):
+                raise FaceError(f"Can't {what}: faces would pass through each other.")
+
+    @staticmethod
+    def _cleaned(vertices, faces, drop_degenerate: bool = False) -> "Solid":
+        """Weld vertices that touch, put vertices that lie on an edge into that edge (no gaps between faces), drop
+        loops that collapsed, and drop unused vertices."""
+        V = np.asarray(vertices, float).reshape(-1, 3)
+        n = len(V)
+        parent = np.arange(n)
+        if n > 1:
+            from scipy.spatial import cKDTree
+
+            for i, j in sorted(cKDTree(V).query_pairs(WELD)):
+                ri, rj = i, j
+                while parent[ri] != ri:
+                    ri = parent[ri]
+                while parent[rj] != rj:
+                    rj = parent[rj]
+                if ri != rj:
+                    parent[max(ri, rj)] = min(ri, rj)
+            for i in range(n):
+                r = i
+                while parent[r] != r:
+                    r = parent[r]
+                parent[i] = r
+
+        def tidy(loop):
+            out = []
+            for i in loop:
+                r = int(parent[i])
+                if not out or out[-1] != r:
+                    out.append(r)
+            while len(out) > 1 and out[0] == out[-1]:
+                out.pop()
+            changed = True  # a spike (a, b, a) folds back on itself: drop it
+            while changed and len(out) >= 3:
+                changed = False
+                m = len(out)
+                for k in range(m):
+                    if out[(k - 1) % m] == out[(k + 1) % m]:
+                        for i in sorted({k, (k + 1) % m}, reverse=True):
+                            del out[i]
+                        changed = True
+                        break
+            return out
+
+        faces = [[tidy(loop) for loop in face] for face in faces]
+        faces = [[face[0]] + [h for h in face[1:] if len(h) >= 3] for face in faces if len(face[0]) >= 3]
+        used = np.array(sorted({i for face in faces for loop in face for i in loop}), np.int64)
+        if len(used):
+            P = V[used]
+            for face in faces:
+                for li, loop in enumerate(face):
+                    out = []
+                    for a, b in _pairs(loop):
+                        out.append(a)
+                        pa, d = V[a], V[b] - V[a]
+                        L2 = float(d @ d)
+                        if L2 < 1e-18:
+                            continue
+                        t = ((P - pa) @ d) / L2
+                        near = np.linalg.norm(P - (pa + t[:, None] * d), axis=1) < ON_EDGE
+                        hit = near & (t > 1e-9) & (t < 1 - 1e-9) & (used != a) & (used != b)
+                        if hit.any():
+                            out += [int(used[k]) for k in np.nonzero(hit)[0][np.argsort(t[hit])]]
+                    face[li] = out
+        solid = Solid(V, faces)
+        if drop_degenerate:
+            keep = []
+            for f, face in enumerate(solid.faces):
+                if np.linalg.norm(_newell(V[face[0]])) > 1e-9:
+                    keep.append(face)
+            solid = Solid(V, keep)
+        return solid._compact()
+
+    def _compact(self) -> "Solid":
+        used = sorted({i for face in self.faces for loop in face for i in loop})
+        remap = {old: k for k, old in enumerate(used)}
+        return Solid(self.vertices[used] if used else np.zeros((0, 3)),
+                     [[[remap[i] for i in loop] for loop in face] for face in self.faces])

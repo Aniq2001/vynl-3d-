@@ -209,6 +209,17 @@ class Solid:
         c = poly.representative_point()
         return o + c.x * u + c.y * v
 
+    def volume(self) -> float:
+        """Inside volume (m³); positive when the faces face out."""
+        v, f, _ = self.triangles()
+        t = v[f]
+        return float(np.einsum("ij,ij->i", t[:, 0], np.cross(t[:, 1], t[:, 2])).sum() / 6.0) if len(f) else 0.0
+
+    def is_closed(self) -> bool:
+        """Every edge is used once each way: no gaps between faces and none turned round."""
+        directed = [(a, b) for face in self.faces for loop in face for a, b in _pairs(loop)]
+        return sorted(directed) == sorted((b, a) for a, b in directed)
+
     @property
     def bounds(self) -> tuple:
         return self.vertices.min(0), self.vertices.max(0)

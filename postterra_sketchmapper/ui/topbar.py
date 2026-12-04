@@ -187,7 +187,7 @@ class TopBar(QtWidgets.QWidget):
         if panel.isVisible():
             panel.hide()
             return
-        if not (text or force) and panel.recently_closed():  # the same click closed it (a click outside a popup closes it)
+        if not (text or force) and panel.recently_closed():  # that click closed it (a popup closes on outside clicks)
             return
         panel.set_theme(self._theme)
         panel.popup(self.menu_btn, text)

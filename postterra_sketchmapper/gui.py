@@ -852,8 +852,8 @@ class MainWindow(SketchTools, CadTools, MapTools, FaceTools, QtWidgets.QMainWind
         self._page_nav(v, i, next_name)
 
     def _page_nav(self, v, i, next_name=None):
-        """"← Start" back to the step before and "Next: … →" (the top bar's step bar is hidden; ☰ Workflow and
-        Alt+1 … Alt+4 also go to any step)."""
+        """The page buttons: "← Start" (back to the step before) and "Next: … →". The top bar's step bar is hidden;
+        ☰ Workflow and Alt+1 … Alt+4 also go to any step."""
         row = QtWidgets.QHBoxLayout()
         row.setSpacing(8)
         if i > 0:
@@ -4647,7 +4647,8 @@ def selftest(screenshot: str) -> int:
     win.set_theme("light")
     bg = QtGui.QColor.fromRgbF(*win.plotter.renderer.GetBackground()).name()
     assert bg == th.view_style("light").bg, bg
-    print("frame: top bar steps, tool rail and light / dark theme OK")
+    assert not win.top_bar.step_bar.isVisible(), "the step bar shows in the top bar"
+    print("frame: top bar (no step bar), tool rail and light / dark theme OK")
 
     shot = Path(screenshot)
     win.new_scene()
@@ -5164,7 +5165,7 @@ def selftest(screenshot: str) -> int:
     selftest_more.run(win, {"outlines": tmp / "selftest.ptsm"})  # the demo block, saved as a project
     print(f"more checks: {len(selftest_more.CHECKS)} OK (stickers redraw the plan, courtyard, long names, Present, "
           "library, plan walls, layouts, Export, Present glass, glass pills, glass hint chip, DXF import, "
-          "Auto 3D model, face tools)")
+          "Auto 3D model, face tools, menu panel)")  # plain text: the Windows console can't print every sign
     print(f"outputs in {tmp}")
     win.close()
     return 0

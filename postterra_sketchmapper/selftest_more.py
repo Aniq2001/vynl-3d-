@@ -513,6 +513,41 @@ def check_face_tools_shape_buildings_like_sketchup(win, files):
     assert all(prj.building(i).solid is None for i in (a.id, b.id, c.id)), "Undo did not take the face edits back"
 
 
+def check_the_menu_panel_and_page_buttons_replace_the_step_bar(win, files):
+    """No step bar in the top bar; "← …" page buttons, ☰ Workflow and the ☰ panel's search reach every step and
+    command."""
+    if win.is_presenting:
+        win.leave_present()
+    assert not win.top_bar.step_bar.isVisible(), "the step bar shows in the top bar again"
+    win.dock.show()
+    win.go_to_step(2)
+    _settle()
+    win.back_buttons[2].click()
+    _settle()
+    assert win.tabs.currentIndex() == 1 and win.step_actions[1].isChecked(), "← Model did not go back"
+    win.step_actions[3].trigger()
+    _settle()
+    assert win.tabs.currentIndex() == 3, "☰ Workflow › Export did not open the page"
+    win.top_bar.menu_btn.click()
+    _settle()
+    panel = win.top_bar.menu_panel
+    assert panel is not None and panel.isVisible(), "☰ did not open the menu panel"
+    assert [s.title for s in panel.sections][:3] == ["File", "Edit", "Workflow"]
+    before = win.show_ground.isChecked()
+    QTest.keyClicks(panel.search, "ground and grid")
+    QTest.keyClick(panel.search, Qt.Key_Return)
+    _settle()
+    assert win.show_ground.isChecked() != before and panel.isVisible(), "the Ground and grid switch did not flip"
+    panel.search.clear()
+    QTest.keyClicks(panel.search, "3 · stickers")
+    QTest.keyClick(panel.search, Qt.Key_Return)
+    _settle()
+    assert not panel.isVisible() and win.tabs.currentIndex() == 2, "searching and Enter did not open Stickers"
+    win.show_ground.setChecked(before)
+    win.go_to_step(1)
+    _settle()
+
+
 CHECKS = (
     check_sticker_edits_redraw_the_plan_chip_and_wall_bar,
     check_opening_a_file_forgets_the_chosen_wall,
@@ -529,6 +564,7 @@ CHECKS = (
     check_a_dxf_drawing_comes_in_as_buildings_on_its_layers,
     check_auto_3d_model_turns_a_scan_into_a_gable_house_and_a_block,
     check_face_tools_shape_buildings_like_sketchup,
+    check_the_menu_panel_and_page_buttons_replace_the_step_bar,
 )
 
 

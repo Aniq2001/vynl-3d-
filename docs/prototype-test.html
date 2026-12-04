@@ -204,7 +204,16 @@ const SECTIONS = [
   ["Line, then a gable", ["On another block, Line (D) from the middle of one long roof edge to the middle of the other.", "Move (M): press on that line, drag up, and type 2."], "The roof becomes a gable 2 m high, with the end walls as single pointed faces."],
   ["Offset and parapet", ["Offset (F) on a flat roof: click the roof and type 0.5.", "Push/Pull the middle face down 1 m."], "A 0.5 m parapet runs round the roof."],
   ["Impossible edits", ["Push a roof down further than the building is high.", "Draw a Line that ends inside the face."], "A message says why, and nothing changes."],
-  ["Shaped buildings everywhere", ["With a shaped building: move, rotate, mirror and copy it; change its height; save, close and reopen; export OBJ and GDB."], "It keeps its faces through all of it, and the exports show the real roof."]]}
+  ["Shaped buildings everywhere", ["With a shaped building: move, rotate, mirror and copy it; change its height; save, close and reopen; export OBJ and GDB."], "It keeps its faces through all of it, and the exports show the real roof."]]},
+ {id:"menuskp", name:"☰ menu, steps and SketchUp files", tests:[
+  ["Open a SketchUp file", ["Import 3D model… (or drag the file in) and pick a .skp saved in SketchUp 2021 or newer, e.g. ST_PETER_CHURCH.skp; no SketchUp SDK needed."], "After a short wait (about 15 seconds for the church) the whole model is there in metres with its colours; no error box, and the status bar says how many triangles came in."],
+  ["Older SketchUp file", ["Without the SketchUp SDK set up, import a .skp saved in SketchUp 2020 or older."], "The SketchUp set-up window opens and explains the SDK (not a plain error box), and the status bar no longer says Importing…"],
+  ["No steps in the top bar", ["Look along the top bar."], "It shows ☰, the app and file name, Undo/Redo, Design | Present, the theme button and Export; the 1 Start – 2 Model – 3 Stickers – 4 Export steps are gone."],
+  ["Moving between steps", ["On the Stickers page click ← Model, then Next: Stickers →.", "Press Alt+4, then Alt+1.", "☰ → Workflow → 3 · Stickers."], "Each one goes to that page."],
+  ["The new ☰ menu", ["Click ☰.", "Point at File, Edit, Workflow, Tools, View and Help on the left."], "One panel opens under ☰: a search box, the sections on the left, their commands on the right with icons and shortcuts; File starts with New, Open, Save and Import tiles."],
+  ["Search and run", ["Press Ctrl+K and type export.", "Press ↓, then Enter."], "Only matching commands show, each with its section on the right; Enter runs the chosen one and the panel closes."],
+  ["Switches stay open", ["☰ → View → Ground and grid; click it again.", "Press Esc."], "The switch flips and the ground and grid hide, then come back; the panel stays open until Esc."],
+  ["Dark theme", ["Switch to the dark theme, then open ☰."], "The panel is dark too and easy to read."]]}
 ];
 
 let n = 0;

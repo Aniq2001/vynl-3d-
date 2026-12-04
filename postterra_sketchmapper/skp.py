@@ -7,8 +7,8 @@ https://extensions.sketchup.com/sketchup-sdk with a Trimble ID, download the C S
 the "sketchup-sdk" folder (☰ File → SketchUp files…), or set POSTTERRA_SKETCHUP_SDK to where it is. When the SDK is
 set up it reads every .skp (it brings textures too).
 
-Reading with the SDK: every face (inside groups and components too, with their placement) is turned into triangles; faces are
-grouped by material, textures come along. SketchUp works in inches; models come in metres, Z up.
+Reading with the SDK: every face (inside groups and components too, with their placement) is turned into
+triangles; faces are grouped by material, textures come along. SketchUp works in inches; models come in metres, Z up.
 Writing: one group per surface of the design, its material and texture, the edges between flat neighbouring
 triangles softened so walls and roofs look like single faces.
 """

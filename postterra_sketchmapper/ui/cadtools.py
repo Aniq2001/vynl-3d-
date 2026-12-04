@@ -980,7 +980,9 @@ class CadTools:
         def done(result):
             model, err = result
             try:
-                if err is not None:
+                if err is not None and type(err).__name__ == "SketchUpUnavailable":
+                    self.show_sketchup_setup(f"Couldn't open {Path(path).name}: the SketchUp SDK is not set up.")
+                elif err is not None:
                     self.error(f"Couldn't import {Path(path).name}: {err}")
                 else:
                     self._model_imported(model, path)
@@ -1014,6 +1016,8 @@ class CadTools:
             return
         if Path(path).suffix.lower() not in formats:
             path += order[filters.index(chosen)] if chosen in filters else order[0]
+        if Path(path).suffix.lower() == ".skp" and not self.sketchup_ready_or_explain():
+            return
         georef = self.georef.isChecked()
         self.run_task("Exporting…", lambda: self.project.export_3d(path, georeferenced=georef),
                       lambda _r: (self.statusBar().showMessage(f"Saved {path}"),

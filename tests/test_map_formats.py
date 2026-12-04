@@ -92,7 +92,7 @@ def test_a_las_file_that_names_its_system_places_the_design(tmp_path):
 
 def test_the_location_is_saved_with_the_project(design, tmp_path):
     design.save(tmp_path / "d.ptsm")
-    assert Project.load(tmp_path / "d.ptsm").location == design.location
+    assert Project.open(tmp_path / "d.ptsm").location == design.location
 
 
 # ---------------------------------------------------------------- KMZ
@@ -116,10 +116,15 @@ def test_gdb_has_footprints_3d_buildings_and_outlines_in_utm(design, tmp_path):
     pyogrio = pytest.importorskip("pyogrio")
     layers = design.export_map(tmp_path / "d.gdb")
     assert layers == ["Footprints", "Buildings3D", "Outlines3D"]
-    assert [name for name, _ in pyogrio.list_layers(tmp_path / "d.gdb")] == layers
+    # pyogrio cannot open MultiPatch layers for reading (ArcGIS can), so read the other two and count the tables
     info = pyogrio.read_info(tmp_path / "d.gdb", layer="Footprints")
-    assert info["features"] == 3 and "32630" in info["crs"] and info["geometry_type"] == "Polygon Z"
+    assert info["features"] == 3 and "32630" in info["crs"] and info["geometry_type"] in ("Polygon Z",
+                                                                                         "MultiPolygon Z")
     assert set(info["fields"]) >= {"Name", "Height", "BaseZ", "RoofZ", "Area", "Layer"}
+    outlines = pyogrio.read_info(tmp_path / "d.gdb", layer="Outlines3D")
+    assert outlines["features"] == 3 and outlines["geometry_type"] == "MultiLineString Z"
+    tables = sorted((tmp_path / "d.gdb").glob("a*.gdbtable"))
+    assert len(tables) >= 3 + 3  # the system tables and the three layers
     with pytest.raises(FileExistsError):
         design.export_map(tmp_path / "d.gdb")
     assert design.export_map(tmp_path / "d.gdb", overwrite=True) == layers

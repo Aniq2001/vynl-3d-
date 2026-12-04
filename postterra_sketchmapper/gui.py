@@ -44,6 +44,7 @@ from .ui.topbar import TopBar
 from .ui.viewbar import ViewBar
 from .ui.wallbar import WallBar
 from .ui.cadtools import CadTools, export_formats, model_exts, model_filter
+from .ui.maptools import MAP_FORMATS, MapTools
 from .ui.sketchtools import EDGE_STYLES, SketchTools
 from .ui.glass import GlassBackdrop, ViewCorners
 from .ui.present import PresentOverlay, present_subtitle
@@ -337,7 +338,7 @@ def _glass_sheet(dock: QtWidgets.QDockWidget, content: QtWidgets.QWidget) -> QtW
     return sheet
 
 
-class MainWindow(SketchTools, CadTools, QtWidgets.QMainWindow):
+class MainWindow(SketchTools, CadTools, MapTools, QtWidgets.QMainWindow):
     def paintEvent(self, e):
         """The soft colour backdrop that the glass panels let through."""
         p = QtGui.QPainter(self)
@@ -1218,6 +1219,7 @@ class MainWindow(SketchTools, CadTools, QtWidgets.QMainWindow):
                ("Footprints, GeoJSON… (maps and GIS)", lambda: self.export_outlines(".geojson")),
                ("3D outlines, DXF… (roof, base and corners)", lambda: self.export_outlines(".dxf", three_d=True)),
                ("3D outlines, GeoJSON…", lambda: self.export_outlines(".geojson", three_d=True))])
+        v.addWidget(card(*self._map_export_card()))
         group("Picture", [("Save screenshot…", self.save_screenshot)])
         group("Project (everything, to keep working later)",
               [("Save project…", self.save_project), ("Open project…", lambda: self.open_project())])
@@ -1345,6 +1347,12 @@ class MainWindow(SketchTools, CadTools, QtWidgets.QMainWindow):
         m.addAction("Open a scan… (LAS, LAZ, BIN, OBJ)", lambda: self.open_scan(), QtGui.QKeySequence("Ctrl+Shift+O"))
         m.addAction("Import 3D model…", lambda: self.import_model_dialog(), QtGui.QKeySequence("Ctrl+I"))
         m.addAction("Export 3D model…", lambda: self.export_model_dialog(), QtGui.QKeySequence("Ctrl+E"))
+        maps = m.addMenu("Export for maps")
+        for ext, (text, _filt, _tip) in MAP_FORMATS.items():
+            maps.addAction(text, lambda e=ext: self.export_map(e))
+        maps.addSeparator()
+        maps.addAction("Location on Earth…", lambda: self.ask_location())
+        m.addAction("SketchUp files (.skp)…", lambda: self.sketchup_setup_dialog().exec())
         m.addAction("Add a sample model", self.add_sample_model)
         m.addAction("Try the demo scan", self.generate_demo)
         m.addSeparator()
@@ -1706,8 +1714,9 @@ class MainWindow(SketchTools, CadTools, QtWidgets.QMainWindow):
             self.statusBar().showMessage(f"{len(prj.buildings)} building block(s) from {data.layout} outlines")
 
     def _update_info(self):
-        """The "This design" card on the Start page."""
+        """The "This design" card on the Start page (and where the design is, on the Export page)."""
         prj = self.project
+        self._refresh_location_label()
         models = getattr(prj, "models", [])
         if not prj.buildings and not models and prj.data is None:
             self.info.setText("<b>Empty scene</b><br>Draw buildings with Rectangle or Polygon, open a scan, or "

@@ -490,6 +490,7 @@ def check_face_tools_shape_buildings_like_sketchup(win, files):
     assert len(prj.building(b.id).solid.faces) == 7, "the line did not split the roof"
     win.set_mode("movebld")
     assert win._begin_drag(*at(b.id, (36.0, 4.0, 4.0))), "Move did not grab the line on the roof"
+    assert win._drag["kind"] == "edge", f"Move grabbed the {win._drag['kind']}, not the line on the roof"
     win._end_drag()
     win._cmd_submit("2")
     gb = prj.building(b.id)

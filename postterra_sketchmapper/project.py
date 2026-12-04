@@ -169,6 +169,19 @@ def _kinds_of(kind: str) -> list:
     return kinds
 
 
+def _plain(value):
+    """Camera settings as plain JSON-friendly values (lists and floats)."""
+    if isinstance(value, dict):
+        return {str(k): _plain(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple, np.ndarray)):
+        return [_plain(v) for v in value]
+    if isinstance(value, (bool, np.bool_)):
+        return bool(value)
+    if isinstance(value, (int, float, np.floating, np.integer)):
+        return float(value)
+    return value
+
+
 def _copy_sticker(st: Sticker) -> Sticker:
     return replace(st, center=np.array(st.center, float), normal=np.array(st.normal, float))
 
@@ -285,6 +298,8 @@ class Project:
         self.textures: dict[str, SurfaceTexture] = {}  # surface name -> texture, all buildings
         self.building_textures: dict[int, dict[str, SurfaceTexture]] = {}  # building id -> overrides
         self.stickers: list[Sticker] = []
+        self.annotations: list[dict] = []  # text labels: {"text", "point": [x, y, z]}
+        self.scenes: list[dict] = []  # saved views: {"name", "camera": {position, focal_point, up, ...}}
         self.colors = dict(DEFAULT_COLORS)
         self.outline_params = OutlineParams()
         self.sticker_offset = 0.01  # metres in front of the surface
@@ -304,6 +319,7 @@ class Project:
             "models": [_copy_model(m) for m in self.models],
             "layers": [replace(lay) for lay in self.layers],
             "current_layer": self.current_layer,
+            "annotations": [dict(a, point=list(a["point"])) for a in self.annotations],
         }
 
     def _restore(self, s: dict):
@@ -316,6 +332,7 @@ class Project:
         self.models = [_copy_model(m) for m in s.get("models", [])]
         self.layers = [replace(lay) for lay in s.get("layers", [Layer(DEFAULT_LAYER)])]
         self.current_layer = s.get("current_layer", DEFAULT_LAYER)
+        self.annotations = [dict(a, point=list(a["point"])) for a in s.get("annotations", [])]
 
     def checkpoint(self):
         """Remember the current state so the next change can be undone."""
@@ -426,6 +443,34 @@ class Project:
         self.models = []
         self.layers = [Layer(DEFAULT_LAYER)]
         self.current_layer = DEFAULT_LAYER
+        self.annotations = []
+        self.scenes = []
+
+    # ------------------------------------------------------------------ text labels and scenes
+    def add_annotation(self, text: str, point) -> int:
+        """A text label at a point (one undo step). Returns its index."""
+        text = str(text).strip()
+        if not text:
+            raise ValueError("A text label needs some text.")
+        self.checkpoint()
+        self.annotations.append({"text": text, "point": [float(c) for c in np.asarray(point, float)[:3]]})
+        return len(self.annotations) - 1
+
+    def remove_annotation(self, index: int):
+        if not 0 <= index < len(self.annotations):
+            raise ValueError("There is no such text label.")
+        self.checkpoint()
+        del self.annotations[index]
+
+    def add_scene(self, camera: dict, name: str = "") -> dict:
+        """Remember a view (camera position, target, up, zoom) as a named scene."""
+        taken = {s["name"] for s in self.scenes}
+        n = len(self.scenes) + 1
+        while not name and f"Scene {n}" in taken:
+            n += 1
+        scene = {"name": str(name).strip() or f"Scene {n}", "camera": _plain(camera)}
+        self.scenes.append(scene)
+        return scene
 
     def ground_z(self, xy=None) -> float:
         """Ground height for new buildings: the scanned terrain if there is a point cloud."""
@@ -1358,6 +1403,8 @@ class Project:
             "layers": [{"name": lay.name, "color": list(lay.color), "visible": lay.visible, "locked": lay.locked}
                        for lay in self.layers],
             "current_layer": self.current_layer,
+            "annotations": self.annotations,
+            "scenes": self.scenes,
             "models": [],
         }
         with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
@@ -1461,6 +1508,10 @@ class Project:
             if legacy_model is not None:
                 prj._add_legacy_model(legacy_model, doc.get("up_axis", "auto"))
             prj._tidy_layers(doc.get("current_layer", DEFAULT_LAYER))
+            prj.annotations = [{"text": str(a["text"]), "point": [float(c) for c in a["point"]]}
+                               for a in doc.get("annotations", [])]
+            prj.scenes = [{"name": str(s["name"]), "camera": _plain(s.get("camera", {}))}
+                          for s in doc.get("scenes", [])]
 
             for s in doc.get("stickers", []):
                 st = Sticker(name=s["name"], image=_png_array(z.read(s["file"])), center=np.asarray(s["center"]),

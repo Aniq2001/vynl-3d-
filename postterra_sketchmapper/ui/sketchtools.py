@@ -27,7 +27,7 @@ SECTION_COLOUR = "#f08c00"
 AXIS_COLOURS = {"x": "#d62828", "y": "#2a9d3c"}
 AXIS_NAMES = {"x": "On Red Axis", "y": "On Green Axis"}
 DRAG_UNITS = {"roof": "height (m)", "wall": "distance (m)", "move": "distance (m)", "rotate": "angle (°)",
-              "scale": "factor"}
+              "scale": "factor", "face": "distance (m)", "edge": "height (m)"}
 
 
 class SketchTools:
@@ -467,6 +467,8 @@ class SketchTools:
             elif d["kind"] == "wall":
                 prj.push_pull_wall(d["ids"][0], d["ring"], d["edge"], value, checkpoint=False, base=d["base"])
                 msg = f"Wall moved {value:.2f} m"
+            elif d["kind"] in ("face", "edge"):
+                msg = self._face_drag_typed(d, value)
             elif d["kind"] == "move":
                 v = np.asarray(d.get("last", (1.0, 0.0)), float)
                 v = v / np.linalg.norm(v) if np.linalg.norm(v) > 1e-9 else np.array([1.0, 0.0])

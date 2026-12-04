@@ -368,6 +368,8 @@ class CadTools:
                 if self._last_cmd:
                     self.run_command(self._last_cmd)
                 return
+            if getattr(self, "_face_draw", None) is not None and self._face_typed(text):
+                return  # the size of a rectangle on a face, or an Offset distance
             if self._typed_after_drag(text):  # a number right after a drag makes it exact
                 return
             drawing = self._draw_pts or getattr(self, "_circle_center", None) is not None

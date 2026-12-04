@@ -50,10 +50,15 @@ rail │ (changes with     │ ┌ Plan ─────┐┌ 3D ─────
   Workflow, Tools, View, Help) down the left, and the chosen section's commands on the right with their icons and
   shortcuts; on/off settings are switches, one-of-several choices have a dot, and File starts with big **New, Open,
   Save, Import** tiles. Type to search every command, ↑ ↓ and **Enter** to run one, **Esc** to close. Every shortcut
-  works without opening it. Then **Undo / Redo**, the **Design | Present** switch, the **theme** button and
-  **Export** (jumps to step 4).
+  works without opening it. Then the two **panel buttons** (fold the left / right panels away), **Undo / Redo**,
+  the **Design | Present** switch, the **theme** button and **Export** (jumps to step 4).
 * **Left**: the tool rail and the step panel. **Centre**: the views, the wall bar and the **command line**.
-  **Right**: the Scene list and the properties of whatever is selected.
+  **Right**: one column, shared by the Scene list (with the properties of whatever is selected) and the panel tray.
+* **More room for the 3D view**: the two panel buttons left of Undo (or **Ctrl+B** for the left side,
+  **Ctrl+Alt+B** for the right) fold that side's panels away, so the 3D view takes the whole width; click again to
+  bring back exactly what was there. A panel's **×** folds it too. The right side never shows two columns: a tray
+  panel (Materials, Tags…) takes the Scene's place, and closing it brings the Scene back. The step panel is as narrow
+  as its pages allow. Which sides are open, and how wide they are, is kept for the next start.
 * The rail is compact: icons only, with each tool's name and key in its tooltip. ☰ View → **Tool names on the rail**
   puts the words back under the icons (remembered for the next start).
 * The **moon / sun** button switches between the **light** theme (the default) and the **dark** theme; the 3D
@@ -110,7 +115,8 @@ Mouse: left-drag orbit · wheel/right-drag zoom · middle-drag or Shift+left-dra
 Keys: **Ctrl+Z / Ctrl+Y** undo / redo · **Delete** removes the selection · **Enter** finishes a polygon ·
 **Ctrl+I** import · **Ctrl+E** export · **Home** reset view · **V** top view · **O** edges on/off · **Ctrl+1 / 2 / 3**
 views · **F2** rename in the Scene list · **F5** Present · **Ctrl+N** new · **Ctrl+O** open · **Ctrl+S** save ·
-**F1** quick guide · **F3 / F7 / F8 / F9** object snap, grid, ortho, snap.
+**F1** quick guide · **F3 / F7 / F8 / F9** object snap, grid, ortho, snap · **Ctrl+B / Ctrl+Alt+B** fold the left /
+right panels.
 
 ## Command line (AutoCAD style)
 
@@ -203,7 +209,10 @@ Drawn and automatic buildings can be reshaped face by face. A building gets its 
 
 ## Panel tray (right side, like SketchUp's)
 
-The icon column on the right opens one panel at a time (click it again to close; View › *Panel tray* lists them):
+The icon column on the right opens one panel at a time (click it again to close; View › *Panel tray* lists them).
+Its first icon is the **Scene**: a tray panel takes the Scene's place in the right-hand column (never a second column
+beside it), closing the panel brings the Scene back, and clicking the Scene icon while the Scene shows folds it away.
+The column widens by itself when a page needs more room (Components).
 
 | Panel | |
 |---|---|

@@ -452,6 +452,7 @@ class MainWindow(ComponentTools, TrayPanels, SketchTools, CadTools, MapTools, Fa
         self._build_top_bar()
         self._build_view_switch()
         self._build_present()
+        self._quiet_auto_render()
         self.view_corners = ViewCorners(self.plotter.interactor, 14, lambda: self.theme_name, self)
         self.setContentsMargins(0, 0, 8, 2)  # a strip of backdrop between the glass panels and the window's edge
         self.progress = QtWidgets.QProgressBar(maximumWidth=160)
@@ -479,6 +480,23 @@ class MainWindow(ComponentTools, TrayPanels, SketchTools, CadTools, MapTools, Fa
         self._init_tray()
         self._init_panel_layout()
         self.set_theme(self.theme_name)
+
+    def _quiet_auto_render(self):
+        """PyVista redraws the 3D view five times a second, in case something changed without asking for a redraw.
+        Keep that, but skip the redraw (and the glass panels' reading of it) when nothing changed at all."""
+        timer = getattr(self.plotter, "render_timer", None)
+        if timer is None:
+            return
+        try:
+            timer.timeout.disconnect()
+        except (RuntimeError, TypeError):
+            pass
+        timer.timeout.connect(self._auto_render)
+
+    def _auto_render(self):
+        p = self.plotter
+        if (getattr(p, "_off_screen", False) or p.isVisible()) and self.glass.clock.changed():
+            p.render()
 
     # ------------------------------------------------------------------ Present mode
     def _build_present(self):

@@ -8,7 +8,8 @@ corners outside the rounded shape get the pixels as they are, so the control loo
 The side panels (:mod:`.floatpanel`) use the "liquid" style: a deeper blur with livelier colours, a rim where what
 lies behind is bent and magnified as thick glass bends light, a sheen from the top, a bright specular edge and a tint
 that grows stronger over a bright view, so their text stays readable. They are big, so they read the view at most
-``max_fps`` times a second while it moves, and once more when it stops.
+``max_fps`` times a second while it moves, and the last frame once more when it stops. :class:`SceneClock` tells
+when nothing in the scene changed since the last render: then nothing is read again.
 
 :class:`ViewCorners` rounds the 3D view's own corners by painting the window's backdrop over them.
 """
@@ -52,12 +53,15 @@ def render_rect(rect: QtCore.QRect, dpr: float, rw_size) -> tuple[int, int, int,
 
 
 def read_pixels(ren_win, x0: int, y0: int, x1: int, y1: int) -> QtGui.QImage:
-    """The rendered picture between the two corners (render window pixels, rows from the bottom), top row first."""
+    """The rendered picture between the two corners (render window pixels, rows from the bottom), top row first.
+
+    It reads the finished frame (the front buffer): the same picture right after a render, and still there later, so a
+    card can catch up without drawing the scene again."""
     from vtkmodules.util.numpy_support import vtk_to_numpy
     from vtkmodules.vtkCommonCore import vtkUnsignedCharArray
 
     arr = vtkUnsignedCharArray()
-    ren_win.GetPixelData(x0, y0, x1, y1, 0, arr, 0)
+    ren_win.GetPixelData(x0, y0, x1, y1, 1, arr, 0)
     w, h = x1 - x0 + 1, y1 - y0 + 1
     a = np.ascontiguousarray(vtk_to_numpy(arr).reshape(h, w, 3)[::-1])
     return QtGui.QImage(a.tobytes(), w, h, w * 3, QtGui.QImage.Format_RGB888).copy()
@@ -122,19 +126,21 @@ def _lively(img: QtGui.QImage, saturation: float = 1.4) -> tuple[QtGui.QImage, f
 
 
 def liquid_pictures(raw: QtGui.QImage, radius: int) -> tuple[QtGui.QImage, QtGui.QImage, float]:
-    """For the liquid style: (deeply blurred with livelier colours, lightly blurred for the bent rim, brightness)."""
+    """For the liquid style: (deeply blurred with livelier colours, lightly blurred for the bent rim, brightness).
+
+    Both pictures are small: the painter stretches them over the card, and stretching smoothly is the last part of the
+    blur. That keeps the work after each render small, as the cards are big."""
     if raw is None or raw.isNull():
         return QtGui.QImage(), QtGui.QImage(), 0.5
     w, h = raw.width(), raw.height()
     f = max(2, int(radius))
-    small = raw.scaled(max(1, w // f), max(1, h // f), Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
-    if small.width() > 2 and small.height() > 2:
+    lens = raw.scaled(max(1, w // 4), max(1, h // 4), Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
+    small = lens.scaled(max(1, w // f), max(1, h // f), Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
+    if small.width() > 2 and small.height() > 2:  # one more gentle pass hides the blocks of the first one
         small = small.scaled(small.width() * 2, small.height() * 2, Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
         small = small.scaled(max(1, small.width() // 2), max(1, small.height() // 2), Qt.IgnoreAspectRatio,
                              Qt.SmoothTransformation)
-    small, lum = _lively(small)
-    deep = small.scaled(w, h, Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
-    lens = blur(raw, max(2, f // 6))
+    deep, lum = _lively(small)
     return deep, lens, lum
 
 
@@ -151,8 +157,13 @@ def paint_liquid_glass(painter: QtGui.QPainter, rect: QtCore.QRectF, radius: flo
     painter.setRenderHint(QtGui.QPainter.Antialiasing)
     painter.setRenderHint(QtGui.QPainter.SmoothPixmapTransform)
 
-    def part(img):
-        return source if source is not None else QtCore.QRectF(img.rect())
+    def part(img):  # *source* is in the sharp picture's pixels; the blurred ones are smaller
+        if source is None:
+            return QtCore.QRectF(img.rect())
+        if raw is None or raw.isNull() or raw.width() < 1 or raw.height() < 1:
+            return source
+        kx, ky = img.width() / raw.width(), img.height() / raw.height()
+        return QtCore.QRectF(source.x() * kx, source.y() * ky, source.width() * kx, source.height() * ky)
 
     have = deep is not None and not deep.isNull()
     if raw is not None and not raw.isNull():
@@ -178,9 +189,9 @@ def paint_liquid_glass(painter: QtGui.QPainter, rect: QtCore.QRectF, radius: flo
         painter.restore()
         lum = min(1.0, max(0.0, float(lum)))
         if light:
-            tint = QtGui.QColor(255, 255, 255, int(255 * (0.40 + 0.28 * (1.0 - lum))))
+            tint = QtGui.QColor(255, 255, 255, int(255 * (0.34 + 0.26 * (1.0 - lum))))
         else:
-            tint = QtGui.QColor(14, 18, 28, int(255 * (0.44 + 0.34 * lum)))
+            tint = QtGui.QColor(14, 18, 28, int(255 * (0.36 + 0.30 * lum)))
         painter.fillPath(path, tint)
     else:
         solid = th.qcolor(palette["panel"])
@@ -207,6 +218,36 @@ def paint_liquid_glass(painter: QtGui.QPainter, rect: QtCore.QRectF, radius: flo
     painter.restore()
 
 
+class SceneClock:
+    """Tells whether anything the render window draws may have changed since its last render.
+
+    VTK stamps every change with one ever-growing counter: each Modified() takes the next number. A probe takes a
+    number when a render ends; if the number it takes later is the very next one, nothing was modified in between, and
+    rendering again would draw the same picture."""
+
+    def __init__(self, ren_win):
+        from vtkmodules.vtkCommonCore import vtkObject
+
+        self._probe = vtkObject()
+        self._end = None
+        ren_win.AddObserver("EndEvent", self._ended, -1000.0)  # after every other observer of the render's end
+
+    def _now(self) -> int:
+        self._probe.Modified()
+        return self._probe.GetMTime()
+
+    def _ended(self, *_):
+        self._end = self._now()
+
+    def changed(self) -> bool:
+        """True when something was modified since the last render ended (or nothing was rendered yet)."""
+        t = self._now()
+        if self._end is not None and t == self._end + 1:
+            self._end = t  # the probe's own number is no change
+            return False
+        return True
+
+
 class GlassBackdrop(QtCore.QObject):
     """Gives floating controls over a 3D view real frosted glass: see the module text."""
 
@@ -218,8 +259,11 @@ class GlassBackdrop(QtCore.QObject):
         self._items: dict = {}
         self.enabled = True
         self.reads = 0  # how many pictures were read (the self-test checks that glass follows the view)
+        self.clock = SceneClock(plotter.ren_win)
+        self._dirty = True  # the scene changed since the glass last read it
+        plotter.ren_win.AddObserver("StartEvent", self._before_render, 1000.0)
         self._tag = plotter.ren_win.AddObserver("EndEvent", self._after_render)
-        # a card that skipped frames while the view moved reads it once more when the view stops
+        # a card that skipped frames while the view moved reads the last frame once the view stops
         self._catch_up = QtCore.QTimer(self, singleShot=True, interval=90, timeout=self._read_again)
 
     def attach(self, widget: QtWidgets.QWidget, radius: float, blur_radius: int = 14, area=None,
@@ -231,12 +275,20 @@ class GlassBackdrop(QtCore.QObject):
         renders."""
         self._items[widget] = {"radius": radius, "blur_radius": blur_radius, "area": area, "raw": None, "blur": None,
                                "at": None, "style": style, "max_fps": max_fps, "lens": None, "lum": 0.5,
-                               "t": 0.0, "behind": False}
+                               "t": 0.0, "behind": False, "rr": None}
         widget.installEventFilter(self)
 
     def _read_again(self):
-        if self.enabled and any(item["behind"] and w.isVisible() for w, item in self._items.items()):
+        if not (self.enabled and any(item["behind"] and w.isVisible() for w, item in self._items.items())):
+            return
+        if self.clock.changed():  # the last frame is out of date: draw a new one (which reads)
             self._plotter.render()
+        else:
+            self._read(catch_up=True)
+
+    def _before_render(self, *_):
+        if self.clock.changed():
+            self._dirty = True
 
     def pictures(self, widget: QtWidgets.QWidget):
         """(sharp, blurred) pictures of what lies behind *widget*, or (None, None) before the first render."""
@@ -270,9 +322,19 @@ class GlassBackdrop(QtCore.QObject):
         return False
 
     def _after_render(self, *_):
+        dirty, self._dirty = self._dirty, False
+        self._read(dirty=dirty)
+
+    def _read(self, dirty: bool = False, catch_up: bool = False) -> None:
+        """Read the finished frame behind each shown control that needs it: the scene changed (*dirty*), the control
+        moved or grew, it has no picture yet, or it skipped a frame (*catch_up* reads only those)."""
         if not self.enabled:
             return
         shown = [w for w in self._items if w.isVisible()]
+        if dirty:  # a hidden control's picture is now out of date: read it when it shows again
+            for w, item in self._items.items():
+                if w not in shown:
+                    item["rr"] = None
         if not shown:
             return
         try:
@@ -282,17 +344,21 @@ class GlassBackdrop(QtCore.QObject):
             now = time.perf_counter()
             for w in shown:
                 item = self._items[w]
-                if item["max_fps"] and now - item["t"] < 1.0 / item["max_fps"]:
-                    item["behind"] = True  # too soon after its last read: catch up when the view stops
-                    self._catch_up.start()
+                if catch_up and not item["behind"]:
                     continue
-                item["t"], item["behind"] = now, False
                 parent = w.parentWidget()
                 rect = item["area"]() if item["area"] is not None else w.geometry()
                 offset = self._view.mapFromGlobal(parent.mapToGlobal(QtCore.QPoint(0, 0)))
                 rr = render_rect(rect.translated(offset), dpr, size)
                 if rr is None:
                     continue
+                if not (dirty or item["behind"] or rr != item["rr"] or item["raw"] is None):
+                    continue  # the same picture would be read again
+                if not catch_up and item["max_fps"] and now - item["t"] < 1.0 / item["max_fps"]:
+                    item["behind"] = True  # too soon after its last read: catch up when the view stops
+                    self._catch_up.start()
+                    continue
+                item["t"], item["behind"], item["rr"] = now, False, rr
                 raw = read_pixels(rw, *rr)
                 x0, y0, x1, y1 = rr
                 item["raw"] = raw

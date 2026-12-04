@@ -85,6 +85,11 @@ def envelope_facets(polygon: Polygon, planes, upper: bool = False) -> list:
     return out
 
 
+def _plane_z(abc, x, y, base_z):
+    a, b, c = abc
+    return max(a * x + b * y + c, base_z + 0.1)
+
+
 def _polygons(geom, min_area=1e-6) -> list:
     if geom is None or geom.is_empty:
         return []
@@ -121,55 +126,111 @@ class Solid:
         return cls._cleaned(V, [floor, roof, *walls])
 
     @classmethod
-    def from_roof(cls, polygon: Polygon, base_z: float, facets) -> "Solid":
-        """A building with a shaped roof. *facets*: [(2D polygon, (a, b, c))] covering the footprint, each the part
-        of the roof on the plane z = a·x + b·y + c. The walls follow the roof along the footprint."""
-        poly = orient(polygon, 1.0)
-        facets = [(orient(p, 1.0), np.asarray(abc, float)) for p, abc in facets if p.area > 1e-6]
-        if not facets:
+    def from_facets(cls, footprint: Polygon, base_z: float, facets, step: float = 0.02) -> "Solid":
+        """A building from roof pieces: *facets* = [(2D polygon, (a, b, c))], each on its plane z = a·x + b·y + c,
+        together covering the footprint (small gaps and overlaps are fine). Pieces that meet at the same height
+        share their edge; where they meet at different heights a vertical wall joins them (a step, a tower on a
+        podium); round the footprint the walls go down to *base_z*."""
+        fp = orient(footprint, 1.0)
+        shapes = [(p, np.asarray(abc, float)) for p, abc in facets if p is not None and p.area > 1e-6]
+        if not shapes or fp.is_empty:
             raise FaceError("The roof has no faces.")
-        shapes = [p for p, _ in facets]
+        lines = shapely.union_all([fp.boundary] + [p.boundary for p, _ in shapes])
+        pieces = [g for g in shapely.get_parts(shapely.polygonize(shapely.get_parts(lines)))
+                  if g.area > 1e-8 and fp.contains(g.representative_point())]
+        if not pieces:
+            raise FaceError("The roof doesn't cover the footprint.")
+        owner = []
+        for g in pieces:
+            areas = [g.intersection(p).area if p.intersects(g) else 0.0 for p, _ in shapes]
+            k = int(np.argmax(areas))
+            if areas[k] <= 0:
+                rp = g.representative_point()
+                k = int(np.argmin([p.distance(rp) for p, _ in shapes]))
+            owner.append(k)
+        pieces = [orient(g, 1.0) for g in pieces]
 
-        def z_at(x, y):
-            pt = Point(x, y)
-            k = int(np.argmin([s.distance(pt) for s in shapes]))
-            a, b, c = facets[k][1]
-            return a * x + b * y + c
+        def key(x, y):
+            return (round(float(x), 7), round(float(y), 7))
+
+        # the height of every corner on each roof piece that meets there; heights within *step* become one
+        raw = {}
+        for g, k in zip(pieces, owner):
+            a, b, c = shapes[k][1]
+            for ring in [g.exterior, *g.interiors]:
+                for x, y in np.asarray(ring.coords)[:-1, :2]:
+                    raw.setdefault(key(x, y), {})[k] = max(a * x + b * y + c, base_z + 0.1)
+        height = {}
+        for node, zs in raw.items():
+            items = sorted(zs.items(), key=lambda kv: kv[1])
+            group = [items[0]]
+            for item in items[1:] + [None]:
+                if item is not None and item[1] - group[-1][1] < step:
+                    group.append(item)
+                    continue
+                mean = float(np.mean([z for _, z in group]))
+                for k, _z in group:
+                    height[(node, k)] = mean
+                group = [item] if item is not None else []
 
         V, faces = [], []
 
-        def vid(p):
-            V.append(tuple(float(c) for c in p))
+        def vid(xy, z):
+            V.append((float(xy[0]), float(xy[1]), float(z)))
             return len(V) - 1
 
-        corners = np.vstack([np.asarray(p.exterior.coords)[:, :2] for p in shapes] +
-                            [np.asarray(r.coords)[:, :2] for p in shapes for r in p.interiors])
-        floor = []
-        for ring in [poly.exterior, *poly.interiors]:
-            xy = np.asarray(ring.coords)[:-1, :2]
-            line = LineString(np.vstack([xy, xy[:1]]))
-            on = corners[shapely.distance(shapely.points(corners), line) < 1e-6]
-            n = len(xy)
-            bottom = [vid((x, y, base_z)) for x, y in xy]
-            floor.append(bottom[::-1])
-            for k in range(n):
-                p, q = xy[k], xy[(k + 1) % n]
-                d = q - p
-                length2 = float(d @ d)
-                t = ((on - p) @ d) / length2
-                off = np.linalg.norm(on - (p + t[:, None] * d), axis=1)
-                mid = on[(t > 1e-9) & (t < 1 - 1e-9) & (off < 1e-6)]
-                mid = mid[np.argsort(((mid - p) @ d))] if len(mid) else mid
-                tops = [vid((x, y, z_at(x, y))) for x, y in [p, *mid, q]]
-                faces.append([[bottom[k], bottom[(k + 1) % n]] + tops[::-1]])
-        for shape, (a, b, c) in facets:
-            loops = []
-            for ring in [shape.exterior, *shape.interiors]:
+        def z_of(xy, k):
+            return height[(key(*xy), k)]
+
+        edges = {}  # directed edge (start, end) -> the piece's facet on its left
+        for g, k in zip(pieces, owner):
+            for ring in [g.exterior, *g.interiors]:
                 xy = np.asarray(ring.coords)[:-1, :2]
-                loops.append([vid((x, y, a * x + b * y + c)) for x, y in xy])
-            faces.append(loops)
-        faces.append(floor)
-        return cls._cleaned(V, faces)
+                for i in range(len(xy)):
+                    edges[(key(*xy[i]), key(*xy[(i + 1) % len(xy)]))] = k
+        for (p, q), a in edges.items():
+            b = edges.get((q, p))
+            if b is None:  # the footprint's edge: a wall down to the ground
+                faces.append([[vid(p, base_z), vid(q, base_z), vid(q, z_of(q, a)), vid(p, z_of(p, a))]])
+                continue
+            if b == a or a > b:  # inside one roof piece, or done from the other side
+                continue
+            dp, dq = z_of(p, a) - z_of(p, b), z_of(q, a) - z_of(q, b)
+            if abs(dp) < 1e-9 and abs(dq) < 1e-9:
+                continue
+            if dp >= 0 and dq >= 0:  # a higher: the wall faces b, on the right
+                faces.append([[vid(p, z_of(p, b)), vid(q, z_of(q, b)), vid(q, z_of(q, a)), vid(p, z_of(p, a))]])
+            elif dp <= 0 and dq <= 0:  # b higher: the wall faces a, on the left
+                faces.append([[vid(q, z_of(q, a)), vid(p, z_of(p, a)), vid(p, z_of(p, b)), vid(q, z_of(q, b))]])
+            else:  # they cross along this edge: two triangles
+                t = dp / (dp - dq)
+                m = (p[0] + t * (q[0] - p[0]), p[1] + t * (q[1] - p[1]))
+                zp_a, zp_b, zq_a, zq_b = z_of(p, a), z_of(p, b), z_of(q, a), z_of(q, b)
+                zm = zp_a + t * (zq_a - zp_a)
+                if dp > 0:
+                    faces.append([[vid(p, zp_b), vid(m, zm), vid(p, zp_a)]])
+                    faces.append([[vid(q, zq_a), vid(m, zm), vid(q, zq_b)]])
+                else:
+                    faces.append([[vid(m, zm), vid(p, zp_a), vid(p, zp_b)]])
+                    faces.append([[vid(m, zm), vid(q, zq_b), vid(q, zq_a)]])
+        for k in sorted(set(owner)):  # each roof piece's parts together, on its plane
+            merged = shapely.union_all([g for g, o in zip(pieces, owner) if o == k])
+            for part in _polygons(merged, 1e-8):
+                part = orient(part, 1.0)
+                loops = []
+                for ring in [part.exterior, *part.interiors]:
+                    xy = np.asarray(ring.coords)[:-1, :2]
+                    loops.append([vid((x, y), height.get((key(x, y), k), _plane_z(shapes[k][1], x, y, base_z)))
+                                  for x, y in xy])
+                faces.append(loops)
+        faces.append([[vid(xy, base_z) for xy in np.asarray(r.coords)[:-1, :2][::-1]]
+                      for r in [fp.exterior, *fp.interiors]])
+        return cls._cleaned(V, faces, drop_degenerate=True)
+
+    @classmethod
+    def from_roof(cls, polygon: Polygon, base_z: float, facets) -> "Solid":
+        """A building with a shaped roof (see from_facets)."""
+        return cls.from_facets(polygon, base_z, facets)
 
     def copy(self) -> "Solid":
         return Solid(self.vertices.copy(), self.faces)

@@ -122,3 +122,18 @@ def test_every_triangle_belongs_to_a_face(block):
     s = block.draw_on_face(roof(block), [(2, 2, 4), (5, 2, 4), (5, 4, 4), (2, 4, 4)])
     v, f, owner = s.triangles()
     assert set(owner) == set(range(len(s.faces))) and len(v) == len(s.vertices)
+
+
+def test_roof_pieces_at_different_heights_are_joined_by_walls():
+    fp = box(10, 50, 40, 70)
+    tower = box(28, 58, 40, 70)
+    s = Solid.from_facets(fp, 0.0, [(fp.difference(tower), (0, 0, 8.0)), (tower, (0, 0, 24.0))])
+    assert closed(s) and volume(s) == pytest.approx(30 * 20 * 8 + 12 * 12 * 16)
+    assert s.heights() == (0.0, 8.0, 24.0) and s.footprint().area == pytest.approx(600.0)
+    # a sloping piece next to a flat one that it crosses halfway along their shared edge
+    left, right = box(0, 0, 5, 10), box(5, 0, 10, 10)
+    s = Solid.from_facets(box(0, 0, 10, 10), 0.0, [(left, (0, 0, 5.0)), (right, (0, 0.4, 3.0))])
+    assert closed(s) and volume(s) == pytest.approx(50 * 5 + 50 * (3 + 2))
+    # pieces that overlap a little or leave a sliver still give a closed building
+    s = Solid.from_facets(box(0, 0, 10, 10), 0.0, [(box(0, 0, 5.2, 10), (0, 0, 6.0)), (box(5, 0, 9.9, 10), (0, 0, 4.0))])
+    assert closed(s) and s.footprint().area == pytest.approx(100.0)

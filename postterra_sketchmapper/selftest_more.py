@@ -548,6 +548,175 @@ def check_the_menu_panel_and_page_buttons_replace_the_step_bar(win, files):
     _settle()
 
 
+def _accept_next_dialog(fill=None):
+    """Answer the next modal box (the naming boxes) as a user would: fill it in, then press its OK button."""
+    def answer():
+        dlg = QtWidgets.QApplication.activeModalWidget()
+        if dlg is None:
+            QtCore.QTimer.singleShot(20, answer)
+            return
+        if fill is not None:
+            fill(dlg)
+        dlg.accept()
+    QtCore.QTimer.singleShot(0, answer)
+
+
+def _wall_area(prj, bid):
+    from .outlines import WALL
+
+    bm = prj.building_mesh
+    mask = (bm.building_ids == bid) & (bm.kinds == WALL)
+    t = bm.vertices[bm.faces[mask]]
+    return float(0.5 * np.linalg.norm(np.cross(t[:, 1] - t[:, 0], t[:, 2] - t[:, 0]), axis=1).sum())
+
+
+def check_groups_and_components_work_like_sketchup(win, files):
+    """The naming boxes (New model, Make Group, Create Component), a click selecting a whole group, a double-click
+    opening it with the rest faded, a click outside closing it, component copies following an edit, a window
+    cutting its opening, Explode, a copy that faces the camera, placing a copy glued to a wall, and the
+    panel tray."""
+    from shapely.geometry import box
+
+    from .gui import _world_to_display
+    from .loaders import MeshPart
+    from .project import ModelObject, _translation
+    from .ui.tray import PANELS
+
+    if win.is_presenting:
+        win.leave_present()
+    _accept_next_dialog(lambda d: (d.name_edit.setText("Shop house"), d.desc_edit.setPlainText("Two units")))
+    assert win.new_model_dialog(), "the New model box did not make a model"
+    prj = win.project
+    assert prj.title == "Shop house" and prj.description == "Two units", (prj.title, prj.description)
+    a = prj.add_building(box(0, 0, 6, 4), 3.0, base_z=0.0)
+    b = prj.add_building(box(8, 0, 12, 4), 5.0, base_z=0.0)
+    w = prj.add_building(box(1, -0.1, 2.5, 0.0), 1.2, base_z=0.9)  # a window box on the south wall of a
+    win._after_model_change(select=[])
+    win.set_view_count(1)
+    win.set_mode("select")
+
+    def at(p, bid=None):
+        win.zoom_to_building(a.id if bid is None else bid)
+        win.plotter.render()
+        return _world_to_display(win.plotter, np.asarray(p, float))
+
+    # Make Group asks for a name first
+    win._set_selection({a.id, b.id}, set())
+    _accept_next_dialog(lambda d: d.name_edit.setText("Houses"))
+    assert win.make_group_dialog(), "Make Group did not make a group"
+    g = prj.groups[0]
+    assert g.name == "Houses" and set(g.buildings) == {a.id, b.id}
+    win._set_selection(set(), set())
+    win._last_click = None
+    assert win.click_at(*at((3, 2, 3))), "a click on the roof did nothing"
+    assert set(win._selected_building_ids()) == {a.id, b.id}, "a click did not select the whole group"
+    assert win.selected_group_ids() == [g.id] and "group_highlight" in win.plotter.actors
+    # double-click: open the group; the window outside it is faded and can't be clicked
+    x, y = at((3, 2, 3))
+    win._last_click = None
+    win.click_at(x, y)
+    win.click_at(x, y)
+    assert win.edit_context == g.id, "a double-click did not open the group"
+    assert any(n.startswith("faded_") for n in win.plotter.actors), "the rest of the model is not faded"
+    win._last_click = None
+    win.click_at(*at((3, 2, 3)))
+    assert win._selected_building_ids() == [a.id], "inside the group a click should pick one building"
+    # what is drawn inside the open group belongs to it
+    prj.add_building(box(2, 1, 3, 2), 1.0, base_z=3.0)
+    win._after_model_change()
+    assert len(g.buildings) == 3, "a building drawn inside the open group did not join it"
+    win._last_click = None
+    win.click_at(8, win.plotter.renderer.GetSize()[1] - 8)  # empty sky in the top corner of the view
+    assert win.edit_context is None and win.selected_group_ids() == [g.id], "a click outside did not close it"
+
+    # Create Component: the window, glued to walls, cutting its opening
+    win.close_all_groups()
+    before = _wall_area(prj, a.id)
+
+    def fill(d):
+        d.name_edit.setText("Window")
+        d.desc_edit.setPlainText("1.5 x 1.2 m")
+        d.glue.setCurrentIndex(d.glue.findData("vertical"))
+        d.cut.setChecked(True)
+        d.adv_toggle.setChecked(True)
+        d.price.setText("120")
+    win._set_selection({w.id}, set())
+    _accept_next_dialog(fill)
+    assert win.make_component_dialog(), "Create Component did not make a component"
+    d = prj.definition("Window")
+    inst = prj.instances("Window")[0]
+    assert d.glue == "vertical" and d.cut_opening and d.attributes.get("price") == "120", d
+    assert abs(before - _wall_area(prj, a.id) - 1.8) < 1e-6, ("no opening cut", before, _wall_area(prj, a.id))
+    # a second copy, then an edit inside the first one reaches it
+    new_b, _ = prj.copy_items([w.id], [], 2.5, 0)
+    win._after_model_change()
+    second = [x for x in prj.instances("Window") if x.id != inst.id][0]
+    assert abs(before - _wall_area(prj, a.id) - 3.6) < 1e-6, "the copy did not cut its own opening"
+    assert win.open_group(inst.id)
+    prj.set_building_height(w.id, 1.5)
+    win._after_model_change()
+    assert abs(prj.building(second.buildings[0]).height - 1.5) < 1e-6, "the other copy did not follow the edit"
+    win.close_group()
+    assert win.selected_group_ids() == [inst.id] and win.make_unique_act.isEnabled()
+
+    # a model that always faces the camera turns as the view goes round
+    v = np.array([[-0.5, 0, 0], [0.5, 0, 0], [0.5, 0, 1.8], [-0.5, 0, 1.8]], float)
+    person = ModelObject(id=prj._next_model_id(), name="Person", parts=[MeshPart(vertices=v,
+                         faces=np.array([[0, 1, 2], [0, 2, 3]]), name="figure", color=(60, 90, 160))],
+                         matrix=_translation(20, 5, 0))
+    prj.models.append(person)
+    win._after_model_change()
+    win._set_selection(set(), {person.id})
+    assert win.make_component_dialog(values={"name": "Person", "description": "", "glue": "horizontal",
+                                             "cut_opening": False, "face_camera": True, "shadows_face_sun": True,
+                                             "axes": None, "replace_selection": True})
+    assert win._facecam, "the face-the-camera copy has no actor of its own"
+    cam = win.plotter.camera
+    cam.focal_point, cam.position = (20, 5, 1), (20, -30, 6)
+    win.plotter.render()
+    actor = next(iter(win._facecam.values()))[0]
+    m1 = np.array([[actor.GetUserMatrix().GetElement(i, j) for j in range(4)] for i in range(4)])
+    cam.position = (55, 5, 6)
+    win.plotter.render()
+    m2 = np.array([[actor.GetUserMatrix().GetElement(i, j) for j in range(4)] for i in range(4)])
+    assert not np.allclose(m1, m2), "the copy did not turn to face the camera"
+    win.sun_on.setChecked(True)
+    _settle()
+    assert "shadows" in win.plotter.actors, "no shadows with the sun on"
+    win.sun_on.setChecked(False)
+
+    # place a copy of the window on the east wall of b (glued: it turns to face out of that wall)
+    assert win.start_placing("Window")
+    n = len(prj.instances("Window"))
+    assert win.click_at(*at((12.0, 2.0, 2.0), b.id)), "placing the copy on the wall did not work"
+    assert len(prj.instances("Window")) == n + 1
+    placed = prj.instances("Window")[-1]
+    assert np.allclose(placed.matrix[:2, 1], [-1, 0], atol=1e-6), placed.matrix
+    win.set_mode("select")
+
+    # Explode, then undo
+    win._select_building(a.id)  # as a click does: the whole group
+    assert win.selected_group_ids() == [g.id]
+    assert win.explode_selected() and prj.group(g.id) is None
+    win.undo()
+    assert prj.group(g.id) is not None, "Undo did not bring the group back"
+
+    # every panel of the tray opens and fills in; Entity Info names the component
+    for key, title, *_ in PANELS:
+        win.open_panel(key)
+        _settle(30)
+        assert win.tray_dock.isVisible() and win.tray_dock.windowTitle() == title, key
+    win._select_building(w.id)
+    win.open_panel("entity")
+    win._tray_sig.clear()
+    win.refresh()
+    texts = [c.text() for c in win.tray_pages["entity"].findChildren(QtWidgets.QLabel)]
+    assert any(t.startswith("Component (") for t in texts), texts
+    win.open_panel("entity", toggle=True)
+    assert not win.tray_dock.isVisible()
+    _settle()
+
+
 CHECKS = (
     check_sticker_edits_redraw_the_plan_chip_and_wall_bar,
     check_opening_a_file_forgets_the_chosen_wall,
@@ -565,6 +734,7 @@ CHECKS = (
     check_auto_3d_model_turns_a_scan_into_a_gable_house_and_a_block,
     check_face_tools_shape_buildings_like_sketchup,
     check_the_menu_panel_and_page_buttons_replace_the_step_bar,
+    check_groups_and_components_work_like_sketchup,
 )
 
 

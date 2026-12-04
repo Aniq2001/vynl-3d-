@@ -467,7 +467,8 @@ class TrayPanels:
         lay.addLayout(top)
         lay.addWidget(QtWidgets.QLabel("In Model"))
         self.comp_list = QtWidgets.QListWidget()
-        self.comp_list.setMinimumHeight(140)
+        self.comp_list.setMinimumHeight(110)
+        self.comp_list.setMaximumHeight(200)
         self.comp_list.currentRowChanged.connect(lambda *_: self._fill_component_details())
         self.comp_list.itemDoubleClicked.connect(lambda item: self.start_placing(item.data(Qt.UserRole)))
         lay.addWidget(self.comp_list)
@@ -645,8 +646,9 @@ class TrayPanels:
         self.mat_list.setIconSize(QtCore.QSize(56, 56))
         self.mat_list.setResizeMode(QtWidgets.QListView.Adjust)
         self.mat_list.setMovement(QtWidgets.QListView.Static)
-        self.mat_list.setSpacing(4)
-        self.mat_list.setMinimumHeight(180)
+        self.mat_list.setGridSize(QtCore.QSize(88, 86))
+        self.mat_list.setWordWrap(True)
+        self.mat_list.setMinimumHeight(190)
         for name in PRESETS:
             img = preset_texture(name)[0]
             it = QtWidgets.QListWidgetItem(thumb_icon(img, 56), name)

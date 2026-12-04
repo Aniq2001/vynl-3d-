@@ -305,6 +305,28 @@ def _snap_meeting_corners(polys, ids, planes, reach: float, near) -> list:
     return out
 
 
+def _add_rough_parts(pieces, abc, have, XYZ, min_cells: int, apart: float = 0.6):
+    """Parts of the roof on no plane (balustrades, plant rooms, lower side roofs full of detail) that stand clearly
+    above or below the roof next to them become flat parts at their own height, instead of the neighbouring roof
+    being carried over them. Changes *pieces* and *abc* in place."""
+    loose, n = ndimage.label(have & (pieces == 0))
+    if not n:
+        return
+    sizes = np.bincount(loose.ravel())
+    big = [k for k in np.flatnonzero(sizes >= 3 * min_cells) if k]
+    if not big:
+        return
+    nearest = _fill_nearest(pieces)
+    for k in big:
+        m = loose == k
+        P = XYZ[m]
+        own = nearest[m]
+        z_next = np.array([abc[i][0] * x + abc[i][1] * y + abc[i][2] for i, (x, y) in zip(own, P[:, :2])])
+        if float(np.median(np.abs(P[:, 2] - z_next))) > apart:
+            pieces[m] = len(abc)
+            abc.append(np.array([0.0, 0.0, float(np.median(P[:, 2]))]))
+
+
 def _roof_kind(n_flat: int, n_sloped: int) -> str:
     if not n_sloped:
         return "flat" if n_flat <= 1 else "stepped"
@@ -381,6 +403,7 @@ def roof_facets(footprint: Polygon, pts: np.ndarray, base_z: float, cell: float,
                 abc.append(_fit_plane(XYZ[m], dist, start=planes[k - 1]))
     if len(abc) == 1:
         return "flat", None, flat_z
+    _add_rough_parts(pieces, abc, have.reshape(ny, nx), XYZ, min_cells)
     inside2d = inside.reshape(ny, nx)
     pieces = _fill_nearest(pieces)
     pieces, abc = _merge_alike(pieces, abc, XYZ, dist)

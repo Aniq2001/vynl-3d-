@@ -5126,7 +5126,8 @@ def selftest(screenshot: str) -> int:
     from . import selftest_more
     selftest_more.run(win, {"outlines": tmp / "selftest.ptsm"})  # the demo block, saved as a project
     print(f"more checks: {len(selftest_more.CHECKS)} OK (stickers redraw the plan, courtyard, long names, Present, "
-          "library, plan walls, layouts, Export, Present glass, glass pills, glass hint chip, DXF import)")
+          "library, plan walls, layouts, Export, Present glass, glass pills, glass hint chip, DXF import, "
+          "Auto 3D model, face tools)")
     print(f"outputs in {tmp}")
     win.close()
     return 0

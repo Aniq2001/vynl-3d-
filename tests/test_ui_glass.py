@@ -351,3 +351,21 @@ def test_all_the_glass_reads_at_most_max_fps_times_a_second_and_catches_up_when_
     assert len(rw.reads) == 2  # too soon: both wait
     backdrop._read_again()  # the view stopped: both catch up from the last frame, without drawing again
     assert len(rw.reads) == 4 and rw.renders == 2
+
+
+def test_read_pixels_turns_vtk_rows_so_the_top_row_comes_first(qapp):
+    class Rows:  # 4 x 3 pixels: green is the row number counted from the bottom, as VTK counts
+        def GetPixelData(self, x0, y0, x1, y1, front, arr, right):
+            w, h = x1 - x0 + 1, y1 - y0 + 1
+            arr.SetNumberOfValues(w * h * 3)
+            for row in range(h):
+                for col in range(w):
+                    i = (row * w + col) * 3
+                    arr.SetValue(i, 10 * col)
+                    arr.SetValue(i + 1, 100 + y0 + row)
+                    arr.SetValue(i + 2, 0)
+
+    img = glass.read_pixels(Rows(), 0, 5, 3, 7)
+    assert img.size() == QtCore.QSize(4, 3)
+    assert [QtGui.QColor(img.pixel(0, y)).green() for y in range(3)] == [107, 106, 105]  # top row first
+    assert [QtGui.QColor(img.pixel(x, 0)).red() for x in range(4)] == [0, 10, 20, 30]

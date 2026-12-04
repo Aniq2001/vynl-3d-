@@ -66,8 +66,11 @@ rail │ ┌ the 3D view, the whole width ────────────�
   card's **×** folds it too. **Drag a card's inner edge** to make it wider or narrower. The right side never shows two
   cards: a tray panel (Materials, Tags…) takes the Scene's place, and closing it brings the Scene back. The Workflow
   card is as narrow as its pages allow. Which sides are open, and how wide they are, is kept for the next start.
-* The glass reads the 3D picture behind it after each redraw, at most 30 times a second while the view moves, and
-  once more when it stops. When nothing changed, nothing is redrawn or read again, so an idle window costs nothing.
+* The glass reads the 3D picture behind it after a redraw: all the glass together, at most 20 times a second while
+  the view moves, and the last frame once more when it stops. The cards' rounded corners show the live view. When
+  nothing changed, nothing is redrawn or read again, so an idle window costs nothing. The ground grid is drawn with
+  the solid things (a see-through grid made VTK draw the whole scene in layers every frame), and edges are smoothed
+  4× (8× looked the same on sharp screens at about half again the graphics time).
 * The rail is compact: icons only, with each tool's name and key in its tooltip. ☰ View → **Tool names on the rail**
   puts the words back under the icons (remembered for the next start).
 * The **moon / sun** button switches between the **light** theme (the default) and the **dark** theme; the 3D

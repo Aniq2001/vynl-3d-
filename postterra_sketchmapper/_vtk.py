@@ -4,11 +4,12 @@
 from modules PyVista loads anyway (PyVista also loads the OpenGL and font back ends that make them draw).
 """
 from vtkmodules.vtkCommonCore import vtkPoints
+from vtkmodules.vtkCommonMath import vtkMatrix4x4
 from vtkmodules.vtkCommonDataModel import vtkCellArray, vtkPlane, vtkPolyData
 from vtkmodules.vtkRenderingAnnotation import vtkCornerAnnotation
 from vtkmodules.vtkRenderingCore import (vtkActor, vtkActor2D, vtkCellPicker, vtkCoordinate, vtkMapper,
                                          vtkPolyDataMapper, vtkPolyDataMapper2D, vtkRenderer, vtkTextActor)
 
 __all__ = ["vtkActor", "vtkActor2D", "vtkCellArray", "vtkCellPicker", "vtkCoordinate", "vtkCornerAnnotation",
-           "vtkMapper", "vtkPlane", "vtkPoints", "vtkPolyData", "vtkPolyDataMapper", "vtkPolyDataMapper2D",
+           "vtkMapper", "vtkMatrix4x4", "vtkPlane", "vtkPoints", "vtkPolyData", "vtkPolyDataMapper", "vtkPolyDataMapper2D",
            "vtkRenderer", "vtkTextActor"]

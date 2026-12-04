@@ -75,6 +75,168 @@ def rectangle(a, b) -> Polygon:
     return box(min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1))
 
 
+# =========================================================================== curves
+def arc_steps(sweep_rad: float, per_turn: int = 24) -> int:
+    """How many straight pieces an arc of *sweep_rad* is drawn with: as fine as a circle of *per_turn* sides."""
+    return max(2, int(math.ceil(abs(sweep_rad) / (2 * math.pi) * max(int(per_turn), 3) - 1e-9)))
+
+
+def _turn(v, angle_rad: float) -> np.ndarray:
+    c, s = math.cos(angle_rad), math.sin(angle_rad)
+    return np.array([c * v[0] - s * v[1], s * v[0] + c * v[1]])
+
+
+def tangent_arc(start, tangent, end, per_turn: int = 24):
+    """An arc from *start* to *end* that leaves *start* along *tangent*, so it carries on smoothly from the side
+    drawn before. Returns (the points after *start*, the last one *end*; the direction it arrives in; its radius).
+    Straight when *end* lies dead ahead, or so far behind that no sensible arc fits."""
+    p, e = np.asarray(start, float)[:2], np.asarray(end, float)[:2]
+    t = np.asarray(tangent, float)[:2]
+    t = t / max(float(np.linalg.norm(t)), 1e-12)
+    c = e - p
+    length = float(np.linalg.norm(c))
+    if length < 1e-9:
+        return np.zeros((0, 2)), t, math.inf
+    a = math.atan2(t[0] * c[1] - t[1] * c[0], float(t @ c))  # from the tangent to the chord, + = to the left
+    if abs(a) < 1e-6 or abs(a) > math.pi * 0.95:
+        return e[None, :], c / length, math.inf
+    sweep = 2.0 * a
+    r = length / (2.0 * math.sin(a))  # signed: the centre is on the left when it turns left
+    centre = p + r * np.array([-t[1], t[0]])
+    ang = np.linspace(0.0, sweep, arc_steps(sweep, per_turn) + 1)[1:]
+    rel = p - centre
+    pts = centre + np.column_stack([np.cos(ang) * rel[0] - np.sin(ang) * rel[1],
+                                    np.sin(ang) * rel[0] + np.cos(ang) * rel[1]])
+    pts[-1] = e
+    return pts, _turn(t, sweep), abs(r)
+
+
+def bulge_arc(p, q, bulge: float, normal, per_turn: int = 24) -> np.ndarray:
+    """The corners strictly between *p* and *q* of an arc whose middle stands *bulge* off the straight line, towards
+    *normal* (away from it when *bulge* is negative). Empty when there is no bulge."""
+    p, q = np.asarray(p, float)[:2], np.asarray(q, float)[:2]
+    length = float(np.linalg.norm(q - p))
+    s = float(bulge)
+    if abs(s) < 1e-6 or length < 1e-9:
+        return np.zeros((0, 2))
+    n = np.asarray(normal, float)[:2]
+    n = n / max(float(np.linalg.norm(n)), 1e-12) * math.copysign(1.0, s)
+    s = abs(s)
+    radius = (length * length / 4.0 + s * s) / (2.0 * s)
+    top = (p + q) / 2.0 + n * s  # the middle of the arc
+    centre = top - n * radius
+    sweep = 4.0 * math.atan2(2.0 * s, length)
+    rel_p, rel_top = p - centre, top - centre
+    direction = math.copysign(1.0, rel_p[0] * rel_top[1] - rel_p[1] * rel_top[0])  # p turns towards the top
+    k = arc_steps(sweep, per_turn)
+    return np.array([centre + _turn(rel_p, direction * sweep * i / k) for i in range(1, k)])
+
+
+def bend_edge(poly: Polygon, ring: int, edge: int, bulge: float, per_turn: int = 24) -> Polygon:
+    """The footprint with one wall bent into an arc: its middle *bulge* metres out (in, when negative). The walls
+    keep facing outwards; a bend that would make walls cross is refused before anything changes."""
+    rings = _rings(poly)
+    pts = rings[ring]
+    k = edge % len(pts)
+    p, q, n = edge_geometry(poly, ring, edge)
+    mid = bulge_arc(p, q, bulge, n, per_turn)
+    if not len(mid):
+        return orient(poly, 1.0)
+    rings[ring] = np.vstack([pts[:k + 1], mid, pts[k + 1:]])
+    out = Polygon(rings[0], rings[1:])
+    # a true bend adds (out) or takes away (in) just the piece between the old wall and the arc; anything else
+    # (an arc so deep it wraps round the far walls, or runs into another part of the building) is refused
+    piece = Polygon([p, *mid, q]).area
+    expected = poly.area + (piece if bulge > 0 else -piece)
+    if not out.is_valid or expected < 1e-6 or abs(out.area - expected) > 1e-6 * max(1.0, poly.area):
+        raise ValueError("That bend would make the walls cross: bend it less.")
+    return orient(out, 1.0)
+
+
+# =========================================================================== ready shapes (the Shapes panel)
+SHAPES = (  # key, name, group
+    ("square", "Square", "Basic"), ("rectangle", "Rectangle", "Basic"), ("rounded", "Rounded box", "Basic"),
+    ("triangle", "Triangle", "Basic"), ("pentagon", "Pentagon", "Basic"), ("hexagon", "Hexagon", "Basic"),
+    ("octagon", "Octagon", "Basic"), ("star", "Star", "Basic"), ("plus", "Plus", "Basic"),
+    ("circle", "Circle", "Round and curved"), ("oval", "Oval", "Round and curved"),
+    ("pill", "Pill", "Round and curved"), ("half", "Half circle", "Round and curved"),
+    ("quarter", "Quarter circle", "Round and curved"), ("arch", "Round front", "Round and curved"),
+    ("bowed", "Bowed front", "Round and curved"), ("ring", "Round courtyard", "Round and curved"),
+    ("lshape", "L shape", "Building plans"), ("ushape", "U shape", "Building plans"),
+    ("tshape", "T shape", "Building plans"), ("hshape", "H shape", "Building plans"),
+    ("courtyard", "Courtyard", "Building plans"), ("stepped", "Stepped", "Building plans"),
+)
+SHAPE_NAMES = {k: name for k, name, _g in SHAPES}
+
+
+def _unit_shape(key: str, per_turn: int):
+    """The shape about the origin, roughly one unit across (preset_shape scales and places it)."""
+    seg = max(2, int(per_turn) // 4)  # pieces of a rounded corner: as fine as the circles
+    if key == "square":
+        return box(-0.5, -0.5, 0.5, 0.5)
+    if key == "rectangle":
+        return box(-0.5, -0.3, 0.5, 0.3)
+    if key == "rounded":
+        return box(-0.38, -0.23, 0.38, 0.23).buffer(0.12, quad_segs=seg)
+    if key in ("triangle", "pentagon", "hexagon", "octagon"):
+        sides = {"triangle": 3, "pentagon": 5, "hexagon": 6, "octagon": 8}[key]
+        return regular_polygon((0, 0), 0.5, sides, start_deg={3: 90.0, 5: 90.0, 6: 0.0, 8: 22.5}[sides])
+    if key == "star":
+        a = math.pi / 2 + np.arange(10) * math.pi / 5
+        r = np.where(np.arange(10) % 2 == 0, 0.5, 0.2)
+        return Polygon(np.column_stack([r * np.cos(a), r * np.sin(a)]))
+    if key == "plus":
+        return box(-0.5, -0.17, 0.5, 0.17).union(box(-0.17, -0.5, 0.17, 0.5))
+    if key == "circle":
+        return regular_polygon((0, 0), 0.5, per_turn)
+    if key == "oval":
+        return affinity.scale(regular_polygon((0, 0), 0.5, per_turn), 1.0, 0.62, origin=(0, 0))
+    if key == "pill":
+        return shapely.LineString([(-0.3, 0.0), (0.3, 0.0)]).buffer(0.2, quad_segs=seg)
+    if key in ("half", "quarter"):
+        sweep = math.pi if key == "half" else math.pi / 2
+        a = np.linspace(0.0, sweep, arc_steps(sweep, per_turn) + 1)
+        return Polygon([(0.0, 0.0), *(np.column_stack([np.cos(a), np.sin(a)]) * 0.5)])
+    if key == "arch":
+        return box(-0.5, -0.45, 0.5, 0.1).union(regular_polygon((0, 0.1), 0.5, per_turn).intersection(
+            box(-0.5, 0.1, 0.5, 0.6)))
+    if key == "bowed":
+        block = box(-0.5, -0.3, 0.5, 0.3)
+        return bend_edge(block, *nearest_edge(block, (0.0, 0.3)), 0.14, per_turn)  # the front (top) wall
+    if key == "ring":
+        return regular_polygon((0, 0), 0.5, per_turn).difference(regular_polygon((0, 0), 0.24, per_turn))
+    if key == "lshape":
+        return box(-0.5, -0.5, 0.5, -0.12).union(box(-0.5, -0.5, -0.12, 0.5))
+    if key == "ushape":
+        return box(-0.5, -0.5, 0.5, 0.5).difference(box(-0.2, -0.1, 0.2, 0.6))
+    if key == "tshape":
+        return box(-0.5, 0.12, 0.5, 0.5).union(box(-0.18, -0.5, 0.18, 0.12))
+    if key == "hshape":
+        return box(-0.5, -0.5, 0.5, 0.5).difference(box(-0.18, 0.2, 0.18, 0.6)).difference(
+            box(-0.18, -0.6, 0.18, -0.2))
+    if key == "courtyard":
+        return box(-0.5, -0.5, 0.5, 0.5).difference(box(-0.24, -0.24, 0.24, 0.24))
+    if key == "stepped":
+        return box(-0.5, -0.5, 0.5, -0.17).union(box(-0.5, -0.5, 0.17, 0.17)).union(box(-0.5, -0.5, -0.17, 0.5))
+    raise ValueError(f"There is no ready shape called {key!r}.")
+
+
+def preset_shape(key: str, size: float = 12.0, turn_deg: float = 0.0, centre=(0.0, 0.0),
+                 per_turn: int = 24) -> Polygon:
+    """A ready footprint from the Shapes panel: *size* metres across its longer side, turned *turn_deg* degrees and
+    standing centred on *centre*. Counter-clockwise (holes clockwise), so its walls face outwards."""
+    if size <= 0:
+        raise ValueError("A shape needs a size above 0.")
+    poly = _tidy(_unit_shape(key, per_turn))
+    x0, y0, x1, y1 = poly.bounds
+    poly = affinity.translate(poly, -(x0 + x1) / 2, -(y0 + y1) / 2)
+    f = float(size) / max(x1 - x0, y1 - y0)
+    poly = affinity.scale(poly, f, f, origin=(0, 0))
+    if turn_deg:
+        poly = affinity.rotate(poly, float(turn_deg), origin=(0, 0))
+    return orient(affinity.translate(poly, float(centre[0]), float(centre[1])), 1.0)
+
+
 def rotate_xy(points, angle_deg: float, origin) -> np.ndarray:
     a = math.radians(angle_deg)
     c, s = math.cos(a), math.sin(a)

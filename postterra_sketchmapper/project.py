@@ -18,7 +18,7 @@ from . import export as exp
 from .geo import GeoFrame, Location
 from .groups import ComponentDef, Group, GroupOps, content_signature
 from .loaders import MODEL_EXTS, MeshModel, MeshPart, OutlineFile, PointCloud, load_file, load_mesh
-from .modeling import edge_geometry, push_pull_polygon, rotate_xy
+from .modeling import bend_edge, edge_geometry, push_pull_polygon, rotate_xy
 from .solid import FaceError, Solid
 from .outlines import (FLOOR, ROOF, WALL, Building, BuildingMesh, GroundModel, OutlineParams, extrude_buildings,
                        outlines_from_mesh, outlines_from_points)
@@ -757,6 +757,21 @@ class Project(GroupOps):
             return c, nn
 
         self._apply_pose(base, lambda b: new_poly, move_sticker, solid_fn)
+
+    def curve_wall(self, bid: int, ring: int, edge: int, bulge: float, per_turn: int = 24, checkpoint: bool = True,
+                   base=None):
+        """Bend one wall into an arc whose middle stands *bulge* metres out (in, when negative). The building keeps
+        its id, so its colours and textures stay as they are, and its walls keep facing outwards."""
+        base = base or self.building_pose([bid])
+        b0 = base["buildings"][bid]
+        if b0.solid is not None:
+            raise FaceError("Curve bends the walls of plain blocks: this building has a shaped roof or edited faces "
+                            "(Make block turns it back into one).")
+        new_poly = bend_edge(b0.polygon, ring, edge, bulge, per_turn)  # raises before anything changes
+        if checkpoint:
+            self.checkpoint()
+        self._apply_pose(base, lambda b: new_poly, lambda c, n: (c, n))
+        return self.building(bid)
 
     def set_building_height(self, bid: int, height: float, checkpoint: bool = True):
         """The height up to the roof (the eaves of a shaped roof, which keeps its shape, stretched)."""

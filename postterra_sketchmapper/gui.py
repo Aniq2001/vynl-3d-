@@ -43,6 +43,7 @@ from .ui.topbar import TopBar
 from .ui.viewbar import ViewBar
 from .ui.wallbar import WallBar
 from .ui.cadtools import CadTools, export_formats, model_exts, model_filter
+from .ui.sketchtools import EDGE_STYLES, SketchTools
 from .ui.glass import GlassBackdrop, ViewCorners
 from .ui.present import PresentOverlay, present_subtitle
 from .ui.widgets import Fold, HintCard, OkCard, card, elide, repolish
@@ -95,10 +96,15 @@ TOOLS = [
     ("select", "Select", "Esc", "Click a building or sticker to select it (Ctrl+click adds) · drag to orbit"),
     ("rect", "Rectangle", "R", "Click two corners on the ground to draw a new building · Esc cancels"),
     ("poly", "Polygon", "L", "Click the corners of a new building · click the first corner or press Enter to finish"),
-    ("pushpull", "Push/Pull", "U", "Drag a roof up or down to change the height · drag a wall in or out"),
-    ("movebld", "Move", "M", "Drag a building to move it (selected buildings move together)"),
-    ("rotatebld", "Rotate", "Q", "Drag around a building to turn it (15° steps while snapping is on)"),
+    ("circle", "Circle", "C", "Click the centre, then click or type the radius: a round building of the New height"),
+    ("pushpull", "Push/Pull", "U", "Drag a roof up or down, or a wall in or out · then type an exact value"),
+    ("movebld", "Move", "M", "Drag a building or model to move it · then type the exact distance"),
+    ("rotatebld", "Rotate", "Q", "Drag around a building or model to turn it (15° steps while snapping is on)"),
+    ("scalebld", "Scale", "S", "Drag away from or towards the middle to resize · then type a factor like 2"),
+    ("eraser", "Eraser", "E", "Click a building, model, sticker or text label to delete it"),
     ("tape", "Measure", "T", "Click two points to measure the distance between them"),
+    ("text", "Text", "X", "Click a wall, roof or the ground, then type the label"),
+    ("section", "Section", "Y", "Click a wall or roof to cut the model open there · drag to move the cut"),
     ("paint", "Paint", "B", "Click a wall or roof to give that building the material set under Surface material"),
     ("place", "Place sticker", "K", "Click on a wall or roof to place the selected sticker · drag to orbit"),
     ("move", "Move sticker", "J", "Drag a sticker along the walls · or click where the selected sticker should go"),
@@ -124,9 +130,9 @@ class _View:
         self.overlay = None  # the plan's north arrow and scale bar, kept up to date before every frame
 
 
-DRAG_TOOLS = {"move", "pushpull", "movebld", "rotatebld"}
+DRAG_TOOLS = {"move", "pushpull", "movebld", "rotatebld", "scalebld", "section"}
 HANDLE_PICK_PX = 8  # how near (screen pixels) the mouse must be to grab a sticker handle
-MODEL_TOOLS = {"pushpull", "movebld", "rotatebld", "paint", "place", "move"}  # need 3D blocks / a mesh
+MODEL_TOOLS = {"pushpull", "movebld", "rotatebld", "scalebld", "section", "paint", "place", "move"}  # need 3D blocks / a mesh
 
 
 # =========================================================================== small helpers
@@ -330,7 +336,7 @@ def _glass_sheet(dock: QtWidgets.QDockWidget, content: QtWidgets.QWidget) -> QtW
     return sheet
 
 
-class MainWindow(CadTools, QtWidgets.QMainWindow):
+class MainWindow(SketchTools, CadTools, QtWidgets.QMainWindow):
     def paintEvent(self, e):
         """The soft colour backdrop that the glass panels let through."""
         p = QtGui.QPainter(self)
@@ -380,6 +386,7 @@ class MainWindow(CadTools, QtWidgets.QMainWindow):
         self._handle_props = []  # their 2D actors, drawn over the main 3D view
         self._before = False  # Present's Before: plain buildings, no stickers
         self._cad_state()
+        self._sketch_state()
 
         central = QtWidgets.QWidget()
         lay = QtWidgets.QVBoxLayout(central)
@@ -439,6 +446,7 @@ class MainWindow(CadTools, QtWidgets.QMainWindow):
         self._sync_panel_actions()
         self._build_view_bar()
         self._init_cad()
+        self._init_sketch()
         self.resizeDocks([self.dock, self.scene_dock], [340, 312], Qt.Horizontal)
         self.set_theme(self.theme_name)
 
@@ -1273,7 +1281,7 @@ class MainWindow(CadTools, QtWidgets.QMainWindow):
             self.addAction(act)
             self.tool_actions[mode] = act
             rail_actions.append(act)
-            if mode in ("tape", "paint"):
+            if mode in ("eraser", "section"):
                 rail_actions.append(None)
         self.tool_actions["select"].setChecked(True)
         self.sun_act = QtGui.QAction("Sun", self, checkable=True, toolTip="Sun and shadows")
@@ -1322,6 +1330,7 @@ class MainWindow(CadTools, QtWidgets.QMainWindow):
         self.new_h = spin(0.5, 500, 6.0, 0.5, 1, " m", "Height of buildings drawn with Rectangle / Polygon")
         f.addRow("Snap", self.snap)
         f.addRow("New height", self.new_h)
+        self._sketch_drawing_rows(f)
         self.drawing_box = g
         return g
 
@@ -1811,12 +1820,13 @@ class MainWindow(CadTools, QtWidgets.QMainWindow):
         for i, o in enumerate(self.model_objs):
             mesh = poly_mesh(o.vertices, o.faces, o.uv if o.image is not None else None)
             common = dict(name=f"model_{i}", reset_camera=False, smooth_shading=False, ambient=0.25, diffuse=0.85)
-            if o.uv is not None and o.image is not None:
+            if o.uv is not None and o.image is not None and self.face_style == "textured":
                 actor = self.plotter.add_mesh(mesh, texture=make_texture(o.image, True), color="white", **common)
             else:
-                rgb = np.array(o.color if o.color is not None else (200, 200, 200)) / 255
-                actor = self.plotter.add_mesh(mesh, color=rgb, **common)
+                actor = self.plotter.add_mesh(mesh, color=self._style_colour(o), **common)
+            self._style_actor(actor)
             self.model_actors.append(actor)
+        self._sketch_after_render()
         self.render_ground(render=False)
         self.render_shadows(render=False)
         self.plotter.render()
@@ -1880,7 +1890,7 @@ class MainWindow(CadTools, QtWidgets.QMainWindow):
         vs = self.view_style
         saved = self.project.data.lines if self.project.is_outline_file else []
         presenting = self.is_presenting  # Present shows the buildings only, no editing marks
-        show = self.show_outlines.isChecked() and not presenting
+        show = (self.show_outlines.isChecked() or self.face_style in EDGE_STYLES) and not presenting
         if saved and show:  # the lines exactly as saved, in their own colours
             default = QtGui.QColor(vs.outline).getRgb()[:3]
             self.outline_actor = self.plotter.add_mesh(saved_lines_mesh(saved, self.theme_name, default),
@@ -1889,7 +1899,7 @@ class MainWindow(CadTools, QtWidgets.QMainWindow):
                                                        reset_camera=False, lighting=False)
         elif blds and show:
             on_hidden_layers = self._hidden_now()[0]
-            default = np.array(QtGui.QColor(vs.outline).getRgbF()[:3])
+            default = np.array(QtGui.QColor(self._edge_colour_hex(vs.outline)).getRgbF()[:3])
             polys, cols = [], []
             for b in blds:
                 if b.id in on_hidden_layers:
@@ -1911,6 +1921,7 @@ class MainWindow(CadTools, QtWidgets.QMainWindow):
                                                          line_width=5, pickable=False, name="highlight",
                                                          reset_camera=False, lighting=False)
         self._render_dimensions(hb[0] if len(hb) == 1 and not presenting else None)
+        self._apply_section()
         self.render_plan()
         self.plotter.render()
 
@@ -1957,6 +1968,7 @@ class MainWindow(CadTools, QtWidgets.QMainWindow):
         if self._before:  # Present's Before: the buildings without the stickers
             for a in self.sticker_actors.values():
                 a.SetVisibility(False)
+        self._apply_section()
         self.render_plan()
         self.plotter.render()
 
@@ -2943,6 +2955,8 @@ class MainWindow(CadTools, QtWidgets.QMainWindow):
         if self.is_presenting:
             return
         self._cancel_drawing()
+        self._circle_center = None
+        self._last_drag = None
         if self.command_running:  # picking another tool stops a typed command
             self.cancel_command()
         self.click_mode = mode
@@ -3089,6 +3103,7 @@ class MainWindow(CadTools, QtWidgets.QMainWindow):
         elif self._handles_key is not None:
             self._handle_cursor(x, y)
         self._cad_mouse_move(x, y)
+        self._sketch_mouse_move(x, y)
 
     def _on_left_release(self, obj, _event):
         """Release seen by the interactor: ends drags (the camera never had the mouse then)."""
@@ -3243,11 +3258,13 @@ class MainWindow(CadTools, QtWidgets.QMainWindow):
         if self._cad_click(x, y, ctrl):  # a running command takes the click
             return True
         if self._in_plan(x, y):
-            if mode in ("pushpull", "paint", "place", "move"):
+            if mode in ("pushpull", "paint", "place", "move", "section"):
                 self._hint("Use the 3D view for this tool")
                 return False
             if mode == "select":
                 return self._plan_select(x, y, ctrl)
+        if mode in ("circle", "eraser", "text"):
+            return self._sketch_click(mode, x, y, ctrl)
         if mode == "rect":
             return self._rect_click(x, y)
         if mode == "poly":
@@ -3504,14 +3521,16 @@ class MainWindow(CadTools, QtWidgets.QMainWindow):
 
     # ---- drag tools
     def _begin_drag(self, x, y):
-        if self.click_mode in ("pushpull", "move") and self._in_plan(x, y):
+        if self.click_mode in ("pushpull", "move", "section") and self._in_plan(x, y):
             return False  # these need the walls and roofs of the 3D view
+        if self.click_mode == "section":
+            return self._begin_section_drag(x, y)
         if self.click_mode == "move":
             return self._begin_sticker_drag(x, y)
         hit = self._model_hit(x, y)
         if hit is None:
             return False
-        if self.click_mode in ("movebld", "rotatebld"):
+        if self.click_mode in ("movebld", "rotatebld", "scalebld"):
             return self._begin_item_drag(hit)
         if hit["bid"] is None:
             return False
@@ -3555,6 +3574,8 @@ class MainWindow(CadTools, QtWidgets.QMainWindow):
                 self.project.checkpoint()
                 d["started"] = True
             return self._drag_sticker_to(x, y)
+        if d["kind"] == "section":
+            return self._section_drag_to(x, y)
         o, ray = self._display_ray(x, y)
         step = self._snap_step()
 
@@ -3580,7 +3601,16 @@ class MainWindow(CadTools, QtWidgets.QMainWindow):
                     if self.ortho_on:  # only along X or along Y
                         dx, dy = (dx, 0.0) if abs(dx) >= abs(dy) else (0.0, dy)
                     prj.move_items(d["ids"], d.get("mids", []), dx, dy, checkpoint=False, base=d["base"])
-                    msg = f"Moved {math.hypot(dx, dy):.2f} m"
+                    d["last"] = (dx, dy)
+                    msg = f"Moved {math.hypot(dx, dy):.2f} m · type a distance to make it exact"
+                elif d["kind"] == "scale":
+                    r = math.hypot(p[0] - d["origin"][0], p[1] - d["origin"][1])
+                    f = max(0.05, r / d["r0"])
+                    if step:
+                        f = max(0.1, round(f * 10.0) / 10.0)
+                    prj.scale_items(d["ids"], d.get("mids", []), f, origin=tuple(d["origin"]), checkpoint=False,
+                                    base=d["base"])
+                    msg = f"Scale × {f:.2f} · type a factor to make it exact"
                 else:
                     a = math.degrees(math.atan2(p[1] - d["origin"][1], p[0] - d["origin"][0]) - d["a0"])
                     a = (a + 180.0) % 360.0 - 180.0
@@ -3619,15 +3649,19 @@ class MainWindow(CadTools, QtWidgets.QMainWindow):
             lo, hi = np.minimum(lo, a[:2]), np.maximum(hi, b[:2])
         ctr, pos = (lo + hi) / 2, hit["pos"]
         self.project.checkpoint()
-        self._drag = {"kind": "move" if self.click_mode == "movebld" else "rotate", "ids": list(bids),
-                      "mids": list(mids), "pos": pos, "origin": ctr,
+        kind = {"movebld": "move", "rotatebld": "rotate", "scalebld": "scale"}[self.click_mode]
+        self._drag = {"kind": kind, "ids": list(bids), "mids": list(mids), "pos": pos, "origin": ctr,
                       "a0": math.atan2(pos[1] - ctr[1], pos[0] - ctr[0]),
+                      "r0": max(0.1, math.hypot(pos[0] - ctr[0], pos[1] - ctr[1])),
                       "base": self.project.item_pose(list(bids), list(mids))}
         return True
 
     def _end_drag(self):
         d, self._drag = self._drag, None
         self._press_pos = None
+        if d["kind"] == "section":
+            self.statusBar().showMessage(f"Section {d['t']:.2f} m in · View → Section plane to remove or hide it")
+            return
         if d["kind"] == "sticker":
             if d.get("started", True):
                 self.statusBar().showMessage("Sticker moved (Ctrl+Z to undo)")
@@ -3642,6 +3676,7 @@ class MainWindow(CadTools, QtWidgets.QMainWindow):
             self.plotter.render()
             return
         self._after_model_change()
+        self._remember_drag(d)
 
     # ---- the selected sticker's handles (Select tool)
     def _handle_points(self, st):

@@ -82,7 +82,15 @@ def fit_planes(points: np.ndarray, dist: float = PLANE_DIST, max_planes: int = 6
     planes = []
     while len(planes) < max_planes and len(remaining) >= min_pts:
         Q = P[remaining]
-        idx = rng.integers(0, len(Q), size=(300, 3))
+        idx = rng.integers(0, len(Q), size=(400, 3))
+        if len(Q) > 40:  # half the tries take three points close together: small roof faces get found too
+            from scipy.spatial import cKDTree
+
+            k_nb = 30
+            _, nb = cKDTree(Q[:, :2]).query(Q[idx[200:, 0], :2], k=k_nb)
+            pick = rng.integers(1, k_nb, size=(200, 2))
+            idx[200:, 1] = nb[np.arange(200), pick[:, 0]]
+            idx[200:, 2] = nb[np.arange(200), pick[:, 1]]
         a, b, c = Q[idx[:, 0]], Q[idx[:, 1]], Q[idx[:, 2]]
         n = np.cross(b - a, c - a)
         length = np.linalg.norm(n, axis=1)
@@ -176,7 +184,7 @@ def _neighbour_pairs(lab: np.ndarray) -> list:
 
 
 def _merge_alike(lab, abc, XYZ, dist):
-    """Join touching pieces when one plane fits their points about as well as their two planes do (90 % as many
+    """Join touching pieces when one plane fits each one's points about as well as its own plane does (85 % as many
     points on it): one roof face split in two, or two flat parts at nearly the same height. Returns
     (labels renumbered 1..n, planes with [0] unused)."""
     abc = list(abc)
@@ -191,10 +199,11 @@ def _merge_alike(lab, abc, XYZ, dist):
             Pi, Pj = XYZ[mi], XYZ[mj]
             Pi, Pj = Pi[~np.isnan(Pi[:, 2])], Pj[~np.isnan(Pj[:, 2])]
             if len(Pi) and len(Pj):
-                apart = (_plane_res(Pi, [abc[i]]) < 2 * dist).sum() + (_plane_res(Pj, [abc[j]]) < 2 * dist).sum()
-                U = np.vstack([Pi, Pj])
-                q = _fit_plane(U, dist, start=abc[i] if len(Pi) >= len(Pj) else abc[j])
-                if (_plane_res(U, [q]) < 2 * dist).sum() < 0.9 * apart:
+                q = _fit_plane(np.vstack([Pi, Pj]), dist, start=abc[i] if len(Pi) >= len(Pj) else abc[j])
+                # each piece keeps (nearly) all its points on the joined plane: a small lower roof is not swallowed
+                # by the big one beside it just because the big one has most of the points
+                if any((_plane_res(Pk, [q]) < 2 * dist).sum() < 0.85 * (_plane_res(Pk, [abc[k]]) < 2 * dist).sum()
+                       for Pk, k in ((Pi, i), (Pj, j))):
                     continue
             else:
                 q = abc[i] if len(Pi) else abc[j]
@@ -335,6 +344,48 @@ def _roof_kind(n_flat: int, n_sloped: int) -> str:
     return {1: "shed", 2: "gable", 3: "hip", 4: "hip"}.get(n_sloped, "complex")
 
 
+def _main_direction(poly: Polygon) -> float:
+    """The angle (radians) of the footprint's main wall direction: the one most of its outline runs along or at
+    right angles to."""
+    xy = np.asarray(poly.exterior.coords)[:, :2]
+    d = np.diff(xy, axis=0)
+    length = np.hypot(d[:, 0], d[:, 1])
+    if len(length) == 0 or length.sum() <= 0:
+        return 0.0
+    ang = np.mod(np.arctan2(d[:, 1], d[:, 0]), np.pi / 2)
+    diff = np.abs((ang[:, None] - ang[None, :] + np.pi / 4) % (np.pi / 2) - np.pi / 4)
+    close = diff < np.radians(5.0)
+    k = int(np.argmax((length[None, :] * close).sum(1)))
+    off = (ang[close[k]] - ang[k] + np.pi / 4) % (np.pi / 2) - np.pi / 4
+    return float(ang[k] + np.average(off, weights=length[close[k]]))
+
+
+class _Frame:
+    """World x, y ↔ a frame turned to a footprint's main direction, about the footprint's centre."""
+
+    def __init__(self, footprint: Polygon):
+        angle = _main_direction(footprint)
+        self.c, self.s = math.cos(angle), math.sin(angle)
+        x0, y0, x1, y1 = footprint.bounds
+        self.cx, self.cy = (x0 + x1) / 2, (y0 + y1) / 2
+
+    def to(self, xy):
+        xy = np.asarray(xy, float)
+        dx, dy = xy[:, 0] - self.cx, xy[:, 1] - self.cy
+        return np.column_stack([self.c * dx + self.s * dy, -self.s * dx + self.c * dy])
+
+    def back(self, xy):
+        xy = np.asarray(xy, float)
+        x, y = xy[:, 0], xy[:, 1]
+        return np.column_stack([self.c * x - self.s * y + self.cx, self.s * x + self.c * y + self.cy])
+
+    def plane_back(self, abc) -> tuple:
+        """A plane z = a·x' + b·y' + c in the frame as (a, b, c) in world x, y."""
+        a, b, c = (float(v) for v in abc)
+        A, B = a * self.c - b * self.s, a * self.s + b * self.c
+        return (A, B, c - A * self.cx - B * self.cy)
+
+
 def roof_facets(footprint: Polygon, pts: np.ndarray, base_z: float, cell: float, dist: float = PLANE_DIST):
     """The roof over *footprint* from the scan points on it: (kind, facets, flat_z).
 
@@ -349,8 +400,13 @@ def roof_facets(footprint: Polygon, pts: np.ndarray, base_z: float, cell: float,
     flat_z = float(np.median(pts[:, 2])) if len(pts) else base_z + 3.0
     if len(pts) < 30 or footprint.is_empty:
         return "flat", None, flat_z
+    # work turned to the building's main direction: its walls run along the raster's rows and columns, so the
+    # edges between roof parts come out straight instead of stair-stepped
+    frame = _Frame(footprint)
+    fp = shapely.transform(footprint, frame.to)
+    pts = np.column_stack([frame.to(pts[:, :2]), pts[:, 2]])
     margin = 4
-    x0, y0, x1, y1 = footprint.bounds
+    x0, y0, x1, y1 = fp.bounds
     ox, oy = x0 - margin * cell, y0 - margin * cell
     nx = int(math.ceil((x1 - x0) / cell)) + 2 * margin
     ny = int(math.ceil((y1 - y0) / cell)) + 2 * margin
@@ -363,12 +419,12 @@ def roof_facets(footprint: Polygon, pts: np.ndarray, base_z: float, cell: float,
     xyz = np.full((ny * nx, 3), np.nan)
     xyz[key[first]] = L[first]
     cx, cy = np.meshgrid((np.arange(nx) + 0.5) * cell, (np.arange(ny) + 0.5) * cell)
-    inside = shapely.contains_xy(footprint, cx.ravel() + ox, cy.ravel() + oy)
+    inside = shapely.contains_xy(fp, cx.ravel() + ox, cy.ravel() + oy)
     # the cells along the outline see wall tops and whatever is beyond the eaves: they take the nearest roof
     # plane later instead of finding planes of their own
-    core = footprint.buffer(-cell)
-    if core.is_empty or core.area < 0.3 * footprint.area:
-        core = footprint
+    core = fp.buffer(-cell)
+    if core.is_empty or core.area < 0.3 * fp.area:
+        core = fp
     have = shapely.contains_xy(core, cx.ravel() + ox, cy.ravel() + oy) & ~np.isnan(xyz[:, 2])
     if have.sum() < 12:
         return "flat", None, flat_z
@@ -412,7 +468,7 @@ def roof_facets(footprint: Polygon, pts: np.ndarray, base_z: float, cell: float,
 
     def world(i):
         a, b, c = abc[i]
-        return (float(a), float(b), float(c - a * ox - b * oy))
+        return frame.plane_back((a, b, c - a * ox - b * oy))
 
     ids_inside = np.unique(pieces.ravel()[inside])
     if len(ids_inside) == 1:
@@ -424,12 +480,12 @@ def roof_facets(footprint: Polygon, pts: np.ndarray, base_z: float, cell: float,
     polys, ids = _label_polygons(pieces)
     polys = shapely.coverage_simplify(polys, 1.0)
     polys = [shapely.transform(g, lambda c: c * cell) for g in polys]
-    zone = shapely.affinity.translate(footprint, -ox, -oy).buffer(2 * cell)
+    zone = shapely.affinity.translate(fp, -ox, -oy).buffer(2 * cell)
     polys = _snap_meeting_corners(polys, ids, abc, SNAP_CELLS * cell,
                                   lambda xy: shapely.contains_xy(zone, xy[:, 0], xy[:, 1]))
     facets = []
     for g, i in zip(polys, ids):
-        part = shapely.transform(g, lambda c: c + [ox, oy]).intersection(footprint)
+        part = shapely.transform(g, lambda c: frame.back(c + [ox, oy])).intersection(footprint)
         for q in shapely.get_parts(part):
             if isinstance(q, Polygon) and q.area > 1e-4:
                 facets.append((q, world(i), i))

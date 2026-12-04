@@ -51,9 +51,10 @@ from .ui.maptools import MAP_FORMATS, MapTools
 from .ui.facetools import FaceTools
 from .ui.sketchtools import EDGE_STYLES, SketchTools
 from .ui.glass import GlassBackdrop, ViewCorners
+from .ui.floatpanel import RADIUS as PANEL_RADIUS, FloatPanel, place_panels
 from .ui.viewchip import ViewChip
 from .ui.present import PresentOverlay, present_subtitle
-from .ui.widgets import Fold, HintCard, OkCard, card, elide, repolish
+from .ui.widgets import Fold, HintCard, OkCard, card, elide
 from .walls import ROOF as ON_ROOF
 from .walls import building_walls, nearest_wall, sticker_wall, wall_counts
 
@@ -360,24 +361,6 @@ class TextStickerDialog(QtWidgets.QDialog):
 
 
 # =========================================================================== main window
-def _glass_sheet(dock: QtWidgets.QDockWidget, content: QtWidgets.QWidget) -> QtWidgets.QFrame:
-    """A side panel's content on a rounded sheet of glass. A panel pulled out into its own window has no backdrop
-    to see through, so its sheet turns solid ("floating" in the stylesheet)."""
-    sheet = QtWidgets.QFrame()
-    sheet.setObjectName("GlassSheet")
-    sheet.setAttribute(Qt.WA_StyledBackground, True)
-    lay = QtWidgets.QVBoxLayout(sheet)
-    lay.setContentsMargins(3, 6, 3, 6)
-    lay.addWidget(content)
-
-    def floating(on):
-        dock.setProperty("floating", bool(on))
-        repolish(sheet)
-
-    dock.topLevelChanged.connect(floating)
-    return sheet
-
-
 class MainWindow(ComponentTools, TrayPanels, SketchTools, CadTools, MapTools, FaceTools, QtWidgets.QMainWindow):
     def paintEvent(self, e):
         """The soft colour backdrop that the glass panels let through."""
@@ -537,7 +520,8 @@ class MainWindow(ComponentTools, TrayPanels, SketchTools, CadTools, MapTools, Fa
         """What Present hides: the rail, both docks, the view bars, the wall bar, the step bar, the status bar and
         the top bar's panel buttons."""
         return (self.dock, self.scene_dock, self.rail_bar, self.view_bar_widget, self.view_bar, self.wall_bar,
-                self.top_bar.step_bar, self.statusBar(), self.cmd_bar, *getattr(self.top_bar, "panel_btns", ()))
+                self.top_bar.step_bar, self.statusBar(), self.cmd_bar, *getattr(self.top_bar, "panel_btns", ()),
+                *([self.tray_dock] if hasattr(self, "tray_dock") else []))
 
     def enter_present(self):
         """Show the design to a customer: one big 3D view on a sky, a title card and a few controls; clicks don't
@@ -852,13 +836,11 @@ class MainWindow(ComponentTools, TrayPanels, SketchTools, CadTools, MapTools, Fa
         self.tabs.addTab(self._scroll(self._sticker_tab()), "3 · Stickers")
         self.tabs.addTab(self._scroll(self._export_tab()), "4 · Export")
         self.tabs.tabBar().hide()  # the step bar in the top bar picks the page
-        dock = QtWidgets.QDockWidget("Workflow", self)
-        dock.setObjectName("workflow")
-        dock.setFeatures(QtWidgets.QDockWidget.DockWidgetMovable | QtWidgets.QDockWidget.DockWidgetFloatable
-                         | QtWidgets.QDockWidget.DockWidgetClosable)  # × folds it; the top bar's button brings it back
-        dock.setWidget(_glass_sheet(dock, self.tabs))
+        # a card of liquid glass floating over the 3D view's left side (× folds it; the top bar's button brings it back)
+        dock = FloatPanel("Workflow", self.plotter.interactor.parentWidget(), "left", "workflow")
+        dock.setWidget(self.tabs)
         dock.setMinimumWidth(250)
-        self.addDockWidget(Qt.LeftDockWidgetArea, dock)  # the step panel sits on the left
+        dock.show()
         self.dock = dock
 
     # ------------------------------------------------------------------ step pages
@@ -1591,8 +1573,11 @@ class MainWindow(ComponentTools, TrayPanels, SketchTools, CadTools, MapTools, Fa
         g = self.plotter.interactor.geometry()
         vp = self.main_view.renderer.GetViewport()
         left, right = g.left() + round(vp[0] * g.width()), g.left() + round(vp[2] * g.width())
-        area = QtCore.QRect(left, g.top(), right - left, g.height())
-        chip.set_area(area, reserve_right=round(0.14 * area.width()) + 4)  # the axes in the lower-right corner
+        free = self.free_view_rect()  # clear of the glass cards over the view
+        left, right = max(left, free.left()), min(right, free.left() + free.width())
+        area = QtCore.QRect(left, g.top(), max(1, right - left), g.height())
+        axes = round(0.14 * g.width()) + 4 if right >= free.left() + free.width() - 1 else 4
+        chip.set_area(area, reserve_right=axes)  # the axes in the lower-right corner of the free part
         chip.show_text(getattr(self, "_chip_text", ""))
         if not chip.isVisible():
             return
@@ -2629,23 +2614,68 @@ class MainWindow(ComponentTools, TrayPanels, SketchTools, CadTools, MapTools, Fa
             if changed:
                 v.renderer.ResetCameraClippingRange()
 
-    # ------------------------------------------------------------------ dock panels left / right
+    # ------------------------------------------------------------------ panels left / right
     def set_panel_side(self, dock, side):
-        dock.setFloating(False)
-        self.addDockWidget(Qt.LeftDockWidgetArea if side == "left" else Qt.RightDockWidgetArea, dock)
+        dock.set_side(side)
         dock.show()
         self._sync_panel_actions()
 
     def swap_panels(self):
-        left = self.dockWidgetArea(self.scene_dock) == Qt.LeftDockWidgetArea
+        left = self.scene_dock.side == "left"
         self.set_panel_side(self.scene_dock, "right" if left else "left")
         self.set_panel_side(self.dock, "left" if left else "right")
 
     def _sync_panel_actions(self, *_):
         for dock, acts in ((self.scene_dock, self.scene_side_actions), (self.dock, self.workflow_side_actions)):
-            side = "left" if self.dockWidgetArea(dock) == Qt.LeftDockWidgetArea else "right"
-            acts[side].setChecked(True)
+            acts[dock.side].setChecked(True)
         self._sync_side_buttons()
+
+    # ------------------------------------------------------------------ the glass cards over the 3D view
+    def _queue_place_panels(self, *_):
+        if not getattr(self, "_place_queued", False):
+            self._place_queued = True
+            QtCore.QTimer.singleShot(0, self._place_float_panels)
+
+    def _place_float_panels(self):
+        """Put the shown cards over the 3D view, move the axes and the hint chip into the free part between them,
+        and draw once more so the glass reads what is now behind each card."""
+        self._place_queued = False
+        if not hasattr(self, "tray_dock"):
+            return
+        it = self.plotter.interactor
+        cover = place_panels(self._panel_docks(), it.geometry())
+        changed = cover != getattr(self, "_panel_cover", None)
+        self._panel_cover = cover
+        if changed:
+            self._place_axes()
+        self.plotter.render()
+
+    def free_view_rect(self) -> QtCore.QRect:
+        """The part of the 3D view between the cards (in the view's parent's coordinates)."""
+        g = self.plotter.interactor.geometry()
+        cover = getattr(self, "_panel_cover", None) or {"left": 0, "right": 0}
+        if self.is_presenting:
+            return g
+        left = g.left() + cover["left"]
+        right = g.left() + g.width() - cover["right"]
+        return QtCore.QRect(left, g.top(), max(1, right - left), g.height())
+
+    def _place_axes(self):
+        """The orientation axes sit in the lower-right corner of the free part of the view, clear of the cards."""
+        widget = getattr(self.plotter.renderer, "axes_widget", None)
+        w = self.plotter.interactor.width()
+        if widget is None or w <= 0:
+            return
+        cover = getattr(self, "_panel_cover", None) or {"left": 0, "right": 0}
+        right = 1.0 - (0 if self.is_presenting else cover["right"]) / w
+        right = max(0.3, min(1.0, right))
+        widget.SetViewport(max(0.0, right - 0.14), 0.0, right, 0.14)
+
+    def eventFilter(self, obj, e):
+        if e.type() in (QtCore.QEvent.Resize, QtCore.QEvent.Move, QtCore.QEvent.Show) \
+                and obj is self.plotter.interactor:
+            self._queue_place_panels()
+        return super().eventFilter(obj, e)
 
     # ------------------------------------------------------------------ fold the side panels away
     PANEL_WIDTHS = {"left": 0, "right": 256}  # left: as narrow as its pages allow; both can be dragged wider
@@ -2654,9 +2684,8 @@ class MainWindow(ComponentTools, TrayPanels, SketchTools, CadTools, MapTools, Fa
         return [d for d in (self.dock, self.scene_dock, getattr(self, "tray_dock", None)) if d is not None]
 
     def _side_docks(self, side):
-        """The panels docked on one side of the 3D view (a panel pulled out into its own window is on no side)."""
-        area = Qt.LeftDockWidgetArea if side == "left" else Qt.RightDockWidgetArea
-        return [d for d in self._panel_docks() if not d.isFloating() and self.dockWidgetArea(d) == area]
+        """The panels on one side of the 3D view."""
+        return [d for d in self._panel_docks() if d.side == side]
 
     def side_shown(self, side) -> bool:
         return any(d.isVisibleTo(self) for d in self._side_docks(side))
@@ -2695,9 +2724,9 @@ class MainWindow(ComponentTools, TrayPanels, SketchTools, CadTools, MapTools, Fa
         if key is not None:
             self.open_panel(key)
             self._scene_return = self._scene_return or scene_return
-        shown = [d for d in self._side_docks(side) if d.isVisibleTo(self)]
-        if shown:
-            self.resizeDocks(shown, [self._panel_widths[side]] * len(shown), Qt.Horizontal)
+        for d in self._side_docks(side):
+            if d.isVisibleTo(self):
+                d.set_width(self._panel_widths[side])
 
     def _sync_side_buttons(self, *_):
         """The top bar's two panel buttons (and their ☰ View › Panels entries) follow what each side shows."""
@@ -2720,13 +2749,16 @@ class MainWindow(ComponentTools, TrayPanels, SketchTools, CadTools, MapTools, Fa
             if w:
                 self._panel_widths[side] = min(max(w, need if side == "left" else 220), 640)
         for side in ("left", "right"):
-            docks = [d for d in self._side_docks(side) if d.isVisibleTo(self)]
-            if docks:
-                self.resizeDocks(docks, [self._panel_widths[side]] * len(docks), Qt.Horizontal)
+            for d in self._side_docks(side):
+                d.set_width(self._panel_widths[side])
         for d in self._panel_docks():
             d.visibilityChanged.connect(lambda *_: QtCore.QTimer.singleShot(0, self._sync_side_buttons))
-            d.topLevelChanged.connect(lambda *_: QtCore.QTimer.singleShot(0, self._sync_side_buttons))
+            d.geometryWanted.connect(self._queue_place_panels)
+            d.widthDragged.connect(lambda w, d=d: self._panel_widths.__setitem__(d.side, w))
+            # real liquid glass: what the 3D view shows behind the card, blurred (see ui/glass.py)
+            self.glass.attach(d, PANEL_RADIUS, blur_radius=26, style="liquid", max_fps=30)
         self.tray_dock.dockLocationChanged.connect(self._sync_side_buttons)
+        self.plotter.interactor.installEventFilter(self)
         for side in ("left", "right"):
             if not saved[side] and self.side_shown(side):
                 self._fold_side(side)
@@ -2737,7 +2769,7 @@ class MainWindow(ComponentTools, TrayPanels, SketchTools, CadTools, MapTools, Fa
         """The narrowest the Workflow panel can be with every step page still fitting beside its scroll bar."""
         widest = max(self.tabs.widget(i).widget().minimumSizeHint().width() for i in range(self.tabs.count()))
         bar = self.tabs.widget(0).verticalScrollBar().sizeHint().width()
-        return widest + bar + 10  # + the glass sheet's margins and edge
+        return widest + bar + 22  # + the card's margins and edge
 
     def _save_panel_layout(self):
         if self.is_presenting:  # Present hides the panels for a while; keep what the design view had
@@ -2782,13 +2814,10 @@ class MainWindow(ComponentTools, TrayPanels, SketchTools, CadTools, MapTools, Fa
                                           "building": self._build_building_box(),
                                           "drawing": self._build_drawing_box(),
                                           "sun": self._build_sun_box()})
-        dock = QtWidgets.QDockWidget("Scene", self)
-        dock.setObjectName("scene")
-        dock.setFeatures(QtWidgets.QDockWidget.DockWidgetMovable | QtWidgets.QDockWidget.DockWidgetFloatable
-                         | QtWidgets.QDockWidget.DockWidgetClosable)
-        dock.setWidget(_glass_sheet(dock, self.right_panel))
+        dock = FloatPanel("Scene", self.plotter.interactor.parentWidget(), "right", "scene")  # glass card, right side
+        dock.setWidget(self.right_panel)
         dock.setMinimumWidth(220)
-        self.addDockWidget(Qt.RightDockWidgetArea, dock)  # Scene + properties on the right
+        dock.show()
         self.scene_dock = dock
 
     def _build_sticker_box(self):
@@ -5235,10 +5264,13 @@ def selftest(screenshot: str) -> int:
     QTest.qWait(200)
     assert win.project.building(first).name == "Tower"
     win.set_panel_side(win.scene_dock, "right")
-    assert win.dockWidgetArea(win.scene_dock) == Qt.RightDockWidgetArea
+    assert win.scene_dock.side == "right"
     win.swap_panels()
-    assert win.dockWidgetArea(win.scene_dock) == Qt.LeftDockWidgetArea
-    assert win.dockWidgetArea(win.dock) == Qt.RightDockWidgetArea
+    assert win.scene_dock.side == "left" and win.dock.side == "right"
+    QTest.qWait(50)
+    free = win.free_view_rect()
+    assert win.scene_dock.geometry().right() < free.left() and win.dock.geometry().left() > free.right(), \
+        "the glass cards did not move with their sides"
     print("scene tree: select, hide/show and rename OK; panels move left and right")
 
     # split view: three views share the model, can be reordered, and the tools work in each of them

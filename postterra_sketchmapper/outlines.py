@@ -1,18 +1,35 @@
 """Building outline extraction (point clouds and meshes) and LOD1 extrusion."""
 from __future__ import annotations
 
+import importlib
 import math
 import re
 from dataclasses import dataclass
 
-import contourpy
 import numpy as np
 import shapely
-from scipy import ndimage
 from shapely.geometry import Polygon
 from shapely.geometry.polygon import orient
 
 from . import fast
+
+
+class _OnFirstUse:
+    """A module imported the first time it is used. SciPy and contourpy are needed only to find outlines in a
+    scan, so the app starts about half a second sooner without them."""
+
+    def __init__(self, name: str):
+        self._name = name
+        self._module = None
+
+    def __getattr__(self, attr):
+        if self._module is None:
+            self._module = importlib.import_module(self._name)
+        return getattr(self._module, attr)
+
+
+ndimage = _OnFirstUse("scipy.ndimage")
+contourpy = _OnFirstUse("contourpy")
 
 WALL, ROOF, FLOOR = 0, 1, 2
 

@@ -2,32 +2,31 @@
 
 1. Settings from the scan itself: the point spacing sets the raster cell, gap filling and outline simplification.
 2. Building outlines (outlines.outlines_from_points with those settings).
-3. Height levels: where part of a building stands clearly higher than the rest (a tower on a podium), each level
-   becomes its own block.
-4. Roofs: planes are fitted to each block's roof points (RANSAC, then least squares). When sloping planes fit the
-   points clearly better than a flat roof, the roof is made from them: the lowest plane at every point gives
-   gable, hip and shed roofs, the highest gives valley roofs.
-5. Colours: each roof gets a picture of its scan points seen from above, the walls the colour of their points.
-6. Ground and trees: the terrain as a coloured surface, and a simple tree at every treetop in the vegetation.
+3. Roofs, split by the planes found in the scan (not by height): every part of the roof goes to the plane it
+   lies on, the parts are outlined and simplified together, and where two sloping parts meet the line between
+   them is moved to where their planes cross. One building model comes out of it, with ridges, hips, valleys,
+   flat terraces and, where neighbouring parts stand at different heights (a tower on a podium), a wall between.
+4. Colours: each roof gets a picture of its scan points seen from above, the walls the colour of their points.
+5. Ground and trees: the terrain as a coloured surface, and a simple tree at every treetop in the vegetation.
 """
 from __future__ import annotations
 
+import itertools
 import math
 from dataclasses import dataclass, field
 
 import numpy as np
 import shapely
 from shapely.geometry import MultiPolygon, Polygon
-from shapely.geometry.polygon import orient
 
 from .loaders import MeshPart
-from .outlines import (Building, OutlineParams, _clean, _largest, _mask_to_polygon, building_candidates, ndimage,
-                       outlines_from_points, scan_ground)
-from .solid import Solid, envelope_facets
+from .outlines import Building, OutlineParams, building_candidates, ndimage, outlines_from_points, scan_ground
+from .solid import Solid
 
 PLANE_DIST = 0.15  # a roof point within this of a plane belongs to it (m)
-MIN_SLOPE = 5.0  # degrees: flatter planes count as flat roof
-LEVEL_GAP = 1.5  # a height gap at least this big (m) separates two roof levels
+FLAT_DEG = 3.0  # planes flatter than this (degrees) are made level: flat roofs and terraces
+MIN_FACET = 2.0  # m²: smaller roof parts join their neighbours
+SNAP_CELLS = 2.5  # sloping parts whose planes cross within this many cells of a shared corner meet exactly there
 VEG_CLASSES = (3, 4, 5)
 
 
@@ -68,14 +67,16 @@ def auto_params(pc) -> OutlineParams:
 
 
 # =========================================================================== 4. roof planes
-def fit_planes(points: np.ndarray, dist: float = PLANE_DIST, max_planes: int = 6, seed: int = 0) -> list:
-    """Planes z = a·x + b·y + c found in *points* (RANSAC, largest first); steep ones (walls) are skipped."""
+def fit_planes(points: np.ndarray, dist: float = PLANE_DIST, max_planes: int = 6, seed: int = 0,
+               min_share: float = 0.06, min_points: int = 25) -> list:
+    """Planes z = a·x + b·y + c found in *points* (RANSAC, largest first); steep ones (walls) are skipped. A plane
+    needs at least *min_points* points and *min_share* of them all."""
     P = np.asarray(points, float)
     rng = np.random.default_rng(seed)
     if len(P) > 6000:
         P = P[rng.choice(len(P), 6000, replace=False)]
     n_all = len(P)
-    min_pts = max(25, int(0.06 * n_all))
+    min_pts = max(min_points, int(min_share * n_all))
     remaining = np.arange(n_all)
     planes = []
     while len(planes) < max_planes and len(remaining) >= min_pts:
@@ -121,149 +122,278 @@ def slope_deg(abc) -> float:
     return math.degrees(math.atan(math.hypot(abc[0], abc[1])))
 
 
-def _envelope_z(points, planes, upper: bool) -> np.ndarray:
-    z = np.stack([points[:, 0] * a + points[:, 1] * b + c for a, b, c in planes])
-    return z.max(0) if upper else z.min(0)
+def _plane_res(P, planes) -> np.ndarray:
+    """Distance (m, square to the plane) from each point to each plane: shape (points, planes)."""
+    A = np.asarray(planes, float).reshape(-1, 3)
+    z = P[:, :1] * A[:, 0] + P[:, 1:2] * A[:, 1] + A[:, 2]
+    return np.abs(P[:, 2:3] - z) / np.sqrt(1.0 + A[:, 0] ** 2 + A[:, 1] ** 2)
 
 
-def roof_shape(poly: Polygon, pts: np.ndarray, base_z: float):
-    """('flat', None, z) or (kind, facets, eaves) for the roof over *poly* from its roof points."""
-    z = pts[:, 2]
-    flat_z = float(np.median(z)) if len(z) else base_z + 3.0
-    if len(pts) < 40:
-        return "flat", None, flat_z
-    flat_rms = float(np.sqrt(np.mean((z - flat_z) ** 2)))
-    if flat_rms < 0.25:
-        return "flat", None, flat_z
-    planes = fit_planes(pts)
-    if not planes or all(slope_deg(p) < MIN_SLOPE for p in planes):
-        return "flat", None, flat_z
-    top = float(np.percentile(z, 99))
-    best = None
-    for upper in (False, True):
-        use = list(planes)
-        for _ in range(2):  # planes that win only a sliver of the roof are dropped
-            facets = envelope_facets(poly, use, upper)
-            share = {}
-            for p, abc in facets:
-                share[tuple(abc)] = share.get(tuple(abc), 0.0) + p.area
-            keep = [q for q in use if share.get(tuple(q), 0.0) >= 0.03 * poly.area]
-            if len(keep) == len(use) or not keep:
-                break
-            use = keep
-        rms = float(np.sqrt(np.mean((z - _envelope_z(pts, use, upper)) ** 2)))
-        if best is None or rms < best[0]:
-            best = (rms, upper, use, facets)
-    rms, upper, use, facets = best
-    if rms > 0.6 * flat_rms or rms > 0.6:
-        return "flat", None, flat_z
-    corners = np.vstack([np.asarray(p.exterior.coords)[:, :2] for p, _ in facets])
-    zc = _envelope_z(corners, use, upper)
-    if zc.min() < base_z + 1.0 or zc.max() > top + 2.0:
-        return "flat", None, flat_z
-    sloped = sum(slope_deg(p) >= MIN_SLOPE for p in use)
-    kind = "valley" if upper else {1: "shed", 2: "gable"}.get(sloped, "hip")
-    return kind, facets, float(zc.min())
-
-
-# =========================================================================== 3. height levels
-def level_parts(poly: Polygon, pts: np.ndarray, cell: float, min_part: float) -> list:
-    """[(part polygon, roof height)]: one per roof level of the building (most buildings have one)."""
-    single = [(poly, None)]  # one level: the height comes from the roof points away from the walls
-    if len(pts) < 50:
-        return single
-    x0, y0, x1, y1 = poly.bounds
-    nx, ny = int(math.ceil((x1 - x0) / cell)) + 1, int(math.ceil((y1 - y0) / cell)) + 1
-    ix = np.clip(((pts[:, 0] - x0) / cell).astype(int), 0, nx - 1)
-    iy = np.clip(((pts[:, 1] - y0) / cell).astype(int), 0, ny - 1)
-    zmax = np.full((nx, ny), -np.inf)
-    np.maximum.at(zmax, (ix, iy), pts[:, 2])
-    gx, gy = np.meshgrid(x0 + (np.arange(nx) + 0.5) * cell, y0 + (np.arange(ny) + 0.5) * cell, indexing="ij")
-    inside = shapely.contains_xy(poly, gx, gy) & np.isfinite(zmax)
-    zc = zmax[inside]
-    if len(zc) < 20 or zc.max() - zc.min() < 2 * LEVEL_GAP:
-        return single
-    edges = np.arange(zc.min(), zc.max() + 0.5, 0.5)
-    hist, _ = np.histogram(zc, edges)
-    empty = hist <= max(1, int(0.003 * len(zc)))
-    thresholds, run = [], 0
-    for i, e in enumerate(empty):
-        run = run + 1 if e else 0
-        if run * 0.5 >= LEVEL_GAP and (i + 1 >= len(empty) or not empty[i + 1]):
-            thresholds.append(float(edges[i + 1]))
-    if not thresholds:
-        return single
-    regions, lower = [], poly
-    for thr in thresholds[:3]:
-        mask = inside & (zmax >= thr)
-        mask = ndimage.binary_opening(mask, iterations=1)
-        lab, n = ndimage.label(mask)
-        shapes = []
-        for k, sl in enumerate(ndimage.find_objects(lab), start=1):
-            comp = lab[sl] == k
-            if comp.sum() * cell * cell < min_part:
-                continue
-            p = _mask_to_polygon(comp, x0 + sl[0].start * cell, y0 + sl[1].start * cell, cell)
-            p = _clean(p, max(0.3, 0.8 * cell), True, 15.0, max(1.0, 2 * cell), 25.0)
-            if not p.is_empty:
-                shapes.append(p.intersection(poly))
-        if not shapes:
+def _fit_plane(P, dist: float = PLANE_DIST, start=None) -> np.ndarray:
+    """Least-squares plane z = a·x + b·y + c through the points of *P* that lie on it (within 2·*dist*), starting
+    from the plane *start* when given (else from all the points). Planes flatter than FLAT_DEG are made level, at
+    the height of their points."""
+    P = P[~np.isnan(P[:, 2])]
+    if start is not None:
+        abc = np.asarray(start, float)
+        use = _plane_res(P, [abc])[:, 0] < 2 * dist
+    else:
+        abc = np.array([0.0, 0.0, float(np.median(P[:, 2]))]) if len(P) else np.zeros(3)
+        use = np.ones(len(P), bool)
+    for _ in range(3):
+        if use.sum() < 3:
             break
-        upper = shapely.union_all(shapes)
-        diff = lower.difference(upper)
-        # thin strips left along the higher part's edge join it, rather than becoming blocks of their own
-        body = diff.buffer(-1.0, join_style="mitre").buffer(1.0, join_style="mitre").intersection(diff)
-        body = shapely.union_all(_parts(body, min_part)) if _parts(body, min_part) else Polygon()
-        upper = _largest_union(upper.union(diff.difference(body)))
-        regions.append((body, thr))
-        lower = upper
-    regions.append((lower, None))
-    px, py = gx[inside], gy[inside]
-
-    def height(part):
-        here = shapely.contains_xy(part, px, py)
-        return float(np.median(zc[here])) if here.any() else None
-
-    out = [[part, height(part)] for region, _thr in regions for part in _parts(region, 0.5)]
-    out = _merge_parts([o for o in out if o[1] is not None], min_part)
-    out = [(orient(part, 1.0), height(part) or h) for part, h in out]
-    return out if len(out) > 1 else single
+        A = np.column_stack([P[use, 0], P[use, 1], np.ones(use.sum())])
+        abc = np.linalg.lstsq(A, P[use, 2], rcond=None)[0]
+        res = _plane_res(P, [abc])[:, 0]
+        use = res < 2 * dist
+        if use.sum() < 0.5 * len(P) and start is None:
+            use = res <= np.median(res)
+    if slope_deg(abc) < FLAT_DEG:
+        on = P[use, 2] if use.any() else P[:, 2]
+        abc = np.array([0.0, 0.0, float(np.median(on)) if len(on) else float(abc[2])])
+    return abc
 
 
-def _merge_parts(parts, min_part, same: float = 1.0) -> list:
-    """Join touching parts at about the same height (|Δh| < *same*), and parts too small to stand alone into
-    the neighbour they share most edge with."""
-    parts = [list(p) for p in parts]
+def _fill_nearest(lab: np.ndarray) -> np.ndarray:
+    """Every 0 cell takes the label of the nearest labelled cell."""
+    empty = lab == 0
+    if empty.any() and not empty.all():
+        _, (ri, ci) = ndimage.distance_transform_edt(empty, return_indices=True)
+        lab = lab[ri, ci]
+    return lab
+
+
+def _neighbour_pairs(lab: np.ndarray) -> list:
+    """(i, j), i < j, for every two labels that touch side by side."""
+    pairs = []
+    for a, b in ((lab[:, :-1], lab[:, 1:]), (lab[:-1, :], lab[1:, :])):
+        d = a != b
+        pairs.append(np.column_stack([np.minimum(a[d], b[d]), np.maximum(a[d], b[d])]))
+    both = np.vstack(pairs)
+    return [tuple(map(int, p)) for p in np.unique(both, axis=0)] if len(both) else []
+
+
+def _merge_alike(lab, abc, XYZ, dist):
+    """Join touching pieces when one plane fits their points about as well as their two planes do (90 % as many
+    points on it): one roof face split in two, or two flat parts at nearly the same height. Returns
+    (labels renumbered 1..n, planes with [0] unused)."""
+    abc = list(abc)
     changed = True
-    while changed and len(parts) > 1:
+    while changed:
         changed = False
-        order = sorted(range(len(parts)), key=lambda i: parts[i][0].area)
-        for i in order:
-            pi, hi = parts[i]
-            best = None
-            for j, (pj, hj) in enumerate(parts):
-                if j == i or pi.distance(pj) > 0.3:
+        gone = set()
+        for i, j in _neighbour_pairs(lab):
+            if not i or not j or i in gone or j in gone:
+                continue
+            mi, mj = lab == i, lab == j
+            Pi, Pj = XYZ[mi], XYZ[mj]
+            Pi, Pj = Pi[~np.isnan(Pi[:, 2])], Pj[~np.isnan(Pj[:, 2])]
+            if len(Pi) and len(Pj):
+                apart = (_plane_res(Pi, [abc[i]]) < 2 * dist).sum() + (_plane_res(Pj, [abc[j]]) < 2 * dist).sum()
+                U = np.vstack([Pi, Pj])
+                q = _fit_plane(U, dist, start=abc[i] if len(Pi) >= len(Pj) else abc[j])
+                if (_plane_res(U, [q]) < 2 * dist).sum() < 0.9 * apart:
                     continue
-                shared = pi.buffer(0.3).intersection(pj).area
-                if (abs(hi - hj) < same or pi.area < min_part) and (best is None or shared > best[0]):
-                    best = (shared, j)
-            if best is not None:
-                j = best[1]
-                pj, hj = parts[j]
-                joined = shapely.union_all([pi, pj])
-                if not isinstance(joined, Polygon):  # a hairline gap between them
-                    joined = joined.buffer(0.05, join_style="mitre").buffer(-0.05, join_style="mitre")
-                joined = max(_parts(joined, 0.0), key=lambda g: g.area) if _parts(joined, 0.0) else pj
-                h = (hi * pi.area + hj * pj.area) / max(pi.area + pj.area, 1e-9)
-                parts[j] = [joined, h]
-                del parts[i]
-                changed = True
-                break
-    return parts
+            else:
+                q = abc[i] if len(Pi) else abc[j]
+            lab = np.where(mj, i, lab)
+            abc[i] = q
+            gone.add(j)
+            changed = True
+    ids = [int(i) for i in np.unique(lab) if i]
+    lut = np.zeros(max(ids) + 1 if ids else 1, np.int64)
+    lut[ids] = np.arange(1, len(ids) + 1)
+    return lut[lab], [None] + [np.asarray(abc[i], float) for i in ids]
 
 
-def _largest_union(geom):
-    return shapely.union_all(_parts(geom, 1e-6)) if not geom.is_empty else geom
+def _majority(lab: np.ndarray, n: int, passes: int = 2) -> np.ndarray:
+    """Smooth ragged edges: a cell takes the label most of its 3×3 neighbourhood has, when that beats its own."""
+    for _ in range(passes):
+        counts = np.stack([ndimage.uniform_filter((lab == i).astype(np.float32), 3, mode="nearest")
+                           for i in range(1, n + 1)])
+        own = np.take_along_axis(counts, (lab - 1)[None], 0)[0]
+        lab = np.where(counts.max(0) > own + 1e-6, counts.argmax(0) + 1, lab)
+    return lab
+
+
+def _drop_small(lab: np.ndarray, min_cells: int, inside: np.ndarray) -> np.ndarray:
+    """Pieces with fewer than *min_cells* cells on the footprint go to their neighbours."""
+    out = lab.copy()
+    for i in np.unique(lab):
+        comp, n = ndimage.label(lab == i)
+        small = np.bincount(comp[inside], minlength=n + 1) < min_cells
+        small[0] = False
+        out[small[comp]] = 0
+    return lab if not out.any() else _fill_nearest(out)
+
+
+def _label_polygons(lab: np.ndarray) -> tuple:
+    """The exact outlines of each label's cells, in cell units (cell (row r, column c) is the square
+    [c, c+1] × [r, r+1]), as a polygon coverage: ([polygons], [labels]). Every grid point along an edge is a
+    vertex, so neighbours share their edges vertex for vertex."""
+    ny, nx = lab.shape
+    boxes = {}
+    for r in range(ny):
+        row = lab[r]
+        cut = np.flatnonzero(row[1:] != row[:-1]) + 1
+        for a, b in zip(np.r_[0, cut].tolist(), np.r_[cut, nx].tolist()):
+            boxes.setdefault(int(row[a]), []).append((a, r, b, r + 1))
+    polys, ids = [], []
+    for i, bx in sorted(boxes.items()):
+        bx = np.array(bx, float)
+        merged = shapely.union_all(shapely.box(bx[:, 0], bx[:, 1], bx[:, 2], bx[:, 3]))
+        for g in shapely.get_parts(merged):
+            if isinstance(g, Polygon) and g.area > 0:
+                polys.append(shapely.transform(shapely.segmentize(g, 1.0), np.round))
+                ids.append(i)
+    return polys, ids
+
+
+def _snap_meeting_corners(polys, ids, planes, reach: float) -> list:
+    """Move every corner shared by roof pieces whose planes meet within *reach* of it onto the line (or the point)
+    where they meet: ridges, hips and valleys come out straight, at one height on both sides. Pieces whose planes
+    don't meet near there (a flat roof beside a taller one) keep their corner: a step."""
+    where = {}
+    for g, i in zip(polys, ids):
+        for ring in [g.exterior, *g.interiors]:
+            for xy in map(tuple, np.asarray(ring.coords)[:-1, :2].tolist()):
+                where.setdefault(xy, set()).add(i)
+    moved = {}
+    for (x, y), here in where.items():
+        if len(here) < 2:
+            continue
+        rows = []
+        for i, j in itertools.combinations(sorted(here), 2):
+            d = np.asarray(planes[i], float) - np.asarray(planes[j], float)
+            g = math.hypot(d[0], d[1])
+            if g > 0.05 and abs(d[0] * x + d[1] * y + d[2]) / g <= reach:
+                rows.append(d / g)  # the line a·x + b·y + c = 0, as a signed distance
+        if not rows:
+            continue
+        R = np.array(rows)
+        p = None
+        if len(R) > 1 and np.linalg.matrix_rank(R[:, :2], tol=0.2) == 2:  # three or more planes: their point
+            sol = np.linalg.lstsq(R[:, :2], -R[:, 2], rcond=None)[0]
+            if math.hypot(sol[0] - x, sol[1] - y) <= reach:
+                p = (float(sol[0]), float(sol[1]))
+        if p is None:  # onto the nearest line
+            r = R[int(np.argmin(np.abs(R[:, 0] * x + R[:, 1] * y + R[:, 2])))]
+            t = r[0] * x + r[1] * y + r[2]
+            p = (x - t * r[0], y - t * r[1])
+        moved[(x, y)] = p
+    out = []
+    for g in polys:
+        rings = [[moved.get(xy, xy) for xy in map(tuple, np.asarray(r.coords)[:, :2].tolist())]
+                 for r in [g.exterior, *g.interiors]]
+        out.append(shapely.make_valid(Polygon(rings[0], rings[1:])))
+    return out
+
+
+def _roof_kind(n_flat: int, n_sloped: int) -> str:
+    if not n_sloped:
+        return "flat" if n_flat <= 1 else "stepped"
+    if n_flat:
+        return "mixed"
+    return {1: "shed", 2: "gable", 3: "hip", 4: "hip"}.get(n_sloped, "complex")
+
+
+def roof_facets(footprint: Polygon, pts: np.ndarray, base_z: float, cell: float, dist: float = PLANE_DIST):
+    """The roof over *footprint* from the scan points on it: (kind, facets, flat_z).
+
+    *facets* = [(polygon, (a, b, c))] are roof pieces covering the footprint, each on its plane z = a·x + b·y + c,
+    ready for Solid.from_facets; None when the whole roof is one flat face at height *flat_z*.
+
+    The highest point in each *cell* → planes found among them (RANSAC) → each cell to the plane it lies on →
+    pieces (touching cells on one plane), each refitted → small and stray bits join their neighbours, touching
+    pieces on the same plane join, ragged edges are smoothed → the outlines, simplified together so neighbours
+    keep sharing their edges → corners where sloping pieces meet move onto the line their planes cross along."""
+    pts = np.asarray(pts, float)
+    flat_z = float(np.median(pts[:, 2])) if len(pts) else base_z + 3.0
+    if len(pts) < 30 or footprint.is_empty:
+        return "flat", None, flat_z
+    margin = 4
+    x0, y0, x1, y1 = footprint.bounds
+    ox, oy = x0 - margin * cell, y0 - margin * cell
+    nx = int(math.ceil((x1 - x0) / cell)) + 2 * margin
+    ny = int(math.ceil((y1 - y0) / cell)) + 2 * margin
+    L = pts - [ox, oy, 0.0]  # local coordinates keep the plane maths well conditioned far from the origin
+    ix = np.clip((L[:, 0] / cell).astype(np.int64), 0, nx - 1)
+    iy = np.clip((L[:, 1] / cell).astype(np.int64), 0, ny - 1)
+    key = iy * nx + ix
+    order = np.lexsort((-L[:, 2], key))
+    first = order[np.unique(key[order], return_index=True)[1]]
+    xyz = np.full((ny * nx, 3), np.nan)
+    xyz[key[first]] = L[first]
+    cx, cy = np.meshgrid((np.arange(nx) + 0.5) * cell, (np.arange(ny) + 0.5) * cell)
+    inside = shapely.contains_xy(footprint, cx.ravel() + ox, cy.ravel() + oy)
+    have = inside & ~np.isnan(xyz[:, 2])
+    if have.sum() < 12:
+        return "flat", None, flat_z
+    P = xyz[have]
+    min_cells = max(6, int(round(MIN_FACET / (cell * cell))))
+
+    planes = fit_planes(P, dist, max_planes=12, min_share=0.02, min_points=min_cells)
+    loose = _plane_res(P, planes).min(1) >= 2 * dist if planes else np.ones(len(P), bool)
+    if loose.sum() >= 3 * min_cells:  # smaller roof parts the first search left out: dormers, porches
+        more = fit_planes(P[loose], dist, max_planes=8, min_share=0.0, min_points=max(2 * min_cells, 12), seed=1)
+        planes += [q for q in more if not any(_same_plane(q, p, P[loose]) for p in planes)]
+    if not planes:
+        return "flat", None, flat_z
+    res = _plane_res(P, planes)
+    best = res.argmin(1)
+    lab = np.zeros(ny * nx, np.int64)
+    lab[np.flatnonzero(have)] = np.where(res[np.arange(len(P)), best] < 2 * dist, best + 1, 0)
+    lab = lab.reshape(ny, nx)
+    XYZ = xyz.reshape(ny, nx, 3)
+
+    pieces = np.zeros((ny, nx), np.int64)
+    abc = [None]
+    for k in range(1, len(planes) + 1):
+        comp, n = ndimage.label(lab == k)
+        if not n:
+            continue
+        sizes = np.bincount(comp.ravel())
+        for c in np.flatnonzero(sizes >= min_cells):
+            if c:
+                m = comp == c
+                pieces[m] = len(abc)
+                abc.append(_fit_plane(XYZ[m], dist, start=planes[k - 1]))
+    if len(abc) == 1:
+        return "flat", None, flat_z
+    inside2d = inside.reshape(ny, nx)
+    pieces = _fill_nearest(pieces)
+    pieces, abc = _merge_alike(pieces, abc, XYZ, dist)
+    pieces = _drop_small(_majority(pieces, len(abc) - 1), min_cells, inside2d)
+    pieces, abc = _merge_alike(pieces, abc, XYZ, dist)  # also renumbers 1..n
+
+    def world(i):
+        a, b, c = abc[i]
+        return (float(a), float(b), float(c - a * ox - b * oy))
+
+    ids_inside = np.unique(pieces.ravel()[inside])
+    if len(ids_inside) == 1:
+        i = int(ids_inside[0])
+        if slope_deg(abc[i]) < FLAT_DEG:
+            return "flat", None, float(abc[i][2])
+        return "shed", [(footprint, world(i))], flat_z
+
+    polys, ids = _label_polygons(pieces)
+    polys = shapely.coverage_simplify(polys, 1.0)
+    polys = [shapely.transform(g, lambda c: c * cell) for g in polys]
+    polys = _snap_meeting_corners(polys, ids, abc, SNAP_CELLS * cell)
+    facets = []
+    for g, i in zip(polys, ids):
+        part = shapely.transform(g, lambda c: c + [ox, oy]).intersection(footprint)
+        for q in shapely.get_parts(part):
+            if isinstance(q, Polygon) and q.area > 1e-4:
+                facets.append((q, world(i), i))
+    used = {i for _q, _w, i in facets}
+    sloped = sum(slope_deg(abc[i]) >= FLAT_DEG for i in used)
+    kind = _roof_kind(len(used) - sloped, sloped)
+    if len(used) == 1 and kind == "flat":
+        return "flat", None, float(abc[used.pop()][2])
+    return kind, [(q, w) for q, w, _i in facets], flat_z
 
 
 def top_surface(pts, cell: float, colours=None) -> tuple:
@@ -458,46 +588,35 @@ def auto_model(pc, terrain: bool = True, trees: bool = True, progress=None) -> A
 
     say("Shaping roofs…")
     result = AutoResult(buildings=[], params=p)
-    kinds = {}
-    split = 0
-    min_part = max(25.0, p.min_area)
-    top_cell = max(0.25, 1.5 * spacing)
+    kinds, shaped = {}, 0
+    roof_cell = max(0.25, 1.5 * spacing)
     for b in outlines:
         sel = points_in(b.polygon)
-        top, top_col = top_surface(bp[sel], top_cell, bcol[sel] if bcol is not None else None)
-        keep = top[:, 2] > b.base_z + 1.0
-        top, top_col = top[keep], (top_col[keep] if top_col is not None else None)
-        parts = level_parts(b.polygon, top, p.cell_size, min_part)
-        split += len(parts) > 1
-        for k, (part, height) in enumerate(parts):
-            bid = len(result.buildings) + 1
-            name = f"Building {b.id}" + (f" · level {k + 1}" if len(parts) > 1 else "")
-            inner = part.buffer(-min(0.5, 0.25 * math.sqrt(part.area)))
-            inner = part if inner.is_empty else inner
-            here = shapely.contains_xy(inner, top[:, 0], top[:, 1])
-            rp = top[here]
-            kind, facets, roof_z = roof_shape(part, rp, b.base_z)
-            if facets is not None:
-                try:
-                    solid = Solid.from_roof(part, b.base_z, facets)
-                except Exception:
-                    solid, kind = None, "flat"
-            else:
+        sel = sel[bp[sel, 2] > b.base_z + 1.0]
+        kind, facets, roof_z = roof_facets(b.polygon, bp[sel], b.base_z, roof_cell)
+        solid = None
+        if facets is not None:
+            try:
+                solid = Solid.from_facets(b.polygon, b.base_z, facets, step=0.05)
+            except Exception:
                 solid = None
-            if solid is None:
-                roof_z = height if height is not None and len(parts) > 1 else roof_z
-                roof_z = max(roof_z, b.base_z + 2.0)
-                nb = Building(polygon=part, base_z=b.base_z, roof_z=roof_z, id=bid, name=name)
-            else:
-                base, eaves, highest = solid.heights()
-                outline = solid.footprint()
-                nb = Building(polygon=part if outline.is_empty else outline, base_z=base, roof_z=eaves,
-                              top_z=highest, id=bid, name=name, solid=solid)
-            kinds[kind] = kinds.get(kind, 0) + 1
-            result.buildings.append(nb)
-            if bcol is not None:
-                on = shapely.contains_xy(part, top[:, 0], top[:, 1])
-                _colour_building(result, nb, top[on], top_col[on], bp, bcol, points_in(part.buffer(0.6)), spacing)
+            if solid is None or not solid.is_closed():
+                solid, kind = None, "flat"
+        bid = len(result.buildings) + 1
+        name = f"Building {b.id}"
+        if solid is None:
+            nb = Building(polygon=b.polygon, base_z=b.base_z, roof_z=max(roof_z, b.base_z + 2.0), id=bid, name=name)
+        else:
+            base, eaves, highest = solid.heights()
+            outline = solid.footprint()
+            nb = Building(polygon=b.polygon if outline.is_empty else outline, base_z=base, roof_z=eaves,
+                          top_z=highest, id=bid, name=name, solid=solid)
+            shaped += 1
+        kinds[kind] = kinds.get(kind, 0) + 1
+        result.buildings.append(nb)
+        if bcol is not None:
+            top, top_col = top_surface(bp[sel], roof_cell, bcol[sel])
+            _colour_building(result, nb, top, top_col, bp, bcol, points_in(b.polygon.buffer(0.6)), spacing)
     if terrain:
         say("Making the ground…")
         result.terrain = terrain_part(ground, pc)
@@ -506,7 +625,7 @@ def auto_model(pc, terrain: bool = True, trees: bool = True, progress=None) -> A
         say("Finding trees…")
         trunks, crowns, n_trees = tree_parts(pc, ground, result.buildings)
         result.trees = trunks + crowns
-    result.report = {"buildings": len(outlines), "blocks": len(result.buildings), "levels": split,
+    result.report = {"buildings": len(outlines), "blocks": len(result.buildings), "shaped": shaped,
                      "roofs": kinds, "trees": n_trees, "spacing": spacing, "cell": p.cell_size,
                      "terrain": result.terrain is not None, "colours": bcol is not None}
     return result

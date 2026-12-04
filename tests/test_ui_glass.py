@@ -233,3 +233,91 @@ def test_the_glass_painter_without_a_picture_still_draws_frosted_glass(qapp):
     glass.paint_glass(p, QtCore.QRectF(0, 0, 60, 30), 12, None, None, theme.PALETTES["dark"])
     p.end()
     assert QtGui.QColor.fromRgba(target.pixel(30, 15)).alpha() > 150
+
+
+class _EventWindow(_FakeRenderWindow):
+    """The fake render window, also running its start and end observers (highest priority first) on render()."""
+
+    def __init__(self):
+        super().__init__()
+        self.observers = {}
+        self.renders = 0
+
+    def AddObserver(self, event, fn, priority=0.0):
+        self.observers.setdefault(event, []).append((priority, fn))
+        return len(self.observers[event])
+
+    def render(self):
+        self.renders += 1
+        for event in ("StartEvent", "EndEvent"):
+            for _, fn in sorted(self.observers.get(event, []), key=lambda t: -t[0]):
+                fn(self, event)
+
+
+def _change_the_scene():
+    from vtkmodules.vtkRenderingCore import vtkCamera
+
+    vtkCamera().Azimuth(10)  # any VTK change takes the next number of VTK's one change counter
+
+
+def test_the_scene_clock_tells_when_nothing_changed_since_the_last_render():
+    rw = _EventWindow()
+    clock = glass.SceneClock(rw)
+    assert clock.changed()  # nothing drawn yet
+    rw.render()
+    assert not clock.changed()
+    assert not clock.changed()  # asking is no change
+    _change_the_scene()
+    assert clock.changed() and clock.changed()  # changed until the next render
+    rw.render()
+    assert not clock.changed()
+
+
+def test_glass_reads_again_only_when_the_scene_or_the_control_changed(qapp):
+    host = _host(400, 200)
+    chip = _child(host, QtCore.QRect(20, 150, 80, 30))
+    rw = _EventWindow()
+    backdrop = glass.GlassBackdrop(type("P", (), {"ren_win": rw})(), host, lambda: theme.PALETTES["light"])
+    backdrop.attach(chip, 12)
+    rw.render()
+    assert len(rw.reads) == 1
+    rw.render()
+    assert len(rw.reads) == 1  # the same picture would be read again
+    chip.setGeometry(QtCore.QRect(40, 150, 80, 30))
+    rw.render()
+    assert len(rw.reads) == 2  # the control moved
+    _change_the_scene()
+    rw.render()
+    assert len(rw.reads) == 3
+
+
+def test_a_card_that_skipped_a_frame_catches_up_from_the_last_frame_without_drawing_again(qapp):
+    host = _host(400, 200)
+    card = _child(host, QtCore.QRect(10, 10, 120, 180))
+    rw = _EventWindow()
+    backdrop = glass.GlassBackdrop(type("P", (), {"ren_win": rw})(), host, lambda: theme.PALETTES["dark"])
+    backdrop.attach(card, 22, blur_radius=26, style="liquid", max_fps=0.5)
+    rw.render()
+    _change_the_scene()
+    rw.render()
+    assert len(rw.reads) == 1  # too soon after the first read
+    backdrop._read_again()  # the plotter here has no render(): reading must not draw again
+    assert len(rw.reads) == 2 and rw.renders == 2
+
+
+def test_liquid_pictures_are_small_and_the_painter_stretches_them_over_the_card(qapp):
+    raw = QtGui.QImage(160, 320, QtGui.QImage.Format_RGB32)
+    raw.fill(QtGui.QColor("#2050a0"))
+    raw.setPixel(0, 0, QtGui.QColor("#ff0000").rgb())  # the corner shows the scene as it is
+    deep, lens, lum = glass.liquid_pictures(raw, 32)
+    assert deep.width() <= 160 // 32 + 1 and lens.size() == QtCore.QSize(40, 80)
+    assert 0.0 < lum < 1.0
+    target = QtGui.QImage(160, 320, QtGui.QImage.Format_ARGB32_Premultiplied)
+    target.fill(0)
+    p = QtGui.QPainter(target)
+    glass.paint_liquid_glass(p, QtCore.QRectF(0, 0, 160, 320), 22, raw, deep, lens, lum, theme.PALETTES["dark"])
+    p.end()
+    assert QtGui.QColor(target.pixel(0, 0)) == QtGui.QColor("#ff0000")
+    centre = QtGui.QColor(target.pixel(80, 160))
+    assert centre.alpha() == 255 and centre.blue() > centre.red()  # the blue scene, darkened by the tint
+    assert centre.lightness() < QtGui.QColor("#2050a0").lightness()

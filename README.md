@@ -39,11 +39,15 @@ the page's secret token, and only does the fixed jobs listed above. It stops whe
 ## The window
 
 ```
-☰  PostTerra SketchMapper  file                                        │ ↶ ↷  Design|Present  ☾  Export
-tool │ step panel        │ 3D | Plan + 3D | 3 views  Scenes +  Fit Show ▾│ Scene
-rail │ (changes with     │ ┌ Plan ─────┐┌ 3D ───────────────────────┐ │ Selected sticker /
-     │  the step)        │ └───────────┘└────────────── status chip ─┘ │ building / Drawing /
- Sun │ ← Back  Next: … → │ wall bar · command line · SNAP GRID ORTHO OSNAP │ Sun and shadows
+☰  PostTerra SketchMapper  file                          ◧ ◨  ↶ ↷  Design|Present  ☾  Export
+tool │ 3D | Plan + 3D | 3 views  Scenes +                        Fit  Show ▾ │ tray
+rail │ ┌ the 3D view, the whole width ──────────────────────────────────────┐ │ icons
+     │ │ ╭ Workflow ───╮                                    ╭ Scene ─────╮ │ │ (Scene,
+     │ │ │ step page    │   (panels float over the view    │ selected … │ │ │ Materials,
+     │ │ │ ← Back Next →│    as cards of liquid glass)     │            │ │ │ Tags …)
+     │ │ ╰──────────────╯  status chip               axes  ╰────────────╯ │ │
+ Sun │ └────────────────────────────────────────────────────────────────────┘ │
+     │ wall bar · command line · SNAP GRID ORTHO OSNAP                        │
 ```
 
 * **Top bar**: **☰** (or **Ctrl+K**) opens the **menu panel**: a search box across the top, the sections (File, Edit,
@@ -52,13 +56,18 @@ rail │ (changes with     │ ┌ Plan ─────┐┌ 3D ─────
   Save, Import** tiles. Type to search every command, ↑ ↓ and **Enter** to run one, **Esc** to close. Every shortcut
   works without opening it. Then the two **panel buttons** (fold the left / right panels away), **Undo / Redo**,
   the **Design | Present** switch, the **theme** button and **Export** (jumps to step 4).
-* **Left**: the tool rail and the step panel. **Centre**: the views, the wall bar and the **command line**.
-  **Right**: one column, shared by the Scene list (with the properties of whatever is selected) and the panel tray.
+* **The 3D view always takes the whole width** between the tool rail and the tray icons. The **Workflow** panel (the
+  step pages) and the **Scene** panel (with the properties of whatever is selected) float over it as cards of
+  **liquid glass**: you see the model through them, blurred and with livelier colours; at the rounded edge the view
+  bends as through thick glass, a bright rim catches the light, and the tint grows stronger over a bright view so the
+  text stays readable. The status chip and the orientation axes move to the free part of the view between the cards.
 * **More room for the 3D view**: the two panel buttons left of Undo (or **Ctrl+B** for the left side,
-  **Ctrl+Alt+B** for the right) fold that side's panels away, so the 3D view takes the whole width; click again to
-  bring back exactly what was there. A panel's **×** folds it too. The right side never shows two columns: a tray
-  panel (Materials, Tags…) takes the Scene's place, and closing it brings the Scene back. The step panel is as narrow
-  as its pages allow. Which sides are open, and how wide they are, is kept for the next start.
+  **Ctrl+Alt+B** for the right) fold that side's cards away; click again to bring back exactly what was there. A
+  card's **×** folds it too. **Drag a card's inner edge** to make it wider or narrower. The right side never shows two
+  cards: a tray panel (Materials, Tags…) takes the Scene's place, and closing it brings the Scene back. The Workflow
+  card is as narrow as its pages allow. Which sides are open, and how wide they are, is kept for the next start.
+* The glass reads the 3D picture behind it after each redraw, at most 30 times a second while the view moves, and
+  once more when it stops. When nothing changed, nothing is redrawn or read again, so an idle window costs nothing.
 * The rail is compact: icons only, with each tool's name and key in its tooltip. ☰ View → **Tool names on the rail**
   puts the words back under the icons (remembered for the next start).
 * The **moon / sun** button switches between the **light** theme (the default) and the **dark** theme; the 3D
@@ -210,9 +219,9 @@ Drawn and automatic buildings can be reshaped face by face. A building gets its 
 ## Panel tray (right side, like SketchUp's)
 
 The icon column on the right opens one panel at a time (click it again to close; View › *Panel tray* lists them).
-Its first icon is the **Scene**: a tray panel takes the Scene's place in the right-hand column (never a second column
-beside it), closing the panel brings the Scene back, and clicking the Scene icon while the Scene shows folds it away.
-The column widens by itself when a page needs more room (Components).
+Its first icon is the **Scene**: a tray panel is a glass card that takes the Scene's place on the right (never a
+second card beside it), closing the panel brings the Scene back, and clicking the Scene icon while the Scene shows
+folds it away. The card widens by itself when a page needs more room (Components).
 
 | Panel | |
 |---|---|
@@ -236,7 +245,8 @@ The column widens by itself when a page needs more room (Components).
 * Under it, sections appear for what is selected or switched on: **Selected sticker** (where it is, size, rotation,
   opacity), **Selected building** (area, height, walls, materials), **Drawing** (New height, Snap) and **Sun and
   shadows**.
-* **Panels left or right**: drag a panel by its title, or ☰ View → Panels.
+* **Panels left or right**: ☰ View → Panels puts the Workflow or the Scene card on the left or the right (both on
+  one side lie side by side), or *Swap left and right*.
 
 ## Views, plan and wall bar
 
@@ -360,6 +370,7 @@ Code (in the `postterra_sketchmapper` package): `cad.py` (typed coordinates, com
 `skp_native.py` (SketchUp 2021+ reader) · `outlines.py` (building blocks) · `solid.py` (buildings made of faces: push/pull, draw on, split, offset) ·
 `automodel.py` (scan → 3D model) · `modeling.py` (push/pull, picking, sun) · `texturing.py` (stickers, tiling) ·
 `handles.py` (sticker handles) · `gui.py` + `ui/` (the window; `ui/cadtools.py` is the command line, snaps, models
-and layers; `ui/facetools.py` the face tools and Auto 3D model; `ui/menupanel.py` the ☰ menu panel) · `launcher.py`
+and layers; `ui/facetools.py` the face tools and Auto 3D model; `ui/menupanel.py` the ☰ menu panel;
+`ui/floatpanel.py` the glass cards over the view; `ui/glass.py` the frosted and liquid glass) · `launcher.py`
 + `launcher.html` (the launcher page) · `tools/autosync.py` (GitHub auto-sync; extra GitHub
 copies: `git config --add autosync.mirror <remote>`).

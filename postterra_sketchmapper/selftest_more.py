@@ -298,21 +298,22 @@ def check_the_view_hint_is_a_frosted_glass_chip(win, files):
         _settle(600)
         assert chip.isVisible() and chip.text() == win._chip_text.strip(), \
             f"the 3D view's hint chip shows {chip.text()!r}, not {win._chip_text!r}"
-        g, vg = chip.geometry(), view.geometry()
-        assert g.left() == vg.left() + MARGIN and g.bottom() == vg.bottom() - MARGIN, \
-            f"the hint chip sits at {g}, not in the lower-left corner of the view {vg}"
-        assert g.right() < vg.right() - MARGIN, "the hint chip runs off the 3D view"
+        # the lower-left corner of the part of the view the glass side panels leave free
+        g, vg, free = chip.geometry(), view.geometry(), win.free_view_rect()
+        assert g.left() == free.left() + MARGIN and g.bottom() == vg.bottom() - MARGIN, \
+            f"the hint chip sits at {g}, not in the lower-left corner of the free view {free}"
+        assert g.right() < free.right() - MARGIN, "the hint chip runs under a side panel"
         raw, soft = win.glass.pictures(chip)
         assert raw is not None and soft is not None, "no frosted glass behind the hint chip"
         switch._buttons[2].click()  # three views: the chip follows the 3D view to the middle
         _settle(700)
         win.plotter.render()
         _settle(100)
-        vp = win.main_view.renderer.GetViewport()
-        left = vg.left() + round(vp[0] * vg.width()) + MARGIN
+        vp, free = win.main_view.renderer.GetViewport(), win.free_view_rect()
+        left = max(vg.left() + round(vp[0] * vg.width()), free.left()) + MARGIN
         assert abs(chip.geometry().left() - left) <= 1, f"the hint chip is at x={chip.geometry().left()}, not {left}"
-        assert chip.geometry().right() <= vg.left() + round(vp[2] * vg.width()) - MARGIN, \
-            "the hint chip runs out of the middle view"
+        right = min(vg.left() + round(vp[2] * vg.width()), free.left() + free.width())
+        assert chip.geometry().right() <= right - MARGIN, "the hint chip runs out of the middle view"
         win.enter_present()
         _settle(300)
         assert not chip.isVisible(), "the hint chip shows in Present"

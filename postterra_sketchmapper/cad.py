@@ -398,8 +398,11 @@ COMMANDS: tuple[CommandSpec, ...] = (
     _cmd("auto", "auto3d", "Make the 3D model from the scan in one click: outlines, roof shapes, colours, ground and "
                            "trees.", "Auto 3D model"),
     _cmd("block", "blk", "Turn the selected shaped buildings back into plain blocks (footprint and height)."),
+    _cmd("group", "grp", "Group the selection (a box asks for the group's name)."),
+    _cmd("component", "comp", "Make a component from the selection (the Create Component box)."),
+    _cmd("explode", "xp", "Take the selected groups or components apart."),
     _cmd("help", "?", "List every command with its short forms."),
-    _cmd("new", "", "Start a new, empty project."),
+    _cmd("new", "", "Start a new, empty model (a box asks for its name)."),
     _cmd("open", "", "Open a saved project."),
     _cmd("save", "", "Save the project."),
 )

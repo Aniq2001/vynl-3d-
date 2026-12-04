@@ -591,6 +591,20 @@ class ComponentTools:
         self._hint("Axes set")
         return True
 
+    # ------------------------------------------------------------------ typed commands
+    def _cmd_group(self):
+        yield from self._select_step("what goes into the group")
+        self.make_group_dialog()
+
+    def _cmd_component(self):
+        yield from self._select_step("what the component is made of")
+        self.make_component_dialog()
+
+    def _cmd_explode(self):
+        if not self.selected_group_ids():
+            yield from self._select_step("groups or components")
+        self.explode_selected()
+
     # ------------------------------------------------------------------ other commands
     def explode_selected(self) -> bool:
         ids = self.selected_group_ids()

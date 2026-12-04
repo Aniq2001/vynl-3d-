@@ -701,6 +701,18 @@ def check_groups_and_components_work_like_sketchup(win, files):
     win.undo()
     assert prj.group(g.id) is not None, "Undo did not bring the group back"
 
+    # the same by typed commands: XP explodes, GRP asks for a name and groups again
+    win._select_building(a.id)
+    assert win.run_command("xp") and prj.group(g.id) is None, "typing XP did not explode the group"
+    win._set_selection({a.id}, set())
+    _accept_next_dialog(lambda dlg: dlg.name_edit.setText("Typed group"))
+    assert win.run_command("grp"), "typing GRP did not run"
+    _settle(30)
+    assert any(x.name == "Typed group" for x in prj.groups), [x.name for x in prj.groups]
+    win.undo()
+    win.undo()
+    assert prj.group(g.id) is not None, "Undo did not bring the group back after the typed commands"
+
     # every panel of the tray opens and fills in; Entity Info names the component
     for key, title, *_ in PANELS:
         win.open_panel(key)

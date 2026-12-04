@@ -303,7 +303,8 @@ EXPECTED_COMMANDS = {
     "export": ("exp",), "paint": ("b",), "sticker": ("st",), "ortho": ("or",), "osnap": ("os",),
     "grid": ("gr",), "select": ("sel",), "circle": ("c", "ci"), "text": ("tx",), "section": ("sec",),
     "scene": ("scn",), "style": ("sty",), "line": ("ln",), "inset": ("in", "f"), "auto": ("auto3d",),
-    "block": ("blk",), "help": ("?",), "new": (), "open": (), "save": (),
+    "block": ("blk",), "group": ("grp",), "component": ("comp",), "explode": ("xp",),
+    "help": ("?",), "new": (), "open": (), "save": (),
 }
 
 
@@ -344,7 +345,7 @@ def test_suggestions():
     assert [s.name for s in cad.suggestions("r")] == ["rectangle", "redo", "rotate"]
     assert [s.name for s in cad.suggestions("o")][:1] == ["offset"]  # exact alias first
     assert [s.name for s in cad.suggestions("O")] == ["offset", "open", "ortho", "osnap"]
-    assert [s.name for s in cad.suggestions("ex")] == ["export"]
+    assert [s.name for s in cad.suggestions("ex")] == ["explode", "export"]
     assert [s.name for s in cad.suggestions("p")] == ["pushpull", "paint", "polygon"]
     assert len(cad.suggestions("s", limit=2)) == 2
     assert cad.suggestions("") == [] and cad.suggestions("qq") == []

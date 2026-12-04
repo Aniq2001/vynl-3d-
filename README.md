@@ -130,13 +130,14 @@ and press Enter.
 | LINE / INSET | LN / IN, F | split a face with a line / offset a face's outline inwards (the Line and Offset tools) |
 | AUTO | AUTO3D | the scan → a 3D model in one click (below) |
 | BLOCK | BLK | turn the selected shaped buildings back into plain blocks (footprint and height) |
+| GROUP / COMPONENT / EXPLODE | GRP / COMP / XP | name and group the selection / the Create Component box / take groups apart |
 | HEIGHT | H | give the selected buildings an exact height |
 | ERASE | E | delete the selection |
 | CIRCLE / TEXT / SECTION | C / TX / SEC | draw a round building (centre, radius) / add a label / cut the model at a point and direction |
 | SCENE / STYLE | SCN / STY | add, go to or step through scenes / pick a face style |
 | DISTANCE / AREA | DI / AA | measure between two points / inside clicked corners |
 | RECTANGLE / POLYGON / PUSHPULL / PAINT / STICKER | REC / POL / PP / B / ST | switch to that tool |
-| LAYER, IMPORT, EXPORT, NEW, OPEN, SAVE, ZOOM, UNDO, REDO, HELP | LA, I, EXP, …, Z, U, RE, ? | |
+| LAYER, IMPORT, EXPORT, NEW, OPEN, SAVE, ZOOM, UNDO, REDO, HELP | LA, I, EXP, …, Z, U, RE, ? | NEW asks for the new model's name first |
 
 **Points**: `10,5` absolute · `@3,4` from the last point · `@10<30` 10 m at 30° · `d<a` from the origin ·
 lengths can have units and sums (`2.5m`, `1200mm`, `3+4.5`).
@@ -179,6 +180,45 @@ Drawn and automatic buildings can be reshaped face by face. A building gets its 
 * Edits that can't work (pushing a face through the one opposite, a line that doesn't cross the face) say why and
   change nothing. Shaped buildings move, turn, mirror, copy, change height, save and export (OBJ, GLB, SKP, GDB, …)
   with their faces; their plans and 3D outlines follow the real roof. `BLOCK` turns them back into plain blocks.
+
+## Groups and components, like SketchUp
+
+* **New model…** (Ctrl+N, File menu or the Start page) asks for the model's name and a description first.
+* **Make Group** (Ctrl+G, Edit menu or `GRP`) asks for a name (*Group#1*, …). **Make Component** (G or `COMP`) opens
+  the **Create Component** box: Definition name, Description, **Glue to** (None, Any, Horizontal, Vertical, Sloped),
+  **Set Component Axes** (click the origin, then a point along red), **Cut opening**, **Always face camera**, **Shadows
+  face sun**, **Advanced Attributes** (Price, Size, URL, Type) and **Replace selection with component**.
+* A click selects the whole group or component. **Double-click** it (or select it and press Enter) to open it: the rest
+  of the model fades, and you can select, draw, push/pull and paint inside; what you draw there joins it. Click empty
+  space or press Esc (or Edit › Close Group / Component) to close it. Groups can sit inside groups.
+* **Copies of a component are the same component**: change one (inside its edit context) and every copy changes. Make
+  Unique gives a copy its own definition. Explode (Ctrl+Shift+G or `XP`) takes a group apart; Lock stops it being
+  moved, edited or exploded; Select Instances selects every copy.
+* **Glue**: a component glued to vertical faces is placed on walls with its green axis into the wall; one glued to
+  horizontal faces sits on floors and roofs. **Cut opening** cuts a hole the shape of the component in the wall it
+  sits on (windows, doors). **Always face camera** turns the copy (e.g. a person or a tree) towards the view as it
+  moves; with **Shadows face sun** its shadow is drawn from the sun's side.
+* The **Scene** list shows groups and components with what is in them; right-click for Edit, Explode, Make Unique,
+  Lock, Rename.
+
+## Panel tray (right side, like SketchUp's)
+
+The icon column on the right opens one panel at a time (click it again to close; View › *Panel tray* lists them):
+
+| Panel | |
+|---|---|
+| **Entity Info** | what is selected: name, tag, size, locked, hidden; for a component its definition, glue, cut opening, face camera, and Edit / Explode / Make Unique |
+| **Components** | every definition in the model with how many copies; *Place a copy* (glued to faces as it is set), *Select instances*, edit name and settings, *Purge unused* |
+| **Instructor** | how to use the current tool |
+| **Model library** | 3D models saved on this PC (Import, Sample, Open folder) and a link that opens 3D Warehouse in the browser |
+| **Materials** | colour and texture swatches; picking one switches to Paint |
+| **Styles** | face style, edges, dark background |
+| **Tags** | the layers list (moved here from the Buildings page; a *Tags (layers)…* button is left there) |
+| **Shadows** | sun on/off, time, date, latitude, location |
+| **Scenes** | add, go to, update, rename, reorder, delete |
+| **Display** | axes, ground, edges, points, section cut and plane, rail labels, animations, show everything hidden |
+| **Soften / Smooth** | the angle under which edges are softened, and smooth shading |
+| **Model Info** | name, description, units, location, statistics, purge unused |
 
 ## Scene and properties (right panel)
 
@@ -263,6 +303,12 @@ single faces). Opening an older `.skp` file before the SDK is there opens the sa
 * Shadows fall on the ground only. Sun times are local solar time (12:00 = sun highest), north is +Y.
 * STL, PLY, OFF and 3MF keep colours but not textures; OBJ, GLB/glTF and Collada keep textures. SketchUp files read
   without the SDK come in with colours, not textures.
+* Groups and components: a glued copy stays where it is placed (it doesn't slide along the face later); cut opening
+  cuts building walls only, the shape of the component seen from the face, without reveal faces; components that hold
+  buildings stay upright; a change to one copy reaches the other copies when the edit ends, not during a drag; groups
+  don't have tags of their own. *Always face camera* follows the main 3D view; models cast shadows only as face-camera
+  copies (up to 20,000 triangles). SketchUp files still come in with their own groups and components flattened.
+* 3D Warehouse is Trimble's online service; the Model library opens it in the browser instead of inside the app.
 * Opening a scan starts a new design (Import 3D model adds to the current one). Wrapping works on building walls;
   stickers on a roof or on an imported model are projected flat.
 

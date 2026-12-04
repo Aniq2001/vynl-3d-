@@ -928,7 +928,7 @@ class CadTools:
         self.export_model_dialog()
 
     def _cmd_new(self):
-        self.new_scene()
+        self.new_model_dialog()
 
     def _cmd_open(self):
         self.open_project()

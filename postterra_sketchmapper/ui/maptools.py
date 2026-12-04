@@ -131,12 +131,16 @@ class MapTools:
             return None
 
     def _sun_follows_location(self):
-        """When the place on Earth changes (Location dialog, or a scan that names its system), the sun's latitude
-        follows it, so shadows are right without setting it twice."""
+        """When the place on Earth changes (Location dialog, a scan that names its system, a SketchUp file placed
+        with Add Location), the sun's latitude follows it, so shadows are right without setting it twice."""
         key = repr(self.project.location.to_dict())
         if key == getattr(self, "_sun_location_key", repr(None)):
             return
         self._sun_location_key = key
+        note = getattr(self.project, "location_note", "")
+        if note:  # e.g. a SketchUp file that knew where it is
+            self.project.location_note = ""
+            self.cmd_bar.log(note)
         spin = getattr(self, "sun_lat", None)
         where = self.design_lat_lon()
         if spin is not None and where is not None:

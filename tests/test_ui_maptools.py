@@ -1,4 +1,5 @@
 """The Maps and GIS part of the window: Location dialog, map export buttons, and the SketchUp set-up dialog."""
+import json
 import zipfile
 
 import numpy as np
@@ -150,3 +151,105 @@ def test_the_sketchup_dialog_says_how_to_set_up_and_remembers_the_chosen_folder(
     with pytest.raises(skp.SketchUpUnavailable):
         host.sketchup_ready_or_explain()
     store.set_sketchup_sdk("")
+
+
+# ---------------------------------------------------------------- the map in the Location dialog
+PLACES = json.dumps([
+    {"display_name": "Kuching Waterfront, Kuching, Sarawak, Malaysia", "lat": "1.5604547", "lon": "110.342304",
+     "boundingbox": ["1.5600254", "1.5609079", "110.341318", "110.3449468"]},
+    {"display_name": "Kuching, Sarawak, Malaysia", "lat": "1.5574", "lon": "110.3439",
+     "boundingbox": ["1.40", "1.70", "110.20", "110.50"]}]).encode()
+
+
+@pytest.fixture
+def no_wait(monkeypatch):
+    from postterra_sketchmapper.ui import mappicker
+
+    monkeypatch.setattr(mappicker, "_last_call", {})
+    monkeypatch.setattr(mappicker, "polite_get", lambda fetcher, url, done, min_gap=1.0: fetcher.get(url, done))
+
+
+def test_finding_a_place_puts_the_design_there_and_another_result_moves_it(host, no_wait):
+    host.project.add_building(box(0, 0, 20, 10), 8.0)
+    host.map_fetcher = FakeFetcher(answers={"nominatim": PLACES})
+    dlg = host.location_dialog()
+    assert dlg.map.place() is None and "Click the map" in dlg.map.note()
+    dlg.search.setText("Kuching Waterfront")
+    dlg.find.click()
+    assert "q=Kuching+Waterfront" in host.map_fetcher.gets[0]
+    assert dlg.results.count() == 2 and dlg.results.currentRow() == 0
+    assert dlg.map.place() == pytest.approx((1.5604547, 110.342304))
+    assert (dlg.lat.value(), dlg.lon.value()) == pytest.approx((1.5604547, 110.342304))
+    assert dlg.map.zoom >= 16  # a small place: close in
+    dlg.results.setCurrentRow(1)
+    assert dlg.map.place() == pytest.approx((1.5574, 110.3439)) and dlg.map.zoom <= 12  # a town: wide
+    dlg.north.setValue(30)
+    assert dlg.map.north() == 30
+    host.apply_location_dialog(dlg)
+    assert host.project.location == Location(lat=1.5574, lon=110.3439, elevation=0.0, north=30.0)
+    assert host.sun_lat.value() == pytest.approx(1.56, abs=0.01)  # the sun follows the place
+
+
+def test_pasted_coordinates_and_links_need_no_internet(host, no_wait):
+    dlg = host.location_dialog()
+    dlg.search.setText("https://www.google.com/maps/@-33.8568,151.2153,17z")
+    dlg.search.returnPressed.emit()
+    assert not host.map_fetcher.gets and dlg.results.isHidden()
+    assert dlg.map.place() == pytest.approx((-33.8568, 151.2153))
+    assert "-33.856800" in dlg.search_note.text()
+
+
+def test_ok_needs_a_place_and_the_search_says_when_it_is_offline(host, no_wait):
+    host.map_fetcher = FakeFetcher(offline=True)
+    dlg = host.location_dialog()
+    with pytest.raises(LocationError, match="map first"):
+        host.apply_location_dialog(dlg)
+    dlg.search.setText("Kuching")
+    dlg.find.click()
+    assert "No internet" in dlg.search_note.text() and dlg.results.isHidden()
+    dlg.lookup.click()
+    assert "on the map first" in dlg.ground_note.text()
+    dlg.lat.setValue(1.5583)
+    dlg.lon.setValue(110.3441)
+    dlg.lookup.click()
+    assert "No internet" in dlg.ground_note.text()
+
+
+def test_look_up_fills_in_the_ground_height(host, no_wait):
+    host.map_fetcher = FakeFetcher(answers={"opentopodata": b'{"results": [{"elevation": 16.4}]}'})
+    dlg = host.location_dialog()
+    dlg.lat.setValue(1.5583)
+    dlg.lon.setValue(110.3441)
+    dlg.lookup.click()
+    assert "locations=1.558300,110.344100" in host.map_fetcher.gets[0]
+    assert dlg.elevation.value() == pytest.approx(16.4) and "About 16 m" in dlg.ground_note.text()
+
+
+def test_a_scan_with_real_coordinates_is_shown_where_it_is_and_can_not_be_moved(host):
+    host.project.offset = np.array([424000.0, 172200.0, 0.0])  # UTM 49N, Kuching
+    host.project.add_building(box(-10, -10, 10, 10), 12.0)
+    host.project.set_location(epsg=32649)
+    dlg = host.location_dialog()
+    assert dlg.by_epsg.isChecked() and dlg.advanced.isChecked() and not dlg.map.movable
+    box_ll = dlg.map.design_box()
+    assert box_ll[0] == pytest.approx(1.5576, abs=0.001) and box_ll[2] == pytest.approx(110.3157, abs=0.001)
+    assert dlg.lat.value() == pytest.approx((box_ll[0] + box_ll[1]) / 2) and not dlg.lat.isEnabled()
+    assert "Shown where the scan's coordinates say" in dlg.map_hint.text()
+    dlg.epsg.setText("32650")  # the wrong zone puts it 600 km away: the map shows that too
+    assert dlg.map.design_box()[2] > 115
+    dlg.utm.click()  # the zone of what the map shows
+    dlg.epsg.setText("32649")
+    dlg.by_lat_lon.setChecked(True)
+    assert dlg.map.movable and dlg.lat.isEnabled()
+
+
+def test_the_sun_follows_a_location_set_by_the_scan_itself(host):
+    host._map_export_card()
+    host.project.offset = np.array([500000.0, 5800000.0, 0.0])
+    host.project.add_building(box(0, 0, 10, 10), 5.0)
+    host.project.location = Location(epsg=32633)  # as a LAS file that names its system
+    host._refresh_location_label()
+    assert host.sun_lat.value() == pytest.approx(52.34, abs=0.02)
+    host.sun_lat.setValue(10.0)  # the user's own choice stays until the place changes again
+    host._refresh_location_label()
+    assert host.sun_lat.value() == 10.0

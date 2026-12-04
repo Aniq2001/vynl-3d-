@@ -26,8 +26,8 @@ from shapely.geometry import Polygon
 from . import _vtk as vtk
 from . import demo_data
 from .loaders import POINT_EXTS, SUPPORTED_EXTS, OutlineFile, PointCloud, load_file
-from .modeling import (edge_geometry, line_ray_param, nearest_edge, ray_plane_z, rectangle, shadow_polygon,
-                       snap_point, sun_direction)
+from .modeling import (edge_geometry, edge_runs, hard_corners, line_ray_param, nearest_edge, ray_plane_z, rectangle,
+                       shadow_polygon, snap_point, sun_direction)
 from .outlines import ROOF, WALL, OutlineParams, triangulate_polygon
 from .project import Project
 from .handles import resize_from_point, rotation_from_point, sticker_handles
@@ -2092,11 +2092,13 @@ class MainWindow(ComponentTools, TrayPanels, SketchTools, CadTools, MapTools, Fa
 
     def _outline_polylines(self, buildings):
         """Roof and base rings and the corner lines of each building; kept per shape and height, so a drag only
-        works out the lines of the building that moves."""
+        works out the lines of the building that moves. The soft folds of a curved wall (less than the Soften angle)
+        get no corner line, as in SketchUp."""
         cache = self.__dict__.setdefault("_outline_cache", {})
+        soft = float(getattr(self, "soften_angle", 20.0))
         polys = []
         for b in buildings:
-            key = (b.polygon.wkb, b.base_z, b.roof_z)
+            key = (b.polygon.wkb, b.base_z, b.roof_z, soft)
             lines = cache.get(key)
             if lines is None:
                 lines = []
@@ -2106,7 +2108,8 @@ class MainWindow(ComponentTools, TrayPanels, SketchTools, CadTools, MapTools, Fa
                     top = np.column_stack([xy, np.full(n, b.roof_z + 0.08)])
                     bottom = np.column_stack([xy, np.full(n, b.base_z + 0.08)])
                     lines += [top, bottom]
-                    lines += [np.vstack([bottom[k], top[k]]) for k in range(n - 1)]
+                    hard = hard_corners(xy, soft)
+                    lines += [np.vstack([bottom[k], top[k]]) for k in range(n - 1) if hard[k]]
                 if len(cache) > 5000:
                     cache.clear()
                 cache[key] = lines
@@ -2165,9 +2168,15 @@ class MainWindow(ComponentTools, TrayPanels, SketchTools, CadTools, MapTools, Fa
             return
         ring = np.asarray(b.polygon.exterior.coords)[:, :2]
         pts, labels = [], []
-        for p, q in zip(ring[:-1], ring[1:]):
-            pts.append([*(p + q) / 2, b.roof_z + 0.4])
-            labels.append(f"{np.linalg.norm(q - p):.2f} m")
+        side = np.linalg.norm(ring[1:] - ring[:-1], axis=1)
+        for run in edge_runs(ring, float(getattr(self, "soften_angle", 20.0))):  # a curve: one label, not one a side
+            mid = run[len(run) // 2]
+            p, q = ring[mid], ring[mid + 1]
+            at = (p + q) / 2 if len(run) % 2 else p
+            pts.append([*at, b.roof_z + 0.4])
+            length = float(side[run].sum())
+            labels.append(f"{length:.2f} m" if len(run) == 1 else
+                          f"around {length:.2f} m" if len(run) == len(side) else f"curve {length:.2f} m")
         pts.append([*ring[0], (b.base_z + b.roof_z) / 2])
         labels.append(f"height {b.height:.2f} m")
         vs = self.view_style

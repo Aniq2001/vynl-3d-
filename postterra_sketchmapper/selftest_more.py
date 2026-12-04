@@ -16,6 +16,8 @@ look. Each check opens the demo outline file itself, so the checks can run on th
 * Auto 3D model turns a scanned gable house and a flat block into a gable roof and a block, with the ground;
 * the SketchUp face tools, by mouse clicks: a rectangle drawn on a roof and pulled up into a tower, a line across
   a roof moved up into a gable, an offset on a roof, all undone again.
+* Curve bends a wall (drag, then a typed bulge), A / L give a Polygon a curved side, and the Shapes panel places
+  ready shapes by a click and by a drop, with every wall facing outwards and the textures kept.
 """
 from __future__ import annotations
 
@@ -734,6 +736,106 @@ def check_groups_and_components_work_like_sketchup(win, files):
     _settle()
 
 
+def _walls_face_outwards(prj) -> bool:
+    """No reversed faces: every wall triangle's normal points out of its building (into the street or a courtyard)."""
+    from .outlines import WALL
+
+    bm = prj.building_mesh
+    polys = {b.id: b.polygon for b in prj.buildings}
+    v, f = bm.vertices, bm.faces
+    for i in np.flatnonzero(bm.kinds == WALL):
+        a, b, c = v[f[i]]
+        n = np.cross(b - a, c - a)
+        if np.linalg.norm(n[:2]) < 1e-12:
+            continue
+        n = n / np.linalg.norm(n)
+        mid = (a + b + c) / 3
+        if polys[int(bm.building_ids[i])].contains(Point(*(mid[:2] + n[:2] * 0.05))):
+            return False
+    return True
+
+
+def check_curves_and_ready_shapes(win, files):
+    """The Curve tool bends a wall by a drag and a typed bulge, A / L give a Polygon a curved side, and the Shapes
+    panel's tiles place ready shapes by a click and by a drop: walls always face outwards, textures stay."""
+    from shapely.geometry import box
+
+    from .gui import _world_to_display
+
+    if win.is_presenting:
+        win.leave_present()
+    win.new_scene()
+    prj = win.project
+    a = prj.add_building(box(0, 0, 12, 8), 4.0, base_z=0.0)
+    win._after_model_change(select=[])
+    win.set_view_count(1)
+    prj.set_surface_texture("walls", np.full((8, 8, 3), 170, np.uint8), 2.0, name="Brick", building_ids=[a.id])
+    textures = dict(prj.building_textures[a.id])
+    rail = [b.defaultAction() for b in win.rail.buttons()]
+    assert win.tool_actions["curve"] in rail and win.shapes_act in rail, "Curve / Shapes are not on the tool rail"
+
+    # Curve: press on the north wall, drag out, then type the exact bulge
+    win.zoom_to_building(a.id)
+    win.plotter.render()
+    press = _world_to_display(win.plotter, np.array([6.0, 8.0, 2.0]))
+    out = _world_to_display(win.plotter, np.array([6.0, 10.0, 2.0]))
+    win.set_mode("curve")
+    assert win._begin_drag(*press), "the Curve tool did not grab the wall"
+    assert win._drag["kind"] == "curve", win._drag["kind"]
+    win._drag_update(*out)
+    assert prj.building(a.id).polygon.bounds[3] > 9.0, "dragging out did not bend the wall"
+    win._end_drag()
+    win._cmd_submit("2")
+    bent = prj.building(a.id)
+    assert abs(bent.polygon.bounds[3] - 10.0) < 1e-6, f"the typed bulge is not exact: {bent.polygon.bounds}"
+    assert bent.polygon.area > 96 + 10 and prj.building_textures[a.id] == textures, "the bend lost the wall texture"
+
+    # Polygon with a curved side: A while drawing, then L for straight again
+    win.set_mode("poly")
+    for pt in ("100,0", "112,0"):
+        win._cmd_submit(pt)
+    win.tool_actions["curve"].trigger()  # A
+    assert win.click_mode == "poly" and win._poly_arc, "A while drawing did not make the next side curved"
+    win._cmd_submit("112,8")
+    win.tool_actions["poly"].trigger()  # L
+    assert win.click_mode == "poly" and not win._poly_arc and win._draw_pts, "L did not go back to straight sides"
+    win._cmd_submit("100,8")
+    n = len(prj.buildings)
+    assert win.finish_polygon(), "the Polygon with a curved side was not finished"
+    d = prj.buildings[-1]
+    assert len(prj.buildings) == n + 1 and abs(d.polygon.bounds[2] - 116.0) < 1e-6, d.polygon.bounds
+    assert abs(d.polygon.area - (96 + 0.5 * 12 * 16 * np.sin(np.radians(15)))) < 1e-6, d.polygon.area
+
+    # Shapes: a tile clicked, then the ground clicked; another tile dropped on the 3D view
+    win.open_panel("shapes")
+    _settle()
+    assert win.tray_dock.isVisible() and win.shapes_panel.isVisibleTo(win), "the Shapes panel did not open"
+    next(t for t in win.shapes_panel.tiles if t.key == "star").click()
+    assert win.click_mode == "shape", win.click_mode
+    win.reset_view()
+    win.plotter.render()
+    n = len(prj.buildings)
+    assert win.click_at(*_world_to_display(win.plotter, np.array([60.0, -25.0, 0.0]))), "the star was not placed"
+    star = prj.buildings[-1]
+    assert len(prj.buildings) == n + 1 and win.click_mode == "select", "a click did not place one star"
+    assert star.id in win._selected_building_ids(), "the new star is not selected"
+    assert abs(max(np.ptp(np.asarray(star.polygon.exterior.coords), axis=0)) - 12.0) < 1e-6
+    view = win.plotter.interactor
+    assert win._drop_shape_at(view.mapTo(win, view.rect().center()), "ring"), "dropping a tile did not place it"
+    assert len(prj.buildings[-1].polygon.interiors) == 1, "the round courtyard has no courtyard"
+    _settle()
+    assert _walls_face_outwards(prj), "a curved wall or a ready shape has faces turned inside out"
+
+    for _ in range(4):
+        win.undo()
+    _settle()
+    assert len(prj.buildings) == 1 and abs(prj.building(a.id).polygon.area - 96.0) < 1e-6, "Undo missed a step"
+    assert prj.building_textures[a.id] == textures
+    win.open_panel("shapes", toggle=True)
+    win.set_mode("select")
+    _settle()
+
+
 CHECKS = (
     check_sticker_edits_redraw_the_plan_chip_and_wall_bar,
     check_opening_a_file_forgets_the_chosen_wall,
@@ -752,6 +854,7 @@ CHECKS = (
     check_face_tools_shape_buildings_like_sketchup,
     check_the_menu_panel_and_page_buttons_replace_the_step_bar,
     check_groups_and_components_work_like_sketchup,
+    check_curves_and_ready_shapes,
 )
 
 

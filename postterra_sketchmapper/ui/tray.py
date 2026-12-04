@@ -338,6 +338,8 @@ class TrayPanels:
         """Ready building shapes, like Canva's: click a tile then the ground, or drag a tile onto the 3D view."""
         self.shapes_panel = ShapesPanel(getattr(self, "new_h", None))
         self.shapes_panel.chosen.connect(self.start_shape)
+        for box in (self.shapes_panel.size, self.shapes_panel.turn, self.shapes_panel.height):
+            box.valueChanged.connect(self._shape_settings_changed)
         lay.addWidget(self.shapes_panel)
 
     def _tray_entity(self, lay):

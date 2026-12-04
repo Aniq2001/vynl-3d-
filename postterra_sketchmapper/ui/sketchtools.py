@@ -16,8 +16,8 @@ from PySide6.QtCore import Qt
 from .. import _vtk as vtk
 from .. import cad
 from ..cad import CadInputError
-from ..modeling import (SHAPE_NAMES, edge_geometry, line_ray_param, nearest_edge, preset_shape, regular_polygon,
-                        tangent_arc)
+from ..modeling import (SHAPE_NAMES, edge_geometry, hard_corners, line_ray_param, nearest_edge, preset_shape,
+                        regular_polygon, tangent_arc)
 from . import store
 from .cadtools import _Ask, _lines
 
@@ -447,10 +447,22 @@ class SketchTools:
             return False
         self.set_mode("shape")
         self._shape_key = key
-        size, _turn = self.shapes_panel.size_turn()
-        self._hint(f"Click the ground to place the {SHAPE_NAMES[key].lower()} ({size:g} m across) · Ctrl+click "
-                   "places more · Esc cancels")
+        self._shape_hint()
         return True
+
+    def _shape_hint(self):
+        size, turn = self.shapes_panel.size_turn()
+        turned = f", turned {turn:g}°" if turn else ""
+        self._hint(f"Click the ground to place the {SHAPE_NAMES[self._shape_key].lower()} ({size:g} m across{turned})"
+                   " · Ctrl+click places more · Esc cancels")
+
+    def _shape_settings_changed(self, *_):
+        """Size, Turn or Height changed in the Shapes panel while a shape is being placed: the hint and the ghost
+        follow at once."""
+        if self.click_mode == "shape" and getattr(self, "_shape_key", None) is not None:
+            self._shape_hint()
+            if getattr(self, "_last_mouse", None) is not None:
+                self._shape_preview(*self._last_mouse)
 
     def _shape_poly(self, xy):
         size, turn = self.shapes_panel.size_turn()
@@ -509,6 +521,11 @@ class SketchTools:
         for r in [poly.exterior, *poly.interiors]:
             c = np.asarray(r.coords)[:, :2]
             lines += [np.column_stack([c, np.full(len(c), z0)]), np.column_stack([c, np.full(len(c), z1)])]
+        ring = np.asarray(poly.exterior.coords)[:, :2]  # corner lines, so the ghost reads as a block
+        corners = list(np.flatnonzero(hard_corners(ring, float(getattr(self, "soften_angle", 20.0)))))
+        if len(corners) < 2:  # all curve (a circle, an oval): its left and right sides
+            corners = [int(np.argmin(ring[:-1, 0])), int(np.argmax(ring[:-1, 0]))]
+        lines += [np.array([[*ring[k], z0], [*ring[k], z1]]) for k in corners]
         size, _turn = self.shapes_panel.size_turn()
         self._show_preview(lines, [[*xy, z1]], [f"{SHAPE_NAMES[self._shape_key]} · {size:g} m"])
 

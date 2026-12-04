@@ -237,7 +237,9 @@ class TrayPanels:
                     self._scene_return = True
                     self.scene_dock.hide()
                 self.tray_dock.show()
-                self.resizeDocks([self.tray_dock], [width], Qt.Horizontal)
+                self.resizeDocks([self.tray_dock], [max(width, self._tray_page_need(key))], Qt.Horizontal)
+            elif not self.tray_dock.isFloating() and self.tray_dock.width() < self._tray_page_need(key):
+                self.resizeDocks([self.tray_dock], [self._tray_page_need(key)], Qt.Horizontal)  # a wider page
             self._tray_sig.pop(key, None)
             self.refresh()
         elif not any(a.isChecked() for a in self.tray_actions.values()):
@@ -253,6 +255,11 @@ class TrayPanels:
             self._restore_scene()
 
     # ------------------------------------------------------------------ Scene and the tray share one column
+    def _tray_page_need(self, key) -> int:
+        """How wide the column must be for this page to fit (its pages never scroll sideways)."""
+        page = self.tray_pages[key]
+        return page.widget().minimumSizeHint().width() + page.verticalScrollBar().sizeHint().width() + 10
+
     def _same_column(self, a, b) -> bool:
         return not a.isFloating() and not b.isFloating() and self.dockWidgetArea(a) == self.dockWidgetArea(b)
 

@@ -175,8 +175,17 @@ class SlidingPill(QtCore.QObject):
         return next((b for b in self._buttons if b.isChecked() and b.isVisible()), None)
 
     def _toggled(self, on: bool, button=None) -> None:
-        if on and "_buttons" in self.__dict__:
+        if "_buttons" not in self.__dict__:
+            return
+        if on:
             self.slide(button)
+        elif button is self._current:  # its button was switched off: hide, unless another one is checked by then
+            QtCore.QTimer.singleShot(0, self._after_uncheck)
+
+    def _after_uncheck(self) -> None:
+        if "_buttons" in self.__dict__ and self._checked() is None:
+            self.widget.hide()
+            self._current = None
 
     def slide(self, button=None) -> None:
         """Glide to *button*, or else the checked one (jumps there if the pill wasn't showing). The button that has

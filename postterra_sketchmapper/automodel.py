@@ -210,17 +210,74 @@ def level_parts(poly: Polygon, pts: np.ndarray, cell: float, min_part: float) ->
         if not shapes:
             break
         upper = shapely.union_all(shapes)
-        regions.append((lower.difference(upper), thr))
+        diff = lower.difference(upper)
+        # thin strips left along the higher part's edge join it, rather than becoming blocks of their own
+        body = diff.buffer(-1.0, join_style="mitre").buffer(1.0, join_style="mitre").intersection(diff)
+        body = shapely.union_all(_parts(body, min_part)) if _parts(body, min_part) else Polygon()
+        upper = _largest_union(upper.union(diff.difference(body)))
+        regions.append((body, thr))
         lower = upper
     regions.append((lower, None))
-    out = []
-    for region, _thr in regions:
-        for part in _parts(region, min_part):
-            px, py = gx[inside], gy[inside]
-            here = shapely.contains_xy(part, px, py)
-            if here.any():
-                out.append((orient(part, 1.0), float(np.median(zc[here]))))
+    px, py = gx[inside], gy[inside]
+
+    def height(part):
+        here = shapely.contains_xy(part, px, py)
+        return float(np.median(zc[here])) if here.any() else None
+
+    out = [[part, height(part)] for region, _thr in regions for part in _parts(region, 0.5)]
+    out = _merge_parts([o for o in out if o[1] is not None], min_part)
+    out = [(orient(part, 1.0), height(part) or h) for part, h in out]
     return out if len(out) > 1 else single
+
+
+def _merge_parts(parts, min_part, same: float = 1.0) -> list:
+    """Join touching parts at about the same height (|Δh| < *same*), and parts too small to stand alone into
+    the neighbour they share most edge with."""
+    parts = [list(p) for p in parts]
+    changed = True
+    while changed and len(parts) > 1:
+        changed = False
+        order = sorted(range(len(parts)), key=lambda i: parts[i][0].area)
+        for i in order:
+            pi, hi = parts[i]
+            best = None
+            for j, (pj, hj) in enumerate(parts):
+                if j == i or pi.distance(pj) > 0.3:
+                    continue
+                shared = pi.buffer(0.3).intersection(pj).area
+                if (abs(hi - hj) < same or pi.area < min_part) and (best is None or shared > best[0]):
+                    best = (shared, j)
+            if best is not None:
+                j = best[1]
+                pj, hj = parts[j]
+                joined = shapely.union_all([pi, pj])
+                if not isinstance(joined, Polygon):  # a hairline gap between them
+                    joined = joined.buffer(0.05, join_style="mitre").buffer(-0.05, join_style="mitre")
+                joined = max(_parts(joined, 0.0), key=lambda g: g.area) if _parts(joined, 0.0) else pj
+                h = (hi * pi.area + hj * pj.area) / max(pi.area + pj.area, 1e-9)
+                parts[j] = [joined, h]
+                del parts[i]
+                changed = True
+                break
+    return parts
+
+
+def _largest_union(geom):
+    return shapely.union_all(_parts(geom, 1e-6)) if not geom.is_empty else geom
+
+
+def top_surface(pts, cell: float, colours=None) -> tuple:
+    """The highest point in each *cell* × *cell* square: the roof as seen from above, without the walls and
+    whatever is under the eaves (handheld and drone scans see those too). Returns (points, colours)."""
+    if len(pts) == 0:
+        return pts, colours
+    ix = np.floor((pts[:, 0] - pts[:, 0].min()) / cell).astype(np.int64)
+    iy = np.floor((pts[:, 1] - pts[:, 1].min()) / cell).astype(np.int64)
+    key = ix * (int(iy.max()) + 1) + iy
+    order = np.lexsort((-pts[:, 2], key))
+    first = np.unique(key[order], return_index=True)[1]
+    sel = order[first]
+    return pts[sel], (colours[sel] if colours is not None else None)
 
 
 def _parts(geom, min_area) -> list:
@@ -403,19 +460,22 @@ def auto_model(pc, terrain: bool = True, trees: bool = True, progress=None) -> A
     result = AutoResult(buildings=[], params=p)
     kinds = {}
     split = 0
-    min_part = max(10.0, 0.5 * p.min_area)
+    min_part = max(25.0, p.min_area)
+    top_cell = max(0.25, 1.5 * spacing)
     for b in outlines:
         sel = points_in(b.polygon)
-        roof_pts = bp[sel]
-        roof_pts = roof_pts[roof_pts[:, 2] > b.base_z + 1.0]
-        parts = level_parts(b.polygon, roof_pts, p.cell_size, min_part)
+        top, top_col = top_surface(bp[sel], top_cell, bcol[sel] if bcol is not None else None)
+        keep = top[:, 2] > b.base_z + 1.0
+        top, top_col = top[keep], (top_col[keep] if top_col is not None else None)
+        parts = level_parts(b.polygon, top, p.cell_size, min_part)
         split += len(parts) > 1
         for k, (part, height) in enumerate(parts):
             bid = len(result.buildings) + 1
             name = f"Building {b.id}" + (f" · level {k + 1}" if len(parts) > 1 else "")
-            inner = points_in(part, shrink=min(0.5, 0.25 * math.sqrt(part.area)))
-            rp = bp[inner]
-            rp = rp[rp[:, 2] > b.base_z + 1.0]
+            inner = part.buffer(-min(0.5, 0.25 * math.sqrt(part.area)))
+            inner = part if inner.is_empty else inner
+            here = shapely.contains_xy(inner, top[:, 0], top[:, 1])
+            rp = top[here]
             kind, facets, roof_z = roof_shape(part, rp, b.base_z)
             if facets is not None:
                 try:
@@ -429,13 +489,15 @@ def auto_model(pc, terrain: bool = True, trees: bool = True, progress=None) -> A
                 roof_z = max(roof_z, b.base_z + 2.0)
                 nb = Building(polygon=part, base_z=b.base_z, roof_z=roof_z, id=bid, name=name)
             else:
-                base, eaves, top = solid.heights()
-                nb = Building(polygon=solid.footprint() or part, base_z=base, roof_z=eaves, top_z=top, id=bid,
-                              name=name, solid=solid)
+                base, eaves, highest = solid.heights()
+                outline = solid.footprint()
+                nb = Building(polygon=part if outline.is_empty else outline, base_z=base, roof_z=eaves,
+                              top_z=highest, id=bid, name=name, solid=solid)
             kinds[kind] = kinds.get(kind, 0) + 1
             result.buildings.append(nb)
             if bcol is not None:
-                _colour_building(result, nb, bp, bcol, points_in(part), spacing)
+                on = shapely.contains_xy(part, top[:, 0], top[:, 1])
+                _colour_building(result, nb, top[on], top_col[on], bp, bcol, points_in(part.buffer(0.6)), spacing)
     if terrain:
         say("Making the ground…")
         result.terrain = terrain_part(ground, pc)
@@ -450,16 +512,16 @@ def auto_model(pc, terrain: bool = True, trees: bool = True, progress=None) -> A
     return result
 
 
-def _colour_building(result: AutoResult, b: Building, bp, bcol, sel, spacing):
-    if len(sel) < 20:
-        return
-    pts, cols = bp[sel], bcol[sel]
-    roof = pts[:, 2] > b.roof_z - 0.5 if b.solid is None else np.ones(len(pts), bool)
-    if roof.sum() >= 20:
+def _colour_building(result: AutoResult, b: Building, top, top_col, bp, bcol, sel, spacing):
+    """The roof's picture from the top surface; the walls' colour from the points along the footprint."""
+    if len(top) >= 20:
         x0, y0, x1, y1 = b.polygon.bounds
         w, h = max(x1 - x0, 1.0), max(y1 - y0, 1.0)
-        img = ortho_image(pts[roof], cols[roof], (x0, y0, x0 + w, y0 + h), max(0.25, spacing))
+        img = ortho_image(top, top_col, (x0, y0, x0 + w, y0 + h), max(0.25, spacing))
         result.roof_images[b.id] = (tiled_for_world_uv(img, x0, y0, w, h), w, h)
+    if len(sel) < 30:
+        return
+    pts, cols = bp[sel], bcol[sel]
     ring = b.polygon.exterior
     near = shapely.distance(shapely.points(pts[:, :2]), ring) < 0.6
     wall = near & (pts[:, 2] > b.base_z + 1.0) & (pts[:, 2] < b.roof_z - 0.3)

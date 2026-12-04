@@ -485,8 +485,9 @@ def check_face_tools_shape_buildings_like_sketchup(win, files):
 
     # a line across the roof, then that line moved up 2 m: a gable roof
     win.set_mode("line")
-    assert win.click_at(*at(b.id, (30.0, 4.0, 4.0))), "the Line did not start on the roof edge"
-    assert win.click_at(*at(b.id, (42.0, 4.0, 4.0))), "the Line did not end on the other edge"
+    # (just inside the roof: right on its edge the click may land on the wall; the Line snaps to the edge)
+    assert win.click_at(*at(b.id, (30.3, 4.0, 4.0))), "the Line did not start on the roof edge"
+    assert win.click_at(*at(b.id, (41.7, 4.0, 4.0))), "the Line did not end on the other edge"
     assert len(prj.building(b.id).solid.faces) == 7, "the line did not split the roof"
     win.set_mode("movebld")
     assert win._begin_drag(*at(b.id, (36.0, 4.0, 4.0))), "Move did not grab the line on the roof"

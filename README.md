@@ -37,7 +37,7 @@ the page's secret token, and only does the fixed jobs listed above. It stops whe
 
 ```
 ☰  PostTerra SketchMapper  file │ ✓ Start ─ ✓ Model ─ ③ Stickers ─ ④ Export │ ↶ ↷  Design|Present  ☾  Export
-tool │ step panel        │ 3D | Plan + 3D | 3 views          Fit  Show ▾ │ Scene
+tool │ step panel        │ 3D | Plan + 3D | 3 views  Scenes +  Fit Show ▾│ Scene
 rail │ (changes with     │ ┌ Plan ─────┐┌ 3D ───────────────────────┐ │ Selected sticker /
      │  the step)        │ └───────────┘└────────────── status chip ─┘ │ building / Drawing /
  Sun │ Next: … →         │ wall bar · command line · SNAP GRID ORTHO OSNAP │ Sun and shadows
@@ -47,6 +47,8 @@ rail │ (changes with     │ ┌ Plan ─────┐┌ 3D ─────
   the steps, **Undo / Redo**, the **Design | Present** switch, the **theme** button and **Export** (jumps to step 4).
 * **Left**: the tool rail and the step panel. **Centre**: the views, the wall bar and the **command line**.
   **Right**: the Scene list and the properties of whatever is selected.
+* The rail is compact: icons only, with each tool's name and key in its tooltip. ☰ View → **Tool names on the rail**
+  puts the words back under the icons (remembered for the next start).
 * The **moon / sun** button switches between the **light** theme (the default) and the **dark** theme; the 3D
   background, the plan, the labels and the outline colours follow it, and the choice is kept for the next start.
 
@@ -58,7 +60,7 @@ can visit them in any order. Each page ends with a hint card and a **Next: … �
 | Step | What you do |
 |---|---|
 | **Start** | **New empty scene**, **Open a scan…** (Ctrl+Shift+O: LAS, LAZ, BIN, XYZ, PTS, or a mesh), **Import 3D model…** (Ctrl+I, as many as you like), **Open project…**, **Add a sample model**, **Try the demo scan**, or a **recent file**. *Import options ▸*: the up axis and the units the file was drawn in. *Scan options ▸*: the `.bin` layout and how points are drawn (RGB, elevation or LAS class; point size; P shows / hides them). |
-| **Model** | With a scan open: **Find outlines** (its settings under *Advanced ▸*), then **Build 3D blocks**. The selected building (name, height, hide, delete) or model (name, layer, colour, hide, delete). **Layers**: tick = visible, *Locked* stops edits, *New*, *Make current*, *Move selection here*, *Colour…*, *Delete*. |
+| **Model** | With a scan open: **Find outlines** (its settings under *Advanced ▸*), then **Build 3D blocks**. The selected building (name, height, hide, delete) or model (name, layer, colour, hide, delete). **Layers**: tick = visible, *Locked* stops edits, *New*, *Make current*, *Move here* (moves the selection onto it), *Colour…*, *Delete*. |
 | **Stickers** | The **sticker library** (below): click a sticker, then a wall or roof. On a building wall it **wraps round corners and over the roof edge** like vinyl (untick *Wrap round corners* in the sticker's panel to stop it at the edge). *Surface material ▸* tiles brick, windows, glass, roof tiles, concrete or your own picture over all buildings or the selected ones. |
 | **Export** | The whole scene as **OBJ, GLB, glTF, STL, PLY, OFF, 3MF** or **Collada (DAE)**; building **footprints** or **3D outlines** (roof and base rings plus every corner edge from roof to bottom) as **DXF** or **GeoJSON**, in real-world coordinates; a screenshot; the project (`.ptsm`; older `.vynl` projects still open). |
 
@@ -69,10 +71,15 @@ can visit them in any order. Each page ends with a hint card and a **Next: … �
 | **Select** | Esc | Click a building, model or sticker (Ctrl+click adds more). A selected sticker gets handles to resize and turn it. Esc also cancels a drawing or a command. |
 | **Rectangle** | R | Click two corners on the ground, or type them: `0,0` then `@12,8`. |
 | **Polygon** | L | Click or type the corners (`@10<90` = 10 m at 90°); click the first corner or press Enter to finish. |
+| **Circle** | C | Click the centre, then click or type the radius: a round building of the New height, drawn with *Circle sides* straight sides (Drawing section). |
 | **Push/Pull** | U | Drag a roof up/down to change the height, or a wall out/in. |
 | **Move** | M | Drag the selected buildings and models together. Their stickers come along. |
 | **Rotate** | Q | Drag around them to turn them (15° steps while Snap is on). |
+| **Scale** | S | Drag away from or towards the middle to resize (0.1 steps while Snap is on). |
+| **Eraser** | E | Click a building, model, sticker or text label to delete it. |
 | **Measure** | T | Click two points for the distance (Show ▾ → *Clear measurements*). |
+| **Text** | X | Click a wall, roof or the ground and type a label; it stays in the project. |
+| **Section** | Y | Click a wall or roof to cut the model open there (the cut faces into the building); drag to move the cut. ☰ View → *Section plane* shows or hides the cut and the plane, or removes it. |
 | **Paint** | B | Click a wall or roof (that building gets the material), or a model (it takes the material's colour). |
 | **Place sticker** | K | Click a wall or roof to place the sticker chosen in the library. |
 | **Move sticker** | J | Drag a sticker along the walls, or click where the selected sticker should go. |
@@ -80,6 +87,15 @@ can visit them in any order. Each page ends with a hint card and a **Next: … �
 
 **Snap** and **New height** are in the right panel's *Drawing* section while a drawing or drag tool is on. A drag
 tool only takes the mouse when you press on a building or model; dragging anywhere else still orbits the view.
+
+**Like SketchUp:**
+* **Type after a drag** to make it exact: after Push/Pull type the height or distance (`14`), after Move the distance
+  along the same direction, after Rotate the angle, after Scale the factor (`2`). Press Enter; Ctrl+Z undoes it.
+* **Axis lock** while drawing: a line close to the X or Y direction snaps onto it, shown by a dashed red or green guide
+  and *On Red Axis* / *On Green Axis*.
+* **Face styles** (☰ View → Face style): *Textured*, *Shaded*, *Monochrome*, *Hidden line*, *Wireframe* and *X-ray*.
+* **Scenes**: the **+** next to *Scenes* above the views saves the current view as a tab; click a tab to glide back to
+  it, right-click to update, rename or delete it. **PgUp / PgDown** go through them; they are saved in the project.
 
 Mouse: left-drag orbit · wheel/right-drag zoom · middle-drag or Shift+left-drag pan.
 Keys: **Ctrl+Z / Ctrl+Y** undo / redo · **Delete** removes the selection · **Enter** finishes a polygon ·
@@ -104,6 +120,8 @@ and press Enter.
 | OFFSET | O | grow (+) or shrink (−) a building's walls by a distance |
 | HEIGHT | H | give the selected buildings an exact height |
 | ERASE | E | delete the selection |
+| CIRCLE / TEXT / SECTION | C / TX / SEC | draw a round building (centre, radius) / add a label / cut the model at a point and direction |
+| SCENE / STYLE | SCN / STY | add, go to or step through scenes / pick a face style |
 | DISTANCE / AREA | DI / AA | measure between two points / inside clicked corners |
 | RECTANGLE / POLYGON / PUSHPULL / PAINT / STICKER | REC / POL / PP / B / ST | switch to that tool |
 | LAYER, IMPORT, EXPORT, NEW, OPEN, SAVE, ZOOM, UNDO, REDO, HELP | LA, I, EXP, …, Z, U, RE, ? | |

@@ -153,7 +153,7 @@ class SlidingPill(QtCore.QObject):
         self._current = None
         for b in self._buttons:
             b.setProperty("pilled", True)
-            b.toggled.connect(self._toggled)
+            b.toggled.connect(lambda on, b=b: self._toggled(on, b))
             b.installEventFilter(self)
         container.installEventFilter(self)
         self.snap()
@@ -161,26 +161,27 @@ class SlidingPill(QtCore.QObject):
     def _checked(self):
         return next((b for b in self._buttons if b.isChecked() and b.isVisible()), None)
 
-    def _toggled(self, on: bool) -> None:
+    def _toggled(self, on: bool, button=None) -> None:
         if on and "_buttons" in self.__dict__:
-            self.slide()
+            self.slide(button)
 
-    def slide(self) -> None:
-        """Glide to the checked button (jumps there if the pill wasn't showing)."""
-        b = self._checked()
+    def slide(self, button=None) -> None:
+        """Glide to *button*, or else the checked one (jumps there if the pill wasn't showing). The button that has
+        just been checked is passed in: while a group switches, the old one can still be checked for a moment."""
+        b = button if button is not None and button.isChecked() and button.isVisible() else self._checked()
         if b is None:
             self.widget.hide()
             self._current = None
             return
         if not self.widget.isVisible() or self._current is None:
-            self.snap()
+            self.snap(b)
             return
         self._current = b
         animate(self.widget, b"geometry", b.geometry(), ms=420)
 
-    def snap(self) -> None:
-        """Put the pill under the checked button at once."""
-        b = self._checked()
+    def snap(self, button=None) -> None:
+        """Put the pill under *button* (or else the checked one) at once."""
+        b = button if button is not None and button.isChecked() and button.isVisible() else self._checked()
         self._current = b
         if b is None:
             self.widget.hide()

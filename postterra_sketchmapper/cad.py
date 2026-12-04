@@ -387,11 +387,31 @@ COMMANDS: tuple[CommandSpec, ...] = (
          "Object Snap"),
     _cmd("grid", "gr", "Turn the snap grid on or off, or change its spacing."),
     _cmd("select", "sel", "Pick the objects the next command will work on."),
+    _cmd("circle", "c ci", "Draw a round building: pick the centre, then pick or type the radius."),
+    _cmd("text", "tx", "Put a text label on a point: click where it goes, then type the text."),
+    _cmd("section", "sec", "Cut the model open with a section plane: click a wall or roof, then drag it in."),
+    _cmd("scene", "scn", "Save the current view as a scene, to come back to it with one click."),
+    _cmd("style", "sty", "Change how faces are drawn: textured, shaded, monochrome, hidden line, wireframe or X-ray."),
     _cmd("help", "?", "List every command with its short forms."),
     _cmd("new", "", "Start a new, empty project."),
     _cmd("open", "", "Open a saved project."),
     _cmd("save", "", "Save the project."),
 )
+
+
+def axis_lock(base, point, tolerance_deg: float = 2.5):
+    """SketchUp-style axis inference: a point almost straight along X (red) or Y (green) from *base* is put
+    exactly on that axis. Returns ((x, y), "x" | "y" | None)."""
+    bx, by = float(base[0]), float(base[1])
+    px, py = float(point[0]), float(point[1])
+    if math.hypot(px - bx, py - by) < 1e-9:
+        return (px, py), None
+    angle = math.degrees(math.atan2(py - by, px - bx)) % 180.0
+    if min(angle, 180.0 - angle) <= tolerance_deg:
+        return (px, by), "x"
+    if abs(angle - 90.0) <= tolerance_deg:
+        return (bx, py), "y"
+    return (px, py), None
 
 
 def resolve_command(text: str) -> CommandSpec | None:

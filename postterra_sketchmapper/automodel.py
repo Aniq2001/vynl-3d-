@@ -485,7 +485,11 @@ def roof_facets(footprint: Polygon, pts: np.ndarray, base_z: float, cell: float,
                                   lambda xy: shapely.contains_xy(zone, xy[:, 0], xy[:, 1]))
     facets = []
     for g, i in zip(polys, ids):
-        part = shapely.transform(g, lambda c: frame.back(c + [ox, oy])).intersection(footprint)
+        g = shapely.make_valid(shapely.transform(g, lambda c: frame.back(c + [ox, oy])))
+        try:
+            part = g.intersection(footprint)
+        except shapely.errors.GEOSException:  # rounding in the turn back left it touching itself
+            part = shapely.set_precision(g, 1e-6).buffer(0).intersection(footprint)
         for q in shapely.get_parts(part):
             if isinstance(q, Polygon) and q.area > 1e-4:
                 facets.append((q, world(i), i))

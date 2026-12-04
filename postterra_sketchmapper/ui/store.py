@@ -115,6 +115,13 @@ def set_rail_labels(on: bool) -> None:
     s.sync()
 
 
+def set_sketchup_sdk(folder: str) -> None:
+    """Where the SketchUp C SDK was unzipped ("" forgets it; skp.py reads the setting "sketchup_sdk")."""
+    s = settings()
+    s.setValue("sketchup_sdk", str(folder or ""))
+    s.sync()
+
+
 def recent_files() -> list[str]:
     value = settings().value("recent", [])
     if isinstance(value, str):  # QSettings returns a single-item list as a plain string

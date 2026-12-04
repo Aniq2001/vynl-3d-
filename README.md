@@ -279,10 +279,26 @@ panels, views, camera and sun come back as they were.
 
 ## Maps and GIS
 
-Export page → **Maps and GIS**, or ☰ File → *Export for maps*. The design first needs a place on Earth: **Location on
-Earth…** takes either the **EPSG code** of the scan's coordinate system (a projected system in metres, such as a UTM
-zone; LAS/LAZ files that name their system fill it in by themselves) or the **latitude and longitude** of the drawing's
-origin (0, 0) with the ground height above sea level (X points east, Y north). It is saved with the project.
+Export page → **Maps and GIS**, or ☰ File → *Export for maps*. The design first needs a place on Earth, chosen on a
+map in **Location on Earth…** (an export asks for it only when there is none yet):
+
+* **Find the place**: type a place or address and press Enter (OpenStreetMap's search; the best match is used and the
+  others are listed), or paste coordinates (`1.5583, 110.3441`, `1°33'30"N 110°20'39"E`) or a Google Maps link,
+  which need no internet.
+* **Put the design there**: the map (Streets from OpenStreetMap, or Satellite pictures from Esri) shows the plan at its
+  true size. Click the map to put the design there, drag it to move it, and drag its round handle to turn it (Shift:
+  15° steps) so it lines up with the streets. Latitude, longitude and **Turn** can also be typed.
+* **Ground**: the ground height above sea level; *Look up* asks a public terrain service (OpenTopoData) for it.
+* **Advanced: coordinate system (EPSG)**: a scan with real-world coordinates in metres keeps its own system (UTM
+  zone etc.), and the map shows it where those coordinates are; it can't be dragged. LAS/LAZ files that name their
+  system fill this in by themselves, and *Use the UTM zone of the map's middle* helps when the code isn't known.
+* A **SketchUp 2021+ file placed with *Add Location*** puts an unplaced design on Earth when it is imported: SketchUp's
+  origin goes to its latitude and longitude, with its ground height.
+* The **sun's latitude** (shadows) follows the place by itself.
+
+The place (and the turn) is saved with the project and used by every map export. Map pictures stay in a cache, so a
+place seen once shows again offline; without the internet the place can still be typed. The app asks the web only
+when the map is open or you search or look up, with its own name and nothing about you.
 
 | Format | What is in it | Opens in |
 |---|---|---|

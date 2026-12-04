@@ -45,8 +45,9 @@ def _data_xy(data, most: int = 20000):
             pts.append(np.asarray(part.vertices))
     if not pts:
         return None
-    allp = np.vstack([q[:, :2] for q in pts])
-    return allp[:: max(1, len(allp) // most)]
+    total = sum(len(q) for q in pts)
+    step = max(1, total // most)  # thin out first: a big scan is never copied whole
+    return np.vstack([q[::step, :2] for q in pts])
 
 
 class MapTools:
@@ -125,7 +126,9 @@ class MapTools:
             if loc.epsg is None and mid is None:
                 return float(loc.lat), float(loc.lon)
             mid = np.zeros(2) if mid is None else mid
-            lon, lat, _h = self.project.geo_frame().lonlat([[mid[0], mid[1], 0.0]])[0]
+            from ..geo import GeoFrame  # no ground height needed (that would study a whole scan)
+
+            lon, lat, _h = GeoFrame(loc, self.project.offset).lonlat([[mid[0], mid[1], 0.0]])[0]
             return (float(lat), float(lon)) if np.isfinite(lat) and np.isfinite(lon) else None
         except (LocationError, ValueError, RuntimeError):
             return None

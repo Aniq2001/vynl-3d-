@@ -274,9 +274,9 @@ def _snap_meeting_corners(polys, ids, planes, reach: float, near) -> list:
     keys = [k for k, here in where.items() if len(here) >= 2]
     if not keys:
         return polys
-    counts = near(np.asarray(keys, float))
+    is_near = dict(zip(keys, near(np.asarray(keys, float))))
     shared = {}
-    for xy, ok in zip(keys, counts):
+    for xy, ok in is_near.items():
         if ok:
             for pair in itertools.combinations(sorted(where[xy]), 2):
                 shared.setdefault(pair, []).append(xy)
@@ -294,15 +294,17 @@ def _snap_meeting_corners(polys, ids, planes, reach: float, near) -> list:
         if not rows:
             continue
         R = np.array(rows)
+        # out past the footprint a corner may go any distance: it only sets where the line crosses the outline
+        limit = 2 * reach if is_near[(x, y)] else np.inf
         p = None
         if len(R) > 1 and np.linalg.matrix_rank(R[:, :2], tol=0.2) == 2:  # three or more planes: their point
             sol = np.linalg.lstsq(R[:, :2], -R[:, 2], rcond=None)[0]
-            if math.hypot(sol[0] - x, sol[1] - y) <= 2 * reach:
+            if math.hypot(sol[0] - x, sol[1] - y) <= min(limit, 2 * reach):
                 p = (float(sol[0]), float(sol[1]))
         if p is None:  # onto the nearest line
             r = R[int(np.argmin(np.abs(R[:, 0] * x + R[:, 1] * y + R[:, 2])))]
             t = r[0] * x + r[1] * y + r[2]
-            if abs(t) <= 2 * reach:
+            if abs(t) <= limit:
                 p = (x - t * r[0], y - t * r[1])
         if p is not None:
             moved[(x, y)] = p
@@ -314,26 +316,34 @@ def _snap_meeting_corners(polys, ids, planes, reach: float, near) -> list:
     return out
 
 
-def _add_rough_parts(pieces, abc, have, XYZ, min_cells: int, apart: float = 0.6):
-    """Parts of the roof on no plane (balustrades, plant rooms, lower side roofs full of detail) that stand clearly
-    above or below the roof next to them become flat parts at their own height, instead of the neighbouring roof
-    being carried over them. Changes *pieces* and *abc* in place."""
-    loose, n = ndimage.label(have & (pieces == 0))
-    if not n:
+def _claim_loose_cells(pieces, abc, have, XYZ, min_cells: int, dist: float = PLANE_DIST, fit: float = 0.6):
+    """Cells on no plane: each goes to its nearest piece when that piece's plane passes within *fit* of its point
+    (the roof carries on under a little clutter). Where the nearest roof would be wrong there, the cells that lie
+    together in big enough patches become parts of their own: on a plane when one fits them, else flat at their
+    own height (balustrades, plant rooms, roofs too rough for a plane). Changes *pieces* and *abc* in place."""
+    loose = have & (pieces == 0)
+    if not loose.any():
         return
-    sizes = np.bincount(loose.ravel())
-    big = [k for k in np.flatnonzero(sizes >= 3 * min_cells) if k]
-    if not big:
-        return
-    nearest = _fill_nearest(pieces)
-    for k in big:
-        m = loose == k
-        P = XYZ[m]
-        own = nearest[m]
-        z_next = np.array([abc[i][0] * x + abc[i][1] * y + abc[i][2] for i, (x, y) in zip(own, P[:, :2])])
-        if float(np.median(np.abs(P[:, 2] - z_next))) > apart:
+    _, (ri, ci) = ndimage.distance_transform_edt(pieces == 0, return_indices=True)
+    li, lj = np.nonzero(loose)
+    k = pieces[ri[li, lj], ci[li, lj]]
+    A = np.array([np.zeros(3)] + [np.asarray(q, float) for q in abc[1:]])
+    P = XYZ[li, lj]
+    ok = np.abs(P[:, 2] - (A[k, 0] * P[:, 0] + A[k, 1] * P[:, 1] + A[k, 2])) < fit
+    pieces[li[ok], lj[ok]] = k[ok]
+    rough = np.zeros_like(loose)
+    rough[li[~ok], lj[~ok]] = True
+    lab, _n = ndimage.label(rough)
+    sizes = np.bincount(lab.ravel())
+    for r in np.flatnonzero(sizes >= min_cells):
+        if r:
+            m = lab == r
+            Pm = XYZ[m]
+            q = _fit_plane(Pm, dist)
+            if (_plane_res(Pm, [q])[:, 0] < 2 * dist).mean() < 0.6:
+                q = np.array([0.0, 0.0, float(np.median(Pm[:, 2]))])
             pieces[m] = len(abc)
-            abc.append(np.array([0.0, 0.0, float(np.median(P[:, 2]))]))
+            abc.append(q)
 
 
 def _roof_kind(n_flat: int, n_sloped: int) -> str:
@@ -455,11 +465,14 @@ def roof_facets(footprint: Polygon, pts: np.ndarray, base_z: float, cell: float,
         for c in np.flatnonzero(sizes >= min_cells):
             if c:
                 m = comp == c
+                # a thin stripe is where the plane only passes through some other surface, not a roof face of it
+                if ndimage.binary_erosion(m, iterations=2).sum() < min_cells // 2:
+                    continue
                 pieces[m] = len(abc)
                 abc.append(_fit_plane(XYZ[m], dist, start=planes[k - 1]))
     if len(abc) == 1:
         return "flat", None, flat_z
-    _add_rough_parts(pieces, abc, have.reshape(ny, nx), XYZ, min_cells)
+    _claim_loose_cells(pieces, abc, have.reshape(ny, nx), XYZ, min_cells, dist)
     inside2d = inside.reshape(ny, nx)
     pieces = _fill_nearest(pieces)
     pieces, abc = _merge_alike(pieces, abc, XYZ, dist)

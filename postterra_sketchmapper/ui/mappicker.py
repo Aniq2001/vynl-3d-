@@ -610,10 +610,14 @@ class MapPicker(QtWidgets.QWidget):
             p.setPen(QtGui.QPen(QtGui.QColor(255, 255, 255), 4))
             p.setBrush(self.EDGE)
             p.drawEllipse(g.handle, 10, 10)
-            p.setPen(QtGui.QPen(QtGui.QColor(255, 255, 255), 1.8))
-            arc = QtCore.QRectF(g.handle.x() - 5, g.handle.y() - 5, 10, 10)
+            hx, hy = g.handle.x(), g.handle.y()
+            p.setPen(QtGui.QPen(QtGui.QColor(255, 255, 255), 1.7))
             p.setBrush(QtCore.Qt.NoBrush)
-            p.drawArc(arc, 40 * 16, 270 * 16)  # a "turn" sign
+            p.drawArc(QtCore.QRectF(hx - 5, hy - 5, 10, 10), 90 * 16, -280 * 16)  # a "turn" arrow
+            p.setPen(QtCore.Qt.NoPen)
+            p.setBrush(QtGui.QColor(255, 255, 255))
+            p.drawPolygon(QtGui.QPolygonF([QtCore.QPointF(hx - 0.5, hy - 8.4), QtCore.QPointF(hx + 3.6, hy - 5),
+                                           QtCore.QPointF(hx - 0.5, hy - 1.6)]))
 
     def _paint_pin(self, p, at):
         x, y = at.x(), at.y()

@@ -19,10 +19,12 @@ from PySide6.QtCore import Qt
 from ..groups import GLUE_CHOICES, GLUE_LABELS
 from . import store
 from .floatpanel import FloatPanel
+from .shapes import ShapesPanel
 from .toolrail import ToolRail
 
 PANELS = (  # key, title, Tabler icon, tooltip
     ("entity", "Entity Info", "info-circle", "What is selected: name, tag, size, group and component settings"),
+    ("shapes", "Shapes", "shapes", "Ready building shapes to drop in: circle, oval, L, U, star and more"),
     ("components", "Components", "components", "The components in this model: place copies, edit how they glue"),
     ("instructor", "Instructor", "school", "How to use the tool you have now"),
     ("library", "Model library", "building-warehouse", "Models to bring in: your library folder, samples, "
@@ -47,9 +49,18 @@ INSTRUCTOR = {  # tool -> (what it does, steps, keys)
     "rect": ("Draw a rectangle: a new building, or a rectangle on a face.",
              ["Click the first corner on the ground (or on a face).", "Click the opposite corner, or type the size "
               "like 8,6 and press Enter."], ["Esc: cancel", "Type numbers: exact size"]),
-    "poly": ("Draw a building of any shape.",
-             ["Click each corner on the ground.", "Click the first corner again, or press Enter, to finish."],
-             ["Enter: finish", "Esc: cancel"]),
+    "poly": ("Draw a building of any shape, with straight or curved sides.",
+             ["Click each corner on the ground.", "Press A and the next side is curved: it carries on smoothly from "
+              "the side before. L makes the sides straight again.",
+              "Click the first corner again, or press Enter, to finish."],
+             ["A: curved sides", "L: straight sides", "Enter: finish", "Esc: cancel"]),
+    "curve": ("Bend a wall into a curve.",
+              ["Press on a wall (or near the edge of a roof) and drag out or in.",
+               "Release, then type the exact bulge if you like, e.g. 2 or -1.5."],
+              ["Snap (F9) rounds the bulge", "The building keeps its colours and textures", "Ctrl+Z: undo"]),
+    "shape": ("Place a ready shape.", ["Pick a shape in the Shapes panel (set its Size, Turn and Height there).",
+                                       "Click the ground where it goes, or drag the tile onto the 3D view."],
+              ["Ctrl+click: place more", "Esc: cancel"]),
     "circle": ("Draw a round building.", ["Click the centre.", "Click or type the radius."], ["Esc: cancel"]),
     "line": ("Split a face with a line.", ["Click an edge of a face.", "Click another edge: the face is split.",
                                            "Then Push/Pull or Move the new part."], ["Esc: cancel"]),
@@ -145,7 +156,7 @@ class TrayPanels:
 
         self.tray_stack = QtWidgets.QStackedWidget()
         self.tray_pages = {}
-        builders = {"entity": self._tray_entity, "components": self._tray_components,
+        builders = {"entity": self._tray_entity, "shapes": self._tray_shapes, "components": self._tray_components,
                     "instructor": self._tray_instructor, "library": self._tray_library,
                     "materials": self._tray_materials, "styles": self._tray_styles, "tags": self._tray_tags,
                     "shadows": self._tray_shadows, "scenes": self._tray_scenes, "display": self._tray_display,
@@ -189,6 +200,8 @@ class TrayPanels:
 
         pal = th.PALETTES[self.theme_name]
         self.tray_rail.retint(pal["text"], pal["accent_text"])
+        if getattr(self, "shapes_panel", None) is not None:
+            self.shapes_panel.retint(pal["accent_soft"], pal["accent"])
 
     def open_panel(self, key, toggle=False):
         """Show one panel of the tray (toggle: a second call closes it)."""
@@ -321,6 +334,12 @@ class TrayPanels:
         return base
 
     # ------------------------------------------------------------------ Entity Info
+    def _tray_shapes(self, lay):
+        """Ready building shapes, like Canva's: click a tile then the ground, or drag a tile onto the 3D view."""
+        self.shapes_panel = ShapesPanel(getattr(self, "new_h", None))
+        self.shapes_panel.chosen.connect(self.start_shape)
+        lay.addWidget(self.shapes_panel)
+
     def _tray_entity(self, lay):
         self.ei_box = QtWidgets.QVBoxLayout()
         lay.addLayout(self.ei_box)

@@ -3,7 +3,7 @@ import zipfile
 
 import numpy as np
 import pytest
-from PySide6 import QtWidgets
+from PySide6 import QtCore, QtGui, QtWidgets
 from shapely.geometry import box
 
 pytest.importorskip("pyproj")
@@ -23,6 +23,41 @@ class _Log:
         self.lines.append(text)
 
 
+class FakeFetcher:
+    """Stands in for the internet: plain tiles, and canned answers for web requests (by a part of their address)."""
+
+    def __init__(self, answers=None, offline=False):
+        self.answers = answers or {}
+        self.offline = offline
+        self.tiles, self.gets = [], []
+
+    def tile(self, key, url, done):
+        self.tiles.append(url)
+        done(None, True) if self.offline else done(_png(), False)
+
+    def get(self, url, done):
+        self.gets.append(url)
+        for part, data in self.answers.items():
+            if part in url:
+                return done(data, False)
+        return done(None, self.offline)
+
+    def keep_only(self, keys):
+        return []
+
+    def stop(self):
+        pass
+
+
+def _png(color=(170, 200, 230)):
+    img = QtGui.QImage(256, 256, QtGui.QImage.Format_RGB32)
+    img.fill(QtGui.QColor(*color))
+    buf = QtCore.QBuffer()
+    buf.open(QtCore.QIODevice.WriteOnly)
+    img.save(buf, "PNG")
+    return bytes(buf.data())
+
+
 class Host(MapTools, QtWidgets.QMainWindow):
     """Just enough of the main window for the mixin."""
     synchronous = True
@@ -33,6 +68,8 @@ class Host(MapTools, QtWidgets.QMainWindow):
         self.project.new_scene()
         self.cmd_bar = _Log()
         self.errors = []
+        self.map_fetcher = FakeFetcher()
+        self.sun_lat = QtWidgets.QDoubleSpinBox(minimum=-89, maximum=89, value=40.0)
 
     def run_task(self, label, fn, on_done):
         on_done(fn())

@@ -1,0 +1,399 @@
+"""Where an opened or imported file is on Earth, found from the file itself (no typing).
+
+**Sure** (the place is kept by itself, and the window says what was found):
+
+* the coordinate system a LAS/LAZ file names (loaders.py);
+* a ``.prj`` / ``.wkt`` file beside the file (Esri or OGC WKT, as ArcGIS, Agisoft Metashape, Pix4D and PostTerra
+  CloudMapper write it);
+* ``metadata.xml`` from Bentley ContextCapture / iTwin Capture in the file's folder or a folder above. Its SRS and
+  SRSOrigin (the file's coordinates are added to it) can also be ``ENU:lat,lon``;
+* ``<name>_offset.xyz`` (Pix4D): a shift to add to the file's coordinates;
+* SketchUp's Add Location (skp_native.geo_location).
+
+**A guess** (shown on the map for the user to confirm): real-world coordinates with no system named. Every EPSG system
+pyproj knows near a *hint* place (where the user worked before) is tried. Those that put the file within a few hundred
+kilometres of the hint are offered, nearest first, with WGS 84 / UTM ahead of the others.
+
+An imported model with its own place goes to its real spot in a scene that is already on Earth, or lined up with a scan
+when both have real-world coordinates.
+"""
+from __future__ import annotations
+
+import math
+import re
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import numpy as np
+
+from .geo import GeoFrame, Location, LocationError, check_epsg
+
+REAL = 1.0  # an offset bigger than this (metres) means real-world coordinates (loaders shift big ones near 0, 0)
+SAME_SCENE_KM = 20.0  # a model whose own coordinates put it further than this from the scene is not moved there
+
+
+@dataclass
+class FileGeo:
+    """What a file says about its place."""
+
+    epsg: int | None = None  # the coordinate system of the file's coordinates
+    origin: np.ndarray = field(default_factory=lambda: np.zeros(3))  # added to the file's coordinates
+    lat: float | None = None  # or: the file's (0, 0) is here, x east, y north (ENU)
+    lon: float | None = None
+    elevation: float | None = None  # height above sea level of the file's z = 0, when known
+    how: str = ""  # where it was found, for the note
+
+    @property
+    def placed(self) -> bool:
+        return self.epsg is not None or self.lat is not None
+
+
+def has_real_coordinates(offset) -> bool:
+    return bool(np.any(np.abs(np.asarray(offset, float)[:2]) > REAL))
+
+
+# ---------------------------------------------------------------- reading what files say
+def epsg_from_text(text: str) -> int | None:
+    """The EPSG code of a projected system in metres from "EPSG:32649", "32649+5773", Esri / OGC WKT or PROJJSON;
+    None when it names none (or one in degrees or feet)."""
+    t = (text or "").strip().lstrip("﻿")
+    if not t:
+        return None
+    m = re.fullmatch(r"(?:EPSG\s*:\s*)?(\d{4,6})(?:\s*\+\s*\d+)?", t, re.I)
+    try:
+        if m:
+            return check_epsg(int(m.group(1)))
+        import pyproj
+
+        crs = pyproj.CRS.from_user_input(t)
+        if crs.is_compound:  # horizontal + vertical: keep the horizontal part
+            crs = next((c for c in crs.sub_crs_list if c.is_projected), crs)
+        code = crs.to_epsg(min_confidence=70) if crs.is_projected else None
+        return check_epsg(code) if code else None
+    except (LocationError, ValueError, TypeError, ImportError):
+        return None
+    except Exception:  # pyproj.exceptions.CRSError and friends: not a system
+        return None
+
+
+def _read_small(path: Path, most: int = 1_000_000) -> str | None:
+    try:
+        if path.is_file() and path.stat().st_size <= most:
+            return path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        pass
+    return None
+
+
+def _numbers(text: str) -> list[float]:
+    return [float(v) for v in re.findall(r"[-+]?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?", text or "")]
+
+
+def _context_capture(folder: Path) -> FileGeo | None:
+    """ContextCapture's metadata.xml: <SRS>EPSG:32649</SRS> (or ENU:lat,lon or WKT), <SRSOrigin>x,y,z</SRSOrigin>."""
+    text = _read_small(folder / "metadata.xml")
+    if not text or "<SRS>" not in text:
+        return None
+    srs = re.search(r"<SRS>(.*?)</SRS>", text, re.S)
+    origin = re.search(r"<SRSOrigin>(.*?)</SRSOrigin>", text, re.S)
+    g = FileGeo(how=f"{folder.name}/metadata.xml" if folder.name else "metadata.xml")
+    nums = _numbers(origin.group(1)) if origin else []
+    if len(nums) >= 2:
+        g.origin = np.array((nums + [0.0])[:3], float)
+    value = srs.group(1).strip() if srs else ""
+    enu = re.fullmatch(r"ENU\s*:\s*([-+]?\d+(?:\.\d+)?)\s*,\s*([-+]?\d+(?:\.\d+)?)", value, re.I)
+    if enu:
+        g.lat, g.lon = float(enu.group(1)), float(enu.group(2))
+    else:
+        g.epsg = epsg_from_text(value)
+    return g if g.placed else None
+
+
+def file_geo(path) -> FileGeo | None:
+    """What the files beside *path* say about its place (None when nothing does)."""
+    p = Path(path)
+    g = FileGeo()
+    for side in (p.with_suffix(".prj"), p.with_name(p.name + ".prj"), p.with_suffix(".wkt")):
+        code = epsg_from_text(_read_small(side) or "")
+        if code:
+            g.epsg, g.how = code, f"{side.name} beside it"
+            break
+    for side in (p.with_name(p.stem + "_offset.xyz"), p.with_name(p.stem + ".offset.xyz"),
+                 p.with_name(p.stem + "_offset.txt")):
+        nums = _numbers(_read_small(side) or "")
+        if len(nums) >= 2:
+            g.origin = np.array((nums + [0.0])[:3], float)
+            g.how = (g.how + " and " if g.how else "") + f"{side.name} (a shift)"
+            break
+    if not g.placed:
+        for folder in list(p.parents)[:3]:
+            cc = _context_capture(folder)
+            if cc is not None:
+                if np.any(g.origin):  # a shift file beside it adds to ContextCapture's origin
+                    cc.origin = cc.origin + g.origin
+                return cc
+    return g if g.placed else None
+
+
+def says_z_up(path) -> bool:
+    """Georeferenced mesh exports (a .prj, an offset file or ContextCapture metadata beside them) are Z up."""
+    return Path(path).suffix.lower() in (".obj", ".ply", ".stl", ".off") and file_geo(path) is not None
+
+
+# ---------------------------------------------------------------- guessing the system from the numbers
+@dataclass
+class Guess:
+    epsg: int
+    name: str
+    lat: float
+    lon: float
+    km: float  # from the hint place
+
+    def describe(self) -> str:
+        return f"EPSG:{self.epsg} · {self.name}"
+
+
+def _km(lat1, lon1, lat2, lon2) -> float:
+    p1, p2 = math.radians(lat1), math.radians(lat2)
+    a = math.sin((p2 - p1) / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(math.radians(lon2 - lon1) / 2) ** 2
+    return 2 * 6371.0 * math.asin(min(1.0, math.sqrt(a)))
+
+
+_transformers: dict = {}
+
+
+def _to_wgs84(code: int):
+    tr = _transformers.get(code)
+    if tr is None:
+        import pyproj
+
+        tr = _transformers[code] = pyproj.Transformer.from_crs(f"EPSG:{code}", 4326, always_xy=True)
+    return tr
+
+
+def guess_systems(x: float, y: float, near, radius_km: float = 300.0, most: int = 12) -> list[Guess]:
+    """Systems that put the real-world point (x, y) within *radius_km* of *near* (lat, lon), best first.
+
+    Every projected EPSG system used around *near* is tried. A system counts only when the point lands inside its own
+    area of use. WGS 84 / UTM comes first among systems that put it about as near; then the nearest landing."""
+    try:
+        import pyproj
+        from pyproj.aoi import AreaOfInterest
+        from pyproj.database import query_crs_info
+        from pyproj.enums import PJType
+    except ImportError:
+        return []
+    lat0, lon0 = float(near[0]), float(near[1])
+    d = min(radius_km / 111.0 + 0.5, 30.0)
+    box = AreaOfInterest(max(lon0 - d, -180.0), max(lat0 - d, -90.0), min(lon0 + d, 180.0), min(lat0 + d, 90.0))
+    found = []
+    for info in query_crs_info(auth_name="EPSG", pj_types=PJType.PROJECTED_CRS, area_of_interest=box,
+                               contains=False):
+        a = info.area_of_use
+        if info.deprecated or a is None or (a.east - a.west) * (a.north - a.south) > 5000:  # world-wide: no help
+            continue
+        try:
+            lon, lat = _to_wgs84(int(info.code)).transform(float(x), float(y))
+        except Exception:
+            continue
+        if not (math.isfinite(lat) and math.isfinite(lon)):
+            continue
+        if not (a.west - 0.05 <= lon <= a.east + 0.05 and a.south - 0.05 <= lat <= a.north + 0.05):
+            continue
+        km = _km(lat0, lon0, lat, lon)
+        if km <= radius_km:
+            found.append((int(info.code), info.name, lat, lon, km))
+    out = []
+    for code, name, lat, lon, km in found:
+        try:
+            crs = pyproj.CRS.from_epsg(code)
+            unit = crs.axis_info[0].unit_name if crs.axis_info else ""
+        except Exception:
+            continue
+        if "metre" in unit or "meter" in unit:
+            out.append(Guess(code, name, lat, lon, km))
+    out.sort(key=lambda g: g.km + (0.0 if 32601 <= g.epsg <= 32760 else 25.0))
+    return out[:most]
+
+
+def hint_place(settings=None):
+    """Where the user last worked on the map (lat, lon), or None."""
+    if settings is None:
+        try:
+            from .ui import store
+
+            settings = store.settings()
+        except Exception:
+            return None
+    for key in ("map/last_place", "map/view"):
+        nums = _numbers(str(settings.value(key, "") or ""))
+        if len(nums) >= 2 and -85 <= nums[0] <= 85 and -180 <= nums[1] <= 180:
+            if key == "map/view" and (len(nums) < 3 or nums[2] < 6 or (nums[0] == 20 and nums[1] == 0)):
+                continue  # the world view: no help
+            return nums[0], nums[1]
+    return None
+
+
+# ---------------------------------------------------------------- placing what was opened or imported
+def _enu_lonlat(lat, lon, east, north):
+    """Longitude / latitude of a point *east* / *north* metres from (lat, lon)."""
+    try:
+        import pyproj
+
+        return pyproj.Proj(proj="aeqd", lat_0=lat, lon_0=lon, datum="WGS84")(east, north, inverse=True)
+    except ImportError:
+        return (lon + math.degrees(east / (6378137.0 * math.cos(math.radians(lat)))),
+                lat + math.degrees(north / 6378137.0))
+
+
+def place_opened(prj, path, data) -> None:
+    """After a scan or mesh is opened as the project's data: keep its place when the file says it, else leave a guess
+    for the window to show. Sets ``prj.location_note`` / ``prj.location_guess``."""
+    name = Path(path).name
+    if prj.location.is_set:  # the LAS file named its system
+        prj.location_note = f"Placed on the map from {name}: {prj.location.describe()}"
+        return
+    g = file_geo(path)
+    if g is not None and g.epsg is not None:
+        prj.offset = np.asarray(prj.offset, float) + g.origin
+        prj.location = Location(epsg=g.epsg)
+        prj.location_note = f"Placed on the map from {g.how}: {prj.location.describe()}"
+    elif g is not None:  # ENU: the drawing's origin is at offset + origin metres from (lat, lon)
+        e, n = (np.asarray(prj.offset, float) + g.origin)[:2]
+        lon, lat = _enu_lonlat(g.lat, g.lon, e, n)
+        prj.location = Location(lat=float(lat), lon=float(lon))
+        prj.location_note = f"Placed on the map from {g.how}: {prj.location.describe()}"
+    elif has_real_coordinates(prj.offset):
+        prj.location_guess = {"what": name}
+
+
+def place_drawing(prj, path) -> None:
+    """After an AutoCAD drawing is imported into an empty scene in its real-world coordinates."""
+    if prj.location.is_set or not has_real_coordinates(prj.offset):
+        return
+    g = file_geo(path)
+    if g is not None and g.epsg is not None:
+        prj.offset = np.asarray(prj.offset, float) + g.origin
+        prj.location = Location(epsg=g.epsg)
+        prj.location_note = f"Placed on the map from {g.how}: {prj.location.describe()}"
+    else:
+        prj.location_guess = {"what": Path(path).name}
+
+
+def _rotation_z(angle_deg: float) -> np.ndarray:
+    t = math.radians(angle_deg)
+    m = np.eye(4)
+    m[0, 0], m[0, 1], m[1, 0], m[1, 1] = math.cos(t), -math.sin(t), math.sin(t), math.cos(t)
+    return m
+
+
+def _put_at(prj, model, lon, lat, y_azimuth, z=None) -> bool:
+    """Move *model* (its base centre) to longitude / latitude in the placed scene, turned so its +Y points
+    *y_azimuth* degrees clockwise from true north. False when that is far from everything else."""
+    import pyproj
+
+    frame = GeoFrame(prj.location, prj.offset)
+    x, y = (float(v) for v in frame.local_xy(lon, lat))
+    lon2, lat2, _back = pyproj.Geod(ellps="WGS84").fwd(lon, lat, y_azimuth, 100.0)
+    x2, y2 = (float(v) for v in frame.local_xy(lon2, lat2))
+    if not (math.isfinite(x) and math.isfinite(y)):
+        return False
+    bounds = prj.scene_bounds()
+    if bounds is not None and others(prj, model):
+        mid = (bounds[0][:2] + bounds[1][:2]) / 2.0
+        if math.hypot(x - mid[0], y - mid[1]) > SAME_SCENE_KM * 1000.0:
+            return False
+    turn = math.degrees(math.atan2(-(x2 - x), y2 - y))  # model +Y -> (x2 - x, y2 - y)
+    m = _rotation_z(turn)
+    m[:3, 3] = [x, y, float(model.matrix[2, 3]) if z is None else z]
+    model.matrix = m
+    return True
+
+
+def others(prj, model) -> bool:
+    return any(m is not model for m in prj.models) or bool(prj.buildings) or prj.data is not None
+
+
+def place_imported(prj, path, model, data, scale: float, base) -> None:
+    """After a model is imported (placed as usual): use what the file says about its place.
+
+    * The scene is on Earth and the file knows its system: the model goes to its real spot, turned to match.
+    * The scene has real-world coordinates (a scan) and so does the file, no system named: the model goes where its
+      coordinates say, lined up with the scan.
+    * The scene has no real place yet: the file's real coordinates become the scene's, with the place when the
+      file says it (else a guess for the window to show)."""
+    from . import skp_native
+
+    path = Path(path)
+    name = path.name
+    off = np.asarray(getattr(data, "offset", np.zeros(3)), float)
+    base = np.asarray(base, float)
+    g = file_geo(path) if path.suffix.lower() != ".skp" else None
+    sketchup = None
+    if path.suffix.lower() == ".skp" and skp_native.can_read(path):
+        sketchup = skp_native.geo_location(path)
+    if abs(scale - 1.0) > 1e-9 and sketchup is None:
+        return  # in other units the file's coordinates aren't metres on the ground
+    file_origin = off + (g.origin if g is not None else 0.0)
+    real_base = base / scale + file_origin if sketchup is None else None  # file coordinates of the base centre
+    loc = prj.location
+
+    if sketchup is not None:  # SketchUp: the file's (0, 0) is at a latitude / longitude, Y north
+        east, north = (base / scale + off)[:2] * scale
+        lon, lat = _enu_lonlat(sketchup["lat"], sketchup["lon"], east, north)
+        if loc.is_set:
+            if _put_at(prj, model, lon, lat, 0.0):
+                prj.location_note = f"{name} went to its place on the map (SketchUp's location)"
+            return
+        origin = model._to_world(-off * scale - base)  # SketchUp's origin, now in the scene
+        prj._locate_from_sketchup(path, origin)
+        return
+
+    if g is not None and loc.is_set:  # the scene is on Earth: the model goes to its real spot
+        try:
+            if g.epsg is not None:
+                tr = _to_wgs84(g.epsg)
+                lon, lat = tr.transform(real_base[0], real_base[1])
+                lon2, lat2 = tr.transform(real_base[0], real_base[1] + 100.0)
+                import pyproj
+
+                y_az = pyproj.Geod(ellps="WGS84").inv(lon, lat, lon2, lat2)[0]
+            else:
+                lon, lat = _enu_lonlat(g.lat, g.lon, real_base[0], real_base[1])
+                y_az = 0.0
+            z = None
+            if loc.epsg is not None and loc.epsg == g.epsg:
+                z = float(real_base[2] - prj.offset[2])
+            if _put_at(prj, model, lon, lat, y_az, z):
+                prj.location_note = f"{name} went to its place on the map ({g.how})"
+        except Exception:
+            pass
+        return
+
+    real_scene = has_real_coordinates(prj.offset)
+    if not has_real_coordinates(file_origin) and g is None:
+        return  # an ordinary model near 0, 0
+    if real_scene and not loc.is_set or (real_scene and loc.epsg is not None and g is None):
+        pos = real_base - np.asarray(prj.offset, float)  # same coordinates as the scan
+        if np.hypot(pos[0], pos[1]) <= SAME_SCENE_KM * 1000.0:
+            model.matrix = np.array(model.matrix, float)
+            model.matrix[:3, 3] = pos
+            prj.location_note = f"{name} went where its own coordinates say, lined up with the scan"
+            if g is not None and g.epsg is not None and not loc.is_set:
+                prj.location = Location(epsg=g.epsg)
+                prj.location_note += f"; placed on the map from {g.how}: {prj.location.describe()}"
+        return
+    if loc.is_set or real_scene:
+        return
+    # the scene has no place yet: it takes the model's real-world coordinates
+    prj.offset = real_base - np.asarray(model.matrix, float)[:3, 3]
+    if g is not None and g.epsg is not None:
+        prj.location = Location(epsg=g.epsg)
+        prj.location_note = f"Placed on the map from {g.how}: {prj.location.describe()}"
+    elif g is not None:
+        e, n = prj.offset[:2]
+        lon, lat = _enu_lonlat(g.lat, g.lon, e, n)
+        prj.location = Location(lat=float(lat), lon=float(lon))
+        prj.location_note = f"Placed on the map from {g.how}: {prj.location.describe()}"
+    else:
+        prj.location_guess = {"what": name}

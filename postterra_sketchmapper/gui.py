@@ -447,7 +447,7 @@ class MainWindow(SketchTools, CadTools, QtWidgets.QMainWindow):
         self._build_view_bar()
         self._init_cad()
         self._init_sketch()
-        self.resizeDocks([self.dock, self.scene_dock], [340, 312], Qt.Horizontal)
+        self.resizeDocks([self.dock, self.scene_dock], [290, 260], Qt.Horizontal)
         self.set_theme(self.theme_name)
 
     # ------------------------------------------------------------------ Present mode
@@ -797,7 +797,7 @@ class MainWindow(SketchTools, CadTools, QtWidgets.QMainWindow):
         dock = QtWidgets.QDockWidget("Workflow", self)
         dock.setFeatures(QtWidgets.QDockWidget.DockWidgetMovable | QtWidgets.QDockWidget.DockWidgetFloatable)
         dock.setWidget(_glass_sheet(dock, self.tabs))
-        dock.setMinimumWidth(330)
+        dock.setMinimumWidth(280)
         self.addDockWidget(Qt.LeftDockWidgetArea, dock)  # the step panel sits on the left
         self.dock = dock
 
@@ -2465,7 +2465,7 @@ class MainWindow(SketchTools, CadTools, QtWidgets.QMainWindow):
         dock.setFeatures(QtWidgets.QDockWidget.DockWidgetMovable | QtWidgets.QDockWidget.DockWidgetFloatable
                          | QtWidgets.QDockWidget.DockWidgetClosable)
         dock.setWidget(_glass_sheet(dock, self.right_panel))
-        dock.setMinimumWidth(270)
+        dock.setMinimumWidth(230)
         self.addDockWidget(Qt.RightDockWidgetArea, dock)  # Scene + properties on the right
         self.scene_dock = dock
 

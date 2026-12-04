@@ -17,6 +17,7 @@ from .. import _vtk as vtk
 from .. import cad
 from ..cad import CadInputError
 from ..modeling import line_ray_param, regular_polygon
+from . import store
 from .cadtools import _Ask, _lines
 
 FACE_STYLES = (("textured", "Shaded with textures"), ("shaded", "Shaded"), ("mono", "Monochrome"),
@@ -66,7 +67,7 @@ class SketchTools:
         bar.setObjectName("ScenesBar")
         bar.setAttribute(Qt.WA_StyledBackground, True)
         lay = QtWidgets.QHBoxLayout(bar)
-        lay.setContentsMargins(8, 2, 8, 2)
+        lay.setContentsMargins(10, 0, 0, 0)
         lay.setSpacing(4)
         title = QtWidgets.QLabel("Scenes")
         title.setProperty("muted", True)
@@ -79,10 +80,11 @@ class SketchTools:
         add.setCursor(Qt.PointingHandCursor)
         add.clicked.connect(self.add_scene_now)
         lay.addWidget(add)
-        lay.addStretch(1)
         self.scenes_bar = bar
-        self._central_layout.insertWidget(1, bar)
+        # in the row of the 3D / Plan + 3D / 3 views switch, so it costs no height of its own
+        self.view_bar_widget.layout().insertWidget(1, bar)
         self._refresh_scenes_bar(force=True)
+        self.rail.set_labels(store.rail_labels())
 
         view = next((a.menu() for a in self.main_menu.actions()
                      if a.menu() is not None and a.text().replace("&", "") == "View"), None)
@@ -116,6 +118,20 @@ class SketchTools:
         self.section_plane_act.setChecked(True)
         self.section_plane_act.toggled.connect(self._set_section_plane_shown)
         section.addAction("Remove the section plane", self.clear_section)
+        view.addSeparator()
+        self.rail_labels_act = view.addAction("Tool names on the rail")
+        self.rail_labels_act.setCheckable(True)
+        self.rail_labels_act.setChecked(self.rail.labels())
+        self.rail_labels_act.setToolTip("Show the name under each tool icon (off: icons only, a more compact rail)")
+        self.rail_labels_act.toggled.connect(self.set_rail_labels)
+
+    def set_rail_labels(self, on: bool):
+        """Names under the tool icons, or icons only (the compact rail); remembered for the next start."""
+        self.rail.set_labels(on)
+        store.set_rail_labels(on)
+        act = getattr(self, "rail_labels_act", None)
+        if act is not None and act.isChecked() != bool(on):
+            act.setChecked(bool(on))
 
     # ------------------------------------------------------------------ face styles
     def set_face_style(self, key):

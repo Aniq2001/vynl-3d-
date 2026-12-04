@@ -391,6 +391,8 @@ class MainWindow(SketchTools, CadTools, MapTools, FaceTools, QtWidgets.QMainWind
         self._step_key = None  # what the step bar shows now (redrawn only when it changes)
         self.step_hints = {}  # step index -> HintCard on that step's page
         self.next_buttons = {}  # step index -> "Next: … →" button
+        self.back_buttons = {}  # step index -> "← …" button (back to the step before)
+        self.step_actions = []  # ☰ Workflow: one choice per step (Alt+1 … Alt+4)
         self.selected_wall = None  # (building id, wall index) picked in the plan or the wall bar
         self._plan_tri_cache = {}  # footprint WKB -> triangles, so redrawing the plan stays quick
         self._present_state = None  # what Present mode changed, to put back on leaving (None: not presenting)
@@ -701,7 +703,9 @@ class MainWindow(SketchTools, CadTools, MapTools, FaceTools, QtWidgets.QMainWind
         key = (frozenset(done_steps(prj)), i if 0 <= i < len(STEPS) else None)
         if key != self._step_key:
             self._step_key = key
-            self.top_bar.step_bar.set_state(*key)
+            self.top_bar.step_bar.set_state(*key)  # hidden, but it keeps following the steps
+            if key[1] is not None and key[1] < len(self.step_actions):
+                self.step_actions[key[1]].setChecked(True)
         self.summary_card.set_text(*buildings_summary(prj))
         scan = prj.points_data is not None or prj.mesh_data is not None
         self.find_btn.setVisible(scan)  # outlines are found in a scan; drawn and imported things are 3D already
@@ -841,10 +845,25 @@ class MainWindow(SketchTools, CadTools, MapTools, FaceTools, QtWidgets.QMainWind
         return lbl
 
     def _page_end(self, v, i, next_name=None):
-        """Every step page ends with its hint card (unless placed earlier) and a "Next: … →" button."""
+        """Every step page ends with its hint card (unless placed earlier) and its page buttons."""
         if i not in self.step_hints:
             self.step_hints[i] = HintCard()
             v.addWidget(self.step_hints[i])
+        self._page_nav(v, i, next_name)
+
+    def _page_nav(self, v, i, next_name=None):
+        """"← Start" back to the step before and "Next: … →" (the top bar's step bar is hidden; ☰ Workflow and
+        Alt+1 … Alt+4 also go to any step)."""
+        row = QtWidgets.QHBoxLayout()
+        row.setSpacing(8)
+        if i > 0:
+            back = QtWidgets.QPushButton(f"← {STEPS[i - 1]}")
+            back.setToolTip(f"Back to {STEPS[i - 1]} (Alt+{i})")
+            back.setMinimumHeight(34)
+            back.setCursor(Qt.PointingHandCursor)
+            back.clicked.connect(lambda: self.go_to_step(i - 1))
+            self.back_buttons[i] = back
+            row.addWidget(back)
         if next_name:
             b = QtWidgets.QPushButton(f"Next: {next_name} →")
             b.setProperty("primary", True)
@@ -852,7 +871,9 @@ class MainWindow(SketchTools, CadTools, MapTools, FaceTools, QtWidgets.QMainWind
             b.setCursor(Qt.PointingHandCursor)
             b.clicked.connect(lambda: self.go_to_step(i + 1))
             self.next_buttons[i] = b
-            v.addWidget(b)
+            row.addWidget(b, 1)
+        if row.count():
+            v.addLayout(row)
 
     def _data_tab(self):
         """Step 1 · Start: a new scene, a 3D model to import, a saved project, recent files."""
@@ -1253,6 +1274,7 @@ class MainWindow(SketchTools, CadTools, MapTools, FaceTools, QtWidgets.QMainWind
         group("Picture", [("Save screenshot…", self.save_screenshot)])
         group("Project (everything, to keep working later)",
               [("Save project…", self.save_project), ("Open project…", lambda: self.open_project())])
+        self._page_nav(v, 3)
         v.addStretch(1)
         return w
 
@@ -1395,6 +1417,16 @@ class MainWindow(SketchTools, CadTools, MapTools, FaceTools, QtWidgets.QMainWind
         m.addAction(self.redo_act)
         m.addSeparator()
         m.addAction(self.delete_act)
+        m = mb.addMenu("&Workflow")  # the steps (the step bar used to sit in the top bar)
+        steps = QtGui.QActionGroup(self)
+        for i, name in enumerate(STEPS):
+            act = QtGui.QAction(f"{i + 1} · {name}", self, checkable=True,
+                                shortcut=QtGui.QKeySequence(f"Alt+{i + 1}"))
+            act.triggered.connect(lambda _=False, i=i: self._show_step(i))
+            steps.addAction(act)
+            m.addAction(act)
+            self.step_actions.append(act)
+        self.step_actions[0].setChecked(True)
         m = mb.addMenu("&Tools")
         for mode, _label, _key, _tip in TOOLS:
             m.addAction(self.tool_actions[mode])
@@ -1444,8 +1476,10 @@ class MainWindow(SketchTools, CadTools, MapTools, FaceTools, QtWidgets.QMainWind
         m.addAction("Clear measurements", self.clear_measurements)
         m = mb.addMenu("&Help")
         m.addAction("Quick guide", self.show_guide, QtGui.QKeySequence.HelpContents)
-        th.round_menu(self.main_menu)  # rounded glass corners on the ☰ menu and its submenus
-        self.menuBar().hide()  # the ☰ button in the top bar opens this menu
+        m.addAction("Search commands…", lambda: self.top_bar.open_menu(force=True),
+                    QtGui.QKeySequence("Ctrl+K"))
+        th.round_menu(self.main_menu)  # rounded glass corners, should the plain menu ever be shown
+        self.menuBar().hide()  # the ☰ button in the top bar opens a panel drawn from this menu (ui/menupanel.py)
 
         # the menu is only shown on demand, so its shortcuts must also live on the window
         def walk(menu):

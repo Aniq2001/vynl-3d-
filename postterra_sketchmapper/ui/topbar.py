@@ -120,11 +120,13 @@ class TopBar(QtWidgets.QWidget):
         lay = QtWidgets.QHBoxLayout(self)
         lay.setContentsMargins(8, 0, 12, 0)
         lay.setSpacing(8)
-        self.menu_btn = QtWidgets.QToolButton(toolTip="Menu")
-        self.menu_btn.setMenu(menu)
-        self.menu_btn.setPopupMode(QtWidgets.QToolButton.InstantPopup)
-        self.menu_btn.setStyleSheet("QToolButton::menu-indicator { image: none; width: 0; }")
+        self.menu = menu  # the window's menu: the ☰ panel (menupanel.py) is drawn from it each time it opens
+        self.menu_panel = None
+        self._theme = "light"
+        self.menu_btn = QtWidgets.QToolButton(toolTip="Menu  (Ctrl+K to search the commands)")
         self.menu_btn.setIconSize(QtCore.QSize(20, 20))
+        self.menu_btn.setCursor(Qt.PointingHandCursor)
+        self.menu_btn.clicked.connect(lambda: self.open_menu())
         if not th.icon("menu-2", "#000000").isNull():
             self.menu_btn.setText("")
         else:
@@ -174,6 +176,22 @@ class TopBar(QtWidgets.QWidget):
             lay.addWidget(w)
         self.retint("light")
 
+    def open_menu(self, text: str = "", force: bool = False) -> None:
+        """Open the ☰ panel under the ☰ button (with *text* already in its search box); a click on ☰ while it is open
+        closes it. *force* (Ctrl+K) opens it even right after it closed."""
+        from .menupanel import MenuPanel
+
+        if self.menu_panel is None:
+            self.menu_panel = MenuPanel(self.menu, self.window())
+        panel = self.menu_panel
+        if panel.isVisible():
+            panel.hide()
+            return
+        if not (text or force) and panel.recently_closed():  # the same click closed it (a click outside a popup closes it)
+            return
+        panel.set_theme(self._theme)
+        panel.popup(self.menu_btn, text)
+
     def set_file_name(self, name: str) -> None:
         self.file_label.setText(elide(name, 40))
         self.file_label.setToolTip(name)
@@ -183,6 +201,9 @@ class TopBar(QtWidgets.QWidget):
 
     def retint(self, theme_name: str) -> None:
         p = th.PALETTES["dark" if theme_name == "dark" else "light"]
+        self._theme = "dark" if theme_name == "dark" else "light"
+        if self.menu_panel is not None:
+            self.menu_panel.set_theme(self._theme)
         self.menu_btn.setIcon(th.icon("menu-2", p["text"]))
         self._undo.setIcon(th.icon("arrow-back-up", p["text"]))
         self._redo.setIcon(th.icon("arrow-forward-up", p["text"]))

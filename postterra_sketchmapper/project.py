@@ -38,6 +38,7 @@ LAYER_PALETTE = [(231, 111, 81), (42, 157, 143), (233, 196, 106), (69, 123, 157)
                  (138, 106, 176), (106, 153, 78), (214, 110, 140), (96, 165, 205), (190, 140, 90)]
 MODEL_GAP = 2.0  # metres between the scene and a newly imported model
 STICKER_MODEL_GROW = 0.1  # a sticker belongs to a model when its centre is this close to the model's box
+AUTO_SOURCE = "auto:"  # source of the ground and trees models that Auto 3D model makes (replaced on the next run)
 
 
 @dataclass
@@ -539,6 +540,49 @@ class Project:
         if self.building_mesh is not None:
             self._rebuild()
         return self.buildings
+
+    def auto_model(self, terrain: bool = True, trees: bool = True, progress=None) -> dict:
+        """One click from the scan to a 3D model, by fixed rules (automodel.py): settings from the point spacing,
+        outlines, roof levels, sloping roofs fitted to the points, colours from the scan, ground and trees.
+        Replaces the buildings (one undo step) and returns what was made."""
+        from . import automodel
+
+        if not self.is_point_cloud:
+            raise ValueError("Auto 3D model works on point clouds (LAS, LAZ, XYZ, PTS or a BIN scan). For a mesh, "
+                             "use Find outlines.")
+        res = automodel.auto_model(self.data, terrain=terrain, trees=trees, progress=progress)  # may raise: nothing changed
+        self.checkpoint()
+        self.outline_params = res.params
+        for b in res.buildings:
+            b.layer = self.current_layer
+        self.buildings = res.buildings
+        self.building_textures = {}
+        for bid, (img, w, h) in res.roof_images.items():
+            self.building_textures.setdefault(bid, {})["roof"] = SurfaceTexture(img, w, h, "Scan colours")
+        for bid, rgb in res.wall_colours.items():
+            self.building_textures.setdefault(bid, {})["walls"] = SurfaceTexture(
+                np.full((4, 4, 3), rgb, np.uint8), 1.0, 1.0, "Scan colour")
+        self.models = [m for m in self.models if not str(m.source).startswith(AUTO_SOURCE)]
+        for what, parts, layer_name, colour in (("terrain", [res.terrain] if res.terrain is not None else [],
+                                                 "Ground", (150, 160, 120)),
+                                                ("trees", res.trees, "Trees", (70, 130, 60))):
+            if not parts:
+                continue
+            if all(lay.name != layer_name for lay in self.layers):
+                self.layers.append(Layer(layer_name, colour))
+            allv = np.vstack([p.vertices for p in parts])
+            lo, hi = allv.min(0), allv.max(0)
+            base = np.array([(lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2, lo[2]])
+            local = [MeshPart(vertices=p.vertices - base, faces=p.faces, uv=p.uv, image=p.image, color=p.color,
+                              name=p.name) for p in parts]
+            self.models.append(ModelObject(id=self._next_model_id(), name=self._unique_model_name(layer_name),
+                                           parts=local, matrix=_translation(*base), layer=layer_name,
+                                           source=f"{AUTO_SOURCE}{what}"))
+        for st in self.stickers:
+            if st.model_id is None:
+                st.building_id = self._building_near(st.center)
+        self._rebuild()
+        return res.report
 
     def remove_buildings(self, ids):
         """Delete buildings (and their stickers); buildings on locked layers are left alone."""

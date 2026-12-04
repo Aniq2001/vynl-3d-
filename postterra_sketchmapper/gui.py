@@ -494,7 +494,7 @@ class MainWindow(ComponentTools, TrayPanels, SketchTools, CadTools, MapTools, Fa
         self._init_faces()
         self._init_components()
         self._init_tray()
-        self.resizeDocks([self.dock, self.scene_dock], [320, 270], Qt.Horizontal)
+        self._init_panel_layout()
         self.set_theme(self.theme_name)
 
     # ------------------------------------------------------------------ Present mode
@@ -534,9 +534,10 @@ class MainWindow(ComponentTools, TrayPanels, SketchTools, CadTools, MapTools, Fa
         return getattr(self, "_present_state", None) is not None
 
     def _present_widgets(self):
-        """What Present hides: the rail, both docks, the view bars, the wall bar, the step bar and the status bar."""
+        """What Present hides: the rail, both docks, the view bars, the wall bar, the step bar, the status bar and
+        the top bar's panel buttons."""
         return (self.dock, self.scene_dock, self.rail_bar, self.view_bar_widget, self.view_bar, self.wall_bar,
-                self.top_bar.step_bar, self.statusBar(), self.cmd_bar)
+                self.top_bar.step_bar, self.statusBar(), self.cmd_bar, *getattr(self.top_bar, "panel_btns", ()))
 
     def enter_present(self):
         """Show the design to a customer: one big 3D view on a sky, a title card and a few controls; clicks don't
@@ -852,9 +853,11 @@ class MainWindow(ComponentTools, TrayPanels, SketchTools, CadTools, MapTools, Fa
         self.tabs.addTab(self._scroll(self._export_tab()), "4 · Export")
         self.tabs.tabBar().hide()  # the step bar in the top bar picks the page
         dock = QtWidgets.QDockWidget("Workflow", self)
-        dock.setFeatures(QtWidgets.QDockWidget.DockWidgetMovable | QtWidgets.QDockWidget.DockWidgetFloatable)
+        dock.setObjectName("workflow")
+        dock.setFeatures(QtWidgets.QDockWidget.DockWidgetMovable | QtWidgets.QDockWidget.DockWidgetFloatable
+                         | QtWidgets.QDockWidget.DockWidgetClosable)  # × folds it; the top bar's button brings it back
         dock.setWidget(_glass_sheet(dock, self.tabs))
-        dock.setMinimumWidth(300)
+        dock.setMinimumWidth(250)
         self.addDockWidget(Qt.LeftDockWidgetArea, dock)  # the step panel sits on the left
         self.dock = dock
 
@@ -1498,6 +1501,17 @@ class MainWindow(ComponentTools, TrayPanels, SketchTools, CadTools, MapTools, Fa
                 acts[side] = act
             panels.addSeparator()
         panels.addAction("Swap left and right", self.swap_panels)
+        panels.addSeparator()
+        # fold a side away to give the 3D view the room (the two buttons before Undo in the top bar)
+        self.side_panel_actions = {}
+        for side, key in (("left", "Ctrl+B"), ("right", "Ctrl+Alt+B")):
+            act = QtGui.QAction(f"Show the {side} panels", self, checkable=True, checked=True,
+                                shortcut=QtGui.QKeySequence(key),
+                                toolTip=f"Show or hide the {side} panels: more room for the 3D view ({key})")
+            act.triggered.connect(lambda _=False, s=side: self.toggle_side_panels(s))
+            self.addAction(act)
+            panels.addAction(act)
+            self.side_panel_actions[side] = act
         panels.addSeparator()
         panels.addAction(self.scene_dock.toggleViewAction())
         panels.addAction(self.dock.toggleViewAction())
@@ -2631,6 +2645,103 @@ class MainWindow(ComponentTools, TrayPanels, SketchTools, CadTools, MapTools, Fa
         for dock, acts in ((self.scene_dock, self.scene_side_actions), (self.dock, self.workflow_side_actions)):
             side = "left" if self.dockWidgetArea(dock) == Qt.LeftDockWidgetArea else "right"
             acts[side].setChecked(True)
+        self._sync_side_buttons()
+
+    # ------------------------------------------------------------------ fold the side panels away
+    PANEL_WIDTHS = {"left": 280, "right": 256}  # default widths; each panel can be dragged wider or narrower
+
+    def _panel_docks(self):
+        return [d for d in (self.dock, self.scene_dock, getattr(self, "tray_dock", None)) if d is not None]
+
+    def _side_docks(self, side):
+        """The panels docked on one side of the 3D view (a panel pulled out into its own window is on no side)."""
+        area = Qt.LeftDockWidgetArea if side == "left" else Qt.RightDockWidgetArea
+        return [d for d in self._panel_docks() if not d.isFloating() and self.dockWidgetArea(d) == area]
+
+    def side_shown(self, side) -> bool:
+        return any(d.isVisibleTo(self) for d in self._side_docks(side))
+
+    def toggle_side_panels(self, side):
+        """Fold one side's panels away (the 3D view takes the room) or bring back what was there."""
+        if self.is_presenting:
+            self._sync_side_buttons()
+            return
+        if self.side_shown(side):
+            self._fold_side(side)
+        else:
+            self._unfold_side(side)
+        self._sync_side_buttons()
+
+    def _fold_side(self, side):
+        shown = [d for d in self._side_docks(side) if d.isVisibleTo(self)]
+        tray = getattr(self, "tray_dock", None)
+        key = self.current_panel() if tray in shown else None
+        if self.isVisible():  # before the window first shows, the panels have no real width yet
+            self._panel_widths[side] = max(d.width() for d in shown)
+        self._folded[side] = ([d for d in shown if d is not tray], key, self._scene_return)
+        self._scene_return = False  # folding is not closing the panel: Scene must not pop back in its place
+        if key is not None:
+            self.tray_actions[key].setChecked(False)
+        for d in shown:
+            d.hide()
+
+    def _unfold_side(self, side):
+        docks, key, scene_return = self._folded.pop(side, None) or (None, None, False)
+        if docks is None:  # nothing folded on this side yet: bring its usual panels
+            docks = [d for d in (self.dock, self.scene_dock) if d in self._side_docks(side)]
+        docks = [d for d in docks if d in self._side_docks(side)]  # still on this side
+        for d in docks:
+            d.show()
+        if key is not None:
+            self.open_panel(key)
+            self._scene_return = self._scene_return or scene_return
+        shown = [d for d in self._side_docks(side) if d.isVisibleTo(self)]
+        if shown:
+            self.resizeDocks(shown, [self._panel_widths[side]] * len(shown), Qt.Horizontal)
+
+    def _sync_side_buttons(self, *_):
+        """The top bar's two panel buttons (and their ☰ View › Panels entries) follow what each side shows."""
+        acts = getattr(self, "side_panel_actions", None)
+        if not acts or not hasattr(self, "tray_dock"):
+            return
+        for side, act in acts.items():
+            act.setChecked(self.side_shown(side))
+
+    def _init_panel_layout(self):
+        """Narrow side panels, kept as they were left: each side open or folded, and its width."""
+        self._folded = {}
+        self._panel_widths = dict(self.PANEL_WIDTHS)
+        saved = store.panel_layout()
+        for side in ("left", "right"):
+            w = saved[f"{side}_width"]
+            if w:
+                self._panel_widths[side] = min(max(w, 200), 640)
+        for side in ("left", "right"):
+            docks = [d for d in self._side_docks(side) if d.isVisibleTo(self)]
+            if docks:
+                self.resizeDocks(docks, [self._panel_widths[side]] * len(docks), Qt.Horizontal)
+        for d in self._panel_docks():
+            d.visibilityChanged.connect(lambda *_: QtCore.QTimer.singleShot(0, self._sync_side_buttons))
+            d.topLevelChanged.connect(lambda *_: QtCore.QTimer.singleShot(0, self._sync_side_buttons))
+        self.tray_dock.dockLocationChanged.connect(self._sync_side_buttons)
+        for side in ("left", "right"):
+            if not saved[side] and self.side_shown(side):
+                self._fold_side(side)
+        self.top_bar.add_panel_toggles(self.side_panel_actions["left"], self.side_panel_actions["right"])
+        self._sync_side_buttons()
+
+    def _save_panel_layout(self):
+        if self.is_presenting:  # Present hides the panels for a while; keep what the design view had
+            shown = self._present_state["shown"]
+            left = any(shown.get(d) for d in self._side_docks("left"))
+            right = any(shown.get(d) for d in self._side_docks("right"))
+        else:
+            left, right = self.side_shown("left"), self.side_shown("right")
+        widths = {}
+        for side, on in (("left", left), ("right", right)):
+            docks = [d for d in self._side_docks(side) if d.isVisibleTo(self)]
+            widths[side] = max(d.width() for d in docks) if docks else self._panel_widths[side]
+        store.set_panel_layout(left, right, widths["left"], widths["right"])
 
     # ------------------------------------------------------------------ scene tree
     def _build_scene_dock(self):
@@ -2667,7 +2778,7 @@ class MainWindow(ComponentTools, TrayPanels, SketchTools, CadTools, MapTools, Fa
         dock.setFeatures(QtWidgets.QDockWidget.DockWidgetMovable | QtWidgets.QDockWidget.DockWidgetFloatable
                          | QtWidgets.QDockWidget.DockWidgetClosable)
         dock.setWidget(_glass_sheet(dock, self.right_panel))
-        dock.setMinimumWidth(250)
+        dock.setMinimumWidth(220)
         self.addDockWidget(Qt.RightDockWidgetArea, dock)  # Scene + properties on the right
         self.scene_dock = dock
 
@@ -4443,6 +4554,10 @@ class MainWindow(ComponentTools, TrayPanels, SketchTools, CadTools, MapTools, Fa
         return self._place_sticker(*hit)
 
     def closeEvent(self, e):
+        try:
+            self._save_panel_layout()  # each side open or folded, and its width, for the next start
+        except Exception:  # never let a settings problem stop the window from closing
+            pass
         self.plotter.close()
         super().closeEvent(e)
 

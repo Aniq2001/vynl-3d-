@@ -241,6 +241,8 @@ QLabel[muted="true"] { color: $muted; }
 QLabel[heading="true"] { font-size: 11pt; font-weight: 600; }
 #TopBar { background: transparent; }
 #TopBar QLabel#AppName { font-weight: 700; font-size: 10pt; }
+#TopBar QToolButton#PanelToggle:checked { background: transparent; border-color: transparent; }
+#TopBar QToolButton#PanelToggle:checked:hover { background: $glass_hover; border-color: $glass_edge; }
 #ToolRail { background: $glass; border: 1px solid $glass_edge; border-radius: 18px; }
 #ToolRail QToolButton { color: $muted; font-size: 8pt; padding: 4px 0px; border-radius: 10px; }
 #ToolRail QToolButton:hover { background: $glass_hover; border-color: transparent; }

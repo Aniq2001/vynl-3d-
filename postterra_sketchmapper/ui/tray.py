@@ -108,6 +108,24 @@ def _mirror_check(box: QtWidgets.QCheckBox, source):
     return box
 
 
+def _glass_sheet(dock: QtWidgets.QDockWidget, content: QtWidgets.QWidget) -> QtWidgets.QFrame:
+    """The tray's pages on the same rounded sheet of glass as the other side panels (solid when pulled out)."""
+    sheet = QtWidgets.QFrame()
+    sheet.setObjectName("GlassSheet")
+    sheet.setAttribute(Qt.WA_StyledBackground, True)
+    lay = QtWidgets.QVBoxLayout(sheet)
+    lay.setContentsMargins(3, 6, 3, 6)
+    lay.addWidget(content)
+
+    def floating(on):
+        dock.setProperty("floating", bool(on))
+        sheet.style().unpolish(sheet)
+        sheet.style().polish(sheet)
+
+    dock.topLevelChanged.connect(floating)
+    return sheet
+
+
 class TrayPanels:
     """Mixed into MainWindow."""
 
@@ -117,6 +135,12 @@ class TrayPanels:
         self.soften_angle = 20.0
         self.smooth_normals = False
         self.tray_actions = {}
+        self._scene_return = False  # Scene was showing when a tray panel took its place: closing the panel brings it back
+        # Scene is the first icon: it shares the right-hand column with the panels below it (one at a time)
+        self.scene_act = QtGui.QAction("Scene", self, checkable=True, checked=True,
+                                       toolTip="Scene: everything in the model, and the settings of what is selected")
+        self.scene_act.setProperty("tablerIcon", "list-tree")
+        self.scene_act.triggered.connect(self._scene_icon_clicked)
         group = QtGui.QActionGroup(self)
         group.setExclusionPolicy(QtGui.QActionGroup.ExclusionPolicy.ExclusiveOptional)
         for key, title, icon, tip in PANELS:
@@ -125,7 +149,7 @@ class TrayPanels:
             act.toggled.connect(lambda on, k=key: self._tray_toggled(k, on))
             group.addAction(act)
             self.tray_actions[key] = act
-        self.tray_rail = ToolRail([self.tray_actions[k] for k, *_ in PANELS])
+        self.tray_rail = ToolRail([self.scene_act, None] + [self.tray_actions[k] for k, *_ in PANELS])
         self.tray_rail.setObjectName("TrayRail")
         tb = QtWidgets.QToolBar("Panel tray", self)
         tb.setObjectName("TrayHolder")
@@ -162,12 +186,14 @@ class TrayPanels:
         dock.setObjectName("tray")
         dock.setFeatures(QtWidgets.QDockWidget.DockWidgetMovable | QtWidgets.QDockWidget.DockWidgetFloatable
                          | QtWidgets.QDockWidget.DockWidgetClosable)
-        dock.setWidget(self.tray_stack)
-        dock.setMinimumWidth(250)
+        dock.setWidget(_glass_sheet(dock, self.tray_stack))  # the same rounded glass as the Scene it replaces
+        dock.setMinimumWidth(220)
         self.addDockWidget(Qt.RightDockWidgetArea, dock)
         dock.hide()
         dock.visibilityChanged.connect(self._tray_dock_visible)
         self.tray_dock = dock
+        self.scene_dock.visibilityChanged.connect(self._scene_visibility)
+        self.scene_act.setChecked(self.scene_dock.isVisibleTo(self))
         self.tray = self  # refresh() is called through self.tray
         self._tray_timer = QtCore.QTimer(self, interval=250, timeout=self.refresh)
         self._tray_timer.start()
@@ -201,23 +227,71 @@ class TrayPanels:
             title = dict((k, t) for k, t, *_ in PANELS)[key]
             self.tray_stack.setCurrentWidget(self.tray_pages[key])
             self.tray_dock.setWindowTitle(title)
-            if not self.tray_dock.isVisible():
-                if self.dockWidgetArea(self.scene_dock) == Qt.RightDockWidgetArea and self.scene_dock.isVisible():
-                    self.splitDockWidget(self.scene_dock, self.tray_dock, Qt.Horizontal)
+            if not self.tray_dock.isVisibleTo(self):
+                # the panel takes the Scene's place in the column (never a second column beside it: that left the
+                # 3D view a narrow strip) and keeps the column's width
+                width = getattr(self, "_panel_widths", {}).get("right", 256)
+                if self.scene_dock.isVisibleTo(self) and self._same_column(self.scene_dock, self.tray_dock):
+                    if self.isVisible():
+                        width = self.scene_dock.width()
+                    self._scene_return = True
+                    self.scene_dock.hide()
                 self.tray_dock.show()
-                self.resizeDocks([self.tray_dock], [290], Qt.Horizontal)
+                self.resizeDocks([self.tray_dock], [width], Qt.Horizontal)
             self._tray_sig.pop(key, None)
             self.refresh()
         elif not any(a.isChecked() for a in self.tray_actions.values()):
             self.tray_dock.hide()
 
     def _tray_dock_visible(self, visible):
-        if not visible and not self.tray_dock.isVisible():
+        if not visible and not self.tray_dock.isVisibleTo(self):
             for act in self.tray_actions.values():
                 if act.isChecked():
                     act.blockSignals(True)
                     act.setChecked(False)
                     act.blockSignals(False)
+            self._restore_scene()
+
+    # ------------------------------------------------------------------ Scene and the tray share one column
+    def _same_column(self, a, b) -> bool:
+        return not a.isFloating() and not b.isFloating() and self.dockWidgetArea(a) == self.dockWidgetArea(b)
+
+    def _restore_scene(self):
+        """A tray panel that had taken the Scene's place was closed: the Scene comes back, as wide as the panel was."""
+        if not self._scene_return:
+            return
+        self._scene_return = False
+        width = self.tray_dock.width() if self.isVisible() else None
+        self.scene_dock.show()
+        if width:
+            self.resizeDocks([self.scene_dock], [width], Qt.Horizontal)
+
+    def _scene_icon_clicked(self, checked):
+        """The Scene icon: show the Scene (in place of an open tray panel), or fold it away."""
+        if checked:
+            key = self.current_panel()
+            if key is not None and self._same_column(self.scene_dock, self.tray_dock):
+                self._scene_return = True  # closing the panel brings the Scene back in its place
+                self.tray_actions[key].setChecked(False)
+            if not self.scene_dock.isVisibleTo(self):
+                self.scene_dock.show()
+        else:
+            self._scene_return = False
+            self.scene_dock.hide()
+        self.scene_act.setChecked(self.scene_dock.isVisibleTo(self))
+
+    def _scene_visibility(self, *_):
+        """The Scene icon follows the Scene panel (its ×, ☰ View › Panels, Present). Scene and a tray panel never
+        show side by side in one column: the Scene coming back closes the panel."""
+        shown = self.scene_dock.isVisibleTo(self)
+        self.scene_act.setChecked(shown)
+        if shown and self.tray_dock.isVisibleTo(self) and self._same_column(self.scene_dock, self.tray_dock):
+            self._scene_return = False
+            key = self.current_panel()
+            if key is not None:
+                self.tray_actions[key].setChecked(False)
+            else:
+                self.tray_dock.hide()
 
     def current_panel(self):
         return next((k for k, a in self.tray_actions.items() if a.isChecked()), None)

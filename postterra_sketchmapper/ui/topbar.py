@@ -192,6 +192,25 @@ class TopBar(QtWidgets.QWidget):
         panel.set_theme(self._theme)
         panel.popup(self.menu_btn, text)
 
+    def add_panel_toggles(self, left: QtGui.QAction, right: QtGui.QAction) -> None:
+        """Two buttons before Undo that fold the side panels away and bring them back: the left side, the right
+        side. Their icon's side strip is filled while that side shows a panel."""
+        self._panel_acts = (left, right)
+        lay = self.layout()
+        at = lay.indexOf(self.undo_btn)
+        self.panel_btns = []
+        for i, act in enumerate((left, right)):
+            b = QtWidgets.QToolButton()
+            b.setObjectName("PanelToggle")
+            b.setDefaultAction(act)
+            b.setToolButtonStyle(Qt.ToolButtonIconOnly)
+            b.setIconSize(QtCore.QSize(20, 20))
+            b.setCursor(Qt.PointingHandCursor)
+            lay.insertWidget(at + i, b)
+            self.panel_btns.append(b)
+        lay.insertSpacing(at + 2, 10)
+        self.retint(self._theme)
+
     def set_file_name(self, name: str) -> None:
         self.file_label.setText(elide(name, 40))
         self.file_label.setToolTip(name)
@@ -212,3 +231,10 @@ class TopBar(QtWidgets.QWidget):
             self.theme_btn.setText("Light" if theme_name == "dark" else "Dark")
         self.export_btn.setIcon(th.icon("download", "#ffffff", 16))
         self.step_bar.set_palette(p)
+        for act, name in zip(getattr(self, "_panel_acts", ()), ("layout-sidebar", "layout-sidebar-right")):
+            ico = QtGui.QIcon()
+            for state, file in ((QtGui.QIcon.Off, name), (QtGui.QIcon.On, name + "-filled")):
+                pm = th._svg_pixmap(file, p["text"], 24)
+                if pm is not None:
+                    ico.addPixmap(pm, QtGui.QIcon.Normal, state)
+            act.setIcon(ico)

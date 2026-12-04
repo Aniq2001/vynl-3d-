@@ -180,6 +180,7 @@ class GeoFrame:
             self.epsg = utm_epsg(lat, lon)
             self.crs = pyproj.CRS.from_epsg(self.epsg)
         self._to_wgs84 = pyproj.Transformer.from_crs(self._src, wgs84, always_xy=True)
+        self._from_wgs84 = pyproj.Transformer.from_crs(wgs84, self._src, always_xy=True)
         self._to_projected = (None if self._src == self.crs
                               else pyproj.Transformer.from_crs(self._src, self.crs, always_xy=True))
 
@@ -199,6 +200,11 @@ class GeoFrame:
         p = np.atleast_2d(np.asarray(xyz, float))
         lon, lat = self._to_wgs84.transform(*self._xy(p))
         return np.column_stack([lon, lat, p[:, 2] + self._z_shift])
+
+    def local_xy(self, lon, lat):
+        """The drawing's x, y (metres) of a longitude / latitude: the opposite of :meth:`lonlat`."""
+        x, y = self._from_wgs84.transform(np.asarray(lon, float), np.asarray(lat, float))
+        return unturn_xy(np.asarray(x) - self._shift[0], np.asarray(y) - self._shift[1], self._north)
 
     def north_azimuth(self, xy) -> float:
         """Which way the drawing's +Y points, in degrees clockwise from true north, near *xy*."""

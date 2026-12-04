@@ -161,7 +161,8 @@ class FaceTools:
         if mode == "line":
             end = self._snap_to_face_edge(fd, p)
             self._cancel_drawing()
-            return self._face_edit(lambda: self.project.split_face(fd["bid"], fd["pos"], fd["normal"], fd["start"], end),
+            return self._face_edit(lambda: self.project.split_face(fd["bid"], fd["pos"], fd["normal"],
+                                                                   fd["start"], end),
                                    f"Face split by a {np.linalg.norm(end - fd['start']):.2f} m line · Move (M) the "
                                    "line up for a pitched roof, or Push/Pull (U) a part")
         d = self._offset_distance(fd, p)
@@ -325,7 +326,8 @@ class FaceTools:
         from ..cad import CadInputError
 
         bids, _mids = yield from self._select_step("buildings")
-        shaped = [i for i in bids if self.project.building(i) is not None and self.project.building(i).solid is not None]
+        shaped = [i for i in bids
+                  if self.project.building(i) is not None and self.project.building(i).solid is not None]
         if not shaped:
             raise CadInputError("BLOCK works on shaped buildings (sloping roofs or face edits): select one first")
         for bid in shaped:

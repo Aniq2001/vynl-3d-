@@ -154,6 +154,10 @@ QDockWidget::close-button, QDockWidget::float-button { border: none; background:
 QDockWidget::close-button:hover, QDockWidget::float-button:hover { background: $glass_hover; }
 QDockWidget::close-button:pressed, QDockWidget::float-button:pressed { background: $glass_strong; }
 #GlassSheet { background: $glass; border: 1px solid $glass_edge; border-radius: 16px; }
+QLabel#FloatTitle { font-weight: 600; padding: 2px 0px; }
+QToolButton#FloatClose { qproperty-icon: url($icon_close); border: 1px solid transparent; border-radius: 7px;
+    padding: 3px; }
+QToolButton#FloatClose:hover { background: $glass_hover; border-color: $glass_edge; }
 QDockWidget[floating="true"] #GlassSheet { background: $panel; border-radius: 0px; }
 QScrollArea { background: transparent; border: none; }
 QScrollArea > QWidget > QWidget { background: transparent; }

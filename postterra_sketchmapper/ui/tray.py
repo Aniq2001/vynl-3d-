@@ -18,6 +18,7 @@ from PySide6.QtCore import Qt
 
 from ..groups import GLUE_CHOICES, GLUE_LABELS
 from . import store
+from .floatpanel import FloatPanel
 from .toolrail import ToolRail
 
 PANELS = (  # key, title, Tabler icon, tooltip
@@ -108,24 +109,6 @@ def _mirror_check(box: QtWidgets.QCheckBox, source):
     return box
 
 
-def _glass_sheet(dock: QtWidgets.QDockWidget, content: QtWidgets.QWidget) -> QtWidgets.QFrame:
-    """The tray's pages on the same rounded sheet of glass as the other side panels (solid when pulled out)."""
-    sheet = QtWidgets.QFrame()
-    sheet.setObjectName("GlassSheet")
-    sheet.setAttribute(Qt.WA_StyledBackground, True)
-    lay = QtWidgets.QVBoxLayout(sheet)
-    lay.setContentsMargins(3, 6, 3, 6)
-    lay.addWidget(content)
-
-    def floating(on):
-        dock.setProperty("floating", bool(on))
-        sheet.style().unpolish(sheet)
-        sheet.style().polish(sheet)
-
-    dock.topLevelChanged.connect(floating)
-    return sheet
-
-
 class TrayPanels:
     """Mixed into MainWindow."""
 
@@ -182,14 +165,10 @@ class TrayPanels:
             scroll.setWidget(inner)
             self.tray_stack.addWidget(scroll)
             self.tray_pages[key] = scroll
-        dock = QtWidgets.QDockWidget("Panels", self)
-        dock.setObjectName("tray")
-        dock.setFeatures(QtWidgets.QDockWidget.DockWidgetMovable | QtWidgets.QDockWidget.DockWidgetFloatable
-                         | QtWidgets.QDockWidget.DockWidgetClosable)
-        dock.setWidget(_glass_sheet(dock, self.tray_stack))  # the same rounded glass as the Scene it replaces
+        # a card of liquid glass over the 3D view, in the Scene's place (see ui/floatpanel.py)
+        dock = FloatPanel("Panels", self.plotter.interactor.parentWidget(), "right", "tray")
+        dock.setWidget(self.tray_stack)
         dock.setMinimumWidth(220)
-        self.addDockWidget(Qt.RightDockWidgetArea, dock)
-        dock.hide()
         dock.visibilityChanged.connect(self._tray_dock_visible)
         self.tray_dock = dock
         self.scene_dock.visibilityChanged.connect(self._scene_visibility)
@@ -232,20 +211,21 @@ class TrayPanels:
                 # 3D view a narrow strip) and keeps the column's width
                 width = getattr(self, "_panel_widths", {}).get("right", 256)
                 if self.scene_dock.isVisibleTo(self) and self._same_column(self.scene_dock, self.tray_dock):
-                    if self.isVisible():
-                        width = self.scene_dock.width()
+                    width = self.scene_dock.wanted_width()
                     self._scene_return = True
                     self.scene_dock.hide()
+                self.tray_dock.set_width(max(width, self._tray_page_need(key)))
                 self.tray_dock.show()
-                self.resizeDocks([self.tray_dock], [max(width, self._tray_page_need(key))], Qt.Horizontal)
-            elif not self.tray_dock.isFloating() and self.tray_dock.width() < self._tray_page_need(key):
-                self.resizeDocks([self.tray_dock], [self._tray_page_need(key)], Qt.Horizontal)  # a wider page
+            elif self.tray_dock.wanted_width() < self._tray_page_need(key):
+                self.tray_dock.set_width(self._tray_page_need(key))  # a wider page
             self._tray_sig.pop(key, None)
             self.refresh()
         elif not any(a.isChecked() for a in self.tray_actions.values()):
             self.tray_dock.hide()
 
     def _tray_dock_visible(self, visible):
+        if self.is_presenting:  # Present hides the card for a while: the panel stays chosen
+            return
         if not visible and not self.tray_dock.isVisibleTo(self):
             for act in self.tray_actions.values():
                 if act.isChecked():
@@ -258,20 +238,18 @@ class TrayPanels:
     def _tray_page_need(self, key) -> int:
         """How wide the column must be for this page to fit (its pages never scroll sideways)."""
         page = self.tray_pages[key]
-        return page.widget().minimumSizeHint().width() + page.verticalScrollBar().sizeHint().width() + 10
+        return page.widget().minimumSizeHint().width() + page.verticalScrollBar().sizeHint().width() + 22
 
     def _same_column(self, a, b) -> bool:
-        return not a.isFloating() and not b.isFloating() and self.dockWidgetArea(a) == self.dockWidgetArea(b)
+        return a.side == b.side
 
     def _restore_scene(self):
         """A tray panel that had taken the Scene's place was closed: the Scene comes back, as wide as the panel was."""
         if not self._scene_return:
             return
         self._scene_return = False
-        width = self.tray_dock.width() if self.isVisible() else None
+        self.scene_dock.set_width(self.tray_dock.wanted_width())
         self.scene_dock.show()
-        if width:
-            self.resizeDocks([self.scene_dock], [width], Qt.Horizontal)
 
     def _scene_icon_clicked(self, checked):
         """The Scene icon: show the Scene (in place of an open tray panel), or fold it away."""

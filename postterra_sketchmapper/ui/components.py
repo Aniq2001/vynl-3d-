@@ -591,6 +591,17 @@ class ComponentTools:
         self._hint("Axes set")
         return True
 
+    def _tool_chosen(self, mode):
+        """A tool button or key. Esc (the Select tool) while already selecting, with nothing in progress, closes
+        the open group or component, as in SketchUp."""
+        idle = (self.click_mode == "select" and not self.command_running and self._placing is None
+                and self._axes_pick is None)
+        if mode == "select" and idle and self.edit_path:
+            self.close_group()
+            self.tool_actions["select"].setChecked(True)
+            return
+        self.set_mode(mode)
+
     # ------------------------------------------------------------------ typed commands
     def _cmd_group(self):
         yield from self._select_step("what goes into the group")

@@ -264,7 +264,9 @@ class _Mesher:
             r = np.asarray(rows, np.int64)
             ms, ns = np.asarray(ms, np.int64), np.asarray(ns, float)
             if n == 3:
-                tris.append(r), mats.append(ms), norms.append(ns)
+                tris.append(r)
+                mats.append(ms)
+                norms.append(ns)
                 continue
             p = xyz[r]
             e = np.roll(p, -1, axis=1) - p
@@ -282,7 +284,9 @@ class _Mesher:
                 hard.append((int(ms[i]), ns[i], [rows[i]]))
         if hard:
             t, m, nn = self.cut(hard)
-            tris.append(t), mats.append(m), norms.append(nn)
+            tris.append(t)
+            mats.append(m)
+            norms.append(nn)
         if not tris:
             return np.zeros((0, 3), np.int64), np.zeros(0, np.int64), np.zeros((0, 3))
         return np.vstack(tris), np.concatenate(mats), np.vstack(norms)
@@ -302,8 +306,9 @@ class _Mesher:
                 for row, xy in zip(r, map(tuple, f)):
                     lookup.setdefault(xy, row)
             poly = shapely.Polygon(flat[0], flat[1:])
-            if not poly.is_valid:
-                poly = shapely.make_valid(poly)
+            if not poly.is_valid:  # keep only the area parts of the repaired shape
+                pieces = [g for g in shapely.get_parts(shapely.make_valid(poly)) if g.geom_type == "Polygon"]
+                poly = shapely.MultiPolygon(pieces) if pieces else shapely.Polygon()
             polys.append(poly)
             frames.append((mat, n, u, w, o, lookup))
         geoms = shapely.constrained_delaunay_triangles(np.asarray(polys, dtype=object))
@@ -322,7 +327,9 @@ class _Mesher:
                     self.extra.append(o + xy[0] * u + xy[1] * w)
                     base += 1
                 corners.append(row)
-            tris.append(corners), mats.append(mat), norms.append(n)
+            tris.append(corners)
+            mats.append(mat)
+            norms.append(n)
         if not tris:
             return np.zeros((0, 3), np.int64), np.zeros(0, np.int64), np.zeros((0, 3))
         return np.asarray(tris, np.int64), np.asarray(mats, np.int64), np.asarray(norms, float)
@@ -400,7 +407,7 @@ def read(path):
         _key, model = reader.entities(*_need(buf, *root, T_MODEL, T_ENTITIES))
     except (struct.error, IndexError, TypeError) as e:
         raise SkpFormatError(f"the model data could not be followed ({e})") from e
-    del buf
+    reader.buf = buf = None  # the raw data is no longer needed
     return _assemble(reader, definitions, model, materials)
 
 

@@ -61,6 +61,15 @@ def push_pull_polygon(poly: Polygon, ring: int, edge: int, distance: float) -> P
     return out
 
 
+def regular_polygon(center, radius: float, sides: int = 24, start_deg: float = 0.0) -> Polygon:
+    """A circle drawn as a regular polygon (SketchUp draws circles the same way), counter-clockwise."""
+    if radius <= 0 or sides < 3:
+        raise ValueError("A circle needs a radius above 0 and at least 3 sides.")
+    a = np.radians(start_deg) + np.arange(int(sides)) * (2 * np.pi / int(sides))
+    cx, cy = float(center[0]), float(center[1])
+    return Polygon(np.column_stack([cx + radius * np.cos(a), cy + radius * np.sin(a)]))
+
+
 def rectangle(a, b) -> Polygon:
     (x0, y0), (x1, y1) = a[:2], b[:2]
     return box(min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1))

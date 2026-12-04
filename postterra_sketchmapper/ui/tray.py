@@ -594,10 +594,10 @@ class TrayPanels:
         note.setWordWrap(True)
         note.setProperty("muted", True)
         lay.addWidget(note)
-        self.lib_list = QtWidgets.QListWidget()
-        self.lib_list.setMinimumHeight(160)
-        self.lib_list.itemDoubleClicked.connect(lambda it: self.import_model_dialog(it.data(Qt.UserRole)))
-        lay.addWidget(self.lib_list)
+        self.model_lib_list = QtWidgets.QListWidget()
+        self.model_lib_list.setMinimumHeight(160)
+        self.model_lib_list.itemDoubleClicked.connect(lambda it: self.import_model_dialog(it.data(Qt.UserRole)))
+        lay.addWidget(self.model_lib_list)
         row = QtWidgets.QGridLayout()
         buttons = (("Import…", lambda: self.import_model_dialog(), "Bring in a 3D model file"),
                    ("Sample model", self.add_sample_model, "Add a small sample model"),
@@ -617,7 +617,7 @@ class TrayPanels:
     def _fill_library(self):
         from .cadtools import model_exts
 
-        self.lib_list.clear()
+        self.model_lib_list.clear()
         folder = self._library_dir()
         exts = set(model_exts())
         files = sorted(p for p in folder.glob("**/*") if p.suffix.lower() in exts) if folder.is_dir() else []
@@ -625,11 +625,11 @@ class TrayPanels:
             it = QtWidgets.QListWidgetItem(f"{p.stem}  ·  {p.suffix[1:].upper()}")
             it.setData(Qt.UserRole, str(p))
             it.setToolTip(str(p))
-            self.lib_list.addItem(it)
+            self.model_lib_list.addItem(it)
         if not files:
             it = QtWidgets.QListWidgetItem("(empty: Open folder, then put .skp, .obj, .glb… files in it)")
             it.setFlags(Qt.NoItemFlags)
-            self.lib_list.addItem(it)
+            self.model_lib_list.addItem(it)
 
     def _open_library_folder(self):
         folder = self._library_dir()

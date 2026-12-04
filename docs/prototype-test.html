@@ -186,7 +186,15 @@ const SECTIONS = [
   ["Section cut", ["Section (Y): click a wall, then drag the cut further in.", "View → Section plane → Remove the section plane."], "The building is cut open where you clicked so you see inside; removing it brings the whole model back."],
   ["Face styles", ["View → Face style: try all six."], "Textured, Shaded, Monochrome, Hidden line, Wireframe and X-ray each look clearly different."],
   ["Scenes", ["Click + next to Scenes, orbit, click + again.", "Click the first tab, then press PgDown."], "The view glides back to each saved view; the tabs come back with the saved project."],
-  ["Compact rail", ["Hover over the tool icons.", "View → Tool names on the rail, on and then off."], "Each tooltip gives the tool's name and key; the words appear under the icons, then go again."]]}
+  ["Compact rail", ["Hover over the tool icons.", "View → Tool names on the rail, on and then off."], "Each tooltip gives the tool's name and key; the words appear under the icons, then go again."]]},
+ {id:"maps", name:"Maps and SketchUp files", tests:[
+  ["Location on Earth", ["Export page → Location on Earth…; choose latitude and longitude, type a real place (right-click it in Google Maps to copy them) and OK.", "Save the project, close and reopen it."], "The Export page shows the location, and it is still there after reopening."],
+  ["The scan's own system", ["Open a LAS/LAZ file that names its coordinate system, then Location on Earth…"], "The EPSG code is filled in already, with the system's name under it."],
+  ["Google Earth", ["Export → Google Earth, KMZ…, then open the file in Google Earth (or ArcGIS Earth)."], "The model stands on the right spot, facing the right way; the Footprints folder (off at first) shows the outlines."],
+  ["File Geodatabase", ["Export → File Geodatabase, GDB…; add the .gdb to a map in ArcGIS Pro or QGIS.", "Export to the same .gdb again."], "Footprints, Buildings3D (3D blocks) and Outlines3D are in the right place with names and heights; the second time it asks before replacing it."],
+  ["Scene Layer Package", ["Export → Scene Layer Package, SLPK…; add it to a local scene in ArcGIS Pro, or drag it into ArcGIS Earth."], "The textured buildings, models and stickers show in the right place; clicking one shows its name."],
+  ["SketchUp set-up", ["☰ File → SketchUp files (.skp)…; follow the steps to get the SDK with your Trimble ID, then Check again."], "It says the SketchUp SDK was found."],
+  ["SketchUp round trip", ["Export 3D model as SketchUp (*.skp) and open it in SketchUp.", "Import 3D model… the same .skp back."], "SketchUp shows one group per surface with its colours and textures, walls look like single faces; it comes back in at the right size."]]}
 ];
 
 let n = 0;

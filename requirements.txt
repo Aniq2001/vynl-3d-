@@ -9,4 +9,6 @@ pillow
 pyvista
 pyvistaqt
 PySide6
+pyproj
+pyogrio
 pytest

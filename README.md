@@ -3,8 +3,9 @@
 A desktop **3D modeller** in the spirit of SketchUp, with **AutoCAD-style drafting**: open **scans** (LAS/LAZ point
 clouds, `.bin` scans, CloudCompare / Cloud Mapper outline files, OBJ meshes) and find their **building outlines**, draw
 buildings with push/pull tools or typed commands and exact coordinates, **import and export 3D models** (OBJ, STL,
-PLY, glTF/GLB, OFF, 3MF, Collada), keep things on **layers**, and decorate them with **stickers and textures** that
-wrap round the buildings like vinyl.
+PLY, glTF/GLB, OFF, 3MF, Collada, and SketchUp `.skp` with Trimble's free SDK), put the design **on the map** (Google
+Earth KMZ, Esri File Geodatabase, Scene Layer Package), keep things on **layers**, and decorate them with **stickers
+and textures** that wrap round the buildings like vinyl.
 Its tools are made from scratch to work in a familiar way; no code or files come from SketchUp or AutoCAD.
 
 ## Install and run
@@ -62,7 +63,7 @@ can visit them in any order. Each page ends with a hint card and a **Next: … �
 | **Start** | **New empty scene**, **Open a scan…** (Ctrl+Shift+O: LAS, LAZ, BIN, XYZ, PTS, or a mesh), **Import 3D model…** (Ctrl+I, as many as you like), **Open project…**, **Add a sample model**, **Try the demo scan**, or a **recent file**. *Import options ▸*: the up axis and the units the file was drawn in. *Scan options ▸*: the `.bin` layout and how points are drawn (RGB, elevation or LAS class; point size; P shows / hides them). |
 | **Model** | With a scan open: **Find outlines** (its settings under *Advanced ▸*), then **Build 3D blocks**. The selected building (name, height, hide, delete) or model (name, layer, colour, hide, delete). **Layers**: tick = visible, *Locked* stops edits, *New*, *Make current*, *Move here* (moves the selection onto it), *Colour…*, *Delete*. |
 | **Stickers** | The **sticker library** (below): click a sticker, then a wall or roof. On a building wall it **wraps round corners and over the roof edge** like vinyl (untick *Wrap round corners* in the sticker's panel to stop it at the edge). *Surface material ▸* tiles brick, windows, glass, roof tiles, concrete or your own picture over all buildings or the selected ones. |
-| **Export** | The whole scene as **OBJ, GLB, glTF, STL, PLY, OFF, 3MF** or **Collada (DAE)**; building **footprints** or **3D outlines** (roof and base rings plus every corner edge from roof to bottom) as **DXF** or **GeoJSON**, in real-world coordinates; a screenshot; the project (`.ptsm`; older `.vynl` projects still open). |
+| **Export** | The whole scene as **OBJ, GLB, glTF, STL, PLY, OFF, 3MF**, **Collada (DAE)** or **SketchUp (SKP)**; building **footprints** or **3D outlines** (roof and base rings plus every corner edge from roof to bottom) as **DXF** or **GeoJSON**, in real-world coordinates; **maps and GIS**: Google Earth (**KMZ**), File Geodatabase (**GDB**), Scene Layer Package (**SLPK**); a screenshot; the project (`.ptsm`; older `.vynl` projects still open). |
 
 ## Tool rail
 
@@ -166,6 +167,38 @@ For showing a design to a customer: **Design | Present** in the top bar, ☰ Vie
 One 3D view against a sky, with a title card, **Turn around**, **Before | After** (Before hides the stickers and the
 materials you added), a **sun** slider and **Save picture**. **Esc** leaves full screen, then Present mode; the
 panels, views, camera and sun come back as they were.
+
+## Maps and GIS
+
+Export page → **Maps and GIS**, or ☰ File → *Export for maps*. The design first needs a place on Earth: **Location on
+Earth…** takes either the **EPSG code** of the scan's coordinate system (a projected system in metres, such as a UTM
+zone; LAS/LAZ files that name their system fill it in by themselves) or the **latitude and longitude** of the drawing's
+origin (0, 0) with the ground height above sea level (X points east, Y north). It is saved with the project.
+
+| Format | What is in it | Opens in |
+|---|---|---|
+| **KMZ** | The whole design as one textured Collada model standing on the ground, plus the footprints as extruded outlines in a folder (off at first). | Google Earth, ArcGIS Earth, QGIS |
+| **GDB** (a folder) | `Footprints` (polygons), `Buildings3D` (one MultiPatch per building), `Outlines3D` (roof, base and corner lines), `Models3D` (imported models), with name, height, base, roof, area and layer; in the EPSG system, or the UTM zone for latitude / longitude. No textures. Writing over an existing geodatabase asks first, and a folder that isn't one is never deleted. | ArcGIS Pro, QGIS |
+| **SLPK** | An I3S 1.8 3D object scene layer: each building, model and sticker its own object with its texture, name and ID. | ArcGIS Pro, ArcGIS Earth, ArcGIS Online / Enterprise scenes |
+
+Written with pyproj and pyogrio (GDAL); ArcGIS does not need to be installed. Checked in ArcGIS Pro 3.5: the
+geodatabase opens with its MultiPatch buildings, the KMZ converts with *KML To Layer*, and the SLPK passes *Validate
+Scene Layer Package* with no warnings.
+
+## SketchUp files (.skp)
+
+SketchUp's file format is closed: the only way to read and write it is Trimble's free **SketchUp C SDK**, which can't
+be shipped with this app. ☰ File → **SketchUp files (.skp)…** shows how to set it up:
+
+1. *Open the SDK page* (https://extensions.sketchup.com/sketchup-sdk) and sign in with a Trimble ID.
+2. Download the **SketchUp C API SDK for Windows**.
+3. Unzip it into the SketchUp SDK folder (*Open the SketchUp SDK folder*), or *Choose the SDK folder…* where you
+   unzipped it (or set `POSTTERRA_SKETCHUP_SDK`).
+
+Then *Import 3D model…* opens `.skp` files (faces inside groups and components too, with materials and textures; inches
+become metres) and *Export 3D model…* saves them (one group per surface, its material and texture, the edges between
+flat neighbouring triangles softened so walls and roofs look like single faces). Trying a `.skp` file before the SDK
+is there opens the same set-up window.
 
 ## Limits
 

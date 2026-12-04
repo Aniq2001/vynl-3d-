@@ -4364,6 +4364,31 @@ def selftest(screenshot: str) -> int:
     assert len(prj.models) == 1 and len(prj.buildings) == 2 and prj.layer("Context") is not None
     print(f"export: {', '.join(export_formats())} · project with models and layers saved and opened again")
 
+    # maps and GIS: place the design, then Google Earth, File Geodatabase and Scene Layer Package
+    try:
+        import pyproj  # noqa: F401
+        has_pyproj = True
+    except ImportError:
+        has_pyproj = False
+    if has_pyproj:
+        dlg = win.location_dialog()
+        dlg.by_lat_lon.setChecked(True)
+        dlg.lat.setValue(52.37)
+        dlg.lon.setValue(4.89)
+        win.apply_location_dialog(dlg)
+        dlg.deleteLater()
+        assert "52.370000" in win.location_label.text()
+        win.export_map(".kmz", str(tmp / "map.kmz"))
+        win.export_map(".slpk", str(tmp / "map.slpk"))
+        assert (tmp / "map.kmz").stat().st_size > 0 and (tmp / "map.slpk").stat().st_size > 0
+        try:
+            import pyogrio  # noqa: F401
+            win.export_map(".gdb", str(tmp / "map.gdb"))
+            assert (tmp / "map.gdb").is_dir()
+        except ImportError:
+            pass
+        print("maps: location set, KMZ, SLPK and GDB written")
+
     # erase everything with the command (one Undo brings both kinds back)
     win._select_everything()
     typed("e")

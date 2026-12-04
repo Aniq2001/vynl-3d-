@@ -5,7 +5,7 @@ clouds, `.bin` scans, CloudCompare / Cloud Mapper outline files, OBJ meshes) and
 turn a scan into a whole **3D model in one click** (roofs, colours, ground and trees; fixed rules, no AI), draw
 buildings with push/pull tools or typed commands and exact coordinates, **shape any face** like SketchUp (draw on it,
 split it with a line, offset it, push/pull it, raise an edge into a gable), **import and export 3D models** (OBJ, STL,
-PLY, glTF/GLB, OFF, 3MF, Collada, and SketchUp `.skp` with Trimble's free SDK), put the design **on the map** (Google
+PLY, glTF/GLB, OFF, 3MF, Collada, and SketchUp `.skp`: 2021 and newer built in), put the design **on the map** (Google
 Earth KMZ, Esri File Geodatabase, Scene Layer Package), keep things on **layers**, and decorate them with **stickers
 and textures** that wrap round the buildings like vinyl.
 Its tools are made from scratch to work in a familiar way; no code or files come from SketchUp or AutoCAD.
@@ -39,15 +39,19 @@ the page's secret token, and only does the fixed jobs listed above. It stops whe
 ## The window
 
 ```
-☰  PostTerra SketchMapper  file │ ✓ Start ─ ✓ Model ─ ③ Stickers ─ ④ Export │ ↶ ↷  Design|Present  ☾  Export
+☰  PostTerra SketchMapper  file                                        │ ↶ ↷  Design|Present  ☾  Export
 tool │ step panel        │ 3D | Plan + 3D | 3 views  Scenes +  Fit Show ▾│ Scene
 rail │ (changes with     │ ┌ Plan ─────┐┌ 3D ───────────────────────┐ │ Selected sticker /
      │  the step)        │ └───────────┘└────────────── status chip ─┘ │ building / Drawing /
- Sun │ Next: … →         │ wall bar · command line · SNAP GRID ORTHO OSNAP │ Sun and shadows
+ Sun │ ← Back  Next: … → │ wall bar · command line · SNAP GRID ORTHO OSNAP │ Sun and shadows
 ```
 
-* **Top bar**: **☰** opens the menus (File, Edit, Tools, View, Help); every shortcut works without opening it. Then
-  the steps, **Undo / Redo**, the **Design | Present** switch, the **theme** button and **Export** (jumps to step 4).
+* **Top bar**: **☰** (or **Ctrl+K**) opens the **menu panel**: a search box across the top, the sections (File, Edit,
+  Workflow, Tools, View, Help) down the left, and the chosen section's commands on the right with their icons and
+  shortcuts; on/off settings are switches, one-of-several choices have a dot, and File starts with big **New, Open,
+  Save, Import** tiles. Type to search every command, ↑ ↓ and **Enter** to run one, **Esc** to close. Every shortcut
+  works without opening it. Then **Undo / Redo**, the **Design | Present** switch, the **theme** button and
+  **Export** (jumps to step 4).
 * **Left**: the tool rail and the step panel. **Centre**: the views, the wall bar and the **command line**.
   **Right**: the Scene list and the properties of whatever is selected.
 * The rail is compact: icons only, with each tool's name and key in its tooltip. ☰ View → **Tool names on the rail**
@@ -57,8 +61,8 @@ rail │ (changes with     │ ┌ Plan ─────┐┌ 3D ─────
 
 ## Steps
 
-The steps across the top choose what the step panel shows. A step gets a tick once it has something in it, and you
-can visit them in any order. Each page ends with a hint card and a **Next: … →** button.
+The steps choose what the step panel shows. Each page ends with a hint card, a **← back** button to the step before
+and a **Next: … →** button; ☰ **Workflow** (or **Alt+1 … Alt+4**) goes straight to any step, in any order.
 
 | Step | What you do |
 |---|---|
@@ -230,18 +234,24 @@ Scene Layer Package* with no warnings.
 
 ## SketchUp files (.skp)
 
-SketchUp's file format is closed: the only way to read and write it is Trimble's free **SketchUp C SDK**, which can't
-be shipped with this app. ☰ File → **SketchUp files (.skp)…** shows how to set it up:
+**Files from SketchUp 2021 and newer open straight away**: *Import 3D model…* (or drag the file in) reads them with the
+built-in reader (`skp_native.py`): every face, holes too, inside groups and components with their placement (moved,
+turned, scaled or mirrored), hidden ones left out, coloured by their material (a textured material comes in as its
+colour); inches become metres. A large model takes a while: a 244 MB church with 5 million triangles opens in about
+15 seconds.
+
+Files from SketchUp 2020 or older, and **saving** `.skp` files, need Trimble's free **SketchUp C SDK**, which can't be
+shipped with this app (with it set up, it also reads the newer files, textures included). ☰ File → **SketchUp files
+(.skp)…** shows how to set it up:
 
 1. *Open the SDK page* (https://extensions.sketchup.com/sketchup-sdk) and sign in with a Trimble ID.
 2. Download the **SketchUp C API SDK for Windows**.
 3. Unzip it into the SketchUp SDK folder (*Open the SketchUp SDK folder*), or *Choose the SDK folder…* where you
    unzipped it (or set `POSTTERRA_SKETCHUP_SDK`).
 
-Then *Import 3D model…* opens `.skp` files (faces inside groups and components too, with materials and textures; inches
-become metres) and *Export 3D model…* saves them (one group per surface, its material and texture, the edges between
-flat neighbouring triangles softened so walls and roofs look like single faces). Trying a `.skp` file before the SDK
-is there opens the same set-up window.
+Then *Import 3D model…* opens every `.skp` file (with textures) and *Export 3D model…* saves them (one group per
+surface, its material and texture, the edges between flat neighbouring triangles softened so walls and roofs look like
+single faces). Opening an older `.skp` file before the SDK is there opens the same set-up window.
 
 ## Limits
 
@@ -251,7 +261,8 @@ is there opens the same set-up window.
   and very fine detail (statues, railings) is left out or becomes a simple block.
 * Running object snaps look at building footprints and the outline of each model's box, on the ground.
 * Shadows fall on the ground only. Sun times are local solar time (12:00 = sun highest), north is +Y.
-* STL, PLY, OFF and 3MF keep colours but not textures; OBJ, GLB/glTF and Collada keep textures.
+* STL, PLY, OFF and 3MF keep colours but not textures; OBJ, GLB/glTF and Collada keep textures. SketchUp files read
+  without the SDK come in with colours, not textures.
 * Opening a scan starts a new design (Import 3D model adds to the current one). Wrapping works on building walls;
   stickers on a roof or on an imported model are projected flat.
 
@@ -291,8 +302,9 @@ without Rust installed. Set `POSTTERRA_NO_RUST=1` to compare with the NumPy vers
 
 Code (in the `postterra_sketchmapper` package): `cad.py` (typed coordinates, commands, object snaps) ·
 `project.py` (scene, models, layers, undo, save/open) · `loaders.py` / `export.py` (3D model formats) ·
-`outlines.py` (building blocks) · `solid.py` (buildings made of faces: push/pull, draw on, split, offset) ·
+`skp_native.py` (SketchUp 2021+ reader) · `outlines.py` (building blocks) · `solid.py` (buildings made of faces: push/pull, draw on, split, offset) ·
 `automodel.py` (scan → 3D model) · `modeling.py` (push/pull, picking, sun) · `texturing.py` (stickers, tiling) ·
 `handles.py` (sticker handles) · `gui.py` + `ui/` (the window; `ui/cadtools.py` is the command line, snaps, models
-and layers; `ui/facetools.py` the face tools and Auto 3D model) · `launcher.py` + `launcher.html` (the launcher page) · `tools/autosync.py` (GitHub auto-sync; extra GitHub
+and layers; `ui/facetools.py` the face tools and Auto 3D model; `ui/menupanel.py` the ☰ menu panel) · `launcher.py`
++ `launcher.html` (the launcher page) · `tools/autosync.py` (GitHub auto-sync; extra GitHub
 copies: `git config --add autosync.mirror <remote>`).

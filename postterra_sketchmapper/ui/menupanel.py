@@ -29,8 +29,8 @@ ACTION_ICONS = (
     ("sketchup files", "cube"), ("add a sample model", "cube"), ("try the demo scan", "player-play"),
     ("save screenshot", "camera"), ("quit", "logout"), ("undo", "arrow-back-up"), ("redo", "arrow-forward-up"),
     ("delete", "trash"), ("auto 3d model", "sparkles"), ("command line", "terminal"), ("list the commands", "terminal"),
-    ("reset view", "focus-2"), ("present", "presentation"), ("plan (top) view", "square"), ("split view", "layout-columns"),
-    ("panels", "layout-columns"), ("toggle points", "eye"), ("toggle edges", "line"), ("clear measurements", "eraser"),
+    ("reset view", "focus-2"), ("present", "presentation"), ("plan (top) view", "square"),
+    ("split view", "layout-columns"), ("panels", "layout-columns"), ("toggle points", "eye"), ("toggle edges", "line"), ("clear measurements", "eraser"),
     ("quick guide", "help-circle"), ("search commands", "search"), ("section plane", "section"),
     ("scenes", "camera"), ("face style", "bucket"),
 )

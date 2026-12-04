@@ -1,8 +1,10 @@
 # PostTerra SketchMapper
 
 A desktop **3D modeller** in the spirit of SketchUp, with **AutoCAD-style drafting**: open **scans** (LAS/LAZ point
-clouds, `.bin` scans, CloudCompare / Cloud Mapper outline files, OBJ meshes) and find their **building outlines**, draw
-buildings with push/pull tools or typed commands and exact coordinates, **import and export 3D models** (OBJ, STL,
+clouds, `.bin` scans, CloudCompare / Cloud Mapper outline files, OBJ meshes) and find their **building outlines**, or
+turn a scan into a whole **3D model in one click** (roofs, colours, ground and trees; fixed rules, no AI), draw
+buildings with push/pull tools or typed commands and exact coordinates, **shape any face** like SketchUp (draw on it,
+split it with a line, offset it, push/pull it, raise an edge into a gable), **import and export 3D models** (OBJ, STL,
 PLY, glTF/GLB, OFF, 3MF, Collada, and SketchUp `.skp` with Trimble's free SDK), put the design **on the map** (Google
 Earth KMZ, Esri File Geodatabase, Scene Layer Package), keep things on **layers**, and decorate them with **stickers
 and textures** that wrap round the buildings like vinyl.
@@ -61,7 +63,7 @@ can visit them in any order. Each page ends with a hint card and a **Next: … �
 | Step | What you do |
 |---|---|
 | **Start** | **New empty scene**, **Open a scan…** (Ctrl+Shift+O: LAS, LAZ, BIN, XYZ, PTS, or a mesh), **Import 3D model…** (Ctrl+I, as many as you like), **Import a DXF drawing…** (AutoCAD: the closed outlines on the layers you tick become buildings, on layers named after the drawing's; outlines inside another are courtyards, a thickness or a roof-over-base pair gives the height, and real-world coordinates are kept for exports), **Open project…**, **Add a sample model**, **Try the demo scan**, or a **recent file**. *Import options ▸*: the up axis and the units the file was drawn in. *Scan options ▸*: the `.bin` layout and how points are drawn (RGB, elevation or LAS class; point size; P shows / hides them). |
-| **Model** | With a scan open: **Find outlines** (its settings under *Advanced ▸*), then **Build 3D blocks**. The selected building (name, height, hide, delete) or model (name, layer, colour, hide, delete). **Layers**: tick = visible, *Locked* stops edits, *New*, *Make current*, *Move here* (moves the selection onto it), *Colour…*, *Delete*. |
+| **Model** | With a scan open: **Auto 3D model (one click)** (see below), or step by step: **Find outlines** (its settings under *Advanced ▸*), then **Build 3D blocks**. The selected building (name, height, hide, delete) or model (name, layer, colour, hide, delete). **Layers**: tick = visible, *Locked* stops edits, *New*, *Make current*, *Move here* (moves the selection onto it), *Colour…*, *Delete*. |
 | **Stickers** | The **sticker library** (below): click a sticker, then a wall or roof. On a building wall it **wraps round corners and over the roof edge** like vinyl (untick *Wrap round corners* in the sticker's panel to stop it at the edge). *Surface material ▸* tiles brick, windows, glass, roof tiles, concrete or your own picture over all buildings or the selected ones. |
 | **Export** | The whole scene as **OBJ, GLB, glTF, STL, PLY, OFF, 3MF**, **Collada (DAE)** or **SketchUp (SKP)**; building **footprints** or **3D outlines** (roof and base rings plus every corner edge from roof to bottom) as **DXF** or **GeoJSON**, in real-world coordinates; **maps and GIS**: Google Earth (**KMZ**), File Geodatabase (**GDB**), Scene Layer Package (**SLPK**); a screenshot; the project (`.ptsm`; older `.vynl` projects still open). |
 
@@ -70,11 +72,13 @@ can visit them in any order. Each page ends with a hint card and a **Next: … �
 | Tool | Key | Use |
 |---|---|---|
 | **Select** | Esc | Click a building, model or sticker (Ctrl+click adds more). A selected sticker gets handles to resize and turn it. Esc also cancels a drawing or a command. |
-| **Rectangle** | R | Click two corners on the ground, or type them: `0,0` then `@12,8`. |
+| **Rectangle** | R | Click two corners on the ground, or type them: `0,0` then `@12,8`. Started on a building's face (a roof, a wall) it draws on that face instead: click the opposite corner or type `width,height`; the rectangle becomes a face of its own. |
 | **Polygon** | L | Click or type the corners (`@10<90` = 10 m at 90°); click the first corner or press Enter to finish. |
 | **Circle** | C | Click the centre, then click or type the radius: a round building of the New height, drawn with *Circle sides* straight sides (Drawing section). |
-| **Push/Pull** | U | Drag a roof up/down to change the height, or a wall out/in. |
-| **Move** | M | Drag the selected buildings and models together. Their stickers come along. |
+| **Line** | D | Click an edge of a face, then another edge of the same face: the line splits the face in two (corners and edge middles snap). |
+| **Offset** | F | Click a face, move inwards and click, or type the distance: a copy of the face's outline inside it (a parapet, a frame, a roof light). |
+| **Push/Pull** | U | Drag a roof up/down to change the height, or a wall out/in. On a shaped building (one with its own faces) it pushes or pulls the face you grab: the faces at right angles to it stretch, the others get new side faces; type the distance after the drag to make it exact. |
+| **Move** | M | Drag the selected buildings and models together. Their stickers come along. Grab an edge of a shaped building instead and it moves that edge up or down: a line across a flat roof raised 2 m makes a gable roof. |
 | **Rotate** | Q | Drag around them to turn them (15° steps while Snap is on). |
 | **Scale** | S | Drag away from or towards the middle to resize (0.1 steps while Snap is on). |
 | **Eraser** | E | Click a building, model, sticker or text label to delete it. |
@@ -119,6 +123,9 @@ and press Enter.
 | MIRROR | MI | two points of the mirror line, keep the originals? |
 | ARRAY | AR | Rectangular (rows, columns, spacing) or Polar (centre, count, angle to fill) |
 | OFFSET | O | grow (+) or shrink (−) a building's walls by a distance |
+| LINE / INSET | LN / IN, F | split a face with a line / offset a face's outline inwards (the Line and Offset tools) |
+| AUTO | AUTO3D | the scan → a 3D model in one click (below) |
+| BLOCK | BLK | turn the selected shaped buildings back into plain blocks (footprint and height) |
 | HEIGHT | H | give the selected buildings an exact height |
 | ERASE | E | delete the selection |
 | CIRCLE / TEXT / SECTION | C / TX / SEC | draw a round building (centre, radius) / add a label / cut the model at a point and direction |
@@ -132,6 +139,42 @@ lengths can have units and sums (`2.5m`, `1200mm`, `3+4.5`).
 **Drafting aids** (buttons on the command bar): **SNAP** F9 (grid step and corners) · **GRID** F7 · **ORTHO** F8 (only
 along X or Y) · **OSNAP** F3: snaps to the **endpoint**, **midpoint**, **centre** and **intersection** of edges and to the
 **perpendicular** from the base point; a green marker shows which.
+
+## Auto 3D model (one click, no AI)
+
+With a scan open (LAS, LAZ, XYZ, PTS, BIN), **Auto 3D model (one click)** on the Model page (or ☰ Tools, or `AUTO`)
+makes the whole model. It uses fixed rules and measurements, so the same scan always gives the same model:
+
+1. **Settings from the scan**: the spacing between points sets the raster cell, the gap filling and how much the
+   outlines are simplified.
+2. **Building outlines**, found as in *Find outlines* with those settings.
+3. **Roofs from the planes in the scan.** Each building is looked at from above, turned to its own main direction. The
+   flat and sloping planes in its roof are found (RANSAC, then least squares), each part of the roof goes to the plane
+   it lies on, and parts too rough for a plane (balustrades, plant rooms) become flat parts at their own height. The
+   parts are outlined together, and where two sloping parts meet the line between them is moved to where their planes
+   cross, so ridges, hips and valleys are straight and meet exactly. Parts at different heights (a tower on a podium,
+   lower aisles beside a nave) get a wall between them, and each building stays one closed model.
+4. **Colours**: each roof gets a picture of its scan points seen from above, the walls the colour of their points.
+5. **Ground and trees**: the terrain as a coloured surface on the *Ground* layer, and a simple tree at every treetop
+   in the vegetation on the *Trees* layer.
+
+The status bar reports what came out (e.g. *1 gable, 1 hip, 2 flat*). The scan points are hidden so the model shows;
+P brings them back. One Ctrl+Z takes the whole model back out, and running it again replaces the ground and trees.
+
+## Shaping faces, like SketchUp
+
+Drawn and automatic buildings can be reshaped face by face. A building gets its own faces as soon as you draw on one
+(a plain block stays a simple footprint-and-height block until then):
+
+* **Rectangle on a face**: start the Rectangle on a roof or a wall; the rectangle becomes a face of its own. Pull it
+  up with Push/Pull for a tower or a chimney, push it in for a recess or a doorway.
+* **Line** (D): from one edge of a face to another, it splits the face. Then **Move** (M) the line up for a pitched
+  roof, or Push/Pull one part.
+* **Offset** (F): a copy of a face's outline inside it; push the ring down or the middle up for a parapet or a frame.
+* **Push/Pull** (U) any face; **Move** (M) any edge. Type a number after the drag to make it exact.
+* Edits that can't work (pushing a face through the one opposite, a line that doesn't cross the face) say why and
+  change nothing. Shaped buildings move, turn, mirror, copy, change height, save and export (OBJ, GLB, SKP, GDB, …)
+  with their faces; their plans and 3D outlines follow the real roof. `BLOCK` turns them back into plain blocks.
 
 ## Scene and properties (right panel)
 
@@ -202,8 +245,10 @@ is there opens the same set-up window.
 
 ## Limits
 
-* Drawn buildings are flat-roofed blocks; imported models can be moved, turned, scaled, mirrored, copied, painted
-  and stickered, but not reshaped.
+* Buildings are 2.5D: every face is on the building's own footprint, no overhangs or bridges. Imported models can be
+  moved, turned, scaled, mirrored, copied, painted and stickered, but not reshaped.
+* Auto 3D model follows the roof as the scan sees it from above; curved roofs (domes, apses) come out as flat faces,
+  and very fine detail (statues, railings) is left out or becomes a simple block.
 * Running object snaps look at building footprints and the outline of each model's box, on the ground.
 * Shadows fall on the ground only. Sun times are local solar time (12:00 = sun highest), north is +Y.
 * STL, PLY, OFF and 3MF keep colours but not textures; OBJ, GLB/glTF and Collada keep textures.
@@ -246,7 +291,8 @@ without Rust installed. Set `POSTTERRA_NO_RUST=1` to compare with the NumPy vers
 
 Code (in the `postterra_sketchmapper` package): `cad.py` (typed coordinates, commands, object snaps) ·
 `project.py` (scene, models, layers, undo, save/open) · `loaders.py` / `export.py` (3D model formats) ·
-`outlines.py` (building blocks) · `modeling.py` (push/pull, picking, sun) · `texturing.py` (stickers, tiling) ·
+`outlines.py` (building blocks) · `solid.py` (buildings made of faces: push/pull, draw on, split, offset) ·
+`automodel.py` (scan → 3D model) · `modeling.py` (push/pull, picking, sun) · `texturing.py` (stickers, tiling) ·
 `handles.py` (sticker handles) · `gui.py` + `ui/` (the window; `ui/cadtools.py` is the command line, snaps, models
-and layers) · `launcher.py` + `launcher.html` (the launcher page) · `tools/autosync.py` (GitHub auto-sync; extra GitHub
+and layers; `ui/facetools.py` the face tools and Auto 3D model) · `launcher.py` + `launcher.html` (the launcher page) · `tools/autosync.py` (GitHub auto-sync; extra GitHub
 copies: `git config --add autosync.mirror <remote>`).

@@ -194,7 +194,17 @@ const SECTIONS = [
   ["File Geodatabase", ["Export → File Geodatabase, GDB…; add the .gdb to a map in ArcGIS Pro or QGIS.", "Export to the same .gdb again."], "Footprints, Buildings3D (3D blocks) and Outlines3D are in the right place with names and heights; the second time it asks before replacing it."],
   ["Scene Layer Package", ["Export → Scene Layer Package, SLPK…; add it to a local scene in ArcGIS Pro, or drag it into ArcGIS Earth."], "The textured buildings, models and stickers show in the right place; clicking one shows its name."],
   ["SketchUp set-up", ["☰ File → SketchUp files (.skp)…; follow the steps to get the SDK with your Trimble ID, then Check again."], "It says the SketchUp SDK was found."],
-  ["SketchUp round trip", ["Export 3D model as SketchUp (*.skp) and open it in SketchUp.", "Import 3D model… the same .skp back."], "SketchUp shows one group per surface with its colours and textures, walls look like single faces; it comes back in at the right size."]]}
+  ["SketchUp round trip", ["Export 3D model as SketchUp (*.skp) and open it in SketchUp.", "Import 3D model… the same .skp back."], "SketchUp shows one group per surface with its colours and textures, walls look like single faces; it comes back in at the right size."]]},
+ {id:"auto3d", name:"Auto 3D model and faces", tests:[
+  ["One click from a scan", ["Open a LAS/LAZ scan of a few buildings (or Try the demo scan).", "Model page → Auto 3D model (one click)."], "In a few seconds the buildings stand there with their roofs, the scan's colours on the roofs, the ground and the trees; the status bar says how many of each roof kind."],
+  ["Pitched roofs", ["Run Auto 3D model on a scan with gable or hip roofs (a house, a church).", "Orbit round the model."], "Ridges are straight and level, hips meet in a point, and the roof slopes match the scan's (P shows the points again to compare)."],
+  ["Steps and towers", ["Run it on a building with parts at different heights (a tower on a podium, a plant room on a flat roof)."], "It is one building with a wall between the high and the low part, not separate blocks floating apart."],
+  ["Undo the whole run", ["After Auto 3D model, press Ctrl+Z once.", "Run Auto 3D model twice in a row."], "One Undo takes all of it back out. Running it again replaces the ground and trees instead of doubling them."],
+  ["Rectangle on a roof", ["Draw a building, then start the Rectangle (R) on its roof and click the opposite corner (or type 3,2).", "Push/Pull (U) the new rectangle up and type 3."], "A 3 m tower stands on the roof; Ctrl+Z twice brings the plain block back."],
+  ["Line, then a gable", ["On another block, Line (D) from the middle of one long roof edge to the middle of the other.", "Move (M): press on that line, drag up, and type 2."], "The roof becomes a gable 2 m high, with the end walls as single pointed faces."],
+  ["Offset and parapet", ["Offset (F) on a flat roof: click the roof and type 0.5.", "Push/Pull the middle face down 1 m."], "A 0.5 m parapet runs round the roof."],
+  ["Impossible edits", ["Push a roof down further than the building is high.", "Draw a Line that ends inside the face."], "A message says why, and nothing changes."],
+  ["Shaped buildings everywhere", ["With a shaped building: move, rotate, mirror and copy it; change its height; save, close and reopen; export OBJ and GDB."], "It keeps its faces through all of it, and the exports show the real roof."]]}
 ];
 
 let n = 0;

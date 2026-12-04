@@ -62,10 +62,11 @@ PROJECT_EXTS = (".ptsm", ".vynl")  # .vynl: projects saved before the rename sti
 MODEL_EXTS = set(model_exts())
 SCAN_EXTS = set(POINT_EXTS)  # point clouds (and CloudCompare / Cloud Mapper .bin) always open as a scan
 _SCAN_GLOBS = " ".join(f"*{e}" for e in sorted(SCAN_EXTS))
-_ALL_GLOBS = " ".join(["*.ptsm", "*.vynl", _SCAN_GLOBS] + [f"*{e}" for e in sorted(MODEL_EXTS)])
-# the Open dialog: projects, scans, and 3D models (which are imported into the scene)
+DRAWING_EXTS = {".dxf"}  # AutoCAD drawings: their closed outlines are imported as buildings
+_ALL_GLOBS = " ".join(["*.ptsm", "*.vynl", _SCAN_GLOBS, "*.dxf"] + [f"*{e}" for e in sorted(MODEL_EXTS)])
+# the Open dialog: projects, scans, drawings and 3D models (both imported into the scene)
 OPEN_FILTER = (f"Everything it opens ({_ALL_GLOBS});;PostTerra SketchMapper project (*.ptsm *.vynl);;"
-               f"Scans: LAS, LAZ, BIN, XYZ, PTS ({_SCAN_GLOBS});;" + model_filter())
+               f"Scans: LAS, LAZ, BIN, XYZ, PTS ({_SCAN_GLOBS});;AutoCAD drawings (*.dxf);;" + model_filter())
 SCAN_FILTER = (f"Scans and meshes ({_SCAN_GLOBS} {' '.join(f'*{e}' for e in sorted(MODEL_EXTS))});;"
                f"Point clouds ({_SCAN_GLOBS});;Meshes ({' '.join(f'*{e}' for e in sorted(MODEL_EXTS))});;All files (*)")
 IMAGE_FILTER = "Images (*.png *.jpg *.jpeg *.bmp *.tif *.tiff *.webp *.gif)"
@@ -864,6 +865,13 @@ class MainWindow(SketchTools, CadTools, MapTools, QtWidgets.QMainWindow):
                         "(Ctrl+Shift+O)")
         scan.clicked.connect(lambda: self.open_scan())
         v.addWidget(scan)
+        dxf = QtWidgets.QPushButton("Import a DXF drawing… (AutoCAD)")
+        dxf.setMinimumHeight(34)
+        dxf.setCursor(Qt.PointingHandCursor)
+        dxf.setToolTip("The closed outlines in an AutoCAD drawing become buildings, on layers named after the "
+                       "drawing's layers")
+        dxf.clicked.connect(lambda: self.import_dxf_dialog())
+        v.addWidget(dxf)
         row = QtWidgets.QHBoxLayout()
         empty = QtWidgets.QPushButton("New empty scene")
         empty.clicked.connect(self.new_scene)
@@ -1351,6 +1359,7 @@ class MainWindow(SketchTools, CadTools, MapTools, QtWidgets.QMainWindow):
         m.addSeparator()
         m.addAction("Open a scan… (LAS, LAZ, BIN, OBJ)", lambda: self.open_scan(), QtGui.QKeySequence("Ctrl+Shift+O"))
         m.addAction("Import 3D model…", lambda: self.import_model_dialog(), QtGui.QKeySequence("Ctrl+I"))
+        m.addAction("Import DXF drawing… (AutoCAD outlines)", lambda: self.import_dxf_dialog())
         m.addAction("Export 3D model…", lambda: self.export_model_dialog(), QtGui.QKeySequence("Ctrl+E"))
         maps = m.addMenu("Export for maps")
         for ext, (text, _filt, _tip) in MAP_FORMATS.items():
@@ -1695,9 +1704,11 @@ class MainWindow(SketchTools, CadTools, MapTools, QtWidgets.QMainWindow):
             return self.open_scan(path)
         if ext in MODEL_EXTS:
             return self.import_model_dialog(path)
+        if ext in DRAWING_EXTS:
+            return self.import_dxf_dialog(path)
         return self.error(f"{APP_NAME} can't open {Path(path).name}. It opens projects (.ptsm), scans "
-                          f"({', '.join(e[1:].upper() for e in sorted(SCAN_EXTS))}) and 3D models "
-                          f"({', '.join(e[1:].upper() for e in sorted(MODEL_EXTS))}).")
+                          f"({', '.join(e[1:].upper() for e in sorted(SCAN_EXTS))}), AutoCAD drawings (DXF) "
+                          f"and 3D models ({', '.join(e[1:].upper() for e in sorted(MODEL_EXTS))}).")
 
     def open_scan(self, path=None):
         """Open a scan as the design's base: a point cloud, a CloudCompare / Cloud Mapper .bin, or a mesh to find
@@ -5073,7 +5084,7 @@ def selftest(screenshot: str) -> int:
     from . import selftest_more
     selftest_more.run(win, {"outlines": tmp / "selftest.ptsm"})  # the demo block, saved as a project
     print(f"more checks: {len(selftest_more.CHECKS)} OK (stickers redraw the plan, courtyard, long names, Present, "
-          "library, plan walls, layouts, Export, Present glass, glass pills, glass hint chip)")
+          "library, plan walls, layouts, Export, Present glass, glass pills, glass hint chip, DXF import)")
     print(f"outputs in {tmp}")
     win.close()
     return 0

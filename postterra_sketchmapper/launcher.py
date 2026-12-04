@@ -51,12 +51,13 @@ NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)  # no console windows pop
 REQUIRED = [("numpy", "numpy"), ("scipy", "scipy"), ("shapely", "shapely"), ("contourpy", "contourpy"),
             ("trimesh", "trimesh"), ("laspy", "laspy"), ("lazrs", "lazrs"), ("PIL", "pillow"),
             ("vtk", "vtk"), ("pyvista", "pyvista"), ("pyvistaqt", "pyvistaqt"), ("PySide6", "PySide6"),
-            ("pyproj", "pyproj"), ("pyogrio", "pyogrio")]  # map formats (KMZ, GDB, SLPK)
+            ("pyproj", "pyproj"), ("pyogrio", "pyogrio"),  # map formats (KMZ, GDB, SLPK)
+            ("ezdxf", "ezdxf")]  # AutoCAD drawings (DXF import)
 
 KINDS = {".las": "LAS point cloud", ".laz": "LAZ point cloud", ".bin": "BIN scan", ".xyz": "XYZ points",
          ".pts": "PTS points", ".ply": "PLY model", ".obj": "OBJ model", ".stl": "STL model", ".glb": "glTF model",
          ".gltf": "glTF model", ".off": "OFF model", ".3mf": "3MF model", ".dae": "Collada model",
-         ".skp": "SketchUp model", ".ptsm": "Project", ".vynl": "Project (older)"}
+         ".skp": "SketchUp model", ".dxf": "AutoCAD drawing", ".ptsm": "Project", ".vynl": "Project (older)"}
 
 DEMOS = {  # kind: (file the demo writers make, title, what it is)
     "las": ("demo.las", "LiDAR scan", "Classified points with trees: open it, then Find outlines"),

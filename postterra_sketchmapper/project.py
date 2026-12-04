@@ -847,6 +847,57 @@ class Project:
         self.models.append(m)
         return m
 
+    def import_dxf(self, drawing, layers=None, unit_scale: float | None = None, height: float = 6.0,
+                   min_area: float = 1.0) -> list[Building]:
+        """Closed outlines of an AutoCAD drawing become buildings (one undo step). See dxf_import for which outlines.
+
+        *drawing* is a path or a dxf_import.DxfDrawing; *layers* the drawing's layers to take (default: those that
+        are on). *unit_scale* is metres per drawing unit (default: what the file says, else metres). Buildings with
+        no height in the drawing are *height* m tall. Each goes on the layer of the same name, made if missing in
+        the drawing's colour. In an empty scene a drawing in real-world coordinates is moved near the origin and
+        the offset kept, so exports are in the drawing's coordinates again."""
+        from . import dxf_import
+
+        if not isinstance(drawing, dxf_import.DxfDrawing):
+            drawing = dxf_import.read_dxf(drawing)
+        name = Path(drawing.path).name
+        scale = _num(unit_scale, "unit scale") if unit_scale is not None else (drawing.unit_scale or 1.0)
+        if scale <= 0:
+            raise ValueError("The unit scale must be more than 0.")
+        h0 = _num(height, "height")
+        if h0 <= 0:
+            raise ValueError("The height must be more than 0.")
+        fps = dxf_import.footprints(drawing, layers, scale, float(min_area))
+        if not fps:
+            raise ValueError(f"{name} has no closed outlines on the chosen layers (open lines, text and "
+                             "dimensions are left out).")
+        self.checkpoint()
+        if not self.buildings and not self.models and self.data is None:
+            x0 = min(fp.polygon.bounds[0] for fp in fps)
+            y0 = min(fp.polygon.bounds[1] for fp in fps)
+            x1 = max(fp.polygon.bounds[2] for fp in fps)
+            y1 = max(fp.polygon.bounds[3] for fp in fps)
+            cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
+            self.offset = np.array([round(cx), round(cy), 0.0]) if max(abs(cx), abs(cy)) > 1000 else np.zeros(3)
+        ox, oy, oz = (float(v) for v in self.offset)
+        next_id = max((b.id for b in self.buildings), default=0) + 1
+        new = []
+        for fp in fps:
+            lay = next((x for x in self.layers if x.name.lower() == fp.layer.lower()), None)
+            if lay is None:
+                info = drawing.layers.get(fp.layer)
+                lay = Layer(fp.layer, tuple(info.color) if info else self._next_layer_color())
+                self.layers.append(lay)
+            poly = orient(affinity.translate(fp.polygon, -ox, -oy), 1.0)
+            c = poly.representative_point()
+            base = self.ground_z((c.x, c.y)) if fp.base_z is None else fp.base_z - oz
+            b = Building(polygon=poly, base_z=base, roof_z=base + (fp.height or h0), id=next_id, layer=lay.name)
+            next_id += 1
+            new.append(b)
+        self.buildings.extend(new)
+        self._rebuild()
+        return new
+
     def remove_models(self, ids):
         """Delete models and the stickers on them (one undo step); models on locked layers stay.
         Like remove_buildings, no ids (or unknown ones) is not an error: nothing happens."""

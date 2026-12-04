@@ -428,7 +428,8 @@ class MainWindow(ComponentTools, TrayPanels, SketchTools, CadTools, MapTools, Fa
         self.view_bar_layout.setContentsMargins(0, 0, 0, 0)
         self.view_bar_layout.setSpacing(2)
         lay.addWidget(self.view_bar)
-        self.plotter = QtInteractor(central)
+        # 4x multisampling: edges look the same as 8x on today's sharp screens, at about two thirds of the GPU time
+        self.plotter = QtInteractor(central, multi_samples=4)
         # PyVista's 3D widget grabs dropped files and can only read plain meshes (a LAS drop silently failed);
         # let drops through to this window, which opens LAS/BIN/OBJ, images and projects.
         self.plotter.interactor.setAcceptDrops(False)
@@ -2071,8 +2072,11 @@ class MainWindow(ComponentTools, TrayPanels, SketchTools, CadTools, MapTools, Fa
         ticks = np.arange(-size / 2, size / 2 + step / 2, step)
         lines = [np.array([[cx + t, cy - size / 2, z + 0.01], [cx + t, cy + size / 2, z + 0.01]]) for t in ticks]
         lines += [np.array([[cx - size / 2, cy + t, z + 0.01], [cx + size / 2, cy + t, z + 0.01]]) for t in ticks]
-        self.plotter.add_mesh(lines_mesh(lines), color=vs.grid, line_width=1, pickable=False, name="grid",
-                              reset_camera=False, lighting=False, opacity=0.6)
+        grid = self.plotter.add_mesh(lines_mesh(lines), color=vs.grid, line_width=1, pickable=False, name="grid",
+                                     reset_camera=False, lighting=False, opacity=0.6)
+        # drawn with the solid things, just after the ground it lies on, still blended at 60 %: a see-through actor
+        # would make VTK peel the whole scene in layers every frame (about half of each frame's time)
+        grid.ForceOpaqueOn()
         if render:
             self.plotter.render()
 

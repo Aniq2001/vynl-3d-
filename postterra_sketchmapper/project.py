@@ -15,6 +15,7 @@ from shapely import affinity, wkt
 from shapely.geometry.polygon import orient
 
 from . import export as exp
+from .geo import GeoFrame, Location
 from .loaders import MODEL_EXTS, MeshModel, MeshPart, OutlineFile, PointCloud, load_file, load_mesh
 from .modeling import edge_geometry, push_pull_polygon, rotate_xy
 from .outlines import (FLOOR, ROOF, WALL, Building, BuildingMesh, GroundModel, OutlineParams, extrude_buildings,
@@ -290,6 +291,7 @@ class Project:
         self.bin_layout = "auto"
         self.data: PointCloud | MeshModel | OutlineFile | None = None
         self.offset = np.zeros(3)
+        self.location = Location()  # where it is on Earth (map formats)
         self.buildings: list[Building] = []
         self.building_mesh: BuildingMesh | None = None
         self.models: list[ModelObject] = []  # imported 3D models
@@ -408,6 +410,8 @@ class Project:
         self.title = ""  # a new file is a new design
         self.up_axis, self.bin_layout = up_axis, bin_layout
         self.offset = np.asarray(self.data.offset, float)
+        epsg = getattr(data, "epsg", None) or getattr(getattr(data, "cloud", None), "epsg", None)
+        self.location = Location(epsg=epsg) if epsg else Location()  # a LAS file that names its system
         self.buildings = []
         self.building_mesh = None
         self._reset_models_and_layers()
@@ -429,6 +433,7 @@ class Project:
         self.source = None
         self.title = ""
         self.offset = np.zeros(3)
+        self.location = Location()
         self.buildings = []
         self.building_mesh = extrude_buildings([])
         self._reset_models_and_layers()
@@ -1381,6 +1386,39 @@ class Project:
         else:
             (exp.export_dxf if dxf else exp.export_geojson)(self.buildings, path, offset=self.offset)
 
+    # ------------------------------------------------------------------ map formats
+    def set_location(self, epsg=None, lat=None, lon=None, elevation: float = 0.0):
+        """Where the design is on Earth: by its coordinate system (EPSG code of the real-world coordinates) or by
+        the latitude / longitude of the drawing's origin. Checked before it is kept."""
+        from .geo import check_epsg, check_lat_lon
+
+        if epsg is not None and str(epsg).strip():
+            self.location = Location(epsg=check_epsg(epsg))
+        else:
+            lat, lon = check_lat_lon(lat, lon)
+            self.location = Location(lat=lat, lon=lon, elevation=float(elevation))
+        return self.location
+
+    def geo_frame(self) -> GeoFrame:
+        return GeoFrame(self.location, self.offset, self.ground_z())
+
+    def export_map(self, path, overwrite: bool = False):
+        """The design for maps and GIS, by *path*'s extension: .kmz (Google Earth), .gdb (Esri File Geodatabase,
+        a folder) or .slpk (Esri Scene Layer Package)."""
+        from . import gis_export, slpk
+
+        ext = Path(path).suffix.lower()
+        if ext not in (".kmz", ".gdb", ".slpk"):
+            raise ValueError("Map formats are .kmz, .gdb and .slpk.")
+        frame = self.geo_frame()
+        if ext == ".kmz":
+            return gis_export.export_kmz(self.scene_objects(), self.buildings, frame, path, self.display_title,
+                                         self.ground_z())
+        if ext == ".slpk":
+            return slpk.export_slpk(self.scene_objects(), frame, path, self.display_title)
+        mesh = self.building_mesh if self.building_mesh is not None else extrude_buildings(self.buildings)
+        return gis_export.export_gdb(path, frame, self.buildings, mesh, self.models, overwrite=overwrite)
+
     # ------------------------------------------------------------------ save / open
     def save(self, path):
         """Save the project (zip, version 3): settings in project.json, images as PNG, each model's geometry
@@ -1392,6 +1430,7 @@ class Project:
             "up_axis": self.up_axis,
             "bin_layout": self.bin_layout,
             "offset": self.offset.tolist(),
+            "location": self.location.to_dict(),
             "outline_params": asdict(self.outline_params),
             "buildings": [{"id": b.id, "wkt": b.polygon.wkt, "base_z": b.base_z, "roof_z": b.roof_z,
                            "top_z": b.top_z, "name": b.name, "layer": b.layer} for b in self.buildings],
@@ -1480,6 +1519,7 @@ class Project:
             prj.up_axis = doc.get("up_axis", "auto")
             prj.bin_layout = doc.get("bin_layout", "auto")
             prj.offset = np.asarray(doc.get("offset", [0, 0, 0]), float)
+            prj.location = Location.from_dict(doc.get("location"))
             prj.outline_params = OutlineParams(**doc.get("outline_params", {}))
             prj.colors = {NAME_KINDS[k]: tuple(v) for k, v in doc.get("colors", {}).items()} or dict(DEFAULT_COLORS)
             prj.buildings = [Building(polygon=wkt.loads(b["wkt"]), base_z=b["base_z"], roof_z=b["roof_z"], id=b["id"],

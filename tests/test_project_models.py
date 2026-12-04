@@ -66,7 +66,7 @@ def full(scene, stl):
 
 
 # ---------------------------------------------------------------- import
-@pytest.mark.parametrize("ext", sorted(MODEL_EXTS))
+@pytest.mark.parametrize("ext", sorted(MODEL_EXTS - {".skp"}))  # SketchUp: tests/test_skp.py
 def test_every_model_format_imports_standing_on_its_base_centre(scene, tmp_path, ext):
     m = scene.import_model(box_file(tmp_path, ext))
 
@@ -415,7 +415,7 @@ def test_export_formats_are_listed_in_order():
         export.export_mesh([], "scene.xyz")
 
 
-@pytest.mark.parametrize("ext", list(export.EXPORT_FORMATS))
+@pytest.mark.parametrize("ext", [e for e in export.EXPORT_FORMATS if e != ".skp"])  # SketchUp: test_skp.py
 def test_export_round_trip(full, tmp_path, ext):
     scene, *_ = full
     objs = scene.scene_objects()

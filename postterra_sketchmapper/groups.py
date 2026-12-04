@@ -32,6 +32,7 @@ class ComponentDef:
     cut_opening: bool = False
     face_camera: bool = False  # always turn to face the camera (about its blue axis)
     shadows_face_sun: bool = True  # with face_camera: cast the shadow as if facing the sun
+    attributes: dict = field(default_factory=dict)  # advanced attributes: price, size, url, type
     content: dict = field(default_factory=dict, repr=False)  # see GroupOps._pack
     signature: str = field(default="", repr=False)  # of the content, to tell when an edit changed it
 

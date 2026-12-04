@@ -31,7 +31,7 @@ class FaceTools:
         if hit is None or hit.get("bid") is None or hit.get("mid") is not None:
             return None
         b = self.project.building(hit["bid"])
-        if b is None:
+        if b is None or not getattr(self, "_loose", lambda _b: True)(b.id):  # shut inside a group
             return None
         s = b.solid if b.solid is not None else Solid.from_prism(b.polygon, b.base_z, b.roof_z)
         f = s.face_at(hit["pos"], hit["normal"], tol=0.1)

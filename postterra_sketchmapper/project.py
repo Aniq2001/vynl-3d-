@@ -323,6 +323,7 @@ class Project(GroupOps):
     def __init__(self):
         self.source: str | None = None
         self.title = ""  # the design's name, shown in Present mode
+        self.description = ""  # a few words about it (Model Info)
         self.up_axis = "auto"
         self.bin_layout = "auto"
         self.data: PointCloud | MeshModel | OutlineFile | None = None
@@ -450,6 +451,7 @@ class Project(GroupOps):
         self.data = data
         self.source = str(Path(path).resolve())
         self.title = ""  # a new file is a new design
+        self.description = ""
         self.up_axis, self.bin_layout = up_axis, bin_layout
         self.offset = np.asarray(self.data.offset, float)
         epsg = getattr(data, "epsg", None) or getattr(getattr(data, "cloud", None), "epsg", None)
@@ -474,6 +476,7 @@ class Project(GroupOps):
         self.data = None
         self.source = None
         self.title = ""
+        self.description = ""
         self.offset = np.zeros(3)
         self.location = Location()
         self.buildings = []
@@ -1550,16 +1553,17 @@ class Project(GroupOps):
         hb, hm = self.hidden_items()
         return set(hidden or ()) | hb, set(hidden_models or ()) | hm
 
-    def model_objects(self, hidden=None, plain: bool = False, hidden_models=None) -> list:
+    def model_objects(self, hidden=None, plain: bool = False, hidden_models=None, scan: bool = True) -> list:
         """Surfaces to draw or export; *hidden* building ids and *hidden_models* model ids are left out (the
         viewer's hide boxes), and so is everything on a hidden layer.
         *plain*: buildings in their plain wall and roof colours, without surface textures (Present mode's Before),
-        models without their paint colour; an imported mesh keeps its own textures."""
+        models without their paint colour; an imported mesh keeps its own textures.
+        *scan*: False leaves out the scan's own mesh (for drawing some of the buildings and models apart)."""
         hidden, hidden_models = self._hidden_sets(hidden, hidden_models)
         if self.building_mesh is not None and len(self.building_mesh.faces):
             out = self._building_mesh_objects(hidden, plain)
         else:
-            out = self._mesh_data_objects(plain)
+            out = self._mesh_data_objects(plain) if scan else []
         for m in self.models:
             if m.id in hidden_models:
                 continue
@@ -1696,6 +1700,7 @@ class Project(GroupOps):
             "version": PROJECT_VERSION,
             "source": self.source,
             "title": self.title,
+            "description": self.description,
             "up_axis": self.up_axis,
             "bin_layout": self.bin_layout,
             "offset": self.offset.tolist(),
@@ -1778,6 +1783,7 @@ class Project(GroupOps):
                 doc["definitions"].append({
                     "name": d.name, "description": d.description, "glue": d.glue, "cut_opening": d.cut_opening,
                     "face_camera": d.face_camera, "shadows_face_sun": d.shadows_face_sun,
+                    "attributes": dict(d.attributes),
                     "content": {"top_buildings": list(c.get("top_buildings", [])),
                                 "top_models": list(c.get("top_models", [])),
                                 "buildings": [_building_row(b) for b in c.get("buildings", [])],
@@ -1807,6 +1813,7 @@ class Project(GroupOps):
                 legacy_model = src
             prj.source = src
             prj.title = str(doc.get("title", "") or "")
+            prj.description = str(doc.get("description", "") or "")
             prj.up_axis = doc.get("up_axis", "auto")
             prj.bin_layout = doc.get("bin_layout", "auto")
             prj.offset = np.asarray(doc.get("offset", [0, 0, 0]), float)
@@ -1866,6 +1873,7 @@ class Project(GroupOps):
                     name=str(d["name"]), description=str(d.get("description", "")), glue=str(d.get("glue", "none")),
                     cut_opening=bool(d.get("cut_opening", False)), face_camera=bool(d.get("face_camera", False)),
                     shadows_face_sun=bool(d.get("shadows_face_sun", True)), content=content,
+                    attributes={str(k): str(v) for k, v in dict(d.get("attributes", {})).items()},
                     signature=content_signature(content)))
             prj._tidy_groups()
             if prj.building_mesh is not None and prj.groups:

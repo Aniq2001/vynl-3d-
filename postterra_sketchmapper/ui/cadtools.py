@@ -652,6 +652,10 @@ class CadTools:
         return bool(self._selected_building_ids() or self.selected_models)
 
     def _select_model(self, mid, toggle=False):
+        group_target = getattr(self, "_group_target", None)
+        gid = group_target("model", mid) if group_target is not None and self.project.groups else None
+        if gid is not None:  # a model in a group: the whole group
+            return self.select_group(gid, toggle)
         if toggle:
             self.selected_models ^= {mid}
         else:
@@ -694,6 +698,8 @@ class CadTools:
         if boxes:
             self.plotter.add_mesh(_lines(boxes), color=self.view_style.highlight, line_width=4, pickable=False,
                                   name="model_highlight", reset_camera=False, lighting=False)
+        if hasattr(self, "render_group_marks"):
+            self.render_group_marks()
         self.plotter.render()
 
     def _items_after_change(self, bids, mids, message=""):

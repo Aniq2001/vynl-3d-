@@ -404,9 +404,11 @@ class SketchTools:
             self.statusBar().showMessage(f"Text '{text}' erased (Ctrl+Z to undo)")
             return True
         hit = self._model_hit(x, y)
-        if hit is not None and hit.get("mid") is not None:
-            return self.delete_items([], [hit["mid"]])
-        if hit is not None and hit.get("bid") is not None:
+        if hit is not None and (hit.get("mid") is not None or hit.get("bid") is not None):
+            if hasattr(self, "_hit_items"):  # a thing in a group: the whole group goes
+                return self.delete_items(*self._hit_items(hit.get("bid"), hit.get("mid")))
+            if hit.get("mid") is not None:
+                return self.delete_items([], [hit["mid"]])
             return self.delete_items([hit["bid"]], [])
         self._hint("Click a building, model, sticker or text label to erase it")
         return False

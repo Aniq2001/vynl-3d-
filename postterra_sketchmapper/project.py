@@ -16,6 +16,7 @@ from shapely.geometry.polygon import orient
 
 from . import export as exp
 from .geo import GeoFrame, Location
+from .groups import ComponentDef, Group, GroupOps, content_signature
 from .loaders import MODEL_EXTS, MeshModel, MeshPart, OutlineFile, PointCloud, load_file, load_mesh
 from .modeling import edge_geometry, push_pull_polygon, rotate_xy
 from .solid import FaceError, Solid
@@ -185,6 +186,17 @@ def _plain(value):
     return value
 
 
+def _building_row(b: Building) -> dict:
+    return {"id": b.id, "wkt": b.polygon.wkt, "base_z": b.base_z, "roof_z": b.roof_z, "top_z": b.top_z,
+            "name": b.name, "layer": b.layer, "solid": None if b.solid is None else b.solid.to_dict()}
+
+
+def _building_from_row(b: dict) -> Building:
+    return Building(polygon=wkt.loads(b["wkt"]), base_z=b["base_z"], roof_z=b["roof_z"], id=b["id"],
+                    top_z=b.get("top_z"), name=b.get("name", ""), layer=str(b.get("layer", DEFAULT_LAYER)),
+                    solid=Solid.from_dict(b["solid"]) if b.get("solid") else None)
+
+
 def _copy_sticker(st: Sticker) -> Sticker:
     return replace(st, center=np.array(st.center, float), normal=np.array(st.normal, float))
 
@@ -307,7 +319,7 @@ def _rgb(rgb) -> tuple:
     return c
 
 
-class Project:
+class Project(GroupOps):
     def __init__(self):
         self.source: str | None = None
         self.title = ""  # the design's name, shown in Present mode
@@ -319,6 +331,8 @@ class Project:
         self.buildings: list[Building] = []
         self.building_mesh: BuildingMesh | None = None
         self.models: list[ModelObject] = []  # imported 3D models
+        self.groups: list[Group] = []  # groups and component copies (groups.py)
+        self.definitions: list[ComponentDef] = []  # components: what their copies share
         self.layers: list[Layer] = [Layer(DEFAULT_LAYER)]  # always includes "0"
         self.current_layer: str = DEFAULT_LAYER  # where new buildings and models go
         self.textures: dict[str, SurfaceTexture] = {}  # surface name -> texture, all buildings
@@ -346,6 +360,8 @@ class Project:
             "layers": [replace(lay) for lay in self.layers],
             "current_layer": self.current_layer,
             "annotations": [dict(a, point=list(a["point"])) for a in self.annotations],
+            "groups": [g.copy() for g in self.groups],
+            "definitions": [replace(d) for d in self.definitions],
         }
 
     def _restore(self, s: dict):
@@ -359,6 +375,8 @@ class Project:
         self.layers = [replace(lay) for lay in s.get("layers", [Layer(DEFAULT_LAYER)])]
         self.current_layer = s.get("current_layer", DEFAULT_LAYER)
         self.annotations = [dict(a, point=list(a["point"])) for a in s.get("annotations", [])]
+        self.groups = [g.copy() for g in s.get("groups", [])]
+        self.definitions = [replace(d) for d in s.get("definitions", [])]
 
     def checkpoint(self):
         """Remember the current state so the next change can be undone."""
@@ -470,6 +488,8 @@ class Project:
 
     def _reset_models_and_layers(self):
         self.models = []
+        self.groups = []
+        self.definitions = []
         self.layers = [Layer(DEFAULT_LAYER)]
         self.current_layer = DEFAULT_LAYER
         self.annotations = []
@@ -533,6 +553,7 @@ class Project:
             v, f = self.data.combined()
             self.buildings = outlines_from_mesh(v, f, method=mesh_method, section_height=section_height,
                                                 regularize=mesh_regularize, angle_tol=p.angle_tol)
+        self._forget_grouped_buildings()
         self.building_textures = {}
         for st in self.stickers:
             if st.model_id is None:
@@ -556,6 +577,7 @@ class Project:
         for b in res.buildings:
             b.layer = self.current_layer
         self.buildings = res.buildings
+        self._forget_grouped_buildings()
         self.building_textures = {}
         for bid, (img, w, h) in res.roof_images.items():
             self.building_textures.setdefault(bid, {})["roof"] = SurfaceTexture(img, w, h, "Scan colours")
@@ -563,6 +585,7 @@ class Project:
             self.building_textures.setdefault(bid, {})["walls"] = SurfaceTexture(
                 np.full((4, 4, 3), rgb, np.uint8), 1.0, 1.0, "Scan colour")
         self.models = [m for m in self.models if not str(m.source).startswith(AUTO_SOURCE)]
+        self._tidy_groups()
         for what, parts, layer_name, colour in (("terrain", [res.terrain] if res.terrain is not None else [],
                                                  "Ground", (150, 160, 120)),
                                                 ("trees", res.trees, "Trees", (70, 130, 60))):
@@ -595,6 +618,7 @@ class Project:
         self.stickers = [st for st in self.stickers if st.building_id not in ids]
         for bid in ids:
             self.building_textures.pop(bid, None)
+        self._tidy_groups()
         if self.building_mesh is not None:
             self._rebuild()
 
@@ -954,6 +978,10 @@ class Project:
         self.checkpoint()
         self.models = [m for m in self.models if m.id not in ids]
         self.stickers = [st for st in self.stickers if st.model_id not in ids]
+        self._tidy_groups()
+        if any(self.definition(g.definition) is not None and self.definition(g.definition).cut_opening
+               for g in self.groups) and self.building_mesh is not None:
+            self._rebuild()
 
     def remove_items(self, bids, mids):
         """Erase buildings and models together, with their stickers (one undo step). Things on locked layers stay."""
@@ -968,6 +996,7 @@ class Project:
         self.stickers = [st for st in self.stickers if st.building_id not in bids and st.model_id not in mids]
         for bid in bids:
             self.building_textures.pop(bid, None)
+        self._tidy_groups()
         if self.building_mesh is not None:
             self._rebuild()
         else:
@@ -1118,8 +1147,12 @@ class Project:
         return self._layer_flag_items(lambda lay: not lay.visible)
 
     def locked_items(self) -> tuple:
-        """(building ids, model ids) on locked layers."""
-        return self._layer_flag_items(lambda lay: lay.locked)
+        """(building ids, model ids) on locked layers or inside locked groups."""
+        lb, lm = self._layer_flag_items(lambda lay: lay.locked)
+        if any(g.locked for g in self.groups):
+            gb, gm = self.locked_group_items()
+            lb, lm = lb | gb, lm | gm
+        return lb, lm
 
     # ------------------------------------------------------------------ move / rotate / scale / mirror / copy
     def _selection(self, bids, mids) -> tuple:
@@ -1145,7 +1178,8 @@ class Project:
                 "models": {m.id: np.array(m.matrix, float) for m in self.models if m.id in mids},
                 "stickers": {i: (np.array(self.stickers[i].center, float), np.array(self.stickers[i].normal, float))
                              for i in mine},
-                "sticker_sizes": {i: (self.stickers[i].width, self.stickers[i].height) for i in mine}}
+                "sticker_sizes": {i: (self.stickers[i].width, self.stickers[i].height) for i in mine},
+                "groups": {gid: np.array(self.group(gid).matrix, float) for gid in self.groups_within(bids, mids)}}
 
     def _pose_bounds(self, base) -> tuple | None:
         """(min xyz, max xyz) of the items in a pose that may move (not locked)."""
@@ -1180,6 +1214,14 @@ class Project:
         for m in self.models:
             if m.id in base.get("models", {}) and m.id not in lm:
                 m.matrix = a @ base["models"][m.id]
+        cutting = False
+        for gid, matrix in base.get("groups", {}).items():
+            g = self.group(gid)
+            if g is not None and not g.locked:
+                g.matrix = a @ matrix
+                d = self.definition(g.definition)
+                cutting = cutting or (d is not None and d.cut_opening)
+        moved_buildings = moved_buildings or (cutting and self.building_mesh is not None)
         sizes = base.get("sticker_sizes", {})
         moved = set()
         for i, (c, n) in base.get("stickers", {}).items():
@@ -1271,6 +1313,7 @@ class Project:
         src_st = [st for st in self.stickers
                   if (st.building_id is not None and st.building_id in bids)
                   or (st.model_id is not None and st.model_id in mids)]
+        full, owners = self.groups_within(bids, mids), self._owner_maps()
         self.checkpoint()
         next_b = max((b.id for b in self.buildings), default=0) + 1
         next_m = self._next_model_id()
@@ -1297,7 +1340,10 @@ class Project:
                 self.stickers.append(replace(st, center=c, normal=n, width=st.width * scale,
                                              height=st.height * scale, building_id=bmap.get(st.building_id),
                                              model_id=mmap.get(st.model_id), decal=None))
-        if new_b:
+            if full or self.groups:
+                self._copy_groups(full, owners, bmap, mmap, a)
+        if new_b or any(self.definition(self.group(g).definition) is not None
+                        and self.definition(self.group(g).definition).cut_opening for g in full):
             self._rebuild()
         else:
             self._refresh_stickers(only=set(range(first_new_sticker, len(self.stickers))))
@@ -1333,8 +1379,17 @@ class Project:
         return self._copy_with(bids, mids, [_rotation_z(step * i, c) for i in range(1, count)])
 
     # ------------------------------------------------------------------ 3D model
+    def _building_mesh_now(self) -> BuildingMesh:
+        """The 3D blocks of the buildings, with the openings that components cut in them."""
+        mesh = extrude_buildings(self.buildings)
+        openings = self.component_openings() if self.groups else []
+        if openings:
+            from .openings import cut_openings
+            mesh = cut_openings(mesh, openings)
+        return mesh
+
     def _rebuild(self):
-        self.building_mesh = extrude_buildings(self.buildings)
+        self.building_mesh = self._building_mesh_now()
         self._refresh_stickers()
         return self.building_mesh
 
@@ -1646,9 +1701,7 @@ class Project:
             "offset": self.offset.tolist(),
             "location": self.location.to_dict(),
             "outline_params": asdict(self.outline_params),
-            "buildings": [{"id": b.id, "wkt": b.polygon.wkt, "base_z": b.base_z, "roof_z": b.roof_z,
-                           "top_z": b.top_z, "name": b.name, "layer": b.layer,
-                           "solid": None if b.solid is None else b.solid.to_dict()} for b in self.buildings],
+            "buildings": [_building_row(b) for b in self.buildings],
             "built_3d": self.building_mesh is not None,
             "colors": {KIND_NAMES[k]: list(v) for k, v in self.colors.items()},
             "textures": {},
@@ -1660,6 +1713,8 @@ class Project:
             "annotations": self.annotations,
             "scenes": self.scenes,
             "models": [],
+            "groups": [g.to_dict() for g in self.groups],
+            "definitions": [],
         }
         with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
             written = {}
@@ -1675,17 +1730,22 @@ class Project:
                 doc["textures"][k] = tex_entry(t)
             for bid, overrides in self.building_textures.items():
                 doc["building_textures"][str(bid)] = {k: tex_entry(t) for k, t in overrides.items()}
-            for i, st in enumerate(self.stickers):
-                fn = f"images/sticker_{i}.png"
-                z.writestr(fn, _png_bytes(st.image))
-                doc["stickers"].append({"name": st.name, "file": fn, "center": st.center.tolist(),
-                                        "normal": st.normal.tolist(), "width": st.width, "height": st.height,
-                                        "rotation": st.rotation, "opacity": st.opacity,
-                                        "two_sided": st.two_sided, "wrap": st.wrap, "building_id": st.building_id,
-                                        "model_id": st.model_id})
+            sticker_files = {}
 
+            def sticker_row(st):
+                if id(st.image) not in sticker_files:
+                    sticker_files[id(st.image)] = f"images/sticker_{len(sticker_files)}.png"
+                    z.writestr(sticker_files[id(st.image)], _png_bytes(st.image))
+                return {"name": st.name, "file": sticker_files[id(st.image)],
+                        "center": np.asarray(st.center, float).tolist(),
+                        "normal": np.asarray(st.normal, float).tolist(), "width": st.width, "height": st.height,
+                        "rotation": st.rotation, "opacity": st.opacity, "two_sided": st.two_sided, "wrap": st.wrap,
+                        "building_id": st.building_id, "model_id": st.model_id}
+
+            doc["stickers"] = [sticker_row(st) for st in self.stickers]
             geometry, images = {}, {}  # copies share their parts: geometry and images are written once
-            for m in self.models:
+
+            def model_row(m):
                 key = tuple(id(p) for p in m.parts)
                 if key not in geometry:
                     fn = f"models/model_{m.id}.npz"
@@ -1708,9 +1768,25 @@ class Project:
                     z.writestr(fn, buf.getvalue())
                     geometry[key] = (fn, parts)
                 fn, parts = geometry[key]
-                doc["models"].append({"id": m.id, "name": m.name, "layer": m.layer, "source": m.source,
-                                      "color": None if m.color is None else list(m.color),
-                                      "matrix": np.asarray(m.matrix, float).tolist(), "file": fn, "parts": parts})
+                return {"id": m.id, "name": m.name, "layer": m.layer, "source": m.source,
+                        "color": None if m.color is None else list(m.color),
+                        "matrix": np.asarray(m.matrix, float).tolist(), "file": fn, "parts": parts}
+
+            doc["models"] = [model_row(m) for m in self.models]
+            for d in self.definitions:
+                c = d.content
+                doc["definitions"].append({
+                    "name": d.name, "description": d.description, "glue": d.glue, "cut_opening": d.cut_opening,
+                    "face_camera": d.face_camera, "shadows_face_sun": d.shadows_face_sun,
+                    "content": {"top_buildings": list(c.get("top_buildings", [])),
+                                "top_models": list(c.get("top_models", [])),
+                                "buildings": [_building_row(b) for b in c.get("buildings", [])],
+                                "models": [model_row(m) for m in c.get("models", [])],
+                                "stickers": [sticker_row(st) for st in c.get("stickers", [])],
+                                "textures": {str(bid): {k: tex_entry(t) for k, t in ov.items()}
+                                             for bid, ov in c.get("textures", {}).items()},
+                                "groups": [dict(r, matrix=np.asarray(r["matrix"], float).tolist())
+                                           for r in c.get("groups", [])]}})
             z.writestr("project.json", json.dumps(doc, indent=1))
 
     @classmethod
@@ -1737,11 +1813,7 @@ class Project:
             prj.location = Location.from_dict(doc.get("location"))
             prj.outline_params = OutlineParams(**doc.get("outline_params", {}))
             prj.colors = {NAME_KINDS[k]: tuple(v) for k, v in doc.get("colors", {}).items()} or dict(DEFAULT_COLORS)
-            prj.buildings = [Building(polygon=wkt.loads(b["wkt"]), base_z=b["base_z"], roof_z=b["roof_z"], id=b["id"],
-                                      top_z=b.get("top_z"), name=b.get("name", ""),
-                                      layer=str(b.get("layer", DEFAULT_LAYER)),
-                                      solid=Solid.from_dict(b["solid"]) if b.get("solid") else None)
-                             for b in doc.get("buildings", [])]
+            prj.buildings = [_building_from_row(b) for b in doc.get("buildings", [])]
             built = doc.get("built_3d") or (version < 3 and bool(src) and legacy_model is None and bool(prj.buildings))
             prj.building_mesh = extrude_buildings(prj.buildings) if built else None
 
@@ -1769,12 +1841,38 @@ class Project:
             prj.scenes = [{"name": str(s["name"]), "camera": _plain(s.get("camera", {}))}
                           for s in doc.get("scenes", [])]
 
+            sticker_images = {}
+
+            def sticker_from(s):
+                if s["file"] not in sticker_images:
+                    sticker_images[s["file"]] = _png_array(z.read(s["file"]))
+                return Sticker(name=s["name"], image=sticker_images[s["file"]], center=np.asarray(s["center"]),
+                               normal=np.asarray(s["normal"]), width=s["width"], height=s["height"],
+                               rotation=s["rotation"], opacity=s["opacity"], two_sided=s.get("two_sided", False),
+                               wrap=s.get("wrap", True), building_id=s.get("building_id"), model_id=s.get("model_id"))
+
+            prj.groups = [Group.from_dict(g) for g in doc.get("groups", [])]
+            for d in doc.get("definitions", []):
+                c = d.get("content", {})
+                content = {"top_buildings": [int(i) for i in c.get("top_buildings", [])],
+                           "top_models": [int(i) for i in c.get("top_models", [])],
+                           "buildings": [_building_from_row(b) for b in c.get("buildings", [])],
+                           "models": prj._models_from(z, c.get("models", [])),
+                           "stickers": [sticker_from(st) for st in c.get("stickers", [])],
+                           "textures": {int(bid): {k: tex_from(t) for k, t in ov.items()}
+                                        for bid, ov in c.get("textures", {}).items()},
+                           "groups": [dict(r, matrix=np.asarray(r["matrix"], float)) for r in c.get("groups", [])]}
+                prj.definitions.append(ComponentDef(
+                    name=str(d["name"]), description=str(d.get("description", "")), glue=str(d.get("glue", "none")),
+                    cut_opening=bool(d.get("cut_opening", False)), face_camera=bool(d.get("face_camera", False)),
+                    shadows_face_sun=bool(d.get("shadows_face_sun", True)), content=content,
+                    signature=content_signature(content)))
+            prj._tidy_groups()
+            if prj.building_mesh is not None and prj.groups:
+                prj.building_mesh = prj._building_mesh_now()
+
             for s in doc.get("stickers", []):
-                st = Sticker(name=s["name"], image=_png_array(z.read(s["file"])), center=np.asarray(s["center"]),
-                             normal=np.asarray(s["normal"]), width=s["width"], height=s["height"],
-                             rotation=s["rotation"], opacity=s["opacity"], two_sided=s.get("two_sided", False),
-                             wrap=s.get("wrap", True),
-                             building_id=s.get("building_id"), model_id=s.get("model_id"))
+                st = sticker_from(s)
                 if legacy_model is not None and st.building_id is None and st.model_id is None:
                     st.model_id = prj._model_at(st.center)
                 prj.stickers.append(st)

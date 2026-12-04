@@ -80,7 +80,7 @@ class LibraryPanel(QtWidgets.QWidget):
         self._chips = Segmented(CHIPS)
         self._chips.setObjectName("Chips")
         self._chips.layout().setContentsMargins(0, 0, 0, 0)
-        self._chips.layout().setSpacing(4)
+        self._chips.layout().setSpacing(3)  # all five chips fit the Workflow panel at its narrowest
         self._chips.changed.connect(lambda *_: self.refresh())
         lay.addWidget(self._chips)
 

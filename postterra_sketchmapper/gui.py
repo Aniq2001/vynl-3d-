@@ -2648,7 +2648,7 @@ class MainWindow(ComponentTools, TrayPanels, SketchTools, CadTools, MapTools, Fa
         self._sync_side_buttons()
 
     # ------------------------------------------------------------------ fold the side panels away
-    PANEL_WIDTHS = {"left": 280, "right": 256}  # default widths; each panel can be dragged wider or narrower
+    PANEL_WIDTHS = {"left": 0, "right": 256}  # left: as narrow as its pages allow; both can be dragged wider
 
     def _panel_docks(self):
         return [d for d in (self.dock, self.scene_dock, getattr(self, "tray_dock", None)) if d is not None]
@@ -2711,11 +2711,14 @@ class MainWindow(ComponentTools, TrayPanels, SketchTools, CadTools, MapTools, Fa
         """Narrow side panels, kept as they were left: each side open or folded, and its width."""
         self._folded = {}
         self._panel_widths = dict(self.PANEL_WIDTHS)
+        need = self._workflow_need()
+        self.dock.setMinimumWidth(need)  # every step page fits: no sideways scrolling, no cut-off buttons
+        self._panel_widths["left"] = need
         saved = store.panel_layout()
         for side in ("left", "right"):
             w = saved[f"{side}_width"]
             if w:
-                self._panel_widths[side] = min(max(w, 200), 640)
+                self._panel_widths[side] = min(max(w, need if side == "left" else 220), 640)
         for side in ("left", "right"):
             docks = [d for d in self._side_docks(side) if d.isVisibleTo(self)]
             if docks:
@@ -2729,6 +2732,12 @@ class MainWindow(ComponentTools, TrayPanels, SketchTools, CadTools, MapTools, Fa
                 self._fold_side(side)
         self.top_bar.add_panel_toggles(self.side_panel_actions["left"], self.side_panel_actions["right"])
         self._sync_side_buttons()
+
+    def _workflow_need(self) -> int:
+        """The narrowest the Workflow panel can be with every step page still fitting beside its scroll bar."""
+        widest = max(self.tabs.widget(i).widget().minimumSizeHint().width() for i in range(self.tabs.count()))
+        bar = self.tabs.widget(0).verticalScrollBar().sizeHint().width()
+        return widest + bar + 10  # + the glass sheet's margins and edge
 
     def _save_panel_layout(self):
         if self.is_presenting:  # Present hides the panels for a while; keep what the design view had

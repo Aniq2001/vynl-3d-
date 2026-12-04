@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import sys
 
+import shiboken6
 from PySide6 import QtCore, QtWidgets
 from PySide6.QtCore import Qt
 
@@ -98,6 +99,24 @@ def animate(target: QtCore.QObject, prop: bytes, end, ms: int = 380, curve: QtCo
     return anim
 
 
+def running(target: QtCore.QObject, prop: bytes) -> QtCore.QPropertyAnimation | None:
+    """The glide of *target*'s *prop* still under way, or None. Forgets one Qt has already deleted."""
+    anims = getattr(target, "_motion_anims", None)
+    anim = anims.get(prop) if anims else None
+    if anim is not None and not shiboken6.isValid(anim):
+        anims.pop(prop, None)
+        return None
+    return anim
+
+
+def stop(target: QtCore.QObject, prop: bytes) -> None:
+    """Stop the glide of *target*'s *prop*, if any (Qt then deletes it, so it is forgotten first)."""
+    anims = getattr(target, "_motion_anims", None)
+    anim = anims.pop(prop, None) if anims else None
+    if anim is not None and shiboken6.isValid(anim):
+        anim.stop()
+
+
 def fade_in(widget: QtWidgets.QWidget, ms: int = 260, rise: int = 0) -> None:
     """Fade *widget* in (and lift it by *rise* pixels on the way); the fade effect is removed when it is done."""
     if not enabled() or not widget.isVisible():
@@ -166,9 +185,7 @@ class SlidingPill(QtCore.QObject):
         if b is None:
             self.widget.hide()
             return
-        running = getattr(self.widget, "_motion_anims", {}).get(b"geometry")
-        if running is not None:
-            running.stop()
+        stop(self.widget, b"geometry")
         self.widget.setGeometry(b.geometry())
         self.widget.show()
         self.widget.lower()
@@ -179,7 +196,7 @@ class SlidingPill(QtCore.QObject):
         if e.type() in (QtCore.QEvent.Resize, QtCore.QEvent.Move, QtCore.QEvent.Show, QtCore.QEvent.Hide,
                         QtCore.QEvent.LayoutRequest):
             b = self._checked()
-            moving = getattr(self.widget, "_motion_anims", {}).get(b"geometry") is not None
+            moving = running(self.widget, b"geometry") is not None
             if b is not self._current or not moving:
                 QtCore.QTimer.singleShot(0, self.snap if b is self._current or b is None else self.slide)
         return False

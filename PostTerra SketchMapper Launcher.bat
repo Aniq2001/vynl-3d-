@@ -9,4 +9,4 @@ if %errorlevel%==0 (
     python -m postterra_sketchmapper.launcher %*
     if errorlevel 1 pause
 )
-popd
+

@@ -37,6 +37,7 @@ from .texturing import PRESETS, load_image, preset_texture, text_image
 from .ui import motion, store
 from .ui import theme as th
 from .ui.library_panel import LibraryPanel
+from .ui.redraw import one_redraw
 from .ui.rightpanel import RightPanel, visible_sections
 from .ui.toolrail import ToolRail
 from .ui.topbar import TopBar
@@ -447,7 +448,7 @@ class MainWindow(SketchTools, CadTools, QtWidgets.QMainWindow):
         self._build_view_bar()
         self._init_cad()
         self._init_sketch()
-        self.resizeDocks([self.dock, self.scene_dock], [290, 260], Qt.Horizontal)
+        self.resizeDocks([self.dock, self.scene_dock], [320, 270], Qt.Horizontal)
         self.set_theme(self.theme_name)
 
     # ------------------------------------------------------------------ Present mode
@@ -797,7 +798,7 @@ class MainWindow(SketchTools, CadTools, QtWidgets.QMainWindow):
         dock = QtWidgets.QDockWidget("Workflow", self)
         dock.setFeatures(QtWidgets.QDockWidget.DockWidgetMovable | QtWidgets.QDockWidget.DockWidgetFloatable)
         dock.setWidget(_glass_sheet(dock, self.tabs))
-        dock.setMinimumWidth(280)
+        dock.setMinimumWidth(300)
         self.addDockWidget(Qt.LeftDockWidgetArea, dock)  # the step panel sits on the left
         self.dock = dock
 
@@ -819,8 +820,8 @@ class MainWindow(SketchTools, CadTools, QtWidgets.QMainWindow):
 
     @staticmethod
     def _label(text):
-        lbl = QtWidgets.QLabel(text)
-        lbl.setStyleSheet("font-weight: 600; margin-top: 6px;")
+        lbl = QtWidgets.QLabel(text, wordWrap=True)
+        lbl.setStyleSheet("font-weight: 600; margin-top: 4px;")
         return lbl
 
     def _page_end(self, v, i, next_name=None):
@@ -881,7 +882,7 @@ class MainWindow(SketchTools, CadTools, QtWidgets.QMainWindow):
         self.recent_list.setMaximumHeight(150)
         self.recent_list.setToolTip("Click a file to open it again")
         self.recent_list.itemClicked.connect(self._open_recent)
-        self.recent_empty = QtWidgets.QLabel("Projects, scans and models you open appear here.")
+        self.recent_empty = QtWidgets.QLabel("Projects, scans and models you open appear here.", wordWrap=True)
         self.recent_empty.setProperty("muted", True)
         v.addWidget(self.recent_list)
         v.addWidget(self.recent_empty)
@@ -1834,12 +1835,14 @@ class MainWindow(SketchTools, CadTools, QtWidgets.QMainWindow):
         self._cad_model_changed()
 
     def render_ground(self, render=True):
-        """Ground plane + 5 m grid under the model (hidden while scan points are shown)."""
-        for name in ("ground", "grid"):
-            self.plotter.remove_actor(name, render=False)
+        """Ground plane + 5 m grid under the model (hidden while scan points are shown). Rebuilt only when its size,
+        place or colours change: most edits leave it as it is."""
         prj = self.project
         points_visible = self.points_actor is not None and self.show_points.isChecked()
         if not self.show_ground.isChecked() or points_visible:
+            for name in ("ground", "grid"):
+                self.plotter.remove_actor(name, render=False)
+            self._ground_key = None
             if render:
                 self.plotter.render()
             return
@@ -1857,8 +1860,17 @@ class MainWindow(SketchTools, CadTools, QtWidgets.QMainWindow):
         cx, cy = round(cx / step) * step, round(cy / step) * step
         size = np.ceil(size / (2 * step)) * 2 * step
         z = prj.ground_z() - 0.02
-        plane = pv.Plane(center=(cx, cy, z), direction=(0, 0, 1), i_size=size, j_size=size)
         vs = self.view_style
+        key = (cx, cy, size, z, vs.ground, vs.grid)
+        same = key == getattr(self, "_ground_key", None)
+        if same and "ground" in self.plotter.actors and "grid" in self.plotter.actors:
+            if render:
+                self.plotter.render()
+            return
+        for name in ("ground", "grid"):
+            self.plotter.remove_actor(name, render=False)
+        self._ground_key = key
+        plane = pv.Plane(center=(cx, cy, z), direction=(0, 0, 1), i_size=size, j_size=size)
         self.plotter.add_mesh(plane, color=vs.ground, ambient=0.35, diffuse=0.7, pickable=False, name="ground",
                               reset_camera=False)
         ticks = np.arange(-size / 2, size / 2 + step / 2, step)
@@ -1870,15 +1882,26 @@ class MainWindow(SketchTools, CadTools, QtWidgets.QMainWindow):
             self.plotter.render()
 
     def _outline_polylines(self, buildings):
+        """Roof and base rings and the corner lines of each building; kept per shape and height, so a drag only
+        works out the lines of the building that moves."""
+        cache = self.__dict__.setdefault("_outline_cache", {})
         polys = []
         for b in buildings:
-            for ring in [b.polygon.exterior, *b.polygon.interiors]:
-                xy = np.asarray(ring.coords)[:, :2]
-                n = len(xy)
-                top = np.column_stack([xy, np.full(n, b.roof_z + 0.08)])
-                bottom = np.column_stack([xy, np.full(n, b.base_z + 0.08)])
-                polys += [top, bottom]
-                polys += [np.vstack([bottom[k], top[k]]) for k in range(n - 1)]
+            key = (b.polygon.wkb, b.base_z, b.roof_z)
+            lines = cache.get(key)
+            if lines is None:
+                lines = []
+                for ring in [b.polygon.exterior, *b.polygon.interiors]:
+                    xy = np.asarray(ring.coords)[:, :2]
+                    n = len(xy)
+                    top = np.column_stack([xy, np.full(n, b.roof_z + 0.08)])
+                    bottom = np.column_stack([xy, np.full(n, b.base_z + 0.08)])
+                    lines += [top, bottom]
+                    lines += [np.vstack([bottom[k], top[k]]) for k in range(n - 1)]
+                if len(cache) > 5000:
+                    cache.clear()
+                cache[key] = lines
+            polys += lines
         return polys
 
     def render_outlines(self):
@@ -2465,7 +2488,7 @@ class MainWindow(SketchTools, CadTools, QtWidgets.QMainWindow):
         dock.setFeatures(QtWidgets.QDockWidget.DockWidgetMovable | QtWidgets.QDockWidget.DockWidgetFloatable
                          | QtWidgets.QDockWidget.DockWidgetClosable)
         dock.setWidget(_glass_sheet(dock, self.right_panel))
-        dock.setMinimumWidth(230)
+        dock.setMinimumWidth(250)
         self.addDockWidget(Qt.RightDockWidgetArea, dock)  # Scene + properties on the right
         self.scene_dock = dock
 
@@ -2490,6 +2513,7 @@ class MainWindow(SketchTools, CadTools, QtWidgets.QMainWindow):
         v.addLayout(head)
         size = QtWidgets.QHBoxLayout()
         for label, box in (("W", self.s_w), ("H", self.s_h)):
+            box.setMinimumWidth(68)  # sticker sizes are short ("4.00 m"); lets the Scene panel stay narrow
             size.addWidget(QtWidgets.QLabel(label))
             size.addWidget(box, 1)
         v.addLayout(size)
@@ -3381,16 +3405,17 @@ class MainWindow(SketchTools, CadTools, QtWidgets.QMainWindow):
         return True
 
     def _after_model_change(self, select=None):
-        self.render_model()
-        self.render_stickers()
-        self._refresh_building_list(select=select)
-        row = self.placed_list.currentRow()
-        self._refresh_placed_list(select=row if 0 <= row < len(self.project.stickers) else None)
-        self.render_outlines()
-        self._sync_enabled()
-        self._update_info()
-        self._refresh_layers()
-        self._model_selection_changed()
+        with one_redraw(self):  # everything below draws the views; once at the end is enough
+            self.render_model()
+            self.render_stickers()
+            self._refresh_building_list(select=select)
+            row = self.placed_list.currentRow()
+            self._refresh_placed_list(select=row if 0 <= row < len(self.project.stickers) else None)
+            self.render_outlines()
+            self._sync_enabled()
+            self._update_info()
+            self._refresh_layers()
+            self._model_selection_changed()
 
     def _cancel_drawing(self):
         self._draw_pts, self._tape_start = [], None
@@ -3622,9 +3647,10 @@ class MainWindow(SketchTools, CadTools, QtWidgets.QMainWindow):
         except ValueError as e:
             self.statusBar().showMessage(str(e))
             return
-        self.render_model()
-        self.render_stickers()
-        self.render_outlines()
+        with one_redraw(self):  # model, stickers and outlines, drawn once
+            self.render_model()
+            self.render_stickers()
+            self.render_outlines()
         self.statusBar().showMessage(msg)
 
     def _begin_item_drag(self, hit):

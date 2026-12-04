@@ -250,7 +250,7 @@ QToolButton[chip="true"] { border: 1px solid $glass_edge; border-radius: 12px; p
     background: $glass_strong; }
 QToolButton[chip="true"]:checked { background: $accent_soft; color: $accent_text; border-color: $glass_edge; }
 #Chips { background: transparent; }
-#Chips QToolButton { border: 1px solid $glass_edge; border-radius: 12px; padding: 2px 11px; color: $text;
+#Chips QToolButton { border: 1px solid $glass_edge; border-radius: 12px; padding: 2px 8px; color: $text;
     background: $glass_strong; }
 #Chips QToolButton:checked { background: $accent_soft; color: $accent_text; border-color: $glass_edge; }
 QPushButton[dashed="true"] { border: 1px dashed $glass_line; background: transparent; }

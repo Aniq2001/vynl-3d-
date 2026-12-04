@@ -47,6 +47,7 @@ from .ui.cadtools import CadTools, export_formats, model_exts, model_filter
 from .ui.maptools import MAP_FORMATS, MapTools
 from .ui.sketchtools import EDGE_STYLES, SketchTools
 from .ui.glass import GlassBackdrop, ViewCorners
+from .ui.viewchip import ViewChip
 from .ui.present import PresentOverlay, present_subtitle
 from .ui.widgets import Fold, HintCard, OkCard, card, elide, repolish
 from .walls import ROOF as ON_ROOF
@@ -463,6 +464,9 @@ class MainWindow(SketchTools, CadTools, MapTools, QtWidgets.QMainWindow):
         self.glass.attach(ov.title_card, 18)
         self.glass.attach(ov.bar, 24)
         self.glass.attach(ov.full_btn, 14)
+        # the hint chip in the 3D view's lower-left corner, on glass read from the strip it can grow into
+        self.view_chip = ViewChip(it.parentWidget())
+        self.glass.attach(self.view_chip, 13, blur_radius=10, area=self.view_chip.slot)
         ov.titleEdited.connect(self._present_title_edited)
         ov.turnToggled.connect(self._set_turning)
         ov.beforeToggled.connect(self.set_before)
@@ -762,12 +766,13 @@ class MainWindow(SketchTools, CadTools, MapTools, QtWidgets.QMainWindow):
         self.order = [self.main_view]
         p.renderer.AddObserver("StartEvent", self._sync_view_props)
         p.renderer.AddObserver("StartEvent", self._wrap_chip)
-        # the status chip: the active tool's hint, or what is selected, in the 3D view's lower-left corner
+        # the status chip: the active tool's hint, or what is selected, in the 3D view's lower-left corner. It is
+        # shown by self.view_chip, a pill of frosted glass over the view; this text actor (not drawn) keeps what it
+        # says, wrapped as the 3D view's own text would be.
         self.status_chip = vtk.vtkTextActor()
         self.status_chip.GetPositionCoordinate().SetCoordinateSystemToViewport()
         self.status_chip.SetPosition(12, 12)
         self.status_chip.PickableOff()
-        p.renderer.AddViewProp(self.status_chip)
         self.picker = vtk.vtkCellPicker()
         self.picker.SetTolerance(0.0005)
         self.picker.PickFromListOn()
@@ -1431,6 +1436,7 @@ class MainWindow(SketchTools, CadTools, MapTools, QtWidgets.QMainWindow):
         self.set_status_chip(text)
 
     def set_status_chip(self, text):
+        self._chip_text = text or ""  # the glass chip shows it as it is
         # the 3D view's fonts only have Latin-1 letters
         text = (text or "").replace("→", ">").replace("…", "...").replace("–", "-").replace("—", "-")
         self._chip_raw = text.encode("latin-1", "replace").decode("latin-1")
@@ -1439,6 +1445,9 @@ class MainWindow(SketchTools, CadTools, MapTools, QtWidgets.QMainWindow):
 
     def _wrap_chip(self, *_):
         """Fit the chip's text to the 3D view's width (re-checked before every frame, as views change size)."""
+        if not getattr(self, "_chip_queued", False):  # the glass chip follows once this frame is drawn
+            self._chip_queued = True
+            QtCore.QTimer.singleShot(0, self._place_view_chip)
         if self.is_presenting:  # Present shows only the design
             if self.status_chip.GetVisibility():
                 self.status_chip.SetVisibility(False)
@@ -1454,6 +1463,32 @@ class MainWindow(SketchTools, CadTools, MapTools, QtWidgets.QMainWindow):
         self.status_chip.SetInput(shown)
         self.status_chip.SetVisibility(bool(lines))
         return True
+
+    def _place_view_chip(self):
+        """Keep the glass hint chip in the 3D view's lower-left corner (the middle view of three), saying what the
+        status chip says; hidden in Present. Runs just after a frame is drawn."""
+        self._chip_queued = False
+        chip = getattr(self, "view_chip", None)
+        if chip is None:
+            return
+        if self.is_presenting:
+            if chip.isVisible():
+                chip.show_text("")
+            return
+        g = self.plotter.interactor.geometry()
+        vp = self.main_view.renderer.GetViewport()
+        left, right = g.left() + round(vp[0] * g.width()), g.left() + round(vp[2] * g.width())
+        area = QtCore.QRect(left, g.top(), right - left, g.height())
+        chip.set_area(area, reserve_right=round(0.14 * area.width()) + 4)  # the axes in the lower-right corner
+        chip.show_text(getattr(self, "_chip_text", ""))
+        if not chip.isVisible():
+            return
+        # a chip that just appeared or grew past the glass read behind it needs one more frame to read it again
+        slot, covered = QtCore.QRectF(chip.slot()), self.glass.covered(chip)
+        stale = covered is None or not covered.adjusted(-1, -1, 1, 1).contains(slot)
+        if stale and getattr(self, "_chip_read_for", None) != slot:
+            self._chip_read_for = slot
+            self.plotter.render()
 
     def _style_chip(self):
         vs, pal = self.view_style, th.PALETTES[self.theme_name]
@@ -5038,7 +5073,7 @@ def selftest(screenshot: str) -> int:
     from . import selftest_more
     selftest_more.run(win, {"outlines": tmp / "selftest.ptsm"})  # the demo block, saved as a project
     print(f"more checks: {len(selftest_more.CHECKS)} OK (stickers redraw the plan, courtyard, long names, Present, "
-          "library, plan walls, layouts, Export, Present glass, glass pills)")
+          "library, plan walls, layouts, Export, Present glass, glass pills, glass hint chip)")
     print(f"outputs in {tmp}")
     win.close()
     return 0

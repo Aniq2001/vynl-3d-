@@ -1,6 +1,7 @@
 """Light and dark themes: colours, the Qt stylesheet, 3D view colours and tinted Tabler icons."""
 from __future__ import annotations
 
+import hashlib
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
@@ -146,8 +147,12 @@ QWidget { color: $text; font-family: "Segoe UI"; font-size: 9pt; }
 QMainWindow { background: transparent; }
 QDialog { background: $panel; }
 QMainWindow::separator { background: transparent; width: 8px; height: 8px; }
-QDockWidget { color: $text; }
+QDockWidget { color: $text; titlebar-close-icon: url($icon_close); titlebar-normal-icon: url($icon_float); }
 QDockWidget::title { background: transparent; padding: 6px 12px 2px 12px; text-align: left; font-weight: 600; }
+QDockWidget::close-button, QDockWidget::float-button { border: none; background: transparent; border-radius: 4px;
+    padding: 0px; }
+QDockWidget::close-button:hover, QDockWidget::float-button:hover { background: $glass_hover; }
+QDockWidget::close-button:pressed, QDockWidget::float-button:pressed { background: $glass_strong; }
 #GlassSheet { background: $glass; border: 1px solid $glass_edge; border-radius: 16px; }
 QDockWidget[floating="true"] #GlassSheet { background: $panel; border-radius: 0px; }
 QScrollArea { background: transparent; border: none; }
@@ -202,10 +207,14 @@ QComboBox QAbstractItemView { background: $bg; border: 1px solid $line; selectio
 QGroupBox { border: 1px solid $glass_edge; border-radius: 12px; margin-top: 14px; padding: 8px 6px 4px 6px;
     background: $glass; }
 QGroupBox::title { subcontrol-origin: margin; left: 10px; padding: 0 4px; color: $text; font-weight: 600; }
-QTreeWidget, QListWidget { background: transparent; border: none; outline: 0; }
+QTreeWidget, QListWidget { background: transparent; border: none; outline: 0; show-decoration-selected: 0; }
 QTreeWidget::item, QListWidget::item { padding: 2px 4px; border-radius: 7px; }
 QTreeWidget::item:hover, QListWidget::item:hover { background: $glass_hover; }
 QTreeWidget::item:selected, QListWidget::item:selected { background: $accent_soft; color: $accent_text; }
+QTreeWidget::item:first { border-top-right-radius: 0px; border-bottom-right-radius: 0px; }
+QTreeWidget::item:last { border-top-left-radius: 0px; border-bottom-left-radius: 0px; }
+QTreeWidget::item:middle { border-radius: 0px; }
+QTreeView::branch, QTreeView::branch:selected { background: transparent; }
 QHeaderView::section { background: transparent; border: none; border-bottom: 1px solid $glass_line; padding: 4px;
     color: $muted; }
 QMenu { background: $bg; border: 1px solid $line; border-radius: 10px; padding: 6px; }
@@ -243,6 +252,8 @@ QToolButton[pilled="true"]:checked { background: transparent; border-color: tran
 #Segmented QToolButton:checked { background: transparent; color: $text; font-weight: 600; }
 #GlassPill { background: $glass_strong; border: 1px solid $glass_edge; border-radius: 9px; }
 #GlassPill[accent="true"] { background: $accent_soft; border-color: $glass_edge; border-radius: 12px; }
+#StepBar #GlassPill { border-radius: 14px; }
+#ViewChip { background: transparent; color: $text; }
 QToolButton[step="true"] { color: $muted; padding: 4px 6px; }
 QToolButton[step="true"][state="current"] { color: $accent_text; font-weight: 600; background: transparent; }
 QToolButton[step="true"][state="done"] { color: $text; background: transparent; }
@@ -287,22 +298,38 @@ def _icon_dir() -> Path:
     return path
 
 
+# the lines of each small stylesheet icon, on a 32 x 32 grid
+CONTROL_STROKES = {
+    "down": (((7, 12), (16, 21), (25, 12)),),
+    "up": (((7, 20), (16, 11), (25, 20)),),
+    "check": (((7, 17), (13, 23), (25, 9)),),
+    # a panel's title buttons: Qt draws these at most 10 px wide, so they fill the grid with a heavier line
+    "close": (((6, 6), (26, 26)), ((26, 6), (6, 26))),
+    "float": (((11, 9), (11, 5), (27, 5), (27, 21), (23, 21)), ((5, 11), (21, 11), (21, 27), (5, 27), (5, 11))),
+}
+CONTROL_PEN = {"close": 5.0, "float": 4.5}  # line width on the 32 grid (4 for the others)
+
+
 @lru_cache(maxsize=32)
 def control_icon(kind: str, color: str) -> str:
-    """A small PNG for the stylesheet ("up", "down" chevrons or a "check" tick) in *color*; its path, with forward
-    slashes as url() wants. Drawn with lines, so it works before any window exists."""
-    path = _icon_dir() / f"{kind}-{color.lstrip('#').lower()}.png"
+    """A small PNG for the stylesheet in *color* (one of CONTROL_STROKES: chevrons, a tick, a panel's close and
+    pop-out marks); its path, with forward slashes as url() wants. Drawn with lines, so it works before any window
+    exists."""
+    strokes, width = CONTROL_STROKES[kind], CONTROL_PEN.get(kind, 4.0)
+    drawing = hashlib.md5(repr((strokes, width)).encode()).hexdigest()[:8]  # a new drawing never reuses an old file
+    path = _icon_dir() / f"{kind}-{color.lstrip('#').lower()}-{drawing}.png"
     if not path.exists():
         img = QtGui.QImage(32, 32, QtGui.QImage.Format_ARGB32_Premultiplied)
         img.fill(0)
         p = QtGui.QPainter(img)
         p.setRenderHint(QtGui.QPainter.Antialiasing)
-        pen = QtGui.QPen(QtGui.QColor(color), 4.0, QtCore.Qt.SolidLine, QtCore.Qt.RoundCap, QtCore.Qt.RoundJoin)
+        pen = QtGui.QPen(QtGui.QColor(color), width, QtCore.Qt.SolidLine, QtCore.Qt.RoundCap, QtCore.Qt.RoundJoin)
         p.setPen(pen)
-        points = {"down": ((7, 12), (16, 21), (25, 12)), "up": ((7, 20), (16, 11), (25, 20)),
-                  "check": ((7, 17), (13, 23), (25, 9))}[kind]
-        p.drawPolyline([QtCore.QPointF(x, y) for x, y in points])
-        p.end()
+        try:
+            for points in strokes:
+                p.drawPolyline([QtCore.QPointF(x, y) for x, y in points])
+        finally:
+            p.end()
         img.save(str(path))
     return path.as_posix()
 
@@ -310,7 +337,8 @@ def control_icon(kind: str, color: str) -> str:
 def stylesheet(name: str) -> str:
     p = PALETTES[_name(name)]
     icons = {"icon_down": control_icon("down", p["muted"]), "icon_up": control_icon("up", p["muted"]),
-             "icon_check": control_icon("check", "#ffffff")}
+             "icon_check": control_icon("check", "#ffffff"), "icon_close": control_icon("close", p["muted"]),
+             "icon_float": control_icon("float", p["muted"])}
     return _QSS.substitute(p, **icons)
 
 

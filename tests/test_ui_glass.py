@@ -54,6 +54,18 @@ def test_spin_box_arrows_and_ticks_get_small_drawn_icons():
     assert theme.control_icon("down", "#000000") != down  # one file per colour
 
 
+def test_a_redrawn_icon_gets_a_new_file_so_an_old_drawing_is_never_reused(monkeypatch):
+    before = theme.control_icon("close", "#123456")
+    monkeypatch.setitem(theme.CONTROL_STROKES, "close", (((2, 2), (30, 30)),))
+    theme.control_icon.cache_clear()
+    try:
+        assert theme.control_icon("close", "#123456") != before
+    finally:
+        monkeypatch.undo()
+        theme.control_icon.cache_clear()
+    assert theme.control_icon("close", "#123456") == before
+
+
 def test_menus_and_their_submenus_get_see_through_corners_so_they_can_be_round(qapp):
     from PySide6 import QtWidgets
 
@@ -64,6 +76,22 @@ def test_menus_and_their_submenus_get_see_through_corners_so_they_can_be_round(q
     for m in (menu, sub):
         assert m.testAttribute(QtCore.Qt.WA_TranslucentBackground)
         assert m.windowFlags() & QtCore.Qt.FramelessWindowHint
+
+
+def test_panel_title_buttons_get_drawn_close_and_float_icons():
+    from pathlib import Path
+
+    for kind in ("close", "float"):
+        path = theme.control_icon(kind, "#334455")
+        assert Path(path).exists() and QtGui.QImage(path).width() == 32
+    qss = theme.stylesheet("dark")
+    assert "titlebar-close-icon" in qss and "titlebar-normal-icon" in qss
+
+
+def test_a_selected_row_is_one_rounded_pill_not_a_pill_per_column():
+    qss = theme.stylesheet("light")
+    assert "QTreeWidget::item:first" in qss and "QTreeWidget::item:last" in qss  # square inner ends meet
+    assert "show-decoration-selected: 0" in qss  # no square highlight left of the row
 
 
 def test_a_palette_colour_reads_as_a_qcolor():
@@ -124,6 +152,78 @@ def test_the_glass_painter_frosts_the_inside_and_leaves_the_corners_clear(qapp):
     centre = QtGui.QColor(target.pixel(40, 20))
     assert centre.lightness() > QtGui.QColor("#204080").lightness() + 40  # white frost over the blue scene
     assert centre.blue() >= centre.red()  # but still tinted by what is behind
+
+
+def test_the_glass_painter_can_take_its_picture_from_part_of_a_larger_one(qapp):
+    big = QtGui.QImage(200, 40, QtGui.QImage.Format_RGB32)
+    big.fill(QtGui.QColor("#000000"))
+    for y in range(40):
+        for x in range(100, 200):
+            big.setPixel(x, y, QtGui.QColor("#ff0000").rgb())  # the right half is red
+    target = QtGui.QImage(60, 30, QtGui.QImage.Format_ARGB32_Premultiplied)
+    target.fill(0)
+    p = QtGui.QPainter(target)
+    glass.paint_glass(p, QtCore.QRectF(0, 0, 60, 30), 10, big, big, theme.PALETTES["dark"],
+                      source=QtCore.QRectF(120, 5, 60, 30))
+    p.end()
+    centre = QtGui.QColor(target.pixel(30, 15))
+    assert centre.red() > 2 * centre.green() + 40  # from the red part only, not the whole picture squeezed in
+
+
+class _FakeRenderWindow:
+    """Stands in for VTK's render window: 400 x 200 pixels whose red value is the column (x) number // 2."""
+
+    def __init__(self):
+        self.reads = []
+
+    def AddObserver(self, *_):
+        return 1
+
+    def GetSize(self):
+        return (400, 200)
+
+    def GetPixelData(self, x0, y0, x1, y1, front, arr, right):
+        self.reads.append((x0, y0, x1, y1))
+        w, h = x1 - x0 + 1, y1 - y0 + 1
+        arr.SetNumberOfValues(w * h * 3)
+        for row in range(h):
+            for col in range(w):
+                i = (row * w + col) * 3
+                arr.SetValue(i, (x0 + col) // 2)
+                arr.SetValue(i + 1, 0)
+                arr.SetValue(i + 2, 0)
+
+
+def test_glass_can_read_a_larger_area_so_a_growing_control_stays_frosted(qapp):
+    host = _host(400, 200)
+    chip = _child(host, QtCore.QRect(20, 150, 80, 30))
+    plotter = type("P", (), {"ren_win": _FakeRenderWindow()})()
+    backdrop = glass.GlassBackdrop(plotter, host, lambda: theme.PALETTES["light"])
+    backdrop.attach(chip, 12, area=lambda: QtCore.QRect(0, 120, 400, 80))
+    backdrop._after_render()
+    raw, soft = backdrop.pictures(chip)
+    assert raw is not None and raw.size() == QtCore.QSize(400, 80) and soft.size() == raw.size()
+    assert plotter.ren_win.reads == [(0, 0, 399, 79)]  # the strip along the bottom, rows counted from the bottom
+    assert backdrop.covered(chip) == QtCore.QRectF(0, 120, 400, 80)
+
+
+def _host(w, h):
+    from PySide6 import QtWidgets
+
+    host = QtWidgets.QWidget()
+    host.resize(w, h)
+    host.show()
+    QtWidgets.QApplication.processEvents()
+    return host
+
+
+def _child(host, rect):
+    from PySide6 import QtWidgets
+
+    child = QtWidgets.QLabel("hint", host)
+    child.setGeometry(rect)
+    child.show()
+    return child
 
 
 def test_the_glass_painter_without_a_picture_still_draws_frosted_glass(qapp):

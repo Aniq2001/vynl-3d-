@@ -117,6 +117,12 @@ def stop(target: QtCore.QObject, prop: bytes) -> None:
         anim.stop()
 
 
+def is_running(target: QtCore.QObject, prop: bytes) -> bool:
+    """Whether *target*'s property *prop* is gliding right now."""
+    anim = running(target, prop)
+    return anim is not None and anim.state() == QtCore.QAbstractAnimation.Running
+
+
 def fade_in(widget: QtWidgets.QWidget, ms: int = 260, rise: int = 0) -> None:
     """Fade *widget* in (and lift it by *rise* pixels on the way); the fade effect is removed when it is done."""
     if not enabled() or not widget.isVisible():
@@ -137,11 +143,15 @@ def fade_in(widget: QtWidgets.QWidget, ms: int = 260, rise: int = 0) -> None:
 
 class SlidingPill(QtCore.QObject):
     """A rounded pill of glass ("#GlassPill") under whichever of *buttons* is checked; it slides with a spring when
-    another one is checked and keeps to its button when the layout moves things. Hidden while none is checked."""
+    another one is checked and keeps to its button when the layout moves things. Hidden while none is checked.
 
-    def __init__(self, container: QtWidgets.QWidget, buttons, accent: bool = False):
+    *current*, if given, chooses the button instead (a callable giving one of *buttons*, or None); the owner then
+    calls :meth:`slide` when its choice changes."""
+
+    def __init__(self, container: QtWidgets.QWidget, buttons, accent: bool = False, current=None):
         super().__init__(container)
         self._container = container
+        self._chooser = current
         self._buttons = list(buttons)
         self.widget = QtWidgets.QWidget(container)
         self.widget.setObjectName("GlassPill")
@@ -159,6 +169,9 @@ class SlidingPill(QtCore.QObject):
         self.snap()
 
     def _checked(self):
+        if self._chooser is not None:
+            b = self._chooser()
+            return b if b is not None and b.isVisible() else None
         return next((b for b in self._buttons if b.isChecked() and b.isVisible()), None)
 
     def _toggled(self, on: bool, button=None) -> None:

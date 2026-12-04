@@ -58,23 +58,29 @@ def read_pixels(ren_win, x0: int, y0: int, x1: int, y1: int) -> QtGui.QImage:
 
 
 def paint_glass(painter: QtGui.QPainter, rect: QtCore.QRectF, radius: float, raw: QtGui.QImage | None,
-                blurred: QtGui.QImage | None, palette: dict) -> None:
+                blurred: QtGui.QImage | None, palette: dict, source: QtCore.QRectF | None = None) -> None:
     """Frosted glass in *rect* with rounded corners: *blurred* (what lies behind) inside, tinted and lit from the top,
-    with a fine bright rim; *raw* (the same, sharp) in the corners outside the rounding. Without a picture the glass
-    is drawn nearly opaque, so text on it stays readable."""
+    with a fine bright rim; *raw* (the same, sharp) in the corners outside the rounding. *source* is the part of the
+    two pictures to use (all of them when None). Without a picture the glass is drawn nearly opaque, so text on it
+    stays readable."""
     path = QtGui.QPainterPath()
     path.addRoundedRect(rect, radius, radius)
     light = th.qcolor(palette["backdrop"]).lightness() > 128
     painter.save()
     painter.setRenderHint(QtGui.QPainter.Antialiasing)
     painter.setRenderHint(QtGui.QPainter.SmoothPixmapTransform)
-    target = rect.toAlignedRect()
+    target = QtCore.QRectF(rect.toAlignedRect())
+
+    def draw(img):
+        part = source if source is not None else QtCore.QRectF(img.rect())
+        painter.drawImage(target, img, part)
+
     if raw is not None and not raw.isNull():
-        painter.drawImage(target, raw)
+        draw(raw)
     if blurred is not None and not blurred.isNull():
         painter.save()
         painter.setClipPath(path)
-        painter.drawImage(target, blurred)
+        draw(blurred)
         painter.restore()
         painter.fillPath(path, th.qcolor(palette["glass"]))
     else:
@@ -107,9 +113,14 @@ class GlassBackdrop(QtCore.QObject):
         self.reads = 0  # how many pictures were read (the self-test checks that glass follows the view)
         self._tag = plotter.ren_win.AddObserver("EndEvent", self._after_render)
 
-    def attach(self, widget: QtWidgets.QWidget, radius: float, blur_radius: int = 14) -> None:
-        """Paint *widget*'s background as glass (its own stylesheet background should be transparent)."""
-        self._items[widget] = {"radius": radius, "blur_radius": blur_radius, "raw": None, "blur": None}
+    def attach(self, widget: QtWidgets.QWidget, radius: float, blur_radius: int = 14, area=None) -> None:
+        """Paint *widget*'s background as glass (its own stylesheet background should be transparent).
+
+        *area*, if given, is a callable giving a larger rectangle (in the widget's parent's coordinates) to read behind
+        it: the glass is then cut from that, so it stays right while the widget glides or grows within it between
+        renders."""
+        self._items[widget] = {"radius": radius, "blur_radius": blur_radius, "area": area, "raw": None, "blur": None,
+                               "at": None}
         widget.installEventFilter(self)
 
     def pictures(self, widget: QtWidgets.QWidget):
@@ -117,12 +128,26 @@ class GlassBackdrop(QtCore.QObject):
         item = self._items.get(widget, {})
         return item.get("raw"), item.get("blur")
 
+    def covered(self, widget: QtWidgets.QWidget) -> QtCore.QRectF | None:
+        """Where the pictures of *widget* were read, in its parent's coordinates (None before the first render)."""
+        return self._items.get(widget, {}).get("at")
+
     def eventFilter(self, obj, e):
         if e.type() == QtCore.QEvent.Paint and obj in self._items:
             item = self._items[obj]
+            source = None
+            at = item["at"]
+            if item["area"] is not None and at is not None and item["raw"] is not None and at.width() > 0:
+                scale = item["raw"].width() / at.width()
+                g = QtCore.QRectF(obj.geometry())
+                source = QtCore.QRectF((g.left() - at.left()) * scale, (g.top() - at.top()) * scale,
+                                       g.width() * scale, g.height() * scale)
             p = QtGui.QPainter(obj)
-            paint_glass(p, QtCore.QRectF(obj.rect()), item["radius"], item["raw"], item["blur"], self._palette())
-            p.end()
+            try:
+                paint_glass(p, QtCore.QRectF(obj.rect()), item["radius"], item["raw"], item["blur"], self._palette(),
+                            source)
+            finally:
+                p.end()
         return False
 
     def _after_render(self, *_):
@@ -136,14 +161,19 @@ class GlassBackdrop(QtCore.QObject):
             size = rw.GetSize()
             dpr = self._view.devicePixelRatioF()
             for w in shown:
-                top_left = self._view.mapFromGlobal(w.mapToGlobal(QtCore.QPoint(0, 0)))
-                rr = render_rect(QtCore.QRect(top_left, w.size()), dpr, size)
+                item = self._items[w]
+                parent = w.parentWidget()
+                rect = item["area"]() if item["area"] is not None else w.geometry()
+                offset = self._view.mapFromGlobal(parent.mapToGlobal(QtCore.QPoint(0, 0)))
+                rr = render_rect(rect.translated(offset), dpr, size)
                 if rr is None:
                     continue
                 raw = read_pixels(rw, *rr)
-                item = self._items[w]
+                x0, y0, x1, y1 = rr
                 item["raw"] = raw
                 item["blur"] = blur(raw, int(item["blur_radius"] * dpr))
+                item["at"] = QtCore.QRectF(x0 / dpr - offset.x(), (size[1] - 1 - y1) / dpr - offset.y(),
+                                           (x1 - x0 + 1) / dpr, (y1 - y0 + 1) / dpr)
                 self.reads += 1
                 w.update()
         except Exception:  # never let the look break rendering: fall back to plain frosted panels

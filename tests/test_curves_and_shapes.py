@@ -149,3 +149,18 @@ def test_curve_and_shapes_commands():
     assert cad.resolve_command("cv").name == "curve"
     assert cad.resolve_command("arc").name == "curve"
     assert cad.resolve_command("shp").name == "shapes"
+
+
+# ---------------------------------------------------------------- soft corners (no line at every short side of a curve)
+def test_corner_turns_and_soft_runs():
+    sq = np.asarray(box(0, 0, 4, 4).exterior.coords)
+    assert modeling.corner_turns(sq) == pytest.approx([90, 90, 90, 90])
+    assert modeling.hard_corners(sq).all() and len(modeling.edge_runs(sq)) == 4
+    circle = np.asarray(modeling.regular_polygon((0, 0), 5, 24).exterior.coords)
+    assert not modeling.hard_corners(circle).any()  # 15° folds: soft
+    assert modeling.edge_runs(circle) == [list(range(24))]
+    bowed = modeling.preset_shape("bowed", 10, per_turn=24)
+    ring = np.asarray(bowed.exterior.coords)
+    runs = modeling.edge_runs(ring)
+    assert sorted(len(r) for r in runs)[:3] == [1, 1, 1] and len(runs) == 4  # three straight walls and one curve
+    assert sum(len(r) for r in runs) == len(ring) - 1

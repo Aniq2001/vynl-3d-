@@ -63,7 +63,7 @@ def lonlat_to_world(lon, lat, zoom):
 
 def world_to_lonlat(x, y, zoom):
     w = TILE * 2.0 ** zoom
-    lon = (x / w * 360.0 + 180.0) % 360.0 - 180.0
+    lon = (x / w * 360.0) % 360.0 - 180.0  # the map repeats east-west: any copy gives the same longitude
     lat = math.degrees(math.atan(math.sinh(math.pi - 2.0 * math.pi * y / w)))
     return lon, lat
 

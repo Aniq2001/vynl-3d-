@@ -301,7 +301,7 @@ EXPECTED_COMMANDS = {
     "array": ("ar",), "offset": ("o",), "erase": ("e", "del"), "undo": ("u",), "redo": ("re",),
     "distance": ("di", "dist"), "area": ("aa",), "zoom": ("z",), "layer": ("la",), "import": ("imp", "i"),
     "export": ("exp",), "paint": ("b",), "sticker": ("st",), "ortho": ("or",), "osnap": ("os",),
-    "grid": ("gr",), "select": ("sel",), "circle": ("c", "ci"), "text": ("tx",), "section": ("sec",),
+    "grid": ("gr",), "select": ("sel",), "circle": ("c", "ci"), "curve": ("cv", "arc"), "shapes": ("shp",), "text": ("tx",), "section": ("sec",),
     "scene": ("scn",), "style": ("sty",), "line": ("ln",), "inset": ("in", "f"), "auto": ("auto3d",),
     "block": ("blk",), "group": ("grp",), "component": ("comp",), "explode": ("xp",),
     "help": ("?",), "new": (), "open": (), "save": (),

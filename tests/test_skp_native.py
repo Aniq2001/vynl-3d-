@@ -195,3 +195,79 @@ def test_a_real_sketchup_2024_file_reads(monkeypatch):
     size = v.max(0) - v.min(0)
     assert sum(len(p.faces) for p in m.parts) > 4_000_000
     assert 80 < size[0] < 110 and 30 < size[1] < 50 and 25 < size[2] < 40  # a church, in metres
+
+
+# ---------------------------------------------------------------- where the model is on Earth (Add Location)
+def attribute_dicts(dicts):
+    """Attribute dictionaries as SketchUp keeps them in an ID box: {name: {key: value}}."""
+    def value(v):
+        if isinstance(v, bool):
+            return rec(0x38AA, bytes([v]))
+        if isinstance(v, float):
+            return rec(0x38A9, struct.pack("<d", v))
+        if isinstance(v, int):
+            return rec(0x38A7, struct.pack("<i", v))
+        return rec(0x38AD, v.encode())
+    body = b""
+    for name, items in dicts.items():
+        kv = b"".join(rec(0x36B6, k.encode()) + rec(0x38A4, value(v)) for k, v in items.items())
+        body += rec(0x36B3, rec(0x36B0) + rec(0x36B4, name.encode()) + rec(0x36B5, kv) + rec(0x36B7, bytes(4)))
+    return rec(0x05DD, rec(0x36B1, rec(0x36B2, body)))
+
+
+def with_attributes(entities, key, dicts):
+    """The entities record with *dicts* kept on its owner (the model, or a component definition)."""
+    old = header(key)
+    body = entities[6:]
+    assert body.startswith(old)
+    new = rec(0x07D0, rec(0x05DC, rec(0x05DE, ref(key)) + attribute_dicts(dicts)) + rec(0x07D3, bytes([6])))
+    return rec(0x1388, new + body[len(old):])
+
+
+def geo(lat, lon, uses=True, ground=5.5):
+    return {"GeoReference": {"GeoReferenceNorthAngle": 0.1557, "Latitude": lat, "LocationSource": "Add Location",
+                             "Longitude": lon, "ModelTranslationX": -1.385, "ModelTranslationY": 0.2976,
+                             "ModelTranslationZ": -ground / 0.0254, "UsesGeoReferencing": uses,
+                             "ZValueCentered": True},
+            "temp": {"temp": 0}}
+
+
+def test_the_place_a_sketchup_file_was_given_is_read_from_the_model_not_from_its_components(tmp_path):
+    ids = Ids()
+    part = with_attributes(polygon_entities(ids, 7, [square(0, 0, 50)]), 7, geo(40.0183, -105.2421))  # Boulder
+    model = with_attributes(polygon_entities(ids, 1, [square(0, 0, 100)]), 1, geo(1.55152, 110.35808))
+    path = write_skp(tmp_path / "placed.skp", model, definitions=[("Part", part)])
+    g = skp_native.geo_location(path)
+    assert g["lat"] == pytest.approx(1.55152) and g["lon"] == pytest.approx(110.35808)
+    assert g["elevation"] == pytest.approx(5.5) and g["source"] == "Add Location"
+    assert skp_native.load(path).parts  # the model still reads as before
+    only_part = write_skp(tmp_path / "part.skp", polygon_entities(Ids(), 1, [square(0, 0, 100)]),
+                          definitions=[("Part", part)])
+    assert skp_native.geo_location(only_part) is None
+    unused = write_skp(tmp_path / "unused.skp",
+                       with_attributes(polygon_entities(Ids(), 1, [square(0, 0, 100)]), 1,
+                                       geo(1.55, 110.35, uses=False)))
+    assert skp_native.geo_location(unused) is None
+
+
+def test_importing_a_placed_sketchup_file_puts_the_design_on_earth(tmp_path):
+    pytest.importorskip("pyproj")
+    ids = Ids()
+    model = with_attributes(polygon_entities(ids, 1, [square(0, 0, 100)]), 1, geo(1.55152, 110.35808))
+    path = write_skp(tmp_path / "placed.skp", model)
+    prj = Project()
+    prj.new_scene()
+    m = prj.import_model(path)
+    # the 100-inch square stands centred on the drawing's origin, so SketchUp's origin is 1.27 m south-west
+    lon, lat, h = prj.geo_frame().lonlat([[-1.27, -1.27, 0.0]])[0]
+    assert (lat, lon) == pytest.approx((1.55152, 110.35808), abs=1e-8) and h == pytest.approx(5.5)
+    assert "SketchUp's location" in prj.location_note and m.name == "placed"
+    first = prj.location
+    prj.import_model(path)  # a place already set is kept
+    assert prj.location is first
+
+
+@pytest.mark.skipif(not CHURCH.is_file(), reason="the user's own SketchUp 2024 file is not on this computer")
+def test_the_real_sketchup_file_knows_it_is_in_kuching():
+    g = skp_native.geo_location(CHURCH)
+    assert g["lat"] == pytest.approx(1.55152, abs=1e-5) and g["lon"] == pytest.approx(110.35808, abs=1e-5)

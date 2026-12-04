@@ -154,6 +154,41 @@ def bend_edge(poly: Polygon, ring: int, edge: int, bulge: float, per_turn: int =
     return orient(out, 1.0)
 
 
+def corner_turns(ring) -> np.ndarray:
+    """How far (degrees) the outline turns at each corner of a closed ring (its first point repeated at the end)."""
+    xy = np.asarray(ring, float)[:-1, :2]
+    d_in = xy - np.roll(xy, 1, axis=0)
+    d_out = np.roll(xy, -1, axis=0) - xy
+    turn = np.arctan2(d_out[:, 1], d_out[:, 0]) - np.arctan2(d_in[:, 1], d_in[:, 0])
+    return np.degrees(np.abs((turn + np.pi) % (2 * np.pi) - np.pi))
+
+
+def hard_corners(ring, soft_deg: float = 20.0) -> np.ndarray:
+    """Which corners of a closed ring are real corners: the outline turns by *soft_deg* or more there. The small
+    turns between the short sides of a curve are soft, like SketchUp's softened edges."""
+    return corner_turns(ring) >= float(soft_deg)
+
+
+def edge_runs(ring, soft_deg: float = 20.0) -> list:
+    """The ring's sides (side k runs from corner k to k + 1) in runs that meet at real corners: the many short sides
+    of a curve form one run. A ring without a real corner (a circle) is one run."""
+    hard = hard_corners(ring, soft_deg)
+    n = len(hard)
+    if not hard.any():
+        return [list(range(n))]
+    start = int(np.argmax(hard))
+    runs, cur = [], []
+    for k in range(n):
+        e = (start + k) % n
+        cur.append(e)
+        if hard[(e + 1) % n]:
+            runs.append(cur)
+            cur = []
+    if cur:
+        runs.append(cur)
+    return runs
+
+
 # =========================================================================== ready shapes (the Shapes panel)
 SHAPES = (  # key, name, group
     ("square", "Square", "Basic"), ("rectangle", "Rectangle", "Basic"), ("rounded", "Rounded box", "Basic"),

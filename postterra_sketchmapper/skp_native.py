@@ -36,6 +36,10 @@ T_USE_EDGE, T_USE_REVERSED = 0x0FA1, 0x0FA2
 T_GROUPS, T_INSTANCES, T_INSTANCE, T_TRANSFORM, T_INSTANCE_OF = 0x138C, 0x138D, 0x1964, 0x1966, 0x1967
 T_MAT_TABLE, T_MATERIAL, T_MAT_NAME = (0x30D4, 0x30D5), 0x32C8, 0x32CC
 HIDDEN = 0x01  # bit in the flags of a face, group or component
+# attribute dictionaries (in an entity's ID box): dictionaries > list > dictionary (name, items: key, value)
+T_ATTRIBUTES, T_ATTR_DICTS, T_ATTR_LIST, T_ATTR_DICT = 0x05DD, 0x36B1, 0x36B2, 0x36B3
+T_ATTR_NAME, T_ATTR_ITEMS, T_ATTR_KEY, T_ATTR_VALUE = 0x36B4, 0x36B5, 0x36B6, 0x38A4
+V_INT, V_DOUBLE, V_BOOL, V_STRING = 0x38A7, 0x38A9, 0x38AA, 0x38AD
 
 
 class SkpFormatError(RuntimeError):
@@ -487,6 +491,70 @@ def _assemble(reader, definitions, model, materials):
     for p in parts:
         p.vertices = p.vertices - off
     return parts, off
+
+
+def _attr_value(buf, a, b):
+    for tag, x, y in _records(buf, a, b):
+        raw = bytes(buf[x:y])
+        if tag == V_DOUBLE and len(raw) == 8:
+            return struct.unpack("<d", raw)[0]
+        if tag == V_INT and len(raw) == 4:
+            return struct.unpack("<i", raw)[0]
+        if tag == V_BOOL and len(raw) == 1:
+            return bool(raw[0])
+        if tag == V_STRING:
+            return raw.decode("utf-8", "replace")
+    return None
+
+
+def attribute_dictionaries(buf, a, b) -> dict:
+    """{dictionary name: {key: value}} kept on the entity whose ID box (0x05DC) fills buf[a:b]."""
+    found = {}
+    at = _child(buf, a, b, T_ATTRIBUTES)
+    at = _child(buf, *at, T_ATTR_DICTS) if at else None
+    at = _child(buf, *at, T_ATTR_LIST) if at else None
+    if not at:
+        return found
+    for tag, x, y in _records(buf, *at):
+        if tag != T_ATTR_DICT:
+            continue
+        name, items = _child(buf, x, y, T_ATTR_NAME), _child(buf, x, y, T_ATTR_ITEMS)
+        if name is None:
+            continue
+        values, key = {}, None
+        for t, i, j in _records(buf, *items) if items else ():
+            if t == T_ATTR_KEY:
+                key = bytes(buf[i:j]).decode("utf-8", "replace")
+            elif t == T_ATTR_VALUE and key is not None:
+                values[key] = _attr_value(buf, i, j)
+                key = None
+        found[bytes(buf[name[0]:name[1]]).decode("utf-8", "replace")] = values
+    return found
+
+
+def geo_location(path) -> dict | None:
+    """Where a SketchUp 2021+ file says its model is on Earth (SketchUp's Add Location / Geo-location).
+
+    Returns {"lat", "lon", "elevation", "source"}: the latitude / longitude of SketchUp's origin, and the height
+    above sea level of its ground (z = 0) when the file gives one (else None). Returns None when the model isn't
+    geo-located. Only the model's own GeoReference counts: copies of components keep the place of the file they
+    came from (often SketchUp's Boulder, Colorado placeholder)."""
+    try:
+        with zipfile.ZipFile(path) as z:
+            buf = z.read("model.dat")
+        root = _need(buf, 0, len(buf), T_ROOT)
+        box = _need(buf, *root, T_MODEL, T_ENTITIES, T_HEADER, T_ID_BOX)
+        geo = attribute_dictionaries(buf, *box).get("GeoReference") or {}
+    except (OSError, KeyError, zipfile.BadZipFile, SkpFormatError, struct.error):
+        return None
+    lat, lon = geo.get("Latitude"), geo.get("Longitude")
+    if not geo.get("UsesGeoReferencing") or not isinstance(lat, float) or not isinstance(lon, float):
+        return None
+    if not (-85.0 <= lat <= 85.0 and -180.0 <= lon <= 180.0) or (lat == 0.0 and lon == 0.0):
+        return None
+    z = geo.get("ModelTranslationZ")  # inches; SketchUp moves the model down by its ground height above sea level
+    elevation = -z * INCH if isinstance(z, float) and abs(z * INCH) < 9000.0 else None
+    return {"lat": lat, "lon": lon, "elevation": elevation, "source": str(geo.get("LocationSource") or "")}
 
 
 def load(path):

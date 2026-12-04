@@ -46,6 +46,7 @@ class Building:
     top_z: float | None = None
     name: str = ""  # e.g. the outline's name in a CloudCompare file
     layer: str = "0"  # the layer it is on (Project.layers)
+    solid: object = None  # solid.Solid when it is more than a block (shaped roof, SketchUp-style face edits)
 
     @property
     def height(self) -> float:
@@ -698,11 +699,17 @@ def extrude_buildings(buildings) -> BuildingMesh:
         nonlocal base
         V.append(verts)
         F.append(faces + base)
-        K.append(np.full(len(faces), kind, np.uint8))
+        K.append(np.full(len(faces), kind, np.uint8) if np.isscalar(kind) else np.asarray(kind, np.uint8))
         B.append(np.full(len(faces), bid, np.int32))
         base += len(verts)
 
     for b in buildings:
+        if b.solid is not None:  # faces: sloping and flat tops are roof, faces looking down are floor
+            v, f, owner = b.solid.triangles()
+            if len(f):
+                nz = np.array([b.solid.normal(i)[2] for i in range(len(b.solid.faces))])[owner]
+                add(v, f, np.where(nz > 0.3, ROOF, np.where(nz < -0.7, FLOOR, WALL)), b.id)
+            continue
         poly = orient(b.polygon, 1.0)
         z0, z1 = float(b.base_z), float(b.roof_z)
         for ring in [poly.exterior, *poly.interiors]:

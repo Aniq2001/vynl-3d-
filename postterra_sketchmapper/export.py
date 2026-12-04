@@ -69,6 +69,19 @@ def outline_3d_lines(b, offset=(0, 0, 0)) -> dict:
     and the vertical edge at every corner, from the roof down to the ground. Points are (x, y, z) tuples."""
     ox, oy, oz = (float(o) for o in offset)
     roof_z, base_z = float(b.roof_z) + oz, float(b.base_z) + oz
+    s = getattr(b, "solid", None)
+    if s is not None:  # shaped: every roof face's outline, the footprint, and every other edge above the ground
+        V = s.vertices + np.array([ox, oy, oz])
+        roof_faces = [f for f in range(len(s.faces)) if s.normal(f)[2] > 0.3]
+        roof = [[tuple(map(float, V[i])) for i in s.faces[f][0]] for f in roof_faces]
+        on_roof = {(min(a, c), max(a, c)) for f in roof_faces for loop in s.faces[f]
+                   for a, c in zip(loop, loop[1:] + loop[:1])}
+        zmin = float(V[:, 2].min())
+        base = [[(float(x) + ox, float(y) + oy, base_z) for x, y in np.asarray(r.coords)[:-1, :2]]
+                for r in [b.polygon.exterior, *b.polygon.interiors]]
+        edges = [(tuple(map(float, V[a])), tuple(map(float, V[c]))) for a, c in s.edges()
+                 if (a, c) not in on_roof and not (V[a, 2] - zmin < 1e-6 and V[c, 2] - zmin < 1e-6)]
+        return {"roof": roof, "base": base, "edges": edges}
     roof, base, edges = [], [], []
     for ring in [b.polygon.exterior, *b.polygon.interiors]:
         xy = [(float(x) + ox, float(y) + oy) for x, y in np.asarray(ring.coords)[:-1, :2]]

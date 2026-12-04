@@ -1,4 +1,5 @@
-"""The bar across the top of the window: ☰ menu, file name, steps, undo/redo, Design/Present, theme, Export."""
+"""The bar across the top of the window: ☰ menu, file name, undo/redo, Design/Present, theme, Export (the step
+bar is kept but hidden)."""
 from __future__ import annotations
 
 from PySide6 import QtCore, QtGui, QtWidgets
@@ -166,6 +167,8 @@ class TopBar(QtWidgets.QWidget):
         lay.addWidget(self.file_label)
         lay.addStretch(1)
         lay.addWidget(self.step_bar)
+        self.step_bar.hide()  # taken off the bar on request (2026-12-04): the panel's Workflow list shows the steps;
+        # it still follows them, so step_bar.show() brings it back
         lay.addStretch(1)
         for w in (self.undo_btn, self.redo_btn, self.mode_seg, self.theme_btn, self.export_btn):
             lay.addWidget(w)

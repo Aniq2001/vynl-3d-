@@ -983,8 +983,10 @@ class CadTools:
             model, err = result
             try:
                 if err is not None and type(err).__name__ == "SketchUpUnavailable":
-                    self.show_sketchup_setup(f"Couldn't open {Path(path).name}: the SketchUp SDK is not set up.")
+                    self.statusBar().clearMessage()
+                    self.show_sketchup_setup(f"Couldn't open {Path(path).name}. {err}")
                 elif err is not None:
+                    self.statusBar().clearMessage()
                     self.error(f"Couldn't import {Path(path).name}: {err}")
                 else:
                     self._model_imported(model, path)

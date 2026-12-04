@@ -1653,8 +1653,11 @@ class MainWindow(SketchTools, CadTools, MapTools, FaceTools, QtWidgets.QMainWind
         if on:
             QtWidgets.QApplication.setOverrideCursor(Qt.WaitCursor)
             self.statusBar().showMessage(label)
+            self._busy_label = label
         else:
             QtWidgets.QApplication.restoreOverrideCursor()
+            if self.statusBar().currentMessage() == getattr(self, "_busy_label", None):
+                self.statusBar().clearMessage()  # "Importing…" must not stay once the work is over
 
     def run_task(self, label, fn, on_done):
         if self.synchronous:

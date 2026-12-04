@@ -144,12 +144,12 @@ class CreateComponentDialog(QtWidgets.QDialog):
         f = QtWidgets.QFormLayout(self.adv)
         f.setContentsMargins(8, 0, 0, 0)
         self.price = QtWidgets.QLineEdit(placeholderText="e.g. 120.00")
-        self.size = QtWidgets.QLineEdit(placeholderText="e.g. 1.2 x 0.1 x 2.1 m")
+        self.size_attr = QtWidgets.QLineEdit(placeholderText="e.g. 1.2 x 0.1 x 2.1 m")
         self.url = QtWidgets.QLineEdit(placeholderText="https://")
         self.kind = QtWidgets.QComboBox()
         self.kind.addItems(COMPONENT_TYPES)
         f.addRow("Price", self.price)
-        f.addRow("Size", self.size)
+        f.addRow("Size", self.size_attr)
         f.addRow("URL", self.url)
         f.addRow("Type", self.kind)
         self.adv.hide()
@@ -208,7 +208,7 @@ class CreateComponentDialog(QtWidgets.QDialog):
                 "glue": self.glue.currentData(), "cut_opening": self.cut.isChecked() and self.cut.isEnabled(),
                 "face_camera": self.face_camera.isChecked(), "shadows_face_sun": self.shadows_sun.isChecked(),
                 "axes": self.axes, "replace_selection": self.replace.isChecked(),
-                "attributes": {k: w.text().strip() for k, w in (("price", self.price), ("size", self.size),
+                "attributes": {k: w.text().strip() for k, w in (("price", self.price), ("size", self.size_attr),
                                                                 ("url", self.url))}
                 | {"type": self.kind.currentText()}}
 

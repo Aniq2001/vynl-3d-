@@ -30,8 +30,8 @@ class RightPanel(QtWidgets.QWidget):
         lay.addWidget(tree_box, 1)
         self._inner = QtWidgets.QWidget()
         iv = QtWidgets.QVBoxLayout(self._inner)
-        iv.setContentsMargins(8, 6, 8, 8)
-        iv.setSpacing(8)
+        iv.setContentsMargins(6, 4, 6, 6)
+        iv.setSpacing(6)
         for key in SECTION_ORDER:
             if key in self.sections:
                 iv.addWidget(self.sections[key])

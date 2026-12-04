@@ -160,7 +160,7 @@ class CommandBar(QtWidgets.QWidget):
         mono = QtGui.QFontDatabase.systemFont(QtGui.QFontDatabase.FixedFont)
         mono.setPointSizeF(max(8.5, mono.pointSizeF() - 0.5))
         self.history.setFont(mono)
-        self.history.setFixedHeight(int(QtGui.QFontMetrics(mono).lineSpacing() * 3.6) + 6)
+        self.history.setFixedHeight(int(QtGui.QFontMetrics(mono).lineSpacing() * 2.6) + 6)
         self.history.setFrameShape(QtWidgets.QFrame.NoFrame)
         v.addWidget(self.history)
         row = QtWidgets.QHBoxLayout()

@@ -104,6 +104,17 @@ def set_motion(on: bool) -> None:
     s.sync()
 
 
+def rail_labels() -> bool:
+    """Names under the tool icons (off: icons only, the compact rail)."""
+    return str(settings().value("rail_labels", False)).lower() in ("true", "1")
+
+
+def set_rail_labels(on: bool) -> None:
+    s = settings()
+    s.setValue("rail_labels", bool(on))
+    s.sync()
+
+
 def recent_files() -> list[str]:
     value = settings().value("recent", [])
     if isinstance(value, str):  # QSettings returns a single-item list as a plain string

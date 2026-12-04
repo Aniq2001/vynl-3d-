@@ -86,12 +86,19 @@ def test_top_bar_signals_and_long_file_names(qapp):
     assert top.file_label.text() != long_name and top.file_label.toolTip() == long_name
 
 
-def test_tool_rail_has_one_button_per_action_with_words_under_icons(qapp):
+def test_tool_rail_has_one_button_per_action_compact_with_words_on_request(qapp):
     acts = [QtGui.QAction(t) for t in ("Select", "Rectangle", "Paint")]
     rail = ToolRail([acts[0], acts[1], None, acts[2]], bottom=[QtGui.QAction("Sun")])
     texts = [b.text() for b in rail.buttons()]
     assert texts == ["Select", "Rectangle", "Paint", "Sun"]
+    assert not rail.labels()  # compact by default: icons only, the names are in the tooltips
+    assert all(b.toolButtonStyle() == Qt.ToolButtonIconOnly for b in rail.buttons())
+    compact = rail.sizeHint()
+    rail.set_labels(True)
     assert all(b.toolButtonStyle() == Qt.ToolButtonTextUnderIcon for b in rail.buttons())
+    assert rail.sizeHint().width() > compact.width()  # the words need a wider rail
+    rail.set_labels(False)
+    assert rail.sizeHint() == compact
     acts[1].setCheckable(True)
     rail.buttons()[1].click()
     assert acts[1].isChecked()  # the button drives the real action

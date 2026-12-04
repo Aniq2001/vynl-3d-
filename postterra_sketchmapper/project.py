@@ -1660,16 +1660,17 @@ class Project(GroupOps):
             (exp.export_dxf if dxf else exp.export_geojson)(self.buildings, path, offset=self.offset)
 
     # ------------------------------------------------------------------ map formats
-    def set_location(self, epsg=None, lat=None, lon=None, elevation: float = 0.0):
+    def set_location(self, epsg=None, lat=None, lon=None, elevation: float = 0.0, north: float = 0.0):
         """Where the design is on Earth: by its coordinate system (EPSG code of the real-world coordinates) or by
-        the latitude / longitude of the drawing's origin. Checked before it is kept."""
-        from .geo import check_epsg, check_lat_lon
+        the latitude / longitude of the drawing's origin, turned so its +Y points *north* degrees clockwise from
+        true north. Checked before it is kept."""
+        from .geo import check_epsg, check_lat_lon, norm_north
 
         if epsg is not None and str(epsg).strip():
             self.location = Location(epsg=check_epsg(epsg))
         else:
             lat, lon = check_lat_lon(lat, lon)
-            self.location = Location(lat=lat, lon=lon, elevation=float(elevation))
+            self.location = Location(lat=lat, lon=lon, elevation=float(elevation), north=norm_north(north or 0.0))
         return self.location
 
     def geo_frame(self) -> GeoFrame:

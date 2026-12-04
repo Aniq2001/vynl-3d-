@@ -4,8 +4,9 @@ A design is placed in one of two ways:
 
 * **Coordinate system** (``epsg``): its real-world coordinates (local + the project's offset, as in a scan) are in
   this projected system, e.g. a UTM zone. A LAS file that says its system sets this by itself.
-* **Latitude / longitude** (``lat``, ``lon``): the drawing's origin (0, 0) is at this place, +X points east and +Y
-  north, and the ground is ``elevation`` metres above sea level.
+* **Latitude / longitude** (``lat``, ``lon``): the drawing's origin (0, 0) is at this place, the ground is
+  ``elevation`` metres above sea level, and the drawing's +Y points ``north`` degrees clockwise from true north (0:
+  +X east, +Y north), so a design can be turned to line up with the streets on the map.
 
 Needs pyproj (``pip install pyproj``).
 """
@@ -27,6 +28,7 @@ class Location:
     lat: float | None = None
     lon: float | None = None
     elevation: float = 0.0
+    north: float = 0.0  # latitude / longitude placing: where the drawing's +Y points, degrees clockwise from north
 
     @property
     def is_set(self) -> bool:
@@ -40,7 +42,8 @@ class Location:
                 name = "unknown system"
             return f"EPSG:{self.epsg} ({name})"
         if self.lat is not None and self.lon is not None:
-            return f"{self.lat:.6f}, {self.lon:.6f} · ground {self.elevation:g} m above sea level"
+            turned = f" · turned {self.north:g}°" if self.north else ""
+            return f"{self.lat:.6f}, {self.lon:.6f} · ground {self.elevation:g} m above sea level{turned}"
         return "not set"
 
     def to_dict(self) -> dict | None:
@@ -48,7 +51,10 @@ class Location:
             return None
         if self.epsg is not None:
             return {"epsg": int(self.epsg)}
-        return {"lat": float(self.lat), "lon": float(self.lon), "elevation": float(self.elevation)}
+        d = {"lat": float(self.lat), "lon": float(self.lon), "elevation": float(self.elevation)}
+        if self.north:
+            d["north"] = float(self.north)
+        return d
 
     @classmethod
     def from_dict(cls, d) -> "Location":
@@ -56,7 +62,8 @@ class Location:
             return cls()
         if d.get("epsg") is not None:
             return cls(epsg=int(d["epsg"]))
-        return cls(lat=float(d["lat"]), lon=float(d["lon"]), elevation=float(d.get("elevation", 0.0)))
+        return cls(lat=float(d["lat"]), lon=float(d["lon"]), elevation=float(d.get("elevation", 0.0)),
+                   north=float(d.get("north", 0.0)))
 
 
 def _pyproj():
@@ -99,6 +106,30 @@ def check_lat_lon(lat, lon) -> tuple[float, float]:
     return lat, lon
 
 
+def norm_north(angle) -> float:
+    """A turn in degrees, kept above -180 and at most 180."""
+    a = float(angle) % 360.0
+    return a - 360.0 if a > 180.0 else a
+
+
+def turn_xy(x, y, north: float):
+    """Local x, y as (east, north) metres when the drawing's +Y points *north* degrees clockwise from true north."""
+    if not north:
+        return x, y
+    t = math.radians(north)
+    c, s = math.cos(t), math.sin(t)
+    return x * c + y * s, -x * s + y * c
+
+
+def unturn_xy(e, n, north: float):
+    """The opposite of :func:`turn_xy`: (east, north) metres back to the drawing's x, y."""
+    if not north:
+        return e, n
+    t = math.radians(north)
+    c, s = math.cos(t), math.sin(t)
+    return e * c - n * s, e * s + n * c
+
+
 def utm_epsg(lat: float, lon: float) -> int:
     zone = int((lon + 180.0) // 6.0) % 60 + 1
     return (32600 if lat >= 0 else 32700) + zone
@@ -138,11 +169,13 @@ class GeoFrame:
             self._src = self.crs
             self._shift = self.offset  # local + offset = coordinates in that system
             self._z_shift = float(self.offset[2])
+            self._north = 0.0  # real coordinates: never turned
         else:
             lat, lon = check_lat_lon(location.lat, location.lon)
             self._src = pyproj.CRS.from_proj4(f"+proj=aeqd +lat_0={lat} +lon_0={lon} +x_0=0 +y_0=0 "
                                               "+datum=WGS84 +units=m +no_defs")
             self._shift = np.zeros(3)
+            self._north = float(location.north or 0.0)  # the drawing is turned on the map
             self._z_shift = float(location.elevation) - self.ground_z  # the ground sits at the given elevation
             self.epsg = utm_epsg(lat, lon)
             self.crs = pyproj.CRS.from_epsg(self.epsg)
@@ -150,10 +183,13 @@ class GeoFrame:
         self._to_projected = (None if self._src == self.crs
                               else pyproj.Transformer.from_crs(self._src, self.crs, always_xy=True))
 
+    def _xy(self, p):
+        return turn_xy(p[:, 0] + self._shift[0], p[:, 1] + self._shift[1], self._north)
+
     def projected(self, xyz) -> np.ndarray:
         """(N, 3) coordinates in ``self.crs`` (metres), heights above sea level."""
         p = np.atleast_2d(np.asarray(xyz, float))
-        x, y = p[:, 0] + self._shift[0], p[:, 1] + self._shift[1]
+        x, y = self._xy(p)
         if self._to_projected is not None:
             x, y = self._to_projected.transform(x, y)
         return np.column_stack([x, y, p[:, 2] + self._z_shift])
@@ -161,14 +197,12 @@ class GeoFrame:
     def lonlat(self, xyz) -> np.ndarray:
         """(N, 3): longitude, latitude (degrees, WGS84) and height above sea level (metres)."""
         p = np.atleast_2d(np.asarray(xyz, float))
-        lon, lat = self._to_wgs84.transform(p[:, 0] + self._shift[0], p[:, 1] + self._shift[1])
+        lon, lat = self._to_wgs84.transform(*self._xy(p))
         return np.column_stack([lon, lat, p[:, 2] + self._z_shift])
 
     def north_azimuth(self, xy) -> float:
         """Which way the drawing's +Y points, in degrees clockwise from true north, near *xy*."""
         x, y = float(xy[0]), float(xy[1])
-        a, b = self.lonlat([[x, y, 0.0], [x, y + 100.0, 0.0]])
-        lat0 = math.radians(a[1])
-        d_east = math.radians(b[0] - a[0]) * math.cos(lat0)
-        d_north = math.radians(b[1] - a[1])
-        return math.degrees(math.atan2(d_east, d_north))
+        a, b = self.lonlat([[x, y, 0.0], [x, y + 10.0, 0.0]])
+        azimuth, _back, _dist = _pyproj().Geod(ellps="WGS84").inv(a[0], a[1], b[0], b[1])
+        return float(azimuth)

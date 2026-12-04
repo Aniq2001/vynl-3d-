@@ -122,6 +122,32 @@ def set_sketchup_sdk(folder: str) -> None:
     s.sync()
 
 
+def panel_layout() -> dict:
+    """The side panels as they were left: is each side open, and how wide (0: the app's default width)."""
+    s = settings()
+
+    def flag(key):
+        return str(s.value(key, True)).lower() not in ("false", "0")
+
+    def width(key):
+        try:
+            return max(0, int(s.value(key, 0)))
+        except (TypeError, ValueError):
+            return 0
+
+    return {"left": flag("panels/left_open"), "right": flag("panels/right_open"),
+            "left_width": width("panels/left_width"), "right_width": width("panels/right_width")}
+
+
+def set_panel_layout(left: bool, right: bool, left_width: int, right_width: int) -> None:
+    s = settings()
+    s.setValue("panels/left_open", bool(left))
+    s.setValue("panels/right_open", bool(right))
+    s.setValue("panels/left_width", int(left_width))
+    s.setValue("panels/right_width", int(right_width))
+    s.sync()
+
+
 def recent_files() -> list[str]:
     value = settings().value("recent", [])
     if isinstance(value, str):  # QSettings returns a single-item list as a plain string

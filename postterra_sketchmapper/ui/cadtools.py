@@ -368,7 +368,10 @@ class CadTools:
                 if self._last_cmd:
                     self.run_command(self._last_cmd)
                 return
-            if self.click_mode in ("rect", "poly", "tape") and (text[0] in TYPE_KEYS or self._draw_pts):
+            if self._typed_after_drag(text):  # a number right after a drag makes it exact
+                return
+            drawing = self._draw_pts or getattr(self, "_circle_center", None) is not None
+            if self.click_mode in ("rect", "poly", "tape", "circle") and (text[0] in TYPE_KEYS or drawing):
                 return self._tool_typed(text)
             self.run_command(text)
             return
@@ -467,7 +470,7 @@ class CadTools:
 
     def _cad_mouse_move(self, x, y):
         """Snap marker and the command's rubber band follow the mouse."""
-        drawing = self.click_mode in ("rect", "poly")
+        drawing = self.click_mode in ("rect", "poly", "circle")
         ask = self._ask
         wants_point = ask is not None and ask.kind in ("point", "points", "angle")
         if not (drawing or wants_point):
@@ -479,9 +482,16 @@ class CadTools:
         if g is None:
             return
         self._cursor_xy = np.asarray(g[:2], float)
-        base = ask.base if wants_point else (np.array([*self._draw_pts[-1], g[2]]) if self._draw_pts else None)
+        if wants_point:
+            base = ask.base
+        elif self.click_mode == "circle":
+            c = getattr(self, "_circle_center", None)
+            base = None if c is None else np.array([*c, g[2]])
+        else:
+            base = np.array([*self._draw_pts[-1], g[2]]) if self._draw_pts else None
         xy, snap = self._cad_xy(g[:2], base, (x, y))
         changed = self._show_marker(snap, g[2], (x, y))
+        changed = self._show_axis_guide(base, xy, g[2]) or changed
         if wants_point and ask.base is not None:
             b = np.asarray(ask.base, float)
             a = np.array([xy[0], xy[1], b[2]])
@@ -503,6 +513,7 @@ class CadTools:
     def _cad_xy(self, xy, base=None, screen=None):
         """Where a click at ground point *xy* really goes: object snap, else grid snap, then Ortho from *base*."""
         snap = None
+        self._axis_hit = None
         if self.osnap_on:
             segs, centers = self._snap_geometry()
             if len(segs) or len(centers):
@@ -515,6 +526,9 @@ class CadTools:
             out = np.asarray(self._snap_xy(xy), float)
             if base is not None and self.ortho_on:
                 out = np.array(cad.ortho(tuple(np.asarray(base, float)[:2]), tuple(out)), float)
+            elif base is not None:  # SketchUp-style inference: nearly along X or Y snaps onto that axis
+                locked, self._axis_hit = cad.axis_lock(tuple(np.asarray(base, float)[:2]), tuple(out))
+                out = np.array(locked, float)
         self._snap_hit = snap
         return out, snap
 
@@ -607,7 +621,13 @@ class CadTools:
             base = np.array([*self._draw_pts[-1], self.project.ground_z()])
         elif mode == "tape" and self._tape_start is not None:
             base = np.asarray(self._tape_start, float)
-        self.cmd_bar.log(f"{dict(rect='Rectangle', poly='Polygon', tape='Measure')[mode]}: {text}")
+        self.cmd_bar.log(f"{dict(rect='Rectangle', poly='Polygon', tape='Measure', circle='Circle')[mode]}: {text}")
+        if mode == "circle" and self._circle_center is not None and not any(c in text for c in ",<@"):
+            try:  # a bare number after the centre is the radius
+                return self._circle_radius(cad.parse_length(text))
+            except CadInputError as e:
+                self.cmd_bar.log(str(e))
+                return False
         try:
             p = self._typed_point(text, base)
         except CadInputError as e:
@@ -618,6 +638,8 @@ class CadTools:
             return self._rect_xy(p[:2])
         if mode == "poly":
             return self._poly_xy(p[:2])
+        if mode == "circle":
+            return self._circle_xy(p[:2])
         return self._tape_at(p)
 
     # ------------------------------------------------------------------ selection of buildings and models

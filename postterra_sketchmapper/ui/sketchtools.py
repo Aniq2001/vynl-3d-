@@ -1,0 +1,620 @@
+"""SketchUp-style tools for the main window, made from scratch to work in a familiar way: Circle, Scale, Eraser,
+Text labels, a Section plane, Scenes (saved views with a smooth fly-over), Face styles, and exact values typed
+straight after a Push/Pull, Move, Rotate or Scale drag (like a measurements box).
+
+MainWindow mixes this in (``class MainWindow(SketchTools, CadTools, QMainWindow)``); gui.py calls the hooks.
+"""
+from __future__ import annotations
+
+import math
+
+import numpy as np
+import pyvista as pv
+import vtk
+from PySide6 import QtCore, QtWidgets
+from PySide6.QtCore import Qt
+
+from .. import cad
+from ..cad import CadInputError
+from ..modeling import line_ray_param, regular_polygon
+from .cadtools import _Ask, _lines
+
+FACE_STYLES = (("textured", "Shaded with textures"), ("shaded", "Shaded"), ("mono", "Monochrome"),
+               ("hidden", "Hidden line"), ("wire", "Wireframe"), ("xray", "X-ray"))
+EDGE_STYLES = {"hidden", "wire", "xray"}  # styles that always draw the edges
+SECTION_COLOUR = "#f08c00"
+AXIS_COLOURS = {"x": "#d62828", "y": "#2a9d3c"}
+AXIS_NAMES = {"x": "On Red Axis", "y": "On Green Axis"}
+DRAG_UNITS = {"roof": "height (m)", "wall": "distance (m)", "move": "distance (m)", "rotate": "angle (°)",
+              "scale": "factor"}
+
+
+class SketchTools:
+    """Mixed into MainWindow (see the module docstring)."""
+
+    # ------------------------------------------------------------------ state and setup
+    def _sketch_state(self):
+        if hasattr(self, "face_style"):
+            return
+        self.face_style = "textured"
+        self.section = None  # {"origin", "normal"}: the cut keeps the side the normal points to
+        self.section_on = True
+        self.section_plane_shown = True
+        self._circle_center = None
+        self._last_drag = None  # the last Push/Pull / Move / Rotate / Scale drag, for a typed exact value
+        self._last_drag_undo = -1
+        self._edge_cache = {}
+        self._scene_timer = None
+        self._scene_names = None
+        self._sketch_project = None
+        self._axis_key = None
+
+    def _sketch_drawing_rows(self, form):
+        """Rows for the Drawing section (gui._build_drawing_box calls this)."""
+        self._sketch_state()
+        self.circle_sides = QtWidgets.QSpinBox()
+        self.circle_sides.setRange(6, 96)
+        self.circle_sides.setValue(24)
+        self.circle_sides.setToolTip("How many straight sides the Circle tool uses (like SketchUp, circles are "
+                                     "drawn as polygons)")
+        form.addRow("Circle sides", self.circle_sides)
+
+    def _init_sketch(self):
+        """The scene tabs over the 3D view and the View menu entries (after the rest of the window is built)."""
+        self._sketch_state()
+        bar = QtWidgets.QWidget()
+        bar.setObjectName("ScenesBar")
+        bar.setAttribute(Qt.WA_StyledBackground, True)
+        lay = QtWidgets.QHBoxLayout(bar)
+        lay.setContentsMargins(8, 2, 8, 2)
+        lay.setSpacing(4)
+        title = QtWidgets.QLabel("Scenes")
+        title.setProperty("muted", True)
+        lay.addWidget(title)
+        self._scene_buttons = QtWidgets.QHBoxLayout()
+        self._scene_buttons.setSpacing(4)
+        lay.addLayout(self._scene_buttons)
+        add = QtWidgets.QToolButton(text="+")
+        add.setToolTip("Save the current view as a scene (SCENE)")
+        add.setCursor(Qt.PointingHandCursor)
+        add.clicked.connect(self.add_scene_now)
+        lay.addWidget(add)
+        lay.addStretch(1)
+        self.scenes_bar = bar
+        self._central_layout.insertWidget(1, bar)
+        self._refresh_scenes_bar(force=True)
+
+        view = next((a.menu() for a in self.main_menu.actions()
+                     if a.menu() is not None and a.text().replace("&", "") == "View"), None)
+        if view is None:
+            return
+        styles = view.addMenu("Face style")
+        group = QtGui_ActionGroup(self)
+        self.face_style_actions = {}
+        for key, label in FACE_STYLES:
+            act = styles.addAction(label)
+            act.setCheckable(True)
+            act.setChecked(key == self.face_style)
+            act.triggered.connect(lambda _=False, k=key: self.set_face_style(k))
+            group.addAction(act)
+            self.face_style_actions[key] = act
+        scenes = view.addMenu("Scenes")
+        scenes.addAction("Add a scene (this view)", self.add_scene_now)
+        prev_act = scenes.addAction("Previous scene", lambda: self.step_scene(-1))
+        next_act = scenes.addAction("Next scene", lambda: self.step_scene(1))
+        prev_act.setShortcut("PgUp")
+        next_act.setShortcut("PgDown")
+        self.addAction(prev_act)
+        self.addAction(next_act)
+        section = view.addMenu("Section plane")
+        self.section_cut_act = section.addAction("Show the cut")
+        self.section_cut_act.setCheckable(True)
+        self.section_cut_act.setChecked(True)
+        self.section_cut_act.toggled.connect(self._set_section_on)
+        self.section_plane_act = section.addAction("Show the section plane")
+        self.section_plane_act.setCheckable(True)
+        self.section_plane_act.setChecked(True)
+        self.section_plane_act.toggled.connect(self._set_section_plane_shown)
+        section.addAction("Remove the section plane", self.clear_section)
+
+    # ------------------------------------------------------------------ face styles
+    def set_face_style(self, key):
+        if key not in dict(FACE_STYLES):
+            raise ValueError(f"Unknown face style {key!r}")
+        self.face_style = key
+        act = getattr(self, "face_style_actions", {}).get(key)
+        if act is not None and not act.isChecked():
+            act.setChecked(True)
+        self.render_model()
+        self.render_outlines()
+        self.statusBar().showMessage(f"Face style: {dict(FACE_STYLES)[key]}")
+
+    def _style_colour(self, o):
+        """The colour a surface is drawn in for the current face style (textured surfaces too, outside Textured)."""
+        if self.face_style == "mono":
+            return (0.93, 0.93, 0.92)
+        if self.face_style == "hidden":
+            return (1.0, 1.0, 1.0)
+        if o.image is not None and o.uv is not None and (o.color is None or tuple(o.color) == (255, 255, 255)):
+            img = np.asarray(o.image)[..., :3].reshape(-1, 3)
+            return tuple(img.mean(axis=0) / 255.0)  # the picture's average colour
+        return tuple(np.array(o.color if o.color is not None else (200, 200, 200)) / 255.0)
+
+    def _style_actor(self, actor):
+        if self.face_style == "wire":
+            actor.GetProperty().SetOpacity(0.02)  # almost invisible, but clicks still find it
+        elif self.face_style == "xray":
+            actor.GetProperty().SetOpacity(0.45)
+
+    def _edge_colour_hex(self, default):
+        if self.face_style in ("hidden", "wire"):
+            return "#e6e8eb" if self.theme_name == "dark" else "#1f2328"
+        return default
+
+    def _render_style_edges(self):
+        """Model edges (where faces fold by more than 30°) for Hidden line, Wireframe and X-ray."""
+        self.plotter.remove_actor("style_edges", render=False)
+        if self.face_style not in EDGE_STYLES:
+            return
+        hb, hm = self._hidden_now()
+        polys = []
+        for m in getattr(self.project, "models", []):
+            if m.id in hm or m.id in self.hidden_models:
+                continue
+            key = (m.id, m.matrix.tobytes())
+            if key not in self._edge_cache:
+                v, f = m.world_mesh()
+                if not len(f):
+                    continue
+                mesh = pv.PolyData(v, np.column_stack([np.full(len(f), 3), f]).ravel())
+                self._edge_cache[key] = mesh.extract_feature_edges(feature_angle=30, boundary_edges=True,
+                                                                   non_manifold_edges=False, manifold_edges=False)
+            polys.append(self._edge_cache[key])
+        polys = [p for p in polys if p.n_points]
+        if polys:
+            edges = polys[0].merge(polys[1:]) if len(polys) > 1 else polys[0]
+            colour = self._edge_colour_hex(self.view_style.outline)
+            self.plotter.add_mesh(edges, color=colour, line_width=1.5, pickable=False, name="style_edges",
+                                  reset_camera=False, lighting=False)
+
+    def _sketch_after_render(self):
+        """render_model() calls this: edges for the face style, the section cut, text labels and the scene tabs."""
+        if self._sketch_project is not self.project:  # another design: its own scenes, no section
+            self._sketch_project = self.project
+            self.section = None
+            self._circle_center = None
+            self._last_drag = None
+            self._edge_cache = {}
+            self.plotter.remove_actor("section_plane", render=False)
+            self.plotter.remove_actor("section_fill", render=False)
+        self._render_style_edges()
+        self.render_annotations(render=False)
+        self._apply_section()
+        if hasattr(self, "scenes_bar"):
+            self._refresh_scenes_bar()
+
+    # ------------------------------------------------------------------ section plane
+    def set_section(self, origin, normal):
+        n = np.asarray(normal, float)
+        n = n / max(np.linalg.norm(n), 1e-12)
+        self.section = {"origin": np.asarray(origin, float), "normal": n}
+        self._apply_section()
+        self._draw_section_plane()
+        self.plotter.render()
+
+    def clear_section(self):
+        self.section = None
+        self._apply_section()
+        self._draw_section_plane()
+        self.plotter.render()
+        self.statusBar().showMessage("Section plane removed")
+
+    def _set_section_on(self, on):
+        self.section_on = bool(on)
+        self._apply_section()
+        self.plotter.render()
+
+    def _set_section_plane_shown(self, on):
+        self.section_plane_shown = bool(on)
+        self._draw_section_plane()
+        self.plotter.render()
+
+    def _apply_section(self):
+        """Cut every model surface, sticker, edge and point with the section plane (or take the cut away)."""
+        plane = None
+        if self.section is not None and self.section_on:
+            plane = vtk.vtkPlane()
+            plane.SetOrigin(*self.section["origin"])
+            plane.SetNormal(*self.section["normal"])
+        actors = [*self.model_actors, *self.sticker_actors.values(), self.points_actor, self.outline_actor,
+                  self.highlight_actor, self.plotter.actors.get("style_edges")]
+        for a in actors:
+            if a is None:
+                continue
+            mapper = a.GetMapper()
+            if mapper is None:
+                continue
+            mapper.RemoveAllClippingPlanes()
+            if plane is not None:
+                mapper.AddClippingPlane(plane)
+
+    def _draw_section_plane(self):
+        for name in ("section_plane", "section_fill"):
+            self.plotter.remove_actor(name, render=False)
+        if self.section is None or not self.section_plane_shown:
+            return
+        o, n = self.section["origin"], self.section["normal"]
+        bounds = np.asarray(self.plotter.bounds, float)
+        size = max(5.0, float(np.linalg.norm(bounds[1::2] - bounds[0::2])) * 0.35)
+        helper = np.array([0.0, 0.0, 1.0]) if abs(n[2]) < 0.9 else np.array([1.0, 0.0, 0.0])
+        u = np.cross(n, helper)
+        u /= np.linalg.norm(u)
+        v = np.cross(n, u)
+        corners = [o + (su * u + sv * v) * size for su, sv in ((-1, -1), (1, -1), (1, 1), (-1, 1))]
+        self.plotter.add_mesh(_lines([np.vstack([*corners, corners[0]])]), color=SECTION_COLOUR, line_width=3,
+                              pickable=False, name="section_plane", reset_camera=False, lighting=False)
+        quad = pv.PolyData(np.array(corners), np.array([4, 0, 1, 2, 3]))
+        self.plotter.add_mesh(quad, color=SECTION_COLOUR, opacity=0.12, pickable=False, name="section_fill",
+                              reset_camera=False, lighting=False)
+
+    def _begin_section_drag(self, x, y):
+        hit = self._surface_hit(x, y)  # (position, normal turned towards the camera, two_sided)
+        if hit is None:
+            self._hint("Click a wall or roof to put the section plane there")
+            return False
+        pos, n, _two = hit
+        inward = -np.asarray(n, float)
+        start = np.asarray(pos, float) + inward * 0.3  # just inside: the wall is cut open straight away
+        self._drag = {"kind": "section", "pos": np.asarray(pos, float), "dir": inward, "t": 0.3}
+        self.set_section(start, inward)
+        return True
+
+    def _section_drag_to(self, x, y):
+        d = self._drag
+        o, ray = self._display_ray(x, y)
+        t = line_ray_param(d["pos"], d["dir"], o, ray)
+        step = self._snap_step()
+        t = round(t / step) * step if step else t
+        d["t"] = t
+        self.set_section(d["pos"] + d["dir"] * t, d["dir"])
+        self.statusBar().showMessage(f"Section {t:.2f} m in from the face")
+
+    # ------------------------------------------------------------------ circle
+    def _circle_click(self, x, y):
+        p = self._ground_point(x, y)
+        if p is None:
+            return False
+        base = None if self._circle_center is None else np.array([*self._circle_center, p[2]])
+        return self._circle_xy(self._cad_xy(p[:2], base, (x, y))[0])
+
+    def _circle_xy(self, xy):
+        xy = np.asarray(xy, float)[:2]
+        if self._circle_center is None:
+            self._circle_center = xy
+            self._hint("Click or type the radius (e.g. 6) · Esc cancels")
+            return True
+        return self._circle_radius(float(np.linalg.norm(xy - self._circle_center)))
+
+    def _circle_radius(self, radius):
+        if self._circle_center is None:
+            return False
+        if radius < 0.05:
+            self._hint("The radius is too small: click further out or type it")
+            return False
+        poly = regular_polygon(self._circle_center, radius, sides=self.circle_sides.value())
+        self._circle_center = None
+        self._cancel_drawing()
+        return self._create_building(poly)
+
+    def _sketch_mouse_move(self, x, y):
+        """Live preview of the circle being drawn."""
+        if self.click_mode != "circle" or self._circle_center is None:
+            return
+        p = self._ground_point(x, y)
+        if p is None:
+            return
+        c = self._circle_center
+        xy = self._cad_xy(p[:2], np.array([*c, p[2]]), (x, y))[0]
+        r = float(np.linalg.norm(xy - c))
+        if r < 0.05:
+            return
+        ring = np.asarray(regular_polygon(c, r, sides=self.circle_sides.value()).exterior.coords)
+        z = p[2] + 0.05
+        self._show_preview([np.column_stack([ring, np.full(len(ring), z)]), np.array([[*c, z], [*xy, z]])],
+                           [[*(c + xy) / 2, z]], [f"r = {r:.2f} m"])
+
+    # ------------------------------------------------------------------ axis inference guide
+    def _show_axis_guide(self, base, xy, z):
+        """A red or green guide line while the cursor is locked to the X or Y axis, like SketchUp's inference."""
+        axis = getattr(self, "_axis_hit", None) if base is not None else None
+        key = None if axis is None else (axis, round(float(xy[0]), 3), round(float(xy[1]), 3))
+        if key == self._axis_key:
+            return False
+        self._axis_key = key
+        for name in ("axis_guide", "axis_label"):
+            self.plotter.remove_actor(name, render=False)
+        if axis is None:
+            return True
+        b = np.asarray(base, float)[:2]
+        d = np.asarray(xy, float) - b
+        length = float(np.linalg.norm(d))
+        if length < 1e-6:
+            return True
+        far = b + d / length * (length * 1.3 + 2.0)
+        dashes = []
+        for t in np.arange(0.0, 1.0, 0.04):
+            a0, a1 = b + (far - b) * t, b + (far - b) * min(1.0, t + 0.025)
+            dashes.append(np.array([[*a0, z + 0.04], [*a1, z + 0.04]]))
+        self.plotter.add_mesh(_lines(dashes), color=AXIS_COLOURS[axis], line_width=2, pickable=False,
+                              name="axis_guide", reset_camera=False, lighting=False)
+        self.plotter.add_point_labels(np.array([[*xy, z + 0.04]]), [AXIS_NAMES[axis]], name="axis_label",
+                                      font_size=11, text_color="white", shape_color=AXIS_COLOURS[axis],
+                                      shape_opacity=0.9, show_points=False, always_visible=True,
+                                      reset_camera=False)
+        return True
+
+    # ------------------------------------------------------------------ eraser and text
+    def _sketch_click(self, mode, x, y, ctrl=False):
+        if mode == "circle":
+            return self._circle_click(x, y)
+        if mode == "eraser":
+            return self._erase_at(x, y)
+        if mode == "text":
+            return self._text_at(x, y)
+        return False
+
+    def _annotation_at(self, x, y, pixels=16):
+        from ..gui import _world_to_display
+
+        best = None
+        for i, a in enumerate(self.project.annotations):
+            sx, sy = _world_to_display(self.plotter, a["point"], self._renderer_at(x, y))
+            d = math.hypot(sx - x, sy - y)
+            if d <= pixels * self.plotter.interactor.devicePixelRatioF() and (best is None or d < best[0]):
+                best = (d, i)
+        return None if best is None else best[1]
+
+    def _erase_at(self, x, y):
+        st = self._sticker_at(x, y)
+        if st is not None:
+            self._select_sticker(st)
+            self.delete_sticker()
+            return True
+        i = self._annotation_at(x, y)
+        if i is not None:
+            text = self.project.annotations[i]["text"]
+            self.project.remove_annotation(i)
+            self.render_annotations()
+            self.statusBar().showMessage(f"Text '{text}' erased (Ctrl+Z to undo)")
+            return True
+        hit = self._model_hit(x, y)
+        if hit is not None and hit.get("mid") is not None:
+            return self.delete_items([], [hit["mid"]])
+        if hit is not None and hit.get("bid") is not None:
+            return self.delete_items([hit["bid"]], [])
+        self._hint("Click a building, model, sticker or text label to erase it")
+        return False
+
+    def _text_at(self, x, y):
+        hit = self._pick(x, y, self.model_actors)
+        point = hit[2] if hit is not None else self._ground_point(x, y)
+        if point is None:
+            return False
+        text, ok = QtWidgets.QInputDialog.getText(self, "Text label", "Text:")
+        if not ok or not text.strip():
+            return False
+        self.add_text_label(text, point)
+        return True
+
+    def add_text_label(self, text, point):
+        self.project.add_annotation(text, point)
+        self.render_annotations()
+        self.statusBar().showMessage(f"Text '{text.strip()}' added (Ctrl+Z to undo)")
+
+    def render_annotations(self, render=True):
+        self.plotter.remove_actor("annotations", render=False)
+        anns = getattr(self.project, "annotations", [])
+        if anns:
+            vs = self.view_style
+            self.plotter.add_point_labels(np.array([a["point"] for a in anns], float), [a["text"] for a in anns],
+                                          name="annotations", font_size=14, text_color=vs.label_text,
+                                          shape_color=vs.label_bg, shape_opacity=0.92, show_points=True,
+                                          point_color=SECTION_COLOUR, point_size=9, always_visible=True,
+                                          reset_camera=False)
+        if render:
+            self.plotter.render()
+
+    # ------------------------------------------------------------------ typed exact values after a drag
+    def _remember_drag(self, d):
+        """gui._end_drag calls this: a number typed next makes that drag exact (until anything else changes)."""
+        if d.get("kind") in DRAG_UNITS:
+            self._last_drag = d
+            self._last_drag_undo = len(self.project._undo)
+            self.cmd_bar.set_prompt(f"Type the exact {DRAG_UNITS[d['kind']]}")
+
+    def _typed_after_drag(self, text) -> bool:
+        d = self._last_drag
+        if d is None or len(self.project._undo) != self._last_drag_undo:
+            self._last_drag = None
+            return False
+        try:
+            value = cad.parse_angle(text) if d["kind"] == "rotate" else cad.parse_length(text)
+        except CadInputError:
+            return False
+        prj = self.project
+        try:
+            if d["kind"] == "roof":
+                if value <= 0:
+                    raise ValueError("The height must be more than 0")
+                prj.set_building_height(d["ids"][0], value, checkpoint=False)
+                msg = f"Height set to {value:.2f} m"
+            elif d["kind"] == "wall":
+                prj.push_pull_wall(d["ids"][0], d["ring"], d["edge"], value, checkpoint=False, base=d["base"])
+                msg = f"Wall moved {value:.2f} m"
+            elif d["kind"] == "move":
+                v = np.asarray(d.get("last", (1.0, 0.0)), float)
+                v = v / np.linalg.norm(v) if np.linalg.norm(v) > 1e-9 else np.array([1.0, 0.0])
+                prj.move_items(d["ids"], d.get("mids", []), float(v[0] * value), float(v[1] * value),
+                               checkpoint=False, base=d["base"])
+                msg = f"Moved exactly {value:.2f} m"
+            elif d["kind"] == "rotate":
+                prj.rotate_items(d["ids"], d.get("mids", []), value, origin=tuple(d["origin"]), checkpoint=False,
+                                 base=d["base"])
+                msg = f"Turned exactly {value:.1f}°"
+            else:
+                if value <= 0:
+                    raise ValueError("The scale factor must be more than 0")
+                prj.scale_items(d["ids"], d.get("mids", []), value, origin=tuple(d["origin"]), checkpoint=False,
+                                base=d["base"])
+                msg = f"Scaled by exactly {value:g}"
+        except ValueError as e:
+            self.cmd_bar.log(str(e))
+            return True
+        self._after_model_change()
+        self._last_drag_undo = len(prj._undo)  # more numbers can follow, each replacing the last
+        self.cmd_bar.log(msg)
+        self.statusBar().showMessage(msg + " (Ctrl+Z to undo)")
+        return True
+
+    # ------------------------------------------------------------------ scenes
+    def _camera_state(self) -> dict:
+        cam = self.plotter.camera
+        return {"position": list(cam.position), "focal_point": list(cam.focal_point), "up": list(cam.up),
+                "parallel": bool(cam.GetParallelProjection()), "parallel_scale": float(cam.parallel_scale),
+                "view_angle": float(cam.view_angle)}
+
+    def _set_camera(self, state):
+        cam = self.plotter.camera
+        cam.position = tuple(state["position"])
+        cam.focal_point = tuple(state["focal_point"])
+        cam.up = tuple(state["up"])
+        cam.SetParallelProjection(bool(state.get("parallel", False)))
+        if state.get("parallel_scale"):
+            cam.parallel_scale = float(state["parallel_scale"])
+        if state.get("view_angle"):
+            cam.view_angle = float(state["view_angle"])
+        self.plotter.reset_camera_clipping_range()
+        self.plotter.render()
+
+    def add_scene_now(self, name=""):
+        scene = self.project.add_scene(self._camera_state(), name)
+        self._refresh_scenes_bar(force=True)
+        self.statusBar().showMessage(f"{scene['name']} saved · click its tab to come back to this view")
+        return scene
+
+    def go_to_scene(self, index, animate=True):
+        scenes = self.project.scenes
+        if not 0 <= index < len(scenes):
+            return
+        self._current_scene = index
+        target = scenes[index]["camera"]
+        if self._scene_timer is not None:
+            self._scene_timer.stop()
+        if not animate or self.synchronous:
+            self._set_camera(target)
+        else:
+            start = self._camera_state()
+            steps, k = 24, [0]
+
+            def frame():
+                k[0] += 1
+                t = k[0] / steps
+                t = t * t * (3 - 2 * t)  # ease in and out
+                mix = {}
+                for key in ("position", "focal_point", "up"):
+                    a, b = np.asarray(start[key], float), np.asarray(target[key], float)
+                    mix[key] = list(a + (b - a) * t)
+                up = np.asarray(mix["up"])
+                mix["up"] = list(up / max(np.linalg.norm(up), 1e-9))
+                mix["parallel"] = target.get("parallel", False) if t >= 1 else start["parallel"]
+                mix["parallel_scale"] = start["parallel_scale"] + (target.get("parallel_scale", 1.0)
+                                                                   - start["parallel_scale"]) * t
+                mix["view_angle"] = start["view_angle"] + (target.get("view_angle", 30.0) - start["view_angle"]) * t
+                self._set_camera(mix)
+                if k[0] >= steps:
+                    self._scene_timer.stop()
+
+            self._scene_timer = QtCore.QTimer(self, interval=25, timeout=frame)
+            self._scene_timer.start()
+        self._refresh_scenes_bar(force=True)
+        self.statusBar().showMessage(scenes[index]["name"])
+
+    def step_scene(self, step):
+        n = len(self.project.scenes)
+        if n:
+            self.go_to_scene((getattr(self, "_current_scene", -1) + step) % n)
+
+    def _refresh_scenes_bar(self, force=False):
+        names = tuple(s["name"] for s in getattr(self.project, "scenes", []))
+        current = getattr(self, "_current_scene", None)
+        if not force and (names, current) == self._scene_names:
+            return
+        self._scene_names = (names, current)
+        while self._scene_buttons.count():
+            w = self._scene_buttons.takeAt(0).widget()
+            if w is not None:
+                w.deleteLater()
+        for i, name in enumerate(names):
+            b = QtWidgets.QToolButton(text=name, checkable=True)
+            b.setChecked(i == current)
+            b.setCursor(Qt.PointingHandCursor)
+            b.setToolTip("Go to this view · right-click to update, rename or delete it")
+            b.clicked.connect(lambda _=False, i=i: self.go_to_scene(i))
+            b.setContextMenuPolicy(Qt.CustomContextMenu)
+            b.customContextMenuRequested.connect(lambda pos, i=i, b=b: self._scene_menu(i, b.mapToGlobal(pos)))
+            self._scene_buttons.addWidget(b)
+
+    def _scene_menu(self, i, global_pos):
+        menu = QtWidgets.QMenu(self)
+        menu.addAction("Update to this view", lambda: self._update_scene(i))
+        menu.addAction("Rename…", lambda: self._rename_scene(i))
+        menu.addSeparator()
+        menu.addAction("Delete", lambda: self._delete_scene(i))
+        menu.exec(global_pos)
+
+    def _update_scene(self, i):
+        self.project.scenes[i]["camera"] = self._camera_state()
+        self.statusBar().showMessage(f"{self.project.scenes[i]['name']} updated to this view")
+
+    def _rename_scene(self, i):
+        name, ok = QtWidgets.QInputDialog.getText(self, "Rename scene", "Name:", text=self.project.scenes[i]["name"])
+        if ok and name.strip():
+            self.project.scenes[i]["name"] = name.strip()
+            self._refresh_scenes_bar(force=True)
+
+    def _delete_scene(self, i):
+        del self.project.scenes[i]
+        self._current_scene = None
+        self._refresh_scenes_bar(force=True)
+
+    # ------------------------------------------------------------------ typed commands
+    def _cmd_circle(self):
+        self.set_mode("circle")
+        self.cmd_bar.log("Click or type the centre (e.g. 0,0), then click or type the radius (e.g. 6)")
+
+    def _cmd_text(self):
+        self.set_mode("text")
+        self.cmd_bar.log("Click where the label goes, then type the text")
+
+    def _cmd_section(self):
+        self.set_mode("section")
+        self.cmd_bar.log("Click a wall or roof to cut there, drag to move the cut · View → Section plane to remove it")
+
+    def _cmd_scene(self):
+        scene = self.add_scene_now()
+        self.cmd_bar.log(f"{scene['name']} saved: its tab is over the 3D view")
+
+    def _cmd_style(self):
+        keys = [k for k, _ in FACE_STYLES]
+        labels = {"textured": "Textured", "shaded": "Shaded", "mono": "Monochrome", "hidden": "Hidden",
+                  "wire": "Wireframe", "xray": "Xray"}
+        key = yield _Ask("choice", "Face style", options=[(k, labels[k]) for k in keys], default=self.face_style)
+        self.set_face_style(key)
+
+
+def QtGui_ActionGroup(parent):
+    from PySide6 import QtGui
+
+    group = QtGui.QActionGroup(parent)
+    group.setExclusive(True)
+    return group

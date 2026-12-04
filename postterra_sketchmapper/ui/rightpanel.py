@@ -6,7 +6,7 @@ from PySide6.QtCore import Qt
 
 from . import motion
 
-DRAWING_MODES = {"rect", "poly", "pushpull", "movebld", "rotatebld"}  # tools that use Snap / New height
+DRAWING_MODES = {"rect", "poly", "circle", "pushpull", "movebld", "rotatebld", "scalebld"}  # tools that use Snap / New height
 SECTION_ORDER = ("sticker", "building", "drawing", "sun")
 
 

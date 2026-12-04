@@ -36,7 +36,8 @@ PALETTES = {
 TOOL_ICONS = {
     "select": "pointer", "rect": "square", "poly": "polygon", "pushpull": "arrow-autofit-height",
     "movebld": "arrows-move", "rotatebld": "rotate-clockwise", "tape": "ruler-measure", "paint": "bucket",
-    "place": "sticker", "move": "drag-drop",
+    "place": "sticker", "move": "drag-drop", "circle": "circle", "scalebld": "arrows-maximize",
+    "eraser": "eraser", "text": "typography", "section": "section",
 }
 
 

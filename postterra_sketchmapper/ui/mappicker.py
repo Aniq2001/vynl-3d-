@@ -1,0 +1,827 @@
+"""A small map for putting the design on Earth.
+
+The map pictures are Web Mercator tiles: OpenStreetMap streets, or Esri satellite pictures. The design's plan is
+drawn on top at its true size. A click puts the design there, dragging moves it, and the round handle turns it.
+
+There is no web browser inside. Tiles come through Qt's network stack, with the app's own User-Agent and no
+personal data. They are kept in a disk cache (``<app data>/map_tiles``), so a place seen once shows again when
+offline. Without the internet the map is a grey grid with a note, and the place can still be typed. Tests give the
+picker a fake fetcher, so they never use the network.
+
+Also here, each sent only when the user asks:
+
+* finding a place by name (OpenStreetMap Nominatim, at most one request a second);
+* reading typed coordinates and Google Maps links (no network at all);
+* looking up the ground height (OpenTopoData).
+"""
+from __future__ import annotations
+
+import json
+import math
+import re
+import time
+from collections import OrderedDict, deque
+from pathlib import Path
+from types import SimpleNamespace
+from urllib.parse import unquote, urlencode
+
+import numpy as np
+from PySide6 import QtCore, QtGui, QtNetwork, QtWidgets
+
+from ..geo import norm_north, turn_xy
+from . import store
+
+USER_AGENT = b"PostTerraSketchMapper/1.0"  # who is asking (the tile and search policies want a real name)
+TILE = 256
+MAX_LAT = 85.05112878  # Web Mercator's edge
+EARTH_R = 6378137.0
+MIN_ZOOM = 2
+SOURCES = {  # key: what the switch says, the tile address, the deepest zoom, the credit the map must show
+    "streets": {"name": "Streets", "url": "https://tile.openstreetmap.org/{z}/{x}/{y}.png", "max_zoom": 19,
+                "credit": "© OpenStreetMap contributors"},
+    "satellite": {"name": "Satellite",
+                  "url": "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/"
+                         "{z}/{y}/{x}",
+                  "max_zoom": 19, "credit": "Powered by Esri · Esri, Maxar, Earthstar Geographics, GIS community"},
+}
+NOMINATIM = "https://nominatim.openstreetmap.org/search"
+ELEVATION = "https://api.opentopodata.org/v1/mapzen"  # global terrain heights, metres above sea level
+
+
+# ---------------------------------------------------------------- Web Mercator
+def lonlat_to_world(lon, lat, zoom):
+    """World pixel (x, y) of a longitude / latitude at *zoom* (y grows southwards). Works on numbers or arrays."""
+    w = TILE * 2.0 ** zoom
+    lat = np.clip(lat, -MAX_LAT, MAX_LAT)
+    s = np.sin(np.radians(lat))
+    x = (np.asarray(lon, float) + 180.0) / 360.0 * w
+    y = (0.5 - np.log((1.0 + s) / (1.0 - s)) / (4.0 * math.pi)) * w
+    if np.ndim(x) == 0:
+        return float(x), float(y)
+    return x, y
+
+
+def world_to_lonlat(x, y, zoom):
+    w = TILE * 2.0 ** zoom
+    lon = (x / w * 360.0 + 180.0) % 360.0 - 180.0
+    lat = math.degrees(math.atan(math.sinh(math.pi - 2.0 * math.pi * y / w)))
+    return lon, lat
+
+
+def metres_per_pixel(lat, zoom) -> float:
+    return 2.0 * math.pi * EARTH_R * math.cos(math.radians(lat)) / (TILE * 2.0 ** zoom)
+
+
+# ---------------------------------------------------------------- typed coordinates and links
+_NUM = r"[-+]?\d+(?:\.\d+)?"
+_PAIR = re.compile(rf"^\s*([NSEW])?\s*({_NUM})\s*°?\s*([NSEW])?\s*[,;/\s]\s*([NSEW])?\s*({_NUM})\s*°?\s*([NSEW])?\s*$",
+                   re.I)
+_DMS = re.compile(r"(\d+(?:\.\d+)?)\s*[°º]\s*(?:(\d+(?:\.\d+)?)\s*['′’]\s*)?(?:(\d+(?:\.\d+)?)\s*(?:\"|″|''|”)\s*)?"
+                  r"([NSEW])", re.I)
+
+
+def _plausible(lat, lon):
+    return (lat, lon) if -90.0 <= lat <= 90.0 and -180.0 <= lon <= 180.0 else None
+
+
+def parse_coordinates(text: str):
+    """(latitude, longitude) from typed coordinates or a map link, else None.
+
+    Understands "1.5583, 110.3441", "1.5583 N 110.3441 E", 1°33'30"N 110°20'39"E, and links from Google Maps (the
+    place's pin, else the view's centre after @), plus ?q= / ?ll= / ?query= links."""
+    t = unquote((text or "").strip())
+    if not t:
+        return None
+    for pat in (r"!3d(-?\d+(?:\.\d+)?)!4d(-?\d+(?:\.\d+)?)", r"@(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)",
+                r"[?&](?:q|ll|query|center|destination|daddr)=(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)"):
+        m = re.search(pat, t, re.I)
+        if m:
+            return _plausible(float(m.group(1)), float(m.group(2)))
+    dms = _DMS.findall(t)
+    if len(dms) == 2:
+        lat = lon = None
+        for deg, mins, secs, hemi in dms:
+            value = float(deg) + float(mins or 0) / 60.0 + float(secs or 0) / 3600.0
+            if hemi.upper() in "SW":
+                value = -value
+            if hemi.upper() in "NS":
+                lat = value
+            else:
+                lon = value
+        return _plausible(lat, lon) if lat is not None and lon is not None else None
+    m = _PAIR.match(t)
+    if not m:
+        return None
+    a, b = float(m.group(2)), float(m.group(5))
+    ha, hb = (m.group(1) or m.group(3) or "").upper(), (m.group(4) or m.group(6) or "").upper()
+    if ha in ("S", "W"):
+        a = -abs(a)
+    if hb in ("S", "W"):
+        b = -abs(b)
+    if ha in ("E", "W") or hb in ("N", "S") or (not ha and not hb and abs(a) > 90.0 >= abs(b)):
+        a, b = b, a  # longitude first
+    return _plausible(a, b)
+
+
+# ---------------------------------------------------------------- place search and ground height
+def search_url(query: str, limit: int = 8) -> str:
+    return NOMINATIM + "?" + urlencode({"q": query.strip(), "format": "jsonv2", "limit": int(limit)})
+
+
+def parse_places(data) -> list[dict]:
+    """Nominatim's answer as [{"name", "lat", "lon", "box": (south, north, west, east) or None}]."""
+    try:
+        items = json.loads(bytes(data).decode("utf-8"))
+    except (ValueError, TypeError, UnicodeDecodeError):
+        return []
+    places = []
+    for it in items if isinstance(items, list) else []:
+        try:
+            lat, lon = float(it["lat"]), float(it["lon"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        box = None
+        try:
+            s, n, w, e = (float(v) for v in it.get("boundingbox") or ())
+            box = (s, n, w, e)
+        except (TypeError, ValueError):
+            pass
+        places.append({"name": str(it.get("display_name") or f"{lat:.5f}, {lon:.5f}"), "lat": lat, "lon": lon,
+                       "box": box})
+    return places
+
+
+def elevation_url(lat: float, lon: float) -> str:
+    return f"{ELEVATION}?locations={lat:.6f},{lon:.6f}"
+
+
+def parse_elevation(data):
+    """The height in metres from OpenTopoData's answer, else None."""
+    try:
+        value = json.loads(bytes(data).decode("utf-8"))["results"][0]["elevation"]
+        return None if value is None else float(value)
+    except (ValueError, TypeError, KeyError, IndexError, UnicodeDecodeError):
+        return None
+
+
+_last_call: dict[str, float] = {}
+
+
+def polite_get(fetcher, url: str, done, min_gap: float = 1.0):
+    """fetcher.get(url, done), but never sooner than *min_gap* seconds after the last request to that server."""
+    host = QtCore.QUrl(url).host()
+    now = time.monotonic()
+    wait = _last_call.get(host, -1e9) + min_gap - now
+    _last_call[host] = now + max(0.0, wait)
+    if wait > 0:
+        QtCore.QTimer.singleShot(int(wait * 1000) + 1, lambda: fetcher.get(url, done))
+    else:
+        fetcher.get(url, done)
+
+
+# ---------------------------------------------------------------- the network
+_E = QtNetwork.QNetworkReply.NetworkError
+_NET_DOWN = {_E.ConnectionRefusedError, _E.RemoteHostClosedError, _E.HostNotFoundError, _E.TimeoutError,
+             _E.OperationCanceledError, _E.SslHandshakeFailedError, _E.TemporaryNetworkFailureError,
+             _E.NetworkSessionFailedError, _E.UnknownNetworkError, _E.ProxyConnectionRefusedError,
+             _E.ProxyNotFoundError, _E.ProxyTimeoutError}
+
+
+class NetworkFetcher(QtCore.QObject):
+    """Map tiles and small web requests, with a disk cache.
+
+    * ``tile(key, url, done)`` queues a map tile. At most two download at a time, as the OpenStreetMap tile policy
+      asks.
+    * ``get(url, done)`` sends one request now.
+    * ``done(data, offline)`` gets the bytes, or None. *offline* is True when the internet seems out of reach; the
+      bytes then come from the cache, if they are there.
+    * ``keep_only(keys)`` forgets queued tiles the view no longer needs, and returns their keys.
+    """
+
+    MAX_TILES = 2
+
+    def __init__(self, parent=None, cache_dir=None):
+        super().__init__(parent)
+        self._nam = QtNetwork.QNetworkAccessManager(self)
+        try:
+            folder = Path(cache_dir) if cache_dir else store.app_data_dir() / "map_tiles"
+            folder.mkdir(parents=True, exist_ok=True)
+            cache = QtNetwork.QNetworkDiskCache(self)
+            cache.setCacheDirectory(str(folder))
+            cache.setMaximumCacheSize(300 * 1024 * 1024)
+            self._nam.setCache(cache)
+        except OSError:
+            pass  # no cache: it still works online
+        self._queue: deque = deque()
+        self._replies: set = set()
+        self._tiles_active = 0
+        self._stopped = False
+
+    def tile(self, key, url, done):
+        self._queue.append((key, url, done))
+        self._pump()
+
+    def keep_only(self, keys) -> list:
+        dropped = [q[0] for q in self._queue if q[0] not in keys]
+        if dropped:
+            self._queue = deque(q for q in self._queue if q[0] in keys)
+        return dropped
+
+    def get(self, url, done):
+        self._send(url, done, tile=False)
+
+    def stop(self):
+        self._stopped = True
+        self._queue.clear()
+        for r in list(self._replies):
+            r.abort()
+
+    def _pump(self):
+        while self._queue and self._tiles_active < self.MAX_TILES and not self._stopped:
+            _key, url, done = self._queue.popleft()
+            self._send(url, done, tile=True)
+
+    def _send(self, url, done, tile, from_cache=False):
+        if self._stopped:
+            return
+        req = QtNetwork.QNetworkRequest(QtCore.QUrl(url))
+        req.setRawHeader(b"User-Agent", USER_AGENT)
+        req.setAttribute(QtNetwork.QNetworkRequest.CacheLoadControlAttribute,
+                         QtNetwork.QNetworkRequest.AlwaysCache if from_cache
+                         else QtNetwork.QNetworkRequest.PreferNetwork)
+        req.setTransferTimeout(12000)
+        reply = self._nam.get(req)
+        self._replies.add(reply)
+        if tile:
+            self._tiles_active += 1
+        reply.finished.connect(lambda: self._finished(reply, url, done, tile, from_cache))
+
+    def _finished(self, reply, url, done, tile, from_cache):
+        try:
+            self._replies.discard(reply)
+            if tile:
+                self._tiles_active -= 1
+            err = reply.error()
+            data = bytes(reply.readAll().data()) if err == _E.NoError else None
+            reply.deleteLater()
+            if self._stopped:
+                return
+            if data is None and not from_cache and err in _NET_DOWN:  # offline: try what was kept before
+                self._send(url, lambda d, _off: done(d, True), tile, from_cache=True)
+                return
+            done(data, data is None and (from_cache or err in _NET_DOWN))
+            if tile:
+                self._pump()
+        except RuntimeError:  # the map was closed meanwhile
+            pass
+
+
+# ---------------------------------------------------------------- the map
+class MapPicker(QtWidgets.QWidget):
+    """The map: pan by dragging, zoom with the wheel (about the cursor) or the + / − buttons.
+
+    The design is given as footprints in the drawing's metres (``set_design``) and placed by ``set_place`` and
+    ``set_north``, or shown fixed at real longitudes / latitudes (``set_fixed``: a scan with real coordinates, which
+    cannot be moved here). The signals fire only for the user's own moves."""
+
+    placeChanged = QtCore.Signal(float, float)  # latitude, longitude of the drawing's origin
+    northChanged = QtCore.Signal(float)  # degrees clockwise from north that the drawing's +Y points
+
+    FILL = QtGui.QColor(255, 122, 26, 115)
+    EDGE = QtGui.QColor(214, 84, 0)
+    HANDLE_HIT = 14.0
+
+    def __init__(self, parent=None, fetcher=None):
+        super().__init__(parent)
+        self.setMouseTracking(True)
+        self.setFocusPolicy(QtCore.Qt.StrongFocus)
+        self.setMinimumSize(320, 260)
+        self.setCursor(QtCore.Qt.OpenHandCursor)
+        self.fetcher = fetcher if fetcher is not None else NetworkFetcher(self)
+        self.source = "streets"
+        self.zoom = MIN_ZOOM
+        self._cx, self._cy = lonlat_to_world(0.0, 20.0, self.zoom)
+        self._tiles: OrderedDict = OrderedDict()
+        self._failed: dict = {}
+        self._pending: set = set()
+        self.offline = False
+        self._place = None  # (lat, lon) of the drawing's origin
+        self._north = 0.0
+        self._local: list = []  # footprints: [[ring (N, 2) in the drawing's metres, ...], ...]
+        self._fixed = None  # or footprints in (lon, lat)
+        self.movable = True
+        self._drag = None
+        self._wheel = 0
+        self._want_fit = False  # fit the design again once the map has its real size
+        self.zoom_in_button = self._zoom_button("+", "Zoom in (or scroll)", 1)
+        self.zoom_out_button = self._zoom_button("−", "Zoom out (or scroll)", -1)
+
+    def _zoom_button(self, text, tip, steps):
+        b = QtWidgets.QToolButton(self)
+        b.setText(text)
+        b.setToolTip(tip)
+        b.setFixedSize(30, 30)
+        b.setCursor(QtCore.Qt.PointingHandCursor)
+        b.setStyleSheet("QToolButton { background: rgba(255,255,255,235); color: #222; border: 1px solid "
+                        "rgba(0,0,0,70); border-radius: 7px; font-size: 17px; font-weight: 600; padding: 0; }"
+                        "QToolButton:hover { background: #ffffff; border-color: rgba(0,0,0,120); }")
+        b.clicked.connect(lambda: self._user_zoom(steps, QtCore.QPointF(self.width() / 2, self.height() / 2)))
+        return b
+
+    def resizeEvent(self, e):
+        self.zoom_in_button.move(10, 10)
+        self.zoom_out_button.move(10, 44)
+        super().resizeEvent(e)
+        if self._want_fit:
+            self.fit_design()
+
+    # ------------------------------------------------------------ what is shown
+    @property
+    def max_zoom(self) -> int:
+        return SOURCES[self.source]["max_zoom"]
+
+    def place(self):
+        return self._place
+
+    def north(self) -> float:
+        return self._north
+
+    def set_source(self, key: str):
+        if key in SOURCES and key != self.source:
+            self.source = key
+            if self.zoom > self.max_zoom:
+                self.zoom_at(self.max_zoom - self.zoom, QtCore.QPointF(self.width() / 2, self.height() / 2))
+            self.update()
+
+    def set_design(self, footprints):
+        """The plan: [[exterior ring, hole rings...], ...], each ring (N, 2) in the drawing's metres."""
+        self._local = [[np.asarray(r, float)[:, :2] for r in rings if len(r) >= 3] for rings in footprints or []]
+        self._local = [f for f in self._local if f]
+        self.update()
+
+    def set_fixed(self, footprints_lonlat):
+        """Show the design at these longitudes / latitudes (it can't be moved); None goes back to placing it."""
+        if footprints_lonlat is None:
+            self._fixed = None
+        else:
+            self._fixed = [[np.asarray(r, float)[:, :2] for r in rings if len(r) >= 3] for rings in footprints_lonlat]
+            self._fixed = [f for f in self._fixed if f]
+        self.movable = footprints_lonlat is None
+        self.update()
+
+    def set_place(self, lat, lon):
+        self._place = None if lat is None or lon is None else (float(lat), float(lon))
+        self.update()
+
+    def set_north(self, degrees):
+        self._north = norm_north(degrees)
+        self.update()
+
+    def center(self):
+        """(latitude, longitude) of the middle of the view."""
+        lon, lat = world_to_lonlat(self._cx, self._cy, self.zoom)
+        return lat, lon
+
+    def center_on(self, lat, lon, zoom=None):
+        if zoom is not None:
+            self.zoom = int(min(max(zoom, MIN_ZOOM), self.max_zoom))
+        self._cx, self._cy = lonlat_to_world(lon, lat, self.zoom)
+        self.update()
+
+    def show_box(self, south, north, west, east, fill=0.6, most=None):
+        """Zoom and move so the box fills about *fill* of the view (zoom at most *most*)."""
+        w, h = max(self.width(), 240), max(self.height(), 200)
+        top = int(min(most or self.max_zoom, self.max_zoom))
+        z = MIN_ZOOM
+        for z in range(top, MIN_ZOOM - 1, -1):
+            x0, y0 = lonlat_to_world(west, north, z)
+            x1, y1 = lonlat_to_world(east, south, z)
+            if abs(x1 - x0) <= w * fill and abs(y1 - y0) <= h * fill:
+                break
+        self.zoom = z
+        x0, y0 = lonlat_to_world(west, north, z)
+        x1, y1 = lonlat_to_world(east, south, z)
+        self._cx, self._cy = (x0 + x1) / 2.0, (y0 + y1) / 2.0
+        self.update()
+
+    def design_box(self):
+        """(south, north, west, east) around the design as shown, or None."""
+        pts = [r for rings in self._rings_lonlat() for r in rings]
+        if pts:
+            allp = np.vstack(pts)
+            (w, s), (e, n) = allp.min(axis=0), allp.max(axis=0)
+            return float(s), float(n), float(w), float(e)
+        if self._place:
+            lat, lon = self._place
+            dlat = 60.0 / 111320.0
+            dlon = dlat / max(math.cos(math.radians(lat)), 0.05)
+            return lat - dlat, lat + dlat, lon - dlon, lon + dlon
+        return None
+
+    def fit_design(self):
+        """Zoom to the design (True), or leave the view when there is nothing placed yet (False)."""
+        box = self.design_box()
+        if box is None:
+            return False
+        s, n, w, e = box
+        pad_lat, pad_lon = max((n - s) * 0.05, 1e-5), max((e - w) * 0.05, 1e-5)
+        self.show_box(s - pad_lat, n + pad_lat, w - pad_lon, e + pad_lon, fill=0.55, most=19)
+        return True
+
+    def request_fit(self):
+        """Fit the design now, and again when the map gets its real size (until the user moves the view)."""
+        self._want_fit = self.fit_design()
+        return self._want_fit
+
+    def stop(self):
+        stop = getattr(self.fetcher, "stop", None)
+        if stop:
+            stop()
+
+    # ------------------------------------------------------------ geometry
+    def _rings_lonlat(self):
+        if self._fixed is not None:
+            return self._fixed
+        if not self._place or not self._local:
+            return []
+        lat0, lon0 = self._place
+        k = 180.0 / math.pi / EARTH_R
+        c = max(math.cos(math.radians(lat0)), 1e-6)
+        out = []
+        for rings in self._local:
+            rr = []
+            for r in rings:
+                e, n = turn_xy(r[:, 0], r[:, 1], self._north)
+                rr.append(np.column_stack([lon0 + e * k / c, lat0 + n * k]))
+            out.append(rr)
+        return out
+
+    def _origin(self):
+        """World pixel of the view's top-left corner."""
+        return self._cx - self.width() / 2.0, self._cy - self.height() / 2.0
+
+    def _near_copy(self, wx):
+        """Shift for a world x so it is the copy of the world nearest the view (the map repeats east-west)."""
+        ww = TILE * 2.0 ** self.zoom
+        return round((self._cx - wx) / ww) * ww
+
+    def _geometry(self):
+        """Where things are on screen: design paths, the origin point, the turn handle."""
+        ox, oy = self._origin()
+        g = SimpleNamespace(paths=[], anchor=None, handle=None, size=0.0, centre=None)
+        rings_ll = self._rings_lonlat()
+        shift = None
+        if self._fixed is None and self._place:
+            ax, ay = lonlat_to_world(self._place[1], self._place[0], self.zoom)
+            shift = self._near_copy(ax)
+            g.anchor = QtCore.QPointF(ax + shift - ox, ay - oy)
+        pts = []
+        for rings in rings_ll:
+            path = QtGui.QPainterPath()
+            path.setFillRule(QtCore.Qt.OddEvenFill)
+            for r in rings:
+                wx, wy = lonlat_to_world(r[:, 0], r[:, 1], self.zoom)
+                if shift is None:
+                    shift = self._near_copy(float(wx[0]))
+                sx, sy = wx + shift - ox, wy - oy
+                path.addPolygon(QtGui.QPolygonF([QtCore.QPointF(a, b) for a, b in zip(sx, sy)]))
+                path.closeSubpath()
+                pts.append(np.column_stack([sx, sy]))
+            g.paths.append(path)
+        if pts:
+            allp = np.vstack(pts)
+            lo, hi = allp.min(axis=0), allp.max(axis=0)
+            g.size = float(max(hi - lo))
+            g.centre = QtCore.QPointF(*((lo + hi) / 2.0))
+        if g.anchor is not None and self.movable:
+            reach = 0.0
+            if pts:
+                reach = float(np.max(np.hypot(allp[:, 0] - g.anchor.x(), allp[:, 1] - g.anchor.y())))
+            radius = max(58.0, reach + 30.0)
+            radius = min(radius, max(58.0, 0.42 * min(self.width(), self.height())))
+            t = math.radians(self._north)
+            g.handle = QtCore.QPointF(g.anchor.x() + radius * math.sin(t), g.anchor.y() - radius * math.cos(t))
+        return g
+
+    def _on_design(self, pos, g) -> bool:
+        if g.anchor is not None and math.hypot(pos.x() - g.anchor.x(), pos.y() - g.anchor.y()) <= 16:
+            return True
+        return any(p.contains(pos) for p in g.paths)
+
+    # ------------------------------------------------------------ tiles
+    def _visible_tiles(self):
+        ox, oy = self._origin()
+        n = 1 << self.zoom
+        ty0, ty1 = max(0, math.floor(oy / TILE)), min(n - 1, math.floor((oy + self.height()) / TILE))
+        tx0, tx1 = math.floor(ox / TILE), math.floor((ox + self.width()) / TILE)
+        return [(tx, ty) for ty in range(ty0, ty1 + 1) for tx in range(tx0, tx1 + 1)]
+
+    def load_visible(self):
+        """Ask for the tiles in view that aren't here yet (nearest the middle first)."""
+        z, n, src = self.zoom, 1 << self.zoom, self.source
+        visible, want = set(), {}
+        now = time.monotonic()
+        for tx, ty in self._visible_tiles():
+            key = (src, z, tx % n, ty)
+            visible.add(key)
+            if key in self._tiles or key in self._pending or now - self._failed.get(key, -1e9) < 20.0:
+                continue
+            d = (tx * TILE + TILE / 2 - self._cx) ** 2 + (ty * TILE + TILE / 2 - self._cy) ** 2
+            want[key] = min(d, want.get(key, d))
+        for key in self.fetcher.keep_only(visible):
+            self._pending.discard(key)
+        for key in sorted(want, key=want.get):
+            self._pending.add(key)
+            url = SOURCES[key[0]]["url"].format(z=key[1], x=key[2], y=key[3])
+            self.fetcher.tile(key, url, lambda data, offline, k=key: self._got(k, data, offline))
+
+    def _got(self, key, data, offline):
+        self._pending.discard(key)
+        img = QtGui.QImage.fromData(data) if data else QtGui.QImage()
+        if img.isNull():
+            self._failed[key] = time.monotonic()
+        else:
+            self._failed.pop(key, None)
+            self._tiles[key] = img
+            self._tiles.move_to_end(key)
+            while len(self._tiles) > 260:
+                self._tiles.popitem(last=False)
+        self.offline = bool(offline)
+        self.update()
+
+    def _draw_parent(self, p, target, x, y) -> bool:
+        """A blurry stand-in from a wider tile already here, while the sharp one comes."""
+        for dz in range(1, 7):
+            pz = self.zoom - dz
+            if pz < 0:
+                break
+            img = self._tiles.get((self.source, pz, x >> dz, y >> dz))
+            if img is not None:
+                size = TILE / (1 << dz)
+                src = QtCore.QRectF((x - ((x >> dz) << dz)) * size, (y - ((y >> dz) << dz)) * size, size, size)
+                p.drawImage(target, img, src)
+                return True
+        return False
+
+    # ------------------------------------------------------------ painting
+    def paintEvent(self, _e):
+        p = QtGui.QPainter(self)
+        p.setRenderHint(QtGui.QPainter.SmoothPixmapTransform)
+        p.fillRect(self.rect(), QtGui.QColor(214, 218, 224))
+        ox, oy = self._origin()
+        n = 1 << self.zoom
+        for tx, ty in self._visible_tiles():
+            key = (self.source, self.zoom, tx % n, ty)
+            target = QtCore.QRectF(tx * TILE - ox, ty * TILE - oy, TILE, TILE)
+            img = self._tiles.get(key)
+            if img is not None:
+                self._tiles.move_to_end(key)
+                p.drawImage(target, img)
+            elif not self._draw_parent(p, target, tx % n, ty):
+                p.fillRect(target, QtGui.QColor(229, 231, 235))
+                p.setPen(QtGui.QPen(QtGui.QColor(208, 212, 218), 1))
+                p.drawRect(target)
+        p.setRenderHint(QtGui.QPainter.Antialiasing)
+        g = self._geometry()
+        self._paint_design(p, g)
+        self._paint_compass(p)
+        self._paint_scale(p)
+        self._paint_credit(p)
+        self._paint_note(p)
+        p.end()
+        self.load_visible()
+
+    def _paint_design(self, p, g):
+        for path in g.paths:
+            p.fillPath(path, self.FILL)
+            p.strokePath(path, QtGui.QPen(QtGui.QColor(255, 255, 255, 210), 4.0))
+            p.strokePath(path, QtGui.QPen(self.EDGE, 2.0))
+        tiny = g.size < 14.0
+        if tiny and (g.anchor is not None or g.centre is not None):  # too small to see: a pin shows where it is
+            self._paint_pin(p, g.anchor if g.anchor is not None else g.centre)
+        if g.anchor is not None and not tiny:
+            p.setPen(QtGui.QPen(self.EDGE, 2))
+            p.setBrush(QtGui.QColor(255, 255, 255))
+            p.drawEllipse(g.anchor, 4.5, 4.5)
+        if g.handle is not None:
+            pen = QtGui.QPen(QtGui.QColor(214, 84, 0, 200), 1.6, QtCore.Qt.DashLine)
+            p.setPen(pen)
+            p.drawLine(g.anchor, g.handle)
+            p.setPen(QtGui.QPen(QtGui.QColor(255, 255, 255), 4))
+            p.setBrush(self.EDGE)
+            p.drawEllipse(g.handle, 10, 10)
+            p.setPen(QtGui.QPen(QtGui.QColor(255, 255, 255), 1.8))
+            arc = QtCore.QRectF(g.handle.x() - 5, g.handle.y() - 5, 10, 10)
+            p.setBrush(QtCore.Qt.NoBrush)
+            p.drawArc(arc, 40 * 16, 270 * 16)  # a "turn" sign
+
+    def _paint_pin(self, p, at):
+        x, y = at.x(), at.y()
+        path = QtGui.QPainterPath()
+        path.moveTo(x, y)
+        path.cubicTo(x - 4, y - 9, x - 11, y - 14, x - 11, y - 21)
+        path.arcTo(QtCore.QRectF(x - 11, y - 32, 22, 22), 180, -180)
+        path.cubicTo(x + 11, y - 14, x + 4, y - 9, x, y)
+        p.setPen(QtGui.QPen(QtGui.QColor(255, 255, 255), 2))
+        p.setBrush(self.EDGE)
+        p.drawPath(path)
+        p.setBrush(QtGui.QColor(255, 255, 255))
+        p.setPen(QtCore.Qt.NoPen)
+        p.drawEllipse(QtCore.QPointF(x, y - 21), 4, 4)
+
+    def _paint_box(self, p, rect, radius=7):
+        p.setPen(QtGui.QPen(QtGui.QColor(0, 0, 0, 45), 1))
+        p.setBrush(QtGui.QColor(255, 255, 255, 228))
+        p.drawRoundedRect(rect, radius, radius)
+
+    def _paint_compass(self, p):
+        c = QtCore.QPointF(self.width() - 28, 30)
+        p.setPen(QtGui.QPen(QtGui.QColor(0, 0, 0, 45), 1))
+        p.setBrush(QtGui.QColor(255, 255, 255, 228))
+        p.drawEllipse(c, 17, 17)
+        arrow = QtGui.QPolygonF([QtCore.QPointF(c.x(), c.y() - 12), QtCore.QPointF(c.x() - 5, c.y() + 1),
+                                 QtCore.QPointF(c.x() + 5, c.y() + 1)])
+        p.setPen(QtCore.Qt.NoPen)
+        p.setBrush(QtGui.QColor(200, 40, 40))
+        p.drawPolygon(arrow)
+        f = p.font()
+        f.setPointSizeF(7.5)
+        f.setBold(True)
+        p.setFont(f)
+        p.setPen(QtGui.QColor(40, 40, 40))
+        p.drawText(QtCore.QRectF(c.x() - 8, c.y() + 1, 16, 12), QtCore.Qt.AlignCenter, "N")
+
+    def _paint_scale(self, p):
+        lat, _lon = self.center()
+        mpp = metres_per_pixel(lat, self.zoom)
+        length = 1.0
+        for k in range(-1, 8):
+            for m in (1, 2, 5):
+                if m * 10 ** k / mpp <= 120:
+                    length = m * 10 ** k
+        px = length / mpp
+        text = f"{length / 1000:g} km" if length >= 1000 else f"{length:g} m"
+        f = p.font()
+        f.setPointSizeF(8)
+        f.setBold(False)
+        p.setFont(f)
+        rect = QtCore.QRectF(10, self.height() - 34, px + 16, 24)
+        self._paint_box(p, rect, 5)
+        y = rect.bottom() - 7
+        p.setPen(QtGui.QPen(QtGui.QColor(40, 40, 40), 1.6))
+        p.drawLine(QtCore.QPointF(18, y), QtCore.QPointF(18 + px, y))
+        p.drawLine(QtCore.QPointF(18, y - 4), QtCore.QPointF(18, y))
+        p.drawLine(QtCore.QPointF(18 + px, y - 4), QtCore.QPointF(18 + px, y))
+        p.drawText(QtCore.QRectF(18, rect.top() + 1, px, 12), QtCore.Qt.AlignCenter, text)
+
+    def _paint_credit(self, p):
+        f = p.font()
+        f.setPointSizeF(7.5)
+        f.setBold(False)
+        p.setFont(f)
+        text = SOURCES[self.source]["credit"]
+        w = p.fontMetrics().horizontalAdvance(text) + 12
+        rect = QtCore.QRectF(self.width() - w, self.height() - 16, w, 16)
+        p.setPen(QtCore.Qt.NoPen)
+        p.setBrush(QtGui.QColor(255, 255, 255, 205))
+        p.drawRect(rect)
+        p.setPen(QtGui.QColor(60, 60, 60))
+        p.drawText(rect, QtCore.Qt.AlignCenter, text)
+
+    def note(self) -> str:
+        """The line shown at the top of the map ('' for none)."""
+        if self.offline:
+            return "No internet: only map pictures seen before can show. You can still type the latitude and longitude."
+        if self.movable and self._place is None:
+            return "Click the map where the design goes, or search for the place above."
+        return ""
+
+    def _paint_note(self, p):
+        text = self.note()
+        if not text:
+            return
+        f = p.font()
+        f.setPointSizeF(9)
+        f.setBold(False)
+        p.setFont(f)
+        fm = p.fontMetrics()
+        w = min(fm.horizontalAdvance(text) + 24, self.width() - 120)
+        rect = QtCore.QRectF((self.width() - w) / 2, 10, w, fm.height() * (1 if w < self.width() - 120 else 2) + 12)
+        self._paint_box(p, rect, 9)
+        p.setPen(QtGui.QColor(150, 60, 0) if self.offline else QtGui.QColor(35, 35, 35))
+        p.drawText(rect.adjusted(10, 4, -10, -4), QtCore.Qt.AlignCenter | QtCore.Qt.TextWordWrap, text)
+
+    # ------------------------------------------------------------ the mouse and keys
+    def _clamp(self):
+        ww = TILE * 2.0 ** self.zoom
+        self._cx %= ww
+        self._cy = min(max(self._cy, 0.0), ww)
+
+    def zoom_at(self, steps, pos):
+        """Zoom by whole steps, keeping the point under *pos* still."""
+        nz = int(min(max(self.zoom + steps, MIN_ZOOM), self.max_zoom))
+        if nz == self.zoom:
+            return
+        dx, dy = pos.x() - self.width() / 2.0, pos.y() - self.height() / 2.0
+        f = 2.0 ** (nz - self.zoom)
+        self._cx, self._cy = (self._cx + dx) * f - dx, (self._cy + dy) * f - dy
+        self.zoom = nz
+        self._clamp()
+        self.update()
+
+    def _user_zoom(self, steps, pos):
+        self._want_fit = False
+        self.zoom_at(steps, pos)
+
+    def _place_at(self, pos):
+        ox, oy = self._origin()
+        lon, lat = world_to_lonlat(ox + pos.x(), oy + pos.y(), self.zoom)
+        lat = min(max(lat, -85.0), 85.0)
+        self._place = (lat, lon)
+        self.update()
+        self.placeChanged.emit(lat, lon)
+
+    def mousePressEvent(self, e):
+        if e.button() != QtCore.Qt.LeftButton:
+            return super().mousePressEvent(e)
+        pos = e.position()
+        self._want_fit = False
+        g = self._geometry()
+        if self.movable and g.handle is not None and \
+                math.hypot(pos.x() - g.handle.x(), pos.y() - g.handle.y()) <= self.HANDLE_HIT:
+            self._drag = ("turn",)
+            self.setCursor(QtCore.Qt.ClosedHandCursor)
+        elif self.movable and self._place is not None and self._on_design(pos, g):
+            self._drag = ("move", pos.x() - g.anchor.x(), pos.y() - g.anchor.y())
+            self.setCursor(QtCore.Qt.SizeAllCursor)
+        else:
+            self._drag = ("pan", pos, self._cx, self._cy, False)
+            self.setCursor(QtCore.Qt.ClosedHandCursor)
+
+    def mouseMoveEvent(self, e):
+        pos = e.position()
+        if self._drag is None:
+            g = self._geometry()
+            if self.movable and g.handle is not None and \
+                    math.hypot(pos.x() - g.handle.x(), pos.y() - g.handle.y()) <= self.HANDLE_HIT:
+                self.setCursor(QtCore.Qt.PointingHandCursor)
+                self.setToolTip("Drag to turn the design")
+            elif self.movable and self._place is not None and self._on_design(pos, g):
+                self.setCursor(QtCore.Qt.SizeAllCursor)
+                self.setToolTip("Drag to move the design")
+            else:
+                self.setCursor(QtCore.Qt.OpenHandCursor)
+                self.setToolTip("")
+            return
+        kind = self._drag[0]
+        if kind == "pan":
+            _k, start, cx, cy, moved = self._drag
+            dx, dy = pos.x() - start.x(), pos.y() - start.y()
+            if moved or abs(dx) + abs(dy) > 4:
+                self._drag = ("pan", start, cx, cy, True)
+                self._cx, self._cy = cx - dx, cy - dy
+                self._clamp()
+                self.update()
+        elif kind == "move":
+            self._place_at(QtCore.QPointF(pos.x() - self._drag[1], pos.y() - self._drag[2]))
+        elif kind == "turn":
+            a = self._geometry().anchor
+            angle = math.degrees(math.atan2(pos.x() - a.x(), -(pos.y() - a.y())))
+            step = 15.0 if e.modifiers() & QtCore.Qt.ShiftModifier else 0.5
+            self._north = norm_north(round(angle / step) * step)
+            self.update()
+            self.northChanged.emit(self._north)
+
+    def mouseReleaseEvent(self, e):
+        if e.button() != QtCore.Qt.LeftButton:
+            return super().mouseReleaseEvent(e)
+        drag, self._drag = self._drag, None
+        if drag and drag[0] == "pan" and not drag[4] and self.movable:
+            self._place_at(e.position())  # a click puts the design there
+        self.setCursor(QtCore.Qt.OpenHandCursor)
+
+    def wheelEvent(self, e):
+        self._wheel += e.angleDelta().y()
+        steps = int(self._wheel / 120)
+        if steps:
+            self._wheel -= steps * 120
+            self._user_zoom(steps, e.position())
+        e.accept()
+
+    def keyPressEvent(self, e):
+        k = e.key()
+        mid = QtCore.QPointF(self.width() / 2, self.height() / 2)
+        moves = {QtCore.Qt.Key_Left: (-100, 0), QtCore.Qt.Key_Right: (100, 0), QtCore.Qt.Key_Up: (0, -100),
+                 QtCore.Qt.Key_Down: (0, 100)}
+        if k in (QtCore.Qt.Key_Plus, QtCore.Qt.Key_Equal):
+            self._user_zoom(1, mid)
+        elif k == QtCore.Qt.Key_Minus:
+            self._user_zoom(-1, mid)
+        elif k in moves:
+            self._want_fit = False
+            self._cx += moves[k][0]
+            self._cy += moves[k][1]
+            self._clamp()
+            self.update()
+        else:
+            super().keyPressEvent(e)

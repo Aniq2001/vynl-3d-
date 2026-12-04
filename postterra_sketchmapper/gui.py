@@ -107,6 +107,8 @@ TOOLS = [
                                "Esc cancels"),
     ("poly", "Polygon", "L", "Click the corners of a new building · click the first corner or press Enter to finish"),
     ("circle", "Circle", "C", "Click the centre, then click or type the radius: a round building of the New height"),
+    ("curve", "Curve", "A", "Press on a wall and drag out or in to bend it into a curve · then type the exact bulge · "
+                            "while drawing a Polygon, A makes the next side curved and L straight again"),
     ("line", "Line", "D", "Click an edge of a face, then another edge: the line splits the face · then Move (M) or "
                           "Push/Pull (U) it"),
     ("offset", "Offset", "F", "Click a face, move inwards and click (or type the distance): a copy of its outline "
@@ -146,9 +148,10 @@ class _View:
         self.overlay = None  # the plan's north arrow and scale bar, kept up to date before every frame
 
 
-DRAG_TOOLS = {"move", "pushpull", "movebld", "rotatebld", "scalebld", "section"}
+DRAG_TOOLS = {"move", "pushpull", "movebld", "rotatebld", "scalebld", "section", "curve"}
 HANDLE_PICK_PX = 8  # how near (screen pixels) the mouse must be to grab a sticker handle
-MODEL_TOOLS = {"pushpull", "movebld", "rotatebld", "scalebld", "section", "paint", "place", "move", "line", "offset"}  # need 3D blocks / a mesh
+MODEL_TOOLS = {"pushpull", "movebld", "rotatebld", "scalebld", "section", "paint", "place", "move", "line", "offset",
+               "curve"}  # need 3D blocks / a mesh
 
 
 FACECAM_SHADOW_TRIANGLES = 20000  # bigger models in face-the-camera copies cast no shadow (too slow to work out)

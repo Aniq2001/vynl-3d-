@@ -1,11 +1,13 @@
 """SketchUp files (.skp): open them as models and save the design as one.
 
-SketchUp's file format is closed; the only way to read and write it is Trimble's free SketchUp C SDK
-(SketchUpAPI.dll and SketchUpCommonPreferences.dll, Windows 64-bit). It cannot be shipped with this app: sign in at
+Files from SketchUp 2021 and newer open without anything extra: skp_native.py reads them. Files from SketchUp 2020
+and before, and saving .skp files, need Trimble's free SketchUp C SDK (SketchUpAPI.dll and
+SketchUpCommonPreferences.dll, Windows 64-bit). It cannot be shipped with this app: sign in at
 https://extensions.sketchup.com/sketchup-sdk with a Trimble ID, download the C SDK for Windows, and unzip it into
-the "sketchup-sdk" folder (☰ File → SketchUp files…), or set POSTTERRA_SKETCHUP_SDK to where it is.
+the "sketchup-sdk" folder (☰ File → SketchUp files…), or set POSTTERRA_SKETCHUP_SDK to where it is. When the SDK is
+set up it reads every .skp (it brings textures too).
 
-Reading: every face (inside groups and components too, with their placement) is turned into triangles; faces are
+Reading with the SDK: every face (inside groups and components too, with their placement) is turned into triangles; faces are
 grouped by material, textures come along. SketchUp works in inches; models come in metres, Z up.
 Writing: one group per surface of the design, its material and texture, the edges between flat neighbouring
 triangles softened so walls and roofs look like single faces.
@@ -77,8 +79,9 @@ def status() -> tuple[bool, str]:
     """(ready, a sentence for the user)."""
     dll = find_dll()
     if dll is None:
-        return False, (f"SketchUp files need the free SketchUp C SDK from Trimble. Download the Windows SDK at "
-                       f"{SDK_PAGE} (sign in with a Trimble ID) and unzip it into {sdk_folder()}.")
+        return False, (f"Saving .skp files, and opening ones from SketchUp 2020 or older, needs the free SketchUp C "
+                       f"SDK from Trimble. Download the Windows SDK at {SDK_PAGE} (sign in with a Trimble ID) and "
+                       f"unzip it into {sdk_folder()}.")
     try:
         _api()
     except SketchUpUnavailable as e:
@@ -351,7 +354,29 @@ class _Collector:
 
 
 def load_skp(path):
-    """A SketchUp file as a MeshModel (metres, Z up)."""
+    """A SketchUp file as a MeshModel (metres, Z up): with the SketchUp SDK when it is set up (textures come too),
+    otherwise with the built-in reader for SketchUp 2021+ files. Raises SketchUpUnavailable for an older file when
+    the SDK is not set up."""
+    from . import skp_native
+
+    name = Path(path).name
+    native = skp_native.can_read(path)
+    if find_dll() is not None:
+        try:
+            return _load_with_sdk(path)
+        except (SketchUpUnavailable, SketchUpError):
+            if not native:
+                raise
+    if not native:
+        raise SketchUpUnavailable(f"{name} is from SketchUp 2020 or older. {status()[1]}")
+    try:
+        return skp_native.load(path)
+    except skp_native.SkpFormatError as e:
+        raise SketchUpUnavailable(f"The built-in SketchUp reader could not follow {name} ({e}). "
+                                  f"{status()[1]}") from e
+
+
+def _load_with_sdk(path):
     from .loaders import MeshModel, _recentre_offset
 
     api = _api()

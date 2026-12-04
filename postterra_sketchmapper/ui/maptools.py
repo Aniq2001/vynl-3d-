@@ -225,12 +225,14 @@ class MapTools:
             why.setStyleSheet("color: #c0392b;")
             v.addWidget(why)
         steps = QtWidgets.QLabel(
-            "SketchUp's file format is closed: opening and saving .skp files needs Trimble's free SketchUp C SDK, "
-            "which can't be shipped with this app.<ol style='margin-left:-20px'>"
+            "Files from <b>SketchUp 2021 and newer</b> open straight away with the built-in reader (textures come "
+            "in as their colour). Files from SketchUp 2020 or older, and saving .skp files, need Trimble's free "
+            "SketchUp C SDK, which can't be shipped with this app:<ol style='margin-left:-20px'>"
             "<li>Open the SDK page and sign in with your Trimble ID.</li>"
             "<li>Download the <b>SketchUp C API SDK for Windows</b>.</li>"
             "<li>Unzip it into the SketchUp SDK folder (button below), or choose the folder where you unzipped "
-            "it.</li></ol>Then Import 3D model opens .skp files and Export 3D model saves them.", wordWrap=True)
+            "it.</li></ol>Then Import 3D model opens every .skp file (with textures) and Export 3D model saves "
+            "them.", wordWrap=True)
         steps.setTextFormat(QtCore.Qt.RichText)
         v.addWidget(steps)
         dlg.state = QtWidgets.QLabel(wordWrap=True)

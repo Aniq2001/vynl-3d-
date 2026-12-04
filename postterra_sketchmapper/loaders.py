@@ -35,7 +35,7 @@ if _importable("lxml", "networkx"):  # trimesh's 3MF reader needs both
     MODEL_EXTS.add(".3mf")
 if collada_available():
     MODEL_EXTS.add(".dae")
-MODEL_EXTS.add(".skp")  # SketchUp: opens once the SketchUp SDK is set up (skp.py)
+MODEL_EXTS.add(".skp")  # SketchUp: 2021+ files built in (skp_native.py), older ones with the SketchUp SDK (skp.py)
 
 BIN_LAYOUTS = {
     "xyzi_f4": (np.float32, 4),  # KITTI / Velodyne
@@ -279,7 +279,7 @@ def load_mesh(path, up_axis: str = "auto"):
     import trimesh
 
     ext = Path(path).suffix.lower()
-    if ext == ".skp":  # SketchUp: read with the SketchUp SDK (Z up, metres)
+    if ext == ".skp":  # SketchUp (Z up, metres): skp.py picks the SDK or the built-in reader
         from .skp import load_skp
 
         return load_skp(path)

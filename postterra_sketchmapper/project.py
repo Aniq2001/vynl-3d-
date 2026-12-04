@@ -868,6 +868,8 @@ class Project:
         except ValueError as e:
             raise ValueError(f"{path.name} has no surfaces (triangles) to import.") from e
         except Exception as e:  # a broken or unreadable file
+            if type(e).__name__ == "SketchUpUnavailable":  # the window shows how to set up the SketchUp SDK
+                raise
             raise ValueError(f"Could not read {path.name}: {e}") from e
         if isinstance(data, PointCloud):
             raise ValueError(f"{path.name} is a point cloud, not a 3D model: it has no surfaces to import.")

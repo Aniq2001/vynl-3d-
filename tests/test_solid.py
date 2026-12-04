@@ -7,15 +7,11 @@ from postterra_sketchmapper.solid import FaceError, Solid, envelope_facets
 
 
 def volume(s: Solid) -> float:
-    v, f, _ = s.triangles()
-    t = v[f]
-    return float(np.einsum("ij,ij->i", t[:, 0], np.cross(t[:, 1], t[:, 2])).sum() / 6.0)
+    return s.volume()
 
 
 def closed(s: Solid) -> bool:
-    """Every edge is used once in each direction: no gaps, no flipped faces."""
-    directed = [(a, b) for face in s.faces for loop in face for a, b in zip(loop, loop[1:] + loop[:1])]
-    return sorted(directed) == sorted((b, a) for a, b in directed)
+    return s.is_closed()
 
 
 def roof(s: Solid) -> int:

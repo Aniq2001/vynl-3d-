@@ -18,6 +18,7 @@ from . import export as exp
 from .geo import GeoFrame, Location
 from .loaders import MODEL_EXTS, MeshModel, MeshPart, OutlineFile, PointCloud, load_file, load_mesh
 from .modeling import edge_geometry, push_pull_polygon, rotate_xy
+from .solid import FaceError, Solid
 from .outlines import (FLOOR, ROOF, WALL, Building, BuildingMesh, GroundModel, OutlineParams, extrude_buildings,
                        outlines_from_mesh, outlines_from_points)
 from .wrap import wrap_decal
@@ -252,7 +253,29 @@ def _transform_building(b: Building, a: np.ndarray) -> Building:
     poly = affinity.affine_transform(b.polygon, [a[0, 0], a[0, 1], a[1, 0], a[1, 1], a[0, 3], a[1, 3]])
     zs, zo = float(a[2, 2]), float(a[2, 3])
     return replace(b, polygon=orient(poly, 1.0), base_z=zs * b.base_z + zo, roof_z=zs * b.roof_z + zo,
-                   top_z=None if b.top_z is None else zs * b.top_z + zo)
+                   top_z=None if b.top_z is None else zs * b.top_z + zo,
+                   solid=None if b.solid is None else b.solid.transformed(a))
+
+
+def _with_solid(b: Building, solid: Solid) -> Building:
+    """*b* made of *solid*'s faces: footprint, base, eaves and top worked out from them."""
+    poly = solid.footprint()
+    if poly.is_empty or poly.area < 1e-6:
+        raise FaceError("That would leave the building without a floor.")
+    base, roof, top = solid.heights()
+    return replace(b, polygon=poly, base_z=base, roof_z=roof, top_z=top, solid=solid)
+
+
+def _solid_of(b: Building) -> Solid:
+    return b.solid if b.solid is not None else Solid.from_prism(b.polygon, b.base_z, b.roof_z)
+
+
+def _xy_matrix(m2x3) -> np.ndarray:
+    """A 4×4 transform from a 2D one [[a, b, xoff], [d, e, yoff]] (Z unchanged)."""
+    a = np.eye(4)
+    a[:2, :2] = np.asarray(m2x3, float)[:, :2]
+    a[:2, 3] = np.asarray(m2x3, float)[:, 2]
+    return a
 
 
 def _transform_sticker_frame(a: np.ndarray, center, normal) -> tuple:
@@ -593,11 +616,14 @@ class Project:
                 "stickers": {i: (np.array(st.center, float), np.array(st.normal, float))
                              for i, st in enumerate(self.stickers) if st.building_id in ids}}
 
-    def _apply_pose(self, base, poly_fn, sticker_fn):
+    def _apply_pose(self, base, poly_fn, sticker_fn, solid_fn=None):
         for i, b in enumerate(self.buildings):
             if b.id in base["buildings"]:
                 b0 = base["buildings"][b.id]
-                self.buildings[i] = replace(b0, polygon=poly_fn(b0))
+                if b0.solid is not None and solid_fn is not None:
+                    self.buildings[i] = _with_solid(b0, solid_fn(b0))
+                else:
+                    self.buildings[i] = replace(b0, polygon=poly_fn(b0))
         for i, (c, n) in base["stickers"].items():
             if i < len(self.stickers):
                 self.stickers[i].center, self.stickers[i].normal = sticker_fn(c.copy(), n.copy())
@@ -608,7 +634,8 @@ class Project:
             self.checkpoint()
         base = base or self.building_pose(ids)
         self._apply_pose(base, lambda b: affinity.translate(b.polygon, dx, dy),
-                         lambda c, n: (c + np.array([dx, dy, 0.0]), n))
+                         lambda c, n: (c + np.array([dx, dy, 0.0]), n),
+                         lambda b: b.solid.transformed(_xy_matrix([[1, 0, dx], [0, 1, dy]])))
 
     def rotate_buildings(self, ids, angle_deg: float, origin=None, checkpoint: bool = True, base=None):
         """Turn buildings about *origin* (default: the middle of their footprints)."""
@@ -625,16 +652,32 @@ class Project:
             n[:2] = rotate_xy(n[None, :2], angle_deg, (0.0, 0.0))[0]
             return c, n
 
-        self._apply_pose(base, lambda b: affinity.rotate(b.polygon, angle_deg, origin=origin), turn_sticker)
+        t = np.radians(angle_deg)
+        c, s_ = np.cos(t), np.sin(t)
+        turn = _xy_matrix([[c, -s_, origin[0] - c * origin[0] + s_ * origin[1]],
+                           [s_, c, origin[1] - s_ * origin[0] - c * origin[1]]])
+        self._apply_pose(base, lambda b: affinity.rotate(b.polygon, angle_deg, origin=origin), turn_sticker,
+                         lambda b: b.solid.transformed(turn))
 
     def push_pull_wall(self, bid: int, ring: int, edge: int, distance: float, checkpoint: bool = True, base=None):
         """Push one wall out (distance > 0) or pull it in; stickers on that wall move with it."""
         base = base or self.building_pose([bid])
         b0 = base["buildings"][bid]
-        new_poly = push_pull_polygon(b0.polygon, ring, edge, distance)  # raises before anything changes
+        p, q, n = edge_geometry(b0.polygon, ring, edge)
+        solid_fn = None
+        if b0.solid is not None:  # a shaped building: push the wall face standing on that edge
+            mid = (np.asarray(p) + np.asarray(q)) / 2
+            point = (mid[0], mid[1], b0.base_z + 0.25 * max(b0.roof_z - b0.base_z, 0.1))
+            f = b0.solid.face_at(point, (n[0], n[1], 0.0), tol=0.05)
+            if f is None:
+                raise FaceError("Push/Pull that wall's face in the 3D view.")
+            moved = b0.solid.push_pull(f, distance)  # raises before anything changes
+            solid_fn = lambda b: moved  # noqa: E731
+            new_poly = None
+        else:
+            new_poly = push_pull_polygon(b0.polygon, ring, edge, distance)  # raises before anything changes
         if checkpoint:
             self.checkpoint()
-        p, q, n = edge_geometry(b0.polygon, ring, edge)
         seg = shapely.LineString([p, q])
 
         def move_sticker(c, nn):
@@ -642,16 +685,86 @@ class Project:
                 c[:2] += n * distance
             return c, nn
 
-        self._apply_pose(base, lambda b: new_poly, move_sticker)
+        self._apply_pose(base, lambda b: new_poly, move_sticker, solid_fn)
 
     def set_building_height(self, bid: int, height: float, checkpoint: bool = True):
+        """The height up to the roof (the eaves of a shaped roof, which keeps its shape, stretched)."""
         if checkpoint:
             self.checkpoint()
         for i, b in enumerate(self.buildings):
             if b.id == bid:
-                self.buildings[i] = replace(b, roof_z=b.base_z + height)
+                if b.solid is not None:
+                    factor = float(height) / max(b.roof_z - b.base_z, 1e-6)
+                    self.buildings[i] = _with_solid(b, b.solid.scaled_z(b.base_z, factor))
+                else:
+                    self.buildings[i] = replace(b, roof_z=b.base_z + height)
         if self.building_mesh is not None:
             self._rebuild()
+
+    # ------------------------------------------------------------------ SketchUp-style face editing
+    def _face_edit(self, bid: int, fn, checkpoint: bool = True, base=None) -> Building:
+        """Change a building's faces: *fn(solid)* returns the new Solid (a block becomes faces first). With *base*
+        (building_pose, for drags) it starts from that copy every time. Raises before anything changes."""
+        bid = int(bid)
+        b0 = base["buildings"].get(bid) if base else self.building(bid)
+        if b0 is None:
+            raise ValueError(f"There is no building #{bid}.")
+        if bid in self.locked_items()[0]:
+            raise ValueError(f"Building #{bid} is on a locked layer.")
+        nb = _with_solid(b0, fn(_solid_of(b0)))
+        if checkpoint:
+            self.checkpoint()
+        self.buildings = [nb if b.id == bid else b for b in self.buildings]
+        self._rebuild()
+        return nb
+
+    @staticmethod
+    def _face(s: Solid, point, normal) -> int:
+        f = s.face_at(point, normal)
+        if f is None:
+            raise FaceError("Click on a face of the building.")
+        return f
+
+    def push_pull_face(self, bid: int, point, normal, distance: float, checkpoint: bool = True, base=None):
+        """Push/Pull the face under *point*: out along its normal (in, if *distance* is negative)."""
+        return self._face_edit(bid, lambda s: s.push_pull(self._face(s, point, normal), distance), checkpoint, base)
+
+    def draw_on_face(self, bid: int, point, normal, points):
+        """Draw a shape (3D points on the face under *point*): it becomes a face of its own, ready to Push/Pull."""
+        return self._face_edit(bid, lambda s: s.draw_on_face(self._face(s, point, normal), points))
+
+    def split_face(self, bid: int, point, normal, a, b):
+        """Split the face under *point* with a line from *a* to *b* (both on its edges)."""
+        return self._face_edit(bid, lambda s: s.split_face(self._face(s, point, normal), a, b))
+
+    def offset_face(self, bid: int, point, normal, distance: float):
+        """A copy of the face's outline *distance* inside it (for a parapet, a window frame, a roof light)."""
+        return self._face_edit(bid, lambda s: s.offset_face(self._face(s, point, normal), distance))
+
+    def move_edge(self, bid: int, a, b, delta, checkpoint: bool = True, base=None):
+        """Move the edge from *a* to *b* by *delta* (x, y, z): pull a ridge line up for a gable roof."""
+        def fn(s):
+            ids = []
+            for p in (a, b):
+                d = np.linalg.norm(s.vertices - np.asarray(p, float), axis=1)
+                k = int(np.argmin(d))
+                if d[k] > 1e-4:
+                    raise FaceError("Pick an edge of the building.")
+                ids.append(k)
+            return s.move_vertices(ids, delta)
+
+        return self._face_edit(bid, fn, checkpoint, base)
+
+    def make_block(self, bid: int):
+        """Back to a plain block (footprint and height), dropping shaped roofs and face edits."""
+        b = self.building(int(bid))
+        if b is None or b.solid is None:
+            return b
+        self.checkpoint()
+        nb = replace(b, solid=None, top_z=None)
+        self.buildings = [nb if x.id == b.id else x for x in self.buildings]
+        self._rebuild()
+        return nb
 
     # ------------------------------------------------------------------ imported 3D models
     def model(self, mid: int) -> ModelObject | None:
@@ -772,6 +885,10 @@ class Project:
         ids = [int(i) for i in ids if self.building(int(i)) is not None and int(i) not in locked]
         if not ids:
             raise ValueError("Select a building first.")
+        shaped = [i for i in ids if self.building(i).solid is not None]
+        if shaped:
+            raise ValueError(f"Building #{shaped[0]} is made of faces (a shaped roof or face edits): use the Offset "
+                             "tool (F) on its faces instead.")
         new = {i: offset_footprint(self.building(i).polygon, float(distance)) for i in ids}  # may raise: nothing changed
         self.checkpoint()
         for k, b in enumerate(self.buildings):
@@ -1433,7 +1550,8 @@ class Project:
             "location": self.location.to_dict(),
             "outline_params": asdict(self.outline_params),
             "buildings": [{"id": b.id, "wkt": b.polygon.wkt, "base_z": b.base_z, "roof_z": b.roof_z,
-                           "top_z": b.top_z, "name": b.name, "layer": b.layer} for b in self.buildings],
+                           "top_z": b.top_z, "name": b.name, "layer": b.layer,
+                           "solid": None if b.solid is None else b.solid.to_dict()} for b in self.buildings],
             "built_3d": self.building_mesh is not None,
             "colors": {KIND_NAMES[k]: list(v) for k, v in self.colors.items()},
             "textures": {},
@@ -1524,7 +1642,8 @@ class Project:
             prj.colors = {NAME_KINDS[k]: tuple(v) for k, v in doc.get("colors", {}).items()} or dict(DEFAULT_COLORS)
             prj.buildings = [Building(polygon=wkt.loads(b["wkt"]), base_z=b["base_z"], roof_z=b["roof_z"], id=b["id"],
                                       top_z=b.get("top_z"), name=b.get("name", ""),
-                                      layer=str(b.get("layer", DEFAULT_LAYER)))
+                                      layer=str(b.get("layer", DEFAULT_LAYER)),
+                                      solid=Solid.from_dict(b["solid"]) if b.get("solid") else None)
                              for b in doc.get("buildings", [])]
             built = doc.get("built_3d") or (version < 3 and bool(src) and legacy_model is None and bool(prj.buildings))
             prj.building_mesh = extrude_buildings(prj.buildings) if built else None

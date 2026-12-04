@@ -317,17 +317,22 @@ def building_candidates(pc, p: OutlineParams, ground: GroundModel) -> np.ndarray
     return cand
 
 
-def outlines_from_points(pc, params: OutlineParams | None = None) -> list:
+def scan_ground(pc, p: OutlineParams) -> GroundModel:
+    """The terrain of a point cloud: its class 2 (ground) points when it has them, else the lowest points."""
+    pts, cls = pc.points, pc.classification
+    ground_pts = pts
+    if p.use_classification and cls is not None and np.count_nonzero(cls == 2) >= 10:
+        ground_pts = pts[cls == 2]
+    return GroundModel(ground_pts, pts[:, :2], p.ground_cell, p.max_building_size)
+
+
+def outlines_from_points(pc, params: OutlineParams | None = None, ground: GroundModel | None = None) -> list:
     """Extract building footprints (with roof/base heights) from a PointCloud."""
     p = params or OutlineParams()
     pts = pc.points
     if len(pts) == 0:
         return []
-    cls = pc.classification
-    ground_pts = pts
-    if p.use_classification and cls is not None and np.count_nonzero(cls == 2) >= 10:
-        ground_pts = pts[cls == 2]
-    ground = GroundModel(ground_pts, pts[:, :2], p.ground_cell, p.max_building_size)
+    ground = ground or scan_ground(pc, p)
 
     bp = pts[building_candidates(pc, p, ground)]
     if len(bp) == 0:

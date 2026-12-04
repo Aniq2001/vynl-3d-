@@ -17,6 +17,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 import shapely
+import shapely.affinity
 from shapely.geometry import MultiPolygon, Polygon
 
 from .loaders import MeshPart
@@ -250,38 +251,52 @@ def _label_polygons(lab: np.ndarray) -> tuple:
     return polys, ids
 
 
-def _snap_meeting_corners(polys, ids, planes, reach: float) -> list:
-    """Move every corner shared by roof pieces whose planes meet within *reach* of it onto the line (or the point)
-    where they meet: ridges, hips and valleys come out straight, at one height on both sides. Pieces whose planes
-    don't meet near there (a flat roof beside a taller one) keep their corner: a step."""
+def _snap_meeting_corners(polys, ids, planes, reach: float, near) -> list:
+    """Where two neighbouring roof pieces meet along the line their planes cross (most of the corners they share,
+    on and near the footprint, are within *reach* of it), move their shared corners onto that line, or onto the
+    point where three or more such planes meet: ridges, hips and valleys come out straight and at one height on
+    both sides. Neighbours whose planes don't cross near their edge (a flat roof beside a taller one) keep it:
+    a step. *near(xy)* says which corners count (an (n, 2) array → booleans)."""
     where = {}
     for g, i in zip(polys, ids):
         for ring in [g.exterior, *g.interiors]:
             for xy in map(tuple, np.asarray(ring.coords)[:-1, :2].tolist()):
                 where.setdefault(xy, set()).add(i)
+    keys = [k for k, here in where.items() if len(here) >= 2]
+    if not keys:
+        return polys
+    counts = near(np.asarray(keys, float))
+    shared = {}
+    for xy, ok in zip(keys, counts):
+        if ok:
+            for pair in itertools.combinations(sorted(where[xy]), 2):
+                shared.setdefault(pair, []).append(xy)
+    lines = {}
+    for (i, j), xys in shared.items():
+        d = np.asarray(planes[i], float) - np.asarray(planes[j], float)
+        g = math.hypot(d[0], d[1])
+        if g > 0.05:
+            r = d / g  # the line a·x + b·y + c = 0 as a signed distance
+            if float(np.median(np.abs(np.asarray(xys) @ r[:2] + r[2]))) <= reach:
+                lines[(i, j)] = r
     moved = {}
-    for (x, y), here in where.items():
-        if len(here) < 2:
-            continue
-        rows = []
-        for i, j in itertools.combinations(sorted(here), 2):
-            d = np.asarray(planes[i], float) - np.asarray(planes[j], float)
-            g = math.hypot(d[0], d[1])
-            if g > 0.05 and abs(d[0] * x + d[1] * y + d[2]) / g <= reach:
-                rows.append(d / g)  # the line a·x + b·y + c = 0, as a signed distance
+    for x, y in keys:
+        rows = [lines[pair] for pair in itertools.combinations(sorted(where[(x, y)]), 2) if pair in lines]
         if not rows:
             continue
         R = np.array(rows)
         p = None
         if len(R) > 1 and np.linalg.matrix_rank(R[:, :2], tol=0.2) == 2:  # three or more planes: their point
             sol = np.linalg.lstsq(R[:, :2], -R[:, 2], rcond=None)[0]
-            if math.hypot(sol[0] - x, sol[1] - y) <= reach:
+            if math.hypot(sol[0] - x, sol[1] - y) <= 2 * reach:
                 p = (float(sol[0]), float(sol[1]))
         if p is None:  # onto the nearest line
             r = R[int(np.argmin(np.abs(R[:, 0] * x + R[:, 1] * y + R[:, 2])))]
             t = r[0] * x + r[1] * y + r[2]
-            p = (x - t * r[0], y - t * r[1])
-        moved[(x, y)] = p
+            if abs(t) <= 2 * reach:
+                p = (x - t * r[0], y - t * r[1])
+        if p is not None:
+            moved[(x, y)] = p
     out = []
     for g in polys:
         rings = [[moved.get(xy, xy) for xy in map(tuple, np.asarray(r.coords)[:, :2].tolist())]
@@ -327,7 +342,12 @@ def roof_facets(footprint: Polygon, pts: np.ndarray, base_z: float, cell: float,
     xyz[key[first]] = L[first]
     cx, cy = np.meshgrid((np.arange(nx) + 0.5) * cell, (np.arange(ny) + 0.5) * cell)
     inside = shapely.contains_xy(footprint, cx.ravel() + ox, cy.ravel() + oy)
-    have = inside & ~np.isnan(xyz[:, 2])
+    # the cells along the outline see wall tops and whatever is beyond the eaves: they take the nearest roof
+    # plane later instead of finding planes of their own
+    core = footprint.buffer(-cell)
+    if core.is_empty or core.area < 0.3 * footprint.area:
+        core = footprint
+    have = shapely.contains_xy(core, cx.ravel() + ox, cy.ravel() + oy) & ~np.isnan(xyz[:, 2])
     if have.sum() < 12:
         return "flat", None, flat_z
     P = xyz[have]
@@ -381,7 +401,9 @@ def roof_facets(footprint: Polygon, pts: np.ndarray, base_z: float, cell: float,
     polys, ids = _label_polygons(pieces)
     polys = shapely.coverage_simplify(polys, 1.0)
     polys = [shapely.transform(g, lambda c: c * cell) for g in polys]
-    polys = _snap_meeting_corners(polys, ids, abc, SNAP_CELLS * cell)
+    zone = shapely.affinity.translate(footprint, -ox, -oy).buffer(2 * cell)
+    polys = _snap_meeting_corners(polys, ids, abc, SNAP_CELLS * cell,
+                                  lambda xy: shapely.contains_xy(zone, xy[:, 0], xy[:, 1]))
     facets = []
     for g, i in zip(polys, ids):
         part = shapely.transform(g, lambda c: c + [ox, oy]).intersection(footprint)

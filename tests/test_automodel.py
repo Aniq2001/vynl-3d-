@@ -110,13 +110,29 @@ def test_a_hip_roof_has_four_slopes(result):
     assert len(slopes) == 4 and b.top_z == pytest.approx(5.0 + 0.6 * 5, abs=0.5)
 
 
-def test_a_tower_on_a_podium_becomes_two_levels(result):
+def test_a_tower_on_a_podium_is_one_building_with_a_step(result):
     tower = _at(result, 34, 64)
     podium = _at(result, 15, 55)
-    assert len(tower) == 1 and len(podium) == 1 and tower[0] is not podium[0]
-    assert tower[0].roof_z == pytest.approx(24.0, abs=0.5) and podium[0].roof_z == pytest.approx(8.0, abs=0.5)
-    assert tower[0].solid is None and podium[0].solid is None  # flat roofs stay simple blocks
-    assert result.report["levels"] == 1
+    assert len(tower) == 1 and tower[0] is podium[0]
+    b = tower[0]
+    assert b.solid is not None and b.solid.is_closed()
+    assert b.roof_z == pytest.approx(8.0, abs=0.3) and b.top_z == pytest.approx(24.0, abs=0.3)
+    flat = sorted(round(float(b.solid.centroid(f)[2])) for f in range(len(b.solid.faces))
+                  if b.solid.normal(f)[2] > 0.99)
+    assert flat == [8, 24]  # the podium's roof and the tower's, joined by walls
+    assert result.report["roofs"]["stepped"] == 1
+
+
+def test_roof_pieces_meet_exactly_along_ridges_and_hips(result):
+    (b,) = _at(result, 57, 25)
+    s = b.solid
+    roof = [f for f in range(len(s.faces)) if s.normal(f)[2] > 0.3]
+    corners = {tuple(np.round(s.vertices[i], 6)) for f in roof for loop in s.faces[f] for i in loop}
+    ridge = np.array([c for c in corners if c[2] > 7.9])  # the ridge: one straight level line at 8 m
+    assert len(ridge) >= 2 and np.ptp(ridge[:, 2]) < 0.02 and np.ptp(ridge[:, 1]) < 0.05
+    assert ridge[:, 2].mean() == pytest.approx(8.0, abs=0.1) and np.ptp(ridge[:, 0]) == pytest.approx(4.0, abs=0.5)
+    walls = [f for f in range(len(s.faces)) if abs(s.normal(f)[2]) < 0.01]
+    assert all(s.loop_points(f)[:, 2].min() < 0.5 for f in walls)  # no little steps between the roof faces
 
 
 def test_a_flat_l_shaped_building_stays_one_flat_block(result):
@@ -151,7 +167,8 @@ def test_the_project_makes_it_all_in_one_undo_step(scan):
     prj.new_scene()
     prj.set_data(scan, "scan.las")
     report = prj.auto_model()
-    assert report["blocks"] == len(prj.buildings) == 5 and report["roofs"]["gable"] == 1
+    assert report["blocks"] == len(prj.buildings) == 4 and report["roofs"]["gable"] == 1
+    assert report["shaped"] == 3 and prj.building(3).solid is not None
     assert {m.name for m in prj.models} == {"Ground", "Trees"}
     assert {"Ground", "Trees"} <= {lay.name for lay in prj.layers}
     assert prj.building_mesh is not None and len(prj.building_mesh.faces)

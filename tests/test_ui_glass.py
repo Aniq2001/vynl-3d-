@@ -142,13 +142,12 @@ def test_a_widget_rect_maps_to_render_window_pixels_from_the_bottom():
 def test_the_glass_painter_frosts_the_inside_and_leaves_the_corners_clear(qapp):
     raw = QtGui.QImage(80, 40, QtGui.QImage.Format_RGB32)
     raw.fill(QtGui.QColor("#204080"))
-    raw.setPixel(0, 0, QtGui.QColor("#ff0000").rgb())  # the corner shows the scene as it is
     target = QtGui.QImage(80, 40, QtGui.QImage.Format_ARGB32_Premultiplied)
     target.fill(0)
     p = QtGui.QPainter(target)
-    glass.paint_glass(p, QtCore.QRectF(0, 0, 80, 40), 14, raw, glass.blur(raw, 8), theme.PALETTES["light"])
+    glass.paint_glass(p, QtCore.QRectF(0, 0, 80, 40), 14, glass.blur(raw, 8), theme.PALETTES["light"])
     p.end()
-    assert QtGui.QColor(target.pixel(0, 0)) == QtGui.QColor("#ff0000")
+    assert QtGui.QColor.fromRgba(target.pixel(0, 0)).alpha() == 0  # the corner is left clear: the live view shows
     centre = QtGui.QColor(target.pixel(40, 20))
     assert centre.lightness() > QtGui.QColor("#204080").lightness() + 40  # white frost over the blue scene
     assert centre.blue() >= centre.red()  # but still tinted by what is behind
@@ -163,7 +162,7 @@ def test_the_glass_painter_can_take_its_picture_from_part_of_a_larger_one(qapp):
     target = QtGui.QImage(60, 30, QtGui.QImage.Format_ARGB32_Premultiplied)
     target.fill(0)
     p = QtGui.QPainter(target)
-    glass.paint_glass(p, QtCore.QRectF(0, 0, 60, 30), 10, big, big, theme.PALETTES["dark"],
+    glass.paint_glass(p, QtCore.QRectF(0, 0, 60, 30), 10, big, theme.PALETTES["dark"],
                       source=QtCore.QRectF(120, 5, 60, 30))
     p.end()
     centre = QtGui.QColor(target.pixel(30, 15))
@@ -230,7 +229,7 @@ def test_the_glass_painter_without_a_picture_still_draws_frosted_glass(qapp):
     target = QtGui.QImage(60, 30, QtGui.QImage.Format_ARGB32_Premultiplied)
     target.fill(0)
     p = QtGui.QPainter(target)
-    glass.paint_glass(p, QtCore.QRectF(0, 0, 60, 30), 12, None, None, theme.PALETTES["dark"])
+    glass.paint_glass(p, QtCore.QRectF(0, 0, 60, 30), 12, None, theme.PALETTES["dark"])
     p.end()
     assert QtGui.QColor.fromRgba(target.pixel(30, 15)).alpha() > 150
 
@@ -279,6 +278,7 @@ def test_glass_reads_again_only_when_the_scene_or_the_control_changed(qapp):
     rw = _EventWindow()
     backdrop = glass.GlassBackdrop(type("P", (), {"ren_win": rw})(), host, lambda: theme.PALETTES["light"])
     backdrop.attach(chip, 12)
+    backdrop.max_fps = 1e9  # read at every render here (the shared rate has its own test)
     rw.render()
     assert len(rw.reads) == 1
     rw.render()
@@ -308,16 +308,46 @@ def test_a_card_that_skipped_a_frame_catches_up_from_the_last_frame_without_draw
 def test_liquid_pictures_are_small_and_the_painter_stretches_them_over_the_card(qapp):
     raw = QtGui.QImage(160, 320, QtGui.QImage.Format_RGB32)
     raw.fill(QtGui.QColor("#2050a0"))
-    raw.setPixel(0, 0, QtGui.QColor("#ff0000").rgb())  # the corner shows the scene as it is
     deep, lens, lum = glass.liquid_pictures(raw, 32)
     assert deep.width() <= 160 // 32 + 1 and lens.size() == QtCore.QSize(40, 80)
     assert 0.0 < lum < 1.0
     target = QtGui.QImage(160, 320, QtGui.QImage.Format_ARGB32_Premultiplied)
     target.fill(0)
     p = QtGui.QPainter(target)
-    glass.paint_liquid_glass(p, QtCore.QRectF(0, 0, 160, 320), 22, raw, deep, lens, lum, theme.PALETTES["dark"])
+    glass.paint_liquid_glass(p, QtCore.QRectF(0, 0, 160, 320), 22, deep, lens, theme.PALETTES["dark"])
     p.end()
-    assert QtGui.QColor(target.pixel(0, 0)) == QtGui.QColor("#ff0000")
+    assert QtGui.QColor.fromRgba(target.pixel(0, 0)).alpha() == 0  # the corner is left clear: the live view shows
     centre = QtGui.QColor(target.pixel(80, 160))
     assert centre.alpha() == 255 and centre.blue() > centre.red()  # the blue scene, darkened by the tint
     assert centre.lightness() < QtGui.QColor("#2050a0").lightness()
+
+
+def test_the_liquid_pictures_carry_the_tint_of_light_or_dark_glass(qapp):
+    raw = QtGui.QImage(160, 320, QtGui.QImage.Format_RGB32)
+    raw.fill(QtGui.QColor("#2050a0"))
+    dark = glass.liquid_pictures(raw, 32, light=False)
+    light = glass.liquid_pictures(raw, 32, light=True)
+    for img in (dark[0], dark[1]):
+        assert QtGui.QColor(img.pixel(img.width() // 2, img.height() - 1)).lightness() <             QtGui.QColor("#2050a0").lightness()  # darkened by the dark tint
+    mid = lambda img: QtGui.QColor(img.pixel(img.width() // 2, img.height() - 1)).lightness()
+    assert mid(light[0]) > mid(dark[0]) + 60
+    top, low = (QtGui.QColor(light[1].pixel(20, y)).lightness() for y in (0, light[1].height() - 1))
+    assert top > low  # the sheen from the top
+
+
+def test_all_the_glass_reads_at_most_max_fps_times_a_second_and_catches_up_when_the_view_stops(qapp):
+    host = _host(400, 200)
+    chip = _child(host, QtCore.QRect(20, 150, 80, 30))
+    card = _child(host, QtCore.QRect(250, 10, 120, 180))
+    rw = _EventWindow()
+    backdrop = glass.GlassBackdrop(type("P", (), {"ren_win": rw})(), host, lambda: theme.PALETTES["dark"])
+    backdrop.attach(chip, 12)
+    backdrop.attach(card, 22, blur_radius=26, style="liquid")
+    backdrop.max_fps = 0.5
+    rw.render()
+    assert len(rw.reads) == 2  # both, in the same frame
+    _change_the_scene()
+    rw.render()
+    assert len(rw.reads) == 2  # too soon: both wait
+    backdrop._read_again()  # the view stopped: both catch up from the last frame, without drawing again
+    assert len(rw.reads) == 4 and rw.renders == 2

@@ -12,11 +12,15 @@ look. Each check opens the demo outline file itself, so the checks can run on th
 * Export and the step buttons show their page, from Present or with the panel closed;
 * the liquid glass under Present's controls shows the 3D view behind them, once they have floated in;
 * the glass pills slide to the chosen tool and view layout (and jump there with Animations off);
-* opening an AutoCAD drawing (.dxf) asks which layers, then adds its outlines as buildings in one undo step.
+* opening an AutoCAD drawing (.dxf) asks which layers, then adds its outlines as buildings in one undo step;
+* Auto 3D model turns a scanned gable house and a flat block into a gable roof and a block, with the ground;
+* the SketchUp face tools, by mouse clicks: a rectangle drawn on a roof and pulled up into a tower, a line across
+  a roof moved up into a gable, an offset on a roof, all undone again.
 """
 from __future__ import annotations
 
 import numpy as np
+import shapely
 from PySide6 import QtCore, QtGui, QtWidgets
 from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
@@ -378,6 +382,135 @@ def check_a_dxf_drawing_comes_in_as_buildings_on_its_layers(win, files):
         "one Undo did not take the whole drawing back out")
 
 
+def _gable_scan(path):
+    """A small LAS: a gable house (ridge 9 m along x, eaves 6 m) and a flat 7 m block on open ground."""
+    import laspy
+
+    rng = np.random.default_rng(3)
+    gx, gy = np.meshgrid(np.arange(0, 60, 0.5), np.arange(0, 45, 0.5))
+    g = np.column_stack([gx.ravel(), gy.ravel()])
+    houses = [(Polygon([(20, 10), (40, 10), (40, 22), (20, 22)]), lambda x, y: 6.0 + 3.0 * (1 - np.abs(y - 16) / 6)),
+              (Polygon([(5, 28), (15, 28), (15, 38), (5, 38)]), lambda x, y: np.full_like(x, 7.0))]
+    on = np.zeros(len(g), bool)
+    for poly, _f in houses:
+        on |= shapely.contains_xy(poly, g[:, 0], g[:, 1])
+    pts, cls = [np.column_stack([g[~on], np.zeros((~on).sum())])], [np.full((~on).sum(), 2)]
+    for poly, roof in houses:
+        r = g[shapely.contains_xy(poly, g[:, 0], g[:, 1])]
+        r = r + rng.normal(0, 0.03, r.shape)
+        pts.append(np.column_stack([r, roof(r[:, 0], r[:, 1])]))
+        cls.append(np.full(len(r), 6))
+        ring = poly.exterior
+        for d in np.arange(0, ring.length, 0.5):
+            q = ring.interpolate(d)
+            zs = np.arange(0.5, float(roof(np.array([q.x]), np.array([q.y]))[0]), 0.5)
+            pts.append(np.column_stack([np.full(len(zs), q.x), np.full(len(zs), q.y), zs]))
+            cls.append(np.full(len(zs), 6))
+    P = np.vstack(pts) + [1000.0, 2000.0, 0.0]
+    header = laspy.LasHeader(point_format=2, version="1.2")
+    header.offsets = P.min(0)
+    header.scales = np.array([0.001, 0.001, 0.001])
+    las = laspy.LasData(header)
+    las.x, las.y, las.z = P[:, 0], P[:, 1], P[:, 2]
+    las.classification = np.concatenate(cls).astype(np.uint8)
+    roof_red = np.concatenate(cls) == 6
+    las.red = np.where(roof_red, 180, 110).astype(np.uint16) * 257
+    las.green = np.where(roof_red, 60, 140).astype(np.uint16) * 257
+    las.blue = np.where(roof_red, 50, 90).astype(np.uint16) * 257
+    las.write(str(path))
+
+
+def check_auto_3d_model_turns_a_scan_into_a_gable_house_and_a_block(win, files):
+    from pathlib import Path
+
+    path = Path(files["outlines"]).parent / "selftest_gable.las"
+    _gable_scan(path)
+    if win.is_presenting:
+        win.leave_present()
+    win.open_data(str(path))
+    _settle()
+    prj = win.project
+    assert prj.is_point_cloud and win.auto_btn.isEnabled(), "Auto 3D model is not offered for a scan"
+    win.auto_btn.click()
+    _settle(150)
+    assert len(prj.buildings) == 2, f"the scan became {len(prj.buildings)} buildings"
+    gable = [b for b in prj.buildings if b.solid is not None]
+    flat = [b for b in prj.buildings if b.solid is None]
+    assert len(gable) == 1 and len(flat) == 1, "expected one shaped roof and one flat block"
+    g, f = gable[0], flat[0]
+    assert abs(g.top_z - g.base_z - 9.0) < 0.5 and abs(g.roof_z - g.base_z - 6.0) < 0.6, (g.base_z, g.roof_z, g.top_z)
+    assert g.solid.is_closed() and abs(f.roof_z - f.base_z - 7.0) < 0.4, (f.base_z, f.roof_z)
+    assert "Ground" in {m.name for m in prj.models}, "the ground was not made"
+    msg = win.statusBar().currentMessage()
+    assert msg.startswith("Auto 3D model") and "gable" in msg, msg
+    assert not win.show_points.isChecked(), "the scan points still hide the new model"
+    win.undo()
+    _settle()
+    assert not prj.buildings and not prj.models, "one Undo did not take the auto model back out"
+
+
+def check_face_tools_shape_buildings_like_sketchup(win, files):
+    from shapely.geometry import box
+
+    from .gui import _world_to_display
+
+    if win.is_presenting:
+        win.leave_present()
+    win.new_scene()
+    prj = win.project
+    a = prj.add_building(box(0, 0, 12, 8), 4.0, base_z=0.0)
+    b = prj.add_building(box(30, 0, 42, 8), 4.0, base_z=0.0)
+    c = prj.add_building(box(60, 0, 72, 8), 4.0, base_z=0.0)
+    win._after_model_change(select=[])
+    win.set_view_count(1)
+
+    def at(bid, p):
+        win.zoom_to_building(bid)
+        win.plotter.render()
+        return _world_to_display(win.plotter, np.asarray(p, float))
+
+    # a rectangle drawn on the roof, then pulled up 3 m: a tower
+    win.set_mode("rect")
+    assert win.click_at(*at(a.id, (4.0, 3.0, 4.0))), "the Rectangle did not start on the roof"
+    assert win.click_at(*at(a.id, (7.0, 5.0, 4.0))), "the Rectangle on the roof was not finished"
+    s = prj.building(a.id).solid
+    assert s is not None and len(s.faces) == 7, "drawing on the roof did not split the roof face"
+    win.set_mode("pushpull")
+    assert win._begin_drag(*at(a.id, (5.5, 4.0, 4.0))), "Push/Pull did not grab the new face"
+    win._end_drag()
+    win._cmd_submit("3")
+    t = prj.building(a.id)
+    assert abs(t.top_z - 7.0) < 1e-6 and t.solid.is_closed() and abs(t.solid.volume() - (96 * 4 + 6 * 3)) < 1e-6, (
+        t.top_z, t.solid.volume())
+
+    # a line across the roof, then that line moved up 2 m: a gable roof
+    win.set_mode("line")
+    assert win.click_at(*at(b.id, (30.0, 4.0, 4.0))), "the Line did not start on the roof edge"
+    assert win.click_at(*at(b.id, (42.0, 4.0, 4.0))), "the Line did not end on the other edge"
+    assert len(prj.building(b.id).solid.faces) == 7, "the line did not split the roof"
+    win.set_mode("movebld")
+    assert win._begin_drag(*at(b.id, (36.0, 4.0, 4.0))), "Move did not grab the line on the roof"
+    win._end_drag()
+    win._cmd_submit("2")
+    gb = prj.building(b.id)
+    assert abs(gb.top_z - 6.0) < 1e-6 and abs(gb.roof_z - 4.0) < 1e-6, (gb.roof_z, gb.top_z)
+    assert gb.solid.is_closed() and abs(gb.solid.volume() - (96 * 4 + 96 * 2 / 2)) < 1e-6, gb.solid.volume()
+
+    # an offset on the roof, the distance typed
+    win.set_mode("offset")
+    assert win.click_at(*at(c.id, (66.0, 4.0, 4.0))), "Offset did not start on the roof"
+    win._cmd_submit("0.5")
+    s = prj.building(c.id).solid
+    assert s is not None and len(s.faces) == 7, "the offset did not add a face inside the roof"
+    inner = [f for f in range(len(s.faces)) if s.normal(f)[2] > 0.99 and abs(s.area(f) - 11 * 7) < 1e-6]
+    assert inner, "the offset face is not 0.5 m in from the edges"
+
+    for _ in range(5):
+        win.undo()
+    _settle()
+    assert all(prj.building(i).solid is None for i in (a.id, b.id, c.id)), "Undo did not take the face edits back"
+
+
 CHECKS = (
     check_sticker_edits_redraw_the_plan_chip_and_wall_bar,
     check_opening_a_file_forgets_the_chosen_wall,
@@ -392,6 +525,8 @@ CHECKS = (
     check_glass_pills_follow_the_chosen_tool_and_view_switch,
     check_the_view_hint_is_a_frosted_glass_chip,
     check_a_dxf_drawing_comes_in_as_buildings_on_its_layers,
+    check_auto_3d_model_turns_a_scan_into_a_gable_house_and_a_block,
+    check_face_tools_shape_buildings_like_sketchup,
 )
 
 

@@ -44,6 +44,7 @@ from .ui.topbar import TopBar
 from .ui.viewbar import ViewBar
 from .ui.wallbar import WallBar
 from .ui.cadtools import CadTools, export_formats, model_exts, model_filter
+from .ui.components import FADED_OPACITY, ComponentTools
 from .ui.maptools import MAP_FORMATS, MapTools
 from .ui.facetools import FaceTools
 from .ui.sketchtools import EDGE_STYLES, SketchTools
@@ -348,7 +349,7 @@ def _glass_sheet(dock: QtWidgets.QDockWidget, content: QtWidgets.QWidget) -> QtW
     return sheet
 
 
-class MainWindow(SketchTools, CadTools, MapTools, FaceTools, QtWidgets.QMainWindow):
+class MainWindow(ComponentTools, SketchTools, CadTools, MapTools, FaceTools, QtWidgets.QMainWindow):
     def paintEvent(self, e):
         """The soft colour backdrop that the glass panels let through."""
         p = QtGui.QPainter(self)
@@ -462,6 +463,7 @@ class MainWindow(SketchTools, CadTools, MapTools, FaceTools, QtWidgets.QMainWind
         self._init_cad()
         self._init_sketch()
         self._init_faces()
+        self._init_components()
         self.resizeDocks([self.dock, self.scene_dock], [320, 270], Qt.Horizontal)
         self.set_theme(self.theme_name)
 
@@ -679,6 +681,8 @@ class MainWindow(SketchTools, CadTools, MapTools, FaceTools, QtWidgets.QMainWind
         self.delete_act.setEnabled(not self.is_presenting and (self._has_selection()
                                                                or self.current_sticker() is not None))
         self.refresh_steps()  # stickers, undo and redo change which steps are done
+        if hasattr(self, "make_group_act"):
+            self._sync_group_actions()
 
     # ------------------------------------------------------------------ steps and theme
     def go_to_step(self, i):
@@ -903,8 +907,9 @@ class MainWindow(SketchTools, CadTools, MapTools, FaceTools, QtWidgets.QMainWind
         dxf.clicked.connect(lambda: self.import_dxf_dialog())
         v.addWidget(dxf)
         row = QtWidgets.QHBoxLayout()
-        empty = QtWidgets.QPushButton("New empty scene")
-        empty.clicked.connect(self.new_scene)
+        empty = QtWidgets.QPushButton("New model…")
+        empty.setToolTip("Name your model, then start drawing")
+        empty.clicked.connect(lambda: self.new_model_dialog())
         proj = QtWidgets.QPushButton("Open project…")
         proj.clicked.connect(lambda: self.open_project())
         row.addWidget(empty)
@@ -1392,7 +1397,7 @@ class MainWindow(SketchTools, CadTools, MapTools, FaceTools, QtWidgets.QMainWind
     def _build_menu(self):
         mb = self.main_menu = QtWidgets.QMenu("Menu", self)
         m = mb.addMenu("&File")
-        m.addAction("New empty scene", self.new_scene, QtGui.QKeySequence.New)
+        m.addAction("New model…", lambda: self.new_model_dialog(), QtGui.QKeySequence.New)
         m.addAction("Open project…", lambda: self.open_project(), QtGui.QKeySequence.Open)
         m.addAction("Save project…", self.save_project, QtGui.QKeySequence.Save)
         m.addSeparator()
@@ -1927,18 +1932,48 @@ class MainWindow(SketchTools, CadTools, MapTools, FaceTools, QtWidgets.QMainWind
     def render_model(self):
         for a in self.model_actors:
             self.plotter.remove_actor(a, render=False)
-        self.model_actors = []
-        self.model_objs = self.project.model_objects(hidden=self.hidden_ids, plain=self._before,
-                                                     hidden_models=self.hidden_models)
+        for name in getattr(self, "_faded_names", []):
+            self.plotter.remove_actor(name, render=False)
+        self.model_actors, self._faded_names = [], []
+        prj = self.project
+        out_b, out_m = self.outside_context()  # outside the open group: faded, not clickable
+        split = self._facecam_split()  # copies that always face the camera: actors of their own
+        cam_b = set().union(*[b for _g, b, _m in split]) if split else set()
+        cam_m = set().union(*[m for _g, _b, m in split]) if split else set()
+        hid_b, hid_m = set(self.hidden_ids) | out_b, set(self.hidden_models) | out_m
+        self.model_objs = prj.model_objects(hidden=hid_b | cam_b, plain=self._before, hidden_models=hid_m | cam_m)
+        owners = [None] * len(self.model_objs)
+        if split or out_b or out_m:
+            all_b, all_m = {b.id for b in prj.buildings}, {m.id for m in prj.models}
+        for g, gb, gm in split:
+            objs = prj.model_objects(hidden=hid_b | (all_b - gb), plain=self._before,
+                                     hidden_models=hid_m | (all_m - gm), scan=False)
+            self.model_objs += objs
+            owners += [g.id] * len(objs)
+        self._facecam, self._facecam_angles = {}, {}
         for i, o in enumerate(self.model_objs):
             mesh = poly_mesh(o.vertices, o.faces, o.uv if o.image is not None else None)
-            common = dict(name=f"model_{i}", reset_camera=False, smooth_shading=False, ambient=0.25, diffuse=0.85)
+            common = dict(name=f"model_{i}", reset_camera=False, smooth_shading=self._smooth_on(),
+                          ambient=0.25, diffuse=0.85)
             if o.uv is not None and o.image is not None and self.face_style == "textured":
                 actor = self.plotter.add_mesh(mesh, texture=make_texture(o.image, True), color="white", **common)
             else:
                 actor = self.plotter.add_mesh(mesh, color=self._style_colour(o), **common)
             self._style_actor(actor)
             self.model_actors.append(actor)
+            if owners[i] is not None:
+                self._facecam[_addr(actor)] = (actor, owners[i])
+        if out_b or out_m:
+            faded = prj.model_objects(hidden=set(self.hidden_ids) | (all_b - out_b), plain=True,
+                                      hidden_models=set(self.hidden_models) | (all_m - out_m), scan=False)
+            for i, o in enumerate(faded):
+                name = f"faded_{i}"
+                actor = self.plotter.add_mesh(poly_mesh(o.vertices, o.faces), color=self._style_colour(o), name=name,
+                                              reset_camera=False, pickable=False, ambient=0.3, diffuse=0.7)
+                actor.GetProperty().SetOpacity(FADED_OPACITY)
+                self._faded_names.append(name)
+        self._turn_facecam()
+        self.render_group_marks()
         self._sketch_after_render()
         self.render_ground(render=False)
         self.render_shadows(render=False)
@@ -2056,6 +2091,7 @@ class MainWindow(SketchTools, CadTools, MapTools, FaceTools, QtWidgets.QMainWind
                                                          line_width=5, pickable=False, name="highlight",
                                                          reset_camera=False, lighting=False)
         self._render_dimensions(hb[0] if len(hb) == 1 and not presenting else None)
+        self.render_group_marks()
         self._apply_section()
         self.render_plan()
         self.plotter.render()
@@ -2738,6 +2774,8 @@ class MainWindow(SketchTools, CadTools, MapTools, FaceTools, QtWidgets.QMainWind
         out = self.project.scene_outline()
         expanded = {self._tree_key(it)[1] for it in self._tree_items()
                     if self._tree_key(it)[0] == "building" and it.isExpanded()}
+        open_groups = {self._tree_key(it)[1] for it in self._tree_items()
+                       if self._tree_key(it)[0] == "grp" and it.isExpanded()}
         selected = set(self._selected_building_ids())
         current_sticker = self.placed_list.currentRow()
         tree.blockSignals(True)
@@ -2777,6 +2815,7 @@ class MainWindow(SketchTools, CadTools, MapTools, FaceTools, QtWidgets.QMainWind
                 g.addChild(sticker_item(s))
             tree.addTopLevelItem(g)
             g.setExpanded(True)
+        self._nest_tree_groups(tree, open_groups)  # rows of grouped things go under their group's row
         for it in self._tree_items():
             kind, key = self._tree_key(it)
             if kind == "sticker" and key == current_sticker:
@@ -2790,8 +2829,14 @@ class MainWindow(SketchTools, CadTools, MapTools, FaceTools, QtWidgets.QMainWind
         bids = [k for kind, k in keys if kind == "building"]
         mids = [k for kind, k in keys if kind == "model"]
         stickers = [k for kind, k in keys if kind == "sticker"]
+        gids = [k for kind, k in keys if kind == "grp"]
         self._tree_busy = True
         try:
+            if gids:  # a group's row selects all of it
+                for gid in gids:
+                    b, m = self.project.group_items(gid)
+                    bids += sorted(b)
+                    mids += sorted(m)
             if stickers:
                 self.placed_list.setCurrentRow(stickers[-1])
             if bids or mids or not stickers:
@@ -2814,6 +2859,10 @@ class MainWindow(SketchTools, CadTools, MapTools, FaceTools, QtWidgets.QMainWind
             self.scene_tree.blockSignals(True)
             for it in self._tree_items():
                 kind, key = self._tree_key(it)
+                if kind == "grp":
+                    gb, gm = self.project.group_items(key)
+                    it.setSelected(bool(gb or gm) and gb <= selected and gm <= self.selected_models)
+                    continue
                 it.setSelected((kind == "building" and key in selected) or (kind == "sticker" and key == current)
                                or (kind == "model" and key in self.selected_models))
             self.scene_tree.blockSignals(False)
@@ -2825,6 +2874,8 @@ class MainWindow(SketchTools, CadTools, MapTools, FaceTools, QtWidgets.QMainWind
         kind, bid = self._tree_key(item)
         if kind == "model":
             return self._model_tree_item_changed(item, bid)
+        if kind == "grp":
+            return self._group_tree_changed(item, bid)
         b = self.project.building(bid) if kind == "building" else None
         if b is None:
             return
@@ -2868,6 +2919,8 @@ class MainWindow(SketchTools, CadTools, MapTools, FaceTools, QtWidgets.QMainWind
             return
         kind, key = self._tree_key(item)
         menu = QtWidgets.QMenu(self)
+        if kind == "grp":
+            self._group_tree_menu(menu, key)
         if kind in ("building", "part"):
             bid = key
             menu.addAction("Zoom to", lambda: self.zoom_to_building(bid))
@@ -3093,6 +3146,10 @@ class MainWindow(SketchTools, CadTools, MapTools, FaceTools, QtWidgets.QMainWind
         self._cancel_drawing()
         self._circle_center = None
         self._last_drag = None
+        self._placing = None
+        if self._axes_pick is not None:  # Esc while setting component axes: back to the box
+            dlg, self._axes_pick = self._axes_pick["dialog"], None
+            dlg.show()
         if self.command_running:  # picking another tool stops a typed command
             self.cancel_command()
         self.click_mode = mode
@@ -3393,6 +3450,10 @@ class MainWindow(SketchTools, CadTools, MapTools, FaceTools, QtWidgets.QMainWind
             return False
         if self._cad_click(x, y, ctrl):  # a running command takes the click
             return True
+        if self._axes_pick is not None:  # Set Component Axes: the origin, then the red axis
+            return self._axes_click(x, y)
+        if self._placing is not None:  # a copy of a component from the Components panel
+            return self._place_click(x, y)
         if self._in_plan(x, y):
             if mode in ("pushpull", "paint", "place", "move", "section", "line", "offset"):
                 self._hint("Use the 3D view for this tool")
@@ -3423,6 +3484,10 @@ class MainWindow(SketchTools, CadTools, MapTools, FaceTools, QtWidgets.QMainWind
             self._select_sticker(st)
             return True
         hit = self._model_hit(x, y)
+        if mode == "select":  # groups: one click selects the whole group, a double click opens it
+            done = self._group_click(hit, ctrl, x, y)
+            if done is not None:
+                return done
         if hit is not None and hit.get("mid") is not None:
             self._select_model(hit["mid"], toggle=ctrl)
             return True
@@ -3443,6 +3508,9 @@ class MainWindow(SketchTools, CadTools, MapTools, FaceTools, QtWidgets.QMainWind
             self.statusBar().showMessage(f"Selected sticker '{st.name}'")
 
     def _select_building(self, bid, toggle=False):
+        gid = self._group_target("building", bid) if self.project.groups else None
+        if gid is not None:  # a building in a group: the whole group
+            return self.select_group(gid, toggle)
         for i in range(self.bld_list.count()):
             item = self.bld_list.item(i)
             if item.data(Qt.UserRole) == bid:
@@ -3502,6 +3570,8 @@ class MainWindow(SketchTools, CadTools, MapTools, FaceTools, QtWidgets.QMainWind
         if self.command_running:  # Enter also answers a running command (e.g. ends a selection)
             self._cmd_submit("")
             return True
+        if self.click_mode != "poly" and not self._draw_pts and self._single_group() is not None:
+            return self.open_selected_group()  # Enter opens the selected group, as in SketchUp
         if self.click_mode != "poly" or len(self._draw_pts) < 3:
             return False
         poly = Polygon(self._draw_pts).buffer(0)
@@ -3522,6 +3592,7 @@ class MainWindow(SketchTools, CadTools, MapTools, FaceTools, QtWidgets.QMainWind
         return True
 
     def _after_model_change(self, select=None):
+        self._components_after_change()  # new things join the open group; other copies of it follow
         with one_redraw(self):  # everything below draws the views; once at the end is enough
             self.render_model()
             self.render_stickers()
@@ -3638,6 +3709,11 @@ class MainWindow(SketchTools, CadTools, MapTools, FaceTools, QtWidgets.QMainWind
 
     def _paint_click(self, x, y):
         hit = self._model_hit(x, y)
+        if hit is not None and self.project.groups:
+            hb, hm = self._hit_items(hit.get("bid"), hit.get("mid"))
+            if len(hb) + len(hm) > 1 or self._group_target(*(("model", hit["mid"]) if hit.get("mid") is not None
+                                                             else ("building", hit.get("bid")))) is not None:
+                return self._paint_group(hb, hm, hit)
         if hit is not None and hit.get("mid") is not None:  # models take the material's colour
             mat = self._current_material()
             if mat is None:
@@ -3675,7 +3751,8 @@ class MainWindow(SketchTools, CadTools, MapTools, FaceTools, QtWidgets.QMainWind
         hit = self._model_hit(x, y)
         if hit is None:
             return False
-        if self.click_mode == "movebld" and hit.get("bid") is not None and hit.get("mid") is None:
+        if (self.click_mode == "movebld" and hit.get("bid") is not None and hit.get("mid") is None
+                and self._loose(hit["bid"])):
             drag = self._begin_edge_drag(x, y, hit)  # near an edge of a shaped building: move that edge
             if drag is not None:
                 self._select_building(hit["bid"])
@@ -3685,7 +3762,7 @@ class MainWindow(SketchTools, CadTools, MapTools, FaceTools, QtWidgets.QMainWind
                 return True
         if self.click_mode in ("movebld", "rotatebld", "scalebld"):
             return self._begin_item_drag(hit)
-        if hit["bid"] is None:
+        if hit["bid"] is None or not self._editable(hit["bid"]):
             return False
         bid, pos, n = hit["bid"], hit["pos"], hit["normal"]
         b = self.project.building(bid)
@@ -3793,11 +3870,11 @@ class MainWindow(SketchTools, CadTools, MapTools, FaceTools, QtWidgets.QMainWind
         bid, mid = hit.get("bid"), hit.get("mid")
         if mid is not None and mid not in mids:
             self._select_model(mid)
-            bids, mids = [], [mid]
+            bids, mids = self._selection()  # the model, or the whole group it is in
         elif mid is None and bid is not None and bid not in bids:
             self._clear_model_selection()
             self._select_building(bid)
-            bids, mids = [bid], []
+            bids, mids = self._selection()
         if not bids and not mids:
             return False
         lo, hi = np.full(2, np.inf), np.full(2, -np.inf)
@@ -3999,6 +4076,7 @@ class MainWindow(SketchTools, CadTools, MapTools, FaceTools, QtWidgets.QMainWind
         self.cancel_command(quiet=True)
         self.project.new_scene()
         self.selected_models, self.hidden_models = set(), set()
+        self.edit_path, self._placing = [], None
         self.top_bar.set_file_name("Untitled design")
         self._clear_scene()
         self._refresh_building_list(select=[])
@@ -4236,6 +4314,7 @@ class MainWindow(SketchTools, CadTools, MapTools, FaceTools, QtWidgets.QMainWind
         self.cancel_command(quiet=True)
         self.project = prj
         self.selected_models, self.hidden_models = set(), set()
+        self.edit_path, self._placing = [], None
         if path:
             self.top_bar.set_file_name(Path(path).name)
             self._remember_file(path)

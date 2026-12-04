@@ -79,6 +79,29 @@ def test_a_new_animation_of_the_same_property_takes_over(moving):
     assert w.pos() == QtCore.QPoint(0, 60)
 
 
+def test_stopping_a_glide_leaves_the_widget_where_it_is_and_can_be_done_again(moving):
+    w = QtWidgets.QWidget()
+    motion.animate(w, b"pos", QtCore.QPoint(200, 0), ms=400)
+    QTest.qWait(60)
+    assert motion.is_running(w, b"pos")
+    motion.stop(w, b"pos")
+    at = w.pos()
+    assert not motion.is_running(w, b"pos") and at != QtCore.QPoint(200, 0)
+    QTest.qWait(100)
+    assert w.pos() == at
+    motion.stop(w, b"pos")  # nothing running: harmless
+    motion.stop(QtWidgets.QWidget(), b"geometry")
+
+
+def test_a_glide_that_qt_already_deleted_is_not_running(moving):
+    w = QtWidgets.QWidget()
+    anim = motion.animate(w, b"pos", QtCore.QPoint(50, 0), ms=400)
+    anim.stop()  # stopped behind motion's back: Qt deletes it
+    QtWidgets.QApplication.processEvents()
+    assert not motion.is_running(w, b"pos")
+    motion.stop(w, b"pos")
+
+
 def test_the_pill_sits_under_the_checked_button(still):
     box, buttons = _row()
     pill = motion.SlidingPill(box, buttons)
@@ -115,6 +138,22 @@ def test_the_pill_hides_when_no_button_is_checked(still):
     box, buttons = _row()
     pill = motion.SlidingPill(box, buttons)
     QtWidgets.QApplication.processEvents()
+    assert not pill.widget.isVisible()
+
+
+def test_the_pill_can_follow_a_button_chosen_by_the_caller(still):
+    box, buttons = _row()
+    for b in buttons:
+        b.setCheckable(False)  # like the step bar: the current step isn't a checked button
+    chosen = {"b": buttons[1]}
+    pill = motion.SlidingPill(box, buttons, current=lambda: chosen["b"])
+    QtWidgets.QApplication.processEvents()
+    assert pill.widget.geometry() == buttons[1].geometry()
+    chosen["b"] = buttons[2]
+    pill.slide()
+    assert pill.widget.geometry() == buttons[2].geometry()
+    chosen["b"] = None
+    pill.slide()
     assert not pill.widget.isVisible()
 
 

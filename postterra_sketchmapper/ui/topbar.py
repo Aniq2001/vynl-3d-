@@ -4,6 +4,7 @@ from __future__ import annotations
 from PySide6 import QtCore, QtGui, QtWidgets
 from PySide6.QtCore import Qt
 
+from . import motion
 from . import theme as th
 from .widgets import Segmented, elide, repolish
 
@@ -48,12 +49,14 @@ def _step_icon(state: str, number: int, p: dict, size: int = 22) -> QtGui.QIcon:
 
 
 class StepBar(QtWidgets.QWidget):
-    """✓ Open file ─ ✓ Buildings ─ ③ Stickers ─ ④ Export. Any step can be clicked at any time."""
+    """✓ Open file ─ ✓ Buildings ─ ③ Stickers ─ ④ Export. Any step can be clicked at any time; a pill of glass
+    slides under the current one."""
 
     stepClicked = QtCore.Signal(int)
 
     def __init__(self, names, parent=None):
         super().__init__(parent)
+        self.setObjectName("StepBar")
         self._palette = th.PALETTES["light"]
         lay = QtWidgets.QHBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
@@ -74,7 +77,11 @@ class StepBar(QtWidgets.QWidget):
             b.clicked.connect(lambda _=False, i=i: self.stepClicked.emit(i))
             lay.addWidget(b)
             self._buttons.append(b)
+        self.pill = motion.SlidingPill(self, self._buttons, current=self._current_button)
         self._refresh()
+
+    def _current_button(self):
+        return next((b for b, s in zip(self._buttons, self._states) if s == "current"), None)
 
     def set_palette(self, palette: dict) -> None:
         self._palette = palette
@@ -94,6 +101,8 @@ class StepBar(QtWidgets.QWidget):
             if b.property("state") != state:
                 b.setProperty("state", state)
                 repolish(b)
+        if self.pill._current is not self._current_button():
+            self.pill.slide()
 
 
 class TopBar(QtWidgets.QWidget):

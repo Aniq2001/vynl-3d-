@@ -242,12 +242,14 @@ def check_present_glass_shows_the_3d_view_behind_it(win, files):
         for w in (ov.title_card, bar, ov.full_btn):
             raw, soft = win.glass.pictures(w)
             assert raw is not None and soft is not None, f"no glass behind {w.objectName()}"
-            assert abs(raw.width() - w.width() * dpr) <= 2 and abs(raw.height() - w.height() * dpr) <= 2,                 f"the glass behind {w.objectName()} is {raw.size()}, the control {w.size()} at {dpr}x"
+            assert abs(raw.width() - w.width() * dpr) <= 2 and abs(raw.height() - w.height() * dpr) <= 2, \
+                f"the glass behind {w.objectName()} is {raw.size()}, the control {w.size()} at {dpr}x"
         at = view.mapFromGlobal(bar.mapToGlobal(QtCore.QPoint(0, 0)))
         now = glass.read_pixels(win.plotter.ren_win, *glass.render_rect(QtCore.QRect(at, bar.size()), dpr,
                                                                         win.plotter.ren_win.GetSize()))
         raw, _ = win.glass.pictures(bar)
-        assert raw.size() == now.size() and np.abs(_pixels(raw) - _pixels(now)).mean() < 2.0,             "the glass under the Present bar does not show what the 3D view shows there"
+        assert raw.size() == now.size() and np.abs(_pixels(raw) - _pixels(now)).mean() < 2.0, \
+            "the glass under the Present bar does not show what the 3D view shows there"
     finally:
         win.leave_present()
 
@@ -272,10 +274,51 @@ def check_glass_pills_follow_the_chosen_tool_and_view_switch(win, files):
     try:
         win.set_mode("select")
         QtWidgets.QApplication.processEvents()
-        assert rail.pill.widget.geometry() == tool_button("select").geometry(),             "with Animations off the pill should jump straight to the tool"
+        assert rail.pill.widget.geometry() == tool_button("select").geometry(), \
+            "with Animations off the pill should jump straight to the tool"
     finally:
         motion.set_enabled(was, remember=False)
         switch._buttons[0].click()
+        _settle()
+
+
+def check_the_view_hint_is_a_frosted_glass_chip(win, files):
+    from .ui.viewchip import MARGIN
+
+    _open(win, files)
+    chip, view, switch = win.view_chip, win.plotter.interactor, win.view_bar_widget.switch
+    try:
+        win.set_mode("rect")
+        win.plotter.render()
+        _settle(600)
+        assert chip.isVisible() and chip.text() == win._chip_text.strip(), \
+            f"the 3D view's hint chip shows {chip.text()!r}, not {win._chip_text!r}"
+        g, vg = chip.geometry(), view.geometry()
+        assert g.left() == vg.left() + MARGIN and g.bottom() == vg.bottom() - MARGIN, \
+            f"the hint chip sits at {g}, not in the lower-left corner of the view {vg}"
+        assert g.right() < vg.right() - MARGIN, "the hint chip runs off the 3D view"
+        raw, soft = win.glass.pictures(chip)
+        assert raw is not None and soft is not None, "no frosted glass behind the hint chip"
+        switch._buttons[2].click()  # three views: the chip follows the 3D view to the middle
+        _settle(700)
+        win.plotter.render()
+        _settle(100)
+        vp = win.main_view.renderer.GetViewport()
+        left = vg.left() + round(vp[0] * vg.width()) + MARGIN
+        assert abs(chip.geometry().left() - left) <= 1, f"the hint chip is at x={chip.geometry().left()}, not {left}"
+        assert chip.geometry().right() <= vg.left() + round(vp[2] * vg.width()) - MARGIN, \
+            "the hint chip runs out of the middle view"
+        win.enter_present()
+        _settle(300)
+        assert not chip.isVisible(), "the hint chip shows in Present"
+        win.leave_present()
+        _settle(300)
+        assert chip.isVisible(), "the hint chip did not come back after Present"
+    finally:
+        if win.is_presenting:
+            win.leave_present()
+        switch._buttons[0].click()
+        win.set_mode("select")
         _settle()
 
 
@@ -291,6 +334,7 @@ CHECKS = (
     check_export_and_the_steps_show_their_page,
     check_present_glass_shows_the_3d_view_behind_it,
     check_glass_pills_follow_the_chosen_tool_and_view_switch,
+    check_the_view_hint_is_a_frosted_glass_chip,
 )
 
 

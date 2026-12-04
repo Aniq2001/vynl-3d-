@@ -68,6 +68,26 @@ def test_step_bar_states_and_clicks(qapp):
     assert got == [3]
 
 
+def test_a_glass_pill_sits_under_the_current_step(qapp):
+    from postterra_sketchmapper.ui import motion
+
+    motion.set_enabled(False, remember=False)
+    try:
+        bar = StepBar(["Open file", "Buildings", "Stickers", "Export"])
+        bar.show()
+        bar.set_state({0}, 1)
+        QtWidgets.QApplication.processEvents()
+        assert bar.objectName() == "StepBar"
+        assert bar.pill.widget.isVisible() and bar.pill.widget.geometry() == bar._buttons[1].geometry()
+        bar.set_state({0, 1}, 2)
+        assert bar.pill.widget.geometry() == bar._buttons[2].geometry()
+        bar.set_state({0, 1, 2, 3}, None)
+        assert not bar.pill.widget.isVisible()
+        assert not bar._buttons[0].isCheckable()  # a click still just asks for that step
+    finally:
+        motion.set_enabled(True, remember=False)
+
+
 def test_top_bar_signals_and_long_file_names(qapp):
     menu, undo, redo = QtWidgets.QMenu(), QtGui.QAction("Undo"), QtGui.QAction("Redo")
     top = TopBar(menu, undo, redo, ["Open file", "Buildings", "Stickers", "Export"])

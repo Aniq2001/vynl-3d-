@@ -2778,7 +2778,7 @@ class MainWindow(ComponentTools, TrayPanels, SketchTools, CadTools, MapTools, Fa
             d.geometryWanted.connect(self._queue_place_panels)
             d.widthDragged.connect(lambda w, d=d: self._panel_widths.__setitem__(d.side, w))
             # real liquid glass: what the 3D view shows behind the card, blurred (see ui/glass.py)
-            self.glass.attach(d, PANEL_RADIUS, blur_radius=26, style="liquid", max_fps=30)
+            self.glass.attach(d, PANEL_RADIUS, blur_radius=26, style="liquid")
         self.tray_dock.dockLocationChanged.connect(self._sync_side_buttons)
         self.plotter.interactor.installEventFilter(self)
         for side in ("left", "right"):

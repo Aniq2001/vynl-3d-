@@ -1,15 +1,16 @@
 """Liquid glass over the 3D view.
 
-Qt can't see through a widget to the 3D picture underneath it, because VTK draws that picture with OpenGL. So after
-every render, :class:`GlassBackdrop` reads the pixels under each floating control (the Present title card, bar and
-full-screen button), blurs them and paints them back behind the control's text, tinted like frosted glass. The
-corners outside the rounded shape get the pixels as they are, so the control looks cut out of the view.
+Qt can't blur what lies under a widget, and the 3D picture is drawn by VTK with OpenGL. So after a render,
+:class:`GlassBackdrop` reads the pixels under each floating control (the Present title card, bar and full-screen
+button, the hint chip, the side panels), blurs them and paints them back behind the control's text, tinted like
+frosted glass. The corners outside the rounded shape are left clear: Qt lays the widgets over the OpenGL view, so the
+live view shows there.
 
 The side panels (:mod:`.floatpanel`) use the "liquid" style: a deeper blur with livelier colours, a rim where what
 lies behind is bent and magnified as thick glass bends light, a sheen from the top, a bright specular edge and a tint
-that grows stronger over a bright view, so their text stays readable. They are big, so they read the view at most
-``max_fps`` times a second while it moves, and the last frame once more when it stops. :class:`SceneClock` tells
-when nothing in the scene changed since the last render: then nothing is read again.
+that grows stronger over a bright view, so their text stays readable. While the view moves, all the glass reads it at
+most :attr:`GlassBackdrop.max_fps` times a second, and the last frame once more when it stops. :class:`SceneClock`
+tells when nothing in the scene changed since the last render: then nothing is read again.
 
 :class:`ViewCorners` rounds the 3D view's own corners by painting the window's backdrop over them.
 """
@@ -67,12 +68,12 @@ def read_pixels(ren_win, x0: int, y0: int, x1: int, y1: int) -> QtGui.QImage:
     return QtGui.QImage(a.tobytes(), w, h, w * 3, QtGui.QImage.Format_RGB888).copy()
 
 
-def paint_glass(painter: QtGui.QPainter, rect: QtCore.QRectF, radius: float, raw: QtGui.QImage | None,
-                blurred: QtGui.QImage | None, palette: dict, source: QtCore.QRectF | None = None) -> None:
+def paint_glass(painter: QtGui.QPainter, rect: QtCore.QRectF, radius: float, blurred: QtGui.QImage | None,
+                palette: dict, source: QtCore.QRectF | None = None) -> None:
     """Frosted glass in *rect* with rounded corners: *blurred* (what lies behind) inside, tinted and lit from the top,
-    with a fine bright rim; *raw* (the same, sharp) in the corners outside the rounding. *source* is the part of the
-    two pictures to use (all of them when None). Without a picture the glass is drawn nearly opaque, so text on it
-    stays readable."""
+    with a fine bright rim. The corners outside the rounding are left clear: the live 3D view shows there. *source* is
+    the part of the picture to use (all of it when None). Without a picture the glass is drawn nearly opaque, so text
+    on it stays readable."""
     path = QtGui.QPainterPath()
     path.addRoundedRect(rect, radius, radius)
     light = th.qcolor(palette["backdrop"]).lightness() > 128
@@ -85,8 +86,6 @@ def paint_glass(painter: QtGui.QPainter, rect: QtCore.QRectF, radius: float, raw
         part = source if source is not None else QtCore.QRectF(img.rect())
         painter.drawImage(target, img, part)
 
-    if raw is not None and not raw.isNull():
-        draw(raw)
     if blurred is not None and not blurred.isNull():
         painter.save()
         painter.setClipPath(path)
@@ -125,11 +124,41 @@ def _lively(img: QtGui.QImage, saturation: float = 1.4) -> tuple[QtGui.QImage, f
     return res, float(grey.mean() / 255.0)
 
 
-def liquid_pictures(raw: QtGui.QImage, radius: int) -> tuple[QtGui.QImage, QtGui.QImage, float]:
+def glass_tint(lum: float, light: bool) -> QtGui.QColor:
+    """The liquid glass's tint over a view of brightness *lum* (0..1): stronger over a bright view, so the text on the
+    glass stays readable."""
+    lum = min(1.0, max(0.0, float(lum)))
+    if light:
+        return QtGui.QColor(255, 255, 255, int(255 * (0.34 + 0.26 * (1.0 - lum))))
+    return QtGui.QColor(14, 18, 28, int(255 * (0.36 + 0.30 * lum)))
+
+
+def _sheen(height: float, light: bool) -> QtGui.QLinearGradient:
+    """The light falling on the glass from the top, over *height* pixels."""
+    sheen = QtGui.QLinearGradient(0, 0, 0, height)
+    sheen.setColorAt(0.0, QtGui.QColor(255, 255, 255, 70 if light else 26))
+    sheen.setColorAt(0.18, QtGui.QColor(255, 255, 255, 18 if light else 6))
+    sheen.setColorAt(0.5, QtGui.QColor(255, 255, 255, 0))
+    return sheen
+
+
+def _tinted(img: QtGui.QImage, lum: float, light: bool) -> QtGui.QImage:
+    """*img* under the glass's tint and its sheen: laid on the small picture once, instead of over the whole card at
+    every paint."""
+    out = img.convertToFormat(QtGui.QImage.Format_RGB32)
+    p = QtGui.QPainter(out)
+    p.fillRect(out.rect(), glass_tint(lum, light))
+    p.fillRect(out.rect(), _sheen(out.height(), light))
+    p.end()
+    return out
+
+
+def liquid_pictures(raw: QtGui.QImage, radius: int, light: bool = False) -> tuple[QtGui.QImage, QtGui.QImage, float]:
     """For the liquid style: (deeply blurred with livelier colours, lightly blurred for the bent rim, brightness).
+    Both already carry the tint and sheen of the *light* or dark glass.
 
     Both pictures are small: the painter stretches them over the card, and stretching smoothly is the last part of the
-    blur. That keeps the work after each render small, as the cards are big."""
+    blur. That keeps the work after each read small, as the cards are big."""
     if raw is None or raw.isNull():
         return QtGui.QImage(), QtGui.QImage(), 0.5
     w, h = raw.width(), raw.height()
@@ -141,14 +170,16 @@ def liquid_pictures(raw: QtGui.QImage, radius: int) -> tuple[QtGui.QImage, QtGui
         small = small.scaled(max(1, small.width() // 2), max(1, small.height() // 2), Qt.IgnoreAspectRatio,
                              Qt.SmoothTransformation)
     deep, lum = _lively(small)
-    return deep, lens, lum
+    return _tinted(deep, lum, light), _tinted(lens, lum, light), lum
 
 
-def paint_liquid_glass(painter: QtGui.QPainter, rect: QtCore.QRectF, radius: float, raw, deep, lens, lum: float,
-                       palette: dict, source: QtCore.QRectF | None = None) -> None:
-    """A card of liquid glass in *rect*: *deep* (what lies behind, deeply blurred) inside, *lens* bent and magnified
-    in a band along the rim, a tint that follows the brightness *lum* behind, a sheen from the top and a bright
-    specular edge; *raw* (sharp) in the corners outside the rounding. Without pictures it is drawn nearly solid."""
+def paint_liquid_glass(painter: QtGui.QPainter, rect: QtCore.QRectF, radius: float, deep, lens, palette: dict,
+                       source: QtCore.QRectF | None = None, sharp_size: QtCore.QSize | None = None) -> None:
+    """A card of liquid glass in *rect*: *deep* (what lies behind, deeply blurred, tinted and lit, from
+    :func:`liquid_pictures`) inside, *lens* bent and magnified in a band along the rim, and a bright specular edge.
+    The corners outside the rounding are left clear: the live 3D view shows there. *source* is the part of the
+    pictures to use, in the pixels of the sharp picture they were made from (*sharp_size*). Without pictures the card
+    is drawn nearly solid."""
     light = th.qcolor(palette["backdrop"]).lightness() > 128
     path = QtGui.QPainterPath()
     path.addRoundedRect(rect, radius, radius)
@@ -160,17 +191,12 @@ def paint_liquid_glass(painter: QtGui.QPainter, rect: QtCore.QRectF, radius: flo
     def part(img):  # *source* is in the sharp picture's pixels; the blurred ones are smaller
         if source is None:
             return QtCore.QRectF(img.rect())
-        if raw is None or raw.isNull() or raw.width() < 1 or raw.height() < 1:
+        if sharp_size is None or sharp_size.width() < 1 or sharp_size.height() < 1:
             return source
-        kx, ky = img.width() / raw.width(), img.height() / raw.height()
+        kx, ky = img.width() / sharp_size.width(), img.height() / sharp_size.height()
         return QtCore.QRectF(source.x() * kx, source.y() * ky, source.width() * kx, source.height() * ky)
 
-    have = deep is not None and not deep.isNull()
-    if raw is not None and not raw.isNull():
-        painter.drawImage(target, raw, part(raw))
-    elif not have:
-        painter.fillRect(target, th.qcolor(palette["panel"]))
-    if have:
+    if deep is not None and not deep.isNull():
         painter.save()
         painter.setClipPath(path)
         painter.drawImage(target, deep, part(deep))
@@ -187,21 +213,14 @@ def paint_liquid_glass(painter: QtGui.QPainter, rect: QtCore.QRectF, radius: flo
             painter.drawImage(target, lens, src)
             painter.setOpacity(1.0)
         painter.restore()
-        lum = min(1.0, max(0.0, float(lum)))
-        if light:
-            tint = QtGui.QColor(255, 255, 255, int(255 * (0.34 + 0.26 * (1.0 - lum))))
-        else:
-            tint = QtGui.QColor(14, 18, 28, int(255 * (0.36 + 0.30 * lum)))
-        painter.fillPath(path, tint)
     else:
         solid = th.qcolor(palette["panel"])
         solid.setAlpha(240)
         painter.fillPath(path, solid)
-    sheen = QtGui.QLinearGradient(rect.topLeft(), rect.bottomLeft())
-    sheen.setColorAt(0.0, QtGui.QColor(255, 255, 255, 70 if light else 26))
-    sheen.setColorAt(0.18, QtGui.QColor(255, 255, 255, 18 if light else 6))
-    sheen.setColorAt(0.5, QtGui.QColor(255, 255, 255, 0))
-    painter.fillPath(path, sheen)
+        sheen = _sheen(rect.height(), light)
+        sheen.setStart(rect.topLeft())
+        sheen.setFinalStop(rect.bottomLeft())
+        painter.fillPath(path, sheen)
     # the glass's thickness: a faint dark line just inside the rim, then the bright specular edge on top
     inset = rect.adjusted(1.6, 1.6, -1.6, -1.6)
     painter.setBrush(Qt.NoBrush)
@@ -251,6 +270,11 @@ class SceneClock:
 class GlassBackdrop(QtCore.QObject):
     """Gives floating controls over a 3D view real frosted glass: see the module text."""
 
+    # While the view moves, all the glass reads it at most this often, in the same frames: a read makes the computer
+    # wait for the graphics card to finish the frame, and repaints the controls with all their contents, so the frames
+    # in between are left free of both. When the view stops, the glass reads the last frame once more.
+    max_fps = 20.0
+
     def __init__(self, plotter, view: QtWidgets.QWidget, palette, parent=None):
         super().__init__(parent)
         self._plotter = plotter
@@ -261,6 +285,7 @@ class GlassBackdrop(QtCore.QObject):
         self.reads = 0  # how many pictures were read (the self-test checks that glass follows the view)
         self.clock = SceneClock(plotter.ren_win)
         self._dirty = True  # the scene changed since the glass last read it
+        self._t = -1e9  # when the glass last read the view
         plotter.ren_win.AddObserver("StartEvent", self._before_render, 1000.0)
         self._tag = plotter.ren_win.AddObserver("EndEvent", self._after_render)
         # a card that skipped frames while the view moved reads the last frame once the view stops
@@ -272,10 +297,10 @@ class GlassBackdrop(QtCore.QObject):
 
         *area*, if given, is a callable giving a larger rectangle (in the widget's parent's coordinates) to read behind
         it: the glass is then cut from that, so it stays right while the widget glides or grows within it between
-        renders."""
+        renders. *max_fps* reads this widget's glass even less often than :attr:`max_fps` while the view moves."""
         self._items[widget] = {"radius": radius, "blur_radius": blur_radius, "area": area, "raw": None, "blur": None,
                                "at": None, "style": style, "max_fps": max_fps, "lens": None, "lum": 0.5,
-                               "t": 0.0, "behind": False, "rr": None}
+                               "t": 0.0, "behind": False, "rr": None, "light": None}
         widget.installEventFilter(self)
 
     def _read_again(self):
@@ -312,11 +337,11 @@ class GlassBackdrop(QtCore.QObject):
             p = QtGui.QPainter(obj)
             try:
                 if item["style"] == "liquid":
-                    paint_liquid_glass(p, QtCore.QRectF(obj.rect()), item["radius"], item["raw"], item["blur"],
-                                       item["lens"], item["lum"], self._palette(), source)
+                    sharp = item["raw"].size() if item["raw"] is not None else None
+                    paint_liquid_glass(p, QtCore.QRectF(obj.rect()), item["radius"], item["blur"], item["lens"],
+                                       self._palette(), source, sharp)
                 else:
-                    paint_glass(p, QtCore.QRectF(obj.rect()), item["radius"], item["raw"], item["blur"],
-                                self._palette(), source)
+                    paint_glass(p, QtCore.QRectF(obj.rect()), item["radius"], item["blur"], self._palette(), source)
             finally:
                 p.end()
         return False
@@ -341,7 +366,9 @@ class GlassBackdrop(QtCore.QObject):
             rw = self._plotter.ren_win
             size = rw.GetSize()
             dpr = self._view.devicePixelRatioF()
+            light = th.qcolor(self._palette()["backdrop"]).lightness() > 128
             now = time.perf_counter()
+            soon = not catch_up and now - self._t < 1.0 / self.max_fps  # the glass read the view a moment ago
             for w in shown:
                 item = self._items[w]
                 if catch_up and not item["behind"]:
@@ -352,18 +379,22 @@ class GlassBackdrop(QtCore.QObject):
                 rr = render_rect(rect.translated(offset), dpr, size)
                 if rr is None:
                     continue
-                if not (dirty or item["behind"] or rr != item["rr"] or item["raw"] is None):
+                if not (dirty or item["behind"] or rr != item["rr"] or item["raw"] is None
+                        or (item["style"] == "liquid" and item["light"] != light)):
                     continue  # the same picture would be read again
-                if not catch_up and item["max_fps"] and now - item["t"] < 1.0 / item["max_fps"]:
-                    item["behind"] = True  # too soon after its last read: catch up when the view stops
+                if soon or (not catch_up and item["max_fps"] and now - item["t"] < 1.0 / item["max_fps"]):
+                    item["behind"] = True  # too soon after the last read: catch up when the view stops
                     self._catch_up.start()
                     continue
                 item["t"], item["behind"], item["rr"] = now, False, rr
+                self._t = now
                 raw = read_pixels(rw, *rr)
                 x0, y0, x1, y1 = rr
                 item["raw"] = raw
                 if item["style"] == "liquid":
-                    item["blur"], item["lens"], item["lum"] = liquid_pictures(raw, int(item["blur_radius"] * dpr))
+                    item["blur"], item["lens"], item["lum"] = liquid_pictures(raw, int(item["blur_radius"] * dpr),
+                                                                              light)
+                    item["light"] = light
                 else:
                     item["blur"] = blur(raw, int(item["blur_radius"] * dpr))
                 item["at"] = QtCore.QRectF(x0 / dpr - offset.x(), (size[1] - 1 - y1) / dpr - offset.y(),

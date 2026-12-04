@@ -169,7 +169,7 @@ def roof_shape(poly: Polygon, pts: np.ndarray, base_z: float):
 # =========================================================================== 3. height levels
 def level_parts(poly: Polygon, pts: np.ndarray, cell: float, min_part: float) -> list:
     """[(part polygon, roof height)]: one per roof level of the building (most buildings have one)."""
-    single = [(poly, float(np.median(pts[:, 2])) if len(pts) else None)]
+    single = [(poly, None)]  # one level: the height comes from the roof points away from the walls
     if len(pts) < 50:
         return single
     x0, y0, x1, y1 = poly.bounds
@@ -425,7 +425,7 @@ def auto_model(pc, terrain: bool = True, trees: bool = True, progress=None) -> A
             else:
                 solid = None
             if solid is None:
-                roof_z = height if height is not None else roof_z
+                roof_z = height if height is not None and len(parts) > 1 else roof_z
                 roof_z = max(roof_z, b.base_z + 2.0)
                 nb = Building(polygon=part, base_z=b.base_z, roof_z=roof_z, id=bid, name=name)
             else:

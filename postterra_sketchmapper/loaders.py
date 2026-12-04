@@ -35,6 +35,7 @@ if _importable("lxml", "networkx"):  # trimesh's 3MF reader needs both
     MODEL_EXTS.add(".3mf")
 if collada_available():
     MODEL_EXTS.add(".dae")
+MODEL_EXTS.add(".skp")  # SketchUp: opens once the SketchUp SDK is set up (skp.py)
 
 BIN_LAYOUTS = {
     "xyzi_f4": (np.float32, 4),  # KITTI / Velodyne
@@ -53,6 +54,7 @@ class PointCloud:
     return_number: np.ndarray | None = None
     number_of_returns: np.ndarray | None = None
     source: str = ""
+    epsg: int | None = None  # the coordinate system the file says it is in (LAS/LAZ), if it says
 
 
 @dataclass
@@ -136,7 +138,16 @@ def load_las(path) -> PointCloud:
         return_number=np.asarray(las.return_number) if "return_number" in dims else None,
         number_of_returns=np.asarray(las.number_of_returns) if "number_of_returns" in dims else None,
         source=str(path),
+        epsg=_las_epsg(las.header),
     )
+
+
+def _las_epsg(header) -> int | None:
+    try:
+        from .geo import epsg_of_las_header
+    except Exception:
+        return None
+    return epsg_of_las_header(header)
 
 
 def _plausible(arr: np.ndarray, stride: int) -> bool:
@@ -268,6 +279,10 @@ def load_mesh(path, up_axis: str = "auto"):
     import trimesh
 
     ext = Path(path).suffix.lower()
+    if ext == ".skp":  # SketchUp: read with the SketchUp SDK (Z up, metres)
+        from .skp import load_skp
+
+        return load_skp(path)
     if up_axis == "auto":
         up_axis = "y" if ext in (".obj", ".gltf", ".glb", ".dae") else "z"
         if ext == ".dae":  # Collada says which way is up

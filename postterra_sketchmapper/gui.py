@@ -4341,7 +4341,11 @@ def selftest(screenshot: str) -> int:
     print("layers: move to a layer, hide and show it from the Layers list")
 
     # every export format, then the project with models and layers round trip
+    from . import skp as _skp
+    skp_ready = _skp.status()[0]
     for ext in export_formats():
+        if ext == ".skp" and not skp_ready:  # SketchUp files need the SketchUp SDK
+            continue
         out = tmp / f"scene{ext}"
         win.project.export_3d(out)
         assert out.exists() and out.stat().st_size > 0, out

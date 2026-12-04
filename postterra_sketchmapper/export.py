@@ -223,6 +223,7 @@ EXPORT_FORMATS = {".obj": "Wavefront OBJ", ".glb": "glTF binary", ".gltf": "glTF
                   ".off": "OFF", ".3mf": "3MF"}
 if collada_available():
     EXPORT_FORMATS[".dae"] = "Collada"
+EXPORT_FORMATS[".skp"] = "SketchUp"  # needs the SketchUp SDK (skp.py)
 
 Y_UP_FORMATS = {".obj", ".glb", ".gltf", ".dae"}  # the rest (STL, PLY, OFF, 3MF) are written Z-up
 
@@ -399,8 +400,15 @@ def export_mesh(objects, path, offset=None):
     if not any(len(np.asarray(o.faces)) for o in objects):
         raise ValueError("Nothing to export yet.")
     writer = {".obj": export_obj, ".glb": export_glb, ".gltf": export_gltf, ".stl": _export_stl,
-              ".ply": _export_ply, ".off": _export_off, ".3mf": _export_3mf, ".dae": _export_dae}[ext]
+              ".ply": _export_ply, ".off": _export_off, ".3mf": _export_3mf, ".dae": _export_dae,
+              ".skp": _export_skp}[ext]
     writer(objects, path, offset)
+
+
+def _export_skp(objects, path, offset):
+    from .skp import export_skp
+
+    export_skp(objects, path, offset)
 
 
 def _safe(name: str) -> str:

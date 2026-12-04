@@ -1368,7 +1368,7 @@ class MainWindow(ComponentTools, TrayPanels, SketchTools, CadTools, MapTools, Fa
             act.setShortcut(QtGui.QKeySequence(key))
             act.setToolTip(f"{label} ({key}) · {tip}")
             act.setProperty("tablerIcon", th.TOOL_ICONS[mode])
-            act.triggered.connect(lambda _=False, m=mode: self.set_mode(m))
+            act.triggered.connect(lambda _=False, m=mode: self._tool_chosen(m))
             group.addAction(act)
             self.addAction(act)
             self.tool_actions[mode] = act
@@ -5294,7 +5294,7 @@ def selftest(screenshot: str) -> int:
     selftest_more.run(win, {"outlines": tmp / "selftest.ptsm"})  # the demo block, saved as a project
     print(f"more checks: {len(selftest_more.CHECKS)} OK (stickers redraw the plan, courtyard, long names, Present, "
           "library, plan walls, layouts, Export, Present glass, glass pills, glass hint chip, DXF import, "
-          "Auto 3D model, face tools, menu panel)")  # plain text: the Windows console can't print every sign
+          "Auto 3D model, face tools, menu panel, groups and components, panel tray)")  # plain text: the Windows console can't print every sign
     print(f"outputs in {tmp}")
     win.close()
     return 0

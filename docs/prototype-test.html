@@ -213,7 +213,27 @@ const SECTIONS = [
   ["The new ☰ menu", ["Click ☰.", "Point at File, Edit, Workflow, Tools, View and Help on the left."], "One panel opens under ☰: a search box, the sections on the left, their commands on the right with icons and shortcuts; File starts with New, Open, Save and Import tiles."],
   ["Search and run", ["Press Ctrl+K and type export.", "Press ↓, then Enter."], "Only matching commands show, each with its section on the right; Enter runs the chosen one and the panel closes."],
   ["Switches stay open", ["☰ → View → Ground and grid; click it again.", "Press Esc."], "The switch flips and the ground and grid hide, then come back; the panel stays open until Esc."],
-  ["Dark theme", ["Switch to the dark theme, then open ☰."], "The panel is dark too and easy to read."]]}
+  ["Dark theme", ["Switch to the dark theme, then open ☰."], "The panel is dark too and easy to read."]]},
+ {id:"groups", name:"Groups and components", tests:[
+  ["Name the new model", ["File › New model… (or Ctrl+N, or New model… on the Start page).", "Type a name and a description, click Create model."], "An empty model opens; its name is on the top bar and in Model Info with the description."],
+  ["Make Group", ["Draw two buildings, select both (Ctrl+click) and press Ctrl+G.", "Type Houses, click Make Group."], "A box asked for the name (Group#1 filled in); Houses shows in the Scene list with the two buildings under it."],
+  ["Whole group, then inside", ["Click one of the two buildings.", "Double-click it.", "Click one building, then press Esc."], "The first click selects both (one box round them); the double-click opens the group and fades the rest of the model; inside, a click picks one building; Esc closes the group."],
+  ["Draw inside a group", ["Open the group, draw a rectangle on its roof and push it up.", "Click empty sky."], "The new block belongs to the group (Scene list); the click on the sky closes the group."],
+  ["Create Component box", ["Draw a thin box against a wall (a window), select it and press G."], "The Create Component box shows Definition, Description, Glue to, Set Component Axes, Cut opening, Always face camera, Shadows face sun, Advanced Attributes (Price, Size, URL, Type) and Replace selection."],
+  ["Window that cuts its wall", ["In the box choose Glue to: Vertical and tick Cut opening; click Create.", "Look at the wall from inside (orbit in close)."], "The wall has a hole the shape of the window."],
+  ["Copies stay the same", ["Select the window, type CO and copy it 2 m along the wall.", "Double-click one copy, Push/Pull it 0.5 m, click outside."], "The other copy changes the same way; each copy cuts its own hole."],
+  ["Make Unique, Explode, Lock", ["Right-click a copy in the Scene list: Make Unique, then change it.", "Select the group Houses and press Ctrl+Shift+G.", "Lock another group and try to move it."], "Only the unique copy changes; Explode turns the group back into loose buildings (Ctrl+Z brings it back); a locked group stays where it is and can't be opened or exploded."],
+  ["Place a copy on a wall", ["Panel tray › Components: pick Window, click Place a copy.", "Click on another building's wall."], "A copy sits flat on that wall, facing out, and cuts its hole."],
+  ["Face camera", ["Import a person or tree model, select it, press G, tick Always face camera, Create.", "Orbit round it."], "It keeps turning to face you; with the sun on, its shadow is drawn."],
+  ["Typed commands", ["Select a building and type GRP, Enter.", "Type XP, Enter.", "Type NEW, Enter."], "GRP asks for the group's name and makes it; XP explodes it; NEW opens the Name your new model box."]]},
+ {id:"tray", name:"Panel tray (right side)", tests:[
+  ["The tray", ["Look at the right edge of the window.", "Click each icon in the column there, then click the open one again."], "Twelve icons: Entity Info, Components, Instructor, Model library, Materials, Styles, Tags, Shadows, Scenes, Display, Soften / Smooth, Model Info. Each opens its panel; clicking it again closes the panel."],
+  ["Entity Info", ["Select a building, then a component copy."], "It shows the selection's name, tag, size, locked and hidden; for the copy also its definition, glue, cut opening, face camera and Edit / Explode / Make Unique buttons."],
+  ["Instructor", ["Open Instructor and switch tools (R, L, U, M)."], "The text follows the tool: what it does and how to use it."],
+  ["Model library", ["Open Model library; click Sample model, then 3D Warehouse…"], "A sample model is added to the scene; 3D Warehouse opens in the web browser."],
+  ["Materials and Styles", ["Click a brick swatch, then a wall.", "In Styles pick Shaded with textures, untick Edges."], "Picking a swatch switches to Paint and the wall gets brick; the style and edges change straight away."],
+  ["Tags, Shadows, Scenes", ["Tags: hide a layer.", "Shadows: switch the sun on and move the time.", "Scenes: Add, move the view, Go to."], "The layer hides; shadows follow the time; Go to returns to the saved view."],
+  ["Display, Soften, Model Info", ["Display: untick Axes and Ground.", "Soften / Smooth: move the angle up.", "Model Info: change the name; Purge unused."], "Axes and ground hide; edges between near-flat faces disappear; the top bar shows the new name; unused components are removed."]]}
 ];
 
 let n = 0;

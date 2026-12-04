@@ -174,9 +174,16 @@ def polite_get(fetcher, url: str, done, min_gap: float = 1.0):
     wait = _last_call.get(host, -1e9) + min_gap - now
     _last_call[host] = now + max(0.0, wait)
     if wait > 0:
-        QtCore.QTimer.singleShot(int(wait * 1000) + 1, lambda: fetcher.get(url, done))
+        QtCore.QTimer.singleShot(int(wait * 1000) + 1, lambda: _later(fetcher, url, done))
     else:
         fetcher.get(url, done)
+
+
+def _later(fetcher, url, done):
+    try:
+        fetcher.get(url, done)
+    except RuntimeError:  # the dialog was closed meanwhile
+        pass
 
 
 # ---------------------------------------------------------------- the network

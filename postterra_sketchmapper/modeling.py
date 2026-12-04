@@ -129,6 +129,7 @@ def bulge_arc(p, q, bulge: float, normal, per_turn: int = 24) -> np.ndarray:
     rel_p, rel_top = p - centre, top - centre
     direction = math.copysign(1.0, rel_p[0] * rel_top[1] - rel_p[1] * rel_top[0])  # p turns towards the top
     k = arc_steps(sweep, per_turn)
+    k += k % 2  # an even count puts a corner right at the middle: the bulge is exactly as typed
     return np.array([centre + _turn(rel_p, direction * sweep * i / k) for i in range(1, k)])
 
 

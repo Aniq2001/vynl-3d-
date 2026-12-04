@@ -23,6 +23,32 @@ MAP_FORMATS = {  # extension: (button text, file dialog filter, what it is for)
 }
 
 
+def _hull(xy):
+    """The outline around points seen from above (an (N, 2) ring), or None."""
+    if xy is None or len(xy) < 3:
+        return None
+    from shapely.geometry import MultiPoint
+
+    hull = MultiPoint(np.asarray(xy, float)[:, :2]).convex_hull
+    return np.asarray(hull.exterior.coords)[:, :2] if hull.geom_type == "Polygon" and hull.area > 0 else None
+
+
+def _data_xy(data, most: int = 20000):
+    """Up to *most* points (x, y) of the opened scan or mesh, in the drawing's metres, or None."""
+    pts = []
+    cloud = data if hasattr(data, "points") else getattr(data, "cloud", None)
+    if cloud is not None and getattr(cloud, "points", None) is not None and len(cloud.points):
+        pts.append(np.asarray(cloud.points))
+    mesh = data if hasattr(data, "parts") else getattr(data, "mesh", None)
+    for part in getattr(mesh, "parts", None) or []:
+        if len(part.vertices):
+            pts.append(np.asarray(part.vertices))
+    if not pts:
+        return None
+    allp = np.vstack([q[:, :2] for q in pts])
+    return allp[:: max(1, len(allp) // most)]
+
+
 class MapTools:
     # ------------------------------------------------------------------ the Export page card
     def _map_export_card(self):
@@ -32,8 +58,8 @@ class MapTools:
         self.location_label = QtWidgets.QLabel(wordWrap=True)
         self.location_label.setProperty("muted", True)
         loc_btn = QtWidgets.QPushButton("Location on Earth…")
-        loc_btn.setToolTip("Where the design is: the coordinate system of the scan (EPSG code), or the latitude "
-                           "and longitude of the drawing's origin")
+        loc_btn.setToolTip("Where the design is on Earth: find the place and put the design on the map (a scan "
+                           "with real-world coordinates is placed by its coordinate system)")
         loc_btn.clicked.connect(lambda: self.ask_location())
         parts = [title, self.location_label, loc_btn]
         self.map_buttons = {}
@@ -52,90 +78,413 @@ class MapTools:
         loc = self.project.location
         text = loc.describe() if loc.is_set else "Not placed yet: choose Location on Earth first."
         self.location_label.setText(f"Location: {text}")
+        self._sun_follows_location()
 
-    # ------------------------------------------------------------------ Location dialog
+    # ------------------------------------------------------------------ where the design is
     def _has_real_world_coordinates(self) -> bool:
         return bool(np.any(np.abs(np.asarray(self.project.offset, float)) > 1.0))
 
+    def _plan_footprints(self, most: int = 2000) -> list:
+        """The design seen from above, for the map: [[exterior ring, hole rings...], ...] in the drawing's metres.
+        Buildings as drawn, each model's outline, else the outline of the scan."""
+        prj = self.project
+        out = []
+        for b in prj.buildings[:most]:
+            for g in getattr(b.polygon, "geoms", [b.polygon]):
+                if not g.is_empty and g.area > 0:
+                    out.append([np.asarray(g.exterior.coords)[:, :2]]
+                               + [np.asarray(r.coords)[:, :2] for r in g.interiors])
+        for m in prj.models:
+            pts = [np.asarray(p.vertices, float)[:: max(1, len(p.vertices) // 4000)] for p in m.parts
+                   if len(p.vertices)]
+            ring = _hull(m._to_world(np.vstack(pts))[:, :2]) if pts else None
+            if ring is not None:
+                out.append([ring])
+        if not out and prj.data is not None:
+            ring = _hull(_data_xy(prj.data))
+            if ring is not None:
+                out.append([ring])
+        return out
+
+    def _design_middle(self):
+        """The middle of the design in the drawing's metres (x, y), or None."""
+        bounds = self.project.scene_bounds()
+        if bounds is not None:
+            lo, hi = bounds
+            return (lo[:2] + hi[:2]) / 2.0
+        xy = _data_xy(self.project.data) if self.project.data is not None else None
+        return None if xy is None or not len(xy) else (xy.min(axis=0) + xy.max(axis=0)) / 2.0
+
+    def design_lat_lon(self):
+        """(latitude, longitude) of the design's middle when it is placed on Earth, else None."""
+        loc = self.project.location
+        if not loc.is_set:
+            return None
+        try:
+            mid = self._design_middle()
+            if loc.epsg is None and mid is None:
+                return float(loc.lat), float(loc.lon)
+            mid = np.zeros(2) if mid is None else mid
+            lon, lat, _h = self.project.geo_frame().lonlat([[mid[0], mid[1], 0.0]])[0]
+            return (float(lat), float(lon)) if np.isfinite(lat) and np.isfinite(lon) else None
+        except (LocationError, ValueError, RuntimeError):
+            return None
+
+    def _sun_follows_location(self):
+        """When the place on Earth changes (Location dialog, or a scan that names its system), the sun's latitude
+        follows it, so shadows are right without setting it twice."""
+        key = repr(self.project.location.to_dict())
+        if key == getattr(self, "_sun_location_key", repr(None)):
+            return
+        self._sun_location_key = key
+        spin = getattr(self, "sun_lat", None)
+        where = self.design_lat_lon()
+        if spin is not None and where is not None:
+            spin.setValue(round(where[0], 2))
+
+    def _footprints_lonlat(self, epsg: int, footprints):
+        """The footprints at their real place, as longitude / latitude, when the scan's coordinates are in *epsg*
+        (None when they don't land on Earth)."""
+        from ..geo import GeoFrame, Location
+
+        rings = [r for rings in footprints for r in rings]
+        if not rings:
+            return []
+        frame = GeoFrame(Location(epsg=epsg), offset=self.project.offset)
+        allp = np.vstack(rings)
+        ll = frame.lonlat(np.column_stack([allp, np.zeros(len(allp))]))[:, :2]
+        if not np.all(np.isfinite(ll)) or np.any(np.abs(ll[:, 1]) > 85.0):
+            return None
+        out, i = [], 0
+        for rr in footprints:
+            fp = []
+            for r in rr:
+                fp.append(ll[i:i + len(r)])
+                i += len(r)
+            out.append(fp)
+        return out
+
+    # ------------------------------------------------------------------ Location dialog
     def location_dialog(self) -> QtWidgets.QDialog:
-        """The dialog (not shown): the caller runs exec(); OK keeps the Location in the project."""
+        """The dialog (not shown): the caller runs exec(); OK keeps the Location in the project.
+
+        Search for the place (or paste coordinates / a Google Maps link), click the map to put the design there,
+        drag it to move it and its round handle to turn it. A scan with real-world coordinates is shown at its real
+        place from its coordinate system (Advanced)."""
+        from ..geo import Location, check_epsg, utm_epsg
+        from .mappicker import (SOURCES, MapPicker, elevation_url, parse_coordinates, parse_elevation,
+                                parse_places, polite_get, search_url)
+
         prj = self.project
         loc = prj.location
+        settings = store.settings()
         dlg = QtWidgets.QDialog(self)
         dlg.setWindowTitle("Location on Earth")
-        v = QtWidgets.QVBoxLayout(dlg)
-        intro = QtWidgets.QLabel("Map formats need to know where the design is. Choose one:", wordWrap=True)
-        v.addWidget(intro)
+        dlg.resize(1100, 720)
+        outer = QtWidgets.QVBoxLayout(dlg)
+        top = QtWidgets.QHBoxLayout()
+        top.setSpacing(14)
+        outer.addLayout(top, 1)
 
-        dlg.by_epsg = QtWidgets.QRadioButton("The scan's coordinate system (EPSG code)")
-        dlg.epsg = QtWidgets.QLineEdit(str(loc.epsg) if loc.epsg else "")
-        dlg.epsg.setPlaceholderText("for example 32633 (UTM 33N) or 27700 (British National Grid)")
-        epsg_name = QtWidgets.QLabel(wordWrap=True)
-        epsg_name.setProperty("muted", True)
-        epsg_note = QtWidgets.QLabel(
-            "Use this when the scan has real-world coordinates in metres." if self._has_real_world_coordinates()
-            else "This design has no real-world coordinates (drawn by hand or a scan near 0,0): use latitude "
-                 "and longitude instead.", wordWrap=True)
-        epsg_note.setProperty("muted", True)
+        def muted(text=""):
+            lab = QtWidgets.QLabel(text, wordWrap=True)
+            lab.setProperty("muted", True)
+            return lab
 
-        dlg.by_lat_lon = QtWidgets.QRadioButton("The latitude and longitude of the drawing's origin (0, 0)")
-        lat0 = loc.lat if loc.lat is not None else (self.sun_lat.value() if hasattr(self, "sun_lat") else 0.0)
+        # ---- left: find the place, where it is, advanced
+        side = QtWidgets.QWidget()
+        side.setFixedWidth(340)
+        v = QtWidgets.QVBoxLayout(side)
+        v.setContentsMargins(0, 0, 0, 0)
+        heading = QtWidgets.QLabel("Where is the design?")
+        heading.setStyleSheet("font-weight: 600; font-size: 15px;")
+        v.addWidget(heading)
+        v.addWidget(muted("Search for the place, then click the map where the design goes. Drag it to move it; "
+                          "drag its round handle to turn it."))
+        row = QtWidgets.QHBoxLayout()
+        dlg.search = QtWidgets.QLineEdit()
+        dlg.search.setPlaceholderText("Place, address, coordinates or a Google Maps link")
+        dlg.search.setClearButtonEnabled(True)
+        dlg.find = QtWidgets.QPushButton("Find")
+        dlg.find.setAutoDefault(False)
+        row.addWidget(dlg.search, 1)
+        row.addWidget(dlg.find)
+        v.addLayout(row)
+        dlg.search_note = muted()
+        dlg.search_note.hide()
+        v.addWidget(dlg.search_note)
+        dlg.results = QtWidgets.QListWidget()
+        dlg.results.setMaximumHeight(150)
+        dlg.results.setWordWrap(True)
+        dlg.results.hide()
+        v.addWidget(dlg.results)
 
         def spin(lo, hi, value, decimals, suffix, tip):
             s = QtWidgets.QDoubleSpinBox(minimum=lo, maximum=hi, decimals=decimals, value=value, suffix=suffix)
             s.setToolTip(tip)
-            s.setMinimumWidth(110)
+            s.setMinimumWidth(130)
+            s.setKeyboardTracking(False)
             return s
 
-        dlg.lat = spin(-85, 85, float(lat0), 7, "°", "North positive, south negative")
-        dlg.lon = spin(-180, 180, float(loc.lon or 0.0), 7, "°", "East positive, west negative")
-        dlg.elevation = spin(-500, 9000, float(loc.elevation or 0.0), 2, " m",
+        dlg.lat = spin(-85, 85, float(loc.lat if loc.lat is not None else 0.0), 7, "°",
+                       "Latitude of the drawing's origin (0, 0): north positive, south negative")
+        dlg.lon = spin(-180, 180, float(loc.lon if loc.lon is not None else 0.0), 7, "°",
+                       "Longitude of the drawing's origin (0, 0): east positive, west negative")
+        dlg.north = spin(-180, 180, float(loc.north or 0.0), 1, "°",
+                         "Turn: where the drawing's Y axis points, in degrees clockwise from north (0 = Y points "
+                         "north). Or drag the round handle on the map.")
+        dlg.north.setWrapping(True)
+        dlg.elevation = spin(-500, 9000, float(loc.elevation or 0.0), 1, " m",
                              "Height of the ground above sea level (the design stands on it)")
+        dlg.lookup = QtWidgets.QPushButton("Look up")
+        dlg.lookup.setAutoDefault(False)
+        dlg.lookup.setToolTip("Ask a public terrain service (OpenTopoData) for the ground height at this place")
+        ground = QtWidgets.QHBoxLayout()
+        ground.addWidget(dlg.elevation, 1)
+        ground.addWidget(dlg.lookup)
         form = QtWidgets.QFormLayout()
-        form.setContentsMargins(22, 0, 0, 0)
         form.addRow("Latitude", dlg.lat)
         form.addRow("Longitude", dlg.lon)
-        form.addRow("Ground", dlg.elevation)
-        hint = QtWidgets.QLabel("X points east and Y points north. Tip: right-click a place in Google Maps to "
-                                "copy its latitude and longitude.", wordWrap=True)
-        hint.setProperty("muted", True)
-        epsg_box = QtWidgets.QVBoxLayout()
-        epsg_box.setContentsMargins(22, 0, 0, 0)
-        for w in (dlg.epsg, epsg_name, epsg_note):
-            epsg_box.addWidget(w)
-        v.addWidget(dlg.by_epsg)
-        v.addLayout(epsg_box)
-        v.addWidget(dlg.by_lat_lon)
+        form.addRow("Turn", dlg.north)
+        form.addRow("Ground", ground)
+        v.addSpacing(6)
         v.addLayout(form)
-        v.addWidget(hint)
+        dlg.ground_note = muted()
+        dlg.ground_note.hide()
+        v.addWidget(dlg.ground_note)
+
+        dlg.advanced = QtWidgets.QToolButton()
+        dlg.advanced.setText("Advanced: coordinate system (EPSG)")
+        dlg.advanced.setCheckable(True)
+        dlg.advanced.setToolButtonStyle(QtCore.Qt.ToolButtonTextBesideIcon)
+        dlg.advanced.setStyleSheet("QToolButton { border: none; padding: 2px 0; font-weight: 600; }")
+        v.addSpacing(8)
+        v.addWidget(dlg.advanced)
+        adv = QtWidgets.QWidget()
+        a = QtWidgets.QVBoxLayout(adv)
+        a.setContentsMargins(14, 0, 0, 0)
+        dlg.by_lat_lon = QtWidgets.QRadioButton("Place it on the map (latitude and longitude)")
+        dlg.by_epsg = QtWidgets.QRadioButton("Use the scan's own coordinates, in this system:")
+        dlg.epsg = QtWidgets.QLineEdit(str(loc.epsg) if loc.epsg else "")
+        dlg.epsg.setPlaceholderText("EPSG code, e.g. 32649 (UTM 49N)")
+        epsg_name = muted()
+        dlg.utm = QtWidgets.QPushButton("Use the UTM zone of the map's middle")
+        dlg.utm.setAutoDefault(False)
+        epsg_note = muted("For a scan that has real-world coordinates in metres: it is shown at its real place "
+                          "and can't be moved." if self._has_real_world_coordinates() else
+                          "This design has no real-world coordinates (drawn by hand, or a scan near 0, 0): place "
+                          "it on the map instead.")
+        for w in (dlg.by_lat_lon, dlg.by_epsg, dlg.epsg, epsg_name, dlg.utm, epsg_note):
+            a.addWidget(w)
+        v.addWidget(adv)
+        v.addStretch(1)
+        top.addWidget(side)
+
+        # ---- right: the map
+        right = QtWidgets.QVBoxLayout()
+        bar = QtWidgets.QHBoxLayout()
+        dlg.sources = {}
+        group = QtWidgets.QButtonGroup(dlg)
+        for key, info in SOURCES.items():
+            b = QtWidgets.QPushButton(info["name"])
+            b.setCheckable(True)
+            b.setAutoDefault(False)
+            group.addButton(b)
+            dlg.sources[key] = b
+            bar.addWidget(b)
+        bar.addStretch(1)
+        dlg.fit = QtWidgets.QPushButton("Show the design")
+        dlg.fit.setAutoDefault(False)
+        dlg.fit.setToolTip("Zoom the map to the design")
+        bar.addWidget(dlg.fit)
+        right.addLayout(bar)
+        dlg.map = MapPicker(dlg, fetcher=getattr(self, "map_fetcher", None))
+        right.addWidget(dlg.map, 1)
+        dlg.map_hint = muted()
+        right.addWidget(dlg.map_hint)
+        top.addLayout(right, 1)
+
         dlg.problem = QtWidgets.QLabel(wordWrap=True)
         dlg.problem.setStyleSheet("color: #c0392b;")
         dlg.problem.hide()
-        v.addWidget(dlg.problem)
+        bottom = QtWidgets.QHBoxLayout()
+        bottom.addWidget(dlg.problem, 1)
         buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
-        v.addWidget(buttons)
+        bottom.addWidget(buttons)
+        outer.addLayout(bottom)
 
+        # ---- what it starts with
+        footprints = self._plan_footprints()
+        dlg.map.set_design(footprints)
+        source = str(settings.value("map/source", "streets"))
+        dlg.map.set_source(source if source in SOURCES else "streets")
+        dlg.sources[dlg.map.source].setChecked(True)
         use_epsg = loc.epsg is not None or (not loc.is_set and self._has_real_world_coordinates())
         (dlg.by_epsg if use_epsg else dlg.by_lat_lon).setChecked(True)
+        dlg.advanced.setChecked(use_epsg)
+        adv.setVisible(use_epsg)
+        if loc.lat is not None and loc.lon is not None:
+            dlg.map.set_place(loc.lat, loc.lon)
+            dlg.map.set_north(loc.north)
+        else:
+            try:
+                lat, lon, zoom = (float(x) for x in str(settings.value("map/view", "20,0,2")).split(","))
+                dlg.map.center_on(lat, lon, int(zoom))
+            except ValueError:
+                pass
 
-        def sync():
-            on = dlg.by_epsg.isChecked()
-            for w in (dlg.epsg, epsg_name, epsg_note):
-                w.setEnabled(on)
-            for w in (dlg.lat, dlg.lon, dlg.elevation):
-                w.setEnabled(not on)
+        def show_note(label, text):
+            label.setText(text)
+            label.setVisible(bool(text))
 
-        def name_epsg():
+        def set_spins(lat, lon):
+            for s, val in ((dlg.lat, lat), (dlg.lon, lon)):
+                s.blockSignals(True)
+                s.setValue(val)
+                s.blockSignals(False)
+
+        def set_turn(angle):
+            dlg.north.blockSignals(True)
+            dlg.north.setValue(angle)
+            dlg.north.blockSignals(False)
+
+        def placed_on_map(lat, lon):
+            set_spins(lat, lon)
+            dlg.problem.hide()
+
+        def typed_place():
+            dlg.map.set_place(dlg.lat.value(), dlg.lon.value())
+            dlg.problem.hide()
+
+        def code_typed():
             text = dlg.epsg.text().strip()
             if not text:
-                epsg_name.setText("")
-                return
+                return None
             try:
-                from ..geo import Location, check_epsg
-
-                epsg_name.setText(Location(epsg=check_epsg(text)).describe())
+                code = check_epsg(text)
             except LocationError as e:
                 epsg_name.setText(str(e))
+                return None
+            epsg_name.setText(Location(epsg=code).describe())
+            return code
+
+        def show_scan(fit=True):
+            """Coordinate-system mode: the scan where its coordinates say; else back to placing it by hand."""
+            if not dlg.by_epsg.isChecked():
+                dlg.map.set_fixed(None)
+                return
+            code = code_typed()
+            fixed = None
+            if code is not None:
+                try:
+                    fixed = self._footprints_lonlat(code, footprints)
+                except (LocationError, ValueError, RuntimeError):
+                    fixed = None
+                if fixed is None:
+                    epsg_name.setText(f"The scan's coordinates don't land on Earth in EPSG:{code}: is it the right "
+                                      "system?")
+            dlg.map.set_fixed(fixed or [])
+            if fixed and fit:
+                dlg.map.request_fit()
+                box = dlg.map.design_box()
+                if box:
+                    set_spins((box[0] + box[1]) / 2.0, (box[2] + box[3]) / 2.0)
+
+        def mode_changed():
+            on = dlg.by_epsg.isChecked()
+            for w in (dlg.epsg, epsg_name, dlg.utm):
+                w.setEnabled(on)
+            for w in (dlg.lat, dlg.lon, dlg.north, dlg.elevation, dlg.lookup):
+                w.setEnabled(not on)
+            dlg.map_hint.setText("Shown where the scan's coordinates say; to place it by hand instead, choose Place "
+                                 "it on the map (Advanced)  ·  scroll: zoom" if on else
+                                 "Click: put the design there  ·  drag it: move  ·  drag the round handle: turn "
+                                 "(Shift: 15° steps)  ·  scroll: zoom")
+            if not on and dlg.map.place() is not None:
+                set_spins(*dlg.map.place())
+            show_scan()
+
+        def use_utm():
+            lat, lon = dlg.map.center()
+            dlg.epsg.setText(str(utm_epsg(lat, lon)))
+
+        def go_to(lat, lon, box=None):
+            if box and (box[1] - box[0] > 1e-4 or box[3] - box[2] > 1e-4):
+                dlg.map.show_box(*box, fill=0.8, most=18)
+            else:
+                dlg.map.center_on(lat, lon, 18)
+            if dlg.map.movable:  # placing by hand: the design goes to the place found
+                dlg.map.set_place(lat, lon)
+                placed_on_map(lat, lon)
+
+        def find():
+            text = dlg.search.text().strip()
+            if not text:
+                return
+            where = parse_coordinates(text)
+            if where is not None:
+                dlg.results.hide()
+                show_note(dlg.search_note, f"Coordinates {where[0]:.6f}, {where[1]:.6f}")
+                go_to(*where)
+                return
+            show_note(dlg.search_note, "Searching…")
+            dlg.find.setEnabled(False)
+
+            def got(data, offline):
+                dlg.find.setEnabled(True)
+                places = parse_places(data) if data else []
+                dlg.results.clear()
+                if not places:
+                    dlg.results.hide()
+                    show_note(dlg.search_note,
+                              "No internet: the place search needs it. Type the latitude and longitude instead, or "
+                              "paste a Google Maps link." if offline else
+                              f"Nothing found for “{text}”. Try a street and town, or paste coordinates.")
+                    return
+                for pl in places:
+                    item = QtWidgets.QListWidgetItem(pl["name"])
+                    item.setData(QtCore.Qt.UserRole, pl)
+                    item.setToolTip(pl["name"])
+                    dlg.results.addItem(item)
+                dlg.results.show()
+                dlg.results.setCurrentRow(0)  # the best match is used straight away; another is a click away
+                show_note(dlg.search_note, "Not the right one? Pick another:" if len(places) > 1 else "")
+
+            polite_get(dlg.map.fetcher, search_url(text), got)
+
+        def picked(item):
+            pl = item.data(QtCore.Qt.UserRole) if item is not None else None
+            if pl:
+                go_to(pl["lat"], pl["lon"], pl["box"])
+
+        def look_up():
+            where = dlg.map.place()
+            if where is None:
+                show_note(dlg.ground_note, "Put the design on the map first.")
+                return
+            dlg.lookup.setEnabled(False)
+            show_note(dlg.ground_note, "Looking up the ground height…")
+
+            def got(data, offline):
+                dlg.lookup.setEnabled(True)
+                height = parse_elevation(data) if data else None
+                if height is None:
+                    show_note(dlg.ground_note, "No internet: type the ground height if you know it (0 is fine for "
+                              "most uses)." if offline else "No height known there: type it if you know it.")
+                    return
+                dlg.elevation.setValue(round(height, 1))
+                show_note(dlg.ground_note, f"About {height:.0f} m above sea level here (terrain data, a few metres "
+                                           "either way).")
+
+            polite_get(dlg.map.fetcher, elevation_url(*where), got)
+
+        def source_picked(key):
+            dlg.map.set_source(key)
+            settings.setValue("map/source", key)
+
+        def fit():
+            if not dlg.map.fit_design():
+                show_note(dlg.search_note, "Nothing placed yet: search for the place, or click the map.")
 
         def accept():
             try:
@@ -146,26 +495,54 @@ class MapTools:
                 return
             dlg.accept()
 
-        dlg.by_epsg.toggled.connect(sync)
-        dlg.epsg.textChanged.connect(name_epsg)
+        def closing(_result):
+            lat, lon = dlg.map.center()
+            settings.setValue("map/view", f"{lat:.6f},{lon:.6f},{dlg.map.zoom}")
+            dlg.map.stop()
+
+        dlg.map.placeChanged.connect(placed_on_map)
+        dlg.map.northChanged.connect(set_turn)
+        dlg.lat.valueChanged.connect(typed_place)
+        dlg.lon.valueChanged.connect(typed_place)
+        dlg.north.valueChanged.connect(dlg.map.set_north)
+        dlg.search.returnPressed.connect(find)
+        dlg.find.clicked.connect(find)
+        dlg.results.currentItemChanged.connect(lambda cur, _prev: picked(cur))
+        dlg.lookup.clicked.connect(look_up)
+        dlg.advanced.toggled.connect(adv.setVisible)
+        dlg.advanced.toggled.connect(lambda on: dlg.advanced.setArrowType(QtCore.Qt.DownArrow if on
+                                                                          else QtCore.Qt.RightArrow))
+        dlg.by_epsg.toggled.connect(mode_changed)
+        dlg.epsg.textChanged.connect(lambda _t: show_scan())
+        dlg.utm.clicked.connect(use_utm)
+        for key, b in dlg.sources.items():
+            b.clicked.connect(lambda _=False, k=key: source_picked(k))
+        dlg.fit.clicked.connect(fit)
         buttons.accepted.connect(accept)
         buttons.rejected.connect(dlg.reject)
-        sync()
-        name_epsg()
-        dlg.setMinimumWidth(440)
+        dlg.finished.connect(closing)
+        dlg.advanced.setArrowType(QtCore.Qt.DownArrow if use_epsg else QtCore.Qt.RightArrow)
+        mode_changed()
+        if not use_epsg:
+            dlg.map.request_fit()
+        dlg.search.setFocus()
         return dlg
 
     def apply_location_dialog(self, dlg):
         """Keep what the dialog says (raises LocationError with a sentence for the user if it is not usable)."""
         if dlg.by_epsg.isChecked():
             if not dlg.epsg.text().strip():
-                raise LocationError("Type the EPSG code of the scan's coordinate system, or use latitude and "
-                                    "longitude.")
+                raise LocationError("Type the EPSG code of the scan's coordinate system, or place the design on the "
+                                    "map.")
             loc = self.project.set_location(epsg=dlg.epsg.text())
         else:
+            if dlg.map.place() is None:
+                raise LocationError("Put the design on the map first: search for the place, or click the map where "
+                                    "it goes.")
             loc = self.project.set_location(lat=dlg.lat.value(), lon=dlg.lon.value(),
-                                            elevation=dlg.elevation.value())
+                                            elevation=dlg.elevation.value(), north=dlg.north.value())
         self._refresh_location_label()
+        self._sun_follows_location()
         self.cmd_bar.log(f"Location: {loc.describe()}")
         return loc
 

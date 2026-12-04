@@ -388,6 +388,10 @@ COMMANDS: tuple[CommandSpec, ...] = (
     _cmd("grid", "gr", "Turn the snap grid on or off, or change its spacing."),
     _cmd("select", "sel", "Pick the objects the next command will work on."),
     _cmd("circle", "c ci", "Draw a round building: pick the centre, then pick or type the radius."),
+    _cmd("curve", "cv arc", "Bend a wall into a curve: press on the wall, drag out or in, then type the exact "
+                            "bulge. While drawing a polygon, A makes the next side curved and L straight."),
+    _cmd("shapes", "shp", "Ready building shapes (circle, oval, L, U, star...): click one, then click the "
+                          "ground."),
     _cmd("text", "tx", "Put a text label on a point: click where it goes, then type the text."),
     _cmd("section", "sec", "Cut the model open with a section plane: click a wall or roof, then drag it in."),
     _cmd("scene", "scn", "Save the current view as a scene, to come back to it with one click."),

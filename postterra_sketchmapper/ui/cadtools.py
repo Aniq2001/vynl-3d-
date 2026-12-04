@@ -472,7 +472,7 @@ class CadTools:
 
     def _cad_mouse_move(self, x, y):
         """Snap marker and the command's rubber band follow the mouse."""
-        drawing = self.click_mode in ("rect", "poly", "circle")
+        drawing = self.click_mode in ("rect", "poly", "circle", "shape")
         ask = self._ask
         wants_point = ask is not None and ask.kind in ("point", "points", "angle")
         if not (drawing or wants_point):
@@ -623,6 +623,13 @@ class CadTools:
             base = np.array([*self._draw_pts[-1], self.project.ground_z()])
         elif mode == "tape" and self._tape_start is not None:
             base = np.asarray(self._tape_start, float)
+        word = text.strip().lower()
+        if mode == "poly" and self._draw_pts and word in ("a", "arc", "l", "line"):  # as in AutoCAD's PLINE
+            self._poly_arc = word in ("a", "arc")
+            self._poly_hint()
+            self.cmd_bar.log("Polygon: the next sides are curved (L for straight)" if self._poly_arc
+                             else "Polygon: the next sides are straight (A for curved)")
+            return True
         self.cmd_bar.log(f"{dict(rect='Rectangle', poly='Polygon', tape='Measure', circle='Circle')[mode]}: {text}")
         if mode == "circle" and self._circle_center is not None and not any(c in text for c in ",<@"):
             try:  # a bare number after the centre is the radius

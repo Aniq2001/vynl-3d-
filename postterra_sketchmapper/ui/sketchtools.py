@@ -16,7 +16,8 @@ from PySide6.QtCore import Qt
 from .. import _vtk as vtk
 from .. import cad
 from ..cad import CadInputError
-from ..modeling import line_ray_param, regular_polygon
+from ..modeling import (SHAPE_NAMES, edge_geometry, line_ray_param, nearest_edge, preset_shape, regular_polygon,
+                        tangent_arc)
 from . import store
 from .cadtools import _Ask, _lines
 
@@ -27,7 +28,7 @@ SECTION_COLOUR = "#f08c00"
 AXIS_COLOURS = {"x": "#d62828", "y": "#2a9d3c"}
 AXIS_NAMES = {"x": "On Red Axis", "y": "On Green Axis"}
 DRAG_UNITS = {"roof": "height (m)", "wall": "distance (m)", "move": "distance (m)", "rotate": "angle (°)",
-              "scale": "factor", "face": "distance (m)", "edge": "height (m)"}
+              "scale": "factor", "face": "distance (m)", "edge": "height (m)", "curve": "bulge (m)"}
 
 
 class SketchTools:
@@ -324,7 +325,10 @@ class SketchTools:
         return self._create_building(poly)
 
     def _sketch_mouse_move(self, x, y):
-        """Live preview of the circle being drawn."""
+        """Live preview of the circle being drawn, or of the ready shape about to be placed."""
+        self._last_mouse = (x, y)
+        if self.click_mode == "shape" and getattr(self, "_shape_key", None) is not None:
+            return self._shape_preview(x, y)
         if self.click_mode != "circle" or self._circle_center is None:
             return
         p = self._ground_point(x, y)
@@ -339,6 +343,174 @@ class SketchTools:
         z = p[2] + 0.05
         self._show_preview([np.column_stack([ring, np.full(len(ring), z)]), np.array([[*c, z], [*xy, z]])],
                            [[*(c + xy) / 2, z]], [f"r = {r:.2f} m"])
+
+    # ------------------------------------------------------------------ Curve: bend a wall
+    def _curve_drag_start(self, hit, b):
+        """Curve tool pressed on building *b*: the wall nearest the press bends as the mouse goes out or in."""
+        if b.solid is not None:
+            self._hint("Curve bends the walls of plain blocks: this building has a shaped roof or edited faces")
+            return None
+        pos = np.asarray(hit["pos"], float)
+        ring, edge = nearest_edge(b.polygon, pos[:2])
+        p, q, n = edge_geometry(b.polygon, ring, edge)
+        return {"kind": "curve", "ids": [b.id], "pos": pos, "dir": np.array([n[0], n[1], 0.0]), "ring": ring,
+                "edge": edge, "chord": float(np.linalg.norm(q - p)), "t": 0.0}
+
+    def _curve_drag_update(self, d, bulge) -> str:
+        """Bend the wall *bulge* metres out (in, when negative) from where the drag started (raises if it cannot)."""
+        self.project.curve_wall(d["ids"][0], d["ring"], d["edge"], bulge, per_turn=self.circle_sides.value(),
+                                checkpoint=False, base=d["base"])
+        d["t"] = bulge
+        if abs(bulge) < 1e-6:
+            return "Drag out or in to bend the wall"
+        radius = (d["chord"] ** 2 / 4.0 + bulge * bulge) / (2.0 * abs(bulge))
+        return (f"Wall bent {'out' if bulge > 0 else 'in'} {abs(bulge):.2f} m (radius {radius:.2f} m) · type a number "
+                "to make it exact")
+
+    # ------------------------------------------------------------------ Polygon: curved sides (A), straight (L)
+    def _poly_side(self, xy):
+        """What a side from the last corner to *xy* adds: *xy* alone, or an arc ending there while A is on, carrying
+        on smoothly from the side before. (points, the direction it arrives in, the arc's radius or None)"""
+        xy = np.asarray(xy, float)[:2]
+        last = np.asarray(self._draw_pts[-1], float)
+        chord = xy - last
+        if not getattr(self, "_poly_arc", False):
+            length = float(np.linalg.norm(chord))
+            return xy[None, :], (chord / length if length > 1e-12 else None), None
+        t = getattr(self, "_poly_tangent", None)
+        if t is None:  # the first side has nothing to carry on from: a half circle, bulging to its right
+            t = np.array([chord[1], -chord[0]])
+        pts, out_t, radius = tangent_arc(last, t, xy, self.circle_sides.value())
+        return pts, out_t, (None if math.isinf(radius) else radius)
+
+    def _poly_point(self, xy):
+        """A corner of the Polygon tool, clicked or typed: the side to it is straight, or curved after A."""
+        xy = np.asarray(xy, float)[:2]
+        pts = self._draw_pts
+        arc = getattr(self, "_poly_arc", False)
+        if (pts and np.linalg.norm(xy - pts[0]) <= max(0.3, self._snap_step())
+                and (len(pts) >= 3 or (arc and len(pts) >= 2))):
+            return self.finish_polygon()
+        if pts and np.linalg.norm(xy - pts[-1]) < 1e-6:
+            return False
+        if not pts:
+            pts.append(xy)
+        else:
+            new, t, _r = self._poly_side(xy)
+            pts.extend(np.asarray(v, float) for v in new)
+            if t is not None:
+                self._poly_tangent = t
+        self._poly_hint()
+        return True
+
+    def _poly_hint(self):
+        if getattr(self, "_poly_arc", False):
+            self._hint("Curved side: click or type where it ends (it carries on from the last side) · L straight "
+                       "sides · Enter or the first corner finishes · Esc cancels")
+        else:
+            self._hint("Click or type the next corner (e.g. @6<90) · A makes the next side curved · Enter or the "
+                       "first corner finishes · Esc cancels")
+
+    def _poly_ring(self) -> list:
+        """The Polygon's corners so far; while A is on, the closing side back to the first corner is curved too."""
+        pts = list(self._draw_pts)
+        if getattr(self, "_poly_arc", False) and len(pts) >= 2:
+            new, _t, _r = self._poly_side(pts[0])
+            pts.extend(np.asarray(v, float) for v in new[:-1])  # its last point is the first corner again
+        return pts
+
+    def _poly_preview(self, cur, z):
+        new, _t, radius = self._poly_side(cur)
+        pts = np.vstack([*self._draw_pts, *new])
+        label = (f"r = {radius:.2f} m" if radius is not None
+                 else f"{np.linalg.norm(np.asarray(cur) - self._draw_pts[-1]):.2f} m")
+        self._show_preview([np.column_stack([pts, np.full(len(pts), z)])], [[*cur, z]], [label])
+
+    def _poly_key(self, mode) -> bool:
+        """A (Curve) or L (Polygon) while a Polygon is being drawn: the next side curved, or straight again, instead
+        of changing tools. A pressed again also goes back to straight sides."""
+        if self.click_mode != "poly" or not self._draw_pts or mode not in ("curve", "poly"):
+            return False
+        self._poly_arc = mode == "curve" and not getattr(self, "_poly_arc", False)
+        self.tool_actions["poly"].setChecked(True)
+        for key, btn in getattr(self, "mode_buttons", {}).items():
+            btn.setChecked(key == "poly")
+        self._poly_hint()
+        if getattr(self, "_last_mouse", None) is not None:
+            self._update_preview(*self._last_mouse)
+        return True
+
+    # ------------------------------------------------------------------ Shapes: ready shapes to drop in
+    def start_shape(self, key):
+        """A tile of the Shapes panel was clicked: the shape follows the mouse until a click on the ground drops it."""
+        if self.is_presenting or key not in SHAPE_NAMES:
+            return False
+        self.set_mode("shape")
+        self._shape_key = key
+        size, _turn = self.shapes_panel.size_turn()
+        self._hint(f"Click the ground to place the {SHAPE_NAMES[key].lower()} ({size:g} m across) · Ctrl+click "
+                   "places more · Esc cancels")
+        return True
+
+    def _shape_poly(self, xy):
+        size, turn = self.shapes_panel.size_turn()
+        return preset_shape(self._shape_key, size, turn, xy, self.circle_sides.value())
+
+    def _shape_click(self, x, y, ctrl=False):
+        p = self._ground_point(x, y)
+        if p is None or getattr(self, "_shape_key", None) is None:
+            return False
+        return self.place_shape(self._cad_xy(p[:2], None, (x, y))[0], keep=ctrl)
+
+    def place_shape(self, xy, key=None, keep=False):
+        """Put the chosen ready shape on the ground, centred on plan point *xy*: a building of the panel's height.
+        *keep*: stay ready to place another (Ctrl+click); otherwise back to Select with the new building selected."""
+        if key is not None:
+            self._shape_key = key
+        key = getattr(self, "_shape_key", None)
+        if key is None:
+            return False
+        try:
+            b = self.project.add_building(self._shape_poly(np.asarray(xy, float)[:2]), self.new_h.value())
+        except ValueError as e:
+            self._hint(str(e))
+            return False
+        if not keep:
+            self.set_mode("select")
+            self._shape_key = None
+        self._after_model_change(select=[b.id])
+        self._hint(f"{SHAPE_NAMES[key]} added as building #{b.id} ({b.polygon.area:,.1f} m²) · Scale (S) resizes, "
+                   "Move (M) moves, Push/Pull (U) the roof for the height, Curve (A) bends a wall")
+        return True
+
+    def _drop_shape_at(self, pos, key):
+        """A Shapes tile dropped on the 3D view (*pos* in window coordinates): the shape stands where it landed."""
+        widget = self.plotter.interactor
+        local = widget.mapFrom(self, pos)
+        if not widget.rect().contains(local) or key not in SHAPE_NAMES:
+            return False
+        s = widget.devicePixelRatioF()
+        x, y = local.x() * s, (widget.height() - 1 - local.y()) * s
+        p = self._ground_point(x, y)
+        if p is None:
+            self._hint("Drop the shape on the ground")
+            return False
+        self._shape_key = key
+        return self.place_shape(self._cad_xy(p[:2], None, (x, y))[0])
+
+    def _shape_preview(self, x, y):
+        p = self._ground_point(x, y)
+        if p is None:
+            return
+        xy = self._cad_xy(p[:2], None, (x, y))[0]
+        poly = self._shape_poly(xy)
+        z0, z1 = p[2] + 0.05, p[2] + float(self.new_h.value())
+        lines = []
+        for r in [poly.exterior, *poly.interiors]:
+            c = np.asarray(r.coords)[:, :2]
+            lines += [np.column_stack([c, np.full(len(c), z0)]), np.column_stack([c, np.full(len(c), z1)])]
+        size, _turn = self.shapes_panel.size_turn()
+        self._show_preview(lines, [[*xy, z1]], [f"{SHAPE_NAMES[self._shape_key]} · {size:g} m"])
 
     # ------------------------------------------------------------------ axis inference guide
     def _show_axis_guide(self, base, xy, z):
@@ -378,6 +550,8 @@ class SketchTools:
             return self._erase_at(x, y)
         if mode == "text":
             return self._text_at(x, y)
+        if mode == "shape":
+            return self._shape_click(x, y, ctrl)
         return False
 
     def _annotation_at(self, x, y, pixels=16):
@@ -472,6 +646,10 @@ class SketchTools:
                 msg = f"Wall moved {value:.2f} m"
             elif d["kind"] in ("face", "edge"):
                 msg = self._face_drag_typed(d, value)
+            elif d["kind"] == "curve":
+                prj.curve_wall(d["ids"][0], d["ring"], d["edge"], value, per_turn=self.circle_sides.value(),
+                               checkpoint=False, base=d["base"])
+                msg = f"Wall bent exactly {abs(value):.2f} m {'out' if value >= 0 else 'in'}"
             elif d["kind"] == "move":
                 v = np.asarray(d.get("last", (1.0, 0.0)), float)
                 v = v / np.linalg.norm(v) if np.linalg.norm(v) > 1e-9 else np.array([1.0, 0.0])
@@ -612,6 +790,15 @@ class SketchTools:
     def _cmd_circle(self):
         self.set_mode("circle")
         self.cmd_bar.log("Click or type the centre (e.g. 0,0), then click or type the radius (e.g. 6)")
+
+    def _cmd_curve(self):
+        self.set_mode("curve")
+        self.cmd_bar.log("Press on a wall and drag out or in to bend it, then type the exact bulge (like 2 or -1.5) "
+                         "· while drawing a Polygon, A makes the next side curved")
+
+    def _cmd_shapes(self):
+        self.open_panel("shapes")
+        self.cmd_bar.log("Shapes: click a shape, then click the ground (or drag it onto the 3D view)")
 
     def _cmd_text(self):
         self.set_mode("text")

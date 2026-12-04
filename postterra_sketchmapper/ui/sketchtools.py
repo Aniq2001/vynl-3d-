@@ -168,7 +168,7 @@ class SketchTools:
         return default
 
     def _render_style_edges(self):
-        """Model edges (where faces fold by more than 30°) for Hidden line, Wireframe and X-ray."""
+        """Model edges (where faces fold by more than the Soften angle) for Hidden line, Wireframe and X-ray."""
         self.plotter.remove_actor("style_edges", render=False)
         if self.face_style not in EDGE_STYLES:
             return
@@ -177,13 +177,14 @@ class SketchTools:
         for m in getattr(self.project, "models", []):
             if m.id in hm or m.id in self.hidden_models:
                 continue
-            key = (m.id, m.matrix.tobytes())
+            angle = float(getattr(self, "soften_angle", 30.0))  # Soften / Smooth: folds below it are not drawn
+            key = (m.id, m.matrix.tobytes(), angle)
             if key not in self._edge_cache:
                 v, f = m.world_mesh()
                 if not len(f):
                     continue
                 mesh = pv.PolyData(v, np.column_stack([np.full(len(f), 3), f]).ravel())
-                self._edge_cache[key] = mesh.extract_feature_edges(feature_angle=30, boundary_edges=True,
+                self._edge_cache[key] = mesh.extract_feature_edges(feature_angle=angle, boundary_edges=True,
                                                                    non_manifold_edges=False, manifold_edges=False)
             polys.append(self._edge_cache[key])
         polys = [p for p in polys if p.n_points]

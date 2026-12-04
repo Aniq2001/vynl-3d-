@@ -17,6 +17,7 @@ from pathlib import Path
 import numpy as np
 import pyvista as pv
 import shapely
+import shapely.affinity
 from PySide6 import QtCore, QtGui, QtWidgets
 from PySide6.QtCore import Qt
 from pyvistaqt import QtInteractor
@@ -45,6 +46,7 @@ from .ui.viewbar import ViewBar
 from .ui.wallbar import WallBar
 from .ui.cadtools import CadTools, export_formats, model_exts, model_filter
 from .ui.components import FADED_OPACITY, ComponentTools
+from .ui.tray import TrayPanels
 from .ui.maptools import MAP_FORMATS, MapTools
 from .ui.facetools import FaceTools
 from .ui.sketchtools import EDGE_STYLES, SketchTools
@@ -148,7 +150,34 @@ HANDLE_PICK_PX = 8  # how near (screen pixels) the mouse must be to grab a stick
 MODEL_TOOLS = {"pushpull", "movebld", "rotatebld", "scalebld", "section", "paint", "place", "move", "line", "offset"}  # need 3D blocks / a mesh
 
 
+FACECAM_SHADOW_TRIANGLES = 20000  # bigger models in face-the-camera copies cast no shadow (too slow to work out)
+
+
 # =========================================================================== small helpers
+def model_shadow_polygon(V, F, sun_vec, ground_z, origin=None, angle=0.0):
+    """The shadow a mesh casts on the level ground at *ground_z*: its triangles moved along the sun rays, joined.
+    With *origin*, the mesh is first turned by *angle* (radians) about the vertical through it."""
+    s = np.asarray(sun_vec, float)
+    V = np.asarray(V, float)
+    if s[2] <= 1e-6 or not len(F):
+        return Polygon()
+    if origin is not None and angle:
+        c, sn = math.cos(angle), math.sin(angle)
+        o = np.asarray(origin, float)[:2]
+        xy = V[:, :2] - o
+        V = np.column_stack([xy[:, 0] * c - xy[:, 1] * sn + o[0], xy[:, 0] * sn + xy[:, 1] * c + o[1], V[:, 2]])
+    t = np.maximum(V[:, 2] - ground_z, 0.0) / s[2]
+    xy = V[:, :2] - s[:2] * t[:, None]
+    tri = xy[np.asarray(F, np.int64)]
+    area = 0.5 * np.abs((tri[:, 1, 0] - tri[:, 0, 0]) * (tri[:, 2, 1] - tri[:, 0, 1])
+                        - (tri[:, 2, 0] - tri[:, 0, 0]) * (tri[:, 1, 1] - tri[:, 0, 1]))
+    tri = tri[area > 1e-9]
+    if not len(tri):
+        return Polygon()
+    rings = np.concatenate([tri, tri[:, :1]], axis=1)
+    return shapely.union_all(shapely.polygons(rings)).buffer(0)
+
+
 def _addr(vtk_obj) -> str:
     """Stable identity of a VTK object (picker results may come back as a different Python wrapper)."""
     return vtk_obj.GetAddressAsString("vtkObject")
@@ -349,7 +378,7 @@ def _glass_sheet(dock: QtWidgets.QDockWidget, content: QtWidgets.QWidget) -> QtW
     return sheet
 
 
-class MainWindow(ComponentTools, SketchTools, CadTools, MapTools, FaceTools, QtWidgets.QMainWindow):
+class MainWindow(ComponentTools, TrayPanels, SketchTools, CadTools, MapTools, FaceTools, QtWidgets.QMainWindow):
     def paintEvent(self, e):
         """The soft colour backdrop that the glass panels let through."""
         p = QtGui.QPainter(self)
@@ -464,6 +493,7 @@ class MainWindow(ComponentTools, SketchTools, CadTools, MapTools, FaceTools, QtW
         self._init_sketch()
         self._init_faces()
         self._init_components()
+        self._init_tray()
         self.resizeDocks([self.dock, self.scene_dock], [320, 270], Qt.Horizontal)
         self.set_theme(self.theme_name)
 
@@ -761,6 +791,8 @@ class MainWindow(ComponentTools, SketchTools, CadTools, MapTools, FaceTools, QtW
             self._renderer_colours(v.renderer)
         pal = th.PALETTES[name]
         self.rail.retint(pal["text"], pal["accent_text"])
+        if hasattr(self, "tray_rail"):
+            self.retint_tray()
         self.top_bar.retint(name)
         self.library_panel.retint(name)
         self.view_bar_widget.retint(name)
@@ -1953,8 +1985,7 @@ class MainWindow(ComponentTools, SketchTools, CadTools, MapTools, FaceTools, QtW
         self._facecam, self._facecam_angles = {}, {}
         for i, o in enumerate(self.model_objs):
             mesh = poly_mesh(o.vertices, o.faces, o.uv if o.image is not None else None)
-            common = dict(name=f"model_{i}", reset_camera=False, smooth_shading=self._smooth_on(),
-                          ambient=0.25, diffuse=0.85)
+            common = dict(name=f"model_{i}", reset_camera=False, ambient=0.25, diffuse=0.85, **self._shading_kw())
             if o.uv is not None and o.image is not None and self.face_style == "textured":
                 actor = self.plotter.add_mesh(mesh, texture=make_texture(o.image, True), color="white", **common)
             else:
@@ -4136,12 +4167,31 @@ class MainWindow(ComponentTools, SketchTools, CadTools, MapTools, FaceTools, QtW
         self.plotter.remove_actor("shadows", render=False)
         vec = getattr(self, "_sun_vec", None)
         prj = self.project
-        if self._shadows_on and vec is not None and prj.buildings and prj.building_mesh is not None:
+        facecam = self.facecam_groups() if prj.groups else []
+        if self._shadows_on and vec is not None and ((prj.buildings and prj.building_mesh is not None) or facecam):
             by_level = {}
+            turned = {}  # building id -> (origin, angle): copies that face the camera, or the sun
+            for g in facecam:
+                o, ang = g.matrix[:3, 3], self.facecam_shadow_angle(g, vec)
+                gb, gm = prj.group_items(g.id)
+                for bid in gb:
+                    turned[bid] = (o, ang)
+                for mid in gm:
+                    m = prj.model(mid)
+                    if m is None or mid in self.hidden_models or m.triangles > FACECAM_SHADOW_TRIANGLES:
+                        continue
+                    z0 = prj.ground_z((o[0], o[1]))
+                    shade = model_shadow_polygon(*m.world_mesh(), vec, z0, origin=o, angle=ang)
+                    if not shade.is_empty:
+                        by_level.setdefault(round(z0, 1), []).append(shade)
             for b in prj.buildings:
-                if b.id in self.hidden_ids:
+                if b.id in self.hidden_ids or prj.building_mesh is None:
                     continue
-                by_level.setdefault(round(b.base_z, 1), []).append(shadow_polygon(b.polygon, b.height, vec))
+                poly = b.polygon
+                if b.id in turned:
+                    o, ang = turned[b.id]
+                    poly = shapely.affinity.rotate(poly, ang, origin=(float(o[0]), float(o[1])), use_radians=True)
+                by_level.setdefault(round(b.base_z, 1), []).append(shadow_polygon(poly, b.height, vec))
             verts, faces, n0 = [], [], 0
             for z, polys in by_level.items():
                 for poly in shapely.get_parts(shapely.union_all(polys)):

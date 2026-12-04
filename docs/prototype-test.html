@@ -176,7 +176,17 @@ const SECTIONS = [
   ["Present", ["Press F5, try Before/After, then Esc."], "One big view on a sky; Esc brings everything back."]]},
  {id:"overall", name:"Overall", tests:[
   ["Speed", ["Use the app for 10 minutes with your own models."], "No freezes longer than a few seconds. Note anything slow."],
-  ["Crashes and errors", ["Watch for any error box or crash while testing."], "None. If one happens, write what you did just before it."]]}
+  ["Crashes and errors", ["Watch for any error box or crash while testing."], "None. If one happens, write what you did just before it."]]},
+ {id:"sketchup", name:"SketchUp-style tools", tests:[
+  ["Circle", ["Press C, click a centre on the ground, type 5 and press Enter."], "A round building with a 5 m radius and the New height appears."],
+  ["Type after a drag", ["Push/Pull (U): drag a roof up and let go.", "Type 14 and press Enter, then Ctrl+Z."], "The building is exactly 14 m tall; Ctrl+Z puts the dragged height back."],
+  ["Scale", ["Scale (S): drag a building away from its middle, let go, type 2 and Enter."], "It ends up exactly twice its size before the drag."],
+  ["Red and green axes", ["Rectangle or Polygon: after the first corner, move the mouse almost straight along X, then along Y."], "A dashed red (then green) guide shows with On Red Axis / On Green Axis, and the corner lands exactly on it."],
+  ["Text and Eraser", ["Text (X): click a wall and type a label.", "Eraser (E): click the label, then a building."], "The label shows at that spot (and comes back after saving and reopening); the Eraser removes the label, then the building."],
+  ["Section cut", ["Section (Y): click a wall, then drag the cut further in.", "View → Section plane → Remove the section plane."], "The building is cut open where you clicked so you see inside; removing it brings the whole model back."],
+  ["Face styles", ["View → Face style: try all six."], "Textured, Shaded, Monochrome, Hidden line, Wireframe and X-ray each look clearly different."],
+  ["Scenes", ["Click + next to Scenes, orbit, click + again.", "Click the first tab, then press PgDown."], "The view glides back to each saved view; the tabs come back with the saved project."],
+  ["Compact rail", ["Hover over the tool icons.", "View → Tool names on the rail, on and then off."], "Each tooltip gives the tool's name and key; the words appear under the icons, then go again."]]}
 ];
 
 let n = 0;

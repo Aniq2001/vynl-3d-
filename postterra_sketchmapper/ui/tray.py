@@ -1,0 +1,985 @@
+"""The panel tray down the right edge: one icon per panel, the open panel in a dock beside it.
+
+Entity Info, Components, Instructor, Model library, Materials, Styles, Tags, Shadows, Scenes, Display,
+Soften / Smooth and Model Info. Most panels are new views of things the app already does (the Paint tool's
+materials, layers, the sun, saved views, face styles); they are refreshed when the selection, the tool or the
+project changes (TrayPanels.refresh is cheap when nothing changed).
+
+The Model library stands in for an online model warehouse: it lists the models in the app's own library
+folder and can open the 3D Warehouse website in the browser, where models are downloaded with your own
+account and then imported (.skp 2021 and newer open without SketchUp)."""
+from __future__ import annotations
+
+from pathlib import Path
+
+import numpy as np
+from PySide6 import QtCore, QtGui, QtWidgets
+from PySide6.QtCore import Qt
+
+from ..groups import GLUE_CHOICES, GLUE_LABELS
+from . import store
+from .toolrail import ToolRail
+
+PANELS = (  # key, title, Tabler icon, tooltip
+    ("entity", "Entity Info", "info-circle", "What is selected: name, tag, size, group and component settings"),
+    ("components", "Components", "components", "The components in this model: place copies, edit how they glue"),
+    ("instructor", "Instructor", "school", "How to use the tool you have now"),
+    ("library", "Model library", "building-warehouse", "Models to bring in: your library folder, samples, "
+                                                       "3D Warehouse in the browser"),
+    ("materials", "Materials", "palette", "Pick a material, then click faces with the Paint tool"),
+    ("styles", "Styles", "brush", "Face style, edges, background"),
+    ("tags", "Tags", "tag", "Tags (layers): show, hide, lock and colour groups of things"),
+    ("shadows", "Shadows", "shadow", "Sun and shadows for a place, day and time"),
+    ("scenes", "Scenes", "movie", "Saved views: add, update, rename, go to"),
+    ("display", "Display", "eyeglass", "What the 3D view shows: axes, ground, edges, section, points"),
+    ("soften", "Soften / Smooth", "sphere", "Hide fold edges and shade curved surfaces smoothly"),
+    ("modelinfo", "Model Info", "info-square-rounded", "Name, description, location, units and statistics"),
+)
+
+INSTRUCTOR = {  # tool -> (what it does, steps, keys)
+    "select": ("Select things to work on.",
+               ["Click a building, model or group to select it.", "Ctrl+click adds to or takes from the selection.",
+                "Double-click a group or component (or press Enter) to edit inside it.",
+                "Click empty space to close the group you are editing."],
+               ["Ctrl: add / remove", "Enter: edit the selected group", "Delete: erase the selection",
+                "G: Make Component", "Ctrl+G: Make Group"]),
+    "rect": ("Draw a rectangle: a new building, or a rectangle on a face.",
+             ["Click the first corner on the ground (or on a face).", "Click the opposite corner, or type the size "
+              "like 8,6 and press Enter."], ["Esc: cancel", "Type numbers: exact size"]),
+    "poly": ("Draw a building of any shape.",
+             ["Click each corner on the ground.", "Click the first corner again, or press Enter, to finish."],
+             ["Enter: finish", "Esc: cancel"]),
+    "circle": ("Draw a round building.", ["Click the centre.", "Click or type the radius."], ["Esc: cancel"]),
+    "line": ("Split a face with a line.", ["Click an edge of a face.", "Click another edge: the face is split.",
+                                           "Then Push/Pull or Move the new part."], ["Esc: cancel"]),
+    "offset": ("Copy a face's outline inside it.", ["Click a face.", "Move inwards and click, or type a distance."],
+               ["Esc: cancel"]),
+    "pushpull": ("Push or pull a face to change the shape.",
+                 ["Press on a roof, wall or face and drag.", "Release, then type an exact distance if you like."],
+                 ["Type a number after dragging: exact distance"]),
+    "movebld": ("Move the selection (or what you press on).",
+                ["Press on a building, model or group and drag.", "Type an exact distance after the drag."],
+                ["Snap (F9) rounds the distance"]),
+    "rotatebld": ("Turn the selection about its middle.", ["Press on it and drag around the middle."],
+                  ["15° steps while snapping is on"]),
+    "scalebld": ("Resize the selection.", ["Drag away from or towards the middle.", "Or type a factor like 2."],
+                 []),
+    "eraser": ("Erase things.", ["Click a building, model, group, sticker or label to delete it."],
+               ["Ctrl+Z: undo"]),
+    "tape": ("Measure distances.", ["Click the first point.", "Click the second point: the distance shows."],
+             []),
+    "text": ("Add a text label.", ["Click a wall, roof or the ground.", "Type the text."], []),
+    "section": ("Cut the model open to see inside.", ["Click a wall or roof to cut there.", "Drag to move the cut."],
+                ["Display panel: show or hide the cut"]),
+    "paint": ("Paint faces with a material.", ["Pick a material in the Materials panel.",
+                                               "Click a wall or roof: that building's walls or roof take it.",
+                                               "Click a group: the whole group takes it."], []),
+    "place": ("Place a sticker on a wall or roof.", ["Pick a sticker in the library.", "Click where it goes."], []),
+    "move": ("Move a sticker.", ["Drag a sticker along the walls.", "Or click where the selected sticker goes."],
+             []),
+}
+
+
+def _row(*widgets) -> QtWidgets.QHBoxLayout:
+    h = QtWidgets.QHBoxLayout()
+    for w in widgets:
+        h.addWidget(w)
+    return h
+
+
+def _clear(layout):
+    while layout.count():
+        item = layout.takeAt(0)
+        w = item.widget()
+        if w is not None:
+            w.hide()
+            w.setParent(None)
+            w.deleteLater()
+        elif item.layout() is not None:
+            _clear(item.layout())
+
+
+def _mirror_check(box: QtWidgets.QCheckBox, source):
+    """Keep a check box in step with an existing checkable QAction or QCheckBox (both ways)."""
+    checked = source.isChecked()
+    box.setChecked(checked)
+    box.toggled.connect(lambda on: source.setChecked(on) if source.isChecked() != on else None)
+    source.toggled.connect(lambda on: box.setChecked(on) if box.isChecked() != on else None)
+    return box
+
+
+class TrayPanels:
+    """Mixed into MainWindow."""
+
+    # ------------------------------------------------------------------ the tray and its dock
+    def _init_tray(self):
+        self._tray_sig = {}
+        self.soften_angle = 20.0
+        self.smooth_normals = False
+        self.tray_actions = {}
+        group = QtGui.QActionGroup(self)
+        group.setExclusionPolicy(QtGui.QActionGroup.ExclusionPolicy.ExclusiveOptional)
+        for key, title, icon, tip in PANELS:
+            act = QtGui.QAction(title, self, checkable=True, toolTip=f"{title}: {tip}")
+            act.setProperty("tablerIcon", icon)
+            act.toggled.connect(lambda on, k=key: self._tray_toggled(k, on))
+            group.addAction(act)
+            self.tray_actions[key] = act
+        self.tray_rail = ToolRail([self.tray_actions[k] for k, *_ in PANELS])
+        self.tray_rail.setObjectName("TrayRail")
+        tb = QtWidgets.QToolBar("Panel tray", self)
+        tb.setObjectName("TrayHolder")
+        tb.setMovable(False)
+        tb.setFloatable(False)
+        tb.toggleViewAction().setVisible(False)
+        tb.addWidget(self.tray_rail)
+        self.addToolBar(Qt.RightToolBarArea, tb)
+        self.tray_bar = tb
+
+        self.tray_stack = QtWidgets.QStackedWidget()
+        self.tray_pages = {}
+        builders = {"entity": self._tray_entity, "components": self._tray_components,
+                    "instructor": self._tray_instructor, "library": self._tray_library,
+                    "materials": self._tray_materials, "styles": self._tray_styles, "tags": self._tray_tags,
+                    "shadows": self._tray_shadows, "scenes": self._tray_scenes, "display": self._tray_display,
+                    "soften": self._tray_soften, "modelinfo": self._tray_modelinfo}
+        for key, title, _icon, _tip in PANELS:
+            inner = QtWidgets.QWidget()
+            inner.setObjectName("TrayPage")
+            lay = QtWidgets.QVBoxLayout(inner)
+            lay.setContentsMargins(8, 6, 8, 8)
+            lay.setSpacing(6)
+            builders[key](lay)
+            lay.addStretch(1)
+            scroll = QtWidgets.QScrollArea()
+            scroll.setWidgetResizable(True)
+            scroll.setFrameShape(QtWidgets.QFrame.NoFrame)
+            scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+            scroll.setWidget(inner)
+            self.tray_stack.addWidget(scroll)
+            self.tray_pages[key] = scroll
+        dock = QtWidgets.QDockWidget("Panels", self)
+        dock.setObjectName("tray")
+        dock.setFeatures(QtWidgets.QDockWidget.DockWidgetMovable | QtWidgets.QDockWidget.DockWidgetFloatable
+                         | QtWidgets.QDockWidget.DockWidgetClosable)
+        dock.setWidget(self.tray_stack)
+        dock.setMinimumWidth(250)
+        self.addDockWidget(Qt.RightDockWidgetArea, dock)
+        dock.hide()
+        dock.visibilityChanged.connect(self._tray_dock_visible)
+        self.tray_dock = dock
+        self.tray = self  # refresh() is called through self.tray
+        self._tray_timer = QtCore.QTimer(self, interval=250, timeout=self.refresh)
+        self._tray_timer.start()
+        view = next((a.menu() for a in self.main_menu.actions()
+                     if a.menu() is not None and a.text().replace("&", "") == "View"), None)
+        if view is not None:
+            trays = view.addMenu("Panel tray")
+            for key, title, _icon, _tip in PANELS:
+                trays.addAction(title, lambda k=key: self.open_panel(k))
+        self.retint_tray()
+
+    def retint_tray(self):
+        from . import theme as th
+
+        pal = th.PALETTES[self.theme_name]
+        self.tray_rail.retint(pal["text"], pal["accent_text"])
+
+    def open_panel(self, key, toggle=False):
+        """Show one panel of the tray (toggle: a second call closes it)."""
+        act = self.tray_actions[key]
+        if toggle and act.isChecked():
+            act.setChecked(False)
+            return
+        if act.isChecked():
+            self._tray_toggled(key, True)
+        else:
+            act.setChecked(True)
+
+    def _tray_toggled(self, key, on):
+        if on:
+            title = dict((k, t) for k, t, *_ in PANELS)[key]
+            self.tray_stack.setCurrentWidget(self.tray_pages[key])
+            self.tray_dock.setWindowTitle(title)
+            if not self.tray_dock.isVisible():
+                if self.dockWidgetArea(self.scene_dock) == Qt.RightDockWidgetArea and self.scene_dock.isVisible():
+                    self.splitDockWidget(self.scene_dock, self.tray_dock, Qt.Horizontal)
+                self.tray_dock.show()
+                self.resizeDocks([self.tray_dock], [290], Qt.Horizontal)
+            self._tray_sig.pop(key, None)
+            self.refresh()
+        elif not any(a.isChecked() for a in self.tray_actions.values()):
+            self.tray_dock.hide()
+
+    def _tray_dock_visible(self, visible):
+        if not visible and not self.tray_dock.isVisible():
+            for act in self.tray_actions.values():
+                if act.isChecked():
+                    act.blockSignals(True)
+                    act.setChecked(False)
+                    act.blockSignals(False)
+
+    def current_panel(self):
+        return next((k for k, a in self.tray_actions.items() if a.isChecked()), None)
+
+    def refresh(self):
+        """Fill in the open panel again if what it shows has changed."""
+        key = self.current_panel()
+        if key is None or not self.tray_dock.isVisible():
+            return
+        fill = getattr(self, f"_fill_{key}", None)
+        if fill is None:
+            return
+        sig = self._panel_signature(key)
+        if self._tray_sig.get(key) == sig:
+            return
+        self._tray_sig[key] = sig
+        fill()
+
+    def _panel_signature(self, key):
+        prj = self.project
+        base = (id(prj), len(prj._undo), len(prj._redo))
+        sel = (tuple(sorted(self._selected_building_ids())), tuple(sorted(self.selected_models)),
+               tuple(self.edit_path))
+        if key == "entity":
+            return base + sel + (tuple(sorted(self.hidden_ids)), tuple(sorted(self.hidden_models)))
+        if key == "components":
+            return base + sel + (tuple(d.name for d in prj.definitions),)
+        if key == "instructor":
+            return (self.click_mode, self._placing)
+        if key == "tags":
+            return base + tuple((lay.name, lay.visible, lay.locked, lay.color) for lay in prj.layers) + (
+                prj.current_layer,)
+        if key == "scenes":
+            return base + tuple(s["name"] for s in prj.scenes)
+        if key == "modelinfo":
+            return base + (prj.title, prj.description, len(prj.buildings), len(prj.models), len(prj.groups),
+                           str(prj.location.to_dict()))
+        if key == "library":
+            return (str(self._library_dir()),)
+        if key == "styles":
+            return (self.face_style, self.theme_name)
+        return base
+
+    # ------------------------------------------------------------------ Entity Info
+    def _tray_entity(self, lay):
+        self.ei_box = QtWidgets.QVBoxLayout()
+        lay.addLayout(self.ei_box)
+
+    def _fill_entity(self):
+        box = self.ei_box
+        _clear(box)
+        prj = self.project
+        bids, mids = self._selection()
+        title = QtWidgets.QLabel()
+        title.setObjectName("TrayTitle")
+        f = title.font()
+        f.setBold(True)
+        f.setPointSizeF(f.pointSizeF() + 1)
+        title.setFont(f)
+        box.addWidget(title)
+        form = QtWidgets.QFormLayout()
+        box.addLayout(form)
+        groups = self.selected_group_ids()
+        g = prj.group(groups[0]) if len(groups) == 1 else None
+        if self.edit_path and not bids and not mids:
+            title.setText("Editing " + prj.group_label(self.edit_context))
+            form.addRow(QtWidgets.QLabel("Click empty space, or Edit › Close Group, when you are done."))
+            return
+        if not bids and not mids:
+            title.setText("No selection")
+            note = QtWidgets.QLabel(f"{len(prj.buildings)} buildings · {len(prj.models)} models · "
+                                    f"{len(prj.groups)} groups and components")
+            note.setWordWrap(True)
+            note.setProperty("muted", True)
+            box.addWidget(note)
+            return
+        gb, gm = prj.group_items(g.id) if g is not None else (set(), set())
+        if g is not None and gb == set(bids) and gm == set(mids):
+            self._fill_entity_group(g, title, form, box)
+        elif len(bids) == 1 and not mids:
+            b = prj.building(bids[0])
+            title.setText("Building")
+            name = QtWidgets.QLineEdit(b.name)
+            name.setPlaceholderText(f"Building #{b.id}")
+            name.editingFinished.connect(lambda: (prj.rename_building(b.id, name.text()), self._refresh_building_list(),
+                                                  self._tree_timer.start()) if name.text() != b.name else None)
+            form.addRow("Name", name)
+            form.addRow("Tag", self._tag_combo(bids, mids))
+            form.addRow("Area", QtWidgets.QLabel(f"{b.area:,.1f} m²"))
+            form.addRow("Height", QtWidgets.QLabel(f"{b.height:.2f} m"))
+            form.addRow("Base", QtWidgets.QLabel(f"{b.base_z:.2f} m"))
+            form.addRow("Shape", QtWidgets.QLabel("Faces (shaped)" if b.solid is not None else "Block"))
+            self._entity_hidden_row(form, bids, mids)
+        elif len(mids) == 1 and not bids:
+            m = prj.model(mids[0])
+            title.setText("Model")
+            name = QtWidgets.QLineEdit(m.name)
+            name.editingFinished.connect(lambda: (prj.rename_model(m.id, name.text()), self._tree_timer.start())
+                                         if name.text().strip() and name.text() != m.name else None)
+            form.addRow("Name", name)
+            form.addRow("Tag", self._tag_combo(bids, mids))
+            lo, hi = m.bounds()
+            e = np.asarray(hi) - np.asarray(lo)
+            form.addRow("Size", QtWidgets.QLabel(f"{e[0]:.2f} × {e[1]:.2f} × {e[2]:.2f} m"))
+            form.addRow("Triangles", QtWidgets.QLabel(f"{m.triangles:,}"))
+            if m.source:
+                src = QtWidgets.QLabel(Path(m.source).name)
+                src.setToolTip(m.source)
+                form.addRow("From", src)
+            self._entity_hidden_row(form, bids, mids)
+        else:
+            title.setText(f"{len(bids) + len(mids)} entities")
+            form.addRow("Buildings", QtWidgets.QLabel(str(len(bids))))
+            form.addRow("Models", QtWidgets.QLabel(str(len(mids))))
+            if groups:
+                form.addRow("Groups", QtWidgets.QLabel(str(len(groups))))
+            form.addRow("Tag", self._tag_combo(bids, mids))
+            self._entity_hidden_row(form, bids, mids)
+            row = QtWidgets.QHBoxLayout()
+            for text, act in (("Make Group…", self.make_group_act), ("Make Component…", self.make_component_act)):
+                b = QtWidgets.QPushButton(text)
+                b.clicked.connect(act.trigger)
+                row.addWidget(b)
+            box.addLayout(row)
+
+    def _fill_entity_group(self, g, title, form, box):
+        prj = self.project
+        d = prj.definition(g.definition)
+        n = len(prj.instances(g.definition)) if d is not None else 0
+        title.setText(f"Component ({n} in model)" if d is not None else "Group")
+        name = QtWidgets.QLineEdit(g.name)
+        name.setPlaceholderText("Instance name" if d is not None else "Group name")
+        name.editingFinished.connect(lambda: (prj.rename_group(g.id, name.text()), self._tree_timer.start())
+                                     if name.text().strip() != g.name else None)
+        form.addRow("Instance" if d is not None else "Name", name)
+        if d is not None:
+            definition = QtWidgets.QLineEdit(d.name)
+
+            def rename_definition():
+                text = definition.text().strip()
+                if text and text != d.name:
+                    try:
+                        prj.update_definition(d.name, new_name=text)
+                    except ValueError as e:
+                        self._hint(str(e))
+                    self._tree_timer.start()
+            definition.editingFinished.connect(rename_definition)
+            form.addRow("Definition", definition)
+            desc = QtWidgets.QLabel(d.description or "–")
+            desc.setWordWrap(True)
+            form.addRow("Description", desc)
+        form.addRow("Tag", self._tag_combo(*[sorted(s) for s in prj.group_items(g.id)]))
+        bounds = prj.group_bounds(g.id)
+        if bounds is not None:
+            e = np.asarray(bounds[1]) - np.asarray(bounds[0])
+            form.addRow("Size", QtWidgets.QLabel(f"{e[0]:.2f} × {e[1]:.2f} × {e[2]:.2f} m"))
+        locked = QtWidgets.QCheckBox("Locked")
+        locked.setChecked(g.locked)
+        locked.toggled.connect(lambda on: (prj.set_group_locked(g.id, on), self._sync_group_actions(),
+                                           self._tree_timer.start()))
+        form.addRow("", locked)
+        self._entity_hidden_row(form, *[sorted(s) for s in prj.group_items(g.id)])
+        if d is not None:
+            self._behaviour_rows(form, d)
+        row = QtWidgets.QHBoxLayout()
+        for text, fn, ok in (("Edit", lambda: self.open_group(g.id), not g.locked),
+                             ("Explode", self.explode_selected, not g.locked),
+                             ("Make Unique", self.make_unique_selected, d is not None and n > 1)):
+            b = QtWidgets.QPushButton(text)
+            b.setEnabled(ok)
+            b.clicked.connect(fn)
+            row.addWidget(b)
+        box.addLayout(row)
+
+    def _behaviour_rows(self, form, d):
+        """Glue to, Cut opening, Always face camera, Shadows face sun: for all copies of the component."""
+        prj = self.project
+        glue = QtWidgets.QComboBox()
+        for key in GLUE_CHOICES:
+            glue.addItem(GLUE_LABELS[key], key)
+        glue.setCurrentIndex(GLUE_CHOICES.index(d.glue))
+        cut = QtWidgets.QCheckBox("Cut opening")
+        cut.setChecked(d.cut_opening)
+        cut.setEnabled(d.glue != "none")
+        face = QtWidgets.QCheckBox("Always face camera")
+        face.setChecked(d.face_camera)
+        sun = QtWidgets.QCheckBox("Shadows face sun")
+        sun.setChecked(d.shadows_face_sun)
+        sun.setEnabled(d.face_camera)
+
+        def change(**kw):
+            try:
+                prj.update_definition(d.name, **kw)
+            except ValueError as e:
+                self._hint(str(e))
+                return
+            self._after_model_change()
+            if getattr(self, "_shadows_on", False):
+                self.render_shadows()
+        glue.activated.connect(lambda *_: change(glue=glue.currentData(),
+                                                 cut_opening=d.cut_opening and glue.currentData() != "none"))
+        cut.toggled.connect(lambda on: change(cut_opening=on))
+        face.toggled.connect(lambda on: change(face_camera=on))
+        sun.toggled.connect(lambda on: change(shadows_face_sun=on))
+        form.addRow("Glue to", glue)
+        form.addRow("", cut)
+        form.addRow("", face)
+        form.addRow("", sun)
+
+    def _tag_combo(self, bids, mids):
+        combo = QtWidgets.QComboBox()
+        layers = {b.layer for b in self.project.buildings if b.id in set(bids)}
+        layers |= {m.layer for m in self.project.models if m.id in set(mids)}
+        self._fill_layer_combo(combo, next(iter(layers)) if len(layers) == 1 else None)
+        combo.activated.connect(lambda *_: self._move_selection_to_layer(combo.currentText()))
+        return combo
+
+    def _entity_hidden_row(self, form, bids, mids):
+        hidden = QtWidgets.QCheckBox("Hidden")
+        hidden.setChecked(bool(bids or mids) and set(bids) <= self.hidden_ids and set(mids) <= self.hidden_models)
+
+        def toggle(on):
+            if on:
+                self.hidden_ids |= set(bids)
+                self.hidden_models |= set(mids)
+            else:
+                self.hidden_ids -= set(bids)
+                self.hidden_models -= set(mids)
+            self.render_model()
+            self.render_stickers()
+            self.render_outlines()
+            self._tree_timer.start()
+        hidden.toggled.connect(toggle)
+        form.addRow("", hidden)
+
+    # ------------------------------------------------------------------ Components
+    def _tray_components(self, lay):
+        top = QtWidgets.QHBoxLayout()
+        make = QtWidgets.QPushButton("Make Component…")
+        make.setToolTip("Make a component from the selection (G)")
+        make.clicked.connect(lambda: self.make_component_dialog())
+        purge = QtWidgets.QPushButton("Purge unused")
+        purge.setToolTip("Remove components that have no copy in the model")
+        purge.clicked.connect(self._purge_components)
+        top.addWidget(make)
+        top.addWidget(purge)
+        lay.addLayout(top)
+        lay.addWidget(QtWidgets.QLabel("In Model"))
+        self.comp_list = QtWidgets.QListWidget()
+        self.comp_list.setMinimumHeight(140)
+        self.comp_list.currentRowChanged.connect(lambda *_: self._fill_component_details())
+        self.comp_list.itemDoubleClicked.connect(lambda item: self.start_placing(item.data(Qt.UserRole)))
+        lay.addWidget(self.comp_list)
+        self.comp_details = QtWidgets.QVBoxLayout()
+        lay.addLayout(self.comp_details)
+
+    def _fill_components(self):
+        current = self.comp_list.currentItem().data(Qt.UserRole) if self.comp_list.currentItem() else None
+        g = self._single_group()
+        if g is not None and g.is_component:
+            current = g.definition
+        self.comp_list.blockSignals(True)
+        self.comp_list.clear()
+        used = self.project.used_definitions()
+        for d in self.project.definitions:
+            n = len(self.project.instances(d.name))
+            note = f"{n} in model" if n else ("inside other components" if d.name in used else "not in the model")
+            it = QtWidgets.QListWidgetItem(f"{d.name}  ·  {note}")
+            it.setData(Qt.UserRole, d.name)
+            it.setToolTip(d.description or d.name)
+            self.comp_list.addItem(it)
+            if d.name == current:
+                self.comp_list.setCurrentItem(it)
+        if self.comp_list.currentRow() < 0 and self.comp_list.count():
+            self.comp_list.setCurrentRow(0)
+        self.comp_list.blockSignals(False)
+        self._fill_component_details()
+
+    def _fill_component_details(self):
+        box = self.comp_details
+        _clear(box)
+        item = self.comp_list.currentItem()
+        if item is None:
+            note = QtWidgets.QLabel("No components yet. Select buildings or models and press G (Make Component).")
+            note.setWordWrap(True)
+            note.setProperty("muted", True)
+            box.addWidget(note)
+            return
+        prj = self.project
+        d = prj.definition(item.data(Qt.UserRole))
+        if d is None:
+            return
+        form = QtWidgets.QFormLayout()
+        name = QtWidgets.QLineEdit(d.name)
+
+        def rename():
+            text = name.text().strip()
+            if text and text != d.name:
+                try:
+                    prj.update_definition(d.name, new_name=text)
+                except ValueError as e:
+                    self._hint(str(e))
+                self._tree_timer.start()
+        name.editingFinished.connect(rename)
+        desc = QtWidgets.QPlainTextEdit(d.description)
+        desc.setFixedHeight(54)
+        desc.setTabChangesFocus(True)
+        save = QtWidgets.QPushButton("Save description")
+        save.clicked.connect(lambda: prj.update_definition(d.name, description=desc.toPlainText()))
+        form.addRow("Name", name)
+        form.addRow("Description", desc)
+        form.addRow("", save)
+        self._behaviour_rows(form, d)
+        for key in ("price", "size", "url", "type"):
+            if d.attributes.get(key):
+                form.addRow(key.capitalize(), QtWidgets.QLabel(str(d.attributes[key])))
+        box.addLayout(form)
+        row = QtWidgets.QHBoxLayout()
+        place = QtWidgets.QPushButton("Place a copy")
+        place.setToolTip("Then click in the 3D view (it glues to the faces its Glue to setting allows)")
+        place.clicked.connect(lambda: self.start_placing(d.name))
+        sel = QtWidgets.QPushButton("Select instances")
+        sel.setEnabled(bool(prj.instances(d.name)))
+        sel.clicked.connect(lambda: self.select_instances(d.name))
+        row.addWidget(place)
+        row.addWidget(sel)
+        box.addLayout(row)
+
+    def _purge_components(self):
+        gone = self.project.purge_definitions()
+        self.statusBar().showMessage(f"Purged {len(gone)} unused component(s)" + (" (Ctrl+Z to undo)" if gone
+                                                                                 else ""))
+        self._tray_sig.clear()
+        self.refresh()
+
+    # ------------------------------------------------------------------ Instructor
+    def _tray_instructor(self, lay):
+        self.instr_text = QtWidgets.QLabel()
+        self.instr_text.setWordWrap(True)
+        self.instr_text.setTextFormat(Qt.RichText)
+        self.instr_text.setAlignment(Qt.AlignTop | Qt.AlignLeft)
+        lay.addWidget(self.instr_text)
+
+    def _fill_instructor(self):
+        import html
+
+        if self._placing is not None:
+            mode, label = "place_component", "Place component"
+            what, steps, keys = (f"Place a copy of '{self._placing}'.",
+                                 ["Move over a face the component may glue to.", "Click to place it.",
+                                  "Click again for more copies."], ["Esc: stop placing"])
+        else:
+            from ..gui import TOOLS
+
+            mode = self.click_mode
+            label = next((lbl for m, lbl, _k, _t in TOOLS if m == mode), mode.title())
+            what, steps, keys = INSTRUCTOR.get(mode, ("", [], []))
+        parts = [f"<h3 style='margin:0 0 6px 0'>{html.escape(label)}</h3>", f"<p>{html.escape(what)}</p>"]
+        if steps:
+            parts.append("<b>Tool operation</b><ol style='margin-top:2px'>"
+                         + "".join(f"<li>{html.escape(s)}</li>" for s in steps) + "</ol>")
+        if keys:
+            parts.append("<b>Modifier keys</b><ul style='margin-top:2px'>"
+                         + "".join(f"<li>{html.escape(k)}</li>" for k in keys) + "</ul>")
+        self.instr_text.setText("".join(parts))
+
+    # ------------------------------------------------------------------ Model library
+    def _library_dir(self) -> Path:
+        return store.app_data_dir() / "models"
+
+    def _tray_library(self, lay):
+        note = QtWidgets.QLabel("Models in your library folder. Double-click one to bring it in.")
+        note.setWordWrap(True)
+        note.setProperty("muted", True)
+        lay.addWidget(note)
+        self.lib_list = QtWidgets.QListWidget()
+        self.lib_list.setMinimumHeight(160)
+        self.lib_list.itemDoubleClicked.connect(lambda it: self.import_model_dialog(it.data(Qt.UserRole)))
+        lay.addWidget(self.lib_list)
+        row = QtWidgets.QGridLayout()
+        buttons = (("Import…", lambda: self.import_model_dialog(), "Bring in a 3D model file"),
+                   ("Sample model", self.add_sample_model, "Add a small sample model"),
+                   ("Open folder", self._open_library_folder, "Put model files here to list them"),
+                   ("Refresh", lambda: (self._tray_sig.pop("library", None), self._fill_library()), ""),
+                   ("3D Warehouse…", lambda: QtGui.QDesktopServices.openUrl(
+                       QtCore.QUrl("https://3dwarehouse.sketchup.com/")),
+                    "Open 3D Warehouse in your browser: download a model with your own account, then Import it "
+                    "(.skp from SketchUp 2021 and newer opens directly)"))
+        for i, (text, fn, tip) in enumerate(buttons):
+            b = QtWidgets.QPushButton(text)
+            b.setToolTip(tip)
+            b.clicked.connect(fn)
+            row.addWidget(b, i // 2, i % 2)
+        lay.addLayout(row)
+
+    def _fill_library(self):
+        from .cadtools import model_exts
+
+        self.lib_list.clear()
+        folder = self._library_dir()
+        exts = set(model_exts())
+        files = sorted(p for p in folder.glob("**/*") if p.suffix.lower() in exts) if folder.is_dir() else []
+        for p in files:
+            it = QtWidgets.QListWidgetItem(f"{p.stem}  ·  {p.suffix[1:].upper()}")
+            it.setData(Qt.UserRole, str(p))
+            it.setToolTip(str(p))
+            self.lib_list.addItem(it)
+        if not files:
+            it = QtWidgets.QListWidgetItem("(empty: Open folder, then put .skp, .obj, .glb… files in it)")
+            it.setFlags(Qt.NoItemFlags)
+            self.lib_list.addItem(it)
+
+    def _open_library_folder(self):
+        folder = self._library_dir()
+        folder.mkdir(parents=True, exist_ok=True)
+        QtGui.QDesktopServices.openUrl(QtCore.QUrl.fromLocalFile(str(folder)))
+
+    # ------------------------------------------------------------------ Materials
+    def _tray_materials(self, lay):
+        from ..texturing import PRESETS, preset_texture
+        from ..gui import thumb_icon
+
+        self.mat_list = QtWidgets.QListWidget()
+        self.mat_list.setViewMode(QtWidgets.QListView.IconMode)
+        self.mat_list.setIconSize(QtCore.QSize(56, 56))
+        self.mat_list.setResizeMode(QtWidgets.QListView.Adjust)
+        self.mat_list.setMovement(QtWidgets.QListView.Static)
+        self.mat_list.setSpacing(4)
+        self.mat_list.setMinimumHeight(180)
+        for name in PRESETS:
+            img = preset_texture(name)[0]
+            it = QtWidgets.QListWidgetItem(thumb_icon(img, 56), name)
+            it.setData(Qt.UserRole, name)
+            self.mat_list.addItem(it)
+        self.mat_list.itemClicked.connect(lambda it: self.choose_material(it.data(Qt.UserRole)))
+        lay.addWidget(self.mat_list)
+        row = QtWidgets.QHBoxLayout()
+        colour = QtWidgets.QPushButton("Colour…")
+        colour.setToolTip("A plain colour material")
+        colour.clicked.connect(self._pick_colour_material)
+        image = QtWidgets.QPushButton("Image…")
+        image.setToolTip("A material from a picture (a photo of brick, tiles…)")
+        image.clicked.connect(lambda: self._image_material())
+        row.addWidget(colour)
+        row.addWidget(image)
+        lay.addLayout(row)
+        f = QtWidgets.QFormLayout()
+        self.mat_w = QtWidgets.QDoubleSpinBox(suffix=" m", decimals=2, minimum=0.1, maximum=100, singleStep=0.1)
+        self.mat_h = QtWidgets.QDoubleSpinBox(suffix=" m", decimals=2, minimum=0.1, maximum=100, singleStep=0.1)
+        for mine, theirs in ((self.mat_w, self.t_w), (self.mat_h, self.t_h)):
+            mine.setValue(theirs.value())
+            mine.valueChanged.connect(lambda v, t=theirs: t.setValue(v) if t.value() != v else None)
+            theirs.valueChanged.connect(lambda v, m=mine: m.setValue(v) if m.value() != v else None)
+        f.addRow("Tile width", self.mat_w)
+        f.addRow("Tile height", self.mat_h)
+        lay.addLayout(f)
+        self.mat_note = QtWidgets.QLabel("Pick a material: the Paint tool (B) comes on. Click a wall or roof.")
+        self.mat_note.setWordWrap(True)
+        self.mat_note.setProperty("muted", True)
+        lay.addWidget(self.mat_note)
+
+    def choose_material(self, name):
+        """Use this preset material and switch to the Paint tool, as clicking a material does in SketchUp."""
+        i = self.t_source.findText(name)
+        if i >= 0:
+            self.t_source.setCurrentIndex(i)
+        self.set_mode("paint")
+        self.mat_note.setText(f"Painting with {name}: click a wall or roof (a group takes it all).")
+
+    def _pick_colour_material(self):
+        c = QtWidgets.QColorDialog.getColor(QtGui.QColor(200, 200, 200), self, "Colour material")
+        if c.isValid():
+            self.use_colour_material((c.red(), c.green(), c.blue()))
+
+    def use_colour_material(self, rgb):
+        rgb = tuple(int(v) for v in rgb[:3])
+        name = "Colour #%02x%02x%02x" % rgb
+        self._custom_texture = (name, np.full((8, 8, 3), rgb, np.uint8))
+        self.t_source.blockSignals(True)
+        self.t_source.setCurrentIndex(self.t_source.count() - 1)  # "Custom image…" without asking for a file
+        self.t_source.blockSignals(False)
+        self.set_mode("paint")
+        self.mat_note.setText(f"Painting with {name}: click a wall or roof.")
+
+    def _image_material(self):
+        self.t_source.setCurrentIndex(self.t_source.count() - 1)  # asks for the image
+        if getattr(self, "_custom_texture", None):
+            self.set_mode("paint")
+            self.mat_note.setText(f"Painting with {self._custom_texture[0]}: click a wall or roof.")
+
+    # ------------------------------------------------------------------ Styles
+    def _tray_styles(self, lay):
+        from .sketchtools import FACE_STYLES
+
+        g = QtWidgets.QGroupBox("Face style")
+        v = QtWidgets.QVBoxLayout(g)
+        self.style_buttons = {}
+        for key, label in FACE_STYLES:
+            b = QtWidgets.QRadioButton(label)
+            b.setChecked(key == self.face_style)
+            b.toggled.connect(lambda on, k=key: self.set_face_style(k) if on and self.face_style != k else None)
+            v.addWidget(b)
+            self.style_buttons[key] = b
+        lay.addWidget(g)
+        g = QtWidgets.QGroupBox("Edges and background")
+        v = QtWidgets.QVBoxLayout(g)
+        v.addWidget(_mirror_check(QtWidgets.QCheckBox("Edges"), self.show_outlines))
+        dark = QtWidgets.QCheckBox("Dark background")
+        dark.setChecked(self.theme_name == "dark")
+        dark.toggled.connect(lambda on: self.set_theme("dark" if on else "light"))
+        v.addWidget(dark)
+        self.style_dark = dark
+        lay.addWidget(g)
+
+    def _fill_styles(self):
+        for key, b in self.style_buttons.items():
+            if b.isChecked() != (key == self.face_style):
+                b.blockSignals(True)
+                b.setChecked(key == self.face_style)
+                b.blockSignals(False)
+        self.style_dark.blockSignals(True)
+        self.style_dark.setChecked(self.theme_name == "dark")
+        self.style_dark.blockSignals(False)
+
+    # ------------------------------------------------------------------ Tags
+    def _tray_tags(self, lay):
+        note = QtWidgets.QLabel("Tags are the app's layers: tick to show, Locked to keep things still, "
+                                "double-click to rename.")
+        note.setWordWrap(True)
+        note.setProperty("muted", True)
+        lay.addWidget(note)
+        home = self.layers_box.parentWidget().layout()
+        at = home.indexOf(self.layers_box)
+        self.layers_box.setTitle("Tags (layers)")
+        lay.addWidget(self.layers_box)  # the Layers box moves here; the Buildings page keeps a button to it
+        self.layers_box.show()
+        link = QtWidgets.QPushButton("Tags (layers)…")
+        link.setToolTip("Layers are now Tags, in the panel tray on the right")
+        link.clicked.connect(lambda: self.open_panel("tags"))
+        self.tags_link = link
+        if at >= 0:
+            home.insertWidget(at, link)
+
+    # ------------------------------------------------------------------ Shadows
+    def _tray_shadows(self, lay):
+        on = _mirror_check(QtWidgets.QCheckBox("Show shadows"), self.sun_on)
+        lay.addWidget(on)
+        f = QtWidgets.QFormLayout()
+        self.sh_time = QtWidgets.QSlider(Qt.Horizontal)
+        self.sh_time.setRange(self.sun_time.minimum(), self.sun_time.maximum())
+        self.sh_time.setValue(self.sun_time.value())
+        self.sh_time.valueChanged.connect(lambda v: self.sun_time.setValue(v) if self.sun_time.value() != v else None)
+        self.sun_time.valueChanged.connect(lambda v: self.sh_time.setValue(v) if self.sh_time.value() != v else None)
+        self.sh_time_label = QtWidgets.QLabel()
+        self.sun_time.valueChanged.connect(lambda v: self.sh_time_label.setText(f"{v // 4:02d}:{(v % 4) * 15:02d}"))
+        self.sh_time_label.setText(f"{self.sun_time.value() // 4:02d}:{(self.sun_time.value() % 4) * 15:02d}")
+        self.sh_date = QtWidgets.QDateEdit(self.sun_date.date())
+        self.sh_date.setCalendarPopup(True)
+        self.sh_date.setDisplayFormat("d MMMM")
+        self.sh_date.dateChanged.connect(lambda d: self.sun_date.setDate(d) if self.sun_date.date() != d else None)
+        self.sun_date.dateChanged.connect(lambda d: self.sh_date.setDate(d) if self.sh_date.date() != d else None)
+        self.sh_lat = QtWidgets.QDoubleSpinBox(suffix="°", decimals=2, minimum=-89, maximum=89, singleStep=0.5)
+        self.sh_lat.setValue(self.sun_lat.value())
+        self.sh_lat.valueChanged.connect(lambda v: self.sun_lat.setValue(v) if self.sun_lat.value() != v else None)
+        self.sun_lat.valueChanged.connect(lambda v: self.sh_lat.setValue(v) if self.sh_lat.value() != v else None)
+        f.addRow("Time", self.sh_time)
+        f.addRow("", self.sh_time_label)
+        f.addRow("Date", self.sh_date)
+        f.addRow("Latitude", self.sh_lat)
+        lay.addLayout(f)
+        loc = QtWidgets.QPushButton("Use the model's location…")
+        loc.setToolTip("Set where the model is on Earth (the latitude follows)")
+        loc.clicked.connect(self._shadow_location)
+        lay.addWidget(loc)
+        note = QtWidgets.QLabel("Buildings cast shadows on the ground; copies of components that face the camera "
+                                "cast theirs too (facing the sun when Shadows face sun is on).")
+        note.setWordWrap(True)
+        note.setProperty("muted", True)
+        lay.addWidget(note)
+
+    def _shadow_location(self):
+        if self.ask_location():
+            lat = self.project.location.lat
+            if lat is not None:
+                self.sun_lat.setValue(float(lat))
+
+    # ------------------------------------------------------------------ Scenes
+    def _tray_scenes(self, lay):
+        self.scene_list = QtWidgets.QListWidget()
+        self.scene_list.setMinimumHeight(140)
+        self.scene_list.itemDoubleClicked.connect(lambda it: self.go_to_scene(self.scene_list.row(it)))
+        lay.addWidget(self.scene_list)
+        grid = QtWidgets.QGridLayout()
+        buttons = (("Add", lambda: (self.add_scene_now(), self._scenes_changed()), "Save this view as a scene"),
+                   ("Go to", lambda: self._scene_do(self.go_to_scene), "Show the scene (or double-click it)"),
+                   ("Update", lambda: self._scene_do(self._update_scene), "Save this view into the scene"),
+                   ("Rename…", lambda: self._scene_do(self._rename_scene), ""),
+                   ("Move up", lambda: self._scene_move(-1), ""), ("Move down", lambda: self._scene_move(1), ""),
+                   ("Delete", lambda: self._scene_do(self._delete_scene), ""))
+        for i, (text, fn, tip) in enumerate(buttons):
+            b = QtWidgets.QPushButton(text)
+            b.setToolTip(tip)
+            b.clicked.connect(fn)
+            grid.addWidget(b, i // 2, i % 2)
+        lay.addLayout(grid)
+
+    def _fill_scenes(self):
+        row = self.scene_list.currentRow()
+        self.scene_list.clear()
+        for s in self.project.scenes:
+            self.scene_list.addItem(s["name"])
+        if self.scene_list.count():
+            self.scene_list.setCurrentRow(min(max(row, 0), self.scene_list.count() - 1))
+
+    def _scenes_changed(self):
+        self._tray_sig.pop("scenes", None)
+        self.refresh()
+
+    def _scene_do(self, fn):
+        i = self.scene_list.currentRow()
+        if 0 <= i < len(self.project.scenes):
+            fn(i)
+            self._scenes_changed()
+
+    def _scene_move(self, step):
+        i = self.scene_list.currentRow()
+        j = i + step
+        scenes = self.project.scenes
+        if 0 <= i < len(scenes) and 0 <= j < len(scenes):
+            scenes[i], scenes[j] = scenes[j], scenes[i]
+            self._refresh_scenes_bar(force=True)
+            self._scenes_changed()
+            self.scene_list.setCurrentRow(j)
+
+    # ------------------------------------------------------------------ Display
+    def _tray_display(self, lay):
+        v = lay
+        axes = QtWidgets.QCheckBox("Axes (corner)")
+        axes.setChecked(True)
+        axes.toggled.connect(self._show_axes)
+        v.addWidget(axes)
+        v.addWidget(_mirror_check(QtWidgets.QCheckBox("Ground and grid"), self.show_ground))
+        v.addWidget(_mirror_check(QtWidgets.QCheckBox("Edges"), self.show_outlines))
+        v.addWidget(_mirror_check(QtWidgets.QCheckBox("Scan points"), self.show_points))
+        if hasattr(self, "section_cut_act"):
+            v.addWidget(_mirror_check(QtWidgets.QCheckBox("Section cut"), self.section_cut_act))
+            v.addWidget(_mirror_check(QtWidgets.QCheckBox("Section plane"), self.section_plane_act))
+        if hasattr(self, "rail_labels_act"):
+            v.addWidget(_mirror_check(QtWidgets.QCheckBox("Tool names on the rail"), self.rail_labels_act))
+        v.addWidget(_mirror_check(QtWidgets.QCheckBox("Animations"), self.motion_act))
+        show = QtWidgets.QPushButton("Show everything hidden")
+        show.clicked.connect(self._show_all_hidden)
+        v.addWidget(show)
+
+    def _show_axes(self, on):
+        widget = getattr(self.plotter.renderer, "axes_widget", None)
+        if widget is not None:
+            widget.SetEnabled(bool(on))
+        elif on:
+            self.plotter.add_axes(viewport=(0.86, 0.0, 1.0, 0.14))
+        self.plotter.render()
+
+    def _show_all_hidden(self):
+        self.hidden_ids.clear()
+        self.hidden_models.clear()
+        self.render_model()
+        self.render_stickers()
+        self.render_outlines()
+        self._tree_timer.start()
+
+    # ------------------------------------------------------------------ Soften / Smooth
+    def _tray_soften(self, lay):
+        f = QtWidgets.QFormLayout()
+        self.soft_slider = QtWidgets.QSlider(Qt.Horizontal)
+        self.soft_slider.setRange(0, 180)
+        self.soft_slider.setValue(int(self.soften_angle))
+        self.soft_label = QtWidgets.QLabel(f"{self.soften_angle:.0f}°")
+        self.soft_slider.valueChanged.connect(lambda v: self.soft_label.setText(f"{v}°"))
+        self.soft_slider.sliderReleased.connect(lambda: self.set_soften(self.soft_slider.value()))
+        f.addRow("Angle between normals", self.soft_slider)
+        f.addRow("", self.soft_label)
+        lay.addLayout(f)
+        self.smooth_box = QtWidgets.QCheckBox("Smooth normals")
+        self.smooth_box.setToolTip("Shade curved surfaces smoothly where faces meet at less than the angle")
+        self.smooth_box.toggled.connect(lambda on: self.set_soften(self.soft_slider.value(), on))
+        lay.addWidget(self.smooth_box)
+        note = QtWidgets.QLabel("Edges where faces fold by less than the angle are softened (not drawn in Hidden "
+                                "line, Wireframe and X-ray). Smooth normals shades those faces as one curved "
+                                "surface.")
+        note.setWordWrap(True)
+        note.setProperty("muted", True)
+        lay.addWidget(note)
+
+    def set_soften(self, angle, smooth=None):
+        self.soften_angle = float(angle)
+        if smooth is not None:
+            self.smooth_normals = bool(smooth)
+        self._edge_cache = {}
+        self.render_model()
+        if hasattr(self, "_render_style_edges"):
+            self._render_style_edges()
+            self.plotter.render()
+
+    def _smooth_on(self) -> bool:
+        return bool(getattr(self, "smooth_normals", False))
+
+    def _shading_kw(self) -> dict:
+        if not self._smooth_on():
+            return {"smooth_shading": False}
+        return {"smooth_shading": True, "split_sharp_edges": True, "feature_angle": float(self.soften_angle)}
+
+    # ------------------------------------------------------------------ Model Info
+    def _tray_modelinfo(self, lay):
+        f = QtWidgets.QFormLayout()
+        self.mi_name = QtWidgets.QLineEdit()
+        self.mi_name.setPlaceholderText("Untitled design")
+        self.mi_name.editingFinished.connect(self._model_name_changed)
+        self.mi_desc = QtWidgets.QPlainTextEdit()
+        self.mi_desc.setFixedHeight(60)
+        self.mi_desc.setTabChangesFocus(True)
+        save = QtWidgets.QPushButton("Save description")
+        save.clicked.connect(lambda: setattr(self.project, "description", self.mi_desc.toPlainText().strip()))
+        self.mi_loc = QtWidgets.QLabel()
+        self.mi_loc.setWordWrap(True)
+        loc = QtWidgets.QPushButton("Location…")
+        loc.clicked.connect(lambda: (self.ask_location(), self._tray_sig.pop("modelinfo", None), self.refresh()))
+        self.mi_stats = QtWidgets.QLabel()
+        self.mi_stats.setWordWrap(True)
+        self.mi_file = QtWidgets.QLabel()
+        self.mi_file.setWordWrap(True)
+        self.mi_file.setProperty("muted", True)
+        f.addRow("Name", self.mi_name)
+        f.addRow("Description", self.mi_desc)
+        f.addRow("", save)
+        f.addRow("Units", QtWidgets.QLabel("Metres (m), decimal"))
+        f.addRow("Location", self.mi_loc)
+        f.addRow("", loc)
+        lay.addLayout(f)
+        lay.addWidget(QtWidgets.QLabel("<b>Statistics</b>"))
+        lay.addWidget(self.mi_stats)
+        purge = QtWidgets.QPushButton("Purge unused components")
+        purge.clicked.connect(self._purge_components)
+        lay.addWidget(purge)
+        lay.addWidget(self.mi_file)
+
+    def _model_name_changed(self):
+        self.project.title = self.mi_name.text().strip()
+        self.top_bar.set_file_name(self.project.display_title)
+
+    def _fill_modelinfo(self):
+        prj = self.project
+        if not self.mi_name.hasFocus():
+            self.mi_name.setText(prj.title)
+        if not self.mi_desc.hasFocus():
+            self.mi_desc.setPlainText(getattr(prj, "description", ""))
+        self.mi_loc.setText(prj.location.describe() if prj.location.is_set else "Not set")
+        tris = sum(m.triangles for m in prj.models)
+        n_comp = sum(1 for g in prj.groups if g.is_component)
+        stats = [("Buildings", len(prj.buildings)), ("Models", len(prj.models)),
+                 ("Model triangles", f"{tris:,}"), ("Groups", len(prj.groups) - n_comp),
+                 ("Component copies", n_comp), ("Component definitions", len(prj.definitions)),
+                 ("Stickers", len(prj.stickers)), ("Tags (layers)", len(prj.layers)), ("Scenes", len(prj.scenes)),
+                 ("Text labels", len(prj.annotations))]
+        self.mi_stats.setText("<br>".join(f"{k}: <b>{v}</b>" for k, v in stats))
+        self.mi_file.setText(f"Data file: {prj.source}" if prj.source else "")

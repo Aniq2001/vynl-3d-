@@ -115,7 +115,7 @@ def test_open_a_file_asks_the_app_to_show_its_open_dialog(helper):
     launcher, server, tmp = helper
     call(server, "POST", "/api/launch", {"open": True}, token=launcher.token)
 
-    assert wait_for(lambda: (tmp / "argv.json").exists())
+    assert wait_for(lambda: (tmp / "argv.json").exists() and (tmp / "argv.json").read_text().strip())  # written, not just made
     assert json.loads((tmp / "argv.json").read_text()) == ["--open"]
 
 
@@ -146,7 +146,7 @@ def test_only_recent_files_can_be_opened(helper, tmp_path):
 
     code, r = call(server, "POST", "/api/launch", {"file": str(las)}, token=launcher.token)
     assert code == 200
-    assert wait_for(lambda: (tmp / "argv.json").exists())
+    assert wait_for(lambda: (tmp / "argv.json").exists() and (tmp / "argv.json").read_text().strip())  # written, not just made
     assert json.loads((tmp / "argv.json").read_text()) == [str(las)]
 
 

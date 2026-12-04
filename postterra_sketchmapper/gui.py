@@ -4335,6 +4335,70 @@ def selftest(screenshot: str) -> int:
     win._clear_model_selection()
     print("erase: buildings and models together, one Undo")
 
+    # SketchUp-style tools: Circle, Scale and Push/Pull with a typed exact value, axis inference, Text, Eraser,
+    # Section plane, Face styles and Scenes
+    from .modeling import regular_polygon
+    from .ui.sketchtools import FACE_STYLES
+
+    disc = regular_polygon((0, 0), 5, 24).area
+    win.set_mode("circle")
+    n0 = len(prj.buildings)
+    typed("600,0", "5")
+    circle = prj.buildings[-1]
+    assert len(prj.buildings) == n0 + 1 and abs(circle.area - disc) < 1e-6, prj.buildings
+    win.set_mode("scalebld")
+    assert win._begin_item_drag({"bid": circle.id, "mid": None, "pos": np.array([605.0, 0.0, 3.0])})
+    win._end_drag()
+    typed("2")  # right after the drag: exactly twice as big
+    assert abs(prj.building(circle.id).area - 4 * disc) < 1e-3, prj.building(circle.id).area
+    win.set_mode("pushpull")
+    prj.checkpoint()
+    win._drag = {"kind": "roof", "ids": [circle.id], "pos": np.array([600.0, 0.0, 6.0]),
+                 "dir": np.array([0.0, 0.0, 1.0]), "h0": prj.building(circle.id).height,
+                 "base": prj.building_pose([circle.id])}
+    win._end_drag()
+    typed("14")
+    assert abs(prj.building(circle.id).height - 14.0) < 1e-9
+    win._set_toggle("OSNAP", False)
+    xy, _ = win._cad_xy(np.array([620.0, 0.3]), base=np.array([600.0, 0.0, 0.0]))
+    assert win._axis_hit == "x" and np.allclose(xy, (620.0, 0.0)), (xy, win._axis_hit)
+    win._set_toggle("OSNAP", True)
+    win.add_text_label("Entrance", (600.0, -12.0, 0.0))
+    assert "annotations-labels" in win.plotter.actors and len(prj.annotations) == 1
+    win.set_mode("eraser")
+    assert win.click_at(*_world_to_display(win.plotter, (600.0, -12.0, 0.0))) and not prj.annotations
+    win.zoom_to_building(circle.id)
+    win.plotter.render()
+    assert win.click_at(*_world_to_display(win.plotter, (609.9, 0.0, 5.0))), "the eraser missed the building"
+    assert prj.building(circle.id) is None
+    win.undo()
+    assert prj.building(circle.id) is not None
+    win.set_section((600.0, 0.0, 3.0), (1.0, 0.0, 0.0))
+
+    def cuts():
+        return [(a.GetMapper().GetClippingPlanes().GetNumberOfItems() if a.GetMapper().GetClippingPlanes() else 0)
+                for a in win.model_actors]
+
+    assert cuts() and all(c == 1 for c in cuts()), cuts()
+    win.clear_section()
+    assert not any(cuts())
+    for key, _label in FACE_STYLES:
+        win.set_face_style(key)
+        opacity = max(a.GetProperty().GetOpacity() for a in win.model_actors)
+        assert opacity < 0.05 if key == "wire" else opacity < 0.5 if key == "xray" else opacity == 1.0, (key, opacity)
+        assert ("style_edges" in win.plotter.actors) == (key in ("hidden", "wire", "xray")), key
+    win.set_face_style("textured")
+    scene = win.add_scene_now()
+    saved = np.array(win.plotter.camera.position)
+    win.plotter.camera.position = tuple(saved + 40.0)
+    win.go_to_scene(0)
+    assert np.allclose(win.plotter.camera.position, saved) and win._scene_buttons.count() == 1
+    prj.save(tmp / "sketchup.ptsm")
+    assert Project.open(tmp / "sketchup.ptsm").scenes[0]["name"] == scene["name"]
+    win.set_mode("select")
+    print("sketchup-style: circle, scale and push/pull with typed values, red axis, text, eraser, section, "
+          "6 face styles, scenes")
+
     # scans: a dropped LAS opens as the design's scan, Find outlines finds its buildings, Build 3D makes them blocks
     files = demo_data.write_demo_files(tmp / "scans")
     mime = QtCore.QMimeData()

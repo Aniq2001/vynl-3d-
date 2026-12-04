@@ -45,6 +45,7 @@ from .ui.viewbar import ViewBar
 from .ui.wallbar import WallBar
 from .ui.cadtools import CadTools, export_formats, model_exts, model_filter
 from .ui.maptools import MAP_FORMATS, MapTools
+from .ui.facetools import FaceTools
 from .ui.sketchtools import EDGE_STYLES, SketchTools
 from .ui.glass import GlassBackdrop, ViewCorners
 from .ui.viewchip import ViewChip
@@ -98,11 +99,18 @@ STEP_HINTS = {
 # the hints. Drag tools take the mouse when pressed on the model; elsewhere it orbits.
 TOOLS = [
     ("select", "Select", "Esc", "Click a building or sticker to select it (Ctrl+click adds) · drag to orbit"),
-    ("rect", "Rectangle", "R", "Click two corners on the ground to draw a new building · Esc cancels"),
+    ("rect", "Rectangle", "R", "Click two corners on the ground to draw a new building, or on a face to draw on it · "
+                               "Esc cancels"),
     ("poly", "Polygon", "L", "Click the corners of a new building · click the first corner or press Enter to finish"),
     ("circle", "Circle", "C", "Click the centre, then click or type the radius: a round building of the New height"),
-    ("pushpull", "Push/Pull", "U", "Drag a roof up or down, or a wall in or out · then type an exact value"),
-    ("movebld", "Move", "M", "Drag a building or model to move it · then type the exact distance"),
+    ("line", "Line", "D", "Click an edge of a face, then another edge: the line splits the face · then Move (M) or "
+                          "Push/Pull (U) it"),
+    ("offset", "Offset", "F", "Click a face, move inwards and click (or type the distance): a copy of its outline "
+                              "inside it"),
+    ("pushpull", "Push/Pull", "U", "Drag a roof up or down, a wall in or out, or any face of a shaped building · "
+                                   "then type an exact value"),
+    ("movebld", "Move", "M", "Drag a building or model to move it, or an edge of a shaped building to raise it · "
+                             "then type the exact distance"),
     ("rotatebld", "Rotate", "Q", "Drag around a building or model to turn it (15° steps while snapping is on)"),
     ("scalebld", "Scale", "S", "Drag away from or towards the middle to resize · then type a factor like 2"),
     ("eraser", "Eraser", "E", "Click a building, model, sticker or text label to delete it"),
@@ -136,7 +144,7 @@ class _View:
 
 DRAG_TOOLS = {"move", "pushpull", "movebld", "rotatebld", "scalebld", "section"}
 HANDLE_PICK_PX = 8  # how near (screen pixels) the mouse must be to grab a sticker handle
-MODEL_TOOLS = {"pushpull", "movebld", "rotatebld", "scalebld", "section", "paint", "place", "move"}  # need 3D blocks / a mesh
+MODEL_TOOLS = {"pushpull", "movebld", "rotatebld", "scalebld", "section", "paint", "place", "move", "line", "offset"}  # need 3D blocks / a mesh
 
 
 # =========================================================================== small helpers
@@ -340,7 +348,7 @@ def _glass_sheet(dock: QtWidgets.QDockWidget, content: QtWidgets.QWidget) -> QtW
     return sheet
 
 
-class MainWindow(SketchTools, CadTools, MapTools, QtWidgets.QMainWindow):
+class MainWindow(SketchTools, CadTools, MapTools, FaceTools, QtWidgets.QMainWindow):
     def paintEvent(self, e):
         """The soft colour backdrop that the glass panels let through."""
         p = QtGui.QPainter(self)
@@ -451,6 +459,7 @@ class MainWindow(SketchTools, CadTools, MapTools, QtWidgets.QMainWindow):
         self._build_view_bar()
         self._init_cad()
         self._init_sketch()
+        self._init_faces()
         self.resizeDocks([self.dock, self.scene_dock], [320, 270], Qt.Horizontal)
         self.set_theme(self.theme_name)
 
@@ -1029,6 +1038,14 @@ class MainWindow(SketchTools, CadTools, MapTools, QtWidgets.QMainWindow):
         self.show_outlines.toggled.connect(lambda *_: self.render_outlines())
         v.addWidget(self.show_outlines)
 
+        self.auto_btn = QtWidgets.QPushButton("Auto 3D model (one click)")
+        self.auto_btn.setProperty("primary", True)
+        self.auto_btn.setMinimumHeight(34)
+        self.auto_btn.setToolTip("From the scan to a 3D model by fixed rules (no AI): settings from the point "
+                                 "spacing, outlines, roof levels, sloping roofs fitted to the points, colours from "
+                                 "the scan, ground and trees. One undo step.")
+        self.auto_btn.clicked.connect(lambda: self.auto_model())
+        v.addWidget(self.auto_btn)
         self.find_btn = self.extract_btn = QtWidgets.QPushButton("Find outlines")
         self.find_btn.setMinimumHeight(34)
         self.find_btn.setToolTip("Find the building outlines in the point cloud or mesh")
@@ -1382,6 +1399,8 @@ class MainWindow(SketchTools, CadTools, MapTools, QtWidgets.QMainWindow):
         for mode, _label, _key, _tip in TOOLS:
             m.addAction(self.tool_actions[mode])
         m.addSeparator()
+        m.addAction("Auto 3D model from the scan", lambda: self.auto_model())
+        m.addSeparator()
         m.addAction("Command line (or press Space in the 3D view)", lambda: self.focus_command_line())
         m.addAction("List the commands", lambda: self.run_command("help"))
         m = mb.addMenu("&View")
@@ -1683,6 +1702,7 @@ class MainWindow(SketchTools, CadTools, MapTools, QtWidgets.QMainWindow):
         self.pc_group.setEnabled(prj.is_point_cloud)
         self.mesh_group.setEnabled(prj.is_mesh)
         self.extract_btn.setEnabled(prj.data is not None)
+        self.auto_btn.setEnabled(prj.is_point_cloud)
         self.build_btn.setEnabled(bool(prj.buildings))
         self.unbuild_btn.setEnabled(prj.building_mesh is not None)
         self.refresh_steps()
@@ -3337,7 +3357,7 @@ class MainWindow(SketchTools, CadTools, MapTools, QtWidgets.QMainWindow):
         if self._cad_click(x, y, ctrl):  # a running command takes the click
             return True
         if self._in_plan(x, y):
-            if mode in ("pushpull", "paint", "place", "move", "section"):
+            if mode in ("pushpull", "paint", "place", "move", "section", "line", "offset"):
                 self._hint("Use the 3D view for this tool")
                 return False
             if mode == "select":
@@ -3354,6 +3374,8 @@ class MainWindow(SketchTools, CadTools, MapTools, QtWidgets.QMainWindow):
             self._hint("This tool works on buildings and models: draw a building, import a model, or Find "
                        "outlines and Build 3D blocks in a scan")
             return False
+        if mode in ("line", "offset"):
+            return self._face_tool_click(mode, x, y)
         if mode == "place":
             hit = self._surface_hit(x, y)
             return hit is not None and self._place_sticker(*hit)
@@ -3396,6 +3418,9 @@ class MainWindow(SketchTools, CadTools, MapTools, QtWidgets.QMainWindow):
 
     # ---- drawing new buildings
     def _rect_click(self, x, y):
+        on_face = None if self._in_plan(x, y) else self._face_rect_click(x, y)  # started on a face: draw on it
+        if on_face is not None:
+            return on_face
         p = self._ground_point(x, y)
         if p is None:
             return False
@@ -3474,6 +3499,7 @@ class MainWindow(SketchTools, CadTools, MapTools, QtWidgets.QMainWindow):
 
     def _cancel_drawing(self):
         self._draw_pts, self._tape_start = [], None
+        self._face_draw = None
         for name in ("preview", "preview_label"):
             self.plotter.remove_actor(name, render=False)
         self.plotter.render()
@@ -3487,6 +3513,8 @@ class MainWindow(SketchTools, CadTools, MapTools, QtWidgets.QMainWindow):
         self.plotter.render()
 
     def _update_preview(self, x, y):
+        if self._face_draw is not None:
+            return self._face_preview(x, y)
         if self._tape_start is not None:
             b = self._tape_point(x, y)
             if b is not None:
@@ -3610,6 +3638,14 @@ class MainWindow(SketchTools, CadTools, MapTools, QtWidgets.QMainWindow):
         hit = self._model_hit(x, y)
         if hit is None:
             return False
+        if self.click_mode == "movebld" and hit.get("bid") is not None and hit.get("mid") is None:
+            drag = self._begin_edge_drag(x, y, hit)  # near an edge of a shaped building: move that edge
+            if drag is not None:
+                self._select_building(hit["bid"])
+                self.project.checkpoint()
+                drag["base"] = self.project.building_pose(drag["ids"])
+                self._drag = drag
+                return True
         if self.click_mode in ("movebld", "rotatebld", "scalebld"):
             return self._begin_item_drag(hit)
         if hit["bid"] is None:
@@ -3619,7 +3655,11 @@ class MainWindow(SketchTools, CadTools, MapTools, QtWidgets.QMainWindow):
         if b is None:
             return False
         if self.click_mode == "pushpull":
-            if n[2] > 0.7:
+            if b.solid is not None:  # a shaped building: push/pull the face itself
+                drag = self._begin_face_drag(hit, b)
+                if drag is None:
+                    return False
+            elif n[2] > 0.7:
                 drag = {"kind": "roof", "ids": [bid], "pos": pos, "dir": np.array([0.0, 0.0, 1.0]), "h0": b.height}
             elif abs(n[2]) < 0.3:
                 ring, edge = nearest_edge(b.polygon, pos[:2])
@@ -3672,6 +3712,8 @@ class MainWindow(SketchTools, CadTools, MapTools, QtWidgets.QMainWindow):
                 t = snap(line_ray_param(d["pos"], d["dir"], o, ray))
                 prj.push_pull_wall(d["ids"][0], d["ring"], d["edge"], t, checkpoint=False, base=d["base"])
                 msg = f"Wall {'pushed out' if t >= 0 else 'pulled in'} {abs(t):.2f} m"
+            elif d["kind"] in ("face", "edge"):
+                msg = self._face_drag_update(d, o, ray, snap)
             else:
                 p = ray_plane_z(o, ray, d["pos"][2])
                 if p is None:

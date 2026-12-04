@@ -302,7 +302,8 @@ EXPECTED_COMMANDS = {
     "distance": ("di", "dist"), "area": ("aa",), "zoom": ("z",), "layer": ("la",), "import": ("imp", "i"),
     "export": ("exp",), "paint": ("b",), "sticker": ("st",), "ortho": ("or",), "osnap": ("os",),
     "grid": ("gr",), "select": ("sel",), "circle": ("c", "ci"), "text": ("tx",), "section": ("sec",),
-    "scene": ("scn",), "style": ("sty",), "help": ("?",), "new": (), "open": (), "save": (),
+    "scene": ("scn",), "style": ("sty",), "line": ("ln",), "inset": ("in", "f"), "auto": ("auto3d",),
+    "block": ("blk",), "help": ("?",), "new": (), "open": (), "save": (),
 }
 
 

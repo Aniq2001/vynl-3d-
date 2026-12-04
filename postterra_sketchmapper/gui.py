@@ -39,6 +39,7 @@ from .ui import motion, store
 from .ui import theme as th
 from .ui.library_panel import LibraryPanel
 from .ui.redraw import one_redraw
+from .ui.shapes import SHAPE_MIME
 from .ui.rightpanel import RightPanel, visible_sections
 from .ui.toolrail import ToolRail
 from .ui.topbar import TopBar
@@ -1370,6 +1371,10 @@ class MainWindow(ComponentTools, TrayPanels, SketchTools, CadTools, MapTools, Fa
         group.setExclusive(True)
         self.tool_actions = {}
         rail_actions = []
+        self.shapes_act = QtGui.QAction("Shapes", self, toolTip="Shapes · ready building shapes to drop in: circle, "
+                                        "oval, L, U, star and more (like Canva's shapes)")
+        self.shapes_act.setProperty("tablerIcon", "shapes")
+        self.shapes_act.triggered.connect(lambda: self.open_panel("shapes", toggle=True))
         for mode, label, key, tip in TOOLS:
             act = QtGui.QAction(label, self, checkable=True)
             act.setShortcut(QtGui.QKeySequence(key))
@@ -1380,6 +1385,8 @@ class MainWindow(ComponentTools, TrayPanels, SketchTools, CadTools, MapTools, Fa
             self.addAction(act)
             self.tool_actions[mode] = act
             rail_actions.append(act)
+            if mode == "curve":
+                rail_actions.append(self.shapes_act)
             if mode in ("eraser", "section"):
                 rail_actions.append(None)
         self.tool_actions["select"].setChecked(True)
@@ -3665,7 +3672,7 @@ class MainWindow(ComponentTools, TrayPanels, SketchTools, CadTools, MapTools, Fa
                 return False
             if mode == "select":
                 return self._plan_select(x, y, ctrl)
-        if mode in ("circle", "eraser", "text"):
+        if mode in ("circle", "eraser", "text", "shape"):
             return self._sketch_click(mode, x, y, ctrl)
         if mode == "rect":
             return self._rect_click(x, y)
@@ -3760,16 +3767,7 @@ class MainWindow(ComponentTools, TrayPanels, SketchTools, CadTools, MapTools, Fa
 
     def _poly_xy(self, xy):
         """A corner of the Polygon tool, clicked or typed in the command line."""
-        xy = np.asarray(xy, float)[:2]
-        pts = self._draw_pts
-        if len(pts) >= 3 and np.linalg.norm(xy - pts[0]) <= max(0.3, self._snap_step()):
-            return self.finish_polygon()
-        if pts and np.linalg.norm(xy - pts[-1]) < 1e-6:
-            return False
-        pts.append(xy)
-        self._hint(f"{len(pts)} corner(s) · click or type the next (e.g. @6<90) · click the first corner or press "
-                   "Enter to finish · Esc cancels")
-        return True
+        return self._poly_point(xy)  # a straight side, or a curved one after A (ui/sketchtools.py)
 
     def finish_polygon(self):
         if self.command_running:  # Enter also answers a running command (e.g. ends a selection)
@@ -3777,9 +3775,10 @@ class MainWindow(ComponentTools, TrayPanels, SketchTools, CadTools, MapTools, Fa
             return True
         if self.click_mode != "poly" and not self._draw_pts and self._single_group() is not None:
             return self.open_selected_group()  # Enter opens the selected group, as in SketchUp
-        if self.click_mode != "poly" or len(self._draw_pts) < 3:
+        ring = self._poly_ring()  # the corners, with the closing side curved when A is on
+        if self.click_mode != "poly" or len(ring) < 3:
             return False
-        poly = Polygon(self._draw_pts).buffer(0)
+        poly = Polygon(ring).buffer(0)
         self._cancel_drawing()
         if not isinstance(poly, Polygon) or poly.area < 0.01:
             self._hint("That shape crosses itself · try again")
@@ -3812,6 +3811,7 @@ class MainWindow(ComponentTools, TrayPanels, SketchTools, CadTools, MapTools, Fa
 
     def _cancel_drawing(self):
         self._draw_pts, self._tape_start = [], None
+        self._poly_arc, self._poly_tangent = False, None  # the next Polygon starts with straight sides
         self._face_draw = None
         for name in ("preview", "preview_label"):
             self.plotter.remove_actor(name, render=False)
@@ -3847,9 +3847,7 @@ class MainWindow(ComponentTools, TrayPanels, SketchTools, CadTools, MapTools, Fa
             self._show_preview([np.column_stack([r, np.full(len(r), z)])], [[*(cur + first) / 2, z]],
                                [f"{w:.2f} × {h:.2f} m"])
         else:
-            pts = np.vstack([*self._draw_pts, cur])
-            seg = np.linalg.norm(cur - self._draw_pts[-1])
-            self._show_preview([np.column_stack([pts, np.full(len(pts), z)])], [[*cur, z]], [f"{seg:.2f} m"])
+            self._poly_preview(cur, z)  # the side to the cursor, straight or curved (ui/sketchtools.py)
 
     # ---- tape measure
     def _tape_point(self, x, y):
@@ -3973,7 +3971,12 @@ class MainWindow(ComponentTools, TrayPanels, SketchTools, CadTools, MapTools, Fa
         b = self.project.building(bid)
         if b is None:
             return False
-        if self.click_mode == "pushpull":
+        if self.click_mode == "curve":  # bend the wall nearest the press (ui/sketchtools.py)
+            drag = self._curve_drag_start(hit, b)
+            if drag is None:
+                return False
+            self._select_building(bid)
+        elif self.click_mode == "pushpull":
             if b.solid is not None:  # a shaped building: push/pull the face itself
                 drag = self._begin_face_drag(hit, b)
                 if drag is None:
@@ -4031,6 +4034,8 @@ class MainWindow(ComponentTools, TrayPanels, SketchTools, CadTools, MapTools, Fa
                 t = snap(line_ray_param(d["pos"], d["dir"], o, ray))
                 prj.push_pull_wall(d["ids"][0], d["ring"], d["edge"], t, checkpoint=False, base=d["base"])
                 msg = f"Wall {'pushed out' if t >= 0 else 'pulled in'} {abs(t):.2f} m"
+            elif d["kind"] == "curve":
+                msg = self._curve_drag_update(d, snap(line_ray_param(d["pos"], d["dir"], o, ray)))
             elif d["kind"] in ("face", "edge"):
                 msg = self._face_drag_update(d, o, ray, snap)
             else:
@@ -4587,12 +4592,15 @@ class MainWindow(ComponentTools, TrayPanels, SketchTools, CadTools, MapTools, Fa
             "      Home reset view · V top view · P points · O outlines · F5 Present · F1 this guide."))
 
     def dragEnterEvent(self, e):
-        if e.mimeData().hasUrls() or e.source() is self.lib_list:
+        if e.mimeData().hasUrls() or e.source() is self.lib_list or e.mimeData().hasFormat(SHAPE_MIME):
             e.acceptProposedAction()
 
     def dropEvent(self, e):
         if e.source() is self.lib_list:  # a library tile dropped on the 3D view
             self._drop_sticker_at(e.position().toPoint())
+            return
+        if e.mimeData().hasFormat(SHAPE_MIME):  # a tile of the Shapes panel dropped on the 3D view
+            self._drop_shape_at(e.position().toPoint(), bytes(e.mimeData().data(SHAPE_MIME)).decode("utf-8"))
             return
         for url in e.mimeData().urls():
             p = Path(url.toLocalFile())

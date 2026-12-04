@@ -10,6 +10,8 @@ wall stickers and exports keep working.
 """
 from __future__ import annotations
 
+import math
+
 import numpy as np
 import shapely
 from shapely.geometry import LineString, MultiPolygon, Point, Polygon
@@ -225,7 +227,62 @@ class Solid:
                 faces.append(loops)
         faces.append([[vid(xy, base_z) for xy in np.asarray(r.coords)[:-1, :2][::-1]]
                       for r in [fp.exterior, *fp.interiors]])
-        return cls._cleaned(V, faces, drop_degenerate=True)
+        return cls._cleaned(V, faces, drop_degenerate=True).merged_coplanar()
+
+    def merged_coplanar(self, angle_deg: float = 0.5, dist: float = 1e-3) -> "Solid":
+        """Neighbouring faces on one plane become one face, as when SketchUp erases the edge between them: a gable
+        end is one wall, not one piece each side of the ridge."""
+        nf = len(self.faces)
+        normals = [self.normal(f) for f in range(nf)]
+        offsets = [float(normals[f] @ self.vertices[self.faces[f][0][0]]) for f in range(nf)]
+        cos = math.cos(math.radians(angle_deg))
+        parent = list(range(nf))
+
+        def find(i):
+            while parent[i] != i:
+                parent[i] = parent[parent[i]]
+                i = parent[i]
+            return i
+
+        for fs in self._edge_faces().values():
+            if len(fs) == 2 and fs[0] != fs[1]:
+                f, g = fs
+                if normals[f] @ normals[g] >= cos and abs(offsets[f] - offsets[g]) < dist:
+                    parent[find(g)] = find(f)
+        groups = {}
+        for f in range(nf):
+            groups.setdefault(find(f), []).append(f)
+        if all(len(m) == 1 for m in groups.values()):
+            return self
+        faces = []
+        for members in groups.values():
+            if len(members) == 1:
+                faces.append(self.faces[members[0]])
+                continue
+            _p, o, u, v = self.polygon2d(members[0])
+            ids = np.array(sorted({i for f in members for loop in self.faces[f] for i in loop}), np.int64)
+            xy = np.column_stack([(self.vertices[ids] - o) @ u, (self.vertices[ids] - o) @ v])
+            where = {(float(x), float(y)): int(i) for (x, y), i in zip(xy, ids)}
+            polys = []
+            for f in members:
+                rings = [[(float((self.vertices[i] - o) @ u), float((self.vertices[i] - o) @ v)) for i in loop]
+                         for loop in self.faces[f]]
+                polys.append(Polygon(rings[0], rings[1:]))
+            new = []
+            for part in _polygons(shapely.union_all(polys), 1e-12):
+                part = orient(part, 1.0)
+                loops = []
+                for ring in [part.exterior, *part.interiors]:
+                    loop = [where.get((float(x), float(y))) for x, y in np.asarray(ring.coords)[:-1]]
+                    if any(i is None for i in loop):
+                        new = None
+                        break
+                    loops.append(loop)
+                if new is None:
+                    break
+                new.append(loops)
+            faces.extend(new if new else [self.faces[f] for f in members])
+        return Solid._cleaned(self.vertices, faces)
 
     @classmethod
     def from_roof(cls, polygon: Polygon, base_z: float, facets) -> "Solid":

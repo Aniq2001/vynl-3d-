@@ -911,7 +911,7 @@ class CadTools:
     def _cmd_layer(self):
         self.go_to_step(1)
         self.layer_tree.setFocus()
-        self.cmd_bar.log("Layers are on the Model page: tick = visible, New, Make current, Move selection here")
+        self.cmd_bar.log("Layers are on the Model page: tick = visible, New, Make current, Move here (moves the selection)")
 
     def _cmd_import(self):
         self.import_model_dialog()
@@ -1148,7 +1148,7 @@ class CadTools:
         t.header().setSectionResizeMode(0, QtWidgets.QHeaderView.Stretch)
         t.header().setSectionResizeMode(1, QtWidgets.QHeaderView.ResizeToContents)
         t.setRootIsDecorated(False)
-        t.setMaximumHeight(150)
+        t.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
         t.setEditTriggers(QtWidgets.QAbstractItemView.DoubleClicked | QtWidgets.QAbstractItemView.EditKeyPressed)
         t.itemChanged.connect(self._layer_item_changed)
         t.itemDoubleClicked.connect(lambda item, col: self._make_layer_current(item) if col == 1 else None)
@@ -1158,7 +1158,7 @@ class CadTools:
         buttons = (("New", self._new_layer, "Add a layer"),
                    ("Make current", lambda: self._make_layer_current(self.layer_tree.currentItem()),
                     "New buildings and imported models go on the current layer"),
-                   ("Move selection here", lambda: self._move_selection_to_layer(self._current_layer_item_name()),
+                   ("Move here", lambda: self._move_selection_to_layer(self._current_layer_item_name()),
                     "Put the selected buildings and models on this layer"),
                    ("Colour…", self._pick_layer_colour, "The colour of this layer's outlines"),
                    ("Delete", self._delete_layer, "Delete the layer; what is on it moves to layer 0"))
@@ -1171,6 +1171,13 @@ class CadTools:
         self.layers_box = g
         self._refresh_layers()
         return g
+
+    def _fit_layer_tree(self):
+        """As tall as its layers (up to six rows, then it scrolls), not a fixed block that is mostly empty."""
+        t = self.layer_tree
+        row = t.sizeHintForRow(0) if t.topLevelItemCount() else t.fontMetrics().height() + 6
+        rows = min(max(t.topLevelItemCount(), 1), 6)
+        t.setFixedHeight(t.header().sizeHint().height() + rows * max(row, 1) + 2 * t.frameWidth() + 4)
 
     def _refresh_layers(self):
         if not hasattr(self, "layer_tree") or not hasattr(self.project, "layers"):
@@ -1200,6 +1207,7 @@ class CadTools:
             if layer.name == keep:
                 t.setCurrentItem(it)
         t.blockSignals(False)
+        self._fit_layer_tree()
         for combo in (getattr(self, "mdl_layer", None),):
             if combo is not None:
                 one = self.project.model(next(iter(self.selected_models))) if len(self.selected_models) == 1 else None

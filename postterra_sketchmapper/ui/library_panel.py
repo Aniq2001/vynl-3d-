@@ -80,7 +80,7 @@ class LibraryPanel(QtWidgets.QWidget):
         self._chips = Segmented(CHIPS)
         self._chips.setObjectName("Chips")
         self._chips.layout().setContentsMargins(0, 0, 0, 0)
-        self._chips.layout().setSpacing(6)
+        self._chips.layout().setSpacing(4)
         self._chips.changed.connect(lambda *_: self.refresh())
         lay.addWidget(self._chips)
 

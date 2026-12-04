@@ -10,10 +10,10 @@ import math
 
 import numpy as np
 import pyvista as pv
-import vtk
 from PySide6 import QtCore, QtWidgets
 from PySide6.QtCore import Qt
 
+from .. import _vtk as vtk
 from .. import cad
 from ..cad import CadInputError
 from ..modeling import line_ray_param, regular_polygon

@@ -17,12 +17,12 @@ from pathlib import Path
 import numpy as np
 import pyvista as pv
 import shapely
-import vtk
 from PySide6 import QtCore, QtGui, QtWidgets
 from PySide6.QtCore import Qt
 from pyvistaqt import QtInteractor
 from shapely.geometry import Polygon
 
+from . import _vtk as vtk
 from . import demo_data
 from .loaders import POINT_EXTS, SUPPORTED_EXTS, OutlineFile, PointCloud, load_file
 from .modeling import (edge_geometry, line_ray_param, nearest_edge, ray_plane_z, rectangle, shadow_polygon,
@@ -4954,7 +4954,13 @@ def selftest(screenshot: str) -> int:
     assert np.allclose(cam_before, mcam.GetPosition()), "the camera did not come back"
     assert (win.sun_on.isChecked(), win.sun_time.value()) == sun_before and win.click_mode == "select"
     assert win.wall_bar.isVisible() and win.top_bar.mode_seg.index() == 0
-    QTest.keyClick(win, Qt.Key_F5)
+    win.activateWindow()
+    wait_until(lambda: QtWidgets.QApplication.activeWindow() is win)
+    if QtWidgets.QApplication.activeWindow() is win:
+        QTest.keyClick(win, Qt.Key_F5)
+    else:  # another program has the foreground (someone is using the PC), so no window shortcut can fire
+        assert win.present_act.shortcut() == QtGui.QKeySequence(Qt.Key_F5), "Present is not on F5"
+        win.present_act.trigger()
     settle()
     assert win.is_presenting, "F5 did not start Present"
     win.open_data(str(tmp / "selftest.ptsm"))

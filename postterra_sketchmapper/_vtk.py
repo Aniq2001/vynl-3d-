@@ -1,0 +1,14 @@
+"""The few VTK classes the app uses directly, as ``from . import _vtk as vtk``.
+
+``import vtk`` loads every VTK module, which costs about half a second each time the app starts. These classes come
+from modules PyVista loads anyway (PyVista also loads the OpenGL and font back ends that make them draw).
+"""
+from vtkmodules.vtkCommonCore import vtkPoints
+from vtkmodules.vtkCommonDataModel import vtkCellArray, vtkPlane, vtkPolyData
+from vtkmodules.vtkRenderingAnnotation import vtkCornerAnnotation
+from vtkmodules.vtkRenderingCore import (vtkActor, vtkActor2D, vtkCellPicker, vtkCoordinate, vtkMapper,
+                                         vtkPolyDataMapper, vtkPolyDataMapper2D, vtkRenderer, vtkTextActor)
+
+__all__ = ["vtkActor", "vtkActor2D", "vtkCellArray", "vtkCellPicker", "vtkCoordinate", "vtkCornerAnnotation",
+           "vtkMapper", "vtkPlane", "vtkPoints", "vtkPolyData", "vtkPolyDataMapper", "vtkPolyDataMapper2D",
+           "vtkRenderer", "vtkTextActor"]

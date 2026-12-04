@@ -11,7 +11,8 @@ look. Each check opens the demo outline file itself, so the checks can run on th
 * "Plan + 3D" and "3 views" always start with a plan;
 * Export and the step buttons show their page, from Present or with the panel closed;
 * the liquid glass under Present's controls shows the 3D view behind them, once they have floated in;
-* the glass pills slide to the chosen tool and view layout (and jump there with Animations off).
+* the glass pills slide to the chosen tool and view layout (and jump there with Animations off);
+* opening an AutoCAD drawing (.dxf) asks which layers, then adds its outlines as buildings in one undo step.
 """
 from __future__ import annotations
 
@@ -322,6 +323,61 @@ def check_the_view_hint_is_a_frosted_glass_chip(win, files):
         _settle()
 
 
+def check_a_dxf_drawing_comes_in_as_buildings_on_its_layers(win, files):
+    from pathlib import Path
+
+    from . import dxf_import
+    from .ui.dxf_dialog import DxfImportDialog
+
+    if not dxf_import.available():  # ezdxf is not installed: nothing to check
+        return
+    import ezdxf
+
+    path = Path(files["outlines"]).parent / "selftest_plan.dxf"
+    doc = ezdxf.new("R2010")
+    doc.units = 6  # metres
+    doc.layers.add("DXF_HOUSES", color=1)
+    msp = doc.modelspace()
+    for x in (200.0, 215.0):
+        msp.add_lwpolyline([(x, 0), (x + 10, 0), (x + 10, 8), (x, 8)], close=True,
+                           dxfattribs={"layer": "DXF_HOUSES"})
+    msp.add_text("not a building", dxfattribs={"layer": "NOTES"})
+    doc.saveas(path)
+
+    _open(win, files)
+    prj = win.project
+    before = {b.id for b in prj.buildings}
+    seen = {}
+
+    def answer():
+        dlg = QtWidgets.QApplication.activeModalWidget()
+        seen["dialog"] = dlg
+        if isinstance(dlg, DxfImportDialog):
+            dlg.refresh()
+            seen["button"] = dlg.ok_button.text()
+            dlg.accept()
+        elif dlg is not None:
+            dlg.reject()
+
+    QtCore.QTimer.singleShot(300, answer)
+    win.open_data(str(path))  # what the Open dialog and a dropped file do
+    _settle(200)
+    assert isinstance(seen.get("dialog"), DxfImportDialog), f"opening a .dxf showed {seen.get('dialog')!r}"
+    assert seen.get("button") == "Import 2 buildings", f"the DXF window offered {seen.get('button')!r}"
+    new = [b for b in prj.buildings if b.id not in before]
+    assert len(new) == 2 and all(b.layer == "DXF_HOUSES" for b in new), (
+        f"the drawing came in as {[(b.id, b.layer) for b in new]}")
+    lay = prj.layer("DXF_HOUSES")
+    assert lay is not None and lay.color == (255, 0, 0), "the drawing's layer was not added in its colour"
+    assert all(abs(b.height - win.new_h.value()) < 1e-6 for b in new), "the new buildings are not the New height"
+    assert set(win._selected_building_ids()) == {b.id for b in new}, "the new buildings are not selected"
+    assert "Imported 2 buildings" in win.statusBar().currentMessage(), win.statusBar().currentMessage()
+    win.undo()
+    _settle()
+    assert {b.id for b in prj.buildings} == before and prj.layer("DXF_HOUSES") is None, (
+        "one Undo did not take the whole drawing back out")
+
+
 CHECKS = (
     check_sticker_edits_redraw_the_plan_chip_and_wall_bar,
     check_opening_a_file_forgets_the_chosen_wall,
@@ -335,6 +391,7 @@ CHECKS = (
     check_present_glass_shows_the_3d_view_behind_it,
     check_glass_pills_follow_the_chosen_tool_and_view_switch,
     check_the_view_hint_is_a_frosted_glass_chip,
+    check_a_dxf_drawing_comes_in_as_buildings_on_its_layers,
 )
 
 

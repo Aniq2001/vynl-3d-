@@ -4,6 +4,7 @@ shapely>=2.1
 contourpy
 trimesh
 pycollada
+ezdxf
 laspy[lazrs]
 pillow
 pyvista

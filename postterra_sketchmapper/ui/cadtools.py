@@ -1003,6 +1003,48 @@ class CadTools:
         self.cmd_bar.log(msg + " · MOVE, ROTATE, SCALE or drag it with Move (M)")
         self.statusBar().showMessage(msg + " (Ctrl+Z to undo)")
 
+    def import_dxf_dialog(self, path=None):
+        """Import an AutoCAD drawing: its closed outlines become buildings, on layers named after its layers. A
+        window first asks which layers, the height for outlines without one, and the drawing's unit."""
+        from .. import dxf_import
+
+        if self.is_presenting:
+            self.leave_present()
+        if not dxf_import.available():
+            return self.error("Importing DXF drawings needs the ezdxf package. Install it with:  "
+                              "python -m pip install ezdxf")
+        if path is None:
+            path, _ = QtWidgets.QFileDialog.getOpenFileName(self, "Import a DXF drawing", "",
+                                                            "AutoCAD drawings (*.dxf);;All files (*)")
+            if not path:
+                return
+        path = str(path)
+        self.cancel_command(quiet=True)
+        self.run_task(f"Reading {Path(path).name}…", lambda: dxf_import.read_dxf(path),
+                      lambda drawing: self._dxf_read(drawing, path))
+
+    def _dxf_read(self, drawing, path):
+        from .dxf_dialog import DxfImportDialog
+
+        dlg = DxfImportDialog(drawing, height=self.new_h.value(), parent=self)
+        if dlg.exec() != QtWidgets.QDialog.Accepted:
+            return
+        c = dlg.choices()
+        try:
+            new = self.project.import_dxf(drawing, **c)
+        except ValueError as e:
+            return self.error(str(e))
+        self._remember_file(path)
+        ids = [b.id for b in new]
+        self._after_model_change(select=ids)
+        self.reset_view()
+        self.go_to_step(1)
+        layers = len({b.layer for b in new})
+        msg = (f"Imported {len(new):,} building{'' if len(new) == 1 else 's'} from {Path(path).name} "
+               f"({layers} layer{'' if layers == 1 else 's'})")
+        self.cmd_bar.log(msg + " · Push/Pull (U) a roof to change a height")
+        self.statusBar().showMessage(msg + " (Ctrl+Z to undo)")
+
     def export_model_dialog(self, suffix=None):
         formats = export_formats()
         order = list(formats)

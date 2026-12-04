@@ -15,7 +15,7 @@ python -m pip install -r requirements.txt
 python -m postterra_sketchmapper
 ```
 
-Or double-click **`PostTerra SketchMapper.bat`** (you can also drop a 3D model or a project file onto it).
+Or double-click **`PostTerra SketchMapper.bat`** (you can also drop a 3D model, a DXF drawing or a project file onto it).
 
 ### Launcher page
 
@@ -60,7 +60,7 @@ can visit them in any order. Each page ends with a hint card and a **Next: … �
 
 | Step | What you do |
 |---|---|
-| **Start** | **New empty scene**, **Open a scan…** (Ctrl+Shift+O: LAS, LAZ, BIN, XYZ, PTS, or a mesh), **Import 3D model…** (Ctrl+I, as many as you like), **Open project…**, **Add a sample model**, **Try the demo scan**, or a **recent file**. *Import options ▸*: the up axis and the units the file was drawn in. *Scan options ▸*: the `.bin` layout and how points are drawn (RGB, elevation or LAS class; point size; P shows / hides them). |
+| **Start** | **New empty scene**, **Open a scan…** (Ctrl+Shift+O: LAS, LAZ, BIN, XYZ, PTS, or a mesh), **Import 3D model…** (Ctrl+I, as many as you like), **Import a DXF drawing…** (AutoCAD: the closed outlines on the layers you tick become buildings, on layers named after the drawing's; outlines inside another are courtyards, a thickness or a roof-over-base pair gives the height, and real-world coordinates are kept for exports), **Open project…**, **Add a sample model**, **Try the demo scan**, or a **recent file**. *Import options ▸*: the up axis and the units the file was drawn in. *Scan options ▸*: the `.bin` layout and how points are drawn (RGB, elevation or LAS class; point size; P shows / hides them). |
 | **Model** | With a scan open: **Find outlines** (its settings under *Advanced ▸*), then **Build 3D blocks**. The selected building (name, height, hide, delete) or model (name, layer, colour, hide, delete). **Layers**: tick = visible, *Locked* stops edits, *New*, *Make current*, *Move here* (moves the selection onto it), *Colour…*, *Delete*. |
 | **Stickers** | The **sticker library** (below): click a sticker, then a wall or roof. On a building wall it **wraps round corners and over the roof edge** like vinyl (untick *Wrap round corners* in the sticker's panel to stop it at the edge). *Surface material ▸* tiles brick, windows, glass, roof tiles, concrete or your own picture over all buildings or the selected ones. |
 | **Export** | The whole scene as **OBJ, GLB, glTF, STL, PLY, OFF, 3MF**, **Collada (DAE)** or **SketchUp (SKP)**; building **footprints** or **3D outlines** (roof and base rings plus every corner edge from roof to bottom) as **DXF** or **GeoJSON**, in real-world coordinates; **maps and GIS**: Google Earth (**KMZ**), File Geodatabase (**GDB**), Scene Layer Package (**SLPK**); a screenshot; the project (`.ptsm`; older `.vynl` projects still open). |

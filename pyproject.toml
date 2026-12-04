@@ -12,6 +12,7 @@ dependencies = [
     "laspy[lazrs]",
     "pillow",
     "pycollada",
+    "ezdxf",
     "pyvista",
     "pyvistaqt",
     "PySide6",

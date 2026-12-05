@@ -275,7 +275,7 @@ DESIGNS = (
     Design("roof_butterfly", "Roofs", "Butterfly roof", "roof", "Two slopes falling to a valley along the middle",
            (_P("pitch", "Pitch", 10, 3, 30, 1, "°", 0),)),
     Design("roof_sawtooth", "Roofs", "Saw-tooth roof", "roof",
-           "A row of steep north lights over a factory floor, with glass in the steps",
+           "A row of saw-tooth bays (north lights) over a factory floor",
            (_P("pitch", "Pitch", 25, 10, 60, 1, "°", 0), _P("spacing", "Bay", 5.0, 1.5, 12.0, 0.5))),
     Design("wall_stone", "Walls", "Stone", "material", "Stone blocks over the building's walls"),
     Design("wall_timber", "Walls", "Timber cladding", "material", "Horizontal timber boards"),
@@ -922,13 +922,13 @@ def _door_garage(m: _Mesh, v):
     f = 0.06
     _frame(m, WHITE_FRAME, w, h, d, f, bottom=False)
     mid = d * 0.5
-    m.add(DARK, *block(-w / 2 + f, mid + 0.04, 0.0, w / 2 - f, mid + 0.05, h - f))  # behind the panel joints
     k = max(3, int(round(h / 0.55)))
     ph = (h - f) / k
     for i in range(k):
         z0 = i * ph
-        m.add((228, 228, 222) if i % 2 == 0 else (216, 216, 210),
-              *block(-w / 2 + f, mid, z0 + 0.008, w / 2 - f, mid + 0.04, z0 + ph - 0.008))
+        m.add((228, 228, 222) if i % 2 == 0 else (216, 216, 210), *block(-w / 2 + f, mid, z0, w / 2 - f, mid + 0.04, z0 + ph))
+        if i:  # the joint between two panels
+            m.add(DARK, *block(-w / 2 + f, mid - 0.004, z0 - 0.008, w / 2 - f, mid, z0 + 0.008))
     z0 = (k - 1) * ph
     nw = max(2, int((w - 2 * f) / 0.7))
     for j in range(nw):  # a row of small windows in the top panel
@@ -1108,14 +1108,29 @@ def _tree_round(m: _Mesh, v):
     m.add(LEAF_DARK, *_ellipsoid(-d * 0.2, d * 0.12, cz - d * 0.06, d * 0.3, d * 0.3, d * 0.28))
 
 
+def _tube(centres, radii, n=10):
+    """A closed round piece through horizontal rings at *centres* (bottom to top) with *radii* (a bent trunk)."""
+    a = np.linspace(0, 2 * math.pi, n, endpoint=False)
+    k = len(centres)
+    V = [np.column_stack([c[0] + r * np.cos(a), c[1] + r * np.sin(a), np.full(n, c[2])]) for c, r in zip(centres, radii)]
+    V.append(np.array([centres[0], centres[-1]], float))
+    i = np.arange(n)
+    j = (i + 1) % n
+    F = []
+    for s in range(k - 1):
+        lo, hi = s * n, (s + 1) * n
+        F += [np.column_stack([lo + i, lo + j, hi + j]), np.column_stack([lo + i, hi + j, hi + i])]
+    c0, c1 = k * n, k * n + 1
+    F += [np.column_stack([np.full(n, c0), j, i]), np.column_stack([np.full(n, c1), (k - 1) * n + i, (k - 1) * n + j])]
+    return np.vstack(V), np.vstack(F)
+
+
 def _tree_palm(m: _Mesh, v):
     h = v["height"]
-    segs, lean = 6, 0.06 * h
-    for i in range(segs):  # the trunk leans a little, more near the top
-        z0, z1 = i * h / segs, (i + 1) * h / segs
-        m.add(WOOD_DARK, *_moved(frustum(0.2 - 0.012 * i, 0.19 - 0.012 * i, z0, z1, 10),
-                                 dx=lean * ((i + 0.5) / segs) ** 2))
-    top = np.array([lean * ((segs - 0.5) / segs) ** 2, 0.0, h])
+    lean = 0.06 * h
+    zs = np.linspace(0.0, h, 9)
+    m.add(WOOD_DARK, *_tube([(lean * (z / h) ** 2, 0.0, z) for z in zs], [0.2 - 0.07 * z / h for z in zs]))
+    top = np.array([lean, 0.0, h])
     for k in range(9):
         a = 2 * math.pi * k / 9 + 0.3
         out = np.array([math.cos(a), math.sin(a), 0.0])
@@ -1557,22 +1572,22 @@ def cut_opening(s, key: str, axes, vals):
 def cut_openings(s, items):
     """(solid, skipped): *s* with many doors and windows [(key, axes, values)] cut in one go, as cut_opening would
     one by one, but in one pass (fast for a whole building). An opening that is not on a wall face, sticks out of
-    it or overlaps one cut before is skipped and listed in *skipped*."""
+    it or overlaps one cut before is skipped: *skipped* lists those items (the same objects)."""
     import shapely.ops
 
     from .solid import Solid, _polygons
 
     by_face, skipped = {}, []
-    for key, axes, vals in items:
+    for item in items:
+        key, axes, vals = item
         shape = opening_outline(key, vals["width"], vals["height"])
         o, u, z = axes[:3, 3], axes[:3, 0], axes[:3, 2]
         q = Polygon(shape).representative_point()
         f = s.face_at(o + q.x * u + q.y * z, -axes[:3, 1], tol=0.1)
         if f is None:
-            skipped.append((key, axes, vals))
+            skipped.append(item)
             continue
-        by_face.setdefault(f, []).append((np.array([o + x * u + h * z for x, h in shape]), vals["depth"],
-                                          (key, axes, vals)))
+        by_face.setdefault(f, []).append((np.array([o + x * u + h * z for x, h in shape]), vals["depth"], item))
     V, count = [s.vertices], len(s.vertices)
     faces = [list(face) for face in s.faces]
     extra = []

@@ -470,20 +470,26 @@ class Solid:
         """(base, roof, top): the lowest point, the lowest roof edge (eaves) and the highest point."""
         z = self.vertices[:, 2]
         base, top = float(z.min()), float(z.max())
-        up = [f for f in range(len(self.faces)) if self.normal(f)[2] > 0.3]
-        open_up = [f for f in up if not self._under_cover(f, base)] or up  # a sill in a wall recess is no roof
+        normals = [self.normal(f) for f in range(len(self.faces))]
+        up = [f for f in range(len(self.faces)) if normals[f][2] > 0.3]
+        down = []  # faces that could hang over one: (face, normal, outer loop's points, its xy box)
+        for g, n in enumerate(normals):
+            if n[2] < -0.3:
+                P = self.vertices[self.faces[g][0]]
+                if P[:, 2].min() > base + 0.05:
+                    down.append((g, n, P, P[:, :2].min(0) - 1e-9, P[:, :2].max(0) + 1e-9))
+        open_up = [f for f in up if not self._under_cover(f, down)] or up  # a sill in a wall recess is no roof
         roof_z = [float(self.vertices[i, 2]) for f in open_up for i in self.faces[f][0] if self.vertices[i, 2] > base + 0.05]
         return base, (min(roof_z) if roof_z else top), top
 
-    def _under_cover(self, f: int, base: float) -> bool:
-        """Whether a face of the solid hangs over the middle of upward face *f* (the head of a window or door
-        recess over its sill): then *f* is not open to the sky."""
+    def _under_cover(self, f: int, down) -> bool:
+        """Whether a face in *down* (see heights) hangs over the middle of upward face *f* (the head of a window or
+        door recess over its sill): then *f* is not open to the sky."""
         c = self.centroid(f)
-        for g in range(len(self.faces)):
-            n = self.normal(g)
-            if g == f or n[2] > -0.3 or self.vertices[self.faces[g][0], 2].min() <= base + 0.05:
+        for g, n, P, lo, hi in down:
+            if g == f or not (lo[0] <= c[0] <= hi[0] and lo[1] <= c[1] <= hi[1]):
                 continue
-            o = self.vertices[self.faces[g][0][0]]
+            o = P[0]
             zg = o[2] - (n[0] * (c[0] - o[0]) + n[1] * (c[1] - o[1])) / n[2]  # its plane, right above c
             if zg <= c[2] + 1e-3:
                 continue

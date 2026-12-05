@@ -1,7 +1,9 @@
 """The Designs panel (in the panel tray, and ☰ Tools › Designs): the design library of designs.py, like SketchUp's
-architecture extensions. Pick a kind (Stairs, Escalators, Pillars, Doors, Windows, Roofs, Walls), click a tile, set
-its sizes, then click where it goes: the ground for stairs, escalators and pillars, a wall for doors and windows
-(pushed into the wall), a building for roofs and wall designs. Each tile is a small drawing of the real design."""
+architecture extensions. Pick a kind (Buildings, Stairs, Escalators, Lifts, Pillars, Doors, Windows, Balconies,
+Roofs, Walls, Outdoor) or search all of them, click a tile, set its sizes, then click where it goes: the ground for a
+ready building, stairs, a lift, pillars or a tree; a wall for doors and windows (pushed into the wall) and for
+balconies (hung on it); a building for roofs and wall designs. Each tile is a small drawing of the real design,
+drawn when its kind is first shown."""
 from __future__ import annotations
 
 import math
@@ -17,7 +19,8 @@ COLUMNS = 3
 ICON = 52  # px, the drawing on a tile
 WALL, WALL_DARK, SKY = (214, 208, 196), (150, 144, 134), (236, 240, 244)
 PLACE_WORDS = {"ground": "then click the ground or a floor", "wall": "then click a wall: it is pushed in",
-               "roof": "then click a building", "material": "then click a building"}
+               "facade": "then click a wall: it hangs on it", "roof": "then click a building",
+               "material": "then click a building", "site": "then click the ground: the whole building goes there"}
 
 
 # ------------------------------------------------------------------ the drawings on the tiles
@@ -47,9 +50,25 @@ def _scene(key: str):
         tris.append(V[F])
         cols.append(np.tile(np.asarray(colour, float), (len(F), 1)))
 
-    if d.place in ("ground", "wall"):
+    if d.place == "site":
+        from .. import design_buildings as db
+
+        for V, F, colour in db.preview(key):
+            if len(F):
+                add(V, F, colour)
+    elif d.place == "facade":
+        parts = ds.build(key, d.values())
+        for p in parts:
+            add(p.vertices, p.faces, p.color)
+        V = np.vstack([p.vertices for p in parts])
+        lo, hi = V.min(axis=0), V.max(axis=0)
+        wall = ds._Mesh()
+        wall.add(WALL, *ds.block(lo[0] - 0.4, 0.0, min(lo[2], 0.0) - 0.6, hi[0] + 0.4, 0.3, max(hi[2], 0.0) + 0.4))
+        for colour, (vs, fs) in wall.groups.items():
+            add(vs[0], fs[0], colour)
+    elif d.place in ("ground", "wall"):
         v = d.values()
-        if key == "colonnade":
+        if key in ("colonnade", "arcade"):
             v["count"] = 3
         for p in ds.build(key, v):
             add(p.vertices, p.faces, p.color)
@@ -72,6 +91,8 @@ def _scene(key: str):
             s = s.offset_face(s.face_at((0.0, 0.0, 4.0), (0, 0, 1)), v["thick"] * 2)
             s = s.push_pull(s.face_at((0.0, -3.0 + v["thick"], 4.0), (0, 0, 1)), v["parapet"] * 1.6)
         else:
+            if key == "roof_sawtooth":
+                v["spacing"] = 2.0  # a few bays on the small block
             s = Solid.from_roof(poly, 0.0, ds.roof_facets(poly, key, v, 4.0))
         V, F, faces = s.triangles()
         up = np.array([s.normal(f)[2] > 0.3 for f in range(len(s.faces))])[faces]
@@ -104,6 +125,24 @@ def _material_pixmap(key: str, size: int, dpr: float) -> QtGui.QPixmap:
     return pm
 
 
+def _finer(tris, cols, parts: int = 10, rounds: int = 4):
+    """Big triangles cut into four (a few times) until each is under 1/*parts* of the drawing's size, so drawing
+    them far to near puts a recess's back behind its frame (one big triangle sorts badly)."""
+    size = float(np.ptp(tris.reshape(-1, 3), axis=0).max()) or 1.0
+    for _ in range(rounds):
+        e = np.linalg.norm(tris - np.roll(tris, 1, axis=1), axis=2).max(axis=1)
+        big = e > size / parts
+        if not big.any() or len(tris) > 60000:
+            break
+        t = tris[big]
+        a, b, c = t[:, 0], t[:, 1], t[:, 2]
+        ab, bc, ca = (a + b) / 2, (b + c) / 2, (c + a) / 2
+        pieces = np.concatenate([np.stack(q, axis=1) for q in ((a, ab, ca), (ab, b, bc), (ca, bc, c), (ab, bc, ca))])
+        tris = np.concatenate([tris[~big], pieces])
+        cols = np.concatenate([cols[~big], np.tile(cols[big], (4, 1))])
+    return tris, cols
+
+
 @lru_cache(maxsize=None)
 def design_pixmap(key: str, size: int = ICON, dpr: float = 2.0) -> QtGui.QPixmap:
     """A small drawing of the design: its model seen from the front left and a little above, shaded flat, with
@@ -111,7 +150,9 @@ def design_pixmap(key: str, size: int = ICON, dpr: float = 2.0) -> QtGui.QPixmap
     if ds.design(key).place == "material":
         return _material_pixmap(key, size, dpr)
     tris, cols = _scene(key)
-    az, el = math.radians(-32 if ds.design(key).place != "wall" else -22), math.radians(20)
+    tris, cols = _finer(tris, cols)
+    place = ds.design(key).place
+    az, el = math.radians(-22 if place == "wall" else -36 if place == "site" else -32), math.radians(20)
     view = np.array([math.sin(az) * math.cos(el), math.cos(az) * math.cos(el), -math.sin(el)])  # looking along
     right = np.cross(view, (0.0, 0.0, 1.0))
     right /= np.linalg.norm(right)
@@ -160,7 +201,13 @@ class DesignTile(QtWidgets.QToolButton):
         self.setCursor(Qt.PointingHandCursor)
         self.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Fixed)
         self.setToolTip(f"{d.name}: {d.tip} · click it, {PLACE_WORDS[d.place]}")
-        self.setIcon(QtGui.QIcon(design_pixmap(d.key)))
+        self._drawn = False
+
+    def ensure_icon(self):
+        """Draw its picture the first time it is shown (a whole kind of drawings at once would be slow)."""
+        if not self._drawn:
+            self._drawn = True
+            self.setIcon(QtGui.QIcon(design_pixmap(self.key)))
 
 
 class DesignsPanel(QtWidgets.QWidget):
@@ -175,17 +222,28 @@ class DesignsPanel(QtWidgets.QWidget):
         lay = QtWidgets.QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(6)
-        intro = QtWidgets.QLabel("Pick a design, set its size, then click where it goes: the ground for stairs and "
-                                 "pillars, a wall for doors and windows, a building for roofs and walls.")
+        intro = QtWidgets.QLabel("Pick a design, set its size, then click where it goes: the ground for a ready "
+                                 "building, stairs or a tree, a wall for doors, windows and balconies, a building "
+                                 "for roofs and walls.")
         intro.setWordWrap(True)
         intro.setProperty("muted", True)
         lay.addWidget(intro)
+        self.search = QtWidgets.QLineEdit()
+        self.search.setObjectName("DesignSearch")
+        self.search.setPlaceholderText(f"Search {len(ds.DESIGNS)} designs: house, door, roof, tree…")
+        self.search.setClearButtonEnabled(True)
+        self.search.textChanged.connect(self._search)
+        lay.addWidget(self.search)
+        self.found = QtWidgets.QLabel()
+        self.found.setProperty("muted", True)
+        self.found.hide()
+        lay.addWidget(self.found)
 
         kinds = QtWidgets.QGridLayout()
         kinds.setContentsMargins(0, 0, 0, 0)
         kinds.setSpacing(3)
         self.kind_buttons = {}
-        group = QtWidgets.QButtonGroup(self)
+        group = self._kind_group = QtWidgets.QButtonGroup(self)
         group.setExclusive(True)
         for i, kind in enumerate(ds.CATEGORIES):
             b = QtWidgets.QToolButton()
@@ -195,7 +253,7 @@ class DesignsPanel(QtWidgets.QWidget):
             b.setCursor(Qt.PointingHandCursor)
             b.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Fixed)
             b.setToolTip(f"{kind}: {len(ds.in_category(kind))} designs")
-            b.clicked.connect(lambda _=False, k=kind: self.show_kind(k))
+            b.clicked.connect(lambda _=False, k=kind: self.show_kind(k, clear_search=True))
             group.addButton(b)
             kinds.addWidget(b, i // 4, i % 4)
             self.kind_buttons[kind] = b
@@ -234,28 +292,73 @@ class DesignsPanel(QtWidgets.QWidget):
         self.boxes = {}
         self.turn = None
         self.key = None
+        self.kind = None
         self._sizes = {}  # sizes set for each design, kept while the app runs
         self.show_kind(ds.CATEGORIES[0])
 
     # ---- kinds and tiles
-    def show_kind(self, kind: str):
-        self.kind_buttons[kind].setChecked(True)
+    def _show_tiles(self, designs):
         for t in self.tiles.values():
             self.grid.removeWidget(t)
             t.hide()
-        for i, d in enumerate(ds.in_category(kind)):
+        for i, d in enumerate(designs):
             t = self.tiles[d.key]
+            t.ensure_icon()
             self.grid.addWidget(t, i // COLUMNS, i % COLUMNS)
             t.show()
+
+    def shown(self) -> list:
+        """Keys of the tiles on show, in order."""
+        return [k for k, t in self.tiles.items() if not t.isHidden()]
+
+    def show_kind(self, kind: str, clear_search: bool = False):
+        if clear_search and self.search.text():
+            self.search.blockSignals(True)
+            self.search.clear()
+            self.search.blockSignals(False)
+            self.found.hide()
+        self.kind_buttons[kind].setChecked(True)
+        self._show_tiles(ds.in_category(kind))
         self.kind = kind
         if self.key is None or ds.design(self.key).category != kind:
             self.select(ds.in_category(kind)[0].key)
 
+    def find(self, text: str) -> list:
+        """Designs whose name, kind or description has every word of *text*; name and kind matches first."""
+        words = str(text).lower().split()
+        if not words:
+            return []
+
+        def has(d, deep):
+            hay = f"{d.name} {d.category} {d.key.replace('_', ' ')}" + (f" {d.tip}" if deep else "")
+            hay = hay.lower()
+            return all(w in hay or (w.endswith("s") and w[:-1] in hay) for w in words)
+
+        first = [d for d in ds.DESIGNS if has(d, False)]
+        return first + [d for d in ds.DESIGNS if d not in first and has(d, True)]
+
+    def _search(self, text: str):
+        if not str(text).strip():
+            self.found.hide()
+            self.show_kind(self.kind or ds.CATEGORIES[0])
+            return
+        hits = self.find(text)
+        self._kind_group.setExclusive(False)
+        for b in self.kind_buttons.values():
+            b.setChecked(False)
+        self._kind_group.setExclusive(True)
+        self._show_tiles(hits)
+        self.found.setText(f"{len(hits)} design{'s' if len(hits) != 1 else ''} found" if hits
+                           else "Nothing found: try house, stairs, door, window, balcony, roof, wall, tree")
+        self.found.show()
+        if hits and self.key not in {d.key for d in hits}:
+            self.select(hits[0].key)
+
     def select(self, key: str):
         """Show *key*'s sizes (without starting to place it)."""
         d = ds.design(key)
-        if d.category != getattr(self, "kind", None):
-            self.show_kind(d.category)
+        if d.category != self.kind and not (self.search.text().strip() and not self.tiles[key].isHidden()):
+            self.show_kind(d.category, clear_search=True)
         self.key = key
         self.tiles[key].setChecked(True)
         self.title.setText(d.name)
@@ -276,7 +379,7 @@ class DesignsPanel(QtWidgets.QWidget):
             self.form.addRow(prm.label, box)
             self.boxes[prm.key] = box
         self.turn = None
-        if d.place == "ground":
+        if d.place in ("ground", "site"):
             self.turn = QtWidgets.QDoubleSpinBox()
             self.turn.setRange(-360.0, 360.0)
             self.turn.setDecimals(0)

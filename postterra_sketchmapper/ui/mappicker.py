@@ -30,6 +30,8 @@ from PySide6 import QtCore, QtGui, QtNetwork, QtWidgets
 
 from ..geo import norm_north, turn_xy
 from . import store
+from . import theme as th
+from .glass import liquid_pictures, paint_liquid_glass
 
 USER_AGENT = b"PostTerraSketchMapper/1.0"  # who is asking (the tile and search policies want a real name)
 TILE = 256
@@ -320,6 +322,10 @@ class MapPicker(QtWidgets.QWidget):
         self._drag = None
         self._wheel = 0
         self._want_fit = False  # fit the design again once the map has its real size
+        self.corner_radius = 0.0  # rounded corners: what is behind the map (the window's colour field) shows outside
+        self._cards: list = []  # floating glass cards over the map: [widget, "left" | "top-right", corner radius]
+        self.compass_top = 30.0  # the compass's middle, below a top-right card
+        self._frame = None  # the map as last drawn: the glass over it blurs this
         self.zoom_in_button = self._zoom_button("+", "Zoom in (or scroll)", 1)
         self.zoom_out_button = self._zoom_button("−", "Zoom out (or scroll)", -1)
 
@@ -329,18 +335,72 @@ class MapPicker(QtWidgets.QWidget):
         b.setToolTip(tip)
         b.setFixedSize(30, 30)
         b.setCursor(QtCore.Qt.PointingHandCursor)
-        b.setStyleSheet("QToolButton { background: rgba(255,255,255,235); color: #222; border: 1px solid "
-                        "rgba(0,0,0,70); border-radius: 7px; font-size: 17px; font-weight: 600; padding: 0; }"
-                        "QToolButton:hover { background: #ffffff; border-color: rgba(0,0,0,120); }")
-        b.clicked.connect(lambda: self._user_zoom(steps, QtCore.QPointF(self.width() / 2, self.height() / 2)))
+        # on the glass pill the map draws behind the two buttons; the text takes the theme's colour
+        b.setStyleSheet("QToolButton { background: transparent; border: none; border-radius: 15px; font-size: 17px; "
+                        "font-weight: 600; padding: 0; } QToolButton:hover { background: rgba(128, 128, 128, 60); }"
+                        "QToolButton:pressed { background: rgba(128, 128, 128, 100); }")
+        b.clicked.connect(lambda: self._user_zoom(steps, self._mid()))
         return b
 
     def resizeEvent(self, e):
-        self.zoom_in_button.move(10, 10)
-        self.zoom_out_button.move(10, 44)
+        self.place_cards()
         super().resizeEvent(e)
         if self._want_fit:
             self.fit_design()
+
+    # ------------------------------------------------------------ cards floating over the map
+    MARGIN = 10
+
+    def add_card(self, widget: QtWidgets.QWidget, where: str = "left", radius: float = 16.0) -> None:
+        """Float *widget* over the map on liquid glass (the map under it blurred): "left" runs down the map's left
+        side, and the view's middle (zoom, fits, the arrow keys) moves into the part right of it; "top-right" takes
+        its own size. Clicks and the wheel on a card don't reach the map."""
+        widget.setParent(self)
+        widget.setCursor(QtCore.Qt.ArrowCursor)
+        widget.installEventFilter(self)
+        self._cards.append([widget, where, float(radius)])
+        widget.show()
+        self.place_cards()
+
+    def place_cards(self) -> None:
+        m = self.MARGIN
+        below = None
+        for w, where, _r in self._cards:
+            if not w.isVisibleTo(self):
+                continue
+            if where == "left":
+                w.setGeometry(m, m, w.minimumWidth() or w.sizeHint().width(), max(1, self.height() - 2 * m))
+            else:
+                hint = w.sizeHint()
+                w.setGeometry(self.width() - m - hint.width(), m, hint.width(), hint.height())
+                below = m + hint.height()
+        self.compass_top = below + 12 + 17 if below is not None else 30.0
+        x = int(self.free_rect().left()) + m
+        self.zoom_in_button.move(x + 2, m + 2)
+        self.zoom_out_button.move(x + 2, m + 36)
+        self.update()
+
+    def free_rect(self) -> QtCore.QRectF:
+        """The part of the map not under a left card."""
+        r = QtCore.QRectF(self.rect())
+        for w, where, _r in self._cards:
+            if where == "left" and w.isVisibleTo(self):
+                r.setLeft(max(r.left(), float(w.geometry().right() + 1)))
+        return r
+
+    def _mid(self) -> QtCore.QPointF:
+        """The view's middle: the middle of the part no card covers."""
+        return self.free_rect().center()
+
+    def eventFilter(self, obj, ev):
+        t = ev.type()
+        if any(obj is c[0] for c in self._cards):
+            if t in (QtCore.QEvent.Show, QtCore.QEvent.Hide, QtCore.QEvent.LayoutRequest):
+                QtCore.QTimer.singleShot(0, self.place_cards)
+            elif t in (QtCore.QEvent.Wheel, QtCore.QEvent.MouseButtonPress, QtCore.QEvent.MouseButtonRelease,
+                       QtCore.QEvent.MouseButtonDblClick, QtCore.QEvent.MouseMove):
+                return True  # left over by the card's controls: not for the map under it
+        return super().eventFilter(obj, ev)
 
     # ------------------------------------------------------------ what is shown
     @property
@@ -357,7 +417,7 @@ class MapPicker(QtWidgets.QWidget):
         if key in SOURCES and key != self.source:
             self.source = key
             if self.zoom > self.max_zoom:
-                self.zoom_at(self.max_zoom - self.zoom, QtCore.QPointF(self.width() / 2, self.height() / 2))
+                self.zoom_at(self.max_zoom - self.zoom, self._mid())
             self.update()
 
     def set_design(self, footprints):
@@ -397,7 +457,8 @@ class MapPicker(QtWidgets.QWidget):
 
     def show_box(self, south, north, west, east, fill=0.6, most=None):
         """Zoom and move so the box fills about *fill* of the view (zoom at most *most*)."""
-        w, h = max(self.width(), 240), max(self.height(), 200)
+        free = self.free_rect()
+        w, h = max(free.width(), 240), max(free.height(), 200)
         top = int(min(most or self.max_zoom, self.max_zoom))
         z = MIN_ZOOM
         for z in range(top, MIN_ZOOM - 1, -1):
@@ -464,8 +525,9 @@ class MapPicker(QtWidgets.QWidget):
         return out
 
     def _origin(self):
-        """World pixel of the view's top-left corner."""
-        return self._cx - self.width() / 2.0, self._cy - self.height() / 2.0
+        """World pixel of the view's top-left corner (the view's middle, _mid, shows the world pixel _cx, _cy)."""
+        mid = self._mid()
+        return self._cx - mid.x(), self._cy - mid.y()
 
     def _near_copy(self, wx):
         """Shift for a world x so it is the copy of the world nearest the view (the map repeats east-west)."""
@@ -572,7 +634,37 @@ class MapPicker(QtWidgets.QWidget):
 
     # ------------------------------------------------------------ painting
     def paintEvent(self, _e):
+        frame = self._render_frame()
         p = QtGui.QPainter(self)
+        p.setRenderHint(QtGui.QPainter.Antialiasing)
+        p.setRenderHint(QtGui.QPainter.SmoothPixmapTransform)
+        if self.corner_radius > 0:
+            path = QtGui.QPainterPath()
+            path.addRoundedRect(QtCore.QRectF(self.rect()), self.corner_radius, self.corner_radius)
+            p.setClipPath(path)
+        p.drawImage(QtCore.QPoint(0, 0), frame)
+        p.setClipping(False)
+        for w, _where, radius in self._cards:
+            if w.isVisibleTo(self):
+                self._glass(p, QtCore.QRectF(w.geometry()), radius)
+        self._paint_zoom(p)
+        self._paint_compass(p)
+        self._paint_scale(p)
+        self._paint_credit(p)
+        self._paint_note(p)
+        p.end()
+        self.load_visible()
+
+    def _render_frame(self) -> QtGui.QImage:
+        """The tiles and the design, drawn into a picture the size of the map (kept for the next time)."""
+        dpr = max(1.0, self.devicePixelRatioF())
+        w, h = max(1, round(self.width() * dpr)), max(1, round(self.height() * dpr))
+        frame = self._frame
+        if frame is None or frame.width() != w or frame.height() != h:
+            frame = QtGui.QImage(w, h, QtGui.QImage.Format_RGB32)
+            frame.setDevicePixelRatio(dpr)
+            self._frame = frame
+        p = QtGui.QPainter(frame)
         p.setRenderHint(QtGui.QPainter.SmoothPixmapTransform)
         p.fillRect(self.rect(), QtGui.QColor(214, 218, 224))
         ox, oy = self._origin()
@@ -589,14 +681,38 @@ class MapPicker(QtWidgets.QWidget):
                 p.setPen(QtGui.QPen(QtGui.QColor(208, 212, 218), 1))
                 p.drawRect(target)
         p.setRenderHint(QtGui.QPainter.Antialiasing)
-        g = self._geometry()
-        self._paint_design(p, g)
-        self._paint_compass(p)
-        self._paint_scale(p)
-        self._paint_credit(p)
-        self._paint_note(p)
+        self._paint_design(p, self._geometry())
         p.end()
-        self.load_visible()
+        return frame
+
+    def _palette(self) -> dict:
+        return th.PALETTES[th.current_theme()]
+
+    def _glass(self, p, rect: QtCore.QRectF, radius: float) -> None:
+        """Liquid glass in *rect*: the map under it blurred, tinted for the theme, with the bright rim. Small chips
+        are frosted all over; big cards bend the map along their rim too."""
+        pal = self._palette()
+        deep = lens = None
+        frame = self._frame
+        if frame is not None:
+            dpr = frame.devicePixelRatio()
+            src = QtCore.QRect(int(rect.x() * dpr), int(rect.y() * dpr), max(1, round(rect.width() * dpr)),
+                               max(1, round(rect.height() * dpr))).intersected(frame.rect())
+            if not src.isEmpty():
+                small = min(rect.width(), rect.height()) < 60
+                light = th.qcolor(pal["backdrop"]).lightness() > 128
+                deep, lens, _lum = liquid_pictures(frame.copy(src), 10 if small else 26, light)
+                lens = None if small else lens
+        paint_liquid_glass(p, rect, radius, deep, lens, pal)
+
+    def _paint_zoom(self, p):
+        """The glass pill behind the + and − buttons."""
+        b = self.zoom_in_button.geometry()
+        rect = QtCore.QRectF(b.x() - 2, b.y() - 2, b.width() + 4, 2 * 34 - 2 + 4)
+        self._glass(p, rect, rect.width() / 2)
+        p.setPen(QtGui.QPen(th.qcolor(self._palette()["glass_line"]), 1))
+        y = rect.top() + rect.height() / 2
+        p.drawLine(QtCore.QPointF(rect.left() + 8, y), QtCore.QPointF(rect.right() - 8, y))
 
     def _paint_design(self, p, g):
         for path in g.paths:
@@ -640,16 +756,9 @@ class MapPicker(QtWidgets.QWidget):
         p.setPen(QtCore.Qt.NoPen)
         p.drawEllipse(QtCore.QPointF(x, y - 21), 4, 4)
 
-    def _paint_box(self, p, rect, radius=7):
-        p.setPen(QtGui.QPen(QtGui.QColor(0, 0, 0, 45), 1))
-        p.setBrush(QtGui.QColor(255, 255, 255, 228))
-        p.drawRoundedRect(rect, radius, radius)
-
     def _paint_compass(self, p):
-        c = QtCore.QPointF(self.width() - 28, 30)
-        p.setPen(QtGui.QPen(QtGui.QColor(0, 0, 0, 45), 1))
-        p.setBrush(QtGui.QColor(255, 255, 255, 228))
-        p.drawEllipse(c, 17, 17)
+        c = QtCore.QPointF(self.width() - self.MARGIN - 18, self.compass_top)
+        self._glass(p, QtCore.QRectF(c.x() - 17, c.y() - 17, 34, 34), 17)
         arrow = QtGui.QPolygonF([QtCore.QPointF(c.x(), c.y() - 12), QtCore.QPointF(c.x() - 5, c.y() + 1),
                                  QtCore.QPointF(c.x() + 5, c.y() + 1)])
         p.setPen(QtCore.Qt.NoPen)
@@ -659,7 +768,7 @@ class MapPicker(QtWidgets.QWidget):
         f.setPointSizeF(7.5)
         f.setBold(True)
         p.setFont(f)
-        p.setPen(QtGui.QColor(40, 40, 40))
+        p.setPen(th.qcolor(self._palette()["text"]))
         p.drawText(QtCore.QRectF(c.x() - 8, c.y() + 1, 16, 12), QtCore.Qt.AlignCenter, "N")
 
     def _paint_scale(self, p):
@@ -676,14 +785,16 @@ class MapPicker(QtWidgets.QWidget):
         f.setPointSizeF(8)
         f.setBold(False)
         p.setFont(f)
-        rect = QtCore.QRectF(10, self.height() - 34, px + 16, 24)
-        self._paint_box(p, rect, 5)
-        y = rect.bottom() - 7
-        p.setPen(QtGui.QPen(QtGui.QColor(40, 40, 40), 1.6))
-        p.drawLine(QtCore.QPointF(18, y), QtCore.QPointF(18 + px, y))
-        p.drawLine(QtCore.QPointF(18, y - 4), QtCore.QPointF(18, y))
-        p.drawLine(QtCore.QPointF(18 + px, y - 4), QtCore.QPointF(18 + px, y))
-        p.drawText(QtCore.QRectF(18, rect.top() + 1, px, 12), QtCore.Qt.AlignCenter, text)
+        x0 = self.free_rect().left() + self.MARGIN
+        rect = QtCore.QRectF(x0, self.height() - 38, px + 20, 28)
+        self._glass(p, rect, 9)
+        y = rect.bottom() - 8
+        x = x0 + 10
+        p.setPen(QtGui.QPen(th.qcolor(self._palette()["text"]), 1.6))
+        p.drawLine(QtCore.QPointF(x, y), QtCore.QPointF(x + px, y))
+        p.drawLine(QtCore.QPointF(x, y - 4), QtCore.QPointF(x, y))
+        p.drawLine(QtCore.QPointF(x + px, y - 4), QtCore.QPointF(x + px, y))
+        p.drawText(QtCore.QRectF(x, rect.top() + 3, px, 12), QtCore.Qt.AlignCenter, text)
 
     def _paint_credit(self, p):
         f = p.font()
@@ -691,12 +802,10 @@ class MapPicker(QtWidgets.QWidget):
         f.setBold(False)
         p.setFont(f)
         text = SOURCES[self.source]["credit"]
-        w = p.fontMetrics().horizontalAdvance(text) + 12
-        rect = QtCore.QRectF(self.width() - w, self.height() - 16, w, 16)
-        p.setPen(QtCore.Qt.NoPen)
-        p.setBrush(QtGui.QColor(255, 255, 255, 205))
-        p.drawRect(rect)
-        p.setPen(QtGui.QColor(60, 60, 60))
+        w = p.fontMetrics().horizontalAdvance(text) + 18
+        rect = QtCore.QRectF(self.width() - self.MARGIN - w, self.height() - self.MARGIN - 20, w, 20)
+        self._glass(p, rect, 10)
+        p.setPen(th.qcolor(self._palette()["muted"]))
         p.drawText(rect, QtCore.Qt.AlignCenter, text)
 
     def note(self) -> str:
@@ -704,7 +813,7 @@ class MapPicker(QtWidgets.QWidget):
         if self.offline:
             return "No internet: only map pictures seen before can show. You can still type the latitude and longitude."
         if self.movable and self._place is None:
-            return "Click the map where the design goes, or search for the place above."
+            return "Click the map where the design goes, or search for the place."
         return ""
 
     def _paint_note(self, p):
@@ -716,11 +825,16 @@ class MapPicker(QtWidgets.QWidget):
         f.setBold(False)
         p.setFont(f)
         fm = p.fontMetrics()
-        w = min(fm.horizontalAdvance(text) + 24, self.width() - 120)
-        rect = QtCore.QRectF((self.width() - w) / 2, 10, w, fm.height() * (1 if w < self.width() - 120 else 2) + 12)
-        self._paint_box(p, rect, 9)
-        p.setPen(QtGui.QColor(150, 60, 0) if self.offline else QtGui.QColor(35, 35, 35))
-        p.drawText(rect.adjusted(10, 4, -10, -4), QtCore.Qt.AlignCenter | QtCore.Qt.TextWordWrap, text)
+        free = self.free_rect()
+        room = max(120.0, free.width() - 2 * self.MARGIN - 40)
+        w = min(fm.horizontalAdvance(text) + 32, room)
+        h = fm.height() * (1 if w < room else 2) + 16
+        rect = QtCore.QRectF(free.center().x() - w / 2, self.height() - 48 - h, w, h)  # above the scale
+        self._glass(p, rect, min(h / 2, 16))
+        light = th.qcolor(self._palette()["backdrop"]).lightness() > 128
+        p.setPen((QtGui.QColor(150, 60, 0) if light else QtGui.QColor(255, 170, 90)) if self.offline
+                 else th.qcolor(self._palette()["text"]))
+        p.drawText(rect.adjusted(12, 4, -12, -4), QtCore.Qt.AlignCenter | QtCore.Qt.TextWordWrap, text)
 
     # ------------------------------------------------------------ the mouse and keys
     def _clamp(self):
@@ -733,7 +847,8 @@ class MapPicker(QtWidgets.QWidget):
         nz = int(min(max(self.zoom + steps, MIN_ZOOM), self.max_zoom))
         if nz == self.zoom:
             return
-        dx, dy = pos.x() - self.width() / 2.0, pos.y() - self.height() / 2.0
+        mid = self._mid()
+        dx, dy = pos.x() - mid.x(), pos.y() - mid.y()
         f = 2.0 ** (nz - self.zoom)
         self._cx, self._cy = (self._cx + dx) * f - dx, (self._cy + dy) * f - dy
         self.zoom = nz
@@ -821,7 +936,7 @@ class MapPicker(QtWidgets.QWidget):
 
     def keyPressEvent(self, e):
         k = e.key()
-        mid = QtCore.QPointF(self.width() / 2, self.height() / 2)
+        mid = self._mid()
         moves = {QtCore.Qt.Key_Left: (-100, 0), QtCore.Qt.Key_Right: (100, 0), QtCore.Qt.Key_Up: (0, -100),
                  QtCore.Qt.Key_Down: (0, 100)}
         if k in (QtCore.Qt.Key_Plus, QtCore.Qt.Key_Equal):

@@ -299,10 +299,11 @@ class MapTools:
         dlg = QtWidgets.QDialog(self)
         dlg.setWindowTitle("Location on Earth")
         dlg.resize(1100, 720)
+        # as the main window: the map fills the window (round corners in the theme's colour field) and the controls
+        # float over it on liquid glass, a card down the left side and a bar at the top right
+        dlg.setProperty("glass", "backdrop")
         outer = QtWidgets.QVBoxLayout(dlg)
-        top = QtWidgets.QHBoxLayout()
-        top.setSpacing(14)
-        outer.addLayout(top, 1)
+        outer.setContentsMargins(8, 8, 8, 8)
 
         def muted(text=""):
             lab = QtWidgets.QLabel(text, wordWrap=True)
@@ -311,9 +312,8 @@ class MapTools:
 
         # ---- left: find the place, where it is, advanced
         side = QtWidgets.QWidget()
-        side.setFixedWidth(340)
         v = QtWidgets.QVBoxLayout(side)
-        v.setContentsMargins(0, 0, 0, 0)
+        v.setContentsMargins(0, 0, 6, 0)
         heading = QtWidgets.QLabel("Where is the design?")
         heading.setStyleSheet("font-weight: 600; font-size: 15px;")
         v.addWidget(heading)
@@ -413,11 +413,12 @@ class MapTools:
             a.addWidget(w)
         v.addWidget(adv)
         v.addStretch(1)
-        top.addWidget(side)
 
-        # ---- right: the map
-        right = QtWidgets.QVBoxLayout()
-        bar = QtWidgets.QHBoxLayout()
+        # ---- the map, with its style and "Show the design" on a bar at the top right
+        bar_card = QtWidgets.QWidget()
+        bar = QtWidgets.QHBoxLayout(bar_card)
+        bar.setContentsMargins(8, 7, 8, 7)
+        bar.setSpacing(6)
         dlg.sources = {}
         group = QtWidgets.QButtonGroup(dlg)
         for key, info in SOURCES.items():
@@ -427,26 +428,38 @@ class MapTools:
             group.addButton(b)
             dlg.sources[key] = b
             bar.addWidget(b)
-        bar.addStretch(1)
+        bar.addSpacing(6)
         dlg.fit = QtWidgets.QPushButton("Show the design")
         dlg.fit.setAutoDefault(False)
         dlg.fit.setToolTip("Zoom the map to the design")
         bar.addWidget(dlg.fit)
-        right.addLayout(bar)
         dlg.map = MapPicker(dlg, fetcher=getattr(self, "map_fetcher", None))
-        right.addWidget(dlg.map, 1)
-        dlg.map_hint = muted()
-        right.addWidget(dlg.map_hint)
-        top.addLayout(right, 1)
+        dlg.map.corner_radius = 14.0
+        outer.addWidget(dlg.map, 1)
 
+        # ---- the card: finding the place, where it is, advanced (scrolls when tall), the hint, OK / Cancel
+        card = QtWidgets.QWidget()
+        card.setObjectName("LocationCard")
+        card.setFixedWidth(376)
+        c = QtWidgets.QVBoxLayout(card)
+        c.setContentsMargins(16, 16, 12, 14)
+        c.setSpacing(8)
+        scroll = QtWidgets.QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QtWidgets.QFrame.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarAlwaysOff)
+        scroll.setWidget(side)
+        c.addWidget(scroll, 1)
+        dlg.map_hint = muted()
+        c.addWidget(dlg.map_hint)
         dlg.problem = QtWidgets.QLabel(wordWrap=True)
-        dlg.problem.setStyleSheet("color: #c0392b;")
+        dlg.problem.setStyleSheet("color: #e5484d;")
         dlg.problem.hide()
-        bottom = QtWidgets.QHBoxLayout()
-        bottom.addWidget(dlg.problem, 1)
+        c.addWidget(dlg.problem)
         buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
-        bottom.addWidget(buttons)
-        outer.addLayout(bottom)
+        c.addWidget(buttons)
+        dlg.map.add_card(card, "left", 18.0)
+        dlg.map.add_card(bar_card, "top-right", 16.0)
 
         # ---- what it starts with
         footprints = self._plan_footprints()

@@ -1070,7 +1070,7 @@ def _ac_unit(m: _Mesh, v):
     m.add(ALU, *front_profile(circle(-W * 0.12, H / 2, H * 0.08, 12), -Dp - 0.115, -Dp - 0.11))
     for x in (-W / 2 + 0.1, W / 2 - 0.1):  # wall brackets
         m.add(DARK, *block(x - 0.02, -Dp - 0.15, -0.04, x + 0.02, 0.0, 0.0))
-        m.add(DARK, *_beam((x, -0.01, -0.4), (x, -Dp - 0.05, -0.04), 0.03))
+        m.add(DARK, *_beam((x, -0.025, -0.4), (x, -Dp - 0.05, -0.04), 0.03))
 
 
 # =========================================================================== outdoor
@@ -1756,7 +1756,7 @@ def roof_solid(poly: Polygon, key, values, base: float, eave: float):
         rim_pt = _rim_point(poly, vals["thick"])
         rim = s.face_at((rim_pt[0], rim_pt[1], eave), Z)
         return s.push_pull(rim, vals["parapet"])
-    return Solid.from_roof(poly, base, roof_facets(poly, key, vals, eave))
+    return Solid.from_roof(poly, base, roof_facets(poly, key, vals, eave)).merged_coplanar()  # a turned gable is one wall
 
 
 def apply_roof(prj, key: str, bid: int, values=None):

@@ -140,7 +140,7 @@ tool only takes the mouse when you press on a building or model; dragging anywhe
   too. A touchpad zooms smoothly (part notches).
 * **Middle button**: drag to **orbit** about the point you press on; the horizon stays level and the view stops just
   short of straight down. **Shift+middle-drag pans** (what you press on follows the mouse). **Double-click** the middle
-  button to centre the view there. **Right-drag** zooms (up: in).
+  button to centre the view there. **Right-drag** moves the view right, left, up and down (a pan, in any tool).
 * **Left-drag** on empty space orbits too (Shift: pan), in any tool, as before; in a plan or elevation it pans.
 * **Camera tools** (☰ View → Camera): **Orbit** (O), **Pan** (H), **Zoom** (Z, drag up to zoom in), **Zoom Window**
   (Ctrl+Shift+W, drag a box) and **Zoom Extents** (Shift+Z or Ctrl+Shift+E; Home still works).

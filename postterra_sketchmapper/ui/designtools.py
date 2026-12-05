@@ -1,9 +1,9 @@
 """Placing designs from the Designs panel (designs.py) with the mouse: the "design" tool mode.
 
 A tile click starts it; the next click puts the design where it goes, with a cyan ghost under the mouse first:
-stairs, escalators and pillars on the ground or a floor (at the panel's Turn), doors and windows pushed into the
-clicked wall, roofs and wall designs on the clicked building. Ctrl+click keeps the tool for another; Esc cancels.
-Every placement is one undo step."""
+ready buildings, stairs, lifts, pillars and outdoor things on the ground or a floor (at the panel's Turn), doors
+and windows pushed into the clicked wall, balconies hung on it, roofs and wall designs on the clicked building.
+Ctrl+click keeps the tool for another; Esc cancels. Every placement is one undo step."""
 from __future__ import annotations
 
 import math
@@ -11,6 +11,7 @@ from functools import lru_cache
 
 import numpy as np
 
+from .. import design_buildings as db
 from .. import designs as ds
 
 
@@ -20,6 +21,18 @@ def _model_box(key: str, values: tuple) -> tuple:
     parts = ds.build(key, dict(values))
     V = np.vstack([p.vertices for p in parts])
     return tuple(V.min(axis=0)), tuple(V.max(axis=0))
+
+
+def _box_lines(lo, hi, axes) -> list:
+    """The 12 edges of the box lo..hi (in a model's own axes) placed at *axes* (4x4)."""
+    c = np.array([[x, y, z] for z in (lo[2], hi[2]) for y in (lo[1], hi[1]) for x in (lo[0], hi[0])], float)
+    w = c @ axes[:3, :3].T + axes[:3, 3]
+    edges = [(0, 1), (2, 3), (4, 5), (6, 7), (0, 2), (1, 3), (4, 6), (5, 7), (0, 4), (1, 5), (2, 6), (3, 7)]
+    return [w[[a, b]] for a, b in edges]
+
+
+def _size_text(d, v) -> str:
+    return " × ".join(f"{v[p.key]:g} m" for p in d.params if p.unit == "m")
 
 
 class DesignTools:
@@ -59,10 +72,14 @@ class DesignTools:
             return
         v = self._design_values()
         name = d.name.lower()
-        if d.place == "ground":
-            size = " × ".join(f"{v[p.key]:g} m" for p in d.params if p.unit == "m")
+        if d.place in ("ground", "site"):
+            size = _size_text(d, v)
             turn = self._design_turn()
-            text = f"Click the ground or a floor to place the {name} ({size}{f', turned {turn:g}°' if turn else ''})"
+            text = (f"Click the ground{' or a floor' if d.place == 'ground' else ''} to place the {name} "
+                    f"({size}{f', turned {turn:g}°' if turn else ''})"
+                    + (": the click is the middle of its front wall" if d.place == "site" else ""))
+        elif d.place == "facade":
+            text = f"Click a wall to hang the {name} on it ({_size_text(d, v)})"
         elif d.place == "wall":
             text = (f"Click a wall to push in the {name} ({v['width']:g} × {v['height']:g} m, {v['depth']:g} m deep)"
                     + (": it stands on the floor" if d.category == "Doors" else ": centred where you click"))
@@ -98,6 +115,29 @@ class DesignTools:
         if d is None:
             return None
         v = self._design_values()
+        if d.place == "site":
+            p = self._design_ground_point(x, y)
+            if p is None:
+                return None
+            ring, height = db.size_of(d.key, v)
+            a = db.pose(p, self._design_turn())
+            xy = ring @ a[:2, :2].T + a[:2, 3]
+            z0, z1 = p[2] + 0.03, p[2] + height
+            lines = [np.column_stack([xy, np.full(len(xy), z0)]), np.column_stack([xy, np.full(len(xy), z1)])]
+            lines += [np.array([[*xy[k], z0], [*xy[k], z1]]) for k in range(len(xy) - 1)]
+            front = a[:3, 3] + a[:3, 1] * -1.5  # an arrow in front: this side faces you
+            lines.append(np.array([front, p + (0.0, 0.0, 0.03)]))
+            return lines, [*p[:2], z1], f"{d.name} · {_size_text(d, v)}"
+        if d.place == "facade":
+            fd = self._face_under(x, y)
+            if fd is None:
+                return None
+            try:
+                axes, vals = ds.facade_place(self.project, d.key, fd["bid"], fd["pos"], fd["normal"], v)
+            except ValueError:
+                return None
+            lo, hi = _model_box(d.key, tuple(sorted(vals.items())))
+            return _box_lines(lo, hi, axes), axes[:3, 3], d.name
         if d.place == "ground":
             p = self._design_ground_point(x, y)
             if p is None:
@@ -153,13 +193,13 @@ class DesignTools:
         v = self._design_values()
         prj = self.project
         try:
-            if d.place == "ground":
+            if d.place in ("ground", "site"):
                 p = self._design_ground_point(x, y)
                 if p is None:
                     self._hint(f"Click the ground or a floor for the {d.name.lower()}")
                     return False
                 return self.place_design(d.key, position=p, values=v, turn_deg=self._design_turn(), keep=ctrl)
-            if d.place == "wall":
+            if d.place in ("wall", "facade"):
                 fd = self._face_under(x, y)
                 if fd is None:
                     self._hint(f"Click a wall of a building for the {d.name.lower()}")
@@ -177,16 +217,24 @@ class DesignTools:
 
     def place_design(self, key, position=None, bid=None, point=None, normal=None, values=None, turn_deg=0.0,
                      keep=False) -> bool:
-        """Put design *key* in the model (one undo step): at *position* (a model), on building *bid*'s wall at
-        *point* facing *normal* (a door or window), or on building *bid* (a roof, a wall design). *keep*: stay in
-        the tool for another; otherwise back to Select with the new thing selected. Raises ValueError when it
-        can't go there."""
+        """Put design *key* in the model (one undo step): at *position* (a model, or a whole ready building), on
+        building *bid*'s wall at *point* facing *normal* (a door or window pushed in, a balcony hung on it), or on
+        building *bid* (a roof, a wall design). *keep*: stay in the tool for another; otherwise back to Select with
+        the new thing selected. Raises ValueError when it can't go there."""
         d = ds.design(key)
         prj = self.project
         if bid is not None and int(bid) in prj.locked_items()[0]:
             raise ValueError(f"Building #{bid} is on a locked layer.")
         group = None
-        if d.place == "ground":
+        if d.place == "site":
+            b, _groups, skipped = db.place_building(prj, key, position, values, turn_deg)
+            bid = b.id
+            done = (f"{d.name} built (building #{b.id}): click its faces to change it, ☰ Tools › Designs for more"
+                    + (f" · {len(skipped)} openings didn't fit" if skipped else ""))
+        elif d.place == "facade":
+            group, _model = ds.place_on_wall(prj, key, bid, point, normal, values)
+            done = f"{d.name} hung on the wall of building #{bid}"
+        elif d.place == "ground":
             group, _model = ds.place_model(prj, key, position, values, turn_deg)
             done = f"{d.name} placed"
         elif d.place == "wall":

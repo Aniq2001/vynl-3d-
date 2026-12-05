@@ -1,6 +1,8 @@
-"""The design library (designs.py) and its panel: every design is closed and faces outwards, models are one undo
-step and save, doors and windows are pushed into the wall, roofs keep the walls' openings and colours, wall designs
-change one building only, and the Designs panel's tiles, kinds and sizes."""
+"""The design library (designs.py, design_buildings.py) and its panel: every design is closed and faces outwards,
+models are one undo step and save, the same sizes share one component, doors and windows are pushed into the wall
+(one by one or all in one pass), balconies hang on it, roofs keep the walls' openings and colours, wall designs
+change one building only, every ready building is whole and one undo step, and the Designs panel's tiles, kinds,
+search and sizes."""
 from collections import Counter
 
 import numpy as np
@@ -9,6 +11,7 @@ from scipy.sparse import coo_matrix
 from scipy.sparse.csgraph import connected_components
 from shapely.geometry import Polygon, box
 
+from postterra_sketchmapper import design_buildings as db
 from postterra_sketchmapper import designs as ds
 from postterra_sketchmapper.project import Project
 from postterra_sketchmapper.solid import Solid
@@ -16,6 +19,8 @@ from postterra_sketchmapper.solid import Solid
 MODELS = [d.key for d in ds.DESIGNS if d.key in ds.BUILDERS]
 WALLS = [d.key for d in ds.DESIGNS if d.place == "wall"]
 ROOFS = [d.key for d in ds.DESIGNS if d.place == "roof"]
+FACADE = [d.key for d in ds.DESIGNS if d.place == "facade"]
+BUILDINGS = [d.key for d in ds.DESIGNS if d.place == "site"]
 
 
 def _block(w=12.0, d=8.0, h=9.0):
@@ -32,12 +37,16 @@ def _weld(V, F):
 
 
 def test_the_library_has_every_kind():
-    assert ds.CATEGORIES == ("Stairs", "Escalators", "Pillars", "Doors", "Windows", "Roofs", "Walls")
+    assert ds.CATEGORIES == ("Buildings", "Stairs", "Escalators", "Lifts", "Pillars", "Doors", "Windows", "Balconies",
+                             "Roofs", "Walls", "Outdoor")
     for kind in ds.CATEGORIES:
         assert len(ds.in_category(kind)) >= 2, kind
+    assert len(ds.DESIGNS) >= 80 and len(ds.in_category("Buildings")) >= 10
     assert len({d.key for d in ds.DESIGNS}) == len(ds.DESIGNS)
     for d in ds.DESIGNS:
-        assert d.place in ("ground", "wall", "roof", "material") and d.tip and d.name
+        assert d.place in ds.PLACES and d.tip and d.name and d.category in ds.CATEGORIES
+        assert (d.key in ds.BUILDERS) == (d.place in ("ground", "wall", "facade")), d.key
+        assert (d.key in db.RECIPES) == (d.place == "site"), d.key
         for p in d.params:
             assert p.lo <= p.default <= p.hi
     v = ds.design("door_panel").values({"width": 99, "height": 2.5})
@@ -62,7 +71,14 @@ def test_every_model_is_closed_and_faces_outwards(key):
         vol = np.einsum("ij,ij->i", t[:, 0], np.cross(t[:, 1], t[:, 2])) / 6
         assert (np.bincount(lab[F[:, 0]], weights=vol, minlength=k) > 0).all(), f"{key}: a piece faces inwards"
     lo = np.min([p.vertices.min(axis=0) for p in parts], axis=0)
-    assert lo[2] >= -0.06  # on the ground (a window's sill hangs 5 cm under its opening)
+    hi = np.max([p.vertices.max(axis=0) for p in parts], axis=0)
+    if ds.design(key).place == "facade":
+        assert hi[1] <= 1e-6  # it hangs in front of the wall (y < 0), none of it inside
+    else:
+        assert lo[2] >= -0.06  # on the ground (a window's sill hangs 5 cm under its opening)
+    for vals in ({p.key: p.lo for p in ds.design(key).params}, {p.key: p.hi for p in ds.design(key).params}):
+        V = np.vstack([p.vertices for p in ds.build(key, vals)])
+        assert np.isfinite(V).all() and len(V)
 
 
 def test_sizes_change_the_model():
@@ -155,9 +171,12 @@ def test_roofs_keep_the_walls_and_their_openings(key):
     assert len(prj._undo) == n + 1 and s.is_closed() and s.volume() > 0
     assert b.roof_z == pytest.approx(9.0) and b.polygon.area == pytest.approx(96.0)
     assert prj.building_textures == textures and prj.building_textures[bid]["walls"].name == ""
-    t = np.tan(np.radians(ds.design(key).values().get("pitch", 0)))
+    v = ds.design(key).values()
+    t, t2 = (np.tan(np.radians(v.get(k, 0))) for k in ("pitch", "top"))
+    d = min(1.2, 0.35 * 4)  # the steep part of a mansard or gambrel roof
     top = {"roof_gable": 9 + 4 * t, "roof_hip": 9 + 4 * t, "roof_shed": 9 + 8 * t, "roof_pyramid": 9 + 4 * t,
-           "roof_parapet": 9 + 1.0}[key]
+           "roof_parapet": 9 + 1.0, "roof_mansard": 9 + t * d + t2 * (4 - d), "roof_gambrel": 9 + t * d + t2 * (4 - d),
+           "roof_butterfly": 9 + 4 * t, "roof_sawtooth": 9 + 4 * t}[key]  # two 4 m bays of saw-tooth
     assert b.top_z == pytest.approx(top, abs=1e-6)
     recesses = [f for f in range(len(s.faces)) if abs(s.normal(f)[2]) < 0.1
                 and min(abs(s.vertices[s.faces[f][0], 1]).max(), abs(s.vertices[s.faces[f][0], 0] - 12).max()) > 0.1
@@ -190,6 +209,10 @@ def test_the_designs_panel(qapp):
 
     panel = DesignsPanel()
     assert set(panel.kind_buttons) == set(ds.CATEGORIES) and len(panel.tiles) == len(ds.DESIGNS)
+    assert panel.kind == "Buildings" and panel.key == "house_gable" and panel.turn is not None  # a building turns
+    assert panel.tiles["car"].icon().isNull()  # drawn when its kind is first shown
+    panel.show_kind("Outdoor")
+    assert not panel.tiles["car"].icon().isNull()
     picked = []
     panel.chosen.connect(picked.append)
     panel.show_kind("Doors")
@@ -208,6 +231,20 @@ def test_the_designs_panel(qapp):
     assert panel.values()["width"] == 1.6  # sizes are kept for each design
     panel.select("roof_gable")
     assert panel.values() == {"pitch": 30.0}
+    panel.search.setText("balcony")  # search every kind
+    assert panel.shown()[:2] == ["balcony_glass", "balcony_rail"] and panel.key == "balcony_glass"
+    assert not any(b.isChecked() for b in panel.kind_buttons.values()) and not panel.found.isHidden()
+    panel.search.setText("glass door")
+    assert panel.shown()[0] == "door_glass" and "door_sliding" in panel.shown()
+    panel.pick("door_sliding")  # picking a found design keeps the search
+    assert panel.search.text() == "glass door" and panel.key == "door_sliding"
+    assert {"house_gable", "house_two", "terrace"} <= {d.key for d in panel.find("houses")}
+    panel.search.setText("zzz no such thing")
+    assert panel.shown() == [] and "Nothing found" in panel.found.text()
+    panel.search.clear()  # back to the kind it was on
+    assert panel.shown() == [d.key for d in ds.in_category(panel.kind)]
+    panel.kind_buttons["Roofs"].click()
+    assert panel.kind == "Roofs" and panel.key == "roof_gable"
     for d in ds.DESIGNS:
         pm = design_pixmap(d.key)
         img = pm.toImage()
@@ -216,3 +253,108 @@ def test_the_designs_panel(qapp):
                           for y in range(0, img.height(), 4)])
         assert (alpha > 0).mean() > 0.08, d.key  # something is drawn
     panel.deleteLater()
+
+
+@pytest.mark.parametrize("key", FACADE)
+def test_balconies_hang_on_the_wall(key):
+    prj, bid = _block()
+    n = len(prj._undo)
+    g, m = ds.place_on_wall(prj, key, bid, (6.0, 0.0, 4.0), (0.0, -1.0, 0.0))
+    assert len(prj._undo) == n + 1 and m.source == f"design:{key}" and prj.building(bid).solid is None  # wall whole
+    a = g.matrix
+    assert np.allclose(a[:3, 3], (6.0, 0.0, 4.0)) and np.allclose(a[:3, 1], (0, 1, 0)) and np.allclose(a[:3, 0], (1, 0, 0))
+    V = np.vstack([p.vertices for p in m.parts]) @ m.matrix[:3, :3].T + m.matrix[:3, 3]
+    assert V[:, 1].max() <= 1e-6  # all of it out in front of the wall
+    assert prj.definition(g.definition).glue == "vertical" and tuple(g.glue_axis) == (0.0, -1.0, 0.0)
+    w = ds.design(key).values()["width"]
+    g2, _m2 = ds.place_on_wall(prj, key, bid, (11.95, 0.0, 4.0), (0.0, -1.0, 0.0))  # slid along to fit
+    assert g2.matrix[0, 3] + w / 2 <= 12.0 + 1e-6 and g2.definition == g.definition  # same sizes, same component
+    with pytest.raises(ValueError, match="no room"):
+        ds.place_on_wall(prj, key, bid, (12.0, 4.0, 4.0), (1.0, 0.0, 0.0), {"width": 9.5})  # an 8 m wall
+    with pytest.raises(ValueError):
+        ds.place_on_wall(prj, key, bid, (6.0, 4.0, 9.0), (0.0, 0.0, 1.0))  # the roof is no wall
+    assert prj.undo() and prj.undo() and not prj.models and not prj.definitions
+
+
+def test_the_same_sizes_share_one_component():
+    prj, bid = _block()
+    g1, _ = ds.place_model(prj, "tree_round", (20.0, 0.0, 0.0))
+    g2, m2 = ds.place_model(prj, "tree_round", (25.0, 0.0, 0.0), turn_deg=40)
+    g3, _ = ds.place_model(prj, "tree_round", (30.0, 0.0, 0.0), {"height": 9.0})
+    assert g1.definition == g2.definition != g3.definition and len(prj.definitions) == 2
+    assert np.allclose(m2.matrix[:3, 3], (25, 0, 0)) and m2.source == "design:tree_round"
+    assert len(prj.instances(g1.definition)) == 2
+    _b, d1, _ = ds.place_in_wall(prj, "window_round", bid, (3.0, 0.0, 4.0), (0.0, -1.0, 0.0))
+    _b, d2, _ = ds.place_in_wall(prj, "window_round", bid, (9.0, 0.0, 4.0), (0.0, -1.0, 0.0))
+    assert d1.definition == d2.definition and len(ds.openings_on(prj, bid)) == 2
+    assert prj.undo() and len(prj.instances(d1.definition)) == 1
+
+
+def test_openings_cut_in_one_pass_match_one_by_one():
+    s = Solid.from_prism(box(-12, 0, 12, 12), 0.0, 15.0)
+    items = []
+    for fl in range(3):
+        for i in range(5):
+            a = np.eye(4)
+            a[:3, 3] = (-8 + i * 4, 0, fl * 3 + 0.9)
+            items.append(("window_sliding", a, ds.design("window_sliding").values()))
+    a = np.eye(4)
+    a[:3, :3] = [[0, 0, 0], [1, 0, 0], [0, 0, 1]]  # the right wall: x along +y, y into the wall (-x)
+    a[:3, 0], a[:3, 1], a[:3, 3] = (0, 1, 0), (-1, 0, 0), (12, 6, 0.02)
+    items.append(("door_arched", a, ds.design("door_arched").values()))
+    clash = ("window_round", items[0][1].copy(), ds.design("window_round").values())  # on top of the first window
+    batch, skipped = ds.cut_openings(s, items + [clash])
+    assert skipped == [clash] and skipped[0] is clash
+    one = s
+    for k, a, v in items:
+        one = ds.cut_opening(one, k, a, v)
+    assert batch.is_closed() and len(batch.faces) == len(one.faces)
+    assert batch.volume() == pytest.approx(one.volume(), abs=1e-6) and batch.heights() == one.heights() == (0, 15, 15)
+    f = batch.face_at((0.0, 12.0, 5.0), (0, 1, 0))
+    assert batch.push_pull(f, 1.0).is_closed()  # and it can still be changed like any other
+
+
+@pytest.mark.parametrize("key", BUILDINGS)
+@pytest.mark.parametrize("sizes", ["default", "small", "big"])
+def test_a_ready_building_is_whole_and_one_undo_step(key, sizes):
+    d = ds.design(key)
+    vals = {"default": None, "small": {p.key: p.lo for p in d.params}, "big": {p.key: p.hi for p in d.params}}[sizes]
+    prj = Project()
+    prj.new_scene()
+    n = len(prj._undo)
+    plan = db.plan(key, vals)
+    b, groups, skipped = db.place_building(prj, key, (5.0, 3.0, 1.0), vals, turn_deg=30)
+    assert len(prj._undo) == n + 1 and not skipped and b.name == d.name and prj.buildings == [b]
+    s = b.solid
+    assert s.is_closed() and s.volume() > 0 and b.base_z == pytest.approx(1.0)
+    assert b.roof_z == pytest.approx(1.0 + plan.height)  # no window sill is taken for an eave
+    assert b.polygon.area == pytest.approx(plan.footprint.area)  # the doors keep the floor whole
+    assert len(groups) == len(plan.openings) + len(plan.extras) == len(prj.groups)
+    assert len(ds.openings_on(prj, b.id)) == len(plan.openings)  # a new roof would cut them all again
+    used = {(k, ds.values_text(v)) for k, v, _a in plan.openings + plan.extras}
+    assert len(prj.definitions) == len(used)  # the same sizes share one component
+    assert prj.building_textures[b.id]["walls"].name == ds.design(plan.walls).name
+    door = next(g for g in groups if prj.definition(g.definition).attributes["design"].startswith("door"))
+    assert np.allclose(door.matrix[:3, 2], (0, 0, 1)) and door.matrix[2, 3] >= 1.0  # upright, on the floor
+    if sizes == "default":
+        b2 = ds.apply_roof(prj, "roof_hip", b.id)
+        assert b2.solid.is_closed() and len(ds.openings_on(prj, b.id)) == len(plan.openings)
+        assert prj.undo()
+    assert prj.undo() and not prj.buildings and not prj.models and not prj.groups and not prj.definitions
+    assert b.id not in prj.building_textures
+
+
+def test_ready_buildings_save_and_open(tmp_path):
+    prj = Project()
+    prj.new_scene()
+    db.place_building(prj, "house_gable", (0.0, 0.0, 0.0))
+    db.place_building(prj, "house_gable", (20.0, 0.0, 0.0), turn_deg=90)
+    assert len(prj.buildings) == 2 and len(prj.definitions) == 3  # door, windows, sun shade: shared by both
+    path = tmp_path / "houses.ptsm"
+    prj.save(str(path))
+    back = Project.open(str(path))
+    assert len(back.buildings) == 2 and len(back.models) == len(prj.models) and len(back.groups) == len(prj.groups)
+    assert all(x.solid is not None and x.solid.is_closed() for x in back.buildings)
+    assert {t["walls"].name for t in back.building_textures.values()} == {"Brick"}
+    with pytest.raises(ValueError):
+        db.place_building(prj, "door_panel", (0.0, 0.0, 0.0))

@@ -1085,7 +1085,8 @@ def check_khubaib_says_hi_in_a_new_design(win, files):
 def check_the_camera_and_keys_work_like_sketchup(win, files):
     """SketchUp's keys (and no key on two commands, where neither would work); the wheel zooming at the mouse with
     no limit, through a building and far out, in 3D and in a plan; the middle button orbiting about the point under
-    the mouse with a level horizon, Shift+middle panning, a middle double click centring; Orbit / Pan / Zoom Window
+    the mouse with a level horizon, Shift+middle and the right button panning, a middle double click centring;
+    Orbit / Pan / Zoom Window
     as tools; Esc cancelling and staying in the tool; Line on open ground drawing a new building."""
     import numpy as np
     from PySide6 import QtCore, QtGui, QtWidgets
@@ -1190,7 +1191,8 @@ def check_the_camera_and_keys_work_like_sketchup(win, files):
 
     def drag(button, start, end, shift=0, repeat=0):
         press, release = {"left": ("LeftButtonPressEvent", "LeftButtonReleaseEvent"),
-                          "middle": ("MiddleButtonPressEvent", "MiddleButtonReleaseEvent")}[button]
+                          "middle": ("MiddleButtonPressEvent", "MiddleButtonReleaseEvent"),
+                          "right": ("RightButtonPressEvent", "RightButtonReleaseEvent")}[button]
         iren.SetEventInformation(int(start[0]), int(start[1]), 0, shift, "\0", repeat, None)
         iren.InvokeEvent(press)
         if end is not None:
@@ -1221,6 +1223,13 @@ def check_the_camera_and_keys_work_like_sketchup(win, files):
     p = win._nav_point(ren, x, y)
     drag("middle", (x, y), (x + 80, y + 50), shift=1)
     assert np.linalg.norm(project(p) - (x + 80, y + 50)) < 2.5, "the pan did not keep the point under the mouse"
+    # the right button moves the view right, left, up and down the same way (the view does not turn)
+    for dx, dy in ((120, 0), (-200, 0), (0, 90), (0, -150)):
+        x, y = pixel_on((10.0, 5.0, 8.0))
+        p, dop = win._nav_point(ren, x, y), np.array(cam.GetDirectionOfProjection())
+        drag("right", (x, y), (x + dx, y + dy))
+        assert np.linalg.norm(project(p) - (x + dx, y + dy)) < 2.5, f"the right-drag by {dx}, {dy} did not pan"
+        assert np.allclose(cam.GetDirectionOfProjection(), dop), "the right-drag turned the view"
     # a double click with the middle button centres the view there
     x, y = pixel_on((2.0, 2.0, 8.0))
     p = win._nav_point(ren, x, y)

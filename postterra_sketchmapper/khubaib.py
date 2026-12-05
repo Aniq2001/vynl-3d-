@@ -331,6 +331,7 @@ def greeting(hour: int | None = None) -> tuple:
         hour = datetime.datetime.now().hour
     part = "Good morning" if 4 <= hour < 12 else "Good afternoon" if 12 <= hour < 18 else "Good evening"
     return ("Hi! I'm Khubaib 👋",
-            f"{part}, and welcome to your new design! Draw on the ground to start your first building. "
-            "I'm 1.77 m tall, so you can see how big things are.")
+            f"{part}, and welcome to your new design! Draw on the ground to start your first building, or pick "
+            "a ready house, shophouse or office in ☰ Tools › Designs. I'm 1.77 m tall, so you can see how big "
+            "things are.")
 

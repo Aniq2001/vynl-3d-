@@ -5,7 +5,7 @@
   behind (or on into the sky). Zooming out has no end either. Plan and other flat views zoom about the mouse too.
 * The middle button orbits about the point it is pressed on, keeping the horizon level; Shift+middle pans, so the
   point under the mouse stays under the mouse; a double click with the middle button centres the view on that point.
-  Dragging with the right button zooms (up: in).
+  Dragging with the right button pans too: the view moves right, left, up and down with the mouse.
 * Left-dragging where no tool takes the mouse still orbits (Shift pans), with the same level-horizon orbit.
 * Orbit (O), Pan (H), Zoom (Z) and Zoom Window (Ctrl+Shift+W) are tools of their own, as in SketchUp; Zoom Extents
   (Shift+Z) fits everything. K shows the edges behind faces (X-ray), Ctrl+A / Ctrl+T select all / nothing, Shift+S
@@ -26,7 +26,7 @@ from PySide6.QtCore import Qt
 
 ZOOM_STEP = 0.2  # a wheel notch goes this part of the way to what is under the mouse
 ORBIT_DEGREES = 200.0  # a drag across the whole view turns it this far (as the old camera control did)
-DRAG_ZOOM_PX = 25.0  # a zoom drag (Zoom tool, right button) of this many pixels is one wheel notch
+DRAG_ZOOM_PX = 25.0  # a Zoom tool drag of this many pixels is one wheel notch
 MAX_PITCH = 89.5  # degrees: the orbit stops just short of looking straight up or down, so the horizon stays level
 MIN_SCALE, MAX_SCALE = 1e-3, 1e7  # half the height of a flat (parallel) view, in metres
 REUSE_PX = 3  # wheel notches this close to the last one zoom on to the same point without looking again
@@ -435,7 +435,8 @@ class NavigationTools:
         self._abort_nav("middle")
 
     def _nav_right(self, obj, _event):
-        self._nav_begin("zoom", obj, "right")
+        """Right-drag moves the view right, left, up and down (a pan: what you press on follows the mouse)."""
+        self._nav_begin("pan", obj, "right")
         self._abort_nav("right")
 
     def _nav_move(self, obj, _event):

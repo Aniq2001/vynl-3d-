@@ -915,6 +915,107 @@ class MapTools:
         """Show the Location dialog; True when a location was kept."""
         return self.location_dialog().exec() == QtWidgets.QDialog.Accepted
 
+    # ------------------------------------------------------------------ Find location (button, LOCATE command)
+    def find_location(self, text: str = "", models=None) -> QtWidgets.QDialog:
+        """Where is the model (the selected ones, else the design) on Earth? The Location dialog, already at work:
+
+        * a building, road or place name typed (LOCATE Jalan Padungan): that place is found and the model goes there;
+        * the design is on the map (its file named the place, or it was placed before): the map shows the model with
+          its latitude / longitude and street address, and its name is looked up too. A file can put a model where
+          an export left it (the 100 Testing geodatabases sit in a grid in Kuching), so when the name is found
+          elsewhere the dialog says how far, and Move it there moves it (never without the user);
+        * real-world coordinates with no system named: the name's place is where the systems that fit are looked for;
+        * nothing known: the model's and file's names are looked up ("101_Segi_College_With_LAS" finds Segi
+          College), near where the user last worked, and the design goes to the best match for OK to keep.
+
+        Web requests (place search, street address) go only because the user asked: this button or command."""
+        from ..geodetect import place_names
+
+        prj = self.project
+        if getattr(self, "is_presenting", False):
+            self.leave_present()
+        if models is None:
+            models = [prj.model(i) for i in sorted(getattr(self, "selected_models", None) or ())]
+            if not models and len(prj.models) == 1 and not prj.buildings:  # the design is that one model
+                models = list(prj.models)
+        models = [m for m in models if m is not None]
+        dlg = self.location_dialog()
+        dlg.anchor_xy = self._models_middle(models)
+        what = models[0].name if len(models) == 1 else f"{len(models)} models" if models else "The design"
+        text = (text or "").strip()
+        names, why = ([text], "") if text else (place_names(*self._names_of(models)), "from its name")
+        if prj.location.is_set:
+            where = self._xy_lat_lon(dlg.anchor_xy)
+            if where is not None and models and len(models) < len(prj.models):
+                dlg.map.center_on(where[0], where[1], 18)  # the model, not the whole design
+                dlg.map._want_fit = False  # and not refitted to the design when the map gets its size
+            dlg.tell_address(what)
+            dlg.find_named(names, why)
+        elif self._has_real_world_coordinates():  # no system named: look for systems that fit around the name
+            dlg.run_guess(self._guess_hint())
+            dlg.find_named(names, why, found=lambda pl: dlg.run_guess((pl["lat"], pl["lon"])))
+        elif names:
+            dlg.find_named(names, why)
+        else:
+            dlg.search_note.setText(f"{what} has no place and no name to look up: type a building, road or place "
+                                    "name and press Find, or click the map where it goes.")
+            dlg.search_note.show()
+        dlg.search.setFocus()
+        dlg.search.selectAll()
+        self._find_location_dialog = dlg
+        if not getattr(self, "synchronous", False):
+            dlg.open()
+        return dlg
+
+    def _cmd_locate(self, text: str = ""):
+        self.find_location(text)
+
+    def _names_of(self, models) -> list[str]:
+        """Names that may say where the models are: their own, their files' (and those files' folders when the file
+        name says nothing, like model.glb), the design's name and file."""
+        prj = self.project
+        out = [m.name for m in models[:3]]
+        for src in [m.source for m in models[:3] if m.source] + ([prj.source] if prj.source else []):
+            p = Path(str(src))
+            out.append(p.name)
+            if p.parent.name:
+                out.append(p.parent.name)
+        if not models:
+            out += [m.name for m in prj.models[:3]] + [Path(str(m.source)).name for m in prj.models[:3] if m.source]
+        return [prj.title] + out if prj.title.strip() else out
+
+    def _models_middle(self, models):
+        """The middle of *models* in the drawing's metres (x, y), else of the design (None when empty)."""
+        boxes = [m.bounds() for m in models]
+        if not boxes:
+            return self._design_middle()
+        lo = np.min([np.asarray(b[0], float)[:2] for b in boxes], axis=0)
+        hi = np.max([np.asarray(b[1], float)[:2] for b in boxes], axis=0)
+        return (lo + hi) / 2.0
+
+    def _xy_lat_lon(self, xy):
+        """(latitude, longitude) of the drawing's point *xy* where the project's place puts it, else None."""
+        loc = self.project.location
+        if xy is None or not loc.is_set:
+            return None
+        try:
+            from ..geo import GeoFrame
+
+            lon, lat, _h = GeoFrame(loc, self.project.offset).lonlat([[float(xy[0]), float(xy[1]), 0.0]])[0]
+            return (float(lat), float(lon)) if np.isfinite(lat) and np.isfinite(lon) else None
+        except (LocationError, ValueError, RuntimeError):
+            return None
+
+    def _search_near(self, picker=None):
+        """Where to look first for a place by name: the design's place, else where the user last worked, else the
+        map's view when it shows a region."""
+        where = self.design_lat_lon()
+        if where is None:
+            where = self._guess_hint()
+        if where is None and picker is not None and picker.zoom >= 8:
+            where = picker.center()
+        return where
+
     # ------------------------------------------------------------------ exporting
     def export_map(self, ext, path=None):
         """Save the design as a map format (.kmz, .gdb or .slpk); asks for the Location first if it is not set."""

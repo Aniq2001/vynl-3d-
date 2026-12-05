@@ -352,3 +352,143 @@ def test_a_placemark_for_a_design_already_on_the_map_is_shown_there_to_confirm(h
         assert mid[:2] == pytest.approx((110.3441, 1.5583), abs=3e-7)  # to the spin boxes' 7 decimals
     finally:
         dlg.done(0)
+
+
+# ---------------------------------------------------------------- Find location (the model's button, LOCATE)
+def _answer(name, lat, lon, half=0.0005):
+    return json.dumps([{"display_name": name, "lat": str(lat), "lon": str(lon),
+                        "boundingbox": [str(lat - half), str(lat + half), str(lon - half), str(lon + half)]}]).encode()
+
+
+SEGI = _answer("SEGi College Sarawak, Jalan Tun Jugah, Kuching, Sarawak, Malaysia", 1.5312, 110.3605)
+BINTULU = _answer("Bintulu, Sarawak, Malaysia", 3.1700, 113.0300, half=0.08)
+ADDRESS = json.dumps({"display_name": "Jalan Tun Abang Haji Openg, Kuching, Sarawak, Malaysia"}).encode()
+
+
+def _model(prj, name, source="", x=50.0, y=0.0):
+    from postterra_sketchmapper.loaders import MeshPart
+    from postterra_sketchmapper.project import ModelObject, _translation
+
+    v = np.array([[-5, -5, 0], [5, -5, 0], [5, 5, 0], [-5, 5, 0], [0, 0, 8]], float)
+    f = np.array([[0, 1, 4], [1, 2, 4], [2, 3, 4], [3, 0, 4]])
+    m = ModelObject(id=prj._next_model_id(), name=name, parts=[MeshPart(vertices=v, faces=f, name="p")],
+                    matrix=_translation(x, y, 0), source=source)
+    prj.models.append(m)
+    return m
+
+
+def test_find_location_looks_up_the_models_file_name_and_puts_that_model_there(host, no_wait, tmp_path):
+    host.map_fetcher = FakeFetcher(answers={"q=Segi+College": SEGI})
+    m = _model(host.project, "building_part_2", str(tmp_path / "101_Segi_College_With_LAS.gdb"), x=50.0)
+    host.selected_models = {m.id}
+    dlg = host.find_location()
+    try:
+        assert "q=Segi+College" in host.map_fetcher.gets[0]  # "building part 2" says nothing: the file's name does
+        assert "from its name" in dlg.search_note.text() and dlg.search.text() == "Segi College"
+        assert dlg.results.count() == 1 and dlg.map.movable and dlg.move_here.isHidden()
+        host.apply_location_dialog(dlg)  # OK keeps it
+        # the model (50 m east of the drawing's origin), not the origin, stands on the place found
+        assert host._xy_lat_lon((50.0, 0.0)) == pytest.approx((1.5312, 110.3605), abs=2e-6)
+    finally:
+        dlg.done(0)
+
+
+def test_a_name_not_on_the_map_is_tried_shorter_and_a_town_says_to_click_the_exact_spot(host, no_wait):
+    host.map_fetcher = FakeFetcher(answers={"q=Bintulu": BINTULU})
+    _model(host.project, "203_Flat_Bintulu")
+    dlg = host.find_location()
+    try:
+        searched = [u for u in host.map_fetcher.gets if "/search" in u]
+        assert "q=Flat+Bintulu" in searched[0] and "q=Bintulu" in searched[1]  # nothing for the whole name
+        assert dlg.map.movable and "wide area" in dlg.search_note.text()
+        assert (dlg.lat.value(), dlg.lon.value()) == pytest.approx((3.17, 113.03 - 50 / 111320), abs=1e-4)
+    finally:
+        dlg.done(0)
+
+
+def test_a_model_its_file_put_on_the_map_is_shown_with_its_address_and_moved_only_when_asked(host, no_wait):
+    prj = host.project
+    prj.offset = np.array([427927.0, 171946.0, 0.0])  # UTM 49N coordinates, as a geodatabase gives them
+    prj.set_location(epsg=32649)
+    _model(prj, "building_part_2", "C:/data/203_Flat_Bintulu.gdb", x=0.0)
+    host.map_fetcher = FakeFetcher(answers={"/reverse": ADDRESS, "q=Bintulu": BINTULU})
+    dlg = host.find_location()
+    try:
+        assert "building_part_2 is at 1.555" in dlg.where_note.text()
+        assert "Jalan Tun Abang Haji Openg" in dlg.where_note.text()
+        assert any("Jalan Tun Abang Haji Openg" in t for t in host.cmd_bar.lines)
+        search = next(u for u in host.map_fetcher.gets if "q=Bintulu" in u)
+        assert "viewbox=" in search  # places near the design come first
+        assert not dlg.map.movable and not dlg.move_here.isHidden()
+        assert "km from “Bintulu”" in dlg.search_note.text()
+        assert prj.location == Location(epsg=32649)  # nothing moved yet
+        dlg.move_here.click()
+        assert dlg.by_lat_lon.isChecked() and dlg.map.movable and dlg.move_here.isHidden()
+        host.apply_location_dialog(dlg)
+        assert prj.location.epsg is None
+        assert host._xy_lat_lon((0.0, 0.0)) == pytest.approx((3.17, 113.03), abs=2e-6)
+    finally:
+        dlg.done(0)
+
+
+def test_a_file_place_that_matches_the_name_just_says_so(host, no_wait):
+    prj = host.project
+    prj.offset = np.array([427927.0, 171946.0, 0.0])
+    prj.set_location(epsg=32649)
+    _model(prj, "Segi College", x=0.0)
+    where = host._xy_lat_lon((0.0, 0.0))
+    host.map_fetcher = FakeFetcher(answers={"q=Segi+College": _answer("SEGi College", where[0] + 0.001, where[1])})
+    dlg = host.find_location()
+    try:
+        assert "matches “Segi College”" in dlg.search_note.text() and dlg.move_here.isHidden()
+    finally:
+        dlg.done(0)
+
+
+def test_locate_with_a_road_name_finds_that_road_and_with_nothing_to_go_on_asks_for_one(host, no_wait):
+    road = _answer("Jalan Padungan, Kuching, Sarawak, Malaysia", 1.5560, 110.3500)
+    host.map_fetcher = FakeFetcher(answers={"q=Jalan+Padungan": road})
+    host.project.add_building(box(0, 0, 20, 10), 8.0)
+    host._cmd_locate("Jalan Padungan")
+    dlg = host._find_location_dialog
+    try:
+        assert dlg.map.place() is not None and dlg.results.count() == 1
+        assert "Jalan Padungan" in dlg.results.item(0).text()
+    finally:
+        dlg.done(0)
+    host.map_fetcher = FakeFetcher()
+    host.project.title = ""
+    dlg = host.find_location()  # a drawn design with no name: nothing to look up
+    try:
+        assert not host.map_fetcher.gets and "type a building, road or place name" in dlg.search_note.text()
+    finally:
+        dlg.done(0)
+
+
+def test_the_command_line_passes_the_rest_of_the_line_to_locate():
+    from postterra_sketchmapper.ui.cadtools import CadTools
+
+    class Cmd:
+        is_presenting = False
+        run_command = CadTools.run_command
+
+        def __init__(self):
+            self.cmd_bar, self.got = _Log(), []
+
+        def cancel_command(self, quiet=False):
+            pass
+
+        def _cmd_finished(self):
+            pass
+
+        def _cmd_locate(self, text=""):
+            self.got.append(text)
+
+        def _cmd_move(self):
+            self.got.append("move")
+
+    c = Cmd()
+    assert c.run_command("LOCATE Jalan Padungan, Kuching") and c.got == ["Jalan Padungan, Kuching"]
+    assert c.run_command("loc") and c.got[-1] == ""
+    assert not c.run_command("move here")  # other commands don't take words after them
+    assert 'Unknown command "move here"' in c.cmd_bar.lines[-1]

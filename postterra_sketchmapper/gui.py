@@ -1493,6 +1493,7 @@ class MainWindow(ComponentTools, NavigationTools, TrayPanels, SketchTools, CadTo
             maps.addAction(text, lambda e=ext: self.export_map(e))
         maps.addSeparator()
         maps.addAction("Location on Earth…", lambda: self.ask_location())
+        m.addAction("Find location on the map… (LOCATE)", lambda: self.find_location())
         m.addAction("SketchUp files (.skp)…", lambda: self.sketchup_setup_dialog().exec())
         m.addAction("Add a sample model", self.add_sample_model)
         m.addAction("Try the demo scan", self.generate_demo)

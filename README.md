@@ -409,6 +409,23 @@ map in **Location on Earth…** (an export asks for it only when there is none y
   origin goes to its latitude and longitude, with its ground height.
 * The **sun's latitude** (shadows) follows the place by itself.
 
+**Find location on the map** (the button under a selected model, ☰ File → *Find location on the map…*, or type
+`LOCATE`) opens the same window already at work:
+
+* **On the map already** (its file named the place, or it was placed before): the map shows the model with its
+  latitude, longitude and street address (also written to the command log). Its name is looked up too: a file can put
+  a model where an export left it (the 100 Testing geodatabases sit in a grid in central Kuching, "Flat Bintulu"
+  included), so when the name is found somewhere else the window says how far, and **Move it there** moves the design
+  (OK keeps it, Cancel leaves the file's place). When the two agree it just says so.
+* **Not placed yet**: the model's name, its file's name and folder, and the design's name are looked up, near where
+  you last worked ("101_Segi_College_With_LAS.gdb" searches *Segi College*, then *Segi*; "postterra_city_jalan_rumbia"
+  searches *Jalan Rumbia*). Words that say nothing about a place (file kinds, "model", "final", numbers) are left out,
+  and a shorter name is tried when the whole one isn't on the map. The model (not the drawing's origin) goes to the
+  best match, for you to check and OK; a town or other wide area asks you to click the exact spot.
+* **Typed**: `LOCATE Jalan Padungan` (any building, road or place name) finds that place.
+* Real-world coordinates with no system named: the name's place is where the systems that fit are looked for.
+* The searches and street address go to OpenStreetMap only when you press the button or type the command.
+
 **Files that know their place are put on the map by themselves.** When a scan, model or drawing is opened or imported,
 the app looks for where it is on Earth, and the status bar and command log say what it found and where that is (for
 example *Placed on the map from site.prj beside it: EPSG:32649 (WGS 84 / UTM zone 49N) · 1.5579° N, 110.3469° E*):

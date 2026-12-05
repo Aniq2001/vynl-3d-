@@ -9,8 +9,10 @@ A geodatabase is a folder: choose the folder, any file in it, or a .zip that hol
   3D models: one per feature, features of the same name together; a layer of more than ``MANY_MODELS`` comes in as
   one model. A 3D shape of a building that is also an outline is left out (this app's own geodatabase has both),
   unless its roof is shaped: then the 3D shape comes in and the outline is left out.
-* Lines, points and tables are left out (the notes say so). Pictures on MultiPatch surfaces aren't read: GDAL, which
-  reads the file, doesn't read them.
+* 3D shapes keep their pictures (textures) and colours (materials): GDAL, which reads the file, leaves them out, so
+  gdb_textures reads them from the table files; a model gets a part for each picture. A shape whose pictures can't be
+  read comes in plain, as GDAL reads it (the notes say so).
+* Lines, points and tables are left out (the notes say so).
 
 Coordinates go through each layer's coordinate system. A design with no place yet takes the file's: a projected
 system in metres becomes the design's system (so the file's numbers come back on export); any other system places it
@@ -423,6 +425,7 @@ class Feature:
     fid: int
     attrs: dict
     shapes: Shapes
+    painted: object = None  # gdb_textures.Painted: the 3D shape with its pictures and colours, when it wears any
 
 
 @dataclass
@@ -433,6 +436,7 @@ class GdbLayer:
     features: list = field(default_factory=list)
     broken: int = 0  # shapes that couldn't be read
     error: str = ""
+    unpainted: int = 0  # 3D shapes whose pictures or colours couldn't be read (they come in plain)
 
     @property
     def kind(self) -> str:
@@ -489,7 +493,30 @@ def read_layers(folder) -> list[GdbLayer]:
             attrs = {f: fdata[j][k] for j, f in enumerate(fields)}
             lay.features.append(Feature(int(fids[k]) if fids is not None else k, attrs, sh))
         out.append(lay)
+    _paint(folder, out)
     return out
+
+
+def _paint(folder, layers):
+    """Give the 3D shapes that wear pictures or colours what they wear (read from the table files: GDAL leaves it out).
+    Their own reading of the shape replaces GDAL's (the same corners), so the triangles and pictures agree."""
+    from . import gdb_textures
+
+    by_name = {lay.name: lay for lay in layers}
+    try:
+        found, unread = gdb_textures.read_painted(folder, layers)
+    except Exception:  # pictures are a bonus: the shapes still come in
+        return
+    feats = {(lay.name, f.fid): f for lay in layers for f in lay.features}
+    for key, p in found.items():
+        f = feats.get(key)
+        if f is None:
+            continue
+        f.painted = p
+        f.shapes.polys, f.shapes.tris, f.shapes.solid = [], [p.tris], True
+    for lname, n in unread.items():
+        if lname in by_name:
+            by_name[lname].unpainted = n
 
 
 # ---------------------------------------------------------------- fields

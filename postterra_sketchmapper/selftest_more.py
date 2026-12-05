@@ -1073,6 +1073,211 @@ def check_khubaib_says_hi_in_a_new_design(win, files):
     _settle()
 
 
+def check_the_camera_and_keys_work_like_sketchup(win, files):
+    """SketchUp's keys (and no key on two commands, where neither would work); the wheel zooming at the mouse with
+    no limit, through a building and far out, in 3D and in a plan; the middle button orbiting about the point under
+    the mouse with a level horizon, Shift+middle panning, a middle double click centring; Orbit / Pan / Zoom Window
+    as tools; Esc cancelling and staying in the tool; Line on open ground drawing a new building."""
+    import numpy as np
+    from PySide6 import QtCore, QtGui, QtWidgets
+    from shapely.geometry import box
+
+    if win.is_presenting:
+        win.leave_present()
+    win.new_scene()
+    win.set_view_count(1)
+    prj = win.project
+    b = prj.add_building(box(0, 0, 20, 10), 8.0, base_z=0.0)
+    win._after_model_change(select=[])
+    win.set_mode("select")
+    win.reset_view()
+    _settle()
+    it, iren = win.plotter.interactor, win.plotter.iren.interactor
+    ren = win.plotter.renderer
+    cam = ren.GetActiveCamera()
+    w, h = ren.GetSize()
+
+    # the keys: SketchUp's defaults, none of them on two commands
+    sketchup = {"select": "Space", "line": "L", "rect": "R", "circle": "C", "curve": "A", "pushpull": "P",
+                "offset": "F", "movebld": "M", "rotatebld": "Q", "scalebld": "S", "eraser": "E", "paint": "B",
+                "tape": "T", "orbit": "O", "pan": "H", "zoom": "Z"}
+    for mode, key in sketchup.items():
+        got = win.tool_actions[mode].shortcut().toString()
+        assert got == key, f"{mode} is on {got!r}, not on SketchUp's {key}"
+    for act, key in ((win.zoom_extents_act, "Shift+Z"), (win.back_edges_act, "K"), (win.make_component_act, "G"),
+                     (win.select_all_act, "Ctrl+A"), (win.select_none_act, "Ctrl+T"), (win.escape_act, "Esc")):
+        assert act.shortcut().toString() == key, f"{act.text()} is on {act.shortcut().toString()!r}, not {key}"
+    owners = {}
+    for a in win.findChildren(QtGui.QAction):
+        if a is win.present_esc_act:  # only on while presenting, when Esc's other command is off
+            continue
+        for k in a.shortcuts():
+            owners.setdefault(k.toString(), []).append(a.text())
+    twice = {k: v for k, v in owners.items() if len(v) > 1}
+    assert not twice, f"keys on two commands, so neither works: {twice}"
+
+    def project(p):
+        ren.SetWorldPoint(*map(float, p), 1.0)
+        ren.WorldToDisplay()
+        return np.array(ren.GetDisplayPoint()[:2])
+
+    def pixel_on(p):
+        """The display pixel of world point *p*, as a wheel event there would give it."""
+        x, y = project(p)
+        return win._qt_to_display(QtCore.QPointF(win._display_to_qt(x, y)))
+
+    def wheel(x, y, notches=1):
+        pos = QtCore.QPointF(win._display_to_qt(x, y))
+        e = QtGui.QWheelEvent(pos, QtCore.QPointF(it.mapToGlobal(pos.toPoint())), QtCore.QPoint(0, 0),
+                              QtCore.QPoint(0, int(round(120 * notches))), QtCore.Qt.NoButton, QtCore.Qt.NoModifier,
+                              QtCore.Qt.NoScrollPhase, False)
+        QtWidgets.QApplication.sendEvent(it, e)
+
+    # the wheel zooms towards what is under the mouse, which stays under the mouse
+    x, y = pixel_on((15.0, 7.0, 8.0))  # on the roof, off the middle of the view
+    target = win._nav_point(ren, x, y)
+    assert -0.05 <= target[0] <= 20.05 and -0.05 <= target[1] <= 10.05 and -0.05 <= target[2] <= 8.05, \
+        f"the point under the mouse {target} is not on the building"
+    c0 = np.array(cam.GetPosition())
+    d0 = np.linalg.norm(target - c0)
+    wheel(x, y)
+    d1 = np.linalg.norm(target - np.array(cam.GetPosition()))
+    assert abs(d1 / d0 - 0.8) < 0.02, f"one notch went {1 - d1 / d0:.0%} of the way, not a fifth"
+    assert np.linalg.norm(project(target) - (x, y)) < 2.5, "the point under the mouse moved away from the mouse"
+    # ... with no limit: on through the roof, the floor and the ground
+    u = (target - c0) / d0
+    last = float(np.dot(np.array(cam.GetPosition()) - c0, u))
+    for _ in range(80):
+        wheel(x, y)
+        now = float(np.dot(np.array(cam.GetPosition()) - c0, u))
+        assert now > last, "a wheel notch did not move in: the zoom stuck"
+        last = now
+    assert last > d0 + 0.2, f"the zoom stopped {d0 - last:.2f} m short of the roof instead of going through"
+    # ... and out without an end
+    win.reset_view()
+    _settle()
+    mid = np.array([10.0, 5.0, 4.0])
+    far0 = np.linalg.norm(np.array(cam.GetPosition()) - mid)
+    x, y = pixel_on(mid)
+    for _ in range(40):
+        wheel(x, y, -1)
+    far = np.linalg.norm(np.array(cam.GetPosition()) - mid)
+    assert far > 1000 * far0, f"zooming out stopped at {far / far0:.0f} times as far"
+    win.reset_view()
+    _settle()
+
+    # a plan zooms about the mouse too
+    win._set_view_kind(win.main_view, "Top")
+    _settle()
+    corner = np.array([18.0, 8.0, 8.0])
+    x, y = pixel_on(corner)
+    scale0 = cam.GetParallelScale()
+    for _ in range(3):
+        wheel(x, y)
+    assert abs(cam.GetParallelScale() / scale0 - 0.8 ** 3) < 1e-6, "the plan did not zoom by the notches"
+    assert np.linalg.norm(project(corner) - (x, y)) < 2.5, "the plan's point under the mouse moved away from it"
+    win._set_view_kind(win.main_view, "3D")
+    _settle()
+
+    def drag(button, start, end, shift=0, repeat=0):
+        press, release = {"left": ("LeftButtonPressEvent", "LeftButtonReleaseEvent"),
+                          "middle": ("MiddleButtonPressEvent", "MiddleButtonReleaseEvent")}[button]
+        iren.SetEventInformation(int(start[0]), int(start[1]), 0, shift, "\0", repeat, None)
+        iren.InvokeEvent(press)
+        if end is not None:
+            iren.SetEventInformation(int(end[0]), int(end[1]), 0, shift, "\0", 0, None)
+            iren.InvokeEvent("MouseMoveEvent")
+        iren.SetEventInformation(int((end or start)[0]), int((end or start)[1]), 0, shift, "\0", 0, None)
+        iren.InvokeEvent(release)
+        _settle(30)
+
+    def level():
+        dop = np.array(cam.GetDirectionOfProjection())
+        return abs(np.cross(dop, cam.GetViewUp())[2]) < 1e-6
+
+    # the middle button orbits about the point it is pressed on, keeping the horizon level
+    x, y = pixel_on((5.0, 3.0, 8.0))
+    pivot = win._nav_point(ren, x, y)
+    r0 = np.linalg.norm(np.array(cam.GetPosition()) - pivot)
+    dir0 = np.array(cam.GetDirectionOfProjection())
+    drag("middle", (x, y), (x + 150, y - 60))
+    dir1 = np.array(cam.GetDirectionOfProjection())
+    assert abs(np.linalg.norm(np.array(cam.GetPosition()) - pivot) - r0) < 1e-6 * max(r0, 1.0), \
+        "the orbit did not go round the point under the mouse"
+    assert level(), "the orbit tipped the horizon"
+    turned = np.degrees(np.arctan2(dir0[0] * dir1[1] - dir0[1] * dir1[0], dir0[0] * dir1[0] + dir0[1] * dir1[1]))
+    assert abs(abs(turned) - 150 * 200.0 / w) < 1.0, f"the orbit turned {turned:.1f} degrees"
+    # Shift+middle pans: what is under the mouse follows it
+    x, y = pixel_on((10.0, 5.0, 8.0))
+    p = win._nav_point(ren, x, y)
+    drag("middle", (x, y), (x + 80, y + 50), shift=1)
+    assert np.linalg.norm(project(p) - (x + 80, y + 50)) < 2.5, "the pan did not keep the point under the mouse"
+    # a double click with the middle button centres the view there
+    x, y = pixel_on((2.0, 2.0, 8.0))
+    p = win._nav_point(ren, x, y)
+    drag("middle", (x, y), None, repeat=1)
+    assert np.linalg.norm(project(p) - (w / 2.0, h / 2.0)) < 2.5, "the double click did not centre the view"
+
+    # Orbit as a tool: the left button orbits, and a click selects nothing
+    win.reset_view()
+    _settle()
+    QTest.keyClick(it, QtCore.Qt.Key_O)
+    assert win.click_mode == "orbit" and it.cursor().shape() == QtCore.Qt.SizeAllCursor, "O is not Orbit"
+    x, y = pixel_on((10.0, 5.0, 8.0))
+    dir0 = np.array(cam.GetDirectionOfProjection())
+    drag("left", (x, y), (x - 100, y))
+    assert np.linalg.norm(np.array(cam.GetDirectionOfProjection()) - dir0) > 0.05 and level(), "Orbit did not orbit"
+    drag("left", (x, y), None)
+    assert not win._selected_building_ids(), "a click with Orbit selected the building"
+    # Zoom Window: the box's middle comes to the middle of the view, nearer
+    QTest.keyClick(it, QtCore.Qt.Key_W, QtCore.Qt.ControlModifier | QtCore.Qt.ShiftModifier)
+    assert win.click_mode == "zoomwin", "Ctrl+Shift+W is not Zoom Window"
+    x, y = pixel_on((4.0, 4.0, 8.0))
+    p = win._nav_point(ren, x, y)
+    far = np.linalg.norm(np.array(cam.GetPosition()) - p)
+    drag("left", (x - 40, y - 30), (x + 40, y + 30))
+    assert np.linalg.norm(project(p) - (w / 2.0, h / 2.0)) < 3.0, "Zoom Window did not centre the box"
+    assert np.linalg.norm(np.array(cam.GetPosition()) - p) < 0.3 * far, "Zoom Window did not zoom in"
+    QTest.keyClick(it, QtCore.Qt.Key_Z, QtCore.Qt.ShiftModifier)  # Zoom Extents
+    _settle()
+    x, y = pixel_on((10.0, 5.0, 4.0))
+    assert 0 < x < w and 0 < y < h, "Shift+Z did not bring the model back into view"
+
+    # the keys reach the tools from the 3D view
+    for key, mode in ((QtCore.Qt.Key_Space, "select"), (QtCore.Qt.Key_L, "line"), (QtCore.Qt.Key_P, "pushpull"),
+                      (QtCore.Qt.Key_H, "pan"), (QtCore.Qt.Key_Z, "zoom"), (QtCore.Qt.Key_Space, "select")):
+        QTest.keyClick(it, key)
+        assert win.click_mode == mode, f"{QtGui.QKeySequence(key).toString()} gave {win.click_mode}, not {mode}"
+    QTest.keyClick(it, QtCore.Qt.Key_K)
+    assert win.face_style == "xray", "K did not show the back edges"
+    QTest.keyClick(it, QtCore.Qt.Key_K)
+    assert win.face_style != "xray", "K again did not hide the back edges"
+    QTest.keyClick(it, QtCore.Qt.Key_A, QtCore.Qt.ControlModifier)
+    assert win._selected_building_ids() == [b.id], "Ctrl+A did not select everything"
+    QTest.keyClick(it, QtCore.Qt.Key_T, QtCore.Qt.ControlModifier)
+    assert not win._selected_building_ids(), "Ctrl+T did not select nothing"
+
+    # Esc cancels and stays in the tool; again, back to Select
+    ground = (int(w * 0.1), int(h * 0.1))  # open ground in the lower left of the view
+    assert win._model_hit(*ground) is None and win._ground_point(*ground) is not None, "no open ground there"
+    win.set_mode("rect")
+    win.click_at(*ground)
+    assert len(win._draw_pts) == 1, "the rectangle did not start"
+    QTest.keyClick(it, QtCore.Qt.Key_Escape)
+    assert win.click_mode == "rect" and not win._draw_pts, "Esc did not cancel the rectangle and stay in it"
+    QTest.keyClick(it, QtCore.Qt.Key_Escape)
+    assert win.click_mode == "select", "Esc with nothing going on did not go back to Select"
+    # Line on open ground draws a new building, as SketchUp's Line does
+    win.set_mode("line")
+    win.click_at(*ground)
+    assert win.click_mode == "poly" and len(win._draw_pts) == 1, "Line on the ground did not start a building"
+    win.escape_pressed()
+    win.escape_pressed()
+    assert win.click_mode == "select" and not win._draw_pts
+    win.reset_view()
+    _settle()
+
+
 CHECKS = (
     check_sticker_edits_redraw_the_plan_chip_and_wall_bar,
     check_opening_a_file_forgets_the_chosen_wall,
@@ -1095,6 +1300,7 @@ CHECKS = (
     check_facade_from_photos,
     check_a_file_geodatabase_goes_out_and_comes_back_in,
     check_khubaib_says_hi_in_a_new_design,
+    check_the_camera_and_keys_work_like_sketchup,
 )
 
 

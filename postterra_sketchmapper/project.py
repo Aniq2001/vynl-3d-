@@ -206,6 +206,16 @@ def _copy_model(m: ModelObject) -> ModelObject:
     return replace(m, matrix=np.array(m.matrix, float), parts=list(m.parts))  # parts arrays are shared
 
 
+def _free_name(taken: set, stem: str, ext: str) -> str:
+    """stem + ext, or stem_2 + ext ... when a file of that name was written already (a component's own model
+    can have the id of a model in the scene drawn from other parts, e.g. a copy painted on its own)."""
+    name, k = stem + ext, 2
+    while name in taken:
+        name, k = f"{stem}_{k}{ext}", k + 1
+    taken.add(name)
+    return name
+
+
 # ---------------------------------------------------------------------- transforms (4x4, world)
 def _num(value, what: str = "number") -> float:
     try:
@@ -1840,11 +1850,12 @@ class Project(GroupOps):
 
             doc["stickers"] = [sticker_row(st) for st in self.stickers]
             geometry, images = {}, {}  # copies share their parts: geometry and images are written once
+            taken = set()  # model file names written
 
             def model_row(m):
                 key = tuple(id(p) for p in m.parts)
                 if key not in geometry:
-                    fn = f"models/model_{m.id}.npz"
+                    fn = _free_name(taken, f"models/model_{m.id}", ".npz")
                     arrays, parts = {}, []
                     for i, p in enumerate(m.parts):
                         arrays[f"v{i}"] = np.asarray(p.vertices, float)
@@ -1854,7 +1865,7 @@ class Project(GroupOps):
                         img = None
                         if p.image is not None:
                             if id(p.image) not in images:
-                                images[id(p.image)] = f"models/model_{m.id}_part{i}.png"
+                                images[id(p.image)] = _free_name(taken, f"models/model_{m.id}_part{i}", ".png")
                                 z.writestr(images[id(p.image)], _png_bytes(np.asarray(p.image, np.uint8)))
                             img = images[id(p.image)]
                         parts.append({"name": p.name, "color": None if p.color is None else list(p.color),

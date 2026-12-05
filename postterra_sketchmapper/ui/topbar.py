@@ -156,7 +156,8 @@ class TopBar(QtWidgets.QWidget):
         self.mode_seg = Segmented(["Design", "Present"])
         self.mode_seg.setToolTip("Present: show the design to a customer (F5)")
         self.mode_seg.changed.connect(lambda i: self.presentToggled.emit(i == 1))
-        self.theme_btn = QtWidgets.QToolButton(toolTip="Switch between light and dark")
+        self.theme_btn = QtWidgets.QToolButton(toolTip="Themes: pick a theme or make your own")
+        self.theme_btn.setObjectName("ThemeButton")
         self.theme_btn.setIconSize(QtCore.QSize(20, 20))
         self.theme_btn.clicked.connect(self.themeToggled.emit)
         self.export_btn = QtWidgets.QPushButton("Export")
@@ -226,9 +227,9 @@ class TopBar(QtWidgets.QWidget):
         self.menu_btn.setIcon(th.icon("menu-2", p["text"]))
         self._undo.setIcon(th.icon("arrow-back-up", p["text"]))
         self._redo.setIcon(th.icon("arrow-forward-up", p["text"]))
-        self.theme_btn.setIcon(th.icon("sun" if theme_name == "dark" else "moon", p["text"]))
+        self.theme_btn.setIcon(th.icon("palette", p["text"]))
         if self.theme_btn.icon().isNull():
-            self.theme_btn.setText("Light" if theme_name == "dark" else "Dark")
+            self.theme_btn.setText("Theme")
         self.export_btn.setIcon(th.icon("download", "#ffffff", 16))
         self.step_bar.set_palette(p)
         for act, name in zip(getattr(self, "_panel_acts", ()), ("layout-sidebar", "layout-sidebar-right")):

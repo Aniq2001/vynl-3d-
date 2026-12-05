@@ -35,7 +35,7 @@ from .library import StickerLibrary
 from .plan import plan_geometry, scale_bar_length
 from .steps import STEPS, buildings_summary, done_steps
 from .texturing import PRESETS, load_image, preset_texture, text_image
-from .ui import motion, store
+from .ui import appearance, motion, store
 from .ui import theme as th
 from .ui.library_panel import LibraryPanel
 from .ui.redraw import one_redraw
@@ -428,7 +428,8 @@ class MainWindow(ComponentTools, NavigationTools, TrayPanels, SketchTools, CadTo
         self.highlight_actor = None
         self._custom_texture = None
         self._sticker_timer = QtCore.QTimer(self, singleShot=True, interval=150, timeout=self._apply_sticker_edits)
-        self.theme_name = store.theme()
+        self._start_theme = appearance.load_active()  # the theme the app was left in (ui/appearance.py)
+        self.theme_name = self._start_theme.base
         self.view_style = th.view_style(self.theme_name)
         self._step_key = None  # what the step bar shows now (redrawn only when it changes)
         self.step_hints = {}  # step index -> HintCard on that step's page
@@ -511,7 +512,7 @@ class MainWindow(ComponentTools, NavigationTools, TrayPanels, SketchTools, CadTo
         self._init_map_paint()  # the Paint Bucket's map materials and Roofs from the map
         self._init_tray()
         self._init_panel_layout()
-        self.set_theme(self.theme_name)
+        self.apply_ui_theme(self._start_theme)
 
     def _quiet_auto_render(self):
         """PyVista redraws the 3D view five times a second, in case something changed without asking for a redraw.
@@ -813,13 +814,18 @@ class MainWindow(ComponentTools, NavigationTools, TrayPanels, SketchTools, CadTo
         r.SetBackground2(*QtGui.QColor(vs.bg_top).getRgbF()[:3])
 
     def set_theme(self, name):
-        """Switch the whole window, and the 3D views, between the light and the dark look."""
-        name = "dark" if name == "dark" else "light"
+        """Switch the whole window, and the 3D views, to the Light or the Dark preset theme."""
+        self.apply_ui_theme(appearance.preset("dark" if name == "dark" else "light"))
+
+    def apply_ui_theme(self, theme):
+        """Dress the window in *theme* (an appearance.Theme: a preset or an own theme) and start with it next time.
+        The theme dresses the UI only: the 3D views follow its base, light or dark, as they always did."""
+        name = theme.base
         self.theme_name = name
         self.view_style = vs = th.view_style(name)
         app = QtWidgets.QApplication.instance()
         if app is not None:
-            th.apply_theme(app, name)
+            th.apply(app, theme)
         self.plotter.set_background(vs.bg, top=vs.bg_top)
         if self.is_presenting:
             self.plotter.set_background(vs.sky_bottom, top=vs.sky_top)
@@ -835,12 +841,29 @@ class MainWindow(ComponentTools, NavigationTools, TrayPanels, SketchTools, CadTo
         self.library_panel.retint(name)
         self.view_bar_widget.retint(name)
         self._style_chip()
+        self.glass.restyle()  # the cards' glass: its style, blur and roundness may have changed
+        appearance.save_active(theme)
         store.set_theme(name)
         self.update()  # the backdrop behind the glass
         for patch in self.view_corners.patches:
             patch.update()
         self.render_ground(render=False)
         self.render_outlines()
+
+    def show_theme_picker(self):
+        """The theme picker under the top bar's theme button: every theme as a swatch, and Customize theme…."""
+        from .ui.theme_picker import ThemePicker
+
+        btn = self.top_bar.theme_btn
+        picker = ThemePicker(self, th.active())
+        picker.chosen.connect(self.apply_ui_theme)
+        picker.studioWanted.connect(self.open_theme_studio)
+        picker.aboutToHide.connect(picker.deleteLater)
+        self._theme_picker = picker
+        picker.popup(btn.mapToGlobal(QtCore.QPoint(btn.width() - picker.sizeHint().width(), btn.height() + 4)))
+
+    def open_theme_studio(self):
+        """The Theme studio: make and keep own themes (one window; shown again if it is open)."""
 
     # ------------------------------------------------------------------ setup
     def _setup_plotter(self):
@@ -1458,7 +1481,7 @@ class MainWindow(ComponentTools, NavigationTools, TrayPanels, SketchTools, CadTo
         self.top_bar_holder = tb
         self.top_bar.step_bar.stepClicked.connect(self._show_step)
         self.top_bar.exportClicked.connect(lambda: self._show_step(3))
-        self.top_bar.themeToggled.connect(lambda: self.set_theme("light" if self.theme_name == "dark" else "dark"))
+        self.top_bar.themeToggled.connect(self.show_theme_picker)
         self.tabs.currentChanged.connect(lambda *_: self.refresh_steps())
         self.tabs.currentChanged.connect(lambda *_: motion.fade_in(self.tabs.currentWidget(), rise=8))
         self.top_bar.set_file_name("No file open")
@@ -1551,6 +1574,7 @@ class MainWindow(ComponentTools, NavigationTools, TrayPanels, SketchTools, CadTo
             views.addAction(act)
             self.view_count_actions[n] = act
         self.view_count_actions[1].setChecked(True)
+        m.addAction("Theme studio… (colours, glass, corners, font, Christmas)", self.open_theme_studio)
         panels = m.addMenu("Panels")
         self.scene_side_actions, self.workflow_side_actions = {}, {}
         for dock, title, acts in ((self.scene_dock, "Scene tree", self.scene_side_actions),
@@ -4789,13 +4813,32 @@ def setup_app_icon(app) -> None:
         app.setWindowIcon(QtGui.QIcon(str(APP_ICON)))
 
 
+def _selftest_themes(win) -> None:
+    """Every preset theme dresses the window while the 3D view keeps its light / dark colours; the picker opens."""
+    from .ui import appearance as ap
+
+    for pid in ap.PRESET_ORDER:
+        t = ap.preset(pid)
+        win.apply_ui_theme(t)
+        assert th.palette()["accent"] == t.accent and th.active() == t, pid
+        bg = QtGui.QColor.fromRgbF(*win.plotter.renderer.GetBackground()).name()
+        assert bg == th.view_style(t.base).bg, (pid, bg)
+    win.show_theme_picker()
+    QtWidgets.QApplication.processEvents()
+    picker = win._theme_picker
+    assert picker.isVisible() and picker.findChild(QtWidgets.QToolButton, "swatch:Christmas") is not None
+    picker.close()
+    win.apply_ui_theme(ap.preset("light"))
+    print("themes: 8 presets applied, picker OK")
+
+
 def selftest(screenshot: str) -> int:
     """Drive the whole workflow on demo data and save a screenshot (used for verification)."""
     os.environ["POSTTERRA_HOME"] = str(Path(tempfile.mkdtemp(prefix="postterra_home_")))  # keep the user's settings
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication(sys.argv)
     setup_app_icon(app)
     assert not app.windowIcon().isNull(), "the app icon did not load"
-    th.apply_theme(app, store.theme())
+    th.apply(app, appearance.load_active())
     win = MainWindow()
     win.synchronous = True
     win.show()
@@ -5096,6 +5139,7 @@ def selftest(screenshot: str) -> int:
     assert bg == th.view_style("light").bg, bg
     assert not win.top_bar.step_bar.isVisible(), "the step bar shows in the top bar"
     print("frame: top bar (no step bar), tool rail and light / dark theme OK")
+    _selftest_themes(win)
 
     shot = Path(screenshot)
     win.new_scene()
@@ -5630,7 +5674,7 @@ def main(argv=None) -> int:
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication(argv)
     app.setApplicationName(APP_NAME)
     setup_app_icon(app)
-    th.apply_theme(app, store.theme())
+    th.apply(app, appearance.load_active())
     win = MainWindow()
     win.showMaximized()  # opens filling the screen (the title bar and taskbar stay); F5 Present goes full screen
     win.new_scene()  # a modeller starts with an empty scene to draw in

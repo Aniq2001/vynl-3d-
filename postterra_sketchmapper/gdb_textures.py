@@ -38,6 +38,7 @@ HAS_Z, HAS_M, HAS_CURVES, HAS_NORMALS, HAS_TEXTURES, HAS_MATERIALS = (
     0x80000000, 0x40000000, 0x20000000, 0x08000000, 0x04000000, 0x01000000)
 CHUNK = 1 << 20  # variable-length numbers decoded at a time (bounds the memory a huge shape takes)
 PALETTE_CELL = 4  # pixels a side of each colour in a picture of colours (many plain colours on one model)
+MAX_UV = 1e5  # texture coordinates further out than this are broken (tiled walls go to a few thousand)
 
 
 # ---------------------------------------------------------------- numbers
@@ -480,8 +481,10 @@ def painted(blob: bytes, geom: GeomField, cache: dict) -> Painted | None:
         i += ntex * dim * 4
         at = 0
         for p in range(nparts):
-            if tc[p] == counts[p] and tc[p]:
-                uv[starts[p]:starts[p] + counts[p]] = coords[at:at + tc[p]]
+            got = coords[at:at + tc[p]]
+            # (a picture repeats past 0..1, as tiled walls do; numbers past MAX_UV are taken as broken)
+            if tc[p] == counts[p] and tc[p] and np.isfinite(got).all() and np.abs(got).max() <= MAX_UV:
+                uv[starts[p]:starts[p] + counts[p]] = got
                 textured[p] = True
             at += int(tc[p])
         uv[:, 1] = 1.0 - uv[:, 1]  # the file counts v down from the picture's top

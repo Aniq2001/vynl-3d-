@@ -1,0 +1,490 @@
+"""Moving round the model as in SketchUp, and SketchUp's keys for it.
+
+* The mouse wheel zooms towards what is under the mouse, with no limit. Each notch goes a fifth of the way to the
+  surface there: it slows near a face but never sticks, and once at the face it carries on through it to what is
+  behind (or on into the sky). Zooming out has no end either. Plan and other flat views zoom about the mouse too.
+* The middle button orbits about the point it is pressed on, keeping the horizon level; Shift+middle pans, so the
+  point under the mouse stays under the mouse; a double click with the middle button centres the view on that point.
+  Dragging with the right button zooms (up: in).
+* Left-dragging where no tool takes the mouse still orbits (Shift pans), with the same level-horizon orbit.
+* Orbit (O), Pan (H), Zoom (Z) and Zoom Window (Ctrl+Shift+W) are tools of their own, as in SketchUp; Zoom Extents
+  (Shift+Z) fits everything. K shows the edges behind faces (X-ray), Ctrl+A / Ctrl+T select all / nothing, Shift+S
+  searches the commands.
+* Esc stops what the tool is in the middle of and stays in the tool, as in SketchUp. With nothing going on it goes
+  back to Select, and in Select it closes the group or component being edited.
+
+The camera moves are plain functions of a vtkCamera (zoom_camera, orbit_camera, pan_camera, centre_camera,
+zoom_window_camera), so they are tested without a window. NavigationTools is mixed into MainWindow (gui.py)."""
+from __future__ import annotations
+
+import math
+import time
+
+import numpy as np
+from PySide6 import QtCore, QtGui, QtWidgets
+from PySide6.QtCore import Qt
+
+ZOOM_STEP = 0.2  # a wheel notch goes this part of the way to what is under the mouse
+ORBIT_DEGREES = 200.0  # a drag across the whole view turns it this far (as the old camera control did)
+DRAG_ZOOM_PX = 25.0  # a zoom drag (Zoom tool, right button) of this many pixels is one wheel notch
+MAX_PITCH = 89.5  # degrees: the orbit stops just short of looking straight up or down, so the horizon stays level
+MIN_SCALE, MAX_SCALE = 1e-3, 1e7  # half the height of a flat (parallel) view, in metres
+REUSE_PX = 3  # wheel notches this close to the last one zoom on to the same point without looking again
+REUSE_SECONDS = 0.8
+CAMERA_MODES = ("orbit", "pan", "zoom", "zoomwin")
+CAMERA_CURSORS = {"orbit": Qt.SizeAllCursor, "pan": Qt.OpenHandCursor, "zoom": Qt.SizeVerCursor,
+                  "zoomwin": Qt.CrossCursor}
+_EARLY, _LATE = 20.0, 5.0  # observer priorities: before the tools (10), and after them
+
+
+def _unit(v):
+    v = np.asarray(v, float)
+    n = float(np.linalg.norm(v))
+    return v / n if n > 1e-12 else v
+
+
+def _rotate(v, axis, angle):
+    """*v* turned by *angle* (radians) about the unit *axis* (Rodrigues)."""
+    k = _unit(axis)
+    v = np.asarray(v, float)
+    c, s = math.cos(angle), math.sin(angle)
+    return v * c + np.cross(k, v) * s + k * float(np.dot(k, v)) * (1.0 - c)
+
+
+def _frame(cam):
+    """(position, focal point, direction of view, screen right, screen up) of a vtkCamera."""
+    c = np.array(cam.GetPosition(), float)
+    f = np.array(cam.GetFocalPoint(), float)
+    dop = _unit(f - c)
+    right = _unit(np.cross(dop, cam.GetViewUp()))
+    return c, f, dop, right, np.cross(right, dop)
+
+
+def _place(cam, c, f):
+    cam.SetPosition(*map(float, c))
+    cam.SetFocalPoint(*map(float, f))
+
+
+def zoom_camera(cam, target, notches: float, floor: float, step: float = ZOOM_STEP) -> float:
+    """Zoom *cam* towards the world point *target* (notches > 0) or away from it (< 0), keeping it on the same pixel.
+
+    A perspective camera moves along its line to the target by *step* of the distance per notch, but never by less
+    than *step* x *floor*: near a face it slows, then goes through. A flat view changes its scale. The direction of
+    view does not change; the focal point is put at the target's depth (at least *floor* ahead), so orbiting the
+    old way and fitting still work. Returns how far ahead the target is now (negative once passed)."""
+    factor = (1.0 - step) ** float(notches)
+    c, f, dop, _r, _u = _frame(cam)
+    p = np.asarray(target, float)
+    if cam.GetParallelProjection():
+        old = cam.GetParallelScale()
+        scale = min(max(old * factor, MIN_SCALE), MAX_SCALE)
+        off = (p - f) - float(np.dot(p - f, dop)) * dop  # the target's offset from the middle of the view
+        move = off * (1.0 - scale / old)
+        cam.SetParallelScale(scale)
+        _place(cam, c + move, f + move)
+        return float(np.dot(p - c, dop))
+    v = p - c
+    d = float(np.linalg.norm(v))
+    u = v / d if d > 1e-12 else dop
+    travel = (1.0 - factor) * max(d, floor)
+    c2 = c + travel * u
+    depth = max(float(np.dot(p - c2, dop)), floor)
+    _place(cam, c2, c2 + depth * dop)
+    return d - travel
+
+
+def orbit_camera(cam, pivot, azimuth: float, elevation: float):
+    """Turn *cam* about *pivot*: *azimuth* degrees round the vertical, then *elevation* degrees up over it (the
+    camera rises, looking further down). The horizon stays level and the view never tips over the top."""
+    z = np.array([0.0, 0.0, 1.0])
+    p = np.asarray(pivot, float)
+    c, f, _dop, _r, _u = _frame(cam)
+    a = math.radians(azimuth)
+    c, f = p + _rotate(c - p, z, a), p + _rotate(f - p, z, a)
+    up = _rotate(np.array(cam.GetViewUp(), float), z, a)
+    dop = _unit(f - c)
+    right = np.cross(dop, z)
+    if np.linalg.norm(right) < 1e-6:  # looking straight down (a plan view): the screen's right
+        right = np.cross(dop, up)
+    right = _unit(right)
+    pitch = math.degrees(math.asin(max(-1.0, min(1.0, float(dop[2])))))
+    e = max(pitch - MAX_PITCH, min(pitch + MAX_PITCH, float(elevation)))  # the new pitch is pitch - e
+    t = math.radians(e)
+    c, f = p + _rotate(c - p, -right, t), p + _rotate(f - p, -right, t)
+    _place(cam, c, f)
+    cam.SetViewUp(0.0, 0.0, 1.0)
+    cam.OrthogonalizeViewUp()
+
+
+def pan_camera(cam, dx: float, dy: float, depth: float, view_px: tuple):
+    """Slide *cam* so that what is *depth* ahead moves *dx*, *dy* pixels with the mouse (y up), in a view of
+    *view_px* = (width, height) pixels."""
+    c, f, _dop, right, up = _frame(cam)
+    w, h = view_px
+    if cam.GetParallelProjection():
+        per_px = 2.0 * cam.GetParallelScale() / max(h, 1)
+    else:
+        span = w if cam.GetUseHorizontalViewAngle() else h
+        per_px = 2.0 * max(depth, 1e-6) * math.tan(math.radians(cam.GetViewAngle()) / 2.0) / max(span, 1)
+    move = -(dx * right + dy * up) * per_px
+    _place(cam, c + move, f + move)
+
+
+def centre_camera(cam, point) -> bool:
+    """Slide *cam* (not turning it) so that *point* is in the middle of the view; False if it is behind."""
+    c, _f, dop, _r, _u = _frame(cam)
+    p = np.asarray(point, float)
+    depth = float(np.dot(p - c, dop))
+    if depth <= 1e-9:
+        return False
+    c2 = c + (p - (c + depth * dop))
+    _place(cam, c2, c2 + depth * dop)
+    return True
+
+
+def zoom_window_camera(cam, point, fraction: float):
+    """Zoom Window: bring *point* to the middle, then zoom in so that a box *fraction* of the view's size fills it."""
+    if not centre_camera(cam, point):
+        return False
+    fraction = min(max(float(fraction), 1e-4), 1.0)
+    if cam.GetParallelProjection():
+        cam.SetParallelScale(min(max(cam.GetParallelScale() * fraction, MIN_SCALE), MAX_SCALE))
+        return True
+    c, _f, dop, _r, _u = _frame(cam)
+    depth = float(np.dot(np.asarray(point, float) - c, dop))
+    c2 = c + dop * depth * (1.0 - fraction)
+    _place(cam, c2, c2 + dop * depth * fraction)
+    return True
+
+
+def _addr(obj) -> str:
+    return obj.GetAddressAsString("vtkObject")
+
+
+class _WheelToZoom(QtCore.QObject):
+    """The wheel over the 3D view: our zoom, not VTK's (which only goes towards the middle and never past it)."""
+
+    def __init__(self, win):
+        super().__init__(win)
+        self.win = win
+
+    def eventFilter(self, obj, e):
+        if e.type() == QtCore.QEvent.Wheel:
+            self.win._wheel(e)
+            return True
+        return False
+
+
+class NavigationTools:
+    """Mixed into MainWindow (see the module docstring)."""
+
+    def _init_navigation(self):
+        self._nav = None  # the camera drag in progress
+        self._wheel_last = None  # the point the last wheel notch zoomed on
+        self._nav_drawn = {}  # renderer -> its camera's modified time when the last frame was drawn
+        self._nav_band = None
+        iren = self.plotter.iren.interactor
+        self._nav_obs = {  # name -> observer tag (an observer stops an event by setting its own abort flag)
+            "left": iren.AddObserver("LeftButtonPressEvent", self._nav_left_early, _EARLY),
+            "left_late": iren.AddObserver("LeftButtonPressEvent", self._nav_left_late, _LATE),
+            "middle": iren.AddObserver("MiddleButtonPressEvent", self._nav_middle, _EARLY),
+            "right": iren.AddObserver("RightButtonPressEvent", self._nav_right, _EARLY),
+            "move": iren.AddObserver("MouseMoveEvent", self._nav_move, _EARLY),
+            "left_up": iren.AddObserver("LeftButtonReleaseEvent", self._nav_release_left, _LATE),
+            "MiddleButtonReleaseEvent": iren.AddObserver("MiddleButtonReleaseEvent", self._nav_release, _EARLY),
+            "RightButtonReleaseEvent": iren.AddObserver("RightButtonReleaseEvent", self._nav_release, _EARLY),
+        }
+        self.plotter.ren_win.AddObserver("EndEvent", self._nav_frame_drawn)
+        self._wheel_filter = _WheelToZoom(self)
+        self.plotter.interactor.installEventFilter(self._wheel_filter)
+        self._nav_actions()
+
+    def _nav_actions(self):
+        """Esc, Zoom Extents, Back edges, Select All / None and the View > Camera menu (the camera tools' own
+        actions are made with the other tools in gui.py)."""
+        def action(text, keys, slot, tip=""):
+            act = QtGui.QAction(text, self, toolTip=tip or text)
+            act.setShortcuts([QtGui.QKeySequence(k) for k in keys])
+            act.triggered.connect(lambda *_: slot())
+            self.addAction(act)
+            return act
+
+        self.escape_act = action("Cancel", ["Esc"], self.escape_pressed,
+                                 "Esc: stop what the tool is doing (again: back to Select)")
+        self.zoom_extents_act = action("Zoom Extents", ["Shift+Z", "Ctrl+Shift+E", "Home"], self.reset_view,
+                                       "Zoom Extents (Shift+Z): fit everything in the view")
+        self.back_edges_act = action("Back Edges (X-ray)", ["K"], self.toggle_back_edges,
+                                     "Back Edges (K): see the edges behind the faces")
+        self.back_edges_act.setCheckable(True)
+        self.select_all_act = action("Select All", ["Ctrl+A"], self.select_all)
+        self.select_none_act = action("Select None", ["Ctrl+T"], self.select_none)
+        view = next((a.menu() for a in self.main_menu.actions()
+                     if a.menu() is not None and a.menu().title().replace("&", "") == "View"), None)
+        if view is not None:
+            cam = QtWidgets.QMenu("Camera", view)
+            for mode in CAMERA_MODES:
+                cam.addAction(self.tool_actions[mode])
+            cam.addAction(self.zoom_extents_act)
+            first = view.actions()[0] if view.actions() else None
+            view.insertMenu(first, cam)
+            view.insertAction(first, self.back_edges_act)
+            view.insertSeparator(first)
+        edit = next((a.menu() for a in self.main_menu.actions()
+                     if a.menu() is not None and a.menu().title().replace("&", "") == "Edit"), None)
+        if edit is not None:
+            edit.addSeparator()
+            edit.addAction(self.select_all_act)
+            edit.addAction(self.select_none_act)
+
+    # ------------------------------------------------------------------ SketchUp's other keys
+    def escape_pressed(self):
+        """Esc, as in SketchUp: stop what the tool is in the middle of and stay in the tool. With nothing going on,
+        back to Select; in Select, close the group or component being edited."""
+        if self.is_presenting:
+            return
+        mode = self.click_mode
+        if (self.command_running or getattr(self, "_placing", None) is not None
+                or getattr(self, "_axes_pick", None) is not None or mode == "shape"):
+            return self.set_mode("select")
+        if mode != "select" and self._tool_busy():
+            self.set_mode(mode)  # choosing the tool again drops what it was doing
+            self.statusBar().showMessage("Cancelled · Esc again goes back to Select")
+            return
+        if mode == "select" and getattr(self, "edit_path", None):
+            self.close_group()
+            self.tool_actions["select"].setChecked(True)
+            return
+        self.set_mode("select")
+
+    def _tool_busy(self) -> bool:
+        """Is the tool in the middle of something (points clicked, a drag held)?"""
+        return bool(getattr(self, "_draw_pts", None) or getattr(self, "_tape_start", None) is not None
+                    or getattr(self, "_face_draw", None) is not None
+                    or getattr(self, "_circle_center", None) is not None or getattr(self, "_drag", None) is not None)
+
+    def toggle_back_edges(self):
+        """K: the edges behind the faces (X-ray), or back to the face style before it."""
+        if self.face_style == "xray":
+            self.set_face_style(getattr(self, "_style_before_xray", "textured"))
+        else:
+            self._style_before_xray = self.face_style
+            self.set_face_style("xray")
+        self.back_edges_act.setChecked(self.face_style == "xray")
+
+    def select_all(self):
+        self._select_everything()
+        self.statusBar().showMessage("Selected everything shown (Ctrl+T selects nothing)")
+
+    def select_none(self):
+        self._set_selection(set(), set())
+        self.statusBar().showMessage("Nothing selected")
+
+    def _nav_mode_changed(self, mode):
+        """set_mode calls this: the camera tools show their own mouse pointer."""
+        it = self.plotter.interactor
+        if mode in CAMERA_CURSORS:
+            it.setCursor(CAMERA_CURSORS[mode])
+        elif it.cursor().shape() in CAMERA_CURSORS.values() or it.cursor().shape() == Qt.ClosedHandCursor:
+            it.unsetCursor()
+
+    # ------------------------------------------------------------------ what is under the mouse
+    def _nav_frame_drawn(self, *_):
+        for v in self.order:
+            self._nav_drawn[_addr(v.renderer)] = v.renderer.GetActiveCamera().GetMTime()
+
+    def _nav_scene_size(self, ren) -> float:
+        b = ren.ComputeVisiblePropBounds()
+        if b[0] > b[1]:
+            return 10.0
+        return float(np.linalg.norm([b[1] - b[0], b[3] - b[2], b[5] - b[4]])) or 10.0
+
+    def _nav_floor(self, ren) -> float:
+        """The smallest zoom distance: zoom steps never get shorter than a fifth of it, so a face is passed."""
+        return min(max(0.001 * self._nav_scene_size(ren), 0.05), 1.0)
+
+    def _nav_point(self, ren, x, y):
+        """The world point under display point (x, y): the drawn surface or scan point there (from the depth of the
+        last frame), else the ground ahead, else a point straight ahead at the usual distance."""
+        cam = ren.GetActiveCamera()
+        if self._nav_drawn.get(_addr(ren)) != cam.GetMTime():  # the last frame is of another camera: draw one
+            self.plotter.ren_win.Render()
+        z = ren.GetZ(int(x), int(y))
+        if z < 1.0 - 1e-6:
+            ren.SetDisplayPoint(float(x), float(y), z)
+            ren.DisplayToWorld()
+            w = ren.GetWorldPoint()
+            if abs(w[3]) > 1e-12:
+                return np.array(w[:3], float) / w[3]
+        pts = []
+        for depth in (0.0, 1.0):
+            ren.SetDisplayPoint(float(x), float(y), depth)
+            ren.DisplayToWorld()
+            w = ren.GetWorldPoint()
+            pts.append(np.array(w[:3], float) / (w[3] or 1.0))
+        o, u = pts[0], _unit(pts[1] - pts[0])
+        c, f, dop, _r, _u = _frame(cam)
+        if cam.GetParallelProjection():
+            return o + u * float(np.dot(f - o, u))
+        ref = max(float(cam.GetDistance()), 0.05 * self._nav_scene_size(ren))
+        if abs(u[2]) > 1e-9:
+            t = (float(self.project.ground_z()) - c[2]) / u[2]
+            if 0 < t < 3.0 * ref:
+                return c + t * u
+        return c + u * ref
+
+    def _nav_done(self, ren, ahead=None):
+        """After a camera move: near and far clipping that fit (close to a face its parts must not be cut away),
+        then draw."""
+        cam = ren.GetActiveCamera()
+        if ahead is not None and not cam.GetParallelProjection():
+            ren.SetNearClippingPlaneTolerance(0.0)  # VTK's own choice first
+            ren.ResetCameraClippingRange()
+            near, far = cam.GetClippingRange()
+            want = 0.5 * max(float(ahead), 1e-3)
+            if want < near and far > 0:
+                ren.SetNearClippingPlaneTolerance(min(max(want / far, 1e-5), 0.001))
+        ren.ResetCameraClippingRange()
+        self.plotter.render()
+
+    def _qt_to_display(self, pos):
+        it = self.plotter.interactor
+        get_ratio = getattr(it, "_getPixelRatio", None)
+        scale = get_ratio() if get_ratio is not None else it.devicePixelRatioF()
+        return int(round(pos.x() * scale)), int(round((it.height() - pos.y() - 1) * scale))
+
+    # ------------------------------------------------------------------ the wheel
+    def _wheel(self, e):
+        notches = e.angleDelta().y() / 120.0
+        if not notches:
+            return
+        x, y = self._qt_to_display(e.position())
+        self.zoom_at(x, y, notches)
+
+    def zoom_at(self, x, y, notches: float):
+        """Zoom the view under display point (x, y) towards what is there (notches > 0) or away (< 0)."""
+        ren = self._renderer_at(x, y)
+        cam = ren.GetActiveCamera()
+        floor = self._nav_floor(ren)
+        last, now = self._wheel_last, time.monotonic()
+        same = (last is not None and last["ren"] == _addr(ren) and abs(last["x"] - x) + abs(last["y"] - y) <= REUSE_PX
+                and now - last["t"] < REUSE_SECONDS and last["mtime"] == cam.GetMTime()
+                and (notches < 0 or last["ahead"] > floor))
+        target = last["point"] if same else self._nav_point(ren, x, y)
+        ahead = zoom_camera(cam, target, notches, floor)
+        self._nav_done(ren, max(ahead, floor))
+        self._wheel_last = {"ren": _addr(ren), "x": x, "y": y, "t": now, "point": target, "ahead": ahead,
+                            "mtime": cam.GetMTime()}
+
+    # ------------------------------------------------------------------ dragging the camera
+    def _nav_begin(self, kind, obj, button):
+        x, y = obj.GetEventPosition()
+        ren = self._renderer_at(x, y)
+        view = self._view_at(x, y)
+        if kind == "orbit" and view is not self.main_view and view.kind != "3D":
+            kind = "pan"  # a plan or elevation keeps its direction
+        cam = ren.GetActiveCamera()
+        pivot = self._nav_point(ren, x, y)
+        c, _f, dop, _r, _u = _frame(cam)
+        w, h = ren.GetSize()
+        self._nav = {"kind": kind, "button": button, "ren": ren, "pivot": pivot, "start": (x, y), "last": (x, y),
+                     "depth": max(float(np.dot(pivot - c, dop)), 1e-3), "size": (w, h)}
+        it = self.plotter.interactor
+        if kind == "pan":
+            self._nav["cursor"] = it.cursor().shape()
+            it.setCursor(Qt.ClosedHandCursor)
+        elif kind == "zoomwin":
+            if self._nav_band is None:
+                self._nav_band = QtWidgets.QRubberBand(QtWidgets.QRubberBand.Rectangle, it)
+            self._nav_band.setGeometry(QtCore.QRect(self._display_to_qt(x, y), QtCore.QSize(1, 1)))
+            self._nav_band.show()
+
+    def _display_to_qt(self, x, y):
+        it = self.plotter.interactor
+        get_ratio = getattr(it, "_getPixelRatio", None)
+        scale = (get_ratio() if get_ratio is not None else it.devicePixelRatioF()) or 1.0
+        return QtCore.QPoint(int(round(x / scale)), int(round(it.height() - 1 - y / scale)))
+
+    def _abort_nav(self, name):
+        """Stop the event from going on to the observers after ours (the tools, the old camera control)."""
+        self.plotter.iren.interactor.GetCommand(self._nav_obs[name]).SetAbortFlag(1)
+
+    def _nav_left_early(self, obj, _event):
+        """The camera tools take the left button before any other tool."""
+        if self.click_mode in CAMERA_MODES and not self.is_presenting:
+            kind = "pan" if self.click_mode == "orbit" and obj.GetShiftKey() else self.click_mode
+            self._nav_begin(kind, obj, "left")
+            self._abort_nav("left")
+
+    def _nav_left_late(self, obj, _event):
+        """A left press that no tool took: orbit (Shift: pan), as before, but with the level-horizon orbit."""
+        if self._nav is None:
+            self._nav_begin("pan" if obj.GetShiftKey() else "orbit", obj, "left")
+        self._abort_nav("left_late")
+
+    def _nav_middle(self, obj, _event):
+        x, y = obj.GetEventPosition()
+        if obj.GetRepeatCount():  # a double click with the middle button: centre the view there
+            ren = self._renderer_at(x, y)
+            if centre_camera(ren.GetActiveCamera(), self._nav_point(ren, x, y)):
+                self._nav_done(ren)
+        else:
+            self._nav_begin("pan" if obj.GetShiftKey() else "orbit", obj, "middle")
+        self._abort_nav("middle")
+
+    def _nav_right(self, obj, _event):
+        self._nav_begin("zoom", obj, "right")
+        self._abort_nav("right")
+
+    def _nav_move(self, obj, _event):
+        nav = self._nav
+        if nav is None:
+            return
+        x, y = obj.GetEventPosition()
+        lx, ly = nav["last"]
+        dx, dy = x - lx, y - ly
+        nav["last"] = (x, y)
+        ren, cam = nav["ren"], nav["ren"].GetActiveCamera()
+        w, h = nav["size"]
+        kind = nav["kind"]
+        if kind == "orbit" and (dx or dy):
+            orbit_camera(cam, nav["pivot"], -dx * ORBIT_DEGREES / max(w, 1), -dy * ORBIT_DEGREES / max(h, 1))
+            self._nav_done(ren)
+        elif kind == "pan" and (dx or dy):
+            pan_camera(cam, dx, dy, nav["depth"], (w, h))
+            self._nav_done(ren)
+        elif kind == "zoom" and dy:
+            floor = self._nav_floor(ren)
+            ahead = zoom_camera(cam, nav["pivot"], dy / DRAG_ZOOM_PX, floor)
+            self._nav_done(ren, max(ahead, floor))
+        elif kind == "zoomwin" and self._nav_band is not None:
+            self._nav_band.setGeometry(QtCore.QRect(self._display_to_qt(*nav["start"]),
+                                                    self._display_to_qt(x, y)).normalized())
+        self._abort_nav("move")
+
+    def _nav_release_left(self, obj, _event):
+        if self._nav is not None and self._nav["button"] == "left":
+            self._nav_end(obj)
+
+    def _nav_release(self, obj, event):
+        if self._nav is not None and self._nav["button"] != "left":
+            self._nav_end(obj)
+        self._abort_nav(event)
+
+    def _nav_end(self, obj):
+        nav, self._nav = self._nav, None
+        it = self.plotter.interactor
+        if nav["kind"] == "pan" and "cursor" in nav:
+            it.setCursor(nav["cursor"]) if nav["cursor"] != Qt.ArrowCursor else it.unsetCursor()
+        if nav["kind"] != "zoomwin":
+            return
+        if self._nav_band is not None:
+            self._nav_band.hide()
+        x, y = obj.GetEventPosition()
+        (sx, sy), (w, h) = nav["start"], nav["size"]
+        bw, bh = abs(x - sx), abs(y - sy)
+        if bw < 6 and bh < 6:  # a click: nothing to zoom to
+            return
+        ren = nav["ren"]
+        point = self._nav_point(ren, (x + sx) / 2.0, (y + sy) / 2.0)
+        if zoom_window_camera(ren.GetActiveCamera(), point, max(bw / max(w, 1), bh / max(h, 1))):
+            self._nav_done(ren, float(np.linalg.norm(point - np.array(ren.GetActiveCamera().GetPosition()))))

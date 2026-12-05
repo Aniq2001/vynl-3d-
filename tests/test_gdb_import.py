@@ -670,3 +670,46 @@ def test_texture_coordinates_without_a_picture_keep_the_material_colour_and_odd_
     many = gdb_textures._varints(np.frombuffer(b"".join(_vi(v) for v in (0, 5, -5, 63, -64, 8191, -10 ** 9)),
                                                np.uint8), 0, 7)[0]
     assert list(many) == [0, 5, -5, 63, -64, 8191, -10 ** 9]
+
+
+def test_a_textured_box_arcgis_pro_wrote_comes_in_with_the_objs_colours():
+    """tests/data/arcgis_textured_gdb.zip: ArcGIS Pro's Import 3D Files of a textured OBJ (made by
+    tests/data/make_arcgis_textured_gdb.py, which says what the box wears). ArcGIS stores each picture upside down with
+    v counted the other way: what matters is the colour each triangle shows, which must be the OBJ's."""
+    zipped = Path(__file__).parent / "data" / "arcgis_textured_gdb.zip"
+    prj = _fresh()
+    res = prj.import_gdb(zipped)
+    assert prj.location.epsg == 32649 and not res.notes
+    (m,) = res.models
+    pics = sorted((p for p in m.parts if p.image is not None), key=lambda p: p.image.shape[1])
+    (plain,) = [p for p in m.parts if p.image is None]
+    assert [p.image.shape[:2] for p in pics] == [(64, 32), (64, 64)] and m.triangles == 14
+    assert plain.color == (204, 51, 51) and len(plain.faces) == 8  # Kd 0.8 0.2 0.2 on the other four faces
+
+    def quad(u, v):
+        u, v = u % 1.0, v % 1.0
+        return {(0, 1): (220, 20, 20), (1, 1): (20, 200, 40), (0, 0): (20, 20, 220), (1, 0): (230, 210, 20)}[
+            (int(u >= 0.5), int(v >= 0.5))]
+
+    def stripes(_u, v):
+        return (120, 60, 20) if int((1.0 - v % 1.0) * 64) // 8 % 2 == 0 else (240, 240, 240)
+
+    x0, y0, z0 = 427927.0, 171946.0, 10.0
+    w = np.array([0.6, 0.3, 0.1])  # a point well inside each triangle (the plate's middles sit on tile edges)
+    seen = 0
+    for part, picture in ((pics[0], stripes), (pics[1], quad)):
+        h, wd = part.image.shape[:2]
+        rel = prj.geo_frame().projected(part.vertices + m.matrix[:3, 3]) - [x0, y0, z0]
+        for f in part.faces:
+            t = rel[f]
+            if np.allclose(t[:, 2], 10):  # the roof
+                want = picture(*(w @ np.column_stack([t[:, 0] / 10, t[:, 1] / 10])))
+            elif t[:, 0].max() < 11:  # the south wall
+                want = picture(*(w @ np.column_stack([t[:, 0] / 10, t[:, 2] / 10])))
+            else:  # the plate, tiled
+                want = picture(*(w @ np.column_stack([(t[:, 0] - 20) / 2, t[:, 1] / 2])))
+            u, v = w @ part.uv[f]
+            got = part.image[int((1.0 - v % 1.0) * h) % h, int(u % 1.0 * wd) % wd]
+            assert _near(got, want, tol=20)
+            seen += 1
+    assert seen == 6

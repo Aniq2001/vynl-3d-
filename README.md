@@ -107,7 +107,7 @@ and a **Next: … →** button; ☰ **Workflow** (or **Alt+1 … Alt+4**) goes s
 | **Shapes** | | Opens the **Shapes** panel (below): ready building shapes to drop in, like Canva's shapes. |
 | **Line** | L | Click an edge of a face, then another edge of the same face: the line splits the face in two (corners and edge middles snap). Clicked on open ground it draws a new building's outline instead, as SketchUp's Line closes into a face (it carries on as Polygon). |
 | **Offset** | F | Click a face, move inwards and click, or type the distance: a copy of the face's outline inside it (a parapet, a frame, a roof light). |
-| **Push/Pull** | P | Drag a roof up/down to change the height, or a wall out/in. On a shaped building (one with its own faces) it pushes or pulls the face you grab: the faces at right angles to it stretch, the others get new side faces; type the distance after the drag to make it exact. |
+| **Push/Pull** | P | Drag a roof up/down to change the height, or a wall out/in. On a shaped building (one with its own faces) it pushes or pulls the face you grab: the faces at right angles to it stretch, the others get new side faces; type the distance after the drag to make it exact (it goes the way you dragged: drag into a wall and type `0.3` for a 0.3 m recess; a minus sign turns it round). |
 | **Move** | M | Drag the selected buildings and models together. Their stickers come along. Grab an edge of a shaped building instead and it moves that edge up or down: a line across a flat roof raised 2 m makes a gable roof. |
 | **Rotate** | Q | Drag around them to turn them (15° steps while Snap is on). |
 | **Scale** | S | Drag away from or towards the middle to resize (0.1 steps while Snap is on). |
@@ -226,7 +226,9 @@ Drawn and automatic buildings can be reshaped face by face. A building gets its 
 * **Line** (L): from one edge of a face to another, it splits the face. Then **Move** (M) the line up for a pitched
   roof, or Push/Pull one part.
 * **Offset** (F): a copy of a face's outline inside it; push the ring down or the middle up for a parapet or a frame.
-* **Push/Pull** (P) any face; **Move** (M) any edge. Type a number after the drag to make it exact.
+* **Push/Pull** (P) any face; **Move** (M) any edge. Type a number after the drag to make it exact: it goes the
+  way you dragged, so a rectangle drawn on a wall, dragged in and `0.25` typed is a 0.25 m deep doorway or window
+  recess. The **Designs** panel does all of this in one click for ready doors and windows.
 * Edits that can't work (pushing a face through the one opposite, a line that doesn't cross the face) say why and
   change nothing. Shaped buildings move, turn, mirror, copy, change height, save and export (OBJ, GLB, SKP, GDB, …)
   with their faces; their plans and 3D outlines follow the real roof. `BLOCK` turns them back into plain blocks.
@@ -262,6 +264,7 @@ folds it away. The card widens by itself when a page needs more room (Components
 |---|---|
 | **Entity Info** | what is selected: name, tag, size, locked, hidden; for a component its definition, glue, cut opening, face camera, and Edit / Explode / Make Unique |
 | **Shapes** | 23 ready building shapes in three groups: *Basic* (square, rectangle, rounded box, triangle, pentagon, hexagon, octagon, star, plus), *Round and curved* (circle, oval, pill, half and quarter circle, round front, bowed front, round courtyard) and *Building plans* (L, U, T, H, courtyard, stepped). Click a tile and the shape follows the mouse as an outline of the block (Ctrl+click places more), then click the ground; or drag the tile onto the 3D view. *Size* (across the longer side), *Turn* and *Height* (the same value as New height) are set at the top; a search box finds a shape by name. The new building is selected, ready for Scale, Move, Push/Pull or Curve. Every shape's walls face outwards (courtyards too). |
+| **Designs** | the design library: stairs, escalators, pillars, doors, windows, roofs and wall designs (see *Designs* below) |
 | **Components** | every definition in the model with how many copies; *Place a copy* (glued to faces as it is set), *Select instances*, edit name and settings, *Purge unused* |
 | **Instructor** | how to use the current tool |
 | **Model library** | 3D models saved on this PC (Import, Sample, Open folder) and a link that opens 3D Warehouse in the browser |
@@ -347,6 +350,34 @@ draw.
   own flat colours, like a cut-out.
 * **☰ Tools › Add Khubaib** puts him (back) into any design, front-left of everything in it (one undo step), and
   **☰ Tools › Khubaib says hi in new designs** turns him off and on (remembered).
+
+## Designs (stairs, doors, windows, roofs, walls)
+
+The **Designs** panel (☰ Tools › Designs, or its stairs icon in the panel tray) is a design library, like
+SketchUp's architecture extensions. Pick a kind, click a tile (each tile is a small drawing of the real design), set
+its sizes under the tiles, then click where it goes. A cyan ghost shows it first; **Ctrl+click** places more,
+**Esc** cancels, and every placement is one undo step.
+
+| Kind | Designs | Click |
+|---|---|---|
+| **Stairs** | straight (with handrails), L-shaped with a landing, spiral | the ground or a floor (*Turn* sets its way) |
+| **Escalators** | escalator (glass balustrades, black handrails, landings), escalator pair (up and down) | the ground or a floor |
+| **Pillars** | round, square, classical column, colonnade (a row under a beam) | the ground or a floor |
+| **Doors** | panel door, double door, glass door, roller shutter | a wall: pushed in, standing on the floor |
+| **Windows** | casement, sliding, louvre, arched, shop window | a wall: pushed in, centred where you click |
+| **Roofs** | gable, hip, shed, pyramid, flat with a parapet | a building |
+| **Walls** | stone, timber cladding, metal panels, ceramic tiles, louvres, plaster with grooves, green wall | a building |
+
+* **Doors and windows are pushed into the wall**: the opening is drawn on the wall and pushed in by *Push in* (a
+  real recess in the building's faces, as Push/Pull would make), and the frame, leaves, glass and sill are put in it.
+  An opening that doesn't fit where you click slides along the wall to the nearest place it fits (10 cm of wall kept
+  round it), or says it's too big. A door stands on a 2 cm threshold, so the floor stays whole.
+* **Roofs** rebuild the building's top over its footprint at the eaves; the walls keep their colours and textures,
+  and doors and windows already pushed into them are cut again. A window sill is never taken for the eaves.
+* **Wall designs** are textures tiled over that one building's walls (its roof keeps its look).
+* Stairs, escalators, pillars, doors and windows are copies of a component named after the design (its sizes are in
+  its attributes), so they select, move, turn, copy, delete, save and export like any component. Every mesh is
+  closed and faces outwards.
 
 ## Present mode
 

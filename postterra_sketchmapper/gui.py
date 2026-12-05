@@ -5568,7 +5568,7 @@ def selftest(screenshot: str) -> int:
     print(f"more checks: {len(selftest_more.CHECKS)} OK (stickers redraw the plan, courtyard, long names, Present, "
           "library, plan walls, layouts, Export, Present glass, glass pills, glass hint chip, DXF import, "
           "Auto 3D model, face tools, menu panel, groups and components, panel tray, curves and shapes, "
-          "facade from photos, GDB in and out, Khubaib says hi, camera and keys like SketchUp)")  # plain text: the Windows console can't print every sign
+          "facade from photos, GDB in and out, Khubaib says hi, camera and keys like SketchUp, designs)")  # plain text: the Windows console can't print every sign
     print(f"outputs in {tmp}")
     win.close()
     return 0

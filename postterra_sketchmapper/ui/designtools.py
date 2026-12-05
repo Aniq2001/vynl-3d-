@@ -130,7 +130,7 @@ class DesignTools:
         lines = [np.column_stack([np.asarray(r.coords)[:, :2], np.full(len(r.coords), z + 0.05)])
                  for r in [b.polygon.exterior, *b.polygon.interiors]]
         c = b.polygon.representative_point()
-        return lines, [c.x, c.y, b.top_z], d.name
+        return lines, [c.x, c.y, b.top_z if b.top_z is not None else b.roof_z], d.name
 
     def _design_mouse_move(self, x, y):
         if self._design() is None:

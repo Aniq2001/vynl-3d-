@@ -794,7 +794,8 @@ def openings_on(prj, bid: int) -> list:
         vals = BY_KEY[key].values(values_from(cd.attributes.get("values", "")))
         o = np.asarray(g.matrix, float)[:3, 3]
         near = min(line.distance(shapely.Point(o[0], o[1])) for line in lines)
-        if near <= vals["depth"] + 0.05 and b.base_z - 0.05 <= o[2] <= b.top_z:
+        top = b.top_z if b.top_z is not None else b.roof_z  # a plain block has no top_z
+        if near <= vals["depth"] + 0.05 and b.base_z - 0.05 <= o[2] <= top:
             out.append((key, np.asarray(g.matrix, float).copy(), vals))
     return out
 

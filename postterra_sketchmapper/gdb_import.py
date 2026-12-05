@@ -168,6 +168,9 @@ def _teach_pyogrio():
         table.setdefault(1000 + code, f"{n} Z")
         table.setdefault(2000 + code, f"Measured {n}")
         table.setdefault(3000 + code, f"Measured 3D {n}")
+    # a layer of mixed 3D shapes (this app's Models3D) is "Unknown" with heights
+    for code in (-2147483648, 1000, 2000, 3000):
+        table.setdefault(code, "Unknown")
 
 
 class Shapes:
@@ -384,7 +387,8 @@ def triangulate(rings) -> np.ndarray:
     holes = [h for h in holes if len(h) >= 3]
     o2 = flat(outer)
     if not holes and len(outer) == 4:  # a four-sided face (most walls): two triangles when it isn't bent in
-        c = [np.cross(o2[(k + 1) % 4] - o2[k], o2[(k + 2) % 4] - o2[(k + 1) % 4]) for k in range(4)]
+        d = np.roll(o2, -1, axis=0) - o2  # each side; the turn at each corner
+        c = d[:, 0] * np.roll(d, -1, axis=0)[:, 1] - d[:, 1] * np.roll(d, -1, axis=0)[:, 0]
         if all(x > 0 for x in c) or all(x < 0 for x in c):
             return np.array([[outer[0], outer[1], outer[2]], [outer[0], outer[2], outer[3]]])
     try:
@@ -528,8 +532,16 @@ def _crs(text):
 
 
 def _metric_epsg(crs) -> int | None:
-    """The EPSG code of a projected system in metres (what the design can be placed by), else None."""
+    """The EPSG code of a projected system in metres that the design can be drawn in, else None. World Mercator
+    systems (Web Mercator, EPSG:3857, as web maps use) are left out: their metres grow away from the equator (1.6 x
+    in London), so a design is placed by latitude and longitude instead and keeps true metres."""
     if crs is None or not crs.is_projected:
+        return None
+    try:
+        method = (crs.coordinate_operation.method_name or "").lower()
+    except Exception:
+        method = ""
+    if "mercator" in method and "transverse" not in method:
         return None
     try:
         code = crs.to_epsg()

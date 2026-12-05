@@ -39,6 +39,7 @@ from .ui import motion, store
 from .ui import theme as th
 from .ui.library_panel import LibraryPanel
 from .ui.redraw import one_redraw
+from .gdb_import import is_gdb_path
 from .ui.shapes import SHAPE_MIME
 from .ui.rightpanel import RightPanel, visible_sections
 from .ui.toolrail import ToolRail
@@ -71,12 +72,14 @@ SCAN_EXTS = set(POINT_EXTS)  # point clouds (and CloudCompare / Cloud Mapper .bi
 _SCAN_GLOBS = " ".join(f"*{e}" for e in sorted(SCAN_EXTS))
 DRAWING_EXTS = {".dxf"}  # AutoCAD drawings: their closed outlines are imported as buildings
 EARTH_EXTS = {".kmz", ".kml"}  # Google Earth: models at their place, outlines as buildings, a pin as the place
-_ALL_GLOBS = " ".join(["*.ptsm", "*.vynl", _SCAN_GLOBS, "*.dxf", "*.kmz", "*.kml"]
+_ALL_GLOBS = " ".join(["*.ptsm", "*.vynl", _SCAN_GLOBS, "*.dxf", "*.kmz", "*.kml", "*.gdbtable", "gdb"]
                       + [f"*{e}" for e in sorted(MODEL_EXTS)])
 # the Open dialog: projects, scans, drawings and 3D models (both imported into the scene)
 OPEN_FILTER = (f"Everything it opens ({_ALL_GLOBS});;PostTerra SketchMapper project (*.ptsm *.vynl);;"
                f"Scans: LAS, LAZ, BIN, XYZ, PTS ({_SCAN_GLOBS});;AutoCAD drawings (*.dxf);;"
-               "Google Earth (*.kmz *.kml);;" + model_filter())
+               "Google Earth (*.kmz *.kml);;"
+               "Esri File Geodatabase: any file in the .gdb folder, or a .zip (*.gdbtable *.gdbtablx gdb *.zip);;"
+               + model_filter())
 SCAN_FILTER = (f"Scans and meshes ({_SCAN_GLOBS} {' '.join(f'*{e}' for e in sorted(MODEL_EXTS))});;"
                f"Point clouds ({_SCAN_GLOBS});;Meshes ({' '.join(f'*{e}' for e in sorted(MODEL_EXTS))});;All files (*)")
 IMAGE_FILTER = "Images (*.png *.jpg *.jpeg *.bmp *.tif *.tiff *.webp *.gif)"
@@ -1464,6 +1467,7 @@ class MainWindow(ComponentTools, TrayPanels, SketchTools, CadTools, MapTools, Fa
         m.addAction("Import 3D model…", lambda: self.import_model_dialog(), QtGui.QKeySequence("Ctrl+I"))
         m.addAction("Import DXF drawing… (AutoCAD outlines)", lambda: self.import_dxf_dialog())
         m.addAction("Import Google Earth (KMZ, KML)…", lambda: self.import_kmz_dialog())
+        m.addAction("Import File Geodatabase (GDB)…", lambda: self.import_gdb_dialog())
         m.addAction("Export 3D model…", lambda: self.export_model_dialog(), QtGui.QKeySequence("Ctrl+E"))
         maps = m.addMenu("Export for maps")
         for ext, (text, _filt, _tip) in MAP_FORMATS.items():
@@ -1835,6 +1839,8 @@ class MainWindow(ComponentTools, TrayPanels, SketchTools, CadTools, MapTools, Fa
         if path is None:
             return self.open_project()
         ext = Path(path).suffix.lower()
+        if is_gdb_path(path):  # an Esri File Geodatabase: the .gdb folder, a file in it, or a zip of it
+            return self.import_gdb_dialog(path)
         if ext in PROJECT_EXTS:
             return self.open_project(path)
         if ext in SCAN_EXTS:
@@ -1847,7 +1853,7 @@ class MainWindow(ComponentTools, TrayPanels, SketchTools, CadTools, MapTools, Fa
             return self.import_kmz_dialog(path)
         return self.error(f"{APP_NAME} can't open {Path(path).name}. It opens projects (.ptsm), scans "
                           f"({', '.join(e[1:].upper() for e in sorted(SCAN_EXTS))}), AutoCAD drawings (DXF), "
-                          "Google Earth files (KMZ, KML) "
+                          "Google Earth files (KMZ, KML), File Geodatabases (GDB) "
                           f"and 3D models ({', '.join(e[1:].upper() for e in sorted(MODEL_EXTS))}).")
 
     def open_scan(self, path=None):

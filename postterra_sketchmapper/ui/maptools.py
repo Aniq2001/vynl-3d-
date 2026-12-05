@@ -173,6 +173,39 @@ class MapTools:
 
         self.run_task(f"Reading {Path(path).name}…", work, done)
 
+    # ------------------------------------------------------------------ Esri File Geodatabases in
+    def import_gdb_dialog(self, path=None):
+        """Bring in an Esri File Geodatabase (the .gdb folder, a file in it, or a .zip of it): its outlines as
+        buildings and its 3D shapes (MultiPatch) as models, each at its place on the map."""
+        if getattr(self, "is_presenting", False):
+            self.leave_present()
+        if path is None:  # a geodatabase is a folder
+            path = QtWidgets.QFileDialog.getExistingDirectory(
+                self, "Import a File Geodatabase: choose the .gdb folder (a zipped one opens with ☰ File → Open)")
+            if not path:
+                return
+        path = str(path)
+        if hasattr(self, "cancel_command"):
+            self.cancel_command(quiet=True)
+        spin = getattr(self, "new_h", None)  # outlines with no height in the file get the drawing height
+        height = float(spin.value()) if spin is not None else 6.0
+        prj = self.project
+
+        def work():
+            try:
+                return prj.import_gdb(path, height=height), None
+            except Exception as e:  # reported on the main thread
+                return None, e
+
+        def done(result):
+            res, err = result
+            if err is not None:
+                self.statusBar().clearMessage()
+                return self.error(f"Couldn't import {Path(path).name}: {err}")
+            self._kmz_imported(res, path)  # the same report as Google Earth files: what came in, notes, the place
+
+        self.run_task(f"Reading {Path(path).name}…", work, done)
+
     def _kmz_imported(self, res, path):
         name = Path(path).name
         if hasattr(self, "_remember_file"):

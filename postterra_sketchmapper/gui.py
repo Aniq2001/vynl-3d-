@@ -52,6 +52,7 @@ from .ui.tray import TrayPanels
 from .ui.maptools import MAP_FORMATS, MapTools
 from .ui.facetools import FaceTools
 from .ui.facadetools import FacadeTools
+from .ui.khubaibtools import KhubaibTools, greets_new_designs
 from .ui.sketchtools import EDGE_STYLES, SketchTools
 from .ui.glass import GlassBackdrop, ViewCorners
 from .ui.floatpanel import RADIUS as PANEL_RADIUS, FloatPanel, place_panels
@@ -372,7 +373,7 @@ class TextStickerDialog(QtWidgets.QDialog):
 
 
 # =========================================================================== main window
-class MainWindow(ComponentTools, TrayPanels, SketchTools, CadTools, MapTools, FaceTools, FacadeTools,
+class MainWindow(ComponentTools, TrayPanels, SketchTools, CadTools, MapTools, FaceTools, FacadeTools, KhubaibTools,
                  QtWidgets.QMainWindow):
     def paintEvent(self, e):
         """The soft colour backdrop that the glass panels let through."""
@@ -1502,6 +1503,11 @@ class MainWindow(ComponentTools, TrayPanels, SketchTools, CadTools, MapTools, Fa
         m.addSeparator()
         m.addAction("Auto 3D model from the scan", lambda: self.auto_model())
         m.addAction("Facade from photos… (the real design onto a wall)", lambda: self.open_facade_dialog())
+        m.addAction("Add Khubaib (a 1.76 m person, for scale)", lambda: self.add_khubaib())
+        self.khubaib_greets_act = m.addAction("Khubaib says hi in new designs")
+        self.khubaib_greets_act.setCheckable(True)
+        self.khubaib_greets_act.setChecked(greets_new_designs())
+        self.khubaib_greets_act.toggled.connect(self.toggle_khubaib_greeting)
         m.addSeparator()
         m.addAction("Command line (or press Space in the 3D view)", lambda: self.focus_command_line())
         m.addAction("List the commands", lambda: self.run_command("help"))
@@ -5519,7 +5525,7 @@ def selftest(screenshot: str) -> int:
     print(f"more checks: {len(selftest_more.CHECKS)} OK (stickers redraw the plan, courtyard, long names, Present, "
           "library, plan walls, layouts, Export, Present glass, glass pills, glass hint chip, DXF import, "
           "Auto 3D model, face tools, menu panel, groups and components, panel tray, curves and shapes, "
-          "facade from photos)")  # plain text: the Windows console can't print every sign
+          "facade from photos, Khubaib says hi)")  # plain text: the Windows console can't print every sign
     print(f"outputs in {tmp}")
     win.close()
     return 0
@@ -5537,6 +5543,7 @@ def main(argv=None) -> int:
     win = MainWindow()
     win.showMaximized()  # opens filling the screen (the title bar and taskbar stay); F5 Present goes full screen
     win.new_scene()  # a modeller starts with an empty scene to draw in
+    win.greet_new_design()  # Khubaib stands by the origin and says hi
     win.set_mode("select")
     for arg in argv[1:]:
         if not arg.startswith("--"):

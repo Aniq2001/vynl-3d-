@@ -551,6 +551,7 @@ class ComponentTools:
         self.project.description = dlg.description()
         self.top_bar.set_file_name(self.project.display_title)
         self._refresh_tray()
+        self.greet_new_design()  # Khubaib stands by the origin and says hi
         return True
 
     # ------------------------------------------------------------------ Set Component Axes

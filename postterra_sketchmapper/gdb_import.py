@@ -541,7 +541,7 @@ def _metric_epsg(crs) -> int | None:
         method = (crs.coordinate_operation.method_name or "").lower()
     except Exception:
         method = ""
-    if "mercator" in method and "transverse" not in method:
+    if method.startswith("mercator") or "pseudo mercator" in method:  # not Transverse / Oblique (UTM, RSO Borneo)
         return None
     try:
         code = crs.to_epsg()

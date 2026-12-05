@@ -1554,6 +1554,69 @@ def cut_opening(s, key: str, axes, vals):
     return s2.push_pull(g, -vals["depth"])
 
 
+def cut_openings(s, items):
+    """(solid, skipped): *s* with many doors and windows [(key, axes, values)] cut in one go, as cut_opening would
+    one by one, but in one pass (fast for a whole building). An opening that is not on a wall face, sticks out of
+    it or overlaps one cut before is skipped and listed in *skipped*."""
+    import shapely.ops
+
+    from .solid import Solid, _polygons
+
+    by_face, skipped = {}, []
+    for key, axes, vals in items:
+        shape = opening_outline(key, vals["width"], vals["height"])
+        o, u, z = axes[:3, 3], axes[:3, 0], axes[:3, 2]
+        q = Polygon(shape).representative_point()
+        f = s.face_at(o + q.x * u + q.y * z, -axes[:3, 1], tol=0.1)
+        if f is None:
+            skipped.append((key, axes, vals))
+            continue
+        by_face.setdefault(f, []).append((np.array([o + x * u + h * z for x, h in shape]), vals["depth"],
+                                          (key, axes, vals)))
+    V, count = [s.vertices], len(s.vertices)
+    faces = [list(face) for face in s.faces]
+    extra = []
+
+    def vid(pt):
+        nonlocal count
+        V.append(np.asarray(pt, float)[None])
+        count += 1
+        return count - 1
+
+    for f, ops in by_face.items():
+        poly, o, u, v = s.polygon2d(f)
+        n = s.normal(f)
+        room = poly.buffer(1e-6)
+        shapes = []
+        for corners, depth, item in ops:
+            q = corners - o
+            shp = orient(Polygon(np.column_stack([q @ u, q @ v])).buffer(0), 1.0)
+            if shp.is_empty or not room.contains(shp) or any(shp.intersects(other) for other, _ in shapes):
+                skipped.append(item)
+                continue
+            shapes.append((shp, depth))
+        if not shapes:
+            continue
+        rest = _polygons(poly.difference(shapely.ops.unary_union([shp for shp, _ in shapes])))
+        loops_of = []
+        for part in rest:
+            part = orient(part, 1.0)
+            loops_of.append([[vid(o + x * u + y * v) for x, y in np.asarray(r.coords)[:-1]]
+                             for r in [part.exterior, *part.interiors]])
+        faces[f] = loops_of[0] if loops_of else faces[f]
+        extra += loops_of[1:]
+        for shp, depth in shapes:  # the recess: its back faces out, its sides face into the opening
+            ring = np.asarray(shp.exterior.coords)[:-1]
+            front = [vid(o + x * u + y * v) for x, y in ring]
+            back = [vid(o + x * u + y * v - n * depth) for x, y in ring]
+            extra.append([back])
+            m = len(ring)
+            extra += [[[front[k], front[(k + 1) % m], back[(k + 1) % m], back[k]]] for k in range(m)]
+    if not by_face:
+        return s.copy(), skipped
+    return Solid._cleaned(np.vstack(V), faces + extra), skipped
+
+
 def openings_on(prj, bid: int) -> list:
     """[(key, axes, values)] of the doors and windows pushed into building *bid*'s walls."""
     b = prj.building(int(bid))
@@ -1697,12 +1760,7 @@ def apply_roof(prj, key: str, bid: int, values=None):
 
     def fn(_s):
         s = roof_solid(poly, key, vals, base, eave)
-        for k, axes, v in openings:  # the doors and windows already pushed in stay
-            try:
-                s = cut_opening(s, k, axes, v)
-            except ValueError:
-                pass
-        return s
+        return cut_openings(s, openings)[0]  # the doors and windows already pushed in stay
     return prj._face_edit(bid, fn)
 
 

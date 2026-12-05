@@ -10,7 +10,8 @@ picker a fake fetcher, so they never use the network.
 
 Also here, each sent only when the user asks:
 
-* finding a place by name (OpenStreetMap Nominatim, at most one request a second);
+* finding a place by name, and the street address at a point (OpenStreetMap Nominatim, at most one request a
+  second);
 * reading typed coordinates and Google Maps links (no network at all);
 * looking up the ground height (OpenTopoData).
 """
@@ -47,6 +48,7 @@ SOURCES = {  # key: what the switch says, the tile address, the deepest zoom, th
                   "max_zoom": 19, "credit": "Powered by Esri · Esri, Maxar, Earthstar Geographics, GIS community"},
 }
 NOMINATIM = "https://nominatim.openstreetmap.org/search"
+NOMINATIM_REVERSE = "https://nominatim.openstreetmap.org/reverse"
 ELEVATION = "https://api.opentopodata.org/v1/mapzen"  # global terrain heights, metres above sea level
 
 
@@ -126,8 +128,37 @@ def parse_coordinates(text: str):
 
 
 # ---------------------------------------------------------------- place search and ground height
-def search_url(query: str, limit: int = 8) -> str:
-    return NOMINATIM + "?" + urlencode({"q": query.strip(), "format": "jsonv2", "limit": int(limit)})
+def search_url(query: str, limit: int = 8, near=None) -> str:
+    """The place search; *near* (lat, lon) puts places within about 50 km of it first (others still come)."""
+    params = {"q": query.strip(), "format": "jsonv2", "limit": int(limit)}
+    if near is not None:
+        lat, lon = float(near[0]), float(near[1])
+        d = 0.5
+        params["viewbox"] = f"{lon - d:.4f},{min(lat + d, 85.0):.4f},{lon + d:.4f},{max(lat - d, -85.0):.4f}"
+        params["bounded"] = 0
+    return NOMINATIM + "?" + urlencode(params)
+
+
+def address_url(lat: float, lon: float) -> str:
+    """The street address at a point (Nominatim reverse, down to buildings)."""
+    return NOMINATIM_REVERSE + "?" + urlencode({"lat": f"{lat:.6f}", "lon": f"{lon:.6f}", "format": "jsonv2",
+                                                "zoom": 18})
+
+
+def parse_address(data) -> str | None:
+    """The address in Nominatim's reverse answer, else None."""
+    try:
+        item = json.loads(bytes(data).decode("utf-8"))
+    except (ValueError, TypeError, UnicodeDecodeError):
+        return None
+    name = item.get("display_name") if isinstance(item, dict) and "error" not in item else None
+    return str(name) if name else None
+
+
+def km_between(lat1, lon1, lat2, lon2) -> float:
+    p1, p2 = math.radians(lat1), math.radians(lat2)
+    a = math.sin((p2 - p1) / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(math.radians(lon2 - lon1) / 2) ** 2
+    return 2 * 6371.0 * math.asin(min(1.0, math.sqrt(a)))
 
 
 def parse_places(data) -> list[dict]:

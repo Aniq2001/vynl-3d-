@@ -237,7 +237,7 @@ class KhubaibTools:
                                      else "Khubaib won't join new designs (☰ Tools › Add Khubaib still adds him)")
 
     # ---- the view
-    def frame_khubaib(self, model, distance: float = 13.0):
+    def frame_khubaib(self, model, distance: float = 10.0):
         """Look at Khubaib and the origin from the front left, as SketchUp opens, with him in the middle of the
         part of the view between the glass cards."""
         feet = np.asarray(model.matrix, float)[:3, 3]

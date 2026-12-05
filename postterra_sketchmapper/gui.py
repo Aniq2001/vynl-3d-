@@ -2041,6 +2041,7 @@ class MainWindow(ComponentTools, TrayPanels, SketchTools, CadTools, MapTools, Fa
             self.model_objs += objs
             owners += [g.id] * len(objs)
         self._facecam, self._facecam_angles = {}, {}
+        cutouts = {m.id for m in prj.models if m.source.startswith("figure:")}  # Khubaib: flat colours, as drawn
         for i, o in enumerate(self.model_objs):
             mesh = poly_mesh(o.vertices, o.faces, o.uv if o.image is not None else None)
             common = dict(name=f"model_{i}", reset_camera=False, ambient=0.25, diffuse=0.85, **self._shading_kw())
@@ -2049,6 +2050,9 @@ class MainWindow(ComponentTools, TrayPanels, SketchTools, CadTools, MapTools, Fa
             else:
                 actor = self.plotter.add_mesh(mesh, color=self._style_colour(o), **common)
             self._style_actor(actor)
+            if getattr(o, "model_id", None) in cutouts:
+                prop = actor.GetProperty()
+                prop.SetAmbient(1.0), prop.SetDiffuse(0.0), prop.SetSpecular(0.0)
             self.model_actors.append(actor)
             if owners[i] is not None:
                 self._facecam[_addr(actor)] = (actor, owners[i])

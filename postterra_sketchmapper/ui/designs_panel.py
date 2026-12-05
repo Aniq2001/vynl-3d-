@@ -306,10 +306,11 @@ class DesignsPanel(QtWidgets.QWidget):
             t.ensure_icon()
             self.grid.addWidget(t, i // COLUMNS, i % COLUMNS)
             t.show()
+        self._shown = [d.key for d in designs]
 
     def shown(self) -> list:
         """Keys of the tiles on show, in order."""
-        return [k for k, t in self.tiles.items() if not t.isHidden()]
+        return list(self._shown)
 
     def show_kind(self, kind: str, clear_search: bool = False):
         if clear_search and self.search.text():

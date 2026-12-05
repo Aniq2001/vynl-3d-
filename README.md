@@ -296,6 +296,30 @@ map in **Location on Earth…** (an export asks for it only when there is none y
   origin goes to its latitude and longitude, with its ground height.
 * The **sun's latitude** (shadows) follows the place by itself.
 
+**Files that know their place are put on the map by themselves.** When a scan, model or drawing is opened or imported,
+the app looks for where it is on Earth, and the status bar and command log say what it found and where that is (for
+example *Placed on the map from site.prj beside it: EPSG:32649 (WGS 84 / UTM zone 49N) · 1.5579° N, 110.3469° E*):
+
+* **LAS/LAZ** files that name their system, and SketchUp files placed with *Add Location* (above).
+* **A file beside it that names the system**: `<name>.prj` or `<name>.wkt` (the files ArcGIS, Global Mapper and most
+  survey software write next to an export), or a Pix4D `<name>_offset.xyz` shift. This works for OBJ, PLY, STL, glTF,
+  XYZ/PTS, CloudCompare `.bin` and DXF drawings.
+* **ContextCapture / iTwin Capture** tiles: the `metadata.xml` of the production (up to three folders above) gives the
+  system and origin, or a latitude / longitude for *ENU* productions.
+* **Real-world numbers with no system named** (an OBJ in UTM metres, say) are never placed silently: the Location
+  dialog opens with the coordinate systems that put the file near where you last worked, best first. The map shows
+  where the one picked puts it; pick another if it's wrong, and OK keeps it. If nothing fits, find roughly where it is
+  on the map and press *Find the system here*.
+* **An imported model with real-world coordinates goes to its real spot**: beside a scan in the same coordinates it
+  lines up with it, and in a design placed on the map (by latitude / longitude, turned or not) a model whose system is
+  known goes where it belongs. A model more than 20 km away, or an ordinary one, is placed beside the design as usual.
+* OBJ exports in real-world coordinates are Z up (Y is the northing), so they come in standing without setting
+  *Up axis*.
+
+Not read yet: glTF files placed by `CESIUM_RTC` / Earth-centred coordinates, KML/KMZ placemarks (the app has no KMZ
+import), the `GEODATA` object of DXF drawings, the location of SketchUp 2020 and older files, and SketchUp's north
+angle.
+
 The place (and the turn) is saved with the project and used by every map export. Map pictures stay in a cache, so a
 place seen once shows again offline; without the internet the place can still be typed. The app asks the web only
 when the map is open or you search or look up, with its own name and nothing about you.

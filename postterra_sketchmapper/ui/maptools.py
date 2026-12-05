@@ -569,8 +569,12 @@ class MapTools:
                 QtWidgets.QApplication.restoreOverrideCursor()
             dlg.guesses.blockSignals(True)
             dlg.guesses.clear()
-            for g in found:
-                dlg.guesses.addItem(f"{g.describe()}  ·  {g.km:.0f} km away", g.epsg)
+            for i, g in enumerate(found):  # the distance only when it says something (the box is narrow)
+                dlg.guesses.addItem(g.describe() if g.km < 1 else f"{g.describe()} · {g.km:.0f} km off", g.epsg)
+                dlg.guesses.setItemData(i, f"Puts the file {g.km:.1f} km from {near[0]:.4f}, {near[1]:.4f}",
+                                        QtCore.Qt.ToolTipRole)
+            view = dlg.guesses.view()  # the open list is as wide as its longest name
+            view.setMinimumWidth(view.sizeHintForColumn(0) + 32)
             dlg.guesses.blockSignals(False)
             dlg.guesses.setVisible(bool(found))
             if not found:

@@ -19,9 +19,12 @@ when both have real-world coordinates.
 """
 from __future__ import annotations
 
+import json
 import math
 import re
+import struct
 from dataclasses import dataclass, field
+from functools import lru_cache
 from pathlib import Path
 
 import numpy as np
@@ -30,6 +33,8 @@ from .geo import GeoFrame, Location, LocationError, check_epsg
 
 REAL = 1.0  # an offset bigger than this (metres) means real-world coordinates (loaders shift big ones near 0, 0)
 SAME_SCENE_KM = 20.0  # a model whose own coordinates put it further than this from the scene is not moved there
+EARTH_RADII = (6.30e6, 6.42e6)  # metres from the Earth's centre of anything on the ground (EPSG:4978 coordinates)
+ELLIPSOID_NOTE = "heights above the WGS 84 ellipsoid, not sea level"
 
 
 @dataclass
@@ -138,6 +143,126 @@ def file_geo(path) -> FileGeo | None:
 def says_z_up(path) -> bool:
     """Georeferenced mesh exports (a .prj, an offset file or ContextCapture metadata beside them) are Z up."""
     return Path(path).suffix.lower() in (".obj", ".ply", ".stl", ".off") and file_geo(path) is not None
+
+
+# ---------------------------------------------------------------- glTF in Earth-centred coordinates (3D Tiles)
+def gltf_json(path) -> dict | None:
+    """The JSON of a .gltf file, or of a .glb (binary glTF 1 or 2), without its buffers; None when unreadable."""
+    path = Path(path)
+    try:
+        if path.suffix.lower() == ".gltf":
+            if path.stat().st_size > 512 * 2 ** 20:
+                return None
+            return json.loads(path.read_text(encoding="utf-8", errors="replace"))
+        with open(path, "rb") as fh:
+            head = fh.read(20)
+            if len(head) < 20 or head[:4] != b"glTF":
+                return None
+            version = struct.unpack("<I", head[4:8])[0]
+            size, kind = struct.unpack("<II", head[12:20])  # glTF 2: JSON chunk; glTF 1: content length, format 0
+            if (version == 2 and kind != 0x4E4F534A) or (version == 1 and kind != 0) or size > 256 * 2 ** 20:
+                return None
+            return json.loads(fh.read(size).decode("utf-8", errors="replace"))
+    except (OSError, ValueError, struct.error):
+        return None
+
+
+def _rtc(doc) -> np.ndarray | None:
+    ext = doc.get("extensions") if isinstance(doc, dict) else None
+    rtc = ext.get("CESIUM_RTC") if isinstance(ext, dict) else None
+    c = rtc.get("center") if isinstance(rtc, dict) else None
+    try:
+        c = np.asarray(c, float).reshape(3)
+    except (TypeError, ValueError):
+        return None
+    return c if np.all(np.isfinite(c)) else None
+
+
+def rtc_centre(path) -> np.ndarray | None:
+    """The CESIUM_RTC centre of a glTF file: the Earth-centred point (EPSG:4978, metres) its positions are from."""
+    if Path(path).suffix.lower() not in (".gltf", ".glb"):
+        return None
+    return _rtc(gltf_json(path))
+
+
+def _on_the_ground(p) -> bool:
+    return EARTH_RADII[0] <= float(np.linalg.norm(np.asarray(p, float)[:3])) <= EARTH_RADII[1]
+
+
+@lru_cache(maxsize=256)
+def _earth_file(path: str, _mtime: float) -> bool:
+    doc = gltf_json(path)
+    if not isinstance(doc, dict):
+        return False
+    if _rtc(doc) is not None:
+        return True
+    nodes = doc.get("nodes") or []
+    for n in (nodes.values() if isinstance(nodes, dict) else nodes):  # glTF 1 keeps them by name
+        if not isinstance(n, dict):
+            continue
+        t, m = n.get("translation"), n.get("matrix")
+        vec = t if isinstance(t, list) and len(t) == 3 else (m[12:15] if isinstance(m, list) and len(m) == 16 else None)
+        try:
+            if vec is not None and _on_the_ground(vec):
+                return True
+        except (TypeError, ValueError):
+            continue
+    accessors = doc.get("accessors") or []
+    for a in (accessors.values() if isinstance(accessors, dict) else accessors):
+        lo = a.get("min") if isinstance(a, dict) else None
+        try:
+            if isinstance(lo, list) and len(lo) == 3 and _on_the_ground(lo):
+                return True
+        except (TypeError, ValueError):
+            continue
+    return False
+
+
+def earth_centred_file(path) -> bool:
+    """True for a glTF whose coordinates are Earth-centred (a CESIUM_RTC centre, or EPSG:4978 positions or node
+    translations), as 3D Tiles content and Cesium exports are."""
+    p = Path(str(path))
+    if p.suffix.lower() not in (".gltf", ".glb"):
+        return False
+    try:
+        return _earth_file(str(p), p.stat().st_mtime)
+    except OSError:
+        return False
+
+
+def _enu_rotation(lat: float, lon: float) -> np.ndarray:
+    """Rows: east, north and up (the ellipsoid's normal) at (lat, lon), in Earth-centred axes."""
+    la, lo = math.radians(lat), math.radians(lon)
+    return np.array([[-math.sin(lo), math.cos(lo), 0.0],
+                     [-math.sin(la) * math.cos(lo), -math.sin(la) * math.sin(lo), math.cos(la)],
+                     [math.cos(la) * math.cos(lo), math.cos(la) * math.sin(lo), math.sin(la)]])
+
+
+def to_local_enu(path, parts) -> dict | None:
+    """For a glTF in Earth-centred coordinates, loaded Y up -> Z up as Cesium does (the CESIUM_RTC centre added, or
+    positions that are EPSG:4978 themselves): turn the parts' vertices, in place, into east / north / up metres
+    around the middle of the model, and say where that middle is: {lat, lon, h (above the ellipsoid), how}.
+    None (and nothing changed) for any other model."""
+    import pyproj
+
+    c = rtc_centre(path)
+    how = "its CESIUM_RTC centre" if c is not None else "its Earth-centred coordinates"
+    c = np.zeros(3) if c is None else c
+    pts = [np.asarray(p.vertices, float) for p in parts if len(p.vertices)]
+    if not pts:
+        return None
+    lo = np.min([v.min(axis=0) for v in pts], axis=0)
+    hi = np.max([v.max(axis=0) for v in pts], axis=0)
+    mid = c + (lo + hi) / 2.0
+    if not _on_the_ground(mid) or float(np.linalg.norm(hi - lo)) > 200_000.0:
+        return None  # not on the Earth's surface, or no single site
+    lon, lat, h = pyproj.Transformer.from_crs(4978, 4979, always_xy=True).transform(*mid)
+    if not (math.isfinite(lat) and math.isfinite(lon) and -1000.0 <= h <= 10000.0):
+        return None
+    turn = _enu_rotation(lat, lon)
+    for p in parts:
+        p.vertices = (np.asarray(p.vertices, float) + (c - mid)) @ turn.T
+    return {"lat": float(lat), "lon": float(lon), "h": float(h), "how": how}
 
 
 # ---------------------------------------------------------------- guessing the system from the numbers
@@ -253,6 +378,15 @@ def place_opened(prj, path, data) -> None:
     if prj.location.is_set:  # the LAS file named its system
         prj.location_note = f"Placed on the map from {name}: {prj.location.describe()}"
         return
+    earth = getattr(data, "earth", None)
+    if earth:  # a glTF in Earth-centred coordinates, already turned to stand up around its (0, 0, 0)
+        at = -np.asarray(prj.offset, float)  # the file's (0, 0, 0) in the drawing
+        loc = location_putting(at[:2], earth["lon"], earth["lat"])
+        prj.location = Location(lat=loc.lat, lon=loc.lon,
+                                elevation=round(earth["h"] - float(at[2]) + prj.ground_z(), 3))
+        prj.location_note = (f"Placed on the map from {name} ({earth['how']}): {prj.location.describe()} "
+                             f"({ELLIPSOID_NOTE})")
+        return
     g = file_geo(path)
     if g is not None and g.epsg is not None:
         prj.offset = np.asarray(prj.offset, float) + g.origin
@@ -335,6 +469,41 @@ def others(prj, model) -> bool:
     return any(m is not model for m in prj.models) or bool(prj.buildings) or prj.data is not None
 
 
+def _place_earth_model(prj, model, name: str, earth: dict, anchor) -> None:
+    """A model from an Earth-centred glTF (standing up already; *anchor* is where its file's (0, 0, 0) is, in the
+    model's own coordinates): to its place in a design on the map, or the design takes its place."""
+    lon, lat, h = earth["lon"], earth["lat"], earth["h"]
+    anchor = np.asarray(anchor, float)
+    if not prj.location.is_set:
+        at = model._to_world(anchor)  # where it was put as usual: the origin, or beside the design
+        loc = location_putting(at[:2], lon, lat)
+        prj.location = Location(lat=loc.lat, lon=loc.lon, elevation=round(h - float(at[2]) + prj.ground_z(), 3))
+        prj.location_note = (f"Placed on the map from {name} ({earth['how']}): {prj.location.describe()} "
+                             f"({ELLIPSOID_NOTE})")
+        return
+    try:
+        frame = GeoFrame(prj.location, prj.offset, prj.ground_z())
+        x, y = (float(v) for v in frame.local_xy(lon, lat))
+        z0 = float(frame.lonlat([[0.0, 0.0, 0.0]])[0][2])  # height of the drawing's z = 0
+    except (LocationError, ValueError, RuntimeError):
+        return
+    if not (math.isfinite(x) and math.isfinite(y)):
+        return
+    by_height = h - z0
+    lowest = min(float(np.min(p.vertices[:, 2])) for p in model.parts)
+    on_ground = prj.ground_z((x, y)) + float(anchor[2]) - lowest
+    # beside other Earth-centred models (tiles of one export) heights are kept, so they meet; otherwise it stands on
+    # the design's ground: the file's heights are above the ellipsoid, the design's above sea level
+    same = any(m is not model and earth_centred_file(m.source) for m in prj.models)
+    z = by_height if same else on_ground
+    if not _put_at(prj, model, lon, lat, 0.0, z, anchor=anchor):
+        prj.location_note = f"{name} is more than {SAME_SCENE_KM:g} km from the design, so it was put beside it"
+        return
+    prj.location_note = f"{name} went to its place on the map ({earth['how']})"
+    if not same and abs(on_ground - by_height) > 1.0:
+        prj.location_note += f"; it stands on the design's ground (the file has {ELLIPSOID_NOTE})"
+
+
 def place_imported(prj, path, model, data, scale: float, base) -> None:
     """After a model is imported (placed as usual): use what the file says about its place.
 
@@ -349,6 +518,11 @@ def place_imported(prj, path, model, data, scale: float, base) -> None:
     name = path.name
     off = np.asarray(getattr(data, "offset", np.zeros(3)), float)
     base = np.asarray(base, float)
+    earth = getattr(data, "earth", None)
+    if earth:
+        if abs(scale - 1.0) <= 1e-9:  # in other units the file's metres aren't metres on the ground
+            _place_earth_model(prj, model, name, earth, -(off + base))
+        return
     g = file_geo(path) if path.suffix.lower() != ".skp" else None
     if g is not None and g.epsg is not None and not has_real_coordinates(off + g.origin):
         g = None  # a system named for coordinates near 0, 0: they can't be in it

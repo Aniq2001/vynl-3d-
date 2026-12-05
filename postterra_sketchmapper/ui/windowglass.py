@@ -101,6 +101,7 @@ class WindowGlass(QtCore.QObject):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.theme = "light"
+        self.app = None  # the application it filters
         self._sheets: OrderedDict = OrderedDict()
         self._popups: dict = {}  # popup's address -> (deep, lens) of what lay under it when it opened
 
@@ -273,8 +274,11 @@ def install(app: QtWidgets.QApplication, theme: str) -> WindowGlass:
     and before Python shuts down: Qt still sends events while it closes, and a filter whose Python side is gone
     would crash the process on its way out."""
     global _installed
-    if _installed is None or _installed.parent() is not app:
-        _installed = WindowGlass(app)
+    if _installed is None or _installed.app is not app:
+        # no Qt parent: Python owns it and deletes it in uninstall, while Python still runs (a Python-made QObject
+        # left as the app's child is deleted in Qt's last clean-up, after Python has gone: a crash on the way out)
+        _installed = WindowGlass()
+        _installed.app = app
         app.installEventFilter(_installed)
         app.aboutToQuit.connect(uninstall)
         import atexit
@@ -296,6 +300,12 @@ def uninstall() -> None:
             app.removeEventFilter(glass)
     except RuntimeError:  # the application or the filter has gone already
         pass
+    glass._sheets.clear()
+    glass._popups.clear()
+    import shiboken6
+
+    if shiboken6.isValid(glass):
+        shiboken6.delete(glass)
 
 
 def installed() -> WindowGlass | None:

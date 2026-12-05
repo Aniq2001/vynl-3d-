@@ -329,6 +329,8 @@ class Project(GroupOps):
         self.data: PointCloud | MeshModel | OutlineFile | None = None
         self.offset = np.zeros(3)
         self.location = Location()  # where it is on Earth (map formats)
+        self.location_note = ""  # what was found about the place in a file, for the window to say
+        self.location_guess = None  # a file with real-world coordinates but no system named: the window asks
         self.buildings: list[Building] = []
         self.building_mesh: BuildingMesh | None = None
         self.models: list[ModelObject] = []  # imported 3D models
@@ -469,6 +471,10 @@ class Project(GroupOps):
             self.buildings = [replace(b) for b in data.buildings]
             if self.buildings and data.mesh is None:  # walls ready for stickers straight away
                 self.building_mesh = extrude_buildings(self.buildings)
+        from . import geodetect  # where it is on Earth, when the file (or one beside it) says
+
+        self.location_note, self.location_guess = "", None
+        geodetect.place_opened(self, path, data)
         return self.data
 
     def new_scene(self):
@@ -479,6 +485,7 @@ class Project(GroupOps):
         self.description = ""
         self.offset = np.zeros(3)
         self.location = Location()
+        self.location_note, self.location_guess = "", None
         self.buildings = []
         self.building_mesh = extrude_buildings([])
         self._reset_models_and_layers()
@@ -933,33 +940,10 @@ class Project(GroupOps):
         m = ModelObject(id=self._next_model_id(), name=self._unique_model_name(path.stem), parts=local,
                         matrix=_translation(*pos), layer=self.current_layer, source=str(path.resolve()))
         self.models.append(m)
-        if ext == ".skp" and not self.location.is_set:
-            # SketchUp's origin, now in the scene: file coordinates = loaded + offset, then scaled and centred
-            origin = m._to_world(-np.asarray(getattr(data, "offset", np.zeros(3)), float) * scale - base)
-            self._locate_from_sketchup(path, origin)
+        from . import geodetect  # a file that knows its place: the model goes there, or the scene is placed
+
+        geodetect.place_imported(self, path, m, data, scale, base)
         return m
-
-    def _locate_from_sketchup(self, path, origin):
-        """A SketchUp file placed with Add Location puts the design on Earth (only when it isn't placed yet).
-        *origin* is where SketchUp's origin is in the scene; the note says what happened (the window shows it)."""
-        from . import skp_native
-
-        geo = skp_native.geo_location(path) if skp_native.can_read(path) else None
-        if not geo:
-            return
-        x, y, z = (float(v) for v in origin)
-        try:  # the drawing's origin, from SketchUp's (its place on a map centred there)
-            import pyproj
-
-            lon, lat = pyproj.Proj(proj="aeqd", lat_0=geo["lat"], lon_0=geo["lon"], datum="WGS84")(
-                -x, -y, inverse=True)
-        except ImportError:
-            lat = geo["lat"] - math.degrees(y / 6378137.0)
-            lon = geo["lon"] - math.degrees(x / (6378137.0 * math.cos(math.radians(geo["lat"]))))
-        ground = 0.0 if geo["elevation"] is None else geo["elevation"] - z + self.ground_z()
-        self.location = Location(lat=float(lat), lon=float(lon), elevation=round(ground, 2))
-        self.location_note = (f"Placed on Earth from {Path(path).name} (SketchUp's location): "
-                              f"{self.location.describe()}")
 
     def import_dxf(self, drawing, layers=None, unit_scale: float | None = None, height: float = 6.0,
                    min_area: float = 1.0) -> list[Building]:
@@ -1010,6 +994,9 @@ class Project(GroupOps):
             new.append(b)
         self.buildings.extend(new)
         self._rebuild()
+        from . import geodetect  # a drawing in real-world coordinates: its place, or a guess to confirm
+
+        geodetect.place_drawing(self, drawing.path)
         return new
 
     def remove_models(self, ids):

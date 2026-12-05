@@ -283,10 +283,15 @@ def load_mesh(path, up_axis: str = "auto"):
         from .skp import load_skp
 
         return load_skp(path)
+    auto = up_axis == "auto"
     if up_axis == "auto":
         up_axis = "y" if ext in (".obj", ".gltf", ".glb", ".dae") else "z"
         if ext == ".dae":  # Collada says which way is up
             up_axis = _declared_up_axis(path) or up_axis
+        if ext == ".obj":  # a georeferenced export (a .prj, offset file or ContextCapture metadata beside it) is Z up
+            from .geodetect import says_z_up
+
+            up_axis = "z" if says_z_up(path) else up_axis
 
     scene = trimesh.load_scene(str(path))
     geoms = scene.dump(concatenate=False) if hasattr(scene, "dump") else [scene]
@@ -308,6 +313,10 @@ def load_mesh(path, up_axis: str = "auto"):
         parts.append(MeshPart(vertices=v, faces=np.asarray(g.faces, dtype=np.int64), uv=uv, image=img,
                               color=_material_color(g), name=f"part{i}"))
 
+    if auto and ext == ".obj" and up_axis == "y" and parts:
+        mean = np.mean([p.vertices[:: max(1, len(p.vertices) // 2000)].mean(axis=0) for p in parts], axis=0)
+        if abs(mean[1]) > 1e4 > abs(mean[2]):  # Y is a northing and Z a height: real-world coordinates, Z up
+            up_axis = "z"
     convert = y_up_to_z_up if up_axis == "y" else (lambda a: a)
 
     if not parts and clouds:  # e.g. a PLY point cloud

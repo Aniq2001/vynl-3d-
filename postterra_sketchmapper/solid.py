@@ -229,9 +229,10 @@ class Solid:
                       for r in [fp.exterior, *fp.interiors]])
         return cls._cleaned(V, faces, drop_degenerate=True).merged_coplanar()
 
-    def merged_coplanar(self, angle_deg: float = 0.5, dist: float = 1e-3) -> "Solid":
+    def merged_coplanar(self, angle_deg: float = 0.5, dist: float = 1e-3, only=None) -> "Solid":
         """Neighbouring faces on one plane become one face, as when SketchUp erases the edge between them: a gable
-        end is one wall, not one piece each side of the ridge."""
+        end is one wall, not one piece each side of the ridge. With *only* (face indices), only those faces are
+        joined, to each other."""
         nf = len(self.faces)
         normals = [self.normal(f) for f in range(nf)]
         offsets = [float(normals[f] @ self.vertices[self.faces[f][0][0]]) for f in range(nf)]
@@ -247,6 +248,8 @@ class Solid:
         for fs in self._edge_faces().values():
             if len(fs) == 2 and fs[0] != fs[1]:
                 f, g = fs
+                if only is not None and (f not in only or g not in only):
+                    continue
                 if normals[f] @ normals[g] >= cos and abs(offsets[f] - offsets[g]) < dist:
                     parent[find(g)] = find(f)
         groups = {}
@@ -514,35 +517,46 @@ class Solid:
             faces = [[loop[::-1] for loop in face] for face in faces]
         return Solid(v, faces)
 
-    def push_pull(self, f: int, distance: float) -> "Solid":
+    def push_pull(self, f, distance: float) -> "Solid":
         """Move face *f* out along its normal (in, if negative). Neighbouring faces at right angles stretch with
-        it; along other edges new side faces are made (a step, a bump-out or a recess)."""
+        it; along other edges new side faces are made (a step, a bump-out or a recess).
+
+        *f* may also be a list of faces that move together, each *distance* along its own normal: where two of
+        them meet, the corner goes to where both moved planes cross (a mitre), so a band round a many-sided wall
+        stays one closed ring (see wall_run and band_faces)."""
         d = float(distance)
+        sel = sorted({int(g) for g in np.atleast_1d(f)})
+        if not sel:
+            raise FaceError("Pick a face to push or pull.")
         if abs(d) < 1e-9:
             return self.copy()
-        n = self.normal(f)
+        chosen = set(sel)
         normals = [self.normal(g) for g in range(len(self.faces))]
         faces = [[list(loop) for loop in face] for face in self.faces]
-        loops = faces[f]
         owner = {}
         for g, face in enumerate(faces):
             for loop in face:
                 for a, b in _pairs(loop):
                     owner[(a, b)] = g
-        stretch = {}
-        for loop in loops:
-            for a, b in _pairs(loop):
-                g = owner.get((b, a))
-                if g is not None and g != f and abs(float(np.dot(normals[g], n))) < PERPENDICULAR:
-                    stretch[(a, b)] = g
-        side = [(a, b) for loop in loops for a, b in _pairs(loop) if (a, b) not in stretch]
+        stretch, side = {}, []
+        for k in sel:
+            n = normals[k]
+            for loop in faces[k]:
+                for a, b in _pairs(loop):
+                    g = owner.get((b, a))
+                    if g is not None and g != k and g in chosen:
+                        continue  # between two faces that move together
+                    if g is not None and g != k and abs(float(np.dot(normals[g], n))) < PERPENDICULAR:
+                        stretch[(a, b)] = g
+                    else:
+                        side.append((a, b))
         on_side = {v for e in side for v in e}
-        fverts = sorted({v for loop in loops for v in loop})
+        fverts = sorted({v for k in sel for loop in faces[k] for v in loop})
         new = {v: len(self.vertices) + k for k, v in enumerate(fverts)}
-        V = np.vstack([self.vertices, self.vertices[fverts] + n * d])
+        V = np.vstack([self.vertices, self.vertices[fverts] + self._push_offsets(sel, fverts, stretch, d)])
         moved = {v for v in fverts if v not in on_side}
         for g, face in enumerate(faces):
-            if g != f:
+            if g not in chosen:
                 for loop in face:
                     loop[:] = [new[v] if v in moved else v for v in loop]
         for (a, b), g in stretch.items():
@@ -556,15 +570,141 @@ class Solid:
                 if k is not None:
                     loop[k + 1:k + 1] = insert
                     break
-        faces[f] = [[new[v] for v in loop] for loop in loops]
+        for k in sel:
+            faces[k] = [[new[v] for v in loop] for loop in faces[k]]
+        first_side = len(faces)
         faces += [[[a, b, new[b], new[a]]] for a, b in side]
         raw = Solid(V, faces)
         for g in set(stretch.values()):  # a wall pushed through the floor turns inside out
             if float(np.dot(raw.normal(g), normals[g])) < 0.5 or np.linalg.norm(_newell(V[faces[g][0]])) < 1e-9:
                 raise FaceError("Can't push that far: faces would pass through each other.")
+        if len(sel) > 1:  # the ledge under a band of many facets is one ring face, not one strip a facet
+            sides = {g for g in range(first_side, len(faces)) if np.linalg.norm(_newell(V[faces[g][0]])) > 1e-9}
+            merged = raw.merged_coplanar(only=sides)
+            V, faces = merged.vertices, merged.faces
         out = Solid._cleaned(V, faces, drop_degenerate=True)
         out._check("push that far")
         return out
+
+    def _push_offsets(self, sel, fverts, stretch, d) -> np.ndarray:
+        """How far each vertex of the pushed faces *sel* goes: *d* along the normal of every pushed face it is on,
+        and none across a face that stretches (the smallest such move: a mitre where pushed faces meet)."""
+        if len(sel) == 1:
+            return np.tile(self.normal(sel[0]) * d, (len(fverts), 1))  # one face: exactly along its normal
+        rows = {v: [] for v in fverts}
+        for k in sel:
+            n = self.normal(k)
+            for v in {v for loop in self.faces[k] for v in loop}:
+                rows[v].append((n, d))
+        for (a, b), g in stretch.items():
+            n = self.normal(g)
+            for v in (a, b):
+                rows[v].append((n, 0.0))
+        out = np.zeros((len(fverts), 3))
+        for i, v in enumerate(fverts):
+            A = np.array([r[0] for r in rows[v]])
+            rhs = np.array([r[1] for r in rows[v]])
+            x = np.linalg.lstsq(A, rhs, rcond=None)[0]
+            if np.abs(A @ x - rhs).max() > 1e-6 * max(1.0, abs(d)):
+                raise FaceError("Those faces can't move together: push them one at a time.")
+            if np.linalg.norm(x) > 20.0 * abs(d):  # nearly parallel faces meeting: a corner far away
+                raise FaceError("Those faces meet at too sharp a corner to move together.")
+            out[i] = x
+        return out
+
+    def wall_run(self, f: int, soft_deg: float = 20.0) -> list:
+        """Face *f* and the walls joined to it at soft folds (less than *soft_deg*, the Soften angle, but not flat:
+        a line drawn between two parts of one wall is a hard edge) that stand over the same heights: the facets of
+        one curved or many-sided wall, or of a band cut round it by a line. Push/Pull moves them as one surface.
+        Roofs and floors are never joined: [f] alone."""
+        n0 = self.normal(f)
+        if abs(n0[2]) > 0.1:
+            return [int(f)]
+        lo, hi = self._z_range(f)
+        cos_soft, cos_flat = math.cos(math.radians(float(soft_deg))), math.cos(math.radians(0.5))
+        adjacent = {}
+        for (a, b), fs in self._edge_faces().items():
+            if len(fs) == 2 and fs[0] != fs[1]:
+                adjacent.setdefault(fs[0], set()).add(fs[1])
+                adjacent.setdefault(fs[1], set()).add(fs[0])
+        normals = {}
+
+        def normal(g):
+            if g not in normals:
+                normals[g] = self.normal(g)
+            return normals[g]
+
+        run, todo = {int(f)}, [int(f)]
+        while todo:
+            g = todo.pop()
+            for h in adjacent.get(g, ()):
+                if h in run or abs(normal(h)[2]) > 0.1:
+                    continue
+                c = float(np.dot(normal(g), normal(h)))
+                if not (cos_soft < c < cos_flat):
+                    continue
+                zl, zh = self._z_range(h)
+                if abs(zl - lo) < 1e-3 and abs(zh - hi) < 1e-3:
+                    run.add(h)
+                    todo.append(h)
+        return sorted(run)
+
+    def band_faces(self, z: float, above: bool = True, tol: float = 1e-3) -> list:
+        """The wall faces just above (or below) a level line at height *z* drawn round the walls (cut_walls): those
+        whose bottom (top) edge lies on the line next to a wall in the same plane on its other side."""
+        out = []
+        ef = self._edge_faces()
+        for f in range(len(self.faces)):
+            n = self.normal(f)
+            if abs(n[2]) > 0.1:
+                continue
+            lo, hi = self._z_range(f)
+            if abs((lo if above else hi) - z) > tol:
+                continue
+            for loop in self.faces[f][:1]:
+                for a, b in _pairs(loop):
+                    pa, pb = self.vertices[a], self.vertices[b]
+                    if abs(pa[2] - z) > tol or abs(pb[2] - z) > tol:
+                        continue
+                    other = [g for g in ef.get((min(a, b), max(a, b)), []) if g != f]
+                    if any(float(np.dot(self.normal(g), n)) > 0.9999 for g in other):
+                        out.append(f)
+                        break
+                else:
+                    continue
+                break
+        return out
+
+    def cut_walls(self, z: float, faces=None) -> "Solid":
+        """A level line round the walls at height *z*: every wall (or only *faces*) that the height crosses is split
+        there, as when a line is drawn across each facet of a many-sided wall. Corners shared by two walls stay one
+        vertex, so the model stays closed."""
+        z = float(z)
+        targets = {}
+        from shapely.ops import split
+
+        for f in (range(len(self.faces)) if faces is None else faces):
+            n = self.normal(f)
+            if abs(n[2]) > 0.3:
+                continue  # roofs and floors
+            lo, hi = self._z_range(f)
+            if not (lo + 1e-4 < z < hi - 1e-4):
+                continue
+            poly, o, u, v = self.polygon2d(f)
+            if not poly.is_valid or abs(v[2]) < 1e-9:
+                continue
+            y = (z - o[2]) / v[2]  # u is level, so the height only changes along v
+            x0, _y0, x1, _y1 = poly.bounds
+            parts = _polygons(split(poly, LineString([(x0 - 1.0, y), (x1 + 1.0, y)])))
+            if len(parts) >= 2:
+                targets[int(f)] = parts
+        if not targets:
+            raise FaceError(f"No wall reaches {z:.2f} m: draw the line between the ground floor and the roof.")
+        return self._replace_faces(targets)
+
+    def _z_range(self, f: int) -> tuple:
+        z = self.vertices[[i for loop in self.faces[f] for i in loop], 2]
+        return float(z.min()), float(z.max())
 
     def draw_on_face(self, f: int, points) -> "Solid":
         """Split face *f* by a shape drawn on it (3D points in its plane): the shape becomes its own face."""
@@ -579,16 +719,17 @@ class Solid:
             return self.copy()
         return self._replace_face(f, inside + rest)
 
-    def split_face(self, f: int, a, b) -> "Solid":
-        """Split face *f* with the line from *a* to *b* (both on its edges)."""
+    def split_face(self, f: int, a, b, *more) -> "Solid":
+        """Split face *f* with the line from *a* to *b* (both on its edges), or with a bent line a, b, more...
+        that starts and ends on its edges (a door outline from the floor edge and back, a stepped band)."""
         poly, o, u, v = self.polygon2d(f)
-        a2 = np.array([(np.asarray(a) - o) @ u, (np.asarray(a) - o) @ v])
-        b2 = np.array([(np.asarray(b) - o) @ u, (np.asarray(b) - o) @ v])
-        length = np.linalg.norm(b2 - a2)
-        if length < 1e-3:
+        pts = [np.array([(np.asarray(p, float) - o) @ u, (np.asarray(p, float) - o) @ v]) for p in (a, b, *more)]
+        pts = [p for i, p in enumerate(pts) if i == 0 or np.linalg.norm(p - pts[i - 1]) > 1e-9]
+        if len(pts) < 2 or max(np.linalg.norm(p - pts[0]) for p in pts) < 1e-3:
             raise FaceError("Draw a longer line.")
-        d = (b2 - a2) / length
-        line = LineString([a2 - d * 1e-4, b2 + d * 1e-4])
+        d0 = (pts[0] - pts[1]) / np.linalg.norm(pts[0] - pts[1])
+        d1 = (pts[-1] - pts[-2]) / np.linalg.norm(pts[-1] - pts[-2])
+        line = LineString([pts[0] + d0 * 1e-4, *pts[1:-1], pts[-1] + d1 * 1e-4])  # just past the edges
         from shapely.ops import split
 
         parts = _polygons(split(poly, line))
@@ -637,34 +778,43 @@ class Solid:
 
     def _replace_face(self, f: int, polys2d) -> "Solid":
         """Face *f* becomes *polys2d* (in its own axes); points that were corners keep their vertex."""
-        poly, o, u, v = self.polygon2d(f)
-        n = self.normal(f)
-        old = [i for loop in self.faces[f] for i in loop]
-        oxy = np.column_stack([(self.vertices[old] - o) @ u, (self.vertices[old] - o) @ v])
+        return self._replace_faces({f: polys2d})
+
+    def _replace_faces(self, parts: dict) -> "Solid":
+        """Each face f in *parts* becomes parts[f] (polygons in its own axes): the first keeps the face's place, the
+        others are added at the end. Points that were corners keep their vertex; new points two faces share become
+        one vertex (_cleaned welds them)."""
         V = [self.vertices]
         count = len(self.vertices)
-        new_faces = []
-        for p in polys2d:
-            p = orient(p, 1.0)
-            loops = []
-            for ring in [p.exterior, *p.interiors]:
-                loop = []
-                for x, y in np.asarray(ring.coords)[:-1]:
-                    k = int(np.argmin(np.hypot(oxy[:, 0] - x, oxy[:, 1] - y)))
-                    if np.hypot(oxy[k, 0] - x, oxy[k, 1] - y) < 1e-7:
-                        loop.append(old[k])
-                    else:
-                        V.append((o + x * u + y * v)[None])
-                        loop.append(count)
-                        count += 1
-                loops.append(loop)
-            new_faces.append(loops)
         faces = [list(face) for face in self.faces]
-        faces[f] = new_faces[0]
-        faces += new_faces[1:]
+        normals = {}
+        for f, polys2d in parts.items():
+            poly, o, u, v = self.polygon2d(f)
+            normals[f] = self.normal(f)
+            old = [i for loop in self.faces[f] for i in loop]
+            oxy = np.column_stack([(self.vertices[old] - o) @ u, (self.vertices[old] - o) @ v])
+            new_faces = []
+            for p in polys2d:
+                p = orient(p, 1.0)
+                loops = []
+                for ring in [p.exterior, *p.interiors]:
+                    loop = []
+                    for x, y in np.asarray(ring.coords)[:-1]:
+                        k = int(np.argmin(np.hypot(oxy[:, 0] - x, oxy[:, 1] - y)))
+                        if np.hypot(oxy[k, 0] - x, oxy[k, 1] - y) < 1e-7:
+                            loop.append(old[k])
+                        else:
+                            V.append((o + x * u + y * v)[None])
+                            loop.append(count)
+                            count += 1
+                    loops.append(loop)
+                new_faces.append(loops)
+            faces[f] = new_faces[0]
+            faces += new_faces[1:]
         out = Solid._cleaned(np.vstack(V), faces)
-        if float(np.dot(out.normal(f), n)) < 0.9:  # the new parts must still face the same way
-            raise FaceError("That shape doesn't fit on the face.")
+        for f, n in normals.items():
+            if float(np.dot(out.normal(f), n)) < 0.9:  # the new parts must still face the same way
+                raise FaceError("That shape doesn't fit on the face.")
         return out
 
     def _check(self, what: str):

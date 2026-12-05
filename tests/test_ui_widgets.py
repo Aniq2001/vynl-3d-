@@ -365,3 +365,23 @@ def test_present_bar_controls_send_their_signals(qapp):
     assert bar.sun_label.text() == "15:00"
     ov.set_sun(57)
     assert bar.sun_slider.value() == 57 and bar.sun_label.text() == "14:15" and got[-1] == "full"  # silent
+
+
+def test_spacing_moves_the_cards(qapp):
+    from PySide6 import QtCore, QtWidgets
+    from postterra_sketchmapper.ui import floatpanel
+    host = QtWidgets.QWidget(); host.resize(800, 600)
+    card = floatpanel.FloatPanel("A", host, "left"); card.show()
+    try:
+        floatpanel.set_spacing("roomy")
+        floatpanel.place_panels([card], QtCore.QRect(0, 0, 800, 600))
+        assert card.geometry().left() == 20 and card.geometry().top() == 20
+    finally:
+        floatpanel.set_spacing("normal")
+
+def test_rail_icon_size(qapp):
+    from PySide6 import QtGui
+    from postterra_sketchmapper.ui.toolrail import ToolRail
+    rail = ToolRail([QtGui.QAction("A")])
+    rail.set_icon_size("large")
+    assert rail.buttons()[0].iconSize().width() == 24

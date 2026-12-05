@@ -87,6 +87,31 @@ def test_paint_a_part_on_one_copy_or_every_copy():
         dm.paint_part(prj, m1.id, 99, brick)
 
 
+def test_every_copy_reaches_a_copy_painted_on_its_own_but_not_other_sizes():
+    prj, bid = _block(w=18.0)
+    out = (0.0, -1.0, 0.0)
+    ms = [ds.place_in_wall(prj, "door_panel", bid, (x, 0.0, 1.0), out)[2] for x in (3.0, 6.0, 9.0)]
+    wide = ds.place_in_wall(prj, "door_panel", bid, (13.0, 0.0, 1.0), out, {"width": 1.4})[2]
+    frame, leaf = 0, 1
+    assert ms[1].parts[leaf].name == "Panel door timber"
+    grey = np.random.default_rng(3).integers(90, 140, (16, 16, 3), dtype=np.uint8)
+    dm.paint_part(prj, ms[1].id, frame, grey, (1.0, 1.0))  # this copy's frame on its own
+    alone = prj.model(ms[1].id).parts[frame]
+    brick = np.random.default_rng(4).integers(120, 200, (16, 16, 3), dtype=np.uint8)
+    n = len(prj._undo)
+    assert dm.paint_part(prj, ms[0].id, leaf, brick, (0.5, 0.5), every_copy=True) == 3
+    assert len(prj._undo) == n + 1
+    now = [prj.model(m.id) for m in ms]
+    assert now[0].parts[leaf] is now[1].parts[leaf] is now[2].parts[leaf]
+    assert now[1].parts[frame] is alone  # its own frame stays
+    assert all(a is b for a, b in zip(now[0].parts, now[2].parts))  # the others still share everything
+    assert dm.made_here(prj.model(wide.id).parts[leaf].image)  # another size is another design
+    later = ds.place_in_wall(prj, "door_panel", bid, (15.5, 0.0, 1.0), out)[2]
+    assert later.parts[leaf] is now[0].parts[leaf]
+    assert prj.undo() and prj.undo()
+    assert prj.model(ms[1].id).parts[frame] is alone and dm.made_here(prj.model(ms[1].id).parts[leaf].image)
+
+
 def test_a_colour_material_paints_a_plain_colour_and_keeps_the_models_colour():
     prj, _bid = _block()
     _g, m = ds.place_model(prj, "bench", (20.0, 0.0, 0.0))

@@ -67,3 +67,8 @@ def test_stickers_from_the_old_name_are_copied_once(tmp_path, monkeypatch):
     store.app_data_dir()
     assert not (new / "later.png").exists()  # only the first time
 
+
+def test_ui_layout_defaults_and_bad_values():
+    assert store.ui_layout() == {"mirror": False, "spacing": "normal", "icons": "normal"}
+    store.set_ui_layout(mirror=True, spacing="roomy", icons="huge")
+    assert store.ui_layout() == {"mirror": True, "spacing": "roomy", "icons": "normal"}

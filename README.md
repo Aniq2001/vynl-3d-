@@ -115,7 +115,7 @@ and a **Next: … →** button; ☰ **Workflow** (or **Alt+1 … Alt+4**) goes s
 | **Measure** | T | Click two points for the distance (Show ▾ → *Clear measurements*). |
 | **Text** | X | Click a wall, roof or the ground and type a label; it stays in the project. |
 | **Section** | Y | Click a wall or roof to cut the model open there (the cut faces into the building); drag to move the cut. ☰ View → *Section plane* shows or hides the cut and the plane, or removes it. |
-| **Paint** | B | Click a wall or roof (that building gets the material), or a model (it takes the material's colour). **Alt+click** takes the material of what you click (SketchUp's Sample Paint). With the **Satellite photo** or **Street map** material a roof takes the map's picture of its place (see *Roofs from the map*). |
+| **Paint** | B | Click a wall or roof (that building gets the material), or a model (the part you click takes the material; **Shift+click**: on every copy). **Alt+click** takes the material of what you click, copying a real photo texture (SketchUp's Sample Paint). With the **Satellite photo** or **Street map** material a roof takes the map's picture of its place (see *Roofs from the map*). |
 | **Place sticker** | D | Click a wall or roof to place the sticker chosen in the library. |
 | **Move sticker** | J | Drag a sticker along the walls, or click where the selected sticker should go. |
 | **Sun** | | At the bottom of the rail: sunlight and shadows, with date, time and latitude in the right panel. |
@@ -389,6 +389,20 @@ cancels, and every placement is one undo step.
 * Models are copies of a component named after the design (its sizes are in its attributes); placements with the
   same sizes share one component, so changing one changes them all, as in SketchUp. They select, move, turn, copy,
   delete, save and export like any component. Every mesh is closed and faces outwards.
+
+### Real textures and painting a part
+
+* Designs come in **real textures**: timber with its grain, glass that reflects, brushed metal, painted frames,
+  concrete, stone, plaster, leaves and soil, each in the design's own colour. Ready buildings get a tiled roof
+  (a flat roof with a parapet gets concrete). Untick **Real textures** in the Designs panel for plain colours.
+* The **Paint Bucket** paints the **part you click**: a door's leaf, its frame, a window's glass, a sill, a
+  balcony's slab, with the material's real picture tiled at the material's size. **Shift+click** paints that part
+  on every copy of the design at the same sizes (a copy painted on its own keeps its other parts' paint), and copies
+  placed later have it too. Each paint is one undo step.
+* **Alt+click** (Sample Paint) **copies the real texture** under the click: a 2 m piece of a photo-textured model
+  (a GLB, SketchUp or SLPK building) or of a textured scan, seen straight on; a facade photo stuck on a wall (a real
+  door or window comes back whole and is fitted to the part you paint next); or a design part's own timber, glass or
+  metal. Then click a door, window or any part to give it that building's real texture.
 
 ## Present mode
 

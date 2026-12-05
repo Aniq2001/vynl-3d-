@@ -233,6 +233,7 @@ QStackedWidget { background: transparent; }
 QToolBar { background: transparent; border: none; spacing: 2px; padding: 0px; }
 QToolBar#TopBarHolder { background: $glass; border: none; border-bottom: 1px solid $glass_line; }
 QToolBar#RailHolder { background: transparent; border: none; padding: 6px 0px 6px 6px; }
+QToolBar#RailHolder[mirrored="true"] { padding: 6px 6px 6px 0px; }
 QToolButton { background: transparent; border: 1px solid transparent; border-radius: 9px; padding: 4px; color: $text; }
 QToolButton:hover { background: $glass_hover; border-color: $glass_edge; }
 QToolButton:checked { background: $glass_strong; color: $accent_text; border-color: $glass_edge; }

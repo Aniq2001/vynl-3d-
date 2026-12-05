@@ -194,21 +194,35 @@ def _parts_key(m) -> tuple:
     return tuple(id(p) for p in m.parts)
 
 
+def _part_boxes(m) -> np.ndarray:
+    """Each part's own box (lo, hi): the same before and after painting (a picture adds seams, not shape)."""
+    return np.array([[p.vertices.min(axis=0), p.vertices.max(axis=0)] if len(p.vertices) else np.zeros((2, 3))
+                     for p in m.parts], float)
+
+
 def copies_of(prj, mid: int) -> list:
-    """The models drawn from the same parts as model *mid* (copies of the same component), *mid* first."""
+    """The copies of model *mid*, *mid* first: the models drawn from the same parts (copies of the same
+    component), and the copies of the same design at the same sizes that were painted on their own."""
     m = prj.model(int(mid))
     if m is None:
         return []
     key = _parts_key(m)
-    return [m] + [o for o in prj.models if o is not m and _parts_key(o) == key]
+    out = [m] + [o for o in prj.models if o is not m and _parts_key(o) == key]
+    source = str(m.source or "")
+    if source.startswith("design:"):
+        boxes = _part_boxes(m)
+        seen = {o.id for o in out}
+        out += [o for o in prj.models if o.id not in seen and str(o.source or "") == source
+                and len(o.parts) == len(m.parts) and np.allclose(_part_boxes(o), boxes, atol=1e-6)]
+    return out
 
 
 def paint_part(prj, mid: int, index: int, image=None, tile=None, colour=None, fit: bool = False,
                every_copy: bool = False) -> int:
     """Give part *index* of model *mid* the picture *image* (tiled at *tile* metres, or fitted to the part), or a
-    plain *colour* (one undo step). *every_copy*: on every copy of the same component, and on the component
-    itself, so copies placed later have it too. A model painted all over in one colour keeps that colour on its
-    other parts. Returns how many models changed."""
+    plain *colour* (one undo step). *every_copy*: on every copy (copies_of), each keeping its other parts' paint,
+    and on the component itself, so copies placed later have it too. A model painted all over in one colour keeps
+    that colour on its other parts. Returns how many models changed."""
     m = prj.model(int(mid))
     if m is None:
         raise ValueError(f"There is no model #{mid}.")
@@ -224,24 +238,25 @@ def paint_part(prj, mid: int, index: int, image=None, tile=None, colour=None, fi
     targets = copies_of(prj, mid) if every_copy else [m]
     locked = prj.locked_items()[1]
     targets = [t for t in targets if t.id not in locked]
-    old_key = _parts_key(m)
+    old_keys = {_parts_key(t) for t in targets}
     new_part = painted(m.parts[index], image, tile, colour, fit)
     prj.checkpoint()
-    lists = {}  # copies with the same paint colour keep sharing their new parts
+    lists = {}  # copies with the same parts and paint colour keep sharing their new parts
 
-    def new_parts(color):
-        if color not in lists:
-            base = list(m.parts) if color is None else [painted(p, colour=color) for p in m.parts]
+    def new_parts(parts, color):
+        key = (tuple(id(p) for p in parts), color)
+        if key not in lists:
+            base = list(parts) if color is None else [painted(p, colour=color) for p in parts]
             base[index] = new_part
-            lists[color] = base
-        return lists[color]
+            lists[key] = base
+        return lists[key]
 
     for t in targets:
-        t.parts = list(new_parts(t.color))
+        t.parts = list(new_parts(t.parts, t.color))
         t.color = None
         t._bounds_cache = None
     if every_copy:
-        _paint_definitions(prj, old_key, new_parts)
+        _paint_definitions(prj, old_keys, new_parts)
     return len(targets)
 
 
@@ -268,20 +283,20 @@ def paint_models(prj, mids, image=None, tile=None, colour=None, fit: bool = Fals
     return len(models)
 
 
-def _paint_definitions(prj, old_key, new_parts):
-    """Components whose content holds a model with the old parts get the new ones (new content: undo keeps the
-    old)."""
+def _paint_definitions(prj, old_keys, new_parts):
+    """Components whose content holds a model with one of the old parts lists get the new ones (new content: undo
+    keeps the old)."""
     from .groups import content_signature
     from .project import ModelObject
 
     for cd in prj.definitions:
         models = cd.content.get("models") or []
-        if not any(_parts_key(mm) == old_key for mm in models):
+        if not any(_parts_key(mm) in old_keys for mm in models):
             continue
         changed = []
         for mm in models:
-            if _parts_key(mm) == old_key:
-                mm = ModelObject(id=mm.id, name=mm.name, parts=list(new_parts(mm.color)), matrix=mm.matrix,
+            if _parts_key(mm) in old_keys:
+                mm = ModelObject(id=mm.id, name=mm.name, parts=list(new_parts(mm.parts, mm.color)), matrix=mm.matrix,
                                  layer=mm.layer, source=mm.source, color=None)
             changed.append(mm)
         cd.content = dict(cd.content, models=changed)

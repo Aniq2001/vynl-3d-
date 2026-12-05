@@ -9,6 +9,10 @@ from . import motion
 from . import theme as th
 
 
+# icon size of each layout choice: (icons only, with names under them)
+ICON_SIZES = {"small": (16, 18), "normal": (20, 22), "large": (24, 28)}
+
+
 class ToolRail(QtWidgets.QWidget):
     def __init__(self, actions, bottom=(), parent=None):
         super().__init__(parent)
@@ -19,6 +23,7 @@ class ToolRail(QtWidgets.QWidget):
         lay.setSpacing(2)
         self._buttons = []
         self._labels = False
+        self._icons = ICON_SIZES["normal"]
         for act in actions:
             if act is None:
                 line = QtWidgets.QFrame()
@@ -43,16 +48,17 @@ class ToolRail(QtWidgets.QWidget):
         return b
 
     def _style_button(self, b: QtWidgets.QToolButton) -> None:
+        alone, named = self._icons
         if self._labels:
             b.setToolButtonStyle(Qt.ToolButtonTextUnderIcon)
-            b.setIconSize(QtCore.QSize(22, 22))
+            b.setIconSize(QtCore.QSize(named, named))
             b.setMinimumHeight(0)
             b.setMaximumHeight(16777215)  # no limit
-            b.setFixedWidth(64)
+            b.setFixedWidth(42 + named)
         else:
             b.setToolButtonStyle(Qt.ToolButtonIconOnly)
-            b.setIconSize(QtCore.QSize(20, 20))
-            b.setFixedSize(40, 34)
+            b.setIconSize(QtCore.QSize(alone, alone))
+            b.setFixedSize(alone + 20, alone + 14)
 
     def labels(self) -> bool:
         return self._labels
@@ -62,6 +68,20 @@ class ToolRail(QtWidgets.QWidget):
         if bool(on) == self._labels:
             return
         self._labels = bool(on)
+        for b in self._buttons:
+            self._style_button(b)
+        self.layout().invalidate()
+        self.layout().activate()
+        self.adjustSize()
+        self.updateGeometry()
+        QtCore.QTimer.singleShot(0, self.pill.snap)
+
+    def set_icon_size(self, name: str) -> None:
+        """Small, normal or large icons (Theme studio › Layout)."""
+        icons = ICON_SIZES.get(name, ICON_SIZES["normal"])
+        if icons == self._icons:
+            return
+        self._icons = icons
         for b in self._buttons:
             self._style_button(b)
         self.layout().invalidate()

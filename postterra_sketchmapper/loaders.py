@@ -72,6 +72,9 @@ class MeshModel:
     parts: list
     offset: np.ndarray = field(default_factory=lambda: np.zeros(3))
     source: str = ""
+    # a glTF in Earth-centred coordinates (CESIUM_RTC / 3D Tiles), turned to east / north / up metres: where its
+    # (0, 0, 0) is, {lat, lon, h (above the WGS 84 ellipsoid), how}; None for other models
+    earth: dict | None = None
 
     def combined(self):
         """All parts merged into one (vertices, faces) pair."""
@@ -328,10 +331,15 @@ def load_mesh(path, up_axis: str = "auto"):
 
     for p in parts:
         p.vertices = convert(p.vertices)
+    earth = None
+    if ext in (".gltf", ".glb") and up_axis == "y":  # 3D Tiles / Cesium content: Earth-centred, turned to stand up
+        from .geodetect import to_local_enu
+
+        earth = to_local_enu(path, parts)
     off = _recentre_offset(np.vstack([p.vertices for p in parts]))
     for p in parts:
         p.vertices = p.vertices - off
-    return MeshModel(parts=parts, offset=off, source=str(path))
+    return MeshModel(parts=parts, offset=off, source=str(path), earth=earth)
 
 
 # --------------------------------------------------------------------------- CloudCompare BIN

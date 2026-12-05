@@ -270,14 +270,17 @@ class FaceTools:
         t = snap(line_ray_param(d["pos"], d["dir"], o, ray))
         if d["kind"] == "face":
             prj.push_pull_face(d["ids"][0], d["pos"], d["normal"], t, checkpoint=False, base=d["base"])
+            if t:
+                d["sign"] = 1.0 if t > 0 else -1.0  # a typed distance goes the way the face was dragged
             return f"Face {'pulled out' if t >= 0 else 'pushed in'} {abs(t):.2f} m · type a distance to make it exact"
         prj.move_edge(d["ids"][0], d["a"], d["b"], (0.0, 0.0, t), checkpoint=False, base=d["base"])
         return f"Edge {'raised' if t >= 0 else 'lowered'} {abs(t):.2f} m · type a height to make it exact"
 
     def _face_drag_typed(self, d, value):
         if d["kind"] == "face":
+            value *= d.get("sign", 1.0)  # as SketchUp: along the drag (a face dragged in goes in), minus turns it
             self.project.push_pull_face(d["ids"][0], d["pos"], d["normal"], value, checkpoint=False, base=d["base"])
-            return f"Face moved exactly {value:.2f} m"
+            return f"Face {'pulled out' if value >= 0 else 'pushed in'} exactly {abs(value):.2f} m"
         self.project.move_edge(d["ids"][0], d["a"], d["b"], (0.0, 0.0, value), checkpoint=False, base=d["base"])
         return f"Edge raised exactly {value:.2f} m"
 

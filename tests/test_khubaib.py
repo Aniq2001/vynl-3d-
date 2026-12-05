@@ -127,6 +127,8 @@ def test_the_speech_bubble(qapp, monkeypatch):
     bubble.close_bubble()
     assert not bubble.speaking
     host.close()
+    host.deleteLater()  # gone before Python shuts down (a live widget then can crash the exit)
+    QtCore.QCoreApplication.sendPostedEvents(None, QtCore.QEvent.DeferredDelete)
 
 
 def test_the_greeting_setting(qapp):

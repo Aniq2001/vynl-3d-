@@ -4078,6 +4078,8 @@ class MainWindow(ComponentTools, TrayPanels, SketchTools, CadTools, MapTools, Fa
             elif d["kind"] == "wall":
                 t = snap(line_ray_param(d["pos"], d["dir"], o, ray))
                 prj.push_pull_wall(d["ids"][0], d["ring"], d["edge"], t, checkpoint=False, base=d["base"])
+                if t:
+                    d["sign"] = 1.0 if t > 0 else -1.0  # a typed distance goes the way it was dragged
                 msg = f"Wall {'pushed out' if t >= 0 else 'pulled in'} {abs(t):.2f} m"
             elif d["kind"] == "curve":
                 msg = self._curve_drag_update(d, snap(line_ray_param(d["pos"], d["dir"], o, ray)))

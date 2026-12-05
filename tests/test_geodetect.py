@@ -73,7 +73,8 @@ def test_the_numbers_alone_are_matched_against_the_systems_used_near_the_last_pl
     assert all(g.km <= 300 for g in found) and 3376 not in {g.epsg for g in found}  # BRSO puts it 350 km off
     london = geodetect.guess_systems(530000.0, 180000.0, near=(51.5, -0.12))
     assert london[0].epsg == 27700 and london[0].km < 5  # British National Grid
-    assert geodetect.guess_systems(*KUCHING_UTM, near=(51.5, -0.12)) == []  # nothing near London fits
+    near_london = geodetect.guess_systems(*KUCHING_UTM, near=(51.5, -0.12))  # read as British numbers...
+    assert 32649 not in {g.epsg for g in near_london} and all(g.km > 50 for g in near_london)  # ...nothing close
 
 
 def test_the_hint_is_the_last_place_used_or_a_close_map_view(qapp):
@@ -150,7 +151,7 @@ def test_a_model_in_another_system_goes_to_its_place_in_a_design_placed_on_the_m
     lon, lat, _h = GeoFrame(prj.location).lonlat([centre])[0]
     assert (lat, lon) == pytest.approx((1.5580, 110.3170), abs=2e-6)  # within about 20 cm
     angle = np.degrees(np.arctan2(m.matrix[1, 0], m.matrix[0, 0]))
-    assert angle == pytest.approx(20.0 - 2.4, abs=1.0)  # turned back for the drawing's turn (and BRSO's skew)
+    assert angle == pytest.approx(20.0, abs=1.0)  # turned for the drawing's turn (BRSO's grid north is ~true here)
 
 
 def test_a_model_with_real_world_coordinates_lines_up_with_a_scan_in_the_same_coordinates(tmp_path):

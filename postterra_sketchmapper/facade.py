@@ -502,3 +502,88 @@ def facade_from_photo(image, wall: FacadeWall, corners=None) -> tuple:
     corners = find_corners(image) if corners is None else np.asarray(corners, float)
     facade = straighten(image, corners, facade_size(corners, wall.aspect))
     return facade, corners, find_details(facade, wall.length, wall.height)
+
+
+# ------------------------------------------------------------------------------------------------ a sample photo
+SAMPLE_WALL = (12.0, 10.0)  # m: the sample facade's width and height
+SAMPLE_DETAILS = (  # kind, (x0, z0, x1, z1) in metres from the bottom-left corner
+    ("door", (5.2, 0.0, 6.8, 2.4)),
+    ("window", (1.0, 0.5, 3.8, 2.5)), ("window", (8.2, 0.5, 11.0, 2.5)),  # shop windows
+    ("sign", (1.0, 2.9, 11.0, 3.7)),
+    *(("window", (x - 0.65, 4.4, x + 0.65, 6.2)) for x in (2.0, 4.67, 7.33, 10.0)),
+    ("balcony", (3.4, 6.9, 8.6, 7.7)),
+    *(("window", (x - 0.65, 7.0, x + 0.65, 8.8)) for x in (2.0, 10.0)),
+    *(("window", (x - 0.6, 8.1, x + 0.6, 9.5)) for x in (4.67, 7.33)),
+)
+SAMPLE_CORNERS = ((262.0, 168.0), (1334.0, 248.0), (1312.0, 1012.0), (280.0, 1062.0))  # in the 1600 x 1200 photo
+
+
+def sample_facade(px_per_m: int = 100) -> np.ndarray:
+    """A shophouse facade drawn square-on (RGB): shop windows, a door, a red signboard, windows and a balcony."""
+    from PIL import Image, ImageDraw
+
+    W, H = SAMPLE_WALL
+    w, h = int(W * px_per_m), int(H * px_per_m)
+    rng = np.random.default_rng(3)
+    base = np.array([226, 214, 190], float) + rng.normal(0, 3, (h, w, 3))
+    im = Image.fromarray(np.clip(base, 0, 255).astype(np.uint8))
+    d = ImageDraw.Draw(im)
+
+    def box(x0, z0, x1, z1):
+        return [x0 * px_per_m, (H - z1) * px_per_m, x1 * px_per_m - 1, (H - z0) * px_per_m - 1]
+
+    d.rectangle(box(0, 0, W, 0.25), fill=(168, 160, 146))  # plinth
+    d.rectangle(box(0, 3.85, W, 4.0), fill=(200, 190, 170))  # string course
+    d.rectangle(box(0, 9.75, W, 10.0), fill=(196, 186, 166))  # cornice
+    for kind, (x0, z0, x1, z1) in SAMPLE_DETAILS:
+        r = box(x0, z0, x1, z1)
+        if kind == "window":
+            d.rectangle(r, fill=(245, 245, 240))
+            inner = [r[0] + 6, r[1] + 6, r[2] - 6, r[3] - 6]
+            d.rectangle(inner, fill=(62, 88, 112))
+            mx, my = (inner[0] + inner[2]) / 2, (inner[1] + inner[3]) / 2
+            d.rectangle([mx - 3, inner[1], mx + 3, inner[3]], fill=(240, 240, 235))
+            d.rectangle([inner[0], my - 3, inner[2], my + 3], fill=(240, 240, 235))
+        elif kind == "door":
+            d.rectangle(r, fill=(92, 58, 38))
+            d.rectangle([r[0] + 8, r[1] + 8, (r[0] + r[2]) / 2 - 4, r[3]], fill=(110, 72, 48))
+            d.rectangle([(r[0] + r[2]) / 2 + 4, r[1] + 8, r[2] - 8, r[3]], fill=(110, 72, 48))
+        elif kind == "sign":
+            d.rectangle(r, fill=(186, 36, 40))
+            for i in range(9):  # letters
+                x = r[0] + 60 + i * (r[2] - r[0] - 120) / 9
+                d.rectangle([x, r[1] + 20, x + 50, r[3] - 20], fill=(250, 236, 200))
+        elif kind == "balcony":
+            d.rectangle(r, fill=(120, 124, 128))
+            for x in np.arange(r[0] + 10, r[2] - 10, 22):
+                d.rectangle([x, r[1] + 12, x + 8, r[3] - 6], fill=(88, 90, 94))
+            d.rectangle([r[0], r[1], r[2], r[1] + 10], fill=(150, 152, 156))
+    return np.asarray(im).copy()
+
+
+def sample_photo() -> np.ndarray:
+    """The sample facade as a photo taken from the street (1600 x 1200 RGB): seen at an angle, with sky above,
+    the road below and trees beside it. Its corners are SAMPLE_CORNERS."""
+    from PIL import Image
+
+    fac = sample_facade()
+    W, H = 1600, 1200
+    sky = np.linspace(0, 1, H)[:, None, None]
+    photo = (np.array([120, 170, 225]) * (1 - sky) + np.array([200, 222, 240]) * sky) * np.ones((H, W, 3))
+    road = np.zeros((H, W), bool)
+    road[1035:] = True
+    photo[road] = (96, 98, 102)
+    yy, xx = np.mgrid[0:H, 0:W]
+    for cx, cy, r in ((120, 760, 230), (1520, 700, 210)):  # trees on either side
+        photo[(xx - cx) ** 2 + ((yy - cy) * 1.2) ** 2 < r * r] = (64, 112, 58)
+    q = np.array(SAMPLE_CORNERS)
+    fw, fh = fac.shape[1], fac.shape[0]
+    Hm = homography(q, [(0, 0), (fw, 0), (fw, fh), (0, fh)])  # photo pixel -> facade pixel
+    coeffs = tuple((Hm / Hm[2, 2]).ravel()[:8])
+    warped = np.asarray(Image.fromarray(fac).transform((W, H), Image.Transform.PERSPECTIVE, coeffs,
+                                                       Image.Resampling.BICUBIC), float)
+    mask = np.asarray(Image.new("L", (fw, fh), 255).transform((W, H), Image.Transform.PERSPECTIVE, coeffs,
+                                                               Image.Resampling.BILINEAR), float)[..., None] / 255
+    photo = photo * (1 - mask) + warped * mask
+    photo += np.random.default_rng(5).normal(0, 2.5, photo.shape)
+    return np.clip(ndimage.gaussian_filter(photo, (0.7, 0.7, 0)), 0, 255).astype(np.uint8)

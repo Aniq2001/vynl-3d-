@@ -668,6 +668,7 @@ class SketchTools:
             elif d["kind"] == "wall":
                 value *= d.get("sign", 1.0)  # along the drag, as SketchUp (minus turns it round)
                 prj.push_pull_wall(d["ids"][0], d["ring"], d["edge"], value, checkpoint=False, base=d["base"])
+                d["t"] = value
                 msg = f"Wall {'pushed out' if value >= 0 else 'pulled in'} exactly {abs(value):.2f} m"
             elif d["kind"] in ("face", "edge"):
                 msg = self._face_drag_typed(d, value)
@@ -698,6 +699,7 @@ class SketchTools:
         except ValueError as e:
             self.cmd_bar.log(str(e))
             return True
+        self._note_pushpull(d)  # a double click on another face repeats this distance
         self._after_model_change()
         self._last_drag_undo = len(prj._undo)  # more numbers can follow, each replacing the last
         self.cmd_bar.log(msg)

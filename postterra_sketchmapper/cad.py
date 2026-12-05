@@ -396,7 +396,12 @@ COMMANDS: tuple[CommandSpec, ...] = (
     _cmd("section", "sec", "Cut the model open with a section plane: click a wall or roof, then drag it in."),
     _cmd("scene", "scn", "Save the current view as a scene, to come back to it with one click."),
     _cmd("style", "sty", "Change how faces are drawn: textured, shaded, monochrome, hidden line, wireframe or X-ray."),
-    _cmd("line", "ln", "Split a face with a line: click an edge of the face, then another edge."),
+    _cmd("line", "ln", "Split a face with a line: click an edge of the face, then another edge (clicks between bend "
+                       "the line; back to the first point closes a shape). On a wall, R runs a level line round "
+                       "every wall."),
+    _cmd("around", "band", "A level line round the walls of the selected building at a typed height (minus: down from "
+                           "the top), then the band above it pulled out (+) or pushed in (-) all the way round.",
+         "Line round the walls"),
     _cmd("inset", "in f", "Offset a face's outline inwards (SketchUp's Offset): click the face, then click or type "
                           "the distance."),
     _cmd("auto", "auto3d", "Make the 3D model from the scan in one click: outlines, roof shapes, colours, ground and "

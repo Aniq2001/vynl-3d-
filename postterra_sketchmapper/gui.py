@@ -124,8 +124,9 @@ TOOLS = [
     ("circle", "Circle", "C", "Click the centre, then click or type the radius: a round building of the New height"),
     ("curve", "Curve", "A", "Press on a wall and drag out or in to bend it into a curve · then type the exact bulge · "
                             "while drawing a Polygon, A makes the next side curved and L straight again"),
-    ("line", "Line", "L", "Click an edge of a face, then another edge: the line splits the face · then Move (M) or "
-                          "Push/Pull (P) it · click on open ground to draw a new building's outline"),
+    ("line", "Line", "L", "Click an edge of a face, then another edge: the line splits the face (clicks between "
+                          "bend it) · on a wall, R runs a level line round every wall · then Push/Pull (P) a part "
+                          "in or out · click on open ground to draw a new building's outline"),
     ("offset", "Offset", "F", "Click a face, move inwards and click (or type the distance): a copy of its outline "
                               "inside it"),
     ("pushpull", "Push/Pull", "P", "Drag a roof up or down, a wall in or out, or any face of a shaped building · "
@@ -1599,6 +1600,7 @@ class MainWindow(ComponentTools, NavigationTools, SketchUpExtras, TrayPanels, Sk
         m.addAction("Roofs from the map (each roof takes the map's photo of its place)",
                     lambda: self.paint_roofs_from_map())
         m.addAction("Facade from photos… (the real design onto a wall)", lambda: self.open_facade_dialog())
+        m.addAction("Line round the walls… (a band to pull out or push in)", lambda: self.run_command("around"))
         m.addAction("Add Khubaib (a 1.77 m person, for scale)", lambda: self.add_khubaib())
         m.addAction("Designs… (ready buildings, stairs, doors, windows, balconies, roofs, walls, trees)",
                     lambda: self.open_designs())
@@ -2246,6 +2248,9 @@ class MainWindow(ComponentTools, NavigationTools, SketchUpExtras, TrayPanels, Sk
         soft = float(getattr(self, "soften_angle", 20.0))
         polys = []
         for b in buildings:
+            if getattr(b, "solid", None) is not None:  # faces: its folds and drawn lines (ui/facetools.py)
+                polys += self._solid_outline(b.solid, soft)
+                continue
             key = (b.polygon.wkb, b.base_z, b.roof_z, soft)
             lines = cache.get(key)
             if lines is None:
@@ -4223,6 +4228,7 @@ class MainWindow(ComponentTools, NavigationTools, SketchUpExtras, TrayPanels, Sk
             elif d["kind"] == "wall":
                 t = snap(line_ray_param(d["pos"], d["dir"], o, ray))
                 prj.push_pull_wall(d["ids"][0], d["ring"], d["edge"], t, checkpoint=False, base=d["base"])
+                d["t"] = t  # how far: a double click on another face repeats it
                 if t:
                     d["sign"] = 1.0 if t > 0 else -1.0  # a typed distance goes the way it was dragged
                 msg = f"Wall {'pushed out' if t >= 0 else 'pulled in'} {abs(t):.2f} m"
@@ -4326,8 +4332,11 @@ class MainWindow(ComponentTools, NavigationTools, SketchUpExtras, TrayPanels, Sk
             self._stickers_changed()
             self.plotter.render()
             return
+        repeated = self._pushpull_end(d) if d["kind"] in ("roof", "wall", "face") else None  # SketchUp's double click
         self._after_model_change()
         self._remember_drag(d)
+        if repeated:
+            self.statusBar().showMessage(repeated)
 
     # ---- the selected sticker's handles (Select tool)
     def _handle_points(self, st):

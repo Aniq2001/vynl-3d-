@@ -50,6 +50,8 @@ rail │ ┌ the 3D view, the whole width ────────────�
      │ wall bar · command line · SNAP GRID ORTHO OSNAP                        │
 ```
 
+* **The window opens filling the screen** (maximized: the title bar and the Windows taskbar stay). **F5** (Present)
+  takes it to true full screen; **Esc** comes back to the maximized window.
 * **Top bar**: **☰** (or **Ctrl+K**) opens the **menu panel**: a search box across the top, the sections (File, Edit,
   Workflow, Tools, View, Help) down the left, and the chosen section's commands on the right with their icons and
   shortcuts; on/off settings are switches, one-of-several choices have a dot, and File starts with big **New, Open,

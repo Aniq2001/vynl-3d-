@@ -231,3 +231,82 @@ def test_a_scan_at_its_real_place_can_not_be_moved_and_the_view_fits_the_design(
     assert lat == pytest.approx(1.55825, abs=2e-5) and lon == pytest.approx(110.3443, abs=2e-5)
     picker.set_fixed(None)
     assert picker.movable
+
+
+# ---------------------------------------------------------------- glass cards over the map
+def _card(width=300):
+    card = QtWidgets.QWidget()
+    card.setFixedWidth(width)
+    QtWidgets.QVBoxLayout(card).addWidget(QtWidgets.QPushButton("OK"))
+    return card
+
+
+def test_a_card_on_the_left_moves_the_maps_middle_into_the_part_it_leaves_free(picker):
+    picker.resize(800, 500)
+    card = _card(300)
+    picker.add_card(card, "left", 18)
+    free = picker.free_rect()
+    assert card.geometry() == QtCore.QRect(10, 10, 300, 480)
+    assert free.left() == 310 and free.width() == 490
+    assert picker.zoom_in_button.x() >= free.left()  # the + / − buttons stay out from under the card
+    picker.center_on(1.5583, 110.3441, 12)
+    placed = []
+    picker.placeChanged.connect(lambda lat, lon: placed.append((lat, lon)))
+    mid = free.center()
+    mouse(picker, "press", (mid.x(), mid.y()))
+    mouse(picker, "release", (mid.x(), mid.y()))
+    assert placed[0] == pytest.approx((1.5583, 110.3441), abs=1e-6)  # what center_on puts in the middle
+    assert picker.center() == pytest.approx((1.5583, 110.3441), abs=1e-9)
+    picker.show_box(1.55, 1.56, 110.34, 110.35, fill=0.6)  # fits use the free part's size
+    x0, y0 = mp.lonlat_to_world(110.34, 1.56, picker.zoom)
+    x1, y1 = mp.lonlat_to_world(110.35, 1.55, picker.zoom)
+    assert abs(x1 - x0) <= free.width() * 0.6
+
+
+def test_clicks_and_the_wheel_on_a_card_do_not_reach_the_map(picker):
+    card = _card(260)
+    picker.add_card(card, "left")
+    placed = []
+    picker.placeChanged.connect(lambda *a: placed.append(a))
+    zoom = picker.zoom
+    for kind in ("press", "release"):
+        mouse(card, kind, (40, 300))
+    wheel = QtGui.QWheelEvent(QtCore.QPointF(40, 300), card.mapToGlobal(QtCore.QPointF(40, 300)), QtCore.QPoint(),
+                              QtCore.QPoint(0, 240), QtCore.Qt.NoButton, QtCore.Qt.NoModifier,
+                              QtCore.Qt.NoScrollPhase, False)
+    QtWidgets.QApplication.sendEvent(card, wheel)
+    assert not placed and picker.zoom == zoom and picker.place() is None
+
+
+def test_a_top_right_card_takes_its_own_size_and_the_compass_goes_below_it(picker):
+    bar = QtWidgets.QWidget()
+    QtWidgets.QHBoxLayout(bar).addWidget(QtWidgets.QPushButton("Streets"))
+    picker.add_card(bar, "top-right", 16)
+    g = bar.geometry()
+    assert g.right() == picker.width() - 1 - picker.MARGIN and g.top() == picker.MARGIN
+    assert picker.compass_top > g.bottom() + 17  # the compass circle (radius 17) clears the bar
+    assert picker.free_rect() == QtCore.QRectF(picker.rect())  # a top-right card leaves the middle alone
+
+
+@pytest.mark.parametrize("theme", ["light", "dark"])
+def test_the_map_draws_glass_under_its_cards_and_controls_in_both_themes(qapp, theme, monkeypatch):
+    from postterra_sketchmapper.ui import theme as th
+
+    monkeypatch.setattr(th, "current_theme", lambda: theme)
+    w = mp.MapPicker(fetcher=FakeFetcher())
+    w.resize(640, 480)
+    w.corner_radius = 14.0
+    card = _card(240)
+    w.add_card(card, "left", 18)
+    w.center_on(0, 0, 3)
+    w.grab()  # the first drawing asks for the tiles (the fake answers at once)
+    img = w.grab().toImage()
+    assert w._frame is not None and w._frame.size() == img.size()
+    tile = QtGui.QColor(40, 90, 200)
+    under = img.pixelColor(130, 300)  # under the card: the blue tiles, blurred and tinted, not the tiles as they are
+    assert under != tile and under.blue() > 0
+    light = theme == "light"
+    assert (under.lightness() > tile.lightness()) == light  # white glass lightens, dark glass darkens
+    open_map = img.pixelColor(450, 250)
+    assert abs(open_map.blue() - tile.blue()) < 12 and abs(open_map.red() - tile.red()) < 12
+    w.deleteLater()

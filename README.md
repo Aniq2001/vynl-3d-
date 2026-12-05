@@ -73,6 +73,11 @@ rail │ ┌ the 3D view, the whole width ────────────�
   nothing changed, nothing is redrawn or read again, so an idle window costs nothing. The ground grid is drawn with
   the solid things (a see-through grid made VTK draw the whole scene in layers every frame), and edges are smoothed
   4× (8× looked the same on sharp screens at about half again the graphics time).
+* **Every other window is glass too.** Dialogs and message boxes (and Qt's own input and colour boxes) are a sheet of
+  liquid glass over the same soft colour field as the main window. Menus, the ☰ panel, drop-down lists and tooltips
+  are see-through: what lies under them shows blurred, as under the cards. In the **Location on Earth** window the map
+  fills the window and its controls float over it on glass. On Windows the title bars follow the theme (dark in the
+  dark theme). Only the file Open / Save boxes are Windows' own.
 * The rail is compact: icons only, with each tool's name and key in its tooltip. ☰ View → **Tool names on the rail**
   puts the words back under the icons (remembered for the next start).
 * The **moon / sun** button switches between the **light** theme (the default) and the **dark** theme; the 3D
@@ -318,6 +323,10 @@ panels, views, camera and sun come back as they were.
 Export page → **Maps and GIS**, or ☰ File → *Export for maps*. The design first needs a place on Earth, chosen on a
 map in **Location on Earth…** (an export asks for it only when there is none yet):
 
+* The map fills the window, with rounded corners. The search, the place and *Advanced* are on a glass card down the
+  left side (with OK / Cancel at its foot); Streets / Satellite and *Show the design* are on a glass bar at the top
+  right. The zoom buttons, compass, scale and hints are small glass chips, and the map's middle is the part right of
+  the card.
 * **Find the place**: type a place or address and press Enter (OpenStreetMap's search; the best match is used and the
   others are listed), or paste coordinates (`1.5583, 110.3441`, `1°33'30"N 110°20'39"E`) or a Google Maps link,
   which need no internet.
@@ -472,6 +481,7 @@ Code (in the `postterra_sketchmapper` package): `cad.py` (typed coordinates, com
 `automodel.py` (scan → 3D model) · `modeling.py` (push/pull, arcs and bent walls, ready shapes, picking, sun) · `texturing.py` (stickers, tiling) ·
 `handles.py` (sticker handles) · `gui.py` + `ui/` (the window; `ui/cadtools.py` is the command line, snaps, models
 and layers; `ui/facetools.py` the face tools and Auto 3D model; `ui/menupanel.py` the ☰ menu panel;
-`ui/floatpanel.py` the glass cards over the view; `ui/shapes.py` the Shapes panel; `ui/glass.py` the frosted and liquid glass) · `launcher.py`
+`ui/floatpanel.py` the glass cards over the view; `ui/shapes.py` the Shapes panel; `ui/glass.py` the frosted and liquid glass;
+`ui/windowglass.py` dialogs, menus, drop-down lists and tooltips as glass; `ui/mappicker.py` the map, with glass cards) · `launcher.py`
 + `launcher.html` (the launcher page) · `tools/autosync.py` (GitHub auto-sync; extra GitHub
 copies: `git config --add autosync.mirror <remote>`).

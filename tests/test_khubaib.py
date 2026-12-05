@@ -3,7 +3,8 @@ an undo step), save/open, the greeting, and the speech bubble widget."""
 import numpy as np
 import pytest
 from PIL import Image, ImageDraw
-from shapely.geometry import Polygon
+from scipy import ndimage
+from shapely.geometry import Point, Polygon
 
 from postterra_sketchmapper import khubaib as kb
 from postterra_sketchmapper.project import Project
@@ -19,7 +20,7 @@ def test_his_picture_and_outline_match(qapp):
     img = kb.picture()
     v, f, uv = kb._mesh()
     h, w = img.shape[:2]
-    assert img.dtype == np.uint8 and img.shape[2] == 3 and 1100 < h < 1200 and 300 < w < 380  # the drawing, cropped
+    assert img.dtype == np.uint8 and img.shape[2] == 3 and 1100 < h < 1200 and 290 < w < 360  # the drawing, cropped
     assert 1.75 < v[:, 2].max() < 1.79 and abs(v[:, 2].min()) < 1e-9  # 1.77 m, feet on the ground
     assert np.allclose(v[:, 1], 0.0)
     a, b, c = v[f[:, 0]], v[f[:, 1]], v[f[:, 2]]
@@ -33,26 +34,32 @@ def test_his_picture_and_outline_match(qapp):
     him = kb.cutout()[1]
     assert him.shape == (h, w) and him[~inside].sum() < 0.002 * him.sum()
     assert inside.sum() < 1.05 * him.sum()
-    # one piece (the ruler and the hand in the pocket join him), with the gap between his left arm and his side open
-    assert isinstance(kb.outline(), Polygon) and len(kb.outline().interiors) >= 1
-    # he stands with his feet either side of x = 0
-    feet = v[v[:, 2] < 0.05]
-    assert abs(feet[:, 0].min() + feet[:, 0].max()) < 0.03
+    # one piece (the ruler and the hand in the pocket join him); the gap between his legs is open
+    shape = kb.outline()
+    assert isinstance(shape, Polygon)
+    assert not shape.contains(Point(0.0, 150.0)) and shape.contains(Point(-8.0, 150.0)) and shape.contains(Point(8.0, 150.0))
+    # he stands on his soles, feet either side of x = 0: the grey ground shadow drawn under him is not part of him
+    feet = v[v[:, 2] < 0.03]
+    assert abs(feet[:, 0].min() + feet[:, 0].max()) < 0.03 and feet[:, 0].ptp() < 0.40
 
 
 def test_his_look_is_the_postterra_drawing(qapp):
     img = kb.picture()
-
-    def near(rgb, tol=10):
-        return int((np.abs(img.astype(int) - rgb).max(axis=2) <= tol).sum())
-
-    # navy PostTerra polo, khaki chinos, light skin, white trainers, the ruler in his hand
-    assert near(kb.SHIRT) > 25000 and near(kb.TROUSERS) > 30000 and near(kb.SKIN) > 5000
-    assert near(kb.SHOE) > 3000 and near(kb.RULER) > 1000
-    # the white paper round him is gone: it is ink, so no white fringe shows at his edges in the 3D view
     him = kb.cutout()[1]
-    assert (np.abs(img[~him].astype(int) - kb.INK).max(axis=1) <= 2).all()
-    assert near((255, 255, 255), 3) < 2000  # what white is left is his buttons, logo and eye glints
+
+    def near(rgb, tol=10, where=None):
+        hit = np.abs(img.astype(int) - rgb).max(axis=2) <= tol
+        return int(hit[him if where is None else where].sum())
+
+    # navy PostTerra polo, khaki chinos, skin, blue-grey trainers on light soles, the ruler in his hand
+    assert near(kb.SHIRT) > 15000 and near(kb.TROUSERS) > 30000 and near(kb.SKIN) > 3000
+    assert near(kb.SHOE) > 1500 and near(kb.SOLE, 6) > 300 and near(kb.RULER, 6) > 1000
+    # no paper left round him: his edge pixels are his own colours, not half white, so no pale fringe in the view
+    lo = img.min(axis=2)
+    assert (lo[~him] < 250).all()
+    rim = him & ~ndimage.binary_erosion(him)
+    blend = (lo >= 236) & ~(np.abs(img.astype(int) - kb.SOLE).max(axis=2) <= 6)         & ~(np.abs(img.astype(int) - kb.RULER).max(axis=2) <= 12)
+    assert (rim & blend).sum() < 20, (rim & blend).sum()
 
 
 def test_a_new_design_starts_with_him_and_no_undo_step(qapp):

@@ -1,10 +1,11 @@
 """Khubaib: the scale figure that stands by the origin of a new design and says hi.
 
 He is a flat cut-out (as SketchUp's people are) made from the PostTerra drawing of him in ``figures/khubaib.png``:
-glasses, a navy PostTerra polo, khaki chinos, white trainers, one hand in his pocket and a ruler in the other. The
-drawing's white paper is taken away and the mesh follows his outline exactly (the paper is never drawn), so no
-see-through texture is needed and the view stays fast. To change his look, put a new drawing on white paper in that
-file: he is measured from it (1.77 m from the top of his hair to his soles, standing between his feet).
+glasses, a navy PostTerra polo, khaki chinos, trainers, one hand in his pocket and a ruler in the other. The
+drawing's white paper (and a ground shadow drawn under his feet: in the view he casts his own) is taken away and the
+mesh follows his outline exactly (the paper is never drawn), so no see-through texture is needed and the view stays
+fast. To change his look, put a new drawing on white paper in that file: he is measured from it (1.77 m from the top
+of his hair to his soles, standing between his feet).
 
 He goes into the design as a component that always faces the camera, so he can be selected, moved, copied, deleted,
 saved and undone like any other component.
@@ -24,51 +25,100 @@ DESCRIPTION = "Scale figure, 1.77 m tall. He always turns to face you; delete hi
 ART = Path(__file__).resolve().parent / "figures" / "khubaib.png"
 SPOT = (-2.0, -1.0)  # metres: where he stands in a new design (front-left of the origin)
 HEAD_TOP = 1.77  # metres above his feet
-MARGIN = 6  # px of ink kept round him in his picture
+MARGIN = 6  # px kept round him in his picture
 
-# the drawing's colours (its black line is INK)
-INK = (19, 22, 29)
-SKIN = (240, 198, 160)
-SHIRT, SHIRT_SHADE = (36, 51, 94), (28, 40, 80)
-TROUSERS, TROUSERS_SHADE = (200, 173, 126), (179, 148, 102)
-SHOE = (244, 244, 242)
+# the drawing's colours
+SKIN = (247, 199, 163)
+HAIR = (30, 37, 65)
+SHIRT, SHIRT_SHADE = (41, 61, 114), (33, 50, 96)
+TROUSERS, TROUSERS_SHADE = (217, 189, 139), (196, 166, 116)
+SHOE, SOLE = (139, 155, 180), (242, 243, 245)
 RULER = (230, 233, 240)
 
 
 # =========================================================================== the picture
+def _biggest(mask: np.ndarray) -> np.ndarray:
+    from scipy import ndimage
+
+    parts, count = ndimage.label(mask)
+    if count <= 1:
+        return mask
+    return parts == 1 + int(np.argmax(ndimage.sum(mask, parts, range(1, count + 1))))
+
+
+def _span(mask: np.ndarray) -> int:
+    cols = np.nonzero(mask.any(axis=0))[0]
+    return int(cols[-1] - cols[0] + 1) if len(cols) else 0
+
+
+def _without_ground_shadow(a: np.ndarray, him: np.ndarray) -> np.ndarray:
+    """*him* without a flat light-grey shadow drawn on the ground under his feet: the main colour of his lowest rows,
+    when it is a light grey that spreads wider than his feet, with its soft rim."""
+    from scipy import ndimage
+
+    rows = np.nonzero(him.any(axis=1))[0]
+    top, bottom = int(rows[0]), int(rows[-1]) + 1
+    low = bottom - max(6, round(0.02 * (bottom - top)))
+    colours, counts = np.unique(a[low:bottom][him[low:bottom]], axis=0, return_counts=True)
+    shade = colours[int(np.argmax(counts))].astype(int)
+    if shade.min() < 200 or np.ptp(shade) > 16:
+        return him
+    band = np.zeros_like(him)
+    band[bottom - max(3, round(0.06 * (bottom - top))):] = True
+    core = band & him & (np.abs(a.astype(int) - shade).max(axis=2) <= 6)
+    feet = band & him & ~core.any(axis=1)[:, None]  # his rows above the shadow
+    if _span(core) <= 1.15 * _span(feet):
+        return him  # as wide as his feet: light soles, not a shadow
+    lo = a.min(axis=2).astype(int)
+    pale = (lo >= shade.min() - 8) & ((a.max(axis=2).astype(int) - lo) <= np.ptp(shade) + 6)  # the shadow and paper
+    shadow = core | (ndimage.binary_dilation(core, iterations=3) & him & pale)
+    return _biggest(him & ~shadow)
+
+
 @lru_cache(maxsize=1)
 def cutout() -> tuple:
-    """(rgb, him): his drawing cropped round him, (H, W, 3) uint8, with the paper turned to ink, and the (H, W) bool
-    mask of his pixels. The paper is the white that reaches the edge of the drawing, plus big pure-white gaps inside
-    (between an arm and his side); his white trainers are a little grey and stay."""
+    """(rgb, him): his drawing cropped round him, (H, W, 3) uint8, and the (H, W) bool mask of his pixels.
+
+    The paper is the white that reaches the edge of the drawing, plus big white gaps inside (between an arm and his
+    side, between his legs). His edge pixels, part paper where the drawing was smoothed, are cleaned: mostly-paper ones
+    go, half ones take the colour just inside them. Outside him the picture repeats his edge colours, so the view's
+    texture smoothing never mixes white in at his outline."""
     from PIL import Image
     from scipy import ndimage
 
     a = np.asarray(Image.open(ART).convert("RGB"))
     lo = a.min(axis=2).astype(int)
-    grey = (a.max(axis=2).astype(int) - lo) <= 12
-    paper = (lo >= 240) & grey
+    paper = (lo >= 250) & ((a.max(axis=2).astype(int) - lo) <= 12)
     lab, n = ndimage.label(paper)
     ids = np.arange(1, n + 1)
     edge = np.unique(np.concatenate([lab[0], lab[-1], lab[:, 0], lab[:, -1]]))
     size = np.asarray(ndimage.sum(paper, lab, ids))
-    mean = np.asarray(ndimage.mean(lo, lab, ids))
-    him = ~np.isin(lab, ids[np.isin(ids, edge) | ((size >= 300) & (mean >= 252))])
-    parts, count = ndimage.label(him)
-    if count > 1:  # a speck on the paper is not him
-        him = parts == 1 + int(np.argmax(ndimage.sum(him, parts, range(1, count + 1))))
+    him = _biggest(~np.isin(lab, ids[np.isin(ids, edge) | (size >= 300)]))
+    him = _without_ground_shadow(a, him)
+    # his edge: how much of each edge pixel is him, against the colour of the nearest pixel well inside him
+    core = ndimage.binary_erosion(him, iterations=2)
+    _, (iy, ix) = ndimage.distance_transform_edt(~core, return_indices=True)
+    inner = a[iy, ix].astype(float)
+    room = 255.0 - inner
+    use = room > 24.0  # channels where his colour is far enough from white to tell
+    share = np.where(use, (255.0 - a) / np.maximum(room, 1.0), 0.0).sum(axis=2)
+    alpha = np.where(use.any(axis=2), share / np.maximum(use.sum(axis=2), 1), 1.0)
+    rim = him & ~core
+    rgb = a.copy()
+    soft = rim & (alpha >= 0.5) & (alpha < 0.85)
+    rgb[soft] = inner[soft].astype(np.uint8)
+    him = _biggest(core | (rim & (alpha >= 0.5)))
     ys, xs = np.nonzero(him)
     y0, y1 = max(int(ys.min()) - MARGIN, 0), min(int(ys.max()) + 1 + MARGIN, a.shape[0])
     x0, x1 = max(int(xs.min()) - MARGIN, 0), min(int(xs.max()) + 1 + MARGIN, a.shape[1])
-    rgb, him, grey = a[y0:y1, x0:x1].copy(), him[y0:y1, x0:x1].copy(), grey[y0:y1, x0:x1]
-    # the soft grey pixels just outside his black line become ink too: no pale fringe round him in the view
-    rim = ndimage.binary_dilation(~him, iterations=2) & him & grey
-    rgb[~him | rim] = INK
-    return rgb, him
+    rgb, him = rgb[y0:y1, x0:x1], him[y0:y1, x0:x1].copy()
+    _, (iy, ix) = ndimage.distance_transform_edt(~him, return_indices=True)
+    return np.ascontiguousarray(rgb[iy, ix]), him
 
 
 def picture() -> np.ndarray:
-    """(H, W, 3) uint8: Khubaib on ink (the outside never shows: the mesh follows his outline)."""
+    """(H, W, 3) uint8: Khubaib, his edge colours spread over the paper (the outside never shows: the mesh follows
+    his outline)."""
     return cutout()[0]
 
 

@@ -781,7 +781,7 @@ class SketchUpExtras:
             menu.addAction(self.hide_act)
             menu.addAction(self.hide_others_act)
             menu.addSeparator()
-            for name in ("make_group_act", "make_component_act", "explode_act"):
+            for name in ("make_group_act", "make_component_act", "explode_act", "merge_act"):
                 act = getattr(self, name, None)
                 if act is not None and act.isEnabled():
                     menu.addAction(act)

@@ -116,3 +116,33 @@ def test_follow_shows_a_theme_picked_elsewhere_without_applying(qapp):
     assert applied == [] and s.current == ap.preset("lavender") and s.list.currentItem().text() == "Lavender"
     s.set_value("accent", "#111111")
     assert applied[-1].name == "Lavender (my copy)"
+
+
+def test_high_contrast_is_shown_but_not_edited(qapp):
+    from postterra_sketchmapper.ui import theme as th
+    hc = th.contrast_theme()
+    applied, layouts = [], []
+    s = ThemeStudio(None, applied.append, lambda: dict(LAYOUT), layouts.append, hc)
+    s.set_value("accent", "#123456")
+    assert applied == [] and ap.own_themes() == [] and s.current == hc
+    assert not s.findChild(QtWidgets.QPushButton, "field_accent").isEnabled()
+    s.findChild(QtWidgets.QCheckBox, "layout_mirror").setChecked(True)  # the layout still changes
+    assert layouts[-1] == {"mirror": True}
+    s.follow(ap.preset("dark"))
+    assert s.findChild(QtWidgets.QPushButton, "field_accent").isEnabled()
+    s.follow(hc)  # picked from View > Theme while the studio is open
+    assert s.current == hc and s.list.currentItem() is None
+
+
+def test_opening_again_starts_undo_from_the_theme_showing_then(qapp):
+    s, applied, layouts = _studio("christmas")
+    s.set_value("accent", "#ff0000")
+    s.close()
+    s.restart(ap.preset("ocean"))
+    assert s.current == ap.preset("ocean") and s.list.currentItem().text() == "Ocean"
+    s.set_value("accent", "#00ff00")
+    s.findChild(QtWidgets.QPushButton, "undo_changes").click()
+    assert applied[-1] == ap.preset("ocean")
+    names = [t.name for t in ap.own_themes()]
+    assert names == ["Christmas (my copy)"]  # kept from the first opening; the Ocean copy is gone
+    assert ap.own_themes()[0].accent == "#ff0000"

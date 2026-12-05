@@ -79,9 +79,9 @@ class ThemeStudio(QtWidgets.QDialog):
         self._set_layout = set_layout
         self.current = current
         self._start = current
-        self._start_layout = dict(get_layout())
-        self._start_names = {current.name} if not current.builtin else set()  # the start theme's names (renames)
-        self._made: list[str] = []  # copies made in this window (Undo changes removes them)
+        self._start_layout: dict = {}
+        self._start_names: set = set()  # the start theme's names (it may be renamed here)
+        self._made: list[str] = []  # copies made since the window opened (Undo changes removes them)
         self._dirty = False
         self._save_timer = QtCore.QTimer(self)
         self._save_timer.setSingleShot(True)
@@ -121,7 +121,8 @@ class ThemeStudio(QtWidgets.QDialog):
         self.tabs.addTab(self._colours_page(), "Colours")
         self.tabs.addTab(self._glass_page(), "Glass && shape")
         self.tabs.addTab(self._text_page(), "Text")
-        self.tabs.addTab(self._layout_page(), "Layout")
+        self._layout_tab = self._layout_page()
+        self.tabs.addTab(self._layout_tab, "Layout")
         self.tabs.addTab(self._extras_page(), "Extras")
         right.addWidget(self.tabs, 1)
         self.warning = QtWidgets.QLabel()
@@ -129,6 +130,13 @@ class ThemeStudio(QtWidgets.QDialog):
         self.warning.setWordWrap(True)
         self.warning.hide()
         right.addWidget(self.warning)
+        self.fixed_note = QtWidgets.QLabel("High contrast stays as it is, so it is always the easiest to read: pick "
+                                           "another theme to change colours. The layout can still change.")
+        self.fixed_note.setObjectName("ThemeFixedNote")
+        self.fixed_note.setProperty("muted", True)
+        self.fixed_note.setWordWrap(True)
+        self.fixed_note.hide()
+        right.addWidget(self.fixed_note)
         body.addLayout(right, 1)
         root.addLayout(body, 1)
 
@@ -150,10 +158,19 @@ class ThemeStudio(QtWidgets.QDialog):
         buttons.addWidget(self._button("close", "Close", "Close the studio; the theme showing stays", self.close))
         root.addLayout(buttons)
 
+        self.restart(current)
+        self.resize(820, 560)
+
+    def restart(self, current: ap.Theme) -> None:
+        """Begin again from *current* (the window opened anew): Undo changes goes back to it and to the layout now."""
+        self.flush()
+        self.current = self._start = current
+        self._start_layout = dict(self._get_layout())
+        self._start_names = {current.name} if not current.builtin else set()
+        self._made = []
         self._refill()
         self._sync()
         self._sync_layout(self._start_layout)
-        self.resize(820, 560)
 
     # ------------------------------------------------------------------ building
     def _button(self, name, text, tip, slot) -> QtWidgets.QPushButton:
@@ -321,6 +338,9 @@ class ThemeStudio(QtWidgets.QDialog):
             if not own:
                 hint = QtWidgets.QListWidgetItem("Change a preset to start one")
                 hint.setFlags(Qt.NoItemFlags)
+                f = hint.font()
+                f.setItalic(True)
+                hint.setFont(f)
                 self.list.addItem(hint)
             item = self._item_of(self.current)
             self.list.setCurrentItem(item)
@@ -344,7 +364,8 @@ class ThemeStudio(QtWidgets.QDialog):
             w.blockSignals(True)
             try:
                 if field.startswith("blob"):
-                    colour = t.blobs[int(field[4:]) - 1]
+                    i = int(field[4:]) - 1
+                    colour = t.blobs[i] if i < len(t.blobs) else t.backdrop  # High contrast has none
                     w.setIcon(_chip(colour))
                     w.setText("")
                     w.setToolTip(f"Backdrop blob {field[4:]}: {colour}")
@@ -367,12 +388,19 @@ class ThemeStudio(QtWidgets.QDialog):
                     w.setChecked(bool(getattr(t, field)))
             finally:
                 w.blockSignals(False)
-        ok = ap.readable(t)
+        fixed = th.is_contrast(t)  # High contrast (View > Theme): shown, never edited
+        for i in range(self.tabs.count()):
+            if self.tabs.widget(i) is not self._layout_tab:
+                self.tabs.widget(i).setEnabled(not fixed)
+        self.fixed_note.setVisible(fixed)
+        ok = ap.readable(t) or fixed
         if not ok:
             self.warning.setText(f"Text may be hard to read on these panels "
                                  f"(contrast {ap.contrast(t.text, t.panel):.1f} : 1).")
         self.warning.setVisible(not ok)
         own = not t.builtin
+        self._buttons["duplicate"].setEnabled(not fixed)
+        self._buttons["export"].setEnabled(not fixed)
         self._buttons["rename"].setEnabled(own)
         self._buttons["delete"].setEnabled(own)
         self._buttons["reset"].setEnabled(own and bool(t.preset))
@@ -393,6 +421,8 @@ class ThemeStudio(QtWidgets.QDialog):
     def set_value(self, field: str, value) -> None:
         """Change *field* of the theme being edited to *value* (a theme value: "#rrggbb", 0.5, True ...; "blob1" ..
         "blob4" for one backdrop blob). The first change to a preset makes an own copy first."""
+        if th.is_contrast(self.current):
+            return
         if field.startswith("blob"):
             blobs = list(self.current.blobs)
             blobs[int(field[4:]) - 1] = value
@@ -444,6 +474,8 @@ class ThemeStudio(QtWidgets.QDialog):
         self._sync()
 
     def _pick_colour(self, field: str, label: str) -> None:
+        if th.is_contrast(self.current):
+            return
         now = self.current.blobs[int(field[4:]) - 1] if field.startswith("blob") else getattr(self.current, field)
         c = QtWidgets.QColorDialog.getColor(th.qcolor(now), self, f"{label} colour")
         if c.isValid():
@@ -488,6 +520,8 @@ class ThemeStudio(QtWidgets.QDialog):
         self._save_timer.start()
 
     def _duplicate(self) -> None:
+        if th.is_contrast(self.current):
+            return
         self.flush()
         self._switch(ap.editable_copy(self.current), made=True, apply=True)
 

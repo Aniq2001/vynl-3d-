@@ -87,7 +87,7 @@ and a **Next: … →** button; ☰ **Workflow** (or **Alt+1 … Alt+4**) goes s
 |---|---|
 | **Start** | **New empty scene**, **Open a scan…** (Ctrl+Shift+O: LAS, LAZ, BIN, XYZ, PTS, or a mesh), **Import 3D model…** (Ctrl+I, as many as you like), **Import a DXF drawing…** (AutoCAD: the closed outlines on the layers you tick become buildings, on layers named after the drawing's; outlines inside another are courtyards, a thickness or a roof-over-base pair gives the height, and real-world coordinates are kept for exports), **Open project…**, **Add a sample model**, **Try the demo scan**, or a **recent file**. *Import options ▸*: the up axis and the units the file was drawn in. *Scan options ▸*: the `.bin` layout and how points are drawn (RGB, elevation or LAS class; point size; P shows / hides them). |
 | **Model** | With a scan open: **Auto 3D model (one click)** (see below), or step by step: **Find outlines** (its settings under *Advanced ▸*), then **Build 3D blocks**. The selected building (name, height, hide, delete) or model (name, layer, colour, hide, delete). **Layers**: tick = visible, *Locked* stops edits, *New*, *Make current*, *Move here* (moves the selection onto it), *Colour…*, *Delete*. |
-| **Stickers** | The **sticker library** (below): click a sticker, then a wall or roof. On a building wall it **wraps round corners and over the roof edge** like vinyl (untick *Wrap round corners* in the sticker's panel to stop it at the edge). *Surface material ▸* tiles brick, windows, glass, roof tiles, concrete or your own picture over all buildings or the selected ones. |
+| **Stickers** | The **sticker library** (below): click a sticker, then a wall or roof. On a building wall it **wraps round corners and over the roof edge** like vinyl (untick *Wrap round corners* in the sticker's panel to stop it at the edge). **Facade from photos…** puts a real building's facade from a photo onto a wall (below). *Surface material ▸* tiles brick, windows, glass, roof tiles, concrete or your own picture over all buildings or the selected ones. |
 | **Export** | The whole scene as **OBJ, GLB, glTF, STL, PLY, OFF, 3MF**, **Collada (DAE)** or **SketchUp (SKP)**; building **footprints** or **3D outlines** (roof and base rings plus every corner edge from roof to bottom) as **DXF** or **GeoJSON**, in real-world coordinates; **maps and GIS**: Google Earth (**KMZ**), File Geodatabase (**GDB**), Scene Layer Package (**SLPK**); a screenshot; the project (`.ptsm`; older `.vynl` projects still open). |
 
 ## Tool rail
@@ -151,6 +151,7 @@ and press Enter.
 | OFFSET | O | grow (+) or shrink (−) a building's walls by a distance |
 | LINE / INSET | LN / IN, F | split a face with a line / offset a face's outline inwards (the Line and Offset tools) |
 | AUTO | AUTO3D | the scan → a 3D model in one click (below) |
+| FACADE | FAC | a real facade from photos onto the selected building's walls (below) |
 | BLOCK | BLK | turn the selected shaped buildings back into plain blocks (footprint and height) |
 | GROUP / COMPONENT / EXPLODE | GRP / COMP / XP | name and group the selection / the Create Component box / take groups apart |
 | HEIGHT | H | give the selected buildings an exact height |
@@ -276,6 +277,35 @@ folds it away. The card widens by itself when a page needs more room (Components
 * With **Select** on, the selected sticker shows handles: drag a **corner** to resize it, the **top handle** to turn
   it, the **middle** to move it along the walls. Each drag is one undo step. Stickers on a model move with it.
 
+## Facade from photos
+
+Take a photo of the real building from the street, and its facade goes onto a wall of your 3D building: the windows,
+doors, signboards and balconies at their real place and size.
+
+1. Select the building (pick a wall in the wall bar to choose which one), then **Facade from photos…** on the
+   Stickers page, ☰ Tools, or type `FACADE`. Choose one or more photos: one photo for each wall. The first goes on
+   the wall you picked (or the one the 3D view looks at), the next ones on the longest walls still bare; change it
+   under *3 · On the model*.
+2. **Corners**: the window finds the facade in the photo from its longest straight edges (the roof line, the ground
+   line and the building's corners) and marks its four corners with round handles. Drag a handle where it is off;
+   *Find the corners* looks again, *Whole photo* uses the whole picture.
+3. **Details**: the facade is straightened (the perspective taken out) and stretched to the wall's real size. The
+   boxes that stand out from the wall's own colour become **windows**, **doors** (on the ground, at least 1.7 m
+   high), **signboards** (long, low and colourful) and **balconies** (long and low, higher up). Drag a box to move
+   it, drag its corner to resize it, drag on the bare wall to draw a new one (of the *Kind* chosen), *Delete box* or
+   the Delete key removes one, untick it in the list to leave it out, or choose another *Kind*.
+4. Choose how it goes on, then **Put on the wall**:
+   * **Each detail as its own sticker** (the default): the wall keeps its own colour or texture;
+   * **The whole facade as one picture** on the wall (drawn behind any other stickers there);
+   * **Both**: the picture, with the details as stickers on top (each can be moved or deleted on its own).
+
+Nothing changes until *Put on the wall*, and everything it adds is **one undo step**. The facade is made of stickers
+named *Facade …* (for example *Facade window 3: South wall*), so it moves, turns and goes away with its building, is
+saved in the project and exported like any sticker; the building's own colours and textures are never changed.
+Putting a new facade on a wall takes off the facade stickers put there before (untick *Take off the facade stickers I
+put on this wall before* to keep them); your other stickers stay. *Sample photo* in the window adds a street photo of
+a shophouse to try it with.
+
 ## Present mode
 
 For showing a design to a customer: **Design | Present** in the top bar, ☰ View → *Present to a customer*, or **F5**.
@@ -392,6 +422,9 @@ single faces). Opening an older `.skp` file before the SDK is there opens the sa
 * 3D Warehouse is Trimble's online service; the Model library opens it in the browser instead of inside the app.
 * Opening a scan starts a new design (Import 3D model adds to the current one). Wrapping works on building walls;
   stickers on a roof or on an imported model are projected flat.
+* Facade from photos finds details by colour and shape, without AI: a busy facade (trees, cars, strong shadows, glass
+  that looks like the wall) needs boxes added or moved by hand. A facade picture covers the wall from the ground to
+  the roof edge, not the gable above it; photos are read up to 3200 pixels across.
 
 ## Scans
 

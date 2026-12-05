@@ -11,8 +11,8 @@ from __future__ import annotations
 import numpy as np
 from PySide6 import QtWidgets
 
-from .. import facade as fc
-from .facade_dialog import PHOTO_FILTER, FacadeDialog
+# facade.py and its window need scipy: they load when the tool is first used, so the window starts without it
+PHOTO_FILTER = "Pictures (*.jpg *.jpeg *.png *.bmp *.tif *.tiff *.webp)"
 
 
 class FacadeTools:
@@ -42,6 +42,8 @@ class FacadeTools:
 
     def _wall_facing_the_view(self, b) -> int | None:
         """The wall of *b* that faces the 3D camera most (None in a plan view, which looks straight down)."""
+        from .. import facade as fc
+
         walls = fc.facade_walls(b)
         if not walls or self.main_view.kind != "3D":
             return None
@@ -66,6 +68,8 @@ class FacadeTools:
             paths, _ = QtWidgets.QFileDialog.getOpenFileNames(self, "Photos of the facade", "", PHOTO_FILTER)
             if not paths:
                 return None
+        from .facade_dialog import FacadeDialog
+
         dlg = FacadeDialog(self.project, bid, wall, paths or (), parent=self)
         self._facade_dialog = dlg
         if not show:
@@ -78,8 +82,10 @@ class FacadeTools:
             dlg.deleteLater()
         return dlg
 
-    def apply_facade_dialog(self, dlg: FacadeDialog) -> list:
+    def apply_facade_dialog(self, dlg) -> list:
         """Put what the window shows on the model, in one Undo step; returns the new stickers."""
+        from .. import facade as fc
+
         placements = dlg.placements()
         if not placements:
             return []

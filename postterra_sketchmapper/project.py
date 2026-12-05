@@ -133,6 +133,7 @@ class Sticker:
     building_id: int | None = None  # the building it is stuck on: moves, turns and goes away with it
     model_id: int | None = None  # the imported model it is stuck on: moves, turns, scales and goes away with it
     wrap: bool = True  # on a building wall: wraps round its corners and over the roof edge, like vinyl
+    backdrop: bool = False  # a wall-sized picture (a facade from a photo): drawn behind the other stickers
     decal: Decal | None = field(default=None, repr=False)
 
 
@@ -1469,20 +1470,42 @@ class Project(GroupOps):
         return make_decal(tm[0], tm[1], st.center, st.normal, st.width, st.height, st.rotation,
                           offset=self.sticker_offset, two_sided=st.two_sided)
 
-    def add_sticker(self, image, center, normal, width, height=None, rotation=0.0, opacity=1.0, name="sticker",
-                    two_sided=False):
+    def _new_sticker(self, image, center, normal, width, height=None, rotation=0.0, opacity=1.0, name="sticker",
+                     two_sided=False, backdrop=False) -> Sticker:
         if height is None:
             height = width * image.shape[0] / image.shape[1]
         st = Sticker(name=name, image=image, center=np.asarray(center, float), normal=np.asarray(normal, float),
                      width=float(width), height=float(height), rotation=float(rotation), opacity=float(opacity),
-                     two_sided=bool(two_sided))
+                     two_sided=bool(two_sided), backdrop=bool(backdrop))
         self._attach(st)
         st.decal = self._decal_for(st)
         if len(st.decal.faces) == 0:
             raise ValueError("Nothing to stick to there. Click straight onto a wall or roof.")
+        return st
+
+    def add_sticker(self, image, center, normal, width, height=None, rotation=0.0, opacity=1.0, name="sticker",
+                    two_sided=False, backdrop=False):
+        st = self._new_sticker(image, center, normal, width, height, rotation, opacity, name, two_sided, backdrop)
         self.checkpoint()
         self.stickers.append(st)
         return st
+
+    def add_stickers(self, rows, remove=()) -> list[Sticker]:
+        """Several stickers (*rows* of add_sticker's keyword arguments) added, and the stickers in *remove* taken
+        away, in one Undo step. A row with nothing to stick to is left out; when nothing changes, there is no Undo
+        step."""
+        made = []
+        for row in rows:
+            try:
+                made.append(self._new_sticker(**row))
+            except ValueError:
+                continue
+        gone = [st for st in self.stickers if any(st is r for r in remove)]
+        if not made and not gone:
+            return []
+        self.checkpoint()
+        self.stickers = [st for st in self.stickers if all(st is not g for g in gone)] + made
+        return made
 
     def update_sticker(self, st: Sticker, checkpoint: bool = True, **changes):
         """Change a sticker. Pass checkpoint=False for the steps of a drag (call checkpoint() once first)."""
@@ -1774,7 +1797,7 @@ class Project(GroupOps):
                         "center": np.asarray(st.center, float).tolist(),
                         "normal": np.asarray(st.normal, float).tolist(), "width": st.width, "height": st.height,
                         "rotation": st.rotation, "opacity": st.opacity, "two_sided": st.two_sided, "wrap": st.wrap,
-                        "building_id": st.building_id, "model_id": st.model_id}
+                        "building_id": st.building_id, "model_id": st.model_id, "backdrop": st.backdrop}
 
             doc["stickers"] = [sticker_row(st) for st in self.stickers]
             geometry, images = {}, {}  # copies share their parts: geometry and images are written once
@@ -1885,7 +1908,8 @@ class Project(GroupOps):
                 return Sticker(name=s["name"], image=sticker_images[s["file"]], center=np.asarray(s["center"]),
                                normal=np.asarray(s["normal"]), width=s["width"], height=s["height"],
                                rotation=s["rotation"], opacity=s["opacity"], two_sided=s.get("two_sided", False),
-                               wrap=s.get("wrap", True), building_id=s.get("building_id"), model_id=s.get("model_id"))
+                               wrap=s.get("wrap", True), building_id=s.get("building_id"), model_id=s.get("model_id"),
+                               backdrop=bool(s.get("backdrop", False)))
 
             prj.groups = [Group.from_dict(g) for g in doc.get("groups", [])]
             for d in doc.get("definitions", []):

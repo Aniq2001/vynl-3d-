@@ -376,7 +376,8 @@ class MainWindow(ComponentTools, TrayPanels, SketchTools, CadTools, MapTools, Fa
     def __init__(self):
         super().__init__()
         self.setWindowTitle(APP_NAME)
-        self.resize(1560, 940)
+        self.resize(1560, 940)  # the size when not maximized (main() opens the window maximized)
+        self._maximized_before_full = True
         self.setAcceptDrops(True)
         self.project = Project()
         self.synchronous = False  # run "background" work inline (self-test)
@@ -690,8 +691,9 @@ class MainWindow(ComponentTools, TrayPanels, SketchTools, CadTools, MapTools, Fa
     def toggle_full_screen(self):
         if self.isFullScreen():
             st = self._present_state or {}
-            self.showMaximized() if st.get("maximized") else self.showNormal()
+            self.showMaximized() if st.get("maximized", self._maximized_before_full) else self.showNormal()
         else:
+            self._maximized_before_full = self.isMaximized()  # back to a full-screen-size window afterwards
             if self._present_state is not None:
                 self._present_state["maximized"] = self.isMaximized()
             self.showFullScreen()
@@ -5508,7 +5510,7 @@ def main(argv=None) -> int:
     setup_app_icon(app)
     th.apply_theme(app, store.theme())
     win = MainWindow()
-    win.show()
+    win.showMaximized()  # opens filling the screen (the title bar and taskbar stay); F5 Present goes full screen
     win.new_scene()  # a modeller starts with an empty scene to draw in
     win.set_mode("select")
     for arg in argv[1:]:

@@ -10,7 +10,8 @@ something else is not cut down again.
 
 The light copies are made in the background from a copy of the data taken when it is registered, so the window never
 waits for them; until a copy is ready its actor simply stays at full detail. The turntable moves the camera without
-any interaction events, so a turning presentation always shows full detail.
+any interaction events, so a turning presentation always shows full detail. The window's own navigation moves the
+camera itself too, so it says when it starts and stops (``moving`` / ``stopped``).
 """
 from __future__ import annotations
 
@@ -170,6 +171,15 @@ class LevelOfDetail(QtCore.QObject):
         return None if item is None else item["light"]
 
     # ------------------------------------------------------------------ the camera moving
+    def moving(self) -> None:
+        """The camera is moving (the window's own orbit, pan and wheel zoom, which send no VTK interaction events):
+        draw the light copies."""
+        self._go_light()
+
+    def stopped(self) -> None:
+        """The camera stopped: full detail comes back a moment later, unless it moves again first."""
+        self._ended()
+
     def _go_light(self, *_):
         self._restore.stop()
         self._light = True

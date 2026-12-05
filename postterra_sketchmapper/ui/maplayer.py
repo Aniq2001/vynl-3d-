@@ -6,7 +6,8 @@
   Nothing is asked and nothing blocks editing. Where the design is, and which way it is turned, is chosen in the
   Location window (its map picker).
 * Show > Map under the design switches it (on by default, kept). The 5 m grid hides while the map shows, and the
-  imagery's credit shows in the 3D view's lower right.
+  imagery's credit shows in the 3D view's lower right. Once Roofs from the map has laid the map photo on the
+  ground as a model (ui/mappaint.py), that plate is the map and this one steps aside.
 * File > Put an aerial photo under the design… lays your own photo on the ground: exactly, with a world file, or
   under the middle of the design to be moved, turned and scaled into place like any model.
 
@@ -194,8 +195,19 @@ class MapLayer:
         return (repr(prj.location.to_dict()), tuple(np.round(np.asarray(prj.offset, float), 3).tolist()),
                 round(float(prj.ground_z()), 3))
 
+    def _map_plate_here(self) -> bool:
+        """True when Roofs from the map has laid the map photo on the ground as a model (ui/mappaint.py): that
+        plate is the map then, so ours steps aside instead of lying under it as a second one."""
+        from ..mapphoto import SOURCE_PREFIX
+
+        return any(str(m.source).startswith(SOURCE_PREFIX) for m in self.project.models)
+
     def _map_check(self):
         if not self.map_wanted or not self.project.location.is_set:
+            return
+        if self._map_plate_here():
+            if self._map_drawn is not None or self.plotter.actors.get(MAP_NAME) is not None:
+                self._remove_map()
             return
         if self._map_job is not None:  # a map is on its way: look again when it is here
             self._map_again = True
@@ -251,6 +263,8 @@ class MapLayer:
             return
         if key != self._map_key_now():  # the place changed while the map was on its way
             self._map_again = True
+            return
+        if self._map_plate_here():  # the map photo's plate came while ours was on its way
             return
         m, mesh, picture = result
         if mesh is None:

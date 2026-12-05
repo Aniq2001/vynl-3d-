@@ -2069,6 +2069,8 @@ class MainWindow(ComponentTools, NavigationTools, TrayPanels, SketchTools, CadTo
             owners += [g.id] * len(objs)
         self._facecam, self._facecam_angles = {}, {}
         cutouts = {m.id for m in prj.models if m.source.startswith("figure:")}  # Khubaib: flat colours, as drawn
+        # surfaces that show the same picture (copies of a design, its timber or glass) share one texture
+        textures, kept = {}, getattr(self, "_model_textures", {})
         for i, o in enumerate(self.model_objs):
             mesh = poly_mesh(o.vertices, o.faces, o.uv if o.image is not None else None)
             # the old model actors were all removed above: no need for pyvista to look each name up among every
@@ -2076,7 +2078,11 @@ class MainWindow(ComponentTools, NavigationTools, TrayPanels, SketchTools, CadTo
             common = dict(name=f"model_{i}", reset_camera=False, ambient=0.25, diffuse=0.85,
                           remove_existing_actor=False, **self._shading_kw())
             if o.uv is not None and o.image is not None and self.face_style == "textured":
-                actor = self.plotter.add_mesh(mesh, texture=make_texture(o.image, True), color="white", **common)
+                tex = textures.get(id(o.image)) or kept.get(id(o.image))
+                if tex is None or tex[0] is not o.image:
+                    tex = (o.image, make_texture(o.image, True))
+                textures[id(o.image)] = tex
+                actor = self.plotter.add_mesh(mesh, texture=tex[1], color="white", **common)
             else:
                 actor = self.plotter.add_mesh(mesh, color=self._style_colour(o), **common)
             self._style_actor(actor)
@@ -2095,6 +2101,7 @@ class MainWindow(ComponentTools, NavigationTools, TrayPanels, SketchTools, CadTo
                                               reset_camera=False, pickable=False, ambient=0.3, diffuse=0.7)
                 actor.GetProperty().SetOpacity(FADED_OPACITY)
                 self._faded_names.append(name)
+        self._model_textures = textures
         self._turn_facecam()
         self.render_group_marks()
         self._sketch_after_render()
@@ -3666,15 +3673,19 @@ class MainWindow(ComponentTools, NavigationTools, TrayPanels, SketchTools, CadTo
         if hit is None:
             return None
         actor, cell, pos, n = hit
-        bid, mid, addr = None, None, _addr(actor)
-        for a, obj in zip(self.model_actors, self.model_objs):
+        bid, mid, addr, found, part = None, None, _addr(actor), None, None
+        for i, (a, obj) in enumerate(zip(self.model_actors, self.model_objs)):
             if _addr(a) != addr:
                 continue
+            found = obj
             if obj.building_ids is not None and 0 <= cell < len(obj.building_ids):
                 bid = int(obj.building_ids[cell])
             if getattr(obj, "model_id", None) is not None:
                 mid = int(obj.model_id)
-        return {"bid": bid, "mid": mid, "pos": pos, "normal": n}
+                # which of its parts (a door's leaf, frame, glass ...): a model is drawn one surface per part
+                part = sum(1 for o in self.model_objs[:i] if getattr(o, "model_id", None) == mid)
+        # obj / cell: the surface and triangle clicked (Sample Paint copies the real picture there)
+        return {"bid": bid, "mid": mid, "pos": pos, "normal": n, "obj": found, "cell": cell, "part": part}
 
     def _footprint_at(self, xy):
         """The visible building whose footprint holds the point (the smallest one, e.g. a tower on a roof)."""
@@ -4013,6 +4024,8 @@ class MainWindow(ComponentTools, NavigationTools, TrayPanels, SketchTools, CadTo
         hit = self._model_hit(x, y)
         if self.map_material_chosen() is not None:  # the map's photo: the roof takes the piece under it
             return self._paint_map_click(hit)
+        if hit is not None and hit.get("mid") is not None and self._paint_part_click(hit):
+            return True  # a door's leaf, a window's glass ...: that part takes the picture (ui/designtools.py)
         if hit is not None and self.project.groups:
             hb, hm = self._hit_items(hit.get("bid"), hit.get("mid"))
             if len(hb) + len(hm) > 1 or self._group_target(*(("model", hit["mid"]) if hit.get("mid") is not None

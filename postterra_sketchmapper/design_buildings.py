@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, field
+from functools import lru_cache
 
 import numpy as np
 from shapely import affinity
@@ -315,13 +316,16 @@ def size_of(key: str, values=None) -> tuple:
     return np.asarray(p.footprint.exterior.coords)[:, :2], p.height
 
 
+@lru_cache(maxsize=None)
 def _texture(key: str):
+    """A wall design's texture, one for all the ready buildings (a project saves its picture once)."""
     from .project import SurfaceTexture
 
     img, tw, th = ds.wall_material(key)
     return SurfaceTexture(img, tw, th, ds.design(key).name)
 
 
+@lru_cache(maxsize=None)
 def _roof_texture(roof):
     """A real roof for a ready building: clay tiles on a pitched roof, concrete on a flat one."""
     from .project import SurfaceTexture

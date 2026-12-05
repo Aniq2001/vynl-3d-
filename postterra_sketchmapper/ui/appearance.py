@@ -333,3 +333,24 @@ def import_theme(path) -> Theme:
     t = replace(t, name=unique_name(t.name), builtin=False)
     save_theme(t)
     return t
+
+
+# ---------------------------------------------------------------------------------------------- the chosen theme
+def save_active(t: Theme) -> None:
+    """Remember *t* as the theme to start with next time."""
+    s = store.settings()
+    s.setValue("ui_theme", f"preset:{t.preset}" if t.builtin else f"own:{t.name}")
+    s.sync()
+
+
+def load_active() -> Theme:
+    """The theme the app was left in. Before any was chosen, the Light or Dark preset (as the old light/dark setting
+    says); a saved own theme that has gone since falls back the same way."""
+    value = str(store.settings().value("ui_theme", "") or "")
+    if value.startswith("preset:") and value[7:] in _PRESETS:
+        return preset(value[7:])
+    if value.startswith("own:"):
+        found = next((t for t in own_themes() if t.name == value[4:]), None)
+        if found is not None:
+            return found
+    return preset(store.theme())

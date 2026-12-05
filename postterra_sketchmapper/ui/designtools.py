@@ -3,15 +3,23 @@
 A tile click starts it; the next click puts the design where it goes, with a cyan ghost under the mouse first:
 ready buildings, stairs, lifts, pillars and outdoor things on the ground or a floor (at the panel's Turn), doors
 and windows pushed into the clicked wall, balconies hung on it, roofs and wall designs on the clicked building.
-Ctrl+click keeps the tool for another; Esc cancels. Every placement is one undo step."""
+Ctrl+click keeps the tool for another; Esc cancels. Every placement is one undo step. Models come with real
+textures (timber, glass, metal ...) unless the panel's Real textures is off.
+
+The Paint Bucket paints the clicked part of a model (a door's leaf, its frame, a window's glass, a balcony's slab)
+with the material's real picture; Shift+click paints that part on every copy of the same design
+(_paint_part_click; design_materials.py)."""
 from __future__ import annotations
 
 import math
 from functools import lru_cache
 
 import numpy as np
+from PySide6 import QtWidgets
+from PySide6.QtCore import Qt
 
 from .. import design_buildings as db
+from .. import design_materials as dm
 from .. import designs as ds
 
 
@@ -60,6 +68,10 @@ class DesignTools:
         if panel is None or d is None or panel.key != d.key:
             return d.values() if d is not None else {}
         return panel.values()
+
+    def _design_textured(self) -> bool:
+        panel = getattr(self, "designs_panel", None)
+        return panel.real_textures() if panel is not None else True
 
     def _design_turn(self) -> float:
         panel = getattr(self, "designs_panel", None)
@@ -216,29 +228,31 @@ class DesignTools:
             return False
 
     def place_design(self, key, position=None, bid=None, point=None, normal=None, values=None, turn_deg=0.0,
-                     keep=False) -> bool:
+                     keep=False, textured=None) -> bool:
         """Put design *key* in the model (one undo step): at *position* (a model, or a whole ready building), on
         building *bid*'s wall at *point* facing *normal* (a door or window pushed in, a balcony hung on it), or on
         building *bid* (a roof, a wall design). *keep*: stay in the tool for another; otherwise back to Select with
-        the new thing selected. Raises ValueError when it can't go there."""
+        the new thing selected. *textured*: real textures or plain colours (None: as the panel says). Raises
+        ValueError when it can't go there."""
         d = ds.design(key)
         prj = self.project
+        tx = self._design_textured() if textured is None else bool(textured)
         if bid is not None and int(bid) in prj.locked_items()[0]:
             raise ValueError(f"Building #{bid} is on a locked layer.")
         group = None
         if d.place == "site":
-            b, _groups, skipped = db.place_building(prj, key, position, values, turn_deg)
+            b, _groups, skipped = db.place_building(prj, key, position, values, turn_deg, textured=tx)
             bid = b.id
             done = (f"{d.name} built (building #{b.id}): click its faces to change it, ☰ Tools › Designs for more"
                     + (f" · {len(skipped)} openings didn't fit" if skipped else ""))
         elif d.place == "facade":
-            group, _model = ds.place_on_wall(prj, key, bid, point, normal, values)
+            group, _model = ds.place_on_wall(prj, key, bid, point, normal, values, textured=tx)
             done = f"{d.name} hung on the wall of building #{bid}"
         elif d.place == "ground":
-            group, _model = ds.place_model(prj, key, position, values, turn_deg)
+            group, _model = ds.place_model(prj, key, position, values, turn_deg, textured=tx)
             done = f"{d.name} placed"
         elif d.place == "wall":
-            b, group, _model = ds.place_in_wall(prj, key, bid, point, normal, values)
+            b, group, _model = ds.place_in_wall(prj, key, bid, point, normal, values, textured=tx)
             v = d.values(values)
             done = f"{d.name} pushed {v['depth']:g} m into the wall of building #{b.id}"
         elif d.place == "roof":
@@ -256,4 +270,46 @@ class DesignTools:
         else:
             self._after_model_change(select=[int(bid)])
         self._hint(done + " · Ctrl+Z takes it back" + (" · click to place another" if keep else ""))
+        return True
+
+    # ------------------------------------------------------------------ the Paint Bucket on a model's part
+    def _paint_part_click(self, hit) -> bool:
+        """The Paint Bucket clicked a model: the clicked part (a door's leaf, its frame, a window's glass, a
+        balcony's slab ...) takes the material, as its real picture: tiled at the material's size, or fitted to the
+        part when it is a whole photo (a real door copied off a facade photo). Shift+click: that part on every copy
+        of the same design, and on copies placed later. False for a model inside a group of several things (the
+        group's own paint takes it)."""
+        prj = self.project
+        mid, part = hit.get("mid"), hit.get("part")
+        m = prj.model(mid) if mid is not None else None
+        if m is None or part is None or not 0 <= part < len(m.parts):
+            return False
+        if prj.groups:
+            hb, hm = self._hit_items(hit.get("bid"), mid)
+            if hb or set(hm) - {mid}:
+                return False
+        mat = self._current_material()
+        if mat is None:
+            self.error("Choose a material first (Materials panel, or Stickers step › Surface material).")
+            return True
+        name, img = mat
+        every = bool(QtWidgets.QApplication.keyboardModifiers() & Qt.ShiftModifier)
+        old = m.parts[part]
+        source = str(m.source)
+        d = ds.BY_KEY.get(source[len(ds.SOURCE):]) if source.startswith(ds.SOURCE) else None
+        what = ds.part_word(d.name, old) if d is not None else ""  # "frame", "timber", "glass" ...
+        if not what:
+            role = dm.ROLE.get(tuple(old.color) if old.color is not None else None)
+            what = dm.NAMES[role].lower() if role else f"part {part + 1}"
+        thing = d.name.lower() if d is not None else m.name
+        try:
+            n = dm.paint_part(prj, mid, part, img, (self.t_w.value(), self.t_h.value()), fit=self._paint_fits(),
+                              every_copy=every)
+        except ValueError as e:
+            self._hint(str(e))
+            return True
+        self.render_model()
+        where = f" on all {n} copies" if every and n > 1 else ""
+        more = "" if every else " · Shift+click paints every copy"
+        self.statusBar().showMessage(f"Painted the {what} of the {thing} with {name}{where}{more} · Ctrl+Z to undo")
         return True

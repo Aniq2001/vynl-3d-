@@ -6,6 +6,8 @@ from PySide6.QtCore import Qt
 
 from postterra_sketchmapper.ui import theme as th
 from postterra_sketchmapper.ui import windowglass as wg
+from dataclasses import replace
+from postterra_sketchmapper.ui import appearance as ap, theme
 
 
 @pytest.fixture
@@ -128,3 +130,15 @@ def test_title_bars_are_left_alone_off_windows(qapp, glassy, monkeypatch):
     glassy._title_bar(w)
     assert called == [] or QtGui.QGuiApplication.platformName() == "windows"
     w.close()
+
+
+def test_sheet_pictures_follow_the_theme(glassy):
+    size = QtCore.QSize(300, 200)
+    a = glassy.sheet_pictures(size)[0]
+    theme.set_active(ap.preset("ocean"))  # a light-based theme: the filter draws in its own base, kept in step by apply()
+    try:
+        b = glassy.sheet_pictures(size)[0]
+        mid = (a.width() // 2, a.height() // 2)  # the pictures are kept small
+        assert a.pixelColor(*mid) != b.pixelColor(*mid)
+    finally:
+        theme.set_active(ap.preset("light"))

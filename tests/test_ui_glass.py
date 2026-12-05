@@ -3,6 +3,9 @@ the 3D view's pixels are read for the floating controls."""
 from PySide6 import QtCore, QtGui
 
 from postterra_sketchmapper.ui import glass, theme
+from dataclasses import replace
+from PySide6 import QtCore, QtGui
+from postterra_sketchmapper.ui import appearance as ap, glass, theme
 
 GLASS_KEYS = ("glass", "glass_strong", "glass_hover", "glass_edge", "glass_line", "backdrop", "blobs")
 
@@ -369,3 +372,34 @@ def test_read_pixels_turns_vtk_rows_so_the_top_row_comes_first(qapp):
     assert img.size() == QtCore.QSize(4, 3)
     assert [QtGui.QColor(img.pixel(0, y)).green() for y in range(3)] == [107, 106, 105]  # top row first
     assert [QtGui.QColor(img.pixel(x, 0)).red() for x in range(4)] == [0, 10, 20, 30]
+
+
+def _paint(t, deep_colour="#ff0000", size=120):
+    theme.set_active(t)
+    try:
+        img = QtGui.QImage(size, size, QtGui.QImage.Format_ARGB32_Premultiplied)
+        img.fill(0)
+        deep = QtGui.QImage(size, size, QtGui.QImage.Format_RGB888)
+        deep.fill(QtGui.QColor(deep_colour))
+        p = QtGui.QPainter(img)
+        glass.paint_liquid_glass(p, QtCore.QRectF(0, 0, size, size), 20, deep, deep, theme.palette())
+        p.end()
+        return img
+    finally:
+        theme.set_active(ap.preset("light"))
+
+def _dist(c, hexcol):
+    q = QtGui.QColor(hexcol)
+    return abs(c.red() - q.red()) + abs(c.green() - q.green()) + abs(c.blue() - q.blue())
+
+def test_solid_glass_ignores_the_picture(qapp):
+    t = replace(ap.preset("light"), glass_style="solid")
+    assert _dist(_paint(t).pixelColor(60, 60), ap.palette_for(t)["panel"]) < 30
+
+def test_see_through_zero_hides_the_picture(qapp):
+    t = replace(ap.preset("light"), see_through=0)
+    assert _dist(_paint(t).pixelColor(60, 60), ap.palette_for(t)["panel"]) < 60
+
+def test_roundness_zero_paints_square_corners(qapp):
+    assert _paint(replace(ap.preset("light"), roundness=0.0)).pixelColor(1, 1).alpha() > 200
+    assert _paint(ap.preset("light")).pixelColor(1, 1).alpha() == 0

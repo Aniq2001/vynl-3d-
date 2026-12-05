@@ -665,7 +665,8 @@ class MapPicker(QtWidgets.QWidget):
         p.setRenderHint(QtGui.QPainter.SmoothPixmapTransform)
         if self.corner_radius > 0:
             path = QtGui.QPainterPath()
-            path.addRoundedRect(QtCore.QRectF(self.rect()), self.corner_radius, self.corner_radius)
+            r = th.radius(self.corner_radius)  # as the theme rounds corners
+            path.addRoundedRect(QtCore.QRectF(self.rect()), r, r)
             p.setClipPath(path)
         p.drawImage(QtCore.QPoint(0, 0), frame)
         p.setClipping(False)

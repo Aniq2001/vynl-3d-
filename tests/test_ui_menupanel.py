@@ -106,7 +106,7 @@ def test_the_top_bar_opens_the_panel_and_has_no_step_bar_showing(qapp):
         top.menu_btn.click()
         panel = top.menu_panel
         assert panel is not None and panel.isVisible()
-        assert panel.colours == menupanel.th.PALETTES["dark"]
+        assert panel.colours == menupanel.th.palette("dark")
         top.menu_btn.click()  # ☰ again closes it
         assert not panel.isVisible()
         top.menu_btn.click()  # ... and the click right after closing doesn't bounce it open again

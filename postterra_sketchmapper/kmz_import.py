@@ -219,7 +219,7 @@ def read_kml(path) -> KmlFile:
     kf = KmlFile(path=path, document=document)
     doc = root if _tag(root) == "Document" else _kid(root, "Document")
     kf.title = _text(doc, "name")
-    _walk(ET.Element("kml") if False else _wrap(root), kf)
+    _walk(_wrap(root), kf)
     return kf
 
 
@@ -358,6 +358,11 @@ def _height(prj, mode: str, alt: float, x: float, y: float, z0: float) -> float:
     return g + alt if mode == "relativeToGround" else g
 
 
+_ONE = {"lines": "line", "network links (files on the web)": "network link (a file on the web)",
+        "pictures laid on the map": "picture laid on the map", "broken outlines": "broken outline",
+        "3D models with no file or place": "3D model with no file or place"}
+
+
 def _plural(n: int, word: str) -> str:
     return f"{n:,} {word}{'' if n == 1 else 's'}"
 
@@ -413,7 +418,7 @@ def import_kmz(prj, path, height: float = 6.0) -> KmzResult:
     if any(km.tilt or km.roll for km, _ in loaded):
         notes.append("Tilt and roll in the file were left out: the models stand upright")
     for what, n in kf.left_out.items():
-        notes.append(f"Left out: {n:,} {what}")
+        notes.append(f"Left out: {n:,} {_ONE.get(what, what) if n == 1 else what}")
     if not loaded and not shapes and not kf.pins:
         raise ValueError(f"{name} has no 3D models, outlines or placemarks to bring in"
                          + (f" ({'; '.join(notes)})" if notes else "") + ".")
@@ -522,6 +527,5 @@ def import_kmz(prj, path, height: float = 6.0) -> KmzResult:
     if not placed_before:
         prj.location_note = f"Placed on the map from {name}: {prj.location.describe()}"
     elif what:
-        prj.location_note = f"{what} from {name} went to {'its' if what[0] == '1' and ',' not in what else 'their'} " \
-                            "place on the map"
+        prj.location_note = f"From {name}: {what} placed where the file says on the map"
     return KmzResult(models, buildings, notes)

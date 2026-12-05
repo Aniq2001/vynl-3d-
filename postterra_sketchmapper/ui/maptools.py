@@ -99,6 +99,13 @@ class MapTools:
                 note += f" · {abs(where[0]):.4f}° {'N' if where[0] >= 0 else 'S'}, " \
                         f"{abs(where[1]):.4f}° {'E' if where[1] >= 0 else 'W'}"
             self._say(note)
+        offer = getattr(prj, "location_offer", None)
+        if offer:  # a placemark pin for a design already on the map: never moved without asking
+            prj.location_offer = None
+            self._say(f"{offer['what']} has the placemark '{offer['pin']}': check the new place on the map; OK moves "
+                      "the design there (Location on Earth).")
+            if not getattr(self, "synchronous", False):
+                QtCore.QTimer.singleShot(150, lambda o=offer: self._confirm_location_offer(o))
         guess = getattr(prj, "location_guess", None)
         if guess:
             prj.location_guess = None
@@ -123,6 +130,69 @@ class MapTools:
         dlg.run_guess(self._guess_hint())
         dlg.open()
         return dlg
+
+    def _confirm_location_offer(self, offer):
+        dlg = self.location_dialog()
+        dlg.offer_place(offer["location"], f"Moved to the placemark '{offer['pin']}' from {offer['what']}. OK keeps "
+                                           "the new place; Cancel leaves the design where it was.")
+        dlg.open()
+        return dlg
+
+    # ------------------------------------------------------------------ Google Earth files in
+    def import_kmz_dialog(self, path=None):
+        """Bring in a Google Earth KMZ / KML: its 3D models where the file says, its outlines as buildings, and a
+        placemark pin as the design's place."""
+        from ..kmz_import import KMZ_FILTER
+
+        if getattr(self, "is_presenting", False):
+            self.leave_present()
+        if path is None:
+            path, _ = QtWidgets.QFileDialog.getOpenFileName(self, "Import from Google Earth", "",
+                                                            f"{KMZ_FILTER};;All files (*)")
+            if not path:
+                return
+        path = str(path)
+        if hasattr(self, "cancel_command"):
+            self.cancel_command(quiet=True)
+        spin = getattr(self, "new_h", None)  # outlines with no height in the file get the drawing height
+        height = float(spin.value()) if spin is not None else 6.0
+        prj = self.project
+
+        def work():
+            try:
+                return prj.import_kmz(path, height=height), None
+            except Exception as e:  # reported on the main thread
+                return None, e
+
+        def done(result):
+            res, err = result
+            if err is not None:
+                self.statusBar().clearMessage()
+                return self.error(f"Couldn't import {Path(path).name}: {err}")
+            self._kmz_imported(res, path)
+
+        self.run_task(f"Reading {Path(path).name}…", work, done)
+
+    def _kmz_imported(self, res, path):
+        name = Path(path).name
+        if hasattr(self, "_remember_file"):
+            self._remember_file(path)
+        got = [f"{n:,} {w}{'' if n == 1 else 's'}" for n, w in ((len(res.models), "3D model"),
+                                                               (len(res.buildings), "building")) if n]
+        msg = f"Imported {' and '.join(got)} from {name}" if got else f"Read {name}"
+        self.cmd_bar.log(msg + (" · Ctrl+Z to undo" if got else ""))
+        for n in res.notes:
+            self.cmd_bar.log(f"{name}: {n}")
+        self.statusBar().showMessage(msg + (" (Ctrl+Z to undo)" if got else ""))
+        if not got:  # a placemark pin: only the place changed (or is offered)
+            self._update_info()
+            return
+        self._after_model_change(select=[b.id for b in res.buildings] or None)  # also says where it was placed
+        if res.models:
+            self.selected_models = {m.id for m in res.models}
+            self._model_selection_changed()
+        self.reset_view()
+        self.go_to_step(1)
 
     # ------------------------------------------------------------------ where the design is
     def _has_real_world_coordinates(self) -> bool:
@@ -598,7 +668,21 @@ class MapTools:
             lat, lon = dlg.map.center()
             run_guess((lat, lon) if dlg.map.zoom >= 5 else self._guess_hint())
 
+        def offer_place(new, text):
+            """Show *new* (a latitude / longitude Location from a file) on the map, for OK to keep."""
+            dlg.banner.show()
+            dlg.banner_text.setText(text)
+            dlg.guesses.hide()
+            dlg.find_system.hide()
+            dlg.by_lat_lon.setChecked(True)
+            dlg.north.setValue(float(new.north or 0.0))
+            dlg.elevation.setValue(float(new.elevation or 0.0))
+            dlg.lat.setValue(float(new.lat))
+            dlg.lon.setValue(float(new.lon))
+            dlg.map.request_fit()
+
         dlg.run_guess = run_guess
+        dlg.offer_place = offer_place
         dlg.banner.setVisible(self._has_real_world_coordinates() and loc.epsg is None)
         dlg.banner_text.setText("The file has real-world coordinates. If you know roughly where it is, find that "
                                 "place on the map, then press Find the system here.")

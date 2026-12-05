@@ -401,6 +401,9 @@ COMMANDS: tuple[CommandSpec, ...] = (
                           "the distance."),
     _cmd("auto", "auto3d", "Make the 3D model from the scan in one click: outlines, roof shapes, colours, ground and "
                            "trees.", "Auto 3D model"),
+    _cmd("facade", "fac", "Put a real building's facade from photos onto the selected building's walls: its "
+                          "windows, doors, signboards and balconies as stickers, or the whole facade picture.",
+         "Facade from photos"),
     _cmd("block", "blk", "Turn the selected shaped buildings back into plain blocks (footprint and height)."),
     _cmd("group", "grp", "Group the selection (a box asks for the group's name)."),
     _cmd("component", "comp", "Make a component from the selection (the Create Component box)."),

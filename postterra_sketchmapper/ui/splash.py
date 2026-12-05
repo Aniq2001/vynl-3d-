@@ -2,10 +2,10 @@
 heavy 3D libraries load.
 
 The robot arm is sketched first, from its mount along the arm to the pen; then the box it drew fills in, its corners
-pop up, and the name slides in. A soft shine then sweeps across the card until the main window comes up, and the
-card fades out. The 3D libraries load on a helper thread meanwhile (``preload``), so the drawing stays smooth and
-costs no start-up time. In the dark and high-contrast themes the logo is white on blue (on black); with animations
-off it is there whole at once.
+pop up, and the name slides in under it. A soft shine then sweeps across the card until the main window comes up,
+and the card fades out. The 3D libraries load on a helper thread meanwhile (``preload``), so the drawing stays smooth
+and costs no start-up time. The logo is the upright one, white on its own blue in every theme (on black in high
+contrast); with animations off it is there whole at once.
 
 This module must stay light: it imports only Qt and the app's theme, settings and motion helpers (never vtk, pyvista
 or gui), because ``__main__`` shows the card before it imports the rest of the app.
@@ -31,12 +31,12 @@ from . import theme as th
 APP_NAME = "PostTerra SketchMapper"
 ICONS = Path(__file__).resolve().parent.parent / "icons"
 APP_ICON = ICONS / "app.ico"
-LOGOS = {"light": ICONS / "logo-light.svg", "dark": ICONS / "logo-dark.svg"}
+LOGO = ICONS / "logo.svg"  # the stacked logo: the arm and its box, POSTTERRA SKETCHMAPPER under them
 SVG_NS = "http://www.w3.org/2000/svg"
 MIN_SHOW_MS = 600  # the card stays at least this long, so it never just flashes
-SIZE = QtCore.QSize(560, 268)  # with the logo
-PLAIN_SIZE = QtCore.QSize(360, 200)  # without it (the logo files are missing)
-LOGO_RECT = QtCore.QRectF(28, 18, 504, 207)  # where the logo goes on the card (its 1978 x 812 picture)
+SIZE = QtCore.QSize(400, 420)  # with the logo
+PLAIN_SIZE = QtCore.QSize(360, 200)  # without it (the logo file is missing)
+LOGO_RECT = QtCore.QRectF(10, 4, 380, 380 * 1012 / 1005)  # where the logo goes on the card (its 1005 x 1012 picture)
 RADIUS = 22
 DRAW_MS = 1500  # the logo drawing itself
 SHINE_MS = 1400
@@ -213,9 +213,9 @@ class Logo:
                 p.setOpacity(1.0)
 
 
-def _load_logo(theme: str, rect: QtCore.QRectF, dpr: float) -> Logo | None:
-    path = LOGOS.get("light" if theme == "light" else "dark")
-    if path is None or not Path(path).is_file():
+def _load_logo(rect: QtCore.QRectF, dpr: float) -> Logo | None:
+    path = LOGO
+    if not Path(path).is_file():
         return None
     try:
         return Logo(Path(path), rect, dpr)
@@ -237,16 +237,15 @@ class StartCard(QtWidgets.QWidget):
         p = th.palette(name)
         screen = QtGui.QGuiApplication.primaryScreen()
         dpr = screen.devicePixelRatio() if screen is not None else 1.0
-        self.logo = _load_logo(name, LOGO_RECT, dpr)
+        self.logo = _load_logo(LOGO_RECT, dpr)
         self.setFixedSize(SIZE if self.logo is not None else PLAIN_SIZE)
         self.edge = th.qcolor(p["glass_edge"])
         self._text = QtGui.QColor(p["text"])
         self._muted = QtGui.QColor(p["muted"])
         if self.logo is not None:
             self.fill = QtGui.QColor("#000000") if name == "contrast" else self.logo.background
-            if name != "light":
-                self.edge = QtGui.QColor(255, 255, 255, 90)
-            self._muted = QtGui.QColor(p["muted"]) if name == "light" else QtGui.QColor(255, 255, 255, 200)
+            self.edge = QtGui.QColor(255, 255, 255, 90)
+            self._muted = QtGui.QColor(255, 255, 255, 200)
         else:
             self.fill = th.qcolor(p["glass_strong"])
         self._progress = 0.0 if (self._animate and self.logo is not None) else 1.0
@@ -265,7 +264,7 @@ class StartCard(QtWidgets.QWidget):
         w = self.width()
         if self.logo is not None:
             self.title.hide()  # the logo says it
-            self.subtitle.setGeometry(0, int(LOGO_RECT.bottom()) + 10, w, 22)
+            self.subtitle.setGeometry(0, int(LOGO_RECT.bottom()) - 6, w, 22)  # in the logo's own bottom margin
         else:
             self.title.setGeometry(0, 108, w, 34)
             self.subtitle.setGeometry(0, 146, w, 22)

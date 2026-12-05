@@ -140,3 +140,10 @@ def test_hidden_line_edges_are_light_on_the_dark_and_high_contrast_views():
 
     assert edge("dark") == edge("contrast") == "#e6e8eb"
     assert edge("light") == "#1f2328"
+
+
+def test_high_contrast_is_the_theme_the_app_starts_with_after_it_was_chosen():
+    from postterra_sketchmapper.ui import appearance as ap
+
+    ap.save_active(theme.contrast_theme())
+    assert theme.is_contrast(ap.load_active())

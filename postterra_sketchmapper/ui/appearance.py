@@ -347,6 +347,10 @@ def load_active() -> Theme:
     """The theme the app was left in. Before any was chosen, the Light or Dark preset (as the old light/dark setting
     says); a saved own theme that has gone since falls back the same way."""
     value = str(store.settings().value("ui_theme", "") or "")
+    if value == "preset:contrast":  # High contrast (ui/theme.py): built in, though not one of the studio's presets
+        from .theme import contrast_theme
+
+        return contrast_theme()
     if value.startswith("preset:") and value[7:] in _PRESETS:
         return preset(value[7:])
     if value.startswith("own:"):

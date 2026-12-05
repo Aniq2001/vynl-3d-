@@ -333,6 +333,9 @@ class Project(GroupOps):
         self.location_note = ""  # what was found about the place in a file, for the window to say
         self.location_guess = None  # a file with real-world coordinates but no system named: the window asks
         self.location_offer = None  # a new place from a file (a KML pin) for a placed design: the window asks
+        # Earth-centred models (heights above the ellipsoid): z = height - (the drawing's z = 0 height) + earth_dz.
+        # 0 when the place came from such a file; set by the first one put on the ground of a placed design
+        self.earth_dz: float | None = None
         self.buildings: list[Building] = []
         self.building_mesh: BuildingMesh | None = None
         self.models: list[ModelObject] = []  # imported 3D models
@@ -460,6 +463,7 @@ class Project(GroupOps):
         self.offset = np.asarray(self.data.offset, float)
         epsg = getattr(data, "epsg", None) or getattr(getattr(data, "cloud", None), "epsg", None)
         self.location = Location(epsg=epsg) if epsg else Location()  # a LAS file that names its system
+        self.earth_dz = None
         self.buildings = []
         self.building_mesh = None
         self._reset_models_and_layers()
@@ -488,6 +492,7 @@ class Project(GroupOps):
         self.offset = np.zeros(3)
         self.location = Location()
         self.location_note, self.location_guess, self.location_offer = "", None, None
+        self.earth_dz = None
         self.buildings = []
         self.building_mesh = extrude_buildings([])
         self._reset_models_and_layers()
@@ -1730,11 +1735,17 @@ class Project(GroupOps):
         true north. Checked before it is kept."""
         from .geo import check_epsg, check_lat_lon, norm_north
 
+        old = self.location
         if epsg is not None and str(epsg).strip():
             self.location = Location(epsg=check_epsg(epsg))
         else:
             lat, lon = check_lat_lon(lat, lon)
             self.location = Location(lat=lat, lon=lon, elevation=float(elevation), north=norm_north(north or 0.0))
+        new = self.location
+        if self.earth_dz is not None:  # Earth-centred models placed before and after still meet
+            same_kind = (old.epsg is None) == (new.epsg is None) and old.is_set
+            self.earth_dz = self.earth_dz + (new.elevation - old.elevation) if same_kind and new.epsg is None \
+                else (self.earth_dz if same_kind and old.epsg == new.epsg else None)
         return self.location
 
     def geo_frame(self) -> GeoFrame:
@@ -1770,6 +1781,7 @@ class Project(GroupOps):
             "bin_layout": self.bin_layout,
             "offset": self.offset.tolist(),
             "location": self.location.to_dict(),
+            "earth_dz": self.earth_dz,
             "outline_params": asdict(self.outline_params),
             "buildings": [_building_row(b) for b in self.buildings],
             "built_3d": self.building_mesh is not None,
@@ -1883,6 +1895,8 @@ class Project(GroupOps):
             prj.bin_layout = doc.get("bin_layout", "auto")
             prj.offset = np.asarray(doc.get("offset", [0, 0, 0]), float)
             prj.location = Location.from_dict(doc.get("location"))
+            dz = doc.get("earth_dz")
+            prj.earth_dz = float(dz) if isinstance(dz, (int, float)) and math.isfinite(dz) else None
             prj.outline_params = OutlineParams(**doc.get("outline_params", {}))
             prj.colors = {NAME_KINDS[k]: tuple(v) for k, v in doc.get("colors", {}).items()} or dict(DEFAULT_COLORS)
             prj.buildings = [_building_from_row(b) for b in doc.get("buildings", [])]

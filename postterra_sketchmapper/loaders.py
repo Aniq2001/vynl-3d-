@@ -295,6 +295,14 @@ def load_mesh(path, up_axis: str = "auto"):
             from .geodetect import says_z_up
 
             up_axis = "z" if says_z_up(path) else up_axis
+    if ext in (".gltf", ".glb"):
+        from .geodetect import gltf_json
+
+        doc = gltf_json(path)
+        version = str((doc.get("asset") or {}).get("version", "2")) if isinstance(doc, dict) else "2"
+        if version.startswith("1"):  # older Cesium / 3D Tiles content (often with CESIUM_RTC)
+            raise RuntimeError("it is glTF 1.0, and only glTF 2.0 can be read: upgrade it first (for example with "
+                               "Cesium's gltf-pipeline), then import it")
 
     scene = trimesh.load_scene(str(path))
     geoms = scene.dump(concatenate=False) if hasattr(scene, "dump") else [scene]

@@ -18,6 +18,7 @@ from PySide6.QtCore import Qt
 
 from . import motion
 from . import theme as th
+from .glass import liquid_pictures, paint_liquid_glass
 
 SECTION_ICONS = {"file": "file", "edit": "pencil", "workflow": "list-numbers", "tools": "tool", "view": "eye",
                  "help": "help-circle"}
@@ -143,14 +144,11 @@ class _Sheet(QtWidgets.QFrame):
         qp = QtGui.QPainter(self)
         qp.setRenderHint(QtGui.QPainter.Antialiasing)
         r = QtCore.QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
-        bg = QtGui.QColor(c["bg"])
-        bg.setAlpha(250)
-        qp.setBrush(bg)
-        qp.setPen(QtGui.QPen(QtGui.QColor(c["line"]), 1))
-        qp.drawRoundedRect(r, 14, 14)
+        deep, lens = self.panel.glass_pictures()  # liquid glass over what lay under the panel when it opened
+        paint_liquid_glass(qp, r, 14, deep, lens, c)
         side = self.panel.side.geometry()  # a soft tint behind the section list
         tint = QtGui.QColor(c["chip"])
-        tint.setAlpha(150)
+        tint.setAlpha(110)
         qp.setPen(Qt.NoPen)
         qp.setBrush(tint)
         qp.drawRoundedRect(QtCore.QRectF(side).adjusted(-6, -6, 6, 6), 10, 10)
@@ -347,6 +345,8 @@ class MenuPanel(QtWidgets.QWidget):
         self.rows: list[Row] = []
         self.hot: Row | None = None
         self.closed_at = 0.0
+        self._behind = None  # what lay under the panel when it opened (windowglass.snapshot_behind)
+        self._pictures = None  # (sheet size, deep, lens) made from it
         outer = QtWidgets.QVBoxLayout(self)
         outer.setContentsMargins(18, 8, 18, 26)  # room for the shadow
         self.sheet = _Sheet(self)
@@ -400,7 +400,8 @@ class MenuPanel(QtWidgets.QWidget):
         self.colours = dict(th.PALETTES["dark" if name == "dark" else "light"])
         c = self.colours
         self.search.setStyleSheet(
-            f"QLineEdit#MenuSearch {{ background: {c['field']}; color: {c['text']}; border: 1px solid {c['line']};"
+            f"QLineEdit#MenuSearch {{ background: {c['glass_strong']}; color: {c['text']}; "
+            f"border: 1px solid {c['glass_line']};"
             f" border-radius: 10px; padding: 0 10px 0 4px; font-size: 14px; }}"
             f"QLineEdit#MenuSearch:focus {{ border: 1.5px solid {c['accent']}; }}")
         self._search_icon.setIcon(th.icon("search", c["muted"], 16))
@@ -426,6 +427,7 @@ class MenuPanel(QtWidgets.QWidget):
         at.setX(max(screen.left(), min(at.x(), screen.right() - self.width())))
         at.setY(max(screen.top(), min(at.y(), screen.bottom() - self.height())))
         self.move(at)
+        self._take_behind()
         self.setWindowOpacity(1.0)
         self.show()
         self.raise_()
@@ -433,6 +435,32 @@ class MenuPanel(QtWidgets.QWidget):
         self.search.setFocus(Qt.PopupFocusReason)
         if motion.enabled():
             motion.animate(self, b"windowOpacity", 1.0, ms=160, start=0.0)
+
+    def _take_behind(self):
+        from .windowglass import snapshot_behind
+
+        self._pictures = None
+        try:
+            name = "dark" if self.colours["backdrop"] == th.PALETTES["dark"]["backdrop"] else "light"
+            owner = self.parentWidget().window() if self.parentWidget() is not None else None
+            self._behind = snapshot_behind(self, name, owner)
+        except RuntimeError:
+            self._behind = None
+
+    def glass_pictures(self):
+        """(deep, lens) for the sheet's liquid glass, made once per opening; (None, None) gives solid glass."""
+        if self._behind is None:
+            return None, None
+        size = self.sheet.size()
+        if self._pictures is None or self._pictures[0] != size:
+            dpr = self._behind.devicePixelRatio()
+            g = self.sheet.geometry()
+            part = self._behind.copy(QtCore.QRect(round(g.x() * dpr), round(g.y() * dpr), round(g.width() * dpr),
+                                                  round(g.height() * dpr)))
+            light = th.qcolor(self.colours["backdrop"]).lightness() > 128
+            deep, lens, _lum = liquid_pictures(part, 22, light)
+            self._pictures = (size, deep, lens)
+        return self._pictures[1], self._pictures[2]
 
     def hideEvent(self, e):
         self.closed_at = time.monotonic()

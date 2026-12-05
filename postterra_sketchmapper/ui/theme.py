@@ -222,11 +222,11 @@ QTreeWidget::item:middle { border-radius: 0px; }
 QTreeView::branch, QTreeView::branch:selected { background: transparent; }
 QHeaderView::section { background: transparent; border: none; border-bottom: 1px solid $glass_line; padding: 4px;
     color: $muted; }
-QMenu { background: $bg; border: 1px solid $line; border-radius: 10px; padding: 6px; }
+QMenu { background: transparent; border: none; padding: 7px; }
 QMenu::item { padding: 4px 20px 4px 10px; border-radius: 7px; }
 QMenu::item:selected { background: $accent_soft; color: $accent_text; }
 QMenu::item:disabled { color: $muted; }
-QMenu::separator { height: 1px; background: $line; margin: 4px 6px; }
+QMenu::separator { height: 1px; background: $glass_line; margin: 4px 6px; }
 QStatusBar { background: transparent; border: none; color: $muted; }
 QStatusBar QLabel { color: $muted; }
 QSlider::groove:horizontal { height: 5px; background: $glass_track; border-radius: 2px; }
@@ -361,8 +361,15 @@ def round_menu(menu: QtWidgets.QMenu) -> QtWidgets.QMenu:
     return menu
 
 
+def current_theme() -> str:
+    """The theme apply_theme last gave the application ("light" when none yet)."""
+    app = QtWidgets.QApplication.instance()
+    return _name(app.property("ptTheme") or "light") if app is not None else "light"
+
+
 def apply_theme(app: QtWidgets.QApplication, name: str) -> None:
     p = PALETTES[_name(name)]
+    app.setProperty("ptTheme", _name(name))
     app.setStyle("Fusion")
     pal = QtGui.QPalette()
     roles = {
@@ -380,6 +387,9 @@ def apply_theme(app: QtWidgets.QApplication, name: str) -> None:
     pal.setColor(QtGui.QPalette.Disabled, QtGui.QPalette.WindowText, QtGui.QColor(p["muted"]))
     app.setPalette(pal)
     app.setStyleSheet(stylesheet(name))
+    from .windowglass import install  # dialogs and menus as liquid glass, title bars in the theme
+
+    install(app, name)
 
 
 @lru_cache(maxsize=512)

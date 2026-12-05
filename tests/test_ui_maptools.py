@@ -261,12 +261,14 @@ def _scan_with_real_coordinates(host):
     host.project.add_building(box(-10, -10, 10, 10), 12.0)
 
 
-def test_what_a_file_said_about_its_place_goes_to_the_log_once(host):
+def test_what_a_file_said_about_its_place_goes_to_the_log_once_with_where_that_is(host):
     host._map_export_card()
+    _scan_with_real_coordinates(host)
     host.project.location = Location(epsg=32649)
-    host.project.location_note = "Placed on the map from the file: EPSG:32649 (site.prj)."
+    host.project.location_note = "Placed on the map from site.prj: EPSG:32649 (WGS 84 / UTM zone 49N)"
     host._refresh_location_label()
-    assert host.cmd_bar.lines.count("Placed on the map from the file: EPSG:32649 (site.prj).") == 1
+    said = [t for t in host.cmd_bar.lines if t.startswith("Placed on the map")]
+    assert said == ["Placed on the map from site.prj: EPSG:32649 (WGS 84 / UTM zone 49N) · 1.5578° N, 110.3168° E"]
     host._refresh_location_label()
     assert len([t for t in host.cmd_bar.lines if "Placed on the map" in t]) == 1 and not host.project.location_note
 
@@ -293,7 +295,7 @@ def test_real_world_coordinates_with_no_system_are_shown_on_the_map_with_the_sys
         host.apply_location_dialog(dlg)  # OK keeps it
         assert host.project.location == Location(epsg=32649) and not host.errors
         lat, lon = (float(v) for v in store.settings().value("map/last_place").split(","))
-        assert (lat, lon) == pytest.approx((1.5577, 110.3158), abs=0.001)
+        assert (lat, lon) == pytest.approx((1.5578, 110.3168), abs=2e-4)
     finally:
         dlg.done(0)
 

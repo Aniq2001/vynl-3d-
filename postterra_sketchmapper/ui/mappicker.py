@@ -711,7 +711,7 @@ class MapPicker(QtWidgets.QWidget):
         return frame
 
     def _palette(self) -> dict:
-        return th.PALETTES[th.current_theme()]
+        return th.palette(th.current_theme())
 
     def _glass(self, p, rect: QtCore.QRectF, radius: float) -> None:
         """Liquid glass in *rect*: the map under it blurred, tinted for the theme, with the bright rim. Small chips

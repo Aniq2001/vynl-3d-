@@ -451,14 +451,15 @@ around them, in a drawing turned on the map too.
   picture, a model's colour. Alt+click the map on the ground to take the map photo, then click roofs.
 * **Roofs from the map** (Materials panel → *Paint roofs*, ☰ Tools → *Roofs from the map*, or type `MAPROOFS`,
   `MR`) does it all at once: every roof (the selected buildings, else all) gets the photo, and with *Lay the map on
-  the ground too* a flat picture of the map is laid under the site (25 m round it, on its own *Map photo* layer, just
-  under the lowest floor), like SketchUp's Add Location snapshot. One undo step; doing it again replaces the old map.
+  the ground too* a flat picture of the map is laid under the site (25 m round it, on its own *Map photo* layer, 1 cm
+  over the lowest floor so it shows above the view's ground and grid), like SketchUp's Add Location snapshot. One
+  undo step; doing it again replaces the old map.
 * **Smart about the tiles**: the most detailed map zoom (to 19, about 0.3 m a pixel) whose tiles over the site
   number at most 160, so a big site takes a less detailed zoom instead of thousands of tiles. Tiles come through the
   map's disk cache (a place seen once works offline) and only when you ask. The photo fetched last is kept, and the
   ground plate keeps it in the project, so more roofs inside it (also after opening the project again) need no
-  internet. A roof outside it fetches its own piece. Where the map has too little (offline, or no pictures there),
-  it says so and changes nothing.
+  internet. A roof outside it fetches its own piece. A tile that stalls is asked for once more; where the map still
+  has too little (offline, or no pictures there), it says so and changes nothing.
 * The roof pictures are saved in the project and go out with the exports like any material. The map's credit
   (*Powered by Esri*, or *© OpenStreetMap contributors*) is shown in the status bar and command log: keep it with
   pictures you publish, and check the map's terms before using its pictures in work you sell.

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import re
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
@@ -78,6 +79,70 @@ def _name(name: str) -> str:
     return "dark" if name == "dark" else "light"
 
 
+# ---------------------------------------------------------------------------------------------- the active theme
+# The theme the UI wears now (see appearance.py): its full palette and key are worked out once when it is set.
+_active: dict = {"theme": None, "palette": None, "key": ""}
+
+
+def set_active(t) -> None:
+    """Make *t* (an appearance.Theme) the theme every palette(), stylesheet() and glass painter uses."""
+    from .appearance import palette_for, theme_key
+
+    _active.update(theme=t, palette=palette_for(t), key=theme_key(t))
+
+
+def active():
+    """The active appearance.Theme (the Light preset until one is set)."""
+    if _active["theme"] is None:
+        from .appearance import preset
+
+        set_active(preset("light"))
+    return _active["theme"]
+
+
+@lru_cache(maxsize=2)
+def _preset_palette(base: str) -> dict:
+    from .appearance import palette_for, preset
+
+    return palette_for(preset(base))
+
+
+def palette(name: str | None = None) -> dict:
+    """The colours of the active theme; asked for by base name ("light"/"dark"), the active theme when it has that
+    base, else that base's preset."""
+    t = active()
+    if name is None or _name(name) == t.base:
+        return _active["palette"]
+    return _preset_palette(_name(name))
+
+
+def theme_key() -> str:
+    """Changes whenever the active theme does: a key for caches of pictures drawn in it."""
+    active()
+    return _active["key"]
+
+
+def roundness() -> float:
+    return active().roundness
+
+
+def radius(r: float) -> float:
+    """A corner radius *r* of the usual look, as the active theme rounds it."""
+    return r * active().roundness
+
+
+def blur_scale() -> float:
+    return active().blur
+
+
+def glass_style() -> str:
+    return active().glass_style
+
+
+def see_through() -> float:
+    return active().see_through / 100.0
+
+
 def view_style(name: str) -> ViewStyle:
     return VIEW_STYLES[_name(name)]
 
@@ -107,17 +172,16 @@ _BLOB_SPOTS = ((0.10, 0.16, 0.62), (0.90, 0.10, 0.55), (0.80, 0.95, 0.66), (0.16
 _backdrops: dict = {}
 
 
-@lru_cache(maxsize=2)
-def _backdrop_base(name: str) -> QtGui.QImage:
-    p = PALETTES[_name(name)]
+@lru_cache(maxsize=4)
+def _backdrop_base(colour: str, blobs: tuple, light: bool) -> QtGui.QImage:
     img = QtGui.QImage(_BACKDROP_BASE, QtGui.QImage.Format_RGB32)
-    img.fill(QtGui.QColor(p["backdrop"]))
+    img.fill(QtGui.QColor(colour))
     painter = QtGui.QPainter(img)
     painter.setRenderHint(QtGui.QPainter.Antialiasing)
     w, h = img.width(), img.height()
-    strength = 150 if _name(name) == "light" else 120
-    for colour, (fx, fy, fr) in zip(p["blobs"], _BLOB_SPOTS):
-        c = QtGui.QColor(colour)
+    strength = 150 if light else 120
+    for blob, (fx, fy, fr) in zip(blobs, _BLOB_SPOTS):
+        c = QtGui.QColor(blob)
         grad = QtGui.QRadialGradient(QtCore.QPointF(fx * w, fy * h), fr * max(w, h))
         c.setAlpha(strength)
         grad.setColorAt(0.0, c)
@@ -132,10 +196,12 @@ def _backdrop_base(name: str) -> QtGui.QImage:
 
 def backdrop(name: str, size: QtCore.QSize) -> QtGui.QImage:
     """The soft colour field behind the glass panels, *size* big (the last few sizes are kept)."""
-    key = (_name(name), size.width(), size.height())
+    p = palette(name)
+    base = (p["backdrop"], tuple(p["blobs"]), qcolor(p["backdrop"]).lightness() > 128)
+    key = (*base, size.width(), size.height())
     img = _backdrops.get(key)
     if img is None:
-        img = _backdrop_base(name).scaled(max(1, size.width()), max(1, size.height()), QtCore.Qt.IgnoreAspectRatio,
+        img = _backdrop_base(*base).scaled(max(1, size.width()), max(1, size.height()), QtCore.Qt.IgnoreAspectRatio,
                                           QtCore.Qt.SmoothTransformation)
         if len(_backdrops) >= 6:
             _backdrops.pop(next(iter(_backdrops)))
@@ -144,7 +210,7 @@ def backdrop(name: str, size: QtCore.QSize) -> QtGui.QImage:
 
 
 _QSS = Template("""
-QWidget { color: $text; font-family: "Segoe UI"; font-size: 9pt; }
+QWidget { color: $text; font-family: "$font_family"; font-size: $font_size; }
 QMainWindow { background: transparent; }
 QDialog { background: $panel; }
 QMainWindow::separator { background: transparent; width: 8px; height: 8px; }
@@ -344,12 +410,32 @@ def control_icon(kind: str, color: str) -> str:
     return path.as_posix()
 
 
-def stylesheet(name: str) -> str:
-    p = PALETTES[_name(name)]
+def _size_text(value: float, unit: str) -> str:
+    v = round(value, 1)
+    return f"{int(v) if v == int(v) else v}{unit}"
+
+
+def stylesheet(what) -> str:
+    """The Qt stylesheet for a theme: *what* is an appearance.Theme, or "light"/"dark" for that base's preset. Its
+    font and size go into every widget, its roundness scales every corner radius, and the few larger or smaller texts
+    keep their size relative to the font size."""
+    from .appearance import palette_for, preset
+
+    t = preset(_name(what)) if isinstance(what, str) else what
+    p = _active["palette"] if t is _active["theme"] else palette_for(t)
+    template = _QSS.template
+    if t.font_size != 9.0:
+        k = t.font_size / 9.0
+        template = re.sub(r"font-size: (\d+(?:\.\d+)?)(pt|px)",
+                          lambda m: "font-size: " + _size_text(float(m[1]) * k, m[2]), template)
+    if t.roundness != 1.0:
+        template = re.sub(r"radius: (\d+(?:\.\d+)?)px",
+                          lambda m: f"radius: {round(float(m[1]) * t.roundness)}px", template)
     icons = {"icon_down": control_icon("down", p["muted"]), "icon_up": control_icon("up", p["muted"]),
              "icon_check": control_icon("check", "#ffffff"), "icon_close": control_icon("close", p["muted"]),
              "icon_float": control_icon("float", p["muted"])}
-    return _QSS.substitute(p, **icons)
+    return Template(template).substitute(p, font_family=t.font_family.replace('"', ""),
+                                         font_size=_size_text(t.font_size, "pt"), **icons)
 
 
 def round_menu(menu: QtWidgets.QMenu) -> QtWidgets.QMenu:
@@ -371,8 +457,17 @@ def current_theme() -> str:
 
 
 def apply_theme(app: QtWidgets.QApplication, name: str) -> None:
-    p = PALETTES[_name(name)]
-    app.setProperty("ptTheme", _name(name))
+    """Dress *app* in the preset of *name* ("light" / "dark")."""
+    from .appearance import preset
+
+    apply(app, preset(_name(name)))
+
+
+def apply(app: QtWidgets.QApplication, t) -> None:
+    """Dress *app* in the theme *t* (an appearance.Theme): it becomes the active theme."""
+    set_active(t)
+    p = palette()
+    app.setProperty("ptTheme", t.base)
     app.setStyle("Fusion")
     pal = QtGui.QPalette()
     roles = {
@@ -389,10 +484,10 @@ def apply_theme(app: QtWidgets.QApplication, name: str) -> None:
     pal.setColor(QtGui.QPalette.Disabled, QtGui.QPalette.ButtonText, QtGui.QColor(p["muted"]))
     pal.setColor(QtGui.QPalette.Disabled, QtGui.QPalette.WindowText, QtGui.QColor(p["muted"]))
     app.setPalette(pal)
-    app.setStyleSheet(stylesheet(name))
+    app.setStyleSheet(stylesheet(t))
     from .windowglass import install  # dialogs and menus as liquid glass, title bars in the theme
 
-    install(app, name)
+    install(app, t.base).restyle()
 
 
 @lru_cache(maxsize=512)

@@ -1,0 +1,424 @@
+"""Real textures for the design library's models, painting a model's parts, and copying a real texture.
+
+* **Real textures**: every colour a design uses is a kind of surface (timber, glass, metal, paint, concrete, stone,
+  plaster, leaves, soil). `textured(parts)` gives each part a picture of that surface in the part's own colour,
+  tiled in metres over its faces, so a door is timber, its glass reflects the sky and its frame is brushed metal.
+* **Paint Bucket on a part**: `paint_part()` gives one part of a model (a door's leaf, its frame, the glass of a
+  window, the slab of a balcony ...) a picture, tiled in metres, or fitted to the part (a photo of a real door), or
+  a plain colour. One copy, or every copy of the same component (Shift+click).
+* **Copy a real texture** (Sample Paint, Alt+click): `copy_texture()` takes the real picture under the click from a
+  textured surface (a scan, a GLB / GDB / OBJ model with photo textures): a square piece of the surface, flattened
+  and seen straight on. `sticker_at()` / `sticker_picture()` take it from a photo on a wall (Facade from photos):
+  a detail photo (a real door or window) whole, else a piece of the wall photo round the click.
+
+Parts are never changed in place: copies share them (and undo keeps the old ones), so painting makes new ones.
+"""
+from __future__ import annotations
+
+import math
+from dataclasses import replace
+
+import numpy as np
+
+from . import designs as ds
+
+COPY_SIZE = 1.0  # metres: the square piece of a real surface that Sample Paint copies
+COPY_PIXELS = (48, 512)  # its picture is this many pixels across at least / at most
+
+# the kind of surface of each design colour (colours not here stay plain: lights, a car's paint, awning stripes)
+ROLE = {
+    ds.WOOD: "timber", ds.WOOD_DARK: "timber", (120, 92, 40): "timber",
+    ds.GLASS: "glass",
+    ds.ALU: "metal", ds.STEEL: "metal", ds.BRASS: "metal", ds.DARK: "metal", ds.RAIL: "metal",
+    (198, 202, 208): "metal", (150, 154, 160): "metal", (128, 132, 138): "metal",
+    ds.WHITE_FRAME: "paint", (228, 228, 222): "paint", (216, 216, 210): "paint", (238, 236, 228): "paint",
+    ds.CONCRETE: "concrete", ds.STONE: "stone", ds.PLASTER: "plaster",
+    ds.LEAF: "leaves", ds.LEAF_LIGHT: "leaves", ds.LEAF_DARK: "leaves", (70, 128, 56): "leaves",
+    ds.SOIL: "soil",
+}
+NAMES = {"timber": "Timber", "glass": "Glass", "metal": "Brushed metal", "paint": "Painted", "concrete": "Concrete",
+         "stone": "Stone", "plaster": "Plaster", "leaves": "Leaves", "soil": "Soil"}
+TILE = {"timber": (0.5, 1.0), "glass": (1.2, 1.8), "metal": (0.6, 0.6), "paint": (1.0, 1.0),
+        "concrete": (2.0, 2.0), "stone": (1.0, 1.0), "plaster": (2.0, 2.0), "leaves": (0.8, 0.8), "soil": (0.6, 0.6)}
+
+_PATTERNS: dict = {}
+_IMAGES: dict = {}  # (role, colour) -> picture; shared, so a project saves each picture once
+_MADE: dict = {}  # id(picture) -> (picture, name, tile) for the pictures made here (Sample Paint takes them back)
+
+
+def _smooth(rng, size: int, cells: int) -> np.ndarray:
+    """Soft noise (mean 0, sd ~1) that tiles: *cells* blobs across."""
+    from scipy.ndimage import zoom
+
+    z = zoom(rng.normal(0, 1, (cells, cells)), size / cells, order=3, mode="grid-wrap", grid_mode=True)
+    z = z[:size, :size]
+    return (z - z.mean()) / (z.std() + 1e-9)
+
+
+def pattern(role: str) -> np.ndarray:
+    """A tiling brightness pattern (H, W, 1) around 1.0 for a kind of surface (image row 0 is the top)."""
+    if role in _PATTERNS:
+        return _PATTERNS[role]
+    rng = np.random.default_rng(17)
+    s = 256
+    y, x = np.mgrid[0:s, 0:s] / s
+    if role == "timber":  # grain running up the part, with knots of darker wood
+        warp = _smooth(rng, s, 4) * 0.035
+        grain = np.sin((x + warp) * 2 * math.pi * 14) * 0.5 + np.sin((x + warp * 1.7) * 2 * math.pi * 37) * 0.25
+        p = 1.0 + 0.07 * grain + 0.05 * _smooth(rng, s, 8) + rng.normal(0, 0.015, (s, s))
+    elif role == "glass":  # the sky reflected: light at the top, darker below, two soft streaks of light
+        t = (x + 0.5 * y) % 1.0
+        streak = np.exp(-((t - 0.35) / 0.06) ** 2) + 0.6 * np.exp(-((t - 0.52) / 0.03) ** 2)
+        p = 1.22 - 0.45 * y + 0.16 * streak + 0.02 * _smooth(rng, s, 4)
+    elif role == "metal":  # brushed along the part
+        p = 1.0 + 0.045 * rng.normal(0, 1, (s, 1)).repeat(s, axis=1) + 0.02 * rng.normal(0, 1, (s, s)) \
+            + 0.03 * _smooth(rng, s, 4)
+    elif role == "paint":
+        p = 1.0 + 0.015 * _smooth(rng, s, 16) + rng.normal(0, 0.008, (s, s))
+    elif role == "concrete":
+        p = 1.0 + 0.05 * _smooth(rng, s, 6) + 0.03 * _smooth(rng, s, 32) + rng.normal(0, 0.025, (s, s))
+        holes = rng.random((s, s)) > 0.996
+        p = np.where(holes, p * 0.82, p)
+    elif role == "stone":
+        p = 1.0 + 0.04 * _smooth(rng, s, 8) + rng.normal(0, 0.05, (s, s))
+        p = np.where(rng.random((s, s)) > 0.985, p * 0.8, p)
+    elif role == "plaster":
+        p = 1.0 + 0.03 * _smooth(rng, s, 6) + 0.02 * _smooth(rng, s, 40) + rng.normal(0, 0.01, (s, s))
+    elif role == "leaves":  # clumps of leaves in light and shade
+        p = 1.0 + 0.16 * _smooth(rng, s, 12) + 0.12 * _smooth(rng, s, 40) + rng.normal(0, 0.05, (s, s))
+    elif role == "soil":
+        p = 1.0 + 0.08 * _smooth(rng, s, 10) + rng.normal(0, 0.09, (s, s))
+    else:
+        raise ValueError(f"No pattern for {role!r}")
+    out = np.ascontiguousarray(p[..., None], np.float32)
+    _PATTERNS[role] = out
+    return out
+
+
+def material(role: str, colour) -> tuple:
+    """(picture RGB uint8, name, (tile width m, tile height m)) of a kind of surface in *colour*."""
+    colour = tuple(int(c) for c in colour[:3])
+    key = (role, colour)
+    img = _IMAGES.get(key)
+    if img is None:
+        img = np.clip(np.asarray(colour, np.float32) * pattern(role), 0, 255).astype(np.uint8)
+        img.setflags(write=False)
+        _IMAGES[key] = img
+        _MADE[id(img)] = (img, NAMES[role], TILE[role])
+    return img, NAMES[role], TILE[role]
+
+
+def made_here(image):
+    """(name, tile) when *image* is one of this module's material pictures, else None."""
+    hit = _MADE.get(id(image))
+    return None if hit is None or hit[0] is not image else (hit[1], hit[2])
+
+
+# =========================================================================== texture coordinates
+def _exploded(part):
+    V = np.asarray(part.vertices, float)
+    F = np.asarray(part.faces, np.int64)
+    return V[F].reshape(-1, 3), np.arange(len(F) * 3, dtype=np.int64).reshape(-1, 3)
+
+
+def tiled_uv(vertices, faces, tile_w: float, tile_h: float):
+    """(V, F, uv) with every face mapped flat in metres / tile: walls by (along, up), flat faces by plan x, y."""
+    from .texturing import box_uv
+
+    return box_uv(vertices, faces, max(float(tile_w), 1e-3), max(float(tile_h), 1e-3))
+
+
+def fitted_uv(vertices, faces):
+    """(V, F, uv): one picture stretched over the part, seen from its front (-y, the side you look at for doors
+    and windows), from its sides along y, from above in plan."""
+    from .texturing import face_normals
+
+    V = np.asarray(vertices, float)
+    F = np.asarray(faces, np.int64)
+    lo, hi = V.min(axis=0), V.max(axis=0)
+    span = np.maximum(hi - lo, 1e-6)
+    n = face_normals(V, F)
+    P = V[F].reshape(-1, 3)
+    rel = (P - lo) / span
+    ax = np.repeat(np.argmax(np.abs(n), axis=1), 3)
+    uv = np.column_stack([rel[:, 0], rel[:, 2]])  # front and back
+    side = ax == 0
+    uv[side] = np.column_stack([rel[side, 1], rel[side, 2]])
+    flat = ax == 2
+    uv[flat] = np.column_stack([rel[flat, 0], rel[flat, 1]])
+    return P, np.arange(len(P), dtype=np.int64).reshape(-1, 3), uv
+
+
+def painted(part, image=None, tile=None, colour=None, fit: bool = False):
+    """A new MeshPart: *part* with *image* (tiled at *tile* metres, or fitted to it), or plain *colour*."""
+    if image is None:
+        rgb = tuple(int(c) for c in (colour if colour is not None else part.color or (200, 200, 200))[:3])
+        return replace(part, uv=None, image=None, color=rgb)
+    img = np.asarray(image)
+    if img.dtype != np.uint8:
+        img = np.clip(img, 0, 255).astype(np.uint8)
+    if fit:
+        V, F, uv = fitted_uv(part.vertices, part.faces)
+    else:
+        tw, th = tile if tile is not None else (1.0, 1.0)
+        V, F, uv = tiled_uv(part.vertices, part.faces, tw, th)
+    mean = tuple(int(c) for c in img[..., :3].reshape(-1, 3).mean(axis=0))
+    return replace(part, vertices=V, faces=F, uv=uv, image=img, color=mean)
+
+
+def textured(parts) -> list:
+    """The parts of a design model with real textures for the colours that have a kind of surface."""
+    out = []
+    for p in parts:
+        role = ROLE.get(tuple(p.color) if p.color is not None else None)
+        if role is None or p.image is not None:
+            out.append(p)
+            continue
+        img, _name, tile = material(role, p.color)
+        V, F, uv = tiled_uv(p.vertices, p.faces, *tile)
+        out.append(replace(p, vertices=V, faces=F, uv=uv, image=img))
+    return out
+
+
+def plain_colour(image):
+    """The colour of a picture that is one colour all over (a colour 'material'), else None."""
+    img = np.asarray(image)
+    if img.ndim < 2 or not img.size:
+        return None
+    px = img[..., :3].reshape(-1, 3)
+    return tuple(int(c) for c in px[0]) if np.all(px == px[0]) else None
+
+
+# =========================================================================== painting a model's part
+def _parts_key(m) -> tuple:
+    return tuple(id(p) for p in m.parts)
+
+
+def copies_of(prj, mid: int) -> list:
+    """The models drawn from the same parts as model *mid* (copies of the same component), *mid* first."""
+    m = prj.model(int(mid))
+    if m is None:
+        return []
+    key = _parts_key(m)
+    return [m] + [o for o in prj.models if o is not m and _parts_key(o) == key]
+
+
+def paint_part(prj, mid: int, index: int, image=None, tile=None, colour=None, fit: bool = False,
+               every_copy: bool = False) -> int:
+    """Give part *index* of model *mid* the picture *image* (tiled at *tile* metres, or fitted to the part), or a
+    plain *colour* (one undo step). *every_copy*: on every copy of the same component, and on the component
+    itself, so copies placed later have it too. A model painted all over in one colour keeps that colour on its
+    other parts. Returns how many models changed."""
+    m = prj.model(int(mid))
+    if m is None:
+        raise ValueError(f"There is no model #{mid}.")
+    if not 0 <= int(index) < len(m.parts):
+        raise ValueError(f"Model #{mid} has no part {index}.")
+    if int(mid) in prj.locked_items()[1]:
+        raise ValueError(f"Model #{mid} is on a locked layer.")
+    if image is not None:
+        flat = plain_colour(image)
+        if flat is not None:  # a colour material: no picture needed
+            image, colour = None, flat
+    index = int(index)
+    targets = copies_of(prj, mid) if every_copy else [m]
+    locked = prj.locked_items()[1]
+    targets = [t for t in targets if t.id not in locked]
+    old_key = _parts_key(m)
+    new_part = painted(m.parts[index], image, tile, colour, fit)
+    prj.checkpoint()
+    lists = {}  # copies with the same paint colour keep sharing their new parts
+
+    def new_parts(color):
+        if color not in lists:
+            base = list(m.parts) if color is None else [painted(p, colour=color) for p in m.parts]
+            base[index] = new_part
+            lists[color] = base
+        return lists[color]
+
+    for t in targets:
+        t.parts = list(new_parts(t.color))
+        t.color = None
+        t._bounds_cache = None
+    if every_copy:
+        _paint_definitions(prj, old_key, new_parts)
+    return len(targets)
+
+
+def _paint_definitions(prj, old_key, new_parts):
+    """Components whose content holds a model with the old parts get the new ones (new content: undo keeps the
+    old)."""
+    from .groups import content_signature
+    from .project import ModelObject
+
+    for cd in prj.definitions:
+        models = cd.content.get("models") or []
+        if not any(_parts_key(mm) == old_key for mm in models):
+            continue
+        changed = []
+        for mm in models:
+            if _parts_key(mm) == old_key:
+                mm = ModelObject(id=mm.id, name=mm.name, parts=list(new_parts(mm.color)), matrix=mm.matrix,
+                                 layer=mm.layer, source=mm.source, color=None)
+            changed.append(mm)
+        cd.content = dict(cd.content, models=changed)
+        cd.signature = content_signature(cd.content)
+
+
+# =========================================================================== copying a real texture
+def _frame(normal):
+    """(along, up) unit vectors of a surface facing *normal*: walls by (along the wall, up), flat faces by plan."""
+    n = np.asarray(normal, float)
+    n = n / (np.linalg.norm(n) or 1.0)
+    if abs(n[2]) < 0.7:
+        e_u = np.array([-n[1], n[0], 0.0])
+        e_u /= np.linalg.norm(e_u) or 1.0
+        return e_u, np.array([0.0, 0.0, 1.0])
+    return np.array([1.0, 0.0, 0.0]), np.array([0.0, 1.0, 0.0]) * (1.0 if n[2] > 0 else -1.0)
+
+
+def _pixels_per_metre(V, F, uv, image, cell) -> float:
+    """How many picture pixels one metre of the surface has, at triangle *cell*."""
+    h, w = image.shape[:2]
+    a, b, c = V[F[cell]]
+    ta, tb, tc = uv[F[cell]] * (w, h)
+    area = 0.5 * np.linalg.norm(np.cross(b - a, c - a))
+    px = 0.5 * abs((tb[0] - ta[0]) * (tc[1] - ta[1]) - (tb[1] - ta[1]) * (tc[0] - ta[0]))
+    return math.sqrt(px / area) if area > 1e-12 else 0.0
+
+
+def copy_texture(vertices, faces, uv, image, cell: int, pos, normal, size: float = COPY_SIZE):
+    """The real picture under *pos* on a textured surface (vertices, faces, per-vertex uv, picture), as a square
+    piece *size* metres across seen straight on: (picture RGB uint8, size). Each pixel is taken through the
+    triangle under it, so a photo texture cut into many pieces (a scan's) still comes out whole. None when there
+    is no picture there."""
+    from scipy.ndimage import distance_transform_edt, map_coordinates
+
+    if image is None or uv is None:
+        return None
+    V = np.asarray(vertices, float)
+    F = np.asarray(faces, np.int64)
+    T = np.asarray(uv, float)
+    img = np.asarray(image)
+    if img.ndim == 2:
+        img = img[..., None].repeat(3, axis=2)
+    if len(F) == 0 or len(T) != len(V) or not 0 <= int(cell) < len(F):
+        return None
+    pos = np.asarray(pos, float)
+    n = np.asarray(normal, float)
+    n = n / (np.linalg.norm(n) or 1.0)
+    e_u, e_v = _frame(n)
+    ppm = _pixels_per_metre(V, F, T, img, int(cell))
+    res = int(np.clip(round(size * ppm), *COPY_PIXELS)) if ppm > 0 else COPY_PIXELS[0]
+
+    # the triangles near the click that face the same way
+    tri = V[F]
+    cen = tri.mean(axis=1)
+    rad = np.linalg.norm(tri - cen[:, None], axis=2).max(axis=1)
+    fn = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
+    fl = np.linalg.norm(fn, axis=1)
+    ok = fl > 1e-12
+    fn[ok] /= fl[ok, None]
+    near = ok & (np.linalg.norm(cen - pos, axis=1) <= 0.75 * size + rad) & (fn @ n > 0.5)
+    idx = np.nonzero(near)[0]
+    if not len(idx):
+        idx = np.array([int(cell)])
+    rel = tri[idx] - pos
+    a = rel @ e_u  # (k, 3) along
+    b = rel @ e_v  # (k, 3) up
+    d = np.abs(rel @ n).mean(axis=1)
+    px = (a / size + 0.5) * res - 0.5
+    py = (0.5 - b / size) * res - 0.5
+    U = np.full((res, res), np.nan)
+    W = np.full((res, res), np.nan)
+    depth = np.full((res, res), np.inf)
+    tuv = T[F[idx]]
+    for k in np.argsort(-d):  # nearest the clicked surface last: it wins
+        x0, x1 = int(max(0, math.floor(px[k].min()))), int(min(res - 1, math.ceil(px[k].max())))
+        y0, y1 = int(max(0, math.floor(py[k].min()))), int(min(res - 1, math.ceil(py[k].max())))
+        if x1 < x0 or y1 < y0:
+            continue
+        gy, gx = np.mgrid[y0:y1 + 1, x0:x1 + 1]
+        (ax, ay), (bx, by), (cx, cy) = zip(px[k], py[k])
+        den = (by - cy) * (ax - cx) + (cx - bx) * (ay - cy)
+        if abs(den) < 1e-12:
+            continue
+        l1 = ((by - cy) * (gx - cx) + (cx - bx) * (gy - cy)) / den
+        l2 = ((cy - ay) * (gx - cx) + (ax - cx) * (gy - cy)) / den
+        l3 = 1.0 - l1 - l2
+        inside = (l1 >= -1e-6) & (l2 >= -1e-6) & (l3 >= -1e-6) & (d[k] <= depth[y0:y1 + 1, x0:x1 + 1])
+        if not inside.any():
+            continue
+        t = tuv[k]
+        uu = l1 * t[0, 0] + l2 * t[1, 0] + l3 * t[2, 0]
+        vv = l1 * t[0, 1] + l2 * t[1, 1] + l3 * t[2, 1]
+        U[y0:y1 + 1, x0:x1 + 1][inside] = uu[inside]
+        W[y0:y1 + 1, x0:x1 + 1][inside] = vv[inside]
+        depth[y0:y1 + 1, x0:x1 + 1][inside] = d[k]
+    seen = np.isfinite(U)
+    if not seen.any():
+        return None
+    if not seen.all():  # gaps (holes in the scan, the piece's corners off the surface): the nearest pixel seen
+        _dist, (iy, ix) = distance_transform_edt(~seen, return_indices=True)
+        U, W = U[iy, ix], W[iy, ix]
+    h, w = img.shape[:2]
+    rows = (1.0 - W) * h - 0.5  # uv v runs up; picture row 0 is the top
+    cols = U * w - 0.5
+    out = np.stack([map_coordinates(img[..., c].astype(np.float32), [rows, cols], order=1, mode="grid-wrap")
+                    for c in range(3)], axis=-1)
+    return np.clip(out, 0, 255).astype(np.uint8), float(size)
+
+
+# ---------------------------------------------------------------------------- photos on walls (stickers)
+def sticker_at(prj, pos, normal, building_id=None):
+    """The photo sticker under *pos* on a surface facing *normal*: a detail photo before a wall photo
+    (backdrop), the smallest first. None if there is none."""
+    from .texturing import decal_frame
+
+    pos = np.asarray(pos, float)
+    n = np.asarray(normal, float)
+    n = n / (np.linalg.norm(n) or 1.0)
+    found = []
+    for st in prj.stickers:
+        if st.decal is None or not len(st.decal.faces):
+            continue
+        if building_id is not None and st.building_id not in (None, int(building_id)):
+            continue
+        u, v, sn = decal_frame(st.normal, st.rotation)
+        if float(np.dot(sn, n)) < 0.8:
+            continue
+        rel = pos - np.asarray(st.center, float)
+        if abs(float(rel @ sn)) > max(0.3, 0.5 * max(st.width, st.height)):
+            continue
+        a, b = float(rel @ u), float(rel @ v)
+        if abs(a) <= st.width / 2 and abs(b) <= st.height / 2:
+            found.append((st.backdrop, st.width * st.height, st, a, b))
+    if not found:
+        return None
+    found.sort(key=lambda r: (r[0], r[1]))
+    _backdrop, _area, st, a, b = found[0]
+    return st, a, b
+
+
+def sticker_picture(st, a: float, b: float, size: float = COPY_SIZE):
+    """(picture RGB uint8, (tile w, tile h) metres, whole): a detail photo whole at its own size; from a wall
+    photo (backdrop) the square piece *size* metres across round (a, b), the click in the sticker's frame."""
+    img = np.asarray(st.image)
+    if img.ndim == 2:
+        img = img[..., None].repeat(3, axis=2)
+    rgb = img[..., :3]
+    if img.shape[2] == 4:  # see-through pixels over a light wall colour
+        alpha = img[..., 3:4].astype(np.float32) / 255.0
+        rgb = (rgb * alpha + 235.0 * (1 - alpha)).astype(np.uint8)
+    if not st.backdrop:
+        return np.ascontiguousarray(rgb), (float(st.width), float(st.height)), True
+    h, w = rgb.shape[:2]
+    ppm_x, ppm_y = w / max(st.width, 1e-6), h / max(st.height, 1e-6)
+    cx, cy = (a / st.width + 0.5) * w, (0.5 - b / st.height) * h
+    half_x, half_y = 0.5 * size * ppm_x, 0.5 * size * ppm_y
+    x0, x1 = int(max(0, round(cx - half_x))), int(min(w, round(cx + half_x)))
+    y0, y1 = int(max(0, round(cy - half_y))), int(min(h, round(cy + half_y)))
+    if x1 - x0 < 2 or y1 - y0 < 2:
+        return np.ascontiguousarray(rgb), (float(st.width), float(st.height)), True
+    piece = np.ascontiguousarray(rgb[y0:y1, x0:x1])
+    return piece, ((x1 - x0) / ppm_x, (y1 - y0) / ppm_y), False

@@ -48,6 +48,6 @@ class ViewBar(QtWidgets.QWidget):
         self.switch.set_index(i)
 
     def retint(self, theme_name: str) -> None:
-        p = th.PALETTES["dark" if theme_name == "dark" else "light"]
+        p = th.palette(theme_name)
         self.fit_btn.setIcon(th.icon("focus-2", p["muted"], 16))
         self.show_btn.setIcon(th.icon("eye", p["muted"], 16))

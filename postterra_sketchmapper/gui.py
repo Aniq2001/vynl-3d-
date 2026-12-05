@@ -537,7 +537,7 @@ class MainWindow(ComponentTools, NavigationTools, TrayPanels, SketchTools, CadTo
         self.present_overlay = ov = PresentOverlay(it.parentWidget(), it,
                                                    (self.sun_time.minimum(), self.sun_time.maximum()))
         # real frosted glass: what the 3D view shows behind each control, blurred (see ui/glass.py)
-        self.glass = GlassBackdrop(self.plotter, it, lambda: th.PALETTES[self.theme_name], self)
+        self.glass = GlassBackdrop(self.plotter, it, lambda: th.palette(self.theme_name), self)
         self.glass.attach(ov.title_card, 18)
         self.glass.attach(ov.bar, 24)
         self.glass.attach(ov.full_btn, 14)
@@ -827,7 +827,7 @@ class MainWindow(ComponentTools, NavigationTools, TrayPanels, SketchTools, CadTo
         self.render_handles()
         for v in self.extra_views:
             self._renderer_colours(v.renderer)
-        pal = th.PALETTES[name]
+        pal = th.palette(name)
         self.rail.retint(pal["text"], pal["accent_text"])
         if hasattr(self, "tray_rail"):
             self.retint_tray()
@@ -1670,7 +1670,7 @@ class MainWindow(ComponentTools, NavigationTools, TrayPanels, SketchTools, CadTo
             self.plotter.render()
 
     def _style_chip(self):
-        vs, pal = self.view_style, th.PALETTES[self.theme_name]
+        vs, pal = self.view_style, th.palette(self.theme_name)
         tp = self.status_chip.GetTextProperty()
         tp.SetFontSize(13)
         tp.SetColor(*QtGui.QColor(vs.label_text).getRgbF()[:3])
@@ -1779,7 +1779,7 @@ class MainWindow(ComponentTools, NavigationTools, TrayPanels, SketchTools, CadTo
             flash = [np.array([[*s0, z], [*s1, z]]) for s0, s1 in w.segments
                      for z in (b.base_z + 0.05, b.roof_z + 0.05)]
         mv.renderer.ResetCameraClippingRange()
-        self.plotter.add_mesh(lines_mesh(flash), color=th.PALETTES[self.theme_name]["accent"], line_width=6,
+        self.plotter.add_mesh(lines_mesh(flash), color=th.palette(self.theme_name)["accent"], line_width=6,
                               pickable=False, name="wallflash", reset_camera=False, lighting=False)
         self._flash_timer.start()
         self.selected_wall = (b.id, index)
@@ -2131,9 +2131,10 @@ class MainWindow(ComponentTools, NavigationTools, TrayPanels, SketchTools, CadTo
         size = np.ceil(size / (2 * step)) * 2 * step
         z = prj.ground_z() - 0.02
         vs = self.view_style
-        key = (cx, cy, size, z, vs.ground, vs.grid)
+        mapped = self.map_on_ground()  # the map's photo lies on the ground: the grid's lines would show through it
+        key = (cx, cy, size, z, vs.ground, vs.grid, mapped)
         same = key == getattr(self, "_ground_key", None)
-        if same and "ground" in self.plotter.actors and "grid" in self.plotter.actors:
+        if same and "ground" in self.plotter.actors and (mapped or "grid" in self.plotter.actors):
             if render:
                 self.plotter.render()
             return
@@ -2143,6 +2144,10 @@ class MainWindow(ComponentTools, NavigationTools, TrayPanels, SketchTools, CadTo
         plane = pv.Plane(center=(cx, cy, z), direction=(0, 0, 1), i_size=size, j_size=size)
         self.plotter.add_mesh(plane, color=vs.ground, ambient=0.35, diffuse=0.7, pickable=False, name="ground",
                               reset_camera=False)
+        if mapped:  # the map gives the scale
+            if render:
+                self.plotter.render()
+            return
         ticks = np.arange(-size / 2, size / 2 + step / 2, step)
         lines = [np.array([[cx + t, cy - size / 2, z + 0.01], [cx + t, cy + size / 2, z + 0.01]]) for t in ticks]
         lines += [np.array([[cx - size / 2, cy + t, z + 0.01], [cx + size / 2, cy + t, z + 0.01]]) for t in ticks]
@@ -2458,7 +2463,7 @@ class MainWindow(ComponentTools, NavigationTools, TrayPanels, SketchTools, CadTo
 
     def _plan_props(self, g, blds):
         """VTK actors for one plan view, from the plan geometry."""
-        vs, pal = self.view_style, th.PALETTES[self.theme_name]
+        vs, pal = self.view_style, th.palette(self.theme_name)
 
         def rgb(c):
             return QtGui.QColor(c).getRgbF()[:3]
@@ -4250,7 +4255,7 @@ class MainWindow(ComponentTools, NavigationTools, TrayPanels, SketchTools, CadTo
             # screen overlays at world positions: never hidden by the wall or the sticker, same size at any zoom
             corners, rot = self._handle_points(st)
             top = (corners[2] + corners[3]) / 2
-            accent = QtGui.QColor(th.PALETTES[self.theme_name]["accent"]).getRgbF()[:3]
+            accent = QtGui.QColor(th.palette(self.theme_name)["accent"]).getRgbF()[:3]
             pts = pv.PolyData(np.vstack([corners, rot[None]]))
             outline = lines_mesh([np.vstack([corners, corners[:1]]), np.array([top, rot])])
             for layer, (poly, rgb, size) in enumerate(((outline, accent, 1), (pts, accent, 13), (pts, (1, 1, 1), 8))):

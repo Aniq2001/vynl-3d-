@@ -58,7 +58,7 @@ class StepBar(QtWidgets.QWidget):
     def __init__(self, names, parent=None):
         super().__init__(parent)
         self.setObjectName("StepBar")
-        self._palette = th.PALETTES["light"]
+        self._palette = th.palette("light")
         lay = QtWidgets.QHBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(6)
@@ -219,7 +219,7 @@ class TopBar(QtWidgets.QWidget):
         self.mode_seg.set_index(1 if on else 0)
 
     def retint(self, theme_name: str) -> None:
-        p = th.PALETTES["dark" if theme_name == "dark" else "light"]
+        p = th.palette(theme_name)
         self._theme = "dark" if theme_name == "dark" else "light"
         if self.menu_panel is not None:
             self.menu_panel.set_theme(self._theme)

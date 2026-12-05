@@ -1641,6 +1641,336 @@ def check_design_parts_take_real_textures(win, files):
     _settle()
 
 
+def check_sketchup_ways_from_the_tutorials(win, files):
+    """What SketchUp's tutorials teach first, done the same way here: Ctrl copies with Move and 5x / /4 arrays, the
+    selection box (left to right: a window, right to left: a crossing), the arrow keys locking an axis (Move straight
+    up on blue, a Line point held on red), the right-click menu (a click opens it on what is under the mouse, a drag
+    still pans), Flip Along, Hide / Unhide and Shift+Eraser, the standard views, Parallel Projection, Previous / Next
+    and Zoom Selection."""
+    from shapely.geometry import box
+
+    if win.is_presenting:
+        win.leave_present()
+    win.new_scene()
+    win.set_view_count(1)
+    prj = win.project
+    a = prj.add_building(box(0, 0, 6, 4), 3.0, base_z=0.0)
+    b = prj.add_building(box(0, 20, 6, 24), 5.0, base_z=0.0)
+    ell = Polygon([(40, 0), (46, 0), (46, 2), (42, 2), (42, 6), (40, 6)])
+    c = prj.add_building(ell, 4.0, base_z=0.0)
+    win._after_model_change(select=[])
+    win.set_mode("select")
+    win.standard_view("Iso")
+    _settle()
+    it, iren = win.plotter.interactor, win.plotter.iren.interactor
+    ren = win.plotter.renderer
+    cam = ren.GetActiveCamera()
+
+    def px(p):
+        ren.SetWorldPoint(*map(float, p), 1.0)
+        ren.WorldToDisplay()
+        return np.array(ren.GetDisplayPoint()[:2])
+
+    def mouse(button, start, end=None, ctrl=0, shift=0):
+        press, release = {"left": ("LeftButtonPressEvent", "LeftButtonReleaseEvent"),
+                          "right": ("RightButtonPressEvent", "RightButtonReleaseEvent")}[button]
+        iren.SetEventInformation(int(start[0]), int(start[1]), ctrl, shift, "\0", 0, None)
+        iren.InvokeEvent(press)
+        if end is not None:
+            for t in (0.5, 1.0):
+                p = np.asarray(start, float) + (np.asarray(end, float) - start) * t
+                iren.SetEventInformation(int(p[0]), int(p[1]), ctrl, shift, "\0", 0, None)
+                iren.InvokeEvent("MouseMoveEvent")
+        iren.SetEventInformation(int((end if end is not None else start)[0]),
+                                 int((end if end is not None else start)[1]), ctrl, shift, "\0", 0, None)
+        iren.InvokeEvent(release)
+        _settle(30)
+
+    def key(k):
+        for kind in (QtCore.QEvent.KeyPress, QtCore.QEvent.KeyRelease):
+            QtWidgets.QApplication.sendEvent(it, QtGui.QKeyEvent(kind, k, Qt.NoModifier))
+
+    def lefts(shape):
+        return sorted(round(bl.polygon.bounds[0], 3) for bl in prj.buildings
+                      if abs(bl.polygon.area - shape.area) < 1e-6 and bl.id not in (b.id, c.id))
+
+    assert win.zoom_selection_act.shortcut().toString() == "Shift+W"
+    # Move with Ctrl: the drag moves a copy, then 5x makes 5 in a row and /4 puts copies in between instead
+    win.set_mode("movebld")
+    win.snap.setCurrentIndex(win.snap.findData(0.5))
+    mouse("left", px((3, 2, 3)), px((11, 2, 3)), ctrl=1)
+    assert lefts(a.polygon) == [0.0, 8.0], f"Ctrl+Move did not leave a copy 8 m on: {lefts(a.polygon)}"
+    win._cmd_submit("5x")
+    assert lefts(a.polygon) == [0.0, 8.0, 16.0, 24.0, 32.0, 40.0], f"5x made {lefts(a.polygon)}"
+    win._cmd_submit("/4")
+    assert lefts(a.polygon) == [0.0, 2.0, 4.0, 6.0, 8.0], f"/4 made {lefts(a.polygon)}"
+    win.undo()
+    win.undo()
+    assert lefts(a.polygon) == [0.0], "two undos did not take the array and the copy away"
+
+    # the Up arrow holds Move to the blue axis: straight up, then a typed height makes it exact
+    win._set_selection({a.id}, set())
+    key(Qt.Key_Up)
+    mouse("left", px((3, 2, 3)), px((3, 2, 9)))
+    lifted = prj.building(a.id)
+    assert lifted.polygon.bounds[:2] == (0.0, 0.0) and lifted.base_z > 2.0, \
+        f"Move with Up went to base {lifted.base_z:.2f} at {lifted.polygon.bounds[:2]}, not straight up"
+    win._cmd_submit("4")
+    assert abs(prj.building(a.id).base_z - 4.0) < 1e-6, "a typed 4 after the Up-locked move did not lift it 4 m"
+    assert win._lock_line_key is None, "the blue axis line stayed after the drag"
+    win.undo()
+    assert abs(prj.building(a.id).base_z) < 1e-6
+
+    # the Right arrow holds a Line's next point on the red axis, and lets go once a point is clicked
+    win.set_mode("line")
+    key(Qt.Key_Right)
+    xy, _ = win._cad_xy(np.array([13.0, 7.0]), base=np.array([10.0, 2.0, 0.0]))
+    assert np.allclose(xy, (13.0, 2.0)), f"the red lock gave {xy}"
+    xy, _ = win._cad_xy(np.array([13.0, 7.0]), base=np.array([10.0, 10.0, 0.0]))
+    assert np.allclose(xy, (13.0, 7.0)) and win._axis_lock is None, "the lock held on past the next point"
+    key(Qt.Key_Up)
+    assert win._axis_lock is None, "Up locked a drawing (blue is for Move)"
+
+    # the selection box: left to right a window (all inside), right to left a crossing (touching)
+    win.set_mode("select")
+    win.standard_view("Top")
+    _settle()
+
+    def screen_box(bl):
+        x0, y0, x1, y1 = bl.polygon.bounds
+        pts = np.array([px((x, y, z)) for x in (x0, x1) for y in (y0, y1) for z in (bl.base_z, bl.roof_z)])
+        return pts.min(axis=0), pts.max(axis=0)
+
+    lo, hi = screen_box(prj.building(a.id))
+    mouse("left", lo - 8, hi + 8)
+    assert set(win._selected_building_ids()) == {a.id}, f"the window took {win._selected_building_ids()}"
+    blo, bhi = screen_box(prj.building(b.id))
+    mid = (blo + bhi) / 2
+    mouse("left", mid + 4, mid - 4, ctrl=1)  # right to left, inside b: a crossing touches it; Ctrl adds
+    assert set(win._selected_building_ids()) == {a.id, b.id}, f"the crossing took {win._selected_building_ids()}"
+    mouse("left", blo - 8, (mid[0], bhi[1] + 8))  # left to right over only the left half of b
+    assert not win._selected_building_ids(), "a window took a building that was not wholly inside"
+
+    # the right-click menu: a click opens it on what is under the mouse (selected first), a drag still pans
+    win.standard_view("Iso")
+    _settle()
+    p = px((43, 1, 4))
+    menu = win.view_menu_at(*p)
+    assert set(win._selected_building_ids()) == {c.id}, "the right click did not select what it was on"
+    texts = [x.text() for x in menu.actions()]
+    for want in ("Erase", "Hide", "Hide Others", "Flip Along", "Zoom Selection", "Zoom Extents"):
+        assert want in texts, f"the right-click menu has no {want}: {texts}"
+    menu.deleteLater()
+    f0 = np.array(cam.GetFocalPoint())
+    mouse("right", p)
+    _settle(60)
+    popup = QtWidgets.QApplication.activePopupWidget()
+    assert isinstance(popup, QtWidgets.QMenu), "a right click did not open the menu"
+    popup.close()
+    assert np.allclose(cam.GetFocalPoint(), f0), "a right click moved the view"
+    mouse("right", p, p + (60, 0))
+    _settle(60)
+    popup = QtWidgets.QApplication.activePopupWidget()
+    if popup is not None:
+        popup.close()
+    assert popup is None, "a right drag opened the menu"
+    assert not np.allclose(cam.GetFocalPoint(), f0), "a right drag did not pan"
+
+    # Flip Along red: mirrored in place about its middle
+    win._set_selection({c.id}, set())
+    assert win.flip_selection("x")
+    want = Polygon([(46, 0), (40, 0), (40, 2), (44, 2), (44, 6), (46, 6)])
+    got = prj.building(c.id).polygon
+    assert got.symmetric_difference(want).area < 1e-6, f"Flip Along red gave {got.wkt}"
+    win.undo()
+    assert prj.building(c.id).polygon.symmetric_difference(ell).area < 1e-6
+
+    # Hide, Hide Others, Unhide Last / All; Shift+Eraser hides instead of erasing
+    win._set_selection({a.id}, set())
+    assert win.hide_selection() == 1 and a.id in win.hidden_ids and a.id not in win._selected_building_ids()
+    win._set_selection({b.id}, set())
+    assert win.hide_others() == 1 and c.id in win.hidden_ids and b.id not in win.hidden_ids
+    assert win.unhide_last() == 1 and c.id not in win.hidden_ids and a.id in win.hidden_ids
+    assert win.unhide_all() == 1 and not win.hidden_ids
+    win.set_mode("eraser")
+    n = len(prj.buildings)
+    mouse("left", px((43, 1, 4)), shift=1)
+    assert len(prj.buildings) == n and c.id in win.hidden_ids, "Shift+Eraser erased instead of hiding"
+    win.unhide_all()
+
+    # the standard views, Parallel Projection kept by Zoom Extents, Previous / Next, Zoom Selection
+    win.set_mode("select")
+    for name, dop in (("Top", (0, 0, -1)), ("Front", (0, 1, 0)), ("Right", (-1, 0, 0))):
+        win.standard_view(name)
+        got = cam.GetDirectionOfProjection()
+        assert np.allclose(got, dop, atol=1e-6), f"{name} looks along {got}"
+        _settle(700)  # the camera rests: the view goes into the history
+    assert win.previous_view() and np.allclose(cam.GetDirectionOfProjection(), (0, 1, 0), atol=1e-6)
+    assert win.previous_view() and np.allclose(cam.GetDirectionOfProjection(), (0, 0, -1), atol=1e-6)
+    assert win.next_view() and np.allclose(cam.GetDirectionOfProjection(), (0, 1, 0), atol=1e-6)
+    win.standard_view("Iso")
+    d = np.linalg.norm(np.array(cam.GetPosition()) - cam.GetFocalPoint())
+    win.set_parallel_projection(True)
+    half = np.tan(np.radians(cam.GetViewAngle()) / 2)
+    assert cam.GetParallelProjection() and abs(cam.GetParallelScale() - d * half) < 1e-6, "parallel lost the size"
+    win.reset_view()
+    assert cam.GetParallelProjection(), "Zoom Extents went back to perspective"
+    win.set_parallel_projection(False)
+    assert not cam.GetParallelProjection() and win.perspective_act.isChecked()
+    assert abs(win.set_field_of_view(35) - 35) < 1e-9 and abs(cam.GetViewAngle() - 35) < 1e-9
+    w, h = ren.GetSize()
+
+    def share():
+        lo, hi = screen_box(prj.building(b.id))
+        return max((hi[0] - lo[0]) / w, (hi[1] - lo[1]) / h)
+
+    before = share()
+    win._set_selection({b.id}, set())
+    assert win.zoom_selection()
+    assert share() > max(0.35, 2 * before), f"Zoom Selection left the building small ({before:.2f} -> {share():.2f})"
+    win.set_field_of_view(30)
+    win.reset_view()
+    _settle()
+
+
+def check_lines_on_walls_push_in_and_out(win, files):
+    """A line clicked across a wall, then the part above it pulled out; a door outline (a bent line from the floor
+    edge and back) pushed in; on a 24-sided round building, R runs a level line round every wall and Push/Pull pulls
+    its band out as one ring; AROUND does a box's band by typed numbers. The lines show, the faces stay closed and
+    facing out, a save keeps them, and Undo takes it all back."""
+    import tempfile
+    from pathlib import Path
+
+    from shapely.geometry import box
+
+    from .gui import _world_to_display
+    from .modeling import regular_polygon
+    from .project import Project
+    from .solid import Solid
+
+    if win.is_presenting:
+        win.leave_present()
+    win.new_scene()
+    win.set_view_count(1)
+    prj = win.project
+    a = prj.add_building(box(0, 0, 12, 8), 6.0, base_z=0.0)
+    ring = regular_polygon((40, 0), 8.0, sides=24)
+    r = prj.add_building(ring, 10.0, base_z=0.0)
+    c = prj.add_building(box(70, 0, 80, 6), 4.0, base_z=0.0)
+    win._after_model_change(select=[])
+    snap0 = win.snap.currentIndex()
+    win.snap.setCurrentIndex(win.snap.findData(0.1))
+    cam = win.plotter.renderer.GetActiveCamera()
+    it = win.plotter.interactor
+    steps = len(prj._undo)
+
+    def look(focal, position):
+        cam.SetFocalPoint(*focal)
+        cam.SetPosition(*position)
+        cam.SetViewUp(0, 0, 1)
+        win.plotter.renderer.ResetCameraClippingRange()
+        win.plotter.render()
+
+    def px(p):
+        return _world_to_display(win.plotter, np.asarray(p, float))
+
+    def sound(bid):
+        s = prj.building(bid).solid
+        return s is not None and s.is_closed() and s.volume() > 0
+
+    south = (0.0, -1.0, 0.0)
+    # 1. a level line across the south wall 4.8 m up (the clicks a little off), then the part above pulled out
+    look((6, 0, 3), (6, -30, 5))
+    win.set_mode("line")
+    assert win.click_at(*px((0.2, 0, 4.83))), "the Line did not start on the wall"
+    assert win.click_at(*px((11.8, 0, 4.77))), "the Line did not end on the wall's far edge"
+    s = prj.building(a.id).solid
+    assert s is not None and len(s.faces) == 7 and sound(a.id), "the line did not split the wall"
+    top = s.face_at((6, 0, 5.4), south)
+    assert top is not None and abs(s.area(top) - 12 * 1.2) < 1e-6, "the line is not level at 4.8 m"
+    drawn = [pl for pl in win._outline_polylines([prj.building(a.id)])
+             if np.ptp(pl[:, 0]) > 11.9 and np.all(np.abs(pl[:, 2] - 4.8) < 0.03)]
+    assert drawn, "the line on the wall is not drawn"
+    win.set_mode("pushpull")
+    assert win._begin_drag(*px((6, 0, 5.4))), "Push/Pull did not grab the part above the line"
+    win._end_drag()
+    win._cmd_submit("0.3")
+    vol = prj.building(a.id).solid.volume()
+    assert sound(a.id) and abs(vol - (12 * 8 * 6 + 12 * 1.2 * 0.3)) < 1e-6, f"the band did not come out 0.3 m ({vol})"
+
+    # 2. a door: a bent line from the floor edge, up, across and down again, then pushed in 0.3 m
+    win.set_mode("line")
+    for p in ((3.0, 0, 0.15), (3.04, 0, 2.2), (4.0, 0, 2.23)):
+        assert win.click_at(*px(p)), f"the door's line did not take the click at {p}"
+    assert win._face_draw is not None and len(win._face_draw["path"]) == 3, "the door's corners were not kept"
+    assert win.click_at(*px((4.02, 0, 0.12))), "the door's line did not end on the floor edge"
+    s = prj.building(a.id).solid
+    door = s.face_at((3.5, 0, 1.0), south)
+    assert door is not None and abs(s.area(door) - 2.2) < 1e-6 and sound(a.id), "the bent line did not cut a door"
+    v0 = s.volume()
+    win.set_mode("pushpull")
+    assert win._begin_drag(*px((3.5, 0, 1.0))), "Push/Pull did not grab the door"
+    win._end_drag()
+    win._cmd_submit("-0.3")
+    vol = prj.building(a.id).solid.volume()
+    assert sound(a.id) and abs(vol - (v0 - 2.2 * 0.3)) < 1e-6, f"the door was not pushed in 0.3 m ({vol})"
+
+    # 3. a round building of 24 sides: R runs a level line round every wall at the clicked height, and Push/Pull
+    #    pulls its whole band out as one ring with mitred corners
+    s0 = Solid.from_prism(prj.building(r.id).polygon, 0.0, 10.0)
+    f = min((g for g in range(len(s0.faces)) if abs(s0.normal(g)[2]) < 0.1), key=lambda g: s0.normal(g)[1])
+    mid = s0.vertices[s0.faces[f][0]][:, :2].mean(axis=0)
+    look((40, 0, 7), (40, -40, 9))
+    win.set_mode("line")
+    assert win.click_at(*px((mid[0], mid[1], 9.4))), "the Line did not start on the round wall"
+    QTest.keyClick(it, Qt.Key_R)
+    assert win.click_mode == "line" and win._face_draw is None, "R did not run the line round (or changed tools)"
+    s = prj.building(r.id).solid
+    assert s is not None and len(s.faces) == 2 + 48 and sound(r.id), "R did not split all 24 walls"
+    win.set_mode("pushpull")
+    assert win._begin_drag(*px((mid[0], mid[1], 9.7))), "Push/Pull did not grab the band"
+    assert win._drag.get("run") == 24, "Push/Pull did not take the whole band of the round wall"
+    win._end_drag()
+    win._cmd_submit("0.3")
+    want = ring.area * 9.4 + ring.buffer(0.3, join_style="mitre", mitre_limit=10).area * 0.6
+    vol = prj.building(r.id).solid.volume()
+    assert sound(r.id) and abs(vol - want) < 1e-3, f"the band did not come out as one ring ({vol} not {want})"
+    assert "Band of 24 faces" in win.statusBar().currentMessage(), win.statusBar().currentMessage()
+
+    # 4. AROUND by typed numbers: a line 0.6 m under the top of a box, its band pulled out 0.25 m all round
+    win._set_selection({c.id}, set())
+    win.run_command("around")
+    win._cmd_submit("-0.6")
+    win._cmd_submit("0.25")
+    assert not win.command_running, "AROUND did not finish"
+    vol = prj.building(c.id).solid.volume()
+    assert sound(c.id) and abs(vol - (240 + (10.5 * 6.5 - 60) * 0.6)) < 1e-6, f"AROUND's band is wrong ({vol})"
+
+    # a save keeps every face; the soffit under a band takes the wall's colour, not the floor's
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "wall_lines.ptsm"
+        prj.save(path)
+        back = Project.open(path)
+        for b in (a, r, c):
+            s, t = prj.building(b.id).solid, back.building(b.id).solid
+            assert t is not None and len(t.faces) == len(s.faces) and abs(t.volume() - s.volume()) < 1e-6, (
+                "the faces did not survive saving and opening")
+    from .outlines import FLOOR
+
+    m = prj.building_mesh
+    lows = m.vertices[m.faces].mean(axis=1)[:, 2]
+    assert not np.any((m.kinds == FLOOR) & (lows > 1.0)), "a soffit up on the wall is drawn as floor"
+
+    for _ in range(len(prj._undo) - steps):
+        win.undo()
+    _settle()
+    assert all(prj.building(b.id).solid is None for b in (a, r, c)), "Undo did not take the wall lines back"
+    win.snap.setCurrentIndex(snap0)
+    win.set_mode("select")
+    win.reset_view()
+    _settle()
+
+
 CHECKS = (
     check_sticker_edits_redraw_the_plan_chip_and_wall_bar,
     check_opening_a_file_forgets_the_chosen_wall,
@@ -1667,6 +1997,8 @@ CHECKS = (
     check_designs_from_the_panel,
     check_the_paint_bucket_takes_the_map_photo,
     check_design_parts_take_real_textures,
+    check_sketchup_ways_from_the_tutorials,
+    check_lines_on_walls_push_in_and_out,
 )
 
 

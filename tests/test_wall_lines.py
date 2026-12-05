@@ -236,3 +236,46 @@ def test_the_soffit_under_a_pulled_band_is_wall_not_floor(prj):
     soffit = (np.abs(mid[:, 2] - 9.4) < 1e-6) & (m.kinds != 1)
     assert soffit.any() and np.all(m.kinds[soffit] == WALL)
     assert np.all(m.kinds[mid[:, 2] < 1e-6] == FLOOR)
+
+
+# ---------------------------------------------------------------- the Line tool's clicks and the lines drawn
+def test_line_clicks_snap_to_edges_lock_level_and_stay_on_the_face():
+    from postterra_sketchmapper.ui.facetools import line_point_on_face
+
+    wall = box(0, 0, 10, 4)  # a wall in its own axes: u along it, v up
+    assert line_point_on_face(wall, None, (0.2, 3.0), 0.4) == ((0.0, 3.0), "edge")
+    assert line_point_on_face(wall, None, (5.0, 2.0), 0.4) == ((5.0, 2.0), "inside")
+    assert line_point_on_face(wall, None, (12.0, 2.0), 0.4) == (None, None)
+    # nearly level from the start: exactly level, ending where that level line meets the far edge
+    assert line_point_on_face(wall, (0.0, 3.0), (9.8, 2.85), 0.4) == ((10.0, 3.0), "edge")
+    # nearly upright: exactly upright, a corner inside the face
+    assert line_point_on_face(wall, (3.0, 0.0), (3.08, 2.2), 0.4) == ((3.0, 2.2), "inside")
+    # a whole number of snap steps from the last point
+    assert line_point_on_face(wall, (3.0, 0.0), (4.3, 2.2), 0.4, step=0.5) == ((4.5, 2.0), "inside")
+    # near a corner: on the corner
+    assert line_point_on_face(wall, (5.0, 2.0), (9.85, 3.6), 0.4) == ((10.0, 4.0), "edge")
+
+
+def test_the_lines_of_a_shaped_building_hide_soft_folds_and_show_drawn_lines():
+    from postterra_sketchmapper.ui.facetools import solid_edge_lines
+
+    def count(lines):
+        return sum(len(pl) - 1 for pl in lines)
+
+    block = Solid.from_prism(box(0, 0, 10, 6), 0.0, 4.0)
+    assert count(solid_edge_lines(block)) == 12  # a box: its 12 edges
+    cut = block.cut_walls(3.0)
+    assert count(solid_edge_lines(cut)) == 12 + 4 + 4  # the line round (4) splits the 4 corner lines in two
+    r24 = Solid.from_prism(regular_polygon((0, 0), 8.0, sides=24), 0.0, 10.0)
+    lines = solid_edge_lines(r24)
+    assert count(lines) == 48 and len(lines) == 2  # a round wall: the roof and floor rings, no fold lines
+    assert count(solid_edge_lines(r24, soft_deg=10.0)) == 72  # under a smaller Soften angle the folds show
+    z = np.vstack(lines)[:, 2]
+    assert z.min() >= 0.0 and np.all(np.abs(np.vstack(lines) - 0) < 20)  # lifted off the faces, never underground
+
+
+def test_the_around_command_is_listed():
+    from postterra_sketchmapper import cad
+
+    spec = cad.resolve_command("band")
+    assert spec is not None and spec.name == "around" and cad.resolve_command("around") is spec

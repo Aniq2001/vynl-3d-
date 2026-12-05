@@ -597,6 +597,8 @@ class ComponentTools:
         ui/navigation.py's escape_pressed.)"""
         if self._poly_key(mode):  # A / L while drawing a Polygon: the next side curved or straight (sketchtools)
             return
+        if self._face_line_key(mode):  # R while a Line is under way on a wall: a line round every wall (facetools)
+            return
         self.set_mode(mode)
 
     # ------------------------------------------------------------------ typed commands

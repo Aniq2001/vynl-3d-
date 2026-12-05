@@ -39,6 +39,8 @@ def line_point_on_face(poly, prev, q, tol: float, step: float = 0.0, lock_deg: f
     exactly so (it then ends where that line meets the edge), and with a snap *step* it goes in whole steps."""
     q = np.asarray(q, float)
     axis = None
+    if prev is None and step:  # the first point: whole steps from the face's corner (its own axes' origin)
+        q = np.round(q / step) * step
     if prev is not None:
         prev = np.asarray(prev, float)
         d = q - prev
@@ -259,10 +261,14 @@ class FaceTools:
                 fd["from_edge"] = kind == "edge"
                 self._line_hint(fd)
             else:
-                self._hint("Move the mouse inwards and click, or type the distance · Esc cancels")
+                self._hint("Move the mouse inwards and click, or type the distance · double-click repeats the last "
+                           "Offset · Esc cancels")
+                fd["click"] = self._click_stamp(x, y)
             self._face_draw = fd
             self._face_preview(x, y)
             return True
+        if mode == "offset" and self._clicked_again(fd.get("click"), x, y) and getattr(self, "_last_offset", None):
+            return self._finish_offset(self._last_offset)  # SketchUp: a double click repeats the last Offset
         p = self._on_face_plane(x, y, fd)
         if p is None:
             return False
@@ -363,6 +369,7 @@ class FaceTools:
         return round(d / step) * step if step else d
 
     def _finish_offset(self, d):
+        self._last_offset = d
         fd = self._face_draw
         self._cancel_drawing()
         return self._face_edit(lambda: self.project.offset_face(fd["bid"], fd["pos"], fd["normal"], d),
@@ -470,6 +477,7 @@ class FaceTools:
         if d["kind"] == "face":
             prj.push_pull_face(d["ids"][0], d["pos"], d["normal"], t, checkpoint=False, base=d["base"],
                                soft=d.get("soft"))
+            d["t"] = t
             if t:
                 d["sign"] = 1.0 if t > 0 else -1.0  # a typed distance goes the way the face was dragged
             return self._face_moved(d, t) + " · type a distance to make it exact"
@@ -481,6 +489,7 @@ class FaceTools:
             value *= d.get("sign", 1.0)  # as SketchUp: along the drag (a face dragged in goes in), minus turns it
             self.project.push_pull_face(d["ids"][0], d["pos"], d["normal"], value, checkpoint=False, base=d["base"],
                                         soft=d.get("soft"))
+            d["t"] = value
             return self._face_moved(d, value, "exactly ")
         self.project.move_edge(d["ids"][0], d["a"], d["b"], (0.0, 0.0, value), checkpoint=False, base=d["base"])
         return f"Edge raised exactly {value:.2f} m"
@@ -544,21 +553,38 @@ class FaceTools:
             raise CadInputError("AROUND works on buildings: select one first")
         h = yield _Ask("number", "Height of the line above the ground floor (minus: down from the top of the walls)",
                        default=-0.6)
-        lines = []
-        for i, bid in enumerate(bids):
+        lines, why = [], ""
+        for bid in bids:
             b = prj.building(bid)
             z = (b.base_z + h) if h >= 0 else (b.roof_z + h)
-            prj.line_round(bid, z, checkpoint=(i == 0))  # raises (nothing changed yet) when no wall reaches it
+            try:  # one undo step for all of them
+                prj.line_round(bid, z, checkpoint=not lines)
+            except ValueError as e:  # no wall reaches that height (nothing changed on this one)
+                why = str(e)
+                continue
             lines.append((bid, z, z - b.base_z >= 0.5 * (b.roof_z - b.base_z)))
-        self._items_after_change(bids, [], f"A level line round the walls of {len(bids)} building(s)")
+        if not lines:
+            raise CadInputError(why or "No wall reaches that height")
+        done = [bid for bid, _z, _up in lines]
+        self._items_after_change(done, [], f"A level line round the walls of {len(done)} building(s)"
+                                 + (f" ({len(bids) - len(done)} too low for it)" if len(done) < len(bids) else ""))
         above = lines[0][2]
         d = yield _Ask("number", f"Pull the band {'above' if above else 'below'} the line out (+) or push it in (-), "
                                  "metres (0 leaves it)", default=0.0)
         if not d:
             return
-        for i, (bid, z, up) in enumerate(lines):
-            prj.push_pull_band(bid, z, d, above=up, checkpoint=(i == 0))
-        self._items_after_change(bids, [], f"Band {'pulled out' if d > 0 else 'pushed in'} {abs(d):.2f} m all round")
+        moved = []
+        for bid, z, up in lines:
+            try:
+                prj.push_pull_band(bid, z, d, above=up, checkpoint=not moved)
+            except ValueError as e:
+                why = str(e)
+                continue
+            moved.append(bid)
+        if not moved:
+            raise CadInputError(why)
+        self._items_after_change(moved, [], f"Band {'pulled out' if d > 0 else 'pushed in'} {abs(d):.2f} m all round"
+                                 + (f" on {len(moved)} building(s)" if len(moved) > 1 else ""))
 
     def _cmd_line(self):
         self.set_mode("line")

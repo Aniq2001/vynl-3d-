@@ -99,15 +99,15 @@ and a **Next: … →** button; ☰ **Workflow** (or **Alt+1 … Alt+4**) goes s
 
 | Tool | Key | Use |
 |---|---|---|
-| **Select** | Esc | Click a building, model or sticker (Ctrl+click adds more). A selected sticker gets handles to resize and turn it. Esc also cancels a drawing or a command. |
+| **Select** | Space | Click a building, model or sticker (Ctrl+click adds more). A selected sticker gets handles to resize and turn it. |
 | **Rectangle** | R | Click two corners on the ground, or type them: `0,0` then `@12,8`. Started on a building's face (a roof, a wall) it draws on that face instead: click the opposite corner or type `width,height`; the rectangle becomes a face of its own. |
-| **Polygon** | L | Click or type the corners (`@10<90` = 10 m at 90°); click the first corner or press Enter to finish. Press **A** and the next side is **curved**: an arc that carries on smoothly from the side before (the first side becomes a half circle); **L** makes the sides straight again (typing `a` / `l` in the command line does the same, as in AutoCAD's PLINE). |
+| **Polygon** | Shift+L | Click or type the corners (`@10<90` = 10 m at 90°); click the first corner or press Enter to finish. Press **A** and the next side is **curved**: an arc that carries on smoothly from the side before (the first side becomes a half circle); **L** makes the sides straight again (typing `a` / `l` in the command line does the same, as in AutoCAD's PLINE). |
 | **Circle** | C | Click the centre, then click or type the radius: a round building of the New height, drawn with *Circle sides* straight sides (Drawing section). |
 | **Curve** | A | Press on a wall (or near a roof edge) and drag out or in: the wall bends into an arc. Type the exact bulge after the drag (`2`, or `-1.5` to bend it in); the status bar shows the arc's radius. The building keeps its colours and textures, and a bend so deep that walls would cross is refused. Works on plain blocks (a shaped roof first needs *Make block*). |
 | **Shapes** | | Opens the **Shapes** panel (below): ready building shapes to drop in, like Canva's shapes. |
-| **Line** | D | Click an edge of a face, then another edge of the same face: the line splits the face in two (corners and edge middles snap). |
+| **Line** | L | Click an edge of a face, then another edge of the same face: the line splits the face in two (corners and edge middles snap). Clicked on open ground it draws a new building's outline instead, as SketchUp's Line closes into a face (it carries on as Polygon). |
 | **Offset** | F | Click a face, move inwards and click, or type the distance: a copy of the face's outline inside it (a parapet, a frame, a roof light). |
-| **Push/Pull** | U | Drag a roof up/down to change the height, or a wall out/in. On a shaped building (one with its own faces) it pushes or pulls the face you grab: the faces at right angles to it stretch, the others get new side faces; type the distance after the drag to make it exact. |
+| **Push/Pull** | P | Drag a roof up/down to change the height, or a wall out/in. On a shaped building (one with its own faces) it pushes or pulls the face you grab: the faces at right angles to it stretch, the others get new side faces; type the distance after the drag to make it exact. |
 | **Move** | M | Drag the selected buildings and models together. Their stickers come along. Grab an edge of a shaped building instead and it moves that edge up or down: a line across a flat roof raised 2 m makes a gable roof. |
 | **Rotate** | Q | Drag around them to turn them (15° steps while Snap is on). |
 | **Scale** | S | Drag away from or towards the middle to resize (0.1 steps while Snap is on). |
@@ -116,7 +116,7 @@ and a **Next: … →** button; ☰ **Workflow** (or **Alt+1 … Alt+4**) goes s
 | **Text** | X | Click a wall, roof or the ground and type a label; it stays in the project. |
 | **Section** | Y | Click a wall or roof to cut the model open there (the cut faces into the building); drag to move the cut. ☰ View → *Section plane* shows or hides the cut and the plane, or removes it. |
 | **Paint** | B | Click a wall or roof (that building gets the material), or a model (it takes the material's colour). |
-| **Place sticker** | K | Click a wall or roof to place the sticker chosen in the library. |
+| **Place sticker** | D | Click a wall or roof to place the sticker chosen in the library. |
 | **Move sticker** | J | Drag a sticker along the walls, or click where the selected sticker should go. |
 | **Sun** | | At the bottom of the rail: sunlight and shadows, with date, time and latitude in the right panel. |
 
@@ -132,17 +132,38 @@ tool only takes the mouse when you press on a building or model; dragging anywhe
 * **Scenes**: the **+** next to *Scenes* above the views saves the current view as a tab; click a tab to glide back to
   it, right-click to update, rename or delete it. **PgUp / PgDown** go through them; they are saved in the project.
 
-Mouse: left-drag orbit · wheel/right-drag zoom · middle-drag or Shift+left-drag pan.
-Keys: **Ctrl+Z / Ctrl+Y** undo / redo · **Delete** removes the selection · **Enter** finishes a polygon ·
-**Ctrl+I** import · **Ctrl+E** export · **Home** reset view · **V** top view · **O** edges on/off · **Ctrl+1 / 2 / 3**
-views · **F2** rename in the Scene list · **F5** Present · **Ctrl+N** new · **Ctrl+O** open · **Ctrl+S** save ·
-**F1** quick guide · **F3 / F7 / F8 / F9** object snap, grid, ortho, snap · **Ctrl+B / Ctrl+Alt+B** fold the left /
-right panels.
+### Moving round and keys, like SketchUp
+
+* **Wheel**: zooms towards what is under the mouse, which stays under the mouse, **with no limit**. Each notch goes a
+  fifth of the way to the surface there, so it slows near a face but never sticks: at the face it goes on through to
+  what is behind (or on into the sky), and zooming out has no end either. Plans and elevations zoom about the mouse
+  too. A touchpad zooms smoothly (part notches).
+* **Middle button**: drag to **orbit** about the point you press on; the horizon stays level and the view stops just
+  short of straight down. **Shift+middle-drag pans** (what you press on follows the mouse). **Double-click** the middle
+  button to centre the view there. **Right-drag** zooms (up: in).
+* **Left-drag** on empty space orbits too (Shift: pan), in any tool, as before; in a plan or elevation it pans.
+* **Camera tools** (☰ View → Camera): **Orbit** (O), **Pan** (H), **Zoom** (Z, drag up to zoom in), **Zoom Window**
+  (Ctrl+Shift+W, drag a box) and **Zoom Extents** (Shift+Z or Ctrl+Shift+E; Home still works).
+* **Esc** stops what the tool is in the middle of and stays in the tool, as in SketchUp; Esc again goes back to Select
+  (in Select it closes the group being edited).
+
+SketchUp's default keys: **Space** Select · **L** Line · **R** Rectangle · **C** Circle · **A** Arc (Curve) ·
+**P** Push/Pull · **F** Offset · **M** Move · **Q** Rotate · **S** Scale · **E** Eraser · **B** Paint · **T** Tape
+measure · **G** Make Component · **O / H / Z** Orbit / Pan / Zoom · **Shift+Z** Zoom Extents · **K** Back edges
+(X-ray on/off) · **Shift+S** search the commands · **Ctrl+A / Ctrl+T** select all / nothing.
+Tools SketchUp has no key for keep this app's own: **Shift+L** Polygon · **X** Text · **Y** Section · **D** Place
+sticker · **J** Move sticker. SketchUp's Shift+Space (Lasso) and I (Image Igloo) have no tool here.
+
+Other keys: **Ctrl+Z / Ctrl+Y** undo / redo · **Delete** removes the selection · **Enter** finishes a polygon ·
+**Ctrl+I** import · **Ctrl+E** export · **V** top view · **Shift+P** points on/off · **Shift+O** edges on/off ·
+**Ctrl+1 / 2 / 3** views · **F2** rename in the Scene list · **F5** Present · **Ctrl+N** new · **Ctrl+O** open ·
+**Ctrl+S** save · **F1** quick guide · **F3 / F7 / F8 / F9** object snap, grid, ortho, snap · **Ctrl+B / Ctrl+Alt+B**
+fold the left / right panels · **Ctrl+Space** command line.
 
 ## Command line (AutoCAD style)
 
-Under the views. Type a command and press Enter; **Space** in the 3D view jumps to it, and typing numbers there goes
-to it by itself. Enter on an empty line repeats the last command; Esc stops one; ↑ ↓ go through earlier entries.
+Under the views. Type a command and press Enter; **Ctrl+Space** jumps to it (Space is the Select tool, as in
+SketchUp), and typing numbers over the 3D view goes to it by itself, like SketchUp's Measurements box. Enter on an empty line repeats the last command; Esc stops one; ↑ ↓ go through earlier entries.
 With something selected, a command works on it straight away; otherwise it asks you to click objects (or type `ALL`)
 and press Enter.
 
@@ -202,10 +223,10 @@ Drawn and automatic buildings can be reshaped face by face. A building gets its 
 
 * **Rectangle on a face**: start the Rectangle on a roof or a wall; the rectangle becomes a face of its own. Pull it
   up with Push/Pull for a tower or a chimney, push it in for a recess or a doorway.
-* **Line** (D): from one edge of a face to another, it splits the face. Then **Move** (M) the line up for a pitched
+* **Line** (L): from one edge of a face to another, it splits the face. Then **Move** (M) the line up for a pitched
   roof, or Push/Pull one part.
 * **Offset** (F): a copy of a face's outline inside it; push the ring down or the middle up for a parapet or a frame.
-* **Push/Pull** (U) any face; **Move** (M) any edge. Type a number after the drag to make it exact.
+* **Push/Pull** (P) any face; **Move** (M) any edge. Type a number after the drag to make it exact.
 * Edits that can't work (pushing a face through the one opposite, a line that doesn't cross the face) say why and
   change nothing. Shaped buildings move, turn, mirror, copy, change height, save and export (OBJ, GLB, SKP, GDB, …)
   with their faces; their plans and 3D outlines follow the real roof. `BLOCK` turns them back into plain blocks.
@@ -399,10 +420,16 @@ example *Placed on the map from site.prj beside it: EPSG:32649 (WGS 84 / UTM zon
   * **3D shapes** (MultiPatch: what ArcGIS's *Import 3D Files*, CityEngine, PostTerra CloudMapper and this app write)
     become 3D models, one per feature; features of one name (PostTerra CloudMapper writes big models in pieces) make
     one model. A layer of more than 200 comes in as one model.
+  * **Textures and colours come along**: a 3D shape's pictures (the JPEGs ArcGIS Pro and PostTerra CloudMapper store
+    with a MultiPatch) and its materials' colours. A model gets one part for each picture (a picture shared by many
+    pieces is kept once) and one for its plain colours; tiled pictures repeat as in ArcGIS. GDAL does not read these
+    (they are in Esri's own encoding), so `gdb_textures.py` reads them from the table files; a shape whose pictures
+    can't be read comes in plain, and the command log says so. Checked on the 100 Testing geodatabases (each the same
+    as its source GLB: triangles, picture and the colour on every triangle) and on ArcGIS Pro's own (packages, a
+    church with 31 tiled materials).
   * A geodatabase saved by this app comes back as it went out: the plain blocks as buildings you can edit (their 3D
     copies are left out), shaped roofs as 3D models, the models as models, on their layers.
-  * Lines, points and tables are left out, and listed in the command log. **Textures are not read**: MultiPatch
-    pictures are in Esri's own encoding, which GDAL does not read, so 3D shapes come in plain.
+  * Lines, points and tables are left out, and listed in the command log.
 
   Each layer's coordinate system is used. A design with no place yet takes the file's: a projected system in metres
   (UTM, BRSO / RSO Borneo, British National Grid …) becomes the design's, so the numbers come back the same on export;
@@ -515,10 +542,10 @@ without Rust installed. Set `POSTTERRA_NO_RUST=1` to compare with the NumPy vers
 Code (in the `postterra_sketchmapper` package): `cad.py` (typed coordinates, commands, object snaps) ·
 `project.py` (scene, models, layers, undo, save/open) · `loaders.py` / `export.py` (3D model formats) ·
 `skp_native.py` (SketchUp 2021+ reader) · `outlines.py` (building blocks) · `solid.py` (buildings made of faces: push/pull, draw on, split, offset) ·
-`gis_export.py` / `gdb_import.py` (File Geodatabases out / in) · `automodel.py` (scan → 3D model) · `modeling.py` (push/pull, arcs and bent walls, ready shapes, picking, sun) · `texturing.py` (stickers, tiling) ·
+`gis_export.py` / `gdb_import.py` (File Geodatabases out / in; `gdb_textures.py` reads their MultiPatch pictures) · `automodel.py` (scan → 3D model) · `modeling.py` (push/pull, arcs and bent walls, ready shapes, picking, sun) · `texturing.py` (stickers, tiling) ·
 `handles.py` (sticker handles) · `gui.py` + `ui/` (the window; `ui/cadtools.py` is the command line, snaps, models
 and layers; `ui/facetools.py` the face tools and Auto 3D model; `ui/menupanel.py` the ☰ menu panel;
-`ui/floatpanel.py` the glass cards over the view; `ui/shapes.py` the Shapes panel; `ui/glass.py` the frosted and liquid glass;
+`ui/floatpanel.py` the glass cards over the view; `ui/shapes.py` the Shapes panel; `ui/navigation.py` the wheel zoom, orbit, pan and SketchUp's camera keys; `ui/glass.py` the frosted and liquid glass;
 `ui/windowglass.py` dialogs, menus, drop-down lists and tooltips as glass; `ui/mappicker.py` the map, with glass cards) · `launcher.py`
 + `launcher.html` (the launcher page) · `tools/autosync.py` (GitHub auto-sync; extra GitHub
 copies: `git config --add autosync.mirror <remote>`).

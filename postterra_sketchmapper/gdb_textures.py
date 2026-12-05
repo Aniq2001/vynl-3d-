@@ -268,7 +268,8 @@ class Table:
             if t in _SIZED:
                 size, i = _varuint(row, i)
                 if j == self.geom_index:
-                    row[i]  # noqa: B018 - an IndexError while the row is only partly read
+                    if size:
+                        row[i]  # noqa: B018 - an IndexError while the row is only partly read
                     return i, size
                 i += size
             else:

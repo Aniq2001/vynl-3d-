@@ -85,12 +85,15 @@ def zoom_camera(cam, target, notches: float, floor: float, step: float = ZOOM_ST
         return float(np.dot(p - c, dop))
     v = p - c
     d = float(np.linalg.norm(v))
-    u = v / d if d > 1e-12 else dop
+    if d > 1e-12 and float(np.dot(v, dop)) > 0:
+        u = v / d
+    else:  # already at or past the target: straight on
+        u, d = dop, floor
     travel = (1.0 - factor) * max(d, floor)
     c2 = c + travel * u
     depth = max(float(np.dot(p - c2, dop)), floor)
     _place(cam, c2, c2 + depth * dop)
-    return d - travel
+    return float(np.dot(p - c2, u))
 
 
 def orbit_camera(cam, pivot, azimuth: float, elevation: float):

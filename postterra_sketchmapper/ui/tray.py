@@ -18,6 +18,7 @@ from PySide6.QtCore import Qt
 
 from ..groups import GLUE_CHOICES, GLUE_LABELS
 from . import store
+from .designs_panel import DesignsPanel
 from .floatpanel import FloatPanel
 from .shapes import ShapesPanel
 from .toolrail import ToolRail
@@ -25,6 +26,7 @@ from .toolrail import ToolRail
 PANELS = (  # key, title, Tabler icon, tooltip
     ("entity", "Entity Info", "info-circle", "What is selected: name, tag, size, group and component settings"),
     ("shapes", "Shapes", "shapes", "Ready building shapes to drop in: circle, oval, L, U, star and more"),
+    ("designs", "Designs", "stairs", "Stairs, escalators, pillars, doors, windows, roofs and wall designs"),
     ("components", "Components", "components", "The components in this model: place copies, edit how they glue"),
     ("instructor", "Instructor", "school", "How to use the tool you have now"),
     ("library", "Model library", "building-warehouse", "Models to bring in: your library folder, samples, "
@@ -61,6 +63,12 @@ INSTRUCTOR = {  # tool -> (what it does, steps, keys)
     "shape": ("Place a ready shape.", ["Pick a shape in the Shapes panel (set its Size, Turn and Height there).",
                                        "Click the ground where it goes, or drag the tile onto the 3D view."],
               ["Ctrl+click: place more", "Esc: cancel"]),
+    "design": ("Place a design from the library.",
+               ["Pick a kind and a design in the Designs panel, and set its sizes there.",
+                "Stairs, escalators, pillars: click the ground or a floor.",
+                "Doors, windows: click a wall. The opening is pushed into the wall and the frame put in.",
+                "Roofs, wall designs: click a building."],
+               ["Ctrl+click: place more", "Esc: cancel", "Ctrl+Z: take it back"]),
     "circle": ("Draw a round building.", ["Click the centre.", "Click or type the radius."], ["Esc: cancel"]),
     "line": ("Split a face with a line.", ["Click an edge of a face.", "Click another edge: the face is split.",
                                            "Then Push/Pull or Move the new part."], ["Esc: cancel"]),
@@ -165,7 +173,8 @@ class TrayPanels:
 
         self.tray_stack = QtWidgets.QStackedWidget()
         self.tray_pages = {}
-        builders = {"entity": self._tray_entity, "shapes": self._tray_shapes, "components": self._tray_components,
+        builders = {"entity": self._tray_entity, "shapes": self._tray_shapes, "designs": self._tray_designs,
+                    "components": self._tray_components,
                     "instructor": self._tray_instructor, "library": self._tray_library,
                     "materials": self._tray_materials, "styles": self._tray_styles, "tags": self._tray_tags,
                     "shadows": self._tray_shadows, "scenes": self._tray_scenes, "display": self._tray_display,
@@ -350,6 +359,13 @@ class TrayPanels:
         for box in (self.shapes_panel.size, self.shapes_panel.turn, self.shapes_panel.height):
             box.valueChanged.connect(self._shape_settings_changed)
         lay.addWidget(self.shapes_panel)
+
+    def _tray_designs(self, lay):
+        """The design library: stairs, escalators, pillars, doors and windows (pushed into a wall), roofs, walls."""
+        self.designs_panel = DesignsPanel()
+        self.designs_panel.chosen.connect(self.start_design)
+        self.designs_panel.sizes_changed.connect(self._design_settings_changed)
+        lay.addWidget(self.designs_panel)
 
     def _tray_entity(self, lay):
         self.ei_box = QtWidgets.QVBoxLayout()

@@ -635,9 +635,9 @@ def check_groups_and_components_work_like_sketchup(win, files):
     win._last_click = None
     win.click_at(8, win.plotter.renderer.GetSize()[1] - 8)  # empty sky in the top corner of the view
     assert win.edit_context is None and win.selected_group_ids() == [g.id], "a click outside did not close it"
-    # Enter opens it again, Esc (the Select tool's key) with nothing in progress closes it
+    # Enter opens it again, Esc with nothing in progress closes it
     assert win.open_selected_group() and win.edit_context == g.id
-    win.tool_actions["select"].trigger()
+    win.escape_act.trigger()
     assert win.edit_context is None and win.click_mode == "select", "Esc did not close the open group"
 
     # Create Component: the window, glued to walls, cutting its opening

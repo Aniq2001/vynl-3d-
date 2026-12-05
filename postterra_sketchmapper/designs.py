@@ -1295,25 +1295,64 @@ def build(key: str, values=None) -> list:
 
 
 # =========================================================================== putting models in the design
-def _add_component(prj, d: Design, values, parts, axes, undo: bool = True):
+def _find_definition(prj, key: str, values):
+    """The component already made for design *key* at these sizes (placements with the same sizes share it)."""
+    text = values_text(values)
+    for cd in prj.definitions:
+        a = cd.attributes
+        if a.get("type") == KIND and a.get("design") == key and a.get("values") == text and cd.content.get("models"):
+            return cd
+    return None
+
+
+def _glue_axis(d: Design) -> tuple:
+    return (0.0, -1.0, 0.0) if d.place in ("wall", "facade") else (0.0, 0.0, 1.0)
+
+
+def add_copy(prj, key: str, values, axes, after: bool = True):
+    """A copy of design *key*'s component at *axes* (no undo step of its own): the component made before for these
+    sizes, or a new one. *after*: redo the 3D blocks now (pass False when adding many, then call
+    prj._after_group_change() once). Returns the group."""
+    from .groups import Group
+
+    d = design(key)
+    vals = d.values(values)
+    cd = _find_definition(prj, key, vals)
+    if cd is None:
+        return _add_component(prj, d, vals, build(key, vals), axes, undo=False, after=after)[0]
+    g = Group(id=prj._next_group_id(), definition=cd.name, parent=None, matrix=np.asarray(axes, float).copy(),
+              glue_axis=_glue_axis(d))
+    prj.groups.append(g)
+    prj._unpack_into(g, cd.content)
+    if after:
+        prj._after_group_change()
+    return g
+
+
+def _add_component(prj, d: Design, values, parts, axes, undo: bool = True, after: bool = True):
     from .groups import ComponentDef, content_signature
     from .project import ModelObject
 
     if undo:
         prj.checkpoint()
+    found = _find_definition(prj, d.key, values)
+    if found is not None:  # these sizes were placed before: another copy of that component
+        g = add_copy(prj, d.key, values, axes, after=after)
+        return g, prj.model(g.models[0])
     model = ModelObject(id=prj._next_model_id(), name=d.name, parts=parts, matrix=np.asarray(axes, float).copy(),
                         layer=prj.current_layer, source=SOURCE + d.key)
     prj.models.append(model)
     size = " × ".join(f"{values[p.key]:g}{p.unit}" for p in d.params if p.unit == "m")
     cd = ComponentDef(name=prj.unique_definition_name(d.name), description=f"{d.tip}. {size}".strip(),
-                      glue="vertical" if d.place == "wall" else "horizontal",
+                      glue="vertical" if d.place in ("wall", "facade") else "horizontal",
                       attributes={"type": KIND, "design": d.key, "size": size, "values": values_text(values)})
     prj.definitions.append(cd)
     g = prj._new_group([], [model.id], None, definition=cd.name, axes=np.asarray(axes, float).copy(),
-                       glue_axis=(0.0, -1.0, 0.0) if d.place == "wall" else (0.0, 0.0, 1.0))
+                       glue_axis=_glue_axis(d))
     cd.content = prj._pack(g.id)
     cd.signature = content_signature(cd.content)
-    prj._after_group_change()
+    if after:
+        prj._after_group_change()
     return g, model
 
 
@@ -1338,7 +1377,8 @@ def place_model(prj, key: str, position, values=None, turn_deg: float = 0.0):
     about z, as a new component copy. One undo step. Returns (group, model)."""
     d = design(key)
     if d.place != "ground":
-        raise ValueError(f"{d.name} goes on a {'wall' if d.place == 'wall' else 'building'}: click one.")
+        raise ValueError(f"{d.name} goes on a {'wall' if d.place in ('wall', 'facade') else 'building'}: click one."
+                         if d.place != "site" else f"{d.name} is a whole building: see design_buildings.py.")
     vals = d.values(values)
     parts = build(key, vals)
     a = math.radians(float(turn_deg))
@@ -1452,6 +1492,48 @@ def place_in_wall(prj, key: str, bid: int, point, normal, values=None):
     return b, g, model
 
 
+def facade_place(prj, key: str, bid: int, point, normal, values=None):
+    """Where a balcony, canopy, awning, sun shade or air-conditioner unit goes on the wall under *point*: (axes 4x4,
+    values). It hangs at the height clicked, slid along the wall to the nearest place it fits on it."""
+    from shapely.geometry import LineString
+
+    d = design(key)
+    if d.place != "facade":
+        raise ValueError(f"{d.name} does not hang on a wall.")
+    vals = d.values(values)
+    w = vals.get("width", 1.0)
+    _s, _f, u, n, outline, o = wall_frame(prj, bid, point, normal)
+    p = np.asarray(point, float)
+    cu = round(float((p - o) @ u) / 0.05) * 0.05
+    z = round(float(p[2]) / 0.05) * 0.05
+    on = outline.buffer(1e-3, join_style=2)
+
+    def fits(c):
+        return on.contains(LineString([(c - w / 2, z), (c + w / 2, z)]))
+
+    if not fits(cu):
+        lo_u, _lo_z, hi_u, _hi_z = outline.bounds
+        best = next((cu + sgn * du for du in np.arange(0.05, hi_u - lo_u + 0.1, 0.05) for sgn in (1, -1)
+                     if fits(cu + sgn * du)), None)
+        if best is None:
+            raise ValueError(f"There's no room for a {w:.2f} m wide {d.name.lower()} on that wall at that height: "
+                             "make it narrower or pick a wider wall.")
+        cu = best
+    origin = o + cu * u
+    origin[2] = z
+    axes = np.eye(4)
+    axes[:3, 0], axes[:3, 1], axes[:3, 2], axes[:3, 3] = u, -n, Z, origin
+    return axes, vals
+
+
+def place_on_wall(prj, key: str, bid: int, point, normal, values=None):
+    """Hang a balcony (canopy, awning ...) design on building *bid*'s wall under *point*, as a component copy
+    (one undo step). Returns (group, model)."""
+    d = design(key)
+    axes, vals = facade_place(prj, key, bid, point, normal, values)
+    return _add_component(prj, d, vals, build(key, vals), axes)
+
+
 def cut_opening(s, key: str, axes, vals):
     """*s* with the opening of door/window *key* (placed at *axes*) drawn on its wall and pushed in by its depth."""
     from .solid import FaceError
@@ -1545,14 +1627,63 @@ def roof_facets(poly: Polygon, key: str, values, eave: float) -> list:
                 (P((L2, -W2), (0, 0), (-L2, -W2)), _plane_through(c - Wd * b, b, top / Wd, eave)),
                 (P((L2, W2), (0, 0), (L2, -W2)), _plane_through(c + L * a, -a, top / L, eave)),
                 (P((-L2, -W2), (0, 0), (-L2, W2)), _plane_through(c - L * a, a, top / L, eave))]
+    if key in ("roof_mansard", "roof_gambrel"):
+        d = min(1.2, 0.35 * Wd)  # how far in the steep lower slopes reach
+        t2 = math.tan(math.radians(values.get("top", 20)))
+        eave2 = eave + t * d
+        Li, Wi = L - d, Wd - d
+        if key == "roof_mansard":
+            r = max(0.0, Li - Wi)
+            return [(P((-L2, W2), (-Li, Wi), (Li, Wi), (L2, W2)), _plane_through(c + Wd * b, -b, t, eave)),
+                    (P((L2, -W2), (Li, -Wi), (-Li, -Wi), (-L2, -W2)), _plane_through(c - Wd * b, b, t, eave)),
+                    (P((L2, W2), (Li, Wi), (Li, -Wi), (L2, -W2)), _plane_through(c + L * a, -a, t, eave)),
+                    (P((-L2, -W2), (-Li, -Wi), (-Li, Wi), (-L2, W2)), _plane_through(c - L * a, a, t, eave)),
+                    (P((-Li, Wi), (-r, 0), (r, 0), (Li, Wi)), _plane_through(c + Wi * b, -b, t2, eave2)),
+                    (P((Li, -Wi), (r, 0), (-r, 0), (-Li, -Wi)), _plane_through(c - Wi * b, b, t2, eave2)),
+                    (P((Li, Wi), (r, 0), (Li, -Wi)), _plane_through(c + Li * a, -a, t2, eave2)),
+                    (P((-Li, -Wi), (-r, 0), (-Li, Wi)), _plane_through(c - Li * a, a, t2, eave2))]
+        return [(P((-L2, Wi), (L2, Wi), (L2, W2), (-L2, W2)), _plane_through(c + Wd * b, -b, t, eave)),
+                (P((-L2, -W2), (L2, -W2), (L2, -Wi), (-L2, -Wi)), _plane_through(c - Wd * b, b, t, eave)),
+                (P((-L2, 0), (L2, 0), (L2, Wi), (-L2, Wi)), _plane_through(c + Wi * b, -b, t2, eave2)),
+                (P((-L2, -Wi), (L2, -Wi), (L2, 0), (-L2, 0)), _plane_through(c - Wi * b, b, t2, eave2))]
+    if key == "roof_butterfly":  # rises from a valley along the middle
+        return [(P((-L2, 0), (L2, 0), (L2, W2), (-L2, W2)), _plane_through(c, b, t, eave)),
+                (P((-L2, -W2), (L2, -W2), (L2, 0), (-L2, 0)), _plane_through(c, -b, t, eave))]
+    if key == "roof_sawtooth":  # bays across the short side, each rising to a step (where the glass goes)
+        n = max(1, int(round(2 * Wd / max(0.5, values.get("spacing", 5.0)))))
+        ys = [-Wd + 2 * Wd * k / n for k in range(n + 1)]
+        out = []
+        for k in range(n):
+            y0 = -W2 if k == 0 else ys[k]
+            y1 = W2 if k == n - 1 else ys[k + 1]
+            out.append((P((-L2, y0), (L2, y0), (L2, y1), (-L2, y1)), _plane_through(c + ys[k] * b, b, t, eave)))
+        return out
     raise ValueError(f"{key} is not a sloped roof.")
+
+
+def roof_solid(poly: Polygon, key, values, base: float, eave: float):
+    """The Solid of a footprint *poly* from *base* to its *eave* with roof design *key* on top (None: flat)."""
+    from .solid import Solid
+
+    vals = design(key).values(values) if key else {}
+    if not key:
+        return Solid.from_prism(poly, base, eave)
+    if key == "roof_parapet":
+        s = Solid.from_prism(poly, base, eave)
+        top = s.face_at((*poly.representative_point().coords[0], eave), Z)
+        s = s.offset_face(top, vals["thick"])
+        inner = poly.buffer(-vals["thick"] - 0.01, join_style=2)
+        if inner.is_empty:
+            raise ValueError("The building is too small for a parapet that thick.")
+        rim_pt = _rim_point(poly, vals["thick"])
+        rim = s.face_at((rim_pt[0], rim_pt[1], eave), Z)
+        return s.push_pull(rim, vals["parapet"])
+    return Solid.from_roof(poly, base, roof_facets(poly, key, vals, eave))
 
 
 def apply_roof(prj, key: str, bid: int, values=None):
     """Give building *bid* the roof design *key* (one undo step); its walls, colours and textures stay. Returns the
     building."""
-    from .solid import Solid
-
     d = design(key)
     if d.place != "roof":
         raise ValueError(f"{d.name} is not a roof.")
@@ -1563,23 +1694,9 @@ def apply_roof(prj, key: str, bid: int, values=None):
     base, eave = float(b.base_z), float(b.roof_z)
     openings = openings_on(prj, bid)
     poly = b.polygon
-    if key == "roof_parapet":
-        def shape(_s):
-            s = Solid.from_prism(poly, base, eave)
-            top = s.face_at((*poly.representative_point().coords[0], eave), Z)
-            s = s.offset_face(top, vals["thick"])
-            inner = poly.buffer(-vals["thick"] - 0.01, join_style=2)
-            if inner.is_empty:
-                raise ValueError("The building is too small for a parapet that thick.")
-            rim_pt = _rim_point(poly, vals["thick"])
-            rim = s.face_at((rim_pt[0], rim_pt[1], eave), Z)
-            return s.push_pull(rim, vals["parapet"])
-    else:
-        def shape(_s):
-            return Solid.from_roof(poly, base, roof_facets(poly, key, vals, eave))
 
-    def fn(s):
-        s = shape(s)
+    def fn(_s):
+        s = roof_solid(poly, key, vals, base, eave)
         for k, axes, v in openings:  # the doors and windows already pushed in stay
             try:
                 s = cut_opening(s, k, axes, v)
@@ -1587,7 +1704,6 @@ def apply_roof(prj, key: str, bid: int, values=None):
                 pass
         return s
     return prj._face_edit(bid, fn)
-
 
 
 def _rim_point(poly: Polygon, thick: float):
@@ -1669,6 +1785,70 @@ def wall_material(key: str):
         g = 0.55 * big + 0.45 * leaf
         img = np.stack([40 + 50 * g, 90 + 90 * g, 36 + 40 * g], axis=-1)
         return np.clip(img, 0, 255).astype(np.uint8), 1.0, 1.0
+    if key == "wall_brick":
+        bw, bh, jt = 96, 32, 4  # px: a 225 x 75 mm brick with its joint
+        h, w = 8 * bh, 5 * bw
+        img = np.full((h, w, 3), (196, 188, 172), float)  # the mortar
+        for k in range(8):
+            off = bw // 2 if k % 2 else 0
+            for i in range(-1, 6):
+                x0 = i * bw + off
+                tone = np.array([168, 84, 58]) * rng.uniform(0.84, 1.1)
+                img[k * bh + jt // 2:(k + 1) * bh - jt // 2, max(0, x0 + jt // 2):min(w, x0 + bw - jt // 2)] = tone
+        img += rng.normal(0, 5, (h, w, 1))
+        return np.clip(img, 0, 255).astype(np.uint8), 1.125, 0.6
+    if key == "wall_concrete":
+        h, w = 256, 512  # one 2.4 x 1.2 m form panel
+        yy, xx = np.mgrid[0:h, 0:w]
+        v = 178 + 5 * np.sin(xx / 37.0) * np.cos(yy / 23.0) + 3 * np.sin(xx / 11.0 + yy / 17.0) + rng.normal(0, 4, (h, w))
+        v[:2], v[:, :2] = 146, 146  # the panel joints
+        for cx in (w / 6, w / 2, 5 * w / 6):
+            for cy in (h / 4, 3 * h / 4):
+                v[(xx - cx) ** 2 + (yy - cy) ** 2 < 36] = 118  # tie holes
+        img = np.repeat(v[:, :, None], 3, axis=2) * np.array([1.0, 1.0, 0.98])
+        return np.clip(img, 0, 255).astype(np.uint8), 2.4, 1.2
+    if key == "wall_curtain":
+        h, w = 460, 192  # a 1.5 m pane by a 3.6 m floor
+        yy = np.linspace(0, 1, h)[:, None]
+        sky = np.array([156, 186, 208]) * (1 - yy[..., None]) + np.array([72, 98, 124]) * yy[..., None]
+        img = np.broadcast_to(sky, (h, w, 3)).copy()
+        img += np.linspace(8, -8, w)[None, :, None]  # a soft reflection across the pane
+        img[:64] = (58, 68, 80)  # the band at the floor's edge
+        img[62:68] = img[-4:] = (150, 156, 162)  # transoms
+        img[:, :6] = (150, 156, 162)  # the mullion
+        return np.clip(img, 0, 255).astype(np.uint8), 1.5, 3.6
+    if key == "wall_marble":
+        h, w = 256, 512  # a 1.2 x 0.6 m panel
+        yy, xx = np.mgrid[0:h, 0:w]
+        v = np.full((h, w), 236.0) + rng.normal(0, 2, (h, w))
+        for _ in range(6):
+            y0, amp, per, ph, tilt = rng.uniform(0, h), rng.uniform(8, 30), rng.uniform(30, 90), rng.uniform(0, 6),                 rng.uniform(-0.3, 0.3)
+            curve = y0 + amp * np.sin(xx / per + ph) + tilt * xx
+            v[np.abs(yy - curve) < rng.uniform(0.6, 1.8)] *= rng.uniform(0.72, 0.86)
+        v[:2], v[:, :2] = 208, 208
+        img = np.repeat(v[:, :, None], 3, axis=2) * np.array([1.0, 0.99, 0.97])
+        return np.clip(img, 0, 255).astype(np.uint8), 1.2, 0.6
+    if key == "wall_bamboo":
+        h, w, cw = 320, 160, 32  # five 10 cm poles across 0.5 m, 1 m high
+        x = (np.arange(w) % cw) / cw
+        shade = 0.62 + 0.38 * np.sin(np.pi * x)  # each pole is round
+        img = np.zeros((h, w, 3))
+        for k in range(w // cw):
+            tone = np.array([200, 172, 104]) * rng.uniform(0.9, 1.06)
+            img[:, k * cw:(k + 1) * cw] = tone * shade[k * cw:(k + 1) * cw, None]
+            for node in (int(rng.integers(20, 120)), int(rng.integers(160, 290))):
+                img[node:node + 4, k * cw:(k + 1) * cw] *= 0.7  # the nodes
+                img[node + 4:node + 6, k * cw:(k + 1) * cw] *= 1.08
+        img[:, ::cw] = img[:, 1::cw] = (70, 58, 36)
+        return np.clip(img, 0, 255).astype(np.uint8), 0.5, 1.0
+    if key == "wall_zinc":
+        h, w = 256, 160  # ten 76 mm corrugations
+        x = np.arange(w)
+        v = 168 + 32 * np.sin(2 * math.pi * x / 16.0)
+        img = np.broadcast_to(v[None, :, None], (h, w, 1)) * np.array([0.97, 1.0, 1.04])
+        img = img + rng.normal(0, 3, (h, w, 1))
+        img[:3] = (110, 114, 120)  # where two sheets overlap
+        return np.clip(img, 0, 255).astype(np.uint8), 0.76, 0.76 * h / w
     raise ValueError(f"{key} is not a wall design.")
 
 

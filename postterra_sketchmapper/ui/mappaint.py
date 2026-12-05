@@ -97,7 +97,7 @@ class MapPaintTools:
         self._map_job_n += 1
         n = self._map_job_n
         keys = job.tiles()
-        tiles, state = {}, {"left": len(keys), "offline": False}
+        tiles, state, tried = {}, {"left": len(keys), "offline": False}, set()
         place = self._map_place_key()
         self.map_paint_busy = True
         self.statusBar().showMessage(f"Getting {what}: {len(keys)} map tiles…")
@@ -120,8 +120,16 @@ class MapPaintTools:
             self._map_photos[(source, place)] = photo
             done(photo)
 
+        def ask(key):
+            fetcher.tile(("map-paint", source, job.zoom) + key, job.url(info["url"], *key),
+                         lambda data, offline: got(key, data, offline))
+
         def got(key, data, offline):
             if n != self._map_job_n:
+                return
+            if data is None and key not in tried:  # a tile that stalled or failed is asked for once more
+                tried.add(key)
+                ask(key)
                 return
             tiles[key] = mapphoto.decode_tile(data)
             state["offline"] |= bool(offline) and data is None
@@ -135,8 +143,7 @@ class MapPaintTools:
 
         fetcher = self._map_fetcher()
         for key in keys:
-            fetcher.tile(("map-paint", source, job.zoom) + key, job.url(info["url"], *key),
-                         lambda data, offline, k=key: got(k, data, offline))
+            ask(key)
 
     # ------------------------------------------------------------------ Roofs from the map
     def paint_roofs_from_map(self, ids=None, source: str | None = None, ground: bool | None = None, done=None,
@@ -171,7 +178,8 @@ class MapPaintTools:
             if not here:
                 return
             roofs = {b.id: photo.roof_texture(b.polygon.bounds) for b in here}
-            plate = (photo, min(b.base_z for b in here) - 0.03) if ground else None  # just under the floors
+            # 1 cm over the lowest floor: over the view's ground surface and grid (2 and 1 cm under it)
+            plate = (photo, min([prj.ground_z()] + [b.base_z for b in here]) + 0.01) if ground else None
             res = mapphoto.apply_map_photo(prj, roofs, photo.name, plate)
             self._after_model_change()
             self._map_material_thumb(photo)
@@ -200,6 +208,15 @@ class MapPaintTools:
 
     def _cmd_maproofs(self):
         self.paint_roofs_from_map()
+
+    def map_on_ground(self) -> bool:
+        """True while a map plate is shown (the view then leaves out its ground grid, which would show through)."""
+        prj = self.project
+        plates = [m.id for m in prj.models if str(m.source).startswith(mapphoto.SOURCE_PREFIX)]
+        if not plates:
+            return False
+        hidden = set(getattr(self, "hidden_models", ())) | set(prj.hidden_items()[1])
+        return any(i not in hidden for i in plates)
 
     # ------------------------------------------------------------------ the Paint Bucket
     def _alt_held(self) -> bool:

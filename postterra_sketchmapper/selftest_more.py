@@ -1525,10 +1525,16 @@ def check_the_paint_bucket_takes_the_map_photo(win, files):
         assert len(plates) == 1 and plates[0].layer == mapphoto.PLATE_LAYER, [m.source for m in prj.models]
         assert all(prj.building_textures[i]["roof"].name == "Satellite photo" for i in (a.id, b.id))
         plate_lo, plate_hi = plates[0].bounds()
-        assert plate_lo[0] <= -24 and plate_hi[0] >= 68 and abs(plate_hi[2] - (-0.03)) < 1e-6, (plate_lo, plate_hi)
+        assert plate_lo[0] <= -24 and plate_hi[0] >= 68 and abs(plate_hi[2] - 0.01) < 1e-6, (plate_lo, plate_hi)
+        win.render_ground()
+        assert win.map_on_ground() and "grid" not in win.plotter.actors, "the grid shows through the map"
+        x, y = pixel_on((26.0, 34.0 if north_side else -15.0, 0.01))
+        hit = win._model_hit(x, y)
+        assert hit is not None and hit.get("mid") == plates[0].id, f"the map on the ground is not seen: {hit}"
         roof_shows_the_map(b.id, tiles.keys[-1][2])
         win.undo()
         assert len(prj.models) == n_models and "roof" not in prj.building_textures.get(b.id, {})
+        assert not win.map_on_ground() and "grid" in win.plotter.actors, "the grid did not come back"
         win.redo()
         assert len([m for m in prj.models if m.source == "map-photo:satellite"]) == 1
 
@@ -1549,7 +1555,7 @@ def check_the_paint_bucket_takes_the_map_photo(win, files):
         assert win.click_at(x, y) and prj.building_textures[a.id]["walls"].name == "Brick"
         win.choose_material("Concrete")
         assert win.sample_at(x, y) and win.t_source.currentText() == "Brick" and win.click_mode == "paint"
-        x, y = pixel_on((26.0, 34.0 if north_side else -15.0, -0.03))
+        x, y = pixel_on((26.0, 34.0 if north_side else -15.0, 0.01))
         hit = win._model_hit(x, y)
         assert hit is not None and hit.get("mid") == plates[0].id, hit
         assert win.sample_at(x, y) and win.map_material_chosen() == "satellite"

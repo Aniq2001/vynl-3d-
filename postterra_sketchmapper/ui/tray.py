@@ -223,7 +223,7 @@ class TrayPanels:
     def retint_tray(self):
         from . import theme as th
 
-        pal = th.PALETTES[self.theme_name]
+        pal = th.palette(self.theme_name)
         self.tray_rail.retint(pal["text"], pal["accent_text"])
         if getattr(self, "shapes_panel", None) is not None:
             self.shapes_panel.retint(pal["accent_soft"], pal["accent"])

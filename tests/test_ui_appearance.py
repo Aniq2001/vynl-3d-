@@ -1,0 +1,92 @@
+"""Themes: the presets, own themes on disk, shared .pttheme files and readability."""
+from dataclasses import replace
+import pytest
+from postterra_sketchmapper.ui import appearance as ap, theme
+
+def test_light_and_dark_presets_give_todays_palettes():
+    for base in ("light", "dark"):
+        p = ap.palette_for(ap.preset(base))
+        assert all(p[k] == v for k, v in theme.PALETTES[base].items())
+
+def test_every_preset_is_complete_and_readable():
+    keys = set(theme.PALETTES["light"]) | {"highlight"}
+    for pid in ap.PRESET_ORDER:
+        t = ap.preset(pid)
+        assert t.builtin and t.preset == pid and keys <= set(ap.palette_for(t)) and ap.readable(t), pid
+
+def test_christmas_preset():
+    t = ap.preset("christmas")
+    assert t.base == "dark" and t.snow and t.lights and t.snow_caps and t.star and t.name == "Christmas"
+
+def test_graphite_is_solid():
+    assert ap.preset("graphite").glass_style == "solid"
+
+def test_changed_accent_changes_the_accent_family_only():
+    base = ap.palette_for(ap.preset("light"))
+    p = ap.palette_for(replace(ap.preset("light"), accent="#c0392b"))
+    assert p["accent"] == "#c0392b" and p["accent_hover"] != base["accent_hover"] and p["accent_soft"] != base["accent_soft"]
+    assert p["panel"] == base["panel"] and p["glass"] == base["glass"] and p["text"] == base["text"]
+
+def test_see_through_zero_makes_glass_nearly_opaque():
+    p = ap.palette_for(replace(ap.preset("light"), see_through=0))
+    assert theme.qcolor(p["glass"]).alphaF() >= 0.95
+
+def test_json_round_trip():
+    t = replace(ap.preset("christmas"), name="Mine", builtin=False, roundness=1.5)
+    assert ap.from_json(ap.to_json(t)) == t
+
+def test_bad_values_are_clamped_or_fall_back():
+    fb = ap.preset("light")
+    t = ap.from_json({"postterra_theme": 1, "name": "X", "roundness": 9, "font_size": 30, "see_through": -4,
+                      "accent": "red-ish", "text": None, "glass_style": "wobbly", "blobs": ["#fff"], "base": 3,
+                      "snow": "yes", "zzz": 1}, fallback=fb)
+    assert (t.roundness, t.font_size, t.see_through) == (2.0, 12.0, 0)
+    assert t.accent == fb.accent and t.text == fb.text and t.blobs == fb.blobs
+    assert t.glass_style == "liquid" and t.base == "light" and t.builtin is False
+
+def test_not_a_theme_file_is_refused(tmp_path):
+    for text in ("[1, 2]", '{"name": "x"}', "not json"):
+        f = tmp_path / "t.pttheme"
+        f.write_text(text, encoding="utf-8")
+        with pytest.raises(ap.ThemeFileError):
+            ap.import_theme(f)
+
+def test_own_themes_saved_listed_renamed_deleted():
+    t = replace(ap.preset("ocean"), name="Sea", builtin=False)
+    ap.save_theme(t)
+    assert [x.name for x in ap.own_themes()] == ["Sea"]
+    r = ap.rename_theme(t, "Deep sea")
+    assert [x.name for x in ap.own_themes()] == ["Deep sea"] and r.name == "Deep sea"
+    ap.delete_theme("Deep sea")
+    assert ap.own_themes() == []
+
+def test_names_with_illegal_characters_and_duplicates():
+    for n in ("a<b>:c?", "CON", "dot."):
+        ap.save_theme(replace(ap.preset("light"), name=n, builtin=False))
+    files = list(ap.themes_dir().glob("*.pttheme"))
+    assert len(files) == 3 and all(f.parent == ap.themes_dir() for f in files)
+    assert sorted(x.name for x in ap.own_themes()) == sorted(["a<b>:c?", "CON", "dot."])
+    assert ap.unique_name("CON") == "CON 2" and ap.unique_name("New") == "New"
+
+def test_editable_copy_of_a_preset_is_saved_once():
+    c = ap.editable_copy(ap.preset("christmas"))
+    assert c.name == "Christmas (my copy)" and not c.builtin and c.preset == "christmas"
+    assert [x.name for x in ap.own_themes()] == ["Christmas (my copy)"]
+    assert ap.editable_copy(ap.preset("christmas")).name == "Christmas (my copy) 2"
+    assert ap.preset("christmas").builtin  # the preset itself is untouched
+
+def test_export_and_import(tmp_path):
+    t = replace(ap.preset("sunset"), name="Warm", builtin=False)
+    ap.export_theme(t, tmp_path / "warm.pttheme")
+    ap.save_theme(t)
+    got = ap.import_theme(tmp_path / "warm.pttheme")
+    assert got.name == "Warm 2" and got.accent == t.accent and not got.builtin
+
+def test_unreadable_files_are_skipped():
+    ap.themes_dir().mkdir(parents=True, exist_ok=True)
+    (ap.themes_dir() / "junk.pttheme").write_text("{{{", encoding="utf-8")
+    assert ap.own_themes() == []
+
+def test_contrast():
+    assert ap.contrast("#000000", "#ffffff") == pytest.approx(21.0, abs=0.01)
+    assert ap.contrast("#777777", "#777777") == pytest.approx(1.0)

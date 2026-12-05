@@ -207,7 +207,7 @@ class PresentOverlay(QtWidgets.QWidget):
         self.full_btn.setToolTip("Leave full screen (Esc)" if on else "Full screen")
 
     def retint(self, theme_name: str) -> None:
-        p = th.PALETTES["dark" if theme_name == "dark" else "light"]
+        p = th.palette(theme_name)
         self.bar.turn_btn.setIcon(th.icon("rotate-360", p["text"], 16))
         self.bar.save_btn.setIcon(th.icon("camera", p["text"], 16))
         self.bar.sun_icon.setPixmap(th.icon("sun", p["muted"], 16).pixmap(16, 16))

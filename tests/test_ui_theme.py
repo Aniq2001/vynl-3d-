@@ -1,5 +1,9 @@
 """Light and dark themes, readable outline colours and tinted icons."""
 from postterra_sketchmapper.ui import theme
+import re
+from dataclasses import replace
+from pathlib import Path
+from postterra_sketchmapper.ui import appearance as ap
 
 
 def _lum(rgb):
@@ -44,3 +48,39 @@ def test_every_tool_has_an_icon_file():
     from postterra_sketchmapper.gui import TOOLS
     for mode, *_ in TOOLS:
         assert (theme.ICON_DIR / f"{theme.TOOL_ICONS[mode]}.svg").exists(), mode
+
+PKG = Path(theme.__file__).resolve().parent.parent
+
+def test_no_direct_palette_reads_left():
+    bad = [f"{p.relative_to(PKG)}:{i}" for p in PKG.rglob("*.py") if p.name not in ("theme.py", "appearance.py")
+           for i, line in enumerate(p.read_text(encoding="utf-8").splitlines(), 1) if "PALETTES[" in line]
+    assert bad == []
+
+def test_preset_stylesheet_is_todays():
+    assert theme.stylesheet(ap.preset("dark")) == theme.stylesheet("dark")
+    assert "border-radius: 16px" in theme.stylesheet("light") and 'font-family: "Segoe UI"' in theme.stylesheet("light")
+
+def test_stylesheet_at_the_extremes():
+    qss = theme.stylesheet(replace(ap.preset("light"), font_family="Comic Sans MS", font_size=12, roundness=0.0))
+    assert 'font-family: "Comic Sans MS"' in qss and "font-size: 12pt" in qss
+    assert not re.search(r"radius: [1-9]", qss)
+
+def test_palette_follows_the_active_theme():
+    try:
+        theme.set_active(ap.preset("christmas"))
+        assert theme.palette()["accent"] == ap.preset("christmas").accent
+        assert theme.palette("dark")["accent"] == ap.preset("christmas").accent  # same base: the active one
+        assert theme.palette("light") == ap.palette_for(ap.preset("light"))
+    finally:
+        theme.set_active(ap.preset("light"))
+
+def test_backdrop_cache_stays_small(qapp):
+    from PySide6 import QtCore
+    try:
+        for pid in ap.PRESET_ORDER:
+            theme.set_active(ap.preset(pid))
+            for w in (300, 400, 500):
+                theme.backdrop(None, QtCore.QSize(w, 200))
+        assert len(theme._backdrops) <= 6
+    finally:
+        theme.set_active(ap.preset("light"))

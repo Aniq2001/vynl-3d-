@@ -58,7 +58,7 @@ def popup_kind(w) -> str | None:
 
 
 def _light(theme: str) -> bool:
-    return th.qcolor(th.PALETTES[th._name(theme)]["backdrop"]).lightness() > 128
+    return th.qcolor(th.palette(theme)["backdrop"]).lightness() > 128
 
 
 def owner_window(widget: QtWidgets.QWidget) -> QtWidgets.QWidget | None:
@@ -116,7 +116,15 @@ class WindowGlass(QtCore.QObject):
                     _W.update(w)
 
     def palette(self) -> dict:
-        return th.PALETTES[self.theme]
+        return th.palette(self.theme)
+
+    def restyle(self) -> None:
+        """The theme's colours, glass or roundness changed: draw the dialogs' sheets and the popups again."""
+        self._sheets.clear()
+        app = QtWidgets.QApplication.instance()
+        for w in app.topLevelWidgets() if app is not None else ():
+            if _W.isVisible(w) and isinstance(w, QtWidgets.QDialog):
+                _W.update(w)
 
     # ------------------------------------------------------------------ events
     def eventFilter(self, obj, ev):
@@ -167,7 +175,7 @@ class WindowGlass(QtCore.QObject):
 
     def sheet_pictures(self, size: QtCore.QSize):
         """(deep, lens) of the colour field under a dialog's sheet, for a dialog *size* big."""
-        key = (self.theme, size.width(), size.height())
+        key = (self.theme, th.theme_key(), size.width(), size.height())
         pics = self._sheets.get(key)
         if pics is None:
             field = th.backdrop(self.theme, size)
@@ -255,7 +263,7 @@ def set_title_bar(hwnd: int, theme: str, refresh: bool = False) -> bool:
     dwm.DwmSetWindowAttribute.restype = ctypes.c_long
     dark = ctypes.c_int(1 if th._name(theme) == "dark" else 0)
     ok = dwm.DwmSetWindowAttribute(hwnd, 20, ctypes.byref(dark), 4) == 0  # DWMWA_USE_IMMERSIVE_DARK_MODE
-    c = th.qcolor(th.PALETTES[th._name(theme)]["backdrop"])
+    c = th.qcolor(th.palette(theme)["backdrop"])
     colour = ctypes.c_uint(c.red() | (c.green() << 8) | (c.blue() << 16))
     dwm.DwmSetWindowAttribute(hwnd, 35, ctypes.byref(colour), 4)  # DWMWA_CAPTION_COLOR (Windows 11)
     if refresh:  # redraw the frame now, not at the next activation

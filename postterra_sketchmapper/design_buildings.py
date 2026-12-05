@@ -322,10 +322,21 @@ def _texture(key: str):
     return SurfaceTexture(img, tw, th, ds.design(key).name)
 
 
-def place_building(prj, key: str, position, values=None, turn_deg: float = 0.0):
+def _roof_texture(roof):
+    """A real roof for a ready building: clay tiles on a pitched roof, concrete on a flat one."""
+    from .project import SurfaceTexture
+    from .texturing import preset_texture
+
+    name = "Concrete" if roof in (None, "roof_parapet") else "Roof tiles"
+    img, tw, th = preset_texture(name)
+    return SurfaceTexture(img, tw, th, name)
+
+
+def place_building(prj, key: str, position, values=None, turn_deg: float = 0.0, textured: bool = True):
     """Put the ready building *key* at *position* (the middle of the bottom of its front wall), turned *turn_deg*:
     a new building with its roof, doors and windows pushed in, wall design, balconies and the rest, in one undo
-    step. Returns (building, groups, skipped openings)."""
+    step. *textured*: real textures on its roof and on its doors, windows and the rest (timber, glass, metal ...),
+    else plain colours. Returns (building, groups, skipped openings)."""
     from .outlines import Building
     from .project import _with_solid
 
@@ -346,9 +357,12 @@ def place_building(prj, key: str, position, values=None, turn_deg: float = 0.0):
         prj.buildings.append(b)
         if p.walls:
             prj.building_textures.setdefault(b.id, {})["walls"] = _texture(p.walls)
+        if textured:
+            prj.building_textures.setdefault(b.id, {})["roof"] = _roof_texture(p.roof)
         gone = {id(x) for x in skipped}
-        groups = [ds.add_copy(prj, k, v, a, after=False) for (k, a, v) in (o for o in openings if id(o) not in gone)]
-        groups += [ds.add_copy(prj, k, v, a, after=False) for k, a, v in extras]
+        groups = [ds.add_copy(prj, k, v, a, after=False, textured=textured)
+                  for (k, a, v) in (o for o in openings if id(o) not in gone)]
+        groups += [ds.add_copy(prj, k, v, a, after=False, textured=textured) for k, a, v in extras]
         prj._tidy_groups()
         prj._rebuild()
     except Exception:

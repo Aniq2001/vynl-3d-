@@ -339,7 +339,7 @@ class MenuPanel(QtWidgets.QWidget):
         self.setAttribute(Qt.WA_TranslucentBackground, True)
         self.setObjectName("MenuPanel")
         self.menu = menu
-        self.colours = dict(th.PALETTES["light"])
+        self.colours = dict(th.palette("light"))
         self.sections: list[Section] = []
         self.current = 0
         self.rows: list[Row] = []
@@ -397,7 +397,7 @@ class MenuPanel(QtWidgets.QWidget):
 
     # ------------------------------------------------------------------ look
     def set_theme(self, name: str) -> None:
-        self.colours = dict(th.PALETTES["dark" if name == "dark" else "light"])
+        self.colours = dict(th.palette(name))
         c = self.colours
         self.search.setStyleSheet(
             f"QLineEdit#MenuSearch {{ background: {c['glass_strong']}; color: {c['text']}; "
@@ -441,7 +441,7 @@ class MenuPanel(QtWidgets.QWidget):
 
         self._pictures = None
         try:
-            name = "dark" if self.colours["backdrop"] == th.PALETTES["dark"]["backdrop"] else "light"
+            name = th.current_theme()
             owner = self.parentWidget().window() if self.parentWidget() is not None else None
             self._behind = snapshot_behind(self, name, owner)
         except RuntimeError:

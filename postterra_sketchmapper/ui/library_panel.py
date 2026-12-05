@@ -256,7 +256,7 @@ class LibraryPanel(QtWidgets.QWidget):
 
     # -- theme ------------------------------------------------------------------------------------------------
     def retint(self, theme_name: str) -> None:
-        p = th.PALETTES["dark" if theme_name == "dark" else "light"]
+        p = th.palette(theme_name)
         self._search_icon.setIcon(th.icon("search", p["muted"], 16))
         self.upload_btn.setIcon(th.icon("upload", p["text"], 16))
         self.text_btn.setIcon(th.icon("typography", p["text"], 16))

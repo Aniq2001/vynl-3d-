@@ -311,6 +311,22 @@ Putting a new facade on a wall takes off the facade stickers put there before (u
 put on this wall before* to keep them); your other stickers stay. *Sample photo* in the window adds a street photo of
 a shophouse to try it with.
 
+## Khubaib says hi
+
+A new design (the app opening, or **New model…**) starts like SketchUp's: **Khubaib**, a 1.77 m cartoon person in a
+blue polo shirt with a rolled plan, stands front-left of the origin, and a **speech bubble** pops up over his head to
+greet you (good morning / afternoon / evening, and how to start). The view comes in close so you see him; zoom out to
+draw.
+
+* The bubble follows his head as the view moves, and goes after 20 seconds, when you click it, or when he is deleted.
+* He is a copy of the component *Khubaib* with **Always face camera** on, so he turns to face you, casts a person's
+  shadow and can be selected, moved, copied and deleted like any component. Putting him in a new design is not an undo
+  step; Delete takes him out (Ctrl+Z brings him back).
+* His mesh follows his outline exactly, so nothing see-through is drawn (the view stays fast), and he is drawn in his
+  own flat colours, like a cut-out.
+* **☰ Tools › Add Khubaib** puts him (back) into any design, front-left of everything in it (one undo step), and
+  **☰ Tools › Khubaib says hi in new designs** turns him off and on (remembered).
+
 ## Present mode
 
 For showing a design to a customer: **Design | Present** in the top bar, ☰ View → *Present to a customer*, or **F5**.

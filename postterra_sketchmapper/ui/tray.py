@@ -26,7 +26,8 @@ from .toolrail import ToolRail
 PANELS = (  # key, title, Tabler icon, tooltip
     ("entity", "Entity Info", "info-circle", "What is selected: name, tag, size, group and component settings"),
     ("shapes", "Shapes", "shapes", "Ready building shapes to drop in: circle, oval, L, U, star and more"),
-    ("designs", "Designs", "stairs", "Stairs, escalators, pillars, doors, windows, roofs and wall designs"),
+    ("designs", "Designs", "stairs", "Ready buildings, stairs, lifts, pillars, doors, windows, balconies, roofs, "
+                                     "wall designs and outdoor things"),
     ("components", "Components", "components", "The components in this model: place copies, edit how they glue"),
     ("instructor", "Instructor", "school", "How to use the tool you have now"),
     ("library", "Model library", "building-warehouse", "Models to bring in: your library folder, samples, "
@@ -65,8 +66,10 @@ INSTRUCTOR = {  # tool -> (what it does, steps, keys)
               ["Ctrl+click: place more", "Esc: cancel"]),
     "design": ("Place a design from the library.",
                ["Pick a kind and a design in the Designs panel, and set its sizes there.",
-                "Stairs, escalators, pillars: click the ground or a floor.",
+                "Ready buildings: click the ground where the middle of the front wall goes.",
+                "Stairs, escalators, lifts, pillars, outdoor things: click the ground or a floor.",
                 "Doors, windows: click a wall. The opening is pushed into the wall and the frame put in.",
+                "Balconies, canopies, awnings: click a wall where they hang.",
                 "Roofs, wall designs: click a building."],
                ["Ctrl+click: place more", "Esc: cancel", "Ctrl+Z: take it back"]),
     "circle": ("Draw a round building.", ["Click the centre.", "Click or type the radius."], ["Esc: cancel"]),
@@ -101,7 +104,7 @@ INSTRUCTOR = {  # tool -> (what it does, steps, keys)
                                          "Shift+drag slides (pans) the view instead."],
               ["Middle button: orbit in any tool", "Wheel: zoom at the mouse", "Space: Select"]),
     "pan": ("Slide the view.", ["Drag: what you press on follows the mouse."],
-            ["Shift+middle button: pan in any tool", "Space: Select"]),
+            ["Right button or Shift+middle: pan in any tool", "Space: Select"]),
     "zoom": ("Zoom in and out.", ["Press on what you want to get close to.", "Drag up to zoom in, down to zoom out."],
              ["Wheel: zoom at the mouse, no limit", "Shift+Z: Zoom Extents", "Space: Select"]),
     "zoomwin": ("Zoom to a box.", ["Drag a box round what you want to see.", "It fills the view when you let go."],

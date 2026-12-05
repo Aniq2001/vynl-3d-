@@ -1,22 +1,126 @@
 """SketchUp-style face tools and the one-click Auto 3D model, for the main window (a mixin like SketchTools).
 
 * Rectangle started on a building's face draws on that face; the rectangle becomes a face of its own.
-* Line (L): click an edge of a face, then another edge: the line splits the face. On open ground it draws a new
-  building's outline instead (gui.py click_at), as SketchUp's Line closes into a face.
+* Line (L): click an edge of a face, then another edge: the line splits the face. Clicks inside the face between
+  them bend the line (a door outline from the floor edge and back, a stepped band); clicks that come back to the
+  first point close a shape of its own. Lines within a few degrees of level or upright are made exactly so. R (or
+  typed R, R 9.5, R -0.6) runs a level line round every wall of the building instead. On open ground Line draws a
+  new building's outline (gui.py click_at), as SketchUp's Line closes into a face.
+* AROUND (☰ Tools › Line round the walls): the line round at a typed height, then the band above (or, low down,
+  below) it pulled out or pushed in, all the way round.
 * Offset (F): click a face, move inwards and click (or type the distance): a copy of its outline inside it.
-* Push/Pull on a face of a shaped building pushes that face (its neighbours at right angles stretch).
+* Push/Pull on a face of a shaped building pushes that face (its neighbours at right angles stretch). The facets of a
+  curved or many-sided wall (or of a band cut round it) that fold by less than the Soften angle move with it, as one
+  surface with mitred corners.
 * Move near an edge of a shaped building raises that edge (a ridge line pulled up makes a gable roof).
+* The lines of shaped buildings are drawn as SketchUp draws them: folds and drawn lines, not the soft folds.
 * Auto 3D model: the scan becomes buildings with fitted roofs, scan colours, ground and trees (automodel.py).
 """
 from __future__ import annotations
 
+import math
+
 import numpy as np
-from shapely.geometry import Point
+import shapely
+from shapely.geometry import LineString, Point
 
 from ..modeling import line_ray_param
 from ..solid import Solid, face_axes
 
 EDGE_PICK_PX = 8  # how near (screen pixels) the mouse must be to grab an edge with Move
+LINE_LOCK_DEG = 4.0  # a line on a face this near level or upright is made exactly so
+ROUND_WORDS = ("r", "round", "around")  # typed while a Line is under way: the line round every wall
+
+
+def line_point_on_face(poly, prev, q, tol: float, step: float = 0.0, lock_deg: float = LINE_LOCK_DEG):
+    """Where a click of the Line tool lands on a face, in the face's own axes (u level on a wall, v up):
+    ((x, y), "edge") on its edges (on a corner or an edge's middle when close), ((x, y), "inside") within it, or
+    (None, None) off it. From *prev*, the line's last point, a line within *lock_deg* of level or upright is made
+    exactly so (it then ends where that line meets the edge), and with a snap *step* it goes in whole steps."""
+    q = np.asarray(q, float)
+    axis = None
+    if prev is not None:
+        prev = np.asarray(prev, float)
+        d = q - prev
+        if step:
+            d = np.round(d / step) * step
+        if float(np.hypot(*d)) > 1e-9:
+            ang = math.degrees(math.atan2(abs(d[1]), abs(d[0])))
+            if ang <= lock_deg:
+                d, axis = np.array([d[0], 0.0]), np.array([1.0, 0.0])
+            elif ang >= 90.0 - lock_deg:
+                d, axis = np.array([0.0, d[1]]), np.array([0.0, 1.0])
+        q = prev + d
+    edges = poly.boundary
+    if edges.distance(Point(*q)) <= tol:
+        if axis is not None:  # along the locked line: where it meets an edge, the meeting nearest the click
+            x0, y0, x1, y1 = poly.bounds
+            far = 4.0 * max(x1 - x0, y1 - y0, 1.0)
+            hits = shapely.get_coordinates(LineString([prev - axis * far, prev + axis * far]).intersection(edges))
+            hits = [h for h in hits if np.hypot(*(h - prev)) > 1e-6]
+            if hits:
+                h = min(hits, key=lambda h: float(np.hypot(*(h - q))))
+                if np.hypot(*(h - q)) <= 2.0 * tol:
+                    return (float(h[0]), float(h[1])), "edge"
+        s = np.asarray(edges.interpolate(edges.project(Point(*q))).coords[0][:2], float)
+        rings = [np.asarray(r.coords)[:, :2] for r in [poly.exterior, *poly.interiors]]
+        cands = np.vstack([np.vstack([r[:-1], (r[:-1] + r[1:]) / 2]) for r in rings])
+        dist = np.hypot(cands[:, 0] - s[0], cands[:, 1] - s[1])
+        k = int(np.argmin(dist))
+        if dist[k] <= tol:
+            s = cands[k]
+        return (float(s[0]), float(s[1])), "edge"
+    if poly.buffer(1e-9).covers(Point(*q)):
+        return (float(q[0]), float(q[1])), "inside"
+    return None, None
+
+
+def solid_edge_lines(s: Solid, soft_deg: float = 20.0, lift: float = 0.02) -> list:
+    """The lines SketchUp draws on a shaped building: every edge where its faces fold by the Soften angle or more,
+    and the lines drawn across one flat face (between two parts of a wall), but not the soft folds of a curved or
+    many-sided wall. Joined into polylines and lifted *lift* off the faces (never down into the ground)."""
+    if not len(s.faces):
+        return []
+    normals = np.array([s.normal(f) for f in range(len(s.faces))])
+    cos_soft, cos_flat = math.cos(math.radians(float(soft_deg))), math.cos(math.radians(0.5))
+    keep = []
+    for (a, b), fs in s._edge_faces().items():
+        if len(fs) == 2 and fs[0] != fs[1]:
+            c = float(normals[fs[0]] @ normals[fs[1]])
+            if cos_soft < c < cos_flat:
+                continue  # a soft fold: one surface
+        keep.append((a, b))
+    vn = np.zeros_like(s.vertices)
+    for f, face in enumerate(s.faces):
+        for loop in face:
+            vn[loop] += normals[f]
+    length = np.linalg.norm(vn, axis=1, keepdims=True)
+    vn = np.where(length > 1e-9, vn / np.maximum(length, 1e-12), [0.0, 0.0, 1.0])
+    vn[:, 2] = np.maximum(vn[:, 2], 0.0)
+    P = s.vertices + vn * lift
+    nexts = {}
+    for a, b in keep:
+        nexts.setdefault(a, []).append(b)
+        nexts.setdefault(b, []).append(a)
+    used, lines = set(), []
+    for a, b in keep:  # walk each chain of edges into one polyline (far fewer pieces to draw)
+        if (min(a, b), max(a, b)) in used:
+            continue
+        chain = [a, b]
+        used.add((min(a, b), max(a, b)))
+        for forward in (True, False):
+            while True:
+                end = chain[-1] if forward else chain[0]
+                step = next((c for c in nexts[end] if (min(end, c), max(end, c)) not in used), None)
+                if step is None or len(nexts[end]) != 2:
+                    break
+                used.add((min(end, step), max(end, step)))
+                if forward:
+                    chain.append(step)
+                else:
+                    chain.insert(0, step)
+        lines.append(P[chain])
+    return lines
 
 
 class FaceTools:
@@ -149,8 +253,11 @@ class FaceTools:
                 return False
             fd["mode"] = mode
             if mode == "line":
-                fd["start"] = self._snap_to_face_edge(fd, fd["pos"])
-                self._hint("Click another edge of the same face · Esc cancels")
+                start, kind = self._line_point(fd, fd["pos"], None)
+                fd["start"] = fd["pos"] if start is None else start
+                fd["path"] = [fd["start"]]
+                fd["from_edge"] = kind == "edge"
+                self._line_hint(fd)
             else:
                 self._hint("Move the mouse inwards and click, or type the distance · Esc cancels")
             self._face_draw = fd
@@ -160,16 +267,92 @@ class FaceTools:
         if p is None:
             return False
         if mode == "line":
-            end = self._snap_to_face_edge(fd, p)
-            self._cancel_drawing()
-            return self._face_edit(lambda: self.project.split_face(fd["bid"], fd["pos"], fd["normal"],
-                                                                   fd["start"], end),
-                                   f"Face split by a {np.linalg.norm(end - fd['start']):.2f} m line · Move (M) the "
-                                   "line up for a pitched roof, or Push/Pull (P) a part")
+            return self._line_click(fd, p)
         d = self._offset_distance(fd, p)
         if not d:
             return False
         return self._finish_offset(d)
+
+    # ------------------------------------------------------------------ Line on a face: bent lines, closed shapes
+    def _line_tol(self, fd) -> float:
+        """How near an edge (m) a Line click counts as on it: the snap step or 0.4 m, but at most a fifth of the
+        face's smaller side (a narrow band still has room for its own clicks)."""
+        x0, y0, x1, y1 = fd["solid"].polygon2d(fd["face"])[0].bounds
+        return min(max(0.4, self._snap_step()), 0.2 * max(min(x1 - x0, y1 - y0), 0.05))
+
+    def _line_point(self, fd, p, prev):
+        """(3D point, "edge" | "inside") where a Line click at *p* (on the face's plane) lands, or (None, None)."""
+        poly, o, u, v, q = self._face_2d(fd, p)
+        prev2 = None if prev is None else np.array([(prev - o) @ u, (prev - o) @ v])
+        xy, kind = line_point_on_face(poly, prev2, (q.x, q.y), self._line_tol(fd), self._snap_step())
+        if xy is None:
+            return None, None
+        return o + xy[0] * u + xy[1] * v, kind
+
+    def _line_hint(self, fd):
+        wall = abs(float(fd["normal"][2])) < 0.3
+        n = len(fd["path"])
+        if fd["from_edge"]:
+            msg = ("Click another edge to split the face (clicks inside bend the line)" if n == 1
+                   else f"{n - 1} side(s) · click an edge to finish, or the first point to close a shape")
+        else:
+            msg = "Click corners inside the face, then the first point again: the shape becomes a face of its own"
+        if wall and n == 1:
+            msg += " · R: a level line round every wall at this height"
+        self._hint(msg + " · Esc cancels")
+
+    def _line_click(self, fd, p):
+        path = fd["path"]
+        q, kind = self._line_point(fd, p, path[-1])
+        if q is None:
+            self._hint("Keep the line on the face it started on · Esc cancels")
+            return False
+        if np.linalg.norm(q - path[-1]) < 1e-3:
+            return False
+        if len(path) >= 3 and np.linalg.norm(q - path[0]) <= self._line_tol(fd):  # back to the start: a shape
+            self._cancel_drawing()
+            return self._face_edit(lambda: self.project.draw_on_face(fd["bid"], fd["pos"], fd["normal"], path),
+                                   f"A {len(path)}-sided shape drawn on the face · Push/Pull (P) it in or out")
+        if kind == "edge" and fd["from_edge"]:
+            line = [*path, q]
+            length = sum(float(np.linalg.norm(b - a)) for a, b in zip(line, line[1:]))
+            self._cancel_drawing()
+            return self._face_edit(lambda: self.project.split_face(fd["bid"], fd["pos"], fd["normal"], *line),
+                                   f"Face split by a {length:.2f} m line · Push/Pull (P) a part in or out, or Move "
+                                   "(M) the line up for a pitched roof")
+        path.append(q)
+        self._line_hint(fd)
+        return True
+
+    def _face_line_key(self, mode) -> bool:
+        """R (the Rectangle key) while a Line is under way on a wall: the line round every wall at the height of
+        its first point, instead of changing tools (as A / L do while drawing a Polygon)."""
+        fd = self._face_draw
+        if mode != "rect" or fd is None or fd.get("mode") != "line":
+            return False
+        self._line_round(fd)
+        return True
+
+    def _line_round(self, fd, height=None) -> bool:
+        """A level line round every wall of the building: at the line's first point, or *height* above the ground
+        floor (minus: down from the top of the walls)."""
+        b = self.project.building(fd["bid"])
+        if b is None:
+            return False
+        if abs(float(fd["normal"][2])) > 0.3:
+            self._hint("A line round the walls starts on a wall: click a wall at the height you want · Esc cancels")
+            return False
+        if height is None:
+            z = float(fd["path"][0][2])
+            step = self._snap_step()
+            if step:
+                z = b.base_z + round((z - b.base_z) / step) * step
+        else:
+            z = (b.base_z + height) if height >= 0 else (b.roof_z + height)
+        self._cancel_drawing()
+        return self._face_edit(lambda: self.project.line_round(b.id, z),
+                               f"A level line round the walls {z - b.base_z:.2f} m up · Push/Pull (P) the band above "
+                               "or below it in or out (a curved wall's band moves as one)")
 
     def _offset_distance(self, fd, p):
         poly, o, u, v, q = self._face_2d(fd, p)
@@ -200,6 +383,10 @@ class FaceTools:
                 return self._finish_face_rect(parts) or True
             if fd["mode"] == "offset":
                 return self._finish_offset(cad.parse_length(text)) or True
+            words = text.strip().split(None, 1)
+            if fd["mode"] == "line" and words and words[0].lower() in ROUND_WORDS:  # R, R 9.5, R -0.6
+                height = cad.parse_length(words[1]) if len(words) > 1 else None
+                return self._line_round(fd, height) or True
         except ValueError as e:
             self.cmd_bar.log(str(e))
             return True
@@ -218,9 +405,13 @@ class FaceTools:
             ring = np.array([a, a + du * u, a + du * u + dv * v, a + dv * v, a])
             self._show_preview([ring], [a + (du * u + dv * v) / 2], [f"{abs(du):.2f} × {abs(dv):.2f} m"])
         elif fd["mode"] == "line":
-            end = self._snap_to_face_edge(fd, p)
-            a, b = fd["start"] + lift, end + lift
-            self._show_preview([np.vstack([a, b])], [(a + b) / 2], [f"{np.linalg.norm(b - a):.2f} m"])
+            path = fd["path"]
+            end, _kind = self._line_point(fd, p, path[-1])
+            if end is None:
+                end = p
+            pts = np.vstack([*path, end]) + lift
+            a, b = pts[-2], pts[-1]
+            self._show_preview([pts], [(a + b) / 2], [f"{np.linalg.norm(b - a):.2f} m"])
         else:
             d = self._offset_distance(fd, p)
             if not d:
@@ -256,7 +447,14 @@ class FaceTools:
         if f is None:
             return None
         n = s.normal(f)
-        return {"kind": "face", "ids": [b.id], "pos": np.asarray(hit["pos"], float), "normal": n, "dir": n}
+        soft = float(getattr(self, "soften_angle", 20.0))  # a curved wall's facets (or its band) move as one
+        return {"kind": "face", "ids": [b.id], "pos": np.asarray(hit["pos"], float), "normal": n, "dir": n,
+                "soft": soft, "run": len(s.wall_run(f, soft))}
+
+    @staticmethod
+    def _face_moved(d, t, exactly=""):
+        what = f"Band of {d['run']} faces" if d.get("run", 1) > 1 else "Face"
+        return f"{what} {'pulled out' if t >= 0 else 'pushed in'} {exactly}{abs(t):.2f} m"
 
     def _begin_edge_drag(self, x, y, hit):
         """Move near an edge of a shaped building: raise or lower that edge."""
@@ -270,18 +468,20 @@ class FaceTools:
         prj = self.project
         t = snap(line_ray_param(d["pos"], d["dir"], o, ray))
         if d["kind"] == "face":
-            prj.push_pull_face(d["ids"][0], d["pos"], d["normal"], t, checkpoint=False, base=d["base"])
+            prj.push_pull_face(d["ids"][0], d["pos"], d["normal"], t, checkpoint=False, base=d["base"],
+                               soft=d.get("soft"))
             if t:
                 d["sign"] = 1.0 if t > 0 else -1.0  # a typed distance goes the way the face was dragged
-            return f"Face {'pulled out' if t >= 0 else 'pushed in'} {abs(t):.2f} m · type a distance to make it exact"
+            return self._face_moved(d, t) + " · type a distance to make it exact"
         prj.move_edge(d["ids"][0], d["a"], d["b"], (0.0, 0.0, t), checkpoint=False, base=d["base"])
         return f"Edge {'raised' if t >= 0 else 'lowered'} {abs(t):.2f} m · type a height to make it exact"
 
     def _face_drag_typed(self, d, value):
         if d["kind"] == "face":
             value *= d.get("sign", 1.0)  # as SketchUp: along the drag (a face dragged in goes in), minus turns it
-            self.project.push_pull_face(d["ids"][0], d["pos"], d["normal"], value, checkpoint=False, base=d["base"])
-            return f"Face {'pulled out' if value >= 0 else 'pushed in'} exactly {abs(value):.2f} m"
+            self.project.push_pull_face(d["ids"][0], d["pos"], d["normal"], value, checkpoint=False, base=d["base"],
+                                        soft=d.get("soft"))
+            return self._face_moved(d, value, "exactly ")
         self.project.move_edge(d["ids"][0], d["a"], d["b"], (0.0, 0.0, value), checkpoint=False, base=d["base"])
         return f"Edge raised exactly {value:.2f} m"
 
@@ -316,7 +516,50 @@ class FaceTools:
         self._hint("Shape it further like SketchUp: draw on a face with Rectangle or Line, then Push/Pull (P) or "
                    "Move (M) it. The ground and trees are on their own layers.")
 
+    # ------------------------------------------------------------------ the lines of shaped buildings
+    def _solid_outline(self, solid, soft: float) -> list:
+        """gui._outline_polylines: a shaped building's lines (solid_edge_lines), kept while its faces are the same."""
+        cache = self.__dict__.setdefault("_solid_line_cache", {})
+        key = (id(solid), round(float(soft), 3))
+        hit = cache.get(key)
+        if hit is not None and hit[0] is solid:  # the Solid itself is kept, so its id can't be reused meanwhile
+            return hit[1]
+        if len(cache) > 2000:
+            cache.clear()
+        lines = solid_edge_lines(solid, soft)
+        cache[key] = (solid, lines)
+        return lines
+
     # ------------------------------------------------------------------ commands
+    def _cmd_around(self):
+        """AROUND: a level line round the walls of the selected building(s) at a typed height, then the band above
+        it (below it, when the line is in the lower half) pulled out or pushed in, all the way round."""
+        from .cadtools import _Ask
+        from ..cad import CadInputError
+
+        bids, _mids = yield from self._select_step("buildings")
+        prj = self.project
+        bids = [i for i in bids if prj.building(i) is not None]
+        if not bids:
+            raise CadInputError("AROUND works on buildings: select one first")
+        h = yield _Ask("number", "Height of the line above the ground floor (minus: down from the top of the walls)",
+                       default=-0.6)
+        lines = []
+        for i, bid in enumerate(bids):
+            b = prj.building(bid)
+            z = (b.base_z + h) if h >= 0 else (b.roof_z + h)
+            prj.line_round(bid, z, checkpoint=(i == 0))  # raises (nothing changed yet) when no wall reaches it
+            lines.append((bid, z, z - b.base_z >= 0.5 * (b.roof_z - b.base_z)))
+        self._items_after_change(bids, [], f"A level line round the walls of {len(bids)} building(s)")
+        above = lines[0][2]
+        d = yield _Ask("number", f"Pull the band {'above' if above else 'below'} the line out (+) or push it in (-), "
+                                 "metres (0 leaves it)", default=0.0)
+        if not d:
+            return
+        for i, (bid, z, up) in enumerate(lines):
+            prj.push_pull_band(bid, z, d, above=up, checkpoint=(i == 0))
+        self._items_after_change(bids, [], f"Band {'pulled out' if d > 0 else 'pushed in'} {abs(d):.2f} m all round")
+
     def _cmd_line(self):
         self.set_mode("line")
 

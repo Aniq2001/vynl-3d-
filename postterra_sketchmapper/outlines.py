@@ -709,11 +709,16 @@ def extrude_buildings(buildings) -> BuildingMesh:
         base += len(verts)
 
     for b in buildings:
-        if b.solid is not None:  # faces: sloping and flat tops are roof, faces looking down are floor
-            v, f, owner = b.solid.triangles()
+        if b.solid is not None:  # faces: sloping and flat tops are roof, faces looking down on the ground are floor
+            s = b.solid
+            v, f, owner = s.triangles()
             if len(f):
-                nz = np.array([b.solid.normal(i)[2] for i in range(len(b.solid.faces))])[owner]
-                add(v, f, np.where(nz > 0.3, ROOF, np.where(nz < -0.7, FLOOR, WALL)), b.id)
+                nz = np.array([s.normal(i)[2] for i in range(len(s.faces))])
+                zmin = float(s.vertices[:, 2].min())
+                ground = np.array([bool(np.all(s.vertices[face[0], 2] - zmin < 0.05)) for face in s.faces])
+                # looking down higher up (under a band pulled out, a balcony, an overhang): the wall's own colour
+                kind = np.where(nz > 0.3, ROOF, np.where((nz < -0.7) & ground, FLOOR, WALL))
+                add(v, f, kind[owner], b.id)
             continue
         poly = orient(b.polygon, 1.0)
         z0, z1 = float(b.base_z), float(b.roof_z)

@@ -7,9 +7,20 @@
 * **Selection box** with the Select tool: drag left to right for a *window* (a solid box: what is wholly inside),
   right to left for a *crossing* (a dashed box: whatever it touches). Ctrl adds, Shift adds or takes out, Ctrl+Shift
   takes out. A group counts as one thing. A click without moving still selects what is under the mouse.
+* **Arrow keys lock an axis**, as in SketchUp: Right = red (X), Left = green (Y), Up = blue (up, Move only); the same
+  arrow again or Down lets go. In Move the lock holds for that drag (press it before or during the drag); while
+  drawing a Line or Polygon or measuring it holds the next point, then lets go.
+* **Right-click menu** in the 3D view (a right click without dragging; a right drag still pans): Erase, Hide, Hide
+  Others, Unhide, Make Group / Component, Explode, Flip Along red or green, Zoom Selection, Select All / None, Zoom
+  Extents and the standard views. A right click on something not selected selects it first.
+* **Hide and Unhide** (Edit menu and the right-click menu): Hide, Hide Others, Unhide Last, Unhide All. Shift+click
+  with the Eraser hides instead of erasing.
+* **Camera** (View > Camera): Standard Views (Top, Bottom, Front, Back, Left, Right, Iso), Parallel Projection or
+  Perspective, Previous / Next view, Field of View and Zoom Selection.
 """
 from __future__ import annotations
 
+import math
 import re
 
 import numpy as np
@@ -18,6 +29,23 @@ from PySide6.QtCore import Qt
 
 _ARRAY = re.compile(r"^\s*(?:(\d+)\s*[x*×]|[x*×]\s*(\d+)|/\s*(\d+))\s*$", re.IGNORECASE)
 COPY_TOOLS = ("movebld", "rotatebld")
+LOCK_TOOLS = ("movebld", "line", "poly", "tape")  # the tools the arrow keys lock an axis in
+ARROW_AXES = {Qt.Key_Right: "x", Qt.Key_Left: "y", Qt.Key_Up: "z", Qt.Key_Down: None}  # Down lets go
+AXIS_WORDS = {"x": "red (X)", "y": "green (Y)", "z": "blue (up)"}
+AXIS_UNITS = {"x": (1.0, 0.0, 0.0), "y": (0.0, 1.0, 0.0), "z": (0.0, 0.0, 1.0)}
+LOCK_COLOURS = {"x": "#d62828", "y": "#2a9d3c", "z": "#1f5fd6"}
+# SketchUp's Camera > Standard Views: the direction from the model to the camera, and the screen's up
+STANDARD_VIEWS = {
+    "Top": ((0.0, 0.0, 1.0), (0.0, 1.0, 0.0)),
+    "Bottom": ((0.0, 0.0, -1.0), (0.0, -1.0, 0.0)),
+    "Front": ((0.0, -1.0, 0.0), (0.0, 0.0, 1.0)),
+    "Back": ((0.0, 1.0, 0.0), (0.0, 0.0, 1.0)),
+    "Left": ((-1.0, 0.0, 0.0), (0.0, 0.0, 1.0)),
+    "Right": ((1.0, 0.0, 0.0), (0.0, 0.0, 1.0)),
+    "Iso": ((1.0, 1.0, 1.0), (0.0, 0.0, 1.0)),
+}
+HISTORY_LIMIT = 50  # camera positions kept for Previous / Next
+CLICK_PX = 4  # a right press and release closer than this is a click (the menu), not a pan
 
 
 def parse_array(text: str):
@@ -37,7 +65,8 @@ def array_steps(kind: str, n: int) -> list:
 
 
 class _CtrlTap(QtCore.QObject):
-    """A tap of Ctrl (pressed and let go with nothing in between) in Move or Rotate turns copying on or off."""
+    """A tap of Ctrl (pressed and let go with nothing in between) in Move or Rotate turns copying on or off; the arrow
+    keys lock an axis (see SketchUpExtras.arrow_lock)."""
 
     def __init__(self, win):
         super().__init__(win)
@@ -48,6 +77,8 @@ class _CtrlTap(QtCore.QObject):
         t = e.type()
         if t == QtCore.QEvent.KeyPress:
             self.armed = e.key() == Qt.Key_Control and not e.isAutoRepeat()
+            if e.key() in ARROW_AXES and not e.isAutoRepeat() and self.win.arrow_lock(e.key()):
+                return True  # SketchUp's arrow keys lock an axis
         elif t in (QtCore.QEvent.MouseButtonPress, QtCore.QEvent.Wheel):
             self.armed = False
         elif t == QtCore.QEvent.KeyRelease and e.key() == Qt.Key_Control and not e.isAutoRepeat():
@@ -114,8 +145,78 @@ class _SelectBox(QtWidgets.QWidget):
 class SketchUpExtras:
     def _init_sketchup_extras(self):
         self._copy_mode = None  # the tool in which a tap of Ctrl turned copying on
+        self._axis_lock = None  # {"axis", "mode", "base"}: an arrow key's lock waiting for (or held to) a point
+        self._lock_line_key = None
+        self._hide_history = []  # what each Hide hid, for Unhide Last
+        self._cam_history, self._cam_at, self._cam_seen = [], -1, None
+        self._right_press = None
+        self.parallel_3d = False
         self._ctrl_tap = _CtrlTap(self)
         self.plotter.interactor.installEventFilter(self._ctrl_tap)
+        iren = self.plotter.iren.interactor
+        iren.AddObserver("RightButtonPressEvent", self._su_right_press, 30.0)  # before the right-drag pan (20)
+        iren.AddObserver("RightButtonReleaseEvent", self._su_right_release, 30.0)
+        self._cam_timer = QtCore.QTimer(self, singleShot=True, interval=600, timeout=self._camera_settled)
+        self.plotter.ren_win.AddObserver("EndEvent", self._camera_watch)
+        self._su_actions()
+
+    def _su_actions(self):
+        """Edit > Hide / Unhide and View > Camera's standard views, projection, Previous / Next and Field of View."""
+        def action(text, slot, keys=(), tip="", checkable=False):
+            act = QtGui.QAction(text, self, toolTip=tip or text, checkable=checkable)
+            act.setShortcuts([QtGui.QKeySequence(k) for k in keys])
+            act.triggered.connect(lambda *_: slot())
+            self.addAction(act)
+            return act
+
+        self.hide_act = action("Hide", self.hide_selection, tip="Hide what is selected (Edit > Unhide brings it back)")
+        self.hide_others_act = action("Hide Others", self.hide_others, tip="Hide everything but what is selected")
+        self.unhide_last_act = action("Unhide Last", self.unhide_last)
+        self.unhide_all_act = action("Unhide All", self.unhide_all)
+        self.zoom_selection_act = action("Zoom Selection", self.zoom_selection, ["Shift+W"],
+                                         "Zoom Selection (Shift+W): fill the view with what is selected")
+        self.previous_view_act = action("Previous", self.previous_view, tip="Back to the view before")
+        self.next_view_act = action("Next", self.next_view, tip="Forward again after Previous")
+        self.fov_act = action("Field of View…", self.ask_field_of_view, tip="How wide the camera sees, in degrees")
+        self.parallel_act = action("Parallel Projection", lambda: self.set_parallel_projection(True), checkable=True)
+        self.perspective_act = action("Perspective", lambda: self.set_parallel_projection(False), checkable=True)
+        g = QtGui.QActionGroup(self)
+        for a in (self.parallel_act, self.perspective_act):
+            g.addAction(a)
+        self.perspective_act.setChecked(True)
+        self.standard_view_acts = {name: action(name, lambda n=name: self.standard_view(n),
+                                                tip=f"Look at the model from the {name.lower()}" if name != "Iso"
+                                                else "Look at the model from above a corner")
+                                   for name in STANDARD_VIEWS}
+        menus = {a.menu().title().replace("&", ""): a.menu() for a in self.main_menu.actions() if a.menu()}
+        edit = menus.get("Edit")
+        if edit is not None:
+            edit.addSeparator()
+            for a in (self.hide_act, self.hide_others_act):
+                edit.addAction(a)
+            unhide = edit.addMenu("Unhide")
+            unhide.addAction(self.unhide_last_act)
+            unhide.addAction(self.unhide_all_act)
+        view = menus.get("View")
+        cam = next((a.menu() for a in view.actions() if a.menu() is not None
+                    and a.menu().title().replace("&", "") == "Camera"), None) if view is not None else None
+        if cam is not None:
+            cam.addAction(self.zoom_selection_act)
+            cam.addSeparator()
+            cam.addAction(self.previous_view_act)
+            cam.addAction(self.next_view_act)
+            cam.addSeparator()
+            cam.addMenu(self._standard_views_menu(cam))
+            cam.addSeparator()
+            cam.addAction(self.parallel_act)
+            cam.addAction(self.perspective_act)
+            cam.addAction(self.fov_act)
+
+    def _standard_views_menu(self, parent):
+        m = QtWidgets.QMenu("Standard Views", parent)
+        for name in STANDARD_VIEWS:
+            m.addAction(self.standard_view_acts[name])
+        return m
 
     # ------------------------------------------------------------------ copies and arrays (Move, Rotate)
     def toggle_copy_mode(self) -> bool:
@@ -158,9 +259,9 @@ class SketchUpExtras:
         src_b, src_m = d["copy"]
         steps = array_steps(kind, n)
         if d["kind"] == "move":
-            dx, dy = d.get("last", (0.0, 0.0))
-            transforms = [_translation(dx * s, dy * s) for s in steps]
-            what = f"{abs((dx ** 2 + dy ** 2) ** 0.5 * (1 if kind == 'times' else 1 / n)):.2f} m apart"
+            dx, dy, dz = (tuple(d.get("last", (0.0, 0.0))) + (0.0,))[:3]  # dz after an Up-arrow lock
+            transforms = [_translation(dx * s, dy * s, dz * s) for s in steps]
+            what = f"{abs((dx ** 2 + dy ** 2 + dz ** 2) ** 0.5 * (1 if kind == 'times' else 1 / n)):.2f} m apart"
         else:
             a = float(d.get("angle", 0.0))
             transforms = [_rotation_z(a * s, tuple(d["origin"])) for s in steps]
@@ -280,3 +381,409 @@ class SketchUpExtras:
             else:
                 mids.add(iid)
         return bids, mids
+
+    # ------------------------------------------------------------------ arrow keys: axis locks
+    def arrow_lock(self, key) -> bool:
+        """Right / Left / Up lock the red / green / blue axis (the same arrow again, or Down, lets go). True when the
+        key was used."""
+        mode = self.click_mode
+        if getattr(self, "is_presenting", False) or (mode not in LOCK_TOOLS and not self.command_running):
+            return False
+        axis = ARROW_AXES.get(key)
+        iren = self.plotter.iren.interactor
+        d = self._drag
+        if d is not None and d.get("kind") == "move":  # during a Move drag: the drag itself is held
+            self._move_lock(d)
+            d["lock"] = None if axis is None or d.get("lock") == axis else axis
+            if d["lock"] is None:
+                self._clear_lock_line()
+            self._drag_update(*iren.GetEventPosition())
+            if d["lock"] is None:
+                self.statusBar().showMessage("Axis lock off")
+            return True
+        if axis == "z" and mode != "movebld":
+            self.statusBar().showMessage("Up (blue) locks Move to go straight up or down; drawings stay on their "
+                                         "plane: use Right (red) or Left (green)")
+            return True
+        cur = self._axis_lock
+        if axis is None or (cur is not None and cur["axis"] == axis):
+            self._axis_lock = None
+            msg = "Axis lock off"
+        else:
+            self._axis_lock = {"axis": axis, "mode": "cmd" if self.command_running else mode, "base": None}
+            msg = (f"Locked to the {AXIS_WORDS[axis]} axis" + (" for the next drag" if mode == "movebld" else "")
+                   + " · the same arrow again (or Down) lets go")
+        x, y = iren.GetEventPosition()
+        if self._draw_pts or self._tape_start is not None:
+            self._update_preview(x, y)
+        self._cad_mouse_move(x, y)
+        self.statusBar().showMessage(msg)
+        self.plotter.render()
+        return True
+
+    def _axis_lock_now(self, base):
+        """The axis an arrow key holds a point to while drawing from *base*, or None. A lock belongs to the point it
+        was first used from: once the next point is clicked it lets go, as in SketchUp."""
+        lock = self._axis_lock
+        if lock is None or lock["mode"] == "movebld":
+            return None
+        if lock["mode"] != ("cmd" if self.command_running else self.click_mode):
+            self._axis_lock = None
+            return None
+        key = tuple(round(float(v), 6) for v in np.asarray(base, float)[:2])
+        if lock["base"] is None:
+            lock["base"] = key
+        elif lock["base"] != key:
+            self._axis_lock = None
+            return None
+        return lock["axis"]
+
+    def _move_lock(self, d):
+        """The axis a Move drag is held to: an arrow pressed during it, or before it in the Move tool."""
+        if "lock" not in d:
+            lock = self._axis_lock
+            d["lock"] = lock["axis"] if lock is not None and lock["mode"] == "movebld" else None
+            if d["lock"] is not None:
+                self._axis_lock = None
+        return d["lock"]
+
+    def _locked_move(self, d, o, ray, snap) -> str:
+        """A Move drag held to one axis: the move is the point on that axis nearest the mouse (any view angle)."""
+        from ..modeling import line_ray_param
+
+        axis = d["lock"]
+        u = np.array(AXIS_UNITS[axis])
+        t = snap(line_ray_param(d["pos"], u, o, ray))
+        dx, dy, dz = (float(v) for v in u * t)
+        self.project.move_items(d["ids"], d.get("mids", []), dx, dy, dz, checkpoint=False, base=d["base"])
+        d["last"] = (dx, dy, dz)
+        self._show_lock_line(d["pos"], axis)
+        return (f"Moved {abs(t):.2f} m along the {AXIS_WORDS[axis]} axis · type a distance to make it exact"
+                + (", or 5x or /5 for more copies" if d.get("copy") else ""))
+
+    def _show_lock_line(self, pos, axis):
+        """The locked axis drawn through where the drag started, in its colour."""
+        import pyvista as pv
+
+        key = (axis, tuple(np.round(np.asarray(pos, float), 4)))
+        if key == self._lock_line_key:
+            return
+        self._lock_line_key = key
+        b = np.asarray(self._content_bounds(), float)
+        reach = max(float(np.max(b[1::2] - b[::2])), 10.0) * 2.0
+        u = np.array(AXIS_UNITS[axis])
+        p = np.asarray(pos, float)
+        self.plotter.add_mesh(pv.Line(p - u * reach, p + u * reach), color=LOCK_COLOURS[axis], line_width=2,
+                              name="axis_lock_line", pickable=False, reset_camera=False, lighting=False,
+                              render=False)
+
+    def _clear_lock_line(self):
+        if self._lock_line_key is not None:
+            self.plotter.remove_actor("axis_lock_line", render=False)
+            self._lock_line_key = None
+
+    # ------------------------------------------------------------------ Hide and Unhide
+    def _after_hiding(self, msg):
+        self._snap_cache = None
+        self.render_model()
+        self.render_stickers()
+        self._tree_timer.start()
+        self._sync_selected_building_box()
+        self._sync_model_box()
+        self.statusBar().showMessage(msg)
+        self.plotter.render()
+
+    def _hide(self, bids, mids, msg):
+        hb, hm = self._hidden_now()
+        bids, mids = set(bids) - hb, set(mids) - hm
+        if not bids and not mids:
+            self.statusBar().showMessage("Nothing to hide")
+            return 0
+        self.hidden_ids |= bids
+        self.hidden_models |= mids
+        self._hide_history.append((bids, mids))
+        self._set_selection(set(self._selected_building_ids()) - bids, set(self.selected_models) - mids)
+        self._after_hiding(msg.format(n=len(bids) + len(mids)))
+        return len(bids) + len(mids)
+
+    def hide_selection(self) -> int:
+        """Hide what is selected (SketchUp's Edit > Hide)."""
+        return self._hide(*self._selection(), "{n} hidden · Edit > Unhide > Last (or All) brings them back")
+
+    def hide_others(self) -> int:
+        """Hide everything that is not selected."""
+        bids, mids = self._selection()
+        if not bids and not mids:
+            self.statusBar().showMessage("Select what to keep first: Hide Others hides everything else")
+            return 0
+        prj = self.project
+        return self._hide({b.id for b in prj.buildings} - set(bids), {m.id for m in prj.models} - set(mids),
+                          "{n} others hidden · Edit > Unhide > All shows them again")
+
+    def unhide_last(self) -> int:
+        while self._hide_history:
+            bids, mids = self._hide_history.pop()
+            bids, mids = bids & self.hidden_ids, mids & self.hidden_models
+            if bids or mids:
+                self.hidden_ids -= bids
+                self.hidden_models -= mids
+                self._after_hiding(f"{len(bids) + len(mids)} shown again")
+                return len(bids) + len(mids)
+        self.statusBar().showMessage("Nothing hidden to show")
+        return 0
+
+    def unhide_all(self) -> int:
+        n = len(self.hidden_ids) + len(self.hidden_models)
+        self.hidden_ids.clear()
+        self.hidden_models.clear()
+        self._hide_history.clear()
+        self._after_hiding(f"{n} shown again" if n else "Nothing was hidden")
+        return n
+
+    def _hide_at(self, x, y) -> bool:
+        """Eraser with Shift: hide what is under the mouse (a group as a whole) instead of erasing it."""
+        hit = self._model_hit(x, y)
+        if hit is None or (hit.get("bid") is None and hit.get("mid") is None):
+            return False
+        kind, iid = ("model", hit["mid"]) if hit.get("mid") is not None else ("building", hit["bid"])
+        prj = self.project
+        gid = prj.pick_target(kind, iid, getattr(self, "edit_context", None)) if prj.groups else None
+        if gid is not None:
+            bids, mids = prj.group_items(gid)
+        else:
+            bids, mids = ({iid}, set()) if kind == "building" else (set(), {iid})
+        return bool(self._hide(bids, mids, "{n} hidden (Shift+Eraser) · Edit > Unhide brings it back"))
+
+    # ------------------------------------------------------------------ Flip Along
+    def flip_selection(self, axis) -> bool:
+        """Flip Along the red ("x") or green ("y") direction: the selection is mirrored in place about its middle."""
+        bids, mids = self._selection()
+        if not bids and not mids:
+            self.statusBar().showMessage("Select something to flip")
+            return False
+        lo, hi = self._selection_bounds(bids, mids)
+        cx, cy = (lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0
+        p1, p2 = ((cx, cy - 1.0), (cx, cy + 1.0)) if axis == "x" else ((cx - 1.0, cy), (cx + 1.0, cy))
+        try:
+            nb, nm = self.project.mirror_items(bids, mids, p1, p2, keep_original=False)
+        except ValueError as e:
+            self.statusBar().showMessage(str(e))
+            return False
+        self._after_model_change(select=list(nb))
+        self._set_selection(set(nb), set(nm))
+        self.statusBar().showMessage(f"Flipped along the {AXIS_WORDS[axis]} direction (Ctrl+Z to undo)")
+        return True
+
+    def _selection_bounds(self, bids, mids):
+        lo, hi = np.full(3, np.inf), np.full(3, -np.inf)
+        for i in bids:
+            b = self.project.building(i)
+            if b is None:
+                continue
+            x0, y0, x1, y1 = b.polygon.bounds
+            top = float(getattr(b, "top_z", None) or b.roof_z)
+            lo, hi = np.minimum(lo, (x0, y0, b.base_z)), np.maximum(hi, (x1, y1, top))
+        for i in mids:
+            m = self.project.model(i)
+            if m is None:
+                continue
+            a, c = m.bounds()
+            lo, hi = np.minimum(lo, a), np.maximum(hi, c)
+        return lo, hi
+
+    # ------------------------------------------------------------------ camera
+    def _main_camera(self):
+        return self.main_view.renderer.GetActiveCamera()
+
+    def standard_view(self, name):
+        """Camera > Standard Views: look at the whole model from the top, a side or above a corner. The main view
+        keeps its projection (parallel or perspective)."""
+        view = self.main_view
+        if view.kind != "3D":
+            view.kind = "3D"
+            self._build_view_bar()
+            self.render_plan()
+        d, up = STANDARD_VIEWS[name]
+        d = np.asarray(d, float) / np.linalg.norm(d)
+        b = np.asarray(self._content_bounds(), float)
+        c = (b[::2] + b[1::2]) / 2.0
+        size = max(float(np.max(b[1::2] - b[::2])), 1.0)
+        cam = self._main_camera()
+        cam.SetFocalPoint(*c)
+        cam.SetPosition(*(c + d * size * 3.0))
+        cam.SetViewUp(*up)
+        cam.SetParallelProjection(self.parallel_3d)
+        view.renderer.ResetCamera(*b)
+        view.renderer.ResetCameraClippingRange()
+        view.fitted = True
+        self.plotter.render()
+        self.statusBar().showMessage(f"{name} view")
+
+    def set_parallel_projection(self, on: bool):
+        """Camera > Parallel Projection (no perspective: lines stay parallel, sizes read true) or Perspective. The
+        view keeps showing the same part of the model."""
+        on = bool(on)
+        self.parallel_3d = on
+        (self.parallel_act if on else self.perspective_act).setChecked(True)
+        view = self.main_view
+        cam = self._main_camera()
+        if view.kind == "3D" and bool(cam.GetParallelProjection()) != on:
+            f, p = np.array(cam.GetFocalPoint()), np.array(cam.GetPosition())
+            dist = max(float(np.linalg.norm(p - f)), 1e-6)
+            half = math.tan(math.radians(cam.GetViewAngle()) / 2.0)
+            if on:
+                cam.SetParallelScale(max(dist * half, 1e-3))
+            else:
+                cam.SetPosition(*(f + (p - f) / dist * (cam.GetParallelScale() / max(half, 1e-6))))
+            cam.SetParallelProjection(on)
+            view.renderer.ResetCameraClippingRange()
+            self.plotter.render()
+        self.statusBar().showMessage("Parallel Projection: no perspective" if on else "Perspective")
+
+    def set_field_of_view(self, degrees: float) -> float:
+        deg = float(min(max(float(degrees), 1.0), 120.0))
+        cam = self._main_camera()
+        cam.SetViewAngle(deg)
+        self.main_view.renderer.ResetCameraClippingRange()
+        self.plotter.render()
+        self.statusBar().showMessage(f"Field of view {deg:g}°" + (" (it shows in Perspective)"
+                                                                   if cam.GetParallelProjection() else ""))
+        return deg
+
+    def ask_field_of_view(self):
+        cur = self._main_camera().GetViewAngle()
+        deg, ok = QtWidgets.QInputDialog.getDouble(self, "Field of View", "Degrees (SketchUp starts at 35°):",
+                                                   cur, 1.0, 120.0, 1)
+        if ok:
+            self.set_field_of_view(deg)
+
+    def zoom_selection(self) -> bool:
+        """Fill the main view with what is selected, looking the same way."""
+        bids, mids = self._selection()
+        if not bids and not mids:
+            self.statusBar().showMessage("Select something to zoom to")
+            return False
+        lo, hi = self._selection_bounds(bids, mids)
+        if not np.all(np.isfinite(lo)):
+            return False
+        pad = 0.08 * max(float(np.max(hi - lo)), 1.0)
+        ren = self.main_view.renderer
+        ren.ResetCamera(lo[0] - pad, hi[0] + pad, lo[1] - pad, hi[1] + pad, lo[2] - pad, hi[2] + pad)
+        ren.ResetCameraClippingRange()
+        self.plotter.render()
+        return True
+
+    # ---- Previous / Next: the camera's history (a move counts once the camera has rested for a moment)
+    def _camera_state(self):
+        cam = self._main_camera()
+
+        def r(v):
+            return tuple(round(float(a), 6) for a in v)
+        return (r(cam.GetPosition()), r(cam.GetFocalPoint()), r(cam.GetViewUp()), bool(cam.GetParallelProjection()),
+                round(float(cam.GetParallelScale()), 6), round(float(cam.GetViewAngle()), 6), self.main_view.kind)
+
+    def _camera_watch(self, *_):
+        state = self._camera_state()
+        if state != self._cam_seen:
+            self._cam_seen = state
+            self._cam_timer.start()
+
+    def _camera_settled(self):
+        state = self._cam_seen
+        if state is None or (self._cam_history and self._cam_history[self._cam_at] == state):
+            return
+        del self._cam_history[self._cam_at + 1:]
+        self._cam_history.append(state)
+        del self._cam_history[:-HISTORY_LIMIT]
+        self._cam_at = len(self._cam_history) - 1
+
+    def _go_to_view(self, step) -> bool:
+        if self._cam_timer.isActive():  # the view now counts, so Next comes back to it
+            self._cam_timer.stop()
+            self._camera_settled()
+        i = self._cam_at + step
+        if not 0 <= i < len(self._cam_history):
+            self.statusBar().showMessage("No earlier view" if step < 0 else "No later view")
+            return False
+        self._cam_at = i
+        pos, focal, up, parallel, scale, angle, kind = self._cam_history[i]
+        if kind != self.main_view.kind:
+            self.main_view.kind = kind
+            self._build_view_bar()
+            self.render_plan()
+        cam = self._main_camera()
+        cam.SetPosition(*pos)
+        cam.SetFocalPoint(*focal)
+        cam.SetViewUp(*up)
+        cam.SetParallelProjection(parallel)
+        cam.SetParallelScale(scale)
+        cam.SetViewAngle(angle)
+        self.main_view.renderer.ResetCameraClippingRange()
+        self._cam_seen = self._camera_state()
+        self.plotter.render()
+        return True
+
+    def previous_view(self) -> bool:
+        return self._go_to_view(-1)
+
+    def next_view(self) -> bool:
+        return self._go_to_view(1)
+
+    # ------------------------------------------------------------------ right-click menu
+    def _su_right_press(self, obj, _event):
+        self._right_press = obj.GetEventPosition()
+
+    def _su_right_release(self, obj, _event):
+        press, self._right_press = self._right_press, None
+        if press is None or getattr(self, "is_presenting", False) or self._drag is not None:
+            return
+        x, y = obj.GetEventPosition()
+        if abs(x - press[0]) + abs(y - press[1]) <= CLICK_PX:  # a click, not a pan
+            QtCore.QTimer.singleShot(0, lambda: self.show_view_menu(x, y))
+
+    def show_view_menu(self, x, y):
+        menu = self.view_menu_at(x, y)
+        menu.popup(self.plotter.interactor.mapToGlobal(self._display_to_qt(x, y)))
+        return menu
+
+    def view_menu_at(self, x, y) -> QtWidgets.QMenu:
+        """SketchUp's right-click menu for display point (x, y): what is under the mouse gets selected first."""
+        hit = self._model_hit(x, y)
+        bids, mids = self._selection()
+        if hit is not None and (hit.get("bid") is not None or hit.get("mid") is not None):
+            bid, mid = hit.get("bid"), hit.get("mid")
+            if mid is not None and mid not in mids:
+                self._set_selection(set(), set())
+                self._select_model(mid)
+            elif mid is None and bid not in bids:
+                self._clear_model_selection()
+                self._select_building(bid)
+            bids, mids = self._selection()
+            self.plotter.render()
+        menu = QtWidgets.QMenu(self)
+        if bids or mids:
+            menu.addAction("Erase", lambda: self.delete_items(*self._selection()))
+            menu.addAction(self.hide_act)
+            menu.addAction(self.hide_others_act)
+            menu.addSeparator()
+            for name in ("make_group_act", "make_component_act", "explode_act"):
+                act = getattr(self, name, None)
+                if act is not None and act.isEnabled():
+                    menu.addAction(act)
+            flip = menu.addMenu("Flip Along")
+            flip.addAction("Red Direction", lambda: self.flip_selection("x"))
+            flip.addAction("Green Direction", lambda: self.flip_selection("y"))
+            menu.addAction(self.zoom_selection_act)
+            menu.addSeparator()
+        if self.hidden_ids or self.hidden_models:
+            unhide = menu.addMenu("Unhide")
+            unhide.addAction(self.unhide_last_act)
+            unhide.addAction(self.unhide_all_act)
+        menu.addAction(self.select_all_act)
+        if bids or mids:
+            menu.addAction(self.select_none_act)
+        menu.addAction(self.zoom_extents_act)
+        menu.addMenu(self._standard_views_menu(menu))
+        menu.addAction(self.parallel_act)
+        menu.addAction(self.perspective_act)
+        return menu

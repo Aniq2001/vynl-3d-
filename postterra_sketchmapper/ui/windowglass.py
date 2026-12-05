@@ -148,6 +148,7 @@ class WindowGlass(QtCore.QObject):
                 elif isinstance(obj, QtWidgets.QWidget) and _W.isWindow(obj):
                     if isinstance(obj, QtWidgets.QDialog):
                         self._grow_margins(obj)
+                        self._festive(obj, True)
                     self._title_bar(obj)
             elif t == QEvent.Move:  # a tooltip shown again elsewhere moves while it shows: what is under it changed
                 if popup_kind(obj) == "tip" and _W.isVisible(obj):
@@ -155,6 +156,8 @@ class WindowGlass(QtCore.QObject):
                     _W.update(obj)
             elif popup_kind(obj):
                 self._popups.pop(_key(obj), None)
+            elif isinstance(obj, QtWidgets.QDialog) and _W.isWindow(obj):
+                self._festive(obj, False)
         except Exception:  # never let the look stop a window from working
             import traceback
 
@@ -162,6 +165,17 @@ class WindowGlass(QtCore.QObject):
         return False
 
     # ------------------------------------------------------------------ dialogs
+    def _festive(self, dlg: QtWidgets.QDialog, shown: bool) -> None:
+        """A shown dialog snows with the theme (ui/festive.py repaints it); a hidden one stops."""
+        from . import festive
+
+        clock = festive.clock()
+        if shown and _prop(dlg, "glass") not in ("none", "backdrop"):
+            clock.register(dlg)
+        else:
+            clock.unregister(dlg)
+        clock.sync()
+
     def _grow_margins(self, dlg: QtWidgets.QDialog) -> None:
         """Once, when the dialog has its layout: room for the colour field around the glass sheet."""
         if _prop(dlg, "glassMargins") or _prop(dlg, "glass") in ("none", "backdrop") or not _W.isWindow(dlg):
@@ -200,6 +214,9 @@ class WindowGlass(QtCore.QObject):
                 deep, lens = self.sheet_pictures(size)
                 rect = QtCore.QRectF(0, 0, size.width(), size.height()).adjusted(INSET, INSET, -INSET, -INSET)
                 paint_liquid_glass(p, rect, RADIUS, deep, lens, self.palette())
+                from . import festive
+
+                festive.paint_dialog(dlg, p, rect, RADIUS)  # snow and a snow cap, when the theme has them
         finally:
             p.end()
 

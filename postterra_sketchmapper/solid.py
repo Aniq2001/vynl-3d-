@@ -575,7 +575,7 @@ class Solid:
         first_side = len(faces)
         faces += [[[a, b, new[b], new[a]]] for a, b in side]
         raw = Solid(V, faces)
-        for g in set(stretch.values()):  # a wall pushed through the floor turns inside out
+        for g in set(stretch.values()) | (chosen if len(sel) > 1 else set()):  # pushed through: inside out
             if float(np.dot(raw.normal(g), normals[g])) < 0.5 or np.linalg.norm(_newell(V[faces[g][0]])) < 1e-9:
                 raise FaceError("Can't push that far: faces would pass through each other.")
         if len(sel) > 1:  # the ledge under a band of many facets is one ring face, not one strip a facet

@@ -1,0 +1,131 @@
+"""The start-up card: the app's logo drawing itself, shown while the 3D engine loads."""
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import pytest
+from PySide6 import QtTest, QtWidgets
+
+from postterra_sketchmapper.ui import motion, splash
+from postterra_sketchmapper.ui import theme as th
+from postterra_sketchmapper.ui.splash import MIN_SHOW_MS, StartCard, wants_card
+
+
+def test_the_card_module_loads_without_the_3d_libraries():
+    code = ("import sys; import postterra_sketchmapper.ui.splash; "
+            "print([m for m in ('vtk', 'pyvista', 'postterra_sketchmapper.gui') if m in sys.modules])")
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True).stdout.strip()
+    assert out == "[]"
+
+
+def test_no_card_for_the_selftest():
+    assert wants_card(["x", "--selftest", "a.png"]) is False
+    assert wants_card(["x"]) is True
+    assert wants_card(["x", "model.obj"]) is True
+
+
+@pytest.mark.parametrize("theme,fill", [("light", "#ffffff"), ("dark", "#1747e6"), ("contrast", "#000000")])
+def test_the_card_shows_the_logo_in_the_theme(qapp, theme, fill):
+    card = StartCard(theme, animate=False)
+    assert card.accessibleName() == "PostTerra SketchMapper" and card.title.isHidden()  # the logo says it
+    assert card.logo is not None and card.fill.name() == fill
+    card.close()
+
+
+def test_without_the_logo_files_the_card_names_the_app(qapp, monkeypatch):
+    monkeypatch.setattr(splash, "LOGOS", {"light": Path("missing.svg"), "dark": Path("missing.svg")})
+    card = StartCard("dark", animate=False)
+    assert card.logo is None and card.title.text() == "PostTerra SketchMapper" and not card.title.isHidden()
+    assert card.fill == th.qcolor(th.PALETTES["dark"]["glass_strong"])
+    card.close()
+
+
+def _ink(card, fx0, fy0, fx1, fy1):
+    """How many pixels in that part of the logo (fractions of its box) differ from the card's colour."""
+    img = card.grab().toImage()
+    r = splash.LOGO_RECT
+    dpr = img.devicePixelRatio()
+    bg = card.fill
+    count = 0
+    for y in range(int((r.top() + fy0 * r.height()) * dpr), int((r.top() + fy1 * r.height()) * dpr), 2):
+        for x in range(int((r.left() + fx0 * r.width()) * dpr), int((r.left() + fx1 * r.width()) * dpr), 2):
+            c = img.pixelColor(x, y)
+            if abs(c.red() - bg.red()) + abs(c.green() - bg.green()) + abs(c.blue() - bg.blue()) > 60:
+                count += 1
+    return count
+
+
+ARM = (0.03, 0.08, 0.17, 0.40)  # the arm's mount, top left
+BOX = (0.21, 0.62, 0.34, 0.88)  # the solid box, bottom of the drawing
+NAME = (0.46, 0.40, 0.96, 0.60)  # POSTTERRA SKETCHMAPPER
+
+
+def test_the_logo_draws_itself_arm_first_then_the_box_then_the_name(qapp):
+    card = StartCard("light", animate=False)
+    card.resize(splash.SIZE)
+    card.progress = 0.0
+    assert _ink(card, *ARM) == 0 and _ink(card, *BOX) == 0 and _ink(card, *NAME) == 0
+    card.progress = 0.2
+    assert _ink(card, *ARM) > 20 and _ink(card, *BOX) == 0 and _ink(card, *NAME) == 0
+    card.progress = 1.0
+    assert _ink(card, *ARM) > 20 and _ink(card, *BOX) > 200 and _ink(card, *NAME) > 200
+    card.close()
+
+
+def test_with_animations_off_the_logo_is_whole_at_once(qapp):
+    card = StartCard("light", animate=False)
+    assert card.progress == 1.0
+    card.close()
+
+
+def test_the_libraries_load_while_the_logo_draws(qapp, monkeypatch):
+    monkeypatch.setattr(motion, "_enabled", True)
+    monkeypatch.setattr(splash, "DRAW_MS", 250)
+    sys.modules.pop("colorsys", None)
+    card = StartCard("light", animate=True)
+    card.show_card()
+    clock = time.perf_counter()
+    card.preload(["colorsys", "no_such_module_here"])  # one that fails must not stop it
+    assert "colorsys" in sys.modules and card.progress == 1.0
+    assert time.perf_counter() - clock > 0.15  # it waited for the drawing
+    card.close()
+
+
+def test_without_animations_loading_does_not_wait(qapp):
+    card = StartCard("light", animate=False)
+    card.show_card()
+    clock = time.perf_counter()
+    card.preload(["json"])
+    assert time.perf_counter() - clock < 1.0
+    card.close()
+
+
+def test_with_animations_off_there_is_no_shine(qapp):
+    card = StartCard("light", animate=False)
+    card.show_card()
+    assert card.shine == -1 and not motion.is_running(card, b"shine")
+    card.close()
+
+
+def test_with_animations_on_the_shine_sweeps_once_the_logo_is_drawn(qapp, monkeypatch):
+    monkeypatch.setattr(motion, "_enabled", True)
+    monkeypatch.setattr(splash, "DRAW_MS", 120)
+    card = StartCard("light", animate=True)
+    card.show_card()
+    assert motion.is_running(card, b"progress") and not motion.is_running(card, b"shine")
+    QtTest.QTest.qWait(400)
+    assert card.progress == 1.0 and motion.is_running(card, b"shine")
+    card.close()
+
+
+def test_the_card_stays_up_at_least_the_minimum_time(qapp):
+    card = StartCard("light", animate=False)
+    card.show_card()
+    win = QtWidgets.QWidget()
+    win.show()
+    card.finish(win)
+    assert card.isVisible()
+    QtTest.QTest.qWait(MIN_SHOW_MS + 200)
+    assert not card.isVisible()
+    win.close()

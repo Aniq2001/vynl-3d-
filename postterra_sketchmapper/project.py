@@ -39,6 +39,7 @@ LAYER_PALETTE = [(231, 111, 81), (42, 157, 143), (233, 196, 106), (69, 123, 157)
                  (138, 106, 176), (106, 153, 78), (214, 110, 140), (96, 165, 205), (190, 140, 90)]
 MODEL_GAP = 2.0  # metres between the scene and a newly imported model
 STICKER_MODEL_GROW = 0.1  # a sticker belongs to a model when its centre is this close to the model's box
+MAX_EXPLODE_PARTS = 500  # Explode splits a model into at most this many models (more would slow the app)
 AUTO_SOURCE = "auto:"  # source of the ground and trees models that Auto 3D model makes (replaced on the next run)
 
 
@@ -117,6 +118,20 @@ class ModelObject:
     @property
     def triangles(self) -> int:
         return int(sum(len(p.faces) for p in self.parts))
+
+
+@dataclass
+class GeoImport:
+    """What Project.import_geo brought in, and where it put it."""
+
+    buildings: list
+    models: list
+    placed: str  # how it was placed, in words
+    distance_m: float | None = None  # how far its middle is from the middle of what the design had before
+    notes: list = field(default_factory=list)  # things the user should know (pictures left out, a coarser level)
+
+
+GEO_EXTS = (".slpk",)  # map files Project.import_geo reads (Google Earth and geodatabases: import_kmz, import_gdb)
 
 
 @dataclass
@@ -241,6 +256,19 @@ def _translation(dx, dy, dz=0.0) -> np.ndarray:
     a = np.eye(4)
     a[:3, 3] = (dx, dy, dz)
     return a
+
+
+def _nearest_box(point, models) -> int:
+    """The id of the model whose world box is nearest *point* (0 inside it); the smallest box wins a tie."""
+    c = np.asarray(point, float)[:3]
+    best = None
+    for m in models:
+        lo, hi = m.bounds()
+        gap = float(np.linalg.norm(np.maximum(lo - c, 0) + np.maximum(c - hi, 0)))
+        key = (round(gap, 6), float(np.prod(np.asarray(hi) - np.asarray(lo))))
+        if best is None or key < best[0]:
+            best = (key, m.id)
+    return best[1]
 
 
 def _rotation_z(angle_deg, origin) -> np.ndarray:
@@ -1013,6 +1041,42 @@ class Project(GroupOps):
         self.location_note, self.location_guess, self.location_offer = "", None, None
         return gdb_import.import_gdb(self, path, height)
 
+    def add_photo_ground(self, image_path, corners=None) -> ModelObject:
+        """Lay an aerial photo flat on the ground as a model (one undo step), just above the ground so the
+        buildings stand on it.
+
+        *corners* (upper left, upper right, lower right, lower left, in real-world X, Y as a world file gives
+        them) place it exactly. Without them it lies under the middle of the design, its longest side 1.3 x the
+        design's longest side (20 m in an empty scene), for the user to move, turn and scale into place."""
+        from .photo_ground import ground_part, load_photo
+
+        path = Path(image_path)
+        try:
+            image = load_photo(path)
+        except Exception as e:
+            raise ValueError(f"Could not read the photo {path.name}: {e}") from e
+        h, w = image.shape[:2]
+        if corners is not None:
+            local = np.asarray(corners, float)[:, :2] - np.asarray(self.offset, float)[:2]
+        else:
+            sb = self.scene_bounds()
+            if sb is None:
+                centre, longest = np.zeros(2), 20.0
+            else:
+                lo, hi = (np.asarray(v, float) for v in sb)
+                centre, longest = (lo[:2] + hi[:2]) / 2, 1.3 * float(max(hi[:2] - lo[:2]))
+                longest = longest if longest > 0 else 20.0
+            sx, sy = (longest, longest * h / w) if w >= h else (longest * w / h, longest)
+            local = centre + np.array([[-sx, sy], [sx, sy], [sx, -sy], [-sx, -sy]]) / 2
+        middle = local.mean(axis=0)
+        z = self.ground_z() + 0.005
+        self.checkpoint()
+        m = ModelObject(id=self._next_model_id(), name=self._unique_model_name(path.stem),
+                        parts=[ground_part(image, local - middle)], matrix=_translation(middle[0], middle[1], z),
+                        layer=self.current_layer, source=str(path.resolve()))
+        self.models.append(m)
+        return m
+
     def import_dxf(self, drawing, layers=None, unit_scale: float | None = None, height: float = 6.0,
                    min_area: float = 1.0) -> list[Building]:
         """Closed outlines of an AutoCAD drawing become buildings (one undo step). See dxf_import for which outlines.
@@ -1067,6 +1131,159 @@ class Project(GroupOps):
         geodetect.place_drawing(self, drawing.path)
         return new
 
+    # ------------------------------------------------------------------ ArcGIS scene layer packages (SLPK)
+    def read_geo(self, path) -> dict:
+        """import_geo's slow half, reading the file: safe on a helper thread, as it changes nothing."""
+        return self._read_geo(Path(path))
+
+    def import_geo(self, path, height: float = 6.0, content: dict | None = None) -> GeoImport:
+        """Bring in an Esri Scene Layer Package (.slpk) at its real place (one undo step): its 3D mesh becomes a
+        model on the current layer. A design with no place on Earth yet takes the package's middle as its place. A
+        design with a place gets it where it really is, however far that is (GeoImport.distance_m says how far).
+        *content*: what read_geo already read (the window reads on a helper thread, then places here). Google Earth
+        files and geodatabases come in through import_kmz and import_gdb."""
+        path = Path(path)
+        h0 = _num(height, "height")
+        if h0 <= 0:
+            raise ValueError("The height must be more than 0.")
+        got = content if content is not None else self.read_geo(path)
+        if not (got["outlines"] or got["surfaces"] or got["placed"]):
+            raise ValueError(f"{path.name} has no models to bring in.")
+        crs = got["crs"]
+        system = None
+        if crs is not None:
+            from .geo import _pyproj
+
+            try:
+                system = _pyproj().CRS.from_user_input(crs)
+            except Exception as e:
+                raise ValueError(f"{path.name} uses a coordinate system that isn't known here ({crs}).") from e
+        before = self.scene_bounds()
+        real = [np.asarray(rings[0], float)[:, :2] for _n, rings, *_x in got["outlines"]]
+        real += [np.asarray(p.vertices, float)[:, :2] for _n, parts, _s in got["surfaces"] for p in parts]
+        lo, hi = np.vstack(real).min(axis=0), np.vstack(real).max(axis=0)
+        cx, cy = float(lo[0] + hi[0]) / 2, float(lo[1] + hi[1]) / 2
+        self.checkpoint()
+        place = (replace(self.location), np.array(self.offset, float), self.earth_dz)  # not part of undo
+        try:
+            return self._place_geo(got, system, crs, (cx, cy), before, h0)
+        except Exception:
+            self._restore(self._undo.pop())  # nothing half done
+            self.location, self.offset, self.earth_dz = place
+            raise
+
+    def _place_geo(self, got: dict, system, crs, centre, before, h0: float) -> GeoImport:
+        """import_geo's second half: the design's place, then the buildings and models in it."""
+        cx, cy = centre
+        if crs is None:
+            placed = "as drawn (the file has no coordinate system)"
+            if not self.location.is_set and not np.any(self.offset):
+                self.offset = np.array([round(cx), round(cy), 0.0]) if max(abs(cx), abs(cy)) > 1000 else np.zeros(3)
+        elif not self.location.is_set:
+            from .geo import _pyproj
+
+            pyproj = _pyproj()
+            if system.is_geographic:
+                lon, lat = (cx, cy) if system.to_epsg() == 4326 else pyproj.Transformer.from_crs(
+                    system, pyproj.CRS.from_epsg(4326), always_xy=True).transform(cx, cy)
+                self.set_location(lat=lat, lon=lon, elevation=min(got["heights"], default=0.0))
+            else:
+                self.set_location(epsg=system.to_epsg() or int(str(crs).split(":")[-1]))
+                if not np.any(self.offset):  # keep an offset a scan or drawing in real coordinates already set
+                    zs = [b for _n, _r, b, *_x in got["outlines"] if b is not None]
+                    zs += [float(np.asarray(p.vertices)[:, 2].min()) for _n, parts, _s in got["surfaces"] for p in parts]
+                    self.offset = np.array([round(cx), round(cy), min(zs, default=0.0)]) \
+                        if max(abs(cx), abs(cy)) > 1000 else np.array([0.0, 0.0, min(zs, default=0.0)])
+            placed = f"set the design's place from the file ({self.location.describe()})"
+        else:
+            placed = f"at its real place ({self.location.describe()})"
+        frame = None
+        if crs is None:
+            shift = np.asarray(self.offset, float)
+
+            def to_local(p):
+                return np.asarray(p, float) - shift
+        else:
+            frame = self.geo_frame()
+
+            def to_local(p):
+                return frame.to_local(p, crs)
+
+        buildings = self._geo_buildings(got["outlines"], to_local, h0)
+        models = []
+        for name, parts, source in got["surfaces"]:
+            local = [replace(p, vertices=to_local(p.vertices)) for p in parts]
+            models.append(self._add_geo_model(name, local, source))
+        distance = None
+        if before is not None:
+            now = [np.asarray(b.polygon.bounds, float).reshape(2, 2) for b in buildings]
+            now += [np.vstack([m.bounds()[0][:2], m.bounds()[1][:2]]) for m in models]
+            if now:
+                allp = np.vstack(now)
+                was = (np.asarray(before[0], float)[:2] + np.asarray(before[1], float)[:2]) / 2
+                distance = float(np.linalg.norm((allp.min(axis=0) + allp.max(axis=0)) / 2 - was))
+        return GeoImport(buildings, models, placed, distance, list(got["notes"]))
+
+    def _read_geo(self, path: Path) -> dict:
+        """The package's contents in its own real-world coordinates (system *crs*): outlines [(name, rings (N, 3),
+        base, roof, height, top above the ground)] (none in a package), surfaces [(name, MeshParts, source)], placed
+        [] (kept for the shape import_geo reads), heights (real heights above sea level that set a new design's
+        ground), notes."""
+        if path.suffix.lower() != ".slpk":
+            raise ValueError(f"{path.name} is not a scene layer package (.slpk).")
+        from .slpk_import import read_slpk
+
+        data = read_slpk(path)
+        source = str(path.resolve())
+        got = {"crs": f"EPSG:{data.wkid}", "outlines": [], "surfaces": [(path.stem, data.parts, source)], "placed": [],
+               "heights": [min(float(np.asarray(p.vertices)[:, 2].min()) for p in data.parts)],
+               "notes": list(data.notes), "kind": "slpk", "had_models": True}
+        return got
+
+    def _geo_buildings(self, outlines, to_local, h0: float) -> list:
+        """Buildings from real-world outlines (see _read_geo), on the current layer."""
+        next_id = max((b.id for b in self.buildings), default=0) + 1
+        new = []
+        for name, rings, base_real, roof_real, height, top in outlines:
+            local = [to_local(np.asarray(r, float)) for r in rings]
+            try:
+                shape = shapely.make_valid(shapely.Polygon(local[0][:, :2], [r[:, :2] for r in local[1:]]))
+            except Exception:
+                continue
+            corner = [float(v) for v in np.asarray(rings[0], float)[0, :2]]  # real heights turn to local ones here
+            for poly in shapely.get_parts(shape):
+                if poly.geom_type != "Polygon" or poly.area < 0.01:
+                    continue
+                c = poly.representative_point()
+                base = (float(to_local([[*corner, base_real]])[0, 2]) if base_real is not None
+                        else self.ground_z((c.x, c.y)))
+                if roof_real is not None:
+                    roof = float(to_local([[*corner, roof_real]])[0, 2])
+                else:
+                    roof = base + float(top or height or h0)
+                if roof <= base + 0.01:
+                    roof = base + float(height or h0)
+                new.append(Building(polygon=orient(poly, 1.0), base_z=base, roof_z=roof, id=next_id,
+                                    name=str(name or ""), layer=self.current_layer))
+                next_id += 1
+        if new:
+            self.buildings.extend(new)
+            self._rebuild()
+        return new
+
+    def _add_geo_model(self, name: str, parts: list, source: str, matrix=None) -> ModelObject:
+        """A model from parts in the design's coordinates: moved so the middle of its base is its own origin."""
+        allv = np.vstack([np.asarray(p.vertices, float) for p in parts])
+        lo, hi = allv.min(axis=0), allv.max(axis=0)
+        base = np.array([(lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2, lo[2]])
+        local = [replace(p, vertices=np.asarray(p.vertices, float) - base, faces=np.asarray(p.faces, np.int64),
+                         name=p.name or f"part{i}") for i, p in enumerate(parts)]
+        place = _translation(*base) if matrix is None else np.asarray(matrix, float) @ _translation(*base)
+        m = ModelObject(id=self._next_model_id(), name=self._unique_model_name(name), parts=local, matrix=place,
+                        layer=self.current_layer, source=source)
+        self.models.append(m)
+        return m
+
     def remove_models(self, ids):
         """Delete models and the stickers on them (one undo step); models on locked layers stay.
         Like remove_buildings, no ids (or unknown ones) is not an error: nothing happens."""
@@ -1081,6 +1298,45 @@ class Project(GroupOps):
         if any(self.definition(g.definition) is not None and self.definition(g.definition).cut_opening
                for g in self.groups) and self.building_mesh is not None:
             self._rebuild()
+
+    def explode_model(self, mid) -> list:
+        """Take an imported model apart (one undo step): each part becomes a model of its own, in the same place,
+        on the same layer and in the group the model was in; stickers go to the part they sit on. Returns the new
+        model ids, in the order of the parts."""
+        m = self.model(int(mid))
+        if m is None:
+            raise ValueError("That model is not in the design any more.")
+        if m.id in self.locked_items()[1]:
+            raise ValueError(f"'{m.name}' is locked (its layer or group): unlock it first.")
+        parts = [p for p in m.parts if len(p.faces)]
+        if len(parts) < 2:
+            raise ValueError(f"'{m.name}' is one piece already: there is nothing to explode.")
+        if len(parts) > MAX_EXPLODE_PARTS:
+            raise ValueError(f"'{m.name}' has {len(parts):,} parts: exploding more than {MAX_EXPLODE_PARTS:,} at "
+                             "once would make the app slow.")
+        self.checkpoint()
+        owner = self.group(self.owner_of("model", m.id))
+        next_id = self._next_model_id()  # new ids: a part never takes the exploded model's id
+        self.models = [x for x in self.models if x is not m]
+        new = []
+        for i, p in enumerate(parts):
+            v = np.asarray(p.vertices, float)
+            lo, hi = v.min(axis=0), v.max(axis=0)
+            base = np.array([(lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2, lo[2]])
+            label = p.name.strip() if p.name and p.name.strip() else f"part {i + 1}"
+            x = ModelObject(id=next_id + i, name=self._unique_model_name(f"{m.name} - {label}"),
+                            parts=[replace(p, vertices=v - base)], matrix=m.matrix @ _translation(*base),
+                            layer=m.layer, source=m.source, color=m.color)
+            self.models.append(x)
+            new.append(x)
+        if owner is not None:
+            owner.models = [i for i in owner.models if i != m.id] + [x.id for x in new]
+        moved = {i for i, st in enumerate(self.stickers) if st.model_id == m.id}
+        for i in moved:
+            self.stickers[i].model_id = _nearest_box(self.stickers[i].center, new)
+        self._tidy_groups()
+        self._refresh_stickers(only=moved)
+        return [x.id for x in new]
 
     def remove_items(self, bids, mids):
         """Erase buildings and models together, with their stickers (one undo step). Things on locked layers stay."""
@@ -1781,20 +2037,21 @@ class Project(GroupOps):
     def set_location(self, epsg=None, lat=None, lon=None, elevation: float = 0.0, north: float = 0.0):
         """Where the design is on Earth: by its coordinate system (EPSG code of the real-world coordinates) or by
         the latitude / longitude of the drawing's origin, turned so its +Y points *north* degrees clockwise from
-        true north. Checked before it is kept."""
+        true north. Checked before it is kept. Not an undo step: undo never moves the design on the map."""
         from .geo import check_epsg, check_lat_lon, norm_north
 
         old = self.location
         if epsg is not None and str(epsg).strip():
-            self.location = Location(epsg=check_epsg(epsg))
+            loc = Location(epsg=check_epsg(epsg))
         else:
             lat, lon = check_lat_lon(lat, lon)
-            self.location = Location(lat=lat, lon=lon, elevation=float(elevation), north=norm_north(north or 0.0))
+            loc = Location(lat=lat, lon=lon, elevation=float(elevation), north=norm_north(north or 0.0))
+        self.location = loc
         new = self.location
         if self.earth_dz is not None:  # Earth-centred models placed before and after still meet
             same_kind = (old.epsg is None) == (new.epsg is None) and old.is_set
-            self.earth_dz = self.earth_dz + (new.elevation - old.elevation) if same_kind and new.epsg is None \
-                else (self.earth_dz if same_kind and old.epsg == new.epsg else None)
+            self.earth_dz = (self.earth_dz + (new.elevation - old.elevation) if same_kind and new.epsg is None
+                             else (self.earth_dz if same_kind and old.epsg == new.epsg else None))
         return self.location
 
     def geo_frame(self) -> GeoFrame:

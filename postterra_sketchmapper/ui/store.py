@@ -78,13 +78,17 @@ def app_data_dir() -> Path:
     return path
 
 
+THEMES = ("light", "dark", "contrast")  # as ui.theme.THEMES (not imported here: this module stays Qt-core only)
+
+
 def theme() -> str:
-    return "dark" if settings().value("theme", "light") == "dark" else "light"
+    value = settings().value("theme", "light")
+    return value if value in THEMES else "light"
 
 
 def set_theme(name: str) -> None:
     s = settings()
-    s.setValue("theme", "dark" if name == "dark" else "light")
+    s.setValue("theme", name if name in THEMES else "light")
     s.sync()
 
 
@@ -101,6 +105,39 @@ def motion() -> bool:
 def set_motion(on: bool) -> None:
     s = settings()
     s.setValue("motion", bool(on))
+    s.sync()
+
+
+def sounds() -> bool:
+    """The app's small sounds (a tick on snaps, a chime after long jobs, a tone on errors): off until switched on."""
+    return str(settings().value("sounds", False)).lower() in ("true", "1")
+
+
+def set_sounds(on: bool) -> None:
+    s = settings()
+    s.setValue("sounds", bool(on))
+    s.sync()
+
+
+def arch_plan() -> bool:
+    """The Plan view's architectural look (hatching, dimension lines, striped scale bar): on until switched off."""
+    return str(settings().value("arch_plan", True)).lower() in ("true", "1")
+
+
+def set_arch_plan(on: bool) -> None:
+    s = settings()
+    s.setValue("arch_plan", bool(on))
+    s.sync()
+
+
+def map_on() -> bool:
+    """The street map under a design that has a Location (Show > Map under the design): on until switched off."""
+    return str(settings().value("map_on", True)).lower() in ("true", "1")
+
+
+def set_map_on(on: bool) -> None:
+    s = settings()
+    s.setValue("map_on", bool(on))
     s.sync()
 
 
@@ -145,6 +182,37 @@ def set_panel_layout(left: bool, right: bool, left_width: int, right_width: int)
     s.setValue("panels/right_open", bool(right))
     s.setValue("panels/left_width", int(left_width))
     s.setValue("panels/right_width", int(right_width))
+    s.sync()
+
+
+EXPORT_DEFAULT = {"kinds": [".obj"], "folder": "", "zip_gdb": True, "real_coords": False}
+
+
+def export_choice() -> dict:
+    """What the Export window was last set to: the ticked formats, the folder, the zip and coordinates options."""
+    import json
+
+    try:
+        saved = json.loads(str(settings().value("export/choice", "{}")))
+    except (TypeError, ValueError):
+        saved = {}
+    out = dict(EXPORT_DEFAULT)
+    if isinstance(saved, dict):
+        if isinstance(saved.get("kinds"), list):
+            out["kinds"] = [str(k) for k in saved["kinds"]]
+        out["folder"] = str(saved.get("folder", out["folder"]) or "")
+        out["zip_gdb"] = bool(saved.get("zip_gdb", out["zip_gdb"]))
+        out["real_coords"] = bool(saved.get("real_coords", out["real_coords"]))
+    return out
+
+
+def set_export_choice(choice: dict) -> None:
+    """Keep the Export window's choice (the file name is not kept: each design has its own)."""
+    import json
+
+    keep = {k: choice[k] for k in EXPORT_DEFAULT if k in choice}
+    s = settings()
+    s.setValue("export/choice", json.dumps(keep))
     s.sync()
 
 

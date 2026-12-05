@@ -437,11 +437,23 @@ class TrayPanels:
             e = np.asarray(hi) - np.asarray(lo)
             form.addRow("Size", QtWidgets.QLabel(f"{e[0]:.2f} × {e[1]:.2f} × {e[2]:.2f} m"))
             form.addRow("Triangles", QtWidgets.QLabel(f"{m.triangles:,}"))
+            pieces = sum(1 for p in m.parts if len(p.faces))
+            if pieces > 1:
+                form.addRow("Parts", QtWidgets.QLabel(f"{pieces:,}"))
             if m.source:
                 src = QtWidgets.QLabel(Path(m.source).name)
                 src.setToolTip(m.source)
                 form.addRow("From", src)
             self._entity_hidden_row(form, bids, mids)
+            if pieces > 1:
+                explode = QtWidgets.QPushButton("Explode")
+                explode.setToolTip("Make each part a model of its own, in the same place (Ctrl+Shift+G)")
+                explode.setEnabled(m.id not in prj.locked_items()[1])
+                explode.clicked.connect(self.explode_selected)
+                row = QtWidgets.QHBoxLayout()
+                row.addWidget(explode)
+                row.addStretch(1)
+                box.addLayout(row)
         else:
             title.setText(f"{len(bids) + len(mids)} entities")
             form.addRow("Buildings", QtWidgets.QLabel(str(len(bids))))
@@ -845,7 +857,7 @@ class TrayPanels:
         v = QtWidgets.QVBoxLayout(g)
         v.addWidget(_mirror_check(QtWidgets.QCheckBox("Edges"), self.show_outlines))
         dark = QtWidgets.QCheckBox("Dark background")
-        dark.setChecked(self.theme_name == "dark")
+        dark.setChecked(self.theme_name != "light")
         dark.toggled.connect(lambda on: self.set_theme("dark" if on else "light"))
         v.addWidget(dark)
         self.style_dark = dark
@@ -858,7 +870,7 @@ class TrayPanels:
                 b.setChecked(key == self.face_style)
                 b.blockSignals(False)
         self.style_dark.blockSignals(True)
-        self.style_dark.setChecked(self.theme_name == "dark")
+        self.style_dark.setChecked(self.theme_name != "light")
         self.style_dark.blockSignals(False)
 
     # ------------------------------------------------------------------ Tags

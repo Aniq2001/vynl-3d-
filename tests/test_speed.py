@@ -71,3 +71,12 @@ def test_the_window_starts_without_scipy_or_all_of_vtk():
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=120)
     assert out.returncode == 0, out.stderr
     assert out.stdout.strip().splitlines()[-1] == "[]", "these load only when a scan is processed"
+
+
+def test_the_material_presets_are_made_without_scipy():
+    # the tray draws a thumbnail of every preset when the window opens: scipy alone would add about 20 MB
+    code = ("import sys, postterra_sketchmapper.texturing as t; [t.preset_texture(n) for n in t.PRESETS]; "
+            "print('scipy' in sys.modules)")
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=120)
+    assert out.returncode == 0, out.stderr
+    assert out.stdout.strip().splitlines()[-1] == "False"

@@ -403,3 +403,21 @@ def test_see_through_zero_hides_the_picture(qapp):
 def test_roundness_zero_paints_square_corners(qapp):
     assert _paint(replace(ap.preset("light"), roundness=0.0)).pixelColor(1, 1).alpha() > 200
     assert _paint(ap.preset("light")).pixelColor(1, 1).alpha() == 0
+
+
+def test_switching_the_glass_off_drops_the_old_pictures_so_the_cards_turn_solid(qapp):
+    # high contrast switches the glass off: a picture read under the light theme must not stay painted under the
+    # white text of high contrast
+    host = _host(400, 200)
+    card = _child(host, QtCore.QRect(10, 10, 120, 180))
+    backdrop = glass.GlassBackdrop(type("P", (), {"ren_win": _FakeRenderWindow()})(), host,
+                                   lambda: theme.PALETTES["light"])
+    backdrop.attach(card, 22, blur_radius=26, style="liquid")
+    backdrop.max_fps = 1e9  # read at every render here (the shared rate has its own test)
+    backdrop._after_render()
+    assert backdrop.pictures(card)[0] is not None
+    backdrop.enabled = False
+    assert backdrop.pictures(card) == (None, None)
+    backdrop.enabled = True
+    backdrop._after_render()
+    assert backdrop.pictures(card)[0] is not None  # back on: it reads the view again

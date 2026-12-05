@@ -911,6 +911,8 @@ class MapTools:
         self._refresh_location_label()
         self._sun_follows_location()
         self.cmd_bar.log(f"Location: {loc.describe()}")
+        if hasattr(self, "map_follow"):
+            self.map_follow(now=True)  # the satellite map comes under the design straight away
         return loc
 
     def ask_location(self) -> bool:

@@ -206,6 +206,20 @@ class GeoFrame:
         x, y = self._from_wgs84.transform(np.asarray(lon, float), np.asarray(lat, float))
         return unturn_xy(np.asarray(x) - self._shift[0], np.asarray(y) - self._shift[1], self._north)
 
+    def to_local(self, xyz, crs="EPSG:4326") -> np.ndarray:
+        """The inverse of ``lonlat`` (for *crs* EPSG:4326: longitude, latitude, height) and ``projected`` (for another
+        *crs*): (N, 3) real-world coordinates in *crs* back to the design's local metres. Heights above sea level come
+        back as height minus the same shift that ``lonlat`` adds."""
+        p = np.atleast_2d(np.asarray(xyz, float))
+        key = str(crs)
+        cache = self.__dict__.setdefault("_from_crs", {})
+        if key not in cache:
+            pyproj = _pyproj()
+            cache[key] = pyproj.Transformer.from_crs(pyproj.CRS.from_user_input(crs), self._src, always_xy=True)
+        x, y = cache[key].transform(p[:, 0], p[:, 1])
+        e, n = unturn_xy(np.asarray(x, float) - self._shift[0], np.asarray(y, float) - self._shift[1], self._north)
+        return np.column_stack([e, n, p[:, 2] - self._z_shift])
+
     def north_azimuth(self, xy) -> float:
         """Which way the drawing's +Y points, in degrees clockwise from true north, near *xy*."""
         x, y = float(xy[0]), float(xy[1])

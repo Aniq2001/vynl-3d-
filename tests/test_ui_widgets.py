@@ -350,18 +350,18 @@ def test_present_bar_controls_send_their_signals(qapp):
     ov = PresentOverlay(host, view, sun_range=(16, 80))
     got = []
     ov.turnToggled.connect(lambda on: got.append(("turn", on)))
-    ov.beforeToggled.connect(lambda on: got.append(("before", on)))
+    ov.lookChanged.connect(lambda look: got.append(("look", look)))
     ov.sunChanged.connect(lambda v: got.append(("sun", v)))
     ov.saveClicked.connect(lambda: got.append("save"))
     ov.fullClicked.connect(lambda: got.append("full"))
     bar = ov.bar
-    assert bar.before_after.index() == 1  # After
+    assert bar.before_after.index() == 2  # After
     bar.turn_btn.click()
     bar.before_after._buttons[0].click()
     bar.sun_slider.setValue(60)
     bar.save_btn.click()
     ov.full_btn.click()
-    assert got == [("turn", True), ("before", True), ("sun", 60), "save", "full"]
+    assert got == [("turn", True), ("look", "before"), ("sun", 60), "save", "full"]
     assert bar.sun_label.text() == "15:00"
     ov.set_sun(57)
     assert bar.sun_slider.value() == 57 and bar.sun_label.text() == "14:15" and got[-1] == "full"  # silent
@@ -385,3 +385,19 @@ def test_rail_icon_size(qapp):
     rail = ToolRail([QtGui.QAction("A")])
     rail.set_icon_size("large")
     assert rail.buttons()[0].iconSize().width() == 24
+
+
+def test_present_offers_before_compare_after(qapp):
+    host = QtWidgets.QWidget()
+    view = QtWidgets.QWidget(host)
+    ov = PresentOverlay(host, view, sun_range=(16, 80))
+    bar = ov.bar
+    assert [b.text() for b in bar.before_after._buttons] == ["Before", "Compare", "After"]
+    got = []
+    ov.lookChanged.connect(got.append)
+    bar.before_after._buttons[1].click()
+    assert got == ["compare"]
+    ov.set_look("before")
+    assert bar.before_after.index() == 0 and got == ["compare"]  # silent: the window already knows
+    ov.set_look("after")
+    assert bar.before_after.index() == 2

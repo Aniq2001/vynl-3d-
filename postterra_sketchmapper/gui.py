@@ -11,6 +11,7 @@ import math
 import sys
 import tempfile
 import textwrap
+import time
 import traceback
 from pathlib import Path
 
@@ -32,7 +33,7 @@ from .outlines import ROOF, WALL, OutlineParams, triangulate_polygon
 from .project import Project
 from .handles import resize_from_point, rotation_from_point, sticker_handles
 from .library import StickerLibrary
-from .plan import plan_geometry, scale_bar_length
+from .plan import hatch_lines, north_arrow, plan_geometry, scale_bar_blocks, scale_bar_length
 from .steps import STEPS, buildings_summary, done_steps
 from .texturing import PRESETS, load_image, preset_texture, text_image
 from .ui import appearance, festive, floatpanel, motion, store
@@ -49,6 +50,7 @@ from .ui.wallbar import WallBar
 from .ui.cadtools import CadTools, export_formats, model_exts, model_filter
 from .ui.components import FADED_OPACITY, ComponentTools
 from .ui.tray import TrayPanels
+from .ui.maplayer import MAP_NAME, MapLayer
 from .ui.maptools import MAP_FORMATS, MapTools
 from .ui.mappaint import MAP_MATERIALS, MapPaintTools
 from .ui.sketchup_extras import SketchUpExtras, parse_array
@@ -61,6 +63,9 @@ from .ui.navigation import CAMERA_MODES, NavigationTools
 from .ui.glass import GlassBackdrop, ViewCorners
 from .ui.floatpanel import RADIUS as PANEL_RADIUS, FloatPanel, place_panels
 from .ui.viewchip import ViewChip
+from .ui.sounds import Sounds
+from .ui.compare import CompareHandle, CompareSplit
+from .ui.lod import BIG_MODEL_TRIS, LIGHT_POINTS, LevelOfDetail, light_mesh, light_points
 from .ui.present import PresentOverlay, present_subtitle
 from .ui.widgets import Fold, HintCard, OkCard, card, elide
 from .walls import ROOF as ON_ROOF
@@ -77,12 +82,13 @@ SCAN_EXTS = set(POINT_EXTS)  # point clouds (and CloudCompare / Cloud Mapper .bi
 _SCAN_GLOBS = " ".join(f"*{e}" for e in sorted(SCAN_EXTS))
 DRAWING_EXTS = {".dxf"}  # AutoCAD drawings: their closed outlines are imported as buildings
 EARTH_EXTS = {".kmz", ".kml"}  # Google Earth: models at their place, outlines as buildings, a pin as the place
-_ALL_GLOBS = " ".join(["*.ptsm", "*.vynl", _SCAN_GLOBS, "*.dxf", "*.kmz", "*.kml", "*.gdbtable", "gdb"]
+SLPK_EXTS = {".slpk"}  # ArcGIS scene layer packages: textured 3D models at their place
+_ALL_GLOBS = " ".join(["*.ptsm", "*.vynl", _SCAN_GLOBS, "*.dxf", "*.kmz", "*.kml", "*.slpk", "*.gdbtable", "gdb"]
                       + [f"*{e}" for e in sorted(MODEL_EXTS)])
 # the Open dialog: projects, scans, drawings and 3D models (both imported into the scene)
 OPEN_FILTER = (f"Everything it opens ({_ALL_GLOBS});;PostTerra SketchMapper project (*.ptsm *.vynl);;"
                f"Scans: LAS, LAZ, BIN, XYZ, PTS ({_SCAN_GLOBS});;AutoCAD drawings (*.dxf);;"
-               "Google Earth (*.kmz *.kml);;"
+               "Google Earth (*.kmz *.kml);;ArcGIS scene layer package (*.slpk);;"
                "Esri File Geodatabase: any file in the .gdb folder, or a .zip (*.gdbtable *.gdbtablx gdb *.zip);;"
                + model_filter())
 SCAN_FILTER = (f"Scans and meshes ({_SCAN_GLOBS} {' '.join(f'*{e}' for e in sorted(MODEL_EXTS))});;"
@@ -173,6 +179,7 @@ class _View:
         self.renderer, self.kind, self.fitted = renderer, kind, False
         self.own_props = []  # drawn only in this view (the plan drawing); never copied from or to other views
         self.overlay = None  # the plan's north arrow and scale bar, kept up to date before every frame
+        self.drawn_mpp = None  # metres per pixel when the architectural plan was last drawn (hatching follows zoom)
 
 
 DRAG_TOOLS = {"move", "pushpull", "movebld", "rotatebld", "scalebld", "section", "curve"}
@@ -391,9 +398,8 @@ class TextStickerDialog(QtWidgets.QDialog):
 
 
 # =========================================================================== main window
-class MainWindow(ComponentTools, NavigationTools, SketchUpExtras, TrayPanels, SketchTools, CadTools, MapTools, MapPaintTools,
-                 FaceTools,
-                 FacadeTools, KhubaibTools, DesignTools, QtWidgets.QMainWindow):
+class MainWindow(ComponentTools, NavigationTools, SketchUpExtras, TrayPanels, SketchTools, CadTools, MapTools, MapLayer,
+                 MapPaintTools, FaceTools, FacadeTools, KhubaibTools, DesignTools, QtWidgets.QMainWindow):
     def paintEvent(self, e):
         """The soft colour backdrop that the glass panels let through."""
         p = QtGui.QPainter(self)
@@ -410,6 +416,10 @@ class MainWindow(ComponentTools, NavigationTools, SketchUpExtras, TrayPanels, Sk
         self.setAcceptDrops(True)
         self.project = Project()
         self.synchronous = False  # run "background" work inline (self-test)
+        self.sounds = Sounds(self)  # off until View > Sounds is ticked
+        self.arch_plan = store.arch_plan()  # the Plan view's architectural look (Show > Architectural plan)
+        # zooming the plan far in or out draws the hatching and dimension lines again, at the new scale
+        self._replan = QtCore.QTimer(self, singleShot=True, interval=150, timeout=self._redraw_plan)
         self._tasks = []
         self.click_mode = "select"
         self._press_pos = None
@@ -434,7 +444,7 @@ class MainWindow(ComponentTools, NavigationTools, SketchUpExtras, TrayPanels, Sk
         self._custom_texture = None
         self._sticker_timer = QtCore.QTimer(self, singleShot=True, interval=150, timeout=self._apply_sticker_edits)
         self._start_theme = appearance.load_active()  # the theme the app was left in (ui/appearance.py)
-        self.theme_name = self._start_theme.base
+        self.theme_name = "contrast" if th.is_contrast(self._start_theme) else self._start_theme.base
         self.view_style = th.view_style(self.theme_name)
         self._step_key = None  # what the step bar shows now (redrawn only when it changes)
         self.step_hints = {}  # step index -> HintCard on that step's page
@@ -463,8 +473,10 @@ class MainWindow(ComponentTools, NavigationTools, SketchUpExtras, TrayPanels, Sk
         self.view_bar_layout.setContentsMargins(0, 0, 0, 0)
         self.view_bar_layout.setSpacing(2)
         lay.addWidget(self.view_bar)
-        # 4x multisampling: edges look the same as 8x on today's sharp screens, at about two thirds of the GPU time
-        self.plotter = QtInteractor(central, multi_samples=4)
+        # no multisampling: FXAA smooths the edges (see _setup_plotter). 4x multisampling looked the same but took a
+        # third more drawing time, and its big buffers are made again at every change of the view's size (Present, a
+        # resized window), the graphics driver keeping the old ones: hundreds of MB after a few Present rounds.
+        self.plotter = QtInteractor(central, multi_samples=0)
         # PyVista's 3D widget grabs dropped files and can only read plain meshes (a LAS drop silently failed);
         # let drops through to this window, which opens LAS/BIN/OBJ, images and projects.
         self.plotter.interactor.setAcceptDrops(False)
@@ -481,6 +493,7 @@ class MainWindow(ComponentTools, NavigationTools, SketchUpExtras, TrayPanels, Sk
 
         self._tree_timer = QtCore.QTimer(self, singleShot=True, interval=60, timeout=self._refresh_scene_tree)
         self._setup_plotter()
+        self._init_map_layer()
         self._build_panel()
         self._build_scene_dock()
         self._build_toolbar()
@@ -554,7 +567,12 @@ class MainWindow(ComponentTools, NavigationTools, SketchUpExtras, TrayPanels, Sk
         self.glass.attach(self.view_chip, 13, blur_radius=10, area=self.view_chip.slot)
         ov.titleEdited.connect(self._present_title_edited)
         ov.turnToggled.connect(self._set_turning)
-        ov.beforeToggled.connect(self.set_before)
+        ov.lookChanged.connect(self.set_look)
+        # Compare: the plain design left of a line that can be dragged, the finished one right of it
+        self.compare = CompareSplit(self.plotter, self._compare_actors)
+        self.compare_handle = CompareHandle(it, it.parentWidget())
+        self.compare_handle.hide()
+        self.compare_handle.moved.connect(self._compare_moved)
         ov.sunChanged.connect(self._present_sun)
         ov.saveClicked.connect(self.save_picture)
         ov.fullClicked.connect(self.toggle_full_screen)
@@ -626,7 +644,7 @@ class MainWindow(ComponentTools, NavigationTools, SketchUpExtras, TrayPanels, Sk
         ov.set_title(self.project.display_title)
         ov.set_subtitle(present_subtitle(_dt.date.today()))
         ov.set_sun(self.sun_time.value())
-        ov.set_before(False)
+        ov.set_look("after")
         ov.set_turning(False)
         ov.set_full_screen(self.isFullScreen())
         ov.show()
@@ -645,6 +663,7 @@ class MainWindow(ComponentTools, NavigationTools, SketchUpExtras, TrayPanels, Sk
         ov = self.present_overlay
         ov.title_card.cancel_editing()
         ov.hide()
+        self._stop_compare()
         if self._before:
             self._before = False
             self.render_model()
@@ -697,8 +716,61 @@ class MainWindow(ComponentTools, NavigationTools, SketchUpExtras, TrayPanels, Sk
         self.render_model()
         for a in self.sticker_actors.values():
             a.SetVisibility(not self._before)
-        self.present_overlay.set_before(self._before)
+        self.present_overlay.set_look("before" if self._before else "after")
         self.plotter.render()
+
+    def set_look(self, look):
+        """Present's Before | Compare | After. Compare puts the plain design (Before) left of a line that can be
+        dragged and the finished one (After) right of it, in the same view."""
+        if look == "compare":
+            if self._before:
+                self.set_before(False)
+            vs = self.view_style
+            self.compare.set_background(QtGui.QColor(vs.sky_bottom).getRgbF()[:3],
+                                        QtGui.QColor(vs.sky_top).getRgbF()[:3])
+            self.compare.start(self.compare.split)
+            self.compare_handle.set_split(self.compare.split)
+            self.compare_handle.show()
+            self.compare_handle.raise_()
+            self.present_overlay.raise_()  # the bar stays above the line where they cross
+        else:
+            self._stop_compare()
+            self.set_before(look == "before")
+        self.present_overlay.set_look(look)
+        self.plotter.render()
+
+    def _stop_compare(self):
+        if hasattr(self, "compare"):
+            self.compare.stop()
+            self.compare_handle.hide()
+
+    def _compare_moved(self, s):
+        self.compare.set_split(s)
+        self.plotter.render()
+
+    def _compare_actors(self) -> list:
+        """The left side of Compare: the plain copies of the design (as Before draws them, without stickers), with
+        the 3D view's own ground, grid and scan points."""
+        shared = [self.plotter.actors.get(n) for n in ("ground", "grid", MAP_NAME)]
+        if self.points_actor is not None and self.points_actor.GetVisibility():
+            shared.append(self.points_actor)
+        out = [a for a in shared if a is not None]
+        objs = self.project.model_objects(hidden=set(self.hidden_ids), plain=True,
+                                          hidden_models=set(self.hidden_models))
+        for o in objs:
+            mesh = poly_mesh(o.vertices, o.faces, o.uv if o.image is not None else None)
+            common = dict(name="compare_tmp", reset_camera=False, ambient=0.25, diffuse=0.85, render=False,
+                          **self._shading_kw())
+            # made as the 3D view makes its own (the same look), then taken out of the 3D view again
+            if o.uv is not None and o.image is not None and self.face_style == "textured":
+                actor = self.plotter.add_mesh(mesh, texture=make_texture(o.image, True), color="white", **common)
+            else:
+                actor = self.plotter.add_mesh(mesh, color=self._style_colour(o), **common)
+            self.plotter.remove_actor(actor, render=False)
+            self._style_actor(actor)
+            actor.PickableOff()
+            out.append(actor)
+        return out
 
     def _set_turning(self, on):
         if on:
@@ -821,14 +893,23 @@ class MainWindow(ComponentTools, NavigationTools, SketchUpExtras, TrayPanels, Sk
         r.SetBackground2(*QtGui.QColor(vs.bg_top).getRgbF()[:3])
 
     def set_theme(self, name):
-        """Switch the whole window, and the 3D views, to the Light or the Dark preset theme."""
-        self.apply_ui_theme(appearance.preset("dark" if name == "dark" else "light"))
+        """Switch the whole window, and the 3D views, to the Light, the Dark or the High contrast theme."""
+        name = th._name(name)
+        self.apply_ui_theme(th.contrast_theme() if name == "contrast" else appearance.preset(name))
 
     def apply_ui_theme(self, theme):
-        """Dress the window in *theme* (an appearance.Theme: a preset or an own theme) and start with it next time.
-        The theme dresses the UI only: the 3D views follow its base, light or dark, as they always did."""
-        name = theme.base
+        """Dress the window in *theme* (an appearance.Theme: a preset, an own theme or High contrast) and start with it
+        next time. The theme dresses the UI only: the 3D views follow its base, light or dark, as they always did
+        (High contrast has its own)."""
+        name = "contrast" if th.is_contrast(theme) else theme.base
         self.theme_name = name
+        # high contrast is solid: no glass reading the 3D view behind the panels (back on for light and dark)
+        if not th.is_glass(name) and self.glass.enabled:
+            self.glass.enabled, self._glass_off_for_theme = False, True
+        elif th.is_glass(name) and getattr(self, "_glass_off_for_theme", False):
+            self.glass.enabled, self._glass_off_for_theme = True, False
+        for key, act in getattr(self, "theme_actions", {}).items():
+            act.setChecked(key == name)
         self.view_style = vs = th.view_style(name)
         app = QtWidgets.QApplication.instance()
         if app is not None:
@@ -856,6 +937,12 @@ class MainWindow(ComponentTools, NavigationTools, SketchUpExtras, TrayPanels, Sk
         for patch in self.view_corners.patches:
             patch.update()
         self.render_ground(render=False)
+        if hasattr(self, "map_credit"):
+            self._colour_credit()  # the map's credit in the new theme's label colours
+        if getattr(self, "compare", None) is not None and self.compare.active:  # Compare's left: new sky, ground
+            self.compare.set_background(QtGui.QColor(vs.sky_bottom).getRgbF()[:3],
+                                        QtGui.QColor(vs.sky_top).getRgbF()[:3])
+            self.compare.rebuild()
         self.render_outlines()
 
     def show_theme_picker(self):
@@ -920,6 +1007,7 @@ class MainWindow(ComponentTools, NavigationTools, SketchUpExtras, TrayPanels, Sk
         p.set_background(self.view_style.bg, top=self.view_style.bg_top)
         p.add_axes(viewport=(0.86, 0.0, 1.0, 0.14))  # lower right: the lower left holds the status chip
         p.enable_depth_peeling(number_of_peels=6)
+        p.renderer.SetUseFXAA(True)  # smooth edges in one cheap pass over the finished picture
         vtk.vtkMapper.SetResolveCoincidentTopologyToPolygonOffset()
         self.main_view = _View(p.renderer, "3D")
         self.main_view.fitted = True
@@ -937,6 +1025,8 @@ class MainWindow(ComponentTools, NavigationTools, SketchUpExtras, TrayPanels, Sk
         self.picker.SetTolerance(0.0005)
         self.picker.PickFromListOn()
         iren = p.iren.interactor
+        # huge scans and models are drawn from light copies while the camera moves (smooth orbiting)
+        self.lod = LevelOfDetail(iren, render=self.plotter.render, parent=self)
         # priority above the camera controls, so a sticker drag can stop the view from rotating
         self._obs = {
             "press": iren.AddObserver("LeftButtonPressEvent", self._on_left_press, 10.0),
@@ -1048,6 +1138,12 @@ class MainWindow(ComponentTools, NavigationTools, SketchUpExtras, TrayPanels, Sk
                        "drawing's layers")
         dxf.clicked.connect(lambda: self.import_dxf_dialog())
         v.addWidget(dxf)
+        geo = QtWidgets.QPushButton("Import an ArcGIS scene layer package (SLPK)…")
+        geo.setMinimumHeight(34)
+        geo.setCursor(Qt.PointingHandCursor)
+        geo.setToolTip("A textured 3D mesh (an integrated mesh or 3D objects) from ArcGIS, at its real place")
+        geo.clicked.connect(lambda: self.import_geo_dialog())
+        v.addWidget(geo)
         row = QtWidgets.QHBoxLayout()
         empty = QtWidgets.QPushButton("New model…")
         empty.setToolTip("Name your model, then start drawing")
@@ -1413,6 +1509,7 @@ class MainWindow(ComponentTools, NavigationTools, SketchUpExtras, TrayPanels, Sk
                 parts.append(b)
             v.addWidget(card(*parts))
 
+        group("Several formats at once", [("Export… (OBJ, DAE, KMZ, GDB, SLPK in one go)", lambda: self.export_dialog())])
         self.georef = QtWidgets.QCheckBox("Use real-world coordinates (otherwise centred near 0,0)")
         self.georef.hide()  # only projects saved from scans have real-world coordinates
         group("3D model: buildings, models, stickers and textures",
@@ -1424,7 +1521,8 @@ class MainWindow(ComponentTools, NavigationTools, SketchUpExtras, TrayPanels, Sk
                ("3D outlines, DXF… (roof, base and corners)", lambda: self.export_outlines(".dxf", three_d=True)),
                ("3D outlines, GeoJSON…", lambda: self.export_outlines(".geojson", three_d=True))])
         v.addWidget(card(*self._map_export_card()))
-        group("Picture", [("Save screenshot…", self.save_screenshot)])
+        group("Picture", [("Save screenshot…", self.save_screenshot),
+                          ("Stickers on a photo…", lambda: self.stickers_on_photo_dialog())])
         group("Project (everything, to keep working later)",
               [("Save project…", self.save_project), ("Open project…", lambda: self.open_project())])
         self._page_nav(v, 3)
@@ -1563,7 +1661,11 @@ class MainWindow(ComponentTools, NavigationTools, SketchUpExtras, TrayPanels, Sk
         m.addAction("Import DXF drawing… (AutoCAD outlines)", lambda: self.import_dxf_dialog())
         m.addAction("Import Google Earth (KMZ, KML)…", lambda: self.import_kmz_dialog())
         m.addAction("Import File Geodatabase (GDB)…", lambda: self.import_gdb_dialog())
-        m.addAction("Export 3D model…", lambda: self.export_model_dialog(), QtGui.QKeySequence("Ctrl+E"))
+        m.addAction("Import ArcGIS scene layer package (SLPK)…", lambda: self.import_geo_dialog())
+        self._map_actions()
+        m.addAction(self.photo_act)  # Put an aerial photo under the design…
+        m.addAction("Export…", lambda: self.export_dialog(), QtGui.QKeySequence("Ctrl+E"))
+        m.addAction("Export 3D model…", lambda: self.export_model_dialog(), QtGui.QKeySequence("Ctrl+Shift+E"))
         maps = m.addMenu("Export for maps")
         for ext, (text, _filt, _tip) in MAP_FORMATS.items():
             maps.addAction(text, lambda e=ext: self.export_map(e))
@@ -1575,6 +1677,7 @@ class MainWindow(ComponentTools, NavigationTools, SketchUpExtras, TrayPanels, Sk
         m.addAction("Try the demo scan", self.generate_demo)
         m.addSeparator()
         m.addAction("Save screenshot…", self.save_screenshot)
+        m.addAction("Stickers on a photo…", lambda: self.stickers_on_photo_dialog())
         m.addSeparator()
         m.addAction("Quit", self.close, QtGui.QKeySequence.Quit)
         m = mb.addMenu("&Edit")
@@ -1657,10 +1760,29 @@ class MainWindow(ComponentTools, NavigationTools, SketchUpExtras, TrayPanels, Sk
         self.show_ground = QtGui.QAction("Ground and grid", self, checkable=True, checked=True)
         self.show_ground.toggled.connect(lambda *_: self.render_ground())
         m.addAction(self.show_ground)
+        theme_menu = m.addMenu("Theme")
+        group = QtGui.QActionGroup(self)
+        group.setExclusive(True)
+        self.theme_actions = {}
+        for key, label, tip in (("light", "Light", "Light panels over soft colour"),
+                                ("dark", "Dark", "Dark panels, easier on the eyes at night"),
+                                ("contrast", "High contrast",
+                                 "Black and white with a yellow accent, bold text and thick borders: the easiest "
+                                 "to read")):
+            act = QtGui.QAction(label, self, checkable=True, checked=self.theme_name == key, toolTip=tip)
+            act.triggered.connect(lambda _=False, k=key: self.set_theme(k))
+            group.addAction(act)
+            theme_menu.addAction(act)
+            self.theme_actions[key] = act
         self.motion_act = QtGui.QAction("Animations", self, checkable=True, checked=motion.enabled(),
                                         toolTip="Smooth glides and fades (off: everything changes at once)")
         self.motion_act.toggled.connect(motion.set_enabled)
         m.addAction(self.motion_act)
+        self.sounds_act = QtGui.QAction("Sounds", self, checkable=True, checked=self.sounds.enabled,
+                                        toolTip="A soft tick when the cursor snaps to a point, a chime when a long "
+                                                "job finishes, a low tone on an error")
+        self.sounds_act.toggled.connect(self.sounds.set_enabled)
+        m.addAction(self.sounds_act)
         m.addAction("Clear measurements", self.clear_measurements)
         m = mb.addMenu("&Help")
         m.addAction("Quick guide", self.show_guide, QtGui.QKeySequence.HelpContents)
@@ -1891,10 +2013,13 @@ class MainWindow(ComponentTools, NavigationTools, SketchUpExtras, TrayPanels, Sk
         self._busy(True, label)
         task = _Task(fn)
         self._tasks.append(task)
+        started = time.monotonic()
 
         def finish(result):
             self._tasks.remove(task)
             self._busy(False)
+            if time.monotonic() - started > 1.0:  # a long job: a chime says it is done
+                self.sounds.play("chime")
             try:
                 on_done(result)
             except Exception as e:
@@ -1912,6 +2037,7 @@ class MainWindow(ComponentTools, NavigationTools, SketchUpExtras, TrayPanels, Sk
     def error(self, msg, details=""):
         if self.synchronous:
             raise RuntimeError(f"{msg}\n{details}")
+        self.sounds.play("error")
         box = QtWidgets.QMessageBox(QtWidgets.QMessageBox.Warning, APP_NAME, msg, parent=self)
         if details:
             box.setDetailedText(details)
@@ -1958,9 +2084,11 @@ class MainWindow(ComponentTools, NavigationTools, SketchUpExtras, TrayPanels, Sk
             return self.import_dxf_dialog(path)
         if ext in EARTH_EXTS:
             return self.import_kmz_dialog(path)
+        if ext in SLPK_EXTS:
+            return self.import_geo_file(path)
         return self.error(f"{APP_NAME} can't open {Path(path).name}. It opens projects (.ptsm), scans "
                           f"({', '.join(e[1:].upper() for e in sorted(SCAN_EXTS))}), AutoCAD drawings (DXF), "
-                          "Google Earth files (KMZ, KML), File Geodatabases (GDB) "
+                          "Google Earth files (KMZ, KML), File Geodatabases (GDB), ArcGIS scene layer packages (SLPK) "
                           f"and 3D models ({', '.join(e[1:].upper() for e in sorted(MODEL_EXTS))}).")
 
     def open_scan(self, path=None):
@@ -2086,6 +2214,7 @@ class MainWindow(ComponentTools, NavigationTools, SketchUpExtras, TrayPanels, Sk
         self.clear_measurements(render=False)
 
     def render_points(self):
+        self.lod.forget("points")
         if self.points_actor is not None:
             self.plotter.remove_actor(self.points_actor, render=False)
             self.points_actor = None
@@ -2108,6 +2237,8 @@ class MainWindow(ComponentTools, NavigationTools, SketchUpExtras, TrayPanels, Sk
         self.points_actor = self.plotter.add_mesh(cloud, style="points", point_size=self.point_size.value(),
                                                   pickable=False, name="points", reset_camera=False, **kw)
         self.points_actor.SetVisibility(self.show_points.isChecked())
+        if cloud.n_points > LIGHT_POINTS:
+            self.lod.register("points", self.points_actor, light_points)
         self.plotter.render()
 
     def _toggle_points(self, on):
@@ -2121,6 +2252,7 @@ class MainWindow(ComponentTools, NavigationTools, SketchUpExtras, TrayPanels, Sk
             self.plotter.render()
 
     def render_model(self):
+        self.lod.forget("model_")
         for a in self.model_actors:
             self.plotter.remove_actor(a, render=False)
         for name in getattr(self, "_faded_names", []):
@@ -2164,6 +2296,8 @@ class MainWindow(ComponentTools, NavigationTools, SketchUpExtras, TrayPanels, Sk
                 prop = actor.GetProperty()
                 prop.SetAmbient(1.0), prop.SetDiffuse(0.0), prop.SetSpecular(0.0)
             self.model_actors.append(actor)
+            if mesh.n_cells > BIG_MODEL_TRIS:  # a huge model: a light copy while the camera moves
+                self.lod.register(f"model_{i}", actor, light_mesh)
             if owners[i] is not None:
                 self._facecam[_addr(actor)] = (actor, owners[i])
         if out_b or out_m:
@@ -2181,9 +2315,12 @@ class MainWindow(ComponentTools, NavigationTools, SketchUpExtras, TrayPanels, Sk
         self._sketch_after_render()
         self.render_ground(render=False)
         self.render_shadows(render=False)
+        if getattr(self, "compare", None) is not None and self.compare.active:  # the left side follows the edit
+            self.compare.rebuild()
         self.plotter.render()
         self._tree_timer.start()
         self._cad_model_changed()
+        self.map_follow()  # the street map under a design that has a Location, by itself
 
     def render_ground(self, render=True):
         """Ground plane + 5 m grid under the model (hidden while scan points are shown). Rebuilt only when its size,
@@ -2237,6 +2374,8 @@ class MainWindow(ComponentTools, NavigationTools, SketchUpExtras, TrayPanels, Sk
         # drawn with the solid things, just after the ground it lies on, still blended at 60 %: a see-through actor
         # would make VTK peel the whole scene in layers every frame (about half of each frame's time)
         grid.ForceOpaqueOn()
+        if getattr(self, "_map_drawn", None) is not None and self.map_showing():
+            grid.SetVisibility(False)  # the street map shows the ground instead
         if render:
             self.plotter.render()
 
@@ -2390,6 +2529,7 @@ class MainWindow(ComponentTools, NavigationTools, SketchUpExtras, TrayPanels, Sk
         self._renderer_colours(r)
         r.SetUseDepthPeeling(True)
         r.SetMaximumNumberOfPeels(6)
+        r.SetUseFXAA(True)  # smooth edges, as the 3D view's
         return r
 
     def choose_layout(self, n):
@@ -2545,9 +2685,30 @@ class MainWindow(ComponentTools, NavigationTools, SketchUpExtras, TrayPanels, Sk
         faces = np.column_stack([np.full(len(pts) // 3, 3), np.arange(len(pts)).reshape(-1, 3)])
         return pv.PolyData(pts, faces=faces.ravel().astype(np.int64))
 
-    def _plan_props(self, g, blds):
-        """VTK actors for one plan view, from the plan geometry."""
+    def set_arch_plan(self, on):
+        """Show > Architectural plan: the Plan view with hatching and dimension lines, or plain as before."""
+        self.arch_plan = bool(on)
+        store.set_arch_plan(self.arch_plan)
+        self._redraw_plan()
+
+    def _redraw_plan(self):
+        self.render_plan()
+        self.plotter.render()
+
+    def _plan_mpp(self, v) -> float | None:
+        """Metres per screen pixel in plan view *v* (None before it has a size and its top-down camera)."""
+        if v is None:
+            return None
+        h = v.renderer.GetSize()[1]
+        cam = v.renderer.GetActiveCamera()
+        if h <= 0 or not cam.GetParallelProjection():
+            return None
+        return 2 * cam.GetParallelScale() / h
+
+    def _plan_props(self, g, blds, v=None):
+        """VTK actors for one plan view (*v*, whose zoom sets the hatching's spacing), from the plan geometry."""
         vs, pal = self.view_style, th.palette(self.theme_name)
+        arch = self.arch_plan
 
         def rgb(c):
             return QtGui.QColor(c).getRgbF()[:3]
@@ -2580,13 +2741,24 @@ class MainWindow(ComponentTools, NavigationTools, SketchUpExtras, TrayPanels, Sk
             if mesh is not None:
                 props.append(self._plan_actor(mesh, rgb(colour)))
         ztop = z0 + 0.03 + len(order) * 0.001
+        if arch and g.footprints:  # 45° hatching: above the fills, below the outlines
+            spacing = max(12 * (self._plan_mpp(v) or extent / 600.0), 0.2)
+            line = np.array(rgb(vs.plan_line))
+            for picked, fill in ((False, vs.plan_fill), (True, pal["accent_soft"])):
+                segs = hatch_lines([(ext, holes) for bid, ext, holes in g.footprints
+                                    if (bid in g.selected) == picked], spacing)
+                if segs:  # the line colour at 45% over the fill, drawn solid: see-through lines are lost here
+                    mixed = tuple(0.45 * line + 0.55 * np.array(rgb(fill)))
+                    props.append(self._plan_actor(self._plan_lines_mesh(segs, ztop - 0.0005), mixed, 1.0))
         rings = {False: [], True: []}
         for bid, ext, holes in g.footprints:
             rings[bid in g.selected] += [ext, *holes]
+        thick = 1.0 if arch else 0.0
         if rings[False]:
-            props.append(self._plan_actor(self._plan_lines_mesh(rings[False], ztop), rgb(vs.plan_line), 2.0))
+            props.append(self._plan_actor(self._plan_lines_mesh(rings[False], ztop), rgb(vs.plan_line), 2.0 + thick))
         if rings[True]:
-            props.append(self._plan_actor(self._plan_lines_mesh(rings[True], ztop + 0.002), rgb(pal["accent"]), 3.0))
+            props.append(self._plan_actor(self._plan_lines_mesh(rings[True], ztop + 0.002), rgb(pal["accent"]),
+                                          3.0 + thick))
         if self.selected_wall is not None:  # the wall picked in the plan or the wall bar: thicker
             b = self.project.building(self.selected_wall[0])
             walls = building_walls(b.polygon) if b is not None else []
@@ -2604,7 +2776,14 @@ class MainWindow(ComponentTools, NavigationTools, SketchUpExtras, TrayPanels, Sk
                 squares.append((np.array([[a, b2, c2], [a, c2, d]]), ztop + 0.008))
             mesh = self._plan_tris_mesh(squares)
             props.append(self._plan_actor(mesh, cell_rgb=[m[3] for m in g.roof_marks for _ in range(2)]))
-        for pos, text in g.labels:  # wall lengths round the selected building
+        labels = g.labels
+        if arch:  # dimension lines with ticks and extension lines take the place of the plain wall lengths
+            labels = [(d.label_pos, d.text) for _bid, d in g.dimensions]
+            strokes = [stroke for _bid, d in g.dimensions for stroke in (d.line, *d.extensions, *d.ticks)]
+            if strokes:
+                props.append(self._plan_actor(self._plan_lines_mesh(strokes, ztop + 0.01), rgb(vs.label_text),
+                                              1.0))
+        for pos, text in labels:  # wall lengths round the selected building
             t = vtk.vtkTextActor()
             t.SetInput(f" {text} ")
             t.GetPositionCoordinate().SetCoordinateSystemToWorld()
@@ -2625,10 +2804,11 @@ class MainWindow(ComponentTools, NavigationTools, SketchUpExtras, TrayPanels, Sk
         colour = QtGui.QColor(self.view_style.label_text).getRgbF()[:3]
         if v.overlay is None:
             ov = {}
-            for key in ("bar", "north"):
+            for key in ("bar", "north", "zero"):  # "zero": the 0 under the striped scale bar's left end
                 pd = vtk.vtkPolyData()
                 pd.SetPoints(vtk.vtkPoints())
                 pd.SetLines(vtk.vtkCellArray())
+                pd.SetPolys(vtk.vtkCellArray())
                 coord = vtk.vtkCoordinate()
                 coord.SetCoordinateSystemToViewport()
                 mapper = vtk.vtkPolyDataMapper2D()
@@ -2665,28 +2845,49 @@ class MainWindow(ComponentTools, NavigationTools, SketchUpExtras, TrayPanels, Sk
         mpp = 2 * cam.GetParallelScale() / h
         length = scale_bar_length(mpp * w)
         px = length / mpp
+        arch = self.arch_plan
+        if arch and v.drawn_mpp is not None and not 0.67 < mpp / v.drawn_mpp < 1.5:
+            self._replan.start()  # zoomed far: hatch again at the new scale (after the frame, never inside it)
 
-        def polyline(pd, points):
+        def shape(pd, outline, fills=()):
+            """*outline*: one polyline; *fills*: filled polygons. All in viewport pixels."""
             pts = vtk.vtkPoints()
-            for x, y in points:
-                pts.InsertNextPoint(float(x), float(y), 0.0)
-            lines = vtk.vtkCellArray()
-            lines.InsertNextCell(len(points))
-            for i in range(len(points)):
-                lines.InsertCellPoint(i)
+            lines, polys = vtk.vtkCellArray(), vtk.vtkCellArray()
+            for cells, rings in ((lines, [outline] if len(outline) else []), (polys, fills)):
+                for ring in rings:
+                    cells.InsertNextCell(len(ring))
+                    for x, y in ring:
+                        cells.InsertCellPoint(pts.InsertNextPoint(float(x), float(y), 0.0))
             pd.SetPoints(pts)
             pd.SetLines(lines)
+            pd.SetPolys(polys)
             pd.Modified()
 
-        x0, y0 = 18, 18
         pd, _a, text = v.overlay["bar"]
-        polyline(pd, [(x0, y0 + 6), (x0, y0), (x0 + px, y0), (x0 + px, y0 + 6)])
-        text.SetInput(f"{length:g} m")
-        text.SetPosition(x0 + px + 8, y0 - 5)
-        pd, _a, text = v.overlay["north"]
+        zero = v.overlay["zero"][2]
         nx = w - 30
-        polyline(pd, [(nx, h - 70), (nx, h - 44)])
-        text.SetPosition(nx, h - 40)
+        if arch:  # a striped bar: filled and empty blocks in a frame, 0 under its left end and the length under the right
+            x0, y0, bh = 18, 30, 6
+            fills = [[(x0 + a, y0), (x0 + b, y0), (x0 + b, y0 + bh), (x0 + a, y0 + bh)]
+                     for a, b, filled in scale_bar_blocks(px, 4) if filled]
+            shape(pd, [(x0, y0), (x0 + px, y0), (x0 + px, y0 + bh), (x0, y0 + bh), (x0, y0)], fills)
+            for t, x, label in ((zero, x0, "0"), (text, x0 + px, f"{length:g} m")):
+                t.SetInput(label)
+                t.GetTextProperty().SetJustificationToCentered()
+                t.SetPosition(x, y0 - 17)
+            filled, other = north_arrow(nx, h - 56, 26)
+            tip, left, notch, right = filled[0], filled[1], filled[2], other[2]
+            shape(v.overlay["north"][0], [tip, left, notch, right, tip], [filled])
+            v.overlay["north"][2].SetPosition(nx, h - 38)
+        else:
+            x0, y0 = 18, 18
+            shape(pd, [(x0, y0 + 6), (x0, y0), (x0 + px, y0), (x0 + px, y0 + 6)])
+            text.SetInput(f"{length:g} m")
+            text.GetTextProperty().SetJustificationToLeft()
+            text.SetPosition(x0 + px + 8, y0 - 5)
+            zero.SetInput("")
+            shape(v.overlay["north"][0], [(nx, h - 70), (nx, h - 44)])
+            v.overlay["north"][2].SetPosition(nx, h - 40)
 
     def render_plan(self):
         """Redraw every Plan (top) view: footprints, sticker bars, wall lengths, grid, north arrow, scale bar."""
@@ -2704,10 +2905,14 @@ class MainWindow(ComponentTools, NavigationTools, SketchUpExtras, TrayPanels, Sk
         prj = self.project
         blds = [b for b in prj.buildings if b.id not in self.hidden_ids]
         stickers = [s for s in prj.stickers if s.building_id not in self.hidden_ids]
-        g = plan_geometry(blds, stickers, set(self._selected_building_ids()), self.selected_wall)
+        selected = set(self._selected_building_ids())
         for v in plans:
+            mpp = self._plan_mpp(v)
+            v.drawn_mpp = mpp
+            # the dimension lines stand 18 pixels off the walls at this zoom
+            g = plan_geometry(blds, stickers, selected, self.selected_wall, dim_offset=18 * (mpp or 0.05))
             self._renderer_colours(v.renderer, plan=True)
-            v.own_props = self._plan_props(g, blds) + self._plan_overlay(v)
+            v.own_props = self._plan_props(g, blds, v) + self._plan_overlay(v)
             for p in v.own_props:
                 v.renderer.AddViewProp(p)
             v.renderer.ResetCameraClippingRange()
@@ -2726,8 +2931,14 @@ class MainWindow(ComponentTools, NavigationTools, SketchUpExtras, TrayPanels, Sk
         self.show_measures_act.toggled.connect(self._show_measurements)
         clear = QtGui.QAction("Clear measurements", self)
         clear.triggered.connect(lambda *_: self.clear_measurements())
+        self.arch_plan_act = QtGui.QAction("Architectural plan", self, checkable=True, checked=self.arch_plan,
+                                           toolTip="The Plan view drawn like an architect's plan: hatched "
+                                                   "buildings, dimension lines, a striped scale bar and a north "
+                                                   "arrow")
+        self.arch_plan_act.toggled.connect(self.set_arch_plan)
         self.view_bar_widget = ViewBar([self.show_points_act, self.show_outlines_act, self.show_ground,
-                                        self.show_measures_act, None, clear])
+                                        self.show_measures_act, self.arch_plan_act, *self._map_actions(), None,
+                                        clear])
         self.view_bar_widget.layoutChanged.connect(lambda i: self.choose_layout(i + 1))
         self.view_bar_widget.fitClicked.connect(self.reset_view)
         self._central_layout.insertWidget(0, self.view_bar_widget)
@@ -2844,6 +3055,7 @@ class MainWindow(ComponentTools, NavigationTools, SketchUpExtras, TrayPanels, Sk
         self._panel_cover = cover
         if changed:
             self._place_axes()
+        self.place_placing_widgets()  # the find-a-place bar keeps to the free part of the view
         self.plotter.render()
 
     def free_view_rect(self) -> QtCore.QRect:
@@ -3312,6 +3524,11 @@ class MainWindow(ComponentTools, NavigationTools, SketchUpExtras, TrayPanels, Sk
             menu.addAction("Show" if mid in self.hidden_models else "Hide",
                            lambda: (self.set_model_hidden(mid, mid not in self.hidden_models), self._tree_timer.start()))
             menu.addAction("Rename", lambda: self.scene_tree.editItem(item, 0))
+            m = self.project.model(mid)
+            if (m is not None and sum(1 for p in m.parts if len(p.faces)) > 1
+                    and self.project.owner_of("model", mid) == self.edit_context):
+                menu.addAction("Explode into parts",
+                               lambda: (self._set_selection(set(), {mid}), self.explode_selected()))
             menu.addSeparator()
             menu.addAction("Delete model", lambda: self.delete_items([], [mid]))
         elif kind == "sticker":
@@ -4743,6 +4960,32 @@ class MainWindow(ComponentTools, NavigationTools, SketchUpExtras, TrayPanels, Sk
             self.plotter.screenshot(path)
             self.statusBar().showMessage(f"Saved {path}")
 
+    def stickers_on_photo_dialog(self, path=None):
+        """Stickers on a photo: the window opens beside this one, on the wall chosen in the plan (else the first wall
+        with stickers), and asks for the photo unless *path* is given. Returns the window."""
+        from .ui.photo_wrap_dialog import PhotoWrapDialog
+
+        if not self.project.buildings or not any(st.decal is not None and len(st.decal.faces)
+                                                 for st in self.project.stickers):
+            QtWidgets.QMessageBox.information(
+                self, "Stickers on a photo",
+                "Put some stickers on a building's walls first (the Stickers step); then you can see them on a photo "
+                "of the real building.")
+            return None
+        old = getattr(self, "_photo_wrap", None)
+        if old is not None:
+            old.close()
+        bid, k = self.selected_wall if self.selected_wall is not None else (None, None)
+        dlg = self._photo_wrap = PhotoWrapDialog(self.project, bid, k, self)
+        dlg.setAttribute(Qt.WA_DeleteOnClose, True)
+        dlg.destroyed.connect(lambda *_: setattr(self, "_photo_wrap", None))
+        dlg.show()
+        if path is not None:
+            dlg.load_photo(path)
+        elif not self.synchronous:
+            QtCore.QTimer.singleShot(0, dlg.choose_photo)  # straight on to the photo
+        return dlg
+
     def save_project(self):
         path = self._save_path("Save project", ".ptsm", "PostTerra SketchMapper project (*.ptsm)")
         if path:
@@ -4984,6 +5227,9 @@ def selftest(screenshot: str) -> int:
     th.apply(app, appearance.load_active())
     win = MainWindow()
     win.synchronous = True
+    from .selftest_more import FakeTiles
+
+    win._map_opener = FakeTiles()  # no check may fetch real map tiles
     win.show()
     app.processEvents()
     tmp = Path(tempfile.mkdtemp(prefix="postterra_selftest_"))
@@ -5808,13 +6054,16 @@ def selftest(screenshot: str) -> int:
     print(f"more checks: {len(selftest_more.CHECKS)} OK (stickers redraw the plan, courtyard, long names, Present, "
           "library, plan walls, layouts, Export, Present glass, glass pills, glass hint chip, DXF import, "
           "Auto 3D model, face tools, menu panel, groups and components, panel tray, curves and shapes, "
-          "facade from photos, GDB in and out, Khubaib says hi, camera and keys like SketchUp, designs)")  # plain text: the Windows console can't print every sign
+          "facade from photos, GDB in and out, Khubaib says hi, camera and keys like SketchUp, designs, high contrast, "
+          "sounds, architectural plan, compare, smooth orbit, FXAA edges, map under the design, stickers on a photo, "
+          "SLPK import, one Export window, explode a model)")  # plain text: the Windows console can't print every sign
     print(f"outputs in {tmp}")
     win.close()
     return 0
 
 
-def main(argv=None) -> int:
+def main(argv=None, start_card=None) -> int:
+    """Run the app. *start_card* (ui.splash.StartCard), shown while it loaded, goes once the window is up."""
     argv = list(sys.argv if argv is None else argv)
     if "--selftest" in argv:
         i = argv.index("--selftest")
@@ -5828,6 +6077,8 @@ def main(argv=None) -> int:
     win.new_scene()  # a modeller starts with an empty scene to draw in
     win.greet_new_design()  # Khubaib stands by the origin and says hi
     win.set_mode("select")
+    if start_card is not None:
+        start_card.finish(win)
     for arg in argv[1:]:
         if not arg.startswith("--"):
             win.open_data(arg)

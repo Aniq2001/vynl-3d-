@@ -13,7 +13,8 @@ def test_palettes_have_the_spec_colours():
 
 def test_stylesheet_uses_the_theme_colours():
     qss = theme.stylesheet("dark")
-    assert "#16181d" in qss and "#378ADD" in qss and "#185FA5" not in qss
+    # the dark panel (dialogs fall back to it), text and accent; menus, lists and tooltips are glass, not the bg
+    assert "#1c1f26" in qss and "#e4e6ea" in qss and "#378ADD" in qss and "#185FA5" not in qss
 
 
 def test_3d_view_colours_follow_the_theme():

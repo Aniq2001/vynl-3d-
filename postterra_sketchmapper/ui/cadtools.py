@@ -538,6 +538,11 @@ class CadTools:
             elif base is not None:  # SketchUp-style inference: nearly along X or Y snaps onto that axis
                 locked, self._axis_hit = cad.axis_lock(tuple(np.asarray(base, float)[:2]), tuple(out))
                 out = np.array(locked, float)
+        lock = self._axis_lock_now(base) if base is not None and hasattr(self, "_axis_lock_now") else None
+        if lock is not None:  # SketchUp's arrow keys: the point stays on the red or green line from the last one
+            b = np.asarray(base, float)
+            out = np.array((out[0], b[1]) if lock == "x" else (b[0], out[1]), float)
+            self._axis_hit = lock
         self._snap_hit = snap
         return out, snap
 

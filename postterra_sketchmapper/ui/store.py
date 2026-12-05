@@ -161,3 +161,27 @@ def add_recent_file(path: str) -> None:
     s = settings()
     s.setValue("recent", files[:MAX_RECENT])
     s.sync()
+
+
+LAYOUT_CHOICES = {"spacing": ("compact", "normal", "roomy"), "icons": ("small", "normal", "large")}
+
+
+def ui_layout() -> dict:
+    """The window's layout switches (Theme studio › Layout): mirrored left/right, card spacing and icon size."""
+    s = settings()
+    out = {"mirror": str(s.value("layout/mirror", False)).lower() in ("true", "1")}
+    for key, choices in LAYOUT_CHOICES.items():
+        value = str(s.value(f"layout/{key}", "normal"))
+        out[key] = value if value in choices else "normal"
+    return out
+
+
+def set_ui_layout(**changes) -> None:
+    """Keep some of the layout switches (mirror=, spacing=, icons=); other keys are ignored."""
+    s = settings()
+    for key, value in changes.items():
+        if key == "mirror":
+            s.setValue("layout/mirror", bool(value))
+        elif key in LAYOUT_CHOICES:
+            s.setValue(f"layout/{key}", str(value))
+    s.sync()

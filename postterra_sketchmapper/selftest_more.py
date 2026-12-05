@@ -1566,6 +1566,81 @@ def check_the_paint_bucket_takes_the_map_photo(win, files):
         win.set_mode("select")
 
 
+def check_design_parts_take_real_textures(win, files):
+    """Designs come in real textures (timber, glass, metal ...), or plain colours with Real textures off in the
+    Designs panel. Alt+click on a door's leaf takes its Timber; the Paint Bucket paints the clicked part of one copy
+    (a door's frame in Concrete); Shift+click paints that part on every copy and on copies placed later; each paint
+    is one undo step."""
+    from unittest import mock
+
+    from shapely.geometry import box
+
+    if win.is_presenting:
+        win.leave_present()
+    win.set_view_count(1)
+    win.new_scene()
+    prj = win.project
+    b = prj.add_building(box(0, 0, 18, 9), 7.0, base_z=0.0)
+    win._after_model_change(select=[])
+    win.open_panel("designs")
+    _settle(60)
+    panel = win.designs_panel
+    assert panel.real.isChecked(), "Real textures should be on at first"
+    front = np.array([0.0, -1.0, 0.0])
+    for x in (3.0, 7.0, 11.0):
+        win.place_design("door_panel", bid=b.id, point=np.array([x, 0.0, 1.0]), normal=front)
+    doors = [m for m in prj.models if m.source == "design:door_panel"]
+    assert len(doors) == 3, len(doors)
+    names = [p.name for p in doors[0].parts]
+    frame = next(k for k, n in enumerate(names) if n.endswith(" frame"))
+    leaf = next(k for k, n in enumerate(names) if n.endswith(" timber"))
+    assert doors[0].parts[leaf].image is not None, f"the door's leaf has no real texture: {names}"
+    before = {m.id: [p.image for p in m.parts] for m in doors}
+
+    win.set_mode("paint")
+    assert win.sample_material({"mid": doors[0].id, "part": leaf, "bid": None})
+    assert win._current_material()[0] == "Timber", win._current_material()[0]
+
+    def paint(part, mid, shift):
+        mods = Qt.ShiftModifier if shift else Qt.NoModifier
+        with mock.patch.object(QtWidgets.QApplication, "keyboardModifiers", return_value=mods):
+            assert win._paint_part_click({"mid": mid, "part": part, "bid": None})
+        return win.statusBar().currentMessage()
+
+    win.t_source.setCurrentIndex(win.t_source.findText("Concrete"))
+    undo0 = len(prj._undo)
+    said = paint(frame, doors[1].id, False)
+    assert "frame" in said and len(prj._undo) == undo0 + 1, said
+    for m in doors:
+        now = prj.model(m.id)
+        changed = now.parts[frame].image is not before[m.id][frame]
+        assert changed == (m.id == doors[1].id), f"door #{m.id}: the frame should change on the clicked copy only"
+        assert now.parts[leaf].image is before[m.id][leaf], "the leaf changed with the frame"
+
+    win.t_source.setCurrentIndex(win.t_source.findText("Brick"))
+    said = paint(leaf, doors[0].id, True)
+    assert "all 3 copies" in said and len(prj._undo) == undo0 + 2, said
+    brick = prj.model(doors[0].id).parts[leaf].image
+    assert all(prj.model(m.id).parts[leaf].image is brick for m in doors), "Shift+click missed a copy"
+    win.place_design("door_panel", bid=b.id, point=np.array([15.0, 0.0, 1.0]), normal=front)
+    later = prj.models[-1]
+    assert later.source == "design:door_panel" and later.parts[leaf].image is brick, "a later copy lost the paint"
+
+    panel.real.setChecked(False)  # plain colours
+    win.place_design("window_casement", bid=b.id, point=np.array([5.0, 0.0, 4.6]), normal=front)
+    assert all(p.image is None for p in prj.models[-1].parts), "Real textures off still gave textures"
+    panel.real.setChecked(True)
+    for _ in range(4):
+        win.undo()
+    assert len(prj.models) == 3 and len(prj._undo) == undo0
+    for m in doors:
+        now = [p.image for p in prj.model(m.id).parts]
+        assert all(a is c for a, c in zip(now, before[m.id])), f"undo left door #{m.id} painted"
+    win.set_mode("select")
+    win.open_panel("designs", toggle=True)
+    _settle()
+
+
 CHECKS = (
     check_sticker_edits_redraw_the_plan_chip_and_wall_bar,
     check_opening_a_file_forgets_the_chosen_wall,
@@ -1591,6 +1666,7 @@ CHECKS = (
     check_the_camera_and_keys_work_like_sketchup,
     check_designs_from_the_panel,
     check_the_paint_bucket_takes_the_map_photo,
+    check_design_parts_take_real_textures,
 )
 
 

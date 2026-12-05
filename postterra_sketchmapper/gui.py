@@ -35,7 +35,7 @@ from .library import StickerLibrary
 from .plan import plan_geometry, scale_bar_length
 from .steps import STEPS, buildings_summary, done_steps
 from .texturing import PRESETS, load_image, preset_texture, text_image
-from .ui import appearance, motion, store
+from .ui import appearance, floatpanel, motion, store
 from .ui import theme as th
 from .ui.library_panel import LibraryPanel
 from .ui.redraw import one_redraw
@@ -517,6 +517,7 @@ class MainWindow(ComponentTools, NavigationTools, SketchUpExtras, TrayPanels, Sk
         self._init_tray()
         self._init_panel_layout()
         self.apply_ui_theme(self._start_theme)
+        self.apply_ui_layout(store.ui_layout())  # mirrored, card spacing, icon size (Theme studio › Layout)
 
     def _quiet_auto_render(self):
         """PyVista redraws the 3D view five times a second, in case something changed without asking for a redraw.
@@ -869,6 +870,43 @@ class MainWindow(ComponentTools, NavigationTools, SketchUpExtras, TrayPanels, Sk
         picker.studioWanted.connect(self.open_theme_studio)
         self._theme_picker = picker
         picker.popup(btn.mapToGlobal(QtCore.QPoint(btn.width() - picker.sizeHint().width(), btn.height() + 4)))
+
+    def ui_layout(self) -> dict:
+        """The layout switches as they are now: mirror, spacing, icons (store.ui_layout) and tool_names."""
+        layout = store.ui_layout()
+        layout["tool_names"] = self.rail.labels()
+        return layout
+
+    def apply_ui_layout(self, layout: dict) -> None:
+        """Set the layout switches given in *layout* (the others stay) and keep them for the next start: mirror puts
+        the tool rail on the right and the tray rail and its panels on the left (every panel changes side); spacing
+        is the room around the cards; icons the rail icons' size; tool_names the words under them."""
+        now = store.ui_layout()
+        mirror = bool(layout.get("mirror", now["mirror"]))
+        spacing = layout.get("spacing", now["spacing"])
+        icons = layout.get("icons", now["icons"])
+        if mirror != getattr(self, "_mirrored", False):
+            self._mirrored = mirror
+            tools, tray = (Qt.RightToolBarArea, Qt.LeftToolBarArea) if mirror else (Qt.LeftToolBarArea, Qt.RightToolBarArea)
+            for bar, area in ((self.rail_bar, tools), (self.tray_bar, tray)):
+                self.removeToolBar(bar)
+                self.addToolBar(area, bar)
+                bar.setProperty("mirrored", mirror)
+                bar.style().unpolish(bar)
+                bar.style().polish(bar)
+                bar.show()
+            for dock in (self.scene_dock, self.dock):
+                dock.set_side("left" if dock.side == "right" else "right")
+            self.tray_dock.set_side("left" if mirror else "right")
+            self._sync_panel_actions()
+        floatpanel.set_spacing(spacing)
+        for rail in (self.rail, getattr(self, "tray_rail", None)):
+            if rail is not None:
+                rail.set_icon_size(icons)
+        if "tool_names" in layout and bool(layout["tool_names"]) != self.rail.labels():
+            self.set_rail_labels(bool(layout["tool_names"]))
+        store.set_ui_layout(mirror=mirror, spacing=spacing, icons=icons)
+        self._queue_place_panels()
 
     def open_theme_studio(self):
         """The Theme studio: make and keep own themes (one window; shown again if it is open)."""
@@ -4859,6 +4897,24 @@ def _selftest_themes(win) -> None:
     print("themes: 8 presets applied, picker OK")
 
 
+def _selftest_layout(win) -> None:
+    """Mirror puts the tool rail on the right and the tray and its panels on the left; spacing and icon size."""
+    QtWidgets.QApplication.processEvents()
+    start = {"mirror": False, "spacing": "normal", "icons": "normal", "tool_names": win.rail.labels()}
+    scene_side, flow_side = win.scene_dock.side, win.dock.side
+    win.apply_ui_layout({"mirror": True, "spacing": "roomy", "icons": "large"})
+    QtWidgets.QApplication.processEvents()
+    assert win.toolBarArea(win.rail_bar) == Qt.RightToolBarArea and win.toolBarArea(win.tray_bar) == Qt.LeftToolBarArea
+    assert win.tray_dock.side == "left" and win.scene_dock.side != scene_side and win.dock.side != flow_side
+    assert win.rail.buttons()[0].iconSize().width() == 24 and floatpanel.MARGIN == 20
+    assert store.ui_layout() == {"mirror": True, "spacing": "roomy", "icons": "large"}
+    win.apply_ui_layout(start)
+    QtWidgets.QApplication.processEvents()
+    assert win.toolBarArea(win.rail_bar) == Qt.LeftToolBarArea and win.tray_dock.side == "right"
+    assert win.scene_dock.side == scene_side and win.dock.side == flow_side and floatpanel.MARGIN == 12
+    print("layout: mirror, spacing, icons OK")
+
+
 def selftest(screenshot: str) -> int:
     """Drive the whole workflow on demo data and save a screenshot (used for verification)."""
     os.environ["POSTTERRA_HOME"] = str(Path(tempfile.mkdtemp(prefix="postterra_home_")))  # keep the user's settings
@@ -5167,6 +5223,7 @@ def selftest(screenshot: str) -> int:
     assert not win.top_bar.step_bar.isVisible(), "the step bar shows in the top bar"
     print("frame: top bar (no step bar), tool rail and light / dark theme OK")
     _selftest_themes(win)
+    _selftest_layout(win)
 
     shot = Path(screenshot)
     win.new_scene()

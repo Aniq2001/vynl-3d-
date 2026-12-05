@@ -835,17 +835,42 @@ class Project(GroupOps):
             raise FaceError("Click on a face of the building.")
         return f
 
-    def push_pull_face(self, bid: int, point, normal, distance: float, checkpoint: bool = True, base=None):
-        """Push/Pull the face under *point*: out along its normal (in, if *distance* is negative)."""
-        return self._face_edit(bid, lambda s: s.push_pull(self._face(s, point, normal), distance), checkpoint, base)
+    def push_pull_face(self, bid: int, point, normal, distance: float, checkpoint: bool = True, base=None,
+                       soft: float | None = None):
+        """Push/Pull the face under *point*: out along its normal (in, if *distance* is negative). With *soft* (the
+        Soften angle) the other facets of the curved or many-sided wall (or band) it is part of move with it, as one
+        surface with mitred corners (Solid.wall_run)."""
+        def fn(s):
+            f = self._face(s, point, normal)
+            return s.push_pull(s.wall_run(f, soft) if soft else f, distance)
+
+        return self._face_edit(bid, fn, checkpoint, base)
+
+    def line_round(self, bid: int, z: float, checkpoint: bool = True):
+        """A level line round every wall of the building at height *z* (in the same heights as base_z): each wall it
+        crosses is split there, ready to push the band above or below it in or out."""
+        return self._face_edit(bid, lambda s: s.cut_walls(z), checkpoint)
+
+    def push_pull_band(self, bid: int, z: float, distance: float, above: bool = True, checkpoint: bool = True,
+                       base=None):
+        """Pull the band of walls just above a line round at height *z* (below it, with above=False) out by
+        *distance*, or push it in when negative, all the way round with mitred corners."""
+        def fn(s):
+            faces = s.band_faces(z, above)
+            if not faces:
+                raise FaceError(f"There is no line round the walls at {z:.2f} m: draw one first.")
+            return s.push_pull(faces, distance)
+
+        return self._face_edit(bid, fn, checkpoint, base)
 
     def draw_on_face(self, bid: int, point, normal, points):
         """Draw a shape (3D points on the face under *point*): it becomes a face of its own, ready to Push/Pull."""
         return self._face_edit(bid, lambda s: s.draw_on_face(self._face(s, point, normal), points))
 
-    def split_face(self, bid: int, point, normal, a, b):
-        """Split the face under *point* with a line from *a* to *b* (both on its edges)."""
-        return self._face_edit(bid, lambda s: s.split_face(self._face(s, point, normal), a, b))
+    def split_face(self, bid: int, point, normal, a, b, *more):
+        """Split the face under *point* with a line from *a* to *b* (both on its edges), or with a bent line a, b,
+        more... from one edge to another."""
+        return self._face_edit(bid, lambda s: s.split_face(self._face(s, point, normal), a, b, *more))
 
     def offset_face(self, bid: int, point, normal, distance: float):
         """A copy of the face's outline *distance* inside it (for a parapet, a window frame, a roof light)."""

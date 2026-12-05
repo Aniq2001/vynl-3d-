@@ -18,8 +18,15 @@ from . import theme as th
 
 MARGIN = 12  # from the 3D view's edges
 GAP = 10  # between two cards on the same side
+SPACING = {"compact": (6, 6), "normal": (12, 10), "roomy": (20, 16)}  # (MARGIN, GAP) of each layout choice
 RADIUS = 22  # the cards' rounded corners
 MAX_WIDTH = 640
+
+
+def set_spacing(name: str) -> None:
+    """Room around and between the cards: "compact", "normal" or "roomy" (place the cards again afterwards)."""
+    global MARGIN, GAP
+    MARGIN, GAP = SPACING.get(name, SPACING["normal"])
 
 
 class _EdgeGrip(QtWidgets.QWidget):

@@ -580,7 +580,7 @@ def test_a_textured_multipatch_comes_in_with_a_part_for_each_picture(tmp_path, n
         two_tone.uv[two_tone.faces[1]][:, 0], [0.1, 0.3, 0.1])
     # the strip and the ring with its window are on the green picture, every corner where the file puts it
     assert all(_near(_colour_at(green, k), GREEN) for k in range(len(green.faces)))
-    gv = green.vertices + hall.matrix[:3, 3]
+    gv = prj.geo_frame().projected(green.vertices + hall.matrix[:3, 3])  # back in UTM, as the file has them
     want_u = (gv[:, 0] - X0) / 10.0
     want_v = 1.0 - (18.0 - gv[:, 2]) / 8.0
     assert np.allclose(green.uv[:, 0], want_u, atol=1e-4) and np.allclose(green.uv[:, 1], want_v, atol=1e-4)
@@ -660,7 +660,10 @@ def test_texture_coordinates_without_a_picture_keep_the_material_colour_and_odd_
     (part,) = gdb_textures.mesh_parts("box", p.tris, p.uv, p.look, p.looks, np.zeros(3))
     assert part.color == (255, 255, 255) and part.image is None
     assert gdb_textures.painted(blob + b"\x01", geom, {}) is None  # doesn't end where the layout says
-    assert gdb_textures.painted(blob[:-3], geom, {}) is None or True  # a cut row never raises past ValueError
+    try:  # a cut row gives nothing, or an error read_painted counts as "couldn't be read"
+        assert gdb_textures.painted(blob[:-3], geom, {}) is None
+    except (ValueError, IndexError, struct.error):
+        pass
     plain = bytearray(blob)
     plain[0:5] = _vu(54 | 0x80000000)  # no materials flag: GDAL's reading is all there is
     assert gdb_textures.painted(bytes(plain), geom, {}) is None

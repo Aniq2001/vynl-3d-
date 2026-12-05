@@ -52,6 +52,7 @@ from .ui.tray import TrayPanels
 from .ui.maptools import MAP_FORMATS, MapTools
 from .ui.facetools import FaceTools
 from .ui.facadetools import FacadeTools
+from .ui.designtools import DesignTools
 from .ui.khubaibtools import KhubaibTools, greets_new_designs
 from .ui.sketchtools import EDGE_STYLES, SketchTools
 from .ui.navigation import CAMERA_MODES, NavigationTools
@@ -385,7 +386,7 @@ class TextStickerDialog(QtWidgets.QDialog):
 
 # =========================================================================== main window
 class MainWindow(ComponentTools, NavigationTools, TrayPanels, SketchTools, CadTools, MapTools, FaceTools, FacadeTools, KhubaibTools,
-                 QtWidgets.QMainWindow):
+                 DesignTools, QtWidgets.QMainWindow):
     def paintEvent(self, e):
         """The soft colour backdrop that the glass panels let through."""
         p = QtGui.QPainter(self)
@@ -1521,6 +1522,8 @@ class MainWindow(ComponentTools, NavigationTools, TrayPanels, SketchTools, CadTo
         m.addAction("Auto 3D model from the scan", lambda: self.auto_model())
         m.addAction("Facade from photos… (the real design onto a wall)", lambda: self.open_facade_dialog())
         m.addAction("Add Khubaib (a 1.77 m person, for scale)", lambda: self.add_khubaib())
+        m.addAction("Designs… (stairs, escalators, pillars, doors, windows, roofs, walls)",
+                    lambda: self.open_designs())
         self.khubaib_greets_act = m.addAction("Khubaib says hi in new designs")
         self.khubaib_greets_act.setCheckable(True)
         self.khubaib_greets_act.setChecked(greets_new_designs())
@@ -3572,6 +3575,7 @@ class MainWindow(ComponentTools, NavigationTools, TrayPanels, SketchTools, CadTo
             self._handle_cursor(x, y)
         self._cad_mouse_move(x, y)
         self._sketch_mouse_move(x, y)
+        self._design_mouse_move(x, y)
 
     def _on_left_release(self, obj, _event):
         """Release seen by the interactor: ends drags (the camera never had the mouse then)."""
@@ -3731,6 +3735,8 @@ class MainWindow(ComponentTools, NavigationTools, TrayPanels, SketchTools, CadTo
             return self._place_click(x, y)
         if mode in CAMERA_MODES:  # Orbit, Pan, Zoom: the drag is the whole tool
             return False
+        if mode == "design":  # a design from the Designs panel: the ground, a wall or a building
+            return self._design_click(x, y, ctrl)
         if mode == "line" and self._face_draw is None and (
                 self._in_plan(x, y) or not self.model_actors or self._model_hit(x, y) is None):
             self.set_mode("poly")  # SketchUp's Line on open ground: an outline that closes into a new building
@@ -5562,7 +5568,7 @@ def selftest(screenshot: str) -> int:
     print(f"more checks: {len(selftest_more.CHECKS)} OK (stickers redraw the plan, courtyard, long names, Present, "
           "library, plan walls, layouts, Export, Present glass, glass pills, glass hint chip, DXF import, "
           "Auto 3D model, face tools, menu panel, groups and components, panel tray, curves and shapes, "
-          "facade from photos, Khubaib says hi)")  # plain text: the Windows console can't print every sign
+          "facade from photos, GDB in and out, Khubaib says hi, camera and keys like SketchUp)")  # plain text: the Windows console can't print every sign
     print(f"outputs in {tmp}")
     win.close()
     return 0

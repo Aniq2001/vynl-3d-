@@ -307,11 +307,19 @@ def _stairs_l(m: _Mesh, v):
     for k in range(n - n1):  # second flight, to the right
         i = n1 + k
         m.add(CONCRETE, *block(w / 2 + k * g, y0, 0.0, w / 2 + (k + 1) * g, y0 + w, (i + 1) * r))
-    # a rail along the outer sides
-    m.add(RAIL, *side_profile(_band([(g / 2, r + 0.9), ((n1 - 0.5) * g, n1 * r + 0.9)], 0.05), -w / 2 + 0.02,
-                              -w / 2 + 0.08))
-    m.add(RAIL, *extrude(_band([(w / 2 + g / 2, (n1 + 1) * r + 0.9), (w / 2 + (n - n1 - 0.5) * g, n * r + 0.9)],
-                               0.05), X, Z, -(y0 + w - 0.02), -(y0 + w - 0.08)))
+    # a handrail on posts along the outer side of each flight
+    x = -w / 2 + 0.05
+    for i in list(range(0, n1, 3)) + [n1 - 1]:
+        y = i * g + g / 2
+        m.add(RAIL, *block(x - 0.02, y - 0.02, (i + 1) * r, x + 0.02, y + 0.02, (i + 1) * r + 0.9))
+    m.add(RAIL, *side_profile(_band([(g / 2 - 0.05, r + 0.9), ((n1 - 0.5) * g + 0.05, n1 * r + 0.9)], 0.05),
+                              x - 0.03, x + 0.03))
+    y = y0 + w - 0.05
+    for k in list(range(0, n - n1, 3)) + [n - n1 - 1]:
+        xk = w / 2 + k * g + g / 2
+        m.add(RAIL, *block(xk - 0.02, y - 0.02, (n1 + k + 1) * r, xk + 0.02, y + 0.02, (n1 + k + 1) * r + 0.9))
+    m.add(RAIL, *extrude(_band([(w / 2 + g / 2 - 0.05, (n1 + 1) * r + 0.9),
+                                (w / 2 + (n - n1 - 0.5) * g + 0.05, n * r + 0.9)], 0.05), X, Z, -(y + 0.03), -(y - 0.03)))
 
 
 def _stairs_spiral(m: _Mesh, v):
@@ -923,7 +931,7 @@ def wall_material(key: str):
             x = int(-rng.integers(0, 60))
             while x < w:
                 bw = int(rng.integers(60, 130))
-                tone = np.array([196, 186, 168]) + rng.normal(0, 14, 3)
+                tone = np.array([196, 186, 168]) * rng.uniform(0.86, 1.08) + rng.normal(0, 3, 3)  # greys and buffs
                 img[y + 3:y + rh - 3, max(0, x + 3):min(w, x + bw - 3)] = tone
                 x += bw
             y += rh
@@ -953,7 +961,7 @@ def wall_material(key: str):
         img = np.full((h, w, 3), (150, 150, 146), float)
         for i in range(4):
             for j in range(4):
-                tone = np.array([236, 234, 226]) + rng.normal(0, 5, 3)
+                tone = np.array([236, 234, 226]) * rng.uniform(0.97, 1.01)
                 img[i * 64 + 2:(i + 1) * 64 - 2, j * 64 + 2:(j + 1) * 64 - 2] = tone
         return np.clip(img, 0, 255).astype(np.uint8), 1.2, 1.2
     if key == "wall_louvres":

@@ -728,6 +728,7 @@ def import_gdb(prj, path, height: float = 6.0) -> GdbResult:
     from shapely.geometry import Polygon
     from shapely.geometry.polygon import orient
 
+    from . import gdb_textures
     from .loaders import MeshPart
     from .outlines import Building
     from .project import Layer, ModelObject, _translation
@@ -838,19 +839,44 @@ def import_gdb(prj, path, height: float = 6.0) -> GdbResult:
     names = [b.name.lower() for b in new_buildings]
     dropped = np.zeros(len(new_buildings), bool)
     same, shaped = 0, 0
-    groups = []  # (layer, key, name, triangles, attrs)
+    groups = []  # (layer, name, triangles, attrs, paint: (texture coordinates, looks) or None)
+    looks, look_ids = [], {}  # every material once: one picture is shared by all the shapes that wear it
+
+    def paint_of(p, keep):
+        """A painted feature's (texture coordinates, looks numbered in *looks*) for its kept triangles; else None."""
+        if p is None:
+            return None
+        ids = []
+        for lk in p.looks:
+            key = ("picture", id(lk.image)) if lk.image is not None else ("colour", lk.color)
+            if key not in look_ids:
+                look_ids[key] = len(looks)
+                looks.append(lk)
+            ids.append(look_ids[key])
+        look = np.append(np.asarray(ids, np.int64), -1)[p.look]
+        return (p.uv, look) if keep is None else (p.uv[keep], look[keep])
+
+    def joined(items):
+        if all(pt is None for *_x, pt in items):
+            return None
+        uv = np.vstack([np.full((len(loc), 3, 2), np.nan) if pt is None else pt[0] for _f, _n, loc, pt in items])
+        look = np.concatenate([np.full(len(loc), -1, np.int64) if pt is None else pt[1] for _f, _n, loc, pt in items])
+        return uv, look
+
     for lay in usable:
         if kinds[lay.name] != "3d":
             continue
         tf = to_drawing(lay)
         mine = []
         for f in lay.features:
-            tri = feature_triangles(f.shapes)
+            tri = f.painted.tris if f.painted is not None else feature_triangles(f.shapes)
             if not len(tri):
                 continue
             loc = tf.xyz(tri.reshape(-1, 3)).reshape(-1, 3, 3)
+            keep = None
             if not np.all(np.isfinite(loc)):
-                loc = loc[np.all(np.isfinite(loc), axis=(1, 2))]
+                keep = np.all(np.isfinite(loc), axis=(1, 2))
+                loc = loc[keep]
                 if not len(loc):
                     continue
             fname = _word(f.attrs, NAME_KEYS)
@@ -868,27 +894,32 @@ def import_gdb(prj, path, height: float = 6.0) -> GdbResult:
                         continue
                     if not dropped[k]:
                         dropped[k], shaped = True, shaped + 1
-            mine.append((f, fname, loc))
+            mine.append((f, fname, loc, paint_of(f.painted, keep)))
         keys = {}
-        for f, fname, loc in mine:
-            keys.setdefault(fname.lower() if fname else f"#{f.fid}", []).append((f, fname, loc))
+        for item in mine:
+            f, fname = item[0], item[1]
+            keys.setdefault(fname.lower() if fname else f"#{f.fid}", []).append(item)
         if len(keys) > MANY_MODELS:
-            tri = np.vstack([loc for _f, _n, loc in mine])
-            groups.append((lay, lay.name, tri, mine[0][0].attrs))
+            tri = np.vstack([loc for _f, _n, loc, _p in mine])
+            groups.append((lay, lay.name, tri, mine[0][0].attrs, joined(mine)))
             notes.append(f"The layer {lay.name} has {len(keys):,} 3D shapes: brought in as one model")
         else:
             for key, items in keys.items():
                 gname = items[0][1] or f"{lay.name} {items[0][0].fid}"
-                groups.append((lay, gname, np.vstack([loc for _f, _n, loc in items]), items[0][0].attrs))
+                groups.append((lay, gname, np.vstack([loc for _f, _n, loc, _p in items]), items[0][0].attrs,
+                               joined(items)))
 
     buildings = [b for b, d in zip(new_buildings, dropped) if not d]
     models = []
-    for lay, gname, tri, attrs in groups:
+    for lay, gname, tri, attrs, paint in groups:
         v = tri.reshape(-1, 3)
         lo, hi = v.min(axis=0), v.max(axis=0)
         base = np.array([(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0, lo[2]])
-        part = MeshPart(vertices=v - base, faces=np.arange(len(v), dtype=np.int64).reshape(-1, 3), name=gname)
-        m = ModelObject(id=prj._next_model_id(), name=prj._unique_model_name(gname), parts=[part],
+        if paint is None:
+            parts = [MeshPart(vertices=v - base, faces=np.arange(len(v), dtype=np.int64).reshape(-1, 3), name=gname)]
+        else:  # a part for each picture (and one for the plain colours)
+            parts = gdb_textures.mesh_parts(gname, tri, paint[0], paint[1], looks, base)
+        m = ModelObject(id=prj._next_model_id(), name=prj._unique_model_name(gname), parts=parts,
                         matrix=_translation(*base), layer=app_layer(attrs), source=str(path.resolve()))
         prj.models.append(m)
         models.append(m)
@@ -906,8 +937,10 @@ def import_gdb(prj, path, height: float = 6.0) -> GdbResult:
         notes.append(f"{_plural(flat_h, 'outline')} had no height in the file: made {h0:g} m tall")
     if by_floors:
         notes.append(f"{_plural(by_floors, 'building')} made {FLOOR_HEIGHT:g} m a floor from the file's floors")
-    if models:
-        notes.append("3D shapes come in without pictures (textures): they aren't read from a geodatabase")
+    unpainted = sum(lay.unpainted for lay in usable if kinds[lay.name] == "3d")
+    if unpainted:
+        notes.append(f"The pictures (textures) of {_plural(unpainted, '3D shape')} couldn't be read: they came in "
+                     "plain")
     if placed_before and before is not None and (buildings or models):
         got = prj.scene_bounds()
         mid_before = (before[0][:2] + before[1][:2]) / 2.0

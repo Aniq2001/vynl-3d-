@@ -257,7 +257,8 @@ def test_multipatch_layers_become_models_and_chunks_of_one_name_one_model(tmp_pa
     lo, hi = hall.bounds()
     assert hi - lo == pytest.approx([10, 10, 8])
     assert _real(prj, [lo[:2]], lo[2])[0] == pytest.approx([x0 - 5, y0 - 5, 2.0])
-    assert any("without pictures" in n for n in res.notes)
+    assert not any("pictures" in n for n in res.notes)  # plain shapes: nothing to read, nothing lost
+    assert all(p.image is None and p.uv is None for m in res.models for p in m.parts)
 
 
 def test_many_3d_shapes_in_one_layer_come_in_as_one_model(tmp_path, monkeypatch):

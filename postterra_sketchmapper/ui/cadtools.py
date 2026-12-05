@@ -913,22 +913,58 @@ class CadTools:
             self.reset_view()
 
     def zoom_to_selection(self):
-        bids, mids = self._selection()
+        self.zoom_to_items(*self._selection())
+
+    @staticmethod
+    def items_box(prj, bids=(), mids=(), stickers=()):
+        """(lo xyz, hi xyz) around these buildings, models and stickers, or None when there is nothing."""
         lo, hi = np.full(3, np.inf), np.full(3, -np.inf)
         for bid in bids:
-            b = self.project.building(bid)
+            b = prj.building(bid)
+            if b is None:
+                continue
             x0, y0, x1, y1 = b.polygon.bounds
             lo, hi = np.minimum(lo, (x0, y0, b.base_z)), np.maximum(hi, (x1, y1, b.roof_z))
         for mid in mids:
-            a, b = self.project.model(mid).bounds()
+            m = prj.model(mid)
+            if m is None:
+                continue
+            a, b = m.bounds()
             lo, hi = np.minimum(lo, a), np.maximum(hi, b)
-        if not np.all(np.isfinite(lo)):
-            return
+        for st in stickers:  # centres are in the world's coordinates
+            c, r = np.asarray(st.center, float), 0.5 * max(float(st.width), float(st.height), 0.1)
+            lo, hi = np.minimum(lo, c - r), np.maximum(hi, c + r)
+        return (lo, hi) if np.all(np.isfinite(lo)) and np.all(np.isfinite(hi)) else None
+
+    def zoom_to_items(self, bids=(), mids=(), stickers=()) -> bool:
+        """Fit every view to these buildings, models and stickers, keeping each view's direction (Zoom to in the
+        Scene and Tags lists). False when there is nothing to show."""
+        box = self.items_box(self.project, bids, mids, stickers)
+        if box is None:
+            return False
+        lo, hi = box
         pad = 0.15 * max(float((hi - lo).max()), 1.0)
         bounds = (lo[0] - pad, hi[0] + pad, lo[1] - pad, hi[1] + pad, lo[2], hi[2] + pad)
         for v in self.order:
             self._fit_view(v, bounds)
         self.plotter.render()
+        return True
+
+    def layer_items(self, name):
+        """(building ids, model ids) on the layer *name*."""
+        prj = self.project
+        return ([b.id for b in prj.buildings if b.layer == name], [m.id for m in prj.models if m.layer == name])
+
+    def zoom_to_layer(self, name) -> bool:
+        """Zoom to everything on the layer (hidden or not); says so when it is empty."""
+        if not name:
+            self.statusBar().showMessage("Pick a layer first")
+            return False
+        if not self.zoom_to_items(*self.layer_items(name)):
+            self.statusBar().showMessage(f"Layer {name} has nothing on it")
+            return False
+        self.statusBar().showMessage(f"Zoomed to layer {name}")
+        return True
 
     def _cmd_layer(self):
         self.go_to_step(1)
@@ -1229,10 +1265,14 @@ class CadTools:
         t.setEditTriggers(QtWidgets.QAbstractItemView.DoubleClicked | QtWidgets.QAbstractItemView.EditKeyPressed)
         t.itemChanged.connect(self._layer_item_changed)
         t.itemDoubleClicked.connect(lambda item, col: self._make_layer_current(item) if col == 1 else None)
+        t.setContextMenuPolicy(Qt.CustomContextMenu)
+        t.customContextMenuRequested.connect(self._layer_menu)
         self.layer_tree = t
         v.addWidget(t)
         grid = QtWidgets.QGridLayout()
         buttons = (("New", self._new_layer, "Add a layer"),
+                   ("Zoom to layer", lambda: self.zoom_to_layer(self._current_layer_item_name()),
+                    "Zoom the view to everything on this layer"),
                    ("Make current", lambda: self._make_layer_current(self.layer_tree.currentItem()),
                     "New buildings and imported models go on the current layer"),
                    ("Move here", lambda: self._move_selection_to_layer(self._current_layer_item_name()),
@@ -1304,6 +1344,32 @@ class CadTools:
     def _current_layer_item_name(self):
         it = self.layer_tree.currentItem() if hasattr(self, "layer_tree") else None
         return it.data(0, Qt.UserRole) if it is not None else None
+
+    def _layer_menu(self, pos):
+        """Right-click on a layer: Zoom to layer first, then what the buttons under the list do."""
+        item = self.layer_tree.itemAt(pos)
+        if item is None:
+            return
+        self.layer_tree.setCurrentItem(item)
+        menu = self.layer_menu_for(item)
+        menu.exec(self.layer_tree.viewport().mapToGlobal(pos))
+
+    def layer_menu_for(self, item) -> QtWidgets.QMenu:
+        name = item.data(0, Qt.UserRole)
+        menu = QtWidgets.QMenu(self)
+        bids, mids = self.layer_items(name)
+        zoom = menu.addAction("Zoom to layer", lambda: self.zoom_to_layer(name))
+        zoom.setEnabled(bool(bids or mids))
+        menu.addAction("Select everything on it", lambda: self._set_selection(set(bids), set(mids)))
+        menu.addSeparator()
+        menu.addAction("Make current", lambda: self._make_layer_current(item))
+        menu.addAction("Move selection here", lambda: self._move_selection_to_layer(name))
+        menu.addAction("Colour…", self._pick_layer_colour)
+        if name != "0":
+            menu.addAction("Rename", lambda: self.layer_tree.editItem(item, 0))
+            menu.addSeparator()
+            menu.addAction("Delete layer", self._delete_layer)
+        return menu
 
     def _layer_item_changed(self, item, col):
         name = item.data(0, Qt.UserRole)

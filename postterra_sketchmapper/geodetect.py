@@ -559,3 +559,59 @@ def place_imported(prj, path, model, data, scale: float, base) -> None:
         prj.location_note = f"Placed on the map from {g.how}: {prj.location.describe()}"
     else:
         prj.location_guess = {"what": name}
+
+
+# ---------------------------------------------------------------- names to look for on the map
+_FILE_KINDS = re.compile(r"\.(gdb|glb|gltf|obj|fbx|dae|skp|kmz|kml|las|laz|e57|ply|stl|3ds|zip|slpk|3dm|dxf|dwg|ifc|"
+                         r"usdz?|bin|pts|xyz)$", re.I)
+# words in file and model names that say nothing about the place
+_NOISE = set("""model models final export exported copy new old test testing sample demo with without and the of for
+mesh meshes textured texture textures tex lod part parts piece pieces object objects one two scene untitled design
+drawing postterra cloudmapper sketchmapper arcgis pro esri google earth multipatch layer layers data scan scans drone
+uav lidar las laz lass point points cloud clouds manual auto combined merged clean cleaned ver version rev draft full
+high low res hd project projects file files output result results img image images photo photos glb gltf obj fbx
+dae skp kmz kml gdb zip slpk e57 ply stl city""".split())
+# words that name a kind of place, not one place: a name of only these finds nothing worth having
+_GENERIC = set("""building buildings bangunan house houses home block blocks tower towers site area town office shop
+shops shophouse shoplot lot lots road roads street streets jalan lorong floor roof wall walls unit units room hall
+church school college bank hotel mall flat flats apartment apartments sdn bhd company box cube""".split())
+
+
+def _name_words(text: str) -> list[str]:
+    t = _FILE_KINDS.sub("", Path(str(text)).name if ("/" in str(text) or "\\" in str(text)) else str(text))
+    t = re.sub(r"(?<=[A-Z])w(?=LAS)", " with ", t)  # "...ASSOCIATEwLAS"
+    t = re.sub(r"(?<=[a-z])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z]{2})", " ", t)  # StPeterChurch, withLAS
+    t = re.sub(r"(?<=[A-Za-z])(?=\d)|(?<=\d)(?=[A-Za-z])", " ", t)  # object5, V2
+    words = [w for w in re.split(r"[^A-Za-z0-9À-￿]+", t) if w]
+    words = [w for w in words if len(w) >= 2 and not w.isdigit() and w.lower() not in _NOISE
+             and not re.fullmatch(r"(?i)v\d+|lod\d+|\d+(st|nd|rd|th)?", w)]
+    letters = "".join(words)
+    if letters.isupper() or letters.islower():  # SHOUTED or all small: Title Case to read (HSBC, SK stay)
+        words = [w if (w.isupper() and (len(w) <= 2 or not re.search(r"[AEIOU]", w))) else w.capitalize()
+                 for w in words]
+    return words[:6]
+
+
+def place_names(*texts, most: int = 4) -> list[str]:
+    """Names to look for on the map, from a model's name, its file's name and folder, best first.
+
+    "101_Segi_College_With_LAS.gdb" gives "Segi College" then "Segi"; "postterra_city_jalan_rumbia_3d_one_object5"
+    gives "Jalan Rumbia"; "StPeterChurch_ModelV2" gives "St Peter Church". Words that say nothing about a place (file
+    kinds, "model", "final", numbers, versions) are left out, and a name of only general words ("building part 2",
+    "Flat") gives nothing. After each name come shorter forms, for when the whole name isn't on the map."""
+    out: list[str] = []
+    seen = set()
+    for text in texts:
+        words = _name_words(text or "")
+        if not any(w.lower() not in _GENERIC for w in words):
+            continue
+        tries = [words]
+        if len(words) > 1 and any(w.lower() not in _GENERIC for w in words[1:]):
+            tries.append(words[1:])  # "City Jalan Rumbia" -> "Jalan Rumbia", "Flat Bintulu" -> "Bintulu"
+        tries.append([w for w in words if w.lower() not in _GENERIC])  # "Segi College" -> "Segi"
+        for t in tries:
+            name = " ".join(t)
+            if name and name.lower() not in seen:
+                seen.add(name.lower())
+                out.append(name)
+    return out[:most]

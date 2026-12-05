@@ -18,32 +18,41 @@ def _empty():
 def test_his_picture_and_outline_match(qapp):
     img = kb.picture()
     v, f, uv = kb._mesh()
-    assert img.shape == (1074, 384, 3) and img.dtype == np.uint8
+    h, w = img.shape[:2]
+    assert img.dtype == np.uint8 and img.shape[2] == 3 and 1100 < h < 1200 and 300 < w < 380  # the drawing, cropped
     assert 1.75 < v[:, 2].max() < 1.79 and abs(v[:, 2].min()) < 1e-9  # 1.77 m, feet on the ground
     assert np.allclose(v[:, 1], 0.0)
     a, b, c = v[f[:, 0]], v[f[:, 1]], v[f[:, 2]]
     assert (np.cross(b - a, c - a)[:, 1] < 0).all()  # every triangle faces the front (-y), none reversed
-    # the mesh covers every coloured pixel of the picture (nothing of him is cut off) and little else
-    h, w = img.shape[:2]
+    # the mesh covers all of him (nothing cut off) and little of the paper round him
     mask = Image.new("L", (w, h), 0)
     d = ImageDraw.Draw(mask)
     for tri in f:
         d.polygon([(uv[i, 0] * w, (1 - uv[i, 1]) * h) for i in tri], fill=255)
     inside = np.asarray(mask) > 0
-    coloured = np.abs(img.astype(int) - kb.INK).sum(axis=2) > 60
-    assert coloured[~inside].sum() < 0.002 * coloured.sum()
-    assert inside.sum() < 1.1 * (coloured.sum() + 0.25 * inside.sum())
-    # his outline is one piece (the rolled plan and the hand in the pocket join him)
-    assert isinstance(kb.outline(), Polygon)
+    him = kb.cutout()[1]
+    assert him.shape == (h, w) and him[~inside].sum() < 0.002 * him.sum()
+    assert inside.sum() < 1.05 * him.sum()
+    # one piece (the ruler and the hand in the pocket join him), with the gap between his left arm and his side open
+    assert isinstance(kb.outline(), Polygon) and len(kb.outline().interiors) >= 1
+    # he stands with his feet either side of x = 0
+    feet = v[v[:, 2] < 0.05]
+    assert abs(feet[:, 0].min() + feet[:, 0].max()) < 0.03
 
 
-def test_his_colours(qapp):
+def test_his_look_is_the_postterra_drawing(qapp):
     img = kb.picture()
 
-    def near(rgb, tol=12):
-        return (np.abs(img.astype(int) - rgb).max(axis=2) <= tol).sum()
+    def near(rgb, tol=10):
+        return int((np.abs(img.astype(int) - rgb).max(axis=2) <= tol).sum())
 
-    assert near(kb.SHIRT) > 15000 and near(kb.TROUSERS) > 15000 and near(kb.SKIN) > 2000 and near(kb.HAIR) > 1500
+    # navy PostTerra polo, khaki chinos, light skin, white trainers, the ruler in his hand
+    assert near(kb.SHIRT) > 25000 and near(kb.TROUSERS) > 30000 and near(kb.SKIN) > 5000
+    assert near(kb.SHOE) > 3000 and near(kb.RULER) > 1000
+    # the white paper round him is gone: it is ink, so no white fringe shows at his edges in the 3D view
+    him = kb.cutout()[1]
+    assert (np.abs(img[~him].astype(int) - kb.INK).max(axis=1) <= 2).all()
+    assert near((255, 255, 255), 3) < 2000  # what white is left is his buttons, logo and eye glints
 
 
 def test_a_new_design_starts_with_him_and_no_undo_step(qapp):

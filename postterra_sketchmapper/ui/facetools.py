@@ -334,8 +334,8 @@ class FaceTools:
         """R (the Rectangle key) while a Line is under way on a wall: the line round every wall at the height of
         its first point, instead of changing tools (as A / L do while drawing a Polygon)."""
         fd = self._face_draw
-        if mode != "rect" or fd is None or fd.get("mode") != "line":
-            return False
+        if mode != "rect" or fd is None or fd.get("mode") != "line" or abs(float(fd["normal"][2])) > 0.3:
+            return False  # on a roof R is the Rectangle, as always
         self._line_round(fd)
         return True
 

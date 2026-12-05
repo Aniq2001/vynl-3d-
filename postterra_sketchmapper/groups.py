@@ -469,6 +469,102 @@ class GroupOps:
         self._after_group_change()
         return out
 
+    def merge_items(self, bids, mids, name: str = "", context=None) -> tuple:
+        """Merge the selection into one thing (one undo step), like ArcGIS's Merge or Blender's Join.
+
+        The groups and component copies wholly selected are taken apart, all the way down; their models and the
+        selected models become ONE model, with a part for each picture and each plain colour (so 54 one-part
+        models draw as a handful of parts). A model's paint stays its colour. Stickers on them move to the new
+        model. When buildings are among them, the buildings and that model go into one group, so the Scene list
+        shows one row. Returns (the merged model or None, the group or None)."""
+        loose_b, loose_m, whole = self._picked(bids, mids, context)  # raises when nothing usable is selected
+        all_b, all_m = set(loose_b), set(loose_m)
+        for g in whole:
+            b, m = self.group_items(g.id)
+            all_b |= b
+            all_m |= m
+        if len(all_b) + len(all_m) < 2:
+            raise ValueError("Select two or more things to merge (or a group with several models in it).")
+        if any(s.locked for g in whole for s in self.subtree(g.id)):
+            raise ValueError("Something selected is locked: unlock it first.")
+        lb, lm = self.locked_items()
+        if (all_b & lb) or (all_m & lm):
+            raise ValueError("Something selected is on a locked layer: unlock the layer first.")
+        label = str(name).strip() or self._merge_name(whole, all_m)
+        self.checkpoint()
+        for g in whole:  # outer groups first: everything ends up in the open group (context) or loose
+            for s in self.subtree(g.id):
+                self._explode(s)
+        model = None
+        models = [m for m in self.models if m.id in all_m]
+        if len(models) >= 2:
+            model = self._joined_model(models, label)
+            ids = {m.id for m in models}
+            at = self.models.index(models[0])
+            self.models = [m for m in self.models if m.id not in ids]
+            self.models.insert(min(at, len(self.models)), model)
+            owner = self.group(context)
+            if owner is not None:
+                owner.models = [i for i in owner.models if i not in ids] + [model.id]
+            self.stickers = [replace(st, model_id=model.id) if st.model_id in ids else st for st in self.stickers]
+            all_m = {model.id}
+        group = None
+        if all_b:  # buildings stay buildings: they and the model become one group
+            group = self._new_group(sorted(all_b), sorted(all_m), context, name=label)
+        self._after_group_change()
+        return model, group
+
+    def _merge_name(self, whole, mids) -> str:
+        """A name for merged things: the component they are copies of, else the first group's, else the first
+        model's."""
+        defs = {g.definition for g in whole}
+        if len(defs) == 1 and "" not in defs:
+            return next(iter(defs))
+        named = [g for g in whole if not g.is_component and g.name]
+        if named:
+            return named[0].name
+        if whole and whole[0].is_component:
+            return whole[0].definition
+        first = next((m for m in self.models if m.id in mids), None)
+        return first.name if first is not None else "Merged"
+
+    def _joined_model(self, models, name):
+        """One model holding *models* as they stand: world positions kept, its axes at the middle of their base;
+        parts with the same picture (and colour) or the same plain colour are joined into one part."""
+        from .loaders import MeshPart
+        from .project import ModelObject, _translation
+
+        lo = np.min([m.bounds()[0] for m in models], axis=0)
+        hi = np.max([m.bounds()[1] for m in models], axis=0)
+        base = np.array([(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0, lo[2]])
+        buckets, order = {}, []
+        for m in models:
+            for _n, v, f, uv, image, color in m.world_parts():  # faces already turned round for mirrored models
+                if m.color is not None:  # painted: the paint is what shows
+                    uv, image, color = None, None, tuple(int(c) for c in m.color[:3])
+                if image is None or uv is None:
+                    uv, image = None, None
+                color = None if color is None else tuple(int(c) for c in color[:3])
+                key = ("picture", id(image), color) if image is not None else ("colour", color)
+                b = buckets.get(key)
+                if b is None:
+                    b = buckets[key] = {"v": [], "f": [], "uv": [], "n": 0, "image": image, "color": color}
+                    order.append(key)
+                b["v"].append(np.asarray(v, float) - base)
+                b["f"].append(np.asarray(f, np.int64) + b["n"])
+                if image is not None:
+                    b["uv"].append(np.asarray(uv, float))
+                b["n"] += len(v)
+        parts = []
+        for k, key in enumerate(order):
+            b = buckets[key]
+            parts.append(MeshPart(vertices=np.vstack(b["v"]), faces=np.vstack(b["f"]).astype(np.int64),
+                                  uv=np.vstack(b["uv"]) if b["image"] is not None else None, image=b["image"],
+                                  color=b["color"], name=name if len(order) == 1 else f"{name} {k + 1}"))
+        sources = {m.source for m in models}
+        return ModelObject(id=self._next_model_id(), name=name, parts=parts, matrix=_translation(*base),
+                           layer=models[0].layer, source=sources.pop() if len(sources) == 1 else "")
+
     def make_unique(self, gid) -> ComponentDef:
         """Give this copy its own definition (one undo step), so editing it leaves the other copies alone."""
         g = self._need_group(gid)

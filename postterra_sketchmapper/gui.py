@@ -933,6 +933,9 @@ class MainWindow(ComponentTools, NavigationTools, SketchUpExtras, TrayPanels, Sk
         festive.retheme(self)  # snow, lights, snow caps and the star, when the theme has them
         appearance.save_active(theme)
         store.set_theme(name)
+        studio = getattr(self, "_theme_studio", None)  # an open studio shows a theme picked elsewhere
+        if studio is not None and studio.isVisible():
+            studio.follow(theme)
         self.update()  # the backdrop behind the glass
         for patch in self.view_corners.patches:
             patch.update()
@@ -1000,6 +1003,19 @@ class MainWindow(ComponentTools, NavigationTools, SketchUpExtras, TrayPanels, Sk
 
     def open_theme_studio(self):
         """The Theme studio: make and keep own themes (one window; shown again if it is open)."""
+        from .ui.theme_studio import ThemeStudio
+
+        studio = getattr(self, "_theme_studio", None)
+        if studio is not None and studio.isVisible():
+            studio.raise_()
+            studio.activateWindow()
+            return studio
+        if studio is not None:  # the last one, closed: a fresh window starts from what shows now (Undo changes)
+            studio.deleteLater()
+        studio = ThemeStudio(self, self.apply_ui_theme, self.ui_layout, self.apply_ui_layout, th.active())
+        self._theme_studio = studio
+        studio.show()
+        return studio
 
     # ------------------------------------------------------------------ setup
     def _setup_plotter(self):
@@ -4228,7 +4244,9 @@ class MainWindow(ComponentTools, NavigationTools, SketchUpExtras, TrayPanels, Sk
         if self._face_draw is not None:
             return self._face_preview(x, y)
         if self._tape_start is not None:
-            b = self._tape_point(x, y)
+            if self._guide is not None:
+                return self._guide_preview(x, y)
+            b = self._tape_locked(self._tape_point(x, y), x, y)  # an arrow key holds it on an axis
             if b is not None:
                 a = self._tape_start
                 self._show_preview([np.vstack([a, b])], [(a + b) / 2], [f"{np.linalg.norm(b - a):.2f} m"])
@@ -4254,7 +4272,9 @@ class MainWindow(ComponentTools, NavigationTools, SketchUpExtras, TrayPanels, Sk
         return hit[2] if hit is not None else self._ground_point(x, y)
 
     def _tape_click(self, x, y):
-        return self._tape_at(self._tape_point(x, y))
+        if self._guide_click(x, y):  # SketchUp's Tape Measure guides (ui/sketchup_extras.py)
+            return True
+        return self._tape_at(self._tape_locked(self._tape_point(x, y), x, y))
 
     def _tape_at(self, p):
         """A point of the Measure tool, clicked or typed in the command line."""
@@ -4321,6 +4341,8 @@ class MainWindow(ComponentTools, NavigationTools, SketchUpExtras, TrayPanels, Sk
             return self._paint_map_click(hit)
         if hit is not None and hit.get("mid") is not None and self._paint_part_click(hit):
             return True  # a door's leaf, a window's glass ...: that part takes the picture (ui/designtools.py)
+        if self._paint_with_keys(hit):
+            return True  # SketchUp's Shift (the whole model), Ctrl (connected), Ctrl+Shift (this building)
         if hit is not None and self.project.groups:
             hb, hm = self._hit_items(hit.get("bid"), hit.get("mid"))
             if len(hb) + len(hm) > 1 or self._group_target(*(("model", hit["mid"]) if hit.get("mid") is not None
@@ -4548,7 +4570,7 @@ class MainWindow(ComponentTools, NavigationTools, SketchUpExtras, TrayPanels, Sk
             self._stickers_changed()
             self.plotter.render()
             return
-        repeated = self._pushpull_end(d) if d["kind"] in ("roof", "wall", "face") else None  # SketchUp's double click
+        repeated = self._pushpull_end(d) if d["kind"] in ("roof", "wall", "face") else None  # double click: again
         self._after_model_change()
         self._remember_drag(d)
         if repeated:
@@ -5217,6 +5239,29 @@ def _selftest_christmas(win) -> None:
     print("christmas: snow, lights, caps, star; no 3D renders OK")
 
 
+def _selftest_studio(win) -> None:
+    """The Theme studio edits the real window live, Undo changes puts the start theme back, and closing keeps it."""
+    from .ui import appearance as ap
+
+    app = QtWidgets.QApplication.instance()
+    start = th.active()
+    studio = win.open_theme_studio()
+    app.processEvents()
+    assert studio.isVisible() and studio.current == start and win.open_theme_studio() is studio
+    studio.set_value("accent", "#aa3366")
+    app.processEvents()
+    assert th.palette()["accent"] == "#aa3366" and not th.active().builtin, th.palette()["accent"]
+    assert th.active().name == f"{start.name} (my copy)" or not start.builtin
+    studio.findChild(QtWidgets.QPushButton, "undo_changes").click()
+    app.processEvents()
+    assert th.active() == start and th.palette()["accent"] == start.accent
+    assert all(t.name != f"{start.name} (my copy)" for t in ap.own_themes())
+    studio.close()
+    app.processEvents()
+    assert not studio.isVisible() and th.active() == start and ap.load_active() == start
+    print("theme studio: live edit + undo OK")
+
+
 def selftest(screenshot: str) -> int:
     """Drive the whole workflow on demo data and save a screenshot (used for verification)."""
     os.environ["POSTTERRA_HOME"] = str(Path(tempfile.mkdtemp(prefix="postterra_home_")))  # keep the user's settings
@@ -5530,6 +5575,7 @@ def selftest(screenshot: str) -> int:
     _selftest_themes(win)
     _selftest_layout(win)
     _selftest_christmas(win)
+    _selftest_studio(win)
 
     shot = Path(screenshot)
     win.new_scene()

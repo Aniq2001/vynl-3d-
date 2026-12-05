@@ -1,0 +1,559 @@
+"""The Theme studio: make and keep own themes for the app's UI (never the 3D view or the buildings).
+
+Left, every theme (the presets, then the user's own) as a swatch; right, the editor in sections Colours · Glass &
+shape · Text · Layout · Extras. Every change shows on the real window at once (the app is the preview) and saves
+itself a moment later. The first change to a preset makes "<name> (my copy)", so the presets stay as they are.
+*Undo changes* puts back the theme and the layout that were showing when the window opened and removes the copies
+made since. The Layout section edits the app's one layout, apart from the theme: themes never move bars or panels.
+"""
+from __future__ import annotations
+
+from dataclasses import replace
+from pathlib import Path
+from typing import Callable
+
+from PySide6 import QtCore, QtGui, QtWidgets
+from PySide6.QtCore import Qt
+
+from . import appearance as ap
+from . import theme as th
+from .theme_picker import same_theme, swatch_icon
+
+SAVE_DELAY_MS = 400  # changes save themselves this long after the last one
+SWATCH = QtCore.QSize(48, 30)
+
+COLOURS = (  # field, label, what it colours
+    ("accent", "Accent", "Buttons, the active tool and selections"),
+    ("highlight", "Highlight", "Small touches: the focus ring, the step marker, the Christmas star and lights"),
+    ("text", "Text", "Words on the panels and bars"),
+    ("muted", "Quiet text", "Hints and second lines"),
+    ("panel", "Panels", "The cards, bars, menus and dialogs"),
+    ("backdrop", "Backdrop", "The colour field behind the window frame"),
+)
+COLOUR_FIELDS = tuple(c[0] for c in COLOURS)
+STYLES = (("liquid", "Liquid"), ("frosted", "Frosted"), ("solid", "Solid"))
+BASES = (("light", "Light (dark icons, light 3D view)"), ("dark", "Dark (light icons, dark 3D view)"))
+SPACINGS = (("compact", "Compact"), ("normal", "Normal"), ("roomy", "Roomy"))
+ICON_SIZES = (("small", "Small"), ("normal", "Normal"), ("large", "Large"))
+EXTRAS = (  # field, label, tooltip
+    ("snow", "Falling snow", "Snow on the bars, rails, panel cards, command bar and dialogs; never on the 3D view"),
+    ("lights", "Twinkling lights along the top bar", "A string of small coloured bulbs under the top bar"),
+    ("snow_caps", "Snow caps", "A soft rim of snow on the top edges of the cards, the top bar and the command bar"),
+    ("star", "A star before the app name", "A small star in the highlight colour"),
+)
+SLIDERS = (  # field, label, slider range, slider -> value, value -> slider, unit
+    ("see_through", "See-through", (0, 100), int, int, "%"),
+    ("blur", "Blur", (50, 200), lambda v: v / 100.0, lambda v: round(v * 100), "%"),
+    ("roundness", "Roundness", (0, 200), lambda v: v / 100.0, lambda v: round(v * 100), "%"),
+)
+
+
+def _chip(colour: str) -> QtGui.QIcon:
+    """A small rounded square of *colour* for a colour button."""
+    pm = QtGui.QPixmap(36, 36)
+    pm.setDevicePixelRatio(2.0)
+    pm.fill(Qt.transparent)
+    p = QtGui.QPainter(pm)
+    try:
+        p.setRenderHint(QtGui.QPainter.Antialiasing)
+        p.setPen(QtGui.QPen(QtGui.QColor(0, 0, 0, 70), 1.0))
+        p.setBrush(th.qcolor(colour))
+        p.drawRoundedRect(QtCore.QRectF(1.5, 1.5, 15, 15), 4, 4)
+    finally:
+        p.end()
+    return QtGui.QIcon(pm)
+
+
+class ThemeStudio(QtWidgets.QDialog):
+    """The studio window. *apply* wears a theme on the app, *get_layout* / *set_layout* read and change the app's
+    layout switches (mirror, spacing, icons, tool_names), *current* is the theme showing now."""
+
+    def __init__(self, parent, apply: Callable[[ap.Theme], None], get_layout: Callable[[], dict],
+                 set_layout: Callable[[dict], None], current: ap.Theme):
+        super().__init__(parent)
+        self.setObjectName("ThemeStudio")
+        self.setWindowTitle("Theme studio")
+        self.setModal(False)
+        self._apply = apply
+        self._get_layout = get_layout
+        self._set_layout = set_layout
+        self.current = current
+        self._start = current
+        self._start_layout = dict(get_layout())
+        self._start_names = {current.name} if not current.builtin else set()  # the start theme's names (renames)
+        self._made: list[str] = []  # copies made in this window (Undo changes removes them)
+        self._dirty = False
+        self._save_timer = QtCore.QTimer(self)
+        self._save_timer.setSingleShot(True)
+        self._save_timer.setInterval(SAVE_DELAY_MS)
+        self._save_timer.timeout.connect(self.flush)
+        self._fields: dict[str, QtWidgets.QWidget] = {}
+
+        root = QtWidgets.QVBoxLayout(self)
+        root.setContentsMargins(18, 16, 18, 14)
+        root.setSpacing(10)
+        title = QtWidgets.QLabel("Theme studio")
+        title.setProperty("role", "title")
+        f = title.font()
+        f.setPointSizeF(f.pointSizeF() * 1.35)
+        f.setBold(True)
+        title.setFont(f)
+        root.addWidget(title)
+        note = QtWidgets.QLabel("Every change shows on the app at once and saves itself. The presets stay as they "
+                                "are: your first change to one makes your own copy.")
+        note.setProperty("muted", True)
+        note.setWordWrap(True)
+        root.addWidget(note)
+
+        body = QtWidgets.QHBoxLayout()
+        body.setSpacing(14)
+        self.list = QtWidgets.QListWidget()
+        self.list.setObjectName("ThemeList")
+        self.list.setIconSize(SWATCH)
+        self.list.setFixedWidth(230)
+        self.list.setVerticalScrollMode(QtWidgets.QAbstractItemView.ScrollPerPixel)
+        self.list.currentItemChanged.connect(self._picked)
+        body.addWidget(self.list)
+        right = QtWidgets.QVBoxLayout()
+        right.setSpacing(8)
+        self.tabs = QtWidgets.QTabWidget()
+        self.tabs.setObjectName("ThemeSections")
+        self.tabs.addTab(self._colours_page(), "Colours")
+        self.tabs.addTab(self._glass_page(), "Glass && shape")
+        self.tabs.addTab(self._text_page(), "Text")
+        self.tabs.addTab(self._layout_page(), "Layout")
+        self.tabs.addTab(self._extras_page(), "Extras")
+        right.addWidget(self.tabs, 1)
+        self.warning = QtWidgets.QLabel()
+        self.warning.setObjectName("ThemeWarning")
+        self.warning.setWordWrap(True)
+        self.warning.hide()
+        right.addWidget(self.warning)
+        body.addLayout(right, 1)
+        root.addLayout(body, 1)
+
+        buttons = QtWidgets.QHBoxLayout()
+        buttons.setSpacing(6)
+        self._buttons: dict[str, QtWidgets.QPushButton] = {}
+        for name, text, tip, slot in (
+                ("duplicate", "Duplicate", "Make a copy of this theme among your own", self._duplicate),
+                ("rename", "Rename…", "Give this theme another name", self._rename),
+                ("delete", "Delete", "Remove this theme from this PC", self._delete),
+                ("export", "Export…", "Save this theme as a .pttheme file to pass it to another PC", self._export),
+                ("import", "Import…", "Add a theme from a .pttheme file", self._import),
+                ("reset", "Reset", "Back to the preset this theme came from", self._reset)):
+            buttons.addWidget(self._button(name, text, tip, slot))
+        buttons.addStretch(1)
+        buttons.addWidget(self._button("undo_changes", "Undo changes",
+                                       "Put back the theme and layout from when this window opened, and remove the "
+                                       "copies made since", self.undo_changes))
+        buttons.addWidget(self._button("close", "Close", "Close the studio; the theme showing stays", self.close))
+        root.addLayout(buttons)
+
+        self._refill()
+        self._sync()
+        self._sync_layout(self._start_layout)
+        self.resize(820, 560)
+
+    # ------------------------------------------------------------------ building
+    def _button(self, name, text, tip, slot) -> QtWidgets.QPushButton:
+        b = QtWidgets.QPushButton(text)
+        b.setObjectName(name)
+        b.setToolTip(tip)
+        b.setAutoDefault(False)
+        b.clicked.connect(slot)
+        self._buttons[name] = b
+        return b
+
+    @staticmethod
+    def _page() -> tuple[QtWidgets.QWidget, QtWidgets.QFormLayout]:
+        page = QtWidgets.QWidget()
+        form = QtWidgets.QFormLayout(page)
+        form.setContentsMargins(6, 12, 6, 6)
+        form.setHorizontalSpacing(14)
+        form.setVerticalSpacing(9)
+        form.setLabelAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        return page, form
+
+    def _colour_button(self, field: str, label: str, tip: str) -> QtWidgets.QPushButton:
+        b = QtWidgets.QPushButton()
+        b.setObjectName(f"field_{field}")
+        b.setToolTip(tip)
+        b.setAutoDefault(False)
+        b.setMinimumWidth(110)
+        b.clicked.connect(lambda _=False, f=field, l=label: self._pick_colour(f, l))
+        self._fields[field] = b
+        return b
+
+    def _colours_page(self) -> QtWidgets.QWidget:
+        page, form = self._page()
+        base = QtWidgets.QComboBox()
+        base.setObjectName("field_base")
+        base.setToolTip("Icons and the 3D view follow light or dark")
+        for key, text in BASES:
+            base.addItem(text, key)
+        base.currentIndexChanged.connect(lambda i, w=base: self.set_value("base", w.itemData(i)))
+        self._fields["base"] = base
+        form.addRow("Light or dark", base)
+        for field, label, tip in COLOURS:
+            form.addRow(label, self._colour_button(field, label, tip))
+        blobs = QtWidgets.QHBoxLayout()
+        blobs.setSpacing(6)
+        for i in range(1, 5):
+            b = self._colour_button(f"blob{i}", f"Backdrop blob {i}", "A soft patch of colour in the backdrop")
+            b.setMinimumWidth(0)
+            blobs.addWidget(b)
+        blobs.addStretch(1)
+        form.addRow("Backdrop blobs", blobs)
+        return page
+
+    def _glass_page(self) -> QtWidgets.QWidget:
+        page, form = self._page()
+        for field, label, (lo, hi), to_value, _to_slider, unit in SLIDERS:
+            row = QtWidgets.QHBoxLayout()
+            s = QtWidgets.QSlider(Qt.Horizontal)
+            s.setObjectName(f"field_{field}")
+            s.setRange(lo, hi)
+            s.setTracking(False)  # the theme changes when the handle is let go (a whole-app restyle per step is slow)
+            shown = QtWidgets.QLabel()
+            shown.setMinimumWidth(44)
+            shown.setProperty("muted", True)
+            s.sliderMoved.connect(lambda v, w=shown, u=unit: w.setText(f"{v} {u}"))
+            s.valueChanged.connect(lambda v, f=field, conv=to_value: self.set_value(f, conv(v)))
+            s.setProperty("shown", shown)
+            row.addWidget(s, 1)
+            row.addWidget(shown)
+            self._fields[field] = s
+            form.addRow(label, row)
+        style = QtWidgets.QComboBox()
+        style.setObjectName("field_glass_style")
+        for key, text in STYLES:
+            style.addItem(text, key)
+        style.setToolTip("Liquid: the side cards' glass · Frosted: flatter · Solid: no see-through, the fastest")
+        style.currentIndexChanged.connect(lambda i, w=style: self.set_value("glass_style", w.itemData(i)))
+        self._fields["glass_style"] = style
+        form.insertRow(2, "Glass style", style)
+        hint = QtWidgets.QLabel("The glass settings apply everywhere: cards, bars, rails, menus and dialogs. Solid is "
+                                "plain and the fastest on slow PCs.")
+        hint.setProperty("muted", True)
+        hint.setWordWrap(True)
+        form.addRow(hint)
+        return page
+
+    def _text_page(self) -> QtWidgets.QWidget:
+        page, form = self._page()
+        family = QtWidgets.QFontComboBox()
+        family.setObjectName("field_font_family")
+        family.currentFontChanged.connect(lambda f: self.set_value("font_family", f.family()))
+        self._fields["font_family"] = family
+        form.addRow("Font", family)
+        size = QtWidgets.QDoubleSpinBox()
+        size.setObjectName("field_font_size")
+        size.setRange(8.0, 12.0)
+        size.setSingleStep(0.5)
+        size.setDecimals(1)
+        size.setSuffix(" pt")
+        size.setKeyboardTracking(False)
+        size.valueChanged.connect(lambda v: self.set_value("font_size", float(v)))
+        self._fields["font_size"] = size
+        form.addRow("Size", size)
+        return page
+
+    def _layout_page(self) -> QtWidgets.QWidget:
+        page, form = self._page()
+        note = QtWidgets.QLabel("The layout belongs to the app, not to a theme: it stays when you pick another theme "
+                                "and is not saved in theme files.")
+        note.setProperty("muted", True)
+        note.setWordWrap(True)
+        form.addRow(note)
+        mirror = QtWidgets.QCheckBox("Mirror left and right")
+        mirror.setObjectName("layout_mirror")
+        mirror.setToolTip("The tool rail goes right, the tray rail and the panels go left")
+        mirror.toggled.connect(lambda on: self._set_layout({"mirror": bool(on)}))
+        form.addRow(mirror)
+        for name, label, choices in (("spacing", "Card spacing", SPACINGS), ("icons", "Rail icons", ICON_SIZES)):
+            combo = QtWidgets.QComboBox()
+            combo.setObjectName(f"layout_{name}")
+            for key, text in choices:
+                combo.addItem(text, key)
+            combo.currentIndexChanged.connect(lambda i, w=combo, n=name: self._set_layout({n: w.itemData(i)}))
+            form.addRow(label, combo)
+        names = QtWidgets.QCheckBox("Tool names under the rail icons")
+        names.setObjectName("layout_tool_names")
+        names.toggled.connect(lambda on: self._set_layout({"tool_names": bool(on)}))
+        form.addRow(names)
+        return page
+
+    def _extras_page(self) -> QtWidgets.QWidget:
+        page, form = self._page()
+        for field, label, tip in EXTRAS:
+            box = QtWidgets.QCheckBox(label)
+            box.setObjectName(f"field_{field}")
+            box.setToolTip(tip)
+            box.toggled.connect(lambda on, f=field: self.set_value(f, bool(on)))
+            self._fields[field] = box
+            form.addRow(box)
+        hint = QtWidgets.QLabel("Any theme can have these. Snow and lights stop moving when animations are off or "
+                                "the app is in the background.")
+        hint.setProperty("muted", True)
+        hint.setWordWrap(True)
+        form.addRow(hint)
+        return page
+
+    # ------------------------------------------------------------------ showing the theme
+    def _refill(self) -> None:
+        """Rebuild the list (presets, then own themes) and select the current theme, applying nothing."""
+        self.list.blockSignals(True)
+        try:
+            self.list.clear()
+            own = ap.own_themes()
+            for title, themes in (("Preset themes", ap.presets()), ("My themes", own)):
+                head = QtWidgets.QListWidgetItem(title)
+                head.setFlags(Qt.NoItemFlags)
+                f = head.font()
+                f.setBold(True)
+                head.setFont(f)
+                self.list.addItem(head)
+                for t in themes:
+                    item = QtWidgets.QListWidgetItem(swatch_icon(t, SWATCH), t.name)
+                    item.setData(Qt.UserRole, t)
+                    self.list.addItem(item)
+            if not own:
+                hint = QtWidgets.QListWidgetItem("Change a preset to start one")
+                hint.setFlags(Qt.NoItemFlags)
+                self.list.addItem(hint)
+            item = self._item_of(self.current)
+            self.list.setCurrentItem(item)
+            if item is not None:
+                self.list.scrollToItem(item)
+        finally:
+            self.list.blockSignals(False)
+
+    def _item_of(self, t: ap.Theme) -> QtWidgets.QListWidgetItem | None:
+        for i in range(self.list.count()):
+            item = self.list.item(i)
+            other = item.data(Qt.UserRole)
+            if other is not None and same_theme(other, t):
+                return item
+        return None
+
+    def _sync(self) -> None:
+        """Every editor control, the warning and the buttons as the current theme says (no change is made)."""
+        t = self.current
+        for field, w in self._fields.items():
+            w.blockSignals(True)
+            try:
+                if field.startswith("blob"):
+                    colour = t.blobs[int(field[4:]) - 1]
+                    w.setIcon(_chip(colour))
+                    w.setText("")
+                    w.setToolTip(f"Backdrop blob {field[4:]}: {colour}")
+                elif field in COLOUR_FIELDS:
+                    colour = getattr(t, field)
+                    w.setIcon(_chip(colour))
+                    w.setText(colour)
+                elif isinstance(w, QtWidgets.QSlider):
+                    to_slider = next(s[4] for s in SLIDERS if s[0] == field)
+                    unit = next(s[5] for s in SLIDERS if s[0] == field)
+                    w.setValue(to_slider(getattr(t, field)))
+                    w.property("shown").setText(f"{w.value()} {unit}")
+                elif isinstance(w, QtWidgets.QFontComboBox):
+                    w.setCurrentFont(QtGui.QFont(t.font_family))
+                elif isinstance(w, QtWidgets.QComboBox):
+                    w.setCurrentIndex(max(0, w.findData(getattr(t, field))))
+                elif isinstance(w, QtWidgets.QDoubleSpinBox):
+                    w.setValue(float(t.font_size))
+                elif isinstance(w, QtWidgets.QCheckBox):
+                    w.setChecked(bool(getattr(t, field)))
+            finally:
+                w.blockSignals(False)
+        ok = ap.readable(t)
+        if not ok:
+            self.warning.setText(f"Text may be hard to read on these panels "
+                                 f"(contrast {ap.contrast(t.text, t.panel):.1f} : 1).")
+        self.warning.setVisible(not ok)
+        own = not t.builtin
+        self._buttons["rename"].setEnabled(own)
+        self._buttons["delete"].setEnabled(own)
+        self._buttons["reset"].setEnabled(own and bool(t.preset))
+
+    def _sync_layout(self, layout: dict) -> None:
+        for name, w in ((n, self.findChild(QtWidgets.QWidget, f"layout_{n}"))
+                        for n in ("mirror", "spacing", "icons", "tool_names")):
+            w.blockSignals(True)
+            try:
+                if isinstance(w, QtWidgets.QCheckBox):
+                    w.setChecked(bool(layout.get(name, False)))
+                else:
+                    w.setCurrentIndex(max(0, w.findData(layout.get(name, "normal"))))
+            finally:
+                w.blockSignals(False)
+
+    # ------------------------------------------------------------------ changes
+    def set_value(self, field: str, value) -> None:
+        """Change *field* of the theme being edited to *value* (a theme value: "#rrggbb", 0.5, True ...; "blob1" ..
+        "blob4" for one backdrop blob). The first change to a preset makes an own copy first."""
+        if field.startswith("blob"):
+            blobs = list(self.current.blobs)
+            blobs[int(field[4:]) - 1] = value
+            field, value = "blobs", tuple(blobs)
+        if getattr(self.current, field) == value:
+            return
+        if self.current.builtin:
+            self._switch(ap.editable_copy(self.current), made=True)
+        self.current = replace(self.current, **{field: value})
+        self._apply(self.current)
+        item = self._item_of(self.current)
+        if item is not None:
+            item.setData(Qt.UserRole, self.current)
+            item.setIcon(swatch_icon(self.current, SWATCH))
+        self._sync()
+        self._dirty = True
+        self._save_timer.start()
+
+    def flush(self) -> None:
+        """Save the edits now (they save themselves a moment after each change)."""
+        self._save_timer.stop()
+        if self._dirty and not self.current.builtin:
+            ap.save_theme(self.current)
+        self._dirty = False
+
+    def _switch(self, t: ap.Theme, made: bool = False, apply: bool = False) -> None:
+        """Make *t* the theme being edited: save what was pending, list it and show it (wearing it if *apply*)."""
+        self.flush()
+        if made:
+            self._made.append(t.name)
+        self.current = t
+        if apply:
+            self._apply(t)
+        self._refill()
+        self._sync()
+
+    def follow(self, t: ap.Theme) -> None:
+        """Show *t*, which the app now wears (picked elsewhere, e.g. the top bar's theme picker), applying nothing."""
+        if t != self.current:
+            self._switch(t)
+
+    def _picked(self, item, _previous=None) -> None:
+        t = item.data(Qt.UserRole) if item is not None else None
+        if t is None or t == self.current:
+            return
+        self.flush()
+        self.current = t
+        self._apply(t)
+        self._sync()
+
+    def _pick_colour(self, field: str, label: str) -> None:
+        now = self.current.blobs[int(field[4:]) - 1] if field.startswith("blob") else getattr(self.current, field)
+        c = QtWidgets.QColorDialog.getColor(th.qcolor(now), self, f"{label} colour")
+        if c.isValid():
+            self.set_value(field, c.name())
+
+    # ------------------------------------------------------------------ buttons
+    def undo_changes(self) -> None:
+        """Put back the theme and layout that were showing when the window opened; remove the copies made since."""
+        self._save_timer.stop()
+        self._dirty = False
+        for name in self._made:
+            ap.delete_theme(name)
+        self._made.clear()
+        for name in self._start_names - {self._start.name}:  # the start theme renamed here
+            ap.delete_theme(name)
+        if not self._start.builtin:
+            ap.save_theme(self._start)  # its file as it was (edits and a deletion undone)
+            self._start_names = {self._start.name}
+        self.current = self._start
+        self._apply(self._start)
+        self._set_layout(dict(self._start_layout))
+        self._sync_layout(self._start_layout)
+        self._refill()
+        self._sync()
+
+    def _reset(self) -> None:
+        t = self.current
+        if t.builtin or not t.preset:
+            return
+        src = ap.preset(t.preset)
+        back = replace(src, name=t.name, builtin=False, preset=t.preset)
+        if back == t:
+            return
+        self.current = back
+        self._apply(back)
+        item = self._item_of(back)
+        if item is not None:
+            item.setData(Qt.UserRole, back)
+            item.setIcon(swatch_icon(back, SWATCH))
+        self._sync()
+        self._dirty = True
+        self._save_timer.start()
+
+    def _duplicate(self) -> None:
+        self.flush()
+        self._switch(ap.editable_copy(self.current), made=True, apply=True)
+
+    def _rename(self) -> None:
+        t = self.current
+        if t.builtin:
+            return
+        text, ok = QtWidgets.QInputDialog.getText(self, "Rename theme", "New name:", text=t.name)
+        if not ok or not text.strip() or text.strip() == t.name:
+            return
+        self.flush()
+        new = ap.rename_theme(t, text)
+        if t.name in self._made:
+            self._made[self._made.index(t.name)] = new.name
+        if t.name in self._start_names:
+            self._start_names.add(new.name)
+        self._switch(new, apply=True)
+
+    def _delete(self) -> None:
+        t = self.current
+        if t.builtin:
+            return
+        sure = QtWidgets.QMessageBox.question(self, "Delete theme", f'Delete the theme "{t.name}" from this PC?')
+        if sure != QtWidgets.QMessageBox.StandardButton.Yes:
+            return
+        self._save_timer.stop()
+        self._dirty = False
+        ap.delete_theme(t.name)
+        if t.name in self._made:
+            self._made.remove(t.name)
+        self._switch(ap.preset(t.preset or t.base), apply=True)
+
+    def _export(self) -> None:
+        self.flush()
+        start = Path.home() / "Documents" / (ap.safe_file_name(self.current.name) + ap.FILE_SUFFIX)
+        path, _ = QtWidgets.QFileDialog.getSaveFileName(self, "Export theme", str(start),
+                                                        f"SketchMapper theme (*{ap.FILE_SUFFIX})")
+        if not path:
+            return
+        if not path.lower().endswith(ap.FILE_SUFFIX):
+            path += ap.FILE_SUFFIX
+        try:
+            ap.export_theme(self.current, path)
+        except OSError as e:
+            QtWidgets.QMessageBox.warning(self, "Export theme", f"Could not save {Path(path).name}: {e}")
+
+    def _import(self) -> None:
+        path, _ = QtWidgets.QFileDialog.getOpenFileName(self, "Import theme", "",
+                                                        f"SketchMapper theme (*{ap.FILE_SUFFIX});;All files (*)")
+        if not path:
+            return
+        try:
+            t = ap.import_theme(path)
+        except ap.ThemeFileError:
+            QtWidgets.QMessageBox.warning(self, "Import theme", f"{Path(path).name} is not a SketchMapper theme.")
+            return
+        except OSError as e:
+            QtWidgets.QMessageBox.warning(self, "Import theme", f"Could not add {Path(path).name}: {e}")
+            return
+        self._switch(t, apply=True)
+
+    # ------------------------------------------------------------------ window
+    def showEvent(self, event: QtGui.QShowEvent) -> None:
+        super().showEvent(event)
+        self._sync_layout(self._get_layout())  # the View menu may have changed it while the studio was closed
+
+    def hideEvent(self, event: QtGui.QHideEvent) -> None:
+        self.flush()  # Close (and Esc) keep what is showing
+        super().hideEvent(event)

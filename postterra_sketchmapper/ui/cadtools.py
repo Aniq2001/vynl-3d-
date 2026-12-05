@@ -383,6 +383,8 @@ class CadTools:
                 return
             if getattr(self, "_face_draw", None) is not None and self._face_typed(text):
                 return  # the size of a rectangle on a face, or an Offset distance
+            if hasattr(self, "_guide_typed") and self._guide_typed(text):  # how far a Tape Measure guide goes
+                return
             if self._typed_after_drag(text):  # a number right after a drag makes it exact
                 return
             drawing = self._draw_pts or getattr(self, "_circle_center", None) is not None
@@ -549,6 +551,8 @@ class CadTools:
             b = np.asarray(base, float)
             out = np.array((out[0], b[1]) if lock == "x" else (b[0], out[1]), float)
             self._axis_hit = lock
+        elif snap is None and getattr(self, "guides", None):  # On Guide: near a Tape Measure guide goes onto it
+            out = np.asarray(self._on_guide(out, self._pick_tolerance(screen)), float)
         self._snap_hit = snap
         return out, snap
 
@@ -578,6 +582,10 @@ class CadTools:
                 corners = [(lo[0], lo[1]), (hi[0], lo[1]), (hi[0], hi[1]), (lo[0], hi[1])]
                 segs += list(zip(corners, corners[1:] + corners[:1]))
                 centers.append(((lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2))
+            if getattr(self, "guides", None) or getattr(self, "guide_points", None):  # Tape Measure guides
+                gs, gc = self._guide_snap_geometry()
+                segs += gs
+                centers += gc
             self._snap_cache = (segs, centers)
         return self._snap_cache
 

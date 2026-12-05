@@ -1503,7 +1503,7 @@ class MainWindow(ComponentTools, TrayPanels, SketchTools, CadTools, MapTools, Fa
         m.addSeparator()
         m.addAction("Auto 3D model from the scan", lambda: self.auto_model())
         m.addAction("Facade from photos… (the real design onto a wall)", lambda: self.open_facade_dialog())
-        m.addAction("Add Khubaib (a 1.76 m person, for scale)", lambda: self.add_khubaib())
+        m.addAction("Add Khubaib (a 1.77 m person, for scale)", lambda: self.add_khubaib())
         self.khubaib_greets_act = m.addAction("Khubaib says hi in new designs")
         self.khubaib_greets_act.setCheckable(True)
         self.khubaib_greets_act.setChecked(greets_new_designs())

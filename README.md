@@ -374,6 +374,26 @@ example *Placed on the map from site.prj beside it: EPSG:32649 (WGS 84 / UTM zon
   a placed design by itself: the map opens with the design on the pin, and OK moves it. What is left out (lines,
   network links, pictures laid on the map, tilt and roll) is listed in the command log. A KMZ saved by this app comes
   back where it was, turn and all.
+* **Esri File Geodatabases (GDB)**: ☰ File → *Import File Geodatabase (GDB)…* and choose the `.gdb` folder; or open
+  or drop the folder, any file in it, or a `.zip` that holds one. They are added to the design:
+  * **Outlines** (polygon layers: footprints, plots) become buildings, with their holes and true curves (round
+    buildings drawn in ArcGIS). Height: this app's own *BaseZ* / *RoofZ*, else a height field (HEIGHT, BLDG_HEIGHT …),
+    else floors × 3 m (FLOORS, NUM_FLOORS, STOREYS …), else the drawing height. The base is the file's base height or
+    the outline's own height, else the ground. Names (NAME, BLDG_NAME …) and a *Layer* field come along.
+  * **3D shapes** (MultiPatch: what ArcGIS's *Import 3D Files*, CityEngine, PostTerra CloudMapper and this app write)
+    become 3D models, one per feature; features of one name (PostTerra CloudMapper writes big models in pieces) make
+    one model. A layer of more than 200 comes in as one model.
+  * A geodatabase saved by this app comes back as it went out: the plain blocks as buildings you can edit (their 3D
+    copies are left out), shaped roofs as 3D models, the models as models, on their layers.
+  * Lines, points and tables are left out, and listed in the command log. **Textures are not read**: MultiPatch
+    pictures are in Esri's own encoding, which GDAL does not read, so 3D shapes come in plain.
+
+  Each layer's coordinate system is used. A design with no place yet takes the file's: a projected system in metres
+  (UTM, BRSO / RSO Borneo, British National Grid …) becomes the design's, so the numbers come back the same on export;
+  degrees, feet and Web Mercator (whose metres grow away from the equator) place it by latitude and longitude instead,
+  in true metres. In a design already on the map everything goes where the file says. With no system in the file,
+  real-world numbers are kept and the map asks which system they are in; next to a scan with real-world numbers they
+  line up with it (more than 20 km away they go beside it). One Ctrl+Z takes it all out again.
 - **glTF in Earth-centred coordinates** (Cesium's `CESIUM_RTC` centre, or the Earth-centred node position that 3D
   Tiles 1.1 exports write) is turned to stand up, its sides east and north, and goes to its place on the map, whether
   you import it or open it. Its heights are above the WGS 84 ellipsoid, not sea level: in a design that is already on
@@ -391,12 +411,13 @@ when the map is open or you search or look up, with its own name and nothing abo
 | Format | What is in it | Opens in |
 |---|---|---|
 | **KMZ** | The whole design as one textured Collada model standing on the ground, plus the footprints as extruded outlines in a folder (off at first). | Google Earth, ArcGIS Earth, QGIS |
-| **GDB** (a folder) | `Footprints` (polygons), `Buildings3D` (one MultiPatch per building), `Outlines3D` (roof, base and corner lines), `Models3D` (imported models), with name, height, base, roof, area and layer; in the EPSG system, or the UTM zone for latitude / longitude. No textures. Writing over an existing geodatabase asks first, and a folder that isn't one is never deleted. | ArcGIS Pro, QGIS |
+| **GDB** (a folder) | `Footprints` (polygons), `Buildings3D` (one MultiPatch per building), `Outlines3D` (roof, base and corner lines), `Models3D` (imported models), with name, height, base, roof, area and layer; in the EPSG system, or the UTM zone for latitude / longitude. No textures. Writing over an existing geodatabase asks first, and a folder that isn't one is never deleted. Opens again in this app (above). | ArcGIS Pro, QGIS |
 | **SLPK** | An I3S 1.8 3D object scene layer: each building, model and sticker its own object with its texture, name and ID. | ArcGIS Pro, ArcGIS Earth, ArcGIS Online / Enterprise scenes |
 
 Written with pyproj and pyogrio (GDAL); ArcGIS does not need to be installed. Checked in ArcGIS Pro 3.5: the
 geodatabase opens with its MultiPatch buildings, the KMZ converts with *KML To Layer*, and the SLPK passes *Validate
-Scene Layer Package* with no warnings.
+Scene Layer Package* with no warnings. A geodatabase ArcGIS Pro wrote (outlines in Web Mercator with a true circle, a
+MultiPatch from *Import 3D Files*, a line layer and a table) and the ones PostTerra CloudMapper writes come in here.
 
 ## SketchUp files (.skp)
 

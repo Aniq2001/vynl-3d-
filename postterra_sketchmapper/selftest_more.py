@@ -20,6 +20,8 @@ look. Each check opens the demo outline file itself, so the checks can run on th
   ready shapes by a click and by a drop, with every wall facing outwards and the textures kept.
 * Facade from photos (the FACADE command): a street photo of a shophouse, straightened, its windows, door,
   signboard and balcony put on the chosen wall with the facade picture behind them, in one undo step.
+* Khubaib says hi: a new design starts with him by the origin and a speech bubble over his head that follows
+  him; Delete, Undo, Tools > Add Khubaib, and the setting that turns him off.
 """
 from __future__ import annotations
 
@@ -936,6 +938,141 @@ def check_facade_from_photos(win, files):
     _settle()
 
 
+def check_a_file_geodatabase_goes_out_and_comes_back_in(win, files):
+    """A design on the map is saved as a File Geodatabase, then opened again by its .gdb folder (as Open and a drop
+    do) and by a .zip of it: the same buildings, names and heights, at the same place on the map, one Undo."""
+    import tempfile
+    import zipfile
+    from pathlib import Path
+
+    from shapely.geometry import box
+
+    try:
+        import pyogrio  # noqa: F401
+        import pyproj  # noqa: F401
+    except ImportError:  # the map formats are not installed: nothing to check
+        return
+    if win.is_presenting:
+        win.leave_present()
+    win.new_scene()
+    prj = win.project
+    prj.add_building(box(0, 0, 20, 12), 10.0, base_z=0.0)
+    kedai = prj.add_building(box(30, 0, 45, 15).difference(box(35, 5, 40, 10)), 6.0, base_z=0.0)
+    prj.rename_building(kedai.id, "Kedai")
+    prj.set_location(lat=1.558, lon=110.344, elevation=8.0)
+    win._after_model_change(select=[])
+    before = {b.name or "plain": (b.polygon.area, b.roof_z - b.base_z,
+                                  tuple(prj.geo_frame().lonlat([[*b.polygon.bounds[:2], b.base_z]])[0]))
+              for b in prj.buildings}
+    tmp = Path(tempfile.mkdtemp(prefix="pt_gdb_check_"))
+    win.export_map(".gdb", str(tmp / "site.gdb"))
+    assert (tmp / "site.gdb").is_dir(), "the geodatabase was not written"
+    with zipfile.ZipFile(tmp / "site.zip", "w") as z:
+        for f in (tmp / "site.gdb").iterdir():
+            z.write(f, f"site.gdb/{f.name}")
+    for opened in (tmp / "site.gdb", tmp / "site.zip"):
+        win.new_scene()
+        win.open_data(str(opened))
+        _settle()
+        prj = win.project
+        assert len(prj.buildings) == 2, f"{opened.name}: {len(prj.buildings)} buildings came back"
+        frame = prj.geo_frame()
+        for b in prj.buildings:
+            area, tall, where = before[b.name if b.name == "Kedai" else "plain"]
+            # the file is in UTM 49N, which the design now uses: grid metres, 0.03 % short of ground ones here
+            assert abs(b.polygon.area - area) < 0.002 * area and abs(b.roof_z - b.base_z - tall) < 1e-6, b
+            got = frame.lonlat([[*b.polygon.bounds[:2], b.base_z]])[0]
+            assert abs(got[0] - where[0]) < 1e-7 and abs(got[1] - where[1]) < 1e-7, (got, where)
+            assert abs(got[2] - where[2]) < 1e-3, (got, where)
+        kedai = next(b for b in prj.buildings if b.name == "Kedai")
+        assert len(kedai.polygon.interiors) == 1, "the courtyard did not come back"
+        assert prj.undo() and not prj.buildings, "the import is not one Undo"
+    print("gdb: a design saved as a File Geodatabase came back by its .gdb folder and by a .zip, same place")
+
+
+def _shirt_pixels(win) -> int:
+    """How much of Khubaib's blue shirt is on screen (he faces the view: his front shows)."""
+    win.plotter.render()
+    img = np.asarray(win.plotter.screenshot(return_img=True)).astype(int)
+    return int((np.abs(img[..., :3] - (28, 108, 150)).max(axis=2) < 22).sum())
+
+
+def check_khubaib_says_hi_in_a_new_design(win, files):
+    """A new design: Khubaib (a 1.77 m person) stands by the origin facing the view and says hi in a speech bubble
+    over his head, with no undo step. The bubble follows his head as the view turns, and he turns to face it; Delete
+    takes him and his bubble out, Ctrl+Z brings him back, Tools > Add Khubaib adds him again in one undo step, and
+    with "Khubaib says hi in new designs" off a new design starts empty."""
+    from . import khubaib as kb
+    from .ui import khubaibtools as kt
+
+    if win.is_presenting:
+        win.leave_present()
+    win.set_view_count(1)
+    texts = _menu_texts(win.main_menu)
+    assert any(t.startswith("Add Khubaib") for t in texts) and "Khubaib says hi in new designs" in texts, texts
+    was_on = kt.greets_new_designs()
+    try:
+        win.khubaib_greets_act.setChecked(True)
+        win.new_scene()
+        assert win.greet_new_design(delay_ms=0), "Khubaib did not join the new design"
+        _settle(600)  # the bubble pops up
+        prj = win.project
+        found = kb.figures(prj)
+        assert len(found) == 1 and not prj.can_undo, "Khubaib must come with the new design, not as an undo step"
+        him = found[0]
+        g = prj.groups[0]
+        assert prj.definition(g.definition).face_camera and g.models == [him.id]
+        bubble = win._khubaib_bubble
+        assert bubble.isVisible() and bubble.title.startswith("Hi! I'm Khubaib"), (bubble.isVisible(), bubble.title)
+        at = win.bubble_anchor()
+        free = win.free_view_rect()
+        assert at is not None and free.contains(at), f"his head is not in the view ({at}, {free})"
+        assert (bubble.pos() + bubble.tip() - at).manhattanLength() <= 2, "the bubble's tail is not on his head"
+        assert free.contains(bubble.geometry().center()), "the bubble is under a glass card"
+        seen = _shirt_pixels(win)
+        assert seen > 2500, f"Khubaib is too small or not facing the view ({seen} shirt pixels)"
+
+        # the view turns: he turns to face it, and the bubble follows his head
+        before = bubble.pos()
+        win.plotter.camera.azimuth = win.plotter.camera.azimuth + 75
+        win.plotter.render()
+        _settle(100)
+        at = win.bubble_anchor()
+        assert at is not None and (bubble.pos() + bubble.tip() - at).manhattanLength() <= 2
+        assert bubble.pos() != before, "the bubble stayed where it was"
+        assert _shirt_pixels(win) > 0.6 * seen, "Khubaib did not turn to face the view"
+
+        # Delete takes him and his bubble out; Undo brings him back
+        win.select_group(g.id)
+        win.delete_selection()
+        _settle(100)
+        assert not kb.figures(prj) and not bubble.speaking and not bubble.isVisible(), "Delete left Khubaib or his bubble"
+        win.undo()
+        _settle(100)
+        assert len(kb.figures(prj)) == 1, "Undo did not bring Khubaib back"
+
+        # Tools > Add Khubaib: one undo step, and he says hi again
+        steps = len(prj._undo)
+        act = next(a for a in win.main_menu.findChildren(QtGui.QAction) if a.text().startswith("Add Khubaib"))
+        act.trigger()
+        _settle(500)
+        assert len(kb.figures(prj)) == 2 and len(prj._undo) == steps + 1 and len(prj.definitions) == 1
+        assert bubble.isVisible() and bubble.title.startswith("Hi again"), bubble.title
+        win.undo()
+        _settle(100)
+        assert len(kb.figures(prj)) == 1
+
+        # turned off: a new design starts empty
+        win.khubaib_greets_act.setChecked(False)
+        win.new_scene()
+        assert not win.greet_new_design(delay_ms=0) and not win.project.models, "Khubaib came though turned off"
+    finally:
+        win.khubaib_greets_act.setChecked(was_on)
+    win.new_scene()
+    win.set_mode("select")
+    _settle()
+
+
 CHECKS = (
     check_sticker_edits_redraw_the_plan_chip_and_wall_bar,
     check_opening_a_file_forgets_the_chosen_wall,
@@ -956,6 +1093,8 @@ CHECKS = (
     check_groups_and_components_work_like_sketchup,
     check_curves_and_ready_shapes,
     check_facade_from_photos,
+    check_a_file_geodatabase_goes_out_and_comes_back_in,
+    check_khubaib_says_hi_in_a_new_design,
 )
 
 

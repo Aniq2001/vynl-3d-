@@ -96,7 +96,8 @@ class SpeechBubble(QtWidgets.QWidget):
     def close_bubble(self):
         """Fade out, then hide."""
         self._timer.stop()
-        if not self.isVisible():
+        if not self.isVisible():  # out of sight (or never shown): nothing to fade
+            self.close_now()
             return
         if motion.enabled():
             self._run(1.0, 0.0, 260, QtCore.QEasingCurve.InQuad, "_fade", done=self.close_now)
@@ -224,7 +225,7 @@ class KhubaibTools:
             return False
         self._after_model_change()
         self.select_group(g.id)
-        self.statusBar().showMessage("Khubaib is in the design: 1.76 m tall, always facing you (Ctrl+Z takes him out)")
+        self.statusBar().showMessage("Khubaib is in the design: 1.77 m tall, always facing you (Ctrl+Z takes him out)")
         if model is not None:
             self.say_hi("Hi again! 👋", "I'm here to show how big things are. Move me or delete me any time.",
                         model=model)

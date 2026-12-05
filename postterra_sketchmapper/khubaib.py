@@ -5,7 +5,7 @@ flat colours. The mesh follows his outline exactly (the picture's outside is nev
 is needed and the view stays fast. He goes into the design as a component that always faces the camera, so he can
 be selected, moved, copied, deleted, saved and undone like any other component.
 
-Sizes are in centimetres while drawing (y down, x = 0 through the middle of his body); he is 1.76 m tall."""
+Sizes are in centimetres while drawing (y down, x = 0 through the middle of his body); he is 1.77 m tall."""
 from __future__ import annotations
 
 from functools import lru_cache
@@ -15,14 +15,13 @@ import numpy as np
 NAME = "Khubaib"
 SOURCE = "figure:khubaib"  # ModelObject.source of his model, so the window can find him
 KIND = "Scale figure"  # ComponentDef.attributes["type"]
-DESCRIPTION = "Scale figure, 1.76 m tall. He always turns to face you; delete him when you don't need him."
+DESCRIPTION = "Scale figure, 1.77 m tall. He always turns to face you; delete him when you don't need him."
 PX_PER_CM = 6.0
 OUTLINE = 0.8  # cm: the black line round each shape
 DETAIL = 0.45  # cm: lines inside the shapes
-FEET = 175.4  # cm: y of the soles (the figure stands on z = 0 there)
 CANVAS = (-32.0, -2.0, 32.0, 177.0)  # cm: x0, y0, x1, y1 of the picture
 SPOT = (-2.0, -1.0)  # metres: where he stands in a new design (front-left of the origin)
-HEAD_TOP = 1.76  # metres above his feet
+HEAD_TOP = 1.77  # metres above his feet
 
 INK = (22, 22, 26)
 SKIN, SKIN_SHADE = (196, 136, 92), (166, 108, 70)
@@ -242,14 +241,15 @@ def _mesh():
     from .outlines import triangulate_polygon
 
     x0, y0, x1, y1 = CANVAS
-    flipped = shapely.transform(outline(), lambda c: np.column_stack([c[:, 0], FEET - c[:, 1]]))  # (x, up) in cm
+    feet = outline().bounds[3]  # the bottom of his soles' outline stands on z = 0
+    flipped = shapely.transform(outline(), lambda c: np.column_stack([c[:, 0], feet - c[:, 1]]))  # (x, up) in cm
     parts = list(getattr(flipped, "geoms", [flipped]))
     tris = np.vstack([triangulate_polygon(p) for p in parts if p.area > 1.0])  # counter-clockwise: faces -y (front)
     flat = tris.reshape(-1, 2)
     xy, inverse = np.unique(np.round(flat, 6), axis=0, return_inverse=True)
     faces = inverse.reshape(-1, 3).astype(np.int64)
     vertices = np.column_stack([xy[:, 0] / 100.0, np.zeros(len(xy)), xy[:, 1] / 100.0])
-    uv = np.column_stack([(xy[:, 0] - x0) / (x1 - x0), 1.0 - ((FEET - xy[:, 1]) - y0) / (y1 - y0)])
+    uv = np.column_stack([(xy[:, 0] - x0) / (x1 - x0), 1.0 - ((feet - xy[:, 1]) - y0) / (y1 - y0)])
     return vertices, faces, uv
 
 
@@ -332,5 +332,5 @@ def greeting(hour: int | None = None) -> tuple:
     part = "Good morning" if 4 <= hour < 12 else "Good afternoon" if 12 <= hour < 18 else "Good evening"
     return ("Hi! I'm Khubaib 👋",
             f"{part}, and welcome to your new design! Draw on the ground to start your first building. "
-            "I'm 1.76 m tall, so you can see how big things are.")
+            "I'm 1.77 m tall, so you can see how big things are.")
 

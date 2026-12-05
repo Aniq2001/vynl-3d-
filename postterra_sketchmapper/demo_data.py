@@ -197,3 +197,4 @@ def write_demo_obj(path) -> Path:
     bm = extrude_buildings(blds)
     trimesh.Trimesh(z_up_to_y_up(bm.vertices), bm.faces, process=True).export(path)
     return path
+

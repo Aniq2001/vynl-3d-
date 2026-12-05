@@ -264,7 +264,7 @@ folds it away. The card widens by itself when a page needs more room (Components
 |---|---|
 | **Entity Info** | what is selected: name, tag, size, locked, hidden; for a component its definition, glue, cut opening, face camera, and Edit / Explode / Make Unique |
 | **Shapes** | 23 ready building shapes in three groups: *Basic* (square, rectangle, rounded box, triangle, pentagon, hexagon, octagon, star, plus), *Round and curved* (circle, oval, pill, half and quarter circle, round front, bowed front, round courtyard) and *Building plans* (L, U, T, H, courtyard, stepped). Click a tile and the shape follows the mouse as an outline of the block (Ctrl+click places more), then click the ground; or drag the tile onto the 3D view. *Size* (across the longer side), *Turn* and *Height* (the same value as New height) are set at the top; a search box finds a shape by name. The new building is selected, ready for Scale, Move, Push/Pull or Curve. Every shape's walls face outwards (courtyards too). |
-| **Designs** | the design library: stairs, escalators, pillars, doors, windows, roofs and wall designs (see *Designs* below) |
+| **Designs** | the design library: ready buildings, stairs, lifts, pillars, doors, windows, balconies, roofs, wall designs and outdoor things (see *Designs* below) |
 | **Components** | every definition in the model with how many copies; *Place a copy* (glued to faces as it is set), *Select instances*, edit name and settings, *Purge unused* |
 | **Instructor** | how to use the current tool |
 | **Model library** | 3D models saved on this PC (Import, Sample, Open folder) and a link that opens 3D Warehouse in the browser |
@@ -351,33 +351,44 @@ draw.
 * **☰ Tools › Add Khubaib** puts him (back) into any design, front-left of everything in it (one undo step), and
   **☰ Tools › Khubaib says hi in new designs** turns him off and on (remembered).
 
-## Designs (stairs, doors, windows, roofs, walls)
+## Designs (ready buildings, stairs, doors, windows, balconies, roofs, walls, outdoor)
 
-The **Designs** panel (☰ Tools › Designs, or its stairs icon in the panel tray) is a design library, like
-SketchUp's architecture extensions. Pick a kind, click a tile (each tile is a small drawing of the real design), set
-its sizes under the tiles, then click where it goes. A cyan ghost shows it first; **Ctrl+click** places more,
-**Esc** cancels, and every placement is one undo step.
+The **Designs** panel (☰ Tools › Designs, or its stairs icon in the panel tray) is a design library of 84 designs,
+like SketchUp's architecture extensions. Pick a kind or type in **Search** (it looks through every kind: *house*,
+*glass door*, *balcony*, *tree*), click a tile (each tile is a small drawing of the real design), set its sizes
+under the tiles, then click where it goes. A cyan ghost shows it first; **Ctrl+click** places more, **Esc**
+cancels, and every placement is one undo step.
 
 | Kind | Designs | Click |
 |---|---|---|
-| **Stairs** | straight (with handrails), L-shaped with a landing, spiral | the ground or a floor (*Turn* sets its way) |
-| **Escalators** | escalator (glass balustrades, black handrails, landings), escalator pair (up and down) | the ground or a floor |
-| **Pillars** | round, square, classical column, colonnade (a row under a beam) | the ground or a floor |
-| **Doors** | panel door, double door, glass door, roller shutter | a wall: pushed in, standing on the floor |
-| **Windows** | casement, sliding, louvre, arched, shop window | a wall: pushed in, centred where you click |
-| **Roofs** | gable, hip, shed, pyramid, flat with a parapet | a building |
-| **Walls** | stone, timber cladding, metal panels, ceramic tiles, louvres, plaster with grooves, green wall | a building |
+| **Buildings** | house (gable roof), two-storey house, bungalow, modern villa, terrace houses, shophouse, apartment block, office tower, warehouse, factory (saw-tooth roof), kiosk | the ground: the middle of its front wall (*Turn* sets its way) |
+| **Stairs** | straight (with handrails), L-shaped, U-shaped, spiral, entrance steps, wheelchair ramp | the ground or a floor (*Turn* sets its way) |
+| **Escalators** | escalator, escalator pair (up and down), travelator | the ground or a floor |
+| **Lifts** | glass lift, lift core (landing doors on every floor) | the ground or a floor |
+| **Pillars** | round, square, octagonal, classical column, colonnade, arcade (round arches on piers) | the ground or a floor |
+| **Doors** | panel, double, glass, roller shutter, sliding glass, arched, garage | a wall: pushed in, standing on the floor |
+| **Windows** | casement, sliding, louvre, arched, shop window, round, picture, awning, breeze-block screen | a wall: pushed in, centred where you click |
+| **Balconies** | glass balcony, railed balcony, glass canopy, striped awning, sun shade, air-conditioner unit | a wall: hung on it where you click |
+| **Roofs** | gable, hip, shed, pyramid, flat with a parapet, mansard, gambrel, butterfly, saw-tooth | a building |
+| **Walls** | stone, timber, metal panels, tiles, louvres, plaster, green wall, brick, fair-faced concrete, glass curtain wall, marble, bamboo, corrugated zinc | a building |
+| **Outdoor** | tree, palm tree, shrub, picket fence, boundary wall, gate, street lamp, bench, planter, pergola, car, water tank | the ground or a floor |
 
+* **Ready buildings** are the quickest way to start a new model: one click puts down a real building with its roof,
+  doors and windows pushed into the walls, a wall design, and its balconies, canopies or awnings, all one undo step.
+  Everything in it can then be changed like any building: Push/Pull its faces, give it another roof or wall
+  design, push more windows in, or move and turn it.
 * **Doors and windows are pushed into the wall**: the opening is drawn on the wall and pushed in by *Push in* (a
   real recess in the building's faces, as Push/Pull would make), and the frame, leaves, glass and sill are put in it.
   An opening that doesn't fit where you click slides along the wall to the nearest place it fits (10 cm of wall kept
   round it), or says it's too big. A door stands on a 2 cm threshold, so the floor stays whole.
+* **Balconies** hang on the wall at the height you click (a balcony's floor, a canopy's underside, an awning's
+  top), slid along the wall until they fit on it; the wall itself is not changed.
 * **Roofs** rebuild the building's top over its footprint at the eaves; the walls keep their colours and textures,
   and doors and windows already pushed into them are cut again. A window sill is never taken for the eaves.
 * **Wall designs** are textures tiled over that one building's walls (its roof keeps its look).
-* Stairs, escalators, pillars, doors and windows are copies of a component named after the design (its sizes are in
-  its attributes), so they select, move, turn, copy, delete, save and export like any component. Every mesh is
-  closed and faces outwards.
+* Models are copies of a component named after the design (its sizes are in its attributes); placements with the
+  same sizes share one component, so changing one changes them all, as in SketchUp. They select, move, turn, copy,
+  delete, save and export like any component. Every mesh is closed and faces outwards.
 
 ## Present mode
 

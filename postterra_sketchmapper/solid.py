@@ -262,7 +262,13 @@ class Solid:
             _p, o, u, v = self.polygon2d(members[0])
             ids = np.array(sorted({i for f in members for loop in self.faces[f] for i in loop}), np.int64)
             xy = np.column_stack([(self.vertices[ids] - o) @ u, (self.vertices[ids] - o) @ v])
-            where = {(float(x), float(y)): int(i) for (x, y), i in zip(xy, ids)}
+            from scipy.spatial import cKDTree
+
+            tree = cKDTree(xy)
+
+            def at(x, y):  # the vertex there (the union may move a point by a rounding error)
+                d, k = tree.query((x, y))
+                return int(ids[k]) if d < 1e-6 else None
             polys = []
             for f in members:
                 rings = [[(float((self.vertices[i] - o) @ u), float((self.vertices[i] - o) @ v)) for i in loop]
@@ -273,7 +279,7 @@ class Solid:
                 part = orient(part, 1.0)
                 loops = []
                 for ring in [part.exterior, *part.interiors]:
-                    loop = [where.get((float(x), float(y))) for x, y in np.asarray(ring.coords)[:-1]]
+                    loop = [at(float(x), float(y)) for x, y in np.asarray(ring.coords)[:-1]]
                     if any(i is None for i in loop):
                         new = None
                         break

@@ -23,7 +23,8 @@ look. Each check opens the demo outline file itself, so the checks can run on th
 * Khubaib says hi: a new design starts with him by the origin and a speech bubble over his head that follows
   him; Delete, Undo, Tools > Add Khubaib, and the setting that turns him off.
 * Designs (Tools > Designs): a double door and windows clicked onto a wall are pushed into it, a hip roof and a
-  stone wall design clicked onto the building keep them, a stair clicked onto the ground; each one undo step.
+  stone wall design clicked onto the building keep them, a stair clicked onto the ground, a glass balcony hung on
+  the wall, and a ready shophouse found by searching and clicked onto the ground; each one undo step.
 """
 from __future__ import annotations
 
@@ -1363,9 +1364,31 @@ def check_designs_from_the_panel(win, files):
     assert prj.definition(g.definition).attributes.get("design") == "stairs_straight"
     assert abs(g.matrix[2, 3]) < 1e-6 and g.matrix[0, 3] > 14
     assert len(prj._undo) == undo0 + 6
-    for _ in range(6):
+    panel.show_kind("Balconies")
+    panel.tiles["balcony_glass"].click()
+    x, y = at((3.0, 0.0, 3.6))
+    win._design_mouse_move(x, y)
+    assert "preview" in win.plotter.actors, "no ghost of the balcony on the wall"
+    assert win.click_at(x, y), win._last_hint
+    g = prj.groups[-1]
+    assert prj.definition(g.definition).attributes.get("design") == "balcony_glass" and g.matrix[1, 3] < 1e-6
+    panel.search.setText("shophouse")  # found by searching, then clicked onto the ground
+    assert panel.shown()[0] == "shophouse", panel.shown()
+    panel.tiles["shophouse"].click()
+    x, y = at((19.5, 5.0, 0.0))
+    win._design_mouse_move(x, y)
+    assert "preview" in win.plotter.actors, "no ghost of the shophouse"
+    assert win.click_at(x, y), win._last_hint
+    assert len(prj.buildings) == 2 and len(prj._undo) == undo0 + 8
+    shop = prj.buildings[-1]
+    assert shop.name == "Shophouse" and shop.solid.is_closed() and shop.roof_z == 7.2
+    assert prj.building_textures[shop.id]["walls"].name == "Plaster with grooves"
+    assert len(ds.openings_on(prj, shop.id)) == 6
+    panel.search.clear()
+    for _ in range(8):
         win.undo()
     assert not prj.models and prj.building(b.id).solid is None and b.id not in prj.building_textures
+    assert [x.id for x in prj.buildings] == [b.id]
     win.open_panel("designs", toggle=True)
     _settle()
 

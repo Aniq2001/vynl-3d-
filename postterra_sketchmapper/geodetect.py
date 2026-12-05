@@ -329,6 +329,8 @@ def place_imported(prj, path, model, data, scale: float, base) -> None:
     off = np.asarray(getattr(data, "offset", np.zeros(3)), float)
     base = np.asarray(base, float)
     g = file_geo(path) if path.suffix.lower() != ".skp" else None
+    if g is not None and g.epsg is not None and not has_real_coordinates(off + g.origin):
+        g = None  # a system named for coordinates near 0, 0: they can't be in it
     sketchup = None
     if path.suffix.lower() == ".skp" and skp_native.can_read(path):
         sketchup = skp_native.geo_location(path)
@@ -339,14 +341,17 @@ def place_imported(prj, path, model, data, scale: float, base) -> None:
     loc = prj.location
 
     if sketchup is not None:  # SketchUp: the file's (0, 0) is at a latitude / longitude, Y north
-        east, north = (base / scale + off)[:2] * scale
-        lon, lat = _enu_lonlat(sketchup["lat"], sketchup["lon"], east, north)
         if loc.is_set:
+            east, north = (base / scale + off)[:2]  # the base centre, metres from SketchUp's origin
+            lon, lat = _enu_lonlat(sketchup["lat"], sketchup["lon"], east, north)
             if _put_at(prj, model, lon, lat, 0.0):
                 prj.location_note = f"{name} went to its place on the map (SketchUp's location)"
             return
-        origin = model._to_world(-off * scale - base)  # SketchUp's origin, now in the scene
-        prj._locate_from_sketchup(path, origin)
+        x, y, z = (float(v) for v in model._to_world(-off * scale - base))  # SketchUp's origin, in the scene
+        lon, lat = _enu_lonlat(sketchup["lat"], sketchup["lon"], -x, -y)
+        ground = 0.0 if sketchup["elevation"] is None else sketchup["elevation"] - z + prj.ground_z()
+        prj.location = Location(lat=float(lat), lon=float(lon), elevation=round(ground, 2))
+        prj.location_note = f"Placed on the map from {name} (SketchUp's location): {prj.location.describe()}"
         return
 
     if g is not None and loc.is_set:  # the scene is on Earth: the model goes to its real spot
@@ -373,7 +378,7 @@ def place_imported(prj, path, model, data, scale: float, base) -> None:
     real_scene = has_real_coordinates(prj.offset)
     if not has_real_coordinates(file_origin) and g is None:
         return  # an ordinary model near 0, 0
-    if real_scene and not loc.is_set or (real_scene and loc.epsg is not None and g is None):
+    if real_scene:  # the scan's coordinates: the model's own ones are taken to be the same kind
         pos = real_base - np.asarray(prj.offset, float)  # same coordinates as the scan
         if np.hypot(pos[0], pos[1]) <= SAME_SCENE_KM * 1000.0:
             model.matrix = np.array(model.matrix, float)
@@ -383,7 +388,7 @@ def place_imported(prj, path, model, data, scale: float, base) -> None:
                 prj.location = Location(epsg=g.epsg)
                 prj.location_note += f"; placed on the map from {g.how}: {prj.location.describe()}"
         return
-    if loc.is_set or real_scene:
+    if loc.is_set:
         return
     # the scene has no place yet: it takes the model's real-world coordinates
     prj.offset = real_base - np.asarray(model.matrix, float)[:3, 3]

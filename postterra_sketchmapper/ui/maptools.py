@@ -74,12 +74,51 @@ class MapTools:
         return parts
 
     def _refresh_location_label(self):
-        if not hasattr(self, "location_label"):
-            return
         loc = self.project.location
-        text = loc.describe() if loc.is_set else "Not placed yet: choose Location on Earth first."
-        self.location_label.setText(f"Location: {text}")
+        if hasattr(self, "location_label"):
+            text = loc.describe() if loc.is_set else "Not placed yet: choose Location on Earth first."
+            self.location_label.setText(f"Location: {text}")
         self._sun_follows_location()
+        self._tell_file_place()
+
+    def _say(self, text: str):
+        """In the command log now, and in the status bar once the window's own message for the same step is out."""
+        self.cmd_bar.log(text)
+        if hasattr(self, "statusBar"):
+            QtCore.QTimer.singleShot(0, lambda: self.statusBar().showMessage(text, 20000))
+
+    def _tell_file_place(self):
+        """Say what an opened or imported file told about its place; for real-world coordinates with no system
+        named, show the map with the systems that fit, to confirm."""
+        prj = self.project
+        note = getattr(prj, "location_note", "")
+        if note:
+            prj.location_note = ""
+            self._say(note)
+        guess = getattr(prj, "location_guess", None)
+        if guess:
+            prj.location_guess = None
+            if prj.location.is_set:
+                return
+            self._say(f"{guess.get('what', 'The file')} has real-world coordinates but doesn't say which coordinate "
+                      "system: check where it is on the map (Location on Earth).")
+            if not getattr(self, "synchronous", False):
+                QtCore.QTimer.singleShot(150, self._confirm_location_guess)
+
+    def _guess_hint(self):
+        """Where to look for systems that fit: the design's own place, else where the user last worked."""
+        loc = self.project.location
+        if loc.lat is not None and loc.lon is not None:
+            return loc.lat, loc.lon
+        from ..geodetect import hint_place
+
+        return hint_place(store.settings())
+
+    def _confirm_location_guess(self):
+        dlg = self.location_dialog()
+        dlg.run_guess(self._guess_hint())
+        dlg.open()
+        return dlg
 
     # ------------------------------------------------------------------ where the design is
     def _has_real_world_coordinates(self) -> bool:
@@ -140,12 +179,10 @@ class MapTools:
         if key == getattr(self, "_sun_location_key", repr(None)):
             return
         self._sun_location_key = key
-        note = getattr(self.project, "location_note", "")
-        if note:  # e.g. a SketchUp file that knew where it is
-            self.project.location_note = ""
-            self.cmd_bar.log(note)
         spin = getattr(self, "sun_lat", None)
         where = self.design_lat_lon()
+        if where is not None:  # a hint for guessing the system of the next file with real-world coordinates
+            store.settings().setValue("map/last_place", f"{where[0]:.6f},{where[1]:.6f}")
         if spin is not None and where is not None:
             spin.setValue(round(where[0], 2))
 
@@ -208,6 +245,23 @@ class MapTools:
         v.addWidget(heading)
         v.addWidget(muted("Search for the place, then click the map where the design goes. Drag it to move it; "
                           "drag its round handle to turn it."))
+        dlg.banner = QtWidgets.QFrame()
+        dlg.banner.setObjectName("systemBanner")
+        dlg.banner.setStyleSheet("#systemBanner { border: 1px solid rgba(214, 84, 0, 150); border-radius: 8px; "
+                                 "background: rgba(255, 122, 26, 26); }")
+        bl = QtWidgets.QVBoxLayout(dlg.banner)
+        bl.setContentsMargins(10, 8, 10, 8)
+        dlg.banner_text = QtWidgets.QLabel(wordWrap=True)
+        dlg.guesses = QtWidgets.QComboBox()
+        dlg.guesses.setToolTip("Coordinate systems that put the file near here, best first: the map shows the one "
+                               "picked")
+        dlg.guesses.hide()
+        dlg.find_system = QtWidgets.QPushButton("Find the system here")
+        dlg.find_system.setAutoDefault(False)
+        dlg.find_system.setToolTip("Try every coordinate system used around the middle of the map")
+        for w in (dlg.banner_text, dlg.guesses, dlg.find_system):
+            bl.addWidget(w)
+        v.addWidget(dlg.banner)
         row = QtWidgets.QHBoxLayout()
         dlg.search = QtWidgets.QLineEdit()
         dlg.search.setPlaceholderText("Place, address, coordinates or a Google Maps link")
@@ -493,6 +547,54 @@ class MapTools:
             if not dlg.map.fit_design():
                 show_note(dlg.search_note, "Nothing placed yet: search for the place, or click the map.")
 
+        def run_guess(near):
+            """Fill the list of systems that put the file near *near* (lat, lon) and show the best one."""
+            from ..geodetect import guess_systems
+
+            dlg.banner.show()
+            mid = self._design_middle()
+            if mid is None or near is None:
+                dlg.banner_text.setText("The file has real-world coordinates but doesn't say which coordinate "
+                                        "system. Search for roughly where it is, then press Find the system here.")
+                return []
+            real = np.asarray(mid, float)[:2] + np.asarray(prj.offset, float)[:2]
+            QtWidgets.QApplication.setOverrideCursor(QtCore.Qt.WaitCursor)
+            try:
+                found = guess_systems(real[0], real[1], near)
+            finally:
+                QtWidgets.QApplication.restoreOverrideCursor()
+            dlg.guesses.blockSignals(True)
+            dlg.guesses.clear()
+            for g in found:
+                dlg.guesses.addItem(f"{g.describe()}  ·  {g.km:.0f} km away", g.epsg)
+            dlg.guesses.blockSignals(False)
+            dlg.guesses.setVisible(bool(found))
+            if not found:
+                dlg.banner_text.setText("No coordinate system used around here puts the file nearby. Search for "
+                                        "roughly where it is, then press Find the system here.")
+                return found
+            dlg.banner_text.setText("The file doesn't say which coordinate system it uses. These fit, best first; "
+                                    "the map shows where the one picked puts it. Check it, pick another if it's "
+                                    "wrong, and OK keeps it.")
+            guess_picked(0)
+            return found
+
+        def guess_picked(i):
+            code = dlg.guesses.itemData(i)
+            if code:
+                dlg.advanced.setChecked(True)
+                dlg.by_epsg.setChecked(True)
+                dlg.epsg.setText(str(code))
+
+        def find_system_here():
+            lat, lon = dlg.map.center()
+            run_guess((lat, lon) if dlg.map.zoom >= 5 else self._guess_hint())
+
+        dlg.run_guess = run_guess
+        dlg.banner.setVisible(self._has_real_world_coordinates() and loc.epsg is None)
+        dlg.banner_text.setText("The file has real-world coordinates. If you know roughly where it is, find that "
+                                "place on the map, then press Find the system here.")
+
         def accept():
             try:
                 self.apply_location_dialog(dlg)
@@ -525,6 +627,8 @@ class MapTools:
         for key, b in dlg.sources.items():
             b.clicked.connect(lambda _=False, k=key: source_picked(k))
         dlg.fit.clicked.connect(fit)
+        dlg.guesses.currentIndexChanged.connect(guess_picked)
+        dlg.find_system.clicked.connect(find_system_here)
         buttons.accepted.connect(accept)
         buttons.rejected.connect(dlg.reject)
         dlg.finished.connect(closing)

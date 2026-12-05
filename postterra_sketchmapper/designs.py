@@ -605,7 +605,7 @@ def _add_component(prj, d: Design, values, parts, axes, undo: bool = True):
     size = " × ".join(f"{values[p.key]:g}{p.unit}" for p in d.params if p.unit == "m")
     cd = ComponentDef(name=prj.unique_definition_name(d.name), description=f"{d.tip}. {size}".strip(),
                       glue="vertical" if d.place == "wall" else "horizontal",
-                      attributes={"type": KIND, "design": d.key, "size": size})
+                      attributes={"type": KIND, "design": d.key, "size": size, "values": values_text(values)})
     prj.definitions.append(cd)
     g = prj._new_group([], [model.id], None, definition=cd.name, axes=np.asarray(axes, float).copy(),
                        glue_axis=(0.0, -1.0, 0.0) if d.place == "wall" else (0.0, 0.0, 1.0))
@@ -613,6 +613,22 @@ def _add_component(prj, d: Design, values, parts, axes, undo: bool = True):
     cd.signature = content_signature(cd.content)
     prj._after_group_change()
     return g, model
+
+
+def values_text(values) -> str:
+    """A design's sizes as text for its component's attributes: "width=1;height=2.2"."""
+    return ";".join(f"{k}={float(v):g}" for k, v in values.items())
+
+
+def values_from(text: str) -> dict:
+    out = {}
+    for item in str(text or "").split(";"):
+        k, _, v = item.partition("=")
+        try:
+            out[k.strip()] = float(v)
+        except ValueError:
+            pass
+    return out
 
 
 def place_model(prj, key: str, position, values=None, turn_deg: float = 0.0):
@@ -682,7 +698,10 @@ def opening_place(prj, key: str, bid: int, point, normal, values=None):
     room = outline.buffer(-MARGIN + 1e-6, join_style=2)
 
     def fits(cx, bz):
-        return room.contains(Polygon(shape + (cx, bz)))
+        piece = Polygon(shape + (cx, bz))
+        if d.category == "Doors":  # a door stands on the bottom edge of the wall: only its sides and top keep clear
+            piece = piece.intersection(box(cx - w, bz + MARGIN + 1e-3, cx + w, bz + h + 1.0))
+        return room.contains(piece)
 
     if not fits(cu, z0):  # slide it along the wall (and, for a window, up or down) to the nearest place it fits
         best = None
@@ -717,25 +736,9 @@ def place_in_wall(prj, key: str, bid: int, point, normal, values=None):
     recess), and its frame put in, in one undo step. Returns (building, group, model)."""
     d = design(key)
     corners, axes, vals = opening_place(prj, key, bid, point, normal, values)
-    n = -axes[:3, 1]
-    shape = Polygon(_local(corners, axes))
-    q = shape.representative_point()  # a point inside the opening (its middle, for a rectangle)
-    inside = axes[:3, 3] + q.x * axes[:3, 0] + q.y * axes[:3, 2]
-    depth = vals["depth"]
-
-    def recess(s):
-        f = s.face_at(point, n, tol=0.1)
-        s2 = s.draw_on_face(f, corners)
-        g = s2.face_at(inside, n, tol=0.01)
-        if g is None:
-            from .solid import FaceError
-
-            raise FaceError("The opening could not be drawn on that wall.")
-        return s2.push_pull(g, -depth)
-
     prj.checkpoint()
     try:
-        b = prj._face_edit(bid, recess, checkpoint=False)
+        b = prj._face_edit(bid, lambda s: cut_opening(s, key, axes, vals), checkpoint=False)
         parts = build(key, vals)
         g, model = _add_component(prj, d, vals, parts, axes, undo=False)
     except Exception:
@@ -743,6 +746,46 @@ def place_in_wall(prj, key: str, bid: int, point, normal, values=None):
         prj._redo.pop() if prj._redo else None
         raise
     return b, g, model
+
+
+def cut_opening(s, key: str, axes, vals):
+    """*s* with the opening of door/window *key* (placed at *axes*) drawn on its wall and pushed in by its depth."""
+    from .solid import FaceError
+
+    shape = opening_outline(key, vals["width"], vals["height"])
+    o, u, z = axes[:3, 3], axes[:3, 0], axes[:3, 2]
+    n = -axes[:3, 1]
+    corners = np.array([o + x * u + h * z for x, h in shape])
+    q = Polygon(shape).representative_point()  # a point inside the opening (its middle, for a rectangle)
+    inside = o + q.x * u + q.y * z
+    f = s.face_at(inside, n, tol=0.1)
+    if f is None:
+        raise FaceError("Click on a wall of the building.")
+    s2 = s.draw_on_face(f, corners)
+    g = s2.face_at(inside, n, tol=0.01)
+    if g is None:
+        raise FaceError("The opening could not be drawn on that wall.")
+    return s2.push_pull(g, -vals["depth"])
+
+
+def openings_on(prj, bid: int) -> list:
+    """[(key, axes, values)] of the doors and windows pushed into building *bid*'s walls."""
+    b = prj.building(int(bid))
+    if b is None:
+        return []
+    lines = [b.polygon.exterior, *b.polygon.interiors]
+    out = []
+    for g in prj.groups:
+        cd = prj.definition(g.definition) if g.definition else None
+        key = cd.attributes.get("design", "") if cd is not None and cd.attributes.get("type") == KIND else ""
+        if key not in BY_KEY or BY_KEY[key].place != "wall":
+            continue
+        vals = BY_KEY[key].values(values_from(cd.attributes.get("values", "")))
+        o = np.asarray(g.matrix, float)[:3, 3]
+        near = min(line.distance(shapely.Point(o[0], o[1])) for line in lines)
+        if near <= vals["depth"] + 0.05 and b.base_z - 0.05 <= o[2] <= b.top_z:
+            out.append((key, np.asarray(g.matrix, float).copy(), vals))
+    return out
 
 
 def _local(points, axes):
@@ -812,9 +855,11 @@ def apply_roof(prj, key: str, bid: int, values=None):
     b = prj.building(int(bid))
     if b is None:
         raise ValueError(f"There is no building #{bid}.")
-    poly, base, eave = b.polygon, float(b.base_z), float(b.roof_z)
+    base, eave = float(b.base_z), float(b.roof_z)
+    openings = openings_on(prj, bid)
+    poly = _without_notches(b.polygon, openings, base)
     if key == "roof_parapet":
-        def fn(_s):
+        def shape(_s):
             s = Solid.from_prism(poly, base, eave)
             top = s.face_at((*poly.representative_point().coords[0], eave), Z)
             s = s.offset_face(top, vals["thick"])
@@ -825,9 +870,34 @@ def apply_roof(prj, key: str, bid: int, values=None):
             rim = s.face_at((rim_pt[0], rim_pt[1], eave), Z)
             return s.push_pull(rim, vals["parapet"])
     else:
-        def fn(_s):
+        def shape(_s):
             return Solid.from_roof(poly, base, roof_facets(poly, key, vals, eave))
+
+    def fn(s):
+        s = shape(s)
+        for k, axes, v in openings:  # the doors and windows already pushed in stay
+            try:
+                s = cut_opening(s, k, axes, v)
+            except ValueError:
+                pass
+        return s
     return prj._face_edit(bid, fn)
+
+
+def _without_notches(poly: Polygon, openings, base: float) -> Polygon:
+    """The footprint with the notches doors pushed into its edge filled back in (a roof rebuilds the walls)."""
+    fills = []
+    for key, axes, v in openings:
+        if BY_KEY[key].category != "Doors" or abs(axes[2, 3] - base) > 0.05:  # only a door on the floor notches it
+            continue
+        o, u, y = axes[:3, 3], axes[:3, 0], axes[:3, 1]
+        w, d = v["width"] / 2 + 1e-4, v["depth"] + 1e-4
+        fills.append(Polygon([tuple((o + a * u + b * y)[:2]) for a, b in ((-w, 0), (w, 0), (w, d), (-w, d))]))
+    if not fills:
+        return poly
+    out = shapely.union_all([poly, *fills]).buffer(1e-5, join_style=2).buffer(-1e-5, join_style=2)
+    out = out if isinstance(out, Polygon) else max(getattr(out, "geoms", [poly]), key=lambda p: p.area)
+    return out.simplify(1e-4)
 
 
 def _rim_point(poly: Polygon, thick: float):

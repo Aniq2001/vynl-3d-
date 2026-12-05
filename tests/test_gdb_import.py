@@ -1,5 +1,7 @@
 """Esri File Geodatabases in (gdb_import.py) and back out (gis_export.export_gdb): outlines become buildings, 3D
-shapes (MultiPatch) models, each at its place on the map; this app's own geodatabase comes back as it went out."""
+shapes (MultiPatch) models, each at its place on the map, with their pictures (gdb_textures.py); this app's own
+geodatabase comes back as it went out."""
+import io
 import math
 import shutil
 import struct
@@ -13,7 +15,7 @@ from shapely.geometry import Polygon, box
 pyproj = pytest.importorskip("pyproj")
 pyogrio = pytest.importorskip("pyogrio")
 
-from postterra_sketchmapper import gdb_import, gis_export  # noqa: E402
+from postterra_sketchmapper import gdb_import, gdb_textures, gis_export  # noqa: E402
 from postterra_sketchmapper.geo import GeoFrame  # noqa: E402
 from postterra_sketchmapper.project import MODEL_GAP, Project  # noqa: E402
 
@@ -283,6 +285,25 @@ def test_a_real_postterra_cloudmapper_geodatabase(tmp_path):
     assert prj.location.epsg == 32649 and len(res.models) == 1 and res.models[0].triangles > 100_000
     lo, hi = res.models[0].bounds()
     assert lo[2] == pytest.approx(0.0, abs=1e-3) and 5 < hi[2] < 100  # the offset's height is kept to the mm
+    # its picture: the 7 pieces carry the same JPEG, so one part wears one shared 4096 x 4545 picture
+    (part,) = res.models[0].parts
+    assert part.image.shape == (4545, 4096, 3) and part.uv.shape == (len(part.vertices), 2)
+    assert 0.0 <= part.uv.min() and part.uv.max() <= 1.0 and not res.notes
+
+
+def test_a_real_arcgis_pro_geodatabase_with_pictures(tmp_path):
+    """Written by ArcGIS Pro (a package of PostTerra buildings): no normals, three materials, each with its JPEG."""
+    p = (Path.home() / "Documents" / "ArcGIS" / "Packages" / "ALL AI BUILDINGS_a555f4" / "commondata"
+         / "postterra_city_jalan_rumbia_3d_one_object5.gdb")
+    if not p.is_dir():
+        pytest.skip("the ArcGIS Pro package is not on this computer")
+    prj = _fresh()
+    res = prj.import_gdb(p)
+    parts = [q for m in res.models for q in m.parts]
+    pictures = [q for q in parts if q.image is not None]
+    assert pictures and all(q.uv is not None and len(q.uv) == len(q.vertices) for q in pictures)
+    assert sum(len(q.faces) for q in pictures) / sum(len(q.faces) for q in parts) > 0.99
+    assert not res.notes
 
 
 # ---------------------------------------------------------------- finding the geodatabase

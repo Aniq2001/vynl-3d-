@@ -54,6 +54,7 @@ from .ui.facetools import FaceTools
 from .ui.facadetools import FacadeTools
 from .ui.khubaibtools import KhubaibTools, greets_new_designs
 from .ui.sketchtools import EDGE_STYLES, SketchTools
+from .ui.navigation import CAMERA_MODES, NavigationTools
 from .ui.glass import GlassBackdrop, ViewCorners
 from .ui.floatpanel import RADIUS as PANEL_RADIUS, FloatPanel, place_panels
 from .ui.viewchip import ViewChip
@@ -94,7 +95,7 @@ CLASS_COLORS[6] = (230, 80, 60)  # building
 CLASS_COLORS[9] = (60, 120, 220)  # water
 
 STEP_HINTS = {
-    "start": "Start · draw with Rectangle (R) or Polygon (L), open a scan, import a 3D model (Ctrl+I), or type a "
+    "start": "Start · draw with Rectangle (R) or Line (L), open a scan, import a 3D model (Ctrl+I), or type a "
              "command below",
     "loaded": "Scan open · Model step → Find outlines, then Build 3D blocks",
     "outline_file": "Outlines loaded from the file as 3D blocks · Stickers step → add a sticker, "
@@ -105,24 +106,25 @@ STEP_HINTS = {
     "outlines": "Check the outlines, delete the wrong ones, then Build 3D blocks",
     "built": "Check the heights and names, delete the wrong ones, then go on to Stickers",
     "model": "Click a building or model to select it · edit with the tool rail or type commands below (HELP)",
-    "empty": "Empty scene · draw with Rectangle (R) or Polygon (L), import a 3D model (Ctrl+I), or type HELP below",
+    "empty": "Empty scene · draw with Rectangle (R) or Line (L), import a 3D model (Ctrl+I), or type HELP below",
 }
 
 # (mode, tool rail label, shortcut, what it does). The same list drives the tool rail, the ☰ Tools menu and
-# the hints. Drag tools take the mouse when pressed on the model; elsewhere it orbits.
+# the hints. Drag tools take the mouse when pressed on the model; elsewhere it orbits. The keys are SketchUp's
+# defaults (Space Select, L Line, P Push/Pull, ...); tools SketchUp has no key for keep keys it does not use.
 TOOLS = [
-    ("select", "Select", "Esc", "Click a building or sticker to select it (Ctrl+click adds) · drag to orbit"),
+    ("select", "Select", "Space", "Click a building or sticker to select it (Ctrl+click adds) · drag to orbit"),
     ("rect", "Rectangle", "R", "Click two corners on the ground to draw a new building, or on a face to draw on it · "
                                "Esc cancels"),
-    ("poly", "Polygon", "L", "Click the corners of a new building · click the first corner or press Enter to finish"),
+    ("poly", "Polygon", "Shift+L", "Click the corners of a new building · click the first corner or press Enter to finish"),
     ("circle", "Circle", "C", "Click the centre, then click or type the radius: a round building of the New height"),
     ("curve", "Curve", "A", "Press on a wall and drag out or in to bend it into a curve · then type the exact bulge · "
                             "while drawing a Polygon, A makes the next side curved and L straight again"),
-    ("line", "Line", "D", "Click an edge of a face, then another edge: the line splits the face · then Move (M) or "
-                          "Push/Pull (U) it"),
+    ("line", "Line", "L", "Click an edge of a face, then another edge: the line splits the face · then Move (M) or "
+                          "Push/Pull (P) it · click on open ground to draw a new building's outline"),
     ("offset", "Offset", "F", "Click a face, move inwards and click (or type the distance): a copy of its outline "
                               "inside it"),
-    ("pushpull", "Push/Pull", "U", "Drag a roof up or down, a wall in or out, or any face of a shaped building · "
+    ("pushpull", "Push/Pull", "P", "Drag a roof up or down, a wall in or out, or any face of a shaped building · "
                                    "then type an exact value"),
     ("movebld", "Move", "M", "Drag a building or model to move it, or an edge of a shaped building to raise it · "
                              "then type the exact distance"),
@@ -133,10 +135,19 @@ TOOLS = [
     ("text", "Text", "X", "Click a wall, roof or the ground, then type the label"),
     ("section", "Section", "Y", "Click a wall or roof to cut the model open there · drag to move the cut"),
     ("paint", "Paint", "B", "Click a wall or roof to give that building the material set under Surface material"),
-    ("place", "Place sticker", "K", "Click on a wall or roof to place the selected sticker · drag to orbit"),
+    ("place", "Place sticker", "D", "Click on a wall or roof to place the selected sticker · drag to orbit"),
     ("move", "Move sticker", "J", "Drag a sticker along the walls · or click where the selected sticker should go"),
 ]
-STEP_HINTS.update({mode: tip for mode, _label, _key, tip in TOOLS})
+# SketchUp's camera tools: in View > Camera (not on the rail); the left button does their move.
+CAMERA_TOOLS = [
+    ("orbit", "Orbit", "O", "Drag to orbit about the point you press on · Shift+drag pans · the middle button orbits "
+                            "in any tool"),
+    ("pan", "Pan", "H", "Drag to slide the view · Shift+middle-drag pans in any tool"),
+    ("zoom", "Zoom", "Z", "Drag up to zoom in, down to zoom out, towards where you press · the wheel zooms in any "
+                          "tool"),
+    ("zoomwin", "Zoom Window", "Ctrl+Shift+W", "Drag a box round what you want to fill the view"),
+]
+STEP_HINTS.update({mode: tip for mode, _label, _key, tip in TOOLS + CAMERA_TOOLS})
 VIEW_KINDS = {  # direction from the model to the camera, and the screen's up direction
     "3D": ((1.0, 1.0, 1.0), (0, 0, 1)),
     "Top": ((0.0, 0.0, 1.0), (0, 1, 0)),
@@ -373,7 +384,7 @@ class TextStickerDialog(QtWidgets.QDialog):
 
 
 # =========================================================================== main window
-class MainWindow(ComponentTools, TrayPanels, SketchTools, CadTools, MapTools, FaceTools, FacadeTools, KhubaibTools,
+class MainWindow(ComponentTools, NavigationTools, TrayPanels, SketchTools, CadTools, MapTools, FaceTools, FacadeTools, KhubaibTools,
                  QtWidgets.QMainWindow):
     def paintEvent(self, e):
         """The soft colour backdrop that the glass panels let through."""
@@ -492,6 +503,7 @@ class MainWindow(ComponentTools, TrayPanels, SketchTools, CadTools, MapTools, Fa
         self._init_sketch()
         self._init_faces()
         self._init_components()
+        self._init_navigation()  # the wheel, middle button and SketchUp's camera keys
         self._init_tray()
         self._init_panel_layout()
         self.set_theme(self.theme_name)
@@ -538,7 +550,7 @@ class MainWindow(ComponentTools, TrayPanels, SketchTools, CadTools, MapTools, Fa
                                          toolTip="Show the design big, without the editing panels (F5)")
         self.present_act.triggered.connect(lambda: self.leave_present() if self.is_presenting else self.enter_present())
         self.addAction(self.present_act)
-        # Esc is also the Select tool's key: the tools are switched off while presenting, so only this one fires
+        # Esc also cancels the tools (escape_act): that is switched off while presenting, so only this one fires
         self.present_esc_act = QtGui.QAction("Leave full screen / Present", self,
                                              shortcut=QtGui.QKeySequence(Qt.Key_Escape), enabled=False)
         self.present_esc_act.triggered.connect(self._present_escape)
@@ -582,6 +594,7 @@ class MainWindow(ComponentTools, TrayPanels, SketchTools, CadTools, MapTools, Fa
             w.hide()
         for act in self.tool_actions.values():
             act.setEnabled(False)
+        self.escape_act.setEnabled(False)
         self.present_esc_act.setEnabled(True)
         self.click_mode = "present"
         self.render_handles(render=False)
@@ -627,6 +640,7 @@ class MainWindow(ComponentTools, TrayPanels, SketchTools, CadTools, MapTools, Fa
             self.showMaximized() if st["maximized"] else self.showNormal()
         self._present_state = None
         self.present_esc_act.setEnabled(False)
+        self.escape_act.setEnabled(True)
         for act in self.tool_actions.values():
             act.setEnabled(True)
         for w, shown in st["shown"].items():
@@ -1392,15 +1406,18 @@ class MainWindow(ComponentTools, TrayPanels, SketchTools, CadTools, MapTools, Fa
                                         "oval, L, U, star and more (like Canva's shapes)")
         self.shapes_act.setProperty("tablerIcon", "shapes")
         self.shapes_act.triggered.connect(lambda: self.open_panel("shapes", toggle=True))
-        for mode, label, key, tip in TOOLS:
+        for mode, label, key, tip in TOOLS + CAMERA_TOOLS:
             act = QtGui.QAction(label, self, checkable=True)
             act.setShortcut(QtGui.QKeySequence(key))
             act.setToolTip(f"{label} ({key}) · {tip}")
-            act.setProperty("tablerIcon", th.TOOL_ICONS[mode])
+            if mode in th.TOOL_ICONS:
+                act.setProperty("tablerIcon", th.TOOL_ICONS[mode])
             act.triggered.connect(lambda _=False, m=mode: self._tool_chosen(m))
             group.addAction(act)
             self.addAction(act)
             self.tool_actions[mode] = act
+            if mode in CAMERA_MODES:  # View > Camera (ui/navigation.py)
+                continue
             rail_actions.append(act)
             if mode == "curve":
                 rail_actions.append(self.shapes_act)
@@ -1509,10 +1526,10 @@ class MainWindow(ComponentTools, TrayPanels, SketchTools, CadTools, MapTools, Fa
         self.khubaib_greets_act.setChecked(greets_new_designs())
         self.khubaib_greets_act.toggled.connect(self.toggle_khubaib_greeting)
         m.addSeparator()
-        m.addAction("Command line (or press Space in the 3D view)", lambda: self.focus_command_line())
+        m.addAction("Command line (type HELP for the list)", lambda: self.focus_command_line(),
+                    QtGui.QKeySequence("Ctrl+Space"))
         m.addAction("List the commands", lambda: self.run_command("help"))
         m = mb.addMenu("&View")
-        m.addAction("Reset view", self.reset_view, QtGui.QKeySequence(Qt.Key_Home))
         m.addAction("Present to a customer (F5)", self.enter_present)
         m.addAction("Plan (top) view", lambda: self._set_view_kind(self.main_view, "Top"), "V")
         views = m.addMenu("Split view")
@@ -1551,8 +1568,8 @@ class MainWindow(ComponentTools, TrayPanels, SketchTools, CadTools, MapTools, Fa
         panels.addSeparator()
         panels.addAction(self.scene_dock.toggleViewAction())
         panels.addAction(self.dock.toggleViewAction())
-        m.addAction("Toggle points", lambda: self.show_points.toggle(), "P")
-        m.addAction("Toggle edges", lambda: self.show_outlines.toggle(), "O")
+        m.addAction("Toggle points", lambda: self.show_points.toggle(), "Shift+P")  # P is Push/Pull
+        m.addAction("Toggle edges", lambda: self.show_outlines.toggle(), "Shift+O")  # O is Orbit
         self.show_ground = QtGui.QAction("Ground and grid", self, checkable=True, checked=True)
         self.show_ground.toggled.connect(lambda *_: self.render_ground())
         m.addAction(self.show_ground)
@@ -1563,8 +1580,8 @@ class MainWindow(ComponentTools, TrayPanels, SketchTools, CadTools, MapTools, Fa
         m.addAction("Clear measurements", self.clear_measurements)
         m = mb.addMenu("&Help")
         m.addAction("Quick guide", self.show_guide, QtGui.QKeySequence.HelpContents)
-        m.addAction("Search commands…", lambda: self.top_bar.open_menu(force=True),
-                    QtGui.QKeySequence("Ctrl+K"))
+        search = m.addAction("Search commands…", lambda: self.top_bar.open_menu(force=True))
+        search.setShortcuts([QtGui.QKeySequence("Ctrl+K"), QtGui.QKeySequence("Shift+S")])  # Shift+S: SketchUp's
         th.round_menu(self.main_menu)  # rounded glass corners, should the plain menu ever be shown
         self.menuBar().hide()  # the ☰ button in the top bar opens a panel drawn from this menu (ui/menupanel.py)
 
@@ -1663,7 +1680,7 @@ class MainWindow(ComponentTools, TrayPanels, SketchTools, CadTools, MapTools, Fa
                 walls = building_walls(b.polygon)
                 k = sticker_wall(walls, st.center, st.normal)
                 where = " on the roof" if k == ON_ROOF else (f" on the {walls[k].name.lower()}" if k is not None else "")
-            tip = "drag corners to resize" if self.click_mode == "select" else "Select tool (Esc) to resize or turn"
+            tip = "drag corners to resize" if self.click_mode == "select" else "Select tool (Space) to resize or turn"
             return f"{st.name}{where} · {st.width:.1f} × {st.height:.1f} m · {tip}"
         blds = [b for b in self.project.buildings if b.id in set(self._selected_building_ids())]
         if len(blds) == 1:
@@ -3425,6 +3442,7 @@ class MainWindow(ComponentTools, TrayPanels, SketchTools, CadTools, MapTools, Fa
         else:
             self._hint(mode)
         self._refresh_sections()
+        self._nav_mode_changed(mode)
 
     def _width_changed(self, *_):
         aspect = self._current_aspect()
@@ -3711,6 +3729,13 @@ class MainWindow(ComponentTools, TrayPanels, SketchTools, CadTools, MapTools, Fa
             return self._axes_click(x, y)
         if self._placing is not None:  # a copy of a component from the Components panel
             return self._place_click(x, y)
+        if mode in CAMERA_MODES:  # Orbit, Pan, Zoom: the drag is the whole tool
+            return False
+        if mode == "line" and self._face_draw is None and (
+                self._in_plan(x, y) or not self.model_actors or self._model_hit(x, y) is None):
+            self.set_mode("poly")  # SketchUp's Line on open ground: an outline that closes into a new building
+            self._hint("Line on the ground draws a new building · click the corners, then the first corner or Enter")
+            return self._poly_click(x, y)
         if self._in_plan(x, y):
             if mode in ("pushpull", "paint", "place", "move", "section", "line", "offset"):
                 self._hint("Use the 3D view for this tool")
@@ -3837,7 +3862,7 @@ class MainWindow(ComponentTools, TrayPanels, SketchTools, CadTools, MapTools, Fa
             self._hint(str(e))
             return False
         self._after_model_change(select=[b.id])
-        self._hint(f"Building #{b.id} added ({poly.area:,.1f} m²) · Push/Pull (U) its roof to change the height")
+        self._hint(f"Building #{b.id} added ({poly.area:,.1f} m²) · Push/Pull (P) its roof to change the height")
         return True
 
     def _after_model_change(self, select=None):
@@ -4622,11 +4647,11 @@ class MainWindow(ComponentTools, TrayPanels, SketchTools, CadTools, MapTools, Fa
             "   Surface material tiles a texture over walls or roofs (sizes in metres), on all or selected buildings.\n\n"
             "4. Export: outlines to GeoJSON/DXF, the decorated model to GLB/OBJ, a screenshot, or the project.\n\n"
             "Tool rail (left; ☰ > File > New empty scene starts from nothing):\n"
-            "   Select (Esc): click a building (Ctrl+click for more) or a sticker.\n"
-            "   Rectangle (R) / Polygon (L): click corners on the ground to draw a building.\n"
-            "   Push/Pull (U): drag a roof up/down, or a wall in/out.   Move (M) / Rotate (Q): drag a building.\n"
+            "   Select (Space): click a building (Ctrl+click for more) or a sticker.\n"
+            "   Rectangle (R) / Line (L) / Polygon (Shift+L): click corners on the ground to draw a building.\n"
+            "   Push/Pull (P): drag a roof up/down, or a wall in/out.   Move (M) / Rotate (Q) / Scale (S).\n"
             "   Measure (T): click two points.   Paint (B): click a wall or roof to give it the chosen material.\n"
-            "   Place sticker (K) / Move sticker (J).   Sun: sunlight and shadows (date, time and latitude on the right).\n"
+            "   Place sticker (D) / Move sticker (J).   Sun: sunlight and shadows (date, time and latitude on the right).\n"
             "   Snap and New height are on the right while drawing (15° steps when rotating).\n\n"
             "Right: the Scene list (select, tick to hide, double-click to rename, right-click to zoom to / delete),\n"
             "   then the selected sticker or building. Panels: drag by the title, or ☰ > View > Panels.\n"
@@ -4634,9 +4659,15 @@ class MainWindow(ComponentTools, TrayPanels, SketchTools, CadTools, MapTools, Fa
             "   Click a building or a wall in the plan. The wall bar under the views turns the 3D view to a wall.\n"
             "Present (F5): a clean view for customers with a title, Turn around, Before/After, the sun and Save picture.\n"
             "   Esc leaves full screen, then Present.   The moon / sun button switches between light and dark.\n\n"
-            "Mouse: left-drag orbit · right-drag / wheel zoom · middle-drag or Shift+left-drag pan.\n"
-            "Keys: Esc select / cancel · Enter finish polygon · Delete remove selection · Ctrl+Z / Ctrl+Y undo / redo\n"
-            "      Home reset view · V top view · P points · O outlines · F5 Present · F1 this guide."))
+            "Mouse, as in SketchUp: the wheel zooms at the mouse, with no limit (it goes on through faces) ·\n"
+            "   middle-drag orbits about the point under the mouse · Shift+middle-drag pans · double-click the middle\n"
+            "   button to centre there · right-drag zooms · left-drag on empty space orbits too (Shift: pan).\n"
+            "Keys, as in SketchUp: Space Select · L Line · R Rectangle · C Circle · A Arc/Curve · P Push/Pull ·\n"
+            "   F Offset · M Move · Q Rotate · S Scale · E Eraser · B Paint · T Tape measure · G Make Component ·\n"
+            "   O Orbit · H Pan · Z Zoom · Shift+Z Zoom Extents · Ctrl+Shift+W Zoom Window · K Back edges ·\n"
+            "   Shift+S Search · Ctrl+A / Ctrl+T select all / none · Esc cancel · Ctrl+Z / Ctrl+Y undo / redo.\n"
+            "   Also: Enter finish polygon · Delete erase · V top view · Shift+P points · Shift+O outlines ·\n"
+            "   Ctrl+Space command line · F5 Present · F1 this guide."))
 
     def dragEnterEvent(self, e):
         if e.mimeData().hasUrls() or e.source() is self.lib_list or e.mimeData().hasFormat(SHAPE_MIME):

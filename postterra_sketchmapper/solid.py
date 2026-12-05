@@ -470,9 +470,27 @@ class Solid:
         """(base, roof, top): the lowest point, the lowest roof edge (eaves) and the highest point."""
         z = self.vertices[:, 2]
         base, top = float(z.min()), float(z.max())
-        roof_z = [float(self.vertices[i, 2]) for f, face in enumerate(self.faces) if self.normal(f)[2] > 0.3
-                  for i in face[0] if self.vertices[i, 2] > base + 0.05]
+        up = [f for f in range(len(self.faces)) if self.normal(f)[2] > 0.3]
+        open_up = [f for f in up if not self._under_cover(f, base)] or up  # a sill in a wall recess is no roof
+        roof_z = [float(self.vertices[i, 2]) for f in open_up for i in self.faces[f][0] if self.vertices[i, 2] > base + 0.05]
         return base, (min(roof_z) if roof_z else top), top
+
+    def _under_cover(self, f: int, base: float) -> bool:
+        """Whether a face of the solid hangs over the middle of upward face *f* (the head of a window or door
+        recess over its sill): then *f* is not open to the sky."""
+        c = self.centroid(f)
+        for g in range(len(self.faces)):
+            n = self.normal(g)
+            if g == f or n[2] > -0.3 or self.vertices[self.faces[g][0], 2].min() <= base + 0.05:
+                continue
+            o = self.vertices[self.faces[g][0][0]]
+            zg = o[2] - (n[0] * (c[0] - o[0]) + n[1] * (c[1] - o[1])) / n[2]  # its plane, right above c
+            if zg <= c[2] + 1e-3:
+                continue
+            ring = [self.vertices[loop][:, :2] for loop in self.faces[g]]
+            if Polygon(ring[0], ring[1:]).buffer(0).contains(Point(c[0], c[1])):
+                return True
+        return False
 
     # ------------------------------------------------------------------ changing it (each returns a new Solid)
     def transformed(self, a) -> "Solid":

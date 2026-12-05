@@ -1,0 +1,924 @@
+"""The design library: ready architectural designs, like SketchUp's architecture extensions.
+
+Seven kinds, each with a few designs whose sizes can be set before placing:
+
+* **Stairs** (straight, L-shaped with a landing, spiral) and **Escalators**: models placed on the ground or a floor.
+* **Pillars**: round, square, classical, and a colonnade (a row of pillars under a beam).
+* **Doors** and **Windows**: clicked on a wall, the opening is drawn on the wall and **pushed in** (a recess, as
+  Push/Pull would), and the door or window frame is put in it, all in one undo step.
+* **Roofs**: gable, hip, shed, pyramid, or a flat roof with a parapet, on the clicked building: its top is rebuilt as
+  real faces (Solid.from_roof), so its walls stay and so do its colours and textures.
+* **Walls**: wall designs (stone, timber cladding, metal panels, tiles, louvres, plaster with grooves, green wall)
+  tiled over the clicked building's walls.
+
+Models go into the design as copies of a component (one per placement, named after the design), so they can be
+selected, moved, turned, copied, deleted, saved and exported like any other. Every mesh here is closed and faces
+outwards. Sizes are metres; a model's own axes have x across, y away from you (into the wall, for doors and windows)
+and z up, with the origin at its front-bottom middle (its base middle for pillars)."""
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass, field
+
+import numpy as np
+import shapely
+from shapely.geometry import Polygon, box
+from shapely.geometry.polygon import orient
+
+CATEGORIES = ("Stairs", "Escalators", "Pillars", "Doors", "Windows", "Roofs", "Walls")
+SOURCE = "design:"  # ModelObject.source of a placed design: "design:<key>"
+KIND = "Design"  # ComponentDef.attributes["type"]
+MARGIN = 0.1  # metres of wall kept round a door or window
+
+CONCRETE, STEEL, DARK, RAIL = (200, 199, 194), (176, 180, 186), (62, 64, 70), (40, 40, 44)
+WOOD, WOOD_DARK, WHITE_FRAME, ALU = (150, 98, 58), (118, 74, 42), (238, 238, 232), (92, 96, 102)
+GLASS, STONE, BRASS = (118, 160, 186), (226, 220, 204), (196, 160, 70)
+
+
+@dataclass(frozen=True)
+class Param:
+    key: str
+    label: str
+    default: float
+    lo: float
+    hi: float
+    step: float = 0.1
+    unit: str = "m"
+    decimals: int = 2
+
+
+@dataclass(frozen=True)
+class Design:
+    key: str
+    category: str
+    name: str
+    place: str  # "ground" (a model), "wall" (pushed into a wall), "roof" (a building's top), "material" (its walls)
+    tip: str
+    params: tuple = field(default_factory=tuple)
+
+    def values(self, given=None) -> dict:
+        """The design's sizes: *given* ones (clamped to their range), defaults for the rest."""
+        out = {}
+        for p in self.params:
+            v = float((given or {}).get(p.key, p.default))
+            out[p.key] = min(p.hi, max(p.lo, v))
+        return out
+
+
+_P = Param
+DESIGNS = (
+    Design("stairs_straight", "Stairs", "Straight stairs", "ground",
+           "A straight flight with handrails: click the floor at its foot (it climbs away from you)",
+           (_P("width", "Width", 1.2, 0.6, 4.0), _P("height", "Climb", 3.0, 0.4, 8.0),
+            _P("going", "Tread", 0.28, 0.2, 0.4, 0.01), _P("riser", "Riser", 0.17, 0.12, 0.22, 0.01))),
+    Design("stairs_l", "Stairs", "L-shaped stairs", "ground",
+           "Two flights with a landing between them, turning right",
+           (_P("width", "Width", 1.1, 0.6, 3.0), _P("height", "Climb", 3.0, 0.8, 8.0),
+            _P("going", "Tread", 0.28, 0.2, 0.4, 0.01))),
+    Design("stairs_spiral", "Stairs", "Spiral stairs", "ground",
+           "Treads round a centre post, one full turn, with a handrail",
+           (_P("radius", "Radius", 1.0, 0.6, 2.5), _P("height", "Climb", 3.0, 1.0, 8.0),
+            _P("steps", "Steps", 16, 8, 40, 1, "", 0))),
+    Design("escalator", "Escalators", "Escalator", "ground",
+           "Steps between glass balustrades with black handrails, landings at both ends",
+           (_P("width", "Step width", 1.0, 0.6, 1.4), _P("height", "Climb", 4.0, 2.0, 10.0),
+            _P("angle", "Slope", 30, 27, 35, 1, "°", 0))),
+    Design("escalator_pair", "Escalators", "Escalator pair", "ground",
+           "Two escalators side by side, one going up, one going down",
+           (_P("width", "Step width", 1.0, 0.6, 1.4), _P("height", "Climb", 4.0, 2.0, 10.0))),
+    Design("pillar_round", "Pillars", "Round pillar", "ground", "A round pillar on a square base, with a cap",
+           (_P("diameter", "Diameter", 0.45, 0.15, 2.0), _P("height", "Height", 3.5, 1.0, 15.0))),
+    Design("pillar_square", "Pillars", "Square pillar", "ground", "A square pillar with a plinth and a cap",
+           (_P("width", "Width", 0.4, 0.15, 2.0), _P("height", "Height", 3.5, 1.0, 15.0))),
+    Design("pillar_classical", "Pillars", "Classical column", "ground",
+           "A column with a moulded base, a tapering shaft and a capital",
+           (_P("diameter", "Diameter", 0.5, 0.2, 2.0), _P("height", "Height", 4.0, 1.5, 15.0))),
+    Design("colonnade", "Pillars", "Colonnade", "ground",
+           "A row of round pillars under a beam (a five-foot way, a porch)",
+           (_P("count", "Pillars", 4, 2, 20, 1, "", 0), _P("spacing", "Spacing", 3.0, 1.0, 8.0),
+            _P("height", "Height", 3.5, 2.0, 10.0))),
+    Design("door_panel", "Doors", "Panel door", "wall", "A timber door with two panels, pushed into the wall",
+           (_P("width", "Width", 1.0, 0.6, 2.0), _P("height", "Height", 2.2, 1.8, 3.0),
+            _P("depth", "Push in", 0.2, 0.05, 0.6, 0.05))),
+    Design("door_double", "Doors", "Double door", "wall", "Two timber leaves with glass tops",
+           (_P("width", "Width", 1.8, 1.2, 3.6), _P("height", "Height", 2.4, 2.0, 3.6),
+            _P("depth", "Push in", 0.2, 0.05, 0.6, 0.05))),
+    Design("door_glass", "Doors", "Glass door", "wall", "A shop's glass door in an aluminium frame",
+           (_P("width", "Width", 1.0, 0.7, 2.4), _P("height", "Height", 2.3, 2.0, 3.2),
+            _P("depth", "Push in", 0.15, 0.05, 0.6, 0.05))),
+    Design("door_shutter", "Doors", "Roller shutter", "wall", "A shophouse's rolling steel shutter, closed",
+           (_P("width", "Width", 3.0, 1.5, 6.0), _P("height", "Height", 3.0, 2.0, 5.0),
+            _P("depth", "Push in", 0.25, 0.1, 0.6, 0.05))),
+    Design("window_casement", "Windows", "Casement window", "wall",
+           "Two glass casements in a white frame, with a sill; centred where you click",
+           (_P("width", "Width", 1.2, 0.4, 3.0), _P("height", "Height", 1.4, 0.4, 3.0),
+            _P("depth", "Push in", 0.2, 0.05, 0.5, 0.05))),
+    Design("window_sliding", "Windows", "Sliding window", "wall", "Two sliding glass panes in a dark frame",
+           (_P("width", "Width", 1.8, 0.6, 4.0), _P("height", "Height", 1.2, 0.4, 2.5),
+            _P("depth", "Push in", 0.15, 0.05, 0.5, 0.05))),
+    Design("window_louvre", "Windows", "Louvre window", "wall", "Glass louvre blades, as in tropical houses",
+           (_P("width", "Width", 0.9, 0.4, 2.0), _P("height", "Height", 1.4, 0.5, 2.5),
+            _P("depth", "Push in", 0.15, 0.05, 0.5, 0.05))),
+    Design("window_arched", "Windows", "Arched window", "wall", "A tall window with a round top",
+           (_P("width", "Width", 1.0, 0.4, 3.0), _P("height", "Height", 1.9, 0.8, 4.0),
+            _P("depth", "Push in", 0.2, 0.05, 0.5, 0.05))),
+    Design("window_shop", "Windows", "Shop window", "wall", "A wide shop window, low over the ground",
+           (_P("width", "Width", 3.0, 1.0, 8.0), _P("height", "Height", 2.2, 1.0, 3.5),
+            _P("depth", "Push in", 0.15, 0.05, 0.5, 0.05))),
+    Design("roof_gable", "Roofs", "Gable roof", "roof", "Two slopes meeting at a ridge along the building",
+           (_P("pitch", "Pitch", 30, 5, 60, 1, "°", 0),)),
+    Design("roof_hip", "Roofs", "Hip roof", "roof", "Slopes on all four sides up to a ridge",
+           (_P("pitch", "Pitch", 25, 5, 60, 1, "°", 0),)),
+    Design("roof_shed", "Roofs", "Shed roof", "roof", "One slope across the building (a lean-to)",
+           (_P("pitch", "Pitch", 10, 2, 45, 1, "°", 0),)),
+    Design("roof_pyramid", "Roofs", "Pyramid roof", "roof", "Four slopes meeting at one point",
+           (_P("pitch", "Pitch", 30, 5, 60, 1, "°", 0),)),
+    Design("roof_parapet", "Roofs", "Flat roof with parapet", "roof", "A low wall round the edge of a flat roof",
+           (_P("parapet", "Parapet", 1.0, 0.3, 2.5), _P("thick", "Thickness", 0.25, 0.1, 0.6, 0.05))),
+    Design("wall_stone", "Walls", "Stone", "material", "Stone blocks over the building's walls"),
+    Design("wall_timber", "Walls", "Timber cladding", "material", "Horizontal timber boards"),
+    Design("wall_metal", "Walls", "Metal panels", "material", "Standing-seam metal panels"),
+    Design("wall_tiles", "Walls", "Ceramic tiles", "material", "Square glazed tiles"),
+    Design("wall_louvres", "Walls", "Louvres", "material", "Aluminium louvres (a screened facade)"),
+    Design("wall_plaster", "Walls", "Plaster with grooves", "material", "Shophouse plaster with horizontal grooves"),
+    Design("wall_green", "Walls", "Green wall", "material", "A living wall of plants"),
+)
+BY_KEY = {d.key: d for d in DESIGNS}
+
+
+def design(key: str) -> Design:
+    try:
+        return BY_KEY[key]
+    except KeyError:
+        raise ValueError(f"There is no design called {key!r}.") from None
+
+
+def in_category(category: str) -> list:
+    return [d for d in DESIGNS if d.category == category]
+
+
+# =========================================================================== mesh pieces (closed, facing out)
+class _Mesh:
+    """Pieces gathered by colour; parts() gives one MeshPart per colour."""
+
+    def __init__(self):
+        self.groups = {}
+
+    def add(self, colour, V, F):
+        vs, fs = self.groups.setdefault(tuple(colour), ([], []))
+        base = sum(len(v) for v in vs)
+        vs.append(np.asarray(V, float))
+        fs.append(np.asarray(F, np.int64) + base)
+
+    def parts(self, name: str) -> list:
+        from .loaders import MeshPart
+
+        out = []
+        for k, (colour, (vs, fs)) in enumerate(self.groups.items()):
+            out.append(MeshPart(vertices=np.vstack(vs), faces=np.vstack(fs), color=colour, name=f"{name}_{k}"))
+        return out
+
+
+def _cap(poly: Polygon):
+    """(2D points, triangles) covering *poly* (holes kept), counter-clockwise."""
+    from .outlines import triangulate_polygon
+
+    tris = triangulate_polygon(poly)
+    pts = tris.reshape(-1, 2)
+    return pts, np.arange(len(pts)).reshape(-1, 3)
+
+
+def extrude(poly, es, et, n0: float, n1: float):
+    """(V, F): the 2D polygon *poly* (in the plane spanned by unit axes *es*, *et*) swept from n0 to n1 along
+    es × et. Closed and facing outwards (holes too)."""
+    poly = orient(Polygon(poly) if not isinstance(poly, Polygon) else poly, 1.0)
+    es, et = np.asarray(es, float), np.asarray(et, float)
+    en = np.cross(es, et)
+
+    def at(st, n):
+        st = np.asarray(st, float)
+        return st[:, :1] * es + st[:, 1:2] * et + n * en
+
+    pts, tri = _cap(poly)
+    V = [at(pts, n0), at(pts, n1)]
+    F = [tri[:, ::-1], tri + len(pts)]  # the n0 end faces -en, the n1 end faces +en
+    base = 2 * len(pts)
+    for ring in [poly.exterior, *poly.interiors]:
+        r = np.asarray(ring.coords)[:-1]
+        k = len(r)
+        V += [at(r, n0), at(r, n1)]
+        i = np.arange(k)
+        j = (i + 1) % k
+        a0, b0, a1, b1 = base + i, base + j, base + k + i, base + k + j
+        F += [np.column_stack([a0, b0, b1]), np.column_stack([a0, b1, a1])]
+        base += 2 * k
+    return np.vstack(V), np.vstack(F)
+
+
+X, Y, Z = np.eye(3)
+
+
+def block(x0, y0, z0, x1, y1, z1):
+    return extrude(box(min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1)), X, Y, min(z0, z1), max(z0, z1))
+
+
+def prism(poly, z0, z1):
+    return extrude(poly, X, Y, z0, z1)
+
+
+def side_profile(poly_yz, x0, x1):
+    """A profile drawn in (y, z) swept across x from x0 to x1."""
+    return extrude(poly_yz, Y, Z, x0, x1)
+
+
+def front_profile(poly_xz, y0, y1):
+    """A shape drawn in (x, z) (as seen from the front) given depth from y0 to y1 (y away from you)."""
+    return extrude(poly_xz, X, Z, -y1, -y0)  # X × Z = -Y
+
+
+def circle(cx, cy, r, n=24):
+    a = np.linspace(0, 2 * math.pi, n, endpoint=False)
+    return Polygon(np.column_stack([cx + r * np.cos(a), cy + r * np.sin(a)]))
+
+
+def frustum(r0, r1, z0, z1, n=24):
+    """A round piece from radius r0 at z0 to r1 at z1 (a cone cut flat), closed."""
+    a = np.linspace(0, 2 * math.pi, n, endpoint=False)
+    ring0 = np.column_stack([r0 * np.cos(a), r0 * np.sin(a), np.full(n, z0)])
+    ring1 = np.column_stack([r1 * np.cos(a), r1 * np.sin(a), np.full(n, z1)])
+    V = np.vstack([ring0, ring1, [[0, 0, z0], [0, 0, z1]]])
+    i = np.arange(n)
+    j = (i + 1) % n
+    c0, c1 = 2 * n, 2 * n + 1
+    F = np.vstack([np.column_stack([i, j, n + j]), np.column_stack([i, n + j, n + i]),
+                   np.column_stack([np.full(n, c0), j, i]), np.column_stack([np.full(n, c1), n + i, n + j])])
+    return V, F
+
+
+def _moved(VF, dx=0.0, dy=0.0, dz=0.0):
+    V, F = VF
+    return V + (dx, dy, dz), F
+
+
+def _turned(VF, angle):
+    V, F = VF
+    c, s = math.cos(angle), math.sin(angle)
+    R = np.array([[c, -s, 0], [s, c, 0], [0, 0, 1]])
+    return V @ R.T, F
+
+
+def _band(points_yz, thick):
+    """A strip *thick* tall following a polyline in (y, z) (for handrails and balustrades)."""
+    pts = [tuple(p) for p in points_yz]
+    up = [(y, z + thick) for y, z in reversed(pts)]
+    return Polygon(pts + up)
+
+
+# =========================================================================== stairs and escalators
+def _stairs_straight(m: _Mesh, v):
+    w, h, g, r0 = v["width"], v["height"], v["going"], v["riser"]
+    n = max(2, round(h / r0))
+    r = h / n
+    for i in range(n):
+        m.add(CONCRETE, *block(-w / 2, i * g, 0.0, w / 2, (i + 1) * g if i < n - 1 else n * g, (i + 1) * r))
+    _rails(m, w, n, g, r)
+
+
+def _rails(m: _Mesh, w, n, g, r, x_turn=None):
+    """Posts and a sloped handrail on both sides of a straight flight of *n* steps."""
+    for side in (-1, 1):
+        x = side * (w / 2 - 0.05)
+        for i in list(range(0, n, 3)) + [n - 1]:
+            y = i * g + g / 2
+            m.add(RAIL, *block(x - 0.02, y - 0.02, (i + 1) * r, x + 0.02, y + 0.02, (i + 1) * r + 0.9))
+        line = [(g / 2 - 0.05, r + 0.9), ((n - 1) * g + g / 2 + 0.05, n * r + 0.9)]
+        m.add(RAIL, *side_profile(_band(line, 0.05), x - 0.03, x + 0.03))
+
+
+def _stairs_l(m: _Mesh, v):
+    w, h, g = v["width"], v["height"], v["going"]
+    n = max(4, round(h / 0.17))
+    r = h / n
+    n1 = n // 2
+    for i in range(n1):  # first flight, away from you
+        m.add(CONCRETE, *block(-w / 2, i * g, 0.0, w / 2, (i + 1) * g, (i + 1) * r))
+    y0 = n1 * g
+    m.add(CONCRETE, *block(-w / 2, y0, 0.0, w / 2, y0 + w, n1 * r))  # the landing
+    for k in range(n - n1):  # second flight, to the right
+        i = n1 + k
+        m.add(CONCRETE, *block(w / 2 + k * g, y0, 0.0, w / 2 + (k + 1) * g, y0 + w, (i + 1) * r))
+    # a rail along the outer sides
+    m.add(RAIL, *side_profile(_band([(g / 2, r + 0.9), ((n1 - 0.5) * g, n1 * r + 0.9)], 0.05), -w / 2 + 0.02,
+                              -w / 2 + 0.08))
+    m.add(RAIL, *extrude(_band([(w / 2 + g / 2, (n1 + 1) * r + 0.9), (w / 2 + (n - n1 - 0.5) * g, n * r + 0.9)],
+                               0.05), X, Z, -(y0 + w - 0.02), -(y0 + w - 0.08)))
+
+
+def _stairs_spiral(m: _Mesh, v):
+    R, h, n = v["radius"], v["height"], int(round(v["steps"]))
+    r = h / n
+    turn = 2 * math.pi / n
+    m.add(RAIL, *frustum(0.09, 0.09, 0.0, h + 1.0, 16))  # the centre post
+    for i in range(n):
+        a0 = -math.pi / 2 + i * turn
+        a = np.linspace(a0, a0 + turn * 1.08, 6)
+        wedge = Polygon([(0.0, 0.0)] + [(R * math.cos(t), R * math.sin(t)) for t in a])
+        top = (i + 1) * r
+        m.add(STEEL if i % 2 else CONCRETE, *prism(wedge, top - 0.06, top))
+        # a baluster at the outer end of each tread
+        t = a0 + turn / 2
+        cx, cy = (R - 0.06) * math.cos(t), (R - 0.06) * math.sin(t)
+        m.add(RAIL, *block(cx - 0.015, cy - 0.015, top, cx + 0.015, cy + 0.015, top + 0.9))
+    # the handrail: short straight pieces along the helix
+    for i in range(n):
+        t0, t1 = -math.pi / 2 + (i + 0.5) * turn, -math.pi / 2 + (i + 1.5) * turn
+        if i == n - 1:
+            break
+        p0 = np.array([(R - 0.06) * math.cos(t0), (R - 0.06) * math.sin(t0), (i + 1) * r + 0.9])
+        p1 = np.array([(R - 0.06) * math.cos(t1), (R - 0.06) * math.sin(t1), (i + 2) * r + 0.9])
+        m.add(RAIL, *_beam(p0, p1, 0.05))
+
+
+def _beam(p0, p1, size):
+    """A square bar from p0 to p1 (closed)."""
+    d = np.asarray(p1, float) - np.asarray(p0, float)
+    length = float(np.linalg.norm(d))
+    V, F = block(-size / 2, 0.0, -size / 2, size / 2, length, size / 2)
+    y = d / length
+    x = np.cross(y, Z)
+    x = x / np.linalg.norm(x) if np.linalg.norm(x) > 1e-9 else X
+    z = np.cross(x, y)
+    return V @ np.column_stack([x, y, z]).T + p0, F
+
+
+def _escalator(m: _Mesh, v, x0=0.0, up=True):
+    w, h = v["width"], v["height"]
+    a = math.radians(v.get("angle", 30))
+    lb = lt = 1.4
+    run = h / math.tan(a)
+    T = min(1.0, 0.45 * h)
+    h0 = 0.05
+    end = lb + run + lt
+    body = Polygon([(0, 0), (lb + T / math.tan(a), 0), (lb + run, h - T), (end, h - T), (end, h), (lb + run, h),
+                    (lb, h0), (0, h0)])
+    half = w / 2 + 0.15
+    m.add(STEEL, *_moved(side_profile(body, -half, half), dx=x0))
+    rise = 0.2
+    n = int(math.ceil((h - h0) / rise))
+    g = (h - h0) / n / math.tan(a)
+    for i in range(n):  # the steps, a saw-tooth over the slope
+        y = lb + i * g
+        z_low = h0 + i * g * math.tan(a)
+        m.add(DARK, *block(x0 - w / 2, y, z_low - 0.02, x0 + w / 2, y + g, h0 + (i + 1) * (h - h0) / n))
+    m.add(DARK, *block(x0 - w / 2, 0.15, h0, x0 + w / 2, lb, h0 + 0.02))  # comb plates on the landings
+    m.add(DARK, *block(x0 - w / 2, lb + run, h, x0 + w / 2, end - 0.15, h + 0.02))
+    line = [(0.3, h0 + 0.05), (lb, h0 + 0.05), (lb + run, h + 0.05), (end - 0.3, h + 0.05)]
+    for side in (-1, 1):
+        x = x0 + side * (w / 2 + 0.08)
+        m.add(GLASS, *side_profile(_band(line, 0.9), x - 0.012, x + 0.012))
+        top = [(y, z + 0.9) for y, z in line]
+        m.add(RAIL, *side_profile(_band(top, 0.08), x - 0.05, x + 0.05))
+    # an arrow on the floor plate says which way it runs
+    tip = (lb * 0.5 + 0.35, lb * 0.5 - 0.35) if up else (lb * 0.5 - 0.35, lb * 0.5 + 0.35)
+    arrow = Polygon([(x0, tip[0]), (x0 - 0.25, tip[1]), (x0 + 0.25, tip[1])])
+    m.add((230, 190, 40), *prism(arrow, h0 + 0.02, h0 + 0.03))
+
+
+def _escalator_pair(m: _Mesh, v):
+    w = v["width"]
+    gap = w + 0.6
+    _escalator(m, dict(v, angle=30), x0=-gap / 2, up=True)
+    _escalator(m, dict(v, angle=30), x0=gap / 2, up=False)
+
+
+# =========================================================================== pillars
+def _pillar_round(m: _Mesh, v):
+    d, h = v["diameter"], v["height"]
+    b = d * 0.7
+    m.add(STONE, *block(-b, -b, 0.0, b, b, 0.15))
+    m.add(CONCRETE, *frustum(d / 2, d / 2, 0.15, h - 0.12, 28))
+    m.add(STONE, *block(-b * 0.9, -b * 0.9, h - 0.12, b * 0.9, b * 0.9, h))
+
+
+def _pillar_square(m: _Mesh, v):
+    s, h = v["width"] / 2, v["height"]
+    m.add(STONE, *block(-s - 0.08, -s - 0.08, 0.0, s + 0.08, s + 0.08, 0.2))
+    m.add(CONCRETE, *block(-s, -s, 0.2, s, s, h - 0.15))
+    m.add(STONE, *block(-s - 0.06, -s - 0.06, h - 0.15, s + 0.06, s + 0.06, h))
+
+
+def _pillar_classical(m: _Mesh, v):
+    d, h = v["diameter"], v["height"]
+    r = d / 2
+    m.add(STONE, *block(-r * 1.4, -r * 1.4, 0.0, r * 1.4, r * 1.4, 0.12))  # plinth
+    m.add(STONE, *frustum(r * 1.22, r * 1.12, 0.12, 0.2, 32))  # torus, as a band
+    m.add(STONE, *frustum(r * 1.05, r * 1.0, 0.2, 0.26, 32))
+    shaft_top = h - 0.3
+    m.add(STONE, *frustum(r, r * 0.86, 0.26, shaft_top, 32))  # the shaft tapers (entasis, simply)
+    m.add(STONE, *frustum(r * 0.9, r * 1.25, shaft_top, h - 0.12, 32))  # echinus
+    m.add(STONE, *block(-r * 1.4, -r * 1.4, h - 0.12, r * 1.4, r * 1.4, h))  # abacus
+
+
+def _colonnade(m: _Mesh, v):
+    n, s, h = int(round(v["count"])), v["spacing"], v["height"]
+    span = (n - 1) * s
+    for i in range(n):
+        x = -span / 2 + i * s
+        m.add(STONE, *block(x - 0.32, -0.32, 0.0, x + 0.32, 0.32, 0.15))
+        m.add(CONCRETE, *_moved(frustum(0.22, 0.22, 0.15, h - 0.5, 24), dx=x))
+    m.add(CONCRETE, *block(-span / 2 - 0.4, -0.35, h - 0.5, span / 2 + 0.4, 0.35, h))
+
+
+# =========================================================================== doors and windows (in a recess)
+def opening_outline(key: str, w: float, h: float) -> np.ndarray:
+    """(N, 2) points (x across, z up) of the opening a door or window is pushed into, from its bottom middle."""
+    if key == "window_arched":
+        r = w / 2
+        spring = max(0.05, h - r)
+        a = np.linspace(0, math.pi, 17)
+        arc = np.column_stack([r * np.cos(a), spring + r * np.sin(a)])
+        sides = np.array([[-r, 0.0], [r, 0.0]])
+        return np.vstack([sides, arc])  # the bottom, then up the right side and round the arch to the left
+    return np.array([[-w / 2, 0.0], [w / 2, 0.0], [w / 2, h], [-w / 2, h]])
+
+
+def _frame(m: _Mesh, colour, w, h, d, f=0.06, bottom=True):
+    """Jambs, head and (for windows) a bottom rail inside an opening w x h, from y = 0.02 to d."""
+    y0, y1 = 0.02, max(0.06, d - 0.01)
+    m.add(colour, *block(-w / 2, y0, 0.0, -w / 2 + f, y1, h))
+    m.add(colour, *block(w / 2 - f, y0, 0.0, w / 2, y1, h))
+    m.add(colour, *block(-w / 2 + f, y0, h - f, w / 2 - f, y1, h))
+    if bottom:
+        m.add(colour, *block(-w / 2 + f, y0, 0.0, w / 2 - f, y1, f))
+
+
+def _sill(m: _Mesh, w):
+    m.add(STONE, *block(-w / 2 - 0.06, -0.07, -0.05, w / 2 + 0.06, 0.1, 0.0))
+
+
+def _door_panel(m: _Mesh, v):
+    w, h, d = v["width"], v["height"], v["depth"]
+    f = 0.07
+    _frame(m, WOOD_DARK, w, h, d, f, bottom=False)
+    mid = d * 0.5
+    m.add(WOOD, *block(-w / 2 + f, mid, 0.0, w / 2 - f, mid + 0.05, h - f))
+    for z0, z1 in ((0.2, h * 0.45), (h * 0.52, h - f - 0.15)):  # raised panels
+        m.add(WOOD_DARK, *block(-w / 2 + f + 0.12, mid - 0.015, z0, w / 2 - f - 0.12, mid, z1))
+    hx = w / 2 - f - 0.12
+    m.add(BRASS, *block(hx - 0.02, mid - 0.07, 1.0, hx + 0.1, mid, 1.04))
+
+
+def _door_double(m: _Mesh, v):
+    w, h, d = v["width"], v["height"], v["depth"]
+    f = 0.07
+    _frame(m, WOOD_DARK, w, h, d, f, bottom=False)
+    mid = d * 0.5
+    leaf = (w - 2 * f) / 2
+    for side in (-1, 1):
+        x0 = 0.005 if side > 0 else -leaf - 0.005  # each leaf's left edge (a small gap in the middle)
+        m.add(WOOD, *block(x0, mid, 0.0, x0 + leaf, mid + 0.05, h * 0.55))
+        m.add(WOOD, *block(x0, mid, h * 0.55, x0 + leaf, mid + 0.05, h - f))
+        m.add(GLASS, *block(x0 + 0.1, mid - 0.006, h * 0.6, x0 + leaf - 0.1, mid, h - f - 0.12))
+        hx = 0.08 * side
+        m.add(BRASS, *block(hx - 0.02, mid - 0.07, 1.0, hx + 0.02, mid, 1.3))
+
+
+def _door_glass(m: _Mesh, v):
+    w, h, d = v["width"], v["height"], v["depth"]
+    f = 0.06
+    _frame(m, ALU, w, h, d, f, bottom=False)
+    mid = d * 0.5
+    m.add(ALU, *block(-w / 2 + f, mid, 0.0, w / 2 - f, mid + 0.04, 0.12))  # kick rail
+    m.add(ALU, *block(-w / 2 + f, mid, h - f - 0.08, w / 2 - f, mid + 0.04, h - f))
+    m.add(GLASS, *block(-w / 2 + f, mid + 0.015, 0.12, w / 2 - f, mid + 0.025, h - f - 0.08))
+    m.add(ALU, *block(w / 2 - f - 0.12, mid - 0.06, 0.8, w / 2 - f - 0.09, mid, 1.4))  # a pull bar
+
+
+def _door_shutter(m: _Mesh, v):
+    w, h, d = v["width"], v["height"], v["depth"]
+    f = 0.08
+    _frame(m, DARK, w, h, d, f, bottom=False)
+    mid = d * 0.4
+    m.add(DARK, *block(-w / 2 + f, mid - 0.02, h - 0.4, w / 2 - f, d - 0.02, h - f))  # the roll's box
+    k = 0
+    z = 0.0
+    while z < h - 0.4:
+        top = min(z + 0.08, h - 0.4)
+        m.add((150, 154, 160) if k % 2 else (128, 132, 138), *block(-w / 2 + f, mid + (0.0 if k % 2 else 0.012), z,
+                                                                   w / 2 - f, mid + 0.03, top))
+        z, k = top, k + 1
+
+
+def _window_casement(m: _Mesh, v):
+    w, h, d = v["width"], v["height"], v["depth"]
+    f = 0.06
+    _frame(m, WHITE_FRAME, w, h, d, f)
+    mid = d * 0.5
+    m.add(GLASS, *block(-w / 2 + f, mid, f, w / 2 - f, mid + 0.01, h - f))
+    m.add(WHITE_FRAME, *block(-0.025, mid - 0.025, f, 0.025, mid + 0.035, h - f))  # the meeting stiles
+    if h > 1.0:
+        m.add(WHITE_FRAME, *block(-w / 2 + f, mid - 0.02, h * 0.72, w / 2 - f, mid + 0.03, h * 0.72 + 0.05))
+    _sill(m, w)
+
+
+def _window_sliding(m: _Mesh, v):
+    w, h, d = v["width"], v["height"], v["depth"]
+    f = 0.05
+    _frame(m, DARK, w, h, d, f)
+    mid = d * 0.5
+    m.add(GLASS, *block(-w / 2 + f, mid - 0.03, f, f / 2 + 0.03, mid - 0.02, h - f))
+    m.add(GLASS, *block(-f / 2 - 0.03, mid + 0.02, f, w / 2 - f, mid + 0.03, h - f))
+    m.add(DARK, *block(-0.03, mid - 0.04, f, 0.03, mid + 0.04, h - f))  # where the panes meet
+    _sill(m, w)
+
+
+def _window_louvre(m: _Mesh, v):
+    w, h, d = v["width"], v["height"], v["depth"]
+    f = 0.05
+    _frame(m, ALU, w, h, d, f)
+    mid = d * 0.5
+    z = f + 0.02
+    while z + 0.1 < h - f:  # tilted glass blades
+        blade = Polygon([(mid - 0.05, z), (mid + 0.05, z + 0.03), (mid + 0.05, z + 0.042), (mid - 0.05, z + 0.012)])
+        m.add(GLASS, *side_profile(blade, -w / 2 + f, w / 2 - f))
+        z += 0.1
+    _sill(m, w)
+
+
+def _window_arched(m: _Mesh, v):
+    w, h, d = v["width"], v["height"], v["depth"]
+    f = 0.07
+    outer = Polygon(opening_outline("window_arched", w, h))
+    inner = outer.buffer(-f, join_style=2)
+    m.add(WHITE_FRAME, *front_profile(outer.difference(inner), 0.02, max(0.06, d - 0.01)))
+    mid = d * 0.5
+    m.add(GLASS, *front_profile(inner, mid, mid + 0.01))
+    m.add(WHITE_FRAME, *block(-0.025, mid - 0.025, f, 0.025, mid + 0.035, max(f + 0.1, h - w / 2)))
+    m.add(WHITE_FRAME, *block(-w / 2 + f, mid - 0.02, h - w / 2 - 0.025, w / 2 - f, mid + 0.03, h - w / 2 + 0.025))
+    _sill(m, w)
+
+
+def _window_shop(m: _Mesh, v):
+    w, h, d = v["width"], v["height"], v["depth"]
+    f = 0.07
+    _frame(m, ALU, w, h, d, f)
+    mid = d * 0.5
+    m.add(GLASS, *block(-w / 2 + f, mid, f, w / 2 - f, mid + 0.01, h - f))
+    panes = max(1, int(round(w / 1.5)))
+    for k in range(1, panes):
+        x = -w / 2 + k * w / panes
+        m.add(ALU, *block(x - 0.03, mid - 0.03, f, x + 0.03, mid + 0.04, h - f))
+    m.add(ALU, *block(-w / 2 + f, mid - 0.03, h - 0.55, w / 2 - f, mid + 0.04, h - 0.5))  # transom bar
+
+
+BUILDERS = {
+    "stairs_straight": _stairs_straight, "stairs_l": _stairs_l, "stairs_spiral": _stairs_spiral,
+    "escalator": _escalator, "escalator_pair": _escalator_pair,
+    "pillar_round": _pillar_round, "pillar_square": _pillar_square, "pillar_classical": _pillar_classical,
+    "colonnade": _colonnade,
+    "door_panel": _door_panel, "door_double": _door_double, "door_glass": _door_glass, "door_shutter": _door_shutter,
+    "window_casement": _window_casement, "window_sliding": _window_sliding, "window_louvre": _window_louvre,
+    "window_arched": _window_arched, "window_shop": _window_shop,
+}
+
+
+def build(key: str, values=None) -> list:
+    """The design's model as MeshParts (one per colour), in its own axes."""
+    d = design(key)
+    if key not in BUILDERS:
+        raise ValueError(f"{d.name} is not a model: it goes on a building.")
+    m = _Mesh()
+    BUILDERS[key](m, d.values(values))
+    return m.parts(d.name)
+
+
+# =========================================================================== putting models in the design
+def _add_component(prj, d: Design, values, parts, axes, undo: bool = True):
+    from .groups import ComponentDef, content_signature
+    from .project import ModelObject
+
+    if undo:
+        prj.checkpoint()
+    model = ModelObject(id=prj._next_model_id(), name=d.name, parts=parts, matrix=np.asarray(axes, float).copy(),
+                        layer=prj.current_layer, source=SOURCE + d.key)
+    prj.models.append(model)
+    size = " × ".join(f"{values[p.key]:g}{p.unit}" for p in d.params if p.unit == "m")
+    cd = ComponentDef(name=prj.unique_definition_name(d.name), description=f"{d.tip}. {size}".strip(),
+                      glue="vertical" if d.place == "wall" else "horizontal",
+                      attributes={"type": KIND, "design": d.key, "size": size})
+    prj.definitions.append(cd)
+    g = prj._new_group([], [model.id], None, definition=cd.name, axes=np.asarray(axes, float).copy(),
+                       glue_axis=(0.0, -1.0, 0.0) if d.place == "wall" else (0.0, 0.0, 1.0))
+    cd.content = prj._pack(g.id)
+    cd.signature = content_signature(cd.content)
+    prj._after_group_change()
+    return g, model
+
+
+def place_model(prj, key: str, position, values=None, turn_deg: float = 0.0):
+    """Put a stairs, escalator or pillar design at *position* (its front-bottom middle; x, y, z), turned *turn_deg*
+    about z, as a new component copy. One undo step. Returns (group, model)."""
+    d = design(key)
+    if d.place != "ground":
+        raise ValueError(f"{d.name} goes on a {'wall' if d.place == 'wall' else 'building'}: click one.")
+    vals = d.values(values)
+    parts = build(key, vals)
+    a = math.radians(float(turn_deg))
+    axes = np.eye(4)
+    axes[:2, :2] = [[math.cos(a), -math.sin(a)], [math.sin(a), math.cos(a)]]
+    axes[:3, 3] = np.asarray(position, float)[:3]
+    return _add_component(prj, d, vals, parts, axes)
+
+
+def wall_frame(prj, bid: int, point, normal):
+    """(solid, face, u, n, face outline in (u, z) as a Polygon, origin) for the wall face of building *bid* under
+    *point*: u runs along the wall (to the right seen from outside), n out of it."""
+    from .solid import FaceError
+
+    b = prj.building(int(bid))
+    if b is None:
+        raise ValueError(f"There is no building #{bid}.")
+    from .project import _solid_of
+
+    s = _solid_of(b)
+    f = s.face_at(point, normal, tol=0.1)
+    if f is None:
+        raise FaceError("Click on a wall of the building.")
+    n = s.normal(f)
+    if abs(n[2]) > 0.3:
+        raise FaceError("Doors and windows go on walls: click a wall, not a roof.")
+    n = np.array([n[0], n[1], 0.0]) / math.hypot(n[0], n[1])
+    u = np.cross(Z, n)
+    o = s.vertices[s.faces[f][0][0]]
+    loops = [s.vertices[loop] for loop in s.faces[f]]
+    rings = [np.column_stack([(L - o) @ u, L[:, 2]]) for L in loops]
+    outline = Polygon(rings[0], rings[1:]).buffer(0)
+    return s, f, u, n, outline, o
+
+
+def opening_place(prj, key: str, bid: int, point, normal, values=None):
+    """Where a door or window goes on the wall under *point*: (corners (N, 3) on the wall, axes 4x4, values).
+    A door stands on the bottom of the wall face; a window is centred on *point*. Raises ValueError when it
+    does not fit."""
+    d = design(key)
+    if d.place != "wall":
+        raise ValueError(f"{d.name} is not a door or a window.")
+    vals = d.values(values)
+    w, h = vals["width"], vals["height"]
+    s, f, u, n, outline, o = wall_frame(prj, bid, point, normal)
+    p = np.asarray(point, float)
+    cu = float((p - o) @ u)
+    lo_u, lo_z, hi_u, hi_z = outline.bounds
+    if d.category == "Doors" or key == "window_shop":
+        # stands on the bottom of the wall right under the click
+        col = outline.intersection(box(cu - 1e-3, lo_z - 1, cu + 1e-3, hi_z + 1))
+        z0 = col.bounds[1] if not col.is_empty else lo_z
+        z0 += 0.0 if d.category == "Doors" else 0.3
+    else:
+        z0 = float(p[2]) - h / 2
+    cu = round(cu / 0.05) * 0.05
+    z0 = round(z0 / 0.05) * 0.05 if d.category != "Doors" else z0
+    shape = opening_outline(key, w, h)
+    room = outline.buffer(-MARGIN + 1e-6, join_style=2)
+
+    def fits(cx, bz):
+        return room.contains(Polygon(shape + (cx, bz)))
+
+    if not fits(cu, z0):  # slide it along the wall (and, for a window, up or down) to the nearest place it fits
+        best = None
+        for du in np.arange(0.0, max(hi_u - lo_u, 0.0) + 0.05, 0.05):
+            for sgn in (1, -1):
+                for dz in ([0.0] if d.category == "Doors" else np.arange(0.0, hi_z - lo_z, 0.05)):
+                    for sz in ((1,) if dz == 0 else (1, -1)):
+                        if fits(cu + sgn * du, z0 + sz * dz):
+                            best = (cu + sgn * du, z0 + sz * dz)
+                            break
+                    if best:
+                        break
+                if best:
+                    break
+            if best:
+                break
+        if best is None:
+            raise ValueError(f"There's no room for a {w:.2f} × {h:.2f} m {d.name.lower()} on that wall: make it "
+                             "smaller or pick a bigger wall.")
+        cu, z0 = best
+    corners = np.array([o + (cu + x) * u for x, _z in shape])
+    corners[:, 2] = z0 + shape[:, 1]
+    origin = o + cu * u
+    origin[2] = z0
+    axes = np.eye(4)
+    axes[:3, 0], axes[:3, 1], axes[:3, 2], axes[:3, 3] = u, -n, Z, origin
+    return corners, axes, vals
+
+
+def place_in_wall(prj, key: str, bid: int, point, normal, values=None):
+    """A door or window on the wall under *point*: its opening is drawn on the wall and pushed in by its depth (a
+    recess), and its frame put in, in one undo step. Returns (building, group, model)."""
+    d = design(key)
+    corners, axes, vals = opening_place(prj, key, bid, point, normal, values)
+    n = -axes[:3, 1]
+    shape = Polygon(_local(corners, axes))
+    q = shape.representative_point()  # a point inside the opening (its middle, for a rectangle)
+    inside = axes[:3, 3] + q.x * axes[:3, 0] + q.y * axes[:3, 2]
+    depth = vals["depth"]
+
+    def recess(s):
+        f = s.face_at(point, n, tol=0.1)
+        s2 = s.draw_on_face(f, corners)
+        g = s2.face_at(inside, n, tol=0.01)
+        if g is None:
+            from .solid import FaceError
+
+            raise FaceError("The opening could not be drawn on that wall.")
+        return s2.push_pull(g, -depth)
+
+    prj.checkpoint()
+    try:
+        b = prj._face_edit(bid, recess, checkpoint=False)
+        parts = build(key, vals)
+        g, model = _add_component(prj, d, vals, parts, axes, undo=False)
+    except Exception:
+        prj.undo()
+        prj._redo.pop() if prj._redo else None
+        raise
+    return b, g, model
+
+
+def _local(points, axes):
+    """(x across, z up) of world *points* in a door/window's axes."""
+    rel = np.asarray(points, float) - axes[:3, 3]
+    return np.column_stack([rel @ axes[:3, 0], rel @ axes[:3, 2]])
+
+
+# =========================================================================== roofs
+def _rectangle_axes(poly: Polygon):
+    """(centre, long axis, short axis, half length, half width) of the footprint's smallest turned rectangle."""
+    rect = np.asarray(poly.minimum_rotated_rectangle.exterior.coords)[:4]
+    e1, e2 = rect[1] - rect[0], rect[2] - rect[1]
+    if np.linalg.norm(e1) < np.linalg.norm(e2):
+        e1, e2 = e2, e1
+    c = rect.mean(axis=0)
+    a, b = e1 / np.linalg.norm(e1), e2 / np.linalg.norm(e2)
+    return c, a, b, np.linalg.norm(e1) / 2, np.linalg.norm(e2) / 2
+
+
+def _plane_through(edge_point, inward, slope, eave):
+    """(a, b, c) of z = a x + b y + c: *eave* along a line through *edge_point*, rising *slope* per metre inwards."""
+    m = np.asarray(inward, float)
+    p = np.asarray(edge_point, float)
+    return (slope * m[0], slope * m[1], eave - slope * float(m @ p))
+
+
+def roof_facets(poly: Polygon, key: str, values, eave: float) -> list:
+    """[(2D polygon, (a, b, c))] roof planes over the footprint for Solid.from_roof."""
+    c, a, b, L, Wd = _rectangle_axes(poly)
+    t = math.tan(math.radians(values.get("pitch", 30)))
+    grow = 1.0  # pieces reach a little past the footprint (from_facets keeps them inside it)
+
+    def P(*pts):
+        return Polygon([tuple(c + x * a + y * b) for x, y in pts])
+
+    L2, W2 = L + grow, Wd + grow
+    if key == "roof_shed":
+        return [(P((-L2, -W2), (L2, -W2), (L2, W2), (-L2, W2)), _plane_through(c - Wd * b, b, t, eave))]
+    if key == "roof_gable":
+        return [(P((-L2, 0), (L2, 0), (L2, W2), (-L2, W2)), _plane_through(c + Wd * b, -b, t, eave)),
+                (P((-L2, -W2), (L2, -W2), (L2, 0), (-L2, 0)), _plane_through(c - Wd * b, b, t, eave))]
+    if key == "roof_hip":
+        r = max(0.0, L - Wd)
+        return [(P((-L2, W2), (-r, 0), (r, 0), (L2, W2)), _plane_through(c + Wd * b, -b, t, eave)),
+                (P((L2, -W2), (r, 0), (-r, 0), (-L2, -W2)), _plane_through(c - Wd * b, b, t, eave)),
+                (P((L2, W2), (r, 0), (L2, -W2)), _plane_through(c + L * a, -a, t, eave)),
+                (P((-L2, -W2), (-r, 0), (-L2, W2)), _plane_through(c - L * a, a, t, eave))]
+    if key == "roof_pyramid":
+        top = t * Wd
+        return [(P((-L2, W2), (0, 0), (L2, W2)), _plane_through(c + Wd * b, -b, top / Wd, eave)),
+                (P((L2, -W2), (0, 0), (-L2, -W2)), _plane_through(c - Wd * b, b, top / Wd, eave)),
+                (P((L2, W2), (0, 0), (L2, -W2)), _plane_through(c + L * a, -a, top / L, eave)),
+                (P((-L2, -W2), (0, 0), (-L2, W2)), _plane_through(c - L * a, a, top / L, eave))]
+    raise ValueError(f"{key} is not a sloped roof.")
+
+
+def apply_roof(prj, key: str, bid: int, values=None):
+    """Give building *bid* the roof design *key* (one undo step); its walls, colours and textures stay. Returns the
+    building."""
+    from .solid import Solid
+
+    d = design(key)
+    if d.place != "roof":
+        raise ValueError(f"{d.name} is not a roof.")
+    vals = d.values(values)
+    b = prj.building(int(bid))
+    if b is None:
+        raise ValueError(f"There is no building #{bid}.")
+    poly, base, eave = b.polygon, float(b.base_z), float(b.roof_z)
+    if key == "roof_parapet":
+        def fn(_s):
+            s = Solid.from_prism(poly, base, eave)
+            top = s.face_at((*poly.representative_point().coords[0], eave), Z)
+            s = s.offset_face(top, vals["thick"])
+            inner = poly.buffer(-vals["thick"] - 0.01, join_style=2)
+            if inner.is_empty:
+                raise ValueError("The building is too small for a parapet that thick.")
+            rim_pt = _rim_point(poly, vals["thick"])
+            rim = s.face_at((rim_pt[0], rim_pt[1], eave), Z)
+            return s.push_pull(rim, vals["parapet"])
+    else:
+        def fn(_s):
+            return Solid.from_roof(poly, base, roof_facets(poly, key, vals, eave))
+    return prj._face_edit(bid, fn)
+
+
+def _rim_point(poly: Polygon, thick: float):
+    """A point on the rim between the footprint's edge and the line *thick* inside it."""
+    ring = shapely.LinearRing(orient(poly, 1.0).exterior.coords)
+    seg = np.asarray(ring.coords)[:2]
+    mid = seg.mean(axis=0)
+    e = seg[1] - seg[0]
+    inward = np.array([-e[1], e[0]]) / np.linalg.norm(e)  # counter-clockwise: the inside is on the left
+    return mid + inward * thick / 2
+
+
+# =========================================================================== wall designs
+def wall_material(key: str):
+    """(RGB image, tile width m, tile height m) of a wall design."""
+    rng = np.random.default_rng(11)
+    if key == "wall_stone":
+        h, w = 384, 512
+        img = np.full((h, w, 3), (150, 145, 135), float)
+        y = 0
+        while y < h:
+            rh = int(rng.integers(40, 70))
+            x = int(-rng.integers(0, 60))
+            while x < w:
+                bw = int(rng.integers(60, 130))
+                tone = np.array([196, 186, 168]) + rng.normal(0, 14, 3)
+                img[y + 3:y + rh - 3, max(0, x + 3):min(w, x + bw - 3)] = tone
+                x += bw
+            y += rh
+        img += rng.normal(0, 6, img.shape)
+        return np.clip(img, 0, 255).astype(np.uint8), 2.0, 1.5
+    if key == "wall_timber":
+        h, w = 256, 512
+        img = np.zeros((h, w, 3))
+        board = 32
+        for k in range(h // board):
+            tone = np.array([156, 104, 62]) + rng.normal(0, 10, 3)
+            grain = np.sin(np.linspace(0, rng.uniform(20, 40), w))[None, :, None] * 8
+            img[k * board:(k + 1) * board] = tone + grain + rng.normal(0, 4, (board, w, 3))
+            img[(k + 1) * board - 3:(k + 1) * board] = tone * 0.55
+        return np.clip(img, 0, 255).astype(np.uint8), 2.4, 1.2
+    if key == "wall_metal":
+        h, w = 256, 256
+        x = np.linspace(0, 1, w)
+        shade = 186 + 18 * np.cos(2 * math.pi * x)[None, :, None]
+        img = np.broadcast_to(shade, (h, w, 1)) * np.array([1.0, 1.02, 1.05])
+        img = img.copy()
+        img[:, :6] = (112, 116, 122)
+        img[:, 6:10] = (232, 234, 238)
+        return np.clip(img, 0, 255).astype(np.uint8), 0.5, 1.0
+    if key == "wall_tiles":
+        h = w = 256
+        img = np.full((h, w, 3), (150, 150, 146), float)
+        for i in range(4):
+            for j in range(4):
+                tone = np.array([236, 234, 226]) + rng.normal(0, 5, 3)
+                img[i * 64 + 2:(i + 1) * 64 - 2, j * 64 + 2:(j + 1) * 64 - 2] = tone
+        return np.clip(img, 0, 255).astype(np.uint8), 1.2, 1.2
+    if key == "wall_louvres":
+        h, w = 256, 64
+        img = np.zeros((h, w, 3))
+        for k in range(8):
+            y0 = k * 32
+            ramp = np.linspace(214, 150, 24)[:, None, None]
+            img[y0:y0 + 24] = ramp * np.array([1.0, 1.01, 1.03])
+            img[y0 + 24:y0 + 32] = (52, 56, 62)
+        return np.clip(img, 0, 255).astype(np.uint8), 0.5, 1.0
+    if key == "wall_plaster":
+        h, w = 256, 256
+        img = np.full((h, w, 3), (232, 222, 196), float) + rng.normal(0, 3, (h, w, 3))
+        img[:4] = (170, 160, 138)
+        img[4:7] = (246, 240, 222)
+        return np.clip(img, 0, 255).astype(np.uint8), 1.0, 0.45
+    if key == "wall_green":
+        h = w = 256
+        base = rng.random((h // 8, w // 8))
+        big = np.kron(base, np.ones((8, 8)))
+        leaf = rng.random((h, w))
+        g = 0.55 * big + 0.45 * leaf
+        img = np.stack([40 + 50 * g, 90 + 90 * g, 36 + 40 * g], axis=-1)
+        return np.clip(img, 0, 255).astype(np.uint8), 1.0, 1.0
+    raise ValueError(f"{key} is not a wall design.")
+
+
+def apply_wall_design(prj, key: str, bid: int):
+    """Tile the wall design over building *bid*'s walls (one undo step); its roof keeps its look."""
+    d = design(key)
+    if d.place != "material":
+        raise ValueError(f"{d.name} is not a wall design.")
+    if prj.building(int(bid)) is None:
+        raise ValueError(f"There is no building #{bid}.")
+    img, tw, th = wall_material(key)
+    prj.set_surface_texture("walls", img, tw, th, name=d.name, building_ids=[int(bid)])
+    return prj.building(int(bid))

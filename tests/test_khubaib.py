@@ -99,6 +99,7 @@ def test_the_greeting_follows_the_time_of_day():
 
 
 def test_the_speech_bubble(qapp, monkeypatch):
+    import shiboken6
     from PySide6 import QtCore, QtGui, QtWidgets
     from PySide6.QtTest import QTest
 
@@ -115,8 +116,6 @@ def test_the_speech_bubble(qapp, monkeypatch):
     tip = bubble.tip()
     assert tip.y() >= bubble.height() - 3 and tip.x() < bubble.width() / 3  # the tail points down at his head
     bubble.move(QtCore.QPoint(300, 400) - tip)
-    host.show()
-    bubble.show()
     pic = bubble.grab().toImage()
     centre = QtGui.QColor(pic.pixel(bubble.width() // 2, 12 + kt.SpeechBubble.SHADOW))
     assert centre.lightness() > 240  # white inside
@@ -126,9 +125,7 @@ def test_the_speech_bubble(qapp, monkeypatch):
     bubble.hide()  # out of sight when its time is up: it must not come back later
     bubble.close_bubble()
     assert not bubble.speaking
-    host.close()
-    host.deleteLater()  # gone before Python shuts down (a live widget then can crash the exit)
-    QtCore.QCoreApplication.sendPostedEvents(None, QtCore.QEvent.DeferredDelete)
+    shiboken6.delete(host)  # gone now: a widget left for Python's shutdown can crash the exit
 
 
 def test_the_greeting_setting(qapp):

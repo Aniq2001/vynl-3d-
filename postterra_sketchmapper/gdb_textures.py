@@ -465,7 +465,7 @@ def painted(blob: bytes, geom: GeomField, cache: dict) -> Painted | None:
     else:
         pts[:, 2] = 0.0
     if t & HAS_NORMALS:
-        _normals, i = _varints(a, i, 3 * n)
+        i = _skip(a, i, 3 * n)
     uv = np.full((n, 2), np.nan)
     textured = np.zeros(nparts, bool)
     starts = np.concatenate([[0], np.cumsum(counts)[:-1]])
@@ -541,12 +541,12 @@ def painted(blob: bytes, geom: GeomField, cache: dict) -> Painted | None:
     return Painted(tris=pts[idx], uv=tuv, look=look, looks=looks)
 
 
-def read_painted(folder, layers, cache: dict | None = None) -> tuple[dict, int]:
+def read_painted(folder, layers, cache: dict | None = None) -> tuple[dict, dict]:
     """{(layer name, fid): Painted} for the MultiPatch features of *layers* (gdb_import's GdbLayers) that wear
-    pictures or colours, and how many shapes said they do but couldn't be read."""
+    pictures or colours, and {layer name: how many shapes said they do but couldn't be read}."""
     cache = {} if cache is None else cache
     names = tables(folder)
-    out, unread = {}, 0
+    out, unread = {}, {}
     for lay in layers:
         if not lay.features:
             continue
@@ -564,7 +564,7 @@ def read_painted(folder, layers, cache: dict | None = None) -> tuple[dict, int]:
                 try:
                     blob = table.shape(feat.fid, f, need=wears_something)
                 except (OSError, ValueError, IndexError, struct.error):
-                    unread += 1
+                    unread[lay.name] = unread.get(lay.name, 0) + 1
                     continue
                 if blob is None:
                     continue
@@ -573,7 +573,7 @@ def read_painted(folder, layers, cache: dict | None = None) -> tuple[dict, int]:
                 except (ValueError, IndexError, struct.error):
                     p = None
                 if p is None:
-                    unread += 1
+                    unread[lay.name] = unread.get(lay.name, 0) + 1
                 else:
                     out[(lay.name, feat.fid)] = p
     return out, unread

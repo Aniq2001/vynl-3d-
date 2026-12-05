@@ -176,6 +176,7 @@ and press Enter.
 | ARRAY | AR | Rectangular (rows, columns, spacing) or Polar (centre, count, angle to fill) |
 | OFFSET | O | grow (+) or shrink (−) a building's walls by a distance |
 | LINE / INSET | LN / IN, F | split a face with a line / offset a face's outline inwards (the Line and Offset tools) |
+| AROUND | BAND | a level line round the walls at a typed height (minus: down from the top), then the band above it pulled out (+) or pushed in (−) all the way round |
 | AUTO | AUTO3D | the scan → a 3D model in one click (below) |
 | FACADE | FAC | a real facade from photos onto the selected building's walls (below) |
 | BLOCK | BLK | turn the selected shaped buildings back into plain blocks (footprint and height) |
@@ -225,6 +226,14 @@ Drawn and automatic buildings can be reshaped face by face. A building gets its 
   up with Push/Pull for a tower or a chimney, push it in for a recess or a doorway.
 * **Line** (L): from one edge of a face to another, it splits the face. Then **Move** (M) the line up for a pitched
   roof, or Push/Pull one part.
+* **Lines on walls, pushed in or out**: clicks inside the face between the two edges bend the line (a door outline
+  from the floor edge and back, a stepped band); back to the first point closes a shape of its own. A line within 4°
+  of level or upright is made exactly so. On a wall, **R** (or typed `R 9.5`, `R -0.6`) runs a level line round
+  every wall of the building; **AROUND** (☰ Tools › Line round the walls) does it at a typed height and then pulls
+  the band above it out (`0.3`) or pushes it in (`-0.3`) all the way round, corners mitred. Push/Pull moves the
+  facets of a curved or many-sided wall (or its band) together when they fold by less than the Soften angle. Shaped
+  buildings now show their lines (folds and drawn lines, not soft folds); the underside of a band takes the wall's
+  colour, every face stays facing out, and Undo, Redo and saving keep it all.
 * **Offset** (F): a copy of a face's outline inside it; push the ring down or the middle up for a parapet or a frame.
 * **Push/Pull** (P) any face; **Move** (M) any edge. Type a number after the drag to make it exact: it goes the
   way you dragged, so a rectangle drawn on a wall, dragged in and `0.25` typed is a 0.25 m deep doorway or window
@@ -337,8 +346,8 @@ a shophouse to try it with.
 
 ## Khubaib says hi
 
-A new design (the app opening, or **New model…**) starts like SketchUp's: **Khubaib**, a 1.77 m cartoon person in a
-blue polo shirt with a rolled plan, stands front-left of the origin, and a **speech bubble** pops up over his head to
+A new design (the app opening, or **New model…**) starts like SketchUp's: **Khubaib**, a 1.77 m cartoon person in
+glasses, a navy PostTerra polo and khaki chinos, holding a ruler, stands front-left of the origin, and a **speech bubble** pops up over his head to
 greet you (good morning / afternoon / evening, and how to start). The view comes in close so you see him; zoom out to
 draw.
 
@@ -346,8 +355,10 @@ draw.
 * He is a copy of the component *Khubaib* with **Always face camera** on, so he turns to face you, casts a person's
   shadow and can be selected, moved, copied and deleted like any component. Putting him in a new design is not an undo
   step; Delete takes him out (Ctrl+Z brings him back).
-* His mesh follows his outline exactly, so nothing see-through is drawn (the view stays fast), and he is drawn in his
-  own flat colours, like a cut-out.
+* He is the PostTerra drawing in `postterra_sketchmapper/figures/khubaib.png`, cut out of its white paper. His mesh
+  follows his outline exactly, so nothing see-through is drawn (the view stays fast), and the gaps between his arm and
+  side and between his legs stay open. To change his look, replace that picture with a new drawing on white paper:
+  he is measured from it (1.77 m from the top of his hair to his soles, standing between his feet).
 * **☰ Tools › Add Khubaib** puts him (back) into any design, front-left of everything in it (one undo step), and
   **☰ Tools › Khubaib says hi in new designs** turns him off and on (remembered).
 

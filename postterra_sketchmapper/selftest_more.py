@@ -1019,10 +1019,12 @@ def check_a_file_geodatabase_goes_out_and_comes_back_in(win, files):
 
 
 def _shirt_pixels(win) -> int:
-    """How much of Khubaib's blue shirt is on screen (he faces the view: his front shows)."""
+    """How much of Khubaib's navy PostTerra shirt is on screen (he faces the view: his front shows)."""
+    from . import khubaib
+
     win.plotter.render()
     img = np.asarray(win.plotter.screenshot(return_img=True)).astype(int)
-    return int((np.abs(img[..., :3] - (28, 108, 150)).max(axis=2) < 22).sum())
+    return int((np.abs(img[..., :3] - khubaib.SHIRT).max(axis=2) < 22).sum())
 
 
 def check_khubaib_says_hi_in_a_new_design(win, files):
@@ -1971,8 +1973,9 @@ def check_lines_on_walls_push_in_and_out(win, files):
         back = Project.open(path)
         for b in (a, r, c):
             s, t = prj.building(b.id).solid, back.building(b.id).solid
-            assert t is not None and len(t.faces) == len(s.faces) and abs(t.volume() - s.volume()) < 1e-6, (
-                "the faces did not survive saving and opening")
+            # (a save rounds corners to the micrometre: a round building's volume moves by about 1e-4 m³)
+            assert t is not None and len(t.faces) == len(s.faces) and t.is_closed(), "the faces did not survive saving"
+            assert abs(t.volume() - s.volume()) < 1e-6 * s.volume(), "the shape changed in saving and opening"
     from .outlines import FLOOR
 
     m = prj.building_mesh

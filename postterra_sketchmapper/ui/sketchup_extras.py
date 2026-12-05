@@ -17,6 +17,14 @@
   with the Eraser hides instead of erasing.
 * **Camera** (View > Camera): Standard Views (Top, Bottom, Front, Back, Left, Right, Iso), Parallel Projection or
   Perspective, Previous / Next view, Field of View and Zoom Selection.
+* **Double clicks repeat**: with Push/Pull a double click on a face pushes or pulls it the last distance again; with
+  Offset a double click on a face offsets it the last distance.
+* **Paint Bucket keys**: Shift paints every surface in the model that has the clicked surface's material, Ctrl those
+  of the buildings connected to it, Ctrl+Shift those of that building (Alt still samples).
+* **Tape Measure guides**: tap Ctrl in Measure (or hold Ctrl on the first click). From a building's edge, the next
+  click or a typed distance puts a guide line parallel to it; from a corner, a guide point. Drawing tools snap to
+  guides and to where they cross walls and each other. Edit > Delete Guides removes them. The arrow keys lock the
+  tape's second point to an axis too (Up: straight up).
 """
 from __future__ import annotations
 
@@ -44,6 +52,8 @@ STANDARD_VIEWS = {
     "Right": ((1.0, 0.0, 0.0), (0.0, 0.0, 1.0)),
     "Iso": ((1.0, 1.0, 1.0), (0.0, 0.0, 1.0)),
 }
+GUIDE_REACH = 500.0  # m each way: how far a guide line reaches for snapping
+GUIDE_COLOUR = "#5b6472"
 HISTORY_LIMIT = 50  # camera positions kept for Previous / Next
 CLICK_PX = 4  # a right press and release closer than this is a click (the menu), not a pan
 
@@ -65,8 +75,8 @@ def array_steps(kind: str, n: int) -> list:
 
 
 class _CtrlTap(QtCore.QObject):
-    """A tap of Ctrl (pressed and let go with nothing in between) in Move or Rotate turns copying on or off; the arrow
-    keys lock an axis (see SketchUpExtras.arrow_lock)."""
+    """A tap of Ctrl (pressed and let go with nothing in between) in Move or Rotate turns copying on or off, in Measure
+    guides; the arrow keys lock an axis (see SketchUpExtras.arrow_lock)."""
 
     def __init__(self, win):
         super().__init__(win)
@@ -83,7 +93,7 @@ class _CtrlTap(QtCore.QObject):
             self.armed = False
         elif t == QtCore.QEvent.KeyRelease and e.key() == Qt.Key_Control and not e.isAutoRepeat():
             if self.armed:
-                self.win.toggle_copy_mode()
+                self.win._ctrl_tapped()
             self.armed = False
         return False
 
@@ -151,6 +161,9 @@ class SketchUpExtras:
         self._cam_history, self._cam_at, self._cam_seen = [], -1, None
         self._right_press = None
         self.parallel_3d = False
+        self.guides, self.guide_points = [], []  # Tape Measure guides: {"p", "u", "z"} lines and 3D points
+        self._guide, self._guide_mode = None, False
+        self._pp_last = self._pp_click = self._last_offset = None
         self._ctrl_tap = _CtrlTap(self)
         self.plotter.interactor.installEventFilter(self._ctrl_tap)
         iren = self.plotter.iren.interactor
@@ -173,6 +186,7 @@ class SketchUpExtras:
         self.hide_others_act = action("Hide Others", self.hide_others, tip="Hide everything but what is selected")
         self.unhide_last_act = action("Unhide Last", self.unhide_last)
         self.unhide_all_act = action("Unhide All", self.unhide_all)
+        self.delete_guides_act = action("Delete Guides", self.delete_guides, tip="Remove every Tape Measure guide")
         self.zoom_selection_act = action("Zoom Selection", self.zoom_selection, ["Shift+W"],
                                          "Zoom Selection (Shift+W): fill the view with what is selected")
         self.previous_view_act = action("Previous", self.previous_view, tip="Back to the view before")
@@ -197,6 +211,7 @@ class SketchUpExtras:
             unhide = edit.addMenu("Unhide")
             unhide.addAction(self.unhide_last_act)
             unhide.addAction(self.unhide_all_act)
+            edit.addAction(self.delete_guides_act)
         view = menus.get("View")
         cam = next((a.menu() for a in view.actions() if a.menu() is not None
                     and a.menu().title().replace("&", "") == "Camera"), None) if view is not None else None
@@ -401,7 +416,7 @@ class SketchUpExtras:
             if d["lock"] is None:
                 self.statusBar().showMessage("Axis lock off")
             return True
-        if axis == "z" and mode != "movebld":
+        if axis == "z" and mode not in ("movebld", "tape"):
             self.statusBar().showMessage("Up (blue) locks Move to go straight up or down; drawings stay on their "
                                          "plane: use Right (red) or Left (green)")
             return True
@@ -779,6 +794,8 @@ class SketchUpExtras:
             unhide = menu.addMenu("Unhide")
             unhide.addAction(self.unhide_last_act)
             unhide.addAction(self.unhide_all_act)
+        if self.guides or self.guide_points:
+            menu.addAction(self.delete_guides_act)
         menu.addAction(self.select_all_act)
         if bids or mids:
             menu.addAction(self.select_none_act)
@@ -787,3 +804,334 @@ class SketchUpExtras:
         menu.addAction(self.parallel_act)
         menu.addAction(self.perspective_act)
         return menu
+
+    # ------------------------------------------------------------------ double clicks repeat (Push/Pull, Offset)
+    def _click_stamp(self, x, y):
+        return QtCore.QTime.currentTime().msecsSinceStartOfDay(), float(x), float(y)
+
+    def _clicked_again(self, stamp, x, y) -> bool:
+        """Is a click at (x, y) now the second click of a double click whose first was *stamp*?"""
+        if stamp is None:
+            return False
+        t, px, py = stamp
+        now = QtCore.QTime.currentTime().msecsSinceStartOfDay()
+        return 0 <= now - t <= QtWidgets.QApplication.doubleClickInterval() and abs(px - x) + abs(py - y) <= 6
+
+    def _note_pushpull(self, d):
+        """Remember how far the last Push/Pull went: a double click on a face repeats it, as in SketchUp."""
+        kind = d.get("kind")
+        if kind == "roof":
+            b = self.project.building(d["ids"][0])
+            t = None if b is None else float(b.height) - float(d["h0"])
+        elif kind in ("wall", "face"):
+            t = d.get("t")
+        else:
+            return
+        if t:
+            self._pp_last = float(t)
+
+    def _pushpull_end(self, d):
+        """The end of a Push/Pull press. One that moved is remembered; one that did not is a click, and the second
+        click of a double click pushes or pulls that face the last distance again. A message when it repeated."""
+        prj = self.project
+        bid = d["ids"][0]
+        b = prj.building(bid)
+        moved = (b is not None and abs(float(b.height) - float(d["h0"])) > 1e-9) if d["kind"] == "roof" \
+            else bool(d.get("t"))
+        x, y = self.plotter.iren.interactor.GetEventPosition()
+        if moved:
+            self._pp_click = None
+            self._note_pushpull(d)
+            return None
+        first, self._pp_click = getattr(self, "_pp_click", None), self._click_stamp(x, y)
+        t = getattr(self, "_pp_last", None)
+        if not t or not self._clicked_again(first, x, y):
+            return None
+        self._pp_click = None
+        try:
+            if d["kind"] == "roof":
+                prj.set_building_height(bid, max(0.5, float(d["h0"]) + t), checkpoint=False)
+            elif d["kind"] == "wall":
+                prj.push_pull_wall(bid, d["ring"], d["edge"], t, checkpoint=False, base=d["base"])
+            else:
+                prj.push_pull_face(bid, d["pos"], d["normal"], t, checkpoint=False, base=d["base"], soft=d.get("soft"))
+        except ValueError as e:
+            return str(e)
+        d["t"] = t
+        return f"Push/Pull repeated: {abs(t):.2f} m {'out' if t > 0 else 'in'} (double click) · Ctrl+Z to undo"
+
+    # ------------------------------------------------------------------ Paint Bucket: Shift / Ctrl / Ctrl+Shift
+    def _surface_key(self, bid, kind):
+        """What a building's walls / roof / floor are painted with, to find the same material elsewhere."""
+        prj = self.project
+        tex = prj.building_textures.get(bid, {}).get(kind) or prj.textures.get(kind)
+        if tex is None:
+            return ("plain", kind)
+        return ("named", tex.name) if tex.name else ("picture", id(tex.image))
+
+    def _connected_buildings(self, bid):
+        """The building and every building touching it, and those touching them (SketchUp's connected faces)."""
+        prj = self.project
+        polys = {b.id: b.polygon for b in prj.buildings}
+        seen, todo = {bid}, [bid]
+        while todo:
+            p = polys[todo.pop()].buffer(0.02)
+            for other, q in polys.items():
+                if other not in seen and p.intersects(q):
+                    seen.add(other)
+                    todo.append(other)
+        return seen
+
+    def _paint_with_keys(self, hit) -> bool:
+        """Paint Bucket with SketchUp's keys: Shift paints every surface in the model that has the clicked surface's
+        material, Ctrl those of the buildings connected to it (touching), Ctrl+Shift those of this building."""
+        iren = self.plotter.iren.interactor
+        ctrl, shift = bool(iren.GetControlKey()), bool(iren.GetShiftKey())
+        if not (ctrl or shift) or hit is None or hit.get("bid") is None or hit.get("mid") is not None:
+            return False
+        mat = self._current_material()
+        if mat is None:
+            return False
+        from ..project import SurfaceTexture
+
+        prj = self.project
+        bid = hit["bid"]
+        nz = hit["normal"][2]
+        kind = "roof" if nz > 0.5 else ("floor" if nz < -0.5 else "walls")
+        key = self._surface_key(bid, kind)
+        if shift and not ctrl:
+            scope, where = [b.id for b in prj.buildings], "in the whole model"
+        elif ctrl and not shift:
+            scope, where = sorted(self._connected_buildings(bid)), "on the connected buildings"
+        else:
+            scope, where = [bid], f"on building #{bid}"
+        targets = [(i, k) for i in scope for k in ("walls", "roof", "floor") if self._surface_key(i, k) == key]
+        name, img = mat
+        tex = SurfaceTexture(img, float(self.t_w.value()), float(self.t_h.value()), name)
+        prj.checkpoint()
+        for i, k in targets:
+            prj.building_textures.setdefault(int(i), {})[k] = tex
+        self.render_model()
+        n = len({i for i, _ in targets})
+        self.statusBar().showMessage(f"{name} on {len(targets)} surface(s) of {n} building(s) that had the same "
+                                     f"material {where} (Ctrl+Z to undo)")
+        return True
+
+    # ------------------------------------------------------------------ Tape Measure: guides and axis locks
+    def _ctrl_tapped(self):
+        if self.click_mode == "tape":
+            return self.toggle_guide_mode()
+        return self.toggle_copy_mode()
+
+    def toggle_guide_mode(self) -> bool:
+        self._guide_mode = not self._guide_mode
+        self._hint("Guides: click a building's edge, then where the guide goes (or type its distance); click a "
+                   "corner for a guide point · tap Ctrl to just measure" if self._guide_mode
+                   else "Measure: the tape just measures · tap Ctrl (or hold it on the first click) for guides")
+        return self._guide_mode
+
+    def _tape_locked(self, q, x, y):
+        """The Measure tool's second point held on the axis an arrow key locked (from the first point)."""
+        a = self._tape_start
+        if q is None or a is None:
+            return q
+        lock = self._axis_lock_now(a)
+        if lock is None:
+            return q
+        from ..modeling import line_ray_param
+
+        a = np.asarray(a, float)
+        u = np.array(AXIS_UNITS[lock])
+        o, ray = self._display_ray(x, y)
+        return a + u * line_ray_param(a, u, o, ray)
+
+    def _edge_near(self, xy, tol):
+        """(corner, None, z) for a building corner within *tol* of plan point *xy*, else (a, b, z) for the nearest
+        footprint edge within *tol*, else None."""
+        from .. import cad
+
+        hb, _hm = self._hidden_now()
+        xy = np.asarray(xy, float)
+        corner, edge = None, None
+        for b in self.project.buildings:
+            if b.id in hb:
+                continue
+            for a, c in cad.polygon_segments(b.polygon):
+                a, c = np.asarray(a, float), np.asarray(c, float)
+                for v in (a, c):
+                    dv = float(np.linalg.norm(xy - v))
+                    if dv <= tol and (corner is None or dv < corner[0]):
+                        corner = (dv, v, float(b.base_z))
+                ab = c - a
+                L2 = float(ab @ ab)
+                if L2 < 1e-12:
+                    continue
+                s = min(max(float((xy - a) @ ab) / L2, 0.0), 1.0)
+                de = float(np.linalg.norm(xy - (a + ab * s)))
+                if de <= tol and (edge is None or de < edge[0]):
+                    edge = (de, a, c, float(b.base_z))
+        if corner is not None:
+            return corner[1], None, corner[2]
+        if edge is not None:
+            return edge[1], edge[2], edge[3]
+        return None
+
+    def _guide_click(self, x, y) -> bool:
+        """Measure with guides (SketchUp's Tape Measure): from a building's edge, a guide line parallel to it where
+        the next click (or a typed distance) puts it; from a corner, a guide point. Tap Ctrl in Measure to turn
+        guides on or off, or hold Ctrl on the first click. Drawing tools snap to guides and where they cross."""
+        g = self._guide
+        if g is not None and self._tape_start is None:  # Esc or another tool dropped it
+            self._guide = g = None
+        if g is not None:
+            return self._guide_finish(self._guide_target(g, x, y))
+        if not (self._guide_mode or self.plotter.iren.interactor.GetControlKey()):
+            return False
+        p = self._tape_point(x, y)
+        if p is None:
+            return False
+        p = np.asarray(p, float)
+        near = self._edge_near(p[:2], self._pick_tolerance((x, y)))
+        if near is not None and near[1] is not None:
+            a, c, z = near
+            u = (c - a) / np.linalg.norm(c - a)
+            self._guide = {"kind": "line", "a": a, "u": u, "z": z}
+            self._hint("Move away from the edge and click where the guide goes, or type its distance · Esc cancels")
+        else:
+            if near is not None:  # a corner: the guide point is measured from it
+                p = np.array([near[0][0], near[0][1], p[2]])
+            self._guide = {"kind": "point", "start": p}
+            self._hint("Click where the guide point goes, or type its distance · Esc cancels")
+        self._tape_start = p  # the tape's own Esc and cancel drop the guide too
+        return True
+
+    def _guide_target(self, g, x, y):
+        """Line guides: the signed distance from the edge to the cursor (snapped); point guides: the cursor point."""
+        if g["kind"] == "line":
+            q = self._ground_point(x, y)
+            if q is None:
+                return None
+            n = np.array([-g["u"][1], g["u"][0]])
+            d = float((np.asarray(q[:2], float) - g["a"]) @ n)
+            step = self._snap_step()
+            return round(d / step) * step if step else d
+        return self._tape_locked(self._tape_point(x, y), x, y)
+
+    def _guide_line_points(self, p, u, z, reach):
+        p, u = np.asarray(p, float), np.asarray(u, float)
+        return np.array([[*(p - u * reach), z + 0.03], [*(p + u * reach), z + 0.03]])
+
+    def _guide_reach(self) -> float:
+        b = np.asarray(self._content_bounds(), float)
+        return max(float(np.max(b[1:4:2] - b[0:4:2])), 50.0) * 2.0
+
+    def _guide_preview(self, x, y):
+        g = self._guide
+        v = self._guide_target(g, x, y)
+        if v is None:
+            return
+        if g["kind"] == "line":
+            n = np.array([-g["u"][1], g["u"][0]])
+            p = g["a"] + n * v
+            z = g["z"]
+            lines = [self._guide_line_points(p, g["u"], z, self._guide_reach()),
+                     np.array([[*g["a"], z + 0.03], [*p, z + 0.03]])]
+            self._show_preview(lines, [[*p, z + 0.03]], [f"Guide {abs(v):.2f} m"])
+        else:
+            a, q = g["start"], np.asarray(v, float)
+            self._show_preview([np.vstack([a, q])], [(a + q) / 2], [f"{np.linalg.norm(q - a):.2f} m"])
+
+    def _guide_finish(self, value) -> bool:
+        g = self._guide
+        if g is None or value is None:
+            return False
+        if g["kind"] == "line":
+            d = float(value)
+            p = g["a"] + np.array([-g["u"][1], g["u"][0]]) * d
+            self.guides.append({"p": p, "u": np.asarray(g["u"], float), "z": float(g["z"])})
+            msg = f"Guide {abs(d):.2f} m from the edge"
+        else:
+            q = np.asarray(value, float)
+            self.guide_points.append(q)
+            msg = f"Guide point {np.linalg.norm(q - g['start']):.2f} m from the first point"
+        self._guide = None
+        self._cancel_drawing()
+        self._snap_cache = None
+        self.render_guides()
+        self.statusBar().showMessage(msg + " · drawing snaps to guides · Edit > Delete Guides removes them")
+        return True
+
+    def _guide_typed(self, text) -> bool:
+        """A distance typed while placing a guide: on the side of the edge the mouse is on."""
+        g = self._guide
+        if g is None or self._tape_start is None:
+            return False
+        from .. import cad
+        from ..cad import CadInputError
+
+        try:
+            value = cad.parse_length(text)
+        except CadInputError:
+            return False
+        x, y = self.plotter.iren.interactor.GetEventPosition()
+        cur = self._guide_target(g, x, y)
+        if g["kind"] == "line":
+            side = -1.0 if cur is not None and cur < 0 else 1.0
+            return self._guide_finish(side * value)
+        a = g["start"]
+        d = None if cur is None else np.asarray(cur, float) - a
+        if d is None or np.linalg.norm(d) < 1e-9:
+            self.cmd_bar.log("Point the mouse the way the guide point should go, then type the distance.")
+            return True
+        return self._guide_finish(a + d / np.linalg.norm(d) * value)
+
+    def _guide_snap_geometry(self):
+        """Guide lines (as long segments: their crossings with each other and with walls snap) and guide points."""
+        segs = [(tuple(gl["p"] - gl["u"] * GUIDE_REACH), tuple(gl["p"] + gl["u"] * GUIDE_REACH)) for gl in self.guides]
+        return segs, [(float(q[0]), float(q[1])) for q in self.guide_points]
+
+    def _on_guide(self, xy, tol):
+        """A point within *tol* of a guide line goes onto it (SketchUp's On Guide)."""
+        best = None
+        for gl in self.guides:
+            d = np.asarray(xy, float) - gl["p"]
+            off = float(d @ np.array([-gl["u"][1], gl["u"][0]]))
+            if abs(off) <= tol and (best is None or abs(off) < abs(best[0])):
+                best = (off, gl)
+        if best is None:
+            return xy
+        off, gl = best
+        return np.asarray(xy, float) - np.array([-gl["u"][1], gl["u"][0]]) * off
+
+    def render_guides(self, render=True):
+        """Guides as thin dashed lines (and crosses for guide points), like SketchUp's construction lines."""
+        from ..gui import lines_mesh
+
+        self.plotter.remove_actor("guides", render=False)
+        reach = self._guide_reach() if self.guides else 0.0
+        dashes = []
+        for gl in self.guides:
+            a, b = self._guide_line_points(gl["p"], gl["u"], gl["z"], reach)
+            n = 160
+            for k in range(n):
+                t0, t1 = k / n, (k + 0.55) / n
+                dashes.append(np.vstack([a + (b - a) * t0, a + (b - a) * t1]))
+        for q in self.guide_points:
+            r = 0.3
+            for v in ((r, 0, 0), (0, r, 0), (0, 0, r)):
+                dashes.append(np.vstack([q - v, q + v]))
+        if dashes:
+            self.plotter.add_mesh(lines_mesh(dashes), color=GUIDE_COLOUR, line_width=1.5, name="guides",
+                                  pickable=False, reset_camera=False, lighting=False)
+        if render:
+            self.plotter.render()
+
+    def delete_guides(self, render=True) -> int:
+        """Edit > Delete Guides."""
+        n = len(self.guides) + len(self.guide_points)
+        self.guides, self.guide_points, self._guide = [], [], None
+        self._snap_cache = None
+        self.render_guides(render)
+        if render:
+            self.statusBar().showMessage(f"{n} guide(s) deleted" if n else "No guides to delete")
+        return n

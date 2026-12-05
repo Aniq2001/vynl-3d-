@@ -351,6 +351,7 @@ QScrollBar::handle:hover { background: $glass_line; }
 QScrollBar::add-line, QScrollBar::sub-line { width: 0; height: 0; }
 QScrollBar::add-page, QScrollBar::sub-page { background: transparent; }
 QLabel[muted="true"] { color: $muted; }
+QLabel#ThemeWarning { color: $text; background: rgba(232, 160, 40, 0.20); border: 1px solid rgba(232, 160, 40, 0.60); border-radius: 8px; padding: 6px 9px; }
 QLabel[heading="true"] { font-size: 11pt; font-weight: 600; }
 #TopBar { background: transparent; }
 #TopBar QLabel#AppName { font-weight: 700; font-size: 10pt; }

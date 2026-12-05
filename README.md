@@ -456,8 +456,8 @@ example *Placed on the map from site.prj beside it: EPSG:32649 (WGS 84 / UTM zon
     pieces is kept once) and one for its plain colours; tiled pictures repeat as in ArcGIS. GDAL does not read these
     (they are in Esri's own encoding), so `gdb_textures.py` reads them from the table files; a shape whose pictures
     can't be read comes in plain, and the command log says so. Checked on the 100 Testing geodatabases (each the same
-    as its source GLB: triangles, picture and the colour on every triangle) and on ArcGIS Pro's own (packages, a
-    church with 31 tiled materials).
+    as its source GLB: triangles, picture and the colour on every triangle) and on ArcGIS Pro's own (packages
+    opened in the app; every shape of a church with 31 tiled materials read to its last byte).
   * A geodatabase saved by this app comes back as it went out: the plain blocks as buildings you can edit (their 3D
     copies are left out), shaped roofs as 3D models, the models as models, on their layers.
   * Lines, points and tables are left out, and listed in the command log.

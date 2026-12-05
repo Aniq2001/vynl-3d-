@@ -427,9 +427,9 @@ class SketchTools:
         self._show_preview([np.column_stack([pts, np.full(len(pts), z)])], [[*cur, z]], [label])
 
     def _poly_key(self, mode) -> bool:
-        """A (Curve) or L (Polygon) while a Polygon is being drawn: the next side curved, or straight again, instead
-        of changing tools. A pressed again also goes back to straight sides."""
-        if self.click_mode != "poly" or not self._draw_pts or mode not in ("curve", "poly"):
+        """A (Curve) or L (Line; Shift+L Polygon) while a Polygon is being drawn: the next side curved, or straight
+        again, instead of changing tools. A pressed again also goes back to straight sides."""
+        if self.click_mode != "poly" or not self._draw_pts or mode not in ("curve", "poly", "line"):
             return False
         self._poly_arc = mode == "curve" and not getattr(self, "_poly_arc", False)
         self.tool_actions["poly"].setChecked(True)
@@ -492,7 +492,7 @@ class SketchTools:
             self._shape_key = None
         self._after_model_change(select=[b.id])
         self._hint(f"{SHAPE_NAMES[key]} added as building #{b.id} ({b.polygon.area:,.1f} m²) · Scale (S) resizes, "
-                   "Move (M) moves, Push/Pull (U) the roof for the height, Curve (A) bends a wall")
+                   "Move (M) moves, Push/Pull (P) the roof for the height, Curve (A) bends a wall")
         return True
 
     def _drop_shape_at(self, pos, key):

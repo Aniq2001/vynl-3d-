@@ -201,7 +201,8 @@ class CommandBar(QtWidgets.QWidget):
 
 
 class _TypeToCommandLine(QtCore.QObject):
-    """Typing numbers or coordinates over the 3D view goes to the command line; Space jumps there."""
+    """Typing numbers or coordinates over the 3D view goes to the command line, as SketchUp's typed values go to its
+    Measurements box. (Space is the Select tool, as in SketchUp; Ctrl+Space jumps to the command line.)"""
 
     def __init__(self, win):
         super().__init__(win)
@@ -209,9 +210,6 @@ class _TypeToCommandLine(QtCore.QObject):
 
     def eventFilter(self, obj, e):
         if e.type() == QtCore.QEvent.KeyPress and not (e.modifiers() & (Qt.ControlModifier | Qt.AltModifier)):
-            if e.key() == Qt.Key_Space:
-                self.win.focus_command_line()
-                return True
             if e.text() and e.text() in TYPE_KEYS:
                 self.win.focus_command_line(e.text())
                 return True
@@ -1059,7 +1057,7 @@ class CadTools:
         layers = len({b.layer for b in new})
         msg = (f"Imported {len(new):,} building{'' if len(new) == 1 else 's'} from {Path(path).name} "
                f"({layers} layer{'' if layers == 1 else 's'})")
-        self.cmd_bar.log(msg + " · Push/Pull (U) a roof to change a height")
+        self.cmd_bar.log(msg + " · Push/Pull (P) a roof to change a height")
         self.statusBar().showMessage(msg + " (Ctrl+Z to undo)")
 
     def export_model_dialog(self, suffix=None):

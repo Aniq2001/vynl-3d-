@@ -1,7 +1,8 @@
 """SketchUp-style face tools and the one-click Auto 3D model, for the main window (a mixin like SketchTools).
 
 * Rectangle started on a building's face draws on that face; the rectangle becomes a face of its own.
-* Line (D): click an edge of a face, then another edge: the line splits the face.
+* Line (L): click an edge of a face, then another edge: the line splits the face. On open ground it draws a new
+  building's outline instead (gui.py click_at), as SketchUp's Line closes into a face.
 * Offset (F): click a face, move inwards and click (or type the distance): a copy of its outline inside it.
 * Push/Pull on a face of a shaped building pushes that face (its neighbours at right angles stretch).
 * Move near an edge of a shaped building raises that edge (a ridge line pulled up makes a gable roof).
@@ -136,7 +137,7 @@ class FaceTools:
         corners = [a, a + du * u, a + du * u + dv * v, a + dv * v]
         self._cancel_drawing()
         return self._face_edit(lambda: self.project.draw_on_face(fd["bid"], fd["pos"], fd["normal"], corners),
-                               f"{abs(du):.2f} × {abs(dv):.2f} m drawn on the face · Push/Pull (U) it in or out")
+                               f"{abs(du):.2f} × {abs(dv):.2f} m drawn on the face · Push/Pull (P) it in or out")
 
     def _face_tool_click(self, mode, x, y):
         """Line and Offset tools."""
@@ -164,7 +165,7 @@ class FaceTools:
             return self._face_edit(lambda: self.project.split_face(fd["bid"], fd["pos"], fd["normal"],
                                                                    fd["start"], end),
                                    f"Face split by a {np.linalg.norm(end - fd['start']):.2f} m line · Move (M) the "
-                                   "line up for a pitched roof, or Push/Pull (U) a part")
+                                   "line up for a pitched roof, or Push/Pull (P) a part")
         d = self._offset_distance(fd, p)
         if not d:
             return False
@@ -182,7 +183,7 @@ class FaceTools:
         fd = self._face_draw
         self._cancel_drawing()
         return self._face_edit(lambda: self.project.offset_face(fd["bid"], fd["pos"], fd["normal"], d),
-                               f"Offset {d:.2f} m · Push/Pull (U) the inner face (a parapet, a frame, a roof light)")
+                               f"Offset {d:.2f} m · Push/Pull (P) the inner face (a parapet, a frame, a roof light)")
 
     def _face_typed(self, text) -> bool:
         """A typed value for the face drawing under way: width,height for a rectangle, a distance for Offset."""
@@ -312,7 +313,7 @@ class FaceTools:
         msg = "Auto 3D model: " + " · ".join(parts)
         self.cmd_bar.log(msg + f" (points every {report['spacing']:.2f} m, cell {report['cell']:.2f} m)")
         self.statusBar().showMessage(msg + " (Ctrl+Z to undo)")
-        self._hint("Shape it further like SketchUp: draw on a face with Rectangle or Line, then Push/Pull (U) or "
+        self._hint("Shape it further like SketchUp: draw on a face with Rectangle or Line, then Push/Pull (P) or "
                    "Move (M) it. The ground and trees are on their own layers.")
 
     # ------------------------------------------------------------------ commands

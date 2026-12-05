@@ -89,6 +89,15 @@ INSTRUCTOR = {  # tool -> (what it does, steps, keys)
     "place": ("Place a sticker on a wall or roof.", ["Pick a sticker in the library.", "Click where it goes."], []),
     "move": ("Move a sticker.", ["Drag a sticker along the walls.", "Or click where the selected sticker goes."],
              []),
+    "orbit": ("Orbit round the model.", ["Press where you want to turn about and drag.",
+                                         "Shift+drag slides (pans) the view instead."],
+              ["Middle button: orbit in any tool", "Wheel: zoom at the mouse", "Space: Select"]),
+    "pan": ("Slide the view.", ["Drag: what you press on follows the mouse."],
+            ["Shift+middle button: pan in any tool", "Space: Select"]),
+    "zoom": ("Zoom in and out.", ["Press on what you want to get close to.", "Drag up to zoom in, down to zoom out."],
+             ["Wheel: zoom at the mouse, no limit", "Shift+Z: Zoom Extents", "Space: Select"]),
+    "zoomwin": ("Zoom to a box.", ["Drag a box round what you want to see.", "It fills the view when you let go."],
+                ["Shift+Z: Zoom Extents", "Space: Select"]),
 }
 
 

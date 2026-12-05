@@ -593,15 +593,9 @@ class ComponentTools:
         return True
 
     def _tool_chosen(self, mode):
-        """A tool button or key. Esc (the Select tool) while already selecting, with nothing in progress, closes
-        the open group or component, as in SketchUp."""
+        """A tool button or key. (Esc, which closes the open group or component when nothing is going on, is
+        ui/navigation.py's escape_pressed.)"""
         if self._poly_key(mode):  # A / L while drawing a Polygon: the next side curved or straight (sketchtools)
-            return
-        idle = (self.click_mode == "select" and not self.command_running and self._placing is None
-                and self._axes_pick is None)
-        if mode == "select" and idle and self.edit_path:
-            self.close_group()
-            self.tool_actions["select"].setChecked(True)
             return
         self.set_mode(mode)
 

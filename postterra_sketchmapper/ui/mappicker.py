@@ -354,10 +354,13 @@ class MapPicker(QtWidgets.QWidget):
     def add_card(self, widget: QtWidgets.QWidget, where: str = "left", radius: float = 16.0) -> None:
         """Float *widget* over the map on liquid glass (the map under it blurred): "left" runs down the map's left
         side, and the view's middle (zoom, fits, the arrow keys) moves into the part right of it; "top-right" takes
-        its own size. Clicks and the wheel on a card don't reach the map."""
+        its own size. Clicks and the wheel on a card don't reach the map. Cards are placed when the map changes size
+        and when one is added; call place_cards after showing or hiding one."""
         widget.setParent(self)
         widget.setCursor(QtCore.Qt.ArrowCursor)
-        widget.installEventFilter(self)
+        # Qt's own stop, not an event filter: a Python filter on the cards would be called while a map left to the
+        # garbage collector is torn down (its cards hide as it goes), and crash the process
+        widget.setAttribute(QtCore.Qt.WA_NoMousePropagation, True)
         self._cards.append([widget, where, float(radius)])
         widget.show()
         self.place_cards()
@@ -392,15 +395,6 @@ class MapPicker(QtWidgets.QWidget):
         """The view's middle: the middle of the part no card covers."""
         return self.free_rect().center()
 
-    def eventFilter(self, obj, ev):
-        t = ev.type()
-        if any(obj is c[0] for c in self._cards):
-            if t in (QtCore.QEvent.Show, QtCore.QEvent.Hide, QtCore.QEvent.LayoutRequest):
-                QtCore.QTimer.singleShot(0, self.place_cards)
-            elif t in (QtCore.QEvent.Wheel, QtCore.QEvent.MouseButtonPress, QtCore.QEvent.MouseButtonRelease,
-                       QtCore.QEvent.MouseButtonDblClick, QtCore.QEvent.MouseMove):
-                return True  # left over by the card's controls: not for the map under it
-        return super().eventFilter(obj, ev)
 
     # ------------------------------------------------------------ what is shown
     @property

@@ -591,10 +591,17 @@ def check_groups_and_components_work_like_sketchup(win, files):
     from .project import ModelObject, _translation
     from .ui.tray import PANELS
 
+    from .ui import khubaibtools as kt
+
     if win.is_presenting:
         win.leave_present()
-    _accept_next_dialog(lambda d: (d.name_edit.setText("Shop house"), d.desc_edit.setPlainText("Two units")))
-    assert win.new_model_dialog(), "the New model box did not make a model"
+    was_on = kt.greets_new_designs()
+    win.khubaib_greets_act.setChecked(False)  # his own group would be the first group here (his check tests him)
+    try:
+        _accept_next_dialog(lambda d: (d.name_edit.setText("Shop house"), d.desc_edit.setPlainText("Two units")))
+        assert win.new_model_dialog(), "the New model box did not make a model"
+    finally:
+        win.khubaib_greets_act.setChecked(was_on)
     prj = win.project
     assert prj.title == "Shop house" and prj.description == "Two units", (prj.title, prj.description)
     a = prj.add_building(box(0, 0, 6, 4), 3.0, base_z=0.0)

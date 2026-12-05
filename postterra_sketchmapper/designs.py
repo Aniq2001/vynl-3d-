@@ -521,11 +521,12 @@ def _stairs_spiral(m: _Mesh, v):
         m.add(RAIL, *_beam(p0, p1, 0.05))
 
 
-def _beam(p0, p1, size):
-    """A square bar from p0 to p1 (closed)."""
+def _beam(p0, p1, size, thick=None):
+    """A square bar from p0 to p1 (closed); with *thick*, a flat blade *size* wide and *thick* thick (a leaf)."""
     d = np.asarray(p1, float) - np.asarray(p0, float)
     length = float(np.linalg.norm(d))
-    V, F = block(-size / 2, 0.0, -size / 2, size / 2, length, size / 2)
+    t = size if thick is None else thick
+    V, F = block(-size / 2, 0.0, -t / 2, size / 2, length, t / 2)
     y = d / length
     x = np.cross(y, Z)
     x = x / np.linalg.norm(x) if np.linalg.norm(x) > 1e-9 else X
@@ -614,7 +615,10 @@ def _colonnade(m: _Mesh, v):
 # =========================================================================== doors and windows (in a recess)
 def opening_outline(key: str, w: float, h: float) -> np.ndarray:
     """(N, 2) points (x across, z up) of the opening a door or window is pushed into, from its bottom middle."""
-    if key == "window_arched":
+    if key == "window_round":
+        a = np.linspace(-math.pi / 2, 1.5 * math.pi, 33)[:-1]  # from the bottom, counter-clockwise
+        return np.column_stack([w / 2 * np.cos(a), h / 2 + h / 2 * np.sin(a)])
+    if key in ARCHED:
         r = w / 2
         spring = max(0.05, h - r)
         a = np.linspace(0, math.pi, 17)
@@ -753,6 +757,511 @@ def _window_shop(m: _Mesh, v):
     m.add(ALU, *block(-w / 2 + f, mid - 0.03, h - 0.55, w / 2 - f, mid + 0.04, h - 0.5))  # transom bar
 
 
+# =========================================================================== more stairs, lifts, pillars
+def _rail(m: _Mesh, p0, p1, height=0.9, colour=RAIL):
+    """A handrail *height* over the line p0 -> p1 (points on the treads), on posts about 1.2 m apart."""
+    p0, p1 = np.asarray(p0, float), np.asarray(p1, float)
+    k = max(1, int(math.ceil(np.linalg.norm(p1 - p0) / 1.2)))
+    for i in range(k + 1):
+        q = p0 + (p1 - p0) * i / k
+        m.add(colour, *block(q[0] - 0.02, q[1] - 0.02, q[2], q[0] + 0.02, q[1] + 0.02, q[2] + height))
+    m.add(colour, *_beam(p0 + (0, 0, height), p1 + (0, 0, height), 0.05))
+
+
+def _stairs_u(m: _Mesh, v):
+    w, h, g = v["width"], v["height"], v["going"]
+    n = max(4, round(h / 0.17))
+    r = h / n
+    n1 = n // 2
+    gap = 0.1
+    xl0, xl1, xr0, xr1 = -w - gap / 2, -gap / 2, gap / 2, w + gap / 2
+    for i in range(n1):  # the first flight (left) climbs away from you
+        m.add(CONCRETE, *block(xl0, i * g, 0.0, xl1, (i + 1) * g, (i + 1) * r))
+    y0 = n1 * g
+    m.add(CONCRETE, *block(xl0, y0, 0.0, xr1, y0 + w, n1 * r))  # the landing across both flights
+    for k in range(n - n1):  # the second flight (right) comes back towards you
+        m.add(CONCRETE, *block(xr0, y0 - (k + 1) * g, 0.0, xr1, y0 - k * g, (n1 + k + 1) * r))
+    _rail(m, (xl0 + 0.05, g / 2, r), (xl0 + 0.05, y0 - g / 2, n1 * r))
+    _rail(m, (xl0 + 0.05, y0 + w - 0.05, n1 * r), (xr1 - 0.05, y0 + w - 0.05, n1 * r))
+    _rail(m, (xr1 - 0.05, y0 - g / 2, (n1 + 1) * r), (xr1 - 0.05, y0 - (n - n1 - 0.5) * g, n * r))
+
+
+def _stairs_entrance(m: _Mesh, v):
+    w, n, g, r, land = v["width"], int(round(v["steps"])), v["going"], v["riser"], v["landing"]
+    for i in range(n):
+        m.add(STONE, *block(-w / 2, i * g, 0.0, w / 2, (i + 1) * g, (i + 1) * r))
+    m.add(STONE, *block(-w / 2, n * g, 0.0, w / 2, n * g + land, n * r))  # the landing
+    top, end = n * r + 0.25, n * g + land
+    cheek = Polygon([(0.0, 0.0), (end, 0.0), (end, top), (n * g, top), (0.0, r + 0.25)])
+    for sx in (-1, 1):  # low side walls
+        m.add(CONCRETE, *side_profile(cheek, *sorted((sx * w / 2, sx * (w / 2 + 0.3)))))
+
+
+def _ramp(m: _Mesh, v):
+    w, h = v["width"], v["height"]
+    run, land = h * v["slope"], 1.5
+    m.add(CONCRETE, *side_profile(Polygon([(0.0, 0.0), (run + land, 0.0), (run + land, h), (run, h), (0.0, 0.02)]),
+                                  -w / 2, w / 2))
+    for sx in (-1, 1):
+        x = sx * (w / 2 - 0.05)
+        _rail(m, (x, 0.3, 0.02 + 0.3 * h / run), (x, run, h))
+        _rail(m, (x, run, h), (x, run + land - 0.05, h))
+
+
+def _travelator(m: _Mesh, v):
+    w, L = v["width"], v["length"]
+    h0, half = 0.12, w / 2 + 0.15
+    m.add(STEEL, *block(-half, 0.0, 0.0, half, L, h0))
+    m.add(DARK, *block(-w / 2, 0.15, h0, w / 2, L - 0.15, h0 + 0.02))  # the belt and its comb plates
+    line = [(0.3, h0 + 0.05), (L - 0.3, h0 + 0.05)]
+    for side in (-1, 1):
+        x = side * (w / 2 + 0.08)
+        m.add(GLASS, *side_profile(_band(line, 0.9), x - 0.012, x + 0.012))
+        m.add(RAIL, *side_profile(_band([(y, z + 0.9) for y, z in line], 0.08), x - 0.05, x + 0.05))
+    for y in (0.6, L - 1.0):
+        m.add((230, 190, 40), *prism(Polygon([(0.0, y + 0.5), (-0.25, y), (0.25, y)]), h0 + 0.02, h0 + 0.03))
+
+
+def _lift_glass(m: _Mesh, v):
+    w, d, h = v["width"], v["depth"], v["height"]
+    p = 0.1
+    m.add(DARK, *block(-w / 2, 0.0, 0.0, w / 2, d, 0.15))
+    for x in (-w / 2, w / 2 - p):
+        for y in (0.0, d - p):
+            m.add(STEEL, *block(x, y, 0.15, x + p, y + p, h))
+    m.add(STEEL, *block(-w / 2 - 0.05, -0.05, h, w / 2 + 0.05, d + 0.05, h + 0.4))  # the head, with the machine
+    for sx in (-1, 1):  # glass sides and back
+        x = sx * (w / 2 - 0.04)
+        m.add(GLASS, *block(x - 0.01, p, 0.15, x + 0.01, d - p, h))
+    m.add(GLASS, *block(-w / 2 + p, d - 0.05, 0.15, w / 2 - p, d - 0.03, h))
+    m.add(GLASS, *block(-w / 2 + p, 0.03, 2.35, w / 2 - p, 0.05, h))  # the front, over the doors
+    m.add(STEEL, *block(-w / 2 + p, 0.0, 2.25, w / 2 - p, 0.06, 2.35))
+    for x0, x1 in ((-w / 2 + p, -0.005), (0.005, w / 2 - p)):  # the landing doors
+        m.add(STEEL, *block(x0, 0.0, 0.15, x1, 0.03, 2.25))
+    z = round(h * 0.45, 2)  # the car, half way up
+    if z + 2.5 < h:
+        m.add(STEEL, *block(-w / 2 + p + 0.03, p + 0.03, z, w / 2 - p - 0.03, d - p - 0.03, z + 0.12))
+        m.add(DARK, *block(-w / 2 + p + 0.03, p + 0.03, z + 2.3, w / 2 - p - 0.03, d - p - 0.03, z + 2.4))
+        m.add(DARK, *block(-w / 2 + p + 0.03, d - p - 0.08, z + 0.12, w / 2 - p - 0.03, d - p - 0.03, z + 2.3))
+
+
+def _lift_core(m: _Mesh, v):
+    w, d, n, fh = v["width"], v["depth"], int(round(v["floors"])), v["floor_height"]
+    m.add(CONCRETE, *block(-w / 2, 0.0, 0.0, w / 2, d, n * fh + 1.2))  # the shaft and its machine room
+    for k in range(n):
+        z = k * fh
+        m.add(DARK, *block(-0.65, -0.04, z, 0.65, 0.0, z + 2.25))  # the door surround
+        for x0, x1 in ((-0.55, -0.005), (0.005, 0.55)):
+            m.add(STEEL, *block(x0, -0.05, z, x1, -0.04, z + 2.15))
+        m.add(BRASS, *block(0.75, -0.03, z + 1.0, 0.85, 0.0, z + 1.2))  # the call buttons
+
+
+def _pillar_octagon(m: _Mesh, v):
+    d, h = v["diameter"], v["height"]
+    r = d / 2 / math.cos(math.pi / 8)  # *d* across the flats
+    m.add(STONE, *_turned(frustum(r * 1.35, r * 1.35, 0.0, 0.2, 8), math.pi / 8))
+    m.add(CONCRETE, *_turned(frustum(r, r, 0.2, h - 0.15, 8), math.pi / 8))
+    m.add(STONE, *_turned(frustum(r * 1.25, r * 1.25, h - 0.15, h, 8), math.pi / 8))
+
+
+def _arcade(m: _Mesh, v):
+    import shapely.ops
+
+    n, s, h = int(round(v["count"])), v["spacing"], v["height"]
+    pier = min(0.6, s * 0.25)
+    span, t = n * s, 0.5
+    band = box(-span / 2 - pier / 2, 0.0, span / 2 + pier / 2, h)
+    arches = [Polygon(opening_outline("window_arched", s - pier, h - 0.7) + (-span / 2 + (i + 0.5) * s, 0.0))
+              for i in range(n)]
+    m.add(PLASTER, *front_profile(band.difference(shapely.ops.unary_union(arches)), -t / 2, t / 2))
+    m.add(STONE, *block(-span / 2 - pier / 2 - 0.12, -t / 2 - 0.12, h, span / 2 + pier / 2 + 0.12, t / 2 + 0.12,
+                        h + 0.25))  # the cornice
+    for i in range(n + 1):  # plinths under the piers
+        x = -span / 2 + i * s
+        m.add(STONE, *block(x - pier / 2 - 0.05, -t / 2 - 0.05, 0.0, x + pier / 2 + 0.05, t / 2 + 0.05, 0.3))
+
+
+# =========================================================================== more doors and windows
+def _door_sliding(m: _Mesh, v):
+    w, h, d = v["width"], v["height"], v["depth"]
+    f = 0.05
+    _frame(m, DARK, w, h, d, f, bottom=False)
+    mid = d * 0.5
+    m.add(DARK, *block(-w / 2 + f, 0.02, 0.0, w / 2 - f, max(0.06, d - 0.01), 0.03))  # the track
+    for x0, x1, y in ((-w / 2 + f, 0.03, mid - 0.03), (-0.03, w / 2 - f, mid + 0.02)):  # two leaves, one behind
+        m.add(GLASS, *block(x0 + 0.05, y + 0.003, 0.11, x1 - 0.05, y + 0.007, h - f - 0.05))
+        m.add(DARK, *block(x0, y, 0.03, x0 + 0.05, y + 0.01, h - f))
+        m.add(DARK, *block(x1 - 0.05, y, 0.03, x1, y + 0.01, h - f))
+        m.add(DARK, *block(x0 + 0.05, y, 0.03, x1 - 0.05, y + 0.01, 0.11))
+        m.add(DARK, *block(x0 + 0.05, y, h - f - 0.05, x1 - 0.05, y + 0.01, h - f))
+    m.add(ALU, *block(-0.13, mid - 0.06, 0.9, -0.1, mid - 0.03, 1.3))  # a handle
+
+
+def _door_arched(m: _Mesh, v):
+    w, h, d = v["width"], v["height"], v["depth"]
+    f = 0.08
+    outer = Polygon(opening_outline("door_arched", w, h))
+    inner = outer.buffer(-f, join_style=2).union(box(-w / 2 + f, -0.01, w / 2 - f, f + 0.05)).intersection(outer)
+    m.add(WOOD_DARK, *front_profile(outer.difference(inner), 0.02, max(0.06, d - 0.01)))
+    mid = d * 0.5
+    m.add(WOOD, *front_profile(inner, mid, mid + 0.05))
+    k = max(2, int(round((w - 2 * f) / 0.15)))
+    for i in range(1, k):  # the joints between the planks
+        x = -w / 2 + f + i * (w - 2 * f) / k
+        strip = inner.intersection(box(x - 0.008, 0.0, x + 0.008, h))
+        if strip.geom_type == "Polygon" and strip.area > 1e-6:
+            m.add(WOOD_DARK, *front_profile(strip, mid - 0.006, mid))
+    spring = max(0.05, h - w / 2)
+    for z in (0.35, max(0.5, min(h * 0.5, spring - 0.15))):  # iron straps
+        m.add(DARK, *block(-w / 2 + f, mid - 0.012, z, w / 2 - f - 0.02, mid, z + 0.05))
+    m.add(BRASS, *block(w / 2 - f - 0.2, mid - 0.06, 1.0, w / 2 - f - 0.14, mid, 1.08))
+
+
+def _door_garage(m: _Mesh, v):
+    w, h, d = v["width"], v["height"], v["depth"]
+    f = 0.06
+    _frame(m, WHITE_FRAME, w, h, d, f, bottom=False)
+    mid = d * 0.5
+    m.add(DARK, *block(-w / 2 + f, mid + 0.04, 0.0, w / 2 - f, mid + 0.05, h - f))  # behind the panel joints
+    k = max(3, int(round(h / 0.55)))
+    ph = (h - f) / k
+    for i in range(k):
+        z0 = i * ph
+        m.add((228, 228, 222) if i % 2 == 0 else (216, 216, 210),
+              *block(-w / 2 + f, mid, z0 + 0.008, w / 2 - f, mid + 0.04, z0 + ph - 0.008))
+    z0 = (k - 1) * ph
+    nw = max(2, int((w - 2 * f) / 0.7))
+    for j in range(nw):  # a row of small windows in the top panel
+        xc = -w / 2 + f + (j + 0.5) * (w - 2 * f) / nw
+        m.add(GLASS, *block(xc - 0.18, mid - 0.004, z0 + ph * 0.3, xc + 0.18, mid, z0 + ph * 0.7))
+    m.add(DARK, *block(-0.15, mid - 0.04, 0.3, 0.15, mid, 0.34))  # the handle
+
+
+def _window_round(m: _Mesh, v):
+    w, h, d = v["width"], v["height"], v["depth"]
+    f = 0.07
+    outer = Polygon(opening_outline("window_round", w, h))
+    inner = outer.buffer(-f, join_style=2)
+    m.add(WHITE_FRAME, *front_profile(outer.difference(inner), 0.02, max(0.06, d - 0.01)))
+    mid = d * 0.5
+    m.add(GLASS, *front_profile(inner, mid, mid + 0.01))
+    m.add(WHITE_FRAME, *block(-0.02, mid - 0.02, f, 0.02, mid + 0.03, h - f))  # the cross bars
+    m.add(WHITE_FRAME, *block(-w / 2 + f, mid - 0.02, h / 2 - 0.02, w / 2 - f, mid + 0.03, h / 2 + 0.02))
+
+
+def _window_picture(m: _Mesh, v):
+    w, h, d = v["width"], v["height"], v["depth"]
+    f = 0.045
+    _frame(m, DARK, w, h, d, f)
+    mid = d * 0.5
+    vent = min(0.35, h * 0.25)
+    m.add(GLASS, *block(-w / 2 + f, mid, f, w / 2 - f, mid + 0.01, h - f))
+    m.add(DARK, *block(-w / 2 + f, mid - 0.02, vent, w / 2 - f, mid + 0.03, vent + 0.04))  # over the vent
+    _sill(m, w)
+
+
+def _window_awning(m: _Mesh, v):
+    w, h, d = v["width"], v["height"], v["depth"]
+    f = 0.05
+    _frame(m, WHITE_FRAME, w, h, d, f)
+    mid = d * 0.5
+    k = min(0.3, 0.25 * h)  # how far its bottom is pushed out
+    top, bot = h - f, f + 0.03
+    glass = Polygon([(mid, top), (mid + 0.012, top), (mid - k + 0.012, bot), (mid - k, bot)])
+    m.add(GLASS, *side_profile(glass, -w / 2 + f + 0.04, w / 2 - f - 0.04))
+    stile = Polygon([(mid - 0.01, top), (mid + 0.03, top), (mid - k + 0.03, bot), (mid - k - 0.01, bot)])
+    for x0 in (-w / 2 + f, w / 2 - f - 0.04):
+        m.add(WHITE_FRAME, *side_profile(stile, x0, x0 + 0.04))
+    m.add(WHITE_FRAME, *block(-w / 2 + f, mid - k - 0.015, bot, w / 2 - f, mid - k + 0.035, bot + 0.05))
+    _sill(m, w)
+
+
+def _window_breeze(m: _Mesh, v):
+    w, h, d = v["width"], v["height"], v["depth"]
+    nx, nz = max(1, round(w / 0.3)), max(1, round(h / 0.3))
+    cw, ch = w / nx, h / nz
+    r = 0.34 * min(cw, ch)
+    holes = []
+    for i in range(nx):
+        for j in range(nz):
+            cx, cz = -w / 2 + (i + 0.5) * cw, (j + 0.5) * ch
+            holes.append([(cx, cz - r), (cx + r, cz), (cx, cz + r), (cx - r, cz)])
+    screen = Polygon([(-w / 2, 0.0), (w / 2, 0.0), (w / 2, h), (-w / 2, h)], holes)
+    m.add((238, 236, 228), *front_profile(screen, 0.02, max(0.08, d - 0.02)))
+
+
+# =========================================================================== balconies (hung on a wall)
+def _slab(m: _Mesh, w, D):
+    m.add(CONCRETE, *block(-w / 2, -D, -0.2, w / 2, 0.0, 0.0))
+
+
+def _balcony_glass(m: _Mesh, v):
+    w, D = v["width"], v["depth"]
+    _slab(m, w, D)
+    top = 1.1
+    m.add(GLASS, *block(-w / 2 + 0.05, -D + 0.03, 0.0, w / 2 - 0.05, -D + 0.05, top - 0.05))
+    m.add(STEEL, *block(-w / 2 + 0.02, -D + 0.01, top - 0.05, w / 2 - 0.02, -D + 0.07, top))
+    for sx in (-1, 1):
+        x = sx * (w / 2 - 0.05)
+        m.add(GLASS, *block(x - 0.01, -D + 0.07, 0.0, x + 0.01, -0.02, top - 0.05))
+        m.add(STEEL, *block(x - 0.03, -D + 0.07, top - 0.05, x + 0.03, -0.01, top))
+
+
+def _balcony_rail(m: _Mesh, v):
+    w, D = v["width"], v["depth"]
+    _slab(m, w, D)
+    top = 1.1
+    sides = [((-w / 2 + 0.04, -D + 0.04), (w / 2 - 0.04, -D + 0.04)),
+             ((-w / 2 + 0.04, -0.03), (-w / 2 + 0.04, -D + 0.04)), ((w / 2 - 0.04, -D + 0.04), (w / 2 - 0.04, -0.03))]
+    for (x0, y0), (x1, y1) in sides:
+        p0, p1 = np.array([x0, y0, 0.0]), np.array([x1, y1, 0.0])
+        m.add(RAIL, *_beam(p0 + (0, 0, top - 0.03), p1 + (0, 0, top - 0.03), 0.05))  # the top rail
+        m.add(RAIL, *_beam(p0 + (0, 0, 0.1), p1 + (0, 0, 0.1), 0.03))
+        k = max(1, int(np.linalg.norm(p1 - p0) / 0.12))
+        for i in range(k + 1):  # balusters
+            q = p0 + (p1 - p0) * i / k
+            m.add(RAIL, *block(q[0] - 0.01, q[1] - 0.01, 0.0, q[0] + 0.01, q[1] + 0.01, top - 0.05))
+
+
+def _canopy(m: _Mesh, v):
+    w, D = v["width"], v["depth"]
+    m.add(GLASS, *block(-w / 2, -D, 0.0, w / 2, 0.0, 0.025))
+    m.add(STEEL, *block(-w / 2, -D, 0.025, w / 2, -D + 0.06, 0.08))  # its front edge
+    k = max(2, int(math.ceil(w / 1.5)) + 1)
+    for i in range(k):
+        x = -w / 2 + 0.1 + i * (w - 0.2) / (k - 1)
+        m.add(STEEL, *block(x - 0.03, -D + 0.06, 0.025, x + 0.03, 0.0, 0.08))  # a bracket
+        m.add(STEEL, *block(x - 0.06, -0.02, 0.82, x + 0.06, 0.0, 0.98))  # a plate on the wall
+        m.add(STEEL, *_beam((x, -0.03, 0.9), (x, -D + 0.12, 0.08), 0.03))  # its tie rod
+
+
+def _awning(m: _Mesh, v):
+    w, D = v["width"], v["depth"]
+    drop = 0.6 * D
+    cloth = Polygon([(0.0, 0.0), (-D, -drop), (-D - 0.02, -drop), (-D - 0.02, -drop - 0.25), (-D, -drop - 0.25),
+                     (-D, -drop - 0.02), (0.0, -0.02)])  # the slope and its valance, in (y, z)
+    k = max(1, int(round(w / 0.3)))
+    for i in range(k):
+        x0 = -w / 2 + i * w / k
+        m.add((196, 58, 52) if i % 2 == 0 else (240, 232, 214), *side_profile(cloth, x0, x0 + w / k))
+    m.add(ALU, *block(-w / 2 - 0.03, -0.06, -0.04, w / 2 + 0.03, 0.0, 0.03))  # the roller bar on the wall
+    for sx in (-1, 1):
+        x = sx * (w / 2 - 0.03)
+        m.add(ALU, *_beam((x, -0.01, -drop - 0.3), (x, -D + 0.05, -drop - 0.03), 0.03))  # the arms
+
+
+def _sunshade(m: _Mesh, v):
+    w, D = v["width"], v["depth"]
+    k = max(2, int(D / 0.15))
+    for j in range(k):  # slats along the wall, one behind another
+        y = -0.12 - j * (D - 0.12) / k
+        m.add(ALU, *block(-w / 2, y - 0.08, 0.0, w / 2, y, 0.025))
+    b = max(2, int(math.ceil(w / 1.5)) + 1)
+    for i in range(b):
+        x = -w / 2 + 0.05 + i * (w - 0.1) / (b - 1)
+        m.add(DARK, *block(x - 0.025, -D, 0.025, x + 0.025, 0.0, 0.12))  # brackets
+
+
+def _ac_unit(m: _Mesh, v):
+    W = v["width"]
+    H, Dp = 0.69 * W, 0.36 * W
+    m.add(WHITE_FRAME, *block(-W / 2, -Dp - 0.1, 0.0, W / 2, -0.1, H))
+    m.add(DARK, *front_profile(circle(-W * 0.12, H / 2, H * 0.36, 24), -Dp - 0.11, -Dp - 0.1))  # the fan grille
+    m.add(ALU, *front_profile(circle(-W * 0.12, H / 2, H * 0.08, 12), -Dp - 0.115, -Dp - 0.11))
+    for x in (-W / 2 + 0.1, W / 2 - 0.1):  # wall brackets
+        m.add(DARK, *block(x - 0.02, -Dp - 0.15, -0.04, x + 0.02, 0.0, 0.0))
+        m.add(DARK, *_beam((x, -0.01, -0.4), (x, -Dp - 0.05, -0.04), 0.03))
+
+
+# =========================================================================== outdoor
+def _ellipsoid(cx, cy, cz, rx, ry, rz, n_lon=14, n_lat=8):
+    """A closed ellipsoid (a tree's crown, a bush), facing outwards."""
+    V = [(cx, cy, cz - rz)]
+    for i in range(1, n_lat):
+        t = -math.pi / 2 + math.pi * i / n_lat
+        for j in range(n_lon):
+            a = 2 * math.pi * j / n_lon
+            V.append((cx + rx * math.cos(t) * math.cos(a), cy + ry * math.cos(t) * math.sin(a), cz + rz * math.sin(t)))
+    V.append((cx, cy, cz + rz))
+    top = len(V) - 1
+
+    def at(i, j):
+        return 1 + (i - 1) * n_lon + j % n_lon
+
+    F = []
+    for j in range(n_lon):
+        F.append((0, at(1, j + 1), at(1, j)))
+        for i in range(1, n_lat - 1):
+            a, b, c, d = at(i, j), at(i, j + 1), at(i + 1, j + 1), at(i + 1, j)
+            F += [(a, b, c), (a, c, d)]
+        F.append((at(n_lat - 1, j), at(n_lat - 1, j + 1), top))
+    return np.asarray(V, float), np.asarray(F, np.int64)
+
+
+def _tree_round(m: _Mesh, v):
+    h = v["height"]
+    d = min(v["crown"], h * 0.9)
+    m.add(WOOD_DARK, *frustum(0.06 + 0.035 * d, 0.07, 0.0, h - d * 0.55, 10))
+    cz = h - d / 2
+    m.add(LEAF, *_ellipsoid(0.0, 0.0, cz, d / 2, d / 2, d * 0.45))
+    m.add(LEAF_LIGHT, *_ellipsoid(d * 0.18, -d * 0.14, cz + d * 0.1, d * 0.32, d * 0.32, d * 0.3))
+    m.add(LEAF_DARK, *_ellipsoid(-d * 0.2, d * 0.12, cz - d * 0.06, d * 0.3, d * 0.3, d * 0.28))
+
+
+def _tree_palm(m: _Mesh, v):
+    h = v["height"]
+    segs, lean = 6, 0.06 * h
+    for i in range(segs):  # the trunk leans a little, more near the top
+        z0, z1 = i * h / segs, (i + 1) * h / segs
+        m.add(WOOD_DARK, *_moved(frustum(0.2 - 0.012 * i, 0.19 - 0.012 * i, z0, z1, 10),
+                                 dx=lean * ((i + 0.5) / segs) ** 2))
+    top = np.array([lean * ((segs - 0.5) / segs) ** 2, 0.0, h])
+    for k in range(9):
+        a = 2 * math.pi * k / 9 + 0.3
+        out = np.array([math.cos(a), math.sin(a), 0.0])
+        p1 = top + out * 1.3 + (0, 0, 0.35)
+        p2 = top + out * 2.6 - (0, 0, 0.5)
+        m.add((70, 128, 56), *_beam(top, p1, 0.5, 0.03))
+        m.add((70, 128, 56), *_beam(p1, p2, 0.4, 0.03))
+    for k in range(3):  # coconuts
+        a = 2 * math.pi * k / 3
+        m.add((120, 92, 40), *_ellipsoid(top[0] + 0.2 * math.cos(a), 0.2 * math.sin(a), h - 0.25, 0.13, 0.13, 0.15,
+                                         8, 5))
+
+
+def _shrub(m: _Mesh, v):
+    s = v["size"]
+    m.add(LEAF, *_ellipsoid(0.0, 0.0, s * 0.38, s / 2, s / 2, s * 0.38))
+    m.add(LEAF_LIGHT, *_ellipsoid(s * 0.18, -s * 0.1, s * 0.5, s * 0.28, s * 0.28, s * 0.25))
+    m.add(LEAF_DARK, *_ellipsoid(-s * 0.2, s * 0.12, s * 0.42, s * 0.26, s * 0.26, s * 0.24))
+
+
+def _fence(m: _Mesh, v):
+    L, H = v["length"], v["height"]
+    n = max(1, int(math.ceil(L / 2.0)))
+    for i in range(n + 1):
+        x = -L / 2 + i * L / n
+        m.add(WHITE_FRAME, *block(x - 0.05, -0.05, 0.0, x + 0.05, 0.05, H + 0.1))
+    for z in (0.25, H - 0.3):
+        m.add(WHITE_FRAME, *block(-L / 2, -0.09, z, L / 2, -0.05, z + 0.08))
+    k = max(2, int(L / 0.15))
+    for i in range(k):
+        x = -L / 2 + (i + 0.5) * L / k
+        m.add(WHITE_FRAME, *front_profile(Polygon([(x - 0.04, 0.05), (x + 0.04, 0.05), (x + 0.04, H - 0.06),
+                                                   (x, H), (x - 0.04, H - 0.06)]), -0.11, -0.09))
+
+
+def _boundary_wall(m: _Mesh, v):
+    L, H = v["length"], v["height"]
+    m.add(PLASTER, *block(-L / 2, -0.1, 0.0, L / 2, 0.1, H - 0.08))
+    m.add(STONE, *block(-L / 2, -0.14, H - 0.08, L / 2, 0.14, H))  # the coping
+    n = max(1, int(math.ceil(L / 3.0)))
+    for i in range(n + 1):
+        x = -L / 2 + i * L / n
+        m.add(CONCRETE, *block(x - 0.2, -0.2, 0.0, x + 0.2, 0.2, H + 0.15))
+        m.add(STONE, *block(x - 0.25, -0.25, H + 0.15, x + 0.25, 0.25, H + 0.23))
+
+
+def _gate(m: _Mesh, v):
+    w, H = v["width"], v["height"]
+    for sx in (-1, 1):
+        x0 = sx * w / 2
+        m.add(CONCRETE, *block(x0, -0.22, 0.0, x0 + sx * 0.45, 0.22, H + 0.3))
+        m.add(STONE, *block(x0 - sx * 0.05, -0.27, H + 0.3, x0 + sx * 0.5, 0.27, H + 0.4))
+        xa, xb = sorted((sx * 0.01, sx * (w / 2 - 0.02)))  # a leaf
+        for z in (0.08, H - 0.08):
+            m.add(DARK, *block(xa, -0.03, z - 0.04, xb, 0.03, z + 0.04))
+        k = max(2, int((xb - xa) / 0.12))
+        for i in range(k + 1):
+            x = xa + 0.02 + i * (xb - xa - 0.04) / k
+            m.add(DARK, *block(x - 0.012, -0.012, 0.04, x + 0.012, 0.012, H - 0.04))
+
+
+def _street_lamp(m: _Mesh, v):
+    h = v["height"]
+    m.add(DARK, *frustum(0.13, 0.12, 0.0, 0.6, 12))
+    m.add(DARK, *frustum(0.08, 0.05, 0.6, h, 12))
+    m.add(DARK, *_beam((0.0, 0.0, h - 0.1), (0.0, -1.2, h + 0.15), 0.06))  # the arm, reaching out towards you
+    m.add(DARK, *block(-0.15, -1.6, h + 0.08, 0.15, -1.0, h + 0.22))
+    m.add(LIGHT, *block(-0.12, -1.55, h + 0.04, 0.12, -1.05, h + 0.08))
+
+
+def _bench(m: _Mesh, v):
+    L = v["length"]
+    for sx in (-1, 1):  # cast-iron ends
+        x = sx * (L / 2 - 0.15)
+        m.add(DARK, *block(x - 0.03, 0.02, 0.0, x + 0.03, 0.08, 0.42))
+        m.add(DARK, *block(x - 0.03, 0.42, 0.0, x + 0.03, 0.48, 0.9))
+        m.add(DARK, *block(x - 0.03, 0.02, 0.38, x + 0.03, 0.48, 0.42))
+        m.add(DARK, *block(x - 0.03, 0.0, 0.62, x + 0.03, 0.42, 0.66))  # the arm rest
+        m.add(DARK, *block(x - 0.03, 0.0, 0.42, x + 0.03, 0.06, 0.62))
+    for i in range(4):  # seat slats
+        y = 0.03 + i * 0.11
+        m.add(WOOD, *block(-L / 2, y, 0.42, L / 2, y + 0.09, 0.45))
+    for z in (0.5, 0.63, 0.76):  # back slats
+        m.add(WOOD, *block(-L / 2, 0.48, z, L / 2, 0.51, z + 0.09))
+
+
+def _planter(m: _Mesh, v):
+    w, h = v["width"], v["height"]
+    m.add(CONCRETE, *block(-w / 2, -w / 2, 0.0, w / 2, w / 2, h))
+    m.add(SOIL, *block(-w / 2 + 0.06, -w / 2 + 0.06, h, w / 2 - 0.06, w / 2 - 0.06, h + 0.02))
+    m.add(LEAF, *_ellipsoid(0.0, 0.0, h + w * 0.3, w * 0.42, w * 0.42, w * 0.32))
+    m.add(LEAF_LIGHT, *_ellipsoid(w * 0.12, -w * 0.1, h + w * 0.42, w * 0.22, w * 0.22, w * 0.2))
+
+
+def _pergola(m: _Mesh, v):
+    w, d, h = v["width"], v["depth"], v["height"]
+    for x in (-w / 2, w / 2):
+        for y in (0.0, d):
+            m.add(WOOD, *block(x - 0.08, y - 0.08, 0.0, x + 0.08, y + 0.08, h))
+    for y in (0.0, d):
+        m.add(WOOD_DARK, *block(-w / 2 - 0.3, y - 0.06, h, w / 2 + 0.3, y + 0.06, h + 0.2))
+    k = max(2, int(w / 0.5))
+    for i in range(k + 1):
+        x = -w / 2 + i * w / k
+        m.add(WOOD, *block(x - 0.03, -0.3, h + 0.2, x + 0.03, d + 0.3, h + 0.32))
+
+
+def _car(m: _Mesh, v):
+    L, W = v["length"], v["width"]
+    paint = (150, 30, 36)
+    body = Polygon([(0.05, 0.3), (0.0, 0.55), (0.1, 0.75), (L * 0.28, 0.85), (L * 0.42, 1.4), (L * 0.78, 1.42),
+                    (L * 0.92, 0.9), (L, 0.85), (L, 0.35), (L - 0.05, 0.3)])
+    m.add(paint, *side_profile(body, -W / 2, W / 2))
+    side = Polygon([(L * 0.45, 0.95), (L * 0.76, 0.95), (L * 0.765, 1.36), (L * 0.455, 1.35)])
+    for x0, x1 in ((W / 2, W / 2 + 0.01), (-W / 2 - 0.01, -W / 2)):
+        m.add(GLASS, *side_profile(side, x0, x1))
+    for (y0, z0), (y1, z1) in (((L * 0.28, 0.85), (L * 0.42, 1.4)), ((L * 0.78, 1.42), (L * 0.92, 0.9))):
+        t = np.array([y1 - y0, z1 - z0]) / math.hypot(y1 - y0, z1 - z0)
+        out = np.array([-t[1], t[0]]) if y1 > y0 and z1 > z0 else np.array([t[1], -t[0]])
+        a, b = np.array([y0, z0]) + t * 0.06, np.array([y1, z1]) - t * 0.06
+        pane = Polygon([a + out * 0.004, b + out * 0.004, b + out * 0.016, a + out * 0.016])
+        m.add(GLASS, *side_profile(pane, -W / 2 + 0.1, W / 2 - 0.1))
+    for y in (L * 0.18, L * 0.8):
+        for sx in (-1, 1):
+            xa, xb = sorted((sx * (W / 2 - 0.2), sx * (W / 2 + 0.01)))
+            m.add(DARK, *side_profile(circle(y, 0.32, 0.32, 16), xa, xb))
+            xa, xb = sorted((sx * (W / 2 + 0.01), sx * (W / 2 + 0.02)))
+            m.add(ALU, *side_profile(circle(y, 0.32, 0.16, 12), xa, xb))
+    for sx in (-1, 1):
+        m.add(LIGHT, *block(sx * (W / 2 - 0.35) - 0.15, -0.005, 0.58, sx * (W / 2 - 0.35) + 0.15, 0.05, 0.68))
+
+
+def _water_tank(m: _Mesh, v):
+    d, h, st = v["diameter"], v["height"], v["stand"]
+    r = d / 2
+    if st > 0.05:
+        a = r * 0.75
+        for x in (-a, a):
+            for y in (-a, a):
+                m.add(DARK, *block(x - 0.04, y - 0.04, 0.0, x + 0.04, y + 0.04, st))
+        m.add(DARK, *block(-r - 0.05, -r - 0.05, st - 0.08, r + 0.05, r + 0.05, st))
+    m.add((198, 202, 208), *frustum(r, r, st, st + h, 24))
+    m.add((198, 202, 208), *frustum(r * 0.96, r * 0.3, st + h, st + h + 0.15, 24))
+    m.add((198, 202, 208), *frustum(r * 0.3, r * 0.3, st + h + 0.15, st + h + 0.25, 16))
+
+
 BUILDERS = {
     "stairs_straight": _stairs_straight, "stairs_l": _stairs_l, "stairs_spiral": _stairs_spiral,
     "escalator": _escalator, "escalator_pair": _escalator_pair,
@@ -761,6 +1270,16 @@ BUILDERS = {
     "door_panel": _door_panel, "door_double": _door_double, "door_glass": _door_glass, "door_shutter": _door_shutter,
     "window_casement": _window_casement, "window_sliding": _window_sliding, "window_louvre": _window_louvre,
     "window_arched": _window_arched, "window_shop": _window_shop,
+    "stairs_u": _stairs_u, "stairs_entrance": _stairs_entrance, "ramp": _ramp, "travelator": _travelator,
+    "lift_glass": _lift_glass, "lift_core": _lift_core, "pillar_octagon": _pillar_octagon, "arcade": _arcade,
+    "door_sliding": _door_sliding, "door_arched": _door_arched, "door_garage": _door_garage,
+    "window_round": _window_round, "window_picture": _window_picture, "window_awning": _window_awning,
+    "window_breeze": _window_breeze,
+    "balcony_glass": _balcony_glass, "balcony_rail": _balcony_rail, "canopy": _canopy, "awning": _awning,
+    "sunshade": _sunshade, "ac_unit": _ac_unit,
+    "tree_round": _tree_round, "tree_palm": _tree_palm, "shrub": _shrub, "fence": _fence,
+    "boundary_wall": _boundary_wall, "gate": _gate, "street_lamp": _street_lamp, "bench": _bench,
+    "planter": _planter, "pergola": _pergola, "car": _car, "water_tank": _water_tank,
 }
 
 
@@ -768,7 +1287,8 @@ def build(key: str, values=None) -> list:
     """The design's model as MeshParts (one per colour), in its own axes."""
     d = design(key)
     if key not in BUILDERS:
-        raise ValueError(f"{d.name} is not a model: it goes on a building.")
+        raise ValueError(f"{d.name} is not a model: " + ("it is a whole building." if d.place == "site" else
+                                                          "it goes on a building."))
     m = _Mesh()
     BUILDERS[key](m, d.values(values))
     return m.parts(d.name)

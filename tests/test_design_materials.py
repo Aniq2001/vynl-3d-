@@ -156,7 +156,7 @@ def test_sample_paint_on_a_facade_photo():
     assert whole and tile == (1.0, 2.1) and img.shape == door.shape
     st, a, b = dm.sticker_at(prj, (9.0, 0.0, 4.0), (0.0, -1.0, 0.0), bid)
     img, tile, whole = dm.sticker_picture(st, a, b)
-    assert st.name == "wall photo" and not whole and np.allclose(tile, (1.0, 1.0), atol=0.02)
+    assert st.name == "wall photo" and not whole and np.allclose(tile, (dm.COPY_SIZE,) * 2, atol=0.02)
     assert tuple(img[img.shape[0] // 2, img.shape[1] // 2]) == (40, 60, 180)
     assert dm.sticker_at(prj, (6.0, 0.0, 4.5), (1.0, 0.0, 0.0), bid) is None  # another wall
 

@@ -26,7 +26,7 @@ TOGGLES = (("SNAP", "F9", "Snap to the grid step and to corners"), ("GRID", "F7"
            ("ORTHO", "F8", "Keep lines straight along X or Y"),
            ("OSNAP", "F3", "Snap to ends, middles, centres and crossings of edges"))
 SNAP_COLOUR = "#22c55e"
-TYPE_KEYS = set("0123456789@-.,<+")
+TYPE_KEYS = set("0123456789@-.,<+/*")  # / and * start SketchUp's /5 and *5 arrays
 
 
 def model_exts() -> list:

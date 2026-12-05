@@ -51,6 +51,7 @@ from .ui.components import FADED_OPACITY, ComponentTools
 from .ui.tray import TrayPanels
 from .ui.maptools import MAP_FORMATS, MapTools
 from .ui.mappaint import MAP_MATERIALS, MapPaintTools
+from .ui.sketchup_extras import SketchUpExtras, parse_array
 from .ui.facetools import FaceTools
 from .ui.facadetools import FacadeTools
 from .ui.designtools import DesignTools
@@ -115,7 +116,8 @@ STEP_HINTS = {
 # the hints. Drag tools take the mouse when pressed on the model; elsewhere it orbits. The keys are SketchUp's
 # defaults (Space Select, L Line, P Push/Pull, ...); tools SketchUp has no key for keep keys it does not use.
 TOOLS = [
-    ("select", "Select", "Space", "Click a building or sticker to select it (Ctrl+click adds) · drag to orbit"),
+    ("select", "Select", "Space", "Click a building or sticker to select it (Ctrl+click adds) · drag a box: left to "
+                                  "right takes what is wholly inside, right to left whatever it touches"),
     ("rect", "Rectangle", "R", "Click two corners on the ground to draw a new building, or on a face to draw on it · "
                                "Esc cancels"),
     ("poly", "Polygon", "Shift+L", "Click the corners of a new building · click the first corner or press Enter to finish"),
@@ -388,7 +390,8 @@ class TextStickerDialog(QtWidgets.QDialog):
 
 
 # =========================================================================== main window
-class MainWindow(ComponentTools, NavigationTools, TrayPanels, SketchTools, CadTools, MapTools, MapPaintTools, FaceTools,
+class MainWindow(ComponentTools, NavigationTools, SketchUpExtras, TrayPanels, SketchTools, CadTools, MapTools, MapPaintTools,
+                 FaceTools,
                  FacadeTools, KhubaibTools, DesignTools, QtWidgets.QMainWindow):
     def paintEvent(self, e):
         """The soft colour backdrop that the glass panels let through."""
@@ -510,6 +513,7 @@ class MainWindow(ComponentTools, NavigationTools, TrayPanels, SketchTools, CadTo
         self._init_components()
         self._init_navigation()  # the wheel, middle button and SketchUp's camera keys
         self._init_map_paint()  # the Paint Bucket's map materials and Roofs from the map
+        self._init_sketchup_extras()  # Ctrl copies and arrays with Move / Rotate, and more of SketchUp's ways
         self._init_tray()
         self._init_panel_layout()
         self.apply_ui_theme(self._start_theme)
@@ -855,10 +859,14 @@ class MainWindow(ComponentTools, NavigationTools, TrayPanels, SketchTools, CadTo
         from .ui.theme_picker import ThemePicker
 
         btn = self.top_bar.theme_btn
+        old = getattr(self, "_theme_picker", None)
+        if old is not None:
+            # the last picker goes only now: a menu left waiting to be deleted while a theme change restyles the
+            # whole app made the process fault on exit
+            old.deleteLater()
         picker = ThemePicker(self, th.active())
         picker.chosen.connect(self.apply_ui_theme)
         picker.studioWanted.connect(self.open_theme_studio)
-        picker.aboutToHide.connect(picker.deleteLater)
         self._theme_picker = picker
         picker.popup(btn.mapToGlobal(QtCore.QPoint(btn.width() - picker.sizeHint().width(), btn.height() + 4)))
 
@@ -3608,6 +3616,8 @@ class MainWindow(ComponentTools, NavigationTools, TrayPanels, SketchTools, CadTo
         self._press_pos = (x, y)
         if self.click_mode == "select" and self._begin_select_drag(x, y):
             self._abort("press")
+        elif self.click_mode == "select" and self._begin_box_select(x, y):  # SketchUp: a drag draws a selection box
+            self._abort("press")
         elif self.click_mode in DRAG_TOOLS and self._begin_drag(x, y):
             self._abort("press")
 
@@ -4144,6 +4154,8 @@ class MainWindow(ComponentTools, NavigationTools, TrayPanels, SketchTools, CadTo
 
     def _drag_update(self, x, y):
         d = self._drag
+        if d["kind"] == "box":
+            return self._box_drag_to(x, y)
         if d["kind"] == "handle":
             return self._drag_handle_to(x, y)
         if d["kind"] == "sticker":
@@ -4188,7 +4200,8 @@ class MainWindow(ComponentTools, NavigationTools, TrayPanels, SketchTools, CadTo
                         dx, dy = (dx, 0.0) if abs(dx) >= abs(dy) else (0.0, dy)
                     prj.move_items(d["ids"], d.get("mids", []), dx, dy, checkpoint=False, base=d["base"])
                     d["last"] = (dx, dy)
-                    msg = f"Moved {math.hypot(dx, dy):.2f} m · type a distance to make it exact"
+                    msg = f"Moved {math.hypot(dx, dy):.2f} m · type a distance to make it exact" + (
+                        ", or 5x or /5 for more copies" if d.get("copy") else "")
                 elif d["kind"] == "scale":
                     r = math.hypot(p[0] - d["origin"][0], p[1] - d["origin"][1])
                     f = max(0.05, r / d["r0"])
@@ -4204,7 +4217,8 @@ class MainWindow(ComponentTools, NavigationTools, TrayPanels, SketchTools, CadTo
                         a = round(a / 15.0) * 15.0
                     prj.rotate_items(d["ids"], d.get("mids", []), a, origin=tuple(d["origin"]), checkpoint=False,
                                      base=d["base"])
-                    msg = f"Turned {a:.0f}°"
+                    d["angle"] = a
+                    msg = f"Turned {a:.0f}°" + (" · type 6x or /6 for more copies" if d.get("copy") else "")
         except ValueError as e:
             self.statusBar().showMessage(str(e))
             return
@@ -4235,9 +4249,14 @@ class MainWindow(ComponentTools, NavigationTools, TrayPanels, SketchTools, CadTo
             a, b = self.project.model(i).bounds()
             lo, hi = np.minimum(lo, a[:2]), np.maximum(hi, b[:2])
         ctr, pos = (lo + hi) / 2, hit["pos"]
-        self.project.checkpoint()
         kind = {"movebld": "move", "rotatebld": "rotate", "scalebld": "scale"}[self.click_mode]
-        self._drag = {"kind": kind, "ids": list(bids), "mids": list(mids), "pos": pos, "origin": ctr,
+        copy = None
+        if self._copy_wanted():  # SketchUp's Ctrl: the drag moves (or turns) a copy, the originals stay
+            copy = (list(bids), list(mids))
+            bids, mids = self._copy_for_drag(bids, mids)
+        else:
+            self.project.checkpoint()
+        self._drag = {"kind": kind, "ids": list(bids), "mids": list(mids), "pos": pos, "origin": ctr, "copy": copy,
                       "a0": math.atan2(pos[1] - ctr[1], pos[0] - ctr[0]),
                       "r0": max(0.1, math.hypot(pos[0] - ctr[0], pos[1] - ctr[1])),
                       "base": self.project.item_pose(list(bids), list(mids))}
@@ -4246,6 +4265,8 @@ class MainWindow(ComponentTools, NavigationTools, TrayPanels, SketchTools, CadTo
     def _end_drag(self):
         d, self._drag = self._drag, None
         self._press_pos = None
+        if d["kind"] == "box":
+            return self._end_box(d)
         if d["kind"] == "section":
             self.statusBar().showMessage(f"Section {d['t']:.2f} m in · View → Section plane to remove or hide it")
             return
@@ -4827,7 +4848,13 @@ def _selftest_themes(win) -> None:
     QtWidgets.QApplication.processEvents()
     picker = win._theme_picker
     assert picker.isVisible() and picker.findChild(QtWidgets.QToolButton, "swatch:Christmas") is not None
-    picker.close()
+    picker.findChild(QtWidgets.QToolButton, "swatch:Ocean").click()  # as a person picks one
+    assert not picker.isVisible() and th.active() == ap.preset("ocean") and ap.load_active() == ap.preset("ocean")
+    win.show_theme_picker()  # a second time: a fresh picker, the last one goes
+    # what the running app's event loop does: the old picker is deleted before anything else can restyle the app
+    QtCore.QCoreApplication.sendPostedEvents(None, QtCore.QEvent.DeferredDelete)
+    QtWidgets.QApplication.processEvents()
+    win._theme_picker.close()
     win.apply_ui_theme(ap.preset("light"))
     print("themes: 8 presets applied, picker OK")
 
@@ -5322,7 +5349,9 @@ def selftest(screenshot: str) -> int:
     settle()
     assert not win._handle_props, "the handles stayed after the sticker was deselected"
 
-    # 4) rotating with the mouse still works and stops when the button is released
+    # 4) rotating with the mouse (the Orbit tool: in Select a drag draws a selection box, as in SketchUp) still
+    #    works and stops when the button is released
+    win.set_mode("orbit")
     centre = QtCore.QPoint(widget.width() // 2, widget.height() // 2)
     before = np.array(cam.position)
     QTest.mousePress(widget, Qt.LeftButton, Qt.NoModifier, centre)
@@ -5337,6 +5366,7 @@ def selftest(screenshot: str) -> int:
     assert not np.allclose(after_drag, before), "dragging did not rotate the view"
     assert np.allclose(np.array(cam.position), after_drag), "the view kept rotating after the button was released"
     print("view rotation by mouse OK and stops on release")
+    win.set_mode("select")
     cam.focal_point, cam.position, cam.up = target, target + normal * 45 + np.array([0, 0, 14]), (0, 0, 1)
     win.plotter.render()
 

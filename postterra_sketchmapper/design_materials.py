@@ -22,7 +22,7 @@ import numpy as np
 
 from . import designs as ds
 
-COPY_SIZE = 1.0  # metres: the square piece of a real surface that Sample Paint copies
+COPY_SIZE = 2.0  # metres: the square piece of a real surface that Sample Paint copies (a facade's pattern)
 COPY_PIXELS = (48, 512)  # its picture is this many pixels across at least / at most
 
 # the kind of surface of each design colour (colours not here stay plain: lights, a car's paint, awning stripes)

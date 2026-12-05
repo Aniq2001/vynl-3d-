@@ -659,8 +659,9 @@ class SketchTools:
                 prj.set_building_height(d["ids"][0], value, checkpoint=False)
                 msg = f"Height set to {value:.2f} m"
             elif d["kind"] == "wall":
+                value *= d.get("sign", 1.0)  # along the drag, as SketchUp (minus turns it round)
                 prj.push_pull_wall(d["ids"][0], d["ring"], d["edge"], value, checkpoint=False, base=d["base"])
-                msg = f"Wall moved {value:.2f} m"
+                msg = f"Wall {'pushed out' if value >= 0 else 'pulled in'} exactly {abs(value):.2f} m"
             elif d["kind"] in ("face", "edge"):
                 msg = self._face_drag_typed(d, value)
             elif d["kind"] == "curve":

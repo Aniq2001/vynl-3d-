@@ -670,6 +670,8 @@ class MapTools:
                     item.setToolTip(pl["name"])
                     dlg.results.addItem(item)
                 dlg.results.blockSignals(False)
+                rows = sum(max(dlg.results.sizeHintForRow(i), 18) for i in range(dlg.results.count()))
+                dlg.results.setFixedHeight(min(150, rows + 2 * dlg.results.frameWidth() + 6))  # no empty space
                 dlg.results.show()
                 best = places[0]
                 s, n, w, e = best["box"] or (best["lat"],) * 2 + (best["lon"],) * 2

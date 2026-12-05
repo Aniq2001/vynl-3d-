@@ -289,6 +289,20 @@ class DesignsPanel(QtWidgets.QWidget):
         self.form.setContentsMargins(0, 0, 0, 0)
         self.form.setSpacing(4)
         lay.addLayout(self.form)
+        self.real = QtWidgets.QCheckBox("Real textures: timber, glass, metal, stone…")
+        self.real.setObjectName("DesignRealTextures")
+        self.real.setChecked(True)
+        self.real.setToolTip("Doors, windows, balconies, stairs, trees and ready buildings come with real textures "
+                             "(off: plain colours, like a sketch)")
+        lay.addWidget(self.real)
+        self.paint_tip = QtWidgets.QLabel("To change a texture, use the Paint Bucket: click a door's leaf, its frame "
+                                          "or a window's glass to paint that part (Shift+click: every copy). "
+                                          "Alt+click a real wall, scan, model or facade photo first to copy its "
+                                          "texture.")
+        self.paint_tip.setObjectName("DesignPaintTip")
+        self.paint_tip.setWordWrap(True)
+        self.paint_tip.setProperty("muted", True)
+        lay.addWidget(self.paint_tip)
         self.boxes = {}
         self.turn = None
         self.key = None
@@ -407,3 +421,7 @@ class DesignsPanel(QtWidgets.QWidget):
 
     def turn_deg(self) -> float:
         return float(self.turn.value()) if self.turn is not None else 0.0
+
+    def real_textures(self) -> bool:
+        """Do models come with real textures (timber, glass, metal ...), or plain colours?"""
+        return self.real.isChecked()

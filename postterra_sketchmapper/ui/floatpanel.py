@@ -14,6 +14,8 @@ from __future__ import annotations
 from PySide6 import QtCore, QtGui, QtWidgets
 from PySide6.QtCore import Qt
 
+from . import theme as th
+
 MARGIN = 12  # from the 3D view's edges
 GAP = 10  # between two cards on the same side
 RADIUS = 22  # the cards' rounded corners
@@ -158,7 +160,8 @@ class FloatPanel(QtWidgets.QWidget):
     def resizeEvent(self, e):
         super().resizeEvent(e)
         g = 7
-        self.grip.setGeometry(self.width() - g if self.side == "left" else 0, RADIUS, g, self.height() - 2 * RADIUS)
+        r = round(th.radius(RADIUS))  # the corners, as the theme rounds them, stay free of the grip
+        self.grip.setGeometry(self.width() - g if self.side == "left" else 0, r, g, self.height() - 2 * r)
         self.grip.raise_()
 
 

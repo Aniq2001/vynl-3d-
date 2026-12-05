@@ -181,7 +181,7 @@ class WindowGlass(QtCore.QObject):
             field = th.backdrop(self.theme, size)
             i = int(INSET)
             part = field.copy(i, i, max(1, size.width() - 2 * i), max(1, size.height() - 2 * i))
-            deep, lens, _lum = liquid_pictures(part, 26, _light(self.theme))
+            deep, lens, _lum = liquid_pictures(part, int(26 * th.blur_scale()), _light(self.theme))
             pics = (deep, lens)
             if len(self._sheets) >= _PICTURES:
                 self._sheets.popitem(last=False)
@@ -223,7 +223,7 @@ class WindowGlass(QtCore.QObject):
         except RuntimeError:  # the window went while the popup opened
             return
         small = min(behind.width(), behind.height()) < 120 * behind.devicePixelRatio()
-        deep, lens, _lum = liquid_pictures(behind, 10 if small else 18, _light(self.theme))
+        deep, lens, _lum = liquid_pictures(behind, int((10 if small else 18) * th.blur_scale()), _light(self.theme))
         self._popups[_key(popup)] = (deep, None if small else lens)
 
     def _paint_popup(self, popup: QtWidgets.QWidget, kind: str) -> None:

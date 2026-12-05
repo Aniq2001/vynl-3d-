@@ -332,14 +332,27 @@ def in_category(category: str) -> list:
 
 
 # =========================================================================== mesh pieces (closed, facing out)
+COLOUR_WORDS = {
+    WOOD: "timber", WOOD_DARK: "dark timber", GLASS: "glass", ALU: "aluminium", STEEL: "steel", BRASS: "brass",
+    DARK: "dark metal", RAIL: "railing", WHITE_FRAME: "white paint", CONCRETE: "concrete", STONE: "stone",
+    PLASTER: "plaster", SOIL: "soil", LIGHT: "light", LEAF: "leaves", LEAF_LIGHT: "light leaves",
+    LEAF_DARK: "dark leaves", (70, 128, 56): "fronds", (120, 92, 40): "coconuts", (198, 202, 208): "tank",
+    (150, 30, 36): "paint", (196, 58, 52): "red stripes", (240, 232, 214): "white stripes", (230, 190, 40): "arrows",
+    (150, 154, 160): "slats", (128, 132, 138): "dark slats", (228, 228, 222): "panels", (216, 216, 210): "panels",
+    (238, 236, 228): "screen",
+}
+
+
 class _Mesh:
-    """Pieces gathered by colour; parts() gives one MeshPart per colour."""
+    """Pieces gathered by colour, and by the piece they make (a door's frame apart from its leaf); parts() gives
+    one MeshPart for each, named for what it is ("Panel door frame", "Panel door timber"), so the Paint Bucket can
+    paint each part on its own."""
 
     def __init__(self):
         self.groups = {}
 
-    def add(self, colour, V, F):
-        vs, fs = self.groups.setdefault(tuple(colour), ([], []))
+    def add(self, colour, V, F, piece: str | None = None):
+        vs, fs = self.groups.setdefault((tuple(colour), piece), ([], []))
         base = sum(len(v) for v in vs)
         vs.append(np.asarray(V, float))
         fs.append(np.asarray(F, np.int64) + base)
@@ -347,10 +360,21 @@ class _Mesh:
     def parts(self, name: str) -> list:
         from .loaders import MeshPart
 
-        out = []
-        for k, (colour, (vs, fs)) in enumerate(self.groups.items()):
-            out.append(MeshPart(vertices=np.vstack(vs), faces=np.vstack(fs), color=colour, name=f"{name}_{k}"))
+        out, used = [], set()
+        for k, ((colour, piece), (vs, fs)) in enumerate(self.groups.items()):
+            word = piece or COLOUR_WORDS.get(colour, f"part {k + 1}")
+            label = f"{name} {word}"
+            if label in used:
+                label = f"{label} {k + 1}"
+            used.add(label)
+            out.append(MeshPart(vertices=np.vstack(vs), faces=np.vstack(fs), color=colour, name=label))
         return out
+
+
+def part_word(design_name: str, part) -> str:
+    """What a part of a design's model is ("frame", "timber", "glass"), from its name; "" if it isn't one."""
+    name = str(getattr(part, "name", "") or "")
+    return name[len(design_name) + 1:] if design_name and name.startswith(design_name + " ") else ""
 
 
 def _cap(poly: Polygon):
@@ -631,15 +655,15 @@ def opening_outline(key: str, w: float, h: float) -> np.ndarray:
 def _frame(m: _Mesh, colour, w, h, d, f=0.06, bottom=True):
     """Jambs, head and (for windows) a bottom rail inside an opening w x h, from y = 0.02 to d."""
     y0, y1 = 0.02, max(0.06, d - 0.01)
-    m.add(colour, *block(-w / 2, y0, 0.0, -w / 2 + f, y1, h))
-    m.add(colour, *block(w / 2 - f, y0, 0.0, w / 2, y1, h))
-    m.add(colour, *block(-w / 2 + f, y0, h - f, w / 2 - f, y1, h))
+    m.add(colour, *block(-w / 2, y0, 0.0, -w / 2 + f, y1, h), piece="frame")
+    m.add(colour, *block(w / 2 - f, y0, 0.0, w / 2, y1, h), piece="frame")
+    m.add(colour, *block(-w / 2 + f, y0, h - f, w / 2 - f, y1, h), piece="frame")
     if bottom:
-        m.add(colour, *block(-w / 2 + f, y0, 0.0, w / 2 - f, y1, f))
+        m.add(colour, *block(-w / 2 + f, y0, 0.0, w / 2 - f, y1, f), piece="frame")
 
 
 def _sill(m: _Mesh, w):
-    m.add(STONE, *block(-w / 2 - 0.06, -0.07, -0.05, w / 2 + 0.06, 0.1, 0.0))
+    m.add(STONE, *block(-w / 2 - 0.06, -0.07, -0.05, w / 2 + 0.06, 0.1, 0.0), piece="sill")
 
 
 def _door_panel(m: _Mesh, v):

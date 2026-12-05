@@ -245,6 +245,29 @@ def paint_part(prj, mid: int, index: int, image=None, tile=None, colour=None, fi
     return len(targets)
 
 
+def paint_models(prj, mids, image=None, tile=None, colour=None, fit: bool = False, checkpoint: bool = True) -> int:
+    """Every part of models *mids* takes the picture *image* (tiled at *tile* metres, or fitted) or a plain
+    *colour*: a group painted with the Paint Bucket. One undo step (*checkpoint* False: part of the caller's).
+    Models on locked layers are left. Returns how many models changed."""
+    locked = prj.locked_items()[1]
+    models = [m for m in (prj.model(int(i)) for i in mids) if m is not None and m.id not in locked]
+    if image is not None:
+        flat = plain_colour(image)
+        if flat is not None:
+            image, colour = None, flat
+    if checkpoint:
+        prj.checkpoint()
+    done = {}  # copies drawn from the same parts keep sharing them
+    for m in models:
+        key = _parts_key(m)
+        if key not in done:
+            done[key] = [painted(p, image, tile, colour, fit) for p in m.parts]
+        m.parts = list(done[key])
+        m.color = None
+        m._bounds_cache = None
+    return len(models)
+
+
 def _paint_definitions(prj, old_key, new_parts):
     """Components whose content holds a model with the old parts get the new ones (new content: undo keeps the
     old)."""

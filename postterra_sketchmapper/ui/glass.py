@@ -70,12 +70,29 @@ def read_pixels(ren_win, x0: int, y0: int, x1: int, y1: int) -> QtGui.QImage:
     return img.flipped(Qt.Vertical) if hasattr(img, "flipped") else img.mirrored(False, True)
 
 
+def _theme_glass(radius: float) -> tuple[float, bool, int]:
+    """How the active theme wants a glass surface drawn: its corner radius, whether the glass is Solid (no see-through
+    at all), and how strongly (alpha 0..235) the panel colour covers what shows through."""
+    return th.radius(radius), th.glass_style() == "solid", round((1.0 - th.see_through()) * 235)
+
+
+def _cover(painter: QtGui.QPainter, path: QtGui.QPainterPath, palette: dict, alpha: int) -> None:
+    if alpha > 0:
+        c = th.qcolor(palette["panel"])
+        c.setAlpha(alpha)
+        painter.fillPath(path, c)
+
+
 def paint_glass(painter: QtGui.QPainter, rect: QtCore.QRectF, radius: float, blurred: QtGui.QImage | None,
                 palette: dict, source: QtCore.QRectF | None = None) -> None:
     """Frosted glass in *rect* with rounded corners: *blurred* (what lies behind) inside, tinted and lit from the top,
     with a fine bright rim. The corners outside the rounding are left clear: the live 3D view shows there. *source* is
     the part of the picture to use (all of it when None). Without a picture the glass is drawn nearly opaque, so text
-    on it stays readable."""
+    on it stays readable. The active theme rounds the corners, and its Solid glass or lower see-through hide the
+    picture (see :func:`_theme_glass`)."""
+    radius, solid_style, cover = _theme_glass(radius)
+    if solid_style:
+        blurred = None
     path = QtGui.QPainterPath()
     path.addRoundedRect(rect, radius, radius)
     light = th.qcolor(palette["backdrop"]).lightness() > 128
@@ -94,9 +111,10 @@ def paint_glass(painter: QtGui.QPainter, rect: QtCore.QRectF, radius: float, blu
         draw(blurred)
         painter.restore()
         painter.fillPath(path, th.qcolor(palette["glass"]))
+        _cover(painter, path, palette, cover)
     else:
         solid = th.qcolor(palette["panel"])
-        solid.setAlpha(232)
+        solid.setAlpha(255 if solid_style else 232)
         painter.fillPath(path, solid)
     shine = QtGui.QLinearGradient(rect.topLeft(), rect.bottomLeft())
     shine.setColorAt(0.0, QtGui.QColor(255, 255, 255, 90 if light else 30))
@@ -181,7 +199,13 @@ def paint_liquid_glass(painter: QtGui.QPainter, rect: QtCore.QRectF, radius: flo
     :func:`liquid_pictures`) inside, *lens* bent and magnified in a band along the rim, and a bright specular edge.
     The corners outside the rounding are left clear: the live 3D view shows there. *source* is the part of the
     pictures to use, in the pixels of the sharp picture they were made from (*sharp_size*). Without pictures the card
-    is drawn nearly solid."""
+    is drawn nearly solid. The active theme rounds the corners; its Frosted glass has no bent rim, its Solid glass and
+    lower see-through hide the pictures (see :func:`_theme_glass`)."""
+    radius, solid_style, cover = _theme_glass(radius)
+    if solid_style:
+        deep = lens = None
+    elif th.glass_style() == "frosted":
+        lens = None
     light = th.qcolor(palette["backdrop"]).lightness() > 128
     path = QtGui.QPainterPath()
     path.addRoundedRect(rect, radius, radius)
@@ -215,9 +239,10 @@ def paint_liquid_glass(painter: QtGui.QPainter, rect: QtCore.QRectF, radius: flo
             painter.drawImage(target, lens, src)
             painter.setOpacity(1.0)
         painter.restore()
+        _cover(painter, path, palette, cover)
     else:
         solid = th.qcolor(palette["panel"])
-        solid.setAlpha(240)
+        solid.setAlpha(255 if solid_style else 240)
         painter.fillPath(path, solid)
         sheen = _sheen(rect.height(), light)
         sheen.setStart(rect.topLeft())
@@ -305,6 +330,23 @@ class GlassBackdrop(QtCore.QObject):
                                "t": 0.0, "behind": False, "rr": None, "light": None}
         widget.installEventFilter(self)
 
+    def restyle(self) -> None:
+        """The theme's glass changed (style, blur, roundness, colours): forget every picture and read them again."""
+        for item in self._items.values():
+            item.update(raw=None, blur=None, lens=None, rr=None, at=None, behind=False, light=None, made=None)
+        if self.enabled and th.glass_style() != "solid":
+            self._dirty = True
+            try:
+                self._plotter.render()
+            except Exception:  # no render window yet: the next render reads them
+                pass
+        for w in self._items:
+            w.update()
+
+    def _kind(self, item) -> str:
+        """How an item's pictures are made under the active theme: "liquid" (a liquid item, liquid glass) or "frost"."""
+        return "liquid" if item["style"] == "liquid" and th.glass_style() == "liquid" else "frost"
+
     def _read_again(self):
         if not (self.enabled and any(item["behind"] and w.isVisible() for w, item in self._items.items())):
             return
@@ -338,7 +380,7 @@ class GlassBackdrop(QtCore.QObject):
                                        g.width() * scale, g.height() * scale)
             p = QtGui.QPainter(obj)
             try:
-                if item["style"] == "liquid":
+                if (item.get("made") or self._kind(item)) == "liquid":
                     sharp = item["raw"].size() if item["raw"] is not None else None
                     paint_liquid_glass(p, QtCore.QRectF(obj.rect()), item["radius"], item["blur"], item["lens"],
                                        self._palette(), source, sharp)
@@ -355,7 +397,7 @@ class GlassBackdrop(QtCore.QObject):
     def _read(self, dirty: bool = False, catch_up: bool = False) -> None:
         """Read the finished frame behind each shown control that needs it: the scene changed (*dirty*), the control
         moved or grew, it has no picture yet, or it skipped a frame (*catch_up* reads only those)."""
-        if not self.enabled:
+        if not self.enabled or th.glass_style() == "solid":  # Solid glass shows nothing of the view: read nothing
             return
         shown = [w for w in self._items if w.isVisible()]
         if dirty:  # a hidden control's picture is now out of date: read it when it shows again
@@ -381,8 +423,9 @@ class GlassBackdrop(QtCore.QObject):
                 rr = render_rect(rect.translated(offset), dpr, size)
                 if rr is None:
                     continue
-                if not (dirty or item["behind"] or rr != item["rr"] or item["raw"] is None
-                        or (item["style"] == "liquid" and item["light"] != light)):
+                kind = self._kind(item)
+                if not (dirty or item["behind"] or rr != item["rr"] or item["raw"] is None or item.get("made") != kind
+                        or (kind == "liquid" and item["light"] != light)):
                     continue  # the same picture would be read again
                 if soon or (not catch_up and item["max_fps"] and now - item["t"] < 1.0 / item["max_fps"]):
                     item["behind"] = True  # too soon after the last read: catch up when the view stops
@@ -393,12 +436,13 @@ class GlassBackdrop(QtCore.QObject):
                 raw = read_pixels(rw, *rr)
                 x0, y0, x1, y1 = rr
                 item["raw"] = raw
-                if item["style"] == "liquid":
-                    item["blur"], item["lens"], item["lum"] = liquid_pictures(raw, int(item["blur_radius"] * dpr),
-                                                                              light)
+                spread = int(item["blur_radius"] * dpr * th.blur_scale())
+                if kind == "liquid":
+                    item["blur"], item["lens"], item["lum"] = liquid_pictures(raw, spread, light)
                     item["light"] = light
                 else:
-                    item["blur"] = blur(raw, int(item["blur_radius"] * dpr))
+                    item["blur"], item["lens"] = blur(raw, spread), None
+                item["made"] = kind
                 item["at"] = QtCore.QRectF(x0 / dpr - offset.x(), (size[1] - 1 - y1) / dpr - offset.y(),
                                            (x1 - x0 + 1) / dpr, (y1 - y0 + 1) / dpr)
                 self.reads += 1

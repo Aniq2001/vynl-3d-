@@ -958,10 +958,11 @@ class ComponentTools:
             kind = "roof" if nz > 0.5 else ("floor" if nz < -0.5 else "walls")
             self.project.set_surface_texture(kind, img, self.t_w.value(), self.t_h.value(), name,
                                              building_ids=list(bids))
-        if mids:
-            rgb = tuple(int(c) for c in np.asarray(img)[..., :3].reshape(-1, 3).mean(axis=0))
-            for mid in mids:
-                self.project.set_model_color(mid, rgb)
+        if mids:  # the models take the real picture on all their parts (design_materials.py)
+            from ..design_materials import paint_models
+
+            paint_models(self.project, sorted(mids), img, (self.t_w.value(), self.t_h.value()),
+                         checkpoint=not bids)
         self._after_model_change()
         self.statusBar().showMessage(f"Painted the group with {name} (Ctrl+Z to undo)")
         return True

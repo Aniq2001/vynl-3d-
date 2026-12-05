@@ -90,3 +90,21 @@ def test_unreadable_files_are_skipped():
 def test_contrast():
     assert ap.contrast("#000000", "#ffffff") == pytest.approx(21.0, abs=0.01)
     assert ap.contrast("#777777", "#777777") == pytest.approx(1.0)
+
+
+def test_load_active_migrates_the_old_theme_setting():
+    from postterra_sketchmapper.ui import store
+    store.set_theme("dark")
+    assert ap.load_active().name == "Dark"
+
+def test_load_active_falls_back_when_the_saved_theme_is_gone():
+    from postterra_sketchmapper.ui import store
+    t = replace(ap.preset("forest"), name="Moss", builtin=False)
+    ap.save_theme(t); ap.save_active(t)
+    assert ap.load_active().name == "Moss"
+    ap.delete_theme("Moss"); store.set_theme("light")
+    assert ap.load_active().name == "Light"
+
+def test_saved_preset_is_loaded():
+    ap.save_active(ap.preset("christmas"))
+    assert ap.load_active() == ap.preset("christmas")

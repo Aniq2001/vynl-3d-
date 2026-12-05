@@ -6,6 +6,9 @@
 * **Alt+click** with the Paint Bucket takes the material of what is clicked (SketchUp's Sample Paint): a wall's
   brick, a roof's picture, a model's colour. On the map's ground plate it takes the map photo itself, so the next
   roofs clicked get the photo under them (SketchUp's way: sample the Add Location snapshot, paint the roofs).
+  On a real textured surface (a scan, a GLB / GDB / OBJ model with photo textures) it copies the real picture under
+  the click, a 1 m piece seen straight on; on a photo on a wall (Facade from photos) a detail photo whole (a real
+  door or window: it then fits each part it paints) or a piece of the wall photo (design_materials.py).
 * **Roofs from the map** (Tools menu, Materials panel, the MAPROOFS command): every roof (the selected buildings,
   else all) gets the photo in one go, and the map is laid on the ground under the site. One undo step.
 
@@ -22,6 +25,7 @@ import numpy as np
 from PySide6 import QtWidgets
 from PySide6.QtCore import Qt
 
+from .. import design_materials as dm
 from .. import mapphoto
 from ..geo import GeoFrame, LocationError
 from . import store
@@ -273,17 +277,15 @@ class MapPaintTools:
             elif m.color is not None:
                 name = self._set_colour_material(m.color)
             else:
-                part = next((p for p in m.parts if p.image is not None), None)
-                if part is not None:
-                    name = self._set_material(m.name, np.asarray(part.image))
-                else:
-                    part = next((p for p in m.parts if p.color is not None), None)
-                    name = self._set_colour_material(part.color if part is not None else (200, 200, 200))
+                name = self._sample_model_part(m, hit)
         elif hit.get("bid") is not None:
             nz = hit["normal"][2]
             kind = "roof" if nz > 0.5 else ("floor" if nz < -0.5 else "walls")
             tex = prj.building_textures.get(int(hit["bid"]), {}).get(kind) or prj.textures.get(kind)
-            if tex is None:
+            name = self._sample_photo(hit)  # a photo stuck on the wall is what shows there: take that
+            if name is not None:
+                pass
+            elif tex is None:
                 code = {v: k for k, v in KIND_NAMES.items()}[kind]
                 name = self._set_colour_material(prj.colors.get(code, (200, 200, 200)))
             elif mapphoto.material_source(tex.name):
@@ -292,18 +294,75 @@ class MapPaintTools:
                 name = self._set_material(tex.name, tile=(tex.tile_w, tex.tile_h))
             else:
                 name = self._set_material(tex.name or "Sampled", np.asarray(tex.image), (tex.tile_w, tex.tile_h))
+        elif hit.get("obj") is not None:  # the opened scan's own textured surface
+            name = self._copy_surface(hit, "the scan")
         if name is None:
             self._hint("Alt+click a wall, roof or model to take its material")
             return False
-        self.statusBar().showMessage(f"Took {name} · click faces to paint with it (Alt+click takes another)")
+        fits = " · it fits each part of a model you click" if self._paint_fits() else ""
+        self.statusBar().showMessage(f"Took {name} · click faces to paint with it{fits} (Alt+click takes another)")
         return True
 
-    def _set_material(self, name: str, image=None, tile=None) -> str:
-        """Make *name* the Paint Bucket's material: a preset or map material by name, else the picture *image*."""
+    def _sample_model_part(self, m, hit) -> str:
+        """Sample Paint on a model: the clicked part's own material (a design's timber, glass ...), else the real
+        picture under the click (a photo-textured model), else the part's colour."""
+        k = hit.get("part")
+        if k is not None and 0 <= k < len(m.parts):
+            part = m.parts[k]
+        else:
+            part = next((p for p in m.parts if p.image is not None), m.parts[0] if m.parts else None)
+        if part is None:
+            return self._set_colour_material((200, 200, 200))
+        if part.image is not None:
+            made = dm.made_here(part.image)
+            if made is not None:
+                return self._set_material(made[0], part.image, made[1])
+            name = self._copy_surface(hit, m.name)
+            if name is not None:
+                return name
+            return self._set_material(m.name, np.asarray(part.image))
+        return self._set_colour_material(part.color if part.color is not None else (200, 200, 200))
+
+    def _copy_surface(self, hit, label: str):
+        """Copy the real picture under the click off a textured surface (a 1 m piece, seen straight on)."""
+        obj = hit.get("obj")
+        if obj is None or obj.image is None or obj.uv is None or hit.get("cell") is None:
+            return None
+        got = dm.copy_texture(obj.vertices, obj.faces, obj.uv, obj.image, hit["cell"], hit["pos"], hit["normal"])
+        if got is None:
+            return None
+        img, size = got
+        return self._set_material(f"Copied from {label}", img, (size, size))
+
+    def _sample_photo(self, hit):
+        """Sample Paint on a photo stuck on a wall (Facade from photos): a detail photo (a real door, window,
+        sign) whole, else a 1 m piece of the wall photo round the click. None if there is no photo there."""
+        if not self.project.stickers:
+            return None
+        found = dm.sticker_at(self.project, hit["pos"], hit["normal"], hit.get("bid"))
+        if found is None:
+            return None
+        st, a, b = found
+        img, tile, whole = dm.sticker_picture(st, a, b)
+        label = st.name or "the photo"
+        return self._set_material(f"Photo of {label}" if whole else f"Copied from {label}", img, tile, fit=whole)
+
+    def _paint_fits(self) -> bool:
+        """Is the Paint Bucket's material a whole photo that fits each part of a model (not a tiled texture)?"""
+        custom = getattr(self, "_custom_texture", None)
+        fit = getattr(self, "_fit_image", None)
+        return (custom is not None and fit is not None and custom[1] is fit
+                and self.t_source.currentIndex() == self.t_source.count() - 1)
+
+    def _set_material(self, name: str, image=None, tile=None, fit: bool = False) -> str:
+        """Make *name* the Paint Bucket's material: a preset or map material by name, else the picture *image*
+        (*fit*: a whole photo, stretched over each part of a model it paints)."""
+        self._fit_image = None
         if image is None and self.t_source.findText(name) >= 0:
             self.t_source.setCurrentIndex(self.t_source.findText(name))
         else:
             self._custom_texture = (name, np.asarray(image))
+            self._fit_image = self._custom_texture[1] if fit else None
             self.t_source.blockSignals(True)  # "Custom image…" without asking for a file
             self.t_source.setCurrentIndex(self.t_source.count() - 1)
             self.t_source.blockSignals(False)

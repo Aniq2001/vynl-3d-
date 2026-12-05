@@ -428,6 +428,7 @@ class FacadeDialog(QtWidgets.QDialog):
         for w in self.walls:
             self.wall_box.addItem(f"{w.name} · {w.length:.1f} × {w.height:.1f} m", w.index)
         self.wall_box.currentIndexChanged.connect(self._wall_chosen)
+        self.wall_box.setSizeAdjustPolicy(QtWidgets.QComboBox.AdjustToContents)
         self.mode_buttons = {}
         modes = QtWidgets.QVBoxLayout()
         modes.setSpacing(2)
@@ -448,6 +449,7 @@ class FacadeDialog(QtWidgets.QDialog):
         where.addLayout(modes, 2, 0, 1, 2)
         where.addWidget(self.replace_box, 3, 0, 1, 2)
         where.addWidget(self.wall_note, 4, 0, 1, 2)
+        where.setColumnStretch(2, 1)  # the wall box stays as wide as its words
 
         self.buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Cancel)
         self.ok_btn = self.buttons.addButton("Put on the wall", QtWidgets.QDialogButtonBox.AcceptRole)

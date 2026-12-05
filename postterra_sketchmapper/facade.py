@@ -242,7 +242,56 @@ def find_corners(image) -> np.ndarray:
     if not _convex(quad) or _area(quad) < 0.12 * w0 * h0 or min(
             np.hypot(*(quad[i] - quad[(i + 1) % 4])) for i in range(4)) < 0.1 * min(w0, h0):
         return whole_photo(img)
-    return quad
+    found = [ln is not None for ln in (top, right, bottom, left)]  # edge i runs from corner i to corner i + 1
+    sharp = _sharpen(img, quad, found, reach=int(np.ceil(2.5 / f)))
+    return sharp if _convex(sharp) and _area(sharp) >= 0.12 * w0 * h0 else quad
+
+
+def _sharpen(img: np.ndarray, quad: np.ndarray, found, reach: int) -> np.ndarray:
+    """The corners again, with each found edge fitted to the full-size photo: the small picture puts an edge up to
+    a few pixels off, which shows as a strip of sky or tree along a whole-facade picture."""
+    h, w = img.shape[:2]
+    chans = [img[..., c].astype(np.float32) for c in range(3)]
+
+    def colour(xy):  # bilinear colours at (..., 2) points
+        coords = [xy[..., 1].clip(0, h - 1), xy[..., 0].clip(0, w - 1)]
+        return np.stack([ndimage.map_coordinates(ch, coords, order=1) for ch in chans], axis=-1)
+
+    lines = []  # (point, direction) of each edge
+    offs = np.arange(-reach, reach + 1, dtype=float)
+    for i in range(4):
+        a, b = quad[i], quad[(i + 1) % 4]
+        d = (b - a) / max(float(np.hypot(*(b - a))), 1e-9)
+        if not found[i]:
+            lines.append((a, d))
+            continue
+        n = np.array([-d[1], d[0]])
+        pts = a + np.linspace(0.12, 0.88, 31)[:, None] * (b - a)
+        probe = pts[:, None, :] + offs[None, :, None] * n
+        vals = 0.0
+        for s in (-1.5, 0.0, 1.5):  # the colour change across the edge, averaged over a few pixels along it
+            vals = vals + np.linalg.norm(colour(probe + n + s * d) - colour(probe - n + s * d), axis=-1)
+        best = vals.argmax(axis=1)
+        strong = vals.max(axis=1) > 0.5 * float(np.median(vals.max(axis=1)))
+        if strong.sum() < 6:
+            lines.append((a, d))
+            continue
+        on = pts[strong] + offs[best[strong], None] * n
+        mid = on.mean(axis=0)
+        _u, _s, vt = np.linalg.svd(on - mid)  # the straight line through them
+        lines.append((mid, vt[0] if float(vt[0] @ d) > 0 else -vt[0]))
+    out = []
+    for i in range(4):  # corner i is where edge i - 1 meets edge i
+        (p, u), (q, v) = lines[i - 1], lines[i]
+        den = u[0] * v[1] - u[1] * v[0]
+        if abs(den) < 1e-9:
+            return quad
+        t = ((q[0] - p[0]) * v[1] - (q[1] - p[1]) * v[0]) / den
+        out.append(p + t * u)
+    out = np.array(out)
+    out[:, 0] = out[:, 0].clip(0, w)
+    out[:, 1] = out[:, 1].clip(0, h)
+    return out if np.abs(out - quad).max() <= 2 * reach else quad
 
 
 # ------------------------------------------------------------------------------------------------ 2. straighten

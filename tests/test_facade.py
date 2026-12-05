@@ -52,7 +52,7 @@ def _wall(b, name):
 def test_corners_found_on_a_photo_taken_at_an_angle(photo):
     q = fc.find_corners(photo)
     err = np.hypot(*(q - np.array(fc.SAMPLE_CORNERS)).T)
-    assert err.max() < 0.02 * photo.shape[1], err  # within 2 % of the photo's width
+    assert err.max() < 0.005 * photo.shape[1], err  # within half a percent of the photo's width (8 px)
 
 
 def test_a_photo_without_edges_is_the_whole_facade():
@@ -106,7 +106,7 @@ def test_details_found_from_the_photo_by_themselves(photo):
     assert abs(facade.shape[1] / facade.shape[0] - 1.2) < 0.01
     kinds = [d.kind for d in found]
     assert {k: kinds.count(k) for k in fc.DETAIL_KINDS} == {"window": 10, "door": 1, "sign": 1, "balcony": 1}
-    assert min(_matches(found, _truth(), 0.0)) > 0.6  # the corners are found within ~1 %
+    assert min(_matches(found, _truth(), 0.0)) > 0.75
 
 
 def test_classify_by_size_place_and_colour():

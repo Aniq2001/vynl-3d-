@@ -304,6 +304,7 @@ EXPECTED_COMMANDS = {
     "grid": ("gr",), "select": ("sel",), "circle": ("c", "ci"), "curve": ("cv", "arc"), "shapes": ("shp",), "text": ("tx",), "section": ("sec",),
     "scene": ("scn",), "style": ("sty",), "line": ("ln",), "inset": ("in", "f"), "auto": ("auto3d",),
     "facade": ("fac",), "block": ("blk",), "group": ("grp",), "component": ("comp",), "explode": ("xp",),
+    "maproofs": ("mr", "maproof"),
     "locate": ("loc", "find", "where"), "help": ("?",), "new": (), "open": (), "save": (),
 }
 

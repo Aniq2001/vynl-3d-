@@ -1393,6 +1393,173 @@ def check_designs_from_the_panel(win, files):
     _settle()
 
 
+def check_the_paint_bucket_takes_the_map_photo(win, files):
+    """The Paint Bucket with the Satellite photo material gives a clicked roof the piece of the map's photo under it
+    (in a drawing turned on the map too; a wall click paints the roof); Roofs from the map paints every roof and lays
+    the map on the ground in one undo step; a new roof inside the plate needs no more tiles; Alt+click (Sample Paint)
+    takes a wall's brick and, on the ground plate, the map photo; with no place on Earth it says so."""
+    import io
+
+    import numpy as np
+    from PIL import Image
+    from PySide6 import QtCore
+    from shapely.geometry import box
+
+    from . import mapphoto
+    from .geo import GeoFrame
+
+    class Tiles:  # stands in for the map servers: each tile's colours say where its pixels are on the map
+        def __init__(self):
+            self.keys = []
+
+        def tile(self, key, url, done):
+            self.keys.append(key)
+            _tag, _src, _z, tx, ty = key
+            c, r = np.meshgrid(np.arange(256), np.arange(256))
+            img = np.dstack([(tx * 256 + c) % 256, (ty * 256 + r) % 256, np.full((256, 256), 90)]).astype(np.uint8)
+            buf = io.BytesIO()
+            Image.fromarray(img).save(buf, format="PNG")
+            done(buf.getvalue(), False)
+
+        def get(self, url, done):
+            done(None, True)
+
+        def keep_only(self, keys):
+            return []
+
+        def stop(self):
+            pass
+
+    def gap(a, b):
+        d = abs(float(a) - float(b)) % 256
+        return min(d, 256 - d)
+
+    def roof_shows_the_map(bid, zoom):
+        """Every roof triangle of *bid* shows the map pixel that is under its middle."""
+        frame = GeoFrame(prj.location, prj.offset)
+        seen = 0
+        for obj in prj.model_objects():
+            if not obj.name.startswith("roof") or obj.uv is None or obj.building_ids is None:
+                continue
+            img = np.asarray(obj.image)
+            h, w = img.shape[:2]
+            for fi in np.nonzero(np.asarray(obj.building_ids) == bid)[0]:
+                tri = obj.faces[fi]
+                mid = obj.vertices[tri].mean(axis=0)
+                u, v = obj.uv[tri].mean(axis=0)
+                got = img[h - 1 - int((v % 1.0) * h) % h, int((u % 1.0) * w) % w]
+                lon, lat, _ = frame.lonlat([[mid[0], mid[1], 0.0]])[0]
+                wx, wy = mapphoto.lonlat_to_world(lon, lat, zoom)
+                assert gap(got[0], np.floor(wx)) <= 2.5 and gap(got[1], np.floor(wy)) <= 2.5, \
+                    f"roof #{bid} at {mid[:2]} shows map pixel {got[:2]}, not {np.floor([wx, wy]) % 256}"
+                seen += 1
+        assert seen, f"no roof of building #{bid} has the photo"
+
+    if win.is_presenting:
+        win.leave_present()
+    had = getattr(win, "map_fetcher", None)
+    win.map_fetcher = tiles = Tiles()
+    try:
+        win.new_scene()
+        win.set_view_count(1)
+        prj = win.project
+        a = prj.add_building(box(0, 0, 20, 10), 8.0, base_z=0.0)
+        b = prj.add_building(box(32, 0, 44, 14), 5.0, base_z=0.0)
+        win._after_model_change(select=[])
+        win.reset_view()
+        _settle()
+        ren = win.plotter.renderer
+
+        def pixel_on(p):
+            ren.SetWorldPoint(*map(float, p), 1.0)
+            ren.WorldToDisplay()
+            x, y = ren.GetDisplayPoint()[:2]
+            return win._qt_to_display(QtCore.QPointF(win._display_to_qt(x, y)))
+
+        # the materials: both maps are there, in the list and in the Materials panel
+        for name in ("Satellite photo", "Street map"):
+            assert win.t_source.findText(name) >= 0, f"{name} is not a material"
+        win.open_panel("materials")
+        _settle()
+        names = [win.mat_list.item(i).data(QtCore.Qt.UserRole) for i in range(win.mat_list.count())]
+        assert "Satellite photo" in names and "Street map" in names, names
+        win.choose_material("Satellite photo")
+        assert win.click_mode == "paint" and win.map_material_chosen() == "satellite"
+
+        # no place on Earth yet: it says how to put the design on the map, and nothing changes
+        try:
+            win.paint_roofs_from_map()
+            raise AssertionError("roofs were painted with no place on Earth")
+        except RuntimeError as e:
+            assert "on the map first" in str(e), str(e)
+        assert not prj.building_textures and not tiles.keys
+
+        # placed (turned 20 degrees on the map): a click on a's roof gives it the photo under it, a's roof only
+        prj.set_location(lat=1.5580, lon=110.3440, elevation=12.0, north=20.0)
+        win._map_photos.clear()
+        x, y = pixel_on((14.0, 6.0, 8.0))
+        assert win.click_at(x, y), "the Paint Bucket did not paint the roof with the map photo"
+        assert prj.building_textures[a.id]["roof"].name == "Satellite photo"
+        assert b.id not in prj.building_textures and "walls" not in prj.building_textures[a.id]
+        zoom = tiles.keys[-1][2]
+        assert zoom == 19, f"a small roof should use the finest map (19), not {zoom}"
+        roof_shows_the_map(a.id, zoom)
+        # a click on b's wall paints b's roof (a photo from above shows roofs)
+        north_side = ren.GetActiveCamera().GetPosition()[1] > 7.0  # the walls that face the camera
+        x, y = pixel_on((38.0, 14.0 if north_side else 0.0, 2.5))
+        hit = win._model_hit(x, y)
+        assert hit is not None and hit["bid"] == b.id and abs(hit["normal"][2]) < 0.5, hit
+        assert win.click_at(x, y)
+        assert prj.building_textures[b.id]["roof"].name == "Satellite photo"
+        assert "walls" not in prj.building_textures[b.id]
+        roof_shows_the_map(b.id, tiles.keys[-1][2])
+        win.undo()
+        assert "roof" not in prj.building_textures.get(b.id, {}) and "roof" in prj.building_textures[a.id]
+
+        # Roofs from the map: every roof and the map on the ground, one undo step
+        win.set_map_paint_ground(True)
+        n_models = len(prj.models)
+        win.run_command("maproofs")
+        plate_zoom = tiles.keys[-1][2]
+        plates = [m for m in prj.models if m.source == "map-photo:satellite"]
+        assert len(plates) == 1 and plates[0].layer == mapphoto.PLATE_LAYER, [m.source for m in prj.models]
+        assert all(prj.building_textures[i]["roof"].name == "Satellite photo" for i in (a.id, b.id))
+        plate_lo, plate_hi = plates[0].bounds()
+        assert plate_lo[0] <= -24 and plate_hi[0] >= 68 and abs(plate_hi[2] - (-0.03)) < 1e-6, (plate_lo, plate_hi)
+        roof_shows_the_map(b.id, tiles.keys[-1][2])
+        win.undo()
+        assert len(prj.models) == n_models and "roof" not in prj.building_textures.get(b.id, {})
+        win.redo()
+        assert len([m for m in prj.models if m.source == "map-photo:satellite"]) == 1
+
+        # a new building inside the plate: its roof comes from the plate, no more tiles
+        c = prj.add_building(box(6, 20, 16, 28), 4.0, base_z=0.0)
+        win._after_model_change(select=[])
+        _settle()
+        win._map_photos.clear()  # as after opening the project again: only the plate has the photo
+        asked = len(tiles.keys)
+        x, y = pixel_on((11.0, 24.0, 4.0))
+        assert win.click_at(x, y)
+        assert prj.building_textures[c.id]["roof"].name == "Satellite photo" and len(tiles.keys) == asked
+        roof_shows_the_map(c.id, plate_zoom)
+
+        # Sample Paint (Alt+click): a brick wall gives Brick, the ground plate gives the map photo
+        win.choose_material("Brick")
+        x, y = pixel_on((10.0, 10.0 if north_side else 0.0, 4.0))
+        assert win.click_at(x, y) and prj.building_textures[a.id]["walls"].name == "Brick"
+        win.choose_material("Concrete")
+        assert win.sample_at(x, y) and win.t_source.currentText() == "Brick" and win.click_mode == "paint"
+        x, y = pixel_on((26.0, 34.0 if north_side else -15.0, -0.03))
+        hit = win._model_hit(x, y)
+        assert hit is not None and hit.get("mid") == plates[0].id, hit
+        assert win.sample_at(x, y) and win.map_material_chosen() == "satellite"
+        win.open_panel("materials", toggle=True)
+        _settle()
+    finally:
+        win.map_fetcher = had
+        win.set_mode("select")
+
+
 CHECKS = (
     check_sticker_edits_redraw_the_plan_chip_and_wall_bar,
     check_opening_a_file_forgets_the_chosen_wall,
@@ -1417,6 +1584,7 @@ CHECKS = (
     check_khubaib_says_hi_in_a_new_design,
     check_the_camera_and_keys_work_like_sketchup,
     check_designs_from_the_panel,
+    check_the_paint_bucket_takes_the_map_photo,
 )
 
 

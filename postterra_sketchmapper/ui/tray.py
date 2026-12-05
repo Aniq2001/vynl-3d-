@@ -96,7 +96,11 @@ INSTRUCTOR = {  # tool -> (what it does, steps, keys)
                 ["Display panel: show or hide the cut"]),
     "paint": ("Paint faces with a material.", ["Pick a material in the Materials panel.",
                                                "Click a wall or roof: that building's walls or roof take it.",
-                                               "Click a group: the whole group takes it."], []),
+                                               "Click a group: the whole group takes it.",
+                                               "Satellite photo / Street map: a roof takes the map's picture of "
+                                               "its place (the design must be on the map)."],
+              ["Alt+click: take the material of what you click (Sample Paint)",
+               "Roofs from the map (Materials panel): every roof at once"]),
     "place": ("Place a sticker on a wall or roof.", ["Pick a sticker in the library.", "Click where it goes."], []),
     "move": ("Move a sticker.", ["Drag a sticker along the walls.", "Or click where the selected sticker goes."],
              []),
@@ -762,6 +766,7 @@ class TrayPanels:
             it = QtWidgets.QListWidgetItem(thumb_icon(img, 56), name)
             it.setData(Qt.UserRole, name)
             self.mat_list.addItem(it)
+        self._map_material_items(self.mat_list)  # Satellite photo, Street map
         self.mat_list.itemClicked.connect(lambda it: self.choose_material(it.data(Qt.UserRole)))
         lay.addWidget(self.mat_list)
         row = QtWidgets.QHBoxLayout()
@@ -784,10 +789,12 @@ class TrayPanels:
         f.addRow("Tile width", self.mat_w)
         f.addRow("Tile height", self.mat_h)
         lay.addLayout(f)
-        self.mat_note = QtWidgets.QLabel("Pick a material: the Paint tool (B) comes on. Click a wall or roof.")
+        self.mat_note = QtWidgets.QLabel("Pick a material: the Paint tool (B) comes on. Click a wall or roof. "
+                                         "Alt+click takes a face's material.")
         self.mat_note.setWordWrap(True)
         self.mat_note.setProperty("muted", True)
         lay.addWidget(self.mat_note)
+        self._map_paint_card(lay)  # Roofs from the map
 
     def choose_material(self, name):
         """Use this preset material and switch to the Paint tool, as clicking a material does in SketchUp."""

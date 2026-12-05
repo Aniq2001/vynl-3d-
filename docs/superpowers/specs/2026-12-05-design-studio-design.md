@@ -80,7 +80,7 @@ they like and keep that. They should also be able to pick from ready-made themes
    - rail icon size (small / normal / large);
    - tool names under the icons on/off.
 
-   `.ptdesign` files carry the look only.
+   `.pttheme` files carry the look only.
 2. **Preset themes**, ready to pick and locked against change. The first change to a preset makes a copy in *My
    designs* automatically, e.g. "Christmas (my copy)". The presets:
 
@@ -124,7 +124,7 @@ they like and keep that. They should also be able to pick from ready-made themes
 5. **Saved and shared**:
    - Own designs are kept as JSON files in `app_data_dir()/designs/`.
    - The chosen design's name is kept in settings, and the app starts with it.
-   - Export / Import uses a single `.ptdesign` file (JSON) to pass a design to another PC. Import ignores unknown keys,
+   - Export / Import uses a single `.pttheme` file (JSON) to pass a design to another PC. Import ignores unknown keys,
      clamps values into range, and refuses a file that isn't a design, with a plain message.
 
 ## 4. Non-goals

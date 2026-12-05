@@ -253,3 +253,71 @@ def test_the_sun_follows_a_location_set_by_the_scan_itself(host):
     host.sun_lat.setValue(10.0)  # the user's own choice stays until the place changes again
     host._refresh_location_label()
     assert host.sun_lat.value() == 10.0
+
+
+# ---------------------------------------------------------------- a file that knows (or half knows) its place
+def _scan_with_real_coordinates(host):
+    host.project.offset = np.array([424000.0, 172200.0, 0.0])  # UTM 49N numbers, Kuching
+    host.project.add_building(box(-10, -10, 10, 10), 12.0)
+
+
+def test_what_a_file_said_about_its_place_goes_to_the_log_once(host):
+    host._map_export_card()
+    host.project.location = Location(epsg=32649)
+    host.project.location_note = "Placed on the map from the file: EPSG:32649 (site.prj)."
+    host._refresh_location_label()
+    assert host.cmd_bar.lines.count("Placed on the map from the file: EPSG:32649 (site.prj).") == 1
+    host._refresh_location_label()
+    assert len([t for t in host.cmd_bar.lines if "Placed on the map" in t]) == 1 and not host.project.location_note
+
+
+def test_real_world_coordinates_with_no_system_are_shown_on_the_map_with_the_systems_that_fit(host):
+    _scan_with_real_coordinates(host)
+    store.settings().setValue("map/last_place", "1.55,110.34")  # where the user worked before
+    host.project.location_guess = {"what": "site.obj"}
+    host._map_export_card()  # synchronous: says so, but opens no window by itself
+    assert any(t.startswith("site.obj has real-world coordinates") for t in host.cmd_bar.lines)
+    assert host.project.location_guess is None and not host.project.location.is_set
+    dlg = host._confirm_location_guess()  # what the window opens a moment later
+    try:
+        assert not dlg.banner.isHidden() and not dlg.guesses.isHidden()
+        assert dlg.guesses.itemData(0) == 32649 and "WGS 84 / UTM zone 49N" in dlg.guesses.itemText(0)
+        assert dlg.by_epsg.isChecked() and dlg.epsg.text() == "32649" and not dlg.map.movable
+        lat0, lat1, lon0, lon1 = dlg.map.design_box()
+        assert (lat0, lon0) == pytest.approx((1.5576, 110.3157), abs=0.001)  # shown at that place, to check
+        other = dlg.guesses.findData(29849)  # Timbalai 1948 / UTM 49N: a few hundred metres off
+        assert other > 0
+        dlg.guesses.setCurrentIndex(other)
+        assert dlg.epsg.text() == "29849"
+        dlg.guesses.setCurrentIndex(0)
+        host.apply_location_dialog(dlg)  # OK keeps it
+        assert host.project.location == Location(epsg=32649) and not host.errors
+        lat, lon = (float(v) for v in store.settings().value("map/last_place").split(","))
+        assert (lat, lon) == pytest.approx((1.5577, 110.3158), abs=0.001)
+    finally:
+        dlg.done(0)
+
+
+def test_with_no_hint_the_user_finds_the_place_then_the_systems_used_there(host):
+    _scan_with_real_coordinates(host)
+    dlg = host._confirm_location_guess()
+    try:
+        assert not dlg.banner.isHidden() and dlg.guesses.isHidden() and "Find the system here" in dlg.banner_text.text()
+        dlg.map.center_on(1.56, 110.34, 12)  # as after searching for "Kuching"
+        dlg.find_system.click()
+        assert dlg.guesses.itemData(0) == 32649 and dlg.epsg.text() == "32649"
+        dlg.map.center_on(51.5, -0.12, 12)  # somewhere the numbers don't fit
+        dlg.find_system.click()
+        assert all(dlg.guesses.itemData(i) != 32649 for i in range(dlg.guesses.count()))
+    finally:
+        dlg.done(0)
+
+
+def test_a_design_that_names_its_system_shows_no_banner(host):
+    _scan_with_real_coordinates(host)
+    host.project.set_location(epsg=32649)
+    dlg = host.location_dialog()
+    assert dlg.banner.isHidden()
+    host.project.offset = np.zeros(3)  # a drawn design
+    host.project.location = Location()
+    assert host.location_dialog().banner.isHidden()

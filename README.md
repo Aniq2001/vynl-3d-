@@ -94,8 +94,10 @@ and a **Next: … →** button; ☰ **Workflow** (or **Alt+1 … Alt+4**) goes s
 |---|---|---|
 | **Select** | Esc | Click a building, model or sticker (Ctrl+click adds more). A selected sticker gets handles to resize and turn it. Esc also cancels a drawing or a command. |
 | **Rectangle** | R | Click two corners on the ground, or type them: `0,0` then `@12,8`. Started on a building's face (a roof, a wall) it draws on that face instead: click the opposite corner or type `width,height`; the rectangle becomes a face of its own. |
-| **Polygon** | L | Click or type the corners (`@10<90` = 10 m at 90°); click the first corner or press Enter to finish. |
+| **Polygon** | L | Click or type the corners (`@10<90` = 10 m at 90°); click the first corner or press Enter to finish. Press **A** and the next side is **curved**: an arc that carries on smoothly from the side before (the first side becomes a half circle); **L** makes the sides straight again (typing `a` / `l` in the command line does the same, as in AutoCAD's PLINE). |
 | **Circle** | C | Click the centre, then click or type the radius: a round building of the New height, drawn with *Circle sides* straight sides (Drawing section). |
+| **Curve** | A | Press on a wall (or near a roof edge) and drag out or in: the wall bends into an arc. Type the exact bulge after the drag (`2`, or `-1.5` to bend it in); the status bar shows the arc's radius. The building keeps its colours and textures, and a bend so deep that walls would cross is refused. Works on plain blocks (a shaped roof first needs *Make block*). |
+| **Shapes** | | Opens the **Shapes** panel (below): ready building shapes to drop in, like Canva's shapes. |
 | **Line** | D | Click an edge of a face, then another edge of the same face: the line splits the face in two (corners and edge middles snap). |
 | **Offset** | F | Click a face, move inwards and click, or type the distance: a copy of the face's outline inside it (a parapet, a frame, a roof light). |
 | **Push/Pull** | U | Drag a roof up/down to change the height, or a wall out/in. On a shaped building (one with its own faces) it pushes or pulls the face you grab: the faces at right angles to it stretch, the others get new side faces; type the distance after the drag to make it exact. |
@@ -152,6 +154,7 @@ and press Enter.
 | HEIGHT | H | give the selected buildings an exact height |
 | ERASE | E | delete the selection |
 | CIRCLE / TEXT / SECTION | C / TX / SEC | draw a round building (centre, radius) / add a label / cut the model at a point and direction |
+| CURVE / SHAPES | CV, ARC / SHP | the Curve tool (bend a wall) / open the Shapes panel |
 | SCENE / STYLE | SCN / STY | add, go to or step through scenes / pick a face style |
 | DISTANCE / AREA | DI / AA | measure between two points / inside clicked corners |
 | RECTANGLE / POLYGON / PUSHPULL / PAINT / STICKER | REC / POL / PP / B / ST | switch to that tool |
@@ -229,6 +232,7 @@ folds it away. The card widens by itself when a page needs more room (Components
 | Panel | |
 |---|---|
 | **Entity Info** | what is selected: name, tag, size, locked, hidden; for a component its definition, glue, cut opening, face camera, and Edit / Explode / Make Unique |
+| **Shapes** | 23 ready building shapes in three groups: *Basic* (square, rectangle, rounded box, triangle, pentagon, hexagon, octagon, star, plus), *Round and curved* (circle, oval, pill, half and quarter circle, round front, bowed front, round courtyard) and *Building plans* (L, U, T, H, courtyard, stepped). Click a tile and the shape follows the mouse as an outline of the block (Ctrl+click places more), then click the ground; or drag the tile onto the 3D view. *Size* (across the longer side), *Turn* and *Height* (the same value as New height) are set at the top; a search box finds a shape by name. The new building is selected, ready for Scale, Move, Push/Pull or Curve. Every shape's walls face outwards (courtyards too). |
 | **Components** | every definition in the model with how many copies; *Place a copy* (glued to faces as it is set), *Select instances*, edit name and settings, *Purge unused* |
 | **Instructor** | how to use the current tool |
 | **Model library** | 3D models saved on this PC (Import, Sample, Open folder) and a link that opens 3D Warehouse in the browser |
@@ -238,7 +242,7 @@ folds it away. The card widens by itself when a page needs more room (Components
 | **Shadows** | sun on/off, time, date, latitude, location |
 | **Scenes** | add, go to, update, rename, reorder, delete |
 | **Display** | axes, ground, edges, points, section cut and plane, rail labels, animations, show everything hidden |
-| **Soften / Smooth** | the angle under which edges are softened, and smooth shading |
+| **Soften / Smooth** | the angle under which edges are softened, and smooth shading; the short sides of a curved wall meet at less than it, so a curve gets no corner line at every side and one size label (*curve 15.15 m*) |
 | **Model Info** | name, description, units, location, statistics, purge unused |
 
 ## Scene and properties (right panel)
@@ -411,9 +415,9 @@ without Rust installed. Set `POSTTERRA_NO_RUST=1` to compare with the NumPy vers
 Code (in the `postterra_sketchmapper` package): `cad.py` (typed coordinates, commands, object snaps) ·
 `project.py` (scene, models, layers, undo, save/open) · `loaders.py` / `export.py` (3D model formats) ·
 `skp_native.py` (SketchUp 2021+ reader) · `outlines.py` (building blocks) · `solid.py` (buildings made of faces: push/pull, draw on, split, offset) ·
-`automodel.py` (scan → 3D model) · `modeling.py` (push/pull, picking, sun) · `texturing.py` (stickers, tiling) ·
+`automodel.py` (scan → 3D model) · `modeling.py` (push/pull, arcs and bent walls, ready shapes, picking, sun) · `texturing.py` (stickers, tiling) ·
 `handles.py` (sticker handles) · `gui.py` + `ui/` (the window; `ui/cadtools.py` is the command line, snaps, models
 and layers; `ui/facetools.py` the face tools and Auto 3D model; `ui/menupanel.py` the ☰ menu panel;
-`ui/floatpanel.py` the glass cards over the view; `ui/glass.py` the frosted and liquid glass) · `launcher.py`
+`ui/floatpanel.py` the glass cards over the view; `ui/shapes.py` the Shapes panel; `ui/glass.py` the frosted and liquid glass) · `launcher.py`
 + `launcher.html` (the launcher page) · `tools/autosync.py` (GitHub auto-sync; extra GitHub
 copies: `git config --add autosync.mirror <remote>`).

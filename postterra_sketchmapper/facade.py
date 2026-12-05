@@ -163,10 +163,11 @@ def _line_candidates(strength: np.ndarray, max_slope: float = 0.3, slopes: int =
         sc = float(score[i, b])
         if sc < 0.2:
             break
-        x0 = float(b - pad)
-        if any(abs(x0 - f[2]) < max(3.0, 0.03 * w) for f in found):
+        x0, k = float(b - pad), float(ks[i])
+        tol = max(3.0, 0.03 * w)
+        if any(abs(x0 - f[2]) < tol and abs(k - f[1]) * h / 2 < tol for f in found):  # the same line again
             continue
-        found.append((sc, float(ks[i]), x0))
+        found.append((sc, k, x0))
         if len(found) >= 16:
             break
     return found
@@ -216,12 +217,13 @@ def find_corners(image) -> np.ndarray:
     f = min(1.0, 360.0 / max(h0, w0))
     w, h = max(8, round(w0 * f)), max(8, round(h0 * f))
     small = np.asarray(Image.fromarray(img).resize((w, h), Image.Resampling.BILINEAR), float) / 255.0
-    gray = ndimage.gaussian_filter(small.mean(axis=2), 1.0)
-    gx, gy = ndimage.sobel(gray, axis=1), ndimage.sobel(gray, axis=0)
+    small = ndimage.gaussian_filter(small, (1.0, 1.0, 0))
+    gx = np.sqrt((ndimage.sobel(small, axis=1) ** 2).sum(axis=2))  # colour edges: a cream wall on a pale sky
+    gy = np.sqrt((ndimage.sobel(small, axis=0) ** 2).sum(axis=2))  # is as grey as the sky, not as coloured
     mag = np.hypot(gx, gy)
-    strong = mag > max(float(np.percentile(mag, 85)), 0.12 * float(mag.max()), 1e-6)
-    upright = strong & (np.abs(gx) > np.abs(gy))
-    level = strong & (np.abs(gy) > np.abs(gx))
+    strong = mag > max(float(np.percentile(mag, 80)), 0.08 * float(mag.max()), 1e-6)
+    upright = strong & (gx > gy)
+    level = strong & (gy > gx)
 
     verts = _line_candidates(upright.astype(float))
     horis = _line_candidates(level.T.astype(float))  # in the turned picture a level line runs "down"
@@ -570,10 +572,9 @@ def sample_photo() -> np.ndarray:
     W, H = 1600, 1200
     sky = np.linspace(0, 1, H)[:, None, None]
     photo = (np.array([120, 170, 225]) * (1 - sky) + np.array([200, 222, 240]) * sky) * np.ones((H, W, 3))
-    road = np.zeros((H, W), bool)
-    road[1035:] = True
-    photo[road] = (96, 98, 102)
     yy, xx = np.mgrid[0:H, 0:W]
+    (x0, y0), (x1, y1) = SAMPLE_CORNERS[3], SAMPLE_CORNERS[2]
+    photo[yy > y0 + (xx - x0) * (y1 - y0) / (x1 - x0) - 4] = (96, 98, 102)  # the road meets the facade's foot
     for cx, cy, r in ((120, 760, 230), (1520, 700, 210)):  # trees on either side
         photo[(xx - cx) ** 2 + ((yy - cy) * 1.2) ** 2 < r * r] = (64, 112, 58)
     q = np.array(SAMPLE_CORNERS)

@@ -2196,7 +2196,9 @@ class MainWindow(ComponentTools, TrayPanels, SketchTools, CadTools, MapTools, Fa
         actor = self.plotter.add_mesh(mesh, texture=make_texture(st.image, False), color="white",
                                       opacity=st.opacity, pickable=True, name=f"sticker_{key}",
                                       reset_camera=False, ambient=0.3, diffuse=0.8, smooth_shading=False)
-        actor.mapper.SetRelativeCoincidentTopologyPolygonOffsetParameters(-2.0, -8.0)
+        # a facade picture (backdrop) sits a little behind the other stickers on its wall, so they show on top
+        actor.mapper.SetRelativeCoincidentTopologyPolygonOffsetParameters(
+            *((-1.0, -4.0) if getattr(st, "backdrop", False) else (-2.0, -8.0)))
         self.sticker_actors[key] = actor
         if st is self.current_sticker():
             self.render_handles(render=False)

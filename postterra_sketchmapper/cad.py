@@ -408,6 +408,10 @@ COMMANDS: tuple[CommandSpec, ...] = (
     _cmd("group", "grp", "Group the selection (a box asks for the group's name)."),
     _cmd("component", "comp", "Make a component from the selection (the Create Component box)."),
     _cmd("explode", "xp", "Take the selected groups or components apart."),
+    _cmd("maproofs", "mr maproof", "Paint the roofs (the selected buildings, else all) with the map's "
+                                            "satellite photo of their place and lay the map on the ground, in one "
+                                            "undo step. The design must be on the map (LOCATE) first.",
+         "Roofs from the map"),
     _cmd("locate", "loc find where", "Find where the design is on the map: LOCATE alone guesses it from the model's "
                                      "and file's names (or shows where the file put it, with the street address); "
                                      "LOCATE and a building, road or place name finds that place.", "Find location"),

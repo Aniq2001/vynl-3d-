@@ -115,7 +115,7 @@ and a **Next: … →** button; ☰ **Workflow** (or **Alt+1 … Alt+4**) goes s
 | **Measure** | T | Click two points for the distance (Show ▾ → *Clear measurements*). |
 | **Text** | X | Click a wall, roof or the ground and type a label; it stays in the project. |
 | **Section** | Y | Click a wall or roof to cut the model open there (the cut faces into the building); drag to move the cut. ☰ View → *Section plane* shows or hides the cut and the plane, or removes it. |
-| **Paint** | B | Click a wall or roof (that building gets the material), or a model (it takes the material's colour). |
+| **Paint** | B | Click a wall or roof (that building gets the material), or a model (it takes the material's colour). **Alt+click** takes the material of what you click (SketchUp's Sample Paint). With the **Satellite photo** or **Street map** material a roof takes the map's picture of its place (see *Roofs from the map*). |
 | **Place sticker** | D | Click a wall or roof to place the sticker chosen in the library. |
 | **Move sticker** | J | Drag a sticker along the walls, or click where the selected sticker should go. |
 | **Sun** | | At the bottom of the rail: sunlight and shadows, with date, time and latitude in the right panel. |
@@ -268,7 +268,7 @@ folds it away. The card widens by itself when a page needs more room (Components
 | **Components** | every definition in the model with how many copies; *Place a copy* (glued to faces as it is set), *Select instances*, edit name and settings, *Purge unused* |
 | **Instructor** | how to use the current tool |
 | **Model library** | 3D models saved on this PC (Import, Sample, Open folder) and a link that opens 3D Warehouse in the browser |
-| **Materials** | colour and texture swatches; picking one switches to Paint |
+| **Materials** | colour and texture swatches, and the two map materials (Satellite photo, Street map); picking one switches to Paint. *Roofs from the map* paints every roof from the map in one click |
 | **Styles** | face style, edges, dark background |
 | **Tags** | the layers list (moved here from the Buildings page; a *Tags (layers)…* button is left there) |
 | **Shadows** | sun on/off, time, date, latitude, location |
@@ -437,6 +437,32 @@ map in **Location on Earth…** (an export asks for it only when there is none y
 * Real-world coordinates with no system named: the name's place is where the systems that fit are looked for.
 * The searches and street address go to OpenStreetMap only when you press the button or type the command.
 
+### Roofs from the map (Paint Bucket)
+
+Once the design is on the map, its roofs can wear the map's picture of the place: the **Satellite photo** (Esri World
+Imagery) or the **Street map** (OpenStreetMap). The picture stays where it is on Earth and each roof shows the piece of
+it that lies under it, seen from straight above (SketchUp's projected texture), so the roofs line up with the photo
+around them, in a drawing turned on the map too.
+
+* **Paint Bucket**: pick *Satellite photo* or *Street map* in the Materials panel (or the Surface material list) and
+  click a building: its roof takes the photo under it. A click on a wall paints the roof too (a photo from above
+  shows no walls), and a group takes it on every roof. Ctrl+Z takes it back.
+* **Alt+click** (Sample Paint, as in SketchUp) takes the material of what you click: a wall's brick, a roof's
+  picture, a model's colour. Alt+click the map on the ground to take the map photo, then click roofs.
+* **Roofs from the map** (Materials panel → *Paint roofs*, ☰ Tools → *Roofs from the map*, or type `MAPROOFS`,
+  `MR`) does it all at once: every roof (the selected buildings, else all) gets the photo, and with *Lay the map on
+  the ground too* a flat picture of the map is laid under the site (25 m round it, on its own *Map photo* layer, just
+  under the lowest floor), like SketchUp's Add Location snapshot. One undo step; doing it again replaces the old map.
+* **Smart about the tiles**: the most detailed map zoom (to 19, about 0.3 m a pixel) whose tiles over the site
+  number at most 160, so a big site takes a less detailed zoom instead of thousands of tiles. Tiles come through the
+  map's disk cache (a place seen once works offline) and only when you ask. The photo fetched last is kept, and the
+  ground plate keeps it in the project, so more roofs inside it (also after opening the project again) need no
+  internet. A roof outside it fetches its own piece. Where the map has too little (offline, or no pictures there),
+  it says so and changes nothing.
+* The roof pictures are saved in the project and go out with the exports like any material. The map's credit
+  (*Powered by Esri*, or *© OpenStreetMap contributors*) is shown in the status bar and command log: keep it with
+  pictures you publish, and check the map's terms before using its pictures in work you sell.
+
 **Files that know their place are put on the map by themselves.** When a scan, model or drawing is opened or imported,
 the app looks for where it is on Earth, and the status bar and command log say what it found and where that is (for
 example *Placed on the map from site.prj beside it: EPSG:32649 (WGS 84 / UTM zone 49N) · 1.5579° N, 110.3469° E*):
@@ -601,7 +627,9 @@ without Rust installed. Set `POSTTERRA_NO_RUST=1` to compare with the NumPy vers
 Code (in the `postterra_sketchmapper` package): `cad.py` (typed coordinates, commands, object snaps) ·
 `project.py` (scene, models, layers, undo, save/open) · `loaders.py` / `export.py` (3D model formats) ·
 `skp_native.py` (SketchUp 2021+ reader) · `outlines.py` (building blocks) · `solid.py` (buildings made of faces: push/pull, draw on, split, offset) ·
-`gis_export.py` / `gdb_import.py` (File Geodatabases out / in; `gdb_textures.py` reads their MultiPatch pictures) · `automodel.py` (scan → 3D model) · `modeling.py` (push/pull, arcs and bent walls, ready shapes, picking, sun) · `texturing.py` (stickers, tiling) ·
+`gis_export.py` / `gdb_import.py` (File Geodatabases out / in; `gdb_textures.py` reads their MultiPatch pictures) ·
+`mapphoto.py` (the map's photo cut to each roof, and the ground plate; `ui/mappaint.py` fetches the tiles and is the
+Paint Bucket's map materials, Sample Paint and Roofs from the map) · `automodel.py` (scan → 3D model) · `modeling.py` (push/pull, arcs and bent walls, ready shapes, picking, sun) · `texturing.py` (stickers, tiling) ·
 `handles.py` (sticker handles) · `gui.py` + `ui/` (the window; `ui/cadtools.py` is the command line, snaps, models
 and layers; `ui/facetools.py` the face tools and Auto 3D model; `ui/menupanel.py` the ☰ menu panel;
 `ui/floatpanel.py` the glass cards over the view; `ui/shapes.py` the Shapes panel; `ui/navigation.py` the wheel zoom, orbit, pan and SketchUp's camera keys; `ui/glass.py` the frosted and liquid glass;

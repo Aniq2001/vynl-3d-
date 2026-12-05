@@ -136,7 +136,9 @@ TOOLS = [
     ("tape", "Measure", "T", "Click two points to measure the distance between them"),
     ("text", "Text", "X", "Click a wall, roof or the ground, then type the label"),
     ("section", "Section", "Y", "Click a wall or roof to cut the model open there · drag to move the cut"),
-    ("paint", "Paint", "B", "Click a wall or roof to give that building the material set under Surface material"),
+    ("paint", "Paint", "B", "Click a wall or roof to give that building the material set under Surface material "
+                            "· Alt+click takes a face's material (Sample Paint) · Satellite photo: a roof takes the "
+                            "map's photo of its place"),
     ("place", "Place sticker", "D", "Click on a wall or roof to place the selected sticker · drag to orbit"),
     ("move", "Move sticker", "J", "Drag a sticker along the walls · or click where the selected sticker should go"),
 ]
@@ -506,6 +508,7 @@ class MainWindow(ComponentTools, NavigationTools, TrayPanels, SketchTools, CadTo
         self._init_faces()
         self._init_components()
         self._init_navigation()  # the wheel, middle button and SketchUp's camera keys
+        self._init_map_paint()  # the Paint Bucket's map materials and Roofs from the map
         self._init_tray()
         self._init_panel_layout()
         self.set_theme(self.theme_name)
@@ -1291,7 +1294,7 @@ class MainWindow(ComponentTools, NavigationTools, TrayPanels, SketchTools, CadTo
         self.t_target.addItem("Roof", "roof")
         self.t_target.addItem("Walls + roof", "all")
         self.t_source = QtWidgets.QComboBox()
-        self.t_source.addItems(PRESETS + ["Custom image…"])
+        self.t_source.addItems(PRESETS + list(MAP_MATERIALS) + ["Custom image…"])
         self.t_source.currentIndexChanged.connect(self._texture_source_changed)
         self.t_w = spin(0.1, 100, 3.0, 0.1, 2, " m", "Real-world width of one repeat of the image.")
         self.t_h = spin(0.1, 100, 3.0, 0.1, 2, " m", "Real-world height of one repeat of the image.")
@@ -1522,6 +1525,8 @@ class MainWindow(ComponentTools, NavigationTools, TrayPanels, SketchTools, CadTo
             m.addAction(self.tool_actions[mode])
         m.addSeparator()
         m.addAction("Auto 3D model from the scan", lambda: self.auto_model())
+        m.addAction("Roofs from the map (each roof takes the map's photo of its place)",
+                    lambda: self.paint_roofs_from_map())
         m.addAction("Facade from photos… (the real design onto a wall)", lambda: self.open_facade_dialog())
         m.addAction("Add Khubaib (a 1.77 m person, for scale)", lambda: self.add_khubaib())
         m.addAction("Designs… (ready buildings, stairs, doors, windows, balconies, roofs, walls, trees)",
@@ -3991,10 +3996,18 @@ class MainWindow(ComponentTools, NavigationTools, TrayPanels, SketchTools, CadTo
         name = self.t_source.currentText()
         if name in PRESETS:
             return name, preset_texture(name)[0]
+        if name in MAP_MATERIALS:
+            from .mapphoto import thumbnail
+
+            return name, thumbnail(MAP_MATERIALS[name])
         return self._custom_texture
 
     def _paint_click(self, x, y):
+        if self._alt_held():  # SketchUp's Sample Paint: Alt+click takes the face's material
+            return self.sample_at(x, y)
         hit = self._model_hit(x, y)
+        if self.map_material_chosen() is not None:  # the map's photo: the roof takes the piece under it
+            return self._paint_map_click(hit)
         if hit is not None and self.project.groups:
             hb, hm = self._hit_items(hit.get("bid"), hit.get("mid"))
             if len(hb) + len(hm) > 1 or self._group_target(*(("model", hit["mid"]) if hit.get("mid") is not None
@@ -4523,6 +4536,8 @@ class MainWindow(ComponentTools, NavigationTools, TrayPanels, SketchTools, CadTo
             _img, tw, th = preset_texture(name)
             self.t_w.setValue(tw)
             self.t_h.setValue(th)
+        elif name in MAP_MATERIALS:  # no picture to choose: it comes from the map
+            self.set_map_paint_source(MAP_MATERIALS[name])
         elif self.isVisible():
             path, _ = QtWidgets.QFileDialog.getOpenFileName(self, "Texture image", "", IMAGE_FILTER)
             if path:
@@ -4550,6 +4565,12 @@ class MainWindow(ComponentTools, NavigationTools, TrayPanels, SketchTools, CadTo
         if self.project.target_mesh() is None:
             return self.error("Build the 3D model first (Buildings step → Build 3D blocks).")
         name = self.t_source.currentText()
+        if name in MAP_MATERIALS:  # the map's photo goes on the roofs (a photo from above shows no walls)
+            ids = self._material_targets()
+            if ids is not False:
+                self.paint_roofs_from_map(ids if ids is not None else [b.id for b in self.project.buildings],
+                                          MAP_MATERIALS[name], ground=False)
+            return
         if name in PRESETS:
             img = preset_texture(name)[0]
         elif self._custom_texture is not None:
@@ -4663,7 +4684,8 @@ class MainWindow(ComponentTools, NavigationTools, TrayPanels, SketchTools, CadTo
             "   Select (Space): click a building (Ctrl+click for more) or a sticker.\n"
             "   Rectangle (R) / Line (L) / Polygon (Shift+L): click corners on the ground to draw a building.\n"
             "   Push/Pull (P): drag a roof up/down, or a wall in/out.   Move (M) / Rotate (Q) / Scale (S).\n"
-            "   Measure (T): click two points.   Paint (B): click a wall or roof to give it the chosen material.\n"
+            "   Measure (T): click two points.   Paint (B): click a wall or roof to give it the chosen material\n"
+            "   (Alt+click takes a face's material; the Satellite photo material gives a roof the map's photo).\n"
             "   Place sticker (D) / Move sticker (J).   Sun: sunlight and shadows (date, time and latitude on the right).\n"
             "   Snap and New height are on the right while drawing (15° steps when rotating).\n\n"
             "Right: the Scene list (select, tick to hide, double-click to rename, right-click to zoom to / delete),\n"

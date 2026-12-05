@@ -207,8 +207,11 @@ QCheckBox::indicator:indeterminate, QTreeView::indicator:indeterminate { backgro
     border-color: $accent; }
 QCheckBox::indicator:disabled { background: $chip; }
 QTableView, QTableWidget { background: transparent; border: none; gridline-color: $glass_line; }
-QComboBox QAbstractItemView { background: $bg; border: 1px solid $line; selection-background-color: $accent_soft;
-    selection-color: $accent_text; }
+QComboBox QAbstractItemView { background: transparent; border: none; padding: 4px; outline: 0;
+    selection-background-color: $accent_soft; selection-color: $accent_text; }
+QComboBox QAbstractItemView::item { padding: 3px 8px; border-radius: 7px; }
+QComboBox QAbstractItemView::item:selected, QComboBox QAbstractItemView::item:hover { background: $accent_soft;
+    color: $accent_text; }
 QGroupBox { border: 1px solid $glass_edge; border-radius: 12px; margin-top: 14px; padding: 8px 6px 4px 6px;
     background: $glass; }
 QGroupBox::title { subcontrol-origin: margin; left: 10px; padding: 0 4px; color: $text; font-weight: 600; }
@@ -234,7 +237,7 @@ QSlider::sub-page:horizontal { background: qlineargradient(x1:0, y1:0, x2:1, y2:
     border-radius: 2px; }
 QSlider::handle:horizontal { background: #ffffff; border: 1px solid $glass_line; width: 16px; margin: -6px 0;
     border-radius: 8px; }
-QToolTip { background: $bg; color: $text; border: 1px solid $line; padding: 5px 8px; border-radius: 8px; }
+QToolTip { background: transparent; color: $text; border: none; padding: 5px 9px; }
 QScrollBar:vertical { background: transparent; width: 10px; margin: 2px; }
 QScrollBar:horizontal { background: transparent; height: 10px; margin: 2px; }
 QScrollBar::handle:vertical { background: $glass_track; border-radius: 3px; min-height: 24px; }

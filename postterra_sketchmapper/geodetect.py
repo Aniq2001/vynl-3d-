@@ -24,7 +24,6 @@ import math
 import re
 import struct
 from dataclasses import dataclass, field
-from functools import lru_cache
 from pathlib import Path
 
 import numpy as np
@@ -189,47 +188,6 @@ def _on_the_ground(p) -> bool:
     return EARTH_RADII[0] <= float(np.linalg.norm(np.asarray(p, float)[:3])) <= EARTH_RADII[1]
 
 
-@lru_cache(maxsize=256)
-def _earth_file(path: str, _mtime: float) -> bool:
-    doc = gltf_json(path)
-    if not isinstance(doc, dict):
-        return False
-    if _rtc(doc) is not None:
-        return True
-    nodes = doc.get("nodes") or []
-    for n in (nodes.values() if isinstance(nodes, dict) else nodes):  # glTF 1 keeps them by name
-        if not isinstance(n, dict):
-            continue
-        t, m = n.get("translation"), n.get("matrix")
-        vec = t if isinstance(t, list) and len(t) == 3 else (m[12:15] if isinstance(m, list) and len(m) == 16 else None)
-        try:
-            if vec is not None and _on_the_ground(vec):
-                return True
-        except (TypeError, ValueError):
-            continue
-    accessors = doc.get("accessors") or []
-    for a in (accessors.values() if isinstance(accessors, dict) else accessors):
-        lo = a.get("min") if isinstance(a, dict) else None
-        try:
-            if isinstance(lo, list) and len(lo) == 3 and _on_the_ground(lo):
-                return True
-        except (TypeError, ValueError):
-            continue
-    return False
-
-
-def earth_centred_file(path) -> bool:
-    """True for a glTF whose coordinates are Earth-centred (a CESIUM_RTC centre, or EPSG:4978 positions or node
-    translations), as 3D Tiles content and Cesium exports are."""
-    p = Path(str(path))
-    if p.suffix.lower() not in (".gltf", ".glb"):
-        return False
-    try:
-        return _earth_file(str(p), p.stat().st_mtime)
-    except OSError:
-        return False
-
-
 def _enu_rotation(lat: float, lon: float) -> np.ndarray:
     """Rows: east, north and up (the ellipsoid's normal) at (lat, lon), in Earth-centred axes."""
     la, lo = math.radians(lat), math.radians(lon)
@@ -384,6 +342,7 @@ def place_opened(prj, path, data) -> None:
         loc = location_putting(at[:2], earth["lon"], earth["lat"])
         prj.location = Location(lat=loc.lat, lon=loc.lon,
                                 elevation=round(earth["h"] - float(at[2]) + prj.ground_z(), 3))
+        prj.earth_dz = 0.0
         prj.location_note = (f"Placed on the map from {name} ({earth['how']}): {prj.location.describe()} "
                              f"({ELLIPSOID_NOTE})")
         return
@@ -478,6 +437,7 @@ def _place_earth_model(prj, model, name: str, earth: dict, anchor) -> None:
         at = model._to_world(anchor)  # where it was put as usual: the origin, or beside the design
         loc = location_putting(at[:2], lon, lat)
         prj.location = Location(lat=loc.lat, lon=loc.lon, elevation=round(h - float(at[2]) + prj.ground_z(), 3))
+        prj.earth_dz = 0.0
         prj.location_note = (f"Placed on the map from {name} ({earth['how']}): {prj.location.describe()} "
                              f"({ELLIPSOID_NOTE})")
         return
@@ -492,16 +452,18 @@ def _place_earth_model(prj, model, name: str, earth: dict, anchor) -> None:
     by_height = h - z0
     lowest = min(float(np.min(p.vertices[:, 2])) for p in model.parts)
     on_ground = prj.ground_z((x, y)) + float(anchor[2]) - lowest
-    # beside other Earth-centred models (tiles of one export) heights are kept, so they meet; otherwise it stands on
-    # the design's ground: the file's heights are above the ellipsoid, the design's above sea level
-    same = any(m is not model and earth_centred_file(m.source) for m in prj.models)
-    z = by_height if same else on_ground
+    # the file's heights are above the ellipsoid, the design's above sea level: the first such model stands on the
+    # design's ground, and the others (tiles of one export) keep the same shift, so they meet
+    first = prj.earth_dz is None
+    z = on_ground if first else by_height + prj.earth_dz
     if not _put_at(prj, model, lon, lat, 0.0, z, anchor=anchor):
         prj.location_note = f"{name} is more than {SAME_SCENE_KM:g} km from the design, so it was put beside it"
         return
     prj.location_note = f"{name} went to its place on the map ({earth['how']})"
-    if not same and abs(on_ground - by_height) > 1.0:
-        prj.location_note += f"; it stands on the design's ground (the file has {ELLIPSOID_NOTE})"
+    if first:
+        prj.earth_dz = on_ground - by_height
+        if abs(prj.earth_dz) > 1.0:
+            prj.location_note += f"; it stands on the design's ground (the file has {ELLIPSOID_NOTE})"
 
 
 def place_imported(prj, path, model, data, scale: float, base) -> None:

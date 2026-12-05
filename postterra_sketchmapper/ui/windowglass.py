@@ -269,13 +269,33 @@ _installed: WindowGlass | None = None
 
 
 def install(app: QtWidgets.QApplication, theme: str) -> WindowGlass:
-    """The one filter on *app* (made the first time), set to *theme*."""
+    """The one filter on *app* (made the first time), set to *theme*. It takes itself off again when the app quits
+    and before Python shuts down: Qt still sends events while it closes, and a filter whose Python side is gone
+    would crash the process on its way out."""
     global _installed
     if _installed is None or _installed.parent() is not app:
         _installed = WindowGlass(app)
         app.installEventFilter(_installed)
+        app.aboutToQuit.connect(uninstall)
+        import atexit
+
+        atexit.register(uninstall)  # runs before PySide's own clean-up, which was registered first
     _installed.set_theme(theme)
     return _installed
+
+
+def uninstall() -> None:
+    """Take the filter off the application (windows keep their look until they repaint)."""
+    global _installed
+    glass, _installed = _installed, None
+    if glass is None:
+        return
+    try:
+        app = QtWidgets.QApplication.instance()
+        if app is not None:
+            app.removeEventFilter(glass)
+    except RuntimeError:  # the application or the filter has gone already
+        pass
 
 
 def installed() -> WindowGlass | None:

@@ -2193,12 +2193,12 @@ def check_the_view_goes_light_while_the_camera_moves(win, files):
         assert shown() == n and not win.lod.is_light()
         widget = win.plotter.interactor
         centre = QtCore.QPoint(widget.width() // 2, widget.height() // 3)
-        QTest.mousePress(widget, Qt.LeftButton, Qt.NoModifier, centre)
+        QTest.mousePress(widget, Qt.MiddleButton, Qt.NoModifier, centre)  # orbit (a left drag draws a box)
         for k in range(1, 4):
             QTest.mouseMove(widget, centre + QtCore.QPoint(15 * k, 0))
             _settle(20)
         assert win.lod.is_light() and shown() == LIGHT_POINTS, (win.lod.is_light(), shown())
-        QTest.mouseRelease(widget, Qt.LeftButton, Qt.NoModifier, centre + QtCore.QPoint(45, 0))
+        QTest.mouseRelease(widget, Qt.MiddleButton, Qt.NoModifier, centre + QtCore.QPoint(45, 0))
         _settle(400)
         assert not win.lod.is_light() and shown() == n, "full detail did not come back"
         win.zoom_at(widget.width() // 2, widget.height() // 2, 1.0)  # a wheel notch

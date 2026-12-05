@@ -1665,7 +1665,7 @@ class MainWindow(ComponentTools, NavigationTools, SketchUpExtras, TrayPanels, Sk
         self._map_actions()
         m.addAction(self.photo_act)  # Put an aerial photo under the design…
         m.addAction("Export…", lambda: self.export_dialog(), QtGui.QKeySequence("Ctrl+E"))
-        m.addAction("Export 3D model…", lambda: self.export_model_dialog(), QtGui.QKeySequence("Ctrl+Shift+E"))
+        m.addAction("Export 3D model…", lambda: self.export_model_dialog(), QtGui.QKeySequence("Ctrl+Alt+E"))
         maps = m.addMenu("Export for maps")
         for ext, (text, _filt, _tip) in MAP_FORMATS.items():
             maps.addAction(text, lambda e=ext: self.export_map(e))

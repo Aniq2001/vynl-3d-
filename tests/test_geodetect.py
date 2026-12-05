@@ -191,3 +191,16 @@ def test_a_drawing_in_real_world_coordinates_with_a_prj_is_placed(tmp_path):
     prj2.new_scene()
     prj2.import_dxf(path, unit_scale=1.0)
     assert not prj2.location.is_set and prj2.location_guess == {"what": "plan.dxf"}
+
+
+@pytest.mark.parametrize("texts, names", [
+    (["101_Segi_College_With_LAS.gdb"], ["Segi College", "Segi"]),
+    (["postterra_city_jalan_rumbia_3d_one_object5"], ["Jalan Rumbia", "Rumbia"]),
+    (["StPeterChurch_ModelV2.glb"], ["St Peter Church", "Peter Church", "St Peter"]),
+    (["185_HSBC_KUCHING"], ["HSBC Kuching", "Kuching"]),
+    (["23_Jalan_Tunku_Abdul_Rahman"], ["Jalan Tunku Abdul Rahman", "Tunku Abdul Rahman"]),
+    (["building_part_2", "C:/data/203_Flat_Bintulu.gdb"], ["Flat Bintulu", "Bintulu"]),
+    (["building_part_2", "model.glb", "115", "133_withLAS_project_1", "Flat", "Untitled", "box.obj"], []),
+])
+def test_names_to_look_for_on_the_map_come_from_model_and_file_names(texts, names):
+    assert geodetect.place_names(*texts) == names

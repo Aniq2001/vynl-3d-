@@ -323,8 +323,9 @@ class MapTools:
         drag it to move it and its round handle to turn it. A scan with real-world coordinates is shown at its real
         place from its coordinate system (Advanced)."""
         from ..geo import Location, check_epsg, utm_epsg
-        from .mappicker import (SOURCES, MapPicker, elevation_url, parse_coordinates, parse_elevation,
-                                parse_places, polite_get, search_url)
+        from ..geodetect import location_putting
+        from .mappicker import (SOURCES, MapPicker, address_url, elevation_url, km_between, parse_address,
+                                parse_coordinates, parse_elevation, parse_places, polite_get, search_url)
 
         prj = self.project
         loc = prj.location
@@ -369,9 +370,13 @@ class MapTools:
         for w in (dlg.banner_text, dlg.guesses, dlg.find_system):
             bl.addWidget(w)
         v.addWidget(dlg.banner)
+        dlg.where_note = QtWidgets.QLabel(wordWrap=True)  # Find location: where the model is, its street address
+        dlg.where_note.setTextInteractionFlags(QtCore.Qt.TextSelectableByMouse)
+        dlg.where_note.hide()
+        v.addWidget(dlg.where_note)
         row = QtWidgets.QHBoxLayout()
         dlg.search = QtWidgets.QLineEdit()
-        dlg.search.setPlaceholderText("Place, address, coordinates or a Google Maps link")
+        dlg.search.setPlaceholderText("Building, road, place, coordinates or a Google Maps link")
         dlg.search.setClearButtonEnabled(True)
         dlg.find = QtWidgets.QPushButton("Find")
         dlg.find.setAutoDefault(False)
@@ -386,6 +391,12 @@ class MapTools:
         dlg.results.setWordWrap(True)
         dlg.results.hide()
         v.addWidget(dlg.results)
+        dlg.move_here = QtWidgets.QPushButton("Move it there")
+        dlg.move_here.setAutoDefault(False)
+        dlg.move_here.setToolTip("Put the design at the place picked in the list (it is then placed by latitude and "
+                                 "longitude); Cancel leaves it where its file put it")
+        dlg.move_here.hide()
+        v.addWidget(dlg.move_here)
 
         def spin(lo, hi, value, decimals, suffix, tip):
             s = QtWidgets.QDoubleSpinBox(minimum=lo, maximum=hi, decimals=decimals, value=value, suffix=suffix)
@@ -589,14 +600,106 @@ class MapTools:
             lat, lon = dlg.map.center()
             dlg.epsg.setText(str(utm_epsg(lat, lon)))
 
+        dlg.anchor_xy = None  # the drawing point a place found goes to (None: the drawing's origin, 0, 0)
+
         def go_to(lat, lon, box=None):
             if box and (box[1] - box[0] > 1e-4 or box[3] - box[2] > 1e-4):
                 dlg.map.show_box(*box, fill=0.8, most=18)
             else:
                 dlg.map.center_on(lat, lon, 18)
             if dlg.map.movable:  # placing by hand: the design goes to the place found
+                if dlg.anchor_xy is not None:  # the model looked for, not the drawing's origin, goes there
+                    try:
+                        put = location_putting(dlg.anchor_xy, lon, lat, dlg.north.value())
+                        lat, lon = put.lat, put.lon
+                    except (LocationError, ValueError):
+                        pass
                 dlg.map.set_place(lat, lon)
                 placed_on_map(lat, lon)
+
+        def here():
+            """(lat, lon) of what is looked for (the model, else the design's middle) where the project puts it."""
+            if not prj.location.is_set:
+                return None
+            return self._xy_lat_lon(dlg.anchor_xy) if dlg.anchor_xy is not None else self.design_lat_lon()
+
+        def far(km):
+            return f"{km * 1000:.0f} m" if km < 1 else f"{km:.1f} km" if km < 100 else f"{km:,.0f} km"
+
+        def find_named(names, why="", found=None):
+            """Search *names* one after another (the first that finds anything wins), near the design or where the
+            user last worked. A design placed by hand goes to the best match; one its file put on the map stays
+            there: the note says how far the match is, and Move it there moves it. *found* (a function of the best
+            place) replaces both."""
+            names = [str(n).strip() for n in names if str(n).strip()]
+            if not names:
+                return
+            near = self._search_near(dlg.map)
+            dlg.move_here.hide()
+            dlg.find.setEnabled(False)
+            step = {"i": 0}
+
+            def ask():
+                q = names[step["i"]]
+                dlg.search.setText(q)
+                show_note(dlg.search_note, f"Searching for “{q}”…" if why or len(names) > 1 else "Searching…")
+                polite_get(dlg.map.fetcher, search_url(q, near=near), got)
+
+            def got(data, offline):
+                q = names[step["i"]]
+                places = parse_places(data) if data else []
+                if not places and not offline and step["i"] + 1 < len(names):
+                    step["i"] += 1  # not on the map by that name: a shorter one
+                    return ask()
+                dlg.find.setEnabled(True)
+                dlg.results.clear()
+                if not places:
+                    dlg.results.hide()
+                    show_note(dlg.search_note,
+                              "No internet: the place search needs it. Type the latitude and longitude instead, or "
+                              "paste a Google Maps link." if offline else
+                              f"Nothing found for “{q}”. Try a street and town, or paste coordinates."
+                              if len(names) == 1 and not why else
+                              f"Nothing on the map is called “{names[0]}”. Type a building, road or place name, or "
+                              "click the map where it goes.")
+                    return
+                dlg.results.blockSignals(True)
+                for pl in places:
+                    item = QtWidgets.QListWidgetItem(pl["name"])
+                    item.setData(QtCore.Qt.UserRole, pl)
+                    item.setToolTip(pl["name"])
+                    dlg.results.addItem(item)
+                dlg.results.blockSignals(False)
+                dlg.results.show()
+                best = places[0]
+                s, n, w, e = best["box"] or (best["lat"],) * 2 + (best["lon"],) * 2
+                wide = km_between(s, w, n, e) > 1.5
+                if found is not None:
+                    dlg.results.setCurrentRow(0)
+                    found(best)
+                    return
+                if dlg.map.movable:
+                    dlg.results.setCurrentRow(0)  # the best match is used straight away; another is a click away
+                    note = (f"Found “{q}” ({why}): check it on the map. Not right? Pick another, or type a "
+                            "building or road name." if why else
+                            "Not the right one? Pick another:" if len(places) > 1 else "")
+                    if wide:
+                        note += " That is a wide area: click the map on the exact spot."
+                    show_note(dlg.search_note, note.strip())
+                    return
+                # the file put the design on the map: it stays there unless the user moves it
+                where = here()
+                km = km_between(where[0], where[1], best["lat"], best["lon"]) if where is not None else None
+                if km is not None and km < (2.0 if wide else 0.3):
+                    show_note(dlg.search_note, f"Its place on the map matches “{q}” ({far(km)} away).")
+                    return
+                dlg.move_here.show()
+                show_note(dlg.search_note,
+                          (f"Its file puts it {far(km)} from “{q}” on the map. " if km is not None else
+                           f"Found “{q}”. ") +
+                          "Pick the right place below and press Move it there, or keep the file's place.")
+
+            ask()
 
         def find():
             text = dlg.search.text().strip()
@@ -605,33 +708,43 @@ class MapTools:
             where = parse_coordinates(text)
             if where is not None:
                 dlg.results.hide()
+                dlg.move_here.hide()
                 show_note(dlg.search_note, f"Coordinates {where[0]:.6f}, {where[1]:.6f}")
                 go_to(*where)
                 return
-            show_note(dlg.search_note, "Searching…")
-            dlg.find.setEnabled(False)
+            find_named([text])
+
+        def move_here():
+            item = dlg.results.currentItem() or dlg.results.item(0)
+            pl = item.data(QtCore.Qt.UserRole) if item is not None else None
+            if not pl:
+                return
+            dlg.by_lat_lon.setChecked(True)  # placed by latitude and longitude from now on: the map can move it
+            dlg.advanced.setChecked(False)
+            dlg.north.setValue(0.0)
+            go_to(pl["lat"], pl["lon"], pl["box"])
+            dlg.move_here.hide()
+            show_note(dlg.search_note, f"Moved to {pl['name'].split(',')[0]}: drag it onto the exact spot if "
+                                       "needed. OK keeps it; Cancel leaves it where its file put it.")
+
+        def tell_address(what):
+            """Say where *what* is: latitude / longitude, then the street address there (asked for on the web)."""
+            where = here()
+            if where is None:
+                return
+            ll = (f"{abs(where[0]):.5f}° {'N' if where[0] >= 0 else 'S'}, "
+                  f"{abs(where[1]):.5f}° {'E' if where[1] >= 0 else 'W'}")
+            show_note(dlg.where_note, f"{what} is at {ll}")
 
             def got(data, offline):
-                dlg.find.setEnabled(True)
-                places = parse_places(data) if data else []
-                dlg.results.clear()
-                if not places:
-                    dlg.results.hide()
-                    show_note(dlg.search_note,
-                              "No internet: the place search needs it. Type the latitude and longitude instead, or "
-                              "paste a Google Maps link." if offline else
-                              f"Nothing found for “{text}”. Try a street and town, or paste coordinates.")
-                    return
-                for pl in places:
-                    item = QtWidgets.QListWidgetItem(pl["name"])
-                    item.setData(QtCore.Qt.UserRole, pl)
-                    item.setToolTip(pl["name"])
-                    dlg.results.addItem(item)
-                dlg.results.show()
-                dlg.results.setCurrentRow(0)  # the best match is used straight away; another is a click away
-                show_note(dlg.search_note, "Not the right one? Pick another:" if len(places) > 1 else "")
+                address = parse_address(data) if data else None
+                text = (f"{what} is at {ll}: {address}" if address else
+                        f"{what} is at {ll} (no internet for the street address)" if offline else
+                        f"{what} is at {ll}")
+                show_note(dlg.where_note, text)
+                self.cmd_bar.log(text)
 
-            polite_get(dlg.map.fetcher, search_url(text), got)
+            polite_get(dlg.map.fetcher, address_url(*where), got)
 
         def picked(item):
             pl = item.data(QtCore.Qt.UserRole) if item is not None else None
@@ -729,6 +842,9 @@ class MapTools:
 
         dlg.run_guess = run_guess
         dlg.offer_place = offer_place
+        dlg.find_named = find_named
+        dlg.tell_address = tell_address
+        dlg.move_here.clicked.connect(move_here)
         dlg.banner.setVisible(self._has_real_world_coordinates() and loc.epsg is None)
         dlg.banner_text.setText("The file has real-world coordinates. If you know roughly where it is, find that "
                                 "place on the map, then press Find the system here.")

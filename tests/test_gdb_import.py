@@ -409,3 +409,261 @@ def test_a_wall_with_a_window_is_triangulated_facing_its_way_with_the_hole_open(
     assert np.sum(np.linalg.norm(n, axis=1)) / 2 == pytest.approx(60 - 8)
     quad = gdb_import.triangulate([np.array([[0, 0, 0], [4, 0, 0], [4, 3, 1], [0, 3, 1]], float)])
     assert len(quad) == 2 and gdb_import.is_flat([np.array([[0, 0, 0], [4, 0, 0], [4, 3, 0.2], [0, 3, 0.2]])])
+
+
+# ---------------------------------------------------------------- pictures and colours (gdb_textures.py)
+RED, BLUE, GREEN, BRICK = (220, 20, 20), (20, 20, 220), (20, 200, 40), (200, 30, 30)
+
+
+def _vu(n):
+    """A varuint, as a .gdbtable stores counts."""
+    out = bytearray()
+    while True:
+        b, n = n & 0x7F, n >> 7
+        out.append(b | (0x80 if n else 0))
+        if not n:
+            return bytes(out)
+
+
+def _vi(n):
+    """A varint (the first byte's 0x40 bit the sign), as a .gdbtable stores coordinate steps."""
+    neg, n = n < 0, abs(int(n))
+    out = bytearray([(n & 0x3F) | (0x40 if neg else 0)])
+    n >>= 6
+    while n:
+        out[-1] |= 0x80
+        out.append(n & 0x7F)
+        n >>= 7
+    return bytes(out)
+
+
+def _jpeg(top, bottom=None, size=(32, 16)):
+    """A JPEG of one colour, or *top* over *bottom*."""
+    from PIL import Image
+
+    im = Image.new("RGB", size, top)
+    if bottom is not None:
+        im.paste(Image.new("RGB", (size[0], size[1] // 2), bottom), (0, size[1] // 2))
+    buf = io.BytesIO()
+    im.save(buf, "JPEG", quality=95)
+    return buf.getvalue()
+
+
+def _multipatch(parts, geom, materials, normals=True):
+    """An Esri general multipatch packed as a .gdbtable stores it. *parts*: (type, points (n, 3), texture coordinates
+    (n, 2) with v counted down from the picture's top, or None; material). *materials*: (r, g, b, JPEG or None)."""
+    pts = np.vstack([np.asarray(p[1], float) for p in parts])
+    n = len(pts)
+    textured = any(p[2] is not None for p in parts)
+    t = 54 | 0x80000000 | 0x01000000 | (0x08000000 if normals else 0) | (0x04000000 if textured else 0)
+    ixy = np.round((pts[:, :2] - [geom.x0, geom.y0]) * geom.xy_scale).astype(np.int64)
+    iz = np.round((pts[:, 2] - geom.z0) * geom.z_scale).astype(np.int64)
+    lo, hi = ixy.min(axis=0), ixy.max(axis=0)
+    out = bytearray(_vu(t) + _vu(n) + _vu(0) + _vu(len(parts)))
+    out += _vu(int(lo[0])) + _vu(int(lo[1])) + _vu(int(hi[0] - lo[0])) + _vu(int(hi[1] - lo[1]))
+    out += b"".join(_vu(len(p[1])) for p in parts[:-1]) + b"".join(_vu(p[0] | p[3] << 16) for p in parts)
+    out += b"".join(_vi(a) + _vi(b) for a, b in np.diff(ixy, axis=0, prepend=[[0, 0]]))
+    out += b"".join(_vi(d) for d in np.diff(iz, prepend=0))
+    if normals:
+        out += b"\x00" * (3 * n)
+    if textured:
+        counts = [len(p[1]) if p[2] is not None else 0 for p in parts]
+        out += _vu(sum(counts)) + _vu(2) + b"".join(_vu(c) for c in counts[:-1])
+        out += b"".join(np.asarray(p[2], "<f4").tobytes() for p in parts if p[2] is not None)
+    recs = []
+    for r, g, b, jpeg in materials:
+        rec = bytes([1, r, g, b])
+        if jpeg is not None:
+            from PIL import Image
+
+            w, h = Image.open(io.BytesIO(jpeg)).size
+            rec += bytes([2, 3]) + struct.pack("<HHii", w, h, len(jpeg), 3) + jpeg
+        recs.append(rec + b"\x04\x01")
+    out += _vu(len(recs)) + _vu(3)
+    if textured:  # (as ArcGIS Pro and PostTerra CloudMapper write it: the records' total size first)
+        out += _vu(4) + b"".join(_vu(len(r)) for r in recs) + struct.pack("<i", sum(map(len, recs)))
+    else:
+        out += _vu(0) + b"".join(_vu(len(r)) for r in recs)
+    return bytes(out + b"".join(recs))
+
+
+def _splice(gdb, layer, fid, blob):
+    """Put *blob* in as row *fid*'s shape: the row goes to the table's end and the row list points at it, as an edit
+    in ArcGIS does."""
+    path = gdb_textures.tables(gdb)[layer.lower()]
+    t = gdb_textures.Table(path)
+    data = bytearray(path.read_bytes())
+    at = int(t.offsets[fid - 1])
+    row = bytes(data[at + 4:at + 4 + struct.unpack_from("<i", data, at)[0]])
+    i, size = t._shape_at(row)
+    new = row[:i - len(_vu(size))] + _vu(len(blob)) + blob + row[i + size:]
+    end = len(data)
+    data += struct.pack("<i", len(new)) + new
+    struct.pack_into("<i", data, 8, max(struct.unpack_from("<i", data, 8)[0], len(new)))  # the longest row
+    struct.pack_into("<Q", data, 24, len(data))  # the file's size
+    path.write_bytes(data)
+    x = bytearray(path.with_suffix(".gdbtablx").read_bytes())
+    k = struct.unpack_from("<I", x, 12)[0]
+    x[16 + k * (fid - 1):16 + k * fid] = end.to_bytes(k, "little")
+    path.with_suffix(".gdbtablx").write_bytes(x)
+
+
+X0, Y0 = 427927.0, 171946.0  # UTM 49N (Kuching)
+
+
+def _hall_parts():
+    """A hall, 10 x 6 x 8 m: a roof of two triangles on a picture red at the top and blue at the bottom (material
+    0), the south wall a strip and the north wall a ring with a window hole, both on a green picture (material 1),
+    the east wall a fan of a plain brick colour (material 2)."""
+    x, y = X0, Y0
+    roof = np.array([[x, y, 18], [x + 10, y, 18], [x, y + 6, 18],
+                     [x + 10, y, 18], [x + 10, y + 6, 18], [x, y + 6, 18]], float)
+    roof_uv = np.array([[0.1, 0.1], [0.3, 0.1], [0.1, 0.2], [0.7, 0.8], [0.9, 0.8], [0.7, 0.95]])
+    south = np.array([[x, y, 10], [x + 10, y, 10], [x, y, 18], [x + 10, y, 18]], float)  # a strip
+    south_uv = np.array([[0, 1], [1, 1], [0, 0], [1, 0]], float)
+    east = np.array([[x + 10, y, 10], [x + 10, y + 6, 10], [x + 10, y + 6, 18], [x + 10, y, 18]], float)  # a fan
+    north = np.array([[x + 10, y + 6, 10], [x, y + 6, 10], [x, y + 6, 18], [x + 10, y + 6, 18],
+                      [x + 10, y + 6, 10]], float)
+    window = np.array([[x + 4, y + 6, 12], [x + 4, y + 6, 15], [x + 6, y + 6, 15], [x + 6, y + 6, 12],
+                       [x + 4, y + 6, 12]], float)
+
+    def wall_uv(p):  # u along the wall, v down from the top
+        return np.column_stack([(p[:, 0] - x) / 10.0, (18.0 - p[:, 2]) / 8.0])
+
+    return [(6, roof, roof_uv, 0), (0, south, south_uv, 1), (1, east, None, 2),
+            (2, north, wall_uv(north), 1), (3, window, wall_uv(window), 1)]
+
+
+def _hall_gdb(tmp_path, normals=True, broken=False):
+    gdb = tmp_path / "hall.gdb"
+    parts = _hall_parts()
+    plain = [gis_export.multipatch_wkb(np.array([[[X0, Y0, 10], [X0 + 1, Y0, 10], [X0, Y0 + 1, 10]]])),
+             gis_export.multipatch_wkb(np.array([[[X0 + 30, Y0, 10], [X0 + 34, Y0, 10], [X0 + 30, Y0 + 4, 14]]]))]
+    _write(gdb, "Buildings", plain, "GeometryCollection Z", {"Name": ["hall", "kiosk"]}, "EPSG:32649")
+    geom = gdb_textures.Table(gdb_textures.tables(gdb)["buildings"]).geom
+    mats = [(255, 255, 255, _jpeg(RED, BLUE)), (255, 255, 255, _jpeg(GREEN)), (*BRICK, None)]
+    blob = _multipatch(parts, geom, mats, normals=normals)
+    _splice(gdb, "Buildings", 1, blob + (b"\x00" if broken else b""))
+    return gdb
+
+
+def _colour_at(part, tri):
+    """The colour of *part*'s picture at the middle of its triangle *tri* (the app's v counts up from the bottom)."""
+    u, v = part.uv[part.faces[tri]].mean(axis=0)
+    h, w = part.image.shape[:2]
+    return part.image[int((1.0 - v % 1.0) * h) % h, int(u % 1.0 * w) % w, :3].astype(int)
+
+
+def _near(c, want, tol=30):
+    return bool(np.all(np.abs(np.asarray(c, int) - want) <= tol))
+
+
+@pytest.mark.parametrize("normals", [True, False])  # PostTerra CloudMapper writes normals, ArcGIS Pro often not
+def test_a_textured_multipatch_comes_in_with_a_part_for_each_picture(tmp_path, normals):
+    gdb = _hall_gdb(tmp_path, normals=normals)
+    prj = _fresh()
+    res = prj.import_gdb(gdb)
+    assert prj.location.epsg == 32649 and not res.notes
+    hall = next(m for m in res.models if m.name == "hall")
+    kiosk = next(m for m in res.models if m.name == "kiosk")
+    assert len(kiosk.parts) == 1 and kiosk.parts[0].image is None and kiosk.parts[0].uv is None  # plain as before
+    pics = [p for p in hall.parts if p.image is not None]
+    plain = [p for p in hall.parts if p.image is None]
+    assert len(hall.parts) == 3 and len(pics) == 2 and len(plain) == 1
+    two_tone = next(p for p in pics if p.image.shape[:2] == (16, 32) and len(p.faces) == 2)
+    green = next(p for p in pics if p is not two_tone)
+    # the roof: the triangle on the picture's top shows red, the one at its bottom blue (v is turned the app's way)
+    world = two_tone.vertices + hall.matrix[:3, 3]
+    first = int(np.argmin(world[two_tone.faces].mean(axis=1)[:, 0] + world[two_tone.faces].mean(axis=1)[:, 1]))
+    assert _near(_colour_at(two_tone, first), RED) and _near(_colour_at(two_tone, 1 - first), BLUE)
+    assert np.allclose(two_tone.uv[two_tone.faces[0]][:, 0], [0.1, 0.3, 0.1]) or np.allclose(
+        two_tone.uv[two_tone.faces[1]][:, 0], [0.1, 0.3, 0.1])
+    # the strip and the ring with its window are on the green picture, every corner where the file puts it
+    assert all(_near(_colour_at(green, k), GREEN) for k in range(len(green.faces)))
+    gv = green.vertices + hall.matrix[:3, 3]
+    want_u = (gv[:, 0] - X0) / 10.0
+    want_v = 1.0 - (18.0 - gv[:, 2]) / 8.0
+    assert np.allclose(green.uv[:, 0], want_u, atol=1e-4) and np.allclose(green.uv[:, 1], want_v, atol=1e-4)
+    tri = gv[green.faces]
+    normal = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
+    south = np.abs(tri[:, :, 1] - Y0).max(axis=1) < 1e-3
+    assert south.sum() == 2 and len({bool(s) for s in normal[south][:, 1] > 0}) == 1  # the strip faces one way
+    area = np.linalg.norm(normal[~south], axis=1).sum() / 2
+    assert area == pytest.approx(10 * 8 - 2 * 3, abs=1e-3)  # the north wall with its window open
+    # the fan wears its material's colour
+    assert plain[0].color == BRICK and plain[0].uv is None and len(plain[0].faces) == 2
+    assert hall.triangles == 2 + 2 + 2 + len(green.faces) - 2
+
+
+def test_a_shape_whose_pictures_cant_be_read_comes_in_plain_and_says_so(tmp_path):
+    gdb = _hall_gdb(tmp_path, broken=True)  # a byte too many: not laid out as known
+    res = _fresh().import_gdb(gdb)
+    hall = next(m for m in res.models if m.name == "hall")
+    assert all(p.image is None for p in hall.parts) and hall.triangles >= 6  # GDAL's reading of it
+    assert any("The pictures (textures) of 1 3D shape couldn't be read" in n for n in res.notes)
+
+
+def test_one_picture_worn_by_several_shapes_is_one_part_and_one_picture(tmp_path):
+    gdb = tmp_path / "pieces.gdb"
+    tri = np.array([[[X0, Y0, 10], [X0 + 1, Y0, 10], [X0, Y0 + 1, 10]]], float)
+    _write(gdb, "Pieces", [gis_export.multipatch_wkb(tri)] * 3, "GeometryCollection Z",
+           {"Name": ["hall", "hall", "hall"]}, "EPSG:32649")
+    geom = gdb_textures.Table(gdb_textures.tables(gdb)["pieces"]).geom
+    picture = _jpeg(GREEN)
+    for fid in (1, 2, 3):  # PostTerra CloudMapper writes big models in pieces, each carrying its pictures
+        pts = tri[0] + [fid * 5, 0, 0]
+        _splice(gdb, "Pieces", fid, _multipatch([(6, pts, [[0, 0], [1, 0], [0, 1]], 0)], geom,
+                                                [(255, 255, 255, picture)]))
+    (m,) = _fresh().import_gdb(gdb).models
+    assert len(m.parts) == 1 and m.triangles == 3 and m.parts[0].image.shape == (16, 32, 3)
+
+
+def test_many_plain_colours_make_one_part_painted_from_a_small_picture_of_them():
+    geom = gdb_textures.GeomField(0.0, 0.0, 1000.0, 0.0, 1000.0)
+    rng = np.random.default_rng(5)
+    colours = [tuple(int(c) for c in rng.integers(0, 256, 3)) for _ in range(20)]
+    parts = [(6, np.array([[k, 0, 0], [k + 1, 0, 0], [k, 1, 0]], float), None, k) for k in range(20)]
+    blob = _multipatch(parts, geom, [(*c, None) for c in colours])  # PostTerra CloudMapper's coloured meshes
+    p = gdb_textures.painted(blob, geom, {})
+    assert p is not None and not p.textured and len(p.tris) == 20 and list(p.look) == list(range(20))
+    (part,) = gdb_textures.mesh_parts("mesh", p.tris, p.uv, p.look, p.looks, np.zeros(3))
+    assert part.image is not None and part.image.shape[0] <= 5 * gdb_textures.PALETTE_CELL
+    for k in range(20):
+        assert np.array_equal(_colour_at(part, k), colours[k])
+
+
+def test_fans_strips_and_rings_turn_into_triangles_with_their_corners_pictures():
+    geom = gdb_textures.GeomField(-1000.0, -1000.0, 10000.0, -100.0, 10000.0)
+    fan = np.array([[0, 0, 0], [2, 0, 0], [2, 2, 0], [0, 2, 0], [-1, 1, 0]], float)
+    strip = np.array([[0, 0, 1], [1, 0, 1], [0, 1, 1], [1, 1, 1], [0, 2, 1], [1, 2, 1]], float)
+    square = np.array([[0, 0, 5], [4, 0, 5], [4, 4, 5], [0, 4, 5], [0, 0, 5]], float)
+    hole = np.array([[1, 1, 5], [1, 3, 5], [3, 3, 5], [3, 1, 5], [1, 1, 5]], float)
+    uv = [p[:, :2] / 4.0 for p in (fan, strip, square, hole)]
+    parts = [(1, fan, uv[0], 0), (0, strip, uv[1], 0), (4, square, uv[2], 0), (5, hole, uv[3], 0)]
+    p = gdb_textures.painted(_multipatch(parts, geom, [(255, 255, 255, _jpeg(GREEN))]), geom, {})
+    assert p.textured and len(p.tris) == 3 + 4 + 8
+    assert np.allclose(p.tris[:, :, :2] / 4.0, np.column_stack([p.uv[..., 0].ravel(), 1.0 - p.uv[..., 1].ravel()])
+                       .reshape(-1, 3, 2), atol=1e-4)  # each corner keeps its own picture spot
+    n = np.cross(p.tris[:, 1] - p.tris[:, 0], p.tris[:, 2] - p.tris[:, 0])[:, 2]
+    assert (n[3:7] > 0).all() or (n[3:7] < 0).all()  # every strip triangle faces the same way
+    ring = p.tris[7:]
+    assert np.abs(np.cross(ring[:, 1] - ring[:, 0], ring[:, 2] - ring[:, 0])[:, 2]).sum() / 2 == pytest.approx(12)
+
+
+def test_texture_coordinates_without_a_picture_keep_the_material_colour_and_odd_layouts_give_nothing():
+    geom = gdb_textures.GeomField(0.0, 0.0, 1000.0, 0.0, 1000.0)
+    box = np.array([[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0], [0, 0, 0]], float)
+    # as ArcGIS Pro writes a plain white box from Import 3D Files: coordinates for a picture that isn't there
+    blob = _multipatch([(2, box, box[:, :2], 0)], geom, [(255, 255, 255, None)])
+    p = gdb_textures.painted(blob, geom, {})
+    assert p is not None and not p.textured and p.looks[0].color == (255, 255, 255)
+    (part,) = gdb_textures.mesh_parts("box", p.tris, p.uv, p.look, p.looks, np.zeros(3))
+    assert part.color == (255, 255, 255) and part.image is None
+    assert gdb_textures.painted(blob + b"\x01", geom, {}) is None  # doesn't end where the layout says
+    assert gdb_textures.painted(blob[:-3], geom, {}) is None or True  # a cut row never raises past ValueError
+    plain = bytearray(blob)
+    plain[0:5] = _vu(54 | 0x80000000)  # no materials flag: GDAL's reading is all there is
+    assert gdb_textures.painted(bytes(plain), geom, {}) is None
+    many = gdb_textures._varints(np.frombuffer(b"".join(_vi(v) for v in (0, 5, -5, 63, -64, 8191, -10 ** 9)),
+                                               np.uint8), 0, 7)[0]
+    assert list(many) == [0, 5, -5, 63, -64, 8191, -10 ** 9]

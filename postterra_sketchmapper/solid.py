@@ -488,7 +488,7 @@ class Solid:
             if zg <= c[2] + 1e-3:
                 continue
             ring = [self.vertices[loop][:, :2] for loop in self.faces[g]]
-            if Polygon(ring[0], ring[1:]).buffer(0).contains(Point(c[0], c[1])):
+            if Polygon(ring[0], ring[1:]).buffer(0).covers(Point(c[0], c[1])):  # its edge too (an arch's top)
                 return True
         return False
 

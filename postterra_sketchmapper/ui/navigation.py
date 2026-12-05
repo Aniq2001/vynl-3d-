@@ -373,6 +373,8 @@ class NavigationTools:
                 and now - last["t"] < REUSE_SECONDS and last["mtime"] == cam.GetMTime()
                 and (notches < 0 or last["ahead"] > floor))
         target = last["point"] if same else self._nav_point(ren, x, y)
+        self._camera_moving(True)  # light while the wheel turns; full detail a moment after the last notch
+        self._camera_moving(False)
         ahead = zoom_camera(cam, target, notches, floor)
         self._nav_done(ren, max(ahead, floor))
         self._wheel_last = {"ren": _addr(ren), "x": x, "y": y, "t": now, "point": target, "ahead": ahead,
@@ -391,6 +393,8 @@ class NavigationTools:
         w, h = ren.GetSize()
         self._nav = {"kind": kind, "button": button, "ren": ren, "pivot": pivot, "start": (x, y), "last": (x, y),
                      "depth": max(float(np.dot(pivot - c, dop)), 1e-3), "size": (w, h)}
+        if kind != "zoomwin":
+            self._camera_moving(True)  # huge scans and models go light while the camera moves (ui/lod.py)
         it = self.plotter.interactor
         if kind == "pan":
             self._nav["cursor"] = it.cursor().shape()
@@ -474,8 +478,15 @@ class NavigationTools:
             self._nav_end(obj)
         self._abort_nav(event)
 
+    def _camera_moving(self, on: bool):
+        lod = getattr(self, "lod", None)
+        if lod is not None:
+            lod.moving() if on else lod.stopped()
+
     def _nav_end(self, obj):
         nav, self._nav = self._nav, None
+        if nav["kind"] != "zoomwin":
+            self._camera_moving(False)
         it = self.plotter.interactor
         if nav["kind"] == "pan" and "cursor" in nav:
             it.setCursor(nav["cursor"]) if nav["cursor"] != Qt.ArrowCursor else it.unsetCursor()

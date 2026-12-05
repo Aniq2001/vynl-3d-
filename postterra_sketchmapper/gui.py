@@ -2320,7 +2320,7 @@ class MainWindow(ComponentTools, NavigationTools, SketchUpExtras, TrayPanels, Sk
         self.plotter.render()
         self._tree_timer.start()
         self._cad_model_changed()
-        self.map_follow()  # the street map under a design that has a Location, by itself
+        self.map_follow()  # the satellite map under a design that has a Location, by itself
 
     def render_ground(self, render=True):
         """Ground plane + 5 m grid under the model (hidden while scan points are shown). Rebuilt only when its size,

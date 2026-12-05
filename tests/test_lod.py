@@ -81,6 +81,21 @@ def test_the_light_copy_shows_while_the_camera_moves_and_full_detail_returns(qap
     assert actor.mapper.GetInput().GetNumberOfPoints() == 400_000 and not lod.is_light() and renders
 
 
+def test_the_window_s_own_camera_moves_make_it_light_too(qapp):
+    # the window's navigation (orbit, pan, the wheel) moves the camera itself, with no VTK interaction events
+    iren = vtk.vtkRenderWindowInteractor()
+    cloud, actor = _cloud_actor(400_000)
+    lod = LevelOfDetail(iren, render=lambda: None)
+    lod.register("points", actor, light_points)
+    _wait_until(lambda: lod.light_copy("points") is not None)
+    lod.moving()
+    assert actor.mapper.GetInput().GetNumberOfPoints() == 300_000 and lod.is_light()
+    lod.stopped()
+    assert lod.is_light()
+    QTest.qWait(RESTORE_MS + 150)
+    assert actor.mapper.GetInput().GetNumberOfPoints() == 400_000 and not lod.is_light()
+
+
 def test_light_copies_are_made_once_per_change(qapp):
     iren = vtk.vtkRenderWindowInteractor()
     cloud, actor = _cloud_actor(350_000)

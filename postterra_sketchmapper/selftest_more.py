@@ -2201,6 +2201,10 @@ def check_the_view_goes_light_while_the_camera_moves(win, files):
         QTest.mouseRelease(widget, Qt.LeftButton, Qt.NoModifier, centre + QtCore.QPoint(45, 0))
         _settle(400)
         assert not win.lod.is_light() and shown() == n, "full detail did not come back"
+        win.zoom_at(widget.width() // 2, widget.height() // 2, 1.0)  # a wheel notch
+        assert win.lod.is_light() and shown() == LIGHT_POINTS, "the wheel zoom did not go light"
+        _settle(400)
+        assert not win.lod.is_light() and shown() == n, "full detail did not come back after the wheel"
         win._turn_step()
         _settle(50)
         assert not win.lod.is_light() and shown() == n, "the turntable went light"
@@ -2291,6 +2295,26 @@ def check_the_map_opens_by_itself_under_the_design(win, files):
         win.set_theme("dark" if start != "dark" else "light")
         assert win.map_credit.GetTextProperty().GetColor() != before, "the credit kept the old theme's colour"
         win.set_theme(start)
+        # Roofs from the map lays the map photo on the ground as a model: then that plate is the map, not two maps
+        from .loaders import MeshPart
+        from .mapphoto import SOURCE_PREFIX
+        from .project import ModelObject
+
+        x0, y0, x1, y1 = win._design_xy()
+        corners = np.array([[x0, y0, -0.03], [x1, y0, -0.03], [x1, y1, -0.03], [x0, y1, -0.03]], float)
+        plate = ModelObject(id=prj._next_model_id(), name="Map photo", source=SOURCE_PREFIX + "satellite",
+                            parts=[MeshPart(vertices=corners, faces=np.array([[0, 1, 2], [0, 2, 3]]),
+                                            color=(200, 200, 200), name="photo")], matrix=np.eye(4))
+        prj.models.append(plate)
+        win.render_model()
+        _settle(1300)
+        assert win.plotter.actors.get(MAP_NAME) is None, "two maps: ours stayed over the map photo's ground plate"
+        assert not win.map_credit.GetVisibility()
+        prj.models.remove(plate)
+        win.render_model()
+        _settle(1300)
+        actor = win.plotter.actors.get(MAP_NAME)
+        assert actor is not None and actor.GetVisibility(), "the map did not come back when the plate went"
         win.map_act.setChecked(False)
         assert win.plotter.actors.get(MAP_NAME) is None and not win.map_credit.GetVisibility()
         grid = win.plotter.actors.get("grid")

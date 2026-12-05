@@ -1,6 +1,6 @@
 # PostTerra SketchMapper: Design studio (own designs + preset themes)
 
-Date: 2026-12-05 · Status: draft for approval
+Date: 2026-12-05 · Status: approved by the user 12-05 ("Yes, build it")
 
 ## 1. Intent
 
@@ -116,8 +116,11 @@ they like and keep that. They should also be able to pick from ready-made themes
      the bottom, and dialogs. It never falls on the 3D view.
 4. **Ways in**:
    - The top bar's sun/moon button becomes a **design picker**: a glass popup with every preset and own design as
-     swatches, and *Customize design…* at the bottom.
-   - ☰ › View › *Design…* opens the studio.
+     swatches, and *Customize theme…* at the bottom.
+   - ☰ › View › *Theme studio…* opens the studio.
+   - On screen the words are **theme** / **Theme studio**, never "design" alone. ☰ already has *Designs…*
+     (the ready-building library) and the top bar has *Design | Present*. *(my call, after the user's
+     "i mean design ui not the 3d or building design")*
 5. **Saved and shared**:
    - Own designs are kept as JSON files in `app_data_dir()/designs/`.
    - The chosen design's name is kept in settings, and the app starts with it.

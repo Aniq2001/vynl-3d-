@@ -386,6 +386,10 @@ class GlassBackdrop(QtCore.QObject):
                                        self._palette(), source, sharp)
                 else:
                     paint_glass(p, QtCore.QRectF(obj.rect()), item["radius"], item["blur"], self._palette(), source)
+                if obj.property("floatPanel"):  # the side cards: snow and a snow cap, when the theme has them
+                    from . import festive
+
+                    festive.paint_card(obj, p, item["radius"])
             finally:
                 p.end()
         return False

@@ -35,7 +35,7 @@ from .library import StickerLibrary
 from .plan import plan_geometry, scale_bar_length
 from .steps import STEPS, buildings_summary, done_steps
 from .texturing import PRESETS, load_image, preset_texture, text_image
-from .ui import appearance, floatpanel, motion, store
+from .ui import appearance, festive, floatpanel, motion, store
 from .ui import theme as th
 from .ui.library_panel import LibraryPanel
 from .ui.redraw import one_redraw
@@ -397,6 +397,7 @@ class MainWindow(ComponentTools, NavigationTools, SketchUpExtras, TrayPanels, Sk
         """The soft colour backdrop that the glass panels let through."""
         p = QtGui.QPainter(self)
         p.drawImage(QtCore.QPoint(0, 0), th.backdrop(getattr(self, "theme_name", "light"), self.size()))
+        festive.paint_window(self, p)  # the theme's snow, behind the frame (never on the 3D view)
         p.end()
         super().paintEvent(e)
 
@@ -847,6 +848,7 @@ class MainWindow(ComponentTools, NavigationTools, SketchUpExtras, TrayPanels, Sk
         self.view_bar_widget.retint(name)
         self._style_chip()
         self.glass.restyle()  # the cards' glass: its style, blur and roundness may have changed
+        festive.retheme(self)  # snow, lights, snow caps and the star, when the theme has them
         appearance.save_active(theme)
         store.set_theme(name)
         self.update()  # the backdrop behind the glass
@@ -2747,7 +2749,7 @@ class MainWindow(ComponentTools, NavigationTools, SketchUpExtras, TrayPanels, Sk
         cam.SetFocalPoint(*center)
         cam.SetPosition(*(center + d * size * 3))
         cam.SetViewUp(*up)
-        cam.SetParallelProjection(view.kind != "3D")
+        cam.SetParallelProjection(view.kind != "3D" or (view is self.main_view and getattr(self, "parallel_3d", False)))
         view.renderer.ResetCamera(*b)
         view.renderer.ResetCameraClippingRange()
         view.fitted = True
@@ -4228,6 +4230,8 @@ class MainWindow(ComponentTools, NavigationTools, SketchUpExtras, TrayPanels, Sk
                 msg = self._curve_drag_update(d, snap(line_ray_param(d["pos"], d["dir"], o, ray)))
             elif d["kind"] in ("face", "edge"):
                 msg = self._face_drag_update(d, o, ray, snap)
+            elif d["kind"] == "move" and self._move_lock(d):  # SketchUp's arrow keys: along one axis only
+                msg = self._locked_move(d, o, ray, snap)
             else:
                 p = ray_plane_z(o, ray, d["pos"][2])
                 if p is None:
@@ -4303,6 +4307,7 @@ class MainWindow(ComponentTools, NavigationTools, SketchUpExtras, TrayPanels, Sk
     def _end_drag(self):
         d, self._drag = self._drag, None
         self._press_pos = None
+        self._clear_lock_line()  # an arrow key's axis lock lasts one drag
         if d["kind"] == "box":
             return self._end_box(d)
         if d["kind"] == "section":
@@ -4915,6 +4920,52 @@ def _selftest_layout(win) -> None:
     print("layout: mirror, spacing, icons OK")
 
 
+def _selftest_christmas(win) -> None:
+    """Christmas: snow, lights, snow caps and the star show, the festive clock runs, and the 3D view never renders for
+    them; back on Light the clock stops."""
+    import time
+
+    from .ui import appearance as ap
+
+    app = QtWidgets.QApplication.instance()
+    c = festive.clock()
+    patched = app.applicationState() != Qt.ApplicationActive  # a hidden desktop never puts the app in front
+    if patched:
+        c._active = lambda: True
+
+    def settle(seconds: float) -> None:
+        end = time.perf_counter() + seconds
+        while time.perf_counter() < end:
+            app.processEvents()
+            QtCore.QThread.msleep(10)
+
+    try:
+        win.apply_ui_theme(ap.preset("christmas"))
+        settle(0.3)
+        assert c.running(), "the festive clock is not running"
+        lights = [w for w in win.top_bar.findChildren(QtWidgets.QWidget) if w.property("festive") == "lights"]
+        assert lights and lights[0].isVisible(), "no lights on the top bar"
+        assert win.top_bar.star.isVisible(), "no star"
+        caps = [w for w in win.cmd_bar.findChildren(QtWidgets.QWidget) if w.property("festive") == "cap"]
+        assert caps and caps[0].isVisible(), "no snow cap on the command bar"
+        renders = [0]
+        ren_win = win.plotter.ren_win
+        tag = ren_win.AddObserver("EndEvent", lambda *_: renders.__setitem__(0, renders[0] + 1))
+        try:
+            settle(0.6)
+        finally:
+            ren_win.RemoveObserver(tag)
+        assert renders[0] == 0, f"the 3D view rendered {renders[0]} times for the snow"
+        win.apply_ui_theme(ap.preset("light"))
+        settle(0.1)
+        assert not c.running(), "the festive clock still runs on Light"
+        assert not lights[0].isVisible() and not win.top_bar.star.isVisible()
+    finally:
+        if patched:
+            del c._active
+    print("christmas: snow, lights, caps, star; no 3D renders OK")
+
+
 def selftest(screenshot: str) -> int:
     """Drive the whole workflow on demo data and save a screenshot (used for verification)."""
     os.environ["POSTTERRA_HOME"] = str(Path(tempfile.mkdtemp(prefix="postterra_home_")))  # keep the user's settings
@@ -5224,6 +5275,7 @@ def selftest(screenshot: str) -> int:
     print("frame: top bar (no step bar), tool rail and light / dark theme OK")
     _selftest_themes(win)
     _selftest_layout(win)
+    _selftest_christmas(win)
 
     shot = Path(screenshot)
     win.new_scene()

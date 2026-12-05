@@ -166,6 +166,10 @@ class TopBar(QtWidgets.QWidget):
         self.export_btn.clicked.connect(self.exportClicked.emit)
         lay.addWidget(self.menu_btn)
         lay.addWidget(logo)
+        self.star = QtWidgets.QLabel("★")  # the Christmas theme's gold star before the app's name
+        self.star.setObjectName("XmasStar")
+        self.star.setVisible(False)
+        lay.addWidget(self.star)
         lay.addWidget(app)
         lay.addWidget(self.file_label)
         lay.addStretch(1)
@@ -218,6 +222,15 @@ class TopBar(QtWidgets.QWidget):
 
     def set_present(self, on: bool) -> None:
         self.mode_seg.set_index(1 if on else 0)
+
+    def set_star(self, on: bool) -> None:
+        self.star.setVisible(bool(on))
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        from . import festive
+
+        festive.follow(self)  # the theme's string of lights and snow cap stay on the edges
 
     def retint(self, theme_name: str) -> None:
         p = th.palette(theme_name)

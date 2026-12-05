@@ -316,6 +316,7 @@ QLabel[muted="true"] { color: $muted; }
 QLabel[heading="true"] { font-size: 11pt; font-weight: 600; }
 #TopBar { background: transparent; }
 #TopBar QLabel#AppName { font-weight: 700; font-size: 10pt; }
+#TopBar QLabel#XmasStar { color: $highlight; font-size: 14pt; padding: 0px 1px 2px 2px; }
 #TopBar QToolButton#PanelToggle:checked { background: transparent; border-color: transparent; }
 #TopBar QToolButton#PanelToggle:checked:hover { background: $glass_hover; border-color: $glass_edge; }
 #ToolRail { background: $glass; border: 1px solid $glass_edge; border-radius: 18px; }

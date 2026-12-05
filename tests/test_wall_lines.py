@@ -206,7 +206,7 @@ def test_push_pull_face_with_the_soften_angle_takes_the_whole_band(prj):
     one = prj.push_pull_face(1, c, s.normal(band[0]), 0.3, checkpoint=False, base=prj.building_pose([1]))
     prj.undo()
     prj.line_round(1, 9.4)
-    ring = prj.push_pull_face(1, c, s.normal(band[0]), 0.3, soft=20.0)
+    ring = prj.push_pull_face(1, c, s.normal(band[0]), 0.3, soft=25.0)  # 16 sides fold 22.5°
     assert sound(one.solid) and sound(ring.solid) and ring.solid.volume() > one.solid.volume()
     assert len(walls_between(ring.solid, 9.4, 10.0)) == 16
 

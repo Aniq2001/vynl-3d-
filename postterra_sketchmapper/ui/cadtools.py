@@ -183,6 +183,12 @@ class CommandBar(QtWidgets.QWidget):
             row.addWidget(b)
         v.addLayout(row)
 
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        from . import festive
+
+        festive.follow(self)  # a theme's snow cap stays on the top edge
+
     def log(self, text):
         self.history.appendPlainText(str(text))
         self.history.verticalScrollBar().setValue(self.history.verticalScrollBar().maximum())

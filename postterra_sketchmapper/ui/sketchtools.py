@@ -565,6 +565,8 @@ class SketchTools:
         if mode == "circle":
             return self._circle_click(x, y)
         if mode == "eraser":
+            if self.plotter.iren.interactor.GetShiftKey() and self._hide_at(x, y):  # SketchUp: Shift hides
+                return True
             return self._erase_at(x, y)
         if mode == "text":
             return self._text_at(x, y)
@@ -674,11 +676,13 @@ class SketchTools:
                                checkpoint=False, base=d["base"])
                 msg = f"Wall bent exactly {abs(value):.2f} m {'out' if value >= 0 else 'in'}"
             elif d["kind"] == "move":
-                v = np.asarray(d.get("last", (1.0, 0.0)), float)
-                v = v / np.linalg.norm(v) if np.linalg.norm(v) > 1e-9 else np.array([1.0, 0.0])
+                v = np.zeros(3)
+                last = tuple(d.get("last", (1.0, 0.0)))[:3]  # (dx, dy), or (dx, dy, dz) after an Up-arrow lock
+                v[:len(last)] = last
+                v = v / np.linalg.norm(v) if np.linalg.norm(v) > 1e-9 else np.array([1.0, 0.0, 0.0])
                 prj.move_items(d["ids"], d.get("mids", []), float(v[0] * value), float(v[1] * value),
-                               checkpoint=False, base=d["base"])
-                d["last"] = (float(v[0] * value), float(v[1] * value))
+                               float(v[2] * value), checkpoint=False, base=d["base"])
+                d["last"] = tuple(float(c * value) for c in v)
                 msg = f"Moved exactly {value:.2f} m"
             elif d["kind"] == "rotate":
                 prj.rotate_items(d["ids"], d.get("mids", []), value, origin=tuple(d["origin"]), checkpoint=False,

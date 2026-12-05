@@ -25,16 +25,27 @@ def test_no_card_for_the_selftest():
     assert wants_card(["x", "model.obj"]) is True
 
 
-@pytest.mark.parametrize("theme,fill", [("light", "#ffffff"), ("dark", "#1747e6"), ("contrast", "#000000")])
-def test_the_card_shows_the_logo_in_the_theme(qapp, theme, fill):
+@pytest.mark.parametrize("theme,fill", [("light", "#1747e6"), ("dark", "#1747e6"), ("contrast", "#000000")])
+def test_the_card_shows_the_blue_logo_in_every_theme(qapp, theme, fill):
+    # the user's own logo: white lines on its blue, in the light theme too; black in high contrast
     card = StartCard(theme, animate=False)
     assert card.accessibleName() == "PostTerra SketchMapper" and card.title.isHidden()  # the logo says it
     assert card.logo is not None and card.fill.name() == fill
+    assert card.logo.ink.name() == "#ffffff"
+    assert card._muted.lightness() > 180  # "Loading the 3D engine…" stays readable on the blue
     card.close()
 
 
+def test_the_card_is_the_upright_stacked_logo():
+    # the picture with POSTTERRA SKETCHMAPPER under the arm: 1005 x 1012
+    r = splash.LOGO_RECT
+    assert r.width() / r.height() == pytest.approx(1005 / 1012, abs=0.005)
+    assert splash.SIZE.height() > splash.SIZE.width()
+    assert r.left() >= 0 and r.right() <= splash.SIZE.width() and r.bottom() <= splash.SIZE.height()
+
+
 def test_without_the_logo_files_the_card_names_the_app(qapp, monkeypatch):
-    monkeypatch.setattr(splash, "LOGOS", {"light": Path("missing.svg"), "dark": Path("missing.svg")})
+    monkeypatch.setattr(splash, "LOGO", Path("missing.svg"))
     card = StartCard("dark", animate=False)
     assert card.logo is None and card.title.text() == "PostTerra SketchMapper" and not card.title.isHidden()
     assert card.fill == th.qcolor(th.PALETTES["dark"]["glass_strong"])
@@ -56,9 +67,9 @@ def _ink(card, fx0, fy0, fx1, fy1):
     return count
 
 
-ARM = (0.03, 0.08, 0.17, 0.40)  # the arm's mount, top left
-BOX = (0.21, 0.62, 0.34, 0.88)  # the solid box, bottom of the drawing
-NAME = (0.46, 0.40, 0.96, 0.60)  # POSTTERRA SKETCHMAPPER
+ARM = (0.20, 0.07, 0.30, 0.17)  # the arm's mount, top left
+BOX = (0.63, 0.47, 0.78, 0.68)  # the solid box, right of the drawing
+NAME = (0.08, 0.80, 0.92, 0.94)  # POSTTERRA SKETCHMAPPER, under the drawing
 
 
 def test_the_logo_draws_itself_arm_first_then_the_box_then_the_name(qapp):

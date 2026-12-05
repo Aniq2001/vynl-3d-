@@ -365,9 +365,15 @@ example *Placed on the map from site.prj beside it: EPSG:32649 (WGS 84 / UTM zon
   a placed design by itself: the map opens with the design on the pin, and OK moves it. What is left out (lines,
   network links, pictures laid on the map, tilt and roll) is listed in the command log. A KMZ saved by this app comes
   back where it was, turn and all.
+- **glTF in Earth-centred coordinates** (Cesium's `CESIUM_RTC` centre, or the Earth-centred node position that 3D
+  Tiles 1.1 exports write) is turned to stand up, its sides east and north, and goes to its place on the map, whether
+  you import it or open it. Its heights are above the WGS 84 ellipsoid, not sea level: in a design that is already on
+  the map the first such tile stands on the design's ground, and the next tiles keep the same shift so they meet it.
+  Opened into an empty design, the file's place and height become the design's. Old glTF 1.0 files (3D Tiles 1.0)
+  have to be upgraded to glTF 2.0 first, for example with Cesium's gltf-pipeline; `.b3dm` tiles are not read.
 
-Not read yet: glTF files placed by `CESIUM_RTC` / Earth-centred coordinates, the `GEODATA` object of DXF drawings, the
-location of SketchUp 2020 and older files, and SketchUp's north angle.
+Not read yet: the `GEODATA` object of DXF drawings, the location of SketchUp 2020 and older files, and SketchUp's north
+angle.
 
 The place (and the turn) is saved with the project and used by every map export. Map pictures stay in a cache, so a
 place seen once shows again offline; without the internet the place can still be typed. The app asks the web only

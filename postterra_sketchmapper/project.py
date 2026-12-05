@@ -909,6 +909,11 @@ class Project(GroupOps):
         if ext in (".kmz", ".kml"):
             raise ValueError(f"{path.name} is a Google Earth file: bring it in with ☰ File → Import Google Earth "
                              "(KMZ, KML)…, or open it, so its models go to their place on the map.")
+        from .gdb_import import is_gdb_path
+
+        if is_gdb_path(path):
+            raise ValueError(f"{path.name} is an Esri File Geodatabase: bring it in with ☰ File → Import File "
+                             "Geodatabase (GDB)…, or open it, so its buildings go to their place on the map.")
         if ext not in MODEL_EXTS:
             kinds = ", ".join(sorted(MODEL_EXTS))
             raise ValueError(f"{path.name}: {ext or 'this'} files can't be imported. Use one of {kinds}.")
@@ -963,6 +968,15 @@ class Project(GroupOps):
 
         self.location_note, self.location_guess, self.location_offer = "", None, None
         return kmz_import.import_kmz(self, path, height)
+
+    def import_gdb(self, path, height: float = 6.0):
+        """An Esri File Geodatabase (the .gdb folder, a file in it, or a .zip holding one; one undo step): outline
+        layers become buildings (*height* m tall when the file gives none), 3D layers (MultiPatch) become models, each
+        where the file says on the map; a design with no place yet takes the file's. Returns a gdb_import.GdbResult."""
+        from . import gdb_import
+
+        self.location_note, self.location_guess, self.location_offer = "", None, None
+        return gdb_import.import_gdb(self, path, height)
 
     def import_dxf(self, drawing, layers=None, unit_scale: float | None = None, height: float = 6.0,
                    min_area: float = 1.0) -> list[Building]:

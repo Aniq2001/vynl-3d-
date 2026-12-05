@@ -6,8 +6,8 @@ boxes and the menus get the same look from one application-wide event filter, :c
 
 * a dialog paints the theme's soft colour field (the one behind the main window's cards) and, a few pixels in, a sheet
   of liquid glass over it that holds the controls: the dialog's layout margins grow by :data:`GROW` for it;
-* a menu is see-through: when it opens, the part of the window under it is taken once (:func:`snapshot_behind`) and
-  the menu is drawn as liquid glass over it, as the cards are over the 3D view;
+* menus, drop-down lists and tooltips are see-through: when one opens, the part of the window under it is taken
+  once (:func:`snapshot_behind`) and it is drawn as liquid glass over that, as the cards are over the 3D view;
 * on Windows the title bars follow the theme: dark in the dark theme, and the colour field's colour.
 
 A window with the property ``glass`` set to ``"backdrop"`` gets only the colour field (it lays its own glass, as the
@@ -27,9 +27,14 @@ from .glass import liquid_pictures, paint_liquid_glass
 INSET = 7.0  # the colour field shows this far around a dialog's glass sheet
 RADIUS = 14.0  # the sheet's corners
 GROW = 8  # added to a dialog's layout margins, so its controls sit on the sheet
-MENU_RADIUS = 10.0  # a menu's corners (as the stylesheet's)
+POPUP_RADIUS = {"menu": 10.0, "list": 10.0, "tip": 8.0}  # corners of menus, drop-down lists and tooltips
 
 _PICTURES = 8  # sheets' pictures kept: (theme, width, height) -> (deep, lens)
+
+# Qt's own methods, called unbound: a dialog may keep one of its controls under a Qt method's name (the text
+# sticker dialog's ``size`` is a spin box)
+_W = QtWidgets.QWidget
+_prop = QtCore.QObject.property
 
 
 def _key(w) -> int:
@@ -37,6 +42,19 @@ def _key(w) -> int:
     import shiboken6
 
     return int(shiboken6.getCppPointer(w)[0])
+
+
+def popup_kind(w) -> str | None:
+    """"menu", "list" (a drop-down list's window), "tip" (a tooltip) or None."""
+    if isinstance(w, QtWidgets.QMenu):
+        return "menu"
+    if isinstance(w, QtWidgets.QFrame):
+        name = w.metaObject().className()
+        if name == "QComboBoxPrivateContainer":
+            return "list"
+        if name == "QTipLabel":
+            return "tip"
+    return None
 
 
 def _light(theme: str) -> bool:
@@ -91,10 +109,10 @@ class WindowGlass(QtCore.QObject):
         self.theme = th._name(name)
         app = QtWidgets.QApplication.instance()
         for w in app.topLevelWidgets() if app is not None else ():
-            if w.isVisible():
+            if _W.isVisible(w):
                 self._title_bar(w, refresh=True)
                 if isinstance(w, QtWidgets.QDialog):
-                    w.update()
+                    _W.update(w)
 
     def palette(self) -> dict:
         return th.PALETTES[self.theme]
@@ -102,36 +120,47 @@ class WindowGlass(QtCore.QObject):
     # ------------------------------------------------------------------ events
     def eventFilter(self, obj, ev):
         t = ev.type()
-        if t == QEvent.Paint:
-            if isinstance(obj, QtWidgets.QDialog) and obj.isWindow():
-                self._paint_dialog(obj)
-            elif isinstance(obj, QtWidgets.QMenu):
-                self._paint_menu(obj)
-        elif t == QEvent.Polish:
-            if isinstance(obj, QtWidgets.QDialog):
-                self._grow_margins(obj)
-            elif isinstance(obj, QtWidgets.QMenu):
-                self._see_through(obj)
-        elif t == QEvent.Show:
-            if isinstance(obj, QtWidgets.QMenu):
-                self._take_behind(obj)
-            elif isinstance(obj, QtWidgets.QWidget) and obj.isWindow():
+        if t not in (QEvent.Paint, QEvent.Polish, QEvent.Show, QEvent.Hide, QEvent.Move):
+            return False
+        try:
+            if t == QEvent.Paint:
+                if isinstance(obj, QtWidgets.QDialog) and _W.isWindow(obj):
+                    self._paint_dialog(obj)
+                elif kind := popup_kind(obj):
+                    self._paint_popup(obj, kind)
+            elif t == QEvent.Polish:
                 if isinstance(obj, QtWidgets.QDialog):
                     self._grow_margins(obj)
-                self._title_bar(obj)
-        elif t == QEvent.Hide and isinstance(obj, QtWidgets.QMenu):
-            self._popups.pop(_key(obj), None)
+                elif popup_kind(obj):
+                    self._see_through(obj)
+            elif t == QEvent.Show:
+                if popup_kind(obj):
+                    self._take_behind(obj)
+                elif isinstance(obj, QtWidgets.QWidget) and _W.isWindow(obj):
+                    if isinstance(obj, QtWidgets.QDialog):
+                        self._grow_margins(obj)
+                    self._title_bar(obj)
+            elif t == QEvent.Move:  # a tooltip shown again elsewhere moves while it shows: what is under it changed
+                if popup_kind(obj) == "tip" and _W.isVisible(obj):
+                    self._take_behind(obj)
+                    _W.update(obj)
+            elif popup_kind(obj):
+                self._popups.pop(_key(obj), None)
+        except Exception:  # never let the look stop a window from working
+            import traceback
+
+            traceback.print_exc()
         return False
 
     # ------------------------------------------------------------------ dialogs
     def _grow_margins(self, dlg: QtWidgets.QDialog) -> None:
         """Once, when the dialog has its layout: room for the colour field around the glass sheet."""
-        if dlg.property("glassMargins") or dlg.property("glass") in ("none", "backdrop") or not dlg.isWindow():
+        if _prop(dlg, "glassMargins") or _prop(dlg, "glass") in ("none", "backdrop") or not _W.isWindow(dlg):
             return
-        lay = dlg.layout()
+        lay = _W.layout(dlg)
         if lay is None:
             return
-        dlg.setProperty("glassMargins", True)
+        QtCore.QObject.setProperty(dlg, "glassMargins", True)
         m = lay.contentsMargins()
         lay.setContentsMargins(m.left() + GROW, m.top() + GROW, m.right() + GROW, m.bottom() + GROW)
 
@@ -151,45 +180,53 @@ class WindowGlass(QtCore.QObject):
         return pics
 
     def _paint_dialog(self, dlg: QtWidgets.QDialog) -> None:
-        mode = dlg.property("glass")
+        mode = _prop(dlg, "glass")
         if mode == "none":
             return
+        size = _W.size(dlg)
         p = QtGui.QPainter(dlg)
-        p.drawImage(QtCore.QPoint(0, 0), th.backdrop(self.theme, dlg.size()))
-        if mode != "backdrop":
-            deep, lens = self.sheet_pictures(dlg.size())
-            rect = QtCore.QRectF(dlg.rect()).adjusted(INSET, INSET, -INSET, -INSET)
-            paint_liquid_glass(p, rect, RADIUS, deep, lens, self.palette())
-        p.end()
+        try:
+            p.drawImage(QtCore.QPoint(0, 0), th.backdrop(self.theme, size))
+            if mode != "backdrop":
+                deep, lens = self.sheet_pictures(size)
+                rect = QtCore.QRectF(0, 0, size.width(), size.height()).adjusted(INSET, INSET, -INSET, -INSET)
+                paint_liquid_glass(p, rect, RADIUS, deep, lens, self.palette())
+        finally:
+            p.end()
 
-    # ------------------------------------------------------------------ menus
-    def _see_through(self, menu: QtWidgets.QMenu) -> None:
-        """Before the menu's window is made: no frame or square shadow, and see-through around the round corners."""
-        if menu.property("roundMenu") or menu.testAttribute(Qt.WA_WState_Created):
+    # ------------------------------------------------------------------ menus, drop-down lists, tooltips
+    def _see_through(self, popup: QtWidgets.QWidget) -> None:
+        """Before the popup's window is made: no frame or square shadow, and see-through around the round
+        corners."""
+        if _prop(popup, "roundMenu") or _W.testAttribute(popup, Qt.WA_WState_Created) or _prop(popup, "glass") == "none":
             return
-        menu.setProperty("roundMenu", True)
-        menu.setWindowFlag(Qt.FramelessWindowHint, True)
-        menu.setWindowFlag(Qt.NoDropShadowWindowHint, True)
-        menu.setAttribute(Qt.WA_TranslucentBackground, True)
+        popup.setProperty("roundMenu", True)
+        popup.setAttribute(Qt.WA_TranslucentBackground, True)
+        if isinstance(popup, QtWidgets.QMenu):
+            popup.setWindowFlag(Qt.FramelessWindowHint, True)
+            popup.setWindowFlag(Qt.NoDropShadowWindowHint, True)
 
-    def _take_behind(self, menu: QtWidgets.QMenu) -> None:
-        if menu.property("glass") == "none":
+    def _take_behind(self, popup: QtWidgets.QWidget) -> None:
+        if _prop(popup, "glass") == "none":
             return
         try:
-            behind = snapshot_behind(menu, self.theme)
-        except RuntimeError:  # the window went while the menu opened
+            behind = snapshot_behind(popup, self.theme)
+        except RuntimeError:  # the window went while the popup opened
             return
-        deep, lens, _lum = liquid_pictures(behind, 18, _light(self.theme))
-        self._popups[_key(menu)] = (deep, lens)
+        small = min(behind.width(), behind.height()) < 120 * behind.devicePixelRatio()
+        deep, lens, _lum = liquid_pictures(behind, 10 if small else 18, _light(self.theme))
+        self._popups[_key(popup)] = (deep, None if small else lens)
 
-    def _paint_menu(self, menu: QtWidgets.QMenu) -> None:
-        if menu.property("glass") == "none":
+    def _paint_popup(self, popup: QtWidgets.QWidget, kind: str) -> None:
+        if _prop(popup, "glass") == "none":
             return
-        deep, lens = self._popups.get(_key(menu), (None, None))
-        p = QtGui.QPainter(menu)
-        rect = QtCore.QRectF(menu.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
-        paint_liquid_glass(p, rect, MENU_RADIUS, deep, lens, self.palette())
-        p.end()
+        deep, lens = self._popups.get(_key(popup), (None, None))
+        p = QtGui.QPainter(popup)
+        try:
+            rect = QtCore.QRectF(_W.rect(popup)).adjusted(0.5, 0.5, -0.5, -0.5)
+            paint_liquid_glass(p, rect, POPUP_RADIUS[kind], deep, lens, self.palette())
+        finally:
+            p.end()
 
     # ------------------------------------------------------------------ title bars (Windows)
     def _title_bar(self, w: QtWidgets.QWidget, refresh: bool = False) -> None:
@@ -197,11 +234,11 @@ class WindowGlass(QtCore.QObject):
         elsewhere)."""
         if sys.platform != "win32" or QtGui.QGuiApplication.platformName() != "windows":
             return
-        if w.windowFlags() & Qt.FramelessWindowHint or w.windowType() not in (Qt.Window, Qt.Dialog):
+        if _W.windowFlags(w) & Qt.FramelessWindowHint or _W.windowType(w) not in (Qt.Window, Qt.Dialog):
             return
-        if not w.testAttribute(Qt.WA_WState_Created):
+        if not _W.testAttribute(w, Qt.WA_WState_Created):
             return
-        set_title_bar(int(w.winId()), self.theme, refresh)
+        set_title_bar(int(_W.winId(w)), self.theme, refresh)
 
 
 def set_title_bar(hwnd: int, theme: str, refresh: bool = False) -> bool:

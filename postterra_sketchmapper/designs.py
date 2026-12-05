@@ -1324,10 +1324,20 @@ def _glue_axis(d: Design) -> tuple:
     return (0.0, -1.0, 0.0) if d.place in ("wall", "facade") else (0.0, 0.0, 1.0)
 
 
+def _after_added(prj, cd):
+    """A design copy was added: groups tidied, stickers put on it. The buildings' 3D blocks stay as they are (a
+    copy only changes them if its component cuts an opening), so a model in a big scene goes in at once."""
+    prj._tidy_groups()
+    if cd is not None and getattr(cd, "cut_opening", False) and prj.building_mesh is not None:
+        prj._rebuild()
+    elif prj.stickers:
+        prj._refresh_stickers()
+
+
 def add_copy(prj, key: str, values, axes, after: bool = True):
     """A copy of design *key*'s component at *axes* (no undo step of its own): the component made before for these
-    sizes, or a new one. *after*: redo the 3D blocks now (pass False when adding many, then call
-    prj._after_group_change() once). Returns the group."""
+    sizes, or a new one. *after*: tidy up now (pass False when adding many, then call prj._after_group_change()
+    once). Returns the group."""
     from .groups import Group
 
     d = design(key)
@@ -1340,7 +1350,7 @@ def add_copy(prj, key: str, values, axes, after: bool = True):
     prj.groups.append(g)
     prj._unpack_into(g, cd.content)
     if after:
-        prj._after_group_change()
+        _after_added(prj, cd)
     return g
 
 
@@ -1367,7 +1377,7 @@ def _add_component(prj, d: Design, values, parts, axes, undo: bool = True, after
     cd.content = prj._pack(g.id)
     cd.signature = content_signature(cd.content)
     if after:
-        prj._after_group_change()
+        _after_added(prj, cd)
     return g, model
 
 

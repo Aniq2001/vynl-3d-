@@ -50,6 +50,7 @@ from .ui.cadtools import CadTools, export_formats, model_exts, model_filter
 from .ui.components import FADED_OPACITY, ComponentTools
 from .ui.tray import TrayPanels
 from .ui.maptools import MAP_FORMATS, MapTools
+from .ui.mappaint import MAP_MATERIALS, MapPaintTools
 from .ui.facetools import FaceTools
 from .ui.facadetools import FacadeTools
 from .ui.designtools import DesignTools
@@ -385,8 +386,8 @@ class TextStickerDialog(QtWidgets.QDialog):
 
 
 # =========================================================================== main window
-class MainWindow(ComponentTools, NavigationTools, TrayPanels, SketchTools, CadTools, MapTools, FaceTools, FacadeTools, KhubaibTools,
-                 DesignTools, QtWidgets.QMainWindow):
+class MainWindow(ComponentTools, NavigationTools, TrayPanels, SketchTools, CadTools, MapTools, MapPaintTools, FaceTools,
+                 FacadeTools, KhubaibTools, DesignTools, QtWidgets.QMainWindow):
     def paintEvent(self, e):
         """The soft colour backdrop that the glass panels let through."""
         p = QtGui.QPainter(self)
@@ -2065,7 +2066,10 @@ class MainWindow(ComponentTools, NavigationTools, TrayPanels, SketchTools, CadTo
         cutouts = {m.id for m in prj.models if m.source.startswith("figure:")}  # Khubaib: flat colours, as drawn
         for i, o in enumerate(self.model_objs):
             mesh = poly_mesh(o.vertices, o.faces, o.uv if o.image is not None else None)
-            common = dict(name=f"model_{i}", reset_camera=False, ambient=0.25, diffuse=0.85, **self._shading_kw())
+            # the old model actors were all removed above: no need for pyvista to look each name up among every
+            # actor in the view first (that look-up made a redraw of hundreds of models take seconds)
+            common = dict(name=f"model_{i}", reset_camera=False, ambient=0.25, diffuse=0.85,
+                          remove_existing_actor=False, **self._shading_kw())
             if o.uv is not None and o.image is not None and self.face_style == "textured":
                 actor = self.plotter.add_mesh(mesh, texture=make_texture(o.image, True), color="white", **common)
             else:

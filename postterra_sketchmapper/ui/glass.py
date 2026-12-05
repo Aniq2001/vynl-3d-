@@ -334,7 +334,7 @@ class GlassBackdrop(QtCore.QObject):
         """The theme's glass changed (style, blur, roundness, colours): forget every picture and read them again."""
         for item in self._items.values():
             item.update(raw=None, blur=None, lens=None, rr=None, at=None, behind=False, light=None, made=None)
-        if self.enabled and th.glass_style() != "solid":
+        if self.enabled and th.glass_style() != "solid" and self._view.isVisible():
             self._dirty = True
             try:
                 self._plotter.render()

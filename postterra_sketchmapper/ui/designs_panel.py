@@ -64,8 +64,8 @@ def _scene(key: str):
         lo, hi = V.min(axis=0), V.max(axis=0)
         wall = ds._Mesh()
         wall.add(WALL, *ds.block(lo[0] - 0.4, 0.0, min(lo[2], 0.0) - 0.6, hi[0] + 0.4, 0.3, max(hi[2], 0.0) + 0.4))
-        for colour, (vs, fs) in wall.groups.items():
-            add(vs[0], fs[0], colour)
+        for p in wall.parts("wall"):
+            add(p.vertices, p.faces, p.color)
     elif d.place in ("ground", "wall"):
         v = d.values()
         if key in ("colonnade", "arcade"):
@@ -73,9 +73,8 @@ def _scene(key: str):
         for p in ds.build(key, v):
             add(p.vertices, p.faces, p.color)
         if d.place == "wall":
-            for colour, (vs, fs) in _wall_around(key, v).groups.items():
-                for V, F in zip(vs, fs):
-                    add(V, F - F.min(), colour)
+            for p in _wall_around(key, v).parts("wall"):
+                add(p.vertices, p.faces, p.color)
             if key == "window_shop":  # the shop window sits 0.3 m up
                 for i in range(len(tris) - 2):
                     tris[i] = tris[i] + (0.0, 0.0, 0.3)

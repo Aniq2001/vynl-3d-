@@ -303,7 +303,7 @@ EXPECTED_COMMANDS = {
     "export": ("exp",), "paint": ("b",), "sticker": ("st",), "ortho": ("or",), "osnap": ("os",),
     "grid": ("gr",), "select": ("sel",), "circle": ("c", "ci"), "curve": ("cv", "arc"), "shapes": ("shp",), "text": ("tx",), "section": ("sec",),
     "scene": ("scn",), "style": ("sty",), "line": ("ln",), "inset": ("in", "f"), "auto": ("auto3d",),
-    "block": ("blk",), "group": ("grp",), "component": ("comp",), "explode": ("xp",),
+    "facade": ("fac",), "block": ("blk",), "group": ("grp",), "component": ("comp",), "explode": ("xp",),
     "help": ("?",), "new": (), "open": (), "save": (),
 }
 

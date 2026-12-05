@@ -50,6 +50,7 @@ from .ui.components import FADED_OPACITY, ComponentTools
 from .ui.tray import TrayPanels
 from .ui.maptools import MAP_FORMATS, MapTools
 from .ui.facetools import FaceTools
+from .ui.facadetools import FacadeTools
 from .ui.sketchtools import EDGE_STYLES, SketchTools
 from .ui.glass import GlassBackdrop, ViewCorners
 from .ui.floatpanel import RADIUS as PANEL_RADIUS, FloatPanel, place_panels
@@ -365,7 +366,8 @@ class TextStickerDialog(QtWidgets.QDialog):
 
 
 # =========================================================================== main window
-class MainWindow(ComponentTools, TrayPanels, SketchTools, CadTools, MapTools, FaceTools, QtWidgets.QMainWindow):
+class MainWindow(ComponentTools, TrayPanels, SketchTools, CadTools, MapTools, FaceTools, FacadeTools,
+                 QtWidgets.QMainWindow):
     def paintEvent(self, e):
         """The soft colour backdrop that the glass panels let through."""
         p = QtGui.QPainter(self)
@@ -1198,6 +1200,12 @@ class MainWindow(ComponentTools, TrayPanels, SketchTools, CadTools, MapTools, Fa
         self.library_panel.textClicked.connect(self.add_text_sticker)
         self.library_panel.listChanged.connect(lambda: self.refresh_steps() if hasattr(self, "top_bar") else None)
         v.addWidget(self.library_panel)
+        self.facade_btn = QtWidgets.QPushButton("Facade from photos…")
+        self.facade_btn.setObjectName("FacadeButton")
+        self.facade_btn.setToolTip("A photo of the real building: its facade straightened and its windows, doors and "
+                                   "signs put on the selected building's wall (FACADE)")
+        self.facade_btn.clicked.connect(lambda: self.open_facade_dialog())
+        v.addWidget(self.facade_btn)
         self.step_hints[2] = HintCard()
         v.addWidget(self.step_hints[2])
 
@@ -1485,6 +1493,7 @@ class MainWindow(ComponentTools, TrayPanels, SketchTools, CadTools, MapTools, Fa
             m.addAction(self.tool_actions[mode])
         m.addSeparator()
         m.addAction("Auto 3D model from the scan", lambda: self.auto_model())
+        m.addAction("Facade from photos… (the real design onto a wall)", lambda: self.open_facade_dialog())
         m.addSeparator()
         m.addAction("Command line (or press Space in the 3D view)", lambda: self.focus_command_line())
         m.addAction("List the commands", lambda: self.run_command("help"))
@@ -4966,8 +4975,8 @@ def selftest(screenshot: str) -> int:
     assert "Mesh scan" in win.info.text()
     print("scans: raw .bin, CloudCompare outline .bin and an OBJ mesh scan all give their buildings")
 
-    # the new frame: one rail button per tool plus Sun, and the light / dark switch recolours the 3D view
-    assert len(win.rail.buttons()) == len(TOOLS) + 1
+    # the new frame: one rail button per tool plus Shapes and Sun, and the light / dark switch recolours the 3D view
+    assert len(win.rail.buttons()) == len(TOOLS) + 2, len(win.rail.buttons())
     win.set_theme("dark")
     bg = QtGui.QColor.fromRgbF(*win.plotter.renderer.GetBackground()).name()
     assert bg == "#1d2127", bg
@@ -5496,7 +5505,7 @@ def selftest(screenshot: str) -> int:
     selftest_more.run(win, {"outlines": tmp / "selftest.ptsm"})  # the demo block, saved as a project
     print(f"more checks: {len(selftest_more.CHECKS)} OK (stickers redraw the plan, courtyard, long names, Present, "
           "library, plan walls, layouts, Export, Present glass, glass pills, glass hint chip, DXF import, "
-          "Auto 3D model, face tools, menu panel, groups and components, panel tray)")  # plain text: the Windows console can't print every sign
+          "Auto 3D model, face tools, menu panel, groups and components, panel tray, curves and shapes)")  # plain text: the Windows console can't print every sign
     print(f"outputs in {tmp}")
     win.close()
     return 0

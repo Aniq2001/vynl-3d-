@@ -287,9 +287,10 @@ def _rotation_z(angle_deg: float) -> np.ndarray:
     return m
 
 
-def _put_at(prj, model, lon, lat, y_azimuth, z=None) -> bool:
-    """Move *model* (its base centre) to longitude / latitude in the placed scene, turned so its +Y points
-    *y_azimuth* degrees clockwise from true north. False when that is far from everything else."""
+def _put_at(prj, model, lon, lat, y_azimuth, z=None, anchor=None) -> bool:
+    """Move *model* to longitude / latitude in the placed scene, turned so its +Y points *y_azimuth* degrees clockwise
+    from true north. The point that goes there is *anchor* (in the model's own coordinates; default its base centre),
+    at height *z* when given. False when that is far from everything else."""
     import pyproj
 
     frame = GeoFrame(prj.location, prj.offset)
@@ -305,9 +306,29 @@ def _put_at(prj, model, lon, lat, y_azimuth, z=None) -> bool:
             return False
     turn = math.degrees(math.atan2(-(x2 - x), y2 - y))  # model +Y -> (x2 - x, y2 - y)
     m = _rotation_z(turn)
-    m[:3, 3] = [x, y, float(model.matrix[2, 3]) if z is None else z]
+    a = m[:3, :3] @ (np.zeros(3) if anchor is None else np.asarray(anchor, float))
+    m[:3, 3] = [x - a[0], y - a[1], float(model.matrix[2, 3]) if z is None else z - a[2]]
     model.matrix = m
     return True
+
+
+def location_putting(xy, lon, lat, north: float = 0.0, elevation: float = 0.0) -> Location:
+    """The latitude / longitude Location that puts the drawing's point *xy* at *lon*, *lat*, the drawing's +Y
+    pointing *north* degrees clockwise from true north."""
+    from .geo import norm_north, turn_xy
+
+    north = norm_north(north)
+    e, n = turn_xy(float(xy[0]), float(xy[1]), north)
+    olon, olat = _enu_lonlat(lat, lon, -e, -n)
+    loc = Location(lat=float(olat), lon=float(olon), elevation=float(elevation), north=north)
+    try:  # one more step: the map around the origin differs a little from the one around the point
+        x, y = (float(v) for v in GeoFrame(loc).local_xy(lon, lat))
+        de, dn = turn_xy(float(xy[0]) - x, float(xy[1]) - y, north)
+        olon, olat = _enu_lonlat(olat, olon, -de, -dn)
+        loc = Location(lat=float(olat), lon=float(olon), elevation=float(elevation), north=north)
+    except (LocationError, ValueError):
+        pass
+    return loc
 
 
 def others(prj, model) -> bool:

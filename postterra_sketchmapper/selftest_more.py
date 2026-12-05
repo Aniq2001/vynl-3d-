@@ -22,6 +22,8 @@ look. Each check opens the demo outline file itself, so the checks can run on th
   signboard and balcony put on the chosen wall with the facade picture behind them, in one undo step.
 * Khubaib says hi: a new design starts with him by the origin and a speech bubble over his head that follows
   him; Delete, Undo, Tools > Add Khubaib, and the setting that turns him off.
+* Designs (Tools > Designs): a double door and windows clicked onto a wall are pushed into it, a hip roof and a
+  stone wall design clicked onto the building keep them, a stair clicked onto the ground; each one undo step.
 """
 from __future__ import annotations
 
@@ -611,7 +613,7 @@ def check_groups_and_components_work_like_sketchup(win, files):
     win._set_selection({a.id, b.id}, set())
     _accept_next_dialog(lambda d: d.name_edit.setText("Houses"))
     assert win.make_group_dialog(), "Make Group did not make a group"
-    g = prj.groups[0]
+    g = next(x for x in prj.groups if x.name == "Houses")  # (Khubaib, who greets a new model, is a group too)
     assert g.name == "Houses" and set(g.buildings) == {a.id, b.id}
     win._set_selection(set(), set())
     win._last_click = None
@@ -1278,6 +1280,80 @@ def check_the_camera_and_keys_work_like_sketchup(win, files):
     _settle()
 
 
+def check_designs_from_the_panel(win, files):
+    """The Designs panel (Tools > Designs): a double door and two windows clicked onto a wall are pushed into it,
+    with a cyan ghost first; a hip roof and a stone wall design clicked onto the building keep the openings; a
+    straight stair clicked onto the ground; each one undo step, and Esc leaves the tool."""
+    from . import designs as ds
+    from .gui import _world_to_display
+    from .solid import Solid
+
+    if win.is_presenting:
+        win.leave_present()
+    win.set_view_count(1)
+    assert any(t.startswith("Designs") for t in _menu_texts(win.main_menu)), "Tools > Designs is missing"
+    win.new_scene()
+    prj = win.project
+    b = prj.add_building(shapely.box(0, 0, 14, 9), 7.0, base_z=0.0)
+    win._after_model_change(select=[])
+    cam = win.plotter.camera
+    cam.focal_point, cam.position, cam.up = (7.0, 4.0, 3.5), (2.0, -26.0, 11.0), (0, 0, 1)
+    win.plotter.reset_camera_clipping_range()
+    win.plotter.render()
+    _settle()
+
+    def at(p):
+        return _world_to_display(win.plotter, np.asarray(p, float), win.plotter.renderer)
+
+    win.open_designs()
+    _settle(60)
+    panel = win.designs_panel
+    assert win.tray_dock.isVisible() and win.tray_dock.windowTitle() == "Designs"
+    panel.show_kind("Doors")
+    panel.tiles["door_double"].click()
+    assert win.click_mode == "design" and win._design_key == "door_double"
+    x, y = at((5.0, 0.0, 1.2))
+    win._design_mouse_move(x, y)
+    assert "preview" in win.plotter.actors, "no ghost of the door on the wall"
+    undo0 = len(prj._undo)
+    assert win.click_at(x, y), win._last_hint
+    assert win.click_mode == "select" and len(prj._undo) == undo0 + 1
+    s = prj.building(b.id).solid
+    assert s.is_closed() and abs(s.volume() - (14 * 9 * 7 - 1.8 * 2.4 * 0.2)) < 1e-3, s.volume()
+    panel.show_kind("Windows")
+    panel.tiles["window_casement"].click()
+    for wx in (9.5, 12.0):
+        assert win.click_at(*at((wx, 0.0, 4.6)), ctrl=True), win._last_hint
+    assert win.click_mode == "design", "Ctrl+click should keep the tool for another window"
+    win.escape_pressed()
+    assert win.click_mode == "select"
+    assert len(prj._undo) == undo0 + 3 and len(prj.models) == 3
+    vol = prj.building(b.id).solid.volume()
+    panel.show_kind("Roofs")
+    panel.tiles["roof_hip"].click()
+    assert win.click_at(*at((7.0, 0.0, 3.0))), win._last_hint
+    nb = prj.building(b.id)
+    assert nb.roof_z == 7.0 and nb.top_z > 9.0 and nb.solid.is_closed()
+    whole = Solid.from_roof(nb.polygon, 0.0, ds.roof_facets(nb.polygon, "roof_hip", {"pitch": 25}, 7.0))
+    assert abs((whole.volume() - nb.solid.volume()) - (14 * 9 * 7 - vol)) < 1e-3, "the roof lost the openings"
+    panel.show_kind("Walls")
+    panel.tiles["wall_stone"].click()
+    assert win.click_at(*at((3.0, 0.0, 3.0))), win._last_hint
+    assert prj.building_textures[b.id]["walls"].name == "Stone"
+    panel.show_kind("Stairs")
+    panel.tiles["stairs_straight"].click()
+    assert win.click_at(*at((17.0, -2.0, 0.0))), win._last_hint
+    g = prj.groups[-1]
+    assert prj.definition(g.definition).attributes.get("design") == "stairs_straight"
+    assert abs(g.matrix[2, 3]) < 1e-6 and g.matrix[0, 3] > 14
+    assert len(prj._undo) == undo0 + 6
+    for _ in range(6):
+        win.undo()
+    assert not prj.models and prj.building(b.id).solid is None and b.id not in prj.building_textures
+    win.open_panel("designs", toggle=True)
+    _settle()
+
+
 CHECKS = (
     check_sticker_edits_redraw_the_plan_chip_and_wall_bar,
     check_opening_a_file_forgets_the_chosen_wall,
@@ -1301,6 +1377,7 @@ CHECKS = (
     check_a_file_geodatabase_goes_out_and_comes_back_in,
     check_khubaib_says_hi_in_a_new_design,
     check_the_camera_and_keys_work_like_sketchup,
+    check_designs_from_the_panel,
 )
 
 

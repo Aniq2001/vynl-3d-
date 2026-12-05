@@ -94,6 +94,10 @@ class MapTools:
         note = getattr(prj, "location_note", "")
         if note:
             prj.location_note = ""
+            where = self.design_lat_lon() if prj.location.epsg is not None else None
+            if where is not None:  # a coordinate system alone says little: where on Earth that is
+                note += f" · {abs(where[0]):.4f}° {'N' if where[0] >= 0 else 'S'}, " \
+                        f"{abs(where[1]):.4f}° {'E' if where[1] >= 0 else 'W'}"
             self._say(note)
         guess = getattr(prj, "location_guess", None)
         if guess:

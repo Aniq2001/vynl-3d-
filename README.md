@@ -499,7 +499,7 @@ without Rust installed. Set `POSTTERRA_NO_RUST=1` to compare with the NumPy vers
 Code (in the `postterra_sketchmapper` package): `cad.py` (typed coordinates, commands, object snaps) ·
 `project.py` (scene, models, layers, undo, save/open) · `loaders.py` / `export.py` (3D model formats) ·
 `skp_native.py` (SketchUp 2021+ reader) · `outlines.py` (building blocks) · `solid.py` (buildings made of faces: push/pull, draw on, split, offset) ·
-`automodel.py` (scan → 3D model) · `modeling.py` (push/pull, arcs and bent walls, ready shapes, picking, sun) · `texturing.py` (stickers, tiling) ·
+`gis_export.py` / `gdb_import.py` (File Geodatabases out / in) · `automodel.py` (scan → 3D model) · `modeling.py` (push/pull, arcs and bent walls, ready shapes, picking, sun) · `texturing.py` (stickers, tiling) ·
 `handles.py` (sticker handles) · `gui.py` + `ui/` (the window; `ui/cadtools.py` is the command line, snaps, models
 and layers; `ui/facetools.py` the face tools and Auto 3D model; `ui/menupanel.py` the ☰ menu panel;
 `ui/floatpanel.py` the glass cards over the view; `ui/shapes.py` the Shapes panel; `ui/glass.py` the frosted and liquid glass;

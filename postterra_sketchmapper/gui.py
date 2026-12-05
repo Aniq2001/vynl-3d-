@@ -3217,6 +3217,8 @@ class MainWindow(ComponentTools, NavigationTools, TrayPanels, SketchTools, CadTo
             menu.addSeparator()
             menu.addAction("Delete model", lambda: self.delete_items([], [mid]))
         elif kind == "sticker":
+            if 0 <= key < len(self.project.stickers):
+                menu.addAction("Zoom to", lambda: self.zoom_to_items(stickers=[self.project.stickers[key]]))
             menu.addAction("Delete sticker", lambda: (self.placed_list.setCurrentRow(key), self.delete_sticker()))
         if self.hidden_ids:
             menu.addSeparator()

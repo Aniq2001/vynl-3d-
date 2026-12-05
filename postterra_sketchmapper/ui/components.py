@@ -912,6 +912,7 @@ class ComponentTools:
         g = self.project.group(gid)
         if g is None:
             return
+        menu.addAction("Zoom to", lambda: self.zoom_to_items(*self.project.group_items(gid)))
         menu.addAction("Select", lambda: self._tree_group_selected([gid]))
         menu.addAction("Edit inside", lambda: self.open_group(gid))
         menu.addAction("Rename", lambda: self._rename_group_box(gid))

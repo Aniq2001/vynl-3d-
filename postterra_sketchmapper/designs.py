@@ -1,20 +1,29 @@
 """The design library: ready architectural designs, like SketchUp's architecture extensions.
 
-Seven kinds, each with a few designs whose sizes can be set before placing:
+Eleven kinds, each with designs whose sizes can be set before placing:
 
-* **Stairs** (straight, L-shaped with a landing, spiral) and **Escalators**: models placed on the ground or a floor.
-* **Pillars**: round, square, classical, and a colonnade (a row of pillars under a beam).
+* **Buildings**: ready, editable buildings (houses, a bungalow, a villa, terrace houses, a shophouse, an apartment
+  block, an office tower, a warehouse, a factory, a kiosk) put down with one click: real buildings with their roof,
+  doors and windows pushed into the walls, wall design and balconies, all in one undo step (design_buildings.py).
+* **Stairs** (straight, L-shaped, U-shaped, spiral, entrance steps, a ramp), **Escalators** (and a travelator) and
+  **Lifts**: models placed on the ground or a floor.
+* **Pillars**: round, square, octagonal, classical, a colonnade and an arcade.
 * **Doors** and **Windows**: clicked on a wall, the opening is drawn on the wall and **pushed in** (a recess, as
   Push/Pull would), and the door or window frame is put in it, all in one undo step.
-* **Roofs**: gable, hip, shed, pyramid, or a flat roof with a parapet, on the clicked building: its top is rebuilt as
-  real faces (Solid.from_roof), so its walls stay and so do its colours and textures.
-* **Walls**: wall designs (stone, timber cladding, metal panels, tiles, louvres, plaster with grooves, green wall)
-  tiled over the clicked building's walls.
+* **Balconies**: balconies, canopies, awnings, sun shades and an air-conditioner unit hung on the clicked wall.
+* **Roofs**: gable, hip, shed, pyramid, mansard, gambrel, butterfly, saw-tooth, or a flat roof with a parapet, on
+  the clicked building: its top is rebuilt as real faces (Solid.from_roof), so its walls stay and so do its colours,
+  textures, doors and windows.
+* **Walls**: wall designs (stone, brick, timber, metal, tiles, louvres, plaster, concrete, glass curtain wall,
+  marble, bamboo, zinc, green wall) tiled over the clicked building's walls.
+* **Outdoor**: trees, a palm, shrubs, fences, a boundary wall, a gate, a street lamp, a bench, a planter, a pergola,
+  a car and a water tank.
 
-Models go into the design as copies of a component (one per placement, named after the design), so they can be
-selected, moved, turned, copied, deleted, saved and exported like any other. Every mesh here is closed and faces
-outwards. Sizes are metres; a model's own axes have x across, y away from you (into the wall, for doors and windows)
-and z up, with the origin at its front-bottom middle (its base middle for pillars)."""
+Models go into the design as copies of a component named after the design (placements with the same sizes share
+one component), so they can be selected, moved, turned, copied, deleted, saved and exported like any other. Every
+mesh here is closed and faces outwards. Sizes are metres; a model's own axes have x across, y away from you (into
+the wall, for doors, windows and balconies) and z up, with the origin at its front-bottom middle (its base middle
+for pillars and trees; for a balcony, where its floor meets the wall)."""
 from __future__ import annotations
 
 import math
@@ -25,7 +34,9 @@ import shapely
 from shapely.geometry import Polygon, box
 from shapely.geometry.polygon import orient
 
-CATEGORIES = ("Stairs", "Escalators", "Pillars", "Doors", "Windows", "Roofs", "Walls")
+CATEGORIES = ("Buildings", "Stairs", "Escalators", "Lifts", "Pillars", "Doors", "Windows", "Balconies", "Roofs",
+              "Walls", "Outdoor")
+PLACES = ("ground", "wall", "facade", "roof", "material", "site")
 SOURCE = "design:"  # ModelObject.source of a placed design: "design:<key>"
 KIND = "Design"  # ComponentDef.attributes["type"]
 MARGIN = 0.1  # metres of wall kept round a door or window
@@ -34,6 +45,9 @@ THRESHOLD = 0.02  # metres a door stands above the bottom of its wall
 CONCRETE, STEEL, DARK, RAIL = (200, 199, 194), (176, 180, 186), (62, 64, 70), (40, 40, 44)
 WOOD, WOOD_DARK, WHITE_FRAME, ALU = (150, 98, 58), (118, 74, 42), (238, 238, 232), (92, 96, 102)
 GLASS, STONE, BRASS = (118, 160, 186), (226, 220, 204), (196, 160, 70)
+PLASTER, SOIL, LIGHT = (236, 226, 200), (92, 70, 50), (250, 236, 170)
+LEAF, LEAF_LIGHT, LEAF_DARK = (86, 130, 62), (112, 156, 74), (62, 100, 50)
+ARCHED = ("window_arched", "door_arched")  # openings with a round top
 
 
 @dataclass(frozen=True)
@@ -53,7 +67,8 @@ class Design:
     key: str
     category: str
     name: str
-    place: str  # "ground" (a model), "wall" (pushed into a wall), "roof" (a building's top), "material" (its walls)
+    place: str  # "ground" (a model), "wall" (pushed into a wall), "facade" (hung on a wall), "roof" (a building's
+    #             top), "material" (its walls), "site" (a whole ready building, design_buildings.py)
     tip: str
     params: tuple = field(default_factory=tuple)
 
@@ -68,6 +83,51 @@ class Design:
 
 _P = Param
 DESIGNS = (
+    Design("house_gable", "Buildings", "House", "site",
+           "A brick house with a gable roof, a front door under a canopy and windows all round",
+           (_P("width", "Width", 10.0, 6.0, 20.0, 0.5), _P("depth", "Depth", 8.0, 5.0, 16.0, 0.5),
+            _P("height", "Wall height", 3.2, 2.6, 6.0), _P("pitch", "Roof pitch", 30, 15, 50, 1, "°", 0))),
+    Design("house_two", "Buildings", "Two-storey house", "site",
+           "A two-storey house with a hip roof and a glass balcony over the front door",
+           (_P("width", "Width", 10.0, 7.0, 20.0, 0.5), _P("depth", "Depth", 9.0, 6.0, 16.0, 0.5),
+            _P("floor_height", "Floor height", 3.0, 2.7, 4.0), _P("pitch", "Roof pitch", 25, 10, 45, 1, "°", 0))),
+    Design("bungalow", "Buildings", "Bungalow", "site",
+           "A wide single-storey house with a hip roof, double front doors and a sliding door at the back",
+           (_P("width", "Width", 14.0, 8.0, 30.0, 0.5), _P("depth", "Depth", 10.0, 6.0, 20.0, 0.5),
+            _P("height", "Wall height", 3.2, 2.6, 5.0), _P("pitch", "Roof pitch", 25, 10, 45, 1, "°", 0))),
+    Design("villa", "Buildings", "Modern villa", "site",
+           "A flat-roofed villa in fair-faced concrete with big glass doors and a balcony upstairs",
+           (_P("width", "Width", 14.0, 9.0, 30.0, 0.5), _P("depth", "Depth", 10.0, 7.0, 20.0, 0.5),
+            _P("floors", "Floors", 2, 1, 3, 1, "", 0), _P("floor_height", "Floor height", 3.3, 2.8, 4.5))),
+    Design("terrace", "Buildings", "Terrace houses", "site",
+           "A row of terrace houses under one gable roof, each with its own door, windows and canopy",
+           (_P("units", "Houses", 4, 2, 10, 1, "", 0), _P("unit_width", "House width", 6.0, 4.5, 8.0, 0.5),
+            _P("depth", "Depth", 12.0, 8.0, 20.0, 0.5), _P("floors", "Floors", 2, 1, 3, 1, "", 0),
+            _P("floor_height", "Floor height", 3.2, 2.8, 4.0), _P("pitch", "Roof pitch", 25, 10, 40, 1, "°", 0))),
+    Design("shophouse", "Buildings", "Shophouse", "site",
+           "A shop on the ground floor (a roller shutter under an awning) with rooms over it and a parapet roof",
+           (_P("width", "Width", 6.0, 4.5, 9.0, 0.5), _P("depth", "Depth", 18.0, 10.0, 40.0, 0.5),
+            _P("floors", "Floors", 2, 1, 5, 1, "", 0), _P("floor_height", "Floor height", 3.6, 3.0, 4.5))),
+    Design("apartment", "Buildings", "Apartment block", "site",
+           "Flats over a glass entrance: sliding doors onto balconies, sliding windows, a flat roof with a parapet",
+           (_P("width", "Width", 24.0, 12.0, 48.0, 1.0), _P("depth", "Depth", 12.0, 8.0, 24.0, 0.5),
+            _P("floors", "Floors", 5, 2, 12, 1, "", 0), _P("floor_height", "Floor height", 3.0, 2.7, 4.0))),
+    Design("office", "Buildings", "Office tower", "site",
+           "A glass curtain-wall office tower with an entrance canopy and a parapet roof",
+           (_P("width", "Width", 24.0, 12.0, 60.0, 1.0), _P("depth", "Depth", 20.0, 12.0, 60.0, 1.0),
+            _P("floors", "Floors", 8, 2, 40, 1, "", 0), _P("floor_height", "Floor height", 3.6, 3.2, 4.5))),
+    Design("warehouse", "Buildings", "Warehouse", "site",
+           "A zinc-clad warehouse with a low gable roof, roller shutters and louvres high on its sides",
+           (_P("width", "Width", 30.0, 14.0, 80.0, 1.0), _P("depth", "Depth", 20.0, 10.0, 60.0, 1.0),
+            _P("height", "Wall height", 8.0, 5.0, 15.0, 0.5), _P("pitch", "Roof pitch", 10, 5, 25, 1, "°", 0))),
+    Design("factory", "Buildings", "Factory", "site",
+           "A concrete factory with a saw-tooth roof, two sectional doors and windows",
+           (_P("width", "Width", 30.0, 14.0, 80.0, 1.0), _P("depth", "Depth", 24.0, 12.0, 60.0, 1.0),
+            _P("height", "Wall height", 7.0, 5.0, 12.0, 0.5), _P("spacing", "Roof bay", 6.0, 3.0, 12.0, 0.5))),
+    Design("kiosk", "Buildings", "Kiosk", "site",
+           "A small timber kiosk with a pyramid roof, a serving window under an awning and a side door",
+           (_P("width", "Width", 3.0, 2.4, 6.0), _P("depth", "Depth", 3.0, 2.2, 6.0),
+            _P("height", "Wall height", 2.7, 2.5, 3.5))),
     Design("stairs_straight", "Stairs", "Straight stairs", "ground",
            "A straight flight with handrails: click the floor at its foot (it climbs away from you)",
            (_P("width", "Width", 1.2, 0.6, 4.0), _P("height", "Climb", 3.0, 0.4, 8.0),
@@ -80,6 +140,19 @@ DESIGNS = (
            "Treads round a centre post, one full turn, with a handrail",
            (_P("radius", "Radius", 1.0, 0.6, 2.5), _P("height", "Climb", 3.0, 1.0, 8.0),
             _P("steps", "Steps", 16, 8, 40, 1, "", 0))),
+    Design("stairs_u", "Stairs", "U-shaped stairs", "ground",
+           "Two flights side by side with a landing at the back: it comes back to where it started",
+           (_P("width", "Flight width", 1.1, 0.6, 3.0), _P("height", "Climb", 3.0, 0.8, 8.0),
+            _P("going", "Tread", 0.28, 0.2, 0.4, 0.01))),
+    Design("stairs_entrance", "Stairs", "Entrance steps", "ground",
+           "Wide steps up to a landing, between low side walls (a porch, a hall's entrance)",
+           (_P("width", "Width", 3.0, 1.0, 12.0), _P("steps", "Steps", 4, 1, 12, 1, "", 0),
+            _P("going", "Tread", 0.35, 0.25, 0.5, 0.01), _P("riser", "Riser", 0.15, 0.1, 0.2, 0.01),
+            _P("landing", "Landing", 1.5, 0.5, 5.0))),
+    Design("ramp", "Stairs", "Ramp", "ground",
+           "A wheelchair ramp with handrails and a landing at the top",
+           (_P("width", "Width", 1.5, 0.9, 4.0), _P("height", "Climb", 0.6, 0.1, 1.5, 0.05),
+            _P("slope", "Slope 1 in", 12, 8, 20, 1, "", 0))),
     Design("escalator", "Escalators", "Escalator", "ground",
            "Steps between glass balustrades with black handrails, landings at both ends",
            (_P("width", "Step width", 1.0, 0.6, 1.4), _P("height", "Climb", 4.0, 2.0, 10.0),
@@ -87,6 +160,17 @@ DESIGNS = (
     Design("escalator_pair", "Escalators", "Escalator pair", "ground",
            "Two escalators side by side, one going up, one going down",
            (_P("width", "Step width", 1.0, 0.6, 1.4), _P("height", "Climb", 4.0, 2.0, 10.0))),
+    Design("travelator", "Escalators", "Travelator", "ground",
+           "A flat moving walkway between glass balustrades (airports, malls)",
+           (_P("width", "Width", 1.0, 0.8, 1.6), _P("length", "Length", 12.0, 4.0, 60.0, 0.5))),
+    Design("lift_glass", "Lifts", "Glass lift", "ground",
+           "A glass lift shaft on steel posts, its car half way up and its doors at the bottom",
+           (_P("width", "Width", 1.8, 1.2, 3.0), _P("depth", "Depth", 1.8, 1.2, 3.0),
+            _P("height", "Height", 9.0, 3.0, 40.0, 0.5))),
+    Design("lift_core", "Lifts", "Lift core", "ground",
+           "A concrete lift shaft with landing doors and call buttons on every floor",
+           (_P("width", "Width", 2.4, 1.8, 5.0), _P("depth", "Depth", 2.4, 1.8, 5.0),
+            _P("floors", "Floors", 3, 2, 30, 1, "", 0), _P("floor_height", "Floor height", 3.5, 2.5, 6.0))),
     Design("pillar_round", "Pillars", "Round pillar", "ground", "A round pillar on a square base, with a cap",
            (_P("diameter", "Diameter", 0.45, 0.15, 2.0), _P("height", "Height", 3.5, 1.0, 15.0))),
     Design("pillar_square", "Pillars", "Square pillar", "ground", "A square pillar with a plinth and a cap",
@@ -98,6 +182,12 @@ DESIGNS = (
            "A row of round pillars under a beam (a five-foot way, a porch)",
            (_P("count", "Pillars", 4, 2, 20, 1, "", 0), _P("spacing", "Spacing", 3.0, 1.0, 8.0),
             _P("height", "Height", 3.5, 2.0, 10.0))),
+    Design("pillar_octagon", "Pillars", "Octagonal pillar", "ground", "An eight-sided pillar with a base and a cap",
+           (_P("diameter", "Across", 0.5, 0.2, 2.0), _P("height", "Height", 3.5, 1.0, 15.0))),
+    Design("arcade", "Pillars", "Arcade", "ground",
+           "A row of round arches on piers under a cornice (a heritage five-foot way)",
+           (_P("count", "Arches", 4, 1, 20, 1, "", 0), _P("spacing", "Spacing", 3.0, 1.5, 8.0),
+            _P("height", "Height", 4.0, 2.5, 10.0))),
     Design("door_panel", "Doors", "Panel door", "wall", "A timber door with two panels, pushed into the wall",
            (_P("width", "Width", 1.0, 0.6, 2.0), _P("height", "Height", 2.2, 1.8, 3.0),
             _P("depth", "Push in", 0.2, 0.05, 0.6, 0.05))),
@@ -110,6 +200,15 @@ DESIGNS = (
     Design("door_shutter", "Doors", "Roller shutter", "wall", "A shophouse's rolling steel shutter, closed",
            (_P("width", "Width", 3.0, 1.5, 6.0), _P("height", "Height", 3.0, 2.0, 5.0),
             _P("depth", "Push in", 0.25, 0.1, 0.6, 0.05))),
+    Design("door_sliding", "Doors", "Sliding glass door", "wall", "Two sliding glass leaves in a dark frame (a patio door)",
+           (_P("width", "Width", 2.4, 1.4, 4.8), _P("height", "Height", 2.2, 2.0, 3.0),
+            _P("depth", "Push in", 0.15, 0.05, 0.6, 0.05))),
+    Design("door_arched", "Doors", "Arched door", "wall", "A timber plank door with a round top and iron straps",
+           (_P("width", "Width", 1.2, 0.8, 2.4), _P("height", "Height", 2.6, 2.0, 4.0),
+            _P("depth", "Push in", 0.25, 0.05, 0.6, 0.05))),
+    Design("door_garage", "Doors", "Garage door", "wall", "A sectional garage door with a row of small windows",
+           (_P("width", "Width", 2.6, 2.0, 6.0), _P("height", "Height", 2.3, 1.8, 3.5),
+            _P("depth", "Push in", 0.15, 0.05, 0.6, 0.05))),
     Design("window_casement", "Windows", "Casement window", "wall",
            "Two glass casements in a white frame, with a sill; centred where you click",
            (_P("width", "Width", 1.2, 0.4, 3.0), _P("height", "Height", 1.4, 0.4, 3.0),
@@ -126,6 +225,38 @@ DESIGNS = (
     Design("window_shop", "Windows", "Shop window", "wall", "A wide shop window, low over the ground",
            (_P("width", "Width", 3.0, 1.0, 8.0), _P("height", "Height", 2.2, 1.0, 3.5),
             _P("depth", "Push in", 0.15, 0.05, 0.5, 0.05))),
+    Design("window_round", "Windows", "Round window", "wall",
+           "A round window with a cross bar (an oval one when its width and height differ)",
+           (_P("width", "Width", 0.9, 0.3, 2.5), _P("height", "Height", 0.9, 0.3, 2.5),
+            _P("depth", "Push in", 0.2, 0.05, 0.5, 0.05))),
+    Design("window_picture", "Windows", "Picture window", "wall", "One big fixed pane over a small opening vent",
+           (_P("width", "Width", 2.0, 0.6, 5.0), _P("height", "Height", 1.6, 0.6, 3.0),
+            _P("depth", "Push in", 0.15, 0.05, 0.5, 0.05))),
+    Design("window_awning", "Windows", "Awning window", "wall", "A top-hung sash, its bottom pushed open",
+           (_P("width", "Width", 1.0, 0.4, 2.0), _P("height", "Height", 0.8, 0.4, 1.6),
+            _P("depth", "Push in", 0.15, 0.05, 0.5, 0.05))),
+    Design("window_breeze", "Windows", "Breeze-block screen", "wall",
+           "A screen of concrete breeze blocks that lets the air through (tropical houses)",
+           (_P("width", "Width", 1.2, 0.3, 4.0), _P("height", "Height", 0.9, 0.3, 3.0),
+            _P("depth", "Push in", 0.15, 0.05, 0.5, 0.05))),
+    Design("balcony_glass", "Balconies", "Glass balcony", "facade",
+           "A concrete balcony with glass balustrades: click the wall where its floor goes",
+           (_P("width", "Width", 3.0, 1.0, 10.0), _P("depth", "Sticks out", 1.2, 0.6, 3.0))),
+    Design("balcony_rail", "Balconies", "Railed balcony", "facade",
+           "A concrete balcony with a steel railing: click the wall where its floor goes",
+           (_P("width", "Width", 2.6, 1.0, 10.0), _P("depth", "Sticks out", 1.2, 0.6, 3.0))),
+    Design("canopy", "Balconies", "Glass canopy", "facade",
+           "A glass canopy on steel brackets and tie rods, over a door: click the wall where its underside goes",
+           (_P("width", "Width", 2.0, 1.0, 12.0), _P("depth", "Sticks out", 1.2, 0.6, 4.0))),
+    Design("awning", "Balconies", "Striped awning", "facade",
+           "A sloping striped awning over a shop front or a window: click the wall where its top goes",
+           (_P("width", "Width", 3.0, 1.0, 10.0), _P("depth", "Sticks out", 1.2, 0.5, 3.0))),
+    Design("sunshade", "Balconies", "Sun shade", "facade",
+           "Aluminium slats on brackets over a window (a brise-soleil): click the wall where it goes",
+           (_P("width", "Width", 2.0, 0.8, 10.0), _P("depth", "Sticks out", 0.9, 0.4, 2.0))),
+    Design("ac_unit", "Balconies", "Air-conditioner unit", "facade",
+           "An air-conditioner outdoor unit on wall brackets: click the wall where its bottom goes",
+           (_P("width", "Width", 0.8, 0.6, 1.2),)),
     Design("roof_gable", "Roofs", "Gable roof", "roof", "Two slopes meeting at a ridge along the building",
            (_P("pitch", "Pitch", 30, 5, 60, 1, "°", 0),)),
     Design("roof_hip", "Roofs", "Hip roof", "roof", "Slopes on all four sides up to a ridge",
@@ -136,13 +267,55 @@ DESIGNS = (
            (_P("pitch", "Pitch", 30, 5, 60, 1, "°", 0),)),
     Design("roof_parapet", "Roofs", "Flat roof with parapet", "roof", "A low wall round the edge of a flat roof",
            (_P("parapet", "Parapet", 1.0, 0.3, 2.5), _P("thick", "Thickness", 0.25, 0.1, 0.6, 0.05))),
+    Design("roof_mansard", "Roofs", "Mansard roof", "roof",
+           "Steep lower slopes all round under a low hip on top (room in the roof)",
+           (_P("pitch", "Lower pitch", 70, 45, 85, 1, "°", 0), _P("top", "Top pitch", 20, 5, 40, 1, "°", 0))),
+    Design("roof_gambrel", "Roofs", "Gambrel roof", "roof", "A barn roof: two slopes on each side, steep then low",
+           (_P("pitch", "Lower pitch", 60, 40, 80, 1, "°", 0), _P("top", "Top pitch", 25, 5, 45, 1, "°", 0))),
+    Design("roof_butterfly", "Roofs", "Butterfly roof", "roof", "Two slopes falling to a valley along the middle",
+           (_P("pitch", "Pitch", 10, 3, 30, 1, "°", 0),)),
+    Design("roof_sawtooth", "Roofs", "Saw-tooth roof", "roof",
+           "A row of steep north lights over a factory floor, with glass in the steps",
+           (_P("pitch", "Pitch", 25, 10, 60, 1, "°", 0), _P("spacing", "Bay", 5.0, 1.5, 12.0, 0.5))),
     Design("wall_stone", "Walls", "Stone", "material", "Stone blocks over the building's walls"),
     Design("wall_timber", "Walls", "Timber cladding", "material", "Horizontal timber boards"),
     Design("wall_metal", "Walls", "Metal panels", "material", "Standing-seam metal panels"),
     Design("wall_tiles", "Walls", "Ceramic tiles", "material", "Square glazed tiles"),
+    Design("wall_brick", "Walls", "Brick", "material", "Red bricks in running bond"),
+    Design("wall_concrete", "Walls", "Fair-faced concrete", "material", "Smooth concrete with panel joints and tie holes"),
+    Design("wall_curtain", "Walls", "Glass curtain wall", "material", "Glass panes and mullions, a band at each floor"),
+    Design("wall_marble", "Walls", "Marble", "material", "White marble panels with grey veins"),
+    Design("wall_bamboo", "Walls", "Bamboo", "material", "Upright bamboo poles"),
+    Design("wall_zinc", "Walls", "Corrugated zinc", "material", "Corrugated metal sheets (sheds, warehouses)"),
     Design("wall_louvres", "Walls", "Louvres", "material", "Aluminium louvres (a screened facade)"),
     Design("wall_plaster", "Walls", "Plaster with grooves", "material", "Shophouse plaster with horizontal grooves"),
     Design("wall_green", "Walls", "Green wall", "material", "A living wall of plants"),
+    Design("tree_round", "Outdoor", "Tree", "ground", "A shade tree with a round crown",
+           (_P("height", "Height", 6.0, 2.0, 25.0, 0.5), _P("crown", "Crown", 4.0, 1.0, 15.0, 0.5))),
+    Design("tree_palm", "Outdoor", "Palm tree", "ground", "A coconut palm with a leaning trunk",
+           (_P("height", "Height", 8.0, 3.0, 25.0, 0.5),)),
+    Design("shrub", "Outdoor", "Shrub", "ground", "A low bush",
+           (_P("size", "Size", 1.2, 0.4, 4.0),)),
+    Design("fence", "Outdoor", "Picket fence", "ground", "A white timber picket fence on posts, along x",
+           (_P("length", "Length", 6.0, 1.0, 50.0, 0.5), _P("height", "Height", 1.2, 0.6, 2.0))),
+    Design("boundary_wall", "Outdoor", "Boundary wall", "ground", "A plastered wall with piers and a coping",
+           (_P("length", "Length", 10.0, 1.0, 60.0, 0.5), _P("height", "Height", 1.8, 0.6, 3.0))),
+    Design("gate", "Outdoor", "Gate", "ground", "Two steel gate leaves between piers",
+           (_P("width", "Width", 4.0, 1.0, 10.0), _P("height", "Height", 1.8, 1.0, 3.0))),
+    Design("street_lamp", "Outdoor", "Street lamp", "ground", "A lamp post with an arm reaching out",
+           (_P("height", "Height", 6.0, 3.0, 12.0, 0.5),)),
+    Design("bench", "Outdoor", "Bench", "ground", "A park bench with timber slats",
+           (_P("length", "Length", 1.8, 1.0, 4.0),)),
+    Design("planter", "Outdoor", "Planter", "ground", "A concrete planter box with a bush in it",
+           (_P("width", "Width", 1.2, 0.5, 4.0), _P("height", "Height", 0.6, 0.3, 1.2))),
+    Design("pergola", "Outdoor", "Pergola", "ground", "Timber posts, beams and rafters over a terrace",
+           (_P("width", "Width", 4.0, 2.0, 10.0), _P("depth", "Depth", 3.0, 2.0, 8.0),
+            _P("height", "Height", 2.6, 2.2, 4.0))),
+    Design("car", "Outdoor", "Car", "ground", "A car, to show how big things are; its front faces you",
+           (_P("length", "Length", 4.5, 3.5, 5.5), _P("width", "Width", 1.8, 1.5, 2.1))),
+    Design("water_tank", "Outdoor", "Water tank", "ground", "A round water tank on a steel stand",
+           (_P("diameter", "Diameter", 1.2, 0.6, 3.0), _P("height", "Tank height", 1.4, 0.6, 3.0),
+            _P("stand", "Stand", 1.5, 0.0, 6.0))),
 )
 BY_KEY = {d.key: d for d in DESIGNS}
 

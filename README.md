@@ -141,7 +141,8 @@ tool only takes the mouse when you press on a building or model; dragging anywhe
 * **Middle button**: drag to **orbit** about the point you press on; the horizon stays level and the view stops just
   short of straight down. **Shift+middle-drag pans** (what you press on follows the mouse). **Double-click** the middle
   button to centre the view there. **Right-drag** moves the view right, left, up and down (a pan, in any tool).
-* **Left-drag** on empty space orbits too (Shift: pan), in any tool, as before; in a plan or elevation it pans.
+* **Left-drag** on empty space orbits too (Shift: pan), in any tool but Select (there it draws a selection box, as
+  in SketchUp); in a plan or elevation it pans.
 * **Camera tools** (☰ View → Camera): **Orbit** (O), **Pan** (H), **Zoom** (Z, drag up to zoom in), **Zoom Window**
   (Ctrl+Shift+W, drag a box) and **Zoom Extents** (Shift+Z or Ctrl+Shift+E; Home still works).
 * **Esc** stops what the tool is in the middle of and stays in the tool, as in SketchUp; Esc again goes back to Select
@@ -159,6 +160,36 @@ Other keys: **Ctrl+Z / Ctrl+Y** undo / redo · **Delete** removes the selection 
 **Ctrl+1 / 2 / 3** views · **F2** rename in the Scene list · **F5** Present · **Ctrl+N** new · **Ctrl+O** open ·
 **Ctrl+S** save · **F1** quick guide · **F3 / F7 / F8 / F9** object snap, grid, ortho, snap · **Ctrl+B / Ctrl+Alt+B**
 fold the left / right panels · **Ctrl+Space** command line.
+
+### More of SketchUp's ways (what its tutorials teach first)
+
+* **Copies and arrays**: hold **Ctrl** as you press with Move or Rotate (or tap Ctrl first: the tool says *Copy*) and
+  the drag moves or turns a copy, the original stays. Then type **`5x`** (or `*5`, `x5`) for 5 in a row spaced the
+  same, or **`/5`** for copies evenly between the original and the copy; another `8x` or `/3` replaces it. Rotate a
+  copy 30° and type `11x` for a ring of 12 round the middle.
+* **Selection box** (Select): drag **left to right** for a *window* (a solid box: what is wholly inside), **right to
+  left** for a *crossing* (a dashed box: whatever it touches). Ctrl adds, Shift adds or takes out, Ctrl+Shift takes
+  out; a group counts as one thing.
+* **Arrow keys lock an axis**: **→** red (X), **←** green (Y), **↑** blue (straight up, in Move and Measure); the same
+  arrow again or **↓** lets go. In Move press it before or during the drag (then a typed distance or `4x` goes that
+  way: `↑`, drag a Ctrl copy up, type `3` and `4x` for four storeys 3 m apart); while drawing a Line or Polygon, or
+  measuring, it holds the next point.
+* **Right-click** in the 3D view (a click; a right drag still pans): Erase, Hide, Hide Others, Unhide, Make Group /
+  Component, Explode, **Flip Along** red or green, **Zoom Selection** (Shift+W), Delete Guides, Select All / None, Zoom
+  Extents, Standard Views and the projection. What is under the mouse is selected first.
+* **Hide / Unhide** (Edit menu): Hide, Hide Others, Unhide › Last / All. **Shift+click with the Eraser** hides
+  instead of erasing.
+* **Camera** (☰ View → Camera): **Standard Views** (Top, Bottom, Front, Back, Left, Right, Iso), **Parallel
+  Projection** or Perspective (Zoom Extents keeps it), **Previous / Next** view, **Field of View…**.
+* **Double click repeats**: with Push/Pull a double click on another face pushes or pulls it the last distance; with
+  Offset a double click on a face offsets it the last distance.
+* **Paint Bucket keys**: **Shift**+click paints every surface in the model that has the clicked surface's material,
+  **Ctrl**+click those of the buildings connected to it (touching), **Ctrl+Shift**+click those of that building;
+  **Alt**+click samples.
+* **Tape Measure guides**: in Measure tap **Ctrl** (or hold it on the first click). Click by a building's edge, then
+  where the guide goes or type its distance: a dashed guide line parallel to the edge. Click by a corner for a guide
+  point (an arrow key holds its direction). Drawing snaps to guides, to where they cross walls and each other, and to
+  guide points; Edit › Delete Guides removes them (guides are not saved in the file).
 
 ## Command line (AutoCAD style)
 
@@ -259,8 +290,13 @@ Drawn and automatic buildings can be reshaped face by face. A building gets its 
   horizontal faces sits on floors and roofs. **Cut opening** cuts a hole the shape of the component in the wall it
   sits on (windows, doors). **Always face camera** turns the copy (e.g. a person or a tree) towards the view as it
   moves; with **Shadows face sun** its shadow is drawn from the sun's side.
-* The **Scene** list shows groups and components with what is in them; right-click for Edit, Explode, Make Unique,
-  Lock, Rename.
+* The **Scene** list shows groups and components with what is in them; right-click for Zoom to, Edit, Explode, Make
+  Unique, Lock, Rename.
+* **Merge into one** (Ctrl+J, Edit menu, the 3D view's right-click, or pick several Scene rows and right-click → *Merge
+  N into one*) makes the selected models, groups and component copies ONE model, like Blender's Join: nothing moves,
+  parts with the same picture or colour are joined (fifty one-part copies draw as one part), stickers stay on it, and
+  buildings among them go into one group with it. A group row with several models offers *Merge into one model*.
+  Ctrl+Z undoes it in one step.
 
 ## Panel tray (right side, like SketchUp's)
 

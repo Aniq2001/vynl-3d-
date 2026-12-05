@@ -502,6 +502,7 @@ class GroupOps:
             ids = {m.id for m in models}
             at = self.models.index(models[0])
             self.models = [m for m in self.models if m.id not in ids]
+            model.name = self._unique_model_name(label)  # its own name once the merged ones are gone
             self.models.insert(min(at, len(self.models)), model)
             owner = self.group(context)
             if owner is not None:

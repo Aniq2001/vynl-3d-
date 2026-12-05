@@ -1740,6 +1740,18 @@ def check_sketchup_ways_from_the_tutorials(win, files):
     assert win._lock_line_key is None, "the blue axis line stayed after the drag"
     win.undo()
     assert abs(prj.building(a.id).base_z) < 1e-6
+    # ... and with Ctrl the copy goes up: a typed 3 makes it 3 m, then 4x stacks four storeys
+    win._set_selection({a.id}, set())
+    key(Qt.Key_Up)
+    mouse("left", px((3, 2, 3)), px((3, 2, 9)), ctrl=1)
+    win._cmd_submit("3")
+    win._cmd_submit("4x")
+    stack = sorted(round(bl.base_z, 6) for bl in prj.buildings
+                   if abs(bl.polygon.area - 24.0) < 1e-6 and bl.polygon.bounds[:2] == (0.0, 0.0))
+    assert stack == [0.0, 3.0, 6.0, 9.0, 12.0], f"Ctrl+Up, 3 and 4x stacked {stack}"
+    win.undo()
+    win.undo()
+    assert [bl.id for bl in prj.buildings] == [a.id, b.id, c.id], "two undos left copies behind"
 
     # the Right arrow holds a Line's next point on the red axis, and lets go once a point is clicked
     win.set_mode("line")
@@ -2525,6 +2537,175 @@ def check_an_imported_model_explodes_into_parts_and_groups_again(win, files):
     win._set_selection(set(), set())
 
 
+def _world_px(win, p):
+    """The display pixel of world point *p* in the main view."""
+    ren = win.plotter.renderer
+    ren.SetWorldPoint(*map(float, p), 1.0)
+    ren.WorldToDisplay()
+    return np.array(ren.GetDisplayPoint()[:2])
+
+
+def _vtk_mouse(win, button, start, end=None, ctrl=0, shift=0):
+    """A press, a move (in two steps) and a release of *button* in the 3D view, as VTK gets them."""
+    iren = win.plotter.iren.interactor
+    press, release = {"left": ("LeftButtonPressEvent", "LeftButtonReleaseEvent"),
+                      "right": ("RightButtonPressEvent", "RightButtonReleaseEvent")}[button]
+    iren.SetEventInformation(int(start[0]), int(start[1]), ctrl, shift, "\0", 0, None)
+    iren.InvokeEvent(press)
+    if end is not None:
+        for t in (0.5, 1.0):
+            p = np.asarray(start, float) + (np.asarray(end, float) - start) * t
+            iren.SetEventInformation(int(p[0]), int(p[1]), ctrl, shift, "\0", 0, None)
+            iren.InvokeEvent("MouseMoveEvent")
+    last = end if end is not None else start
+    iren.SetEventInformation(int(last[0]), int(last[1]), ctrl, shift, "\0", 0, None)
+    iren.InvokeEvent(release)
+    _settle(30)
+
+
+def _vtk_hover(win, p):
+    iren = win.plotter.iren.interactor
+    iren.SetEventInformation(int(p[0]), int(p[1]), 0, 0, "\0", 0, None)
+    iren.InvokeEvent("MouseMoveEvent")
+
+
+def _send_key(win, k):
+    for kind in (QtCore.QEvent.KeyPress, QtCore.QEvent.KeyRelease):
+        QtWidgets.QApplication.sendEvent(win.plotter.interactor, QtGui.QKeyEvent(kind, k, Qt.NoModifier))
+
+
+def check_sketchup_repeats_paint_keys_and_guides(win, files):
+    """Push/Pull: a double click on another roof repeats the last distance. Paint Bucket: Shift paints every surface
+    with the clicked one's material, Ctrl those of the connected buildings, Ctrl+Shift those of that building. Tape
+    Measure: a tap of Ctrl turns guides on; a guide line parallel to an edge at a typed distance, on the side the
+    mouse is; a guide point from a corner held on the green axis by the Left arrow; drawing snapping to where guides
+    cross, onto a guide and to a guide point; Delete Guides; the Right arrow holding a measurement on the red axis."""
+    from shapely.geometry import box
+
+    from . import gui as gui_mod
+
+    if win.is_presenting:
+        win.leave_present()
+    win.new_scene()
+    win.set_view_count(1)
+    prj = win.project
+    a = prj.add_building(box(0, 0, 6, 4), 3.0, base_z=0.0)
+    b = prj.add_building(box(6, 0, 12, 4), 3.0, base_z=0.0)  # against a: connected
+    c = prj.add_building(box(30, 0, 36, 4), 3.0, base_z=0.0)  # on its own
+    win._after_model_change(select=[])
+    win.set_mode("select")
+    win.standard_view("Iso")
+    _settle()
+    win.snap.setCurrentIndex(win.snap.findData(0.5))
+
+    def px(p):
+        return _world_px(win, p)
+
+    def click(p, **keys):
+        _vtk_mouse(win, "left", px(p), **keys)
+
+    # Push/Pull a roof up 2 m; a double click on another roof pushes it up 2 m too
+    win.set_mode("pushpull")
+    _vtk_mouse(win, "left", px((3, 2, 3)), px((3, 2, 5)))
+    assert abs(prj.building(a.id).height - 5.0) < 1e-6, f"the roof went to {prj.building(a.id).height:.2f} m"
+    click((33, 2, 3))
+    click((33, 2, 3))
+    assert abs(prj.building(c.id).height - 5.0) < 1e-6, \
+        f"a double click left the roof at {prj.building(c.id).height:.2f} m, not 2 m higher"
+    win.undo()
+    assert abs(prj.building(c.id).height - 3.0) < 1e-6, "one undo did not take the repeat back"
+    win.undo()  # the first click of the double click (a click with Push/Pull is an undo step of its own)
+    win.undo()
+    assert abs(prj.building(a.id).height - 3.0) < 1e-6
+
+    # Paint Bucket keys (north walls: the side the Iso view sees)
+    names = [n for n in (win.t_source.itemText(i) for i in range(win.t_source.count())) if n in gui_mod.PRESETS][:3]
+    assert len(names) == 3, "fewer than 3 ready materials to paint with"
+    p1, p2, p3 = names
+
+    def wall(bid):
+        t = prj.building_textures.get(bid, {}).get("walls")
+        return None if t is None else t.name
+
+    def roof(bid):
+        t = prj.building_textures.get(bid, {}).get("roof")
+        return None if t is None else t.name
+
+    win.set_mode("paint")
+    win.t_source.setCurrentText(p1)
+    click((3, 4, 1.5))
+    assert (wall(a.id), wall(b.id), wall(c.id)) == (p1, None, None), "a plain click painted more than one building"
+    win.t_source.setCurrentText(p2)
+    click((9, 4, 1.5), shift=1)  # Shift: every plain wall in the model
+    assert (wall(a.id), wall(b.id), wall(c.id)) == (p1, p2, p2), \
+        f"Shift gave walls {(wall(a.id), wall(b.id), wall(c.id))}"
+    assert roof(a.id) is None and roof(c.id) is None, "Shift on a wall painted roofs"
+    win.t_source.setCurrentText(p1)
+    click((9, 4, 1.5), ctrl=1)  # Ctrl: the same material on the buildings connected to b (a and b, not c)
+    assert (wall(a.id), wall(b.id), wall(c.id)) == (p1, p1, p2), \
+        f"Ctrl gave walls {(wall(a.id), wall(b.id), wall(c.id))}"
+    win.t_source.setCurrentText(p3)
+    click((33, 2, 3), ctrl=1, shift=1)  # Ctrl+Shift: c's roof (its walls have another material)
+    assert roof(c.id) == p3 and wall(c.id) == p2 and roof(a.id) is None, "Ctrl+Shift painted the wrong surfaces"
+    win.undo()
+    assert roof(c.id) is None, "one undo did not take the Ctrl+Shift paint back"
+
+    # Tape Measure guides: tap Ctrl, then from a's south edge a guide 5 m south, from its west edge one 4 m west
+    win.set_mode("tape")
+    win.standard_view("Top")
+    _settle()
+    win.delete_guides()
+    win.snap.setCurrentIndex(0)  # no grid snap: only the guides pull the points
+    for kind in (QtCore.QEvent.KeyPress, QtCore.QEvent.KeyRelease):
+        QtWidgets.QApplication.sendEvent(win.plotter.interactor, QtGui.QKeyEvent(kind, Qt.Key_Control,
+                                                                                 Qt.ControlModifier))
+    assert win._guide_mode, "a tap of Ctrl in Measure did not turn guides on"
+    click((3, 0.1, 3))
+    assert win._guide is not None and win._guide["kind"] == "line", "a click by an edge did not start a guide line"
+    _vtk_hover(win, px((3, -3, 0)))
+    win._cmd_submit("5")
+    assert len(win.guides) == 1 and abs(win.guides[0]["p"][1] + 5.0) < 1e-6 and abs(win.guides[0]["u"][1]) < 1e-9, \
+        f"the guide is not the line y = -5: {win.guides}"
+    click((0.1, 2, 3))
+    _vtk_hover(win, px((-2, 2, 0)))
+    win._cmd_submit("4")
+    assert len(win.guides) == 2 and abs(win.guides[1]["p"][0] + 4.0) < 1e-6, f"the second guide: {win.guides[1:]}"
+    xy, _ = win._cad_xy(np.array([-4.2, -4.8]))
+    assert np.allclose(xy, (-4.0, -5.0)), f"drawing did not snap to where the guides cross: {xy}"
+    xy, _ = win._cad_xy(np.array([10.0, -4.8]))
+    assert np.allclose(xy, (10.0, -5.0)), f"drawing did not go onto the guide: {xy}"
+    # a guide point from c's corner, held on the green axis by the Left arrow, 3 m on
+    click((35.9, 3.9, 3))
+    assert win._guide is not None and win._guide["kind"] == "point", "a click by a corner did not start a guide point"
+    _vtk_hover(win, px((36, 10, 0)))
+    _send_key(win, Qt.Key_Left)
+    win._cmd_submit("3")
+    assert len(win.guide_points) == 1 and np.allclose(win.guide_points[0], (36, 7, 3), atol=1e-3), \
+        f"the guide point is at {win.guide_points}"
+    xy, _ = win._cad_xy(np.array([36.2, 7.1]))
+    assert np.allclose(xy, (36.0, 7.0)), f"drawing did not snap to the guide point: {xy}"
+    assert win.delete_guides() == 3 and not win.guides and not win.guide_points
+    xy, _ = win._cad_xy(np.array([10.0, -4.8]))
+    assert np.allclose(xy, (10.0, -4.8)), "a deleted guide still pulled the point"
+
+    # the Right arrow holds a measurement on the red axis
+    win.toggle_guide_mode()
+    assert not win._guide_mode
+    n = len(win.measurements)
+    click((3, 2, 3))
+    _send_key(win, Qt.Key_Right)
+    click((20, 10, 0))
+    assert len(win.measurements) == n + 1, "no measurement"
+    m0, m1, dist = win.measurements[-1]
+    assert abs(m1[1] - m0[1]) < 1e-6 and abs(m1[2] - m0[2]) < 1e-6 and abs(dist - 17.0) < 0.15, \
+        f"the red lock measured {m0} -> {m1} ({dist:.2f} m)"
+    win.clear_measurements()
+    win.snap.setCurrentIndex(win.snap.findData(0.5))
+    win.set_mode("select")
+    win.reset_view()
+    _settle()
+
+
 CHECKS = (
     check_sticker_edits_redraw_the_plan_chip_and_wall_bar,
     check_opening_a_file_forgets_the_chosen_wall,
@@ -2552,6 +2733,7 @@ CHECKS = (
     check_the_paint_bucket_takes_the_map_photo,
     check_design_parts_take_real_textures,
     check_sketchup_ways_from_the_tutorials,
+    check_sketchup_repeats_paint_keys_and_guides,
     check_lines_on_walls_push_in_and_out,
     check_high_contrast_is_solid_and_saved,
     check_sounds_are_off_until_switched_on,

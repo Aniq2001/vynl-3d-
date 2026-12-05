@@ -278,6 +278,10 @@ class ComponentTools:
                                          toolTip="Take the selected group or component apart, or split an "
                                                  "imported model into its parts")
         self.explode_act.triggered.connect(lambda: self.explode_selected())
+        self.merge_act = QtGui.QAction("Merge into one", self, shortcut=QtGui.QKeySequence("Ctrl+J"),
+                                       toolTip="Merge the selected models, groups and components into one model "
+                                               "(buildings among them go into one group with it)")
+        self.merge_act.triggered.connect(lambda: self.merge_selected())
         self.make_unique_act = QtGui.QAction("Make Unique", self,
                                              toolTip="Give this copy of a component its own definition")
         self.make_unique_act.triggered.connect(lambda: self.make_unique_selected())
@@ -291,9 +295,10 @@ class ComponentTools:
         if edit is not None:
             edit.addSeparator()
             for act in (self.make_group_act, self.make_component_act, self.edit_group_act, self.close_group_act,
-                        self.explode_act, self.make_unique_act, self.select_instances_act, self.lock_act):
+                        self.explode_act, self.merge_act, self.make_unique_act, self.select_instances_act,
+                        self.lock_act):
                 edit.addAction(act)
-        for act in (self.make_group_act, self.make_component_act, self.explode_act):
+        for act in (self.make_group_act, self.make_component_act, self.explode_act, self.merge_act):
             self.addAction(act)
         self.plotter.renderer.AddObserver("StartEvent", self._turn_facecam)
         self.plotter.iren.add_observer("EndInteractionEvent", lambda *_: self._facecam_shadows())
@@ -663,6 +668,35 @@ class ComponentTools:
             self._hint(problem)
         return True
 
+    def _can_merge(self) -> bool:
+        bids, mids = self._selection()
+        return len(bids) + len(mids) >= 2
+
+    def merge_selected(self) -> bool:
+        """Merge the selection into one model (and one group when buildings are among it): Scene list right-click,
+        Edit › Merge into one, Ctrl+J. One undo step."""
+        bids, mids = self._selection()
+        try:
+            model, group = self.project.merge_items(bids, mids, context=self.edit_context)
+        except ValueError as e:
+            self._hint(str(e))
+            if hasattr(self, "statusBar"):
+                self.statusBar().showMessage(str(e))
+            return False
+        self.hidden_models -= set(mids)
+        self._after_model_change()
+        if group is not None:
+            b, m = self.project.group_items(group.id)
+            self._set_selection(set(b), set(m))
+        elif model is not None:
+            self._set_selection(set(), {model.id})
+        what = " and ".join(f"{n:,} {w}{'' if n == 1 else 's'}" for n, w in ((len(mids), "model"),
+                                                                          (len(bids), "building")) if n)
+        into = (f"one group '{group.name}' (its models joined into one)" if model is not None and group is not None else
+                f"one group '{group.name}'" if group is not None else f"one model '{model.name}'")
+        self.statusBar().showMessage(f"Merged {what} into {into} (Ctrl+Z to undo)")
+        return True
+
     def make_unique_selected(self) -> bool:
         g = self._single_group()
         if g is None or not g.is_component:
@@ -717,6 +751,7 @@ class ComponentTools:
         self.edit_group_act.setEnabled(g is not None)
         self.close_group_act.setEnabled(bool(self.edit_path))
         self.explode_act.setEnabled(bool(ids) or bool(self._explodable_models()))
+        self.merge_act.setEnabled(self._can_merge())
         self.make_unique_act.setEnabled(g is not None and g.is_component
                                         and len(self.project.instances(g.definition)) > 1)
         self.select_instances_act.setEnabled(g is not None and g.is_component)
@@ -954,6 +989,8 @@ class ComponentTools:
             if len(self.project.instances(g.definition)) > 1:
                 menu.addAction("Make Unique", lambda: (self._tree_group_selected([gid]), self.make_unique_selected()))
         menu.addSeparator()
+        if len(self.project.group_items(gid)[1]) >= 2:
+            menu.addAction("Merge into one model", lambda: (self._tree_group_selected([gid]), self.merge_selected()))
         menu.addAction("Explode", lambda: (self._tree_group_selected([gid]), self.explode_selected()))
         menu.addAction("Delete", lambda: self.delete_items(*[sorted(s) for s in self.project.group_items(gid)]))
 

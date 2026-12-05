@@ -1010,10 +1010,11 @@ class MainWindow(ComponentTools, NavigationTools, SketchUpExtras, TrayPanels, Sk
             studio.raise_()
             studio.activateWindow()
             return studio
-        if studio is not None:  # the last one, closed: a fresh window starts from what shows now (Undo changes)
-            studio.deleteLater()
-        studio = ThemeStudio(self, self.apply_ui_theme, self.ui_layout, self.apply_ui_layout, th.active())
-        self._theme_studio = studio
+        if studio is None:  # one window, kept: deleting a closed one before a restyle faults Qt at exit
+            studio = ThemeStudio(self, self.apply_ui_theme, self.ui_layout, self.apply_ui_layout, th.active())
+            self._theme_studio = studio
+        else:
+            studio.restart(th.active())  # opened anew: Undo changes goes back to what shows now
         studio.show()
         return studio
 
@@ -3522,6 +3523,12 @@ class MainWindow(ComponentTools, NavigationTools, SketchUpExtras, TrayPanels, Sk
             return
         kind, key = self._tree_key(item)
         menu = QtWidgets.QMenu(self)
+        rows = self.scene_tree.selectedItems()
+        if item in rows and len(rows) > 1:  # several rows picked: merge them into one
+            merge = menu.addAction(f"Merge {len(rows)} into one", self.merge_selected)
+            merge.setToolTip("Their models become one model (Ctrl+J); Ctrl+Z undoes it")
+            merge.setEnabled(self._can_merge())
+            menu.addSeparator()
         if kind == "grp":
             self._group_tree_menu(menu, key)
         if kind in ("building", "part"):

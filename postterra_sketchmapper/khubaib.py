@@ -5,10 +5,9 @@ flat colours. The mesh follows his outline exactly (the picture's outside is nev
 is needed and the view stays fast. He goes into the design as a component that always faces the camera, so he can
 be selected, moved, copied, deleted, saved and undone like any other component.
 
-Sizes are in centimetres while drawing (y down, x = 0 through the middle of his body); he is 1.77 m tall."""
+Sizes are in centimetres while drawing (y down, x = 0 through the middle of his body); he is 1.76 m tall."""
 from __future__ import annotations
 
-import math
 from functools import lru_cache
 
 import numpy as np
@@ -16,14 +15,14 @@ import numpy as np
 NAME = "Khubaib"
 SOURCE = "figure:khubaib"  # ModelObject.source of his model, so the window can find him
 KIND = "Scale figure"  # ComponentDef.attributes["type"]
-DESCRIPTION = "Scale figure, 1.77 m tall. He always turns to face you; delete him when you don't need him."
+DESCRIPTION = "Scale figure, 1.76 m tall. He always turns to face you; delete him when you don't need him."
 PX_PER_CM = 6.0
 OUTLINE = 0.8  # cm: the black line round each shape
 DETAIL = 0.45  # cm: lines inside the shapes
 FEET = 175.4  # cm: y of the soles (the figure stands on z = 0 there)
 CANVAS = (-32.0, -2.0, 32.0, 177.0)  # cm: x0, y0, x1, y1 of the picture
 SPOT = (-2.0, -1.0)  # metres: where he stands in a new design (front-left of the origin)
-HEAD_TOP = 1.77  # metres above his feet
+HEAD_TOP = 1.76  # metres above his feet
 
 INK = (22, 22, 26)
 SKIN, SKIN_SHADE = (196, 136, 92), (166, 108, 70)
@@ -94,7 +93,7 @@ def _layers():
     shape(_smooth_path([(18.8, 52.2, "c"), (18.9, 63), (19.6, 73), (20.0, 81, "c"), (25.2, 81.6, "c"),
                         (26.6, 72), (26.6, 61), (25.9, 50.4, "c")]), SKIN)
     # --- neck
-    shape(_smooth_path([(-4.4, 21.5, "c"), (4.4, 21.5, "c"), (4.9, 30.5, "c"), (-4.9, 30.5, "c")]), SKIN)
+    shape(_smooth_path([(-4.4, 21.5, "c"), (4.4, 21.5, "c"), (5.2, 35.5, "c"), (-5.2, 35.5, "c")]), SKIN)  # down into the V
     shape(_smooth_path([(-4.6, 25.5, "c"), (0, 27.2), (4.6, 25.5, "c"), (4.8, 29.6, "c"), (-4.8, 29.6, "c")]),
           SKIN_SHADE, 0.0, False)
     # --- trousers (chinos), then the belt
@@ -333,12 +332,5 @@ def greeting(hour: int | None = None) -> tuple:
     part = "Good morning" if 4 <= hour < 12 else "Good afternoon" if 12 <= hour < 18 else "Good evening"
     return ("Hi! I'm Khubaib 👋",
             f"{part}, and welcome to your new design! Draw on the ground to start your first building. "
-            "I'm 1.77 m tall, so you can see how big things are.")
+            "I'm 1.76 m tall, so you can see how big things are.")
 
-
-def angle_to_face(matrix, toward) -> float:
-    """Radians he turns about his feet to face the point *toward* (seen from above); for tests and pictures."""
-    m = np.asarray(matrix, float)
-    front = -m[:2, 1]
-    want = np.asarray(toward, float)[:2] - m[:2, 3]
-    return math.atan2(front[0] * want[1] - front[1] * want[0], float(front @ want))

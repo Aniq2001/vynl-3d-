@@ -332,6 +332,7 @@ class Project(GroupOps):
         self.location = Location()  # where it is on Earth (map formats)
         self.location_note = ""  # what was found about the place in a file, for the window to say
         self.location_guess = None  # a file with real-world coordinates but no system named: the window asks
+        self.location_offer = None  # a new place from a file (a KML pin) for a placed design: the window asks
         self.buildings: list[Building] = []
         self.building_mesh: BuildingMesh | None = None
         self.models: list[ModelObject] = []  # imported 3D models
@@ -486,7 +487,7 @@ class Project(GroupOps):
         self.description = ""
         self.offset = np.zeros(3)
         self.location = Location()
-        self.location_note, self.location_guess = "", None
+        self.location_note, self.location_guess, self.location_offer = "", None, None
         self.buildings = []
         self.building_mesh = extrude_buildings([])
         self._reset_models_and_layers()
@@ -900,6 +901,9 @@ class Project(GroupOps):
         everything already there. It goes on the current layer."""
         path = Path(path)
         ext = path.suffix.lower()
+        if ext in (".kmz", ".kml"):
+            raise ValueError(f"{path.name} is a Google Earth file: bring it in with ☰ File → Import Google Earth "
+                             "(KMZ, KML)…, or open it, so its models go to their place on the map.")
         if ext not in MODEL_EXTS:
             kinds = ", ".join(sorted(MODEL_EXTS))
             raise ValueError(f"{path.name}: {ext or 'this'} files can't be imported. Use one of {kinds}.")
@@ -945,6 +949,15 @@ class Project(GroupOps):
 
         geodetect.place_imported(self, path, m, data, scale, base)
         return m
+
+    def import_kmz(self, path, height: float = 6.0):
+        """A Google Earth KMZ / KML file (one undo step): its 3D models stand where the file says and its outlines
+        become buildings (*height* m tall when the file gives none); a design with no place yet takes the file's
+        place, and a placemark pin alone says where the design is. Returns a kmz_import.KmzResult."""
+        from . import kmz_import
+
+        self.location_note, self.location_guess, self.location_offer = "", None, None
+        return kmz_import.import_kmz(self, path, height)
 
     def import_dxf(self, drawing, layers=None, unit_scale: float | None = None, height: float = 6.0,
                    min_area: float = 1.0) -> list[Building]:

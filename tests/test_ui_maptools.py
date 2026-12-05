@@ -323,3 +323,32 @@ def test_a_design_that_names_its_system_shows_no_banner(host):
     host.project.offset = np.zeros(3)  # a drawn design
     host.project.location = Location()
     assert host.location_dialog().banner.isHidden()
+
+
+def test_a_placemark_for_a_design_already_on_the_map_is_shown_there_to_confirm(host, tmp_path):
+    pytest.importorskip("pyproj")
+    from postterra_sketchmapper.geo import GeoFrame
+
+    host._map_export_card()
+    prj = host.project
+    prj.add_building(box(0, 0, 20, 10), 6.0)
+    prj.set_location(lat=1.55, lon=110.33, north=12.0, elevation=9.0)
+    host._refresh_location_label()
+    (tmp_path / "pin.kml").write_text(
+        '<kml xmlns="http://www.opengis.net/kml/2.2"><Placemark><name>New site</name>'
+        "<Point><coordinates>110.3441,1.5583,0</coordinates></Point></Placemark></kml>")
+    prj.import_kmz(tmp_path / "pin.kml")
+    offer = prj.location_offer
+    host._refresh_location_label()  # synchronous: says so, opens nothing, moves nothing
+    assert any("has the placemark 'New site'" in t for t in host.cmd_bar.lines) and prj.location_offer is None
+    assert prj.location == Location(lat=1.55, lon=110.33, north=12.0, elevation=9.0)
+    dlg = host._confirm_location_offer(offer)  # what the window opens a moment later
+    try:
+        assert not dlg.banner.isHidden() and dlg.guesses.isHidden() and dlg.find_system.isHidden()
+        assert "placemark 'New site'" in dlg.banner_text.text() and dlg.by_lat_lon.isChecked()
+        assert dlg.north.value() == pytest.approx(12.0) and dlg.elevation.value() == pytest.approx(9.0)
+        host.apply_location_dialog(dlg)  # OK
+        mid = GeoFrame(prj.location).lonlat([[10.0, 5.0, 0.0]])[0]
+        assert mid[:2] == pytest.approx((110.3441, 1.5583), abs=3e-7)  # to the spin boxes' 7 decimals
+    finally:
+        dlg.done(0)

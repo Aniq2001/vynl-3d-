@@ -18,6 +18,8 @@ look. Each check opens the demo outline file itself, so the checks can run on th
   a roof moved up into a gable, an offset on a roof, all undone again.
 * Curve bends a wall (drag, then a typed bulge), A / L give a Polygon a curved side, and the Shapes panel places
   ready shapes by a click and by a drop, with every wall facing outwards and the textures kept.
+* Facade from photos (the FACADE command): a street photo of a shophouse, straightened, its windows, door,
+  signboard and balcony put on the chosen wall with the facade picture behind them, in one undo step.
 """
 from __future__ import annotations
 
@@ -836,6 +838,104 @@ def check_curves_and_ready_shapes(win, files):
     _settle()
 
 
+def _menu_texts(menu) -> list:
+    out = []
+    for act in menu.actions():
+        if act.menu() is not None:
+            out += _menu_texts(act.menu())
+        elif act.text():
+            out.append(act.text())
+    return out
+
+
+def check_facade_from_photos(win, files):
+    """FACADE: a street photo of a shophouse goes on the chosen wall of a building. The window straightens it and
+    finds its windows, door, signboard and balcony; "Put on the wall" adds them with the facade picture behind them,
+    in one undo step. The wall keeps its texture, every face still faces outwards, and the view shows the wall."""
+    import tempfile
+    from pathlib import Path
+
+    from PIL import Image
+    from shapely.geometry import box
+
+    from . import facade as fc
+    from .ui.facade_dialog import FacadeDialog
+
+    if win.is_presenting:
+        win.leave_present()
+    win.new_scene()
+    prj = win.project
+    a = prj.add_building(box(0, 0, 12, 8), 10.0, base_z=0.0)
+    prj.add_building(box(30, 0, 40, 8), 6.0, base_z=0.0)
+    win._after_model_change(select=[])
+    win.set_view_count(1)
+    prj.set_surface_texture("walls", np.full((8, 8, 3), 170, np.uint8), 2.0, name="Brick", building_ids=[a.id])
+    textures = dict(prj.building_textures[a.id])
+    assert any(t.startswith("Facade from photos") for t in _menu_texts(win.main_menu)), "no Tools menu entry"
+    assert win.facade_btn.text().startswith("Facade from photos"), "no button on the Stickers page"
+    assert win.open_facade_dialog(show=False) is None, "the window opened with no building chosen"
+
+    # pick the building and its south wall in the wall bar, then type FACADE
+    win._after_model_change(select=[a.id])
+    _settle()
+    south = next(w for w in building_walls(prj.building(a.id).polygon) if w.name == "South wall")
+    next(c for c in win.wall_bar.chips() if int(c.property("wallIndex")) == south.index).click()
+    _settle()
+    assert win.facade_target() == (a.id, south.index), win.facade_target()
+    photo = Path(tempfile.mkdtemp(prefix="ptsm_facade_")) / "shophouse.jpg"
+    Image.fromarray(fc.sample_photo()).save(photo, quality=92)
+    seen = {}
+
+    def fill(dlg):  # runs inside the window's own event loop: it must never raise, or the window stays open
+        try:
+            job = dlg.jobs[0]
+            seen["window"] = type(dlg).__name__
+            seen["corners"] = float(np.abs(job.corners - np.array(fc.SAMPLE_CORNERS)).max())
+            seen["details"] = sorted(d.kind for d in job.details)
+            seen["wall"] = job.wall_index
+            dlg.set_mode("both")
+        except Exception as e:  # noqa: BLE001 - reported by the asserts below
+            seen["error"] = repr(e)
+
+    real = QtWidgets.QFileDialog.getOpenFileNames
+    QtWidgets.QFileDialog.getOpenFileNames = staticmethod(lambda *_a, **_k: ([str(photo)], ""))
+    try:
+        steps = len(prj._undo)
+        _accept_next_dialog(fill)
+        assert win.run_command("facade"), "FACADE is not a command"
+    finally:
+        QtWidgets.QFileDialog.getOpenFileNames = real
+    _settle(150)
+    assert "error" not in seen and seen.get("window") == FacadeDialog.__name__, seen
+    assert seen["wall"] == south.index, seen
+    assert seen["corners"] < 32, f"the facade's corners were not found: {seen['corners']:.0f} px off"
+    assert seen["details"].count("window") == 10 and seen["details"].count("door") == 1, seen["details"]
+    made = [st for st in prj.stickers if st.building_id == a.id]
+    assert len(prj._undo) == steps + 1, "the facade took more than one undo step"
+    assert sum(st.backdrop for st in made) == 1 and len(made) == 1 + len(seen["details"]), [st.name for st in made]
+    assert prj.building_textures[a.id] == textures, "the wall lost its texture"
+    assert _walls_face_outwards(prj), "the facade turned walls inside out"
+    for st in made:  # on the south wall, facing the street
+        V, F = st.decal.vertices, st.decal.faces
+        n = np.cross(V[F[:, 1]] - V[F[:, 0]], V[F[:, 2]] - V[F[:, 0]])
+        assert (n[:, 1] < 0).all() and np.allclose(V[:, 1], -prj.sticker_offset), st.name
+    assert win.selected_wall == (a.id, south.index), win.selected_wall
+    assert _chip_text(win, south.index).endswith(f"{len(made)} stickers"), _chip_text(win, south.index)
+
+    # the view was turned to the wall: the red signboard is on screen
+    win.plotter.render()
+    img = np.asarray(win.plotter.screenshot(return_img=True)).astype(int)
+    red = (img[..., 0] > 110) & (img[..., 0] > 2.2 * img[..., 1]) & (img[..., 0] > 2.2 * img[..., 2])
+    assert red.sum() > 400, f"the signboard is not seen on the wall ({red.sum()} red pixels)"
+
+    win.undo()
+    _settle()
+    assert not [st for st in prj.stickers if st.building_id == a.id], "Undo left facade stickers"
+    assert prj.building_textures[a.id] == textures
+    win.set_mode("select")
+    _settle()
+
+
 CHECKS = (
     check_sticker_edits_redraw_the_plan_chip_and_wall_bar,
     check_opening_a_file_forgets_the_chosen_wall,
@@ -855,6 +955,7 @@ CHECKS = (
     check_the_menu_panel_and_page_buttons_replace_the_step_bar,
     check_groups_and_components_work_like_sketchup,
     check_curves_and_ready_shapes,
+    check_facade_from_photos,
 )
 
 

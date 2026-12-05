@@ -7,7 +7,7 @@
   brick, a roof's picture, a model's colour. On the map's ground plate it takes the map photo itself, so the next
   roofs clicked get the photo under them (SketchUp's way: sample the Add Location snapshot, paint the roofs).
   On a real textured surface (a scan, a GLB / GDB / OBJ model with photo textures) it copies the real picture under
-  the click, a 1 m piece seen straight on; on a photo on a wall (Facade from photos) a detail photo whole (a real
+  the click, a 2 m piece seen straight on; on a photo on a wall (Facade from photos) a detail photo whole (a real
   door or window: it then fits each part it paints) or a piece of the wall photo (design_materials.py).
 * **Roofs from the map** (Tools menu, Materials panel, the MAPROOFS command): every roof (the selected buildings,
   else all) gets the photo in one go, and the map is laid on the ground under the site. One undo step.
@@ -324,7 +324,7 @@ class MapPaintTools:
         return self._set_colour_material(part.color if part.color is not None else (200, 200, 200))
 
     def _copy_surface(self, hit, label: str):
-        """Copy the real picture under the click off a textured surface (a 1 m piece, seen straight on)."""
+        """Copy the real picture under the click off a textured surface (a 2 m piece, seen straight on)."""
         obj = hit.get("obj")
         if obj is None or obj.image is None or obj.uv is None or hit.get("cell") is None:
             return None
@@ -336,7 +336,7 @@ class MapPaintTools:
 
     def _sample_photo(self, hit):
         """Sample Paint on a photo stuck on a wall (Facade from photos): a detail photo (a real door, window,
-        sign) whole, else a 1 m piece of the wall photo round the click. None if there is no photo there."""
+        sign) whole, else a 2 m piece of the wall photo round the click. None if there is no photo there."""
         if not self.project.stickers:
             return None
         found = dm.sticker_at(self.project, hit["pos"], hit["normal"], hit.get("bid"))

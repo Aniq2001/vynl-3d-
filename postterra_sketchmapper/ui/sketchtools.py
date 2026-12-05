@@ -20,6 +20,7 @@ from ..modeling import (SHAPE_NAMES, edge_geometry, hard_corners, line_ray_param
                         regular_polygon, tangent_arc)
 from . import store
 from .cadtools import _Ask, _lines
+from .sketchup_extras import parse_array
 
 FACE_STYLES = (("textured", "Shaded with textures"), ("shaded", "Shaded"), ("mono", "Monochrome"),
                ("hidden", "Hidden line"), ("wire", "Wireframe"), ("xray", "X-ray"))
@@ -647,11 +648,15 @@ class SketchTools:
         if d is None or len(self.project._undo) != self._last_drag_undo:
             self._last_drag = None
             return False
+        spec = parse_array(text)
+        if spec is not None and d.get("copy") and d["kind"] in ("move", "rotate"):
+            return self._typed_array(d, spec)  # 5x / /5 after a Ctrl copy
         try:
             value = cad.parse_angle(text) if d["kind"] == "rotate" else cad.parse_length(text)
         except CadInputError:
             return False
         prj = self.project
+        again = self._drop_array_for_exact(d) if d.get("copy") else None  # the array follows the exact copy
         try:
             if d["kind"] == "roof":
                 if value <= 0:
@@ -673,10 +678,12 @@ class SketchTools:
                 v = v / np.linalg.norm(v) if np.linalg.norm(v) > 1e-9 else np.array([1.0, 0.0])
                 prj.move_items(d["ids"], d.get("mids", []), float(v[0] * value), float(v[1] * value),
                                checkpoint=False, base=d["base"])
+                d["last"] = (float(v[0] * value), float(v[1] * value))
                 msg = f"Moved exactly {value:.2f} m"
             elif d["kind"] == "rotate":
                 prj.rotate_items(d["ids"], d.get("mids", []), value, origin=tuple(d["origin"]), checkpoint=False,
                                  base=d["base"])
+                d["angle"] = value
                 msg = f"Turned exactly {value:.1f}°"
             else:
                 if value <= 0:
@@ -691,6 +698,8 @@ class SketchTools:
         self._last_drag_undo = len(prj._undo)  # more numbers can follow, each replacing the last
         self.cmd_bar.log(msg)
         self.statusBar().showMessage(msg + " (Ctrl+Z to undo)")
+        if again is not None:
+            self._typed_array(d, again)
         return True
 
     # ------------------------------------------------------------------ scenes

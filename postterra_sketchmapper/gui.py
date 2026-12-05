@@ -3055,7 +3055,6 @@ class MainWindow(ComponentTools, NavigationTools, SketchUpExtras, TrayPanels, Sk
         self._panel_cover = cover
         if changed:
             self._place_axes()
-        self.place_placing_widgets()  # the find-a-place bar keeps to the free part of the view
         self.plotter.render()
 
     def free_view_rect(self) -> QtCore.QRect:

@@ -24,7 +24,25 @@ look. Each check opens the demo outline file itself, so the checks can run on th
   him; Delete, Undo, Tools > Add Khubaib, and the setting that turns him off.
 * Designs (Tools > Designs): a double door and windows clicked onto a wall are pushed into it, a hip roof and a
   stone wall design clicked onto the building keep them, a stair clicked onto the ground, a glass balcony hung on
-  the wall, and a ready shophouse found by searching and clicked onto the ground; each one undo step.
+  the wall, and a ready shophouse found by searching and clicked onto the ground; each one undo step;
+* View → Theme → High contrast is solid black with no glass, is kept, and switching back restores the look;
+* sounds are off until View → Sounds is ticked; then a snap gives one tick (played by a stand-in, so the self-test
+  stays silent);
+* the architectural plan look (Show → Architectural plan) adds hatching and dimension lines round the selected
+  building, a striped scale bar and a half-filled north arrow; off, the plan draws as before;
+* Present → Compare shows the plain design left of a line you can drag: it follows an edit and a theme switch, and
+  is gone after Present;
+* a huge scan (a million points) is drawn from a light copy while the mouse turns the view and at full detail again
+  a moment after; the turntable keeps full detail;
+* every view smooths its edges with FXAA (no multisampling): the 3D view, the extra views and Compare's left;
+* a design with a Location gets the satellite map under it by itself (from FakeTiles, never the network); it
+  grows with the design, hides the grid, credits the imagery; an aerial photo lies under the design;
+* Stickers on a photo opens from the File menu and the Export page, on the wall chosen in the plan, and makes a
+  picture the photo's size;
+* a scene layer package (.slpk) comes in through Open at its place, undone in one step;
+* one Export window (Ctrl+E) writes every ticked format into one folder; with no place yet it offers the Location
+  window;
+* Explode on an imported model makes each part a model of its own, selected, so Make Group can put them together.
 """
 from __future__ import annotations
 
@@ -1971,6 +1989,515 @@ def check_lines_on_walls_push_in_and_out(win, files):
     _settle()
 
 
+class _TileReply:
+    def __init__(self, data):
+        self._data = data
+
+    def read(self):
+        return self._data
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+class FakeTiles:
+    """Stands in for the map service in the self-test, so no check reaches the network: every map tile is the same
+    made-up picture (a green block with a grey street), and the calls are counted."""
+
+    def __init__(self):
+        import io
+
+        from PIL import Image, ImageDraw
+
+        img = Image.new("RGB", (256, 256), (198, 226, 190))
+        ImageDraw.Draw(img).rectangle((0, 116, 255, 140), fill=(250, 250, 250), outline=(160, 160, 160))
+        buf = io.BytesIO()
+        img.save(buf, format="PNG")
+        self.png = buf.getvalue()
+        self.calls = 0
+
+    def __call__(self, req, timeout=None):
+        self.calls += 1
+        return _TileReply(self.png)
+
+
+def check_high_contrast_is_solid_and_saved(win, files):
+    """View → Theme → High contrast: black, solid panels (no glass reading the view) and a black 3D view, kept for
+    the next start; choosing the theme it had puts everything back."""
+    from .ui import store
+    start, glass_was = win.theme_name, win.glass.enabled
+    win.theme_actions["contrast"].trigger()
+    QtWidgets.QApplication.processEvents()
+    assert win.theme_name == "contrast" and store.theme() == "contrast"
+    assert win.theme_actions["contrast"].isChecked() and not win.theme_actions["light"].isChecked()
+    assert not win.glass.enabled, "high contrast has no see-through glass"
+    assert max(win.plotter.renderer.GetBackground()) < 0.01, win.plotter.renderer.GetBackground()
+    win.theme_actions[start].trigger()
+    QtWidgets.QApplication.processEvents()
+    assert win.theme_name == start and store.theme() == start and win.glass.enabled == glass_was
+
+
+def check_sounds_are_off_until_switched_on(win, files):
+    """View → Sounds: off at first; ticked, the snap marker moving to a new point gives one tick, and the same point
+    again gives none. A stand-in plays the sounds, so the self-test makes no noise."""
+    from . import cad
+    from .ui import sounds, store
+
+    played = []
+
+    class Quiet:
+        def __init__(self, path):
+            self.path = path
+
+        def play(self):
+            played.append(self.path.stem)
+
+    real, sounds._new_effect = sounds._new_effect, Quiet
+    try:
+        assert not win.sounds.enabled and not win.sounds_act.isChecked() and not store.sounds()
+        win._marker_key = None
+        win._show_marker(cad.Snap("end", (1.0, 2.0)), 0.0, None)
+        assert played == [], "sounds are off by default"
+        win.sounds_act.setChecked(True)
+        assert win.sounds.enabled and store.sounds()
+        win.sounds._last = -1e9
+        win._show_marker(cad.Snap("end", (3.0, 4.0)), 0.0, None)
+        win._show_marker(cad.Snap("end", (3.0, 4.0)), 0.0, None)  # the same point: no new tick
+        assert played == ["tick"], played
+    finally:
+        win.sounds_act.setChecked(False)
+        win._clear_marker()
+        win.sounds._effects.clear()
+        sounds._new_effect = real
+    assert not store.sounds()
+
+
+def check_the_plan_has_hatching_and_dimensions(win, files):
+    """Show → Architectural plan: with a building selected in Plan + 3D, the plan gets more pieces (hatching and
+    dimension lines) and a striped scale bar with a filled block; switched off, it draws as before."""
+    from .plan import plan_geometry
+    from .ui import store
+
+    _open(win, files)
+    win.set_view_count(2)
+    _settle(150)
+    plan = win.order[0]
+    assert win._is_plan(plan)
+    b = max(win.project.buildings, key=lambda b: b.area)
+    win._select_building(b.id)
+    _settle()
+    blds = list(win.project.buildings)
+    g = plan_geometry(blds, [], {b.id}, None)
+    assert win.arch_plan_act.isChecked() and store.arch_plan(), "the architectural look is on at first"
+    on = win._plan_props(g, blds, plan)
+    win.arch_plan_act.setChecked(False)
+    _settle()
+    try:
+        assert not store.arch_plan()
+        off = win._plan_props(g, blds, plan)
+        assert len(on) > len(off), (len(on), len(off))
+        assert plan.overlay["bar"][0].GetNumberOfPolys() == 0, "off: the scale bar is a plain line"
+    finally:
+        win.arch_plan_act.setChecked(True)
+        _settle()
+    assert store.arch_plan()
+    win.plotter.render()
+    assert plan.overlay["bar"][0].GetNumberOfPolys() == 2, "on: two filled blocks in the scale bar"
+    assert plan.overlay["north"][0].GetNumberOfPolys() == 1, "on: the arrow's filled half"
+    cam = plan.renderer.GetActiveCamera()  # zoom far out: the hatching and dimensions are drawn again at that scale
+    was = plan.drawn_mpp
+    cam.SetParallelScale(cam.GetParallelScale() * 3)
+    win.plotter.render()
+    _settle(400)
+    assert plan.drawn_mpp is not None and abs(plan.drawn_mpp / was - 3) < 0.1, (was, plan.drawn_mpp)
+    win.set_view_count(1)
+    _settle()
+
+
+def check_compare_follows_edits_and_theme(win, files):
+    """Present → Compare: a second renderer draws the plain copies (plus the shared ground and grid) left of the
+    line; deleting a building takes its copy away, a theme switch recolours its sky, and leaving Present removes
+    it."""
+    _open(win, files)
+    designing = win.plotter.ren_win.GetRenderers().GetNumberOfItems()  # Present hides the axes and their renderer
+    win.enter_present()
+    _settle(300)
+    renderers = win.plotter.ren_win.GetRenderers().GetNumberOfItems()
+    win.present_overlay.bar.before_after._buttons[1].click()  # Compare
+    _settle()
+    try:
+        assert win.compare.active and win.compare_handle.isVisible()
+        assert win.plotter.ren_win.GetRenderers().GetNumberOfItems() == renderers + 1
+        shared = sum(1 for n in ("ground", "grid") if win.plotter.actors.get(n) is not None)
+        plain = win.project.model_objects(hidden=set(win.hidden_ids), plain=True,
+                                          hidden_models=set(win.hidden_models))
+        count = win.compare.renderer.GetViewProps().GetNumberOfItems()
+        assert count == len(plain) + shared, (count, len(plain), shared)
+        assert all(a.GetVisibility() for a in win.sticker_actors.values()), "the right side keeps its stickers"
+        win.compare_handle.moved.emit(0.3)
+        assert abs(win.compare.split - 0.3) < 1e-9
+
+        def left_points():  # the plain copies' points (the pieces are per material, so count points, not pieces)
+            ground = {id(win.plotter.actors.get(n)) for n in ("ground", "grid")}
+            return sum(a.GetMapper().GetInput().GetNumberOfPoints() for a in win.compare._actors
+                       if id(a) not in ground and a is not win.points_actor)
+
+        before = left_points()
+        b = win.project.buildings[-1]
+        win.project.remove_buildings([b.id])
+        win.render_model()
+        assert left_points() < before, "the deleted building stays on the left"
+        win.undo()
+        assert left_points() == before, "undo did not bring it back on the left"
+        start = win.theme_name
+        other = "dark" if start != "dark" else "light"
+        win.set_theme(other)
+        sky = QtGui.QColor(win.view_style.sky_bottom).getRgbF()[:3]
+        assert np.allclose(win.compare.renderer.GetBackground(), sky, atol=1e-3), "the left sky kept the old theme"
+        win.set_theme(start)
+    finally:
+        win.leave_present()
+        _settle()
+    assert not win.compare.active and not win.compare_handle.isVisible()
+    assert win.plotter.ren_win.GetRenderers().GetNumberOfItems() == designing
+
+
+def check_the_view_goes_light_while_the_camera_moves(win, files):
+    """A million scan points: while the mouse turns the view they are drawn from a light copy of 300 000, and at
+    full detail again a moment after the button is let go; the turntable (no mouse) keeps full detail."""
+    import time
+
+    from .loaders import PointCloud
+    from .ui.lod import LIGHT_POINTS
+
+    _open(win, files)
+    rng = np.random.default_rng(0)
+    n = 1_000_000
+    had = win.project.data
+    win.project.data = PointCloud(points=rng.random((n, 3)) * [60, 60, 10],
+                                  colors=rng.integers(0, 255, (n, 3), dtype=np.uint8))
+    win.show_points.setChecked(True)
+    win.render_points()
+    try:
+        end = time.monotonic() + 30
+        while win.lod.light_copy("points") is None:
+            assert time.monotonic() < end, "the light copy of the scan was never made"
+            _settle(50)
+
+        def shown():
+            return win.points_actor.GetMapper().GetInput().GetNumberOfPoints()
+
+        assert shown() == n and not win.lod.is_light()
+        widget = win.plotter.interactor
+        centre = QtCore.QPoint(widget.width() // 2, widget.height() // 3)
+        QTest.mousePress(widget, Qt.LeftButton, Qt.NoModifier, centre)
+        for k in range(1, 4):
+            QTest.mouseMove(widget, centre + QtCore.QPoint(15 * k, 0))
+            _settle(20)
+        assert win.lod.is_light() and shown() == LIGHT_POINTS, (win.lod.is_light(), shown())
+        QTest.mouseRelease(widget, Qt.LeftButton, Qt.NoModifier, centre + QtCore.QPoint(45, 0))
+        _settle(400)
+        assert not win.lod.is_light() and shown() == n, "full detail did not come back"
+        win._turn_step()
+        _settle(50)
+        assert not win.lod.is_light() and shown() == n, "the turntable went light"
+    finally:
+        win.project.data = had
+        win.render_points()
+        win.render_ground()
+
+
+def check_every_view_smooths_its_edges_with_fxaa(win, files):
+    """Edges are smoothed by FXAA, not by multisampling: the same look in a third less drawing time, and the graphics
+    driver keeps far less memory each time the view changes size (Present, a resized window). Every view smooths
+    its edges: the 3D view, the extra views of "3 views" and Compare's left side."""
+    _open(win, files)
+    assert win.plotter.ren_win.GetMultiSamples() == 0, win.plotter.ren_win.GetMultiSamples()
+    assert win.main_view.renderer.GetUseFXAA(), "the 3D view"
+    win.choose_layout(3)
+    _settle()
+    try:
+        for v in win.extra_views[:2]:
+            assert v.renderer.GetUseFXAA(), v.kind
+    finally:
+        win.choose_layout(1)
+        _settle()
+    win.enter_present()
+    _settle(300)
+    try:
+        win.present_overlay.bar.before_after._buttons[1].click()  # Compare
+        _settle()
+        assert win.compare.active and win.compare.renderer.GetUseFXAA(), "Compare's left side"
+    finally:
+        win.leave_present()
+        _settle()
+
+
+def check_the_map_opens_by_itself_under_the_design(win, files):
+    """A design with a Location gets the satellite map under it a second later without asking: the grid hides and
+    the imagery's credit shows. The map is fetched again when the design grows out of the mapped area,
+    not when a building moves a metre; the credit follows the theme; switched off, the grid is back. A photo without
+    a world file lies under the middle of the design. Tiles come from the self-test's FakeTiles: a real connection
+    fails the check."""
+    import socket
+    import tempfile
+    from pathlib import Path
+
+    from PIL import Image
+    from shapely.geometry import box
+
+    from .geo import Location
+    from .ui.maplayer import MAP_NAME
+
+    _open(win, files)
+    prj = win.project
+    fake = win._map_opener
+    assert isinstance(fake, FakeTiles), "the self-test must never fetch real map tiles"
+    real_connect = socket.socket.connect
+
+    def no_network(*_a, **_k):
+        raise AssertionError("the self-test reached the network")
+
+    socket.socket.connect = no_network
+    try:
+        assert win.map_wanted and win.map_act.isChecked(), "the map is on until switched off"
+        prj.set_location(lat=3.139, lon=101.687)
+        win.render_model()
+        assert win.plotter.actors.get(MAP_NAME) is None, "the map waits a second after a change"
+        _settle(1300)
+        actor = win.plotter.actors.get(MAP_NAME)
+        assert actor is not None and actor.GetVisibility(), "the map did not come by itself"
+        assert win.map_credit.GetVisibility() and "Esri" in win.map_credit.GetInput(), "the imagery is not credited"
+        grid = win.plotter.actors.get("grid")
+        assert grid is None or not grid.GetVisibility(), "the grid shows over the map"
+        calls = fake.calls
+        assert calls > 0
+        x0, y0, x1, y1 = win._design_xy()
+        prj.add_building(box(x1 + 500, y0, x1 + 510, y0 + 10), height=6.0)
+        win.render_model()
+        _settle(1300)
+        assert fake.calls > calls, "the map did not grow with the design"
+        calls = fake.calls
+        b = prj.buildings[0]
+        prj.move_buildings([b.id], 1.0, 0.0)
+        win.render_model()
+        _settle(1300)
+        assert fake.calls == calls, "a building moved by a metre fetched the map again"
+        before = win.map_credit.GetTextProperty().GetColor()
+        start = win.theme_name
+        win.set_theme("dark" if start != "dark" else "light")
+        assert win.map_credit.GetTextProperty().GetColor() != before, "the credit kept the old theme's colour"
+        win.set_theme(start)
+        win.map_act.setChecked(False)
+        assert win.plotter.actors.get(MAP_NAME) is None and not win.map_credit.GetVisibility()
+        grid = win.plotter.actors.get("grid")
+        assert grid is not None and grid.GetVisibility(), "the grid did not come back"
+        win.map_act.setChecked(True)
+        assert win.plotter.actors.get(MAP_NAME) is not None, "switched on again, the map did not come back"
+        assert fake.calls == calls, "the tiles fetched before were not kept"
+        x0, y0, x1, y1 = win._design_xy()
+        photo = Path(tempfile.mkdtemp(prefix="postterra_photo_")) / "site_photo.png"
+        Image.new("RGB", (200, 100), (90, 120, 80)).save(photo)
+        m = win.add_photo_ground_dialog(str(photo))
+        assert m is not None and m.name == "site_photo" and m.id in win.selected_models
+        lo, hi = m.bounds()
+        assert np.allclose((lo[:2] + hi[:2]) / 2, ((x0 + x1) / 2, (y0 + y1) / 2), atol=1e-6), "not under the middle"
+    finally:
+        socket.socket.connect = real_connect
+        if not win.map_act.isChecked():
+            win.map_act.setChecked(True)
+        prj.location = Location()
+        win.render_model()
+
+
+def check_stickers_on_a_photo_window_opens_on_the_chosen_wall(win, files):
+    """Stickers on a photo: in the File menu and on the Export page; it opens beside the window (not blocking it) on
+    the wall chosen in the plan, and the picture it makes is the photo's size."""
+    import tempfile
+    from pathlib import Path
+
+    from PIL import Image
+
+    _open(win, files)
+    file_menu = next(a.menu() for a in win.main_menu.actions() if a.text() == "&File")
+    assert "Stickers on a photo…" in [a.text() for a in file_menu.actions()], "File has no Stickers on a photo"
+    assert any(b.text() == "Stickers on a photo…" for b in win.findChildren(QtWidgets.QPushButton)), (
+        "the Export page has no Stickers on a photo button")
+    b = max(win.project.buildings, key=lambda b: b.area)
+    _st, w = _sticker_on_a_wall(win, b, "PHOTO")
+    win.selected_wall = (b.id, w.index)
+    photo = Path(tempfile.mkdtemp(prefix="pt_photo_")) / "front.jpg"
+    Image.new("RGB", (640, 480), (150, 140, 130)).save(photo)
+    dlg = win.stickers_on_photo_dialog(str(photo))
+    try:
+        _settle()
+        assert dlg.isVisible() and not dlg.isModal(), "the window is not open beside the main window"
+        assert (dlg.building.currentData(), dlg.wall.currentData()) == (b.id, w.index), (
+            dlg.building.currentData(), dlg.wall.currentData())
+        assert dlg.add_btn.isEnabled() and dlg.save_btn.isEnabled()
+        assert dlg.result().size == (640, 480)
+    finally:
+        dlg.close()
+
+
+def check_a_scene_layer_package_comes_in_at_its_place(win, files):
+    """A scene layer package (.slpk) comes in through Open, as the Open dialog and a dropped file do: a new design
+    takes the package's place, the status bar says what came in, and one undo takes it out again. File has its own
+    item and the Start page a button. (Google Earth files and geodatabases have their own checks.)"""
+    import shutil
+    import tempfile
+    from pathlib import Path
+
+    _open(win, files)
+    file_menu = next(a.menu() for a in win.main_menu.actions() if a.text() == "&File")
+    assert "Import ArcGIS scene layer package (SLPK)…" in [a.text() for a in file_menu.actions()],         "File has no SLPK item"
+    assert any(b.text() == "Import an ArcGIS scene layer package (SLPK)…"
+               for b in win.findChildren(QtWidgets.QPushButton)), "the Start page has no SLPK button"
+    win.project.set_location(lat=3.139, lon=101.687)
+    folder = Path(tempfile.mkdtemp(prefix="postterra_maps_"))
+    try:
+        path = folder / "design.slpk"
+        win.project.export_map(path)
+        win.new_scene()
+        new = win.project
+        before = len(new.models)
+        win.open_data(str(path))
+        _settle(200)
+        assert len(new.models) == before + 1, f"{path.name} brought {len(new.models) - before} models"
+        assert new.location.is_set, f"{path.name} did not set the design's place"
+        msg = win.statusBar().currentMessage()
+        assert msg.startswith("Imported") and "set the design's place" in msg and "Ctrl+Z" in msg, msg
+        win.undo()
+        assert len(new.models) == before, "one undo did not take the package out"
+        assert new.location.is_set, "undo moved the design off the map (the place stays, as after every import)"
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
+
+
+def check_one_export_window_writes_every_ticked_format(win, files):
+    """File → Export… (Ctrl+E) and the Export page's first button open one window. With a map format ticked and no
+    place yet, the window says so and its "Find it on the map…" opens the Location window; once a place is set the
+    window can export. Ticking every format and the zip writes them all into one folder in one go, the .gdb as a
+    folder."""
+    import shutil
+    import tempfile
+    from pathlib import Path
+
+    from .geo import Location
+    from .loaders import collada_available
+    from .ui.export_dialog import EXPORT_KINDS, ExportDialog
+
+    _open(win, files)
+    file_menu = next(a.menu() for a in win.main_menu.actions() if a.text() == "&File")
+    act = next((a for a in file_menu.actions() if a.text() == "Export…"), None)
+    assert act is not None and act.shortcut().toString() == "Ctrl+E", "File has no Export… on Ctrl+E"
+    assert any(b.text().startswith("Export… (OBJ, DAE, KMZ, GDB, SLPK") for b in win.findChildren(QtWidgets.QPushButton)), (
+        "the Export page has no Export… button")
+    prj = win.project
+    prj.location = Location()
+    seen = []
+
+    def located():  # stands in for the Location window (its map is checked on its own)
+        seen.append("location window")
+        prj.set_location(lat=3.139, lon=101.687)
+        return True
+
+    def place_first():
+        dlg = QtWidgets.QApplication.activeModalWidget()
+        seen.append(dlg)
+        if isinstance(dlg, ExportDialog):
+            for e, cb in dlg.formats.items():
+                cb.setChecked(e == ".slpk")
+            dlg.refresh()
+            seen.append(dlg.place_btn.isVisible() and not dlg.export_btn.isEnabled())
+            dlg.place_btn.click()
+            seen.append(dlg.export_btn.isEnabled() and not dlg.place_btn.isVisible())
+        if dlg is not None:
+            dlg.reject()
+
+    win.ask_location = located
+    try:
+        QtCore.QTimer.singleShot(300, place_first)
+        win.export_dialog()
+        _settle(100)
+    finally:
+        del win.ask_location
+    assert len(seen) == 4 and isinstance(seen[0], ExportDialog) and seen[1] is True,         f"the window did not ask for the place: {seen}"
+    assert seen[2] == "location window" and seen[3] is True, f"Find it on the map did not lead to exporting: {seen}"
+
+    prj.set_location(lat=3.139, lon=101.687)
+    kinds = [e for e in EXPORT_KINDS if collada_available() or e not in (".dae", ".kmz")]
+    folder = Path(tempfile.mkdtemp(prefix="postterra_export_"))
+    try:
+        win.export_all({"kinds": kinds, "folder": str(folder), "name": "selftest", "zip_gdb": True,
+                        "real_coords": False})
+        want = [folder / f"selftest{e}" for e in kinds] + [folder / "selftest.gdb.zip"]
+        missing = [w.name for w in want if not w.exists()]
+        assert not missing, f"not written: {missing}"
+        assert (folder / "selftest.gdb").is_dir(), "the geodatabase is not a folder"
+        assert all(w.is_dir() or w.stat().st_size > 0 for w in want), "an export is empty"
+        msg = win.statusBar().currentMessage()
+        assert msg.startswith(f"Exported {len(want)} files"), msg
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
+        prj.location = Location()
+
+
+def check_an_imported_model_explodes_into_parts_and_groups_again(win, files):
+    """Select a model made of several parts (an import): Explode (Ctrl+Shift+G, Entity Info's button, or typing XP)
+    makes each part a model of its own in the same place, all selected, so Make Group puts them back together; each
+    is one undo step. A one-piece model has Explode off."""
+    import numpy as np
+    from PySide6 import QtWidgets
+
+    from .loaders import MeshPart
+
+    _open(win, files)
+    prj = win.project
+    faces = np.array([[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]])
+
+    def tet(x, name):
+        v = np.array([[0, 0, 0], [2, 0, 0], [0, 2, 0], [0, 0, 2]], float) + [x, -30, 0]
+        return MeshPart(vertices=v, faces=faces.copy(), color=(180, 120, 60), name=name)
+
+    kiosk = prj._add_geo_model("Kiosk", [tet(0, "roof"), tet(3, "counter"), tet(6, "sign")], "kiosk.obj")
+    bench = prj._add_geo_model("Bench", [tet(10, "seat")], "bench.obj")
+    win._after_model_change()
+    _settle()
+    win._set_selection(set(), {kiosk.id})
+    assert win.explode_act.isEnabled(), "Explode is off for a model made of several parts"
+    win.open_panel("entity")
+    _settle(30)
+    btn = next((b for b in win.tray_dock.findChildren(QtWidgets.QPushButton)
+                if b.text() == "Explode" and b.isVisibleTo(win.tray_dock)), None)
+    assert btn is not None and btn.isEnabled(), "Entity Info has no Explode button for the model"
+    btn.click()
+    _settle()
+    parts = [x for x in prj.models if x.name.startswith("Kiosk - ")]
+    assert prj.model(kiosk.id) is None and len(parts) == 3, [x.name for x in prj.models]
+    assert win.selected_models == {x.id for x in parts}, "the parts are not selected after Explode"
+    assert "Kiosk" in win.statusBar().currentMessage(), win.statusBar().currentMessage()
+
+    _accept_next_dialog(lambda dlg: dlg.name_edit.setText("Kiosk again"))
+    assert win.run_command("grp"), "typing GRP did not run"
+    _settle(30)
+    g = next((x for x in prj.groups if x.name == "Kiosk again"), None)
+    assert g is not None and sorted(g.models) == sorted(x.id for x in parts), "the parts did not group again"
+    win.undo()
+    win.undo()
+    assert prj.model(kiosk.id) is not None and len(prj.model(kiosk.id).parts) == 3, "Undo did not make it whole"
+
+    win._set_selection(set(), {kiosk.id})
+    assert win.run_command("xp") and prj.model(kiosk.id) is None, "typing XP did not explode the model"
+    win.undo()
+    win._set_selection(set(), {bench.id})
+    assert not win.explode_act.isEnabled(), "Explode is on for a one-piece model"
+    win._set_selection(set(), set())
+
+
 CHECKS = (
     check_sticker_edits_redraw_the_plan_chip_and_wall_bar,
     check_opening_a_file_forgets_the_chosen_wall,
@@ -1999,6 +2526,17 @@ CHECKS = (
     check_design_parts_take_real_textures,
     check_sketchup_ways_from_the_tutorials,
     check_lines_on_walls_push_in_and_out,
+    check_high_contrast_is_solid_and_saved,
+    check_sounds_are_off_until_switched_on,
+    check_the_plan_has_hatching_and_dimensions,
+    check_compare_follows_edits_and_theme,
+    check_the_view_goes_light_while_the_camera_moves,
+    check_every_view_smooths_its_edges_with_fxaa,
+    check_the_map_opens_by_itself_under_the_design,
+    check_stickers_on_a_photo_window_opens_on_the_chosen_wall,
+    check_a_scene_layer_package_comes_in_at_its_place,
+    check_one_export_window_writes_every_ticked_format,
+    check_an_imported_model_explodes_into_parts_and_groups_again,
 )
 
 

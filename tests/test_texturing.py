@@ -203,3 +203,15 @@ def test_text_sticker_has_transparent_background_and_opaque_text():
     assert img.ndim == 3 and img.shape[2] == 4
     assert img[0, 0, 3] == 0
     assert img[..., 3].max() == 255
+
+
+def test_concrete_has_soft_blotches_over_its_grain():
+    img = texturing.preset_texture("Concrete")[0].astype(float)
+    assert img.shape == (256, 256, 3)
+    # the blotches: 16 px squares differ from each other far more than the grain alone would make them
+    blocks = img[..., 0].reshape(16, 16, 16, 16).mean(axis=(1, 3))
+    assert blocks.std() > 2.0
+    # and they are soft: neighbouring rows barely differ once the grain is averaged out
+    rows = img[..., 0].mean(axis=1)
+    assert np.abs(np.diff(rows)).mean() < 2.5
+    assert 140 < img.mean() < 200

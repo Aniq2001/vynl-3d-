@@ -612,6 +612,9 @@ class CadTools:
                                           font_size=11, text_color="white", shape_color=SNAP_COLOUR,
                                           shape_opacity=0.9, show_points=False, always_visible=True,
                                           reset_camera=False)
+            sounds = getattr(self, "sounds", None)
+            if sounds is not None:
+                sounds.play("tick")
         return True
 
     def _clear_marker(self):
@@ -1115,6 +1118,99 @@ class CadTools:
                f"({layers} layer{'' if layers == 1 else 's'})")
         self.cmd_bar.log(msg + " · Push/Pull (P) a roof to change a height")
         self.statusBar().showMessage(msg + " (Ctrl+Z to undo)")
+
+    # ------------------------------------------------------------------ ArcGIS scene layer packages (SLPK)
+    def import_geo_dialog(self):
+        """Pick an ArcGIS scene layer package (.slpk) to bring in at its real place (Google Earth files and
+        geodatabases have their own Import items)."""
+        path, _ = QtWidgets.QFileDialog.getOpenFileName(
+            self, "Import an ArcGIS scene layer package", "", "ArcGIS scene layer package (*.slpk);;All files (*)")
+        if path:
+            self.import_geo_file(path)
+
+    @staticmethod
+    def _geo_display_path(path) -> Path:
+        return Path(path)
+
+    def import_geo_file(self, path):
+        """Bring in a scene layer package (.slpk) at its real place. It reads on a helper thread and is one undo
+        step."""
+        if self.is_presenting:
+            self.leave_present()
+        self.cancel_command(quiet=True)
+        return self._run_geo_import(str(path), None, None)
+
+    def _run_geo_import(self, path, layers, height):
+        prj = self.project
+        name = self._geo_display_path(path).name
+        h = float(height) if height is not None else float(self.new_h.value())
+
+        def place(content):
+            try:
+                r = prj.import_geo(path, h, content=content)
+            except ValueError as e:
+                return self.error(str(e))
+            self._geo_imported(r, path)
+
+        self.run_task(f"Importing {name}…", lambda: prj.read_geo(path), place)
+
+    def _geo_imported(self, r, path):
+        shown = self._geo_display_path(path)
+        self._remember_file(str(shown))
+        self._after_model_change(select=[b.id for b in r.buildings])
+        self.selected_models = {m.id for m in r.models}
+        self._model_selection_changed()
+        self.reset_view()
+        self.go_to_step(1)
+        bits = []
+        if r.buildings:
+            bits.append(f"{len(r.buildings):,} building{'' if len(r.buildings) == 1 else 's'}")
+        if r.models:
+            bits.append(f"{len(r.models):,} model{'' if len(r.models) == 1 else 's'}")
+        msg = f"Imported {' and '.join(bits)} from {shown.name}, {r.placed}"
+        if r.distance_m is not None and r.distance_m > 2000:
+            msg += f" · {r.distance_m / 1000:.1f} km from the rest of the design"
+        for note in r.notes:
+            self.cmd_bar.log(note)
+        self.cmd_bar.log(msg)
+        self.statusBar().showMessage(msg + " (Ctrl+Z to undo)")
+
+    # ------------------------------------------------------------------ one Export window
+    def export_dialog(self):
+        """The Export window: every ticked format in one go (its "Find it on the map…" opens the Location window
+        on top and the Export window carries on when it closes)."""
+        from .export_dialog import ExportDialog
+
+        if self.is_presenting:
+            self.leave_present()
+        dlg = ExportDialog(self.project, self)
+        if dlg.exec() == QtWidgets.QDialog.Accepted:
+            self.export_all(dlg.choice())
+
+    def export_all(self, choice: dict) -> None:
+        """Write every format in *choice* (ExportDialog.choice) in one task, then offer to show the folder."""
+        from .export_dialog import write_exports
+
+        prj = self.project
+        folder = Path(choice["folder"])
+
+        def done(written):
+            msg = (f"Exported {len(written)} file{'' if len(written) == 1 else 's'} to {folder}: "
+                   + ", ".join(p.name for p in written))
+            self.statusBar().showMessage(msg)
+            self.cmd_bar.log(msg)
+            if self.synchronous:
+                return
+            box = QtWidgets.QMessageBox(QtWidgets.QMessageBox.Information, "Export",
+                                        f"Exported {len(written)} file{'' if len(written) == 1 else 's'} to "
+                                        f"{folder}.", parent=self)
+            show = box.addButton("Show in folder", QtWidgets.QMessageBox.ActionRole)
+            box.addButton(QtWidgets.QMessageBox.Close)
+            box.exec()
+            if box.clickedButton() is show:
+                QtGui.QDesktopServices.openUrl(QtCore.QUrl.fromLocalFile(str(folder)))
+
+        self.run_task("Exporting…", lambda: write_exports(prj, choice), done)
 
     def export_model_dialog(self, suffix=None):
         formats = export_formats()

@@ -1,0 +1,326 @@
+"""The map under the design, for the main window: a satellite picture of the place, or your own aerial photo.
+
+* A design that has a Location gets a satellite picture of its place lying flat under it by itself, like SketchUp's
+  Add Location: after any change to the design (and after the Location window is OK'd) the window waits a second,
+  then fetches the map in the background if the design has grown outside the mapped area or the Location changed.
+  Nothing is asked and nothing blocks editing. Where the design is, and which way it is turned, is chosen in the
+  Location window (its map picker).
+* Show > Map under the design switches it (on by default, kept). The 5 m grid hides while the map shows, and the
+  imagery's credit shows in the 3D view's lower right.
+* File > Put an aerial photo under the design… lays your own photo on the ground: exactly, with a world file, or
+  under the middle of the design to be moved, turned and scaled into place like any model.
+
+A mixin like MapTools: it uses the window's project, plotter, statusBar, cmd_bar, error and synchronous.
+"""
+from __future__ import annotations
+
+import traceback
+import urllib.request
+from pathlib import Path
+
+import numpy as np
+import pyvista as pv
+from PySide6 import QtCore, QtGui, QtWidgets
+
+from .. import _vtk as vtk
+from .. import osm
+from ..photo_ground import PHOTO_FILTER, read_world_file, world_corners
+from . import store
+
+MAP_NAME = "osm_map"
+MAP_DELAY_MS = 1000
+# the map lies just under ground level: above the ground plane (0.02 m under), under your own photo
+# (0.005 m over) and under the buildings' floors
+MAP_LIFT = -0.008
+NO_MAP = "Couldn't reach the satellite map, and no map of this place is saved yet."
+OLD_TILES = "Couldn't reach the satellite map: showing the map pieces saved earlier."
+
+
+class _MapSignals(QtCore.QObject):
+    done = QtCore.Signal(object)
+    failed = QtCore.Signal(str)
+
+
+class _MapJob(QtCore.QRunnable):
+    def __init__(self, fn):
+        super().__init__()
+        self.fn = fn
+        self.signals = _MapSignals()
+
+    def run(self):
+        try:
+            result = self.fn()
+        except Exception as e:  # reported in the status bar: the map is never worth an error box
+            self.signals.failed.emit(f"{e}\n\n{traceback.format_exc()}")
+            return
+        self.signals.done.emit(result)
+
+
+class MapLayer:
+    # ------------------------------------------------------------------ setup
+    def _init_map_layer(self):
+        if not hasattr(self, "map_wanted"):
+            self.map_wanted = store.map_on()
+        self._map_opener = urllib.request.urlopen  # the self-test puts a fake here: it never reaches the network
+        self._map_key = None  # what the drawn map was made for: (Location, offset, ground height)
+        self._map_area = None  # the area it covers (local xmin, ymin, xmax, ymax)
+        self._map_drawn = None  # (mesh, texture): put back when the view was cleared
+        self._map_job = None
+        self._map_again = False
+        self._map_timer = QtCore.QTimer(self, singleShot=True, interval=MAP_DELAY_MS, timeout=self._map_check)
+        credit = self.map_credit = vtk.vtkTextActor()
+        credit.SetInput(osm.CREDIT)
+        tp = credit.GetTextProperty()
+        tp.SetFontSize(10)
+        tp.SetJustificationToRight()
+        tp.SetVerticalJustificationToBottom()
+        tp.SetBackgroundOpacity(0.75)
+        tp.SetFrame(False)
+        credit.GetPositionCoordinate().SetCoordinateSystemToDisplay()
+        credit.SetVisibility(False)
+        credit.SetPickable(False)
+        self.plotter.renderer.AddViewProp(credit)
+        self.plotter.renderer.AddObserver("StartEvent", self._place_credit)
+        self._colour_credit()
+
+    def _map_actions(self) -> list:
+        """Show > Map under the design and Show > Put an aerial photo under the design… (made once)."""
+        if not hasattr(self, "map_act"):
+            if not hasattr(self, "map_wanted"):
+                self.map_wanted = store.map_on()
+            self.map_act = QtGui.QAction("Map under the design", self, checkable=True, checked=self.map_wanted,
+                                         toolTip="A satellite picture of the place under a design that has a "
+                                                 "Location (Export → Location on Earth…)")
+            self.map_act.toggled.connect(lambda on: self.set_map_wanted(on))
+            self.photo_act = QtGui.QAction("Put an aerial photo under the design…", self,
+                                           toolTip="Your own aerial or drone photo on the ground: placed exactly by "
+                                                   "its world file (.jgw, .pgw, .tfw, .wld), else under the design "
+                                                   "to line up")
+            self.photo_act.triggered.connect(lambda *_: self.add_photo_ground_dialog())
+        return [self.map_act, self.photo_act]
+
+    def _colour_credit(self):
+        vs = self.view_style
+        tp = self.map_credit.GetTextProperty()
+        tp.SetColor(*QtGui.QColor(vs.label_text).getRgbF()[:3])
+        tp.SetBackgroundColor(*QtGui.QColor(vs.label_bg).getRgbF()[:3])
+
+    def _place_credit(self, *_):
+        """In the lower right corner of the free part of the view, under the orientation axes (which keep clear of
+        the side panels), as a web map puts its credit line (window pixels)."""
+        ren = self.plotter.renderer
+        width = ren.GetRenderWindow().GetSize()[0]
+        dpr = self.plotter.interactor.devicePixelRatioF()
+        widget = getattr(ren, "axes_widget", None)
+        right = widget.GetViewport()[2] if widget is not None else 1.0
+        self.map_credit.GetTextProperty().SetFontSize(round(10 * dpr))
+        self.map_credit.SetPosition(right * width - 8 * dpr, 5 * dpr)
+
+    # ------------------------------------------------------------------ switching
+    def set_map_wanted(self, on: bool, save: bool = True):
+        """Show > Map under the design. *save* keeps the choice (an automatic switch-off when offline doesn't)."""
+        on = bool(on)
+        self.map_wanted = on
+        if save:
+            store.set_map_on(on)
+        if hasattr(self, "map_act") and self.map_act.isChecked() != on:
+            self.map_act.blockSignals(True)
+            self.map_act.setChecked(on)
+            self.map_act.blockSignals(False)
+        if not on:
+            self._map_timer.stop()
+            self._remove_map()
+            return
+        if not self.project.location.is_set:
+            if not self.synchronous:
+                self._ask_for_place()
+            return
+        self.map_follow(now=True)
+
+    def _ask_for_place(self):
+        box = QtWidgets.QMessageBox(self)
+        box.setWindowTitle("Map under the design")
+        box.setText("Where on Earth is this design? The map shows once the design has a place.")
+        location = box.addButton("Find it on the map…", QtWidgets.QMessageBox.AcceptRole)
+        box.addButton(QtWidgets.QMessageBox.Cancel)
+        box.exec()
+        if box.clickedButton() is location:
+            self.ask_location()
+
+    def map_showing(self) -> bool:
+        """True while the map is drawn (the grid hides then)."""
+        actor = self.plotter.actors.get(MAP_NAME)
+        return actor is not None and bool(actor.GetVisibility())
+
+    # ------------------------------------------------------------------ following the design
+    def map_follow(self, now: bool = False):
+        """After a change: in a second, fetch the map if the design left the mapped area or its place changed."""
+        if not getattr(self, "map_wanted", False):
+            return
+        if not self.project.location.is_set:
+            if self._map_drawn is not None:  # a new scene, or the Location was taken away
+                self._map_timer.stop()
+                self._remove_map()
+            return
+        if now:
+            self._map_timer.stop()
+            self._map_check()
+        else:
+            self._map_timer.start()
+
+    def _design_xy(self) -> tuple:
+        prj = self.project
+        lo, hi = [], []
+        sb = prj.scene_bounds()
+        if sb is not None:
+            lo.append(np.asarray(sb[0], float)[:2])
+            hi.append(np.asarray(sb[1], float)[:2])
+        data = getattr(prj, "data", None)
+        try:
+            pts = data.points if getattr(prj, "is_point_cloud", False) else (
+                data.combined()[0] if getattr(prj, "is_mesh", False) else None)
+        except Exception:
+            pts = None
+        if pts is not None and len(pts):
+            lo.append(np.asarray(pts, float)[:, :2].min(axis=0))
+            hi.append(np.asarray(pts, float)[:, :2].max(axis=0))
+        if not lo:
+            return 0.0, 0.0, 0.0, 0.0
+        a, b = np.min(lo, axis=0), np.max(hi, axis=0)
+        return float(a[0]), float(a[1]), float(b[0]), float(b[1])
+
+    def _map_key_now(self) -> tuple:
+        prj = self.project
+        return (repr(prj.location.to_dict()), tuple(np.round(np.asarray(prj.offset, float), 3).tolist()),
+                round(float(prj.ground_z()), 3))
+
+    def _map_check(self):
+        if not self.map_wanted or not self.project.location.is_set:
+            return
+        if self._map_job is not None:  # a map is on its way: look again when it is here
+            self._map_again = True
+            return
+        design, key = self._design_xy(), self._map_key_now()
+        if key == self._map_key and not osm.needs_refetch(self._map_area, design):
+            self._put_map_back()
+            return
+        self._fetch_map(design, key)
+
+    def _fetch_map(self, design, key):
+        prj = self.project
+        try:
+            frame = prj.geo_frame()
+        except Exception:  # no usable place: nothing to map
+            return
+        area = osm.design_area(design)
+        z = prj.ground_z() + MAP_LIFT
+        cache = osm.TileCache(store.app_data_dir() / "satellite_tiles")
+        opener = self._map_opener
+
+        def work():
+            m = osm.map_image(frame, area, cache, opener)
+            whole = (m.image.width // osm.TILE) * (m.image.height // osm.TILE)
+            if m.missing >= whole:
+                return m, None, None
+            return m, osm.drape_mesh(frame, area, m, z), np.asarray(m.image)
+
+        def done(result):
+            self._map_job = None
+            self._map_made(result, area, key)
+            if self._map_again:
+                self._map_again = False
+                self._map_check()
+
+        def failed(msg):
+            self._map_job = None
+            self.statusBar().showMessage(f"The map couldn't be made: {msg.splitlines()[0]}", 8000)
+
+        if self.synchronous:
+            self._map_job = True
+            done(work())
+            return
+        self.statusBar().showMessage("Getting the map…", 3000)
+        job = _MapJob(work)
+        job.signals.done.connect(done)
+        job.signals.failed.connect(failed)
+        self._map_job = job
+        QtCore.QThreadPool.globalInstance().start(job)
+
+    def _map_made(self, result, area, key):
+        if not self.map_wanted:
+            return
+        if key != self._map_key_now():  # the place changed while the map was on its way
+            self._map_again = True
+            return
+        m, mesh, picture = result
+        if mesh is None:
+            self._remove_map()
+            self.set_map_wanted(False, save=False)
+            self.statusBar().showMessage(NO_MAP, 10000)
+            self.cmd_bar.log(NO_MAP)
+            return
+        tex = pv.Texture(picture)
+        tex.InterpolateOn()
+        tex.MipmapOn()  # no shimmer when seen from far
+        self._map_drawn = (mesh, tex)
+        self._map_key, self._map_area = key, area
+        self._draw_map()
+        if m.offline and m.missing:
+            self.statusBar().showMessage(OLD_TILES, 10000)
+            self.cmd_bar.log(OLD_TILES)
+
+    def _draw_map(self):
+        mesh, tex = self._map_drawn
+        self.plotter.add_mesh(mesh, texture=tex, lighting=False, pickable=False, name=MAP_NAME, reset_camera=False)
+        grid = self.plotter.actors.get("grid")
+        if grid is not None:
+            grid.SetVisibility(False)
+        self.map_credit.SetVisibility(True)
+        self.plotter.render()
+
+    def _put_map_back(self):
+        if self._map_drawn is not None and self.plotter.actors.get(MAP_NAME) is None:
+            self._draw_map()
+
+    def _remove_map(self):
+        had = self.plotter.actors.get(MAP_NAME) is not None
+        self.plotter.remove_actor(MAP_NAME, render=False)
+        self._map_drawn = self._map_key = self._map_area = None
+        self.map_credit.SetVisibility(False)
+        grid = self.plotter.actors.get("grid")
+        if grid is not None:
+            grid.SetVisibility(True)
+        if had:
+            self.plotter.render()
+
+    # ------------------------------------------------------------------ your own photo
+    def add_photo_ground_dialog(self, path=None):
+        """Put an aerial photo under the design: exactly by its world file, else under the design to line up."""
+        if path is None:
+            path, _ = QtWidgets.QFileDialog.getOpenFileName(self, "Put an aerial photo under the design", "",
+                                                            PHOTO_FILTER)
+            if not path:
+                return None
+        wf = read_world_file(path)
+        corners = None
+        if wf is not None:
+            from PIL import Image
+
+            try:
+                with Image.open(path) as im:
+                    corners = world_corners(wf, *im.size)
+            except Exception:
+                corners = None
+        try:
+            m = self.project.add_photo_ground(path, corners)
+        except ValueError as e:
+            self.error(str(e))
+            return None
+        self._after_model_change()
+        self.selected_models = {m.id}
+        self._model_selection_changed()
+        how = ("Placed by its world file" if corners is not None
+               else "Move, rotate and scale it to line it up, then Lock its layer")
+        self.statusBar().showMessage(f"{m.name}: {how} (Ctrl+Z to undo)")
+        self.cmd_bar.log(f"Aerial photo '{m.name}' · {how}")
+        return m

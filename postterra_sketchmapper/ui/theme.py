@@ -1,4 +1,4 @@
-"""Light and dark themes: colours, the Qt stylesheet, 3D view colours and tinted Tabler icons."""
+"""Light, dark and high-contrast themes: colours, the Qt stylesheet, 3D view colours and tinted Tabler icons."""
 from __future__ import annotations
 
 import hashlib
@@ -21,7 +21,7 @@ PALETTES = {
         "glass": "rgba(255, 255, 255, 52%)", "glass_strong": "rgba(255, 255, 255, 82%)",
         "glass_hover": "rgba(255, 255, 255, 68%)", "glass_edge": "rgba(255, 255, 255, 92%)",
         "glass_line": "rgba(30, 40, 60, 10%)", "glass_track": "rgba(30, 40, 60, 7%)", "accent_top": "#3d86d4",
-        "backdrop": "#e8edf5", "blobs": ("#93c4ff", "#a3ead0", "#cfc0ff", "#ffd3b6"),
+        "backdrop": "#e8edf5", "blobs": ("#93c4ff", "#a3ead0", "#cfc0ff", "#ffd3b6"), "on_accent": "#ffffff",
     },
     "dark": {
         "bg": "#16181d", "panel": "#1c1f26", "line": "#2c313a", "text": "#e4e6ea", "muted": "#8b919a",
@@ -30,9 +30,20 @@ PALETTES = {
         "glass": "rgba(30, 34, 44, 58%)", "glass_strong": "rgba(58, 64, 80, 78%)",
         "glass_hover": "rgba(80, 88, 108, 55%)", "glass_edge": "rgba(255, 255, 255, 16%)",
         "glass_line": "rgba(255, 255, 255, 8%)", "glass_track": "rgba(0, 0, 0, 28%)", "accent_top": "#5aa2ee",
-        "backdrop": "#0b0e15", "blobs": ("#1e4fd0", "#0d6b64", "#5b26c4", "#8a1840"),
+        "backdrop": "#0b0e15", "blobs": ("#1e4fd0", "#0d6b64", "#5b26c4", "#8a1840"), "on_accent": "#ffffff",
+    },
+    # like Windows' High Contrast Black: solid black panels (no see-through glass, no colour backdrop), white text
+    # and lines, a bright yellow accent with black text on it; the stylesheet adds bold text and thicker borders
+    "contrast": {
+        "bg": "#000000", "panel": "#000000", "line": "#ffffff", "text": "#ffffff", "muted": "#e0e0e0",
+        "accent": "#ffd400", "accent_hover": "#ffe14d", "accent_soft": "#3a3000", "accent_text": "#ffd400",
+        "ok": "#003a00", "ok_text": "#7dff7d", "chip": "#000000", "field": "#000000",
+        "glass": "#000000", "glass_strong": "#000000", "glass_hover": "#1f1f1f", "glass_edge": "#ffffff",
+        "glass_line": "#ffffff", "glass_track": "#333333", "accent_top": "#ffd400",
+        "backdrop": "#000000", "blobs": (), "on_accent": "#000000", "highlight": "#ffd400",
     },
 }
+THEMES = tuple(PALETTES)  # "light", "dark", "contrast"
 
 # which Tabler icon each tool of gui.TOOLS uses
 TOOL_ICONS = {
@@ -72,11 +83,20 @@ VIEW_STYLES = {
                       label_text="#ffffff", label_bg="#2b2f38", outline="#ffd21f", highlight="#378ADD",
                       plan_bg="#191c22", plan_fill="#3a2620", plan_line="#D85A30", plan_grid="#262b33",
                       sky_top="#1b2230", sky_bottom="#232b3a"),
+    "contrast": ViewStyle(bg="#000000", bg_top="#000000", ground="#1e1e1e", grid="#6a6a6a",
+                          label_text="#ffffff", label_bg="#000000", outline="#ffd400", highlight="#ffd400",
+                          plan_bg="#000000", plan_fill="#1a1a1a", plan_line="#ffffff", plan_grid="#2a2a2a",
+                          sky_top="#000000", sky_bottom="#000000"),
 }
 
 
 def _name(name: str) -> str:
-    return "dark" if name == "dark" else "light"
+    return name if name in THEMES else "light"
+
+
+def is_glass(name: str) -> bool:
+    """Whether the theme has see-through glass over the 3D view (high contrast is solid)."""
+    return _name(name) != "contrast"
 
 
 # ---------------------------------------------------------------------------------------------- the active theme
@@ -88,7 +108,23 @@ def set_active(t) -> None:
     """Make *t* (an appearance.Theme) the theme every palette(), stylesheet() and glass painter uses."""
     from .appearance import palette_for, theme_key
 
-    _active.update(theme=t, palette=palette_for(t), key=theme_key(t))
+    colours = dict(PALETTES["contrast"]) if is_contrast(t) else palette_for(t)
+    _active.update(theme=t, palette=colours, key=theme_key(t))
+
+
+def is_contrast(t) -> bool:
+    """Whether the appearance.Theme *t* is the High contrast look (its own fixed colours, solid, bold)."""
+    return getattr(t, "preset", "") == "contrast"
+
+
+def contrast_theme():
+    """High contrast as an appearance.Theme: black, white and yellow, no see-through glass, on the dark base."""
+    from .appearance import Theme
+
+    p = PALETTES["contrast"]
+    return Theme(name="High contrast", base="dark", accent=p["accent"], highlight=p["highlight"], text=p["text"],
+                 muted=p["muted"], panel=p["panel"], backdrop=p["backdrop"], blobs=(), builtin=True,
+                 preset="contrast", glass_style="solid")
 
 
 def active():
@@ -111,7 +147,9 @@ def palette(name: str | None = None) -> dict:
     """The colours of the active theme; asked for by base name ("light"/"dark"), the active theme when it has that
     base, else that base's preset."""
     t = active()
-    if name is None or _name(name) == t.base:
+    if name is not None and _name(name) == "contrast":
+        return _active["palette"] if is_contrast(t) else PALETTES["contrast"]
+    if name is None or (_name(name) == t.base and not is_contrast(t)):
         return _active["palette"]
     return _preset_palette(_name(name))
 
@@ -244,14 +282,14 @@ QPushButton:hover { background: $glass_strong; border-color: $accent; }
 QPushButton:pressed, QPushButton:checked { background: $accent_soft; color: $accent_text; border-color: $accent; }
 QPushButton:disabled { color: $muted; background: $glass; border-color: $glass_line; }
 QPushButton[primary="true"] { background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 $accent_top, stop:1 $accent);
-    color: #ffffff; border: 1px solid $accent; border-top-color: $glass_edge; font-weight: 600; }
+    color: $on_accent; border: 1px solid $accent; border-top-color: $glass_edge; font-weight: 600; }
 QPushButton[primary="true"]:hover { background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 $accent_top,
     stop:1 $accent_hover); }
 QLineEdit, QAbstractSpinBox, QComboBox { background: $glass_strong; border: 1px solid $glass_line; border-radius: 9px;
-    padding: 3px 7px; selection-background-color: $accent; selection-color: #ffffff; }
+    padding: 3px 7px; selection-background-color: $accent; selection-color: $on_accent; }
 QLineEdit:focus, QAbstractSpinBox:focus, QComboBox:focus { border-color: $accent; }
 QPlainTextEdit, QTextEdit { background: $glass_strong; border: 1px solid $glass_line; border-radius: 12px;
-    padding: 4px 6px; selection-background-color: $accent; selection-color: #ffffff; }
+    padding: 4px 6px; selection-background-color: $accent; selection-color: $on_accent; }
 QAbstractSpinBox { padding: 2px 1px 2px 5px; }
 QAbstractSpinBox::up-button, QAbstractSpinBox::down-button { subcontrol-origin: border; width: 13px; border: none;
     background: transparent; }
@@ -423,8 +461,14 @@ def stylesheet(what) -> str:
     keep their size relative to the font size."""
     from .appearance import palette_for, preset
 
-    t = preset(_name(what)) if isinstance(what, str) else what
-    p = _active["palette"] if t is _active["theme"] else palette_for(t)
+    if isinstance(what, str):
+        t = contrast_theme() if _name(what) == "contrast" else preset(_name(what))
+    else:
+        t = what
+    if t is _active["theme"]:
+        p = _active["palette"]
+    else:
+        p = dict(PALETTES["contrast"]) if is_contrast(t) else palette_for(t)
     template = _QSS.template
     if t.font_size != 9.0:
         k = t.font_size / 9.0
@@ -434,10 +478,31 @@ def stylesheet(what) -> str:
         template = re.sub(r"radius: (\d+(?:\.\d+)?)px",
                           lambda m: f"radius: {round(float(m[1]) * t.roundness)}px", template)
     icons = {"icon_down": control_icon("down", p["muted"]), "icon_up": control_icon("up", p["muted"]),
-             "icon_check": control_icon("check", "#ffffff"), "icon_close": control_icon("close", p["muted"]),
+             "icon_check": control_icon("check", p["on_accent"]), "icon_close": control_icon("close", p["muted"]),
              "icon_float": control_icon("float", p["muted"])}
-    return Template(template).substitute(p, font_family=t.font_family.replace('"', ""),
-                                         font_size=_size_text(t.font_size, "pt"), **icons)
+    qss = Template(template).substitute(p, font_family=t.font_family.replace('"', ""),
+                                        font_size=_size_text(t.font_size, "pt"), **icons)
+    if is_contrast(t):
+        qss += _CONTRAST_QSS.substitute(p)
+    return qss
+
+
+# High contrast: on top of the normal stylesheet, bolder text, 2 px borders on everything you can click or type in,
+# and a yellow ring round whatever has the keyboard focus.
+_CONTRAST_QSS = Template("""
+QWidget { font-weight: 600; }
+QPushButton, QToolButton, QLineEdit, QAbstractSpinBox, QComboBox, QPlainTextEdit, QTextEdit, QListView, QTreeView,
+QTableView, QTabBar::tab, QGroupBox, QMenu { border: 2px solid $line; }
+QToolButton { border-color: transparent; }
+QToolButton:hover, QToolButton:checked { border: 2px solid $accent; }
+QPushButton:focus, QToolButton:focus, QLineEdit:focus, QAbstractSpinBox:focus, QComboBox:focus, QListView:focus,
+QTreeView:focus, QTableView:focus, QPlainTextEdit:focus, QTextEdit:focus, QCheckBox:focus, QRadioButton:focus,
+QSlider:focus { border: 2px solid $accent; }
+QListView::item:selected, QTreeView::item:selected, QTableView::item:selected, QMenu::item:selected {
+    background: $accent; color: $on_accent; }
+QPushButton:checked, QPushButton:pressed { background: $accent; color: $on_accent; }
+QToolTip { background: #000000; color: #ffffff; border: 2px solid #ffffff; }
+""")
 
 
 def round_menu(menu: QtWidgets.QMenu) -> QtWidgets.QMenu:
@@ -459,24 +524,24 @@ def current_theme() -> str:
 
 
 def apply_theme(app: QtWidgets.QApplication, name: str) -> None:
-    """Dress *app* in the preset of *name* ("light" / "dark")."""
+    """Dress *app* in the preset of *name* ("light" / "dark" / "contrast")."""
     from .appearance import preset
 
-    apply(app, preset(_name(name)))
+    apply(app, contrast_theme() if _name(name) == "contrast" else preset(_name(name)))
 
 
 def apply(app: QtWidgets.QApplication, t) -> None:
     """Dress *app* in the theme *t* (an appearance.Theme): it becomes the active theme."""
     set_active(t)
     p = palette()
-    app.setProperty("ptTheme", t.base)
+    app.setProperty("ptTheme", "contrast" if is_contrast(t) else t.base)
     app.setStyle("Fusion")
     pal = QtGui.QPalette()
     roles = {
         QtGui.QPalette.Window: p["panel"], QtGui.QPalette.WindowText: p["text"], QtGui.QPalette.Base: p["field"],
         QtGui.QPalette.AlternateBase: p["panel"], QtGui.QPalette.Text: p["text"], QtGui.QPalette.Button: p["field"],
         QtGui.QPalette.ButtonText: p["text"], QtGui.QPalette.Highlight: p["accent"],
-        QtGui.QPalette.HighlightedText: "#ffffff", QtGui.QPalette.ToolTipBase: p["bg"],
+        QtGui.QPalette.HighlightedText: p["on_accent"], QtGui.QPalette.ToolTipBase: p["bg"],
         QtGui.QPalette.ToolTipText: p["text"], QtGui.QPalette.PlaceholderText: p["muted"],
         QtGui.QPalette.Mid: p["line"], QtGui.QPalette.Dark: p["line"], QtGui.QPalette.Light: p["bg"],
     }

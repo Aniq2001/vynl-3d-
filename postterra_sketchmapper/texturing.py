@@ -260,9 +260,9 @@ def preset_texture(name: str):
     if name == "Concrete":
         s = 256
         coarse = rng.normal(0, 1, (16, 16))
-        from scipy.ndimage import zoom
+        from PIL import Image  # not scipy: the tray draws this when the window opens, and scipy alone is ~20 MB
 
-        blotch = zoom(coarse, s / 16, order=3)[:s, :s]
+        blotch = np.asarray(Image.fromarray(coarse.astype(np.float32)).resize((s, s), Image.BICUBIC), float)
         img = np.empty((s, s, 3))
         img[:] = (172, 170, 165)
         img += blotch[..., None] * 8 + _noise(rng, img.shape, 7)

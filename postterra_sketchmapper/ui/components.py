@@ -275,7 +275,8 @@ class ComponentTools:
                                              toolTip="Stop editing inside the open group")
         self.close_group_act.triggered.connect(lambda: self.close_group())
         self.explode_act = QtGui.QAction("Explode", self, shortcut=QtGui.QKeySequence("Ctrl+Shift+G"),
-                                         toolTip="Take the selected group or component apart")
+                                         toolTip="Take the selected group or component apart, or split an "
+                                                 "imported model into its parts")
         self.explode_act.triggered.connect(lambda: self.explode_selected())
         self.make_unique_act = QtGui.QAction("Make Unique", self,
                                              toolTip="Give this copy of a component its own definition")
@@ -611,28 +612,55 @@ class ComponentTools:
         self.make_component_dialog()
 
     def _cmd_explode(self):
-        if not self.selected_group_ids():
-            yield from self._select_step("groups or components")
+        if not self.selected_group_ids() and not self._explodable_models():
+            yield from self._select_step("groups, components or models")
         self.explode_selected()
 
     # ------------------------------------------------------------------ other commands
+    def _explodable_models(self) -> list:
+        """Selected models made of several parts that are loose where you are editing (not inside a selected
+        group, which explodes as a whole)."""
+        prj = self.project
+        mids = self.selected_models
+        if not mids:
+            return []
+        owners = prj._owner_maps()[1] if prj.groups else {}
+        by_id = {m.id: m for m in prj.models}
+        return [mid for mid in sorted(mids) if mid in by_id and owners.get(mid) == self.edit_context
+                and sum(1 for p in by_id[mid].parts if len(p.faces)) > 1]
+
     def explode_selected(self) -> bool:
+        """Take the selected groups and components apart, and split the selected models into their parts."""
+        prj = self.project
         ids = self.selected_group_ids()
-        if not ids:
-            self._hint("Select a group or component to explode")
+        models = self._explodable_models()
+        if not ids and not models:
+            self._hint("Select a group, a component or a model made of several parts to explode")
             return False
-        bids, mids = [], []
+        bids, mids, done, problem = [], [], [], None
         try:
             for gid in ids:
-                b, m, _kids = self.project.explode(gid)
+                b, m, _kids = prj.explode(gid)
                 bids += b
                 mids += m
+                done.append("1 group")
+            for mid in models:
+                name = prj.model(mid).name
+                parts = prj.explode_model(mid)
+                mids += parts
+                done.append(f"'{name}' into {len(parts)} models")
         except ValueError as e:
-            self._hint(str(e))
+            problem = str(e)
+        if not done:
+            self._hint(problem)
             return False
         self._after_model_change()
         self._set_selection(set(bids), set(mids))
-        self.statusBar().showMessage(f"Exploded {len(ids)} group(s) (Ctrl+Z to undo)")
+        groups = sum(1 for d in done if d == "1 group")
+        said = ([f"{groups} group(s)"] if groups else []) + [d for d in done if d != "1 group"]
+        self.statusBar().showMessage("Exploded " + ", ".join(said) + " (Ctrl+Z to undo)")
+        if problem:
+            self._hint(problem)
         return True
 
     def make_unique_selected(self) -> bool:
@@ -688,7 +716,7 @@ class ComponentTools:
         self.make_component_act.setEnabled(has)
         self.edit_group_act.setEnabled(g is not None)
         self.close_group_act.setEnabled(bool(self.edit_path))
-        self.explode_act.setEnabled(bool(ids))
+        self.explode_act.setEnabled(bool(ids) or bool(self._explodable_models()))
         self.make_unique_act.setEnabled(g is not None and g.is_component
                                         and len(self.project.instances(g.definition)) > 1)
         self.select_instances_act.setEnabled(g is not None and g.is_component)

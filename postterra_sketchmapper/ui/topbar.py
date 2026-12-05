@@ -234,7 +234,7 @@ class TopBar(QtWidgets.QWidget):
 
     def retint(self, theme_name: str) -> None:
         p = th.palette(theme_name)
-        self._theme = "dark" if theme_name == "dark" else "light"
+        self._theme = th._name(theme_name)
         if self.menu_panel is not None:
             self.menu_panel.set_theme(self._theme)
         self.menu_btn.setIcon(th.icon("menu-2", p["text"]))
@@ -243,7 +243,7 @@ class TopBar(QtWidgets.QWidget):
         self.theme_btn.setIcon(th.icon("palette", p["text"]))
         if self.theme_btn.icon().isNull():
             self.theme_btn.setText("Theme")
-        self.export_btn.setIcon(th.icon("download", "#ffffff", 16))
+        self.export_btn.setIcon(th.icon("download", p.get("on_accent", "#ffffff"), 16))
         self.step_bar.set_palette(p)
         for act, name in zip(getattr(self, "_panel_acts", ()), ("layout-sidebar", "layout-sidebar-right")):
             ico = QtGui.QIcon()

@@ -1,6 +1,6 @@
 """Present mode's floating controls over the 3D view, for showing a design to a customer: the title card (top left),
-the full-screen button (top right) and the bar (bottom centre) with Turn around, Before | After, the sun time and
-Save picture. Everywhere else the mouse goes straight to the 3D view, so orbit and zoom work as usual."""
+the full-screen button (top right) and the bar (bottom centre) with Turn around, Before | Compare | After, the sun
+time and Save picture. Everywhere else the mouse goes straight to the 3D view, so orbit and zoom work as usual."""
 from __future__ import annotations
 
 import datetime as _dt
@@ -112,8 +112,12 @@ class TitleCard(QtWidgets.QFrame):
         e.accept()
 
 
+LOOKS = ("before", "compare", "after")
+LOOK_LABELS = ("Before", "Compare", "After")
+
+
 class PresentBar(QtWidgets.QFrame):
-    """Turn around · Before | After · sun time · Save picture."""
+    """Turn around · Before | Compare | After · sun time · Save picture."""
 
     def __init__(self, sun_range=(16, 80), parent=None):
         super().__init__(parent)
@@ -124,9 +128,10 @@ class PresentBar(QtWidgets.QFrame):
         lay.setSpacing(10)
         self.turn_btn = QtWidgets.QToolButton(text="Turn around", checkable=True)
         self.turn_btn.setToolTip("Slowly turn around the buildings")
-        self.before_after = Segmented(["Before", "After"])
-        self.before_after.setToolTip("Before: the buildings as they are, without stickers and materials")
-        self.before_after.set_index(1)
+        self.before_after = Segmented(list(LOOK_LABELS))
+        self.before_after.setToolTip("Before: the buildings as they are, without stickers and materials · "
+                                     "Compare: before on the left of a line you can drag, after on the right")
+        self.before_after.set_index(LOOKS.index("after"))
         self.sun_icon = QtWidgets.QLabel()
         self.sun_slider = QtWidgets.QSlider(Qt.Horizontal)
         self.sun_slider.setRange(*sun_range)
@@ -151,7 +156,7 @@ class PresentOverlay(QtWidgets.QWidget):
     controls, so clicks and drags anywhere else reach the 3D view."""
     titleEdited = QtCore.Signal(str)
     turnToggled = QtCore.Signal(bool)
-    beforeToggled = QtCore.Signal(bool)
+    lookChanged = QtCore.Signal(str)  # "before", "compare" or "after"
     sunChanged = QtCore.Signal(int)
     saveClicked = QtCore.Signal()
     fullClicked = QtCore.Signal()
@@ -170,7 +175,7 @@ class PresentOverlay(QtWidgets.QWidget):
         self.set_full_screen(False)
         self.title_card.titleEdited.connect(self.titleEdited.emit)
         self.bar.turn_btn.toggled.connect(self.turnToggled.emit)
-        self.bar.before_after.changed.connect(lambda i: self.beforeToggled.emit(i == 0))
+        self.bar.before_after.changed.connect(lambda i: self.lookChanged.emit(LOOKS[i]))
         self.bar.sun_slider.valueChanged.connect(self.sunChanged.emit)
         self.bar.save_btn.clicked.connect(self.saveClicked.emit)
         self.full_btn.clicked.connect(self.fullClicked.emit)
@@ -195,8 +200,9 @@ class PresentOverlay(QtWidgets.QWidget):
         self.bar.sun_slider.blockSignals(False)
         self.bar.sun_label.setText(quarter_time(self.bar.sun_slider.value()))
 
-    def set_before(self, on: bool) -> None:
-        self.bar.before_after.set_index(0 if on else 1)
+    def set_look(self, look: str) -> None:
+        """Show *look* chosen, without sending lookChanged (the window already knows)."""
+        self.bar.before_after.set_index(LOOKS.index(look) if look in LOOKS else LOOKS.index("after"))
 
     def set_turning(self, on: bool) -> None:
         self.bar.turn_btn.blockSignals(True)

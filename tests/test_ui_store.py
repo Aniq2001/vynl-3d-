@@ -72,3 +72,34 @@ def test_ui_layout_defaults_and_bad_values():
     assert store.ui_layout() == {"mirror": False, "spacing": "normal", "icons": "normal"}
     store.set_ui_layout(mirror=True, spacing="roomy", icons="huge")
     assert store.ui_layout() == {"mirror": True, "spacing": "roomy", "icons": "normal"}
+
+
+def test_the_theme_choice_includes_high_contrast():
+    store.set_theme("contrast")
+    assert store.theme() == "contrast"
+    store.set_theme("purple")
+    assert store.theme() == "light"
+
+
+def test_the_architectural_plan_look_is_on_until_switched_off():
+    assert store.arch_plan() is True
+    store.set_arch_plan(False)
+    assert store.arch_plan() is False
+    store.set_arch_plan(True)
+    assert store.arch_plan() is True
+
+
+def test_the_map_under_the_design_is_on_until_switched_off():
+    assert store.map_on() is True
+    store.set_map_on(False)
+    assert store.map_on() is False
+    store.set_map_on(True)
+    assert store.map_on() is True
+
+
+def test_the_export_choice_is_remembered():
+    assert store.export_choice() == {"kinds": [".obj"], "folder": "", "zip_gdb": True, "real_coords": False}
+    store.set_export_choice({"kinds": [".kmz", ".gdb"], "folder": "C:/out", "zip_gdb": False, "real_coords": True,
+                             "name": "not kept"})
+    assert store.export_choice() == {"kinds": [".kmz", ".gdb"], "folder": "C:/out", "zip_gdb": False,
+                                     "real_coords": True}

@@ -308,7 +308,7 @@ class GlassBackdrop(QtCore.QObject):
         self._view = view
         self._palette = palette  # callable: the current theme's palette dict
         self._items: dict = {}
-        self.enabled = True
+        self._enabled = True
         self.reads = 0  # how many pictures were read (the self-test checks that glass follows the view)
         self.clock = SceneClock(plotter.ren_win)
         self._dirty = True  # the scene changed since the glass last read it
@@ -346,6 +346,22 @@ class GlassBackdrop(QtCore.QObject):
     def _kind(self, item) -> str:
         """How an item's pictures are made under the active theme: "liquid" (a liquid item, liquid glass) or "frost"."""
         return "liquid" if item["style"] == "liquid" and th.glass_style() == "liquid" else "frost"
+
+    @property
+    def enabled(self) -> bool:
+        return self._enabled
+
+    @enabled.setter
+    def enabled(self, on: bool) -> None:
+        """Off (high contrast, or after a failed read), the cards are drawn solid: the pictures read before are
+        dropped, or a picture read under another theme would stay painted behind the text. On again, the cards read
+        the view at the next render."""
+        self._enabled = bool(on)
+        if not self._enabled:
+            for w, item in self._items.items():
+                item["raw"] = item["blur"] = item["lens"] = item["at"] = item["rr"] = None
+                item["behind"] = False
+                w.update()
 
     def _read_again(self):
         if not (self.enabled and any(item["behind"] and w.isVisible() for w, item in self._items.items())):
@@ -453,8 +469,6 @@ class GlassBackdrop(QtCore.QObject):
                 w.update()
         except Exception:  # never let the look break rendering: fall back to plain frosted panels
             self.enabled = False
-            for item in self._items.values():
-                item["raw"] = item["blur"] = item["lens"] = None
 
 
 class ViewCorners(QtCore.QObject):

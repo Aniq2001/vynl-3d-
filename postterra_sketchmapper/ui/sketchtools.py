@@ -166,7 +166,7 @@ class SketchTools:
 
     def _edge_colour_hex(self, default):
         if self.face_style in ("hidden", "wire"):
-            return "#e6e8eb" if self.theme_name == "dark" else "#1f2328"
+            return "#e6e8eb" if self.theme_name != "light" else "#1f2328"
         return default
 
     def _render_style_edges(self):

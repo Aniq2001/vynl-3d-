@@ -84,3 +84,59 @@ def test_backdrop_cache_stays_small(qapp):
         assert len(theme._backdrops) <= 6
     finally:
         theme.set_active(ap.preset("light"))
+
+# ---------------------------------------------------------------- high contrast
+from PySide6 import QtCore, QtGui  # noqa: E402
+
+
+def _wcag_lum(hex_colour):
+    c = QtGui.QColor(hex_colour)
+    out = []
+    for v in (c.redF(), c.greenF(), c.blueF()):
+        out.append(v / 12.92 if v <= 0.03928 else ((v + 0.055) / 1.055) ** 2.4)
+    return 0.2126 * out[0] + 0.7152 * out[1] + 0.0722 * out[2]
+
+
+def _wcag_ratio(a, b):
+    la, lb = sorted((_wcag_lum(a), _wcag_lum(b)), reverse=True)
+    return (la + 0.05) / (lb + 0.05)
+
+
+def test_contrast_is_a_theme_of_its_own():
+    assert "contrast" in theme.THEMES and theme.view_style("contrast").bg == "#000000"
+    assert theme.palette("contrast")["accent"] == "#ffd400"
+    assert theme.palette("nonsense") == theme.palette("light")
+
+
+def test_contrast_text_reads_at_7_to_1_or_better():
+    p = theme.palette("contrast")
+    for fg in ("text", "muted", "accent"):
+        assert _wcag_ratio(p[fg], p["panel"]) >= 7, fg
+    assert _wcag_ratio(p["on_accent"], p["accent"]) >= 7
+
+
+def test_contrast_has_no_see_through_glass_and_a_plain_backdrop(qapp):
+    p = theme.palette("contrast")
+    assert all(theme.qcolor(v).alpha() == 255 for k, v in p.items() if k.startswith("glass"))
+    img = theme.backdrop("contrast", QtCore.QSize(64, 40))
+    assert img.pixelColor(0, 0) == img.pixelColor(63, 39) == QtGui.QColor("#000000")
+    assert theme.is_glass("light") and theme.is_glass("dark") and not theme.is_glass("contrast")
+
+
+def test_the_contrast_stylesheet_adds_bold_text_thick_borders_and_a_yellow_focus():
+    qss, dark = theme.stylesheet("contrast"), theme.stylesheet("dark")
+    assert qss.count("font-weight: 600") > dark.count("font-weight: 600")
+    assert qss.count("2px solid") > dark.count("2px solid")
+    assert ":focus" in qss and "2px solid #ffd400" in qss
+
+
+def test_hidden_line_edges_are_light_on_the_dark_and_high_contrast_views():
+    from types import SimpleNamespace
+
+    from postterra_sketchmapper.ui.sketchtools import SketchTools
+
+    def edge(theme):
+        return SketchTools._edge_colour_hex(SimpleNamespace(face_style="hidden", theme_name=theme), "#123456")
+
+    assert edge("dark") == edge("contrast") == "#e6e8eb"
+    assert edge("light") == "#1f2328"

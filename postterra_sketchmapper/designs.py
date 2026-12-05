@@ -29,6 +29,7 @@ CATEGORIES = ("Stairs", "Escalators", "Pillars", "Doors", "Windows", "Roofs", "W
 SOURCE = "design:"  # ModelObject.source of a placed design: "design:<key>"
 KIND = "Design"  # ComponentDef.attributes["type"]
 MARGIN = 0.1  # metres of wall kept round a door or window
+THRESHOLD = 0.02  # metres a door stands above the bottom of its wall
 
 CONCRETE, STEEL, DARK, RAIL = (200, 199, 194), (176, 180, 186), (62, 64, 70), (40, 40, 44)
 WOOD, WOOD_DARK, WHITE_FRAME, ALU = (150, 98, 58), (118, 74, 42), (238, 238, 232), (92, 96, 102)
@@ -697,7 +698,7 @@ def opening_place(prj, key: str, bid: int, point, normal, values=None):
         # stands on the bottom of the wall right under the click
         col = outline.intersection(box(cu - 1e-3, lo_z - 1, cu + 1e-3, hi_z + 1))
         z0 = col.bounds[1] if not col.is_empty else lo_z
-        z0 += 0.0 if d.category == "Doors" else 0.3
+        z0 += THRESHOLD if d.category == "Doors" else 0.3  # a door's threshold keeps the floor (and footprint) whole
     else:
         z0 = float(p[2]) - h / 2
     cu = round(cu / 0.05) * 0.05
@@ -707,8 +708,10 @@ def opening_place(prj, key: str, bid: int, point, normal, values=None):
 
     def fits(cx, bz):
         piece = Polygon(shape + (cx, bz))
-        if d.category == "Doors":  # a door stands on the bottom edge of the wall: only its sides and top keep clear
+        if d.category == "Doors":  # a door stands on its threshold: only its sides and top keep the margin
             piece = piece.intersection(box(cx - w, bz + MARGIN + 1e-3, cx + w, bz + h + 1.0))
+            if not outline.buffer(-THRESHOLD / 2, join_style=2).contains(Polygon(shape + (cx, bz))):
+                return False
         return room.contains(piece)
 
     if not fits(cu, z0):  # slide it along the wall (and, for a window, up or down) to the nearest place it fits
@@ -865,7 +868,7 @@ def apply_roof(prj, key: str, bid: int, values=None):
         raise ValueError(f"There is no building #{bid}.")
     base, eave = float(b.base_z), float(b.roof_z)
     openings = openings_on(prj, bid)
-    poly = _without_notches(b.polygon, openings, base)
+    poly = b.polygon
     if key == "roof_parapet":
         def shape(_s):
             s = Solid.from_prism(poly, base, eave)
@@ -891,21 +894,6 @@ def apply_roof(prj, key: str, bid: int, values=None):
         return s
     return prj._face_edit(bid, fn)
 
-
-def _without_notches(poly: Polygon, openings, base: float) -> Polygon:
-    """The footprint with the notches doors pushed into its edge filled back in (a roof rebuilds the walls)."""
-    fills = []
-    for key, axes, v in openings:
-        if BY_KEY[key].category != "Doors" or abs(axes[2, 3] - base) > 0.05:  # only a door on the floor notches it
-            continue
-        o, u, y = axes[:3, 3], axes[:3, 0], axes[:3, 1]
-        w, d = v["width"] / 2 + 1e-4, v["depth"] + 1e-4
-        fills.append(Polygon([tuple((o + a * u + b * y)[:2]) for a, b in ((-w, 0), (w, 0), (w, d), (-w, d))]))
-    if not fills:
-        return poly
-    out = shapely.union_all([poly, *fills]).buffer(1e-5, join_style=2).buffer(-1e-5, join_style=2)
-    out = out if isinstance(out, Polygon) else max(getattr(out, "geoms", [poly]), key=lambda p: p.area)
-    return out.simplify(1e-4)
 
 
 def _rim_point(poly: Polygon, thick: float):

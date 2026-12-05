@@ -908,7 +908,7 @@ def check_facade_from_photos(win, files):
     _settle(150)
     assert "error" not in seen and seen.get("window") == FacadeDialog.__name__, seen
     assert seen["wall"] == south.index, seen
-    assert seen["corners"] < 32, f"the facade's corners were not found: {seen['corners']:.0f} px off"
+    assert seen["corners"] < 12, f"the facade's corners were not found: {seen['corners']:.0f} px off"
     assert seen["details"].count("window") == 10 and seen["details"].count("door") == 1, seen["details"]
     made = [st for st in prj.stickers if st.building_id == a.id]
     assert len(prj._undo) == steps + 1, "the facade took more than one undo step"

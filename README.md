@@ -321,10 +321,23 @@ example *Placed on the map from site.prj beside it: EPSG:32649 (WGS 84 / UTM zon
   known goes where it belongs. A model more than 20 km away, or an ordinary one, is placed beside the design as usual.
 * OBJ exports in real-world coordinates are Z up (Y is the northing), so they come in standing without setting
   *Up axis*.
+* **Google Earth files (KMZ, KML)**: open them, drop them on the window, or ☰ File → *Import Google Earth (KMZ,
+  KML)…*. They are added to the design:
+  * **3D models** (the COLLADA models in a KMZ from SketchUp, Google Earth, ArcGIS, CityEngine or this app) stand
+    where the file's placemark says, turned to its heading, at its height (on the ground, so many metres above it, or
+    above sea level), with their textures and the file's scale and unit (SketchUp's inches too).
+  * **Outlines** (polygons, with their holes) become buildings, as tall as the file's extruded height, else the
+    drawing height. When the file also has 3D models its outlines are left out: they are usually the same buildings.
+  * **A placemark pin** with nothing else in the file says where the design is: its middle goes on the pin.
 
-Not read yet: glTF files placed by `CESIUM_RTC` / Earth-centred coordinates, KML/KMZ placemarks (the app has no KMZ
-import), the `GEODATA` object of DXF drawings, the location of SketchUp 2020 and older files, and SketchUp's north
-angle.
+  A design with no place yet takes the file's place (beside what is already drawn); in a design already on the map
+  the models and outlines go to their spots, and one more than 20 km away is put beside the design. A pin never moves
+  a placed design by itself: the map opens with the design on the pin, and OK moves it. What is left out (lines,
+  network links, pictures laid on the map, tilt and roll) is listed in the command log. A KMZ saved by this app comes
+  back where it was, turn and all.
+
+Not read yet: glTF files placed by `CESIUM_RTC` / Earth-centred coordinates, the `GEODATA` object of DXF drawings, the
+location of SketchUp 2020 and older files, and SketchUp's north angle.
 
 The place (and the turn) is saved with the project and used by every map export. Map pictures stay in a cache, so a
 place seen once shows again offline; without the internet the place can still be typed. The app asks the web only

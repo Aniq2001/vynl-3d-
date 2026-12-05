@@ -408,11 +408,17 @@ COMMANDS: tuple[CommandSpec, ...] = (
     _cmd("group", "grp", "Group the selection (a box asks for the group's name)."),
     _cmd("component", "comp", "Make a component from the selection (the Create Component box)."),
     _cmd("explode", "xp", "Take the selected groups or components apart."),
+    _cmd("locate", "loc find where", "Find where the design is on the map: LOCATE alone guesses it from the model's "
+                                     "and file's names (or shows where the file put it, with the street address); "
+                                     "LOCATE and a building, road or place name finds that place.", "Find location"),
     _cmd("help", "?", "List every command with its short forms."),
     _cmd("new", "", "Start a new, empty model (a box asks for its name)."),
     _cmd("open", "", "Open a saved project."),
     _cmd("save", "", "Save the project."),
 )
+
+
+TAKES_TEXT = {"locate"}  # commands that take the rest of the typed line ("LOCATE Jalan Padungan")
 
 
 def axis_lock(base, point, tolerance_deg: float = 2.5):

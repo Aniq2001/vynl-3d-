@@ -307,7 +307,16 @@ class CadTools:
 
     def run_command(self, text) -> bool:
         """Start a command by name or alias (command line, menus, self-test)."""
-        spec = cad.resolve_command(str(text).strip())
+        text = str(text).strip()
+        spec = cad.resolve_command(text)
+        args = ()
+        if spec is None and " " in text:  # "LOCATE Jalan Padungan": a command that takes the rest of the line
+            head, rest = text.split(None, 1)
+            spec = cad.resolve_command(head)
+            if spec is not None and spec.name in cad.TAKES_TEXT:
+                args = (rest.strip(),)
+            else:
+                spec = None
         if spec is None:
             self.cmd_bar.log(f'Unknown command "{text}". Type HELP for the list.')
             return False
@@ -315,8 +324,8 @@ class CadTools:
             return False
         self.cancel_command(quiet=True)
         self._last_cmd = spec.name
-        self.cmd_bar.log(f"Command: {spec.title.upper()}")
-        result = getattr(self, f"_cmd_{spec.name}")()
+        self.cmd_bar.log(f"Command: {spec.title.upper()}" + (f" {args[0]}" if args else ""))
+        result = getattr(self, f"_cmd_{spec.name}")(*args)
         if inspect.isgenerator(result):
             self._cmd, self._cmd_name = result, spec.title
             self._cmd_step(None, first=True)
@@ -1129,6 +1138,13 @@ class CadTools:
         row.addWidget(hide)
         row.addWidget(delete)
         v.addLayout(row)
+        find = QtWidgets.QPushButton("Find location on the map…")
+        find.setToolTip("Where is this model on Earth? Shows where its file put it, with the street address, and "
+                        "looks its name up on the map (\"101_Segi_College\" finds Segi College). Or type a "
+                        "building, road or place name. Same as typing LOCATE.")
+        find.clicked.connect(lambda: self.find_location())
+        v.addWidget(find)
+        self.mdl_find_btn = find
         self.mdl_hide_btn = hide
         self.model_box = g
         g.setVisible(False)

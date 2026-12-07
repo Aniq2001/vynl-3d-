@@ -299,9 +299,14 @@ class BeadStrip(QtWidgets.QWidget):
     def paintEvent(self, e):
         from . import festive_art
 
+        dpr = self.devicePixelRatioF() or 1.0
+        key = (self.width(), self.height(), dpr)
+        if getattr(self, "_key", None) != key:  # the beadwork is drawn once per size (and screen), then shown again
+            self._key = key
+            self._picture = QtGui.QPixmap.fromImage(festive_art.picture("beads", self.size(), dpr))
         p = QtGui.QPainter(self)
         try:
-            festive_art.paint(p, "beads", QtCore.QRectF(self.rect()), 0.0)
+            p.drawPixmap(0, 0, self._picture)
         finally:
             p.end()
 

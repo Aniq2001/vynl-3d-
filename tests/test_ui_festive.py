@@ -82,6 +82,57 @@ def _fake_window(qapp):
     return win
 
 
+def test_the_bead_strip_is_drawn_once_per_size(qapp, monkeypatch):
+    """A whole bar's beadwork is hundreds of beads: drawn once for a size, then shown again as it is."""
+    import numpy as np
+    from postterra_sketchmapper.ui import festive_art
+
+    calls = []
+    real = festive_art.paint
+    monkeypatch.setattr(festive_art, "paint", lambda p, kind, rect, t=0.0: (calls.append(kind), real(p, kind, rect, t))[1])
+    host = QtWidgets.QWidget()
+    host.resize(800, 40)
+    strip = festive.BeadStrip(host)
+    strip.setGeometry(0, 30, 800, festive.BeadStrip.HEIGHT)
+
+    def shown(width):
+        img = QtGui.QImage(width, festive.BeadStrip.HEIGHT, QtGui.QImage.Format_ARGB32_Premultiplied)
+        img.fill(0)
+        strip.render(img, QtCore.QPoint(0, 0), QtGui.QRegion(), QtWidgets.QWidget.RenderFlag.DrawChildren)
+        a = img.convertToFormat(QtGui.QImage.Format_ARGB32)
+        return np.frombuffer(a.constBits(), np.uint8).reshape(a.height(), a.bytesPerLine() // 4, 4)[:, :, 3].copy()
+
+    first = shown(800)
+    for _ in range(3):
+        assert np.array_equal(shown(800), first)
+    assert calls.count("beads") == 1 and first.max() > 0
+    strip.resize(900, festive.BeadStrip.HEIGHT)
+    assert shown(900)[:, 820:].max() > 0 and calls.count("beads") == 2
+
+
+def test_the_raya_moon_is_sharp_on_any_screen(qapp):
+    """Drawn as it paints: on a 200 % screen (also after the window moves there) it matches the moon drawn at 2x."""
+    import numpy as np
+    from postterra_sketchmapper.ui import festive_art
+    from postterra_sketchmapper.ui.topbar import TopBar
+
+    top = TopBar(QtWidgets.QMenu(), QtGui.QAction("u"), QtGui.QAction("r"), ["One", "Two"])
+    top.set_moon(True)
+    img = QtGui.QImage(60, 44, QtGui.QImage.Format_ARGB32_Premultiplied)
+    img.fill(0)
+    img.setDevicePixelRatio(2.0)
+    top.moon.render(img, QtCore.QPoint(0, 0), QtGui.QRegion(), QtWidgets.QWidget.RenderFlag.DrawChildren)
+    want = festive_art.picture("moon_star", QtCore.QSize(30, 22), 2.0)
+
+    def alpha(i):
+        i = i.convertToFormat(QtGui.QImage.Format_ARGB32)
+        return np.frombuffer(i.constBits(), np.uint8).reshape(i.height(), i.bytesPerLine() // 4, 4)[:, :, 3].copy()
+
+    got, ref = alpha(img), alpha(want)
+    assert got.shape == ref.shape and ref.max() > 0
+    assert np.abs(got.astype(int) - ref.astype(int)).mean() < 2.0
+
+
 def _over_controls(win):
     """(kind, control rect) for every hanging item over a visible control of the bars."""
     stage = win._festive_stage

@@ -57,6 +57,37 @@ def place(widths: list[int], spans: list[tuple[int, int]], gap: int = 24) -> lis
     return [round(left + width * (i + 1) / (n + 1) - widths[i] / 2) for i in range(n)]
 
 
+# controls counted whole: their arrows, drop-down button, inner text box and clear button are part of them
+WHOLE = (QtWidgets.QAbstractSpinBox, QtWidgets.QComboBox, QtWidgets.QLineEdit)
+
+
+def _inside_whole(w: QtWidgets.QWidget, bar: QtWidgets.QWidget) -> bool:
+    p = w.parentWidget()
+    while p is not None and p is not bar:
+        if isinstance(p, WHOLE):
+            return True
+        p = p.parentWidget()
+    return False
+
+
+def control_rects(bars, host: QtWidgets.QWidget) -> list[QtCore.QRect]:
+    """The controls of *bars* in *host*'s coordinates: every visible leaf widget, and spin boxes, combo boxes and text
+    boxes whole; festive overlays aside. The stage keeps clear of these, and the window check tests it does."""
+    out = []
+    for bar in bars:
+        if not bar.isVisibleTo(host):
+            continue
+        for w in bar.findChildren(QtWidgets.QWidget):
+            if w.isWindow() or w.property("festive") or not w.isVisibleTo(host) or _inside_whole(w, bar):
+                continue
+            if not isinstance(w, WHOLE):
+                kids = w.findChildren(QtWidgets.QWidget, options=Qt.FindDirectChildrenOnly)
+                if any(not k.isWindow() and k.isVisibleTo(host) for k in kids):
+                    continue  # not a leaf: its children are the controls
+            out.append(QtCore.QRect(w.mapTo(host, QtCore.QPoint(0, 0)), w.size()))
+    return out
+
+
 def _clock():
     from . import festive
 
@@ -99,20 +130,8 @@ class FestiveStage(QtWidgets.QWidget):
         return QtCore.QRect(v.x(), t.y(), max(0, self._view.width()), max(0, bottom - t.y() + 1))
 
     def _controls(self, origin: QtCore.QPoint) -> list[QtCore.QRect]:
-        """Every visible leaf widget of the top bar and the rows (festive overlays aside), less *origin*."""
-        host = self.parentWidget()
-        out = []
-        for bar in (self._top, *self._rows):
-            if not bar.isVisibleTo(host):
-                continue
-            for w in bar.findChildren(QtWidgets.QWidget):
-                if w.isWindow() or w.property("festive") or not w.isVisibleTo(host):
-                    continue
-                kids = w.findChildren(QtWidgets.QWidget, options=Qt.FindDirectChildrenOnly)
-                if any(not k.isWindow() and k.isVisibleTo(host) for k in kids):
-                    continue  # not a leaf: its children are the controls
-                out.append(QtCore.QRect(self._host_pos(w) - origin, w.size()))
-        return out
+        """The controls of the top bar and the rows (:func:`control_rects`), less *origin*."""
+        return [r.translated(-origin) for r in control_rects((self._top, *self._rows), self.parentWidget())]
 
     @staticmethod
     def _blocked(controls, y0: int, y1: int) -> list[tuple[int, int]]:

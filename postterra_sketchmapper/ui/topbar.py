@@ -106,6 +106,27 @@ class StepBar(QtWidgets.QWidget):
             self.pill.slide()
 
 
+class FestiveIcon(QtWidgets.QWidget):
+    """A festive decoration (festive_art *kind*) drawn as it paints: sharp on any screen, also after the window moves
+    to one with another pixel density."""
+
+    def __init__(self, kind: str, width: int, height: int, parent=None):
+        super().__init__(parent)
+        self._kind = kind
+        self.setFixedSize(width, height)
+        self.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+
+    def paintEvent(self, e):
+        from . import festive_art
+
+        p = QtGui.QPainter(self)
+        try:
+            p.setRenderHint(QtGui.QPainter.Antialiasing, True)
+            festive_art.paint(p, self._kind, QtCore.QRectF(self.rect()), 0.0)
+        finally:
+            p.end()
+
+
 class TopBar(QtWidgets.QWidget):
     presentToggled = QtCore.Signal(bool)
     themeToggled = QtCore.Signal()
@@ -170,7 +191,7 @@ class TopBar(QtWidgets.QWidget):
         self.star.setObjectName("XmasStar")
         self.star.setVisible(False)
         lay.addWidget(self.star)
-        self.moon = QtWidgets.QLabel()  # the Hari Raya theme's gold moon and star before the app's name
+        self.moon = FestiveIcon("moon_star", 30, 22)  # the Hari Raya theme's gold moon and star before the app's name
         self.moon.setObjectName("RayaMoon")
         self.moon.setVisible(False)
         lay.addWidget(self.moon)
@@ -231,12 +252,7 @@ class TopBar(QtWidgets.QWidget):
         self.star.setVisible(bool(on))
 
     def set_moon(self, on: bool) -> None:
-        """Show the Hari Raya moon and star (drawn for this screen's pixel density) or hide it."""
-        if on:
-            from . import festive_art
-
-            dpr = self.devicePixelRatioF() or 1.0
-            self.moon.setPixmap(QtGui.QPixmap.fromImage(festive_art.picture("moon_star", QtCore.QSize(30, 22), dpr)))
+        """Show the Hari Raya moon and star or hide it."""
         self.moon.setVisible(bool(on))
 
     def resizeEvent(self, e):

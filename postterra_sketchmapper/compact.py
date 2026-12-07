@@ -65,7 +65,6 @@ class CompactReport:
     triangles_before: int = 0
     triangles_after: int = 0
     parts: int = 0
-    parts_simplified: int = 0
     textures: int = 0
     components_left_out: int = 0
     file_size: int = 0  # bytes of the written copy (0: compacted in place)
@@ -293,7 +292,6 @@ def _swap_definition(d, new: dict):
 def _report(prj, before: int, new: dict, left_out: int) -> CompactReport:
     parts = _all_parts(prj)
     return CompactReport(triangles_before=before, triangles_after=model_triangles(prj), parts=len(parts),
-                         parts_simplified=sum(1 for p in new.values() if len(p.faces) >= MIN_SIMPLIFY),
                          textures=texture_count(prj), components_left_out=left_out)
 
 

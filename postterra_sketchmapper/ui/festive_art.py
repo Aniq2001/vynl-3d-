@@ -16,7 +16,7 @@ MOVING = frozenset({"lantern", "ketupat", "bat", "pelita", "rice", "jack", "jack
 SIZES = {
     "lantern": (30, 52), "ketupat": (24, 40), "moon_star": (30, 22), "bat": (30, 14), "beads": (48, 6),
     "oranges": (34, 20), "red_packet": (16, 22), "pelita": (12, 22), "rice": (16, 22), "tajau": (22, 22),
-    "jack": (22, 20), "jack_lantern": (30, 46), "tree": (18, 22), "gifts": (26, 14),
+    "jack": (22, 20), "jack_lantern": (40, 64), "tree": (18, 22), "gifts": (26, 14),
 }
 _HANGING = frozenset({"lantern", "ketupat", "jack_lantern"})
 _GROUND = frozenset({"oranges", "red_packet", "pelita", "rice", "tajau", "jack", "tree", "gifts"})
@@ -279,14 +279,15 @@ def _jack(p, t):
 
 def _jack_lantern(p, t):
     """A jack-o'-lantern hanging by its wire handle from a string, swinging, its face flickering."""
-    _swing(p, 15, 0, 4.0 * math.sin(2 * math.pi * t / 2.8))
-    _line(p, P(15, 0), P(15, 18.5), "#4a3a2a", 1.0)
-    handle = QtGui.QPainterPath(P(7.2, 29.5))
-    handle.cubicTo(P(6.5, 16.5), P(23.5, 16.5), P(22.8, 29.5))
-    p.setPen(QtGui.QPen(QtGui.QColor("#3a2f2a"), 1.1))
+    _swing(p, 20, 0, 3.0 * math.sin(2 * math.pi * t / 2.8))
+    _line(p, P(20, 0), P(20, 25), "#4a3a2a", 1.1)
+    handle = QtGui.QPainterPath(P(8.5, 38.5))
+    handle.cubicTo(P(7.5, 21.5), P(32.5, 21.5), P(31.5, 38.5))
+    p.setPen(QtGui.QPen(QtGui.QColor("#3a2f2a"), 1.4))
     p.setBrush(QtCore.Qt.NoBrush)
     p.drawPath(handle)
-    p.translate(4, 25.5)
+    p.translate(4, 34.5)
+    p.scale(32 / 22, 29 / 20)  # the ground jack-o'-lantern, bigger
     _jack(p, t)
 
 

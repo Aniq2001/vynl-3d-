@@ -56,6 +56,14 @@ def main(out: str) -> int:
         path = out_dir / f"{pid}.png"
         win.grab().save(str(path))
         saved.append(path)
+        if pid == "cny":  # the dragon's flight, before the close-up moves his bubble
+            stage = win._festive_stage
+            for i, at in enumerate((0.25, 0.5, 0.75), 1):
+                stage._dragon_t0 = clock.time() - at * dragon.PASS_S
+                stage.repaint()
+                path = out_dir / f"cny_dragon_{i}.png"
+                win.grab(stage.geometry()).save(str(path))
+                saved.append(path)
         him = kb.figures(win.project)[0]
         feet = np.asarray(him.matrix, float)[:3, 3]
         top = kb.full_height(pid)
@@ -69,14 +77,6 @@ def main(out: str) -> int:
         path = out_dir / f"{pid}_khubaib.png"
         win.plotter.screenshot(str(path))
         saved.append(path)
-        if pid == "cny":
-            stage = win._festive_stage
-            for i, at in enumerate((0.25, 0.5, 0.75), 1):
-                stage._dragon_t0 = clock.time() - at * dragon.PASS_S
-                stage.repaint()
-                path = out_dir / f"cny_dragon_{i}.png"
-                win.grab(stage.geometry()).save(str(path))
-                saved.append(path)
     win.apply_ui_theme(ap.preset("cny"))
     win.new_scene()
     win.greet_new_design(delay_ms=0)

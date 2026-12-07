@@ -99,7 +99,8 @@ def files():
 
 def _row(pid, data, kind, name, category):
     return {"id": pid, "kind": kind, "name": name, "category": category, "author": "Ali", "tags": ["wood"],
-            "description": f"{name}: dark teak, for the tests.", "thumb": f"presets/{pid}/thumb.png",
+            "description": "A dark teak door." if kind == "design" else f"{name}, for the tests.",
+            "thumb": f"presets/{pid}/thumb.png",
             "file": f"presets/{pid}/{pid}.ptpreset", "size": len(data), "sha256": hashlib.sha256(data).hexdigest(),
             "created": "2026-12-07"}
 
@@ -206,6 +207,9 @@ class Host(CommunityTools, SketchUpExtras, DesignTools, QtWidgets.QWidget):
 
     def apply_ui_theme(self, theme):
         self.themes.append(theme)
+
+    def _standard_views_menu(self, parent):
+        return QtWidgets.QMenu("Standard Views", parent)
 
 
 def _community(tmp_path, pages=None, relay=RELAY, clock=None):
@@ -338,7 +342,7 @@ def test_place_component_preset_on_ground(make_host, files, tmp_path):
     g = prj.groups[-1]
     assert g.is_component and len(g.buildings) == 1 and h.selected == [g.id]
     b = prj.building(g.buildings[0])
-    assert b.solid.is_closed() and np.allclose(b.polygon.bounds, (30.0, 10.0, 36.0, 15.0))
+    assert _solid_of(b).is_closed() and np.allclose(b.polygon.bounds, (30.0, 10.0, 36.0, 15.0))
     assert prj.undo() and not prj.groups and not prj.buildings
     h.place_preset(preset, position=(0.0, 0.0, 0.0))
     h.place_preset(preset, position=(10.0, 0.0, 0.0))

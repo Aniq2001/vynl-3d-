@@ -1,6 +1,6 @@
 # PostTerra SketchMapper: Festive themes (Khubaib's outfits, decorations, the CNY dragon)
 
-Status: draft for the user's approval (12-07). Builder check done; its one open question answered by the user (§4).
+Status: approved by the user, 12-07. Builder check done; its one open question answered by the user (§4).
 
 ## 1. Intent
 

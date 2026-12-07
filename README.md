@@ -391,7 +391,8 @@ draw.
 * He is a copy of the component *Khubaib* with **Always face camera** on, so he turns to face you, casts a person's
   shadow and can be selected, moved, copied and deleted like any component. Putting him in a new design is not an undo
   step; Delete takes him out (Ctrl+Z brings him back).
-* He is the PostTerra drawing in `postterra_sketchmapper/figures/khubaib.png`, cut out of its white paper. His mesh
+* He is the PostTerra drawing in `postterra_sketchmapper/figures/khubaib.png`, cut out of its white paper (a grey
+  ground shadow drawn under his feet goes too: in the view he casts his own; soft edges are cleaned). His mesh
   follows his outline exactly, so nothing see-through is drawn (the view stays fast), and the gaps between his arm and
   side and between his legs stay open. To change his look, replace that picture with a new drawing on white paper:
   he is measured from it (1.77 m from the top of his hair to his soles, standing between his feet).

@@ -99,21 +99,14 @@ def main(out: str) -> int:
     return 0
 
 
-def _quit(code: int) -> None:
-    """Leave at once with *code*, the pictures saved: no shutdown code and no unloading of the libraries (unloading
-    the graphics libraries sometimes faulted on a hidden desktop, after the last picture)."""
-    sys.stdout.flush()
-    sys.stderr.flush()
-    if sys.platform == "win32":
-        import ctypes
-
-        kernel32 = ctypes.windll.kernel32
-        kernel32.TerminateProcess(kernel32.GetCurrentProcess(), int(code))
-    os._exit(code)
+def run(argv) -> None:
+    """The command line: pictures into argv[1]. Ends through Python's own shutdown, as the app's self-test does:
+    forcing the exit (os._exit, TerminateProcess) faulted on a hidden desktop while the graphics libraries unloaded."""
+    if len(argv) != 2:
+        print(__doc__)
+        raise SystemExit(2)
+    raise SystemExit(main(argv[1]))
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 2:
-        print(__doc__)
-        sys.exit(2)
-    _quit(main(sys.argv[1]))
+    run(sys.argv)

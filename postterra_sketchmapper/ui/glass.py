@@ -397,7 +397,11 @@ class GlassBackdrop(QtCore.QObject):
                 and any(item["behind"] and w.isVisible() for w, item in self._items.items())):
             return
         if self.clock.changed():  # the last frame is out of date: draw a new one (which reads)
-            self._plotter.render()
+            self._settled = True  # the view stopped: that render reads now, even where glass waits for a stop
+            try:
+                self._plotter.render()
+            finally:
+                self._settled = False
         else:
             self._read(catch_up=True)
 
@@ -442,11 +446,12 @@ class GlassBackdrop(QtCore.QObject):
 
     def _after_render(self, *_):
         dirty, self._dirty = self._dirty, False
-        self._read(dirty=dirty)
+        self._read(dirty=dirty, settled=getattr(self, "_settled", False))
 
-    def _read(self, dirty: bool = False, catch_up: bool = False) -> None:
+    def _read(self, dirty: bool = False, catch_up: bool = False, settled: bool = False) -> None:
         """Read the finished frame behind each shown control that needs it: the scene changed (*dirty*), the control
-        moved or grew, it has no picture yet, or it skipped a frame (*catch_up* reads only those)."""
+        moved or grew, it has no picture yet, or it skipped a frame (*catch_up* reads only those). *settled*: the
+        render the catch-up asked for once the view stopped, read even where the glass waits for a stop."""
         if not self.enabled or self.mode == "off" or th.glass_style() == "solid":  # solid: read nothing
             return
         shown = [w for w in self._items if w.isVisible()]
@@ -463,7 +468,7 @@ class GlassBackdrop(QtCore.QObject):
             light = th.qcolor(self._palette()["backdrop"]).lightness() > 128
             now = time.perf_counter()
             soon = not catch_up and now - self._t < 1.0 / self.max_fps  # the glass read the view a moment ago
-            if not catch_up and (self.mode == "still" or (self.mode == "adaptive" and self.slow)):
+            if not (catch_up or settled) and (self.mode == "still" or (self.mode == "adaptive" and self.slow)):
                 soon = True  # reading is slow here: keep the pictures while the view moves, read once it stops
             read_any = False
             for w in shown:
@@ -501,7 +506,7 @@ class GlassBackdrop(QtCore.QObject):
                 self.reads += 1
                 read_any = True
                 w.update()
-            if read_any and not catch_up:  # what a live read of the glass costs here (graphics quality "adaptive")
+            if read_any and not (catch_up or settled):  # what a live read costs here (graphics quality "adaptive")
                 self._costs = (self._costs + [(time.perf_counter() - now) * 1000.0])[-3:]
         except Exception:  # never let the look break rendering: fall back to plain frosted panels
             self.enabled = False

@@ -142,9 +142,9 @@ def test_a_theme_file_saved_with_a_bom_is_read(tmp_path):
 
 def test_font_names_from_files_are_cleaned():
     data = ap.to_json(ap.preset("ocean"))
-    data["font_family"] = 'Seg\oe"; } {UI\n'
+    data["font_family"] = r'Seg\oe"; } {UI' + "\n"
     assert ap.from_json(data).font_family == "Segoe UI"
-    data["font_family"] = "\;{}"
+    data["font_family"] = r"\;{}"
     assert ap.from_json(data).font_family == ap.preset("ocean").font_family
-    bad = replace(ap.preset("ocean"), font_family='A\B"; {x}')
+    bad = replace(ap.preset("ocean"), font_family=r'A\B"; {x}')
     assert 'font-family: "AB x";' in theme.stylesheet(bad)

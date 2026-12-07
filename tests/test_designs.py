@@ -205,10 +205,10 @@ def test_a_wall_design_covers_one_buildings_walls():
 
 
 def test_the_designs_panel(qapp):
-    from postterra_sketchmapper.ui.designs_panel import ICON, DesignsPanel, design_pixmap
+    from postterra_sketchmapper.ui.designs_panel import COMMUNITY, ICON, DesignsPanel, design_pixmap
 
     panel = DesignsPanel()
-    assert set(panel.kind_buttons) == set(ds.CATEGORIES) and len(panel.tiles) == len(ds.DESIGNS)
+    assert set(panel.kind_buttons) == set(ds.CATEGORIES) | {COMMUNITY} and len(panel.tiles) == len(ds.DESIGNS)
     assert panel.kind == "Buildings" and panel.key == "house_gable" and panel.turn is not None  # a building turns
     assert panel.tiles["car"].icon().isNull()  # drawn when its kind is first shown
     panel.show_kind("Outdoor")

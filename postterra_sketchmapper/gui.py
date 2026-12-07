@@ -5078,10 +5078,12 @@ class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, 
         return dlg
 
     def save_project(self):
-        path = self._save_path("Save project", ".ptsm", "PostTerra SketchMapper project (*.ptsm)")
+        """Save as: the project (.ptsm), or the design as GDB, SLPK, OBJ, KMZ, DAE or SKP (ui/save_as.py)."""
+        from .ui import save_as
+
+        path, ext = save_as.ask_path(self)
         if path:
-            self._guard(self.project.save, path)
-            self.statusBar().showMessage(f"Saved {path}")
+            save_as.save_as(self, path, ext)
 
     def open_project(self, path=None):
         if self.is_presenting:

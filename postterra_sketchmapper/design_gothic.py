@@ -298,36 +298,120 @@ def _plane3(p, q, r) -> tuple:
     return tuple(float(x) for x in np.linalg.solve(A, [p[2], q[2], r[2]]))
 
 
+SPIRE_MERGE = 1e-5  # corners of the spire's base closer than this are one (a thinner roof sliver would be lost)
+SPIRE_TINY = 1e-5  # m²: a flat corner of the top smaller than this goes under the spire instead
+
+
+def _clip(ring: list, o, nrm) -> list:
+    """The part of *ring* [(xy, on)] where (x - o)·nrm >= 0 (Sutherland–Hodgman). *on* is the frozenset of the
+    footprint's edges a corner lies on: two for a footprint corner, one where a cut crosses an edge, none inside."""
+    out = []
+    for i in range(len(ring)):
+        (s, ls), (e, le) = ring[i - 1], ring[i]
+        d_s, d_e = float((s - o) @ nrm), float((e - o) @ nrm)
+        if (d_s >= 0) != (d_e >= 0):
+            out.append((s + d_s / (d_s - d_e) * (e - s), ls & le))
+        if d_e >= 0:
+            out.append((e, le))
+    return out
+
+
+def _merged(ring: list) -> list:
+    """*ring* with corners closer than SPIRE_MERGE made one (the one on more footprint edges stays)."""
+    out = []
+    for xy, on in ring:
+        if out and np.hypot(*(xy - out[-1][0])) < SPIRE_MERGE:
+            if len(on) > len(out[-1][1]):
+                out[-1] = (xy, on)
+            continue
+        out.append((xy, on))
+    while len(out) > 1 and np.hypot(*(out[0][0] - out[-1][0])) < SPIRE_MERGE:
+        xy, on = out.pop()
+        if len(on) > len(out[0][1]):
+            out[0] = (xy, on)
+    return out
+
+
 def spire_roof_facets(poly: Polygon, values: dict, eave: float) -> list:
     """[(2D polygon, (a, b, c))] for Solid.from_roof: an N-sided spire *height* over the eaves, its sides square to
     the footprint's longest edge and touching the footprint's edges nearest the middle; what the spire leaves of the
-    top (a square tower's corners) stays flat at the eaves, for pinnacles."""
+    top (a square tower's corners) stays flat at the eaves, for pinnacles.
+
+    Every piece is made from one list of corners (the footprint cut by each side of the spire), so neighbouring
+    pieces share their corners exactly: a roof made from separately clipped pieces came out open on some towers."""
     if poly.convex_hull.area > poly.area * 1.001:
         raise ValueError("A spire roof needs a building with no inward corners.")
     n = max(3, int(round(values.get("sides", 8))))
     height = float(values.get("height", 10.0))
-    ring = np.asarray(orient(poly, 1.0).exterior.coords)
-    e = np.diff(ring, axis=0)
+    fp = np.asarray(orient(poly, 1.0).exterior.coords)[:-1]
+    m = len(fp)
+    e = np.roll(fp, -1, axis=0) - fp
     k = int(np.argmax(np.hypot(e[:, 0], e[:, 1])))
     theta = math.atan2(e[k, 1], e[k, 0])
     cp = poly.centroid
     c = np.array([cp.x, cp.y])
-    r = poly.exterior.distance(cp)
-    R = r / math.cos(math.pi / n)
+    # a hair over the distance to the nearest edges: the spire's sides there fall just outside them, so the base
+    # takes those edges exactly (a side lying on an edge left slivers)
+    R = (poly.exterior.distance(cp) + 1e-6) / math.cos(math.pi / n)
     ang = theta - math.pi / 2 + 2 * math.pi * np.arange(n) / n - math.pi / n
-    base = Polygon(c + R * np.column_stack([np.cos(ang), np.sin(ang)])).intersection(poly)
-    base = max(_polygons(base), key=lambda g: g.area)
+    ngon = c + R * np.column_stack([np.cos(ang), np.sin(ang)])
+    ring = [(fp[i], frozenset({(i - 1) % m, i})) for i in range(m)]
+    for i in range(n):
+        a, b = ngon[i], ngon[(i + 1) % n]
+        ring = _clip(ring, a, np.array([a[1] - b[1], b[0] - a[0]]))
+    ring = _merged(ring)
+    if len(ring) < 3:
+        raise ValueError("The building is too small for a spire roof.")
+
+    def where(on, start):  # (edge, place along it or None) of a corner on the footprint's edge
+        if len(on) == 2:  # a footprint corner: the start of the next edge, or the end of the one before
+            i = next(j for j in on if (j - 1) % m in on)
+            return (i, 0.0) if start else ((i - 1) % m, 1.0)
+        return next(iter(on)), None
+
+    def stretches(ring):  # where the base's edge leaves the footprint's edge: (corner it leaves at, corner it meets)
+        out, N = [], len(ring)
+        for i in range(N):
+            j = (i + 1) % N
+            if not ring[i][1] or (ring[j][1] and ring[i][1] & ring[j][1]):
+                continue
+            while not ring[j][1]:
+                j = (j + 1) % N
+            out.append((i, j))
+        return out
+
+    def flat(ring, i, j):  # (footprint corners walked, outline) of the flat corner beyond ring[i] .. ring[j]
+        (p, lp), (q, lq) = ring[i], ring[j]
+        (ei, ti), (ej, tj) = where(lp, True), where(lq, False)
+        ti = float((p - fp[ei]) @ e[ei] / (e[ei] @ e[ei])) if ti is None else ti
+        tj = float((q - fp[ej]) @ e[ej] / (e[ej] @ e[ej])) if tj is None else tj
+        walk = []
+        if not (ei == ej and tj >= ti):
+            s = (ei + 1) % m
+            while True:
+                walk.append(s)
+                if s == ej:
+                    break
+                s = (s + 1) % m
+        inner = [ring[(i + d) % len(ring)][0] for d in range(1, (j - i) % len(ring))]
+        return walk, [p] + [fp[s] for s in walk] + [q] + inner[::-1]
+
+    while True:  # a flat corner too small to keep goes under the spire: the base follows the footprint there
+        tiny = next(((i, j, walk) for i, j in stretches(ring) for walk, pts in [flat(ring, i, j)]
+                     if Polygon(pts).area < SPIRE_TINY), None)
+        if tiny is None:
+            break
+        i, j, walk = tiny
+        N = len(ring)
+        ring = _merged([ring[(j + d) % N] for d in range((i - j) % N + 1)]
+                       + [(fp[s], frozenset({(s - 1) % m, s})) for s in walk])
     apex = (c[0], c[1], eave + height)
     out = []
-    pts = np.asarray(orient(base, 1.0).exterior.coords)
-    for p, q in zip(pts[:-1], pts[1:]):
-        if np.hypot(*(q - p)) < 1e-4:
-            continue
-        fan = Polygon([tuple(c), tuple(c + (p - c) * 1.6), tuple(c + (q - c) * 1.6)]).intersection(base)
-        for g in _polygons(fan):
-            out.append((g, _plane3((p[0], p[1], eave), (q[0], q[1], eave), apex)))
-    for g in _polygons(poly.difference(base), min_area=1e-4):
-        out.append((g, (0.0, 0.0, eave)))
+    for d in range(len(ring)):
+        p, q = ring[d][0], ring[(d + 1) % len(ring)][0]
+        out.append((Polygon([tuple(c), tuple(p), tuple(q)]), _plane3((*p, eave), (*q, eave), apex)))
+    for i, j in stretches(ring):
+        out.append((Polygon([tuple(x) for x in flat(ring, i, j)[1]]), (0.0, 0.0, eave)))
     return out
 
 

@@ -5,8 +5,11 @@ import time
 
 import numpy as np
 import pytest
+from scipy.sparse import coo_matrix
+from scipy.sparse.csgraph import connected_components
 from shapely.geometry import Polygon
 
+from postterra_sketchmapper import design_gothic as dg
 from postterra_sketchmapper import design_materials as dm
 from postterra_sketchmapper import designs as ds
 from postterra_sketchmapper.project import Project
@@ -66,3 +69,33 @@ def test_stained_glass_is_mostly_blue_pieces_between_lead_lines():
     assert px[:, 2].mean() > px[:, 0].mean() and px[:, 2].mean() > px[:, 1].mean()  # mostly blue
     assert ((px[:, 0] > 120) & (px[:, 2] < 90)).mean() > 0.04  # ruby and gold pieces
     assert (px.max(axis=1) < 50).mean() > 0.05  # lead lines
+
+def test_a_lancet_has_two_lead_bars():
+    parts = {ds.part_word("Lancet window", p): p for p in ds.build("window_lancet")}
+    assert _pieces(parts["lead"]) == 2
+
+
+# ------------------------------------------------------------------ twin lancets, the rose window
+def _pieces(part):
+    V, F = np.asarray(part.vertices, float), np.asarray(part.faces)
+    uniq, inv = np.unique(np.round(V, 6), axis=0, return_inverse=True)
+    F = inv.ravel()[F]
+    e = np.vstack([F[:, [0, 1]], F[:, [1, 2]]])
+    return connected_components(coo_matrix((np.ones(len(e)), (e[:, 0], e[:, 1])), shape=(len(uniq),) * 2))[0]
+
+
+@pytest.mark.parametrize("vals,lights", [(None, 3), ({"width": 4.0, "height": 1.6}, 2)])
+def test_twin_lancets_have_two_lights_and_an_eye_when_there_is_room(vals, lights):
+    parts = {ds.part_word("Twin lancets", p): p for p in ds.build("window_twin_lancet", vals)}
+    assert _pieces(parts["glass"]) == lights and tuple(parts["tracery"].color) == ds.STONE
+    v = ds.design("window_twin_lancet").values(vals)
+    assert ds.opening_outline("window_twin_lancet", v["width"], v["height"])[:, 1].max() == pytest.approx(v["height"])
+
+
+def test_a_rose_window_has_its_lights_and_roundels():
+    roundels, lights = dg.rose_layout(2.4, 2.4, 12)
+    assert (len(roundels), len(lights)) == (24, 12)
+    small = dg.rose_layout(1.0, 1.0, 24)[1]
+    assert 6 <= len(small) < 24  # too thin to read: fewer lights
+    oval = ds.opening_outline("window_rose", 3.0, 2.0)
+    assert len(oval) == 48 and np.ptp(oval[:, 0]) == pytest.approx(3.0) and np.ptp(oval[:, 1]) == pytest.approx(2.0)

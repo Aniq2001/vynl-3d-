@@ -19,6 +19,30 @@ python -m postterra_sketchmapper
 
 Or double-click **`PostTerra SketchMapper.bat`** (you can also drop a 3D model, a DXF drawing or a project file onto it).
 
+### On a PC without Python
+
+Build it once on a PC with Python and Visual Studio's C++ tools (Inno Setup 7 too, for the setup):
+
+```
+python tools/build_package.py
+```
+
+It makes, in `dist/`: the folder **`PostTerra SketchMapper`** (about 830 MB, Python and every library inside), a
+**zip** of it and a **setup** (installs for the user without admin rights). Unzip and double-click
+**`PostTerra SketchMapper.exe`**, nothing else to install. **`PostTerra SketchMapper (safe graphics).exe`** starts
+without glass and animations, for old laptops, virtual machines and Remote Desktop. The very first start after
+unpacking takes longer while Windows' virus check reads the new files. `python tools/build_package.py --check`
+checks a build: every DLL it needs is in it, and it starts with a bare PATH and no Python settings.
+
+### Graphics quality (old and weak PCs)
+
+**View > Graphics quality**: **Automatic** (the default) looks at the graphics chip, the memory and whether it runs
+over Remote Desktop or in a virtual machine, and picks **Low** (no glass, no animations, no see-through sorting,
+textures up to 2048 pixels, up to 1 million points drawn) on weak PCs, **Balanced** (glass read only once the view
+is still, textures up to 4096) on built-in graphics or under 10 GB of memory, and **High** otherwise. Pick a level
+to override it; `--graphics=low` (or the environment variable `POSTTERRA_GRAPHICS=low`) does it for one start.
+Graphics without OpenGL 3.2 get a message instead of a crash.
+
 ### Launcher page
 
 Double-click **`PostTerra SketchMapper Launcher.bat`** (or run `python -m postterra_sketchmapper.launcher`). Your web browser opens a

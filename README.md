@@ -473,7 +473,7 @@ draw.
 
 ## Designs (ready buildings, stairs, doors, windows, balconies, roofs, walls, outdoor)
 
-The **Designs** panel (☰ Tools › Designs, or its stairs icon in the panel tray) is a design library of 84 designs,
+The **Designs** panel (☰ Tools › Designs, or its stairs icon in the panel tray) is a design library of 92 designs,
 like SketchUp's architecture extensions. Pick a kind or type in **Search** (it looks through every kind: *house*,
 *glass door*, *balcony*, *tree*), click a tile (each tile is a small drawing of the real design), set its sizes
 under the tiles, then click where it goes. A cyan ghost shows it first; **Ctrl+click** places more, **Esc**
@@ -485,11 +485,11 @@ cancels, and every placement is one undo step.
 | **Stairs** | straight (with handrails), L-shaped, U-shaped, spiral, entrance steps, wheelchair ramp | the ground or a floor (*Turn* sets its way) |
 | **Escalators** | escalator, escalator pair (up and down), travelator | the ground or a floor |
 | **Lifts** | glass lift, lift core (landing doors on every floor) | the ground or a floor |
-| **Pillars** | round, square, octagonal, classical column, colonnade, arcade (round arches on piers) | the ground or a floor |
-| **Doors** | panel, double, glass, roller shutter, sliding glass, arched, garage | a wall: pushed in, standing on the floor |
-| **Windows** | casement, sliding, louvre, arched, shop window, round, picture, awning, breeze-block screen | a wall: pushed in, centred where you click |
+| **Pillars** | round, square, octagonal, classical column, colonnade, arcade (round arches on piers), pinnacle, spire, flying buttress | the ground or a floor |
+| **Doors** | panel, double, glass, roller shutter, sliding glass, arched, garage, pointed | a wall: pushed in, standing on the floor |
+| **Windows** | casement, sliding, louvre, arched, shop window, round, picture, awning, breeze-block screen, lancet, twin lancets, rose | a wall: pushed in, centred where you click |
 | **Balconies** | glass balcony, railed balcony, glass canopy, striped awning, sun shade, air-conditioner unit | a wall: hung on it where you click |
-| **Roofs** | gable, hip, shed, pyramid, flat with a parapet, mansard, gambrel, butterfly, saw-tooth | a building |
+| **Roofs** | gable, hip, shed, pyramid, flat with a parapet, mansard, gambrel, butterfly, saw-tooth, spire | a building |
 | **Walls** | stone, timber, metal panels, tiles, louvres, plaster, green wall, brick, fair-faced concrete, glass curtain wall, marble, bamboo, corrugated zinc | a building |
 | **Outdoor** | tree, palm tree, shrub, picket fence, boundary wall, gate, street lamp, bench, planter, pergola, car, water tank | the ground or a floor |
 
@@ -506,6 +506,13 @@ cancels, and every placement is one undo step.
 * **Roofs** rebuild the building's top over its footprint at the eaves; the walls keep their colours and textures,
   and doors and windows already pushed into them are cut again. A window sill is never taken for the eaves.
 * **Wall designs** are textures tiled over that one building's walls (its roof keeps its look).
+* **Gothic pieces**: lancet, twin lancets and rose windows, a pointed door with stone orders, pinnacle, spire,
+  flying buttress and spire roof, for churches and their kin; searching *gothic* finds them all. The **Spire** goes
+  in the middle of a tower top when you click the top (Ctrl+click it for one on each tower); the **Spire roof** is
+  the tower's own roof instead, an eight-sided spire whose corners stay flat for pinnacles on a square tower. Steep
+  faces that start above the ground count as roof: a spire gets the roof colour, the building keeps its eaves as its
+  roof height, and the Paint Bucket paints it as roof (a map photo on it is laid from above). Each Gothic window's
+  glass is one stained-glass part, so a photo of a real window can be fitted to it.
 * Models are copies of a component named after the design (its sizes are in its attributes); placements with the
   same sizes share one component, so changing one changes them all, as in SketchUp. They select, move, turn, copy,
   delete, save and export like any component. Every mesh is closed and faces outwards.

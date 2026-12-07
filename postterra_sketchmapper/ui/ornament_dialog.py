@@ -346,10 +346,22 @@ class OrnamentDialog(QtWidgets.QDialog):
         self.notes.setText("")
         self.ok.setEnabled(False)
 
+    def _show_found(self, tr):
+        """While a box is left on Auto, it says what was found ("Auto (16)", "Mirrored (found: yes)")."""
+        self.repeats.setSpecialValueText(f"Auto ({tr.fold})" if tr is not None and tr.fold > 1 else "Auto")
+        if self.mirror.checkState() == Qt.PartiallyChecked and tr is not None:
+            found = "yes" if tr.mirror else "no"
+            self.mirror.setText(f"Mirrored (found: {found})")
+            self.mirror.setToolTip(f"Each piece the same both sides: found {found} (tick or untick to choose)")
+        else:
+            self.mirror.setText("Mirrored")
+            self.mirror.setToolTip("Each piece the same both sides (a half-tick: found by itself)")
+
     def _show_trace(self):
         tr = self.trace
         self.trace_view.set_trace(tr)
         self.piece_view.set_trace(tr)
+        self._show_found(tr)
         if tr is None:
             self.found.setText(self.error or "Nothing was traced")
             self.notes.setText("Use a close, straight-on photo with the openings showing dark (glass) or light "
@@ -359,9 +371,7 @@ class OrnamentDialog(QtWidgets.QDialog):
         self.ok.setEnabled(True)
         self.found.setText(tr.summary())
         self.notes.setText(" · ".join(tr.notes))
-        if self.mirror.checkState() == Qt.PartiallyChecked:
-            self.mirror.setToolTip(f"Each piece the same both sides: found {'yes' if tr.mirror else 'no'} "
-                                   "(tick or untick to choose)")
+        self._show_found(tr)
         if self._sized_for != tr.shape:  # a new kind of piece: its usual size, depth and place
             self._sized_for = tr.shape
             for box, v in ((self.size_box, orn.default_size(tr)), (self.depth_box, orn.default_thickness(tr))):

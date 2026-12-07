@@ -3084,7 +3084,7 @@ def check_compact_models_keep_their_textures(win, files):
 
     def strong_here(dlg):
         assert isinstance(dlg, CompactDialog), type(dlg)
-        seen["locked"] = dlg.lock.isChecked() and not dlg.texture_size.isEnabled()
+        seen["locked"] = dlg.lock.isChecked() and not dlg.texture_size.isVisibleTo(dlg)
         dlg.level.setCurrentIndex(list(LEVELS).index("strong"))
         seen["keep"] = dlg.keep.value()
         dlg.here_btn.click()

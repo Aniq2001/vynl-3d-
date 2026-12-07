@@ -71,7 +71,7 @@ class CompactDialog(QtWidgets.QDialog):
                              "or its place on the texture")
         t.addWidget(self.lock)
         row = QtWidgets.QHBoxLayout()
-        self.size_label = QtWidgets.QLabel("Otherwise shrink textures to at most")
+        self.size_label = QtWidgets.QLabel("Shrink textures to at most")
         self.texture_size = QtWidgets.QComboBox()
         for s in TEXTURE_SIZES:
             self.texture_size.addItem(f"{s} px", s)
@@ -97,17 +97,20 @@ class CompactDialog(QtWidgets.QDialog):
         m.addWidget(note)
         v.addWidget(more)
 
-        buttons = QtWidgets.QDialogButtonBox()
-        self.copy_btn = buttons.addButton("Save compact copy…", QtWidgets.QDialogButtonBox.AcceptRole)
-        self.copy_btn.setToolTip("Write a compact copy; the open model stays as it is")
-        self.here_btn = buttons.addButton("Compact this model", QtWidgets.QDialogButtonBox.ApplyRole)
+        buttons = QtWidgets.QHBoxLayout()
+        self.here_btn = QtWidgets.QPushButton("Compact this model")
         self.here_btn.setToolTip("Make the open model compact (Ctrl+Z undoes it; later saves stay compact)")
-        buttons.addButton(QtWidgets.QDialogButtonBox.Cancel)
+        self.copy_btn = QtWidgets.QPushButton("Save compact copy…")
+        self.copy_btn.setToolTip("Write a compact copy; the open model stays as it is")
         self.copy_btn.setDefault(True)
+        cancel = QtWidgets.QPushButton("Cancel")
+        buttons.addStretch(1)
+        for b in (self.here_btn, self.copy_btn, cancel):
+            buttons.addWidget(b)
         self.copy_btn.clicked.connect(lambda: self._done("copy"))
         self.here_btn.clicked.connect(lambda: self._done("here"))
-        buttons.rejected.connect(self.reject)
-        v.addWidget(buttons)
+        cancel.clicked.connect(self.reject)
+        v.addLayout(buttons)
 
         self.level.currentIndexChanged.connect(self._level_chosen)
         self.keep.valueChanged.connect(self._custom)
@@ -148,9 +151,9 @@ class CompactDialog(QtWidgets.QDialog):
         on = self.simplify.isChecked()
         for w in (self.level, self.keep, self.tolerance):
             w.setEnabled(on)
-        unlocked = not self.lock.isChecked()
-        self.size_label.setEnabled(unlocked)
-        self.texture_size.setEnabled(unlocked)
+        unlocked = not self.lock.isChecked()  # the size only matters once the textures are unlocked
+        self.size_label.setVisible(unlocked)
+        self.texture_size.setVisible(unlocked)
 
     def _done(self, choice):
         self.choice = choice

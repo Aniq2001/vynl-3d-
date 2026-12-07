@@ -290,6 +290,13 @@ class SceneClock:
     def _ended(self, *_):
         self._end = self._now()
 
+    def same_scene(self) -> None:
+        """What was made since the last check is no change to the scene (the glass's own read of the view makes a
+        pixel array, which takes a number too): without this, a read after a render made the next tick of the app's
+        auto redraw draw again, and its read the next one, five times a second while nothing moved."""
+        if self._end is not None:
+            self._end = self._now()
+
     def changed(self) -> bool:
         """True when something was modified since the last render ended (or nothing was rendered yet)."""
         t = self._now()
@@ -404,6 +411,7 @@ class GlassBackdrop(QtCore.QObject):
                 self._settled = False
         else:
             self._read(catch_up=True)
+            self.clock.same_scene()
 
     def _before_render(self, *_):
         if self.clock.changed():

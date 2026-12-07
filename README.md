@@ -145,6 +145,8 @@ and a **Next: … →** button; ☰ **Workflow** (or **Alt+1 … Alt+4**) goes s
 
 ## Tool rail
 
+On a short screen (1366 x 768, or a laptop scaled to 125 % or more) the rail's buttons go two by two, like SketchUp's large tool set, so the whole window fits; on a taller window they stand in one column again.
+
 | Tool | Key | Use |
 |---|---|---|
 | **Select** | Space | Click a building, model or sticker (Ctrl+click adds more). A selected sticker gets handles to resize and turn it. |

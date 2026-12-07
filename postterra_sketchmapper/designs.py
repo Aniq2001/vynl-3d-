@@ -40,7 +40,8 @@ PLACES = ("ground", "wall", "facade", "roof", "material", "site")
 SOURCE = "design:"  # ModelObject.source of a placed design: "design:<key>"
 KIND = "Design"  # ComponentDef.attributes["type"]
 MARGIN = 0.1  # metres of wall kept round a door or window
-SLIDE_BUDGET = 6000  # the most places one slide search tries (a door or window that fits nowhere near gives up)
+SLIDE_BUDGET = 6000  # the most places one slide search tries (about 1.9 m round the click; a door or window
+#                      that fits nowhere near gives up)
 THRESHOLD = 0.02  # metres a door stands above the bottom of its wall
 
 CONCRETE, STEEL, DARK, RAIL = (200, 199, 194), (176, 180, 186), (62, 64, 70), (40, 40, 44)
@@ -1578,12 +1579,23 @@ def opening_place(prj, key: str, bid: int, point, normal, values=None):
     if w + 2 * MARGIN > hi_u - lo_u or h + (1 if stands else 2) * MARGIN > hi_z - lo_z:
         raise no_room  # bigger than the whole wall: no need to look (the ghost asks on every mouse move)
 
-    def tries():  # along the wall (and, for a window, up or down), nearest first
-        for du in np.arange(0.0, max(hi_u - lo_u, 0.0) + 0.05, 0.05):
-            for sgn in (1, -1):
-                for dz in ([0.0] if d.category == "Doors" else np.arange(0.0, hi_z - lo_z, 0.05)):
-                    for sz in ((1,) if dz == 0 else (1, -1)):
-                        yield cu + sgn * du, z0 + sz * dz
+    # only places where it lies inside the wall's extent (less the margin) can fit: start from the nearest of them
+    u_lo, u_hi = lo_u + MARGIN - shape[:, 0].min(), hi_u - MARGIN - shape[:, 0].max()
+    z_lo, z_hi = (z0, z0) if d.category == "Doors" else (lo_z + MARGIN - shape[:, 1].min(),
+                                                          hi_z - MARGIN - shape[:, 1].max())
+    if u_lo > u_hi + 1e-9 or z_lo > z_hi + 1e-9:
+        raise no_room
+    cu, z0 = min(max(cu, u_lo), u_hi), min(max(z0, z_lo), z_hi)
+    step = 0.05
+    i0, i1 = -int((cu - u_lo) / step + 1e-9), int((u_hi - cu) / step + 1e-9)
+    j0, j1 = -int((z0 - z_lo) / step + 1e-9), int((z_hi - z0) / step + 1e-9)
+
+    def tries():  # rings of growing size round the click (nearest first, along the wall before up or down)
+        for k in range(1, max(-i0, i1, -j0, j1) + 1):
+            ring = [(i, j) for j in (-k, k) if j0 <= j <= j1 for i in range(max(-k, i0), min(k, i1) + 1)]
+            ring += [(i, j) for i in (-k, k) if i0 <= i <= i1 for j in range(max(1 - k, j0), min(k - 1, j1) + 1)]
+            for i, j in sorted(ring, key=lambda ij: (ij[0] ** 2 + ij[1] ** 2, abs(ij[1]))):
+                yield cu + i * step, z0 + j * step
 
     if not fits(cu, z0):  # slide it to the nearest place it fits, trying at most SLIDE_BUDGET places
         best = next((p for p, _k in zip(tries(), range(SLIDE_BUDGET)) if fits(*p)), None)

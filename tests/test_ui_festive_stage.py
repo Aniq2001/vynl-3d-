@@ -1,0 +1,107 @@
+"""The festive stage over the top band and the props in the status row: never on a control or the 3D view."""
+import numpy as np
+import pytest
+from PySide6 import QtCore, QtWidgets
+
+from postterra_sketchmapper.ui import appearance as ap
+from postterra_sketchmapper.ui import festive_stage as fs
+
+
+def _window(qapp, width, decor_theme="cny"):
+    host = QtWidgets.QWidget()
+    lay = QtWidgets.QVBoxLayout(host)
+    lay.setContentsMargins(0, 0, 0, 0)
+    lay.setSpacing(0)
+
+    def bar(height, *names):
+        w = QtWidgets.QWidget()
+        w.setFixedHeight(height)
+        h = QtWidgets.QHBoxLayout(w)
+        for n in names:
+            h.addStretch(1) if n is None else h.addWidget(QtWidgets.QLabel(n[1:]) if n[0] == "~" else
+                                                          QtWidgets.QPushButton(n))
+        return w
+
+    top = bar(54, "Menu", "~PostTerra SketchMapper", None, "Design", "Present", "Export")
+    row = bar(40, "3D", "Plan + 3D", "3 views", "~Scenes", "+", None, "Fit", "Show")
+    row2 = bar(30, "3D view", None, "Fit")
+    view = QtWidgets.QWidget()
+    for w in (top, row, row2):
+        lay.addWidget(w)
+    lay.addWidget(view, 1)
+    host.resize(width, 700)
+    host.show()
+    qapp.processEvents()
+    stage = fs.FestiveStage(host, top, (row, row2), view)
+    stage.set_theme(ap.preset(decor_theme))
+    return host, top, (row, row2), view, stage
+
+
+def _controls(host, bars):
+    return [w.geometry().translated(w.parentWidget().mapTo(host, QtCore.QPoint(0, 0)))
+            for b in bars for w in b.findChildren(QtWidgets.QWidget) if w.isVisible()]
+
+
+def test_free_spans_and_place():
+    assert fs.free_spans(0, 100, [(10, 20), (15, 30), (60, 70)]) == [(0, 10), (30, 60), (70, 100)]
+    assert fs.place([30, 30], [(0, 10), (30, 200)]) == [72, 128]
+    assert fs.place([30, 30, 30], [(0, 70)]) == [20]
+
+
+@pytest.mark.parametrize("width", (900, 1300, 1800))
+def test_lanterns_hang_in_free_space(qapp, width):
+    host, top, rows, view, stage = _window(qapp, width)
+    band = stage.band()
+    assert band.bottom() == view.mapTo(host, QtCore.QPoint(0, 0)).y() - 1 and stage.geometry() == band
+    assert [k for k, _r in stage.items()] == ["lantern", "lantern"]
+    for _k, r in stage.items():
+        r = r.translated(stage.pos())
+        assert band.contains(r) and not any(r.intersects(c) for c in _controls(host, (top, *rows)))
+
+
+def test_no_free_space_no_lanterns(qapp):
+    host, top, rows, view, stage = _window(qapp, 900)
+    rows[0].layout().insertWidget(5, QtWidgets.QLineEdit(), 100)  # the row's middle is a field now
+    qapp.processEvents()
+    stage.relayout()
+    assert stage.items() == []
+
+
+def test_present_band_is_the_top_bar(qapp):
+    host, top, rows, view, stage = _window(qapp, 1300)
+    for r in rows:
+        r.hide()
+    qapp.processEvents()
+    stage.relayout()
+    assert stage.band().height() == 54
+    assert stage.items() and all(stage.band().contains(r.translated(stage.pos())) for _k, r in stage.items())
+
+
+def test_click_through_and_never_over_the_view(qapp):
+    host, top, rows, view, stage = _window(qapp, 1300)
+    assert stage.testAttribute(QtCore.Qt.WA_TransparentForMouseEvents)
+    stage.start_dragon(0.0)
+    view_in_stage = view.geometry().translated(-stage.pos())
+    for now in (0.0, 0.5, 2.5, 4.5, 9.0):
+        assert not stage.dirty_region(now).intersects(view_in_stage)
+
+
+def test_bats_stay_in_free_space(qapp):
+    host, top, rows, view, stage = _window(qapp, 1300, "halloween")
+    stage.relayout()
+    seen = 0
+    for now in np.linspace(0.0, 20.0, 81):
+        for r in stage.flyer_rects(float(now)):
+            seen += 1
+            r = r.translated(stage.pos())
+            assert stage.band().contains(r) and not any(r.intersects(c) for c in _controls(host, (top, *rows)))
+    assert seen > 0
+
+
+def test_ground_props(qapp):
+    g = fs.GroundProps()
+    for decor in ("cny", "raya", "gawai", "halloween", "christmas"):
+        g.set_decor(decor)
+        assert not g.isHidden() and g.sizeHint().width() > 20 and g.sizeHint().height() == 22
+    g.set_decor("")
+    assert g.isHidden()

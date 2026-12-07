@@ -253,19 +253,26 @@ def _paint_head(p, x, y, a, h, t):
     p.restore()
 
 
+def box(rect: QtCore.QRectF, at: float) -> QtCore.QRectF:
+    """The box :func:`paint_dragon` draws in for *at* (empty when the dragon is out of *rect*)."""
+    rect = QtCore.QRectF(rect)
+    if rect.width() < 40 or rect.height() < 12:
+        return QtCore.QRectF()
+    r0, radii = _sizes(rect)
+    return _box(body(at, rect), radii, 1.6 * r0, max(radii[-1], 0.65 * r0)).adjusted(-2, -2, 2, 2).intersected(rect)
+
+
 def paint_dragon(p: QtGui.QPainter, rect: QtCore.QRectF, at: float, t: float) -> QtCore.QRectF:
     """Draw the dragon *at* (0..1) through its pass along the wave in *rect*, clipped to *rect*; *t* (seconds) ripples
     its whiskers, mane and tail. Returns the box it drew in."""
     rect = QtCore.QRectF(rect)
-    if rect.width() < 40 or rect.height() < 12:
+    drawn = box(rect, at)
+    if drawn.isEmpty():
         return QtCore.QRectF()
     segs = body(at, rect)
     r0, radii = _sizes(rect)
     h = 1.6 * r0
     tail = max(radii[-1], 0.65 * r0)
-    box = _box(segs, radii, h, tail).adjusted(-2, -2, 2, 2).intersected(rect)
-    if box.isEmpty():
-        return QtCore.QRectF()
     c = [P(x, y) for x, y, _a in segs]
     n = [P(-math.sin(math.radians(a)), math.cos(math.radians(a))) for _x, _y, a in segs]  # the belly side
     fwd = [P(math.cos(math.radians(a)), math.sin(math.radians(a))) for _x, _y, a in segs]
@@ -315,4 +322,4 @@ def paint_dragon(p: QtGui.QPainter, rect: QtCore.QRectF, at: float, t: float) ->
         _paint_head(p, c[0].x(), c[0].y(), segs[0][2], h, t)
     finally:
         p.restore()
-    return box
+    return drawn

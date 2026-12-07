@@ -1,0 +1,68 @@
+# Publishes a preset when its pull request is merged (approve = merge): the file goes into the public repository,
+# index.json is rebuilt, and the copy waiting at the relay is deleted. The file is checked again before it goes out.
+# Secrets: RELAY_URL, JOBS_SECRET, PUBLIC_TOKEN (a fine-grained token: the public repository, Contents read and write).
+name: Publish preset
+
+on:
+  pull_request:
+    types: [closed]
+
+concurrency:
+  group: public-repository
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  PUBLIC_REPO: Anthony03s/sketchmapper-community
+
+jobs:
+  publish:
+    if: github.event.pull_request.merged == true && startsWith(github.event.pull_request.head.ref, 'submit/')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out main as merged
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.merge_commit_sha }}
+
+      - name: Check out the public repository
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.PUBLIC_REPO }}
+          token: ${{ secrets.PUBLIC_TOKEN }}
+          path: public
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install what the checks need
+        run: python -m pip install --quiet numpy pillow
+
+      - name: Publish
+        env:
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          RELAY_URL: ${{ secrets.RELAY_URL }}
+          JOBS_SECRET: ${{ secrets.JOBS_SECRET }}
+        run: |
+          id="${HEAD_REF#submit/}"
+          [[ "$id" =~ ^[a-z0-9-]{1,48}$ ]] || { echo "not a preset id: $id"; exit 1; }
+          python tools/community_jobs.py publish "submissions/$id.json" --public public
+          cd public
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -m "Publish $id"
+          git push
+          echo "ID=$id" >> "$GITHUB_ENV"
+
+      - name: Delete the copy waiting at the relay
+        env:
+          RELAY_URL: ${{ secrets.RELAY_URL }}
+          JOBS_SECRET: ${{ secrets.JOBS_SECRET }}
+        run: |
+          curl -fsS -X DELETE -H "X-Jobs-Secret: $JOBS_SECRET" "${RELAY_URL%/}/pending/$ID" \
+            || echo "::warning::The relay kept its copy of $ID; it goes by itself after 60 days."

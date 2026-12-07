@@ -72,6 +72,11 @@ INSTRUCTOR = {  # tool -> (what it does, steps, keys)
                 "Balconies, canopies, awnings: click a wall where they hang.",
                 "Roofs, wall designs: click a building."],
                ["Ctrl+click: place more", "Esc: cancel", "Ctrl+Z: take it back"]),
+    "ornament": ("Place an ornament traced from a photo.",
+                 ["Pick a photo (☰ Tools › Ornament from a photo…): it is traced and cleaned up by itself.",
+                  "Push into a wall: click a wall. Its outline is pushed in and the piece put in.",
+                  "Hang on a wall: click a wall. Stand on the ground: click the ground or a floor."],
+                 ["Ctrl+click: place more copies", "Esc: cancel", "Ctrl+Z: take it back"]),
     "circle": ("Draw a round building.", ["Click the centre.", "Click or type the radius."], ["Esc: cancel"]),
     "line": ("Split a face with a line.", ["Click an edge of a face (clicks inside bend the line).",
                                            "Click another edge: the face is split.",
@@ -374,6 +379,7 @@ class TrayPanels:
         self.designs_panel = DesignsPanel()
         self.designs_panel.chosen.connect(self.start_design)
         self.designs_panel.sizes_changed.connect(self._design_settings_changed)
+        self.designs_panel.from_photo.connect(lambda: self.open_ornament_dialog())
         lay.addWidget(self.designs_panel)
 
     def _tray_entity(self, lay):

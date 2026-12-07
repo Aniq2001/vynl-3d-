@@ -409,6 +409,9 @@ COMMANDS: tuple[CommandSpec, ...] = (
     _cmd("facade", "fac", "Put a real building's facade from photos onto the selected building's walls: its "
                           "windows, doors, signboards and balconies as stickers, or the whole facade picture.",
          "Facade from photos"),
+    _cmd("ornament", "orn trace", "Make a rose window, grille, carved panel or railing from a photo: it is traced, "
+                                  "cleaned up by its symmetry and made 3D, then pushed into a wall, hung on it or "
+                                  "stood on the ground.", "Ornament from a photo"),
     _cmd("block", "blk", "Turn the selected shaped buildings back into plain blocks (footprint and height)."),
     _cmd("group", "grp", "Group the selection (a box asks for the group's name)."),
     _cmd("component", "comp", "Make a component from the selection (the Create Component box)."),

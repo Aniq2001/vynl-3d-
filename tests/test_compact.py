@@ -190,7 +190,7 @@ def test_compact_in_place_is_one_undo_step(tmp_path):
     assert report.triangles_after == compact.model_triangles(prj) < before
     assert prj.compact == options.saving()
     prj.undo()
-    assert compact.model_triangles(prj) == before
+    assert compact.model_triangles(prj) == before and prj.compact is None  # saves are full again
 
 
 def test_unused_components_are_left_out():

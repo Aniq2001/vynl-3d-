@@ -1084,6 +1084,7 @@ class CadTools:
         msg = f"Imported '{m.name}' ({tris:,} triangles)"
         self.cmd_bar.log(msg + " · MOVE, ROTATE, SCALE or drag it with Move (M)")
         self.statusBar().showMessage(msg + " (Ctrl+Z to undo)")
+        self._suggest_compact()  # a heavy model: say how to make it lighter
 
     def import_dxf_dialog(self, path=None):
         """Import an AutoCAD drawing: its closed outlines become buildings, on layers named after its layers. A

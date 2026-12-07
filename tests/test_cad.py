@@ -310,7 +310,7 @@ EXPECTED_COMMANDS = {
     "terrain": ("fromscratch", "scratch"), "contours": ("fromcontours",), "smoove": ("sm",), "stamp": ("stp",),
     "drape": ("dp",),
     "maproofs": ("mr", "maproof"),
-    "locate": ("loc", "find", "where"), "help": ("?",), "new": (), "open": (), "save": (),
+    "locate": ("loc", "find", "where"), "compact": ("cpt",), "help": ("?",), "new": (), "open": (), "save": (),
 }
 
 

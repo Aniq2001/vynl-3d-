@@ -1093,6 +1093,10 @@ class TrayPanels:
         purge = QtWidgets.QPushButton("Purge unused components")
         purge.clicked.connect(self._purge_components)
         lay.addWidget(purge)
+        small = QtWidgets.QPushButton("Make the model compact…")
+        small.setToolTip("A smaller file and a lighter model for slower PCs, with the textures locked")
+        small.clicked.connect(lambda: self.compact_dialog())
+        lay.addWidget(small)
         lay.addWidget(self.mi_file)
 
     def _model_name_changed(self):

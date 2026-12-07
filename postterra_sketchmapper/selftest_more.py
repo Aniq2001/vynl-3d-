@@ -1103,6 +1103,40 @@ def check_khubaib_says_hi_in_a_new_design(win, files):
     _settle()
 
 
+def check_khubaib_wears_the_theme(win, files):
+    """A festive theme dresses Khubaib in the 3D view (Chinese New Year, Hari Raya, Gawai, Halloween, Christmas) and
+    his bubble sits on the costume's head; the design itself keeps his PostTerra polo and gains no undo step. Back on
+    Light he wears his polo again."""
+    from . import khubaib as kb
+    from .ui import appearance as ap
+    from .ui import theme as th
+
+    start = th.active()
+    try:
+        win.apply_ui_theme(ap.preset("light"))
+        win.new_scene()
+        _g, m = kb.add_figure(win.project, (0.0, 0.0, 0.0), undo=False)
+        win.render_model()
+        undo = len(win.project._undo)
+        for pid in ap.FESTIVE_ORDER:
+            win.apply_ui_theme(ap.preset(pid))
+            _settle(50)
+            seen = next(o for o in win.model_objs if o.model_id == m.id)
+            assert seen.image is kb.picture(ap.preset(pid).outfit), f"{pid}: Khubaib is not dressed for the theme"
+            kept = next(o for o in win.project.model_objects() if o.model_id == m.id)
+            assert kept.image is kb.picture(), f"{pid}: the design itself was dressed"
+            assert len(win.project._undo) == undo, f"{pid}: dressing him made an undo step"
+            head = kb.head_point(m, win._outfit())[2]
+            assert abs(head - (kb.full_height(pid) + 0.12)) < 1e-6, (pid, head)
+        win.apply_ui_theme(ap.preset("light"))
+        seen = next(o for o in win.model_objs if o.model_id == m.id)
+        assert seen.image is kb.picture(), "back on Light he still wears the costume"
+    finally:
+        win.apply_ui_theme(start)
+        win.new_scene()
+        _settle()
+
+
 def check_the_camera_and_keys_work_like_sketchup(win, files):
     """SketchUp's keys (and no key on two commands, where neither would work); the wheel zooming at the mouse with
     no limit, through a building and far out, in 3D and in a plan; the middle button orbiting about the point under
@@ -3253,6 +3287,7 @@ CHECKS = (
     check_facade_from_photos,
     check_a_file_geodatabase_goes_out_and_comes_back_in,
     check_khubaib_says_hi_in_a_new_design,
+    check_khubaib_wears_the_theme,
     check_the_camera_and_keys_work_like_sketchup,
     check_designs_from_the_panel,
     check_the_paint_bucket_takes_the_map_photo,

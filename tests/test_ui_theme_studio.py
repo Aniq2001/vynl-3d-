@@ -156,3 +156,25 @@ def test_switching_light_or_dark_brings_that_bases_colours(qapp):
         (light.text, light.muted, light.panel, light.backdrop)
     assert got.accent == ap.preset("christmas").accent and got.snow and ap.readable(got)
     assert not s.warning.isVisibleTo(s)
+
+
+def test_extras_choose_decorations_outfit_and_dragon(qapp):
+    s, applied, _ = _studio("light")
+    decor = s.findChild(QtWidgets.QComboBox, "field_decor")
+    outfit = s.findChild(QtWidgets.QComboBox, "field_outfit")
+    drag = s.findChild(QtWidgets.QCheckBox, "field_dragon")
+    decor.setCurrentIndex(decor.findData("gawai"))
+    outfit.setCurrentIndex(outfit.findData("halloween"))
+    drag.setChecked(True)
+    t = applied[-1]
+    assert (t.decor, t.outfit, t.dragon) == ("gawai", "halloween", True) and not t.builtin
+    s._switch(ap.preset("cny"))
+    assert decor.currentData() == "cny" and outfit.currentData() == "cny" and drag.isChecked()
+
+
+def test_studio_lists_festive_themes_in_their_own_section(qapp):
+    s, _a, _l = _studio("light")
+    texts = [s.list.item(i).text() for i in range(s.list.count())]
+    f = texts.index("Festive themes")
+    assert texts[f + 1:f + 6] == ["Chinese New Year", "Hari Raya", "Gawai", "Halloween", "Christmas"]
+    assert texts.index("Preset themes") < f < texts.index("My themes")

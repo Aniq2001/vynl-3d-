@@ -212,7 +212,7 @@ class KhubaibTools:
             return
         if self.main_view.kind == "3D" and not self.is_presenting:
             self.frame_khubaib(model)
-        self.say_hi(*kb.greeting(), model=model)
+        self.say_hi(*kb.greeting(outfit=self._outfit()), model=model)
 
     def add_khubaib(self) -> bool:
         """☰ Tools › Add Khubaib: put him beside everything in the design (one undo step), and he says hi."""
@@ -291,7 +291,7 @@ class KhubaibTools:
             return None
         ren = self.main_view.renderer
         cam = ren.GetActiveCamera()
-        x, y, z, _w = kb.head_point(model)
+        x, y, z, _w = kb.head_point(model, self._outfit())  # on the costume's head
         pos, foc = np.array(cam.GetPosition()), np.array(cam.GetFocalPoint())
         if float(np.dot(np.array([x, y, z]) - pos, foc - pos)) <= 0:
             return None  # behind the camera

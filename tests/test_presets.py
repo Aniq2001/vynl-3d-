@@ -261,3 +261,56 @@ def test_rejects_too_many_model_parts_by_name():
         many[f"v{i}"], many[f"f{i}"] = TETRA_V, TETRA_F[:1]
     files["content/models/model_1.npz"] = _npz(**many)
     _refused(_raw(meta, files), r"too many parts \(limit 2,000\)")
+
+
+def _layered(fan, layers, width=1):
+    """A component preset of *layers* layers of *width* definitions, each holding *fan* copies of every definition
+    of the layer below; the bottom one is the Kiosk's model alone (4 triangles, no building)."""
+    meta, files = _component()
+    doc = json.loads(files["content/content.json"])
+    leaf = doc["definitions"][0]
+    leaf["content"].update(top_buildings=[], buildings=[])
+    defs, below = [leaf], ["Kiosk"]
+    for k in range(layers):
+        names = [f"L{k}-{j}" for j in range(width)]
+        for name in names:
+            groups = [{"id": n + 1, "name": "", "definition": inner, "parent": None, "buildings": [], "models": [],
+                       "matrix": np.eye(4).tolist(), "locked": False, "glue_axis": [0, 0, 1], "ref": True}
+                      for n, inner in enumerate(b for b in below for _ in range(fan))]
+            defs.append({"name": name, "description": "", "glue": "none", "cut_opening": False,
+                         "face_camera": False, "shadows_face_sun": True, "attributes": {},
+                         "content": {"top_buildings": [], "top_models": [], "buildings": [], "models": [],
+                                     "stickers": [], "textures": {}, "groups": groups}})
+        below = names
+    meta["component"]["definition"] = below[0]
+    files["content/content.json"] = json.dumps({"top": below[0], "definitions": defs}).encode()
+    return meta, files
+
+
+def test_reference_bomb_is_refused_by_what_it_would_place():
+    """30 copies of 30 copies of ... (6 deep) of one small model: a 2 KB file that would place 729 million copies.
+    Limits count what placing makes, not only what is stored."""
+    meta, files = _layered(30, 6)
+    data = _raw(meta, files)
+    assert len(data) < 10_000
+    _refused(data, r"would place too many copies: 7\d\d,\d{3},\d{3} \(limit 5,000\)")
+
+
+def test_many_paths_through_nesting_check_quickly():
+    """4 definitions a layer, each holding the 4 of the layer below, 15 layers: 4**15 paths. Checked by each
+    definition once, so it is refused at once instead of walking every path."""
+    import time
+
+    meta, files = _layered(1, 15, width=4)
+    t = time.perf_counter()
+    _refused(_raw(meta, files), "would place too many")
+    assert time.perf_counter() - t < 1.0
+
+
+def test_nested_copies_are_counted_as_placed():
+    """3 copies of 3 copies of the Kiosk's model: 9 models and 36 triangles placed, and the counts the review job
+    shows are those worked out from the file, not the ones it claims."""
+    meta, files = _layered(3, 2)
+    meta["component"]["counts"] = {"buildings": 0, "models": 1, "triangles": 1}
+    preset, _ = pr.read_preset(_raw(meta, files), CAT)
+    assert preset.meta["component"]["counts"] == {"buildings": 0, "models": 9, "triangles": 36}

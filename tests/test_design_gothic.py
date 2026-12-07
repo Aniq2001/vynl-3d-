@@ -35,10 +35,37 @@ def test_a_window_too_big_for_its_wall_is_refused_at_once():
 
 
 def test_the_slide_search_has_a_budget(monkeypatch):
-    prj, bid = _block(w=4.0, d=4.0, h=3.0)
+    prj, bid = _block()
+    ds.place_in_wall(prj, "window_casement", bid, (6.0, 0.0, 4.5), (0.0, -1.0, 0.0))
     monkeypatch.setattr(ds, "SLIDE_BUDGET", 10, raising=False)
-    with pytest.raises(ValueError, match="no room"):  # this one slides in from the corner when the budget is normal
-        ds.place_in_wall(prj, "window_casement", bid, (3.9, 0.0, 2.8), (0.0, -1.0, 0.0))
+    with pytest.raises(ValueError, match="no room"):  # this one slides clear of the first when the budget is normal
+        ds.place_in_wall(prj, "window_casement", bid, (6.7, 0.0, 4.5), (0.0, -1.0, 0.0))
+
+
+@pytest.mark.parametrize("key,size,click", [("window_casement", (12.0, 8.0, 9.0), (0.2, 0.0, 4.5)),
+                                            ("window_casement", (30.0, 8.0, 9.0), (29.7, 0.0, 8.9)),
+                                            ("window_lancet", (6.0, 6.0, 20.0), (5.9, 0.0, 10.0))])
+def test_a_window_clicked_near_the_corner_of_a_tall_wall_slides_in(key, size, click):
+    prj, bid = _block(*size)
+    _b, g, _m = ds.place_in_wall(prj, key, bid, click, (0.0, -1.0, 0.0))
+    w, x = ds.design(key).values(None)["width"], g.matrix[0, 3]
+    assert ds.MARGIN - 1e-6 <= x - w / 2 and x + w / 2 <= size[0] - ds.MARGIN + 1e-6
+    assert abs(x - click[0]) < 1.0  # the nearest place, not across the wall
+
+
+def test_a_big_rose_slides_along_to_where_it_fits():
+    prj, bid = _block()
+    _b, g, _m = ds.place_in_wall(prj, "window_rose", bid, (1.0, 0.0, 4.5), (0.0, -1.0, 0.0),
+                                 {"width": 7.0, "height": 7.0})
+    assert g.matrix[0, 3] == pytest.approx(3.6, abs=0.03)
+
+
+def test_a_window_clicked_over_another_goes_to_the_nearest_free_place():
+    prj, bid = _block()
+    ds.place_in_wall(prj, "window_casement", bid, (6.0, 0.0, 4.5), (0.0, -1.0, 0.0))
+    _b, g, _m = ds.place_in_wall(prj, "window_casement", bid, (6.7, 0.0, 4.5), (0.0, -1.0, 0.0))
+    o = g.matrix[:3, 3]  # beside the first (0.6 m away), not above it (1.5 m away)
+    assert o[0] == pytest.approx(7.3, abs=0.06) and o[2] + 0.7 == pytest.approx(4.5, abs=0.06)
 
 
 # ------------------------------------------------------------------ the pointed arch, stained glass, the lancet

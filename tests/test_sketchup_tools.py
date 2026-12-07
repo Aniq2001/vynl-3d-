@@ -96,3 +96,17 @@ def test_profile_icons_draw(qapp):
         assert not st.profile_icon(p["pts"]).isNull()
     for p in ss.LATHE_PROFILES.values():
         assert not st.profile_icon(st._lathe_outline(p["pts"])).isNull()
+
+
+def test_the_3d_text_box_gives_back_its_settings(qapp):
+    s = {"text": "Line one\nLine two", "family": "Arial", "bold": True, "italic": False, "align": "center",
+         "height": 2.5, "depth": 0.0, "colour": (10, 20, 30)}
+    dlg = st.Text3DDialog(None, s)
+    out = dlg.settings()
+    assert out["text"] == s["text"] and out["bold"] and not out["italic"] and out["align"] == "center"
+    assert out["height"] == pytest.approx(2.5) and out["depth"] == 0.0 and out["colour"] == (10, 20, 30)
+    assert not dlg.depth.isEnabled()
+    dlg.extruded.setChecked(True)
+    dlg.depth.setValue(0.3)
+    assert dlg.settings()["depth"] == pytest.approx(0.3)
+    dlg.deleteLater()

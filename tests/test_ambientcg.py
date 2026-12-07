@@ -107,3 +107,52 @@ def test_materials_panel_search_and_pick(qapp, tmp_path):
     box.search_btn.click()
     assert "internet" in box.status.text().lower()
     box.deleteLater()
+
+
+def test_window_paints_with_an_ambientcg_material(qapp, tmp_path, monkeypatch):
+    """The Materials panel holds the box (its web cache small: downloads are not kept); pick_ambientcg opens the
+    panel, downloads once and makes the material current at its real size, in Paint mode."""
+    from PySide6 import QtWidgets
+
+    from postterra_sketchmapper.ui import mappicker, store, tray
+
+    found = acg.parse_assets(DATA.read_bytes())
+    pages = {found[0].zip_url: _zip({"Planks040_1K-JPG_Color.jpg": _picture()})}
+    made = []
+
+    class Fetcher(FakeFetcher):
+        def __init__(self, parent, cache_dir=None, cache_mb=300):
+            super().__init__(pages)
+            made.append((parent, cache_dir, cache_mb))
+
+    monkeypatch.setattr(mappicker, "NetworkFetcher", Fetcher)
+    monkeypatch.setattr(store, "app_data_dir", lambda: tmp_path)
+
+    class Host(QtWidgets.QWidget, tray.TrayPanels):
+        def __init__(self):
+            super().__init__()
+            self.calls, self.mat_note, self.panel = [], QtWidgets.QLabel(), QtWidgets.QVBoxLayout()
+
+        def open_panel(self, key, toggle=False):
+            self.calls.append(("panel", key))
+            self._ambientcg_box(self.panel)
+
+        def _set_material(self, *a):
+            self.calls.append(("material",) + a)
+
+        def set_mode(self, mode):
+            self.calls.append(("mode", mode))
+
+    host = Host()
+    host.pick_ambientcg(found[0])
+    assert made and made[0][0] is host and made[0][2] <= 16
+    assert host.panel.indexOf(host.acg_box) >= 0
+    kinds = [c[0] for c in host.calls]
+    assert kinds == ["panel", "material", "mode"]
+    _, title, img, size = host.calls[1]
+    assert title == "Planks 040" and size == (1.2, 1.2) and img.shape == (32, 64, 3)
+    assert host.calls[2] == ("mode", "paint") and "Planks 040" in host.mat_note.text()
+    assert (tmp_path / "ambientcg" / "Planks040.jpg").is_file()
+    host.pick_ambientcg(found[0])  # the panel is there now: not opened again
+    assert [c[0] for c in host.calls].count("panel") == 1
+    host.deleteLater()

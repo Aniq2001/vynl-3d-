@@ -29,6 +29,7 @@ def test_a_photo_is_traced_and_shown_with_its_usual_size(dlg):
     tr = dlg.trace
     assert tr.shape == "round" and tr.fold == 12 and dlg.ok.isEnabled()
     assert "12 turns, each mirrored" in dlg.found.text() and "straightened" in dlg.notes.text()
+    assert dlg.repeats.specialValueText() == "Auto (12)" and dlg.mirror.text() == "Mirrored (found: yes)"
     assert dlg.place() == "wall" and dlg.size_box.value() == 2.0 and dlg.depth_box.value() == 0.12
     assert dlg.piece_view.caption == "2.00 × 2.00 m"
     dlg.size_box.setValue(1.5)
@@ -46,6 +47,7 @@ def test_the_clean_up_can_be_chosen(dlg):
     dlg.mirror.setCheckState(Qt.Unchecked)
     dlg.retrace()
     assert dlg.trace.fold == 1 and not dlg.trace.mirror
+    assert dlg.mirror.text() == "Mirrored"  # chosen, so no "found"
     assert dlg.options() == {"fold": 1, "bars": 0.0, "mirror": False}
     dlg.bars.setValue(10)
     dlg.retrace()

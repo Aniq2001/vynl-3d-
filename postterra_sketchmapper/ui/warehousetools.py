@@ -204,8 +204,6 @@ class WarehouseTools:
             self._wh_list_note = "Poly Haven did not answer: its free models can't be listed now. Try Refresh later."
         for b in self._wh_browsers():
             b.search()
-            if self._wh_list_note and b.source in (None, "polyhaven") and not items:
-                b.note(self._wh_list_note)
 
     def _warehouse_tray(self, lay):
         """The panel tray's 3D Warehouse panel."""

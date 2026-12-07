@@ -11,7 +11,7 @@ import math
 import numpy as np
 import shapely
 from shapely import affinity
-from shapely.geometry import Polygon
+from shapely.geometry import Polygon, box
 
 from . import designs as ds
 from .solid import _polygons
@@ -124,6 +124,51 @@ def _window_rose(m, v):
     _add_all(m, ds.STAINED_GLASS, inner, d * 0.5, d * 0.5 + 0.01, piece="glass")
 
 
+# =========================================================================== doors
+ORDER = 0.15  # how far each stone order of a portal steps in
+DOORWAY = 0.5  # the narrowest doorway the orders may leave
+
+
+def _door_opening(outer: Polygon, w: float, inset: float) -> Polygon:
+    """The doorway *inset* in from a door's *outer* outline at the sides and over the arch, still on the floor."""
+    if inset <= 0:
+        return outer
+    return outer.buffer(-inset, join_style=2).union(box(-w / 2 + inset, -0.01, w / 2 - inset, inset + 0.05))         .intersection(outer)
+
+
+def _door_pointed(m, v):
+    """A plank door under a pointed arch, in a stone frame, with *orders*: stone rings stepped back into the
+    doorway (a church portal), each ORDER further in and further back."""
+    w, h, d = v["width"], v["height"], v["depth"]
+    f = 0.1
+    ring, spring, _rise = ds._pointed_ring(w, h, ds.ARCH_RATIO["door_pointed"])
+    outer = Polygon(ring)
+    _add_all(m, ds.STONE, outer.difference(_door_opening(outer, w, f)), 0.02, max(0.06, d - 0.01), piece="frame")
+    n = 0
+    for i in range(1, int(round(v["orders"])) + 1):
+        if w - 2 * ORDER * i < DOORWAY - 1e-9:
+            break
+        rim = _door_opening(outer, w, ORDER * (i - 1)).difference(_door_opening(outer, w, ORDER * i))
+        if rim.is_empty or rim.geom_type != "Polygon":
+            break
+        _add_all(m, ds.STONE, rim, d * i / (int(round(v["orders"])) + 1), d, piece="orders")
+        n = i
+    inset = max(f, ORDER * n)
+    leaf = _door_opening(outer, w, inset)
+    lw = w - 2 * inset
+    front = d * 0.5 if n <= 1 else d * n / (int(round(v["orders"])) + 1)
+    m.add(ds.WOOD, *ds.front_profile(leaf, front, front + 0.05))
+    k = max(2, int(round(lw / 0.15)))
+    for i in range(1, k):  # the joints between the planks
+        x = -lw / 2 + i * lw / k
+        strip = leaf.intersection(box(x - 0.008, 0.0, x + 0.008, h))
+        if strip.geom_type == "Polygon" and strip.area > 1e-6:
+            m.add(ds.WOOD_DARK, *ds.front_profile(strip, front - 0.006, front))
+    for z in (0.35, max(0.5, min(h * 0.5, spring - 0.15))):  # iron straps
+        m.add(ds.DARK, *ds.block(-lw / 2, front - 0.012, z, lw / 2 - 0.02, front, z + 0.05))
+    m.add(ds.BRASS, *ds.block(lw / 2 - 0.2, front - 0.06, 1.0, lw / 2 - 0.14, front, 1.08))
+
+
 DESIGNS = (
     ds.Design("window_lancet", "Windows", "Lancet window", "wall",
               "Gothic lancet: a tall window with a pointed top, stained glass and lead bars, in a stone surround",
@@ -138,9 +183,16 @@ DESIGNS = (
               (_P("width", "Width", 2.4, 1.0, 8.0), _P("height", "Height", 2.4, 1.0, 8.0),
                _P("depth", "Push in", 0.3, 0.05, 0.8, step=0.05),
                _P("lights", "Lights", 12, 6, 24, step=1, unit="", decimals=0))),
+    ds.Design("door_pointed", "Doors", "Pointed door", "wall",
+              "Gothic pointed door: a plank door with iron straps under a pointed arch, with stone orders stepped "
+              "back into the doorway",
+              (_P("width", "Width", 1.2, 0.8, 3.0), _P("height", "Height", 2.8, 2.0, 5.0),
+               _P("depth", "Push in", 0.3, 0.05, 0.8, step=0.05),
+               _P("orders", "Orders", 1, 0, 3, step=1, unit="", decimals=0))),
 )
 BUILDERS = {
     "window_lancet": _window_lancet, "window_twin_lancet": _window_twin_lancet, "window_rose": _window_rose,
+    "door_pointed": _door_pointed,
 }
 
 ds.DESIGNS = ds.DESIGNS + DESIGNS

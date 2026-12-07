@@ -1338,15 +1338,31 @@ def _look(textured: bool) -> str:
     return "textured" if textured else "plain"
 
 
-def _find_definition(prj, key: str, values, textured: bool = True):
+@dataclass(frozen=True)
+class DesignVariant:
+    """A community preset of a design (preset_use.py): *parts* (part number -> MeshPart) take the place of the
+    design's own parts. Copies of one preset share one component, named *name*, kept apart from the user's own
+    copies of the design by its attribute "preset" = *preset_id*."""
+    preset_id: str
+    parts: dict = field(default_factory=dict)
+    name: str = ""
+
+
+def _preset_id(variant) -> str:
+    return "" if variant is None else str(variant.preset_id)
+
+
+def _find_definition(prj, key: str, values, textured: bool = True, variant: DesignVariant | None = None):
     """The component already made for design *key* at these sizes and look (placements with the same sizes and
-    look share it; components made before the looks existed are plain)."""
+    look share it; components made before the looks existed are plain), and the same community preset (none for
+    the design itself)."""
     text = values_text(values)
     look = _look(textured)
+    pid = _preset_id(variant)
     for cd in prj.definitions:
         a = cd.attributes
         if (a.get("type") == KIND and a.get("design") == key and a.get("values") == text
-                and a.get("look", "plain") == look and cd.content.get("models")):
+                and a.get("look", "plain") == look and a.get("preset", "") == pid and cd.content.get("models")):
             return cd
     return None
 
@@ -1365,17 +1381,20 @@ def _after_added(prj, cd):
         prj._refresh_stickers()
 
 
-def add_copy(prj, key: str, values, axes, after: bool = True, textured: bool = True):
+def add_copy(prj, key: str, values, axes, after: bool = True, textured: bool = True,
+             variant: DesignVariant | None = None):
     """A copy of design *key*'s component at *axes* (no undo step of its own): the component made before for these
     sizes, or a new one. *after*: tidy up now (pass False when adding many, then call prj._after_group_change()
-    once). *textured*: real textures (timber, glass, metal ...), else plain colours. Returns the group."""
+    once). *textured*: real textures (timber, glass, metal ...), else plain colours. *variant*: a community
+    preset's parts. Returns the group."""
     from .groups import Group
 
     d = design(key)
     vals = d.values(values)
-    cd = _find_definition(prj, key, vals, textured)
+    cd = _find_definition(prj, key, vals, textured, variant)
     if cd is None:
-        return _add_component(prj, d, vals, build(key, vals), axes, undo=False, after=after, textured=textured)[0]
+        return _add_component(prj, d, vals, build(key, vals), axes, undo=False, after=after, textured=textured,
+                              variant=variant)[0]
     g = Group(id=prj._next_group_id(), definition=cd.name, parent=None, matrix=np.asarray(axes, float).copy(),
               glue_axis=_glue_axis(d))
     prj.groups.append(g)
@@ -1386,28 +1405,36 @@ def add_copy(prj, key: str, values, axes, after: bool = True, textured: bool = T
 
 
 def _add_component(prj, d: Design, values, parts, axes, undo: bool = True, after: bool = True,
-                   textured: bool = True):
+                   textured: bool = True, variant: DesignVariant | None = None):
     from .groups import ComponentDef, content_signature
     from .project import ModelObject
 
     if undo:
         prj.checkpoint()
-    found = _find_definition(prj, d.key, values, textured)
+    found = _find_definition(prj, d.key, values, textured, variant)
     if found is not None:  # these sizes were placed before: another copy of that component
-        g = add_copy(prj, d.key, values, axes, after=after, textured=textured)
+        g = add_copy(prj, d.key, values, axes, after=after, textured=textured, variant=variant)
         return g, prj.model(g.models[0])
     if textured:
         from .design_materials import textured as with_textures
 
         parts = with_textures(parts)
+    if variant is not None:  # a community preset: its painted parts over the design's own
+        parts = list(parts)
+        for i, p in variant.parts.items():
+            if 0 <= int(i) < len(parts):
+                parts[int(i)] = p
     model = ModelObject(id=prj._next_model_id(), name=d.name, parts=parts, matrix=np.asarray(axes, float).copy(),
                         layer=prj.current_layer, source=SOURCE + d.key)
     prj.models.append(model)
     size = " × ".join(f"{values[p.key]:g}{p.unit}" for p in d.params if p.unit == "m")
-    cd = ComponentDef(name=prj.unique_definition_name(d.name), description=f"{d.tip}. {size}".strip(),
-                      glue="vertical" if d.place in ("wall", "facade") else "horizontal",
-                      attributes={"type": KIND, "design": d.key, "size": size, "values": values_text(values),
-                                  "look": _look(textured)})
+    attributes = {"type": KIND, "design": d.key, "size": size, "values": values_text(values),
+                  "look": _look(textured)}
+    if variant is not None:
+        attributes["preset"] = _preset_id(variant)
+    cd = ComponentDef(name=prj.unique_definition_name((variant.name if variant is not None else "") or d.name),
+                      description=f"{d.tip}. {size}".strip(),
+                      glue="vertical" if d.place in ("wall", "facade") else "horizontal", attributes=attributes)
     prj.definitions.append(cd)
     g = prj._new_group([], [model.id], None, definition=cd.name, axes=np.asarray(axes, float).copy(),
                        glue_axis=_glue_axis(d))
@@ -1434,7 +1461,8 @@ def values_from(text: str) -> dict:
     return out
 
 
-def place_model(prj, key: str, position, values=None, turn_deg: float = 0.0, textured: bool = True):
+def place_model(prj, key: str, position, values=None, turn_deg: float = 0.0, textured: bool = True,
+                variant: DesignVariant | None = None):
     """Put a stairs, escalator or pillar design at *position* (its front-bottom middle; x, y, z), turned *turn_deg*
     about z, as a new component copy, with real textures or (*textured* False) plain colours. One undo step.
     Returns (group, model)."""
@@ -1448,7 +1476,7 @@ def place_model(prj, key: str, position, values=None, turn_deg: float = 0.0, tex
     axes = np.eye(4)
     axes[:2, :2] = [[math.cos(a), -math.sin(a)], [math.sin(a), math.cos(a)]]
     axes[:3, 3] = np.asarray(position, float)[:3]
-    return _add_component(prj, d, vals, parts, axes, textured=textured)
+    return _add_component(prj, d, vals, parts, axes, textured=textured, variant=variant)
 
 
 def wall_frame(prj, bid: int, point, normal):
@@ -1538,7 +1566,8 @@ def opening_place(prj, key: str, bid: int, point, normal, values=None):
     return corners, axes, vals
 
 
-def place_in_wall(prj, key: str, bid: int, point, normal, values=None, textured: bool = True):
+def place_in_wall(prj, key: str, bid: int, point, normal, values=None, textured: bool = True,
+                  variant: DesignVariant | None = None):
     """A door or window on the wall under *point*: its opening is drawn on the wall and pushed in by its depth (a
     recess), and its frame put in, in one undo step. Returns (building, group, model)."""
     d = design(key)
@@ -1547,7 +1576,7 @@ def place_in_wall(prj, key: str, bid: int, point, normal, values=None, textured:
     try:
         b = prj._face_edit(bid, lambda s: cut_opening(s, key, axes, vals), checkpoint=False)
         parts = build(key, vals)
-        g, model = _add_component(prj, d, vals, parts, axes, undo=False, textured=textured)
+        g, model = _add_component(prj, d, vals, parts, axes, undo=False, textured=textured, variant=variant)
     except Exception:
         prj.undo()
         prj._redo.pop() if prj._redo else None
@@ -1589,12 +1618,13 @@ def facade_place(prj, key: str, bid: int, point, normal, values=None):
     return axes, vals
 
 
-def place_on_wall(prj, key: str, bid: int, point, normal, values=None, textured: bool = True):
+def place_on_wall(prj, key: str, bid: int, point, normal, values=None, textured: bool = True,
+                  variant: DesignVariant | None = None):
     """Hang a balcony (canopy, awning ...) design on building *bid*'s wall under *point*, as a component copy
     (one undo step). Returns (group, model)."""
     d = design(key)
     axes, vals = facade_place(prj, key, bid, point, normal, values)
-    return _add_component(prj, d, vals, build(key, vals), axes, textured=textured)
+    return _add_component(prj, d, vals, build(key, vals), axes, textured=textured, variant=variant)
 
 
 def cut_opening(s, key: str, axes, vals):

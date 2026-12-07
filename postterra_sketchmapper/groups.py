@@ -749,18 +749,36 @@ class GroupOps:
     def _pack(self, gid) -> dict:
         """The content of group *gid* in its own axes. Copies of other components inside it are kept as a
         reference (definition and placement) and filled in from their own definition when unpacked."""
+        g = self._need_group(gid)
+        return self._pack_items(g.matrix, g.buildings, g.models, self.children(g.id), top=g.id)
+
+    def pack_selection(self, bids, mids) -> tuple:
+        """(content, axes): the selection as a component definition's content in its own axes, the origin at the
+        lowest corner of its box (as Make Component would make it), whole groups in it kept as groups. The
+        project is not changed."""
+        loose_b, loose_m, whole = self._picked(bids, mids, None)
+        all_b, all_m = set(loose_b), set(loose_m)
+        for g in whole:
+            b, m = self.group_items(g.id)
+            all_b |= b
+            all_m |= m
+        axes = self.default_axes(all_b, all_m)
+        return self._pack_items(axes, loose_b, loose_m, whole, top=None), axes
+
+    def _pack_items(self, matrix, top_b, top_m, children, top) -> dict:
+        """The content of buildings *top_b*, models *top_m* and groups *children* (with what is inside them) in the
+        axes *matrix*; *top* is the group they are directly in (None: the top level)."""
         from .project import ModelObject, _transform_building, _transform_sticker_frame, _scale_of
 
-        g = self._need_group(gid)
-        inv = np.linalg.inv(g.matrix)
+        inv = np.linalg.inv(matrix)
         scale = _scale_of(inv)
-        records, inc_b, inc_m = [], set(g.buildings), set(g.models)
-        queue = self.children(g.id)
+        records, inc_b, inc_m = [], set(top_b), set(top_m)
+        queue = list(children)
         while queue:
             c = queue.pop(0)
             ref = c.is_component
             records.append({"id": c.id, "name": c.name, "definition": c.definition,
-                            "parent": None if c.parent == g.id else c.parent,
+                            "parent": None if c.parent == top else c.parent,
                             "buildings": [] if ref else list(c.buildings), "models": [] if ref else list(c.models),
                             "matrix": inv @ c.matrix, "locked": c.locked, "glue_axis": list(c.glue_axis),
                             "ref": ref})
@@ -778,7 +796,7 @@ class GroupOps:
                 c, n = _transform_sticker_frame(inv, st.center, st.normal)
                 stickers.append(replace(st, center=c, normal=n, width=st.width * scale, height=st.height * scale,
                                         decal=None))
-        return {"top_buildings": list(g.buildings), "top_models": list(g.models), "buildings": buildings,
+        return {"top_buildings": list(top_b), "top_models": list(top_m), "buildings": buildings,
                 "models": models, "stickers": stickers, "groups": records,
                 "textures": {bid: dict(self.building_textures[bid]) for bid in inc_b
                              if bid in self.building_textures}}

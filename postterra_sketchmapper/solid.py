@@ -10,7 +10,9 @@ wall stickers and exports keep working.
 """
 from __future__ import annotations
 
+import functools
 import math
+from dataclasses import dataclass
 
 import numpy as np
 import shapely
@@ -105,12 +107,83 @@ def _polygons(geom, min_area=1e-6) -> list:
     return []
 
 
-class Solid:
-    __slots__ = ("vertices", "faces")
+ZONE_TOL = 1e-3  # m: a face this near a cut zone counts as made by that cut
 
-    def __init__(self, vertices, faces):
+
+@dataclass(frozen=True, eq=False)
+class CutZone:
+    """What a Cut (wallcut.py) leaves on a solid: the shape drawn on a face and how far it was pushed. Faces lying in
+    it are the cut's own (the sides and back of a hole, the top of a bump) and look like the face it was cut from
+    (Solid.roof_faces); a new roof cuts it back in (wallcut.recut)."""
+    outline: np.ndarray  # (N, 3) world points on the cut face's plane, counter-clockwise seen from outside
+    normal: np.ndarray  # (3,) outward normal of the face that was cut
+    depth: float  # along the normal: < 0 pushed in, > 0 pulled out; a hole through: minus the thickness
+    through: bool = False
+    kind: str = "wall"  # "wall" or "roof": the face it was cut from
+
+    def to_dict(self) -> dict:
+        return {"outline": np.round(self.outline, 6).tolist(), "normal": np.round(self.normal, 9).tolist(),
+                "depth": round(float(self.depth), 6), "through": bool(self.through), "kind": self.kind}
+
+    @classmethod
+    def from_dict(cls, d) -> "CutZone":
+        return cls(np.asarray(d["outline"], float), np.asarray(d["normal"], float), float(d["depth"]),
+                   bool(d.get("through", False)), str(d.get("kind", "wall")))
+
+    def _moved(self, outline, linear, mirror: bool) -> "CutZone":
+        if mirror:
+            outline = outline[::-1].copy()
+        n = _newell(outline)
+        n = n / np.linalg.norm(n) if np.linalg.norm(n) > 0 else linear @ self.normal
+        stretch = float(np.linalg.norm(linear @ self.normal))  # how a length along the normal grows
+        return CutZone(outline, n, self.depth * stretch, self.through, self.kind)
+
+    def transformed(self, a) -> "CutZone":
+        a = np.asarray(a, float)
+        return self._moved(self.outline @ a[:3, :3].T + a[:3, 3], a[:3, :3], np.linalg.det(a[:3, :3]) < 0)
+
+    def scaled_z(self, base: float, factor: float) -> "CutZone":
+        out = self.outline.copy()
+        out[:, 2] = base + (out[:, 2] - base) * float(factor)
+        return self._moved(out, np.diag([1.0, 1.0, float(factor)]), False)
+
+    @functools.cached_property
+    def _shape(self) -> tuple:
+        u, v = face_axes(self.normal)
+        o = self.outline[0]
+        q = self.outline - o
+        poly = Polygon(np.column_stack([q @ u, q @ v])).buffer(ZONE_TOL)
+        lo, hi = min(self.depth, 0.0) - ZONE_TOL, max(self.depth, 0.0) + ZONE_TOL
+        ends = np.vstack([self.outline, self.outline + self.normal * self.depth])
+        return o, u, v, poly, lo, hi, ends.min(0) - ZONE_TOL, ends.max(0) + ZONE_TOL
+
+    def holds(self, point) -> bool:
+        """Whether *point* lies in the cut: within its depth along the normal, and inside its shape."""
+        o, u, v, poly, lo, hi, _bmin, _bmax = self._shape
+        q = np.asarray(point, float) - o
+        t = float(q @ self.normal)
+        if not lo <= t <= hi:
+            return False
+        return bool(poly.covers(Point(float(q @ u), float(q @ v))))
+
+    def near(self, points) -> bool:
+        """Whether the box round *points* touches the cut's box (a quick test before holds)."""
+        _o, _u, _v, _poly, _lo, _hi, bmin, bmax = self._shape
+        p = np.asarray(points, float)
+        return bool(np.all(p.max(0) >= bmin) and np.all(p.min(0) <= bmax))
+
+
+class Solid:
+    __slots__ = ("vertices", "faces", "zones")
+
+    def __init__(self, vertices, faces, zones=None):
         self.vertices = np.asarray(vertices, float).reshape(-1, 3)
         self.faces = [[[int(i) for i in loop] for loop in face] for face in faces]
+        self.zones = None if zones is None else tuple(zones)  # CutZones; None: not set (a later edit keeps them)
+
+    def with_zones(self, zones) -> "Solid":
+        """The same faces with these cut zones (an empty tuple: none, on purpose)."""
+        return Solid(self.vertices, self.faces, tuple(zones))
 
     # ------------------------------------------------------------------ making one
     @classmethod
@@ -302,15 +375,19 @@ class Solid:
         return cls.from_facets(polygon, base_z, facets)
 
     def copy(self) -> "Solid":
-        return Solid(self.vertices.copy(), self.faces)
+        return Solid(self.vertices.copy(), self.faces, self.zones)
 
     # ------------------------------------------------------------------ saving
     def to_dict(self) -> dict:
-        return {"v": np.round(self.vertices, 6).tolist(), "f": self.faces}
+        d = {"v": np.round(self.vertices, 6).tolist(), "f": self.faces}
+        if self.zones:
+            d["z"] = [z.to_dict() for z in self.zones]
+        return d
 
     @classmethod
     def from_dict(cls, d) -> "Solid":
-        return cls(np.asarray(d["v"], float), d["f"])
+        zones = tuple(CutZone.from_dict(z) for z in d["z"]) if d.get("z") else None
+        return cls(np.asarray(d["v"], float), d["f"], zones)
 
     # ------------------------------------------------------------------ looking at it
     def loop_points(self, f: int, i: int = 0) -> np.ndarray:
@@ -509,6 +586,11 @@ class Solid:
                 if down is None:  # steep faces over it count too: the upper sides of a round window recess
                     down = self._overhangs(normals, base, LEAN_NZ)
                 out[f] = not self._under_cover(f, down)
+        for zone in self.zones or ():  # faces a Cut made look like the face it was cut from (wallcut.py)
+            for f, face in enumerate(self.faces):
+                pts = self.vertices[face[0]]
+                if zone.near(pts) and zone.holds(self.centroid(f)):
+                    out[f] = zone.kind == "roof"
         return out
 
     def _plane_feet(self, normals) -> np.ndarray:
@@ -571,7 +653,8 @@ class Solid:
         faces = self.faces
         if np.linalg.det(a[:3, :3]) < 0:
             faces = [[loop[::-1] for loop in face] for face in faces]
-        return Solid(v, faces)
+        zones = None if self.zones is None else [z.transformed(a) for z in self.zones]
+        return Solid(v, faces, zones)
 
     def push_pull(self, f, distance: float) -> "Solid":
         """Move face *f* out along its normal (in, if negative). Neighbouring faces at right angles stretch with
@@ -825,7 +908,8 @@ class Solid:
     def scaled_z(self, base: float, factor: float) -> "Solid":
         V = self.vertices.copy()
         V[:, 2] = base + (V[:, 2] - base) * float(factor)
-        return Solid(V, self.faces)
+        zones = None if self.zones is None else [z.scaled_z(base, factor) for z in self.zones]
+        return Solid(V, self.faces, zones)
 
     # ------------------------------------------------------------------ helpers
     def _planar(self, f: int, tol: float = 1e-4) -> bool:

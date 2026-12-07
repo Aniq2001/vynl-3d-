@@ -42,6 +42,7 @@ MAX_TAGS = 10
 MAX_TAG = 30
 MAX_DEFINITIONS = 64
 MAX_PARTS = 64  # painted parts in a design preset
+MAX_MODEL_PARTS = 2000  # parts of one model in a component preset
 MAX_DEPTH = 16  # components inside components (groups.MAX_DEPTH)
 GLUE = ("none", "any", "horizontal", "vertical", "sloped")  # groups.GLUE_CHOICES
 SURFACES = ("walls", "roof", "floor")
@@ -308,7 +309,9 @@ def _check_npz(name: str, blob: bytes) -> tuple[dict, int]:
             infos = inner.infolist()
     except (zipfile.BadZipFile, ValueError, OSError) as e:
         raise PresetError(f"{name} is not an array file") from e
-    if len(infos) > 3 * MAX_PARTS * 4 or sum(i.file_size for i in infos) > MAX_UNPACKED:
+    if len(infos) > 3 * MAX_MODEL_PARTS or sum(i.filename.startswith("v") for i in infos) > MAX_MODEL_PARTS:
+        raise PresetError(f"{name} has too many parts (limit {MAX_MODEL_PARTS:,})")
+    if sum(i.file_size for i in infos) > MAX_UNPACKED:
         raise PresetError(f"{name} unpacks to more than {MAX_UNPACKED // 2**20} MB (a zip bomb?)")
     arrays = {}
     try:

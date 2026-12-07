@@ -509,6 +509,32 @@ cancels, and every placement is one undo step.
   door or window comes back whole and is fitted to the part you paint next); or a design part's own timber, glass or
   metal. Then click a door, window or any part to give it that building's real texture.
 
+## Preset community (share designs, models, materials and themes)
+
+* The **Designs** panel has a **Community** button: buildings, models, materials and themes other people shared,
+  each with its picture, name and author. A click on a design or model shows it under the mouse, glued to walls
+  like the panel's own designs; click to place it (one undo step). It stays **editable**: a shared building is a
+  real building you can push, paint and change. A material becomes the current paint; a theme is used at once.
+  Each tile's **⋯** menu shows **About** (description, tags, author, CC0) and **Remove download**. The list is kept
+  on this PC, so presets you used before still work without the internet.
+* **Share**: right-click a selection > **Share to the community…**, the **Share…** button in the Materials panel,
+  or **Share** in the Theme studio. Give it a name, category, description and tags, tick **This is my own work and
+  I share it under CC0**, then **Send for review** (or **Save as file…**). Every preset is **checked by a person
+  before it is shown** to anyone. **Community > My shared presets…** shows what you sent and whether it is
+  approved or still waiting.
+* **File > Export preset file…** and **Import preset file…** (also **Community** menu) save and open a `.ptpreset`
+  file to pass on by hand; dropping one on the window or opening it from **File > Open** works too.
+  A preset file is a small zip: at most 8 MB, 256 files inside, 200,000 triangles, pictures up to 2048 px.
+* The **Theme studio** has a **Community** tab: click a theme to try it on the whole window, **Use this theme** to
+  keep it (it is saved under its own name), or close the studio to go back to yours.
+* **Free materials (ambientCG)** in the Materials panel: search ambientCG.com's free CC0 materials (wood, brick,
+  tiles, plaster…), then click one to paint with its real picture at its **real size**. It downloads once (about
+  8 MB, only the colour picture is kept), so the next click needs no internet. Credit: *Materials from
+  ambientCG.com (CC0)*.
+* Sharing needs the community service set up once (two GitHub repositories, a free Cloudflare relay and the
+  relay's address in the app): see [community_service/SETUP.md](community_service/SETUP.md). Until then the
+  Community list still opens what is published, and **Save as file…** still works.
+
 ## Compact models (small files for slower PCs)
 
 **File › Make the model compact…** (also Model Info and `COMPACT`) makes a project smaller to save and a model

@@ -689,7 +689,7 @@ class SketchUpExtras:
         return True
 
     # ---- Previous / Next: the camera's history (a move counts once the camera has rested for a moment)
-    def _camera_state(self):
+    def _camera_history_state(self):
         cam = self._main_camera()
 
         def r(v):
@@ -698,7 +698,7 @@ class SketchUpExtras:
                 round(float(cam.GetParallelScale()), 6), round(float(cam.GetViewAngle()), 6), self.main_view.kind)
 
     def _camera_watch(self, *_):
-        state = self._camera_state()
+        state = self._camera_history_state()
         if state != self._cam_seen:
             self._cam_seen = state
             self._cam_timer.start()
@@ -734,7 +734,7 @@ class SketchUpExtras:
         cam.SetParallelScale(scale)
         cam.SetViewAngle(angle)
         self.main_view.renderer.ResetCameraClippingRange()
-        self._cam_seen = self._camera_state()
+        self._cam_seen = self._camera_history_state()
         self.plotter.render()
         return True
 

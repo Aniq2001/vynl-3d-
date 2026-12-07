@@ -46,9 +46,11 @@ THRESHOLD = 0.02  # metres a door stands above the bottom of its wall
 CONCRETE, STEEL, DARK, RAIL = (200, 199, 194), (176, 180, 186), (62, 64, 70), (40, 40, 44)
 WOOD, WOOD_DARK, WHITE_FRAME, ALU = (150, 98, 58), (118, 74, 42), (238, 238, 232), (92, 96, 102)
 GLASS, STONE, BRASS = (118, 160, 186), (226, 220, 204), (196, 160, 70)
+LEAD, STAINED_GLASS = (92, 98, 108), (40, 70, 150)  # a spire's lead, Gothic windows' bars and glass
 PLASTER, SOIL, LIGHT = (236, 226, 200), (92, 70, 50), (250, 236, 170)
 LEAF, LEAF_LIGHT, LEAF_DARK = (86, 130, 62), (112, 156, 74), (62, 100, 50)
 ARCHED = ("window_arched", "door_arched")  # openings with a round top
+ARCH_RATIO = {"window_lancet": 1.5, "window_twin_lancet": 1.0, "door_pointed": 1.0}  # pointed tops: arc radius / width
 
 
 @dataclass(frozen=True)
@@ -340,7 +342,7 @@ COLOUR_WORDS = {
     LEAF_DARK: "dark leaves", (70, 128, 56): "fronds", (120, 92, 40): "coconuts", (198, 202, 208): "tank",
     (150, 30, 36): "paint", (196, 58, 52): "red stripes", (240, 232, 214): "white stripes", (230, 190, 40): "arrows",
     (150, 154, 160): "slats", (128, 132, 138): "dark slats", (228, 228, 222): "panels", (216, 216, 210): "panels",
-    (238, 236, 228): "screen",
+    (238, 236, 228): "screen", LEAD: "lead", STAINED_GLASS: "stained glass",
 }
 
 
@@ -638,8 +640,30 @@ def _colonnade(m: _Mesh, v):
 
 
 # =========================================================================== doors and windows (in a recess)
+def _pointed_ring(w: float, h: float, k: float = 1.0, n: int = 12) -> tuple:
+    """(ring (2n+3, 2), spring, rise): a pointed (Gothic) arch opening *w* wide and *h* high from its bottom middle
+    (x across, z up), counter-clockwise: the bottom, up the right side and over both arcs to the left. *k* is the
+    arcs' radius as a share of the width (1: equilateral, more: sharper). An opening too low for that arch gets a
+    blunter one (k down to 0.55), then a squashed one: the top is always at *h*."""
+    k = max(0.55, float(k))
+    rise = w * math.sqrt(k - 0.25)
+    if h - rise < 0.05:
+        k = max(0.55, ((h - 0.05) / w) ** 2 + 0.25)
+        rise = w * math.sqrt(k - 0.25)
+    squash = min(1.0, (h - 0.05) / rise)
+    rise *= squash
+    spring = h - rise
+    r, c = k * w, (k - 0.5) * w  # the right arc's centre is on the springing line at x = -c
+    t = np.linspace(0.0, math.acos(c / r), n + 1)
+    right = np.column_stack([-c + r * np.cos(t), spring + squash * r * np.sin(t)])
+    left = np.column_stack([-right[-2::-1, 0], right[-2::-1, 1]])
+    return np.vstack([[[-w / 2, 0.0], [w / 2, 0.0]], right, left]), spring, rise
+
+
 def opening_outline(key: str, w: float, h: float) -> np.ndarray:
     """(N, 2) points (x across, z up) of the opening a door or window is pushed into, from its bottom middle."""
+    if key in ARCH_RATIO:
+        return _pointed_ring(w, h, ARCH_RATIO[key])[0]
     if key == "window_round":
         a = np.linspace(-math.pi / 2, 1.5 * math.pi, 33)[:-1]  # from the bottom, counter-clockwise
         return np.column_stack([w / 2 * np.cos(a), h / 2 + h / 2 * np.sin(a)])
@@ -2030,3 +2054,6 @@ def apply_wall_design(prj, key: str, bid: int):
     img, tw, th = wall_material(key)
     prj.set_surface_texture("walls", img, tw, th, name=d.name, building_ids=[int(bid)])
     return prj.building(int(bid))
+
+
+from . import design_gothic  # noqa: E402,F401  the Gothic pieces add themselves to DESIGNS (design_gothic.py)

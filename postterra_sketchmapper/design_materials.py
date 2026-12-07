@@ -34,12 +34,14 @@ ROLE = {
     ds.WHITE_FRAME: "paint", (228, 228, 222): "paint", (216, 216, 210): "paint", (238, 236, 228): "paint",
     ds.CONCRETE: "concrete", ds.STONE: "stone", ds.PLASTER: "plaster",
     ds.LEAF: "leaves", ds.LEAF_LIGHT: "leaves", ds.LEAF_DARK: "leaves", (70, 128, 56): "leaves",
-    ds.SOIL: "soil",
+    ds.SOIL: "soil", ds.LEAD: "metal", ds.STAINED_GLASS: "stained",
 }
 NAMES = {"timber": "Timber", "glass": "Glass", "metal": "Brushed metal", "paint": "Painted", "concrete": "Concrete",
-         "stone": "Stone", "plaster": "Plaster", "leaves": "Leaves", "soil": "Soil"}
+         "stone": "Stone", "plaster": "Plaster", "leaves": "Leaves", "soil": "Soil",
+         "stained": "Stained glass"}
 TILE = {"timber": (0.5, 1.0), "glass": (1.2, 1.8), "metal": (0.6, 0.6), "paint": (1.0, 1.0),
-        "concrete": (2.0, 2.0), "stone": (1.0, 1.0), "plaster": (2.0, 2.0), "leaves": (0.8, 0.8), "soil": (0.6, 0.6)}
+        "concrete": (2.0, 2.0), "stone": (1.0, 1.0), "plaster": (2.0, 2.0), "leaves": (0.8, 0.8), "soil": (0.6, 0.6),
+        "stained": (0.8, 0.8)}
 
 _PATTERNS: dict = {}
 _IMAGES: dict = {}  # (role, colour) -> picture; shared, so a project saves each picture once
@@ -53,6 +55,30 @@ def _smooth(rng, size: int, cells: int) -> np.ndarray:
     z = zoom(rng.normal(0, 1, (cells, cells)), size / cells, order=3, mode="grid-wrap", grid_mode=True)
     z = z[:size, :size]
     return (z - z.mean()) / (z.std() + 1e-9)
+
+
+STAINED_TINTS = ((ds.STAINED_GLASS, 0.55), ((150, 40, 50), 0.2), ((200, 160, 50), 0.1), ((60, 120, 70), 0.15))
+LEAD_LINE = 25  # the lead between the pieces (0-255)
+
+
+def _stained_glass(rng, s: int, pieces: int = 64, line: float = 2.2) -> np.ndarray:
+    """(s, s, 3) tints over ds.STAINED_GLASS that tile: *pieces* irregular pieces of glass (mostly blue, some ruby,
+    gold and green, each a little lighter or darker) with lead lines *line* pixels wide between them."""
+    seeds = rng.random((pieces, 2)) * s
+    y, x = np.mgrid[0:s, 0:s]
+    d = np.empty((pieces, s, s), np.float32)
+    for k, (sx, sy) in enumerate(seeds):  # distance to each piece's seed, wrapping round the tile
+        dx = np.abs(x - sx)
+        dy = np.abs(y - sy)
+        d[k] = np.hypot(np.minimum(dx, s - dx), np.minimum(dy, s - dy))
+    order = np.argsort(d, axis=0)[:2]
+    near = np.take_along_axis(d, order, axis=0)
+    colours, weights = zip(*STAINED_TINTS)
+    tint = np.asarray(colours, np.float32)[rng.choice(len(colours), pieces, p=weights)]
+    tint *= rng.uniform(0.9, 1.1, (pieces, 1)).astype(np.float32)
+    img = tint[order[0]]
+    img[(near[1] - near[0]) < line] = LEAD_LINE
+    return np.ascontiguousarray(img / np.asarray(ds.STAINED_GLASS, np.float32), np.float32)
 
 
 def pattern(role: str) -> np.ndarray:
@@ -88,6 +114,10 @@ def pattern(role: str) -> np.ndarray:
         p = 1.0 + 0.16 * _smooth(rng, s, 12) + 0.12 * _smooth(rng, s, 40) + rng.normal(0, 0.05, (s, s))
     elif role == "soil":
         p = 1.0 + 0.08 * _smooth(rng, s, 10) + rng.normal(0, 0.09, (s, s))
+    elif role == "stained":  # pieces of coloured glass between lead lines: per-channel, over ds.STAINED_GLASS
+        out = _stained_glass(rng, s)
+        _PATTERNS[role] = out
+        return out
     else:
         raise ValueError(f"No pattern for {role!r}")
     out = np.ascontiguousarray(p[..., None], np.float32)

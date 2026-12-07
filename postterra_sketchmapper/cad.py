@@ -420,6 +420,11 @@ COMMANDS: tuple[CommandSpec, ...] = (
     _cmd("camera", "poscam pc", "Stand somewhere: click a floor or the ground, then type an eye height.", "Position Camera"),
     _cmd("angle", "protractor prot", "Put a guide line at an angle: click the centre, the base line, then the angle (or a slope like 1:2).", "Protractor"),
     _cmd("box", "rotrect rr", "Draw a rectangle at any angle: two corners for one side, then the width.", "Rotated Rectangle"),
+    _cmd("terrain", "fromscratch scratch", "A terrain grid to shape: click two corners on the ground (type the grid spacing first).", "Sandbox From Scratch"),
+    _cmd("contours", "fromcontours", "A terrain through the selected contour shapes, each at its height.", "Sandbox From Contours"),
+    _cmd("smoove", "sm", "Hills and hollows: press on a terrain and drag up or down (type the radius first).", "Smoove"),
+    _cmd("stamp", "stp", "Sink a building into a terrain: a level pad under it and a smooth slope round it.", "Stamp"),
+    _cmd("drape", "dp", "Sit the selected buildings and models on the terrain under them.", "Drape"),
     _cmd("maproofs", "mr maproof", "Paint the roofs (the selected buildings, else all) with the map's "
                                             "satellite photo of their place and lay the map on the ground, in one "
                                             "undo step. The design must be on the map (LOCATE) first.",

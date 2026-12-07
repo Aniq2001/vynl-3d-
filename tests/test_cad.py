@@ -307,6 +307,8 @@ EXPECTED_COMMANDS = {
     "facade": ("fac",), "block": ("blk",), "group": ("grp",), "component": ("comp",), "explode": ("xp",),
     "followme": ("fm", "follow"), "3dtext": ("t3d",), "walk": ("wk",), "lookaround": ("look", "lk"),
     "camera": ("poscam", "pc"), "angle": ("protractor", "prot"), "box": ("rotrect", "rr"),
+    "terrain": ("fromscratch", "scratch"), "contours": ("fromcontours",), "smoove": ("sm",), "stamp": ("stp",),
+    "drape": ("dp",),
     "maproofs": ("mr", "maproof"),
     "locate": ("loc", "find", "where"), "help": ("?",), "new": (), "open": (), "save": (),
 }

@@ -1,6 +1,6 @@
 # PostTerra SketchMapper: Preset community (online presets, approved first)
 
-Date: 2026-12-07 · Status: draft, waiting for the user's approval
+Date: 2026-12-07 · Status: draft after the builder check, waiting for the user's approval
 
 ## 1. Intent
 
@@ -152,7 +152,7 @@ shown. The Share window asks the sharer to tick "This is my own work and I share
 ### 6.1 Community tab (Designs panel)
 
 - A **Community** kind next to Buildings … Outdoor, with the same search box and tiles (thumbnail, name, author).
-  Categories inside it follow the built-in kinds (+ Models, Materials).
+  Categories inside it follow the built-in kinds (+ Models, Materials). Themes are in the Theme studio (§6.4).
 - On open it reads the community's `index.json` (one small file listing every approved preset: id, kind, name,
   category, author, tags, thumb URL, file URL, size, sha256). Cached in `<app data>/community/index.json`; refreshed
   at most once an hour, or by a **Refresh** button. Thumbnails are fetched lazily as tiles show, and cached.
@@ -164,7 +164,8 @@ shown. The Share window asks the sharer to tick "This is my own work and I share
 
 ### 6.2 Share
 
-- Where: right-click (or ☰) on a selected design copy, component or ready building → **Share to the community…**;
+- Where: right-click (or ☰) on a selected building (drawn or ready), group, component or design copy → **Share to the
+  community…** (the app picks the kind: an unchanged design copy → "design", anything else → "component");
   in the Materials panel on the current custom/copied material → **Share…**; and a Share button on the Community tab
   (it shares the selection).
 - The Share window: name, category, description, tags, author name (remembered), the CC0 tick box, a preview of the
@@ -183,6 +184,13 @@ shown. The Share window asks the sharer to tick "This is my own work and I share
 - Picking one downloads its 1K colour map (JPG/PNG) once into `<app data>/ambientcg/`, and it becomes the current
   material with the real-world size ambientCG gives (else 1 m), `_set_material(name, image, tile)`.
 - A small "Materials from ambientCG.com (CC0)" credit under the list. User-Agent `PostTerraSketchMapper/<version>`.
+
+### 6.4 Themes (Theme studio)
+
+- The Theme studio gets a **Community** section: tiles of shared themes (a small picture of the theme's colours and
+  glass, name, author) from the same `index.json` (kind "theme"). Clicking one previews it live, as the studio's own
+  presets do; **Use this theme** imports it (`import_theme`) into the user's own themes and applies it.
+- **Share this theme…** in the studio sends the current own theme (same Share window, category "Themes").
 
 ## 7. Online (the community)
 
@@ -263,15 +271,24 @@ preset.
   on the tile instead of placing it.
 - Versions: `preset.json` carries `format` (the file layout; the app refuses a format newer than it reads) and
   `app_version` = `osm.APP_VERSION` (information only).
-- Pictures decode as PNG/JPG, ≤ 2048 x 2048; GLB parses, ≤ 200,000 triangles, no external URIs (only embedded data).
+- Pictures decode as PNG/JPG, ≤ 2048 x 2048.
+- `content/`: `.npz` files open with `allow_pickle=False`; every array is a plain number array of the expected name,
+  dtype and shape (vertices n x 3 floats, faces m x 3 ints within range, uv n x 2); at most 200,000 triangles and 200
+  buildings in all; `content.json` refers only to files inside `content/` and `textures/`, and its definitions don't
+  refer to themselves (the app's MAX_DEPTH rule).
+- `theme.pttheme`: the theme marker, the known fields only, colours as `#rrggbb`, numbers in the studio's ranges, a
+  font from the studio's list (checked with `appearance`'s own reader).
 - A file that fails any check is refused with a plain message saying which rule.
 
 ## 9. Left to the builder
 
 - `raw.githubusercontent.com` vs jsDelivr for downloads (freshness of `index.json` vs speed).
 - The id scheme details, the exact KV layout, the rate-limit numbers (keep them in one place).
-- How the Share window gets the thumbnail (reuse the Designs tile renderer) and the GLB of a component (its parts in its
-  own axes via `export_gltf`).
+- How the Share window gets the thumbnail (reuse the Designs tile renderer).
+- How to share the definition writer/reader between `Project.save` / `Project.load` and the preset's `content/` (pull
+  the definition part out into functions both use), and how a design copy is told apart from an edited one.
+- How `tools/validate.py` and `catalogue/designs.json` reach the intake repository: the app writes both
+  (`python -m postterra_sketchmapper.community --export-checks <dir>`), copied in, never edited by hand.
 - Where exactly the Share entry points sit in menus, following the app's existing patterns.
 - Tests (§11) and the README text.
 
@@ -285,9 +302,13 @@ preset.
 ## 11. Tests
 
 - Format: build / read / validate `.ptpreset` for each kind; every check in §8 refuses a bad file (zip slip, bomb, big
-  picture, unknown key, out-of-range values, GLB with an external URI).
+  picture, unknown key, out-of-range values, a pickled `.npz`, faces out of range, a theme with an unknown field).
 - Round trip: share → (fake relay) → publish → `index.json` → download → place gives the same geometry, textures and
   sizes as the original; the placed design is one undo step; a design preset still pushes a door into the wall.
+- Editable: a shared ready building with a changed wall and a repainted door arrives as a component whose walls still
+  push/pull, whose doors are still openings (cut recesses), with the same textures and stickers; Explode gives plain
+  buildings again. Every mesh stays closed and faces outwards.
+- Themes: a shared theme imports to the same `Theme` and applies.
 - The Community tab and ambientCG list with fake fetchers (no network in tests); offline shows downloaded presets.
 - `tools/validate.py` uses the same code as the app (shared module), tested in the app's suite.
 - The relay: `wrangler dev` tests for size limits, rate limits, the secret on `/pending`.

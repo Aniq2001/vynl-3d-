@@ -40,7 +40,8 @@ class CommunityTile(QtWidgets.QWidget):
         self.button.setIconSize(QtCore.QSize(ICON, ICON))
         self.button.setAutoRaise(True)
         self.button.setCursor(Qt.PointingHandCursor)
-        self.button.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Fixed)
+        self.button.setSizePolicy(QtWidgets.QSizePolicy.Ignored, QtWidgets.QSizePolicy.Fixed)  # width: the grid's
+        self.button.setMinimumWidth(ICON + 12)
         self.button.setToolTip(f"{entry.name} by {entry.author or '?'}: click it, then click where it goes")
         lay.addWidget(self.button)
         self.more = QtWidgets.QToolButton(self.button)
@@ -61,14 +62,22 @@ class CommunityTile(QtWidgets.QWidget):
     def resizeEvent(self, e):
         super().resizeEvent(e)
         self.more.move(self.button.width() - self.more.sizeHint().width() - 1, 1)
+        self._show_text()
+
+    def _lines(self) -> list:
+        by = f"by {self.entry.author}" if self.entry.author else ""
+        return [t for t in (self.entry.name, self._note or by) if t]
 
     def _show_text(self):
-        name = self.entry.name if len(self.entry.name) <= 22 else self.entry.name[:21] + "…"
-        by = f"by {self.entry.author}" if self.entry.author else ""
-        self.button.setText("\n".join(t for t in (name, self._note or by) if t))
+        """Each line shortened with … to the tile's width: a long name or author never widens the panel (the
+        tooltip has them whole)."""
+        fm = self.button.fontMetrics()
+        w = max(self.button.width() - 18, ICON)  # the style's padding: else Qt elides mid-word too
+        self.button.setText("\n".join(fm.elidedText(t, Qt.ElideRight, w) for t in self._lines()))
 
     def text(self) -> str:
-        return self.button.text()
+        """The tile's words in full (the button may show them shortened)."""
+        return "\n".join(self._lines())
 
     def click(self):
         self.button.click()

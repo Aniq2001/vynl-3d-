@@ -1,15 +1,21 @@
-"""Khubaib's festival outfits: pictures cut from the user's character sheet, their heights, the dragon's wave."""
+"""Khubaib's festival outfits: pictures cut from the user's character sheet, their heights, the dragon's wave; his
+outfit meshes, greeting and head point; dressing only the view's drawing of him."""
 import json
+import types
 
 import numpy as np
 import pytest
 from PIL import Image
-from scipy import signal
+from scipy import ndimage, signal
 
 from postterra_sketchmapper import khubaib as kb
+from postterra_sketchmapper.project import Project
 
 FIG = kb.ART.parent
 OUTFITS = ("cny", "raya", "gawai", "halloween", "christmas")
+GREETINGS = {"cny": "Gong Xi Fa Cai!", "raya": "Selamat Hari Raya! Maaf zahir dan batin.",
+             "gawai": "Selamat Hari Gawai! Gayu guru, gerai nyamai!", "halloween": "Happy Halloween!",
+             "christmas": "Merry Christmas!"}
 
 
 def test_cut_picture_is_what_cutout_does():
@@ -41,3 +47,83 @@ def test_dragon_wave():
     crests, _ = signal.find_peaks(-y, prominence=0.15)  # y grows downward: a crest is a low y
     troughs, _ = signal.find_peaks(y, prominence=0.15)
     assert len(crests) >= 2 and len(troughs) >= 2 and np.ptp(y) > 0.4
+
+
+@pytest.mark.parametrize("outfit", OUTFITS)
+def test_outfit_mesh_stands_on_his_spot_at_its_height(outfit):
+    part = kb.mesh_part(outfit)
+    v = part.vertices
+    assert v[:, 2].min() == pytest.approx(0.0, abs=0.005)
+    assert v[:, 2].max() == pytest.approx(kb.full_height(outfit), abs=0.01)
+    assert np.allclose(v[:, 1], 0.0)
+    feet = v[v[:, 2] < 0.04]
+    assert abs(feet[:, 0].min() + feet[:, 0].max()) < 0.06 and np.ptp(feet[:, 0]) < 0.45
+    assert ndimage.label(kb.cutout(outfit)[1])[1] == 1
+    assert part.image is kb.picture(outfit)
+
+
+def test_unknown_or_missing_outfit_is_his_polo(monkeypatch, tmp_path):
+    assert kb.outfit_or_everyday("easter") == "" and kb.outfit_or_everyday(7) == ""
+    assert kb.full_height("easter") == kb.HEAD_TOP and kb.picture("easter") is kb.picture()
+    monkeypatch.setattr(kb, "FIGURES", tmp_path)  # the outfit pictures are gone
+    assert kb.outfit_or_everyday("cny") == ""
+
+
+def test_greeting_names_the_festival():
+    title, everyday = kb.greeting(10)
+    rest = everyday.split("welcome to your new design! ", 1)[1]
+    for outfit, words in GREETINGS.items():
+        assert kb.greeting(10, outfit) == (title, f"{words} Welcome to your new design! {rest}")
+    assert kb.greeting(10, "") == (title, everyday)
+
+
+def test_head_point_is_above_the_costume():
+    m = types.SimpleNamespace(matrix=np.eye(4))
+    assert kb.head_point(m, "gawai")[2] == pytest.approx(kb.full_height("gawai") + 0.12)
+    assert kb.head_point(m)[2] == pytest.approx(kb.HEAD_TOP + 0.12)
+
+
+def _design_with_him():
+    prj = Project()
+    _g, m = kb.add_figure(prj, (5.0, 3.0, 0.0), undo=False)
+    return prj, m
+
+
+def test_dressed_swaps_only_the_drawing():
+    prj, m = _design_with_him()
+    before = [(o.name, o.vertices.copy(), o.image) for o in prj.model_objects()]
+    objs = prj.model_objects()
+    assert kb.dressed(objs, prj, "") is objs
+    him = [o for o in kb.dressed(objs, prj, "cny") if o.model_id == m.id]
+    assert len(him) == 1 and him[0].image is kb.picture("cny")
+    assert him[0].vertices[:, 2].max() == pytest.approx(kb.full_height("cny"), abs=0.01)
+    feet = him[0].vertices[him[0].vertices[:, 2] < 0.04]
+    assert abs(np.median(feet[:, 0]) - 5.0) < 0.1 and abs(np.median(feet[:, 1]) - 3.0) < 0.01
+    after = prj.model_objects()  # the design itself still has his polo
+    assert [(o.name, o.image) for o in after] == [(n, i) for n, _v, i in before]
+    assert all(np.array_equal(o.vertices, v) for o, (_n, v, _i) in zip(after, before))
+    assert m.parts[0].image is kb.picture()
+
+
+def test_painted_or_changed_him_keeps_his_look():
+    prj, m = _design_with_him()
+    m.color = (200, 30, 30)  # Paint Bucket
+    objs = prj.model_objects()
+    assert all(a is b for a, b in zip(kb.dressed(objs, prj, "cny"), objs))
+    m.color = None
+    m.parts.append(kb.mesh_part())  # no longer his single drawing
+    objs = prj.model_objects()
+    assert all(a is b for a, b in zip(kb.dressed(objs, prj, "cny"), objs))
+
+
+def test_mirrored_him_is_dressed_facing_the_same_way():
+    prj, m = _design_with_him()
+    m.matrix = m.matrix @ np.diag([-1.0, 1.0, 1.0, 1.0])
+
+    def facing(o):
+        a, b, c = (o.vertices[o.faces[:, k]] for k in range(3))
+        return np.sign(np.cross(b - a, c - a)[:, 1].sum())
+
+    everyday = next(o for o in prj.model_objects() if o.model_id == m.id)
+    him = next(o for o in kb.dressed(prj.model_objects(), prj, "cny") if o.model_id == m.id)
+    assert facing(him) == facing(everyday)

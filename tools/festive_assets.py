@@ -27,6 +27,8 @@ WAVE_PICTURE = SOURCES / "dragon_wave.webp"
 FIGURES = ROOT / "postterra_sketchmapper" / "figures"
 OUTFITS = ("cny", "raya", "gawai", "halloween", "christmas")
 ENLARGE = 4
+SMOOTH_PX = 2.0  # the blur that smooths his outline (thin parts: the lantern's stick, rice stalks stay)
+PAPER_PX = 24  # white paper kept round him
 
 # (x0, y0, x1, y1) in sheet pixels: each figure with a little paper round him
 CROPS = {
@@ -52,12 +54,23 @@ WAVE_POINTS = 64
 
 
 def outfit_picture(sheet: np.ndarray, outfit: str) -> np.ndarray:
+    """The outfit's figure on clean white paper. The sheet's small figures carry compression noise round their edges,
+    which enlarging turns into a ragged pale fringe: he is cut once here, his outline smoothed (a blur of the mask,
+    kept where it is at least half him) and everything outside it made pure paper white."""
+    from scipy import ndimage
+
+    from postterra_sketchmapper import khubaib as kb
+
     a = sheet.copy()
     for x0, y0, x1, y1 in CLEAR.get(outfit, ()):
         a[y0:y1, x0:x1] = 255
     x0, y0, x1, y1 = CROPS[outfit]
     crop = Image.fromarray(a[y0:y1, x0:x1])
-    return np.asarray(crop.resize((crop.width * ENLARGE, crop.height * ENLARGE), Image.LANCZOS))
+    big = np.asarray(crop.resize((crop.width * ENLARGE, crop.height * ENLARGE), Image.LANCZOS))
+    rgb, him = kb.cut_picture(big)
+    smooth = ndimage.gaussian_filter(him.astype(float), SMOOTH_PX) >= 0.5
+    clean = np.where(smooth[..., None], rgb, np.uint8(255)).astype(np.uint8)
+    return np.pad(clean, ((PAPER_PX, PAPER_PX), (PAPER_PX, PAPER_PX), (0, 0)), constant_values=255)
 
 
 def wave_points(picture: np.ndarray) -> list[list[float]]:

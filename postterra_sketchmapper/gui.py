@@ -539,9 +539,11 @@ class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, 
         self._init_sketchup_tools()  # Follow Me, 3D Text, Walk / Look Around / Position Camera, Protractor ...
         self._init_tray()
         self._init_compact()  # File › Make the model compact…
+        # mirrored, card spacing, icon size (Theme studio › Layout): before the panels are folded as they were left,
+        # since the saved open / folded state is per side of the mirrored window
+        self.apply_ui_layout(store.ui_layout())
         self._init_panel_layout()
         self.apply_ui_theme(self._start_theme)
-        self.apply_ui_layout(store.ui_layout())  # mirrored, card spacing, icon size (Theme studio › Layout)
 
     def _quiet_auto_render(self):
         """PyVista redraws the 3D view five times a second, in case something changed without asking for a redraw.

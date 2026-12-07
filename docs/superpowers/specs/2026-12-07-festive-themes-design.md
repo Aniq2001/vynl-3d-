@@ -7,8 +7,7 @@ Status: approved by the user, 12-07. Builder check done; its one open question a
 User, 12-07: *"here the the char theme and make theme for sketchmapper based on this char design. for cny theme make
 the dragon animation like i draw in second images"*.
 
-- **The character sheet** (`C:\Users\User\AppData\Local\Temp\claude\d030fdf602787437\93c6e5ee-dc00-4e3f-9203-804c4c0a587d\images\5.png`,
-  1280 x 353) shows Khubaib, the app's greeter, in five festival outfits, each with its props:
+- **The character sheet** (`docs/superpowers/specs/2026-12-07-festive-themes/character_sheet.png`, 1280 x 353) shows Khubaib, the app's greeter, in five festival outfits, each with its props:
 
   | Festival | His outfit | Props on the sheet |
   |---|---|---|
@@ -18,7 +17,7 @@ the dragon animation like i draw in second images"*.
   | Gawai | Iban/Dayak dress, hornbill-feather headdress | rice stalks in his hand; a tajau (jar) and rice stalks |
   | Christmas | Santa hat and scarf over his polo | a gift in his hand; a tree; gifts; snowflakes |
 
-- **The second picture** (`...\images\6.webp`, the app's window) has an orange wave drawn across the top bar and the view
+- **The second picture** (`docs/superpowers/specs/2026-12-07-festive-themes/dragon_wave.webp`, the app's window) has an orange wave drawn across the top bar and the view
   tab row, from near the *3D* tab on the left to near *Fit* on the right: the path the CNY dragon flies.
 - **Why:** PostTerra is in Kuching, Sarawak. These are the festivals its users celebrate. The themes let the app, and its
   mascot, dress for the season.

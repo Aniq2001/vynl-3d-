@@ -5,6 +5,9 @@ shape · Text · Layout · Extras. Every change shows on the real window at once
 itself a moment later. The first change to a preset makes "<name> (my copy)", so the presets stay as they are.
 *Undo changes* puts back the theme and the layout that were showing when the window opened and removes the copies
 made since. The Layout section edits the app's one layout, apart from the theme: themes never move bars or panels.
+The Community section shows themes other users shared (community.py): a click shows one on the app, *Use this
+theme* keeps it among the own themes, and closing without it puts back the theme before. *Share this theme…* sends
+the own theme being edited to the community.
 """
 from __future__ import annotations
 
@@ -66,10 +69,13 @@ def _chip(colour: str) -> QtGui.QIcon:
 
 class ThemeStudio(QtWidgets.QDialog):
     """The studio window. *apply* wears a theme on the app, *get_layout* / *set_layout* read and change the app's
-    layout switches (mirror, spacing, icons, tool_names), *current* is the theme showing now."""
+    layout switches (mirror, spacing, icons, tool_names), *current* is the theme showing now. *community*: the
+    community.Community the shared themes come from (None: no Community section list); *share*: called with the own
+    theme to share it (the window's share_theme; None: no sharing)."""
 
     def __init__(self, parent, apply: Callable[[ap.Theme], None], get_layout: Callable[[], dict],
-                 set_layout: Callable[[dict], None], current: ap.Theme):
+                 set_layout: Callable[[dict], None], current: ap.Theme, community=None,
+                 share: Callable[[ap.Theme], None] | None = None):
         super().__init__(parent)
         self.setObjectName("ThemeStudio")
         self.setWindowTitle("Theme studio")
@@ -88,6 +94,9 @@ class ThemeStudio(QtWidgets.QDialog):
         self._save_timer.setInterval(SAVE_DELAY_MS)
         self._save_timer.timeout.connect(self.flush)
         self._fields: dict[str, QtWidgets.QWidget] = {}
+        self._community = community
+        self._share = share
+        self._preview: ap.Theme | None = None  # a shared theme showing on the app, not kept yet
 
         root = QtWidgets.QVBoxLayout(self)
         root.setContentsMargins(18, 16, 18, 14)
@@ -124,6 +133,9 @@ class ThemeStudio(QtWidgets.QDialog):
         self._layout_tab = self._layout_page()
         self.tabs.addTab(self._layout_tab, "Layout")
         self.tabs.addTab(self._extras_page(), "Extras")
+        self.community_tab = self._community_page()
+        self.tabs.addTab(self.community_tab, "Community")
+        self.tabs.currentChanged.connect(self._tab_changed)
         right.addWidget(self.tabs, 1)
         self.warning = QtWidgets.QLabel()
         self.warning.setObjectName("ThemeWarning")
@@ -149,6 +161,8 @@ class ThemeStudio(QtWidgets.QDialog):
                 ("delete", "Delete", "Remove this theme from this PC", self._delete),
                 ("export", "Export…", "Save this theme as a .pttheme file to pass it to another PC", self._export),
                 ("import", "Import…", "Add a theme from a .pttheme file", self._import),
+                ("share", "Share this theme…", "Send this theme to the community (Anthony or Aniq looks at it "
+                                               "first)", self._share_current),
                 ("reset", "Reset", "Back to the preset this theme came from", self._reset)):
             buttons.addWidget(self._button(name, text, tip, slot))
         buttons.addStretch(1)
@@ -318,6 +332,138 @@ class ThemeStudio(QtWidgets.QDialog):
         form.addRow(hint)
         return page
 
+    def _community_page(self) -> QtWidgets.QWidget:
+        page = QtWidgets.QWidget()
+        v = QtWidgets.QVBoxLayout(page)
+        v.setContentsMargins(6, 12, 6, 6)
+        v.setSpacing(8)
+        self.community_status = QtWidgets.QLabel("Themes other SketchMapper users shared.")
+        self.community_status.setObjectName("ThemeCommunityStatus")
+        self.community_status.setWordWrap(True)
+        self.community_status.setProperty("muted", True)
+        v.addWidget(self.community_status)
+        self.community_list = QtWidgets.QListWidget()
+        self.community_list.setObjectName("ThemeCommunityList")
+        self.community_list.setViewMode(QtWidgets.QListView.IconMode)
+        self.community_list.setIconSize(QtCore.QSize(96, 96))
+        self.community_list.setGridSize(QtCore.QSize(128, 140))
+        self.community_list.setResizeMode(QtWidgets.QListView.Adjust)
+        self.community_list.setMovement(QtWidgets.QListView.Static)
+        self.community_list.setWordWrap(True)
+        self.community_list.itemClicked.connect(self._community_clicked)
+        v.addWidget(self.community_list, 1)
+        row = QtWidgets.QHBoxLayout()
+        refresh = QtWidgets.QPushButton("Refresh")
+        refresh.setObjectName("ThemeCommunityRefresh")
+        refresh.setAutoDefault(False)
+        refresh.clicked.connect(lambda: self.refresh_community_themes(force=True))
+        row.addWidget(refresh)
+        row.addStretch(1)
+        self.use_btn = QtWidgets.QPushButton("Use this theme")
+        self.use_btn.setObjectName("ThemeCommunityUse")
+        self.use_btn.setToolTip("Keep the theme showing among your own themes")
+        self.use_btn.setAutoDefault(False)
+        self.use_btn.setEnabled(False)
+        self.use_btn.clicked.connect(self._use_preview)
+        row.addWidget(self.use_btn)
+        v.addLayout(row)
+        credit = QtWidgets.QLabel("Shared under CC0: free for any use. Click one to see it on the app; closing "
+                                  "without Use this theme puts yours back.")
+        credit.setWordWrap(True)
+        credit.setProperty("muted", True)
+        v.addWidget(credit)
+        return page
+
+    # ------------------------------------------------------------------ the community's themes
+    def _tab_changed(self, _index) -> None:
+        if self.tabs.currentWidget() is self.community_tab:
+            self.refresh_community_themes()
+
+    def refresh_community_themes(self, force: bool = False) -> None:
+        if self._community is None:
+            self.community_status.setText("Open the Theme studio from the app to see the community's themes.")
+            return
+        self._community.refresh(self._community_themes_listed, force=force)
+
+    def _community_themes_listed(self, entries, status) -> None:
+        c = self._community
+        themes = [e for e in entries if e.kind == "theme" and (status != "offline" or c.downloaded(e))]
+        self.community_list.clear()
+        blank = QtGui.QPixmap(96, 96)
+        blank.fill(th.qcolor(self.current.panel))
+        for e in themes:
+            item = QtWidgets.QListWidgetItem(QtGui.QIcon(blank), f"{e.name}\nby {e.author or '?'}")
+            item.setData(Qt.UserRole, e)
+            item.setToolTip(e.description or e.name)
+            self.community_list.addItem(item)
+            c.thumb(e, lambda png, item=item: self._community_theme_thumb(item, png))
+        n = len(themes)
+        if status == "offline":
+            self.community_status.setText("No internet: " + (f"the {n} shared theme{'s' if n != 1 else ''} you "
+                                                            "looked at before." if n else "nothing to show yet."))
+        else:
+            self.community_status.setText(f"{n} theme{'s' if n != 1 else ''} shared by SketchMapper users."
+                                          if n else "No shared themes yet: Share this theme… to be the first.")
+
+    def _community_theme_thumb(self, item, png) -> None:
+        pm = QtGui.QPixmap()
+        if png is not None and pm.loadFromData(png, "PNG"):
+            try:
+                item.setIcon(QtGui.QIcon(pm))
+            except RuntimeError:  # the list was filled again meanwhile
+                pass
+
+    def _community_clicked(self, item) -> None:
+        entry = item.data(Qt.UserRole) if item is not None else None
+        if entry is None or self._community is None:
+            return
+        self._community.download(entry, lambda preset, status: self._community_theme_got(entry, preset, status))
+
+    def _community_theme_got(self, entry, preset, status) -> None:
+        from .. import preset_use as pu
+        from .. import presets as pr
+
+        if status != "ok" or preset is None:
+            self.community_status.setText({"newer": f"{entry.name}: {pr.NEWER}.",
+                                           "offline": f"{entry.name}: no internet, try again when you are online."
+                                           }.get(status, f"{entry.name} changed on the way, so it was not used."))
+            return
+        try:
+            t = pu.theme_of(preset)
+        except (ap.ThemeFileError, ValueError, KeyError):
+            self.community_status.setText(f"{entry.name} is not a theme this SketchMapper can wear.")
+            return
+        self.flush()
+        self._preview = t
+        self._apply(t)
+        self.use_btn.setEnabled(True)
+        self.community_status.setText(f"Showing {entry.name} by {entry.author or '?'}: Use this theme keeps it; "
+                                      "closing puts yours back.")
+
+    def _use_preview(self) -> None:
+        t = self._preview
+        if t is None:
+            return
+        t = replace(t, name=ap.unique_name(t.name), builtin=False)
+        ap.save_theme(t)
+        self._preview = None
+        self.use_btn.setEnabled(False)
+        self._switch(t, apply=True)
+        self.community_status.setText(f"{t.name} is among your themes now.")
+
+    def _end_preview(self) -> None:
+        """A shared theme was only looked at: wear the theme being edited again."""
+        if self._preview is not None:
+            self._preview = None
+            self.use_btn.setEnabled(False)
+            self._apply(self.current)
+
+    def _share_current(self) -> None:
+        if self._share is None or self.current.builtin or th.is_contrast(self.current):
+            return
+        self.flush()
+        self._share(self.current)
+
     # ------------------------------------------------------------------ showing the theme
     def _refill(self) -> None:
         """Rebuild the list (presets, then own themes) and select the current theme, applying nothing."""
@@ -405,6 +551,7 @@ class ThemeStudio(QtWidgets.QDialog):
         self._buttons["rename"].setEnabled(own)
         self._buttons["delete"].setEnabled(own)
         self._buttons["reset"].setEnabled(own and bool(t.preset))
+        self._buttons["share"].setEnabled(own and not fixed and self._share is not None)
 
     def _sync_layout(self, layout: dict) -> None:
         for name, w in ((n, self.findChild(QtWidgets.QWidget, f"layout_{n}"))
@@ -471,8 +618,10 @@ class ThemeStudio(QtWidgets.QDialog):
 
     def _picked(self, item, _previous=None) -> None:
         t = item.data(Qt.UserRole) if item is not None else None
-        if t is None or t == self.current:
+        if t is None or (t == self.current and self._preview is None):
             return
+        self._preview = None
+        self.use_btn.setEnabled(False)
         self.flush()
         self.current = t
         self._apply(t)
@@ -491,6 +640,8 @@ class ThemeStudio(QtWidgets.QDialog):
         """Put back the theme and layout that were showing when the window opened; remove the copies made since."""
         self._save_timer.stop()
         self._dirty = False
+        self._preview = None
+        self.use_btn.setEnabled(False)
         for name in self._made:
             ap.delete_theme(name)
         self._made.clear()
@@ -592,7 +743,10 @@ class ThemeStudio(QtWidgets.QDialog):
     def showEvent(self, event: QtGui.QShowEvent) -> None:
         super().showEvent(event)
         self._sync_layout(self._get_layout())  # the View menu may have changed it while the studio was closed
+        if self.tabs.currentWidget() is self.community_tab:
+            self.refresh_community_themes()
 
     def hideEvent(self, event: QtGui.QHideEvent) -> None:
+        self._end_preview()  # a shared theme only looked at goes; one used stays
         self.flush()  # Close (and Esc) keep what is showing
         super().hideEvent(event)

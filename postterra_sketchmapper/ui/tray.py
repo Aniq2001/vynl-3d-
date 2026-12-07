@@ -821,7 +821,29 @@ class TrayPanels:
         self.mat_note.setWordWrap(True)
         self.mat_note.setProperty("muted", True)
         lay.addWidget(self.mat_note)
+        self._ambientcg_box(lay)  # Free materials (ambientCG)
         self._map_paint_card(lay)  # Roofs from the map
+
+    def _ambientcg_box(self, lay):
+        """Free materials from ambientCG.com (CC0): search, then a click paints with one at its real size."""
+        from .ambientcg_box import AmbientCGBox
+        from .mappicker import NetworkFetcher
+
+        folder = store.app_data_dir() / "ambientcg"
+        fetcher = NetworkFetcher(self, cache_dir=folder / "web_cache", cache_mb=16)  # downloads are not kept
+        self.acg_box = AmbientCGBox(fetcher, folder, self._use_ambientcg)
+        lay.addWidget(self.acg_box)
+
+    def pick_ambientcg(self, material) -> None:
+        """Paint with ambientCG material *material* (an ambientcg.Material): downloaded once, at its real size."""
+        if getattr(self, "acg_box", None) is None:
+            self.open_panel("materials")
+        self.acg_box.pick(material)
+
+    def _use_ambientcg(self, title, image, size_m):
+        self._set_material(title, image, tuple(size_m))
+        self.set_mode("paint")
+        self.mat_note.setText(f"Painting with {title} ({size_m[0]:g} × {size_m[1]:g} m): click a wall or roof.")
 
     def choose_material(self, name):
         """Use this preset material and switch to the Paint tool, as clicking a material does in SketchUp."""

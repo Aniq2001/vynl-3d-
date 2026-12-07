@@ -717,7 +717,7 @@ def extrude_buildings(buildings) -> BuildingMesh:
                 zmin = float(s.vertices[:, 2].min())
                 ground = np.array([bool(np.all(s.vertices[face[0], 2] - zmin < 0.05)) for face in s.faces])
                 # looking down higher up (under a band pulled out, a balcony, an overhang): the wall's own colour
-                kind = np.where(nz > 0.3, ROOF, np.where((nz < -0.7) & ground, FLOOR, WALL))
+                kind = np.where(s.roof_faces(), ROOF, np.where((nz < -0.7) & ground, FLOOR, WALL))
                 add(v, f, kind[owner], b.id)
             continue
         poly = orient(b.polygon, 1.0)

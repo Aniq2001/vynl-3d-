@@ -96,7 +96,7 @@ def _scene(key: str):
                 v["spacing"] = 2.0  # a few bays on the small block
             s = Solid.from_roof(poly, 0.0, ds.roof_facets(poly, key, v, 4.0))
         V, F, faces = s.triangles()
-        up = np.array([s.normal(f)[2] > 0.3 for f in range(len(s.faces))])[faces]
+        up = s.roof_faces()[faces]
         add(V, F, (205, 92, 60))
         cols[-1][~up] = WALL
     return np.vstack(tris), np.vstack(cols)

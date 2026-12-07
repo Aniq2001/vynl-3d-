@@ -20,6 +20,9 @@ from shapely.geometry.polygon import orient
 WELD = 1e-6  # vertices closer than this are the same vertex (m)
 ON_EDGE = 1e-5  # a vertex this close to another face's edge is inserted into it
 PERPENDICULAR = 1e-3  # |n1 · n2| below this: the faces are at right angles
+ROOF_NZ = 0.3  # a face looking up more than this (about 72° or flatter) is roof
+LEAN_NZ = 0.02  # a steeper face leaning back more than this (about 89°) is roof too when it starts above
+#                the ground and nothing hangs over it: a spire, a steep mansard (see Solid.roof_faces)
 
 
 class FaceError(ValueError):
@@ -480,16 +483,40 @@ class Solid:
         z = self.vertices[:, 2]
         base, top = float(z.min()), float(z.max())
         normals = [self.normal(f) for f in range(len(self.faces))]
-        up = [f for f in range(len(self.faces)) if normals[f][2] > 0.3]
-        down = []  # faces that could hang over one: (face, normal, outer loop's points, its xy box)
-        for g, n in enumerate(normals):
-            if n[2] < -0.3:
-                P = self.vertices[self.faces[g][0]]
-                if P[:, 2].min() > base + 0.05:
-                    down.append((g, n, P, P[:, :2].min(0) - 1e-9, P[:, :2].max(0) + 1e-9))
+        up = [int(f) for f in np.flatnonzero(self.roof_faces(normals))]
+        down = self._overhangs(normals, base)
         open_up = [f for f in up if not self._under_cover(f, down)] or up  # a sill in a wall recess is no roof
         roof_z = [float(self.vertices[i, 2]) for f in open_up for i in self.faces[f][0] if self.vertices[i, 2] > base + 0.05]
         return base, (min(roof_z) if roof_z else top), top
+
+    def roof_faces(self, normals=None) -> np.ndarray:
+        """Which faces are roof (one bool per face): those looking up more than ROOF_NZ, and steeper ones leaning
+        back more than LEAN_NZ that start above the ground and are open to the sky (a spire, a steep mansard).
+        Walls standing on the ground, even leaning in, and the curved sides of a window recess stay walls."""
+        if normals is None:
+            normals = [self.normal(f) for f in range(len(self.faces))]
+        base = float(self.vertices[:, 2].min()) if len(self.vertices) else 0.0
+        out = np.zeros(len(self.faces), bool)
+        down = None
+        for f, n in enumerate(normals):
+            if n[2] > ROOF_NZ:
+                out[f] = True
+            elif n[2] > LEAN_NZ and self.vertices[self.faces[f][0], 2].min() > base + 0.05:
+                if down is None:  # steep faces over it count too: the upper sides of a round window recess
+                    down = self._overhangs(normals, base, LEAN_NZ)
+                out[f] = not self._under_cover(f, down)
+        return out
+
+    def _overhangs(self, normals, base: float, limit: float = ROOF_NZ) -> list:
+        """Faces that could hang over another (looking down more than *limit*, above the ground): (face, normal,
+        outer loop's points, its xy box), for _under_cover."""
+        down = []
+        for g, n in enumerate(normals):
+            if n[2] < -limit:
+                P = self.vertices[self.faces[g][0]]
+                if P[:, 2].min() > base + 0.05:
+                    down.append((g, n, P, P[:, :2].min(0) - 1e-9, P[:, :2].max(0) + 1e-9))
+        return down
 
     def _under_cover(self, f: int, down) -> bool:
         """Whether a face in *down* (see heights) hangs over the middle of upward face *f* (the head of a window or
@@ -683,9 +710,10 @@ class Solid:
         targets = {}
         from shapely.ops import split
 
+        roof = self.roof_faces()
         for f in (range(len(self.faces)) if faces is None else faces):
             n = self.normal(f)
-            if abs(n[2]) > 0.3:
+            if roof[f] or n[2] < -ROOF_NZ:
                 continue  # roofs and floors
             lo, hi = self._z_range(f)
             if not (lo + 1e-4 < z < hi - 1e-4):

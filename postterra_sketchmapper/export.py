@@ -72,7 +72,7 @@ def outline_3d_lines(b, offset=(0, 0, 0)) -> dict:
     s = getattr(b, "solid", None)
     if s is not None:  # shaped: every roof face's outline, the footprint, and every other edge above the ground
         V = s.vertices + np.array([ox, oy, oz])
-        roof_faces = [f for f in range(len(s.faces)) if s.normal(f)[2] > 0.3]
+        roof_faces = [int(f) for f in np.flatnonzero(s.roof_faces())]
         roof = [[tuple(map(float, V[i])) for i in s.faces[f][0]] for f in roof_faces]
         on_roof = {(min(a, c), max(a, c)) for f in roof_faces for loop in s.faces[f]
                    for a, c in zip(loop, loop[1:] + loop[:1])}

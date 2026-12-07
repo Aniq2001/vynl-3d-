@@ -255,7 +255,11 @@ class WarehouseTools:
                 done(pm)
 
         if item.source == "designs":  # drawn by the Designs panel's painter: a few at a time, after the list shows
-            self._wh_draw.append((item.ident, 240 if big else 104, give))
+            job = (item.ident, 240 if big else 104, give)
+            if big:  # the detail picture is the one being looked at: draw it first
+                self._wh_draw.insert(0, job)
+            else:
+                self._wh_draw.append(job)
             if self._wh_draw_timer is None:
                 self._wh_draw_timer = QtCore.QTimer(self, singleShot=True, interval=0, timeout=self._wh_draw_some)
             self._wh_draw_timer.start()

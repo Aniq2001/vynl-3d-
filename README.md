@@ -380,7 +380,7 @@ folds it away. The card widens by itself when a page needs more room (Components
 | **Designs** | the design library: ready buildings, stairs, lifts, pillars, doors, windows, balconies, roofs, wall designs and outdoor things (see *Designs* below) |
 | **Components** | every definition in the model with how many copies; *Place a copy* (glued to faces as it is set), *Select instances*, edit name and settings, *Purge unused* |
 | **Instructor** | how to use the current tool |
-| **Model library** | 3D models saved on this PC (Import, Sample, Open folder) and a link that opens 3D Warehouse in the browser |
+| **3D Warehouse** | ready-made models: a search box with pictures (free Poly Haven models, My warehouse, Downloaded, the Model library folder and Designs); a click puts one on the mouse. *Open 3D Warehouse…*, *SketchUp 3D Warehouse…*, *Save to My warehouse…*, *Bring in a file…*, *Import…*, *Open folder* (see *3D Warehouse* below) |
 | **Materials** | colour and texture swatches, and the two map materials (Satellite photo, Street map); picking one switches to Paint. *Roofs from the map* paints every roof from the map in one click |
 | **Styles** | face style, edges, dark background |
 | **Tags** | the layers list (moved here from the Buildings page; a *Tags (layers)…* button is left there) |
@@ -523,6 +523,36 @@ cancels, and every placement is one undo step.
   (a GLB, SketchUp or SLPK building) or of a textured scan, seen straight on; a facade photo stuck on a wall (a real
   door or window comes back whole and is fitted to the part you paint next); or a design part's own timber, glass or
   metal. Then click a door, window or any part to give it that building's real texture.
+
+## 3D Warehouse (ready-made models)
+
+**File > 3D Warehouse…** (also **View > 3D Warehouse…**, the **3D Warehouse** panel in the tray and **Get models
+(3D Warehouse)…** in the Components panel) opens a window to search ready-made models and put one in your design.
+
+* **Search** with pictures: type *chair*, *tree*, *lamp*, *car*… Every word must match the name, tags or category.
+  On the left pick where models come from:
+  * **Free models (Poly Haven)**: about 500 free CC0 models from [polyhaven.com](https://polyhaven.com)
+    (furniture, plants, props, lights…) with real textures. A model downloads once when you place it (1k
+    textures, checked against Poly Haven's checksums) and then works without the internet. Credit:
+    *Free models from Poly Haven (CC0)*, shown at the bottom of the window and the panel.
+  * **My warehouse**: models you keep yourself. Select something (buildings, models, groups, stickers) and pick
+    **Save to My warehouse…** (File menu, window or panel); it can then be placed in any design.
+  * **Downloaded**: model files brought in by **Bring in a file…** or from SketchUp's 3D Warehouse (below).
+  * **Model library**: model files you put in the Model library folder (**Open folder** in the panel).
+  * **Designs**: the app's own ready buildings, doors, windows, stairs and outdoor things.
+* **Place**: double-click a tile or pick **Place in model**. The model follows the mouse as a box with its name;
+  click the ground, a floor or a roof to stand it there, Ctrl+click to place more, Esc to stop. Each model is a **component** (the Components panel shows it with its source, web page and licence), and
+  each placing is **one undo step**. The details on the right show the size, triangles, author, licence and
+  **Web page**; **Remove from this PC** deletes a downloaded copy.
+* **SketchUp 3D Warehouse ↗** (last place on the left): Trimble's 3D Warehouse has millions of SketchUp models but
+  no way in for other apps, and its downloads need your own Trimble ID. Type a search and pick **Search in my
+  browser**, or **Show it here** to browse it inside the window (when the web view is installed). Pick
+  **Download** on a model's page (SketchUp .skp, Collada .dae, Google Earth .kmz or .zip) and it comes in under
+  **Downloaded**, ready to place: the window watches your Downloads folder for 30 minutes after you open the site
+  (tick **Watch my Downloads folder** to keep watching while the app runs). Downloads made inside the window go
+  straight in.
+* Everything is kept in the app's data folder (`warehouse`): the Poly Haven list (fetched again once a day, or
+  with **Refresh**), pictures, downloaded models, My warehouse and Downloaded files.
 
 ## Preset community (share designs, models, materials and themes)
 
@@ -766,7 +796,11 @@ single faces). Opening an older `.skp` file before the SDK is there opens the sa
   buildings stay upright; a change to one copy reaches the other copies when the edit ends, not during a drag; groups
   don't have tags of their own. *Always face camera* follows the main 3D view; models cast shadows only as face-camera
   copies (up to 20,000 triangles). SketchUp files still come in with their own groups and components flattened.
-* 3D Warehouse is Trimble's online service; the Model library opens it in the browser instead of inside the app.
+* SketchUp's 3D Warehouse is Trimble's online service with no way in for other apps: SketchMapper opens it (in your
+  browser or the window's own view) and takes in what you download; it can't search it by itself. Poly Haven
+  models over 1 million triangles are left out of the list, and a model file over 3 million triangles is refused.
+  A .gltf with separate files must come zipped; .skp files from SketchUp 2020 and older need the SketchUp SDK
+  (or download the model as .dae or .kmz).
 * Compact models simplify imported models only (drawn buildings are already light); the shape limit can stop a
   level short of its share of triangles. A simplified model can't be made detailed again except with Ctrl+Z, so
   **Save compact copy…** is the safe way to make a light version for another PC.

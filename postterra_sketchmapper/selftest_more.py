@@ -1184,19 +1184,11 @@ def check_khubaib_wears_the_theme(win, files):
 
 
 def _leaf_rects(win, bars) -> list:
-    """The visible leaf widgets (the controls) of *bars*, festive overlays aside, in the window's coordinates."""
-    out = []
-    for bar in bars:
-        if not bar.isVisible():
-            continue
-        for w in bar.findChildren(QtWidgets.QWidget):
-            if w.isWindow() or w.property("festive") or not w.isVisible():
-                continue
-            kids = w.findChildren(QtWidgets.QWidget, options=Qt.FindDirectChildrenOnly)
-            if any(not k.isWindow() and k.isVisible() for k in kids):
-                continue
-            out.append(QtCore.QRect(w.mapTo(win, QtCore.QPoint(0, 0)), w.size()))
-    return out
+    """The controls of *bars* (leaf widgets; spin, combo and text boxes whole), festive overlays aside, in the window's
+    coordinates: the rule the festive stage keeps to."""
+    from .ui.festive_stage import control_rects
+
+    return control_rects(bars, win)
 
 
 def check_festive_themes_dress_the_window(win, files):

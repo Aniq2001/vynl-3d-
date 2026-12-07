@@ -68,6 +68,23 @@ def test_jack_o_lanterns_hang_in_free_space_for_halloween(qapp, width):
         assert stage.band().contains(r) and not any(r.intersects(c) for c in _controls(host, (top, *rows)))
 
 
+def test_spin_boxes_combo_boxes_and_text_boxes_count_whole(qapp):
+    """Their arrows, drop-down button and clear button are theirs: the stage keeps clear of all of them."""
+    host, top, rows, view, stage = _window(qapp, 1300)
+    spin, combo, edit = QtWidgets.QSpinBox(), QtWidgets.QComboBox(), QtWidgets.QLineEdit()
+    combo.setEditable(True)
+    edit.setClearButtonEnabled(True)
+    edit.setText("x")
+    for i, w in enumerate((spin, combo, edit)):
+        rows[1].layout().insertWidget(1 + i, w)
+    qapp.processEvents()
+    controls = stage._controls(QtCore.QPoint(0, 0))
+    for w in (spin, combo, edit):
+        whole = QtCore.QRect(w.mapTo(host, QtCore.QPoint(0, 0)), w.size())
+        assert whole in controls, type(w).__name__
+        assert not [c for c in controls if c != whole and whole.contains(c)], type(w).__name__
+
+
 def test_no_free_space_no_lanterns(qapp):
     host, top, rows, view, stage = _window(qapp, 900)
     rows[0].layout().insertWidget(5, QtWidgets.QLineEdit(), 100)  # the row's middle is a field now

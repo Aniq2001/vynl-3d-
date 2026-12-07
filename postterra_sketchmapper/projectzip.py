@@ -1,0 +1,163 @@
+"""Writing and reading a project's textures, stickers, models and component definitions inside a zip: shared by
+project files (Project.save / Project.open) and community presets (content/ in a .ptpreset).
+
+ZipWriter writes each picture and each model's geometry once (copies share them) and gives back the JSON row
+that points at the files; ZipReader turns the rows back into objects. *prefix* puts every file under a folder
+("content/" in a preset). Arrays are read with allow_pickle=False: a file never runs code."""
+from __future__ import annotations
+
+import io
+import zipfile
+
+import numpy as np
+
+from . import compact as compacting
+from .groups import ComponentDef, content_signature
+from .loaders import MeshPart
+from .project import (DEFAULT_LAYER, ModelObject, Sticker, SurfaceTexture, _building_from_row, _building_row,
+                      _free_name, _png_array, _png_bytes)
+
+
+class ZipWriter:
+    """Writes into an open zip (mode "w"). *compact*: a compact project's saving options (compact.py), or None."""
+
+    def __init__(self, z: zipfile.ZipFile, prefix: str = "", compact: dict | None = None):
+        self.z, self.prefix, self.compact = z, str(prefix), compact
+        self._textures = {}  # id(texture) -> file
+        self._stickers = {}  # id(sticker picture) -> file
+        self._geometry = {}  # model parts (by identity) -> (file, part rows)
+        self._images = {}  # id(part picture) -> file
+        self._taken = set()  # model file names written
+
+    def _image_file(self, img) -> tuple:
+        if self.compact:
+            return compacting.image_bytes(img, self.compact)
+        return _png_bytes(img), ".png"
+
+    def texture(self, t: SurfaceTexture) -> dict:
+        if id(t) not in self._textures:
+            data, ext = self._image_file(t.image)
+            fn = f"{self.prefix}images/texture_{len(self._textures)}{ext}"
+            self.z.writestr(fn, data)
+            self._textures[id(t)] = fn
+        return {"file": self._textures[id(t)], "tile_w": t.tile_w, "tile_h": t.tile_h, "name": t.name}
+
+    def sticker(self, st: Sticker) -> dict:
+        if id(st.image) not in self._stickers:
+            self._stickers[id(st.image)] = f"{self.prefix}images/sticker_{len(self._stickers)}.png"
+            self.z.writestr(self._stickers[id(st.image)], _png_bytes(st.image))
+        return {"name": st.name, "file": self._stickers[id(st.image)],
+                "center": np.asarray(st.center, float).tolist(),
+                "normal": np.asarray(st.normal, float).tolist(), "width": st.width, "height": st.height,
+                "rotation": st.rotation, "opacity": st.opacity, "two_sided": st.two_sided, "wrap": st.wrap,
+                "building_id": st.building_id, "model_id": st.model_id, "backdrop": st.backdrop}
+
+    def model(self, m: ModelObject) -> dict:
+        key = tuple(id(p) for p in m.parts)
+        if key not in self._geometry:
+            fn = _free_name(self._taken, f"{self.prefix}models/model_{m.id}", ".npz")
+            arrays, parts = {}, []
+            for i, p in enumerate(m.parts):
+                if self.compact:  # packed points and corners (compact.py), within 0.25 mm
+                    arrays.update(compacting.pack_part(p.vertices, p.faces, p.uv, i))
+                else:
+                    arrays[f"v{i}"] = np.asarray(p.vertices, float)
+                    arrays[f"f{i}"] = np.asarray(p.faces, np.int64)
+                    if p.uv is not None:
+                        arrays[f"uv{i}"] = np.asarray(p.uv, float)
+                img = None
+                if p.image is not None:
+                    if id(p.image) not in self._images:
+                        data, ext = self._image_file(np.asarray(p.image, np.uint8))
+                        self._images[id(p.image)] = _free_name(self._taken, f"{self.prefix}models/model_{m.id}_part{i}",
+                                                               ext)
+                        self.z.writestr(self._images[id(p.image)], data)
+                    img = self._images[id(p.image)]
+                parts.append({"name": p.name, "color": None if p.color is None else list(p.color), "image": img})
+            buf = io.BytesIO()
+            np.savez_compressed(buf, **arrays)
+            self.z.writestr(fn, buf.getvalue())
+            self._geometry[key] = (fn, parts)
+        fn, parts = self._geometry[key]
+        return {"id": m.id, "name": m.name, "layer": m.layer, "source": m.source,
+                "color": None if m.color is None else list(m.color),
+                "matrix": np.asarray(m.matrix, float).tolist(), "file": fn, "parts": parts}
+
+    def definition(self, d: ComponentDef) -> dict:
+        c = d.content
+        return {"name": d.name, "description": d.description, "glue": d.glue, "cut_opening": d.cut_opening,
+                "face_camera": d.face_camera, "shadows_face_sun": d.shadows_face_sun,
+                "attributes": dict(d.attributes),
+                "content": {"top_buildings": list(c.get("top_buildings", [])),
+                            "top_models": list(c.get("top_models", [])),
+                            "buildings": [_building_row(b) for b in c.get("buildings", [])],
+                            "models": [self.model(m) for m in c.get("models", [])],
+                            "stickers": [self.sticker(st) for st in c.get("stickers", [])],
+                            "textures": {str(bid): {k: self.texture(t) for k, t in ov.items()}
+                                         for bid, ov in c.get("textures", {}).items()},
+                            "groups": [dict(r, matrix=np.asarray(r["matrix"], float).tolist())
+                                       for r in c.get("groups", [])]}}
+
+
+class ZipReader:
+    """Reads rows written by ZipWriter back from an open zip. A picture file read once is shared."""
+
+    def __init__(self, z: zipfile.ZipFile):
+        self.z = z
+        self._textures = {}
+        self._stickers = {}
+
+    def texture(self, t: dict) -> SurfaceTexture:
+        if t["file"] not in self._textures:
+            self._textures[t["file"]] = _png_array(self.z.read(t["file"]))
+        return SurfaceTexture(self._textures[t["file"]], t["tile_w"], t["tile_h"], t.get("name", ""))
+
+    def sticker(self, s: dict) -> Sticker:
+        if s["file"] not in self._stickers:
+            self._stickers[s["file"]] = _png_array(self.z.read(s["file"]))
+        return Sticker(name=s["name"], image=self._stickers[s["file"]], center=np.asarray(s["center"]),
+                       normal=np.asarray(s["normal"]), width=s["width"], height=s["height"],
+                       rotation=s["rotation"], opacity=s["opacity"], two_sided=s.get("two_sided", False),
+                       wrap=s.get("wrap", True), building_id=s.get("building_id"), model_id=s.get("model_id"),
+                       backdrop=bool(s.get("backdrop", False)))
+
+    def models(self, rows) -> list:
+        """The models of *rows*; models written from shared parts share them again (within this call)."""
+        arrays, images, models = {}, {}, []
+        for r in rows:
+            fn = r["file"]
+            if fn not in arrays:
+                with np.load(io.BytesIO(self.z.read(fn)), allow_pickle=False) as npz:
+                    data = {k: npz[k] for k in npz.files}
+                parts = []
+                for i, pinfo in enumerate(r.get("parts", [])):
+                    img = pinfo.get("image")
+                    if img and img not in images:
+                        images[img] = _png_array(self.z.read(img))
+                    v, f, uv = compacting.part_arrays(data, i)
+                    parts.append(MeshPart(vertices=v, faces=f, uv=uv, image=images.get(img) if img else None,
+                                          color=None if pinfo.get("color") is None else tuple(pinfo["color"]),
+                                          name=pinfo.get("name", f"part{i}")))
+                arrays[fn] = parts
+            models.append(ModelObject(id=int(r["id"]), name=str(r.get("name", "Model")), parts=list(arrays[fn]),
+                                      matrix=np.asarray(r["matrix"], float), layer=str(r.get("layer", DEFAULT_LAYER)),
+                                      source=str(r.get("source", "")),
+                                      color=None if r.get("color") is None else tuple(r["color"])))
+        return models
+
+    def definition(self, d: dict) -> ComponentDef:
+        c = d.get("content", {})
+        content = {"top_buildings": [int(i) for i in c.get("top_buildings", [])],
+                   "top_models": [int(i) for i in c.get("top_models", [])],
+                   "buildings": [_building_from_row(b) for b in c.get("buildings", [])],
+                   "models": self.models(c.get("models", [])),
+                   "stickers": [self.sticker(st) for st in c.get("stickers", [])],
+                   "textures": {int(bid): {k: self.texture(t) for k, t in ov.items()}
+                                for bid, ov in c.get("textures", {}).items()},
+                   "groups": [dict(r, matrix=np.asarray(r["matrix"], float)) for r in c.get("groups", [])]}
+        return ComponentDef(
+            name=str(d["name"]), description=str(d.get("description", "")), glue=str(d.get("glue", "none")),
+            cut_opening=bool(d.get("cut_opening", False)), face_camera=bool(d.get("face_camera", False)),
+            shadows_face_sun=bool(d.get("shadows_face_sun", True)), content=content,
+            attributes={str(k): str(v) for k, v in dict(d.get("attributes", {})).items()},
+            signature=content_signature(content))

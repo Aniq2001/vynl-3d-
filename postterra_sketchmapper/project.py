@@ -2111,100 +2111,29 @@ class Project(GroupOps):
         }
         if self.compact:
             doc["compact"] = dict(self.compact)
+        from .projectzip import ZipWriter
+
         with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
-            written = {}
-
-            def tex_entry(t: SurfaceTexture):
-                if id(t) not in written:
-                    data, ext = self._image_file(t.image)
-                    fn = f"images/texture_{len(written)}{ext}"
-                    z.writestr(fn, data)
-                    written[id(t)] = fn
-                return {"file": written[id(t)], "tile_w": t.tile_w, "tile_h": t.tile_h, "name": t.name}
-
+            w = ZipWriter(z, compact=self.compact)  # copies share their parts: geometry and images written once
             for k, t in self.textures.items():
-                doc["textures"][k] = tex_entry(t)
+                doc["textures"][k] = w.texture(t)
             for bid, overrides in self.building_textures.items():
-                doc["building_textures"][str(bid)] = {k: tex_entry(t) for k, t in overrides.items()}
-            sticker_files = {}
-
-            def sticker_row(st):
-                if id(st.image) not in sticker_files:
-                    sticker_files[id(st.image)] = f"images/sticker_{len(sticker_files)}.png"
-                    z.writestr(sticker_files[id(st.image)], _png_bytes(st.image))
-                return {"name": st.name, "file": sticker_files[id(st.image)],
-                        "center": np.asarray(st.center, float).tolist(),
-                        "normal": np.asarray(st.normal, float).tolist(), "width": st.width, "height": st.height,
-                        "rotation": st.rotation, "opacity": st.opacity, "two_sided": st.two_sided, "wrap": st.wrap,
-                        "building_id": st.building_id, "model_id": st.model_id, "backdrop": st.backdrop}
-
-            doc["stickers"] = [sticker_row(st) for st in self.stickers]
-            geometry, images = {}, {}  # copies share their parts: geometry and images are written once
-            taken = set()  # model file names written
-
-            def model_row(m):
-                key = tuple(id(p) for p in m.parts)
-                if key not in geometry:
-                    fn = _free_name(taken, f"models/model_{m.id}", ".npz")
-                    arrays, parts = {}, []
-                    for i, p in enumerate(m.parts):
-                        if self.compact:  # packed points and corners (compact.py), within 0.25 mm
-                            arrays.update(compacting.pack_part(p.vertices, p.faces, p.uv, i))
-                        else:
-                            arrays[f"v{i}"] = np.asarray(p.vertices, float)
-                            arrays[f"f{i}"] = np.asarray(p.faces, np.int64)
-                            if p.uv is not None:
-                                arrays[f"uv{i}"] = np.asarray(p.uv, float)
-                        img = None
-                        if p.image is not None:
-                            if id(p.image) not in images:
-                                data, ext = self._image_file(np.asarray(p.image, np.uint8))
-                                images[id(p.image)] = _free_name(taken, f"models/model_{m.id}_part{i}", ext)
-                                z.writestr(images[id(p.image)], data)
-                            img = images[id(p.image)]
-                        parts.append({"name": p.name, "color": None if p.color is None else list(p.color),
-                                      "image": img})
-                    buf = io.BytesIO()
-                    np.savez_compressed(buf, **arrays)
-                    z.writestr(fn, buf.getvalue())
-                    geometry[key] = (fn, parts)
-                fn, parts = geometry[key]
-                return {"id": m.id, "name": m.name, "layer": m.layer, "source": m.source,
-                        "color": None if m.color is None else list(m.color),
-                        "matrix": np.asarray(m.matrix, float).tolist(), "file": fn, "parts": parts}
-
-            doc["models"] = [model_row(m) for m in self.models]
-            for d in self.definitions:
-                c = d.content
-                doc["definitions"].append({
-                    "name": d.name, "description": d.description, "glue": d.glue, "cut_opening": d.cut_opening,
-                    "face_camera": d.face_camera, "shadows_face_sun": d.shadows_face_sun,
-                    "attributes": dict(d.attributes),
-                    "content": {"top_buildings": list(c.get("top_buildings", [])),
-                                "top_models": list(c.get("top_models", [])),
-                                "buildings": [_building_row(b) for b in c.get("buildings", [])],
-                                "models": [model_row(m) for m in c.get("models", [])],
-                                "stickers": [sticker_row(st) for st in c.get("stickers", [])],
-                                "textures": {str(bid): {k: tex_entry(t) for k, t in ov.items()}
-                                             for bid, ov in c.get("textures", {}).items()},
-                                "groups": [dict(r, matrix=np.asarray(r["matrix"], float).tolist())
-                                           for r in c.get("groups", [])]}})
+                doc["building_textures"][str(bid)] = {k: w.texture(t) for k, t in overrides.items()}
+            doc["stickers"] = [w.sticker(st) for st in self.stickers]
+            doc["models"] = [w.model(m) for m in self.models]
+            doc["definitions"] = [w.definition(d) for d in self.definitions]
             z.writestr("project.json", json.dumps(doc, indent=1))
-
-    def _image_file(self, img) -> tuple:
-        """A texture picture for the project file: (bytes, extension). In a compact project it goes through
-        compact.image_bytes (locked textures: every pixel as it was)."""
-        if self.compact:
-            return compacting.image_bytes(img, self.compact)
-        return _png_bytes(img), ".png"
 
     @classmethod
     def open(cls, path):
         """Open a project: version 3 (.ptsm) or an older .vynl file. In an old file whose source was a 3D model
         file, that file comes in as a model where it was; a point cloud source is left out (the buildings stay)."""
+        from .projectzip import ZipReader
+
         prj = cls()
         with zipfile.ZipFile(path) as z:
             doc = json.loads(z.read("project.json"))
+            reader = ZipReader(z)
             version = int(doc.get("version", 1))
             src = doc.get("source")
             src_ok = bool(src) and Path(src).exists()
@@ -2233,22 +2162,15 @@ class Project(GroupOps):
             built = doc.get("built_3d") or (version < 3 and bool(src) and legacy_model is None and bool(prj.buildings))
             prj.building_mesh = extrude_buildings(prj.buildings) if built else None
 
-            loaded = {}
-
-            def tex_from(t):
-                if t["file"] not in loaded:
-                    loaded[t["file"]] = _png_array(z.read(t["file"]))
-                return SurfaceTexture(loaded[t["file"]], t["tile_w"], t["tile_h"], t.get("name", ""))
-
             for k, t in doc.get("textures", {}).items():
-                prj.textures[k] = tex_from(t)
+                prj.textures[k] = reader.texture(t)
             for bid, overrides in doc.get("building_textures", {}).items():
-                prj.building_textures[int(bid)] = {k: tex_from(t) for k, t in overrides.items()}
+                prj.building_textures[int(bid)] = {k: reader.texture(t) for k, t in overrides.items()}
 
             prj.layers = [Layer(str(lay["name"]), tuple(lay.get("color", (120, 120, 120))),
                                 bool(lay.get("visible", True)), bool(lay.get("locked", False)))
                           for lay in doc.get("layers", [])]
-            prj.models = prj._models_from(z, doc.get("models", []))
+            prj.models = reader.models(doc.get("models", []))
             if legacy_model is not None:
                 prj._add_legacy_model(legacy_model, doc.get("up_axis", "auto"))
             prj._tidy_layers(doc.get("current_layer", DEFAULT_LAYER))
@@ -2257,69 +2179,19 @@ class Project(GroupOps):
             prj.scenes = [{"name": str(s["name"]), "camera": _plain(s.get("camera", {}))}
                           for s in doc.get("scenes", [])]
 
-            sticker_images = {}
-
-            def sticker_from(s):
-                if s["file"] not in sticker_images:
-                    sticker_images[s["file"]] = _png_array(z.read(s["file"]))
-                return Sticker(name=s["name"], image=sticker_images[s["file"]], center=np.asarray(s["center"]),
-                               normal=np.asarray(s["normal"]), width=s["width"], height=s["height"],
-                               rotation=s["rotation"], opacity=s["opacity"], two_sided=s.get("two_sided", False),
-                               wrap=s.get("wrap", True), building_id=s.get("building_id"), model_id=s.get("model_id"),
-                               backdrop=bool(s.get("backdrop", False)))
-
             prj.groups = [Group.from_dict(g) for g in doc.get("groups", [])]
-            for d in doc.get("definitions", []):
-                c = d.get("content", {})
-                content = {"top_buildings": [int(i) for i in c.get("top_buildings", [])],
-                           "top_models": [int(i) for i in c.get("top_models", [])],
-                           "buildings": [_building_from_row(b) for b in c.get("buildings", [])],
-                           "models": prj._models_from(z, c.get("models", [])),
-                           "stickers": [sticker_from(st) for st in c.get("stickers", [])],
-                           "textures": {int(bid): {k: tex_from(t) for k, t in ov.items()}
-                                        for bid, ov in c.get("textures", {}).items()},
-                           "groups": [dict(r, matrix=np.asarray(r["matrix"], float)) for r in c.get("groups", [])]}
-                prj.definitions.append(ComponentDef(
-                    name=str(d["name"]), description=str(d.get("description", "")), glue=str(d.get("glue", "none")),
-                    cut_opening=bool(d.get("cut_opening", False)), face_camera=bool(d.get("face_camera", False)),
-                    shadows_face_sun=bool(d.get("shadows_face_sun", True)), content=content,
-                    attributes={str(k): str(v) for k, v in dict(d.get("attributes", {})).items()},
-                    signature=content_signature(content)))
+            prj.definitions = [reader.definition(d) for d in doc.get("definitions", [])]
             prj._tidy_groups()
             if prj.building_mesh is not None and prj.groups:
                 prj.building_mesh = prj._building_mesh_now()
 
             for s in doc.get("stickers", []):
-                st = sticker_from(s)
+                st = reader.sticker(s)
                 if legacy_model is not None and st.building_id is None and st.model_id is None:
                     st.model_id = prj._model_at(st.center)
                 prj.stickers.append(st)
         prj._refresh_stickers()
         return prj
-
-    @staticmethod
-    def _models_from(z: zipfile.ZipFile, rows) -> list:
-        arrays, images, models = {}, {}, []
-        for r in rows:
-            fn = r["file"]
-            if fn not in arrays:
-                with np.load(io.BytesIO(z.read(fn))) as npz:
-                    data = {k: npz[k] for k in npz.files}
-                parts = []
-                for i, pinfo in enumerate(r.get("parts", [])):
-                    img = pinfo.get("image")
-                    if img and img not in images:
-                        images[img] = _png_array(z.read(img))
-                    v, f, uv = compacting.part_arrays(data, i)
-                    parts.append(MeshPart(vertices=v, faces=f, uv=uv, image=images.get(img) if img else None,
-                                          color=None if pinfo.get("color") is None else tuple(pinfo["color"]),
-                                          name=pinfo.get("name", f"part{i}")))
-                arrays[fn] = parts
-            models.append(ModelObject(id=int(r["id"]), name=str(r.get("name", "Model")), parts=list(arrays[fn]),
-                                      matrix=np.asarray(r["matrix"], float), layer=str(r.get("layer", DEFAULT_LAYER)),
-                                      source=str(r.get("source", "")),
-                                      color=None if r.get("color") is None else tuple(r["color"])))
-        return models
 
     def _add_legacy_model(self, path, up_axis: str):
         """An old project's mesh file, as a model with its original (file) coordinates so stickers line up."""

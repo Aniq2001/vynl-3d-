@@ -3,9 +3,11 @@ its wall is refused at once (no slow search), pointed arches keep the asked size
 spire snaps to a tower's middle, a flying buttress arm is never paper-thin, and a spire roof keeps its tower's eaves."""
 import time
 
+import numpy as np
 import pytest
 from shapely.geometry import Polygon
 
+from postterra_sketchmapper import design_materials as dm
 from postterra_sketchmapper import designs as ds
 from postterra_sketchmapper.project import Project
 
@@ -20,7 +22,8 @@ def _block(w=12.0, d=8.0, h=9.0):
 # ------------------------------------------------------------------ too big for the wall
 def test_a_window_too_big_for_its_wall_is_refused_at_once():
     prj, bid = _block(w=30.0, d=8.0, h=2.5)
-    t = time.perf_counter()
+    ds.opening_place(prj, "window_round", bid, (5.0, 0.0, 1.25), (0.0, -1.0, 0.0), {"width": 1.0, "height": 1.0})
+    t = time.perf_counter()  # (after one that fits: the first solid built imports scipy.spatial, ~0.3 s)
     with pytest.raises(ValueError, match="no room"):
         ds.opening_place(prj, "window_round", bid, (15.0, 0.0, 1.25), (0.0, -1.0, 0.0), {"width": 2.5, "height": 2.5})
     assert time.perf_counter() - t < 0.1
@@ -31,3 +34,35 @@ def test_the_slide_search_has_a_budget(monkeypatch):
     monkeypatch.setattr(ds, "SLIDE_BUDGET", 10, raising=False)
     with pytest.raises(ValueError, match="no room"):  # this one slides in from the corner when the budget is normal
         ds.place_in_wall(prj, "window_casement", bid, (3.9, 0.0, 2.8), (0.0, -1.0, 0.0))
+
+
+# ------------------------------------------------------------------ the pointed arch, stained glass, the lancet
+@pytest.mark.parametrize("w,h,k", [(0.7, 2.8, 1.5), (1.4, 2.9, 1.0), (1.2, 2.8, 1.0), (0.3, 8.0, 1.5),
+                                   (2.0, 0.8, 1.5), (4.0, 1.6, 1.0), (3.0, 2.0, 1.0)])
+def test_a_pointed_arch_has_the_asked_size_and_one_point(w, h, k):
+    ring, spring, rise = ds._pointed_ring(w, h, k)
+    assert ring[:, 0].min() == pytest.approx(-w / 2) and ring[:, 0].max() == pytest.approx(w / 2)
+    assert ring[:, 1].min() == pytest.approx(0.0) and ring[:, 1].max() == pytest.approx(h)
+    top = np.flatnonzero(np.isclose(ring[:, 1], h))
+    assert len(top) == 1 and ring[top[0], 0] == pytest.approx(0.0, abs=1e-9)
+    assert np.allclose(np.sort(ring[:, 0]), np.sort(-ring[:, 0]))  # symmetric
+    assert Polygon(ring).is_valid and Polygon(ring).exterior.is_ccw and spring >= 0.05 - 1e-9
+    assert spring + rise == pytest.approx(h)
+
+
+def test_a_lancet_has_stained_glass_lead_bars_and_a_stone_surround():
+    parts = ds.build("window_lancet")
+    words = {ds.part_word("Lancet window", p): tuple(p.color) for p in parts}
+    assert words["glass"] == ds.STAINED_GLASS and words["lead"] == ds.LEAD
+    assert words["frame"] == ds.STONE and words["sill"] == ds.STONE
+    assert ds.opening_outline("window_lancet", 0.7, 2.8)[:, 1].max() == pytest.approx(2.8)
+
+
+def test_stained_glass_is_mostly_blue_pieces_between_lead_lines():
+    img, name, _tile = dm.material("stained", ds.STAINED_GLASS)
+    px = img.reshape(-1, 3).astype(float)
+    assert name == "Stained glass" and img.shape[2] == 3
+    assert abs(px.mean() - np.mean(ds.STAINED_GLASS)) < 25
+    assert px[:, 2].mean() > px[:, 0].mean() and px[:, 2].mean() > px[:, 1].mean()  # mostly blue
+    assert ((px[:, 0] > 120) & (px[:, 2] < 90)).mean() > 0.04  # ruby and gold pieces
+    assert (px.max(axis=1) < 50).mean() > 0.05  # lead lines

@@ -12,6 +12,7 @@ counter-clockwise outlines with no repeated last point:
 from __future__ import annotations
 
 import math
+from dataclasses import dataclass, field
 
 import numpy as np
 import shapely
@@ -164,3 +165,169 @@ def free_outline(points) -> np.ndarray:
     if poly is None or max(poly.bounds[2] - poly.bounds[0], poly.bounds[3] - poly.bounds[1]) < SMALLEST:
         raise _tiny()
     return _ccw(poly.exterior.coords)
+
+
+# =========================================================================== cutting a shape into a solid
+@dataclass
+class CutPlan:
+    """A shape ready to cut into face *face* of a solid (plan_cut): its outline in the face's own axes (cut to the
+    face, the sill kept), what lies behind it, and whether a hole right through is allowed."""
+    face: int
+    outline: np.ndarray  # (N, 2) counter-clockwise in the face's axes (origin o, axes u, v)
+    o: np.ndarray
+    u: np.ndarray
+    v: np.ndarray
+    n: np.ndarray  # the face's outward normal
+    kind: str  # "wall" or "roof": what the face is, so what the cut's own faces look like
+    inside: bool  # WALL_LEFT of the face left all round the shape
+    thickness: float | None  # how far the solid goes behind the shape (along -n)
+    back: int | None  # the face behind, when the whole shape lands on it
+    through_reason: str | None  # None: a hole through is allowed; else why not
+    max_depth: float  # the deepest push in (thickness - WALL_LEFT)
+    _far: np.ndarray = field(default=None, repr=False)
+
+    def points3d(self) -> np.ndarray:
+        return self.o + self.outline[:, :1] * self.u + self.outline[:, 1:2] * self.v
+
+    def middle3d(self) -> np.ndarray:
+        q = Polygon(self.outline).representative_point()
+        return self.o + q.x * self.u + q.y * self.v
+
+    def far_ends(self) -> np.ndarray:
+        """How far behind each outline point the back face is (a hole through ends there)."""
+        return self._far
+
+
+def _ray_hits(origins, direction, V, F) -> np.ndarray:
+    """For each origin, the distance along *direction* to the nearest triangle of (V, F) (inf when none)."""
+    origins = np.asarray(origins, float)
+    if not len(F):
+        return np.full(len(origins), np.inf)
+    T = np.asarray(V, float)[np.asarray(F, np.int64)]
+    e1, e2 = T[:, 1] - T[:, 0], T[:, 2] - T[:, 0]
+    d = np.asarray(direction, float)
+    p = np.cross(d, e2)
+    det = np.einsum("ij,ij->i", e1, p)
+    ok = np.abs(det) > 1e-12
+    T0, e1, e2, p, det = T[ok, 0], e1[ok], e2[ok], p[ok], det[ok]
+    out = np.full(len(origins), np.inf)
+    for i, o in enumerate(origins):
+        s = o - T0
+        a = np.einsum("ij,ij->i", s, p) / det
+        q = np.cross(s, e1)
+        b = (q @ d) / det
+        t = np.einsum("ij,ij->i", e2, q) / det
+        hit = (a >= -1e-9) & (b >= -1e-9) & (a + b <= 1 + 1e-9) & (t > 1e-7)
+        if hit.any():
+            out[i] = float(t[hit].min())
+    return out
+
+
+def plan_cut(s, f: int, outline3d, tris=None) -> CutPlan:
+    """Get a shape (3D points on face *f*) ready to cut: cut to the face; on a wall standing on the building's foot,
+    kept SILL above it; and, behind it, how thick the solid is and whether a hole right through can be made.
+    *tris*: the solid's triangles (V, F), when the caller has them already."""
+    poly, o, u, v = s.polygon2d(f)
+    n = s.normal(f)
+    q = np.asarray(outline3d, float) - o
+    shape = shapely.make_valid(Polygon(np.column_stack([q @ u, q @ v])))
+    wall = abs(float(n[2])) < 0.3
+    base = float(s.vertices[:, 2].min())
+    face_low = float(s.vertices[[i for loop in s.faces[f] for i in loop], 2].min())
+    if wall and face_low - base < 1e-3 and v[2] > 1e-6:  # a door down to the floor: keep a sill
+        y = (base + SILL - o[2]) / v[2]
+        x0, _y0, x1, y1 = shape.bounds
+        shape = shape.intersection(shapely.box(x0 - 1.0, y, x1 + 1.0, max(y1, y) + 1.0))
+    shape = _largest(shape.intersection(poly.buffer(0) if not poly.is_valid else poly))
+    if shape is None or max(shape.bounds[2] - shape.bounds[0], shape.bounds[3] - shape.bounds[1]) < SMALLEST:
+        raise FaceError("Draw the shape on the face.")
+    outline = _ccw(shape.exterior.coords)
+    kind = "roof" if s.roof_faces()[f] else "wall"
+    inside = bool(poly.buffer(-WALL_LEFT + 1e-7).covers(Polygon(outline)))
+    plan = CutPlan(f, outline, o, u, v, n, kind, inside, None, None, None, math.inf)
+    pts = plan.points3d()
+    V, F = (s.triangles()[:2] if tris is None else tris)
+    V = np.asarray(V, float)
+    F = np.asarray(F, np.int64)
+    if len(F):  # leave out the triangles in the front face's own plane
+        on_front = np.all(np.abs((V[F] - o) @ n) < 1e-6, axis=1)
+        F = F[~on_front]
+    rays = np.vstack([pts, plan.middle3d()[None]])
+    far = _ray_hits(rays, -n, V, F)
+    plan._far = far[:-1]
+    if np.all(np.isfinite(far)):
+        plan.thickness = float(far.min())
+        plan.max_depth = max(0.0, plan.thickness - WALL_LEFT)
+        hits = rays - far[:, None] * n
+        g = s.face_at(hits[-1], tol=1e-3)
+        if g is not None:
+            gp, go, gu, gv = s.polygon2d(g)
+            gn = s.normal(g)
+            on_plane = np.all(np.abs((hits - go) @ gn) < 1e-4)
+            hq = hits[:-1] - go
+            hole = Polygon(np.column_stack([hq @ gu, hq @ gv]))
+            if on_plane and hole.is_valid and gp.buffer(-WALL_LEFT + 1e-7).covers(hole):
+                plan.back = int(g)
+    if not wall or kind != "wall":
+        plan.through_reason = "A hole through goes through a wall, not a roof or floor"
+    elif not inside:
+        plan.through_reason = "Leave 2 cm of wall round a hole through"
+    elif plan.back is None:
+        plan.through_reason = "The back isn't one flat wall behind the shape"
+    return plan
+
+
+def _through(s, plan: CutPlan):
+    """*s* with a hole along the plan's shape from its face right through to the face behind."""
+    from .solid import Solid
+
+    f, g = plan.face, plan.back
+    poly, o, u, v = s.polygon2d(f)
+    shape = Polygon(plan.outline)
+    front = plan.points3d()
+    gp, go, gu, gv = s.polygon2d(g)
+    gn = s.normal(g)
+    t = ((front - go) @ gn) / float(plan.n @ gn)  # along -n to the back face's plane
+    back = front - t[:, None] * plan.n
+    bq = back - go
+    hole = Polygon(np.column_stack([bq @ gu, bq @ gv]))
+    rest_front = _polygons(poly.difference(shape))
+    rest_back = _polygons(gp.difference(hole))
+    if not rest_front or not rest_back:
+        raise FaceError("Leave 2 cm of wall round a hole through")
+    opened = s._replace_faces({f: rest_front, g: rest_back})
+    k = len(opened.vertices)
+    m = len(front)
+    V = np.vstack([opened.vertices, front, back])
+    sides = [[[k + i, k + (i + 1) % m, k + m + (i + 1) % m, k + m + i]] for i in range(m)]
+    out = Solid._cleaned(V, opened.faces + sides)
+    if not out.is_closed():
+        raise FaceError("The hole couldn't be made there: try a smaller shape.")
+    return out, float(t.max())
+
+
+def cut(s, plan: CutPlan, depth: float, through: bool = False):
+    """*s* with the planned shape pushed in (*depth* < 0, at most plan.max_depth), pulled out (> 0), opened right
+    through (*through*), or only drawn as a face of its own (depth 0). Returns a new Solid whose cut zones (see
+    solid.CutZone) end with this cut, so the cut's faces keep the look of the face it was cut from."""
+    from .solid import CutZone
+
+    before = tuple(s.zones or ())
+    if through:
+        if plan.through_reason is not None:
+            raise FaceError(plan.through_reason)
+        out, thick = _through(s, plan)
+        return out.with_zones(before + (CutZone(plan.points3d(), plan.n.copy(), -thick, True, plan.kind),))
+    depth = float(depth)
+    drawn = s.draw_on_face(plan.face, plan.points3d())
+    if abs(depth) < 1e-9:
+        return drawn if s.zones is None else drawn.with_zones(before)
+    if depth < 0:
+        depth = max(depth, -plan.max_depth)
+        if depth > -1e-6:
+            raise FaceError("There's no room behind that face to push into.")
+    g = drawn.face_at(plan.middle3d(), plan.n, tol=0.01)
+    if g is None:
+        raise FaceError("The shape could not be drawn on that face.")
+    out = drawn.push_pull(g, depth)
+    return out.with_zones(before + (CutZone(plan.points3d(), plan.n.copy(), depth, False, plan.kind),))

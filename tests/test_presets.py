@@ -252,3 +252,12 @@ def test_write_refuses_a_bad_preset():
     meta["licence"] = "All rights reserved"
     with pytest.raises(pr.PresetError, match="CC0"):
         pr.write_preset(meta, files, CAT)
+
+
+def test_rejects_too_many_model_parts_by_name():
+    meta, files = _component()
+    many = {}
+    for i in range(pr.MAX_MODEL_PARTS + 1):
+        many[f"v{i}"], many[f"f{i}"] = TETRA_V, TETRA_F[:1]
+    files["content/models/model_1.npz"] = _npz(**many)
+    _refused(_raw(meta, files), r"too many parts \(limit 2,000\)")

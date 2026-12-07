@@ -1,5 +1,6 @@
-// The launcher's icon and version (tools/build_package.py passes VER_DOTS and VER_COMMAS).
+// The launcher's icon and version (tools/build_package.py writes version.h).
 #include <winver.h>
+#include "version.h"
 
 1 ICON "app.ico"
 

@@ -40,3 +40,6 @@ rust/target/
 community_service/relay/node_modules/
 community_service/relay/.wrangler/
 community_service/relay/.dev.vars
+
+# tools/build_package.py: the packaged app, its zip and setup
+dist/

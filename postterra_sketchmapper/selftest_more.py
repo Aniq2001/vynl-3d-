@@ -1115,6 +1115,16 @@ def check_khubaib_wears_the_theme(win, files):
     try:
         win.apply_ui_theme(ap.preset("light"))
         win.new_scene()
+        calls = [0]  # nobody to dress: a new outfit redraws no models
+        real = win.render_model
+        win.render_model = lambda *a, **k: (calls.__setitem__(0, calls[0] + 1), real(*a, **k))[1]
+        try:
+            for pid in ap.FESTIVE_ORDER:
+                win.apply_ui_theme(ap.preset(pid))
+        finally:
+            del win.render_model
+        assert calls[0] == 0, f"with no Khubaib in the design the outfits redrew the models {calls[0]} times"
+        win.apply_ui_theme(ap.preset("light"))
         _g, m = kb.add_figure(win.project, (0.0, 0.0, 0.0), undo=False)
         win.render_model()
         undo = len(win.project._undo)
@@ -1128,6 +1138,41 @@ def check_khubaib_wears_the_theme(win, files):
             assert len(win.project._undo) == undo, f"{pid}: dressing him made an undo step"
             head = kb.head_point(m, win._outfit())[2]
             assert abs(head - (kb.full_height(pid) + 0.12)) < 1e-6, (pid, head)
+
+        # what the view adds round him follows the costume (Gawai's headdress is the tallest): the selection box, the
+        # Hidden line edges, the faded copy while another group is open, his shadow
+        def top_of(name) -> float:
+            actors = [a for n, a in win.plotter.actors.items() if n == name or (name == "faded" and n.startswith(name))]
+            assert actors, f"no {name} drawn"
+            return max(a.GetBounds()[5] for a in actors)
+
+        def shadow_size() -> float:
+            b = win.plotter.actors["shadows"].GetBounds()
+            return float(np.hypot(b[1] - b[0], b[3] - b[2]))
+
+        tall = kb.full_height("gawai")
+        win.sun_on.setChecked(True)
+        win.sun_time.setValue(9 * 4)  # a low morning sun: long shadows
+        _settle(50)
+        polo_shadow = shadow_size()
+        win.apply_ui_theme(ap.preset("gawai"))
+        _settle(50)
+        try:
+            assert shadow_size() > polo_shadow * 1.04, ("his shadow is still the polo's", shadow_size(), polo_shadow)
+            win._set_selection(set(), {m.id})
+            assert abs(top_of("model_highlight") - (tall + 0.05)) < 0.02, ("selection box", top_of("model_highlight"))
+            win._set_selection(set(), set())
+            win.set_face_style("hidden")
+            assert abs(top_of("style_edges") - tall) < 0.02, ("Hidden line edges", top_of("style_edges"))
+            win.set_face_style("textured")
+            g2, _m2 = kb.add_figure(win.project, (6.0, 0.0, 0.0), undo=False)
+            win.render_model()
+            assert win.open_group(g2.id)
+            assert abs(top_of("faded") - tall) < 0.02, ("the faded copy", top_of("faded"))
+            win.close_group()
+        finally:
+            win.set_face_style("textured")
+            win.sun_on.setChecked(False)
         win.apply_ui_theme(ap.preset("light"))
         seen = next(o for o in win.model_objs if o.model_id == m.id)
         assert seen.image is kb.picture(), "back on Light he still wears the costume"

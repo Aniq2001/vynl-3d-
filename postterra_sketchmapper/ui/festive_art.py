@@ -42,7 +42,7 @@ def _fill(p: QtGui.QPainter, shape, brush) -> None:
     elif isinstance(shape, QtGui.QPolygonF):
         p.drawPolygon(shape)
     else:
-        p.drawEllipse(shape)
+        p.drawRect(shape)
 
 
 def _line(p: QtGui.QPainter, a, b, colour: str, width: float) -> None:
@@ -61,8 +61,16 @@ def _star(cx: float, cy: float, r: float, inner: float = 0.45) -> QtGui.QPolygon
     return QtGui.QPolygonF(pts)
 
 
-def _ellipse(cx: float, cy: float, rx: float, ry: float) -> QtCore.QRectF:
-    return QtCore.QRectF(cx - rx, cy - ry, 2 * rx, 2 * ry)
+def _ellipse(cx: float, cy: float, rx: float, ry: float) -> QtGui.QPainterPath:
+    path = QtGui.QPainterPath()
+    path.addEllipse(QtCore.QRectF(cx - rx, cy - ry, 2 * rx, 2 * ry))
+    return path
+
+
+def _rounded(x: float, y: float, w: float, h: float, r: float) -> QtGui.QPainterPath:
+    path = QtGui.QPainterPath()
+    path.addRoundedRect(QtCore.QRectF(x, y, w, h), r, r)
+    return path
 
 
 def _swing(p: QtGui.QPainter, px: float, py: float, degrees: float) -> None:
@@ -75,7 +83,7 @@ def _swing(p: QtGui.QPainter, px: float, py: float, degrees: float) -> None:
 def _lantern(p, t):
     _swing(p, 15, 0, 4.5 * math.sin(2 * math.pi * t / 2.6))
     _line(p, P(15, 0), P(15, 7), "#7a4a1e", 1.0)
-    _fill(p, QtCore.QRectF(9.5, 6, 11, 4), _shade(9.5, 6, 20.5, 10, GOLD))
+    _fill(p, _rounded(9.5, 6, 11, 4, 1.6), _shade(9.5, 6, 20.5, 10, GOLD))
     body = QtGui.QPainterPath()
     body.addRoundedRect(QtCore.QRectF(5, 8.5, 20, 27), 9.5, 12)
     _fill(p, body, _shade(5, 8.5, 25, 35.5, RED))
@@ -86,7 +94,7 @@ def _lantern(p, t):
         p.setBrush(QtCore.Qt.NoBrush)
         p.drawPath(rib)
     _fill(p, _ellipse(15, 22, 3.2, 3.2), _shade(12, 19, 18, 25, GOLD))
-    _fill(p, QtCore.QRectF(9.5, 34.5, 11, 4), _shade(9.5, 34.5, 20.5, 38.5, GOLD))
+    _fill(p, _rounded(9.5, 34.5, 11, 4, 1.6), _shade(9.5, 34.5, 20.5, 38.5, GOLD))
     _swing(p, 15, 38.5, 3.0 * math.sin(2 * math.pi * t / 2.6 - 0.6))  # the tassel lags a little
     _fill(p, _ellipse(15, 40, 1.6, 1.6), GOLD)
     for dx in (-1.6, -0.5, 0.5, 1.6):
@@ -113,11 +121,8 @@ def _ketupat(p, t):
 
 
 def _moon_star(p, t):
-    moon = QtGui.QPainterPath()
-    moon.addEllipse(_ellipse(11, 11, 10, 10))
-    bite = QtGui.QPainterPath()
-    bite.addEllipse(_ellipse(15.5, 8.5, 8, 8))
-    _fill(p, moon.subtracted(bite), _shade(1, 1, 21, 21, "#e8b830"))
+    moon = _ellipse(11, 11, 10, 10).subtracted(_ellipse(15.5, 8.5, 8, 8))
+    _fill(p, moon, _shade(1, 1, 21, 21, "#e8b830"))
     _fill(p, _star(24, 8, 5.2), _shade(19, 3, 29, 13, "#f2c94c"))
 
 
@@ -198,10 +203,10 @@ def _pelita(p, t):
     glow.setColorAt(0.0, QtGui.QColor(255, 196, 70, int(120 * flick)))
     glow.setColorAt(1.0, QtGui.QColor(255, 196, 70, 0))
     _fill(p, _ellipse(6, 5.2, 5.0, 5.0), QtGui.QBrush(glow))
-    _fill(p, QtCore.QRectF(4, 9.5, 4, 12.5), _shade(4, 9.5, 8, 22, "#b9a24a"))
+    _fill(p, _rounded(4, 9.5, 4, 12.5, 1.0), _shade(4, 9.5, 8, 22, "#b9a24a"))
     for y in (13.5, 18):  # bamboo nodes
         _fill(p, QtCore.QRectF(3.7, y, 4.6, 1.0), "#8a7430")
-    _fill(p, QtCore.QRectF(3.4, 7.6, 5.2, 2.2), _shade(3.4, 7.6, 8.6, 9.8, "#8d8f94"))
+    _fill(p, _rounded(3.4, 7.6, 5.2, 2.2, 0.8), _shade(3.4, 7.6, 8.6, 9.8, "#8d8f94"))
     h = 6.2 * flick
     flame = QtGui.QPainterPath(P(6, 7.8))
     flame.cubicTo(P(3.6, 7.6), P(4.4, 7.8 - h * 0.55), P(6 + lean, 7.8 - h))
@@ -240,7 +245,7 @@ def _tajau(p, t):
     jar.cubicTo(P(0.4, 10.5), P(1.5, 5.4), P(8.4, 4.2))
     jar.closeSubpath()
     _fill(p, jar, _shade(1, 1, 21, 22, "#7a4a28"))
-    _fill(p, QtCore.QRectF(7.4, 0.4, 7.2, 1.8), _shade(7.4, 0.4, 14.6, 2.2, "#8f5a32"))
+    _fill(p, _rounded(7.4, 0.4, 7.2, 1.8, 0.8), _shade(7.4, 0.4, 14.6, 2.2, "#8f5a32"))
     p.save()
     p.setClipPath(jar, QtCore.Qt.IntersectClip)
     _fill(p, QtCore.QRectF(0, 7.6, 22, 2.0), _shade(0, 7.6, 22, 9.6, GOLD))
@@ -259,7 +264,7 @@ def _jack(p, t):
         p.setPen(QtGui.QPen(QtGui.QColor("#c85f12"), 0.8))
         p.setBrush(QtCore.Qt.NoBrush)
         p.drawPath(crease)
-    _fill(p, QtCore.QRectF(10, 0.6, 2.2, 4.4), _shade(10, 0.6, 12.2, 5, "#5d6b2a"))
+    _fill(p, _rounded(10, 0.6, 2.2, 4.4, 0.9), _shade(10, 0.6, 12.2, 5, "#5d6b2a"))
     lit = QtGui.QColor("#ffb52e")
     hot = QtGui.QColor("#ffe27a")
     face = QtGui.QColor(int(lit.red() + (hot.red() - lit.red()) * flick),
@@ -338,6 +343,8 @@ def picture(kind: str, size: QtCore.QSize, dpr: float, t: float = 0.0) -> QtGui.
     img.fill(0)
     img.setDevicePixelRatio(dpr)
     p = QtGui.QPainter(img)
-    paint(p, kind, QtCore.QRectF(0, 0, size.width(), size.height()), t)
-    p.end()
+    try:
+        paint(p, kind, QtCore.QRectF(0, 0, size.width(), size.height()), t)
+    finally:
+        p.end()
     return img

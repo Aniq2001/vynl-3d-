@@ -161,3 +161,19 @@ def test_the_spire_snaps_to_the_middle_of_a_tower_top():
     host = SimpleNamespace(project=prj, _design_key="spire_octagon", _model_hit=lambda x, y: hit,
                            _in_plan=lambda x, y: False)
     assert np.allclose(DesignTools._design_ground_point(host, 0, 0), (13.0, 23.0, 20.0))
+
+
+# ------------------------------------------------------------------ the flying buttress
+EXTREMES = [dict(reach=r, height=h, width=w, pier=p) for r in (2.0, 6.0) for h in (4.0, 25.0)
+            for w in (0.3, 1.0) for p in (0.6, 1.4)]
+
+
+@pytest.mark.parametrize("vals", [None] + EXTREMES)
+def test_a_flying_buttress_arm_is_never_paper_thin(vals):
+    v = ds.design("flying_buttress").values(vals)
+    coping, under = dg.arm_lines(v)
+    assert coping.distance(under) >= max(0.35, v["reach"] / 8) - 1e-6
+    assert Polygon(list(coping.coords) + list(under.coords)[::-1]).is_valid
+    assert coping.coords[0] == pytest.approx((1.5 * v["pier"] + v["reach"], v["height"]))  # the head, at the wall
+    ymax = max(p.vertices[:, 1].max() for p in ds.build("flying_buttress", vals))
+    assert ymax == pytest.approx(1.5 * v["pier"] + v["reach"])

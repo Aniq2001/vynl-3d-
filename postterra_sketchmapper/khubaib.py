@@ -10,9 +10,16 @@ of his hair to his soles, standing between his feet).
 He goes into the design as a component that always faces the camera, so he can be selected, moved, copied, deleted,
 saved and undone like any other component.
 
+A festive theme dresses him in its festival's outfit (``figures/khubaib_<outfit>.png``, cut from the user's character
+sheet by tools/festive_assets.py), in the view only: :func:`dressed` swaps the drawing of an untouched Khubaib, while
+the design, its files and exports keep his polo. An outfit's picture has no hair line to measure him by under a hat,
+so each outfit's full height (soles to the top of what he wears) is kept in ``figures/khubaib_outfits.json``: a
+sharper copy of the same drawing drops in with no change; a different drawing needs its number measured again.
+
 Sizes are in centimetres while cutting him out (y down from the top of his head, x = 0 between his feet)."""
 from __future__ import annotations
 
+import json
 from functools import lru_cache
 from pathlib import Path
 
@@ -23,6 +30,15 @@ SOURCE = "figure:khubaib"  # ModelObject.source of his model, so the window can 
 KIND = "Scale figure"  # ComponentDef.attributes["type"]
 DESCRIPTION = "Scale figure, 1.77 m tall. He always turns to face you; delete him when you don't need him."
 ART = Path(__file__).resolve().parent / "figures" / "khubaib.png"
+FIGURES = ART.parent
+OUTFITS = ("cny", "raya", "gawai", "halloween", "christmas")
+FESTIVAL_GREETINGS = {
+    "cny": "Gong Xi Fa Cai!",
+    "raya": "Selamat Hari Raya! Maaf zahir dan batin.",
+    "gawai": "Selamat Hari Gawai! Gayu guru, gerai nyamai!",
+    "halloween": "Happy Halloween!",
+    "christmas": "Merry Christmas!",
+}
 SPOT = (-2.0, -1.0)  # metres: where he stands in a new design (front-left of the origin)
 HEAD_TOP = 1.77  # metres above his feet
 MARGIN = 6  # px kept round him in his picture
@@ -75,13 +91,46 @@ def _without_ground_shadow(a: np.ndarray, him: np.ndarray) -> np.ndarray:
     return _biggest(him & ~shadow)
 
 
+def outfit_or_everyday(outfit) -> str:
+    """*outfit* when it is one of OUTFITS and its picture is there; "" (his everyday look) for anything else."""
+    if isinstance(outfit, str) and outfit in OUTFITS and (FIGURES / f"khubaib_{outfit}.png").is_file():
+        return outfit
+    return ""
+
+
+def art_path(outfit: str = "") -> Path:
+    """The drawing of him in *outfit* ("" his everyday PostTerra polo)."""
+    outfit = outfit_or_everyday(outfit)
+    return FIGURES / f"khubaib_{outfit}.png" if outfit else ART
+
+
 @lru_cache(maxsize=1)
-def cutout() -> tuple:
-    """(rgb, him): his drawing cropped round him, (H, W, 3) uint8, and the (H, W) bool mask of his pixels (see
-    :func:`cut_picture`)."""
+def _heights() -> dict:
+    try:
+        heights = json.loads((FIGURES / "khubaib_outfits.json").read_text(encoding="utf-8"))["heights"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return {}
+    return heights if isinstance(heights, dict) else {}
+
+
+def full_height(outfit: str = "") -> float:
+    """Metres from his soles to the top of what he wears in *outfit* (his own 1.77 m in his everyday look)."""
+    outfit = outfit_or_everyday(outfit)
+    h = _heights().get(outfit) if outfit else None
+    return float(h) if isinstance(h, (int, float)) and not isinstance(h, bool) and 1.0 < h < 3.0 else HEAD_TOP
+
+
+def cutout(outfit: str = "") -> tuple:
+    """(rgb, him): his drawing (in *outfit*) cropped round him, (H, W, 3) uint8, and the (H, W) bool mask of his
+    pixels (see :func:`cut_picture`)."""
+    return _cutout(outfit_or_everyday(outfit))
+
+
+@lru_cache(maxsize=8)
+def _cutout(outfit: str) -> tuple:
     from PIL import Image
 
-    return cut_picture(np.asarray(Image.open(ART).convert("RGB")))
+    return cut_picture(np.asarray(Image.open(art_path(outfit)).convert("RGB")))
 
 
 def cut_picture(a: np.ndarray) -> tuple:
@@ -128,39 +177,45 @@ def cut_picture(a: np.ndarray) -> tuple:
     return np.ascontiguousarray(rgb[iy, ix]), him
 
 
-def picture() -> np.ndarray:
-    """(H, W, 3) uint8: Khubaib, his edge colours spread over the paper (the outside never shows: the mesh follows
-    his outline)."""
-    return cutout()[0]
+def picture(outfit: str = "") -> np.ndarray:
+    """(H, W, 3) uint8: Khubaib (in *outfit*), his edge colours spread over the paper (the outside never shows: the
+    mesh follows his outline)."""
+    return cutout(outfit)[0]
 
 
-@lru_cache(maxsize=1)
-def _frame() -> tuple:
-    """(px per cm, x of the middle between his feet, y of the top of his head), in px of his picture."""
-    him = cutout()[1]
+@lru_cache(maxsize=8)
+def _frame(outfit: str = "") -> tuple:
+    """(px per cm, x of the middle between his feet, y of the top of what he wears), in px of his picture."""
+    him = cutout(outfit)[1]
     rows = np.nonzero(him.any(axis=1))[0]
     top, bottom = int(rows[0]), int(rows[-1]) + 1
     soles = him[bottom - max(2, round(0.02 * (bottom - top))):bottom]
     cols = np.nonzero(soles.any(axis=0))[0]
-    return (bottom - top) / (HEAD_TOP * 100.0), (int(cols[0]) + int(cols[-1]) + 1) / 2.0, float(top)
+    return (bottom - top) / (full_height(outfit) * 100.0), (int(cols[0]) + int(cols[-1]) + 1) / 2.0, float(top)
 
 
-def canvas() -> tuple:
+def canvas(outfit: str = "") -> tuple:
     """x0, y0, x1, y1 of his picture in cm."""
-    ppc, mid, top = _frame()
-    h, w = cutout()[1].shape
+    outfit = outfit_or_everyday(outfit)
+    ppc, mid, top = _frame(outfit)
+    h, w = cutout(outfit)[1].shape
     return (-mid / ppc, -top / ppc, (w - mid) / ppc, (h - top) / ppc)
 
 
-@lru_cache(maxsize=1)
-def outline():
+def outline(outfit: str = ""):
     """His outline (a shapely polygon, in cm, y down): the edge of his pixels, a hair outside them."""
+    return _outline(outfit_or_everyday(outfit))
+
+
+@lru_cache(maxsize=8)
+def _outline(outfit: str):
     import contourpy
     import shapely
     from shapely.geometry import Polygon
 
-    ppc, mid, top = _frame()
-    gen = contourpy.contour_generator(z=np.pad(cutout()[1], 1).astype(float), fill_type=contourpy.FillType.OuterOffset)
+    ppc, mid, top = _frame(outfit)
+    gen = contourpy.contour_generator(z=np.pad(cutout(outfit)[1], 1).astype(float),
+                                      fill_type=contourpy.FillType.OuterOffset)
     polys = []
     for pts, offs in zip(*gen.filled(0.5, 2.0)):
         # padded index p is pixel p - 1, whose centre is at p - 0.5 along the picture
@@ -172,15 +227,16 @@ def outline():
     return shapely.simplify(shape, 0.5 * px).buffer(0.5 * px, join_style="mitre", mitre_limit=2.0)
 
 
-@lru_cache(maxsize=1)
-def _mesh():
+@lru_cache(maxsize=8)
+def _mesh(outfit: str = ""):
     import shapely
 
     from .outlines import triangulate_polygon
 
-    x0, y0, x1, y1 = canvas()
-    feet = outline().bounds[3]  # the bottom of his soles' outline stands on z = 0
-    flipped = shapely.transform(outline(), lambda c: np.column_stack([c[:, 0], feet - c[:, 1]]))  # (x, up) in cm
+    x0, y0, x1, y1 = canvas(outfit)
+    shape = outline(outfit)
+    feet = shape.bounds[3]  # the bottom of his soles' outline stands on z = 0
+    flipped = shapely.transform(shape, lambda c: np.column_stack([c[:, 0], feet - c[:, 1]]))  # (x, up) in cm
     parts = list(getattr(flipped, "geoms", [flipped]))
     tris = np.vstack([triangulate_polygon(p) for p in parts if p.area > 1.0])  # counter-clockwise: faces -y (front)
     flat = tris.reshape(-1, 2)
@@ -191,12 +247,41 @@ def _mesh():
     return vertices, faces, uv
 
 
-def mesh_part():
-    """loaders.MeshPart: his outline as triangles in his own axes (feet on z = 0, facing -y), with his picture."""
+def mesh_part(outfit: str = ""):
+    """loaders.MeshPart: his outline as triangles in his own axes (feet on z = 0, facing -y), with his picture (in
+    *outfit*; "" his everyday look)."""
     from .loaders import MeshPart
 
-    v, f, uv = _mesh()
-    return MeshPart(vertices=v.copy(), faces=f.copy(), uv=uv.copy(), image=picture(), name=NAME)
+    outfit = outfit_or_everyday(outfit)
+    v, f, uv = _mesh(outfit)
+    return MeshPart(vertices=v.copy(), faces=f.copy(), uv=uv.copy(), image=picture(outfit), name=NAME)
+
+
+def dressed(objs: list, prj, outfit: str) -> list:
+    """*objs* (SceneObjects from ``prj.model_objects()``) with every untouched Khubaib drawn in *outfit*: his outfit's
+    outline and picture at his own place, size and turn. Only the view's drawing changes: *prj* is never touched, so
+    the design, its files and exports keep his everyday polo. A Khubaib that was painted or changed into other parts
+    keeps his look; "" (or an unknown outfit) gives *objs* back as they are."""
+    from dataclasses import replace
+
+    outfit = outfit_or_everyday(outfit)
+    if not outfit:
+        return objs
+    plain = len(_mesh("")[1])
+    models = {m.id: m for m in prj.models if m.source == SOURCE and m.color is None and len(m.parts) == 1
+              and len(m.parts[0].faces) == plain}
+    if not models:
+        return objs
+    v, f, uv = _mesh(outfit)
+    out = []
+    for o in objs:
+        m = models.get(getattr(o, "model_id", None))
+        if m is None:
+            out.append(o)
+            continue
+        faces = np.ascontiguousarray(f[:, ::-1]) if m.mirrored else f.copy()
+        out.append(replace(o, vertices=m._to_world(v), faces=faces, uv=uv.copy(), image=picture(outfit)))
+    return out
 
 
 # =========================================================================== in a design
@@ -205,9 +290,10 @@ def figures(prj) -> list:
     return [m for m in prj.models if m.source == SOURCE]
 
 
-def head_point(model) -> np.ndarray:
-    """A point just above his head, in world coordinates (where the speech bubble's tail points)."""
-    return np.asarray(model.matrix, float) @ np.array([0.0, 0.0, HEAD_TOP + 0.12, 1.0])
+def head_point(model, outfit: str = "") -> np.ndarray:
+    """A point just above his head (above what he wears in *outfit*), in world coordinates (where the speech
+    bubble's tail points)."""
+    return np.asarray(model.matrix, float) @ np.array([0.0, 0.0, full_height(outfit) + 0.12, 1.0])
 
 
 def spot_beside(prj) -> tuple:

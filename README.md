@@ -251,6 +251,7 @@ and press Enter.
 | FACADE | FAC | a real facade from photos onto the selected building's walls (below) |
 | BLOCK | BLK | turn the selected shaped buildings back into plain blocks (footprint and height) |
 | GROUP / COMPONENT / EXPLODE | GRP / COMP / XP | name and group the selection / the Create Component box / take groups apart |
+| COMPACT | CPT | make the model smaller to save and lighter to open, textures locked (below) |
 | HEIGHT | H | give the selected buildings an exact height |
 | ERASE | E | delete the selection |
 | CIRCLE / TEXT / SECTION | C / TX / SEC | draw a round building (centre, radius) / add a label / cut the model at a point and direction |
@@ -495,6 +496,28 @@ cancels, and every placement is one undo step.
   door or window comes back whole and is fitted to the part you paint next); or a design part's own timber, glass or
   metal. Then click a door, window or any part to give it that building's real texture.
 
+## Compact models (small files for slower PCs)
+
+**File › Make the model compact…** (also Model Info and `COMPACT`) makes a project smaller to save and a model
+light enough to open and turn on slower PCs, while its **textures stay locked**: every texture picture is kept pixel
+for pixel.
+
+* **Level**: Light, Medium or Strong (about 75 %, 50 % or 25 % of each big model's triangles, the shape kept within
+  1, 2 or 5 cm), or your own numbers. Points are only taken away, never moved, so every point left keeps its exact
+  place on the texture, and the edges of the model and of its texture pieces stay as they are (no cracks). The shape
+  limit wins over the share: a SketchUp-style building with no spare triangles keeps them. Parts under 5,000
+  triangles are left alone.
+* **Lock textures** is on by default. Unlocked, textures larger than 1024, 2048 or 4096 px are scaled down and
+  saved as JPEG.
+* Components with no copy in the model are left out, and a copy can leave out the link to the scan, so it opens
+  without loading the scan's points.
+* Points are always stored to half a millimetre (you can't see it), which alone makes most files several times
+  smaller: St Peter's church from SketchUp 62 → 8 MB; a textured CloudMapper scan model (1.5 million triangles,
+  2048 px texture) 21 → 17 MB packed only, 11 MB at Medium, 7.5 MB at Strong, its texture unchanged.
+* **Save compact copy…** writes a compact copy and leaves the open model as it is; **Compact this model** changes
+  the open model (one Ctrl+Z undoes it), and its later saves stay compact. After a model of more than 2 million
+  triangles comes in, the status bar says so and points here.
+
 ## Present mode
 
 For showing a design to a customer: **Design | Present** in the top bar, ☰ View → *Present to a customer*, or **F5**.
@@ -690,6 +713,9 @@ single faces). Opening an older `.skp` file before the SDK is there opens the sa
   don't have tags of their own. *Always face camera* follows the main 3D view; models cast shadows only as face-camera
   copies (up to 20,000 triangles). SketchUp files still come in with their own groups and components flattened.
 * 3D Warehouse is Trimble's online service; the Model library opens it in the browser instead of inside the app.
+* Compact models simplify imported models only (drawn buildings are already light); the shape limit can stop a
+  level short of its share of triangles. A simplified model can't be made detailed again except with Ctrl+Z, so
+  **Save compact copy…** is the safe way to make a light version for another PC.
 * Opening a scan starts a new design (Import 3D model adds to the current one). Wrapping works on building walls;
   stickers on a roof or on an imported model are projected flat.
 * Facade from photos finds details by colour and shape, without AI: a busy facade (trees, cars, strong shadows, glass

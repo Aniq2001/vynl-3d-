@@ -40,7 +40,7 @@ def test_his_picture_and_outline_match(qapp):
     assert not shape.contains(Point(0.0, 150.0)) and shape.contains(Point(-8.0, 150.0)) and shape.contains(Point(8.0, 150.0))
     # he stands on his soles, feet either side of x = 0: the grey ground shadow drawn under him is not part of him
     feet = v[v[:, 2] < 0.03]
-    assert abs(feet[:, 0].min() + feet[:, 0].max()) < 0.03 and feet[:, 0].ptp() < 0.40
+    assert abs(feet[:, 0].min() + feet[:, 0].max()) < 0.03 and np.ptp(feet[:, 0]) < 0.40
 
 
 def test_his_look_is_the_postterra_drawing(qapp):
@@ -58,8 +58,12 @@ def test_his_look_is_the_postterra_drawing(qapp):
     lo = img.min(axis=2)
     assert (lo[~him] < 250).all()
     rim = him & ~ndimage.binary_erosion(him)
-    blend = (lo >= 236) & ~(np.abs(img.astype(int) - kb.SOLE).max(axis=2) <= 6)         & ~(np.abs(img.astype(int) - kb.RULER).max(axis=2) <= 12)
-    assert (rim & blend).sum() < 20, (rim & blend).sum()
+    # an edge pixel at least half way from the colour well inside him next to it to white is half paper
+    _, (iy, ix) = ndimage.distance_transform_edt(~ndimage.binary_erosion(him, iterations=6), return_indices=True)
+    inner = img[iy, ix].astype(int)
+    half = (img.astype(int) >= inner + 0.5 * (255 - inner) + 4).all(axis=2)
+    light_parts = (np.abs(img.astype(int) - kb.SOLE).max(axis=2) <= 6) | (np.abs(img.astype(int) - kb.RULER).max(axis=2) <= 12)
+    assert (rim & half & ~light_parts).sum() < 20, (rim & half & ~light_parts).sum()  # was 51 at the gap by his legs
 
 
 def test_a_new_design_starts_with_him_and_no_undo_step(qapp):

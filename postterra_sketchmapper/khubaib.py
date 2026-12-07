@@ -88,7 +88,7 @@ def cutout() -> tuple:
 
     a = np.asarray(Image.open(ART).convert("RGB"))
     lo = a.min(axis=2).astype(int)
-    paper = (lo >= 250) & ((a.max(axis=2).astype(int) - lo) <= 12)
+    paper = (lo >= 244) & ((a.max(axis=2).astype(int) - lo) <= 12)  # off-white too; light-grey soles (242) stay
     lab, n = ndimage.label(paper)
     ids = np.arange(1, n + 1)
     edge = np.unique(np.concatenate([lab[0], lab[-1], lab[:, 0], lab[:, -1]]))
@@ -96,18 +96,22 @@ def cutout() -> tuple:
     him = _biggest(~np.isin(lab, ids[np.isin(ids, edge) | (size >= 300)]))
     him = _without_ground_shadow(a, him)
     # his edge: how much of each edge pixel is him, against the colour of the nearest pixel well inside him
-    core = ndimage.binary_erosion(him, iterations=2)
+    core = ndimage.binary_erosion(him, iterations=4)  # the drawing's smoothing is up to 4 px wide
     _, (iy, ix) = ndimage.distance_transform_edt(~core, return_indices=True)
     inner = a[iy, ix].astype(float)
     room = 255.0 - inner
     use = room > 24.0  # channels where his colour is far enough from white to tell
-    share = np.where(use, (255.0 - a) / np.maximum(room, 1.0), 0.0).sum(axis=2)
+    share = np.where(use, np.clip((255.0 - a) / np.maximum(room, 1.0), 0.0, 1.5), 0.0).sum(axis=2)
     alpha = np.where(use.any(axis=2), share / np.maximum(use.sum(axis=2), 1), 1.0)
     rim = him & ~core
     rgb = a.copy()
     soft = rim & (alpha >= 0.5) & (alpha < 0.85)
     rgb[soft] = inner[soft].astype(np.uint8)
-    him = _biggest(core | (rim & (alpha >= 0.5)))
+    him = core | (rim & (alpha >= 0.5))
+    white = him & (lo >= 250)  # paper white is never his edge: white specks the cleaning opened go too
+    lab, n = ndimage.label(white)
+    opened = np.unique(lab[white & ndimage.binary_dilation(~him)])
+    him = _biggest(him & ~np.isin(lab, opened[opened > 0]))
     ys, xs = np.nonzero(him)
     y0, y1 = max(int(ys.min()) - MARGIN, 0), min(int(ys.max()) + 1 + MARGIN, a.shape[0])
     x0, x1 = max(int(xs.min()) - MARGIN, 0), min(int(xs.max()) + 1 + MARGIN, a.shape[1])

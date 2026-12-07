@@ -212,8 +212,25 @@ def copies_of(prj, mid: int) -> list:
     if source.startswith("design:"):
         boxes = _part_boxes(m)
         seen = {o.id for o in out}
+        presets = _presets_by_model(prj)
+        mine = presets.get(m.id, "")
         out += [o for o in prj.models if o.id not in seen and str(o.source or "") == source
+                and presets.get(o.id, "") == mine  # a community preset's copies are not the user's own
                 and len(o.parts) == len(m.parts) and np.allclose(_part_boxes(o), boxes, atol=1e-6)]
+    return out
+
+
+def _presets_by_model(prj) -> dict:
+    """{model id: community preset id} for the models whose component came from a preset (designs.DesignVariant,
+    preset_use.add_definitions)."""
+    _ob, om = prj._owner_maps()
+    groups = {g.id: g for g in prj.groups}
+    out = {}
+    for mid, gid in om.items():
+        g = groups.get(gid)
+        cd = prj.definition(g.definition) if g is not None and g.definition else None
+        if cd is not None and cd.attributes.get("preset"):
+            out[mid] = str(cd.attributes["preset"])
     return out
 
 

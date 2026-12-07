@@ -2705,6 +2705,197 @@ def check_sketchup_repeats_paint_keys_and_guides(win, files):
     win.reset_view()
     _settle()
 
+def check_follow_me_3d_text_walk_protractor_and_rotated_rectangle(win, files):
+    """SketchUp's Follow Me: a cornice round a building's roof edge (a typed 2 makes it twice as big, one undo takes
+    it away), a band at the height Shift+clicked on a wall, Tab for the next profile, a dome fitted to the middle of a
+    roof (typed radius,height remakes it) and none on a wall. 3D Text standing on a wall (reading along it, out of it)
+    and lying flat on a roof. Protractor guides at a typed angle, a clicked angle (15° steps) and a typed slope.
+    Rotated Rectangle: two clicks at any angle and a typed width make a building. Position Camera puts the eye 1.68 m
+    above the clicked ground, a typed eye height lifts it, Look Around turns the head, Walk steps with the arrow keys
+    and the held mouse, and a building's wall stops it. Menus and typed commands reach every tool."""
+    import math
+
+    from shapely.geometry import Point, box
+
+    if win.is_presenting:
+        win.leave_present()
+    win.new_scene()
+    win.set_view_count(1)
+    win.delete_guides(render=False)
+    prj = win.project
+    a = prj.add_building(box(0, 0, 10, 6), 6.0, base_z=0.0)
+    win._after_model_change(select=[])
+    win.set_mode("select")
+    win.standard_view("Iso")
+    _settle()
+    win.snap.setCurrentIndex(win.snap.findData(0.5))
+
+    def px(p):
+        return _world_px(win, p)
+
+    def click(p, **keys):
+        _vtk_mouse(win, "left", px(p), **keys)
+
+    def newest():
+        return max(prj.models, key=lambda m: m.id) if prj.models else None
+
+    # the menus and the command line reach the tools
+    tools_menu = next(act.menu() for act in win.main_menu.actions() if act.menu() is not None
+                      and act.menu().title().replace("&", "") == "Tools")
+    fm_menu = next((act.menu() for act in tools_menu.actions() if act.menu() is win.followme_menu), None)
+    assert fm_menu is not None, "Tools has no Follow Me menu"
+    names = [act.text() for act in fm_menu.actions() if not act.isSeparator()]
+    assert {"Cornice", "Plinth (base course)", "Dome", "Onion dome", "Spire", "Column"} <= set(names), names
+    texts = [act.text() for act in tools_menu.actions()]
+    assert "3D Text…" in texts and "Protractor" in texts and "Rotated Rectangle" in texts, texts
+    for word, mode in (("fm", "followme"), ("walk", "walk"), ("look", "look"), ("pc", "poscam"),
+                       ("protractor", "protractor"), ("rotrect", "rrect")):
+        win.run_command(word)
+        _settle(20)
+        assert win.click_mode == mode, f"typing {word} gave {win.click_mode}"
+        assert win.tool_actions[mode].isChecked(), f"{mode}'s action is not checked"
+    assert win.tool_labels["followme"] == "Follow Me"
+
+    # Follow Me: a cornice round the roof edge (a click on the north wall), twice as big, then undone
+    win.followme_choose("cornice")
+    assert win.click_mode == "followme"
+    before = len(prj.models)
+    click((5, 6, 3))
+    m = newest()
+    assert len(prj.models) == before + 1 and m.source == "followme:cornice", "no cornice was made"
+    lo, hi = m.bounds()
+    assert np.allclose(lo, [-0.3, -0.3, 6.0 - 0.32], atol=1e-3) and np.allclose(hi, [10.3, 6.3, 6.0], atol=1e-3), \
+        f"the cornice runs {lo} .. {hi}"
+    win._cmd_submit("2")
+    m2 = newest()
+    lo, hi = m2.bounds()
+    assert len(prj.models) == before + 1 and np.allclose(lo, [-0.6, -0.6, 6.0 - 0.64], atol=1e-3), \
+        f"typed 2 gave {lo} with {len(prj.models) - before} models"
+    win.undo()
+    assert len(prj.models) == before, "one undo did not take the cornice away"
+
+    # a band at the height Shift+clicked; Tab picks the next profile
+    win.followme_choose("band")
+    click((5, 6, 3), shift=1)
+    lo, hi = newest().bounds()
+    assert abs(lo[2] - 2.88) < 0.05 and abs(hi[2] - 3.12) < 0.05, f"the band runs {lo[2]:.2f} .. {hi[2]:.2f} m up"
+    win.plotter.interactor.setFocus()
+    _send_key(win, Qt.Key_Tab)
+    assert win.fm_profile == "plinth", f"Tab gave {win.fm_profile}"
+
+    # a dome in the middle of the roof, fitted to it; a typed radius,height remakes it; none on a wall
+    win.followme_choose("dome")
+    n0 = len(prj.models)
+    click((5, 6, 3))
+    assert len(prj.models) == n0, "a dome was put on a wall"
+    click((3, 2, 6), shift=1)
+    lo, hi = newest().bounds()
+    assert np.allclose((lo[:2] + hi[:2]) / 2, (5, 3), atol=0.05) and abs(hi[2] - (6 + 2.7)) < 0.05, \
+        f"the dome runs {lo} .. {hi} (middle of the roof, radius 2.7)"
+    win._cmd_submit("1.5,4")
+    lo, hi = newest().bounds()
+    assert len(prj.models) == n0 + 1 and abs(hi[2] - 10.0) < 1e-3 and abs(hi[0] - 6.5) < 0.01, \
+        f"radius 1.5, height 4 gave {lo} .. {hi}"
+
+    # 3D Text: standing on the north wall, out of it and reading west (along the wall as you face it)
+    win.t3d = {"text": "HELLO", "family": "Arial", "bold": False, "italic": False, "align": "left", "height": 1.0,
+               "depth": 0.1, "colour": (40, 40, 40)}
+    win.set_mode("text3d")
+    n0 = len(prj.models)
+    click((8, 6, 2))
+    m = newest()
+    assert len(prj.models) == n0 + 1 and m.source == "3dtext", "no 3D text was placed"
+    lo, hi = m.bounds()
+    assert lo[1] > 6.0 - 1e-3 and 6.09 < hi[1] < 6.12, f"the letters are not 0.1 m out of the wall: y {lo[1]}..{hi[1]}"
+    assert abs(lo[2] - 2.0) < 0.06 and abs(hi[2] - 3.0) < 0.06, f"the letters stand {lo[2]:.2f} .. {hi[2]:.2f} m"
+    assert hi[0] < 8.0 and lo[0] < 5.0, f"the letters do not read along the wall from the click: x {lo[0]}..{hi[0]}"
+    assert win.click_mode == "select" and win.selected_models == {m.id}
+    win.t3d = dict(win.t3d, depth=0.0, text="ROOF")
+    win.set_mode("text3d")
+    click((3, 2, 6))
+    lo, hi = newest().bounds()
+    assert abs(lo[2] - 6.005) < 1e-3 and abs(hi[2] - 6.005) < 1e-3, f"flat text lies at {lo[2]}..{hi[2]}"
+
+    # Protractor: a typed 30°, a clicked angle in 15° steps, a slope typed straight after the centre
+    win.delete_guides(render=False)
+    win.set_mode("protractor")
+    click((14, -4, 0))
+    click((18, -4, 0))
+    win._cmd_submit("30")
+    g = win.guides[-1]
+    assert np.allclose(g["u"], [math.cos(math.radians(30)), math.sin(math.radians(30))], atol=1e-6) and \
+        np.allclose(g["p"], (14, -4)), f"the 30° guide is {g}"
+    click((14, -12, 0))
+    click((18, -12, 0))
+    q = np.array([14 + 4 * math.cos(math.radians(47)), -12 + 4 * math.sin(math.radians(47)), 0.0])
+    click(q)
+    assert len(win.guides) == 2 and np.allclose(win.guides[-1]["u"], [math.sqrt(0.5)] * 2, atol=1e-6), \
+        f"a click at 47° gave {win.guides[-1]['u']} (15° steps: 45°)"
+    click((24, -12, 0))
+    win._cmd_submit("1:1")
+    assert len(win.guides) == 3 and np.allclose(win.guides[-1]["u"], [math.sqrt(0.5)] * 2, atol=1e-6)
+    win.delete_guides(render=False)
+
+    # Rotated Rectangle: a 5 m side at 53°, then a typed width of 2 m
+    win.set_mode("rrect")
+    nb = len(prj.buildings)
+    click((20, 0, 0))
+    click((23, 4, 0))
+    win._cmd_submit("2")
+    assert len(prj.buildings) == nb + 1, "no rotated rectangle was made"
+    nb_new = max(prj.buildings, key=lambda b: b.id)
+    assert abs(nb_new.polygon.area - 10.0) < 1e-6 and nb_new.polygon.contains(Point(20.7, 2.6)), \
+        f"the rectangle is {nb_new.polygon.wkt}"
+
+    # Position Camera: the eye 1.68 m above the ground, looking the way the view looked; a typed eye height
+    cam = win.plotter.renderer.GetActiveCamera()
+    d0 = np.array(cam.GetDirectionOfProjection())[:2]
+    d0 /= np.linalg.norm(d0)
+    win.set_mode("poscam")
+    click((5, -10, 0))
+    assert win.click_mode == "look", "Position Camera did not go on to Look Around"
+    pos = np.array(cam.GetPosition())
+    assert np.allclose(pos, [5, -10, 1.676], atol=0.02), f"the eye is at {pos}"
+    d1 = (np.array(cam.GetFocalPoint()) - pos)
+    assert abs(d1[2]) < 1e-6 and np.allclose(d1[:2] / np.linalg.norm(d1[:2]), d0, atol=1e-6), "the eye looks elsewhere"
+    win._cmd_submit("2")
+    assert abs(cam.GetPosition()[2] - 2.0) < 1e-6, f"eye height 2 put the eye at {cam.GetPosition()[2]}"
+
+    # Look Around: a drag 100 px to the left turns the head 25° left
+    c = win.plotter.interactor
+    mid = np.array([c.width() * 0.5, c.height() * 0.5]) * (c.devicePixelRatioF() or 1.0)
+    _vtk_mouse(win, "left", mid, mid + (-100, 0))
+    d2 = np.array(cam.GetFocalPoint()) - np.array(cam.GetPosition())
+    ang = math.degrees(math.atan2(d0[0] * d2[1] - d0[1] * d2[0], d0 @ d2[:2]))
+    assert abs(ang - 25.0) < 0.5, f"Look Around turned {ang:.1f}°"
+    assert np.allclose(cam.GetPosition(), [5, -10, 2.0], atol=1e-6), "Look Around moved the eye"
+
+    # Walk: the Up arrow steps 0.5 m along the level look; the held mouse walks on; a wall stops it
+    win.set_mode("walk")
+    p0 = np.array(cam.GetPosition())
+    c.setFocus()
+    _send_key(win, Qt.Key_Up)
+    p1 = np.array(cam.GetPosition())
+    assert abs(np.linalg.norm(p1[:2] - p0[:2]) - 0.5) < 1e-6 and abs(p1[2] - p0[2]) < 1e-9, f"Up stepped {p1 - p0}"
+    iren = win.plotter.iren.interactor
+    iren.SetEventInformation(int(mid[0]), int(mid[1]), 0, 0, "\0", 0, None)
+    iren.InvokeEvent("LeftButtonPressEvent")
+    iren.SetEventInformation(int(mid[0]), int(mid[1] + 80), 0, 0, "\0", 0, None)
+    iren.InvokeEvent("MouseMoveEvent")
+    _settle(400)
+    iren.InvokeEvent("LeftButtonReleaseEvent")
+    p2 = np.array(cam.GetPosition())
+    assert np.linalg.norm(p2[:2] - p1[:2]) > 0.3 and abs(p2[2] - p1[2]) < 1e-9, f"holding the mouse walked {p2 - p1}"
+    assert win._walk is None and not win._walk_timer.isActive(), "Walk kept going after the button was let go"
+    win.position_camera((5, -1, 0), look=(5, 3))
+    pa = np.array(cam.GetPosition())
+    assert not win.walk_by(forward=2.0) and np.allclose(cam.GetPosition(), pa), "Walk went through a wall"
+    assert win.walk_by(forward=2.0, through=True), "Alt did not walk through the wall"
+
+    win.set_mode("select")
+    win.reset_view()
+    _settle()
+
 
 CHECKS = (
     check_sticker_edits_redraw_the_plan_chip_and_wall_bar,
@@ -2734,6 +2925,7 @@ CHECKS = (
     check_design_parts_take_real_textures,
     check_sketchup_ways_from_the_tutorials,
     check_sketchup_repeats_paint_keys_and_guides,
+    check_follow_me_3d_text_walk_protractor_and_rotated_rectangle,
     check_lines_on_walls_push_in_and_out,
     check_high_contrast_is_solid_and_saved,
     check_sounds_are_off_until_switched_on,

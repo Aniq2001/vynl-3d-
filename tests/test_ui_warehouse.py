@@ -248,12 +248,12 @@ def test_saving_nothing_says_what_to_select(make_host):
 # ---------------------------------------------------------------- SketchUp's 3D Warehouse
 def test_search_in_my_browser_opens_3d_warehouse_and_watches_downloads(make_host, monkeypatch):
     opened = []
-    monkeypatch.setattr(QtGui.QDesktopServices, "openUrl", lambda url: opened.append(url.toString()) or True)
+    monkeypatch.setattr(QtGui.QDesktopServices, "openUrl", lambda url: opened.append(bytes(url.toEncoded()).decode()) or True)
     h, _f = make_host()
     w = h.open_warehouse(place=SKETCHUP_PAGE)
     w.su_search.setText("park bench")
     w.su_browser_btn.click()
-    assert opened == ["https://3dwarehouse.sketchup.com/search/?q=park+bench"]
+    assert opened == ["https://3dwarehouse.sketchup.com/search/models?q=park%20bench"]
     assert h._wh_timer.isActive() and h._wh_until is not None and "browser" in w.su_status.text()
     w.close()
     assert h._wh_timer.isActive()  # still watching for a while after the window is closed
@@ -301,7 +301,7 @@ def test_bring_in_a_file_by_hand(make_host, tmp_path):
 
 def test_the_web_view_search_address_and_that_it_loads_only_when_shown():
     assert web.search_url("") == "https://3dwarehouse.sketchup.com/"
-    assert web.search_url(" tree & bench ") == "https://3dwarehouse.sketchup.com/search/?q=tree+%26+bench"
+    assert web.search_url(" tree &  bench ") == "https://3dwarehouse.sketchup.com/search/models?q=tree%20%26%20bench"
     assert isinstance(web.available(), bool)
     code = ("import sys; import postterra_sketchmapper.gui; "
             "print(any(m.startswith('PySide6.QtWebEngine') for m in sys.modules))")

@@ -26,9 +26,10 @@ def available() -> bool:
 
 
 def search_url(query: str = "") -> str:
-    """3D Warehouse's search for *query* (its home page when empty)."""
-    q = str(query).strip()
-    return wh.SKETCHUP_SITE + ("search/?" + urllib.parse.urlencode({"q": q}) if q else "")
+    """3D Warehouse's search of models for *query* (its home page when empty). The address was checked on the
+    real site (12-07): /search/models?q= lists models; /search/?q= shows an empty page."""
+    q = " ".join(str(query).split())
+    return wh.SKETCHUP_SITE + ("search/models?q=" + urllib.parse.quote(q, safe="") if q else "")
 
 
 class WarehouseWeb(QtWidgets.QWidget):
@@ -36,6 +37,7 @@ class WarehouseWeb(QtWidgets.QWidget):
     note = QtCore.Signal(str)
 
     _profile = None  # one web profile for the app (parented to the application, so it outlives the pages)
+    _current = None  # the view that takes the profile's downloads
 
     def __init__(self, folder, url: str, parent=None):
         super().__init__(parent)
@@ -51,13 +53,10 @@ class WarehouseWeb(QtWidgets.QWidget):
             prof = QtWebEngineCore.QWebEngineProfile("PostTerraWarehouse", QtWidgets.QApplication.instance())
             prof.setPersistentStoragePath(str(self.folder / "web_profile"))
             prof.setCachePath(str(self.folder / "web_profile_cache"))
+            prof.downloadRequested.connect(WarehouseWeb._route)
             WarehouseWeb._profile = prof
         prof = WarehouseWeb._profile
-        try:
-            prof.downloadRequested.disconnect()
-        except (RuntimeError, TypeError):
-            pass
-        prof.downloadRequested.connect(self._download)
+        WarehouseWeb._current = self
         self.page = QtWebEngineCore.QWebEnginePage(prof, self.view)
         self.view.setPage(self.page)
         for text, fn, tip in (("◀", self.view.back, "Back"), ("▶", self.view.forward, "Forward"),
@@ -78,6 +77,17 @@ class WarehouseWeb(QtWidgets.QWidget):
         v.addWidget(self.view, 1)
         self.view.urlChanged.connect(lambda u: self.address.setText(u.toDisplayString()))
         self.go(url)
+
+    @staticmethod
+    def _route(req):
+        view = WarehouseWeb._current
+        if view is None:
+            req.cancel()
+            return
+        try:
+            view._download(req)
+        except RuntimeError:  # the window was closed
+            req.cancel()
 
     def go(self, url: str):
         self.view.setUrl(QtCore.QUrl(url))

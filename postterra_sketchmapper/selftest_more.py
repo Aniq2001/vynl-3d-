@@ -1217,8 +1217,21 @@ def check_festive_themes_dress_the_window(win, files):
             if pid == "cny":
                 assert stage._dragon_t0 is not None and dragon.progress(c.time() - stage._dragon_t0) is not None, \
                     "the dragon did not set off when Chinese New Year was picked"
-            renders = [0]
+            # the theme's own redraws (Khubaib changes clothes) end with a late one or two (the glass cards catching
+            # up, then the 5-a-second auto redraw): wait for the view to go quiet, then count. Decorations that drew
+            # the 3D view would keep it from going quiet (they move 20 times a second) and be counted.
             ren_win = win.plotter.ren_win
+            last = [QtCore.QElapsedTimer()]
+            last[0].start()
+            tag = ren_win.AddObserver("EndEvent", lambda *_: last[0].restart())
+            waited = QtCore.QElapsedTimer()
+            waited.start()
+            try:
+                while last[0].elapsed() < 400 and waited.elapsed() < 4000:
+                    _settle(50)
+            finally:
+                ren_win.RemoveObserver(tag)
+            renders = [0]
             tag = ren_win.AddObserver("EndEvent", lambda *_: renders.__setitem__(0, renders[0] + 1))
             try:
                 _settle(600)

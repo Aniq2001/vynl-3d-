@@ -1,6 +1,6 @@
 # PostTerra SketchMapper: Preset community (online presets, approved first)
 
-Date: 2026-12-07 · Status: draft after the builder check, waiting for the user's approval
+Date: 2026-12-07 · Status: approved by the user 12-07 ("Approve, build it")
 
 ## 1. Intent
 

@@ -116,6 +116,42 @@ def test_painted_or_changed_him_keeps_his_look():
     assert all(a is b for a, b in zip(kb.dressed(objs, prj, "cny"), objs))
 
 
+@pytest.mark.parametrize("how", ("colour", "picture", "group"))
+def test_painted_with_the_paint_bucket_he_keeps_his_look(how):
+    """The real Paint Bucket swaps his part for a painted one (his model's colour stays None)."""
+    from postterra_sketchmapper import design_materials as dm
+
+    prj, m = _design_with_him()
+    if how == "colour":
+        dm.paint_part(prj, m.id, 0, colour=(200, 30, 30))
+    elif how == "picture":
+        img = np.full((64, 64, 3), (40, 120, 200), np.uint8)
+        img[::8] = 0
+        dm.paint_part(prj, m.id, 0, image=img, tile=(1.0, 1.0))
+    else:
+        dm.paint_models(prj, [m.id], colour=(10, 200, 10))
+    m = prj.model(m.id)
+    objs = prj.model_objects()
+    assert all(a is b for a, b in zip(kb.dressed(objs, prj, "cny"), objs))
+    assert kb.worn(m, "gawai") == ""  # his bubble points at his own head, not a headdress he isn't wearing
+
+
+def test_worn_is_the_outfit_on_an_untouched_him():
+    prj, m = _design_with_him()
+    assert kb.worn(m, "gawai") == "gawai" and kb.worn(m, "") == "" and kb.worn(m, "easter") == ""
+
+
+def test_a_broken_outfit_picture_is_his_polo(monkeypatch, tmp_path):
+    good = (kb.FIGURES / "khubaib_cny.png").read_bytes()
+    (tmp_path / "khubaib_cny.png").write_bytes(good[: len(good) // 3])  # cut short
+    (tmp_path / "khubaib_raya.png").write_bytes(b"not a picture")
+    monkeypatch.setattr(kb, "FIGURES", tmp_path)
+    assert kb.outfit_or_everyday("cny") == "" and kb.outfit_or_everyday("raya") == ""
+    prj, _m = _design_with_him()
+    objs = prj.model_objects()
+    assert kb.dressed(objs, prj, "cny") is objs
+
+
 def test_mirrored_him_is_dressed_facing_the_same_way():
     prj, m = _design_with_him()
     m.matrix = m.matrix @ np.diag([-1.0, 1.0, 1.0, 1.0])

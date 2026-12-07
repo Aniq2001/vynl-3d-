@@ -291,7 +291,7 @@ class KhubaibTools:
             return None
         ren = self.main_view.renderer
         cam = ren.GetActiveCamera()
-        x, y, z, _w = kb.head_point(model, self._outfit())  # on the costume's head
+        x, y, z, _w = kb.head_point(model, kb.worn(model, self._outfit()))  # on the costume's head (if he wears it)
         pos, foc = np.array(cam.GetPosition()), np.array(cam.GetFocalPoint())
         if float(np.dot(np.array([x, y, z]) - pos, foc - pos)) <= 0:
             return None  # behind the camera

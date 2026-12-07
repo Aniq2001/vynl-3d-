@@ -92,10 +92,29 @@ def _without_ground_shadow(a: np.ndarray, him: np.ndarray) -> np.ndarray:
 
 
 def outfit_or_everyday(outfit) -> str:
-    """*outfit* when it is one of OUTFITS and its picture is there; "" (his everyday look) for anything else."""
-    if isinstance(outfit, str) and outfit in OUTFITS and (FIGURES / f"khubaib_{outfit}.png").is_file():
-        return outfit
-    return ""
+    """*outfit* when it is one of OUTFITS and its picture is there and opens; "" (his everyday look) for anything
+    else (a picture cut short or replaced by something that is not a picture too)."""
+    if not (isinstance(outfit, str) and outfit in OUTFITS):
+        return ""
+    path = FIGURES / f"khubaib_{outfit}.png"
+    try:
+        st = path.stat()
+    except OSError:
+        return ""
+    return outfit if _opens(str(path), st.st_mtime_ns, st.st_size) else ""
+
+
+@lru_cache(maxsize=16)
+def _opens(path: str, _mtime: int, _size: int) -> bool:
+    """The picture at *path* reads to the end (asked again when the file changes)."""
+    from PIL import Image
+
+    try:
+        with Image.open(path) as im:
+            im.load()
+    except (OSError, ValueError, SyntaxError):
+        return False
+    return True
 
 
 def art_path(outfit: str = "") -> Path:
@@ -267,9 +286,7 @@ def dressed(objs: list, prj, outfit: str) -> list:
     outfit = outfit_or_everyday(outfit)
     if not outfit:
         return objs
-    plain = len(_mesh("")[1])
-    models = {m.id: m for m in prj.models if m.source == SOURCE and m.color is None and len(m.parts) == 1
-              and len(m.parts[0].faces) == plain}
+    models = {m.id: m for m in prj.models if worn(m, outfit)}
     if not models:
         return objs
     v, f, uv = _mesh(outfit)
@@ -288,6 +305,18 @@ def dressed(objs: list, prj, outfit: str) -> list:
 def figures(prj) -> list:
     """His models in the design (there may be copies)."""
     return [m for m in prj.models if m.source == SOURCE]
+
+
+def worn(model, outfit: str) -> str:
+    """The outfit *model* is drawn in under a theme whose Khubaib wears *outfit*: *outfit* for an untouched Khubaib
+    (his one drawing, never painted), "" (his own look) for one the user painted or changed, or anything else."""
+    outfit = outfit_or_everyday(outfit)
+    if not outfit or getattr(model, "source", None) != SOURCE or model.color is not None or len(model.parts) != 1:
+        return ""
+    part = model.parts[0]  # the Paint Bucket swaps in a part with a colour (and its own picture or none)
+    if part.color is not None or part.image is None or len(part.faces) != len(_mesh("")[1]):
+        return ""
+    return outfit
 
 
 def head_point(model, outfit: str = "") -> np.ndarray:

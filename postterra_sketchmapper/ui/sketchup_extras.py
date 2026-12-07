@@ -898,8 +898,7 @@ class SketchUpExtras:
 
         prj = self.project
         bid = hit["bid"]
-        nz = hit["normal"][2]
-        kind = "roof" if nz > 0.5 else ("floor" if nz < -0.5 else "walls")
+        kind = prj.surface_kind_at(bid, hit["pos"], hit["normal"])  # a spire is roof
         key = self._surface_key(bid, kind)
         if shift and not ctrl:
             scope, where = [b.id for b in prj.buildings], "in the whole model"

@@ -16,6 +16,7 @@ from shapely.geometry.polygon import orient
 
 from . import compact as compacting
 from . import export as exp
+from . import mapphoto
 from .geo import GeoFrame, Location
 from .groups import ComponentDef, Group, GroupOps, content_signature
 from .loaders import MODEL_EXTS, MeshModel, MeshPart, OutlineFile, PointCloud, load_file, load_mesh
@@ -1891,12 +1892,25 @@ class Project(GroupOps):
         self.checkpoint()
         self.colors[kind] = tuple(int(c) for c in rgb)
 
+    def surface_kind_at(self, bid: int, point, normal) -> str:
+        """"roof", "floor" or "walls": which of building *bid*'s surfaces the face under *point* is (the Paint
+        Bucket's choice). A steep face off the ground, like a spire's, is roof (Solid.roof_faces)."""
+        n = np.asarray(normal, float)
+        if n[2] < -0.5:
+            return "floor"
+        b = self.building(int(bid)) if bid is not None else None
+        s = _solid_of(b) if b is not None else None
+        f = s.face_at(point, n, tol=0.1) if s is not None else None
+        if f is None:
+            return "roof" if n[2] > 0.5 else "walls"
+        return "roof" if s.roof_faces()[f] else "walls"
+
     # ------------------------------------------------------------------ scene
-    def _surface_object(self, name, V, F, tex, color, base_uv=None, base_image=None, z_ref=None):
+    def _surface_object(self, name, V, F, tex, color, base_uv=None, base_image=None, z_ref=None, wall_limit=0.5):
         if tex is not None:
             if z_ref is None:
                 z_ref = float(V[:, 2].min()) if len(V) else 0.0
-            v, f, uv = box_uv(V, F, tex.tile_w, tex.tile_h, z_ref=z_ref)
+            v, f, uv = box_uv(V, F, tex.tile_w, tex.tile_h, wall_limit=wall_limit, z_ref=z_ref)
             return exp.SceneObject(name, v, f, uv=uv, image=tex.image, color=(255, 255, 255))
         return exp.SceneObject(name, V, F, uv=base_uv, image=base_image, color=color)
 
@@ -1923,7 +1937,9 @@ class Project(GroupOps):
                     continue
                 v, f, _ = _subset(bm.vertices, bm.faces, mask)
                 name = kname if key is None else f"{kname}_{tex.name or 'custom'}"
-                obj = self._surface_object(name, v, f, tex, self.colors[kind], z_ref=face_base[mask])
+                from_above = kname == "roof" and tex is not None and mapphoto.material_source(tex.name) is not None
+                obj = self._surface_object(name, v, f, tex, self.colors[kind], z_ref=face_base[mask],
+                                           wall_limit=0.0 if from_above else 0.5)  # a map photo: seen from above
                 obj.building_ids = bm.building_ids[mask].copy()
                 out.append(obj)
         return out

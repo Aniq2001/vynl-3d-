@@ -4442,8 +4442,7 @@ class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, 
             self.error("Choose a material first (Stickers step → Surface material).")
             return False
         name, img = mat
-        nz = hit["normal"][2]
-        kind = "roof" if nz > 0.5 else ("floor" if nz < -0.5 else "walls")
+        kind = self.project.surface_kind_at(hit["bid"], hit["pos"], hit["normal"])  # a spire is roof
         self.project.set_surface_texture(kind, img, self.t_w.value(), self.t_h.value(), name,
                                          building_ids=[hit["bid"]])
         self.render_model()

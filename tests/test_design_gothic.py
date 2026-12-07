@@ -15,6 +15,7 @@ from postterra_sketchmapper import design_gothic as dg
 from postterra_sketchmapper import design_materials as dm
 from postterra_sketchmapper import designs as ds
 from postterra_sketchmapper.project import Project
+from postterra_sketchmapper.solid import Solid
 
 
 def _block(w=12.0, d=8.0, h=9.0):
@@ -237,6 +238,54 @@ def test_another_roof_after_a_spire_starts_at_the_old_eaves():
     ds.apply_roof(prj, "roof_spire", bid, {"sides": 4})  # no flat ledges: only the rule keeps the eaves
     b = ds.apply_roof(prj, "roof_pyramid", bid, {"pitch": 30})
     assert b.roof_z == pytest.approx(20.0) and b.top_z == pytest.approx(20.0 + 3.0 * np.tan(np.radians(30)))
+
+
+def _ngon(m, r, cx, cy, turn):
+    a = turn + 2 * np.pi * np.arange(m) / m
+    return Polygon(np.column_stack([cx + r * np.cos(a), cy + r * np.sin(a)]))
+
+
+@pytest.mark.parametrize("poly,sides", [(box(3.4, 9.2, 9.4, 15.2), 8), (_ngon(6, 3.0, 50.0, 50.0, 0.0), 4)])
+def test_a_spire_roof_the_review_found_open_is_whole(poly, sides):
+    prj = Project(); prj.new_scene()
+    b = prj.add_building(poly, 20.0)
+    s = ds.apply_roof(prj, "roof_spire", b.id, {"sides": sides}).solid
+    assert s.is_closed() and s.volume() > poly.area * 20.0
+
+
+def test_a_spire_roof_is_whole_wherever_the_tower_stands_and_turns():
+    rng = np.random.default_rng(5)
+    bad = []
+    for _trial in range(6):
+        cx, cy = rng.uniform(-200, 200, 2)
+        turn = float(rng.uniform(0, np.pi))
+        towers = [shapely.affinity.rotate(box(cx - 3, cy - 3, cx + 3, cy + 3), turn, (cx, cy), use_radians=True),
+                  shapely.affinity.rotate(box(cx - 5, cy - 3.5, cx + 5, cy + 3.5), turn, (cx, cy), use_radians=True)]
+        towers += [_ngon(m, 3.5, cx, cy, turn) for m in (5, 6, 8, 12)]
+        for poly in towers:
+            for n in (4, 6, 8, 12):
+                s = Solid.from_roof(poly, 0.0, dg.spire_roof_facets(poly, {"height": 10.0, "sides": n}, 20.0))
+                if not (s.is_closed() and s.volume() > poly.area * 20.0):
+                    bad.append((round(cx, 2), round(cy, 2), len(poly.exterior.coords) - 1, n))
+    assert not bad
+
+
+@pytest.mark.parametrize("poly", [box(0, 0, 30, 4), Polygon([(0, 0), (8, 0), (2, 5)])])
+def test_a_spire_roof_on_a_long_or_odd_tower_has_all_its_spire(poly):
+    facets = dg.spire_roof_facets(poly, {"height": 10.0, "sides": 8}, 20.0)
+    s = Solid.from_roof(poly, 0.0, facets)
+    spire = sum(g.area for g, abc in facets if abs(abc[0]) + abs(abc[1]) > 1e-9)
+    assert s.is_closed() and s.volume() == pytest.approx(poly.area * 20.0 + spire * 10.0 / 3.0)
+
+
+def test_a_spire_roof_that_comes_out_broken_is_refused(monkeypatch):
+    prj, bid = _block(6.0, 6.0, 20.0)
+    before = prj.building(bid).solid
+    real = ds.roof_solid
+    monkeypatch.setattr(ds, "roof_solid", lambda *a: (lambda s: Solid(s.vertices, s.faces[:-1]))(real(*a)))
+    with pytest.raises(ValueError, match="didn't come out whole"):
+        ds.apply_roof(prj, "roof_spire", bid)
+    assert prj.building(bid).solid is before
 
 
 def test_a_spire_roof_needs_no_inward_corners():

@@ -1911,6 +1911,8 @@ def apply_roof(prj, key: str, bid: int, values=None):
 
     def fn(_s):
         s = roof_solid(poly, key, vals, base, eave)
+        if key == "roof_spire" and not s.is_closed():  # never keep a building with a hole in it
+            raise ValueError("That spire roof didn't come out whole on this building: try another number of sides.")
         return cut_openings(s, openings)[0]  # the doors and windows already pushed in stay
     return prj._face_edit(bid, fn)
 

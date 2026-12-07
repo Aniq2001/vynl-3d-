@@ -154,7 +154,8 @@ def test_through_a_block_makes_a_tunnel():
     assert len(out.faces[north]) == 2  # the hole comes out in the north wall
     assert out.zones[0].through and out.zones[0].depth == pytest.approx(-8.0)
     assert out.heights()[1] == pytest.approx(6.0)
-    assert not any(out.roof_faces()[[f for f in range(len(out.faces)) if 0.01 < out.centroid(f)[1] < 7.99]])
+    tunnel = [f for f in range(len(out.faces)) if 0.01 < out.centroid(f)[1] < 7.99 and 1.9 < out.centroid(f)[2] < 4.1]
+    assert tunnel and not any(out.roof_faces()[tunnel])  # the tunnel's floor looks like the wall
 
 
 def test_through_is_refused_with_a_reason():

@@ -14,6 +14,7 @@ import shapely
 from shapely import affinity, wkt
 from shapely.geometry.polygon import orient
 
+from . import compact as compacting
 from . import export as exp
 from .geo import GeoFrame, Location
 from .groups import ComponentDef, Group, GroupOps, content_signature
@@ -363,6 +364,7 @@ class Project(GroupOps):
         self.source: str | None = None
         self.title = ""  # the design's name, shown in Present mode
         self.description = ""  # a few words about it (Model Info)
+        self.compact: dict | None = None  # compact.CompactOptions.saving(): saves stay compact, textures locked
         self.up_axis = "auto"
         self.bin_layout = "auto"
         self.data: PointCloud | MeshModel | OutlineFile | None = None
@@ -542,6 +544,7 @@ class Project(GroupOps):
         self._redo.clear()
 
     def _reset_models_and_layers(self):
+        self.compact = None
         self.models = []
         self.groups = []
         self.definitions = []
@@ -2104,13 +2107,16 @@ class Project(GroupOps):
             "groups": [g.to_dict() for g in self.groups],
             "definitions": [],
         }
+        if self.compact:
+            doc["compact"] = dict(self.compact)
         with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
             written = {}
 
             def tex_entry(t: SurfaceTexture):
                 if id(t) not in written:
-                    fn = f"images/texture_{len(written)}.png"
-                    z.writestr(fn, _png_bytes(t.image))
+                    data, ext = self._image_file(t.image)
+                    fn = f"images/texture_{len(written)}{ext}"
+                    z.writestr(fn, data)
                     written[id(t)] = fn
                 return {"file": written[id(t)], "tile_w": t.tile_w, "tile_h": t.tile_h, "name": t.name}
 
@@ -2140,15 +2146,19 @@ class Project(GroupOps):
                     fn = _free_name(taken, f"models/model_{m.id}", ".npz")
                     arrays, parts = {}, []
                     for i, p in enumerate(m.parts):
-                        arrays[f"v{i}"] = np.asarray(p.vertices, float)
-                        arrays[f"f{i}"] = np.asarray(p.faces, np.int64)
-                        if p.uv is not None:
-                            arrays[f"uv{i}"] = np.asarray(p.uv, float)
+                        if self.compact:  # packed points and corners (compact.py), within 0.25 mm
+                            arrays.update(compacting.pack_part(p.vertices, p.faces, p.uv, i))
+                        else:
+                            arrays[f"v{i}"] = np.asarray(p.vertices, float)
+                            arrays[f"f{i}"] = np.asarray(p.faces, np.int64)
+                            if p.uv is not None:
+                                arrays[f"uv{i}"] = np.asarray(p.uv, float)
                         img = None
                         if p.image is not None:
                             if id(p.image) not in images:
-                                images[id(p.image)] = _free_name(taken, f"models/model_{m.id}_part{i}", ".png")
-                                z.writestr(images[id(p.image)], _png_bytes(np.asarray(p.image, np.uint8)))
+                                data, ext = self._image_file(np.asarray(p.image, np.uint8))
+                                images[id(p.image)] = _free_name(taken, f"models/model_{m.id}_part{i}", ext)
+                                z.writestr(images[id(p.image)], data)
                             img = images[id(p.image)]
                         parts.append({"name": p.name, "color": None if p.color is None else list(p.color),
                                       "image": img})
@@ -2179,6 +2189,13 @@ class Project(GroupOps):
                                            for r in c.get("groups", [])]}})
             z.writestr("project.json", json.dumps(doc, indent=1))
 
+    def _image_file(self, img) -> tuple:
+        """A texture picture for the project file: (bytes, extension). In a compact project it goes through
+        compact.image_bytes (locked textures: every pixel as it was)."""
+        if self.compact:
+            return compacting.image_bytes(img, self.compact)
+        return _png_bytes(img), ".png"
+
     @classmethod
     def open(cls, path):
         """Open a project: version 3 (.ptsm) or an older .vynl file. In an old file whose source was a 3D model
@@ -2198,6 +2215,10 @@ class Project(GroupOps):
             prj.source = src
             prj.title = str(doc.get("title", "") or "")
             prj.description = str(doc.get("description", "") or "")
+            saving = doc.get("compact")
+            prj.compact = ({"lock_textures": bool(saving.get("lock_textures", True)),
+                            "texture_size": int(saving.get("texture_size", 2048))}
+                           if isinstance(saving, dict) else None)
             prj.up_axis = doc.get("up_axis", "auto")
             prj.bin_layout = doc.get("bin_layout", "auto")
             prj.offset = np.asarray(doc.get("offset", [0, 0, 0]), float)
@@ -2287,8 +2308,8 @@ class Project(GroupOps):
                     img = pinfo.get("image")
                     if img and img not in images:
                         images[img] = _png_array(z.read(img))
-                    parts.append(MeshPart(vertices=data[f"v{i}"], faces=data[f"f{i}"], uv=data.get(f"uv{i}"),
-                                          image=images.get(img) if img else None,
+                    v, f, uv = compacting.part_arrays(data, i)
+                    parts.append(MeshPart(vertices=v, faces=f, uv=uv, image=images.get(img) if img else None,
                                           color=None if pinfo.get("color") is None else tuple(pinfo["color"]),
                                           name=pinfo.get("name", f"part{i}")))
                 arrays[fn] = parts

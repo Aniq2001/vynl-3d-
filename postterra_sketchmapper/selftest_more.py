@@ -3480,6 +3480,29 @@ def check_community_presets(win, files):
         win._community = old
 
 
+def check_graphics_quality_levels(win, files):
+    """View › Graphics quality (ui/graphics.py): Low draws solid panels with no FXAA or depth peeling, Balanced lets
+    the glass wait for the view to stop where reading it is slow, High draws everything; the choice is kept."""
+    from .ui import graphics
+
+    acts = win.graphics_actions
+    assert set(acts) == set(graphics.LEVELS), "the Graphics quality menu misses a level"
+    assert any("Graphics quality" in t for t in _menu_texts(win.main_menu)), "no View › Graphics quality"
+    ren = win.plotter.renderer
+    try:
+        win.set_graphics_quality("low")
+        assert win.glass.mode == "off" and not ren.GetUseFXAA() and not ren.GetUseDepthPeeling(), "Low draws heavy"
+        assert acts["low"].isChecked() and graphics.saved_level() == "low", "Low was not kept"
+        _settle()
+        win.set_graphics_quality("balanced")
+        assert win.glass.mode == "adaptive" and ren.GetUseFXAA() and ren.GetMaximumNumberOfPeels() == 4
+        _settle()
+    finally:
+        win.set_graphics_quality("high")  # what the rest of the self-test draws with
+    assert win.glass.mode == "live" and ren.GetUseDepthPeeling() and ren.GetMaximumNumberOfPeels() == 6
+    _settle()
+
+
 CHECKS = (
     check_sticker_edits_redraw_the_plan_chip_and_wall_bar,
     check_opening_a_file_forgets_the_chosen_wall,
@@ -3526,6 +3549,7 @@ CHECKS = (
     check_an_imported_model_explodes_into_parts_and_groups_again,
     check_compact_models_keep_their_textures,
     check_community_presets,
+    check_graphics_quality_levels,
 )
 
 

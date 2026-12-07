@@ -169,14 +169,17 @@ class WarehouseBrowser(QtWidgets.QWidget):
     def _say(self, q):
         n = len(self._found)
         where = next((label for s, label, _t in PLACES if s == self.source), "")
+        note = getattr(self.host, "_wh_list_note", "")
         if self.source == "polyhaven" and not self.host.warehouse.polyhaven_items():
-            text = getattr(self.host, "_wh_list_note", "") or "Poly Haven's list is not here yet."
+            text = note or "Poly Haven's list is not here yet."
         elif n:
             text = f"{n} model{'s' if n != 1 else ''}" + (f" for “{q}”" if q else "") + \
                    ("" if self.source is None else f" in {where}") + \
                    (": click one to place it" if self.compact else ": double-click or Place in model")
         else:
             text = f"Nothing found for “{q}”" if q else f"Nothing in {where} yet."
+        if note and self.source is None:
+            text += " · " + note.split(":")[0] + ": Poly Haven's free models are left out for now."
         self.status.setText(text)
 
     def note(self, text: str):

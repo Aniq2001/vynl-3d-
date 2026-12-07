@@ -298,6 +298,11 @@ def downloads_folder() -> Path:
     return Path.home() / "Downloads"
 
 
+def accept_download(name: str) -> bool:
+    """True for a file a 3D Warehouse download may be that this app takes in (a model, or a zip of one)."""
+    return Path(str(name)).suffix.lower() in WATCH_EXTS
+
+
 def new_downloads(folder, since: float, seen=()) -> list[Path]:
     """Model files in *folder* (not its sub-folders) changed at or after *since* (a time.time()), not in *seen*,
     finished (not empty, not a browser's .crdownload / .part), oldest first."""

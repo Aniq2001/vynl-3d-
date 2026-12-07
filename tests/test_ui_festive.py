@@ -82,6 +82,43 @@ def _fake_window(qapp):
     return win
 
 
+def _over_controls(win):
+    """(kind, control rect) for every hanging item over a visible control of the bars."""
+    stage = win._festive_stage
+    host = stage.parentWidget()
+    controls = [QtCore.QRect(w.mapTo(host, QtCore.QPoint(0, 0)), w.size())
+                for bar in (win.top_bar, win.view_bar_widget, win.view_bar) for w in bar.findChildren(QtWidgets.QWidget)
+                if w.isVisibleTo(host) and not w.property("festive")
+                and not any(k.isVisibleTo(host) for k in w.findChildren(QtWidgets.QWidget,
+                                                                         options=QtCore.Qt.FindDirectChildrenOnly))]
+    return [(k, c) for k, r in stage.items() for c in controls if r.translated(stage.pos()).intersects(c)]
+
+
+def test_decorations_move_when_a_view_row_is_rebuilt(qapp):
+    """Plan + 3D / 3 views rebuild the per-view row: the new segments show by a queued call and the band itself does
+    not move. The hanging items are placed again once the row has settled."""
+    win = _fake_window(qapp)
+    lay = win.centralWidget().layout()
+    lay.setSpacing(0); lay.setContentsMargins(0, 0, 0, 0)  # the rows touch, as in the app: the jack-o'-lanterns
+    qapp.processEvents()                                    # reach into the per-view row
+    try:
+        theme.set_active(ap.preset("halloween")); festive.retheme(win); qapp.processEvents()
+        assert win._festive_stage.items() and not _over_controls(win)
+        row = QtWidgets.QHBoxLayout(win.view_bar); row.setContentsMargins(0, 0, 0, 0)
+        for _ in range(3):  # three views, built as gui._build_view_bar builds them
+            seg = QtWidgets.QFrame(); h = QtWidgets.QHBoxLayout(seg); h.setContentsMargins(6, 1, 4, 1)
+            combo = QtWidgets.QComboBox(); combo.setFixedWidth(110); h.addWidget(combo); h.addStretch(1)
+            for text in ("<", ">", "Fit"):
+                b = QtWidgets.QToolButton(text=text); b.setFixedWidth(26); h.addWidget(b)
+            row.addWidget(seg, 1)
+        festive.relayout(win)  # straight after, as choose_layout does
+        for _ in range(3):
+            qapp.processEvents()
+        assert not _over_controls(win)
+    finally:
+        theme.set_active(ap.preset("light")); festive.retheme(win); win.close()
+
+
 def test_retheme_makes_one_stage_however_often(qapp):
     from postterra_sketchmapper.ui.festive_stage import FestiveStage, GroundProps
     win = _fake_window(qapp)

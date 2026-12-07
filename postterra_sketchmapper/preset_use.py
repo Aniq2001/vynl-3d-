@@ -322,10 +322,17 @@ def _fitted(defs: list, side: int) -> list:
             textures[id(t)] = replace(t, image=pic(t.image))
         return textures[id(t)]
 
+    from .project import DEFAULT_LAYER
+
+    def source(s):  # where an imported model came from on the sharer's PC is never shared; a design's own name is
+        return s if str(s or "").startswith("design:") else ""
+
     out = []
     for d in defs:
         c = d.content
-        content = dict(c, models=[replace(m, parts=[part(p) for p in m.parts]) for m in c.get("models", [])],
+        content = dict(c, models=[replace(m, parts=[part(p) for p in m.parts], source=source(m.source),
+                                          layer=DEFAULT_LAYER) for m in c.get("models", [])],
+                       buildings=[replace(b, layer=DEFAULT_LAYER) for b in c.get("buildings", [])],
                        stickers=[replace(st, image=pic(st.image)) for st in c.get("stickers", [])],
                        textures={bid: {k: texture(t) for k, t in ov.items()} for bid, ov in c.get("textures", {}).items()})
         out.append(replace(d, content=content))

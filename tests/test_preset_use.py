@@ -4,6 +4,7 @@ as an editable component (walls still push/pull, doors still openings, textures 
 twice shares one component, a name clash gets a free name; far-away and too-big selections; a part name a newer
 app gave is skipped with a note; materials and themes; Shift+click painting skips preset copies."""
 import io
+import zipfile
 
 import numpy as np
 import pytest
@@ -247,3 +248,25 @@ def test_catalogue_knows_every_design_and_theme_field():
         d.hi for d in ds.design("door_panel").params if d.key == "width"]
     assert "Panel door timber" in cat["designs"]["door_panel"]["parts"]
     assert "accent" in cat["theme_fields"] and cat["theme_fields"]["blobs"] == "colours:4"
+
+
+def test_shared_preset_keeps_no_file_path_or_layer_names():
+    """Sharing an imported model must not publish where it came from on the sharer's PC (user name, folders, client
+    names) nor the sharer's layer names; a design copy's own "design:" source stays (painting copies needs it)."""
+    prj = Project()
+    prj.new_scene()
+    part = MeshPart(vertices=np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0]], float),
+                    faces=np.array([[0, 1, 2]], np.int64), name="roof")
+    m = ModelObject(id=prj._next_model_id(), name="House", parts=[part], matrix=np.eye(4),
+                    layer="Client ACME", source="C:/Users/Ali Secret/Documents/Client ACME/house.glb")
+    prj.models.append(m)
+    b = prj.add_building(box(5, 0, 9, 4), 3.0)
+    b.layer = "Ali private"
+    data = pu.make_preset(prj, [b.id], [m.id], _info("House", "Models"), _thumb())
+    with zipfile.ZipFile(io.BytesIO(data)) as z:
+        blobs = b"".join(z.read(n) for n in z.namelist())
+    for secret in (b"Ali Secret", b"Client ACME", b"house.glb", b"Ali private", b"C:/Users"):
+        assert secret not in blobs, secret
+    m.source = "design:door_panel"
+    preset = _read(pu.make_preset(prj, [], [m.id], _info("House", "Models"), _thumb()))
+    assert b"design:door_panel" in b"".join(v for k, v in preset.files.items() if k.startswith("content/"))

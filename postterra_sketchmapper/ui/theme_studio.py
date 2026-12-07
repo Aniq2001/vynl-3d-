@@ -27,7 +27,7 @@ SWATCH = QtCore.QSize(48, 30)
 
 COLOURS = (  # field, label, what it colours
     ("accent", "Accent", "Buttons, the active tool and selections"),
-    ("highlight", "Highlight", "Small touches: the focus ring, the step marker, the Christmas star and lights"),
+    ("highlight", "Highlight", "Small touches: the focus ring, the step marker, the festive star and lights"),
     ("text", "Text", "Words on the panels and bars"),
     ("muted", "Quiet text", "Hints and second lines"),
     ("panel", "Panels", "The cards, bars, menus and dialogs"),

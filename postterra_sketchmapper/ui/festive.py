@@ -1,10 +1,16 @@
-"""Festive extras a theme can turn on (the Christmas preset has them all): falling snow, a string of twinkling lights
-along the top bar, soft snow caps on the top edges of the cards, the top bar and the command bar, and a gold star.
+"""Festive extras a theme can turn on, for five festivals: Chinese New Year, Hari Raya, Gawai, Halloween and Christmas.
+
+Christmas brings falling snow, a string of twinkling lights along the top bar, soft snow caps on the top edges of the
+cards, the top bar and the command bar, and a gold star. A theme's ``decor`` dresses the window for its festival: the
+:class:`~.festive_stage.FestiveStage` hangs lanterns or a ketupat in the free space of the top band, flies Halloween bats
+through it and the Chinese New Year dragon over it (``dragon``); :class:`~.festive_stage.GroundProps` stand in the status
+row; Gawai beads line the top bar and a gold moon and star sit before the app's name for Hari Raya. The pictures are
+drawn in code (:mod:`.festive_art`, :mod:`.dragon`).
 
 They dress the UI only: snow falls behind the window frame (top bar, rails, around the cards), on the panel cards'
 glass and on dialogs, never on the 3D view, and nothing here ever makes the 3D view render. One :class:`FestiveClock`
-repaints what moves at most 20 times a second, and only while the theme has snow or lights, animations are on and the
-app is in front.
+repaints only what moves, at most 20 times a second, and only while the theme has something that moves
+(:func:`wants_motion`), animations are on and the app is in front. Cards and dialogs join it for snow only.
 """
 from __future__ import annotations
 
@@ -103,6 +109,11 @@ def paint_snow_cap(p: QtGui.QPainter, rect: QtCore.QRectF, radius: float) -> Non
 
 
 # ---------------------------------------------------------------------------------------------- the clock
+def wants_motion(t) -> bool:
+    """The theme *t* has something the clock moves: snow, lights, festive decorations or the dragon."""
+    return bool(t.snow or t.lights or getattr(t, "decor", "") or getattr(t, "dragon", False))
+
+
 class FestiveClock(QtCore.QObject):
     """Repaints what the festive extras move (see the module text). One for the app: :func:`clock`."""
 
@@ -112,6 +123,7 @@ class FestiveClock(QtCore.QObject):
         self._timer.setInterval(int(1000 / FPS))
         self._timer.timeout.connect(self._tick)
         self._widgets: dict = {}  # widget -> callable giving the region to repaint (None: all of it)
+        self._needs: dict = {}  # widget -> the theme switch it repaints for ("snow" ...); absent: any motion
         self._t0 = time.perf_counter()
 
     def time(self) -> float:
@@ -120,11 +132,22 @@ class FestiveClock(QtCore.QObject):
     def running(self) -> bool:
         return self._timer.isActive()
 
-    def register(self, w: QtWidgets.QWidget, region=None) -> None:
+    def register(self, w: QtWidgets.QWidget, region=None, needs: str | None = None) -> None:
+        """Repaint *w* (only *region()* of it, when given) on every tick; with *needs* ("snow" ...), only while the
+        theme has that switch on."""
         self._widgets[w] = region
+        if needs:
+            self._needs[w] = needs
+        else:
+            self._needs.pop(w, None)
 
     def unregister(self, w: QtWidgets.QWidget) -> None:
         self._widgets.pop(w, None)
+        self._needs.pop(w, None)
+
+    def _serves(self, w, t) -> bool:
+        need = self._needs.get(w)
+        return not need or bool(getattr(t, need, False))
 
     def _active(self) -> bool:
         """The app is in front and its windows are not minimised."""
@@ -135,8 +158,8 @@ class FestiveClock(QtCore.QObject):
 
     def _wanted(self) -> bool:
         t = th.active()
-        return bool((t.snow or t.lights) and motion.enabled() and self._active()
-                    and any(_alive(w) and w.isVisible() for w in self._widgets))
+        return bool(wants_motion(t) and motion.enabled() and self._active()
+                    and any(_alive(w) and w.isVisible() and self._serves(w, t) for w in self._widgets))
 
     def sync(self) -> None:
         """Start or stop repainting, as the theme, the animation setting and the app's state now say."""
@@ -153,10 +176,12 @@ class FestiveClock(QtCore.QObject):
         if not self._wanted():
             self.sync()
             return
+        t = th.active()
         for w, region in list(self._widgets.items()):
             if not _alive(w):
                 self._widgets.pop(w, None)
-            elif w.isVisible():
+                self._needs.pop(w, None)
+            elif w.isVisible() and self._serves(w, t):
                 if region is None:
                     w.update()
                 else:
@@ -165,6 +190,7 @@ class FestiveClock(QtCore.QObject):
     def stop(self) -> None:
         self._timer.stop()
         self._widgets.clear()
+        self._needs.clear()
 
 
 def _alive(w) -> bool:
@@ -257,12 +283,39 @@ class SnowCap(QtWidgets.QWidget):
             p.end()
 
 
+class BeadStrip(QtWidgets.QWidget):
+    """A band of Gawai beadwork (black, red, cream and yellow) along the bottom edge of its parent."""
+
+    HEIGHT = 6
+
+    def __init__(self, parent: QtWidgets.QWidget):
+        super().__init__(parent)
+        self.setObjectName("BeadStrip")
+        self.setProperty("festive", "beads")
+        self.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        self.setAttribute(Qt.WA_NoSystemBackground, True)
+        self.setFixedHeight(self.HEIGHT)
+
+    def paintEvent(self, e):
+        from . import festive_art
+
+        p = QtGui.QPainter(self)
+        try:
+            festive_art.paint(p, "beads", QtCore.QRectF(self.rect()), 0.0)
+        finally:
+            p.end()
+
+
 def follow(host: QtWidgets.QWidget) -> None:
     """Keep *host*'s festive overlays on its edges (call from its resizeEvent)."""
-    for w in host.findChildren(QtWidgets.QWidget, options=Qt.FindDirectChildrenOnly):
+    children = host.findChildren(QtWidgets.QWidget, options=Qt.FindDirectChildrenOnly)
+    lights = next((w.height() for w in children if w.property("festive") == "lights" and not w.isHidden()), 0)
+    for w in children:
         kind = w.property("festive")
         if kind == "lights":
             w.setGeometry(0, host.height() - w.height(), host.width(), w.height())
+        elif kind == "beads":  # above the lights when both show
+            w.setGeometry(0, host.height() - lights - w.height(), host.width(), w.height())
         elif kind == "cap":
             left, top, right = w.inset
             w.setGeometry(left, top, max(0, host.width() - left - right), int(CAP_DEPTH + 4))
@@ -326,29 +379,93 @@ def paint_dialog(dlg: QtWidgets.QWidget, p: QtGui.QPainter, sheet: QtCore.QRectF
         paint_snow_cap(p, sheet, th.radius(radius))
 
 
+def relayout(win) -> None:
+    """Put the festive stage back over the top band of *win* (after bars show, hide or change size)."""
+    stage = getattr(win, "_festive_stage", None)
+    if stage is not None and _alive(stage):
+        stage.relayout()
+
+
+def _stage(win, top):
+    """*win*'s festive stage, made once (None when the window has no 3D view to keep clear of)."""
+    stage = getattr(win, "_festive_stage", None)
+    if stage is not None and _alive(stage):
+        return stage
+    view = getattr(getattr(win, "plotter", None), "interactor", None)
+    if view is None:
+        return None
+    from .festive_stage import FestiveStage
+
+    rows = tuple(w for w in (getattr(win, "view_bar_widget", None), getattr(win, "view_bar", None)) if w is not None)
+    stage = win._festive_stage = FestiveStage(win, top, rows, view)
+    stage.hide()
+    return stage
+
+
+def _props(win):
+    """*win*'s ground props in the status row, made once."""
+    props = getattr(win, "_festive_props", None)
+    if props is not None and _alive(props):
+        return props
+    if not hasattr(win, "statusBar"):
+        return None
+    from .festive_stage import GroundProps
+
+    props = win._festive_props = GroundProps()
+    win.statusBar().addPermanentWidget(props)
+    return props
+
+
 def retheme(win) -> None:
-    """Show, hide and register the festive extras of the main window *win* for the active theme."""
+    """Show, hide and register the festive extras of the main window *win* for the active theme. Every piece is made
+    once per window and re-used; no event filters (the stage follows through :func:`relayout` and its own paint)."""
+    from .festive_stage import FLYERS, GROUND, HANGING
+
     t = th.active()
     c = clock()
     top = win.top_bar
+    decor = getattr(t, "decor", "")
     _overlay(top, "lights", t.lights, lambda: LightsStrip(top))
+    _overlay(top, "beads", decor == "gawai", lambda: BeadStrip(top))
     _overlay(top, "cap", t.snow_caps, lambda: SnowCap(top, (0, 0, 0), 0.0))
     cmd = getattr(win, "cmd_bar", None)
     if cmd is not None:
         _overlay(cmd, "cap", t.snow_caps, lambda: SnowCap(cmd, (8, 1, 8), 12.0))
     if hasattr(top, "set_star"):
         top.set_star(t.star)
+    if hasattr(top, "set_moon"):
+        top.set_moon(decor == "raya")
     if t.lights:
         c.register(top)
     else:
         c.unregister(top)
     cards = [d for d in getattr(win, "_panel_docks", lambda: [])()]
     if t.snow:
-        c.register(win, lambda: frame_region(win))
+        c.register(win, lambda: frame_region(win), needs="snow")
         for d in cards:
-            c.register(d)
+            c.register(d, needs="snow")
     else:
         c.unregister(win)
         for d in cards:
             c.unregister(d)
+    stage = _stage(win, top)
+    if stage is not None:
+        stage.set_theme(t)
+        wanted = bool(HANGING.get(decor) or FLYERS.get(decor) or t.dragon)
+        stage.setVisible(wanted)
+        if wanted:
+            c.register(stage, stage.dirty_region)
+            seen = getattr(win, "_festive_seen", None)
+            if t.dragon and (seen is None or seen[0] != t.name or not seen[1]):
+                stage.start_dragon(c.time())
+        else:
+            c.unregister(stage)
+        win._festive_seen = (t.name, bool(t.dragon))
+    props = _props(win)
+    if props is not None:
+        props.set_decor(decor)
+        if GROUND.get(decor) and props.moving():
+            c.register(props)
+        else:
+            c.unregister(props)
     c.sync()

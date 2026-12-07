@@ -652,6 +652,14 @@ def opening_outline(key: str, w: float, h: float) -> np.ndarray:
     return np.array([[-w / 2, 0.0], [w / 2, 0.0], [w / 2, h], [-w / 2, h]])
 
 
+def opening_shape(key: str, vals) -> np.ndarray:
+    """The outline (N, 2) an opening is pushed into: its own "outline" when it has one (a traced ornament,
+    ornament.py), else the door's or window's (opening_outline)."""
+    if vals.get("outline") is not None:
+        return np.asarray(vals["outline"], float)
+    return opening_outline(key, vals["width"], vals["height"])
+
+
 def _frame(m: _Mesh, colour, w, h, d, f=0.06, bottom=True):
     """Jambs, head and (for windows) a bottom rail inside an opening w x h, from y = 0.02 to d."""
     y0, y1 = 0.02, max(0.06, d - 0.01)
@@ -1631,7 +1639,7 @@ def cut_opening(s, key: str, axes, vals):
     """*s* with the opening of door/window *key* (placed at *axes*) drawn on its wall and pushed in by its depth."""
     from .solid import FaceError
 
-    shape = opening_outline(key, vals["width"], vals["height"])
+    shape = opening_shape(key, vals)
     o, u, z = axes[:3, 3], axes[:3, 0], axes[:3, 2]
     n = -axes[:3, 1]
     corners = np.array([o + x * u + h * z for x, h in shape])
@@ -1658,7 +1666,7 @@ def cut_openings(s, items):
     by_face, skipped = {}, []
     for item in items:
         key, axes, vals = item
-        shape = opening_outline(key, vals["width"], vals["height"])
+        shape = opening_shape(key, vals)
         o, u, z = axes[:3, 3], axes[:3, 0], axes[:3, 2]
         q = Polygon(shape).representative_point()
         f = s.face_at(o + q.x * u + q.y * z, -axes[:3, 1], tol=0.1)
@@ -1711,7 +1719,8 @@ def cut_openings(s, items):
 
 
 def openings_on(prj, bid: int) -> list:
-    """[(key, axes, values)] of the doors and windows pushed into building *bid*'s walls."""
+    """[(key, axes, values)] of the doors and windows (and traced ornaments, ornament.py) pushed into building
+    *bid*'s walls."""
     b = prj.building(int(bid))
     if b is None:
         return []
@@ -1719,10 +1728,18 @@ def openings_on(prj, bid: int) -> list:
     out = []
     for g in prj.groups:
         cd = prj.definition(g.definition) if g.definition else None
-        key = cd.attributes.get("design", "") if cd is not None and cd.attributes.get("type") == KIND else ""
-        if key not in BY_KEY or BY_KEY[key].place != "wall":
-            continue
-        vals = BY_KEY[key].values(values_from(cd.attributes.get("values", "")))
+        a = cd.attributes if cd is not None else {}
+        if a.get("type") == "Traced ornament":  # ornament.KIND: its outline is kept with it
+            if a.get("place") != "wall" or not a.get("outline"):
+                continue
+            from .ornament import outline_from
+
+            key, vals = "ornament", {"outline": outline_from(a["outline"]), "depth": float(a.get("depth", 0.2))}
+        else:
+            key = a.get("design", "") if a.get("type") == KIND else ""
+            if key not in BY_KEY or BY_KEY[key].place != "wall":
+                continue
+            vals = BY_KEY[key].values(values_from(a.get("values", "")))
         o = np.asarray(g.matrix, float)[:3, 3]
         near = min(line.distance(shapely.Point(o[0], o[1])) for line in lines)
         top = b.top_z if b.top_z is not None else b.roof_z  # a plain block has no top_z

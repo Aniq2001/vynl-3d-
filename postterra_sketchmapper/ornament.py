@@ -204,6 +204,24 @@ def _field_pixels(open_mask: np.ndarray, min_px: int) -> np.ndarray:
         keep = inner
     else:  # a grille that fills the photo: its holes run off the edge, but a huge background is still left out
         keep = (sizes > 0) & (sizes < 0.4 * open_mask.size)
+    if np.count_nonzero(keep) > 1:  # small specks away from the main holes (a dark crack in the frame) are not it
+        kept = np.sort(sizes[keep])[::-1]
+        main = keep & (sizes >= 0.25 * kept[min(4, len(kept) - 1)])
+        hull = _hull(np.concatenate([[False], main])[lab])
+        if hull is not None:
+            from shapely import contains_xy
+
+            near = hull.buffer(0.03 * max(open_mask.shape))
+            ids = np.nonzero(keep & ~main)[0]
+            if len(ids):
+                from scipy import ndimage as ndi
+
+                cents = np.asarray(ndi.center_of_mass(open_mask, lab, ids + 1), float).reshape(-1, 2)
+                inside = contains_xy(near, cents[:, 1], cents[:, 0])
+                keep = main.copy()
+                keep[ids[inside]] = True
+            else:
+                keep = main
     return np.concatenate([[False], keep])[lab]
 
 
@@ -623,14 +641,11 @@ def trace(photo, fold=None, mirror=None, bars: float = 0.0, shape=None, openings
         else:
             notes.append("No repeat found: traced as it is")
         ex = (ROUND_EXTENT, ROUND_EXTENT)
-        clean_img = np.zeros_like(soft_s)
-        Rc = np.hypot(U, V)
-        from scipy import ndimage as ndi2
-        inside_f = Rc <= 1.0
-        ir, ic = cv.pixel(U[inside_f], V[inside_f])  # back onto the straight canvas, for the window
+        clean_img = np.zeros_like(soft_s)  # the clean openings back on the straight picture's grid (the window)
+        inside_f = np.hypot(U, V) <= 1.0
         zr = (V[inside_f] + 1.0) / 2.0 * (len(ys) - 1)
         zc = (U[inside_f] + 1.0) / 2.0 * (len(xs) - 1)
-        clean_img[inside_f] = ndi2.map_coordinates(Z, [zr, zc], order=1)
+        clean_img[inside_f] = ndi.map_coordinates(Z, [zr, zc], order=1)
         fold_out, mirror_out = n, mir
         field_mask = R <= 1.0
         frame_mask = (R >= 1.0 + rings[0][0] + 0.02) & (R <= 1.0 + rings[-1][1] - 0.02)
@@ -690,12 +705,18 @@ def trace(photo, fold=None, mirror=None, bars: float = 0.0, shape=None, openings
     if not _polys(openings):
         raise ValueError("No openings were left after the clean-up: try Bars thinner, or a closer photo.")
 
-    def colour(mask, fallback):
+    def colour(mask, fallback, lit: bool = True):
+        """The photo's colour there; for the solid its lit half (the 3D view adds its own shading)."""
         px = rgb_s[mask & inside]
-        return tuple(int(round(c * 255)) for c in np.median(px, axis=0)) if len(px) >= 20 else fallback
+        if len(px) < 20:
+            return fallback
+        if lit:
+            lum = px.mean(axis=1)
+            px = px[lum >= np.median(lum)]
+        return tuple(int(round(c * 255)) for c in np.median(px, axis=0))
 
     solid_c = colour(field_mask & (soft_s < 0.15), (220, 216, 206))
-    glass_c = colour(field_mask & (soft_s > 0.85), (52, 60, 72))
+    glass_c = colour(field_mask & (soft_s > 0.85), (52, 60, 72), lit=False)
     frame_c = colour(frame_mask, solid_c)
     digest = hashlib.sha1(np.ascontiguousarray((rgb[::4, ::4] * 255).astype(np.uint8)).tobytes())
     digest.update(repr((shape, fold, mirror, round(float(bars), 3), openings_dark)).encode())
@@ -707,3 +728,291 @@ def trace(photo, fold=None, mirror=None, bars: float = 0.0, shape=None, openings
                  openings_dark=bool(openings_dark), straight=straight, clean=clean_img.astype(np.float32),
                  extent=ex, tilt=float(tilt) if shape == "round" else 1.0, key=digest.hexdigest()[:12],
                  notes=notes)
+
+
+# =========================================================================== the 3D piece
+CIRCLE_SIDES = 96  # sides of a round frame (and of the opening pushed into the wall: the same points)
+
+
+def default_size(tr: Trace) -> float:
+    """Metres across the frame's outside: a round window 2 m; a panel 1.2 m high (a railing 1 m)."""
+    if tr.shape == "round":
+        return 2.0
+    ou, ov = tr.outer
+    high = 1.0 if tr.name == "Railing" else 1.2
+    return round(float(np.clip(high * ou / ov, 0.3, 12.0)), 2)
+
+
+def default_thickness(tr: Trace) -> float:
+    """Metres of depth of the tracery: stone tracery 12 cm, a light panel 6 cm, dark metal bars 3 cm."""
+    if tr.shape == "round":
+        return 0.12
+    return 0.03 if sum(tr.solid_colour) / 3 < 90 else 0.06
+
+
+@dataclass(frozen=True)
+class Layout:
+    """Sizes in metres of a piece *size* across: k metres per field unit; y (into the wall) of each layer."""
+
+    k: float
+    proud: float  # the frame's most forward ring stands this far out of the wall
+    tracery: tuple  # (front y, back y)
+    glass: tuple
+    depth: float  # how far the opening is pushed into the wall
+    shift: float  # added to every y: 0 pushed into a wall, -depth hung on one, -depth / 2 standing
+    width: float
+    height: float
+
+
+def layout(tr: Trace, size: float, thickness: float, place: str = "wall") -> Layout:
+    if place not in PLACES:
+        raise ValueError(f"Place it on a wall, hung on a wall or on the ground, not {place!r}.")
+    size = float(np.clip(size, 0.1, 50.0))
+    t = float(np.clip(thickness, 0.005, 2.0))
+    ou, ov = tr.outer
+    k = size / (2.0 * ou)
+    proud = float(np.clip(0.025 * size, 0.015, 0.08))
+    t0 = 0.35 * proud
+    tracery = (t0, t0 + t)
+    glass = (t0 + t, t0 + t + 0.012)
+    depth = glass[1] + 0.02
+    shift = {"wall": 0.0, "facade": -depth, "ground": -depth / 2}[place]
+    return Layout(k, proud, tracery, glass, depth, shift, size, 2.0 * ov * k)
+
+
+def _scaled(poly, k: float, zc: float):
+    from shapely import affinity
+
+    return affinity.affine_transform(poly, [k, 0.0, 0.0, k, 0.0, zc])
+
+
+def _ring(tr: Trace, a: float, b: float):
+    """The frame between offsets a and b out from the field's edge (field units)."""
+    if tr.shape == "round":
+        return _circle(1.0 + b, CIRCLE_SIDES).difference(_circle(1.0 + a, CIRCLE_SIDES))
+    A = tr.aspect
+    return box(-A - b, -1.0 - b, A + b, 1.0 + b).difference(box(-A - a, -1.0 - a, A + a, 1.0 + a))
+
+
+def outline(tr: Trace, size: float) -> np.ndarray:
+    """(N, 2) points (x across, z up, from its bottom middle) of the piece's outline: what is pushed into a wall."""
+    ou, ov = tr.outer
+    k = size / (2.0 * ou)
+    if tr.shape == "round":
+        r = ou * k
+        a = -math.pi / 2 + np.arange(CIRCLE_SIDES) * (2 * math.pi / CIRCLE_SIDES)  # from the bottom, anticlockwise
+        pts = np.column_stack([r * np.cos(a), r + r * np.sin(a)])
+        pts[0] = (0.0, 0.0)
+        return pts
+    w, h = ou * k, 2.0 * ov * k
+    return np.array([[-w, 0.0], [w, 0.0], [w, h], [-w, h]])
+
+
+def _role(colour) -> str:
+    lum = sum(colour[:3]) / 3
+    return "metal" if lum < 80 else "stone"
+
+
+def build_parts(tr: Trace, size: float | None = None, thickness: float | None = None, place: str = "wall",
+                glass: bool = True, textured: bool = True) -> list:
+    """The piece as MeshParts (frame, tracery, glass), closed and facing out, in its own axes (x across, y into
+    the wall, z up; origin the bottom middle of its outline). *textured*: stone / metal / glass pictures in the
+    photo's colours, else plain colours."""
+    size = default_size(tr) if size is None else float(size)
+    thickness = default_thickness(tr) if thickness is None else float(thickness)
+    L = layout(tr, size, thickness, place)
+    zc = tr.outer[1] * L.k
+    m = ds._Mesh()
+    sh = L.shift
+    for a, b, front in tr.rings:
+        ring = _scaled(_ring(tr, a, b), L.k, zc)
+        y0 = -L.proud * (0.25 + 0.75 * float(front))
+        for piece in _polys(ring):
+            m.add(tr.frame_colour, *ds.front_profile(piece, y0 + sh, L.depth + sh), piece="frame")
+    solid = _scaled(tr.solid(), L.k, zc)
+    word = "tracery" if tr.shape == "round" else "bars"
+    for piece in _polys(solid):
+        if piece.area > 1e-8:
+            m.add(tr.solid_colour, *ds.front_profile(piece, L.tracery[0] + sh, L.tracery[1] + sh), piece=word)
+    if glass:
+        pane = _scaled(tr.field_polygon(), L.k, zc)
+        m.add(tr.glass_colour, *ds.front_profile(pane, L.glass[0] + sh, L.glass[1] + sh), piece="glass")
+    parts = m.parts(tr.name)
+    if textured:
+        from dataclasses import replace
+
+        from . import design_materials as dm
+
+        out = []
+        for p in parts:
+            role = "glass" if p.name.endswith(" glass") else _role(p.color)
+            img, _name, tile = dm.material(role, p.color)
+            V, F, uv = dm.tiled_uv(p.vertices, p.faces, *tile)
+            out.append(replace(p, vertices=V, faces=F, uv=uv, image=img))
+        parts = out
+    return parts
+
+
+# =========================================================================== placing it
+def values_text(size: float, thickness: float, place: str, glass: bool) -> str:
+    return f"size={size:g};thickness={thickness:g};place={place};glass={int(bool(glass))}"
+
+
+def outline_text(points) -> str:
+    return ";".join(f"{x:.4f},{z:.4f}" for x, z in np.asarray(points, float))
+
+
+def outline_from(text: str) -> np.ndarray:
+    pts = []
+    for item in str(text or "").split(";"):
+        x, _, z = item.partition(",")
+        try:
+            pts.append((float(x), float(z)))
+        except ValueError:
+            pass
+    return np.asarray(pts, float).reshape(-1, 2)
+
+
+def _fit_on_wall(outline_uz: Polygon, shape: np.ndarray, cu: float, z0: float, margin: float, what: str):
+    """(u, z) of the bottom middle nearest (cu, z0) where *shape* fits on the wall *outline_uz* with *margin* of
+    wall round it."""
+    import shapely
+
+    room = outline_uz.buffer(-margin + 1e-6, join_style=2)
+    piece = Polygon(shape)
+    if room.contains(shapely.affinity.translate(piece, cu, z0)):
+        return cu, z0
+    lo_u, lo_z, hi_u, hi_z = outline_uz.bounds
+    step = 0.05
+    us = np.arange(lo_u, hi_u + step, step)
+    zs = np.arange(lo_z, hi_z + step, step)
+    U, Zg = np.meshgrid(us, zs)
+    order = np.argsort(((U - cu) ** 2 + (Zg - z0) ** 2).ravel())
+    pu, pz = U.ravel()[order], Zg.ravel()[order]
+    # a cheap test first: the piece's box inside the room's box
+    x0, z_lo, x1, z_hi = piece.bounds
+    rb = room.bounds if not room.is_empty else (0, 0, -1, -1)
+    ok = (pu + x0 >= rb[0]) & (pu + x1 <= rb[2]) & (pz + z_lo >= rb[1]) & (pz + z_hi <= rb[3])
+    pu, pz = pu[ok], pz[ok]
+    for start in range(0, len(pu), 512):
+        polys = [shapely.affinity.translate(piece, a, b) for a, b in zip(pu[start:start + 512], pz[start:start + 512])]
+        hit = np.nonzero(shapely.contains(room, polys))[0]
+        if len(hit):
+            return float(pu[start + hit[0]]), float(pz[start + hit[0]])
+    raise ValueError(f"There's no room for the {what} ({piece.bounds[2] - piece.bounds[0]:.2f} × "
+                     f"{piece.bounds[3] - piece.bounds[1]:.2f} m) on that wall: make it smaller or pick a bigger "
+                     "wall.")
+
+
+def wall_axes(prj, tr: Trace, size: float, bid: int, point, normal, place: str = "wall"):
+    """(axes 4x4, outline (N, 2)) of the piece on building *bid*'s wall under *point*: centred on the click,
+    slid to the nearest place it fits. Raises ValueError (or FaceError) when it can't go there."""
+    if place not in ("wall", "facade"):
+        raise ValueError("Only a wall piece goes on a wall.")
+    shape = outline(tr, size)
+    _s, _f, u, n, outline_uz, o = ds.wall_frame(prj, bid, point, normal)
+    p = np.asarray(point, float)
+    h = float(shape[:, 1].max())
+    cu = round(float((p - o) @ u) / 0.05) * 0.05
+    z0 = round((float(p[2]) - h / 2) / 0.05) * 0.05
+    cu, z0 = _fit_on_wall(outline_uz, shape, cu, z0, ds.MARGIN if place == "wall" else 0.0, tr.name.lower())
+    origin = o + cu * u
+    origin[2] = z0
+    axes = np.eye(4)
+    axes[:3, 0], axes[:3, 1], axes[:3, 2], axes[:3, 3] = u, -n, ds.Z, origin
+    return axes, shape
+
+
+def ground_axes(position, turn_deg: float = 0.0) -> np.ndarray:
+    a = math.radians(float(turn_deg))
+    axes = np.eye(4)
+    axes[:2, :2] = [[math.cos(a), -math.sin(a)], [math.sin(a), math.cos(a)]]
+    axes[:3, 3] = np.asarray(position, float)[:3]
+    return axes
+
+
+def _look(textured: bool) -> str:
+    return "textured" if textured else "plain"
+
+
+def find_definition(prj, tr: Trace, values: str, textured: bool):
+    for cd in prj.definitions:
+        a = cd.attributes
+        if (a.get("type") == KIND and a.get("ornament") == tr.key and a.get("values") == values
+                and a.get("look") == _look(textured) and cd.content.get("models")):
+            return cd
+    return None
+
+
+def _glue_axis(place: str) -> tuple:
+    return (0.0, -1.0, 0.0) if place in ("wall", "facade") else (0.0, 0.0, 1.0)
+
+
+def _add(prj, tr: Trace, size: float, thickness: float, place: str, glass: bool, textured: bool, axes):
+    """A copy of the piece's component at *axes* (made the first time; no undo step of its own)."""
+    from .groups import ComponentDef, Group, content_signature
+    from .project import ModelObject
+
+    text = values_text(size, thickness, place, glass)
+    cd = find_definition(prj, tr, text, textured)
+    if cd is not None:
+        g = Group(id=prj._next_group_id(), definition=cd.name, parent=None, matrix=np.asarray(axes, float).copy(),
+                  glue_axis=_glue_axis(place))
+        prj.groups.append(g)
+        prj._unpack_into(g, cd.content)
+    else:
+        parts = build_parts(tr, size, thickness, place, glass, textured)
+        L = layout(tr, size, thickness, place)
+        model = ModelObject(id=prj._next_model_id(), name=tr.name, parts=parts,
+                            matrix=np.asarray(axes, float).copy(), layer=prj.current_layer, source=SOURCE + tr.key)
+        prj.models.append(model)
+        dims = f"{L.width:.2f} × {L.height:.2f} m"
+        cd = ComponentDef(name=prj.unique_definition_name(tr.name),
+                          description=f"Traced from a photo: {tr.summary()}. {dims}",
+                          glue="vertical" if place in ("wall", "facade") else "horizontal",
+                          attributes={"type": KIND, "ornament": tr.key, "values": text, "look": _look(textured),
+                                      "size": dims, "place": place, "depth": f"{L.depth:.4f}",
+                                      "outline": outline_text(outline(tr, size)) if place == "wall" else ""})
+        prj.definitions.append(cd)
+        g = prj._new_group([], [model.id], None, definition=cd.name, axes=np.asarray(axes, float).copy(),
+                           glue_axis=_glue_axis(place))
+        cd.content = prj._pack(g.id)
+        cd.signature = content_signature(cd.content)
+    prj._tidy_groups()
+    if prj.stickers:
+        prj._refresh_stickers()
+    return g
+
+
+def place(prj, tr: Trace, place: str = "wall", size: float | None = None, thickness: float | None = None,
+          glass: bool = True, textured: bool = True, bid=None, point=None, normal=None, position=None,
+          turn_deg: float = 0.0):
+    """Put the traced piece in the model, one undo step: pushed into building *bid*'s wall at *point* ("wall": the
+    outline is drawn on the wall and pushed in, the piece put in the recess), hung on it ("facade"), or stood on the
+    ground at *position* ("ground"). Returns (group, building or None)."""
+    size = default_size(tr) if size is None else float(size)
+    thickness = default_thickness(tr) if thickness is None else float(thickness)
+    if place == "ground":
+        if position is None:
+            raise ValueError("Click the ground or a floor for it.")
+        axes = ground_axes(position, turn_deg)
+    else:
+        if bid is None or point is None or normal is None:
+            raise ValueError("Click a wall of a building for it.")
+        if int(bid) in prj.locked_items()[0]:
+            raise ValueError(f"Building #{bid} is on a locked layer.")
+        axes, shape = wall_axes(prj, tr, size, bid, point, normal, place)
+    prj.checkpoint()
+    b = None
+    try:
+        if place == "wall":
+            L = layout(tr, size, thickness, place)
+            vals = {"outline": shape, "depth": L.depth, "width": L.width, "height": L.height}
+            b = prj._face_edit(int(bid), lambda s: ds.cut_opening(s, "ornament", axes, vals), checkpoint=False)
+        g = _add(prj, tr, size, thickness, place, glass, textured, axes)
+    except Exception:
+        prj.undo()
+        if prj._redo:
+            prj._redo.pop()
+        raise
+    return g, b

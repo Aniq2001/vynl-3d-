@@ -384,6 +384,7 @@ def relayout(win) -> None:
     stage = getattr(win, "_festive_stage", None)
     if stage is not None and _alive(stage):
         stage.relayout()
+        stage.relayout_soon()  # and again once the bars' queued shows and layouts have run
 
 
 def _stage(win, top):

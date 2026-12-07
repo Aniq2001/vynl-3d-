@@ -46,14 +46,14 @@ PH_THUMB_HOST = "cdn.polyhaven.com"
 PH_FILE_HOST = "dl.polyhaven.org"
 SKETCHUP_SITE = "https://3dwarehouse.sketchup.com/"
 RESOLUTION = "1k"  # Poly Haven texture size taken: 1024 px pictures are plenty in a design
-THUMB = 128  # px, the tiles' pictures
+THUMB = 256  # px, the pictures fetched (tiles and the details)
 LIST_AGE = 24 * 3600.0  # seconds: Poly Haven's list is fetched again at most once a day (unless Refresh)
 MAX_TRIANGLES = 1_000_000  # heavier models (some scanned trees have millions) are left out: they would slow the app
 MAX_DOWNLOAD = 150 * 1024 * 1024  # bytes: one Poly Haven model, all its files
 MAX_FILE = 500 * 1024 * 1024  # bytes: a model file brought in (and everything unpacked from a zip)
 MAX_PLACE_TRIANGLES = 3_000_000  # a model file with more is refused (the 3D view would crawl)
 MAX_THUMB = 400 * 1024
-WATCH_EXTS = (".skp", ".dae", ".kmz", ".glb", ".gltf", ".obj", ".zip")  # what a 3D Warehouse download can be
+WATCH_EXTS = (".skp", ".dae", ".kmz", ".glb", ".zip")  # what a 3D Warehouse download can be (one file each)
 INSIDE_ZIP = (".skp", ".glb", ".gltf", ".dae", ".obj", ".stl", ".ply")  # a zip's model, best first
 SOURCES = ("polyhaven", "mine", "files", "folder", "designs")
 SOURCE_LABEL = {"polyhaven": "Poly Haven", "mine": "My warehouse", "files": "Downloaded", "folder": "Model library",
@@ -725,6 +725,8 @@ class Warehouse:
         is not a model file this app reads, or too big."""
         path = Path(path)
         ext = path.suffix.lower()
+        if ext == ".gltf":
+            raise ValueError(f"{path.name} needs the files beside it: bring in the .glb, or a .zip of its folder.")
         if ext not in WATCH_EXTS and ext not in _model_exts():
             raise ValueError(f"{path.name}: {ext or 'this'} files are not 3D models this app reads.")
         try:

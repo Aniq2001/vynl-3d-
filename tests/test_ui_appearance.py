@@ -148,3 +148,44 @@ def test_font_names_from_files_are_cleaned():
     assert ap.from_json(data).font_family == ap.preset("ocean").font_family
     bad = replace(ap.preset("ocean"), font_family=r'A\B"; {x}')
     assert 'font-family: "AB x";' in theme.stylesheet(bad)
+
+
+FESTIVE = {  # id: name, base, accent, highlight, panel, backdrop, decor, outfit, dragon
+    "cny": ("Chinese New Year", "light", "#c8102e", "#e0a526", "#fff6ee", "#fde8dc", "cny", "cny", True),
+    "raya": ("Hari Raya", "light", "#2f5fbd", "#d4a017", "#f7f9ff", "#e7eefc", "raya", "raya", False),
+    "gawai": ("Gawai", "dark", "#c0392b", "#e9c46a", "#2a1d17", "#150e0a", "gawai", "gawai", False),
+    "halloween": ("Halloween", "dark", "#e8731a", "#8a5cc9", "#1c1620", "#0f0b12", "halloween", "halloween", False),
+}
+
+
+def test_festive_presets():
+    assert ap.FESTIVE_ORDER == ("cny", "raya", "gawai", "halloween", "christmas")
+    assert ap.PRESET_ORDER == ap.EVERYDAY_ORDER + ap.FESTIVE_ORDER and "christmas" not in ap.EVERYDAY_ORDER
+    for pid, (name, base, accent, hi, panel, back, decor, outfit, dragon) in FESTIVE.items():
+        t = ap.preset(pid)
+        assert (t.name, t.base, t.accent, t.highlight, t.panel, t.backdrop) == (name, base, accent, hi, panel, back)
+        assert (t.decor, t.outfit, t.dragon) == (decor, outfit, dragon)
+        assert ap.readable(t) and t.builtin and t.preset == pid and len(t.blobs) == 4
+    c = ap.preset("christmas")
+    assert (c.decor, c.outfit, c.dragon, c.snow, c.lights, c.snow_caps, c.star) == (
+        "christmas", "christmas", False, True, True, True, True)
+    assert c.accent == "#c62f2f"
+    assert all((t.decor, t.outfit, t.dragon) == ("", "", False) for t in ap.everyday_presets())
+    assert [t.preset for t in ap.festive_presets()] == list(ap.FESTIVE_ORDER)
+    assert ap.unique_name("Halloween") == "Halloween 2"
+
+
+def test_festive_fields_round_trip_and_old_files_load():
+    t = replace(ap.preset("cny"), name="Mine", builtin=False)
+    assert ap.from_json(ap.to_json(t)) == t
+    old = ap.to_json(ap.preset("ocean"))
+    for key in ("decor", "outfit", "dragon"):
+        old.pop(key)
+    got = ap.from_json(old)
+    assert (got.decor, got.outfit, got.dragon) == ("", "", False)
+
+
+def test_odd_festive_values_fall_back():
+    data = ap.to_json(ap.preset("cny")) | {"decor": "easter", "outfit": 7, "dragon": "yes"}
+    got = ap.from_json(data)
+    assert (got.decor, got.outfit, got.dragon) == ("", "", False)

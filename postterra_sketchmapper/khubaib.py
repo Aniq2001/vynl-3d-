@@ -347,15 +347,17 @@ def add_figure(prj, position=None, undo: bool = True):
 
 
 # =========================================================================== what he says
-def greeting(hour: int | None = None) -> tuple:
-    """(title, words) of his hello for a new design; *hour* (0-23) picks good morning / afternoon / evening."""
+def greeting(hour: int | None = None, outfit: str = "") -> tuple:
+    """(title, words) of his hello for a new design; *hour* (0-23) picks good morning / afternoon / evening.
+    Dressed for a festival (*outfit*), he wishes the festival's greeting instead."""
+    rest = ("Draw on the ground to start your first building, or pick a ready house, shophouse or office in "
+            "☰ Tools › Designs. I'm 1.77 m tall, so you can see how big things are.")
+    if outfit in FESTIVAL_GREETINGS:
+        return ("Hi! I'm Khubaib 👋", f"{FESTIVAL_GREETINGS[outfit]} Welcome to your new design! {rest}")
     if hour is None:
         import datetime
 
         hour = datetime.datetime.now().hour
     part = "Good morning" if 4 <= hour < 12 else "Good afternoon" if 12 <= hour < 18 else "Good evening"
-    return ("Hi! I'm Khubaib 👋",
-            f"{part}, and welcome to your new design! Draw on the ground to start your first building, or pick "
-            "a ready house, shophouse or office in ☰ Tools › Designs. I'm 1.77 m tall, so you can see how big "
-            "things are.")
+    return ("Hi! I'm Khubaib 👋", f"{part}, and welcome to your new design! {rest}")
 

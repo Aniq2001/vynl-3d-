@@ -2,7 +2,9 @@
 
 A :class:`Theme` holds the few things a person picks (colours, glass, roundness, font, festive extras). Everything
 else the stylesheet and the glass painters need is worked out from those and the theme's base (light or dark) by
-:func:`palette_for`. A theme only dresses the UI: the 3D view keeps following the base light/dark look.
+:func:`palette_for`. A theme only dresses the UI: the 3D view keeps following the base light/dark look. The one
+exception is Khubaib: a festive theme (``outfit``) dresses him in the 3D view too, and ``decor`` / ``dragon`` pick the
+window's festive decorations.
 
 Own themes live in ``app_data_dir()/themes`` as ``<name>.pttheme`` files (the name inside the file is the one shown, so
 any name works on Windows). The same JSON is the shared file a person exports and another imports.
@@ -21,7 +23,10 @@ from .theme import PALETTES, qcolor
 FILE_SUFFIX = ".pttheme"
 MARKER = "postterra_theme"  # every theme file carries {"postterra_theme": 1}
 GLASS_STYLES = ("liquid", "frosted", "solid")
-PRESET_ORDER = ("light", "dark", "christmas", "ocean", "forest", "sunset", "lavender", "graphite")
+EVERYDAY_ORDER = ("light", "dark", "ocean", "forest", "sunset", "lavender", "graphite")
+FESTIVE_ORDER = ("cny", "raya", "gawai", "halloween", "christmas")
+PRESET_ORDER = EVERYDAY_ORDER + FESTIVE_ORDER
+DECORS = ("", "cny", "raya", "gawai", "halloween", "christmas")  # decorations (and Khubaib's outfits): "" for none
 
 
 class ThemeFileError(ValueError):
@@ -51,6 +56,9 @@ class Theme:
     lights: bool = False
     snow_caps: bool = False
     star: bool = False
+    decor: str = ""  # one of DECORS: the window's festive decorations
+    outfit: str = ""  # one of DECORS: what Khubaib wears ("" = his PostTerra polo)
+    dragon: bool = False  # the Chinese New Year dragon flies over the top bar
 
 
 def _from_palette(name: str, base: str) -> Theme:
@@ -65,7 +73,19 @@ _PRESETS = {
     "christmas": Theme(name="Christmas", base="dark", accent="#c62f2f", highlight="#f2c14e", text="#f3efe6",
                        muted="#a9b8ad", panel="#0f2a1e", backdrop="#08140e",
                        blobs=("#b3122e", "#0f7a3d", "#d4a017", "#e8eef5"),
-                       snow=True, lights=True, snow_caps=True, star=True),
+                       snow=True, lights=True, snow_caps=True, star=True, decor="christmas", outfit="christmas"),
+    "cny": Theme(name="Chinese New Year", base="light", accent="#c8102e", highlight="#e0a526", text="#3a1a14",
+                 muted="#7a4a3e", panel="#fff6ee", backdrop="#fde8dc",
+                 blobs=("#f28b82", "#f2c96d", "#f7a76c", "#f7a8c4"), decor="cny", outfit="cny", dragon=True),
+    "raya": Theme(name="Hari Raya", base="light", accent="#2f5fbd", highlight="#d4a017", text="#14233f",
+                  muted="#56637d", panel="#f7f9ff", backdrop="#e7eefc",
+                  blobs=("#8fb3f2", "#f2d27a", "#a8d98a", "#c9dcff"), decor="raya", outfit="raya"),
+    "gawai": Theme(name="Gawai", base="dark", accent="#c0392b", highlight="#e9c46a", text="#f4ead9", muted="#b9a58f",
+                   panel="#2a1d17", backdrop="#150e0a", blobs=("#6b4226", "#8e2a20", "#9c7a2e", "#2f5a34"),
+                   decor="gawai", outfit="gawai"),
+    "halloween": Theme(name="Halloween", base="dark", accent="#e8731a", highlight="#8a5cc9", text="#f1e9f5",
+                       muted="#a99bb3", panel="#1c1620", backdrop="#0f0b12",
+                       blobs=("#a14a10", "#4b2a6e", "#6e1420", "#3a4a22"), decor="halloween", outfit="halloween"),
     "ocean": Theme(name="Ocean", base="light", accent="#0e7c86", highlight="#2bb3c0", text="#12323a", muted="#557078",
                    panel="#f3fafb", backdrop="#e2f1f4", blobs=("#7fd3e0", "#8fb8ff", "#a8f0d8", "#c9e7ff")),
     "forest": Theme(name="Forest", base="dark", accent="#4a8a3a", highlight="#c9a227", text="#e6eadf", muted="#97a38c",
@@ -89,6 +109,14 @@ def preset(pid: str) -> Theme:
 
 def presets() -> list[Theme]:
     return [preset(pid) for pid in PRESET_ORDER]
+
+
+def everyday_presets() -> list[Theme]:
+    return [preset(pid) for pid in EVERYDAY_ORDER]
+
+
+def festive_presets() -> list[Theme]:
+    return [preset(pid) for pid in FESTIVE_ORDER]
 
 
 # ---------------------------------------------------------------------------------------------- colours
@@ -189,7 +217,7 @@ _HEX = re.compile(r"^#[0-9a-fA-F]{6}$")
 _RANGES = {"see_through": (0, 100, int), "blur": (0.5, 2.0, float), "roundness": (0.0, 2.0, float),
            "font_size": (8.0, 12.0, float)}
 _COLOURS = ("accent", "highlight", "text", "muted", "panel", "backdrop")
-_FLAGS = ("snow", "lights", "snow_caps", "star")
+_FLAGS = ("snow", "lights", "snow_caps", "star", "dragon")
 
 
 def clean_font(name: str) -> str:
@@ -233,6 +261,9 @@ def from_json(data, fallback: Theme | None = None) -> Theme:
     for key in _FLAGS:
         v = data.get(key)
         values[key] = v if isinstance(v, bool) else getattr(fb, key)
+    for key in ("decor", "outfit"):
+        v = data.get(key)
+        values[key] = v if isinstance(v, str) and v in DECORS else getattr(fb, key)
     return Theme(**{f.name: values[f.name] for f in fields(Theme)})
 
 

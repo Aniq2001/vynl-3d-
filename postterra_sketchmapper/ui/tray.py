@@ -700,7 +700,8 @@ class TrayPanels:
             from ..gui import TOOLS
 
             mode = self.click_mode
-            label = next((lbl for m, lbl, _k, _t in TOOLS if m == mode), mode.title())
+            label = next((lbl for m, lbl, _k, _t in TOOLS if m == mode),
+                         getattr(self, "tool_labels", {}).get(mode, mode.title()))
             what, steps, keys = INSTRUCTOR.get(mode, ("", [], []))
         parts = [f"<h3 style='margin:0 0 6px 0'>{html.escape(label)}</h3>", f"<p>{html.escape(what)}</p>"]
         if steps:

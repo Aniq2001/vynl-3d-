@@ -413,6 +413,13 @@ COMMANDS: tuple[CommandSpec, ...] = (
     _cmd("group", "grp", "Group the selection (a box asks for the group's name)."),
     _cmd("component", "comp", "Make a component from the selection (the Create Component box)."),
     _cmd("explode", "xp", "Take the selected groups or components apart."),
+    _cmd("followme", "fm follow", "Run a profile (cornice, eaves, plinth ...) round a building, or spin a dome, spire or column on a roof (SketchUp's Follow Me); then type a size.", "Follow Me"),
+    _cmd("3dtext", "t3d", "Letters as a 3D model: type the text in the box, then click a wall, roof or the ground.", "3D Text"),
+    _cmd("walk", "wk", "Walk through the model: hold the left button and move the mouse up to walk, sideways to turn.", "Walk"),
+    _cmd("lookaround", "look lk", "Turn your head where you stand: drag to look around.", "Look Around"),
+    _cmd("camera", "poscam pc", "Stand somewhere: click a floor or the ground, then type an eye height.", "Position Camera"),
+    _cmd("angle", "protractor prot", "Put a guide line at an angle: click the centre, the base line, then the angle (or a slope like 1:2).", "Protractor"),
+    _cmd("box", "rotrect rr", "Draw a rectangle at any angle: two corners for one side, then the width.", "Rotated Rectangle"),
     _cmd("maproofs", "mr maproof", "Paint the roofs (the selected buildings, else all) with the map's "
                                             "satellite photo of their place and lay the map on the ground, in one "
                                             "undo step. The design must be on the map (LOCATE) first.",

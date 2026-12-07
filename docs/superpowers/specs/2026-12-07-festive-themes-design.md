@@ -102,7 +102,7 @@ space at the bottom; the command bar and its buttons stay clear)*
 | cny | two red lanterns with gold tassels hanging from the top bar's lower edge into the tab row, swaying; the dragon (§7) | mandarin oranges and a red packet |
 | raya | a gold crescent moon and star by the app name, in the place of the Christmas star; a ketupat hanging from the top bar, swaying | two pelita whose flames flicker |
 | gawai | a beadwork band along the top bar's lower edge (the outfit's black, red, cream and yellow geometric pattern), like the Christmas lights strip | rice stalks swaying and a tajau |
-| halloween | three bats, wings flapping, drifting across the tab row now and then | two jack-o'-lanterns with a flickering glow |
+| halloween | two jack-o'-lanterns hanging by their handles, swinging, faces flickering (added at the user's request, 12-07); three bats, wings flapping, drifting across the tab row now and then | two jack-o'-lanterns with a flickering glow |
 | christmas | as today (snow, lights, snow caps, star) | a small tree and gifts |
 
 ## 7. The Chinese New Year dragon

@@ -139,7 +139,10 @@ downloading presets works as soon as step 3 is done.
 ## Every day
 
 - **A preset was shared**: a pull request `Preset: <name> by <author>` appears in the intake repository, and the
-  check job comments what is in it. Look at the picture (Files changed) and the comment.
+  check job comments what is in it. Look at the picture (Files changed) and the comment, then **open the file
+  itself**: Actions > the check's run > Artifacts > `preset-<id>` (a zip holding `<id>.ptpreset`); in SketchMapper,
+  **File > Import preset file...** shows every texture and part in it. The check fails if the pull request's
+  picture is not the file's own picture, so what you see is what the Community tab will show.
   - **Approve**: merge it. The publish job puts it in the public repository; apps see it at their next refresh
     (within an hour, or at once with Refresh).
   - **Reject**: close it, with a comment if you like. The file at the relay goes by itself after 60 days.
@@ -149,5 +152,7 @@ downloading presets works as soon as step 3 is done.
 - **Before a token runs out**: make a new one (step 4) and replace it (`npx wrangler secret put GITHUB_TOKEN`, or
   the `PUBLIC_TOKEN` secret).
 
-The relay refuses files over 8 MB and more than 5 shares an hour (20 a day) from one address. It never keeps
-anyone's IP address: it keeps only a salted hash, for the hour's and the day's counts.
+The relay refuses files over 8 MB, more than 5 shares an hour (20 a day) from one address (an IPv6 network's
+whole /64 counts as one), more than 100 shares a day from everyone together, and new shares while 600 MB are
+waiting for review (close or merge some and it takes them again). It never keeps anyone's IP address: it keeps
+only a salted hash, for the hour's and the day's counts.

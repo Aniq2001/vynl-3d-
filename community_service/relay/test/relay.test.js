@@ -8,15 +8,23 @@ import { test } from "node:test";
 import { handle, LIMITS } from "../src/index.js";
 
 class FakeKV {
-  constructor() { this.data = new Map(); this.puts = []; }
+  constructor() { this.data = new Map(); this.puts = []; this.meta = new Map(); }
   async get(key, type) {
     const v = this.data.get(key);
     if (v === undefined) return null;
     if (type === "arrayBuffer") return v;
     return typeof v === "string" ? v : new TextDecoder().decode(v);
   }
-  async put(key, value, options) { this.data.set(key, value); this.puts.push({ key, options }); }
+  async put(key, value, options) { this.data.set(key, value); this.puts.push({ key, options }); this.meta.set(key, options?.metadata); }
   async delete(key) { this.data.delete(key); }
+  async list({ prefix = "", cursor } = {}) {
+    const names = [...this.data.keys()].filter(k => k.startsWith(prefix)).sort();
+    const start = Number(cursor || 0);
+    const page = names.slice(start, start + 2);  // small pages: the relay must follow the cursor
+    const done = start + 2 >= names.length;
+    return { keys: page.map(name => ({ name, metadata: this.meta.get(name) })), list_complete: done,
+             cursor: done ? undefined : String(start + 2) };
+  }
 }
 
 function fakeGitHub(fail = false) {
@@ -137,4 +145,62 @@ test("a GitHub failure answers 502 and keeps nothing", async () => {
   const res = await handle(submitRequest(), e, gh);
   assert.equal(res.status, 502);
   assert.ok(![...e.PENDING.data.keys()].some(k => k.startsWith("pending:")));
+});
+
+test("one IPv6 network (a /64) is one sender", async () => {
+  const e = env();
+  const { gh } = fakeGitHub();
+  for (let i = 0; i < LIMITS.perHour; i++) {
+    const res = await handle(submitRequest({ ip: `2001:db8:1:2::${(i + 1).toString(16)}` }), e, gh);
+    assert.equal(res.status, 200);
+  }
+  const res = await handle(submitRequest({ ip: "2001:0db8:0001:0002:ffff:1:2:3" }), e, gh);
+  assert.equal(res.status, 429, "a new address in the same /64 is the same sender");
+  assert.equal((await handle(submitRequest({ ip: "2001:db8:1:3::1" }), e, gh)).status, 200, "another /64 can");
+});
+
+test("all senders together have a daily cap", async () => {
+  const e = env();
+  const { gh } = fakeGitHub();
+  for (let i = 0; i < LIMITS.perDayAll; i++) {
+    const res = await handle(submitRequest({ ip: `198.51.${Math.floor(i / 200)}.${(i % 200) + 1}` }), e, gh);
+    assert.equal(res.status, 200);
+  }
+  const res = await handle(submitRequest({ ip: "192.0.2.77" }), e, gh);
+  assert.equal(res.status, 429);
+  assert.match((await res.json()).error, /today/);
+});
+
+test("too many files waiting for review: refused until some are reviewed", async () => {
+  const e = env();
+  const { gh } = fakeGitHub();
+  const big = Math.ceil(LIMITS.pendingBytes / 3);
+  for (let i = 0; i < 3; i++) await e.PENDING.put(`pending:old-${i}`, new Uint8Array(1), { metadata: { size: big } });
+  const res = await handle(submitRequest(), e, gh);
+  assert.equal(res.status, 503);
+  assert.match((await res.json()).error, /waiting/);
+  await e.PENDING.delete("pending:old-0");
+  assert.equal((await handle(submitRequest({ ip: "192.0.2.5" }), e, gh)).status, 200);
+});
+
+test("a send counts even when GitHub fails", async () => {
+  const e = env();
+  const { gh } = fakeGitHub(true);
+  for (let i = 0; i < LIMITS.perHour; i++) assert.equal((await handle(submitRequest(), e, gh)).status, 502);
+  assert.equal((await handle(submitRequest(), e, gh)).status, 429);
+});
+
+test("only the preset's own fields reach GitHub, and the description must be short", async () => {
+  const e = env();
+  const { gh, calls } = fakeGitHub();
+  const meta = { name: "Teak door", author: "Ali", kind: "design", category: "Doors", description: "Dark.",
+                 tags: ["wood"], extra: "kept nowhere" };
+  const { id } = await (await handle(submitRequest({ meta }), e, gh)).json();
+  const json = calls.find(c => c.url.includes(`/contents/submissions/${id}.json`));
+  const submission = JSON.parse(Buffer.from(JSON.parse(json.body).content, "base64").toString());
+  assert.equal(submission.description, "Dark.");
+  assert.deepEqual(submission.tags, ["wood"]);
+  assert.ok(!("extra" in submission));
+  const long = await handle(submitRequest({ meta: { ...meta, description: "x".repeat(1001) }, ip: "192.0.2.9" }), e, gh);
+  assert.equal(long.status, 400);
 });

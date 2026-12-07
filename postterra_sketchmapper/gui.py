@@ -959,10 +959,16 @@ class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, 
         self._style_chip()
         self.glass.restyle()  # the cards' glass: its style, blur and roundness may have changed
         festive.retheme(self)  # snow, lights, snow caps and the star, when the theme has them
-        if self._outfit() != getattr(self, "_drawn_outfit", ""):  # Khubaib changes into the theme's outfit
-            self.render_model()
-            self.plotter.render()
-            self._place_bubble()
+        outfit, drawn = self._outfit(), getattr(self, "_drawn_outfit", "")
+        if outfit != drawn:  # Khubaib changes into the theme's outfit
+            from . import khubaib as kb
+
+            if kb.outfit_changes(self.project, drawn, outfit):
+                self.render_model()
+                self.plotter.render()
+                self._place_bubble()
+            else:
+                self._drawn_outfit = outfit  # nobody in the design wears it: nothing to redraw
         appearance.save_active(theme)
         store.set_theme(name)
         studio = getattr(self, "_theme_studio", None)  # an open studio shows a theme picked elsewhere
@@ -2371,8 +2377,9 @@ class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, 
             if owners[i] is not None:
                 self._facecam[_addr(actor)] = (actor, owners[i])
         if out_b or out_m:
-            faded = prj.model_objects(hidden=set(self.hidden_ids) | (all_b - out_b), plain=True,
-                                      hidden_models=set(self.hidden_models) | (all_m - out_m), scan=False)
+            faded = kb.dressed(prj.model_objects(hidden=set(self.hidden_ids) | (all_b - out_b), plain=True,
+                                                 hidden_models=set(self.hidden_models) | (all_m - out_m), scan=False),
+                               prj, outfit)
             for i, o in enumerate(faded):
                 name = f"faded_{i}"
                 actor = self.plotter.add_mesh(poly_mesh(o.vertices, o.faces), color=self._style_colour(o), name=name,
@@ -4875,6 +4882,9 @@ class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, 
         vec = getattr(self, "_sun_vec", None)
         prj = self.project
         facecam = self.facecam_groups() if prj.groups else []
+        from . import khubaib as kb
+
+        outfit = self._outfit()  # Khubaib's shadow is his costume's
         if self._shadows_on and vec is not None and ((prj.buildings and prj.building_mesh is not None) or facecam):
             by_level = {}
             turned = {}  # building id -> (origin, angle): copies that face the camera, or the sun
@@ -4888,7 +4898,7 @@ class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, 
                     if m is None or mid in self.hidden_models or m.triangles > FACECAM_SHADOW_TRIANGLES:
                         continue
                     z0 = prj.ground_z((o[0], o[1]))
-                    shade = model_shadow_polygon(*m.world_mesh(), vec, z0, origin=o, angle=ang)
+                    shade = model_shadow_polygon(*kb.view_mesh(m, outfit), vec, z0, origin=o, angle=ang)
                     if not shade.is_empty:
                         by_level.setdefault(round(z0, 1), []).append(shade)
             for b in prj.buildings:

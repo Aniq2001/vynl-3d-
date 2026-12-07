@@ -174,15 +174,19 @@ class SketchTools:
         self.plotter.remove_actor("style_edges", render=False)
         if self.face_style not in EDGE_STYLES:
             return
+        from .. import khubaib as kb
+
         hb, hm = self._hidden_now()
         polys = []
+        outfit = self._outfit() if hasattr(self, "_outfit") else ""
         for m in getattr(self.project, "models", []):
             if m.id in hm or m.id in self.hidden_models:
                 continue
             angle = float(getattr(self, "soften_angle", 30.0))  # Soften / Smooth: folds below it are not drawn
-            key = (m.id, m.matrix.tobytes(), angle)
+            worn = kb.worn(m, outfit)  # Khubaib's edges are his costume's
+            key = (m.id, m.matrix.tobytes(), angle, worn)
             if key not in self._edge_cache:
-                v, f = m.world_mesh()
+                v, f = kb.view_mesh(m, worn)
                 if not len(f):
                     continue
                 mesh = pv.PolyData(v, np.column_stack([np.full(len(f), 3), f]).ravel())

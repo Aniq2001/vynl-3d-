@@ -3,11 +3,17 @@ architecture extensions. Pick a kind (Buildings, Stairs, Escalators, Lifts, Pill
 Roofs, Walls, Outdoor) or search all of them, click a tile, set its sizes, then click where it goes: the ground for a
 ready building, stairs, a lift, pillars or a tree; a wall for doors and windows (pushed into the wall) and for
 balconies (hung on it); a building for roofs and wall designs. Each tile is a small drawing of the real design,
-drawn when its kind is first shown. The Community kind shows presets other users shared (ui/community_panel.py)."""
+drawn when its kind is first shown. The Community kind shows presets other users shared (ui/community_panel.py).
+
+The drawings are kept on disk (<app data>/design_tiles), so they are made once, not at every start: drawing the
+eleven ready buildings took 4-9 s of the window's start-up. The tiles of the first kind wait until the panel is
+first shown, and are then drawn one per pass of the event loop."""
 from __future__ import annotations
 
+import hashlib
 import math
 from functools import lru_cache
+from pathlib import Path
 
 import numpy as np
 from PySide6 import QtCore, QtGui, QtWidgets
@@ -144,10 +150,57 @@ def _finer(tris, cols, parts: int = 10, rounds: int = 4):
     return tris, cols
 
 
+# the code a tile's drawing comes from: a change to any of these draws the tiles again
+_DRAWN_BY = ("designs.py", "design_buildings.py", "design_materials.py", "solid.py", "ui/designs_panel.py")
+
+
+@lru_cache(maxsize=1)
+def drawing_stamp() -> str:
+    """A short fingerprint of the code that draws the tiles, so a kept drawing never outlives its design."""
+    root = Path(__file__).resolve().parent.parent
+    h = hashlib.sha1(b"design tiles 1")
+    for name in _DRAWN_BY:
+        try:
+            h.update((root / name).read_bytes())
+        except OSError:
+            h.update(name.encode())
+    return h.hexdigest()[:12]
+
+
+def _tile_files(key: str, size: int, dpr: float) -> list:
+    """Where a drawing may be kept: drawn ahead in a packaged app (read only), then the user's own app data."""
+    name = f"{key}-{int(size)}-{float(dpr):g}.png"
+    files = [Path(__file__).resolve().parent.parent / "icons" / "design_tiles" / drawing_stamp() / name]
+    try:
+        from .store import app_data_dir
+
+        files.append(app_data_dir() / "design_tiles" / drawing_stamp() / name)
+    except Exception:  # no app data folder: drawn each time
+        pass
+    return files
+
+
 @lru_cache(maxsize=None)
 def design_pixmap(key: str, size: int = ICON, dpr: float = 2.0) -> QtGui.QPixmap:
     """A small drawing of the design: its model seen from the front left and a little above, shaded flat, with
-    the far faces drawn first. Wall designs show a piece of their texture."""
+    the far faces drawn first. Wall designs show a piece of their texture. Kept on disk once drawn."""
+    files = _tile_files(key, size, dpr)
+    for path in files:
+        if path.is_file():
+            pm = QtGui.QPixmap(str(path))
+            if not pm.isNull() and pm.width() == int(size * dpr):
+                pm.setDevicePixelRatio(dpr)
+                return pm
+    pm = _draw_design(key, size, dpr)
+    try:
+        files[-1].parent.mkdir(parents=True, exist_ok=True)
+        pm.save(str(files[-1]), "PNG")
+    except Exception:  # a read-only or full disk: it is simply drawn again next time
+        pass
+    return pm
+
+
+def _draw_design(key: str, size: int, dpr: float) -> QtGui.QPixmap:
     if ds.design(key).place == "material":
         return _material_pixmap(key, size, dpr)
     tris, cols = _scene(key)
@@ -217,6 +270,12 @@ class DesignTile(QtWidgets.QToolButton):
         if not self._drawn:
             self._drawn = True
             self.setIcon(QtGui.QIcon(design_pixmap(self.key)))
+
+    def kept_icon(self) -> bool:
+        """Take its picture from disk if it was drawn before (quick); False when it still has to be drawn."""
+        if not self._drawn and any(p.is_file() for p in _tile_files(self.key, ICON, 2.0)):
+            self.ensure_icon()
+        return self._drawn
 
 
 class DesignsPanel(QtWidgets.QWidget):
@@ -341,7 +400,25 @@ class DesignsPanel(QtWidgets.QWidget):
         self.key = None
         self.kind = None
         self._sizes = {}  # sizes set for each design, kept while the app runs
+        self._waiting = []  # tiles of the first kind still to draw: drawn once the panel shows (start-up stays quick)
+        self._lazy = True
         self.show_kind(ds.CATEGORIES[0])
+        self._lazy = False
+
+    def showEvent(self, e):
+        super().showEvent(e)
+        if self._waiting:
+            QtCore.QTimer.singleShot(0, self._draw_waiting)
+
+    def _draw_waiting(self):
+        """Draw one waiting tile, then come back for the next on the event loop's next pass."""
+        while self._waiting:
+            t = self._waiting.pop(0)
+            if not t._drawn:
+                t.ensure_icon()
+                break
+        if self._waiting and self.isVisible():
+            QtCore.QTimer.singleShot(0, self._draw_waiting)
 
     # ---- kinds and tiles
     def _show_tiles(self, designs):
@@ -350,7 +427,10 @@ class DesignsPanel(QtWidgets.QWidget):
             t.hide()
         for i, d in enumerate(designs):
             t = self.tiles[d.key]
-            t.ensure_icon()
+            if not getattr(self, "_lazy", False):
+                t.ensure_icon()
+            elif not t.kept_icon():
+                self._waiting.append(t)
             self.grid.addWidget(t, i // COLUMNS, i % COLUMNS)
             t.show()
         self._shown = [d.key for d in designs]

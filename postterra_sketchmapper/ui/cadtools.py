@@ -724,12 +724,15 @@ class CadTools:
         self._model_selection_changed()
 
     def _render_model_highlight(self):
+        from .. import khubaib as kb
+
         self.plotter.remove_actor("model_highlight", render=False)
         boxes = []
+        outfit = self._outfit() if hasattr(self, "_outfit") else ""
         for mid in sorted(self.selected_models):
             m = self.project.model(mid)
             if m is not None and mid not in self.hidden_models:
-                lo, hi = m.bounds()
+                lo, hi = kb.view_bounds(m, outfit)  # round the costume Khubaib wears in the view
                 boxes += _box_edges(np.asarray(lo) - 0.05, np.asarray(hi) + 0.05)
         if boxes:
             self.plotter.add_mesh(_lines(boxes), color=self.view_style.highlight, line_width=4, pickable=False,

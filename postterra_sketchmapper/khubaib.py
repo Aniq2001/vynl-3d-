@@ -289,16 +289,42 @@ def dressed(objs: list, prj, outfit: str) -> list:
     models = {m.id: m for m in prj.models if worn(m, outfit)}
     if not models:
         return objs
-    v, f, uv = _mesh(outfit)
+    uv = _mesh(outfit)[2]
     out = []
     for o in objs:
         m = models.get(getattr(o, "model_id", None))
         if m is None:
             out.append(o)
             continue
-        faces = np.ascontiguousarray(f[:, ::-1]) if m.mirrored else f.copy()
-        out.append(replace(o, vertices=m._to_world(v), faces=faces, uv=uv.copy(), image=picture(outfit)))
+        vertices, faces = view_mesh(m, outfit)
+        out.append(replace(o, vertices=vertices, faces=faces, uv=uv.copy(), image=picture(outfit)))
     return out
+
+
+def view_mesh(model, outfit: str) -> tuple:
+    """(V, F) in world coordinates as the view draws *model* under a theme whose Khubaib wears *outfit*: the outfit's
+    outline at his place, size and turn when he wears it (see :func:`worn`), else the model's own mesh. For what the
+    view adds round him: his shadow, the Hidden line edges."""
+    outfit = worn(model, outfit)
+    if not outfit:
+        return model.world_mesh()
+    v, f, _uv = _mesh(outfit)
+    faces = np.ascontiguousarray(f[:, ::-1]) if model.mirrored else f.copy()  # mirrored: faces turned round
+    return model._to_world(v), faces.astype(np.int64)
+
+
+def view_bounds(model, outfit: str) -> tuple:
+    """(min xyz, max xyz) of *model* as the view draws it (the costume's, when he wears one): the selection box."""
+    if not worn(model, outfit):
+        return model.bounds()
+    v = view_mesh(model, outfit)[0]
+    return v.min(axis=0), v.max(axis=0)
+
+
+def outfit_changes(prj, drawn: str, outfit: str) -> bool:
+    """Whether the view of *prj* changes when Khubaib's outfit goes from *drawn* to *outfit*: only when a Khubaib in
+    the design wears one of them (nobody there, or only painted ones, means nothing to redraw)."""
+    return any(worn(m, drawn) != worn(m, outfit) for m in figures(prj))
 
 
 # =========================================================================== in a design

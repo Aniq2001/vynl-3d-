@@ -141,6 +141,36 @@ def test_worn_is_the_outfit_on_an_untouched_him():
     assert kb.worn(m, "gawai") == "gawai" and kb.worn(m, "") == "" and kb.worn(m, "easter") == ""
 
 
+def test_a_new_outfit_changes_the_view_only_where_he_wears_it():
+    from postterra_sketchmapper import design_materials as dm
+
+    prj = Project()
+    assert not kb.outfit_changes(prj, "", "cny")  # nobody in the design to dress: nothing to redraw
+    _g, m = kb.add_figure(prj, (0.0, 0.0, 0.0), undo=False)
+    assert kb.outfit_changes(prj, "", "cny") and kb.outfit_changes(prj, "cny", "raya")
+    assert not kb.outfit_changes(prj, "cny", "cny") and not kb.outfit_changes(prj, "easter", "")
+    dm.paint_part(prj, m.id, 0, colour=(200, 30, 30))
+    assert not kb.outfit_changes(prj, "", "cny")  # painted: he keeps his look whatever the theme
+
+
+def test_view_mesh_and_bounds_follow_what_he_wears():
+    from postterra_sketchmapper import design_materials as dm
+
+    prj, m = _design_with_him()
+    v, f = kb.view_mesh(m, "gawai")
+    assert v[:, 2].max() == pytest.approx(kb.full_height("gawai"), abs=0.01) and f.max() < len(v)
+    lo, hi = kb.view_bounds(m, "gawai")
+    assert hi[2] == pytest.approx(kb.full_height("gawai"), abs=0.01)
+    assert lo[0] < 5.0 < hi[0] and lo[1] <= 3.0 <= hi[1]  # at his own place
+    pv_, pf = m.world_mesh()
+    v0, f0 = kb.view_mesh(m, "")
+    assert np.array_equal(v0, pv_) and np.array_equal(f0, pf)
+    assert all(np.array_equal(a, b) for a, b in zip(kb.view_bounds(m, ""), m.bounds()))
+    dm.paint_part(prj, m.id, 0, colour=(200, 30, 30))
+    m = prj.model(m.id)
+    assert kb.view_bounds(m, "gawai")[1][2] == pytest.approx(m.bounds()[1][2])
+
+
 def test_a_broken_outfit_picture_is_his_polo(monkeypatch, tmp_path):
     good = (kb.FIGURES / "khubaib_cny.png").read_bytes()
     (tmp_path / "khubaib_cny.png").write_bytes(good[: len(good) // 3])  # cut short

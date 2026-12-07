@@ -485,12 +485,17 @@ class WarehouseTools:
             if not quiet:
                 self.error(str(e))
             return False
+        ok = self._wh_load(item, Path(item.path), quiet=quiet)
+        if not ok:  # not a model this app reads: not kept either
+            self.warehouse.remove(item)
         for b in self._wh_browsers():
             b.search()
-            b.select_key(item.key)
-        if origin == wh.SKETCHUP:
-            self._wh_say(f"Brought in {Path(path).name} from SketchUp's 3D Warehouse")
-        return self._wh_load(item, Path(item.path), quiet=quiet)
+            if ok:
+                b.select_key(item.key)
+        if ok and origin == wh.SKETCHUP:
+            self.statusBar().showMessage(f"Brought in {Path(path).name} from SketchUp's 3D Warehouse: click where it "
+                                         "goes")
+        return ok
 
     def bring_in_warehouse_file_dialog(self):
         start = str(self._wh_folder())

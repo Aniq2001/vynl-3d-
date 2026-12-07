@@ -531,11 +531,27 @@ def apply_theme(app: QtWidgets.QApplication, name: str) -> None:
     apply(app, contrast_theme() if _name(name) == "contrast" else preset(_name(name)))
 
 
+_APPLIED: dict = {}  # what apply() last gave each application: (style sheet, palette colours)
+
+
 def apply(app: QtWidgets.QApplication, t) -> None:
-    """Dress *app* in the theme *t* (an appearance.Theme): it becomes the active theme."""
+    """Dress *app* in the theme *t* (an appearance.Theme): it becomes the active theme.
+
+    Giving the same theme again restyles nothing: setting the style, palette and style sheet makes Qt polish every
+    widget again, which took 2 s when the window re-applied its start theme at the end of its build."""
     set_active(t)
     p = palette()
     app.setProperty("ptTheme", "contrast" if is_contrast(t) else t.base)
+    sheet = stylesheet(t)
+    same = _APPLIED.get(id(app)) == (sheet, tuple(sorted(p.items()))) and app.styleSheet() == sheet
+    if not same:
+        _restyle(app, p, sheet)
+    from .windowglass import install  # dialogs and menus as liquid glass, title bars in the theme
+
+    install(app, t.base).restyle()
+
+
+def _restyle(app: QtWidgets.QApplication, p: dict, sheet: str) -> None:
     app.setStyle("Fusion")
     pal = QtGui.QPalette()
     roles = {
@@ -552,10 +568,8 @@ def apply(app: QtWidgets.QApplication, t) -> None:
     pal.setColor(QtGui.QPalette.Disabled, QtGui.QPalette.ButtonText, QtGui.QColor(p["muted"]))
     pal.setColor(QtGui.QPalette.Disabled, QtGui.QPalette.WindowText, QtGui.QColor(p["muted"]))
     app.setPalette(pal)
-    app.setStyleSheet(stylesheet(t))
-    from .windowglass import install  # dialogs and menus as liquid glass, title bars in the theme
-
-    install(app, t.base).restyle()
+    app.setStyleSheet(sheet)
+    _APPLIED[id(app)] = (sheet, tuple(sorted(p.items())))
 
 
 @lru_cache(maxsize=512)

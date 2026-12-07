@@ -1174,8 +1174,9 @@ def check_khubaib_wears_the_theme(win, files):
             win.set_face_style("textured")
             win.sun_on.setChecked(False)
         win.apply_ui_theme(ap.preset("light"))
-        seen = next(o for o in win.model_objs if o.model_id == m.id)
-        assert seen.image is kb.picture(), "back on Light he still wears the costume"
+        ids = {f.id for f in kb.figures(win.project)}  # closing his component may have made his copies anew
+        seen = [o for o in win.model_objs if getattr(o, "model_id", None) in ids]
+        assert seen and all(o.image is kb.picture() for o in seen), "back on Light he still wears the costume"
     finally:
         win.apply_ui_theme(start)
         win.new_scene()

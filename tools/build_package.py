@@ -3,6 +3,7 @@
     python tools/build_package.py              # dist/PostTerra SketchMapper/ + zip + setup (with Inno Setup)
     python tools/build_package.py --no-setup --no-zip
     python tools/build_package.py --check      # only check an existing build: its DLLs and a start with a bare PATH
+    python tools/build_package.py --check --folder <unpacked copy>   # the same for a copy unpacked from the zip
 
 What is in it:
   PostTerra SketchMapper.exe                   the app (asks laptops with two graphics chips for the fast one)
@@ -444,16 +445,17 @@ print("OK" if not bad and not outside and not vc_sys else "PROBLEM")
 
 
 def check(args) -> bool:
-    if not (OUT / f"{NAME}.exe").is_file():
-        raise SystemExit(f"no build in {OUT}")
-    log("Checking every DLL the package loads is in it (or part of Windows)...")
-    problems = check_dlls(OUT)
+    top = Path(args.folder) if getattr(args, "folder", None) else OUT
+    if not (top / f"{NAME}.exe").is_file():
+        raise SystemExit(f"no build in {top}")
+    log(f"Checking every DLL {top} loads is in it (or part of Windows)...")
+    problems = check_dlls(top)
     for p in problems:
         log("  MISSING:", p)
     log("  all found" if not problems else f"  {len(problems)} missing")
     log("Starting it with a bare PATH, no Python settings, from an empty folder...")
     with tempfile.TemporaryDirectory(prefix="ptsm_home_") as home:
-        r = run_bundled(OUT, CLEAN_START, clean_env(Path(home)))
+        r = run_bundled(top, CLEAN_START, clean_env(Path(home)))
     out = (r.stdout + r.stderr).strip()
     for ln in out.splitlines()[-12:]:
         log("  " + ln)
@@ -492,6 +494,7 @@ def make_setup():
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--check", action="store_true", help="only check an existing build")
+    ap.add_argument("--folder", help="with --check: the build to check, e.g. one unpacked from the zip elsewhere")
     ap.add_argument("--no-zip", action="store_true")
     ap.add_argument("--no-setup", action="store_true")
     args = ap.parse_args(argv)

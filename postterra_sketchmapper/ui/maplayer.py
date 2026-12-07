@@ -26,7 +26,7 @@ from PySide6 import QtCore, QtGui, QtWidgets
 from .. import _vtk as vtk
 from .. import osm
 from ..photo_ground import PHOTO_FILTER, read_world_file, world_corners
-from . import store
+from . import graphics, store
 
 MAP_NAME = "osm_map"
 MAP_DELAY_MS = 1000
@@ -273,7 +273,7 @@ class MapLayer:
             self.statusBar().showMessage(NO_MAP, 10000)
             self.cmd_bar.log(NO_MAP)
             return
-        tex = pv.Texture(picture)
+        tex = pv.Texture(graphics.fit_texture(picture))  # within what this PC's graphics hold
         tex.InterpolateOn()
         tex.MipmapOn()  # no shimmer when seen from far
         self._map_drawn = (mesh, tex)

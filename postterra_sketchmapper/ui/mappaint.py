@@ -279,8 +279,7 @@ class MapPaintTools:
             else:
                 name = self._sample_model_part(m, hit)
         elif hit.get("bid") is not None:
-            nz = hit["normal"][2]
-            kind = "roof" if nz > 0.5 else ("floor" if nz < -0.5 else "walls")
+            kind = prj.surface_kind_at(hit["bid"], hit["pos"], hit["normal"])  # a spire is roof
             tex = prj.building_textures.get(int(hit["bid"]), {}).get(kind) or prj.textures.get(kind)
             name = self._sample_photo(hit)  # a photo stuck on the wall is what shows there: take that
             if name is not None:

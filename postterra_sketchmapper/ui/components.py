@@ -1021,8 +1021,7 @@ class ComponentTools:
             return False
         name, img = mat
         if bids:
-            nz = hit["normal"][2]
-            kind = "roof" if nz > 0.5 else ("floor" if nz < -0.5 else "walls")
+            kind = self.project.surface_kind_at(hit.get("bid"), hit["pos"], hit["normal"])  # a spire is roof
             self.project.set_surface_texture(kind, img, self.t_w.value(), self.t_h.value(), name,
                                              building_ids=list(bids))
         if mids:  # the models take the real picture on all their parts (design_materials.py)

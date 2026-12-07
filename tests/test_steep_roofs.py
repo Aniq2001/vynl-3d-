@@ -1,6 +1,7 @@
 """Steep faces off the ground are roof (Solid.roof_faces): a spire's faces get the roof colour and keep the tower's
 eaves as its roof height; a wall leaning in from the ground stays a wall; a window recess stays wall; doors and
-windows can't go on a spire; the 3D outline export lists the spire as roof."""
+windows can't go on a spire; the 3D outline export lists the spire as roof; the Paint Bucket paints a spire
+as roof and a map photo is laid on it from above."""
 import numpy as np
 import pytest
 from shapely.geometry import box
@@ -9,7 +10,7 @@ from postterra_sketchmapper import designs as ds
 from postterra_sketchmapper import export as exp
 from postterra_sketchmapper import outlines as ol
 from postterra_sketchmapper.outlines import Building
-from postterra_sketchmapper.project import Project
+from postterra_sketchmapper.project import Project, SurfaceTexture
 from postterra_sketchmapper.solid import Solid
 
 
@@ -71,3 +72,31 @@ def test_the_3d_outline_export_lists_the_spire_as_roof():
     _poly, s = _spire_solid()
     b = Building(polygon=box(0, 0, 6, 6), base_z=0.0, roof_z=20.0, id=1, top_z=s.heights()[2], solid=s)
     assert len(exp.outline_3d_lines(b)["roof"]) == int(np.sum(s.roof_faces()))
+
+
+def _spire_project():
+    prj = Project()
+    prj.new_scene()
+    b = prj.add_building(box(0, 0, 6, 6), 20.0)
+    _poly, s = _spire_solid()
+    prj._face_edit(b.id, lambda _s: s)
+    return prj, b.id, s
+
+
+def test_the_paint_bucket_paints_a_spire_as_roof():
+    prj, bid, s = _spire_project()
+    f = _steep(s)[0]
+    assert prj.surface_kind_at(bid, s.centroid(f), s.normal(f)) == "roof"
+    assert prj.surface_kind_at(bid, (3.0, 0.0, 10.0), (0.0, -1.0, 0.0)) == "walls"
+    assert prj.surface_kind_at(bid, (3.0, 3.0, 0.0), (0.0, 0.0, -1.0)) == "floor"
+
+
+def test_a_map_photo_on_a_spire_is_laid_from_above_and_slate_is_not():
+    prj, bid, _s = _spire_project()
+    img = np.full((8, 8, 3), 120, np.uint8)
+    for name, from_above in (("Satellite photo", True), ("Slate", False)):
+        prj.building_textures[bid] = {"roof": SurfaceTexture(img, 6.0, 6.0, name)}
+        obj = next(o for o in prj.model_objects() if o.name == f"roof_{name}")
+        high = obj.vertices[:, 2] > 20.5
+        plan = np.allclose(obj.uv[high], obj.vertices[high, :2] / 6.0)
+        assert plan == from_above, name

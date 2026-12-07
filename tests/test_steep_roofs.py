@@ -40,6 +40,28 @@ def test_a_battered_wall_from_the_ground_stays_a_wall():
     assert s.heights()[1] == pytest.approx(10.0)
 
 
+def test_a_leaning_wall_split_by_a_line_stays_a_wall():
+    prj = Project(); prj.new_scene()
+    bid = prj.add_building(box(0, 0, 12, 8), 9.0).id
+    prj.move_edge(bid, (0, 0, 9), (12, 0, 9), (0, 0.5, 0))  # the front wall leans back about 3°
+    prj.line_round(bid, 3.0)
+    b = prj.building(bid)
+    assert b.roof_z == pytest.approx(9.0) and not any(b.solid.roof_faces()[f] for f in range(len(b.solid.faces))
+                                                      if b.solid.normal(f)[2] < 0.3)
+    prj.line_round(bid, 7.0)  # the wall still reaches 7 m
+    assert ds.apply_roof(prj, "roof_hip", bid).top_z > 10.0  # the roof goes on at the wall top, not at the line
+
+
+def test_a_spire_split_by_a_line_is_still_roof():
+    prj = Project(); prj.new_scene()
+    bid = prj.add_building(box(0, 0, 6, 6), 20.0).id
+    s = ds.apply_roof(prj, "roof_spire", bid, {"sides": 4}).solid
+    f = s.face_at((3.0, 1.0, 23.33), s.normal(next(g for g in _steep(s) if s.normal(g)[1] < -0.5)))
+    s = s.split_face(f, (1.5, 1.5, 25.0), (4.5, 1.5, 25.0))  # a line across a face of the spire, 5 m up
+    roof = s.roof_faces()
+    assert len(_steep(s)) == 5 and all(roof[g] for g in _steep(s)) and s.heights()[1] == pytest.approx(20.0)
+
+
 def test_a_round_window_recess_leaves_the_roof_height():
     prj = Project()
     prj.new_scene()

@@ -497,15 +497,44 @@ class Solid:
             normals = [self.normal(f) for f in range(len(self.faces))]
         base = float(self.vertices[:, 2].min()) if len(self.vertices) else 0.0
         out = np.zeros(len(self.faces), bool)
-        down = None
+        down = foot = None
         for f, n in enumerate(normals):
             if n[2] > ROOF_NZ:
                 out[f] = True
             elif n[2] > LEAN_NZ and self.vertices[self.faces[f][0], 2].min() > base + 0.05:
+                if foot is None:  # a leaning wall split by a line still starts on the ground: judge it whole
+                    foot = self._plane_feet(normals)
+                if foot[f] <= base + 0.05:
+                    continue
                 if down is None:  # steep faces over it count too: the upper sides of a round window recess
                     down = self._overhangs(normals, base, LEAN_NZ)
                 out[f] = not self._under_cover(f, down)
         return out
+
+    def _plane_feet(self, normals) -> np.ndarray:
+        """The lowest point of each face together with the neighbours in its own plane (joined edge to edge): a
+        face's foot, as if lines drawn across a surface weren't there."""
+        nf = len(self.faces)
+        parent = list(range(nf))
+
+        def find(i):
+            while parent[i] != i:
+                parent[i] = parent[parent[i]]
+                i = parent[i]
+            return i
+
+        offsets = [float(normals[f] @ self.vertices[self.faces[f][0][0]]) for f in range(nf)]
+        for fs in self._edge_faces().values():
+            if len(fs) == 2 and fs[0] != fs[1]:
+                f, g = fs
+                if float(normals[f] @ normals[g]) > 0.9999 and abs(offsets[f] - offsets[g]) < 1e-3:
+                    parent[find(g)] = find(f)
+        low = {}
+        for f in range(nf):
+            z = float(self.vertices[self.faces[f][0], 2].min())
+            r = find(f)
+            low[r] = min(low.get(r, z), z)
+        return np.array([low[find(f)] for f in range(nf)])
 
     def _overhangs(self, normals, base: float, limit: float = ROOF_NZ) -> list:
         """Faces that could hang over another (looking down more than *limit*, above the ground): (face, normal,

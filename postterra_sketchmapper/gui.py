@@ -772,8 +772,10 @@ class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, 
         if self.points_actor is not None and self.points_actor.GetVisibility():
             shared.append(self.points_actor)
         out = [a for a in shared if a is not None]
-        objs = self.project.model_objects(hidden=set(self.hidden_ids), plain=True,
-                                          hidden_models=set(self.hidden_models))
+        from . import khubaib as kb
+
+        objs = kb.dressed(self.project.model_objects(hidden=set(self.hidden_ids), plain=True,
+                                                     hidden_models=set(self.hidden_models)), self.project, self._outfit())
         for o in objs:
             mesh = poly_mesh(o.vertices, o.faces, o.uv if o.image is not None else None)
             common = dict(name="compare_tmp", reset_camera=False, ambient=0.25, diffuse=0.85, render=False,
@@ -914,6 +916,12 @@ class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, 
         name = th._name(name)
         self.apply_ui_theme(th.contrast_theme() if name == "contrast" else appearance.preset(name))
 
+    def _outfit(self) -> str:
+        """What Khubaib wears in the 3D view: the active theme's festive outfit ("" = his PostTerra polo)."""
+        from . import khubaib as kb
+
+        return kb.outfit_or_everyday(th.active().outfit)
+
     def apply_ui_theme(self, theme):
         """Dress the window in *theme* (an appearance.Theme: a preset, an own theme or High contrast) and start with it
         next time. The theme dresses the UI only: the 3D views follow its base, light or dark, as they always did
@@ -948,6 +956,10 @@ class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, 
         self._style_chip()
         self.glass.restyle()  # the cards' glass: its style, blur and roundness may have changed
         festive.retheme(self)  # snow, lights, snow caps and the star, when the theme has them
+        if self._outfit() != getattr(self, "_drawn_outfit", ""):  # Khubaib changes into the theme's outfit
+            self.render_model()
+            self.plotter.render()
+            self._place_bubble()
         appearance.save_active(theme)
         store.set_theme(name)
         studio = getattr(self, "_theme_studio", None)  # an open studio shows a theme picked elsewhere
@@ -2315,13 +2327,17 @@ class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, 
         cam_b = set().union(*[b for _g, b, _m in split]) if split else set()
         cam_m = set().union(*[m for _g, _b, m in split]) if split else set()
         hid_b, hid_m = set(self.hidden_ids) | out_b, set(self.hidden_models) | out_m
-        self.model_objs = prj.model_objects(hidden=hid_b | cam_b, plain=self._before, hidden_models=hid_m | cam_m)
+        from . import khubaib as kb
+
+        outfit = self._drawn_outfit = self._outfit()  # a festive theme dresses Khubaib in the view, never the design
+        self.model_objs = kb.dressed(prj.model_objects(hidden=hid_b | cam_b, plain=self._before,
+                                                       hidden_models=hid_m | cam_m), prj, outfit)
         owners = [None] * len(self.model_objs)
         if split or out_b or out_m:
             all_b, all_m = {b.id for b in prj.buildings}, {m.id for m in prj.models}
         for g, gb, gm in split:
-            objs = prj.model_objects(hidden=hid_b | (all_b - gb), plain=self._before,
-                                     hidden_models=hid_m | (all_m - gm), scan=False)
+            objs = kb.dressed(prj.model_objects(hidden=hid_b | (all_b - gb), plain=self._before,
+                                                hidden_models=hid_m | (all_m - gm), scan=False), prj, outfit)
             self.model_objs += objs
             owners += [g.id] * len(objs)
         self._facecam, self._facecam_angles = {}, {}

@@ -21,3 +21,11 @@ def test_customize_asks_for_the_studio(qapp):
     m.studioWanted.connect(lambda: got.append(1))
     next(a for a in m.actions() if a.text() == "Customize theme…").trigger()
     assert got == [1]
+
+def test_picker_has_a_festive_section(qapp):
+    m = ThemePicker(None, ap.preset("light"))
+    heads = [l.text() for l in m.findChildren(QtWidgets.QLabel) if l.text().endswith("themes")]
+    assert heads == ["Preset themes", "Festive themes"]
+    names = [b.objectName() for b in m.findChildren(QtWidgets.QToolButton) if b.objectName().startswith("swatch:")]
+    assert names[-5:] == ["swatch:Chinese New Year", "swatch:Hari Raya", "swatch:Gawai", "swatch:Halloween",
+                          "swatch:Christmas"]

@@ -116,7 +116,7 @@ def test_poly_haven_list_is_read_with_sizes_pictures_and_credits():
     assert a.author == "Kirill" and a.licence == "CC0" and a.page == "https://polyhaven.com/a/ArmChair_01"
     assert "collection: the_shed" not in a.tags and {"furniture", "seating", "chair"} <= set(a.tags)
     assert a.category == "Furniture › Seating › Chairs" and a.popularity == 33578 and a.triangles == 5000
-    assert a.thumb_url.startswith("https://cdn.polyhaven.com/asset_img/thumbs/ArmChair_01.png?width=256&height=256")
+    assert a.thumb_url.startswith("https://cdn.polyhaven.com/asset_img/thumbs/Arm_Chair_01.png?width=256&height=256")
     assert "format=" not in a.thumb_url and "v=abc123" in a.thumb_url  # PNG, not WebP; the version kept
     assert a.credit == "Poly Haven by Kirill (CC0)"
 
@@ -380,22 +380,15 @@ def test_a_placed_model_saves_and_opens_with_its_component(tmp_path):
     wh.place(prj, item_for(), part_box(), (1.0, 1.0, 0.0))
     path = tmp_path / "design.ptsm"
     prj.save(path)
-    back = Project.load(path) if hasattr(Project, "load") else None
-    if back is None:
-        back = Project()
-        back.open(path)
+    back = Project.open(path)
     assert len(back.models) == 1 and back.definitions[0].attributes["warehouse"] == "file:bench.glb"
 
 
 # ---------------------------------------------------------------- My warehouse, files, the Downloads folder
 def test_my_warehouse_keeps_saved_presets_with_their_pictures(tmp_path):
     prj = Project()
-    m = prj.add_mesh_model("Bench", part_box()) if hasattr(prj, "add_mesh_model") else None
-    if m is None:
-        wh.place(prj, item_for(), part_box(), (0, 0, 0))
-        mids = [prj.models[0].id]
-    else:
-        mids = [m.id]
+    wh.place(prj, item_for(), part_box(), (0, 0, 0))
+    mids = [prj.models[0].id]
     info = {"name": "My bench", "category": "Models", "description": "Teak", "tags": ["seat"], "author": "Ali"}
     data = pu.make_preset(prj, [], mids, info, png(side=pr.THUMB))
     w, _f, _clock = warehouse(tmp_path)

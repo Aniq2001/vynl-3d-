@@ -29,9 +29,10 @@ from PySide6 import QtCore, QtGui, QtWidgets
 from PySide6.QtCore import Qt
 
 from .. import sketchup_shapes as ss
+from .sandbox_tools import SANDBOX_HINTS, SANDBOX_INSTRUCTOR, SANDBOX_LABELS, SandboxTools
 
 EYE_HEIGHT = 1.676  # m: SketchUp's 5' 6"
-CLICK_TOOLS = ("followme", "text3d", "protractor", "rrect", "poscam")
+CLICK_TOOLS = ("followme", "text3d", "protractor", "rrect", "poscam", "sbscratch", "stamp")
 DRAG_CAMERA_TOOLS = ("walk", "look")
 TOOL_LABELS = {"followme": "Follow Me", "text3d": "3D Text", "protractor": "Protractor", "rrect": "Rotated Rectangle",
                "poscam": "Position Camera", "walk": "Walk", "look": "Look Around"}
@@ -73,6 +74,10 @@ INSTRUCTOR_TEXTS = {
     "look": ("Turn your head where you stand (SketchUp's Look Around).", ["Drag to look around."],
              ["Type an eye height"]),
 }
+TOOL_LABELS.update(SANDBOX_LABELS)
+TOOL_HINTS.update({k: v.format(spacing=1.0, radius=5.0, offset=2.0) for k, v in SANDBOX_HINTS.items()})
+INSTRUCTOR_TEXTS.update(SANDBOX_INSTRUCTOR)
+SCALE_GRIP = 0.3  # a press this share of the box from a corner of the selection scales about the opposite corner
 SWEEP_COLOUR = (236, 231, 220)
 LATHE_COLOURS = {"dome": (205, 168, 84), "onion": (205, 168, 84), "finial": (205, 168, 84), "spire": (92, 100, 112),
                  "column": (238, 234, 226), "drum": (226, 220, 206)}
@@ -290,7 +295,7 @@ class _WalkKeys(QtCore.QObject):
 
 
 # ---------------------------------------------------------------------------------------------- the mixin
-class SketchUpTools:
+class SketchUpTools(SandboxTools):
     def _init_sketchup_tools(self):
         from .. import gui as _gui
         from . import tray as _tray
@@ -315,6 +320,7 @@ class SketchUpTools:
             "move": iren.AddObserver("MouseMoveEvent", self._walk_move, 25.0),
             "release": iren.AddObserver("LeftButtonReleaseEvent", self._walk_release, 25.0),
         }
+        self._init_sandbox()
         self._su_tool_actions()
 
     def _su_tool_actions(self):
@@ -345,6 +351,8 @@ class SketchUpTools:
             first_sep = next((a for a in tools.actions() if a.isSeparator()), None)
             tools.insertSeparator(first_sep)
             tools.insertMenu(first_sep, self.followme_menu)
+            self.sandbox_menu = self._sandbox_menu(tools)
+            tools.insertMenu(first_sep, self.sandbox_menu)
             for a in (self.text3d_act, self.tool_actions["protractor"], self.tool_actions["rrect"]):
                 tools.insertAction(first_sep, a)
         view = menus.get("View")
@@ -363,6 +371,9 @@ class SketchUpTools:
             self._walk_stop()
         if mode in ("poscam", "walk", "look"):
             self._eye_mode_started(mode)
+        if mode in SANDBOX_LABELS:
+            self._sandbox_hint(mode)
+        self._sb_drag = None
 
     def _su_tools_click(self, mode, x, y, ctrl=False) -> bool:
         if mode == "followme":
@@ -375,6 +386,10 @@ class SketchUpTools:
             return self._rrect_click(x, y)
         if mode == "poscam":
             return self._poscam_click(x, y)
+        if mode == "sbscratch":
+            return self._sbscratch_click(x, y)
+        if mode == "stamp":
+            return self._stamp_click(x, y)
         return False
 
     def _su_tools_move(self, x, y):
@@ -385,6 +400,8 @@ class SketchUpTools:
             self._protractor_preview(x, y)
         elif st["mode"] == "rrect":
             self._rrect_preview(x, y)
+        elif st["mode"] == "sbscratch":
+            self._sbscratch_preview(x, y)
 
     def _su_typed(self, text) -> bool:
         """A value typed in the command line while one of these tools is on (then the guides' own typing)."""
@@ -396,6 +413,14 @@ class SketchUpTools:
         if mode == "rrect" and self._su_state is not None and self._rrect_typed(text):
             return True
         if mode in ("poscam", "walk", "look") and self._eye_typed(text):
+            return True
+        if mode == "sbscratch" and self._sbscratch_typed(text):
+            return True
+        if mode == "smoove" and self._smoove_typed(text):
+            return True
+        if mode == "stamp" and self._stamp_typed(text):
+            return True
+        if mode == "tape" and self._rescale_typed(text):  # SketchUp: type the real length after measuring
             return True
         return hasattr(self, "_guide_typed") and self._guide_typed(text)
 
@@ -738,6 +763,11 @@ class SketchUpTools:
 
     def _walk_press(self, obj, _event):
         mode = self.click_mode
+        if mode == "smoove" and not getattr(self, "is_presenting", False):  # Sandbox: drag a hill up
+            x, y = obj.GetEventPosition()
+            if self._view_at(x, y) is self.main_view and self._smoove_press(x, y):
+                self._abort_walk("press")
+            return
         if mode not in DRAG_CAMERA_TOOLS or getattr(self, "is_presenting", False):
             return
         x, y = obj.GetEventPosition()
@@ -753,6 +783,10 @@ class SketchUpTools:
         self._abort_walk("press")
 
     def _walk_move(self, obj, _event):
+        if self._sb_drag is not None:
+            self._smoove_move(*obj.GetEventPosition())
+            self._abort_walk("move")
+            return
         w = self._walk
         if w is None:
             return
@@ -766,6 +800,10 @@ class SketchUpTools:
         self._abort_walk("move")
 
     def _walk_release(self, obj, _event):
+        if self._sb_drag is not None:
+            self._smoove_release()
+            self._abort_walk("release")
+            return
         if self._walk is None:
             return
         self._walk_stop()
@@ -1024,6 +1062,92 @@ class SketchUpTools:
             return False
         side = -1.0 if cur is not None and side_offset(pts[0], pts[1], cur) < 0 else 1.0
         return self._rrect_finish(side * abs(w))
+
+    # ------------------------------------------------------------------ Scale grips (SketchUp's corners and Ctrl)
+    def _scale_origin(self, lo, hi, pos, ctr):
+        """Where Scale holds still: pressed near a corner of the selection's plan box, the opposite corner (as when
+        SketchUp's corner grip is dragged); elsewhere, or with Ctrl, the middle."""
+        lo, hi = np.asarray(lo, float)[:2], np.asarray(hi, float)[:2]
+        if self.plotter.iren.interactor.GetControlKey():
+            self._hint("Scale about the middle (Ctrl) · type a factor like 2 to make it exact")
+            return np.asarray(ctr, float)
+        corners = np.array([[lo[0], lo[1]], [hi[0], lo[1]], [hi[0], hi[1]], [lo[0], hi[1]]])
+        d = np.linalg.norm(corners - np.asarray(pos, float)[:2], axis=1)
+        k = int(np.argmin(d))
+        reach = max(SCALE_GRIP * float(np.min(hi - lo)), 0.3)
+        if d[k] <= reach:
+            self._hint("Scale about the opposite corner (Ctrl+press: about the middle) · type a factor to make it exact")
+            return corners[(k + 2) % 4]
+        self._hint("Scale about the middle (press near a corner to keep the opposite corner still)")
+        return np.asarray(ctr, float)
+
+    # ------------------------------------------------------------------ Tape Measure resizes the model
+    def _su_ask(self, title, text) -> bool:
+        """A yes / no question (tests answer it through *auto_answer*)."""
+        auto = getattr(self, "auto_answer", None)
+        if auto is not None:
+            return bool(auto)
+        box = QtWidgets.QMessageBox.question(self, title, text,
+                                             QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No,
+                                             QtWidgets.QMessageBox.No)
+        return box == QtWidgets.QMessageBox.Yes
+
+    def _rescale_typed(self, text) -> bool:
+        """After a measurement, a typed length with the Measure tool resizes the whole model so that the
+        measurement is that long (SketchUp asks "Do you want to resize the model?")."""
+        from .. import cad
+        from ..cad import CadInputError
+
+        if self._tape_start is not None or getattr(self, "_guide", None) is not None or not self.measurements:
+            return False
+        try:
+            want = cad.parse_length(text)
+        except CadInputError:
+            return False
+        a, b, dist = self.measurements[-1]
+        if want <= 0 or dist < 1e-6:
+            return False
+        f = want / dist
+        if not self._su_ask("Resize the model", f"The last measurement is {dist:.3f} m. Resize the whole model so it is "
+                                                f"{want:g} m?\n\nEverything becomes {f:.4g} times as big."):
+            self.statusBar().showMessage("The model was not resized")
+            return True
+        return self.rescale_model(f, a)
+
+    def rescale_model(self, factor, origin=(0.0, 0.0, 0.0)) -> bool:
+        """Everything in the model (buildings and models) becomes *factor* times as big about *origin* (one undo
+        step); the measurements go."""
+        prj = self.project
+        bids = [b.id for b in prj.buildings]
+        mids = [m.id for m in prj.models]
+        if not bids and not mids:
+            return False
+        o = np.asarray(origin, float)
+        prj.scale_items(bids, mids, float(factor), origin=(float(o[0]), float(o[1])))
+        self.clear_measurements()
+        self._after_model_change()
+        self.reset_view()
+        self.statusBar().showMessage(f"The model is {factor:.4g} times as big (Ctrl+Z undoes it)")
+        return True
+
+    # ------------------------------------------------------------------ Sandbox commands
+    def _cmd_terrain(self):
+        self.set_mode("sbscratch")
+        self.cmd_bar.log("From Scratch: click two corners on the ground (type the grid spacing first)")
+
+    def _cmd_contours(self):
+        self.terrain_from_contours()
+
+    def _cmd_smoove(self):
+        self.set_mode("smoove")
+        self.cmd_bar.log("Smoove: press on a terrain and drag up or down (type the radius first)")
+
+    def _cmd_stamp(self):
+        self.set_mode("stamp")
+        self.cmd_bar.log("Stamp: click a building standing on a terrain (type the offset first)")
+
+    def _cmd_drape(self):
+        self.drape_selection()
 
     # ------------------------------------------------------------------ typed commands
     def _cmd_followme(self):

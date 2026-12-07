@@ -4549,6 +4549,8 @@ class MainWindow(ComponentTools, NavigationTools, SketchUpExtras, SketchUpTools,
             lo, hi = np.minimum(lo, a[:2]), np.maximum(hi, b[:2])
         ctr, pos = (lo + hi) / 2, hit["pos"]
         kind = {"movebld": "move", "rotatebld": "rotate", "scalebld": "scale"}[self.click_mode]
+        if kind == "scale":  # SketchUp: a corner holds the opposite corner still, Ctrl the middle
+            ctr = self._scale_origin(lo, hi, pos, ctr)
         copy = None
         if self._copy_wanted():  # SketchUp's Ctrl: the drag moves (or turns) a copy, the originals stay
             copy = (list(bids), list(mids))

@@ -380,6 +380,7 @@ class TrayPanels:
         self.designs_panel.chosen.connect(self.start_design)
         self.designs_panel.sizes_changed.connect(self._design_settings_changed)
         self.designs_panel.from_photo.connect(lambda: self.open_ornament_dialog())
+        self._wire_community(self.designs_panel)  # its Community kind (ui/communitytools.py)
         lay.addWidget(self.designs_panel)
 
     def _tray_entity(self, lay):
@@ -797,8 +798,13 @@ class TrayPanels:
         image = QtWidgets.QPushButton("Image…")
         image.setToolTip("A material from a picture (a photo of brick, tiles…)")
         image.clicked.connect(lambda: self._image_material())
+        share = QtWidgets.QPushButton("Share…")
+        share.setObjectName("MaterialShare")
+        share.setToolTip("Share your own material (a picture, a copied texture) with the community")
+        share.clicked.connect(lambda: self.share_material())
         row.addWidget(colour)
         row.addWidget(image)
+        row.addWidget(share)
         lay.addLayout(row)
         f = QtWidgets.QFormLayout()
         self.mat_w = QtWidgets.QDoubleSpinBox(suffix=" m", decimals=2, minimum=0.1, maximum=100, singleStep=0.1)

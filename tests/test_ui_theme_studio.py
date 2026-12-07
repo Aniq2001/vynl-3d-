@@ -146,3 +146,13 @@ def test_opening_again_starts_undo_from_the_theme_showing_then(qapp):
     names = [t.name for t in ap.own_themes()]
     assert names == ["Christmas (my copy)"]  # kept from the first opening; the Ocean copy is gone
     assert ap.own_themes()[0].accent == "#ff0000"
+
+
+def test_switching_light_or_dark_brings_that_bases_colours(qapp):
+    s, applied, _ = _studio("christmas")
+    s.set_value("base", "light")
+    got, light = applied[-1], ap.preset("light")
+    assert got.base == "light" and (got.text, got.muted, got.panel, got.backdrop) == \
+        (light.text, light.muted, light.panel, light.backdrop)
+    assert got.accent == ap.preset("christmas").accent and got.snow and ap.readable(got)
+    assert not s.warning.isVisibleTo(s)

@@ -54,7 +54,9 @@ class CommunityTools:
             from .mappicker import NetworkFetcher
 
             relay = store.settings().value(cm.RELAY_KEY, "") or cm.RELAY_URL
-            c = self._community = cm.Community(NetworkFetcher(self), store.app_data_dir() / "community", str(relay))
+            folder = store.app_data_dir() / "community"
+            fetcher = NetworkFetcher(self, cache_dir=folder / "web_cache")  # a child of the window: never GC'd early
+            c = self._community = cm.Community(fetcher, folder, str(relay))
         return c
 
     def _wire_community(self, panel):
@@ -424,16 +426,32 @@ class CommunityTools:
         self.statusBar().showMessage(message)
         self._hint(message)
 
+    def _my_shared_lines(self) -> list:
+        """A line per preset this computer sent: its name, when, and approved or still waiting."""
+        return [f"{r['name']} · sent {r['date']} · {'approved' if r['approved'] else 'waiting for review'}"
+                for r in self.community.my_shared()]
+
     def _fill_my_shared_menu(self, menu):
-        """☰ Community › My shared presets: what this computer sent, each approved or still waiting."""
+        """What this computer sent, as (greyed) menu lines."""
         menu.clear()
-        rows = self.community.my_shared()
-        if not rows:
-            menu.addAction("Nothing shared from this computer yet").setEnabled(False)
-            return
-        for r in rows:
-            state = "approved" if r["approved"] else "waiting for review"
-            menu.addAction(f"{r['name']} · sent {r['date']} · {state}").setEnabled(False)
+        for line in self._my_shared_lines() or ["Nothing shared from this computer yet"]:
+            menu.addAction(line).setEnabled(False)
+
+    def show_my_shared(self):
+        """☰ Community › My shared presets…: the list, after the community's list is fetched (an approved one is
+        in it)."""
+        def show(*_):
+            lines = self._my_shared_lines()
+            box = QtWidgets.QMessageBox(self)
+            box.setWindowTitle("My shared presets")
+            box.setText("\n".join(lines) if lines else "Nothing shared from this computer yet: select something "
+                                                       "you made, right-click it, Share to the community…")
+            box.setInformativeText("Approved presets show in Designs › Community for everyone.")
+            box.setAttribute(QtCore.Qt.WA_DeleteOnClose)
+            box.open()
+            self._my_shared_box = box
+
+        self.community.refresh(show)
 
     # ------------------------------------------------------------------ preset files
     def export_preset_file(self, path, info=None) -> bool:

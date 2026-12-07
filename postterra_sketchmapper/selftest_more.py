@@ -3126,6 +3126,111 @@ def check_compact_models_keep_their_textures(win, files):
     _settle()
 
 
+def check_community_presets(win, files):
+    """Designs > Community with a fake list (no internet): the door tile downloads the preset once, checks it and
+    starts placing it; a cyan ghost on the wall, then a click pushes the painted teak door in (one undo step); the
+    right-click menu offers Share to the community…; Ctrl+Z takes the door back."""
+    import hashlib
+    import io
+    import json
+
+    from PIL import Image
+
+    from . import community as cm
+    from . import design_materials as dm
+    from . import designs as ds
+    from . import preset_use as pu
+    from . import presets as pr
+    from .gui import _world_to_display
+    from .project import Project, _solid_of
+    from .ui import store
+
+    if win.is_presenting:
+        win.leave_present()
+    win.set_view_count(1)
+    texts = _menu_texts(win.main_menu)
+    assert any(t.startswith("Browse shared presets") for t in texts), "Community > Browse is missing"
+    assert any(t.startswith("Import preset file") for t in texts), "File > Import preset file is missing"
+    src = Project()
+    src.new_scene()
+    sb = src.add_building(shapely.box(0, 0, 12, 8), 9.0)
+    _b, _g, m = ds.place_in_wall(src, "door_panel", sb.id, (3.0, 0.0, 1.0), (0.0, -1.0, 0.0),
+                                 values={"width": 0.9, "height": 2.1})
+    stripes = np.zeros((20, 10, 3), np.uint8)
+    stripes[:] = (150, 100, 60)
+    stripes[::3] = (90, 60, 30)
+    dm.paint_part(src, m.id, 1, stripes, (0.5, 1.0))
+    buf = io.BytesIO()
+    Image.new("RGB", (pr.THUMB, pr.THUMB), (150, 100, 60)).save(buf, format="PNG")
+    thumb = buf.getvalue()
+    info = {"name": "Teak door", "category": "Doors", "description": "Dark teak.", "tags": ["wood"], "author": "Ali"}
+    data = pu.make_preset(src, [], [m.id], info, thumb)
+    pid = "teak-door-1a2b3c"
+    row = {"id": pid, "kind": "design", "name": "Teak door", "category": "Doors", "author": "Ali", "tags": ["wood"],
+           "description": "Dark teak.", "thumb": f"presets/{pid}/thumb.png", "file": f"presets/{pid}/{pid}.ptpreset",
+           "size": len(data), "sha256": hashlib.sha256(data).hexdigest(), "created": "2026-12-07"}
+    pages = {cm.RAW_BASE + "index.json": json.dumps({"format": 1, "presets": [row]}).encode("utf-8"),
+             cm.RAW_BASE + row["file"]: data, cm.RAW_BASE + row["thumb"]: thumb}
+
+    class FakeFetcher:  # the community's files, without the internet
+        def get(self, url, done):
+            done(pages.get(url), False)
+
+        def post(self, url, body, content_type, done):
+            done(None, 0, True)
+
+    old = getattr(win, "_community", None)
+    win._community = cm.Community(FakeFetcher(), store.app_data_dir() / "community_check", "")
+    try:
+        win.new_scene()
+        prj = win.project
+        b = prj.add_building(shapely.box(0, 0, 14, 9), 7.0, base_z=0.0)
+        win._after_model_change(select=[])
+        cam = win.plotter.camera
+        cam.focal_point, cam.position, cam.up = (7.0, 4.0, 3.5), (2.0, -26.0, 11.0), (0, 0, 1)
+        win.plotter.reset_camera_clipping_range()
+        win.plotter.render()
+        _settle()
+
+        def at(p):
+            return _world_to_display(win.plotter, np.asarray(p, float), win.plotter.renderer)
+
+        win.open_designs()
+        _settle(60)
+        panel = win.designs_panel
+        panel.kind_buttons["Community"].click()
+        _settle(30)
+        view = panel.community
+        assert not view.isHidden() and view.shown() == [pid], view.shown()
+        assert view.tiles[pid].has_picture(), "the tile has no picture"
+        view.tiles[pid].click()
+        assert win.click_mode == "preset", win._last_hint
+        assert "Teak door" in win._last_hint, win._last_hint
+        x, y = at((5.0, 0.0, 1.2))
+        win._preset_mouse_move(x, y)
+        assert "preview" in win.plotter.actors, "no ghost of the door on the wall"
+        _settle()
+        before = _solid_of(prj.building(b.id)).volume()
+        undo0 = len(prj._undo)
+        assert win.click_at(x, y), win._last_hint
+        assert win.click_mode == "select" and len(prj._undo) == undo0 + 1
+        s = prj.building(b.id).solid
+        assert s.is_closed() and before - s.volume() > 0.1, "the door was not pushed into the wall"
+        door = prj.models[-1]
+        assert np.array_equal(np.asarray(door.parts[1].image)[..., :3], stripes), "the teak paint was lost"
+        _settle()
+        menu = win.view_menu_at(x, y)
+        assert "Share to the community…" in [a.text() for a in menu.actions()], "no Share in the right-click menu"
+        menu.deleteLater()
+        win.undo()
+        assert not prj.models and abs(_solid_of(prj.building(b.id)).volume() - before) < 1e-6
+        panel.show_kind("Doors")
+        win.open_panel("designs", toggle=True)
+        _settle()
+    finally:
+        win._community = old
+
+
 CHECKS = (
     check_sticker_edits_redraw_the_plan_chip_and_wall_bar,
     check_opening_a_file_forgets_the_chosen_wall,
@@ -3169,6 +3274,7 @@ CHECKS = (
     check_one_export_window_writes_every_ticked_format,
     check_an_imported_model_explodes_into_parts_and_groups_again,
     check_compact_models_keep_their_textures,
+    check_community_presets,
 )
 
 

@@ -1,13 +1,13 @@
 """The panel tray down the right edge: one icon per panel, the open panel in a dock beside it.
 
-Entity Info, Components, Instructor, Model library, Materials, Styles, Tags, Shadows, Scenes, Display,
+Entity Info, Components, Instructor, 3D Warehouse, Materials, Styles, Tags, Shadows, Scenes, Display,
 Soften / Smooth and Model Info. Most panels are new views of things the app already does (the Paint tool's
 materials, layers, the sun, saved views, face styles); they are refreshed when the selection, the tool or the
 project changes (TrayPanels.refresh is cheap when nothing changed).
 
-The Model library stands in for an online model warehouse: it lists the models in the app's own library
-folder and can open the 3D Warehouse website in the browser, where models are downloaded with your own
-account and then imported (.skp 2021 and newer open without SketchUp)."""
+The 3D Warehouse panel (ui/warehousetools.py) searches ready-made models with pictures: free Poly Haven models,
+My warehouse, files downloaded from SketchUp's 3D Warehouse in the browser, the Model library folder and the
+Designs; a click places one."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -30,8 +30,8 @@ PANELS = (  # key, title, Tabler icon, tooltip
                                      "wall designs and outdoor things"),
     ("components", "Components", "components", "The components in this model: place copies, edit how they glue"),
     ("instructor", "Instructor", "school", "How to use the tool you have now"),
-    ("library", "Model library", "building-warehouse", "Models to bring in: your library folder, samples, "
-                                                       "3D Warehouse in the browser"),
+    ("library", "3D Warehouse", "building-warehouse", "Ready-made models to search and place: free models, My "
+                                                      "warehouse, SketchUp's 3D Warehouse downloads, designs"),
     ("materials", "Materials", "palette", "Pick a material, then click faces with the Paint tool"),
     ("styles", "Styles", "brush", "Face style, edges, background"),
     ("tags", "Tags", "tag", "Tags (layers): show, hide, lock and colour groups of things"),
@@ -77,6 +77,10 @@ INSTRUCTOR = {  # tool -> (what it does, steps, keys)
                   "Push into a wall: click a wall. Its outline is pushed in and the piece put in.",
                   "Hang on a wall: click a wall. Stand on the ground: click the ground or a floor."],
                  ["Ctrl+click: place more copies", "Esc: cancel", "Ctrl+Z: take it back"]),
+    "warehouse": ("Place a model from the 3D Warehouse.",
+                  ["A box shows where it goes: click the ground, a floor or a flat roof.",
+                   "It comes in as a component: copies share it, and Entity Info shows where it came from."],
+                  ["Ctrl+click: place more copies", "Esc: cancel", "Ctrl+Z: take it back"]),
     "circle": ("Draw a round building.", ["Click the centre.", "Click or type the radius."], ["Esc: cancel"]),
     "line": ("Split a face with a line.", ["Click an edge of a face (clicks inside bend the line).",
                                            "Click another edge: the face is split.",
@@ -598,6 +602,10 @@ class TrayPanels:
         top.addWidget(make)
         top.addWidget(purge)
         lay.addLayout(top)
+        get = QtWidgets.QPushButton("Get models (3D Warehouse)…")
+        get.setToolTip("Ready-made models to place: free models, My warehouse, SketchUp's 3D Warehouse downloads")
+        get.clicked.connect(lambda: self.open_warehouse())
+        lay.addWidget(get)
         lay.addWidget(QtWidgets.QLabel("In Model"))
         self.comp_list = QtWidgets.QListWidget()
         self.comp_list.setMinimumHeight(110)
@@ -724,46 +732,11 @@ class TrayPanels:
         return store.app_data_dir() / "models"
 
     def _tray_library(self, lay):
-        note = QtWidgets.QLabel("Models in your library folder. Double-click one to bring it in.")
-        note.setWordWrap(True)
-        note.setProperty("muted", True)
-        lay.addWidget(note)
-        self.model_lib_list = QtWidgets.QListWidget()
-        self.model_lib_list.setMinimumHeight(160)
-        self.model_lib_list.itemDoubleClicked.connect(lambda it: self.import_model_dialog(it.data(Qt.UserRole)))
-        lay.addWidget(self.model_lib_list)
-        row = QtWidgets.QGridLayout()
-        buttons = (("Import…", lambda: self.import_model_dialog(), "Bring in a 3D model file"),
-                   ("Sample model", self.add_sample_model, "Add a small sample model"),
-                   ("Open folder", self._open_library_folder, "Put model files here to list them"),
-                   ("Refresh", lambda: (self._tray_sig.pop("library", None), self._fill_library()), ""),
-                   ("3D Warehouse…", lambda: QtGui.QDesktopServices.openUrl(
-                       QtCore.QUrl("https://3dwarehouse.sketchup.com/")),
-                    "Open 3D Warehouse in your browser: download a model with your own account, then Import it "
-                    "(.skp from SketchUp 2021 and newer opens directly)"))
-        for i, (text, fn, tip) in enumerate(buttons):
-            b = QtWidgets.QPushButton(text)
-            b.setToolTip(tip)
-            b.clicked.connect(fn)
-            row.addWidget(b, i // 2, i % 2)
-        lay.addLayout(row)
+        """The 3D Warehouse panel: search with pictures, a click places (ui/warehousetools.py)."""
+        self._warehouse_tray(lay)
 
     def _fill_library(self):
-        from .cadtools import model_exts
-
-        self.model_lib_list.clear()
-        folder = self._library_dir()
-        exts = set(model_exts())
-        files = sorted(p for p in folder.glob("**/*") if p.suffix.lower() in exts) if folder.is_dir() else []
-        for p in files:
-            it = QtWidgets.QListWidgetItem(f"{p.stem}  ·  {p.suffix[1:].upper()}")
-            it.setData(Qt.UserRole, str(p))
-            it.setToolTip(str(p))
-            self.model_lib_list.addItem(it)
-        if not files:
-            it = QtWidgets.QListWidgetItem("(empty: Open folder, then put .skp, .obj, .glb… files in it)")
-            it.setFlags(Qt.NoItemFlags)
-            self.model_lib_list.addItem(it)
+        self._warehouse_tray_fill()
 
     def _open_library_folder(self):
         folder = self._library_dir()

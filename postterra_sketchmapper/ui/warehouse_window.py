@@ -376,7 +376,7 @@ class WarehouseWindow(QtWidgets.QDialog):
         self.watch_box = QtWidgets.QCheckBox()
         self.watch_box.setObjectName("WatchDownloads")
         self.watch_box.setChecked(True)
-        self.watch_box.toggled.connect(lambda on: self.host.watch_downloads(on))
+        self.watch_box.toggled.connect(lambda on: self.host._wh_watch_box(on))
         v.addWidget(self.watch_box)
         self.su_note = QtWidgets.QLabel(
             "SketchUp 2021 and newer .skp files open as they are. For an older model pick Collada (.dae) or Google "

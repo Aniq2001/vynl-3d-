@@ -1192,6 +1192,9 @@ def check_festive_themes_dress_the_window(win, files):
             hit = [cr for cr in controls if r.intersects(cr)]
             assert not hit, f"{pid}: the {kind} at {r} covers a control at {hit[0]}"
             assert not r.intersects(view_rect()), f"{pid}: the {kind} is on the 3D view"
+        placed = list(stage.items())
+        stage.relayout()  # placed for the bars as they are now, not as they were
+        assert stage.items() == placed, f"{pid}: the items were placed for old bars: {placed} -> {stage.items()}"
         return stage
 
     try:
@@ -1232,6 +1235,43 @@ def check_festive_themes_dress_the_window(win, files):
         finally:
             win.apply_ui_layout({"mirror": was_mirrored})
             _settle(200)
+
+        # Plan + 3D and 3 views rebuild the per-view row (from the menu, and from a scene that remembers its views):
+        # the band stays put, the hanging items move off the new controls
+        try:
+            for pid in ("halloween", "cny"):
+                win.apply_ui_theme(ap.preset(pid))
+                _settle(200)
+                for n in (2, 3):
+                    win.choose_layout(n)
+                    _settle(200)
+                    stage_in_free_space(pid)
+                    win.set_view_count(1)  # as a scene with one view does
+                    _settle(200)
+                    win.set_view_count(n)  # a scene that remembers n views
+                    _settle(200)
+                    stage_in_free_space(pid)
+        finally:
+            win.choose_layout(1)
+            _settle(200)
+
+        # a small window, with 3 views too
+        was_max, size = win.isMaximized(), win.size()
+        try:
+            win.showNormal()
+            win.resize(1024, 700)
+            _settle(300)
+            for pid in ap.FESTIVE_ORDER:
+                win.apply_ui_theme(ap.preset(pid))
+                _settle(200)
+                stage_in_free_space(pid)
+            win.choose_layout(3)
+            _settle(200)
+            stage_in_free_space(pid)
+        finally:
+            win.choose_layout(1)
+            win.showMaximized() if was_max else win.resize(size)
+            _settle(300)
 
         # Present: the top bar alone, nothing on the 3D view
         win.enter_present()

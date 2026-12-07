@@ -215,15 +215,21 @@ class FestiveStage(QtWidgets.QWidget):
         self._last = new
         return region
 
+    def relayout_soon(self) -> None:
+        """Place everything again once the bars' queued shows, deletes and layouts have run (one pass however often
+        asked): a rebuilt bar shows its new controls a moment later, while the band itself stays put."""
+        if not self._queued:
+            self._queued = True
+            QtCore.QTimer.singleShot(0, self, self._relayout_later)
+
     # ------------------------------------------------------------------ drawing
     def _relayout_later(self) -> None:
         if self._queued:
             self.relayout()
 
     def paintEvent(self, e):
-        if self.band() != self.geometry() and not self._queued:  # a bar changed size by itself
-            self._queued = True
-            QtCore.QTimer.singleShot(0, self, self._relayout_later)
+        if self.band() != self.geometry():  # a bar changed size by itself
+            self.relayout_soon()
         p = QtGui.QPainter(self)
         try:
             p.setRenderHint(QtGui.QPainter.Antialiasing, True)

@@ -61,6 +61,7 @@ from .ui.facadetools import FacadeTools
 from .ui.ornamenttools import OrnamentTools
 from .ui.designtools import DesignTools
 from .ui.communitytools import CommunityTools
+from .ui.warehousetools import WarehouseTools
 from .ui.khubaibtools import KhubaibTools, greets_new_designs
 from .ui.sketchtools import EDGE_STYLES, SketchTools
 from .ui.navigation import CAMERA_MODES, NavigationTools
@@ -406,6 +407,7 @@ class TextStickerDialog(QtWidgets.QDialog):
 # =========================================================================== main window
 class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, SketchUpTools, TrayPanels, SketchTools, CadTools, MapTools, MapLayer,
                  MapPaintTools, FaceTools, FacadeTools, OrnamentTools, KhubaibTools, DesignTools, CommunityTools,
+                 WarehouseTools,
                  QtWidgets.QMainWindow):
     def paintEvent(self, e):
         """The soft colour backdrop that the glass panels let through."""
@@ -541,6 +543,7 @@ class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, 
         self._init_map_paint()  # the Paint Bucket's map materials and Roofs from the map
         self._init_sketchup_extras()  # Ctrl copies and arrays with Move / Rotate, and more of SketchUp's ways
         self._init_sketchup_tools()  # Follow Me, 3D Text, Walk / Look Around / Position Camera, Protractor ...
+        self._init_warehouse()  # File / View › 3D Warehouse…: ready-made models (ui/warehousetools.py)
         self._init_tray()
         self._init_compact()  # File › Make the model compact…
         # mirrored, card spacing, icon size (Theme studio › Layout): before the panels are folded as they were left,
@@ -2606,7 +2609,7 @@ class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, 
             if v.kind != kind:
                 v.kind, v.fitted = kind, False
         self.set_view_count(n)
-        festive.relayout(self)  # the 3D view changed size: the festive stage follows it
+        festive.relayout(self)  # the views' bar changed: the festive stage follows it
 
     def set_view_count(self, n):
         """Show 1, 2 or 3 views side by side."""
@@ -2662,6 +2665,7 @@ class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, 
         while self.view_bar_layout.count():
             w = self.view_bar_layout.takeAt(0).widget()
             if w is not None:
+                w.hide()  # gone from sight now (deleteLater waits for the event loop): the festive stage skips it
                 w.deleteLater()
         n = len(self.order)
         for i, v in enumerate(self.order):
@@ -2687,6 +2691,7 @@ class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, 
             fit.clicked.connect(lambda _=False, v=v: (self._fit_view(v), self.plotter.render()))
             h.addWidget(fit)
             self.view_bar_layout.addWidget(seg, 1)
+        festive.relayout(self)  # the festive decorations move off the new controls (once they show)
 
     # ------------------------------------------------------------------ the plan (top) view
     def _is_plan(self, view):
@@ -3971,6 +3976,7 @@ class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, 
         self._sketch_mouse_move(x, y)
         self._design_mouse_move(x, y)
         self._preset_mouse_move(x, y)
+        self._warehouse_mouse_move(x, y)
         self._ornament_mouse_move(x, y)
         self._su_tools_move(x, y)
 
@@ -4142,6 +4148,8 @@ class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, 
             return self._design_click(x, y, ctrl)
         if mode == "preset":  # a community preset (ui/communitytools.py): as its design or component goes
             return self._preset_click(x, y, ctrl)
+        if mode == "warehouse":  # a model from the 3D Warehouse (ui/warehousetools.py): the ground or a floor
+            return self._warehouse_click(x, y, ctrl)
         if mode == "ornament":  # a piece traced from a photo (ui/ornamenttools.py): a wall or the ground
             return self._ornament_click(x, y, ctrl)
         if mode == "line" and self._face_draw is None and (

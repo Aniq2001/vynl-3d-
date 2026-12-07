@@ -85,6 +85,32 @@ def test_spin_boxes_combo_boxes_and_text_boxes_count_whole(qapp):
         assert not [c for c in controls if c != whole and whole.contains(c)], type(w).__name__
 
 
+def test_the_stage_never_draws_over_khubaibs_speech_bubble(qapp):
+    """His bubble can rise into the bars (zoomed in close): what it covers stays the bubble's."""
+    from PySide6 import QtGui
+
+    host, top, rows, view, stage = _window(qapp, 1300)
+    _kind, r = stage.items()[0]
+    bubble = QtWidgets.QWidget(host)
+    bubble.setGeometry(r.translated(stage.pos()).adjusted(-4, 12, 4, 60))  # over the lower part of a lantern
+    bubble.show()
+    host._khubaib_bubble = bubble
+    img = QtGui.QImage(stage.size(), QtGui.QImage.Format_ARGB32_Premultiplied)
+    img.fill(0)
+    stage.render(img, QtCore.QPoint(0, 0), QtGui.QRegion(), QtWidgets.QWidget.RenderFlag.DrawChildren)
+    a = img.convertToFormat(QtGui.QImage.Format_ARGB32)
+    alpha = np.frombuffer(a.constBits(), np.uint8).reshape(a.height(), a.bytesPerLine() // 4, 4)[:, :, 3].copy()
+    under = bubble.geometry().translated(-stage.pos()).intersected(stage.rect())
+    assert alpha[under.top():under.bottom() + 1, under.left():under.right() + 1].max() == 0
+    assert alpha[r.top():r.top() + 12, r.left():r.right() + 1].max() > 0  # the lantern above it still shows
+    bubble.hide()
+    img.fill(0)
+    stage.render(img, QtCore.QPoint(0, 0), QtGui.QRegion(), QtWidgets.QWidget.RenderFlag.DrawChildren)
+    a = img.convertToFormat(QtGui.QImage.Format_ARGB32)
+    alpha = np.frombuffer(a.constBits(), np.uint8).reshape(a.height(), a.bytesPerLine() // 4, 4)[:, :, 3].copy()
+    assert alpha[under.top():under.bottom() + 1, under.left():under.right() + 1].max() > 0  # gone: all of it again
+
+
 def test_no_free_space_no_lanterns(qapp):
     host, top, rows, view, stage = _window(qapp, 900)
     rows[0].layout().insertWidget(5, QtWidgets.QLineEdit(), 100)  # the row's middle is a field now

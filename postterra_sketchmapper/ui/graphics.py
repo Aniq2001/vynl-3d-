@@ -258,6 +258,11 @@ def start(gl: dict | None = None) -> Profile:
     return _current
 
 
+def started() -> bool:
+    """True once :func:`start` found the facts (the app's own start; not a test that just makes a window)."""
+    return _facts is not None
+
+
 def facts() -> Facts:
     if _facts is None:
         start()

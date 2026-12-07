@@ -1,5 +1,5 @@
-"""The festive stage: lanterns and ketupat hanging in the free space of the top band, Halloween bats flying through it
-and the Chinese New Year dragon flying over it; and the ground props standing in the status row.
+"""The festive stage: lanterns, a ketupat or jack-o'-lanterns hanging in the free space of the top band, Halloween bats
+flying through it and the Chinese New Year dragon flying over it; and the ground props standing in the status row.
 
 The band runs from the 3D view's left edge to its right edge, and from the top bar's top down to just above the 3D view
 (the top bar alone in Present). Nothing here ever covers a control or reaches the 3D view, every piece lets clicks
@@ -15,7 +15,7 @@ from PySide6.QtCore import Qt
 from . import dragon, motion
 from . import festive_art as art
 
-HANGING = {"cny": ("lantern", "lantern"), "raya": ("ketupat",)}
+HANGING = {"cny": ("lantern", "lantern"), "raya": ("ketupat",), "halloween": ("jack_lantern", "jack_lantern")}
 FLYERS = {"halloween": ("bat", "bat", "bat")}
 GROUND = {"cny": ("oranges", "red_packet"), "raya": ("pelita", "pelita"), "gawai": ("rice", "tajau"),
           "halloween": ("jack", "jack"), "christmas": ("tree", "gifts")}

@@ -500,3 +500,25 @@ def test_long_names_do_not_widen_the_designs_panel(qapp):
         assert long_name in tile.button.toolTip() and long_author in tile.button.toolTip()
     panel.hide()
     panel.deleteLater()
+
+
+def test_failed_placing_leaves_the_model_as_it_was(make_host, files, tmp_path, monkeypatch):
+    """Anything going wrong half-way through placing a component preset puts the model back as it was: no copies,
+    no added components, no extra undo step, and a plain message."""
+    preset = _read(files[SHOP])
+    prj = Project()
+    prj.new_scene()
+    mine = prj.add_building(box(50, 50, 54, 54), 3.0)
+    c, _f = _community(tmp_path)
+    h = make_host(prj, c)
+    steps, defs = len(prj._undo), len(prj.definitions)
+
+    def broken(self, g, content, depth=0):
+        self.models.append(None)
+        raise KeyError("id")
+
+    monkeypatch.setattr(Project, "_unpack_into", broken)
+    with pytest.raises(ValueError, match="could not be placed"):
+        h.place_preset(preset, position=(0.0, 0.0, 0.0))
+    assert [b.id for b in prj.buildings] == [mine.id] and not prj.groups and not prj.models
+    assert len(prj.definitions) == defs and len(prj._undo) == steps

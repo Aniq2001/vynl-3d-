@@ -44,6 +44,9 @@ MAX_DEFINITIONS = 64
 MAX_PARTS = 64  # painted parts in a design preset
 MAX_MODEL_PARTS = 2000  # parts of one model in a component preset
 MAX_DEPTH = 16  # components inside components (groups.MAX_DEPTH)
+MAX_PLACED_COPIES = 5_000  # models and groups one placing makes, copies of copies counted
+MAX_PLACED_TRIANGLES = 2_000_000  # triangles one placing makes (copies drawn again)
+MAX_PLACED_STICKERS = 1_000
 GLUE = ("none", "any", "horizontal", "vertical", "sloped")  # groups.GLUE_CHOICES
 SURFACES = ("walls", "roof", "floor")
 NEWER = "Needs a newer SketchMapper"
@@ -89,7 +92,17 @@ class Preset:
 def read_preset(data: bytes, catalogue: dict, unknown_key: str = "error") -> tuple[Preset, list[str]]:
     """Check the .ptpreset *data* against every rule and return (preset, warnings). *catalogue* says which designs
     (sizes, part names), categories and theme fields exist. A design, size or category the catalogue doesn't know:
-    *unknown_key* "error" refuses the file as made by a newer app (the app), "warn" adds a warning (review jobs)."""
+    *unknown_key* "error" refuses the file as made by a newer app (the app), "warn" adds a warning (review jobs).
+    Anything else going wrong while checking is a PresetError too ("damaged"), never a crash."""
+    try:
+        return _read_preset(data, catalogue, unknown_key)
+    except PresetError:
+        raise
+    except Exception as e:
+        raise PresetError(f"damaged preset file ({type(e).__name__})") from e
+
+
+def _read_preset(data, catalogue: dict, unknown_key: str) -> tuple[Preset, list[str]]:
     if not isinstance(data, (bytes, bytearray)):
         raise PresetError("not a preset file")
     if len(data) > MAX_PACKED:
@@ -477,25 +490,51 @@ def _check_component(meta, files, arrays) -> None:
         raise PresetError("each component definition needs its own name")
     if top not in names:
         raise PresetError(f"the top definition {top!r} is not in content/content.json")
-    refs, buildings = {}, 0
+    refs, own = {}, {}
     for r in rows:
-        refs[r["name"]], n = _check_definition(r, files, arrays, set(names))
-        buildings += n
+        refs[r["name"]], own[r["name"]] = _check_definition(r, files, arrays, set(names))
+    buildings = sum(o["buildings"] for o in own.values())
     if buildings > MAX_BUILDINGS:
         raise PresetError(f"too many buildings: {buildings:,} (limit {MAX_BUILDINGS:,})")
+    placed = _placed(names, refs, own)[top]
+    for key, limit in (("buildings", MAX_BUILDINGS), ("copies", MAX_PLACED_COPIES),
+                       ("triangles", MAX_PLACED_TRIANGLES), ("stickers", MAX_PLACED_STICKERS)):
+        if placed[key] > limit:
+            raise PresetError(f"would place too many {key}: {placed[key]:,} (limit {limit:,})")
+    c["counts"] = {k: placed[k] for k in ("buildings", "models", "triangles")}  # worked out, not as the file says
 
-    def depth(name, path):
-        if name in path or len(path) > MAX_DEPTH:
+
+def _placed(names, refs: dict, own: dict) -> dict:
+    """{definition: what placing one copy makes} (buildings, models, groups, copies, triangles, stickers): each
+    definition worked out once from the ones inside it, so a file of copies of copies can't take long to check.
+    Refuses a definition inside itself, or nested more than MAX_DEPTH deep."""
+    totals, depth, state = {}, {}, {}
+
+    def visit(name):
+        if state.get(name) == "done":
+            return
+        if state.get(name) == "open":
             raise PresetError(f"component {name!r} is inside itself (or nested more than {MAX_DEPTH} deep)")
+        state[name] = "open"
+        t, d = dict(own[name]), 0
         for inner in refs[name]:
-            depth(inner, path | {name})
+            visit(inner)
+            for k in own[name]:
+                t[k] += totals[inner][k]
+            d = max(d, depth[inner] + 1)
+        if d > MAX_DEPTH:
+            raise PresetError(f"component {name!r} is inside itself (or nested more than {MAX_DEPTH} deep)")
+        t["copies"] = t["models"] + t["groups"]
+        totals[name], depth[name], state[name] = t, d, "done"
 
     for name in names:
-        depth(name, frozenset())
+        visit(name)
+    return totals
 
 
-def _check_definition(r: dict, files, arrays, names: set) -> tuple[set, int]:
-    """The definitions *r* refers to, and its building count."""
+def _check_definition(r: dict, files, arrays, names: set) -> tuple[list, dict]:
+    """The definitions *r*'s copies are of (one entry per copy), and what *r* holds itself: buildings, models,
+    groups, triangles and stickers (copies' insides not counted)."""
     what = f"component {r['name']!r}"
     if r.get("glue", "none") not in GLUE:
         raise PresetError(f"{what}: glue must be one of {', '.join(GLUE)}")
@@ -516,8 +555,9 @@ def _check_definition(r: dict, files, arrays, names: set) -> tuple[set, int]:
     for b in buildings:
         _check_building(b, what)
     for m in _list(c, "models", what):
-        if not isinstance(m, dict):
-            raise PresetError(f"{what}: a model is not a model")
+        if not isinstance(m, dict) or not _whole(m.get("id")):
+            raise PresetError(f"{what}: a model is not a model (it needs a number)")
+        _texts(m, ("name", "layer", "source"), f"{what} model")
         fn = _file(files, m.get("file"), f"{what} model", ("content/models/",))
         if not fn.endswith(".npz"):
             raise PresetError(f"{what}: a model's file must be .npz")
@@ -540,6 +580,7 @@ def _check_definition(r: dict, files, arrays, names: set) -> tuple[set, int]:
     for st in _list(c, "stickers", what):
         if not isinstance(st, dict):
             raise PresetError(f"{what}: a sticker is not a sticker")
+        _texts(st, ("name",), f"{what} sticker")
         _file(files, st.get("file"), f"{what} sticker", ("content/images/",))
         _vector(st.get("center"), 3, f"{what} sticker centre")
         _vector(st.get("normal"), 3, f"{what} sticker direction")
@@ -557,16 +598,42 @@ def _check_definition(r: dict, files, arrays, names: set) -> tuple[set, int]:
             _file(files, t.get("file"), f"{what} texture", ("content/images/", "textures/"))
             if _finite(t.get("tile_w"), f"{what} texture tile") <= 0 or _finite(t.get("tile_h"), "tile") <= 0:
                 raise PresetError(f"{what}: texture tiles must be above 0")
-    refs = set()
-    for g in _list(c, "groups", what):
-        if not isinstance(g, dict):
-            raise PresetError(f"{what}: a group is not a group")
+    refs = []
+    groups = _list(c, "groups", what)
+    for g in groups:
+        if not isinstance(g, dict) or not _whole(g.get("id")):
+            raise PresetError(f"{what}: a group is not a group (it needs a number)")
+        if g.get("parent") is not None and not _whole(g["parent"]):
+            raise PresetError(f"{what}: a group's parent must be a group number")
+        for key in ("buildings", "models"):
+            ids = g.get(key, [])
+            if not isinstance(ids, list) or not all(_whole(i) for i in ids):
+                raise PresetError(f"{what}: a group's {key} must be whole numbers")
+        _texts(g, ("name", "definition"), f"{what} group")
+        if "locked" in g and not isinstance(g["locked"], bool):
+            raise PresetError(f"{what}: a group's locked must be true or false")
+        if "glue_axis" in g:
+            _vector(g["glue_axis"], 3, f"{what} group glue axis")
         _matrix(g.get("matrix"), f"{what} group matrix")
         if g.get("ref"):
-            if g.get("definition") not in names:
+            if not isinstance(g.get("definition"), str) or g["definition"] not in names:
                 raise PresetError(f"{what} refers to a component not in the preset: {g.get('definition')!r}")
-            refs.add(g["definition"])
-    return refs, len(buildings)
+            refs.append(g["definition"])
+    models = _list(c, "models", what)
+    triangles = sum(arrays[m["file"]][i][1] for m in models for i in range(len(m.get("parts", []))))
+    return refs, {"buildings": len(buildings), "models": len(models), "groups": len(groups),
+                  "triangles": int(triangles), "stickers": len(_list(c, "stickers", what))}
+
+
+def _whole(v) -> bool:
+    return isinstance(v, int) and not isinstance(v, bool)
+
+
+def _texts(row: dict, keys, what: str) -> None:
+    """Each of *keys* that *row* has must be text."""
+    for key in keys:
+        if key in row and row[key] is not None and not isinstance(row[key], str):
+            raise PresetError(f"{what}: {key} must be text")
 
 
 def _list(c: dict, key: str, what: str) -> list:
@@ -582,6 +649,14 @@ def _check_building(b, what: str) -> None:
     shape = b.get("wkt")
     if not isinstance(shape, str) or not shape.startswith("POLYGON") or len(shape) > 2_000_000:
         raise PresetError(f"{what}: a building's outline must be a POLYGON")
+    try:
+        import shapely
+
+        if shapely.from_wkt(shape).geom_type != "Polygon":
+            raise ValueError(shape[:40])
+    except Exception as e:
+        raise PresetError(f"{what}: a building's outline is damaged") from e
+    _texts(b, ("name", "layer"), f"{what} building")
     _finite(b.get("base_z"), f"{what} building base")
     _finite(b.get("roof_z"), f"{what} building roof")
     if b.get("top_z") is not None:

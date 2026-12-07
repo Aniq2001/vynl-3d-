@@ -59,6 +59,15 @@ def test_lanterns_hang_in_free_space(qapp, width):
         assert band.contains(r) and not any(r.intersects(c) for c in _controls(host, (top, *rows)))
 
 
+@pytest.mark.parametrize("width", (900, 1300, 1800))
+def test_jack_o_lanterns_hang_in_free_space_for_halloween(qapp, width):
+    host, top, rows, view, stage = _window(qapp, width, "halloween")
+    assert [k for k, _r in stage.items()] == ["jack_lantern", "jack_lantern"]
+    for _k, r in stage.items():
+        r = r.translated(stage.pos())
+        assert stage.band().contains(r) and not any(r.intersects(c) for c in _controls(host, (top, *rows)))
+
+
 def test_no_free_space_no_lanterns(qapp):
     host, top, rows, view, stage = _window(qapp, 900)
     rows[0].layout().insertWidget(5, QtWidgets.QLineEdit(), 100)  # the row's middle is a field now

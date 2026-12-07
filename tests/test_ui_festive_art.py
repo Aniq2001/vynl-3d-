@@ -1,0 +1,53 @@
+"""The festive decorations, drawn in code in the character sheet's flat style."""
+import numpy as np
+import pytest
+from PySide6 import QtCore, QtGui
+
+from postterra_sketchmapper.ui import festive_art as art
+
+
+def _rgba(img: QtGui.QImage) -> np.ndarray:
+    img = img.convertToFormat(QtGui.QImage.Format_RGBA8888)
+    # copied: the converted image is freed when this returns, and a view of its bits would read freed memory
+    return np.frombuffer(img.constBits(), np.uint8).reshape(img.height(), img.bytesPerLine() // 4, 4)[
+        :, :img.width()].copy()
+
+
+@pytest.mark.parametrize("kind", art.KINDS)
+def test_each_decoration_paints_inside_its_box(qapp, kind):
+    img = QtGui.QImage(300, 200, QtGui.QImage.Format_ARGB32_Premultiplied)
+    img.fill(0)
+    w, h = art.SIZES[kind]
+    p = QtGui.QPainter(img)
+    art.paint(p, kind, QtCore.QRectF(100, 60, w, h), 1.3)
+    p.end()
+    a = _rgba(img)[..., 3]
+    inside = np.zeros_like(a, bool)
+    inside[59:60 + h + 1, 99:100 + w + 1] = True  # one pixel of soft edge allowed
+    assert a[~inside].max() == 0
+    assert (a[inside] > 0).mean() > 0.12
+
+
+@pytest.mark.parametrize("kind", sorted(art.MOVING))
+def test_moving_decorations_move(qapp, kind):
+    size = QtCore.QSize(*art.SIZES[kind])
+    assert not np.array_equal(_rgba(art.picture(kind, size, 1.0, 0.0)), _rgba(art.picture(kind, size, 1.0, 0.7)))
+
+
+def test_sharp_on_a_200_percent_screen(qapp):
+    one = art.picture("lantern", QtCore.QSize(30, 52), 1.0)
+    two = art.picture("lantern", QtCore.QSize(30, 52), 2.0)
+    assert (two.width(), two.height(), two.devicePixelRatio()) == (60, 104, 2.0)
+    f1, f2 = ((_rgba(i)[..., 3] > 0).mean() for i in (one, two))
+    assert abs(f1 - f2) < 0.05  # the same lantern, drawn at twice the pixels (not a blank or tiny one)
+
+
+def test_colours_follow_the_sheet(qapp):
+    def mostly(kind, test):
+        px = _rgba(art.picture(kind, QtCore.QSize(*art.SIZES[kind]), 2.0)).reshape(-1, 4).astype(int)
+        px = px[px[:, 3] > 200]
+        return np.mean([test(r, g, b) for r, g, b, _a in px]) > 0.4
+
+    assert mostly("lantern", lambda r, g, b: r > g + 80 and r > b + 80)  # red
+    assert mostly("ketupat", lambda r, g, b: g > r + 20 and g > b + 20)  # green
+    assert mostly("jack", lambda r, g, b: r > 180 and 80 < g < 170 and b < 80)  # pumpkin orange

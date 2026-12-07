@@ -255,13 +255,13 @@ class _Relay(http.server.BaseHTTPRequestHandler):
         pass
 
 
-def test_network_fetcher_post_reaches_a_local_server(qapp):
+def test_network_fetcher_post_reaches_a_local_server(qapp, tmp_path):
     from postterra_sketchmapper.ui.mappicker import NetworkFetcher
 
     server = http.server.HTTPServer(("127.0.0.1", 0), _Relay)
     threading.Thread(target=server.serve_forever, daemon=True).start()
+    fetcher = NetworkFetcher(cache_dir=str(tmp_path / "cache"))
     try:
-        fetcher = NetworkFetcher()
         got = []
         fetcher.post(f"http://127.0.0.1:{server.server_port}/submit", b"hello", "text/plain",
                      lambda body, status, offline: got.append((body, status, offline)))
@@ -273,3 +273,8 @@ def test_network_fetcher_post_reaches_a_local_server(qapp):
         assert _Relay.seen[0][0] == "/submit" and _Relay.seen[0][2] == b"hello"
     finally:
         server.shutdown()
+        fetcher.stop()
+        fetcher.deleteLater()  # Qt deletes it and its replies before the next test
+        for _ in range(20):
+            qapp.processEvents()
+            time.sleep(0.005)

@@ -475,7 +475,7 @@ class GlassBackdrop(QtCore.QObject):
             dpr = self._view.devicePixelRatioF()
             light = th.qcolor(self._palette()["backdrop"]).lightness() > 128
             now = time.perf_counter()
-            soon = not catch_up and now - self._t < 1.0 / self.max_fps  # the glass read the view a moment ago
+            soon = not (catch_up or settled) and now - self._t < 1.0 / self.max_fps  # read a moment ago
             if not (catch_up or settled) and (self.mode == "still" or (self.mode == "adaptive" and self.slow)):
                 soon = True  # reading is slow here: keep the pictures while the view moves, read once it stops
             read_any = False

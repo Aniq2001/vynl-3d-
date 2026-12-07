@@ -1022,7 +1022,8 @@ class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, 
             studio.activateWindow()
             return studio
         if studio is None:  # one window, kept: deleting a closed one before a restyle faults Qt at exit
-            studio = ThemeStudio(self, self.apply_ui_theme, self.ui_layout, self.apply_ui_layout, th.active())
+            studio = ThemeStudio(self, self.apply_ui_theme, self.ui_layout, self.apply_ui_layout, th.active(),
+                                 community=self.community, share=self.share_theme)
             self._theme_studio = studio
         else:
             studio.restart(th.active())  # opened anew: Undo changes goes back to what shows now

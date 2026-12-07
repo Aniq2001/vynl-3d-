@@ -211,7 +211,7 @@ def _field_pixels(open_mask: np.ndarray, min_px: int) -> np.ndarray:
         if hull is not None:
             from shapely import contains_xy
 
-            near = hull.buffer(0.03 * max(open_mask.shape))
+            near = hull.buffer(0.06 * max(open_mask.shape))
             ids = np.nonzero(keep & ~main)[0]
             if len(ids):
                 from scipy import ndimage as ndi
@@ -259,6 +259,10 @@ def _ellipse(hull: Polygon, shape):
     lam, vec = np.linalg.eigh(np.cov(np.vstack([xs - c[0], ys - c[1]])))
     radii = 2.0 * np.sqrt(np.maximum(lam, 1e-9))  # minor, major
     S = vec @ np.diag(radii) @ vec.T
+    # grown to reach the hull's corners: the tips of a star of petals are inside the field, not cut off
+    corners = np.asarray(hull.exterior.coords)[:-1] - c
+    reach = float(np.max(np.linalg.norm(corners @ np.linalg.inv(S).T, axis=1)))
+    S = S * max(1.0, reach)
     ell = affinity.affine_transform(_circle(1.0, 96), [S[0, 0], S[0, 1], S[1, 0], S[1, 1], c[0], c[1]])
     iou = hull.intersection(ell).area / max(hull.union(ell).area, 1e-9)
     return c, S, float(radii[0] / radii[1]), float(iou)
@@ -1016,3 +1020,76 @@ def place(prj, tr: Trace, place: str = "wall", size: float | None = None, thickn
             prj._redo.pop()
         raise
     return g, b
+
+
+# =========================================================================== a photo to try it on
+def sample_photo(kind: str = "rose", fold: int = 12, tilt: float = 0.88, blur: float = 1.2, side: int = 640,
+                 seed: int = 0) -> np.ndarray:
+    """A made-up photo (RGB uint8) for tests and the self-test: "rose" (a round window with *fold* petals, a
+    centre and a ring of small round holes, seen a little from the side, *tilt* round) or "grille" (a panel of 6 x 3
+    quatrefoils, in a little perspective); blurred and grainy like a real photo."""
+    from PIL import Image, ImageDraw, ImageFilter
+    from shapely import affinity, union_all
+
+    S = 2 * side  # drawn at twice the size, then made smaller (smooth edges)
+    im = Image.new("RGB", (S, S), (150, 152, 158))
+    d = ImageDraw.Draw(im)
+
+    def fill(geom, colour, place):
+        """Draw *geom*'s outer edges; its holes keep what was drawn under them (the dark glass)."""
+        from PIL import ImageChops
+
+        for p in _polys(geom):
+            mask = Image.new("L", (S, S), 0)
+            md = ImageDraw.Draw(mask)
+            md.polygon([tuple(c) for c in place(np.asarray(p.exterior.coords))], fill=255)
+            for hole in p.interiors:
+                md.polygon([tuple(c) for c in place(np.asarray(hole.coords))], fill=0)
+            im.paste(Image.new("RGB", (S, S), colour), (0, 0), ImageChops.lighter(mask, mask))
+
+    if kind == "rose":
+        petals = [affinity.rotate(affinity.translate(affinity.scale(_circle(1.0, 64), 0.26, 0.10), 0.55, 0.0),
+                                  k * 360.0 / fold, origin=(0, 0)) for k in range(fold)]
+        holes = [_circle(0.045, 32, (0.88 * math.cos(a), 0.88 * math.sin(a)))
+                 for a in (np.arange(fold) + 0.5) * 2 * math.pi / fold]
+        openings = union_all(petals + holes + [_circle(0.2, 64)])
+        solid = _circle(1.0, 128).difference(openings)
+        a = math.radians(12.0)
+        R = np.array([[math.cos(a), -math.sin(a)], [math.sin(a), math.cos(a)]])
+        M = R @ np.diag([tilt, 1.0]) @ R.T * (0.3 * S)
+
+        def place(pts):
+            q = pts @ M.T
+            return np.column_stack([S / 2 + q[:, 0], S / 2 - q[:, 1]])
+
+        for r, c in ((1.42, (226, 228, 232)), (1.24, (196, 198, 204)), (1.08, (214, 216, 222))):
+            fill(_circle(r, 128), c, place)
+        fill(_circle(1.0, 128), (40, 46, 58), place)
+        fill(solid, (222, 224, 230), place)
+    elif kind == "grille":
+        A = 2.0  # field half-width (half-height 1)
+        cells = []
+        for i in range(6):
+            for j in range(3):
+                cx, cy = -A + (i + 0.5) * (2 * A / 6), -1.0 + (j + 0.5) * (2.0 / 3)
+                r = 0.105
+                cells += [_circle(r, 32, (cx + dx, cy + dy)) for dx, dy in ((r, 0), (-r, 0), (0, r), (0, -r))]
+        openings = union_all(cells)
+        field = box(-A, -1.0, A, 1.0)
+        solid = field.difference(openings)
+
+        def place(pts):
+            x = pts[:, 0] * 0.21 * S
+            y = pts[:, 1] * 0.21 * S
+            w = 1.0 + 0.06 * pts[:, 0] / A  # a little perspective: the right side nearer
+            return np.column_stack([S / 2 + x * w, S / 2 - y * w])
+
+        fill(box(-A - 0.25, -1.25, A + 0.25, 1.25), (210, 204, 190), place)
+        fill(field, (38, 34, 30), place)
+        fill(solid, (214, 208, 194), place)
+    else:
+        raise ValueError(f"No sample called {kind!r}.")
+    im = im.filter(ImageFilter.GaussianBlur(blur * 2)).resize((side, side), Image.Resampling.LANCZOS)
+    img = np.asarray(im).astype(np.float32)
+    img += np.random.default_rng(seed).normal(0.0, 5.0, img.shape)
+    return np.clip(img, 0, 255).astype(np.uint8)

@@ -236,6 +236,9 @@ class NetworkFetcher(QtCore.QObject):
     * ``done(data, offline)`` gets the bytes, or None. *offline* is True when the internet seems out of reach; the
       bytes then come from the cache, if they are there.
     * ``keep_only(keys)`` forgets queued tiles the view no longer needs, and returns their keys.
+    * ``post(url, body, content_type, done)`` sends *body* now (POST, never cached); ``done(answer, status,
+      offline)`` gets the answer's bytes (also for a refusal such as 429), the HTTP status (0: no answer) and
+      whether the internet seems out of reach.
     """
 
     MAX_TILES = 2
@@ -269,6 +272,33 @@ class NetworkFetcher(QtCore.QObject):
 
     def get(self, url, done):
         self._send(url, done, tile=False)
+
+    def post(self, url, body: bytes, content_type: str, done):
+        if self._stopped:
+            return
+        req = QtNetwork.QNetworkRequest(QtCore.QUrl(url))
+        req.setRawHeader(b"User-Agent", USER_AGENT)
+        req.setHeader(QtNetwork.QNetworkRequest.ContentTypeHeader, content_type)
+        req.setAttribute(QtNetwork.QNetworkRequest.CacheLoadControlAttribute,
+                         QtNetwork.QNetworkRequest.AlwaysNetwork)
+        req.setTransferTimeout(60000)
+        reply = self._nam.post(req, QtCore.QByteArray(bytes(body)))
+        self._replies.add(reply)
+        reply.finished.connect(lambda: self._posted(reply, done))
+
+    def _posted(self, reply, done):
+        try:
+            self._replies.discard(reply)
+            status = reply.attribute(QtNetwork.QNetworkRequest.HttpStatusCodeAttribute)
+            err = reply.error()
+            data = bytes(reply.readAll().data())
+            reply.deleteLater()
+            if self._stopped:
+                return
+            status = int(status) if status is not None else 0
+            done(data if (data or status) else None, status, not status and err in _NET_DOWN)
+        except RuntimeError:  # closed meanwhile
+            pass
 
     def stop(self):
         self._stopped = True

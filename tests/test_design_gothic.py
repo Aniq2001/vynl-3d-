@@ -99,3 +99,27 @@ def test_a_rose_window_has_its_lights_and_roundels():
     assert 6 <= len(small) < 24  # too thin to read: fewer lights
     oval = ds.opening_outline("window_rose", 3.0, 2.0)
     assert len(oval) == 48 and np.ptp(oval[:, 0]) == pytest.approx(3.0) and np.ptp(oval[:, 1]) == pytest.approx(2.0)
+
+
+# ------------------------------------------------------------------ the pointed door
+def test_a_pointed_door_stands_on_the_floor_when_clicked_high():
+    prj, bid = _block()
+    _b, g, _m = ds.place_in_wall(prj, "door_pointed", bid, (6.0, 0.0, 6.0), (0.0, -1.0, 0.0))
+    assert g.matrix[2, 3] == pytest.approx(ds.THRESHOLD)
+    assert ds.design("door_pointed").category == "Doors"
+
+
+def test_a_pointed_door_has_stone_orders_when_asked():
+    words = lambda vals: [ds.part_word("Pointed door", p) for p in ds.build("door_pointed", vals)]
+    assert "orders" in words({"orders": 3}) and "orders" not in words({"orders": 0})
+    assert {"frame", "timber"} <= set(words(None))
+
+
+def test_a_narrow_pointed_door_keeps_a_doorway_inside_its_orders():
+    parts = {ds.part_word("Pointed door", p): p for p in ds.build("door_pointed", {"width": 0.8, "orders": 3})}
+    leaf = parts["timber"].vertices
+    assert np.ptp(leaf[:, 0]) >= 0.5 - 1e-6  # orders that would leave less than 0.5 m are left out
+    orders = parts["orders"].vertices
+    assert orders[:, 2].min() == pytest.approx(0.0)  # no stone sill across the doorway: the rings stand on the floor
+    sill = orders[np.isclose(orders[:, 2], 0.0)]
+    assert sill[:, 0].min() < -0.25 and sill[:, 0].max() > 0.25 and not (np.abs(sill[:, 0]) < 0.2).any()

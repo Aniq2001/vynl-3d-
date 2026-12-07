@@ -618,7 +618,7 @@ def trace(photo, fold=None, mirror=None, bars: float = 0.0, shape=None, openings
         clean = ndi.binary_opening(dark)
         openings_dark = _hole_count(clean, min_px) >= _hole_count(ndi.binary_opening(~dark), min_px)
     gap = max(hi_mid - lo_mid, 0.04)
-    t = t + float(np.clip(bars, -1.0, 1.0)) * 0.3 * gap * (1.0 if openings_dark else -1.0)
+    t = t - float(np.clip(bars, -1.0, 1.0)) * 0.3 * gap * (1.0 if openings_dark else -1.0)  # + : thicker solid
     spread = max(0.2 * gap, 0.015)
     soft = np.clip((t + spread - gray) / (2 * spread), 0.0, 1.0)
     if not openings_dark:

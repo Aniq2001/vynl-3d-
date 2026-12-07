@@ -1,0 +1,77 @@
+# Checks every shared preset (a pull request the relay opened on branch submit/<id>) and comments the result.
+# The checks always come from main: the pull request may only add submissions/<id>.json and .png, and only that
+# JSON file is taken from it. Secrets (Settings > Secrets and variables > Actions): RELAY_URL, JOBS_SECRET.
+name: Check preset
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out main (never the pull request's code)
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install what the checks need
+        run: python -m pip install --quiet numpy pillow
+
+      - name: Only submissions/<id>.json and submissions/<id>.png
+        id: files
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_REF: ${{ github.head_ref }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          id="${HEAD_REF#submit/}"
+          if [[ "$HEAD_REF" != submit/* ]] || ! [[ "$id" =~ ^[a-z0-9-]{1,48}$ ]]; then
+            gh pr comment "$PR" --repo "$GITHUB_REPOSITORY" --body "**Check failed**: this is not a preset submission (branch \`$HEAD_REF\`)."
+            exit 1
+          fi
+          files=$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json files --jq '.files[].path' | sort)
+          want=$(printf 'submissions/%s.json\nsubmissions/%s.png\n' "$id" "$id" | sort)
+          if [ "$files" != "$want" ]; then
+            gh pr comment "$PR" --repo "$GITHUB_REPOSITORY" --body "**Check failed**: a submission may only add \`submissions/$id.json\` and \`submissions/$id.png\`."
+            exit 1
+          fi
+          echo "id=$id" >> "$GITHUB_OUTPUT"
+
+      - name: Take the submission from the pull request
+        env:
+          PR: ${{ github.event.pull_request.number }}
+          ID: ${{ steps.files.outputs.id }}
+        run: |
+          git fetch --quiet --depth=1 origin "+refs/pull/$PR/head:refs/remotes/pr/head"
+          mkdir -p submissions
+          git show "pr/head:submissions/$ID.json" > "submissions/$ID.json"
+
+      - name: Check the preset and comment
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELAY_URL: ${{ secrets.RELAY_URL }}
+          JOBS_SECRET: ${{ secrets.JOBS_SECRET }}
+          PR: ${{ github.event.pull_request.number }}
+          ID: ${{ steps.files.outputs.id }}
+        run: |
+          set +e
+          python tools/community_jobs.py check "submissions/$ID.json" --out comment.md
+          status=$?
+          set -e
+          if [ ! -s comment.md ]; then
+            echo "**Check failed**: the check could not run (see this job's log in Actions)." > comment.md
+            status=1
+          fi
+          gh pr comment "$PR" --repo "$GITHUB_REPOSITORY" --body-file comment.md
+          exit $status

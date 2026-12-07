@@ -1,0 +1,56 @@
+# Takes a published preset down: Actions > Take down preset > Run workflow, and type its id (as in index.json).
+# Apps drop it, and delete their downloaded copy, at their next refresh of the list. Secret: PUBLIC_TOKEN.
+name: Take down preset
+
+on:
+  workflow_dispatch:
+    inputs:
+      id:
+        description: "The preset's id, as in the public index.json (for example teak-door-1a2b3c)"
+        required: true
+        type: string
+
+concurrency:
+  group: public-repository
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  PUBLIC_REPO: Anthony03s/sketchmapper-community
+
+jobs:
+  takedown:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check out the public repository
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.PUBLIC_REPO }}
+          token: ${{ secrets.PUBLIC_TOKEN }}
+          path: public
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install what the checks need
+        run: python -m pip install --quiet numpy pillow
+
+      - name: Take it down
+        env:
+          ID: ${{ inputs.id }}
+        run: |
+          [[ "$ID" =~ ^[a-z0-9-]{1,48}$ ]] || { echo "not a preset id: $ID"; exit 1; }
+          python tools/community_jobs.py takedown "$ID" --public public
+          cd public
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then echo "Nothing to take down: $ID"; exit 0; fi
+          git commit -m "Take down $ID"
+          git push

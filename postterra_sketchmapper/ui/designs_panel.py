@@ -214,6 +214,7 @@ class DesignsPanel(QtWidgets.QWidget):
 
     chosen = QtCore.Signal(str)  # the key of the design clicked
     sizes_changed = QtCore.Signal()
+    from_photo = QtCore.Signal()  # "From a photo…": an ornament traced from a photo (ui/ornamenttools.py)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -233,6 +234,12 @@ class DesignsPanel(QtWidgets.QWidget):
         self.search.setClearButtonEnabled(True)
         self.search.textChanged.connect(self._search)
         lay.addWidget(self.search)
+        self.photo_btn = QtWidgets.QPushButton("From a photo… (rose window, grille, carved panel, railing)")
+        self.photo_btn.setObjectName("DesignFromPhoto")
+        self.photo_btn.setToolTip("Copy a complicated ornament from a photo: it is traced, cleaned up by its "
+                                  "symmetry and made 3D, ready to push into a wall or stand on the ground")
+        self.photo_btn.clicked.connect(self.from_photo.emit)
+        lay.addWidget(self.photo_btn)
         self.found = QtWidgets.QLabel()
         self.found.setProperty("muted", True)
         self.found.hide()

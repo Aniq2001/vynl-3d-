@@ -58,6 +58,7 @@ from .ui.sketchup_extras import SketchUpExtras, parse_array
 from .ui.sketchup_tools import CLICK_TOOLS as SU_CLICK_TOOLS, SketchUpTools
 from .ui.facetools import FaceTools
 from .ui.facadetools import FacadeTools
+from .ui.ornamenttools import OrnamentTools
 from .ui.designtools import DesignTools
 from .ui.khubaibtools import KhubaibTools, greets_new_designs
 from .ui.sketchtools import EDGE_STYLES, SketchTools
@@ -401,7 +402,7 @@ class TextStickerDialog(QtWidgets.QDialog):
 
 # =========================================================================== main window
 class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, SketchUpTools, TrayPanels, SketchTools, CadTools, MapTools, MapLayer,
-                 MapPaintTools, FaceTools, FacadeTools, KhubaibTools, DesignTools, QtWidgets.QMainWindow):
+                 MapPaintTools, FaceTools, FacadeTools, OrnamentTools, KhubaibTools, DesignTools, QtWidgets.QMainWindow):
     def paintEvent(self, e):
         """The soft colour backdrop that the glass panels let through."""
         p = QtGui.QPainter(self)
@@ -1724,6 +1725,8 @@ class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, 
         m.addAction("Roofs from the map (each roof takes the map's photo of its place)",
                     lambda: self.paint_roofs_from_map())
         m.addAction("Facade from photos… (the real design onto a wall)", lambda: self.open_facade_dialog())
+        m.addAction("Ornament from a photo… (rose windows, grilles, carved panels, railings in 3D)",
+                    lambda: self.open_ornament_dialog())
         m.addAction("Line round the walls… (a band to pull out or push in)", lambda: self.run_command("around"))
         m.addAction("Add Khubaib (a 1.77 m person, for scale)", lambda: self.add_khubaib())
         m.addAction("Designs… (ready buildings, stairs, doors, windows, balconies, roofs, walls, trees)",
@@ -3923,6 +3926,7 @@ class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, 
         self._cad_mouse_move(x, y)
         self._sketch_mouse_move(x, y)
         self._design_mouse_move(x, y)
+        self._ornament_mouse_move(x, y)
         self._su_tools_move(x, y)
 
     def _on_left_release(self, obj, _event):
@@ -4091,6 +4095,8 @@ class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, 
             return self._su_tools_click(mode, x, y, ctrl)
         if mode == "design":  # a design from the Designs panel: the ground, a wall or a building
             return self._design_click(x, y, ctrl)
+        if mode == "ornament":  # a piece traced from a photo (ui/ornamenttools.py): a wall or the ground
+            return self._ornament_click(x, y, ctrl)
         if mode == "line" and self._face_draw is None and (
                 self._in_plan(x, y) or not self.model_actors or self._model_hit(x, y) is None):
             self.set_mode("poly")  # SketchUp's Line on open ground: an outline that closes into a new building

@@ -11,14 +11,14 @@ import math
 from PySide6 import QtCore, QtGui
 
 KINDS = ("lantern", "ketupat", "moon_star", "bat", "beads", "oranges", "red_packet", "pelita", "rice", "tajau", "jack",
-         "tree", "gifts")
-MOVING = frozenset({"lantern", "ketupat", "bat", "pelita", "rice", "jack"})
+         "jack_lantern", "tree", "gifts")
+MOVING = frozenset({"lantern", "ketupat", "bat", "pelita", "rice", "jack", "jack_lantern"})
 SIZES = {
     "lantern": (30, 52), "ketupat": (24, 40), "moon_star": (30, 22), "bat": (30, 14), "beads": (48, 6),
     "oranges": (34, 20), "red_packet": (16, 22), "pelita": (12, 22), "rice": (16, 22), "tajau": (22, 22),
-    "jack": (22, 20), "tree": (18, 22), "gifts": (26, 14),
+    "jack": (22, 20), "jack_lantern": (30, 46), "tree": (18, 22), "gifts": (26, 14),
 }
-_HANGING = frozenset({"lantern", "ketupat"})
+_HANGING = frozenset({"lantern", "ketupat", "jack_lantern"})
 _GROUND = frozenset({"oranges", "red_packet", "pelita", "rice", "tajau", "jack", "tree", "gifts"})
 
 RED, GOLD, GREEN = "#c8102e", "#e0a526", "#3d9b3f"
@@ -277,6 +277,19 @@ def _jack(p, t):
     _fill(p, mouth, face)
 
 
+def _jack_lantern(p, t):
+    """A jack-o'-lantern hanging by its wire handle from a string, swinging, its face flickering."""
+    _swing(p, 15, 0, 4.0 * math.sin(2 * math.pi * t / 2.8))
+    _line(p, P(15, 0), P(15, 18.5), "#4a3a2a", 1.0)
+    handle = QtGui.QPainterPath(P(7.2, 29.5))
+    handle.cubicTo(P(6.5, 16.5), P(23.5, 16.5), P(22.8, 29.5))
+    p.setPen(QtGui.QPen(QtGui.QColor("#3a2f2a"), 1.1))
+    p.setBrush(QtCore.Qt.NoBrush)
+    p.drawPath(handle)
+    p.translate(4, 25.5)
+    _jack(p, t)
+
+
 def _tree(p, t):
     _fill(p, QtCore.QRectF(7.6, 18.6, 2.8, 3.4), _shade(7.6, 18.6, 10.4, 22, "#7a4a28"))
     for top, bottom, half in ((4.2, 10.6, 4.6), (7.6, 14.8, 6.4), (11.0, 19.2, 8.2)):
@@ -303,6 +316,7 @@ def _gifts(p, t):
 
 _PAINTERS = {"lantern": _lantern, "ketupat": _ketupat, "moon_star": _moon_star, "bat": _bat, "oranges": _oranges,
              "red_packet": _red_packet, "pelita": _pelita, "rice": _rice, "tajau": _tajau, "jack": _jack,
+             "jack_lantern": _jack_lantern,
              "tree": _tree, "gifts": _gifts}
 
 

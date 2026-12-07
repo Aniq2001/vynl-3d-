@@ -51,3 +51,8 @@ def test_colours_follow_the_sheet(qapp):
     assert mostly("lantern", lambda r, g, b: r > g + 80 and r > b + 80)  # red
     assert mostly("ketupat", lambda r, g, b: g > r + 20 and g > b + 20)  # green
     assert mostly("jack", lambda r, g, b: r > 180 and 80 < g < 170 and b < 80)  # pumpkin orange
+    assert mostly("jack_lantern", lambda r, g, b: r > 180 and 80 < g < 170 and b < 80)  # hanging pumpkin
+
+
+def test_halloween_has_a_hanging_jack_o_lantern(qapp):
+    assert "jack_lantern" in art.KINDS and "jack_lantern" in art.MOVING and art.SIZES["jack_lantern"] == (30, 46)

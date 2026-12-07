@@ -288,12 +288,13 @@ def _layered(fan, layers, width=1):
 
 
 def test_reference_bomb_is_refused_by_what_it_would_place():
-    """30 copies of 30 copies of ... (6 deep) of one small model: a 2 KB file that would place 729 million copies.
+    """30 copies of 30 copies of ... (6 deep) of one small model: a 2 KB file that would place 729 million models
+    in 754 million groups.
     Limits count what placing makes, not only what is stored."""
     meta, files = _layered(30, 6)
     data = _raw(meta, files)
     assert len(data) < 10_000
-    _refused(data, r"would place too many copies: 7\d\d,\d{3},\d{3} \(limit 5,000\)")
+    _refused(data, r"would place too many copies: 1,4\d\d,\d{3},\d{3} \(limit 5,000\)")
 
 
 def test_many_paths_through_nesting_check_quickly():
@@ -314,3 +315,40 @@ def test_nested_copies_are_counted_as_placed():
     meta["component"]["counts"] = {"buildings": 0, "models": 1, "triangles": 1}
     preset, _ = pr.read_preset(_raw(meta, files), CAT)
     assert preset.meta["component"]["counts"] == {"buildings": 0, "models": 9, "triangles": 36}
+
+
+def _damage(how):
+    meta, files = _component()
+    doc = json.loads(files["content/content.json"])
+    c = doc["definitions"][0]["content"]
+    ref = {"id": 5, "name": "", "definition": "Kiosk", "parent": None, "buildings": [], "models": [],
+           "matrix": np.eye(4).tolist(), "locked": False, "glue_axis": [0, 0, 1], "ref": False}
+    if how == "unhashable definition":
+        c["groups"] = [dict(ref, ref=True, definition=[])]
+    elif how == "group without id":
+        c["groups"] = [{k: v for k, v in ref.items() if k != "id"}]
+    elif how == "group buildings not a list":
+        c["groups"] = [dict(ref, buildings=5)]
+    elif how == "group parent not a number":
+        c["groups"] = [dict(ref, parent="x")]
+    elif how == "group glue axis":
+        c["groups"] = [dict(ref, glue_axis=["a"])]
+    elif how == "model without id":
+        del c["models"][0]["id"]
+    elif how == "model name not text":
+        c["models"][0]["name"] = 7
+    elif how == "broken outline":
+        c["buildings"][0]["wkt"] = "POLYGON ((0 0, 4 0, 4"
+    elif how == "building name not text":
+        c["buildings"][0]["name"] = ["x"]
+    files["content/content.json"] = json.dumps(doc).encode()
+    return _raw(meta, files)
+
+
+@pytest.mark.parametrize("how", ["unhashable definition", "group without id", "group buildings not a list",
+                                 "group parent not a number", "group glue axis", "model without id",
+                                 "model name not text", "broken outline", "building name not text"])
+def test_damaged_rows_are_refused_plainly(how):
+    """Every field the reader and placing use is checked: a damaged file is a plain refusal (PresetError), never a
+    crash later, half-way through placing it."""
+    _refused(_damage(how), ".")

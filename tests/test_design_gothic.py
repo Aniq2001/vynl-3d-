@@ -2,12 +2,13 @@
 its wall is refused at once (no slow search), pointed arches keep the asked size, stained glass is one part, the
 spire snaps to a tower's middle, a flying buttress arm is never paper-thin, and a spire roof keeps its tower's eaves."""
 import time
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
 from scipy.sparse import coo_matrix
 from scipy.sparse.csgraph import connected_components
-from shapely.geometry import Polygon
+from shapely.geometry import Polygon, box
 
 from postterra_sketchmapper import design_gothic as dg
 from postterra_sketchmapper import design_materials as dm
@@ -123,3 +124,40 @@ def test_a_narrow_pointed_door_keeps_a_doorway_inside_its_orders():
     assert orders[:, 2].min() == pytest.approx(0.0)  # no stone sill across the doorway: the rings stand on the floor
     sill = orders[np.isclose(orders[:, 2], 0.0)]
     assert sill[:, 0].min() < -0.25 and sill[:, 0].max() > 0.25 and not (np.abs(sill[:, 0]) < 0.2).any()
+
+
+# ------------------------------------------------------------------ pinnacle and spire
+def _top(key, vals=None):
+    return max(p.vertices[:, 2].max() for p in ds.build(key, vals))
+
+
+def test_a_pinnacle_and_a_spire_reach_their_height():
+    assert _top("pinnacle", {"height": 4.0}) == pytest.approx(4.0)
+    assert _top("spire_octagon", {"height": 12.0}) == pytest.approx(12.0)
+    words = {ds.part_word("Spire", p): tuple(p.color) for p in ds.build("spire_octagon")}
+    assert words["spire"] == ds.LEAD and {"base", "lucarnes", "cross"} <= set(words)
+
+
+@pytest.mark.parametrize("p,h", [(1.5, 1.0), (0.3, 10.0), (1.5, 10.0), (0.3, 1.0)])
+def test_a_pinnacle_of_any_size_tops_out_at_its_height(p, h):
+    assert _top("pinnacle", {"width": p, "height": h}) == pytest.approx(h)
+
+
+def test_a_pyramid_has_one_apex_and_no_flat_triangles():
+    V, F = dg._pyramid(1.0, 0.0, 2.0, 8, 0.3)
+    t = V[F]
+    area = np.linalg.norm(np.cross(t[:, 1] - t[:, 0], t[:, 2] - t[:, 0]), axis=1) / 2
+    assert len(V) == 10 and (area > 1e-6).all() and np.isclose(V[:, 2], 2.0).sum() == 1
+
+
+def test_the_spire_snaps_to_the_middle_of_a_tower_top():
+    prj = Project(); prj.new_scene()
+    b = prj.add_building(box(10, 20, 16, 26), 20.0)
+    hit = {"bid": b.id, "mid": None, "pos": np.array([11.0, 21.5, 20.0]), "normal": np.array([0.0, 0.0, 1.0])}
+    assert np.allclose(dg.snap_to_tower(prj, "spire_octagon", hit), (13.0, 23.0, 20.0))
+    assert dg.snap_to_tower(prj, "pinnacle", hit) is None
+    assert dg.snap_to_tower(prj, "spire_octagon", {**hit, "bid": None}) is None
+    from postterra_sketchmapper.ui.designtools import DesignTools
+    host = SimpleNamespace(project=prj, _design_key="spire_octagon", _model_hit=lambda x, y: hit,
+                           _in_plan=lambda x, y: False)
+    assert np.allclose(DesignTools._design_ground_point(host, 0, 0), (13.0, 23.0, 20.0))

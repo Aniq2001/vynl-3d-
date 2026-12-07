@@ -20,6 +20,7 @@ from PySide6 import QtWidgets
 from PySide6.QtCore import Qt
 
 from .. import design_buildings as db
+from .. import design_gothic as dg
 from .. import design_materials as dm
 from .. import designs as ds
 
@@ -138,7 +139,8 @@ class DesignTools:
         """A floor under the mouse (a flat roof, a floor of a building) or the ground."""
         hit = self._model_hit(x, y)
         if hit is not None and float(np.asarray(hit["normal"])[2]) > 0.7 and not self._in_plan(x, y):
-            return np.asarray(hit["pos"], float)
+            middle = dg.snap_to_tower(self.project, getattr(self, "_design_key", None), hit)  # a spire on a tower
+            return middle if middle is not None else np.asarray(hit["pos"], float)
         p = self._ground_point(x, y)
         if p is None:
             return None

@@ -169,6 +169,78 @@ def _door_pointed(m, v):
     m.add(ds.BRASS, *ds.block(lw / 2 - 0.2, front - 0.06, 1.0, lw / 2 - 0.14, front, 1.08))
 
 
+# =========================================================================== pinnacles and spires
+def _pyramid(r: float, z0: float, z1: float, n: int, turn: float = 0.0) -> tuple:
+    """(V, F): an *n*-sided pyramid, its base corners *r* from the middle at z0 (turned by *turn*), one apex at z1."""
+    a = turn + 2 * math.pi * np.arange(n) / n
+    V = np.vstack([np.column_stack([r * np.cos(a), r * np.sin(a), np.full(n, z0)]), [[0, 0, z0], [0, 0, z1]]])
+    i = np.arange(n)
+    j = (i + 1) % n
+    F = np.vstack([np.column_stack([i, j, np.full(n, n + 1)]), np.column_stack([np.full(n, n), j, i])])
+    return V, F
+
+
+def _gablets(m, s: float, z: float, gw: float, gh: float, at, t: float = 0.06):
+    """A little gable on each face of a square shaft *s* from its middle (at *at*), its foot at z."""
+    gable = Polygon([(-gw / 2, z), (gw / 2, z), (gw / 2, z + 0.02), (0.0, z + gh), (-gw / 2, z + 0.02)])
+    for k in range(4):
+        m.add(ds.STONE, *ds._moved(ds._turned(ds.front_profile(gable, -s - t, -s + t), k * math.pi / 2), *at),
+              piece="gablets")
+
+
+def _pinnacle_at(m, x: float, y: float, z: float, p: float, h: float):
+    """A pinnacle *p* wide and *h* tall, its base's middle at (x, y, z): a plinth, a square shaft with a little
+    gable on each face, a pointed cap and a finial at exactly z + h."""
+    s = p / 2
+    plinth = 0.3 * p
+    shaft = plinth + max(0.3, 0.38 * (h - plinth))
+    fin = min(0.4 * p, 0.4 * (h - shaft))  # the finial's height
+    cap = h - fin
+    at = (x, y, z)
+    m.add(ds.STONE, *ds._moved(ds.block(-0.55 * p, -0.55 * p, 0.0, 0.55 * p, 0.55 * p, plinth), *at))
+    m.add(ds.STONE, *ds._moved(ds.block(-s, -s, plinth, s, s, shaft), *at))
+    _gablets(m, s, shaft - 0.05, 0.9 * p, max(0.05, min(0.78 * p, cap - shaft)), at)
+    m.add(ds.STONE, *ds._moved(_pyramid(s * math.sqrt(2), shaft, cap, 4, math.pi / 4), *at), piece="cap")
+    m.add(ds.STONE, *ds._ellipsoid(x, y, z + h - fin / 2, 0.18 * p, 0.18 * p, fin / 2, 8, 6), piece="finial")
+
+
+def _pinnacle(m, v):
+    _pinnacle_at(m, 0.0, 0.0, 0.0, v["width"], v["height"])
+
+
+def _spire_octagon(m, v):
+    """An eight-sided lead spire on a stone base course, with a gabled lucarne on four faces and a cross on top."""
+    across, H = v["diameter"], v["height"]
+    r = across / 2 / math.cos(math.pi / 8)  # to the corners (*across* is across the flats)
+    hb = min(0.6, 0.05 * H)
+    top = 0.94 * H
+    m.add(ds.STONE, *ds._turned(ds.frustum(1.08 * r, 1.08 * r, 0.0, hb, 8), math.pi / 8), piece="base")
+    m.add(ds.LEAD, *_pyramid(r, hb, top, 8, math.pi / 8), piece="spire")
+    zl = hb + 0.15 * (H - hb)  # the lucarnes (gabled openings) on the four faces that look N, E, S, W
+    apo = across / 2 * (1 - (zl - hb) / (top - hb))  # the face's distance from the middle there
+    lw = 0.45 * 2 * apo * math.tan(math.pi / 8)
+    lh = 2.2 * lw
+    front = Polygon([(-lw / 2, zl), (lw / 2, zl), (lw / 2, zl + 0.7 * lh), (0.0, zl + lh), (-lw / 2, zl + 0.7 * lh)])
+    for k in range(4):
+        m.add(ds.STONE, *ds._turned(ds.front_profile(front, -apo - 0.15, -0.4 * apo), k * math.pi / 2),
+              piece="lucarnes")
+    arm, bar = min(0.3, 0.03 * H), min(0.05, 0.005 * H)
+    m.add(ds.BRASS, *ds.block(-bar, -bar, top - 0.1, bar, bar, H), piece="cross")
+    m.add(ds.BRASS, *ds.block(-arm, -bar, H - 0.015 * H - 2 * bar, arm, bar, H - 0.015 * H), piece="cross")
+
+
+def snap_to_tower(prj, key: str, hit) -> np.ndarray | None:
+    """Where a spire goes when a tower's flat top is clicked: (x, y) the middle of its footprint, z the click's.
+    None for any other design or click."""
+    if key != "spire_octagon" or not hit or hit.get("bid") is None:
+        return None
+    b = prj.building(int(hit["bid"]))
+    if b is None or float(np.asarray(hit["normal"], float)[2]) <= 0.7:
+        return None
+    c = b.polygon.centroid
+    return np.array([c.x, c.y, float(np.asarray(hit["pos"], float)[2])])
+
+
 DESIGNS = (
     ds.Design("window_lancet", "Windows", "Lancet window", "wall",
               "Gothic lancet: a tall window with a pointed top, stained glass and lead bars, in a stone surround",
@@ -189,10 +261,17 @@ DESIGNS = (
               (_P("width", "Width", 1.2, 0.8, 3.0), _P("height", "Height", 2.8, 2.0, 5.0),
                _P("depth", "Push in", 0.3, 0.05, 0.8, step=0.05),
                _P("orders", "Orders", 1, 0, 3, step=1, unit="", decimals=0))),
+    ds.Design("pinnacle", "Pillars", "Pinnacle", "ground",
+              "Gothic pinnacle: a slender stone shaft with little gables, a pointed cap and a finial",
+              (_P("width", "Width", 0.6, 0.3, 1.5), _P("height", "Height", 4.0, 1.0, 10.0))),
+    ds.Design("spire_octagon", "Pillars", "Spire", "ground",
+              "Gothic spire: an eight-sided spire with dormers and a cross; click a tower's flat top and it goes in "
+              "the middle",
+              (_P("diameter", "Across", 3.0, 1.0, 10.0), _P("height", "Height", 12.0, 3.0, 40.0, step=0.5))),
 )
 BUILDERS = {
     "window_lancet": _window_lancet, "window_twin_lancet": _window_twin_lancet, "window_rose": _window_rose,
-    "door_pointed": _door_pointed,
+    "door_pointed": _door_pointed, "pinnacle": _pinnacle, "spire_octagon": _spire_octagon,
 }
 
 ds.DESIGNS = ds.DESIGNS + DESIGNS

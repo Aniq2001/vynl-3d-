@@ -40,6 +40,7 @@ PLACES = ("ground", "wall", "facade", "roof", "material", "site")
 SOURCE = "design:"  # ModelObject.source of a placed design: "design:<key>"
 KIND = "Design"  # ComponentDef.attributes["type"]
 MARGIN = 0.1  # metres of wall kept round a door or window
+SLIDE_BUDGET = 6000  # the most places one slide search tries (a door or window that fits nowhere near gives up)
 THRESHOLD = 0.02  # metres a door stands above the bottom of its wall
 
 CONCRETE, STEEL, DARK, RAIL = (200, 199, 194), (176, 180, 186), (62, 64, 70), (40, 40, 44)
@@ -1546,24 +1547,23 @@ def opening_place(prj, key: str, bid: int, point, normal, values=None):
                 return False
         return room.contains(piece)
 
-    if not fits(cu, z0):  # slide it along the wall (and, for a window, up or down) to the nearest place it fits
-        best = None
+    no_room = ValueError(f"There's no room for a {w:.2f} × {h:.2f} m {d.name.lower()} on that wall: make it "
+                         "smaller or pick a bigger wall.")
+    stands = d.category == "Doors" or key == "window_shop"  # on the bottom of the wall: the margin only on top
+    if w + 2 * MARGIN > hi_u - lo_u or h + (1 if stands else 2) * MARGIN > hi_z - lo_z:
+        raise no_room  # bigger than the whole wall: no need to look (the ghost asks on every mouse move)
+
+    def tries():  # along the wall (and, for a window, up or down), nearest first
         for du in np.arange(0.0, max(hi_u - lo_u, 0.0) + 0.05, 0.05):
             for sgn in (1, -1):
                 for dz in ([0.0] if d.category == "Doors" else np.arange(0.0, hi_z - lo_z, 0.05)):
                     for sz in ((1,) if dz == 0 else (1, -1)):
-                        if fits(cu + sgn * du, z0 + sz * dz):
-                            best = (cu + sgn * du, z0 + sz * dz)
-                            break
-                    if best:
-                        break
-                if best:
-                    break
-            if best:
-                break
+                        yield cu + sgn * du, z0 + sz * dz
+
+    if not fits(cu, z0):  # slide it to the nearest place it fits, trying at most SLIDE_BUDGET places
+        best = next((p for p, _k in zip(tries(), range(SLIDE_BUDGET)) if fits(*p)), None)
         if best is None:
-            raise ValueError(f"There's no room for a {w:.2f} × {h:.2f} m {d.name.lower()} on that wall: make it "
-                             "smaller or pick a bigger wall.")
+            raise no_room
         cu, z0 = best
     corners = np.array([o + (cu + x) * u for x, _z in shape])
     corners[:, 2] = z0 + shape[:, 1]

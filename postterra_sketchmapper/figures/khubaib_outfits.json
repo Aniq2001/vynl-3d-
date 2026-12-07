@@ -1,10 +1,10 @@
 {
   "note": "Each outfit's full height in metres, soles to the top of what he wears; measured on the character sheet, whose Halloween figure (no headwear) is his own 1.77 m. A sharper copy of the same drawing needs no change here; a different drawing needs its number measured again.",
   "heights": {
-    "cny": 1.753,
+    "cny": 1.75,
     "raya": 1.775,
-    "gawai": 2.015,
+    "gawai": 1.975,
     "halloween": 1.77,
-    "christmas": 1.825
+    "christmas": 1.821
   }
 }

@@ -475,3 +475,28 @@ def test_my_shared_marks_approved(make_host, files, tmp_path):
     menu = QtWidgets.QMenu()
     h._fill_my_shared_menu(menu)
     assert [a.text() for a in menu.actions()] == [f"Teak door · sent {today} · approved"]
+
+
+def test_long_names_do_not_widen_the_designs_panel(qapp):
+    """Long names and authors (up to 60 and 40 letters) are shortened to fit the tile: the Community kind must not
+    make the Designs panel wider than its own kinds do (the third column was cut off)."""
+    panel = DesignsPanel()
+    panel.show_kind(ds.CATEGORIES[0])
+    wide = panel.minimumSizeHint().width()
+    long_name, long_author = "Two-storey corner shophouse with a five-foot way", "Mei Ling binti Abdullah Tan"
+    entries = [cm.Entry(id=f"long-{i:06x}", kind="design", name=long_name, category="Buildings", author=long_author)
+               for i in range(6)]
+    panel.show_kind(COMMUNITY)
+    panel.community.show_entries(entries, "online")
+    assert panel.minimumSizeHint().width() <= wide, (panel.minimumSizeHint().width(), wide)
+    panel.resize(wide, 900)
+    panel.show()
+    qapp.processEvents()
+    for tile in panel.community.tiles.values():
+        name, by = tile.button.text().split("\n")
+        fm = tile.button.fontMetrics()
+        assert name.startswith("Two-storey") and name.endswith("…"), name
+        assert fm.horizontalAdvance(name) <= tile.button.width() and fm.horizontalAdvance(by) <= tile.button.width()
+        assert long_name in tile.button.toolTip() and long_author in tile.button.toolTip()
+    panel.hide()
+    panel.deleteLater()

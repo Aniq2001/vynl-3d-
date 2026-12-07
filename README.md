@@ -81,12 +81,23 @@ rail │ ┌ the 3D view, the whole width ────────────�
 * The rail is compact: icons only, with each tool's name and key in its tooltip. ☰ View → **Tool names on the rail**
   puts the words back under the icons (remembered for the next start).
 * **Themes.** The **theme** button (the palette, top bar) opens a picker with every ready theme as a small swatch:
-  **Light** (the default), **Dark**, **Christmas**, **Ocean**, **Forest**, **Sunset**, **Lavender** and **Graphite**
-  (plain, solid and the fastest), then your own. A theme dresses the window only: the bars, rails, panel cards, command
+  **Light** (the default), **Dark**, **Ocean**, **Forest**, **Sunset**, **Lavender** and **Graphite** (plain, solid and
+  the fastest), then the **Festive themes**, then your own. A theme dresses the window only: the bars, rails, panel cards, command
   bar, menus and dialogs. The 3D view and the buildings never change; the 3D background, the plan, the labels and the
   outline colours follow the theme's light or dark base, as before. **Christmas** has falling snow (on the bars, cards,
   command bar and dialogs, never on the 3D view), twinkling lights under the top bar, snow caps on the cards and a gold
   star before the app name. ☰ View → Theme also has **High contrast**. The choice is kept for the next start.
+* **Festive themes**, after the user's Khubaib character sheet: **Chinese New Year** (red lanterns hanging in the free
+  space of the top band, oranges and a red packet in the status row, and a red-and-gold **dragon** that flies along a
+  wave over the top bar and the tab row when the theme is picked, then every 15 s), **Hari Raya** (a gold moon and star
+  before the app name, a swaying ketupat, pelita lamps), **Gawai** (a band of beadwork under the top bar, rice stalks
+  and a tajau), **Halloween** (hanging jack-o'-lanterns, bats crossing the free space, jack-o'-lanterns in the status
+  row) and **Christmas** (snow, lights, snow caps, the star, a tree and gifts). The decorations sit only in free space:
+  never on a button, a field or the 3D view, and clicks go through them. Each festive theme also dresses **Khubaib** in
+  the 3D view in that festival's outfit, and he greets you for it (Gong Xi Fa Cai! ...). Pictures (Save picture,
+  Present) show what is on screen; saved designs and 3D files (GLB, KMZ, SKP ...) keep his PostTerra polo. With
+  animations off the decorations stand still and the dragon rests. Any theme can have them: Theme studio › Extras ›
+  Decorations, Khubaib wears, The Chinese New Year dragon.
 * **Theme studio** (*Customize theme…* in the picker, or ☰ View → **Theme studio…**): change the colours, the glass
   (see-through, blur, Liquid / Frosted / Solid), the roundness of every corner, the font and its size, and the extras
   (snow, lights, snow caps, star). Every change shows on the app at once and saves itself; the first change to a ready
@@ -453,6 +464,10 @@ draw.
   follows his outline exactly, so nothing see-through is drawn (the view stays fast), and the gaps between his arm and
   side and between his legs stay open. To change his look, replace that picture with a new drawing on white paper:
   he is measured from it (1.77 m from the top of his hair to his soles, standing between his feet).
+* His festive outfits are `figures/khubaib_<outfit>.png` (cny, raya, gawai, halloween, christmas), cut from the
+  user's character sheet by `tools/festive_assets.py`, with each costume's height (a hat or headdress makes him taller)
+  in `figures/khubaib_outfits.json`. A sharper copy of the same drawing drops straight in; a different drawing needs
+  its height changed in that file.
 * **☰ Tools › Add Khubaib** puts him (back) into any design, front-left of everything in it (one undo step), and
   **☰ Tools › Khubaib says hi in new designs** turns him off and on (remembered).
 
@@ -804,7 +819,7 @@ Paint Bucket's map materials, Sample Paint and Roofs from the map) · `automodel
 `handles.py` (sticker handles) · `gui.py` + `ui/` (the window; `ui/cadtools.py` is the command line, snaps, models
 and layers; `ui/facetools.py` the face tools and Auto 3D model; `ui/menupanel.py` the ☰ menu panel;
 `ui/floatpanel.py` the glass cards over the view; `ui/shapes.py` the Shapes panel; `ui/navigation.py` the wheel zoom, orbit, pan and SketchUp's camera keys; `ui/glass.py` the frosted and liquid glass;
-`ui/appearance.py` the themes (ready ones, your own, `.pttheme` files); `ui/theme_picker.py` the theme picker; `ui/theme_studio.py` the Theme studio; `ui/festive.py` the snow, lights and snow caps;
+`ui/appearance.py` the themes (ready ones, your own, `.pttheme` files); `ui/theme_picker.py` the theme picker; `ui/theme_studio.py` the Theme studio; `ui/festive.py` the snow, lights and snow caps; `ui/festive_art.py` the festive decorations drawn in code; `ui/dragon.py` the Chinese New Year dragon; `ui/festive_stage.py` the decorations over the top band and in the status row; `tools/festive_assets.py` Khubaib's outfits and the dragon's wave from the character sheet;
 `ui/windowglass.py` dialogs, menus, drop-down lists and tooltips as glass; `ui/mappicker.py` the map, with glass cards) · `launcher.py`
 + `launcher.html` (the launcher page) · `tools/autosync.py` (GitHub auto-sync; extra GitHub
 copies: `git config --add autosync.mirror <remote>`).

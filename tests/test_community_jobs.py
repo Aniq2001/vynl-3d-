@@ -212,3 +212,17 @@ def test_check_saves_the_file_for_the_owner_to_open(jobs, tmp_path):
     keep = tmp_path / "review" / "teak-7a8b9c.ptpreset"
     ok, comment = jobs.check(path, lambda url: data, save=keep)
     assert ok and keep.read_bytes() == data and "Import preset file" in comment
+
+
+def test_publish_runs_are_never_dropped():
+    """Merging presets back to back: GitHub keeps only one waiting run per concurrency group and cancels the rest,
+    so publish.yml has no group; runs that cross push again on top of each other (publishing is the same however
+    often it runs), so every approved preset goes out."""
+    import yaml
+
+    wf = yaml.safe_load((JOBS.parents[1] / ".github" / "workflows" / "publish.yml").read_text(encoding="utf-8"))
+    assert "concurrency" not in wf
+    run = next(s["run"] for s in wf["jobs"]["publish"]["steps"] if s.get("name") == "Publish")
+    assert "for attempt in" in run and "git -C public push" in run
+    assert "git -C public fetch" in run and "reset --quiet --hard" in run
+    assert run.index("reset --quiet --hard") < run.index("community_jobs.py publish") < run.index("public push")

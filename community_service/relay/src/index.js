@@ -19,10 +19,16 @@ export const LIMITS = {
   thumbBytes: 300 * 1024,
   perHour: 5,
   perDay: 20,
+  perDayAll: 100,  // all senders together: the free plan's 1,000 KV writes a day and the reviewer's time
+  pendingBytes: 600 * 1024 * 1024,  // files waiting for review (the free plan keeps 1 GB)
   keepDays: 60,
+  metaText: 16 * 1024,
   name: 60,
   author: 40,
   category: 40,
+  description: 1000,
+  tags: 10,
+  tag: 30,
 };
 const KINDS = ["design", "component", "material", "theme"];
 const ID = /^[a-z0-9-]{1,48}$/;
@@ -70,6 +76,7 @@ function sameSecret(given, wanted) {
 
 function checkMeta(text) {
   let meta;
+  if (typeof text !== "string" || text.length > LIMITS.metaText) return [null, "The preset's description is too long."];
   try { meta = JSON.parse(text); } catch { return [null, "The preset's description is not readable."]; }
   if (!meta || typeof meta !== "object" || Array.isArray(meta)) return [null, "The preset's description is not readable."];
   const name = typeof meta.name === "string" ? meta.name.trim() : "";
@@ -80,23 +87,57 @@ function checkMeta(text) {
   if (!KINDS.includes(meta.kind)) return [null, "The preset's kind is not one SketchMapper shares."];
   if (typeof meta.category !== "string" || !meta.category || meta.category.length > LIMITS.category)
     return [null, "The preset needs a category."];
-  return [meta, null];
+  const description = meta.description ?? "";
+  if (typeof description !== "string" || description.length > LIMITS.description)
+    return [null, `The description must be at most ${LIMITS.description} characters.`];
+  const tags = meta.tags ?? [];
+  if (!Array.isArray(tags) || tags.length > LIMITS.tags ||
+      !tags.every(t => typeof t === "string" && t.length <= LIMITS.tag))
+    return [null, `At most ${LIMITS.tags} tags of at most ${LIMITS.tag} characters.`];
+  // only these reach GitHub (the submission file is committed whole)
+  return [{ name, author: meta.author, kind: meta.kind, category: meta.category, description, tags }, null];
+}
+
+// The sender for the rate limit: an IPv4 address, or an IPv6 address's /64 (one customer's whole network).
+export function senderOf(ip) {
+  if (!ip.includes(":")) return ip;
+  const [head, tail] = ip.toLowerCase().split("::");
+  const h = head ? head.split(":") : [];
+  const t = tail ? tail.split(":") : [];
+  const groups = tail === undefined ? h : [...h, ...Array(Math.max(0, 8 - h.length - t.length)).fill("0"), ...t];
+  return groups.slice(0, 4).map(g => g.replace(/^0+(?=.)/, "")).join(":") + "::/64";
 }
 
 async function rateLimited(env, request) {
   const ip = request.headers.get("CF-Connecting-IP") || "unknown";
-  const who = await sha256Hex(`${env.SALT || ""}:${ip}`);
+  const who = await sha256Hex(`${env.SALT || ""}:${senderOf(ip)}`);
   const now = new Date().toISOString();
+  const today = now.slice(0, 10).replace(/-/g, "");
   const hour = `rate:${who}:${now.slice(0, 13).replace(/[-T]/g, "")}`;
-  const day = `rate:${who}:${now.slice(0, 10).replace(/-/g, "")}`;
+  const day = `rate:${who}:${today}`;
+  const all = `rate:all:${today}`;
   const inHour = Number(await env.PENDING.get(hour)) || 0;
   const inDay = Number(await env.PENDING.get(day)) || 0;
+  const inAll = Number(await env.PENDING.get(all)) || 0;
   if (inHour >= LIMITS.perHour) return [true, "Too many shares this hour: try again in an hour."];
   if (inDay >= LIMITS.perDay) return [true, "Too many shares today: try again tomorrow."];
+  if (inAll >= LIMITS.perDayAll) return [true, "The community has had many shares today: try again tomorrow."];
   return [false, async () => {
     await env.PENDING.put(hour, String(inHour + 1), { expirationTtl: 2 * 3600 });
     await env.PENDING.put(day, String(inDay + 1), { expirationTtl: 2 * 86400 });
+    await env.PENDING.put(all, String(inAll + 1), { expirationTtl: 2 * 86400 });
   }];
+}
+
+// Bytes of the files waiting for review (kept with their size; one without counts as a full 8 MB).
+async function pendingBytes(env) {
+  let total = 0, cursor;
+  do {
+    const page = await env.PENDING.list({ prefix: "pending:", cursor });
+    for (const k of page.keys) total += Number(k.metadata?.size) || LIMITS.presetBytes;
+    cursor = page.list_complete ? undefined : page.cursor;
+  } while (cursor);
+  return total;
 }
 
 async function github(gh, env, method, path, body) {
@@ -159,6 +200,9 @@ async function submit(request, env, gh) {
   if (!startsWith(thumb, PNG)) return refuse(400, "The preset's picture must be a PNG of at most 300 KB.");
   const [limited, count] = await rateLimited(env, request);
   if (limited) return refuse(429, count);
+  if (await pendingBytes(env) + preset.length > LIMITS.pendingBytes)
+    return refuse(503, "Many shares are waiting for review: try again in a few days.");
+  await count();  // counted before GitHub is asked, so failures count too
 
   const id = newId(meta.name);
   const origin = new URL(request.url).origin;
@@ -166,14 +210,14 @@ async function submit(request, env, gh) {
     ...meta, id, file: `${origin}/pending/${id}`, size: preset.length, sha256: await sha256Hex(preset),
     received: new Date().toISOString(),
   };
-  await env.PENDING.put(`pending:${id}`, preset, { expirationTtl: LIMITS.keepDays * 86400 });
+  await env.PENDING.put(`pending:${id}`, preset,
+                        { expirationTtl: LIMITS.keepDays * 86400, metadata: { size: preset.length } });
   try {
     await openPullRequest(gh, env, id, submission, thumb);
   } catch (e) {
     await env.PENDING.delete(`pending:${id}`);
     return refuse(502, "The community could not take it right now. Try again later.");
   }
-  await count();
   return answer(200, { id });
 }
 

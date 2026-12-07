@@ -760,7 +760,8 @@ Expected: PASS.
 - Consumes: `festive_art.paint` / `SIZES` / `picture` (Task 4), `dragon.*` (Task 5), and `Theme.decor` / `dragon`
   (Task 3).
 - Produces, in `festive_stage`:
-  - `HANGING = {"cny": ("lantern", "lantern"), "raya": ("ketupat",)}`.
+  - `HANGING = {"cny": ("lantern", "lantern"), "raya": ("ketupat",), "halloween": ("jack_lantern", "jack_lantern")}`
+    (Halloween's hanging jack-o'-lanterns: added at the user's request during Task 9, 12-07).
   - `FLYERS = {"halloween": ("bat", "bat", "bat")}`.
   - `GROUND = {"cny": ("oranges", "red_packet"), "raya": ("pelita", "pelita"), "gawai": ("rice", "tajau"), "halloween": ("jack", "jack"), "christmas": ("tree", "gifts")}`.
   - `BAT_PASS_S = 6.0`, `BAT_EVERY_S = 20.0`.

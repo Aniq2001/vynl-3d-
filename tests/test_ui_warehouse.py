@@ -1,0 +1,357 @@
+"""The 3D Warehouse in the window (ui/warehousetools.py, ui/warehouse_window.py, ui/warehouse_web.py): searching with
+pictures, placing a model as a component (one undo step), My warehouse, files from SketchUp's 3D Warehouse coming
+in through the Downloads folder, the tray panel and the menus. A small stand-in for the main window (as in
+tests/test_ui_community.py) and fake fetchers: no internet, no browser opened."""
+import io
+import json
+import subprocess
+import sys
+import zipfile
+
+import numpy as np
+import pytest
+import trimesh
+from PIL import Image
+from PySide6 import QtCore, QtGui, QtWidgets
+
+from postterra_sketchmapper import warehouse as wh
+from postterra_sketchmapper.loaders import MeshPart
+from postterra_sketchmapper.project import Project
+from postterra_sketchmapper.ui import warehouse_web as web
+from postterra_sketchmapper.ui.communitytools import CommunityTools
+from postterra_sketchmapper.ui.designs_panel import DesignsPanel
+from postterra_sketchmapper.ui.designtools import DesignTools
+from postterra_sketchmapper.ui.warehouse_window import SKETCHUP_PAGE
+from postterra_sketchmapper.ui.warehousetools import WarehouseTools
+
+from test_warehouse import LIST, FakeFetcher, box_gltf, glb_bytes, pages_for, part_box  # noqa: E402
+
+
+def png(colour=(10, 120, 200), side=32) -> bytes:
+    buf = io.BytesIO()
+    Image.new("RGB", (side, side), colour).save(buf, format="PNG")
+    return buf.getvalue()
+
+
+def web_pages() -> dict:
+    """Poly Haven as the fake web: the list, every picture, and Arm Chair 01's files."""
+    pages = {wh.PH_LIST: json.dumps(LIST).encode()}
+    for it in wh.parse_polyhaven(pages[wh.PH_LIST]):
+        pages[it.thumb_url] = png()
+    pages.update(pages_for("ArmChair_01", box_gltf()))
+    return pages
+
+
+class _Plotter:
+    def __init__(self):
+        self.actors = {}
+
+    def remove_actor(self, name, render=False):
+        self.actors.pop(name, None)
+
+    def render(self):
+        pass
+
+
+class _Status:
+    def __init__(self):
+        self.text = ""
+
+    def showMessage(self, text, *_):
+        self.text = text
+
+
+class Host(WarehouseTools, CommunityTools, DesignTools, QtWidgets.QWidget):
+    """What the warehouse uses of the main window."""
+
+    def __init__(self, prj, warehouse):
+        QtWidgets.QWidget.__init__(self)
+        self.project = prj
+        self.click_mode = "select"
+        self.is_presenting = False
+        self.edit_context = None
+        self.plotter = _Plotter()
+        self.hints, self.errors, self.selected = [], [], []
+        self.ground = np.array([4.0, 2.0, 0.0])
+        self.sel = (set(), set())
+        self._status = _Status()
+        self._warehouse = warehouse
+        self.designs_panel = DesignsPanel()
+        self.opened_folder = 0
+
+    def __getattr__(self, name):
+        if name.endswith("_act"):
+            act = QtGui.QAction(name, self)
+            self.__dict__[name] = act
+            return act
+        raise AttributeError(name)
+
+    def set_mode(self, mode):
+        self.click_mode = mode
+
+    def _hint(self, text):
+        self.hints.append(text)
+
+    def error(self, text):
+        self.errors.append(text)
+
+    def statusBar(self):
+        return self._status
+
+    def _after_model_change(self, select=None):
+        pass
+
+    def select_group(self, gid):
+        self.selected.append(gid)
+
+    def _design_ground_point(self, x, y):
+        return np.array(self.ground)
+
+    def _face_under(self, x, y):
+        return None
+
+    def _model_hit(self, x, y):
+        return None
+
+    def _selection(self):
+        return set(self.sel[0]), set(self.sel[1])
+
+    def _show_preview(self, lines, at, labels):
+        self.plotter.actors["preview"] = (lines, labels)
+
+    def _open_library_folder(self):
+        self.opened_folder += 1
+
+    def import_model_dialog(self, path=None):
+        pass
+
+
+@pytest.fixture
+def make_host(qapp, tmp_path):
+    made = []
+
+    def make(pages=None, prj=None):
+        f = FakeFetcher(web_pages() if pages is None else pages)
+        w = wh.Warehouse(tmp_path / "wh", f, library=tmp_path / "models")
+        h = Host(prj or Project(), w)
+        h._wh_downloads = tmp_path / "Downloads"
+        h._wh_downloads.mkdir(exist_ok=True)
+        made.append(h)
+        return h, f
+
+    yield make
+    for h in made:
+        h.watch_downloads(False)
+        if h._wh_window is not None:
+            h._wh_window.close()
+            h._wh_window.deleteLater()
+        h.designs_panel.deleteLater()
+        h.deleteLater()
+    QtWidgets.QApplication.processEvents()
+
+
+def counts(prj):
+    return len(prj.models), len(prj.groups), len(prj.definitions)
+
+
+# ---------------------------------------------------------------- the window
+def test_the_window_searches_every_place_with_pictures(make_host):
+    h, f = make_host()
+    w = h.open_warehouse("chair")
+    keys = w.browser.shown()
+    assert keys[0] == "polyhaven:ArmChair_01" and "polyhaven:lamp_tall" in keys
+    assert ("polyhaven:ArmChair_01", False) in h._wh_pics  # Poly Haven's picture on the tile
+    assert "for “chair”" in w.browser.status.text()
+    assert w.current().key == "polyhaven:ArmChair_01" and w.place_btn.isEnabled()
+    assert "Poly Haven by Kirill (CC0)" in w.d_facts.text() and "0.85 × 0.77 × 1.06 m" in w.d_facts.text()
+    assert "Poly Haven (CC0)" in w.credit.text()
+    w.open_place("designs")
+    w.browser.search("door")
+    assert w.browser.shown() and all(k.startswith("design:") for k in w.browser.shown())
+    w.open_place(SKETCHUP_PAGE)
+    assert w.stack.currentWidget() is w.sketchup_page and not w.details.isVisible()
+    assert w.su_search.text() == "door"
+    assert f.gets.count(wh.PH_LIST) == 1  # the list once, though the window searched several times
+
+
+def test_no_internet_still_finds_the_apps_own_models(make_host):
+    h, f = make_host(pages={})
+    f.offline = True
+    w = h.open_warehouse("door")
+    assert w.browser.shown() and "No internet" in w.browser.status.text()
+    w.open_place("polyhaven")
+    assert w.browser.shown() == [] and "No internet" in w.browser.status.text()
+
+
+# ---------------------------------------------------------------- placing
+def test_a_poly_haven_model_downloads_then_places_as_one_undo_step(make_host):
+    h, f = make_host()
+    w = h.open_warehouse("arm chair")
+    item = w.current()
+    assert h.use_warehouse_item(item)
+    assert h.click_mode == "warehouse" and not w.isVisible()  # on the cursor; the window steps aside
+    assert any("Click the ground" in t for t in h.hints)
+    h._warehouse_mouse_move(10, 10)
+    lines, labels = h.plotter.actors["preview"]
+    assert labels == ["Arm Chair 01"] and len(lines) == 6
+    assert h._warehouse_click(10, 10, ctrl=True)  # Ctrl: place more
+    assert h.click_mode == "warehouse" and counts(h.project) == (1, 1, 1)
+    h.ground = np.array([8.0, 2.0, 0.0])
+    assert h._warehouse_click(10, 10)
+    assert h.click_mode == "select" and counts(h.project) == (2, 2, 1)
+    d = h.project.definitions[0]
+    assert d.name == "Arm Chair 01" and d.attributes["warehouse"] == "polyhaven:ArmChair_01"
+    assert d.attributes["url"] == "https://polyhaven.com/a/ArmChair_01" and "Poly Haven" in d.description
+    assert h.project.undo() and h.project.undo() and counts(h.project) == (0, 0, 0)
+    asked = len(f.gets)
+    assert h.use_warehouse_item(item) and len(f.gets) == asked  # read before: no download, no reading again
+
+
+def test_a_download_with_no_internet_says_so(make_host):
+    h, f = make_host()
+    w = h.open_warehouse("chair")
+    f.offline = True
+    h.use_warehouse_item(w.current())
+    assert h.click_mode == "select" and "no internet" in h.hints[-1] and counts(h.project) == (0, 0, 0)
+
+
+def test_a_design_goes_the_designs_way(make_host):
+    h, _f = make_host()
+    item = next(it for it in h.warehouse.design_items() if it.ident == "door_panel")
+    assert h.use_warehouse_item(item) and h.click_mode == "design" and h._design_key == "door_panel"
+
+
+# ---------------------------------------------------------------- My warehouse
+def test_save_to_my_warehouse_then_place_it_in_another_design(make_host):
+    h, _f = make_host()
+    wh.place(h.project, wh.Item(key="file:bench.glb", source="files", name="Bench"), part_box(), (0, 0, 0))
+    h.sel = (set(), {h.project.models[0].id})
+    path = h.save_to_my_warehouse("Teak bench")
+    assert path is not None and path.name == "Teak bench.ptpreset" and path.is_file()
+    w = h.open_warehouse()
+    w.open_place("mine")
+    assert w.browser.shown() == ["mine:Teak bench.ptpreset"]
+    assert ("mine:Teak bench.ptpreset", False) in h._wh_pics  # its picture is the preset's own
+    other, _f2 = make_host(prj=Project())
+    item = other.warehouse.mine()[0]
+    assert other.use_warehouse_item(item) and other.click_mode == "preset"
+    assert other.place_preset(other._preset, point=np.array([2.0, 2.0, 0.0]))
+    assert len(other.project.models) == 1 and len(other.project.groups) == 1
+    assert h.remove_warehouse_item(item) and not path.exists()
+
+
+def test_saving_nothing_says_what_to_select(make_host):
+    h, _f = make_host()
+    assert h.save_to_my_warehouse("x") is None and "Select what to keep" in h.errors[-1]
+
+
+# ---------------------------------------------------------------- SketchUp's 3D Warehouse
+def test_search_in_my_browser_opens_3d_warehouse_and_watches_downloads(make_host, monkeypatch):
+    opened = []
+    monkeypatch.setattr(QtGui.QDesktopServices, "openUrl", lambda url: opened.append(url.toString()) or True)
+    h, _f = make_host()
+    w = h.open_warehouse(place=SKETCHUP_PAGE)
+    w.su_search.setText("park bench")
+    w.su_browser_btn.click()
+    assert opened == ["https://3dwarehouse.sketchup.com/search/?q=park+bench"]
+    assert h._wh_timer.isActive() and h._wh_until is not None and "browser" in w.su_status.text()
+    w.close()
+    assert h._wh_timer.isActive()  # still watching for a while after the window is closed
+
+
+def test_a_model_downloaded_from_3d_warehouse_comes_in_on_the_cursor(make_host):
+    h, _f = make_host()
+    h.open_warehouse(place=SKETCHUP_PAGE)
+    assert h._wh_timer.isActive()  # the window watches while it is open (its tick box)
+    (h._wh_downloads / "Bus_Stop.glb").write_bytes(glb_bytes((3.0, 2.5, 1.5)))
+    (h._wh_downloads / "holiday_photos.zip").write_bytes(b"PK\x05\x06" + b"\0" * 18)  # not a model
+    assert h._check_downloads() == []  # first look: the sizes are noted
+    took = h._check_downloads()
+    assert sorted(p.name for p in took) == ["Bus_Stop.glb", "holiday_photos.zip"]
+    assert h.click_mode == "warehouse" and h._wh_place[0].origin == wh.SKETCHUP
+    assert h.errors == []  # the zip with no model is noted quietly, never a message box
+    item = h._wh_place[0]
+    assert item.key == "file:Bus_Stop.glb" and item.name == "Bus Stop" and h.warehouse.has_thumb(item)
+    assert h._check_downloads() == []  # taken once
+    assert h._wh_place[2] == pytest.approx((3.0, 1.5, 2.5))
+    h._wh_window.open_place("files")
+    assert h._wh_window.browser.shown() == ["file:Bus_Stop.glb"]
+
+
+def test_the_tick_box_stops_watching_and_is_remembered(make_host):
+    h, _f = make_host()
+    w = h.open_warehouse(place=SKETCHUP_PAGE)
+    w.watch_box.setChecked(False)
+    assert not h._wh_timer.isActive() and not h._wh_watch_setting()
+    w.watch_box.setChecked(True)
+    assert h._wh_timer.isActive() and h._wh_watch_setting()
+
+
+def test_bring_in_a_file_by_hand(make_host, tmp_path):
+    h, _f = make_host()
+    src = tmp_path / "Kiosk.zip"
+    with zipfile.ZipFile(src, "w") as z:
+        z.writestr("kiosk/kiosk.glb", glb_bytes())
+    assert h.bring_in_warehouse_file(src) and h.click_mode == "warehouse"
+    assert h.place_warehouse(np.array([1.0, 1.0, 0.0])) and counts(h.project) == (1, 1, 1)
+    bad = tmp_path / "notes.txt"
+    bad.write_text("x")
+    assert not h.bring_in_warehouse_file(bad) and "not 3D models" in h.errors[-1]
+
+
+def test_the_web_view_search_address_and_that_it_loads_only_when_shown():
+    assert web.search_url("") == "https://3dwarehouse.sketchup.com/"
+    assert web.search_url(" tree & bench ") == "https://3dwarehouse.sketchup.com/search/?q=tree+%26+bench"
+    assert isinstance(web.available(), bool)
+    code = ("import sys; import postterra_sketchmapper.gui; "
+            "print(any(m.startswith('PySide6.QtWebEngine') for m in sys.modules))")
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=120,
+                         env={**__import__("os").environ, "QT_QPA_PLATFORM": "offscreen"})
+    assert out.stdout.strip().endswith("False"), out.stderr[-2000:]
+
+
+# ---------------------------------------------------------------- the tray panel and the menus
+def test_the_tray_panel_searches_and_a_click_places(make_host):
+    h, _f = make_host()
+    holder = QtWidgets.QWidget()
+    lay = QtWidgets.QVBoxLayout(holder)
+    h._warehouse_tray(lay)
+    h._warehouse_tray_fill()
+    tray = h.wh_tray
+    assert tray.compact and tray.shown()[0] == "polyhaven:ArmChair_01"  # the most downloaded first
+    tray.search("window")
+    first = tray.list.item(0)
+    assert first.data(QtCore.Qt.UserRole).startswith("design:")
+    tray.list.itemClicked.emit(first)
+    assert h.click_mode == "design"
+    texts = [b.text() for b in holder.findChildren(QtWidgets.QPushButton)]
+    assert {"Open 3D Warehouse…", "SketchUp 3D Warehouse…", "Save to My warehouse…", "Bring in a file…"} <= set(texts)
+    holder.deleteLater()
+
+
+def test_the_menus_get_3d_warehouse(make_host):
+    h, _f = make_host()
+    menu = QtWidgets.QMenu()
+    file_menu = menu.addMenu("&File")
+    file_menu.addAction("Import 3D model…")
+    file_menu.addAction("Import DXF drawing… (AutoCAD outlines)")
+    view = menu.addMenu("&View")
+    h.main_menu = menu
+    h._init_warehouse()
+    names = [a.text() for a in file_menu.actions()]
+    assert names[:3] == ["Import 3D model…", "3D Warehouse… (ready-made models)",
+                         "Save to My warehouse… (the selection)"]
+    assert "3D Warehouse…" in [a.text() for a in view.actions()]
+    h.warehouse_act.trigger()
+    assert h._wh_window is not None and h._wh_window.isVisible()
+    menu.deleteLater()
+
+
+def test_a_model_part_picture_is_drawn():
+    from postterra_sketchmapper.ui.warehousetools import parts_pixmap
+
+    pm = parts_pixmap(part_box(), 64)
+    assert not pm.isNull() and pm.width() == 128
+    empty = [MeshPart(vertices=np.zeros((0, 3)), faces=np.zeros((0, 3), np.int64), uv=None, image=None,
+                      color=None, name="x")]
+    assert parts_pixmap(empty, 64).isNull()

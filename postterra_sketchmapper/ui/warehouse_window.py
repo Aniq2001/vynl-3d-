@@ -427,8 +427,8 @@ class WarehouseWindow(QtWidgets.QDialog):
         if source == SKETCHUP_PAGE:
             self.stack.setCurrentWidget(self.sketchup_page)
             self.details.setVisible(False)
-            if not self.su_search.text():
-                self.su_search.setText(self.browser.search_edit.text())
+            if self.browser.search_edit.text().strip():  # the SketchUp search follows the last search here
+                self.su_search.setText(self.browser.search_edit.text().strip())
             return
         self.stack.setCurrentWidget(self.browser)
         self.details.setVisible(True)

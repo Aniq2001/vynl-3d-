@@ -137,7 +137,7 @@ class WarehouseTools:
         self._wh_since = 0.0
         self._wh_until = None
         self._wh_timer = None
-        self._wh_downloads = None  # the Downloads folder watched (tests set their own)
+        self._wh_downloads = getattr(self, "_wh_downloads", None)  # the Downloads folder watched (None: the user's)
         self._wh_draw: list = []
         self._wh_draw_timer = None
 
@@ -434,6 +434,7 @@ class WarehouseTools:
         """Keep the selection in My warehouse (a component preset, as a shared one; its picture drawn here)."""
         from .communitytools import _png_of
 
+        self._wh_state()
         bids, mids = self._selection()
         if not bids and not mids:
             self.error("Select what to keep first: a building, a group, a component or a model.")
@@ -462,6 +463,7 @@ class WarehouseTools:
         return path
 
     def remove_warehouse_item(self, item) -> bool:
+        self._wh_state()
         if not self.warehouse.remove(item):
             return False
         self._wh_models.pop(item.key, None)

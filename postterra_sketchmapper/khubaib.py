@@ -77,16 +77,24 @@ def _without_ground_shadow(a: np.ndarray, him: np.ndarray) -> np.ndarray:
 
 @lru_cache(maxsize=1)
 def cutout() -> tuple:
-    """(rgb, him): his drawing cropped round him, (H, W, 3) uint8, and the (H, W) bool mask of his pixels.
+    """(rgb, him): his drawing cropped round him, (H, W, 3) uint8, and the (H, W) bool mask of his pixels (see
+    :func:`cut_picture`)."""
+    from PIL import Image
+
+    return cut_picture(np.asarray(Image.open(ART).convert("RGB")))
+
+
+def cut_picture(a: np.ndarray) -> tuple:
+    """(rgb, him): the drawing *a* ((H, W, 3) uint8, on white paper) cropped round him, and the (H, W) bool mask of
+    his pixels.
 
     The paper is the white that reaches the edge of the drawing, plus big white gaps inside (between an arm and his
     side, between his legs). His edge pixels, part paper where the drawing was smoothed, are cleaned: mostly-paper ones
     go, half ones take the colour just inside them. Outside him the picture repeats his edge colours, so the view's
     texture smoothing never mixes white in at his outline."""
-    from PIL import Image
     from scipy import ndimage
 
-    a = np.asarray(Image.open(ART).convert("RGB"))
+    a = np.asarray(a, np.uint8)
     lo = a.min(axis=2).astype(int)
     paper = (lo >= 244) & ((a.max(axis=2).astype(int) - lo) <= 12)  # off-white too; light-grey soles (242) stay
     lab, n = ndimage.label(paper)

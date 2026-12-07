@@ -41,6 +41,12 @@ beside it in `docs/superpowers/specs/2026-12-07-festive-themes/`: `character_she
 
 **Code rules**
 - numpy 2.4: write `np.ptp(a)`, never `a.ptp()`.
+- Known Qt traps in this app (Theme studio, 12-05):
+  - never put a Python `eventFilter` on child widgets (it crashed at shutdown);
+  - never `deleteLater` a menu or dialog right before a theme change restyles the app. Make the stage and props once
+    per window and re-use them.
+- Offscreen Qt (the tests) has no fonts, so text has no width there. Size and placement tests must not depend on text
+  width.
 
 **Running tests and checks**
 - Run tests from `C:\Users\User\Documents\Vynl 3D`: `python -u -X faulthandler -m pytest <files> -q`.
@@ -796,6 +802,9 @@ Expected: PASS.
 - Produces, in `festive`:
   - `wants_motion(t) -> bool`: `t.snow or t.lights or bool(t.decor) or t.dragon`. `FestiveClock._wanted` uses it in
     place of `(t.snow or t.lights)`.
+  - The clock repaints only what moves. Panel cards and dialogs stay registered for snow only; today dialogs join on
+    show, so check that path. A theme with decorations but no snow must not repaint them 20 times a second. The
+    Theme studio review left this as a deferred minor; this plan's extra motion makes it matter.
   - `class BeadStrip(QtWidgets.QWidget)`: property `festive = "beads"`, `HEIGHT = 6`, paints `"beads"`. `follow()`
     puts it on the host's bottom edge, above a lights strip when both show.
   - `retheme(win)` also does the following. Every piece is made once per window and re-used, so switching any number

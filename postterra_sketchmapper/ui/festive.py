@@ -158,7 +158,9 @@ class FestiveClock(QtCore.QObject):
 
     def _wanted(self) -> bool:
         t = th.active()
-        return bool(wants_motion(t) and motion.enabled() and self._active()
+        from . import graphics  # Low graphics quality: no festive animation (ui/graphics.py)
+
+        return bool(wants_motion(t) and motion.enabled() and graphics.current().animations and self._active()
                     and any(_alive(w) and w.isVisible() and self._serves(w, t) for w in self._widgets))
 
     def sync(self) -> None:

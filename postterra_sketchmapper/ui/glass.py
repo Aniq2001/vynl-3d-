@@ -12,6 +12,11 @@ that grows stronger over a bright view, so their text stays readable. While the 
 most :attr:`GlassBackdrop.max_fps` times a second, and the last frame once more when it stops. :class:`SceneClock`
 tells when nothing in the scene changed since the last render: then nothing is read again.
 
+The graphics quality (ui/graphics.py) sets :attr:`GlassBackdrop.mode`: "live" as above; "adaptive" measures what a
+read of all the glass costs and, where it is slow (built-in graphics: on an Intel UHD 770 it was 88 % of an orbit
+frame), keeps the pictures while the view moves and reads once it stops; "still" always does that; "off" reads nothing
+(solid panels).
+
 :class:`ViewCorners` rounds the 3D view's own corners by painting the window's backdrop over them.
 """
 from __future__ import annotations
@@ -301,6 +306,8 @@ class GlassBackdrop(QtCore.QObject):
     # wait for the graphics card to finish the frame, and repaints the controls with all their contents, so the frames
     # in between are left free of both. When the view stops, the glass reads the last frame once more.
     max_fps = 20.0
+    slow_ms = 8.0  # "adaptive": reads of all the glass costing more than this wait for the view to stop
+    MODES = ("live", "adaptive", "still", "off")
 
     def __init__(self, plotter, view: QtWidgets.QWidget, palette, parent=None):
         super().__init__(parent)
@@ -313,6 +320,8 @@ class GlassBackdrop(QtCore.QObject):
         self.clock = SceneClock(plotter.ren_win)
         self._dirty = True  # the scene changed since the glass last read it
         self._t = -1e9  # when the glass last read the view
+        self.mode = "live"  # see the module text; set_mode() changes it
+        self._costs = []  # ms that the last live reads of all the glass took ("adaptive")
         plotter.ren_win.AddObserver("StartEvent", self._before_render, 1000.0)
         self._tag = plotter.ren_win.AddObserver("EndEvent", self._after_render)
         # a card that skipped frames while the view moved reads the last frame once the view stops
@@ -334,7 +343,7 @@ class GlassBackdrop(QtCore.QObject):
         """The theme's glass changed (style, blur, roundness, colours): forget every picture and read them again."""
         for item in self._items.values():
             item.update(raw=None, blur=None, lens=None, rr=None, at=None, behind=False, light=None, made=None)
-        if self.enabled and th.glass_style() != "solid" and self._view.isVisible():
+        if self.enabled and self.mode != "off" and th.glass_style() != "solid" and self._view.isVisible():
             self._dirty = True
             try:
                 self._plotter.render()
@@ -342,6 +351,26 @@ class GlassBackdrop(QtCore.QObject):
                 pass
         for w in self._items:
             w.update()
+
+    def set_mode(self, mode: str) -> None:
+        """Read the view "live", "adaptive", "still" (only once it stops moving) or "off" (solid panels)."""
+        mode = mode if mode in self.MODES else "live"
+        if mode == self.mode:
+            return
+        was_off, self.mode, self._costs = self.mode == "off", mode, []
+        if mode == "off":
+            for w, item in self._items.items():
+                item["raw"] = item["blur"] = item["lens"] = item["at"] = item["rr"] = None
+                item["behind"] = False
+                w.update()
+        elif was_off:
+            self.restyle()
+
+    @property
+    def slow(self) -> bool:
+        """True once reading all the glass took more than :attr:`slow_ms` at each of the last (two or three) live
+        reads: then "adaptive" glass waits for the view to stop."""
+        return len(self._costs) >= 2 and min(self._costs[-3:]) > self.slow_ms
 
     def _kind(self, item) -> str:
         """How an item's pictures are made under the active theme: "liquid" (a liquid item, liquid glass) or "frost"."""
@@ -364,7 +393,8 @@ class GlassBackdrop(QtCore.QObject):
                 w.update()
 
     def _read_again(self):
-        if not (self.enabled and any(item["behind"] and w.isVisible() for w, item in self._items.items())):
+        if not (self.enabled and self.mode != "off"
+                and any(item["behind"] and w.isVisible() for w, item in self._items.items())):
             return
         if self.clock.changed():  # the last frame is out of date: draw a new one (which reads)
             self._plotter.render()
@@ -417,7 +447,7 @@ class GlassBackdrop(QtCore.QObject):
     def _read(self, dirty: bool = False, catch_up: bool = False) -> None:
         """Read the finished frame behind each shown control that needs it: the scene changed (*dirty*), the control
         moved or grew, it has no picture yet, or it skipped a frame (*catch_up* reads only those)."""
-        if not self.enabled or th.glass_style() == "solid":  # Solid glass shows nothing of the view: read nothing
+        if not self.enabled or self.mode == "off" or th.glass_style() == "solid":  # solid: read nothing
             return
         shown = [w for w in self._items if w.isVisible()]
         if dirty:  # a hidden control's picture is now out of date: read it when it shows again
@@ -433,6 +463,9 @@ class GlassBackdrop(QtCore.QObject):
             light = th.qcolor(self._palette()["backdrop"]).lightness() > 128
             now = time.perf_counter()
             soon = not catch_up and now - self._t < 1.0 / self.max_fps  # the glass read the view a moment ago
+            if not catch_up and (self.mode == "still" or (self.mode == "adaptive" and self.slow)):
+                soon = True  # reading is slow here: keep the pictures while the view moves, read once it stops
+            read_any = False
             for w in shown:
                 item = self._items[w]
                 if catch_up and not item["behind"]:
@@ -466,7 +499,10 @@ class GlassBackdrop(QtCore.QObject):
                 item["at"] = QtCore.QRectF(x0 / dpr - offset.x(), (size[1] - 1 - y1) / dpr - offset.y(),
                                            (x1 - x0 + 1) / dpr, (y1 - y0 + 1) / dpr)
                 self.reads += 1
+                read_any = True
                 w.update()
+            if read_any and not catch_up:  # what a live read of the glass costs here (graphics quality "adaptive")
+                self._costs = (self._costs + [(time.perf_counter() - now) * 1000.0])[-3:]
         except Exception:  # never let the look break rendering: fall back to plain frosted panels
             self.enabled = False
 

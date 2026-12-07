@@ -252,6 +252,11 @@ class FestiveStage(QtWidgets.QWidget):
         p = QtGui.QPainter(self)
         try:
             p.setRenderHint(QtGui.QPainter.Antialiasing, True)
+            bubble = getattr(self.parentWidget(), "_khubaib_bubble", None)  # his speech bubble stays on top of all
+            if bubble is not None and bubble.isVisible():
+                at = QtCore.QRect(bubble.mapTo(self.parentWidget(), QtCore.QPoint(0, 0)) - self.pos(), bubble.size())
+                if at.intersects(self.rect()):
+                    p.setClipRegion(QtGui.QRegion(self.rect()) - QtGui.QRegion(at))
             moving = motion.enabled()
             now = _clock().time() if moving else 0.0
             for i, (k, r) in enumerate(self._items):

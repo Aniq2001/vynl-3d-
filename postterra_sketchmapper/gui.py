@@ -36,7 +36,7 @@ from .library import StickerLibrary
 from .plan import hatch_lines, north_arrow, plan_geometry, scale_bar_blocks, scale_bar_length
 from .steps import STEPS, buildings_summary, done_steps
 from .texturing import PRESETS, load_image, preset_texture, text_image
-from .ui import appearance, festive, floatpanel, motion, store
+from .ui import appearance, festive, floatpanel, graphics, motion, store
 from .ui import theme as th
 from .ui.library_panel import LibraryPanel
 from .ui.redraw import one_redraw
@@ -254,7 +254,8 @@ def poly_mesh(vertices, faces, uv=None) -> pv.PolyData:
 
 
 def make_texture(img: np.ndarray, repeat: bool) -> pv.Texture:
-    tex = pv.Texture(np.ascontiguousarray(img))
+    # no bigger than the graphics quality allows (ui/graphics.py): a 16k photo texture fills a small card's memory
+    tex = pv.Texture(np.ascontiguousarray(graphics.fit_texture(img)))
     tex.repeat = repeat
     tex.interpolate = True
     if repeat:
@@ -577,6 +578,7 @@ class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, 
                                                    (self.sun_time.minimum(), self.sun_time.maximum()))
         # real frosted glass: what the 3D view shows behind each control, blurred (see ui/glass.py)
         self.glass = GlassBackdrop(self.plotter, it, lambda: th.palette(self.theme_name), self)
+        self.glass.set_mode(graphics.current().glass)  # live, waits for the view to stop, or solid (ui/graphics.py)
         self.glass.attach(ov.title_card, 18)
         self.glass.attach(ov.bar, 24)
         self.glass.attach(ov.full_btn, 14)
@@ -1058,13 +1060,68 @@ class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, 
         studio.show()
         return studio
 
+    # ------------------------------------------------------------------ graphics quality (ui/graphics.py)
+    def _draw_as_graphics(self, prof):
+        """Depth peeling (see-through things sorted exactly) and FXAA (smooth edges in one cheap pass over the
+        finished picture) as the graphics quality *prof* says."""
+        p = self.plotter
+        if prof.peels > 0:
+            p.enable_depth_peeling(number_of_peels=prof.peels)
+        else:
+            p.disable_depth_peeling()
+        p.renderer.SetUseFXAA(bool(prof.fxaa))
+
+    def _build_graphics_menu(self, view_menu):
+        """View › Graphics quality: Automatic (with what it picked for this computer, and why), High, Balanced or
+        Low."""
+        menu = view_menu.addMenu("Graphics quality")
+        menu.setToolTipsVisible(True)
+        group = QtGui.QActionGroup(self)
+        group.setExclusive(True)
+        tips = {"auto": "Picked from this computer's graphics, memory and screen at each start",
+                "high": "Glass panels follow the view live, smooth edges, exact see-through, big textures",
+                "balanced": "As High, but on slow graphics the glass waits until the view stops moving",
+                "low": "For old or weak graphics, remote desktops and virtual machines: solid panels, no edge "
+                       "smoothing, smaller textures, fewer scan points"}
+        self.graphics_actions = {}
+        saved = graphics.saved_level()
+        for level in graphics.LEVELS:
+            act = QtGui.QAction(graphics.LABELS[level], self, checkable=True, checked=level == saved,
+                                toolTip=tips[level])
+            act.triggered.connect(lambda _=False, lv=level: self.set_graphics_quality(lv))
+            group.addAction(act)
+            menu.addAction(act)
+            self.graphics_actions[level] = act
+        self._label_graphics_auto()
+
+    def _label_graphics_auto(self):
+        act = getattr(self, "graphics_actions", {}).get("auto")
+        if act is not None:
+            picked = graphics.choose("auto", graphics.facts()) if graphics.started() else None
+            act.setText("Automatic" + (f" (now: {graphics.describe(picked)})" if picked else ""))
+
+    def set_graphics_quality(self, level: str):
+        """Use and keep graphics quality *level* ("auto", "high", "balanced" or "low") from now on."""
+        prof = graphics.set_level(level)
+        for key, act in getattr(self, "graphics_actions", {}).items():
+            act.setChecked(key == level)
+        self._label_graphics_auto()
+        self._draw_as_graphics(prof)
+        self.glass.set_mode(prof.glass)
+        festive.clock().sync()
+        self._model_textures = {}  # pictures again at the new size limit
+        with one_redraw(self):
+            self.render_model()
+            self.render_points()
+        self.statusBar().showMessage(f"Graphics quality: {graphics.describe(prof)}", 8000)
+        return prof
+
     # ------------------------------------------------------------------ setup
     def _setup_plotter(self):
         p = self.plotter
         p.set_background(self.view_style.bg, top=self.view_style.bg_top)
         p.add_axes(viewport=(0.86, 0.0, 1.0, 0.14))  # lower right: the lower left holds the status chip
-        p.enable_depth_peeling(number_of_peels=6)
-        p.renderer.SetUseFXAA(True)  # smooth edges in one cheap pass over the finished picture
+        self._draw_as_graphics(graphics.current())  # depth peeling and FXAA, as the graphics quality says
         vtk.vtkMapper.SetResolveCoincidentTopologyToPolygonOffset()
         self.main_view = _View(p.renderer, "3D")
         self.main_view.fitted = True
@@ -1845,6 +1902,7 @@ class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, 
                                                 "job finishes, a low tone on an error")
         self.sounds_act.toggled.connect(self.sounds.set_enabled)
         m.addAction(self.sounds_act)
+        self._build_graphics_menu(m)
         m.addAction("Clear measurements", self.clear_measurements)
         m = mb.addMenu("&Community")  # presets other users shared (ui/communitytools.py)
         m.addAction("Browse shared presets (Designs › Community)", lambda: self.open_community())
@@ -2293,7 +2351,7 @@ class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, 
         pc = self.project.points_data
         if pc is None:
             return
-        step = max(1, int(np.ceil(len(pc.points) / MAX_DISPLAY_POINTS)))
+        step = max(1, int(np.ceil(len(pc.points) / min(MAX_DISPLAY_POINTS, graphics.current().max_points))))
         sl = slice(None, None, step)
         cloud = pv.PolyData(pc.points[sl])
         mode = self.color_mode.currentText()
@@ -6203,15 +6261,26 @@ def main(argv=None, start_card=None) -> int:
     if "--selftest" in argv:
         i = argv.index("--selftest")
         return selftest(argv[i + 1] if i + 1 < len(argv) else "postterra_selftest.png")
+    for a in argv[1:]:  # --graphics=low (high, balanced, auto): this run only, as for a desktop shortcut
+        if a.startswith("--graphics="):
+            os.environ[graphics.ENV] = a.split("=", 1)[1].strip().lower()
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication(argv)
     app.setApplicationName(APP_NAME)
     setup_app_icon(app)
     th.apply(app, appearance.load_active())
+    prof = graphics.start()  # what this computer's graphics can do, before the 3D view is made
+    if not graphics.facts().gl_ok:  # it could not draw at all: say so and how to fix it, instead of crashing
+        if start_card is not None:
+            start_card.hide()
+        QtWidgets.QMessageBox.critical(None, APP_NAME, graphics.unsupported_message(graphics.facts()))
+        return 1
     win = MainWindow()
     win.showMaximized()  # opens filling the screen (the title bar and taskbar stay); F5 Present goes full screen
     win.new_scene()  # a modeller starts with an empty scene to draw in
     win.greet_new_design()  # Khubaib stands by the origin and says hi
     win.set_mode("select")
+    if prof.level == "low" and prof.reason:  # picked for this computer: say why, and where to change it
+        win.statusBar().showMessage(f"Graphics quality Low: {prof.reason}. View › Graphics quality changes it.", 15000)
     if start_card is not None:
         start_card.finish(win)
     for arg in argv[1:]:

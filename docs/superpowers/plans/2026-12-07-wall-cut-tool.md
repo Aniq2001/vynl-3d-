@@ -236,7 +236,8 @@ def test_with_solid_carries_zones_into_a_later_edit_but_not_over_an_explicit_set
   onto its plane), and add one side quad per outline edge between the two rings (the way `designs.cut_openings`
   builds recess sides), then `Solid._cleaned`. Refusals (exact `through_reason` text): `"Leave 2 cm of wall round a
   hole through"`, `"The back isn't one flat wall behind the shape"`, `"A hole through goes through a wall, not a roof
-  or floor"`, `"That hole would cut the building in two"`.
+  or floor"`. (The spec's "would cut the building in two" can't happen: the 2 cm of wall left round the hole keeps
+  the solid in one piece, so it needs no check.)
 
 - [ ] **Step 1: Write the failing tests** (`area` = `Polygon(outline).area` of the shape used):
 
@@ -265,6 +266,13 @@ def test_through_is_refused_with_a_reason():
     assert across.through_reason == "The back isn't one flat wall behind the shape"
     with pytest.raises(FaceError):
         wc.cut(stepped, across, 0.0, through=True)
+    on_roof = wc.plan_cut(s, s.face_at((5, 4, 6), (0, 0, 1)), roof_ring((5, 4), 1))
+    assert on_roof.through_reason == "A hole through goes through a wall, not a roof or floor"
+
+def test_round_cut_sides_draw_no_lines():
+    lines = facetools.solid_edge_lines(wc.cut(s, plan, -0.3), lift=0.0)
+    inside = [l for l in lines if all(0.001 < p[1] < 0.299 for p in l)]  # strictly between the wall (y 0) and the back
+    assert inside == []  # only the rim and the back ring are drawn
 
 def test_a_door_to_the_floor_keeps_a_2cm_sill_and_the_footprint():
     plan = wc.plan_cut(s, f, rect3d((4, 0), (5, 2.1)))

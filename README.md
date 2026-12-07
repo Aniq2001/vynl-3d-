@@ -191,6 +191,33 @@ fold the left / right panels · **Ctrl+Space** command line.
   point (an arrow key holds its direction). Drawing snaps to guides, to where they cross walls and each other, and to
   guide points; Edit › Delete Guides removes them (guides are not saved in the file).
 
+### Follow Me, 3D Text, Walk and more SketchUp tools
+
+* **Follow Me** (☰ Tools › Follow Me, or type `FM`): pick a profile, then click a building. A **cornice**, **eaves**,
+  **gutter** or **parapet** runs all the way round its roof edge, a **plinth** round its foot, a **band** or **round
+  moulding** round it at the height you click on a wall (**Shift**+click puts any profile at the clicked height);
+  courtyards get it too, on their own side. The lathe profiles (**dome**, **onion dome**, **spire**, **column**,
+  **drum**, **finial**) spin round where you click a roof or the ground; on a roof a dome grows to fit it
+  (**Shift**+click: the middle of the roof). Then type a size: `1.5` makes a moulding half as big again, `3` gives a
+  dome a 3 m radius, `3,5` a 3 m radius and 5 m height. **Tab** picks the next profile. Each is a model: Move,
+  Rotate, Paint or erase it like any other.
+* **3D Text** (☰ Tools › 3D Text…, or `T3D`): type the text (more lines too), choose the font, Bold / Italic, the
+  alignment, the height of a capital letter and the depth (or flat), press Place, then click: on a wall the letters
+  stand on it, reading along it and coming out of it; on a roof or the ground they lie flat, reading across the
+  screen.
+* **Position Camera** (☰ View › Camera, or `PC`): click where to stand; your eye goes 1.68 m (SketchUp's 5′ 6″)
+  above that floor or the ground (a click on a wall: a step in front of it), looking the way the view looked. Type
+  another eye height. Then you are in **Look Around**: drag to turn your head.
+* **Walk** (☰ View › Camera, or `WALK`): hold the left button and move the mouse up to walk forward, down to walk
+  back, left or right to turn; the further from where you pressed, the faster. **Ctrl** runs, **Shift** moves you up
+  and down and sideways, the **arrow keys** step 0.5 m and turn 5°. A building's wall stops you (**Alt** walks
+  through). Type an eye height any time.
+* **Protractor** (☰ Tools, or `PROTRACTOR`): click the centre, then a point on the base line, then click or type the
+  angle (`30`, `-45`, or a slope like `1:2`); typed straight after the centre, the angle is from the red axis. A
+  dashed guide line goes through the centre at that angle (15° steps while snapping is on); drawing snaps to it.
+* **Rotated Rectangle** (☰ Tools, or `ROTRECT`): click two corners for one side at any angle (or type its length, or
+  `length,angle`), then click or type the width (on the side the mouse is): a building of the New height.
+
 ## Command line (AutoCAD style)
 
 Under the views. Type a command and press Enter; **Ctrl+Space** jumps to it (Space is the Select tool, as in
@@ -216,6 +243,9 @@ and press Enter.
 | ERASE | E | delete the selection |
 | CIRCLE / TEXT / SECTION | C / TX / SEC | draw a round building (centre, radius) / add a label / cut the model at a point and direction |
 | CURVE / SHAPES | CV, ARC / SHP | the Curve tool (bend a wall) / open the Shapes panel |
+| FOLLOWME / 3DTEXT | FM, FOLLOW / T3D | Follow Me (a profile round a building, a dome on a roof) / the 3D Text box |
+| WALK / LOOKAROUND / CAMERA | WK / LOOK, LK / POSCAM, PC | walk through the model / turn your head / stand where you click |
+| ANGLE / BOX | PROTRACTOR, PROT / ROTRECT, RR | a guide line at an angle (Protractor) / a rectangle at any angle |
 | SCENE / STYLE | SCN / STY | add, go to or step through scenes / pick a face style |
 | DISTANCE / AREA | DI / AA | measure between two points / inside clicked corners |
 | RECTANGLE / POLYGON / PUSHPULL / PAINT / STICKER | REC / POL / PP / B / ST | switch to that tool |

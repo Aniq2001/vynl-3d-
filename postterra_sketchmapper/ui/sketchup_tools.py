@@ -532,8 +532,12 @@ class SketchUpTools:
         prof = ss.LATHE_PROFILES[key]
         pos = np.asarray(pos, float).copy()
         b = self.project.building(bid) if bid is not None else None
-        if b is not None and middle:
+        if b is not None and middle:  # the centroid, unless a point further from the edges is much roomier
             c = polylabel(b.polygon, tolerance=0.05)
+            g = b.polygon.centroid
+            edge = b.polygon.boundary
+            if b.polygon.contains(g) and edge.distance(g) >= 0.9 * edge.distance(c):
+                c = g
             pos[:2] = (c.x, c.y)
         if radius is None:
             radius = LATHE_RADIUS[key]

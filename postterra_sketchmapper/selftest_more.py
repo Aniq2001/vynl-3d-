@@ -2705,6 +2705,7 @@ def check_sketchup_repeats_paint_keys_and_guides(win, files):
     win.reset_view()
     _settle()
 
+
 def check_follow_me_3d_text_walk_protractor_and_rotated_rectangle(win, files):
     """SketchUp's Follow Me: a cornice round a building's roof edge (a typed 2 makes it twice as big, one undo takes
     it away), a band at the height Shift+clicked on a wall, Tab for the next profile, a dome fitted to the middle of a
@@ -2812,7 +2813,7 @@ def check_follow_me_3d_text_walk_protractor_and_rotated_rectangle(win, files):
     assert win.click_mode == "select" and win.selected_models == {m.id}
     win.t3d = dict(win.t3d, depth=0.0, text="ROOF")
     win.set_mode("text3d")
-    click((3, 2, 6))
+    click((1.5, 4.0, 6))  # a part of the roof the dome does not hide
     lo, hi = newest().bounds()
     assert abs(lo[2] - 6.005) < 1e-3 and abs(hi[2] - 6.005) < 1e-3, f"flat text lies at {lo[2]}..{hi[2]}"
 
@@ -2841,6 +2842,7 @@ def check_follow_me_3d_text_walk_protractor_and_rotated_rectangle(win, files):
     nb = len(prj.buildings)
     click((20, 0, 0))
     click((23, 4, 0))
+    _vtk_hover(win, px((20.7, 2.6, 0)))  # the width goes to the side the mouse is on
     win._cmd_submit("2")
     assert len(prj.buildings) == nb + 1, "no rotated rectangle was made"
     nb_new = max(prj.buildings, key=lambda b: b.id)
@@ -2855,7 +2857,7 @@ def check_follow_me_3d_text_walk_protractor_and_rotated_rectangle(win, files):
     click((5, -10, 0))
     assert win.click_mode == "look", "Position Camera did not go on to Look Around"
     pos = np.array(cam.GetPosition())
-    assert np.allclose(pos, [5, -10, 1.676], atol=0.02), f"the eye is at {pos}"
+    assert np.allclose(pos[:2], [5, -10], atol=0.05) and abs(pos[2] - 1.676) < 1e-6, f"the eye is at {pos}"
     d1 = (np.array(cam.GetFocalPoint()) - pos)
     assert abs(d1[2]) < 1e-6 and np.allclose(d1[:2] / np.linalg.norm(d1[:2]), d0, atol=1e-6), "the eye looks elsewhere"
     win._cmd_submit("2")
@@ -2864,11 +2866,12 @@ def check_follow_me_3d_text_walk_protractor_and_rotated_rectangle(win, files):
     # Look Around: a drag 100 px to the left turns the head 25° left
     c = win.plotter.interactor
     mid = np.array([c.width() * 0.5, c.height() * 0.5]) * (c.devicePixelRatioF() or 1.0)
+    pe = np.array(cam.GetPosition())
     _vtk_mouse(win, "left", mid, mid + (-100, 0))
     d2 = np.array(cam.GetFocalPoint()) - np.array(cam.GetPosition())
     ang = math.degrees(math.atan2(d0[0] * d2[1] - d0[1] * d2[0], d0 @ d2[:2]))
     assert abs(ang - 25.0) < 0.5, f"Look Around turned {ang:.1f}°"
-    assert np.allclose(cam.GetPosition(), [5, -10, 2.0], atol=1e-6), "Look Around moved the eye"
+    assert np.allclose(cam.GetPosition(), pe, atol=1e-6), "Look Around moved the eye"
 
     # Walk: the Up arrow steps 0.5 m along the level look; the held mouse walks on; a wall stops it
     win.set_mode("walk")

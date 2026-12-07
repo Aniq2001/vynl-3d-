@@ -2813,9 +2813,14 @@ def _vtk_mouse(win, button, start, end=None, ctrl=0, shift=0):
 
 
 def _vtk_hover(win, p):
-    iren = win.plotter.iren.interactor
-    iren.SetEventInformation(int(p[0]), int(p[1]), 0, 0, "\0", 0, None)
-    iren.InvokeEvent("MouseMoveEvent")
+    """The mouse over display pixel *p* of the 3D view, moved there through Qt as a real mouse is. Qt's key events
+    give VTK the last position Qt saw, so a hover straight into VTK was lost at the next key (an arrow lock then
+    measured from wherever an earlier check's drag ended)."""
+    w = win.plotter.interactor
+    dpr = w.devicePixelRatioF()
+    at = QtCore.QPointF(int(p[0]) / dpr, w.height() - 1 - int(p[1]) / dpr)  # VTK's y is up, in device pixels
+    QtWidgets.QApplication.sendEvent(w, QtGui.QMouseEvent(QtCore.QEvent.MouseMove, at, w.mapToGlobal(at),
+                                                           Qt.NoButton, Qt.NoButton, Qt.NoModifier))
 
 
 def _send_key(win, k):

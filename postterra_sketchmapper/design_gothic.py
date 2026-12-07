@@ -12,6 +12,7 @@ import numpy as np
 import shapely
 from shapely import affinity
 from shapely.geometry import LineString, Polygon, box
+from shapely.geometry.polygon import orient
 
 from . import designs as ds
 from .solid import _polygons
@@ -290,6 +291,46 @@ def _flying_buttress(m, v):
     _pinnacle_at(m, 0.0, dp / 2, top, p, 6.6 * p)
 
 
+# =========================================================================== the spire roof
+def _plane3(p, q, r) -> tuple:
+    """(a, b, c) of the plane z = a x + b y + c through three 3D points."""
+    A = np.array([[p[0], p[1], 1.0], [q[0], q[1], 1.0], [r[0], r[1], 1.0]])
+    return tuple(float(x) for x in np.linalg.solve(A, [p[2], q[2], r[2]]))
+
+
+def spire_roof_facets(poly: Polygon, values: dict, eave: float) -> list:
+    """[(2D polygon, (a, b, c))] for Solid.from_roof: an N-sided spire *height* over the eaves, its sides square to
+    the footprint's longest edge and touching the footprint's edges nearest the middle; what the spire leaves of the
+    top (a square tower's corners) stays flat at the eaves, for pinnacles."""
+    if poly.convex_hull.area > poly.area * 1.001:
+        raise ValueError("A spire roof needs a building with no inward corners.")
+    n = max(3, int(round(values.get("sides", 8))))
+    height = float(values.get("height", 10.0))
+    ring = np.asarray(orient(poly, 1.0).exterior.coords)
+    e = np.diff(ring, axis=0)
+    k = int(np.argmax(np.hypot(e[:, 0], e[:, 1])))
+    theta = math.atan2(e[k, 1], e[k, 0])
+    cp = poly.centroid
+    c = np.array([cp.x, cp.y])
+    r = poly.exterior.distance(cp)
+    R = r / math.cos(math.pi / n)
+    ang = theta - math.pi / 2 + 2 * math.pi * np.arange(n) / n - math.pi / n
+    base = Polygon(c + R * np.column_stack([np.cos(ang), np.sin(ang)])).intersection(poly)
+    base = max(_polygons(base), key=lambda g: g.area)
+    apex = (c[0], c[1], eave + height)
+    out = []
+    pts = np.asarray(orient(base, 1.0).exterior.coords)
+    for p, q in zip(pts[:-1], pts[1:]):
+        if np.hypot(*(q - p)) < 1e-4:
+            continue
+        fan = Polygon([tuple(c), tuple(c + (p - c) * 1.6), tuple(c + (q - c) * 1.6)]).intersection(base)
+        for g in _polygons(fan):
+            out.append((g, _plane3((p[0], p[1], eave), (q[0], q[1], eave), apex)))
+    for g in _polygons(poly.difference(base), min_area=1e-4):
+        out.append((g, (0.0, 0.0, eave)))
+    return out
+
+
 def snap_to_tower(prj, key: str, hit) -> np.ndarray | None:
     """Where a spire goes when a tower's flat top is clicked: (x, y) the middle of its footprint, z the click's.
     None for any other design or click."""
@@ -334,6 +375,11 @@ DESIGNS = (
               "the wall)",
               (_P("reach", "Reach", 3.5, 2.0, 6.0), _P("height", "Height at the wall", 12.5, 4.0, 25.0, step=0.5),
                _P("width", "Arm width", 0.5, 0.3, 1.0), _P("pier", "Pier width", 0.9, 0.6, 1.4))),
+    ds.Design("roof_spire", "Roofs", "Spire roof", "roof",
+              "Gothic spire roof: a tall pointed spire rising from a tower top; on a square tower its corners stay "
+              "flat for pinnacles",
+              (_P("height", "Spire height", 10.0, 2.0, 40.0, step=0.5),
+               _P("sides", "Sides", 8, 4, 12, step=1, unit="", decimals=0))),
 )
 BUILDERS = {
     "window_lancet": _window_lancet, "window_twin_lancet": _window_twin_lancet, "window_rose": _window_rose,

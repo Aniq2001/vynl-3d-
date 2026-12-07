@@ -708,6 +708,13 @@ class Solid:
                 k = next((i for i in range(len(loop)) if loop[i] == B and loop[(i + 1) % len(loop)] == A), None)
                 if k is not None:
                     loop[k + 1:k + 1] = insert
+                    for p in (a, b):  # the face ends at p (a corner): p goes, the next face takes new[p]
+                        if p not in moved and p in loop and len(loop) > 3:
+                            i = loop.index(p)
+                            before, after = loop[i - 1], loop[(i + 1) % len(loop)]
+                            far = after if before == new[p] else before if after == new[p] else None
+                            if far is not None and _on_segment(V[new[p]], V[p], V[far]):
+                                del loop[i]
                     break
         for k in sel:
             faces[k] = [[new[v] for v in loop] for loop in faces[k]]

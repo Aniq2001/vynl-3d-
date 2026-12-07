@@ -1,0 +1,94 @@
+{
+ "totalResults": 80,
+ "nextPageHttp": "https://ambientcg.com/api/v3/assets?type=material&q=planks&sort=popular&limit=2&offset=2&include=title%2Ctags%2Cdimensions%2Cthumbnails%2Cdownloads",
+ "currentPageHttp": "https://ambientcg.com/api/v3/assets?type=material&q=planks&sort=popular&limit=2&include=title%2Ctags%2Cdimensions%2Cthumbnails%2Cdownloads",
+ "previousPageHttp": null,
+ "assets": [
+  {
+   "id": "Planks040",
+   "title": "Planks 040",
+   "tags": [
+    "040",
+    "40",
+    "boards",
+    "bolts",
+    "floor",
+    "planks",
+    "planks040",
+    "screws"
+   ],
+   "dimensions": {
+    "width": 120,
+    "height": 120,
+    "depth": 0
+   },
+   "thumbnails": {
+    "64-PNG": "https://acg-media.struffelproductions.com/file/ambientCG-Web/media/thumbnail/64-PNG/Planks040.png",
+    "128-PNG": "https://acg-media.struffelproductions.com/file/ambientCG-Web/media/thumbnail/128-PNG/Planks040.png",
+    "256-PNG": "https://acg-media.struffelproductions.com/file/ambientCG-Web/media/thumbnail/256-PNG/Planks040.png"
+   },
+   "downloads": [
+    {
+     "attributes": "1K-JPG",
+     "extension": "zip",
+     "url": "https://ambientcg.com/get?file=Planks040_1K-JPG.zip",
+     "size": 7825896
+    },
+    {
+     "attributes": "2K-JPG",
+     "extension": "zip",
+     "url": "https://ambientcg.com/get?file=Planks040_2K-JPG.zip",
+     "size": 27125913
+    },
+    {
+     "attributes": "1K-PNG",
+     "extension": "zip",
+     "url": "https://ambientcg.com/get?file=Planks040_1K-PNG.zip",
+     "size": 16974056
+    }
+   ]
+  },
+  {
+   "id": "WoodFloor064",
+   "title": "Wood Floor 064",
+   "tags": [
+    "64",
+    "dark",
+    "floor",
+    "parquet",
+    "planks",
+    "wood"
+   ],
+   "dimensions": {
+    "width": 0,
+    "height": 0,
+    "depth": 0
+   },
+   "thumbnails": {
+    "64-PNG": "https://acg-media.struffelproductions.com/file/ambientCG-Web/media/thumbnail/64-PNG/WoodFloor064.png",
+    "128-PNG": "https://acg-media.struffelproductions.com/file/ambientCG-Web/media/thumbnail/128-PNG/WoodFloor064.png",
+    "256-PNG": "https://acg-media.struffelproductions.com/file/ambientCG-Web/media/thumbnail/256-PNG/WoodFloor064.png"
+   },
+   "downloads": [
+    {
+     "attributes": "1K-JPG",
+     "extension": "zip",
+     "url": "https://ambientcg.com/get?file=WoodFloor064_1K-JPG.zip",
+     "size": 4002335
+    },
+    {
+     "attributes": "2K-JPG",
+     "extension": "zip",
+     "url": "https://ambientcg.com/get?file=WoodFloor064_2K-JPG.zip",
+     "size": 12442317
+    },
+    {
+     "attributes": "1K-PNG",
+     "extension": "zip",
+     "url": "https://ambientcg.com/get?file=WoodFloor064_1K-PNG.zip",
+     "size": 11557048
+    }
+   ]
+  }
+ ]
+}

@@ -299,7 +299,7 @@ def test_the_roof_hint_shows_the_spire_height():
     from postterra_sketchmapper.ui.designtools import DesignTools
     said = []
     host = SimpleNamespace(_design=lambda: ds.design("roof_spire"), _design_values=lambda: {"height": 10.0, "sides": 8.0},
-                           _hint=said.append)
+                           _design_name=lambda d, lower=False: d.name.lower() if lower else d.name, _hint=said.append)
     DesignTools._design_hint(host)
     assert said[0].startswith("Click a building to give it a spire roof (10 m)")
 

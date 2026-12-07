@@ -233,7 +233,16 @@ const SECTIONS = [
   ["Model library", ["Open Model library; click Sample model, then 3D Warehouse…"], "A sample model is added to the scene; 3D Warehouse opens in the web browser."],
   ["Materials and Styles", ["Click a brick swatch, then a wall.", "In Styles pick Shaded with textures, untick Edges."], "Picking a swatch switches to Paint and the wall gets brick; the style and edges change straight away."],
   ["Tags, Shadows, Scenes", ["Tags: hide a layer.", "Shadows: switch the sun on and move the time.", "Scenes: Add, move the view, Go to."], "The layer hides; shadows follow the time; Go to returns to the saved view."],
-  ["Display, Soften, Model Info", ["Display: untick Axes and Ground.", "Soften / Smooth: move the angle up.", "Model Info: change the name; Purge unused."], "Axes and ground hide; edges between near-flat faces disappear; the top bar shows the new name; unused components are removed."]]}
+  ["Display, Soften, Model Info", ["Display: untick Axes and Ground.", "Soften / Smooth: move the angle up.", "Model Info: change the name; Purge unused."], "Axes and ground hide; edges between near-flat faces disappear; the top bar shows the new name; unused components are removed."]]},
+ {id:"compact", name:"Compact models (small files for slower PCs)", tests:[
+  ["Where to find it", ["Open ☰ › File.", "Open the panel tray › Model Info.", "Type COMPACT (or CPT) and press Enter."], "File has Make the model compact… straight under Save project…; Model Info has a Make the model compact… button; the command opens the same box."],
+  ["The box", ["Import a big textured model (e.g. a CloudMapper GLB), then File › Make the model compact…"], "It shows how many triangles and textures the model has, a Level (Light, Medium, Strong, Custom), Lock textures ticked, and Save compact copy… / Compact this model / Cancel. The texture size only shows once Lock textures is unticked."],
+  ["Compact copy", ["Save the project normally, then Make the model compact… › Medium › Save compact copy…", "Compare the two files' sizes, then open the copy."], "The copy is clearly smaller (a 21 MB scan model came to about 11 MB); it looks the same, and its texture is exactly as before. The open model was not changed."],
+  ["Textures stay locked", ["Open the compact copy and zoom right in on a textured wall, next to the original."], "Every texture is the same, pixel for pixel; nothing has slid or blurred, and there are no cracks along texture seams."],
+  ["Compact this model, then undo", ["Make the model compact… › Strong › Compact this model.", "Press Ctrl+Z."], "The status bar says how many triangles are left and that the textures are locked; orbiting is smoother. Ctrl+Z brings the full model back."],
+  ["Shape is kept", ["Import a SketchUp building (e.g. ST_PETER_CHURCH.skp) and make a compact copy at Strong."], "The towers, tracery and roofs look the same; the shape limit keeps the triangles the building needs (the church keeps about 80%), but the file is still several times smaller."],
+  ["On a slower PC", ["Copy the compact file to a slower PC and open it."], "It opens and turns where the full file was too heavy."],
+  ["Heavy model hint", ["Import a model with more than 2 million triangles."], "The status bar says it is heavy and points to File › Make the model compact…"]]}
 ];
 
 let n = 0;

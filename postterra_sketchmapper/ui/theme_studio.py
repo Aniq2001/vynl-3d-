@@ -44,6 +44,16 @@ EXTRAS = (  # field, label, tooltip
     ("snow_caps", "Snow caps", "A soft rim of snow on the top edges of the cards, the top bar and the command bar"),
     ("star", "A star before the app name", "A small star in the highlight colour"),
 )
+DECOR_CHOICES = (  # data, text
+    ("", "None"),
+    ("cny", "Chinese New Year: lanterns, oranges"),
+    ("raya", "Hari Raya: moon and star, ketupat, pelita"),
+    ("gawai", "Gawai: beadwork, rice, tajau"),
+    ("halloween", "Halloween: bats, jack-o'-lanterns"),
+    ("christmas", "Christmas: tree and gifts"),
+)
+OUTFIT_CHOICES = (("", "His PostTerra polo"), ("cny", "Chinese New Year"), ("raya", "Hari Raya"), ("gawai", "Gawai"),
+                  ("halloween", "Halloween"), ("christmas", "Christmas"))
 SLIDERS = (  # field, label, slider range, slider -> value, value -> slider, unit
     ("see_through", "See-through", (0, 100), int, int, "%"),
     ("blur", "Blur", (50, 200), lambda v: v / 100.0, lambda v: round(v * 100), "%"),
@@ -325,8 +335,27 @@ class ThemeStudio(QtWidgets.QDialog):
             box.toggled.connect(lambda on, f=field: self.set_value(f, bool(on)))
             self._fields[field] = box
             form.addRow(box)
-        hint = QtWidgets.QLabel("Any theme can have these. Snow and lights stop moving when animations are off or "
-                                "the app is in the background.")
+        for field, label, choices, tip in (
+                ("decor", "Decorations", DECOR_CHOICES,
+                 "Festive decorations in the free space of the top band and the status row; never on the 3D view"),
+                ("outfit", "Khubaib wears", OUTFIT_CHOICES,
+                 "His costume in the 3D view (saved designs and 3D files keep his PostTerra polo)")):
+            combo = QtWidgets.QComboBox()
+            combo.setObjectName(f"field_{field}")
+            combo.setToolTip(tip)
+            for data, text in choices:
+                combo.addItem(text, data)
+            combo.currentIndexChanged.connect(lambda i, f=field, c=combo: self.set_value(f, c.itemData(i)))
+            self._fields[field] = combo
+            form.addRow(label, combo)
+        drag = QtWidgets.QCheckBox("The Chinese New Year dragon")
+        drag.setObjectName("field_dragon")
+        drag.setToolTip("Flies along the top band when the theme is picked, then every 15 s")
+        drag.toggled.connect(lambda on: self.set_value("dragon", bool(on)))
+        self._fields["dragon"] = drag
+        form.addRow(drag)
+        hint = QtWidgets.QLabel("Any theme can have these. Decorations stand still and the dragon rests when animations "
+                                "are off or the app is in the background.")
         hint.setProperty("muted", True)
         hint.setWordWrap(True)
         form.addRow(hint)
@@ -471,7 +500,8 @@ class ThemeStudio(QtWidgets.QDialog):
         try:
             self.list.clear()
             own = ap.own_themes()
-            for title, themes in (("Preset themes", ap.presets()), ("My themes", own)):
+            for title, themes in (("Preset themes", ap.everyday_presets()), ("Festive themes", ap.festive_presets()),
+                                  ("My themes", own)):
                 head = QtWidgets.QListWidgetItem(title)
                 head.setFlags(Qt.NoItemFlags)
                 f = head.font()

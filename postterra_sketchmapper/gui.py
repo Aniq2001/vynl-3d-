@@ -5243,7 +5243,7 @@ def _selftest_themes(win) -> None:
     QtWidgets.QApplication.processEvents()
     win._theme_picker.close()
     win.apply_ui_theme(ap.preset("light"))
-    print("themes: 8 presets applied, picker OK")
+    print(f"themes: {len(ap.PRESET_ORDER)} presets applied, picker OK")
 
 
 def _selftest_layout(win) -> None:

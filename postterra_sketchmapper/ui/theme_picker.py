@@ -85,7 +85,8 @@ class ThemePicker(QtWidgets.QMenu):
         lay = QtWidgets.QVBoxLayout(grid)
         lay.setContentsMargins(8, 6, 8, 4)
         lay.setSpacing(4)
-        for title, themes in (("Preset themes", ap.presets()), ("My themes", ap.own_themes())):
+        for title, themes in (("Preset themes", ap.everyday_presets()), ("Festive themes", ap.festive_presets()),
+                              ("My themes", ap.own_themes())):
             if not themes:
                 continue
             head = QtWidgets.QLabel(title)

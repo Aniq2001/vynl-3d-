@@ -6,6 +6,7 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
+import shapely.affinity
 from scipy.sparse import coo_matrix
 from scipy.sparse.csgraph import connected_components
 from shapely.geometry import Polygon, box
@@ -177,3 +178,51 @@ def test_a_flying_buttress_arm_is_never_paper_thin(vals):
     assert coping.coords[0] == pytest.approx((1.5 * v["pier"] + v["reach"], v["height"]))  # the head, at the wall
     ymax = max(p.vertices[:, 1].max() for p in ds.build("flying_buttress", vals))
     assert ymax == pytest.approx(1.5 * v["pier"] + v["reach"])
+
+
+# ------------------------------------------------------------------ the spire roof
+def _steep(s, eave):
+    return [f for f in range(len(s.faces)) if s.vertices[s.faces[f][0], 2].max() > eave + 0.5]
+
+
+def test_a_spire_roof_on_a_square_tower():
+    prj, bid = _block(6.0, 6.0, 20.0)
+    b = ds.apply_roof(prj, "roof_spire", bid, {"height": 10.0})
+    s = b.solid
+    assert s.is_closed() and b.roof_z == pytest.approx(20.0) and b.top_z == pytest.approx(30.0)
+    assert len(_steep(s, 20.0)) == 8 and all(s.roof_faces()[f] for f in _steep(s, 20.0))
+    ledges = [f for f in range(len(s.faces)) if s.normal(f)[2] > 0.99 and s.vertices[s.faces[f][0], 2].max() < 20.01]
+    assert len(ledges) == 4  # the corners stay flat for pinnacles
+    four = ds.apply_roof(prj, "roof_spire", bid, {"height": 10.0, "sides": 4}).solid
+    assert len(_steep(four, 20.0)) == 4
+
+
+def test_a_spire_roof_on_a_turned_tower_follows_its_edges():
+    prj = Project(); prj.new_scene()
+    sq = shapely.affinity.rotate(box(0, 0, 6, 6), 30, origin="centroid")
+    b = prj.add_building(sq, 20.0)
+    s = ds.apply_roof(prj, "roof_spire", b.id).solid
+    assert s.is_closed() and len(_steep(s, 20.0)) == 8 and s.heights()[1] == pytest.approx(20.0)
+
+
+def test_another_roof_after_a_spire_starts_at_the_old_eaves():
+    prj, bid = _block(6.0, 6.0, 20.0)
+    ds.apply_roof(prj, "roof_spire", bid, {"sides": 4})  # no flat ledges: only the rule keeps the eaves
+    b = ds.apply_roof(prj, "roof_pyramid", bid, {"pitch": 30})
+    assert b.roof_z == pytest.approx(20.0) and b.top_z == pytest.approx(20.0 + 3.0 * np.tan(np.radians(30)))
+
+
+def test_a_spire_roof_needs_no_inward_corners():
+    prj = Project(); prj.new_scene()
+    b = prj.add_building(Polygon([(0, 0), (8, 0), (8, 3), (3, 3), (3, 8), (0, 8)]), 10.0)
+    with pytest.raises(ValueError, match="no inward corners"):
+        ds.apply_roof(prj, "roof_spire", b.id)
+
+
+def test_the_roof_hint_shows_the_spire_height():
+    from postterra_sketchmapper.ui.designtools import DesignTools
+    said = []
+    host = SimpleNamespace(_design=lambda: ds.design("roof_spire"), _design_values=lambda: {"height": 10.0, "sides": 8.0},
+                           _hint=said.append)
+    DesignTools._design_hint(host)
+    assert said[0].startswith("Click a building to give it a spire roof (10 m)")

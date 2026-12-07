@@ -176,7 +176,8 @@ def test_roofs_keep_the_walls_and_their_openings(key):
     d = min(1.2, 0.35 * 4)  # the steep part of a mansard or gambrel roof
     top = {"roof_gable": 9 + 4 * t, "roof_hip": 9 + 4 * t, "roof_shed": 9 + 8 * t, "roof_pyramid": 9 + 4 * t,
            "roof_parapet": 9 + 1.0, "roof_mansard": 9 + t * d + t2 * (4 - d), "roof_gambrel": 9 + t * d + t2 * (4 - d),
-           "roof_butterfly": 9 + 4 * t, "roof_sawtooth": 9 + 4 * t}[key]  # two 4 m bays of saw-tooth
+           "roof_butterfly": 9 + 4 * t, "roof_sawtooth": 9 + 4 * t,  # two 4 m bays of saw-tooth
+           "roof_spire": 9 + v.get("height", 0)}[key]
     assert b.top_z == pytest.approx(top, abs=1e-6)
     recesses = [f for f in range(len(s.faces)) if abs(s.normal(f)[2]) < 0.1
                 and min(abs(s.vertices[s.faces[f][0], 1]).max(), abs(s.vertices[s.faces[f][0], 0] - 12).max()) > 0.1

@@ -85,7 +85,7 @@ def _scene(key: str):
 
         from ..solid import Solid
 
-        poly = box(-5.0, -3.0, 5.0, 3.0)
+        poly = box(-3.0, -3.0, 3.0, 3.0) if key == "roof_spire" else box(-5.0, -3.0, 5.0, 3.0)  # a spire: a tower
         v = d.values()
         if key == "roof_parapet":
             s = Solid.from_prism(poly, 0.0, 4.0)

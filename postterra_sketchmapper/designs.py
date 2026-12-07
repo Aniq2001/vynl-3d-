@@ -1856,6 +1856,10 @@ def roof_facets(poly: Polygon, key: str, values, eave: float) -> list:
             y1 = W2 if k == n - 1 else ys[k + 1]
             out.append((P((-L2, y0), (L2, y0), (L2, y1), (-L2, y1)), _plane_through(c + ys[k] * b, b, t, eave)))
         return out
+    if key == "roof_spire":
+        from .design_gothic import spire_roof_facets
+
+        return spire_roof_facets(poly, values, eave)
     raise ValueError(f"{key} is not a sloped roof.")
 
 

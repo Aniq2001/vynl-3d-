@@ -103,15 +103,47 @@ depth in the status chip. Then:
   why. The result must be closed (`is_closed`) with volume = before − area × thickness (parallel back) and every face
   facing outwards.
 - One project method does the whole cut (draw + push or through) inside one `_face_edit` with one checkpoint.
+- **Where a cut may go** (builder's call): in / out works wherever `push_pull` succeeds, on walls and on roofs (a shape
+  running onto a side corner makes a corner notch, as Push/Pull does). **Through** only on walls, only when the outline
+  leaves at least 2 cm of wall all round (the sill rule at the base still applies) and the back is one flat face that
+  holds the whole outline; otherwise the push stops 2 cm short and the hint says why. A Solid stays one body: a
+  through cut that would split the building is refused.
+
+## Cut sides look like the wall (builder's call)
+
+Today any face looking up counts as roof (`Solid.roof_faces`, ROOF_NZ 0.3), so the lower half of a round hole, a
+square sill, a tunnel floor and the top of a pulled-out bump would get the roof colour or texture, and a bump's top would
+lower the building's eave (`heights()` gives roof_z 3.0 instead of 6.0 for a bump at 3 m). Rule: **every face a Cut
+makes looks like the face it was cut from** (a wall cut stays wall, as SketchUp keeps the pushed face's material), and
+never moves the eave.
+
+How: each cut leaves a small record on the solid, a **cut zone** (the outline in 3D, the face's normal, the depth range,
+in / out / through, and the cut face's kind). `Solid.roof_faces` treats a face lying inside a zone (its middle within
+the outline's prism over the zone's depth range, 1 mm tolerance) as the zone's kind, so colours, textures, the Paint
+Bucket and `heights()` all follow one rule. Zones are kept by `copy`, `to_dict` / `from_dict` (an optional list: older
+files open as before), `transformed` (move, turn, mirror), `scaled_z` (Height) and every face edit after the cut
+(`_face_edit` carries them from the old solid to the new). Make block drops them with the face edits, as it drops
+everything else.
+
+## Live preview on busy buildings (builder's call)
+
+Measured: `push_pull` + triangles on a lone 10 × 8 m block with a 100-sided circle is about 77 ms a frame; on a building
+with 88 window recesses (the ready office) about 420 ms. So the preview never runs `push_pull` per frame: when the shape
+closes, the building's triangles are made once and kept, without the face being cut; each frame then adds only the
+cut's own pieces (the face minus the outline, the sides, the back, or the back face's hole for a through cut), a few
+ms whatever the building. On click the real cut runs once (up to about half a second on a building like the office,
+once). A test checks the preview covers the same surfaces as the result (area per kind within 1 %).
 
 ## Live drag (speed)
 
-- While pushing, the solid is remade for the one building only (`Solid.push_pull` on that building's solid: a few
-  ms), turned into triangles with that building's own colours and textures, and drawn as temporary actors. The
-  building's normal surfaces are hidden for the drag; everything else in the view is left alone.
+- While pushing, only the one building is redrawn (see "Live preview on busy buildings"), with that building's own
+  colours and textures, as temporary actors. The building's normal surfaces are hidden for the drag; everything else
+  in the view is left alone.
 - On click, the real project change happens once (one checkpoint, one rebuild, one full redraw), and the temporary
   actors go.
-- Push/Pull's face drag on a shaped building uses the same live path (today it rebuilds every building each move).
+- Push/Pull's face drag on a shaped building gets the "only that building redrawn" part (today it rebuilds every
+  building and redraws every model each move); it still runs `push_pull` per frame, so it is as quick as that one
+  building allows.
 - Hiding the building at the start may cost one full redraw on a busy model; the builder may rebuild only the
   building surfaces instead if that is cleaner.
 

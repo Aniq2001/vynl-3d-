@@ -3487,7 +3487,11 @@ def check_graphics_quality_levels(win, files):
 
     acts = win.graphics_actions
     assert set(acts) == set(graphics.LEVELS), "the Graphics quality menu misses a level"
-    assert any("Graphics quality" in t for t in _menu_texts(win.main_menu)), "no View › Graphics quality"
+    def submenus(menu):
+        return [t for a in menu.actions() if a.menu() is not None for t in [a.text(), *submenus(a.menu())]]
+
+    assert "Graphics quality" in submenus(win.main_menu), "no View › Graphics quality"
+    assert any(t.startswith("Automatic") for t in _menu_texts(win.main_menu)), "no Automatic level in the menu"
     ren = win.plotter.renderer
     try:
         win.set_graphics_quality("low")

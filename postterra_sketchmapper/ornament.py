@@ -204,24 +204,29 @@ def _field_pixels(open_mask: np.ndarray, min_px: int) -> np.ndarray:
         keep = inner
     else:  # a grille that fills the photo: its holes run off the edge, but a huge background is still left out
         keep = (sizes > 0) & (sizes < 0.4 * open_mask.size)
-    if np.count_nonzero(keep) > 1:  # small specks away from the main holes (a dark crack in the frame) are not it
+    if np.count_nonzero(keep) > 1:
+        # a small speck away from the main holes (a dark crack in the frame) is not part of it; small holes that
+        # come in a set (a ring of them round a rose, or a mirrored pair) are, however far out they are
         kept = np.sort(sizes[keep])[::-1]
         main = keep & (sizes >= 0.25 * kept[min(4, len(kept) - 1)])
         hull = _hull(np.concatenate([[False], main])[lab])
-        if hull is not None:
+        ids = np.nonzero(keep & ~main)[0]
+        if hull is not None and len(ids):
+            from scipy import ndimage as ndi
             from shapely import contains_xy
 
-            near = hull.buffer(0.06 * max(open_mask.shape))
-            ids = np.nonzero(keep & ~main)[0]
-            if len(ids):
-                from scipy import ndimage as ndi
-
-                cents = np.asarray(ndi.center_of_mass(open_mask, lab, ids + 1), float).reshape(-1, 2)
-                inside = contains_xy(near, cents[:, 1], cents[:, 0])
-                keep = main.copy()
-                keep[ids[inside]] = True
-            else:
-                keep = main
+            near = hull.buffer(0.03 * max(open_mask.shape))
+            cents = np.asarray(ndi.center_of_mass(open_mask, lab, ids + 1), float).reshape(-1, 2)
+            mid = np.array([hull.centroid.y, hull.centroid.x])
+            rho = np.linalg.norm(cents - mid, axis=1)
+            size = sizes[ids].astype(float)
+            reach = 0.04 * math.sqrt(hull.area)
+            partner = np.array([np.any((np.abs(rho - rho[i]) <= reach) & (size >= 0.5 * size[i])
+                                       & (size <= 2.0 * size[i]) & (np.arange(len(ids)) != i))
+                                for i in range(len(ids))])
+            ok = contains_xy(near, cents[:, 1], cents[:, 0]) | partner
+            keep = main.copy()
+            keep[ids[ok]] = True
     return np.concatenate([[False], keep])[lab]
 
 
@@ -259,18 +264,19 @@ def _ellipse(hull: Polygon, shape):
     lam, vec = np.linalg.eigh(np.cov(np.vstack([xs - c[0], ys - c[1]])))
     radii = 2.0 * np.sqrt(np.maximum(lam, 1e-9))  # minor, major
     S = vec @ np.diag(radii) @ vec.T
+    ell = affinity.affine_transform(_circle(1.0, 96), [S[0, 0], S[0, 1], S[1, 0], S[1, 1], c[0], c[1]])
+    iou = hull.intersection(ell).area / max(hull.union(ell).area, 1e-9)
     # grown to reach the hull's corners: the tips of a star of petals are inside the field, not cut off
     corners = np.asarray(hull.exterior.coords)[:-1] - c
     reach = float(np.max(np.linalg.norm(corners @ np.linalg.inv(S).T, axis=1)))
     S = S * max(1.0, reach)
-    ell = affinity.affine_transform(_circle(1.0, 96), [S[0, 0], S[0, 1], S[1, 0], S[1, 1], c[0], c[1]])
-    iou = hull.intersection(ell).area / max(hull.union(ell).area, 1e-9)
     return c, S, float(radii[0] / radii[1]), float(iou)
 
 
 def _quad(hull: Polygon):
-    """(TL, TR, BR, BL photo corners, aspect, IoU with the hull) of the rectangle-like quadrilateral round the hull
-    (its turned rectangle's corners pulled in to the hull: a panel seen in perspective)."""
+    """(TL, TR, BR, BL photo corners, aspect, IoU with the hull) of the four-sided outline round the hull: each
+    side is the line along the hull's edges facing that way (the long edges that run along the outer holes), so a
+    panel seen in a little perspective gives a trapezium, and rounded holes are not cut off."""
     rect = hull.minimum_rotated_rectangle
     r = np.asarray(rect.exterior.coords)[:4]
     e = r[1] - r[0]
@@ -281,20 +287,54 @@ def _quad(hull: Polygon):
         ang -= math.pi
     elif ang < -math.pi / 2:
         ang += math.pi
-    c, s = math.cos(-ang), math.sin(-ang)
-    pts = np.asarray(hull.exterior.coords)[:-1]
-    q = pts @ np.array([[c, -s], [s, c]]).T  # turned level
-    corners = []
-    for sx, sy in ((-1, -1), (1, -1), (1, 1), (-1, 1)):  # TL, TR, BR, BL (photo y runs down)
-        corners.append(pts[int(np.argmax(sx * q[:, 0] + sy * q[:, 1]))])
-    tl, tr, br, bl = (np.asarray(p, float) for p in corners)
+    c, s = math.cos(ang), math.sin(ang)
+    turn = np.array([[c, s], [-s, c]])  # photo -> level
+    pts = np.asarray(hull.exterior.coords)[:-1] @ turn.T
+    mid = pts.mean(axis=0)
+    a, b = pts, np.roll(pts, -1, axis=0)
+    d = b - a
+    length = np.linalg.norm(d, axis=1)
+    n = np.column_stack([d[:, 1], -d[:, 0]]) / np.maximum(length, 1e-9)[:, None]
+    flip = np.einsum("ij,ij->i", (a + b) / 2 - mid, n)
+    n[flip < 0] *= -1  # outwards
+    lines = {}
+    for name, want in (("right", (1, 0)), ("bottom", (0, 1)), ("left", (-1, 0)), ("top", (0, -1))):
+        sel = (n @ np.asarray(want, float)) > math.cos(math.radians(40))
+        if not np.any(sel & (length > 0)):
+            lines = None
+            break
+        w = length[sel] ** 2  # the long edges lead
+        nn = (n[sel] * w[:, None]).sum(axis=0)
+        nn /= np.linalg.norm(nn)
+        off = float(np.max(np.concatenate([a[sel], b[sel]]) @ nn))  # the line touches the outermost point
+        lines[name] = (nn, off)
+
+    def meet(p, q):
+        A = np.array([lines[p][0], lines[q][0]])
+        return np.linalg.solve(A, [lines[p][1], lines[q][1]])
+
+    quad = None
+    if lines is not None:
+        try:
+            level = np.array([meet("top", "left"), meet("top", "right"), meet("bottom", "right"),
+                              meet("bottom", "left")])
+            quad_level = Polygon(level)
+            lo, hi = pts.min(axis=0), pts.max(axis=0)
+            span = hi - lo
+            if (quad_level.is_valid and quad_level.area > 0 and np.all(level >= lo - 0.3 * span)
+                    and np.all(level <= hi + 0.3 * span)):
+                quad = level @ turn  # back to the photo
+        except np.linalg.LinAlgError:
+            quad = None
+    if quad is None:
+        quad = np.asarray(r, float)
+        quad = quad[np.argsort(np.arctan2(quad[:, 1] - quad[:, 1].mean(), quad[:, 0] - quad[:, 0].mean()))]
+        quad = np.roll(quad, -int(np.argmin(quad.sum(axis=1))), axis=0)
+    tl, tr, br, bl = quad
     width = (np.linalg.norm(tr - tl) + np.linalg.norm(br - bl)) / 2
     height = (np.linalg.norm(bl - tl) + np.linalg.norm(br - tr)) / 2
-    quad = Polygon([tl, tr, br, bl])
-    if not quad.is_valid or quad.area <= 0:
-        quad = rect
-        tl, tr, br, bl = r[0], r[1], r[2], r[3]
-    iou = hull.intersection(quad).area / max(hull.union(quad).area, 1e-9)
+    poly = Polygon(quad)
+    iou = hull.intersection(poly).area / max(hull.union(poly).area, 1e-9) if poly.is_valid else 0.0
     return np.array([tl, tr, br, bl]), max(width, 1.0) / max(height, 1.0), float(iou)
 
 
@@ -420,47 +460,63 @@ def _corr(a: np.ndarray, b: np.ndarray) -> float:
     return float((a * b).sum() / max(math.sqrt(float((a * a).sum() * (b * b).sum())), 1e-12))
 
 
-def _repeat(img: np.ndarray, axis: int) -> int:
-    """How many times the picture repeats along *axis* (1 = it doesn't): the first strong peak of its
-    autocorrelation along it."""
+def _period(img: np.ndarray, axis: int) -> float:
+    """Pixels from one repeat to the next along *axis* (0: it doesn't repeat): the first strong peak of the
+    picture's autocorrelation along it, to a fraction of a pixel."""
     a = img - img.mean()
     n = a.shape[axis]
+    if n < 16:
+        return 0.0
     F = np.fft.rfft(a, n=2 * n, axis=axis)
     ac = np.fft.irfft(np.abs(F) ** 2, axis=axis)
     ac = ac.sum(axis=1 - axis)[:n]
     if ac[0] <= 1e-12:
-        return 1
+        return 0.0
     ac = ac / ac[0] * n / np.maximum(n - np.arange(n), 1)  # unbiased: fewer pixels overlap at bigger shifts
     lo, hi = max(2, int(0.04 * n)), int(0.55 * n)
     for s in range(lo, hi):
         if ac[s] >= MIN_REPEAT and ac[s] >= ac[s - 1] and ac[s] >= ac[s + 1]:
-            # the true period: the next peaks agree with it
-            count = round(n / s)
-            if count >= 2:
-                return count
-    return 1
+            y0, y1, y2 = ac[s - 1], ac[s], ac[s + 1]
+            den = y0 - 2 * y1 + y2
+            return float(s + (0.5 * (y0 - y2) / den if den < 0 else 0.0))
+    return 0.0
 
 
-def _fold_along(img: np.ndarray, count: int, axis: int) -> np.ndarray:
-    """*img* averaged over its *count* repeats along *axis* (each repeat the same, exactly)."""
+def _count(n: int, period: float) -> int:
+    """How many repeats fit in *n* pixels: the field runs from the first one's edge to the last one's, so it is
+    a whole number of periods less a bar."""
+    if period <= 0:
+        return 1
+    q = n / period
+    whole = int(math.floor(q))
+    return max(1, whole + 1 if q - whole > 0.08 else whole)
+
+
+def _fold_along(img: np.ndarray, period: float, axis: int) -> np.ndarray:
+    """*img* averaged over its repeats *period* pixels apart along *axis* (each repeat the same, exactly)."""
     from scipy import ndimage as ndi
 
-    if count <= 1:
+    if period <= 0:
         return img
     n = img.shape[axis]
-    period = n / count
-    idx = np.arange(n, dtype=float)
-    phase = np.mod(idx, period)
-    acc = np.zeros_like(img, dtype=float)
+    phase = np.mod(np.arange(n, dtype=float), period)
+    acc = np.zeros(img.shape, float)
+    cnt = np.zeros(n, float)
     other = np.arange(img.shape[1 - axis], dtype=float)
-    for k in range(count):
-        pos = np.clip(phase + k * period, 0, n - 1)
+    for k in range(int(math.ceil(n / period)) + 1):
+        pos = phase + k * period
+        valid = pos <= n - 1
+        if not valid.any():
+            break
         if axis == 1:
-            R, C = np.meshgrid(other, pos, indexing="ij")
+            R, C = np.meshgrid(other, np.minimum(pos, n - 1), indexing="ij")
+            acc += ndi.map_coordinates(img, [R, C], order=1, mode="nearest") * valid[None, :]
         else:
-            R, C = np.meshgrid(pos, other, indexing="ij")
-        acc += ndi.map_coordinates(img, [R, C], order=1, mode="nearest")
-    return acc / count
+            R, C = np.meshgrid(np.minimum(pos, n - 1), other, indexing="ij")
+            acc += ndi.map_coordinates(img, [R, C], order=1, mode="nearest") * valid[:, None]
+        cnt += valid
+    # each position has the average of every repeat at its phase
+    return acc / np.maximum(cnt, 1)[None, :] if axis == 1 else acc / np.maximum(cnt, 1)[:, None]
 
 
 # --------------------------------------------------------------------------- the frame
@@ -577,7 +633,17 @@ def trace(photo, fold=None, mirror=None, bars: float = 0.0, shape=None, openings
     c, S, tilt, iou_round = _ellipse(hull, gray.shape)
     corners, aspect, iou_rect = _quad(hull)
     if shape is None:
-        shape = "round" if iou_round >= 0.93 and iou_round > iou_rect + 0.02 and tilt >= 0.55 else "rect"
+        if iou_rect >= 0.95 and iou_rect >= iou_round:
+            shape = "rect"
+        elif iou_round >= 0.93 and tilt >= 0.55:
+            shape = "round"
+        elif iou_round >= 0.75 and tilt >= 0.55:  # a star of 5 petals has a pointed outline: does it turn round?
+            cv0 = _Canvas(1.2, 1.2, 240, 240)
+            U0, V0 = cv0.grid()
+            s0, ok0 = _sample(soft, _to_photo_round(c, S), U0, V0)
+            shape = "round" if _pick_fold(_fold_scores(np.where(ok0, s0, 0.0), cv0)[0]) >= 3 else "rect"
+        else:
+            shape = "rect"
     if shape == "round":
         to_photo = _to_photo_round(c, S)
         cv = _Canvas(ROUND_EXTENT, ROUND_EXTENT, 700, 700)
@@ -659,10 +725,13 @@ def trace(photo, fold=None, mirror=None, bars: float = 0.0, shape=None, openings
         rows = np.nonzero(in_field.any(axis=1))[0]
         cols = np.nonzero(in_field.any(axis=0))[0]
         sub = soft_s[rows[0]:rows[-1] + 1, cols[0]:cols[-1] + 1].astype(float)
-        n_across = _repeat(sub, 1) if fold is None else max(1, int(fold))
-        n_up = _repeat(sub, 0)
-        sub = _fold_along(sub, n_across, 1)
-        sub = _fold_along(sub, n_up, 0)
+        p_across = _period(sub, 1)
+        if fold is not None:
+            p_across = sub.shape[1] / max(1, int(fold)) if int(fold) > 1 else 0.0
+        p_up = _period(sub, 0)
+        n_across, n_up = _count(sub.shape[1], p_across), _count(sub.shape[0], p_up)
+        sub = _fold_along(sub, p_across, 1)
+        sub = _fold_along(sub, p_up, 0)
         mir = _corr(sub, sub[:, ::-1]) >= MIN_MIRROR if mirror is None else bool(mirror)
         if mir:
             sub = (sub + sub[:, ::-1]) / 2

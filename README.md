@@ -80,8 +80,21 @@ rail │ ┌ the 3D view, the whole width ────────────�
   dark theme). Only the file Open / Save boxes are Windows' own.
 * The rail is compact: icons only, with each tool's name and key in its tooltip. ☰ View → **Tool names on the rail**
   puts the words back under the icons (remembered for the next start).
-* The **moon / sun** button switches between the **light** theme (the default) and the **dark** theme; the 3D
-  background, the plan, the labels and the outline colours follow it, and the choice is kept for the next start.
+* **Themes.** The **theme** button (the palette, top bar) opens a picker with every ready theme as a small swatch:
+  **Light** (the default), **Dark**, **Christmas**, **Ocean**, **Forest**, **Sunset**, **Lavender** and **Graphite**
+  (plain, solid and the fastest), then your own. A theme dresses the window only: the bars, rails, panel cards, command
+  bar, menus and dialogs. The 3D view and the buildings never change; the 3D background, the plan, the labels and the
+  outline colours follow the theme's light or dark base, as before. **Christmas** has falling snow (on the bars, cards,
+  command bar and dialogs, never on the 3D view), twinkling lights under the top bar, snow caps on the cards and a gold
+  star before the app name. ☰ View → Theme also has **High contrast**. The choice is kept for the next start.
+* **Theme studio** (*Customize theme…* in the picker, or ☰ View → **Theme studio…**): change the colours, the glass
+  (see-through, blur, Liquid / Frosted / Solid), the roundness of every corner, the font and its size, and the extras
+  (snow, lights, snow caps, star). Every change shows on the app at once and saves itself; the first change to a ready
+  theme makes "*name* (my copy)", so the ready ones stay as they are. **Undo changes** puts back the theme and layout
+  that showed when the studio opened and removes the copies made since. A warning shows when text would be hard to
+  read on the panels. **Export… / Import…** pass a theme to another PC as a `.pttheme` file. The **Layout** section
+  mirrors left and right (tool rail on the right, panels on the left), sets the card spacing and the rail icon size,
+  and puts the tool names under the icons; the layout stays when you pick another theme.
 
 ## Steps
 
@@ -765,6 +778,7 @@ Paint Bucket's map materials, Sample Paint and Roofs from the map) · `automodel
 `handles.py` (sticker handles) · `gui.py` + `ui/` (the window; `ui/cadtools.py` is the command line, snaps, models
 and layers; `ui/facetools.py` the face tools and Auto 3D model; `ui/menupanel.py` the ☰ menu panel;
 `ui/floatpanel.py` the glass cards over the view; `ui/shapes.py` the Shapes panel; `ui/navigation.py` the wheel zoom, orbit, pan and SketchUp's camera keys; `ui/glass.py` the frosted and liquid glass;
+`ui/appearance.py` the themes (ready ones, your own, `.pttheme` files); `ui/theme_picker.py` the theme picker; `ui/theme_studio.py` the Theme studio; `ui/festive.py` the snow, lights and snow caps;
 `ui/windowglass.py` dialogs, menus, drop-down lists and tooltips as glass; `ui/mappicker.py` the map, with glass cards) · `launcher.py`
 + `launcher.html` (the launcher page) · `tools/autosync.py` (GitHub auto-sync; extra GitHub
 copies: `git config --add autosync.mirror <remote>`).

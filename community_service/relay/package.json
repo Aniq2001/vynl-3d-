@@ -1,0 +1,10 @@
+{
+  "name": "sketchmapper-community-relay",
+  "private": true,
+  "type": "module",
+  "description": "Takes a shared SketchMapper preset, keeps it for review and opens a pull request on the private intake repository.",
+  "scripts": {
+    "test": "node --test \"test/*.test.js\"",
+    "deploy": "wrangler deploy"
+  }
+}

@@ -83,10 +83,11 @@ class _Plotter:
         pass
 
 
-class Host(OrnamentTools):
+class Host(OrnamentTools, QtWidgets.QWidget):
     """What OrnamentTools uses of the main window."""
 
     def __init__(self, prj):
+        QtWidgets.QWidget.__init__(self)
         self.project = prj
         self.click_mode = "select"
         self.is_presenting = False
@@ -125,7 +126,8 @@ def host(qapp):
     b = prj.add_building(box(0, 0, 12, 8), 9.0, base_z=0.0)
     h = Host(prj)
     h.face = {"bid": b.id, "pos": np.array([6.0, 0.0, 5.0]), "normal": np.array([0.0, -1.0, 0.0])}
-    return h, b
+    yield h, b
+    h.deleteLater()
 
 
 def test_place_it_then_click_a_wall(host):

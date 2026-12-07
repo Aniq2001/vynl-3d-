@@ -3,7 +3,7 @@ architecture extensions. Pick a kind (Buildings, Stairs, Escalators, Lifts, Pill
 Roofs, Walls, Outdoor) or search all of them, click a tile, set its sizes, then click where it goes: the ground for a
 ready building, stairs, a lift, pillars or a tree; a wall for doors and windows (pushed into the wall) and for
 balconies (hung on it); a building for roofs and wall designs. Each tile is a small drawing of the real design,
-drawn when its kind is first shown."""
+drawn when its kind is first shown. The Community kind shows presets other users shared (ui/community_panel.py)."""
 from __future__ import annotations
 
 import math
@@ -14,8 +14,10 @@ from PySide6 import QtCore, QtGui, QtWidgets
 from PySide6.QtCore import Qt
 
 from .. import designs as ds
+from .community_panel import CommunityView
 
 COLUMNS = 3
+COMMUNITY = "Community"  # the kind button of shared presets (after the built-in kinds)
 ICON = 52  # px, the drawing on a tile
 WALL, WALL_DARK, SKY = (214, 208, 196), (150, 144, 134), (236, 240, 244)
 PLACE_WORDS = {"ground": "then click the ground or a floor", "wall": "then click a wall: it is pushed in",
@@ -149,9 +151,15 @@ def design_pixmap(key: str, size: int = ICON, dpr: float = 2.0) -> QtGui.QPixmap
     if ds.design(key).place == "material":
         return _material_pixmap(key, size, dpr)
     tris, cols = _scene(key)
-    tris, cols = _finer(tris, cols)
     place = ds.design(key).place
-    az, el = math.radians(-22 if place == "wall" else -36 if place == "site" else -32), math.radians(20)
+    return mesh_pixmap(tris, cols, size, dpr, -22.0 if place == "wall" else -36.0 if place == "site" else -32.0)
+
+
+def mesh_pixmap(tris, colours, size: int, dpr: float = 2.0, az_deg: float = -32.0) -> QtGui.QPixmap:
+    """A drawing of triangles *tris* (n, 3, 3) in *colours* (n, 3) seen from the front left (*az_deg*) and a little
+    above, shaded flat, far faces first (the Designs tiles, and the picture of a shared component)."""
+    tris, cols = _finer(np.asarray(tris, float), np.asarray(colours, float))
+    az, el = math.radians(az_deg), math.radians(20)
     view = np.array([math.sin(az) * math.cos(el), math.cos(az) * math.cos(el), -math.sin(el)])  # looking along
     right = np.cross(view, (0.0, 0.0, 1.0))
     right /= np.linalg.norm(right)
@@ -160,6 +168,11 @@ def design_pixmap(key: str, size: int = ICON, dpr: float = 2.0) -> QtGui.QPixmap
     length = np.linalg.norm(n, axis=1)
     keep = (length > 1e-12) & ((n @ view) < 0)  # faces turned towards the eye
     tris, cols, n = tris[keep], cols[keep], n[keep] / length[keep, None]
+    pm = QtGui.QPixmap(int(size * dpr), int(size * dpr))
+    pm.setDevicePixelRatio(dpr)
+    pm.fill(Qt.transparent)
+    if not len(tris):
+        return pm
     light = np.array([-0.45, -0.7, 0.55])
     light /= np.linalg.norm(light)
     shade = 0.62 + 0.38 * np.clip(n @ light, 0.0, 1.0)
@@ -170,9 +183,6 @@ def design_pixmap(key: str, size: int = ICON, dpr: float = 2.0) -> QtGui.QPixmap
     scale = (size - 2 * margin) / max(hi_x - lo_x, hi_y - lo_y, 1e-6)
     ox = margin + ((size - 2 * margin) - (hi_x - lo_x) * scale) / 2
     oy = margin + ((size - 2 * margin) - (hi_y - lo_y) * scale) / 2
-    pm = QtGui.QPixmap(int(size * dpr), int(size * dpr))
-    pm.setDevicePixelRatio(dpr)
-    pm.fill(Qt.transparent)
     p = QtGui.QPainter(pm)
     p.setRenderHint(QtGui.QPainter.Antialiasing)
     for i in np.argsort(-depth):  # far to near
@@ -215,6 +225,7 @@ class DesignsPanel(QtWidgets.QWidget):
     chosen = QtCore.Signal(str)  # the key of the design clicked
     sizes_changed = QtCore.Signal()
     from_photo = QtCore.Signal()  # "From a photo…": an ornament traced from a photo (ui/ornamenttools.py)
+    community_opened = QtCore.Signal()  # the Community kind was shown: time to fetch its list
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -263,6 +274,18 @@ class DesignsPanel(QtWidgets.QWidget):
             group.addButton(b)
             kinds.addWidget(b, i // 4, i % 4)
             self.kind_buttons[kind] = b
+        b = QtWidgets.QToolButton()
+        b.setObjectName("DesignKind")
+        b.setText(COMMUNITY)
+        b.setCheckable(True)
+        b.setCursor(Qt.PointingHandCursor)
+        b.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Fixed)
+        b.setToolTip("Community: doors, buildings, components and materials other SketchMapper users shared")
+        b.clicked.connect(lambda _=False: self.show_kind(COMMUNITY, clear_search=True))
+        group.addButton(b)
+        n = len(ds.CATEGORIES)
+        kinds.addWidget(b, n // 4, n % 4)
+        self.kind_buttons[COMMUNITY] = b
         lay.addLayout(kinds)
 
         self.grid = QtWidgets.QGridLayout()
@@ -271,6 +294,9 @@ class DesignsPanel(QtWidgets.QWidget):
         for c in range(COLUMNS):
             self.grid.setColumnStretch(c, 1)
         lay.addLayout(self.grid)
+        self.community = CommunityView()
+        self.community.hide()
+        lay.addWidget(self.community)
         self.tiles = {}
         self._tile_group = QtWidgets.QButtonGroup(self)
         self._tile_group.setExclusive(True)
@@ -291,10 +317,11 @@ class DesignsPanel(QtWidgets.QWidget):
         self.tip.setWordWrap(True)
         self.tip.setProperty("muted", True)
         lay.addWidget(self.tip)
-        self.form = QtWidgets.QFormLayout()
+        self.form_box = QtWidgets.QWidget()
+        self.form = QtWidgets.QFormLayout(self.form_box)
         self.form.setContentsMargins(0, 0, 0, 0)
         self.form.setSpacing(4)
-        lay.addLayout(self.form)
+        lay.addWidget(self.form_box)
         self.real = QtWidgets.QCheckBox("Real textures: timber, glass, metal, stone…")
         self.real.setObjectName("DesignRealTextures")
         self.real.setChecked(True)
@@ -332,6 +359,9 @@ class DesignsPanel(QtWidgets.QWidget):
         """Keys of the tiles on show, in order."""
         return list(self._shown)
 
+    def _design_widgets(self) -> list:
+        return [self.photo_btn, self.title, self.tip, self.form_box, self.real, self.paint_tip]
+
     def show_kind(self, kind: str, clear_search: bool = False):
         if clear_search and self.search.text():
             self.search.blockSignals(True)
@@ -339,6 +369,22 @@ class DesignsPanel(QtWidgets.QWidget):
             self.search.blockSignals(False)
             self.found.hide()
         self.kind_buttons[kind].setChecked(True)
+        if kind == COMMUNITY:
+            self._show_tiles([])
+            for w in self._design_widgets():
+                w.hide()
+            self.found.hide()
+            self.community.show()
+            self.kind = COMMUNITY
+            self.search.setPlaceholderText("Search what users shared: door, shop, teak, a name…")
+            self.community.filter(self.search.text())
+            self.community_opened.emit()
+            return
+        if self.kind == COMMUNITY or not self.community.isHidden():
+            self.community.hide()
+            for w in self._design_widgets():
+                w.show()
+            self.search.setPlaceholderText(f"Search {len(ds.DESIGNS)} designs: house, door, roof, tree…")
         self._show_tiles(ds.in_category(kind))
         self.kind = kind
         if self.key is None or ds.design(self.key).category != kind:
@@ -359,6 +405,9 @@ class DesignsPanel(QtWidgets.QWidget):
         return first + [d for d in ds.DESIGNS if d not in first and has(d, True)]
 
     def _search(self, text: str):
+        if self.kind == COMMUNITY:
+            self.community.filter(text)
+            return
         if not str(text).strip():
             self.found.hide()
             self.show_kind(self.kind or ds.CATEGORIES[0])

@@ -312,7 +312,10 @@ def _transform_building(b: Building, a: np.ndarray) -> Building:
 
 
 def _with_solid(b: Building, solid: Solid) -> Building:
-    """*b* made of *solid*'s faces: footprint, base, eaves and top worked out from them."""
+    """*b* made of *solid*'s faces: footprint, base, eaves and top worked out from them. A solid whose cut zones
+    were never set (any face edit after a Cut) takes *b*'s, so the cut's faces keep their look (wallcut.py)."""
+    if solid.zones is None and b.solid is not None and b.solid.zones:
+        solid = solid.with_zones(b.solid.zones)
     poly = solid.footprint()
     if poly.is_empty or poly.area < 1e-6:
         raise FaceError("That would leave the building without a floor.")

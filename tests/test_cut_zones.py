@@ -36,7 +36,7 @@ def zone(depth=-0.3, centre=(5.0, 3.0), r=1.0, kind="wall"):
 
 def test_round_hole_sides_are_wall_and_the_eave_stays():
     s = recess(block(), -0.3)
-    up = [f for f in range(len(s.faces)) if s.normal(f)[2] > 0.3 and s.centroid(f)[1] > 0.001]
+    up = [f for f in range(len(s.faces)) if s.normal(f)[2] > 0.3 and 0.001 < s.centroid(f)[1] < 0.31]
     assert up and all(s.roof_faces()[up])  # the rule without zones: the lower half of the hole is roof
     z = s.with_zones((zone(),))
     assert not any(z.roof_faces()[up])
@@ -78,13 +78,14 @@ def test_zones_follow_move_turn_mirror_and_height():
     a[:3, 3] = (5, 1, 0)
     moved = s.transformed(a)
     assert np.allclose(moved.zones[0].outline, s.zones[0].outline + [5, 1, 0])
-    up = [f for f in range(len(moved.faces)) if moved.normal(f)[2] > 0.3 and moved.centroid(f)[1] > 1.001]
+    up = [f for f in range(len(moved.faces)) if moved.normal(f)[2] > 0.3 and 1.001 < moved.centroid(f)[1] < 1.31]
     assert up and not any(moved.roof_faces()[up])  # the moved hole is still wall
     mirrored = s.transformed(np.diag([-1.0, 1.0, 1.0, 1.0]))
     mz = mirrored.zones[0]
     assert np.allclose(mz.normal, SOUTH) and Polygon(mz.outline[:, [0, 2]]).exterior.is_ccw
     assert sorted(np.round(-mz.outline[:, 0], 6)) == sorted(np.round(s.zones[0].outline[:, 0], 6))
-    up = [f for f in range(len(mirrored.faces)) if mirrored.normal(f)[2] > 0.3 and mirrored.centroid(f)[1] > 0.001]
+    up = [f for f in range(len(mirrored.faces)) if mirrored.normal(f)[2] > 0.3
+          and 0.001 < mirrored.centroid(f)[1] < 0.31]
     assert up and not any(mirrored.roof_faces()[up])
     tall = s.scaled_z(0.0, 1.5)
     assert tall.zones[0].outline[:, 2].max() == pytest.approx(s.zones[0].outline[:, 2].max() * 1.5)

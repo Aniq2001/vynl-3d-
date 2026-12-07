@@ -1217,9 +1217,25 @@ def check_festive_themes_dress_the_window(win, files):
     def view_rect() -> QtCore.QRect:
         return QtCore.QRect(view.mapTo(win, QtCore.QPoint(0, 0)), view.size())
 
+    def bars_settled(stage, quiet_ms=250, most_ms=3000):
+        """Wait until the band and the bars' controls stop moving: the tool rail and the side panels can take another
+        pass a few hundred ms after a change (swapping sides), and the stage follows that pass when it comes."""
+        last, still, waited = None, QtCore.QElapsedTimer(), QtCore.QElapsedTimer()
+        still.start()
+        waited.start()
+        while waited.elapsed() < most_ms:
+            now = (stage.band(), stage._controls(QtCore.QPoint(0, 0)))
+            if now != last:
+                last = now
+                still.restart()
+            elif still.elapsed() >= quiet_ms:
+                return
+            _settle(30)
+
     def stage_in_free_space(pid: str):
         t = ap.preset(pid)
         stage = win._festive_stage
+        bars_settled(stage)
         wanted = bool(HANGING.get(t.decor) or FLYERS.get(t.decor) or t.dragon)
         assert stage.isVisible() == wanted, (pid, stage.isVisible())
         g = stage.geometry()

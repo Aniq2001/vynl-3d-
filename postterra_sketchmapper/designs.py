@@ -664,8 +664,9 @@ def opening_outline(key: str, w: float, h: float) -> np.ndarray:
     """(N, 2) points (x across, z up) of the opening a door or window is pushed into, from its bottom middle."""
     if key in ARCH_RATIO:
         return _pointed_ring(w, h, ARCH_RATIO[key])[0]
-    if key == "window_round":
-        a = np.linspace(-math.pi / 2, 1.5 * math.pi, 33)[:-1]  # from the bottom, counter-clockwise
+    if key in ("window_round", "window_rose"):
+        n = 48 if key == "window_rose" else 32
+        a = np.linspace(-math.pi / 2, 1.5 * math.pi, n + 1)[:-1]  # from the bottom, counter-clockwise
         return np.column_stack([w / 2 * np.cos(a), h / 2 + h / 2 * np.sin(a)])
     if key in ARCHED:
         r = w / 2

@@ -1,6 +1,7 @@
 # Wall Cut tool: draw a shape on a wall, push it in or pull it out
 
-Date: 2026-12-07. Status: written for the user's approval.
+Date: 2026-12-07. Status: APPROVED by the user 2026-12-07 (approach 1 chosen; "smooth" = both; cuts kept on a roof
+change).
 
 ## Why
 
@@ -125,6 +126,15 @@ files open as before), `transformed` (move, turn, mirror), `scaled_z` (Height) a
 (`_face_edit` carries them from the old solid to the new). Make block drops them with the face edits, as it drops
 everything else.
 
+## Cuts stay when the roof changes (user's choice)
+
+The user chose **keep the cuts**. Giving a building a roof from Designs (`designs.apply_roof`, the only place that
+remakes a building's solid from its footprint) cuts the Designs doors and windows back in first (as now), then every
+cut zone of the old solid, in the order they were made, with the same outline, depth and kind (in / out / through).
+A cut that no longer lands on a face (it was on the old roof, or the new roof covers it) is left out, and the status
+line says how many came back and how many could not. Undo brings the old roof and all the cuts back in one step.
+Make block still drops everything, cuts included (that is what it is for).
+
 ## Live preview on busy buildings (builder's call)
 
 Measured: `push_pull` + triangles on a lone 10 × 8 m block with a 100-sided circle is about 77 ms a frame; on a building
@@ -151,7 +161,9 @@ once). A test checks the preview covers the same surfaces as the result (area pe
 
 - Pure tests (no window): each shape's outline (round enough, closed, counter-clockwise in the face's axes), cuts in /
   out / through on a block, a 16-sided building and a shaped building, sill rule, refusal cases, one Undo / Redo,
-  save and open, textures kept (same building id, per-building textures still applied), all faces outward and closed.
+  save and open, textures kept (same building id, per-building textures still applied), all faces outward and closed;
+  cut sides are wall kind and the eave stays; zones follow move / turn / mirror / Height; a Designs roof brings the
+  cuts back (and reports the ones that can't come back); Make block drops them.
 - Window tests offscreen (QT_QPA_PLATFORM=offscreen): tool, chip row, Tab, typed values, Esc leaves no Undo step,
   click-without-move keeps the face, live drag draws only the cut building (count of remade buildings / timings).
 - A self-test check in `selftest_more.py` driven on the hidden desktop, and pictures of each shape cut in and pulled out

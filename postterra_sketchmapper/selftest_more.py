@@ -1137,6 +1137,130 @@ def check_khubaib_wears_the_theme(win, files):
         _settle()
 
 
+def _leaf_rects(win, bars) -> list:
+    """The visible leaf widgets (the controls) of *bars*, festive overlays aside, in the window's coordinates."""
+    out = []
+    for bar in bars:
+        if not bar.isVisible():
+            continue
+        for w in bar.findChildren(QtWidgets.QWidget):
+            if w.isWindow() or w.property("festive") or not w.isVisible():
+                continue
+            kids = w.findChildren(QtWidgets.QWidget, options=Qt.FindDirectChildrenOnly)
+            if any(not k.isWindow() and k.isVisible() for k in kids):
+                continue
+            out.append(QtCore.QRect(w.mapTo(win, QtCore.QPoint(0, 0)), w.size()))
+    return out
+
+
+def check_festive_themes_dress_the_window(win, files):
+    """Each festive theme dresses the window: lanterns, a ketupat or bats only in the free space of the top band (never
+    on a control or the 3D view), the Chinese New Year dragon setting off when it is picked, props in the status row,
+    the Hari Raya moon, the Gawai beads; the festive clock runs and the 3D view never renders for them. Mirrored and in
+    Present too; back on Light everything is gone and the clock stops."""
+    from . import khubaib as kb
+    from .ui import appearance as ap
+    from .ui import dragon, festive, store
+    from .ui import theme as th
+    from .ui.festive_stage import FLYERS, GROUND, HANGING
+
+    app = QtWidgets.QApplication.instance()
+    c = festive.clock()
+    patched = app.applicationState() != Qt.ApplicationActive  # a hidden desktop never puts the app in front
+    if patched:
+        c._active = lambda: True
+    start = th.active()
+    was_mirrored = bool(store.ui_layout()["mirror"])
+    if win.is_presenting:
+        win.leave_present()
+    bars = (win.top_bar, win.view_bar_widget, win.view_bar)
+    view = win.plotter.interactor
+
+    def view_rect() -> QtCore.QRect:
+        return QtCore.QRect(view.mapTo(win, QtCore.QPoint(0, 0)), view.size())
+
+    def stage_in_free_space(pid: str):
+        t = ap.preset(pid)
+        stage = win._festive_stage
+        wanted = bool(HANGING.get(t.decor) or FLYERS.get(t.decor) or t.dragon)
+        assert stage.isVisible() == wanted, (pid, stage.isVisible())
+        g = stage.geometry()
+        assert g.top() >= 0 and g.bottom() < view_rect().top(), f"{pid}: the stage {g} reaches the 3D view"
+        controls = _leaf_rects(win, bars)
+        for kind, r in stage.items():
+            r = r.translated(stage.pos())
+            hit = [cr for cr in controls if r.intersects(cr)]
+            assert not hit, f"{pid}: the {kind} at {r} covers a control at {hit[0]}"
+            assert not r.intersects(view_rect()), f"{pid}: the {kind} is on the 3D view"
+        return stage
+
+    try:
+        win.apply_ui_theme(ap.preset("light"))
+        win.new_scene()
+        kb.add_figure(win.project, (0.0, 0.0, 0.0), undo=False)
+        win.render_model()
+        for pid in ap.FESTIVE_ORDER:
+            win.apply_ui_theme(ap.preset(pid))
+            _settle(300)
+            assert c.running(), f"{pid}: the festive clock is not running"
+            stage = stage_in_free_space(pid)
+            props, bar = win._festive_props, win.statusBar()
+            assert props.isVisible() == bool(GROUND.get(pid)), f"{pid}: the status row props"
+            if props.isVisible():
+                assert bar.rect().contains(QtCore.QRect(props.mapTo(bar, QtCore.QPoint(0, 0)), props.size()))
+            assert win.top_bar.moon.isVisible() == (pid == "raya"), f"{pid}: the moon"
+            beads = [w for w in win.top_bar.findChildren(QtWidgets.QWidget) if w.property("festive") == "beads"]
+            assert any(b.isVisible() for b in beads) == (pid == "gawai"), f"{pid}: the beads"
+            if pid == "cny":
+                assert stage._dragon_t0 is not None and dragon.progress(c.time() - stage._dragon_t0) is not None, \
+                    "the dragon did not set off when Chinese New Year was picked"
+            renders = [0]
+            ren_win = win.plotter.ren_win
+            tag = ren_win.AddObserver("EndEvent", lambda *_: renders.__setitem__(0, renders[0] + 1))
+            try:
+                _settle(600)
+            finally:
+                ren_win.RemoveObserver(tag)
+            assert renders[0] == 0, f"{pid}: the 3D view rendered {renders[0]} times for the decorations"
+
+        # mirrored: the tool rail on the right, the 3D view moves; the stage follows it
+        win.apply_ui_theme(ap.preset("cny"))
+        try:
+            win.apply_ui_layout({"mirror": True})
+            _settle(300)
+            stage_in_free_space("cny")
+        finally:
+            win.apply_ui_layout({"mirror": was_mirrored})
+            _settle(200)
+
+        # Present: the top bar alone, nothing on the 3D view
+        win.enter_present()
+        _settle(400)
+        try:
+            stage = win._festive_stage
+            assert stage.band().height() == win.top_bar.height(), (stage.band(), win.top_bar.height())
+            assert not stage.geometry().intersects(view_rect()), "in Present the stage reaches the 3D view"
+            for kind, r in stage.items():
+                assert not r.translated(stage.pos()).intersects(view_rect()), f"in Present the {kind} is on the view"
+        finally:
+            win.leave_present()
+            _settle(300)
+
+        win.apply_ui_theme(ap.preset("light"))
+        _settle(150)
+        assert not c.running(), "the festive clock still runs on Light"
+        assert not win._festive_stage.isVisible() and not win._festive_props.isVisible()
+        assert not win.top_bar.moon.isVisible()
+        assert not any(w.isVisible() for w in win.top_bar.findChildren(QtWidgets.QWidget)
+                       if w.property("festive") == "beads")
+    finally:
+        if patched:
+            del c._active
+        win.apply_ui_theme(start)
+        win.new_scene()
+        _settle()
+
+
 def check_the_camera_and_keys_work_like_sketchup(win, files):
     """SketchUp's keys (and no key on two commands, where neither would work); the wheel zooming at the mouse with
     no limit, through a building and far out, in 3D and in a plan; the middle button orbiting about the point under
@@ -3288,6 +3412,7 @@ CHECKS = (
     check_a_file_geodatabase_goes_out_and_comes_back_in,
     check_khubaib_says_hi_in_a_new_design,
     check_khubaib_wears_the_theme,
+    check_festive_themes_dress_the_window,
     check_the_camera_and_keys_work_like_sketchup,
     check_designs_from_the_panel,
     check_the_paint_bucket_takes_the_map_photo,

@@ -1,6 +1,6 @@
 # PostTerra SketchMapper: Festive themes (Khubaib's outfits, decorations, the CNY dragon)
 
-Status: draft for the user's approval (12-07).
+Status: draft for the user's approval (12-07). Builder check done; its one open question answered by the user (§4).
 
 ## 1. Intent
 
@@ -53,8 +53,11 @@ the dragon animation like i draw in second images"*.
 - A decoration covers a button or field, or catches a click.
 - The 3D view redraws because something moves.
 - The app gets slow, or text gets hard to read.
-- Khubaib in costume ends up in a saved design or an export sent to a client. *(my call: the outfit is a seasonal
+- Khubaib in costume ends up in a saved design or a 3D file (GLB, KMZ, SKP, ...). *(my call: the outfit is a seasonal
   screen touch)*
+- **Pictures show the screen.** Decided by the user, 12-07: Present mode (F5) and saved pictures (*Save picture*,
+  *Save screenshot…*) show exactly what is on screen, the outfit, decorations and dragon included. Nothing undresses
+  him for a picture; to leave the costume out, the user switches to Light first.
 
 ## 5. The presets
 
@@ -79,6 +82,10 @@ Colours are sampled from the sheet *(my calls; the builder may nudge them for re
 
 **The stage** is the top band: the top bar plus the view tab row under it. Between *Scenes +* and *Fit* that row is
 empty window backdrop, above the 3D view. That is where the user drew the dragon.
+
+**In Present mode** (F5) the tab row and the status row are hidden. The top-bar decorations stay, the status-row props
+go with their row, and the dragon's band is the top bar alone (its wave squeezed to that height). *(my call, following
+the user's "pictures show the screen")*
 
 **Small ground props** sit at the right end of the status row at the bottom of the window. *(my call: the only free
 space at the bottom; the command bar and its buttons stay clear)*
@@ -134,18 +141,23 @@ space at the bottom; the command bar and its buttons stay clear)*
 - **Resolution:** each figure on the sheet is about 265 px tall, against 1,140 px for the everyday drawing.
   - They are enlarged with a smooth filter before cutting, so edges stay clean. They will still look softer than the
     everyday drawing up close.
-  - Full-size pictures from the user later replace them by being dropped into `figures/` under the same names.
+  - A sharper picture can later replace one by being dropped into `figures/` under the same name.
 - **Scale:**
   - All five on the sheet share one scale and one ground line.
   - 1.77 m is the man, from the top of his hair to his soles, measured on a figure without headwear (Halloween).
   - The Santa hat, songkok and headdress therefore stand above 1.77 m, as they should.
+  - Each outfit's full height (soles to the top of whatever he wears) is measured once from the sheet and kept in a
+    small table beside the pictures, `figures/khubaib_outfits.json`. The cut-out is scaled so its full height matches.
+    *(my call: nothing in a lone picture says where his hair ends under a hat)*
+  - So a sharper copy of the same drawing drops in with no change. A different drawing (another hat, pose or prop
+    size) needs its one number changed; the README says how.
   - His feet stay at the spot he stands on.
 - **Display only:**
   - The active theme decides which outfit every Khubaib in the open design shows. Changing the theme re-dresses them
     all at once.
   - Not an Undo step, and the design is not marked changed.
-  - The design's own data, saved files, exports and copies keep his everyday polo. Only the 3D view's drawing of a
-    figure (source `figure:khubaib`) uses the outfit. `Project.model_objects` also feeds exports, so the swap belongs
+  - The design's own data, saved files, 3D exports and copies keep his everyday polo. Only the 3D view's drawing of a
+    figure (source `figure:khubaib`) uses the outfit, so pictures of the view show it (§4). `Project.model_objects` also feeds exports, so the swap belongs
     in the view's drawing, not there.
 - **His speech bubble** points just above the top of the costume.
 - **His greeting** names the festival. *(my call)*
@@ -189,8 +201,8 @@ space at the bottom; the command bar and its buttons stay clear)*
 - **Unit tests:**
   - every festive preset loads, is readable, and round-trips through `.pttheme`;
   - old theme files still load;
-  - each outfit cut-out is one piece with his feet at x = 0 on the ground, the man 1.77 m tall, and no ground shadow
-    or props beside him;
+  - each outfit cut-out is one piece with his feet at x = 0 on the ground, its full height as in
+    `khubaib_outfits.json` (the Halloween man 1.77 m), and no ground shadow or props beside him;
   - the dragon's path stays inside the band;
   - no decoration overlaps a control or the 3D view at three window sizes;
   - dressing is display only: saving keeps the everyday polo, and a theme change adds no Undo step.

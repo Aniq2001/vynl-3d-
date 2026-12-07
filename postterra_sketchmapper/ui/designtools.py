@@ -4,7 +4,8 @@ A tile click starts it; the next click puts the design where it goes, with a cya
 ready buildings, stairs, lifts, pillars and outdoor things on the ground or a floor (at the panel's Turn), doors
 and windows pushed into the clicked wall, balconies hung on it, roofs and wall designs on the clicked building.
 Ctrl+click keeps the tool for another; Esc cancels. Every placement is one undo step. Models come with real
-textures (timber, glass, metal ...) unless the panel's Real textures is off.
+textures (timber, glass, metal ...) unless the panel's Real textures is off. A community design preset (the
+"preset" mode of ui/communitytools.py) is placed the same way, with its own sizes, look and paint.
 
 The Paint Bucket paints the clicked part of a model (a door's leaf, its frame, a window's glass, a balcony's slab)
 with the material's real picture; Shift+click paints that part on every copy of the same design
@@ -60,9 +61,27 @@ class DesignTools:
 
     def _design(self):
         key = getattr(self, "_design_key", None)
-        return ds.design(key) if self.click_mode == "design" and key in ds.BY_KEY else None
+        return ds.design(key) if self.click_mode in ("design", "preset") and key in ds.BY_KEY else None
+
+    def _design_preset_state(self):
+        """(key, values, textured, variant, notes) of the community design preset being placed, or None."""
+        return getattr(self, "_preset_design", None) if self.click_mode == "preset" else None
+
+    def _design_variant(self):
+        st = self._design_preset_state()
+        return st[3] if st is not None else None
+
+    def _design_name(self, d, lower: bool = False) -> str:
+        """What to call the design in hints: a preset's own name as its author wrote it, else the design's."""
+        v = self._design_variant()
+        if v is not None and v.name:
+            return v.name
+        return d.name.lower() if lower else d.name
 
     def _design_values(self) -> dict:
+        st = self._design_preset_state()
+        if st is not None:
+            return dict(st[1])
         panel = getattr(self, "designs_panel", None)
         d = self._design()
         if panel is None or d is None or panel.key != d.key:
@@ -70,10 +89,15 @@ class DesignTools:
         return panel.values()
 
     def _design_textured(self) -> bool:
+        st = self._design_preset_state()
+        if st is not None:
+            return bool(st[2])
         panel = getattr(self, "designs_panel", None)
         return panel.real_textures() if panel is not None else True
 
     def _design_turn(self) -> float:
+        if self._design_preset_state() is not None:
+            return 0.0
         panel = getattr(self, "designs_panel", None)
         return panel.turn_deg() if panel is not None and self._design() is not None and panel.key == self._design_key \
             else 0.0
@@ -83,7 +107,7 @@ class DesignTools:
         if d is None:
             return
         v = self._design_values()
-        name = d.name.lower()
+        name = self._design_name(d, lower=True)
         if d.place in ("ground", "site"):
             size = _size_text(d, v)
             turn = self._design_turn()
@@ -210,14 +234,15 @@ class DesignTools:
                 if p is None:
                     self._hint(f"Click the ground or a floor for the {d.name.lower()}")
                     return False
-                return self.place_design(d.key, position=p, values=v, turn_deg=self._design_turn(), keep=ctrl)
+                return self.place_design(d.key, position=p, values=v, turn_deg=self._design_turn(), keep=ctrl,
+                                         variant=self._design_variant())
             if d.place in ("wall", "facade"):
                 fd = self._face_under(x, y)
                 if fd is None:
                     self._hint(f"Click a wall of a building for the {d.name.lower()}")
                     return False
                 return self.place_design(d.key, bid=fd["bid"], point=fd["pos"], normal=fd["normal"], values=v,
-                                         keep=ctrl)
+                                         keep=ctrl, variant=self._design_variant())
             hit = self._model_hit(x, y)
             if hit is None or hit.get("bid") is None or prj.building(hit["bid"]) is None:
                 self._hint("Click a building" + (" for the roof" if d.place == "roof" else " for its walls"))
@@ -228,13 +253,15 @@ class DesignTools:
             return False
 
     def place_design(self, key, position=None, bid=None, point=None, normal=None, values=None, turn_deg=0.0,
-                     keep=False, textured=None) -> bool:
+                     keep=False, textured=None, variant=None) -> bool:
         """Put design *key* in the model (one undo step): at *position* (a model, or a whole ready building), on
         building *bid*'s wall at *point* facing *normal* (a door or window pushed in, a balcony hung on it), or on
         building *bid* (a roof, a wall design). *keep*: stay in the tool for another; otherwise back to Select with
-        the new thing selected. *textured*: real textures or plain colours (None: as the panel says). Raises
-        ValueError when it can't go there."""
+        the new thing selected. *textured*: real textures or plain colours (None: as the panel says). *variant*: a
+        community preset's look (designs.DesignVariant: its paint, its own component). Raises ValueError when it
+        can't go there."""
         d = ds.design(key)
+        name = variant.name if variant is not None and variant.name else d.name
         prj = self.project
         tx = self._design_textured() if textured is None else bool(textured)
         if bid is not None and int(bid) in prj.locked_items()[0]:
@@ -246,15 +273,15 @@ class DesignTools:
             done = (f"{d.name} built (building #{b.id}): click its faces to change it, ☰ Tools › Designs for more"
                     + (f" · {len(skipped)} openings didn't fit" if skipped else ""))
         elif d.place == "facade":
-            group, _model = ds.place_on_wall(prj, key, bid, point, normal, values, textured=tx)
-            done = f"{d.name} hung on the wall of building #{bid}"
+            group, _model = ds.place_on_wall(prj, key, bid, point, normal, values, textured=tx, variant=variant)
+            done = f"{name} hung on the wall of building #{bid}"
         elif d.place == "ground":
-            group, _model = ds.place_model(prj, key, position, values, turn_deg, textured=tx)
-            done = f"{d.name} placed"
+            group, _model = ds.place_model(prj, key, position, values, turn_deg, textured=tx, variant=variant)
+            done = f"{name} placed"
         elif d.place == "wall":
-            b, group, _model = ds.place_in_wall(prj, key, bid, point, normal, values, textured=tx)
+            b, group, _model = ds.place_in_wall(prj, key, bid, point, normal, values, textured=tx, variant=variant)
             v = d.values(values)
-            done = f"{d.name} pushed {v['depth']:g} m into the wall of building #{b.id}"
+            done = f"{name} pushed {v['depth']:g} m into the wall of building #{b.id}"
         elif d.place == "roof":
             b = ds.apply_roof(prj, key, bid, values)
             done = f"Building #{b.id} has a {d.name.lower()} now"

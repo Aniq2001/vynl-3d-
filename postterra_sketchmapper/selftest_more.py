@@ -2899,6 +2899,153 @@ def check_follow_me_3d_text_walk_protractor_and_rotated_rectangle(win, files):
     win.reset_view()
     _settle()
 
+def check_sandbox_terrain_scale_grips_and_tape_resize(win, files):
+    """Sandbox: From Scratch with a typed grid spacing and two clicks, Smoove by dragging up and then a typed exact
+    height (one undo takes it back), Stamp levelling the ground under a building, Drape sitting a floating building
+    on a hill, From Contours through two outlines at their heights; the Sandbox menu and commands. Scale: pressed
+    near a corner it holds the opposite corner still, with Ctrl the middle. Measure: after a measurement, a typed
+    length resizes the whole model (when the question is answered yes)."""
+    from shapely.geometry import box
+
+    from . import sandbox as sb
+    from .ui.sandbox_tools import is_terrain
+
+    if win.is_presenting:
+        win.leave_present()
+    win.new_scene()
+    win.set_view_count(1)
+    prj = win.project
+    a = prj.add_building(box(0, 0, 6, 6), 4.0, base_z=0.0)
+    win._after_model_change(select=[])
+    win.set_mode("select")
+    win.standard_view("Iso")
+    _settle()
+    win.snap.setCurrentIndex(win.snap.findData(0.5))
+
+    def px(p):
+        return _world_px(win, p)
+
+    def click(p, **keys):
+        _vtk_mouse(win, "left", px(p), **keys)
+
+    tools_menu = next(act.menu() for act in win.main_menu.actions() if act.menu() is not None
+                      and act.menu().title().replace("&", "") == "Tools")
+    assert any(act.menu() is win.sandbox_menu for act in tools_menu.actions()), "Tools has no Sandbox menu"
+    names = [act.text() for act in win.sandbox_menu.actions() if not act.isSeparator()]
+    assert names == ["From Scratch", "From Contours", "Smoove", "Stamp", "Drape (sit on the terrain)"], names
+    for word, mode in (("terrain", "sbscratch"), ("sm", "smoove"), ("stp", "stamp")):
+        win.run_command(word)
+        _settle(20)
+        assert win.click_mode == mode, f"typing {word} gave {win.click_mode}"
+
+    # From Scratch: spacing 1, two corners round the building
+    win.set_mode("sbscratch")
+    win._cmd_submit("1")
+    assert win.sb_spacing == 1.0
+    click((-4, -4, 0))
+    click((10, 10, 0))
+    ts = win.terrains()
+    assert len(ts) == 1 and is_terrain(ts[0]) and ts[0].layer == "Ground", "From Scratch made no terrain"
+    t = ts[0]
+    lo, hi = t.bounds()
+    assert np.allclose(lo, [-4, -4, 0], atol=1e-6) and np.allclose(hi, [10, 10, 0], atol=1e-6), f"terrain {lo}..{hi}"
+    assert sum(len(p.faces) for p in t.parts) == 14 * 14 * 2
+
+    def height(xy):
+        V, F = win._model_mesh(prj.model(t.id))
+        return sb.terrain_height(V, F, xy)
+
+    # Smoove: radius 3, a drag up, then exactly 2.5 m; one undo flattens it again
+    win.set_mode("smoove")
+    win._cmd_submit("3")
+    assert win.sb_radius == 3.0
+    start = px((-2, 7, 0))
+    _vtk_mouse(win, "left", start, start + (0, 60))
+    assert height((-2, 7)) > 0.3, f"a drag up raised the ground to {height((-2, 7)):.2f} m"
+    assert abs(height((2, 7))) < 1e-6, "Smoove reached past its radius"
+    win._cmd_submit("2.5")
+    assert abs(height((-2, 7)) - 2.5) < 1e-6 and abs(height((-0.5, 7)) - 1.25) < 1e-6, \
+        f"a typed 2.5 gave {height((-2, 7)):.3f} m"
+    win.undo()
+    assert abs(height((-2, 7))) < 1e-6, "one undo did not flatten the Smoove"
+    win._cmd_submit("r4")
+    assert win.sb_radius == 4.0
+
+    # Stamp: a hill under the building, then the ground under it is level at its foot
+    prj.checkpoint()
+    win.smoove_at(t.id, (3, 3), 2.0, radius=6.0)
+    win._after_model_change()
+    assert height((3, 3)) > 1.9
+    win.set_mode("stamp")
+    win._cmd_submit("2")
+    click((3, 3, 4))
+    for p in [(0.5, 0.5), (3, 3), (5.5, 5.5)]:
+        assert abs(height(p)) < 1e-6, f"Stamp left the ground at {height(p):.2f} m under the building at {p}"
+    assert height((3, 8.2)) > 0.05, "Stamp flattened the hill past its offset"  # 2.2 m out, on the hill
+
+    # Drape: a building floating over the hill sits down on it
+    prj.checkpoint()
+    win.smoove_at(t.id, (8, 2), 1.5, radius=3.0)
+    win._after_model_change()
+    c = prj.add_building(box(7, 1, 9, 3), 3.0, base_z=5.0)
+    win._after_model_change(select=[c.id])
+    V, F = win._model_mesh(prj.model(t.id))
+    want = sb.lowest_under(V, F, prj.building(c.id).polygon)
+    assert win.drape_selection([c.id], []) == 1
+    assert abs(prj.building(c.id).base_z - want) < 1e-6 and 0.5 < want < 1.5, \
+        f"Drape put the foot at {prj.building(c.id).base_z:.2f} m, the ground is {want:.2f} m"
+    prj.remove_buildings([c.id])
+    win._after_model_change(select=[])
+
+    # From Contours: two outlines at 0 m and 3 m
+    r1 = prj.add_building(box(30, 0, 50, 20), 0.5, base_z=0.0)
+    r2 = prj.add_building(box(36, 6, 44, 14), 0.5, base_z=3.0)
+    win._after_model_change(select=[])
+    tc = win.terrain_from_contours([r1.id, r2.id])
+    assert tc is not None and is_terrain(tc)
+    V, F = win._model_mesh(tc)
+    assert abs(sb.terrain_height(V, F, (40, 10)) - 3.0) < 1e-6 and 0.0 < sb.terrain_height(V, F, (33, 10)) < 3.0
+    prj.remove_models([tc.id])
+    prj.remove_buildings([r1.id, r2.id])
+    win._after_model_change(select=[])
+
+    # Scale: near a corner the opposite corner holds still; with Ctrl the middle
+    win._set_selection({a.id}, set())
+    win.set_mode("scalebld")
+    _vtk_mouse(win, "left", px((5.6, 5.6, 4)), px((8.4, 8.4, 4)))
+    x0, y0, x1, y1 = prj.building(a.id).polygon.bounds
+    assert np.allclose((x0, y0), (0, 0), atol=1e-6) and abs(x1 - 9.0) < 0.31, \
+        f"a corner drag scaled to {(x0, y0, x1, y1)} (the opposite corner should stay at 0,0)"
+    win.undo()
+    _vtk_mouse(win, "left", px((5.6, 5.6, 4)), px((8.4, 8.4, 4)), ctrl=1)
+    x0, y0, x1, y1 = prj.building(a.id).polygon.bounds
+    assert abs((x0 + x1) / 2 - 3) < 1e-6 and abs((y0 + y1) / 2 - 3) < 1e-6 and x1 - x0 > 9, \
+        f"Ctrl scaled to {(x0, y0, x1, y1)} (about the middle, 3,3)"
+    win.undo()
+    assert prj.building(a.id).polygon.bounds == (0.0, 0.0, 6.0, 6.0)
+
+    # Measure, then type the real length: the whole model is resized (yes), or left (no)
+    win.set_mode("tape")
+    win._tape_at(np.array([0.0, 0.0, 0.0]))
+    win._tape_at(np.array([6.0, 0.0, 0.0]))
+    win.auto_answer = False
+    win._cmd_submit("12")
+    assert prj.building(a.id).polygon.bounds == (0.0, 0.0, 6.0, 6.0), "a no resized the model"
+    win.auto_answer = True
+    win._cmd_submit("12")
+    b = prj.building(a.id)
+    assert np.allclose(b.polygon.bounds, (0, 0, 12, 12), atol=1e-6) and abs(b.height - 8.0) < 1e-6, \
+        f"resizing 6 m to 12 m gave {b.polygon.bounds}, {b.height:.2f} m high"
+    lo, hi = prj.model(t.id).bounds()
+    assert np.allclose(lo[:2], (-8, -8), atol=1e-6), f"the terrain was not resized with it: {lo}"
+    win.undo()
+    assert prj.building(a.id).polygon.bounds == (0.0, 0.0, 6.0, 6.0), "one undo did not take the resize back"
+    win.auto_answer = None
+
+    win.set_mode("select")
+    win.reset_view()
+    _settle()
+
 
 CHECKS = (
     check_sticker_edits_redraw_the_plan_chip_and_wall_bar,
@@ -2929,6 +3076,7 @@ CHECKS = (
     check_sketchup_ways_from_the_tutorials,
     check_sketchup_repeats_paint_keys_and_guides,
     check_follow_me_3d_text_walk_protractor_and_rotated_rectangle,
+    check_sandbox_terrain_scale_grips_and_tape_resize,
     check_lines_on_walls_push_in_and_out,
     check_high_contrast_is_solid_and_saved,
     check_sounds_are_off_until_switched_on,

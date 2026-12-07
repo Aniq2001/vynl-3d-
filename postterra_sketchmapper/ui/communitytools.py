@@ -229,9 +229,18 @@ class CommunityTools:
         prj = self.project
         at = np.asarray(position if position is not None else point, float)
         n = np.asarray(normal if normal is not None else (0.0, 0.0, 1.0), float)
-        name = pu.add_definitions(prj, preset)
-        matrix, axis = prj.glue_matrix(name, at, n)
-        g = prj.place_component(name, matrix, parent=getattr(self, "edit_context", None), glue_axis=axis)
+        before, undo, redo = prj._state(), len(prj._undo), list(prj._redo)
+        try:
+            name = pu.add_definitions(prj, preset)
+            matrix, axis = prj.glue_matrix(name, at, n)
+            g = prj.place_component(name, matrix, parent=getattr(self, "edit_context", None), glue_axis=axis)
+        except Exception as e:  # put the model back as it was: no half-placed copy, no unused components
+            prj._restore(before)
+            del prj._undo[undo:]
+            prj._redo[:] = redo
+            if isinstance(e, ValueError):
+                raise
+            raise ValueError(f"{preset.name} could not be placed: the preset is damaged ({type(e).__name__}).") from e
         if not keep:
             self.set_mode("select")
             self._preset = None

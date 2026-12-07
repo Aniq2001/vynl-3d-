@@ -56,6 +56,7 @@ jobs:
           git fetch --quiet --depth=1 origin "+refs/pull/$PR/head:refs/remotes/pr/head"
           mkdir -p submissions
           git show "pr/head:submissions/$ID.json" > "submissions/$ID.json"
+          git show "pr/head:submissions/$ID.png" > "submissions/$ID.png" || rm -f "submissions/$ID.png"
 
       - name: Check the preset and comment
         env:
@@ -66,7 +67,7 @@ jobs:
           ID: ${{ steps.files.outputs.id }}
         run: |
           set +e
-          python tools/community_jobs.py check "submissions/$ID.json" --out comment.md
+          python tools/community_jobs.py check "submissions/$ID.json" --out comment.md --save "review/$ID.ptpreset"
           status=$?
           set -e
           if [ ! -s comment.md ]; then
@@ -75,3 +76,12 @@ jobs:
           fi
           gh pr comment "$PR" --repo "$GITHUB_REPOSITORY" --body-file comment.md
           exit $status
+
+      - name: Keep the file for the owner to open before merging
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: preset-${{ steps.files.outputs.id }}
+          path: review/
+          if-no-files-found: ignore
+          retention-days: 14

@@ -61,6 +61,7 @@ def _submission(folder, pid, data):
     path = Path(folder) / "submissions" / f"{pid}.json"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(sub))
+    path.with_suffix(".png").write_bytes(zipfile.ZipFile(io.BytesIO(data)).read("thumb.png"))  # as the app sends it
     return path
 
 
@@ -174,3 +175,40 @@ def test_cli_fetch_only_from_the_relay(jobs):
         fetch(RELAY + "/pending/../../secrets")
     with pytest.raises(ValueError):
         jobs.relay_fetcher("", "jobs-secret")
+
+
+def test_relay_build_files_are_never_committed():
+    """SETUP step 5 runs npm install / wrangler in community_service/relay inside this auto-synced checkout: the
+    dependency tree, wrangler's state and a local secrets file must be ignored by git, or the auto-sync pushes them."""
+    import subprocess
+
+    root = Path(__file__).resolve().parents[1]
+    for rel in ("community_service/relay/node_modules/wrangler/package.json", "community_service/relay/.wrangler/state",
+                "community_service/relay/.dev.vars"):
+        r = subprocess.run(["git", "check-ignore", "-q", rel], cwd=root)
+        assert r.returncode == 0, f"{rel} is not ignored"
+
+
+def test_check_fails_when_the_pull_requests_picture_is_not_the_presets_own(jobs, tmp_path):
+    """The owner approves on the picture in the pull request: it must be the preset's own thumb.png, the one the
+    Community tab will show (a pleasant picture in the request and another inside the file is refused)."""
+    data = _material()
+    path = _submission(tmp_path, "teak-4d5e6f", data)
+    other = io.BytesIO()
+    Image.new("RGB", (pr.THUMB, pr.THUMB), (200, 20, 20)).save(other, format="PNG")
+    path.with_suffix(".png").write_bytes(other.getvalue())
+    ok, comment = jobs.check(path, lambda url: data)
+    assert not ok and "picture" in comment
+    path.with_suffix(".png").unlink()
+    ok, comment = jobs.check(path, lambda url: data)
+    assert not ok and "picture" in comment
+
+
+def test_check_saves_the_file_for_the_owner_to_open(jobs, tmp_path):
+    """The check keeps the fetched file (uploaded as the check's artifact) so the owner can open it with Import
+    preset file before merging and see every texture in it, not only the tile picture."""
+    data = _material()
+    path = _submission(tmp_path, "teak-7a8b9c", data)
+    keep = tmp_path / "review" / "teak-7a8b9c.ptpreset"
+    ok, comment = jobs.check(path, lambda url: data, save=keep)
+    assert ok and keep.read_bytes() == data and "Import preset file" in comment

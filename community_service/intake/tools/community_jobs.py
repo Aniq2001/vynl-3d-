@@ -80,6 +80,11 @@ def _load(submission_json, fetch_file):
     for key in ("name", "kind", "category", "author"):
         if str(sub.get(key, "")) != str(preset.meta.get(key, "")):
             raise CheckFailed(f"preset.json and the submission differ in {key}")
+    picture = Path(submission_json).with_suffix(".png")  # what the owner looks at in the pull request
+    if not picture.is_file() or hashlib.sha256(picture.read_bytes()).digest() != hashlib.sha256(
+            preset.files["thumb.png"]).digest():
+        raise CheckFailed("the picture in the pull request is not the preset's own picture (thumb.png), "
+                          "the one the Community tab would show")
     return sub, data, preset, warnings
 
 
@@ -102,12 +107,16 @@ def _what(preset) -> str:
     return f"theme ({m['theme'].get('base')} base)"
 
 
-def check(submission_json, fetch_file) -> tuple[bool, str]:
-    """(passed, a Markdown comment for the pull request)."""
+def check(submission_json, fetch_file, save=None) -> tuple[bool, str]:
+    """(passed, a Markdown comment for the pull request). *save*: where to keep the checked file for the owner to
+    open (the workflow uploads it as the check's artifact)."""
     try:
         sub, data, preset, warnings = _load(submission_json, fetch_file)
     except (presets.PresetError, CheckFailed, ValueError, KeyError, OSError) as e:
         return False, f"**Check failed**: {e}\n\nClose this pull request (reject), or ask the sender for a new file."
+    if save:
+        Path(save).parent.mkdir(parents=True, exist_ok=True)
+        Path(save).write_bytes(data)
     m = preset.meta
     rows = [("Name", m["name"]), ("Kind", preset.kind), ("Category", m["category"]),
             ("Author", m.get("author") or "(no name)"), ("Size", f"{len(data) / 1024:.1f} KB"),
@@ -120,7 +129,10 @@ def check(submission_json, fetch_file) -> tuple[bool, str]:
         lines += ["", "> " + m["description"].replace("\n", "\n> ")]
     if warnings:
         lines += ["", "Warnings:"] + [f"- {w}" for w in warnings]
-    lines += ["", "Look at the picture and the text: **merge** to publish it (CC0), **close** to reject it."]
+    lines += ["", "Before merging, open the file itself: this run's **Artifacts** (Actions > this check) hold "
+              f"`{sub['id']}{presets.SUFFIX}`. Open it in SketchMapper with **File > Import preset file...** and look "
+              "at every texture and part, not only the picture.",
+              "", "**Merge** to publish it (CC0), **close** to reject it."]
     return True, "\n".join(lines)
 
 
@@ -187,6 +199,7 @@ def main(argv=None) -> int:
     c = sub.add_parser("check")
     c.add_argument("submission")
     c.add_argument("--out")
+    c.add_argument("--save", help="keep the checked file here, for the owner to open")
     u = sub.add_parser("publish")
     u.add_argument("submission")
     u.add_argument("--public", required=True)
@@ -199,7 +212,7 @@ def main(argv=None) -> int:
     if args.job in ("check", "publish"):
         fetch = relay_fetcher(os.environ.get("RELAY_URL", ""), os.environ.get("JOBS_SECRET", ""))
     if args.job == "check":
-        ok, comment = check(args.submission, fetch)
+        ok, comment = check(args.submission, fetch, save=args.save)
         if args.out:
             Path(args.out).write_text(comment + "\n", encoding="utf-8")
         else:

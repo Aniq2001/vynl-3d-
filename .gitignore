@@ -36,3 +36,7 @@ GITHUB-SYNC-PAUSED.txt
 
 # Rust build output (tools/build_rust.py copies the module to postterra_sketchmapper/_core.pyd)
 rust/target/
+# the community relay (community_service/SETUP.md): npm/wrangler files and local secrets
+community_service/relay/node_modules/
+community_service/relay/.wrangler/
+community_service/relay/.dev.vars

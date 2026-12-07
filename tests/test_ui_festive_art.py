@@ -55,4 +55,4 @@ def test_colours_follow_the_sheet(qapp):
 
 
 def test_halloween_has_a_hanging_jack_o_lantern(qapp):
-    assert "jack_lantern" in art.KINDS and "jack_lantern" in art.MOVING and art.SIZES["jack_lantern"] == (30, 46)
+    assert "jack_lantern" in art.KINDS and "jack_lantern" in art.MOVING and art.SIZES["jack_lantern"] == (40, 64)

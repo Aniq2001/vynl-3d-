@@ -17,7 +17,7 @@ from postterra_sketchmapper import osm
 from postterra_sketchmapper import preset_use as pu
 from postterra_sketchmapper import presets as pr
 from postterra_sketchmapper.loaders import MeshPart
-from postterra_sketchmapper.project import ModelObject, Project
+from postterra_sketchmapper.project import ModelObject, Project, _solid_of
 
 
 def _thumb() -> bytes:
@@ -70,17 +70,17 @@ def test_design_door_round_trip():
     key, values, textured, variant, notes = pu.design_variant(preset)
     assert (key, values["width"], values["height"], textured, notes) == ("door_panel", 0.9, 2.1, True, [])
     prj, bid = _block()
-    before = prj.building(bid).solid.volume()
+    before = _solid_of(prj.building(bid)).volume()
     n = len(prj._undo)
     _b, _g, m = ds.place_in_wall(prj, key, bid, (3.0, 0.0, 1.0), (0.0, -1.0, 0.0), values=values,
                                  textured=textured, variant=variant)
     opening = Polygon(ds.opening_outline("door_panel", 0.9, 2.1)).area * values["depth"]
-    assert before - prj.building(bid).solid.volume() == pytest.approx(opening, rel=1e-6)
+    assert before - _solid_of(prj.building(bid)).volume() == pytest.approx(opening, rel=1e-6)
     assert np.array_equal(np.asarray(m.parts[TIMBER].image)[..., :3], _stripes())
     assert dm.made_here(m.parts[0].image) is not None  # the frame keeps the app's own texture
     assert len(prj._undo) == n + 1
     assert prj.undo()
-    assert prj.building(bid).solid.volume() == pytest.approx(before) and not prj.models
+    assert _solid_of(prj.building(bid)).volume() == pytest.approx(before) and not prj.models
 
 
 def test_design_preset_leaves_existing_copies_alone():

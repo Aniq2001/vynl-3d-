@@ -170,6 +170,10 @@ class TopBar(QtWidgets.QWidget):
         self.star.setObjectName("XmasStar")
         self.star.setVisible(False)
         lay.addWidget(self.star)
+        self.moon = QtWidgets.QLabel()  # the Hari Raya theme's gold moon and star before the app's name
+        self.moon.setObjectName("RayaMoon")
+        self.moon.setVisible(False)
+        lay.addWidget(self.moon)
         lay.addWidget(app)
         lay.addWidget(self.file_label)
         lay.addStretch(1)
@@ -225,6 +229,15 @@ class TopBar(QtWidgets.QWidget):
 
     def set_star(self, on: bool) -> None:
         self.star.setVisible(bool(on))
+
+    def set_moon(self, on: bool) -> None:
+        """Show the Hari Raya moon and star (drawn for this screen's pixel density) or hide it."""
+        if on:
+            from . import festive_art
+
+            dpr = self.devicePixelRatioF() or 1.0
+            self.moon.setPixmap(QtGui.QPixmap.fromImage(festive_art.picture("moon_star", QtCore.QSize(30, 22), dpr)))
+        self.moon.setVisible(bool(on))
 
     def resizeEvent(self, e):
         super().resizeEvent(e)

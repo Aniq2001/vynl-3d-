@@ -415,6 +415,10 @@ class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, 
         p.end()
         super().paintEvent(e)
 
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        festive.relayout(self)  # the festive stage follows the top band (no event filters: see ui/festive.py)
+
     def __init__(self):
         super().__init__()
         self.setWindowTitle(APP_NAME)
@@ -663,6 +667,7 @@ class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, 
         ov.float_in(done=lambda: self.plotter.render() if self.is_presenting else None)  # re-read the glass
         self.top_bar.set_present(True)
         self.plotter.render()
+        festive.relayout(self)  # the festive stage: the top bar alone while presenting
 
     def leave_present(self):
         """Back to Design: the panels, the views and their kinds, the camera, the sun and the tool as they were."""
@@ -719,6 +724,7 @@ class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, 
         self.top_bar.set_present(False)
         self.render_plan()
         self.plotter.render()
+        festive.relayout(self)  # the festive stage: the top bar and the rows again
 
     def set_before(self, on):
         """Present's Before | After: Before shows the buildings in their plain colours without the stickers (an
@@ -1011,6 +1017,7 @@ class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, 
             self.set_rail_labels(bool(layout["tool_names"]))
         store.set_ui_layout(mirror=mirror, spacing=spacing, icons=icons)
         self._queue_place_panels()
+        festive.relayout(self)  # the 3D view may have moved: the festive stage follows it
 
     def open_theme_studio(self):
         """The Theme studio: make and keep own themes (one window; shown again if it is open)."""
@@ -2583,6 +2590,7 @@ class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, 
             if v.kind != kind:
                 v.kind, v.fitted = kind, False
         self.set_view_count(n)
+        festive.relayout(self)  # the 3D view changed size: the festive stage follows it
 
     def set_view_count(self, n):
         """Show 1, 2 or 3 views side by side."""

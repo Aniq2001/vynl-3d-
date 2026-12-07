@@ -11,7 +11,7 @@ import math
 import numpy as np
 import shapely
 from shapely import affinity
-from shapely.geometry import Polygon, box
+from shapely.geometry import LineString, Polygon, box
 
 from . import designs as ds
 from .solid import _polygons
@@ -229,6 +229,67 @@ def _spire_octagon(m, v):
     m.add(ds.BRASS, *ds.block(-arm, -bar, H - 0.015 * H - 2 * bar, arm, bar, H - 0.015 * H), piece="cross")
 
 
+# =========================================================================== the flying buttress
+COPING_SLOPE = math.radians(33)  # the arm's top, falling from the wall to the pier
+MAX_SAG = 0.12  # how far the arm's underside arches up, as a share of its length
+
+
+def _arc3(a, b, sag: float, n: int = 16) -> np.ndarray:
+    """(n, 2) points from *a* to *b* along a circular arc bowing up by *sag* x their distance (straight if 0)."""
+    a, b = np.asarray(a, float), np.asarray(b, float)
+    t = np.linspace(0.0, 1.0, n)[:, None]
+    if sag < 1e-6:
+        return a + t * (b - a)
+    ch = float(np.linalg.norm(b - a))
+    nrm = np.array([-(b - a)[1], (b - a)[0]]) / ch
+    nrm = nrm if nrm[1] > 0 else -nrm
+    s = sag * ch
+    r = (ch * ch / 4 + s * s) / (2 * s)  # the circle through a, b and the top of the bow
+    centre = (a + b) / 2 + nrm * (s - r)
+    a0, a1 = (math.atan2(*(q - centre)[::-1]) for q in (a, b))
+    sweep = (a1 - a0 + math.pi) % (2 * math.pi) - math.pi  # the short way round, over the top
+    ang = a0 + t[:, 0] * sweep
+    return centre + r * np.column_stack([np.cos(ang), np.sin(ang)])
+
+
+def arm_lines(values: dict) -> tuple:
+    """(coping, underside) of a flying buttress's arm in the model's (y, z), both from the wall end to the pier end.
+    The coping falls at 33 degrees (its pier end at least 0.4 of the height up); the underside is an arc that bows up
+    at most MAX_SAG of its length; the sag is lowered, then the arm's ends deepened, until the arm is nowhere thinner
+    than max(0.35, reach / 8)."""
+    L, H, wp = values["reach"], values["height"], values["pier"]
+    dp = 1.5 * wp
+    hp_top = max(H - L * math.tan(COPING_SLOPE), 0.4 * H)
+    coping = LineString([(dp + L, H), (dp, hp_top)])
+    thin = max(0.35, L / 8)
+    sag, hw, hp = MAX_SAG, min(1.0, 0.1 * H), min(1.6, 0.15 * H)
+    for _ in range(400):
+        under = LineString(_arc3((dp + L, H - hw), (dp, hp_top - hp), sag))
+        if coping.distance(under) >= thin:
+            break
+        if sag > 0:
+            sag = max(0.0, sag - 0.02)
+        else:
+            hw, hp = hw + 0.05, min(hp + 0.05, hp_top - 0.3)
+    return coping, under
+
+
+def _flying_buttress(m, v):
+    """A pier (at y 0 to 1.5 x its width) with a pinnacle, and an arm reaching *reach* on to the wall (at the
+    model's far end, +y) and meeting it *height* up."""
+    wp, t = v["pier"], v["width"]
+    dp = 1.5 * wp
+    coping, under = arm_lines(v)
+    arm = Polygon(list(coping.coords) + list(under.coords)[::-1])
+    for p in _polygons(arm.buffer(0)):
+        m.add(ds.STONE, *ds.side_profile(p, -t / 2, t / 2), piece="arm")
+    top = coping.coords[-1][1] + 0.4
+    m.add(ds.STONE, *ds.block(-wp / 2 - 0.1, -0.1, 0.0, wp / 2 + 0.1, dp + 0.1, 0.6), piece="plinth")
+    m.add(ds.STONE, *ds.block(-wp / 2, 0.0, 0.6, wp / 2, dp, top), piece="pier")
+    p = 0.65 * wp
+    _pinnacle_at(m, 0.0, dp / 2, top, p, 6.6 * p)
+
+
 def snap_to_tower(prj, key: str, hit) -> np.ndarray | None:
     """Where a spire goes when a tower's flat top is clicked: (x, y) the middle of its footprint, z the click's.
     None for any other design or click."""
@@ -268,10 +329,16 @@ DESIGNS = (
               "Gothic spire: an eight-sided spire with dormers and a cross; click a tower's flat top and it goes in "
               "the middle",
               (_P("diameter", "Across", 3.0, 1.0, 10.0), _P("height", "Height", 12.0, 3.0, 40.0, step=0.5))),
+    ds.Design("flying_buttress", "Pillars", "Flying buttress", "ground",
+              "Gothic flying buttress: a pier with a pinnacle and a half-arch reaching to the wall (turn it to face "
+              "the wall)",
+              (_P("reach", "Reach", 3.5, 2.0, 6.0), _P("height", "Height at the wall", 12.5, 4.0, 25.0, step=0.5),
+               _P("width", "Arm width", 0.5, 0.3, 1.0), _P("pier", "Pier width", 0.9, 0.6, 1.4))),
 )
 BUILDERS = {
     "window_lancet": _window_lancet, "window_twin_lancet": _window_twin_lancet, "window_rose": _window_rose,
     "door_pointed": _door_pointed, "pinnacle": _pinnacle, "spire_octagon": _spire_octagon,
+    "flying_buttress": _flying_buttress,
 }
 
 ds.DESIGNS = ds.DESIGNS + DESIGNS

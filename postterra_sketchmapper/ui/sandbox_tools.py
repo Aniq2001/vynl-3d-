@@ -238,7 +238,11 @@ class SandboxTools:
             return False
         self.project.checkpoint()
         base = [np.asarray(v, float) for _n, v, *_r in m.world_parts()]
-        self._sb_drag = {"mid": m.id, "centre": np.asarray(hit["pos"], float)[:2], "y0": y, "base": base,
+        centre = np.asarray(hit["pos"], float)[:2]
+        step = self._snap_step()
+        if step:  # snapping on: the middle of the hill on the grid
+            centre = np.round(centre / step) * step
+        self._sb_drag = {"mid": m.id, "centre": centre, "y0": y, "base": base,
                          "mpp": self._metres_per_pixel(hit["pos"]), "h": 0.0}
         return True
 

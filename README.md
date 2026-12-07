@@ -191,7 +191,7 @@ fold the left / right panels · **Ctrl+Space** command line.
   point (an arrow key holds its direction). Drawing snaps to guides, to where they cross walls and each other, and to
   guide points; Edit › Delete Guides removes them (guides are not saved in the file).
 
-### Follow Me, 3D Text, Walk and more SketchUp tools
+### Follow Me, 3D Text, Walk, Sandbox and more SketchUp tools
 
 * **Follow Me** (☰ Tools › Follow Me, or type `FM`): pick a profile, then click a building. A **cornice**, **eaves**,
   **gutter** or **parapet** runs all the way round its roof edge, a **plinth** round its foot, a **band** or **round
@@ -217,6 +217,18 @@ fold the left / right panels · **Ctrl+Space** command line.
   dashed guide line goes through the centre at that angle (15° steps while snapping is on); drawing snaps to it.
 * **Rotated Rectangle** (☰ Tools, or `ROTRECT`): click two corners for one side at any angle (or type its length, or
   `length,angle`), then click or type the width (on the side the mouse is): a building of the New height.
+* **Sandbox** (☰ Tools › Sandbox): **From Scratch** (`TERRAIN`): type the grid spacing (1 m to start), click two
+  corners on the ground (or type the size like `40,30` after the first): a level terrain of triangles, on the
+  Ground layer. **From Contours** (`CONTOURS`): select outlines at their heights (contour lines from a DXF, say) for
+  a terrain through them. **Smoove** (`SM`): press on a terrain and drag up for a hill or down for a hollow; type the
+  radius first (5 m to start, or `r8` any time) and a height afterwards to make it exact. **Stamp** (`STP`): click a
+  building standing on a terrain: the ground under it becomes a level pad at its foot, sloping smoothly to the old
+  ground within the offset (type it first, 2 m to start). **Drape** (`DP`): the selected buildings and models sit
+  down (or come up) onto the terrain under them.
+* **Scale grips**: with Scale, press near a corner of what is selected and the opposite corner stays still (as when
+  you drag SketchUp's corner grip); press elsewhere, or hold **Ctrl**, and it scales about the middle.
+* **Resize the model with the Tape**: measure something whose real length you know, then type that length (with
+  Measure still on): the app asks, then makes the whole model that much bigger or smaller (one Ctrl+Z undoes it).
 
 ## Command line (AutoCAD style)
 
@@ -246,6 +258,7 @@ and press Enter.
 | FOLLOWME / 3DTEXT | FM, FOLLOW / T3D | Follow Me (a profile round a building, a dome on a roof) / the 3D Text box |
 | WALK / LOOKAROUND / CAMERA | WK / LOOK, LK / POSCAM, PC | walk through the model / turn your head / stand where you click |
 | ANGLE / BOX | PROTRACTOR, PROT / ROTRECT, RR | a guide line at an angle (Protractor) / a rectangle at any angle |
+| TERRAIN / CONTOURS / SMOOVE / STAMP / DRAPE | FROMSCRATCH / FROMCONTOURS / SM / STP / DP | the Sandbox tools (terrain) |
 | SCENE / STYLE | SCN / STY | add, go to or step through scenes / pick a face style |
 | DISTANCE / AREA | DI / AA | measure between two points / inside clicked corners |
 | RECTANGLE / POLYGON / PUSHPULL / PAINT / STICKER | REC / POL / PP / B / ST | switch to that tool |

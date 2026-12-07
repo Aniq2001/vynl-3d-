@@ -112,6 +112,7 @@ class FestiveStage(QtWidgets.QWidget):
         self._lane: tuple[int, int, int, int] | None = None  # the bats' (x0, x1, y0, y1), stage coordinates
         self._last = QtGui.QRegion()
         self._queued = False
+        self._placed_for: list[QtCore.QRect] = []  # the controls (stage coordinates) the items were placed around
 
     # ------------------------------------------------------------------ geometry
     def _host_pos(self, w: QtWidgets.QWidget) -> QtCore.QPoint:
@@ -144,7 +145,7 @@ class FestiveStage(QtWidgets.QWidget):
         band = self.band()
         self.setGeometry(band)
         self.raise_()
-        controls = self._controls(band.topLeft())
+        controls = self._placed_for = self._controls(band.topLeft())
         top_bottom = self._host_pos(self._top).y() + self._top.height() - 1 - band.top()
         rows = self._rows_on()
         self._items = []
@@ -247,7 +248,9 @@ class FestiveStage(QtWidgets.QWidget):
             self.relayout()
 
     def paintEvent(self, e):
-        if self.band() != self.geometry():  # a bar changed size by itself
+        # a bar changed size by itself, or laid its controls out again later (they repaint under the stage, so it
+        # paints too): the band can stay put while the controls move
+        if self.band() != self.geometry() or self._controls(self.pos()) != self._placed_for:
             self.relayout_soon()
         p = QtGui.QPainter(self)
         try:

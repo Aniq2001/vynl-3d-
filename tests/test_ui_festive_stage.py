@@ -111,6 +111,30 @@ def test_the_stage_never_draws_over_khubaibs_speech_bubble(qapp):
     assert alpha[under.top():under.bottom() + 1, under.left():under.right() + 1].max() > 0  # gone: all of it again
 
 
+def test_items_follow_controls_that_move_inside_a_bar_that_stays_put(qapp):
+    """A bar can lay its controls out again a few passes after a change (the tool rail swapping sides), while the band
+    itself stays put: the stage places the items again for the controls as they end up."""
+    host, top, rows, view, stage = _window(qapp, 1800)
+    stage.show()
+    qapp.processEvents()
+    band = stage.band()
+    first = stage.items()[0][1].translated(stage.pos())
+    wide = QtWidgets.QPushButton("Wide")
+    wide.setFixedWidth(first.right() + 1)  # from the row's left edge to past the first lantern
+    rows[0].layout().insertWidget(0, wide)
+    timer = QtCore.QElapsedTimer()
+    timer.start()
+    while timer.elapsed() < 300:  # the bar's own queued layout and show, then the repaints
+        qapp.processEvents()
+        QtCore.QThread.msleep(10)
+    assert stage.band() == band
+    covered = QtCore.QRect(wide.mapTo(host, QtCore.QPoint(0, 0)), wide.size())
+    assert wide.isVisible() and covered.intersects(first)  # the button stands where the lantern hung
+    assert stage.items(), "no room left at all"
+    for _k, r in stage.items():
+        assert not r.translated(stage.pos()).intersects(covered), f"a lantern at {r} hangs on the moved controls"
+
+
 def test_no_free_space_no_lanterns(qapp):
     host, top, rows, view, stage = _window(qapp, 900)
     rows[0].layout().insertWidget(5, QtWidgets.QLineEdit(), 100)  # the row's middle is a field now

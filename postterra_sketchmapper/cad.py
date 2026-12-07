@@ -432,6 +432,7 @@ COMMANDS: tuple[CommandSpec, ...] = (
     _cmd("locate", "loc find where", "Find where the design is on the map: LOCATE alone guesses it from the model's "
                                      "and file's names (or shows where the file put it, with the street address); "
                                      "LOCATE and a building, road or place name finds that place.", "Find location"),
+    _cmd("compact", "cpt", "Make the model smaller to save and lighter to open, with its textures locked."),
     _cmd("help", "?", "List every command with its short forms."),
     _cmd("new", "", "Start a new, empty model (a box asks for its name)."),
     _cmd("open", "", "Open a saved project."),

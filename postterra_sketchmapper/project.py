@@ -410,6 +410,7 @@ class Project(GroupOps):
             "annotations": [dict(a, point=list(a["point"])) for a in self.annotations],
             "groups": [g.copy() for g in self.groups],
             "definitions": [replace(d) for d in self.definitions],
+            "compact": self.compact,
         }
 
     def _restore(self, s: dict):
@@ -425,6 +426,7 @@ class Project(GroupOps):
         self.annotations = [dict(a, point=list(a["point"])) for a in s.get("annotations", [])]
         self.groups = [g.copy() for g in s.get("groups", [])]
         self.definitions = [replace(d) for d in s.get("definitions", [])]
+        self.compact = s.get("compact")
 
     def checkpoint(self):
         """Remember the current state so the next change can be undone."""

@@ -3047,6 +3047,85 @@ def check_sandbox_terrain_scale_grips_and_tape_resize(win, files):
     _settle()
 
 
+def check_compact_models_keep_their_textures(win, files):
+    """Make the model compact: in the File menu under Save project, the box with the texture lock on, Compact this
+    model (fewer triangles, the texture untouched, one Ctrl+Z), a compact copy that is smaller and keeps every
+    texture pixel, the COMPACT command, and the hint after a heavy model comes in."""
+    import tempfile
+    from pathlib import Path
+
+    import pyvista as pv
+
+    from . import compact
+    from .compact import LEVELS, CompactOptions
+    from .loaders import MeshPart
+    from .project import ModelObject, Project
+    from .ui.compact import CompactDialog
+
+    file_menu = next(a.menu() for a in win.main_menu.actions() if a.menu() is not None
+                     and a.text().replace("&", "") == "File")
+    names = [a.text() for a in file_menu.actions()]
+    assert names.index("Make the model compact…") == names.index("Save project…") + 1, names
+
+    win.new_scene()
+    prj = win.project
+    s = pv.Sphere(radius=4, theta_resolution=150, phi_resolution=150).triangulate().clean()
+    V = np.asarray(s.points, float) + (0, 0, 4)
+    F = np.asarray(s.faces).reshape(-1, 4)[:, 1:]
+    UV = np.column_stack([np.arctan2(V[:, 1], V[:, 0]) / (2 * np.pi) + 0.5, V[:, 2] / 8])
+    yy, xx = np.mgrid[0:256, 0:512]
+    img = np.dstack([xx // 2, yy, (xx + yy) // 3]).astype(np.uint8)  # a picture that packs like a photo would
+    prj.models.append(ModelObject(id=prj._next_model_id(), name="Globe", matrix=np.eye(4),
+                                  parts=[MeshPart(vertices=V, faces=F, uv=UV, image=img, name="skin")]))
+    win._after_model_change()
+    before = compact.model_triangles(prj)
+
+    seen = {}
+
+    def strong_here(dlg):
+        assert isinstance(dlg, CompactDialog), type(dlg)
+        seen["locked"] = dlg.lock.isChecked() and not dlg.texture_size.isEnabled()
+        dlg.level.setCurrentIndex(list(LEVELS).index("strong"))
+        seen["keep"] = dlg.keep.value()
+        dlg.here_btn.click()
+
+    _accept_next_dialog(strong_here)
+    assert win.compact_dialog(), "Compact this model did nothing"
+    assert seen == {"locked": True, "keep": 25}, f"the box did not start with the textures locked: {seen}"
+    part = prj.models[0].parts[0]
+    assert compact.model_triangles(prj) <= 0.3 * before, "the model did not get fewer triangles"
+    assert part.image is img and part.uv is not None, "compacting touched the texture"
+    assert prj.compact == {"lock_textures": True, "texture_size": 2048}
+    assert "compact" in win.statusBar().currentMessage()
+    win.undo()
+    assert compact.model_triangles(prj) == before and prj.models[0].parts[0].vertices is V, "Ctrl+Z did not undo it"
+
+    tmp = Path(tempfile.mkdtemp(prefix="pt_compact_check_"))
+    full, small = tmp / "full.ptsm", tmp / "small.ptsm"
+    prj.save(full)
+    assert win.save_compact_copy_as(CompactOptions.level("medium"), str(small)) and small.exists()
+    assert small.stat().st_size < 0.7 * full.stat().st_size, (full.stat().st_size, small.stat().st_size)
+    back = Project.open(small).models[0].parts[0]
+    assert np.array_equal(back.image[..., :3], img), "the compact copy changed the texture"
+    assert len(back.faces) < len(F) and prj.models[0].parts[0].vertices is V, "the open model changed"
+
+    kinds = []
+    _accept_next_dialog(lambda dlg: kinds.append(type(dlg).__name__))
+    win.run_command("cpt")
+    assert kinds == ["CompactDialog"], kinds
+    assert compact.model_triangles(prj) == before, "closing the box changed the model"
+
+    old = compact.HEAVY_TRIS
+    compact.HEAVY_TRIS = 1000
+    try:
+        win._suggest_compact()
+        assert win.statusBar().currentMessage().startswith("Heavy model"), win.statusBar().currentMessage()
+    finally:
+        compact.HEAVY_TRIS = old
+    win.new_scene()
+    _settle()
+
+
 CHECKS = (
     check_sticker_edits_redraw_the_plan_chip_and_wall_bar,
     check_opening_a_file_forgets_the_chosen_wall,
@@ -3089,6 +3168,7 @@ CHECKS = (
     check_a_scene_layer_package_comes_in_at_its_place,
     check_one_export_window_writes_every_ticked_format,
     check_an_imported_model_explodes_into_parts_and_groups_again,
+    check_compact_models_keep_their_textures,
 )
 
 

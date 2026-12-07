@@ -48,6 +48,7 @@ from .ui.topbar import TopBar
 from .ui.viewbar import ViewBar
 from .ui.wallbar import WallBar
 from .ui.cadtools import CadTools, export_formats, model_exts, model_filter
+from .ui.compact import CompactTools
 from .ui.components import FADED_OPACITY, ComponentTools
 from .ui.tray import TrayPanels
 from .ui.maplayer import MAP_NAME, MapLayer
@@ -399,7 +400,7 @@ class TextStickerDialog(QtWidgets.QDialog):
 
 
 # =========================================================================== main window
-class MainWindow(ComponentTools, NavigationTools, SketchUpExtras, SketchUpTools, TrayPanels, SketchTools, CadTools, MapTools, MapLayer,
+class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, SketchUpTools, TrayPanels, SketchTools, CadTools, MapTools, MapLayer,
                  MapPaintTools, FaceTools, FacadeTools, KhubaibTools, DesignTools, QtWidgets.QMainWindow):
     def paintEvent(self, e):
         """The soft colour backdrop that the glass panels let through."""
@@ -532,6 +533,7 @@ class MainWindow(ComponentTools, NavigationTools, SketchUpExtras, SketchUpTools,
         self._init_sketchup_extras()  # Ctrl copies and arrays with Move / Rotate, and more of SketchUp's ways
         self._init_sketchup_tools()  # Follow Me, 3D Text, Walk / Look Around / Position Camera, Protractor ...
         self._init_tray()
+        self._init_compact()  # File › Make the model compact…
         self._init_panel_layout()
         self.apply_ui_theme(self._start_theme)
         self.apply_ui_layout(store.ui_layout())  # mirrored, card spacing, icon size (Theme studio › Layout)
@@ -5056,6 +5058,7 @@ class MainWindow(ComponentTools, NavigationTools, SketchUpExtras, SketchUpTools,
         self._sync_model_box()
         self._sync_enabled()
         self.reset_view()
+        self._suggest_compact()  # a heavy model: say how to make it lighter
         if prj.data is None and prj.source and Path(prj.source).suffix.lower() in MODEL_EXTS:
             self.statusBar().showMessage(f"Source file not found: {prj.source} (outlines and stickers kept)")
 
@@ -6116,7 +6119,7 @@ def selftest(screenshot: str) -> int:
           "Auto 3D model, face tools, menu panel, groups and components, panel tray, curves and shapes, "
           "facade from photos, GDB in and out, Khubaib says hi, camera and keys like SketchUp, designs, high contrast, "
           "sounds, architectural plan, compare, smooth orbit, FXAA edges, map under the design, stickers on a photo, "
-          "SLPK import, one Export window, explode a model)")  # plain text: the Windows console can't print every sign
+          "SLPK import, one Export window, explode a model, compact models)")  # plain text: the Windows console can't print every sign
     print(f"outputs in {tmp}")
     win.close()
     return 0

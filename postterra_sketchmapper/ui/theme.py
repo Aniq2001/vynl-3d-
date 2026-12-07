@@ -351,7 +351,7 @@ QScrollBar::handle:hover { background: $glass_line; }
 QScrollBar::add-line, QScrollBar::sub-line { width: 0; height: 0; }
 QScrollBar::add-page, QScrollBar::sub-page { background: transparent; }
 QLabel[muted="true"] { color: $muted; }
-QLabel#ThemeWarning { color: $text; background: rgba(232, 160, 40, 0.20); border: 1px solid rgba(232, 160, 40, 0.60); border-radius: 8px; padding: 6px 9px; }
+QLabel#ThemeWarning { color: #3b2a00; background: #ffd98a; border: 1px solid #e0a83a; border-radius: 8px; padding: 6px 9px; }
 QLabel[heading="true"] { font-size: 11pt; font-weight: 600; }
 #TopBar { background: transparent; }
 #TopBar QLabel#AppName { font-weight: 700; font-size: 10pt; }
@@ -460,7 +460,7 @@ def stylesheet(what) -> str:
     """The Qt stylesheet for a theme: *what* is an appearance.Theme, or "light"/"dark" for that base's preset. Its
     font and size go into every widget, its roundness scales every corner radius, and the few larger or smaller texts
     keep their size relative to the font size."""
-    from .appearance import palette_for, preset
+    from .appearance import clean_font, palette_for, preset
 
     if isinstance(what, str):
         t = contrast_theme() if _name(what) == "contrast" else preset(_name(what))
@@ -481,7 +481,7 @@ def stylesheet(what) -> str:
     icons = {"icon_down": control_icon("down", p["muted"]), "icon_up": control_icon("up", p["muted"]),
              "icon_check": control_icon("check", p["on_accent"]), "icon_close": control_icon("close", p["muted"]),
              "icon_float": control_icon("float", p["muted"])}
-    qss = Template(template).substitute(p, font_family=t.font_family.replace('"', ""),
+    qss = Template(template).substitute(p, font_family=clean_font(t.font_family) or "Segoe UI",
                                         font_size=_size_text(t.font_size, "pt"), **icons)
     if is_contrast(t):
         qss += _CONTRAST_QSS.substitute(p)

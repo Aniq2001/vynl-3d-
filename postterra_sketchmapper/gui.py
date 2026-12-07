@@ -60,6 +60,7 @@ from .ui.facetools import FaceTools
 from .ui.facadetools import FacadeTools
 from .ui.ornamenttools import OrnamentTools
 from .ui.designtools import DesignTools
+from .ui.communitytools import CommunityTools
 from .ui.khubaibtools import KhubaibTools, greets_new_designs
 from .ui.sketchtools import EDGE_STYLES, SketchTools
 from .ui.navigation import CAMERA_MODES, NavigationTools
@@ -86,14 +87,16 @@ _SCAN_GLOBS = " ".join(f"*{e}" for e in sorted(SCAN_EXTS))
 DRAWING_EXTS = {".dxf"}  # AutoCAD drawings: their closed outlines are imported as buildings
 EARTH_EXTS = {".kmz", ".kml"}  # Google Earth: models at their place, outlines as buildings, a pin as the place
 SLPK_EXTS = {".slpk"}  # ArcGIS scene layer packages: textured 3D models at their place
-_ALL_GLOBS = " ".join(["*.ptsm", "*.vynl", _SCAN_GLOBS, "*.dxf", "*.kmz", "*.kml", "*.slpk", "*.gdbtable", "gdb"]
+PRESET_EXTS = {".ptpreset"}  # community presets: a door, a building, a material or a theme someone shared
+_ALL_GLOBS = " ".join(["*.ptsm", "*.vynl", _SCAN_GLOBS, "*.dxf", "*.kmz", "*.kml", "*.slpk", "*.gdbtable", "gdb",
+                       "*.ptpreset"]
                       + [f"*{e}" for e in sorted(MODEL_EXTS)])
 # the Open dialog: projects, scans, drawings and 3D models (both imported into the scene)
 OPEN_FILTER = (f"Everything it opens ({_ALL_GLOBS});;PostTerra SketchMapper project (*.ptsm *.vynl);;"
                f"Scans: LAS, LAZ, BIN, XYZ, PTS ({_SCAN_GLOBS});;AutoCAD drawings (*.dxf);;"
                "Google Earth (*.kmz *.kml);;ArcGIS scene layer package (*.slpk);;"
                "Esri File Geodatabase: any file in the .gdb folder, or a .zip (*.gdbtable *.gdbtablx gdb *.zip);;"
-               + model_filter())
+               "SketchMapper preset (*.ptpreset);;" + model_filter())
 SCAN_FILTER = (f"Scans and meshes ({_SCAN_GLOBS} {' '.join(f'*{e}' for e in sorted(MODEL_EXTS))});;"
                f"Point clouds ({_SCAN_GLOBS});;Meshes ({' '.join(f'*{e}' for e in sorted(MODEL_EXTS))});;All files (*)")
 IMAGE_FILTER = "Images (*.png *.jpg *.jpeg *.bmp *.tif *.tiff *.webp *.gif)"
@@ -402,7 +405,8 @@ class TextStickerDialog(QtWidgets.QDialog):
 
 # =========================================================================== main window
 class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, SketchUpTools, TrayPanels, SketchTools, CadTools, MapTools, MapLayer,
-                 MapPaintTools, FaceTools, FacadeTools, OrnamentTools, KhubaibTools, DesignTools, QtWidgets.QMainWindow):
+                 MapPaintTools, FaceTools, FacadeTools, OrnamentTools, KhubaibTools, DesignTools, CommunityTools,
+                 QtWidgets.QMainWindow):
     def paintEvent(self, e):
         """The soft colour backdrop that the glass panels let through."""
         p = QtGui.QPainter(self)
@@ -1684,10 +1688,13 @@ class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, 
         m.addAction("Import Google Earth (KMZ, KML)…", lambda: self.import_kmz_dialog())
         m.addAction("Import File Geodatabase (GDB)…", lambda: self.import_gdb_dialog())
         m.addAction("Import ArcGIS scene layer package (SLPK)…", lambda: self.import_geo_dialog())
+        m.addAction("Import preset file… (a shared door, building, material or theme)",
+                    lambda: self.import_preset_dialog())
         self._map_actions()
         m.addAction(self.photo_act)  # Put an aerial photo under the design…
         m.addAction("Export…", lambda: self.export_dialog(), QtGui.QKeySequence("Ctrl+E"))
         m.addAction("Export 3D model…", lambda: self.export_model_dialog(), QtGui.QKeySequence("Ctrl+Alt+E"))
+        m.addAction("Export preset file… (the selection, to pass by hand)", lambda: self.export_preset_dialog())
         maps = m.addMenu("Export for maps")
         for ext, (text, _filt, _tip) in MAP_FORMATS.items():
             maps.addAction(text, lambda e=ext: self.export_map(e))
@@ -1808,6 +1815,13 @@ class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, 
         self.sounds_act.toggled.connect(self.sounds.set_enabled)
         m.addAction(self.sounds_act)
         m.addAction("Clear measurements", self.clear_measurements)
+        m = mb.addMenu("&Community")  # presets other users shared (ui/communitytools.py)
+        m.addAction("Browse shared presets (Designs › Community)", lambda: self.open_community())
+        m.addAction("Share to the community… (the selection)", lambda: self.share_selection())
+        m.addAction("My shared presets…", lambda: self.show_my_shared())
+        m.addSeparator()
+        m.addAction("Import preset file…", lambda: self.import_preset_dialog())
+        m.addAction("Export preset file…", lambda: self.export_preset_dialog())
         m = mb.addMenu("&Help")
         m.addAction("Quick guide", self.show_guide, QtGui.QKeySequence.HelpContents)
         search = m.addAction("Search commands…", lambda: self.top_bar.open_menu(force=True))
@@ -2110,9 +2124,12 @@ class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, 
             return self.import_kmz_dialog(path)
         if ext in SLPK_EXTS:
             return self.import_geo_file(path)
+        if ext in PRESET_EXTS:
+            return self.import_preset_file(path)
         return self.error(f"{APP_NAME} can't open {Path(path).name}. It opens projects (.ptsm), scans "
                           f"({', '.join(e[1:].upper() for e in sorted(SCAN_EXTS))}), AutoCAD drawings (DXF), "
-                          "Google Earth files (KMZ, KML), File Geodatabases (GDB), ArcGIS scene layer packages (SLPK) "
+                          "Google Earth files (KMZ, KML), File Geodatabases (GDB), ArcGIS scene layer packages (SLPK), "
+                          "community presets (.ptpreset) "
                           f"and 3D models ({', '.join(e[1:].upper() for e in sorted(MODEL_EXTS))}).")
 
     def open_scan(self, path=None):
@@ -3926,6 +3943,7 @@ class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, 
         self._cad_mouse_move(x, y)
         self._sketch_mouse_move(x, y)
         self._design_mouse_move(x, y)
+        self._preset_mouse_move(x, y)
         self._ornament_mouse_move(x, y)
         self._su_tools_move(x, y)
 
@@ -4095,6 +4113,8 @@ class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, 
             return self._su_tools_click(mode, x, y, ctrl)
         if mode == "design":  # a design from the Designs panel: the ground, a wall or a building
             return self._design_click(x, y, ctrl)
+        if mode == "preset":  # a community preset (ui/communitytools.py): as its design or component goes
+            return self._preset_click(x, y, ctrl)
         if mode == "ornament":  # a piece traced from a photo (ui/ornamenttools.py): a wall or the ground
             return self._ornament_click(x, y, ctrl)
         if mode == "line" and self._face_draw is None and (

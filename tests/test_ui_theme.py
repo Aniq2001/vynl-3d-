@@ -147,3 +147,13 @@ def test_high_contrast_is_the_theme_the_app_starts_with_after_it_was_chosen():
 
     ap.save_active(theme.contrast_theme())
     assert theme.is_contrast(ap.load_active())
+
+
+def test_the_readability_warning_band_reads_on_every_theme():
+    themes = [replace(ap.preset("light"), text=ap.preset("light").panel), ap.preset("christmas"),
+              replace(ap.preset("dark"), text=ap.preset("dark").panel)]
+    for t in themes:
+        rule = re.search(r"QLabel#ThemeWarning \{ color: (#[0-9a-fA-F]{6}); background: (#[0-9a-fA-F]{6});",
+                         theme.stylesheet(t))
+        assert rule, "the warning band has no solid colours of its own"
+        assert ap.contrast(rule.group(1), rule.group(2)) >= 4.5

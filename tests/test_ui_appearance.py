@@ -1,4 +1,5 @@
 """Themes: the presets, own themes on disk, shared .pttheme files and readability."""
+import json
 from dataclasses import replace
 import pytest
 from postterra_sketchmapper.ui import appearance as ap, theme
@@ -108,3 +109,42 @@ def test_load_active_falls_back_when_the_saved_theme_is_gone():
 def test_saved_preset_is_loaded():
     ap.save_active(ap.preset("christmas"))
     assert ap.load_active() == ap.preset("christmas")
+
+
+def _rgb_hex(colour):
+    c = theme.qcolor(colour)
+    return "#%02x%02x%02x" % (c.red(), c.green(), c.blue())
+
+
+def test_a_dark_panel_on_the_light_base_keeps_fields_and_glass_readable():
+    for t in (replace(ap.preset("christmas"), base="light"), replace(ap.preset("ocean"), base="dark")):
+        p = ap.palette_for(t)
+        for key in ("field", "glass", "glass_strong", "glass_hover"):
+            assert ap.contrast(t.text, _rgb_hex(p[key])) >= 4.5, (t.name, key, p[key])
+
+
+def test_solid_glass_is_not_see_through_anywhere():
+    for t in (replace(ap.preset("christmas"), glass_style="solid"), ap.preset("graphite")):
+        p = ap.palette_for(t)
+        assert all(theme.qcolor(p[k]).alpha() == 255 for k in ("glass", "glass_strong", "glass_hover")), t.name
+
+
+def test_a_theme_file_saved_with_a_bom_is_read(tmp_path):
+    t = replace(ap.preset("ocean"), name="Bom", builtin=False)
+    text = json.dumps(ap.to_json(t))
+    ap.themes_dir().mkdir(parents=True, exist_ok=True)
+    (ap.themes_dir() / "Bom.pttheme").write_bytes(b"\xef\xbb\xbf" + text.encode("utf-8"))
+    assert [x.name for x in ap.own_themes()] == ["Bom"]
+    shared = tmp_path / "shared.pttheme"
+    shared.write_bytes(b"\xef\xbb\xbf" + json.dumps(ap.to_json(replace(t, name="Shared"))).encode("utf-8"))
+    assert ap.import_theme(shared).name == "Shared"
+
+
+def test_font_names_from_files_are_cleaned():
+    data = ap.to_json(ap.preset("ocean"))
+    data["font_family"] = 'Seg\oe"; } {UI\n'
+    assert ap.from_json(data).font_family == "Segoe UI"
+    data["font_family"] = "\;{}"
+    assert ap.from_json(data).font_family == ap.preset("ocean").font_family
+    bad = replace(ap.preset("ocean"), font_family='A\B"; {x}')
+    assert 'font-family: "AB x";' in theme.stylesheet(bad)

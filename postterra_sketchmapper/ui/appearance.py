@@ -116,7 +116,9 @@ def palette_for(t: Theme) -> dict:
     """Every colour the UI uses, for *t*: its base's palette, with each family of colours worked out again only where
     the theme picked something different from that base (so the Light and Dark presets give exactly the old ones)."""
     base = PALETTES[t.base]
-    light = t.base == "light"
+    # how far colours move (lighter fields, darker hover ...) follows the panel itself, not the base: a dark panel on
+    # the light base (a hand-edited file) still gets dark fields under its light text
+    light = _luminance(t.panel) >= 0.18
     p = dict(base)
     p["blobs"] = tuple(t.blobs)
     p["text"], p["muted"], p["backdrop"] = t.text, t.muted, t.backdrop
@@ -144,6 +146,10 @@ def palette_for(t: Theme) -> dict:
         for key in ("glass", "glass_strong", "glass_hover"):
             c = qcolor(p[key])
             p[key] = _rgba((c.red(), c.green(), c.blue()), c.alphaF() + k * (0.96 - c.alphaF()))
+    if t.glass_style == "solid":  # Solid: nothing is see-through, the bars and rails too (the painters do the cards)
+        for key in ("glass", "glass_strong", "glass_hover"):
+            c = qcolor(p[key])
+            p[key] = _rgba((c.red(), c.green(), c.blue()), 1.0)
     return p
 
 
@@ -186,6 +192,14 @@ _COLOURS = ("accent", "highlight", "text", "muted", "panel", "backdrop")
 _FLAGS = ("snow", "lights", "snow_caps", "star")
 
 
+def clean_font(name: str) -> str:
+    """A font family name safe inside the Qt stylesheet: no backslash, quote, semicolon, brace or control character
+    (any of them makes Qt drop the whole stylesheet), single spaces, at most 64 characters ("" when nothing is left)."""
+    kept = "".join(" " if ch.isspace() else ch for ch in name if ch.isprintable() or ch.isspace())
+    kept = re.sub(r'[\\";{}]', "", kept)
+    return " ".join(kept.split())[:64]
+
+
 def from_json(data, fallback: Theme | None = None) -> Theme:
     """The theme in *data* (as :func:`to_json` writes it). Unknown keys are ignored; a value of the wrong kind falls
     back to *fallback*'s (the preset of the file's base when not given), and numbers are kept in range. Raises
@@ -214,8 +228,8 @@ def from_json(data, fallback: Theme | None = None) -> Theme:
             values[key] = getattr(fb, key)
     style = data.get("glass_style")
     values["glass_style"] = style if style in GLASS_STYLES else fb.glass_style
-    font = data.get("font_family")
-    values["font_family"] = font.strip() if isinstance(font, str) and font.strip() else fb.font_family
+    font = clean_font(data.get("font_family")) if isinstance(data.get("font_family"), str) else ""
+    values["font_family"] = font or fb.font_family
     for key in _FLAGS:
         v = data.get(key)
         values[key] = v if isinstance(v, bool) else getattr(fb, key)
@@ -240,7 +254,7 @@ def safe_file_name(name: str) -> str:
 
 def _read(path: Path) -> Theme:
     try:
-        data = json.loads(Path(path).read_text(encoding="utf-8"))
+        data = json.loads(Path(path).read_text(encoding="utf-8-sig"))  # -sig: Notepad's "UTF-8 with BOM" too
     except (OSError, UnicodeDecodeError, ValueError) as e:
         raise ThemeFileError(str(e)) from e
     return from_json(data)

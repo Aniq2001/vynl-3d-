@@ -206,7 +206,8 @@ class ThemeStudio(QtWidgets.QDialog):
         page, form = self._page()
         base = QtWidgets.QComboBox()
         base.setObjectName("field_base")
-        base.setToolTip("Icons and the 3D view follow light or dark")
+        base.setToolTip("Icons and the 3D view follow light or dark; changing it also takes that base's text, panel "
+                        "and backdrop colours (the accent, highlight and extras stay)")
         for key, text in BASES:
             base.addItem(text, key)
         base.currentIndexChanged.connect(lambda i, w=base: self.set_value("base", w.itemData(i)))
@@ -431,7 +432,11 @@ class ThemeStudio(QtWidgets.QDialog):
             return
         if self.current.builtin:
             self._switch(ap.editable_copy(self.current), made=True)
-        self.current = replace(self.current, **{field: value})
+        changes = {field: value}
+        if field == "base":  # light or dark: that base's text, panel and backdrop come too, so nothing is unreadable
+            src = ap.preset(value)
+            changes.update(text=src.text, muted=src.muted, panel=src.panel, backdrop=src.backdrop)
+        self.current = replace(self.current, **changes)
         self._apply(self.current)
         item = self._item_of(self.current)
         if item is not None:

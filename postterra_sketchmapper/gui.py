@@ -54,6 +54,7 @@ from .ui.maplayer import MAP_NAME, MapLayer
 from .ui.maptools import MAP_FORMATS, MapTools
 from .ui.mappaint import MAP_MATERIALS, MapPaintTools
 from .ui.sketchup_extras import SketchUpExtras, parse_array
+from .ui.sketchup_tools import CLICK_TOOLS as SU_CLICK_TOOLS, SketchUpTools
 from .ui.facetools import FaceTools
 from .ui.facadetools import FacadeTools
 from .ui.designtools import DesignTools
@@ -398,7 +399,7 @@ class TextStickerDialog(QtWidgets.QDialog):
 
 
 # =========================================================================== main window
-class MainWindow(ComponentTools, NavigationTools, SketchUpExtras, TrayPanels, SketchTools, CadTools, MapTools, MapLayer,
+class MainWindow(ComponentTools, NavigationTools, SketchUpExtras, SketchUpTools, TrayPanels, SketchTools, CadTools, MapTools, MapLayer,
                  MapPaintTools, FaceTools, FacadeTools, KhubaibTools, DesignTools, QtWidgets.QMainWindow):
     def paintEvent(self, e):
         """The soft colour backdrop that the glass panels let through."""
@@ -529,6 +530,7 @@ class MainWindow(ComponentTools, NavigationTools, SketchUpExtras, TrayPanels, Sk
         self._init_navigation()  # the wheel, middle button and SketchUp's camera keys
         self._init_map_paint()  # the Paint Bucket's map materials and Roofs from the map
         self._init_sketchup_extras()  # Ctrl copies and arrays with Move / Rotate, and more of SketchUp's ways
+        self._init_sketchup_tools()  # Follow Me, 3D Text, Walk / Look Around / Position Camera, Protractor ...
         self._init_tray()
         self._init_panel_layout()
         self.apply_ui_theme(self._start_theme)
@@ -3785,6 +3787,7 @@ class MainWindow(ComponentTools, NavigationTools, SketchUpExtras, TrayPanels, Sk
         else:
             self._hint(mode)
         self._refresh_sections()
+        self._su_tools_mode_changed(mode)  # ui/sketchup_tools.py
         self._nav_mode_changed(mode)
 
     def _width_changed(self, *_):
@@ -3918,6 +3921,7 @@ class MainWindow(ComponentTools, NavigationTools, SketchUpExtras, TrayPanels, Sk
         self._cad_mouse_move(x, y)
         self._sketch_mouse_move(x, y)
         self._design_mouse_move(x, y)
+        self._su_tools_move(x, y)
 
     def _on_left_release(self, obj, _event):
         """Release seen by the interactor: ends drags (the camera never had the mouse then)."""
@@ -4081,6 +4085,8 @@ class MainWindow(ComponentTools, NavigationTools, SketchUpExtras, TrayPanels, Sk
             return self._place_click(x, y)
         if mode in CAMERA_MODES:  # Orbit, Pan, Zoom: the drag is the whole tool
             return False
+        if mode in SU_CLICK_TOOLS:  # Follow Me, 3D Text, Protractor ... (ui/sketchup_tools.py)
+            return self._su_tools_click(mode, x, y, ctrl)
         if mode == "design":  # a design from the Designs panel: the ground, a wall or a building
             return self._design_click(x, y, ctrl)
         if mode == "line" and self._face_draw is None and (

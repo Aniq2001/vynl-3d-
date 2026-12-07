@@ -383,7 +383,7 @@ class CadTools:
                 return
             if getattr(self, "_face_draw", None) is not None and self._face_typed(text):
                 return  # the size of a rectangle on a face, or an Offset distance
-            if hasattr(self, "_guide_typed") and self._guide_typed(text):  # how far a Tape Measure guide goes
+            if hasattr(self, "_su_typed") and self._su_typed(text):  # Follow Me size, eye height, guides ...
                 return
             if self._typed_after_drag(text):  # a number right after a drag makes it exact
                 return

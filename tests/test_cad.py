@@ -305,6 +305,8 @@ EXPECTED_COMMANDS = {
     "scene": ("scn",), "style": ("sty",), "line": ("ln",), "around": ("band",), "inset": ("in", "f"),
     "auto": ("auto3d",),
     "facade": ("fac",), "block": ("blk",), "group": ("grp",), "component": ("comp",), "explode": ("xp",),
+    "followme": ("fm", "follow"), "3dtext": ("t3d",), "walk": ("wk",), "lookaround": ("look", "lk"),
+    "camera": ("poscam", "pc"), "angle": ("protractor", "prot"), "box": ("rotrect", "rr"),
     "maproofs": ("mr", "maproof"),
     "locate": ("loc", "find", "where"), "help": ("?",), "new": (), "open": (), "save": (),
 }
@@ -344,10 +346,10 @@ def test_resolve_command_ambiguous_prefix(monkeypatch):
 
 def test_suggestions():
     assert [s.name for s in cad.suggestions("re")] == ["redo", "rectangle"]
-    assert [s.name for s in cad.suggestions("r")] == ["rectangle", "redo", "rotate"]
+    assert [s.name for s in cad.suggestions("r")] == ["rectangle", "redo", "rotate", "box"]  # box: rotrect
     assert [s.name for s in cad.suggestions("o")][:1] == ["offset"]  # exact alias first
     assert [s.name for s in cad.suggestions("O")] == ["offset", "open", "ortho", "osnap"]
     assert [s.name for s in cad.suggestions("ex")] == ["explode", "export"]
-    assert [s.name for s in cad.suggestions("p")] == ["pushpull", "paint", "polygon"]
+    assert [s.name for s in cad.suggestions("p")] == ["pushpull", "paint", "polygon", "angle", "camera"]
     assert len(cad.suggestions("s", limit=2)) == 2
     assert cad.suggestions("") == [] and cad.suggestions("qq") == []

@@ -20,7 +20,7 @@ class ToolRail(QtWidgets.QWidget):
         super().__init__(parent)
         self.setObjectName("ToolRail")
         self.setAttribute(Qt.WA_StyledBackground, True)
-        lay = QtWidgets.QVBoxLayout(self)
+        lay = QtWidgets.QGridLayout(self)
         lay.setContentsMargins(4, 6, 4, 6)
         lay.setSpacing(2)
         self._buttons = []
@@ -49,32 +49,27 @@ class ToolRail(QtWidgets.QWidget):
         return self._columns
 
     def _flow(self, columns: int) -> None:
-        """Lay the buttons out in one column, or two by two (each group between the lines on its own rows)."""
+        """Lay the buttons out in one column, or two by two (each group between the lines on its own rows). They move
+        within the one grid: no layout is ever taken out and deleted (in PySide that frees it twice and crashes)."""
         lay = self.layout()
-        while lay.count():
-            row = lay.takeAt(0).layout()
-            if row is not None:
-                while row.count():
-                    row.takeAt(0)
-                row.deleteLater()
+        for w in self._buttons + self._lines:
+            lay.removeWidget(w)
+        for r in range(lay.rowCount()):
+            lay.setRowStretch(r, 0)
         self._columns = columns
+        row = 0
         for i, group in enumerate(self._groups):
             if i:
-                lay.addWidget(self._lines[i - 1])
-            if columns == 1:
-                for b in group:
-                    lay.addWidget(b, 0, Qt.AlignHCenter)
-                continue
-            for k in range(0, len(group), columns):
-                row = QtWidgets.QHBoxLayout()
-                row.setSpacing(lay.spacing())
-                for b in group[k:k + columns]:
-                    row.addWidget(b)
-                row.addStretch(1)
-                lay.addLayout(row)
-        lay.addStretch(1)
+                lay.addWidget(self._lines[i - 1], row, 0, 1, columns)
+                row += 1
+            for k, b in enumerate(group):
+                lay.addWidget(b, row + k // columns, k % columns, Qt.AlignHCenter)
+            row += -(-len(group) // columns)
+        lay.setRowStretch(row, 1)  # an empty row that takes the spare height: the bottom buttons stay at the bottom
+        row += 1
         for b in self._bottom:
-            lay.addWidget(b, 0, Qt.AlignHCenter)
+            lay.addWidget(b, row, 0, 1, columns, Qt.AlignHCenter)
+            row += 1
         lay.invalidate()
         self.updateGeometry()
 

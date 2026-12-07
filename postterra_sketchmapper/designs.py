@@ -1503,7 +1503,7 @@ def wall_frame(prj, bid: int, point, normal):
     if f is None:
         raise FaceError("Click on a wall of the building.")
     n = s.normal(f)
-    if abs(n[2]) > 0.3:
+    if s.roof_faces()[f] or n[2] < -0.3:
         raise FaceError("Doors and windows go on walls: click a wall, not a roof.")
     n = np.array([n[0], n[1], 0.0]) / math.hypot(n[0], n[1])
     u = np.cross(Z, n)

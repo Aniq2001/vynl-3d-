@@ -388,7 +388,7 @@ def preview(key: str, values=None) -> list:
     openings = [(k, a, v) for k, v, a in p.openings]
     s, skipped = ds.cut_openings(s, openings)
     V, F, faces = s.triangles()
-    up = np.array([s.normal(f)[2] > 0.3 for f in range(len(s.faces))])[faces]
+    up = s.roof_faces()[faces]
     wall = tuple(int(c) for c in ds.wall_material(p.walls)[0].reshape(-1, 3).mean(axis=0)) if p.walls \
         else (226, 220, 206)
     out = [(V, F[~up], wall), (V, F[up], ROOF_FLAT if p.roof in (None, "roof_parapet") else ROOF_TILE)]

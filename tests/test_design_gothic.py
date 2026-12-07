@@ -226,3 +226,36 @@ def test_the_roof_hint_shows_the_spire_height():
                            _hint=said.append)
     DesignTools._design_hint(host)
     assert said[0].startswith("Click a building to give it a spire roof (10 m)")
+
+
+# ------------------------------------------------------------------ the catalogue and saving
+GOTHIC = ("window_lancet", "window_twin_lancet", "window_rose", "door_pointed", "pinnacle", "spire_octagon",
+          "flying_buttress", "roof_spire")
+
+
+def test_the_gothic_pieces_come_after_the_others_in_their_kinds(qapp):
+    from postterra_sketchmapper.ui.designs_panel import DesignsPanel
+    assert tuple(d.key for d in ds.DESIGNS[-8:]) == GOTHIC
+    kinds = {k: ds.design(k).category for k in GOTHIC}
+    assert kinds == {"window_lancet": "Windows", "window_twin_lancet": "Windows", "window_rose": "Windows",
+                     "door_pointed": "Doors", "pinnacle": "Pillars", "spire_octagon": "Pillars",
+                     "flying_buttress": "Pillars", "roof_spire": "Roofs"}
+    assert all(ds.design(k).tip.startswith("Gothic") for k in GOTHIC)
+    panel = DesignsPanel()
+    assert {d.key for d in panel.find("gothic")} == set(GOTHIC)
+    panel.deleteLater()
+
+
+def test_gothic_pieces_and_a_spire_roof_save_and_open(tmp_path):
+    prj, bid = _block(12.0, 8.0, 9.0)
+    tower = prj.add_building(box(20, 0, 26, 6), 20.0)
+    ds.place_in_wall(prj, "window_rose", bid, (6.0, 0.0, 4.5), (0.0, -1.0, 0.0))
+    ds.place_in_wall(prj, "door_pointed", bid, (3.0, 0.0, 1.0), (0.0, -1.0, 0.0))
+    ds.apply_roof(prj, "roof_spire", tower.id)
+    ds.place_model(prj, "pinnacle", (20.4, 0.4, 20.0))
+    prj.save(tmp_path / "g.ptsm")
+    back = Project.open(tmp_path / "g.ptsm")
+    t = back.building(tower.id)
+    assert (t.roof_z, t.top_z) == pytest.approx((20.0, 30.0))
+    assert sorted(m.name for m in back.models) == sorted(m.name for m in prj.models)
+    assert sorted(p.name for m in back.models for p in m.parts) == sorted(p.name for m in prj.models for p in m.parts)

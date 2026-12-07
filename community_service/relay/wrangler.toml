@@ -1,0 +1,12 @@
+# The SketchMapper community relay (Cloudflare Worker, free plan). Setup: ../SETUP.md.
+# Secrets are never written here: set them with `wrangler secret put GITHUB_TOKEN`, `... JOBS_SECRET`, `... SALT`.
+name = "sketchmapper-community-relay"
+main = "src/index.js"
+compatibility_date = "2026-12-01"
+
+[vars]
+INTAKE_REPO = "Anthony03s/sketchmapper-community-intake"
+
+[[kv_namespaces]]
+binding = "PENDING"
+id = "PASTE-THE-ID-FROM-wrangler-kv-namespace-create-PENDING"

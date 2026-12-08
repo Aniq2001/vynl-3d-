@@ -6289,4 +6289,4 @@ def main(argv=None, start_card=None) -> int:
     if "--open" in argv[1:]:  # the launcher's "Open a file..." button: a project or a 3D model
         QtCore.QTimer.singleShot(0, win.open_project)
     return app.exec()
-      
+       

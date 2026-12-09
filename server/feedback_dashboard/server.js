@@ -24,6 +24,7 @@ const MAX_CONTACT = 120;
 const MAX_DETAILS = 8000;
 const MAX_PICTURE = 1500000; // bytes of JPEG, decoded
 const DAY_CAP = 500; // reports taken a day, in all
+const DAY_PICTURE_BUDGET = 50000000; // bytes of pictures kept a day, in all; past it reports are kept without them
 const PAGE_SIZE = 2000; // reports the dashboard loads at a time
 const MAX_NOTE = 1000;
 const HEADER = ["Received", "Sent", "ID", "Kind", "Rating", "Message", "Contact", "Details", "Picture", "Status",
@@ -31,9 +32,38 @@ const HEADER = ["Received", "Sent", "ID", "Kind", "Rating", "Message", "Contact"
 const COL = HEADER.reduce((m, h, i) => ((m[h] = i), m), {});
 const ID_RE = /^[0-9a-f]{12}$/;
 const EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/; // the app's own check (feedback.py), so nothing it takes is refused
+const NOT_OWNER = "Nothing done: only the owner of this script can run this, from the script editor.";
+var BRING_OVER_MS = 270000; // bringOver stops before Google's 6-minute limit; running it again goes on
+
+/** Characters in *s*, counted as the app counts them (an emoji is one, not two). */
+function chars_(s) {
+  return Array.from(s).length;
+}
+
+/** Save the sheet changes, then let the next run in (Google keeps writes back until the run ends otherwise). */
+function unlock_(lock) {
+  try {
+    SpreadsheetApp.flush();
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+/** True only for the script's owner (the script editor's Run, or the owner's own visit): never a stranger on the
+ * receiving address (Google gives no e-mail for them) nor anyone on the dashboard, which runs as its visitor. */
+function owner_() {
+  if (!allowed_()) return false;
+  try {
+    const owner = DriveApp.getFileById(ScriptApp.getScriptId()).getOwner();
+    return !!owner && String(owner.getEmail()) === String(Session.getEffectiveUser().getEmail());
+  } catch (e) {
+    return false;
+  }
+}
 
 // --------------------------------------------------------------------------------------------- setting up
 function setup() {
+  if (!owner_()) return Logger.log(NOT_OWNER);
   const props = PropertiesService.getScriptProperties();
   const known = (key, open) => {
     const id = props.getProperty(key);
@@ -123,15 +153,15 @@ function checkReport_(obj) {
   if (typeof obj.rating !== "number" || !Number.isInteger(obj.rating) || obj.rating < 0 || obj.rating > 5) {
     return no("bad rating");
   }
-  if (typeof obj.message !== "string" || !obj.message.trim() || obj.message.length > MAX_MESSAGE) {
+  if (typeof obj.message !== "string" || !obj.message.trim() || chars_(obj.message) > MAX_MESSAGE) {
     return no("bad message");
   }
   const contact = obj.contact === undefined ? "" : obj.contact;
-  if (typeof contact !== "string" || contact.length > MAX_CONTACT || (contact && !EMAIL_RE.test(contact))) {
+  if (typeof contact !== "string" || chars_(contact) > MAX_CONTACT || (contact && !EMAIL_RE.test(contact))) {
     return no("bad contact");
   }
   const details = obj.details === undefined ? "" : obj.details;
-  if (typeof details !== "string" || details.length > MAX_DETAILS) return no("bad details");
+  if (typeof details !== "string" || chars_(details) > MAX_DETAILS) return no("bad details");
   let picture = null;
   if (obj.picture !== undefined && obj.picture !== "") {
     if (typeof obj.picture !== "string") return no("bad picture");
@@ -148,21 +178,27 @@ function checkReport_(obj) {
     message: obj.message, contact: contact, details: details, picture: picture } };
 }
 
-/** Store a checked report once: {ok: true, id} (also when it was already stored), or {ok: false, why: "busy"}. */
+/** Store a checked report once: {ok: true, id} (also when it was already stored, or stored and deleted since), or
+ * {ok: false, why: "busy"}. Past the day's picture budget the report is kept without its picture. */
 function storeReport_(report) {
   const lock = LockService.getScriptLock();
   lock.waitLock(20000);
   try {
     const s = sheets_();
-    if (findRow_(s.reports, report.id)) return { ok: true, id: report.id };
+    if (findRow_(s.reports, report.id) || findRow_(s.deleted, report.id)) return { ok: true, id: report.id };
     const props = PropertiesService.getScriptProperties();
     const today = new Date().toISOString().slice(0, 10);
-    const count = props.getProperty("DAY") === today ? Number(props.getProperty("DAY_COUNT") || 0) : 0;
+    const sameDay = props.getProperty("DAY") === today;
+    const count = sameDay ? Number(props.getProperty("DAY_COUNT") || 0) : 0;
+    let pictureBytes = sameDay ? Number(props.getProperty("DAY_PICTURE_BYTES") || 0) : 0;
     if (count >= DAY_CAP) return { ok: false, why: "busy" };
-    let pictureId = "";
-    if (report.picture) {
+    let pictureId = "", note = "";
+    if (report.picture && pictureBytes + report.picture.length > DAY_PICTURE_BUDGET) {
+      note = "The picture was not kept: today's picture limit was reached.";
+    } else if (report.picture) {
       const pictures = DriveApp.getFolderById(props.getProperty("PICTURES_ID"));
       pictureId = pictures.createFile(Utilities.newBlob(report.picture, "image/jpeg", report.id + ".jpg")).getId();
+      pictureBytes += report.picture.length;
     }
     const row = HEADER.map(() => "");
     row[COL.Received] = new Date().toISOString();
@@ -175,12 +211,14 @@ function storeReport_(report) {
     row[COL.Details] = report.details;
     row[COL.Picture] = pictureId;
     row[COL.Status] = "New";
+    row[COL.Note] = note;
     writeRow_(s.reports, row);
     props.setProperty("DAY", today);
     props.setProperty("DAY_COUNT", String(count + 1));
+    props.setProperty("DAY_PICTURE_BYTES", String(pictureBytes));
     return { ok: true, id: report.id };
   } finally {
-    lock.releaseLock();
+    unlock_(lock);
   }
 }
 
@@ -211,9 +249,12 @@ function allowed_() {
 }
 
 function doGet(e) {
+  if (e && e.parameter && e.parameter.probe) {
+    return ContentService.createTextOutput("PostTerra feedback receiver " + ScriptApp.getScriptId());
+  }
   if (!allowed_()) {
-    return HtmlService.createHtmlOutput("<!DOCTYPE html><p style=\"font:15px sans-serif\">PostTerra feedback — " +
-      "nothing here.</p>").setTitle("PostTerra feedback");
+    // plain text, not a page: a page of this script could call its functions (google.script.run)
+    return ContentService.createTextOutput("PostTerra feedback — nothing here.");
   }
   return HtmlService.createHtmlOutput(DASHBOARD_HTML).setTitle("PostTerra feedback")
     .addMetaTag("viewport", "width=device-width, initial-scale=1");
@@ -288,24 +329,31 @@ function update_(id, change) {
     const row = findRow_(s.reports, String(id));
     if (!row) throw new Error("NOT_FOUND");
     const values = readRow_(s.reports, row);
-    change(values);
+    if (change(values) === false) return report_(values); // nothing to change
     values[COL["Changed by"]] = String(Session.getActiveUser().getEmail());
     values[COL["Changed at"]] = new Date().toISOString();
     writeRow_(s.reports, values, row);
     return report_(values);
   } finally {
-    lock.releaseLock();
+    unlock_(lock);
   }
 }
 
-function ptMark(id, status) {
+/** Mark report *id* New, Seen or Done; with *onlyIf*, only when it is that now (opening a New report marks it Seen,
+ * and must never undo a teammate's mark). */
+function ptMark(id, status, onlyIf) {
   if (STATUSES.indexOf(status) < 0) throw new Error("bad status");
-  return update_(id, (values) => (values[COL.Status] = status));
+  return update_(id, (values) => {
+    if (onlyIf && String(values[COL.Status] || "New") !== String(onlyIf)) return false;
+    values[COL.Status] = status;
+  });
 }
 
 function ptNote(id, text) {
-  const note = String(text === undefined || text === null ? "" : text).trim().slice(0, MAX_NOTE);
-  return update_(id, (values) => (values[COL.Note] = note));
+  const note = Array.from(String(text === undefined || text === null ? "" : text).trim()).slice(0, MAX_NOTE).join("");
+  return update_(id, (values) => {
+    values[COL.Note] = note;
+  });
 }
 
 /** Move report *id* to the Deleted tab. Its picture goes to the Drive bin only when the owner deletes. */
@@ -317,6 +365,10 @@ function ptDelete(id) {
     const row = findRow_(s.reports, String(id));
     if (!row) throw new Error("NOT_FOUND");
     const values = readRow_(s.reports, row);
+    values[COL["Changed by"]] = String(Session.getActiveUser().getEmail());
+    values[COL["Changed at"]] = new Date().toISOString();
+    writeRow_(s.deleted, values);
+    s.reports.deleteRow(row);
     if (values[COL.Picture]) {
       try {
         DriveApp.getFileById(String(values[COL.Picture])).setTrashed(true);
@@ -324,27 +376,25 @@ function ptDelete(id) {
         // only the file's owner may bin it: an editor's delete leaves the picture in Pictures
       }
     }
-    values[COL["Changed by"]] = String(Session.getActiveUser().getEmail());
-    values[COL["Changed at"]] = new Date().toISOString();
-    writeRow_(s.deleted, values);
-    s.reports.deleteRow(row);
     return { ok: true };
   } finally {
-    lock.releaseLock();
+    unlock_(lock);
   }
 }
 
 // --------------------------------------------------------------------------------------------- moving
 const RECEIVER_RE = /^https:\/\/script\.google\.com\/macros\/s\/[A-Za-z0-9_-]+\/exec$/;
 
-/** Pass a report on to the new receiving address; its answer when it took the report, else busy. */
+/** Pass a report on to the new receiving address: its answer when it took the report or said why not, else busy
+ * (the app keeps the report and tries again later). */
 function forward_(url, body, id) {
   try {
-    const res = UrlFetchApp.fetch(url, { method: "post", contentType: "application/json", payload: body,
-      followRedirects: true, muteHttpExceptions: true });
+    const res = UrlFetchApp.fetch(url, { method: "post", contentType: "application/json; charset=utf-8",
+      payload: body, followRedirects: true, muteHttpExceptions: true });
     if (res.getResponseCode() === 200) {
       const a = JSON.parse(res.getContentText());
       if (a && a.ok === true && a.id === id) return { ok: true, id: id };
+      if (a && a.ok === false && typeof a.why === "string" && a.why) return { ok: false, why: a.why.slice(0, 200) };
     }
   } catch (e) {
     // no answer, or not JSON: the app keeps the report and tries again later
@@ -354,11 +404,34 @@ function forward_(url, body, id) {
 
 /** Old account: send every report on to MOVE_TO_RECEIVER from now on (and show MOVE_TO_DASHBOARD). */
 function moveTo() {
+  if (!owner_()) return Logger.log(NOT_OWNER);
   const receiver = String(MOVE_TO_RECEIVER || "").trim();
   const dashboard = String(MOVE_TO_DASHBOARD || "").trim();
   if (!RECEIVER_RE.test(receiver) || (dashboard && !RECEIVER_RE.test(dashboard))) {
     Logger.log("Nothing changed: MOVE_TO_RECEIVER (and MOVE_TO_DASHBOARD, if filled in) must be addresses like " +
       "https://script.google.com/macros/s/…/exec");
+    return;
+  }
+  if (dashboard === receiver) {
+    Logger.log("Nothing changed: MOVE_TO_RECEIVER and MOVE_TO_DASHBOARD are the same address. Use the new " +
+      "account's Receiving address and its Dashboard address.");
+    return;
+  }
+  let probe = "";
+  try {
+    const res = UrlFetchApp.fetch(receiver + "?probe=1", { followRedirects: true, muteHttpExceptions: true });
+    probe = res.getResponseCode() === 200 ? String(res.getContentText()).trim() : "";
+  } catch (e) {
+    probe = "";
+  }
+  const m = /^PostTerra feedback receiver (\S+)$/.exec(probe);
+  if (!m) {
+    Logger.log("Nothing changed: MOVE_TO_RECEIVER did not answer as a PostTerra feedback receiving address. Use the " +
+      "new account's Receiving address (Execute as: Me, Who has access: Anyone), with the latest code deployed.");
+    return;
+  }
+  if (m[1] === ScriptApp.getScriptId()) {
+    Logger.log("Nothing changed: MOVE_TO_RECEIVER is this script's own receiving address. Use the new account's.");
     return;
   }
   const props = PropertiesService.getScriptProperties();
@@ -368,12 +441,15 @@ function moveTo() {
 }
 
 function undoMove() {
+  if (!owner_()) return Logger.log(NOT_OWNER);
   PropertiesService.getScriptProperties().deleteProperty("MOVED_TO").deleteProperty("MOVED_DASHBOARD");
   Logger.log("Reports are kept here again.");
 }
 
 /** New account: copy the reports (marks, notes, pictures) of the old Sheet BRING_OVER_FROM, skipping ids here. */
 function bringOver() {
+  if (!owner_()) return Logger.log(NOT_OWNER);
+  const started = Date.now();
   const from = String(BRING_OVER_FROM || "").trim();
   if (!from) {
     Logger.log("Nothing done: put the old \"PostTerra feedback reports\" Sheet's link in BRING_OVER_FROM first.");
@@ -390,20 +466,29 @@ function bringOver() {
   const rows = tab.getRange(2, 1, last - 1, HEADER.length).getValues();
   const lock = LockService.getScriptLock();
   lock.waitLock(20000);
-  let added = 0, pictures = 0, skipped = 0;
+  let added = 0, pictures = 0, skipped = 0, unfinished = false;
   try {
     const s = sheets_();
     const folder = DriveApp.getFolderById(PropertiesService.getScriptProperties().getProperty("PICTURES_ID"));
-    rows.forEach((raw) => {
+    const here = new Set();
+    [s.reports, s.deleted].forEach((sheet) => {
+      const n = sheet.getLastRow();
+      if (n > 1) sheet.getRange(2, COL.ID + 1, n - 1, 1).getValues().forEach((v) => here.add(String(uncell_(v[0]))));
+    });
+    for (const raw of rows) {
+      if (Date.now() - started > BRING_OVER_MS) {
+        unfinished = true;
+        break;
+      }
       const values = HEADER.map((h) => {
         const i = head.indexOf(h);
         return i < 0 ? "" : uncell_(raw[i]);
       });
       const id = String(values[COL.ID]);
-      if (!ID_RE.test(id)) return;
-      if (findRow_(s.reports, id)) {
+      if (!ID_RE.test(id)) continue;
+      if (here.has(id)) {
         skipped++;
-        return;
+        continue;
       }
       if (values[COL.Picture]) {
         try {
@@ -415,11 +500,13 @@ function bringOver() {
         }
       }
       writeRow_(s.reports, values);
+      here.add(id);
       added++;
-    });
+    }
   } finally {
-    lock.releaseLock();
+    unlock_(lock);
   }
   Logger.log("Brought over " + added + " reports (" + pictures + " picture" + (pictures === 1 ? "" : "s") +
-    "), skipped " + skipped + " already here.");
+    "), skipped " + skipped + " already here." +
+    (unfinished ? " Not finished (Google's time limit): run bringOver again to bring the rest." : ""));
 }

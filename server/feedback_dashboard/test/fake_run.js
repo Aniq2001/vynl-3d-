@@ -32,8 +32,9 @@
         more: start + size < all.length, moved: data.moved || "" };
     },
     ptPicture: (id) => (data.pictures || {})[id] || "",
-    ptMark(id, status) {
+    ptMark(id, status, onlyIf) {
       const r = find(id);
+      if (onlyIf && r.status !== onlyIf) return Object.assign({}, r);
       r.status = status;
       return touch(r);
     },
@@ -55,6 +56,9 @@
     Object.keys(API).forEach((name) => {
       r[name] = function () {
         const args = arguments;
+        const root = document.documentElement; // every call, for the checks: name[args] | name[args] ...
+        const seen = root.getAttribute("data-calls");
+        root.setAttribute("data-calls", (seen ? seen + " | " : "") + name + JSON.stringify(Array.from(args)));
         setTimeout(() => {
           let out;
           try {

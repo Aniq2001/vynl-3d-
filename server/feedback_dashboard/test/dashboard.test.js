@@ -43,7 +43,7 @@ test("mailto gives a link for a plain address", () => {
 
 test("mailto rejects anything but a plain address", () => {
   for (const bad of ["a@b.co?bcc=x@y.z", "javascript:alert(1)//@x.co", "a@b", "", "a b@c.co", "<a@b.co>",
-    "a@b.co\nBcc: x@y.z"]) {
+    "a@b.co\nBcc: x@y.z", "a%0ABcc%3Ax%40y.z@evil.co"]) {
     assert.equal(PT.mailto(bad), "", bad);
   }
 });

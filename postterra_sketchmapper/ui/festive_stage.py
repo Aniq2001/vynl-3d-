@@ -23,9 +23,11 @@ from . import festive_art as art
 from . import theme as th
 
 HANGING = {"cny": ("lantern", "lantern"), "raya": ("ketupat_small", "ketupat_big", "ketupat"), "halloween": ("jack_lantern", "jack_lantern"),
-           "sakura": ("blossom_branch", "blossom_branch"), "autumn": ("maple_branch", "maple_branch")}
-FLYERS = {"halloween": ("bat", "bat", "bat")}
-GROUND = {"cny": ("oranges", "red_packet"), "raya": ("pelita", "pelita"), "gawai": ("rice", "tajau"),
+           "sakura": ("blossom_branch", "blossom_branch"), "autumn": ("maple_branch", "maple_branch"),
+           "gawai": ("tassel", "tassel", "tassel")}
+FLYERS = {"halloween": ("bat", "bat", "bat"), "gawai": ("hornbill",)}
+WAVE = {"bat": 0.8, "hornbill": 0.3}  # how far up and down a flyer weaves (of the room it has)
+GROUND = {"cny": ("oranges", "red_packet"), "raya": ("pelita", "pelita"), "gawai": ("rice", "sape", "tajau"),
           "halloween": ("jack", "jack"), "christmas": ("tree", "gifts"), "sakura": ("sakura_tree",),
           "autumn": ("maple_tree",)}
 BAT_PASS_S = 6.0
@@ -313,7 +315,8 @@ class FestiveStage(QtWidgets.QWidget):
             spans = free_spans(0, band.width(), self._blocked(controls, y0, y1))
             if spans:
                 x0, x1 = max(spans, key=lambda s: s[1] - s[0])
-                bw, bh = art.SIZES["bat"]
+                bw = max(art.SIZES[k][0] for k in FLYERS[self._decor])
+                bh = max(art.SIZES[k][1] for k in FLYERS[self._decor])
                 if x1 - x0 > bw and y1 - y0 + 1 >= bh:
                     self._lane = (x0, x1, y0, y1)
         self._watch()
@@ -340,8 +343,12 @@ class FestiveStage(QtWidgets.QWidget):
         return list(self._items)
 
     def flyer_rects(self, now: float) -> list[QtCore.QRect]:
-        """Where the bats are at clock time *now*: in the widest free span of the rows' strip while
-        ``now % BAT_EVERY_S < BAT_PASS_S``, nowhere otherwise."""
+        """Where the flyers (bats, the hornbill) are at clock time *now* (see :meth:`flyers`)."""
+        return [r for _k, r in self.flyers(now)]
+
+    def flyers(self, now: float) -> list[tuple[str, QtCore.QRect]]:
+        """The flyers out at clock time *now*, (kind, rect) each: across the widest free span of the rows' strip
+        while ``now % BAT_EVERY_S < BAT_PASS_S`` or a pass let out by a click or the welcome runs; none otherwise."""
         kinds = FLYERS.get(self._decor, ())
         if not kinds or self._lane is None:
             return []
@@ -352,16 +359,16 @@ class FestiveStage(QtWidgets.QWidget):
             if k >= BAT_PASS_S:
                 return []
         x0, x1, y0, y1 = self._lane
-        bw, bh = art.SIZES["bat"]
         f = k / BAT_PASS_S
         out = []
-        for i in range(len(kinds)):
+        for i, kind in enumerate(kinds):
+            bw, bh = art.SIZES[kind]
             fi = f * 1.4 - 0.2 * i  # they follow one another across
             if not 0.0 <= fi <= 1.0:
                 continue
             room = (y1 - y0 + 1 - bh) / 2.0
-            y = y0 + room + 0.8 * room * math.sin(2 * math.pi * 1.5 * fi + 1.9 * i)
-            out.append(QtCore.QRect(round(x0 + (x1 - x0 - bw) * fi), round(y), bw, bh))
+            y = y0 + room + WAVE.get(kind, 0.8) * room * math.sin(2 * math.pi * 1.5 * fi + 1.9 * i)
+            out.append((kind, QtCore.QRect(round(x0 + (x1 - x0 - bw) * fi), round(y), bw, bh)))
         return out
 
     def _dragon_at(self, now: float) -> float | None:
@@ -462,10 +469,15 @@ class FestiveStage(QtWidgets.QWidget):
         k, r = self._items[i]
         self.burst(BURST_STYLE.get(self._decor, "sparkles"), QtCore.QPointF(r.center().x(), r.top() + 0.55 * r.height()),
                    now)
-        if self._decor == "halloween":
+        if FLYERS.get(self._decor):  # the bats, the hornbill: out now
             self._bats_t0 = float(now)
         if self._decor in ("sakura", "autumn"):
             _fx().gust(now, direction)
+        if self._decor == "gawai":  # a gleam along the beadwork
+            fx = _fx()
+            for b in self._top.findChildren(fx.BeadStrip, options=Qt.FindDirectChildrenOnly):
+                if fx._alive(b) and not b.isHidden():
+                    b.shimmer(now)
 
     def click_at(self, pos: QtCore.QPoint, now: float | None = None) -> bool:
         """A click at *pos* (stage coordinates): True when it lands on an item, which then swings and sets off its
@@ -492,7 +504,7 @@ class FestiveStage(QtWidgets.QWidget):
             k, r = self._items[i]
             self.burst(BURST_STYLE.get(self._decor, "sparkles"),
                        QtCore.QPointF(r.center().x(), r.top() + 0.55 * r.height()), now + 0.12 * i)
-        if self._decor == "halloween":
+        if FLYERS.get(self._decor):
             self._bats_t0 = float(now)
         if big and self._decor == "cny":  # fireworks over the band's free space, one after another
             free = self._free()
@@ -573,8 +585,8 @@ class FestiveStage(QtWidgets.QWidget):
                 art.paint(p, k, QtCore.QRectF(r), now + 0.9 * i if moving else 0.0, swing=self.swing_at(i, clock_now),
                           glow=glow, twirl=self.twirl_at(i, clock_now))
             if moving:
-                for i, r in enumerate(self.flyer_rects(now)):
-                    art.paint(p, "bat", QtCore.QRectF(r), now + 0.3 * i)
+                for i, (kind, r) in enumerate(self.flyers(now)):
+                    art.paint(p, kind, QtCore.QRectF(r), now + 0.3 * i)
                 at = self._dragon_at(now)
                 if at is not None:
                     dragon.paint_dragon(p, QtCore.QRectF(self.rect()), at, now)
@@ -649,6 +661,14 @@ class GroundProps(QtWidgets.QWidget):
         got = self._pokes.get(i)
         return swing_angle(now - got[0], got[1], 0.7 * SWING_DEG) if got else 0.0
 
+    def pluck_at(self, i: int, now: float) -> float:
+        """How hard prop *i*'s strings ring at clock time *now* (a sape): 1 just after it is set wobbling, dying away
+        to 0 as the wobble settles."""
+        got = self._pokes.get(i)
+        if not got or not 0.0 <= now - got[0] < SWING_S:
+            return 0.0
+        return math.exp(-1.5 * (now - got[0]))
+
     def _at(self, pos: QtCore.QPointF) -> int | None:
         return next((i for i, (_k, r) in enumerate(self.prop_rects()) if r.contains(pos)), None)
 
@@ -699,7 +719,8 @@ class GroundProps(QtWidgets.QWidget):
             t = clock_now if moving else 0.0
             glow = _dark()
             for i, (k, r) in enumerate(self.prop_rects()):
-                art.paint(p, k, r, t + 0.7 * i if moving else 0.0, swing=self.swing_at(i, clock_now), glow=glow)
+                art.paint(p, k, r, t + 0.7 * i if moving else 0.0, swing=self.swing_at(i, clock_now), glow=glow,
+                          pluck=self.pluck_at(i, clock_now))
             self._bursts = [b for b in self._bursts if clock_now - b[2] < EFFECT_S]
             for b in self._bursts:
                 paint_burst(p, b, clock_now)

@@ -55,8 +55,8 @@ EXTRAS = (  # field, label, tooltip
 DECOR_CHOICES = (  # data, text
     ("", "None"),
     ("cny", "Chinese New Year: lanterns, oranges"),
-    ("raya", "Hari Raya: moon and star, ketupat, pelita"),
-    ("gawai", "Gawai: beadwork, rice, tajau"),
+    ("raya", "Hari Raya: moon and star, ketupat that spin, songket trim, pelita"),
+    ("gawai", "Gawai: beadwork with tassels, a hornbill, rice, sape and tajau"),
     ("halloween", "Halloween: bats, jack-o'-lanterns"),
     ("christmas", "Christmas: tree and gifts"),
     ("sakura", "Sakura: blossom branches and a cherry tree"),

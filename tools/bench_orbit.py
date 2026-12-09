@@ -1,11 +1,12 @@
-"""How fast the 3D view turns on a huge scene, at full detail and with the light copies used while the camera moves.
+"""How fast the 3D view turns on a huge scene, at full detail and with the cloud's light copy used while the camera
+moves.
 
     python tools/bench_orbit.py
 
 Off screen at 1280 x 800, on a made-up scene: 3 million coloured scan points and four spheres of about 500 000
 triangles each (one textured). It turns the camera 3° at a time for 60 frames, first at full detail and then with
-the light copies (ui/lod.py) in place, and prints the time per frame of each, and how long the light copies took to
-make. Nothing is read from or written to the user's settings.
+the cloud's light copy (ui/lod.py) in place (models are always drawn as they are), and prints the time per frame of
+each, and how long the light copy took to make. Nothing is read from or written to the user's settings.
 """
 from __future__ import annotations
 
@@ -24,7 +25,7 @@ def main() -> int:
     import numpy as np
     import pyvista as pv
 
-    from postterra_sketchmapper.ui.lod import light_mesh, light_points
+    from postterra_sketchmapper.ui.lod import light_points
 
     rng = np.random.default_rng(0)
     pl = pv.Plotter(off_screen=True, window_size=(1280, 800))
@@ -60,18 +61,14 @@ def main() -> int:
     full = orbit()
     start = time.perf_counter()
     lite_cloud = light_points(cloud)
-    lites = [light_mesh(pv.wrap(mesh)) for _a, mesh in spheres]
     built = time.perf_counter() - start
     points.GetMapper().SetInputData(lite_cloud)
-    for (actor, _mesh), lite in zip(spheres, lites):
-        actor.GetMapper().SetInputData(lite)
     light = orbit()
     tris = sum(pv.wrap(m).n_cells for _a, m in spheres)
-    lite_tris = sum(m.n_cells for m in lites)
     print(f"scene: {cloud.n_points:,} points, {tris:,} triangles; light: {lite_cloud.n_points:,} points, "
-          f"{lite_tris:,} triangles")
+          f"the same triangles")
     print(f"full: {full:.1f} ms/frame, light: {light:.1f} ms/frame")
-    print(f"light copies built in {built:.1f} s")
+    print(f"light copy built in {built:.1f} s")
     pl.close()
     return 0
 

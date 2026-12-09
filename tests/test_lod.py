@@ -1,4 +1,4 @@
-"""Smooth orbiting on huge scenes: light copies of big point clouds and models while the camera moves."""
+"""Smooth orbiting on huge scenes: light copies of big point clouds while the camera moves."""
 import time
 
 import numpy as np
@@ -7,8 +7,7 @@ import vtk
 from PySide6 import QtWidgets
 from PySide6.QtTest import QTest
 
-from postterra_sketchmapper.ui.lod import (BIG_MODEL_TRIS, LIGHT_POINTS, MODEL_KEEP, RESTORE_MS, LevelOfDetail,
-                                           light_mesh, light_points)
+from postterra_sketchmapper.ui.lod import LIGHT_POINTS, RESTORE_MS, LevelOfDetail, light_points
 
 
 def _wait_until(cond, timeout=20.0):
@@ -21,7 +20,7 @@ def _wait_until(cond, timeout=20.0):
 
 
 def test_the_limits():
-    assert (LIGHT_POINTS, BIG_MODEL_TRIS, MODEL_KEEP, RESTORE_MS) == (300_000, 200_000, 0.15, 250)
+    assert (LIGHT_POINTS, RESTORE_MS) == (300_000, 250)
 
 
 def test_light_points_keep_300k_points_and_their_colours():
@@ -45,18 +44,6 @@ def test_light_points_are_the_same_every_time():
 def test_a_small_cloud_is_left_as_it_is():
     cloud = pv.PolyData(np.zeros((1000, 3)))
     assert light_points(cloud) is cloud
-
-
-def test_a_big_model_is_cut_to_about_15_percent():
-    s = pv.Sphere(theta_resolution=500, phi_resolution=500)
-    lite = light_mesh(s)
-    assert 0.10 * s.n_cells <= lite.n_cells <= 0.20 * s.n_cells
-    assert np.allclose(lite.bounds, s.bounds, atol=0.01)
-
-
-def test_a_textured_model_keeps_its_texture_coordinates():
-    s = pv.Sphere(theta_resolution=300, phi_resolution=300).texture_map_to_sphere(inplace=False)
-    assert light_mesh(s).active_texture_coordinates is not None
 
 
 def _cloud_actor(n, seed=2):

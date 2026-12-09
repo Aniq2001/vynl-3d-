@@ -1,12 +1,14 @@
-"""Smooth orbiting on huge scenes: while the camera moves (orbit, pan, wheel zoom), big point clouds and big models
-are drawn from light copies, and the full detail comes back a moment after the camera stops.
+"""Smooth orbiting on huge scenes: while the camera moves (orbit, pan, wheel zoom), a big point cloud is drawn from
+a light copy, and the full detail comes back a moment after the camera stops.
 
 * A point cloud of more than LIGHT_POINTS points is drawn from a fixed random LIGHT_POINTS of them, colours kept.
-* A model of more than BIG_MODEL_TRIS triangles is drawn from a copy cut to about MODEL_KEEP of its triangles
-  (texture coordinates kept).
+* Models are always drawn as they are, even while the camera moves. Cutting a big one down (VTK's quadric
+  decimation) took more memory than the PC had free on a detailed SketchUp church of 5 million triangles, and running
+  out deep in VTK on a background thread ended PostTerra with no error it could catch; that church turns at about 30
+  frames a second as it is.
 
-Light copies are kept by what the mesh holds, not by the mesh object, so an unchanged model redrawn after an edit to
-something else is not cut down again.
+Light copies are kept by what the data holds, not by the data object, so unchanged data registered again from a new
+object is not cut down again.
 
 The light copies are made in the background from a copy of the data taken when it is registered, so the window never
 waits for them; until a copy is ready its actor simply stays at full detail. The turntable moves the camera without
@@ -23,8 +25,6 @@ import pyvista as pv
 from PySide6 import QtCore
 
 LIGHT_POINTS = 300_000
-BIG_MODEL_TRIS = 200_000
-MODEL_KEEP = 0.15
 RESTORE_MS = 250
 _CACHE = 16  # light copies kept for data that may be registered again (a cloud shown, hidden and shown again)
 
@@ -41,25 +41,6 @@ def light_points(mesh: pv.PolyData, n: int = LIGHT_POINTS) -> pv.PolyData:
     if active:
         out.point_data.active_scalars_name = active
     return out
-
-
-def light_mesh(mesh: pv.PolyData, keep: float = MODEL_KEEP) -> pv.PolyData:
-    """*mesh* cut to about *keep* of its triangles, its shape, texture coordinates and normals kept."""
-    from vtkmodules.vtkFiltersCore import vtkQuadricDecimation  # here, not at the start of the app
-
-    tri = mesh if mesh.is_all_triangles else mesh.triangulate()
-    dec = vtkQuadricDecimation()
-    dec.SetInputData(tri)
-    dec.SetTargetReduction(1.0 - float(keep))
-    dec.VolumePreservationOn()
-    dec.AttributeErrorMetricOn()
-    dec.TCoordsAttributeOn()
-    dec.NormalsAttributeOn()
-    dec.ScalarsAttributeOff()
-    dec.VectorsAttributeOff()
-    dec.TensorsAttributeOff()
-    dec.Update()
-    return pv.wrap(dec.GetOutput())
 
 
 def _content(data) -> tuple:

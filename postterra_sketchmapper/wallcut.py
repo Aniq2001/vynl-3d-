@@ -331,3 +331,24 @@ def cut(s, plan: CutPlan, depth: float, through: bool = False):
         raise FaceError("The shape could not be drawn on that face.")
     out = drawn.push_pull(g, depth)
     return out.with_zones(before + (CutZone(plan.points3d(), plan.n.copy(), depth, False, plan.kind),))
+
+
+def recut(s, zones):
+    """(solid, kept, lost): *s* (a new roof on the same walls) with the cuts *zones* (CutZone, oldest first) made
+    again, each where it was and as deep. A cut whose face is gone (a cut in the old roof) or that no longer fits is
+    lost; the solid's zones are the cuts that came back."""
+    out = s.with_zones(())
+    kept = lost = 0
+    for zone in zones or ():
+        o, u, v = zone._shape[:3]
+        q = Polygon(np.column_stack([(zone.outline - o) @ u, (zone.outline - o) @ v])).representative_point()
+        f = out.face_at(o + q.x * u + q.y * v, zone.normal, tol=0.05)
+        if f is None:
+            lost += 1
+            continue
+        try:
+            out = cut(out, plan_cut(out, f, zone.outline), zone.depth, zone.through)
+            kept += 1
+        except FaceError:
+            lost += 1
+    return out, kept, lost

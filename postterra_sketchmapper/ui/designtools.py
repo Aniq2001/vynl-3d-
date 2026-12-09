@@ -287,7 +287,10 @@ class DesignTools:
             done = f"{name} pushed {v['depth']:g} m into the wall of building #{b.id}"
         elif d.place == "roof":
             b = ds.apply_roof(prj, key, bid, values)
-            done = f"Building #{b.id} has a {d.name.lower()} now"
+            kept, lost = getattr(prj, "last_recut", (0, 0))
+            done = (f"Building #{b.id} has a {d.name.lower()} now"
+                    + (f" · {kept} cut(s) back in" if kept else "")
+                    + (f" · {lost} cut(s) didn't fit the new roof" if lost else ""))
         else:
             b = ds.apply_wall_design(prj, key, bid)
             done = f"Building #{b.id}'s walls are {d.name.lower()} now"

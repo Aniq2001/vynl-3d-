@@ -258,8 +258,10 @@ def resize(prj, gid, values, every: bool = False):
     if g.locked or set(prj.group_items(g.id)[1]) & set(prj.locked_items()[1]):
         raise ValueError("It is locked: unlock it first.")
     d = info.design
-    given = {k: v for k, v in dict(values).items() if k in info.values}
-    new = d.values(unshown(d, {**info.values, **given}, info.scale))
+    given = {k: float(v) for k, v in dict(values).items() if k in info.values}
+    own = unshown(d, {**info.values, **given}, info.scale)
+    # one size given: the others follow it as when it is typed in a box; several: they are taken as consistent
+    new = settle(d, own, next(iter(given))) if len(given) == 1 else d.values(own)
     if ds.values_text(new) == ds.values_text(info.own):
         return g
     cd = prj.definition(g.definition)

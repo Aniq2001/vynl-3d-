@@ -120,7 +120,7 @@ class ThemePicker(QtWidgets.QMenu):
         follow.setCheckable(True)
         follow.setChecked(bool(following))
         follow.setToolTip("Each festive theme shows in its festival's month: Chinese New Year, Hari Raya, Gawai, "
-                          "Halloween, Christmas, and Sakura in April. A theme you pick yourself stays until the next festival.")
+                          "Halloween, Christmas, Sakura in April and Autumn in November. A theme you pick yourself stays until the next festival.")
         follow.toggled.connect(self.followToggled.emit)
         self.setToolTipsVisible(True)
         studio = self.addAction("Customize theme…")

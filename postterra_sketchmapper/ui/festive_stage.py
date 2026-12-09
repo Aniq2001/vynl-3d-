@@ -16,10 +16,11 @@ from . import dragon, motion
 from . import festive_art as art
 
 HANGING = {"cny": ("lantern", "lantern"), "raya": ("ketupat",), "halloween": ("jack_lantern", "jack_lantern"),
-           "sakura": ("blossom_branch", "blossom_branch")}
+           "sakura": ("blossom_branch", "blossom_branch"), "autumn": ("maple_branch", "maple_branch")}
 FLYERS = {"halloween": ("bat", "bat", "bat")}
 GROUND = {"cny": ("oranges", "red_packet"), "raya": ("pelita", "pelita"), "gawai": ("rice", "tajau"),
-          "halloween": ("jack", "jack"), "christmas": ("tree", "gifts"), "sakura": ("sakura_tree",)}
+          "halloween": ("jack", "jack"), "christmas": ("tree", "gifts"), "sakura": ("sakura_tree",),
+          "autumn": ("maple_tree",)}
 BAT_PASS_S = 6.0
 BAT_EVERY_S = 20.0
 INTO_TOP = 14  # hanging items start this far above the top bar's bottom (with the rows showing)

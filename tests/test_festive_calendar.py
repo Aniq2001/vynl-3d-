@@ -22,7 +22,7 @@ def test_chinese_new_year_comes_from_the_list():
     (date(2027, 3, 1), "raya"), (date(2027, 4, 15), "sakura"), (date(2027, 4, 30), "sakura"),
     (date(2027, 5, 15), None), (date(2027, 6, 30), "gawai"), (date(2027, 11, 1), "autumn"),
     (date(2027, 11, 30), "autumn"),
-    (date(2027, 10, 1), "halloween"), (date(2027, 11, 30), None), (date(2027, 12, 1), "christmas"),
+    (date(2027, 10, 1), "halloween"), (date(2027, 9, 15), None), (date(2027, 12, 1), "christmas"),
     (date(2030, 2, 4), "cny"), (date(2030, 2, 5), "raya"),  # shared month: the nearer day
     (date(2029, 2, 14), "cny"),  # a tie: the earlier festival
     (date(2033, 12, 24), "raya"), (date(2033, 12, 25), "christmas"),
@@ -35,7 +35,7 @@ def test_each_festival_owns_its_month(day, pid):
 def test_festival_days_are_in_order():
     assert fc.festival_days(2027) == [("cny", date(2027, 2, 6)), ("raya", date(2027, 3, 10)),
                                       ("sakura", date(2027, 4, 1)), ("gawai", date(2027, 6, 1)), ("halloween", date(2027, 10, 31)),
-                                      ("christmas", date(2027, 12, 25))]
+                                      ("autumn", date(2027, 11, 1)), ("christmas", date(2027, 12, 25))]
 
 
 def test_season_names_the_festival_and_its_month():

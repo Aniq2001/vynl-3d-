@@ -1429,6 +1429,10 @@ def check_festive_themes_follow_the_calendar(win, files):
         assert th.active() == ap.preset("sakura"), th.active().name
         on("2027-05-15")  # no festival in May: their own theme
         assert th.active() == ap.preset("light") and win._calendar_pid is None, th.active().name
+        on("2027-11-30")  # Autumn has November, to its last day
+        assert th.active() == ap.preset("autumn"), th.active().name
+        on("2027-09-15")  # nothing in September: their own theme again
+        assert th.active() == ap.preset("light"), th.active().name
 
         on("2026-12-09")  # the Theme studio in December: a theme tried, then Undo changes
         assert th.active() == ap.preset("christmas"), th.active().name

@@ -1,6 +1,6 @@
 """Which festival owns a day: each festive theme shows in its festival's own month, from the 1st to the last day.
 
-Gawai, Halloween and Christmas fall on the same day every year; Sakura (cherry blossom, no festival) has April. Chinese New Year comes from a list (checked against
+Gawai, Halloween and Christmas fall on the same day every year; Sakura (cherry blossom, no festival) has April and Autumn November. Chinese New Year comes from a list (checked against
 published tables). Hari Raya Aidilfitri is 1 Syawal of the arithmetic Islamic calendar: it gives Malaysia's published
 days (10 Mar 2027, 27 Feb 2028) and stays within a day after them, which only matters when two festivals share a
 month. Then each day goes to the festival whose day is nearer, a tie to the earlier one. No Qt here.
@@ -19,7 +19,8 @@ CNY = {
     2034: date(2034, 2, 19), 2035: date(2035, 2, 8), 2036: date(2036, 1, 28), 2037: date(2037, 2, 15),
     2038: date(2038, 2, 4), 2039: date(2039, 1, 24), 2040: date(2040, 2, 12),
 }
-FIXED = (("sakura", 4, 1), ("gawai", 6, 1), ("halloween", 10, 31), ("christmas", 12, 25))  # Sakura: all April
+FIXED = (("sakura", 4, 1), ("gawai", 6, 1), ("halloween", 10, 31), ("autumn", 11, 1), ("christmas", 12, 25))
+# Sakura: all April; Autumn: all November
 
 
 def _syawal_first(islamic_year: int) -> date:

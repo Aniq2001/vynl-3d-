@@ -1,4 +1,6 @@
 """Christmas extras: falling snow, the string of lights, snow caps; one clock, drawn by Qt only."""
+import math
+
 from PySide6 import QtCore, QtGui, QtWidgets
 from postterra_sketchmapper.ui import appearance as ap, festive, theme
 
@@ -295,3 +297,80 @@ def test_the_clock_serves_leaves(qapp):
         assert c._serves(w, replace(light, leaves=True)) and not c._serves(w, light)
     finally:
         c.unregister(w)
+
+
+def test_wind_is_smooth_and_bounded():
+    ts = [i * 0.05 for i in range(12000)]  # ten minutes
+    w = [festive.wind_x(t) for t in ts]
+    assert max(abs(v) for v in w) <= festive.WIND_MAX
+    assert max(abs(b - a) for a, b in zip(w, w[1:])) < 3.0  # no jumps from frame to frame
+    assert max(w) - min(w) > 40  # it does change now and then
+
+
+def test_a_gust_moves_them_sideways_and_settles(monkeypatch):
+    monkeypatch.setattr(festive, "_gusts", [])
+    monkeypatch.setattr(festive, "_gust_base", 0.0)
+    assert festive.gust_offset(10.0) == (0.0, 0.0)
+    festive.gust(10.0)
+    mid, end, later = festive.gust_offset(10.0 + festive.GUST_S / 2), festive.gust_offset(10.0 + festive.GUST_S), \
+        festive.gust_offset(30.0)
+    assert 0 < mid[0] < end[0] and mid[1] < 0  # sideways, lifting a little on the way
+    assert end == later and end[1] == 0.0 and abs(end[0] - festive.GUST_PX) < 1e-6  # then it settles
+
+
+def test_push_moves_things_away_from_the_pointer():
+    assert festive.push(100, 100, 100 + 2 * festive.SWIRL_R, 100) == (0.0, 0.0)
+    dx, dy = festive.push(110, 100, 100, 100)  # 10 px right of the pointer
+    assert dx > 5 and abs(dy) > 1  # away, and partly sideways: a swirl
+    far = festive.push(100 + festive.SWIRL_R * 0.8, 100, 100, 100)
+    assert 0 < math.hypot(*far) < math.hypot(dx, dy)  # strongest near the pointer
+
+
+def test_the_pointer_swirls_the_snow(qapp, monkeypatch):
+    from dataclasses import replace
+    c = festive.FestiveClock()
+    monkeypatch.setattr(festive, "_clock", c)
+    theme.set_active(replace(ap.preset("light"), snow=True))
+    try:
+        def picture(pointer):
+            img = QtGui.QImage(300, 200, QtGui.QImage.Format_ARGB32)
+            img.fill(QtGui.QColor("#202020"))
+            p = QtGui.QPainter(img)
+            festive.paint_falling(p, img.rect(), QtCore.QPoint(0, 0), img.size(), pointer)
+            p.end()
+            return img
+        assert picture(None) != picture(QtCore.QPointF(150, 100))
+        assert picture(None) == picture(QtCore.QPointF(5000, 5000))  # far away: nothing moves
+    finally:
+        theme.set_active(ap.preset("light"))
+
+
+def test_pointer_and_wind_are_per_frame(qapp, monkeypatch):
+    c = festive.FestiveClock()
+    assert c.pointer() is None  # stopped: no pointer, nothing swirls
+    monkeypatch.setattr(QtGui.QCursor, "pos", staticmethod(lambda *a: QtCore.QPoint(40, 50)))
+    monkeypatch.setattr(c, "_wanted", lambda: True)
+    c._tick()
+    assert c.pointer() == QtCore.QPoint(40, 50)
+    monkeypatch.setattr(QtGui.QCursor, "pos", staticmethod(lambda *a: QtCore.QPoint(90, 90)))
+    assert c.pointer() == QtCore.QPoint(40, 50)  # read once per frame, the same for every part repainted
+    monkeypatch.setattr(c, "_wanted", lambda: False)
+    c._timer.start(); c.sync()
+    assert c.pointer() is None and not c.running()
+
+
+def test_flurry_adds_snow_then_ends(monkeypatch):
+    monkeypatch.setattr(festive, "_flurry_t0", None)
+    assert festive.flurry_k(5.0) == 0.0
+    festive.flurry(5.0)
+    assert festive.flurry_k(5.0 + festive.FLURRY_S / 2) > 0.9
+    assert festive.flurry_k(5.0 + festive.FLURRY_S + 0.01) == 0.0
+
+
+def test_near_flakes_are_bigger_and_softer():
+    near = festive.near_flakes(1200, 800, 2.0)
+    far = festive.flakes(1200, 800, 2.0)
+    assert 4 <= len(near) <= len(far) // 8
+    assert min(r for _x, _y, r, _a in near) > max(r for _x, _y, r, _a in far)
+    assert max(a for *_r, a in near) < 0.6  # soft: see-through
+    assert festive.near_flakes(1200, 800, 2.0) is near

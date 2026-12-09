@@ -363,6 +363,18 @@ class _PercentBox(_WheelOnFocus, QtWidgets.QSpinBox):
         super().__init__(parent)
         self._focus_first()
 
+    def event(self, e):
+        # Enter takes the typed % (the window's Enter shortcut took it and the % was dropped), as in _SizeBox
+        if e.type() == QtCore.QEvent.ShortcutOverride and e.key() in (Qt.Key_Return, Qt.Key_Enter):
+            e.accept()
+            return True
+        return super().event(e)
+
+    def keyPressEvent(self, e):
+        super().keyPressEvent(e)
+        if e.key() in (Qt.Key_Return, Qt.Key_Enter):
+            e.accept()
+
 
 class _ScaleSlider(_WheelOnFocus, QtWidgets.QSlider):
     def __init__(self, parent=None):

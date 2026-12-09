@@ -225,3 +225,13 @@ def test_rising_lights_is_an_extra(qapp):
     assert applied[-1].rising_lights and not applied[-1].builtin
     s._switch(ap.preset("raya"))
     assert box.isChecked()
+
+
+def test_falling_feathers_is_an_extra(qapp):
+    s, applied, _ = _studio("dark")
+    box = s.findChild(QtWidgets.QCheckBox, "field_feathers")
+    assert box is not None
+    box.setChecked(True)
+    assert applied[-1].feathers and not applied[-1].builtin
+    s._switch(ap.preset("gawai"))
+    assert box.isChecked()

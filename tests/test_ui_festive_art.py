@@ -107,3 +107,54 @@ def test_glow_lights_up_round_the_lamps(qapp, kind):
             p.end()
         return int((_rgba(img)[..., 3] > 0).sum())
     assert kind in art.GLOWS and covered(True) > covered(False) * 1.1
+
+
+def test_twirl_narrows_a_ketupat(qapp):
+    def width(twirl):
+        img = QtGui.QImage(120, 180, QtGui.QImage.Format_ARGB32_Premultiplied)
+        img.fill(0)
+        p = QtGui.QPainter(img)
+        try:
+            art.paint(p, "ketupat_big", QtCore.QRectF(20, 10, 72, 150), 0.0, twirl=twirl)
+        finally:
+            p.end()
+        cols = np.nonzero(_rgba(img)[..., 3].max(axis=0) > 0)[0]
+        return cols.max() - cols.min()
+    assert {"ketupat", "ketupat_small", "ketupat_big"} <= art.TWIRLS
+    assert width(0.3) < 0.5 * width(1.0) and width(-1.0) == pytest.approx(width(1.0), abs=2)
+
+
+def _drawn(kind, t=0.0, **kw):
+    w0, h0 = art.SIZES[kind]
+    img = QtGui.QImage(w0 * 4, h0 * 4, QtGui.QImage.Format_ARGB32_Premultiplied)
+    img.fill(0)
+    p = QtGui.QPainter(img)
+    try:
+        art.paint(p, kind, QtCore.QRectF(0, 0, w0 * 4, h0 * 4), t, **kw)
+    finally:
+        p.end()
+    return _rgba(img)
+
+
+def test_the_hornbill_has_its_bill_and_white_tail(qapp):
+    px = _drawn("hornbill", 0.3)
+    shown = px[..., 3] > 200
+    r, g, b = (px[..., i].astype(int) for i in range(3))
+    yellow = shown & (r > 200) & (g > 120) & (b < 90)
+    white = shown & (r > 220) & (g > 220) & (b > 210)
+    black = shown & (r < 60) & (g < 60) & (b < 60)
+    assert yellow.sum() > 40 and white.sum() > 40 and black.sum() > 150
+    assert "hornbill" in art.MOVING and (_drawn("hornbill", 0.0) != _drawn("hornbill", 0.2)).any()  # it flaps
+
+
+def test_the_tassel_hangs_beads(qapp):
+    px = _drawn("tassel", 0.0)
+    assert (px[..., 3] > 0).sum() > 300 and "tassel" in art.MOVING
+    rows = np.nonzero(px[..., 3].max(axis=1) > 0)[0]
+    assert rows.min() <= 2 and rows.max() >= px.shape[0] - 12  # from the top down to the tassel's ends
+
+
+def test_the_sapes_strings_ring_only_when_plucked(qapp):
+    still = _drawn("sape", 0.0)
+    assert (_drawn("sape", 0.37) == still).all()  # no pluck: still strings
+    assert (_drawn("sape", 0.37, pluck=1.0) != still).any() and "sape" in art.PLUCKS

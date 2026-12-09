@@ -46,6 +46,8 @@ EXTRAS = (  # field, label, tooltip
     ("ghosts", "Ghosts", "Little ghosts fade in and out where the snow falls, shy of the pointer; never on the 3D view"),
     ("rising_lights", "Rising lights", "Little warm lights float slowly up where the snow falls, swirling round the "
                                        "pointer; never on the 3D view"),
+    ("feathers", "Falling feathers", "Black-and-white hornbill feathers drift down where the snow falls, rocking as "
+                                     "they go; never on the 3D view"),
     ("lights", "Twinkling lights along the top bar", "A string of small coloured bulbs under the top bar"),
     ("snow_caps", "Snow caps", "A soft rim of snow on the top edges of the cards, the top bar and the command bar"),
     ("star", "A star before the app name", "A small star in the highlight colour"),

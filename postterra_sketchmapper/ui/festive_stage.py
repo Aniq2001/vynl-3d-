@@ -22,7 +22,7 @@ from . import dragon, motion
 from . import festive_art as art
 from . import theme as th
 
-HANGING = {"cny": ("lantern", "lantern"), "raya": ("ketupat",), "halloween": ("jack_lantern", "jack_lantern"),
+HANGING = {"cny": ("lantern", "lantern"), "raya": ("ketupat_small", "ketupat_big", "ketupat"), "halloween": ("jack_lantern", "jack_lantern"),
            "sakura": ("blossom_branch", "blossom_branch"), "autumn": ("maple_branch", "maple_branch")}
 FLYERS = {"halloween": ("bat", "bat", "bat")}
 GROUND = {"cny": ("oranges", "red_packet"), "raya": ("pelita", "pelita"), "gawai": ("rice", "tajau"),
@@ -39,6 +39,7 @@ PROP_GAP = 4
 PROP_MARGIN = 4  # room at both ends of the props for their wobble
 SWING_DEG, SWING_S, SWING_PERIOD = 12.0, 2.4, 1.1  # a poked item swings this far, settling over SWING_S
 EFFECT_S = 1.4  # how long a burst lasts
+TWIRL_S = 1.6  # a clicked ketupat spins round twice on its string, slowing, over this long
 BURST_STYLE = {"cny": "sparks", "raya": "sparkles", "gawai": "sparkles", "halloween": "glow", "christmas": "sparkles",
                "sakura": "petals", "autumn": "leaves"}
 _BURST = {  # style: particles, speed range (px/s), size range, reach (px)
@@ -247,6 +248,7 @@ class FestiveStage(QtWidgets.QWidget):
         self._queued = False
         self._placed_for: list[QtCore.QRect] = []  # the controls (stage coordinates) the items were placed around
         self._pokes: dict[int, tuple[float, float]] = {}  # item -> (when, direction) it was last set swinging
+        self._twirls: dict[int, float] = {}  # item -> when it was set spinning on its string
         self._hovered: set[int] = set()  # the items under the pointer at the last frame
         self._bursts: list[tuple] = []  # see make_burst
         self._bats_t0: float | None = None  # clock time the bats were let out by a click (None: their own round)
@@ -322,6 +324,7 @@ class FestiveStage(QtWidgets.QWidget):
         decor = getattr(t, "decor", "") or ""
         if decor != self._decor:  # another festival: what the last one was doing stops
             self._pokes.clear()
+            self._twirls.clear()
             self._bursts.clear()
             self._bats_t0 = None
         self._decor = decor
@@ -374,7 +377,7 @@ class FestiveStage(QtWidgets.QWidget):
         self._bursts = [b for b in self._bursts if now - b[2] < EFFECT_S]
         new = self.effects_region(now)
         for i, (k, r) in enumerate(self._items):
-            if (k in art.MOVING and motion.enabled()) or self.swing_at(i, now):
+            if (k in art.MOVING and motion.enabled()) or self.swing_at(i, now) or self.twirl_at(i, now) != 1.0:
                 new += QtGui.QRegion(art.reach(k, QtCore.QRectF(r), SWING_DEG).toAlignedRect())
         if motion.enabled():
             for r in self.flyer_rects(now):
@@ -398,6 +401,19 @@ class FestiveStage(QtWidgets.QWidget):
         """The extra swing (degrees) of item *i* at clock time *now*."""
         got = self._pokes.get(i)
         return swing_angle(now - got[0], got[1]) if got else 0.0
+
+    def twirl_at(self, i: int, now: float) -> float:
+        """How much of item *i*'s width faces you at clock time *now* as it spins on its string: 1.0 when still."""
+        t0 = self._twirls.get(i)
+        if t0 is None or not 0.0 < now - t0 < TWIRL_S:
+            return 1.0
+        f = (now - t0) / TWIRL_S
+        return math.cos(2.0 * math.tau * (1.0 - (1.0 - f) ** 2))  # two turns, slowing
+
+    def twirl(self, i: int, now: float) -> None:
+        """Set item *i* spinning on its string from clock time *now*, if it is a kind that can."""
+        if 0 <= i < len(self._items) and self._items[i][0] in art.TWIRLS:
+            self._twirls[i] = float(now)
 
     def poke(self, i: int, now: float, direction: float) -> None:
         self._pokes[i] = (float(now), 1.0 if direction >= 0 else -1.0)
@@ -463,6 +479,7 @@ class FestiveStage(QtWidgets.QWidget):
             now = _clock().time()
         direction = 1.0 if pos.x() < self._items[i][1].center().x() else -1.0
         self.poke(i, now, direction)
+        self.twirl(i, now)
         self._effect(i, now, direction)
         _clock().sync()
         return True
@@ -471,6 +488,7 @@ class FestiveStage(QtWidgets.QWidget):
         """Every item swings and sets off its effect (a click on a prop, or the theme coming on)."""
         for i in range(len(self._items)):
             self.poke(i, now + 0.12 * i, -1.0 if i % 2 else 1.0)
+            self.twirl(i, now + 0.12 * i)
             k, r = self._items[i]
             self.burst(BURST_STYLE.get(self._decor, "sparkles"),
                        QtCore.QPointF(r.center().x(), r.top() + 0.55 * r.height()), now + 0.12 * i)
@@ -553,7 +571,7 @@ class FestiveStage(QtWidgets.QWidget):
             glow = _dark()
             for i, (k, r) in enumerate(self._items):
                 art.paint(p, k, QtCore.QRectF(r), now + 0.9 * i if moving else 0.0, swing=self.swing_at(i, clock_now),
-                          glow=glow)
+                          glow=glow, twirl=self.twirl_at(i, clock_now))
             if moving:
                 for i, r in enumerate(self.flyer_rects(now)):
                     art.paint(p, "bat", QtCore.QRectF(r), now + 0.3 * i)

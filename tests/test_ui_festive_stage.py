@@ -298,3 +298,63 @@ def test_props_fill_the_row(qapp):
     assert g.sizeHint().width() > sum(fs.art.SIZES[k][0] for k in fs.GROUND["christmas"])
     g.set_decor("")  # hidden: they keep the room they always kept, so everyday themes have the row they had
     assert g.height() == fs.PROP_HEIGHT == 22
+
+
+def test_raya_hangs_three_ketupat_of_different_sizes(qapp):
+    host, top, rows, view, stage = _window(qapp, 1300, "raya")
+    kinds = [k for k, _r in stage.items()]
+    assert sorted(kinds) == sorted(fs.HANGING["raya"]) and len(kinds) == 3
+    assert len({r.height() for _k, r in stage.items()}) == 3
+
+
+def test_a_click_spins_a_ketupat(qapp, reacting):
+    host, top, rows, view, stage = _window(qapp, 1300, "raya")
+    assert stage.twirl_at(0, 2.0) == 1.0
+    assert stage.click_at(_centre(stage), 2.0)
+    turns = [stage.twirl_at(0, 2.0 + k * 0.05) for k in range(1, int(fs.TWIRL_S / 0.05))]
+    assert min(turns) < -0.5 and all(-1.0 <= v <= 1.0 for v in turns)  # it turns right round
+    assert stage.twirl_at(0, 2.0 + fs.TWIRL_S + 0.05) == 1.0 and stage.twirl_at(1, 2.3) == 1.0
+    assert [b[0] for b in stage.bursts()] == ["sparkles"]
+    assert stage.dirty_region(2.4).contains(_centre(stage))
+
+
+def test_the_welcome_spins_every_ketupat(qapp, reacting):
+    host, top, rows, view, stage = _window(qapp, 1300, "raya")
+    stage.celebrate(5.0, big=True)
+    assert all(min(stage.twirl_at(i, 5.0 + k * 0.05) for k in range(1, 40)) < 0.0 for i in range(len(stage.items())))
+
+
+def test_gawai_hangs_tassels_and_has_a_sape(qapp):
+    host, top, rows, view, stage = _window(qapp, 1300, "gawai")
+    assert [k for k, _r in stage.items()] == ["tassel", "tassel", "tassel"]
+    assert fs.GROUND["gawai"] == ("rice", "sape", "tajau") and fs.FLYERS["gawai"] == ("hornbill",)
+
+
+def test_a_click_on_a_tassel_lets_the_hornbill_out_and_shimmers_the_beads(qapp, reacting):
+    host, top, rows, view, stage = _window(qapp, 1300, "gawai")
+    beads = reacting.BeadStrip(top)
+    beads.setGeometry(0, top.height() - beads.HEIGHT, top.width(), beads.HEIGHT)
+    beads.show()
+    now = 10.0  # between the hornbill's own rounds
+    assert stage.flyer_rects(now + 1.0) == []
+    assert stage.click_at(_centre(stage), now)
+    flying = stage.flyers(now + 1.5)
+    assert [k for k, _r in flying] == ["hornbill"]
+    assert flying[0][1].size() == QtCore.QSize(*fs.art.SIZES["hornbill"])
+    assert beads.shimmering(now + 0.3) and [b[0] for b in stage.bursts()] == ["sparkles"]
+    assert stage.dirty_region(now + 1.5).intersects(flying[0][1])
+
+
+def test_the_welcome_lets_the_hornbill_out(qapp, reacting):
+    host, top, rows, view, stage = _window(qapp, 1300, "gawai")
+    stage.celebrate(30.0, big=True)
+    assert [k for k, _r in stage.flyers(31.5)] == ["hornbill"]
+
+
+def test_the_sape_rings_when_it_wobbles(qapp, reacting):
+    g = fs.GroundProps()
+    g.set_decor("gawai")
+    i = [k for k, _r in g.prop_rects()].index("sape")
+    assert g.pluck_at(i, 5.0) == 0.0
+    g.celebrate(5.0)
+    assert g.pluck_at(i, 5.2) > 0.5 and g.pluck_at(i, 5.0 + fs.SWING_S + 0.1) == 0.0

@@ -183,6 +183,8 @@ def test_retheme_makes_one_stage_however_often(qapp):
             assert win.top_bar.moon.isVisibleTo(win) == (pid == "raya")
             beads = [w for w in win.top_bar.findChildren(QtWidgets.QWidget) if w.property("festive") == "beads"]
             assert any(b.isVisibleTo(win) for b in beads) == (pid == "gawai")
+            songket = [w for w in win.top_bar.findChildren(QtWidgets.QWidget) if w.property("festive") == "songket"]
+            assert any(b.isVisibleTo(win) for b in songket) == (pid == "raya") and len(songket) <= 1
         assert not win._festive_stage.isVisibleTo(win) and not win._festive_props.isVisibleTo(win)
     finally:
         theme.set_active(ap.preset("light")); festive.retheme(win); win.close()
@@ -580,3 +582,47 @@ def test_the_clock_serves_rising_lights():
     from dataclasses import replace
     assert "rising_lights" in festive.FALLING
     assert festive.wants_motion(replace(ap.preset("light"), rising_lights=True))
+
+
+def test_the_songket_trim_is_gold(qapp):
+    host = QtWidgets.QWidget()
+    host.resize(600, 60)
+    strip = festive.SongketStrip(host)
+    strip.setGeometry(0, 54, 600, festive.SongketStrip.HEIGHT)
+    img = QtGui.QImage(600, festive.SongketStrip.HEIGHT, QtGui.QImage.Format_ARGB32_Premultiplied)
+    img.fill(0)
+    strip.render(img)
+    gold = [c for c in (img.pixelColor(x, y) for x in range(600) for y in range(img.height()))
+            if c.alpha() > 200 and c.red() > 170 and c.green() > 110 and c.blue() < 110]
+    assert len(gold) > 300 and strip.testAttribute(QtCore.Qt.WA_TransparentForMouseEvents)  # clicks go through
+
+
+def test_feathers_fall_and_rock():
+    a, b = festive.feathers(900, 700, 3.0), festive.feathers(900, 700, 3.3)
+    assert festive.feathers(900, 700, 3.0) is a
+    assert sum(1 for p, q in zip(a, b) if q[1] > p[1]) > 0.85 * len(a)  # going down
+    assert sum(1 for p, q in zip(a, b) if q[3] != p[3]) > 0.9 * len(a)  # rocking
+    assert all(-50.0 <= f[3] <= 50.0 for f in a) and all(14.0 <= f[2] <= 22.0 for f in a)
+    assert {f[4] for f in a} == set(range(len(festive.FEATHER_TONES)))
+    n = len(festive.feathers(900, 900, 0))
+    assert 12 <= n <= 60 and len(festive.feathers(1800, 1800, 0)) >= 3 * n
+
+
+def test_feathers_show_on_dark_and_light(qapp):
+    for back in ("#2a1712", "#ffffff"):
+        img = QtGui.QImage(400, 300, QtGui.QImage.Format_ARGB32)
+        img.fill(QtGui.QColor(back))
+        p = QtGui.QPainter(img)
+        try:
+            festive.paint_feathers(p, img.rect(), QtCore.QPoint(0, 0), img.size(), 2.0, back == "#ffffff")
+        finally:
+            p.end()
+        bg = QtGui.QColor(back)
+        changed = [c for c in (img.pixelColor(x, y) for x in range(400) for y in range(0, 300, 2))
+                   if abs(c.lightness() - bg.lightness()) > 60]
+        assert len(changed) > 60, back
+
+
+def test_the_clock_serves_feathers():
+    from dataclasses import replace
+    assert "feathers" in festive.FALLING and festive.wants_motion(replace(ap.preset("light"), feathers=True))

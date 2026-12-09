@@ -357,3 +357,36 @@ def test_push_pull_drag_redraws_one_building_and_commits_once(qapp, monkeypatch)
     want = s0.push_pull(s0.face_at((6.0, 0.0, 4.0), SOUTH), 0.5).volume()
     assert prj.building(1).solid.volume() == pytest.approx(want)
     h.deleteLater()
+
+
+class PickHost(FaceTools):
+    """The real FaceTools._face_under, with the model hit and the mouse's ray given."""
+
+    def __init__(self, prj, hit, eye):
+        self.project = prj
+        self.hit = {"bid": 1, "mid": None, "pos": np.asarray(hit[0], float), "normal": np.asarray(hit[1], float)}
+        self.eye = np.asarray(eye, float)
+
+    def _in_plan(self, x, y):
+        return False
+
+    def _model_hit(self, x, y):
+        return self.hit
+
+    def _display_ray(self, x, y):
+        d = self.hit["pos"] - self.eye
+        return self.eye, d / np.linalg.norm(d)
+
+
+@pytest.mark.parametrize("hit, eye, want", [
+    (((6.0, 0.0, 0.0), (0, 0, -1)), (6.0, -30.0, 8.0), (0, -1, 0)),  # the wall's foot from outside: the wall
+    (((9.0, -0.033, 0.0), (0, 0, -1)), (6.0, -30.0, 6.0), (0, -1, 0)),  # the picker lands a little outside
+    (((6.0, 0.0, 9.0), (0, 0, 1)), (6.0, -30.0, 3.0), (0, -1, 0)),  # its top edge from below: the wall
+    (((6.0, 0.0, 0.0), (0, -1, 0)), (6.0, 4.0, 2.0), (0, -1, 0)),  # from inside the building: as hit
+    (((6.0, 4.0, 0.0), (0, 0, -1)), (6.0, 4.0, -5.0), (0, 0, -1)),  # the floor seen from under it: the floor
+])
+def test_a_click_on_an_edge_picks_the_face_turned_to_the_eye(hit, eye, want):
+    prj = Project()
+    prj.add_building(box(0, 0, 12, 8), 9.0, base_z=0.0)
+    fd = PickHost(prj, hit, eye)._face_under(0, 0)
+    assert fd is not None and np.allclose(fd["normal"], want)

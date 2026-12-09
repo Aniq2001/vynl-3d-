@@ -2281,16 +2281,17 @@ def _qt_mouse(win, kind, p, button=Qt.LeftButton):
 
 def check_the_cut_tool_draws_and_pushes_on_walls(win, files):
     """The Cut tool (U) on a 12 × 8 × 9 m block, by clicks in the window's own view: a square pushed in 0.3 m, a circle
-    pulled out 0.4 m, an arched window (a curve with straight sides) pushed in, and a free-drawn shape (a real mouse
-    stroke) opened right through. Four cuts, each one Undo step, the solid closed, the cut sides drawn as wall, the
-    roof where it was; Tab cycles the chips; Esc while pushing changes nothing. A push frame on a busy scene (30
-    blocks, an apartment and an office) works out its mesh in under 50 ms."""
+    pulled out 0.4 m, an arched door from the wall's foot (a curve with straight sides) pushed in, and a free-drawn
+    shape (a real mouse stroke) opened right through. Four cuts, each one Undo step, the solid closed, the cut sides
+    drawn as wall, the roof where it was; Tab cycles the chips; Esc while pushing changes nothing. A push frame on a
+    busy scene (30 blocks, an apartment and an office) works out its mesh in under 50 ms."""
     import statistics
     import time
 
     from shapely.geometry import box
 
     from . import design_buildings as db
+    from . import wallcut as wc
     from .gui import _world_to_display
     from .ui.cuttools import CUT_SHAPES
 
@@ -2361,9 +2362,10 @@ def check_the_cut_tool_draws_and_pushes_on_walls(win, files):
     assert win._cut is None and len(zones()) == 2 and len(prj._undo) == steps + 2, "Esc did not drop the push"
     assert abs(prj.building(a.id).solid.volume() - v_before) < 1e-9
 
-    # 3. an arched window: straight bottom and sides (L), a curved top, closed with Enter, pushed in 0.2 m
+    # 3. an arched door from the wall's very foot (a click right on its bottom edge picks the wall, not the hidden
+    # floor): straight bottom and sides (L), a curved top, closed with Enter, pushed in 0.2 m
     win.choose_cut_shape("curve")
-    for p, straight in (((9.0, 0, 1.0), True), ((11.0, 0, 1.0), True), ((11.0, 0, 3.0), False),
+    for p, straight in (((9.0, 0, 0.0), True), ((11.0, 0, 0.0), True), ((11.0, 0, 3.0), False),
                         ((10.0, 0, 4.0), False), ((9.0, 0, 3.0), True)):
         assert win.click_at(*px(p)), f"the curve did not take the click at {p}"
         if straight:
@@ -2374,9 +2376,11 @@ def check_the_cut_tool_draws_and_pushes_on_walls(win, files):
     push_mouse(-0.15)
     win._cmd_submit("0.2")
     arch = zones()[-1]
-    assert len(zones()) == 3 and abs(arch.depth + 0.2) < 1e-9, "the arched window was not pushed in"
+    assert len(zones()) == 3 and abs(arch.depth + 0.2) < 1e-9, "the arched door was not pushed in"
+    assert abs(arch.normal[1] + 1) < 1e-9, "the door's first click on the wall's foot did not pick the wall"
     top = arch.outline[:, 2].max()
     assert 3.9 < top < 4.05 and len(arch.outline) > 12, "the arch is not curved through its top point"
+    assert abs(arch.outline[:, 2].min() - wc.SILL) < 1e-6, "the door does not stand 2 cm above the wall's foot"
 
     # 4. a free-drawn shape: a real mouse stroke round (4, 0, 6.5), then t: right through the wall
     win.choose_cut_shape("free")

@@ -247,12 +247,13 @@ class NetworkFetcher(QtCore.QObject):
         super().__init__(parent)
         self._nam = QtNetwork.QNetworkAccessManager(self)
         try:
-            folder = Path(cache_dir) if cache_dir else store.app_data_dir() / "map_tiles"
-            folder.mkdir(parents=True, exist_ok=True)
-            cache = QtNetwork.QNetworkDiskCache(self)
-            cache.setCacheDirectory(str(folder))
-            cache.setMaximumCacheSize(int(cache_mb) * 1024 * 1024)
-            self._nam.setCache(cache)
+            if cache_mb > 0:  # 0: no disk cache at all (Send feedback only posts)
+                folder = Path(cache_dir) if cache_dir else store.app_data_dir() / "map_tiles"
+                folder.mkdir(parents=True, exist_ok=True)
+                cache = QtNetwork.QNetworkDiskCache(self)
+                cache.setCacheDirectory(str(folder))
+                cache.setMaximumCacheSize(int(cache_mb) * 1024 * 1024)
+                self._nam.setCache(cache)
         except OSError:
             pass  # no cache: it still works online
         self._queue: deque = deque()

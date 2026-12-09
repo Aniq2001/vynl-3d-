@@ -146,6 +146,22 @@ def test_last_error_kept_scrubbed_and_trimmed(tmp_path):
     assert len(e["when"]) == 16  # "YYYY-MM-DD HH:MM"
 
 
+def test_scrub_never_cuts_another_users_name(monkeypatch):
+    monkeypatch.setattr(fb.Path, "home", lambda: Path(r"C:\Users\Al"))
+    assert fb.scrub(r"C:\Users\Alice\x and C:\Users\Al\y and C:\Users\Al") == r"~\x and ~\y and ~"
+
+
+def test_last_error_is_trimmed_again_when_read(tmp_path):
+    doc = {"when": "2026-12-09 14:02", "message": "m" * 1000, "details": r"C:\Users\Anthony\x " + "d" * 50_000}
+    (tmp_path / "last_error.json").write_text(json.dumps(doc), encoding="utf-8")
+    e = fb.last_error(tmp_path)
+    assert len(e["message"]) <= 300 and len(e["details"]) <= fb.MAX_ERROR and "Anthony" not in e["details"]
+
+
+def test_shipped_form_link_is_a_form_link():
+    assert fb.FORM_LINK == "" or fb.parse_form_link(fb.FORM_LINK)  # a bad link would fail here, with its reason
+
+
 def test_last_error_survives_a_broken_file(tmp_path):
     (tmp_path / "last_error.json").write_text("{", encoding="utf-8")
     assert fb.last_error(tmp_path) is None
@@ -258,6 +274,25 @@ def test_sender_sent_empties_the_outbox(tmp_path):
     assert url == "https://docs.google.com/forms/d/e/1FAIpQLSabc/formResponse"
     assert ctype == "application/x-www-form-urlencoded"
     assert urllib.parse.parse_qs(body.decode("ascii"))["entry.333"] == ["Great app"]
+
+
+def test_send_when_the_report_cannot_be_kept(tmp_path, monkeypatch):
+    def broken(self, report):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(fb.Outbox, "add", broken)
+    state, sentence = _send(fb.Sender(FakeFetcher(), tmp_path, None), fb.Report(kind="Idea", message="x"))
+    assert state == "not_kept" and "Save to file" in sentence
+    assert _send(fb.Sender(FakeFetcher(), tmp_path, _cfg()), fb.Report(kind="Idea", message="x"))[0] == "sent"
+    state, sentence = _send(fb.Sender(FakeFetcher((None, 0, True)), tmp_path, _cfg()),
+                            fb.Report(kind="Idea", message="x"))
+    assert state == "not_kept" and "Save to file" in sentence
+
+
+def test_a_sent_count_that_cannot_be_written_still_answers(tmp_path):
+    (tmp_path / "sent.json").mkdir()  # can't be written
+    assert _send(fb.Sender(FakeFetcher(), tmp_path, _cfg()), fb.Report(kind="Idea", message="x"))[0] == "sent"
+    assert fb.Outbox(tmp_path).items() == []
 
 
 def test_sender_waits_after_10_an_hour(tmp_path):

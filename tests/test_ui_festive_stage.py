@@ -404,3 +404,22 @@ def test_more_clicks_never_send_the_hornbill_back(qapp, reacting):
     assert stage.flyers(10.0 + fs.BAT_PASS_S + 0.1) == []
     stage.click_at(_centre(stage), 17.0)  # gone: a click sends it again
     assert stage.flyers(17.5)
+
+
+def test_the_hornbill_is_outlined_on_a_dark_backdrop(qapp, reacting, monkeypatch):
+    host, top, rows, view, stage = _window(qapp, 1300, "gawai")
+    stage.relayout()
+    monkeypatch.setattr(fs, "_clock", lambda: _StillClock())
+    assert stage.flyers(2.0)
+    seen, real = [], fs.art.paint
+
+    def paint(p, kind, rect, t, **kw):
+        seen.append((kind, bool(kw.get("glow"))))
+        real(p, kind, rect, t, **kw)
+
+    monkeypatch.setattr(fs.art, "paint", paint)
+    for dark in (True, False):
+        monkeypatch.setattr(fs, "_dark", lambda d=dark: d)
+        seen.clear()
+        stage.grab()
+        assert [g for k, g in seen if k == "hornbill"] == [dark]

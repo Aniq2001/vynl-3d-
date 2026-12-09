@@ -39,6 +39,7 @@ from .texturing import PRESETS, load_image, preset_texture, text_image
 from .ui import appearance, festive, floatpanel, graphics, motion, store
 from .ui import theme as th
 from .ui import welcome_tour
+from .ui import feedback_dialog  # Help › Send feedback…
 from .ui.library_panel import LibraryPanel
 from .ui.redraw import one_redraw, piece_digest
 from .gdb_import import is_gdb_path
@@ -1962,6 +1963,8 @@ class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, 
         m.addAction("Quick guide", self.show_guide, QtGui.QKeySequence.HelpContents)
         self.welcome_tour_act = m.addAction("Welcome tour…", lambda: welcome_tour.open_tour(self))
         self.welcome_tour_act.setToolTip("Khubaib shows you the basics, step by step (new users see it once at their first start)")
+        self.feedback_act = m.addAction("Send feedback…", lambda: feedback_dialog.open_feedback(self))  # ui/feedback_dialog.py
+        self.feedback_act.setToolTip("Tell the PostTerra team about a problem, an idea, or what you like or don't like")
         search = m.addAction("Search commands…", lambda: self.top_bar.open_menu(force=True))
         search.setShortcuts([QtGui.QKeySequence("Ctrl+K"), QtGui.QKeySequence("Shift+S")])  # Shift+S: SketchUp's
         th.round_menu(self.main_menu)  # rounded glass corners, should the plain menu ever be shown
@@ -2214,6 +2217,7 @@ class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, 
     def error(self, msg, details=""):
         if self.synchronous:
             raise RuntimeError(f"{msg}\n{details}")
+        feedback_dialog.remember_error(msg, details)  # Send feedback… can add it (only if the user ticks it)
         self.sounds.play("error")
         box = QtWidgets.QMessageBox(QtWidgets.QMessageBox.Warning, APP_NAME, msg, parent=self)
         if details:
@@ -6436,6 +6440,7 @@ def main(argv=None, start_card=None) -> int:
     welcome_tour.welcome_new_user(win, judged)  # a new user's first start: Khubaib's welcome tour (once)
     win.greet_new_design()  # Khubaib stands by the origin and says hi (the tour's card speaks for him)
     win.set_mode("select")
+    feedback_dialog.flush_outbox_later(win)  # feedback that waited (offline, or no form yet) goes out quietly
     if prof.level == "low" and prof.reason:  # picked for this computer: say why, and where to change it
         win.statusBar().showMessage(f"Graphics quality Low: {prof.reason}. View › Graphics quality changes it.", 15000)
     if start_card is not None:

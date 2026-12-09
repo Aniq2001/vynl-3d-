@@ -23,6 +23,7 @@ SIZES = {
     "tassel": (14, 46), "sape": (12, 22),
 }
 PLUCKS = frozenset({"sape"})  # kinds whose strings ring when plucked (paint's *pluck*)
+RIMS = frozenset({"hornbill"})  # dark kinds given a thin pale outline on a dark backdrop (paint's *glow*)
 GLOWS = {  # kind -> (cx, cy, radius, colour) in its natural box: the soft light round a lamp on a dark backdrop
     "lantern": (15.0, 22.0, 15.0, "#ff5a2e"), "jack_lantern": (20.0, 50.0, 21.0, "#ff9a2e"),
     "pelita": (6.0, 5.5, 6.0, "#ffc446"), "jack": (11.0, 11.5, 14.0, "#ff9a2e"), "tree": (9.0, 3.2, 6.0, "#ffe27a"),
@@ -182,43 +183,56 @@ def _bat(p, t):
         _fill(p, _ellipse(15 + side * 1.0, 6.4, 0.55, 0.55), "#ffb52e")
 
 
-def _hornbill(p, t):
+def _hornbill(p, t, rim: bool = False):
     """A rhinoceros hornbill flying right: black body and wings, white tail with a black band, white thighs, a long
-    yellow bill under an upturned orange-red casque."""
+    yellow bill under an upturned orange-red casque; *rim* (a dark backdrop): a thin pale outline round it all."""
     flap = math.sin(2 * math.pi * 1.4 * t)
     black = "#1c1716"
     tail = QtGui.QPolygonF([P(14.5, 8.6), P(1.0, 7.4), P(0.6, 14.6), P(14.5, 13.4)])
-    _fill(p, tail, _shade(0.6, 7.4, 14.5, 14.6, "#f4f0e8", 104, 112))
-    _fill(p, QtCore.QRectF(4.2, 7.0, 2.6, 8.0), black)  # the black band across the tail
     far = QtGui.QPainterPath(P(19.0, 9.6))  # the far wing, a shade lighter
     far.quadTo(P(23.0, 9.0 - 9.0 * flap), P(27.5, 9.4 - 10.5 * flap))
     far.quadTo(P(27.0, 9.8), P(25.0, 10.2))
     far.closeSubpath()
-    _fill(p, far, "#3a3230")
-    _fill(p, _ellipse(22.0, 11.0, 9.0, 4.4), _shade(13, 6.6, 31, 15.4, black))
-    _fill(p, _ellipse(16.2, 13.2, 3.0, 1.8), "#f4f0e8")  # the white thighs
+    body = _ellipse(22.0, 11.0, 9.0, 4.4)
     neck = QtGui.QPainterPath(P(27.0, 8.6))
     neck.quadTo(P(30.0, 7.0), P(33.2, 7.2))
     neck.lineTo(P(33.6, 11.2))
     neck.quadTo(P(30.0, 12.6), P(27.6, 12.6))
     neck.closeSubpath()
-    _fill(p, neck, black)
-    _fill(p, _ellipse(33.0, 9.0, 3.0, 2.8), black)
+    head = _ellipse(33.0, 9.0, 3.0, 2.8)
     bill = QtGui.QPainterPath(P(35.2, 8.0))
     bill.quadTo(P(40.5, 8.4), P(43.6, 13.2))
     bill.quadTo(P(39.5, 11.4), P(35.0, 10.8))
     bill.closeSubpath()
-    _fill(p, bill, _shade(35, 8, 43.6, 13.2, "#f2c230", 112, 118))
     casque = QtGui.QPainterPath(P(35.0, 8.1))
     casque.quadTo(P(37.5, 5.0), P(41.5, 4.2))
     casque.quadTo(P(39.8, 6.4), P(38.6, 8.4))
     casque.closeSubpath()
-    _fill(p, casque, _shade(35, 4.2, 41.5, 8.4, "#e8501f", 110, 116))
-    _fill(p, _ellipse(33.6, 8.4, 0.75, 0.75), "#d9332f")
     near = QtGui.QPainterPath(P(18.0, 10.4))  # the near wing over the body
     near.quadTo(P(22.0, 10.8 - 11.0 * flap), P(28.5, 10.0 - 12.5 * flap))
     near.quadTo(P(27.5, 11.4), P(24.5, 12.0))
     near.closeSubpath()
+    if rim:  # stroked under the fills: the half outside the bird shows, about 1.1 units wide
+        outline = QtGui.QPainterPath()
+        outline.addPolygon(tail)
+        outline.closeSubpath()
+        for part in (far, body, neck, head, bill, casque, near):
+            outline = outline.united(part)
+        pen = QtGui.QPen(QtGui.QColor(243, 237, 226, 225), 2.2)
+        pen.setJoinStyle(QtCore.Qt.RoundJoin)
+        p.setPen(pen)
+        p.setBrush(QtCore.Qt.NoBrush)
+        p.drawPath(outline)
+    _fill(p, tail, _shade(0.6, 7.4, 14.5, 14.6, "#f4f0e8", 104, 112))
+    _fill(p, QtCore.QRectF(4.2, 7.0, 2.6, 8.0), black)  # the black band across the tail
+    _fill(p, far, "#3a3230")
+    _fill(p, body, _shade(13, 6.6, 31, 15.4, black))
+    _fill(p, _ellipse(16.2, 13.2, 3.0, 1.8), "#f4f0e8")  # the white thighs
+    _fill(p, neck, black)
+    _fill(p, head, black)
+    _fill(p, bill, _shade(35, 8, 43.6, 13.2, "#f2c230", 112, 118))
+    _fill(p, casque, _shade(35, 4.2, 41.5, 8.4, "#e8501f", 110, 116))
+    _fill(p, _ellipse(33.6, 8.4, 0.75, 0.75), "#d9332f")
     _fill(p, near, _shade(18, 0, 28.5, 22, black, 112, 104))
     _line(p, P(19.5, 11.6), P(25.5 + 2.0 * flap, 11.2 - 9.0 * flap), "#5a504c", 0.5)  # a feather line on the wing
 
@@ -631,7 +645,8 @@ def paint(p: QtGui.QPainter, kind: str, rect: QtCore.QRectF, t: float, swing: fl
     their top middle, ground kinds wobbling about their foot; see :func:`reach`), with a soft pulsing light round the
     lamps of :data:`GLOWS` when *glow* (a dark backdrop), and turned on its string (*twirl*: the width it shows,
     -1 .. 1; 1 faces you) for the kinds of :data:`TWIRLS`, its strings ringing (*pluck* 0 .. 1) for the kinds of
-    :data:`PLUCKS`. Unknown kinds draw nothing."""
+    :data:`PLUCKS`, and a thin pale outline round the dark kinds of :data:`RIMS` when *glow*. Unknown kinds draw
+    nothing."""
     if kind not in SIZES or rect.width() <= 0 or rect.height() <= 0:
         return
     rect = QtCore.QRectF(rect)
@@ -672,6 +687,8 @@ def paint(p: QtGui.QPainter, kind: str, rect: QtCore.QRectF, t: float, swing: fl
             _fill(p, _ellipse(cx, cy, r, r), QtGui.QBrush(g))
         if kind in PLUCKS:
             _PAINTERS[kind](p, t, pluck)
+        elif kind in RIMS:
+            _PAINTERS[kind](p, t, glow)
         else:
             _PAINTERS[kind](p, t)
     finally:

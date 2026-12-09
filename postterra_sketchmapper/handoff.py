@@ -27,6 +27,7 @@ from PySide6 import QtCore, QtNetwork
 MAX_MESSAGE = 64 * 1024  # bytes: the longest message the listener reads
 MAX_PATHS = 32  # paths in one message
 CONNECT_MS = 500  # how long a second start waits for an open PostTerra to pick up
+REPLY_MS = 20000  # once it picked up: an open PostTerra busy for a while (a big file, its own start) answers late
 PROBE_MS = 200  # Listener.start: how long it checks whether another copy already listens
 
 
@@ -69,7 +70,7 @@ def allow_foreground() -> None:
         pass
 
 
-def send(paths: list[str], name: str, wait_ms: int = 2000) -> bool:
+def send(paths: list[str], name: str, wait_ms: int = REPLY_MS) -> bool:
     """Hand *paths* to the PostTerra listening on *name*. True only when it answered that it took them."""
     s = QtNetwork.QLocalSocket()
     s.connectToServer(name)

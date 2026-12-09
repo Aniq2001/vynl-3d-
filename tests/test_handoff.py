@@ -71,6 +71,32 @@ def test_files_handed_over_arrive_in_order_with_any_name(qapp, tmp_path):
         lis.close()
 
 
+def test_a_busy_open_postterra_still_takes_the_files(qapp, tmp_path):
+    """An open PostTerra busy for a few seconds (a big file, its own start) answers late: the second start waits
+    for it instead of loading a second copy."""
+    chair = tmp_path / "chair.skp"
+    chair.write_bytes(b"x")
+    got = []
+    lis = _listener(tmp_path, got)
+    try:
+        p = subprocess.Popen([sys.executable, "-c", SEND, json.dumps([str(chair)]), handoff.server_name(str(tmp_path))],
+                             cwd=str(REPO), env=dict(os.environ, PYTHONIOENCODING="utf-8"), stdout=subprocess.PIPE,
+                             stderr=subprocess.PIPE)
+        time.sleep(3.0)  # busy: no events run here for 3 s
+        end = time.monotonic() + 30
+        while p.poll() is None and time.monotonic() < end:
+            qapp.processEvents()
+            time.sleep(0.005)
+        out, err = p.communicate(timeout=5)
+        for _ in range(20):
+            qapp.processEvents()
+            time.sleep(0.005)
+        assert out.decode().strip() == "True", err.decode("utf-8", "replace")[-400:]
+        assert got == [[str(chair)]]
+    finally:
+        lis.close()
+
+
 def test_nobody_listening_gives_up_quickly(tmp_path):
     f = tmp_path / "chair.skp"
     f.write_bytes(b"x")

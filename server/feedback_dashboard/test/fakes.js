@@ -31,12 +31,17 @@ class FakeRange {
     });
     return this;
   }
+  setNumberFormat(f) {
+    for (let r = 0; r < this.rows; r++) this.sheet.formats[this.row + r] = f;
+    return this;
+  }
 }
 
 class FakeSheet {
   constructor(name) {
     this.name = name;
     this.rows = [];
+    this.formats = {}; // row number -> number format set on it
   }
   getName() {
     return this.name;

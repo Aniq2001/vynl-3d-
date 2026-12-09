@@ -83,8 +83,28 @@ function findRow_(sheet, id) {
   const last = sheet.getLastRow();
   if (last < 2) return 0;
   const ids = sheet.getRange(2, COL.ID + 1, last - 1, 1).getValues();
-  for (let i = 0; i < ids.length; i++) if (ids[i][0] === id) return i + 2;
+  for (let i = 0; i < ids.length; i++) if (String(ids[i][0]) === id) return i + 2;
   return 0;
+}
+
+// Sheets reads text that starts with = + - @ as a formula, and turns digits or dates into numbers. Rows are written
+// as plain text ("@"), and such text gets a leading apostrophe (Sheets keeps it as text and hides the mark).
+function cell_(v) {
+  return typeof v === "string" && /^[=+\-@]/.test(v) ? "'" + v : v;
+}
+
+function uncell_(v) {
+  return typeof v === "string" && /^'[=+\-@]/.test(v) ? v.slice(1) : v;
+}
+
+/** Write *row* (one value per HEADER column) as plain text at *rowNumber* of *sheet* (0: after the last row). */
+function writeRow_(sheet, row, rowNumber) {
+  const at = rowNumber || sheet.getLastRow() + 1;
+  sheet.getRange(at, 1, 1, HEADER.length).setNumberFormat("@").setValues([row.map(cell_)]);
+}
+
+function readRow_(sheet, rowNumber) {
+  return sheet.getRange(rowNumber, 1, 1, HEADER.length).getValues()[0].map(uncell_);
 }
 
 // --------------------------------------------------------------------------------------------- receiving
@@ -155,7 +175,7 @@ function storeReport_(report) {
     row[COL.Details] = report.details;
     row[COL.Picture] = pictureId;
     row[COL.Status] = "New";
-    s.reports.appendRow(row);
+    writeRow_(s.reports, row);
     props.setProperty("DAY", today);
     props.setProperty("DAY_COUNT", String(count + 1));
     return { ok: true, id: report.id };
@@ -173,6 +193,8 @@ function doPost(e) {
   }
   const checked = checkReport_(obj);
   if (!checked.ok) return answer_(checked);
+  const movedTo = PropertiesService.getScriptProperties().getProperty("MOVED_TO");
+  if (movedTo) return answer_(forward_(movedTo, e.postData.contents, checked.report.id));
   try {
     return answer_(storeReport_(checked.report));
   } catch (err) {
@@ -195,4 +217,209 @@ function doGet(e) {
   }
   return HtmlService.createHtmlOutput(DASHBOARD_HTML).setTitle("PostTerra feedback")
     .addMetaTag("viewport", "width=device-width, initial-scale=1");
+}
+
+/** The visitor's sheets, or Error("NO_ACCESS") for strangers and people the folder is not shared with. */
+function guard_() {
+  if (!allowed_()) throw new Error("NO_ACCESS");
+  try {
+    return sheets_();
+  } catch (e) {
+    throw new Error("NO_ACCESS");
+  }
+}
+
+function report_(values) {
+  const v = (h) => values[COL[h]];
+  const text = (h) => (v(h) === null || v(h) === undefined ? "" : String(v(h)));
+  return { id: text("ID"), received: text("Received"), created: text("Sent"), kind: text("Kind"),
+    rating: Number(v("Rating")) || 0, message: text("Message"), contact: text("Contact"), details: text("Details"),
+    picture: text("Picture") !== "", status: text("Status") || "New", note: text("Note"),
+    changedBy: text("Changed by"), changedAt: text("Changed at") };
+}
+
+/** The dashboard's data: the newest PAGE_SIZE reports after *offset* (newest first) and counts over all of them. */
+function ptList(offset) {
+  const s = guard_();
+  const last = s.reports.getLastRow();
+  const all = last < 2 ? [] : s.reports.getRange(2, 1, last - 1, HEADER.length).getValues()
+    .map((row) => report_(row.map(uncell_)));
+  all.sort((a, b) => (a.received < b.received ? 1 : a.received > b.received ? -1 : 0));
+  const counts = { Problem: 0, Idea: 0, Praise: 0, Criticism: 0 };
+  let newCount = 0, sum = 0, rated = 0;
+  all.forEach((r) => {
+    if (counts[r.kind] !== undefined) counts[r.kind]++;
+    if (r.status === "New") newCount++;
+    if (r.rating > 0) (sum += r.rating), rated++;
+  });
+  let canEdit = true;
+  try {
+    s.ss.getEditors();
+  } catch (e) {
+    canEdit = false;
+  }
+  const start = Math.max(0, Math.floor(Number(offset) || 0));
+  return { me: String(Session.getActiveUser().getEmail()), canEdit: canEdit, total: all.length, newCount: newCount,
+    counts: counts, average: rated ? Math.round((sum / rated) * 10) / 10 : null,
+    reports: all.slice(start, start + PAGE_SIZE), more: start + PAGE_SIZE < all.length,
+    moved: PropertiesService.getScriptProperties().getProperty("MOVED_DASHBOARD") || "" };
+}
+
+/** The report's picture as a data: address, or "". */
+function ptPicture(id) {
+  const s = guard_();
+  const row = findRow_(s.reports, String(id));
+  if (!row) return "";
+  const fileId = String(readRow_(s.reports, row)[COL.Picture] || "");
+  if (!fileId) return "";
+  try {
+    return "data:image/jpeg;base64," + Utilities.base64Encode(DriveApp.getFileById(fileId).getBlob().getBytes());
+  } catch (e) {
+    return "";
+  }
+}
+
+/** Change report *id* with *change(values)* under the lock, noting who and when; the report as it is now. */
+function update_(id, change) {
+  const lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  try {
+    const s = guard_();
+    const row = findRow_(s.reports, String(id));
+    if (!row) throw new Error("NOT_FOUND");
+    const values = readRow_(s.reports, row);
+    change(values);
+    values[COL["Changed by"]] = String(Session.getActiveUser().getEmail());
+    values[COL["Changed at"]] = new Date().toISOString();
+    writeRow_(s.reports, values, row);
+    return report_(values);
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function ptMark(id, status) {
+  if (STATUSES.indexOf(status) < 0) throw new Error("bad status");
+  return update_(id, (values) => (values[COL.Status] = status));
+}
+
+function ptNote(id, text) {
+  const note = String(text === undefined || text === null ? "" : text).trim().slice(0, MAX_NOTE);
+  return update_(id, (values) => (values[COL.Note] = note));
+}
+
+/** Move report *id* to the Deleted tab. Its picture goes to the Drive bin only when the owner deletes. */
+function ptDelete(id) {
+  const lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  try {
+    const s = guard_();
+    const row = findRow_(s.reports, String(id));
+    if (!row) throw new Error("NOT_FOUND");
+    const values = readRow_(s.reports, row);
+    if (values[COL.Picture]) {
+      try {
+        DriveApp.getFileById(String(values[COL.Picture])).setTrashed(true);
+      } catch (e) {
+        // only the file's owner may bin it: an editor's delete leaves the picture in Pictures
+      }
+    }
+    values[COL["Changed by"]] = String(Session.getActiveUser().getEmail());
+    values[COL["Changed at"]] = new Date().toISOString();
+    writeRow_(s.deleted, values);
+    s.reports.deleteRow(row);
+    return { ok: true };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+// --------------------------------------------------------------------------------------------- moving
+const RECEIVER_RE = /^https:\/\/script\.google\.com\/macros\/s\/[A-Za-z0-9_-]+\/exec$/;
+
+/** Pass a report on to the new receiving address; its answer when it took the report, else busy. */
+function forward_(url, body, id) {
+  try {
+    const res = UrlFetchApp.fetch(url, { method: "post", contentType: "application/json", payload: body,
+      followRedirects: true, muteHttpExceptions: true });
+    if (res.getResponseCode() === 200) {
+      const a = JSON.parse(res.getContentText());
+      if (a && a.ok === true && a.id === id) return { ok: true, id: id };
+    }
+  } catch (e) {
+    // no answer, or not JSON: the app keeps the report and tries again later
+  }
+  return { ok: false, why: "busy" };
+}
+
+/** Old account: send every report on to MOVE_TO_RECEIVER from now on (and show MOVE_TO_DASHBOARD). */
+function moveTo() {
+  const receiver = String(MOVE_TO_RECEIVER || "").trim();
+  const dashboard = String(MOVE_TO_DASHBOARD || "").trim();
+  if (!RECEIVER_RE.test(receiver) || (dashboard && !RECEIVER_RE.test(dashboard))) {
+    Logger.log("Nothing changed: MOVE_TO_RECEIVER (and MOVE_TO_DASHBOARD, if filled in) must be addresses like " +
+      "https://script.google.com/macros/s/…/exec");
+    return;
+  }
+  const props = PropertiesService.getScriptProperties();
+  props.setProperty("MOVED_TO", receiver);
+  if (dashboard) props.setProperty("MOVED_DASHBOARD", dashboard);
+  Logger.log("Moved: reports sent here now go on to " + receiver + ". Run undoMove to stop.");
+}
+
+function undoMove() {
+  PropertiesService.getScriptProperties().deleteProperty("MOVED_TO").deleteProperty("MOVED_DASHBOARD");
+  Logger.log("Reports are kept here again.");
+}
+
+/** New account: copy the reports (marks, notes, pictures) of the old Sheet BRING_OVER_FROM, skipping ids here. */
+function bringOver() {
+  const from = String(BRING_OVER_FROM || "").trim();
+  if (!from) {
+    Logger.log("Nothing done: put the old \"PostTerra feedback reports\" Sheet's link in BRING_OVER_FROM first.");
+    return;
+  }
+  const old = from.indexOf("/d/") >= 0 ? SpreadsheetApp.openByUrl(from) : SpreadsheetApp.openById(from);
+  const tab = old.getSheetByName("Reports");
+  const last = tab ? tab.getLastRow() : 0;
+  if (last < 2) {
+    Logger.log("Brought over 0 reports (0 pictures), skipped 0 already here.");
+    return;
+  }
+  const head = tab.getRange(1, 1, 1, HEADER.length).getValues()[0].map(String);
+  const rows = tab.getRange(2, 1, last - 1, HEADER.length).getValues();
+  const lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  let added = 0, pictures = 0, skipped = 0;
+  try {
+    const s = sheets_();
+    const folder = DriveApp.getFolderById(PropertiesService.getScriptProperties().getProperty("PICTURES_ID"));
+    rows.forEach((raw) => {
+      const values = HEADER.map((h) => {
+        const i = head.indexOf(h);
+        return i < 0 ? "" : uncell_(raw[i]);
+      });
+      const id = String(values[COL.ID]);
+      if (!ID_RE.test(id)) return;
+      if (findRow_(s.reports, id)) {
+        skipped++;
+        return;
+      }
+      if (values[COL.Picture]) {
+        try {
+          values[COL.Picture] = DriveApp.getFileById(String(values[COL.Picture])).makeCopy(id + ".jpg", folder)
+            .getId();
+          pictures++;
+        } catch (e) {
+          values[COL.Picture] = "";
+        }
+      }
+      writeRow_(s.reports, values);
+      added++;
+    });
+  } finally {
+    lock.releaseLock();
+  }
+  Logger.log("Brought over " + added + " reports (" + pictures + " picture" + (pictures === 1 ? "" : "s") +
+    "), skipped " + skipped + " already here.");
 }

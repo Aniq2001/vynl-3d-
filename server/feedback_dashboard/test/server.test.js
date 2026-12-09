@@ -123,3 +123,177 @@ test("strangers get nothing", () => {
     if (!shows) assert.match(page, /nothing here/);
   }
 });
+
+// ------------------------------------------------------------------------------------- Task 2: the dashboard's data
+function fill(g, n) {
+  const kinds = ["Problem", "Idea", "Praise", "Criticism"];
+  const statuses = ["New", "Seen", "Done"];
+  const sheet = g.sheet("Reports");
+  for (let i = 0; i < n; i++) {
+    const row = HEADER.map(() => "");
+    row[0] = new Date(Date.UTC(2026, 0, 1) + i * 60000).toISOString();
+    row[1] = "2026-01-01T00:00:00";
+    row[2] = (0x100000000000 + i).toString(16);
+    row[3] = kinds[i % 4];
+    row[4] = i % 6;
+    row[5] = `message ${i}`;
+    row[9] = statuses[i % 3];
+    sheet.rows.push(row);
+  }
+}
+
+test("ptList pages newest first and counts everything", () => {
+  const { g, s } = ready();
+  fill(g, 2500);
+  const first = plain(s.ptList(0));
+  assert.equal(first.total, 2500);
+  assert.equal(first.reports.length, 2000);
+  assert.equal(first.more, true);
+  assert.equal(first.reports[0].message, "message 2499", "newest first");
+  assert.equal(first.reports[1999].message, "message 500");
+  const rest = plain(s.ptList(2000));
+  assert.equal(rest.reports.length, 500);
+  assert.equal(rest.more, false);
+  assert.equal(rest.reports[499].message, "message 0");
+  assert.deepEqual(first.counts, { Problem: 625, Idea: 625, Praise: 625, Criticism: 625 });
+  assert.equal(first.newCount, 834);
+  let sum = 0, rated = 0;
+  for (let i = 0; i < 2500; i++) if (i % 6) (sum += i % 6), rated++;
+  assert.equal(first.average, Math.round((sum / rated) * 10) / 10);
+  assert.equal(first.me, "owner@example.com");
+  assert.equal(first.canEdit, true);
+  assert.equal(first.moved, "");
+  assert.deepEqual(Object.keys(first.reports[0]).sort(), ["changedAt", "changedBy", "contact", "created", "details",
+    "id", "kind", "message", "note", "picture", "rating", "received", "status"].sort());
+});
+
+test("ptList refuses strangers and people without the folder", () => {
+  const { g, s } = ready({ active: "", effective: "owner@example.com" });
+  assert.throws(() => s.ptList(0), /NO_ACCESS/);
+  const other = ready();
+  other.g.noAccess = true;
+  assert.throws(() => other.s.ptList(0), /NO_ACCESS/);
+});
+
+test("marks, notes and delete", () => {
+  const { g, s } = ready();
+  post(s, good({ picture: JPEG(64).toString("base64") }));
+  const done = plain(s.ptMark("a1b2c3d4e5f6", "Done"));
+  assert.equal(done.status, "Done");
+  assert.equal(done.changedBy, "owner@example.com");
+  assert.match(done.changedAt, /^\d{4}-\d\d-\d\dT/);
+  assert.throws(() => s.ptMark("a1b2c3d4e5f6", "Gone"), /status/);
+  assert.throws(() => s.ptMark("ffffffffffff", "Seen"), /NOT_FOUND/);
+  assert.equal(plain(s.ptNote("a1b2c3d4e5f6", "  " + "x".repeat(1500))).note.length, 1000);
+  assert.match(s.ptPicture("a1b2c3d4e5f6"), /^data:image\/jpeg;base64,\/9j\//);
+  assert.equal(s.ptPicture("ffffffffffff"), "");
+  assert.deepEqual(plain(s.ptDelete("a1b2c3d4e5f6")), { ok: true });
+  assert.equal(g.sheet("Reports").rows.length, 1);
+  assert.equal(g.sheet("Deleted").rows.length, 2);
+  assert.equal(g.sheet("Deleted").rows[1][2], "a1b2c3d4e5f6");
+  assert.equal(g.files()[0].trashed, true, "the owner's delete bins the picture");
+});
+
+test("an editor's delete keeps the picture", () => {
+  const { g, s } = ready();
+  post(s, good({ picture: JPEG(64).toString("base64") }));
+  g.trashThrows = true;
+  assert.deepEqual(plain(s.ptDelete("a1b2c3d4e5f6")), { ok: true });
+  assert.equal(g.files()[0].trashed, false);
+  assert.equal(g.sheet("Deleted").rows.length, 2);
+});
+
+test("a viewer cannot write", () => {
+  const { g, s } = ready();
+  g.editorsThrow = true;
+  assert.equal(s.ptList(0).canEdit, false);
+});
+
+test("stored text stays text", () => {
+  const { g, s } = ready();
+  const formula = "=IMPORTXML(\"https://x.example\",\"//a\")";
+  post(s, good({ id: "000123456789", message: formula, contact: "+60@x.co", details: "-1" }));
+  const sheet = g.sheet("Reports");
+  assert.equal(sheet.formats[2], "@", "the row is plain text, so ids and dates are not turned into numbers");
+  assert.ok(sheet.rows[1].every((v) => typeof v !== "string" || !/^[=+\-@]/.test(v)), "nothing starts a formula");
+  const r = plain(s.ptList(0)).reports[0];
+  assert.equal(r.id, "000123456789");
+  assert.equal(r.message, formula);
+  assert.equal(r.contact, "+60@x.co");
+  assert.equal(r.details, "-1");
+  assert.equal(plain(s.ptNote("000123456789", "=1+1")).note, "=1+1");
+});
+
+// ------------------------------------------------------------------------------------- Task 2: moving
+const NEW_RECEIVER = "https://script.google.com/macros/s/AKfyNEW_receiver-1/exec";
+const NEW_DASHBOARD = "https://script.google.com/macros/s/AKfyNEW_dashboard-2/exec";
+
+test("moved scripts pass reports on", () => {
+  const { g, s } = ready();
+  s.MOVE_TO_RECEIVER = "https://example.com/exec";
+  s.moveTo();
+  assert.equal(g.props.get("MOVED_TO"), undefined, "a wrong address changes nothing");
+  assert.match(g.logs.join("\n"), /script\.google\.com/);
+  s.MOVE_TO_RECEIVER = NEW_RECEIVER;
+  s.MOVE_TO_DASHBOARD = NEW_DASHBOARD;
+  s.moveTo();
+  assert.equal(g.props.get("MOVED_TO"), NEW_RECEIVER);
+  assert.equal(plain(s.ptList(0)).moved, NEW_DASHBOARD);
+
+  g.fetchAnswers.push({ code: 200, text: JSON.stringify({ ok: true, id: "a1b2c3d4e5f6" }) });
+  assert.deepEqual(post(s, good()), { ok: true, id: "a1b2c3d4e5f6" });
+  const [call] = g.fetches;
+  assert.equal(call.url, NEW_RECEIVER);
+  assert.equal(call.opts.method, "post");
+  assert.equal(call.opts.contentType, "application/json");
+  assert.equal(JSON.parse(call.opts.payload).id, "a1b2c3d4e5f6");
+  assert.equal(call.opts.followRedirects, true);
+  assert.equal(call.opts.muteHttpExceptions, true);
+
+  for (const a of [{ code: 200, text: "<html>Sign in</html>" }, { code: 500, text: "{}" },
+    { code: 200, text: JSON.stringify({ ok: false, why: "bad kind" }) },
+    { code: 200, text: JSON.stringify({ ok: true, id: "ffffffffffff" }) }, { throws: "DNS error" }]) {
+    g.fetchAnswers.push(a);
+    assert.deepEqual(post(s, good()), { ok: false, why: "busy" }, JSON.stringify(a));
+  }
+  assert.equal(g.fetches.length, 6);
+  assert.equal(post(s, good({ kind: "Bug" })).why, "bad kind", "checked here before passing on");
+  assert.equal(g.fetches.length, 6);
+  assert.equal(g.sheet("Reports").rows.length, 1, "nothing stored here");
+  s.undoMove();
+  assert.equal(g.props.get("MOVED_TO"), undefined);
+  assert.equal(post(s, good()).ok, true);
+  assert.equal(g.sheet("Reports").rows.length, 2);
+});
+
+test("bringOver copies old reports, skipping ids already here", () => {
+  const { g, s } = ready();
+  post(s, good({ id: "aaaaaaaaaaaa" }));
+  // the old account's sheet and picture (shared with this account)
+  const old = g.SpreadsheetApp.create("PostTerra feedback reports");
+  const tab = old.insertSheet("Reports");
+  const oldPics = g.DriveApp.createFolder("Pictures");
+  const pic = oldPics.createFile(g.Utilities.newBlob(Array.from(JPEG(40)), "image/jpeg", "bbbbbbbbbbbb.jpg"));
+  tab.appendRow(HEADER);
+  const row = (id, more) => HEADER.map((h) => ({ Received: "2026-11-01T10:00:00.000Z", Sent: "2026-11-01T18:00:00",
+    ID: id, Kind: "Problem", Rating: 2, Message: `old ${id}`, Status: "New", ...more })[h] ?? "");
+  tab.appendRow(row("aaaaaaaaaaaa", {}));
+  tab.appendRow(row("bbbbbbbbbbbb", { Picture: pic.getId(), Status: "Done", Note: "fixed in 0.1.2",
+    "Changed by": "old@example.com", "Changed at": "2026-11-02T09:00:00.000Z" }));
+  tab.appendRow(row("cccccccccccc", { Status: "Seen" }));
+  s.BRING_OVER_FROM = old.getUrl();
+  s.bringOver();
+  assert.match(g.logs.join("\n"), /Brought over 2 reports \(1 pictures?\), skipped 1 already here/);
+  const got = plain(s.ptList(0)).reports;
+  assert.equal(got.length, 3);
+  const b = got.find((r) => r.id === "bbbbbbbbbbbb");
+  assert.equal(b.status, "Done");
+  assert.equal(b.note, "fixed in 0.1.2");
+  assert.equal(b.changedBy, "old@example.com");
+  assert.equal(b.picture, true);
+  assert.match(s.ptPicture("bbbbbbbbbbbb"), /^data:image\/jpeg;base64,/);
+  const copied = g.files().filter((f) => f.parent === g.props.get("PICTURES_ID"));
+  assert.equal(copied.length, 1, "the picture is copied into this account's Pictures");
+  s.bringOver();
+  assert.equal(plain(s.ptList(0)).reports.length, 3, "running it again adds nothing");
+});

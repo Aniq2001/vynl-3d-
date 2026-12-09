@@ -4037,7 +4037,7 @@ def check_roof_edge_drag_move_and_roofs_by_hand(win, files):
     the next block's wall; a typed distance makes it exact), dragged up it still raises the roof; Move near a point on
     the roof lifts just that point (roofs by hand); in Select a drag on the selected building moves it (Up arrow:
     straight up), a press on another one still draws a box or selects it, and the arrow keys nudge the selection as
-    one undo step. Undo takes it all back."""
+    one undo step (Ctrl+Up raises it). Undo takes it all back."""
     from PySide6.QtCore import Qt
     from shapely.geometry import box
 
@@ -4175,12 +4175,14 @@ def check_roof_edge_drag_move_and_roofs_by_hand(win, files):
     look((6, 4, 0), (6, -40, 30))  # looking north
     win.plotter.interactor.setFocus()
     n0 = len(prj._undo)
-    for k in (Qt.Key_Right, Qt.Key_Right, Qt.Key_PageUp):
+    for k in (Qt.Key_Right, Qt.Key_Right):
         _send_key(win, k)
+    for kind in (QtCore.QEvent.KeyPress, QtCore.QEvent.KeyRelease):  # Ctrl+Up: straight up
+        QtWidgets.QApplication.sendEvent(win.plotter.interactor, QtGui.QKeyEvent(kind, Qt.Key_Up, Qt.ControlModifier))
     m = prj.building(a.id)
     assert abs(m.polygon.bounds[0] - 0.2) < 1e-9 and abs(m.base_z - 0.1) < 1e-9, (m.polygon.bounds, m.base_z)
     assert len(prj._undo) == n0 + 1, "the nudges were not one undo step"
-    assert "Page Up" in win.statusBar().currentMessage()
+    assert "raised" in win.statusBar().currentMessage(), win.statusBar().currentMessage()
     win.undo()
     assert prj.building(a.id).polygon.bounds == (0.0, 0.0, 12.0, 8.0) and prj.building(a.id).base_z == 0.0
     assert len(prj._undo) == steps, (len(prj._undo), steps)

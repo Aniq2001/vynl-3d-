@@ -160,19 +160,20 @@ def test_an_overhanging_gable_by_hand():
 
 
 # ---------------------------------------------------------------------------- arrow keys
-@pytest.mark.parametrize("key, view, want", [
-    (Qt.Key_Up, (0.0, 1.0, -1.0), (0.0, 0.5, 0.0)),  # looking north: Up = away = north
-    (Qt.Key_Right, (0.0, 1.0, -1.0), (0.5, 0.0, 0.0)),
-    (Qt.Key_Left, (0.0, 1.0, -1.0), (-0.5, 0.0, 0.0)),
-    (Qt.Key_Down, (0.0, 1.0, -1.0), (0.0, -0.5, 0.0)),
-    (Qt.Key_Up, (-0.9, 0.3, -1.0), (-0.5, 0.0, 0.0)),  # looking mostly west: Up = west, along the grid
-    (Qt.Key_Right, (-0.9, 0.3, -1.0), (0.0, 0.5, 0.0)),
-    (Qt.Key_Up, (0.0, 0.0, -1.0), (0.0, 0.5, 0.0)),  # straight down: Up = north
-    (Qt.Key_PageUp, (0.3, 0.2, -1.0), (0.0, 0.0, 0.5)),
-    (Qt.Key_PageDown, (0.3, 0.2, -1.0), (0.0, 0.0, -0.5)),
+@pytest.mark.parametrize("key, view, want, vertical", [
+    (Qt.Key_Up, (0.0, 1.0, -1.0), (0.0, 0.5, 0.0), False),  # looking north: Up = away = north
+    (Qt.Key_Right, (0.0, 1.0, -1.0), (0.5, 0.0, 0.0), False),
+    (Qt.Key_Left, (0.0, 1.0, -1.0), (-0.5, 0.0, 0.0), False),
+    (Qt.Key_Down, (0.0, 1.0, -1.0), (0.0, -0.5, 0.0), False),
+    (Qt.Key_Up, (-0.9, 0.3, -1.0), (-0.5, 0.0, 0.0), False),  # looking mostly west: Up = west, along the grid
+    (Qt.Key_Right, (-0.9, 0.3, -1.0), (0.0, 0.5, 0.0), False),
+    (Qt.Key_Up, (0.0, 0.0, -1.0), (0.0, 0.5, 0.0), False),  # straight down: Up = north
+    (Qt.Key_Up, (0.3, 0.2, -1.0), (0.0, 0.0, 0.5), True),  # Ctrl+Up: up
+    (Qt.Key_Down, (0.3, 0.2, -1.0), (0.0, 0.0, -0.5), True),
+    (Qt.Key_Right, (0.3, 0.2, -1.0), (0.0, -0.5, 0.0), True),  # Ctrl+Right, looking east: still sideways (south)
 ])
-def test_arrow_keys_nudge_along_the_view(key, view, want):
-    assert np.allclose(nudge_vector(key, view, 0.5), want)
+def test_arrow_keys_nudge_along_the_view(key, view, want, vertical):
+    assert np.allclose(nudge_vector(key, view, 0.5, vertical), want)
 
 
 # ---------------------------------------------------------------------------- the tools' choices (no window)

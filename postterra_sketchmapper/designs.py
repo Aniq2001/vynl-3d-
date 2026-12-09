@@ -1501,20 +1501,70 @@ def values_from(text: str) -> dict:
     return out
 
 
+# =========================================================================== Scale (the Designs panel's Scale row)
+SCALE_MODEL = (0.1, 4.0)  # a model design (stairs, a tree, a balcony ...) can be drawn at 10 % .. 400 %
+SCALED_BY_SIZES = ("wall", "site")  # doors, windows and ready buildings: Scale multiplies their metre sizes
+
+
+def _scaled_params(d: Design) -> list:
+    """The sizes Scale multiplies for a door, window or ready building: every metre size, but a door's or window's
+    depth (how far it is pushed into the wall, which is the wall's business)."""
+    return [p for p in d.params if p.unit == "m" and not (d.place == "wall" and p.key == "depth")]
+
+
+def scale_range(key: str, values=None) -> tuple:
+    """(lowest, highest) factor Scale can take for design *key* at these sizes. A model (stairs, pillars, a tree, a
+    balcony) is simply drawn bigger or smaller: SCALE_MODEL. A door, window or ready building has its metre sizes
+    multiplied, so its range stops where the first of them would leave its own range: the sizes stay what they
+    say and the design stays in proportion. Roofs and wall designs follow the building they go on: (1, 1)."""
+    d = design(key)
+    if d.place in ("ground", "facade"):
+        return SCALE_MODEL
+    if d.place not in SCALED_BY_SIZES:
+        return 1.0, 1.0
+    v = d.values(values)
+    lo, hi = 0.0, math.inf
+    for p in _scaled_params(d):
+        if v[p.key] > 0:
+            lo, hi = max(lo, p.lo / v[p.key]), min(hi, p.hi / v[p.key])
+    lo = min(1.0, math.ceil(lo * 100 - 1e-6) / 100)  # whole percents, inside the sizes' ranges
+    hi = max(1.0, math.floor(hi * 100 + 1e-6) / 100) if math.isfinite(hi) else SCALE_MODEL[1]
+    return lo, hi
+
+
+def scaled(key: str, values=None, scale: float = 1.0) -> tuple:
+    """(sizes, model scale) of design *key* at *scale* (1: the sizes as typed; kept inside scale_range). A model
+    keeps its sizes and is drawn *scale* times bigger (the model scale goes in its copy's axes: copies at any scale
+    share one component, as in SketchUp). A door, window or ready building gets its sizes multiplied (model
+    scale 1). Roofs and wall designs are not scaled."""
+    d = design(key)
+    v = d.values(values)
+    lo, hi = scale_range(key, v)
+    s = min(hi, max(lo, float(scale)))
+    if d.place in ("ground", "facade"):
+        return v, s
+    if d.place in SCALED_BY_SIZES and abs(s - 1.0) > 1e-9:
+        v = d.values({**v, **{p.key: round(v[p.key] * s, 4) for p in _scaled_params(d)}})
+    return v, 1.0
+
+
 def place_model(prj, key: str, position, values=None, turn_deg: float = 0.0, textured: bool = True,
-                variant: DesignVariant | None = None):
+                variant: DesignVariant | None = None, scale: float = 1.0):
     """Put a stairs, escalator or pillar design at *position* (its front-bottom middle; x, y, z), turned *turn_deg*
-    about z, as a new component copy, with real textures or (*textured* False) plain colours. One undo step.
-    Returns (group, model)."""
+    about z, as a new component copy, with real textures or (*textured* False) plain colours, drawn *scale* times
+    its sizes (the copy is scaled; its component keeps the sizes). One undo step. Returns (group, model)."""
     d = design(key)
     if d.place != "ground":
         raise ValueError(f"{d.name} goes on a {'wall' if d.place in ('wall', 'facade') else 'building'}: click one."
                          if d.place != "site" else f"{d.name} is a whole building: see design_buildings.py.")
+    if not float(scale) > 0:
+        raise ValueError("The scale must be more than 0 %.")
     vals = d.values(values)
     parts = build(key, vals)
     a = math.radians(float(turn_deg))
     axes = np.eye(4)
     axes[:2, :2] = [[math.cos(a), -math.sin(a)], [math.sin(a), math.cos(a)]]
+    axes[:3, :3] *= float(scale)
     axes[:3, 3] = np.asarray(position, float)[:3]
     return _add_component(prj, d, vals, parts, axes, textured=textured, variant=variant)
 
@@ -1634,16 +1684,19 @@ def place_in_wall(prj, key: str, bid: int, point, normal, values=None, textured:
     return b, g, model
 
 
-def facade_place(prj, key: str, bid: int, point, normal, values=None):
+def facade_place(prj, key: str, bid: int, point, normal, values=None, scale: float = 1.0):
     """Where a balcony, canopy, awning, sun shade or air-conditioner unit goes on the wall under *point*: (axes 4x4,
-    values). It hangs at the height clicked, slid along the wall to the nearest place it fits on it."""
+    values). It hangs at the height clicked, slid along the wall to the nearest place it fits on it. *scale*: it is
+    drawn that many times its sizes (the axes carry it)."""
     from shapely.geometry import LineString
 
     d = design(key)
     if d.place != "facade":
         raise ValueError(f"{d.name} does not hang on a wall.")
+    if not float(scale) > 0:
+        raise ValueError("The scale must be more than 0 %.")
     vals = d.values(values)
-    w = vals.get("width", 1.0)
+    w = vals.get("width", 1.0) * float(scale)
     _s, _f, u, n, outline, o = wall_frame(prj, bid, point, normal)
     p = np.asarray(point, float)
     cu = round(float((p - o) @ u) / 0.05) * 0.05
@@ -1665,15 +1718,16 @@ def facade_place(prj, key: str, bid: int, point, normal, values=None):
     origin[2] = z
     axes = np.eye(4)
     axes[:3, 0], axes[:3, 1], axes[:3, 2], axes[:3, 3] = u, -n, Z, origin
+    axes[:3, :3] *= float(scale)
     return axes, vals
 
 
 def place_on_wall(prj, key: str, bid: int, point, normal, values=None, textured: bool = True,
-                  variant: DesignVariant | None = None):
+                  variant: DesignVariant | None = None, scale: float = 1.0):
     """Hang a balcony (canopy, awning ...) design on building *bid*'s wall under *point*, as a component copy
-    (one undo step). Returns (group, model)."""
+    (one undo step), drawn *scale* times its sizes. Returns (group, model)."""
     d = design(key)
-    axes, vals = facade_place(prj, key, bid, point, normal, values)
+    axes, vals = facade_place(prj, key, bid, point, normal, values, scale=scale)
     return _add_component(prj, d, vals, build(key, vals), axes, textured=textured, variant=variant)
 
 

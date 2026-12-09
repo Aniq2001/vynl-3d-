@@ -319,11 +319,44 @@ class DesignTile(QtWidgets.QToolButton):
         return self._drawn
 
 
+class _WheelOnFocus:
+    """A field that takes the mouse wheel only once it has been clicked: rolling the wheel to scroll the panel past
+    a size used to change that size instead (the wheel goes on to the panel, which scrolls)."""
+
+    def _focus_first(self):
+        self.setFocusPolicy(Qt.StrongFocus)
+
+    def wheelEvent(self, e):
+        if self.hasFocus():
+            super().wheelEvent(e)
+        else:
+            e.ignore()
+
+
+class _SizeBox(_WheelOnFocus, QtWidgets.QDoubleSpinBox):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._focus_first()
+
+
+class _PercentBox(_WheelOnFocus, QtWidgets.QSpinBox):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._focus_first()
+
+
+class _ScaleSlider(_WheelOnFocus, QtWidgets.QSlider):
+    def __init__(self, parent=None):
+        super().__init__(Qt.Horizontal, parent)
+        self._focus_first()
+
+
 class DesignsPanel(QtWidgets.QWidget):
-    """Kinds at the top, the kind's tiles, then the chosen design's sizes."""
+    """Kinds at the top, the kind's tiles, then the chosen design's sizes, its Turn and its Scale."""
 
     chosen = QtCore.Signal(str)  # the key of the design clicked
-    sizes_changed = QtCore.Signal()
+    selected = QtCore.Signal(str)  # the design whose sizes are on show changed (a tile, a kind, a search)
+    sizes_changed = QtCore.Signal()  # a size, the Turn, the Scale or Real textures changed
     from_photo = QtCore.Signal()  # "From a photo…": an ornament traced from a photo (ui/ornamenttools.py)
     community_opened = QtCore.Signal()  # the Community kind was shown: time to fetch its list
 
@@ -427,6 +460,7 @@ class DesignsPanel(QtWidgets.QWidget):
         self.real.setChecked(True)
         self.real.setToolTip("Doors, windows, balconies, stairs, trees and ready buildings come with real textures "
                              "(off: plain colours, like a sketch)")
+        self.real.toggled.connect(lambda *_: self.sizes_changed.emit())  # the preview shows the look too
         lay.addWidget(self.real)
         self.paint_tip = QtWidgets.QLabel("To change a texture, use the Paint Bucket: click a door's leaf, its frame "
                                           "or a window's glass to paint that part (Shift+click: every copy). "
@@ -438,9 +472,10 @@ class DesignsPanel(QtWidgets.QWidget):
         lay.addWidget(self.paint_tip)
         self.boxes = {}
         self.turn = None
+        self.scale_box = self.scale_slider = self.scale_reset = None  # the Scale row (none for roofs, wall designs)
         self.key = None
         self.kind = None
-        self._sizes = {}  # sizes set for each design, kept while the app runs
+        self._sizes = {}  # sizes set for each design (and its "_turn", "_scale"), kept while the app runs
         self._waiting = []  # tiles of the first kind still to draw: drawn once the panel shows (start-up stays quick)
         self._lazy = True
         self.show_kind(ds.CATEGORIES[0])
@@ -560,7 +595,7 @@ class DesignsPanel(QtWidgets.QWidget):
         self.boxes = {}
         kept = self._sizes.get(key, {})
         for prm in d.params:
-            box = QtWidgets.QDoubleSpinBox()
+            box = _SizeBox()
             box.setRange(prm.lo, prm.hi)
             box.setDecimals(prm.decimals)
             box.setSingleStep(prm.step)
@@ -572,7 +607,7 @@ class DesignsPanel(QtWidgets.QWidget):
             self.boxes[prm.key] = box
         self.turn = None
         if d.place in ("ground", "site"):
-            self.turn = QtWidgets.QDoubleSpinBox()
+            self.turn = _SizeBox()
             self.turn.setRange(-360.0, 360.0)
             self.turn.setDecimals(0)
             self.turn.setSingleStep(15.0)
@@ -582,6 +617,72 @@ class DesignsPanel(QtWidgets.QWidget):
             self.turn.setToolTip("Turn it before you place it (15° a step)")
             self.turn.valueChanged.connect(self._changed)
             self.form.addRow("Turn", self.turn)
+        self._add_scale_row(d, kept.get("_scale", 1.0))
+        self.selected.emit(key)
+
+    # ---- Scale: the whole design bigger or smaller, on top of its sizes (designs.scaled)
+    def _add_scale_row(self, d, scale: float):
+        self.scale_box = self.scale_slider = self.scale_reset = None
+        lo, hi = ds.scale_range(d.key, self.values())
+        if lo == hi:  # roofs and wall designs follow the building they go on
+            return
+        row = QtWidgets.QWidget()
+        row.setObjectName("DesignScaleRow")
+        h = QtWidgets.QHBoxLayout(row)
+        h.setContentsMargins(0, 0, 0, 0)
+        h.setSpacing(4)
+        self.scale_slider = _ScaleSlider()
+        self.scale_slider.setObjectName("DesignScaleSlider")
+        self.scale_box = _PercentBox()
+        self.scale_box.setObjectName("DesignScale")
+        self.scale_box.setSuffix(" %")
+        self.scale_box.setSingleStep(5)
+        self.scale_box.setKeyboardTracking(False)  # typing 150 is one change, not 1, 15 and 150
+        self.scale_reset = QtWidgets.QToolButton()
+        self.scale_reset.setObjectName("DesignScaleReset")
+        self.scale_reset.setText("1:1")
+        self.scale_reset.setAutoRaise(True)
+        self.scale_reset.setCursor(Qt.PointingHandCursor)
+        self.scale_reset.setToolTip("Back to 100 %: the sizes above as they are")
+        self.scale_reset.clicked.connect(lambda: self.set_scale(1.0))
+        self._scale_limits(lo, hi)
+        pct = round(min(hi, max(lo, float(scale))) * 100)
+        self.scale_box.setValue(pct)
+        self.scale_slider.setValue(pct)
+        self.scale_slider.valueChanged.connect(self.scale_box.setValue)
+        self.scale_box.valueChanged.connect(self._scale_changed)
+        tip = ("Make the whole design bigger or smaller (100 % = the sizes above): it is drawn that many times its "
+               "sizes, rails, frames and all" if d.place in ("ground", "facade") else
+               "Make the whole design bigger or smaller (100 % = the sizes above): its sizes are multiplied, as far "
+               "as each size can go" + ("; its depth into the wall stays" if d.place == "wall" else
+                                        "; its doors and windows keep their real size"))
+        for w in (self.scale_slider, self.scale_box):
+            w.setToolTip(tip)
+        h.addWidget(self.scale_slider, 1)
+        h.addWidget(self.scale_box)
+        h.addWidget(self.scale_reset)
+        self.form.addRow("Scale", row)
+
+    def _scale_limits(self, lo: float, hi: float):
+        for w in (self.scale_slider, self.scale_box):
+            w.blockSignals(True)
+            w.setRange(round(lo * 100), round(hi * 100))
+            w.blockSignals(False)
+
+    def _scale_changed(self, pct):
+        if self.scale_slider is not None and self.scale_slider.value() != pct:
+            self.scale_slider.blockSignals(True)
+            self.scale_slider.setValue(pct)
+            self.scale_slider.blockSignals(False)
+        self._changed()
+
+    def scale(self) -> float:
+        """The Scale row as a factor (1.0 = 100 %; 1.0 for designs without one)."""
+        return self.scale_box.value() / 100.0 if self.scale_box is not None else 1.0
+
+    def set_scale(self, factor: float):
+        if self.scale_box is not None:
+            self.scale_box.setValue(round(float(factor) * 100))
 
     def pick(self, key: str):
         """A tile was clicked: show its sizes and start placing it."""
@@ -590,7 +691,17 @@ class DesignsPanel(QtWidgets.QWidget):
 
     def _changed(self, *_):
         if self.key is not None:
-            self._sizes[self.key] = dict(self.values(), _turn=self.turn_deg())
+            if self.scale_box is not None and ds.design(self.key).place in ds.SCALED_BY_SIZES:
+                # a door's, window's or building's Scale goes as far as its sizes allow: new sizes, new limits
+                lo, hi = ds.scale_range(self.key, self.values())
+                if (self.scale_box.minimum(), self.scale_box.maximum()) != (round(lo * 100), round(hi * 100)):
+                    pct = self.scale_box.value()
+                    self._scale_limits(lo, hi)
+                    for w in (self.scale_box, self.scale_slider):  # (a value past a new limit is pulled in)
+                        w.blockSignals(True)
+                        w.setValue(min(round(hi * 100), max(round(lo * 100), pct)))
+                        w.blockSignals(False)
+            self._sizes[self.key] = dict(self.values(), _turn=self.turn_deg(), _scale=self.scale())
         self.sizes_changed.emit()
 
     def values(self) -> dict:
@@ -598,6 +709,21 @@ class DesignsPanel(QtWidgets.QWidget):
 
     def turn_deg(self) -> float:
         return float(self.turn.value()) if self.turn is not None else 0.0
+
+    # ---- what was set for a design that is not the one on show (it is being placed while another kind is open)
+    def values_for(self, key: str) -> dict:
+        """The sizes set for design *key*: the fields when it is on show, else what was set for it last (or its
+        own sizes)."""
+        if key == self.key:
+            return self.values()
+        kept = self._sizes.get(key, {})
+        return ds.design(key).values({k: v for k, v in kept.items() if not k.startswith("_")})
+
+    def turn_for(self, key: str) -> float:
+        return self.turn_deg() if key == self.key else float(self._sizes.get(key, {}).get("_turn", 0.0))
+
+    def scale_for(self, key: str) -> float:
+        return self.scale() if key == self.key else float(self._sizes.get(key, {}).get("_scale", 1.0))
 
     def real_textures(self) -> bool:
         """Do models come with real textures (timber, glass, metal ...), or plain colours?"""

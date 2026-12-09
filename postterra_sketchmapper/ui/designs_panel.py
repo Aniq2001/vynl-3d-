@@ -479,6 +479,7 @@ class DesignsPanel(QtWidgets.QWidget):
         self.boxes = {}
         self.turn = None
         self.scale_box = self.scale_slider = self.scale_reset = None  # the Scale row (none for roofs, wall designs)
+        self.step_box = self.step_slider = self.step_reset = None  # the Step height row (stairs and ladders)
         self.key = None
         self.kind = None
         self._sizes = {}  # sizes set for each design (and its "_turn", "_scale"), kept while the app runs
@@ -717,6 +718,94 @@ class DesignsPanel(QtWidgets.QWidget):
         if self.scale_box is not None:
             self.scale_box.setValue(round(float(factor) * 100))
 
+    # ---- Step height: a stair's (or a ladder's) steps taller or lower, as a % of the design's own riser
+    def _add_step_row(self, d):
+        """Stairs and ladders: each step's height (the Riser) as a % of the design's own (100 %); the climb stays,
+        so the number of steps follows, as when the Riser is typed (design_sizes.settle)."""
+        self.step_box = self.step_slider = self.step_reset = None
+        if "riser" not in self.boxes or "steps" not in self.boxes:
+            return
+        base = self.step_base()
+        rb = self.boxes["riser"]
+        row = QtWidgets.QWidget()
+        row.setObjectName("DesignStepRow")
+        h = QtWidgets.QHBoxLayout(row)
+        h.setContentsMargins(0, 0, 0, 0)
+        h.setSpacing(4)
+        self.step_slider = _ScaleSlider()
+        self.step_slider.setObjectName("DesignStepSlider")
+        self.step_box = _PercentBox()
+        self.step_box.setObjectName("DesignStepHeight")
+        self.step_box.setSuffix(" %")
+        self.step_box.setKeyboardTracking(False)
+        self.step_reset = QtWidgets.QToolButton()
+        self.step_reset.setObjectName("DesignStepReset")
+        self.step_reset.setText("1:1")
+        self.step_reset.setAutoRaise(True)
+        self.step_reset.setCursor(Qt.PointingHandCursor)
+        rung = d.key == "ladder"
+        self.step_reset.setToolTip(f"Back to the design's own {'rung spacing' if rung else 'step height'} "
+                                   f"({base * 1000:.0f} mm)")
+        for w in (self.step_slider, self.step_box):
+            w.setRange(int(math.ceil(rb.minimum() / base * 100 - 1e-6)), int(math.floor(rb.maximum() / base * 100 + 1e-6)))
+            w.setToolTip(("Rungs further apart or closer (100 % = " if rung else "Steps taller or lower (100 % = ")
+                         + f"{base * 1000:.0f} mm): the climb stays, so the number of "
+                         + ("rungs" if rung else "steps") + " follows")
+        self.step_box.setSingleStep(5)
+        self._sync_step_row()
+        self.step_slider.valueChanged.connect(self._step_slid)
+        self.step_slider.sliderReleased.connect(self._sync_step_row)
+        self.step_box.valueChanged.connect(self.set_step_height)
+        self.step_reset.clicked.connect(lambda: self.set_step_height(100))
+        h.addWidget(self.step_slider, 1)
+        h.addWidget(self.step_box)
+        h.addWidget(self.step_reset)
+        self.form.addRow("Rung spacing" if rung else "Step height", row)
+
+    def step_base(self) -> float:
+        """The riser that is 100 % on the Step height row: the design's own (its climb shared over its steps)."""
+        return float(ds.design(self.key).values()["riser"]) if self.key is not None else 1.0
+
+    def step_height(self) -> float:
+        """The Step height row as a factor of the design's own riser (1.0 for designs without steps)."""
+        if self.step_box is None or "riser" not in self.boxes:
+            return 1.0
+        return float(self.boxes["riser"].value()) / self.step_base()
+
+    def _step_slid(self, pct):
+        self.set_step_height(pct)
+
+    def set_step_height(self, pct):
+        """Make each step *pct* % of the design's own height: the Riser takes it and the steps follow it."""
+        if self.step_box is None or "riser" not in self.boxes:
+            return
+        rb, sb = self.boxes["riser"], self.boxes["steps"]
+        now, want = float(rb.value()), self.step_base() * float(pct) / 100.0
+        steps = int(round(sb.value()))
+        climb = float(self.boxes["height"].value()) if "height" in self.boxes else now * steps
+        if (not self.step_slider.isSliderDown() and abs(want - now) > 1e-6
+                and int(math.floor(climb / want + 0.5)) == steps):
+            # a click, a key or a typed % that whole steps would bring back to where it was: one step more or less
+            sb.setValue(steps - 1 if want > now else steps + 1)  # (the steps box's own change settles the rest)
+            self._sync_step_row()
+            return
+        rb.blockSignals(True)
+        rb.setValue(want)
+        rb.blockSignals(False)
+        self._size_typed("riser")  # the climb stays, the steps follow (and _changed shows the riser it came to)
+
+    def _sync_step_row(self):
+        """The Step height row shows the riser the stairs have (whole steps: 150 % may come to 147 %)."""
+        if self.step_box is None or "riser" not in self.boxes:
+            return
+        pct = round(self.step_height() * 100)
+        widgets = (self.step_box,) if self.step_slider.isSliderDown() else (self.step_box, self.step_slider)
+        for w in widgets:  # (the slider stays under the mouse while it is dragged)
+            if w.value() != pct:
+                w.blockSignals(True)
+                w.setValue(pct)
+                w.blockSignals(False)
+
     def pick(self, key: str):
         """A tile was clicked: show its sizes and start placing it."""
         self.select(key)
@@ -734,6 +823,7 @@ class DesignsPanel(QtWidgets.QWidget):
                         w.blockSignals(True)
                         w.setValue(min(round(hi * 100), max(round(lo * 100), pct)))
                         w.blockSignals(False)
+            self._sync_step_row()
             self._sizes[self.key] = dict(self.values(), _turn=self.turn_deg(), _scale=self.scale())
             self._update_size_note()
         self.sizes_changed.emit()

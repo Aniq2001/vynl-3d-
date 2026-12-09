@@ -7,7 +7,8 @@ from collections import Counter
 
 import numpy as np
 import pytest
-from PySide6 import QtCore, QtWidgets
+from PySide6 import QtWidgets
+from shapely.geometry import box
 
 from postterra_sketchmapper import design_materials as dm
 from postterra_sketchmapper import design_sizes as dz
@@ -196,7 +197,8 @@ def test_a_placed_copy_takes_new_sizes_in_one_undo_step_and_saves(tmp_path):
     assert dz.sized_copy(back, gb.id).values["steps"] == 17  # the sizes come back with the file
     assert prj.undo() and dz.sized_copy(prj, g.id).values["steps"] == 18
     assert prj.redo() and dz.sized_copy(prj, g.id).values["steps"] == 17
-    assert dz.resize(prj, g.id, {"riser": 3 / 17}) is g and len(prj._undo) == n + 1  # nothing changed: no step
+    same = dz.resize(prj, g.id, {"riser": 3 / 17})
+    assert same.id == g.id and len(prj._undo) == n + 1  # nothing changed: no undo step
 
 
 def test_one_copy_or_every_copy():
@@ -256,11 +258,9 @@ def test_paint_and_textures_are_kept():
 
 def test_only_placed_designs_drawn_from_sizes_take_new_sizes():
     prj = _prj()
-    b = prj.add_building(__import__("shapely").geometry.box(0, 0, 10, 8), 6.0)
-    door = ds.place_on_wall(prj, "door_panel", b.id, (5.0, 0.0, 1.0), (0.0, -1.0, 0.0))[1] if hasattr(
-        ds, "place_on_wall") else None
-    if door is not None:
-        assert dz.sized_copy(prj, door.id) is None  # cut into a wall: not here
+    b = prj.add_building(box(0, 0, 10, 8), 6.0)
+    door = ds.place_in_wall(prj, "door_panel", b.id, (5.0, 0.0, 1.0), (0.0, -1.0, 0.0))[1]
+    assert dz.sized_copy(prj, door.id) is None  # cut into a wall: not here
     tree, _ = ds.place_model(prj, "tree_round", (20.0, 0.0, 0.0))
     assert dz.sized_copy(prj, tree.id) is not None  # any model design can
     g, _ = ds.place_model(prj, "stairs_l", (30.0, 0.0, 0.0))
@@ -349,7 +349,7 @@ def test_entity_info_shows_the_sizes_and_applies_them(win):
     assert set(win.selected_models) == set(g.models)  # still selected
     ed2 = _editor(win)
     assert ed2 is not None and ed2.boxes["steps"].value() == 15 and not ed2.apply_btn.isEnabled()
-    win.undo_act.trigger() if hasattr(win, "undo_act") else prj.undo()
+    win.undo_act.trigger()
     _settle()
     assert dz.sized_copy(prj, g.id).values["steps"] == 16
 

@@ -385,6 +385,8 @@ class MapPicker(QtWidgets.QWidget):
         self._north = 0.0
         self._local: list = []  # footprints: [[ring (N, 2) in the drawing's metres, ...], ...]
         self._fixed = None  # or footprints in (lon, lat)
+        self._area = None  # the Map size: the ground the map under the design will cover, a ring in the drawing's m
+        self._area_fixed = None  # or that ring in (lon, lat), for a scan placed by its coordinate system
         self.movable = True
         self._drag = None
         self._wheel = 0
@@ -497,6 +499,22 @@ class MapPicker(QtWidgets.QWidget):
         self.movable = footprints_lonlat is None
         self.update()
 
+    def set_area(self, ring_local=None, ring_lonlat=None):
+        """The ground the satellite map under the design will cover (its Map size), drawn as a dashed outline: a
+        ring (N, 2) in the drawing's metres, placed and turned with the design, or one in (lon, lat). None for both:
+        no outline."""
+        self._area = None if ring_local is None else np.asarray(ring_local, float)[:, :2]
+        self._area_fixed = None if ring_lonlat is None else np.asarray(ring_lonlat, float)[:, :2]
+        self.update()
+
+    def area_box(self):
+        """(south, north, west, east) around the Map size's outline, or None."""
+        ring = self._area_lonlat()
+        if ring is None:
+            return None
+        (w, s), (e, n) = ring.min(axis=0), ring.max(axis=0)
+        return float(s), float(n), float(w), float(e)
+
     def set_place(self, lat, lon):
         self._place = None if lat is None or lon is None else (float(lat), float(lon))
         self.update()
@@ -573,17 +591,22 @@ class MapPicker(QtWidgets.QWidget):
             return self._fixed
         if not self._place or not self._local:
             return []
+        return [[self._local_lonlat(r) for r in rings] for rings in self._local]
+
+    def _local_lonlat(self, r):
+        """A ring in the drawing's metres at its place on the map, turned (needs a place)."""
         lat0, lon0 = self._place
         k = 180.0 / math.pi / EARTH_R
         c = max(math.cos(math.radians(lat0)), 1e-6)
-        out = []
-        for rings in self._local:
-            rr = []
-            for r in rings:
-                e, n = turn_xy(r[:, 0], r[:, 1], self._north)
-                rr.append(np.column_stack([lon0 + e * k / c, lat0 + n * k]))
-            out.append(rr)
-        return out
+        e, n = turn_xy(r[:, 0], r[:, 1], self._north)
+        return np.column_stack([lon0 + e * k / c, lat0 + n * k])
+
+    def _area_lonlat(self):
+        if self._fixed is not None:
+            return self._area_fixed
+        if self._area is None or not self._place:
+            return None
+        return self._local_lonlat(self._area)
 
     def _origin(self):
         """World pixel of the view's top-left corner (the view's middle, _mid, shows the world pixel _cx, _cy)."""
@@ -598,7 +621,7 @@ class MapPicker(QtWidgets.QWidget):
     def _geometry(self):
         """Where things are on screen: design paths, the origin point, the turn handle."""
         ox, oy = self._origin()
-        g = SimpleNamespace(paths=[], anchor=None, handle=None, size=0.0, centre=None)
+        g = SimpleNamespace(paths=[], anchor=None, handle=None, size=0.0, centre=None, area=None)
         rings_ll = self._rings_lonlat()
         shift = None
         if self._fixed is None and self._place:
@@ -618,6 +641,14 @@ class MapPicker(QtWidgets.QWidget):
                 path.closeSubpath()
                 pts.append(np.column_stack([sx, sy]))
             g.paths.append(path)
+        area = self._area_lonlat()
+        if area is not None and len(area) >= 3:
+            wx, wy = lonlat_to_world(area[:, 0], area[:, 1], self.zoom)
+            if shift is None:
+                shift = self._near_copy(float(wx[0]))
+            g.area = QtGui.QPainterPath()
+            g.area.addPolygon(QtGui.QPolygonF([QtCore.QPointF(a + shift - ox, b - oy) for a, b in zip(wx, wy)]))
+            g.area.closeSubpath()
         if pts:
             allp = np.vstack(pts)
             lo, hi = allp.min(axis=0), allp.max(axis=0)
@@ -777,6 +808,10 @@ class MapPicker(QtWidgets.QWidget):
         p.drawLine(QtCore.QPointF(rect.left() + 8, y), QtCore.QPointF(rect.right() - 8, y))
 
     def _paint_design(self, p, g):
+        if g.area is not None:  # the Map size: dashed, under the design
+            p.setBrush(QtCore.Qt.NoBrush)
+            p.strokePath(g.area, QtGui.QPen(QtGui.QColor(255, 255, 255, 190), 4.0))
+            p.strokePath(g.area, QtGui.QPen(self.EDGE, 2.0, QtCore.Qt.DashLine))
         for path in g.paths:
             p.fillPath(path, self.FILL)
             p.strokePath(path, QtGui.QPen(QtGui.QColor(255, 255, 255, 210), 4.0))

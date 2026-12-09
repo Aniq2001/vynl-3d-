@@ -386,6 +386,7 @@ class Project(GroupOps):
         self.data: PointCloud | MeshModel | OutlineFile | None = None
         self.offset = np.zeros(3)
         self.location = Location()  # where it is on Earth (map formats)
+        self.map_size = 0.0  # metres across the satellite map under the design (Location window); 0: round the design
         self.location_note = ""  # what was found about the place in a file, for the window to say
         self.location_guess = None  # a file with real-world coordinates but no system named: the window asks
         self.location_offer = None  # a new place from a file (a KML pin) for a placed design: the window asks
@@ -540,6 +541,7 @@ class Project(GroupOps):
         self.offset = np.asarray(self.data.offset, float)
         epsg = getattr(data, "epsg", None) or getattr(getattr(data, "cloud", None), "epsg", None)
         self.location = Location(epsg=epsg) if epsg else Location()  # a LAS file that names its system
+        self.map_size = 0.0  # a new design: the map is just round it again
         self.earth_dz = None
         self.buildings = []
         self.building_mesh = None
@@ -569,6 +571,7 @@ class Project(GroupOps):
         self.offset = np.zeros(3)
         self.location = Location()
         self.location_note, self.location_guess, self.location_offer = "", None, None
+        self.map_size = 0.0  # a new design: the map is just round it again
         self.earth_dz = None
         self.buildings = []
         self.building_mesh = extrude_buildings([])
@@ -2708,6 +2711,7 @@ class Project(GroupOps):
             "offset": self.offset.tolist(),
             "location": self.location.to_dict(),
             "earth_dz": self.earth_dz,
+            **({"map_size": float(self.map_size)} if self.map_size > 0 else {}),
             "outline_params": asdict(self.outline_params),
             "buildings": [_building_row(b) for b in self.buildings],
             "built_3d": self.building_mesh is not None,
@@ -2778,6 +2782,8 @@ class Project(GroupOps):
             prj.location = Location.from_dict(doc.get("location"))
             dz = doc.get("earth_dz")
             prj.earth_dz = float(dz) if isinstance(dz, (int, float)) and math.isfinite(dz) else None
+            size = doc.get("map_size")
+            prj.map_size = float(size) if isinstance(size, (int, float)) and math.isfinite(size) and size > 0 else 0.0
             prj.outline_params = OutlineParams(**doc.get("outline_params", {}))
             prj.colors = {NAME_KINDS[k]: tuple(v) for k, v in doc.get("colors", {}).items()} or dict(DEFAULT_COLORS)
             prj.buildings = [_building_from_row(b) for b in doc.get("buildings", [])]

@@ -33,6 +33,8 @@ MAP_DELAY_MS = 1000
 # the map lies just under ground level: above the ground plane (0.02 m under), under your own photo
 # (0.005 m over) and under the buildings' floors
 MAP_LIFT = -0.008
+LOADING = "Getting the map"
+BIG_MAP = 1000.0  # metres across: from this size on, the status bar says the map is coming until it is in
 NO_MAP = "Couldn't reach the satellite map, and no map of this place is saved yet."
 OLD_TILES = "Couldn't reach the satellite map: showing the map pieces saved earlier."
 
@@ -199,7 +201,7 @@ class MapLayer:
     def _map_key_now(self) -> tuple:
         prj = self.project
         return (repr(prj.location.to_dict()), tuple(np.round(np.asarray(prj.offset, float), 3).tolist()),
-                round(float(prj.ground_z()), 3))
+                round(float(prj.ground_z()), 3), round(float(getattr(prj, "map_size", 0.0) or 0.0), 1))
 
     def _map_plate_here(self) -> bool:
         """True when Roofs from the map has laid the map photo on the ground as a model (ui/mappaint.py): that
@@ -230,7 +232,7 @@ class MapLayer:
             frame = prj.geo_frame()
         except Exception:  # no usable place: nothing to map
             return
-        area = osm.design_area(design)
+        area = osm.map_area(design, getattr(prj, "map_size", 0.0))  # the Map size chosen in the Location window
         z = prj.ground_z() + MAP_LIFT
         cache = osm.TileCache(store.app_data_dir() / "satellite_tiles")
         opener = self._map_opener
@@ -242,8 +244,13 @@ class MapLayer:
                 return m, None, None
             return m, osm.drape_mesh(frame, area, m, z), np.asarray(m.image)
 
+        def loaded():
+            if self.statusBar().currentMessage().startswith(LOADING):
+                self.statusBar().clearMessage()
+
         def done(result):
             self._map_job = None
+            loaded()
             self._map_made(result, area, key)
             if self._map_again:
                 self._map_again = False
@@ -251,13 +258,18 @@ class MapLayer:
 
         def failed(msg):
             self._map_job = None
+            loaded()
             self.statusBar().showMessage(f"The map couldn't be made: {msg.splitlines()[0]}", 8000)
 
         if self.synchronous:
             self._map_job = True
             done(work())
             return
-        self.statusBar().showMessage("Getting the map…", 3000)
+        across = max(area[2] - area[0], area[3] - area[1])
+        if across >= BIG_MAP:  # many tiles: say so until the map is in, not just for a moment
+            self.statusBar().showMessage(f"{LOADING} ({across / 1000:.3g} km across; the first time takes a while)…")
+        else:
+            self.statusBar().showMessage(f"{LOADING}…", 3000)
         job = _MapJob(work)
         job.signals.done.connect(done)
         job.signals.failed.connect(failed)

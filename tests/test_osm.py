@@ -9,8 +9,8 @@ from PIL import Image
 
 from postterra_sketchmapper.geo import GeoFrame, Location
 from postterra_sketchmapper.osm import (CREDIT, MAX_TILES, TILE, TILE_URL, USER_AGENT, MapOffline, TileCache,
-                                        design_area, drape_mesh, fetch_tile, lonlat_to_pixel, map_image,
-                                        metres_per_pixel, needs_refetch, pick_zoom)
+                                        design_area, drape_mesh, fetch_tile, lonlat_to_pixel, map_area,
+                                        map_image, metres_per_pixel, needs_refetch, pick_zoom)
 
 
 def _png(colour=(10, 200, 30)):
@@ -63,7 +63,7 @@ def _tiles_needed(m):
 
 
 def test_the_constants():
-    assert (TILE, MAX_TILES) == (256, 64)
+    assert (TILE, MAX_TILES) == (256, 144)  # 144: a 2.5 km map still gets about a metre a pixel
     # Esri's satellite pictures, as SketchUp's Add Location and the Location window's map use (row before column)
     assert TILE_URL == "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}"
     assert CREDIT == "Powered by Esri · Esri, Maxar, Earthstar Geographics, GIS community"
@@ -89,6 +89,30 @@ def test_the_zoom_gives_about_half_a_metre_and_at_most_64_tiles():
 def test_the_area_has_a_margin_of_40m_or_30_percent():
     assert design_area((0, 0, 10, 10)) == (-40, -40, 50, 50)
     assert design_area((0, 0, 1000, 500)) == (-300, -150, 1300, 650)
+
+
+def test_a_map_size_gives_a_square_round_the_design_middle():
+    assert map_area((0, 0, 0, 0), 2500) == (-1250, -1250, 1250, 1250)  # nothing modelled yet: round the spot clicked
+    assert map_area((100, 0, 120, 20), 1000) == (-390, -490, 610, 510)
+
+
+def test_no_map_size_is_just_round_the_design():
+    b = (0, 0, 10, 10)
+    assert map_area(b, 0) == design_area(b)
+    assert map_area(b) == design_area(b)
+
+
+def test_a_design_bigger_than_the_map_size_still_gets_all_its_map():
+    assert map_area((0, 0, 3000, 100), 1000) == (-900, -450, 3900, 550)
+
+
+def test_a_2_5_km_map_in_kuching_is_zoom_17():
+    frame = GeoFrame(Location(lat=1.5597561, lon=110.345397))
+    x0, y0, x1, y1 = map_area((0, 0, 0, 0), 2500)
+    ll = frame.lonlat([[x0, y0, 0.0], [x1, y0, 0.0], [x1, y1, 0.0], [x0, y1, 0.0]])
+    lon0, lat0, lon1, lat1 = ll[:, 0].min(), ll[:, 1].min(), ll[:, 0].max(), ll[:, 1].max()
+    assert pick_zoom(lon0, lat0, lon1, lat1) == 17  # about 1.2 m a pixel
+    assert _tile_count(17, lon0, lat0, lon1, lat1) <= MAX_TILES
 
 
 def test_tiles_come_from_the_cache_without_the_network(tmp_path):

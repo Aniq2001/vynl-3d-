@@ -169,3 +169,19 @@ def test_present_hides_the_find_box(win):
     _settle()
     assert win.top_bar.find_box.isVisible()
 
+
+def test_a_bar_on_the_trays_side_gets_a_column_of_its_own(win):
+    """The panel icons stand on the right: a tool bar sent there stands beside them, full height, in one column,
+    not squeezed under them (and the same on the left when mirrored)."""
+    win.place_rail("right")
+    _settle()
+    rail_g, tray_g = win.rail_bar.geometry(), win.tray_bar.geometry()
+    assert rail_g.right() < tray_g.left() or tray_g.right() < rail_g.left()
+    assert win.rail.lanes() == 1
+    win.apply_ui_layout({"mirror": True})
+    win.place_rail("left")
+    _settle()
+    assert win.toolBarArea(win.tray_bar) == Qt.LeftToolBarArea
+    rail_g, tray_g = win.rail_bar.geometry(), win.tray_bar.geometry()
+    assert rail_g.right() < tray_g.left() or tray_g.right() < rail_g.left()
+    assert win.rail.lanes() == 1

@@ -195,3 +195,18 @@ def test_the_box_says_find_a_tool_and_stays_small(box):
 def test_the_popup_follows_the_theme(box):
     box.set_theme("dark")
     assert th.palette("dark")["text"].lower() in box.popup.styleSheet().lower()
+
+
+def test_coming_back_to_the_box_shows_what_enter_would_run(box, menu):
+    """Leave the box with words in it, come back (Ctrl+K), press Enter: the matches show again before anything
+    runs, so Enter never runs a command the user cannot see."""
+    _, acts = menu
+    QTest.keyClicks(box, "push")
+    box.clearFocus()
+    assert not box.popup.isVisible()
+    box.setFocus(Qt.ShortcutFocusReason)
+    QtWidgets.QApplication.processEvents()
+    assert box.popup.isVisible() and box.results()[0].name == "Push/Pull"
+    box.popup.hide()  # even if the list was closed some other way, Enter shows it rather than running blind
+    QTest.keyClick(box, Qt.Key_Return)
+    assert acts["Push/Pull"].fired == 0 and box.popup.isVisible()

@@ -179,7 +179,7 @@ On a short screen (1366 x 768, or a laptop scaled to 125 % or more) the rail's b
 | **Cut** | U | Doors, windows and openings on any wall (or roof): pick **Square**, **Circle**, **Curve** or **Free draw** in the chips at the top of the view (Tab goes to the next), draw the shape on the face, then move the mouse to push it in or pull it out and click, or type a depth (`0.3`) or `t` for a hole right through. Round shapes stay round. Each cut is one Undo step. |
 | **Offset** | F | Click a face, move inwards and click, or type the distance: a copy of the face's outline inside it (a parapet, a frame, a roof light). |
 | **Push/Pull** | P | Drag a roof up/down to change the height, or a wall out/in. On a shaped building (one with its own faces) it pushes or pulls the face you grab: the faces at right angles to it stretch, the others get new side faces; type the distance after the drag to make it exact (it goes the way you dragged: drag into a wall and type `0.3` for a 0.3 m recess; a minus sign turns it round). |
-| **Move** | M | Drag the selected buildings and models together. Their stickers come along. Grab an edge of a shaped building instead and it moves that edge up or down: a line across a flat roof raised 2 m makes a gable roof. |
+| **Move** | M | Drag the selected buildings and models together. Their stickers come along. Grab an edge of a shaped building instead and it moves that edge up or down: a line across a flat roof raised 2 m makes a gable roof; grab a point (a corner, or where lines meet on the roof) and just that point goes up. |
 | **Rotate** | Q | Drag around them to turn them (15° steps while Snap is on). |
 | **Scale** | S | Drag away from or towards the middle to resize (0.1 steps while Snap is on). |
 | **Eraser** | E | Click a building, model, sticker or text label to delete it. |
@@ -190,6 +190,12 @@ On a short screen (1366 x 768, or a laptop scaled to 125 % or more) the rail's b
 | **Place sticker** | D | Click a wall or roof to place the sticker chosen in the library. |
 | **Move sticker** | J | Drag a sticker along the walls, or click where the selected sticker should go. |
 | **Sun** | | At the bottom of the rail: sunlight and shadows, with date, time and latitude in the right panel. |
+
+**Moving what is selected without changing tool**: in Select, press on a building or model that is already
+highlighted and drag it: it moves over the ground (Right / Left / Up arrows lock it to red / green / up while
+dragging; type a distance after to make it exact). A press on something not selected still draws a selection box.
+With the 3D view clicked, the arrow keys nudge the selection one Snap step (0.1 m with Snap off) left, right, away or
+nearer; Shift moves ten steps, Ctrl+Up / Ctrl+Down raise and lower it. Presses one after another are one Undo step.
 
 **Snap** and **New height** are in the right panel's *Drawing* section while a drawing or drag tool is on. A drag
 tool only takes the mouse when you press on a building or model; dragging anywhere else still orbits the view.
@@ -380,6 +386,16 @@ Drawn and automatic buildings can be reshaped face by face. A building gets its 
   facets of a curved or many-sided wall (or its band) together when they fold by less than the Soften angle. Shaped
   buildings now show their lines (folds and drawn lines, not soft folds); the underside of a band takes the wall's
   colour, every face stays facing out, and Undo, Redo and saving keep it all.
+* **A flat roof's side pulled out or pushed in**: with Push/Pull, press on a flat roof near one of its sides and drag
+  *sideways* (out past the wall, or back in): that side of the roof moves, with the top 0.3 m of the wall under it
+  (or the band you drew there with Line or R), and the walls below stay put. Dragged out towards the next block it
+  stops at that block's wall and the status bar says the gap is closed; type a distance to make it exact (`1.2`, or
+  `-1` for the other way). Dragged *up* instead, the press raises the roof as before.
+* **Roofs by hand**: draw the roof's lines on a flat roof with Line, then lift them with Move (type the height).
+  Move near a line lifts the line (a ridge: a gable roof); near a point (a corner, or where lines meet) it lifts just
+  that point. A pyramid roof: lines from the corners to the middle, then the middle lifted. A gable with eaves: pull
+  the two long sides of the roof out first, then draw the ridge line and lift it. Ready-made shapes stay in
+  Designs › Roofs.
 * **Cut** (U): openings of any shape, pushed in, pulled out or right through, in one go. Choose the shape in the
   chips at the top of the 3D view (or press Tab):
   * **Square**: two corners (Shift: a true square), or the first corner and a typed `1.2,2.1` (width,height).

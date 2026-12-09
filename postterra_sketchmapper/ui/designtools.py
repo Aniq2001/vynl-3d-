@@ -146,6 +146,11 @@ class DesignTools:
             text = f"Click a building to cover its walls with {name.lower()}"
         self._hint(text + " · Ctrl+click places more · Esc cancels")
 
+    def _design_preview_follow(self, *_):
+        """The preview card beside the Designs panel follows the design on show (ui/design_preview.py). Not wired up
+        yet: nothing to do."""
+        return None
+
     def _design_settings_changed(self, *_):
         """Sizes, Turn or Scale changed in the panel: the preview card, and while placing the hint and the ghost,
         follow at once."""

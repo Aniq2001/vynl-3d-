@@ -62,7 +62,7 @@ def _edge_candidates(P: np.ndarray, pa: np.ndarray, pb: np.ndarray) -> tuple:
 def _newell(points: np.ndarray) -> np.ndarray:
     """Normal of a (possibly slightly bent) loop; its length is twice the area."""
     p = np.asarray(points, float)
-    q = np.roll(p, -1, axis=0)
+    q = np.concatenate([p[1:], p[:1]])  # the next point of each (np.roll did the same, slower)
     return np.array([np.sum((p[:, 1] - q[:, 1]) * (p[:, 2] + q[:, 2])),
                      np.sum((p[:, 2] - q[:, 2]) * (p[:, 0] + q[:, 0])),
                      np.sum((p[:, 0] - q[:, 0]) * (p[:, 1] + q[:, 1]))])
@@ -72,12 +72,13 @@ def face_axes(normal) -> tuple:
     """(u, v): in-plane axes, u horizontal when the face is not flat, so (u, v, normal) is right-handed."""
     n = np.asarray(normal, float)
     n = n / np.linalg.norm(n)
+    # the cross products written out (np.cross's own sums, without its overhead: this runs for every face)
     if abs(n[2]) < 0.99:
-        u = np.cross([0.0, 0.0, 1.0], n)
+        u = np.array([0.0 * n[2] - n[1], n[0] - 0.0 * n[2], 0.0 * n[1] - 0.0 * n[0]])  # (0, 0, 1) × n
     else:
         u = np.array([1.0, 0.0, 0.0]) - n * n[0]
     u /= np.linalg.norm(u)
-    return u, np.cross(n, u)
+    return u, np.array([n[1] * u[2] - n[2] * u[1], n[2] * u[0] - n[0] * u[2], n[0] * u[1] - n[1] * u[0]])
 
 
 def envelope_facets(polygon: Polygon, planes, upper: bool = False) -> list:
@@ -216,7 +217,7 @@ class Solid:
         self.zones = None if zones is None else tuple(zones)  # CutZones; None: not set (a later edit keeps them)
         self._memo = None  # what is worked out once from the faces (a Solid never changes: edits make a new one)
 
-    def _kept(self, key: str, make):
+    def kept(self, key: str, make):
         """*make()*, worked out once for this solid and kept (read-only)."""
         if self._memo is None:
             self._memo = {}
@@ -456,7 +457,7 @@ class Solid:
                 length = np.linalg.norm(n)
                 out[f] = n / length if length > 0 else (0.0, 0.0, 1.0)
             return out
-        return self._kept("normals", make)
+        return self.kept("normals", make)
 
     def area(self, f: int) -> float:
         return float(self.polygon2d(f)[0].area)
@@ -496,7 +497,7 @@ class Solid:
         p = np.asarray(point, float)
         best = None
         N = self.normals()
-        firsts = self._kept("firsts", lambda: self.vertices[[face[0][0] for face in self.faces]]
+        firsts = self.kept("firsts", lambda: self.vertices[[face[0][0] for face in self.faces]]
                             if self.faces else np.zeros((0, 3)))
         near = np.abs(np.einsum("ij,ij->i", p - firsts, N)) <= tol  # its plane passes by the point
         if normal is not None:
@@ -565,11 +566,12 @@ class Solid:
     def triangles(self) -> tuple:
         """(vertices, (n, 3) faces, face index of each triangle) for drawing; outward normals. Worked out once for
         this solid (a redraw after an edit only re-triangulates the buildings that changed); each call gets copies."""
-        return tuple(a.copy() for a in self._kept("triangles", self._triangulate))
+        return tuple(a.copy() for a in self.kept("triangles", self._triangulate))
 
     def _triangulate(self) -> tuple:
         from .outlines import triangulate_polygon
 
+        self.normals()  # every face's direction at once (polygon2d reads them; roof_faces wants them later)
         V = [self.vertices]
         extra = len(self.vertices)
         F, owner = [], []
@@ -583,12 +585,13 @@ class Solid:
             ids = [i for loop in face for i in loop]
             pts = self.vertices[ids]
             xy = np.column_stack([(pts - o) @ u, (pts - o) @ v])
-            lookup = {(round(x, 6), round(y, 6)): i for (x, y), i in zip(xy, ids)}
-            tris = triangulate_polygon(poly)
-            for t in tris:
+            # corners found by their rounded place: rounded in numpy, all at once
+            lookup = dict(zip(map(tuple, np.round(xy, 6).tolist()), ids))
+            tris = np.asarray(triangulate_polygon(poly), float).reshape(-1, 3, 2)
+            for t, keys in zip(tris.tolist(), np.round(tris, 6).tolist()):
                 row = []
-                for x, y in t:
-                    i = lookup.get((round(x, 6), round(y, 6)))
+                for (x, y), key in zip(t, keys):
+                    i = lookup.get(tuple(key))
                     if i is None:
                         k = int(np.argmin(np.hypot(xy[:, 0] - x, xy[:, 1] - y)))
                         if np.hypot(xy[k, 0] - x, xy[k, 1] - y) < 1e-4:
@@ -638,7 +641,7 @@ class Solid:
         back more than LEAN_NZ that start above the ground and are open to the sky (a spire, a steep mansard).
         Walls standing on the ground, even leaning in, and the curved sides of a window recess stay walls."""
         if normals is None:  # worked out once for this solid
-            return self._kept("roof_faces", lambda: self.roof_faces(self.normals())).copy()
+            return self.kept("roof_faces", lambda: self.roof_faces(self.normals())).copy()
         base = float(self.vertices[:, 2].min()) if len(self.vertices) else 0.0
         out = np.zeros(len(self.faces), bool)
         down = foot = None

@@ -31,7 +31,8 @@ It makes, in `dist/`: the folder **`PostTerra SketchMapper`** (about 830 MB, Pyt
 **zip** of it and a **setup** (installs for the user without admin rights). Unzip and double-click
 **`PostTerra SketchMapper.exe`**, nothing else to install. **`PostTerra SketchMapper (safe graphics).exe`** starts
 without glass and animations, for old laptops, virtual machines and Remote Desktop. The very first start after
-unpacking takes longer while Windows' virus check reads the new files. `python tools/build_package.py --check`
+unpacking a zip takes longer while Windows' virus check reads the new files; the setup gets that done while it
+installs (`postterra_sketchmapper/warmup.py`), so the first start is as quick as any. `python tools/build_package.py --check`
 checks a build: every DLL it needs is in it, and it starts with a bare PATH and no Python settings.
 
 ### Graphics quality (old and weak PCs)

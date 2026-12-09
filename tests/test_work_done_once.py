@@ -119,3 +119,23 @@ def test_the_package_cuts_him_ahead():
 
     src = (Path(__file__).resolve().parent.parent / "tools" / "build_package.py").read_text(encoding="utf-8")
     assert "kb.save_cutout(kb.cut_files(o)[0], *kb.cut_now(o))" in src
+
+
+# ------------------------------------------------------------------ the setup gets the app ready
+def test_the_warmup_loads_everything_it_lists_and_never_fails():
+    from postterra_sketchmapper import warmup
+
+    done = warmup.load()
+    assert set(done) == set(warmup.MODULES)
+    assert all(isinstance(took, float) for took in done.values()), done  # every one of them loads here
+    assert warmup.load(("no_such_module_here",)) == {"no_such_module_here": "ModuleNotFoundError"}
+    assert warmup.main(["--report"]) == 0
+
+
+def test_the_setup_runs_the_warmup_hidden_before_it_offers_to_start():
+    from pathlib import Path
+
+    iss = (Path(__file__).resolve().parent.parent / "tools" / "package" / "setup.iss").read_text(encoding="utf-8")
+    run = iss[iss.index("[Run]"):iss.index("[UninstallDelete]")]
+    warm = run.index('Parameters: "-m postterra_sketchmapper.warmup"')
+    assert warm < run.index("postinstall") and "runhidden waituntilterminated" in run[warm:run.index("\n", warm)]

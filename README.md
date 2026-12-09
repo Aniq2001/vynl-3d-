@@ -615,6 +615,16 @@ cancels, and every placement is one undo step.
 * Models are copies of a component named after the design (its sizes are in its attributes); placements with the
   same sizes share one component, so changing one changes them all, as in SketchUp. They select, move, turn, copy,
   delete, save and export like any component. Every mesh is closed and faces outwards.
+* **Scale and the preview card**: under the sizes, **Scale** (a slider, a % box and **1:1**) makes the whole design
+  bigger or smaller on top of its sizes. Stairs, pillars, outdoor things and balconies go from 10 % to 400 % and are
+  drawn that many times bigger, rails and frames too (the copy is scaled; it still shares its component). Doors,
+  windows and ready buildings get their metre sizes multiplied, as far as every size can go, so they stay in
+  proportion (a door keeps its depth in the wall; a ready building's doors and windows keep their real size). Roofs
+  and wall designs follow the building and have no Scale. Clicking a tile opens a small **preview** card of glass
+  beside the panel: the design in 3D, as it will go in, with Khubaib (1.77 m) on a 1 m grid for scale; it is drawn
+  again at once when a size, the Scale or Real textures changes. Drag it to turn it round, the wheel zooms, a
+  double-click gives the front view back; its × (or closing the panel) closes it. The sizes set for a design still
+  count while you look at another kind, and a size field takes the mouse wheel only once you click it.
 
 ### Real textures and painting a part
 

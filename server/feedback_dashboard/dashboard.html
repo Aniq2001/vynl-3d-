@@ -1,0 +1,136 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<base target="_top">
+<title>PostTerra feedback</title>
+<style>
+:root {
+  --bg: #f3f5f9; --card: #fff; --text: #1d2330; --muted: #667085; --line: #e3e7ee; --primary: #2f6fde;
+  --soft: #eaf1fd; --hover: #f6f8fc; --danger: #c43c3c; --star: #d99a00;
+  --problem: #cc4b47; --idea: #2f6fde; --praise: #23935a; --criticism: #b9700c;
+  --shadow: 0 1px 2px rgba(16, 24, 40, .06), 0 4px 14px rgba(16, 24, 40, .06);
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #14171c; --card: #1d2129; --text: #e7eaf0; --muted: #9aa3b2; --line: #2d333d; --primary: #6b9bf2;
+    --soft: #223152; --hover: #242a34; --danger: #f07a7a; --star: #f2c14e;
+    --problem: #f08480; --idea: #7ea6f4; --praise: #55c98b; --criticism: #e5a64a; --shadow: none;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; font: 14px/1.45 "Segoe UI", system-ui, -apple-system, Roboto, Arial, sans-serif;
+  background: var(--bg); color: var(--text); }
+button, select, input, textarea { font: inherit; color: inherit; }
+a { color: var(--primary); }
+header { display: flex; align-items: center; gap: 12px; padding: 16px 20px 12px; }
+h1 { font-size: 19px; margin: 0; font-weight: 650; }
+#summary { color: var(--muted); margin-left: auto; }
+.btn { border: 1px solid var(--line); background: var(--card); border-radius: 8px; padding: 6px 12px;
+  cursor: pointer; text-decoration: none; display: inline-block; }
+.btn:hover { background: var(--hover); }
+.btn.primary { background: var(--primary); border-color: var(--primary); color: #fff; }
+.btn.danger { color: var(--danger); }
+.btn:focus-visible, .row:focus-visible, .seg button:focus-visible { outline: 2px solid var(--primary);
+  outline-offset: 1px; }
+#moved { margin: 0 20px 12px; padding: 10px 14px; border-radius: 10px; background: var(--soft); }
+#stats { display: flex; flex-wrap: wrap; gap: 8px; padding: 0 20px 12px; }
+.stat { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 7px 14px;
+  box-shadow: var(--shadow); }
+.stat b { font-size: 17px; margin-right: 5px; }
+#filters { display: flex; flex-wrap: wrap; gap: 8px; padding: 0 20px 12px; align-items: center; }
+#filters select, #filters input { border: 1px solid var(--line); background: var(--card); border-radius: 8px;
+  padding: 6px 10px; }
+#search { flex: 1; min-width: 160px; }
+.seg { display: inline-flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden;
+  background: var(--card); }
+.seg button { border: 0; background: none; padding: 6px 12px; cursor: pointer; }
+.seg button + button { border-left: 1px solid var(--line); }
+.seg button[aria-pressed="true"] { background: var(--soft); color: var(--primary); font-weight: 600; }
+.layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr); gap: 14px; padding: 0 20px 20px;
+  align-items: start; }
+#list, #detail { background: var(--card); border: 1px solid var(--line); border-radius: 12px;
+  box-shadow: var(--shadow); }
+#list { overflow: hidden; }
+.row { display: grid; grid-template-columns: 8px 78px 70px 92px 48px minmax(0, 1fr) 18px; gap: 8px;
+  align-items: center; width: 100%; text-align: left; border: 0; border-bottom: 1px solid var(--line);
+  background: none; padding: 9px 14px; cursor: pointer; }
+.row:last-child { border-bottom: 0; }
+.row:hover { background: var(--hover); }
+.row.open { background: var(--soft); }
+.dot { width: 8px; height: 8px; border-radius: 50%; background: var(--primary); }
+.kind { font-weight: 600; }
+.k-Problem { color: var(--problem); } .k-Idea { color: var(--idea); }
+.k-Praise { color: var(--praise); } .k-Criticism { color: var(--criticism); }
+.stars { color: var(--star); letter-spacing: 1px; white-space: nowrap; }
+.muted { color: var(--muted); }
+.text { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.empty { padding: 28px; text-align: center; color: var(--muted); }
+#more { display: block; margin: 12px auto 0; }
+#detail { padding: 18px 20px; position: sticky; top: 12px; max-height: calc(100vh - 24px); overflow: auto; }
+#detail h2 { font-size: 16px; margin: 0 0 12px; }
+.message { white-space: pre-wrap; overflow-wrap: anywhere; margin: 0 0 16px; font-size: 15px; }
+.shot { display: block; max-width: 100%; border: 1px solid var(--line); border-radius: 8px; cursor: zoom-in;
+  margin-bottom: 16px; padding: 0; background: none; }
+.shot img { display: block; max-width: 100%; border-radius: 8px; }
+.facts { white-space: pre-wrap; overflow-wrap: anywhere; font: 12.5px/1.5 Consolas, "Cascadia Mono", monospace;
+  background: var(--bg); border-radius: 8px; padding: 10px 12px; margin: 0 0 16px; max-height: 240px;
+  overflow: auto; }
+.line { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 14px; }
+.label { font-weight: 600; min-width: 64px; }
+textarea { width: 100%; min-height: 64px; border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px;
+  background: var(--card); resize: vertical; }
+.small { font-size: 12.5px; }
+.back { display: none; margin-bottom: 12px; }
+#notice { margin: 48px auto; max-width: 520px; text-align: center; background: var(--card); padding: 28px;
+  border-radius: 12px; box-shadow: var(--shadow); border: 1px solid var(--line); }
+#overlay { position: fixed; inset: 0; background: rgba(0, 0, 0, .78); display: flex; align-items: center;
+  justify-content: center; padding: 20px; cursor: zoom-out; }
+#overlay img { max-width: 100%; max-height: 100%; border-radius: 6px; }
+#toast { position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%); background: var(--text);
+  color: var(--bg); padding: 8px 16px; border-radius: 8px; box-shadow: var(--shadow); }
+[hidden] { display: none !important; }
+@media (max-width: 760px) {
+  header, #stats, #filters, .layout { padding-left: 10px; padding-right: 10px; }
+  #moved { margin-left: 10px; margin-right: 10px; }
+  .layout { grid-template-columns: minmax(0, 1fr); }
+  .row { grid-template-columns: 8px 70px 84px minmax(0, 1fr) 18px; }
+  .row .c-stars, .row .c-ver { display: none; }
+  body.reading #list, body.reading #more, body.reading #stats, body.reading #filters { display: none !important; }
+  body:not(.reading) #detail { display: none; }
+  .back { display: inline-block; }
+  #detail { position: static; max-height: none; }
+}
+</style>
+</head>
+<body>
+<header>
+  <h1>PostTerra feedback</h1>
+  <span id="summary" aria-live="polite">Loading…</span>
+  <button id="refresh" class="btn" type="button" title="Refresh" aria-label="Refresh">↻</button>
+</header>
+<div id="moved" hidden></div>
+<div id="stats"></div>
+<div id="filters">
+  <select id="kind" aria-label="Kind">
+    <option value="">All kinds</option><option>Problem</option><option>Idea</option><option>Praise</option>
+    <option>Criticism</option>
+  </select>
+  <div class="seg" id="status" role="group" aria-label="Status">
+    <button type="button" data-status="" aria-pressed="true">All</button><button type="button" data-status="New"
+      aria-pressed="false">New</button><button type="button" data-status="Seen"
+      aria-pressed="false">Seen</button><button type="button" data-status="Done" aria-pressed="false">Done</button>
+  </div>
+  <input id="search" type="search" placeholder="Search…" aria-label="Search the reports">
+</div>
+<div class="layout" id="layout">
+  <div><div id="list"></div><button id="more" class="btn" type="button" hidden>Show older</button></div>
+  <aside id="detail"></aside>
+</div>
+<div id="notice" hidden></div>
+<div id="overlay" hidden></div>
+<div id="toast" role="status" hidden></div>
+<script>/*DASHBOARD_JS*/</script>
+</body>
+</html>

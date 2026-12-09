@@ -273,7 +273,9 @@ class NetworkFetcher(QtCore.QObject):
     def get(self, url, done):
         self._send(url, done, tile=False)
 
-    def post(self, url, body: bytes, content_type: str, done):
+    def post(self, url, body: bytes, content_type: str, done, follow_redirects: bool = True):
+        """*follow_redirects* False: a 3xx answer comes back as itself (Send feedback: a form that sends you to a
+        sign-in page must not count as sent)."""
         if self._stopped:
             return
         req = QtNetwork.QNetworkRequest(QtCore.QUrl(url))
@@ -281,6 +283,9 @@ class NetworkFetcher(QtCore.QObject):
         req.setHeader(QtNetwork.QNetworkRequest.ContentTypeHeader, content_type)
         req.setAttribute(QtNetwork.QNetworkRequest.CacheLoadControlAttribute,
                          QtNetwork.QNetworkRequest.AlwaysNetwork)
+        if not follow_redirects:
+            req.setAttribute(QtNetwork.QNetworkRequest.RedirectPolicyAttribute,
+                             QtNetwork.QNetworkRequest.ManualRedirectPolicy)
         req.setTransferTimeout(60000)
         reply = self._nam.post(req, QtCore.QByteArray(bytes(body)))
         self._replies.add(reply)

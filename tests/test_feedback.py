@@ -30,9 +30,33 @@ class FakeFetcher:
         self.answers = list(answers) or [(b"ok", 200, False)]
         self.posts = []
 
-    def post(self, url, body, content_type, done):
+    def post(self, url, body, content_type, done, follow_redirects=True):
         self.posts.append((url, body, content_type))
         done(*(self.answers.pop(0) if len(self.answers) > 1 else self.answers[0]))
+
+
+def _msg(body: bytes) -> str:
+    return urllib.parse.parse_qs(body.decode("ascii"))["entry.333"][0]
+
+
+class LaterFetcher:
+    """Answers only when the test says so, like the real network."""
+
+    def __init__(self, answer_for=lambda message: (b"ok", 200, False)):
+        self.posts, self.waiting, self.answer_for = [], [], answer_for
+
+    def post(self, url, body, content_type, done, follow_redirects=True):
+        self.posts.append(_msg(body))
+        self.waiting.append((_msg(body), done))
+
+    def answer(self, message):
+        i = next(i for i, (m, _d) in enumerate(self.waiting) if m == message)
+        m, done = self.waiting.pop(i)
+        done(*self.answer_for(m))
+
+    def answer_all(self):
+        while self.waiting:
+            self.answer(self.waiting[0][0])
 
 
 class Clock:
@@ -276,6 +300,38 @@ def test_flush_stops_at_the_first_offline_answer(tmp_path):
     assert done == [0] and len(f.posts) == 1 and len(box.items()) == 2
 
 
+def test_a_send_during_a_flush_never_posts_a_report_twice(tmp_path):
+    clock = Clock()
+    box = fb.Outbox(tmp_path, now=clock)
+    for name in ("B", "C", "D"):
+        box.add(fb.Report(kind="Idea", message=name))
+        clock.t += 5
+    f = LaterFetcher()
+    s = fb.Sender(f, tmp_path, _cfg(), now=clock)
+    s.flush()  # the start-up flush posts B and waits
+    states = []
+    s.send(fb.Report(kind="Praise", message="E"), lambda state, _s: states.append(state))
+    f.answer("E")  # E went: send() starts another flush while the first still waits for B
+    f.answer_all()
+    assert states == ["sent"]
+    assert sorted(f.posts) == ["B", "C", "D", "E"]  # each once
+    assert box.items() == []
+
+
+def test_a_refused_report_does_not_hold_up_the_rest(tmp_path):
+    clock = Clock()
+    box = fb.Outbox(tmp_path, now=clock)
+    for name in ("BAD", "ok1", "ok2"):
+        box.add(fb.Report(kind="Idea", message=name))
+        clock.t += 5
+    f = LaterFetcher(lambda m: (b"no", 400, False) if m == "BAD" else (b"ok", 200, False))
+    done = []
+    fb.Sender(f, tmp_path, _cfg(), now=clock).flush(done.append)
+    f.answer_all()
+    assert done == [2]
+    assert [r.message for r in box.items()] == ["BAD"]  # kept: tried again next time
+
+
 def test_flush_without_a_form_sends_nothing(tmp_path):
     fb.Outbox(tmp_path).add(fb.Report(kind="Idea", message="a"))
     done = []
@@ -299,6 +355,57 @@ class _Form(http.server.BaseHTTPRequestHandler):
 
     def log_message(self, *args):
         pass
+
+
+class _SignIn(http.server.BaseHTTPRequestHandler):
+    """A form that wants sign-in: the post is sent on to a sign-in page (which answers 200)."""
+    seen = []
+
+    def do_POST(self):
+        self.rfile.read(int(self.headers["Content-Length"]))
+        _SignIn.seen.append("POST " + self.path)
+        self.send_response(302)
+        self.send_header("Location", "/ServiceLogin")
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def do_GET(self):
+        _SignIn.seen.append("GET " + self.path)
+        body = b"<html>Sign in</html>"
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args):
+        pass
+
+
+def test_a_form_that_sends_you_to_sign_in_keeps_the_report(qapp, tmp_path):
+    from postterra_sketchmapper.ui.mappicker import NetworkFetcher
+
+    server = http.server.HTTPServer(("127.0.0.1", 0), _SignIn)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    fetcher = NetworkFetcher(cache_dir=str(tmp_path / "cache"))
+    try:
+        cfg = fb.FormConfig(action=f"http://127.0.0.1:{server.server_port}/forms/d/e/T/formResponse", fields=FIELDS)
+        got = []
+        fb.Sender(fetcher, tmp_path / "fb", cfg).send(fb.Report(kind="Problem", message="x"),
+                                                     lambda state, sentence: got.append((state, sentence)))
+        end = time.time() + 10
+        while not got and time.time() < end:
+            qapp.processEvents()
+            time.sleep(0.01)
+        assert got and got[0][0] == "queued" and "answer 302" in got[0][1]
+        assert len(fb.Outbox(tmp_path / "fb").items()) == 1
+        assert _SignIn.seen == ["POST /forms/d/e/T/formResponse"]  # never on to the sign-in page
+    finally:
+        server.shutdown()
+        fetcher.stop()
+        fetcher.deleteLater()
+        for _ in range(20):
+            qapp.processEvents()
+            time.sleep(0.005)
 
 
 def test_end_to_end_local_form_server(qapp, tmp_path):

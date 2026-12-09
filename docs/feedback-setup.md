@@ -4,8 +4,8 @@ Help › **Send feedback…** in SketchMapper sends each report to a Google Form
 Google Sheet, one row per report. You only need a Google account. Nothing secret goes into the app: the form's
 link is public.
 
-Until you do these steps, the app keeps each report on the user's PC and sends it by itself once a version with your
-form is installed. Users can always **Save to file…** and e-mail you the page.
+Until you do these steps, the app keeps each report on the user's PC (up to 60 days, at most 20 reports) and sends it
+by itself once a version with your form is installed. Users can always **Save to file…** and e-mail you the page.
 
 ## 1. Make the form
 
@@ -25,7 +25,9 @@ form is installed. Users can always **Save to file…** and e-mail you the page.
 4. **Settings** (the tab at the top):
    - **Responses › Collect email addresses**: **Do not collect**.
    - **Responses › Limit to 1 response**: **off** (otherwise people must sign in to Google).
-   - **Requires sign in**: everything **off**.
+   - If you use a Google Workspace (company) account: **Restrict to users in <your organisation>** must be **off**.
+     It is on by default there, and then no one outside your company can send a report.
+5. Click **Publish** (top right) and confirm. A new form takes no answers until it is published.
 
 ## 2. Get the pre-filled link (this tells the app which box is which)
 
@@ -38,8 +40,10 @@ form is installed. Users can always **Save to file…** and e-mail you the page.
    - Details: type `DETAILS`
 3. Click **Get link** › **Copy link**.
 4. Give that link to Claude. It goes into `postterra_sketchmapper/feedback.py` as `FORM_LINK`, and every copy of the
-   app built after that sends to your form. (To try it on your own PC first, the same link can be stored in the
-   app's setting `feedback/form_link`.)
+   app built after that sends to your form.
+5. Check it once: in SketchMapper, Help › **Send feedback…**, send a short test report, and make sure a new row
+   appears in the Sheet (step 3). If the app says the form "did not take it (answer 302)", the form still asks people
+   to sign in: look at the settings in step 1.4 again.
 
 The link is safe to share: it only lets people answer the form, not see the answers.
 
@@ -59,4 +63,5 @@ The link is safe to share: it only lets people answer the form, not see the answ
 ## If it gets spammed
 
 The app sends at most 10 reports an hour from one PC, but the form itself has no limit. If junk arrives:
-**Responses › Accepting responses** off for a while, or make a new form and give Claude its new pre-filled link.
+**Responses › Accepting responses** off for a while (reports sent while it is off may not arrive), or make a new
+form and give Claude its new pre-filled link.

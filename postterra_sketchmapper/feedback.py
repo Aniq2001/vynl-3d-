@@ -329,6 +329,8 @@ class Sender:
         self.now = now
         self.outbox = Outbox(self.folder, now=now)
         self._in_flight = set()
+        self._flushing = False  # one flush at a time: a flush asked for meanwhile joins the running one
+        self._waiters, self._tried, self._run_sent = [], set(), 0
 
     def ready(self) -> bool:
         return self.config is not None
@@ -354,7 +356,8 @@ class Sender:
 
     # posting
     def _post(self, report: Report, answered) -> None:
-        """answered(state, sentence) with state "sent" or "queued"."""
+        """answered(state, sentence, status) with state "sent" or "queued". Redirects are not followed: a form
+        that sends the post on to a sign-in page answers 302, and the report is kept, not counted as sent."""
         self._in_flight.add(report.id)
 
         def done(data, status, offline):
@@ -362,14 +365,14 @@ class Sender:
             if status == 200:
                 self.outbox.drop(report.id)
                 self._count_sent()
-                answered("sent", SENT)
+                answered("sent", SENT, status)
             elif offline or not status:
-                answered("queued", OFFLINE)
+                answered("queued", OFFLINE, status)
             else:
-                answered("queued", REFUSED.format(status=status))
+                answered("queued", REFUSED.format(status=status), status)
 
         self.fetcher.post(self.config.action, form_body(report, self.config), "application/x-www-form-urlencoded",
-                          done)
+                          done, follow_redirects=False)
 
     def send(self, report: Report, done) -> None:
         """Send *report* now if it can go: done(state, sentence), state "sent", "queued" (offline or refused: it
@@ -382,7 +385,7 @@ class Sender:
             done("limit", LIMIT)
             return
 
-        def answered(state, sentence):
+        def answered(state, sentence, _status):
             done(state, sentence)
             if state == "sent":
                 self.flush()  # older reports that waited go too, now the form answers
@@ -390,28 +393,37 @@ class Sender:
         self._post(report, answered)
 
     def flush(self, done=None) -> None:
-        """Send what waits, oldest first, one after another; stop at the first that can't go. done(sent_count)."""
-        if not self.ready():
-            if done:
-                done(0)
+        """Send what waits, oldest first, one after another. done(sent_count). A report the form refuses (a 4xx
+        about that report) is kept and the next one tried; no internet, a redirect or a server trouble stops it (the
+        rest would fail the same way). A flush asked for while one runs joins it: each report is posted once."""
+        if done is not None:
+            self._waiters.append(done)
+        if self._flushing:
             return
-        waiting = [r for r in self.outbox.items() if r.id not in self._in_flight]
-        sent = [0]
+        self._flushing, self._tried, self._run_sent = True, set(), 0
+        self._step()
 
-        def step():
-            if not waiting or self._limited():
-                if done:
-                    done(sent[0])
-                return
-            report = waiting.pop(0)
+    def _step(self) -> None:
+        nxt = None
+        if self.ready() and not self._limited():
+            # read afresh each time: a report sent meanwhile is gone, one added meanwhile goes too
+            nxt = next((r for r in self.outbox.items() if r.id not in self._in_flight and r.id not in self._tried),
+                       None)
+        if nxt is None:
+            self._end_flush()
+            return
+        self._tried.add(nxt.id)
+        self._post(nxt, self._stepped)
 
-            def answered(state, _sentence):
-                if state == "sent":
-                    sent[0] += 1
-                    step()
-                elif done:
-                    done(sent[0])
+    def _stepped(self, state: str, _sentence: str, status: int) -> None:
+        if state == "sent":
+            self._run_sent += 1
+        elif not (400 <= status < 500 and status not in (408, 429)):
+            self._end_flush()
+            return
+        self._step()
 
-            self._post(report, answered)
-
-        step()
+    def _end_flush(self) -> None:
+        waiters, self._waiters, self._flushing = self._waiters, [], False
+        for w in waiters:
+            w(self._run_sent)

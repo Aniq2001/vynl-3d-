@@ -125,6 +125,7 @@ class FeedbackDialog(QtWidgets.QDialog):
             s = QtWidgets.QToolButton()
             s.setObjectName("FeedbackStar")
             s.setAutoRaise(True)
+            s.setStyleSheet("font-size: 15pt;")  # set once: the theme's sheet would undo a font set in code
             s.setCursor(Qt.PointingHandCursor)
             s.clicked.connect(lambda _=False, n=i + 1: self._star(n))
             self.stars.append(s)
@@ -256,9 +257,6 @@ class FeedbackDialog(QtWidgets.QDialog):
             s.setText("★" if i < self._rating else "☆")
             s.setToolTip(f"{i + 1} of 5" + (" (click again for none)" if i + 1 == self._rating else ""))
             s.setAccessibleName(f"Rating {i + 1} of 5")
-            f = s.font()
-            f.setPointSizeF(max(f.pointSizeF(), 9.0) * 1.5)
-            s.setFont(f)
 
     def _message_changed(self) -> None:
         text = self.message_edit.toPlainText()

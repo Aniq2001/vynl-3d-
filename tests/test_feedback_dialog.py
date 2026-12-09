@@ -117,6 +117,16 @@ def test_star_clicked_twice_clears(dlg):
     assert dlg.rating() == 0
 
 
+def test_stars_keep_their_size(dlg):
+    star = dlg.stars[0]
+    star.ensurePolished()
+    size = star.font().pointSizeF()
+    for n in (3, 4, 5, 2, 2):
+        dlg.stars[n - 1].click()
+    star.ensurePolished()
+    assert star.font().pointSizeF() == size and size >= 12
+
+
 def test_message_is_cut_at_the_limit(dlg):
     dlg.message_edit.setPlainText("x" * (fb.MAX_MESSAGE + 50))
     assert len(dlg.message_edit.toPlainText()) == fb.MAX_MESSAGE

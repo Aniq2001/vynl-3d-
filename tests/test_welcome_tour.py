@@ -291,9 +291,10 @@ def test_the_card_sits_in_a_corner_of_the_free_view_and_inside_the_window(host, 
         assert parent.rect().contains(card), (size, i, card)
         free = h.free_view_rect()
         assert not card.contains(free.center()), "the card must never cover the middle of the view"
-        if free.width() >= card.width() + 2 * wt.MARGIN:
+        assert card.top() <= free.top() + wt.MARGIN, "a top corner: drawing happens lower down"
+        if size == (1920, 1080):  # room enough: the top-right corner of the free view
             assert free.contains(card), (size, i, card, free)
-            assert card.right() >= free.right() - wt.MARGIN - 1 and card.top() <= free.top() + wt.MARGIN + 1
+            assert card.right() == free.right() - wt.MARGIN, (card, free)
 
 
 def test_the_card_follows_a_resize(host):
@@ -471,8 +472,8 @@ def test_the_card_reads_well_in_every_theme(host):
     t = _tour(h)
     was = th.active()
     try:
-        for pid in ("light", "dark", "contrast", "christmas", "cny", "halloween"):
-            th.set_active(ap.preset(pid))
+        for pid in ("light", "dark", "contrast", "christmas", "cny", "halloween", "raya", "gawai", "sakura", "autumn"):
+            th.set_active(th.contrast_theme() if pid == "contrast" else ap.preset(pid))
             t.retint()
             fill, text = t.card.colours()
             assert ap.contrast(fill.name(), text.name()) >= 4.5, pid

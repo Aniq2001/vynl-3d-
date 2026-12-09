@@ -3722,6 +3722,28 @@ def check_graphics_quality_levels(win, files):
     _settle()
 
 
+def check_a_model_redraw_draws_the_view_once(win, files):
+    """Redrawing the model (after hiding a building, an undo, another face style…) puts every piece in the view and
+    then draws it once: each piece drawing a whole frame of its own made a big design take seconds."""
+    if len(win.model_objs) < 2:
+        _open(win, files)
+    frames = []
+    plotter = win.plotter
+    old = plotter.__dict__.get("render")
+    real = plotter.render
+    plotter.render = lambda *a, **k: frames.append(1) or real(*a, **k)
+    try:
+        win.render_model()
+    finally:
+        if old is None:
+            del plotter.render
+        else:
+            plotter.render = old
+    assert len(win.model_objs) > 1, "nothing in the view to redraw"
+    assert len(frames) <= 2, f"one redraw of {len(win.model_objs)} pieces drew {len(frames)} frames"
+    _settle()
+
+
 CHECKS = (
     check_sticker_edits_redraw_the_plan_chip_and_wall_bar,
     check_opening_a_file_forgets_the_chosen_wall,
@@ -3770,6 +3792,7 @@ CHECKS = (
     check_compact_models_keep_their_textures,
     check_community_presets,
     check_graphics_quality_levels,
+    check_a_model_redraw_draws_the_view_once,
 )
 
 

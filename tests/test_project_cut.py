@@ -194,7 +194,7 @@ def test_the_look_of_many_round_cuts_is_worked_out_quickly(many_round_cuts):
         return min(times)
 
     plain, zoned = best(None), best(s.zones)
-    assert zoned < 2 * plain + 0.02, f"{zoned:.3f} s with the 12 cuts' look against {plain:.3f} s without"
+    assert zoned < 1.4 * plain + 0.01, f"{zoned:.3f} s with the 12 cuts' look against {plain:.3f} s without"
     roof = Solid(s.vertices, s.faces, s.zones).roof_faces()
     ups = [f for f in range(len(s.faces)) if s.normal(f)[2] > 0.2 and s.centroid(f)[1] > 1e-6
            and s.centroid(f)[2] < 8.9]

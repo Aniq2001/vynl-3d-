@@ -190,6 +190,16 @@ class CutZone:
             return False
         return bool(poly.covers(Point(float(q @ u), float(q @ v))))
 
+    def holds_all(self, points) -> np.ndarray:
+        """holds() for each of *points* (n, 3), all at once."""
+        o, u, v, poly, lo, hi, _bmin, _bmax = self._shape
+        q = np.asarray(points, float).reshape(-1, 3) - o
+        t = q @ self.normal
+        out = (t >= lo) & (t <= hi)
+        if out.any():
+            out[out] = shapely.covers(poly, shapely.points(np.column_stack([q[out] @ u, q[out] @ v])))
+        return out
+
     def near(self, points) -> bool:
         """Whether the box round *points* touches the cut's box (a quick test before holds)."""
         _o, _u, _v, _poly, _lo, _hi, bmin, bmax = self._shape
@@ -654,32 +664,37 @@ class Solid:
         if not loops:
             return
         pts = self.vertices[np.concatenate(loops)]
-        starts = np.cumsum([0] + [len(lp) for lp in loops[:-1]])
+        counts = np.array([len(lp) for lp in loops])
+        starts = np.concatenate([[0], np.cumsum(counts[:-1])])
         lo, hi = np.minimum.reduceat(pts, starts), np.maximum.reduceat(pts, starts)
-        inside: dict = {}
+        inside, known = self._quick_inside_points(pts, starts, counts)
         for zone in self.zones:
             bmin, bmax = zone._shape[6:8]
-            for f in np.flatnonzero(np.all(hi >= bmin, axis=1) & np.all(lo <= bmax, axis=1)):
-                c = inside.get(f)
-                if c is None:
-                    c = inside[f] = self._inside_point(int(f))
-                if zone.holds(c):
-                    out[f] = zone.kind == "roof"
+            cand = np.flatnonzero(np.all(hi >= bmin, axis=1) & np.all(lo <= bmax, axis=1))
+            for f in cand[~known[cand]]:  # other faces: centroid's (slower) point, once
+                inside[f], known[f] = self.centroid(int(f)), True
+            if len(cand):
+                out[cand[zone.holds_all(inside[cand])]] = zone.kind == "roof"
 
-    def _inside_point(self, f: int) -> np.ndarray:
-        """A point inside face *f*: the middle of its corners for a triangle or a convex four-sided face without
-        holes (a cut's sides), else centroid's (slower) point."""
-        face = self.faces[f]
-        if len(face) == 1 and len(face[0]) <= 4:
-            p = self.vertices[face[0]]
-            if len(p) == 3:
-                return p.mean(0)
-            if len(p) == 4:
-                e = np.roll(p, -1, axis=0) - p
-                turn = np.cross(e, np.roll(e, -1, axis=0)) @ self.normal(f)
-                if np.all(turn > 1e-12) or np.all(turn < -1e-12):
-                    return p.mean(0)
-        return self.centroid(f)
+    def _quick_inside_points(self, pts, starts, counts) -> tuple:
+        """(points, known): the middle of the corners of each triangle and convex four-sided face without holes (a
+        cut's sides), all at once; *known* says which faces have one."""
+        inside = np.zeros((len(self.faces), 3))
+        holes = np.array([len(face) > 1 for face in self.faces])
+        known = (counts <= 4) & ~holes
+        tri = np.flatnonzero(known & (counts == 3))
+        if len(tri):
+            inside[tri] = pts[starts[tri][:, None] + np.arange(3)].mean(1)
+        quad = np.flatnonzero(known & (counts == 4))
+        if len(quad):
+            p = pts[starts[quad][:, None] + np.arange(4)]  # (q, 4, 3)
+            e = np.roll(p, -1, axis=1) - p
+            turn = np.einsum("qij,qj->qi", np.cross(e, np.roll(e, -1, axis=1)), self.normals()[quad])
+            convex = np.all(turn > 1e-12, axis=1) | np.all(turn < -1e-12, axis=1)
+            inside[quad] = p.mean(1)
+            known[quad[~convex]] = False
+        known[counts < 3] = False
+        return inside, known
 
     def _plane_feet(self, normals) -> np.ndarray:
         """The lowest point of each face together with the neighbours in its own plane (joined edge to edge): a

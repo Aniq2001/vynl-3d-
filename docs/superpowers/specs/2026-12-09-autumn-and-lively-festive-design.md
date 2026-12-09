@@ -43,6 +43,27 @@ the way of work or slowing the app.
 - A `ghosts` switch like `snow`; the Halloween preset has it on; the Theme studio offers "Ghosts" as an extra.
 - (Builder's calls: how many, their size, timing, see-through-ness.)
 
+## Hari Raya and Gawai additions (12-09: user asked for ideas, picked "Yes, build them" on the starred ones)
+- **Raya, rising pelita lights:** small warm lights drift slowly up where the snow falls (never over the 3D view),
+  flickering, fading in low and out high, swirling round the pointer. A `rising_lights` switch; the Raya preset has it
+  on; the Theme studio offers "Rising lights".
+- **Raya, a string of ketupat:** three woven ketupat of different sizes on strings of different lengths hang in the
+  top band (was one). They swing on hover; a click sets the one clicked spinning on its string (a couple of turns,
+  slowing) with gold sparkles; the welcome spins them all.
+- **Raya, songket trim:** a thin gold songket-pattern band along the bottom edge of the top bar, as Gawai has its
+  beadwork.
+- **Gawai, a gliding hornbill:** a rhinoceros hornbill (black, white tail with a black band, yellow-orange bill and
+  casque) flies across the rows' strip when the theme comes on, when a Gawai decoration is clicked, and now and then
+  on its own, as the Halloween bats do.
+- **Gawai, hornbill feathers:** black-and-white feathers drift down where the snow falls, rocking side to side as they
+  fall, swirling round the pointer. A `feathers` switch; the Gawai preset has it on; studio extra "Falling feathers".
+- **Gawai, beaded tassels:** strands of beads (Gawai colours) ending in red tassels hang from the beadwork into the
+  top band: they swing on hover; a click sends a shimmer along the beadwork, gold sparkles and the hornbill.
+- **Gawai, a sape:** a sape (Sarawak lute, white with red and black motifs) stands in the bottom row between the rice
+  and the tajau; when it wobbles (hover, click) its strings shimmer.
+- Everything off with animations off or graphics Low, as the rest; clicks only inside the decorations' boxes.
+- (Builder's calls: shapes, sizes, counts, colours, timings.)
+
 ## Approaches
 1. *Extend the festive machinery* (chosen): the same clock, paint hooks, stage and props; effects are short-lived
    records painted by the stage, props, lights and beads; the pointer and gusts are module state read per frame.

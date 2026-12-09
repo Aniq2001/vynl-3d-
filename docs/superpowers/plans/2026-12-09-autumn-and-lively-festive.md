@@ -79,3 +79,39 @@
 
 - [ ] Tests first: ghosts fade in and out (one ghost's alpha over its cycle rises from 0, holds, falls to 0; it reappears elsewhere next cycle); deterministic per time; count scales with area; shy near the pointer; visible on dark; Halloween preset has ghosts, no other preset; round trip and old files off; studio extra.
 - [ ] RED, implement, GREEN (`python -m pytest tests/test_ui_festive.py tests/test_ui_appearance.py tests/test_ui_theme_studio.py -q -p no:cacheprovider`).
+
+### Task 7: Raya rising pelita lights (user picked 12-09)
+
+**Files:** `ui/festive.py`, `ui/appearance.py`, `ui/theme_studio.py`; tests `test_ui_festive.py`, `test_ui_appearance.py`, `test_ui_theme_studio.py`.
+
+**Produces:** `Theme.rising_lights: bool = False` in `_FLAGS`; Raya preset on; `FALLING` + `"rising_lights"`; `festive.rising_lights(w, h, t) -> list[(x, y, radius, alpha)]` (rise 10-24 px/s, wobble sideways, alpha 0 at the bottom edge rising to full and back to 0 near the top, flicker); `paint_rising_lights(p, area, origin, window, t, light, pointer=None)` (warm glow dot, amber core on light backdrops; pushed by the pointer and drifted like snow); studio extra `("rising_lights", "Rising lights", ...)`.
+
+- [ ] Tests first: they rise (y falls over time for most), fade at both ends, deterministic, count scales with area, show on light and dark, pointer pushes them, the clock serves them, Raya preset only, round trip / old files off, studio extra.
+- [ ] RED, implement, GREEN (`python -m pytest tests/test_ui_festive.py tests/test_ui_appearance.py tests/test_ui_theme_studio.py -q -p no:cacheprovider`).
+
+### Task 8: Raya ketupat string that spins; songket trim
+
+**Files:** `ui/festive_art.py`, `ui/festive_stage.py`, `ui/festive.py`, `ui/theme_studio.py` (decor text); tests `test_ui_festive_art.py`, `test_ui_festive_stage.py`, `test_ui_festive.py`.
+
+**Produces:** art kinds `ketupat_small` (smaller, longer string) and `ketupat_big` (bigger, shorter string) in `_HANGING`/`MOVING`; `HANGING["raya"] = ("ketupat_small", "ketupat_big", "ketupat")`; `art.TWIRLS` (the ketupat kinds) and `paint(..., twirl=1.0)` (x-scale about the item's middle); `FestiveStage.twirl_at(i, now) -> float` (cos of a slowing 2-turn spin over `TWIRL_S = 1.6`, 1.0 otherwise) set by a click on a ketupat and by the welcome; `SongketStrip` overlay (property "songket", 5 px, gold motif drawn once per size) on the top bar for Raya, placed by `follow` like the beads.
+
+- [ ] Tests first: Raya hangs three ketupat of different sizes; a click on one spins it (twirl_at goes negative then back to 1.0 by TWIRL_S) and bursts sparkles; twirl narrows the drawing; the songket strip shows for Raya only and draws gold.
+- [ ] RED, implement, GREEN (`python -m pytest tests/test_ui_festive_art.py tests/test_ui_festive_stage.py tests/test_ui_festive.py -q -p no:cacheprovider`).
+
+### Task 9: Gawai hornbill feathers
+
+**Files:** `ui/festive.py`, `ui/appearance.py`, `ui/theme_studio.py`; tests as Task 7.
+
+**Produces:** `Theme.feathers: bool = False` in `_FLAGS`; Gawai preset on; `FALLING` + `"feathers"`; `festive.feathers(w, h, t) -> list[(x, y, size, angle, tone)]` (fall 12-22 px/s, rock +-35 deg like a pendulum, size 14-22); `paint_feathers(...)` (white feathers with a black band, black ones with a light rim on dark backdrops; quill line); studio extra `("feathers", "Falling feathers", ...)`.
+
+- [ ] Tests first: they fall and rock, deterministic, count, show on dark and light, Gawai preset only, round trip, studio extra, the clock serves them.
+- [ ] RED, implement, GREEN.
+
+### Task 10: Gawai tassels, sape, gliding hornbill
+
+**Files:** `ui/festive_art.py`, `ui/festive_stage.py`, `ui/theme_studio.py`; tests `test_ui_festive_art.py`, `test_ui_festive_stage.py`.
+
+**Produces:** art kinds `tassel` (hanging, MOVING), `sape` (ground; strings shimmer by how far it is swung: `paint` passes `abs(swing)` to it), `hornbill` (flyer, MOVING, flapping); `HANGING["gawai"] = ("tassel", "tassel", "tassel")`; `GROUND["gawai"] = ("rice", "sape", "tajau")`; `FLYERS["gawai"] = ("hornbill",)`; flyer sizes per kind; a click on a Gawai item: sparkles + bead shimmer + the hornbill out; the welcome lets it out too.
+
+- [ ] Tests first: Gawai hangs tassels; a click on a tassel lets the hornbill out (flyer_rects not empty within the pass) and shimmers the beads; the hornbill is drawn; the sape's strings change when swung; Gawai props include the sape.
+- [ ] RED, implement, GREEN; then the whole suite, the hidden-desktop festive checks, pictures, the final review of Tasks 7-10.

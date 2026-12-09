@@ -65,3 +65,12 @@ def test_sakura_is_pink(qapp):
         px = px[px[:, 3] > 200]
         pink = np.mean([r > 200 and r > g + 30 and b > g for r, g, b, _a in px])
         assert pink > 0.45, (kind, pink)  # mostly blossom; the rest is the brown branch or trunk
+
+
+def test_autumn_is_warm(qapp):
+    assert {"maple_branch", "maple_tree"} <= set(art.KINDS) and {"maple_branch", "maple_tree"} <= art.MOVING
+    for kind in ("maple_branch", "maple_tree"):
+        px = _rgba(art.picture(kind, QtCore.QSize(*art.SIZES[kind]), 2.0)).reshape(-1, 4).astype(int)
+        px = px[px[:, 3] > 200]
+        warm = np.mean([r > 150 and r > b + 60 for r, g, b, _a in px])
+        assert warm > 0.45, (kind, warm)  # mostly autumn leaves; the rest is the branch or trunk

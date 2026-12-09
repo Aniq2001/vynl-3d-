@@ -20,7 +20,8 @@ def test_chinese_new_year_comes_from_the_list():
 @pytest.mark.parametrize("day, pid", [
     (date(2026, 12, 9), "christmas"), (date(2027, 2, 1), "cny"), (date(2027, 2, 28), "cny"),
     (date(2027, 3, 1), "raya"), (date(2027, 4, 15), "sakura"), (date(2027, 4, 30), "sakura"),
-    (date(2027, 5, 15), None), (date(2027, 6, 30), "gawai"),
+    (date(2027, 5, 15), None), (date(2027, 6, 30), "gawai"), (date(2027, 11, 1), "autumn"),
+    (date(2027, 11, 30), "autumn"),
     (date(2027, 10, 1), "halloween"), (date(2027, 11, 30), None), (date(2027, 12, 1), "christmas"),
     (date(2030, 2, 4), "cny"), (date(2030, 2, 5), "raya"),  # shared month: the nearer day
     (date(2029, 2, 14), "cny"),  # a tie: the earlier festival

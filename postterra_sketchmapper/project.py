@@ -1085,23 +1085,72 @@ class Project(GroupOps):
         self.location_note, self.location_guess, self.location_offer = "", None, None
         return gdb_import.import_gdb(self, path, height)
 
-    def add_photo_ground(self, image_path, corners=None) -> ModelObject:
+    def _photo_local(self, xy, epsg, name: str) -> np.ndarray:
+        """A placed photo's corners (real-world X, Y in EPSG:*epsg*, or in the design's own real-world numbers when
+        None) as the design's x, y. A design not on the map yet takes the photo's place, as an imported GIS file
+        does: a system in metres becomes its Location, degrees place it by latitude and longitude, and real-world
+        numbers with no system named are kept as its offset for the Location window to ask about."""
+        from .geo import Location
+        from .geodetect import has_real_coordinates, location_putting
+
+        xy = np.asarray(xy, float)[:, :2]
+        xyz = np.column_stack([xy, np.zeros(len(xy))])
+        loc, off = self.location, np.asarray(self.offset, float)
+        sb = self.scene_bounds()
+        empty = sb is None and self.data is None
+        mid = np.zeros(2) if sb is None else (np.asarray(sb[0], float)[:2] + np.asarray(sb[1], float)[:2]) / 2
+        cx, cy = xy.mean(axis=0)
+        code = None
+        if epsg is not None:
+            from .gdb_import import _metric_epsg
+
+            import pyproj
+
+            code = _metric_epsg(pyproj.CRS.from_epsg(int(epsg)))
+        if epsg is not None and loc.is_set and not (loc.epsg is not None and loc.epsg == code):
+            return self.geo_frame().to_local(xyz, crs=f"EPSG:{int(epsg)}")[:, :2]  # another system: turned into ours
+        if not loc.is_set and epsg is not None:
+            if code is not None:
+                if not has_real_coordinates(off):  # the design's own numbers: they now mean these ones
+                    self.offset = np.array([round(cx) - (0.0 if empty else mid[0]),
+                                            round(cy) - (0.0 if empty else mid[1]), float(off[2])])
+                self.location = Location(epsg=code)
+            else:  # degrees, feet, Web Mercator: by latitude and longitude, the photo under the design's middle
+                import pyproj
+
+                tr = pyproj.Transformer.from_crs(pyproj.CRS.from_epsg(int(epsg)), pyproj.CRS.from_epsg(4326),
+                                                 always_xy=True)
+                lon0, lat0 = (float(v) for v in tr.transform(cx, cy))
+                self.location = location_putting(mid, lon0, lat0, 0.0, 0.0)
+                self.location_note = f"Placed on the map from {name}: {self.location.describe()}"
+                return self.geo_frame().to_local(xyz, crs=f"EPSG:{int(epsg)}")[:, :2]
+            self.location_note = f"Placed on the map from {name}: {self.location.describe()}"
+        elif not loc.is_set and not has_real_coordinates(off) and max(abs(cx), abs(cy)) > 1000.0:
+            # real-world numbers with no system named: kept as the design's offset; the Location window asks
+            self.offset = np.array([round(cx) - (0.0 if empty else mid[0]), round(cy) - (0.0 if empty else mid[1]),
+                                    float(off[2])])
+            self.location_guess = {"what": name}
+        return xy - np.asarray(self.offset, float)[:2]
+
+    def add_photo_ground(self, image_path, corners=None, epsg=None, image=None) -> ModelObject:
         """Lay an aerial photo flat on the ground as a model (one undo step), just above the ground so the
         buildings stand on it.
 
-        *corners* (upper left, upper right, lower right, lower left, in real-world X, Y as a world file gives
-        them) place it exactly. Without them it lies under the middle of the design, its longest side 1.3 x the
-        design's longest side (20 m in an empty scene), for the user to move, turn and scale into place."""
+        *corners* (upper left, upper right, lower right, lower left, in real-world X, Y as a world file or a GeoTIFF
+        gives them, in EPSG:*epsg* when the file says) place it exactly (see _photo_local). Without them it lies
+        under the middle of the design, its longest side 1.3 x the design's longest side (20 m in an empty scene),
+        for the user to move, turn and scale into place. *image* is the photo already read (photo_ground.load_photo)."""
         from .photo_ground import ground_part, load_photo
 
         path = Path(image_path)
-        try:
-            image = load_photo(path)
-        except Exception as e:
-            raise ValueError(f"Could not read the photo {path.name}: {e}") from e
+        if image is None:
+            try:
+                image = load_photo(path)
+            except Exception as e:
+                raise ValueError(f"Could not read the photo {path.name}: {e}") from e
         h, w = image.shape[:2]
         if corners is not None:
-            local = np.asarray(corners, float)[:, :2] - np.asarray(self.offset, float)[:2]
+            local = self._photo_local(corners, epsg, path.name)
         else:
             sb = self.scene_bounds()
             if sb is None:

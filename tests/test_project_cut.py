@@ -1,10 +1,13 @@
 """Project.cut_shape: a Cut in one Undo step, saved with the building, keeping the building's own textures."""
+import time
+
 import numpy as np
 import pytest
 from shapely.geometry import Polygon, box
 
 from postterra_sketchmapper import wallcut as wc
 from postterra_sketchmapper.project import Project
+from postterra_sketchmapper.solid import Solid
 
 SOUTH = (0.0, -1.0, 0.0)
 
@@ -165,3 +168,34 @@ def test_pushing_another_face_leaves_the_cuts_alone(prj):
     prj.push_pull_face(1, (5, 8, 3), (0.0, 1.0, 0.0), 0.5)  # the north wall
     (z,) = prj.building(1).solid.zones
     assert z.depth == pytest.approx(-0.3) and roof_in_the_hole(prj) == 0
+
+
+@pytest.fixture(scope="module")
+def many_round_cuts():
+    """A 40 m wall with 12 round windows (a cut solid of some 1 300 faces and 12 cut zones)."""
+    p = Project()
+    p.new_scene()
+    p.add_building(box(0, 0, 40, 8), 9.0, base_z=0.0)
+    for k in range(12):
+        cx = 1.5 + k * 3.0
+        p.cut_shape(1, (cx, 0, 3.0), SOUTH, ring((cx, 3.0), 0.6), -0.3)
+    return p.building(1).solid
+
+
+def test_the_look_of_many_round_cuts_is_worked_out_quickly(many_round_cuts):
+    s = many_round_cuts
+
+    def best(zones):
+        times = []
+        for _ in range(3):
+            t0 = time.perf_counter()
+            Solid(s.vertices, s.faces, zones).roof_faces()
+            times.append(time.perf_counter() - t0)
+        return min(times)
+
+    plain, zoned = best(None), best(s.zones)
+    assert zoned < 2 * plain + 0.02, f"{zoned:.3f} s with the 12 cuts' look against {plain:.3f} s without"
+    roof = Solid(s.vertices, s.faces, s.zones).roof_faces()
+    ups = [f for f in range(len(s.faces)) if s.normal(f)[2] > 0.2 and s.centroid(f)[1] > 1e-6
+           and s.centroid(f)[2] < 8.9]
+    assert len(ups) > 100 and not roof[ups].any()  # every hole's lower sides still look like the wall

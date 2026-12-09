@@ -224,8 +224,12 @@ class _Grid:
 
     @classmethod
     def covering(cls, xy, cell, margin_cells=4):
-        origin = xy.min(axis=0) - margin_cells * cell
-        shape = np.floor((xy.max(axis=0) - origin) / cell).astype(int) + margin_cells + 1
+        # column by column: on the (N, 2) slice of a scan's (N, 3) points, min(axis=0) and max(axis=0) took ~150 ms
+        # for 5 million points, this ~30 ms (same numbers)
+        lo = np.array([xy[:, 0].min(), xy[:, 1].min()])
+        hi = np.array([xy[:, 0].max(), xy[:, 1].max()])
+        origin = lo - margin_cells * cell
+        shape = np.floor((hi - origin) / cell).astype(int) + margin_cells + 1
         return cls(origin, cell, shape)
 
     def index(self, xy):
@@ -355,7 +359,9 @@ def outlines_from_points(pc, params: OutlineParams | None = None, ground: Ground
     if p.drop_rough and not _has_building_class(pc, p) and len(bp) >= 12:
         from scipy.spatial import cKDTree
 
-        tree = cKDTree(bp)
+        # the tree is asked about at most 2000 points a blob but holds every candidate (3.5 million on St Peter's
+        # scan): a midpoint-split tree is built in under half the time and finds the very same neighbours
+        tree = cKDTree(bp, balanced_tree=False, compact_nodes=False)
         pt_lab = labels[idx[:, 0], idx[:, 1]]
         order = np.argsort(pt_lab, kind="stable")  # each building's points together, in their original order
         by_label = pt_lab[order]

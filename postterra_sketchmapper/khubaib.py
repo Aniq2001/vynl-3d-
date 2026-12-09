@@ -147,9 +147,74 @@ def cutout(outfit: str = "") -> tuple:
 
 @lru_cache(maxsize=8)
 def _cutout(outfit: str) -> tuple:
+    """Cut once and kept on disk: cutting him out took 0.6 s of every start (scipy's image tools included)."""
+    files = cut_files(outfit)
+    for f in files:
+        try:
+            with np.load(f) as kept:
+                return np.array(kept["rgb"]), np.array(kept["him"])
+        except Exception:  # not there, or a damaged file: cut him again
+            continue
+    rgb, him = cut_now(outfit)
+    for f in files[1:]:  # the user's own app data (a packaged app's folder may not be writable)
+        if save_cutout(f, rgb, him):
+            for old in f.parent.glob(f.name.split("-")[0] + "-*.npz"):  # cut-outs of an older drawing or code
+                if old.name != f.name:
+                    try:
+                        old.unlink()
+                    except OSError:
+                        pass
+    return rgb, him
+
+
+def cut_now(outfit: str = "") -> tuple:
+    """:func:`cut_picture` of his drawing in *outfit*, never kept."""
     from PIL import Image
 
     return cut_picture(np.asarray(Image.open(art_path(outfit)).convert("RGB")))
+
+
+def cut_files(outfit: str = "") -> list:
+    """Where his cut-out in *outfit* may be kept: cut ahead in a packaged app (read only), then the user's own app
+    data. The name carries a fingerprint of his drawing and of this file (the code that cuts him), so a kept
+    cut-out never outlives either."""
+    import hashlib
+
+    outfit = outfit_or_everyday(outfit)
+    h = hashlib.sha1(b"khubaib cut-out 1")
+    for part in (Path(__file__), art_path(outfit)):
+        try:
+            h.update(part.read_bytes())
+        except OSError:
+            h.update(str(part).encode())
+    name = f"{outfit or 'everyday'}-{h.hexdigest()[:16]}.npz"
+    files = [FIGURES / "cut" / name]
+    try:
+        from .ui.store import app_data_dir
+
+        files.append(app_data_dir() / "figure_cutouts" / name)
+    except Exception:  # no app data folder: cut each time
+        pass
+    return files
+
+
+def save_cutout(path: Path, rgb: np.ndarray, him: np.ndarray) -> bool:
+    """Keep a cut-out at *path* (written whole, then put in place, so a half-written file is never read)."""
+    import os
+
+    path = Path(path)
+    tmp = path.with_name(path.stem + ".part.npz")
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        np.savez_compressed(tmp, rgb=rgb, him=him)
+        os.replace(tmp, path)
+        return True
+    except OSError:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        return False
 
 
 def cut_picture(a: np.ndarray) -> tuple:

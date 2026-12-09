@@ -592,7 +592,7 @@ class Project(GroupOps):
                 p, pts, cls = self.outline_params, self.data.points, self.data.classification
                 ground_pts = pts[cls == 2] if cls is not None and np.count_nonzero(cls == 2) >= 10 else pts
                 self._ground = GroundModel(ground_pts, pts[:, :2], p.ground_cell, p.max_building_size)
-            xy = self.data.points[:, :2].mean(axis=0) if xy is None else np.asarray(xy, float)[:2]
+            xy = self.data.xy_middle() if xy is None else np.asarray(xy, float)[:2]  # kept by the cloud
             return float(self._ground.sample(xy[None, :])[0])
         if self.buildings:
             return float(min(b.base_z for b in self.buildings))

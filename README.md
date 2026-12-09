@@ -156,6 +156,7 @@ On a short screen (1366 x 768, or a laptop scaled to 125 % or more) the rail's b
 | **Curve** | A | Press on a wall (or near a roof edge) and drag out or in: the wall bends into an arc. Type the exact bulge after the drag (`2`, or `-1.5` to bend it in); the status bar shows the arc's radius. The building keeps its colours and textures, and a bend so deep that walls would cross is refused. Works on plain blocks (a shaped roof first needs *Make block*). |
 | **Shapes** | | Opens the **Shapes** panel (below): ready building shapes to drop in, like Canva's shapes. |
 | **Line** | L | Click an edge of a face, then another edge of the same face: the line splits the face in two (corners and edge middles snap). Clicked on open ground it draws a new building's outline instead, as SketchUp's Line closes into a face (it carries on as Polygon). |
+| **Cut** | U | Doors, windows and openings on any wall (or roof): pick **Square**, **Circle**, **Curve** or **Free draw** in the chips at the top of the view (Tab goes to the next), draw the shape on the face, then move the mouse to push it in or pull it out and click, or type a depth (`0.3`) or `t` for a hole right through. Round shapes stay round. Each cut is one Undo step. |
 | **Offset** | F | Click a face, move inwards and click, or type the distance: a copy of the face's outline inside it (a parapet, a frame, a roof light). |
 | **Push/Pull** | P | Drag a roof up/down to change the height, or a wall out/in. On a shaped building (one with its own faces) it pushes or pulls the face you grab: the faces at right angles to it stretch, the others get new side faces; type the distance after the drag to make it exact (it goes the way you dragged: drag into a wall and type `0.3` for a 0.3 m recess; a minus sign turns it round). |
 | **Move** | M | Drag the selected buildings and models together. Their stickers come along. Grab an edge of a shaped building instead and it moves that edge up or down: a line across a flat roof raised 2 m makes a gable roof. |
@@ -359,6 +360,26 @@ Drawn and automatic buildings can be reshaped face by face. A building gets its 
   facets of a curved or many-sided wall (or its band) together when they fold by less than the Soften angle. Shaped
   buildings now show their lines (folds and drawn lines, not soft folds); the underside of a band takes the wall's
   colour, every face stays facing out, and Undo, Redo and saving keep it all.
+* **Cut** (U): openings of any shape, pushed in, pulled out or right through, in one go. Choose the shape in the
+  chips at the top of the 3D view (or press Tab):
+  * **Square**: two corners (Shift: a true square), or the first corner and a typed `1.2,2.1` (width,height).
+  * **Circle**: the middle, then a point on the edge or a typed radius. Circles and curves are drawn with enough
+    sides to look round close up, and their sides are smooth, without facet lines.
+  * **Curve**: click points; the outline runs smoothly through them. Press **L** before a side to make it
+    straight (an arched door: straight bottom and sides, curved top), **A** to curve it again. Click the first
+    point or press Enter to close.
+  * **Free draw**: hold the mouse down and draw; letting go closes the shape back to where it started. Or click
+    corners and click the first one again (or press Enter).
+
+  Once the shape is closed, move the mouse: the building is drawn live as the shape goes in (a recess, a doorway) or
+  comes out (a bump, a frame), and the status bar shows the depth. Click to finish, or type the depth (`0.3`; it
+  goes the way the mouse went, a minus sign turns it) or `t` for a hole right through the wall (when the mouse
+  reaches the back of the wall it snaps through). A click without moving keeps the shape as a face of its own.
+  A double click on the last point of a curve or free shape cuts it at the last depth again. Esc cancels and
+  changes nothing. A shape drawn from the foot of a wall stops 2 cm above it, so the footprint stays whole; a hole
+  through needs 2 cm of wall round it, and goes through walls only. The cut's sides, sill and back look like the
+  wall it was cut from (its colour or texture), every face stays facing out, and a new roof keeps the cuts that
+  still fit (the status bar says how many didn't).
 * **Offset** (F): a copy of a face's outline inside it; push the ring down or the middle up for a parapet or a frame.
 * **Push/Pull** (P) any face; **Move** (M) any edge. Type a number after the drag to make it exact: it goes the
   way you dragged, so a rectangle drawn on a wall, dragged in and `0.25` typed is a 0.25 m deep doorway or window

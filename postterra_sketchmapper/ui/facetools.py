@@ -144,11 +144,35 @@ class FaceTools:
         f = s.face_at(hit["pos"], hit["normal"], tol=0.1)
         if f is None:
             return None
+        ray = self._display_ray(x, y)
+        if ray is not None:
+            f = self._face_toward(s, f, hit["pos"], ray[1])
         n = s.normal(f)
         o = s.vertices[s.faces[f][0][0]]
         pos = np.asarray(hit["pos"], float)
         pos = pos - n * float(np.dot(pos - o, n))  # exactly on the face's plane
         return {"bid": b.id, "solid": s, "face": f, "pos": pos, "normal": n}
+
+    @staticmethod
+    def _face_toward(s, f, pos, d, tol: float = 0.1) -> int:
+        """Face *f*, or, when it is turned away from the eye looking along *d* (a click right on an edge can land on
+        the hidden face: the floor at a wall's foot, the roof at its top), the face through the same point that is
+        turned to the eye most squarely, within *tol* (the picker lands a few cm off an edge; face_at allows 0.1 m).
+        Seen from inside a building every face there is turned away: *f* stays."""
+        if float(np.dot(s.normal(f), d)) <= 0:
+            return f
+        p = np.asarray(pos, float)
+        best, best_k = f, 0.0
+        for g in range(len(s.faces)):
+            n = s.normal(g)
+            k = float(np.dot(n, d))
+            if k >= best_k or abs(float(np.dot(p - s.vertices[s.faces[g][0][0]], n))) > tol:
+                continue
+            poly, o, u, v = s.polygon2d(g)
+            q = p - o
+            if poly.distance(Point(float(q @ u), float(q @ v))) <= tol:
+                best, best_k = g, k
+        return best
 
     def _on_face_plane(self, x, y, fd):
         o, d = self._display_ray(x, y)

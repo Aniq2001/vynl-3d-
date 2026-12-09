@@ -18,6 +18,10 @@ python -m postterra_sketchmapper
 ```
 
 Or double-click **`PostTerra SketchMapper.bat`** (you can also drop a 3D model, a DXF drawing or a project file onto it).
+A model you downloaded (from SketchUp's 3D Warehouse or anywhere: `.skp`, `.glb`, `.obj`, `.dae`, a `.zip` or `.kmz` with
+a model in it, up to 100 MB) dropped on the `.bat` or on the window lands **on the mouse in the open design**, ready to
+place, and is kept under *Downloaded* in the 3D Warehouse. If PostTerra is already open, the open one takes it and comes
+to the front: no second copy starts. Bigger files, scans, drawings and projects open as before.
 
 ### On a PC without Python
 

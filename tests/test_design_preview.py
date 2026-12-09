@@ -423,3 +423,23 @@ def test_a_design_started_elsewhere_shows_its_sizes_in_the_panel(win):
     panel.pick("stairs_straight")
     assert win.start_design("bench")  # as the 3D Warehouse's Designs page does
     assert panel.key == "bench" and win._design_values() == ds.design("bench").values()
+
+
+def test_a_typed_percent_is_taken_on_enter(win):
+    """Typing a Scale or Step height and pressing Enter: the window's Enter shortcut dropped the typed %."""
+    from PySide6.QtTest import QTest
+
+    win.open_panel("designs")
+    _settle()
+    panel = win.designs_panel
+    panel.pick("stairs_straight")
+    _settle()
+    for box, typed, want in ((panel.scale_box, "130", 130), (panel.step_box, "130", 128)):  # (14 whole steps)
+        win.activateWindow()
+        box.setFocus()
+        box.selectAll()
+        QTest.keyClicks(box, typed)
+        QTest.keyClick(box, Qt.Key_Return)
+        _settle()
+        assert box.value() == want
+    assert win._design_scale() == 1.3 and win._design_values()["steps"] == 14

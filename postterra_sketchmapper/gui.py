@@ -26,6 +26,8 @@ from shapely.geometry import Polygon
 
 from . import _vtk as vtk
 from . import demo_data
+from . import handoff  # files from a second start (dropped on the icon) come to this window
+from . import warehouse as wh
 from .loaders import POINT_EXTS, SUPPORTED_EXTS, OutlineFile, PointCloud, load_file
 from .modeling import (edge_geometry, edge_runs, hard_corners, line_ray_param, nearest_edge, ray_plane_z, rectangle,
                        shadow_polygon, snap_point, sun_direction)
@@ -2246,6 +2248,32 @@ class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, 
     def _ask_open_path(self, title):
         path, _ = QtWidgets.QFileDialog.getOpenFileName(self, title, "", OPEN_FILTER)
         return path
+
+    def open_dropped(self, path) -> None:
+        """A file dropped on PostTerra's icon or window, or handed over by a second start: a small 3D model (a 3D
+        Warehouse download) goes on the mouse in the open design and is kept under Downloaded; anything else opens
+        as before (warehouse.goes_on_mouse decides)."""
+        if wh.goes_on_mouse(path):
+            self.bring_in_warehouse_file(path)
+        else:
+            self.open_data(str(path))
+
+    def come_forward(self) -> None:
+        """Up from the taskbar (keeping maximised) and to the front, for files handed over by a second start."""
+        self.setWindowState((self.windowState() & ~Qt.WindowMinimized) | Qt.WindowActive)
+        self.raise_()
+        self.activateWindow()
+
+    def take_handed_over(self, paths: list[str]) -> None:
+        """Files a second start handed over (handoff.Listener): to the front, then each one in order."""
+        self.come_forward()
+        for p in paths:
+            self._guard(self.open_dropped, p)
+
+    def listen_for_handoff(self) -> bool:
+        """Take the files of later starts (dropped on PostTerra's icon) here instead of a second copy starting."""
+        self._handoff = handoff.Listener(handoff.server_name(), self.take_handed_over, self)
+        return self._handoff.start()
 
     def open_data(self, path=None):
         if self.is_presenting:
@@ -5374,7 +5402,7 @@ class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, 
             if ext in IMAGE_EXTS:
                 self._guard(lambda p=p: self.add_library_image(p.stem, load_image(p)))
             else:
-                self.open_data(str(p))
+                self.open_dropped(str(p))
 
     def _drop_sticker_at(self, pos):
         """Place the chosen library sticker where its tile was dropped (*pos* in window coordinates)."""
@@ -6455,6 +6483,7 @@ def main(argv=None, start_card=None) -> int:
         return 1
     win = MainWindow()
     win.showMaximized()  # opens filling the screen (the title bar and taskbar stay); F5 Present goes full screen
+    win.listen_for_handoff()  # a model dropped on PostTerra's icon from now on comes here, not to a second copy
     win.new_scene()  # a modeller starts with an empty scene to draw in
     welcome_tour.welcome_new_user(win, judged)  # a new user's first start: Khubaib's welcome tour (once)
     win.greet_new_design()  # Khubaib stands by the origin and says hi (the tour's card speaks for him)
@@ -6467,7 +6496,7 @@ def main(argv=None, start_card=None) -> int:
     QtCore.QTimer.singleShot(splash.LATER_MS, _load_later)  # what placing a first window needs, while users look round
     for arg in argv[1:]:
         if not arg.startswith("--"):
-            win.open_data(arg)
+            win.open_dropped(arg)  # a small model goes on the mouse; projects, scans ... open as before
     if "--open" in argv[1:]:  # the launcher's "Open a file..." button: a project or a 3D model
         QtCore.QTimer.singleShot(0, win.open_project)
     return app.exec()

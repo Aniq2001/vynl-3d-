@@ -2,6 +2,8 @@
 in the open design (as a 3D Warehouse download does); everything else opens as before."""
 import zipfile
 
+import pytest
+
 from postterra_sketchmapper import warehouse as wh
 
 
@@ -56,3 +58,55 @@ def test_scans_drawings_projects_folders_and_broken_files_do_not(tmp_path):
     missing = tmp_path / "gone.skp"
     broken_zip = _file(tmp_path, "broken.zip", b"not a zip")
     assert not any(wh.goes_on_mouse(p) for p in (las, dxf, ptsm, gdb_folder, missing, broken_zip))
+
+
+# ---------------------------------------------------------------------------------------------- the main window
+@pytest.fixture
+def win(qapp, tmp_path, monkeypatch):
+    monkeypatch.setenv("POSTTERRA_HOME", str(tmp_path / "home"))
+    from postterra_sketchmapper import gui
+
+    w = gui.MainWindow()
+    w.synchronous = True
+    w.placed, w.opened = [], []
+    w.bring_in_warehouse_file = lambda path, *a, **k: w.placed.append(str(path))  # what lands on the mouse
+    w.open_data = lambda path=None: w.opened.append(str(path))  # what opens as before (import windows, projects)
+    yield w
+    w._may_close = lambda: True
+    w.close()
+
+
+def test_a_dropped_small_model_goes_on_the_mouse_and_the_rest_opens_as_before(win, tmp_path):
+    chair_skp, scan_las, site_ptsm = (_file(tmp_path, n) for n in ("chair.skp", "scan.las", "site.ptsm"))
+    for p in (chair_skp, scan_las, site_ptsm):
+        win.open_dropped(str(p))
+    assert win.placed == [str(chair_skp)] and win.opened == [str(scan_las), str(site_ptsm)]
+
+
+def test_a_model_dropped_on_the_window_goes_on_the_mouse(win, tmp_path):
+    from PySide6 import QtCore, QtGui
+    from PySide6.QtCore import Qt
+
+    chair_skp = _file(tmp_path, "chair.skp")
+    mime = QtCore.QMimeData()
+    mime.setUrls([QtCore.QUrl.fromLocalFile(str(chair_skp))])
+    win.dropEvent(QtGui.QDropEvent(QtCore.QPointF(5, 5), Qt.CopyAction, mime, Qt.LeftButton, Qt.NoModifier))
+    assert win.placed == [str(chair_skp)] and win.opened == []
+
+
+def test_handed_over_files_bring_a_minimised_window_up_and_arrive_in_order(qapp, win, tmp_path):
+    chair_skp, car_glb = (_file(tmp_path, n) for n in ("chair.skp", "car.glb"))
+    win.show()
+    win.showMinimized()
+    qapp.processEvents()
+    assert win.isMinimized()
+    win.take_handed_over([str(chair_skp), str(car_glb)])
+    qapp.processEvents()
+    assert not win.isMinimized() and win.placed == [str(chair_skp), str(car_glb)]
+
+
+def test_the_window_listens_under_this_profiles_name(win):
+    from postterra_sketchmapper import handoff
+
+    assert win.listen_for_handoff() is True and win._handoff is not None
+    assert win._handoff.name == handoff.server_name()

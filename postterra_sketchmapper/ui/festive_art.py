@@ -10,12 +10,12 @@ import math
 
 from PySide6 import QtCore, QtGui
 
-KINDS = ("lantern", "ketupat", "moon_star", "bat", "beads", "oranges", "red_packet", "pelita", "rice", "tajau", "jack",
+KINDS = ("lantern", "ketupat", "ketupat_small", "ketupat_big", "moon_star", "bat", "beads", "oranges", "red_packet", "pelita", "rice", "tajau", "jack",
          "jack_lantern", "tree", "gifts", "blossom_branch", "sakura_tree", "maple_branch", "maple_tree")
-MOVING = frozenset({"lantern", "ketupat", "bat", "pelita", "rice", "jack", "jack_lantern", "blossom_branch",
+MOVING = frozenset({"lantern", "ketupat", "ketupat_small", "ketupat_big", "bat", "pelita", "rice", "jack", "jack_lantern", "blossom_branch",
                     "sakura_tree", "maple_branch", "maple_tree"})
 SIZES = {
-    "lantern": (30, 52), "ketupat": (24, 40), "moon_star": (30, 22), "bat": (30, 14), "beads": (48, 6),
+    "lantern": (30, 52), "ketupat": (24, 40), "ketupat_small": (18, 50), "ketupat_big": (30, 44), "moon_star": (30, 22), "bat": (30, 14), "beads": (48, 6),
     "oranges": (34, 20), "red_packet": (16, 22), "pelita": (12, 22), "rice": (16, 22), "tajau": (22, 22),
     "jack": (22, 20), "jack_lantern": (40, 64), "tree": (18, 22), "gifts": (26, 14), "blossom_branch": (48, 44),
     "sakura_tree": (24, 24), "maple_branch": (48, 44), "maple_tree": (24, 24),
@@ -24,7 +24,8 @@ GLOWS = {  # kind -> (cx, cy, radius, colour) in its natural box: the soft light
     "lantern": (15.0, 22.0, 15.0, "#ff5a2e"), "jack_lantern": (20.0, 50.0, 21.0, "#ff9a2e"),
     "pelita": (6.0, 5.5, 6.0, "#ffc446"), "jack": (11.0, 11.5, 14.0, "#ff9a2e"), "tree": (9.0, 3.2, 6.0, "#ffe27a"),
 }
-_HANGING = frozenset({"lantern", "ketupat", "jack_lantern", "blossom_branch", "maple_branch"})
+TWIRLS = frozenset({"ketupat", "ketupat_small", "ketupat_big"})  # kinds that can spin on their string (twirl)
+_HANGING = frozenset({"lantern", "ketupat", "ketupat_small", "ketupat_big", "jack_lantern", "blossom_branch", "maple_branch"})
 _GROUND = frozenset({"oranges", "red_packet", "pelita", "rice", "tajau", "jack", "tree", "gifts", "sakura_tree",
                      "maple_tree"})
 
@@ -110,23 +111,43 @@ def _lantern(p, t):
         _line(p, P(15 + dx * 0.6, 41), P(15 + dx, 49.5), "#d9332f" if abs(dx) < 1 else GOLD, 0.9)
 
 
-def _ketupat(p, t):
-    _swing(p, 12, 0, 4.0 * math.sin(2 * math.pi * t / 3.1))
-    _line(p, P(12, 0), P(12, 10), "#6b8a3a", 0.9)
-    d = QtGui.QPolygonF([P(12, 10), P(21, 22), P(12, 34), P(3, 22)])
-    _fill(p, d, _shade(3, 10, 21, 34, GREEN))
+def _ketupat_on(p, t, cx: float, string: float, s: float, period: float, green: str = GREEN) -> None:
+    """A woven ketupat *s* times the usual size on a string *string* long from (cx, 0), swaying with *period*."""
+    _swing(p, cx, 0, 4.0 * math.sin(2 * math.pi * t / period))
+    _line(p, P(cx, 0), P(cx, string), "#6b8a3a", 0.9)
+    top, hw, hh = string, 9.0 * s, 12.0 * s
+    mid = top + hh
+    d = QtGui.QPolygonF([P(cx, top), P(cx + hw, mid), P(cx, mid + hh), P(cx - hw, mid)])
+    _fill(p, d, _shade(cx - hw, top, cx + hw, mid + hh, green))
     p.save()
     clip = QtGui.QPainterPath()
     clip.addPolygon(d)
     p.setClipPath(clip, QtCore.Qt.IntersectClip)
     for k in range(-3, 4):  # the weave: light strips one way, dark lines the other
-        o = k * 4.2
-        _line(p, P(3 + o, 22 - 12), P(3 + o + 18, 22 + 12), "#8fcf6a", 1.6)
-        _line(p, P(3 + o, 22 + 12), P(3 + o + 18, 22 - 12), "#2a6e2c", 0.7)
+        o = k * 4.2 * s
+        _line(p, P(cx - hw + o, mid - hh), P(cx - hw + o + 2 * hw, mid + hh), "#8fcf6a", 1.6 * s)
+        _line(p, P(cx - hw + o, mid + hh), P(cx - hw + o + 2 * hw, mid - hh), "#2a6e2c", 0.7 * s)
     p.restore()
+    _fill(p, _ellipse(cx - 0.35 * hw, mid - 0.35 * hh, 0.18 * hw, 0.12 * hh), QtGui.QColor(255, 255, 255, 70))
     for dx in (-3.0, 3.0):  # the two tails
-        tail = QtGui.QPolygonF([P(11.2, 32.5), P(12.8, 32.5), P(12 + dx + 0.9, 39.5), P(12 + dx - 0.9, 39.5)])
+        y0, y1 = mid + hh - 1.5 * s, mid + hh + 5.5 * s
+        tail = QtGui.QPolygonF([P(cx - 0.8 * s, y0), P(cx + 0.8 * s, y0), P(cx + (dx + 0.9) * s, y1),
+                                P(cx + (dx - 0.9) * s, y1)])
         _fill(p, tail, "#8cc63f")
+
+
+def _ketupat(p, t):
+    _ketupat_on(p, t, 12, 10, 1.0, 3.1)
+
+
+def _ketupat_small(p, t):
+    """A smaller ketupat on a longer string."""
+    _ketupat_on(p, t, 9, 26, 0.75, 2.7, "#4caf50")
+
+
+def _ketupat_big(p, t):
+    """A bigger ketupat on a short string."""
+    _ketupat_on(p, t, 15, 6, 1.25, 3.6, "#368f38")
 
 
 def _moon_star(p, t):
@@ -463,7 +484,7 @@ def _maple_tree(p, t):
         _leaf(p, cx, cy, 1.9, ang, c)
 
 
-_PAINTERS = {"lantern": _lantern, "ketupat": _ketupat, "moon_star": _moon_star, "bat": _bat, "oranges": _oranges,
+_PAINTERS = {"lantern": _lantern, "ketupat": _ketupat, "ketupat_small": _ketupat_small, "ketupat_big": _ketupat_big, "moon_star": _moon_star, "bat": _bat, "oranges": _oranges,
              "red_packet": _red_packet, "pelita": _pelita, "rice": _rice, "tajau": _tajau, "jack": _jack,
              "jack_lantern": _jack_lantern,
              "tree": _tree, "gifts": _gifts, "blossom_branch": _blossom_branch, "sakura_tree": _sakura_tree,
@@ -501,11 +522,12 @@ def reach(kind: str, rect: QtCore.QRectF, swing: float) -> QtCore.QRectF:
 
 
 def paint(p: QtGui.QPainter, kind: str, rect: QtCore.QRectF, t: float, swing: float = 0.0,
-          glow: bool = False) -> None:
+          glow: bool = False, twirl: float = 1.0) -> None:
     """Draw *kind* fitted inside *rect* (shape kept, centred across; hanging kinds from the top, ground kinds on the
     bottom, beads repeated along the width) at time *t* seconds, swung *swing* degrees more (hanging kinds about
     their top middle, ground kinds wobbling about their foot; see :func:`reach`), with a soft pulsing light round the
-    lamps of :data:`GLOWS` when *glow* (a dark backdrop). Unknown kinds draw nothing."""
+    lamps of :data:`GLOWS` when *glow* (a dark backdrop), and turned on its string (*twirl*: the width it shows,
+    -1 .. 1; 1 faces you) for the kinds of :data:`TWIRLS`. Unknown kinds draw nothing."""
     if kind not in SIZES or rect.width() <= 0 or rect.height() <= 0:
         return
     rect = QtCore.QRectF(rect)
@@ -531,6 +553,10 @@ def paint(p: QtGui.QPainter, kind: str, rect: QtCore.QRectF, t: float, swing: fl
             p.translate(px, py)
             p.rotate(swing)
             p.translate(-px, -py)
+        if twirl != 1.0 and kind in TWIRLS:
+            p.translate(w0 / 2.0, 0.0)
+            p.scale(twirl if abs(twirl) > 0.02 else 0.02, 1.0)
+            p.translate(-w0 / 2.0, 0.0)
         if glow and kind in GLOWS:
             cx, cy, r, colour = GLOWS[kind]
             pulse = 0.85 + 0.15 * math.sin(t * 3.1)

@@ -41,7 +41,9 @@ GHOST_AREA = 110000  # one ghost per this many square pixels (Halloween); most a
 GHOST_ALPHA = 0.8  # a ghost at its clearest: still see-through
 SHY_R = 90.0  # a ghost this near the pointer fades away
 RISE_AREA = 18000  # one rising pelita light per this many square pixels (Hari Raya)
-FALLING = ("snow", "petals", "leaves", "ghosts", "rising_lights")  # the switches whose things move over the window frame, cards and
+FEATHER_AREA = 22000  # one hornbill feather per this many square pixels (Gawai)
+FEATHER_TONES = ("#f6f2ea", "#221c1a", "#ece4d4")  # white with a black band, black with a white tip, cream black-tipped
+FALLING = ("snow", "petals", "leaves", "ghosts", "rising_lights", "feathers")  # the switches whose things move over the window frame, cards and
 # dialogs (and repaint them)
 BULBS = ("#e5484d", "#30a46c", "#ffc53d", "#4ea8ff")
 BULB_STEP = 34
@@ -570,6 +572,104 @@ def paint_rising_lights(p: QtGui.QPainter, area: QtCore.QRect, origin: QtCore.QP
     p.restore()
 
 
+# ---------------------------------------------------------------------------------------------- feathers (Gawai)
+_feather_cache: dict = {}
+_feather_path: QtGui.QPainterPath | None = None
+
+
+def feathers(width: int, height: int, t: float) -> list[tuple[float, float, float, float, int]]:
+    """The hornbill feathers over a *width* x *height* window at time *t*: (x, y, size, angle in degrees, tone index
+    into :data:`FEATHER_TONES`) each. They drift down slowly, rocking from side to side like a pendulum as they go."""
+    key = (int(width), int(height), round(t, 4))
+    got = _feather_cache.get(key)
+    if got is not None:
+        return got
+    n = max(6, int(width * height / FEATHER_AREA))
+    rng = random.Random(20270601)
+    out = []
+    span = height + 24
+    for i in range(n):
+        x0, y0 = rng.random() * width, rng.random() * span
+        speed = 12.0 + rng.random() * 10.0
+        size = 14.0 + rng.random() * 8.0
+        amp = 18.0 + rng.random() * 12.0
+        period = 3.0 + rng.random() * 2.0
+        phase = rng.random() * math.tau
+        swing = math.sin(math.tau * t / period + phase)
+        x = (x0 + amp * swing) % max(1, width)
+        y = (y0 + speed * t) % span - 12.0
+        out.append((x, y, size, 35.0 * swing, i % len(FEATHER_TONES)))
+    if len(_feather_cache) > 8:
+        _feather_cache.clear()
+    _feather_cache[key] = out
+    return out
+
+
+def _feather_shape() -> QtGui.QPainterPath:
+    """One feather's vane, 2 units long round (0, 0): the tip at the top, the quill end at the bottom."""
+    global _feather_path
+    if _feather_path is None:
+        P = QtCore.QPointF
+        path = QtGui.QPainterPath(P(0.0, 0.9))
+        path.cubicTo(P(0.52, 0.6), P(0.5, -0.5), P(0.05, -1.0))
+        path.cubicTo(P(-0.36, -0.68), P(-0.44, 0.52), P(0.0, 0.9))
+        _feather_path = path
+    return _feather_path
+
+
+def paint_feathers(p: QtGui.QPainter, area: QtCore.QRect, origin: QtCore.QPoint, window: QtCore.QSize, t: float,
+                   light: bool, pointer: QtCore.QPointF | None = None) -> None:
+    """Draw the feathers showing inside *area* (in *p*'s coordinates), as :func:`paint_snow` draws the flakes: white
+    ones banded or tipped black, black ones tipped white, each with its quill; edged where the backdrop is close to
+    their colour."""
+    ox, oy = origin.x(), origin.y()
+    m = 16
+    left, top, right, bottom = area.left() - m, area.top() - m, area.right() + m, area.bottom() + m
+    shape = _feather_shape()
+    tones = [QtGui.QColor(c) for c in FEATHER_TONES]
+    black, white = QtGui.QColor("#221c1a"), QtGui.QColor("#f6f2ea")
+    dark_rim = QtGui.QPen(QtGui.QColor(120, 108, 96, 190), 0.8)
+    light_rim = QtGui.QPen(QtGui.QColor(225, 214, 198, 170), 0.8)
+    for pen in (dark_rim, light_rim):
+        pen.setCosmetic(True)
+    drift = _drift(t)
+    p.save()
+    p.setRenderHint(QtGui.QPainter.Antialiasing)
+    for x, y, size, angle, tone in feathers(window.width(), window.height(), t):
+        x, y = _moved(x, y, (size - 14.0) / 8.0, window.width(), drift, pointer)
+        x, y = x - ox, y - oy
+        if not (left <= x <= right and top <= y <= bottom):
+            continue
+        p.save()
+        p.translate(x, y)
+        p.rotate(angle)
+        p.scale(size / 2.0, size / 2.0)
+        dark = tone == 1
+        p.setPen(Qt.NoPen)
+        p.setBrush(tones[tone])
+        p.drawPath(shape)
+        p.save()
+        p.setClipPath(shape, Qt.IntersectClip)
+        if tone == 0:
+            p.fillRect(QtCore.QRectF(-1, -0.2, 2, 0.34), black)  # the black band across a tail feather
+        elif tone == 1:
+            p.fillRect(QtCore.QRectF(-1, -1.1, 2, 0.42), white)  # a white tip
+        else:
+            p.fillRect(QtCore.QRectF(-1, -1.1, 2, 0.4), black)  # a black tip
+        p.restore()
+        rim = (dark_rim if light and not dark else light_rim if not light and dark else None)
+        if rim is not None:
+            p.setPen(rim)
+            p.setBrush(Qt.NoBrush)
+            p.drawPath(shape)
+        quill = QtGui.QPen(QtGui.QColor("#8a7c6c") if not dark else QtGui.QColor("#6b5d52"), 0.9)
+        quill.setCosmetic(True)
+        p.setPen(quill)
+        p.drawLine(QtCore.QPointF(0.0, 1.15), QtCore.QPointF(0.02, -0.85))
+        p.restore()
+    p.restore()
+
+
 def paint_falling(p: QtGui.QPainter, area: QtCore.QRect, origin: QtCore.QPoint, window: QtCore.QSize,
                   pointer: QtCore.QPointF | None = None) -> None:
     """The snow, petals and leaves the active theme has, falling inside *area* now (see :func:`paint_snow`), pushed
@@ -589,6 +689,8 @@ def paint_falling(p: QtGui.QPainter, area: QtCore.QRect, origin: QtCore.QPoint, 
         paint_leaves(p, area, origin, window, now, light, pointer)
     if getattr(theme, "rising_lights", False):
         paint_rising_lights(p, area, origin, window, now, light, pointer)
+    if getattr(theme, "feathers", False):
+        paint_feathers(p, area, origin, window, now, light, pointer)
 
 
 MASK_SCALE = 4  # the falling things' footprint is drawn at a quarter of the window's size: 4 px cells
@@ -1047,6 +1149,60 @@ class BeadStrip(QtWidgets.QWidget):
             p.end()
 
 
+class SongketStrip(QtWidgets.QWidget):
+    """A thin band of gold songket weave (gold threads on royal blue) along the bottom edge of its parent (Hari
+    Raya); drawn once per size."""
+
+    HEIGHT = 5
+    GOLD, SILK = "#d4a017", "#23408e"
+
+    def __init__(self, parent: QtWidgets.QWidget):
+        super().__init__(parent)
+        self.setObjectName("SongketStrip")
+        self.setProperty("festive", "songket")
+        self.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        self.setAttribute(Qt.WA_NoSystemBackground, True)
+        self.setFixedHeight(self.HEIGHT)
+
+    def _draw(self, dpr: float) -> QtGui.QPixmap:
+        w, h = self.width(), self.height()
+        img = QtGui.QImage(max(1, round(w * dpr)), max(1, round(h * dpr)), QtGui.QImage.Format_ARGB32_Premultiplied)
+        img.setDevicePixelRatio(dpr)
+        img.fill(QtGui.QColor(self.SILK))
+        p = QtGui.QPainter(img)
+        try:
+            gold = QtGui.QColor(self.GOLD)
+            p.fillRect(QtCore.QRectF(0, 0, w, 1), gold)  # the gold edges
+            p.fillRect(QtCore.QRectF(0, h - 1, w, 1), gold)
+            p.setRenderHint(QtGui.QPainter.Antialiasing)
+            p.setPen(Qt.NoPen)
+            mid = h / 2.0
+            for i, x in enumerate(range(5, w + 10, 10)):  # diamonds, and the bamboo-shoot points between them
+                if i % 2 == 0:
+                    p.setBrush(gold)
+                    p.drawPolygon(QtGui.QPolygonF([QtCore.QPointF(x, mid - 1.6), QtCore.QPointF(x + 2.2, mid),
+                                                   QtCore.QPointF(x, mid + 1.6), QtCore.QPointF(x - 2.2, mid)]))
+                else:
+                    p.setBrush(QtGui.QColor("#f2cf63"))
+                    p.drawPolygon(QtGui.QPolygonF([QtCore.QPointF(x - 1.6, h - 1), QtCore.QPointF(x, 1.2),
+                                                   QtCore.QPointF(x + 1.6, h - 1)]))
+        finally:
+            p.end()
+        return QtGui.QPixmap.fromImage(img)
+
+    def paintEvent(self, e):
+        dpr = self.devicePixelRatioF() or 1.0
+        key = (self.width(), self.height(), dpr)
+        if getattr(self, "_key", None) != key:
+            self._key = key
+            self._picture = self._draw(dpr)
+        p = QtGui.QPainter(self)
+        try:
+            p.drawPixmap(0, 0, self._picture)
+        finally:
+            p.end()
+
+
 def follow(host: QtWidgets.QWidget) -> None:
     """Keep *host*'s festive overlays on its edges (call from its resizeEvent)."""
     children = host.findChildren(QtWidgets.QWidget, options=Qt.FindDirectChildrenOnly)
@@ -1055,7 +1211,7 @@ def follow(host: QtWidgets.QWidget) -> None:
         kind = w.property("festive")
         if kind == "lights":
             w.setGeometry(0, host.height() - w.height(), host.width(), w.height())
-        elif kind == "beads":  # above the lights when both show
+        elif kind in ("beads", "songket"):  # above the lights when both show
             w.setGeometry(0, host.height() - lights - w.height(), host.width(), w.height())
         elif kind == "cap":
             left, top, right = w.inset
@@ -1165,6 +1321,7 @@ def retheme(win) -> None:
     decor = getattr(t, "decor", "")
     lights = _overlay(top, "lights", t.lights, lambda: LightsStrip(top))
     _overlay(top, "beads", decor == "gawai", lambda: BeadStrip(top))
+    _overlay(top, "songket", decor == "raya", lambda: SongketStrip(top))
     _overlay(top, "cap", t.snow_caps, lambda: SnowCap(top, (0, 0, 0), 0.0))
     cmd = getattr(win, "cmd_bar", None)
     if cmd is not None:

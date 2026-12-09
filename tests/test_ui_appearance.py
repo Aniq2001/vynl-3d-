@@ -241,3 +241,13 @@ def test_raya_has_rising_lights_and_they_round_trip():
     old = ap.to_json(ap.preset("raya"))
     old.pop("rising_lights")
     assert ap.from_json(old).rising_lights is False
+
+
+def test_gawai_has_feathers_and_they_round_trip():
+    assert ap.preset("gawai").feathers
+    assert not any(ap.preset(pid).feathers for pid in ap.PRESET_ORDER if pid != "gawai")
+    t = replace(ap.preset("ocean"), name="Mine", builtin=False, feathers=True)
+    assert ap.from_json(ap.to_json(t)) == t
+    old = ap.to_json(ap.preset("gawai"))
+    old.pop("feathers")
+    assert ap.from_json(old).feathers is False

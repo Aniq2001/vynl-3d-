@@ -125,3 +125,41 @@ def test_tidying_a_shape_with_thousands_of_edges_is_quick():
         out = Solid._cleaned(s.vertices, s.faces)
         times.append(time.perf_counter() - t)
     assert len(out.faces) == len(s.faces) and sorted(times)[1] < 0.15
+
+
+def _apartment():
+    from postterra_sketchmapper import design_buildings as db
+
+    prj = Project()
+    prj.new_scene()
+    return db.place_building(prj, "apartment", (40.0, 0.0, 0.0), textured=False)[0].solid  # 80+ windows
+
+
+def test_drawing_a_shape_again_works_nothing_out_again(monkeypatch):
+    from postterra_sketchmapper.outlines import solid_mesh
+    from postterra_sketchmapper.solid import Solid
+
+    s = _apartment()
+    first = solid_mesh(s)
+    calls = []
+    real = Solid.normal
+    monkeypatch.setattr(Solid, "normal", lambda self, f: calls.append(f) or real(self, f))
+    again = solid_mesh(s)
+    assert not calls and all(np.array_equal(a, b) for a, b in zip(first, again))
+
+
+def test_cutting_a_big_shape_into_triangles_is_quick():
+    import time
+
+    from postterra_sketchmapper.solid import Solid
+
+    s = _apartment()
+    want = s.triangles()
+    times = []
+    for _ in range(5):
+        fresh = Solid(s.vertices, s.faces)  # nothing kept yet
+        t = time.perf_counter()
+        got = fresh.triangles()
+        times.append(time.perf_counter() - t)
+    assert all(np.array_equal(a, b) for a, b in zip(got, want))
+    assert min(times) < 0.1  # the quickest of five (other work on the computer only slows some): was ~0.14 s

@@ -703,11 +703,14 @@ def _triangulate(poly: Polygon) -> np.ndarray:
 
 def solid_kinds(s) -> np.ndarray:
     """WALL / ROOF / FLOOR of each face of solid *s*: sloping and flat tops are roof, faces looking down on the
-    ground are floor; looking down higher up (under a band pulled out, a balcony, an overhang): the wall's own colour."""
-    nz = np.array([s.normal(i)[2] for i in range(len(s.faces))])
-    zmin = float(s.vertices[:, 2].min())
-    ground = np.array([bool(np.all(s.vertices[face[0], 2] - zmin < 0.05)) for face in s.faces])
-    return np.where(s.roof_faces(), ROOF, np.where((nz < -0.7) & ground, FLOOR, WALL)).astype(np.uint8)
+    ground are floor; looking down higher up (under a band pulled out, a balcony, an overhang): the wall's own colour.
+    Worked out once for each solid (a solid never changes: every edit makes a new one)."""
+    def make():
+        nz = s.normals()[:, 2]
+        zmin = float(s.vertices[:, 2].min())
+        ground = np.array([bool(np.all(s.vertices[face[0], 2] - zmin < 0.05)) for face in s.faces])
+        return np.where(s.roof_faces(), ROOF, np.where((nz < -0.7) & ground, FLOOR, WALL)).astype(np.uint8)
+    return s.kept("kinds", make).copy()
 
 
 def solid_mesh(s) -> tuple:

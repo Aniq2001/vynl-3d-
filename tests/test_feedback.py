@@ -270,7 +270,7 @@ def test_sender_sent_empties_the_outbox(tmp_path):
     assert state == "sent" and sentence.startswith("Sent")
     assert fb.Outbox(tmp_path).items() == []
     url, body, ctype, follow = f.posts[0]
-    assert url == URL and ctype == "application/json" and follow is True
+    assert url == URL and ctype == "application/json; charset=utf-8" and follow is True
     assert json.loads(body)["message"] == "Great app"
 
 
@@ -490,7 +490,7 @@ def test_end_to_end_through_googles_redirect(qapp, tmp_path):
                                                          picture_jpeg=JPEG))
     assert got and got[0][0] == "sent", got
     method, path, ctype, body = _Google.seen[0]
-    assert (method, path, ctype) == ("POST", "/macros/s/T/exec", "application/json")
+    assert (method, path, ctype) == ("POST", "/macros/s/T/exec", "application/json; charset=utf-8")
     sent = json.loads(body)
     assert sent["message"] == "The roof vanished" and base64.b64decode(sent["picture"]) == JPEG
     assert _Google.seen[1][:2] == ("GET", "/macros/echo?user_content_key=0")

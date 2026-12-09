@@ -34,9 +34,19 @@ def host(qapp):
 
 
 def _span_ok(win, p):
+    """The pet's body and its toy stand inside its free stretch (status bar coordinates)."""
     left, right = p.span()
     g = p.geometry()
-    return left <= g.left() and g.right() <= right
+    if not (left <= g.left() and g.right() <= right):
+        return False
+    for r in (p.body_rect(), p.toy_rect()):
+        if r is not None and not (left <= g.left() + r.left() and g.left() + r.right() <= right + 0.5):
+            return False
+    return True
+
+
+def _body_centre(p):
+    return p.mapToGlobal(p.body_rect().center().toPoint())
 
 
 # --------------------------------------------------------------------------- the setting
@@ -88,24 +98,67 @@ def test_switched_off_it_is_gone(host):
     assert not p.isVisible() and not p.moving()
 
 
+def test_it_is_big_enough_to_see_and_the_row_makes_room(qapp):
+    win = QtWidgets.QMainWindow()
+    win.setCentralWidget(QtWidgets.QWidget())
+    memorymeter.install(win)
+    win.resize(900, 300)
+    win.show()
+    _settle()
+    bar = win.statusBar()
+    before = bar.minimumHeight()
+    p = Pet(bar, rng=random.Random(1))
+    p.set_on(True)
+    _settle()
+    try:
+        assert p.body_rect().height() >= 26 and bar.height() >= 32
+        assert p.body_rect().bottom() <= p.height() and p.body_rect().top() >= 0
+        p.set_on(False)
+        _settle()
+        assert bar.minimumHeight() == before  # the row goes back to its own height
+    finally:
+        win.close()
+
+
 # --------------------------------------------------------------------------- what it does
 
-def test_it_strolls_and_sits_and_never_leaves_its_stretch(host):
+@pytest.mark.parametrize("kind", ["cat", "dog", "penguin"])
+def test_it_walks_both_ways_plays_and_naps_and_never_leaves_its_stretch(host, kind):
     win, p = host
-    seen = set()
-    for _ in range(1200):  # two minutes, a tenth of a second at a time, the pointer far away
+    p.set_kind(kind)
+    seen, ways, xs = set(), set(), []
+    for _ in range(1800):  # three minutes, a tenth of a second at a time, the pointer far away
         p.advance(0.1, pointer=None)
         seen.add(p.pose())
+        if p.pose() == "walk":
+            ways.add(p.facing())
+        xs.append(p.body_rect().center().x() + p.x())
         assert _span_ok(win, p)
-    assert {"sit", "walk"} <= seen
+    assert {"sit", "walk", "play", "run", "sleep"} <= seen
+    assert ways == {-1, 1} and max(xs) - min(xs) >= 150  # strolls left and right along the row
+
+
+def test_it_plays_with_a_toy_that_rolls_and_is_put_away(host):
+    win, p = host
+    toy_xs = []
+    for _ in range(1800):
+        p.advance(0.1, pointer=None)
+        if p.toy_rect() is not None:
+            toy_xs.append(round(p.toy_rect().center().x()))
+        elif toy_xs:
+            break  # the game is over
+    assert len(set(toy_xs)) > 5  # the toy rolled about
+    assert p.toy_rect() is None and p.pose() in ("sit", "walk", "sleep")
 
 
 def test_left_alone_it_naps_and_the_pointer_wakes_it(host):
     win, p = host
-    for _ in range(900):
+    for _ in range(1800):
         p.advance(0.1, pointer=None)
+        if p.pose() == "sleep":
+            break
     assert p.pose() == "sleep"
-    near = p.mapToGlobal(p.rect().center()) + QtCore.QPoint(30, 0)
+    near = _body_centre(p) + QtCore.QPoint(30, 0)
     p.advance(0.1, pointer=near)
     assert p.pose() != "sleep" and p.look() > 0  # awake, looking at the pointer on its right
 
@@ -138,7 +191,7 @@ def test_it_stands_still_without_animations(host, monkeypatch):
 
 
 @pytest.mark.parametrize("kind", ["cat", "dog", "penguin"])
-@pytest.mark.parametrize("pose", ["sit", "walk", "sleep", "hop"])
+@pytest.mark.parametrize("pose", ["sit", "walk", "run", "play", "sleep", "hop"])
 def test_every_pet_draws_every_pose(kind, pose, qapp):
     img = QtGui.QImage(64, 48, QtGui.QImage.Format_ARGB32_Premultiplied)
     img.fill(Qt.transparent)
@@ -247,3 +300,15 @@ def test_switching_animations_or_graphics_starts_and_stops_it_at_once(win, monke
     assert not win.pet.moving()
     win.set_graphics_quality("high")
     assert win.pet.moving()
+
+
+@pytest.mark.parametrize("kind", ["cat", "dog", "penguin"])
+def test_every_pet_has_its_own_toy(kind, qapp):
+    img = QtGui.QImage(32, 32, QtGui.QImage.Format_ARGB32_Premultiplied)
+    img.fill(Qt.transparent)
+    p = QtGui.QPainter(img)
+    try:
+        pet_art.paint_toy(p, kind, QtCore.QPointF(16, 16), 6.0, spin=0.7)
+    finally:
+        p.end()
+    assert sum(1 for x in range(32) for y in range(32) if img.pixelColor(x, y).alpha() > 0) > 60

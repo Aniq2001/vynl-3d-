@@ -4032,6 +4032,163 @@ def check_the_welcome_tour_shows_the_basics(win, files):
     assert not t.is_open and not t.card.isVisible() and wt.state() == wt.SKIPPED
 
 
+def check_roof_edge_drag_move_and_roofs_by_hand(win, files):
+    """Push/Pull pressed near a flat roof's side and dragged sideways pulls that side out over the gap (it stops at
+    the next block's wall; a typed distance makes it exact), dragged up it still raises the roof; Move near a point on
+    the roof lifts just that point (roofs by hand); in Select a drag on the selected building moves it (Up arrow:
+    straight up), a press on another one still draws a box or selects it, and the arrow keys nudge the selection as
+    one undo step. Undo takes it all back."""
+    from PySide6.QtCore import Qt
+    from shapely.geometry import box
+
+    from .gui import _world_to_display
+    from .solid import ROOF_EDGE_THICKNESS
+
+    if win.is_presenting:
+        win.leave_present()
+    win.new_scene()
+    win.set_view_count(1)
+    prj = win.project
+    a = prj.add_building(box(0, 0, 12, 8), 6.0, base_z=0.0)
+    b = prj.add_building(box(15, -2, 25, 10), 9.0, base_z=0.0)
+    win._after_model_change(select=[])
+    snap0 = win.snap.currentIndex()
+    win.snap.setCurrentIndex(win.snap.findData(0.1))
+    cam = win.plotter.renderer.GetActiveCamera()
+    steps = len(prj._undo)
+
+    class _At:  # what gui._on_left_press reads from VTK: where the press was
+        def __init__(self, x, y):
+            self.x, self.y = x, y
+
+        def GetEventPosition(self):
+            return self.x, self.y
+
+    def look(focal, position):
+        cam.SetFocalPoint(*focal)
+        cam.SetPosition(*position)
+        cam.SetViewUp(0, 0, 1)
+        win.plotter.renderer.ResetCameraClippingRange()
+        win.plotter.render()
+
+    def px(p):
+        return _world_to_display(win.plotter, np.asarray(p, float))
+
+    def press(p):
+        x, y = px(p)
+        win.plotter.iren.interactor.SetEventPosition(x, y)
+        win._on_left_press(_At(x, y), None)
+        return x, y
+
+    # 1. Push/Pull near the roof's east side, dragged sideways: out over the gap, stopping at the next block
+    win.set_mode("pushpull")
+    look((13, 4, 6), (13, -18, 22))
+    assert win._begin_drag(*px((11.5, 4.0, 6.0))), "Push/Pull did not grab the roof near its side"
+    assert "edge_choice" in win._drag, "a press near the roof's side did not offer to pull that side"
+    win._drag_update(*px((14.8, 4.0, 6.0)))
+    assert win._drag.get("roofedge"), "a sideways drag near the roof's side did not take the roof's edge"
+    win._drag_update(*px((14.8, 4.0, 6.0)))
+    assert "gap is closed" in win.statusBar().currentMessage(), win.statusBar().currentMessage()
+    win._end_drag()
+    s = prj.building(a.id).solid
+    assert s is not None and s.is_closed() and abs(s.bounds[1][0] - 15.0) < 1e-9, "the roof did not meet the block"
+    assert abs(s.volume() - (12 * 8 * 6 + 3 * 8 * ROOF_EDGE_THICKNESS)) < 1e-6, s.volume()
+    win._cmd_submit("2")
+    assert abs(prj.building(a.id).solid.bounds[1][0] - 14.0) < 1e-9, "a typed distance did not make it exact"
+    win._cmd_submit("-1")  # minus: pushed back in, 1 m behind the wall
+    s = prj.building(a.id).solid
+    assert s.is_closed() and abs(s.volume() - (12 * 8 * 6 - 1 * 8 * ROOF_EDGE_THICKNESS)) < 1e-6, s.volume()
+    win.undo()
+    assert prj.building(a.id).solid is None, "Undo did not bring the plain block back"
+
+    # 2. the same press dragged up: the roof goes up, as before
+    assert win._begin_drag(*px((11.5, 4.0, 6.0)))
+    win._drag_update(*px((11.5, 4.0, 8.0)))
+    assert not win._drag.get("roofedge"), "an upward drag near the roof's side took the side"
+    win._end_drag()
+    assert abs(prj.building(a.id).height - 8.0) < 0.25, prj.building(a.id).height
+    win.undo()
+
+    # 3. a roof by hand: a ridge line drawn, its east end lifted (Move near a point), then the line lifted
+    win.set_mode("line")
+    look((6, 4, 5), (-4, -22, 20))
+    assert win.click_at(*px((0.3, 4.0, 6.0))), "the Line did not start on the roof's edge"
+    assert win.click_at(*px((11.7, 4.0, 6.0))), "the Line did not end on the roof's other edge"
+    win.set_mode("movebld")
+    assert win._begin_drag(*px((12.0, 4.0, 6.0))), "Move did not grab the ridge line's end"
+    assert win._drag["kind"] == "edge" and win._drag.get("point"), "Move grabbed the line, not its end point"
+    win._end_drag()
+    win._cmd_submit("2")
+    s = prj.building(a.id).solid
+    assert s.is_closed() and np.isclose(s.vertices[:, 2], 8.0).sum() == 1, "more than the one point went up"
+    win.undo()
+    assert win._begin_drag(*px((6.0, 4.0, 6.0))), "Move did not grab the ridge line"
+    assert win._drag["kind"] == "edge" and not win._drag.get("point"), "Move grabbed a point, not the line"
+    win._end_drag()
+    win._cmd_submit("3")
+    g = prj.building(a.id)
+    assert g.solid.is_closed() and abs(g.top_z - 9.0) < 1e-9 and abs(g.solid.volume() - (96 * 6 + 96 * 3 / 2)) < 1e-6
+    win.undo()
+    win.undo()
+
+    # 4. Select: a drag on the selected building moves it; Up while dragging lifts it
+    win.set_mode("select")
+    look((10, 4, 4), (6, -30, 22))
+    win._set_selection({a.id}, set())
+    x, y = press((6, 4, 6))
+    assert win._drag is not None and win._drag["kind"] == "selmove", "a press on the selection was not a move"
+    win._drag_update(*px((9.0, 6.0, 6.0)))
+    assert win._drag["kind"] == "move", "the drag on the selection did not move it"
+    win._end_drag()
+    x0, y0, _x1, _y1 = prj.building(a.id).polygon.bounds
+    assert abs(x0 - 3.0) < 0.15 and abs(y0 - 2.0) < 0.15, (x0, y0)
+    assert prj.building(b.id).polygon.bounds == (15.0, -2.0, 25.0, 10.0), "the other building moved too"
+    win._cmd_submit("4")
+    x0, y0, _x1, _y1 = prj.building(a.id).polygon.bounds
+    assert abs(np.hypot(x0, y0) - 4.0) < 1e-6, "a typed distance did not make the move exact"
+    win.undo()
+    assert prj.building(a.id).polygon.bounds == (0.0, 0.0, 12.0, 8.0)
+    x, y = press((6, 4, 6))
+    win._drag_update(x + 20, y)
+    win.plotter.iren.interactor.SetEventPosition(x, y + 60)
+    assert win.arrow_lock(Qt.Key_Up), "Up did not lock the drag of the selection"
+    win._drag_update(x, y + 60)
+    win._end_drag()
+    lifted = prj.building(a.id)
+    assert lifted.base_z > 0.5 and lifted.polygon.bounds == (0.0, 0.0, 12.0, 8.0), (lifted.base_z,)
+    win.undo()
+
+    # 5. a press on the other building draws a box (a click selects it); a click on the selection keeps it
+    press((20, 4, 9))
+    assert win._drag["kind"] == "box", f"a press on what is not selected gave a {win._drag['kind']}"
+    win._end_drag()
+    _settle()
+    assert set(win._selected_building_ids()) == {b.id}, win._selected_building_ids()
+    press((20, 4, 9))
+    assert win._drag["kind"] == "selmove"
+    win._end_drag()
+    _settle()
+    assert set(win._selected_building_ids()) == {b.id} and prj.building(b.id).polygon.bounds == (15, -2, 25, 10)
+
+    # 6. the arrow keys nudge the selection: one undo step for presses one after another
+    win._set_selection({a.id}, set())
+    look((6, 4, 0), (6, -40, 30))  # looking north
+    win.plotter.interactor.setFocus()
+    n0 = len(prj._undo)
+    for k in (Qt.Key_Right, Qt.Key_Right, Qt.Key_PageUp):
+        _send_key(win, k)
+    m = prj.building(a.id)
+    assert abs(m.polygon.bounds[0] - 0.2) < 1e-9 and abs(m.base_z - 0.1) < 1e-9, (m.polygon.bounds, m.base_z)
+    assert len(prj._undo) == n0 + 1, "the nudges were not one undo step"
+    assert "Page Up" in win.statusBar().currentMessage()
+    win.undo()
+    assert prj.building(a.id).polygon.bounds == (0.0, 0.0, 12.0, 8.0) and prj.building(a.id).base_z == 0.0
+    assert len(prj._undo) == steps, (len(prj._undo), steps)
+    win._set_selection(set(), set())
+    win.snap.setCurrentIndex(snap0)
+    win.set_mode("select")
+
+
 CHECKS = (
     check_sticker_edits_redraw_the_plan_chip_and_wall_bar,
     check_opening_a_file_forgets_the_chosen_wall,
@@ -4086,6 +4243,7 @@ CHECKS = (
     check_a_redraw_keeps_the_actors_of_unchanged_surfaces,
     check_selecting_a_building_draws_the_view_once,
     check_the_welcome_tour_shows_the_basics,
+    check_roof_edge_drag_move_and_roofs_by_hand,
 )
 
 

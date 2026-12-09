@@ -80,6 +80,26 @@ def test_the_designs_panel_shows_the_church_kind(qapp):
     panel.deleteLater()
 
 
+def test_long_names_wrap_so_no_kind_widens_the_panel(qapp):
+    """'Double flying buttress' on one line made the Church kind 384 px wide in a panel with 347 px of room."""
+    from postterra_sketchmapper.ui.designs_panel import DesignsPanel, tile_text
+
+    assert tile_text("Double flying buttress") == "Double flying\nbuttress"
+    assert tile_text("Fleur-de-lis cresting") == "Fleur-de-lis\ncresting"
+    assert tile_text("Budded cross") == "Budded cross" and tile_text("Two-storey house") == "Two-storey house"
+    assert all(max(len(s) for s in tile_text(d.name).split("\n")) <= 16 for d in ds.DESIGNS if " " in d.name)
+    panel = DesignsPanel()
+    widths = {}
+    for kind in ds.CATEGORIES:
+        panel.show_kind(kind, clear_search=True)
+        panel.grid.invalidate()
+        panel.grid.activate()
+        widths[kind] = panel.grid.minimumSize().width()
+        assert all(panel.tiles[k].name == ds.BY_KEY[k].name for k in panel.shown())
+    assert max(widths.values()) <= 1.1 * widths["Buildings"], widths
+    panel.deleteLater()
+
+
 # ------------------------------------------------------------------ the pieces
 def test_the_budded_cross_stands_on_its_plinth_or_up_on_a_shaft():
     v = ds.design("cross_budded").values({"height": 2.0, "thick": 0.2})

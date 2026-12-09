@@ -78,6 +78,7 @@ from .ui.viewchip import ViewChip
 from .ui.sounds import Sounds
 from .ui.compare import CompareHandle, CompareSplit
 from .ui.lod import BIG_MODEL_TRIS, LIGHT_POINTS, LevelOfDetail, light_mesh, light_points
+from .ui import memorymeter
 from .ui.present import PresentOverlay, present_subtitle
 from .ui.widgets import Fold, HintCard, OkCard, card, elide
 from .photo_ground import GEOTIFF_EXTS as PHOTO_GEOTIFF_EXTS, has_place as photo_has_place
@@ -539,6 +540,7 @@ class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, 
         self.progress.setRange(0, 0)
         self.progress.hide()
         self.statusBar().addPermanentWidget(self.progress)
+        memorymeter.install(self)  # bottom left: "Memory 12.5 / 15.7 GB", the status messages beside it
         self._hint("start")
         self._sync_enabled()
         # keep Undo / Redo / Delete greyed out when they have nothing to do

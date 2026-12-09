@@ -16,7 +16,10 @@
   the roof comes out over the gap to the next block, or goes back in, with the top 0.3 m of the walls under it (a
   band drawn there first moves whole, for a thicker edge); it stops at the next block's wall when it comes near.
   Dragged up or down, the roof goes up or down as before.
-* Move near an edge of a shaped building raises that edge (a ridge line pulled up makes a gable roof).
+* Move near an edge of a shaped building raises that edge (a ridge line pulled up makes a gable roof); near a point (a
+  corner, or where lines drawn on the roof meet) it raises just that point: lines from the corners to the middle of
+  a roof and the middle pulled up make a pyramid roof, a ridge line's two ends pulled in make a hip roof. Roofs by
+  hand: draw the lines on a flat roof with Line, then lift them with Move (type the height to make it exact).
 * The lines of shaped buildings are drawn as SketchUp draws them: folds and drawn lines, not the soft folds.
 * Auto 3D model: the scan becomes buildings with fitted roofs, scan colours, ground and trees (automodel.py).
 """
@@ -32,6 +35,7 @@ from ..modeling import line_ray_param
 from ..solid import Solid, face_axes
 
 EDGE_PICK_PX = 8  # how near (screen pixels) the mouse must be to grab an edge with Move
+POINT_PICK_PX = 7  # ... and to grab a point (it wins over the edges through it)
 LINE_LOCK_DEG = 4.0  # a line on a face this near level or upright is made exactly so
 ROUND_WORDS = ("r", "round", "around")  # typed while a Line is under way: the line round every wall
 ROOF_EDGE_NEAR = 0.25  # Push/Pull pressed this far into a flat roof from a side (share of its narrower size) may pull it
@@ -210,7 +214,8 @@ class FaceTools:
         return o + s.x * u + s.y * v
 
     def _edge_under(self, x, y, bid):
-        """(a, b) end points of the shaped building's edge under the mouse (within a few pixels), or None."""
+        """(a, b, at): the end points of the shaped building's edge under the mouse (within a few pixels) and the
+        point on it nearest the mouse, or None. Near a point (a corner, or lines meeting) a, b and at are that point."""
         b = self.project.building(bid)
         if b is None or b.solid is None:
             return None
@@ -224,6 +229,16 @@ class FaceTools:
             return np.array(ren.GetDisplayPoint()[:2])
 
         m = np.array([x, y], float)
+        near = None
+        for i in sorted({v for e in s.edges() for v in e}):  # a point first: raise just it
+            p = s.vertices[i]
+            if p[2] - zmin < 1e-6:
+                continue  # the ground corners stay put
+            px = float(np.linalg.norm(m - disp(p)))
+            if px <= POINT_PICK_PX and (near is None or px < near[0]):
+                near = (px, p.copy())
+        if near is not None:
+            return near[1], near[1].copy(), near[1].copy()
         best = None
         for i, j in s.edges():
             pa, pb = s.vertices[i], s.vertices[j]
@@ -500,7 +515,8 @@ class FaceTools:
         if e is None:
             return None
         a, b, at = e
-        return {"kind": "edge", "ids": [hit["bid"]], "a": a, "b": b, "pos": at, "dir": np.array([0.0, 0.0, 1.0])}
+        return {"kind": "edge", "ids": [hit["bid"]], "a": a, "b": b, "pos": at, "dir": np.array([0.0, 0.0, 1.0]),
+                "point": bool(np.allclose(a, b))}
 
     # ------------------------------------------------------------------ Push/Pull a flat roof's side out over a gap
     def _offer_roof_edge(self, drag, hit, b, x, y):
@@ -622,7 +638,8 @@ class FaceTools:
             self._live_show(bid, *solid_mesh(s), solid=s)
             return self._face_moved(d, t) + " · type a distance to make it exact"
         prj.move_edge(d["ids"][0], d["a"], d["b"], (0.0, 0.0, t), checkpoint=False, base=d["base"])
-        return f"Edge {'raised' if t >= 0 else 'lowered'} {abs(t):.2f} m · type a height to make it exact"
+        what = "Point" if d.get("point") else "Edge"
+        return f"{what} {'raised' if t >= 0 else 'lowered'} {abs(t):.2f} m · type a height to make it exact"
 
     def _face_drag_commit(self, d):
         """gui._end_drag: the face drag's one real change (the mouse moves only drew that building)."""
@@ -655,7 +672,7 @@ class FaceTools:
             d["t"] = value
             return self._face_moved(d, value, "exactly ")
         self.project.move_edge(d["ids"][0], d["a"], d["b"], (0.0, 0.0, value), checkpoint=False, base=d["base"])
-        return f"Edge raised exactly {value:.2f} m"
+        return f"{'Point' if d.get('point') else 'Edge'} {'raised' if value >= 0 else 'lowered'} exactly {abs(value):.2f} m"
 
     # ------------------------------------------------------------------ Auto 3D model
     def auto_model(self):

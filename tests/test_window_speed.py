@@ -149,17 +149,27 @@ def test_drawing_a_shape_again_works_nothing_out_again(monkeypatch):
 
 
 def test_cutting_a_big_shape_into_triangles_is_quick():
+    """Measured against the triangulation itself in the same run, so a busy computer slows both alike: all the
+    other work per face (its outline, the corner look-up) was 8.5x that, now about 4.3x."""
     import time
 
+    from postterra_sketchmapper.outlines import triangulate_polygon
     from postterra_sketchmapper.solid import Solid
 
     s = _apartment()
     want = s.triangles()
-    times = []
+    polys = [s.polygon2d(f)[0] for f in range(len(s.faces))]
+    polys = [p if p.is_valid else p.buffer(0) for p in polys]
+    tri, bare = [], []
     for _ in range(5):
         fresh = Solid(s.vertices, s.faces)  # nothing kept yet
         t = time.perf_counter()
         got = fresh.triangles()
-        times.append(time.perf_counter() - t)
+        tri.append(time.perf_counter() - t)
+        t = time.perf_counter()
+        for p in polys:
+            if p.geom_type == "Polygon" and p.area > 1e-9:
+                triangulate_polygon(p)
+        bare.append(time.perf_counter() - t)
     assert all(np.array_equal(a, b) for a, b in zip(got, want))
-    assert min(times) < 0.1  # the quickest of five (other work on the computer only slows some): was ~0.14 s
+    assert min(tri) < 6.5 * min(bare)

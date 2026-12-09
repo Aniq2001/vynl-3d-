@@ -740,6 +740,22 @@ map in **Location on Earth…** (an export asks for it only when there is none y
 * Real-world coordinates with no system named: the name's place is where the systems that fit are looked for.
 * The searches and street address go to OpenStreetMap only when you press the button or type the command.
 
+### Your own maps: GeoTIFF orthophotos and aerial photos
+
+☰ File → **Put an aerial photo or GeoTIFF map under the design…** (or open / drop a `.tif`) lays your own map flat on
+the ground as a model. A **GeoTIFF** (an orthophoto from drone software, GIS or PostTerra CloudMapper) goes exactly
+where its own tags say, in true metres; a world file beside a photo (`.tfw`, `.jgw`, `.pgw`, `.wld`) does the same for
+JPG and PNG. The coordinate system comes from the GeoTIFF's keys or a `.prj` beside it, and is turned into the design's
+place: an empty design takes the map's place (UTM and other metric systems as its EPSG, degrees by latitude and
+longitude); real-world numbers with no system named open *Location on Earth* to confirm. **Pick several at once**
+(Ctrl+A picks all, e.g. every tile of a big map): they come in one after another and meet edge to edge, each made
+smaller so they all fit the graphics card. No-data areas show soft grey, height maps (one band of numbers) show as
+grey. A photo with no place lies under the middle of the design to move, turn and scale into line.
+
+Every **Import…** window (3D models, DXF drawings, Google Earth, SLPK, presets) and **Open project…** take several
+files at once too (Ctrl+A picks all, Ctrl / Shift+click picks some); files dropped together do the same. Each opens
+after the one before is done; only the first project or scan opens, since each starts a new design.
+
 ### Roofs from the map (Paint Bucket)
 
 Once the design is on the map, its roofs can wear the map's picture of the place: the **Satellite photo** (Esri World
@@ -865,8 +881,9 @@ shipped with this app (with it set up, it also reads the newer files, textures i
 
 1. *Open the SDK page* (https://extensions.sketchup.com/sketchup-sdk) and sign in with a Trimble ID.
 2. Download the **SketchUp C API SDK for Windows**.
-3. Unzip it into the SketchUp SDK folder (*Open the SketchUp SDK folder*), or *Choose the SDK folder…* where you
-   unzipped it (or set `POSTTERRA_SKETCHUP_SDK`).
+3. Click **Install the downloaded SDK…**: it finds the zip in Downloads and unpacks only its 64-bit DLLs into the
+   SketchUp SDK folder. Or unzip it there yourself (*Open the SketchUp SDK folder*), or *Choose the SDK folder…* where
+   you unzipped it (or set `POSTTERRA_SKETCHUP_SDK`).
 
 Then *Import 3D model…* opens every `.skp` file (with textures) and *Export 3D model…* saves them (one group per
 surface, its material and texture, the edges between flat neighbouring triangles softened so walls and roofs look like

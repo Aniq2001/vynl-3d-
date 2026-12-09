@@ -358,8 +358,8 @@ QLabel[heading="true"] { font-size: 11pt; font-weight: 600; }
 #TopBar QLabel#XmasStar { color: $highlight; font-size: 14pt; padding: 0px 1px 2px 2px; }
 #TopBar QToolButton#PanelToggle:checked { background: transparent; border-color: transparent; }
 #TopBar QToolButton#PanelToggle:checked:hover { background: $glass_hover; border-color: $glass_edge; }
-#ToolRail { background: $glass; border: 1px solid $glass_edge; border-radius: 18px; }
-#ToolRail QToolButton { color: $muted; font-size: 8pt; padding: 4px 0px; border-radius: 10px; }
+#ToolRail { background: $glass; border: 1px solid $glass_edge; border-radius: 12px; }
+#ToolRail QToolButton { color: $muted; font-size: 8pt; padding: 4px 0px; border-radius: 7px; }
 #ToolRail QToolButton:hover { background: $glass_hover; border-color: transparent; }
 #ToolRail QToolButton:checked { background: $accent_soft; color: $accent_text; border-color: transparent; }
 QToolButton[pilled="true"]:checked { background: transparent; border-color: transparent; }

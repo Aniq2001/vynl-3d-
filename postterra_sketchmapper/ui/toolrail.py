@@ -12,7 +12,7 @@ from . import theme as th
 
 
 # icon size of each layout choice: (icons only, with names under them)
-ICON_SIZES = {"small": (16, 18), "normal": (20, 22), "large": (24, 28)}
+ICON_SIZES = {"small": (14, 18), "normal": (16, 22), "large": (24, 28)}  # compact since 12-09 (normal was 20)
 
 
 class ToolRail(QtWidgets.QWidget):
@@ -21,8 +21,8 @@ class ToolRail(QtWidgets.QWidget):
         self.setObjectName("ToolRail")
         self.setAttribute(Qt.WA_StyledBackground, True)
         lay = QtWidgets.QGridLayout(self)
-        lay.setContentsMargins(4, 6, 4, 6)
-        lay.setSpacing(2)
+        lay.setContentsMargins(3, 5, 3, 5)
+        lay.setSpacing(1)
         self._buttons = []
         self._labels = False
         self._icons = ICON_SIZES["normal"]
@@ -130,7 +130,7 @@ class ToolRail(QtWidgets.QWidget):
         else:
             b.setToolButtonStyle(Qt.ToolButtonIconOnly)
             b.setIconSize(QtCore.QSize(alone, alone))
-            b.setFixedSize(alone + 20, alone + 14)
+            b.setFixedSize(alone + 12, alone + 10)  # compact: normal icons in a 28 x 26 button
 
     def labels(self) -> bool:
         return self._labels
@@ -140,13 +140,7 @@ class ToolRail(QtWidgets.QWidget):
         if bool(on) == self._labels:
             return
         self._labels = bool(on)
-        for b in self._buttons:
-            self._style_button(b)
-        self._measure()
-        self.layout().activate()
-        self.adjustSize()
-        self.updateGeometry()
-        QtCore.QTimer.singleShot(0, self.pill.snap)
+        self._restyle()
 
     def set_icon_size(self, name: str) -> None:
         """Small, normal or large icons (Theme studio › Layout)."""
@@ -154,13 +148,17 @@ class ToolRail(QtWidgets.QWidget):
         if icons == self._icons:
             return
         self._icons = icons
+        self._restyle()
+
+    def _restyle(self) -> None:
+        """Every button in its new size, measured and laid out again; the pill follows on the next turn."""
         for b in self._buttons:
             self._style_button(b)
         self._measure()
         self.layout().activate()
         self.adjustSize()
         self.updateGeometry()
-        QtCore.QTimer.singleShot(0, self.pill.snap)
+        QtCore.QTimer.singleShot(0, self.pill, self.pill.snap)  # dropped if the rail is closed first
 
     def buttons(self) -> list:
         return list(self._buttons)

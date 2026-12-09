@@ -180,7 +180,7 @@ class SlidingPill(QtCore.QObject):
         if on:
             self.slide(button)
         elif button is self._current:  # its button was switched off: hide, unless another one is checked by then
-            QtCore.QTimer.singleShot(0, self._after_uncheck)
+            QtCore.QTimer.singleShot(0, self, self._after_uncheck)  # dropped if the pill goes first
 
     def _after_uncheck(self) -> None:
         if "_buttons" in self.__dict__ and self._checked() is None:
@@ -221,5 +221,6 @@ class SlidingPill(QtCore.QObject):
             b = self._checked()
             moving = running(self.widget, b"geometry") is not None
             if b is not self._current or not moving:
-                QtCore.QTimer.singleShot(0, self.snap if b is self._current or b is None else self.slide)
+                # with the pill as context: a rail closed before the next turn takes its waiting snap with it
+                QtCore.QTimer.singleShot(0, self, self.snap if b is self._current or b is None else self.slide)
         return False

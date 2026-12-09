@@ -4385,11 +4385,12 @@ class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, 
         self.plotter.render()
 
     def _show_preview(self, lines, label_pts, labels):
+        # both pieces first, then one frame (each add would otherwise draw a whole frame of its own)
         self.plotter.add_mesh(lines_mesh(lines), color="#00e5ff", line_width=3, pickable=False, name="preview",
-                              reset_camera=False, lighting=False)
+                              reset_camera=False, lighting=False, render=False)
         self.plotter.add_point_labels(np.asarray(label_pts, float), labels, name="preview_label", font_size=13,
                                       text_color="white", shape_color="#00718a", shape_opacity=0.85,
-                                      show_points=False, always_visible=True, reset_camera=False)
+                                      show_points=False, always_visible=True, reset_camera=False, render=False)
         self.plotter.render()
 
     def _update_preview(self, x, y):

@@ -51,3 +51,17 @@ def test_a_new_shape_starts_with_nothing_kept():
     moved = s.transformed(np.array([[1, 0, 0, 5.0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]]))
     assert moved.face_at((8.0, 0.0, 2.0), (0.0, -1.0, 0.0)) == s.face_at((3.0, 0.0, 2.0), (0.0, -1.0, 0.0))
     assert moved.roof_faces().tolist() == s.roof_faces().tolist()
+
+
+def test_the_window_outline_under_the_mouse_is_drawn_in_one_frame():
+    from types import SimpleNamespace
+
+    from postterra_sketchmapper import gui
+
+    frames, asked = [], []
+    plotter = SimpleNamespace(add_mesh=lambda *a, **k: asked.append(k.get("render", True)),
+                              add_point_labels=lambda *a, **k: asked.append(k.get("render", True)),
+                              render=lambda: frames.append(1))
+    gui.MainWindow._show_preview(SimpleNamespace(plotter=plotter), [np.array([[0.0, 0, 0], [1, 0, 0]])],
+                                 [(0.5, 0.0, 0.0)], ["1.00 m"])
+    assert asked == [False, False] and len(frames) == 1  # one frame, not one per piece drawn

@@ -83,7 +83,7 @@ from .ui.viewchip import ViewChip
 from .ui.sounds import Sounds
 from .ui.compare import CompareHandle, CompareSplit
 from .ui.batch import MovingBatch
-from .ui.lod import BIG_MODEL_TRIS, LIGHT_POINTS, LevelOfDetail, light_mesh, light_points
+from .ui.lod import LIGHT_POINTS, LevelOfDetail, light_points
 from .ui import memorymeter
 from .ui.present import PresentOverlay, present_subtitle
 from .ui.widgets import Fold, HintCard, OkCard, card, elide
@@ -1349,7 +1349,7 @@ class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, 
         self.picker.SetTolerance(0.0005)
         self.picker.PickFromListOn()
         iren = p.iren.interactor
-        # huge scans and models are drawn from light copies while the camera moves (smooth orbiting)
+        # a huge scan is drawn from a light copy while the camera moves (smooth orbiting); models always as they are
         self.lod = LevelOfDetail(iren, render=self.plotter.render, parent=self)
         # a design of many parts is drawn as a few merged surfaces while the camera is dragged (ui/batch.py)
         self.batch = MovingBatch(p.renderer)
@@ -2701,7 +2701,6 @@ class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, 
             self._render_model_now()
 
     def _render_model_now(self):
-        self.lod.forget("model_")  # (every actor shows its full mesh again)
         self.batch.forget()  # the merged copy of the parts goes; the next camera drag makes it from the new ones
         # last time's actors by what they show: a surface that comes again unchanged keeps its actor. After an edit
         # most of a big design is the same, and making ~500 actors anew took a second on St Peter's.
@@ -2780,8 +2779,6 @@ class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, 
                 full = actor.GetMapper().GetInput()
             self.model_actors.append(actor)
             self._model_meta.append((key, full, name, drawn))
-            if full.GetNumberOfCells() > BIG_MODEL_TRIS:  # a huge model: a light copy while the camera moves
-                self.lod.register(name, actor, light_mesh)
             if owners[i] is not None:
                 self._facecam[_addr(actor)] = (actor, owners[i])
         kept_actors = {id(a) for a in self.model_actors}

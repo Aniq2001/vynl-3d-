@@ -490,7 +490,9 @@ def test_the_longest_step_fits_a_small_screen(host):
         t.go(i)
         settle(5)
         assert t.card.height() <= free.height() * 0.75, (i, t.card.height(), free.height())
-        assert t.card.title.height() >= t.card.title.sizeHint().height() - 1
+        for label in (t.card.title, t.card.words, t.card.try_label):  # no line cut off at the width it has
+            if label.isVisible():
+                assert label.height() >= label.heightForWidth(label.width()) - 1, (i, label.objectName())
 
 
 # ---------------------------------------------------------------------------------------------- the real start

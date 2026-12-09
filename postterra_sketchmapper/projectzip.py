@@ -6,7 +6,9 @@ that points at the files; ZipReader turns the rows back into objects. *prefix* p
 ("content/" in a preset). Arrays are read with allow_pickle=False: a file never runs code."""
 from __future__ import annotations
 
+import hashlib
 import io
+import threading
 import zipfile
 
 import numpy as np
@@ -16,6 +18,47 @@ from .groups import ComponentDef, content_signature
 from .loaders import MeshPart
 from .project import (DEFAULT_LAYER, ModelObject, Sticker, SurfaceTexture, _building_from_row, _building_row,
                       _free_name, _png_array, _png_bytes)
+
+STORED = zipfile.ZIP_STORED  # PNG, JPEG and .npz are compressed already: deflating them again only costs time
+
+
+class KeptBytes:
+    """File bytes kept by a digest of what they were made from, so saving again makes them only for what changed
+    (St Peter's: ~0.4 s of every save went on the same pictures and models). Least recently used go first past
+    *limit* bytes. Locked: a compact copy saves on a helper thread."""
+
+    def __init__(self, limit: int):
+        self.limit, self.used, self.items, self._lock = int(limit), 0, {}, threading.Lock()
+
+    def get(self, key, make) -> bytes:
+        with self._lock:
+            data = self.items.pop(key, None)
+            if data is not None:
+                self.items[key] = data  # now the most recently used
+                return data
+        data = make()
+        if len(data) > self.limit:  # would push out everything else and still not fit
+            return data
+        with self._lock:
+            if key not in self.items:
+                self.items[key] = data
+                self.used += len(data)
+            while self.used > self.limit:
+                self.used -= len(self.items.pop(next(iter(self.items))))
+        return data
+
+
+KEPT = KeptBytes(128 * 2**20)
+
+
+def _digest(*arrays) -> bytes:
+    """Of the arrays' contents, kinds and shapes: an array changed in place gets a new digest."""
+    h = hashlib.blake2b(digest_size=16)
+    for a in arrays:
+        a = np.ascontiguousarray(a)
+        h.update(f"{a.dtype.str}{a.shape};".encode())
+        h.update(a.data)
+    return h.digest()
 
 
 class ZipWriter:
@@ -32,20 +75,20 @@ class ZipWriter:
     def _image_file(self, img) -> tuple:
         if self.compact:
             return compacting.image_bytes(img, self.compact)
-        return _png_bytes(img), ".png"
+        return _kept_png(img), ".png"
 
     def texture(self, t: SurfaceTexture) -> dict:
         if id(t) not in self._textures:
             data, ext = self._image_file(t.image)
             fn = f"{self.prefix}images/texture_{len(self._textures)}{ext}"
-            self.z.writestr(fn, data)
+            self.z.writestr(fn, data, compress_type=STORED)
             self._textures[id(t)] = fn
         return {"file": self._textures[id(t)], "tile_w": t.tile_w, "tile_h": t.tile_h, "name": t.name}
 
     def sticker(self, st: Sticker) -> dict:
         if id(st.image) not in self._stickers:
             self._stickers[id(st.image)] = f"{self.prefix}images/sticker_{len(self._stickers)}.png"
-            self.z.writestr(self._stickers[id(st.image)], _png_bytes(st.image))
+            self.z.writestr(self._stickers[id(st.image)], _kept_png(st.image), compress_type=STORED)
         return {"name": st.name, "file": self._stickers[id(st.image)],
                 "center": np.asarray(st.center, float).tolist(),
                 "normal": np.asarray(st.normal, float).tolist(), "width": st.width, "height": st.height,
@@ -71,12 +114,11 @@ class ZipWriter:
                         data, ext = self._image_file(np.asarray(p.image, np.uint8))
                         self._images[id(p.image)] = _free_name(self._taken, f"{self.prefix}models/model_{m.id}_part{i}",
                                                                ext)
-                        self.z.writestr(self._images[id(p.image)], data)
+                        self.z.writestr(self._images[id(p.image)], data, compress_type=STORED)
                     img = self._images[id(p.image)]
                 parts.append({"name": p.name, "color": None if p.color is None else list(p.color), "image": img})
-            buf = io.BytesIO()
-            np.savez_compressed(buf, **arrays)
-            self.z.writestr(fn, buf.getvalue())
+            self.z.writestr(fn, KEPT.get(("npz", tuple(arrays), _digest(*arrays.values())), lambda: _npz_bytes(arrays)),
+                            compress_type=STORED)
             self._geometry[key] = (fn, parts)
         fn, parts = self._geometry[key]
         return {"id": m.id, "name": m.name, "layer": m.layer, "source": m.source,
@@ -97,6 +139,16 @@ class ZipWriter:
                                          for bid, ov in c.get("textures", {}).items()},
                             "groups": [dict(r, matrix=np.asarray(r["matrix"], float).tolist())
                                        for r in c.get("groups", [])]}}
+
+
+def _kept_png(img) -> bytes:
+    return KEPT.get(("png", _digest(img)), lambda: _png_bytes(img))
+
+
+def _npz_bytes(arrays: dict) -> bytes:
+    buf = io.BytesIO()
+    np.savez_compressed(buf, **arrays)
+    return buf.getvalue()
 
 
 class ZipReader:

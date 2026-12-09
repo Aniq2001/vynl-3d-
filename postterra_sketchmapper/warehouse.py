@@ -552,15 +552,22 @@ class Warehouse:
     def _thumb_path(self, item: Item) -> Path:
         return self.folder / "thumbs" / (hashlib.sha1(item.key.encode("utf-8")).hexdigest()[:20] + ".png")
 
-    def thumb(self, item: Item, done):
-        """done(picture bytes or None): the kept picture, or fetched once and kept."""
+    def kept_thumb(self, item: Item) -> Path | None:
+        """The item's picture file on this PC, if there is one (read it on any thread)."""
         for p in (Path(item.thumb_path) if item.thumb_path else None, self._thumb_path(item)):
             if p is not None and p.is_file():
-                try:
-                    done(p.read_bytes())
-                    return
-                except OSError:
-                    pass
+                return p
+        return None
+
+    def thumb(self, item: Item, done):
+        """done(picture bytes or None): the kept picture, or fetched once and kept."""
+        p = self.kept_thumb(item)
+        if p is not None:
+            try:
+                done(p.read_bytes())
+                return
+            except OSError:
+                pass
         if not item.thumb_url:
             done(None)
             return

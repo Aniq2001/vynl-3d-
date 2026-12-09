@@ -2,12 +2,18 @@
 flying through it and the Chinese New Year dragon flying over it; and the ground props standing in the status row.
 
 The band runs from the 3D view's left edge to its right edge, and from the top bar's top down to just above the 3D view
-(the top bar alone in Present). Nothing here ever covers a control or reaches the 3D view, every piece lets clicks
-through, and :meth:`FestiveStage.dirty_region` gives the festive clock only what moved.
+(the top bar alone in Present). Nothing here ever covers a control or reaches the 3D view, and
+:meth:`FestiveStage.dirty_region` gives the festive clock only what moved.
+
+They can be played with (while animations are on): the pointer over a hanging item or a prop sets it swinging, and a
+click on one sets off the festival's small effect (:data:`BURST_STYLE`; :func:`.festive.celebrate` for the props).
+Only an item's own box takes a click: the stage itself lets every click through, and its event filters on the bars'
+containers stop a press only when it lands on an item, which never sits on a control.
 """
 from __future__ import annotations
 
 import math
+import random
 
 from PySide6 import QtCore, QtGui, QtWidgets
 from PySide6.QtCore import Qt
@@ -28,6 +34,18 @@ BOTTOM_GAP = 2  # ... and end at least this far above the band's bottom
 CLEAR = 3  # pixels kept clear around every control
 PROP_HEIGHT = 22
 PROP_GAP = 4
+PROP_MARGIN = 4  # room at both ends of the props for their wobble
+SWING_DEG, SWING_S, SWING_PERIOD = 12.0, 2.4, 1.1  # a poked item swings this far, settling over SWING_S
+EFFECT_S = 1.4  # how long a burst lasts
+BURST_STYLE = {"cny": "sparks", "raya": "sparkles", "gawai": "sparkles", "halloween": "glow", "christmas": "sparkles",
+               "sakura": "petals", "autumn": "leaves"}
+_BURST = {  # style: particles, speed range (px/s), size range, reach (px)
+    "sparks": (18, (45.0, 95.0), (1.4, 2.4), 80), "sparkles": (14, (14.0, 44.0), (3.0, 5.4), 56),
+    "glow": (8, (10.0, 30.0), (1.2, 2.0), 54), "petals": (9, (25.0, 60.0), (7.0, 10.0), 84),
+    "leaves": (8, (25.0, 60.0), (9.0, 13.0), 84), "fireworks": (26, (55.0, 110.0), (1.4, 2.6), 96),
+}
+SPARK_TONES = ("#ffd166", "#f4a261", "#e63946", "#fff1c1")
+SPARKLE_TONES = ("#ffd166", "#fff6d5", "#f2c94c")
 
 
 def free_spans(left: int, right: int, blocked: list[tuple[int, int]]) -> list[tuple[int, int]]:
@@ -90,10 +108,116 @@ def control_rects(bars, host: QtWidgets.QWidget) -> list[QtCore.QRect]:
     return out
 
 
-def _clock():
+def _fx():
     from . import festive
 
-    return festive.clock()
+    return festive
+
+
+def _clock():
+    return _fx().clock()
+
+
+def swing_angle(dt: float, direction: float, amount: float = SWING_DEG) -> float:
+    """How far (degrees) an item poked *dt* seconds ago towards *direction* (+1 right, -1 left) has swung: out and
+    back, settling to nothing by :data:`SWING_S`."""
+    if dt <= 0.0 or dt >= SWING_S:
+        return 0.0
+    return amount * direction * math.exp(-1.7 * dt) * math.sin(2.0 * math.pi * dt / SWING_PERIOD)
+
+
+def make_burst(style: str, centre: QtCore.QPointF, now: float, scale: float = 1.0) -> tuple:
+    """A burst of *style* (:data:`_BURST`) from *centre* starting at clock time *now*: (style, centre, start,
+    particles, scale); *scale* < 1 for a small one."""
+    n, (v0, v1), (s0, s1), _r = _BURST[style]
+    rng = random.Random(hash((style, round(now, 3), round(centre.x()), round(centre.y()))))
+    parts = []
+    for i in range(n):
+        if style in ("petals", "leaves"):  # mostly sideways, both ways
+            a = rng.uniform(-0.8, 0.5) + (0.0 if i % 2 else math.pi)
+        elif style == "fireworks":
+            a = math.tau * (i + rng.random() * 0.4) / n  # a ring
+        else:
+            a = rng.random() * math.tau
+        parts.append((a, rng.uniform(v0, v1), rng.uniform(s0, s1), i, rng.uniform(-260.0, 260.0)))
+    return style, QtCore.QPointF(centre), float(now), parts, float(scale)
+
+
+def burst_rect(b: tuple) -> QtCore.QRect:
+    """All a burst can cover."""
+    style, c, _t0, _parts, scale = b
+    r = _BURST[style][3] * scale
+    return QtCore.QRectF(c.x() - r, c.y() - r, 2 * r, 2 * r).toAlignedRect()
+
+
+def paint_burst(p: QtGui.QPainter, b: tuple, now: float) -> None:
+    """Draw burst *b* at clock time *now* (nothing once it is over)."""
+    style, c, t0, parts, scale = b
+    dt = now - t0
+    if not 0.0 <= dt < EFFECT_S:
+        return
+    f = dt / EFFECT_S
+    p.save()
+    p.setRenderHint(QtGui.QPainter.Antialiasing, True)
+    if style == "glow":  # a warm glow swelling and fading, embers rising
+        g = QtGui.QRadialGradient(c, (14.0 + 38.0 * f) * scale)
+        g.setColorAt(0.0, QtGui.QColor(255, 170, 60, int(170 * (1 - f))))
+        g.setColorAt(1.0, QtGui.QColor(255, 120, 20, 0))
+        p.setPen(QtCore.Qt.NoPen)
+        p.setBrush(QtGui.QBrush(g))
+        p.drawEllipse(c, (14.0 + 38.0 * f) * scale, (14.0 + 38.0 * f) * scale)
+    for a, v, size, i, spin in parts:
+        if style in ("sparks", "fireworks"):
+            def at(d):
+                return QtCore.QPointF(c.x() + math.cos(a) * v * d * (1 - 0.3 * d) * scale,
+                                      c.y() + (math.sin(a) * v * d * (1 - 0.3 * d) + 35.0 * d * d) * scale)
+            col = QtGui.QColor(SPARK_TONES[i % len(SPARK_TONES)])
+            col.setAlpha(int(255 * (1 - f) ** 1.3))
+            pen = QtGui.QPen(col, size * scale)
+            pen.setCapStyle(QtCore.Qt.RoundCap)
+            p.setPen(pen)
+            p.drawLine(at(max(0.0, dt - 0.07)), at(dt))
+        elif style == "sparkles":
+            q = QtCore.QPointF(c.x() + math.cos(a) * v * dt * scale, c.y() + math.sin(a) * v * dt * scale)
+            r = size * scale * (0.55 + 0.45 * math.sin(dt * 14.0 + i))
+            col = QtGui.QColor(SPARKLE_TONES[i % len(SPARKLE_TONES)])
+            col.setAlpha(int(255 * math.sin(math.pi * f)))
+            star = QtGui.QPolygonF([QtCore.QPointF(q.x(), q.y() - r), QtCore.QPointF(q.x() + 0.28 * r, q.y() - 0.28 * r),
+                                    QtCore.QPointF(q.x() + r, q.y()), QtCore.QPointF(q.x() + 0.28 * r, q.y() + 0.28 * r),
+                                    QtCore.QPointF(q.x(), q.y() + r), QtCore.QPointF(q.x() - 0.28 * r, q.y() + 0.28 * r),
+                                    QtCore.QPointF(q.x() - r, q.y()), QtCore.QPointF(q.x() - 0.28 * r, q.y() - 0.28 * r)])
+            p.setPen(QtCore.Qt.NoPen)
+            p.setBrush(col)
+            p.drawPolygon(star)
+        elif style == "glow":
+            q = QtCore.QPointF(c.x() + math.cos(a) * v * dt * 0.6 * scale, c.y() - v * dt * scale)
+            col = QtGui.QColor("#ffb347")
+            col.setAlpha(int(230 * (1 - f)))
+            p.setPen(QtCore.Qt.NoPen)
+            p.setBrush(col)
+            p.drawEllipse(q, size * scale, size * scale)
+        else:  # petals or leaves, thrown out sideways and fluttering down
+            fx = _fx()
+            shape, tones = (fx._petal_shape(), fx.PETAL_TONES) if style == "petals" else (fx._leaf_shape(),
+                                                                                          fx.LEAF_TONES)
+            q = QtCore.QPointF(c.x() + math.cos(a) * v * dt * scale,
+                               c.y() + (math.sin(a) * v * dt * 0.5 + 26.0 * dt * dt) * scale)
+            col = QtGui.QColor(tones[i % len(tones)])
+            col.setAlpha(int(235 * (1 - f) ** 0.8))
+            p.save()
+            p.translate(q)
+            p.rotate(spin * dt)
+            p.scale(0.5 * size * scale * (0.5 + 0.5 * abs(math.cos(dt * 5 + i))), 0.5 * size * scale)
+            p.setPen(QtCore.Qt.NoPen)
+            p.setBrush(col)
+            p.drawPath(shape)
+            p.restore()
+    p.restore()
+
+
+def swing_room(height: int) -> int:
+    """Pixels kept free beside a hanging item *height* tall, for its swing."""
+    return int(math.ceil(0.1 * height)) + 1
 
 
 class FestiveStage(QtWidgets.QWidget):
@@ -115,6 +239,12 @@ class FestiveStage(QtWidgets.QWidget):
         self._last = QtGui.QRegion()
         self._queued = False
         self._placed_for: list[QtCore.QRect] = []  # the controls (stage coordinates) the items were placed around
+        self._pokes: dict[int, tuple[float, float]] = {}  # item -> (when, direction) it was last set swinging
+        self._hovered: set[int] = set()  # the items under the pointer at the last frame
+        self._bursts: list[tuple] = []  # see make_burst
+        self._bats_t0: float | None = None  # clock time the bats were let out by a click (None: their own round)
+        self._watched: list = []  # the bars' containers whose presses are checked for a click on an item
+        self._took = False  # a press on an item was taken: its release is taken too
 
     # ------------------------------------------------------------------ geometry
     def _host_pos(self, w: QtWidgets.QWidget) -> QtCore.QPoint:
@@ -164,8 +294,9 @@ class FestiveStage(QtWidgets.QWidget):
             if sizes:
                 tallest = max(h for _k, _w, h in sizes)
                 spans = free_spans(0, band.width(), self._blocked(controls, y0, y0 + tallest - 1))
-                xs = place([w for _k, w, _h in sizes], spans)
-                self._items = [(k, QtCore.QRect(x, y0, w, h)) for (k, w, h), x in zip(sizes, xs)]
+                pads = [swing_room(h) for _k, _w, h in sizes]  # room beside each for its swing
+                xs = place([w + 2 * d for (_k, w, _h), d in zip(sizes, pads)], spans)
+                self._items = [(k, QtCore.QRect(x + d, y0, w, h)) for (k, w, h), x, d in zip(sizes, xs, pads)]
         self._lane = None
         if FLYERS.get(self._decor) and band.width() > 0:
             y0 = top_bottom + 1 if rows and top_bottom + 1 < band.height() else 0
@@ -176,11 +307,17 @@ class FestiveStage(QtWidgets.QWidget):
                 bw, bh = art.SIZES["bat"]
                 if x1 - x0 > bw and y1 - y0 + 1 >= bh:
                     self._lane = (x0, x1, y0, y1)
+        self._watch()
         self.update()
 
     # ------------------------------------------------------------------ the theme
     def set_theme(self, t) -> None:
-        self._decor = getattr(t, "decor", "") or ""
+        decor = getattr(t, "decor", "") or ""
+        if decor != self._decor:  # another festival: what the last one was doing stops
+            self._pokes.clear()
+            self._bursts.clear()
+            self._bats_t0 = None
+        self._decor = decor
         self._dragon = bool(getattr(t, "dragon", False))
         self.relayout()
 
@@ -198,9 +335,12 @@ class FestiveStage(QtWidgets.QWidget):
         kinds = FLYERS.get(self._decor, ())
         if not kinds or self._lane is None:
             return []
-        k = now % BAT_EVERY_S
-        if k >= BAT_PASS_S:
-            return []
+        if self._bats_t0 is not None and 0.0 <= now - self._bats_t0 < BAT_PASS_S:
+            k = now - self._bats_t0  # let out by a click
+        else:
+            k = now % BAT_EVERY_S
+            if k >= BAT_PASS_S:
+                return []
         x0, x1, y0, y1 = self._lane
         bw, bh = art.SIZES["bat"]
         f = k / BAT_PASS_S
@@ -223,11 +363,13 @@ class FestiveStage(QtWidgets.QWidget):
         """What moved since the last call (the old places and the new), for the festive clock; never the 3D view."""
         if now is None:
             now = _clock().time()
-        new = QtGui.QRegion()
+            self._follow_pointer(now)
+        self._bursts = [b for b in self._bursts if now - b[2] < EFFECT_S]
+        new = self.effects_region(now)
+        for i, (k, r) in enumerate(self._items):
+            if (k in art.MOVING and motion.enabled()) or self.swing_at(i, now):
+                new += QtGui.QRegion(art.reach(k, QtCore.QRectF(r), SWING_DEG).toAlignedRect())
         if motion.enabled():
-            for k, r in self._items:
-                if k in art.MOVING:
-                    new += QtGui.QRegion(r)
             for r in self.flyer_rects(now):
                 new += QtGui.QRegion(r.adjusted(-1, -1, 1, 1))
             at = self._dragon_at(now)
@@ -236,6 +378,135 @@ class FestiveStage(QtWidgets.QWidget):
         region = (new + self._last) & QtGui.QRegion(self.rect())
         self._last = new
         return region
+
+    # ------------------------------------------------------------------ play
+    def _free(self) -> QtGui.QRegion:
+        """The stage less its controls (padded): where effects may draw."""
+        region = QtGui.QRegion(self.rect())
+        for c in self._placed_for:
+            region -= QtGui.QRegion(c.adjusted(-CLEAR, -CLEAR, CLEAR, CLEAR))
+        return region
+
+    def swing_at(self, i: int, now: float) -> float:
+        """The extra swing (degrees) of item *i* at clock time *now*."""
+        got = self._pokes.get(i)
+        return swing_angle(now - got[0], got[1]) if got else 0.0
+
+    def poke(self, i: int, now: float, direction: float) -> None:
+        self._pokes[i] = (float(now), 1.0 if direction >= 0 else -1.0)
+
+    def _at(self, pos) -> int | None:
+        return next((i for i, (_k, r) in enumerate(self._items) if r.contains(pos)), None)
+
+    def hover(self, pos: QtCore.QPoint | None, now: float) -> None:
+        """The pointer is at *pos* (stage coordinates; None: elsewhere): an item it has just come onto swings away from
+        the side it came in by."""
+        if pos is None or not _fx().reacts():
+            self._hovered = set()
+            return
+        under = {i for i, (_k, r) in enumerate(self._items) if r.contains(pos)}
+        for i in under - self._hovered:
+            self.poke(i, now, 1.0 if pos.x() < self._items[i][1].center().x() else -1.0)
+        self._hovered = under
+
+    def _follow_pointer(self, now: float) -> None:
+        g = _clock().pointer()
+        if g is None or not self.isVisible():
+            self.hover(None, now)
+            return
+        pos = self.mapFromGlobal(g)
+        if self._at(pos) is not None:  # only the window in front, not a dialog over it, counts
+            under = QtWidgets.QApplication.widgetAt(g)
+            if under is None or under.window() is not self.window():
+                pos = None
+        self.hover(pos, now)
+
+    def burst(self, style: str, centre: QtCore.QPointF, now: float, scale: float = 1.0) -> None:
+        self._bursts.append(make_burst(style, centre, now, scale))
+
+    def bursts(self) -> list[tuple]:
+        return list(self._bursts)
+
+    def effects_region(self, now: float) -> QtGui.QRegion:
+        """What the bursts still going at *now* cover, never a control."""
+        region = QtGui.QRegion()
+        for b in self._bursts:
+            if 0.0 <= now - b[2] < EFFECT_S:
+                region += QtGui.QRegion(burst_rect(b))
+        return region & self._free() if not region.isEmpty() else region
+
+    def _effect(self, i: int, now: float, direction: float) -> None:
+        k, r = self._items[i]
+        self.burst(BURST_STYLE.get(self._decor, "sparkles"), QtCore.QPointF(r.center().x(), r.top() + 0.55 * r.height()),
+                   now)
+        if self._decor == "halloween":
+            self._bats_t0 = float(now)
+        if self._decor in ("sakura", "autumn"):
+            _fx().gust(now, direction)
+
+    def click_at(self, pos: QtCore.QPoint, now: float | None = None) -> bool:
+        """A click at *pos* (stage coordinates): True when it lands on an item, which then swings and sets off its
+        festival's effect; False (nothing happens) anywhere else or while animations are off."""
+        if not _fx().reacts():
+            return False
+        i = self._at(pos)
+        if i is None:
+            return False
+        if now is None:
+            now = _clock().time()
+        direction = 1.0 if pos.x() < self._items[i][1].center().x() else -1.0
+        self.poke(i, now, direction)
+        self._effect(i, now, direction)
+        _clock().sync()
+        return True
+
+    def celebrate(self, now: float, big: bool = False) -> None:
+        """Every item swings and sets off its effect (a click on a prop, or the theme coming on)."""
+        for i in range(len(self._items)):
+            self.poke(i, now + 0.12 * i, -1.0 if i % 2 else 1.0)
+            k, r = self._items[i]
+            self.burst(BURST_STYLE.get(self._decor, "sparkles"),
+                       QtCore.QPointF(r.center().x(), r.top() + 0.55 * r.height()), now + 0.12 * i)
+        if self._decor == "halloween":
+            self._bats_t0 = float(now)
+
+    def _watch(self) -> None:
+        """Check presses on the top bar, the rows and their containers (never a control) for a click on an item."""
+        from . import festive
+
+        wanted = []
+        for bar in (self._top, *self._rows):
+            if not festive._alive(bar):
+                continue
+            wanted.append(bar)
+            for w in bar.findChildren(QtWidgets.QWidget):
+                if w.isWindow() or w.property("festive") or isinstance(w, WHOLE) or _inside_whole(w, bar):
+                    continue
+                if any(not k.isWindow() for k in w.findChildren(QtWidgets.QWidget, options=Qt.FindDirectChildrenOnly)):
+                    wanted.append(w)  # a container: its own empty space can lie under an item
+        if not self._items:
+            wanted = []
+        for w in self._watched:
+            if w not in wanted and festive._alive(w):
+                w.removeEventFilter(self)
+        for w in wanted:
+            if w not in self._watched:
+                w.installEventFilter(self)
+        self._watched = wanted
+
+    def eventFilter(self, obj, ev) -> bool:
+        t = ev.type()
+        if t in (QtCore.QEvent.MouseButtonPress, QtCore.QEvent.MouseButtonDblClick):
+            if ev.button() != Qt.LeftButton or not self.isVisible():
+                return False
+            if self.click_at(self.mapFromGlobal(ev.globalPosition().toPoint())):
+                self._took = True
+                ev.accept()
+                return True
+        elif t == QtCore.QEvent.MouseButtonRelease and self._took:
+            self._took = False
+            return True
+        return False
 
     def relayout_soon(self) -> None:
         """Place everything again once the bars' queued shows, deletes and layouts have run (one pass however often
@@ -263,35 +534,48 @@ class FestiveStage(QtWidgets.QWidget):
                 if at.intersects(self.rect()):
                     p.setClipRegion(QtGui.QRegion(self.rect()) - QtGui.QRegion(at))
             moving = motion.enabled()
-            now = _clock().time() if moving else 0.0
+            clock_now = _clock().time()
+            now = clock_now if moving else 0.0
             for i, (k, r) in enumerate(self._items):
-                art.paint(p, k, QtCore.QRectF(r), now + 0.9 * i if moving else 0.0)
+                art.paint(p, k, QtCore.QRectF(r), now + 0.9 * i if moving else 0.0, swing=self.swing_at(i, clock_now))
             if moving:
                 for i, r in enumerate(self.flyer_rects(now)):
                     art.paint(p, "bat", QtCore.QRectF(r), now + 0.3 * i)
                 at = self._dragon_at(now)
                 if at is not None:
                     dragon.paint_dragon(p, QtCore.QRectF(self.rect()), at, now)
+            if self._bursts:
+                p.setClipRegion(self._free(), Qt.IntersectClip)  # effects never draw on a control
+                for b in self._bursts:
+                    paint_burst(p, b, clock_now)
         finally:
             p.end()
 
 
 class GroundProps(QtWidgets.QWidget):
-    """The festival's props standing side by side in the status row (oranges and a red packet, pelita lamps ...)."""
+    """The festival's props standing side by side in the status row (oranges and a red packet, pelita lamps ...).
+    The pointer over one sets it wobbling; a click on one sets off the festival's effects (:func:`.festive.celebrate`)."""
 
     def __init__(self, parent: QtWidgets.QWidget | None = None):
         super().__init__(parent)
         self.setObjectName("FestiveProps")
-        self.setAttribute(Qt.WA_TransparentForMouseEvents, True)
         self.setAttribute(Qt.WA_NoSystemBackground, True)
         self.setFocusPolicy(Qt.NoFocus)
+        self.setMouseTracking(True)
         self._kinds: tuple = ()
+        self._pokes: dict[int, tuple[float, float]] = {}
+        self._hovered: int | None = None
+        self._bursts: list[tuple] = []
         self.setFixedHeight(PROP_HEIGHT)
         self.hide()
 
     def set_decor(self, decor: str) -> None:
         """Show the props of *decor* (hidden when it has none)."""
-        self._kinds = GROUND.get(decor, ())
+        kinds = GROUND.get(decor, ())
+        if kinds != self._kinds:
+            self._pokes.clear()
+            self._bursts.clear()
+        self._kinds = kinds
         self.setFixedWidth(max(1, self._width()))
         self.updateGeometry()
         self.setVisible(bool(self._kinds))
@@ -303,7 +587,7 @@ class GroundProps(QtWidgets.QWidget):
     def _width(self) -> int:
         if not self._kinds:
             return 0
-        return sum(art.SIZES[k][0] for k in self._kinds) + PROP_GAP * (len(self._kinds) - 1)
+        return sum(art.SIZES[k][0] for k in self._kinds) + PROP_GAP * (len(self._kinds) - 1) + 2 * PROP_MARGIN
 
     def sizeHint(self) -> QtCore.QSize:
         return QtCore.QSize(self._width(), PROP_HEIGHT)
@@ -311,15 +595,72 @@ class GroundProps(QtWidgets.QWidget):
     def minimumSizeHint(self) -> QtCore.QSize:
         return self.sizeHint()
 
+    def prop_rects(self) -> list[tuple[str, QtCore.QRectF]]:
+        """Each prop and where it stands."""
+        out, x = [], PROP_MARGIN
+        for k in self._kinds:
+            w = art.SIZES[k][0]
+            out.append((k, QtCore.QRectF(x, 0, w, PROP_HEIGHT)))
+            x += w + PROP_GAP
+        return out
+
+    # ------------------------------------------------------------------ play
+    def swing_at(self, i: int, now: float) -> float:
+        got = self._pokes.get(i)
+        return swing_angle(now - got[0], got[1], 0.7 * SWING_DEG) if got else 0.0
+
+    def _at(self, pos: QtCore.QPointF) -> int | None:
+        return next((i for i, (_k, r) in enumerate(self.prop_rects()) if r.contains(pos)), None)
+
+    def celebrate(self, now: float) -> None:
+        """Every prop wobbles, with a little sparkle."""
+        for i, (_k, r) in enumerate(self.prop_rects()):
+            self._pokes[i] = (now + 0.1 * i, -1.0 if i % 2 else 1.0)
+            self._bursts.append(make_burst("sparkles", QtCore.QPointF(r.center().x(), r.center().y() - 2), now + 0.1 * i,
+                                           0.35))
+
+    def busy(self, now: float) -> bool:
+        """Something is still wobbling or sparkling."""
+        return any(self.swing_at(i, now) for i in self._pokes) or any(now - b[2] < EFFECT_S for b in self._bursts)
+
+    def mouseMoveEvent(self, e):
+        fx = _fx()
+        i = self._at(e.position()) if fx.reacts() else None
+        if i is not None and i != self._hovered:
+            r = self.prop_rects()[i][1]
+            self._pokes[i] = (_clock().time(), 1.0 if e.position().x() < r.center().x() else -1.0)
+            _clock().sync()
+        self._hovered = i
+        self.setCursor(Qt.PointingHandCursor if i is not None else Qt.ArrowCursor)
+        e.ignore()
+
+    def leaveEvent(self, e):
+        self._hovered = None
+        super().leaveEvent(e)
+
+    def mousePressEvent(self, e):
+        fx = _fx()
+        i = self._at(e.position()) if e.button() == Qt.LeftButton and fx.reacts() else None
+        if i is None:
+            e.ignore()
+            return
+        now = _clock().time()
+        r = self.prop_rects()[i][1]
+        self._pokes[i] = (now, 1.0 if e.position().x() < r.center().x() else -1.0)
+        fx.celebrate(self.window(), now)
+        e.accept()
+        self.update()
+
     def paintEvent(self, e):
         p = QtGui.QPainter(self)
         try:
             moving = motion.enabled()
-            t = _clock().time() if moving else 0.0
-            x = 0
-            for i, k in enumerate(self._kinds):
-                w = art.SIZES[k][0]
-                art.paint(p, k, QtCore.QRectF(x, 0, w, PROP_HEIGHT), t + 0.7 * i if moving else 0.0)
-                x += w + PROP_GAP
+            clock_now = _clock().time()
+            t = clock_now if moving else 0.0
+            for i, (k, r) in enumerate(self.prop_rects()):
+                art.paint(p, k, r, t + 0.7 * i if moving else 0.0, swing=self.swing_at(i, clock_now))
+            self._bursts = [b for b in self._bursts if clock_now - b[2] < EFFECT_S]
+            for b in self._bursts:
+                paint_burst(p, b, clock_now)
         finally:
             p.end()

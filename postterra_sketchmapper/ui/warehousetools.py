@@ -217,7 +217,7 @@ class WarehouseTools:
         self._wh_bridge = None
         self._wh_jobs: dict = {}  # job number -> done(result, error)
         self._wh_numbers = itertools.count(1)
-        self._wh_loading = None  # the key of the model file being read for placing
+        self._wh_wanted: list = []  # [(item, tool then)] waiting to go on the cursor; the newest read well wins
         self._wh_warmed = False
 
     # ------------------------------------------------------------------ background work
@@ -229,10 +229,23 @@ class WarehouseTools:
             self._wh_pool.setMaxThreadCount(THREADS)
             self._wh_bridge = _Bridge(self)
             self._wh_bridge.done.connect(self._wh_job_done)
+            app = QtWidgets.QApplication.instance()
+            if app is not None:  # quitting doesn't wait for pictures still to be drawn
+                app.aboutToQuit.connect(self._wh_stop_work)
         number = next(self._wh_numbers)
         self._wh_jobs[number] = done
         self._wh_pool.start(_Job(self._wh_bridge, number, fn), priority)
         return number
+
+    def _wh_stop_work(self):
+        """Drop the background work not started yet and wait for the rest (closing: nothing is left running)."""
+        pool = getattr(self, "_wh_pool", None)
+        if pool is not None:
+            pool.clear()
+            pool.waitForDone(10000)
+        if hasattr(self, "_wh_jobs"):
+            self._wh_jobs.clear()
+            self._wh_waiting.clear()
 
     def _wh_job_done(self, number, result, error):
         done = self._wh_jobs.pop(number, None)
@@ -259,14 +272,16 @@ class WarehouseTools:
 
         self._wh_state()
         w = self._wh_window
-        if w is None:
-            w = self._wh_window = WarehouseWindow(self, self)
+        made = w is None
+        if made:
+            w = self._wh_window = WarehouseWindow(self, self, query=query or "")
             w.set_watch_text(self._wh_folder(), self._wh_watch_setting())
             w.finished.connect(lambda *_: self._wh_closed())
         if place is not None:
             w.open_place(place)
         if query is not None:
-            w.browser.search(query)
+            if not made:  # (a new window searched for it already)
+                w.browser.search(query)
             w.su_search.setText(query)
         w.show()
         w.raise_()
@@ -426,7 +441,7 @@ class WarehouseTools:
         self._wh_state()
         if getattr(self, "is_presenting", False):
             return False
-        self._wh_loading = None  # a model file still being read is not put on the cursor any more
+        self._wh_wanted = []  # a model file still being read is not put on the cursor any more
         if item.source == "designs":
             ok = bool(self.start_design(item.ident))
             if ok:
@@ -447,7 +462,6 @@ class WarehouseTools:
             return ok
         if item.key in self._wh_models:
             parts, size = self._wh_models[item.key]
-            self._wh_loading = None
             return self.start_warehouse_placing(item, parts, size)
         self._wh_wait_for(item)
         self._wh_warm()
@@ -467,6 +481,7 @@ class WarehouseTools:
                 text = f"{item.name} could not be downloaded: no internet. Try again when you are online."
             else:
                 text = f"{item.name} could not be downloaded: {status.split(':', 1)[-1].strip()}."
+            self._wh_drop_wanted(item)
             self._wh_say(text)
             self._hint(text)
             return
@@ -502,13 +517,12 @@ class WarehouseTools:
                         "files…).")
             else:
                 text = f"{Path(path).name} can't be read: {error}"
-            if self._wh_loading is not None and self._wh_loading[0] == item.key:
-                self._wh_loading = None
             self._wh_say(text)
             if not quiet:
                 self.error(text)
             if after is not None:
                 after(False)
+            self._wh_drop_wanted(item)
             return
         parts, size, png = result
         self._wh_models[item.key] = (parts, size)
@@ -521,17 +535,34 @@ class WarehouseTools:
             self._wh_refresh_browsers()
         if after is not None:
             after(True)
-        wanted = self._wh_loading == (item.key, getattr(self, "click_mode", None))
-        if self._wh_loading is not None and self._wh_loading[0] == item.key:
-            self._wh_loading = None
-        if not wanted:  # another model was picked, or another tool taken, meanwhile: kept read, not placed
+        if not any(it.key == item.key for it, _mode in self._wh_wanted):
             self._wh_say(f"{item.name} is ready: pick it again to place it")
-            return
-        self.start_warehouse_placing(item, parts, size)
+        self._wh_place_wanted()
 
     def _wh_wait_for(self, item):
-        """*item* goes on the cursor once it is read, unless something else is picked (or another tool taken) first."""
-        self._wh_loading = (item.key, getattr(self, "click_mode", None))
+        """*item* goes on the cursor once it is read, unless something newer that reads well comes first, another
+        model is picked, or another tool is taken meanwhile."""
+        self._wh_wanted = [(it, m) for it, m in self._wh_wanted if it.key != item.key]
+        self._wh_wanted.append((item, getattr(self, "click_mode", None)))
+
+    def _wh_drop_wanted(self, item):
+        """*item* could not be read: the one waiting before it may go on the cursor instead."""
+        self._wh_wanted = [(it, m) for it, m in self._wh_wanted if it.key != item.key]
+        self._wh_place_wanted()
+
+    def _wh_place_wanted(self):
+        """Put the newest model waiting on the cursor once it has been read."""
+        if not self._wh_wanted:
+            return
+        item, mode = self._wh_wanted[-1]
+        if item.key not in self._wh_models:
+            return  # still being read (or downloaded)
+        self._wh_wanted = []
+        if mode != getattr(self, "click_mode", None):  # another tool was taken meanwhile: kept read, not placed
+            self._wh_say(f"{item.name} is ready: pick it again to place it")
+            return
+        parts, size = self._wh_models[item.key]
+        self.start_warehouse_placing(item, parts, size)
 
     def _wh_hide_window(self):
         if self._wh_window is not None and self._wh_window.isVisible():

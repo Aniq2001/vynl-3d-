@@ -433,3 +433,30 @@ def test_celebrate_does_nothing_without_motion(qapp, monkeypatch):
         assert festive.flurry_k(festive.clock().time() + 0.5) == 0.0
     finally:
         theme.set_active(ap.preset("light")); festive.retheme(win); win.close()
+
+
+def test_welcome_plays_once_per_theme_change(qapp, monkeypatch):
+    monkeypatch.setattr(festive, "reacts", lambda: True)
+    monkeypatch.setattr(festive, "_gusts", []); monkeypatch.setattr(festive, "_gust_base", 0.0)
+    win = _fake_window(qapp)
+    try:
+        theme.set_active(ap.preset("cny")); festive.retheme(win)
+        styles = [b[0] for b in win._festive_stage.bursts()]
+        assert "fireworks" in styles and "sparks" in styles  # fireworks with the dragon, the lanterns sparkle
+        win._festive_stage._bursts.clear()
+        festive.retheme(win)  # the same theme again (a layout change ...): no second welcome
+        assert win._festive_stage.bursts() == []
+        theme.set_active(ap.preset("autumn")); festive.retheme(win)
+        assert [b[0] for b in win._festive_stage.bursts()] and festive.gust_offset(1e6)[0] != 0.0
+    finally:
+        theme.set_active(ap.preset("light")); festive.retheme(win); win.close()
+
+
+def test_no_welcome_without_motion(qapp, monkeypatch):
+    monkeypatch.setattr(festive, "reacts", lambda: False)
+    win = _fake_window(qapp)
+    try:
+        theme.set_active(ap.preset("cny")); festive.retheme(win)
+        assert win._festive_stage.bursts() == []
+    finally:
+        theme.set_active(ap.preset("light")); festive.retheme(win); win.close()

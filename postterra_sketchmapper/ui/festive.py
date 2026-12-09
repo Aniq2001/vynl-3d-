@@ -44,6 +44,8 @@ SWIRL_PUSH = 26.0  # ... at most this far, partly sideways, so they swirl round 
 GUST_S, GUST_PX = 1.6, 90.0  # a gust carries everything this far sideways over this many seconds, then settles
 FLURRY_S, FLURRY_EXTRA = 2.2, 1.2  # a snow flurry: up to this much more snow, in and out again over FLURRY_S
 NEAR_EVERY = 14  # one big soft flake near you per this many flakes
+CHASE_S = 2.0  # a run of light along the Christmas string lasts this long
+SHIMMER_S = 1.6  # a gleam along the Gawai beads lasts this long
 
 _flake_cache: dict = {}
 _near_cache: dict = {}
@@ -416,6 +418,42 @@ def paint_snow_cap(p: QtGui.QPainter, rect: QtCore.QRectF, radius: float) -> Non
 
 
 # ---------------------------------------------------------------------------------------------- the clock
+def reacts() -> bool:
+    """The festive decorations answer the pointer and clicks only while animations are on (and graphics not Low);
+    otherwise clicks fall through to what lies under them, as without the decorations."""
+    from . import graphics
+
+    return bool(motion.enabled() and graphics.current().animations)
+
+
+def celebrate(win, now: float, big: bool = False) -> None:
+    """The festival's effects across the main window *win*, from clock time *now* (a click on a prop; *big*: the
+    theme coming on): every hanging item swings and bursts, the bats fly, the lights run a chase, the beads gleam, a
+    gust carries the petals or leaves, the snow comes thicker for a moment, the props wobble."""
+    if not reacts():
+        return
+    t = th.active()
+    stage = getattr(win, "_festive_stage", None)
+    if stage is not None and _alive(stage) and stage.isVisible():
+        stage.celebrate(now, big)
+    top = getattr(win, "top_bar", None)
+    if top is not None:
+        for w in top.findChildren(LightsStrip, options=Qt.FindDirectChildrenOnly):
+            if not w.isHidden():
+                w.chase(now)
+        for w in top.findChildren(BeadStrip, options=Qt.FindDirectChildrenOnly):
+            if not w.isHidden():
+                w.shimmer(now)
+    if getattr(t, "petals", False) or getattr(t, "leaves", False):
+        gust(now, 1.0)
+    if t.snow:
+        flurry(now)
+    props = getattr(win, "_festive_props", None)
+    if props is not None and _alive(props) and props.isVisible():
+        props.celebrate(now)
+    clock().sync()
+
+
 def wants_motion(t) -> bool:
     """The theme *t* has something the clock moves: snow, lights, festive decorations or the dragon."""
     return bool(any(getattr(t, n, False) for n in FALLING) or t.lights or getattr(t, "decor", "")
@@ -569,6 +607,24 @@ class LightsStrip(QtWidgets.QWidget):
         self.setAttribute(Qt.WA_TransparentForMouseEvents, True)
         self.setAttribute(Qt.WA_NoSystemBackground, True)
         self.setFixedHeight(self.HEIGHT)
+        self._chase_t0: float | None = None
+
+    def chase(self, now: float) -> None:
+        """A run of light along the string from clock time *now*, for :data:`CHASE_S`."""
+        self._chase_t0 = float(now)
+
+    def chasing(self, now: float) -> bool:
+        return self._chase_t0 is not None and 0.0 <= now - self._chase_t0 < CHASE_S
+
+    def level(self, i: int, now: float) -> float:
+        """How brightly bulb *i* shines at *now*: 0.1 .. 1 (twinkling; during a chase a bright run passes along)."""
+        k = 0.55 + 0.45 * math.sin(now * 2.2 + i * 1.7)
+        if self.chasing(now):
+            dt = now - self._chase_t0
+            fade = math.sin(math.pi * dt / CHASE_S)
+            run = math.exp(-((dt * 14.0 - i) / 1.6) ** 2)
+            k = max(k * (1.0 - 0.75 * fade), run)
+        return max(0.1, min(1.0, k))
 
     def paintEvent(self, e):
         p = QtGui.QPainter(self)
@@ -585,7 +641,7 @@ class LightsStrip(QtWidgets.QWidget):
             p.drawPath(wire)
             p.setPen(Qt.NoPen)
             for i, x in enumerate(range(BULB_STEP // 2, w, BULB_STEP)):
-                k = 0.55 + 0.45 * math.sin(t * 2.2 + i * 1.7)
+                k = self.level(i, t)
                 c = QtGui.QColor(BULBS[i % len(BULBS)])
                 glow = QtGui.QColor(c)
                 glow.setAlpha(int(70 * k))
@@ -635,6 +691,17 @@ class BeadStrip(QtWidgets.QWidget):
         self.setAttribute(Qt.WA_TransparentForMouseEvents, True)
         self.setAttribute(Qt.WA_NoSystemBackground, True)
         self.setFixedHeight(self.HEIGHT)
+        self._shimmer_t0: float | None = None
+
+    def shimmer(self, now: float) -> None:
+        """A gleam runs along the beads from clock time *now*, for :data:`SHIMMER_S` (repainted by the clock only
+        meanwhile)."""
+        self._shimmer_t0 = float(now)
+        clock().register(self)
+        clock().sync()
+
+    def shimmering(self, now: float) -> bool:
+        return self._shimmer_t0 is not None and 0.0 <= now - self._shimmer_t0 < SHIMMER_S
 
     def paintEvent(self, e):
         from . import festive_art
@@ -644,9 +711,27 @@ class BeadStrip(QtWidgets.QWidget):
         if getattr(self, "_key", None) != key:  # the beadwork is drawn once per size (and screen), then shown again
             self._key = key
             self._picture = QtGui.QPixmap.fromImage(festive_art.picture("beads", self.size(), dpr))
+        now = clock().time()
+        picture = self._picture
+        if self.shimmering(now):
+            f = (now - self._shimmer_t0) / SHIMMER_S
+            img = picture.toImage()
+            q = QtGui.QPainter(img)
+            q.setCompositionMode(QtGui.QPainter.CompositionMode_SourceAtop)  # on the beads only
+            x = f * (self.width() + 160) - 80
+            g = QtGui.QLinearGradient(x - 50, 0, x + 50, 0)
+            g.setColorAt(0.0, QtGui.QColor(255, 255, 255, 0))
+            g.setColorAt(0.5, QtGui.QColor(255, 246, 214, 170))
+            g.setColorAt(1.0, QtGui.QColor(255, 255, 255, 0))
+            q.fillRect(QtCore.QRectF(0, 0, self.width(), self.height()), QtGui.QBrush(g))
+            q.end()
+            picture = QtGui.QPixmap.fromImage(img)
+        elif self._shimmer_t0 is not None:
+            self._shimmer_t0 = None
+            clock().unregister(self)  # still again: no more repaints
         p = QtGui.QPainter(self)
         try:
-            p.drawPixmap(0, 0, self._picture)
+            p.drawPixmap(0, 0, picture)
         finally:
             p.end()
 
@@ -806,7 +891,7 @@ def retheme(win) -> None:
     props = _props(win)
     if props is not None:
         props.set_decor(decor)
-        if GROUND.get(decor) and props.moving():
+        if GROUND.get(decor):  # every prop can be set wobbling now
             c.register(props)
         else:
             c.unregister(props)

@@ -439,30 +439,58 @@ _PAINTERS = {"lantern": _lantern, "ketupat": _ketupat, "moon_star": _moon_star, 
 
 
 # ---------------------------------------------------------------------------------------------- public
-def paint(p: QtGui.QPainter, kind: str, rect: QtCore.QRectF, t: float) -> None:
+def _box(kind: str, rect: QtCore.QRectF) -> QtCore.QRectF:
+    """Where *kind*'s natural box lands fitted in *rect* (shape kept, centred across; hanging kinds at the top,
+    ground kinds on the bottom)."""
+    w0, h0 = SIZES[kind]
+    s = min(rect.width() / w0, rect.height() / h0)
+    x = rect.left() + (rect.width() - w0 * s) / 2
+    if kind in _HANGING:
+        y = rect.top()
+    elif kind in _GROUND:
+        y = rect.bottom() - h0 * s
+    else:
+        y = rect.top() + (rect.height() - h0 * s) / 2
+    return QtCore.QRectF(x, y, w0 * s, h0 * s)
+
+
+def reach(kind: str, rect: QtCore.QRectF, swing: float) -> QtCore.QRectF:
+    """All *kind* can cover fitted in *rect* while swung up to *swing* degrees (hanging kinds about the top middle,
+    ground kinds about the foot): the box turned, and *rect* itself."""
+    rect = QtCore.QRectF(rect)
+    if kind not in SIZES or not swing or kind == "beads":
+        return rect
+    box = _box(kind, rect)
+    a = math.radians(min(abs(swing), 60.0))
+    dx = max(0.0, box.height() * math.sin(a) + box.width() / 2 * (math.cos(a) - 1.0)) + 0.5
+    dy = box.width() / 2 * math.sin(a) + 0.5
+    grown = box.adjusted(-dx, 0, dx, dy) if kind not in _GROUND else box.adjusted(-dx, -dy, dx, 0)
+    return grown.united(rect)
+
+
+def paint(p: QtGui.QPainter, kind: str, rect: QtCore.QRectF, t: float, swing: float = 0.0) -> None:
     """Draw *kind* fitted inside *rect* (shape kept, centred across; hanging kinds from the top, ground kinds on the
-    bottom, beads repeated along the width) at time *t* seconds. Unknown kinds draw nothing."""
+    bottom, beads repeated along the width) at time *t* seconds, swung *swing* degrees more (hanging kinds about
+    their top middle, ground kinds wobbling about their foot; see :func:`reach`). Unknown kinds draw nothing."""
     if kind not in SIZES or rect.width() <= 0 or rect.height() <= 0:
         return
     rect = QtCore.QRectF(rect)
     p.save()
     try:
         p.setRenderHint(QtGui.QPainter.Antialiasing, True)
-        p.setClipRect(rect, QtCore.Qt.IntersectClip)
+        p.setClipRect(reach(kind, rect, swing), QtCore.Qt.IntersectClip)
         if kind == "beads":
             _beads(p, t, rect)
             return
         w0, h0 = SIZES[kind]
-        s = min(rect.width() / w0, rect.height() / h0)
-        x = rect.left() + (rect.width() - w0 * s) / 2
-        if kind in _HANGING:
-            y = rect.top()
-        elif kind in _GROUND:
-            y = rect.bottom() - h0 * s
-        else:
-            y = rect.top() + (rect.height() - h0 * s) / 2
-        p.translate(x, y)
-        p.scale(s, s)
+        box = _box(kind, rect)
+        p.translate(box.left(), box.top())
+        p.scale(box.width() / w0, box.height() / h0)
+        if swing:
+            px, py = w0 / 2.0, (h0 if kind in _GROUND else 0.0 if kind in _HANGING else h0 / 2.0)
+            p.translate(px, py)
+            p.rotate(swing)
+            p.translate(-px, -py)
         _PAINTERS[kind](p, t)
     finally:
         p.restore()

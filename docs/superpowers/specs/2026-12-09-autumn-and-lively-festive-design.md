@@ -36,6 +36,13 @@ the way of work or slowing the app.
   bigger (the row's height) and more detailed.
 - Everything stops when animations are off or graphics are Low, as now; the 3D view never renders for any of it.
 
+## Halloween ghosts (asked 12-09 during the build: "for halloween can you make ghost fade in and fade out")
+- Small white sheet ghosts float where the snow falls (bars, rails, panel cards, command bar, dialogs), never over
+  the 3D view. Each fades in, drifts slowly upward and sideways for a few seconds, fades out, and turns up somewhere
+  else a little later. Shy: one near the pointer fades away faster.
+- A `ghosts` switch like `snow`; the Halloween preset has it on; the Theme studio offers "Ghosts" as an extra.
+- (Builder's calls: how many, their size, timing, see-through-ness.)
+
 ## Approaches
 1. *Extend the festive machinery* (chosen): the same clock, paint hooks, stage and props; effects are short-lived
    records painted by the stage, props, lights and beads; the pointer and gusts are module state read per frame.

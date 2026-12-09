@@ -9,7 +9,7 @@ drawn in code (:mod:`.festive_art`, :mod:`.dragon`).
 
 They dress the UI only: snow falls behind the window frame (top bar, rails, around the cards), on the panel cards'
 glass and on dialogs, never on the 3D view, and nothing here ever makes the 3D view render. The Sakura theme's
-cherry-blossom petals (``petals``) fall the same way. One :class:`FestiveClock`
+cherry-blossom petals (``petals``) and the Autumn theme's maple leaves (``leaves``) fall the same way. One :class:`FestiveClock`
 repaints only what moves, at most 20 times a second, and only while the theme has something that moves
 (:func:`wants_motion`), animations are on and the app is in front. Cards and dialogs join it for snow and petals
 only.
@@ -31,7 +31,10 @@ FLAKE_AREA = 9000  # one flake per this many square pixels
 PETAL_AREA = 10000  # one cherry-blossom petal per this many square pixels (Sakura)
 PETAL_TONES = ("#f7b6c8", "#f9c3d3", "#f4a6bd", "#f2b8cf")
 PETAL_RIM = "#d9809d"  # a deeper pink edge, so petals show on a light backdrop as the snow's rim does
-FALLING = ("snow", "petals")  # the theme switches whose fall repaints the window frame, cards and dialogs
+LEAF_AREA = 13500  # one maple leaf per this many square pixels (Autumn)
+LEAF_TONES = ("#d9442b", "#ee7b22", "#f2b233", "#a8642a")  # red, orange, gold, brown
+LEAF_RIM = "#7a3b14"
+FALLING = ("snow", "petals", "leaves")  # the theme switches whose fall repaints the window frame, cards and dialogs
 BULBS = ("#e5484d", "#30a46c", "#ffc53d", "#4ea8ff")
 BULB_STEP = 34
 CAP_DEPTH = 7.0
@@ -145,20 +148,27 @@ def paint_petals(p: QtGui.QPainter, area: QtCore.QRect, origin: QtCore.QPoint, w
                  light: bool) -> None:
     """Draw the petals that fall inside *area* (in *p*'s coordinates), as :func:`paint_snow` draws the flakes: one
     petal fall for the whole window, *origin* being where *p*'s (0, 0) lies in it."""
+    _paint_shapes(p, area, origin, petals(window.width(), window.height(), t), _petal_shape(), PETAL_TONES,
+                  PETAL_RIM, light)
+
+
+def _paint_shapes(p, area, origin, items, shape, tone_names, rim_name, light) -> None:
+    """Draw falling *items* (x, y, size, angle, flutter, tone) as *shape* inside *area*, with a rim on light
+    backdrops."""
     ox, oy = origin.x(), origin.y()
-    left, top, right, bottom = area.left() - 6, area.top() - 6, area.right() + 6, area.bottom() + 6
-    shape = _petal_shape()
+    reach = 0.6 * max((it[2] for it in items), default=0.0) + 1.0  # the largest one's half-length, and a pixel
+    left, top, right, bottom = area.left() - reach, area.top() - reach, area.right() + reach, area.bottom() + reach
     p.save()
     p.setRenderHint(QtGui.QPainter.Antialiasing)
-    rim = QtGui.QColor(PETAL_RIM)
+    rim = QtGui.QColor(rim_name)
     rim.setAlpha(170)
     pen = QtGui.QPen(rim, 0.7)
-    pen.setCosmetic(True)  # the rim keeps its width however the petal is scaled
+    pen.setCosmetic(True)  # the rim keeps its width however the shape is scaled
     p.setPen(pen if light else Qt.NoPen)
-    tones = [QtGui.QColor(c) for c in PETAL_TONES]
+    tones = [QtGui.QColor(c) for c in tone_names]
     for c in tones:
         c.setAlpha(225)
-    for x, y, size, angle, flutter, tone in petals(window.width(), window.height(), t):
+    for x, y, size, angle, flutter, tone in items:
         x, y = x - ox, y - oy
         if not (left <= x <= right and top <= y <= bottom):
             continue
@@ -172,10 +182,60 @@ def paint_petals(p: QtGui.QPainter, area: QtCore.QRect, origin: QtCore.QPoint, w
     p.restore()
 
 
+# ---------------------------------------------------------------------------------------------- leaves (Autumn)
+_leaf_cache: dict = {}
+
+
+def leaves(width: int, height: int, t: float, density: float = 1.0) -> list[tuple]:
+    """The maple leaves over a *width* x *height* window at time *t* (seconds), as :func:`petals` gives the petals:
+    (x, y, size, angle in degrees, flutter 0.3..1, tone index into :data:`LEAF_TONES`). They tumble: they turn
+    faster than petals and flip over as they fall."""
+    key = (int(width), int(height), round(t, 4), density)
+    got = _leaf_cache.get(key)
+    if got is not None:
+        return got
+    n = int(width * height / LEAF_AREA * density)
+    rng = random.Random(20261101)
+    out = []
+    span = height + 18
+    for i in range(n):
+        x0, y0 = rng.random() * width, rng.random() * span
+        speed = 16.0 + rng.random() * 16.0
+        size = 9.0 + rng.random() * 5.0
+        amp = 12.0 + rng.random() * 18.0
+        period = 2.6 + rng.random() * 3.0
+        phase = rng.random() * math.tau
+        spin = (60.0 + rng.random() * 110.0) * (1 if rng.random() < 0.5 else -1)
+        angle0 = rng.random() * 360.0
+        tone = i % len(LEAF_TONES)
+        x = (x0 + amp * math.sin(math.tau * t / period + phase)) % max(1, width)
+        y = (y0 + speed * t) % span - 9.0
+        flutter = 0.3 + 0.7 * abs(math.cos(math.tau * t / (period * 0.55) + phase))
+        out.append((x, y, size, (angle0 + spin * t) % 360.0, flutter, tone))
+    if len(_leaf_cache) > 8:
+        _leaf_cache.clear()
+    _leaf_cache[key] = out
+    return out
+
+
+def _leaf_shape() -> QtGui.QPainterPath:
+    """A maple leaf about 2 units across round (0, 0) (drawn in :mod:`.festive_art`)."""
+    from . import festive_art
+
+    return festive_art.maple_leaf()
+
+
+def paint_leaves(p: QtGui.QPainter, area: QtCore.QRect, origin: QtCore.QPoint, window: QtCore.QSize, t: float,
+                 light: bool) -> None:
+    """Draw the leaves that fall inside *area* (in *p*'s coordinates), as :func:`paint_petals` draws the petals."""
+    _paint_shapes(p, area, origin, leaves(window.width(), window.height(), t), _leaf_shape(), LEAF_TONES, LEAF_RIM,
+                  light)
+
+
 def paint_falling(p: QtGui.QPainter, area: QtCore.QRect, origin: QtCore.QPoint, window: QtCore.QSize) -> None:
     """The snow and the petals the active theme has, falling inside *area* now (see :func:`paint_snow`)."""
     theme = th.active()
-    if not (theme.snow or getattr(theme, "petals", False)):
+    if not any(getattr(theme, n, False) for n in FALLING):
         return
     light = th.qcolor(th.palette()["backdrop"]).lightness() > 128
     now = clock().frame_time()  # the same frame for every part repainted until the next tick
@@ -183,6 +243,8 @@ def paint_falling(p: QtGui.QPainter, area: QtCore.QRect, origin: QtCore.QPoint, 
         paint_snow(p, area, origin, window, now, light)
     if getattr(theme, "petals", False):
         paint_petals(p, area, origin, window, now, light)
+    if getattr(theme, "leaves", False):
+        paint_leaves(p, area, origin, window, now, light)
 
 
 def paint_snow_cap(p: QtGui.QPainter, rect: QtCore.QRectF, radius: float) -> None:
@@ -211,7 +273,7 @@ def paint_snow_cap(p: QtGui.QPainter, rect: QtCore.QRectF, radius: float) -> Non
 # ---------------------------------------------------------------------------------------------- the clock
 def wants_motion(t) -> bool:
     """The theme *t* has something the clock moves: snow, lights, festive decorations or the dragon."""
-    return bool(t.snow or getattr(t, "petals", False) or t.lights or getattr(t, "decor", "")
+    return bool(any(getattr(t, n, False) for n in FALLING) or t.lights or getattr(t, "decor", "")
                 or getattr(t, "dragon", False))
 
 
@@ -483,7 +545,7 @@ def paint_card(card: QtWidgets.QWidget, p: QtGui.QPainter, radius: float) -> Non
 def paint_dialog(dlg: QtWidgets.QWidget, p: QtGui.QPainter, sheet: QtCore.QRectF, radius: float) -> None:
     """Snow or petals on a dialog's glass sheet and its cap (after the sheet, under the dialog's contents)."""
     t = th.active()
-    if t.snow or getattr(t, "petals", False):
+    if any(getattr(t, n, False) for n in FALLING):
         p.save()
         path = QtGui.QPainterPath()
         path.addRoundedRect(sheet, th.radius(radius), th.radius(radius))
@@ -556,7 +618,7 @@ def retheme(win) -> None:
     else:
         c.unregister(top)
     cards = [d for d in getattr(win, "_panel_docks", lambda: [])()]
-    if t.snow or getattr(t, "petals", False):
+    if any(getattr(t, n, False) for n in FALLING):
         c.register(win, lambda: frame_region(win), needs=FALLING)
         for d in cards:
             c.register(d, needs=FALLING)

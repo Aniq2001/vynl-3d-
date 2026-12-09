@@ -11,20 +11,22 @@ import math
 from PySide6 import QtCore, QtGui
 
 KINDS = ("lantern", "ketupat", "moon_star", "bat", "beads", "oranges", "red_packet", "pelita", "rice", "tajau", "jack",
-         "jack_lantern", "tree", "gifts", "blossom_branch", "sakura_tree")
+         "jack_lantern", "tree", "gifts", "blossom_branch", "sakura_tree", "maple_branch", "maple_tree")
 MOVING = frozenset({"lantern", "ketupat", "bat", "pelita", "rice", "jack", "jack_lantern", "blossom_branch",
-                    "sakura_tree"})
+                    "sakura_tree", "maple_branch", "maple_tree"})
 SIZES = {
     "lantern": (30, 52), "ketupat": (24, 40), "moon_star": (30, 22), "bat": (30, 14), "beads": (48, 6),
     "oranges": (34, 20), "red_packet": (16, 22), "pelita": (12, 22), "rice": (16, 22), "tajau": (22, 22),
     "jack": (22, 20), "jack_lantern": (40, 64), "tree": (18, 22), "gifts": (26, 14), "blossom_branch": (48, 44),
-    "sakura_tree": (24, 24),
+    "sakura_tree": (24, 24), "maple_branch": (48, 44), "maple_tree": (24, 24),
 }
-_HANGING = frozenset({"lantern", "ketupat", "jack_lantern", "blossom_branch"})
-_GROUND = frozenset({"oranges", "red_packet", "pelita", "rice", "tajau", "jack", "tree", "gifts", "sakura_tree"})
+_HANGING = frozenset({"lantern", "ketupat", "jack_lantern", "blossom_branch", "maple_branch"})
+_GROUND = frozenset({"oranges", "red_packet", "pelita", "rice", "tajau", "jack", "tree", "gifts", "sakura_tree",
+                     "maple_tree"})
 
 RED, GOLD, GREEN = "#c8102e", "#e0a526", "#3d9b3f"
 BLOSSOM, BLOSSOM_DEEP, BLOSSOM_HEART, BARK = "#f7b6c8", "#f4a6bd", "#e0607f", "#7a4a2e"
+MAPLE = ("#d9442b", "#ee7b22", "#f2b233", "#c2541f")  # red, orange, gold, rust
 P = QtCore.QPointF
 
 
@@ -356,10 +358,84 @@ def _sakura_tree(p, t):
         _blossom(p, cx, cy, 1.9, "#fbd3df")
 
 
+_maple_path: QtGui.QPainterPath | None = None
+
+
+def maple_leaf() -> QtGui.QPainterPath:
+    """A maple leaf about 2 units across round (0, 0): five pointed lobes, the top one longest, and a short stem
+    (shared with the falling leaves of :mod:`.festive`)."""
+    global _maple_path
+    if _maple_path is None:
+        lobes = ((-90.0, 1.0), (-28.0, 0.86), (38.0, 0.58), (142.0, 0.58), (208.0, 0.86))  # degrees (y down), length
+        pts = []
+        for i, (a, r) in enumerate(lobes):
+            prev = lobes[i - 1][0] if i else lobes[-1][0] - 360.0
+            pts.append(((prev + a) / 2.0, 0.22 if i == 3 else 0.38))  # the notches; the deep one at the stem
+            pts += [(a - 14.0, r * 0.66), (a - 6.0, r * 0.78), (a, r), (a + 6.0, r * 0.78), (a + 14.0, r * 0.66)]
+        path = QtGui.QPainterPath()
+        for k, (a, r) in enumerate(pts):
+            q = P(r * math.cos(math.radians(a)), r * math.sin(math.radians(a)) + 0.1)
+            if k == 0:
+                path.moveTo(q)
+            else:
+                path.lineTo(q)
+        path.closeSubpath()
+        stem = QtGui.QPainterPath()
+        stem.addRect(QtCore.QRectF(-0.05, 0.25, 0.1, 0.75))
+        _maple_path = path.united(stem)
+    return _maple_path
+
+
+def _leaf(p, cx: float, cy: float, r: float, angle: float, colour: str) -> None:
+    """A maple leaf of radius *r* at (cx, cy), turned *angle* degrees, softly shaded, with its veins."""
+    p.save()
+    p.translate(cx, cy)
+    p.rotate(angle)
+    p.scale(r, r)
+    _fill(p, maple_leaf(), _shade(-1, -1, 1, 1, colour, 112, 115))
+    vein = QtGui.QPen(QtGui.QColor(colour).darker(135), 0.09)
+    p.setPen(vein)
+    for a in (-90.0, -28.0, 208.0):
+        p.drawLine(P(0, 0.25), P(0.7 * math.cos(math.radians(a)), 0.7 * math.sin(math.radians(a)) + 0.1))
+    p.restore()
+
+
+def _maple_branch(p, t):
+    """A maple twig hanging from the top bar in autumn colours, swaying a little."""
+    _swing(p, 24, 0, 3.2 * math.sin(2 * math.pi * t / 3.6))
+    for a, b, w in (((24, 0), (23, 10), 2.4), ((23, 10), (17, 20), 2.0), ((17, 20), (12, 29), 1.6),
+                    ((23, 10), (32, 19), 1.6), ((32, 19), (36, 29), 1.3), ((17, 20), (25, 29), 1.2)):
+        _line(p, P(*a), P(*b), BARK, w)
+    for cx, cy, r, ang, c in ((12, 33, 6.2, 8, MAPLE[0]), (25, 33, 5.6, -12, MAPLE[1]), (36, 33, 6.0, 14, MAPLE[2]),
+                              (8, 24, 4.8, -40, MAPLE[1]), (31, 21, 5.0, 30, MAPLE[0]), (19, 19, 4.4, -20, MAPLE[3]),
+                              (42, 24, 4.4, 45, MAPLE[3]), (16, 40, 3.8, 160, MAPLE[2]),
+                              (4, 33, 4.0, -60, MAPLE[2]), (30, 40, 3.8, 20, MAPLE[0])):
+        _leaf(p, cx, cy, r, ang, c)
+    for cx, cy in ((28, 11), (30, 13)):  # a pair of winged seeds
+        _fill(p, _ellipse(cx, cy, 2.4, 0.9), "#c9a25a")
+
+
+def _maple_tree(p, t):
+    """A small maple tree in autumn colours, a few leaves fallen at its foot; its crown sways a little."""
+    for cx, ang, c in ((4.5, 30, MAPLE[1]), (19.5, -25, MAPLE[0]), (22, 60, MAPLE[2])):  # fallen leaves
+        _leaf(p, cx, 22.8, 1.5, ang, c)
+    _fill(p, QtGui.QPolygonF([P(10.2, 24), P(13.8, 24), P(13.0, 13), P(11.0, 13)]), _shade(10, 13, 14, 24, BARK))
+    _swing(p, 12, 22, 1.8 * math.sin(2 * math.pi * t / 3.2))
+    _line(p, P(12, 15), P(7, 10), BARK, 1.3)
+    _line(p, P(12, 14), P(17, 9), BARK, 1.3)
+    for cx, cy, r, c in ((12, 9, 6.4, MAPLE[1]), (6, 11, 4.8, MAPLE[0]), (18, 11, 4.8, MAPLE[3]),
+                         (8, 6, 4.4, MAPLE[2]), (16, 6, 4.4, MAPLE[0]), (12, 4.6, 4.2, MAPLE[2])):
+        _fill(p, _ellipse(cx, cy, r, r), _shade(cx - r, cy - r, cx + r, cy + r, c, 110, 106))
+    for cx, cy, ang, c in ((9, 8, 10, MAPLE[2]), (14.5, 4.5, -15, MAPLE[0]), (17.5, 12, 25, MAPLE[2]),
+                           (5.5, 12.5, -30, MAPLE[3]), (19.5, 7.5, 40, MAPLE[1])):  # single leaves on the crown
+        _leaf(p, cx, cy, 1.9, ang, c)
+
+
 _PAINTERS = {"lantern": _lantern, "ketupat": _ketupat, "moon_star": _moon_star, "bat": _bat, "oranges": _oranges,
              "red_packet": _red_packet, "pelita": _pelita, "rice": _rice, "tajau": _tajau, "jack": _jack,
              "jack_lantern": _jack_lantern,
-             "tree": _tree, "gifts": _gifts, "blossom_branch": _blossom_branch, "sakura_tree": _sakura_tree}
+             "tree": _tree, "gifts": _gifts, "blossom_branch": _blossom_branch, "sakura_tree": _sakura_tree,
+             "maple_branch": _maple_branch, "maple_tree": _maple_tree}
 
 
 # ---------------------------------------------------------------------------------------------- public

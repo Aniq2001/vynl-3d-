@@ -24,9 +24,10 @@ FILE_SUFFIX = ".pttheme"
 MARKER = "postterra_theme"  # every theme file carries {"postterra_theme": 1}
 GLASS_STYLES = ("liquid", "frosted", "solid")
 EVERYDAY_ORDER = ("light", "dark", "ocean", "forest", "sunset", "lavender", "graphite")
-FESTIVE_ORDER = ("cny", "raya", "gawai", "halloween", "christmas", "sakura")  # Sakura: no festival, never by date
+FESTIVE_ORDER = ("cny", "raya", "gawai", "halloween", "christmas", "sakura", "autumn")  # Sakura: April; Autumn:
+# November (seasons, not festivals; ui/festive_calendar.py)
 PRESET_ORDER = EVERYDAY_ORDER + FESTIVE_ORDER
-DECORS = ("", "cny", "raya", "gawai", "halloween", "christmas", "sakura")  # decorations (and Khubaib's outfits): "" for
+DECORS = ("", "cny", "raya", "gawai", "halloween", "christmas", "sakura", "autumn")  # decorations (and Khubaib's outfits): "" for
 # none; Khubaib has no Sakura outfit (khubaib.OUTFITS): he wears his polo
 
 
@@ -55,6 +56,7 @@ class Theme:
     font_size: float = 9.0  # 8..12 pt
     snow: bool = False
     petals: bool = False  # pink cherry-blossom petals fall where the snow does (Sakura)
+    leaves: bool = False  # red, orange and gold maple leaves fall where the snow does (Autumn)
     lights: bool = False
     snow_caps: bool = False
     star: bool = False
@@ -91,6 +93,9 @@ _PRESETS = {
     "sakura": Theme(name="Sakura", base="light", accent="#c94f7c", highlight="#f29bb8", text="#3b2530",
                     muted="#7c6070", panel="#fff7fa", backdrop="#fce8ef",
                     blobs=("#f7b6c8", "#fde4ec", "#f4a6bd", "#e6d3f2"), petals=True, decor="sakura"),
+    "autumn": Theme(name="Autumn", base="light", accent="#b8501a", highlight="#e0a030", text="#3a2414",
+                    muted="#7a5a44", panel="#fff8ef", backdrop="#fbe9d4",
+                    blobs=("#f2a65a", "#f0d08a", "#d9774a", "#c9a27e"), leaves=True, decor="autumn"),
     "ocean": Theme(name="Ocean", base="light", accent="#0e7c86", highlight="#2bb3c0", text="#12323a", muted="#557078",
                    panel="#f3fafb", backdrop="#e2f1f4", blobs=("#7fd3e0", "#8fb8ff", "#a8f0d8", "#c9e7ff")),
     "forest": Theme(name="Forest", base="dark", accent="#4a8a3a", highlight="#c9a227", text="#e6eadf", muted="#97a38c",
@@ -222,7 +227,7 @@ _HEX = re.compile(r"^#[0-9a-fA-F]{6}$")
 _RANGES = {"see_through": (0, 100, int), "blur": (0.5, 2.0, float), "roundness": (0.0, 2.0, float),
            "font_size": (8.0, 12.0, float)}
 _COLOURS = ("accent", "highlight", "text", "muted", "panel", "backdrop")
-_FLAGS = ("snow", "petals", "lights", "snow_caps", "star", "dragon")
+_FLAGS = ("snow", "petals", "leaves", "lights", "snow_caps", "star", "dragon")
 
 
 def clean_font(name: str) -> str:

@@ -47,6 +47,7 @@ PH_FILE_HOST = "dl.polyhaven.org"
 SKETCHUP_SITE = "https://3dwarehouse.sketchup.com/"
 RESOLUTION = "1k"  # Poly Haven texture size taken: 1024 px pictures are plenty in a design
 THUMB = 256  # px, the pictures fetched (tiles and the details)
+LIBRARY_AGE = 5.0  # seconds: the Model library folder (and its sub-folders) is looked at again at most this often
 LIST_AGE = 24 * 3600.0  # seconds: Poly Haven's list is fetched again at most once a day (unless Refresh)
 MAX_TRIANGLES = 1_000_000  # heavier models (some scanned trees have millions) are left out: they would slow the app
 MAX_DOWNLOAD = 150 * 1024 * 1024  # bytes: one Poly Haven model, all its files
@@ -155,12 +156,15 @@ def _num(v, default=0.0) -> float:
 
 
 def parse_polyhaven(data) -> list[Item]:
-    """The models in Poly Haven's /assets?type=models answer (a dict id -> asset). Anything odd is left out, and so
-    are models over MAX_TRIANGLES."""
-    try:
-        doc = json.loads(bytes(data).decode("utf-8"))
-    except (UnicodeDecodeError, ValueError, TypeError):
-        return []
+    """The models in Poly Haven's /assets?type=models answer (a dict id -> asset; the answer's bytes, or the dict
+    already read). Anything odd is left out, and so are models over MAX_TRIANGLES."""
+    if isinstance(data, dict):
+        doc = data
+    else:
+        try:
+            doc = json.loads(bytes(data).decode("utf-8"))
+        except (UnicodeDecodeError, ValueError, TypeError):
+            return []
     out = []
     for pid, a in (doc.items() if isinstance(doc, dict) else ()):
         if not isinstance(a, dict) or not _ID.match(str(pid)) or a.get("type", 2) != 2:
@@ -243,7 +247,17 @@ def _words(text: str) -> list[str]:
 
 def _hits(word: str, tokens) -> bool:
     stem = word[:-1] if len(word) > 3 and word.endswith("s") else word  # chairs finds chair
-    return any(t.startswith(word) or t.startswith(stem) for t in tokens)
+    return any(t.startswith(stem) for t in tokens)  # (the stem is the start of the word itself)
+
+
+def _tokens(it: Item) -> tuple:
+    """The item's words for searching (name, tags, category, description + source), split once and kept on it."""
+    tok = it.__dict__.get("_search_words")
+    if tok is None:
+        tok = (_words(it.name), [w for t in it.tags for w in _words(t)], _words(it.category),
+               _words(it.description) + _words(SOURCE_LABEL.get(it.source, "")))
+        it.__dict__["_search_words"] = tok
+    return tok
 
 
 def search(items, query: str = "", sources=None) -> list[Item]:
@@ -256,8 +270,7 @@ def search(items, query: str = "", sources=None) -> list[Item]:
         return sorted(pool, key=lambda it: (-it.popularity, it.name.casefold()))
     found = []
     for it in pool:
-        name, tags = _words(it.name), [w for t in it.tags for w in _words(t)]
-        cat, desc = _words(it.category), _words(it.description)
+        name, tags, cat, desc = _tokens(it)
         score = 0.0
         for w in words:
             if _hits(w, name):
@@ -266,7 +279,7 @@ def search(items, query: str = "", sources=None) -> list[Item]:
                 score += 4
             elif _hits(w, cat):
                 score += 2
-            elif _hits(w, desc) or _hits(w, _words(SOURCE_LABEL.get(it.source, ""))):
+            elif _hits(w, desc):
                 score += 1
             else:
                 break
@@ -485,7 +498,10 @@ class Warehouse:
         self.library = Path(library) if library else None
         self.now = now
         self._ph: list | None = None
+        self._ph_fetched = 0.0  # when the list in memory was fetched from Poly Haven
         self._busy: dict = {}  # item key -> callbacks waiting for its download
+        self._seen: dict = {}  # file -> ((modified, size), its Item): saved and brought-in models read once
+        self._library: tuple = (-1.0, [])  # (when looked at, items): the Model library folder
 
     # ------------------------------------------------------------------ Poly Haven's list
     def _ph_list_path(self) -> Path:
@@ -493,23 +509,27 @@ class Warehouse:
 
     def _ph_cached(self) -> tuple[list, float]:
         try:
-            doc = json.loads(self._ph_list_path().read_text(encoding="utf-8"))
-            return parse_polyhaven(json.dumps(doc["models"]).encode("utf-8")), float(doc["fetched"])
-        except (OSError, ValueError, KeyError, TypeError):
+            doc = json.loads(self._ph_list_path().read_bytes().decode("utf-8"))
+            return parse_polyhaven(doc["models"]), float(doc["fetched"])
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
             return [], 0.0
+
+    def _ph_load(self):
+        """The kept list into memory (read from disk once)."""
+        if self._ph is None:
+            self._ph, self._ph_fetched = self._ph_cached()
 
     def polyhaven_items(self) -> list[Item]:
         """Poly Haven's models as last fetched (none before the first fetch)."""
-        if self._ph is None:
-            self._ph = self._ph_cached()[0]
+        self._ph_load()
         return list(self._ph)
 
     def refresh_polyhaven(self, done, force: bool = False):
         """Fetch Poly Haven's list when it is over a day old (or *force*); done(items, status) with status "ok"
         (fresh), "cached" (young enough), "offline" or "failed" (the kept list, maybe empty)."""
-        items, fetched = self._ph_cached()
-        self._ph = items
-        if items and not force and self.now() - fetched < LIST_AGE:
+        self._ph_load()
+        items = self._ph
+        if items and not force and self.now() - self._ph_fetched < LIST_AGE:
             done(list(items), "cached")
             return
 
@@ -523,7 +543,7 @@ class Warehouse:
                 _write_atomic(self._ph_list_path(), json.dumps({"fetched": self.now(), "models": raw}).encode())
             except (OSError, ValueError):
                 pass  # not kept: fetched again next time
-            self._ph = fresh
+            self._ph, self._ph_fetched = fresh, self.now()
             done(list(fresh), "ok")
 
         self.api_get(PH_LIST, got)
@@ -677,27 +697,50 @@ class Warehouse:
 
     def mine(self) -> list[Item]:
         """The models the user saved (component presets), newest first."""
-        out = []
         folder = self._mine_folder()
-        files = sorted(folder.glob("*.ptpreset"), key=lambda p: -p.stat().st_mtime) if folder.is_dir() else []
-        for p in files:
+        found = self._listed(folder.glob("*.ptpreset") if folder.is_dir() else ())
+        found.sort(key=lambda r: -r[1][0])
+        return [it for it in (self._seen_item(p, stamp, self._mine_item) for p, stamp in found) if it is not None]
+
+    def _mine_item(self, p: Path) -> Item | None:
+        try:
+            with zipfile.ZipFile(p) as z:
+                meta = json.loads(z.read("preset.json").decode("utf-8"))
+        except (OSError, KeyError, ValueError, zipfile.BadZipFile):
+            return None
+        if not isinstance(meta, dict):
+            return None
+        comp = meta.get("component") if isinstance(meta.get("component"), dict) else {}
+        size = comp.get("size") if isinstance(comp.get("size"), list) else []
+        counts = comp.get("counts") if isinstance(comp.get("counts"), dict) else {}
+        return Item(key=f"mine:{p.name}", source="mine", name=str(meta.get("name") or p.stem)[:80],
+                    category=str(meta.get("category", ""))[:40],
+                    tags=[str(t) for t in meta.get("tags", []) if isinstance(t, str)][:10],
+                    author=str(meta.get("author", ""))[:40], description=str(meta.get("description", ""))[:600],
+                    path=str(p), size_m=tuple(round(_num(s), 3) for s in size[:3]),
+                    triangles=int(_num(counts.get("triangles"))))
+
+    @staticmethod
+    def _listed(paths) -> list:
+        """(path, (modified, size)) of the files among *paths* (gone ones left out)."""
+        out = []
+        for p in paths:
             try:
-                with zipfile.ZipFile(p) as z:
-                    meta = json.loads(z.read("preset.json").decode("utf-8"))
-            except (OSError, KeyError, ValueError, zipfile.BadZipFile):
+                st = p.stat()
+            except OSError:
                 continue
-            if not isinstance(meta, dict):
-                continue
-            comp = meta.get("component") if isinstance(meta.get("component"), dict) else {}
-            size = comp.get("size") if isinstance(comp.get("size"), list) else []
-            counts = comp.get("counts") if isinstance(comp.get("counts"), dict) else {}
-            out.append(Item(key=f"mine:{p.name}", source="mine", name=str(meta.get("name") or p.stem)[:80],
-                            category=str(meta.get("category", ""))[:40],
-                            tags=[str(t) for t in meta.get("tags", []) if isinstance(t, str)][:10],
-                            author=str(meta.get("author", ""))[:40], description=str(meta.get("description", ""))[:600],
-                            path=str(p), size_m=tuple(round(_num(s), 3) for s in size[:3]),
-                            triangles=int(_num(counts.get("triangles")))))
+            out.append((p, (st.st_mtime, st.st_size)))
         return out
+
+    def _seen_item(self, p: Path, stamp: tuple, make):
+        """*make*(p), kept until the file (or its note beside it) changes."""
+        key = str(p)
+        kept = self._seen.get(key)
+        if kept is not None and kept[0] == stamp:
+            return kept[1]
+        it = make(p)
+        self._seen[key] = (stamp, it)
+        return it
 
     def mine_thumb(self, item: Item) -> bytes | None:
         try:
@@ -777,24 +820,47 @@ class Warehouse:
         if not folder.is_dir():
             return []
         exts = set(WATCH_EXTS) | _model_exts()
-        found = sorted((p for p in folder.iterdir() if p.suffix.lower() in exts and p.is_file()),
-                       key=lambda p: -p.stat().st_mtime)
-        return [self._file_item(p) for p in found]
+        found = self._listed(p for p in folder.iterdir() if p.suffix.lower() in exts)
+        found.sort(key=lambda r: -r[1][0])
+        out = []
+        for p, stamp in found:
+            note = self._listed([_sidecar(p)])
+            out.append(self._seen_item(p, stamp + (note[0][1] if note else ()), self._file_item))
+        return out
 
     def library_files(self) -> list[Item]:
-        """Model files in the Model library folder (and its sub-folders)."""
-        if self.library is None or not self.library.is_dir():
+        """Model files in the Model library folder (and its sub-folders); the folder is looked at again at most every
+        LIBRARY_AGE seconds (forget() looks now)."""
+        if self.library is None:
             return []
-        exts = set(WATCH_EXTS) | _model_exts()
-        found = sorted((p for p in self.library.glob("**/*") if p.suffix.lower() in exts and p.is_file()),
-                       key=lambda p: p.stem.casefold())
-        return [Item(key=f"folder:{p.relative_to(self.library).as_posix()}", source="folder",
-                     name=p.stem.replace("_", " "), category=p.suffix[1:].upper(), path=str(p)) for p in found]
+        when, items = self._library
+        if 0 <= self.now() - when < LIBRARY_AGE:
+            return list(items)
+        items = []
+        if self.library.is_dir():
+            exts = set(WATCH_EXTS) | _model_exts()
+            found = sorted((p for p in self.library.glob("**/*") if p.suffix.lower() in exts and p.is_file()),
+                           key=lambda p: p.stem.casefold())
+            items = [Item(key=f"folder:{p.relative_to(self.library).as_posix()}", source="folder",
+                          name=p.stem.replace("_", " "), category=p.suffix[1:].upper(), path=str(p)) for p in found]
+        self._library = (self.now(), items)
+        return list(items)
+
+    def forget(self):
+        """Look at the folders again next time (Refresh, a file put in the Model library)."""
+        self._seen.clear()
+        self._library = (-1.0, [])
 
     # ------------------------------------------------------------------ everything
     def design_items(self) -> list[Item]:
         from . import designs as ds
 
+        if getattr(self, "_designs", None) is None:
+            self._designs = self._design_list(ds)
+        return list(self._designs)
+
+    @staticmethod
+    def _design_list(ds) -> list[Item]:
         return [Item(key=f"design:{d.key}", source="designs", name=d.name, category=d.category,
                      description=d.tip, tags=[d.category.casefold(), "design"]) for d in ds.DESIGNS]
 

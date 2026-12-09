@@ -62,6 +62,7 @@ from .ui.mappaint import MAP_MATERIALS, MapPaintTools
 from .ui.sketchup_extras import SketchUpExtras, parse_array
 from .ui.sketchup_tools import CLICK_TOOLS as SU_CLICK_TOOLS, SketchUpTools
 from .ui.facetools import FaceTools
+from .ui.selectmove import SelectMove
 from .ui.cuttools import CutTools
 from .ui.facadetools import FacadeTools
 from .ui.ornamenttools import OrnamentTools
@@ -420,7 +421,7 @@ class TextStickerDialog(QtWidgets.QDialog):
 # =========================================================================== main window
 class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, SketchUpTools, TrayPanels, SketchTools, CadTools, MapTools, MapLayer,
                  MapPaintTools, FaceTools, CutTools, FacadeTools, OrnamentTools, KhubaibTools, DesignTools, CommunityTools,
-                 WarehouseTools,
+                 WarehouseTools, SelectMove,
                  QtWidgets.QMainWindow):
     def paintEvent(self, e):
         """The soft colour backdrop that the glass panels let through."""
@@ -555,6 +556,7 @@ class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, 
         self._init_cad()
         self._init_sketch()
         self._init_faces()
+        self._init_select_move()  # Select: drag what is selected to move it, arrow keys nudge it (ui/selectmove.py)
         self._init_components()
         self._init_navigation()  # the wheel, middle button and SketchUp's camera keys
         self._init_map_paint()  # the Paint Bucket's map materials and Roofs from the map
@@ -4283,6 +4285,8 @@ class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, 
         self._press_pos = (x, y)
         if self.click_mode == "select" and self._begin_select_drag(x, y):
             self._abort("press")
+        elif self.click_mode == "select" and self._begin_select_move(x, y):  # on what is selected: a drag moves it
+            self._abort("press")
         elif self.click_mode == "select" and self._begin_box_select(x, y):  # SketchUp: a drag draws a selection box
             self._abort("press")
         elif self.click_mode in DRAG_TOOLS and self._begin_drag(x, y):
@@ -4831,6 +4835,7 @@ class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, 
                         "ring": ring, "edge": edge}
             else:
                 return False
+            self._offer_roof_edge(drag, hit, b, x, y)  # near a flat roof's side: a sideways drag pulls it out
             self._select_building(bid)
         else:
             ids = self._selected_building_ids()
@@ -4847,6 +4852,12 @@ class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, 
 
     def _drag_update(self, x, y):
         d = self._drag
+        if d["kind"] == "selmove":  # Select: a press on the selection, a move once the mouse goes (ui/selectmove.py)
+            return self._select_move_to(x, y)
+        if "edge_choice" in d:  # Push/Pull near a flat roof's side: sideways pulls that side out (ui/facetools.py)
+            if self._choose_roof_edge(d, x, y):
+                return
+            d = self._drag
         if d["kind"] == "box":
             return self._box_drag_to(x, y)
         if d["kind"] == "handle":
@@ -4969,6 +4980,8 @@ class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, 
         self._clear_lock_line()  # an arrow key's axis lock lasts one drag
         if d["kind"] == "box":
             return self._end_box(d)
+        if d["kind"] == "selmove":  # pressed on the selection, never moved: a click
+            return self._end_select_move(d)
         if d["kind"] == "section":
             self.statusBar().showMessage(f"Section {d['t']:.2f} m in · View → Section plane to remove or hide it")
             return

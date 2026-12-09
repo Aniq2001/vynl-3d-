@@ -402,7 +402,9 @@ class SketchUpExtras:
         """Right / Left / Up lock the red / green / blue axis (the same arrow again, or Down, lets go). True when the
         key was used."""
         mode = self.click_mode
-        if getattr(self, "is_presenting", False) or (mode not in LOCK_TOOLS and not self.command_running):
+        moving = self._drag is not None and self._drag.get("kind") == "move"  # also a drag of the selection in Select
+        if getattr(self, "is_presenting", False) or (mode not in LOCK_TOOLS and not self.command_running
+                                                     and not moving):
             return False
         axis = ARROW_AXES.get(key)
         iren = self.plotter.iren.interactor

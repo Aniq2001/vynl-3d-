@@ -12,6 +12,10 @@
 * Push/Pull on a face of a shaped building pushes that face (its neighbours at right angles stretch). The facets of a
   curved or many-sided wall (or of a band cut round it) that fold by less than the Soften angle move with it, as one
   surface with mitred corners.
+* Push/Pull pressed on a flat roof near one of its sides: dragged sideways (out from the wall or back in), that side of
+  the roof comes out over the gap to the next block, or goes back in, with the top 0.3 m of the walls under it (a
+  band drawn there first moves whole, for a thicker edge); it stops at the next block's wall when it comes near.
+  Dragged up or down, the roof goes up or down as before.
 * Move near an edge of a shaped building raises that edge (a ridge line pulled up makes a gable roof).
 * The lines of shaped buildings are drawn as SketchUp draws them: folds and drawn lines, not the soft folds.
 * Auto 3D model: the scan becomes buildings with fitted roofs, scan colours, ground and trees (automodel.py).
@@ -30,6 +34,9 @@ from ..solid import Solid, face_axes
 EDGE_PICK_PX = 8  # how near (screen pixels) the mouse must be to grab an edge with Move
 LINE_LOCK_DEG = 4.0  # a line on a face this near level or upright is made exactly so
 ROUND_WORDS = ("r", "round", "around")  # typed while a Line is under way: the line round every wall
+ROOF_EDGE_NEAR = 0.25  # Push/Pull pressed this far into a flat roof from a side (share of its narrower size) may pull it
+ROOF_EDGE_PX = 6  # the mouse moves this far (pixels) before the way it goes decides: sideways = roof edge, up = roof
+ROOF_EDGE_SNAP = 0.35  # m: a pulled-out roof edge this near the next block's wall stops there (the gap closed)
 
 
 def line_point_on_face(poly, prev, q, tol: float, step: float = 0.0, lock_deg: float = LINE_LOCK_DEG):
@@ -495,9 +502,111 @@ class FaceTools:
         a, b, at = e
         return {"kind": "edge", "ids": [hit["bid"]], "a": a, "b": b, "pos": at, "dir": np.array([0.0, 0.0, 1.0])}
 
+    # ------------------------------------------------------------------ Push/Pull a flat roof's side out over a gap
+    def _offer_roof_edge(self, drag, hit, b, x, y):
+        """gui._begin_drag (Push/Pull): pressed on a flat roof near one of its sides, the drag may pull that side out
+        instead; the way the mouse first goes decides (_choose_roof_edge)."""
+        if drag is None or hit.get("normal") is None or float(np.asarray(hit["normal"], float)[2]) < 0.99:
+            return
+        s = b.solid if b.solid is not None else Solid.from_prism(b.polygon, b.base_z, b.roof_z)
+        pos = np.asarray(hit["pos"], float)
+        f = s.face_at(pos, (0.0, 0.0, 1.0), tol=0.1)
+        found = None if f is None else s.roof_edge(f, pos, float(getattr(self, "soften_angle", 20.0)))
+        if found is None:
+            return
+        a, e_b, _walls = found
+        pa, pb = s.vertices[a], s.vertices[e_b]
+        edge = LineString([tuple(pa[:2]), tuple(pb[:2])])
+        poly = s.polygon2d(f)[0]
+        x0, y0, x1, y1 = poly.bounds
+        if edge.distance(Point(float(pos[0]), float(pos[1]))) > max(0.4, ROOF_EDGE_NEAR * min(x1 - x0, y1 - y0)):
+            return
+        e = pb[:2] - pa[:2]
+        n = np.array([e[1], -e[0], 0.0]) / max(float(np.hypot(*e)), 1e-12)  # outwards: the roof's loop turns left
+        drag["edge_choice"] = {"x": x, "y": y, "pos": pos, "n": n, "bid": b.id}
+
+    def _choose_roof_edge(self, d, x, y) -> bool:
+        """gui._drag_update while the way is not decided: True keeps waiting (the mouse has hardly moved). Then a
+        sideways move turns the drag into the roof edge's (self._drag changes); an up or down one leaves it as it was."""
+        c = d["edge_choice"]
+        if abs(x - c["x"]) + abs(y - c["y"]) < ROOF_EDGE_PX:
+            return True
+        del d["edge_choice"]
+        if self._sideways(c, x, y):
+            self._drag = self._roof_edge_drag(d, c)
+            self._hint("Roof edge: drag it out over the gap (it stops at the next block) or back in, then type a "
+                       "distance to make it exact")
+        return False
+
+    def _sideways(self, c, x, y) -> bool:
+        """Did the mouse go out along the roof side's normal (rather than up or down) on the screen?"""
+        ren = self._renderer_at(c["x"], c["y"]) if hasattr(self, "_renderer_at") else self.plotter.renderer
+        ren = ren or self.plotter.renderer
+
+        def at(p):
+            ren.SetWorldPoint(*np.asarray(p, float), 1.0)
+            ren.WorldToDisplay()
+            return np.array(ren.GetDisplayPoint()[:2], float)
+
+        p = c["pos"]
+        o = at(p)
+        sz, sn = at(p + np.array([0.0, 0.0, 1.0])) - o, at(p + c["n"]) - o  # pixels a metre up / out
+        lz, ln = float(np.linalg.norm(sz)), float(np.linalg.norm(sn))
+        m = np.array([x - c["x"], y - c["y"]], float)
+        if ln < 0.2 * lz:  # looking straight at that side: out hardly shows
+            return False
+        if lz < 0.2 * ln:  # looking down on the roof: up hardly shows
+            return True
+        det = sz[0] * sn[1] - sz[1] * sn[0]
+        if abs(det) < 1e-6 * lz * ln:
+            return abs(float(m @ sn)) / ln > 1.2 * abs(float(m @ sz)) / lz
+        up = (m[0] * sn[1] - m[1] * sn[0]) / det  # m = up * sz + out * sn
+        out = (sz[0] * m[1] - sz[1] * m[0]) / det
+        return abs(out) * ln > 1.2 * abs(up) * lz
+
+    def _roof_edge_drag(self, d, c) -> dict:
+        bid = c["bid"]
+        return {"kind": "face", "roofedge": True, "ids": [bid], "pos": c["pos"], "normal": np.array([0.0, 0.0, 1.0]),
+                "dir": c["n"], "soft": float(getattr(self, "soften_angle", 20.0)), "run": 1, "base": d["base"],
+                "gaps": self.project.roof_edge_gaps(bid, c["pos"], base=d["base"])}
+
+    def _block_name(self, bid) -> str:
+        b = self.project.building(bid)
+        return (getattr(b, "name", None) or f"building #{bid}") if b is not None else f"building #{bid}"
+
+    @staticmethod
+    def _roof_edge_moved(t, exactly="") -> str:
+        return f"Roof edge {'pulled out' if t >= 0 else 'pushed in'} {exactly}{abs(t):.2f} m"
+
+    def _roof_edge_update(self, d, t) -> str:
+        from ..outlines import solid_mesh
+        from ..project import _solid_of
+
+        note = ""
+        if d.get("gaps"):
+            gap, other = d["gaps"][0]
+            if abs(t - gap) <= max(ROOF_EDGE_SNAP, 0.05 * gap):
+                t, note = gap, f" · meets {self._block_name(other)}: the gap is closed"
+            elif 0 < t < gap:
+                note = f" · {gap - t:.2f} m more to {self._block_name(other)}"
+            elif t > gap:
+                note = f" · {t - gap:.2f} m into {self._block_name(other)}"
+        bid = d["ids"][0]
+        s0 = _solid_of(d["base"]["buildings"][bid])
+        s = self.project.roof_edge_pulled(s0, d["pos"], t, soft=d.get("soft"))
+        if s.zones is None and s0.zones:
+            s = s.with_zones(s0.zones)
+        d["t"] = t
+        if t:
+            d["sign"] = 1.0 if t > 0 else -1.0  # a typed distance goes the way it was dragged
+        self._live_show(bid, *solid_mesh(s), solid=s)
+        return self._roof_edge_moved(t) + note + " · type a distance to make it exact"
+
     def _face_drag_update(self, d, o, ray, snap):
         prj = self.project
         t = snap(line_ray_param(d["pos"], d["dir"], o, ray))
+        if d.get("roofedge"):
+            return self._roof_edge_update(d, t)
         if d["kind"] == "face":  # only drawn while the mouse moves (one building); _face_drag_commit makes it
             from ..outlines import solid_mesh
             from ..project import _solid_of
@@ -522,6 +631,10 @@ class FaceTools:
         if not t:
             return
         try:
+            if d.get("roofedge"):
+                self.project.pull_roof_edge(d["ids"][0], d["pos"], t, checkpoint=False, base=d["base"],
+                                            soft=d.get("soft"))
+                return
             self.project.push_pull_face(d["ids"][0], d["pos"], d["normal"], t, checkpoint=False, base=d["base"],
                                         soft=d.get("soft"))
         except ValueError as e:
@@ -529,6 +642,12 @@ class FaceTools:
             self.statusBar().showMessage(str(e))
 
     def _face_drag_typed(self, d, value):
+        if d.get("roofedge"):
+            value *= d.get("sign", 1.0)  # along the drag: a side dragged in goes in, minus turns it
+            self.project.pull_roof_edge(d["ids"][0], d["pos"], value, checkpoint=False, base=d["base"],
+                                        soft=d.get("soft"))
+            d["t"] = value
+            return self._roof_edge_moved(value, "exactly ")
         if d["kind"] == "face":
             value *= d.get("sign", 1.0)  # as SketchUp: along the drag (a face dragged in goes in), minus turns it
             self.project.push_pull_face(d["ids"][0], d["pos"], d["normal"], value, checkpoint=False, base=d["base"],

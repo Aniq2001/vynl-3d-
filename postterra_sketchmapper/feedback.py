@@ -390,7 +390,8 @@ class Sender:
             else:
                 answered("queued", ODD.format(status=status), "odd")
 
-        self.fetcher.post(self.url, report_body(report), "application/json", done, follow_redirects=True)
+        self.fetcher.post(self.url, report_body(report), "application/json; charset=utf-8", done,
+                          follow_redirects=True)
 
     def send(self, report: Report, done) -> None:
         """Send *report* now if it can go: done(state, sentence), state "sent", "queued" (offline or refused: it

@@ -77,13 +77,16 @@ In Google Drive, right-click the **PostTerra feedback** folder › **Share**, an
 - **Viewer**: can only read. Opening a report does not change it for anyone else.
 
 Send them the dashboard address. They approve once on their first visit (they see your e-mail address on Google's
-approval screen; users of the app never do).
+approval screen; users of the app never do). Google's screen asks them to let "PostTerra feedback" see, edit, create
+and delete their Google Drive files and connect to outside services. That is how Google words what the script's code
+may do. The dashboard runs it with their own rights while they use it, and it only reads and changes the **PostTerra
+feedback** folder.
 
 ## 6. Check it works
 
 Once Claude has put the receiving address in the app, send a short test report from SketchMapper (Help › Send
-feedback…) with the picture ticked. Within a few seconds the window should say **Sent**, and the report should be on
-the dashboard (click ↻) with its picture.
+feedback…) with the picture ticked. Type a message like `Café ☕ =1+1`. Within a few seconds the window should say
+**Sent**, and the report should be on the dashboard (click ↻) with its picture and the message exactly as typed.
 
 If the app says the page "did not answer as expected", check step 3: **Execute as: Me** and **Who has access:
 Anyone**. If it says the page is "busy", the daily limit was reached (see below).
@@ -112,7 +115,11 @@ Google lets only a file's owner put it in the bin.
 - The app sends at most 10 reports an hour from one PC.
 - The dashboard takes at most **500 reports a day** in all. Past that the app keeps reports and sends them later, so
   a flood of junk cannot fill your Drive.
+- It keeps at most **50 MB of pictures a day** in all. Past that, reports are still kept but without their picture,
+  and the report's note says so.
 - Each report: message up to 4,000 characters, a picture up to 1.5 MB.
+- **setup**, **moveTo**, **undoMove** and **bringOver** run only for you, the script's owner, from the script editor.
+  Nobody else can run them, through either address.
 
 ## After a change to the script
 
@@ -130,15 +137,18 @@ update).
 2. **Old account:** open the old script. At the top of **Code.gs** fill in
    `var MOVE_TO_RECEIVER = "<the new receiving address>";` and
    `var MOVE_TO_DASHBOARD = "<the new dashboard address>";`, save, pick **moveTo** in the function list and **Run**.
-   The log says "Moved: reports sent here now go on to …". From now on the old receiving address passes each report
-   on to the new one. If that fails, the app keeps the report and tries again later. The old dashboard shows "This
-   dashboard has moved" with a link to the new one. (**undoMove** stops passing reports on.)
+   The log says "Moved: reports sent here now go on to …". (moveTo first checks that the new address answers as a
+   receiving address; if the log says it did not, check that you copied the new account's **Receiving** address, not
+   its Dashboard one.) From now on the old receiving address passes each report on to the new one. If that fails, the
+   app keeps the report and tries again later. The old dashboard shows "This dashboard has moved" with a link to the
+   new one. (**undoMove** stops passing reports on.)
 3. **Old account:** share the old **PostTerra feedback** folder with the new account (Viewer is enough).
 4. **New account:** open the old **PostTerra feedback reports** Sheet (from "Shared with me" in Drive) and copy its
    address from the browser. Open the new script, and at the top of **Code.gs** fill in
    `var BRING_OVER_FROM = "<that address>";`, save, pick **bringOver** and **Run**. It copies the old reports with
    their marks, notes and pictures, and skips any already there, so running it twice is safe. The log says how many
-   it brought over.
+   it brought over. With very many reports it may stop at Google's 6-minute limit and say "Not finished": run
+   **bringOver** again until it is done.
 5. Give Claude the new receiving address for the next version of the app.
 
 Keep the old account's script until nearly everyone has the new version; it costs nothing. If it is deleted earlier,

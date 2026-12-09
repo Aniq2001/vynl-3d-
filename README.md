@@ -581,7 +581,7 @@ cancels, and every placement is one undo step.
 | Kind | Designs | Click |
 |---|---|---|
 | **Buildings** | house (gable roof), two-storey house, bungalow, modern villa, terrace houses, shophouse, apartment block, office tower, warehouse, factory (saw-tooth roof), kiosk | the ground: the middle of its front wall (*Turn* sets its way) |
-| **Stairs** | straight (with handrails), L-shaped, U-shaped, spiral, entrance steps, wheelchair ramp | the ground or a floor (*Turn* sets its way) |
+| **Stairs** | straight (with handrails), L-shaped, U-shaped, spiral, entrance steps, wheelchair ramp, open stairs (treads on stringers), ladder | the ground or a floor (*Turn* sets its way) |
 | **Escalators** | escalator, escalator pair (up and down), travelator | the ground or a floor |
 | **Lifts** | glass lift, lift core (landing doors on every floor) | the ground or a floor |
 | **Pillars** | round, square, octagonal, classical column, colonnade, arcade (round arches on piers), pinnacle, spire, flying buttress | the ground or a floor |
@@ -629,6 +629,7 @@ cancels, and every placement is one undo step.
   again at once when a size, the Scale or Real textures changes. Drag it to turn it round, the wheel zooms, a
   double-click gives the front view back; its × (or closing the panel) closes it. The sizes set for a design still
   count while you look at another kind, and a size field takes the mouse wheel only once you click it.
+* **Stair and ladder sizes**: stairs and ladders have Step width, Climb, Steps (Rungs), Riser (Rung spacing), Tread depth, Overall width (with the side walls or stringers), and handrail height and rail size. The sizes stay in step with each other: typing a climb and a riser gives the number of steps (3 m with a 180 mm riser = 17 steps), and the riser shown is always the climb over whole steps. A spiral's diameter, its width, its turn and its tread on the walk line follow each other too. A line under the sizes gives the steps, the pitch, the 2 × riser + tread rule (comfortable, or too long or short a stride) and the footprint. Select a placed copy and **Entity Info** shows **Sizes**: change them and press **Apply sizes** (or Enter) to rebuild it at the new sizes in one undo step, its paint and textures kept. **All N copies** changes every copy; otherwise only this copy gets its own component. A scaled copy shows the sizes as drawn.
 
 ### Real textures and painting a part
 

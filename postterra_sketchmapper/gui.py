@@ -2252,10 +2252,13 @@ class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, 
     def open_dropped(self, path) -> None:
         """A file dropped on PostTerra's icon or window, or handed over by a second start: a small 3D model (a 3D
         Warehouse download) goes on the mouse in the open design and is kept under Downloaded; anything else opens
-        as before (warehouse.goes_on_mouse decides)."""
+        as before (warehouse.goes_on_mouse decides). A project or a scan starts a new design: work that isn't saved
+        gets the closing question first."""
         if wh.goes_on_mouse(path):
+            if self.is_presenting:  # placing waits for Design (warehousetools.start_warehouse_placing)
+                self.leave_present()
             self.bring_in_warehouse_file(path)
-        else:
+        elif Path(path).suffix.lower() not in (*PROJECT_EXTS, *SCAN_EXTS) or self._may_close(Path(path).name):
             self.open_data(str(path))
 
     def come_forward(self) -> None:
@@ -5418,30 +5421,34 @@ class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, 
             return False
         return self._place_sticker(*hit)
 
-    def _may_close(self) -> bool:
-        """False keeps the window open. Work that isn't saved gets a question first: save it, close without saving,
-        or cancel. "Save first" closes only once the project really was saved (not when the Save as window was
-        closed, saving failed, or it was saved as another kind of file)."""
+    def _may_close(self, opening: str = "") -> bool:
+        """False keeps the window open (with *opening*, a file about to replace the design: keeps the design and
+        doesn't open it). Work that isn't saved gets a question first: save it, close without saving, or cancel.
+        "Save first" closes only once the project really was saved (not when the Save as window was closed, saving
+        failed, or it was saved as another kind of file)."""
         if self.synchronous or not self.project.has_unsaved_changes:  # the self-test: nobody to answer
             return True
-        answer = self._ask_before_close()
+        answer = self._ask_before_close(opening)
         if answer == "save":
             self.save_project()
             return not self.project.has_unsaved_changes
         return answer == "close"
 
-    def _ask_before_close(self) -> str:
-        """The question before closing with unsaved work: "save", "close" or "cancel"."""
+    def _ask_before_close(self, opening: str = "") -> str:
+        """The question before closing with unsaved work (or before *opening*, a file that replaces the design):
+        "save", "close" (go on without saving) or "cancel"."""
         label = getattr(getattr(self, "top_bar", None), "file_label", None)
         shown = Path(label.toolTip()) if label is not None and label.toolTip() else None
         name = shown.name if shown is not None and shown.suffix else "this project"  # not "No file open"
         box = QtWidgets.QMessageBox(self)
         box.setIcon(QtWidgets.QMessageBox.Warning)
-        box.setWindowTitle("Close PostTerra SketchMapper?")
+        box.setWindowTitle(f"Open {opening}?" if opening else "Close PostTerra SketchMapper?")
         box.setText(f"You're still working on {name}: some changes aren't saved yet.")
-        box.setInformativeText("Do you want to save the project before closing?")
+        box.setInformativeText(f"Do you want to save the project before opening {opening}?" if opening
+                               else "Do you want to save the project before closing?")
         save = box.addButton("Save first…", QtWidgets.QMessageBox.AcceptRole)
-        close = box.addButton("Close without saving", QtWidgets.QMessageBox.DestructiveRole)
+        close = box.addButton("Open without saving" if opening else "Close without saving",
+                              QtWidgets.QMessageBox.DestructiveRole)
         cancel = box.addButton("Cancel", QtWidgets.QMessageBox.RejectRole)
         box.setDefaultButton(save)
         box.setEscapeButton(cancel)
@@ -5621,12 +5628,21 @@ def selftest(screenshot: str) -> int:
     sample = demo_data.write_demo_obj(tmp / "sample.obj")
     from PySide6.QtTest import QTest
 
-    # dropping a 3D model imports it: the 3D view must not swallow the drop with its own mesh reader
+    # dropping a 3D model puts it on the mouse in the design, as a 3D Warehouse download (open_dropped): the 3D view
+    # must not swallow the drop with its own mesh reader
     assert not win.plotter.interactor.acceptDrops(), "the 3D view would grab dropped files"
     mime = QtCore.QMimeData()
     mime.setUrls([QtCore.QUrl.fromLocalFile(str(sample))])
     win.dropEvent(QtGui.QDropEvent(QtCore.QPointF(10, 10), Qt.CopyAction, mime, Qt.LeftButton, Qt.NoModifier))
+    end = time.monotonic() + 30
+    while win.click_mode != "warehouse" and time.monotonic() < end:  # read on a helper thread
+        win._wh_pool.waitForDone(100)
+        app.processEvents()
+    assert win.click_mode == "warehouse" and win._wh_place[0].name == "sample", "the dropped model is not on the mouse"
+    win.set_mode("select")  # placed nowhere: Import 3D model brings it in as a model of its own below
     prj = win.project
+    assert not prj.models and not prj.groups, "the dropped model was placed without a click"
+    win.import_model_dialog(str(sample))
     assert len(prj.models) == 1 and prj.models[0].name == "sample", prj.models
     mid = prj.models[0].id
     assert win.selected_models == {mid} and win.model_box.isVisibleTo(win), "the imported model is not selected"
@@ -5636,7 +5652,7 @@ def selftest(screenshot: str) -> int:
     assert win.recent_list.count() >= 1 and win.recent_list.item(0).toolTip() == str(sample)
     win._refresh_scene_tree()
     assert any(win._tree_key(it) == ("model", mid) for it in win._tree_items()), "the model is not in the Scene"
-    print("import: a dropped OBJ became a selected model in the scene")
+    print("import: a dropped OBJ went on the mouse; Import 3D model made it a selected model in the scene")
 
     # typed commands, AutoCAD style: with the model already selected they ask for points straight away
     def low(i=mid):

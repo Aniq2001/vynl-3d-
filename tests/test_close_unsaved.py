@@ -50,7 +50,7 @@ def _host(tmp_path, unsaved: bool, answer: str | None = None, saves: bool = True
     prj = _drawn() if unsaved else Project()
     host = SimpleNamespace(project=prj, synchronous=False, asked=0)
 
-    def ask():
+    def ask(opening=""):  # opening: the file a drop would open over the design
         host.asked += 1
         return answer
 

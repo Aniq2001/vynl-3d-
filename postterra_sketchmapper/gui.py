@@ -2387,6 +2387,12 @@ class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, 
             self.plotter.render()
 
     def render_model(self):
+        # every piece is put in the view first and the view drawn once at the end: each add_mesh drew a whole frame
+        # (and the glass read it back), so a big design's redraw (hide, undo, face style…) took seconds
+        with one_redraw(self):
+            self._render_model_now()
+
+    def _render_model_now(self):
         self.lod.forget("model_")
         for a in self.model_actors:
             self.plotter.remove_actor(a, render=False)

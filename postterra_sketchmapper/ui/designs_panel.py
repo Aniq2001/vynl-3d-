@@ -108,15 +108,32 @@ def _scene(key: str):
     return np.vstack(tris), np.vstack(cols)
 
 
+def _canvas(size: int, dpr: float) -> QtGui.QImage:
+    """A clear picture to draw a tile on. A QImage, not a QPixmap, so the drawing can be made on any thread (the
+    3D Warehouse draws its tiles off the window's thread)."""
+    img = QtGui.QImage(int(size * dpr), int(size * dpr), QtGui.QImage.Format_ARGB32_Premultiplied)
+    img.setDevicePixelRatio(dpr)
+    img.fill(Qt.transparent)
+    return img
+
+
+def _pixmap_of(img: QtGui.QImage, dpr: float) -> QtGui.QPixmap:
+    pm = QtGui.QPixmap.fromImage(img)
+    pm.setDevicePixelRatio(dpr)
+    return pm
+
+
 @lru_cache(maxsize=None)
 def _material_pixmap(key: str, size: int, dpr: float) -> QtGui.QPixmap:
+    return _pixmap_of(_material_image(key, size, dpr), dpr)
+
+
+def _material_image(key: str, size: int, dpr: float) -> QtGui.QImage:
     img, tw, th = ds.wall_material(key)
     reps = max(1, round(2.0 / max(tw, th)))  # about 2 m of wall
     tiled = np.ascontiguousarray(np.tile(img, (reps, reps, 1)))
     q = QtGui.QImage(tiled.data, tiled.shape[1], tiled.shape[0], tiled.shape[1] * 3, QtGui.QImage.Format_RGB888)
-    pm = QtGui.QPixmap(int(size * dpr), int(size * dpr))
-    pm.setDevicePixelRatio(dpr)
-    pm.fill(Qt.transparent)
+    pm = _canvas(size, dpr)
     p = QtGui.QPainter(pm)
     p.setRenderHint(QtGui.QPainter.Antialiasing)
     p.setRenderHint(QtGui.QPainter.SmoothPixmapTransform)
@@ -184,33 +201,45 @@ def _tile_files(key: str, size: int, dpr: float) -> list:
 def design_pixmap(key: str, size: int = ICON, dpr: float = 2.0) -> QtGui.QPixmap:
     """A small drawing of the design: its model seen from the front left and a little above, shaded flat, with
     the far faces drawn first. Wall designs show a piece of their texture. Kept on disk once drawn."""
+    return _pixmap_of(design_image(key, size, dpr), dpr)
+
+
+def design_image(key: str, size: int = ICON, dpr: float = 2.0) -> QtGui.QImage:
+    """design_pixmap's drawing as a QImage: safe on any thread (kept on disk once drawn)."""
     files = _tile_files(key, size, dpr)
     for path in files:
         if path.is_file():
-            pm = QtGui.QPixmap(str(path))
-            if not pm.isNull() and pm.width() == int(size * dpr):
-                pm.setDevicePixelRatio(dpr)
-                return pm
-    pm = _draw_design(key, size, dpr)
+            img = QtGui.QImage(str(path))
+            if not img.isNull() and img.width() == int(size * dpr):
+                img.setDevicePixelRatio(dpr)
+                return img
+    img = _draw_design(key, size, dpr)
     try:
         files[-1].parent.mkdir(parents=True, exist_ok=True)
-        pm.save(str(files[-1]), "PNG")
+        part = files[-1].with_name(f"{files[-1].stem}-{id(img):x}.part.png")  # two threads may draw the same tile
+        img.save(str(part), "PNG")
+        part.replace(files[-1])
     except Exception:  # a read-only or full disk: it is simply drawn again next time
         pass
-    return pm
+    return img
 
 
-def _draw_design(key: str, size: int, dpr: float) -> QtGui.QPixmap:
+def _draw_design(key: str, size: int, dpr: float) -> QtGui.QImage:
     if ds.design(key).place == "material":
-        return _material_pixmap(key, size, dpr)
+        return _material_image(key, size, dpr)
     tris, cols = _scene(key)
     place = ds.design(key).place
-    return mesh_pixmap(tris, cols, size, dpr, -22.0 if place == "wall" else -36.0 if place == "site" else -32.0)
+    return mesh_image(tris, cols, size, dpr, -22.0 if place == "wall" else -36.0 if place == "site" else -32.0)
 
 
 def mesh_pixmap(tris, colours, size: int, dpr: float = 2.0, az_deg: float = -32.0) -> QtGui.QPixmap:
     """A drawing of triangles *tris* (n, 3, 3) in *colours* (n, 3) seen from the front left (*az_deg*) and a little
     above, shaded flat, far faces first (the Designs tiles, and the picture of a shared component)."""
+    return _pixmap_of(mesh_image(tris, colours, size, dpr, az_deg), dpr)
+
+
+def mesh_image(tris, colours, size: int, dpr: float = 2.0, az_deg: float = -32.0) -> QtGui.QImage:
+    """mesh_pixmap's drawing as a QImage: safe on any thread."""
     tris, cols = _finer(np.asarray(tris, float), np.asarray(colours, float))
     az, el = math.radians(az_deg), math.radians(20)
     view = np.array([math.sin(az) * math.cos(el), math.cos(az) * math.cos(el), -math.sin(el)])  # looking along
@@ -221,9 +250,7 @@ def mesh_pixmap(tris, colours, size: int, dpr: float = 2.0, az_deg: float = -32.
     length = np.linalg.norm(n, axis=1)
     keep = (length > 1e-12) & ((n @ view) < 0)  # faces turned towards the eye
     tris, cols, n = tris[keep], cols[keep], n[keep] / length[keep, None]
-    pm = QtGui.QPixmap(int(size * dpr), int(size * dpr))
-    pm.setDevicePixelRatio(dpr)
-    pm.fill(Qt.transparent)
+    pm = _canvas(size, dpr)
     if not len(tris):
         return pm
     light = np.array([-0.45, -0.7, 0.55])

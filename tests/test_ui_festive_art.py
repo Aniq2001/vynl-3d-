@@ -74,3 +74,21 @@ def test_autumn_is_warm(qapp):
         px = px[px[:, 3] > 200]
         warm = np.mean([r > 150 and r > b + 60 for r, g, b, _a in px])
         assert warm > 0.45, (kind, warm)  # mostly autumn leaves; the rest is the branch or trunk
+
+
+def test_swing_tilts_a_hanging_item(qapp):
+    def drawn(swing):
+        img = QtGui.QImage(200, 200, QtGui.QImage.Format_ARGB32_Premultiplied)
+        img.fill(0)
+        p = QtGui.QPainter(img)
+        try:
+            art.paint(p, "lantern", QtCore.QRectF(70, 20, 60, 104), 0.0, swing=swing)
+        finally:
+            p.end()
+        return _rgba(img)
+    still, tilted = drawn(0.0), drawn(12.0)
+    assert (still != tilted).any()
+    reach = art.reach("lantern", QtCore.QRectF(70, 20, 60, 104), 12.0)
+    ys, xs = np.nonzero(tilted[:, :, 3] > 0)
+    assert reach.contains(QtCore.QRectF(xs.min(), ys.min(), xs.max() - xs.min(), ys.max() - ys.min()))
+    assert reach.width() > 60  # the swing needs room beside the item

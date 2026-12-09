@@ -7,9 +7,15 @@
   component preset and goes the community preset's way (ui/communitytools.py); a design goes the Designs way.
 * Save to My warehouse… (the selection, kept as a component preset), Bring in a file…, and SketchUp's 3D
   Warehouse: a search opened in the user's browser (or inside the window) while the Downloads folder is watched,
-  so a model downloaded there comes in by itself, onto the cursor."""
+  so a model downloaded there comes in by itself, onto the cursor.
+
+Speed (12-09, "when i open it laggy"): nothing slow runs on the window's thread. Pictures are read, decoded, scaled
+to the tile and (for designs) drawn on two background threads, the newest search first; model files are read there
+too, and the 3D file reader (trimesh, 5-12 s to load the first time) is loaded there as soon as the warehouse
+opens. The window only puts finished pictures on tiles."""
 from __future__ import annotations
 
+import itertools
 import time
 from pathlib import Path
 
@@ -24,18 +30,23 @@ from . import store
 
 WATCH_MINUTES = 30  # after "Search in my browser", the Downloads folder is watched this long
 WATCH_KEY = "warehouse/watch_downloads"  # settings: watch while the window is open (the window's tick box)
-THUMB_TRIANGLES = 30000
+THUMB_TRIANGLES = 6000  # the biggest triangles drawn on a model file's tile picture
 KEPT_MODELS = 4  # model files kept read in memory (placing one again needs no reading)
+TILE = 104  # px: the tile pictures (the tray's smaller tiles use them too)
+BIG = 240  # px: the picture in the window's details
+THREADS = 2  # background threads for pictures and model files
+LOAD_FIRST = 1 << 30  # thread-pool priorities: a model file the user is waiting for, then the warm-up, then pictures
+WARM = 1 << 29
 FILE_FILTER = "3D models (*.skp *.dae *.kmz *.glb *.zip *.obj *.stl *.ply *.3mf *.off)"
 
 
-def _pixmap(data) -> QtGui.QPixmap | None:
-    """A picture from PNG / JPG / WebP bytes (Pillow reads what Qt can't)."""
+def _image(data) -> QtGui.QImage | None:
+    """A picture from PNG / JPG / WebP bytes (Pillow reads what Qt can't). Safe on any thread."""
     if not data:
         return None
-    pm = QtGui.QPixmap()
-    if pm.loadFromData(bytes(data)):
-        return pm
+    img = QtGui.QImage.fromData(bytes(data))
+    if not img.isNull():
+        return img
     try:
         import io
 
@@ -44,9 +55,63 @@ def _pixmap(data) -> QtGui.QPixmap | None:
         with Image.open(io.BytesIO(bytes(data))) as im:
             rgba = np.ascontiguousarray(np.asarray(im.convert("RGBA")))
         h, w = rgba.shape[:2]
-        return QtGui.QPixmap.fromImage(QtGui.QImage(rgba.data, w, h, w * 4, QtGui.QImage.Format_RGBA8888).copy())
+        return QtGui.QImage(rgba.data, w, h, w * 4, QtGui.QImage.Format_RGBA8888).copy()
     except Exception:  # noqa: BLE001 - not a picture
         return None
+
+
+def _fit(img, side: int, dpr: float) -> QtGui.QImage | None:
+    """*img* made no bigger than a *side* px square on a screen of *dpr* (scaled once, not at every paint)."""
+    if img is None or img.isNull():
+        return None
+    px = max(1, int(round(side * dpr)))
+    if img.width() > px or img.height() > px:
+        img = img.scaled(px, px, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+    img.setDevicePixelRatio(dpr)
+    return img
+
+
+def _pixmap(data) -> QtGui.QPixmap | None:
+    """A picture from PNG / JPG / WebP bytes, for the window's thread."""
+    img = _image(data)
+    return None if img is None else QtGui.QPixmap.fromImage(img)
+
+
+def _png_bytes(img: QtGui.QImage) -> bytes:
+    buf = QtCore.QBuffer()
+    buf.open(QtCore.QIODevice.WriteOnly)
+    img.save(buf, "PNG")
+    return bytes(buf.data())
+
+
+def _warm_imports():
+    """Load the 3D file reader ahead (its first load takes seconds), on a background thread."""
+    import trimesh  # noqa: F401
+
+    from .. import loaders  # noqa: F401
+
+
+class _Bridge(QtCore.QObject):
+    """Brings a background job's result back to the window's thread."""
+
+    done = QtCore.Signal(int, object, object)  # job number, result, error
+
+
+class _Job(QtCore.QRunnable):
+    def __init__(self, bridge, number, fn):
+        super().__init__()
+        self.bridge, self.number, self.fn = bridge, number, fn
+        self.setAutoDelete(True)
+
+    def run(self):
+        try:
+            result, error = self.fn(), None
+        except BaseException as e:  # noqa: BLE001 - handed back to the window's thread
+            result, error = None, e
+        try:
+            self.bridge.done.emit(self.number, result, error)
+        except RuntimeError:  # the window is gone
+            pass
 
 
 def _rgb(colour, image):
@@ -62,7 +127,15 @@ def _rgb(colour, image):
 
 def parts_pixmap(parts, side: int, dpr: float = 2.0) -> QtGui.QPixmap:
     """A drawing of a model's parts for its tile (the biggest triangles, each part in its mean colour)."""
-    from .designs_panel import mesh_pixmap
+    img = parts_image(parts, side, dpr)
+    pm = QtGui.QPixmap.fromImage(img)
+    pm.setDevicePixelRatio(dpr)
+    return pm
+
+
+def parts_image(parts, side: int, dpr: float = 2.0) -> QtGui.QImage:
+    """parts_pixmap's drawing as a QImage (safe on any thread; an empty picture when there is nothing to draw)."""
+    from .designs_panel import mesh_image
 
     tris, cols = [], []
     for p in parts:
@@ -72,13 +145,13 @@ def parts_pixmap(parts, side: int, dpr: float = 2.0) -> QtGui.QPixmap:
         tris.append(np.asarray(p.vertices, float)[F])
         cols.append(np.tile(_rgb(p.color, p.image), (len(F), 1)))
     if not tris:
-        return QtGui.QPixmap()
+        return QtGui.QImage()
     tris, cols = np.concatenate(tris), np.concatenate(cols)
     if len(tris) > THUMB_TRIANGLES:
         area = np.linalg.norm(np.cross(tris[:, 1] - tris[:, 0], tris[:, 2] - tris[:, 0]), axis=1)
         keep = np.argsort(-area)[:THUMB_TRIANGLES]
         tris, cols = tris[keep], cols[keep]
-    return mesh_pixmap(tris, cols, side, dpr)
+    return mesh_image(tris, cols, side, dpr)
 
 
 class WarehouseTools:
@@ -138,8 +211,46 @@ class WarehouseTools:
         self._wh_until = None
         self._wh_timer = None
         self._wh_downloads = getattr(self, "_wh_downloads", None)  # the Downloads folder watched (None: the user's)
-        self._wh_draw: list = []
-        self._wh_draw_timer = None
+        self._wh_waiting: dict = {}  # (item key, big) -> callbacks waiting for a picture being made
+        self._wh_page = 0  # pictures of a newer page of tiles are made first
+        self._wh_pool = None  # background threads (made when first needed)
+        self._wh_bridge = None
+        self._wh_jobs: dict = {}  # job number -> done(result, error)
+        self._wh_numbers = itertools.count(1)
+        self._wh_loading = None  # the key of the model file being read for placing
+        self._wh_warmed = False
+
+    # ------------------------------------------------------------------ background work
+    def _wh_run(self, fn, done, priority: int = 0):
+        """fn() on a background thread; done(result, error) back on the window's thread."""
+        self._wh_state()
+        if self._wh_pool is None:
+            self._wh_pool = QtCore.QThreadPool(self)
+            self._wh_pool.setMaxThreadCount(THREADS)
+            self._wh_bridge = _Bridge(self)
+            self._wh_bridge.done.connect(self._wh_job_done)
+        number = next(self._wh_numbers)
+        self._wh_jobs[number] = done
+        self._wh_pool.start(_Job(self._wh_bridge, number, fn), priority)
+        return number
+
+    def _wh_job_done(self, number, result, error):
+        done = self._wh_jobs.pop(number, None)
+        if done is not None:
+            done(result, error)
+
+    def _wh_warm(self):
+        """Load the 3D file reader ahead, once, so the first model placed doesn't wait seconds for it."""
+        self._wh_state()
+        if not self._wh_warmed:
+            self._wh_warmed = True
+            self._wh_run(_warm_imports, lambda *_: None, WARM)
+
+    def _wh_dpr(self) -> float:
+        try:
+            return max(1.0, float(self.devicePixelRatioF()))
+        except (AttributeError, RuntimeError):
+            return 2.0
 
     # ------------------------------------------------------------------ the window and the panel
     def open_warehouse(self, query: str | None = None, place=None):
@@ -160,6 +271,7 @@ class WarehouseTools:
         w.show()
         w.raise_()
         w.activateWindow()
+        self._wh_warm()
         self.refresh_warehouse()
         if self._wh_watch_setting():
             self.watch_downloads(True)
@@ -192,9 +304,11 @@ class WarehouseTools:
         self._wh_state()
         if force:
             self._wh_pics = {k: v for k, v in self._wh_pics.items() if not k[0].startswith(("file:", "folder:"))}
+            self.warehouse.forget()
         self.warehouse.refresh_polyhaven(self._wh_listed, force=force)
 
     def _wh_listed(self, items, status):
+        before = self._wh_list_note
         if status in ("ok", "cached"):
             self._wh_list_note = ""
         elif status == "offline":
@@ -202,8 +316,14 @@ class WarehouseTools:
                                   "before still place.")
         else:
             self._wh_list_note = "Poly Haven did not answer: its free models can't be listed now. Try Refresh later."
+        if status == "cached" and before == self._wh_list_note:
+            return  # the list the tiles already show: no search again
+        self._wh_refresh_browsers()
+
+    def _wh_refresh_browsers(self):
+        """Search again in every browser (a hidden one when it is next shown)."""
         for b in self._wh_browsers():
-            b.search()
+            b.refresh()
 
     def _warehouse_tray(self, lay):
         """The panel tray's 3D Warehouse panel."""
@@ -237,50 +357,67 @@ class WarehouseTools:
         lay.addWidget(credit)
 
     def _warehouse_tray_fill(self):
+        self._wh_warm()
         self.refresh_warehouse()
-        self.wh_tray.search()
+        self.wh_tray.refresh()
 
     # ------------------------------------------------------------------ pictures
+    def _wh_new_page(self):
+        """A browser starts a new page of tiles: its pictures are made before older ones still waiting."""
+        self._wh_state()
+        self._wh_page += 1
+
     def _wh_picture(self, item, done, big: bool = False):
-        """done(QPixmap) with the item's picture, now or once it is fetched (nothing when it has none)."""
+        """done(QPixmap) with the item's picture, now when it is ready, else once it is made on a background thread
+        (read from disk, fetched, or for a design drawn); nothing when it has none."""
         self._wh_state()
         key = (item.key, big)
         if key in self._wh_pics:
             done(self._wh_pics[key])
             return
+        waiting = self._wh_waiting.get(key)
+        if waiting is not None:  # already being made
+            waiting.append(done)
+            return
+        self._wh_waiting[key] = [done]
+        side, dpr = (BIG if big else TILE), self._wh_dpr()
+        priority = 2 * self._wh_page + (1 if big else 0)
+        store_ = self.warehouse
 
-        def give(pm):
-            if pm is not None and not pm.isNull():
-                self._wh_pics[key] = pm
-                done(pm)
+        def made(img, _error=None):
+            self._wh_picture_made(key, img)
 
-        if item.source == "designs":  # drawn by the Designs panel's painter: a few at a time, after the list shows
-            job = (item.ident, 240 if big else 104, give)
-            if big:  # the detail picture is the one being looked at: draw it first
-                self._wh_draw.insert(0, job)
-            else:
-                self._wh_draw.append(job)
-            if self._wh_draw_timer is None:
-                self._wh_draw_timer = QtCore.QTimer(self, singleShot=True, interval=0, timeout=self._wh_draw_some)
-            self._wh_draw_timer.start()
+        if item.source == "designs":
+            from .designs_panel import design_image
+
+            ident = item.ident
+            self._wh_run(lambda: _fit(design_image(ident, side, 2.0), side, dpr), made, priority)
             return
         if item.source == "mine":
-            give(_pixmap(self.warehouse.mine_thumb(item)))
+            self._wh_run(lambda: _fit(_image(store_.mine_thumb(item)), side, dpr), made, priority)
             return
-        self.warehouse.thumb(item, lambda data: give(_pixmap(data)))
+        kept = store_.kept_thumb(item)
+        if kept is not None:
+            self._wh_run(lambda: _fit(_image(kept.read_bytes()), side, dpr), made, priority)
+            return
 
-    def _wh_draw_some(self):
-        from .designs_panel import design_pixmap
+        def fetched(data):
+            if data:
+                self._wh_run(lambda: _fit(_image(data), side, dpr), made, priority)
+            else:
+                made(None)
 
-        t0 = time.perf_counter()
-        while self._wh_draw and time.perf_counter() - t0 < 0.03:
-            key, side, give = self._wh_draw.pop(0)
-            try:
-                give(design_pixmap(key, side, 2.0))
-            except (KeyError, RuntimeError, ValueError):
-                pass
-        if self._wh_draw:
-            self._wh_draw_timer.start()
+        store_.thumb(item, fetched)
+
+    def _wh_picture_made(self, key, img):
+        pm = None
+        if isinstance(img, QtGui.QImage) and not img.isNull():
+            pm = QtGui.QPixmap.fromImage(img)
+            pm.setDevicePixelRatio(img.devicePixelRatio())
+            self._wh_pics[key] = pm
+        for done in self._wh_waiting.pop(key, []):
+            if pm is not None:
+                done(pm)
 
     # ------------------------------------------------------------------ using an item
     def use_warehouse_item(self, item) -> bool:
@@ -289,6 +426,7 @@ class WarehouseTools:
         self._wh_state()
         if getattr(self, "is_presenting", False):
             return False
+        self._wh_loading = None  # a model file still being read is not put on the cursor any more
         if item.source == "designs":
             ok = bool(self.start_design(item.ident))
             if ok:
@@ -309,7 +447,10 @@ class WarehouseTools:
             return ok
         if item.key in self._wh_models:
             parts, size = self._wh_models[item.key]
+            self._wh_loading = None
             return self.start_warehouse_placing(item, parts, size)
+        self._wh_wait_for(item)
+        self._wh_warm()
         if self.warehouse.downloaded(item) is None and item.source == "polyhaven":
             self._wh_say(f"Downloading {item.name} from Poly Haven…")
             self.warehouse.fetch(item, lambda path, status: self._wh_fetched(item, path, status))
@@ -331,40 +472,66 @@ class WarehouseTools:
             return
         self._wh_load(item, path)
 
-    def _wh_load(self, item, path, quiet: bool = False) -> bool:
-        QtWidgets.QApplication.setOverrideCursor(Qt.WaitCursor)
-        try:
+    def _wh_load(self, item, path, quiet: bool = False, after=None) -> bool:
+        """Read model file *path* on a background thread (the window stays free), then put it on the cursor if it is
+        still the one picked last. after(ok) is told how the reading went. True: the reading started."""
+        self._wh_state()
+        self._wh_say(f"Opening {item.name}…")
+        QtWidgets.QApplication.setOverrideCursor(Qt.BusyCursor)
+        want_picture = item.source in ("files", "folder") and not self.warehouse.has_thumb(item)
+
+        def work():
             parts, size = wh.model_parts(path)
-        except ValueError as e:
-            QtWidgets.QApplication.restoreOverrideCursor()
-            self._wh_say(str(e))
-            if not quiet:
-                self.error(str(e))
-            return False
-        except Exception as e:  # noqa: BLE001 - an old .skp with no SketchUp SDK, or a broken file
-            QtWidgets.QApplication.restoreOverrideCursor()
-            text = (f"{Path(path).name} is from SketchUp 2020 or older: download it again as SketchUp 2021 or newer, "
-                    "Collada (.dae) or Google Earth (.kmz), or set up the SketchUp SDK (☰ File › SketchUp files…)."
-                    if type(e).__name__ == "SketchUpUnavailable" else f"{Path(path).name} can't be read: {e}")
+            png = None
+            if want_picture:
+                img = parts_image(parts, 128)
+                png = _png_bytes(img) if not img.isNull() else None
+            return parts, size, png
+
+        self._wh_run(work, lambda result, error: self._wh_loaded(item, path, result, error, quiet, after), LOAD_FIRST)
+        return True
+
+    def _wh_loaded(self, item, path, result, error, quiet, after):
+        QtWidgets.QApplication.restoreOverrideCursor()
+        if error is not None:
+            if isinstance(error, ValueError):
+                text = str(error)
+            elif type(error).__name__ == "SketchUpUnavailable":
+                text = (f"{Path(path).name} is from SketchUp 2020 or older: download it again as SketchUp 2021 or "
+                        "newer, Collada (.dae) or Google Earth (.kmz), or set up the SketchUp SDK (☰ File › SketchUp "
+                        "files…).")
+            else:
+                text = f"{Path(path).name} can't be read: {error}"
+            if self._wh_loading is not None and self._wh_loading[0] == item.key:
+                self._wh_loading = None
             self._wh_say(text)
             if not quiet:
                 self.error(text)
-            return False
-        QtWidgets.QApplication.restoreOverrideCursor()
+            if after is not None:
+                after(False)
+            return
+        parts, size, png = result
         self._wh_models[item.key] = (parts, size)
         while len(self._wh_models) > KEPT_MODELS:
             self._wh_models.pop(next(iter(self._wh_models)))
-        if item.source in ("files", "folder") and not self.warehouse.has_thumb(item):
-            from .communitytools import _png_of
+        if png:
+            self.warehouse.keep_thumb(item, png)
+            self._wh_pics.pop((item.key, False), None)
+            self._wh_pics.pop((item.key, True), None)
+            self._wh_refresh_browsers()
+        if after is not None:
+            after(True)
+        wanted = self._wh_loading == (item.key, getattr(self, "click_mode", None))
+        if self._wh_loading is not None and self._wh_loading[0] == item.key:
+            self._wh_loading = None
+        if not wanted:  # another model was picked, or another tool taken, meanwhile: kept read, not placed
+            self._wh_say(f"{item.name} is ready: pick it again to place it")
+            return
+        self.start_warehouse_placing(item, parts, size)
 
-            pm = parts_pixmap(parts, 128)
-            if not pm.isNull():
-                self.warehouse.keep_thumb(item, _png_of(pm))
-                self._wh_pics.pop((item.key, False), None)
-                self._wh_pics.pop((item.key, True), None)
-                for b in self._wh_browsers():
-                    b.search()
-        return self.start_warehouse_placing(item, parts, size)
+    def _wh_wait_for(self, item):
+        """*item* goes on the cursor once it is read, unless something else is picked (or another tool taken) first."""
+        self._wh_loading = (item.key, getattr(self, "click_mode", None))
 
     def _wh_hide_window(self):
         if self._wh_window is not None and self._wh_window.isVisible():
@@ -461,8 +628,7 @@ class WarehouseTools:
             self.error(f"{name} can't be kept in My warehouse: {e}")
             return None
         self._wh_pics.pop((f"mine:{path.name}", False), None)
-        for b in self._wh_browsers():
-            b.search()
+        self._wh_refresh_browsers()
         self.statusBar().showMessage(f"Saved {name} in My warehouse: place it in any design from the 3D Warehouse")
         return path
 
@@ -473,14 +639,14 @@ class WarehouseTools:
         self._wh_models.pop(item.key, None)
         for big in (False, True):
             self._wh_pics.pop((item.key, big), None)
-        for b in self._wh_browsers():
-            b.search()
+        self._wh_refresh_browsers()
         self.statusBar().showMessage(f"Removed {item.name} from this PC")
         return True
 
     # ------------------------------------------------------------------ files: by hand, and from SketchUp's 3D Warehouse
     def bring_in_warehouse_file(self, path, origin: str = "a file", quiet: bool = False) -> bool:
-        """Keep model file *path* in the warehouse (Downloaded) and put it on the cursor."""
+        """Keep model file *path* in the warehouse (Downloaded) and put it on the cursor once it is read (on a
+        background thread). False when it is refused at once (not a model file, too big)."""
         self._wh_state()
         try:
             item = self.warehouse.add_file(path, origin)
@@ -489,17 +655,21 @@ class WarehouseTools:
             if not quiet:
                 self.error(str(e))
             return False
-        ok = self._wh_load(item, Path(item.path), quiet=quiet)
-        if not ok:  # not a model this app reads: not kept either
-            self.warehouse.remove(item)
-        for b in self._wh_browsers():
-            b.search()
-            if ok:
-                b.select_key(item.key)
-        if ok and origin == wh.SKETCHUP:
-            self.statusBar().showMessage(f"Brought in {Path(path).name} from SketchUp's 3D Warehouse: click where it "
-                                         "goes")
-        return ok
+        name = Path(path).name
+
+        def after(ok):
+            if not ok:  # not a model this app reads: not kept either
+                self.warehouse.remove(item)
+            for b in self._wh_browsers():
+                b.search()
+                if ok:
+                    b.select_key(item.key)
+            if ok and origin == wh.SKETCHUP:
+                self.statusBar().showMessage(f"Brought in {name} from SketchUp's 3D Warehouse: click where it goes")
+
+        self._wh_warm()
+        self._wh_wait_for(item)
+        return self._wh_load(item, Path(item.path), quiet=quiet, after=after)
 
     def bring_in_warehouse_file_dialog(self):
         start = str(self._wh_folder())

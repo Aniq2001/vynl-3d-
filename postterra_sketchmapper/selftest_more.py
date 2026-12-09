@@ -1204,9 +1204,9 @@ def check_festive_themes_dress_the_window(win, files):
     from .ui import theme as th
     from .ui.festive_stage import FLYERS, GROUND, HANGING
 
-    app = QtWidgets.QApplication.instance()
     c = festive.clock()
-    patched = app.applicationState() != Qt.ApplicationActive  # a hidden desktop never puts the app in front
+    patched = True  # held in front for the whole check: a hidden desktop never puts the app there, and a click on
+    # another window during a run would take it away halfway (the clock pauses then: ui/festive.py _active)
     if patched:
         c._active = lambda: True
     profile = graphics._current  # Balanced and Low keep the festive things still: this checks them moving, as High
@@ -1384,7 +1384,8 @@ def check_festive_decorations_take_clicks_safely(win, files):
 
     app = QtWidgets.QApplication.instance()
     c = festive.clock()
-    patched = app.applicationState() != Qt.ApplicationActive  # a hidden desktop never puts the app in front
+    patched = True  # held in front for the whole check: a hidden desktop never puts the app there, and a click on
+    # another window during a run would take it away halfway (the clock pauses then: ui/festive.py _active)
     if patched:
         c._active = lambda: True
     start, was_motion, real_cursor = th.active(), motion.enabled(), festive._cursor_pos

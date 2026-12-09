@@ -1368,6 +1368,77 @@ def check_festive_themes_dress_the_window(win, files):
         _settle()
 
 
+def check_festive_themes_follow_the_calendar(win, files):
+    """The festive themes follow the calendar: in December the window wears Christmas (stage, Khubaib's outfit) without
+    keeping it as the person's theme; a theme picked by hand stays that month; the theme picker's "Follow the
+    festivals" tick shows the festival again at once, and off brings their own theme back; High contrast is never
+    replaced; after the month their own theme returns."""
+    import os
+
+    from . import khubaib as kb
+    from .ui import appearance as ap
+    from .ui import festive_calendar as fc
+    from .ui import store
+    from .ui import theme as th
+
+    def on(day):
+        os.environ[fc.ENV] = day
+        win.follow_calendar()
+        _settle(150)
+
+    start, day_was = th.active(), os.environ.get(fc.ENV)
+    try:
+        ap.set_follows_festivals(True)
+        on("2027-07-15")
+        win.apply_ui_theme(ap.preset("light"))  # their own theme, picked by hand outside the festival months
+        on("2026-12-09")
+        assert th.active() == ap.preset("christmas") and win._calendar_pid == "christmas", th.active().name
+        assert win._festive_stage.isVisible(), "the Christmas stage did not show in December"
+        assert win._outfit() == kb.outfit_or_everyday(ap.preset("christmas").outfit) != "", win._outfit()
+        assert ap.load_active() == ap.preset("light") and store.theme() == "light", "Christmas was kept as theirs"
+
+        win.apply_ui_theme(ap.preset("dark"))  # picked by hand: stays this month
+        on("2026-12-20")
+        assert th.active() == ap.preset("dark") and ap.load_active() == ap.preset("dark") and win._outfit() == ""
+
+        win.show_theme_picker()
+        QtWidgets.QApplication.processEvents()
+        tick = win._theme_picker.findChild(QtGui.QAction, "FollowFestivals")
+        assert tick is not None and tick.isChecked(), "the picker has no ticked Follow the festivals"
+        tick.trigger()  # off: their own theme (dark already)
+        _settle(150)
+        assert not ap.follows_festivals() and th.active() == ap.preset("dark")
+        tick.trigger()  # on again: this month's festival at once, though picked away from
+        _settle(150)
+        assert ap.follows_festivals() and th.active() == ap.preset("christmas"), th.active().name
+        win._theme_picker.close()
+        win.set_follow_festivals(False)  # off while Christmas shows: their own theme and Khubaib's polo at once
+        _settle(150)
+        assert th.active() == ap.preset("dark") and win._outfit() == "" and not win._festive_stage.isVisible()
+        win.set_follow_festivals(True)
+
+        win.apply_ui_theme(th.contrast_theme())  # High contrast is never replaced
+        for _pid, day in fc.festival_days(2027):
+            on(day.isoformat())
+            assert th.is_contrast(th.active()), f"High contrast was replaced on {day}"
+
+        win.apply_ui_theme(ap.preset("light"))
+        on("2027-02-01")
+        assert th.active() == ap.preset("cny"), th.active().name
+        on("2027-04-15")  # the festival's month over: their own theme
+        assert th.active() == ap.preset("light") and win._calendar_pid is None, th.active().name
+    finally:
+        if day_was is None:
+            os.environ.pop(fc.ENV, None)
+        else:
+            os.environ[fc.ENV] = day_was
+        ap.set_follows_festivals(True)
+        win.apply_ui_theme(start)
+        win.follow_calendar()
+        _settle()
+    print("festive calendar: December wears Christmas (not kept), hand pick stays, tick on/off, High contrast kept")
+
+
 def check_the_camera_and_keys_work_like_sketchup(win, files):
     """SketchUp's keys (and no key on two commands, where neither would work); the wheel zooming at the mouse with
     no limit, through a building and far out, in 3D and in a plan; the middle button orbiting about the point under
@@ -3789,6 +3860,7 @@ CHECKS = (
     check_khubaib_says_hi_in_a_new_design,
     check_khubaib_wears_the_theme,
     check_festive_themes_dress_the_window,
+    check_festive_themes_follow_the_calendar,
     check_the_camera_and_keys_work_like_sketchup,
     check_designs_from_the_panel,
     check_the_paint_bucket_takes_the_map_photo,

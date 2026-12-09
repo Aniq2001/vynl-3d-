@@ -462,7 +462,8 @@ class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, 
         self.highlight_actor = None
         self._custom_texture = None
         self._sticker_timer = QtCore.QTimer(self, singleShot=True, interval=150, timeout=self._apply_sticker_edits)
-        self._start_theme = appearance.load_active()  # the theme the app was left in (ui/appearance.py)
+        # the theme the app was left in, or this month's festival's (ui/appearance.py, ui/festive_calendar.py)
+        self._start_theme, self._calendar_pid = appearance.theme_now()
         self.theme_name = "contrast" if th.is_contrast(self._start_theme) else self._start_theme.base
         self.view_style = th.view_style(self.theme_name)
         self._step_key = None  # what the step bar shows now (redrawn only when it changes)
@@ -557,7 +558,10 @@ class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, 
         # since the saved open / folded state is per side of the mirrored window
         self.apply_ui_layout(store.ui_layout())
         self._init_panel_layout()
-        self.apply_ui_theme(self._start_theme)
+        self.apply_ui_theme(self._start_theme, by_calendar=self._calendar_pid is not None)
+        # a window left open over the change of month follows the calendar (the festive themes)
+        self._calendar_timer = QtCore.QTimer(self, interval=10 * 60 * 1000, timeout=self.follow_calendar)
+        self._calendar_timer.start()
 
     def _quiet_auto_render(self):
         """PyVista redraws the 3D view five times a second, in case something changed without asking for a redraw.
@@ -933,10 +937,11 @@ class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, 
 
         return kb.outfit_or_everyday(th.active().outfit)
 
-    def apply_ui_theme(self, theme):
+    def apply_ui_theme(self, theme, by_calendar=False):
         """Dress the window in *theme* (an appearance.Theme: a preset, an own theme or High contrast) and start with it
-        next time. The theme dresses the UI only: the 3D views follow its base, light or dark, as they always did
-        (High contrast has its own)."""
+        next time; *by_calendar*: a festival's theme put on by the calendar, not kept as the person's own. The theme
+        dresses the UI only: the 3D views follow its base, light or dark, as they always did (High contrast has its
+        own)."""
         name = "contrast" if th.is_contrast(theme) else theme.base
         self.theme_name = name
         # high contrast is solid: no glass reading the 3D view behind the panels (back on for light and dark)
@@ -977,8 +982,7 @@ class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, 
                 self._place_bubble()
             else:
                 self._drawn_outfit = outfit  # nobody in the design wears it: nothing to redraw
-        appearance.save_active(theme)
-        store.set_theme(name)
+        self._remember_theme(theme, by_calendar)
         studio = getattr(self, "_theme_studio", None)  # an open studio shows a theme picked elsewhere
         if studio is not None and studio.isVisible():
             studio.follow(theme)
@@ -994,6 +998,36 @@ class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, 
             self.compare.rebuild()
         self.render_outlines()
 
+    # ------------------------------------------------------------------ festive themes follow the calendar
+    def _remember_theme(self, theme, by_calendar=False):
+        """Keep *theme* as the person's own, to start with next time, and keep it through this festival's month. Not
+        a theme the calendar put on, nor the festival showing now picked again (in the picker, or put back by the
+        Theme studio's Undo changes): that is not their own and must not stay when the month ends."""
+        from .ui.theme_picker import same_theme
+
+        pid = getattr(self, "_calendar_pid", None)
+        if by_calendar or (pid is not None and same_theme(theme, appearance.preset(pid))):
+            return
+        appearance.save_active(theme)
+        store.set_theme("contrast" if th.is_contrast(theme) else theme.base)
+        appearance.keep_own_this_season()
+        self._calendar_pid = None
+
+    def follow_calendar(self):
+        """Wear the theme of the day: this month's festival's, or the person's own after it (start, every 10
+        minutes, and when "Follow the festivals" is ticked on or off)."""
+        theme, pid = appearance.theme_now()
+        if pid == getattr(self, "_calendar_pid", None):
+            return
+        self._calendar_pid = pid
+        self.apply_ui_theme(theme, by_calendar=True)
+
+    def set_follow_festivals(self, on):
+        """The theme picker's "Follow the festivals" tick: on shows this month's festival at once (even one picked
+        away from); off brings the person's own theme back at once."""
+        appearance.set_follows_festivals(on)
+        self.follow_calendar()
+
     def show_theme_picker(self):
         """The theme picker under the top bar's theme button: every theme as a swatch, and Customize theme…."""
         from .ui.theme_picker import ThemePicker
@@ -1004,8 +1038,9 @@ class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, 
             # the last picker goes only now: a menu left waiting to be deleted while a theme change restyles the
             # whole app made the process fault on exit
             old.deleteLater()
-        picker = ThemePicker(self, th.active())
+        picker = ThemePicker(self, th.active(), following=appearance.follows_festivals())
         picker.chosen.connect(self.apply_ui_theme)
+        picker.followToggled.connect(self.set_follow_festivals)
         picker.studioWanted.connect(self.open_theme_studio)
         self._theme_picker = picker
         picker.popup(btn.mapToGlobal(QtCore.QPoint(btn.width() - picker.sizeHint().width(), btn.height() + 4)))
@@ -5475,10 +5510,11 @@ def _selftest_studio(win) -> None:
 def selftest(screenshot: str) -> int:
     """Drive the whole workflow on demo data and save a screenshot (used for verification)."""
     os.environ["POSTTERRA_HOME"] = str(Path(tempfile.mkdtemp(prefix="postterra_home_")))  # keep the user's settings
+    os.environ.setdefault("POSTTERRA_TODAY", "2027-07-15")  # no festival's month: the checks start in the light theme
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication(sys.argv)
     setup_app_icon(app)
     assert not app.windowIcon().isNull(), "the app icon did not load"
-    th.apply(app, appearance.load_active())
+    th.apply(app, appearance.theme_now()[0])
     win = MainWindow()
     win.synchronous = True
     from .selftest_more import FakeTiles
@@ -6329,7 +6365,7 @@ def main(argv=None, start_card=None) -> int:
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication(argv)
     app.setApplicationName(APP_NAME)
     setup_app_icon(app)
-    th.apply(app, appearance.load_active())
+    th.apply(app, appearance.theme_now()[0])  # the theme it was left in, or this month's festival's
     prof = graphics.start()  # what this computer's graphics can do, before the 3D view is made
     if not graphics.facts().gl_ok:  # it could not draw at all: say so and how to fix it, instead of crashing
         if start_card is not None:

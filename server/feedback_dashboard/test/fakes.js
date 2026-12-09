@@ -135,7 +135,13 @@ function makeGoogle({ active = "owner@example.com", effective = "owner@example.c
     getFileById: (id) => {
       const rec = g.items.get(id);
       if (!rec || g.noAccess) throw new Error("No item with the given ID could be found");
-      if (rec.kind === "script") return { getId: () => id, getOwner: () => ({ getEmail: () => rec.owner }) };
+      if (rec.kind === "script") {
+        if (g.driveUnticked) {
+          throw new Error("You do not have permission to call DriveApp.getFileById. Required permissions: " +
+            "https://www.googleapis.com/auth/drive");
+        }
+        return { getId: () => id, getOwner: () => (rec.owner ? { getEmail: () => rec.owner } : null) };
+      }
       return rec.kind === "sheet" ? { getId: () => id, moveTo: (f) => (rec.parent = f.getId()) } : file(rec);
     },
   };
@@ -156,7 +162,12 @@ function makeGoogle({ active = "owner@example.com", effective = "owner@example.c
     },
     flush: () => g.calls.push("flush"),
   };
-  g.ScriptApp = { getScriptId: () => "script0" };
+  // Google's permission screen lets people untick boxes; requireAllScopes then stops the run and asks again
+  g.ScriptApp = { getScriptId: () => "script0", AuthMode: { FULL: "FULL" },
+    requireAllScopes: (mode) => {
+      g.calls.push("requireAllScopes " + mode);
+      if (g.scopesMissing) throw new Error("Authorization is required to perform that action.");
+    } };
   g.Utilities = {
     base64Decode: (s) => {
       s = String(s);

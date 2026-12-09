@@ -431,3 +431,42 @@ test("only the script's owner can set up, move or bring over", () => {
     assert.match(g.logs.at(-1), /owner/);
   }
 });
+
+test("the owner's run first asks Google for any permission left unticked", () => {
+  const g = makeGoogle();
+  const s = loadServer(g, PAGE);
+  g.scopesMissing = true; // in the script editor Google stops the run here and shows its permission screen again
+  assert.throws(() => s.setup(), /Authorization is required/);
+  assert.equal(g.props.size, 0, "nothing set up");
+  g.scopesMissing = false;
+  s.setup();
+  assert.equal(g.calls.filter((c) => c === "requireAllScopes FULL").length, 2);
+  assert.ok(g.props.get("SHEET_ID"), "set up once every permission is given");
+});
+
+test("a refused run says why in the log", () => {
+  const cases = [
+    [{ active: "", effective: "" }, /no e-mail address.*tick every box/],
+    [{ driveUnticked: true }, /could not open its own file in Google Drive.*tick every box/],
+    [{ ownerOf: null }, /shared drive/],
+    [{ ownerOf: "someone@example.com" }, /another Google account owns this script/i],
+  ];
+  for (const [who, why] of cases) {
+    const g = makeGoogle();
+    const s = loadServer(g, PAGE);
+    if ("ownerOf" in who) g.items.get("script0").owner = who.ownerOf;
+    Object.assign(g, who);
+    s.setup();
+    assert.equal(g.props.size, 0, JSON.stringify(who));
+    assert.match(g.logs.at(-1), /^Nothing done: only the owner of this script can run this/);
+    assert.match(g.logs.at(-1), why);
+  }
+});
+
+test("the owner's address may differ in capitals between Google's answers", () => {
+  const g = makeGoogle();
+  const s = loadServer(g, PAGE);
+  g.items.get("script0").owner = "Owner@Example.com";
+  s.setup();
+  assert.ok(g.props.get("SHEET_ID"));
+});

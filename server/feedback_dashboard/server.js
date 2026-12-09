@@ -49,21 +49,35 @@ function unlock_(lock) {
   }
 }
 
-/** True only for the script's owner (the script editor's Run, or the owner's own visit): never a stranger on the
- * receiving address (Google gives no e-mail for them) nor anyone on the dashboard, which runs as its visitor. */
-function owner_() {
-  if (!allowed_()) return false;
+/** "" for the script's owner (the script editor's Run); otherwise the log line saying why not. Never a stranger on
+ * the receiving address (Google gives no e-mail for them) nor anyone on the dashboard, which runs as its visitor.
+ * Google's permission screen lets people untick boxes, so first ask again for any left unticked (in the script
+ * editor this stops the run and shows that screen). */
+function notOwner_() {
+  if (typeof ScriptApp.requireAllScopes === "function") ScriptApp.requireAllScopes(ScriptApp.AuthMode.FULL);
+  const tick = " Run it again and, on Google's permission screen, tick every box (Select all).";
+  const me = String(Session.getEffectiveUser().getEmail() || "");
+  if (!allowed_()) return NOT_OWNER + (me ? "" : " Google gave the script no e-mail address." + tick);
+  let owner;
   try {
-    const owner = DriveApp.getFileById(ScriptApp.getScriptId()).getOwner();
-    return !!owner && String(owner.getEmail()) === String(Session.getEffectiveUser().getEmail());
+    owner = DriveApp.getFileById(ScriptApp.getScriptId()).getOwner();
   } catch (e) {
-    return false;
+    return NOT_OWNER + " The script could not open its own file in Google Drive (" + e.message + ")." + tick;
   }
+  if (!owner) {
+    return NOT_OWNER + " The script is in a shared drive, where files have no single owner: make it in My Drive " +
+      "instead (script.google.com, New project).";
+  }
+  if (String(owner.getEmail()).toLowerCase() !== me.toLowerCase()) {
+    return NOT_OWNER + " Another Google account owns this script: run it signed in to that account.";
+  }
+  return "";
 }
 
 // --------------------------------------------------------------------------------------------- setting up
 function setup() {
-  if (!owner_()) return Logger.log(NOT_OWNER);
+  const refused = notOwner_();
+  if (refused) return Logger.log(refused);
   const props = PropertiesService.getScriptProperties();
   const known = (key, open) => {
     const id = props.getProperty(key);
@@ -404,7 +418,8 @@ function forward_(url, body, id) {
 
 /** Old account: send every report on to MOVE_TO_RECEIVER from now on (and show MOVE_TO_DASHBOARD). */
 function moveTo() {
-  if (!owner_()) return Logger.log(NOT_OWNER);
+  const refused = notOwner_();
+  if (refused) return Logger.log(refused);
   const receiver = String(MOVE_TO_RECEIVER || "").trim();
   const dashboard = String(MOVE_TO_DASHBOARD || "").trim();
   if (!RECEIVER_RE.test(receiver) || (dashboard && !RECEIVER_RE.test(dashboard))) {
@@ -441,14 +456,16 @@ function moveTo() {
 }
 
 function undoMove() {
-  if (!owner_()) return Logger.log(NOT_OWNER);
+  const refused = notOwner_();
+  if (refused) return Logger.log(refused);
   PropertiesService.getScriptProperties().deleteProperty("MOVED_TO").deleteProperty("MOVED_DASHBOARD");
   Logger.log("Reports are kept here again.");
 }
 
 /** New account: copy the reports (marks, notes, pictures) of the old Sheet BRING_OVER_FROM, skipping ids here. */
 function bringOver() {
-  if (!owner_()) return Logger.log(NOT_OWNER);
+  const refused = notOwner_();
+  if (refused) return Logger.log(refused);
   const started = Date.now();
   const from = String(BRING_OVER_FROM || "").trim();
   if (!from) {

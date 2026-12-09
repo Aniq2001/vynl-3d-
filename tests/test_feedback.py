@@ -82,8 +82,10 @@ def test_receiver_ok():
 
 
 def test_shipped_receiver_is_a_receiver():
-    import re
-    shipped = re.search(r'^RECEIVER_URL = "(.*)"', Path(fb.__file__).read_text(encoding="utf-8"), re.M).group(1)
+    import ast  # read from the file: in tests the module's own RECEIVER_URL is blanked (conftest)
+    tree = ast.parse(Path(fb.__file__).read_text(encoding="utf-8"))
+    shipped = next(ast.literal_eval(n.value) for n in tree.body
+                   if isinstance(n, ast.Assign) and getattr(n.targets[0], "id", "") == "RECEIVER_URL")
     assert shipped == "" or fb.receiver_ok(shipped)
 
 

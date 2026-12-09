@@ -70,19 +70,25 @@ class ZipWriter:
         self._stickers = {}  # id(sticker picture) -> file
         self._geometry = {}  # model parts (by identity) -> (file, part rows)
         self._images = {}  # id(part picture) -> file
+        self._pictures = {}  # digest of a picture's content -> file: copies of a design each made their own picture
         self._taken = set()  # model file names written
 
-    def _image_file(self, img) -> tuple:
-        if self.compact:
-            return compacting.image_bytes(img, self.compact)
-        return _kept_png(img), ".png"
+    def _picture(self, img, name) -> str:
+        """The file holding this picture, written once for each different picture. *name(ext)*: a new file's name."""
+        d = _digest(img)
+        if d not in self._pictures:
+            if self.compact:
+                data, ext = compacting.image_bytes(img, self.compact)
+            else:
+                data, ext = KEPT.get(("png", d), lambda: _png_bytes(img)), ".png"
+            self._pictures[d] = name(ext)
+            self.z.writestr(self._pictures[d], data, compress_type=STORED)
+        return self._pictures[d]
 
     def texture(self, t: SurfaceTexture) -> dict:
         if id(t) not in self._textures:
-            data, ext = self._image_file(t.image)
-            fn = f"{self.prefix}images/texture_{len(self._textures)}{ext}"
-            self.z.writestr(fn, data, compress_type=STORED)
-            self._textures[id(t)] = fn
+            stem = f"{self.prefix}images/texture_{len(self._textures)}"
+            self._textures[id(t)] = self._picture(t.image, lambda ext: stem + ext)
         return {"file": self._textures[id(t)], "tile_w": t.tile_w, "tile_h": t.tile_h, "name": t.name}
 
     def sticker(self, st: Sticker) -> dict:
@@ -111,10 +117,9 @@ class ZipWriter:
                 img = None
                 if p.image is not None:
                     if id(p.image) not in self._images:
-                        data, ext = self._image_file(np.asarray(p.image, np.uint8))
-                        self._images[id(p.image)] = _free_name(self._taken, f"{self.prefix}models/model_{m.id}_part{i}",
-                                                               ext)
-                        self.z.writestr(self._images[id(p.image)], data, compress_type=STORED)
+                        stem = f"{self.prefix}models/model_{m.id}_part{i}"
+                        self._images[id(p.image)] = self._picture(np.asarray(p.image, np.uint8),
+                                                                  lambda ext: _free_name(self._taken, stem, ext))
                     img = self._images[id(p.image)]
                 parts.append({"name": p.name, "color": None if p.color is None else list(p.color), "image": img})
             self.z.writestr(fn, KEPT.get(("npz", tuple(arrays), _digest(*arrays.values())), lambda: _npz_bytes(arrays)),
@@ -152,22 +157,23 @@ def _npz_bytes(arrays: dict) -> bytes:
 
 
 class ZipReader:
-    """Reads rows written by ZipWriter back from an open zip. A picture file read once is shared."""
+    """Reads rows written by ZipWriter back from an open zip. A picture file is read once and shared by everything
+    that uses it (textures, stickers and the models of every component)."""
 
     def __init__(self, z: zipfile.ZipFile):
         self.z = z
-        self._textures = {}
-        self._stickers = {}
+        self._pictures = {}  # file -> picture
+
+    def _picture(self, fn: str) -> np.ndarray:
+        if fn not in self._pictures:
+            self._pictures[fn] = _png_array(self.z.read(fn))
+        return self._pictures[fn]
 
     def texture(self, t: dict) -> SurfaceTexture:
-        if t["file"] not in self._textures:
-            self._textures[t["file"]] = _png_array(self.z.read(t["file"]))
-        return SurfaceTexture(self._textures[t["file"]], t["tile_w"], t["tile_h"], t.get("name", ""))
+        return SurfaceTexture(self._picture(t["file"]), t["tile_w"], t["tile_h"], t.get("name", ""))
 
     def sticker(self, s: dict) -> Sticker:
-        if s["file"] not in self._stickers:
-            self._stickers[s["file"]] = _png_array(self.z.read(s["file"]))
-        return Sticker(name=s["name"], image=self._stickers[s["file"]], center=np.asarray(s["center"]),
+        return Sticker(name=s["name"], image=self._picture(s["file"]), center=np.asarray(s["center"]),
                        normal=np.asarray(s["normal"]), width=s["width"], height=s["height"],
                        rotation=s["rotation"], opacity=s["opacity"], two_sided=s.get("two_sided", False),
                        wrap=s.get("wrap", True), building_id=s.get("building_id"), model_id=s.get("model_id"),
@@ -175,7 +181,7 @@ class ZipReader:
 
     def models(self, rows) -> list:
         """The models of *rows*; models written from shared parts share them again (within this call)."""
-        arrays, images, models = {}, {}, []
+        arrays, models = {}, []
         for r in rows:
             fn = r["file"]
             if fn not in arrays:
@@ -184,10 +190,8 @@ class ZipReader:
                 parts = []
                 for i, pinfo in enumerate(r.get("parts", [])):
                     img = pinfo.get("image")
-                    if img and img not in images:
-                        images[img] = _png_array(self.z.read(img))
                     v, f, uv = compacting.part_arrays(data, i)
-                    parts.append(MeshPart(vertices=v, faces=f, uv=uv, image=images.get(img) if img else None,
+                    parts.append(MeshPart(vertices=v, faces=f, uv=uv, image=self._picture(img) if img else None,
                                           color=None if pinfo.get("color") is None else tuple(pinfo["color"]),
                                           name=pinfo.get("name", f"part{i}")))
                 arrays[fn] = parts

@@ -177,3 +177,48 @@ def test_kept_bytes_stay_under_their_limit():
     assert set(kept.items) == {8, 10}
     assert kept.get(11, lambda: bytes(5000)) == bytes(5000)  # bigger than the whole limit: given, not kept
     assert set(kept.items) == {8, 10} and kept.used == 2400
+
+
+def test_the_same_picture_is_saved_once(tmp_path):
+    """Copies of a design each made their own picture: St Peter's wrote 84 pictures, 17 of them different."""
+    import zipfile
+
+    from postterra_sketchmapper.loaders import MeshPart
+    from postterra_sketchmapper.project import ModelObject, Project, SurfaceTexture
+
+    prj = _textured_project()
+    one = prj.models[0].parts[0]
+    prj.models.append(ModelObject(id=2, name="Box 2", matrix=np.eye(4), parts=[
+        MeshPart(vertices=one.vertices + 20, faces=one.faces, uv=one.uv, image=one.image.copy(), name="skin")]))
+    bid = prj.buildings[0].id
+    prj.building_textures[bid] = {"roof": SurfaceTexture(one.image.copy(), 6.0, 6.0, "a"),
+                                  "wall": SurfaceTexture(one.image.copy(), 3.0, 3.0, "b")}
+    prj.save(tmp_path / "a.ptsm")
+    with zipfile.ZipFile(tmp_path / "a.ptsm") as z:
+        assert sum(n.endswith(".png") for n in z.namelist()) == 1
+    back = Project.open(tmp_path / "a.ptsm")
+    pics = [m.parts[0].image for m in back.models] + [t.image for t in back.building_textures[bid].values()]
+    assert len(pics) == 4 and all(np.array_equal(p[..., :3], one.image) for p in pics)
+    assert {t.tile_w for t in back.building_textures[bid].values()} == {6.0, 3.0}
+
+
+def test_a_picture_file_is_read_once(tmp_path, monkeypatch):
+    """Each component's models were read with their own pictures: St Peter's decoded 17 picture files 65 times."""
+    import zipfile
+
+    from postterra_sketchmapper import projectzip as pz
+    from postterra_sketchmapper.project import SurfaceTexture
+
+    prj = _textured_project()
+    with zipfile.ZipFile(tmp_path / "z.zip", "w") as z:
+        w = pz.ZipWriter(z)
+        rows = [w.model(m) for m in prj.models]
+        tex = w.texture(SurfaceTexture(prj.models[0].parts[0].image.copy(), 2.0, 2.0, "t"))
+    reads = []
+    real = pz._png_array
+    monkeypatch.setattr(pz, "_png_array", lambda data: reads.append(1) or real(data))
+    with zipfile.ZipFile(tmp_path / "z.zip") as z:
+        r = pz.ZipReader(z)
+        a, b = (r.models(rows)[0].parts[0].image for _ in range(2))  # as two components holding copies would
+        t = r.texture(tex).image
+    assert a is b is t and len(reads) == 1

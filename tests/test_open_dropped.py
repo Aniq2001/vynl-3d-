@@ -83,6 +83,44 @@ def test_a_dropped_small_model_goes_on_the_mouse_and_the_rest_opens_as_before(wi
     assert win.placed == [str(chair_skp)] and win.opened == [str(scan_las), str(site_ptsm)]
 
 
+def _unsaved(win, answer):
+    """The open design has a building that isn't saved; *answer* is what the person picks in the question."""
+    from shapely.geometry import box
+
+    win.project.add_building(box(0, 0, 10, 8), 6.0)
+    assert win.project.has_unsaved_changes
+    win.synchronous = False  # somebody is there to answer
+    win.asked = []
+    win._ask_before_close = lambda *opening: win.asked.append(opening) or answer
+
+
+def test_a_dropped_project_or_scan_asks_before_it_replaces_unsaved_work(win, tmp_path):
+    site_ptsm, scan_las = _file(tmp_path, "site.ptsm"), _file(tmp_path, "scan.las")
+    _unsaved(win, "cancel")
+    win.open_dropped(str(site_ptsm))
+    win.open_dropped(str(scan_las))
+    assert win.opened == [] and win.asked == [("site.ptsm",), ("scan.las",)]
+
+
+def test_open_without_saving_opens_it_and_what_only_adds_to_the_design_never_asks(win, tmp_path):
+    site_ptsm, chair_skp, plan_dxf = (_file(tmp_path, n) for n in ("site.ptsm", "chair.skp", "plan.dxf"))
+    _unsaved(win, "close")
+    for p in (site_ptsm, chair_skp, plan_dxf):
+        win.open_dropped(str(p))
+    assert win.asked == [("site.ptsm",)]
+    assert win.opened == [str(site_ptsm), str(plan_dxf)] and win.placed == [str(chair_skp)]
+
+
+def test_a_model_dropped_while_presenting_leaves_present_before_it_goes_on_the_mouse(win, tmp_path):
+    chair_skp = _file(tmp_path, "chair.skp")
+    steps = []
+    win._present_state = {}  # presenting: placing refuses then (warehousetools.start_warehouse_placing)
+    win.leave_present = lambda: (steps.append("left Present"), setattr(win, "_present_state", None))
+    win.bring_in_warehouse_file = lambda path, *a, **k: steps.append("refused" if win.is_presenting else "placed")
+    win.open_dropped(str(chair_skp))
+    assert steps == ["left Present", "placed"]
+
+
 def test_a_model_dropped_on_the_window_goes_on_the_mouse(win, tmp_path):
     from PySide6 import QtCore, QtGui
     from PySide6.QtCore import Qt

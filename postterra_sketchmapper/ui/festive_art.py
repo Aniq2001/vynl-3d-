@@ -11,22 +11,25 @@ import math
 from PySide6 import QtCore, QtGui
 
 KINDS = ("lantern", "ketupat", "ketupat_small", "ketupat_big", "moon_star", "bat", "beads", "oranges", "red_packet", "pelita", "rice", "tajau", "jack",
-         "jack_lantern", "tree", "gifts", "blossom_branch", "sakura_tree", "maple_branch", "maple_tree")
+         "jack_lantern", "tree", "gifts", "blossom_branch", "sakura_tree", "maple_branch", "maple_tree", "hornbill",
+         "tassel", "sape")
 MOVING = frozenset({"lantern", "ketupat", "ketupat_small", "ketupat_big", "bat", "pelita", "rice", "jack", "jack_lantern", "blossom_branch",
-                    "sakura_tree", "maple_branch", "maple_tree"})
+                    "sakura_tree", "maple_branch", "maple_tree", "hornbill", "tassel"})
 SIZES = {
     "lantern": (30, 52), "ketupat": (24, 40), "ketupat_small": (18, 50), "ketupat_big": (30, 44), "moon_star": (30, 22), "bat": (30, 14), "beads": (48, 6),
     "oranges": (34, 20), "red_packet": (16, 22), "pelita": (12, 22), "rice": (16, 22), "tajau": (22, 22),
     "jack": (22, 20), "jack_lantern": (40, 64), "tree": (18, 22), "gifts": (26, 14), "blossom_branch": (48, 44),
-    "sakura_tree": (24, 24), "maple_branch": (48, 44), "maple_tree": (24, 24),
+    "sakura_tree": (24, 24), "maple_branch": (48, 44), "maple_tree": (24, 24), "hornbill": (44, 22),
+    "tassel": (14, 46), "sape": (12, 22),
 }
+PLUCKS = frozenset({"sape"})  # kinds whose strings ring when plucked (paint's *pluck*)
 GLOWS = {  # kind -> (cx, cy, radius, colour) in its natural box: the soft light round a lamp on a dark backdrop
     "lantern": (15.0, 22.0, 15.0, "#ff5a2e"), "jack_lantern": (20.0, 50.0, 21.0, "#ff9a2e"),
     "pelita": (6.0, 5.5, 6.0, "#ffc446"), "jack": (11.0, 11.5, 14.0, "#ff9a2e"), "tree": (9.0, 3.2, 6.0, "#ffe27a"),
 }
 TWIRLS = frozenset({"ketupat", "ketupat_small", "ketupat_big"})  # kinds that can spin on their string (twirl)
-_HANGING = frozenset({"lantern", "ketupat", "ketupat_small", "ketupat_big", "jack_lantern", "blossom_branch", "maple_branch"})
-_GROUND = frozenset({"oranges", "red_packet", "pelita", "rice", "tajau", "jack", "tree", "gifts", "sakura_tree",
+_HANGING = frozenset({"lantern", "ketupat", "ketupat_small", "ketupat_big", "tassel", "jack_lantern", "blossom_branch", "maple_branch"})
+_GROUND = frozenset({"oranges", "red_packet", "pelita", "rice", "tajau", "sape", "jack", "tree", "gifts", "sakura_tree",
                      "maple_tree"})
 
 RED, GOLD, GREEN = "#c8102e", "#e0a526", "#3d9b3f"
@@ -177,6 +180,106 @@ def _bat(p, t):
     for side in (-1, 1):  # ears
         _fill(p, QtGui.QPolygonF([P(15 + side * 0.6, 4.2), P(15 + side * 2.4, 4.6), P(15 + side * 1.9, 1.6)]), dark)
         _fill(p, _ellipse(15 + side * 1.0, 6.4, 0.55, 0.55), "#ffb52e")
+
+
+def _hornbill(p, t):
+    """A rhinoceros hornbill flying right: black body and wings, white tail with a black band, white thighs, a long
+    yellow bill under an upturned orange-red casque."""
+    flap = math.sin(2 * math.pi * 1.4 * t)
+    black = "#1c1716"
+    tail = QtGui.QPolygonF([P(14.5, 8.6), P(1.0, 7.4), P(0.6, 14.6), P(14.5, 13.4)])
+    _fill(p, tail, _shade(0.6, 7.4, 14.5, 14.6, "#f4f0e8", 104, 112))
+    _fill(p, QtCore.QRectF(4.2, 7.0, 2.6, 8.0), black)  # the black band across the tail
+    far = QtGui.QPainterPath(P(19.0, 9.6))  # the far wing, a shade lighter
+    far.quadTo(P(23.0, 9.0 - 9.0 * flap), P(27.5, 9.4 - 10.5 * flap))
+    far.quadTo(P(27.0, 9.8), P(25.0, 10.2))
+    far.closeSubpath()
+    _fill(p, far, "#3a3230")
+    _fill(p, _ellipse(22.0, 11.0, 9.0, 4.4), _shade(13, 6.6, 31, 15.4, black))
+    _fill(p, _ellipse(16.2, 13.2, 3.0, 1.8), "#f4f0e8")  # the white thighs
+    neck = QtGui.QPainterPath(P(27.0, 8.6))
+    neck.quadTo(P(30.0, 7.0), P(33.2, 7.2))
+    neck.lineTo(P(33.6, 11.2))
+    neck.quadTo(P(30.0, 12.6), P(27.6, 12.6))
+    neck.closeSubpath()
+    _fill(p, neck, black)
+    _fill(p, _ellipse(33.0, 9.0, 3.0, 2.8), black)
+    bill = QtGui.QPainterPath(P(35.2, 8.0))
+    bill.quadTo(P(40.5, 8.4), P(43.6, 13.2))
+    bill.quadTo(P(39.5, 11.4), P(35.0, 10.8))
+    bill.closeSubpath()
+    _fill(p, bill, _shade(35, 8, 43.6, 13.2, "#f2c230", 112, 118))
+    casque = QtGui.QPainterPath(P(35.0, 8.1))
+    casque.quadTo(P(37.5, 5.0), P(41.5, 4.2))
+    casque.quadTo(P(39.8, 6.4), P(38.6, 8.4))
+    casque.closeSubpath()
+    _fill(p, casque, _shade(35, 4.2, 41.5, 8.4, "#e8501f", 110, 116))
+    _fill(p, _ellipse(33.6, 8.4, 0.75, 0.75), "#d9332f")
+    near = QtGui.QPainterPath(P(18.0, 10.4))  # the near wing over the body
+    near.quadTo(P(22.0, 10.8 - 11.0 * flap), P(28.5, 10.0 - 12.5 * flap))
+    near.quadTo(P(27.5, 11.4), P(24.5, 12.0))
+    near.closeSubpath()
+    _fill(p, near, _shade(18, 0, 28.5, 22, black, 112, 104))
+    _line(p, P(19.5, 11.6), P(25.5 + 2.0 * flap, 11.2 - 9.0 * flap), "#5a504c", 0.5)  # a feather line on the wing
+
+
+_TASSEL_BEADS = ("#1d1a1c", "#c0392b", "#e9c46a", "#f1e6c8")
+
+
+def _tassel(p, t):
+    """A strand of Gawai beads ending in a gold bead and a red tassel, swaying, the tassel lagging."""
+    _swing(p, 7, 0, 3.5 * math.sin(2 * math.pi * t / 2.9))
+    _line(p, P(7, 0), P(7, 30), "#5a3a22", 0.7)
+    for k, y in enumerate([2.6 + 3.1 * j for j in range(9)]):
+        c = _TASSEL_BEADS[k % len(_TASSEL_BEADS)]
+        _fill(p, _ellipse(7, y, 1.7, 1.45), _shade(5.3, y - 1.5, 8.7, y + 1.5, c))
+    _fill(p, _ellipse(7, 31.4, 2.5, 2.3), _shade(4.5, 29, 9.5, 33.8, GOLD))
+    _swing(p, 7, 33, 4.0 * math.sin(2 * math.pi * t / 2.9 - 0.7))
+    for dx in (-4.0, -2.6, -1.3, 0.0, 1.3, 2.6, 4.0):
+        _line(p, P(7 + dx * 0.25, 33.2), P(7 + dx, 45.2), "#c0392b" if abs(dx) > 1 else "#e05a3a", 0.9)
+
+
+def _sape(p, t, pluck: float = 0.0):
+    """A sape (Sarawak lute) standing up: a long white boat-shaped body with red and black curls, a carved dark
+    head, three strings; *pluck* (0 .. 1) sets them ringing, shimmering gold."""
+    body = QtGui.QPainterPath(P(5.2, 3.5))
+    body.lineTo(P(6.8, 3.5))
+    body.lineTo(P(7.2, 9.0))
+    body.cubicTo(P(10.6, 11.5), P(10.4, 18.5), P(8.6, 21.4))
+    body.quadTo(P(6.0, 22.6), P(3.4, 21.4))
+    body.cubicTo(P(1.6, 18.5), P(1.4, 11.5), P(4.8, 9.0))
+    body.closeSubpath()
+    _fill(p, body, _shade(1.4, 3.5, 10.6, 22.6, "#f3ece0", 104, 114))
+    p.save()
+    p.setClipPath(body, QtCore.Qt.IntersectClip)
+    for cy, colour, d in ((13.0, "#b8322a", 1.0), (17.2, "#1d1a1c", -1.0), (19.8, "#b8322a", 1.0)):
+        curl = QtGui.QPainterPath(P(3.0, cy))
+        curl.cubicTo(P(4.5, cy - 2.2 * d), P(7.6, cy + 1.6 * d), P(9.0, cy - 0.8 * d))
+        p.setPen(QtGui.QPen(QtGui.QColor(colour), 0.7))
+        p.setBrush(QtCore.Qt.NoBrush)
+        p.drawPath(curl)
+    p.restore()
+    head = QtGui.QPainterPath(P(5.0, 4.0))  # the carved head, curling back
+    head.cubicTo(P(4.2, 1.6), P(6.0, -0.4), P(8.2, 0.8))
+    head.quadTo(P(6.4, 1.6), P(7.0, 4.0))
+    head.closeSubpath()
+    _fill(p, head, "#3a2a20")
+    _fill(p, QtCore.QRectF(4.2, 19.6, 3.6, 0.8), "#3a2a20")  # the bridge
+    ring = max(0.0, min(1.0, pluck))
+    colour = QtGui.QColor("#e8c25a") if ring > 0 else QtGui.QColor("#a39270")
+    pen = QtGui.QPen(colour, 0.45 + 0.25 * ring)
+    p.setPen(pen)
+    p.setBrush(QtCore.Qt.NoBrush)
+    for j, x in enumerate((5.3, 6.0, 6.7)):
+        if ring <= 0:
+            p.drawLine(P(x, 4.6), P(x, 20.0))
+            continue
+        path = QtGui.QPainterPath(P(x, 4.6))
+        for k in range(1, 13):
+            y = 4.6 + 15.4 * k / 12
+            a = 0.55 * ring * math.sin(math.pi * k / 12) * math.sin(2 * math.pi * 9.0 * t + 1.7 * j)
+            path.lineTo(P(x + a, y))
+        p.drawPath(path)
 
 
 _BEAD_COLOURS = {"K": "#1d1a1c", "R": "#c0392b", "C": "#f1e6c8", "Y": "#e9c46a"}
@@ -484,7 +587,7 @@ def _maple_tree(p, t):
         _leaf(p, cx, cy, 1.9, ang, c)
 
 
-_PAINTERS = {"lantern": _lantern, "ketupat": _ketupat, "ketupat_small": _ketupat_small, "ketupat_big": _ketupat_big, "moon_star": _moon_star, "bat": _bat, "oranges": _oranges,
+_PAINTERS = {"hornbill": _hornbill, "tassel": _tassel, "sape": _sape, "lantern": _lantern, "ketupat": _ketupat, "ketupat_small": _ketupat_small, "ketupat_big": _ketupat_big, "moon_star": _moon_star, "bat": _bat, "oranges": _oranges,
              "red_packet": _red_packet, "pelita": _pelita, "rice": _rice, "tajau": _tajau, "jack": _jack,
              "jack_lantern": _jack_lantern,
              "tree": _tree, "gifts": _gifts, "blossom_branch": _blossom_branch, "sakura_tree": _sakura_tree,
@@ -522,12 +625,13 @@ def reach(kind: str, rect: QtCore.QRectF, swing: float) -> QtCore.QRectF:
 
 
 def paint(p: QtGui.QPainter, kind: str, rect: QtCore.QRectF, t: float, swing: float = 0.0,
-          glow: bool = False, twirl: float = 1.0) -> None:
+          glow: bool = False, twirl: float = 1.0, pluck: float = 0.0) -> None:
     """Draw *kind* fitted inside *rect* (shape kept, centred across; hanging kinds from the top, ground kinds on the
     bottom, beads repeated along the width) at time *t* seconds, swung *swing* degrees more (hanging kinds about
     their top middle, ground kinds wobbling about their foot; see :func:`reach`), with a soft pulsing light round the
     lamps of :data:`GLOWS` when *glow* (a dark backdrop), and turned on its string (*twirl*: the width it shows,
-    -1 .. 1; 1 faces you) for the kinds of :data:`TWIRLS`. Unknown kinds draw nothing."""
+    -1 .. 1; 1 faces you) for the kinds of :data:`TWIRLS`, its strings ringing (*pluck* 0 .. 1) for the kinds of
+    :data:`PLUCKS`. Unknown kinds draw nothing."""
     if kind not in SIZES or rect.width() <= 0 or rect.height() <= 0:
         return
     rect = QtCore.QRectF(rect)
@@ -566,7 +670,10 @@ def paint(p: QtGui.QPainter, kind: str, rect: QtCore.QRectF, t: float, swing: fl
             g.setColorAt(0.5, QtGui.QColor(c.red(), c.green(), c.blue(), int(70 * pulse)))
             g.setColorAt(1.0, QtGui.QColor(c.red(), c.green(), c.blue(), 0))
             _fill(p, _ellipse(cx, cy, r, r), QtGui.QBrush(g))
-        _PAINTERS[kind](p, t)
+        if kind in PLUCKS:
+            _PAINTERS[kind](p, t, pluck)
+        else:
+            _PAINTERS[kind](p, t)
     finally:
         p.restore()
 

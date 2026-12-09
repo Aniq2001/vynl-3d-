@@ -115,17 +115,24 @@ rail │ ┌ the 3D view, the whole width ────────────�
 * **Festive themes**, after the user's Khubaib character sheet: **Chinese New Year** (red lanterns hanging in the free
   space of the top band, oranges and a red packet in the status row, and a red-and-gold **dragon** that flies along a
   wave over the top bar and the tab row when the theme is picked, then every 15 s), **Hari Raya** (a gold moon and star
-  before the app name, a swaying ketupat, pelita lamps), **Gawai** (a band of beadwork under the top bar, rice stalks
-  and a tajau), **Halloween** (hanging jack-o'-lanterns, bats crossing the free space, jack-o'-lanterns in the status
-  row) and **Christmas** (snow, lights, snow caps, the star, a tree and gifts). The decorations sit only in free space:
-  never on a button, a field or the 3D view, and clicks go through them. Each festive theme also dresses **Khubaib** in
+  before the app name, three ketupat of different sizes that spin on their strings when clicked, a gold songket trim
+  under the top bar, warm pelita lights floating up, pelita lamps), **Gawai** (a band of beadwork under the top bar
+  with beaded tassels hanging from it, a hornbill gliding across, hornbill feathers drifting down, rice stalks, a sape
+  whose strings ring when it wobbles, and a tajau), **Halloween** (hanging jack-o'-lanterns, bats crossing the free
+  space, ghosts fading in and out, jack-o'-lanterns in the status row), **Christmas** (snow, lights, snow caps, the
+  star, a tree and gifts), **Sakura** (cherry-blossom petals, all of April) and **Autumn** (maple leaves, all of
+  November). The decorations are lively: falling things swirl round the pointer and drift in the wind, decorations
+  swing when the pointer comes onto them, a click on one sets off its festival's effect (sparks, sparkles, a glow and
+  bats, a gust of petals or leaves, the lights' chase and a snow flurry), and a festive theme coming on gets a
+  2-second welcome. The decorations sit only in free space: never on a button, a field or the 3D view; only a
+  decoration's own box takes a click, so the controls beside them work as always. Each festive theme also dresses **Khubaib** in
   the 3D view in that festival's outfit, and he greets you for it (Gong Xi Fa Cai! ...). Pictures (Save picture,
   Present) show what is on screen; saved designs and 3D files (GLB, KMZ, SKP ...) keep his PostTerra polo. With
   animations off the decorations stand still and the dragon rests. Any theme can have them: Theme studio › Extras ›
   Decorations, Khubaib wears, The Chinese New Year dragon.
 * **Theme studio** (*Customize theme…* in the picker, or ☰ View → **Theme studio…**): change the colours, the glass
   (see-through, blur, Liquid / Frosted / Solid), the roundness of every corner, the font and its size, and the extras
-  (snow, lights, snow caps, star). Every change shows on the app at once and saves itself; the first change to a ready
+  (snow, petals, leaves, ghosts, rising lights, feathers, lights, snow caps, star). Every change shows on the app at once and saves itself; the first change to a ready
   theme makes "*name* (my copy)", so the ready ones stay as they are. **Undo changes** puts back the theme and layout
   that showed when the studio opened and removes the copies made since. A warning shows when text would be hard to
   read on the panels. **Export… / Import…** pass a theme to another PC as a `.pttheme` file. The **Layout** section

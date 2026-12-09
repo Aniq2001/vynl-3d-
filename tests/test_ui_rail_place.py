@@ -199,3 +199,108 @@ def test_a_bar_dropped_into_the_trays_column_gets_its_own(win):
     assert rail_g.right() < tray_g.left() or tray_g.right() < rail_g.left()
     assert store.rail_place() == "right" and win.rail.lanes() == 1
 
+
+# --------------------------------------------------------------------------- moving the panel icons
+
+def _row(bar):
+    g = bar.geometry()
+    return g.top(), g.bottom()
+
+
+def test_the_panel_icons_can_be_dragged_and_floated(win):
+    assert win.tray_bar.isMovable() and win.tray_bar.isFloatable()
+    assert win.tray_bar.allowedAreas() == Qt.AllToolBarAreas
+
+
+def test_panel_icons_on_top_lie_down_right_after_the_tools(win):
+    """Where the user pointed: the tool bar and the panel icons share the row under the top bar, the panel icons
+    straight after the tools (the tool bar no longer stretches across, so its Sun sits just after the tools)."""
+    win.show()
+    _settle()
+    win.place_rail("top")
+    win.place_tray("top")
+    _settle()
+    rail, tray = win.rail_bar.geometry(), win.tray_bar.geometry()
+    assert win.toolBarArea(win.tray_bar) == Qt.TopToolBarArea and store.bar_place("tray") == "top"
+    assert win.tray_rail.orientation() == Qt.Horizontal
+    assert _row(win.rail_bar) == _row(win.tray_bar)  # one row
+    assert rail.top() >= win.top_bar_holder.geometry().bottom()  # under the top bar
+    sun = win.rail.buttons()[-1]
+    sun_right = sun.mapTo(win, QtCore.QPoint(sun.width(), 0)).x()
+    first = win.tray_rail.buttons()[0]
+    first_left = first.mapTo(win, QtCore.QPoint(0, 0)).x()
+    assert 0 <= first_left - sun_right < 60
+
+
+def test_panel_icons_on_top_alone_get_their_own_row(win):
+    win.show()
+    _settle()
+    win.place_tray("top")
+    _settle()
+    assert win.toolBarArea(win.rail_bar) == Qt.LeftToolBarArea
+    assert win.tray_bar.geometry().top() >= win.top_bar_holder.geometry().bottom()
+    assert win.tray_rail.orientation() == Qt.Horizontal
+    win.place_rail("top")  # the tool bar joins their row
+    _settle()
+    assert _row(win.rail_bar) == _row(win.tray_bar)
+    assert win.rail_bar.geometry().right() < win.tray_bar.geometry().left()  # tools first, then the panel icons
+
+
+def test_panel_icons_and_tool_bar_on_one_side_stand_in_two_columns(win):
+    win.show()
+    _settle()
+    win.place_tray("left")
+    _settle()
+    rail, tray = win.rail_bar.geometry(), win.tray_bar.geometry()
+    assert win.toolBarArea(win.tray_bar) == Qt.LeftToolBarArea and win.tray_rail.orientation() == Qt.Vertical
+    assert rail.right() < tray.left() or tray.right() < rail.left()
+    assert win.rail.lanes() == 1
+
+
+def test_the_panel_icons_come_back_where_they_were_left(win):
+    win.place_tray("bottom")
+    from postterra_sketchmapper import gui
+
+    w2 = gui.MainWindow()
+    try:
+        assert w2.toolBarArea(w2.tray_bar) == Qt.BottomToolBarArea
+        assert w2.tray_rail.orientation() == Qt.Horizontal
+    finally:
+        w2._may_close = lambda: True
+        w2.close()
+
+
+def test_the_view_menu_and_right_click_move_the_panel_icons(win):
+    act = next(a for a in _all_actions(win.main_menu) if a.text() == "Panel icons on the top")
+    act.trigger()
+    assert win.toolBarArea(win.tray_bar) == Qt.TopToolBarArea
+    win.tray_bar.placeWanted.emit("right")
+    assert win.toolBarArea(win.tray_bar) == Qt.RightToolBarArea and win.tray_rail.orientation() == Qt.Vertical
+    assert any(a.text() == "Top" for a in win.tray_bar.place_menu().actions())
+
+
+def test_mirror_flips_side_panel_icons_but_leaves_top_ones(win):
+    win.place_tray("top")
+    win.apply_ui_layout({"mirror": True})
+    assert win.toolBarArea(win.tray_bar) == Qt.TopToolBarArea and store.bar_place("tray") == "top"
+    win.apply_ui_layout({"mirror": False})
+    win.place_tray("right")
+    win.apply_ui_layout({"mirror": True})
+    assert win.toolBarArea(win.tray_bar) == Qt.LeftToolBarArea
+
+
+def test_panel_icons_dropped_on_top_lie_down_in_the_tools_row(win):
+    win.show()
+    _settle()
+    win.place_rail("top")
+    _settle()
+    win.addToolBar(Qt.TopToolBarArea, win.tray_bar)  # what a drop on the top edge does
+    win._tray_moved()
+    _settle()
+    assert _row(win.rail_bar) == _row(win.tray_bar) and store.bar_place("tray") == "top"
+    assert win.tray_rail.orientation() == Qt.Horizontal
+
+
+def test_the_panel_icons_grip_follows_the_theme(win):
+    win.apply_ui_theme("dark")
+    assert win.tray_bar._grip == win.rail_bar._grip

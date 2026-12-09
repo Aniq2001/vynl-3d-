@@ -111,3 +111,11 @@ def test_the_rail_place_is_kept():
     assert store.rail_place() == "top"
     store.set_rail_place("sideways")
     assert store.rail_place() == "top"
+
+
+def test_the_panel_icons_place_is_kept():
+    assert store.bar_place("tray") is None  # never moved: on the right (the left when mirrored)
+    store.set_bar_place("tray", "top")
+    assert store.bar_place("tray") == "top" and store.rail_place() is None  # each bar keeps its own edge
+    store.set_bar_place("tray", "sideways")
+    assert store.bar_place("tray") == "top"

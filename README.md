@@ -620,7 +620,11 @@ cancels, and every placement is one undo step.
   drawn that many times bigger, rails and frames too (the copy is scaled; it still shares its component). Doors,
   windows and ready buildings get their metre sizes multiplied, as far as every size can go, so they stay in
   proportion (a door keeps its depth in the wall; a ready building's doors and windows keep their real size). Roofs
-  and wall designs follow the building and have no Scale. Clicking a tile opens a small **preview** card of glass
+  and wall designs follow the building and have no Scale. Stairs also have **Step height** (a ladder: **Rung
+  spacing**), each step's height as a % of the design's own (100 % = 167 mm for straight stairs): the climb stays,
+  so the number of steps follows (150 % = 12 steps of 250 mm up 3 m); a click or a key goes one whole step up or
+  down, **1:1** brings the design's own steps back, and typing the Riser or the Climb moves it too. Clicking a tile
+  opens a small **preview** card of glass
   beside the panel: the design in 3D, as it will go in, with Khubaib (1.77 m) on a 1 m grid for scale; it is drawn
   again at once when a size, the Scale or Real textures changes. Drag it to turn it round, the wheel zooms, a
   double-click gives the front view back; its × (or closing the panel) closes it. The sizes set for a design still

@@ -225,7 +225,8 @@ def test_the_designs_panel(qapp):
     panel.boxes["width"].setValue(1.6)
     assert panel.values() == {"width": 1.6, "height": 2.3, "depth": 0.15}
     panel.pick("stairs_l")  # another kind: its sizes and a Turn box
-    assert panel.kind == "Stairs" and panel.turn is not None and set(panel.boxes) == {"width", "height", "going"}
+    assert panel.kind == "Stairs" and panel.turn is not None
+    assert set(panel.boxes) == {"width", "height", "steps", "riser", "going", "rail_h", "rail"}
     panel.turn.setValue(45)
     assert panel.turn_deg() == 45
     panel.select("door_glass")

@@ -1,7 +1,8 @@
 """The Send feedback window (ui/feedback_dialog.py), off-screen: Send waits for a kind and a message, every extra
-starts unticked and the preview shows only what is ticked, the screenshot never reaches the form, a bad e-mail
-blocks Send, the stars clear on a second click, a missing fact can't be ticked, the window fits a 1024×600 screen,
-a sent report says so, Save to file writes the page, and the Help menu has the item."""
+starts unticked and the preview shows only what is ticked, the picture goes (as a small JPEG) only when ticked, a
+bad e-mail blocks Send, the stars clear on a second click, a missing fact can't be ticked, the window fits a 1024×600
+screen, a sent report says so, Save to file writes the page, and the Help menu has the item."""
+import json
 import re
 import time
 from pathlib import Path
@@ -68,10 +69,10 @@ def test_extras_start_unticked_and_preview_holds_nothing_extra(dlg):
     _fill(dlg)
     text = dlg.preview_text()
     assert "Kind: Idea" in text and "More door styles, please" in text
-    for word in ("App version", "Graphics", "Windows", "Last error", "Screenshot", "Contact"):
+    for word in ("App version", "Graphics", "Windows", "Last error", "Picture", "Contact"):
         assert word not in text
     r = dlg.report()
-    assert r.details == "" and r.contact == "" and r.screenshot_png == b"" and r.rating == 0
+    assert r.details == "" and r.contact == "" and r.picture_jpeg == b"" and r.rating == 0
 
 
 def test_ticking_an_extra_adds_its_line(dlg):
@@ -84,17 +85,25 @@ def test_ticking_an_extra_adds_its_line(dlg):
     assert "Traceback: boom" in dlg.preview_text()
 
 
-def test_screenshot_never_in_the_form_report(dlg):
+def test_ticked_picture_is_sent(dlg):
     _fill(dlg)
-    cfg = fb.FormConfig(action="https://docs.google.com/forms/d/e/x/formResponse",
-                        fields={"kind": "entry.1", "message": "entry.2", "details": "entry.3"})
-    before = dlg.report()
+    assert dlg.report().picture_jpeg == b""
+    assert dlg.extras["screenshot"].text() == "A picture of the window"
     dlg.extras["screenshot"].setChecked(True)
-    after = dlg.report()
-    assert after.screenshot_png.startswith(b"\x89PNG")
-    after.id, after.created = before.id, before.created
-    assert fb.form_body(after, cfg) == fb.form_body(before, cfg)
-    assert "Screenshot: only in a saved file" in dlg.preview_text()
+    assert dlg.report().picture_jpeg.startswith(b"\xff\xd8\xff")
+    assert re.search(r"Picture: included \(JPEG, \d+ KB\)", dlg.preview_text())
+
+
+def test_picture_is_a_small_jpeg(qapp):
+    img = QtGui.QImage(3000, 2000, QtGui.QImage.Format_RGB32)
+    for y in range(0, 2000, 4):  # busy stripes: a picture that does not squeeze small
+        for x in range(0, 3000, 4):
+            img.setPixel(x, y, (x * 7919 + y * 104729) & 0xFFFFFF)
+    data = fd._jpeg(QtGui.QPixmap.fromImage(img))
+    assert data.startswith(b"\xff\xd8\xff") and len(data) <= fb.MAX_PICTURE
+    back = QtGui.QImage.fromData(data)
+    assert back.width() <= fd.SHOT_MAX_WIDTH
+    assert fd._jpeg(None) == b""
 
 
 def test_bad_email_blocks_send(dlg):
@@ -187,33 +196,42 @@ def test_save_to_writes_the_page(dlg, tmp_path):
     out = tmp_path / "r.html"
     dlg.save_to(out)
     page = out.read_text(encoding="utf-8")
-    assert "Too many &lt;menus&gt; &amp; panels" in page and "data:image/png;base64," in page
+    assert "Too many &lt;menus&gt; &amp; panels" in page and "data:image/jpeg;base64," in page
 
 
-def test_form_config_from_the_setting(qapp, monkeypatch):
+def test_save_message_does_not_mention_e_mail(dlg, tmp_path, monkeypatch):
+    _fill(dlg)
+    out = tmp_path / "r.html"
+    monkeypatch.setattr(QtWidgets.QFileDialog, "getSaveFileName", lambda *a, **k: (str(out), ""))
+    dlg.file_btn.click()
+    assert out.is_file()
+    assert "opens in any web browser" in dlg.state_label.text() and "e-mail" not in dlg.state_label.text()
+
+
+GOOD_URL = "https://script.google.com/macros/s/AKfyGOOD_1/exec"
+
+
+def test_receiver_url_from_the_setting(qapp, monkeypatch):
     from postterra_sketchmapper.ui import store
 
-    monkeypatch.setattr(fb, "FORM_LINK", "")
-    assert fd.form_config() is None  # FORM_LINK is empty until the owner's form exists
-    store.settings().setValue(fb.SETTING_KEY, "https://docs.google.com/forms/d/e/AB/viewform?entry.5=MESSAGE")
+    monkeypatch.setattr(fb, "RECEIVER_URL", "")
+    assert fd.receiver_url() is None  # RECEIVER_URL is empty until the owner's script is set up
+    store.settings().setValue(fb.SETTING_KEY, GOOD_URL)
     try:
-        assert fd.form_config().action == "https://docs.google.com/forms/d/e/AB/formResponse"
+        assert fd.receiver_url() == GOOD_URL
         store.settings().setValue(fb.SETTING_KEY, "nonsense")
-        assert fd.form_config() is None
+        assert fd.receiver_url() is None
     finally:
         store.settings().remove(fb.SETTING_KEY)
 
 
-GOOD_LINK = "https://docs.google.com/forms/d/e/GOOD/viewform?entry.1=Idea&entry.5=MESSAGE"
-
-
-def test_a_bad_setting_falls_back_to_the_shipped_link(qapp, monkeypatch):
+def test_a_bad_setting_falls_back_to_the_shipped_receiver(qapp, monkeypatch):
     from postterra_sketchmapper.ui import store
 
-    monkeypatch.setattr(fb, "FORM_LINK", GOOD_LINK)
-    store.settings().setValue(fb.SETTING_KEY, "nonsense")
+    monkeypatch.setattr(fb, "RECEIVER_URL", GOOD_URL)
+    store.settings().setValue(fb.SETTING_KEY, "https://docs.google.com/forms/d/e/OLD/viewform")
     try:
-        assert fd.form_config().action == "https://docs.google.com/forms/d/e/GOOD/formResponse"
+        assert fd.receiver_url() == GOOD_URL
     finally:
         store.settings().remove(fb.SETTING_KEY)
 
@@ -285,13 +303,14 @@ def test_waiting_reports_are_retried_while_the_app_stays_open(qapp, monkeypatch)
 
         def post(self, url, body, content_type, done, follow_redirects=True):
             Fetcher.posts += 1
-            done(*(answers.pop(0) if answers else (b"ok", 200, False)))
+            ok = (json.dumps({"ok": True, "id": json.loads(body)["id"]}).encode(), 200, False)
+            done(*(answers.pop(0) if answers else ok))
 
     box = fb.Outbox(fd.feedback_folder())
     box.add(fb.Report(kind="Idea", message="waiting"))
-    sender = fb.Sender(Fetcher(), fd.feedback_folder(), fb.parse_form_link(GOOD_LINK))
+    sender = fb.Sender(Fetcher(), fd.feedback_folder(), GOOD_URL)
     monkeypatch.setattr(fd, "_sender_for", lambda w: sender)
-    monkeypatch.setattr(fd, "form_config", lambda: sender.config)
+    monkeypatch.setattr(fd, "receiver_url", lambda: sender.url)
     win = QtWidgets.QMainWindow()
     try:
         fd.flush_outbox_later(win, delay_ms=1, every_ms=20)

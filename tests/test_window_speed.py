@@ -162,6 +162,7 @@ def test_cutting_a_big_shape_into_triangles_is_quick():
     polys = [p if p.is_valid else p.buffer(0) for p in polys]
     tri, bare = [], []
     for _ in range(5):
+        solid_mod._FACE_TRIANGLES.clear()  # no face cut into triangles before
         fresh = Solid(s.vertices, s.faces)  # nothing kept yet
         t = time.perf_counter()
         got = fresh.triangles()
@@ -173,3 +174,80 @@ def test_cutting_a_big_shape_into_triangles_is_quick():
         bare.append(time.perf_counter() - t)
     assert all(np.array_equal(a, b) for a, b in zip(got, want))
     assert min(tri) < 6.5 * min(bare)
+
+
+def _cut_calls(monkeypatch) -> list:
+    """The list each cutting of a face into triangles adds to."""
+    from postterra_sketchmapper import outlines
+
+    calls = []
+    real = outlines.triangulate_polygon
+    monkeypatch.setattr(outlines, "triangulate_polygon", lambda poly: calls.append(1) or real(poly))
+    return calls
+
+
+def test_faces_cut_into_triangles_before_are_not_cut_again_in_a_new_shape(monkeypatch):
+    from postterra_sketchmapper.solid import Solid
+
+    prj, bid = _windowed()
+    s = prj.building(bid).solid
+    v, f, owner = s.triangles()
+    n = 7  # the same faces with their corners numbered differently, as an edit makes them
+    renumbered = Solid(np.vstack([np.zeros((n, 3)), s.vertices]), [[[i + n for i in loop] for loop in face]
+                                                                     for face in s.faces])
+    calls = _cut_calls(monkeypatch)
+    v2, f2, owner2 = renumbered.triangles()
+    assert not calls
+    assert np.array_equal(v2[n:], v) and np.array_equal(f2, f + n) and np.array_equal(owner2, owner)
+
+
+def test_a_push_pull_cuts_only_the_faces_it_changed_into_triangles(monkeypatch):
+    prj, bid = _windowed()
+    s = prj.building(bid).solid
+    s.triangles()
+    back = s.face_at((15.0, 10.0, 4.0), (0.0, 1.0, 0.0))  # the plain wall: its neighbours stretch, nothing else
+    pushed = s.push_pull(back, 0.4)
+    calls = _cut_calls(monkeypatch)
+    pushed.triangles()
+    assert len(pushed.faces) > 100 and 0 < len(calls) < 12
+
+
+def test_triangles_made_from_kept_faces_match_cutting_every_face_again():
+    from postterra_sketchmapper.solid import Solid
+
+    prj, bid = _windowed()
+    s = prj.building(bid).solid
+    s.triangles()
+    pushed = s.push_pull(s.face_at((6.0, 0.0, 2.0), (0.0, -1.0, 0.0)), 0.4)
+    got = pushed.triangles()
+    solid_mod._FACE_TRIANGLES.clear()
+    want = Solid(pushed.vertices, pushed.faces).triangles()
+    assert all(np.array_equal(a, b) for a, b in zip(got, want))
+
+
+def test_a_push_pull_and_its_checks_work_out_face_directions_all_at_once(monkeypatch):
+    prj, bid = _windowed()
+    s = prj.building(bid).solid
+    back = s.face_at((15.0, 10.0, 4.0), (0.0, 1.0, 0.0))
+    calls = []
+    real = solid_mod._newell
+    monkeypatch.setattr(solid_mod, "_newell", lambda pts: calls.append(1) or real(pts))
+    pushed = s.push_pull(back, 0.4)
+    pushed.heights(), pushed.feature_edges()
+    assert len(pushed.faces) > 100 and len(calls) < 30
+
+
+def test_face_directions_worked_out_all_at_once_match_one_by_one():
+    from postterra_sketchmapper.solid import Solid
+
+    prj, bid = _windowed()
+    s = prj.building(bid).solid
+    tilted = s.transformed(np.array([[0.8, -0.6, 0, 1.0], [0.6, 0.8, 0, 2.0], [0, 0, 1, 0.5], [0, 0, 0, 1.0]]))
+    for shape in (s, tilted, Solid(np.zeros((3, 3)), [[[0, 1, 2]]])):  # a face with no area looks up
+        fresh = Solid(shape.vertices, shape.faces)
+        one_by_one = []
+        for f in range(len(fresh.faces)):
+            n = solid_mod._newell(fresh.loop_points(f))
+            one_by_one.append(n / np.linalg.norm(n) if np.linalg.norm(n) > 0 else np.array([0.0, 0.0, 1.0]))
+        assert np.allclose(fresh.normals(), one_by_one, atol=1e-12)
+        assert np.allclose(Solid(shape.vertices, shape.faces).normal(len(fresh.faces) - 1), one_by_one[-1])

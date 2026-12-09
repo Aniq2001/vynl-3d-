@@ -52,6 +52,7 @@ LIST_AGE = 24 * 3600.0  # seconds: Poly Haven's list is fetched again at most on
 MAX_TRIANGLES = 1_000_000  # heavier models (some scanned trees have millions) are left out: they would slow the app
 MAX_DOWNLOAD = 150 * 1024 * 1024  # bytes: one Poly Haven model, all its files
 MAX_FILE = 500 * 1024 * 1024  # bytes: a model file brought in (and everything unpacked from a zip)
+PLACE_MAX = 100 * 1024 * 1024  # bytes: a model dropped or opened bigger than this (a scan, a city) opens as before
 MAX_PLACE_TRIANGLES = 3_000_000  # a model file with more is refused (the 3D view would crawl)
 MAX_THUMB = 400 * 1024
 WATCH_EXTS = (".skp", ".dae", ".kmz", ".glb", ".zip")  # what a 3D Warehouse download can be (one file each)
@@ -383,6 +384,26 @@ def _kmz_model(path: Path, work: Path):
         if f is not None:
             return load_mesh(f), declared_unit_scale(f) or 1.0, km
     raise ValueError(f"{path.name} has no 3D model in it (only places or outlines).")
+
+
+def goes_on_mouse(path) -> bool:
+    """True when a file dropped on PostTerra (its icon or window) or handed over by a second start is a model to put
+    on the mouse in the open design, as a 3D Warehouse download is: a model file this app reads (not a .gltf, which
+    needs the files beside it), a .zip with a model in it, or a Google Earth .kmz with a .dae model in it, at most
+    PLACE_MAX bytes. Anything else (scans, drawings, projects, folders, map-only .kmz) opens as before. Only the
+    names in an archive are read; nothing is unpacked."""
+    path = Path(path)
+    ext = path.suffix.lower()
+    try:
+        if not path.is_file() or path.stat().st_size > PLACE_MAX:
+            return False
+        if ext in (".zip", ".kmz"):
+            want = INSIDE_ZIP if ext == ".zip" else (".dae",) if ".dae" in _model_exts() else ()
+            with zipfile.ZipFile(path) as z:
+                return any(PurePosixPath(n).suffix.lower() in want for n in z.namelist())
+    except (zipfile.BadZipFile, OSError):
+        return False
+    return ext != ".gltf" and ext in _model_exts()
 
 
 def model_parts(path) -> tuple[list, tuple]:

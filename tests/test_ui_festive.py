@@ -529,3 +529,8 @@ def test_the_status_row_keeps_its_height_through_theme_changes(qapp, monkeypatch
                 assert props.height() < now[0] and all(r.height() == props.height() for _k, r in props.prop_rects())
     finally:
         theme.set_active(ap.preset("light")); festive.retheme(win); win.close()
+
+
+def test_ghosts_are_big_enough_to_see():
+    sizes = [g[2] for g in festive.ghosts(1500, 950, 0.0)]
+    assert min(sizes) >= 26 and max(sizes) <= 38 and sum(sizes) / len(sizes) >= 30

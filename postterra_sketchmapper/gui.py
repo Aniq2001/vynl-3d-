@@ -542,6 +542,8 @@ class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, 
         self.progress.hide()
         self.statusBar().addPermanentWidget(self.progress)
         memorymeter.install(self)  # bottom left: "Memory 12.5 / 15.7 GB", the status messages beside it
+        self.pet = None  # the pet in the status row (Customize theme… › Extras), made when first switched on
+        self._sync_pet()
         self._hint("start")
         self._sync_enabled()
         # keep Undo / Redo / Delete greyed out when they have nothing to do
@@ -1073,9 +1075,12 @@ class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, 
         picker.popup(btn.mapToGlobal(QtCore.QPoint(btn.width() - picker.sizeHint().width(), btn.height() + 4)))
 
     def ui_layout(self) -> dict:
-        """The layout switches as they are now: mirror, spacing, icons (store.ui_layout) and tool_names."""
+        """The layout switches as they are now: mirror, spacing, icons (store.ui_layout), tool_names and the pet in
+        the status row (pet: on or off, pet_kind: cat, dog or penguin)."""
         layout = store.ui_layout()
         layout["tool_names"] = self.rail.labels()
+        pet = store.pet()
+        layout["pet"], layout["pet_kind"] = pet["on"], pet["kind"]
         return layout
 
     def apply_ui_layout(self, layout: dict) -> None:
@@ -1109,9 +1114,24 @@ class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, 
                 rail.set_icon_size(icons)
         if "tool_names" in layout and bool(layout["tool_names"]) != self.rail.labels():
             self.set_rail_labels(bool(layout["tool_names"]))
+        if "pet" in layout or "pet_kind" in layout:
+            store.set_pet(on=layout.get("pet"), kind=layout.get("pet_kind"))
+            self._sync_pet()
         store.set_ui_layout(mirror=mirror, spacing=spacing, icons=icons)
         self._queue_place_panels()
         festive.relayout(self)  # the 3D view may have moved: the festive stage follows it
+
+    def _sync_pet(self) -> None:
+        """Show the pet in the status row as the setting says (store.pet): made the first time it is switched on."""
+        want = store.pet()
+        if self.pet is None and not want["on"]:
+            return
+        if self.pet is None:
+            from .ui.pet import Pet
+
+            self.pet = Pet(self.statusBar(), want["kind"])
+        self.pet.set_kind(want["kind"])
+        self.pet.set_on(want["on"])
 
     def _init_find_box(self) -> None:
         """What the top bar's "Find a tool…" box searches: every ☰ command (the drawing tools are in Tools, the camera

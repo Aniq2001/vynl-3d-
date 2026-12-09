@@ -274,13 +274,13 @@ class Pet(QtWidgets.QWidget):
                 self._facing = 1 if gap > 0 else -1
             return
         self._pose_left -= dt
+        if self._pose == "sit" and self._awake >= self._nap_at:  # time for a nap
+            self._pose, self._pose_left, self._look, self._glance = "sleep", self._rng.uniform(*NAP_S), 0.0, 0.0
+            return
         if self._pose_left > 0:
             return
         if self._pose == "sleep":
             self._wake()
-            return
-        if self._awake >= self._nap_at:
-            self._pose, self._pose_left, self._look = "sleep", self._rng.uniform(*NAP_S), 0.0
             return
         roll = self._rng.random()
         if roll < 0.55 and self._walk():

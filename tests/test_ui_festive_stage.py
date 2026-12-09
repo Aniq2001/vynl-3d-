@@ -34,6 +34,7 @@ def _window(qapp, width, decor_theme="cny"):
     qapp.processEvents()
     stage = fs.FestiveStage(host, top, (row, row2), view)
     stage.set_theme(ap.preset(decor_theme))
+    stage.show()
     return host, top, (row, row2), view, stage
 
 

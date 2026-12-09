@@ -6,6 +6,8 @@ import io
 import json
 import subprocess
 import sys
+import threading
+import time
 import zipfile
 
 import numpy as np
@@ -18,6 +20,7 @@ from postterra_sketchmapper import warehouse as wh
 from postterra_sketchmapper.loaders import MeshPart
 from postterra_sketchmapper.project import Project
 from postterra_sketchmapper.ui import warehouse_web as web
+from postterra_sketchmapper.ui import warehousetools as wt
 from postterra_sketchmapper.ui.communitytools import CommunityTools
 from postterra_sketchmapper.ui.designs_panel import DesignsPanel
 from postterra_sketchmapper.ui.designtools import DesignTools
@@ -141,6 +144,7 @@ def make_host(qapp, tmp_path):
 
     yield make
     for h in made:
+        h._wh_stop_work()
         h.watch_downloads(False)
         if h._wh_window is not None:
             h._wh_window.close()
@@ -154,12 +158,24 @@ def counts(prj):
     return len(prj.models), len(prj.groups), len(prj.definitions)
 
 
+def settle(h, until=None, timeout=20.0):
+    """Let the background work (pictures, model files) finish and its results reach the window."""
+    end = time.time() + timeout
+    while time.time() < end:
+        QtWidgets.QApplication.processEvents()
+        if until() if until is not None else not getattr(h, "_wh_jobs", None):
+            return True
+        time.sleep(0.005)
+    raise AssertionError("the background work did not finish")
+
+
 # ---------------------------------------------------------------- the window
 def test_the_window_searches_every_place_with_pictures(make_host):
     h, f = make_host()
     w = h.open_warehouse("chair")
     keys = w.browser.shown()
     assert keys[0] == "polyhaven:ArmChair_01" and "polyhaven:lamp_tall" in keys
+    settle(h)
     assert ("polyhaven:ArmChair_01", False) in h._wh_pics  # Poly Haven's picture on the tile
     assert "for “chair”" in w.browser.status.text()
     assert w.current().key == "polyhaven:ArmChair_01" and w.place_btn.isEnabled()
@@ -189,6 +205,7 @@ def test_a_poly_haven_model_downloads_then_places_as_one_undo_step(make_host):
     w = h.open_warehouse("arm chair")
     item = w.current()
     assert h.use_warehouse_item(item)
+    settle(h, lambda: h.click_mode == "warehouse")  # read on a background thread, then on the cursor
     assert h.click_mode == "warehouse" and not w.isVisible()  # on the cursor; the window steps aside
     assert any("Click the ground" in t for t in h.hints)
     h._warehouse_mouse_move(10, 10)
@@ -231,6 +248,7 @@ def test_save_to_my_warehouse_then_place_it_in_another_design(make_host):
     w = h.open_warehouse()
     w.open_place("mine")
     assert w.browser.shown() == ["mine:Teak bench.ptpreset"]
+    settle(h)
     assert ("mine:Teak bench.ptpreset", False) in h._wh_pics  # its picture is the preset's own
     other, _f2 = make_host(prj=Project())
     item = other.warehouse.mine()[0]
@@ -268,6 +286,7 @@ def test_a_model_downloaded_from_3d_warehouse_comes_in_on_the_cursor(make_host):
     assert h._check_downloads() == []  # first look: the sizes are noted
     took = h._check_downloads()
     assert sorted(p.name for p in took) == ["Bus_Stop.glb", "holiday_photos.zip"]
+    settle(h, lambda: h.click_mode == "warehouse")  # the zip with no model doesn't stop the model behind it
     assert h.click_mode == "warehouse" and h._wh_place[0].origin == wh.SKETCHUP
     assert h.errors == []  # the zip with no model is noted quietly, never a message box
     item = h._wh_place[0]
@@ -292,7 +311,8 @@ def test_bring_in_a_file_by_hand(make_host, tmp_path):
     src = tmp_path / "Kiosk.zip"
     with zipfile.ZipFile(src, "w") as z:
         z.writestr("kiosk/kiosk.glb", glb_bytes())
-    assert h.bring_in_warehouse_file(src) and h.click_mode == "warehouse"
+    assert h.bring_in_warehouse_file(src)
+    settle(h, lambda: h.click_mode == "warehouse")
     assert h.place_warehouse(np.array([1.0, 1.0, 0.0])) and counts(h.project) == (1, 1, 1)
     bad = tmp_path / "notes.txt"
     bad.write_text("x")
@@ -316,6 +336,7 @@ def test_the_tray_panel_searches_and_a_click_places(make_host):
     holder = QtWidgets.QWidget()
     lay = QtWidgets.QVBoxLayout(holder)
     h._warehouse_tray(lay)
+    holder.show()
     h._warehouse_tray_fill()
     tray = h.wh_tray
     assert tray.compact and tray.shown()[0] == "polyhaven:ArmChair_01"  # the most downloaded first
@@ -355,3 +376,101 @@ def test_a_model_part_picture_is_drawn():
     empty = [MeshPart(vertices=np.zeros((0, 3)), faces=np.zeros((0, 3), np.int64), uv=None, image=None,
                       color=None, name="x")]
     assert parts_pixmap(empty, 64).isNull()
+
+
+# ---------------------------------------------------------------- speed: nothing slow on the window's thread
+def test_pictures_are_made_on_a_background_thread_and_fit_the_tile(make_host, monkeypatch):
+    h, _f = make_host()
+    h.open_warehouse("chair")
+    settle(h)
+    item = h.warehouse.find("polyhaven:ArmChair_01")
+    h._wh_pics.clear()
+    threads = []
+    real = wt._image
+    monkeypatch.setattr(wt, "_image", lambda data: threads.append(threading.current_thread()) or real(data))
+    got = []
+    h._wh_picture(item, got.append)
+    h._wh_picture(item, got.append)  # asked twice while being made: made once
+    assert got == []  # not yet: the window's thread did not wait for it
+    settle(h, lambda: len(got) == 2)
+    assert got[0] is got[1] and len(threads) == 1 and threads[0] is not threading.main_thread()
+    assert got[0].width() <= round(wt.TILE * got[0].devicePixelRatio())  # scaled once, to the tile
+    design = next(it for it in h.warehouse.design_items() if it.ident == "door_panel")
+    h._wh_picture(design, got.append, big=True)
+    settle(h, lambda: len(got) == 3)
+    assert not got[2].isNull() and got[2].width() <= round(wt.BIG * got[2].devicePixelRatio())
+
+
+def test_opening_again_searches_nothing_again(make_host, monkeypatch):
+    h, f = make_host()
+    w = h.open_warehouse("chair")
+    settle(h)
+    w.close()
+    calls = []
+    real = wh.search
+    monkeypatch.setattr(wh, "search", lambda *a, **k: calls.append(1) or real(*a, **k))
+    h.open_warehouse()
+    settle(h)
+    assert calls == [] and f.gets.count(wh.PH_LIST) == 1  # the list kept in memory, the tiles kept
+
+
+def test_a_model_file_is_read_on_a_background_thread(make_host, monkeypatch, tmp_path):
+    h, _f = make_host()
+    threads = []
+    real = wh.model_parts
+    monkeypatch.setattr(wh, "model_parts", lambda path: threads.append(threading.current_thread()) or real(path))
+    src = tmp_path / "Bench.glb"
+    src.write_bytes(glb_bytes())
+    assert h.bring_in_warehouse_file(src) and h.click_mode == "select"  # the window is free while it is read
+    settle(h, lambda: h.click_mode == "warehouse")
+    assert threads and threads[0] is not threading.main_thread()
+
+
+def test_another_tool_taken_while_a_model_is_read_keeps_that_tool(make_host, tmp_path):
+    h, _f = make_host()
+    src = tmp_path / "Bench.glb"
+    src.write_bytes(glb_bytes())
+    assert h.bring_in_warehouse_file(src)
+    h.set_mode("line")  # the user went on drawing
+    settle(h)
+    assert h.click_mode == "line" and "is ready" in h._status.text
+    item = h.warehouse.files()[0]
+    assert h.use_warehouse_item(item) and h.click_mode == "warehouse"  # read already: on the cursor at once
+
+
+def test_the_newest_pick_wins(make_host, tmp_path):
+    h, _f = make_host()
+    a, b = tmp_path / "Bench.glb", tmp_path / "Kiosk.glb"
+    a.write_bytes(glb_bytes((2.0, 1.0, 1.0)))
+    b.write_bytes(glb_bytes((3.0, 2.0, 2.5)))
+    assert h.bring_in_warehouse_file(a) and h.bring_in_warehouse_file(b)
+    settle(h, lambda: h.click_mode == "warehouse")
+    assert h._wh_place[0].name == "Kiosk"
+
+
+def test_search_as_you_type_and_more_tiles_at_the_end(make_host):
+    from PySide6.QtTest import QTest
+
+    h, _f = make_host()
+    w = h.open_warehouse("")
+    b = w.browser
+    everything = len(b._found)
+    assert everything > b._shown  # more than one page
+    b._scrolled(b.list.verticalScrollBar().maximum())  # the list reached its end
+    assert b._shown == min(everything, 2 * 60)
+    QTest.keyClicks(b.search_edit, "door")
+    assert "door" not in b.status.text()  # not at once: the search waits for the typing to stop
+    settle(h, lambda: "for “door”" in b.status.text(), timeout=5)
+    assert b.shown()[0].startswith("design:door")
+
+
+def test_a_hidden_tray_panel_waits_until_it_is_shown(make_host):
+    h, _f = make_host()
+    holder = QtWidgets.QWidget()
+    lay = QtWidgets.QVBoxLayout(holder)
+    h._warehouse_tray(lay)
+    h._warehouse_tray_fill()
+    assert h.wh_tray.shown() == []  # hidden: no search, no pictures
+    holder.show()
+    settle(h, lambda: h.wh_tray.shown())
+    holder.deleteLater()

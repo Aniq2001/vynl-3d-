@@ -18,7 +18,8 @@ from PySide6.QtCore import Qt
 
 from .. import warehouse as wh
 
-PAGE = 60  # tiles shown at a time (More shows the next ones)
+PAGE = 60  # tiles shown at a time (More, or scrolling to the end, shows the next ones)
+TYPING_MS = 300  # a search starts this long after the last key typed
 PLACES = (  # source, label, tip
     (None, "All models", "Search everything at once"),
     ("polyhaven", "Free models (Poly Haven)", "About 500 free CC0 models: furniture, plants, lights, props, rocks"),
@@ -31,8 +32,21 @@ SKETCHUP_PAGE = "sketchup"
 BADGE = {"polyhaven": "Poly Haven", "mine": "Mine", "files": "Downloaded", "folder": "Library", "designs": "Design"}
 
 
+_PLACEHOLDERS: dict = {}
+
+
 def placeholder(item: wh.Item, side: int) -> QtGui.QPixmap:
-    """A plain tile picture until the real one is there: a soft square with the file kind or the source."""
+    """A plain tile picture until the real one is there: a soft square with the file kind or the source (drawn once
+    for each word and size)."""
+    word = item.category if item.source in ("files", "folder") and item.category else BADGE.get(item.source, "")
+    key = (word[:12], side)
+    pm = _PLACEHOLDERS.get(key)
+    if pm is None:
+        pm = _PLACEHOLDERS[key] = _draw_placeholder(word[:12], side)
+    return pm
+
+
+def _draw_placeholder(word: str, side: int) -> QtGui.QPixmap:
     dpr = 2.0
     pm = QtGui.QPixmap(int(side * dpr), int(side * dpr))
     pm.setDevicePixelRatio(dpr)
@@ -47,8 +61,7 @@ def placeholder(item: wh.Item, side: int) -> QtGui.QPixmap:
     f.setPixelSize(max(9, side // 7))
     f.setBold(True)
     p.setFont(f)
-    word = item.category if item.source in ("files", "folder") and item.category else BADGE.get(item.source, "")
-    p.drawText(QtCore.QRectF(0, 0, side, side), Qt.AlignCenter, word[:12])
+    p.drawText(QtCore.QRectF(0, 0, side, side), Qt.AlignCenter, word)
     p.end()
     return pm
 
@@ -84,6 +97,8 @@ class WarehouseBrowser(QtWidgets.QWidget):
                                             else "Search models…")
         self.search_edit.setClearButtonEnabled(True)
         self.search_edit.returnPressed.connect(lambda: self.search())
+        self._typing = QtCore.QTimer(self, singleShot=True, interval=TYPING_MS, timeout=lambda: self.search())
+        self.search_edit.textEdited.connect(lambda _t: self._typing.start())  # searches as you type
         row.addWidget(self.search_edit, 1)
         self.search_btn = QtWidgets.QPushButton("Search")
         self.search_btn.setAutoDefault(False)
@@ -106,6 +121,7 @@ class WarehouseBrowser(QtWidgets.QWidget):
         self.list.itemDoubleClicked.connect(lambda it: self._choose(it))
         if compact:
             self.list.itemClicked.connect(lambda it: self._choose(it))
+        self.list.verticalScrollBar().valueChanged.connect(self._scrolled)
         v.addWidget(self.list, 1)
         bottom = QtWidgets.QHBoxLayout()
         self.status = QtWidgets.QLabel("")
@@ -119,6 +135,24 @@ class WarehouseBrowser(QtWidgets.QWidget):
         self.more_btn.clicked.connect(self.show_more)
         bottom.addWidget(self.more_btn)
         v.addLayout(bottom)
+        self._stale = False
+
+    def refresh(self):
+        """Search again (now when shown, else when next shown: a hidden panel makes no pictures)."""
+        if self.isVisible():
+            self.search()
+        else:
+            self._stale = True
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if self._stale:
+            QtCore.QTimer.singleShot(0, self.search)
+
+    def _scrolled(self, value):
+        bar = self.list.verticalScrollBar()
+        if self._shown < len(self._found) and value >= bar.maximum() - self.icon_side:
+            self.show_more()  # the next tiles come as the list reaches its end
 
     # ------------------------------------------------------------------ searching
     def set_source(self, source):
@@ -129,6 +163,8 @@ class WarehouseBrowser(QtWidgets.QWidget):
         """Show the items of the chosen place matching *text* (default: the search box)."""
         if text is not None and text != self.search_edit.text():
             self.search_edit.setText(text)
+        self._typing.stop()
+        self._stale = False
         q = self.search_edit.text().strip()
         sources = None if self.source is None else (self.source,)
         items = self.host.warehouse.items(sources)
@@ -141,6 +177,13 @@ class WarehouseBrowser(QtWidgets.QWidget):
 
     def show_more(self):
         start, end = self._shown, min(len(self._found), self._shown + PAGE)
+        if start >= end:
+            self.more_btn.setVisible(False)
+            return
+        new_page = getattr(self.host, "_wh_new_page", None)
+        if new_page is not None:
+            new_page()
+        self.list.setUpdatesEnabled(False)
         for it in self._found[start:end]:
             item = QtWidgets.QListWidgetItem(QtGui.QIcon(placeholder(it, self.icon_side)), it.name)
             item.setData(Qt.UserRole, it.key)
@@ -153,6 +196,7 @@ class WarehouseBrowser(QtWidgets.QWidget):
             self.list.addItem(item)
             self._items[it.key] = it
             self.host._wh_picture(it, lambda pm, item=item: self._set_picture(item, pm))
+        self.list.setUpdatesEnabled(True)
         self._shown = end
         self.more_btn.setVisible(self._shown < len(self._found))
         if start == 0 and self.list.count():
@@ -212,7 +256,7 @@ class WarehouseWindow(QtWidgets.QDialog):
     """The 3D Warehouse window: places on the left, the browser (or the SketchUp 3D Warehouse page) in the middle,
     the chosen model on the right."""
 
-    def __init__(self, host, parent=None):
+    def __init__(self, host, parent=None, query: str = ""):
         super().__init__(parent)
         self.setObjectName("WarehouseWindow")
         self.setWindowTitle("3D Warehouse")
@@ -289,6 +333,7 @@ class WarehouseWindow(QtWidgets.QDialog):
         self.credit.setProperty("muted", True)
         foot.addWidget(self.credit)
         outer.addLayout(foot)
+        self.browser.search_edit.setText(query or "")  # the first search is the one asked for (made once)
         self.places.setCurrentRow(0)
 
     # ------------------------------------------------------------------ the parts of the window
@@ -475,8 +520,10 @@ class WarehouseWindow(QtWidgets.QDialog):
         cur = getattr(self, "_current", None)
         if cur is None or cur.key != key or pm is None or pm.isNull():
             return
-        self.d_picture.setPixmap(pm.scaled(QtCore.QSize(240, 240) * pm.devicePixelRatio(), Qt.KeepAspectRatio,
-                                           Qt.SmoothTransformation))
+        side = 240 * pm.devicePixelRatio()
+        if pm.width() > side or pm.height() > side:
+            pm = pm.scaled(QtCore.QSize(240, 240) * pm.devicePixelRatio(), Qt.KeepAspectRatio, Qt.SmoothTransformation)
+        self.d_picture.setPixmap(pm)
 
     def current(self):
         return getattr(self, "_current", None)

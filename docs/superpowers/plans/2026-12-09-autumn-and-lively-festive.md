@@ -70,3 +70,12 @@
 
 - [ ] Tests first: `test_glow_shows_round_lanterns_on_dark` (glow pixels outside the body only with glow=True); `test_props_fill_the_row` (props height 28).
 - [ ] RED, implement, GREEN; then the whole suite; then the hidden-desktop festive checks + a new self-test check `check_festive_decorations_take_clicks_safely` (click a lantern: burst, nothing else happens; click the control beside it: it works; animations off: click falls through) and pictures with `tools/festive_shots.py`.
+
+### Task 6: Halloween ghosts (asked by the user during the build)
+
+**Files:** `ui/festive.py`, `ui/appearance.py`, `ui/theme_studio.py`; tests `test_ui_festive.py`, `test_ui_appearance.py`, `test_ui_theme_studio.py`.
+
+**Produces:** `Theme.ghosts: bool = False` in `_FLAGS`; Halloween preset `ghosts=True`; `FALLING` + `"ghosts"`; `festive.ghosts(w, h, t) -> list[(x, y, size, alpha, tilt)]` (each in a cycle of its own: fade in, drift up and sideways, fade out, a gap, then somewhere else; alpha 0 in the gap); `paint_ghosts(p, area, origin, window, t, light, pointer=None)` (near the pointer a ghost is fainter: shy); studio extra `("ghosts", "Ghosts", ...)`.
+
+- [ ] Tests first: ghosts fade in and out (one ghost's alpha over its cycle rises from 0, holds, falls to 0; it reappears elsewhere next cycle); deterministic per time; count scales with area; shy near the pointer; visible on dark; Halloween preset has ghosts, no other preset; round trip and old files off; studio extra.
+- [ ] RED, implement, GREEN (`python -m pytest tests/test_ui_festive.py tests/test_ui_appearance.py tests/test_ui_theme_studio.py -q -p no:cacheprovider`).

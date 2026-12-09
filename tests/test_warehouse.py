@@ -471,3 +471,63 @@ def test_the_downloads_folder_is_a_folder():
 def test_safe_names():
     assert wh.safe_name('a/b:c*?"<>|') == "a_b_c______"
     assert wh.safe_name("CON") == "_CON" and wh.safe_name("  ") == "model"
+
+
+# ---------------------------------------------------------------- speed: read once, split once
+def test_the_kept_list_is_read_from_disk_once(tmp_path, monkeypatch):
+    w, _f, _clock = warehouse(tmp_path, {wh.PH_LIST: json.dumps(LIST).encode()})
+    w.refresh_polyhaven(lambda *_: None)
+    w2, f2, _c2 = warehouse(tmp_path)  # the app started again
+    reads, got = [], []
+    real = w2._ph_cached
+    monkeypatch.setattr(w2, "_ph_cached", lambda: reads.append(1) or real())
+    for _ in range(3):
+        w2.refresh_polyhaven(lambda items, status: got.append((len(items), status)))
+        assert len(w2.polyhaven_items()) == 3
+    assert reads == [1] and got == [(3, "cached")] * 3 and f2.gets == []
+
+
+def test_search_splits_each_model_into_words_once(monkeypatch):
+    items = wh.parse_polyhaven(json.dumps(LIST).encode())
+    calls = []
+    real = wh._words
+    monkeypatch.setattr(wh, "_words", lambda text: calls.append(text) or real(text))
+    first = wh.search(items, "chair")
+    before = len(calls)
+    assert wh.search(items, "chair") == first and len(calls) - before == 1  # only the query this time
+
+
+def test_saved_and_brought_in_models_are_read_once_until_they_change(tmp_path, monkeypatch):
+    prj = Project()
+    wh.place(prj, item_for(), part_box(), (0, 0, 0))
+    data = pu.make_preset(prj, [], [prj.models[0].id], {"name": "Bench", "category": "Models"}, png(side=pr.THUMB))
+    w, _f, _clock = warehouse(tmp_path)
+    opened = []
+    real_mine, real_file = w._mine_item, w._file_item
+    monkeypatch.setattr(w, "_mine_item", lambda p: opened.append(p.name) or real_mine(p))
+    monkeypatch.setattr(w, "_file_item", lambda p: opened.append(p.name) or real_file(p))
+    w.save_mine("Bench", data)
+    assert len(w.mine()) == 1 and len(w.mine()) == 1 and opened == ["Bench.ptpreset"]
+    w.save_mine("Bench", data)
+    assert len(w.mine()) == 2 and opened == ["Bench.ptpreset", "Bench (2).ptpreset"]  # only the new one
+    src = tmp_path / "Kiosk.glb"
+    src.write_bytes(glb_bytes())
+    w.add_file(src)
+    opened.clear()
+    assert [it.name for it in w.files()] == ["Kiosk"] and [it.name for it in w.files()] == ["Kiosk"]
+    assert opened == ["Kiosk.glb"]
+
+
+def test_the_model_library_is_looked_at_every_few_seconds(tmp_path):
+    lib = tmp_path / "models"
+    lib.mkdir()
+    (lib / "a.glb").write_bytes(glb_bytes())
+    w, _f, clock = warehouse(tmp_path, library=lib)
+    assert len(w.library_files()) == 1
+    (lib / "b.glb").write_bytes(glb_bytes())
+    assert len(w.library_files()) == 1  # looked at a moment ago
+    clock[0] += wh.LIBRARY_AGE + 0.1
+    assert len(w.library_files()) == 2
+    (lib / "c.glb").write_bytes(glb_bytes())
+    w.forget()  # Refresh: looked at now
+    assert len(w.library_files()) == 3

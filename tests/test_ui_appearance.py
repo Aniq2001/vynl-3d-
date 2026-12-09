@@ -221,3 +221,13 @@ def test_leaves_round_trip_in_theme_files():
     old = ap.to_json(ap.preset("ocean"))
     old.pop("leaves")
     assert ap.from_json(old).leaves is False
+
+
+def test_halloween_has_ghosts_and_they_round_trip():
+    assert ap.preset("halloween").ghosts
+    assert not any(ap.preset(pid).ghosts for pid in ap.PRESET_ORDER if pid != "halloween")
+    t = replace(ap.preset("ocean"), name="Mine", builtin=False, ghosts=True)
+    assert ap.from_json(ap.to_json(t)) == t
+    old = ap.to_json(ap.preset("halloween"))
+    old.pop("ghosts")
+    assert ap.from_json(old).ghosts is False  # a file from before the ghosts: none

@@ -92,3 +92,18 @@ def test_swing_tilts_a_hanging_item(qapp):
     ys, xs = np.nonzero(tilted[:, :, 3] > 0)
     assert reach.contains(QtCore.QRectF(xs.min(), ys.min(), xs.max() - xs.min(), ys.max() - ys.min()))
     assert reach.width() > 60  # the swing needs room beside the item
+
+
+@pytest.mark.parametrize("kind", ("lantern", "jack_lantern", "pelita", "jack"))
+def test_glow_lights_up_round_the_lamps(qapp, kind):
+    def covered(glow):
+        img = QtGui.QImage(240, 240, QtGui.QImage.Format_ARGB32_Premultiplied)
+        img.fill(0)
+        p = QtGui.QPainter(img)
+        try:
+            w0, h0 = art.SIZES[kind]
+            art.paint(p, kind, QtCore.QRectF(20, 20, w0 * 3, h0 * 3), 0.0, glow=glow)
+        finally:
+            p.end()
+        return int((_rgba(img)[..., 3] > 0).sum())
+    assert kind in art.GLOWS and covered(True) > covered(False) * 1.1

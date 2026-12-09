@@ -205,3 +205,13 @@ def test_falling_leaves_is_an_extra_and_autumn_a_decoration(qapp):
     assert t.leaves and t.decor == "autumn" and not t.builtin
     s._switch(ap.preset("autumn"))
     assert leaves.isChecked() and decor.currentData() == "autumn"
+
+
+def test_ghosts_is_an_extra(qapp):
+    s, applied, _ = _studio("dark")
+    ghosts = s.findChild(QtWidgets.QCheckBox, "field_ghosts")
+    assert ghosts is not None
+    ghosts.setChecked(True)
+    assert applied[-1].ghosts and not applied[-1].builtin
+    s._switch(ap.preset("halloween"))
+    assert ghosts.isChecked()

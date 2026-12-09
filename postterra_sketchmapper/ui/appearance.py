@@ -57,6 +57,7 @@ class Theme:
     snow: bool = False
     petals: bool = False  # pink cherry-blossom petals fall where the snow does (Sakura)
     leaves: bool = False  # red, orange and gold maple leaves fall where the snow does (Autumn)
+    ghosts: bool = False  # little ghosts fade in and out where the snow falls (Halloween)
     lights: bool = False
     snow_caps: bool = False
     star: bool = False
@@ -89,7 +90,8 @@ _PRESETS = {
                    decor="gawai", outfit="gawai"),
     "halloween": Theme(name="Halloween", base="dark", accent="#e8731a", highlight="#8a5cc9", text="#f1e9f5",
                        muted="#a99bb3", panel="#1c1620", backdrop="#0f0b12",
-                       blobs=("#a14a10", "#4b2a6e", "#6e1420", "#3a4a22"), decor="halloween", outfit="halloween"),
+                       blobs=("#a14a10", "#4b2a6e", "#6e1420", "#3a4a22"), decor="halloween", outfit="halloween",
+                       ghosts=True),
     "sakura": Theme(name="Sakura", base="light", accent="#c94f7c", highlight="#f29bb8", text="#3b2530",
                     muted="#7c6070", panel="#fff7fa", backdrop="#fce8ef",
                     blobs=("#f7b6c8", "#fde4ec", "#f4a6bd", "#e6d3f2"), petals=True, decor="sakura"),
@@ -227,7 +229,7 @@ _HEX = re.compile(r"^#[0-9a-fA-F]{6}$")
 _RANGES = {"see_through": (0, 100, int), "blur": (0.5, 2.0, float), "roundness": (0.0, 2.0, float),
            "font_size": (8.0, 12.0, float)}
 _COLOURS = ("accent", "highlight", "text", "muted", "panel", "backdrop")
-_FLAGS = ("snow", "petals", "leaves", "lights", "snow_caps", "star", "dragon")
+_FLAGS = ("snow", "petals", "leaves", "ghosts", "lights", "snow_caps", "star", "dragon")
 
 
 def clean_font(name: str) -> str:

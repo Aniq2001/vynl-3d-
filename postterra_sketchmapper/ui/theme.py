@@ -276,6 +276,7 @@ QToolBar#RailHolder[place="right"] { padding: 6px 6px 6px 0px; }
 QToolBar#RailHolder[place="top"] { padding: 4px 6px 0px 6px; }
 QToolBar#RailHolder[place="bottom"] { padding: 0px 6px 4px 6px; }
 QToolBar#RailHolder::handle { width: 10px; height: 10px; background: transparent; }  /* our six dots only */
+QToolBar#TrayHolder::handle { width: 10px; height: 10px; background: transparent; }
 QToolButton { background: transparent; border: 1px solid transparent; border-radius: 9px; padding: 4px; color: $text; }
 QToolButton:hover { background: $glass_hover; border-color: $glass_edge; }
 QToolButton:checked { background: $glass_strong; color: $accent_text; border-color: $glass_edge; }

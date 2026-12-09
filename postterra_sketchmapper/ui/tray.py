@@ -22,7 +22,7 @@ from .designs_panel import DesignsPanel
 from .floatpanel import FloatPanel
 from .shapes import ShapesPanel
 from .sizes_editor import sizes_editor_for
-from .toolrail import ToolRail
+from .toolrail import RailBar, ToolRail
 
 PANELS = (  # key, title, Tabler icon, tooltip
     ("entity", "Entity Info", "info-circle", "What is selected: name, tag, size, group and component settings"),
@@ -181,13 +181,15 @@ class TrayPanels:
             self.tray_actions[key] = act
         self.tray_rail = ToolRail([self.scene_act, None] + [self.tray_actions[k] for k, *_ in PANELS])
         self.tray_rail.setObjectName("TrayRail")
-        tb = QtWidgets.QToolBar("Panel tray", self)
-        tb.setObjectName("TrayHolder")
-        tb.setMovable(False)
-        tb.setFloatable(False)
-        tb.toggleViewAction().setVisible(False)
-        tb.addWidget(self.tray_rail)
+        # it never stretches sideways: lying on the top it sits straight after the tools, not across the window
+        self.tray_rail.setSizePolicy(QtWidgets.QSizePolicy.Maximum, QtWidgets.QSizePolicy.Preferred)
+        # movable like the tool bar: drag its grip to any edge or float it; right-click or View › Panel icons
+        tb = RailBar("Panel icons", self.tray_rail, self, name="TrayHolder", what="panel icons")
         self.addToolBar(Qt.RightToolBarArea, tb)
+        tb.set_place("right")
+        tb.placeWanted.connect(self.place_tray)
+        tb.topLevelChanged.connect(lambda *_: QtCore.QTimer.singleShot(0, self, self._tray_moved))
+        tb.orientationChanged.connect(lambda *_: QtCore.QTimer.singleShot(0, self, self._tray_moved))
         self.tray_bar = tb
 
         self.tray_stack = QtWidgets.QStackedWidget()

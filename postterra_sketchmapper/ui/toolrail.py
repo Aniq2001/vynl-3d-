@@ -137,6 +137,16 @@ class ToolRail(QtWidgets.QWidget):
             if want != self._lanes:
                 self._flow(want)
 
+    def sizeHint(self) -> QtCore.QSize:
+        """One lane when there is room: a bar sharing a row (the tools beside the panel icons) is given its size hint,
+        not the spare room, so the hint must not keep two lanes once there is space for one."""
+        if not self._sizes or not self._lanes:
+            return super().sizeHint()
+        one, now = self._sizes[1], self._sizes[self._lanes]
+        if self._orientation == Qt.Horizontal:
+            return QtCore.QSize(one.width(), now.height())
+        return QtCore.QSize(now.width(), one.height())
+
     def minimumSizeHint(self) -> QtCore.QSize:
         """As short (standing) or as narrow (lying) as two lanes need, so the window may be smaller than one lane of
         buttons."""
@@ -244,9 +254,10 @@ class RailBar(QtWidgets.QToolBar):
     placeWanted = QtCore.Signal(str)
     PLACES = (("Left", "left"), ("Top", "top"), ("Right", "right"), ("Bottom", "bottom"))
 
-    def __init__(self, title: str, rail: ToolRail, parent=None):
+    def __init__(self, title: str, rail: ToolRail, parent=None, name: str = "RailHolder", what: str = "tools"):
         super().__init__(title, parent)
-        self.setObjectName("RailHolder")
+        self.setObjectName(name)  # RailHolder: the tool bar; TrayHolder: the panel icons
+        self.what = what
         self.setMovable(True)
         self.setFloatable(True)
         self.setAllowedAreas(Qt.AllToolBarAreas)
@@ -278,7 +289,7 @@ class RailBar(QtWidgets.QToolBar):
         menu.setToolTipsVisible(True)
         for text, key in self.PLACES:
             act = menu.addAction(text)
-            act.setToolTip(f"Put the tools on the {key} edge of the window")
+            act.setToolTip(f"Put the {self.what} on the {key} edge of the window")
             act.triggered.connect(lambda _=False, k=key: self.placeWanted.emit(k))
         return menu
 

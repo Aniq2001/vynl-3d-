@@ -114,3 +114,75 @@ def test_present_and_back_keeps_the_bar_on_top(win):
     _settle()
     assert win.rail_bar.isVisible()
     assert win.toolBarArea(win.rail_bar) == Qt.TopToolBarArea and win.rail.orientation() == Qt.Horizontal
+
+
+# --------------------------------------------------------------------------- the "Find a tool" box
+
+def test_find_box_sits_just_left_of_the_left_panel_button(win):
+    lay = win.top_bar.layout()
+    assert lay.indexOf(win.top_bar.find_box) + 1 == lay.indexOf(win.top_bar.panel_btns[0])
+
+
+def test_ctrl_k_goes_to_the_find_box(win, qapp):
+    win.show()
+    win.activateWindow()
+    _settle()
+    act = next(a for a in _all_actions(win.main_menu) if "Ctrl+K" in [s.toString() for s in a.shortcuts()])
+    act.trigger()
+    _settle()
+    assert qapp.focusWidget() is win.top_bar.find_box
+
+
+def test_the_find_box_runs_a_rail_tool(win):
+    win.show()
+    win.activateWindow()
+    _settle()
+    win.focus_find_box()
+    box = win.top_bar.find_box
+    QTest.keyClicks(box, "push")
+    QTest.keyClick(box, Qt.Key_Return)
+    assert win.click_mode == "pushpull" and box.text() == ""
+
+
+def test_the_find_box_knows_camera_tools_panels_and_commands(win):
+    names = {(e.name, e.where) for e in win.top_bar.find_box.entries()}
+    assert ("Orbit", "View › Camera") in names
+    assert any(where == "Panel" for _, where in names) and ("Shapes", "Tool") in names
+    assert any(n.startswith("Import 3D model") for n, _ in names)
+    assert ("Tool bar on the top", "View › Tool bar") in names
+
+
+def test_typing_in_the_find_box_never_fires_tool_keys(win, qapp):
+    win.show()
+    win.activateWindow()
+    win.focus_find_box()
+    _settle()
+    before = win.click_mode
+    QTest.keyClicks(qapp.focusWidget(), "rl ")
+    assert win.click_mode == before and win.top_bar.find_box.text() == "rl "
+
+
+def test_present_hides_the_find_box(win):
+    win.show()
+    _settle()
+    assert win.top_bar.find_box.isVisible()
+    win.enter_present()
+    assert not win.top_bar.find_box.isVisible()
+    win.leave_present()
+    _settle()
+    assert win.top_bar.find_box.isVisible()
+
+
+def test_a_deleted_window_leaves_no_waiting_timers(qapp):
+    """Closing a window hides its side panels, and each hide asks for the panel buttons to be brought up to date on
+    the next turn: a window deleted by then must take those calls with it (they broke whatever test ran next)."""
+    from postterra_sketchmapper import gui
+
+    w = gui.MainWindow()
+    w.show()
+    _settle()
+    w._may_close = lambda: True
+    w.close()
+    w.deleteLater()
+    QtCore.QCoreApplication.sendPostedEvents(None, QtCore.QEvent.DeferredDelete)
+    QTest.qWait(30)  # the waiting calls run here

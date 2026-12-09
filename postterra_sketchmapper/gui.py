@@ -42,6 +42,7 @@ from .ui import appearance, festive, floatpanel, graphics, motion, splash, store
 from .ui import theme as th
 from .ui import welcome_tour
 from .ui import feedback_dialog  # Help › Send feedback…
+from .ui import toolfinder  # the top bar's "Find a tool…" box
 from .ui.library_panel import LibraryPanel
 from .ui.redraw import one_redraw, piece_digest
 from .gdb_import import is_gdb_path
@@ -563,6 +564,7 @@ class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, 
         self._init_warehouse()  # File / View › 3D Warehouse…: ready-made models (ui/warehousetools.py)
         self._init_tray()
         self._init_compact()  # File › Make the model compact…
+        self._init_find_box()  # the top bar's "Find a tool…" (ui/toolfinder.py): needs the menu, rail and tray
         # mirrored, card spacing, icon size (Theme studio › Layout): before the panels are folded as they were left,
         # since the saved open / folded state is per side of the mirrored window
         rail_place = store.rail_place()  # read first: mirroring may move the tool bar
@@ -636,9 +638,10 @@ class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, 
 
     def _present_widgets(self):
         """What Present hides: the rail, both docks, the view bars, the wall bar, the step bar, the status bar and
-        the top bar's panel buttons."""
+        the top bar's "Find a tool" box and panel buttons."""
         return (self.dock, self.scene_dock, self.rail_bar, self.view_bar_widget, self.view_bar, self.wall_bar,
-                self.top_bar.step_bar, self.statusBar(), self.cmd_bar, *getattr(self.top_bar, "panel_btns", ()),
+                self.top_bar.step_bar, self.statusBar(), self.cmd_bar, self.top_bar.find_box,
+                *getattr(self.top_bar, "panel_btns", ()),
                 *([self.tray_dock] if hasattr(self, "tray_dock") else []))
 
     def enter_present(self):
@@ -1100,6 +1103,23 @@ class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, 
         store.set_ui_layout(mirror=mirror, spacing=spacing, icons=icons)
         self._queue_place_panels()
         festive.relayout(self)  # the 3D view may have moved: the festive stage follows it
+
+    def _init_find_box(self) -> None:
+        """What the top bar's "Find a tool…" box searches: every ☰ command (the drawing tools are in Tools, the camera
+        tools in View › Camera), plus Shapes, the Sun and the side panels, which live only on the rails."""
+        extras = [(self.shapes_act, "Tool"), (self.sun_act, "Tool"), (self.scene_act, "Panel")]
+        extras += [(act, "Panel") for act in self.tray_actions.values()]
+        box = self.top_bar.find_box
+        box.set_source(lambda: toolfinder.collect(self.main_menu, extras))
+        box.set_leave_to(self.plotter.interactor)
+
+    def focus_find_box(self) -> None:
+        """Ctrl+K (and SketchUp's Shift+S): the keys go to the "Find a tool…" box, its words selected."""
+        box = self.top_bar.find_box
+        if not box.isVisible():  # presenting: nothing to find
+            return
+        box.setFocus(Qt.ShortcutFocusReason)
+        box.selectAll()
 
     def place_rail(self, place: str, keep: bool = True) -> None:
         """Put the tool bar on the left, top, right or bottom edge (View › Tool bar, or its right-click menu). On the
@@ -2018,7 +2038,7 @@ class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, 
         self.welcome_tour_act.setToolTip("Khubaib shows you the basics, step by step (new users see it once at their first start)")
         self.feedback_act = m.addAction("Send feedback…", lambda: feedback_dialog.open_feedback(self))  # ui/feedback_dialog.py
         self.feedback_act.setToolTip("Tell the PostTerra team about a problem, an idea, or what you like or don't like")
-        search = m.addAction("Search commands…", lambda: self.top_bar.open_menu(force=True))
+        search = m.addAction("Search commands…", lambda: self.focus_find_box())  # the top bar's "Find a tool…"
         search.setShortcuts([QtGui.QKeySequence("Ctrl+K"), QtGui.QKeySequence("Shift+S")])  # Shift+S: SketchUp's
         th.round_menu(self.main_menu)  # rounded glass corners, should the plain menu ever be shown
         self.menuBar().hide()  # the ☰ button in the top bar opens a panel drawn from this menu (ui/menupanel.py)
@@ -3536,7 +3556,8 @@ class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, 
             for d in self._side_docks(side):
                 d.set_width(self._panel_widths[side])
         for d in self._panel_docks():
-            d.visibilityChanged.connect(lambda *_: QtCore.QTimer.singleShot(0, self._sync_side_buttons))
+            # with the window as context: a window deleted before the next turn takes the waiting call with it
+            d.visibilityChanged.connect(lambda *_: QtCore.QTimer.singleShot(0, self, self._sync_side_buttons))
             d.geometryWanted.connect(self._queue_place_panels)
             d.widthDragged.connect(lambda w, d=d: self._panel_widths.__setitem__(d.side, w))
             # real liquid glass: what the 3D view shows behind the card, blurred (see ui/glass.py)

@@ -1121,6 +1121,11 @@ class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, 
         self._queue_place_panels()
         festive.relayout(self)  # the 3D view may have moved: the festive stage follows it
 
+    def _pet_sync(self) -> None:
+        """Start or stop the pet's moving (animations or graphics quality changed)."""
+        if getattr(self, "pet", None) is not None:
+            self.pet.sync()
+
     def _sync_pet(self) -> None:
         """Show the pet in the status row as the setting says (store.pet): made the first time it is switched on."""
         want = store.pet()
@@ -1298,6 +1303,7 @@ class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, 
         self._draw_as_graphics(prof)
         self.glass.set_mode(prof.glass)
         festive.clock().sync()
+        self._pet_sync()
         self._model_textures = {}  # pictures again at the new size limit
         with one_redraw(self):
             self.render_model()
@@ -2093,6 +2099,7 @@ class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, 
         self.motion_act = QtGui.QAction("Animations", self, checkable=True, checked=motion.enabled(),
                                         toolTip="Smooth glides and fades (off: everything changes at once)")
         self.motion_act.toggled.connect(motion.set_enabled)
+        self.motion_act.toggled.connect(lambda *_: self._pet_sync())
         m.addAction(self.motion_act)
         self.sounds_act = QtGui.QAction("Sounds", self, checkable=True, checked=self.sounds.enabled,
                                         toolTip="A soft tick when the cursor snaps to a point, a chime when a long "

@@ -15,7 +15,7 @@ CAT = {"body": "#eaa25a", "dark": "#bf6e2c", "light": "#fbe6c8", "line": "#6b3f1
        "eye": "#2b2118"}
 DOG = {"body": "#d4a272", "dark": "#8b5a33", "light": "#f7e9d4", "line": "#5e3a1e", "nose": "#2b2118",
        "eye": "#2b2118", "tongue": "#e8788a"}
-PENGUIN = {"body": "#2f3a48", "belly": "#f4f6f8", "beak": "#f2a93b", "line": "#141b24", "line_dark": "#9aabbd",
+PENGUIN = {"body": "#2f3a48", "belly": "#f4f6f8", "beak": "#f2a93b", "line": "#141b24", "line_dark": "#7f91a6",
            "eye": "#11161c", "cheek": "#f4a3b4"}
 
 
@@ -250,7 +250,7 @@ def _penguin(p, pose, t, blink, look, happy, dark):
     p.save()
     raised = pose == "hop"
     p.translate(11.4, 11.0)
-    p.rotate(-55.0 if raised else 14.0 + 4.0 * math.sin(t * (8.0 if pose == "walk" else 1.4)))
+    p.rotate(140.0 if raised else 14.0 + 4.0 * math.sin(t * (8.0 if pose == "walk" else 1.4)))
     _fill(p, _ellipse(0.0, 4.2, 1.8, 4.8), c["body"], line)
     p.restore()
     if pose == "sleep":

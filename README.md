@@ -118,6 +118,10 @@ rail │ ┌ the 3D view, the whole width ────────────�
   on a narrow window); on the top it has its own row under the top bar, and on the side of the panel icons a column of
   its own beside them. Right-click it, or ☰ View → **Tool bar**, to send it to an edge without
   dragging. It opens on the same edge next time (a floating bar comes back on the edge it last sat on).
+* **Move the panel icons** the same way (the column of panel buttons on the right): drag their dotted grip, right-click
+  them, or ☰ View → **Panel icons**. On the top they sit in the tool bar's row, right after the tools (in a row of
+  their own when the tool bar is elsewhere); on the bottom they share the tool bar's row; on a side they keep a column of
+  their own. The panels still open where they did, and the place is kept for the next start.
 * **Themes.** The **theme** button (the palette, top bar) opens a picker with every ready theme as a small swatch:
   **Light** (the default), **Dark**, **Ocean**, **Forest**, **Sunset**, **Lavender** and **Graphite** (plain, solid and
   the fastest), then the **Festive themes**, then your own. A theme dresses the window only: the bars, rails, panel cards, command
@@ -143,6 +147,11 @@ rail │ ┌ the 3D view, the whole width ────────────�
   Present) show what is on screen; saved designs and 3D files (GLB, KMZ, SKP ...) keep his PostTerra polo. With
   animations off the decorations stand still and the dragon rests. Any theme can have them: Theme studio › Extras ›
   Decorations, Khubaib wears, The Chinese New Year dragon.
+* **A pet** in the status row (off unless you switch it on): Theme studio › Extras › **A pet in the status row**, and
+  pick a **Cat**, a **Dog** or a **Penguin**. It sits in the free stretch at the bottom right (never on the memory
+  reading, a message or the festive props), blinks, looks round, strolls a few steps and naps now and then; it looks at
+  the pointer when it comes near and hops with a heart when clicked. It belongs to the app, not to a theme, is hidden
+  in Present and sits still with animations off, on Balanced or Low graphics, or with the app in the background.
 * **Theme studio** (*Customize theme…* in the picker, or ☰ View → **Theme studio…**): change the colours, the glass
   (see-through, blur, Liquid / Frosted / Solid), the roundness of every corner, the font and its size, and the extras
   (snow, petals, leaves, ghosts, rising lights, feathers, lights, snow caps, star). Every change shows on the app at once and saves itself; the first change to a ready
@@ -1001,7 +1010,7 @@ Paint Bucket's map materials, Sample Paint and Roofs from the map) · `automodel
 `handles.py` (sticker handles) · `gui.py` + `ui/` (the window; `ui/cadtools.py` is the command line, snaps, models
 and layers; `ui/facetools.py` the face tools and Auto 3D model; `ui/menupanel.py` the ☰ menu panel;
 `ui/floatpanel.py` the glass cards over the view; `ui/shapes.py` the Shapes panel; `ui/navigation.py` the wheel zoom, orbit, pan and SketchUp's camera keys; `ui/glass.py` the frosted and liquid glass;
-`ui/appearance.py` the themes (ready ones, your own, `.pttheme` files); `ui/theme_picker.py` the theme picker; `ui/theme_studio.py` the Theme studio; `ui/festive.py` the snow, lights and snow caps; `ui/festive_art.py` the festive decorations drawn in code; `ui/dragon.py` the Chinese New Year dragon; `ui/festive_stage.py` the decorations over the top band and in the status row; `tools/festive_assets.py` Khubaib's outfits and the dragon's wave from the character sheet;
+`ui/appearance.py` the themes (ready ones, your own, `.pttheme` files); `ui/theme_picker.py` the theme picker; `ui/theme_studio.py` the Theme studio; `ui/festive.py` the snow, lights and snow caps; `ui/festive_art.py` the festive decorations drawn in code; `ui/dragon.py` the Chinese New Year dragon; `ui/festive_stage.py` the decorations over the top band and in the status row; `ui/pet.py` + `ui/pet_art.py` the pet in the status row; `tools/festive_assets.py` Khubaib's outfits and the dragon's wave from the character sheet;
 `ui/windowglass.py` dialogs, menus, drop-down lists and tooltips as glass; `ui/mappicker.py` the map, with glass cards) · `launcher.py`
 + `launcher.html` (the launcher page) · `tools/autosync.py` (GitHub auto-sync; extra GitHub
 copies: `git config --add autosync.mirror <remote>`).

@@ -100,3 +100,63 @@ def test_turning_the_tick_off_brings_their_own_theme_back(monkeypatch):
     assert w.worn[-1] == ap.preset("ocean") and not ap.follows_festivals()
     w.set_follow_festivals(True)
     assert w.worn[-1] == ap.preset("christmas")
+
+
+# ------------------------------------------------------------------ this month's festival put back is the calendar's
+def _studio_on(w, tmp_path=None):
+    """The Theme studio on the stand-in window, opened in the theme it shows."""
+    from postterra_sketchmapper.ui.theme_studio import ThemeStudio
+
+    community = None
+    if tmp_path is not None:
+        from test_ui_theme_community import _community
+
+        community = _community(tmp_path)
+    layout = {"mirror": False, "spacing": "normal", "icons": "normal", "tool_names": False}
+    return ThemeStudio(None, w.apply_ui_theme, lambda: dict(layout), lambda d: None, w.worn[-1],
+                       community=community)
+
+
+def test_picking_this_months_festival_again_is_the_calendars(monkeypatch):
+    w = _opened_on(monkeypatch, "2026-12-09")
+    w.apply_ui_theme(ap.preset("dark"))
+    w.apply_ui_theme(ap.preset("christmas"))  # picked again: the calendar's, gone when the month ends
+    assert ap.load_active() == ap.preset("dark") and w._calendar_pid == "christmas"
+    monkeypatch.setenv("POSTTERRA_TODAY", "2027-01-02")
+    w.follow_calendar()
+    assert w.worn[-1] == ap.preset("dark")
+
+
+def test_the_theme_studios_undo_puts_their_own_theme_back(qapp, monkeypatch):
+    from PySide6 import QtWidgets
+
+    w = _opened_on(monkeypatch, "2026-12-09")
+    s = _studio_on(w)
+    try:
+        item = next(s.list.item(i) for i in range(s.list.count()) if s.list.item(i).text() == "Dark")
+        s.list.setCurrentItem(item)
+        assert w.worn[-1] == ap.preset("dark")
+        s.findChild(QtWidgets.QPushButton, "undo_changes").click()
+        assert w.worn[-1] == ap.preset("christmas") and ap.load_active() == ap.preset("ocean")
+        monkeypatch.setenv("POSTTERRA_TODAY", "2027-01-02")
+        w.follow_calendar()
+        assert w.worn[-1] == ap.preset("ocean")
+    finally:
+        s.deleteLater()
+
+
+def test_a_community_theme_only_looked_at_leaves_their_own_theme(qapp, monkeypatch, tmp_path):
+    w = _opened_on(monkeypatch, "2026-12-09")
+    s = _studio_on(w, tmp_path)
+    try:
+        s.show()
+        s.tabs.setCurrentWidget(s.community_tab)
+        s.community_list.itemClicked.emit(s.community_list.item(0))
+        assert w.worn[-1].name == "Harbour"
+        s.close()  # only looked at: the theme before is back
+        assert w.worn[-1] == ap.preset("christmas") and ap.load_active() == ap.preset("ocean")
+        monkeypatch.setenv("POSTTERRA_TODAY", "2027-01-02")
+        w.follow_calendar()
+        assert w.worn[-1] == ap.preset("ocean")
+    finally:
+        s.deleteLater()

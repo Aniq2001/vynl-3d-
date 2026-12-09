@@ -1001,12 +1001,16 @@ class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, 
     # ------------------------------------------------------------------ festive themes follow the calendar
     def _remember_theme(self, theme, by_calendar=False):
         """Keep *theme* as the person's own, to start with next time, and keep it through this festival's month. Not
-        a theme the calendar put on, nor the festival showing now picked again (in the picker, or put back by the
-        Theme studio's Undo changes): that is not their own and must not stay when the month ends."""
+        a theme the calendar put on, nor this month's festival picked again or put back (the picker, the Theme
+        studio's Undo changes, a shared theme only looked at): that is the calendar's, gone when the month ends."""
         from .ui.theme_picker import same_theme
 
-        pid = getattr(self, "_calendar_pid", None)
-        if by_calendar or (pid is not None and same_theme(theme, appearance.preset(pid))):
+        if by_calendar:
+            return
+        pid = appearance.festival_due()
+        if pid is not None and same_theme(theme, appearance.preset(pid)):
+            appearance.forget_kept_season()  # it shows again: the calendar takes it off after the month
+            self._calendar_pid = pid
             return
         appearance.save_active(theme)
         store.set_theme("contrast" if th.is_contrast(theme) else theme.base)

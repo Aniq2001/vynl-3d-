@@ -422,21 +422,57 @@ def set_follows_festivals(on: bool) -> None:
     s.sync()
 
 
+def _kept() -> str:
+    return str(store.settings().value("festive_kept", "") or "")
+
+
+def festival_due(day=None) -> str | None:
+    """The festival whose month *day* (today when None) is in, when following the festivals and the person's own
+    theme is not High contrast, whether or not they picked a theme by hand this month; else None."""
+    from . import festive_calendar as fc
+    from .theme import is_contrast
+
+    if not follows_festivals() or is_contrast(load_active()):
+        return None
+    return fc.festival_on(fc.today() if day is None else day)
+
+
 def theme_now(day=None) -> tuple[Theme, str | None]:
     """(the theme to wear on *day* (today when None), the festival it is for). The festival's preset in its month;
     the person's own theme (None) when not following the festivals, outside the festival months, in a festival month
     they picked a theme by hand, or when their own theme is High contrast (an accessibility choice, never replaced)."""
     from . import festive_calendar as fc
+
+    day = fc.today() if day is None else day
+    pid = festival_due(day)
+    if pid is None or fc.season(day) == _kept():
+        return load_active(), None
+    return preset(pid), pid
+
+
+def forget_kept_season() -> None:
+    """This month's festival shows again (picked again, or put back): a theme picked away from it no longer stays."""
+    s = store.settings()
+    s.setValue("festive_kept", "")
+    s.sync()
+
+
+def own_state() -> tuple[Theme, str]:
+    """The person's own theme as saved and the festival month they picked away from: for :func:`restore_own_state`
+    (the Theme studio's Undo changes, and a shared theme only looked at)."""
+    return load_active(), _kept()
+
+
+def restore_own_state(state: tuple[Theme, str]) -> None:
+    """Put back the person's own theme and kept festival month that :func:`own_state` gave."""
     from .theme import is_contrast
 
-    own = load_active()
-    if not follows_festivals() or is_contrast(own):
-        return own, None
-    day = fc.today() if day is None else day
-    pid = fc.festival_on(day)
-    if pid is None or fc.season(day) == str(store.settings().value("festive_kept", "") or ""):
-        return own, None
-    return preset(pid), pid
+    theme, kept = state
+    save_active(theme)
+    store.set_theme("contrast" if is_contrast(theme) else theme.base)
+    s = store.settings()
+    s.setValue("festive_kept", kept)
+    s.sync()
 
 
 def keep_own_this_season(day=None) -> None:

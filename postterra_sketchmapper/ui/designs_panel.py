@@ -278,12 +278,25 @@ def mesh_image(tris, colours, size: int, dpr: float = 2.0, az_deg: float = -32.0
 
 
 # ------------------------------------------------------------------ the panel
+TILE_LINE = 16  # characters a tile's name may take on one line; a longer name goes onto two
+
+
+def tile_text(name: str, limit: int = TILE_LINE) -> str:
+    """A tile's caption: *name* as it is, or broken at the space that leaves the shorter longest line (a long
+    name on one line would make its column, and so the whole panel, wider than the room it has)."""
+    if len(name) <= limit or " " not in name:
+        return name
+    cuts = [i for i, ch in enumerate(name) if ch == " "]
+    i = min(cuts, key=lambda c: (max(c, len(name) - c - 1), abs(c - len(name) / 2)))
+    return name[:i] + "\n" + name[i + 1:]
+
+
 class DesignTile(QtWidgets.QToolButton):
     def __init__(self, d: ds.Design, parent=None):
         super().__init__(parent)
         self.key, self.name = d.key, d.name
         self.setObjectName("DesignTile")
-        self.setText(d.name)
+        self.setText(tile_text(d.name))
         self.setCheckable(True)
         self.setToolButtonStyle(Qt.ToolButtonTextUnderIcon)
         self.setIconSize(QtCore.QSize(ICON, ICON))

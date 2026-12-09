@@ -145,8 +145,11 @@ shows.
   lines; the contact with **Write back** (a `mailto:` link, subject "Your SketchMapper feedback"); the marks; the
   note, saved when you leave the box, with "changed by … on …" under it.
 - *Claude's call:* opening a New report marks it **Seen** by itself, the way e-mail does. It can be set back to New.
-- *Claude's call:* a **Delete** button for junk, with a confirm. It moves the row to a **Deleted** tab of the Sheet
-  and the picture to the Drive bin, so a mistake can be undone in Google Drive.
+- *Claude's call:* a **Delete** button for junk, with a confirm, for anyone the folder is shared with as Editor
+  (Viewers do not see it). It moves the row to a **Deleted** tab of the Sheet, so a mistake can be undone there. The
+  picture stays in **Pictures**: Google Drive lets only a file's owner put it in the bin, and the pictures belong to
+  the owner (the receiving address runs as them). When the owner deletes, the picture goes to the Drive bin too.
+- *Claude's call:* a Viewer's opening a report does not change it (they cannot write), so it stays New for the rest.
 - Every piece of report text is put on the page as plain text, never as HTML. The page loads nothing from outside
   (no outside scripts or fonts).
 - *Claude's call:* the look is SketchMapper's clean style. Light or dark follows the browser's setting. It works at
@@ -170,6 +173,26 @@ shows.
 
 Later code changes: **Deploy › Manage deployments ›** edit each › **New version**. The addresses stay the same.
 
+### Which Google account, and moving later
+
+The owner starts on their **personal Gmail** for now and wants to move to another account later. So moving must be
+easy and must not lose reports or strand copies of the app already installed (they keep the old receiving address
+until users update):
+
+1. Set up the same script on the new account (the setup above, about 15 minutes). It gets new addresses.
+2. On the old script, run **moveTo** with the new receiving address. From then on the old receiving address passes
+   each report on to the new one and gives the app the new one's answer. If that fails, it answers `busy`, so the app
+   keeps the report and tries again. Copies of the app already out there keep working without an update. The old
+   dashboard shows "This dashboard has moved" with a link to the new one.
+3. On the new script, run **bringOver** with the old Sheet's link, after sharing the old **PostTerra feedback** folder
+   with the new account. It copies the old reports (skipping any id already there), their marks and notes, and their
+   pictures.
+4. Claude puts the new receiving address in the next version of the app.
+
+The old account's script costs nothing. It should stay until nearly everyone has the new version. If it is deleted
+earlier, reports from old copies wait on users' PCs (up to 60 days, as when offline) until they update. Users never
+see the owner's e-mail address. Teammates see it once, on Google's approval screen.
+
 ### Testing
 
 - **Server code:** plain JavaScript, run with Node (v24 is installed) against small stand-ins for Google's
@@ -177,7 +200,8 @@ Later code changes: **Deploy › Manage deployments ›** edit each › **New ve
   gate, the checks on a report, repeated ids, the daily cap, the row written, marks, notes, Delete and the access
   message.
 - **Dashboard page:** shown with made-up reports through a stand-in for `google.script.run`, pictured with headless
-  Edge or Chrome (nothing on the user's screen) in light and dark, at 1280×720 and phone width. A message containing
+  Edge or Chrome (nothing on the user's screen) in light and dark, at 1280×720 and phone width. Moving is tested
+  too: passing a report on, a failed pass-on answering `busy`, and bringOver skipping ids already there. A message containing
   `<script>` or `<img onerror>` must show as text.
 - **App:** pytest with a local stand-in receiver that answers like Google (302, then a GET returning JSON). Cases:
   sent; a sign-in page means kept; `ok: false` means kept; a repeat send; the picture present only when ticked.

@@ -226,3 +226,32 @@ def test_the_clock_serves_petals(qapp):
         assert not c._serves(w, light)
     finally:
         c.unregister(w)
+
+
+def _falling_picture(monkeypatch, now):
+    monkeypatch.setattr(festive.time, "perf_counter", lambda: now)
+    img = QtGui.QImage(300, 200, QtGui.QImage.Format_ARGB32)
+    img.fill(QtGui.QColor("#ffffff"))
+    p = QtGui.QPainter(img)
+    festive.paint_falling(p, img.rect(), QtCore.QPoint(0, 0), img.size())
+    p.end()
+    return img
+
+
+def test_falling_things_hold_still_while_the_clock_is_stopped(qapp, monkeypatch):
+    """A part of the window repainting (a hovered button) while the clock is stopped (animations off, Low graphics,
+    app in the back) draws the same frame, so no petals or flakes are cut or doubled at the part's edge."""
+    from dataclasses import replace
+    c = festive.FestiveClock()
+    monkeypatch.setattr(festive, "_clock", c)
+    theme.set_active(replace(ap.preset("light"), petals=True, snow=True))
+    try:
+        assert not c.running()
+        first = _falling_picture(monkeypatch, 100.0)
+        assert _falling_picture(monkeypatch, 107.3) == first
+        monkeypatch.setattr(c, "_wanted", lambda: True)
+        c._tick()  # a frame of the running clock moves them on
+        assert _falling_picture(monkeypatch, 107.3) != first
+        assert _falling_picture(monkeypatch, 107.35) == _falling_picture(monkeypatch, 107.3)
+    finally:
+        theme.set_active(ap.preset("light"))

@@ -2472,9 +2472,13 @@ class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, 
             if owners[i] is not None:
                 self._facecam[_addr(actor)] = (actor, owners[i])
         kept_actors = {id(a) for a in self.model_actors}
-        for a in before:  # surfaces that are gone or changed
-            if id(a) not in kept_actors:
-                self.plotter.remove_actor(a, render=False)
+        gone = [a for a in before if id(a) not in kept_actors]  # surfaces that are gone or changed
+        if gone:  # VTK's own removal: pyvista's works out the view's bounds again after each one (0.13 s for 500)
+            ren = self.plotter.renderer
+            for a in gone:
+                ren.RemoveActor(a)
+            ren.update_bounds_axes()
+            ren.Modified()
         if out_b or out_m:
             faded = kb.dressed(prj.model_objects(hidden=set(self.hidden_ids) | (all_b - out_b), plain=True,
                                                  hidden_models=set(self.hidden_models) | (all_m - out_m), scan=False),

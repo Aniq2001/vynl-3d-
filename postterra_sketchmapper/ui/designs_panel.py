@@ -4,6 +4,8 @@ Roofs, Walls, Outdoor) or search all of them, click a tile, set its sizes, then 
 ready building, stairs, a lift, pillars or a tree; a wall for doors and windows (pushed into the wall) and for
 balconies (hung on it); a building for roofs and wall designs. Each tile is a small drawing of the real design,
 drawn when its kind is first shown. The Community kind shows presets other users shared (ui/community_panel.py).
+Under the sizes, Scale makes the whole design bigger or smaller (designs.scaled); a preview card beside the panel
+shows it in 3D as it will go in (ui/design_preview.py).
 
 The drawings are kept on disk (<app data>/design_tiles), so they are made once, not at every start: drawing the
 eleven ready buildings took 4-9 s of the window's start-up. The tiles of the first kind wait until the panel is

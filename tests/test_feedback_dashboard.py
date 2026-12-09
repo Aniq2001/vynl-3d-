@@ -1,0 +1,114 @@
+"""The PostTerra feedback dashboard (server/feedback_dashboard): the Google side's own tests (Node), the one file the
+owner pastes is up to date, the page loads nothing from outside, and in a real browser (headless Edge or Chrome:
+nothing on the screen) report text shows as text, never as page code."""
+import importlib.util
+import json
+import re
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parent.parent
+DASH = ROOT / "server" / "feedback_dashboard"
+
+
+def _build():
+    spec = importlib.util.spec_from_file_location("feedback_dashboard_build", DASH / "build.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _browser():
+    for name in ("msedge", "chrome"):
+        if shutil.which(name):
+            return shutil.which(name)
+    for p in (r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+              r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
+              r"C:\Program Files\Google\Chrome\Application\chrome.exe"):
+        if Path(p).is_file():
+            return p
+    return None
+
+
+def test_node_tests_pass():
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Node is not installed")
+    tests = [str(DASH / "test" / "server.test.js"), str(DASH / "test" / "dashboard.test.js")]
+    run = subprocess.run([node, "--test", "--test-reporter=tap", *tests], capture_output=True, text=True,
+                         encoding="utf-8", timeout=120)
+    assert run.returncode == 0, run.stdout[-3000:] + run.stderr[-2000:]
+    assert re.search(r"^# fail 0$", run.stdout, re.M)
+
+
+def test_bundle_is_up_to_date():
+    built = _build().build(text_only=True)
+    assert (DASH / "PostTerraFeedback.gs").read_text(encoding="utf-8") == built, "run server/feedback_dashboard/build.py"
+    assert "var DASHBOARD_HTML = " in built and "function doPost(e)" in built
+
+
+def test_page_loads_nothing_from_outside():
+    page = _build().page_html()
+    for bad in ('src="http', "src='http", 'href="http', "href='http", "<link", "@import", "url(http"):
+        assert bad not in page, bad
+    js = (DASH / "dashboard.js").read_text(encoding="utf-8")
+    assert "innerHTML" not in js and "</script" not in js.lower() and "insertAdjacentHTML" not in js
+
+
+REPORTS = [
+    {"id": "aaaaaaaaaaa1", "received": "2026-12-09T06:02:00.000Z", "created": "2026-12-09T14:02:00", "kind": "Problem",
+     "rating": 2, "message": "<img src=x onerror=alert(1)><script>alert(2)</script>\nsecond line",
+     "contact": "a@b.co?bcc=x@y.z", "details": "App version: 0.1.0", "picture": False, "status": "New", "note": "",
+     "changedBy": "", "changedAt": ""},
+    {"id": "aaaaaaaaaaa2", "received": "2026-12-09T03:40:00.000Z", "created": "2026-12-09T11:40:00", "kind": "Idea",
+     "rating": 0, "message": "More door styles, please", "contact": "ali@example.com", "details": "",
+     "picture": False, "status": "Seen", "note": "", "changedBy": "", "changedAt": ""},
+    {"id": "aaaaaaaaaaa3", "received": "2026-12-08T10:15:00.000Z", "created": "2026-12-08T18:15:00", "kind": "Praise",
+     "rating": 5, "message": "The festive themes are lovely", "contact": "", "details": "", "picture": False,
+     "status": "Done", "note": "thanked", "changedBy": "", "changedAt": ""},
+]
+
+
+def render(tmp_path: Path, data: dict, size: str = "1280,900", shot: Path | None = None, dark: bool = False) -> str:
+    """The page with *data* behind a stand-in google.script.run, after its script ran: the DOM as HTML (or a
+    picture saved to *shot*)."""
+    exe = _browser()
+    if not exe:
+        pytest.skip("no Edge or Chrome")
+    fake = (DASH / "test" / "fake_run.js").read_text(encoding="utf-8")
+    page = _build().page_html().replace(
+        "<head>", "<head><script>window.FAKE_DATA = " + json.dumps(data) + ";</script><script>" + fake + "</script>", 1)
+    f = tmp_path / "page.html"
+    f.write_text(page, encoding="utf-8")
+    args = [exe, "--headless=new", "--disable-gpu", "--no-first-run", "--no-default-browser-check",
+            f"--user-data-dir={tmp_path / 'profile'}", f"--window-size={size}", "--virtual-time-budget=4000",
+            "--hide-scrollbars"]
+    if dark:
+        args.append("--force-dark-mode")
+    args += [f"--screenshot={shot}"] if shot else ["--dump-dom"]
+    run = subprocess.run(args + [f.as_uri()], capture_output=True, text=True, encoding="utf-8", timeout=90)
+    return run.stdout
+
+
+def test_page_shows_reports_as_text(tmp_path):
+    dom = render(tmp_path, {"reports": REPORTS, "canEdit": True})
+    assert dom.count('class="row') == 3, dom[-2000:]
+    assert "1 new · 3 in all" in dom
+    assert "&lt;img src=x onerror=alert(1)&gt;" in dom
+    assert not re.search(r"<img[^>]*onerror", dom)
+    assert not re.search(r"<script>alert", dom)
+    assert "mailto:a@b.co" not in dom  # the odd contact gives no Write back
+
+
+def test_page_tells_people_without_access(tmp_path):
+    dom = render(tmp_path, {"reports": [], "noAccess": True})
+    assert "Ask the owner to share the PostTerra feedback folder with you." in dom
+
+
+def test_page_shows_where_it_moved(tmp_path):
+    dom = render(tmp_path, {"reports": REPORTS, "canEdit": True,
+                            "moved": "https://script.google.com/macros/s/NEW/exec"})
+    assert "This dashboard has moved." in dom and 'href="https://script.google.com/macros/s/NEW/exec"' in dom

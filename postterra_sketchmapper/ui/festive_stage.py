@@ -20,6 +20,7 @@ from PySide6.QtCore import Qt
 
 from . import dragon, motion
 from . import festive_art as art
+from . import theme as th
 
 HANGING = {"cny": ("lantern", "lantern"), "raya": ("ketupat",), "halloween": ("jack_lantern", "jack_lantern"),
            "sakura": ("blossom_branch", "blossom_branch"), "autumn": ("maple_branch", "maple_branch")}
@@ -32,7 +33,8 @@ BAT_EVERY_S = 20.0
 INTO_TOP = 14  # hanging items start this far above the top bar's bottom (with the rows showing)
 BOTTOM_GAP = 2  # ... and end at least this far above the band's bottom
 CLEAR = 3  # pixels kept clear around every control
-PROP_HEIGHT = 22
+PROP_HEIGHT = 22  # the props' height in a thin status row ...
+PROP_MAX = 30  # ... and at most, in a taller one (fit_to)
 PROP_GAP = 4
 PROP_MARGIN = 4  # room at both ends of the props for their wobble
 SWING_DEG, SWING_S, SWING_PERIOD = 12.0, 2.4, 1.1  # a poked item swings this far, settling over SWING_S
@@ -116,6 +118,11 @@ def _fx():
 
 def _clock():
     return _fx().clock()
+
+
+def _dark() -> bool:
+    """The window's backdrop is dark: the lamps glow."""
+    return th.qcolor(th.palette()["backdrop"]).lightness() <= 128
 
 
 def swing_angle(dt: float, direction: float, amount: float = SWING_DEG) -> float:
@@ -469,6 +476,13 @@ class FestiveStage(QtWidgets.QWidget):
                        QtCore.QPointF(r.center().x(), r.top() + 0.55 * r.height()), now + 0.12 * i)
         if self._decor == "halloween":
             self._bats_t0 = float(now)
+        if big and self._decor == "cny":  # fireworks over the band's free space, one after another
+            free = self._free()
+            h = self.height()
+            spots = [QtCore.QPoint(round(self.width() * f), round(h * 0.45)) for f in (0.18, 0.5, 0.82, 0.34, 0.66)]
+            spots = [q for q in spots if free.contains(q)][:3]
+            for j, q in enumerate(spots):
+                self.burst("fireworks", QtCore.QPointF(q), now + 0.35 * j, min(1.0, max(0.4, h / 120.0)))
 
     def _watch(self) -> None:
         """Check presses on the top bar, the rows and their containers (never a control) for a click on an item."""
@@ -536,8 +550,10 @@ class FestiveStage(QtWidgets.QWidget):
             moving = motion.enabled()
             clock_now = _clock().time()
             now = clock_now if moving else 0.0
+            glow = _dark()
             for i, (k, r) in enumerate(self._items):
-                art.paint(p, k, QtCore.QRectF(r), now + 0.9 * i if moving else 0.0, swing=self.swing_at(i, clock_now))
+                art.paint(p, k, QtCore.QRectF(r), now + 0.9 * i if moving else 0.0, swing=self.swing_at(i, clock_now),
+                          glow=glow)
             if moving:
                 for i, r in enumerate(self.flyer_rects(now)):
                     art.paint(p, "bat", QtCore.QRectF(r), now + 0.3 * i)
@@ -566,8 +582,20 @@ class GroundProps(QtWidgets.QWidget):
         self._pokes: dict[int, tuple[float, float]] = {}
         self._hovered: int | None = None
         self._bursts: list[tuple] = []
+        self._h = PROP_HEIGHT
         self.setFixedHeight(PROP_HEIGHT)
         self.hide()
+
+    def fit_to(self, row: int) -> None:
+        """Stand as tall as a status row *row* pixels high allows (a little clear of its edges), between
+        :data:`PROP_HEIGHT` and :data:`PROP_MAX`."""
+        h = max(PROP_HEIGHT, min(PROP_MAX, int(row) - 4))
+        if h != self._h:
+            self._h = h
+            self.setFixedHeight(h)
+            self.setFixedWidth(max(1, self._width()))
+            self.updateGeometry()
+            self.update()
 
     def set_decor(self, decor: str) -> None:
         """Show the props of *decor* (hidden when it has none)."""
@@ -584,13 +612,16 @@ class GroundProps(QtWidgets.QWidget):
     def moving(self) -> bool:
         return any(k in art.MOVING for k in self._kinds)
 
+    def _w(self, kind: str) -> int:
+        return int(math.ceil(art.SIZES[kind][0] * self._h / PROP_HEIGHT))
+
     def _width(self) -> int:
         if not self._kinds:
             return 0
-        return sum(art.SIZES[k][0] for k in self._kinds) + PROP_GAP * (len(self._kinds) - 1) + 2 * PROP_MARGIN
+        return sum(self._w(k) for k in self._kinds) + PROP_GAP * (len(self._kinds) - 1) + 2 * PROP_MARGIN
 
     def sizeHint(self) -> QtCore.QSize:
-        return QtCore.QSize(self._width(), PROP_HEIGHT)
+        return QtCore.QSize(self._width(), self._h)
 
     def minimumSizeHint(self) -> QtCore.QSize:
         return self.sizeHint()
@@ -599,8 +630,8 @@ class GroundProps(QtWidgets.QWidget):
         """Each prop and where it stands."""
         out, x = [], PROP_MARGIN
         for k in self._kinds:
-            w = art.SIZES[k][0]
-            out.append((k, QtCore.QRectF(x, 0, w, PROP_HEIGHT)))
+            w = self._w(k)
+            out.append((k, QtCore.QRectF(x, 0, w, self._h)))
             x += w + PROP_GAP
         return out
 
@@ -657,8 +688,9 @@ class GroundProps(QtWidgets.QWidget):
             moving = motion.enabled()
             clock_now = _clock().time()
             t = clock_now if moving else 0.0
+            glow = _dark()
             for i, (k, r) in enumerate(self.prop_rects()):
-                art.paint(p, k, r, t + 0.7 * i if moving else 0.0, swing=self.swing_at(i, clock_now))
+                art.paint(p, k, r, t + 0.7 * i if moving else 0.0, swing=self.swing_at(i, clock_now), glow=glow)
             self._bursts = [b for b in self._bursts if clock_now - b[2] < EFFECT_S]
             for b in self._bursts:
                 paint_burst(p, b, clock_now)

@@ -35,6 +35,8 @@ KEPT_MODELS = 4  # model files kept read in memory (placing one again needs no r
 TILE = 104  # px: the tile pictures (the tray's smaller tiles use them too)
 BIG = 240  # px: the picture in the window's details
 THREADS = 2  # background threads for pictures and model files
+WARM_AFTER_MS = 2000  # the 3D file reader is loaded this long after the warehouse opens (not during its opening)
+SHOW_EVERY_MS = 60  # finished pictures are put on the tiles together, at most this often (one repaint, not sixty)
 LOAD_FIRST = 1 << 30  # thread-pool priorities: a model file the user is waiting for, then the warm-up, then pictures
 WARM = 1 << 29
 FILE_FILTER = "3D models (*.skp *.dae *.kmz *.glb *.zip *.obj *.stl *.ply *.3mf *.off)"
@@ -219,6 +221,8 @@ class WarehouseTools:
         self._wh_numbers = itertools.count(1)
         self._wh_wanted: list = []  # [(item, tool then)] waiting to go on the cursor; the newest read well wins
         self._wh_warmed = False
+        self._wh_shown: list = []  # (done, picture) to give out at the next showing
+        self._wh_show_timer = None
 
     # ------------------------------------------------------------------ background work
     def _wh_run(self, fn, done, priority: int = 0):
@@ -252,12 +256,17 @@ class WarehouseTools:
         if done is not None:
             done(result, error)
 
-    def _wh_warm(self):
-        """Load the 3D file reader ahead, once, so the first model placed doesn't wait seconds for it."""
+    def _wh_warm(self, later: bool = False):
+        """Load the 3D file reader ahead, once, so the first model placed doesn't wait seconds for it. *later*: in a
+        moment (loading it takes the window's thread's turns too, so not while the warehouse is opening)."""
         self._wh_state()
-        if not self._wh_warmed:
-            self._wh_warmed = True
-            self._wh_run(_warm_imports, lambda *_: None, WARM)
+        if self._wh_warmed:
+            return
+        if later:
+            QtCore.QTimer.singleShot(WARM_AFTER_MS, self, lambda: self._wh_warm())
+            return
+        self._wh_warmed = True
+        self._wh_run(_warm_imports, lambda *_: None, WARM)
 
     def _wh_dpr(self) -> float:
         try:
@@ -286,7 +295,7 @@ class WarehouseTools:
         w.show()
         w.raise_()
         w.activateWindow()
-        self._wh_warm()
+        self._wh_warm(later=True)
         self.refresh_warehouse()
         if self._wh_watch_setting():
             self.watch_downloads(True)
@@ -372,7 +381,7 @@ class WarehouseTools:
         lay.addWidget(credit)
 
     def _warehouse_tray_fill(self):
-        self._wh_warm()
+        self._wh_warm(later=True)
         self.refresh_warehouse()
         self.wh_tray.refresh()
 
@@ -430,9 +439,28 @@ class WarehouseTools:
             pm = QtGui.QPixmap.fromImage(img)
             pm.setDevicePixelRatio(img.devicePixelRatio())
             self._wh_pics[key] = pm
-        for done in self._wh_waiting.pop(key, []):
-            if pm is not None:
+        waiting = self._wh_waiting.pop(key, [])
+        if pm is None or not waiting:
+            return
+        self._wh_shown += [(done, pm) for done in waiting]
+        if self._wh_show_timer is None:
+            self._wh_show_timer = QtCore.QTimer(self, singleShot=True, interval=SHOW_EVERY_MS,
+                                                timeout=self._wh_show_pictures)
+        if not self._wh_show_timer.isActive():
+            self._wh_show_timer.start()
+
+    def _wh_show_pictures(self):
+        """Put the pictures made since the last time on their tiles, with one repaint of each list."""
+        ready, self._wh_shown = self._wh_shown, []
+        lists = [b.list for b in self._wh_browsers()]
+        for lst in lists:
+            lst.setUpdatesEnabled(False)
+        try:
+            for done, pm in ready:
                 done(pm)
+        finally:
+            for lst in lists:
+                lst.setUpdatesEnabled(True)
 
     # ------------------------------------------------------------------ using an item
     def use_warehouse_item(self, item) -> bool:

@@ -20,6 +20,10 @@ SIZES = {
     "jack": (22, 20), "jack_lantern": (40, 64), "tree": (18, 22), "gifts": (26, 14), "blossom_branch": (48, 44),
     "sakura_tree": (24, 24), "maple_branch": (48, 44), "maple_tree": (24, 24),
 }
+GLOWS = {  # kind -> (cx, cy, radius, colour) in its natural box: the soft light round a lamp on a dark backdrop
+    "lantern": (15.0, 22.0, 15.0, "#ff5a2e"), "jack_lantern": (20.0, 50.0, 21.0, "#ff9a2e"),
+    "pelita": (6.0, 5.5, 6.0, "#ffc446"), "jack": (11.0, 11.5, 14.0, "#ff9a2e"), "tree": (9.0, 3.2, 6.0, "#ffe27a"),
+}
 _HANGING = frozenset({"lantern", "ketupat", "jack_lantern", "blossom_branch", "maple_branch"})
 _GROUND = frozenset({"oranges", "red_packet", "pelita", "rice", "tajau", "jack", "tree", "gifts", "sakura_tree",
                      "maple_tree"})
@@ -175,11 +179,18 @@ def _beads(p, t, rect: QtCore.QRectF):
         x0 += 48
 
 
+def _shine(p, cx: float, cy: float, rx: float, ry: float, alpha: int = 95) -> None:
+    """A soft white gleam (a highlight on something round or glossy)."""
+    _fill(p, _ellipse(cx, cy, rx, ry), QtGui.QColor(255, 255, 255, alpha))
+
+
 def _oranges(p, t):
     orange = "#f28c1e"
     for cx in (7, 17, 27):
         _fill(p, _ellipse(cx, 13.6, 6.4, 6.2), _shade(cx - 6, 7.5, cx + 6, 19.8, orange))
+        _shine(p, cx - 2.4, 11.2, 1.5, 1.0)
     _fill(p, _ellipse(17, 7.6, 6.0, 5.8), _shade(11, 2, 23, 13.4, orange))
+    _shine(p, 14.8, 5.6, 1.4, 0.9)
     for cx, cy in ((7, 7.8), (27, 7.8), (17, 2.2)):
         _fill(p, _ellipse(cx, cy, 0.9, 0.7), "#6b4a1e")
     leaf = QtGui.QPainterPath(P(17.4, 2.2))
@@ -197,8 +208,13 @@ def _red_packet(p, t):
     body.addRoundedRect(QtCore.QRectF(1, 1.5, 14, 20.5), 1.8, 1.8)
     _fill(p, body, _shade(1, 1.5, 15, 22, RED))
     _fill(p, QtGui.QPolygonF([P(1.4, 2.4), P(14.6, 2.4), P(8, 8.2)]), _shade(1, 2, 15, 8, "#a30d25", 110, 115))
+    p.setPen(QtGui.QPen(QtGui.QColor(GOLD), 0.5))
+    p.setBrush(QtCore.Qt.NoBrush)
+    p.drawRoundedRect(QtCore.QRectF(2.2, 9.6, 11.6, 11.2), 1.0, 1.0)  # a gold border
     _fill(p, _ellipse(8, 12.5, 3.4, 3.4), _shade(4.6, 9, 11.4, 16, GOLD))
     _fill(p, QtCore.QRectF(6.9, 11.4, 2.2, 2.2), "#b7811a")
+    for cx in (4.4, 11.6):  # little gold blossoms below
+        _fill(p, _star(cx, 18.2, 1.3, 0.55), GOLD)
 
 
 def _pelita(p, t):
@@ -256,6 +272,8 @@ def _tajau(p, t):
     _fill(p, QtCore.QRectF(0, 7.6, 22, 2.0), _shade(0, 7.6, 22, 9.6, GOLD))
     for cx in (5.0, 9.0, 13.0, 17.0):
         _fill(p, _ellipse(cx, 13.2, 1.0, 1.0), "#d8a33a")
+    _fill(p, QtCore.QRectF(0, 16.6, 22, 0.9), "#5a341c")
+    _shine(p, 6.0, 10.5, 1.3, 3.8, 60)
     p.restore()
 
 
@@ -270,6 +288,7 @@ def _jack(p, t):
         p.setBrush(QtCore.Qt.NoBrush)
         p.drawPath(crease)
     _fill(p, _rounded(10, 0.6, 2.2, 4.4, 0.9), _shade(10, 0.6, 12.2, 5, "#5d6b2a"))
+    _shine(p, 4.6, 8.6, 1.1, 2.0, 70)
     lit = QtGui.QColor("#ffb52e")
     hot = QtGui.QColor("#ffe27a")
     face = QtGui.QColor(int(lit.red() + (hot.red() - lit.red()) * flick),
@@ -301,10 +320,20 @@ def _tree(p, t):
     for top, bottom, half in ((4.2, 10.6, 4.6), (7.6, 14.8, 6.4), (11.0, 19.2, 8.2)):
         _fill(p, QtGui.QPolygonF([P(9, top), P(9 + half, bottom), P(9 - half, bottom)]),
               _shade(9 - half, top, 9 + half, bottom, "#2f7d3a"))
-    for (cx, cy), c in zip(((7.2, 9.6), (11.4, 13.2), (6.0, 16.8), (12.6, 17.6)),
-                           ("#d9332f", "#f2c14e", "#4ea8ff", "#d9332f")):
+    garland = QtGui.QPainterPath(P(5.6, 9.8))
+    garland.quadTo(P(9.5, 12.4), P(13.2, 11.2))
+    garland.moveTo(P(4.0, 14.4))
+    garland.quadTo(P(9.0, 17.4), P(14.8, 15.6))
+    p.setPen(QtGui.QPen(QtGui.QColor(255, 236, 160, 200), 0.6))
+    p.setBrush(QtCore.Qt.NoBrush)
+    p.drawPath(garland)
+    for (cx, cy), c in zip(((7.2, 9.6), (11.4, 13.2), (6.0, 16.8), (12.6, 17.6), (9.4, 7.0), (14.6, 18.0),
+                            (3.6, 18.2)),
+                           ("#d9332f", "#f2c14e", "#4ea8ff", "#d9332f", "#4ea8ff", "#f2c14e", "#f2c14e")):
         _fill(p, _ellipse(cx, cy, 0.9, 0.9), c)
-    _fill(p, _star(9, 3.2, 3.0), _shade(6, 0.2, 12, 6.2, "#f2c14e"))
+        _shine(p, cx - 0.3, cy - 0.3, 0.3, 0.3, 160)
+    twinkle = 1.0 + 0.12 * math.sin(t * 4.0)
+    _fill(p, _star(9, 3.2, 3.0 * twinkle), _shade(6, 0.2, 12, 6.2, "#f2c14e"))
 
 
 def _gifts(p, t):
@@ -314,6 +343,9 @@ def _gifts(p, t):
     _fill(p, QtCore.QRectF(12.5, 7, 12.5, 7), _shade(12.5, 7, 25, 14, "#2f7d3a"))
     _fill(p, QtCore.QRectF(17.9, 7, 1.6, 7), GOLD)
     _fill(p, QtCore.QRectF(12.5, 9.8, 12.5, 1.4), GOLD)
+    for x0, y0, x1, y1 in ((7, 4, 4.6, 6.6), (7, 4, 9.4, 6.6), (18.7, 7, 16.6, 9.2), (18.7, 7, 20.8, 9.2)):
+        _line(p, P(x0, y0), P(x1, y1), GOLD, 0.8)  # the ribbon tails
+    _shine(p, 3.4, 6.0, 1.4, 0.6, 70)
     for cx, cy in ((7, 4), (18.7, 7)):  # the bows
         _fill(p, _ellipse(cx - 1.9, cy - 1.6, 1.9, 1.3), GOLD)
         _fill(p, _ellipse(cx + 1.9, cy - 1.6, 1.9, 1.3), GOLD)
@@ -468,22 +500,30 @@ def reach(kind: str, rect: QtCore.QRectF, swing: float) -> QtCore.QRectF:
     return grown.united(rect)
 
 
-def paint(p: QtGui.QPainter, kind: str, rect: QtCore.QRectF, t: float, swing: float = 0.0) -> None:
+def paint(p: QtGui.QPainter, kind: str, rect: QtCore.QRectF, t: float, swing: float = 0.0,
+          glow: bool = False) -> None:
     """Draw *kind* fitted inside *rect* (shape kept, centred across; hanging kinds from the top, ground kinds on the
     bottom, beads repeated along the width) at time *t* seconds, swung *swing* degrees more (hanging kinds about
-    their top middle, ground kinds wobbling about their foot; see :func:`reach`). Unknown kinds draw nothing."""
+    their top middle, ground kinds wobbling about their foot; see :func:`reach`), with a soft pulsing light round the
+    lamps of :data:`GLOWS` when *glow* (a dark backdrop). Unknown kinds draw nothing."""
     if kind not in SIZES or rect.width() <= 0 or rect.height() <= 0:
         return
     rect = QtCore.QRectF(rect)
     p.save()
     try:
         p.setRenderHint(QtGui.QPainter.Antialiasing, True)
-        p.setClipRect(reach(kind, rect, swing), QtCore.Qt.IntersectClip)
+        clip = reach(kind, rect, swing)
         if kind == "beads":
+            p.setClipRect(clip, QtCore.Qt.IntersectClip)
             _beads(p, t, rect)
             return
         w0, h0 = SIZES[kind]
         box = _box(kind, rect)
+        if glow and kind in GLOWS:  # the light may spread a little past the box
+            cx, cy, r, _c = GLOWS[kind]
+            k = box.width() / w0
+            clip = clip.united(QtCore.QRectF(box.left() + (cx - r) * k, box.top() + (cy - r) * k, 2 * r * k, 2 * r * k))
+        p.setClipRect(clip, QtCore.Qt.IntersectClip)
         p.translate(box.left(), box.top())
         p.scale(box.width() / w0, box.height() / h0)
         if swing:
@@ -491,6 +531,15 @@ def paint(p: QtGui.QPainter, kind: str, rect: QtCore.QRectF, t: float, swing: fl
             p.translate(px, py)
             p.rotate(swing)
             p.translate(-px, -py)
+        if glow and kind in GLOWS:
+            cx, cy, r, colour = GLOWS[kind]
+            pulse = 0.85 + 0.15 * math.sin(t * 3.1)
+            c = QtGui.QColor(colour)
+            g = QtGui.QRadialGradient(cx, cy, r)
+            g.setColorAt(0.0, QtGui.QColor(c.red(), c.green(), c.blue(), int(150 * pulse)))
+            g.setColorAt(0.5, QtGui.QColor(c.red(), c.green(), c.blue(), int(70 * pulse)))
+            g.setColorAt(1.0, QtGui.QColor(c.red(), c.green(), c.blue(), 0))
+            _fill(p, _ellipse(cx, cy, r, r), QtGui.QBrush(g))
         _PAINTERS[kind](p, t)
     finally:
         p.restore()

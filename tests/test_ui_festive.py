@@ -460,3 +460,48 @@ def test_no_welcome_without_motion(qapp, monkeypatch):
         assert win._festive_stage.bursts() == []
     finally:
         theme.set_active(ap.preset("light")); festive.retheme(win); win.close()
+
+
+def test_ghosts_fade_in_and_out_and_turn_up_elsewhere():
+    samples = [festive.ghosts(1200, 800, i * 0.1) for i in range(400)]  # 40 s
+    first = [g[0] for g in samples]  # one ghost over time: (x, y, size, alpha, tilt)
+    alphas = [g[3] for g in first]
+    assert min(alphas) == 0.0 and 0.6 <= max(alphas) <= 0.9  # hidden for a while, never solid
+    starts = [i for i in range(1, len(alphas)) if alphas[i - 1] == 0.0 and alphas[i] > 0.0]
+    assert len(starts) >= 2  # it comes back
+    rising = alphas[starts[0]:starts[0] + 8]
+    assert rising == sorted(rising)  # fades in, not on at once
+    a, b = first[starts[0] + 5], first[starts[1] + 5]
+    assert math.hypot(a[0] - b[0], a[1] - b[1]) > 30  # somewhere else next time
+    assert festive.ghosts(1200, 800, 3.0) is festive.ghosts(1200, 800, 3.0)
+
+
+def test_ghost_count_scales_with_area():
+    n = len(festive.ghosts(1200, 800, 0.0))
+    assert 4 <= n <= 20 and len(festive.ghosts(2400, 1600, 0.0)) >= 3 * n
+
+
+def test_ghosts_are_shy_near_the_pointer():
+    assert festive.shy(0.8, 100, 100, None) == 0.8
+    assert festive.shy(0.8, 100, 100, QtCore.QPointF(400, 400)) == 0.8
+    assert festive.shy(0.8, 100, 100, QtCore.QPointF(105, 100)) < 0.25
+
+
+def test_ghosts_show_on_dark_and_light(qapp):
+    t = next(i * 0.5 for i in range(200) if sum(g[3] > 0.5 for g in festive.ghosts(400, 300, i * 0.5)) >= 2)
+    for back in ("#101010", "#fbe9d4"):
+        img = QtGui.QImage(400, 300, QtGui.QImage.Format_ARGB32)
+        img.fill(QtGui.QColor(back))
+        p = QtGui.QPainter(img)
+        try:
+            festive.paint_ghosts(p, img.rect(), QtCore.QPoint(0, 0), img.size(), t, back != "#101010")
+        finally:
+            p.end()
+        changed = sum(1 for x in range(0, 400, 2) for y in range(0, 300, 2)
+                      if img.pixelColor(x, y) != QtGui.QColor(back))
+        assert changed > 40, back
+
+
+def test_the_clock_serves_ghosts():
+    from dataclasses import replace
+    assert "ghosts" in festive.FALLING and festive.wants_motion(replace(ap.preset("light"), ghosts=True))

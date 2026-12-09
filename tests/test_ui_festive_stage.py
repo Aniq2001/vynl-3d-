@@ -288,3 +288,14 @@ def test_props_take_clicks(qapp, reacting, monkeypatch):
                         QtCore.Qt.LeftButton, QtCore.Qt.LeftButton, QtCore.Qt.NoModifier)
     QtWidgets.QApplication.sendEvent(g, ev2)
     assert seen == [False]  # no motion: nothing happens
+
+
+def test_props_fill_the_row(qapp):
+    g = fs.GroundProps()
+    g.set_decor("christmas")
+    small = g.sizeHint()
+    g.fit_to(34)  # a status row 34 px high: the props stand taller, a little clear of its edges
+    assert g.height() == 30 and g.sizeHint().height() == 30 and g.sizeHint().width() > small.width()
+    assert all(r.height() == 30 for _k, r in g.prop_rects())
+    g.fit_to(20)  # a thin row: never smaller than before
+    assert g.height() == fs.PROP_HEIGHT

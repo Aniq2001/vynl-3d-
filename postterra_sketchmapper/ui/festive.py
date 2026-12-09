@@ -9,7 +9,8 @@ drawn in code (:mod:`.festive_art`, :mod:`.dragon`).
 
 They dress the UI only: snow falls behind the window frame (top bar, rails, around the cards), on the panel cards'
 glass and on dialogs, never on the 3D view, and nothing here ever makes the 3D view render. The Sakura theme's
-cherry-blossom petals (``petals``) and the Autumn theme's maple leaves (``leaves``) fall the same way. One :class:`FestiveClock`
+cherry-blossom petals (``petals``) and the Autumn theme's maple leaves (``leaves``) fall the same way, and the
+Halloween theme's ghosts (``ghosts``) fade in and out there. One :class:`FestiveClock`
 repaints only what moves, at most 20 times a second, and only while the theme has something that moves
 (:func:`wants_motion`), animations are on and the app is in front. Cards and dialogs join it for snow and petals
 only.
@@ -34,7 +35,11 @@ PETAL_RIM = "#d9809d"  # a deeper pink edge, so petals show on a light backdrop 
 LEAF_AREA = 13500  # one maple leaf per this many square pixels (Autumn)
 LEAF_TONES = ("#d9442b", "#ee7b22", "#f2b233", "#a8642a")  # red, orange, gold, brown
 LEAF_RIM = "#7a3b14"
-FALLING = ("snow", "petals", "leaves")  # the theme switches whose fall repaints the window frame, cards and dialogs
+GHOST_AREA = 110000  # one ghost per this many square pixels (Halloween); most are hidden at any moment
+GHOST_ALPHA = 0.8  # a ghost at its clearest: still see-through
+SHY_R = 90.0  # a ghost this near the pointer fades away
+FALLING = ("snow", "petals", "leaves", "ghosts")  # the switches whose things move over the window frame, cards and
+# dialogs (and repaint them)
 BULBS = ("#e5484d", "#30a46c", "#ffc53d", "#4ea8ff")
 BULB_STEP = 34
 CAP_DEPTH = 7.0
@@ -377,6 +382,124 @@ def paint_leaves(p: QtGui.QPainter, area: QtCore.QRect, origin: QtCore.QPoint, w
                   light, window.width(), _drift(t), pointer, (11.0, 5.0))
 
 
+# ---------------------------------------------------------------------------------------------- ghosts (Halloween)
+_ghost_cache: dict = {}
+_ghost_path: QtGui.QPainterPath | None = None
+
+
+def _ease(f: float) -> float:
+    f = min(1.0, max(0.0, f))
+    return f * f * (3.0 - 2.0 * f)
+
+
+def ghosts(width: int, height: int, t: float) -> list[tuple[float, float, float, float, float]]:
+    """The ghosts over a *width* x *height* window at time *t*: (x, y, size, alpha, tilt in degrees) each, alpha 0 for
+    those hidden just now. Each keeps its own round: it fades in somewhere, drifts slowly up and sideways, fades out,
+    stays away a while and then turns up somewhere else."""
+    key = (int(width), int(height), round(t, 4))
+    got = _ghost_cache.get(key)
+    if got is not None:
+        return got
+    n = max(3, int(width * height / GHOST_AREA))
+    rng = random.Random(20261031)
+    out = []
+    for i in range(n):
+        period = 9.0 + rng.random() * 6.0
+        offset = rng.random() * period
+        size = 18.0 + rng.random() * 10.0
+        rise = 5.0 + rng.random() * 7.0
+        sway = 8.0 + rng.random() * 12.0
+        wob = rng.random() * math.tau
+        k, u = divmod(t + offset, period)
+        where = random.Random(i * 7919 + int(k) * 104729 + 31)  # each round its own place
+        x0, y0 = where.random() * width, 20.0 + where.random() * max(1.0, height - 20.0)
+        f = u / period
+        if f < 0.18:
+            a = _ease(f / 0.18)  # fading in
+        elif f < 0.52:
+            a = 1.0
+        elif f < 0.7:
+            a = _ease((0.7 - f) / 0.18)  # fading out
+        else:
+            a = 0.0  # away
+        out.append(((x0 + sway * math.sin(u * 0.9 + wob)) % max(1, width), y0 - rise * u, size, GHOST_ALPHA * a,
+                    7.0 * math.sin(u * 1.3 + wob)))
+    if len(_ghost_cache) > 8:
+        _ghost_cache.clear()
+    _ghost_cache[key] = out
+    return out
+
+
+def shy(alpha: float, x: float, y: float, pointer) -> float:
+    """A ghost's *alpha* at (x, y) with the pointer at *pointer* (None: nowhere): it fades away as the pointer
+    comes near."""
+    if pointer is None:
+        return alpha
+    d = math.hypot(x - pointer.x(), y - pointer.y())
+    return alpha if d >= SHY_R else alpha * max(0.12, (d / SHY_R) ** 1.5)
+
+
+def _ghost_shape() -> QtGui.QPainterPath:
+    """A sheet ghost 2 units tall round (0, 0): a round head and a scalloped hem."""
+    global _ghost_path
+    if _ghost_path is None:
+        P = QtCore.QPointF
+        path = QtGui.QPainterPath(P(-0.72, 0.85))
+        path.lineTo(P(-0.72, -0.25))
+        path.arcTo(QtCore.QRectF(-0.72, -1.0, 1.44, 1.44), 180.0, -180.0)
+        path.lineTo(P(0.72, 0.85))
+        for x0 in (0.72, 0.24, -0.24):
+            path.quadTo(P(x0 - 0.24, 1.18), P(x0 - 0.48, 0.85))
+        path.closeSubpath()
+        _ghost_path = path
+    return _ghost_path
+
+
+def paint_ghosts(p: QtGui.QPainter, area: QtCore.QRect, origin: QtCore.QPoint, window: QtCore.QSize, t: float,
+                 light: bool, pointer: QtCore.QPointF | None = None) -> None:
+    """Draw the ghosts showing inside *area* (in *p*'s coordinates), as :func:`paint_snow` draws the flakes; those
+    near the *pointer* (window coordinates) fade away."""
+    ox, oy = origin.x(), origin.y()
+    left, top, right, bottom = area.left() - 20, area.top() - 20, area.right() + 20, area.bottom() + 20
+    shape = _ghost_shape()
+    p.save()
+    p.setRenderHint(QtGui.QPainter.Antialiasing)
+    for x, y, size, a, tilt in ghosts(window.width(), window.height(), t):
+        if a <= 0.0:
+            continue
+        a = shy(a, x, y, pointer)
+        x, y = x - ox, y - oy
+        if not (left <= x <= right and top <= y <= bottom):
+            continue
+        p.save()
+        p.translate(x, y)
+        p.rotate(tilt)
+        p.scale(size / 2.0, size / 2.0)
+        g = QtGui.QLinearGradient(0, -1, 0, 1)
+        g.setColorAt(0.0, QtGui.QColor(250, 249, 255, int(255 * a)))
+        g.setColorAt(1.0, QtGui.QColor(214, 206, 236, int(235 * a)))
+        if light:
+            pen = QtGui.QPen(QtGui.QColor(120, 105, 150, int(170 * a)), 0.8)
+            pen.setCosmetic(True)
+            p.setPen(pen)
+        else:  # a faint glow round it in the dark
+            halo = QtGui.QRadialGradient(QtCore.QPointF(0.0, -0.1), 1.5)
+            halo.setColorAt(0.0, QtGui.QColor(220, 214, 255, int(70 * a)))
+            halo.setColorAt(1.0, QtGui.QColor(220, 214, 255, 0))
+            p.setPen(Qt.NoPen)
+            p.setBrush(QtGui.QBrush(halo))
+            p.drawEllipse(QtCore.QPointF(0.0, -0.1), 1.5, 1.5)
+        p.setBrush(QtGui.QBrush(g))
+        p.drawPath(shape)
+        p.setPen(Qt.NoPen)
+        p.setBrush(QtGui.QColor(43, 31, 54, int(255 * a)))
+        for ex in (-0.26, 0.26):
+            p.drawEllipse(QtCore.QPointF(ex, -0.32), 0.12, 0.17)
+        p.drawEllipse(QtCore.QPointF(0.0, 0.02), 0.1, 0.13)
+        p.restore()
+    p.restore()
+
+
 def paint_falling(p: QtGui.QPainter, area: QtCore.QRect, origin: QtCore.QPoint, window: QtCore.QSize,
                   pointer: QtCore.QPointF | None = None) -> None:
     """The snow, petals and leaves the active theme has, falling inside *area* now (see :func:`paint_snow`), pushed
@@ -386,6 +509,8 @@ def paint_falling(p: QtGui.QPainter, area: QtCore.QRect, origin: QtCore.QPoint, 
         return
     light = th.qcolor(th.palette()["backdrop"]).lightness() > 128
     now = clock().frame_time()  # the same frame for every part repainted until the next tick
+    if getattr(theme, "ghosts", False):  # behind what falls
+        paint_ghosts(p, area, origin, window, now, light, pointer)
     if theme.snow:
         paint_snow(p, area, origin, window, now, light, pointer)
     if getattr(theme, "petals", False):
@@ -640,13 +765,14 @@ class LightsStrip(QtWidgets.QWidget):
             p.setBrush(Qt.NoBrush)
             p.drawPath(wire)
             p.setPen(Qt.NoPen)
+            dark = th.qcolor(th.palette()["backdrop"]).lightness() <= 128  # bulbs glow brighter in the dark
             for i, x in enumerate(range(BULB_STEP // 2, w, BULB_STEP)):
                 k = self.level(i, t)
                 c = QtGui.QColor(BULBS[i % len(BULBS)])
                 glow = QtGui.QColor(c)
-                glow.setAlpha(int(70 * k))
+                glow.setAlpha(int((115 if dark else 70) * k))
                 p.setBrush(glow)
-                p.drawEllipse(QtCore.QPointF(x, 6.0), 5.0, 4.5)
+                p.drawEllipse(QtCore.QPointF(x, 6.0), 6.2 if dark else 5.0, 5.0 if dark else 4.5)
                 lit = QtGui.QColor.fromRgbF(c.redF() * (0.6 + 0.4 * k), c.greenF() * (0.6 + 0.4 * k),
                                             c.blueF() * (0.6 + 0.4 * k))
                 p.setBrush(lit)
@@ -887,12 +1013,18 @@ def retheme(win) -> None:
                 stage.start_dragon(c.time())
         else:
             c.unregister(stage)
-        win._festive_seen = (t.name, bool(t.dragon))
+    seen = getattr(win, "_festive_seen", None)
+    win._festive_seen = (t.name, bool(t.dragon))
     props = _props(win)
     if props is not None:
         props.set_decor(decor)
+        bar = win.statusBar()
+        if bar.isVisible():
+            props.fit_to(bar.height())  # as tall as the status row allows
         if GROUND.get(decor):  # every prop can be set wobbling now
             c.register(props)
         else:
             c.unregister(props)
     c.sync()
+    if decor and (seen is None or seen[0] != t.name):  # a festive theme has just come on: a moment's welcome
+        celebrate(win, c.time(), big=True)

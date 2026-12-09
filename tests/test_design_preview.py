@@ -329,14 +329,15 @@ def test_the_card_turns_and_zooms_with_the_mouse(win):
     mid = QtCore.QPoint(pic.width() // 2, pic.height() // 2)
     from PySide6.QtTest import QTest
 
+    card.draw()
+    first = card.image.copy()
     QTest.mousePress(pic, Qt.LeftButton, Qt.NoModifier, mid)
     QTest.mouseMove(pic, mid + QtCore.QPoint(40, 20))
     QTest.mouseRelease(pic, Qt.LeftButton, Qt.NoModifier, mid + QtCore.QPoint(40, 20))
     assert card.az != FRONT[0] and card.el != FRONT[1]
-    first = card.image.copy() if card.image is not None else None
     card.draw()
     if not card.renderer.failed:
-        assert card.image != first or first is None  # another way round
+        assert card.image != first  # seen from another way round
     e = QtGui.QWheelEvent(QtCore.QPointF(mid), QtCore.QPointF(pic.mapToGlobal(mid)), QtCore.QPoint(0, 0),
                           QtCore.QPoint(0, 240), Qt.NoButton, Qt.NoModifier, Qt.NoScrollPhase, False)
     QtWidgets.QApplication.sendEvent(pic, e)

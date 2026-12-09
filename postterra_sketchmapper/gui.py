@@ -4413,8 +4413,8 @@ class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, 
         # one at the end is enough. The glass panels read that frame once the mouse rests (a preview changes nothing
         # they show, and each read waits for the graphics card).
         with self.glass.held(), one_redraw(self):
-            if self._draw_pts or self._tape_start is not None:
-                self._update_preview(x, y)
+            if self._draw_pts or self._tape_start is not None or self._face_draw is not None:
+                self._update_preview(x, y)  # (a Line, Rectangle or Offset on a wall follows the mouse too)
             elif self._handles_key is not None:
                 self._handle_cursor(x, y)
             self._cad_mouse_move(x, y)

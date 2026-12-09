@@ -36,7 +36,7 @@ from ..solid import Solid, face_axes
 
 EDGE_PICK_PX = 8  # how near (screen pixels) the mouse must be to grab an edge with Move
 POINT_PICK_PX = 7  # ... and to grab a point (it wins over the edges through it)
-LINE_LOCK_DEG = 4.0  # a line on a face this near level or upright is made exactly so
+LINE_LOCK_DEG = 10.0  # a line on a face this near level or upright (by hand) is made exactly so
 ROUND_WORDS = ("r", "round", "around")  # typed while a Line is under way: the line round every wall
 ROOF_EDGE_NEAR = 0.25  # Push/Pull pressed this far into a flat roof from a side (share of its narrower size) may pull it
 ROOF_EDGE_PX = 6  # the mouse moves this far (pixels) before the way it goes decides: sideways = roof edge, up = roof
@@ -47,7 +47,9 @@ def line_point_on_face(poly, prev, q, tol: float, step: float = 0.0, lock_deg: f
     """Where a click of the Line tool lands on a face, in the face's own axes (u level on a wall, v up):
     ((x, y), "edge") on its edges (on a corner or an edge's middle when close), ((x, y), "inside") within it, or
     (None, None) off it. From *prev*, the line's last point, a line within *lock_deg* of level or upright is made
-    exactly so (it then ends where that line meets the edge), and with a snap *step* it goes in whole steps."""
+    exactly so (it then ends where that line meets the edge), and with a snap *step* it goes in whole steps. The lock
+    is judged where the mouse is, before the steps: rounded first, a door side drawn up by hand 0.3 m off upright went
+    a whole 0.5 m step sideways and leant 14°."""
     q = np.asarray(q, float)
     axis = None
     if prev is None and step:  # the first point: whole steps from the face's corner (its own axes' origin)
@@ -55,14 +57,14 @@ def line_point_on_face(poly, prev, q, tol: float, step: float = 0.0, lock_deg: f
     if prev is not None:
         prev = np.asarray(prev, float)
         d = q - prev
-        if step:
-            d = np.round(d / step) * step
         if float(np.hypot(*d)) > 1e-9:
             ang = math.degrees(math.atan2(abs(d[1]), abs(d[0])))
             if ang <= lock_deg:
                 d, axis = np.array([d[0], 0.0]), np.array([1.0, 0.0])
             elif ang >= 90.0 - lock_deg:
                 d, axis = np.array([0.0, d[1]]), np.array([0.0, 1.0])
+        if step:
+            d = np.round(d / step) * step
         q = prev + d
     edges = poly.boundary
     if edges.distance(Point(*q)) <= tol:

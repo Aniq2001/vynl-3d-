@@ -256,6 +256,20 @@ def test_line_clicks_snap_to_edges_lock_level_and_stay_on_the_face():
     assert line_point_on_face(wall, (5.0, 2.0), (9.85, 3.6), 0.4) == ((10.0, 4.0), "edge")
 
 
+def test_a_hand_drawn_upright_or_level_line_comes_out_exact_with_the_snap_step_on():
+    from postterra_sketchmapper.ui.facetools import LINE_LOCK_DEG, line_point_on_face
+
+    wall = box(0, 0, 12, 6)
+    assert LINE_LOCK_DEG == 10.0
+    # up a door side, the mouse 0.3 m off upright (8°): exactly upright. The 0.5 m snap step made it 0.5 m off (14°)
+    assert line_point_on_face(wall, (3.0, 0.0), (3.3, 2.2), 0.4, step=0.5) == ((3.0, 2.0), "inside")
+    assert line_point_on_face(wall, (3.0, 0.0), (3.3, 2.2), 0.4) == ((3.0, 2.2), "inside")
+    # across, 0.35 m off level (4.5°): exactly level
+    assert line_point_on_face(wall, (0.0, 3.0), (4.4, 3.35), 0.4, step=0.5) == ((4.5, 3.0), "inside")
+    # a line leaning more than that is drawn as it leans
+    assert line_point_on_face(wall, (3.0, 0.0), (4.0, 2.2), 0.4) == ((4.0, 2.2), "inside")
+
+
 def test_the_lines_of_a_shaped_building_hide_soft_folds_and_show_drawn_lines():
     from postterra_sketchmapper.ui.facetools import solid_edge_lines
 

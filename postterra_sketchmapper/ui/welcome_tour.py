@@ -727,7 +727,7 @@ class WelcomeTour(QtCore.QObject):
             self.ring.hide()
             return
         rect = QtCore.QRect(target.mapTo(self.win, QtCore.QPoint(0, 0)), target.size())
-        to = self.ring.around(rect)
+        to = self.ring.around(rect).intersected(self.win.rect())  # a rail button at the window's edge
         if self.ring.geometry() != to:
             self.ring.setGeometry(to)
         if not self.ring.isVisible():

@@ -1,7 +1,8 @@
 """The tool rail down the left edge: one button per tool. Compact (icons only, the name and key in the tooltip)
 unless View › Tool names on the rail puts the word under each icon. When the window is too short for one column of
 buttons (a 1366 x 768 laptop, or a screen scaled to 125 % or more), the buttons go two by two, like SketchUp's large
-tool set, so the window still fits the screen."""
+tool set, so the window still fits the screen. On the top or bottom edge the rail lies down: one row, or two when the
+window is too narrow. RailBar is the movable tool bar that carries it."""
 from __future__ import annotations
 
 from PySide6 import QtCore, QtGui, QtWidgets
@@ -13,6 +14,7 @@ from . import theme as th
 
 # icon size of each layout choice: (icons only, with names under them)
 ICON_SIZES = {"small": (14, 18), "normal": (16, 22), "large": (24, 28)}  # compact since 12-09 (normal was 20)
+QWIDGETSIZE_MAX = 16777215  # Qt's "no limit" for a widget's size
 
 
 class ToolRail(QtWidgets.QWidget):
@@ -39,58 +41,110 @@ class ToolRail(QtWidgets.QWidget):
             self._groups[-1].append(self._button(act))
         tools = list(self._buttons)
         self._bottom = [self._button(act) for act in bottom]
-        self._columns = 0
-        self._sizes = {}  # columns -> the size the buttons need laid out in that many columns
+        self._lanes = 0  # columns while standing (left or right edge), rows while lying (top or bottom edge)
+        self._orientation = Qt.Vertical
+        self._sizes = {}  # lanes -> the size the buttons need laid out in that many lanes
         self._measure()
         # a tinted glass pill slides to the chosen tool; the Sun below is on or off by itself and keeps its own look
         self.pill = motion.SlidingPill(self, tools, accent=True)
 
-    def columns(self) -> int:
-        return self._columns
+    def lanes(self) -> int:
+        return self._lanes
 
-    def _flow(self, columns: int) -> None:
-        """Lay the buttons out in one column, or two by two (each group between the lines on its own rows). They move
-        within the one grid: no layout is ever taken out and deleted (in PySide that frees it twice and crashes)."""
+    def columns(self) -> int:
+        return self._lanes
+
+    def orientation(self) -> Qt.Orientation:
+        return self._orientation
+
+    def set_orientation(self, orientation: Qt.Orientation) -> None:
+        """Stand (a column, on the left or right edge) or lie (a row, on the top or bottom edge)."""
+        if orientation == self._orientation:
+            return
+        self._orientation = orientation
+        for line in self._lines:
+            if orientation == Qt.Horizontal:
+                line.setMinimumHeight(0)
+                line.setMaximumHeight(QWIDGETSIZE_MAX)
+                line.setFixedWidth(1)
+            else:
+                line.setMinimumWidth(0)
+                line.setMaximumWidth(QWIDGETSIZE_MAX)
+                line.setFixedHeight(1)
+        self._measure()
+        self.layout().activate()
+        self.adjustSize()
+        self.updateGeometry()
+        QtCore.QTimer.singleShot(0, self.pill, self.pill.snap)
+
+    def _flow(self, lanes: int) -> None:
+        """Lay the buttons out in one lane or two (each group between the lines on its own lanes): standing, one column
+        or two by two; lying, one row or two. They move within the one grid: no layout is ever taken out and deleted
+        (in PySide that frees it twice and crashes)."""
         lay = self.layout()
         for w in self._buttons + self._lines:
             lay.removeWidget(w)
         for r in range(lay.rowCount()):
             lay.setRowStretch(r, 0)
-        self._columns = columns
-        row = 0
+        for c in range(lay.columnCount()):
+            lay.setColumnStretch(c, 0)
+        self._lanes = lanes
+        lying = self._orientation == Qt.Horizontal
+        along = 0  # the row (standing) or column (lying) the next group starts at
         for i, group in enumerate(self._groups):
             if i:
-                lay.addWidget(self._lines[i - 1], row, 0, 1, columns)
-                row += 1
+                line = self._lines[i - 1]
+                if lying:
+                    lay.addWidget(line, 0, along, lanes, 1)
+                else:
+                    lay.addWidget(line, along, 0, 1, lanes)
+                along += 1
             for k, b in enumerate(group):
-                lay.addWidget(b, row + k // columns, k % columns, Qt.AlignHCenter)
-            row += -(-len(group) // columns)
-        lay.setRowStretch(row, 1)  # an empty row that takes the spare height: the bottom buttons stay at the bottom
-        row += 1
+                if lying:
+                    lay.addWidget(b, k % lanes, along + k // lanes, Qt.AlignVCenter)
+                else:
+                    lay.addWidget(b, along + k // lanes, k % lanes, Qt.AlignHCenter)
+            along += -(-len(group) // lanes)
+        # an empty lane that takes the spare room: the bottom buttons (the Sun) stay at the far end
+        if lying:
+            lay.setColumnStretch(along, 1)
+        else:
+            lay.setRowStretch(along, 1)
+        along += 1
         for b in self._bottom:
-            lay.addWidget(b, row, 0, 1, columns, Qt.AlignHCenter)
-            row += 1
+            if lying:
+                lay.addWidget(b, 0, along, lanes, 1, Qt.AlignVCenter)
+            else:
+                lay.addWidget(b, along, 0, 1, lanes, Qt.AlignHCenter)
+            along += 1
         lay.invalidate()
         self.updateGeometry()
 
     def _measure(self) -> None:
-        """What one column and two need (after a change of icon size, words or style), then the layout that fits."""
-        for columns in (2, 1):
-            self._flow(columns)
-            self._sizes[columns] = self.layout().minimumSize()
+        """What one lane and two need (after a change of icon size, words, style or orientation), then the layout
+        that fits."""
+        for lanes in (2, 1):
+            self._flow(lanes)
+            self._sizes[lanes] = self.layout().minimumSize()
         self._fit()
 
     def _fit(self) -> None:
         if self._sizes and self.isVisible():
-            want = 1 if self.height() >= self._sizes[1].height() else 2
-            if want != self._columns:
+            if self._orientation == Qt.Horizontal:
+                want = 1 if self.width() >= self._sizes[1].width() else 2
+            else:
+                want = 1 if self.height() >= self._sizes[1].height() else 2
+            if want != self._lanes:
                 self._flow(want)
 
     def minimumSizeHint(self) -> QtCore.QSize:
-        """As short as two columns need, so the window may be shorter than one column of buttons."""
-        if not self._sizes or not self._columns:
+        """As short (standing) or as narrow (lying) as two lanes need, so the window may be smaller than one lane of
+        buttons."""
+        if not self._sizes or not self._lanes:
             return super().minimumSizeHint()
-        return QtCore.QSize(self._sizes[self._columns].width(), self._sizes[2].height())
+        if self._orientation == Qt.Horizontal:
+            return QtCore.QSize(self._sizes[2].width(), self._sizes[self._lanes].height())
+        return QtCore.QSize(self._sizes[self._lanes].width(), self._sizes[2].height())
 
     def resizeEvent(self, e) -> None:
         super().resizeEvent(e)
@@ -178,3 +232,79 @@ class ToolRail(QtWidgets.QWidget):
             ico.addPixmap(off, QtGui.QIcon.Normal, QtGui.QIcon.Off)
             ico.addPixmap(on, QtGui.QIcon.Normal, QtGui.QIcon.On)
             act.setIcon(ico)
+
+
+
+class RailBar(QtWidgets.QToolBar):
+    """The movable tool bar that carries a ToolRail. Drag its dotted grip to the left, top, right or bottom edge (on the
+    top and bottom the rail lies down in a row) or drop it anywhere to float; a right-click offers the four edges.
+    Qt starts a drag only on the bar's handle, so the grip sits just outside the rail's glass: above it on a side,
+    left of it on the top or bottom."""
+
+    placeWanted = QtCore.Signal(str)
+    PLACES = (("Left", "left"), ("Top", "top"), ("Right", "right"), ("Bottom", "bottom"))
+
+    def __init__(self, title: str, rail: ToolRail, parent=None):
+        super().__init__(title, parent)
+        self.setObjectName("RailHolder")
+        self.setMovable(True)
+        self.setFloatable(True)
+        self.setAllowedAreas(Qt.AllToolBarAreas)
+        self.toggleViewAction().setVisible(False)
+        self.rail = rail
+        self.addWidget(rail)
+        self._grip = QtGui.QColor("#8a8a8a")
+        self.orientationChanged.connect(rail.set_orientation)
+
+    def set_place(self, place: str) -> None:
+        """Which edge the bar is on (left, top, right, bottom): the style sheet pads it away from that edge."""
+        self.setProperty("place", place)
+        self.style().unpolish(self)
+        self.style().polish(self)
+        self.update()
+
+    def retint_grip(self, color: str) -> None:
+        self._grip = QtGui.QColor(color)
+        self.update()
+
+    def grip_rect(self) -> QtCore.QRect:
+        """Where Qt lets the bar be dragged from (its handle)."""
+        opt = QtWidgets.QStyleOptionToolBar()
+        self.initStyleOption(opt)
+        return self.style().subElementRect(QtWidgets.QStyle.SE_ToolBarHandle, opt, self)
+
+    def place_menu(self) -> QtWidgets.QMenu:
+        menu = QtWidgets.QMenu(self)
+        menu.setToolTipsVisible(True)
+        for text, key in self.PLACES:
+            act = menu.addAction(text)
+            act.setToolTip(f"Put the tools on the {key} edge of the window")
+            act.triggered.connect(lambda _=False, k=key: self.placeWanted.emit(k))
+        return menu
+
+    def contextMenuEvent(self, e) -> None:
+        menu = self.place_menu()
+        menu.exec(e.globalPos())
+        menu.deleteLater()
+        e.accept()
+
+    def paintEvent(self, e) -> None:
+        super().paintEvent(e)
+        if not self.isMovable():
+            return
+        g = self.grip_rect()
+        if g.isEmpty():
+            return
+        # six dots: across the bar's thickness three by two (standing) or two by three (lying)
+        cols, rows = (2, 3) if self.orientation() == Qt.Horizontal else (3, 2)
+        step, dot = 4.0, 2.2
+        x0 = g.center().x() + 0.5 - ((cols - 1) * step + dot) / 2
+        y0 = g.center().y() + 0.5 - ((rows - 1) * step + dot) / 2
+        p = QtGui.QPainter(self)
+        p.setRenderHint(QtGui.QPainter.Antialiasing)
+        p.setPen(Qt.NoPen)
+        p.setBrush(self._grip)
+        for i in range(cols):
+            for j in range(rows):
+                p.drawEllipse(QtCore.QRectF(x0 + i * step, y0 + j * step, dot, dot))
+        p.end()

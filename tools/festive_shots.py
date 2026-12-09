@@ -18,6 +18,7 @@ def main(out: str) -> int:
     out_dir = Path(out)
     out_dir.mkdir(parents=True, exist_ok=True)
     os.environ["POSTTERRA_HOME"] = tempfile.mkdtemp(prefix="postterra_home_")
+    os.environ.setdefault("POSTTERRA_TODAY", "2027-07-15")  # no festival's month: each shot wears its own theme
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
     import numpy as np

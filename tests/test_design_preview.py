@@ -172,6 +172,52 @@ def test_the_scale_row(qapp):
     panel.deleteLater()
 
 
+def test_the_step_height_row(qapp):
+    """User: "add the scaling for stairs steps which mean height of steps on stair": a % of the design's own riser;
+    the climb stays and the number of steps follows (whole steps)."""
+    from PySide6.QtWidgets import QAbstractSlider
+
+    from postterra_sketchmapper.ui.designs_panel import DesignsPanel
+
+    panel = DesignsPanel()
+    panel.pick("stairs_straight")
+    riser, steps, climb = (panel.boxes[k] for k in ("riser", "steps", "height"))
+    base = ds.design("stairs_straight").values()["riser"]
+    assert panel.step_base() == pytest.approx(base) and panel.step_box.value() == 100
+    assert (panel.step_box.minimum(), panel.step_box.maximum()) == (60, 150)  # the riser's own 0.1 .. 0.25 m
+    assert panel.form.labelForField(panel.step_box.parentWidget()).text() == "Step height"
+    seen = []
+    panel.sizes_changed.connect(lambda: seen.append(panel.values()["riser"]))
+    panel.step_box.setValue(150)
+    assert steps.value() == 12 and riser.value() == pytest.approx(0.25) and climb.value() == 3.0
+    assert seen and seen[-1] == pytest.approx(0.25)  # the preview, the ghost and the placing follow
+    panel.step_slider.triggerAction(QAbstractSlider.SliderSingleStepSub)  # a key: one whole step lower
+    assert steps.value() == 13 and panel.step_slider.value() == panel.step_box.value() == 139  # 0.231 m
+    panel.step_slider.setSliderDown(True)  # a drag: the slider stays under the mouse, the box says what it comes to
+    panel.step_slider.setValue(121)
+    assert panel.step_slider.value() == 121 and panel.step_box.value() == 120 and steps.value() == 15
+    panel.step_slider.setSliderDown(False)
+    panel._sync_step_row()
+    assert panel.step_slider.value() == 120
+    panel.step_reset.click()
+    assert steps.value() == 18 and panel.step_box.value() == 100
+    climb.setValue(4.0)  # the climb typed: the riser stays, so the row does too
+    assert steps.value() == 24 and panel.step_box.value() == 100
+    riser.setValue(0.2)  # the riser typed: the row follows it
+    assert panel.step_box.value() == 120 and steps.value() == 20
+    panel.pick("door_panel")
+    assert panel.step_box is None
+    panel.pick("ladder")
+    assert panel.form.labelForField(panel.step_box.parentWidget()).text() == "Rung spacing"
+    panel.pick("stairs_straight")  # kept for the design
+    assert panel.step_box.value() == 120 and panel.values_for("stairs_straight")["steps"] == 20
+    for d in ds.DESIGNS:
+        if d.key in ds.LINKED and {"riser", "steps"} <= {p.key for p in d.params}:
+            panel.pick(d.key)
+            assert panel.step_box is not None and panel.step_box.value() == 100, d.key
+    panel.deleteLater()
+
+
 def test_the_size_fields_take_the_wheel_only_once_clicked(qapp):
     from postterra_sketchmapper.ui.designs_panel import DesignsPanel
 

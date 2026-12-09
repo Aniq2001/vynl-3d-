@@ -2,10 +2,10 @@
 criticism (feedback.py does the rest).
 
 What it is (four buttons, none picked), an optional 1–5 rating, the message, an optional contact e-mail, and extras
-that all start unticked: a picture of the window (only ever in a saved file), the app version, the graphics mode,
-the Windows version and the last error. "What will be sent" shows the exact text. Send posts it to the owner's
-Google Form, or keeps it on this PC until it can go; Save to file… writes one page to e-mail by hand. The window
-says which happened. It never opens by itself.
+that all start unticked: a picture of the window (a small JPEG), the app version, the graphics mode, the Windows
+version and the last error. "What will be sent" shows the exact text. Send posts it to the PostTerra team's private
+feedback page, or keeps it on this PC until it can go; Save to file… writes it as one page. The window says which
+happened. It never opens by itself.
 
 open_feedback(win) opens it; remember_error() keeps the last error box's text for it; flush_outbox_later(win) sends
 waiting reports quietly a little after start."""
@@ -26,7 +26,7 @@ PLACEHOLDERS = {"": "Pick what it is above, then tell us here.",
                 "Criticism": "What don't you like, and what would be better?"}
 TIPS = {"Problem": "Something is broken or hard to use", "Idea": "Something you'd like the app to do",
         "Praise": "Something you like", "Criticism": "Something you don't like"}
-SHOT_MAX_WIDTH = 1600  # the window's picture is made smaller than this before it goes in a saved file
+SHOT_MAX_WIDTH = 1600  # the window's picture is made no wider than this before it is sent or saved
 THUMB = QtCore.QSize(320, 200)  # its preview in "What will be sent" (a click shows it at full size)
 RETRY_MS = 15 * 60 * 1000  # waiting reports are tried again this often while the app stays open
 
@@ -35,13 +35,12 @@ def feedback_folder() -> Path:
     return store.app_data_dir() / "feedback"
 
 
-def form_config() -> fb.FormConfig | None:
-    """The owner's form: the setting over FORM_LINK; None while there is none (or it isn't a form link)."""
-    for link in (store.settings().value(fb.SETTING_KEY, ""), fb.FORM_LINK):  # a bad setting never hides FORM_LINK
-        try:
-            return fb.parse_form_link(str(link or ""))
-        except ValueError:
-            continue
+def receiver_url() -> str | None:
+    """The team's receiving address: the setting over RECEIVER_URL; None while there is none (or it isn't one)."""
+    for url in (store.settings().value(fb.SETTING_KEY, ""), fb.RECEIVER_URL):  # a bad setting never hides RECEIVER_URL
+        url = str(url or "").strip()
+        if fb.receiver_ok(url):
+            return url
     return None
 
 
@@ -58,15 +57,22 @@ def _short(text: str, n: int = 48) -> str:
     return text if len(text) <= n else text[:n - 1] + "…"
 
 
-def _png(pixmap: QtGui.QPixmap | None) -> bytes:
+def _jpeg(pixmap: QtGui.QPixmap | None) -> bytes:
+    """The window's picture as a JPEG small enough for the receiving script (fb.MAX_PICTURE): at most
+    SHOT_MAX_WIDTH wide at quality 80; if still too big, quality 60, then 1200 wide. b"" when there is none."""
     if pixmap is None or pixmap.isNull():
         return b""
-    if pixmap.width() > SHOT_MAX_WIDTH:
-        pixmap = pixmap.scaledToWidth(SHOT_MAX_WIDTH, Qt.SmoothTransformation)
-    buf = QtCore.QBuffer()
-    buf.open(QtCore.QIODevice.WriteOnly)
-    pixmap.save(buf, "PNG")
-    return bytes(buf.data())
+    img = pixmap.toImage().convertToFormat(QtGui.QImage.Format_RGB32)  # no alpha: JPEG has none
+    data = b""
+    for width, quality in ((SHOT_MAX_WIDTH, 80), (SHOT_MAX_WIDTH, 60), (1200, 60)):
+        im = img.scaledToWidth(width, Qt.SmoothTransformation) if img.width() > width else img
+        buf = QtCore.QBuffer()
+        buf.open(QtCore.QIODevice.WriteOnly)
+        im.save(buf, "JPG", quality)
+        data = bytes(buf.data())
+        if len(data) <= fb.MAX_PICTURE:
+            return data
+    return b""  # still too big (never seen): better no picture than a report the script refuses
 
 
 class FeedbackDialog(QtWidgets.QDialog):
@@ -81,7 +87,7 @@ class FeedbackDialog(QtWidgets.QDialog):
         self.feedback_sender = sender  # (not "sender": that would hide QObject.sender())
         self.facts = dict(facts or {})
         self.screenshot = screenshot if screenshot is not None and not screenshot.isNull() else None
-        self._shot_png = None
+        self._shot_jpeg = None
         self._report = None  # the report once Send was pressed (Save to file… then saves the same one)
 
         outer = QtWidgets.QVBoxLayout(self)
@@ -161,8 +167,7 @@ class FeedbackDialog(QtWidgets.QDialog):
         lay.addWidget(self._heading("Add to the report (optional)"))
         err = self.facts.get("error") or None
         labels = {
-            "screenshot": ("A picture of the window (only in a saved file: the form takes text)",
-                           self.screenshot is not None),
+            "screenshot": ("A picture of the window", self.screenshot is not None),
             "version": (f"App version ({self.facts.get('version') or 'none'})", bool(self.facts.get("version"))),
             "graphics": (f"Graphics mode ({_short(self.facts.get('graphics')) or 'none'})",
                          bool(self.facts.get("graphics"))),
@@ -205,7 +210,7 @@ class FeedbackDialog(QtWidgets.QDialog):
         lay.addWidget(self.preview_shot)
 
         privacy = QtWidgets.QLabel("Nothing else leaves your PC: no projects, no files, no name. Reports go to the "
-                                   "PostTerra team's feedback form.")
+                                   "PostTerra team's private feedback page.")
         privacy.setWordWrap(True)
         privacy.setProperty("muted", True)
         lay.addWidget(privacy)
@@ -220,7 +225,7 @@ class FeedbackDialog(QtWidgets.QDialog):
         row = QtWidgets.QHBoxLayout(self.bottom)
         row.setContentsMargins(0, 4, 0, 0)
         self.file_btn = QtWidgets.QPushButton("Save to file…")
-        self.file_btn.setToolTip("Save the report as one page (with the picture, if ticked) to e-mail by hand")
+        self.file_btn.setToolTip("Save the report as one page (with the picture, if ticked)")
         self.cancel_btn = QtWidgets.QPushButton("Cancel")
         self.send_btn = QtWidgets.QPushButton("Send")
         self.send_btn.setProperty("primary", True)
@@ -280,9 +285,9 @@ class FeedbackDialog(QtWidgets.QDialog):
         self._update()
 
     def _shot_bytes(self) -> bytes:
-        if self._shot_png is None:
-            self._shot_png = _png(self.screenshot)
-        return self._shot_png
+        if self._shot_jpeg is None:
+            self._shot_jpeg = _jpeg(self.screenshot)
+        return self._shot_jpeg
 
     # ------------------------------------------------------------------ the report
     def _details(self) -> str:
@@ -297,10 +302,10 @@ class FeedbackDialog(QtWidgets.QDialog):
         shot = self.extras["screenshot"]
         return fb.Report(kind=self.kind(), message=self.message_edit.toPlainText().strip(), rating=self._rating,
                          contact=self.contact_edit.text().strip(), details=self._details(),
-                         screenshot_png=self._shot_bytes() if shot.isChecked() and shot.isEnabled() else b"")
+                         picture_jpeg=self._shot_bytes() if shot.isChecked() and shot.isEnabled() else b"")
 
     def preview_text(self) -> str:
-        """Exactly what Send puts in the form (and a note when the picture is ticked)."""
+        """Exactly what Send sends (the picture as a line: it shows below)."""
         lines = [f"Kind: {self.kind() or '(not picked yet)'}",
                  f"Rating: {self._rating} of 5" if self._rating else "Rating: none given",
                  "Message:", self.message_edit.toPlainText().strip() or "(empty)"]
@@ -310,8 +315,10 @@ class FeedbackDialog(QtWidgets.QDialog):
         details = self._details()
         if details:
             lines.append(details)
-        if self.extras["screenshot"].isChecked():
-            lines.append("Screenshot: only in a saved file (Save to file…), never sent through the form")
+        shot = self.extras["screenshot"]
+        if shot.isChecked() and shot.isEnabled() and self._shot_bytes():
+            kb = max(1, round(len(self._shot_bytes()) / 1024))
+            lines.append(f"Picture: included (JPEG, {kb} KB)")
         return "\n".join(lines)
 
     def _ready(self) -> bool:
@@ -387,11 +394,11 @@ class FeedbackDialog(QtWidgets.QDialog):
             self._answered("not_kept", fb.NOT_KEPT)
 
     def show_picture(self) -> None:
-        """The window's picture at full size, to see exactly what a saved file would hold."""
+        """The window's picture at full size, to see exactly what goes with the report."""
         if self.screenshot is None:
             return
         win = self.picture_window = QtWidgets.QDialog(self)
-        win.setWindowTitle("The picture that goes in a saved file")
+        win.setWindowTitle("The picture that goes with the report")
         lay = QtWidgets.QVBoxLayout(win)
         area = QtWidgets.QScrollArea()
         label = QtWidgets.QLabel()
@@ -437,13 +444,12 @@ class FeedbackDialog(QtWidgets.QDialog):
         except OSError as e:
             self._say(f"Could not save it there ({e.strerror or e}). Try another folder.")
             return
-        self._say(f"Saved as {Path(path).name} in {Path(path).parent}. You can e-mail it to the PostTerra team; "
-                  "it opens in any web browser.")
+        self._say(f"Saved as {Path(path).name} in {Path(path).parent}. It opens in any web browser.")
 
 
 # ---------------------------------------------------------------------------------------------- the app's side
 def _sender_for(win) -> fb.Sender:
-    """One sender per window (so a report is never posted twice at once), with the current form."""
+    """One sender per window (so a report is never posted twice at once), with the current receiving address."""
     s = getattr(win, "_feedback_sender", None)
     if s is None:
         from .mappicker import NetworkFetcher
@@ -451,7 +457,7 @@ def _sender_for(win) -> fb.Sender:
         folder = feedback_folder()
         fetcher = NetworkFetcher(win, cache_mb=0)  # a child of the window: never GC'd early; posts need no cache
         s = win._feedback_sender = fb.Sender(fetcher, folder, None)
-    s.config = form_config()
+    s.url = receiver_url()
     return s
 
 
@@ -511,11 +517,11 @@ def open_feedback(win) -> FeedbackDialog:
 
 def flush_outbox_later(win, delay_ms: int = 20000, every_ms: int = RETRY_MS) -> None:
     """A little after start, and then every *every_ms* while the app stays open, quietly send reports that waited
-    (offline, or before the form was set up)."""
+    (offline, or before sending was switched on)."""
 
     def go():
         try:
-            if form_config() is None or not fb.Outbox(feedback_folder()).items():
+            if receiver_url() is None or not fb.Outbox(feedback_folder()).items():
                 return
 
             def done(n):

@@ -153,6 +153,7 @@ def test_send_shows_confirmation(dlg):
     assert dlg.sender.sent and dlg.sender.sent[0].message == "More door styles, please"
     assert dlg.state_label.text().startswith("Sent") and not dlg.state_label.isHidden()
     assert dlg.send_btn.isHidden() and dlg.cancel_btn.text() == "Close"
+    assert dlg.state_label.property("heading") is True  # the answer stands out, not small print
 
 
 def test_waiting_report_can_still_be_saved(qapp, tmp_path):
@@ -196,6 +197,14 @@ def test_remember_error_never_raises(qapp, tmp_path, monkeypatch):
     assert fb.last_error(fd.feedback_folder())["message"] == "Can't open"
     monkeypatch.setattr(fb, "remember_error", lambda *a, **k: 1 / 0)
     fd.remember_error("again")  # a broken disk never turns an error box into a crash
+
+
+def test_graphics_text_names_the_card_once():
+    g = "Balanced: built-in graphics (Intel(R) UHD Graphics 770)"
+    gpu = "Intel(R) UHD Graphics 770 (OpenGL 3.2.0 - Build 32.0.101.7082)"
+    assert fd.graphics_text(g, gpu) == g + " · OpenGL 3.2.0 - Build 32.0.101.7082"
+    assert fd.graphics_text("High", gpu) == "High · " + gpu
+    assert fd.graphics_text("Low", "") == "Low"
 
 
 def test_help_menu_has_send_feedback():

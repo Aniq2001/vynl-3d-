@@ -173,3 +173,19 @@ def test_the_hornbill_has_a_pale_rim_on_dark_backdrops(qapp):
     assert _pale_round_the_head(_drawn("hornbill", 0.3, glow=True)) > 60
     plain, rimmed = _drawn("hornbill", 0.3)[..., 3] > 120, _drawn("hornbill", 0.3, glow=True)[..., 3] > 120
     assert rimmed.sum() > plain.sum() and (plain & ~rimmed).sum() == 0  # round the bird, never in place of it
+
+
+@pytest.mark.parametrize("glow", [False, True])
+def test_the_hornbill_stays_inside_its_box_all_through_its_wingbeat(qapp, glow):
+    """The box clips: a wing tip (or the pale rim) reaching past it would be cut flat. Nothing may touch the edges."""
+    for k in range(24):
+        px = _drawn("hornbill", k / (1.4 * 24), glow=glow)
+        a = px[..., 3]
+        ring = np.concatenate([a[0], a[-1], a[:, 0], a[:, -1]])
+        assert ring.max() < 30, (k, int(ring.max()))
+
+
+def test_the_hornbill_still_beats_its_wings(qapp):
+    up = _drawn("hornbill", 0.25 / 1.4)[..., 3] > 120  # flap = 1: wings raised
+    down = _drawn("hornbill", 0.75 / 1.4)[..., 3] > 120  # flap = -1: wings lowered
+    assert (up ^ down).sum() > 400

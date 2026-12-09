@@ -176,3 +176,70 @@ def test_a_copy_with_other_commits_is_never_overwritten(repos):
     assert remote_file(mirror, "theirs.py") == "y = 2\n"  # their commit is still there
     assert "copy" in result.message and "not updated" in result.message
     assert (work / autosync.NOTE).exists()
+
+
+# ---- "Set up GitHub auto-sync.bat": switching the sync on for another PC (Aniq's copy) ----
+
+def test_the_task_matches_this_pcs_sync(tmp_path):
+    folder = tmp_path / "Aniq's Vynl 3D"  # an apostrophe and spaces must survive the quoting
+    folder.mkdir()
+
+    script = autosync.task_script(folder, python=r"C:\Py\pythonw.exe")
+
+    assert "-TaskName 'PostTerra SketchMapper GitHub auto-sync'" in script
+    assert "-RepetitionInterval (New-TimeSpan -Minutes 5)" in script and "-AtLogOn" in script
+    assert "-AllowStartIfOnBatteries" in script and "-DontStopIfGoingOnBatteries" in script  # laptops too
+    assert "-MultipleInstances IgnoreNew" in script and "-Force" in script
+    assert "-Execute 'C:\\Py\\pythonw.exe'" in script
+    quoted = str(folder.resolve()).replace("'", "''")
+    assert f"-WorkingDirectory '{quoted}'" in script
+    assert f"\"{quoted}\\tools\\autosync.py\" \"{quoted}\"" in script
+
+
+def test_setup_lists_what_the_first_sync_will_upload(repos):
+    remote, work, tmp_path = repos
+    (work / "new_tool.py").write_text("x = 1\n")
+    (work / "app.py").write_text("print('v2')\n")
+
+    problems, pending = autosync.preflight(work)
+
+    assert problems == []
+    assert sorted(pending) == ["app.py", "new_tool.py"]
+
+
+def test_setup_refuses_a_folder_that_is_not_a_github_copy(tmp_path):
+    problems, pending = autosync.preflight(tmp_path)
+    assert problems and "not a copy" in problems[0] and pending == []
+
+    git(tmp_path, "init", "-q")
+    problems, _ = autosync.preflight(tmp_path)
+    assert any("no GitHub address" in p for p in problems)
+
+
+def test_setup_registers_the_task_then_syncs_once(repos, monkeypatch, capsys):
+    remote, work, tmp_path = repos
+    (work / "app.py").write_text("print('from Aniq')\n")
+    scripts = []
+
+    def fake_powershell(script):
+        scripts.append(script)
+        return subprocess.CompletedProcess([], 0, "", "")
+
+    monkeypatch.setattr(autosync, "_powershell", fake_powershell)
+
+    assert autosync.install(work, ask=False)
+
+    assert any("Register-ScheduledTask" in s for s in scripts)
+    assert remote_file(remote, "app.py") == "print('from Aniq')\n"  # the first sync already pushed it
+    out = capsys.readouterr().out
+    assert "app.py" in out and "every 5 minutes" in out
+
+
+def test_setup_stops_when_the_answer_is_no(repos, monkeypatch):
+    remote, work, tmp_path = repos
+    monkeypatch.setattr(autosync, "_powershell", lambda s: subprocess.CompletedProcess([], 0, "", ""))
+    monkeypatch.setattr("builtins.input", lambda prompt: "n")
+    (work / "app.py").write_text("print('v9')\n")
+
+    assert not autosync.install(work, ask=True)
+    assert remote_file(remote, "app.py") == "print('v1')\n"  # nothing uploaded

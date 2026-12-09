@@ -944,3 +944,8 @@ and layers; `ui/facetools.py` the face tools and Auto 3D model; `ui/menupanel.py
 `ui/windowglass.py` dialogs, menus, drop-down lists and tooltips as glass; `ui/mappicker.py` the map, with glass cards) · `launcher.py`
 + `launcher.html` (the launcher page) · `tools/autosync.py` (GitHub auto-sync; extra GitHub
 copies: `git config --add autosync.mirror <remote>`).
+
+**Every PC stays up to date (Anthony's, Aniq's, ...):** double-click `Set up GitHub auto-sync.bat` once on
+each PC. It shows what the first sync will upload, checks GitHub can be reached, and then that folder
+commits, pulls and pushes every 5 minutes and at sign-in, also on battery. Check it with
+`python tools\autosync.py --status`; switch it off with `python tools\autosync.py --uninstall`.

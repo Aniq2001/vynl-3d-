@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import datetime as dt
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -213,6 +214,126 @@ def run(repo) -> SyncResult:
     return res
 
 
-if __name__ == "__main__":
-    target = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(__file__).resolve().parent.parent
+# ---- Set up the sync on a PC (double-click "Set up GitHub auto-sync.bat", once per PC) -------------------------
+
+TASK_NAME = "PostTerra SketchMapper GitHub auto-sync"
+EVERY_MINUTES = 5
+
+
+def pythonw_path() -> str:
+    """The windowless Python for the scheduled task, so no console window ever flashes."""
+    exe = Path(sys.executable)
+    sibling = exe.with_name("pythonw.exe")
+    # A Microsoft Store Python can't be started by its package path: use its WindowsApps alias instead.
+    if sibling.exists() and "pythonsoftwarefoundation" not in str(exe).lower():
+        return str(sibling)
+    return shutil.which("pythonw") or (str(sibling) if sibling.exists() else str(exe))
+
+
+def _ps_quote(text) -> str:
+    return "'" + str(text).replace("'", "''") + "'"
+
+
+def task_script(repo, minutes: int = EVERY_MINUTES, name: str = TASK_NAME, python: str | None = None) -> str:
+    """PowerShell that registers the sync task: every few minutes and at sign-in, also on battery, never two at once."""
+    repo = Path(repo).resolve()
+    py = python or pythonw_path()
+    args = f'"{repo / "tools" / "autosync.py"}" "{repo}"'
+    return "; ".join([
+        f"$a = New-ScheduledTaskAction -Execute {_ps_quote(py)} -Argument {_ps_quote(args)} -WorkingDirectory {_ps_quote(repo)}",
+        f"$t1 = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes {int(minutes)})",
+        "$t2 = New-ScheduledTaskTrigger -AtLogOn -User ([Security.Principal.WindowsIdentity]::GetCurrent().Name)",
+        "$s = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable"
+        " -ExecutionTimeLimit (New-TimeSpan -Minutes 10) -MultipleInstances IgnoreNew",
+        f"Register-ScheduledTask -TaskName {_ps_quote(name)} -Action $a -Trigger $t1,$t2 -Settings $s"
+        f" -Description {_ps_quote('Commits, pulls and pushes ' + str(repo) + ' to GitHub (tools/autosync.py).')}"
+        " -Force | Out-Null",
+    ])
+
+
+def _powershell(script: str):
+    return subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script],
+                          capture_output=True, text=True, creationflags=NO_WINDOW, timeout=120)
+
+
+def preflight(repo) -> tuple[list, list]:
+    """Checks before switching the sync on. Returns (problems, files that the first sync will upload)."""
+    repo = Path(repo).resolve()
+    if not (repo / ".git").exists():
+        return [f"{repo} is not a copy of the GitHub repository (it has no .git folder)."], []
+    problems = []
+    if _git(repo, "remote", "get-url", "origin", check=False).returncode != 0:
+        problems.append("This copy has no GitHub address (no 'origin' remote).")
+    elif _git(repo, "ls-remote", "-q", "origin", "HEAD", check=False, timeout=60).returncode != 0:
+        problems.append("GitHub can't be reached from this PC, or you're not signed in. Push once from VS Code "
+                        "(Source Control panel) or GitHub Desktop and accept the sign-in, then run this again.")
+    if not _git(repo, "config", "user.name", check=False).stdout.strip():
+        problems.append("Git doesn't know your name yet. Run:  git config --global user.name \"Your GitHub name\"")
+    what = _busy(repo)
+    if what:
+        problems.append(f"Finish {what} first (VS Code's Source Control panel shows it).")
+    pending = [line[3:] for line in _git(repo, "status", "--porcelain", "-uall", check=False).stdout.splitlines() if line]
+    return problems, pending
+
+
+def task_status(name: str = TASK_NAME) -> str | None:
+    """The folder the sync task looks after on this PC, or None if it isn't set up."""
+    r = _powershell(f"$t = Get-ScheduledTask -TaskName {_ps_quote(name)} -ErrorAction SilentlyContinue; "
+                    "if ($t) { $t.Actions[0].WorkingDirectory }")
+    folder = r.stdout.strip()
+    return folder or None
+
+
+def install(repo, ask: bool = True, name: str = TASK_NAME, minutes: int = EVERY_MINUTES) -> bool:
+    """Check, show what will be uploaded, register the task, run the first sync. Returns True when it's on."""
+    repo = Path(repo).resolve()
+    print(f"GitHub auto-sync for {repo}\n")
+    problems, pending = preflight(repo)
+    if problems:
+        print("Not switched on yet:\n" + "\n".join(f"  * {p}" for p in problems))
+        return False
+    if pending:
+        print(f"The first sync uploads {len(pending)} changed file(s) from this PC to GitHub, for example:")
+        print("\n".join(f"    {p}" for p in pending[:15]) + ("\n    ..." if len(pending) > 15 else ""))
+        print("Files in .gitignore and files over 50 MB are never uploaded.\n")
+    old = task_status(name)
+    if old and Path(old).resolve() != repo:
+        print(f"This replaces the sync for {old} (one folder per PC).\n")
+    if ask and input(f"Sync this folder with GitHub every {minutes} minutes from now on? [Y/n] ").strip().lower() \
+            not in ("", "y", "yes"):
+        print("Nothing changed.")
+        return False
+    r = _powershell(task_script(repo, minutes, name))
+    if r.returncode != 0:
+        print("Windows refused to add the sync task:\n" + (r.stderr or r.stdout).strip())
+        return False
+    print(f"\nOn: this folder now commits, pulls and pushes every {minutes} minutes and when you sign in.")
+    print("First sync now... " + run(repo).message)
+    print(f"\nIf a sync ever pauses, {NOTE} appears in this folder and says why. Log: .git/autosync.log")
+    return True
+
+
+def uninstall(name: str = TASK_NAME) -> bool:
+    return _powershell(f"Unregister-ScheduledTask -TaskName {_ps_quote(name)} -Confirm:$false").returncode == 0
+
+
+def main(argv: list) -> int:
+    flags = {a for a in argv if a.startswith("--")}
+    rest = [a for a in argv if not a.startswith("--")]
+    target = Path(rest[0]) if rest else Path(__file__).resolve().parent.parent
+    if "--install" in flags:
+        return 0 if install(target, ask="--yes" not in flags) else 1
+    if "--uninstall" in flags:
+        ok = uninstall()
+        print("Auto-sync is off on this PC." if ok else "Auto-sync wasn't set up on this PC.")
+        return 0 if ok else 1
+    if "--status" in flags:
+        folder = task_status()
+        print(f"Auto-sync is on for {folder}" if folder else "Auto-sync is off on this PC.")
+        return 0
     print(run(target).message)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

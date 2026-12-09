@@ -198,8 +198,9 @@ class Solid:
             self._memo = {}
         if key not in self._memo:
             value = make()
-            if isinstance(value, np.ndarray):
-                value.flags.writeable = False
+            for a in (value if isinstance(value, tuple) else (value,)):
+                if isinstance(a, np.ndarray):
+                    a.flags.writeable = False
             self._memo[key] = value
         return self._memo[key]
 
@@ -538,7 +539,11 @@ class Solid:
         return best
 
     def triangles(self) -> tuple:
-        """(vertices, (n, 3) faces, face index of each triangle) for drawing; outward normals."""
+        """(vertices, (n, 3) faces, face index of each triangle) for drawing; outward normals. Worked out once for
+        this solid (a redraw after an edit only re-triangulates the buildings that changed); each call gets copies."""
+        return tuple(a.copy() for a in self._kept("triangles", self._triangulate))
+
+    def _triangulate(self) -> tuple:
         from .outlines import triangulate_polygon
 
         V = [self.vertices]

@@ -65,3 +65,33 @@ def test_the_window_outline_under_the_mouse_is_drawn_in_one_frame():
     gui.MainWindow._show_preview(SimpleNamespace(plotter=plotter), [np.array([[0.0, 0, 0], [1, 0, 0]])],
                                  [(0.5, 0.0, 0.0)], ["1.00 m"])
     assert asked == [False, False] and len(frames) == 1  # one frame, not one per piece drawn
+
+
+def test_a_rebuild_only_triangulates_the_building_that_changed(monkeypatch):
+    from postterra_sketchmapper import outlines
+
+    prj = Project()
+    prj.new_scene()
+    ids = [prj.add_building(box(40.0 * i, 0, 40.0 * i + 30, 10), 9.0).id for i in range(3)]
+    for i, bid in enumerate(ids):  # each becomes a shaped building with windows in it
+        ds.place_in_wall(prj, "window_round", bid, (40.0 * i + 6, 0.0, 4.5), (0.0, -1.0, 0.0), {"width": 1.2})
+    prj._rebuild()
+    b = prj.building(ids[0])
+    b.solid = b.solid.transformed(np.array([[1, 0, 0, 0.5], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1.0]]))
+    calls = []
+    real = outlines.triangulate_polygon
+    monkeypatch.setattr(outlines, "triangulate_polygon", lambda poly: calls.append(1) or real(poly))
+    mesh = prj._rebuild()
+    assert 0 < len(calls) <= len(b.solid.faces)  # the other two buildings' triangles are kept
+    assert set(np.unique(mesh.building_ids)) == set(ids)
+
+
+def test_kept_triangles_cannot_be_spoiled():
+    prj, bid = _windowed()
+    s = prj.building(bid).solid
+    v, f, owner = s.triangles()
+    want = [a.copy() for a in (v, f, owner)]
+    v[:] = 0.0
+    f[:] = 0
+    owner[:] = 0
+    assert all(np.array_equal(a, b) for a, b in zip(s.triangles(), want))

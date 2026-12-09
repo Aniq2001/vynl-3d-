@@ -27,5 +27,5 @@ def test_picker_has_a_festive_section(qapp):
     heads = [l.text() for l in m.findChildren(QtWidgets.QLabel) if l.text().endswith("themes")]
     assert heads == ["Preset themes", "Festive themes"]
     names = [b.objectName() for b in m.findChildren(QtWidgets.QToolButton) if b.objectName().startswith("swatch:")]
-    assert names[-5:] == ["swatch:Chinese New Year", "swatch:Hari Raya", "swatch:Gawai", "swatch:Halloween",
-                          "swatch:Christmas"]
+    assert names[-6:] == ["swatch:Chinese New Year", "swatch:Hari Raya", "swatch:Gawai", "swatch:Halloween",
+                          "swatch:Christmas", "swatch:Sakura"]

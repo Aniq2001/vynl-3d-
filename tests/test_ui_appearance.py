@@ -159,7 +159,7 @@ FESTIVE = {  # id: name, base, accent, highlight, panel, backdrop, decor, outfit
 
 
 def test_festive_presets():
-    assert ap.FESTIVE_ORDER == ("cny", "raya", "gawai", "halloween", "christmas")
+    assert ap.FESTIVE_ORDER == ("cny", "raya", "gawai", "halloween", "christmas", "sakura")
     assert ap.PRESET_ORDER == ap.EVERYDAY_ORDER + ap.FESTIVE_ORDER and "christmas" not in ap.EVERYDAY_ORDER
     for pid, (name, base, accent, hi, panel, back, decor, outfit, dragon) in FESTIVE.items():
         t = ap.preset(pid)
@@ -189,3 +189,19 @@ def test_odd_festive_values_fall_back():
     data = ap.to_json(ap.preset("cny")) | {"decor": "easter", "outfit": 7, "dragon": "yes"}
     got = ap.from_json(data)
     assert (got.decor, got.outfit, got.dragon) == ("", "", False)
+
+
+def test_sakura_preset():
+    t = ap.preset("sakura")
+    assert ap.FESTIVE_ORDER[-1] == "sakura" and t.name == "Sakura" and t.base == "light" and t.builtin
+    assert t.petals and not t.snow and (t.decor, t.outfit, t.dragon) == ("sakura", "", False)
+    assert ap.readable(t) and len(t.blobs) == 4
+    assert not any(ap.preset(pid).petals for pid in ap.PRESET_ORDER if pid != "sakura")
+
+
+def test_petals_round_trip_in_theme_files():
+    t = replace(ap.preset("ocean"), name="Mine", builtin=False, petals=True, decor="sakura")
+    assert ap.from_json(ap.to_json(t)) == t
+    old = ap.to_json(ap.preset("ocean"))
+    old.pop("petals")
+    assert ap.from_json(old).petals is False  # a theme file from before the petals: none fall

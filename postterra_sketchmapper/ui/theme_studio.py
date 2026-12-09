@@ -40,6 +40,7 @@ SPACINGS = (("compact", "Compact"), ("normal", "Normal"), ("roomy", "Roomy"))
 ICON_SIZES = (("small", "Small"), ("normal", "Normal"), ("large", "Large"))
 EXTRAS = (  # field, label, tooltip
     ("snow", "Falling snow", "Snow on the bars, rails, panel cards, command bar and dialogs; never on the 3D view"),
+    ("petals", "Falling petals", "Pink cherry-blossom petals drift down where the snow falls; never on the 3D view"),
     ("lights", "Twinkling lights along the top bar", "A string of small coloured bulbs under the top bar"),
     ("snow_caps", "Snow caps", "A soft rim of snow on the top edges of the cards, the top bar and the command bar"),
     ("star", "A star before the app name", "A small star in the highlight colour"),
@@ -51,6 +52,7 @@ DECOR_CHOICES = (  # data, text
     ("gawai", "Gawai: beadwork, rice, tajau"),
     ("halloween", "Halloween: bats, jack-o'-lanterns"),
     ("christmas", "Christmas: tree and gifts"),
+    ("sakura", "Sakura: blossom branches and a cherry tree"),
 )
 OUTFIT_CHOICES = (("", "His PostTerra polo"), ("cny", "Chinese New Year"), ("raya", "Hari Raya"), ("gawai", "Gawai"),
                   ("halloween", "Halloween"), ("christmas", "Christmas"))

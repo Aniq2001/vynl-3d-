@@ -176,5 +176,18 @@ def test_studio_lists_festive_themes_in_their_own_section(qapp):
     s, _a, _l = _studio("light")
     texts = [s.list.item(i).text() for i in range(s.list.count())]
     f = texts.index("Festive themes")
-    assert texts[f + 1:f + 6] == ["Chinese New Year", "Hari Raya", "Gawai", "Halloween", "Christmas"]
+    assert texts[f + 1:f + 7] == ["Chinese New Year", "Hari Raya", "Gawai", "Halloween", "Christmas", "Sakura"]
     assert texts.index("Preset themes") < f < texts.index("My themes")
+
+
+def test_falling_petals_is_an_extra_and_sakura_a_decoration(qapp):
+    s, applied, _ = _studio("light")
+    petals = s.findChild(QtWidgets.QCheckBox, "field_petals")
+    decor = s.findChild(QtWidgets.QComboBox, "field_decor")
+    assert petals is not None and decor.findData("sakura") >= 0
+    petals.setChecked(True)
+    decor.setCurrentIndex(decor.findData("sakura"))
+    t = applied[-1]
+    assert t.petals and t.decor == "sakura" and not t.builtin
+    s._switch(ap.preset("sakura"))
+    assert petals.isChecked() and decor.currentData() == "sakura"

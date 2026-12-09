@@ -24,9 +24,10 @@ FILE_SUFFIX = ".pttheme"
 MARKER = "postterra_theme"  # every theme file carries {"postterra_theme": 1}
 GLASS_STYLES = ("liquid", "frosted", "solid")
 EVERYDAY_ORDER = ("light", "dark", "ocean", "forest", "sunset", "lavender", "graphite")
-FESTIVE_ORDER = ("cny", "raya", "gawai", "halloween", "christmas")
+FESTIVE_ORDER = ("cny", "raya", "gawai", "halloween", "christmas", "sakura")  # Sakura: no festival, never by date
 PRESET_ORDER = EVERYDAY_ORDER + FESTIVE_ORDER
-DECORS = ("", "cny", "raya", "gawai", "halloween", "christmas")  # decorations (and Khubaib's outfits): "" for none
+DECORS = ("", "cny", "raya", "gawai", "halloween", "christmas", "sakura")  # decorations (and Khubaib's outfits): "" for
+# none; Khubaib has no Sakura outfit (khubaib.OUTFITS): he wears his polo
 
 
 class ThemeFileError(ValueError):
@@ -87,6 +88,9 @@ _PRESETS = {
     "halloween": Theme(name="Halloween", base="dark", accent="#e8731a", highlight="#8a5cc9", text="#f1e9f5",
                        muted="#a99bb3", panel="#1c1620", backdrop="#0f0b12",
                        blobs=("#a14a10", "#4b2a6e", "#6e1420", "#3a4a22"), decor="halloween", outfit="halloween"),
+    "sakura": Theme(name="Sakura", base="light", accent="#c94f7c", highlight="#f29bb8", text="#3b2530",
+                    muted="#7c6070", panel="#fff7fa", backdrop="#fce8ef",
+                    blobs=("#f7b6c8", "#fde4ec", "#f4a6bd", "#e6d3f2"), petals=True, decor="sakura"),
     "ocean": Theme(name="Ocean", base="light", accent="#0e7c86", highlight="#2bb3c0", text="#12323a", muted="#557078",
                    panel="#f3fafb", backdrop="#e2f1f4", blobs=("#7fd3e0", "#8fb8ff", "#a8f0d8", "#c9e7ff")),
     "forest": Theme(name="Forest", base="dark", accent="#4a8a3a", highlight="#c9a227", text="#e6eadf", muted="#97a38c",

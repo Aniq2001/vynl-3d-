@@ -110,6 +110,9 @@ class Host(CutTools, QtWidgets.QWidget):
     def _live_actor(self, o, name):
         self.plotter.actors[name] = o
 
+    def render_outlines(self):
+        self.outline_calls = getattr(self, "outline_calls", 0) + 1
+
 
 def dispose(w):
     """Destroy stand-in window *w* now (deleteLater waits for an event loop the tests never run)."""
@@ -332,7 +335,7 @@ def test_click_without_moving_keeps_the_shape_as_a_face(host):
     close_a_circle(host)
     assert host._cut_click(600, 300)
     s = host.project.building(1).solid
-    assert len(s.faces) == 7 and not s.zones
+    assert len(s.faces) == 7 and [z.depth for z in s.zones] == [0.0]
 
 
 def test_esc_during_the_push_changes_nothing_and_adds_no_undo_step(host):
@@ -410,3 +413,82 @@ def test_a_click_on_an_edge_picks_the_face_turned_to_the_eye(hit, eye, want):
     prj.add_building(box(0, 0, 12, 8), 9.0, base_z=0.0)
     fd = PickHost(prj, hit, eye)._face_under(0, 0)
     assert fd is not None and np.allclose(fd["normal"], want)
+
+
+def test_undo_while_pushing_cancels_only_the_cut_under_way(host):
+    close_a_circle(host)
+    push_to(host, -0.3)
+    assert host._cut_click(900, 500)  # cut 1
+    prj = host.project
+    steps, redo = len(prj._undo), list(prj._redo)
+    close_a_circle(host, centre=(800, 400), r_px=50)
+    push_to(host, -0.2)
+    assert host._cut_interrupted()
+    assert host._cut is None and not any(n.startswith("cut_preview_") for n in host.plotter.actors)
+    assert len(zones(host)) == 1 and len(prj._undo) == steps and prj._redo == redo
+    assert not host._cut_interrupted()  # nothing under way now
+
+
+def test_the_windows_undo_and_redo_cancel_a_cut_under_way_first(host):
+    from postterra_sketchmapper import gui
+
+    host._drag = None
+    close_a_circle(host)
+    push_to(host, -0.2)
+
+    def undo():
+        raise AssertionError("Undo ran while a Cut was under way")
+
+    gui.MainWindow._undo_redo(host, undo, "Undone", "Nothing to undo")
+    assert host._cut is None and host.project.building(1).solid is None
+
+
+def test_a_redraw_of_the_model_while_pushing_keeps_the_building_hidden(host):
+    import pyvista as pv
+
+    from postterra_sketchmapper.gui import poly_mesh
+
+    def render_model():  # as gui.render_model: new actors, the building drawn whole
+        host.model_objs = host.project._building_mesh_objects()
+        host.model_actors = [pv.Actor(mapper=pv.DataSetMapper(poly_mesh(o.vertices, o.faces, None)))
+                             for o in host.model_objs]
+
+    def drawn():
+        return sum(a.GetMapper().GetInput().GetNumberOfCells() for a in host.model_actors)
+
+    render_model()
+    assert drawn() > 0
+    close_a_circle(host)
+    push_to(host, -0.3)
+    assert drawn() == 0  # the live mesh stands in for it
+    render_model()  # a face style change, Undo of something else, the level of detail put back ...
+    push_to(host, -0.35)
+    assert drawn() == 0, "the building is drawn whole again under the live push"
+    host.escape_pressed()
+    assert host._cut is None
+
+
+def test_push_pull_drag_draws_the_lines_of_the_live_shape(qapp):
+    from postterra_sketchmapper import gui
+
+    prj = Project()
+    prj.add_building(box(0, 0, 12, 8), 9.0, base_z=0.0)
+    prj.push_pull_face(1, (6.0, 0.0, 4.0), SOUTH, 0.0)
+    h = FaceHost(prj)
+    d = h._begin_face_drag({"pos": np.array([6.0, 0.0, 4.0]), "normal": SOUTH}, prj.building(1))
+    prj.checkpoint()
+    d["base"] = prj.building_pose(d["ids"])
+    h._face_drag_update(d, np.array([6.0, -0.5, 20.0]), np.array([0.0, 0.0, -1.0]), lambda v: v)
+    lines = gui.MainWindow._outline_polylines(h, [prj.building(1)])  # the edges and the selection highlight
+    assert any(np.allclose(pl[:, 1], -0.5, atol=0.02) for pl in lines), "the lines stay where the face was"
+    assert getattr(h, "outline_calls", 0) == 1
+    h._face_drag_commit(d)
+    assert h._live_solid(prj.building(1)) is prj.building(1).solid
+    dispose(h)
+
+
+def test_the_push_draws_the_shape_at_the_back_too(host):
+    close_a_circle(host)
+    push_to(host, -0.3)
+    lines, _labels = host.plotter.actors["preview"]
+    assert any(np.allclose(np.asarray(pl)[:, 1], 0.3, atol=0.05) for pl in lines), "no ring at the back"

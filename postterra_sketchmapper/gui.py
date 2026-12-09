@@ -2527,8 +2527,9 @@ class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, 
         soft = float(getattr(self, "soften_angle", 20.0))
         polys = []
         for b in buildings:
-            if getattr(b, "solid", None) is not None:  # faces: its folds and drawn lines (ui/facetools.py)
-                polys += self._solid_outline(b.solid, soft)
+            solid = self._live_solid(b)  # while a Push/Pull drag draws it live: that shape (ui/cuttools.py)
+            if solid is not None:  # faces: its folds and drawn lines (ui/facetools.py)
+                polys += self._solid_outline(solid, soft)
                 continue
             key = (b.polygon.wkb, b.base_z, b.roof_z, soft)
             lines = cache.get(key)
@@ -5028,6 +5029,9 @@ class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, 
     def _undo_redo(self, fn, done, nothing):
         if self._drag is not None:
             return
+        if self._cut_interrupted():  # Ctrl+Z while a Cut is under way cancels that shape only (ui/cuttools.py)
+            self.statusBar().showMessage("The Cut under way was cancelled; nothing was undone")
+            return
         row = self.placed_list.currentRow()
         if not fn():
             self.statusBar().showMessage(nothing)
@@ -5190,6 +5194,7 @@ class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, 
 
     def _project_opened(self, prj, path=None):
         self.cancel_command(quiet=True)
+        self._cut_interrupted()  # a shape under way belongs to the old project's building
         self.project = prj
         self.selected_models, self.hidden_models = set(), set()
         self.edit_path, self._placing = [], None

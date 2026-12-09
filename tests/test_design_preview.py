@@ -212,7 +212,7 @@ def test_the_step_height_row(qapp):
     panel.pick("stairs_straight")  # kept for the design
     assert panel.step_box.value() == 120 and panel.values_for("stairs_straight")["steps"] == 20
     for d in ds.DESIGNS:
-        if d.key in ds.LINKED and {"riser", "steps"} <= {p.key for p in d.params}:
+        if d.key in ds.LINKED and {"riser", "steps"} <= {p.key for p in d.params} and d.key != "stairs_straight":
             panel.pick(d.key)
             assert panel.step_box is not None and panel.step_box.value() == 100, d.key
     panel.deleteLater()

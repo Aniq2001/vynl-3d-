@@ -155,19 +155,29 @@ def set_rail_labels(on: bool) -> None:
 RAIL_PLACES = ("left", "top", "right", "bottom")
 
 
-def rail_place() -> str | None:
-    """The edge the user put the tool bar on (None: never moved, so it sits where the layout puts it)."""
-    value = str(settings().value("layout/rail_place", ""))
+def bar_place(which: str) -> str | None:
+    """The edge the user put a movable bar on: *which* is "rail" (the tool bar) or "tray" (the panel icons). None:
+    never moved, so it sits where the layout puts it."""
+    value = str(settings().value(f"layout/{which}_place", ""))
     return value if value in RAIL_PLACES else None
 
 
-def set_rail_place(place: str) -> None:
-    """Keep the tool bar's edge for the next start (anything but the four edges is ignored)."""
-    if place not in RAIL_PLACES:
+def set_bar_place(which: str, place: str) -> None:
+    """Keep a movable bar's edge for the next start (anything but the four edges is ignored)."""
+    if place not in RAIL_PLACES or which not in ("rail", "tray"):
         return
     s = settings()
-    s.setValue("layout/rail_place", place)
+    s.setValue(f"layout/{which}_place", place)
     s.sync()
+
+
+def rail_place() -> str | None:
+    """The edge the user put the tool bar on (None: never moved)."""
+    return bar_place("rail")
+
+
+def set_rail_place(place: str) -> None:
+    set_bar_place("rail", place)
 
 
 def set_sketchup_sdk(folder: str) -> None:

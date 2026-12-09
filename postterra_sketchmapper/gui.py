@@ -572,10 +572,11 @@ class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, 
         self._init_find_box()  # the top bar's "Find a tool…" (ui/toolfinder.py): needs the menu, rail and tray
         # mirrored, card spacing, icon size (Theme studio › Layout): before the panels are folded as they were left,
         # since the saved open / folded state is per side of the mirrored window
-        rail_place = store.rail_place()  # read first: mirroring may move the tool bar
+        kept_places = {k: store.bar_place(k) for k in ("rail", "tray")}  # read first: mirroring may move the bars
         self.apply_ui_layout(store.ui_layout())
-        if rail_place is not None:
-            self.place_rail(rail_place)  # the edge the user dragged the tool bar to last time
+        for which, place in kept_places.items():
+            if place is not None:
+                self._place_bar(which, place)  # the edge the user dragged the tool bar / panel icons to last time
         self._init_panel_layout()
         self.apply_ui_theme(self._start_theme, by_calendar=self._calendar_pid is not None)
         # a window left open over the change of month follows the calendar (the festive themes)
@@ -984,7 +985,8 @@ class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, 
             self._renderer_colours(v.renderer)
         pal = th.palette(name)
         self.rail.retint(pal["text"], pal["accent_text"])
-        self.rail_bar.retint_grip(pal["muted"])
+        for bar in self._bars().values():
+            bar.retint_grip(pal["muted"])
         if hasattr(self, "tray_rail"):
             self.retint_tray()
         self.top_bar.retint(name)
@@ -1087,14 +1089,16 @@ class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, 
         icons = layout.get("icons", now["icons"])
         if mirror != getattr(self, "_mirrored", False):
             self._mirrored = mirror
-            tray = Qt.LeftToolBarArea if mirror else Qt.RightToolBarArea
-            self.removeToolBar(self.tray_bar)
-            self.addToolBar(tray, self.tray_bar)
-            self.tray_bar.show()
-            side = self.toolBarArea(self.rail_bar)
-            if side in (Qt.LeftToolBarArea, Qt.RightToolBarArea):
-                # kept only if the user placed it before: mirroring alone doesn't pin it for the next start
-                self.place_rail("left" if side == Qt.RightToolBarArea else "right", keep=store.rail_place() is not None)
+            # a bar on the left or right edge changes side; one on the top or bottom stays
+            flip = {"left": "right", "right": "left"}
+            was = {k: self.bar_place(k) for k in self._bars()}
+            now_at = {k: flip.get(p, p) for k, p in was.items()}
+            self._lay_bars(now_at)
+            for k, p in now_at.items():
+                if p != was[k] and store.bar_place(k) is not None:  # mirroring alone doesn't pin an edge
+                    store.set_bar_place(k, p)
+            self._queue_place_panels()
+            festive.relayout(self)
             for dock in (self.scene_dock, self.dock):
                 dock.set_side("left" if dock.side == "right" else "right")
             self.tray_dock.set_side("left" if mirror else "right")
@@ -1126,54 +1130,86 @@ class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, 
         box.setFocus(Qt.ShortcutFocusReason)
         box.selectAll()
 
+    # the order of the movable bars on each edge: on the top and bottom the tools come first and the panel icons
+    # straight after them in the same row; on a side the panel icons stand at the window's edge, the tools inside
+    BAR_ORDER = {"top": ("rail", "tray"), "bottom": ("rail", "tray"), "left": ("tray", "rail"), "right": ("tray", "rail")}
+
+    def _bars(self) -> dict:
+        """The movable bars: "rail" the tool bar, "tray" the panel icons (once they are built)."""
+        bars = {"rail": self.rail_bar}
+        if getattr(self, "tray_bar", None) is not None:
+            bars["tray"] = self.tray_bar
+        return bars
+
+    def bar_place(self, which: str) -> str | None:
+        """The edge a movable bar is on (a floating bar: the edge it last sat on)."""
+        bar = self._bars().get(which)
+        if bar is None:
+            return None
+        return next((k for k, a in RAIL_AREAS.items() if a == self.toolBarArea(bar)), None)
+
     def place_rail(self, place: str, keep: bool = True) -> None:
-        """Put the tool bar on the left, top, right or bottom edge (View › Tool bar, or its right-click menu). On the
-        top and bottom it lies in a row; on the top it has its own row under the top bar, never squeezed beside it.
+        """Put the tool bar on the left, top, right or bottom edge (View › Tool bar, or its right-click menu).
         *keep*: remember the edge for the next start."""
-        area = RAIL_AREAS.get(place)
-        if area is None:
+        self._place_bar("rail", place, keep)
+
+    def place_tray(self, place: str, keep: bool = True) -> None:
+        """Put the panel icons on the left, top, right or bottom edge (View › Panel icons, or their right-click menu);
+        the panels themselves still open where they did."""
+        self._place_bar("tray", place, keep)
+
+    def _place_bar(self, which: str, place: str, keep: bool = True) -> None:
+        if place not in RAIL_AREAS or which not in self._bars():
             return
-        bar = self.rail_bar
-        self.removeToolBar(bar)
-        if place == "top":
-            self.addToolBarBreak(Qt.TopToolBarArea)  # a row of its own after the top bar's
-        elif self._tray_on(area):
-            self.addToolBarBreak(area)  # a column of its own beside the panel icons, not squeezed under them
-        self.addToolBar(area, bar)
-        self.rail.set_orientation(Qt.Horizontal if place in ("top", "bottom") else Qt.Vertical)
-        bar.set_place(place)
-        bar.show()
+        places = {k: self.bar_place(k) for k in self._bars()}
+        places[which] = place
+        self._lay_bars(places)
         if keep:
-            store.set_rail_place(place)
+            store.set_bar_place(which, place)
         self._queue_place_panels()
         festive.relayout(self)
 
-    def _tray_on(self, area) -> bool:
-        """The panel icons (tray bar) stand on this edge."""
-        tray = getattr(self, "tray_bar", None)
-        return tray is not None and area in (Qt.LeftToolBarArea, Qt.RightToolBarArea) and self.toolBarArea(tray) == area
+    def _lay_bars(self, places: dict) -> None:
+        """Put the movable bars on their edges, always the same way (BAR_ORDER): on the top they share one row under
+        the top bar, never squeezed beside it; on the bottom one row; on a side each stands in a column of its own.
+        A bar lies down on the top and bottom and stands up on the sides. A hidden bar (Present) stays hidden."""
+        bars = self._bars()
+        hidden = {k: b.isHidden() for k, b in bars.items()}
+        self._laying_bars = True  # the bars' own moved signals, queued meanwhile, must not lay them out again
+        for bar in bars.values():
+            self.removeToolBar(bar)
+        for edge, order in self.BAR_ORDER.items():
+            area = RAIL_AREAS[edge]
+            for i, k in enumerate(k for k in order if k in bars and places.get(k) == edge):
+                if edge == "top" and i == 0:
+                    self.addToolBarBreak(area)  # a row of its own after the top bar's
+                elif edge in ("left", "right") and i:
+                    self.addToolBarBreak(area)  # a column each
+                bar = bars[k]
+                self.addToolBar(area, bar)
+                bar.rail.set_orientation(Qt.Horizontal if edge in ("top", "bottom") else Qt.Vertical)
+                bar.set_place(edge)
+                bar.setHidden(hidden[k])
+        QtCore.QTimer.singleShot(0, self, self._bars_laid)
+
+    def _bars_laid(self) -> None:
+        self._laying_bars = False
+
+    def _bar_moved(self, which: str) -> None:
+        """After a bar was dragged and dropped on an edge (nothing while it floats): lay the bars out on that edge
+        the usual way, lying down or standing up, and keep the edge for the next start."""
+        bar = self._bars().get(which)
+        if bar is None or getattr(self, "_laying_bars", False) or bar.isFloating() or not bar.isVisible():
+            return
+        place = self.bar_place(which)
+        if place is not None:
+            self._place_bar(which, place)
 
     def _rail_moved(self) -> None:
-        """After the tool bar was dragged: keep the edge it was dropped on (nothing while it floats), lie down or
-        stand up with it, and give it its own row when it was dropped beside or above the top bar."""
-        bar = self.rail_bar
-        if bar.isFloating() or not bar.isVisible():
-            return
-        place = next((k for k, a in RAIL_AREAS.items() if a == self.toolBarArea(bar)), None)
-        if place is None:
-            return
-        if place == "top" and (not self.toolBarBreak(bar) or bar.y() < self.top_bar_holder.y()):
-            self.place_rail("top")
-            return
-        tray = getattr(self, "tray_bar", None)
-        if self._tray_on(self.toolBarArea(bar)) and not self.toolBarBreak(bar) and not self.toolBarBreak(tray):
-            self.place_rail(place)  # dropped into the panel icons' column: a column of its own
-            return
-        self.rail.set_orientation(bar.orientation())
-        bar.set_place(place)
-        store.set_rail_place(place)
-        self._queue_place_panels()
-        festive.relayout(self)
+        self._bar_moved("rail")
+
+    def _tray_moved(self) -> None:
+        self._bar_moved("tray")
 
     def open_theme_studio(self):
         """The Theme studio: make and keep own themes (one window; shown again if it is open)."""
@@ -1984,6 +2020,10 @@ class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, 
         for _text, key in RailBar.PLACES:
             act = bar_menu.addAction(f"Tool bar on the {key}", lambda k=key: self.place_rail(k))
             act.setToolTip(f"Put the drawing tools on the {key} edge of the window")
+        tray_menu = m.addMenu("Panel icons")  # or drag their grip; right-click them for the same four edges
+        for _text, key in RailBar.PLACES:
+            act = tray_menu.addAction(f"Panel icons on the {key}", lambda k=key: self.place_tray(k))
+            act.setToolTip(f"Put the panel icons (Scene, Entity info, Designs…) on the {key} edge of the window")
         panels = m.addMenu("Panels")
         self.scene_side_actions, self.workflow_side_actions = {}, {}
         for dock, title, acts in ((self.scene_dock, "Scene tree", self.scene_side_actions),

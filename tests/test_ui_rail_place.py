@@ -1,7 +1,7 @@
 """The tool bar in the real window: dragged or sent to any edge (lying in a row on the top or bottom, on its own row
 under the top bar), kept for the next start, mirrored with the layout; and the "Find a tool" box on the top bar."""
 import pytest
-from PySide6 import QtCore, QtWidgets
+from PySide6 import QtCore, QtGui, QtWidgets
 from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
 
@@ -302,5 +302,7 @@ def test_panel_icons_dropped_on_top_lie_down_in_the_tools_row(win):
 
 
 def test_the_panel_icons_grip_follows_the_theme(win):
-    win.apply_ui_theme("dark")
-    assert win.tray_bar._grip == win.rail_bar._grip
+    from postterra_sketchmapper.ui import appearance as ap
+
+    win.apply_ui_theme(ap.preset("dark"))
+    assert win.tray_bar._grip == win.rail_bar._grip and win.tray_bar._grip != QtGui.QColor("#8a8a8a")

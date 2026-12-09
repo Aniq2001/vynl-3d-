@@ -371,6 +371,26 @@ class ThemeStudio(QtWidgets.QDialog):
         hint.setProperty("muted", True)
         hint.setWordWrap(True)
         form.addRow(hint)
+        # the pet belongs to the app, like the layout: it stays when the theme changes and is not in theme files
+        from .pet import KINDS
+
+        pet = QtWidgets.QCheckBox("A pet in the status row")
+        pet.setObjectName("layout_pet")
+        pet.setToolTip("A small cat, dog or penguin idling at the bottom of the window. Click it to play")
+        kind = QtWidgets.QComboBox()
+        kind.setObjectName("layout_pet_kind")
+        for key, text in KINDS:
+            kind.addItem(text, key)
+        kind.setEnabled(False)
+        pet.toggled.connect(kind.setEnabled)
+        pet.toggled.connect(lambda on: self._set_layout({"pet": bool(on)}))
+        kind.currentIndexChanged.connect(lambda i, w=kind: self._set_layout({"pet_kind": w.itemData(i)}))
+        form.addRow(pet)
+        form.addRow("Pet", kind)
+        note = QtWidgets.QLabel("The pet belongs to the app, not to a theme: it stays when the theme changes.")
+        note.setProperty("muted", True)
+        note.setWordWrap(True)
+        form.addRow(note)
         return page
 
     def _community_page(self) -> QtWidgets.QWidget:
@@ -600,15 +620,16 @@ class ThemeStudio(QtWidgets.QDialog):
 
     def _sync_layout(self, layout: dict) -> None:
         for name, w in ((n, self.findChild(QtWidgets.QWidget, f"layout_{n}"))
-                        for n in ("mirror", "spacing", "icons", "tool_names")):
+                        for n in ("mirror", "spacing", "icons", "tool_names", "pet", "pet_kind")):
             w.blockSignals(True)
             try:
                 if isinstance(w, QtWidgets.QCheckBox):
                     w.setChecked(bool(layout.get(name, False)))
                 else:
-                    w.setCurrentIndex(max(0, w.findData(layout.get(name, "normal"))))
+                    w.setCurrentIndex(max(0, w.findData(layout.get(name, "cat" if name == "pet_kind" else "normal"))))
             finally:
                 w.blockSignals(False)
+        self.findChild(QtWidgets.QComboBox, "layout_pet_kind").setEnabled(bool(layout.get("pet", False)))
 
     # ------------------------------------------------------------------ changes
     def set_value(self, field: str, value) -> None:

@@ -98,7 +98,7 @@ _petal_path: QtGui.QPainterPath | None = None
 
 def petals(width: int, height: int, t: float, density: float = 1.0) -> list[tuple]:
     """The cherry-blossom petals over a *width* x *height* window at time *t* (seconds): (x, y, size, angle in
-    degrees, flutter 0.35..1 (how much of its width faces you), tone index) each. The same arguments always give the
+    degrees, flutter 0.45..1 (how much of its width faces you), tone index) each. The same arguments always give the
     same list; each drifts down slower than snow, sways wider and turns as it falls."""
     key = (int(width), int(height), round(t, 4), density)
     got = _petal_cache.get(key)
@@ -111,7 +111,7 @@ def petals(width: int, height: int, t: float, density: float = 1.0) -> list[tupl
     for _ in range(n):
         x0, y0 = rng.random() * width, rng.random() * span
         speed = 14.0 + rng.random() * 14.0
-        size = 5.0 + rng.random() * 4.0
+        size = 7.0 + rng.random() * 4.5
         amp = 10.0 + rng.random() * 16.0
         period = 3.0 + rng.random() * 3.0
         phase = rng.random() * math.tau
@@ -120,7 +120,7 @@ def petals(width: int, height: int, t: float, density: float = 1.0) -> list[tupl
         tone = rng.randrange(len(PETAL_TONES))
         x = (x0 + amp * math.sin(math.tau * t / period + phase)) % max(1, width)
         y = (y0 + speed * t) % span - 7.0
-        flutter = 0.35 + 0.65 * abs(math.cos(math.tau * t / (period * 0.7) + phase))
+        flutter = 0.45 + 0.55 * abs(math.cos(math.tau * t / (period * 0.7) + phase))
         out.append((x, y, size, (angle0 + spin * t) % 360.0, flutter, tone))
     if len(_petal_cache) > 8:
         _petal_cache.clear()

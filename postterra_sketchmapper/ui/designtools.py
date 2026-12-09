@@ -7,6 +7,10 @@ Ctrl+click keeps the tool for another; Esc cancels. Every placement is one undo 
 textures (timber, glass, metal ...) unless the panel's Real textures is off. A community design preset (the
 "preset" mode of ui/communitytools.py) is placed the same way, with its own sizes, look and paint.
 
+The panel's Scale makes the whole design bigger or smaller on top of its sizes (designs.scaled: a model's copy is
+scaled, a door's, window's or ready building's sizes are multiplied); the ghost and the placed design follow it. A
+small preview card beside the panel shows the design in 3D as it will go in (ui/design_preview.py).
+
 The Paint Bucket paints the clicked part of a model (a door's leaf, its frame, a window's glass, a balcony's slab)
 with the material's real picture; Shift+click paints that part on every copy of the same design
 (_paint_part_click; design_materials.py)."""
@@ -64,6 +68,7 @@ class DesignTools:
         self.set_mode("design")
         self._design_key = key
         self._design_hint()
+        self.open_design_preview()  # beside the Designs panel when it is the one open
         return True
 
     def _design(self):
@@ -146,10 +151,124 @@ class DesignTools:
             text = f"Click a building to cover its walls with {name.lower()}"
         self._hint(text + " · Ctrl+click places more · Esc cancels")
 
+    # ------------------------------------------------------------------ the preview card beside the panel
+    def _design_preview_card(self):
+        """The preview card (ui/design_preview.py): made the first time a design is picked, then kept."""
+        card = getattr(self, "_design_preview", None)
+        if card is None:
+            from .design_preview import DesignPreview
+
+            card = self._design_preview = DesignPreview(self.plotter.interactor.parentWidget())
+            card.closed.connect(self.close_design_preview)
+            glass = getattr(self, "glass", None)
+            if glass is not None:  # liquid glass, as the side cards
+                glass.attach(card, card.RADIUS, blur_radius=26, style="liquid")
+            dock = getattr(self, "tray_dock", None)
+            if dock is not None:
+                dock.placed.connect(self._place_design_preview)
+                dock.visibilityChanged.connect(self._design_preview_panel_shown)
+            act = getattr(self, "tray_actions", {}).get("designs")
+            if act is not None:
+                act.toggled.connect(self._design_preview_panel_shown)
+            panel = getattr(self, "designs_panel", None)
+            if panel is not None:
+                panel.selected.connect(self._design_preview_follow)
+                panel.community_opened.connect(self._design_preview_follow)
+        return card
+
+    def open_design_preview(self):
+        """A design was picked: the preview card shows it beside the Designs panel."""
+        if getattr(self, "designs_panel", None) is None:
+            return
+        self._design_preview_wanted = True
+        self._design_preview_card()
+        self._design_preview_follow()
+
+    def close_design_preview(self):
+        """The card's × (or the Designs panel closed): shut until a design is picked again."""
+        self._design_preview_wanted = False
+        card = getattr(self, "_design_preview", None)
+        if card is not None and not card.isHidden():
+            card.hide()
+
+    def _design_preview_panel_shown(self, *_):
+        """The Designs panel or the tray card was shown or closed: closing them closes the preview too; Present
+        only hides it for a while."""
+        if not self.is_presenting:
+            act = self.tray_actions.get("designs")
+            if (act is not None and not act.isChecked()) or not self.tray_dock.isVisibleTo(self):
+                self._design_preview_wanted = False
+        self._design_preview_follow()
+
+    def _design_preview_rect(self):
+        """Where the card goes: beside the tray card, at its top, on the 3D view's side of it; None when the view
+        has no room for it between the cards."""
+        from . import floatpanel as fp
+        from .design_preview import CARD_H, CARD_W
+
+        dock = self.tray_dock
+        g = dock.geometry()
+        view = self.plotter.interactor.geometry()
+        other = [d.geometry() for d in self._panel_docks() if d.side != dock.side and d.isVisibleTo(self)]
+        h = min(CARD_H, max(180, g.height()))
+        if dock.side == "right":
+            limit = max([view.left()] + [o.right() + 1 for o in other]) + fp.MARGIN
+            right = g.left() - fp.GAP
+            w = min(CARD_W, right - limit)
+            x = right - w
+        else:
+            limit = min([view.right() + 1] + [o.left() for o in other]) - fp.MARGIN
+            x = g.right() + 1 + fp.GAP
+            w = min(CARD_W, limit - x)
+        if w < 200:
+            return None
+        from PySide6.QtCore import QRect
+
+        return QRect(x, g.top(), w, h)
+
+    def _design_preview_shows(self) -> bool:
+        from .designs_panel import COMMUNITY
+
+        panel = getattr(self, "designs_panel", None)
+        dock = getattr(self, "tray_dock", None)
+        return bool(getattr(self, "_design_preview_wanted", False) and panel is not None and panel.key in ds.BY_KEY
+                    and panel.kind != COMMUNITY and not self.is_presenting and dock is not None
+                    and dock.isVisibleTo(self) and self.current_panel() == "designs")
+
     def _design_preview_follow(self, *_):
-        """The preview card beside the Designs panel follows the design on show (ui/design_preview.py). Not wired up
-        yet: nothing to do."""
-        return None
+        """The card follows the design on show in the panel, its sizes, Scale and look; or it hides."""
+        card = getattr(self, "_design_preview", None)
+        if card is None:
+            return
+        rect = self._design_preview_rect() if self._design_preview_shows() else None
+        if rect is None:
+            if not card.isHidden():
+                card.hide()
+            return
+        panel = self.designs_panel
+        card.show_design(panel.key, panel.values(), panel.scale(), panel.real_textures())
+        if card.isHidden():
+            card.setGeometry(rect)
+            card.show()
+            card.raise_()
+            card.draw()
+            self.plotter.render()  # the glass reads what is behind the card
+
+    def _place_design_preview(self, *_):
+        """The tray card moved or changed size: the preview goes with it."""
+        card = getattr(self, "_design_preview", None)
+        if card is None:
+            return
+        if card.isHidden():  # put away for want of room: back once there is room again
+            if self._design_preview_shows():
+                self._design_preview_follow()
+            return
+        rect = self._design_preview_rect()
+        if rect is None:
+            card.hide()
+        elif card.geometry() != rect:
+            card.setGeometry(rect)
+            card.raise_()
 
     def _design_settings_changed(self, *_):
         """Sizes, Turn or Scale changed in the panel: the preview card, and while placing the hint and the ghost,

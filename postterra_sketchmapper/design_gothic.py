@@ -474,3 +474,5 @@ BUILDERS = {
 ds.DESIGNS = ds.DESIGNS + DESIGNS
 ds.BY_KEY.update({d.key: d for d in DESIGNS})
 ds.BUILDERS.update(BUILDERS)
+
+from . import design_church  # noqa: E402,F401  the Church kind's ornaments, after the Gothic pieces (design_church.py)

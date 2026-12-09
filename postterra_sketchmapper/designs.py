@@ -2143,4 +2143,5 @@ def apply_wall_design(prj, key: str, bid: int):
 
 
 from . import design_gothic  # noqa: E402,F401  the Gothic pieces add themselves to DESIGNS (design_gothic.py)
-from . import design_church  # noqa: E402,F401  the Church kind's ornaments, after the Gothic pieces (design_church.py)
+# design_church (the Church kind's ornaments) is imported at the end of design_gothic.py, after the Gothic pieces:
+# from here it would find design_gothic half-loaded whenever design_gothic is the first one imported

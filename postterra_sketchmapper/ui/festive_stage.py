@@ -469,8 +469,7 @@ class FestiveStage(QtWidgets.QWidget):
         k, r = self._items[i]
         self.burst(BURST_STYLE.get(self._decor, "sparkles"), QtCore.QPointF(r.center().x(), r.top() + 0.55 * r.height()),
                    now)
-        if FLYERS.get(self._decor):  # the bats, the hornbill: out now
-            self._bats_t0 = float(now)
+        self._let_flyers_out(now)
         if self._decor in ("sakura", "autumn"):
             _fx().gust(now, direction)
         if self._decor == "gawai":  # a gleam along the beadwork
@@ -478,6 +477,11 @@ class FestiveStage(QtWidgets.QWidget):
             for b in self._top.findChildren(fx.BeadStrip, options=Qt.FindDirectChildrenOnly):
                 if fx._alive(b) and not b.isHidden():
                     b.shimmer(now)
+
+    def _let_flyers_out(self, now: float) -> None:
+        """The bats or the hornbill set off across now, unless they are already on their way (they fly on)."""
+        if FLYERS.get(self._decor) and not self.flyers(now):
+            self._bats_t0 = float(now)
 
     def click_at(self, pos: QtCore.QPoint, now: float | None = None) -> bool:
         """A click at *pos* (stage coordinates): True when it lands on an item, which then swings and sets off its
@@ -504,8 +508,7 @@ class FestiveStage(QtWidgets.QWidget):
             k, r = self._items[i]
             self.burst(BURST_STYLE.get(self._decor, "sparkles"),
                        QtCore.QPointF(r.center().x(), r.top() + 0.55 * r.height()), now + 0.12 * i)
-        if FLYERS.get(self._decor):
-            self._bats_t0 = float(now)
+        self._let_flyers_out(now)
         if big and self._decor == "cny":  # fireworks over the band's free space, one after another
             free = self._free()
             h = self.height()
@@ -577,7 +580,7 @@ class FestiveStage(QtWidgets.QWidget):
                 at = QtCore.QRect(bubble.mapTo(self.parentWidget(), QtCore.QPoint(0, 0)) - self.pos(), bubble.size())
                 if at.intersects(self.rect()):
                     p.setClipRegion(QtGui.QRegion(self.rect()) - QtGui.QRegion(at))
-            moving = motion.enabled()
+            moving = _fx().reacts()  # animations on and graphics above Low: else all stands still
             clock_now = _clock().time()
             now = clock_now if moving else 0.0
             glow = _dark()
@@ -714,7 +717,7 @@ class GroundProps(QtWidgets.QWidget):
     def paintEvent(self, e):
         p = QtGui.QPainter(self)
         try:
-            moving = motion.enabled()
+            moving = _fx().reacts()  # animations on and graphics above Low: else all stands still
             clock_now = _clock().time()
             t = clock_now if moving else 0.0
             glow = _dark()

@@ -82,7 +82,13 @@ def test_receiver_ok():
 
 
 def test_shipped_receiver_is_a_receiver():
-    assert fb.RECEIVER_URL == "" or fb.receiver_ok(fb.RECEIVER_URL)
+    import re
+    shipped = re.search(r'^RECEIVER_URL = "(.*)"', Path(fb.__file__).read_text(encoding="utf-8"), re.M).group(1)
+    assert shipped == "" or fb.receiver_ok(shipped)
+
+
+def test_tests_never_reach_the_teams_real_feedback_page():
+    assert fb.RECEIVER_URL == ""  # conftest blanks it: a test that clicks Send gets "kept", or its own stand-in
 
 
 # ------------------------------------------------------------------ what is sent

@@ -5375,7 +5375,41 @@ class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, 
             return False
         return self._place_sticker(*hit)
 
+    def _may_close(self) -> bool:
+        """False keeps the window open. Work that isn't saved gets a question first: save it, close without saving,
+        or cancel. "Save first" closes only once the project really was saved (not when the Save as window was
+        closed, saving failed, or it was saved as another kind of file)."""
+        if self.synchronous or not self.project.has_unsaved_changes:  # the self-test: nobody to answer
+            return True
+        answer = self._ask_before_close()
+        if answer == "save":
+            self.save_project()
+            return not self.project.has_unsaved_changes
+        return answer == "close"
+
+    def _ask_before_close(self) -> str:
+        """The question before closing with unsaved work: "save", "close" or "cancel"."""
+        label = getattr(getattr(self, "top_bar", None), "file_label", None)
+        shown = Path(label.toolTip()) if label is not None and label.toolTip() else None
+        name = shown.name if shown is not None and shown.suffix else "this project"  # not "No file open"
+        box = QtWidgets.QMessageBox(self)
+        box.setIcon(QtWidgets.QMessageBox.Warning)
+        box.setWindowTitle("Close PostTerra SketchMapper?")
+        box.setText(f"You're still working on {name}: some changes aren't saved yet.")
+        box.setInformativeText("Do you want to save the project before closing?")
+        save = box.addButton("Save first…", QtWidgets.QMessageBox.AcceptRole)
+        close = box.addButton("Close without saving", QtWidgets.QMessageBox.DestructiveRole)
+        cancel = box.addButton("Cancel", QtWidgets.QMessageBox.RejectRole)
+        box.setDefaultButton(save)
+        box.setEscapeButton(cancel)
+        box.exec()
+        clicked = box.clickedButton()
+        return "save" if clicked is save else "close" if clicked is close else "cancel"
+
     def closeEvent(self, e):
+        if not self._may_close():
+            e.ignore()  # the window stays, with the work in it
+            return
         try:
             self._save_panel_layout()  # each side open or folded, and its width, for the next start
         except Exception:  # never let a settings problem stop the window from closing

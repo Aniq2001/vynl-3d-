@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import itertools
 import json
 import math
 import zipfile
@@ -363,6 +364,9 @@ def _rgb(rgb) -> tuple:
     return c
 
 
+_REVS = itertools.count(1)  # numbers for project states (Project._rev): never the same twice
+
+
 class Project(GroupOps):
     def __init__(self):
         self.source: str | None = None
@@ -398,6 +402,9 @@ class Project(GroupOps):
         self._undo: list[dict] = []
         self._redo: list[dict] = []
         self._ground: GroundModel | None = None  # terrain of a loaded scan, for drawing new buildings
+        # which state the project is in: each change (checkpoint) takes a new number, undo and redo bring back the
+        # number of the state they bring back; what was saved or opened is _saved_rev (has_unsaved_changes)
+        self._rev = self._saved_rev = 0
 
     # ------------------------------------------------------------------ undo / redo
     def _state(self) -> dict:
@@ -415,6 +422,7 @@ class Project(GroupOps):
             "groups": [g.copy() for g in self.groups],
             "definitions": [replace(d) for d in self.definitions],
             "compact": self.compact,
+            "rev": self._rev,
         }
 
     def _restore(self, s: dict):
@@ -431,12 +439,19 @@ class Project(GroupOps):
         self.groups = [g.copy() for g in s.get("groups", [])]
         self.definitions = [replace(d) for d in s.get("definitions", [])]
         self.compact = s.get("compact")
+        self._rev = s.get("rev", self._rev)
 
     def checkpoint(self):
         """Remember the current state so the next change can be undone."""
         self._undo.append(self._state())
         del self._undo[:-UNDO_LIMIT]
         self._redo.clear()
+        self._rev = next(_REVS)  # the change that follows makes a state of its own
+
+    @property
+    def has_unsaved_changes(self) -> bool:
+        """True when the project changed since it was opened or last saved (undo back to that state: False)."""
+        return self._rev != self._saved_rev
 
     @property
     def can_undo(self) -> bool:
@@ -2180,6 +2195,7 @@ class Project(GroupOps):
             doc["models"] = [w.model(m) for m in self.models]
             doc["definitions"] = [w.definition(d) for d in self.definitions]
             z.writestr("project.json", json.dumps(doc, indent=1))
+        self._saved_rev = self._rev
 
     @classmethod
     def open(cls, path):
@@ -2248,6 +2264,7 @@ class Project(GroupOps):
                     st.model_id = prj._model_at(st.center)
                 prj.stickers.append(st)
         prj._refresh_stickers()
+        prj._saved_rev = prj._rev  # what was just opened is what is saved
         return prj
 
     def _add_legacy_model(self, path, up_axis: str):

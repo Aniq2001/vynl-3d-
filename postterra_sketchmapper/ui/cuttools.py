@@ -14,6 +14,7 @@ then push it in, pull it out or open it right through (wallcut.py).
 from __future__ import annotations
 
 import numpy as np
+import pyvista as pv
 from PySide6 import QtCore, QtWidgets
 from PySide6.QtCore import Qt
 
@@ -70,7 +71,74 @@ class _CutKeys(QtCore.QObject):
         return False
 
 
-class CutTools:
+class LiveBuilding:
+    """One building drawn from a mesh of its own while it changes (a Cut pushed, a face dragged with Push/Pull),
+    without drawing the others again: it is taken out of the drawn surfaces (their meshes swapped for the rows of the
+    other buildings, the old ones kept to put back) and drawn from Project.preview_objects, with its own textures."""
+
+    def _live_show(self, bid: int, V, F, K) -> None:
+        live = getattr(self, "_live", None)
+        if live is None or live["bid"] != int(bid):
+            self._live_clear()
+            live = self._live = {"bid": int(bid), "swapped": self._live_hide(int(bid)), "names": []}
+        names = []
+        for i, o in enumerate(self.project.preview_objects(bid, V, F, K)):
+            name = f"cut_preview_{i}"
+            self._live_actor(o, name)
+            names.append(name)
+        for name in live["names"][len(names):]:
+            self.plotter.remove_actor(name, render=False)
+        live["names"] = names
+        self.plotter.render()
+
+    def _live_clear(self) -> None:
+        """The building drawn as it is again (its live mesh removed, the others' meshes put back)."""
+        live = getattr(self, "_live", None)
+        self._live = None
+        if live is None:
+            return
+        for name in live["names"]:
+            self.plotter.remove_actor(name, render=False)
+        for mapper, old in live["swapped"]:
+            mapper.SetInputData(old)
+
+    def _live_hide(self, bid: int) -> list:
+        """Take building *bid* out of the drawn surfaces: [(mapper, its old mesh)] to put back."""
+        swapped = []
+        for actor, o in zip(getattr(self, "model_actors", []), getattr(self, "model_objs", [])):
+            ids = getattr(o, "building_ids", None)
+            if ids is None or not np.any(ids == bid):
+                continue
+            from ..gui import poly_mesh
+
+            keep = ids != bid
+            mapper = actor.GetMapper()
+            old = mapper.GetInput()
+            used, inv = np.unique(np.asarray(o.faces)[keep].ravel(), return_inverse=True)
+            uv = o.uv[used] if o.uv is not None and o.image is not None else None
+            mapper.SetInputData(poly_mesh(o.vertices[used], inv.reshape(-1, 3), uv) if keep.any() else pv.PolyData())
+            swapped.append((mapper, old))
+        return swapped
+
+    def _live_actor(self, o, name: str) -> None:
+        """Draw surface *o* as actor *name*, as render_model draws the model's surfaces."""
+        from ..gui import make_texture, poly_mesh
+
+        mesh = poly_mesh(o.vertices, o.faces, o.uv if o.image is not None else None)
+        common = dict(name=name, reset_camera=False, ambient=0.25, diffuse=0.85, pickable=False,
+                      **self._shading_kw())
+        if o.uv is not None and o.image is not None and self.face_style == "textured":
+            kept = self.__dict__.setdefault("_model_textures", {})
+            tex = kept.get(id(o.image))
+            if tex is None or tex[0] is not o.image:
+                tex = kept[id(o.image)] = (o.image, make_texture(o.image, True))
+            actor = self.plotter.add_mesh(mesh, texture=tex[1], color="white", **common)
+        else:
+            actor = self.plotter.add_mesh(mesh, color=self._style_colour(o), **common)
+        self._style_actor(actor)
+
+
+class CutTools(LiveBuilding):
     def _init_cut_tools(self):
         kind = str(store.settings().value(SHAPE_KEY, "square") or "square")
         self.cut_shape_kind = kind if kind in CUT_SHAPES else "square"
@@ -160,8 +228,10 @@ class CutTools:
         """A value typed (or Enter) while drawing: width,height of a square, a circle's radius; Enter closes a curve
         or a free shape."""
         c = getattr(self, "_cut", None)
-        if self.click_mode != "cut" or c is None or c["stage"] != "draw":
+        if self.click_mode != "cut" or c is None:
             return False
+        if c["stage"] == "push":
+            return self._cut_push_typed(text)
         from .. import cad
 
         text = text.strip()
@@ -223,6 +293,7 @@ class CutTools:
         c = self._cut
         if c is not None and c["stage"] == "push":
             return self._cut_push_click(x, y)
+        again = c is not None and self._clicked_again(c.get("click"), x, y)  # a double click
         if c is None:
             fd = self._face_under(x, y)
             if fd is None:
@@ -234,10 +305,12 @@ class CutTools:
             q = self._cut_point(x, y)
             if q is None:
                 return False
-        return self._cut_add(q)
+        c["click"], c["at"] = self._click_stamp(x, y), (float(x), float(y))
+        return self._cut_add(q, again)
 
-    def _cut_add(self, q) -> bool:
-        """A point clicked (face axes) for the shape under way; closes it when it is complete."""
+    def _cut_add(self, q, again: bool = False) -> bool:
+        """A point clicked (face axes) for the shape under way; closes it when it is complete. A double click on the
+        last point of a curve or free shape closes it and pushes it the last Cut's depth at once (*again*)."""
         c = self._cut
         pts = c["pts"]
         if c["shape"] in ("square", "circle"):
@@ -250,7 +323,7 @@ class CutTools:
         if len(pts) >= 3 and float(np.hypot(*(np.asarray(q) - pts[0]))) <= CLOSE_M:
             return self._cut_close()
         if pts and float(np.hypot(*(np.asarray(q) - pts[-1]))) < 1e-3:
-            return False
+            return self._cut_close(repeat=True) if again and len(pts) >= 3 else False
         pts.append(np.asarray(q, float))
         self._hint(f"{len(pts)} point(s) · click the first point or press Enter to close · Esc cancels")
         return True
@@ -272,7 +345,7 @@ class CutTools:
             return wc.free_outline(pts)
         return wc.curve_outline(pts, set(range(len(pts))))  # corners clicked: straight sides
 
-    def _cut_close(self) -> bool:
+    def _cut_close(self, repeat: bool = False) -> bool:
         c = self._cut
         need = 2 if c["shape"] in ("square", "circle") else 3
         if len(c["pts"]) < need:
@@ -285,32 +358,155 @@ class CutTools:
                 c["pts"] = c["pts"][:1]
             self._hint(str(e))
             return False
-        self._cut_closed(np.asarray(outline, float))
+        return self._cut_closed(np.asarray(outline, float), repeat)
+
+    def _cut_closed(self, outline2d, repeat: bool = False) -> bool:
+        """The shape is closed: worked out against the building (what is behind it), then pushed in or pulled out
+        with the mouse. *repeat*: at once, the last Cut's depth (a double click)."""
+        c = self._cut
+        fd = c["fd"]
+        c.update(outline=outline2d, stage="push", down=None)
+        V, F, K = self.project.building_triangles(fd["bid"])
+        try:
+            plan = wc.plan_cut(fd["solid"], fd["face"], self._cut_points3d(), tris=(V, F))
+            preview = wc.CutPreview(fd["solid"], plan, V, F, K)
+        except FaceError as e:
+            self._hint(str(e))
+            self._cut_drop()
+            return False
+        c.update(plan=plan, pv=preview, depth=0.0, through=False, sign=-1.0, moved=False)
+        ring = self._cut_3d(np.vstack([plan.outline, plan.outline[:1]])) + fd["normal"] * LIFT
+        self._show_preview([ring], [ring[0]], [CUT_LABELS[c["shape"]]])
+        last = getattr(self, "_last_cut_depth", None)
+        if repeat and last is not None:
+            if last == "through" and plan.through_reason is None:
+                return self._cut_finish(0.0, True)
+            return self._cut_finish(-plan.max_depth if last == "through" else float(last), False)
+        self._hint("Move the mouse to push the shape in or pull it out, then click · type a depth, or t for through "
+                   "· a click without moving keeps it as a face · Esc cancels")
         return True
 
-    def _cut_closed(self, outline2d):
-        """The shape is closed: next, push it in or pull it out."""
+    # ------------------------------------------------------------------ the push: in, out or through
+    def _cut_say(self, msg: str) -> None:
+        bar = getattr(self, "statusBar", None)
+        if callable(bar):
+            bar().showMessage(msg)
+
+    def _cut_push_move(self, x, y):
         c = self._cut
-        c["outline"] = outline2d
-        c["stage"] = "push"
-        c["down"] = None
-        ring = self._cut_3d(np.vstack([outline2d, outline2d[:1]])) + c["fd"]["normal"] * LIFT
-        self._show_preview([ring], [ring[0]], [CUT_LABELS[c["shape"]]])
-        self._hint("Move the mouse to push the shape in or pull it out, then click · type a depth, or t for through "
-                   "· Esc cancels")
+        at = c.get("at")
+        if not c["moved"] and at is not None and abs(x - at[0]) + abs(y - at[1]) <= DRAG_PX:
+            return
+        c["moved"] = True
+        ray = self._display_ray(x, y)
+        if ray is None:
+            return
+        from ..modeling import line_ray_param
+
+        plan = c["plan"]
+        t = line_ray_param(plan.middle3d(), plan.n, ray[0], ray[1])
+        step = self._snap_step()
+        if step:
+            t = round(t / step) * step
+        self._cut_set_depth(t)
+
+    def _cut_set_depth(self, t: float) -> None:
+        """Show the shape pushed in (*t* < 0) or pulled out: right through when it reaches the back of a wall that
+        can be opened; never deeper than 2 cm short of the far side otherwise."""
+        c = self._cut
+        plan = c["plan"]
+        t = float(t)
+        through = False
+        if (t < 0 and plan.through_reason is None and plan.thickness is not None
+                and -t >= plan.thickness - wc.SNAP_BACK):
+            through = True
+            msg = f"Through the wall ({plan.thickness:.2f} m)"
+        elif t < 0 and -t > plan.max_depth:
+            t = -plan.max_depth
+            msg = f"Pushed in {abs(t):.2f} m (as deep as it goes)"
+            self._hint(f"{plan.through_reason or 'There is no more room behind it'} · it stops 2 cm short")
+        elif t < 0:
+            msg = f"Pushed in {abs(t):.2f} m · type a depth, or t for through"
+        else:
+            msg = f"Pulled out {t:.2f} m · type a distance"
+        try:
+            V, F, K = c["pv"].mesh(t, through)
+        except FaceError as e:
+            self._cut_say(str(e))
+            return
+        c["depth"], c["through"] = t, through
+        if abs(t) > 1e-9:
+            c["sign"] = -1.0 if t < 0 else 1.0
+        self._live_show(c["fd"]["bid"], V, F, K)
+        self._cut_say(msg)
 
     def _cut_push_click(self, x, y) -> bool:
-        return False
+        """A click while pushing: done, as deep as shown (a click without moving: the shape stays a face)."""
+        c = self._cut
+        if not c["moved"]:
+            return self._cut_finish(0.0, False)
+        return self._cut_finish(c["depth"], c["through"])
+
+    def _cut_push_typed(self, text) -> bool:
+        """While pushing: a depth (along the way the mouse went; minus turns it), t / through, or Enter: done."""
+        from .. import cad
+
+        c = self._cut
+        text = text.strip().lower()
+        if not text:
+            return self._cut_push_click(0, 0) or True
+        if text in ("t", "through"):
+            if c["plan"].through_reason is not None:
+                self._hint(c["plan"].through_reason)
+                return True
+            return self._cut_finish(0.0, True) or True
+        try:
+            value = cad.parse_length(text)
+        except ValueError as e:
+            self._hint(str(e))
+            return True
+        return self._cut_finish(value * c.get("sign", -1.0), False) or True
+
+    def _cut_finish(self, depth: float, through: bool) -> bool:
+        """Make the cut (one undo step) and draw the building again."""
+        c = self._cut
+        fd, plan = c["fd"], c["plan"]
+        depth = float(depth)
+        if depth < 0 and not through:
+            depth = max(depth, -plan.max_depth)
+        pts = self._cut_points3d()
+        self._cut_drop()
+        try:
+            b = self.project.cut_shape(fd["bid"], fd["pos"], fd["normal"], pts, depth, through)
+        except ValueError as e:
+            self._hint(str(e))
+            self._cut_say(str(e))
+            return False
+        if through or abs(depth) > 1e-9:
+            self._last_cut_depth = "through" if through else depth
+        self._after_model_change(select=[b.id])
+        if through:
+            msg = f"A hole right through the wall ({plan.thickness:.2f} m)"
+        elif abs(depth) > 1e-9:
+            msg = f"{'Pushed in' if depth < 0 else 'Pulled out'} {abs(depth):.2f} m"
+        else:
+            msg = "The shape is a face of its own: Push/Pull (P) it in or out later"
+        self._hint(msg + " · Ctrl+Z takes it back · double-click the last point of the next shape to repeat")
+        self._cut_say(msg + " (Ctrl+Z to undo)")
+        return True
 
     def _cut_drop(self):
-        """Forget the shape under way (Esc, another tool, another shape)."""
+        """Forget the shape under way (Esc, another tool, another shape): the building is drawn as it is again."""
         self._cut = None
+        self._live_clear()
         for name in ("preview", "preview_label"):
             self.plotter.remove_actor(name, render=False)
 
     # ------------------------------------------------------------------ the preview while drawing
     def _cut_move(self, x, y):
         c = getattr(self, "_cut", None)
+        if c is not None and c["stage"] == "push":
+            return self._cut_push_move(x, y)
         if c is None or c["stage"] != "draw" or not c["pts"] or c["down"] is not None:
             return
         q = self._cut_point(x, y)
@@ -385,6 +581,7 @@ class CutTools:
             return False
         _dx, _dy, q0 = c["down"]
         c["down"] = None
+        c["at"] = (float(x), float(y))  # where the shape closed: the push starts once the mouse leaves it
         if c.pop("stroke", False):
             q = self._cut_point(x, y)
             if q is not None and float(np.hypot(*(q - c["pts"][-1]))) >= 1e-3:

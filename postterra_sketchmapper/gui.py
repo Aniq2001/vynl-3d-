@@ -4625,6 +4625,9 @@ class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, 
                 msg = self._curve_drag_update(d, snap(line_ray_param(d["pos"], d["dir"], o, ray)))
             elif d["kind"] in ("face", "edge"):
                 msg = self._face_drag_update(d, o, ray, snap)
+                if d["kind"] == "face":  # it drew that one building itself; the change is made at the release
+                    self.statusBar().showMessage(msg)
+                    return
             elif d["kind"] == "move" and self._move_lock(d):  # SketchUp's arrow keys: along one axis only
                 msg = self._locked_move(d, o, ray, snap)
             else:
@@ -4723,6 +4726,8 @@ class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, 
             self._stickers_changed()
             self.plotter.render()
             return
+        if d["kind"] == "face":
+            self._face_drag_commit(d)  # the drag only drew the building: one real Push/Pull now (facetools)
         repeated = self._pushpull_end(d) if d["kind"] in ("roof", "wall", "face") else None  # double click: again
         self._after_model_change()
         self._remember_drag(d)

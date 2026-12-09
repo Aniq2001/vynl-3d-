@@ -474,15 +474,35 @@ class FaceTools:
     def _face_drag_update(self, d, o, ray, snap):
         prj = self.project
         t = snap(line_ray_param(d["pos"], d["dir"], o, ray))
-        if d["kind"] == "face":
-            prj.push_pull_face(d["ids"][0], d["pos"], d["normal"], t, checkpoint=False, base=d["base"],
-                               soft=d.get("soft"))
+        if d["kind"] == "face":  # only drawn while the mouse moves (one building); _face_drag_commit makes it
+            from ..outlines import solid_mesh
+            from ..project import _solid_of
+
+            bid = d["ids"][0]
+            s0 = _solid_of(d["base"]["buildings"][bid])
+            s = prj.pushed_face(s0, d["pos"], d["normal"], t, d.get("soft"))
+            if s.zones is None and s0.zones:  # the Cut tool's shapes keep their look (wallcut.py)
+                s = s.with_zones(s0.zones)
             d["t"] = t
             if t:
                 d["sign"] = 1.0 if t > 0 else -1.0  # a typed distance goes the way the face was dragged
+            self._live_show(bid, *solid_mesh(s))
             return self._face_moved(d, t) + " · type a distance to make it exact"
         prj.move_edge(d["ids"][0], d["a"], d["b"], (0.0, 0.0, t), checkpoint=False, base=d["base"])
         return f"Edge {'raised' if t >= 0 else 'lowered'} {abs(t):.2f} m · type a height to make it exact"
+
+    def _face_drag_commit(self, d):
+        """gui._end_drag: the face drag's one real change (the mouse moves only drew that building)."""
+        self._live_clear()
+        t = d.get("t")
+        if not t:
+            return
+        try:
+            self.project.push_pull_face(d["ids"][0], d["pos"], d["normal"], t, checkpoint=False, base=d["base"],
+                                        soft=d.get("soft"))
+        except ValueError as e:
+            d["t"] = 0.0
+            self.statusBar().showMessage(str(e))
 
     def _face_drag_typed(self, d, value):
         if d["kind"] == "face":

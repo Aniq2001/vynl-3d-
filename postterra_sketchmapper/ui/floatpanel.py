@@ -64,6 +64,7 @@ class FloatPanel(QtWidgets.QWidget):
     topLevelChanged = QtCore.Signal(bool)  # never: a card is never pulled out into its own window
     geometryWanted = QtCore.Signal()  # shown, hidden, wider, narrower or moved to the other side: place the cards again
     widthDragged = QtCore.Signal(int)
+    placed = QtCore.Signal()  # it moved or changed size (a card beside it follows: ui/design_preview.py)
 
     def __init__(self, title: str, host: QtWidgets.QWidget, side: str = "left", name: str = ""):
         super().__init__(host)
@@ -170,6 +171,11 @@ class FloatPanel(QtWidgets.QWidget):
         r = round(th.radius(RADIUS))  # the corners, as the theme rounds them, stay free of the grip
         self.grip.setGeometry(self.width() - g if self.side == "left" else 0, r, g, self.height() - 2 * r)
         self.grip.raise_()
+        self.placed.emit()
+
+    def moveEvent(self, e):
+        super().moveEvent(e)
+        self.placed.emit()
 
 
 def place_panels(panels, view_rect: QtCore.QRect) -> dict:

@@ -4,8 +4,9 @@ window, a trefoil window in a toothed ring and a double flying buttress. They ma
 which also shows the Gothic pieces of design_gothic.py (designs.ALSO).
 
 Built like the rest of designs.py: closed pieces gathered by colour into named parts; x across, y away from the
-front, z up, from the design's bottom middle. Imported at the end of designs.py, after design_gothic; adds its
-designs and builders to designs.DESIGNS, BY_KEY, BUILDERS, ROUND (round openings) and ALSO."""
+front, z up, from the design's bottom middle. Imported at the end of design_gothic.py, once the Gothic pieces are in
+(so the library comes out the same whichever module is imported first); adds its designs and builders to
+designs.DESIGNS, BY_KEY, BUILDERS, ROUND (round openings) and ALSO."""
 from __future__ import annotations
 
 import math

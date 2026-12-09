@@ -178,7 +178,7 @@ def paint_falling(p: QtGui.QPainter, area: QtCore.QRect, origin: QtCore.QPoint, 
     if not (theme.snow or getattr(theme, "petals", False)):
         return
     light = th.qcolor(th.palette()["backdrop"]).lightness() > 128
-    now = clock().time()
+    now = clock().frame_time()  # the same frame for every part repainted until the next tick
     if theme.snow:
         paint_snow(p, area, origin, window, now, light)
     if getattr(theme, "petals", False):
@@ -226,9 +226,15 @@ class FestiveClock(QtCore.QObject):
         self._widgets: dict = {}  # widget -> callable giving the region to repaint (None: all of it)
         self._needs: dict = {}  # widget -> the theme switch it repaints for ("snow" ...); absent: any motion
         self._t0 = time.perf_counter()
+        self._frame = 0.0  # the time of the last frame drawn: still while the clock is stopped
 
     def time(self) -> float:
         return time.perf_counter() - self._t0
+
+    def frame_time(self) -> float:
+        """The time of the frame being drawn: it moves on only when the clock ticks, so a part of a window that
+        repaints in between (a hovered button) draws the same snow and petals as the rest of it."""
+        return self._frame
 
     def running(self) -> bool:
         return self._timer.isActive()
@@ -270,9 +276,11 @@ class FestiveClock(QtCore.QObject):
         """Start or stop repainting, as the theme, the animation setting and the app's state now say."""
         if self._wanted():
             if not self._timer.isActive():
+                self._frame = self.time()
                 self._timer.start()
         elif self._timer.isActive():
             self._timer.stop()
+            self._frame = self.time()
             for w in list(self._widgets):  # one last frame, so nothing stays half-drawn
                 if _alive(w):
                     w.update()
@@ -281,6 +289,7 @@ class FestiveClock(QtCore.QObject):
         if not self._wanted():
             self.sync()
             return
+        self._frame = self.time()
         t = th.active()
         for w, region in list(self._widgets.items()):
             if not _alive(w):

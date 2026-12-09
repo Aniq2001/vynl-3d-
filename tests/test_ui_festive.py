@@ -255,3 +255,43 @@ def test_falling_things_hold_still_while_the_clock_is_stopped(qapp, monkeypatch)
         assert _falling_picture(monkeypatch, 107.35) == _falling_picture(monkeypatch, 107.3)
     finally:
         theme.set_active(ap.preset("light"))
+
+
+def test_leaves_are_the_same_for_the_same_time():
+    assert festive.leaves(800, 600, 3.0) is festive.leaves(800, 600, 3.0)  # one list per frame
+
+
+def test_leaves_fall_and_turn():
+    a, b = festive.leaves(800, 600, 3.0), festive.leaves(800, 600, 3.1)
+    assert sum(1 for p, q in zip(a, b) if q[1] > p[1]) > 0.9 * len(a)
+    assert sum(1 for p, q in zip(a, b) if q[3] != p[3]) > 0.9 * len(a)
+    assert {tone for *_rest, tone in a} == set(range(len(festive.LEAF_TONES)))
+
+
+def test_leaf_count_scales_with_area():
+    n = len(festive.leaves(900, 900, 0))
+    assert 30 <= n <= 100 and len(festive.leaves(900, 900, 0, density=2)) == 2 * n
+
+
+def test_leaves_show_on_light_and_dark(qapp):
+    for back in ("#ffffff", "#101010"):
+        img = QtGui.QImage(400, 300, QtGui.QImage.Format_ARGB32)
+        img.fill(QtGui.QColor(back))
+        p = QtGui.QPainter(img)
+        festive.paint_leaves(p, img.rect(), QtCore.QPoint(0, 0), img.size(), 2.0, back == "#ffffff")
+        p.end()
+        warm = [c for c in (img.pixelColor(x, y) for x in range(0, 400, 2) for y in range(0, 300, 2))
+                if c.red() > c.blue() + 60 and c.red() > 120]
+        assert len(warm) > 30, back
+
+
+def test_the_clock_serves_leaves(qapp):
+    from dataclasses import replace
+    light = ap.preset("light")
+    assert "leaves" in festive.FALLING and festive.wants_motion(replace(light, leaves=True))
+    c = festive.clock(); w = QtWidgets.QWidget()
+    try:
+        c.register(w, needs=festive.FALLING)
+        assert c._serves(w, replace(light, leaves=True)) and not c._serves(w, light)
+    finally:
+        c.unregister(w)

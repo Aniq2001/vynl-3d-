@@ -176,7 +176,8 @@ def test_studio_lists_festive_themes_in_their_own_section(qapp):
     s, _a, _l = _studio("light")
     texts = [s.list.item(i).text() for i in range(s.list.count())]
     f = texts.index("Festive themes")
-    assert texts[f + 1:f + 7] == ["Chinese New Year", "Hari Raya", "Gawai", "Halloween", "Christmas", "Sakura"]
+    assert texts[f + 1:f + 8] == ["Chinese New Year", "Hari Raya", "Gawai", "Halloween", "Christmas", "Sakura",
+                                  "Autumn"]
     assert texts.index("Preset themes") < f < texts.index("My themes")
 
 
@@ -191,3 +192,16 @@ def test_falling_petals_is_an_extra_and_sakura_a_decoration(qapp):
     assert t.petals and t.decor == "sakura" and not t.builtin
     s._switch(ap.preset("sakura"))
     assert petals.isChecked() and decor.currentData() == "sakura"
+
+
+def test_falling_leaves_is_an_extra_and_autumn_a_decoration(qapp):
+    s, applied, _ = _studio("light")
+    leaves = s.findChild(QtWidgets.QCheckBox, "field_leaves")
+    decor = s.findChild(QtWidgets.QComboBox, "field_decor")
+    assert leaves is not None and decor.findData("autumn") >= 0
+    leaves.setChecked(True)
+    decor.setCurrentIndex(decor.findData("autumn"))
+    t = applied[-1]
+    assert t.leaves and t.decor == "autumn" and not t.builtin
+    s._switch(ap.preset("autumn"))
+    assert leaves.isChecked() and decor.currentData() == "autumn"

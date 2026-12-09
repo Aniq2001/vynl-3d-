@@ -159,7 +159,7 @@ FESTIVE = {  # id: name, base, accent, highlight, panel, backdrop, decor, outfit
 
 
 def test_festive_presets():
-    assert ap.FESTIVE_ORDER == ("cny", "raya", "gawai", "halloween", "christmas", "sakura")
+    assert ap.FESTIVE_ORDER == ("cny", "raya", "gawai", "halloween", "christmas", "sakura", "autumn")
     assert ap.PRESET_ORDER == ap.EVERYDAY_ORDER + ap.FESTIVE_ORDER and "christmas" not in ap.EVERYDAY_ORDER
     for pid, (name, base, accent, hi, panel, back, decor, outfit, dragon) in FESTIVE.items():
         t = ap.preset(pid)
@@ -193,7 +193,7 @@ def test_odd_festive_values_fall_back():
 
 def test_sakura_preset():
     t = ap.preset("sakura")
-    assert ap.FESTIVE_ORDER[-1] == "sakura" and t.name == "Sakura" and t.base == "light" and t.builtin
+    assert ap.FESTIVE_ORDER[-2] == "sakura" and t.name == "Sakura" and t.base == "light" and t.builtin
     assert t.petals and not t.snow and (t.decor, t.outfit, t.dragon) == ("sakura", "", False)
     assert ap.readable(t) and len(t.blobs) == 4
     assert not any(ap.preset(pid).petals for pid in ap.PRESET_ORDER if pid != "sakura")
@@ -205,3 +205,19 @@ def test_petals_round_trip_in_theme_files():
     old = ap.to_json(ap.preset("ocean"))
     old.pop("petals")
     assert ap.from_json(old).petals is False  # a theme file from before the petals: none fall
+
+
+def test_autumn_preset():
+    t = ap.preset("autumn")
+    assert ap.FESTIVE_ORDER[-1] == "autumn" and t.name == "Autumn" and t.base == "light" and t.builtin
+    assert t.leaves and not t.snow and not t.petals and (t.decor, t.outfit, t.dragon) == ("autumn", "", False)
+    assert ap.readable(t) and len(t.blobs) == 4
+    assert not any(ap.preset(pid).leaves for pid in ap.PRESET_ORDER if pid != "autumn")
+
+
+def test_leaves_round_trip_in_theme_files():
+    t = replace(ap.preset("ocean"), name="Mine", builtin=False, leaves=True, decor="autumn")
+    assert ap.from_json(ap.to_json(t)) == t
+    old = ap.to_json(ap.preset("ocean"))
+    old.pop("leaves")
+    assert ap.from_json(old).leaves is False

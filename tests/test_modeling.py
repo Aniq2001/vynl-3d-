@@ -82,6 +82,19 @@ def test_ray_hits_a_horizontal_plane():
     assert modeling.ray_plane_z(origin=(0, 0, 10), direction=(1, 0, 1), z=0) is None  # pointing away
 
 
+def test_a_ray_meets_a_level_plane_at_exactly_its_height():
+    """A click on the ground puts a building exactly on it, whatever the camera: a shophouse's roof at 7.2 m, not
+    7.200000000000002 (the height worked out along the ray kept its rounding)."""
+    rng = np.random.default_rng(3)
+    for z in (0.0, 1.7, -2.25):
+        for _ in range(200):
+            o = rng.uniform(-50.0, 50.0, 3) + (0.0, 0.0, 80.0)
+            d = rng.normal(size=3)
+            d[2] = -abs(d[2]) - 0.05  # down towards the plane
+            hit = modeling.ray_plane_z(o, d, z)
+            assert hit is not None and hit[2] == z, (o, d, hit)
+
+
 def test_closest_point_on_a_vertical_line_to_a_ray():
     # vertical line through (0,0), ray passing at height 7 heading along y
     t = modeling.line_ray_param(line_point=(0, 0, 0), line_dir=(0, 0, 1),

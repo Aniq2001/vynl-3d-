@@ -14,8 +14,12 @@ theme they like.
   2026-2040 (checked against published tables). Hari Raya Aidilfitri (1 Syawal) from the arithmetic Islamic calendar:
   it gives 10 Mar 2027 and 27 Feb 2028 exactly as Malaysia's published dates, and is within a day after that, which
   only matters in a shared month. Years past the Chinese New Year list simply have no Chinese New Year month.
-- **Two festivals in one month** (Feb 2029, Feb 2030, Jan 2031, Dec 2033, Oct 2038): each day goes to the festival
-  whose day is nearer; a tie goes to the earlier festival. Example, Feb 2030: Chinese New Year 1-4, Hari Raya 5-28.
+- **Two festivals in one month**: each day goes to the festival whose day is nearer; a tie goes to the earlier
+  festival. Example, Feb 2030: Chinese New Year 1-4, Hari Raya 5-28. Every shared month to 2040 (corrected 12-09
+  after review; the first list missed five): Feb 2029 (CNY 1-14, Raya 15-28), Feb 2030 (CNY 1-4, Raya 5-28), Jan
+  2031 (CNY 1-24, Raya 25-31), Jan 2033 (Raya 1-17, CNY 18-31), Dec 2033 (Raya 1-24, Christmas 25-31), Dec 2034
+  (Raya 1-18, Christmas 19-31), Dec 2035 (Raya 1-13, Christmas 14-31), Oct 2038 (Raya 1-30, Halloween 31), Oct 2039
+  (Raya 1-25, Halloween 26-31), Oct 2040 (Raya 1-19, Halloween 20-31).
 - **A theme picked by hand always wins** and stays until the next festival's month starts (in a shared month, until
   the other festival's part starts). This counts the theme picker, the Theme studio, View › Theme and community
   presets. Picking the very theme the calendar is showing changes nothing.

@@ -1427,6 +1427,21 @@ def check_festive_themes_follow_the_calendar(win, files):
         assert th.active() == ap.preset("cny"), th.active().name
         on("2027-04-15")  # the festival's month over: their own theme
         assert th.active() == ap.preset("light") and win._calendar_pid is None, th.active().name
+
+        on("2026-12-09")  # the Theme studio in December: a theme tried, then Undo changes
+        assert th.active() == ap.preset("christmas"), th.active().name
+        studio = win.open_theme_studio()
+        _settle(150)
+        studio.list.setCurrentItem(next(studio.list.item(i) for i in range(studio.list.count())
+                                        if studio.list.item(i).text() == "Dark"))
+        assert th.active() == ap.preset("dark"), th.active().name
+        studio.findChild(QtWidgets.QPushButton, "undo_changes").click()
+        studio.close()
+        _settle(150)
+        assert th.active() == ap.preset("christmas") and ap.load_active() == ap.preset("light"), "Undo kept Christmas"
+        on("2027-01-02")
+        assert th.active() == ap.preset("light"), f"after December the studio's Undo left {th.active().name}"
+        assert win._calendar_timer.isActive() and win._calendar_timer.interval() == 10 * 60 * 1000
     finally:
         if day_was is None:
             os.environ.pop(fc.ENV, None)

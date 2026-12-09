@@ -1,6 +1,7 @@
 """The PostTerra feedback dashboard (server/feedback_dashboard): the Google side's own tests (Node), the one file the
 owner pastes is up to date, the page loads nothing from outside, and in a real browser (headless Edge or Chrome:
 nothing on the screen) report text shows as text, never as page code."""
+import html
 import importlib.util
 import json
 import re
@@ -88,6 +89,7 @@ def render(tmp_path: Path, data: dict, size: str = "1280,900", shot: Path | None
     page = _build().page_html().replace(
         "<head>", "<head><script>window.FAKE_DATA = " + data_js + "; window.alert = function () { "
         "document.documentElement.setAttribute('data-alerted', '1'); };</script><script>" + fake + "</script>", 1)
+    page = page.replace("</body>", extra + "</body>", 1)
     f = tmp_path / "page.html"
     f.write_text(page, encoding="utf-8")
     args = [exe, "--headless=new", "--disable-gpu", "--no-first-run", "--no-default-browser-check",
@@ -105,7 +107,8 @@ def _known_scripts_out(dom: str) -> str:
     script, or an img with onerror, would be report text that became page code."""
     def drop(m):
         body = m.group(1).lstrip()
-        known = body.startswith("window.FAKE_DATA") or "window.google = { script" in body or "var PT = (function" in body
+        known = (body.startswith("window.FAKE_DATA") or "window.google = { script" in body or
+                 "var PT = (function" in body or body.startswith("(function () { var t = setInterval"))
         return "" if known else m.group(0)
     return re.sub(r"<script>(.*?)</script>", drop, dom, flags=re.S)
 
@@ -130,3 +133,41 @@ def test_page_shows_where_it_moved(tmp_path):
     dom = render(tmp_path, {"reports": REPORTS, "canEdit": True,
                             "moved": "https://script.google.com/macros/s/NEW/exec"})
     assert "This dashboard has moved." in dom and 'href="https://script.google.com/macros/s/NEW/exec"' in dom
+
+
+def _calls(dom: str) -> list[str]:
+    """The page's calls to the script, as the stand-in noted them: 'name[args]'."""
+    m = re.search(r'data-calls="([^"]*)"', dom)
+    return html.unescape(m.group(1)).split(" | ") if m else []
+
+
+def test_an_opened_report_shows_as_text_and_marks_only_a_new_one(tmp_path):
+    pic = "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQ=="
+    data = {"reports": [dict(REPORTS[0], picture=True)], "canEdit": True, "pictures": {"aaaaaaaaaaa1": pic}}
+    dom = _known_scripts_out(render(tmp_path, data, extra=OPEN_FIRST))
+    assert "&lt;script&gt;alert(2)&lt;/script&gt;" in dom and "second line" in dom  # the whole message, as text
+    assert "data-alerted" not in dom and not re.search(r"<img[^>]*onerror", dom)
+    assert "a@b.co?bcc=x@y.z" in dom and "mailto:" not in dom and "Write back" not in dom
+    calls = _calls(dom)
+    assert 'ptMark["aaaaaaaaaaa1","Seen","New"]' in calls, calls  # opening it marks it Seen only if still New
+    assert sum(c.startswith("ptPicture") for c in calls) == 1, calls  # not fetched again after the redraw
+    assert pic in dom
+
+
+def test_a_plain_contact_gets_write_back(tmp_path):
+    dom = render(tmp_path, {"reports": [REPORTS[1]], "canEdit": True}, extra=OPEN_FIRST)
+    assert 'href="mailto:ali@example.com?subject=Your%20SketchMapper%20feedback"' in dom
+
+
+TYPE_DURING_THE_ROUND_TRIP = OPEN_FIRST + """<script>(function () { var t = setInterval(function () {
+var n = document.querySelector('textarea'); if (!n) return; clearInterval(t); n.focus(); n.value = 'half a note';
+setTimeout(function () { var m = document.querySelector('textarea');
+document.documentElement.setAttribute('data-note', m.value + '|' + (document.activeElement === m)); }, 1500);
+}, 5); })();</script>"""
+
+
+def test_a_note_being_typed_survives_a_redraw(tmp_path):
+    data = {"reports": [REPORTS[0]], "canEdit": True, "delay": 300}  # the auto-Seen answer redraws the report
+    dom = render(tmp_path, data, extra=TYPE_DURING_THE_ROUND_TRIP)
+    assert any(c.startswith("ptMark") for c in _calls(dom)), _calls(dom)
+    assert 'data-note="half a note|true"' in dom

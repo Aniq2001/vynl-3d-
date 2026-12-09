@@ -5,7 +5,7 @@
 
 var PT = (function () {
   var MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-  var EMAIL = /^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$/;
+  var EMAIL = /^[A-Za-z0-9._+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$/; // no %: %0A or %3F would reach the mail program
 
   function pad(n) {
     return (n < 10 ? "0" : "") + n;
@@ -71,6 +71,8 @@ var PT = (function () {
 function boot() {
   var PLURAL = { Problem: "Problems", Idea: "Ideas", Praise: "Praise", Criticism: "Criticism" };
   var state = { data: null, reports: [], filter: { kind: "", status: "", q: "" }, openId: "", loading: false };
+  var pictures = {}; // report id -> its picture's data: address, fetched once
+  var fetching = {}; // report id -> true while its picture is on the way
   var $ = function (id) {
     return document.getElementById(id);
   };
@@ -162,6 +164,9 @@ function boot() {
       state.data.more = d.more;
       $("more").disabled = false;
       render();
+    }, function (e) {
+      $("more").disabled = false;
+      failed(e);
     });
   }
 
@@ -238,19 +243,33 @@ function boot() {
       el("p", { class: "message", text: r.message }),
     ];
     if (r.picture) {
-      var holder = el("div", { class: "muted small", text: "Loading the picture…" });
-      parts.push(holder);
-      call("ptPicture", [r.id], function (src) {
-        if (state.openId !== r.id) return;
-        if (!/^data:image\/jpeg;base64,/.test(src || "")) {
-          holder.textContent = "The picture could not be loaded.";
-          return;
+      var shot = function (src) {
+        return el("button", { type: "button", class: "shot", title: "Click for full size", onclick: function () {
+          showPicture(src);
+        } }, [el("img", { src: src, alt: "Picture of the user's SketchMapper window" })]);
+      };
+      if (pictures[r.id]) {
+        parts.push(shot(pictures[r.id]));
+      } else {
+        parts.push(el("div", { class: "muted small", "data-picture": r.id, text: "Loading the picture…" }));
+        if (!fetching[r.id]) {
+          fetching[r.id] = true;
+          var arrived = function (src) {
+            fetching[r.id] = false;
+            var holder = $("detail").querySelector("[data-picture]"); // the detail may have been drawn again
+            var mine = holder && holder.getAttribute("data-picture") === r.id;
+            if (!/^data:image\/jpeg;base64,/.test(src || "")) {
+              if (mine) holder.textContent = "The picture could not be loaded.";
+              return;
+            }
+            pictures[r.id] = src;
+            if (mine) holder.replaceWith(shot(src));
+          };
+          call("ptPicture", [r.id], arrived, function () {
+            arrived("");
+          });
         }
-        holder.replaceWith(el("button", { type: "button", class: "shot", title: "Click for full size",
-          onclick: function () {
-            showPicture(src);
-          } }, [el("img", { src: src, alt: "Picture of the user's SketchMapper window" })]));
-      });
+      }
     }
     parts.push(r.details ? el("pre", { class: "facts", text: r.details })
       : el("p", { class: "muted small", text: "No details added." }));
@@ -268,12 +287,24 @@ function boot() {
               mark(r, s);
             } });
         }))]));
+      // drawn again while someone types (a mark coming back, a refresh): their text and place stay
+      var old = box.querySelector("textarea");
+      if (old) old.setAttribute("data-gone", "1"); // leaving the page, the old box saves nothing
+      var typing = old && old.getAttribute("data-id") === r.id &&
+        (document.activeElement === old || old.value !== old.getAttribute("data-from"));
       var note = el("textarea", { "aria-label": "Note for the team", placeholder: "A note for the team (only the " +
-        "team sees it)", maxlength: "1000" });
-      note.value = r.note;
+        "team sees it)", maxlength: "1000", "data-id": r.id, "data-from": r.note });
+      note.value = typing ? old.value : r.note;
       note.addEventListener("blur", function () {
-        if (note.value.trim() !== r.note) saveNote(r, note.value);
+        if (!note.getAttribute("data-gone") && note.value.trim() !== r.note) saveNote(r, note.value);
       });
+      if (typing && document.activeElement === old) {
+        var at = [old.selectionStart, old.selectionEnd];
+        setTimeout(function () {
+          note.focus();
+          note.setSelectionRange(at[0], at[1]);
+        }, 0);
+      }
       parts.push(el("div", { class: "line" }, [el("span", { class: "label", text: "Note" }), note]));
     } else {
       parts.push(el("div", { class: "line" }, [el("span", { class: "label", text: "Status" }),
@@ -320,7 +351,7 @@ function boot() {
     renderList();
     renderDetail();
     var r = current();
-    if (r && r.status === "New" && state.data.canEdit) mark(r, "Seen");
+    if (r && r.status === "New" && state.data.canEdit) mark(r, "Seen", "New"); // never undoes a teammate's mark
     if (window.innerWidth <= 760) window.scrollTo(0, 0);
   }
 
@@ -344,9 +375,9 @@ function boot() {
     render();
   }
 
-  function mark(r, status) {
+  function mark(r, status, onlyIf) {
     if (r.status === status) return;
-    call("ptMark", [r.id, status], changed);
+    call("ptMark", onlyIf ? [r.id, status, onlyIf] : [r.id, status], changed);
   }
 
   function saveNote(r, text) {

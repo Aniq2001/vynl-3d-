@@ -29,7 +29,8 @@ from pathlib import Path
 from . import __version__
 
 # the team's receiving address (docs/feedback-setup.md: Execute as Me, Anyone); empty would mean sending is off
-RECEIVER_URL = "https://script.google.com/macros/s/AKfycbxixRYnWJLP_X-fTIS5Vkd7iXkbns5dQ0FTZRbsP-01bgn46n5Tg61uFDfYz95G1CA-/exec"
+RECEIVER_URL = ("https://script.google.com/macros/s/"
+                "AKfycbxixRYnWJLP_X-fTIS5Vkd7iXkbns5dQ0FTZRbsP-01bgn46n5Tg61uFDfYz95G1CA-/exec")
 SETTING_KEY = "feedback/receiver_url"  # a setting that overrides RECEIVER_URL (tests, or a new address early)
 
 KINDS = ("Problem", "Idea", "Praise", "Criticism")

@@ -114,8 +114,9 @@ rail │ ┌ the 3D view, the whole width ────────────�
 * The rail is compact: small icons only, close together, with each tool's name and key in its tooltip. ☰ View → **Tool
   names on the rail** puts the words back under the icons (remembered for the next start).
 * **Move the tool bar** anywhere: drag its dotted grip to the left, top, right or bottom edge of the window, or drop it
-  anywhere to float as a small palette. On the top or bottom it lies in a row (two rows on a narrow window); on the top
-  it has its own row under the top bar. Right-click it, or ☰ View → **Tool bar**, to send it to an edge without
+  away from the edges to float it over the window (it keeps its shape). On the top or bottom it lies in a row (two rows
+  on a narrow window); on the top it has its own row under the top bar, and on the side of the panel icons a column of
+  its own beside them. Right-click it, or ☰ View → **Tool bar**, to send it to an edge without
   dragging. It opens on the same edge next time (a floating bar comes back on the edge it last sat on).
 * **Themes.** The **theme** button (the palette, top bar) opens a picker with every ready theme as a small swatch:
   **Light** (the default), **Dark**, **Ocean**, **Forest**, **Sunset**, **Lavender** and **Graphite** (plain, solid and

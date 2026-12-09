@@ -35,8 +35,11 @@ def test_project_cut_is_one_undo_step_keeps_textures_and_saves(prj, tmp_path):
     assert b.id == 1 and len(prj._undo) == n + 1 and b.roof_z == pytest.approx(6.0)
     bricks = [o for o in prj.model_objects() if "Brick" in o.name]
     assert bricks
-    inside = [o for o in bricks if np.any((o.vertices[:, 1] > 0.05) & (o.vertices[:, 1] < 0.29))]
-    assert inside  # the hole's sides are drawn with the building's brick
+    def low_sides(o):  # triangles from the front (y 0) to the bottom (y 0.3) in the lower half of the hole
+        T = o.vertices[o.faces]
+        return np.any((T[..., 1].min(1) < 0.01) & (T[..., 1].max(1) > 0.29) & (T[..., 2].max(1) < 2.5))
+
+    assert any(low_sides(o) for o in bricks)  # the hole's sides that face up are brick, not roof
     prj.save(tmp_path / "c.ptsm")
     assert len(Project.open(tmp_path / "c.ptsm").building(1).solid.zones) == 1
     prj.undo()

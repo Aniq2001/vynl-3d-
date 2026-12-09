@@ -38,8 +38,18 @@ FALLING = ("snow", "petals", "leaves")  # the theme switches whose fall repaints
 BULBS = ("#e5484d", "#30a46c", "#ffc53d", "#4ea8ff")
 BULB_STEP = 34
 CAP_DEPTH = 7.0
+WIND_MAX = 60.0  # the gentle wind drifts everything at most this far sideways (pixels), back and forth
+SWIRL_R = 70.0  # the pointer pushes falling things within this many pixels of it
+SWIRL_PUSH = 26.0  # ... at most this far, partly sideways, so they swirl round it
+GUST_S, GUST_PX = 1.6, 90.0  # a gust carries everything this far sideways over this many seconds, then settles
+FLURRY_S, FLURRY_EXTRA = 2.2, 1.2  # a snow flurry: up to this much more snow, in and out again over FLURRY_S
+NEAR_EVERY = 14  # one big soft flake near you per this many flakes
 
 _flake_cache: dict = {}
+_near_cache: dict = {}
+_gusts: list = []  # (start, strength) of the gusts not yet folded into _gust_base
+_gust_base = 0.0  # how far the gusts that have blown out left everything
+_flurry_t0: float | None = None
 
 
 # ---------------------------------------------------------------------------------------------- snow
@@ -63,33 +73,163 @@ def flakes(width: int, height: int, t: float, density: float = 1.0) -> list[tupl
         phase = rng.random() * math.tau
         x = (x0 + amp * math.sin(math.tau * t / period + phase)) % max(1, width)
         y = (y0 + speed * t) % span - 5.0
-        out.append((x, y, radius, 0.55 + 0.4 * (radius - 1.2) / 2.0))
+        out.append((x, y, radius, 0.4 + 0.55 * (radius - 1.2) / 2.0))  # the small ones further off are fainter
     if len(_flake_cache) > 8:
         _flake_cache.clear()
     _flake_cache[key] = out
     return out
 
 
+def near_flakes(width: int, height: int, t: float) -> list[tuple[float, float, float, float]]:
+    """A few big soft flakes close to you over a *width* x *height* window at time *t*: (x, y, radius, alpha) each,
+    as :func:`flakes`; bigger, faster and more see-through than the rest."""
+    key = (int(width), int(height), round(t, 4))
+    got = _near_cache.get(key)
+    if got is not None:
+        return got
+    n = max(4, int(width * height / FLAKE_AREA) // NEAR_EVERY)
+    rng = random.Random(20261226)
+    out = []
+    span = height + 16
+    for _ in range(n):
+        x0, y0 = rng.random() * width, rng.random() * span
+        speed = 46.0 + rng.random() * 16.0
+        radius = 4.0 + rng.random() * 1.5
+        amp = 10.0 + rng.random() * 8.0
+        period = 3.5 + rng.random() * 3.0
+        phase = rng.random() * math.tau
+        x = (x0 + amp * math.sin(math.tau * t / period + phase)) % max(1, width)
+        y = (y0 + speed * t) % span - 8.0
+        out.append((x, y, radius, 0.32 + 0.18 * rng.random()))
+    if len(_near_cache) > 8:
+        _near_cache.clear()
+    _near_cache[key] = out
+    return out
+
+
+# ---------------------------------------------------------------------------------------------- wind, gusts, pointer
+def wind_x(t: float) -> float:
+    """How far (pixels) the gentle wind has drifted everything sideways at time *t*: smooth, back and forth, changing
+    now and then, never more than :data:`WIND_MAX`."""
+    return 30.0 * math.sin(t / 9.0) + 18.0 * math.sin(t / 4.1 + 1.3) + 9.0 * math.sin(t / 2.3 + 0.4)
+
+
+def gust(now: float, strength: float = 1.0) -> None:
+    """A gust starting at clock time *now*: everything falling is carried :data:`GUST_PX` x *strength* sideways
+    (negative: to the left) over :data:`GUST_S`, lifting a little on the way."""
+    global _gust_base
+    keep = []
+    for t0, k in _gusts:
+        if t0 + GUST_S <= now:
+            _gust_base += k * GUST_PX  # blown out: where it left everything stays
+        else:
+            keep.append((t0, k))
+    _gusts[:] = keep + [(float(now), float(strength))]
+
+
+def gust_offset(t: float) -> tuple[float, float]:
+    """How far (dx, dy) the gusts have carried everything at time *t*."""
+    dx, dy = _gust_base, 0.0
+    for t0, k in _gusts:
+        f = (t - t0) / GUST_S
+        if f <= 0.0:
+            continue
+        if f >= 1.0:
+            dx += k * GUST_PX
+            continue
+        dx += k * GUST_PX * f * f * (3.0 - 2.0 * f)
+        dy -= abs(k) * 14.0 * math.sin(math.pi * f)
+    return dx, dy
+
+
+def flurry(now: float) -> None:
+    """A snow flurry from clock time *now*: more snow for :data:`FLURRY_S`, fading in and out."""
+    global _flurry_t0
+    _flurry_t0 = float(now)
+
+
+def flurry_k(t: float) -> float:
+    """How strong the flurry is at time *t*: 0 (none) .. 1."""
+    if _flurry_t0 is None:
+        return 0.0
+    f = (t - _flurry_t0) / FLURRY_S
+    return math.sin(math.pi * f) if 0.0 < f < 1.0 else 0.0
+
+
+def push(x: float, y: float, px: float, py: float) -> tuple[float, float]:
+    """How far the pointer at (px, py) pushes something falling at (x, y): away from it and partly round it, most
+    near it, nothing from :data:`SWIRL_R` on."""
+    dx, dy = x - px, y - py
+    d = math.hypot(dx, dy)
+    if d >= SWIRL_R:
+        return 0.0, 0.0
+    if d < 1e-6:
+        dx, dy, d = 0.0, -1.0, 1.0
+    k = SWIRL_PUSH * (1.0 - d / SWIRL_R) ** 2
+    ux, uy = dx / d, dy / d
+    c, s_ = 0.82, 0.57  # 35 degrees round
+    return k * (ux * c - uy * s_), k * (ux * s_ + uy * c)
+
+
+def _drift(t: float) -> tuple[float, float]:
+    """The wind's and the gusts' (dx, dy) at time *t*, for those nearest you (the further off move less)."""
+    gx, gy = gust_offset(t)
+    return wind_x(t) + gx, gy
+
+
+def _moved(x: float, y: float, depth: float, width: int, drift, pointer) -> tuple[float, float]:
+    """(x, y) of something falling *depth* (0 far .. 1 near) away, drifted and pushed aside by the pointer."""
+    par = 0.55 + 0.45 * depth
+    x = (x + drift[0] * par) % max(1, width)
+    y += drift[1] * par
+    if pointer is not None:
+        dx, dy = push(x, y, pointer.x(), pointer.y())
+        x, y = x + dx, y + dy
+    return x, y
+
+
 def paint_snow(p: QtGui.QPainter, area: QtCore.QRect, origin: QtCore.QPoint, window: QtCore.QSize, t: float,
-               light: bool) -> None:
+               light: bool, pointer: QtCore.QPointF | None = None) -> None:
     """Draw the flakes that fall inside *area* (in *p*'s coordinates). *origin* is where *p*'s (0, 0) lies in the
-    window, so every part of the window shows the same snowfall; *window* is the window's size."""
+    window, so every part of the window shows the same snowfall; *window* is the window's size; *pointer* (window
+    coordinates) pushes the flakes near it aside. The wind, gusts and a flurry move them too."""
     ox, oy = origin.x(), origin.y()
-    left, top, right, bottom = area.left() - 4, area.top() - 4, area.right() + 4, area.bottom() + 4
+    w, h = window.width(), window.height()
+    left, top, right, bottom = area.left() - 7, area.top() - 7, area.right() + 7, area.bottom() + 7
+    drift = _drift(t)
+    base = flakes(w, h, t)
+    k = flurry_k(t)
+    extra = flakes(w, h, t, 1.0 + FLURRY_EXTRA)[len(base):] if k > 0.0 else []
     p.save()
     p.setRenderHint(QtGui.QPainter.Antialiasing)
     rim = QtGui.QColor("#9fb3c8")
-    for x, y, r, a in flakes(window.width(), window.height(), t):
+    for fade, items in ((1.0, base), (k, extra)):
+        for x, y, r, a in items:
+            x, y = _moved(x, y, (r - 1.2) / 2.0, w, drift, pointer)
+            x, y = x - ox, y - oy
+            if not (left <= x <= right and top <= y <= bottom):
+                continue
+            a *= fade
+            c = QtGui.QColor(255, 255, 255, int(255 * a))
+            if light:
+                rim.setAlpha(int(150 * a))
+                p.setPen(QtGui.QPen(rim, 0.8))
+            else:
+                p.setPen(Qt.NoPen)
+            p.setBrush(c)
+            p.drawEllipse(QtCore.QPointF(x, y), r, r)
+    p.setPen(Qt.NoPen)
+    for x, y, r, a in near_flakes(w, h, t):  # the big soft ones near you, last: in front
+        x, y = _moved(x, y, 1.4, w, drift, pointer)
         x, y = x - ox, y - oy
         if not (left <= x <= right and top <= y <= bottom):
             continue
-        c = QtGui.QColor(255, 255, 255, int(255 * a))
-        if light:
-            rim.setAlpha(int(150 * a))
-            p.setPen(QtGui.QPen(rim, 0.8))
-        else:
-            p.setPen(Qt.NoPen)
-        p.setBrush(c)
+        g = QtGui.QRadialGradient(QtCore.QPointF(x, y), r)
+        core = QtGui.QColor(255, 255, 255, int(255 * a)) if not light else QtGui.QColor(214, 226, 240, int(255 * a))
+        g.setColorAt(0.0, core)
+        g.setColorAt(0.55, QtGui.QColor(core.red(), core.green(), core.blue(), int(170 * a)))
+        g.setColorAt(1.0, QtGui.QColor(core.red(), core.green(), core.blue(), 0))
+        p.setBrush(QtGui.QBrush(g))
         p.drawEllipse(QtCore.QPointF(x, y), r, r)
     p.restore()
 
@@ -145,17 +285,19 @@ def _petal_shape() -> QtGui.QPainterPath:
 
 
 def paint_petals(p: QtGui.QPainter, area: QtCore.QRect, origin: QtCore.QPoint, window: QtCore.QSize, t: float,
-                 light: bool) -> None:
+                 light: bool, pointer: QtCore.QPointF | None = None) -> None:
     """Draw the petals that fall inside *area* (in *p*'s coordinates), as :func:`paint_snow` draws the flakes: one
     petal fall for the whole window, *origin* being where *p*'s (0, 0) lies in it."""
     _paint_shapes(p, area, origin, petals(window.width(), window.height(), t), _petal_shape(), PETAL_TONES,
-                  PETAL_RIM, light)
+                  PETAL_RIM, light, window.width(), _drift(t), pointer, (7.0, 4.5))
 
 
-def _paint_shapes(p, area, origin, items, shape, tone_names, rim_name, light) -> None:
+def _paint_shapes(p, area, origin, items, shape, tone_names, rim_name, light, width, drift, pointer, sizes) -> None:
     """Draw falling *items* (x, y, size, angle, flutter, tone) as *shape* inside *area*, with a rim on light
-    backdrops."""
+    backdrops; drifted by the wind and gusts (the bigger, nearer ones more; *sizes* = smallest size, size range)
+    and pushed aside by the *pointer*."""
     ox, oy = origin.x(), origin.y()
+    lo, span = sizes
     reach = 0.6 * max((it[2] for it in items), default=0.0) + 1.0  # the largest one's half-length, and a pixel
     left, top, right, bottom = area.left() - reach, area.top() - reach, area.right() + reach, area.bottom() + reach
     p.save()
@@ -169,6 +311,7 @@ def _paint_shapes(p, area, origin, items, shape, tone_names, rim_name, light) ->
     for c in tones:
         c.setAlpha(225)
     for x, y, size, angle, flutter, tone in items:
+        x, y = _moved(x, y, (size - lo) / span, width, drift, pointer)
         x, y = x - ox, y - oy
         if not (left <= x <= right and top <= y <= bottom):
             continue
@@ -201,7 +344,7 @@ def leaves(width: int, height: int, t: float, density: float = 1.0) -> list[tupl
     for i in range(n):
         x0, y0 = rng.random() * width, rng.random() * span
         speed = 16.0 + rng.random() * 16.0
-        size = 9.0 + rng.random() * 5.0
+        size = 11.0 + rng.random() * 5.0
         amp = 12.0 + rng.random() * 18.0
         period = 2.6 + rng.random() * 3.0
         phase = rng.random() * math.tau
@@ -226,25 +369,27 @@ def _leaf_shape() -> QtGui.QPainterPath:
 
 
 def paint_leaves(p: QtGui.QPainter, area: QtCore.QRect, origin: QtCore.QPoint, window: QtCore.QSize, t: float,
-                 light: bool) -> None:
+                 light: bool, pointer: QtCore.QPointF | None = None) -> None:
     """Draw the leaves that fall inside *area* (in *p*'s coordinates), as :func:`paint_petals` draws the petals."""
     _paint_shapes(p, area, origin, leaves(window.width(), window.height(), t), _leaf_shape(), LEAF_TONES, LEAF_RIM,
-                  light)
+                  light, window.width(), _drift(t), pointer, (11.0, 5.0))
 
 
-def paint_falling(p: QtGui.QPainter, area: QtCore.QRect, origin: QtCore.QPoint, window: QtCore.QSize) -> None:
-    """The snow and the petals the active theme has, falling inside *area* now (see :func:`paint_snow`)."""
+def paint_falling(p: QtGui.QPainter, area: QtCore.QRect, origin: QtCore.QPoint, window: QtCore.QSize,
+                  pointer: QtCore.QPointF | None = None) -> None:
+    """The snow, petals and leaves the active theme has, falling inside *area* now (see :func:`paint_snow`), pushed
+    aside round *pointer* (window coordinates; None: no pointer)."""
     theme = th.active()
     if not any(getattr(theme, n, False) for n in FALLING):
         return
     light = th.qcolor(th.palette()["backdrop"]).lightness() > 128
     now = clock().frame_time()  # the same frame for every part repainted until the next tick
     if theme.snow:
-        paint_snow(p, area, origin, window, now, light)
+        paint_snow(p, area, origin, window, now, light, pointer)
     if getattr(theme, "petals", False):
-        paint_petals(p, area, origin, window, now, light)
+        paint_petals(p, area, origin, window, now, light, pointer)
     if getattr(theme, "leaves", False):
-        paint_leaves(p, area, origin, window, now, light)
+        paint_leaves(p, area, origin, window, now, light, pointer)
 
 
 def paint_snow_cap(p: QtGui.QPainter, rect: QtCore.QRectF, radius: float) -> None:
@@ -289,6 +434,7 @@ class FestiveClock(QtCore.QObject):
         self._needs: dict = {}  # widget -> the theme switch it repaints for ("snow" ...); absent: any motion
         self._t0 = time.perf_counter()
         self._frame = 0.0  # the time of the last frame drawn: still while the clock is stopped
+        self._pointer: QtCore.QPoint | None = None  # the pointer (global) at the last frame; None while stopped
 
     def time(self) -> float:
         return time.perf_counter() - self._t0
@@ -297,6 +443,11 @@ class FestiveClock(QtCore.QObject):
         """The time of the frame being drawn: it moves on only when the clock ticks, so a part of a window that
         repaints in between (a hovered button) draws the same snow and petals as the rest of it."""
         return self._frame
+
+    def pointer(self) -> QtCore.QPoint | None:
+        """Where the pointer was (screen coordinates) when the frame being drawn began; None while the clock is
+        stopped, so nothing reacts to it then."""
+        return self._pointer
 
     def running(self) -> bool:
         return self._timer.isActive()
@@ -339,10 +490,12 @@ class FestiveClock(QtCore.QObject):
         if self._wanted():
             if not self._timer.isActive():
                 self._frame = self.time()
+                self._pointer = _cursor_pos()
                 self._timer.start()
         elif self._timer.isActive():
             self._timer.stop()
             self._frame = self.time()
+            self._pointer = None
             for w in list(self._widgets):  # one last frame, so nothing stays half-drawn
                 if _alive(w):
                     w.update()
@@ -352,6 +505,7 @@ class FestiveClock(QtCore.QObject):
             self.sync()
             return
         self._frame = self.time()
+        self._pointer = _cursor_pos()
         t = th.active()
         for w, region in list(self._widgets.items()):
             if not _alive(w):
@@ -367,6 +521,16 @@ class FestiveClock(QtCore.QObject):
         self._timer.stop()
         self._widgets.clear()
         self._needs.clear()
+
+
+def _cursor_pos() -> QtCore.QPoint:
+    return QtGui.QCursor.pos()
+
+
+def pointer_in(w: QtWidgets.QWidget) -> QtCore.QPointF | None:
+    """The clock's pointer in *w*'s coordinates (None while the clock is stopped)."""
+    g = clock().pointer()
+    return None if g is None else QtCore.QPointF(w.mapFromGlobal(g))
 
 
 def _alive(w) -> bool:
@@ -529,7 +693,7 @@ def frame_region(win: QtWidgets.QWidget) -> QtGui.QRegion:
 
 def paint_window(win: QtWidgets.QWidget, p: QtGui.QPainter) -> None:
     """The snow or petals behind the window frame (from the window's paintEvent, after the colour backdrop)."""
-    paint_falling(p, win.rect(), QtCore.QPoint(0, 0), win.size())
+    paint_falling(p, win.rect(), QtCore.QPoint(0, 0), win.size(), pointer_in(win))
 
 
 def paint_card(card: QtWidgets.QWidget, p: QtGui.QPainter, radius: float) -> None:
@@ -537,7 +701,7 @@ def paint_card(card: QtWidgets.QWidget, p: QtGui.QPainter, radius: float) -> Non
     contents)."""
     t = th.active()
     win = card.window()
-    paint_falling(p, card.rect(), card.mapTo(win, QtCore.QPoint(0, 0)), win.size())
+    paint_falling(p, card.rect(), card.mapTo(win, QtCore.QPoint(0, 0)), win.size(), pointer_in(win))
     if t.snow_caps:
         paint_snow_cap(p, QtCore.QRectF(card.rect()), th.radius(radius))
 
@@ -550,7 +714,7 @@ def paint_dialog(dlg: QtWidgets.QWidget, p: QtGui.QPainter, sheet: QtCore.QRectF
         path = QtGui.QPainterPath()
         path.addRoundedRect(sheet, th.radius(radius), th.radius(radius))
         p.setClipPath(path)
-        paint_falling(p, dlg.rect(), QtCore.QPoint(0, 0), dlg.size())
+        paint_falling(p, dlg.rect(), QtCore.QPoint(0, 0), dlg.size(), pointer_in(dlg))
         p.restore()
     if t.snow_caps:
         paint_snow_cap(p, sheet, th.radius(radius))

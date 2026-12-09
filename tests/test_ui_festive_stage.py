@@ -1,7 +1,7 @@
 """The festive stage over the top band and the props in the status row: never on a control or the 3D view."""
 import numpy as np
 import pytest
-from PySide6 import QtCore, QtWidgets
+from PySide6 import QtCore, QtGui, QtWidgets
 
 from postterra_sketchmapper.ui import appearance as ap
 from postterra_sketchmapper.ui import festive_stage as fs
@@ -181,3 +181,109 @@ def test_ground_props(qapp):
         assert not g.isHidden() and g.sizeHint().width() > 20 and g.sizeHint().height() == 22
     g.set_decor("")
     assert g.isHidden()
+
+
+@pytest.fixture
+def reacting(monkeypatch):
+    from postterra_sketchmapper.ui import festive
+    monkeypatch.setattr(festive, "reacts", lambda: True)
+    monkeypatch.setattr(festive, "_gusts", [])
+    monkeypatch.setattr(festive, "_gust_base", 0.0)
+    return festive
+
+
+def _centre(stage, i=0):
+    return stage.items()[i][1].center()
+
+
+def test_hover_pokes_an_item(qapp, reacting):
+    host, top, rows, view, stage = _window(qapp, 1300)
+    stage.hover(_centre(stage), 1.0)
+    assert stage.swing_at(0, 1.25) != 0.0 and stage.swing_at(1, 1.25) == 0.0
+    assert stage.swing_at(0, 1.0 + fs.SWING_S + 0.1) == 0.0  # it settles
+    stage.hover(_centre(stage), 1.5)  # still over it: no new push
+    assert stage.swing_at(0, 1.0 + fs.SWING_S + 0.1) == 0.0
+    assert stage.dirty_region(1.25).contains(_centre(stage))
+
+
+@pytest.mark.parametrize("decor, style", (("cny", "sparks"), ("raya", "sparkles"), ("halloween", "glow"),
+                                          ("sakura", "petals"), ("autumn", "leaves")))
+def test_click_on_an_item_bursts(qapp, reacting, decor, style):
+    host, top, rows, view, stage = _window(qapp, 1300, decor)
+    assert stage.click_at(_centre(stage), 2.0)
+    assert [b[0] for b in stage.bursts()] == [style] and stage.swing_at(0, 2.2) != 0.0
+    assert not stage.effects_region(2.3).isEmpty()
+    if decor in ("sakura", "autumn"):
+        assert reacting.gust_offset(2.0 + reacting.GUST_S)[0] != 0.0  # a gust of petals or leaves
+
+
+def test_bursts_end(qapp, reacting):
+    host, top, rows, view, stage = _window(qapp, 1300)
+    stage.click_at(_centre(stage), 2.0)
+    after = 2.0 + fs.EFFECT_S + 0.05
+    assert stage.effects_region(after).isEmpty()
+    stage.dirty_region(after)
+    assert stage.bursts() == []  # forgotten once over
+
+
+def test_bursts_never_draw_on_a_control(qapp, reacting):
+    host, top, rows, view, stage = _window(qapp, 1300)
+    stage.click_at(_centre(stage), 2.0)
+    controls = QtGui.QRegion()
+    for c in _controls(host, (top, *rows)):
+        controls += QtGui.QRegion(c.translated(-stage.pos()))
+    assert not stage.effects_region(2.4).intersects(controls)
+
+
+def _press(stage, widget, at_stage):
+    from PySide6 import QtGui as G
+    g = stage.mapToGlobal(at_stage)
+    return G.QMouseEvent(QtCore.QEvent.MouseButtonPress, QtCore.QPointF(widget.mapFromGlobal(g)), QtCore.QPointF(g),
+                         QtCore.Qt.LeftButton, QtCore.Qt.LeftButton, QtCore.Qt.NoModifier)
+
+
+def test_clicks_off_the_items_pass_through(qapp, reacting):
+    host, top, rows, view, stage = _window(qapp, 1300)
+    button = next(b for b in rows[0].findChildren(QtWidgets.QPushButton) if b.text() == "Fit")
+    on_button = button.mapTo(stage, button.rect().center())
+    assert not stage.click_at(on_button, 2.0) and stage.bursts() == []
+    assert not stage.eventFilter(rows[0], _press(stage, rows[0], on_button))  # the button's press goes on
+    assert stage.eventFilter(top, _press(stage, top, _centre(stage)))  # a press on a lantern stops there
+    assert stage.bursts()
+
+
+def test_no_reactions_without_motion(qapp, monkeypatch):
+    from postterra_sketchmapper.ui import festive
+    monkeypatch.setattr(festive, "reacts", lambda: False)
+    host, top, rows, view, stage = _window(qapp, 1300)
+    stage.hover(_centre(stage), 1.0)
+    assert stage.swing_at(0, 1.25) == 0.0
+    assert not stage.click_at(_centre(stage), 2.0) and stage.bursts() == []
+    assert not stage.eventFilter(top, _press(stage, top, _centre(stage)))  # the click falls through, as before
+
+
+def test_halloween_click_lets_the_bats_out(qapp, reacting):
+    host, top, rows, view, stage = _window(qapp, 1300, "halloween")
+    stage.relayout()
+    assert stage.flyer_rects(11.0) == []  # 11 s into the 20 s round: no bats
+    stage.click_at(_centre(stage), 10.0)
+    assert stage.flyer_rects(11.0)
+
+
+def test_props_take_clicks(qapp, reacting, monkeypatch):
+    from PySide6 import QtGui as G
+    seen = []
+    monkeypatch.setattr(reacting, "celebrate", lambda win, now, big=False: seen.append(big))
+    g = fs.GroundProps()
+    g.set_decor("christmas"); g.show(); qapp.processEvents()
+    assert not g.testAttribute(QtCore.Qt.WA_TransparentForMouseEvents)
+    at = QtCore.QPointF(g.prop_rects()[0][1].center())
+    ev = G.QMouseEvent(QtCore.QEvent.MouseButtonPress, at, QtCore.QPointF(g.mapToGlobal(at.toPoint())),
+                       QtCore.Qt.LeftButton, QtCore.Qt.LeftButton, QtCore.Qt.NoModifier)
+    QtWidgets.QApplication.sendEvent(g, ev)
+    assert seen == [False] and ev.isAccepted() and g.swing_at(0, reacting.clock().time() + 0.2) != 0.0
+    monkeypatch.setattr(reacting, "reacts", lambda: False)
+    ev2 = G.QMouseEvent(QtCore.QEvent.MouseButtonPress, at, QtCore.QPointF(g.mapToGlobal(at.toPoint())),
+                        QtCore.Qt.LeftButton, QtCore.Qt.LeftButton, QtCore.Qt.NoModifier)
+    QtWidgets.QApplication.sendEvent(g, ev2)
+    assert seen == [False]  # no motion: nothing happens

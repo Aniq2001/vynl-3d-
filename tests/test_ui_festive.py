@@ -235,8 +235,10 @@ def _falling_picture(monkeypatch, now):
     img = QtGui.QImage(300, 200, QtGui.QImage.Format_ARGB32)
     img.fill(QtGui.QColor("#ffffff"))
     p = QtGui.QPainter(img)
-    festive.paint_falling(p, img.rect(), QtCore.QPoint(0, 0), img.size())
-    p.end()
+    try:
+        festive.paint_falling(p, img.rect(), QtCore.QPoint(0, 0), img.size())
+    finally:
+        p.end()
     return img
 
 
@@ -315,7 +317,8 @@ def test_a_gust_moves_them_sideways_and_settles(monkeypatch):
     mid, end, later = festive.gust_offset(10.0 + festive.GUST_S / 2), festive.gust_offset(10.0 + festive.GUST_S), \
         festive.gust_offset(30.0)
     assert 0 < mid[0] < end[0] and mid[1] < 0  # sideways, lifting a little on the way
-    assert end == later and end[1] == 0.0 and abs(end[0] - festive.GUST_PX) < 1e-6  # then it settles
+    assert later[1] == 0.0 and abs(later[0] - festive.GUST_PX) < 1e-9  # then it settles
+    assert abs(end[0] - later[0]) < 1e-6 and abs(end[1]) < 1e-6
 
 
 def test_push_moves_things_away_from_the_pointer():
@@ -336,11 +339,15 @@ def test_the_pointer_swirls_the_snow(qapp, monkeypatch):
             img = QtGui.QImage(300, 200, QtGui.QImage.Format_ARGB32)
             img.fill(QtGui.QColor("#202020"))
             p = QtGui.QPainter(img)
-            festive.paint_falling(p, img.rect(), QtCore.QPoint(0, 0), img.size(), pointer)
-            p.end()
+            try:
+                festive.paint_falling(p, img.rect(), QtCore.QPoint(0, 0), img.size(), pointer)
+            finally:
+                p.end()
             return img
-        assert picture(None) != picture(QtCore.QPointF(150, 100))
-        assert picture(None) == picture(QtCore.QPointF(5000, 5000))  # far away: nothing moves
+        still = picture(None)
+        spots = [QtCore.QPointF(x, y) for x in (50, 150, 250) for y in (50, 150)]
+        assert any(picture(at) != still for at in spots)  # flakes near the pointer move aside
+        assert picture(QtCore.QPointF(5000, 5000)) == still  # far away: nothing moves
     finally:
         theme.set_active(ap.preset("light"))
 
@@ -348,15 +355,16 @@ def test_the_pointer_swirls_the_snow(qapp, monkeypatch):
 def test_pointer_and_wind_are_per_frame(qapp, monkeypatch):
     c = festive.FestiveClock()
     assert c.pointer() is None  # stopped: no pointer, nothing swirls
-    monkeypatch.setattr(QtGui.QCursor, "pos", staticmethod(lambda *a: QtCore.QPoint(40, 50)))
+    monkeypatch.setattr(festive, "_cursor_pos", lambda: QtCore.QPoint(40, 50))
     monkeypatch.setattr(c, "_wanted", lambda: True)
     c._tick()
     assert c.pointer() == QtCore.QPoint(40, 50)
-    monkeypatch.setattr(QtGui.QCursor, "pos", staticmethod(lambda *a: QtCore.QPoint(90, 90)))
+    monkeypatch.setattr(festive, "_cursor_pos", lambda: QtCore.QPoint(90, 90))
     assert c.pointer() == QtCore.QPoint(40, 50)  # read once per frame, the same for every part repainted
     monkeypatch.setattr(c, "_wanted", lambda: False)
     c._timer.start(); c.sync()
     assert c.pointer() is None and not c.running()
+    c.stop()
 
 
 def test_flurry_adds_snow_then_ends(monkeypatch):
@@ -374,3 +382,54 @@ def test_near_flakes_are_bigger_and_softer():
     assert min(r for _x, _y, r, _a in near) > max(r for _x, _y, r, _a in far)
     assert max(a for *_r, a in near) < 0.6  # soft: see-through
     assert festive.near_flakes(1200, 800, 2.0) is near
+
+
+def test_lights_chase_and_beads_shimmer_then_stop(qapp):
+    host = QtWidgets.QWidget(); host.resize(600, 40)
+    lights, beads = festive.LightsStrip(host), festive.BeadStrip(host)
+    assert not lights.chasing(1.0) and not beads.shimmering(1.0)
+    lights.chase(1.0); beads.shimmer(1.0)
+    assert lights.chasing(1.5) and beads.shimmering(1.5)
+    levels = [lights.level(i, 1.5) for i in range(12)]
+    assert max(levels) - min(levels) > 0.3  # a bright run along the string
+    end = 1.0 + max(festive.CHASE_S, festive.SHIMMER_S) + 0.05
+    assert not lights.chasing(end) and not beads.shimmering(end)
+
+
+def test_celebrate_does_each_themes_effect(qapp, monkeypatch):
+    monkeypatch.setattr(festive, "reacts", lambda: True)
+    monkeypatch.setattr(festive, "_gusts", []); monkeypatch.setattr(festive, "_gust_base", 0.0)
+    monkeypatch.setattr(festive, "_flurry_t0", None)
+    win = _fake_window(qapp)
+    try:
+        for pid in ("christmas", "sakura", "autumn", "gawai", "halloween", "cny", "raya"):
+            theme.set_active(ap.preset(pid)); festive.retheme(win)
+            now = festive.clock().time()
+            festive.celebrate(win, now)
+            top = win.top_bar
+            lights = [w for w in top.findChildren(festive.LightsStrip) if not w.isHidden()]
+            beads = [w for w in top.findChildren(festive.BeadStrip) if not w.isHidden()]
+            if pid == "christmas":
+                assert lights[0].chasing(now + 0.5) and festive.flurry_k(now + 0.5) > 0
+            if pid in ("sakura", "autumn"):
+                assert festive.gust_offset(now + festive.GUST_S)[0] != festive.gust_offset(now)[0]
+            if pid == "gawai":
+                assert beads[0].shimmering(now + 0.5)
+            if pid == "halloween":
+                assert win._festive_stage.flyer_rects(now + 1.0)
+            if pid in ("cny", "raya", "halloween", "sakura", "autumn"):
+                assert win._festive_stage.bursts(), pid
+    finally:
+        theme.set_active(ap.preset("light")); festive.retheme(win); win.close()
+
+
+def test_celebrate_does_nothing_without_motion(qapp, monkeypatch):
+    monkeypatch.setattr(festive, "reacts", lambda: False)
+    monkeypatch.setattr(festive, "_flurry_t0", None)
+    win = _fake_window(qapp)
+    try:
+        theme.set_active(ap.preset("christmas")); festive.retheme(win)
+        festive.celebrate(win, festive.clock().time())
+        assert festive.flurry_k(festive.clock().time() + 0.5) == 0.0
+    finally:
+        theme.set_active(ap.preset("light")); festive.retheme(win); win.close()

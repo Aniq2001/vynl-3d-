@@ -148,10 +148,13 @@ rail │ ┌ the 3D view, the whole width ────────────�
   animations off the decorations stand still and the dragon rests. Any theme can have them: Theme studio › Extras ›
   Decorations, Khubaib wears, The Chinese New Year dragon.
 * **A pet** in the status row (off unless you switch it on): Theme studio › Extras › **A pet in the status row**, and
-  pick a **Cat**, a **Dog** or a **Penguin**. It sits in the free stretch at the bottom right (never on the memory
-  reading, a message or the festive props), blinks, looks round, strolls a few steps and naps now and then; it looks at
-  the pointer when it comes near and hops with a heart when clicked. It belongs to the app, not to a theme, is hidden
-  in Present and sits still with animations off, on Balanced or Low graphics, or with the app in the background.
+  pick a **Cat**, a **Dog** or a **Penguin**. It has the free stretch at the bottom right to itself (never the memory
+  reading, a message or the festive props; the row grows a little taller while it shows): it walks left and right
+  along it, sits and looks round, plays with its toy (a ball of yarn, a tennis ball, a snowball: a play bow, a pat and a
+  chase; the penguin slides after it on its belly) and naps now and then; it looks at the pointer when it comes near
+  and hops with a heart when clicked. It belongs to the app, not to a theme, is hidden in Present and sits still with
+  animations off, on Balanced or Low graphics (View › Graphics quality › High brings it to life), or with the app in
+  the background.
 * **Theme studio** (*Customize theme…* in the picker, or ☰ View → **Theme studio…**): change the colours, the glass
   (see-through, blur, Liquid / Frosted / Solid), the roundness of every corner, the font and its size, and the extras
   (snow, petals, leaves, ghosts, rising lights, feathers, lights, snow caps, star). Every change shows on the app at once and saves itself; the first change to a ready

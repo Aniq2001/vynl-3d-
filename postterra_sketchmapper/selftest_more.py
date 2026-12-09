@@ -3979,6 +3979,51 @@ def check_a_redraw_keeps_the_actors_of_unchanged_surfaces(win, files):
     _settle()
 
 
+
+def check_the_welcome_tour_shows_the_basics(win, files):
+    """Help > Welcome tour: Khubaib's card walks through the basics in a top corner of the 3D view, never over the
+    middle of it; a ring shows the button each step talks about; nothing blocks the window or takes the keyboard; a
+    step's button does the step; Present hides the tour and leaving brings it back; Skip tour closes it and is
+    remembered. (Who sees it pop up at the start is tested in tests/test_welcome_tour.py.)"""
+    from .ui import welcome_tour as wt
+
+    if win.is_presenting:
+        win.leave_present()
+    assert "Welcome tour…" in _menu_texts(win.main_menu), "Help has no Welcome tour"
+    win.welcome_tour_act.trigger()
+    _settle(300)
+    t = win._welcome_tour
+    assert t.is_open and t.index == 0 and t.card.isVisible(), "Help > Welcome tour did not open it"
+    assert QtWidgets.QApplication.activeModalWidget() is None and not t.card.isWindow()
+    assert all(b.focusPolicy() == Qt.NoFocus for b in t.card.findChildren(QtWidgets.QAbstractButton))
+    keys = [s.key for s in t.steps]
+    parent = t.card.parentWidget()
+    for i, key in enumerate(keys):
+        t.go(i)
+        _settle(150)
+        card = t.card.geometry()
+        assert parent.rect().contains(card), (key, card, parent.rect())
+        assert not card.contains(win.free_view_rect().center()), f"the {key} card covers the middle of the view"
+        if key in ("draw", "push", "decorate", "ready"):
+            assert t.ring.isVisible() and win.rect().contains(t.ring.geometry()), f"no ring on the {key} step"
+    t.go(keys.index("draw"))
+    t.card.act_btn.click()
+    _settle(150)
+    assert win.click_mode == "rect", win.click_mode
+    win.set_mode("select")
+    win.enter_present()
+    _settle(150)
+    t.poll()
+    assert not t.card.isVisible() and not t.ring.isVisible(), "the tour shows in Present"
+    win.leave_present()
+    _settle(150)
+    t.poll()
+    assert t.card.isVisible(), "the tour did not come back after Present"
+    t.card.skip_btn.click()
+    _settle(100)
+    assert not t.is_open and not t.card.isVisible() and wt.state() == wt.SKIPPED
+
+
 CHECKS = (
     check_sticker_edits_redraw_the_plan_chip_and_wall_bar,
     check_opening_a_file_forgets_the_chosen_wall,
@@ -4032,6 +4077,7 @@ CHECKS = (
     check_a_model_redraw_draws_the_view_once,
     check_a_redraw_keeps_the_actors_of_unchanged_surfaces,
     check_selecting_a_building_draws_the_view_once,
+    check_the_welcome_tour_shows_the_basics,
 )
 
 

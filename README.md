@@ -519,6 +519,21 @@ draw.
 * **☰ Tools › Add Khubaib** puts him (back) into any design, front-left of everything in it (one undo step), and
   **☰ Tools › Khubaib says hi in new designs** turns him off and on (remembered).
 
+## Welcome tour (new users)
+
+A **new user's first start** opens Khubaib's welcome tour: a small card in a top corner of the 3D view, with his own
+drawing on it (in the theme's festive outfit), that walks through the basics in a few steps: moving the view, drawing
+a building, opening a scan or a model, Push/Pull and the main tools, materials, stickers and ready designs, putting the
+design on the map, and saving (PTSM, GDB, SLPK, OBJ, KMZ, DAE, SKP). A thin ring shows the button each step talks
+about, a button on the card can do the step for you, and a "Try it" line ticks itself when you do it.
+
+* It never gets in the way: no dialog, nothing darkened, its buttons never take the keyboard, clicks go through the
+  ring, the card can be dragged anywhere, and Present hides it. **Skip tour** (or ✕) closes it.
+* **Help › Welcome tour…** opens it again, for anyone, at any time.
+* Who is new is decided once (`ui/welcome_tour.py`, setting `welcome/state`): a profile with any earlier setting
+  (recent files, panel layout, theme …), the old Vynl 3D settings or app data counts as an existing user, who never
+  sees it pop up, not even after an update. A new user sees it once: closing the app half way does not bring it back.
+
 ## Designs (ready buildings, stairs, doors, windows, balconies, roofs, walls, outdoor)
 
 The **Designs** panel (☰ Tools › Designs, or its stairs icon in the panel tray) is a design library of 92 designs,

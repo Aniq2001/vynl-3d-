@@ -428,6 +428,13 @@ class MapTools:
         form.addRow("Longitude", dlg.lon)
         form.addRow("Turn", dlg.north)
         form.addRow("Ground", ground)
+        dlg.map_size = spin(0.0, 10.0, float(getattr(prj, "map_size", 0.0) or 0.0) / 1000.0, 1, " km",
+                            "How much ground the satellite map under the design covers: a square this wide round the "
+                            "design (the dashed square), set before you model. The map still grows if the design "
+                            "grows past it. Lowest: just round the design")
+        dlg.map_size.setSingleStep(0.5)
+        dlg.map_size.setSpecialValueText("Round the design")
+        form.addRow("Map size", dlg.map_size)
         v.addSpacing(6)
         v.addLayout(form)
         dlg.ground_note = muted()
@@ -583,6 +590,41 @@ class MapTools:
                 box = dlg.map.design_box()
                 if box:
                     set_spins((box[0] + box[1]) / 2.0, (box[2] + box[3]) / 2.0)
+            show_area()
+
+        def design_xy():
+            """The design's (xmin, ymin, xmax, ymax) as the map under it sees it (the window's, else the plan's)."""
+            if hasattr(self, "_design_xy"):
+                return self._design_xy()
+            rings = [r for rr in footprints for r in rr]
+            if not rings:
+                return 0.0, 0.0, 0.0, 0.0
+            allp = np.vstack(rings)[:, :2]
+            return (*allp.min(axis=0).tolist(), *allp.max(axis=0).tolist())
+
+        def show_area(fit=False):
+            """The Map size as a dashed square on the map: the ground the map under the design will cover."""
+            from ..osm import map_area
+
+            size = dlg.map_size.value() * 1000.0
+            if size <= 0:
+                dlg.map.set_area(None)
+                return
+            x0, y0, x1, y1 = map_area(design_xy(), size)
+            ring = np.array([[x0, y0], [x1, y0], [x1, y1], [x0, y1]], float)
+            if dlg.by_epsg.isChecked():  # the scan at its real place: the square goes through its system too
+                code, ll = code_typed(), None
+                if code is not None:
+                    try:
+                        ll = self._footprints_lonlat(code, [[ring]])
+                    except (LocationError, ValueError, RuntimeError):
+                        ll = None
+                dlg.map.set_area(None, ll[0][0] if ll else None)
+            else:
+                dlg.map.set_area(ring)
+            box = dlg.map.area_box() if fit else None
+            if box:
+                dlg.map.show_box(*box, fill=0.8)
 
         def mode_changed():
             on = dlg.by_epsg.isChecked()
@@ -872,6 +914,7 @@ class MapTools:
         dlg.lat.valueChanged.connect(typed_place)
         dlg.lon.valueChanged.connect(typed_place)
         dlg.north.valueChanged.connect(dlg.map.set_north)
+        dlg.map_size.valueChanged.connect(lambda _v: show_area(fit=True))
         dlg.search.returnPressed.connect(find)
         dlg.find.clicked.connect(find)
         dlg.results.currentItemChanged.connect(lambda cur, _prev: picked(cur))
@@ -910,6 +953,8 @@ class MapTools:
                                     "it goes.")
             loc = self.project.set_location(lat=dlg.lat.value(), lon=dlg.lon.value(),
                                             elevation=dlg.elevation.value(), north=dlg.north.value())
+        if hasattr(dlg, "map_size"):
+            self.project.map_size = dlg.map_size.value() * 1000.0  # the map under the design follows it below
         self._refresh_location_label()
         self._sun_follows_location()
         self.cmd_bar.log(f"Location: {loc.describe()}")

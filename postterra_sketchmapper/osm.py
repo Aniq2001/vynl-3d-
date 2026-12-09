@@ -24,7 +24,7 @@ from pathlib import Path
 import numpy as np
 
 TILE = 256
-MAX_TILES = 64
+MAX_TILES = 144  # a 2.5 km Map size still gets zoom 17 (about 1.2 m a pixel) near the equator
 MAX_ZOOM = 19
 MIN_MPP = 0.3  # metres a map pixel: closer than this the tiles only get blurrier
 TILE_URL = "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}"
@@ -80,6 +80,19 @@ def design_area(bounds_xy) -> tuple[float, float, float, float]:
     mx = max(40.0, 0.3 * (x1 - x0))
     my = max(40.0, 0.3 * (y1 - y0))
     return x0 - mx, y0 - my, x1 + mx, y1 + my
+
+
+def map_area(bounds_xy, size: float = 0.0) -> tuple[float, float, float, float]:
+    """The area to map with the Map size the user chose (the Location window): a square *size* metres wide round the
+    middle of the design's (xmin, ymin, xmax, ymax), but never less than design_area (a design bigger than the
+    square still gets a map under all of it). A *size* of 0 is just round the design, as before."""
+    x0, y0, x1, y1 = design_area(bounds_xy)
+    size = float(size or 0.0)
+    if not size > 0:  # 0, below 0 or not a number: just round the design
+        return x0, y0, x1, y1
+    bx0, by0, bx1, by1 = (float(v) for v in bounds_xy)
+    cx, cy, half = (bx0 + bx1) / 2, (by0 + by1) / 2, size / 2
+    return min(x0, cx - half), min(y0, cy - half), max(x1, cx + half), max(y1, cy + half)
 
 
 def needs_refetch(mapped_xy, design_xy) -> bool:

@@ -453,7 +453,7 @@ class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, 
         self._shadows_on = False
         self.model_actors = []
         self.model_objs = []  # SceneObjects behind model_actors (for picking buildings)
-        self._model_meta = []  # (key, full mesh, name) of each of model_actors: what a redraw may keep
+        self._model_meta = []  # (key, full mesh, name, look) of each of model_actors: what a redraw may keep
         self._model_seq = 0  # model actors get names of their own (a kept actor keeps its name)
         self.sticker_actors = {}
         self.hidden_ids = set()  # buildings hidden with the scene tree's tick boxes
@@ -2447,9 +2447,9 @@ class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, 
         # last time's actors by what they show: a surface that comes again unchanged keeps its actor. After an edit
         # most of a big design is the same, and making ~500 actors anew took a second on St Peter's.
         old = {}
-        for a, (key, full, name) in zip(self.model_actors, getattr(self, "_model_meta", [])):
+        for a, (key, full, name, drawn) in zip(self.model_actors, getattr(self, "_model_meta", [])):
             if key is not None and a.GetMapper().GetInput() is full:  # not showing a Cut preview's copy
-                old.setdefault(key, []).append((a, full, name))
+                old.setdefault(key, []).append((a, full, name, drawn))
         for name in getattr(self, "_faded_names", []):
             self.plotter.remove_actor(name, render=False)
         before = self.model_actors
@@ -2478,7 +2478,7 @@ class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, 
         # surfaces that show the same picture (copies of a design, its timber or glass) share one texture
         textures, kept = {}, getattr(self, "_model_textures", {})
         shading = self._shading_kw()
-        style = (self.face_style, tuple(sorted(shading.items())))
+        smooth = tuple(sorted(shading.items()))  # (smoothing changes the mesh itself; a face style only its look)
         for i, o in enumerate(self.model_objs):
             textured = o.uv is not None and o.image is not None and self.face_style == "textured"
             if textured:
@@ -2490,11 +2490,18 @@ class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, 
             else:
                 look = ("colour", self._style_colour(o))
             cutout = getattr(o, "model_id", None) in cutouts
+            drawn = (look, self.face_style)
             # copies that turn to face the camera always get actors of their own
-            key = None if owners[i] is not None else (piece_digest(o), look, cutout, style)
+            key = None if owners[i] is not None else (piece_digest(o), cutout, smooth)
             same = old.get(key) if key is not None else None
-            if same:
-                actor, full, name = same.pop()
+            if same:  # the same surface: one already drawn this way if there is one, else recoloured
+                k = next((k for k in range(len(same) - 1, -1, -1) if same[k][3] == drawn), len(same) - 1)
+                actor, full, name, was = same.pop(k)
+                if was != drawn:  # another face style (making ~500 actors anew for it took a second)
+                    actor.texture = tex[1] if textured else None
+                    actor.prop.color = "white" if textured else look[1]
+                    actor.prop.opacity = 1.0
+                    self._style_actor(actor)
             else:
                 mesh = poly_mesh(o.vertices, o.faces, o.uv if o.image is not None else None)
                 name = f"model_{self._model_seq}"
@@ -2513,7 +2520,7 @@ class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, 
                     prop.SetAmbient(1.0), prop.SetDiffuse(0.0), prop.SetSpecular(0.0)
                 full = actor.GetMapper().GetInput()
             self.model_actors.append(actor)
-            self._model_meta.append((key, full, name))
+            self._model_meta.append((key, full, name, drawn))
             if full.GetNumberOfCells() > BIG_MODEL_TRIS:  # a huge model: a light copy while the camera moves
                 self.lod.register(name, actor, light_mesh)
             if owners[i] is not None:

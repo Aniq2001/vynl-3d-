@@ -3965,7 +3965,7 @@ def check_selecting_a_building_draws_the_view_once(win, files):
 
 def check_a_redraw_keeps_the_actors_of_unchanged_surfaces(win, files):
     """A redraw keeps the actor of every surface that comes again unchanged (after an edit most of a big design is
-    the same) and makes new ones when the look changes (another face style)."""
+    the same), and another face style keeps them too: only their colour or picture changes."""
     if len(win.model_objs) < 2:
         _open(win, files)
     win.render_model()
@@ -3976,9 +3976,11 @@ def check_a_redraw_keeps_the_actors_of_unchanged_surfaces(win, files):
     assert all(view.IsItemPresent(a) for a in win.model_actors), "a kept actor is not in the view"
     style = win.face_style
     try:
-        win.set_face_style("mono" if style != "mono" else "shaded")
-        assert not {id(a) for a in first} & {id(a) for a in win.model_actors}, "another face style kept old actors"
-        assert not any(view.IsItemPresent(a) for a in first), "an old actor stayed in the view"
+        win.set_face_style("mono")
+        assert {id(a) for a in win.model_actors} == {id(a) for a in first}, "another face style made new actors"
+        assert all(view.IsItemPresent(a) for a in win.model_actors), "a kept actor left the view"
+        mono = [(a.GetTexture(), a.GetProperty().GetColor()) for a in win.model_actors]
+        assert all(t is None and np.allclose(c, (0.93, 0.93, 0.92), atol=0.01) for t, c in mono),             "a kept actor did not take the Monochrome look"
     finally:
         win.set_face_style(style)
     _settle()

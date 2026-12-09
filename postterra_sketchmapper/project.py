@@ -877,11 +877,13 @@ class Project(GroupOps):
         """Push/Pull the face under *point*: out along its normal (in, if *distance* is negative). With *soft* (the
         Soften angle) the other facets of the curved or many-sided wall (or band) it is part of move with it, as one
         surface with mitred corners (Solid.wall_run)."""
-        def fn(s):
-            f = self._face(s, point, normal)
-            return s.push_pull(s.wall_run(f, soft) if soft else f, distance)
+        return self._face_edit(bid, lambda s: self.pushed_face(s, point, normal, distance, soft), checkpoint, base)
 
-        return self._face_edit(bid, fn, checkpoint, base)
+    def pushed_face(self, s: Solid, point, normal, distance: float, soft: float | None = None) -> Solid:
+        """Solid *s* with the face under *point* pushed or pulled, as push_pull_face does, without changing the
+        project (the Push/Pull drag draws it while the mouse moves; ui/facetools.py)."""
+        f = self._face(s, point, normal)
+        return s.push_pull(s.wall_run(f, soft) if soft else f, distance)
 
     def line_round(self, bid: int, z: float, checkpoint: bool = True):
         """A level line round every wall of the building at height *z* (in the same heights as base_z): each wall it

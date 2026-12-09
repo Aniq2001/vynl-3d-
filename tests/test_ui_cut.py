@@ -39,6 +39,9 @@ class Host(CutTools, QtWidgets.QWidget):
         self.solid = Solid.from_prism(b.polygon, b.base_z, b.roof_z)
         self.bid = b.id
         self.on_wall = True
+        self.ray = None
+        self.status, self.changes, self.render_model_calls = [], 0, 0
+        self.model_actors, self.model_objs = [], []
         self._init_cut_tools()
 
     def set_mode(self, mode):
@@ -70,6 +73,37 @@ class Host(CutTools, QtWidgets.QWidget):
 
     def _show_preview(self, lines, at, labels):
         self.plotter.actors["preview"] = (lines, labels)
+
+    def _display_ray(self, x, y):
+        return self.ray
+
+    def _click_stamp(self, x, y):
+        return QtCore.QTime.currentTime().msecsSinceStartOfDay(), float(x), float(y)
+
+    def _clicked_again(self, stamp, x, y):
+        if stamp is None:
+            return False
+        t, px, py = stamp
+        now = QtCore.QTime.currentTime().msecsSinceStartOfDay()
+        return 0 <= now - t <= QtWidgets.QApplication.doubleClickInterval() and abs(px - x) + abs(py - y) <= 6
+
+    def statusBar(self):
+        return self
+
+    def showMessage(self, text):
+        self.status.append(text)
+
+    def _after_model_change(self, select=None):
+        self.changes += 1
+
+    def render_model(self):
+        self.render_model_calls += 1
+
+    def escape_pressed(self):
+        self.set_mode(self.click_mode)
+
+    def _live_actor(self, o, name):
+        self.plotter.actors[name] = o
 
 
 @pytest.fixture
@@ -188,3 +222,138 @@ def test_a_tiny_square_says_so_and_keeps_drawing(host):
     host._cut_click(400, 100)
     assert not host._cut_click(400.5, 100.5)
     assert host._cut["stage"] == "draw" and "bigger" in host.hints[-1]
+
+
+# ---------------------------------------------------------------- pushing the shape in, out or through (Task 7)
+SOUTH = np.array([0.0, -1.0, 0.0])
+
+
+def close_a_circle(h, centre=(500, 300), r_px=100):
+    h.choose_cut_shape("circle")
+    h._cut_click(*centre)
+    h._cut_click(centre[0] + r_px, centre[1])  # a 1 m circle round (5, 0, 3)
+    assert h._cut["stage"] == "push"
+
+
+def push_to(h, depth):
+    """Move the mouse to where the push is *depth* (a ray from above through that point)."""
+    plan = h._cut["plan"]
+    m = plan.middle3d() + depth * plan.n
+    h.ray = (m + np.array([0.0, 0.0, 5.0]), np.array([0.0, 0.0, -1.0]))
+    h._cut_move(900, 500)
+
+
+def zones(h):
+    return h.project.building(h.bid).solid.zones
+
+
+def test_the_push_follows_the_mouse_and_only_the_cut_building_is_redrawn(host):
+    close_a_circle(host)
+    push_to(host, -0.3)
+    assert host.project.building(1).solid is None  # nothing changed yet
+    assert any(n.startswith("cut_preview_") for n in host.plotter.actors) and host.render_model_calls == 0
+    assert host.status[-1] == "Pushed in 0.30 m · type a depth, or t for through"
+    push_to(host, 0.4)
+    assert host.status[-1].startswith("Pulled out 0.40 m")
+
+
+def test_a_click_finishes_in_one_undo_step(host):
+    steps = len(host.project._undo)
+    close_a_circle(host)
+    push_to(host, -0.3)
+    assert host._cut_click(900, 500)
+    assert host._cut is None and len(host.project._undo) == steps + 1 and host.changes == 1
+    (z,) = zones(host)
+    assert z.depth == pytest.approx(-0.3) and not z.through
+    assert not any(n.startswith("cut_preview_") for n in host.plotter.actors)
+    host.project.undo()
+    assert host.project.building(1).solid is None
+
+
+def test_typed_depth_goes_the_drag_way_and_t_goes_through(host):
+    close_a_circle(host)
+    push_to(host, -0.2)
+    assert host._cut_typed("0.5")
+    assert zones(host)[-1].depth == pytest.approx(-0.5)
+    close_a_circle(host, centre=(800, 400), r_px=50)
+    assert host._cut_typed("t")
+    assert zones(host)[-1].through and len(zones(host)) == 2
+
+
+def test_pushing_to_the_back_snaps_through(host):
+    close_a_circle(host)
+    push_to(host, -7.97)
+    assert host.status[-1] == "Through the wall (8.00 m)"
+    host._cut_click(900, 500)
+    assert zones(host)[0].through
+
+
+def test_too_deep_without_through_stops_2cm_short(host):
+    host._cut_click(0, 100)  # a square on the west edge of the south wall
+    host._cut_click(200, 300)
+    push_to(host, -9.0)
+    assert "Leave 2 cm of wall round a hole through" in host.hints[-1]
+    host._cut_click(900, 500)
+    assert zones(host)[0].depth == pytest.approx(-7.98)
+
+
+def test_double_click_repeats_the_last_depth(host):
+    close_a_circle(host)
+    push_to(host, -0.3)
+    host._cut_click(900, 500)
+    host.choose_cut_shape("curve")
+    for x, y in ((800, 100), (1000, 100), (900, 250)):
+        host._cut_click(x, y)
+    assert host._cut_click(900, 250)  # the last point again: a double click closes and pushes at once
+    assert host._cut is None and len(zones(host)) == 2 and zones(host)[-1].depth == pytest.approx(-0.3)
+
+
+def test_click_without_moving_keeps_the_shape_as_a_face(host):
+    close_a_circle(host)
+    assert host._cut_click(600, 300)
+    s = host.project.building(1).solid
+    assert len(s.faces) == 7 and not s.zones
+
+
+def test_esc_during_the_push_changes_nothing_and_adds_no_undo_step(host):
+    n = len(host.project._undo)
+    close_a_circle(host)
+    push_to(host, -0.3)
+    host.escape_pressed()
+    assert host._cut is None and len(host.project._undo) == n
+    assert not any(k.startswith("cut_preview_") for k in host.plotter.actors)
+    assert host.project.building(1).solid is None
+
+
+# ---------------------------------------------------------------- Push/Pull: one building drawn while dragging
+from postterra_sketchmapper.ui.facetools import FaceTools  # noqa: E402
+
+
+class FaceHost(FaceTools, Host):
+    pass
+
+
+def test_push_pull_drag_redraws_one_building_and_commits_once(qapp, monkeypatch):
+    prj = Project()
+    prj.add_building(box(0, 0, 12, 8), 9.0, base_z=0.0)
+    prj.push_pull_face(1, (6.0, 0.0, 4.0), SOUTH, 0.0)  # a shaped building (its own faces)
+    h = FaceHost(prj)
+    b = prj.building(1)
+    hit = {"pos": np.array([6.0, 0.0, 4.0]), "normal": SOUTH}
+    d = h._begin_face_drag(hit, b)
+    prj.checkpoint()
+    d["base"] = prj.building_pose(d["ids"])
+    calls = []
+    real = prj.push_pull_face
+    monkeypatch.setattr(prj, "push_pull_face", lambda *a, **k: calls.append(1) or real(*a, **k))
+    for t in (0.1, 0.2, 0.3, 0.4, 0.5):
+        o = np.array([6.0, -t, 20.0])
+        h._face_drag_update(d, o, np.array([0.0, 0.0, -1.0]), lambda v: v)
+    assert calls == [] and h.render_model_calls == 0
+    assert any(n.startswith("cut_preview_") for n in h.plotter.actors)
+    h._face_drag_commit(d)
+    assert calls == [1] and not any(n.startswith("cut_preview_") for n in h.plotter.actors)
+    s0 = b.solid
+    want = s0.push_pull(s0.face_at((6.0, 0.0, 4.0), SOUTH), 0.5).volume()
+    assert prj.building(1).solid.volume() == pytest.approx(want)
+    h.deleteLater()

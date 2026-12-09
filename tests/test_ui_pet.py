@@ -224,3 +224,26 @@ def test_present_hides_the_pet(win):
     win.leave_present()
     _settle()
     assert win.pet.isVisible()
+
+
+def test_switching_animations_or_graphics_starts_and_stops_it_at_once(win, monkeypatch):
+    from postterra_sketchmapper.ui import graphics
+
+    monkeypatch.setattr(graphics, "_current", graphics._current)  # put back after the test
+    win.show()
+    win.apply_ui_layout({"pet": True})
+    _settle()
+    monkeypatch.setattr(win.pet, "_app_active", lambda: True)
+    win.pet.sync()
+    assert win.pet.moving()
+    try:
+        win.motion_act.setChecked(False)
+        assert not win.pet.moving()
+        win.motion_act.setChecked(True)
+        assert win.pet.moving()
+    finally:
+        motion.set_enabled(True, remember=False)
+    win.set_graphics_quality("low")
+    assert not win.pet.moving()
+    win.set_graphics_quality("high")
+    assert win.pet.moving()

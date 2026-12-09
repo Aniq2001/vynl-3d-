@@ -248,8 +248,9 @@ def test_save_to_my_warehouse_then_place_it_in_another_design(make_host):
     w = h.open_warehouse()
     w.open_place("mine")
     assert w.browser.shown() == ["mine:Teak bench.ptpreset"]
-    settle(h)
-    assert ("mine:Teak bench.ptpreset", False) in h._wh_pics  # its picture is the preset's own
+    # Wait for this tile's picture only: opening the window also queued pictures of the ~60 ready designs
+    # (about 12 s, longer on a busy PC), and those don't matter here.
+    settle(h, lambda: ("mine:Teak bench.ptpreset", False) in h._wh_pics)  # its picture is the preset's own
     other, _f2 = make_host(prj=Project())
     item = other.warehouse.mine()[0]
     assert other.use_warehouse_item(item) and other.click_mode == "preset"

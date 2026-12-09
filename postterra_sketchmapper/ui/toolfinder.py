@@ -275,6 +275,9 @@ class FindBox(QtWidgets.QLineEdit):
             self._list.viewport().update()
             return
         if key in (Qt.Key_Return, Qt.Key_Enter):
+            if self.text().strip() and not self.popup.isVisible():
+                self._search(self.text())  # show what Enter would run before running anything
+                return
             self._run(self._list.currentRow())
             return
         if key == Qt.Key_Escape:
@@ -301,6 +304,11 @@ class FindBox(QtWidgets.QLineEdit):
             self._leave_to.setFocus(Qt.OtherFocusReason)
         else:
             self.clearFocus()
+
+    def focusInEvent(self, e) -> None:
+        super().focusInEvent(e)
+        if self.text().strip():  # back in the box with words in it (Ctrl+K): show their matches again
+            self._search(self.text())
 
     def focusOutEvent(self, e) -> None:
         super().focusOutEvent(e)

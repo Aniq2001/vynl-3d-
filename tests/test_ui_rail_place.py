@@ -173,6 +173,8 @@ def test_present_hides_the_find_box(win):
 def test_a_bar_on_the_trays_side_gets_a_column_of_its_own(win):
     """The panel icons stand on the right: a tool bar sent there stands beside them, full height, in one column,
     not squeezed under them (and the same on the left when mirrored)."""
+    win.show()
+    _settle()
     win.place_rail("right")
     _settle()
     rail_g, tray_g = win.rail_bar.geometry(), win.tray_bar.geometry()
@@ -185,3 +187,15 @@ def test_a_bar_on_the_trays_side_gets_a_column_of_its_own(win):
     rail_g, tray_g = win.rail_bar.geometry(), win.tray_bar.geometry()
     assert rail_g.right() < tray_g.left() or tray_g.right() < rail_g.left()
     assert win.rail.lanes() == 1
+
+
+def test_a_bar_dropped_into_the_trays_column_gets_its_own(win):
+    win.show()
+    _settle()
+    win.addToolBar(Qt.RightToolBarArea, win.rail_bar)  # what a drop under the panel icons does
+    win._rail_moved()
+    _settle()
+    rail_g, tray_g = win.rail_bar.geometry(), win.tray_bar.geometry()
+    assert rail_g.right() < tray_g.left() or tray_g.right() < rail_g.left()
+    assert store.rail_place() == "right" and win.rail.lanes() == 1
+

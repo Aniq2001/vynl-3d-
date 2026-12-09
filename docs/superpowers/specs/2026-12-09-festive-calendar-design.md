@@ -10,7 +10,8 @@ theme they like.
 ## What it does
 - **Own month only.** Each festival's theme shows from the 1st to the last day of the month its day falls in. Outside
   those months the person's own theme (the one they last picked) shows.
-- **Days.** Gawai 1 June, Halloween 31 October, Christmas 25 December. Chinese New Year from a built-in list
+- **Days.** Gawai 1 June, Halloween 31 October, Christmas 25 December; Sakura (cherry blossom) has April, day 1
+  April (added 12-09 at the user's request). Chinese New Year from a built-in list
   2026-2040 (checked against published tables). Hari Raya Aidilfitri (1 Syawal) from the arithmetic Islamic calendar:
   it gives 10 Mar 2027 and 27 Feb 2028 exactly as Malaysia's published dates, and is within a day after that, which
   only matters in a shared month. Years past the Chinese New Year list simply have no Chinese New Year month.

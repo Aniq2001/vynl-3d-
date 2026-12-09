@@ -1425,7 +1425,9 @@ def check_festive_themes_follow_the_calendar(win, files):
         win.apply_ui_theme(ap.preset("light"))
         on("2027-02-01")
         assert th.active() == ap.preset("cny"), th.active().name
-        on("2027-04-15")  # the festival's month over: their own theme
+        on("2027-04-15")  # Sakura has April
+        assert th.active() == ap.preset("sakura"), th.active().name
+        on("2027-05-15")  # no festival in May: their own theme
         assert th.active() == ap.preset("light") and win._calendar_pid is None, th.active().name
 
         on("2026-12-09")  # the Theme studio in December: a theme tried, then Undo changes

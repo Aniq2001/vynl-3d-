@@ -13,8 +13,8 @@
   3D view), swaying a little.
 - **A small sakura tree** stands in the bottom status row, like the Christmas tree and gifts.
 - **Khubaib** keeps his PostTerra polo.
-- **Not on the calendar**: it shows only when picked (sakura is not one of the Malaysian festivals). April could be
-  added later if the user asks.
+- **April on the calendar** (user asked 12-09, after the first build): Sakura comes on by itself for all of April,
+  like a festival's month (day 1 April for the shared-month rule; no festival shares April before the 2050s).
 - In the Theme studio, "Falling petals" is an extra anyone can switch on for their own theme, and "Sakura" is one of
   the decoration choices.
 
@@ -26,7 +26,7 @@
    panels — more redraw cost, and it would cover controls.
 3. *An animated picture (GIF/video)*: blurry at other sizes, can't fall behind the cards' contents, heavy.
 
-**Non-goals.** No 3D sakura tree in Designs (offered as a later step), no new Khubaib outfit, no calendar month, no
+**Non-goals.** No 3D sakura tree in Designs (offered as a later step), no new Khubaib outfit, no
 change to the other themes.
 
 **Builder's calls.** Exact colours (must pass `appearance.readable`), petal count/speed/shape, the art's drawing.

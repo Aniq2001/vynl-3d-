@@ -212,6 +212,10 @@ class KhubaibTools:
             return
         if self.main_view.kind == "3D" and not self.is_presenting:
             self.frame_khubaib(model)
+        from . import welcome_tour
+
+        if welcome_tour.is_open(self):  # the welcome tour's card speaks for him (his picture is on it)
+            return
         self.say_hi(*kb.greeting(outfit=self._outfit()), model=model)
 
     def add_khubaib(self) -> bool:

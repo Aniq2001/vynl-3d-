@@ -344,6 +344,19 @@ class _SizeBox(_WheelOnFocus, QtWidgets.QDoubleSpinBox):
         super().__init__(parent)
         self._focus_first()
 
+    def event(self, e):
+        # Enter belongs to the box (it takes the typed size; in Entity Info it applies the sizes): the window's own
+        # Enter shortcut (Finish polygon, which opens the selected group) took it and dropped what was typed
+        if e.type() == QtCore.QEvent.ShortcutOverride and e.key() in (Qt.Key_Return, Qt.Key_Enter):
+            e.accept()
+            return True
+        return super().event(e)
+
+    def keyPressEvent(self, e):
+        super().keyPressEvent(e)
+        if e.key() in (Qt.Key_Return, Qt.Key_Enter):
+            e.accept()  # (not on to the panel and the window)
+
 
 class _PercentBox(_WheelOnFocus, QtWidgets.QSpinBox):
     def __init__(self, parent=None):

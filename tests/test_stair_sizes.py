@@ -8,6 +8,8 @@ from collections import Counter
 import numpy as np
 import pytest
 from PySide6 import QtWidgets
+from PySide6.QtCore import Qt
+from PySide6.QtTest import QTest
 from shapely.geometry import box
 
 from postterra_sketchmapper import design_materials as dm
@@ -319,6 +321,25 @@ def win(qapp):
     w.close()
 
 
+def test_enter_in_a_size_box_takes_the_size_not_the_selected_group(win):
+    """The window's Enter (Finish polygon, which opens the selected group) took Enter from the size boxes: what was
+    typed was dropped and the stairs just placed opened for editing."""
+    g, _ = ds.place_model(win.project, "stairs_straight", (0.0, 0.0, 0.0))
+    win._after_model_change()
+    win.select_group(g.id)
+    win.open_panel("designs")
+    _settle()
+    panel = win.designs_panel
+    panel.select("stairs_straight")
+    box_ = panel.boxes["riser"]
+    box_.selectAll()
+    QTest.keyClicks(box_, "0.18")
+    QTest.keyClick(box_, Qt.Key_Return)
+    _settle()
+    assert box_.value() == pytest.approx(0.176) and panel.boxes["steps"].value() == 17
+    assert win.edit_path == []
+
+
 def _editor(win):
     win._fill_entity()
     return win.findChild(QtWidgets.QFrame, "DesignSizes")
@@ -369,8 +390,9 @@ def test_entity_info_offers_all_copies(win):
     assert ed.boxes["steps"].value() == 6
     ed.boxes["side"].setValue(0.0)  # no side walls
     assert ed.boxes["overall"].value() == pytest.approx(ed.boxes["width"].value())
-    ed.boxes["height"].lineEdit().returnPressed.emit()  # Enter applies
+    QTest.keyClick(ed.boxes["height"], Qt.Key_Return)  # Enter applies (and is not the window's Enter)
     _settle()
+    assert win.edit_path == []
     for g in (g1, g2):
         v = dz.sized_copy(prj, g.id).values
         assert v["steps"] == 6 and v["side"] == 0.0

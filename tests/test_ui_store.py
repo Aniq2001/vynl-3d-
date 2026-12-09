@@ -103,3 +103,11 @@ def test_the_export_choice_is_remembered():
                              "name": "not kept"})
     assert store.export_choice() == {"kinds": [".kmz", ".gdb"], "folder": "C:/out", "zip_gdb": False,
                                      "real_coords": True}
+
+
+def test_the_rail_place_is_kept():
+    assert store.rail_place() is None  # never moved: the tool bar sits where the layout puts it
+    store.set_rail_place("top")
+    assert store.rail_place() == "top"
+    store.set_rail_place("sideways")
+    assert store.rail_place() == "top"

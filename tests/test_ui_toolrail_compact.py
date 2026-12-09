@@ -5,7 +5,7 @@ from PySide6 import QtCore, QtGui, QtWidgets
 from PySide6.QtCore import Qt
 
 from postterra_sketchmapper.ui import theme as th
-from postterra_sketchmapper.ui.toolrail import ToolRail
+from postterra_sketchmapper.ui.toolrail import RailBar, ToolRail
 
 
 @pytest.fixture
@@ -78,3 +78,121 @@ def test_a_rail_closed_right_after_a_resize_leaves_no_broken_timer(qapp):
     QtCore.QCoreApplication.sendPostedEvents(None, QtCore.QEvent.DeferredDelete)
     QTest.qWait(30)  # the waiting snaps run here
     owner.deleteLater()
+
+
+# --------------------------------------------------------------------------- lying down (top or bottom edge)
+
+def _lie_down(r):
+    r.set_orientation(Qt.Horizontal)
+    _settle()
+    r.resize(r._sizes[1].width() + 10, r._sizes[1].height())
+    _settle()
+
+
+def test_lying_down_puts_every_button_in_one_row(rail):
+    r, _ = rail
+    _lie_down(r)
+    tools = r.buttons()[:-1]
+    assert r.lanes() == 1 and len({b.y() for b in tools}) == 1
+    assert [b.x() for b in tools] == sorted(b.x() for b in tools)
+    assert r.buttons()[-1].x() > tools[-1].x()  # the Sun at the far end
+
+
+def test_the_lines_stand_up_when_the_rail_lies_down(rail):
+    r, _ = rail
+    _lie_down(r)
+    assert all(line.width() == 1 and line.height() > 10 for line in r._lines)
+
+
+def test_a_narrow_space_gets_two_rows(rail):
+    r, _ = rail
+    _lie_down(r)
+    r.resize(r._sizes[1].width() - 60, r._sizes[2].height())
+    _settle()
+    assert r.lanes() == 2 and max(b.geometry().right() for b in r.buttons()) <= r.width()
+
+
+def test_standing_up_again_gives_one_column(rail):
+    r, _ = rail
+    _lie_down(r)
+    r.set_orientation(Qt.Vertical)
+    _settle()
+    r.resize(r._sizes[1].width(), r._sizes[1].height() + 20)
+    _settle()
+    assert r.orientation() == Qt.Vertical and r.columns() == 1
+    assert len({b.x() for b in r.buttons()[:-1]}) == 1
+    assert all(line.height() == 1 for line in r._lines)
+
+
+def test_the_pill_follows_the_tool_lying_down(rail):
+    r, tools = rail
+    tools[9].setChecked(True)
+    _lie_down(r)
+    r.pill.snap()
+    assert r.pill.widget.geometry() == r.buttons()[9].geometry()
+
+
+def test_words_under_icons_still_fit_lying_down(rail):
+    r, _ = rail
+    r.set_labels(True)
+    r.set_orientation(Qt.Horizontal)
+    _settle()
+    r.resize(1000, r._sizes[2].height())
+    _settle()
+    assert r.lanes() == 2 and max(b.geometry().right() for b in r.buttons()) <= r.width()
+
+
+# --------------------------------------------------------------------------- the movable tool bar
+
+def test_rail_bar_moves_floats_and_docks_anywhere(rail):
+    r, _ = rail
+    bar = RailBar("Tools", r)
+    assert bar.isMovable() and bar.isFloatable() and bar.allowedAreas() == Qt.AllToolBarAreas
+    assert bar.objectName() == "RailHolder" and not bar.toggleViewAction().isVisible()
+
+
+def test_rail_bar_lays_its_rail_down_with_it(rail):
+    r, _ = rail
+    bar = RailBar("Tools", r)
+    bar.orientationChanged.emit(Qt.Horizontal)
+    assert r.orientation() == Qt.Horizontal
+    bar.orientationChanged.emit(Qt.Vertical)
+    assert r.orientation() == Qt.Vertical
+
+
+def test_the_place_menu_offers_four_edges(rail):
+    r, _ = rail
+    bar, got = RailBar("Tools", r), []
+    bar.placeWanted.connect(got.append)
+    menu = bar.place_menu()
+    assert [a.text() for a in menu.actions()] == ["Left", "Top", "Right", "Bottom"]
+    menu.actions()[1].trigger()
+    assert got == ["top"]
+
+
+def test_the_grip_is_drawn_outside_the_rail(rail):
+    r, _ = rail
+    win = QtWidgets.QMainWindow()
+    bar = RailBar("Tools", r)
+    bar.retint_grip("#202020")
+    win.addToolBar(Qt.LeftToolBarArea, bar)
+    win.resize(400, 900)
+    win.show()
+    _settle()
+    try:
+        g = bar.grip_rect()
+        assert not g.isEmpty() and not g.intersects(r.geometry())
+        img = bar.grab().toImage()
+        dpr = img.devicePixelRatio()
+        assert any(img.pixelColor(int(x * dpr), int(y * dpr)).alpha() > 0
+                   for x in range(g.left(), g.right()) for y in range(g.top(), g.bottom()))
+    finally:
+        win.close()
+        win.deleteLater()
+
+
+def test_set_place_marks_the_bar_for_its_padding(rail):
+    r, _ = rail
+    bar = RailBar("Tools", r)
+    bar.set_place("top")
+    assert bar.property("place") == "top"

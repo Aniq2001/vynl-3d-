@@ -152,6 +152,24 @@ def set_rail_labels(on: bool) -> None:
     s.sync()
 
 
+RAIL_PLACES = ("left", "top", "right", "bottom")
+
+
+def rail_place() -> str | None:
+    """The edge the user put the tool bar on (None: never moved, so it sits where the layout puts it)."""
+    value = str(settings().value("layout/rail_place", ""))
+    return value if value in RAIL_PLACES else None
+
+
+def set_rail_place(place: str) -> None:
+    """Keep the tool bar's edge for the next start (anything but the four edges is ignored)."""
+    if place not in RAIL_PLACES:
+        return
+    s = settings()
+    s.setValue("layout/rail_place", place)
+    s.sync()
+
+
 def set_sketchup_sdk(folder: str) -> None:
     """Where the SketchUp C SDK was unzipped ("" forgets it; skp.py reads the setting "sketchup_sdk")."""
     s = settings()

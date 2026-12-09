@@ -155,9 +155,10 @@ TOOLS = [
     ("cut", "Cut", "U", "Draw a square, circle, curve or free shape on a wall, then push it in, pull it out or right "
                         "through · Tab: next shape"),
     ("pushpull", "Push/Pull", "P", "Drag a roof up or down, a wall in or out, or any face of a shaped building · "
-                                   "then type an exact value"),
-    ("movebld", "Move", "M", "Drag a building or model to move it, or an edge of a shaped building to raise it · "
-                             "then type the exact distance"),
+                                   "near a flat roof's side, drag sideways to pull that side out or in · then type "
+                                   "an exact value"),
+    ("movebld", "Move", "M", "Drag a building or model to move it, or an edge or point of a shaped building to raise "
+                             "it (roofs by hand) · then type the exact distance"),
     ("rotatebld", "Rotate", "Q", "Drag around a building or model to turn it (15° steps while snapping is on)"),
     ("scalebld", "Scale", "S", "Drag away from or towards the middle to resize · then type a factor like 2"),
     ("eraser", "Eraser", "E", "Click a building, model, sticker or text label to delete it"),

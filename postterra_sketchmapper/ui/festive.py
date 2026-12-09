@@ -1135,9 +1135,6 @@ def retheme(win) -> None:
     props = _props(win)
     if props is not None:
         props.set_decor(decor)
-        bar = win.statusBar()
-        if bar.isVisible():
-            props.fit_to(bar.height())  # as tall as the status row allows
         if GROUND.get(decor):  # every prop can be set wobbling now
             c.register(props)
         else:

@@ -1393,7 +1393,7 @@ def check_festive_themes_follow_the_calendar(win, files):
         win.apply_ui_theme(ap.preset("light"))  # their own theme, picked by hand outside the festival months
         on("2026-12-09")
         assert th.active() == ap.preset("christmas") and win._calendar_pid == "christmas", th.active().name
-        assert win._festive_stage.isVisible(), "the Christmas stage did not show in December"
+        assert win._festive_props.isVisible(), "the Christmas tree and gifts did not show in December"
         assert win._outfit() == kb.outfit_or_everyday(ap.preset("christmas").outfit) != "", win._outfit()
         assert ap.load_active() == ap.preset("light") and store.theme() == "light", "Christmas was kept as theirs"
 
@@ -1414,7 +1414,7 @@ def check_festive_themes_follow_the_calendar(win, files):
         win._theme_picker.close()
         win.set_follow_festivals(False)  # off while Christmas shows: their own theme and Khubaib's polo at once
         _settle(150)
-        assert th.active() == ap.preset("dark") and win._outfit() == "" and not win._festive_stage.isVisible()
+        assert th.active() == ap.preset("dark") and win._outfit() == "" and not win._festive_props.isVisible()
         win.set_follow_festivals(True)
 
         win.apply_ui_theme(th.contrast_theme())  # High contrast is never replaced

@@ -95,3 +95,33 @@ def test_kept_triangles_cannot_be_spoiled():
     f[:] = 0
     owner[:] = 0
     assert all(np.array_equal(a, b) for a, b in zip(s.triangles(), want))
+
+
+def test_vertices_lying_on_an_edge_are_put_into_it_in_order():
+    from postterra_sketchmapper.solid import Solid
+
+    V = [(0, 0, 0), (4, 0, 0), (0, 4, 0),  # a triangle whose first edge runs along x from 0 to 4
+         (3, 0, 0), (1, 0, 0), (2, -1, 0),  # a face with two corners on that edge (in the wrong order)
+         (2.5, 2e-5, 0), (2.5, 3, 1), (2.5, 3, -1),  # a corner just too far off it
+         (0.5, 5e-6, 0), (0.5, -3, 1), (0.5, -3, -1)]  # and one close enough
+    s = Solid._cleaned(V, [[[0, 1, 2]], [[3, 4, 5]], [[6, 7, 8]], [[9, 10, 11]]])
+    got = s.loop_points(0)
+    assert np.allclose(got, [(0, 0, 0), (0.5, 5e-6, 0), (1, 0, 0), (3, 0, 0), (4, 0, 0), (0, 4, 0)])
+    assert [len(f[0]) for f in s.faces[1:]] == [3, 3, 3]
+
+
+def test_tidying_a_shape_with_thousands_of_edges_is_quick():
+    import time
+
+    from shapely.geometry import Point
+
+    from postterra_sketchmapper.solid import Solid
+
+    s = Solid.from_prism(Point(0, 0).buffer(20, quad_segs=250), 0.0, 9.0)  # 1000 sides: 6000 edges
+    Solid._cleaned(s.vertices, s.faces)  # (the first one imports scipy.spatial)
+    times = []
+    for _ in range(3):
+        t = time.perf_counter()
+        out = Solid._cleaned(s.vertices, s.faces)
+        times.append(time.perf_counter() - t)
+    assert len(out.faces) == len(s.faces) and sorted(times)[1] < 0.15

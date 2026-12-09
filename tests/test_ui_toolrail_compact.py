@@ -196,3 +196,27 @@ def test_set_place_marks_the_bar_for_its_padding(rail):
     bar = RailBar("Tools", r)
     bar.set_place("top")
     assert bar.property("place") == "top"
+
+
+def test_the_grip_is_only_our_six_dots(rail):
+    """With the theme on, the style must not draw its own grip under ours (it showed as a faint second grip)."""
+    r, _ = rail
+    win = QtWidgets.QMainWindow()
+    win.setStyleSheet(th.stylesheet("light"))
+    bar = RailBar("Tools", r)
+    win.addToolBar(Qt.LeftToolBarArea, bar)
+    win.resize(400, 900)
+    win.show()
+    _settle()
+    try:
+        bar.retint_grip("#00000000")  # our dots invisible: anything left in the grip was drawn by the style
+        g = bar.grip_rect()
+        img = bar.grab().toImage()
+        dpr = img.devicePixelRatio()
+        base = img.pixelColor(int((g.left() + 1) * dpr), int((g.top() + 1) * dpr))
+        drawn = sum(1 for x in range(g.left(), g.right() + 1) for y in range(g.top(), g.bottom() + 1)
+                    if img.pixelColor(int(x * dpr), int(y * dpr)) != base)
+        assert drawn == 0
+    finally:
+        win.close()
+        win.deleteLater()

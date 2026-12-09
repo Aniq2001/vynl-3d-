@@ -79,8 +79,9 @@ def render(tmp_path: Path, data: dict, size: str = "1280,900", shot: Path | None
     if not exe:
         pytest.skip("no Edge or Chrome")
     fake = (DASH / "test" / "fake_run.js").read_text(encoding="utf-8")
+    data_js = json.dumps(data).replace("</", "<\\/")  # a report's own "</script>" must not end this test's script
     page = _build().page_html().replace(
-        "<head>", "<head><script>window.FAKE_DATA = " + json.dumps(data) + ";</script><script>" + fake + "</script>", 1)
+        "<head>", "<head><script>window.FAKE_DATA = " + data_js + ";</script><script>" + fake + "</script>", 1)
     f = tmp_path / "page.html"
     f.write_text(page, encoding="utf-8")
     args = [exe, "--headless=new", "--disable-gpu", "--no-first-run", "--no-default-browser-check",
@@ -93,8 +94,18 @@ def render(tmp_path: Path, data: dict, size: str = "1280,900", shot: Path | None
     return run.stdout
 
 
+def _known_scripts_out(dom: str) -> str:
+    """The DOM without the three scripts this check put there (the data, the stand-in, the page's own): any other
+    script, or an img with onerror, would be report text that became page code."""
+    def drop(m):
+        body = m.group(1).lstrip()
+        known = body.startswith("window.FAKE_DATA") or "window.google = { script" in body or "var PT = (function" in body
+        return "" if known else m.group(0)
+    return re.sub(r"<script>(.*?)</script>", drop, dom, flags=re.S)
+
+
 def test_page_shows_reports_as_text(tmp_path):
-    dom = render(tmp_path, {"reports": REPORTS, "canEdit": True})
+    dom = _known_scripts_out(render(tmp_path, {"reports": REPORTS, "canEdit": True}))
     assert dom.count('class="row') == 3, dom[-2000:]
     assert "1 new · 3 in all" in dom
     assert "&lt;img src=x onerror=alert(1)&gt;" in dom

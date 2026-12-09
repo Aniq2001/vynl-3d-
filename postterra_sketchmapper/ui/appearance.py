@@ -403,3 +403,47 @@ def load_active() -> Theme:
         if found is not None:
             return found
     return preset(store.theme())
+
+
+# ------------------------------------------------------------------------------- festive themes follow the calendar
+def follows_festivals() -> bool:
+    """Whether each festive theme comes on by itself in its festival's month ("Follow the festivals"; on until
+    switched off)."""
+    return bool(store.settings().value("festive_follow", True, type=bool))
+
+
+def set_follows_festivals(on: bool) -> None:
+    """Switch following the festivals on or off. On also forgets a festival month that was picked away from, so this
+    month's festival shows at once."""
+    s = store.settings()
+    s.setValue("festive_follow", bool(on))
+    if on:
+        s.setValue("festive_kept", "")
+    s.sync()
+
+
+def theme_now(day=None) -> tuple[Theme, str | None]:
+    """(the theme to wear on *day* (today when None), the festival it is for). The festival's preset in its month;
+    the person's own theme (None) when not following the festivals, outside the festival months, in a festival month
+    they picked a theme by hand, or when their own theme is High contrast (an accessibility choice, never replaced)."""
+    from . import festive_calendar as fc
+    from .theme import is_contrast
+
+    own = load_active()
+    if not follows_festivals() or is_contrast(own):
+        return own, None
+    day = fc.today() if day is None else day
+    pid = fc.festival_on(day)
+    if pid is None or fc.season(day) == str(store.settings().value("festive_kept", "") or ""):
+        return own, None
+    return preset(pid), pid
+
+
+def keep_own_this_season(day=None) -> None:
+    """A theme picked by hand: it stays until the next festival's month (or the other festival's part of a shared
+    month) starts."""
+    from . import festive_calendar as fc
+
+    s = store.settings()
+    s.setValue("festive_kept", fc.season(fc.today() if day is None else day) or "")
+    s.sync()

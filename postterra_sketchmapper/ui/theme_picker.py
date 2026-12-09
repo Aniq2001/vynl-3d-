@@ -70,13 +70,14 @@ def same_theme(a: ap.Theme, b: ap.Theme) -> bool:
 
 
 class ThemePicker(QtWidgets.QMenu):
-    """Every theme as a swatch button (presets, then own themes); a click wears it. "Customize theme…" asks for the
-    Theme studio."""
+    """Every theme as a swatch button (presets, then own themes); a click wears it. "Follow the festivals" ticks the
+    festive themes coming on by themselves in their months. "Customize theme…" asks for the Theme studio."""
 
     chosen = QtCore.Signal(object)  # an appearance.Theme
     studioWanted = QtCore.Signal()
+    followToggled = QtCore.Signal(bool)
 
-    def __init__(self, parent, current: ap.Theme):
+    def __init__(self, parent, current: ap.Theme, following: bool = True):
         super().__init__(parent)
         self.setObjectName("ThemePicker")
         th.round_menu(self)
@@ -114,6 +115,14 @@ class ThemePicker(QtWidgets.QMenu):
         act.setDefaultWidget(grid)
         self.addAction(act)
         self.addSeparator()
+        follow = self.addAction("Follow the festivals")
+        follow.setObjectName("FollowFestivals")
+        follow.setCheckable(True)
+        follow.setChecked(bool(following))
+        follow.setToolTip("Each festive theme shows in its festival's month: Chinese New Year, Hari Raya, Gawai, "
+                          "Halloween, Christmas. A theme you pick yourself stays until the next festival.")
+        follow.toggled.connect(self.followToggled.emit)
+        self.setToolTipsVisible(True)
         studio = self.addAction("Customize theme…")
         studio.setToolTip("Open the Theme studio: change colours, glass, corners, font and extras, and keep your own")
         studio.triggered.connect(self.studioWanted.emit)

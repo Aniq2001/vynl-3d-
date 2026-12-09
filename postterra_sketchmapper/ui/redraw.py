@@ -6,9 +6,26 @@ are only noted; the plans and the 3D view are drawn once when the block ends.
 """
 from __future__ import annotations
 
+import hashlib
 from contextlib import contextmanager
 
+import numpy as np
+
 _MISSING = object()
+
+
+def piece_digest(o) -> bytes:
+    """What surface *o* shows, as 16 bytes: its points, triangles and (with a picture) texture coordinates. The same
+    shape in new arrays gives the same digest, so a redraw can keep the surface's actor from the last one."""
+    h = hashlib.blake2b(digest_size=16)
+    for a in (o.vertices, o.faces, o.uv if o.image is not None else None):
+        if a is None:
+            h.update(b"none")
+            continue
+        a = np.ascontiguousarray(a)
+        h.update(f"{a.dtype.str}{a.shape}".encode())
+        h.update(a.data)
+    return h.digest()
 
 
 @contextmanager

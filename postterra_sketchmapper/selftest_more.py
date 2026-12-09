@@ -3744,6 +3744,27 @@ def check_a_model_redraw_draws_the_view_once(win, files):
     _settle()
 
 
+def check_a_redraw_keeps_the_actors_of_unchanged_surfaces(win, files):
+    """A redraw keeps the actor of every surface that comes again unchanged (after an edit most of a big design is
+    the same) and makes new ones when the look changes (another face style)."""
+    if len(win.model_objs) < 2:
+        _open(win, files)
+    win.render_model()
+    first = list(win.model_actors)
+    win.render_model()
+    assert [id(a) for a in win.model_actors] == [id(a) for a in first], "an unchanged surface got a new actor"
+    view = win.plotter.renderer.GetViewProps()
+    assert all(view.IsItemPresent(a) for a in win.model_actors), "a kept actor is not in the view"
+    style = win.face_style
+    try:
+        win.set_face_style("mono" if style != "mono" else "shaded")
+        assert not {id(a) for a in first} & {id(a) for a in win.model_actors}, "another face style kept old actors"
+        assert not any(view.IsItemPresent(a) for a in first), "an old actor stayed in the view"
+    finally:
+        win.set_face_style(style)
+    _settle()
+
+
 CHECKS = (
     check_sticker_edits_redraw_the_plan_chip_and_wall_bar,
     check_opening_a_file_forgets_the_chosen_wall,
@@ -3793,6 +3814,7 @@ CHECKS = (
     check_community_presets,
     check_graphics_quality_levels,
     check_a_model_redraw_draws_the_view_once,
+    check_a_redraw_keeps_the_actors_of_unchanged_surfaces,
 )
 
 

@@ -39,7 +39,7 @@ from .texturing import PRESETS, load_image, preset_texture, text_image
 from .ui import appearance, festive, floatpanel, graphics, motion, store
 from .ui import theme as th
 from .ui.library_panel import LibraryPanel
-from .ui.redraw import one_redraw
+from .ui.redraw import one_redraw, piece_digest
 from .gdb_import import is_gdb_path
 from .ui.shapes import SHAPE_MIME
 from .ui.rightpanel import RightPanel, visible_sections
@@ -450,6 +450,8 @@ class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, 
         self._shadows_on = False
         self.model_actors = []
         self.model_objs = []  # SceneObjects behind model_actors (for picking buildings)
+        self._model_meta = []  # (key, full mesh, name) of each of model_actors: what a redraw may keep
+        self._model_seq = 0  # model actors get names of their own (a kept actor keeps its name)
         self.sticker_actors = {}
         self.hidden_ids = set()  # buildings hidden with the scene tree's tick boxes
         self._tree_busy = False
@@ -2342,6 +2344,7 @@ class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, 
         self.hidden_ids = set()
         self.model_actors = []
         self.model_objs = []
+        self._model_meta = []
         self.sticker_actors = {}
         self._draw_pts, self._tape_start = [], None
         self.selected_wall = None  # a wall of the old scene
@@ -2393,12 +2396,17 @@ class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, 
             self._render_model_now()
 
     def _render_model_now(self):
-        self.lod.forget("model_")
-        for a in self.model_actors:
-            self.plotter.remove_actor(a, render=False)
+        self.lod.forget("model_")  # (every actor shows its full mesh again)
+        # last time's actors by what they show: a surface that comes again unchanged keeps its actor. After an edit
+        # most of a big design is the same, and making ~500 actors anew took a second on St Peter's.
+        old = {}
+        for a, (key, full, name) in zip(self.model_actors, getattr(self, "_model_meta", [])):
+            if key is not None and a.GetMapper().GetInput() is full:  # not showing a Cut preview's copy
+                old.setdefault(key, []).append((a, full, name))
         for name in getattr(self, "_faded_names", []):
             self.plotter.remove_actor(name, render=False)
-        self.model_actors, self._faded_names = [], []
+        before = self.model_actors
+        self.model_actors, self._model_meta, self._faded_names = [], [], []
         prj = self.project
         out_b, out_m = self.outside_context()  # outside the open group: faded, not clickable
         split = self._facecam_split()  # copies that always face the camera: actors of their own
@@ -2422,29 +2430,51 @@ class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, 
         cutouts = {m.id for m in prj.models if m.source.startswith("figure:")}  # Khubaib: flat colours, as drawn
         # surfaces that show the same picture (copies of a design, its timber or glass) share one texture
         textures, kept = {}, getattr(self, "_model_textures", {})
+        shading = self._shading_kw()
+        style = (self.face_style, tuple(sorted(shading.items())))
         for i, o in enumerate(self.model_objs):
-            mesh = poly_mesh(o.vertices, o.faces, o.uv if o.image is not None else None)
-            # the old model actors were all removed above: no need for pyvista to look each name up among every
-            # actor in the view first (that look-up made a redraw of hundreds of models take seconds)
-            common = dict(name=f"model_{i}", reset_camera=False, ambient=0.25, diffuse=0.85,
-                          remove_existing_actor=False, **self._shading_kw())
-            if o.uv is not None and o.image is not None and self.face_style == "textured":
+            textured = o.uv is not None and o.image is not None and self.face_style == "textured"
+            if textured:
                 tex = textures.get(id(o.image)) or kept.get(id(o.image))
                 if tex is None or tex[0] is not o.image:
                     tex = (o.image, make_texture(o.image, True))
                 textures[id(o.image)] = tex
-                actor = self.plotter.add_mesh(mesh, texture=tex[1], color="white", **common)
+                look = ("texture", id(tex[1]))  # (the old actor holds that texture: its id is not reused)
             else:
-                actor = self.plotter.add_mesh(mesh, color=self._style_colour(o), **common)
-            self._style_actor(actor)
-            if getattr(o, "model_id", None) in cutouts:
-                prop = actor.GetProperty()
-                prop.SetAmbient(1.0), prop.SetDiffuse(0.0), prop.SetSpecular(0.0)
+                look = ("colour", self._style_colour(o))
+            cutout = getattr(o, "model_id", None) in cutouts
+            # copies that turn to face the camera always get actors of their own
+            key = None if owners[i] is not None else (piece_digest(o), look, cutout, style)
+            same = old.get(key) if key is not None else None
+            if same:
+                actor, full, name = same.pop()
+            else:
+                mesh = poly_mesh(o.vertices, o.faces, o.uv if o.image is not None else None)
+                name = f"model_{self._model_seq}"
+                self._model_seq += 1
+                # a name of its own: no need for pyvista to look it up among every actor in the view first (that
+                # look-up made a redraw of hundreds of models take seconds)
+                common = dict(name=name, reset_camera=False, ambient=0.25, diffuse=0.85,
+                              remove_existing_actor=False, **shading)
+                if textured:
+                    actor = self.plotter.add_mesh(mesh, texture=tex[1], color="white", **common)
+                else:
+                    actor = self.plotter.add_mesh(mesh, color=look[1], **common)
+                self._style_actor(actor)
+                if cutout:
+                    prop = actor.GetProperty()
+                    prop.SetAmbient(1.0), prop.SetDiffuse(0.0), prop.SetSpecular(0.0)
+                full = actor.GetMapper().GetInput()
             self.model_actors.append(actor)
-            if mesh.n_cells > BIG_MODEL_TRIS:  # a huge model: a light copy while the camera moves
-                self.lod.register(f"model_{i}", actor, light_mesh)
+            self._model_meta.append((key, full, name))
+            if full.GetNumberOfCells() > BIG_MODEL_TRIS:  # a huge model: a light copy while the camera moves
+                self.lod.register(name, actor, light_mesh)
             if owners[i] is not None:
                 self._facecam[_addr(actor)] = (actor, owners[i])
+        kept_actors = {id(a) for a in self.model_actors}
+        for a in before:  # surfaces that are gone or changed
+            if id(a) not in kept_actors:
+                self.plotter.remove_actor(a, render=False)
         if out_b or out_m:
             faded = kb.dressed(prj.model_objects(hidden=set(self.hidden_ids) | (all_b - out_b), plain=True,
                                                  hidden_models=set(self.hidden_models) | (all_m - out_m), scan=False),

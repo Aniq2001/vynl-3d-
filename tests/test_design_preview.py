@@ -121,7 +121,8 @@ def test_the_scene_grows_with_the_scale_and_khubaib_does_not():
 def test_the_size_caption_says_what_goes_in():
     from postterra_sketchmapper.ui.design_preview import size_caption
 
-    assert size_caption("stairs_straight", None, 1.5).startswith("1.8 × 4.5 × 0.42 × 0.255 m")
+    # width, climb, riser (3 m / 18 steps), tread at 150 %; rail sizes are left out
+    assert size_caption("stairs_straight", None, 1.5).startswith("1.8 × 4.5 × 0.25 × 0.42 m")
     assert "150 %" in size_caption("stairs_straight", None, 1.5)
     assert "%" not in size_caption("stairs_straight")
     assert size_caption("door_panel", {"width": 1.0, "height": 2.2}, 1.2).startswith("1.2 × 2.64")
@@ -252,7 +253,7 @@ def test_picking_a_design_opens_the_card_beside_the_panel(win):
     free = win.free_view_rect()
     assert g.left() >= free.left()
     assert card.title.text() == "Preview · Straight stairs"
-    assert card.caption.text().startswith("1.2 × 3 × 0.28 × 0.17 m")
+    assert card.caption.text().startswith("1.2 × 3 × 0.167 × 0.28 m")  # riser = 3 m / 18 steps
     if not card.renderer.failed:
         img = card.image
         assert img is not None and not img.isNull()

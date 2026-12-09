@@ -21,6 +21,7 @@ from . import store
 from .designs_panel import DesignsPanel
 from .floatpanel import FloatPanel
 from .shapes import ShapesPanel
+from .sizes_editor import sizes_editor_for
 from .toolrail import ToolRail
 
 PANELS = (  # key, title, Tabler icon, tooltip
@@ -485,6 +486,9 @@ class TrayPanels:
         d = prj.definition(g.definition)
         n = len(prj.instances(g.definition)) if d is not None else 0
         title.setText(f"Component ({n} in model)" if d is not None else "Group")
+        sizes = sizes_editor_for(self, g) if d is not None else None  # a placed design (stairs, a ladder ...)
+        if sizes is not None:
+            box.insertWidget(box.indexOf(title) + 1, sizes)
         name = QtWidgets.QLineEdit(g.name)
         name.setPlaceholderText("Instance name" if d is not None else "Group name")
         name.editingFinished.connect(lambda: (prj.rename_group(g.id, name.text()), self._tree_timer.start())

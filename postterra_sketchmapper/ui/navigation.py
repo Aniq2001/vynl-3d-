@@ -264,7 +264,7 @@ class NavigationTools:
         return bool(getattr(self, "_draw_pts", None) or getattr(self, "_tape_start", None) is not None
                     or getattr(self, "_face_draw", None) is not None
                     or getattr(self, "_circle_center", None) is not None or getattr(self, "_drag", None) is not None
-                    or getattr(self, "_su_state", None) is not None)
+                    or getattr(self, "_su_state", None) is not None or getattr(self, "_cut", None) is not None)
 
     def toggle_back_edges(self):
         """K: the edges behind the faces (X-ray), or back to the face style before it."""

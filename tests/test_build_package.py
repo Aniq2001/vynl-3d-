@@ -77,3 +77,6 @@ def test_the_launcher_asks_for_the_fast_graphics_chip_and_passes_python_flags():
     assert 'L"--graphics=low"' in src and "python_flag(argv[1])" in src
     iss = (ROOT / "tools" / "package" / "setup.iss").read_text(encoding="utf-8")
     assert "PrivilegesRequired=lowest" in iss and "(safe graphics).exe" in iss
+    assert "ChangesAssociations=yes" in iss and '"""{app}\\{#AppExe}"" ""%1"""' in iss  # .ptsm opens with a double-click
+    assert iss.count("uninsdeletekeyifempty") == 2 and "PostTerra.SketchMapper.Project\"; ValueType: string; " \
+        "ValueName: \"\"; ValueData: \"PostTerra SketchMapper project\"; Flags: uninsdeletekey" in iss

@@ -34,9 +34,11 @@ Compression=lzma2/normal
 SolidCompression=no
 WizardStyle=modern
 CloseApplications=yes
+ChangesAssociations=yes
 
 [Tasks]
 Name: "desktopicon"; Description: "Put a shortcut on the desktop"; GroupDescription: "Shortcuts:"
+Name: "ptsmfiles"; Description: "Open .ptsm projects with {#AppName} (double-click)"; GroupDescription: "Files:"
 
 [InstallDelete]
 ; a newer version brings its own runtime and app: nothing of the old one may linger
@@ -50,6 +52,14 @@ Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubdi
 Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#AppExe}"
 Name: "{autoprograms}\{#AppName} (safe graphics)"; Filename: "{app}\{#AppName} (safe graphics).exe"; Comment: "For old or weak graphics, virtual machines and Remote Desktop"
 Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; Tasks: desktopicon
+
+[Registry]
+; .ptsm projects open with a double-click; the uninstaller takes these keys away again
+Root: HKA; Subkey: "Software\Classes\.ptsm"; ValueType: string; ValueName: ""; ValueData: "PostTerra.SketchMapper.Project"; Flags: uninsdeletevalue uninsdeletekeyifempty; Tasks: ptsmfiles
+Root: HKA; Subkey: "Software\Classes\.ptsm\OpenWithProgids"; ValueType: string; ValueName: "PostTerra.SketchMapper.Project"; ValueData: ""; Flags: uninsdeletevalue uninsdeletekeyifempty; Tasks: ptsmfiles
+Root: HKA; Subkey: "Software\Classes\PostTerra.SketchMapper.Project"; ValueType: string; ValueName: ""; ValueData: "PostTerra SketchMapper project"; Flags: uninsdeletekey; Tasks: ptsmfiles
+Root: HKA; Subkey: "Software\Classes\PostTerra.SketchMapper.Project\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\{#AppExe},0"; Tasks: ptsmfiles
+Root: HKA; Subkey: "Software\Classes\PostTerra.SketchMapper.Project\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#AppExe}"" ""%1"""; Tasks: ptsmfiles
 
 [Run]
 Filename: "{app}\{#AppExe}"; Description: "Start {#AppName} now"; Flags: nowait postinstall skipifsilent

@@ -377,6 +377,8 @@ class CadTools:
         text = text.strip()
         self.cmd_bar.edit.clear()
         if self._cmd is None:
+            if hasattr(self, "_cut_typed") and self._cut_typed(text):  # a Cut's size or depth; Enter closes a curve
+                return
             if not text:
                 if self._last_cmd:
                     self.run_command(self._last_cmd)

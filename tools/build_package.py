@@ -386,6 +386,7 @@ README = """PostTerra SketchMapper {version}
 ====================================
 
 Start it with "PostTerra SketchMapper.exe". Nothing needs to be installed: Python and every library come with it.
+To open a project straight away, drop a .ptsm file on the exe (the setup also makes .ptsm files open with a double-click).
 
 If the 3D view is slow, flickers or stays black (an old laptop, a virtual machine, Remote Desktop), start
 "PostTerra SketchMapper (safe graphics).exe" instead. You can also choose in the app: View > Graphics quality

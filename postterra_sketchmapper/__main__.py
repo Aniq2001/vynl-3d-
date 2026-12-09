@@ -3,7 +3,14 @@
 The launcher page: python -m postterra_sketchmapper.launcher"""
 import sys
 
-from .ui.splash import show_start_card, wants_card
+from .handoff import hand_over
+
+# a file dropped on PostTerra's icon while PostTerra is open: the open one takes it (on the mouse, in its design) and
+# this start ends here, in about a tenth of a second, before the start card or the 3D engine loads
+if hand_over(sys.argv):
+    raise SystemExit(0)
+
+from .ui.splash import show_start_card, wants_card  # noqa: E402
 
 # the start-up card first: it needs only Qt, so it is up while the 3D engine below loads. The heavy libraries load on a
 # helper thread while the logo draws itself, so the drawing stays smooth and the import below is then quick.

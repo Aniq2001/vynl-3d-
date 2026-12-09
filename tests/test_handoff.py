@@ -131,3 +131,34 @@ def test_start_up_files_are_absolute_and_existing_and_never_for_the_self_test(tm
     assert handoff.file_args(["x", "chair.skp", "--graphics=low", "gone.skp"], cwd=str(tmp_path)) == [str(chair)]
     assert handoff.file_args(["x", "--selftest", str(chair)]) == []
     assert handoff.hand_over(["postterra_sketchmapper"]) is False, "no files: start as usual"
+
+
+SECOND_START = """import json, runpy, sys, types
+stub = types.ModuleType("postterra_sketchmapper.gui")  # if the hand-off fails, no app starts in the test
+stub.main = lambda *a, **k: 3
+sys.modules["postterra_sketchmapper.gui"] = stub
+sys.argv = ["postterra_sketchmapper", sys.argv[1]]
+code = None
+try:
+    runpy.run_module("postterra_sketchmapper", run_name="__main__", alter_sys=True)
+except SystemExit as e:
+    code = e.code
+print(json.dumps({"code": code, "widgets": "PySide6.QtWidgets" in sys.modules, "pyvista": "pyvista" in sys.modules}))"""
+
+
+def test_a_second_start_hands_its_file_over_without_loading_the_app(qapp, tmp_path, monkeypatch):
+    profile = tmp_path / "home"
+    profile.mkdir()
+    chair = tmp_path / "chair.skp"
+    chair.write_bytes(b"x")
+    got = []
+    lis = handoff.Listener(handoff.server_name(str(profile)), got.append)
+    assert lis.start() is True
+    monkeypatch.setenv("POSTTERRA_HOME", str(profile))  # the child is a start for this profile
+    try:
+        code, printed = _child(qapp, SECOND_START, str(chair))
+        assert code == 0, printed
+        assert json.loads(printed.splitlines()[-1]) == {"code": 0, "widgets": False, "pyvista": False}
+        assert got == [[str(chair)]]
+    finally:
+        lis.close()

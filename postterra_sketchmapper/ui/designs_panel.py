@@ -22,7 +22,11 @@ from PySide6 import QtCore, QtGui, QtWidgets
 from PySide6.QtCore import Qt
 
 from .. import designs as ds
+from ..design_sizes import linked_keys
+from ..design_sizes import summary as size_summary
 from .community_panel import CommunityView
+from .sizes_editor import TIPS as SIZE_TIPS
+from .sizes_editor import settle_boxes
 
 COLUMNS = 3
 COMMUNITY = "Community"  # the kind button of shared presets (after the built-in kinds)
@@ -596,15 +600,23 @@ class DesignsPanel(QtWidgets.QWidget):
             self.form.removeRow(0)
         self.boxes = {}
         kept = self._sizes.get(key, {})
+        vals = d.values({k: v for k, v in kept.items() if not k.startswith("_")})  # (a stair's riser = climb / steps)
+        linked = linked_keys(d)
         for prm in d.params:
             box = _SizeBox()
             box.setRange(prm.lo, prm.hi)
             box.setDecimals(prm.decimals)
             box.setSingleStep(prm.step)
-            box.setValue(kept.get(prm.key, prm.default))
+            box.setValue(vals[prm.key])
             if prm.unit:
                 box.setSuffix(prm.unit if prm.unit == "°" else f" {prm.unit}")
-            box.valueChanged.connect(self._changed)
+            if prm.key in SIZE_TIPS:
+                box.setToolTip(SIZE_TIPS[prm.key])
+            if prm.key in linked:  # the others follow it (ui/sizes_editor.py), once it is typed (not at each digit)
+                box.setKeyboardTracking(False)
+                box.valueChanged.connect(lambda _v=0.0, k=prm.key: self._size_typed(k))
+            else:
+                box.valueChanged.connect(self._changed)
             self.form.addRow(prm.label, box)
             self.boxes[prm.key] = box
         self.turn = None
@@ -620,7 +632,26 @@ class DesignsPanel(QtWidgets.QWidget):
             self.turn.valueChanged.connect(self._changed)
             self.form.addRow("Turn", self.turn)
         self._add_scale_row(d, kept.get("_scale", 1.0))
+        self._add_step_row(d)
+        self.size_note = None  # what a stair's sizes come to: steps of how many mm, pitch, comfort, footprint
+        if key in ds.LINKED:
+            self.size_note = QtWidgets.QLabel()
+            self.size_note.setObjectName("DesignSizeNote")
+            self.size_note.setWordWrap(True)
+            self.size_note.setProperty("muted", True)
+            self.form.addRow(self.size_note)
+            self._update_size_note()
         self.selected.emit(key)
+
+    def _size_typed(self, key: str):
+        """A size others hang on was set (a stair's climb, steps, riser, overall width): they follow it."""
+        if self.key is not None:
+            settle_boxes(ds.design(self.key), self.boxes, key)
+        self._changed()
+
+    def _update_size_note(self):
+        if getattr(self, "size_note", None) is not None and self.key is not None:
+            self.size_note.setText(size_summary(self.key, self.values(), self.scale()))
 
     # ---- Scale: the whole design bigger or smaller, on top of its sizes (designs.scaled)
     def _add_scale_row(self, d, scale: float):
@@ -704,6 +735,7 @@ class DesignsPanel(QtWidgets.QWidget):
                         w.setValue(min(round(hi * 100), max(round(lo * 100), pct)))
                         w.blockSignals(False)
             self._sizes[self.key] = dict(self.values(), _turn=self.turn_deg(), _scale=self.scale())
+            self._update_size_note()
         self.sizes_changed.emit()
 
     def values(self) -> dict:

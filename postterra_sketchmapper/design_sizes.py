@@ -267,10 +267,10 @@ def resize(prj, gid, values, every: bool = False):
     cd = prj.definition(g.definition)
     old_model = cd.content["models"][0]
     textured = cd.attributes.get("look", "plain") == "textured"
-    parts, before = ds.build(d.key, new), ds.build(d.key, info.own)
+    fresh, before = ds.build(d.key, new), ds.build(d.key, info.own)
     if textured:
-        parts, before = dm.textured(parts), dm.textured(before)
-    parts = keep_paint(old_model.parts, before, parts)
+        fresh, before = dm.textured(fresh), dm.textured(before)
+    parts = keep_paint(old_model.parts, before, fresh)  # paint given to the component (Shift + Paint Bucket)
     model = ModelObject(id=old_model.id, name=old_model.name, parts=parts, matrix=np.asarray(old_model.matrix),
                         layer=old_model.layer, source=old_model.source, color=old_model.color)
     content = dict(cd.content, models=[model])
@@ -291,12 +291,30 @@ def resize(prj, gid, values, every: bool = False):
         prj.definitions.append(nd)
         targets = [g]
     nd.signature = content_signature(content)
+    painted = {}  # each copy's own paint (a copy painted on its own): {its old parts: its new parts}
+    for h in targets:
+        if len(h.models) == 1 and prj.model(h.models[0]) is not None:
+            painted[h.id] = (list(prj.model(h.models[0]).parts), prj.model(h.models[0]).color)
+    made = {_key(old_model.parts): parts}  # copies drawn from the same parts keep sharing them
     for h in targets:
         h.definition = nd.name
         prj._clear_group(h)
         prj._unpack_into(h, content)
+        old = painted.get(h.id)
+        if old is None or len(h.models) != 1:
+            continue
+        k = _key(old[0])
+        if k not in made:
+            made[k] = keep_paint(old[0], before, fresh)
+        m = prj.model(h.models[0])
+        m.parts, m.color = list(made[k]), old[1]
+        m._bounds_cache = None
     ds._after_added(prj, nd)
     return g
+
+
+def _key(parts) -> tuple:
+    return tuple(id(p) for p in parts)
 
 
 # =========================================================================== keeping the paint

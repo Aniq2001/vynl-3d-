@@ -1,67 +1,152 @@
-# Setting up Send feedback (once, about 10 minutes)
+# Setting up Send feedback (once, about 15 minutes)
 
-Help › **Send feedback…** in SketchMapper sends each report to a Google Form that you own. The answers land in a
-Google Sheet, one row per report. You only need a Google account. Nothing secret goes into the app: the form's
-link is public.
+Help › **Send feedback…** in SketchMapper sends each report to a private **feedback dashboard** that you own: a
+small Google Apps Script in your Google account. Reports are kept in your Google Drive, and only you (and anyone you
+share the folder with) can read them. Nothing goes to your e-mail. Nothing secret goes into the app: the address the
+app sends to can only add reports, never read them.
 
 Until you do these steps, the app keeps each report on the user's PC (up to 60 days, at most 20 reports) and sends it
-by itself once a version with your form is installed. Users can always **Save to file…** and e-mail you the page.
+by itself once a version with your address is installed. Users can always **Save to file…** to keep a copy.
 
-## 1. Make the form
+You need a Google account. A personal Gmail is fine; you can move to another account later (see the last part).
 
-1. Go to <https://forms.google.com> and start a **Blank form**.
-2. Title: `SketchMapper feedback`.
-3. Add these five questions **in this order, spelled exactly like this**. None of them is required (leave
-   **Required** off on every one).
+## What you will have
 
-   | Question title | Type | Options |
-   |---|---|---|
-   | `Kind` | Multiple choice | `Problem`, `Idea`, `Praise`, `Criticism` |
-   | `Rating` | Linear scale | 1 to 5 |
-   | `Message` | Paragraph | |
-   | `Contact e-mail` | Short answer | |
-   | `Details` | Paragraph | |
+- A Drive folder **PostTerra feedback**. In it: the Sheet **PostTerra feedback reports** (one row per report, tabs
+  **Reports** and **Deleted**) and a folder **Pictures** (the window pictures users chose to send).
+- Two web addresses from the same script:
+  - the **receiving address**: SketchMapper sends reports here. Opened in a browser it only says "nothing here".
+  - the **dashboard**: the page where you read reports. Bookmark it.
 
-4. **Settings** (the tab at the top):
-   - **Responses › Collect email addresses**: **Do not collect**.
-   - **Responses › Limit to 1 response**: **off** (otherwise people must sign in to Google).
-   - If you use a Google Workspace (company) account: **Restrict to users in <your organisation>** must be **off**.
-     It is on by default there, and then no one outside your company can send a report.
-5. Click **Publish** (top right) and confirm. A new form takes no answers until it is published.
+## 1. Make the script
 
-## 2. Get the pre-filled link (this tells the app which box is which)
+1. Go to <https://script.google.com> and click **New project**.
+2. Click **Untitled project** at the top and name it `PostTerra feedback`.
+3. Open the file `server/feedback_dashboard/PostTerraFeedback.gs` from the SketchMapper folder in Notepad, select
+   everything (Ctrl+A) and copy it.
+4. In the script page, click in **Code.gs**, select everything there (Ctrl+A), and paste. Click **Save** (the disk
+   icon).
 
-1. Click **⋮** (top right) › **Get pre-filled link**. The form opens with empty boxes.
-2. Fill it in like this:
-   - Kind: pick **Problem**
-   - Rating: pick **1**
-   - Message: type `MESSAGE`
-   - Contact e-mail: type `CONTACT`
-   - Details: type `DETAILS`
-3. Click **Get link** › **Copy link**.
-4. Give that link to Claude. It goes into `postterra_sketchmapper/feedback.py` as `FORM_LINK`, and every copy of the
-   app built after that sends to your form.
-5. Check it once: in SketchMapper, Help › **Send feedback…**, send a short test report, and make sure a new row
-   appears in the Sheet (step 3). If the app says the form "did not take it (answer 302)", the form still asks people
-   to sign in: look at the settings in step 1.4 again.
+That one file holds everything: the receiving code and the dashboard page.
 
-The link is safe to share: it only lets people answer the form, not see the answers.
+## 2. Run setup once
 
-## 3. Read the reports
+1. In the bar above the code, pick **setup** in the function list, then click **Run**.
+2. Google asks for permission: **Review permissions**, pick your account.
+3. You will see **"Google hasn't verified this app"**. That is normal: it is your own script, not a published app.
+   Click **Advanced**, then **Go to PostTerra feedback (unsafe)**, then **Allow**.
+4. The log at the bottom says "Set up. Reports are kept in the Drive folder "PostTerra feedback"…". The folder, the
+   Sheet and **Pictures** are now in your Drive.
 
-- **One row per report**: in the form, **Responses › Link to Sheets › Create a new spreadsheet**. Columns:
-  Timestamp, Kind, Rating, Message, Contact e-mail, Details. In the Sheet, **Data › Create a filter** lets you show
-  only Problems, only Criticism, and so on.
-- **The overview**: the form's **Responses › Summary** shows a chart of the kinds and the ratings.
-- **An e-mail for each new report**: **Responses › ⋮ › Get email notifications for new responses**.
-- **Saved files** that users e-mail you (`SketchMapper feedback <date>.html`) open in any web browser and can show a
-  picture of their window.
+Running setup again is safe: it makes only what is missing.
 
-`Details` holds only what the user ticked: app version, graphics mode, Windows version and the last error message
-(home-folder names are replaced with `~`). `Contact e-mail` is filled only if they typed one.
+## 3. The receiving address (for the app)
 
-## If it gets spammed
+1. Click **Deploy › New deployment**. Click the gear next to **Select type** and choose **Web app**.
+2. Description: `Receiving`.
+3. **Execute as: Me**. **Who has access: Anyone**.
+4. Click **Deploy**, then copy the **Web app** address. It looks like
+   `https://script.google.com/macros/s/…/exec`.
+5. Give that address to Claude. It goes into `postterra_sketchmapper/feedback.py` as `RECEIVER_URL`, and every copy
+   of the app built after that sends to your dashboard.
 
-The app sends at most 10 reports an hour from one PC, but the form itself has no limit. If junk arrives:
-**Responses › Accepting responses** off for a while (reports sent while it is off may not arrive), or make a new
-form and give Claude its new pre-filled link.
+The receiving address is safe to have inside the app: it can only add reports. People who open it in a browser see
+"PostTerra feedback — nothing here."
+
+## 4. The dashboard address (for you and your team)
+
+1. Click **Deploy › New deployment** again, **Web app** again.
+2. Description: `Dashboard`.
+3. **Execute as: User accessing the web app**. **Who has access: Anyone with a Google account**.
+4. Click **Deploy**, copy this second address and **bookmark it**. This is your dashboard.
+5. Open it. Google asks you to approve once more (the same "hasn't verified" screen: **Advanced › Go to PostTerra
+   feedback › Allow**). Google shows a grey banner at the top ("This application was created by a Google Apps Script
+   user"); that is normal.
+
+Keep the two addresses apart: the receiving one goes in the app, the dashboard one is only for the team. If they get
+mixed up, the app's reports are not taken and wait on users' PCs; nothing is lost.
+
+The dashboard runs with each visitor's own Google rights, so someone who opens it without access to the **PostTerra
+feedback** folder sees only "You don't have access. Ask the owner to share the PostTerra feedback folder with you."
+
+## 5. Share with your team (optional)
+
+In Google Drive, right-click the **PostTerra feedback** folder › **Share**, and add your teammates:
+
+- **Editor**: can read reports, mark them New / Seen / Done, write notes, and Delete junk.
+- **Viewer**: can only read. Opening a report does not change it for anyone else.
+
+Send them the dashboard address. They approve once on their first visit (they see your e-mail address on Google's
+approval screen; users of the app never do).
+
+## 6. Check it works
+
+Once Claude has put the receiving address in the app, send a short test report from SketchMapper (Help › Send
+feedback…) with the picture ticked. Within a few seconds the window should say **Sent**, and the report should be on
+the dashboard (click ↻) with its picture.
+
+If the app says the page "did not answer as expected", check step 3: **Execute as: Me** and **Who has access:
+Anyone**. If it says the page is "busy", the daily limit was reached (see below).
+
+## Reading reports
+
+- Newest first. The top shows "N new · M in all", a count for each kind and the average rating.
+- Filter by kind and by status (All / New / Seen / Done), or search the text.
+- Click a report to read it all, see its picture (click the picture for full size), and its details (only what the
+  user ticked: app version, graphics mode, Windows version, the last error; home-folder names show as `~`).
+- **Write back** opens an e-mail to the user, if they gave a contact address.
+- Opening a New report marks it **Seen** (for you and Editors). You can set it back to New.
+- The note box saves when you click outside it; "Changed by … on …" shows who changed it last.
+- The page refreshes when you come back to its tab; ↻ refreshes now. It loads the newest 2,000 reports; **Show
+  older** loads more.
+
+## Deleting junk
+
+**Delete** (you and Editors) asks "Delete this report?" first. The row moves to the **Deleted** tab of the Sheet, so
+a mistake can be undone: copy the row back to the **Reports** tab. When you delete, the picture goes to your Drive bin
+too (restore it from the bin within 30 days if needed). When an Editor deletes, the picture stays in **Pictures**:
+Google lets only a file's owner put it in the bin.
+
+## Limits
+
+- The app sends at most 10 reports an hour from one PC.
+- The dashboard takes at most **500 reports a day** in all. Past that the app keeps reports and sends them later, so
+  a flood of junk cannot fill your Drive.
+- Each report: message up to 4,000 characters, a picture up to 1.5 MB.
+
+## After a change to the script
+
+When Claude changes the script, `PostTerraFeedback.gs` is made again. Paste the new file into **Code.gs** (as in step
+1) and save. Then **Deploy › Manage deployments**, and for **each** of the two deployments: click the pencil, set
+**Version** to **New version**, click **Deploy**. The two addresses stay the same; nothing needs to change in the app.
+
+## Moving to another account
+
+You can start on one Google account (for example a personal Gmail) and move to another later, without losing reports
+and without breaking copies of the app already installed (they keep sending to the old receiving address until users
+update).
+
+1. **New account:** do steps 1 to 4 above. You get a new receiving address and a new dashboard address.
+2. **Old account:** open the old script. At the top of **Code.gs** fill in
+   `var MOVE_TO_RECEIVER = "<the new receiving address>";` and
+   `var MOVE_TO_DASHBOARD = "<the new dashboard address>";`, save, pick **moveTo** in the function list and **Run**.
+   The log says "Moved: reports sent here now go on to …". From now on the old receiving address passes each report
+   on to the new one. If that fails, the app keeps the report and tries again later. The old dashboard shows "This
+   dashboard has moved" with a link to the new one. (**undoMove** stops passing reports on.)
+3. **Old account:** share the old **PostTerra feedback** folder with the new account (Viewer is enough).
+4. **New account:** open the old **PostTerra feedback reports** Sheet (from "Shared with me" in Drive) and copy its
+   address from the browser. Open the new script, and at the top of **Code.gs** fill in
+   `var BRING_OVER_FROM = "<that address>";`, save, pick **bringOver** and **Run**. It copies the old reports with
+   their marks, notes and pictures, and skips any already there, so running it twice is safe. The log says how many
+   it brought over.
+5. Give Claude the new receiving address for the next version of the app.
+
+Keep the old account's script until nearly everyone has the new version; it costs nothing. If it is deleted earlier,
+reports from old copies wait on users' PCs (up to 60 days, as when offline) until they update.
+
+## Privacy
+
+- The app sends only the kind, the rating and the message, plus what the user ticks (a picture of the SketchMapper
+  window, app version, graphics, Windows version, the last error) and a contact e-mail if they type one.
+- Reports stay in your Google Drive. The dashboard reads them with each visitor's own rights.
+- Report text is always shown as plain text on the dashboard, and the page loads nothing from outside.

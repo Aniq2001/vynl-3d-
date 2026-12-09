@@ -211,7 +211,7 @@ def size_caption(key: str, values=None, scale: float = 1.0) -> str:
     """The design's metre sizes as it goes in at *scale* ("1.8 × 4.5 m at 150 %"), or what it goes on."""
     d = ds.design(key)
     v, s = ds.scaled(key, values, scale)
-    sizes = [round(v[p.key] * s, 3) for p in d.params if p.unit == "m"]
+    sizes = [round(v[p.key] * s, 3) for p in d.params if p.unit == "m" and not p.extra]  # (not a rail's size)
     if d.place == "roof":
         text = "On the building you click: " + (f"{v['pitch']:g}° pitch" if "pitch" in v else
                                                   ", ".join(f"{p.label.lower()} {v[p.key]:g}{p.unit and ' ' + p.unit}"

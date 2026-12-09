@@ -534,3 +534,49 @@ def test_the_status_row_keeps_its_height_through_theme_changes(qapp, monkeypatch
 def test_ghosts_are_big_enough_to_see():
     sizes = [g[2] for g in festive.ghosts(1500, 950, 0.0)]
     assert min(sizes) >= 26 and max(sizes) <= 38 and sum(sizes) / len(sizes) >= 30
+
+
+def test_rising_lights_rise_and_fade_at_both_ends():
+    a, b = festive.rising_lights(900, 700, 3.0), festive.rising_lights(900, 700, 3.2)
+    assert festive.rising_lights(900, 700, 3.0) is a  # one list per frame
+    assert sum(1 for p, q in zip(a, b) if q[1] < p[1]) > 0.8 * len(a)  # going up
+    low = [al for x, y, r, al in a if y > 700 - 15]
+    high = [al for x, y, r, al in a if y < 15]
+    middle = [al for x, y, r, al in a if 250 < y < 450]
+    assert middle and max(middle) > 0.6 and all(al < 0.35 for al in low + high)
+    n = len(festive.rising_lights(900, 900, 0))
+    assert 15 <= n <= 70 and len(festive.rising_lights(1800, 1800, 0)) >= 3 * n
+
+
+def test_rising_lights_show_on_light_and_dark(qapp):
+    for back in ("#eaf1ff", "#101010"):
+        img = QtGui.QImage(400, 300, QtGui.QImage.Format_ARGB32)
+        img.fill(QtGui.QColor(back))
+        p = QtGui.QPainter(img)
+        try:
+            festive.paint_rising_lights(p, img.rect(), QtCore.QPoint(0, 0), img.size(), 2.0, back != "#101010")
+        finally:
+            p.end()
+        warm = [c for c in (img.pixelColor(x, y) for x in range(400) for y in range(0, 300, 2))
+                if c.red() > c.blue() + 40]
+        assert len(warm) > 40, back
+
+
+def test_the_pointer_pushes_the_rising_lights(qapp):
+    def picture(pointer):
+        img = QtGui.QImage(300, 300, QtGui.QImage.Format_ARGB32)
+        img.fill(QtGui.QColor("#101010"))
+        p = QtGui.QPainter(img)
+        try:
+            festive.paint_rising_lights(p, img.rect(), QtCore.QPoint(0, 0), img.size(), 4.0, False, pointer)
+        finally:
+            p.end()
+        return img
+    still = picture(None)
+    assert any(picture(QtCore.QPointF(x, y)) != still for x in range(30, 300, 60) for y in range(30, 300, 60))
+
+
+def test_the_clock_serves_rising_lights():
+    from dataclasses import replace
+    assert "rising_lights" in festive.FALLING
+    assert festive.wants_motion(replace(ap.preset("light"), rising_lights=True))

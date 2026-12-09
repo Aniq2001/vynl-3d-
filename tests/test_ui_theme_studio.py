@@ -215,3 +215,13 @@ def test_ghosts_is_an_extra(qapp):
     assert applied[-1].ghosts and not applied[-1].builtin
     s._switch(ap.preset("halloween"))
     assert ghosts.isChecked()
+
+
+def test_rising_lights_is_an_extra(qapp):
+    s, applied, _ = _studio("light")
+    box = s.findChild(QtWidgets.QCheckBox, "field_rising_lights")
+    assert box is not None
+    box.setChecked(True)
+    assert applied[-1].rising_lights and not applied[-1].builtin
+    s._switch(ap.preset("raya"))
+    assert box.isChecked()

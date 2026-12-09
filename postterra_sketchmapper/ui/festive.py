@@ -40,7 +40,8 @@ LEAF_RIM = "#7a3b14"
 GHOST_AREA = 110000  # one ghost per this many square pixels (Halloween); most are hidden at any moment
 GHOST_ALPHA = 0.8  # a ghost at its clearest: still see-through
 SHY_R = 90.0  # a ghost this near the pointer fades away
-FALLING = ("snow", "petals", "leaves", "ghosts")  # the switches whose things move over the window frame, cards and
+RISE_AREA = 18000  # one rising pelita light per this many square pixels (Hari Raya)
+FALLING = ("snow", "petals", "leaves", "ghosts", "rising_lights")  # the switches whose things move over the window frame, cards and
 # dialogs (and repaint them)
 BULBS = ("#e5484d", "#30a46c", "#ffc53d", "#4ea8ff")
 BULB_STEP = 34
@@ -503,6 +504,72 @@ def paint_ghosts(p: QtGui.QPainter, area: QtCore.QRect, origin: QtCore.QPoint, w
     p.restore()
 
 
+# ---------------------------------------------------------------------------------------------- rising lights (Raya)
+_rise_cache: dict = {}
+
+
+def rising_lights(width: int, height: int, t: float) -> list[tuple[float, float, float, float]]:
+    """The little pelita lights over a *width* x *height* window at time *t*: (x, y, radius, alpha) each. They drift
+    slowly up, wobbling sideways and flickering, fading in just above the bottom edge and out before the top."""
+    key = (int(width), int(height), round(t, 4))
+    got = _rise_cache.get(key)
+    if got is not None:
+        return got
+    n = max(6, int(width * height / RISE_AREA))
+    rng = random.Random(20270310)
+    out = []
+    span = height + 20
+    for _ in range(n):
+        x0, y0 = rng.random() * width, rng.random() * span
+        speed = 10.0 + rng.random() * 14.0
+        radius = 1.6 + rng.random() * 1.6
+        amp = 8.0 + rng.random() * 8.0
+        period = 3.0 + rng.random() * 3.0
+        phase = rng.random() * math.tau
+        flick = 3.0 + rng.random() * 4.0
+        u = ((y0 + speed * t) % span) / span  # 0 just below the bottom .. 1 just above the top
+        x = (x0 + amp * math.sin(math.tau * t / period + phase)) % max(1, width)
+        y = height + 10.0 - u * span
+        envelope = _ease(u / 0.15) * _ease((1.0 - u) / 0.25)
+        alpha = envelope * (0.75 + 0.25 * math.sin(flick * t + phase))
+        out.append((x, y, radius, alpha))
+    if len(_rise_cache) > 8:
+        _rise_cache.clear()
+    _rise_cache[key] = out
+    return out
+
+
+def paint_rising_lights(p: QtGui.QPainter, area: QtCore.QRect, origin: QtCore.QPoint, window: QtCore.QSize, t: float,
+                        light: bool, pointer: QtCore.QPointF | None = None) -> None:
+    """Draw the rising lights showing inside *area* (in *p*'s coordinates), as :func:`paint_snow` draws the flakes:
+    a warm glow round a bright core (deeper amber on light backdrops, so they show there too)."""
+    ox, oy = origin.x(), origin.y()
+    m = 12  # the biggest glow's reach
+    left, top, right, bottom = area.left() - m, area.top() - m, area.right() + m, area.bottom() + m
+    halo_rgb = (230, 140, 30) if light else (255, 196, 90)
+    core_rgb = (232, 150, 42) if light else (255, 238, 176)
+    drift = _drift(t)
+    p.save()
+    p.setRenderHint(QtGui.QPainter.Antialiasing)
+    p.setPen(Qt.NoPen)
+    for x, y, r, a in rising_lights(window.width(), window.height(), t):
+        if a <= 0.02:
+            continue
+        x, y = _moved(x, y, (r - 1.6) / 1.6, window.width(), drift, pointer)
+        x, y = x - ox, y - oy
+        if not (left <= x <= right and top <= y <= bottom):
+            continue
+        c = QtCore.QPointF(x, y)
+        g = QtGui.QRadialGradient(c, r * 3.2)
+        g.setColorAt(0.0, QtGui.QColor(*halo_rgb, int(120 * a)))
+        g.setColorAt(1.0, QtGui.QColor(*halo_rgb, 0))
+        p.setBrush(QtGui.QBrush(g))
+        p.drawEllipse(c, r * 3.2, r * 3.2)
+        p.setBrush(QtGui.QColor(*core_rgb, int(255 * a)))
+        p.drawEllipse(c, r, r)
+    p.restore()
+
+
 def paint_falling(p: QtGui.QPainter, area: QtCore.QRect, origin: QtCore.QPoint, window: QtCore.QSize,
                   pointer: QtCore.QPointF | None = None) -> None:
     """The snow, petals and leaves the active theme has, falling inside *area* now (see :func:`paint_snow`), pushed
@@ -520,6 +587,8 @@ def paint_falling(p: QtGui.QPainter, area: QtCore.QRect, origin: QtCore.QPoint, 
         paint_petals(p, area, origin, window, now, light, pointer)
     if getattr(theme, "leaves", False):
         paint_leaves(p, area, origin, window, now, light, pointer)
+    if getattr(theme, "rising_lights", False):
+        paint_rising_lights(p, area, origin, window, now, light, pointer)
 
 
 MASK_SCALE = 4  # the falling things' footprint is drawn at a quarter of the window's size: 4 px cells

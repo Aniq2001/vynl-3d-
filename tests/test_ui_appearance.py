@@ -231,3 +231,13 @@ def test_halloween_has_ghosts_and_they_round_trip():
     old = ap.to_json(ap.preset("halloween"))
     old.pop("ghosts")
     assert ap.from_json(old).ghosts is False  # a file from before the ghosts: none
+
+
+def test_raya_has_rising_lights_and_they_round_trip():
+    assert ap.preset("raya").rising_lights
+    assert not any(ap.preset(pid).rising_lights for pid in ap.PRESET_ORDER if pid != "raya")
+    t = replace(ap.preset("ocean"), name="Mine", builtin=False, rising_lights=True)
+    assert ap.from_json(ap.to_json(t)) == t
+    old = ap.to_json(ap.preset("raya"))
+    old.pop("rising_lights")
+    assert ap.from_json(old).rising_lights is False

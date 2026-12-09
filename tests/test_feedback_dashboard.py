@@ -81,7 +81,8 @@ def render(tmp_path: Path, data: dict, size: str = "1280,900", shot: Path | None
     fake = (DASH / "test" / "fake_run.js").read_text(encoding="utf-8")
     data_js = json.dumps(data).replace("</", "<\\/")  # a report's own "</script>" must not end this test's script
     page = _build().page_html().replace(
-        "<head>", "<head><script>window.FAKE_DATA = " + data_js + ";</script><script>" + fake + "</script>", 1)
+        "<head>", "<head><script>window.FAKE_DATA = " + data_js + "; window.alert = function () { "
+        "document.documentElement.setAttribute('data-alerted', '1'); };</script><script>" + fake + "</script>", 1)
     f = tmp_path / "page.html"
     f.write_text(page, encoding="utf-8")
     args = [exe, "--headless=new", "--disable-gpu", "--no-first-run", "--no-default-browser-check",
@@ -109,6 +110,7 @@ def test_page_shows_reports_as_text(tmp_path):
     assert dom.count('class="row') == 3, dom[-2000:]
     assert "1 new · 3 in all" in dom
     assert "&lt;img src=x onerror=alert(1)&gt;" in dom
+    assert "data-alerted" not in dom, "report text ran as page code"
     assert not re.search(r"<img[^>]*onerror", dom)
     assert not re.search(r"<script>alert", dom)
     assert "mailto:a@b.co" not in dom  # the odd contact gives no Write back

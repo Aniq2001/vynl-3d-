@@ -541,7 +541,8 @@ class DesignPreview(QtWidgets.QWidget):
         self._scene = (parts, grid_lines(grid))
         self._scene_spec = None  # the render window needs the new scene
         self._fallback = None
-        self.draw()
+        if self.isVisible():  # (a hidden card is drawn when it is shown, at its real size)
+            self.draw()
 
     def _grid_colour(self) -> tuple:
         pal = th.palette()

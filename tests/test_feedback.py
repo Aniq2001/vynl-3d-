@@ -1,8 +1,9 @@
-"""Help › Send feedback… without Qt (feedback.py): the owner's pre-filled Google Form link gives the form's address
-and its entry numbers, only filled answers are sent, nothing extra unless ticked, home-folder paths become ~, the
-last error is kept short, reports wait in an outbox (20 newest, 60 days) and go out at most 10 an hour, a saved
-report is one locked HTML page, and the sender says sent / queued / limit / not set up. No internet: a fake
-fetcher, and one local server for the app's real NetworkFetcher."""
+"""Help › Send feedback… without Qt (feedback.py): reports go as JSON to the team's private feedback page (a Google
+Apps Script receiving address, server/feedback_dashboard) and count as sent only on its own answer; nothing extra
+unless ticked (the picture too), home-folder paths become ~, the last error is kept short, reports wait in an outbox
+(20 newest, 60 days) and go out at most 10 an hour, a saved report is one locked HTML page, and the sender says
+sent / queued / limit / not set up. No internet: a fake fetcher, and local servers that answer like Google for the
+app's real NetworkFetcher."""
 import base64
 import http.server
 import json
@@ -10,7 +11,6 @@ import os
 import threading
 import time
 import tomllib
-import urllib.parse
 from pathlib import Path
 
 import pytest
@@ -18,41 +18,45 @@ import pytest
 import postterra_sketchmapper
 from postterra_sketchmapper import feedback as fb
 
-LINK = ("https://docs.google.com/forms/d/e/1FAIpQLSabc/viewform?usp=pp_url&entry.111=Problem&entry.222=1"
-        "&entry.333=MESSAGE&entry.444=CONTACT&entry.555=DETAILS")
-FIELDS = {"kind": "entry.111", "rating": "entry.222", "message": "entry.333", "contact": "entry.444",
-          "details": "entry.555"}
+URL = "https://script.google.com/macros/s/AKfy_test-1/exec"
+JPEG = b"\xff\xd8\xff\xe0" + b"\x07" * 60
 PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 24
+OK = object()  # the script's own answer: {"ok": true, "id": <the id posted>}
+
+
+def _ok(body: bytes):
+    return json.dumps({"ok": True, "id": json.loads(body)["id"]}).encode(), 200, False
 
 
 class FakeFetcher:
     def __init__(self, *answers):
-        self.answers = list(answers) or [(b"ok", 200, False)]
+        self.answers = list(answers) or [OK]
         self.posts = []
 
     def post(self, url, body, content_type, done, follow_redirects=True):
-        self.posts.append((url, body, content_type))
-        done(*(self.answers.pop(0) if len(self.answers) > 1 else self.answers[0]))
+        self.posts.append((url, body, content_type, follow_redirects))
+        a = self.answers.pop(0) if len(self.answers) > 1 else self.answers[0]
+        done(*(_ok(body) if a is OK else a))
 
 
 def _msg(body: bytes) -> str:
-    return urllib.parse.parse_qs(body.decode("ascii"))["entry.333"][0]
+    return json.loads(body)["message"]
 
 
 class LaterFetcher:
     """Answers only when the test says so, like the real network."""
 
-    def __init__(self, answer_for=lambda message: (b"ok", 200, False)):
+    def __init__(self, answer_for=lambda message, body: _ok(body)):
         self.posts, self.waiting, self.answer_for = [], [], answer_for
 
     def post(self, url, body, content_type, done, follow_redirects=True):
         self.posts.append(_msg(body))
-        self.waiting.append((_msg(body), done))
+        self.waiting.append((_msg(body), body, done))
 
     def answer(self, message):
-        i = next(i for i, (m, _d) in enumerate(self.waiting) if m == message)
-        m, done = self.waiting.pop(i)
-        done(*self.answer_for(m))
+        i = next(i for i, (m, _b, _d) in enumerate(self.waiting) if m == message)
+        m, body, done = self.waiting.pop(i)
+        done(*self.answer_for(m, body))
 
     def answer_all(self):
         while self.waiting:
@@ -67,51 +71,31 @@ class Clock:
         return self.t
 
 
-def _cfg():
-    return fb.parse_form_link(LINK)
+# ------------------------------------------------------------------ the receiving address
+def test_receiver_ok():
+    assert fb.receiver_ok(URL)
+    assert fb.receiver_ok("https://script.google.com/macros/s/AKfycbz9-_Q/exec")
+    for bad in ("", "   ", "http://script.google.com/macros/s/AKfy/exec", "https://evil.example/macros/s/AKfy/exec",
+                "https://script.google.com/macros/s/AKfy/dev", "https://script.google.com/macros/s/AK fy/exec",
+                "https://docs.google.com/forms/d/e/x/viewform", URL + "?x=1"):
+        assert not fb.receiver_ok(bad), bad
 
 
-# ------------------------------------------------------------------ the owner's form link
-def test_form_link_reads_prefilled_link():
-    cfg = fb.parse_form_link("  " + LINK.replace("&", "&amp;") + " ")
-    assert cfg.action == "https://docs.google.com/forms/d/e/1FAIpQLSabc/formResponse"
-    assert cfg.fields == FIELDS
-
-
-def test_form_link_finds_kind_and_rating_in_any_order_and_case():
-    link = ("https://docs.google.com/forms/d/e/X9/viewform?entry.9=message&entry.8=criticism&entry.7=5")
-    cfg = fb.parse_form_link(link)
-    assert cfg.fields == {"message": "entry.9", "kind": "entry.8", "rating": "entry.7"}
-
-
-@pytest.mark.parametrize("bad", ["", "   ", "not a link",
-                                 "https://evil.example/forms/d/e/x/viewform?entry.1=MESSAGE",
-                                 "http://docs.google.com/forms/d/e/x/viewform?entry.1=MESSAGE",
-                                 "https://docs.google.com/forms/d/e/x/viewform?usp=sharing",
-                                 "https://docs.google.com/spreadsheets/d/x/edit?entry.1=MESSAGE"])
-def test_form_link_refuses_with_a_sentence(bad):
-    with pytest.raises(ValueError) as e:
-        fb.parse_form_link(bad)
-    assert str(e.value).endswith(".") and len(str(e.value)) > 20
+def test_shipped_receiver_is_a_receiver():
+    assert fb.RECEIVER_URL == "" or fb.receiver_ok(fb.RECEIVER_URL)
 
 
 # ------------------------------------------------------------------ what is sent
-def test_form_body_sends_only_filled_fields():
-    body = fb.form_body(fb.Report(kind="Idea", message="Más luz & sombra"), _cfg())
-    assert urllib.parse.parse_qs(body.decode("ascii")) == {"entry.111": ["Idea"], "entry.333": ["Más luz & sombra"]}
-
-
-def test_form_body_sends_rating_contact_and_details_when_given():
-    r = fb.Report(kind="Praise", message="Lovely", rating=4, contact="me@example.com", details="App version: 0.1.0")
-    got = urllib.parse.parse_qs(fb.form_body(r, _cfg()).decode("ascii"))
-    assert got == {"entry.111": ["Praise"], "entry.222": ["4"], "entry.333": ["Lovely"],
-                   "entry.444": ["me@example.com"], "entry.555": ["App version: 0.1.0"]}
-
-
-def test_form_body_never_sends_the_screenshot():
-    with_shot = fb.Report(kind="Problem", message="Broken", screenshot_png=PNG, id="a" * 12, created="x")
-    without = fb.Report(kind="Problem", message="Broken", id="a" * 12, created="x")
-    assert fb.form_body(with_shot, _cfg()) == fb.form_body(without, _cfg())
+def test_report_body_is_json_with_only_what_was_given():
+    r = fb.Report(kind="Idea", message="Más luz & sombra", id="a1b2c3d4e5f6", created="2026-12-09T14:02:33")
+    assert json.loads(fb.report_body(r)) == {"v": 1, "id": "a1b2c3d4e5f6", "created": "2026-12-09T14:02:33",
+                                             "kind": "Idea", "rating": 0, "message": "Más luz & sombra",
+                                             "contact": "", "details": ""}
+    with_picture = fb.Report(kind="Problem", message="x", rating=2, contact=" me@example.com ",
+                             details="d" * 9000, picture_jpeg=JPEG)
+    got = json.loads(fb.report_body(with_picture))
+    assert got["picture"] == base64.b64encode(JPEG).decode("ascii")
+    assert got["contact"] == "me@example.com" and got["rating"] == 2 and len(got["details"]) == fb.MAX_DETAILS
 
 
 def test_details_only_what_is_ticked():
@@ -158,10 +142,6 @@ def test_last_error_is_trimmed_again_when_read(tmp_path):
     assert len(e["message"]) <= 300 and len(e["details"]) <= fb.MAX_ERROR and "Anthony" not in e["details"]
 
 
-def test_shipped_form_link_is_a_form_link():
-    assert fb.FORM_LINK == "" or fb.parse_form_link(fb.FORM_LINK)  # a bad link would fail here, with its reason
-
-
 def test_last_error_survives_a_broken_file(tmp_path):
     (tmp_path / "last_error.json").write_text("{", encoding="utf-8")
     assert fb.last_error(tmp_path) is None
@@ -181,17 +161,43 @@ def test_version_matches_pyproject():
 
 
 # ------------------------------------------------------------------ reports and the outbox
-def test_report_json_has_no_screenshot_and_round_trips():
-    r = fb.Report(kind="Idea", message="More doors", rating=3, contact="a@b.co", details="x", screenshot_png=PNG)
+def test_report_json_round_trips_with_its_picture():
+    r = fb.Report(kind="Idea", message="More doors", rating=3, contact="a@b.co", details="x", picture_jpeg=JPEG)
     d = r.to_json()
-    assert "screenshot_png" not in d and len(r.id) == 12 and len(r.created) == 19
+    assert d["picture"] == base64.b64encode(JPEG).decode("ascii") and len(r.id) == 12 and len(r.created) == 19
     back = fb.Report.from_json(json.loads(json.dumps(d)))
-    assert (back.kind, back.message, back.rating, back.contact, back.details, back.id, back.created) == \
-        (r.kind, r.message, r.rating, r.contact, r.details, r.id, r.created)
+    assert (back.kind, back.message, back.rating, back.contact, back.details, back.id, back.created,
+            back.picture_jpeg) == (r.kind, r.message, r.rating, r.contact, r.details, r.id, r.created, JPEG)
+    assert "picture" not in fb.Report(kind="Idea", message="x").to_json()
     with pytest.raises(ValueError):
         fb.Report.from_json({"kind": "Idea"})
     with pytest.raises(ValueError):
         fb.Report.from_json({"kind": "Shouting", "message": "x", "id": "a" * 12, "created": "x"})
+    for bad in (base64.b64encode(PNG).decode("ascii"), "@@@", 42,
+                base64.b64encode(b"\xff\xd8\xff" + b"\x00" * fb.MAX_PICTURE).decode("ascii")):
+        with pytest.raises(ValueError):
+            fb.Report.from_json({**d, "picture": bad})
+
+
+def test_outbox_keeps_the_picture(tmp_path):
+    box = fb.Outbox(tmp_path)
+    box.add(fb.Report(kind="Problem", message="with a picture", picture_jpeg=JPEG))
+    assert box.items()[0].picture_jpeg == JPEG
+    doc = {"queued_at": time.time(), "report": {**fb.Report(kind="Idea", message="png").to_json(),
+                                                "picture": base64.b64encode(PNG).decode("ascii")}}
+    (box.folder / "bbbbbbbbbbbb.json").write_text(json.dumps(doc), encoding="utf-8")
+    assert [r.message for r in box.items()] == ["with a picture"]  # the PNG one was broken: dropped
+
+
+def test_outbox_reports_from_the_form_version_still_go(tmp_path):
+    old = {"queued_at": time.time(), "report": {"kind": "Idea", "message": "from 0.1.0", "rating": 2, "contact": "",
+                                                "details": "", "id": "cccccccccccc", "created": "2026-12-09T10:00:00"}}
+    (tmp_path / "outbox").mkdir()
+    (tmp_path / "outbox" / "cccccccccccc.json").write_text(json.dumps(old), encoding="utf-8")
+    f = FakeFetcher()
+    done = []
+    fb.Sender(f, tmp_path, URL).flush(done.append)
+    assert done == [1] and json.loads(f.posts[0][1])["message"] == "from 0.1.0"
 
 
 def test_outbox_keeps_20_newest_and_60_days(tmp_path):
@@ -222,9 +228,9 @@ def test_html_escapes_and_locks_the_page():
     page = fb.report_html(r)
     assert "<script>alert" not in page and "&lt;script&gt;alert(1)&lt;/script&gt; &amp; more" in page
     assert "<b>@x.co" not in page and "<i>" not in page
-    assert "default-src 'none'" in page and "data:image/png" not in page
-    shot = fb.report_html(fb.Report(kind="Problem", message="x", screenshot_png=PNG))
-    assert "data:image/png;base64," + base64.b64encode(PNG).decode("ascii") in shot
+    assert "default-src 'none'" in page and "data:image/jpeg" not in page
+    shot = fb.report_html(fb.Report(kind="Problem", message="x", picture_jpeg=JPEG))
+    assert "data:image/jpeg;base64," + base64.b64encode(JPEG).decode("ascii") in shot
 
 
 def test_default_file_name():
@@ -245,35 +251,61 @@ def test_sender_not_set_up_keeps_the_report(tmp_path):
     s = fb.Sender(f, tmp_path, None)
     assert not s.ready()
     state, sentence = _send(s, fb.Report(kind="Idea", message="x"))
-    assert state == "not_set_up" and "Save to file" in sentence and f.posts == []
+    assert state == "not_set_up" and "Save to file" in sentence and "e-mail" not in sentence and f.posts == []
     assert [r.message for r in fb.Outbox(tmp_path).items()] == ["x"]
 
 
 @pytest.mark.parametrize("answer", [(None, 0, True), (b"", 0, False), (None, 0, False)])
 def test_sender_offline_or_no_answer_keeps_the_report(tmp_path, answer):
-    s = fb.Sender(FakeFetcher(answer), tmp_path, _cfg())
+    s = fb.Sender(FakeFetcher(answer), tmp_path, URL)
     state, sentence = _send(s, fb.Report(kind="Idea", message="x"))
     assert state == "queued" and "kept on this PC" in sentence
     assert len(fb.Outbox(tmp_path).items()) == 1
 
 
-def test_sender_refused_answer_keeps_the_report(tmp_path):
-    s = fb.Sender(FakeFetcher((b"bad", 400, False)), tmp_path, _cfg())
-    state, sentence = _send(s, fb.Report(kind="Idea", message="x"))
-    assert state == "queued" and "answer 400" in sentence
-    assert len(fb.Outbox(tmp_path).items()) == 1
-
-
 def test_sender_sent_empties_the_outbox(tmp_path):
-    f = FakeFetcher((b"<html>Your response has been recorded</html>", 200, False))
-    s = fb.Sender(f, tmp_path, _cfg())
+    f = FakeFetcher()
+    s = fb.Sender(f, tmp_path, URL)
     state, sentence = _send(s, fb.Report(kind="Praise", message="Great app"))
     assert state == "sent" and sentence.startswith("Sent")
     assert fb.Outbox(tmp_path).items() == []
-    url, body, ctype = f.posts[0]
-    assert url == "https://docs.google.com/forms/d/e/1FAIpQLSabc/formResponse"
-    assert ctype == "application/x-www-form-urlencoded"
-    assert urllib.parse.parse_qs(body.decode("ascii"))["entry.333"] == ["Great app"]
+    url, body, ctype, follow = f.posts[0]
+    assert url == URL and ctype == "application/json" and follow is True
+    assert json.loads(body)["message"] == "Great app"
+
+
+def test_sent_only_on_the_scripts_own_answer(tmp_path):
+    cases = [((json.dumps({"ok": True, "id": "ffffffffffff"}).encode(), 200, False), "did not answer as expected"),
+             ((b'{"ok": false, "why": "busy"}', 200, False), "busy just now"),
+             ((b'{"ok": false, "why": "bad kind"}', 200, False), "did not take it (bad kind)"),
+             ((b'{"ok": true}', 500, False), "answer 500"),
+             ((b"[1, 2]", 200, False), "did not answer as expected")]
+    for i, (answer, words) in enumerate(cases):
+        state, sentence = _send(fb.Sender(FakeFetcher(answer), tmp_path / str(i), URL),
+                                fb.Report(kind="Idea", message="x"))
+        assert state == "queued" and words in sentence, (answer, sentence)
+        assert len(fb.Outbox(tmp_path / str(i)).items()) == 1
+
+
+def test_a_google_error_page_keeps_the_report(tmp_path):
+    page = (b"<html>Script function not found: doPost</html>", 200, False)
+    box = fb.Outbox(tmp_path)
+    for name in ("a", "b"):
+        box.add(fb.Report(kind="Idea", message=name))
+    f = FakeFetcher(page)
+    done = []
+    fb.Sender(f, tmp_path, URL).flush(done.append)
+    assert done == [0] and len(f.posts) == 1 and len(box.items()) == 2  # kept, and the flush stopped
+
+
+def test_a_busy_receiver_stops_the_flush(tmp_path):
+    box = fb.Outbox(tmp_path)
+    for name in ("a", "b"):
+        box.add(fb.Report(kind="Idea", message=name))
+    f = FakeFetcher((b'{"ok": false, "why": "busy"}', 200, False))
+    done = []
+    fb.Sender(f, tmp_path, URL).flush(done.append)
+    assert done == [0] and len(f.posts) == 1 and len(box.items()) == 2
 
 
 def test_send_when_the_report_cannot_be_kept(tmp_path, monkeypatch):
@@ -283,22 +315,22 @@ def test_send_when_the_report_cannot_be_kept(tmp_path, monkeypatch):
     monkeypatch.setattr(fb.Outbox, "add", broken)
     state, sentence = _send(fb.Sender(FakeFetcher(), tmp_path, None), fb.Report(kind="Idea", message="x"))
     assert state == "not_kept" and "Save to file" in sentence
-    assert _send(fb.Sender(FakeFetcher(), tmp_path, _cfg()), fb.Report(kind="Idea", message="x"))[0] == "sent"
-    state, sentence = _send(fb.Sender(FakeFetcher((None, 0, True)), tmp_path, _cfg()),
+    assert _send(fb.Sender(FakeFetcher(), tmp_path, URL), fb.Report(kind="Idea", message="x"))[0] == "sent"
+    state, sentence = _send(fb.Sender(FakeFetcher((None, 0, True)), tmp_path, URL),
                             fb.Report(kind="Idea", message="x"))
     assert state == "not_kept" and "Save to file" in sentence
 
 
 def test_a_sent_count_that_cannot_be_written_still_answers(tmp_path):
     (tmp_path / "sent.json").mkdir()  # can't be written
-    assert _send(fb.Sender(FakeFetcher(), tmp_path, _cfg()), fb.Report(kind="Idea", message="x"))[0] == "sent"
+    assert _send(fb.Sender(FakeFetcher(), tmp_path, URL), fb.Report(kind="Idea", message="x"))[0] == "sent"
     assert fb.Outbox(tmp_path).items() == []
 
 
 def test_sender_waits_after_10_an_hour(tmp_path):
     clock = Clock()
     f = FakeFetcher()
-    s = fb.Sender(f, tmp_path, _cfg(), now=clock)
+    s = fb.Sender(f, tmp_path, URL, now=clock)
     for i in range(fb.PER_HOUR):
         assert _send(s, fb.Report(kind="Idea", message=f"m{i}"))[0] == "sent"
         clock.t += 60
@@ -319,10 +351,9 @@ def test_flush_sends_oldest_first(tmp_path):
         clock.t += 5
     f = FakeFetcher()
     done = []
-    fb.Sender(f, tmp_path, _cfg(), now=clock).flush(done.append)
+    fb.Sender(f, tmp_path, URL, now=clock).flush(done.append)
     assert done == [3]
-    assert [urllib.parse.parse_qs(b.decode("ascii"))["entry.333"][0] for _u, b, _c in f.posts] == \
-        ["first", "second", "third"]
+    assert [_msg(b) for _u, b, _c, _f in f.posts] == ["first", "second", "third"]
 
 
 def test_flush_stops_at_the_first_offline_answer(tmp_path):
@@ -331,7 +362,7 @@ def test_flush_stops_at_the_first_offline_answer(tmp_path):
     box.add(fb.Report(kind="Idea", message="b"))
     f = FakeFetcher((None, 0, True))
     done = []
-    fb.Sender(f, tmp_path, _cfg()).flush(done.append)
+    fb.Sender(f, tmp_path, URL).flush(done.append)
     assert done == [0] and len(f.posts) == 1 and len(box.items()) == 2
 
 
@@ -342,7 +373,7 @@ def test_a_send_during_a_flush_never_posts_a_report_twice(tmp_path):
         box.add(fb.Report(kind="Idea", message=name))
         clock.t += 5
     f = LaterFetcher()
-    s = fb.Sender(f, tmp_path, _cfg(), now=clock)
+    s = fb.Sender(f, tmp_path, URL, now=clock)
     s.flush()  # the start-up flush posts B and waits
     states = []
     s.send(fb.Report(kind="Praise", message="E"), lambda state, _s: states.append(state))
@@ -359,15 +390,15 @@ def test_a_refused_report_does_not_hold_up_the_rest(tmp_path):
     for name in ("BAD", "ok1", "ok2"):
         box.add(fb.Report(kind="Idea", message=name))
         clock.t += 5
-    f = LaterFetcher(lambda m: (b"no", 400, False) if m == "BAD" else (b"ok", 200, False))
+    f = LaterFetcher(lambda m, body: (b'{"ok": false, "why": "bad kind"}', 200, False) if m == "BAD" else _ok(body))
     done = []
-    fb.Sender(f, tmp_path, _cfg(), now=clock).flush(done.append)
+    fb.Sender(f, tmp_path, URL, now=clock).flush(done.append)
     f.answer_all()
     assert done == [2]
     assert [r.message for r in box.items()] == ["BAD"]  # kept: tried again next time
 
 
-def test_flush_without_a_form_sends_nothing(tmp_path):
+def test_flush_without_a_receiver_sends_nothing(tmp_path):
     fb.Outbox(tmp_path).add(fb.Report(kind="Idea", message="a"))
     done = []
     fb.Sender(FakeFetcher(), tmp_path, None).flush(done.append)
@@ -375,25 +406,37 @@ def test_flush_without_a_form_sends_nothing(tmp_path):
 
 
 # ------------------------------------------------------------------ end to end with the app's own fetcher
-class _Form(http.server.BaseHTTPRequestHandler):
+class _Google(http.server.BaseHTTPRequestHandler):
+    """Like an Apps Script receiving address: the POST runs the script, then a 302 to a one-time address whose GET
+    gives the script's JSON answer."""
     seen = []
+    answers = {}
 
     def do_POST(self):
         body = self.rfile.read(int(self.headers["Content-Length"]))
-        _Form.seen.append((self.path, self.headers["Content-Type"], body))
-        answer = b"<html>Your response has been recorded.</html>"
-        self.send_response(200)
-        self.send_header("Content-Type", "text/html")
-        self.send_header("Content-Length", str(len(answer)))
+        _Google.seen.append(("POST", self.path, self.headers["Content-Type"], body))
+        key = str(len(_Google.answers))
+        _Google.answers[key] = json.dumps({"ok": True, "id": json.loads(body)["id"]}).encode()
+        self.send_response(302)
+        self.send_header("Location", f"/macros/echo?user_content_key={key}")
+        self.send_header("Content-Length", "0")
         self.end_headers()
-        self.wfile.write(answer)
+
+    def do_GET(self):
+        _Google.seen.append(("GET", self.path, None, None))
+        body = _Google.answers.pop(self.path.rsplit("=", 1)[-1], b"gone")
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
 
     def log_message(self, *args):
         pass
 
 
 class _SignIn(http.server.BaseHTTPRequestHandler):
-    """A form that wants sign-in: the post is sent on to a sign-in page (which answers 200)."""
+    """A receiving address set to need sign-in: the post is sent on to a sign-in page (which answers 200)."""
     seen = []
 
     def do_POST(self):
@@ -408,6 +451,7 @@ class _SignIn(http.server.BaseHTTPRequestHandler):
         _SignIn.seen.append("GET " + self.path)
         body = b"<html>Sign in</html>"
         self.send_response(200)
+        self.send_header("Content-Type", "text/html")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
@@ -416,24 +460,21 @@ class _SignIn(http.server.BaseHTTPRequestHandler):
         pass
 
 
-def test_a_form_that_sends_you_to_sign_in_keeps_the_report(qapp, tmp_path):
+def _round_trip(qapp, tmp_path, handler, report):
     from postterra_sketchmapper.ui.mappicker import NetworkFetcher
 
-    server = http.server.HTTPServer(("127.0.0.1", 0), _SignIn)
+    server = http.server.HTTPServer(("127.0.0.1", 0), handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    fetcher = NetworkFetcher(cache_dir=str(tmp_path / "cache"))
+    fetcher = NetworkFetcher(cache_mb=0)
     try:
-        cfg = fb.FormConfig(action=f"http://127.0.0.1:{server.server_port}/forms/d/e/T/formResponse", fields=FIELDS)
         got = []
-        fb.Sender(fetcher, tmp_path / "fb", cfg).send(fb.Report(kind="Problem", message="x"),
-                                                     lambda state, sentence: got.append((state, sentence)))
+        fb.Sender(fetcher, tmp_path / "fb", f"http://127.0.0.1:{server.server_port}/macros/s/T/exec").send(
+            report, lambda state, sentence: got.append((state, sentence)))
         end = time.time() + 10
         while not got and time.time() < end:
             qapp.processEvents()
             time.sleep(0.01)
-        assert got and got[0][0] == "queued" and "answer 302" in got[0][1]
-        assert len(fb.Outbox(tmp_path / "fb").items()) == 1
-        assert _SignIn.seen == ["POST /forms/d/e/T/formResponse"]  # never on to the sign-in page
+        return got
     finally:
         server.shutdown()
         fetcher.stop()
@@ -443,30 +484,21 @@ def test_a_form_that_sends_you_to_sign_in_keeps_the_report(qapp, tmp_path):
             time.sleep(0.005)
 
 
-def test_end_to_end_local_form_server(qapp, tmp_path):
-    from postterra_sketchmapper.ui.mappicker import NetworkFetcher
+def test_end_to_end_through_googles_redirect(qapp, tmp_path):
+    _Google.seen.clear()
+    got = _round_trip(qapp, tmp_path, _Google, fb.Report(kind="Problem", message="The roof vanished",
+                                                         picture_jpeg=JPEG))
+    assert got and got[0][0] == "sent", got
+    method, path, ctype, body = _Google.seen[0]
+    assert (method, path, ctype) == ("POST", "/macros/s/T/exec", "application/json")
+    sent = json.loads(body)
+    assert sent["message"] == "The roof vanished" and base64.b64decode(sent["picture"]) == JPEG
+    assert _Google.seen[1][:2] == ("GET", "/macros/echo?user_content_key=0")
+    assert fb.Outbox(tmp_path / "fb").items() == []
 
-    server = http.server.HTTPServer(("127.0.0.1", 0), _Form)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
-    fetcher = NetworkFetcher(cache_dir=str(tmp_path / "cache"))
-    try:
-        cfg = fb.FormConfig(action=f"http://127.0.0.1:{server.server_port}/forms/d/e/T/formResponse", fields=FIELDS)
-        got = []
-        fb.Sender(fetcher, tmp_path / "fb", cfg).send(fb.Report(kind="Problem", message="The roof vanished"),
-                                                     lambda state, sentence: got.append(state))
-        end = time.time() + 10
-        while not got and time.time() < end:
-            qapp.processEvents()
-            time.sleep(0.01)
-        assert got == ["sent"]
-        path, ctype, body = _Form.seen[0]
-        assert path == "/forms/d/e/T/formResponse" and ctype == "application/x-www-form-urlencoded"
-        assert urllib.parse.parse_qs(body.decode("ascii")) == {"entry.111": ["Problem"],
-                                                               "entry.333": ["The roof vanished"]}
-    finally:
-        server.shutdown()
-        fetcher.stop()
-        fetcher.deleteLater()
-        for _ in range(20):
-            qapp.processEvents()
-            time.sleep(0.005)
+
+def test_a_receiver_that_asks_for_sign_in_keeps_the_report(qapp, tmp_path):
+    _SignIn.seen.clear()
+    got = _round_trip(qapp, tmp_path, _SignIn, fb.Report(kind="Problem", message="x"))
+    assert got and got[0][0] == "queued" and "did not answer as expected" in got[0][1], got
+    assert len(fb.Outbox(tmp_path / "fb").items()) == 1

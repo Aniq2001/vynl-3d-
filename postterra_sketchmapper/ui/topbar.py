@@ -7,6 +7,7 @@ from PySide6.QtCore import Qt
 
 from . import motion
 from . import theme as th
+from .toolfinder import FindBox
 from .widgets import Segmented, elide, repolish
 
 
@@ -144,7 +145,7 @@ class TopBar(QtWidgets.QWidget):
         self.menu = menu  # the window's menu: the ☰ panel (menupanel.py) is drawn from it each time it opens
         self.menu_panel = None
         self._theme = "light"
-        self.menu_btn = QtWidgets.QToolButton(toolTip="Menu  (Ctrl+K to search the commands)")
+        self.menu_btn = QtWidgets.QToolButton(toolTip="Menu")
         self.menu_btn.setIconSize(QtCore.QSize(20, 20))
         self.menu_btn.setCursor(Qt.PointingHandCursor)
         self.menu_btn.clicked.connect(lambda: self.open_menu())
@@ -202,6 +203,9 @@ class TopBar(QtWidgets.QWidget):
         self.step_bar.hide()  # taken off the bar on request (2026-12-04): the panel's Workflow list shows the steps;
         # it still follows them, so step_bar.show() brings it back
         lay.addStretch(1)
+        # "Find a tool…": every tool and command by a few words (Ctrl+K); the panel buttons go between it and Undo
+        self.find_box = FindBox()
+        lay.addWidget(self.find_box)
         for w in (self.undo_btn, self.redo_btn, self.mode_seg, self.theme_btn, self.export_btn):
             lay.addWidget(w)
         self.retint("light")
@@ -266,6 +270,7 @@ class TopBar(QtWidgets.QWidget):
         self._theme = th._name(theme_name)
         if self.menu_panel is not None:
             self.menu_panel.set_theme(self._theme)
+        self.find_box.set_theme(self._theme)
         self.menu_btn.setIcon(th.icon("menu-2", p["text"]))
         self._undo.setIcon(th.icon("arrow-back-up", p["text"]))
         self._redo.setIcon(th.icon("arrow-forward-up", p["text"]))

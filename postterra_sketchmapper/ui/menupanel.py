@@ -389,7 +389,7 @@ class MenuPanel(QtWidgets.QWidget):
         self.scroll.setStyleSheet("QScrollArea, QScrollArea > QWidget > QWidget { background: transparent; }")
         body.addWidget(self.scroll, 1)
         v.addLayout(body, 1)
-        self.footer = QtWidgets.QLabel("↑ ↓ choose   ·   Enter run   ·   Esc close   ·   Ctrl+K search")
+        self.footer = QtWidgets.QLabel("↑ ↓ choose   ·   Enter run   ·   Esc close")
         self.footer.setAlignment(Qt.AlignCenter)
         v.addWidget(self.footer)
         self.resize(720, 520)

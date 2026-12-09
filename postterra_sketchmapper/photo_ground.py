@@ -23,6 +23,7 @@ GEOTIFF_EXTS = (".tif", ".tiff")  # maps: they open (and drop) straight onto the
 PHOTO_FILTER = "Aerial photos and GeoTIFF maps (*.tif *.tiff *.jpg *.jpeg *.png);;GeoTIFF maps (*.tif *.tiff)"
 MAX_SIDE = 4096  # pixels: bigger photos are scaled down to this (graphics cards and memory)
 MANY_SIDE = 1024  # the least a photo is scaled to when many come at once (tiles of one big map)
+NO_DATA = (205, 208, 198)  # where a map is see-through (no data): a soft ground grey instead of black
 
 # GeoTIFF tags and keys (OGC GeoTIFF 1.1)
 _PIXEL_SCALE, _TIEPOINT, _TRANSFORM, _GEOKEYS = 33550, 33922, 34264, 34735
@@ -196,6 +197,8 @@ def load_photo(path, max_side: int = MAX_SIDE) -> np.ndarray:
             im = im.reduce(factor)  # still at least max_side long: the resize below makes it exact
         if im.mode in ("F", "I", "I;16", "I;16B", "I;16L", "I;16N"):
             im = _as_grey(im)
+        if im.mode in ("RGBA", "LA", "PA") or "transparency" in im.info:  # a map's no-data: soft grey, not black
+            im = Image.alpha_composite(Image.new("RGBA", im.size, NO_DATA + (255,)), im.convert("RGBA"))
         im = im.convert("RGB")
         if max(im.size) > max_side:
             k = max_side / max(im.size)

@@ -113,6 +113,16 @@ def test_height_maps_and_big_maps_load(tmp_path):
     assert small.shape == (85, 256, 3) and tuple(small[40, 100]) == (200, 10, 10)
 
 
+def test_a_maps_no_data_is_soft_grey_not_black(tmp_path):
+    from postterra_sketchmapper.photo_ground import NO_DATA
+
+    rgba = np.zeros((10, 20, 4), np.uint8)
+    rgba[:, :10] = (30, 140, 60, 255)  # the left half is map, the right half no data (see-through black)
+    Image.fromarray(rgba, "RGBA").save(tmp_path / "ortho.tif")
+    img = load_photo(tmp_path / "ortho.tif")
+    assert tuple(img[5, 2]) == (30, 140, 60) and tuple(img[5, 15]) == NO_DATA
+
+
 # ---------------------------------------------------------------------------------------------- placing
 def _place(prj, tif):
     place = photo_place(tif)
@@ -313,6 +323,20 @@ def test_each_file_waits_for_the_one_before(qapp, win, tmp_path):
     win._tasks.clear()
     QTest.qWait(300)
     assert not win._open_timer.isActive()
+
+
+def test_a_model_on_the_mouse_holds_the_next_file_until_placed_or_cancelled(qapp, win):
+    from PySide6.QtTest import QTest
+
+    win.synchronous = False
+    calls = []
+    win.open_many(["chair.skp", "table.skp"], calls.append)
+    win._wh_place, win.click_mode = ("chair", [], (1, 1, 1)), "warehouse"  # the chair is on the mouse
+    QTest.qWait(400)
+    assert calls == ["chair.skp"]
+    win.click_mode = "select"  # Esc / another tool: the chair is dropped (its _wh_place stays set)
+    QTest.qWait(400)
+    assert calls == ["chair.skp", "table.skp"]
 
 
 def test_the_sketchup_window_installs_the_downloaded_zip(win, tmp_path):

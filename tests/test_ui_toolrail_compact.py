@@ -1,0 +1,80 @@
+"""The compact tool rail (smaller icons, tighter buttons), lying down in rows on the top or bottom edge, and the
+movable tool bar that carries it."""
+import pytest
+from PySide6 import QtCore, QtGui, QtWidgets
+from PySide6.QtCore import Qt
+
+from postterra_sketchmapper.ui import theme as th
+from postterra_sketchmapper.ui.toolrail import ToolRail
+
+
+@pytest.fixture
+def rail(qapp):
+    owner = QtWidgets.QWidget()
+    group = QtGui.QActionGroup(owner)
+    tools = []
+    for i in range(19):
+        act = QtGui.QAction(f"Tool {i}", owner, checkable=True)
+        group.addAction(act)
+        tools.append(act)
+    acts = tools[:6] + [None] + tools[6:13] + [None] + tools[13:]
+    host = QtWidgets.QWidget()  # in the app the rail sits in a tool bar, not in a window of its own
+    host.resize(1600, 1200)
+    r = ToolRail(acts, bottom=[QtGui.QAction("Sun", owner, checkable=True)], parent=host)
+    r.owner = owner
+    host.show()
+    _settle()
+    yield r, tools
+    host.close()
+    host.deleteLater()
+    owner.deleteLater()
+    QtCore.QCoreApplication.sendPostedEvents(None, QtCore.QEvent.DeferredDelete)  # now, not inside a later test
+
+
+def _settle():
+    for _ in range(5):
+        QtWidgets.QApplication.processEvents()
+
+
+# --------------------------------------------------------------------------- compact sizes
+
+def test_normal_icons_are_16_in_a_28_by_26_button(rail):
+    r, _ = rail
+    b = r.buttons()[0]
+    assert b.iconSize() == QtCore.QSize(16, 16) and b.size() == QtCore.QSize(28, 26)
+
+
+def test_small_is_14_and_large_stays_24(rail):
+    r, _ = rail
+    r.set_icon_size("small")
+    assert r.buttons()[0].iconSize().width() == 14 and r.buttons()[0].width() == 26
+    r.set_icon_size("large")
+    assert r.buttons()[0].iconSize().width() == 24 and r.buttons()[0].height() == 34
+
+
+def test_the_rail_is_narrow_with_normal_icons(rail):
+    r, _ = rail
+    _settle()
+    assert r._sizes[1].width() <= 36  # was 48
+
+
+def test_rail_corners_are_tighter():
+    css = th._QSS.template
+    assert "#ToolRail { background: $glass; border: 1px solid $glass_edge; border-radius: 12px; }" in css
+    assert "border-radius: 7px" in css.split("#ToolRail QToolButton {")[1].split("}")[0]
+
+
+def test_a_rail_closed_right_after_a_resize_leaves_no_broken_timer(qapp):
+    """set_icon_size and set_labels move the pill on the next turn of the event loop: a rail deleted before then
+    must not raise later (it broke whatever test ran next)."""
+    from PySide6.QtTest import QTest
+
+    owner = QtWidgets.QWidget()
+    act = QtGui.QAction("Tool", owner, checkable=True)
+    r = ToolRail([act])
+    r.set_icon_size("large")
+    r.set_labels(True)
+    r.deleteLater()
+    QtCore.QCoreApplication.sendPostedEvents(None, QtCore.QEvent.DeferredDelete)
+    QTest.qWait(30)  # the waiting snaps run here
+    owner.deleteLater()

@@ -2308,7 +2308,8 @@ class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, 
 
     def _busy_opening(self) -> bool:
         """True while a file is still being read or asked about, so the next one of open_many waits."""
-        return bool(self._tasks or getattr(self, "_importing", False) or getattr(self, "_wh_place", None) is not None
+        placing = getattr(self, "click_mode", None) == "warehouse" and getattr(self, "_wh_place", None) is not None
+        return bool(self._tasks or getattr(self, "_importing", False) or placing  # Esc or another tool: done
                     or QtWidgets.QApplication.activeModalWidget() is not None)
 
     def _open_next(self):

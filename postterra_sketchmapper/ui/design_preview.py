@@ -357,6 +357,7 @@ class PreviewRenderer:
         cam.SetPosition(*(c - look * dist))
         cam.SetViewUp(0.0, 0.0, 1.0)
         pl.renderer.ResetCameraClippingRange()
+        pl.render()  # (a screenshot alone gives the last frame back)
         img = pl.screenshot(transparent_background=True, return_img=True)
         self.renders += 1
         img = np.array(img, np.uint8, copy=True)

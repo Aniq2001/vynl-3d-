@@ -178,7 +178,7 @@ class DesignTools:
 
     def open_design_preview(self):
         """A design was picked: the preview card shows it beside the Designs panel."""
-        if getattr(self, "designs_panel", None) is None:
+        if getattr(self, "designs_panel", None) is None or getattr(self, "tray_dock", None) is None:
             return
         self._design_preview_wanted = True
         self._design_preview_card()

@@ -73,12 +73,6 @@ def _fit(img, side: int, dpr: float) -> QtGui.QImage | None:
     return img
 
 
-def _pixmap(data) -> QtGui.QPixmap | None:
-    """A picture from PNG / JPG / WebP bytes, for the window's thread."""
-    img = _image(data)
-    return None if img is None else QtGui.QPixmap.fromImage(img)
-
-
 def _png_bytes(img: QtGui.QImage) -> bytes:
     buf = QtCore.QBuffer()
     buf.open(QtCore.QIODevice.WriteOnly)

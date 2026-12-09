@@ -22,7 +22,7 @@ from .geo import GeoFrame, Location
 from .groups import ComponentDef, Group, GroupOps, content_signature
 from .loaders import MODEL_EXTS, MeshModel, MeshPart, OutlineFile, PointCloud, load_file, load_mesh
 from .modeling import bend_edge, edge_geometry, push_pull_polygon, rotate_xy
-from .solid import FaceError, Solid
+from .solid import ROOF_EDGE_THICKNESS, FaceError, Solid
 from .outlines import (FLOOR, ROOF, WALL, Building, BuildingMesh, GroundModel, OutlineParams, extrude_buildings,
                        outlines_from_mesh, outlines_from_points)
 from .wrap import wrap_decal
@@ -922,6 +922,64 @@ class Project(GroupOps):
             return s.push_pull(faces, distance)
 
         return self._face_edit(bid, fn, checkpoint, base)
+
+    def pull_roof_edge(self, bid: int, point, distance: float, thickness: float | None = None, checkpoint: bool = True,
+                       base=None, soft: float | None = None):
+        """Pull the side of the flat roof under *point* (a point on the roof near that side) out sideways by
+        *distance*, or in when negative: the roof grows over the gap to the next block, with the top of the walls
+        under it (Solid.pull_roof_edge). One undo step; the building keeps its id, colours and textures."""
+        return self._face_edit(bid, lambda s: self.roof_edge_pulled(s, point, distance, thickness, soft), checkpoint,
+                               base)
+
+    @staticmethod
+    def roof_edge_pulled(s: Solid, point, distance: float, thickness: float | None = None,
+                         soft: float | None = None) -> Solid:
+        """Solid *s* with the side of its flat roof nearest *point* pulled out (see pull_roof_edge), without changing
+        the project: the Push/Pull drag draws it while the mouse moves."""
+        f = s.face_at(point, (0.0, 0.0, 1.0), tol=0.1)
+        if f is None:
+            raise FaceError("Press on a flat roof, near the side to pull out.")
+        if not distance:
+            return s
+        return s.pull_roof_edge(f, point, distance, ROOF_EDGE_THICKNESS if thickness is None else thickness,
+                                20.0 if soft is None else soft)
+
+    def roof_edge_gaps(self, bid: int, point, base=None) -> list:
+        """How far the side of building *bid*'s flat roof nearest *point* can go out before it meets the next block:
+        [(gap in m, other building's id)], nearest first. The other block's wall must face back across the gap and
+        stand over part of this side's length. Empty for a curved side or when nothing is in front of it."""
+        b0 = base["buildings"].get(int(bid)) if base else self.building(bid)
+        if b0 is None:
+            return []
+        s = _solid_of(b0)
+        f = s.face_at(point, (0.0, 0.0, 1.0), tol=0.1)
+        found = None if f is None else s.roof_edge(f, point)
+        if found is None:
+            return []
+        a, b, walls = found
+        n = s.normal(walls[0])
+        if any(float(np.dot(s.normal(w), n)) < 0.9999 for w in walls):
+            return []  # a curved wall: no one plane to measure from
+        n = np.array([n[0], n[1], 0.0]) / max(float(np.hypot(n[0], n[1])), 1e-12)
+        e = np.array([-n[1], n[0], 0.0])
+        p0 = s.vertices[a]
+        pts = s.vertices[[i for w in walls for i in s.faces[w][0]]]
+        s0, s1 = float((pts @ e).min()), float((pts @ e).max())
+        out = {}
+        for o in self.buildings:
+            if o.id == int(bid):
+                continue
+            so = _solid_of(o)
+            for g in range(len(so.faces)):
+                ng = so.normal(g)
+                if abs(ng[2]) > 0.1 or float(np.dot(ng, n)) > -0.98:
+                    continue
+                q = so.vertices[so.faces[g][0]]
+                gap = float(np.dot(q[0] - p0, n))
+                t0, t1 = float((q @ e).min()), float((q @ e).max())
+                if gap > 0.01 and min(s1, t1) - max(s0, t0) > 0.05:
+                    out[o.id] = min(gap, out.get(o.id, gap))
+        return sorted((g, i) for i, g in out.items())
 
     def draw_on_face(self, bid: int, point, normal, points):
         """Draw a shape (3D points on the face under *point*): it becomes a face of its own, ready to Push/Pull."""

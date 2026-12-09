@@ -311,7 +311,9 @@ GOTHIC = ("window_lancet", "window_twin_lancet", "window_rose", "door_pointed", 
 
 def test_the_gothic_pieces_come_after_the_others_in_their_kinds(qapp):
     from postterra_sketchmapper.ui.designs_panel import DesignsPanel
-    assert tuple(d.key for d in ds.DESIGNS[-8:]) == GOTHIC
+    keys = [d.key for d in ds.DESIGNS]
+    first = keys.index(GOTHIC[0])
+    assert tuple(keys[first:first + 8]) == GOTHIC  # (the Church kind's own pieces come after them)
     kinds = {k: ds.design(k).category for k in GOTHIC}
     assert kinds == {"window_lancet": "Windows", "window_twin_lancet": "Windows", "window_rose": "Windows",
                      "door_pointed": "Doors", "pinnacle": "Pillars", "spire_octagon": "Pillars",

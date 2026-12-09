@@ -26,6 +26,9 @@ PERPENDICULAR = 1e-3  # |n1 · n2| below this: the faces are at right angles
 ROOF_NZ = 0.3  # a face looking up more than this (about 72° or flatter) is roof
 LEAN_NZ = 0.02  # a steeper face leaning back more than this (about 89°) is roof too when it starts above
 #                the ground and nothing hangs over it: a spire, a steep mansard (see Solid.roof_faces)
+FLAT_ROOF_NZ = 0.999  # a roof looking up more than this is flat: its sides can be pulled out (pull_roof_edge)
+ROOF_EDGE_THICKNESS = 0.3  # m: how much of the walls under a roof's side moves out with it
+ROOF_EDGE_BAND_MAX = 1.5  # m: a wall under the roof no taller than this (a band drawn there) moves whole
 FACES_KEPT = 50_000  # faces whose triangles are kept for the next shapes (Solid._triangulate); then they start again
 _FACE_TRIANGLES: dict = {}  # (ring lengths, the corners' coordinates) -> that face cut into triangles
 _NO_TRIANGLES = (np.zeros((0, 3), np.int64), np.zeros((0, 3)))
@@ -997,6 +1000,81 @@ class Solid:
         if not targets:
             raise FaceError(f"No wall reaches {z:.2f} m: draw the line between the ground floor and the roof.")
         return self._replace_faces(targets)
+
+    def roof_edge(self, f: int, point, soft_deg: float = 20.0):
+        """The side of flat roof *f* nearest *point* and the walls standing under it: (a, b, walls), (a, b) the edge's
+        vertices; *walls* every wall face under that straight side (a wall split by upright lines counts whole) or, round
+        a curved wall, its facets that fold softly. None when *f* is not a flat roof or that side has no wall under it."""
+        n = self.normal(f)
+        if n[2] < FLAT_ROOF_NZ:
+            return None
+        p = np.asarray(point, float)
+        best = None
+        for a, b in _pairs(self.faces[f][0]):
+            pa, pb = self.vertices[a], self.vertices[b]
+            d = pb - pa
+            t = float(np.clip(np.dot(p - pa, d) / max(float(np.dot(d, d)), 1e-12), 0.0, 1.0))
+            dist = float(np.linalg.norm(p - (pa + t * d)))
+            if best is None or dist < best[0]:
+                best = (dist, int(a), int(b))
+        if best is None:
+            return None
+        _, a, b = best
+        ef = self._edge_faces()
+        under = [g for g in ef.get((min(a, b), max(a, b)), []) if g != f and abs(self.normal(g)[2]) <= 0.1]
+        if not under:
+            return None
+        g = under[0]
+        ng = self.normal(g)
+        dg = float(np.dot(ng, self.vertices[self.faces[g][0][0]]))
+        walls = set(self.wall_run(g, soft_deg))
+        for loop in self.faces[f]:  # the other walls under this straight side: in the same plane, under the roof
+            for u, w in _pairs(loop):
+                for h in ef.get((min(u, w), max(u, w)), []):
+                    nh = self.normal(h)
+                    if h != f and abs(nh[2]) <= 0.1 and float(np.dot(nh, ng)) > 0.9999 \
+                            and abs(float(np.dot(ng, self.vertices[self.faces[h][0][0]])) - dg) < 1e-4:
+                        walls.add(h)
+        return a, b, sorted(walls)
+
+    def pull_roof_edge(self, f: int, point, distance: float, thickness: float = ROOF_EDGE_THICKNESS,
+                       soft_deg: float = 20.0) -> "Solid":
+        """Pull the side of flat roof *f* nearest *point* out sideways by *distance* (in, when negative): the top
+        *thickness* of the walls under that side moves out with the roof, which grows over the gap (a canopy or eaves
+        reaching the next block); the walls below stay. A wall under the roof that is already a band (a line drawn
+        across it, no taller than ROOF_EDGE_BAND_MAX) moves whole instead. The model stays closed, its faces outwards."""
+        found = self.roof_edge(f, point, soft_deg)
+        if found is None:
+            raise FaceError("Pull out the side of a flat roof over a wall: this side has no wall under it.")
+        a, _b, walls = found
+        thickness = float(thickness)
+        if not thickness > 0:
+            raise FaceError("The roof edge must be thicker than 0.")
+        z_top = float(self.vertices[a, 2])
+        z_cut = z_top - thickness
+        tall = [w for w in walls if self._z_range(w)[1] - self._z_range(w)[0] > ROOF_EDGE_BAND_MAX
+                and self._z_range(w)[0] < z_cut - 1e-4]
+        s = self.cut_walls(z_cut, faces=tall) if tall else self
+        mine = set(walls)
+        band = []
+        for h in range(len(s.faces)):  # the parts of those walls right under the roof
+            nh = s.normal(h)
+            if abs(nh[2]) > 0.1:
+                continue
+            lo, hi = s._z_range(h)
+            if abs(hi - z_top) > 1e-4 or (lo < z_cut - 1e-4 and hi - lo > ROOF_EDGE_BAND_MAX):
+                continue
+            poly, o, u, v = s.polygon2d(h)
+            rp = (poly if poly.is_valid else poly.buffer(0)).representative_point()
+            if rp.is_empty:
+                continue
+            inside = self.face_at(o + rp.x * u + rp.y * v, nh, tol=1e-3)  # a point of it, on one of those walls
+            if inside in mine:
+                band.append(h)
+        if not band:
+            raise FaceError("That roof edge has no wall under it to pull out.")
+        out = s.push_pull(band, distance)
+        return out.with_zones(self.zones) if self.zones else out
 
     def _z_range(self, f: int) -> tuple:
         z = self.vertices[[i for loop in self.faces[f] for i in loop], 2]

@@ -176,7 +176,7 @@ def _cross_finial(m, v):
     m.add(ds.STONE, *ds._turned(ds.frustum(1.05 * r, 0.9 * r, 0.06 * H, zs + 0.02 * H, 8), math.pi / 8),
           piece="shaft")
     m.add(ds.STONE, *ds._turned(ds.frustum(1.4 * r, 1.2 * r, zs - 0.05 * H, zs, 8), math.pi / 8), piece="collar")
-    leaf = affinity.rotate(fleur_shape(0.3 * H), -62.0, origin=(0.0, 0.0))  # a fleur-de-lis splayed out and up
+    leaf = affinity.rotate(fleur_shape(0.22 * H), -62.0, origin=(0.0, 0.0))  # a fleur-de-lis splayed out and up
     for q in range(4):
         d = (math.cos(math.pi / 4 + q * math.pi / 2), math.sin(math.pi / 4 + q * math.pi / 2))
         _leaf(m, leaf, (0.8 * r * d[0], 0.8 * r * d[1], 0.06 * H), d, 0.05 * H, piece="leaves")
@@ -187,7 +187,18 @@ def _cross_finial(m, v):
 
 
 # =========================================================================== the fleur-de-lis cresting
-def fleur_shape(hf: float) -> Polygon:
+def _smooth(pts, rounds: int = 3) -> np.ndarray:
+    """A polyline's corners cut off *rounds* times (Chaikin), its ends kept: a smooth curve through its middle."""
+    p = np.asarray(pts, float)
+    for _ in range(rounds):
+        q = np.empty((2 * len(p) - 2, 2))
+        q[0::2] = 0.75 * p[:-1] + 0.25 * p[1:]
+        q[1::2] = 0.25 * p[:-1] + 0.75 * p[1:]
+        p = np.vstack([p[:1], q, p[-1:]])
+    return p
+
+
+def fleur_shape(hf: float, q: int = 8) -> Polygon:
     """A fleur-de-lis *hf* tall in (x, z), its foot at (0, 0): a pointed middle petal, two side petals curling out
     and down, a band across and a short stem under it."""
     t = np.linspace(0.0, 1.0, 17)
@@ -201,33 +212,35 @@ def fleur_shape(hf: float) -> Polygon:
     low = np.array([(0.03, 0.33), (0.10, 0.28), (0.15, 0.20), (0.13, 0.12)]) * hf
     for sx in (1.0, -1.0):
         for pts, w, ball in ((side, 0.045, 0.055), (low, 0.03, 0.04)):
-            p = pts * (sx, 1.0)
-            parts.append(LineString(p).buffer(w * hf, 8))
-            parts.append(Point(p[-1]).buffer(ball * hf, 12))
+            p = _smooth(pts * (sx, 1.0))
+            parts.append(LineString(p).buffer(w * hf, q))
+            parts.append(Point(p[-1]).buffer(ball * hf, q + 2))
     return shapely.unary_union(parts)
 
 
 def cresting_shape(w: float, h: float):
     """A cresting *w* long and *h* tall in (x, z) from its bottom middle: a stone rail with fleurs-de-lis along it
-    and pairs of C-scrolls between them."""
+    and a scroll between each two (a U curling out at both ends, its foot on the rail)."""
     r0 = 0.14 * h  # the rail
     hf = h - r0
     n = max(1, int(round(w / (0.75 * h))))
     u = w / n
+    fh = min(hf, 1.6 * u)  # a fleur's height
+    q = 6  # quarter-circle segments of the buffers
     parts = [box(-w / 2, 0.0, w / 2, r0)]
-    rho = min(0.14 * u, 0.18 * hf)
-    for i in range(n):
-        x = -w / 2 + (i + 0.5) * u
-        parts.append(affinity.translate(fleur_shape(min(hf, 1.6 * u)), x, r0 - 0.005 * h))
-        xm = x + u / 2  # the scrolls between this fleur and the next (and before the first)
-        for m_x in ((xm,) if i < n - 1 else ()) + ((x - u / 2,) if i == 0 else ()):
-            for s in (1.0, -1.0):
-                cx, cz = m_x + s * 0.16 * u, r0 + rho - 0.01 * hf
-                a = np.radians(np.linspace(60.0, 300.0, 16)) if s > 0 else np.radians(np.linspace(120.0, -120.0, 16))
-                arc = np.column_stack([cx + rho * np.cos(a), cz + rho * np.sin(a)])
-                parts.append(LineString(arc).buffer(0.035 * hf, 8))
-                parts.extend(Point(p).buffer(0.045 * hf, 10) for p in (arc[0], arc[-1]))
-    return shapely.unary_union(parts).intersection(box(-w / 2, 0.0, w / 2, 2 * h))
+    fleur = fleur_shape(fh, q)
+    rho = max(0.06 * fh, min(0.36 * u - 0.1 * fh, 0.3 * fh))  # a scroll's radius
+    a = np.radians(np.linspace(165.0, 375.0, 15))  # down round the bottom and up: a U, its ends curling out
+    for i in range(n + 1):
+        x = -w / 2 + i * u
+        if i < n:
+            parts.append(affinity.translate(fleur, x + u / 2, r0 - 0.005 * h))
+        cx, cz = x, r0 + rho - 0.02 * fh
+        arc = np.column_stack([cx + rho * np.cos(a), cz + rho * np.sin(a)])
+        parts.append(LineString(arc).buffer(0.035 * fh, q))
+        parts.extend(Point(p).buffer(0.05 * fh, q) for p in (arc[0], arc[-1]))
+    geom = shapely.unary_union(parts).intersection(box(-w / 2, 0.0, w / 2, 2 * h))
+    return geom.simplify(0.004 * fh)
 
 
 def _cresting_fleur(m, v):
@@ -237,62 +250,72 @@ def _cresting_fleur(m, v):
 
 
 # =========================================================================== round church windows
-def wheel_rose_layout(w: float, h: float, lights: int) -> tuple:
-    """(lights, middle) glass holes of a wheel rose window *w* x *h* in its (x, z), centred at (0, h/2): *lights*
-    round-headed lights fanning out from a hub between straight spokes, and a round middle light quartered by a
-    cross. Laid out for a circle, then stretched to an oval."""
-    D = min(w, h)
-    f, b = max(0.08, D / 30), max(0.04, D / 36)
-    R = D / 2 - f
+def _round(R: float, cx: float, cz: float, n: int = 48):
+    return ds.circle(cx, cz, R, n)
+
+
+def wheel_rose_tracery(R: float, lights: int, b: float) -> shapely.Geometry:
+    """The stone tracery of a wheel rose window inside a circle *R* in radius (centred at (0, 0)), its bars *b*
+    wide: *lights* round lobes standing on a thick hub ring and crossing each other (interlaced), a spoke up the
+    middle of each lobe, a bar out to the rim between each two, and inside the hub a ring and a cross."""
     N = max(6, int(round(lights)))
-    ri, ro = 0.32 * R, 0.42 * R  # the middle light and the hub round it
-    s = math.sin(math.pi / N)
-    rc = (R - b / 2) / (1 + s)  # where a light's round head starts
-    rho = R - b - rc
-    r0 = ro + b
-    hw0, hwc = max(0.01 * R, r0 * s - b / 2), rc * s - b / 2  # half widths where a light starts and its head
-    light = Polygon([(r0, -hw0), (rc, -hwc), (rc, hwc), (r0, hw0)]).union(  # drawn along +x, then turned
-        Point(rc, 0.0).buffer(rho, 24).intersection(box(rc, -2 * rho, rc + 2 * rho, 2 * rho)))
-    out = [affinity.rotate(light, math.pi / 2 + j * 2 * math.pi / N, origin=(0.0, 0.0), use_radians=True)
-           for j in range(N)]
-    middle = ds.circle(0.0, 0.0, ri, 48).difference(box(-b / 2, -ri, b / 2, ri)).difference(
-        box(-ri, -b / 2, ri, b / 2)).difference(ds.circle(0.0, 0.0, 1.6 * b, 24))
-    sx, sy = w / D, h / D
-
-    def place(p):
-        return affinity.translate(affinity.scale(p, sx, sy, origin=(0.0, 0.0)), 0.0, h / 2)
-
-    return [place(p) for p in out], place(middle)
+    rh, wh = 0.5 * R, max(1.5 * b, 0.07 * R)  # the hub ring's outside and its width
+    rho = R - rh  # a lobe's radius: its crown touches the rim
+    parts = [_round(rh, 0.0, 0.0, 64).difference(_round(rh - wh, 0.0, 0.0, 64))]
+    outside = _round(R + b, 0.0, 0.0, 96).difference(_round(rh - b / 2, 0.0, 0.0, 64))
+    for j in range(N):
+        t = math.pi / 2 + j * 2 * math.pi / N
+        c, s = math.cos(t), math.sin(t)
+        lobe = _round(rho + b / 2, rh * c, rh * s, 48).difference(_round(rho - b / 2, rh * c, rh * s, 48))
+        parts.append(lobe.intersection(outside))
+        parts.append(LineString([(rh * c, rh * s), ((R + b) * c, (R + b) * s)]).buffer(b / 2, cap_style=2))
+        t2 = t + math.pi / N  # between two lobes: from where they cross out to the rim
+        half = 2 * rh * math.sin(math.pi / N) / 2  # half the distance between their middles
+        cross_r = rh * math.cos(math.pi / N) + math.sqrt(max(0.0, rho * rho - half * half))
+        if cross_r < R:
+            parts.append(LineString([(cross_r * math.cos(t2), cross_r * math.sin(t2)),
+                                     ((R + b) * math.cos(t2), (R + b) * math.sin(t2))]).buffer(b / 2, cap_style=2))
+    ri = 0.6 * (rh - wh)  # the inner ring, and the cross through everything inside the hub
+    parts.append(_round(ri + b / 2, 0.0, 0.0, 48).difference(_round(ri - b / 2, 0.0, 0.0, 48)))
+    inside = rh - wh / 2
+    parts += [box(-b / 2, -inside, b / 2, inside), box(-inside, -b / 2, inside, b / 2)]
+    return shapely.unary_union(parts).intersection(_round(R, 0.0, 0.0, 96))
 
 
 def _window_rose_wheel(m, v):
     w, h, d = v["width"], v["height"], v["depth"]
     D = min(w, h)
-    f = max(0.08, D / 30)
+    f, b = max(0.08, D / 30), max(0.035, D / 40)
     outer = Polygon(ds.opening_outline("window_rose_foiled", w, h))
     inner = outer.buffer(-f, join_style=2)
-    lights, middle = wheel_rose_layout(w, h, v["lights"])
-    holes = shapely.unary_union(lights + [middle]).intersection(inner)
+    tracery = affinity.translate(affinity.scale(wheel_rose_tracery(D / 2 - f, v["lights"], b), w / D, h / D,
+                                                origin=(0.0, 0.0)), 0.0, h / 2)
     _put(m, ds.STONE, outer.difference(inner), 0.02, max(0.06, d - 0.01), "frame")
-    bead = outer.buffer(-0.35 * f, join_style=2).difference(inner)  # a moulded bead on the frame's front
-    _put(m, ds.STONE, bead, 0.0, 0.02, "frame")
-    _put(m, ds.STONE, inner.difference(holes), 0.02, d * 0.5, "tracery")
+    bead = outer.buffer(-0.3 * f, join_style=2).difference(outer.buffer(-0.7 * f, join_style=2))
+    _put(m, ds.STONE, bead, 0.0, 0.02, "frame")  # the frame's second ring stands out
+    _put(m, ds.STONE, tracery.intersection(inner), 0.02, d * 0.5, "tracery")
     _put(m, ds.STAINED_GLASS, inner, d * 0.5, d * 0.5 + 0.01, "glass")
 
 
 def trefoil_shape(R: float) -> Polygon:
-    """A trefoil light inside a circle *R* in radius (centred at (0, 0)): three overlapping round lobes, one down
-    and two up, their cusps pointing in."""
+    """A trefoil light inside a circle *R* in radius (centred at (0, 0)): three overlapping round lobes, one up and
+    two down, their cusps pointing in (one points up from the bottom)."""
     dl, rl = 0.40 * R, 0.56 * R
-    lobes = [Point(dl * math.cos(t), dl * math.sin(t)).buffer(rl, 32) for t in np.radians((270.0, 30.0, 150.0))]
+    lobes = [Point(dl * math.cos(t), dl * math.sin(t)).buffer(rl, 32) for t in np.radians((90.0, 210.0, 330.0))]
     return shapely.unary_union(lobes)
 
 
 def _window_trefoil(m, v):
-    """A round window with a trefoil light in a stone plate, in a ring with teeth (dentils) round its front."""
+    """A round window with a trefoil light in a stone plate, a bead round the light and a thin ring inside the
+    frame, in a frame with teeth (dentils) all round its front."""
     w, h, d = v["width"], v["height"], v["depth"]
     D = min(w, h)
-    f = max(0.08, D / 12)
+    f, b = max(0.08, D / 12), max(0.035, D / 32)
+    sx, sy = w / D, h / D
+
+    def placed(g):
+        return affinity.translate(affinity.scale(g, sx, sy, origin=(0.0, 0.0)), 0.0, h / 2)
+
     outer = Polygon(ds.opening_outline("window_trefoil", w, h))
     inner = outer.buffer(-f, join_style=2)
     _put(m, ds.STONE, outer.difference(inner), 0.02, max(0.06, d - 0.01), "frame")
@@ -301,16 +324,16 @@ def _window_trefoil(m, v):
     teeth = []
     for k in range(n):
         a = np.linspace(2 * math.pi * k / n, 2 * math.pi * (k + 0.55) / n, 4)
-        pts = np.vstack([np.column_stack([r1 * np.cos(a), r1 * np.sin(a)]),
-                         np.column_stack([r0 * np.cos(a[::-1]), r0 * np.sin(a[::-1])])])
-        teeth.append(Polygon(pts))
-    sx, sy = w / D, h / D
-    teeth = affinity.translate(affinity.scale(shapely.unary_union(teeth), sx, sy, origin=(0.0, 0.0)), 0.0, h / 2)
-    _put(m, ds.STONE, teeth, 0.0, 0.02, "dentils")
-    b = max(0.04, D / 30)
-    hole = affinity.translate(affinity.scale(trefoil_shape(D / 2 - f - b), sx, sy, origin=(0.0, 0.0)), 0.0, h / 2)
-    hole = hole.intersection(inner.buffer(-b, join_style=2))
+        teeth.append(Polygon(np.vstack([np.column_stack([r1 * np.cos(a), r1 * np.sin(a)]),
+                                        np.column_stack([r0 * np.cos(a[::-1]), r0 * np.sin(a[::-1])])])))
+    _put(m, ds.STONE, placed(shapely.unary_union(teeth)), 0.0, 0.02, "dentils")
+    Ri = D / 2 - f  # the plate inside the frame
+    ring = placed(_round(Ri - 0.6 * b, 0.0, 0.0, 64).difference(_round(Ri - 1.2 * b, 0.0, 0.0, 64)))
+    hole = trefoil_shape(Ri - 1.6 * b)
+    bead = placed(hole.buffer(0.7 * b).difference(hole))
+    hole = placed(hole)
     _put(m, ds.STONE, inner.difference(hole), 0.02, d * 0.5, "tracery")
+    _put(m, ds.STONE, shapely.unary_union([ring, bead]).intersection(inner), 0.0, 0.02, "mouldings")
     _put(m, ds.STAINED_GLASS, inner, d * 0.5, d * 0.5 + 0.01, "glass")
 
 

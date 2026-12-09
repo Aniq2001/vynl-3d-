@@ -535,7 +535,8 @@ class DesignsPanel(QtWidgets.QWidget):
     def select(self, key: str):
         """Show *key*'s sizes (without starting to place it)."""
         d = ds.design(key)
-        if d.category != self.kind and not (self.search.text().strip() and not self.tiles[key].isHidden()):
+        here = key in {x.key for x in ds.in_category(self.kind)} if self.kind else False  # (Church shows Gothic)
+        if not here and not (self.search.text().strip() and not self.tiles[key].isHidden()):
             self.show_kind(d.category, clear_search=True)
         self.key = key
         self.tiles[key].setChecked(True)

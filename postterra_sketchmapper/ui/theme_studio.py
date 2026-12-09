@@ -189,6 +189,8 @@ class ThemeStudio(QtWidgets.QDialog):
         """Begin again from *current* (the window opened anew): Undo changes goes back to it and to the layout now."""
         self.flush()
         self.current = self._start = current
+        # the person's own theme as saved now: what shows may be the calendar's festival (Undo changes puts it back)
+        self._own_start = ap.own_state()
         self._start_layout = dict(self._get_layout())
         self._start_names = {current.name} if not current.builtin else set()
         self._made = []
@@ -463,6 +465,8 @@ class ThemeStudio(QtWidgets.QDialog):
             self.community_status.setText(f"{entry.name} is not a theme this SketchMapper can wear.")
             return
         self.flush()
+        if self._preview is None:  # the own theme before looking: closing without Use this theme puts it back
+            self._own_before_preview = ap.own_state()
         self._preview = t
         self._apply(t)
         self.use_btn.setEnabled(True)
@@ -485,6 +489,7 @@ class ThemeStudio(QtWidgets.QDialog):
         if self._preview is not None:
             self._preview = None
             self.use_btn.setEnabled(False)
+            ap.restore_own_state(self._own_before_preview)
             self._apply(self.current)
 
     def _share_current(self) -> None:
@@ -681,6 +686,7 @@ class ThemeStudio(QtWidgets.QDialog):
             ap.save_theme(self._start)  # its file as it was (edits and a deletion undone)
             self._start_names = {self._start.name}
         self.current = self._start
+        ap.restore_own_state(self._own_start)  # their own theme too, when the calendar's festival was showing
         self._apply(self._start)
         self._set_layout(dict(self._start_layout))
         self._sync_layout(self._start_layout)

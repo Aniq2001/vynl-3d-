@@ -34,9 +34,14 @@ That one file holds everything: the receiving code and the dashboard page.
 1. In the bar above the code, pick **setup** in the function list, then click **Run**.
 2. Google asks for permission: **Review permissions**, pick your account.
 3. You will see **"Google hasn't verified this app"**. That is normal: it is your own script, not a published app.
-   Click **Advanced**, then **Go to PostTerra feedback (unsafe)**, then **Allow**.
-4. The log at the bottom says "Set up. Reports are kept in the Drive folder "PostTerra feedback"…". The folder, the
+   Click **Advanced**, then **Go to PostTerra feedback (unsafe)**.
+4. Google lists what the script may do, each with a box. Tick **Select all** (every box must be ticked), then
+   **Continue**. With a box left empty the script cannot tell that you are its owner and does nothing.
+5. The log at the bottom says "Set up. Reports are kept in the Drive folder "PostTerra feedback"…". The folder, the
    Sheet and **Pictures** are now in your Drive.
+
+If the log says "Nothing done: only the owner of this script can run this…", read the rest of that line: it says
+what is missing. Most often a box was left empty; click **Run** again and Google shows its permission screen again.
 
 Running setup again is safe: it makes only what is missing.
 
@@ -60,7 +65,7 @@ The receiving address is safe to have inside the app: it can only add reports. P
 3. **Execute as: User accessing the web app**. **Who has access: Anyone with a Google account**.
 4. Click **Deploy**, copy this second address and **bookmark it**. This is your dashboard.
 5. Open it. Google asks you to approve once more (the same "hasn't verified" screen: **Advanced › Go to PostTerra
-   feedback › Allow**). Google shows a grey banner at the top ("This application was created by a Google Apps Script
+   feedback**, then tick **Select all** and **Continue**). Google shows a grey banner at the top ("This application was created by a Google Apps Script
    user"); that is normal.
 
 Keep the two addresses apart: the receiving one goes in the app, the dashboard one is only for the team. If they get
@@ -76,8 +81,8 @@ In Google Drive, right-click the **PostTerra feedback** folder › **Share**, an
 - **Editor**: can read reports, mark them New / Seen / Done, write notes, and Delete junk.
 - **Viewer**: can only read. Opening a report does not change it for anyone else.
 
-Send them the dashboard address. They approve once on their first visit (they see your e-mail address on Google's
-approval screen; users of the app never do). Google's screen asks them to let "PostTerra feedback" see, edit, create
+Send them the dashboard address. They approve once on their first visit, ticking **Select all** (they see your
+e-mail address on Google's approval screen; users of the app never do). Google's screen asks them to let "PostTerra feedback" see, edit, create
 and delete their Google Drive files and connect to outside services. That is how Google words what the script's code
 may do. The dashboard runs it with their own rights while they use it, and it only reads and changes the **PostTerra
 feedback** folder.

@@ -235,3 +235,17 @@ def test_falling_feathers_is_an_extra(qapp):
     assert applied[-1].feathers and not applied[-1].builtin
     s._switch(ap.preset("gawai"))
     assert box.isChecked()
+
+
+def test_extras_has_the_pet_switch_and_choice(qapp):
+    s, _applied, layouts = _studio()
+    box = s.findChild(QtWidgets.QCheckBox, "layout_pet")
+    kind = s.findChild(QtWidgets.QComboBox, "layout_pet_kind")
+    assert box is not None and kind is not None and not box.isChecked()  # off by default
+    assert [kind.itemText(i) for i in range(kind.count())] == ["Cat", "Dog", "Penguin"]
+    box.setChecked(True)
+    assert layouts[-1] == {"pet": True}
+    kind.setCurrentIndex(kind.findData("penguin"))
+    assert layouts[-1] == {"pet_kind": "penguin"}
+    s._sync_layout({**LAYOUT, "pet": False, "pet_kind": "dog"})
+    assert not box.isChecked() and kind.currentData() == "dog" and not kind.isEnabled()

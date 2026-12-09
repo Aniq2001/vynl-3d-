@@ -35,7 +35,8 @@ from shapely.geometry import Polygon, box
 from shapely.geometry.polygon import orient
 
 CATEGORIES = ("Buildings", "Stairs", "Escalators", "Lifts", "Pillars", "Doors", "Windows", "Balconies", "Roofs",
-              "Walls", "Outdoor")
+              "Walls", "Outdoor", "Church")
+ALSO: dict = {}  # kind -> keys of designs of other kinds it shows too, after its own (Church: the Gothic pieces)
 PLACES = ("ground", "wall", "facade", "roof", "material", "site")
 SOURCE = "design:"  # ModelObject.source of a placed design: "design:<key>"
 KIND = "Design"  # ComponentDef.attributes["type"]
@@ -51,6 +52,7 @@ LEAD, STAINED_GLASS = (92, 98, 108), (40, 70, 150)  # a spire's lead, Gothic win
 PLASTER, SOIL, LIGHT = (236, 226, 200), (92, 70, 50), (250, 236, 170)
 LEAF, LEAF_LIGHT, LEAF_DARK = (86, 130, 62), (112, 156, 74), (62, 100, 50)
 ARCHED = ("window_arched", "door_arched")  # openings with a round top
+ROUND = {"window_round", "window_rose"}  # round (or oval) openings; design_church.py adds its round windows
 ARCH_RATIO = {"window_lancet": 1.5, "window_twin_lancet": 1.0, "door_pointed": 1.0}  # pointed tops: arc radius / width
 
 
@@ -332,7 +334,10 @@ def design(key: str) -> Design:
 
 
 def in_category(category: str) -> list:
-    return [d for d in DESIGNS if d.category == category]
+    """The designs of a kind: its own, then those of other kinds it also shows (ALSO)."""
+    also = ALSO.get(category, ())
+    return [d for d in DESIGNS if d.category == category] + [d for d in DESIGNS
+                                                             if d.key in also and d.category != category]
 
 
 # =========================================================================== mesh pieces (closed, facing out)
@@ -665,8 +670,8 @@ def opening_outline(key: str, w: float, h: float) -> np.ndarray:
     """(N, 2) points (x across, z up) of the opening a door or window is pushed into, from its bottom middle."""
     if key in ARCH_RATIO:
         return _pointed_ring(w, h, ARCH_RATIO[key])[0]
-    if key in ("window_round", "window_rose"):
-        n = 48 if key == "window_rose" else 32
+    if key in ROUND:
+        n = 32 if key == "window_round" else 48
         a = np.linspace(-math.pi / 2, 1.5 * math.pi, n + 1)[:-1]  # from the bottom, counter-clockwise
         return np.column_stack([w / 2 * np.cos(a), h / 2 + h / 2 * np.sin(a)])
     if key in ARCHED:
@@ -2084,3 +2089,4 @@ def apply_wall_design(prj, key: str, bid: int):
 
 
 from . import design_gothic  # noqa: E402,F401  the Gothic pieces add themselves to DESIGNS (design_gothic.py)
+from . import design_church  # noqa: E402,F401  the Church kind's ornaments, after the Gothic pieces (design_church.py)

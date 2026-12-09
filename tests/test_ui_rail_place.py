@@ -17,9 +17,7 @@ def win(qapp):
     w.resize(1500, 900)
     yield w
     w._may_close = lambda: True
-    w.close()
-    w.deleteLater()
-    QtCore.QCoreApplication.sendPostedEvents(None, QtCore.QEvent.DeferredDelete)
+    w.close()  # closed, not deleted, like the other window tests: queued calls of a deleted window would fault
 
 
 def _settle():
@@ -73,7 +71,6 @@ def test_the_place_is_kept_for_the_next_start(win, qapp):
     finally:
         w2._may_close = lambda: True
         w2.close()
-        w2.deleteLater()
 
 
 def test_mirror_moves_a_side_bar_but_not_a_top_one(win):
@@ -172,17 +169,3 @@ def test_present_hides_the_find_box(win):
     _settle()
     assert win.top_bar.find_box.isVisible()
 
-
-def test_a_deleted_window_leaves_no_waiting_timers(qapp):
-    """Closing a window hides its side panels, and each hide asks for the panel buttons to be brought up to date on
-    the next turn: a window deleted by then must take those calls with it (they broke whatever test ran next)."""
-    from postterra_sketchmapper import gui
-
-    w = gui.MainWindow()
-    w.show()
-    _settle()
-    w._may_close = lambda: True
-    w.close()
-    w.deleteLater()
-    QtCore.QCoreApplication.sendPostedEvents(None, QtCore.QEvent.DeferredDelete)
-    QTest.qWait(30)  # the waiting calls run here

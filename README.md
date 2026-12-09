@@ -81,7 +81,11 @@ rail │ ┌ the 3D view, the whole width ────────────�
 
 * **The window opens filling the screen** (maximized: the title bar and the Windows taskbar stay). **F5** (Present)
   takes it to true full screen; **Esc** comes back to the maximized window.
-* **Top bar**: **☰** (or **Ctrl+K**) opens the **menu panel**: a search box across the top, the sections (File, Edit,
+* **Find a tool…**: the search box on the top bar, just left of the panel buttons (**Ctrl+K** or **Shift+S** jumps
+  into it). Type a few words, in any order: every tool, camera tool, side panel and menu command that has them is listed
+  under the box with its icon, where it lives and its key; words in a tool's description count too, so "door" finds
+  Designs…. **Enter** runs the first one (↑ ↓ choose another), a click runs any row, **Esc** clears the box.
+* **Top bar**: **☰** opens the **menu panel**: a search box across the top, the sections (File, Edit,
   Workflow, Tools, View, Help) down the left, and the chosen section's commands on the right with their icons and
   shortcuts; on/off settings are switches, one-of-several choices have a dot, and File starts with big **New, Open,
   Save, Import** tiles. Type to search every command, ↑ ↓ and **Enter** to run one, **Esc** to close. Every shortcut
@@ -107,8 +111,12 @@ rail │ ┌ the 3D view, the whole width ────────────�
   are see-through: what lies under them shows blurred, as under the cards. In the **Location on Earth** window the map
   fills the window and its controls float over it on glass. On Windows the title bars follow the theme (dark in the
   dark theme). Only the file Open / Save boxes are Windows' own.
-* The rail is compact: icons only, with each tool's name and key in its tooltip. ☰ View → **Tool names on the rail**
-  puts the words back under the icons (remembered for the next start).
+* The rail is compact: small icons only, close together, with each tool's name and key in its tooltip. ☰ View → **Tool
+  names on the rail** puts the words back under the icons (remembered for the next start).
+* **Move the tool bar** anywhere: drag its dotted grip to the left, top, right or bottom edge of the window, or drop it
+  anywhere to float as a small palette. On the top or bottom it lies in a row (two rows on a narrow window); on the top
+  it has its own row under the top bar. Right-click it, or ☰ View → **Tool bar**, to send it to an edge without
+  dragging. It opens on the same edge next time (a floating bar comes back on the edge it last sat on).
 * **Themes.** The **theme** button (the palette, top bar) opens a picker with every ready theme as a small swatch:
   **Light** (the default), **Dark**, **Ocean**, **Forest**, **Sunset**, **Lavender** and **Graphite** (plain, solid and
   the fastest), then the **Festive themes**, then your own. A theme dresses the window only: the bars, rails, panel cards, command

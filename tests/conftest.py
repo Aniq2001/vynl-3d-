@@ -15,3 +15,4 @@ def qapp():
 @pytest.fixture(autouse=True)
 def _postterra_home(tmp_path, monkeypatch):
     monkeypatch.setenv("POSTTERRA_HOME", str(tmp_path / "postterra_home"))
+    monkeypatch.setenv("POSTTERRA_TODAY", "2027-07-15")  # no festival: the festive themes don't switch by themselves

@@ -184,3 +184,45 @@ def test_retheme_makes_one_stage_however_often(qapp):
         assert not win._festive_stage.isVisibleTo(win) and not win._festive_props.isVisibleTo(win)
     finally:
         theme.set_active(ap.preset("light")); festive.retheme(win); win.close()
+
+
+# ------------------------------------------------------------------ Sakura: falling petals
+def test_petals_are_the_same_for_the_same_time():
+    assert festive.petals(800, 600, 3.0) == festive.petals(800, 600, 3.0)
+    assert festive.petals(800, 600, 3.0) is festive.petals(800, 600, 3.0)  # one list per frame, as the flakes
+
+
+def test_petals_fall_and_turn():
+    a, b = festive.petals(800, 600, 3.0), festive.petals(800, 600, 3.1)
+    assert sum(1 for p, q in zip(a, b) if q[1] > p[1]) > 0.9 * len(a)
+    assert sum(1 for p, q in zip(a, b) if q[3] != p[3]) > 0.9 * len(a)  # each turns as it falls
+
+
+def test_petal_count_scales_with_area():
+    n = len(festive.petals(900, 900, 0))
+    assert 40 <= n <= 120 and len(festive.petals(900, 900, 0, density=2)) == 2 * n
+
+
+def test_petals_show_on_light_and_dark(qapp):
+    for back in ("#ffffff", "#101010"):
+        img = QtGui.QImage(400, 300, QtGui.QImage.Format_ARGB32)
+        img.fill(QtGui.QColor(back))
+        p = QtGui.QPainter(img)
+        festive.paint_petals(p, img.rect(), QtCore.QPoint(0, 0), img.size(), 2.0, back == "#ffffff")
+        p.end()
+        pink = [c for c in (img.pixelColor(x, y) for x in range(0, 400, 2) for y in range(0, 300, 2))
+                if c.red() > c.green() + 25 and c.blue() > c.green() - 10]
+        assert len(pink) > 30, back
+
+
+def test_the_clock_serves_petals(qapp):
+    from dataclasses import replace
+    light = ap.preset("light")
+    assert not festive.wants_motion(light) and festive.wants_motion(replace(light, petals=True))
+    c = festive.clock(); w = QtWidgets.QWidget()
+    try:
+        c.register(w, needs=("snow", "petals"))
+        assert c._serves(w, replace(light, petals=True)) and c._serves(w, replace(light, snow=True))
+        assert not c._serves(w, light)
+    finally:
+        c.unregister(w)

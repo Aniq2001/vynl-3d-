@@ -53,6 +53,7 @@ class Theme:
     font_family: str = "Segoe UI"
     font_size: float = 9.0  # 8..12 pt
     snow: bool = False
+    petals: bool = False  # pink cherry-blossom petals fall where the snow does (Sakura)
     lights: bool = False
     snow_caps: bool = False
     star: bool = False
@@ -217,7 +218,7 @@ _HEX = re.compile(r"^#[0-9a-fA-F]{6}$")
 _RANGES = {"see_through": (0, 100, int), "blur": (0.5, 2.0, float), "roundness": (0.0, 2.0, float),
            "font_size": (8.0, 12.0, float)}
 _COLOURS = ("accent", "highlight", "text", "muted", "panel", "backdrop")
-_FLAGS = ("snow", "lights", "snow_caps", "star", "dragon")
+_FLAGS = ("snow", "petals", "lights", "snow_caps", "star", "dragon")
 
 
 def clean_font(name: str) -> str:

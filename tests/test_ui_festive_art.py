@@ -56,3 +56,12 @@ def test_colours_follow_the_sheet(qapp):
 
 def test_halloween_has_a_hanging_jack_o_lantern(qapp):
     assert "jack_lantern" in art.KINDS and "jack_lantern" in art.MOVING and art.SIZES["jack_lantern"] == (40, 64)
+
+
+def test_sakura_is_pink(qapp):
+    assert {"blossom_branch", "sakura_tree"} <= set(art.KINDS) and "blossom_branch" in art.MOVING
+    for kind in ("blossom_branch", "sakura_tree"):
+        px = _rgba(art.picture(kind, QtCore.QSize(*art.SIZES[kind]), 2.0)).reshape(-1, 4).astype(int)
+        px = px[px[:, 3] > 200]
+        pink = np.mean([r > 200 and r > g + 30 and b > g for r, g, b, _a in px])
+        assert pink > 0.45, (kind, pink)  # mostly blossom; the rest is the brown branch or trunk

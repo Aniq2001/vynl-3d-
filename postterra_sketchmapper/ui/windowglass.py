@@ -171,7 +171,7 @@ class WindowGlass(QtCore.QObject):
 
         clock = festive.clock()
         if shown and _prop(dlg, "glass") not in ("none", "backdrop"):
-            clock.register(dlg, needs="snow")  # dialogs repaint for snow only, never for decorations
+            clock.register(dlg, needs=festive.FALLING)  # dialogs repaint for snow or petals only, never decorations
         else:
             clock.unregister(dlg)
         clock.sync()

@@ -129,7 +129,37 @@ def test_the_warmup_loads_everything_it_lists_and_never_fails():
     assert set(done) == set(warmup.MODULES)
     assert all(isinstance(took, float) for took in done.values()), done  # every one of them loads here
     assert warmup.load(("no_such_module_here",)) == {"no_such_module_here": "ModuleNotFoundError"}
+
+
+def test_the_warmup_reads_the_program_files_only_of_an_installed_copy(tmp_path):
+    from postterra_sketchmapper import warmup
+
+    assert warmup.package_root() is None  # from the source folder: nothing new to check
+    (tmp_path / "runtime").mkdir()
+    (tmp_path / "runtime" / "python313.dll").write_bytes(b"x" * 10)
+    (tmp_path / "runtime" / "Lib" / "site").mkdir(parents=True)
+    (tmp_path / "runtime" / "Lib" / "site" / "_core.pyd").write_bytes(b"y" * (3 << 20))  # read in pieces
+    (tmp_path / "runtime" / "Lib" / "site" / "notes.py").write_bytes(b"z" * 7)
+    (tmp_path / "App.EXE").write_bytes(b"e" * 5)
+    here = tmp_path / "app" / "postterra_sketchmapper" / "warmup.py"
+    assert warmup.package_root(here) == tmp_path
+    assert warmup.read_program_files(tmp_path) == (3, 10 + (3 << 20) + 5)
+    assert warmup.package_root(tmp_path / "elsewhere" / "app" / "pkg" / "warmup.py") is None
+
+
+def test_the_warmup_draws_one_picture_and_always_ends_well(qapp, monkeypatch, capsys):
+    from postterra_sketchmapper import warmup
+    from postterra_sketchmapper.ui import graphics
+
+    monkeypatch.setattr(warmup, "quiet_errors", lambda: None)  # the error mode of the test process stays
+    assert warmup.draw_once() == "drawn"
+    monkeypatch.setattr(graphics, "probe", lambda: {"ok": False})
+    assert warmup.draw_once() == "skipped (no working OpenGL)"  # a PC whose OpenGL is broken: not even tried
+    monkeypatch.setattr(graphics, "probe", lambda: 1 / 0)
+    assert warmup.draw_once() == "skipped (ZeroDivisionError)"
     assert warmup.main(["--report"]) == 0
+    out = capsys.readouterr().out
+    assert "program files: from source" in out and "3D picture: skipped" in out
 
 
 def test_the_setup_runs_the_warmup_hidden_before_it_offers_to_start():

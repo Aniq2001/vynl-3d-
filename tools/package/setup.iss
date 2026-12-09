@@ -62,6 +62,9 @@ Root: HKA; Subkey: "Software\Classes\PostTerra.SketchMapper.Project\DefaultIcon"
 Root: HKA; Subkey: "Software\Classes\PostTerra.SketchMapper.Project\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#AppExe}"" ""%1"""; Tasks: ptsmfiles
 
 [Run]
+; load the app once, hidden, while the progress bar is up: Windows checks each new program file the first time it is
+; loaded, which made the first start after an install take 20 to 40 s (postterra_sketchmapper/warmup.py)
+Filename: "{app}\{#AppExe}"; Parameters: "-m postterra_sketchmapper.warmup"; StatusMsg: "Getting {#AppName} ready (Windows checks its new files once; this can take a minute)..."; Flags: runhidden waituntilterminated
 Filename: "{app}\{#AppExe}"; Description: "Start {#AppName} now"; Flags: nowait postinstall skipifsilent
 
 [UninstallDelete]

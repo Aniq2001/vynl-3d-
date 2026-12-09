@@ -251,3 +251,13 @@ def test_face_directions_worked_out_all_at_once_match_one_by_one():
             one_by_one.append(n / np.linalg.norm(n) if np.linalg.norm(n) > 0 else np.array([0.0, 0.0, 1.0]))
         assert np.allclose(fresh.normals(), one_by_one, atol=1e-12)
         assert np.allclose(Solid(shape.vertices, shape.faces).normal(len(fresh.faces) - 1), one_by_one[-1])
+
+
+def test_after_start_the_helper_thread_makes_every_material_picture(monkeypatch):
+    from postterra_sketchmapper import design_materials as dm
+    from postterra_sketchmapper import gui
+
+    monkeypatch.setattr(dm, "_PATTERNS", {})
+    thread = gui._load_later()
+    thread.join(30)
+    assert not thread.is_alive() and set(dm._PATTERNS) == set(dm.NAMES)

@@ -43,6 +43,8 @@ SHINE_MS = 1400
 BAND = 120  # px, the width of the shine band
 THINNEST = 0.5  # device pixels: the logo's hair-thin sketch lines are drawn at least this wide
 PRELOAD = ("numpy", "pyvista", "pyvista.plotting", "shapely", "pyproj")  # no Qt in them: safe on a helper thread
+LATER = ("scipy.spatial", "scipy.ndimage")  # what placing a first window needs: loaded after start (load_later)
+LATER_MS = 2500  # when: once the window is up and the card has gone
 LINEAR = QtCore.QEasingCurve(QtCore.QEasingCurve.Linear)
 
 # when each part of the logo comes in: (start, end) as shares of the drawing's time
@@ -52,6 +54,26 @@ DOTS = (0.5, 0.8)
 NAME = (0.5, 0.85)
 TAGLINE = (0.62, 0.95)
 SOFT = 0.15  # the sketch's drawing edge: a soft band this long (share of the arm's length)
+
+
+def load_later(modules=LATER, then=()) -> threading.Thread:
+    """Import *modules*, then run each of *then*, on a helper thread (nothing in them may touch Qt), so the first
+    click that needs them does not wait for them. One that fails is skipped: the click that needs it reports it."""
+    def work():
+        for name in modules:
+            try:
+                importlib.import_module(name)
+            except Exception:
+                pass
+        for fn in then:
+            try:
+                fn()
+            except Exception:
+                pass
+
+    thread = threading.Thread(target=work, name="postterra-load-later", daemon=True)
+    thread.start()
+    return thread
 
 
 def wants_card(argv) -> bool:

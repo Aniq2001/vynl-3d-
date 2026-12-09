@@ -36,7 +36,7 @@ from .library import StickerLibrary
 from .plan import hatch_lines, north_arrow, plan_geometry, scale_bar_blocks, scale_bar_length
 from .steps import STEPS, buildings_summary, done_steps
 from .texturing import PRESETS, load_image, preset_texture, text_image
-from .ui import appearance, festive, floatpanel, graphics, motion, store
+from .ui import appearance, festive, floatpanel, graphics, motion, splash, store
 from .ui import theme as th
 from .ui import welcome_tour
 from .ui import feedback_dialog  # Help › Send feedback…
@@ -6413,6 +6413,18 @@ def selftest(screenshot: str) -> int:
     return 0
 
 
+def _load_later():
+    """scipy's k-d tree and image filters and the material pictures, on a helper thread: placing a first window
+    waited about 0.7 s for them."""
+    from . import design_materials as dm
+
+    def pictures():
+        for role in dm.NAMES:
+            dm.pattern(role)
+
+    return splash.load_later(splash.LATER, then=(pictures,))
+
+
 def main(argv=None, start_card=None) -> int:
     """Run the app. *start_card* (ui.splash.StartCard), shown while it loaded, goes once the window is up."""
     argv = list(sys.argv if argv is None else argv)
@@ -6445,6 +6457,7 @@ def main(argv=None, start_card=None) -> int:
         win.statusBar().showMessage(f"Graphics quality Low: {prof.reason}. View › Graphics quality changes it.", 15000)
     if start_card is not None:
         start_card.finish(win)
+    QtCore.QTimer.singleShot(splash.LATER_MS, _load_later)  # what placing a first window needs, while users look round
     for arg in argv[1:]:
         if not arg.startswith("--"):
             win.open_data(arg)

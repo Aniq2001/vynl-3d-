@@ -112,6 +112,19 @@ def test_without_animations_loading_does_not_wait(qapp):
     card.close()
 
 
+def test_what_a_first_click_needs_loads_on_a_helper_thread_after_start():
+    sys.modules.pop("colorsys", None)
+    made = []
+    thread = splash.load_later(["colorsys", "no_such_module_here"], then=(lambda: 1 / 0, lambda: made.append(1)))
+    thread.join(10)  # one that fails must not stop the rest
+    assert not thread.is_alive() and thread.daemon and "colorsys" in sys.modules and made == [1]
+
+
+def test_placing_a_first_window_finds_its_libraries_loaded():
+    """Placing a first window loads scipy's k-d tree and image filters (about 0.7 s on a laptop) otherwise."""
+    assert {"scipy.spatial", "scipy.ndimage"} <= set(splash.LATER) and 0 < splash.LATER_MS <= 5000
+
+
 def test_with_animations_off_there_is_no_shine(qapp):
     card = StartCard("light", animate=False)
     card.show_card()

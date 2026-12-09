@@ -61,6 +61,18 @@ def test_preview_covers_the_same_surfaces_as_the_cut(prj, depth, through):
         assert area(V, F[K == kind]) == pytest.approx(area(real.vertices, real.faces[real.kinds == kind]), rel=0.01)
 
 
+def signed_volume(V, F) -> float:
+    T = np.asarray(V, float)[np.asarray(F)]
+    return float(np.einsum("ij,ij->i", T[:, 0], np.cross(T[:, 1], T[:, 2])).sum() / 6)
+
+
+@pytest.mark.parametrize("depth, through", [(-0.3, False), (0.4, False), (0.0, True)])
+def test_preview_faces_point_out_of_the_building(prj, depth, through):
+    _b, s, plan = south(prj, ring((5, 3), 1))
+    V, F, _K = wc.CutPreview(s, plan, *prj.building_triangles(1)).mesh(depth, through)
+    assert signed_volume(V, F) == pytest.approx(wc.cut(s, plan, depth, through).volume(), rel=1e-6)
+
+
 def test_a_door_bump_has_the_same_kinds_as_the_cut(prj):
     b, s, plan = south(prj, rect3d((1.5, 0), (2.5, 2.1)))
     real = outlines.extrude_buildings([_with_solid(b, wc.cut(s, plan, 0.4))])
@@ -70,7 +82,7 @@ def test_a_door_bump_has_the_same_kinds_as_the_cut(prj):
 
 
 def test_a_preview_frame_is_quick_on_a_busy_building(prj):
-    b, _groups, _skipped = db.place_building(prj, "office", (40.0, 0.0, 0.0), textured=False)
+    b, _groups, _skipped = db.place_building(prj, "apartment", (40.0, 0.0, 0.0), textured=False)  # 80+ openings
     s = b.solid
     f = max((g for g in range(len(s.faces)) if s.normal(g) @ SOUTH > 0.99), key=lambda g: s.polygon2d(g)[0].area)
     poly, o, u, v = s.polygon2d(f)

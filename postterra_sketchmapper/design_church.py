@@ -358,16 +358,56 @@ def _flying_buttress_double(m, v):
     _pinnacle_crocketed_at(m, 0.0, dp / 2, top, W, 4.0 * W)
 
 
+# =========================================================================== on a roof's ridge
+ON_RIDGE = {"cross_budded", "cross_finial"}  # pieces that go on top of a pitched roof
+
+
+def snap_to_ridge(prj, key: str, hit, end: float = 1.5) -> np.ndarray | None:
+    """Where a cross goes when a pitched roof is clicked: up the slope onto the ridge above the click, and onto
+    the ridge's end (a gable's apex) when the click is within *end* m of it. A pyramid roof's peak counts as a
+    ridge of no length. None for other designs and for walls, flat tops and the ground."""
+    if key not in ON_RIDGE or not hit or hit.get("bid") is None:
+        return None
+    n = np.asarray(hit["normal"], float)
+    if not 0.05 < n[2] < 0.98:  # a wall, or a flat top: the usual floor rule
+        return None
+    b = prj.building(int(hit["bid"]))
+    if b is None or getattr(b, "solid", None) is None:
+        return None
+    V = np.asarray(b.solid.vertices, float)
+    p = np.asarray(hit["pos"], float)
+    up = -n[:2] / max(float(np.hypot(*n[:2])), 1e-9)  # up the slope, seen from above
+    segs = [(V[a], V[c]) for a, c in b.solid.edges() if abs(V[a][2] - V[c][2]) < 0.01]  # level edges
+    segs += [(v, v) for v in V]  # and single points (a pyramid's peak)
+    best, best_d = None, math.inf
+    for a, c in segs:
+        if min(a[2], c[2]) <= p[2] + 0.01:
+            continue  # not above the click
+        ab = c[:2] - a[:2]
+        t = float(np.clip(np.dot(p[:2] - a[:2], ab) / max(float(np.dot(ab, ab)), 1e-12), 0.0, 1.0))
+        q = a + t * (c - a)
+        if float(np.dot(q[:2] - p[:2], up)) <= 0.0:
+            continue  # behind the click, down the slope
+        d = float(np.hypot(*(q[:2] - p[:2])))
+        if d < best_d - 1e-9:
+            best, best_d = (a, c, q), d
+    if best is None:
+        return None
+    a, c, q = best
+    tip = min((a, c), key=lambda e: float(np.hypot(*(e[:2] - q[:2]))))
+    return tip.copy() if float(np.hypot(*(tip[:2] - q[:2]))) <= end else q
+
+
 # =========================================================================== the catalogue
 DESIGNS = (
     ds.Design("cross_budded", KIND, "Budded cross", "ground",
               "Church cross: a stone cross with a ring, round buds at its ends and raised ribs, on a stepped "
-              "plinth; give it a shaft to stand it up high",
+              "plinth; give it a shaft to stand it up high, or click a pitched roof and it sits on the ridge",
               (_P("height", "Cross height", 1.5, 0.4, 6.0), _P("thick", "Thickness", 0.15, 0.04, 0.6, step=0.01),
                _P("shaft", "Shaft", 0.0, 0.0, 8.0))),
     ds.Design("cross_finial", KIND, "Cross finial", "ground",
               "Church cross finial: two budded crosses crossing on an eight-sided shaft with curled leaves at its "
-              "foot, for a roof ridge, a gable or a spire top",
+              "foot; click a pitched roof and it goes on the ridge (on the gable's apex when you click near it)",
               (_P("height", "Height", 1.6, 0.5, 6.0), _P("thick", "Thickness", 0.1, 0.04, 0.4, step=0.01))),
     ds.Design("pinnacle_crocketed", KIND, "Crocketed pinnacle", "ground",
               "Church pinnacle: a slender needle with curled leaves (crockets) up its edges and a budded cross on "

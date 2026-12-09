@@ -6,8 +6,8 @@
   again or Down lets go). Then type a distance to make the move exact. One undo step. A press on something that is
   not selected still draws a selection box, and a click without moving still selects.
 * **Nudge it with the keys** while the 3D view has the keyboard: Left / Right / Up / Down move the selection one Snap
-  step (0.1 m with Snap off) left, right, away or nearer as the view looks; Shift moves ten steps; Page Up / Page Down
-  raise and lower it. Presses one after another are one undo step.
+  step (0.1 m with Snap off) left, right, away or nearer as the view looks; Shift moves ten steps; Ctrl+Up / Ctrl+Down
+  raise and lower it (Page Up / Page Down stay the Scenes keys). Presses one after another are one undo step.
 """
 from __future__ import annotations
 
@@ -19,17 +19,15 @@ from PySide6.QtCore import Qt
 
 SELECT_MOVE_PX = 4  # the mouse moves this far (pixels) before a press on the selection becomes a move
 NUDGE_STEP = 0.1  # m: one arrow-key press with Snap off
-NUDGE_KEYS = (Qt.Key_Left, Qt.Key_Right, Qt.Key_Up, Qt.Key_Down, Qt.Key_PageUp, Qt.Key_PageDown)
+NUDGE_KEYS = (Qt.Key_Left, Qt.Key_Right, Qt.Key_Up, Qt.Key_Down)
 
 
-def nudge_vector(key, view_dir, step: float) -> tuple:
+def nudge_vector(key, view_dir, step: float, vertical: bool = False) -> tuple:
     """(dx, dy, dz) one press of *key* moves the selection, with the camera looking along *view_dir*: Left / Right
     along the screen's sideways direction on the ground, Up / Down away from / towards the viewer (straight north /
-    south when looking straight down), Page Up / Down straight up / down."""
-    if key == Qt.Key_PageUp:
-        return 0.0, 0.0, step
-    if key == Qt.Key_PageDown:
-        return 0.0, 0.0, -step
+    south when looking straight down); with *vertical* (Ctrl held) Up / Down go straight up / down."""
+    if vertical and key in (Qt.Key_Up, Qt.Key_Down):
+        return 0.0, 0.0, step if key == Qt.Key_Up else -step
     f = np.array([float(view_dir[0]), float(view_dir[1])])
     if np.hypot(*f) < 1e-6:  # straight down: the screen's up is north
         f = np.array([0.0, 1.0])
@@ -46,7 +44,7 @@ def nudge_vector(key, view_dir, step: float) -> tuple:
 
 
 class _NudgeKeys(QtCore.QObject):
-    """The arrow keys and Page Up / Down on the 3D view, for SelectMove.nudge_selection."""
+    """The arrow keys (Shift: ten steps, Ctrl+Up / Down: up and down) on the 3D view, for SelectMove.nudge_selection."""
 
     def __init__(self, win):
         super().__init__(win)
@@ -55,7 +53,8 @@ class _NudgeKeys(QtCore.QObject):
     def eventFilter(self, obj, e):
         if e.type() == QtCore.QEvent.KeyPress and e.key() in NUDGE_KEYS:
             shift = bool(e.modifiers() & Qt.ShiftModifier)
-            if self.win.nudge_selection(e.key(), 10 if shift else 1):
+            ctrl = bool(e.modifiers() & Qt.ControlModifier)
+            if self.win.nudge_selection(e.key(), 10 if shift else 1, vertical=ctrl):
                 return True
         return False
 
@@ -110,9 +109,10 @@ class SelectMove:
         QtCore.QTimer.singleShot(0, lambda: self.click_at(x, y, ctrl))
 
     # ------------------------------------------------------------------ arrow keys
-    def nudge_selection(self, key, times: int = 1) -> bool:
-        """Move the selection one Snap step (times *times*) for an arrow key or Page Up / Down, in the Select tool
-        with nothing being dragged or drawn. True when it moved (or said why it could not)."""
+    def nudge_selection(self, key, times: int = 1, vertical: bool = False) -> bool:
+        """Move the selection one Snap step (times *times*) for an arrow key (*vertical*: Ctrl+Up / Down, straight up
+        or down), in the Select tool with nothing being dragged or drawn. True when it moved (or said why it could
+        not)."""
         if (self.click_mode != "select" or self._drag is not None or getattr(self, "is_presenting", False)
                 or getattr(self, "command_running", False) or self._draw_pts):
             return False
@@ -122,7 +122,7 @@ class SelectMove:
         step = (self._snap_step() or NUDGE_STEP) * max(1, int(times))
         cam = self.plotter.camera
         view = np.asarray(cam.focal_point, float) - np.asarray(cam.position, float)
-        dx, dy, dz = nudge_vector(key, view, step)
+        dx, dy, dz = nudge_vector(key, view, step, vertical)
         prj = self.project
         mark = (tuple(sorted(bids)), tuple(sorted(mids)))
         again = self._nudge_undo is not None and self._nudge_undo == (len(prj._undo), mark)
@@ -135,6 +135,6 @@ class SelectMove:
         self._after_model_change()
         self._set_selection(set(bids), set(mids))
         what = ("raised" if dz > 0 else "lowered") if dz else "moved"
-        self.statusBar().showMessage(f"Selection {what} {step:.2f} m · arrow keys move it, Shift 10 steps, Page Up / "
-                                     "Down raise or lower it (Ctrl+Z to undo)")
+        self.statusBar().showMessage(f"Selection {what} {step:.2f} m · arrow keys move it, Shift 10 steps, Ctrl+Up / "
+                                     "Ctrl+Down raise or lower it (Ctrl+Z to undo)")
         return True

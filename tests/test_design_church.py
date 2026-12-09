@@ -131,6 +131,36 @@ def test_the_cross_finial_has_two_crosses_crossing():
     assert _pieces(leaves) == 4
 
 
+def test_a_cross_clicked_on_a_pitched_roof_goes_on_the_ridge():
+    prj = Project()
+    g = prj.add_building(box(0, 0, 10, 20), 9.0, base_z=0.0)
+    ds.apply_roof(prj, "roof_gable", g.id, {"pitch": 50})
+    h = prj.add_building(box(20, 0, 30, 20), 9.0, base_z=0.0)
+    ds.apply_roof(prj, "roof_hip", h.id, {"pitch": 30})
+    flat = prj.add_building(box(40, 0, 44, 4), 16.0, base_z=0.0)
+    ridge = prj.building(g.id).top_z
+    a = math.radians(50)
+    n = np.array([-math.sin(a), 0.0, math.cos(a)])  # the slope facing -x
+
+    def hit(bid, pos, normal):
+        return {"bid": bid, "pos": np.array(pos, float), "normal": np.array(normal, float)}
+
+    on = dc.snap_to_ridge(prj, "cross_finial", hit(g.id, (2, 0.8, 9 + 2 * math.tan(a)), n))
+    assert np.allclose(on, (5.0, 0.0, ridge))  # near the gable end: on its apex
+    on = dc.snap_to_ridge(prj, "cross_budded", hit(g.id, (2, 9.0, 9 + 2 * math.tan(a)), n))
+    assert np.allclose(on, (5.0, 9.0, ridge))  # up the slope, onto the ridge
+    on = dc.snap_to_ridge(prj, "cross_budded", hit(g.id, (8, 19.0, 9 + 2 * math.tan(a)), n * (-1, 1, 1)))
+    assert np.allclose(on, (5.0, 20.0, ridge))  # the other slope, the other gable
+    b = math.radians(30)
+    on = dc.snap_to_ridge(prj, "cross_finial", hit(h.id, (22, 10, 9 + 2 * math.tan(b)), (-math.sin(b), 0, math.cos(b))))
+    assert on[0] == pytest.approx(25.0) and on[1] == pytest.approx(10.0) and on[2] == pytest.approx(
+        prj.building(h.id).top_z)
+    assert dc.snap_to_ridge(prj, "pinnacle_crocketed", hit(g.id, (2, 9.0, 12.0), n)) is None  # not a cross
+    assert dc.snap_to_ridge(prj, "cross_finial", hit(g.id, (5, 0, 12), (0, -1, 0))) is None  # a wall
+    assert dc.snap_to_ridge(prj, "cross_finial", hit(flat.id, (42, 2, 16), (0, 0, 1))) is None  # a flat top
+    assert dc.snap_to_ridge(prj, "cross_finial", {**hit(g.id, (2, 9, 12), n), "bid": None}) is None
+
+
 def test_the_crocketed_pinnacle_has_crockets_up_its_edges():
     parts = ds.build("pinnacle_crocketed", {"width": 1.0, "height": 3.2})
     by = {p.name.split("pinnacle ")[1]: p for p in parts}

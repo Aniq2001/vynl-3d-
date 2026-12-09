@@ -1,19 +1,20 @@
 """Help › Send feedback…: a user's report (a problem, an idea, praise or criticism) for the PostTerra team.
 
-Reports go to the owner's Google Form, whose answers land in a Google Sheet (docs/feedback-setup.md). The app holds
-no secret: the form's public "pre-filled link" is the only address, and *FORM_LINK* holds it once the form exists
-(a setting, SETTING_KEY, overrides it). Until then, or offline, a report waits in an outbox on this PC and goes out
-by itself later; Save to file… writes it as one readable page instead.
+Reports go to the PostTerra team's private feedback page: a Google Apps Script in the owner's Google account
+(server/feedback_dashboard, docs/feedback-setup.md) whose receiving address takes each report as JSON and whose
+dashboard only the team can open. The app holds no secret: the receiving address can only add reports, and
+*RECEIVER_URL* holds it once the owner has set it up (a setting, SETTING_KEY, overrides it). Until then, or offline,
+a report waits in an outbox on this PC and goes out by itself later; Save to file… writes it as one readable page.
 
-Nothing beyond the kind, the rating and the message leaves the PC unless the user ticks it (app version, graphics,
-Windows version, the last error) or types a contact e-mail; home-folder paths are shown as ~. The screenshot never
-goes to the form (Google Forms takes files only from signed-in people): it is only ever in a saved file.
+Nothing beyond the kind, the rating and the message leaves the PC unless the user ticks it (a picture of the window,
+app version, graphics, Windows version, the last error) or types a contact e-mail; home-folder paths are shown as ~.
 
 This module has no Qt: *Sender* posts through a fetcher with post(url, body, content_type, done(data, status,
-offline)), the app's ui.mappicker.NetworkFetcher."""
+offline), follow_redirects), the app's ui.mappicker.NetworkFetcher."""
 from __future__ import annotations
 
 import base64
+import binascii
 import datetime
 import html
 import json
@@ -22,18 +23,19 @@ import re
 import secrets
 import sys
 import time
-import urllib.parse
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import __version__
 
-FORM_LINK = ""  # the owner's pre-filled form link (docs/feedback-setup.md); empty: sending is not switched on yet
-SETTING_KEY = "feedback/form_link"  # a setting that overrides FORM_LINK (tests, or a new form before an update)
+RECEIVER_URL = ""  # the team's receiving address (docs/feedback-setup.md); empty: sending is not switched on yet
+SETTING_KEY = "feedback/receiver_url"  # a setting that overrides RECEIVER_URL (tests, or a new address early)
 
 KINDS = ("Problem", "Idea", "Praise", "Criticism")
 MAX_MESSAGE = 4000
 MAX_CONTACT = 120
+MAX_DETAILS = 8000  # characters of details sent (the receiving script takes no more)
+MAX_PICTURE = 1_500_000  # bytes of JPEG (the receiving script takes no more)
 MAX_ERROR = 3000  # characters of the last error's details (its end: where the trouble shows)
 KEEP_DAYS = 60  # a report that could not go out in this long is dropped
 KEEP_MAX = 20  # the outbox keeps the newest this many
@@ -42,16 +44,18 @@ PER_HOUR = 10  # sends from one PC in a rolling hour; more wait in the outbox
 SENT = "Sent — thank you! The PostTerra team reads every report."
 OFFLINE = "No internet just now: your report is kept on this PC and goes out by itself later."
 NOT_SET_UP = ("Sending isn't switched on in this copy yet: your report is kept on this PC and goes out once it is. "
-              "Save to file… lets you e-mail it now.")
+              "Save to file… keeps a copy now.")
 LIMIT = "You've sent a lot in the last hour: this one is kept and goes out a little later."
-REFUSED = "The feedback form did not take it (answer {status}). It is kept and tried again later."
+BUSY = "The PostTerra feedback page is busy just now: your report is kept and goes out by itself later."
+REFUSED_BY = "The PostTerra feedback page did not take it ({why}). It is kept and tried again later."
+ODD = ("The PostTerra feedback page did not answer as expected (answer {status}). Your report is kept and tried again "
+       "later.")
 NOT_KEPT = ("Your report could not be sent now, and it could not be kept on this PC either (the disk may be full). "
             "Save to file… keeps it.")
 
-_FIELDS = ("kind", "rating", "message", "contact", "details")
 _ID = re.compile(r"^[0-9a-f]{12}$")
 _EMAIL = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
-_FORM_PATH = re.compile(r"^/forms/(?:u/\d+/)?d/(e/)?([A-Za-z0-9_-]+)/viewform/?$")
+_RECEIVER = re.compile(r"^https://script\.google\.com/macros/s/[A-Za-z0-9_-]+/exec$")
 _HOME = re.compile(r"""[A-Za-z]:[\\/]+Users[\\/]+[^\\/\s"'<>|:*?]+""", re.IGNORECASE)
 
 
@@ -59,10 +63,23 @@ def _now_iso() -> str:
     return datetime.datetime.now().isoformat(timespec="seconds")
 
 
+def _picture(text) -> bytes:
+    """A picture read back from JSON: base64 of JPEG bytes, at most MAX_PICTURE; ValueError otherwise."""
+    if not isinstance(text, str):
+        raise ValueError("bad picture")
+    try:
+        data = base64.b64decode(text, validate=True)
+    except (binascii.Error, ValueError):
+        raise ValueError("bad picture") from None
+    if not data.startswith(b"\xff\xd8\xff") or len(data) > MAX_PICTURE:
+        raise ValueError("bad picture")
+    return data
+
+
 @dataclass
 class Report:
-    """One report. *rating* 0 = none given; *details* the ticked extras as text (details_text); *screenshot_png*
-    only ever goes into a saved file, never into the form or the outbox."""
+    """One report. *rating* 0 = none given; *details* the ticked extras as text (details_text); *picture_jpeg* the
+    window's picture when the user ticked it (sent with the report, and kept with it in the outbox)."""
     kind: str
     message: str
     rating: int = 0
@@ -70,11 +87,14 @@ class Report:
     details: str = ""
     id: str = field(default_factory=lambda: secrets.token_hex(6))
     created: str = field(default_factory=_now_iso)
-    screenshot_png: bytes = field(default=b"", repr=False)
+    picture_jpeg: bytes = field(default=b"", repr=False)
 
     def to_json(self) -> dict:
-        return {"kind": self.kind, "message": self.message, "rating": self.rating, "contact": self.contact,
-                "details": self.details, "id": self.id, "created": self.created}
+        d = {"kind": self.kind, "message": self.message, "rating": self.rating, "contact": self.contact,
+             "details": self.details, "id": self.id, "created": self.created}
+        if self.picture_jpeg:
+            d["picture"] = base64.b64encode(self.picture_jpeg).decode("ascii")
+        return d
 
     @classmethod
     def from_json(cls, d) -> "Report":
@@ -91,53 +111,33 @@ class Report:
             raise ValueError("bad contact or details")
         if not isinstance(rid, str) or not _ID.match(rid) or not isinstance(created, str) or len(created) > 40:
             raise ValueError("bad id or date")
+        picture = _picture(d["picture"]) if "picture" in d else b""  # reports kept by the form version have none
         return cls(kind=kind, message=message, rating=rating, contact=contact, details=details, id=rid,
-                   created=created)
+                   created=created, picture_jpeg=picture)
 
 
-@dataclass
-class FormConfig:
-    """Where reports are posted (the form's formResponse address) and each answer's entry.N name."""
-    action: str
-    fields: dict
+# ------------------------------------------------------------------ the receiving address and what goes to it
+def receiver_ok(url: str) -> bool:
+    """Is *url* an Apps Script receiving address (https://script.google.com/macros/s/<id>/exec)?"""
+    return bool(_RECEIVER.match(str(url or "").strip()))
 
 
-# ------------------------------------------------------------------ the owner's form link
-def parse_form_link(link: str) -> FormConfig:
-    """Read the form's pre-filled link (Kind=Problem, Rating=1, Message=MESSAGE, Contact=CONTACT, Details=DETAILS):
-    each entry.N is told by its answer. ValueError with a plain sentence when it isn't such a link."""
-    link = html.unescape(str(link or "").strip())
-    parts = urllib.parse.urlsplit(link)
-    m = _FORM_PATH.match(parts.path)
-    if parts.scheme != "https" or parts.netloc.lower() != "docs.google.com" or not m:
-        raise ValueError("This isn't a Google Forms link: it should start with https://docs.google.com/forms/.")
-    fields = {}
-    for key, value in urllib.parse.parse_qsl(parts.query, keep_blank_values=True):
-        if not re.fullmatch(r"entry\.\d+", key):
-            continue
-        v = value.strip()
-        if v.capitalize() in KINDS:
-            name = "kind"
-        elif v in ("1", "2", "3", "4", "5"):
-            name = "rating"
-        elif v.upper() in ("MESSAGE", "CONTACT", "DETAILS"):
-            name = v.lower()
-        else:
-            continue
-        fields.setdefault(name, key)
-    if "message" not in fields:
-        raise ValueError("This link has no MESSAGE answer: make the pre-filled link again with the word MESSAGE "
-                         "in the message box.")
-    action = f"https://docs.google.com/forms/d/{m.group(1) or ''}{m.group(2)}/formResponse"
-    return FormConfig(action=action, fields=fields)
+def report_body(report: Report) -> bytes:
+    """The report as the receiving script reads it (UTF-8 JSON); the picture only when there is one."""
+    d = {"v": 1, "id": report.id, "created": report.created, "kind": report.kind, "rating": report.rating,
+         "message": report.message, "contact": report.contact.strip(), "details": report.details[:MAX_DETAILS]}
+    if report.picture_jpeg:
+        d["picture"] = base64.b64encode(report.picture_jpeg).decode("ascii")
+    return json.dumps(d, ensure_ascii=False).encode("utf-8")
 
 
-def form_body(report: Report, cfg: FormConfig) -> bytes:
-    """The form's answers, urlencoded: only those filled in (never the screenshot)."""
-    values = {"kind": report.kind, "rating": str(report.rating) if report.rating else "",
-              "message": report.message, "contact": report.contact.strip(), "details": report.details}
-    pairs = [(cfg.fields[k], values[k]) for k in _FIELDS if k in cfg.fields and values[k]]
-    return urllib.parse.urlencode(pairs).encode("ascii")
+def read_answer(data) -> dict:
+    """The receiving script's JSON answer, or {} for anything else (a sign-in page, Google's error page…)."""
+    try:
+        answer = json.loads(bytes(data or b"").decode("utf-8"))
+    except (ValueError, UnicodeDecodeError, TypeError):
+        return {}
+    return answer if isinstance(answer, dict) else {}
 
 
 # ------------------------------------------------------------------ what goes in a report
@@ -257,9 +257,9 @@ def report_html(report: Report) -> str:
     e = html.escape
     rating = f"{'★' * report.rating}{'☆' * (5 - report.rating)} ({report.rating} of 5)" if report.rating else "none given"
     shot = ""
-    if report.screenshot_png:
-        data = base64.b64encode(report.screenshot_png).decode("ascii")
-        shot = f'<img alt="Screenshot of the SketchMapper window" src="data:image/png;base64,{data}">'
+    if report.picture_jpeg:
+        data = base64.b64encode(report.picture_jpeg).decode("ascii")
+        shot = f'<img alt="Picture of the SketchMapper window" src="data:image/jpeg;base64,{data}">'
     return _PAGE.format(kind=e(report.kind), created=e(report.created.replace("T", " ")), rid=e(report.id),
                         rating=e(rating), message=e(report.message), contact=e(report.contact.strip()) or "none given",
                         details=f"<pre>{e(report.details)}</pre>" if report.details else "none added", shot=shot)
@@ -327,13 +327,13 @@ class Outbox:
 
 # ------------------------------------------------------------------ sending
 class Sender:
-    """Posts reports to the form (*config* None: not set up). Every report is first written to the outbox, so one
-    that cannot go out now waits there; flush() sends what waits, oldest first."""
+    """Posts reports to the receiving address *url* (None: not set up). Every report is first written to the
+    outbox, so one that cannot go out now waits there; flush() sends what waits, oldest first."""
 
-    def __init__(self, fetcher, folder, config: FormConfig | None, now=time.time):
+    def __init__(self, fetcher, folder, url: str | None, now=time.time):
         self.fetcher = fetcher
         self.folder = Path(folder)
-        self.config = config
+        self.url = url
         self.now = now
         self.outbox = Outbox(self.folder, now=now)
         self._in_flight = set()
@@ -341,7 +341,7 @@ class Sender:
         self._waiters, self._tried, self._run_sent = [], set(), 0
 
     def ready(self) -> bool:
-        return self.config is not None
+        return bool(self.url)
 
     # the send limit
     def _sent_path(self) -> Path:
@@ -367,23 +367,30 @@ class Sender:
 
     # posting
     def _post(self, report: Report, answered) -> None:
-        """answered(state, sentence, status) with state "sent" or "queued". Redirects are not followed: a form
-        that sends the post on to a sign-in page answers 302, and the report is kept, not counted as sent."""
+        """answered(state, sentence, outcome): state "sent" or "queued"; outcome "sent", "offline", "busy",
+        "refused" (the script read it and said no) or "odd" (anything else). Google's answer comes behind a
+        redirect, which is followed; the report counts as sent only on the script's own {"ok": true, "id": …}, so a
+        sign-in page or an error page keeps it."""
         self._in_flight.add(report.id)
 
         def done(data, status, offline):
             self._in_flight.discard(report.id)
-            if status == 200:
+            answer = read_answer(data) if status == 200 else {}
+            if answer.get("ok") is True and answer.get("id") == report.id:
                 self.outbox.drop(report.id)
                 self._count_sent()
-                answered("sent", SENT, status)
+                answered("sent", SENT, "sent")
             elif offline or not status:
-                answered("queued", OFFLINE, status)
+                answered("queued", OFFLINE, "offline")
+            elif answer.get("ok") is False and answer.get("why") == "busy":
+                answered("queued", BUSY, "busy")
+            elif answer.get("ok") is False:
+                why = " ".join(str(answer.get("why") or "no reason given").split())[:80]
+                answered("queued", REFUSED_BY.format(why=why), "refused")
             else:
-                answered("queued", REFUSED.format(status=status), status)
+                answered("queued", ODD.format(status=status), "odd")
 
-        self.fetcher.post(self.config.action, form_body(report, self.config), "application/x-www-form-urlencoded",
-                          done, follow_redirects=False)
+        self.fetcher.post(self.url, report_body(report), "application/json", done, follow_redirects=True)
 
     def send(self, report: Report, done) -> None:
         """Send *report* now if it can go: done(state, sentence), state "sent", "queued" (offline or refused: it
@@ -401,19 +408,19 @@ class Sender:
             done("limit", LIMIT) if kept else done("not_kept", NOT_KEPT)
             return
 
-        def answered(state, sentence, _status):
+        def answered(state, sentence, _outcome):
             if state != "sent" and not kept:
                 state, sentence = "not_kept", NOT_KEPT
             done(state, sentence)
             if state == "sent":
-                self.flush()  # older reports that waited go too, now the form answers
+                self.flush()  # older reports that waited go too, now the receiving address answers
 
         self._post(report, answered)
 
     def flush(self, done=None) -> None:
-        """Send what waits, oldest first, one after another. done(sent_count). A report the form refuses (a 4xx
-        about that report) is kept and the next one tried; no internet, a redirect or a server trouble stops it (the
-        rest would fail the same way). A flush asked for while one runs joins it: each report is posted once."""
+        """Send what waits, oldest first, one after another. done(sent_count). A report the script refuses (it read
+        it and said no) is kept and the next one tried; no internet, "busy" or an odd answer stops it (the rest would
+        fail the same way). A flush asked for while one runs joins it: each report is posted once."""
         if done is not None:
             self._waiters.append(done)
         if self._flushing:
@@ -433,10 +440,10 @@ class Sender:
         self._tried.add(nxt.id)
         self._post(nxt, self._stepped)
 
-    def _stepped(self, state: str, _sentence: str, status: int) -> None:
-        if state == "sent":
+    def _stepped(self, _state: str, _sentence: str, outcome: str) -> None:
+        if outcome == "sent":
             self._run_sent += 1
-        elif not (400 <= status < 500 and status not in (408, 429)):
+        elif outcome != "refused":
             self._end_flush()
             return
         self._step()

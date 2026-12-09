@@ -66,6 +66,7 @@ class Param:
     step: float = 0.1
     unit: str = "m"
     decimals: int = 2
+    extra: bool = False  # set with the others, but left out of short size captions (a stair's rail size)
 
 
 @dataclass(frozen=True)
@@ -79,15 +80,22 @@ class Design:
     params: tuple = field(default_factory=tuple)
 
     def values(self, given=None) -> dict:
-        """The design's sizes: *given* ones (clamped to their range), defaults for the rest."""
+        """The design's sizes: *given* ones (clamped to their range), defaults for the rest; sizes that hang
+        together (a stair's climb, steps and riser; its overall width) made consistent (design_sizes.settle)."""
         out = {}
         for p in self.params:
             v = float((given or {}).get(p.key, p.default))
             out[p.key] = min(p.hi, max(p.lo, v))
+        if self.key in LINKED:
+            from .design_sizes import settle
+
+            out = settle(self, out, None, given=[k for k in (given or {}) if k in out])
         return out
 
 
 _P = Param
+_RAILS = (_P("rail_h", "Handrail height", 0.9, 0.0, 1.2, 0.05, extra=True),  # 0: no handrail
+          _P("rail", "Rail size", 0.05, 0.02, 0.12, 0.01, extra=True))
 DESIGNS = (
     Design("house_gable", "Buildings", "House", "site",
            "A brick house with a gable roof, a front door under a canopy and windows all round",
@@ -136,29 +144,60 @@ DESIGNS = (
             _P("height", "Wall height", 2.7, 2.5, 3.5))),
     Design("stairs_straight", "Stairs", "Straight stairs", "ground",
            "A straight flight with handrails: click the floor at its foot (it climbs away from you)",
-           (_P("width", "Width", 1.2, 0.6, 4.0), _P("height", "Climb", 3.0, 0.4, 8.0),
-            _P("going", "Tread", 0.28, 0.2, 0.4, 0.01), _P("riser", "Riser", 0.17, 0.12, 0.22, 0.01))),
+           (_P("width", "Step width", 1.2, 0.6, 4.0), _P("height", "Climb", 3.0, 0.4, 8.0),
+            _P("steps", "Steps", 18, 2, 60, 1, "", 0), _P("riser", "Riser (step height)", 0.17, 0.1, 0.25, 0.005, "m", 3),
+            _P("going", "Tread depth", 0.28, 0.2, 0.4, 0.01), *_RAILS)),
+    Design("stairs_open", "Stairs", "Open stairs", "ground",
+           "Timber treads on two steel stringers, open between the steps, with handrails: click the floor at its foot",
+           (_P("width", "Tread width", 0.9, 0.6, 2.0), _P("side", "Stringer thickness", 0.05, 0.02, 0.2, 0.01),
+            _P("overall", "Overall width", 1.0, 0.64, 2.4, extra=True), _P("height", "Climb", 3.0, 0.4, 8.0),
+            _P("steps", "Steps", 17, 2, 60, 1, "", 0), _P("riser", "Riser (step height)", 0.18, 0.1, 0.25, 0.005, "m", 3),
+            _P("going", "Tread depth", 0.25, 0.15, 0.4, 0.01),
+            _P("tread", "Tread thickness", 0.04, 0.02, 0.1, 0.005, "m", 3, extra=True),
+            _P("string_d", "Stringer depth", 0.25, 0.1, 0.5, 0.01, extra=True), *_RAILS)),
     Design("stairs_l", "Stairs", "L-shaped stairs", "ground",
            "Two flights with a landing between them, turning right",
-           (_P("width", "Width", 1.1, 0.6, 3.0), _P("height", "Climb", 3.0, 0.8, 8.0),
-            _P("going", "Tread", 0.28, 0.2, 0.4, 0.01))),
+           (_P("width", "Step width", 1.1, 0.6, 3.0), _P("height", "Climb", 3.0, 0.8, 8.0),
+            _P("steps", "Steps", 18, 4, 60, 1, "", 0),
+            _P("riser", "Riser (step height)", 0.17, 0.1, 0.25, 0.005, "m", 3, extra=True),
+            _P("going", "Tread depth", 0.28, 0.2, 0.4, 0.01), *_RAILS)),
     Design("stairs_spiral", "Stairs", "Spiral stairs", "ground",
-           "Treads round a centre post, one full turn, with a handrail",
-           (_P("radius", "Radius", 1.0, 0.6, 2.5), _P("height", "Climb", 3.0, 1.0, 8.0),
-            _P("steps", "Steps", 16, 8, 40, 1, "", 0))),
+           "Treads round a centre post with a handrail: one full turn, or the Turn you set",
+           (_P("radius", "Radius", 1.0, 0.6, 2.5), _P("width", "Step width", 0.91, 0.4, 2.46, extra=True),
+            _P("overall", "Overall width", 2.0, 1.2, 5.0, extra=True),
+            _P("post", "Centre post", 0.18, 0.08, 0.4, 0.01, extra=True), _P("height", "Climb", 3.0, 1.0, 8.0),
+            _P("steps", "Steps", 16, 8, 40, 1, "", 0),
+            _P("riser", "Riser (step height)", 0.19, 0.12, 0.25, 0.005, "m", 3, extra=True),
+            _P("turn", "Turn", 360, 90, 720, 15, "°", 0),
+            _P("going", "Tread depth (walk line)", 0.21, 0.01, 2.2, 0.01, "m", 3, extra=True),
+            _P("tread", "Tread thickness", 0.06, 0.03, 0.15, 0.01, extra=True), *_RAILS)),
     Design("stairs_u", "Stairs", "U-shaped stairs", "ground",
            "Two flights side by side with a landing at the back: it comes back to where it started",
            (_P("width", "Flight width", 1.1, 0.6, 3.0), _P("height", "Climb", 3.0, 0.8, 8.0),
-            _P("going", "Tread", 0.28, 0.2, 0.4, 0.01))),
+            _P("steps", "Steps", 18, 4, 60, 1, "", 0),
+            _P("riser", "Riser (step height)", 0.17, 0.1, 0.25, 0.005, "m", 3, extra=True),
+            _P("going", "Tread depth", 0.28, 0.2, 0.4, 0.01), *_RAILS)),
     Design("stairs_entrance", "Stairs", "Entrance steps", "ground",
            "Wide steps up to a landing, between low side walls (a porch, a hall's entrance)",
-           (_P("width", "Width", 3.0, 1.0, 12.0), _P("steps", "Steps", 4, 1, 12, 1, "", 0),
-            _P("going", "Tread", 0.35, 0.25, 0.5, 0.01), _P("riser", "Riser", 0.15, 0.1, 0.2, 0.01),
-            _P("landing", "Landing", 1.5, 0.5, 5.0))),
+           (_P("width", "Step width", 3.0, 1.0, 12.0), _P("side", "Side walls", 0.3, 0.0, 0.6, 0.05, extra=True),
+            _P("overall", "Overall width", 3.6, 1.0, 13.2, extra=True),
+            _P("height", "Climb", 0.6, 0.1, 2.4, 0.05, extra=True), _P("steps", "Steps", 4, 1, 12, 1, "", 0),
+            _P("riser", "Riser (step height)", 0.15, 0.1, 0.2, 0.005, "m", 3),
+            _P("going", "Tread depth", 0.35, 0.25, 0.5, 0.01), _P("landing", "Landing", 1.5, 0.5, 5.0))),
+    Design("ladder", "Stairs", "Ladder", "ground",
+           "Rungs between two stiles, leaning on a wall or upright (Slope 90°): click the floor at its foot (it "
+           "leans away from you)",
+           (_P("width", "Rung width", 0.45, 0.3, 1.0), _P("side", "Stile size", 0.06, 0.03, 0.15, 0.01),
+            _P("overall", "Overall width", 0.57, 0.36, 1.3, extra=True), _P("height", "Climb", 3.0, 0.6, 12.0),
+            _P("steps", "Rungs", 10, 2, 48, 1, "", 0), _P("riser", "Rung spacing", 0.3, 0.2, 0.4, 0.01, "m", 3),
+            _P("going", "Rung depth", 0.035, 0.02, 0.2, 0.005, "m", 3, extra=True),
+            _P("tread", "Rung thickness", 0.035, 0.02, 0.08, 0.005, "m", 3, extra=True),
+            _P("angle", "Slope", 75, 60, 90, 1, "°", 0),
+            _P("rail_h", "Stiles above the top", 0.9, 0.0, 1.2, 0.05, extra=True))),
     Design("ramp", "Stairs", "Ramp", "ground",
            "A wheelchair ramp with handrails and a landing at the top",
            (_P("width", "Width", 1.5, 0.9, 4.0), _P("height", "Climb", 0.6, 0.1, 1.5, 0.05),
-            _P("slope", "Slope 1 in", 12, 8, 20, 1, "", 0))),
+            _P("slope", "Slope 1 in", 12, 8, 20, 1, "", 0), *_RAILS)),
     Design("escalator", "Escalators", "Escalator", "ground",
            "Steps between glass balustrades with black handrails, landings at both ends",
            (_P("width", "Step width", 1.0, 0.6, 1.4), _P("height", "Climb", 4.0, 2.0, 10.0),
@@ -324,6 +363,9 @@ DESIGNS = (
             _P("stand", "Stand", 1.5, 0.0, 6.0))),
 )
 BY_KEY = {d.key: d for d in DESIGNS}
+# designs with sizes that hang together (design_sizes.settle): the climb is steps × riser, the overall width the
+# step width plus a stringer (side wall, stile) each side, a spiral's tread follows its turn
+LINKED = frozenset(d.key for d in DESIGNS if {"height", "steps", "riser"} <= {p.key for p in d.params})
 
 
 def design(key: str) -> Design:
@@ -482,30 +524,74 @@ def _band(points_yz, thick):
 
 
 # =========================================================================== stairs and escalators
+def _steps_of(v) -> tuple:
+    """(steps, riser) of stairs' sizes: whole steps sharing the climb (design_sizes.settle keeps them so)."""
+    n = max(1, int(round(v["steps"])))
+    return n, v["height"] / n
+
+
 def _stairs_straight(m: _Mesh, v):
-    w, h, g, r0 = v["width"], v["height"], v["going"], v["riser"]
-    n = max(2, round(h / r0))
-    r = h / n
+    w, g = v["width"], v["going"]
+    n, r = _steps_of(v)
     for i in range(n):
-        m.add(CONCRETE, *block(-w / 2, i * g, 0.0, w / 2, (i + 1) * g if i < n - 1 else n * g, (i + 1) * r))
-    _rails(m, w, n, g, r)
+        m.add(CONCRETE, *block(-w / 2, i * g, 0.0, w / 2, (i + 1) * g, (i + 1) * r))
+    _rails(m, w, n, g, r, v["rail_h"], v["rail"])
 
 
-def _rails(m: _Mesh, w, n, g, r, x_turn=None):
-    """Posts and a sloped handrail on both sides of a straight flight of *n* steps."""
+def _rails(m: _Mesh, w, n, g, r, height=0.9, size=0.05, x_side=None):
+    """Posts and a sloped handrail *height* over the treads on both sides of a straight flight of *n* steps (none
+    when *height* is 0); *size*: the handrail's depth (posts 0.8 of it); *x_side*: how far out they stand (on the
+    treads near their ends when None)."""
+    if height <= 0:
+        return
+    pp, half = size * 0.4, (size + 0.01) / 2
     for side in (-1, 1):
-        x = side * (w / 2 - 0.05)
+        x = side * (w / 2 - max(0.05, half + 0.005) if x_side is None else x_side)
         for i in list(range(0, n, 3)) + [n - 1]:
             y = i * g + g / 2
-            m.add(RAIL, *block(x - 0.02, y - 0.02, (i + 1) * r, x + 0.02, y + 0.02, (i + 1) * r + 0.9))
-        line = [(g / 2 - 0.05, r + 0.9), ((n - 1) * g + g / 2 + 0.05, n * r + 0.9)]
-        m.add(RAIL, *side_profile(_band(line, 0.05), x - 0.03, x + 0.03))
+            m.add(RAIL, *block(x - pp, y - pp, (i + 1) * r, x + pp, y + pp, (i + 1) * r + height))
+        line = [(g / 2 - 0.05, r + height), ((n - 1) * g + g / 2 + 0.05, n * r + height)]
+        m.add(RAIL, *side_profile(_band(line, size), x - half, x + half))
+
+
+def _stairs_open(m: _Mesh, v):
+    """Timber treads (open between them) on two steel stringers outside the treads' ends."""
+    w, s, g, t, depth = v["width"], v["side"], v["going"], v["tread"], v["string_d"]
+    n, r = _steps_of(v)
+    h, k = n * r, 0.05  # the stringers rise k over the treads' nosings
+    for i in range(n):
+        z = (i + 1) * r
+        m.add(WOOD, *block(-w / 2, i * g, z - t, w / 2, (i + 1) * g, z), "treads")
+    slope = r / g
+    drop = depth * math.hypot(1.0, slope)  # the stringer's depth, measured straight down
+    top_line = [(-10.0, r + k - 10.0 * slope), (n * g + 10.0, r + k + (n * g + 10.0) * slope)]
+    strip = Polygon(top_line + [(y, z - drop) for y, z in reversed(top_line)])
+    side = strip.intersection(box(0.0, 0.0, n * g, h + k))
+    if not side.is_empty and side.geom_type == "Polygon":
+        for sx in (-1, 1):
+            m.add(STEEL, *side_profile(side, *sorted((sx * w / 2, sx * (w / 2 + s)))), "stringers")
+    _rails(m, w, n, g, r, v["rail_h"], v["rail"], x_side=w / 2 + s / 2)
+
+
+def _ladder(m: _Mesh, v):
+    """Two stiles leaning back at the slope, rungs across them every rung spacing; the top rung is at the climb."""
+    w, s, h, gd, t, ext = v["width"], v["side"], v["height"], v["going"], v["tread"], v["rail_h"]
+    n, r = _steps_of(v)
+    lean = 0.0 if v["angle"] >= 89.99 else 1.0 / math.tan(math.radians(v["angle"]))  # metres back for each up
+    depth = max(s, gd + 0.01)  # the stiles hold the rungs
+    top = h + ext
+    for sx in (-1, 1):
+        x = sx * (w / 2 + s / 2)
+        m.add(ALU, *_beam((x, 0.0, 0.0), (x, top * lean, top), s, thick=depth), "stiles")
+    for i in range(n):
+        z = (i + 1) * r
+        y = z * lean
+        m.add(ALU, *block(-w / 2 - s / 2, y - gd / 2, z - t, w / 2 + s / 2, y + gd / 2, z), "rungs")
 
 
 def _stairs_l(m: _Mesh, v):
-    w, h, g = v["width"], v["height"], v["going"]
-    n = max(4, round(h / 0.17))
-    r = h / n
+    w, g, rh, rs = v["width"], v["going"], v["rail_h"], v["rail"]
+    n, r = _steps_of(v)
     n1 = n // 2
     for i in range(n1):  # first flight, away from you
         m.add(CONCRETE, *block(-w / 2, i * g, 0.0, w / 2, (i + 1) * g, (i + 1) * r))
@@ -514,44 +600,46 @@ def _stairs_l(m: _Mesh, v):
     for k in range(n - n1):  # second flight, to the right
         i = n1 + k
         m.add(CONCRETE, *block(w / 2 + k * g, y0, 0.0, w / 2 + (k + 1) * g, y0 + w, (i + 1) * r))
+    if rh <= 0:
+        return
     # a handrail on posts along the outer side of each flight
+    pp, half = rs * 0.4, (rs + 0.01) / 2
     x = -w / 2 + 0.05
     for i in list(range(0, n1, 3)) + [n1 - 1]:
         y = i * g + g / 2
-        m.add(RAIL, *block(x - 0.02, y - 0.02, (i + 1) * r, x + 0.02, y + 0.02, (i + 1) * r + 0.9))
-    m.add(RAIL, *side_profile(_band([(g / 2 - 0.05, r + 0.9), ((n1 - 0.5) * g + 0.05, n1 * r + 0.9)], 0.05),
-                              x - 0.03, x + 0.03))
+        m.add(RAIL, *block(x - pp, y - pp, (i + 1) * r, x + pp, y + pp, (i + 1) * r + rh))
+    m.add(RAIL, *side_profile(_band([(g / 2 - 0.05, r + rh), ((n1 - 0.5) * g + 0.05, n1 * r + rh)], rs),
+                              x - half, x + half))
     y = y0 + w - 0.05
     for k in list(range(0, n - n1, 3)) + [n - n1 - 1]:
         xk = w / 2 + k * g + g / 2
-        m.add(RAIL, *block(xk - 0.02, y - 0.02, (n1 + k + 1) * r, xk + 0.02, y + 0.02, (n1 + k + 1) * r + 0.9))
-    m.add(RAIL, *extrude(_band([(w / 2 + g / 2 - 0.05, (n1 + 1) * r + 0.9),
-                                (w / 2 + (n - n1 - 0.5) * g + 0.05, n * r + 0.9)], 0.05), X, Z, -(y + 0.03), -(y - 0.03)))
+        m.add(RAIL, *block(xk - pp, y - pp, (n1 + k + 1) * r, xk + pp, y + pp, (n1 + k + 1) * r + rh))
+    m.add(RAIL, *extrude(_band([(w / 2 + g / 2 - 0.05, (n1 + 1) * r + rh),
+                                (w / 2 + (n - n1 - 0.5) * g + 0.05, n * r + rh)], rs), X, Z, -(y + half), -(y - half)))
 
 
 def _stairs_spiral(m: _Mesh, v):
-    R, h, n = v["radius"], v["height"], int(round(v["steps"]))
-    r = h / n
-    turn = 2 * math.pi / n
-    m.add(RAIL, *frustum(0.09, 0.09, 0.0, h + 1.0, 16))  # the centre post
+    R, h, t, rh, rs = v["radius"], v["height"], v["tread"], v["rail_h"], v["rail"]
+    n, r = _steps_of(v)
+    turn = math.radians(v["turn"]) / n
+    pr = v["post"] / 2
+    m.add(RAIL, *frustum(pr, pr, 0.0, h + max(rh, 0.0) + 0.1, 16))  # the centre post
     for i in range(n):
         a0 = -math.pi / 2 + i * turn
         a = np.linspace(a0, a0 + turn * 1.08, 6)
-        wedge = Polygon([(0.0, 0.0)] + [(R * math.cos(t), R * math.sin(t)) for t in a])
+        wedge = Polygon([(0.0, 0.0)] + [(R * math.cos(u), R * math.sin(u)) for u in a])
         top = (i + 1) * r
-        m.add(STEEL if i % 2 else CONCRETE, *prism(wedge, top - 0.06, top))
-        # a baluster at the outer end of each tread
-        t = a0 + turn / 2
-        cx, cy = (R - 0.06) * math.cos(t), (R - 0.06) * math.sin(t)
-        m.add(RAIL, *block(cx - 0.015, cy - 0.015, top, cx + 0.015, cy + 0.015, top + 0.9))
+        m.add(STEEL if i % 2 else CONCRETE, *prism(wedge, top - t, top))
+        if rh > 0:  # a baluster at the outer end of each tread
+            u = a0 + turn / 2
+            cx, cy, pp = (R - 0.06) * math.cos(u), (R - 0.06) * math.sin(u), rs * 0.3
+            m.add(RAIL, *block(cx - pp, cy - pp, top, cx + pp, cy + pp, top + rh))
     # the handrail: short straight pieces along the helix
-    for i in range(n):
+    for i in range(n - 1 if rh > 0 else 0):
         t0, t1 = -math.pi / 2 + (i + 0.5) * turn, -math.pi / 2 + (i + 1.5) * turn
-        if i == n - 1:
-            break
-        p0 = np.array([(R - 0.06) * math.cos(t0), (R - 0.06) * math.sin(t0), (i + 1) * r + 0.9])
-        p1 = np.array([(R - 0.06) * math.cos(t1), (R - 0.06) * math.sin(t1), (i + 2) * r + 0.9])
-        m.add(RAIL, *_beam(p0, p1, 0.05))
+        p0 = np.array([(R - 0.06) * math.cos(t0), (R - 0.06) * math.sin(t0), (i + 1) * r + rh])
+        p1 = np.array([(R - 0.06) * math.cos(t1), (R - 0.06) * math.sin(t1), (i + 2) * r + rh])
+        m.add(RAIL, *_beam(p0, p1, rs))
 
 
 def _beam(p0, p1, size, thick=None):
@@ -822,20 +910,23 @@ def _window_shop(m: _Mesh, v):
 
 
 # =========================================================================== more stairs, lifts, pillars
-def _rail(m: _Mesh, p0, p1, height=0.9, colour=RAIL):
-    """A handrail *height* over the line p0 -> p1 (points on the treads), on posts about 1.2 m apart."""
+def _rail(m: _Mesh, p0, p1, height=0.9, colour=RAIL, size=0.05):
+    """A handrail *height* over the line p0 -> p1 (points on the treads), on posts about 1.2 m apart (none when
+    *height* is 0); *size*: the handrail's thickness (posts 0.8 of it)."""
+    if height <= 0:
+        return
     p0, p1 = np.asarray(p0, float), np.asarray(p1, float)
     k = max(1, int(math.ceil(np.linalg.norm(p1 - p0) / 1.2)))
+    pp = size * 0.4
     for i in range(k + 1):
         q = p0 + (p1 - p0) * i / k
-        m.add(colour, *block(q[0] - 0.02, q[1] - 0.02, q[2], q[0] + 0.02, q[1] + 0.02, q[2] + height))
-    m.add(colour, *_beam(p0 + (0, 0, height), p1 + (0, 0, height), 0.05))
+        m.add(colour, *block(q[0] - pp, q[1] - pp, q[2], q[0] + pp, q[1] + pp, q[2] + height))
+    m.add(colour, *_beam(p0 + (0, 0, height), p1 + (0, 0, height), size))
 
 
 def _stairs_u(m: _Mesh, v):
-    w, h, g = v["width"], v["height"], v["going"]
-    n = max(4, round(h / 0.17))
-    r = h / n
+    w, g, rh, rs = v["width"], v["going"], v["rail_h"], v["rail"]
+    n, r = _steps_of(v)
     n1 = n // 2
     gap = 0.1
     xl0, xl1, xr0, xr1 = -w - gap / 2, -gap / 2, gap / 2, w + gap / 2
@@ -845,20 +936,21 @@ def _stairs_u(m: _Mesh, v):
     m.add(CONCRETE, *block(xl0, y0, 0.0, xr1, y0 + w, n1 * r))  # the landing across both flights
     for k in range(n - n1):  # the second flight (right) comes back towards you
         m.add(CONCRETE, *block(xr0, y0 - (k + 1) * g, 0.0, xr1, y0 - k * g, (n1 + k + 1) * r))
-    _rail(m, (xl0 + 0.05, g / 2, r), (xl0 + 0.05, y0 - g / 2, n1 * r))
-    _rail(m, (xl0 + 0.05, y0 + w - 0.05, n1 * r), (xr1 - 0.05, y0 + w - 0.05, n1 * r))
-    _rail(m, (xr1 - 0.05, y0 - g / 2, (n1 + 1) * r), (xr1 - 0.05, y0 - (n - n1 - 0.5) * g, n * r))
+    _rail(m, (xl0 + 0.05, g / 2, r), (xl0 + 0.05, y0 - g / 2, n1 * r), rh, size=rs)
+    _rail(m, (xl0 + 0.05, y0 + w - 0.05, n1 * r), (xr1 - 0.05, y0 + w - 0.05, n1 * r), rh, size=rs)
+    _rail(m, (xr1 - 0.05, y0 - g / 2, (n1 + 1) * r), (xr1 - 0.05, y0 - (n - n1 - 0.5) * g, n * r), rh, size=rs)
 
 
 def _stairs_entrance(m: _Mesh, v):
-    w, n, g, r, land = v["width"], int(round(v["steps"])), v["going"], v["riser"], v["landing"]
+    w, g, land, sw = v["width"], v["going"], v["landing"], v["side"]
+    n, r = _steps_of(v)
     for i in range(n):
         m.add(STONE, *block(-w / 2, i * g, 0.0, w / 2, (i + 1) * g, (i + 1) * r))
     m.add(STONE, *block(-w / 2, n * g, 0.0, w / 2, n * g + land, n * r))  # the landing
     top, end = n * r + 0.25, n * g + land
     cheek = Polygon([(0.0, 0.0), (end, 0.0), (end, top), (n * g, top), (0.0, r + 0.25)])
-    for sx in (-1, 1):  # low side walls
-        m.add(CONCRETE, *side_profile(cheek, *sorted((sx * w / 2, sx * (w / 2 + 0.3)))))
+    for sx in (-1, 1) if sw > 0 else ():  # low side walls
+        m.add(CONCRETE, *side_profile(cheek, *sorted((sx * w / 2, sx * (w / 2 + sw)))))
 
 
 def _ramp(m: _Mesh, v):
@@ -868,8 +960,8 @@ def _ramp(m: _Mesh, v):
                                   -w / 2, w / 2))
     for sx in (-1, 1):
         x = sx * (w / 2 - 0.05)
-        _rail(m, (x, 0.3, 0.02 + 0.3 * h / run), (x, run, h))
-        _rail(m, (x, run, h), (x, run + land - 0.05, h))
+        _rail(m, (x, 0.3, 0.02 + 0.3 * h / run), (x, run, h), v["rail_h"], size=v["rail"])
+        _rail(m, (x, run, h), (x, run + land - 0.05, h), v["rail_h"], size=v["rail"])
 
 
 def _travelator(m: _Mesh, v):
@@ -1343,6 +1435,7 @@ def _water_tank(m: _Mesh, v):
 
 BUILDERS = {
     "stairs_straight": _stairs_straight, "stairs_l": _stairs_l, "stairs_spiral": _stairs_spiral,
+    "stairs_open": _stairs_open, "ladder": _ladder,
     "escalator": _escalator, "escalator_pair": _escalator_pair,
     "pillar_round": _pillar_round, "pillar_square": _pillar_square, "pillar_classical": _pillar_classical,
     "colonnade": _colonnade,
@@ -1467,7 +1560,7 @@ def _add_component(prj, d: Design, values, parts, axes, undo: bool = True, after
     model = ModelObject(id=prj._next_model_id(), name=d.name, parts=parts, matrix=np.asarray(axes, float).copy(),
                         layer=prj.current_layer, source=SOURCE + d.key)
     prj.models.append(model)
-    size = " × ".join(f"{values[p.key]:g}{p.unit}" for p in d.params if p.unit == "m")
+    size = " × ".join(f"{values[p.key]:g}{p.unit}" for p in d.params if p.unit == "m" and not p.extra)
     attributes = {"type": KIND, "design": d.key, "size": size, "values": values_text(values),
                   "look": _look(textured)}
     if variant is not None:

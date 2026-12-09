@@ -378,6 +378,9 @@ class FeedbackDialog(QtWidgets.QDialog):
     def _answered(self, state: str, sentence: str) -> None:
         try:
             self._say(sentence)
+            self.state_label.setProperty("heading", True)  # the answer stands out, not small print
+            self.state_label.style().unpolish(self.state_label)
+            self.state_label.style().polish(self.state_label)
             self.send_btn.hide()
             self.cancel_btn.setText("Close")
             self.cancel_btn.setDefault(True)
@@ -434,18 +437,26 @@ def _grab(win) -> QtGui.QPixmap | None:
         return None
 
 
+def graphics_text(describe: str, gpu: str) -> str:
+    """The graphics mode and the card, naming the card once (Automatic's reason often names it already)."""
+    if not gpu:
+        return describe
+    card, _, opengl = gpu.partition(" (OpenGL ")
+    if card and card in describe:
+        return f"{describe} · OpenGL {opengl.rstrip(')')}" if opengl else describe
+    return f"{describe} · {gpu}"
+
+
 def gather_facts() -> dict:
     """What the extras would add: the app version, graphics, Windows version and the last error."""
-    graphics_text = ""
+    graphics_line = ""
     try:
         from . import graphics
 
-        g = graphics.describe(graphics.current())
-        gpu = graphics.facts().gpu()
-        graphics_text = f"{g} · {gpu}" if gpu else g
+        graphics_line = graphics_text(graphics.describe(graphics.current()), graphics.facts().gpu())
     except Exception:
         pass
-    return {"version": fb.app_version(), "graphics": graphics_text, "windows": fb.windows_version(),
+    return {"version": fb.app_version(), "graphics": graphics_line, "windows": fb.windows_version(),
             "error": fb.last_error(feedback_folder())}
 
 

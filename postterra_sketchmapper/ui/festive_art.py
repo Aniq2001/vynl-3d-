@@ -188,9 +188,12 @@ def _hornbill(p, t, rim: bool = False):
     yellow bill under an upturned orange-red casque; *rim* (a dark backdrop): a thin pale outline round it all."""
     flap = math.sin(2 * math.pi * 1.4 * t)
     black = "#1c1716"
+    p.translate(22.0, 11.0)  # a little in from the box all round: the box clips, so the wing tips and the rim
+    p.scale(0.95, 0.95)  # must never reach it (they would be cut flat)
+    p.translate(-22.0, -11.0)
     tail = QtGui.QPolygonF([P(14.5, 8.6), P(1.0, 7.4), P(0.6, 14.6), P(14.5, 13.4)])
     far = QtGui.QPainterPath(P(19.0, 9.6))  # the far wing, a shade lighter
-    far.quadTo(P(23.0, 9.0 - 9.0 * flap), P(27.5, 9.4 - 10.5 * flap))
+    far.quadTo(P(23.0, 9.0 - 7.2 * flap), P(27.5, 9.4 - 8.4 * flap))
     far.quadTo(P(27.0, 9.8), P(25.0, 10.2))
     far.closeSubpath()
     body = _ellipse(22.0, 11.0, 9.0, 4.4)
@@ -209,7 +212,7 @@ def _hornbill(p, t, rim: bool = False):
     casque.quadTo(P(39.8, 6.4), P(38.6, 8.4))
     casque.closeSubpath()
     near = QtGui.QPainterPath(P(18.0, 10.4))  # the near wing over the body
-    near.quadTo(P(22.0, 10.8 - 11.0 * flap), P(28.5, 10.0 - 12.5 * flap))
+    near.quadTo(P(22.0, 10.8 - 7.9 * flap), P(28.5, 10.0 - 9.0 * flap))
     near.quadTo(P(27.5, 11.4), P(24.5, 12.0))
     near.closeSubpath()
     if rim:  # stroked under the fills: the half outside the bird shows, about 1.1 units wide
@@ -234,7 +237,7 @@ def _hornbill(p, t, rim: bool = False):
     _fill(p, casque, _shade(35, 4.2, 41.5, 8.4, "#e8501f", 110, 116))
     _fill(p, _ellipse(33.6, 8.4, 0.75, 0.75), "#d9332f")
     _fill(p, near, _shade(18, 0, 28.5, 22, black, 112, 104))
-    _line(p, P(19.5, 11.6), P(25.5 + 2.0 * flap, 11.2 - 9.0 * flap), "#5a504c", 0.5)  # a feather line on the wing
+    _line(p, P(19.5, 11.6), P(25.5 + 2.0 * flap, 11.2 - 6.5 * flap), "#5a504c", 0.5)  # a feather line on the wing
 
 
 _TASSEL_BEADS = ("#1d1a1c", "#c0392b", "#e9c46a", "#f1e6c8")

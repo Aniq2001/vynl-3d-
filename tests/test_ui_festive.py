@@ -505,3 +505,27 @@ def test_ghosts_show_on_dark_and_light(qapp):
 def test_the_clock_serves_ghosts():
     from dataclasses import replace
     assert "ghosts" in festive.FALLING and festive.wants_motion(replace(ap.preset("light"), ghosts=True))
+
+
+def test_the_status_row_keeps_its_height_through_theme_changes(qapp, monkeypatch):
+    """The props never make the status row creep taller: changing festive themes over and over gives the row (and so
+    the 3D view) the same height every time the props show, and the height it always had when they don't."""
+    monkeypatch.setattr(festive, "reacts", lambda: False)
+    win = _fake_window(qapp)
+    try:
+        win.statusBar().showMessage("Ready")
+        theme.set_active(ap.preset("light")); festive.retheme(win)
+        qapp.processEvents()
+        heights = {False: (win.statusBar().height(), win.plotter.interactor.height())}
+        for pid in ("christmas", "cny", "christmas", "halloween", "autumn", "raya", "gawai", "sakura", "light", "cny",
+                    "christmas", "ocean"):
+            theme.set_active(ap.preset(pid)); festive.retheme(win)
+            for _ in range(3):
+                qapp.processEvents()
+            props = win._festive_props
+            now = (win.statusBar().height(), win.plotter.interactor.height())
+            assert heights.setdefault(props.isVisible(), now) == now, pid
+            if props.isVisible():
+                assert props.height() < now[0] and all(r.height() == props.height() for _k, r in props.prop_rects())
+    finally:
+        theme.set_active(ap.preset("light")); festive.retheme(win); win.close()

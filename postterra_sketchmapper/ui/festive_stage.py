@@ -33,8 +33,8 @@ BAT_EVERY_S = 20.0
 INTO_TOP = 14  # hanging items start this far above the top bar's bottom (with the rows showing)
 BOTTOM_GAP = 2  # ... and end at least this far above the band's bottom
 CLEAR = 3  # pixels kept clear around every control
-PROP_HEIGHT = 22  # the props' height in a thin status row ...
-PROP_MAX = 30  # ... and at most, in a taller one (fit_to)
+PROP_HEIGHT = 22  # the room the (hidden) props keep in the status row, as they always did ...
+PROP_TALL = 28  # ... and their height while a festive theme shows them: fixed, so the row never creeps taller
 PROP_GAP = 4
 PROP_MARGIN = 4  # room at both ends of the props for their wobble
 SWING_DEG, SWING_S, SWING_PERIOD = 12.0, 2.4, 1.1  # a poked item swings this far, settling over SWING_S
@@ -586,17 +586,6 @@ class GroundProps(QtWidgets.QWidget):
         self.setFixedHeight(PROP_HEIGHT)
         self.hide()
 
-    def fit_to(self, row: int) -> None:
-        """Stand as tall as a status row *row* pixels high allows (a little clear of its edges), between
-        :data:`PROP_HEIGHT` and :data:`PROP_MAX`."""
-        h = max(PROP_HEIGHT, min(PROP_MAX, int(row) - 4))
-        if h != self._h:
-            self._h = h
-            self.setFixedHeight(h)
-            self.setFixedWidth(max(1, self._width()))
-            self.updateGeometry()
-            self.update()
-
     def set_decor(self, decor: str) -> None:
         """Show the props of *decor* (hidden when it has none)."""
         kinds = GROUND.get(decor, ())
@@ -604,6 +593,8 @@ class GroundProps(QtWidgets.QWidget):
             self._pokes.clear()
             self._bursts.clear()
         self._kinds = kinds
+        self._h = PROP_TALL if kinds else PROP_HEIGHT  # a status bar counts its hidden widgets' heights too
+        self.setFixedHeight(self._h)
         self.setFixedWidth(max(1, self._width()))
         self.updateGeometry()
         self.setVisible(bool(self._kinds))

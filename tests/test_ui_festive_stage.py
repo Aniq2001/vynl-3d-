@@ -179,7 +179,7 @@ def test_ground_props(qapp):
     g = fs.GroundProps()
     for decor in ("cny", "raya", "gawai", "halloween", "christmas"):
         g.set_decor(decor)
-        assert not g.isHidden() and g.sizeHint().width() > 20 and g.sizeHint().height() == 22
+        assert not g.isHidden() and g.sizeHint().width() > 20 and g.sizeHint().height() == fs.PROP_TALL
     g.set_decor("")
     assert g.isHidden()
 
@@ -292,10 +292,9 @@ def test_props_take_clicks(qapp, reacting, monkeypatch):
 
 def test_props_fill_the_row(qapp):
     g = fs.GroundProps()
-    g.set_decor("christmas")
-    small = g.sizeHint()
-    g.fit_to(34)  # a status row 34 px high: the props stand taller, a little clear of its edges
-    assert g.height() == 30 and g.sizeHint().height() == 30 and g.sizeHint().width() > small.width()
-    assert all(r.height() == 30 for _k, r in g.prop_rects())
-    g.fit_to(20)  # a thin row: never smaller than before
-    assert g.height() == fs.PROP_HEIGHT
+    g.set_decor("christmas")  # shown: taller than they used to be, and wider to match
+    assert g.height() == fs.PROP_TALL == 28 and g.sizeHint().height() == 28
+    assert all(r.height() == 28 for _k, r in g.prop_rects())
+    assert g.sizeHint().width() > sum(fs.art.SIZES[k][0] for k in fs.GROUND["christmas"])
+    g.set_decor("")  # hidden: they keep the room they always kept, so everyday themes have the row they had
+    assert g.height() == fs.PROP_HEIGHT == 22

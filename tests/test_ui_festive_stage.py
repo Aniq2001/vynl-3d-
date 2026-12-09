@@ -358,3 +358,49 @@ def test_the_sape_rings_when_it_wobbles(qapp, reacting):
     assert g.pluck_at(i, 5.0) == 0.0
     g.celebrate(5.0)
     assert g.pluck_at(i, 5.2) > 0.5 and g.pluck_at(i, 5.0 + fs.SWING_S + 0.1) == 0.0
+
+
+class _StillClock:
+    """The festive clock held at 2 s: inside the flyers' own 20 s round."""
+    def time(self):
+        return 2.0
+
+    def pointer(self):
+        return None
+
+    def sync(self):
+        pass
+
+
+def test_nothing_moves_on_low_graphics(qapp, monkeypatch):
+    """Graphics Low (or Balanced) with animations on: the band and the props draw as with animations off, never a
+    hornbill or a dragon caught mid-flight."""
+    from postterra_sketchmapper.ui import festive, motion
+    host, top, rows, view, stage = _window(qapp, 1300, "gawai")
+    g = fs.GroundProps()
+    g.set_decor("gawai")
+    g.resize(g.sizeHint())
+    monkeypatch.setattr(fs, "_clock", lambda: _StillClock())
+    assert stage.flyers(2.0)  # the hornbill would be out
+    monkeypatch.setattr(festive, "reacts", lambda: False)
+    was = motion.enabled()
+    try:
+        motion.set_enabled(True, remember=False)
+        low = stage.grab().toImage(), g.grab().toImage()
+        motion.set_enabled(False, remember=False)
+        off = stage.grab().toImage(), g.grab().toImage()
+    finally:
+        motion.set_enabled(was, remember=False)
+    assert low[0] == off[0] and low[1] == off[1]
+
+
+def test_more_clicks_never_send_the_hornbill_back(qapp, reacting):
+    host, top, rows, view, stage = _window(qapp, 1300, "gawai")
+    stage.click_at(_centre(stage), 10.0)
+    first = stage.flyers(10.5)[0][1].x()
+    stage.click_at(_centre(stage, 1), 11.0)  # while it is still flying
+    stage.celebrate(11.2)
+    assert stage.flyers(11.5)[0][1].x() > first  # it flies on
+    assert stage.flyers(10.0 + fs.BAT_PASS_S + 0.1) == []
+    stage.click_at(_centre(stage), 17.0)  # gone: a click sends it again
+    assert stage.flyers(17.5)

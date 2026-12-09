@@ -56,6 +56,29 @@ class PointCloud:
     source: str = ""
     epsg: int | None = None  # the coordinate system the file says it is in (LAS/LAZ), if it says
 
+    def xy_bounds(self) -> tuple:
+        """(x min, y min, x max, y max) of the points. Worked out once for each points array: a scan's points are
+        never changed in place (a new array replaces them), and the map under the design asks after every edit
+        (on 5 million points each ask took a fifth of a second)."""
+        return self._summary()[0]
+
+    def xy_middle(self) -> np.ndarray:
+        """The mean (x, y) of the points, worked out once as :meth:`xy_bounds`."""
+        return self._summary()[1].copy()
+
+    def _summary(self) -> tuple:
+        kept = self.__dict__.get("_kept_summary")
+        if kept is None or kept[0] is not self.points:
+            p = self.points
+            if len(p):
+                bounds = (float(p[:, 0].min()), float(p[:, 1].min()), float(p[:, 0].max()), float(p[:, 1].max()))
+                middle = np.asarray(p[:, :2].mean(axis=0), float)  # as ground_z always worked it out, to the bit
+            else:
+                bounds, middle = (0.0, 0.0, 0.0, 0.0), np.zeros(2)
+            kept = (p, bounds, middle)
+            self.__dict__["_kept_summary"] = kept
+        return kept[1], kept[2]
+
 
 @dataclass
 class MeshPart:

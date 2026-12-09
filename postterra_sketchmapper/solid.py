@@ -643,12 +643,43 @@ class Solid:
                 if down is None:  # steep faces over it count too: the upper sides of a round window recess
                     down = self._overhangs(normals, base, LEAN_NZ)
                 out[f] = not self._under_cover(f, down)
-        for zone in self.zones or ():  # faces a Cut made look like the face it was cut from (wallcut.py)
-            for f, face in enumerate(self.faces):
-                pts = self.vertices[face[0]]
-                if zone.near(pts) and zone.holds(self.centroid(f)):
-                    out[f] = zone.kind == "roof"
+        if self.zones:  # faces a Cut made look like the face it was cut from (wallcut.py)
+            self._zone_looks(out)
         return out
+
+    def _zone_looks(self, out) -> None:
+        """roof_faces: each face lying in a cut zone takes the look of the face that was cut (later cuts win). The
+        boxes round the faces are tested for all faces at once; a face's inside point is worked out once."""
+        loops = [face[0] for face in self.faces]
+        if not loops:
+            return
+        pts = self.vertices[np.concatenate(loops)]
+        starts = np.cumsum([0] + [len(lp) for lp in loops[:-1]])
+        lo, hi = np.minimum.reduceat(pts, starts), np.maximum.reduceat(pts, starts)
+        inside: dict = {}
+        for zone in self.zones:
+            bmin, bmax = zone._shape[6:8]
+            for f in np.flatnonzero(np.all(hi >= bmin, axis=1) & np.all(lo <= bmax, axis=1)):
+                c = inside.get(f)
+                if c is None:
+                    c = inside[f] = self._inside_point(int(f))
+                if zone.holds(c):
+                    out[f] = zone.kind == "roof"
+
+    def _inside_point(self, f: int) -> np.ndarray:
+        """A point inside face *f*: the middle of its corners for a triangle or a convex four-sided face without
+        holes (a cut's sides), else centroid's (slower) point."""
+        face = self.faces[f]
+        if len(face) == 1 and len(face[0]) <= 4:
+            p = self.vertices[face[0]]
+            if len(p) == 3:
+                return p.mean(0)
+            if len(p) == 4:
+                e = np.roll(p, -1, axis=0) - p
+                turn = np.cross(e, np.roll(e, -1, axis=0)) @ self.normal(f)
+                if np.all(turn > 1e-12) or np.all(turn < -1e-12):
+                    return p.mean(0)
+        return self.centroid(f)
 
     def _plane_feet(self, normals) -> np.ndarray:
         """The lowest point of each face together with the neighbours in its own plane (joined edge to edge): a

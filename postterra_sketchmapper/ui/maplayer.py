@@ -177,8 +177,13 @@ class MapLayer:
             lo.append(np.asarray(sb[0], float)[:2])
             hi.append(np.asarray(sb[1], float)[:2])
         data = getattr(prj, "data", None)
+        if getattr(prj, "is_point_cloud", False) and hasattr(data, "xy_bounds") and len(data.points):
+            x0, y0, x1, y1 = data.xy_bounds()  # kept by the cloud: this runs a second after every edit
+            lo.append(np.array([x0, y0]))
+            hi.append(np.array([x1, y1]))
+            data = None
         try:
-            pts = data.points if getattr(prj, "is_point_cloud", False) else (
+            pts = None if data is None else data.points if getattr(prj, "is_point_cloud", False) else (
                 data.combined()[0] if getattr(prj, "is_mesh", False) else None)
         except Exception:
             pts = None

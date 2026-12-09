@@ -345,6 +345,10 @@ for d in ds.DESIGNS:
     if dp._draw_design(d.key, dp.ICON, 2.0).save(str(path), "PNG"):
         n += 1
 print(n, "of", len(ds.DESIGNS), "design pictures drawn ahead into", path.parent.name)
+from postterra_sketchmapper import khubaib as kb
+looks = [o for o in ("",) + kb.OUTFITS if kb.outfit_or_everyday(o) == o]
+cut = sum(kb.save_cutout(kb.cut_files(o)[0], *kb.cut_now(o)) for o in looks)
+print(cut, "of", len(looks), "Khubaib cut-outs made ahead")
 """
 
 

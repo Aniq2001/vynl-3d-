@@ -35,6 +35,16 @@ def _pairs(loop):
     return zip(loop, loop[1:] + loop[:1])
 
 
+def _on_segment(q, a, b, tol: float = 1e-7) -> bool:
+    """Whether point *q* lies on segment a-b, strictly between its ends."""
+    ab, aq = np.asarray(b, float) - a, np.asarray(q, float) - a
+    L = float(np.linalg.norm(ab))
+    if L < tol:
+        return False
+    t = float(aq @ ab) / L  # distance along the segment
+    return tol < t < L - tol and float(np.linalg.norm(aq - (t / L) * ab)) < tol
+
+
 def _newell(points: np.ndarray) -> np.ndarray:
     """Normal of a (possibly slightly bent) loop; its length is twice the area."""
     p = np.asarray(points, float)

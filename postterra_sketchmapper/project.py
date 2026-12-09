@@ -904,6 +904,18 @@ class Project(GroupOps):
         """Draw a shape (3D points on the face under *point*): it becomes a face of its own, ready to Push/Pull."""
         return self._face_edit(bid, lambda s: s.draw_on_face(self._face(s, point, normal), points))
 
+    def cut_shape(self, bid: int, point, normal, outline3d, depth: float, through: bool = False):
+        """Cut a shape (3D points on the face under *point*: a square, circle, curve or free drawing) into the
+        building: pushed in (*depth* < 0, stopping 2 cm short of the far side), pulled out (> 0), right through a
+        wall (*through*) or only drawn (0). One undo step; the cut's faces keep the look of the face it was cut from."""
+        from . import wallcut
+
+        def fn(s):
+            f = self._face(s, point, normal)
+            return wallcut.cut(s, wallcut.plan_cut(s, f, outline3d), depth, through)
+
+        return self._face_edit(bid, fn)
+
     def split_face(self, bid: int, point, normal, a, b, *more):
         """Split the face under *point* with a line from *a* to *b* (both on its edges), or with a bent line a, b,
         more... from one edge to another."""

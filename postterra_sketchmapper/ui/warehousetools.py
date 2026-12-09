@@ -20,6 +20,7 @@ import time
 from pathlib import Path
 
 import numpy as np
+import shiboken6
 from PySide6 import QtCore, QtGui, QtWidgets
 from PySide6.QtCore import Qt
 
@@ -211,6 +212,7 @@ class WarehouseTools:
         self._wh_page = 0  # pictures of a newer page of tiles are made first
         self._wh_pool = None  # background threads (made when first needed)
         self._wh_bridge = None
+        self._wh_stopped = False  # after _wh_stop_work (quitting): no new background work
         self._wh_jobs: dict = {}  # job number -> done(result, error)
         self._wh_numbers = itertools.count(1)
         self._wh_wanted: list = []  # [(item, tool then)] waiting to go on the cursor; the newest read well wins
@@ -222,12 +224,18 @@ class WarehouseTools:
     def _wh_run(self, fn, done, priority: int = 0):
         """fn() on a background thread; done(result, error) back on the window's thread."""
         self._wh_state()
+        if self._wh_stopped:  # a timer or a picture callback after the stop: the window is going away
+            return None
         if self._wh_pool is None:
-            self._wh_pool = QtCore.QThreadPool(self)
+            # The threads belong to the application, not to this window. PySide holds Python's lock while it deletes
+            # a window; a pool deleted with it waits for its running job, and that job needs the lock: deleting the
+            # window then waited for ever (it froze full test runs, 12-09).
+            app = QtCore.QCoreApplication.instance()
+            self._wh_pool = QtCore.QThreadPool(app)
             self._wh_pool.setMaxThreadCount(THREADS)
-            self._wh_bridge = _Bridge(self)
+            self._wh_bridge = _Bridge(self._wh_pool)  # outlives the window: a job finishing late never emits on a gone object
             self._wh_bridge.done.connect(self._wh_job_done)
-            app = QtWidgets.QApplication.instance()
+            self.destroyed.connect(self._wh_pool.clear)  # pictures still queued for a closed window aren't made
             if app is not None:  # quitting doesn't wait for pictures still to be drawn
                 app.aboutToQuit.connect(self._wh_stop_work)
         number = next(self._wh_numbers)
@@ -236,7 +244,10 @@ class WarehouseTools:
         return number
 
     def _wh_stop_work(self):
-        """Drop the background work not started yet and wait for the rest (closing: nothing is left running)."""
+        """Drop the background work not started yet and wait for the rest (closing: nothing is left running).
+        Final: no new work starts afterwards."""
+        if hasattr(self, "_wh_pics"):
+            self._wh_stopped = True
         pool = getattr(self, "_wh_pool", None)
         if pool is not None:
             pool.clear()
@@ -246,6 +257,8 @@ class WarehouseTools:
             self._wh_waiting.clear()
 
     def _wh_job_done(self, number, result, error):
+        if not shiboken6.isValid(self):  # the window was deleted while the job ran
+            return
         done = self._wh_jobs.pop(number, None)
         if done is not None:
             done(result, error)

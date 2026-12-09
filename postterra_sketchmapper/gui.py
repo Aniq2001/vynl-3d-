@@ -2625,6 +2625,12 @@ class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, 
         return polys
 
     def render_outlines(self):
+        # the outlines, the selection's highlight and its dimensions go in first, then the view is drawn once (each
+        # line and label drew a frame of its own)
+        with one_redraw(self):
+            self._render_outlines_now()
+
+    def _render_outlines_now(self):
         for a in (self.outline_actor, self.highlight_actor):
             if a is not None:
                 self.plotter.remove_actor(a, render=False)
@@ -4364,13 +4370,16 @@ class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, 
         gid = self._group_target("building", bid) if self.project.groups else None
         if gid is not None:  # a building in a group: the whole group
             return self.select_group(gid, toggle)
-        for i in range(self.bld_list.count()):
-            item = self.bld_list.item(i)
-            if item.data(Qt.UserRole) == bid:
-                if not toggle:
-                    self.bld_list.clearSelection()
-                item.setSelected(not item.isSelected() if toggle else True)
-                self.bld_list.scrollToItem(item)
+        with one_redraw(self):
+            for i in range(self.bld_list.count()):
+                item = self.bld_list.item(i)
+                if item.data(Qt.UserRole) == bid:
+                    if toggle:
+                        item.setSelected(not item.isSelected())
+                    else:  # in one change: clearing first, then selecting, redrew everything twice
+                        self.bld_list.selectionModel().select(self.bld_list.model().index(i, 0),
+                                                              QtCore.QItemSelectionModel.ClearAndSelect)
+                    self.bld_list.scrollToItem(item)
         n = len(self._selected_building_ids())
         self.statusBar().showMessage(f"{n} building(s) selected · Ctrl+click to add or remove")
 

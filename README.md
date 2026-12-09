@@ -584,8 +584,9 @@ cancels, and every placement is one undo step.
 **File > 3D Warehouse…** (also **View > 3D Warehouse…**, the **3D Warehouse** panel in the tray and **Get models
 (3D Warehouse)…** in the Components panel) opens a window to search ready-made models and put one in your design.
 
-* **Search** with pictures: type *chair*, *tree*, *lamp*, *car*… Every word must match the name, tags or category.
-  On the left pick where models come from:
+* **Search** with pictures: type *chair*, *tree*, *lamp*, *car*… The tiles change as you type (a moment after the
+  last key; Enter searches at once), and scrolling to the end of the tiles shows the next ones. Every word must match
+  the name, tags or category. On the left pick where models come from:
   * **Free models (Poly Haven)**: about 500 free CC0 models from [polyhaven.com](https://polyhaven.com)
     (furniture, plants, props, lights…) with real textures. A model downloads once when you place it (1k
     textures, checked against Poly Haven's checksums) and then works without the internet. Credit:
@@ -596,8 +597,9 @@ cancels, and every placement is one undo step.
   * **Model library**: model files you put in the Model library folder (**Open folder** in the panel).
   * **Designs**: the app's own ready buildings, doors, windows, stairs and outdoor things.
 * **Place**: double-click a tile or pick **Place in model**. The model follows the mouse as a box with its name;
-  click the ground, a floor or a roof to stand it there, Ctrl+click to place more, Esc to stop. Each model is a **component** (the Components panel shows it with its source, web page and licence), and
-  each placing is **one undo step**. The details on the right show the size, triangles, author, licence and
+  click the ground, a floor or a roof to stand it there, Ctrl+click to place more, Esc to stop. Each model is a
+  **component** (the Components panel shows it with its source, web page and licence), and each placing is **one
+  undo step**. The details on the right show the size, triangles, author, licence and
   **Web page**; **Remove from this PC** deletes a downloaded copy.
 * **SketchUp 3D Warehouse ↗** (last place on the left): Trimble's 3D Warehouse has millions of SketchUp models but
   no way in for other apps, and its downloads need your own Trimble ID. Type a search and pick **Search in my
@@ -608,6 +610,14 @@ cancels, and every placement is one undo step.
   straight in.
 * Everything is kept in the app's data folder (`warehouse`): the Poly Haven list (fetched again once a day, or
   with **Refresh**), pictures, downloaded models, My warehouse and Downloaded files.
+* **Speed**: the window never waits for slow work. Pictures are read, scaled to the tile and (for designs) drawn on
+  two background threads, the newest search first, and put on the tiles together; a model file is read in the
+  background too (the pointer shows it is busy, and you can keep working; if you take another tool meanwhile, the
+  model is kept ready instead of jumping onto the cursor). The 3D file reader is loaded in the background two
+  seconds after the warehouse opens, so the first model placed doesn't wait for it. Measured in the real window
+  (12-09): picking the first model went from a 12 s freeze to pauses under 0.15 s, opening from 0.65 s to 0.13 s
+  (0.01 s the next time), a search from 0.13 s to 0.02 s, and drawing the Designs pictures from pauses of up to
+  1.8 s to about 0.2 s at worst.
 
 ## Preset community (share designs, models, materials and themes)
 

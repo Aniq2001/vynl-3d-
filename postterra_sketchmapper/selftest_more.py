@@ -1368,6 +1368,101 @@ def check_festive_themes_dress_the_window(win, files):
         _settle()
 
 
+def check_festive_decorations_take_clicks_safely(win, files):
+    """The festive decorations can be played with, safely: a click on a hanging lantern sets it swinging with a burst
+    of sparks and goes no further; a click on a button beside it still reaches the button; the pointer coming onto a
+    lantern sets it swinging; a click on the Christmas props runs the lights' chase and a flurry; with animations off
+    nothing reacts."""
+    from .ui import appearance as ap
+    from .ui import festive, motion
+    from .ui import theme as th
+
+    app = QtWidgets.QApplication.instance()
+    c = festive.clock()
+    patched = app.applicationState() != Qt.ApplicationActive  # a hidden desktop never puts the app in front
+    if patched:
+        c._active = lambda: True
+    start, was_motion, real_cursor = th.active(), motion.enabled(), festive._cursor_pos
+    if win.is_presenting:
+        win.leave_present()
+
+    def click(at_global: QtCore.QPoint) -> QtWidgets.QWidget:
+        """A left click where Qt would deliver it: to the widget under that point."""
+        under = app.widgetAt(at_global)
+        assert under is not None and under.window() is win, f"not the window under {at_global}"
+        QTest.mouseClick(under, Qt.LeftButton, Qt.NoModifier, under.mapFromGlobal(at_global))
+        _settle(60)
+        return under
+
+    try:
+        motion.set_enabled(True, remember=False)
+        win.apply_ui_theme(ap.preset("cny"))
+        _settle(500)
+        stage = win._festive_stage
+        assert stage.isVisible() and len(stage.items()) >= 2, f"lanterns to click: {stage.items()}"
+        stage._bursts.clear()
+        r0 = stage.items()[0][1]
+        under = click(stage.mapToGlobal(r0.center()))
+        assert [b[0] for b in stage.bursts()] == ["sparks"], f"a click on a lantern ({under}): {stage.bursts()}"
+        assert stage.swing_at(0, c.time()) != 0.0, "the clicked lantern did not swing"
+
+        bars = (win.top_bar, win.view_bar_widget, win.view_bar)
+        buttons = [b for bar in bars for b in bar.findChildren(QtWidgets.QAbstractButton)
+                   if b.isVisible() and b.isEnabled() and b.width() > 4 and app.widgetAt(b.mapToGlobal(b.rect().center())) is b]
+        near = min(buttons, key=lambda b: (b.mapTo(stage, b.rect().center()) - r0.center()).manhattanLength())
+        stage._bursts.clear()
+        QTest.mousePress(near, Qt.LeftButton, Qt.NoModifier, near.rect().center())
+        down = near.isDown()
+        QTest.mouseRelease(near, Qt.LeftButton, Qt.NoModifier, QtCore.QPoint(-50, -50))  # let go off it: no action
+        _settle(60)
+        assert down and stage.bursts() == [], f"the button beside a lantern ({near.text()!r}) did not take the press"
+
+        # empty bar space just beside the lantern: the press goes on to the bar, the stage keeps nothing
+        free = stage._free()
+        spots = [QtCore.QPoint(x, r0.center().y()) for x in range(0, stage.width(), 5)]
+        spots = [q for q in spots if free.contains(q) and stage._at(q) is None
+                 and app.widgetAt(stage.mapToGlobal(q)) in stage._watched]
+        assert spots, "no empty bar space beside the lanterns to click"
+        q = min(spots, key=lambda q: abs(q.x() - r0.center().x()))
+        under = click(stage.mapToGlobal(q))
+        press = QtGui.QMouseEvent(QtCore.QEvent.MouseButtonPress, QtCore.QPointF(under.mapFromGlobal(stage.mapToGlobal(q))),
+                                  QtCore.QPointF(stage.mapToGlobal(q)), Qt.LeftButton, Qt.LeftButton, Qt.NoModifier)
+        assert stage.bursts() == [] and not stage.eventFilter(under, press), \
+            f"a click on the bar beside a lantern ({under}) was kept: {stage.bursts()}"
+
+        r1 = stage.items()[1][1]
+        festive._cursor_pos = lambda: stage.mapToGlobal(r1.center())  # the pointer comes onto the second lantern
+        stage.hover(None, c.time())
+        c._tick()
+        assert stage.swing_at(1, c.time() + 0.15) != 0.0, "the pointer over a lantern did not set it swinging"
+        festive._cursor_pos = real_cursor
+
+        win.apply_ui_theme(ap.preset("christmas"))
+        _settle(400)
+        props = win._festive_props
+        assert props.isVisible() and props.height() <= win.statusBar().height(), "the props in the status row"
+        click(props.mapToGlobal(props.prop_rects()[0][1].center().toPoint()))
+        lights = [w for w in win.top_bar.findChildren(festive.LightsStrip) if not w.isHidden()]
+        assert lights and lights[0].chasing(c.time() + 0.2), "a click on the tree did not run the lights' chase"
+        assert festive.flurry_k(c.time() + 0.4) > 0.0, "a click on the tree brought no flurry"
+
+        motion.set_enabled(False, remember=False)  # animations off: nothing reacts, clicks fall through
+        win.apply_ui_theme(ap.preset("cny"))
+        _settle(300)
+        stage._bursts.clear()
+        stage._pokes.clear()
+        click(stage.mapToGlobal(stage.items()[0][1].center()))
+        assert stage.bursts() == [] and stage.swing_at(0, c.time()) == 0.0, "a lantern reacted with animations off"
+    finally:
+        festive._cursor_pos = real_cursor
+        motion.set_enabled(was_motion, remember=False)
+        win.apply_ui_theme(start)
+        if patched:
+            del c._active
+        c.sync()
+        _settle()
+
+
 def check_festive_themes_follow_the_calendar(win, files):
     """The festive themes follow the calendar: in December the window wears Christmas (stage, Khubaib's outfit) without
     keeping it as the person's theme; a theme picked by hand stays that month; the theme picker's "Follow the
@@ -3909,6 +4004,7 @@ CHECKS = (
     check_khubaib_wears_the_theme,
     check_festive_themes_dress_the_window,
     check_festive_themes_follow_the_calendar,
+    check_festive_decorations_take_clicks_safely,
     check_the_camera_and_keys_work_like_sketchup,
     check_designs_from_the_panel,
     check_the_paint_bucket_takes_the_map_photo,

@@ -11,6 +11,7 @@ wall stickers and exports keep working.
 from __future__ import annotations
 
 import functools
+import itertools
 import math
 from dataclasses import dataclass
 
@@ -25,6 +26,11 @@ PERPENDICULAR = 1e-3  # |n1 · n2| below this: the faces are at right angles
 ROOF_NZ = 0.3  # a face looking up more than this (about 72° or flatter) is roof
 LEAN_NZ = 0.02  # a steeper face leaning back more than this (about 89°) is roof too when it starts above
 #                the ground and nothing hangs over it: a spire, a steep mansard (see Solid.roof_faces)
+FACES_KEPT = 50_000  # faces whose triangles are kept for the next shapes (Solid._triangulate); then they start again
+_FACE_TRIANGLES: dict = {}  # (ring lengths, the corners' coordinates) -> that face cut into triangles
+_NO_TRIANGLES = (np.zeros((0, 3), np.int64), np.zeros((0, 3)))
+for _a in _NO_TRIANGLES:
+    _a.flags.writeable = False
 
 
 class FaceError(ValueError):
@@ -66,6 +72,23 @@ def _newell(points: np.ndarray) -> np.ndarray:
     return np.array([np.sum((p[:, 1] - q[:, 1]) * (p[:, 2] + q[:, 2])),
                      np.sum((p[:, 2] - q[:, 2]) * (p[:, 0] + q[:, 0])),
                      np.sum((p[:, 0] - q[:, 0]) * (p[:, 1] + q[:, 1]))])
+
+
+def _newells(vertices: np.ndarray, loops) -> np.ndarray:
+    """:func:`_newell` of every loop (vertex indices) at once: (loops, 3)."""
+    lens = np.fromiter(map(len, loops), np.int64, len(loops))
+    if not len(lens) or lens.min() < 1:
+        return np.array([_newell(vertices[loop]) if len(loop) else np.zeros(3) for loop in loops]).reshape(-1, 3)
+    idx = np.fromiter(itertools.chain.from_iterable(loops), np.int64, int(lens.sum()))
+    starts = np.cumsum(lens) - lens
+    nxt = np.arange(1, len(idx) + 1)
+    nxt[starts + lens - 1] = starts  # each loop's last point goes round to its first
+    p = vertices[idx]
+    q = p[nxt]
+    terms = np.column_stack([(p[:, 1] - q[:, 1]) * (p[:, 2] + q[:, 2]),
+                             (p[:, 2] - q[:, 2]) * (p[:, 0] + q[:, 0]),
+                             (p[:, 0] - q[:, 0]) * (p[:, 1] + q[:, 1])])
+    return np.add.reduceat(terms, starts, axis=0)
 
 
 def face_axes(normal) -> tuple:
@@ -358,7 +381,7 @@ class Solid:
         end is one wall, not one piece each side of the ridge. With *only* (face indices), only those faces are
         joined, to each other."""
         nf = len(self.faces)
-        normals = [self.normal(f) for f in range(nf)]
+        normals = self.normals()  # read-only, worked out once for this shape
         offsets = [float(normals[f] @ self.vertices[self.faces[f][0][0]]) for f in range(nf)]
         cos = math.cos(math.radians(angle_deg))
         parent = list(range(nf))
@@ -442,21 +465,15 @@ class Solid:
         return self.vertices[self.faces[f][i]]
 
     def normal(self, f: int) -> np.ndarray:
-        if self._memo is not None and "normals" in self._memo:
-            return self._memo["normals"][f].copy()
-        n = _newell(self.loop_points(f))
-        length = np.linalg.norm(n)
-        return n / length if length > 0 else np.array([0.0, 0.0, 1.0])
+        return self.normals()[f].copy()  # every face's at once: asking for one face's is mostly the first of many
 
     def normals(self) -> np.ndarray:
-        """Every face's outward normal, (faces, 3), worked out once (read-only: copy it to change it)."""
+        """Every face's outward normal, (faces, 3), worked out once and all at once (read-only: copy it to change
+        it). A face with no area looks up."""
         def make():
-            out = np.zeros((len(self.faces), 3))
-            for f in range(len(self.faces)):
-                n = _newell(self.loop_points(f))
-                length = np.linalg.norm(n)
-                out[f] = n / length if length > 0 else (0.0, 0.0, 1.0)
-            return out
+            n = _newells(self.vertices, [face[0] for face in self.faces])
+            length = np.linalg.norm(n, axis=1, keepdims=True)
+            return np.where(length > 0, n / np.where(length > 0, length, 1.0), (0.0, 0.0, 1.0))
         return self.kept("normals", make)
 
     def area(self, f: int) -> float:
@@ -540,7 +557,7 @@ class Solid:
     def feature_edges(self, angle_deg: float = 1.0) -> list:
         """Edges between faces that are not flat with each other (the lines SketchUp draws): [(a, b)]."""
         cos = np.cos(np.radians(angle_deg))
-        normals = [self.normal(f) for f in range(len(self.faces))]
+        normals = self.normals()  # read-only, worked out once for this shape
         out = []
         for (a, b), fs in self._edge_faces().items():
             if len(fs) != 2 or float(np.dot(normals[fs[0]], normals[fs[1]])) < cos:
@@ -569,44 +586,69 @@ class Solid:
         return tuple(a.copy() for a in self.kept("triangles", self._triangulate))
 
     def _triangulate(self) -> tuple:
-        from .outlines import triangulate_polygon
-
         self.normals()  # every face's direction at once (polygon2d reads them; roof_faces wants them later)
         V = [self.vertices]
         extra = len(self.vertices)
         F, owner = [], []
         for f, face in enumerate(self.faces):
-            poly, o, u, v = self.polygon2d(f)
-            if not poly.is_valid:
-                poly = _polygons(poly.buffer(0))
-                poly = max(poly, key=lambda p: p.area) if poly else None
-            if poly is None or poly.area < 1e-9:
-                continue
             ids = [i for loop in face for i in loop]
-            pts = self.vertices[ids]
-            xy = np.column_stack([(pts - o) @ u, (pts - o) @ v])
-            # corners found by their rounded place: rounded in numpy, all at once
-            lookup = dict(zip(map(tuple, np.round(xy, 6).tolist()), ids))
-            tris = np.asarray(triangulate_polygon(poly), float).reshape(-1, 3, 2)
-            for t, keys in zip(tris.tolist(), np.round(tris, 6).tolist()):
-                row = []
-                for (x, y), key in zip(t, keys):
-                    i = lookup.get(tuple(key))
-                    if i is None:
-                        k = int(np.argmin(np.hypot(xy[:, 0] - x, xy[:, 1] - y)))
-                        if np.hypot(xy[k, 0] - x, xy[k, 1] - y) < 1e-4:
-                            i = ids[k]
-                        else:
-                            V.append((o + x * u + y * v)[None])
-                            i = extra
-                            extra += 1
-                    row.append(i)
-                F.append(row)
-                owner.append(f)
+            # a face is cut the same way wherever its corners are the same: an edit's new shape takes the triangles
+            # of every face it did not change (most of a big building's, after a window) from the shape before
+            key = (tuple(len(loop) for loop in face), self.vertices[ids].tobytes())
+            got = _FACE_TRIANGLES.get(key)
+            if got is None:
+                got = self._face_triangles(f, ids)
+                if len(_FACE_TRIANGLES) >= FACES_KEPT:
+                    _FACE_TRIANGLES.clear()
+                _FACE_TRIANGLES[key] = got
+            corners, added = got
+            if not len(corners):
+                continue
+            rows = np.asarray(ids, np.int64)[np.maximum(corners, 0)]
+            if len(added):  # points the cutting added inside the face: new vertices after the others
+                new = corners < 0
+                rows[new] = extra - 1 - corners[new]
+                V.append(added)
+                extra += len(added)
+            F.append(rows)
+            owner.append(np.full(len(rows), f, np.int64))
         verts = np.vstack(V)
         if not F:
             return verts, np.zeros((0, 3), np.int64), np.zeros(0, np.int64)
-        return verts, np.asarray(F, np.int64), np.asarray(owner, np.int64)
+        return verts, np.concatenate(F), np.concatenate(owner)
+
+    def _face_triangles(self, f: int, ids: list) -> tuple:
+        """Face *f* cut into triangles: ((n, 3) corners, each a place in *ids* (the face's corners, ring after ring)
+        or -1 - j for the j-th point added; (j, 3) the points added). Read-only: kept for every shape with this face."""
+        from .outlines import triangulate_polygon
+
+        poly, o, u, v = self.polygon2d(f)
+        if not poly.is_valid:
+            poly = _polygons(poly.buffer(0))
+            poly = max(poly, key=lambda p: p.area) if poly else None
+        if poly is None or poly.area < 1e-9:
+            return _NO_TRIANGLES
+        pts = self.vertices[ids]
+        xy = np.column_stack([(pts - o) @ u, (pts - o) @ v])
+        # corners found by their rounded place: rounded in numpy, all at once
+        lookup = dict(zip(map(tuple, np.round(xy, 6).tolist()), range(len(ids))))
+        tris = np.asarray(triangulate_polygon(poly), float).reshape(-1, 3, 2)
+        corners, added = [], []
+        for t, keys in zip(tris.tolist(), np.round(tris, 6).tolist()):
+            row = []
+            for (x, y), key in zip(t, keys):
+                k = lookup.get(tuple(key))
+                if k is None:
+                    k = int(np.argmin(np.hypot(xy[:, 0] - x, xy[:, 1] - y)))
+                    if not np.hypot(xy[k, 0] - x, xy[k, 1] - y) < 1e-4:
+                        added.append(o + x * u + y * v)
+                        k = -len(added)
+                row.append(k)
+            corners.append(row)
+        out = (np.asarray(corners, np.int64).reshape(-1, 3), np.asarray(added, float).reshape(-1, 3))
+        for a in out:
+            a.flags.writeable = False
+        return out
 
     def footprint(self) -> Polygon:
         """The ground outline: the floor faces seen from above (or, without a floor, everything seen from above)."""
@@ -629,7 +671,7 @@ class Solid:
         """(base, roof, top): the lowest point, the lowest roof edge (eaves) and the highest point."""
         z = self.vertices[:, 2]
         base, top = float(z.min()), float(z.max())
-        normals = [self.normal(f) for f in range(len(self.faces))]
+        normals = self.normals()  # read-only, worked out once for this shape
         up = [int(f) for f in np.flatnonzero(self.roof_faces(normals))]
         down = self._overhangs(normals, base)
         open_up = [f for f in up if not self._under_cover(f, down)] or up  # a sill in a wall recess is no roof
@@ -776,7 +818,7 @@ class Solid:
         if abs(d) < 1e-9:
             return self.copy()
         chosen = set(sel)
-        normals = [self.normal(g) for g in range(len(self.faces))]
+        normals = self.normals()  # read-only, worked out once for this shape
         faces = [[list(loop) for loop in face] for face in self.faces]
         owner = {}
         for g, face in enumerate(faces):
@@ -831,7 +873,8 @@ class Solid:
             if float(np.dot(raw.normal(g), normals[g])) < 0.5 or np.linalg.norm(_newell(V[faces[g][0]])) < 1e-9:
                 raise FaceError("Can't push that far: faces would pass through each other.")
         if len(sel) > 1:  # the ledge under a band of many facets is one ring face, not one strip a facet
-            sides = {g for g in range(first_side, len(faces)) if np.linalg.norm(_newell(V[faces[g][0]])) > 1e-9}
+            twice_area = np.linalg.norm(_newells(V, [face[0] for face in faces[first_side:]]), axis=1)
+            sides = {first_side + k for k in np.flatnonzero(twice_area > 1e-9).tolist()}
             merged = raw.merged_coplanar(only=sides)
             V, faces = merged.vertices, merged.faces
         out = Solid._cleaned(V, faces, drop_degenerate=True)
@@ -1150,11 +1193,8 @@ class Solid:
                 face[li] = out
         solid = Solid(V, faces)
         if drop_degenerate:
-            keep = []
-            for f, face in enumerate(solid.faces):
-                if np.linalg.norm(_newell(V[face[0]])) > 1e-9:
-                    keep.append(face)
-            solid = Solid(V, keep)
+            twice_area = np.linalg.norm(_newells(V, [face[0] for face in solid.faces]), axis=1)
+            solid = Solid(V, [face for face, a in zip(solid.faces, twice_area) if a > 1e-9])
         return solid._compact()
 
     def _compact(self) -> "Solid":

@@ -57,6 +57,7 @@ from .ui.mappaint import MAP_MATERIALS, MapPaintTools
 from .ui.sketchup_extras import SketchUpExtras, parse_array
 from .ui.sketchup_tools import CLICK_TOOLS as SU_CLICK_TOOLS, SketchUpTools
 from .ui.facetools import FaceTools
+from .ui.cuttools import CutTools
 from .ui.facadetools import FacadeTools
 from .ui.ornamenttools import OrnamentTools
 from .ui.designtools import DesignTools
@@ -142,6 +143,8 @@ TOOLS = [
                           "in or out · click on open ground to draw a new building's outline"),
     ("offset", "Offset", "F", "Click a face, move inwards and click (or type the distance): a copy of its outline "
                               "inside it"),
+    ("cut", "Cut", "U", "Draw a square, circle, curve or free shape on a wall, then push it in, pull it out or right "
+                        "through · Tab: next shape"),
     ("pushpull", "Push/Pull", "P", "Drag a roof up or down, a wall in or out, or any face of a shaped building · "
                                    "then type an exact value"),
     ("movebld", "Move", "M", "Drag a building or model to move it, or an edge of a shaped building to raise it · "
@@ -192,7 +195,7 @@ class _View:
 DRAG_TOOLS = {"move", "pushpull", "movebld", "rotatebld", "scalebld", "section", "curve"}
 HANDLE_PICK_PX = 8  # how near (screen pixels) the mouse must be to grab a sticker handle
 MODEL_TOOLS = {"pushpull", "movebld", "rotatebld", "scalebld", "section", "paint", "place", "move", "line", "offset",
-               "curve"}  # need 3D blocks / a mesh
+               "curve", "cut"}  # need 3D blocks / a mesh
 
 
 FACECAM_SHADOW_TRIANGLES = 20000  # bigger models in face-the-camera copies cast no shadow (too slow to work out)
@@ -407,7 +410,7 @@ class TextStickerDialog(QtWidgets.QDialog):
 
 # =========================================================================== main window
 class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, SketchUpTools, TrayPanels, SketchTools, CadTools, MapTools, MapLayer,
-                 MapPaintTools, FaceTools, FacadeTools, OrnamentTools, KhubaibTools, DesignTools, CommunityTools,
+                 MapPaintTools, FaceTools, CutTools, FacadeTools, OrnamentTools, KhubaibTools, DesignTools, CommunityTools,
                  WarehouseTools,
                  QtWidgets.QMainWindow):
     def paintEvent(self, e):
@@ -544,6 +547,7 @@ class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, 
         self._init_map_paint()  # the Paint Bucket's map materials and Roofs from the map
         self._init_sketchup_extras()  # Ctrl copies and arrays with Move / Rotate, and more of SketchUp's ways
         self._init_sketchup_tools()  # Follow Me, 3D Text, Walk / Look Around / Position Camera, Protractor ...
+        self._init_cut_tools()  # Cut: a square, circle, curve or free shape pushed into a wall (ui/cuttools.py)
         self._init_warehouse()  # File / View › 3D Warehouse…: ready-made models (ui/warehousetools.py)
         self._init_tray()
         self._init_compact()  # File › Make the model compact…
@@ -1983,6 +1987,7 @@ class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, 
         axes = round(0.14 * g.width()) + 4 if right >= free.left() + free.width() - 1 else 4
         chip.set_area(area, reserve_right=axes)  # the axes in the lower-right corner of the free part
         chip.show_text(getattr(self, "_chip_text", ""))
+        self._place_cut_chips()  # the Cut tool's shape chips, at the top of the free part of the view
         if not chip.isVisible():
             return
         # a chip that just appeared or grew past the glass read behind it needs one more frame to read it again
@@ -3907,6 +3912,7 @@ class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, 
             self._hint(mode)
         self._refresh_sections()
         self._su_tools_mode_changed(mode)  # ui/sketchup_tools.py
+        self._cut_mode_changed(mode)  # ui/cuttools.py
         self._nav_mode_changed(mode)
 
     def _width_changed(self, *_):
@@ -4044,6 +4050,7 @@ class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, 
         self._warehouse_mouse_move(x, y)
         self._ornament_mouse_move(x, y)
         self._su_tools_move(x, y)
+        self._cut_move(x, y)
 
     def _on_left_release(self, obj, _event):
         """Release seen by the interactor: ends drags (the camera never had the mouse then)."""
@@ -4217,6 +4224,8 @@ class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, 
             return self._warehouse_click(x, y, ctrl)
         if mode == "ornament":  # a piece traced from a photo (ui/ornamenttools.py): a wall or the ground
             return self._ornament_click(x, y, ctrl)
+        if mode == "cut":  # a shape on a wall, then pushed in, pulled out or through (ui/cuttools.py)
+            return self._cut_click(x, y, ctrl)
         if mode == "line" and self._face_draw is None and (
                 self._in_plan(x, y) or not self.model_actors or self._model_hit(x, y) is None):
             self.set_mode("poly")  # SketchUp's Line on open ground: an outline that closes into a new building
@@ -4328,6 +4337,8 @@ class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, 
     def finish_polygon(self):
         if self.command_running:  # Enter also answers a running command (e.g. ends a selection)
             self._cmd_submit("")
+            return True
+        if self.click_mode == "cut" and self._cut_typed(""):  # Enter closes a Cut curve or free shape
             return True
         if self.click_mode != "poly" and not self._draw_pts and self._single_group() is not None:
             return self.open_selected_group()  # Enter opens the selected group, as in SketchUp

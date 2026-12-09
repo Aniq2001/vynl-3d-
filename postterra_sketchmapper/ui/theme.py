@@ -51,7 +51,7 @@ TOOL_ICONS = {
     "movebld": "arrows-move", "rotatebld": "rotate-clockwise", "tape": "ruler-measure", "paint": "bucket",
     "place": "sticker", "move": "drag-drop", "circle": "circle", "scalebld": "arrows-maximize",
     "eraser": "eraser", "text": "typography", "section": "section", "line": "line", "offset": "offset",
-    "curve": "curve",
+    "curve": "curve", "cut": "scissors",
 }
 
 

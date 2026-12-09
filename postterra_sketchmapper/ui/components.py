@@ -601,6 +601,8 @@ class ComponentTools:
     def _tool_chosen(self, mode):
         """A tool button or key. (Esc, which closes the open group or component when nothing is going on, is
         ui/navigation.py's escape_pressed.)"""
+        if getattr(self, "_cut_key", None) and self._cut_key(mode):  # L / A while drawing a Cut curve (cuttools)
+            return
         if self._poly_key(mode):  # A / L while drawing a Polygon: the next side curved or straight (sketchtools)
             return
         if self._face_line_key(mode):  # R while a Line is under way on a wall: a line round every wall (facetools)

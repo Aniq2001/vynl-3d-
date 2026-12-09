@@ -27,6 +27,8 @@ PLACEHOLDERS = {"": "Pick what it is above, then tell us here.",
 TIPS = {"Problem": "Something is broken or hard to use", "Idea": "Something you'd like the app to do",
         "Praise": "Something you like", "Criticism": "Something you don't like"}
 SHOT_MAX_WIDTH = 1600  # the window's picture is made smaller than this before it goes in a saved file
+THUMB = QtCore.QSize(320, 200)  # its preview in "What will be sent" (a click shows it at full size)
+RETRY_MS = 15 * 60 * 1000  # waiting reports are tried again this often while the app stays open
 
 
 def feedback_folder() -> Path:
@@ -35,11 +37,12 @@ def feedback_folder() -> Path:
 
 def form_config() -> fb.FormConfig | None:
     """The owner's form: the setting over FORM_LINK; None while there is none (or it isn't a form link)."""
-    link = store.settings().value(fb.SETTING_KEY, "") or fb.FORM_LINK
-    try:
-        return fb.parse_form_link(str(link or ""))
-    except ValueError:
-        return None
+    for link in (store.settings().value(fb.SETTING_KEY, ""), fb.FORM_LINK):  # a bad setting never hides FORM_LINK
+        try:
+            return fb.parse_form_link(str(link or ""))
+        except ValueError:
+            continue
+    return None
 
 
 def remember_error(message: str, details: str = "") -> None:
@@ -75,7 +78,7 @@ class FeedbackDialog(QtWidgets.QDialog):
         super().__init__(parent)
         self.setObjectName("FeedbackDialog")
         self.setWindowTitle("Send feedback")
-        self.sender = sender
+        self.feedback_sender = sender  # (not "sender": that would hide QObject.sender())
         self.facts = dict(facts or {})
         self.screenshot = screenshot if screenshot is not None and not screenshot.isNull() else None
         self._shot_png = None
@@ -191,8 +194,13 @@ class FeedbackDialog(QtWidgets.QDialog):
         self.preview.setAccessibleName("What will be sent")
         self.preview.hide()
         lay.addWidget(self.preview)
-        self.preview_shot = QtWidgets.QLabel()
+        self.preview_shot = QtWidgets.QToolButton()
         self.preview_shot.setObjectName("FeedbackPreviewShot")
+        self.preview_shot.setToolTip("Click to see the picture at full size")
+        self.preview_shot.setAccessibleName("The window's picture: click to see it at full size")
+        self.preview_shot.setCursor(Qt.PointingHandCursor)
+        self.preview_shot.clicked.connect(self.show_picture)
+        self.picture_window = None
         self.preview_shot.hide()
         lay.addWidget(self.preview_shot)
 
@@ -321,9 +329,10 @@ class FeedbackDialog(QtWidgets.QDialog):
         if self.preview.isVisible() or self.preview_toggle.isChecked():
             self.preview.setPlainText(self.preview_text())
             shot_on = self.extras["screenshot"].isChecked() and self.screenshot is not None
-            if shot_on and self.preview_shot.pixmap().isNull():
-                self.preview_shot.setPixmap(self.screenshot.scaled(220, 140, Qt.KeepAspectRatio,
-                                                                   Qt.SmoothTransformation))
+            if shot_on and self.preview_shot.icon().isNull():
+                thumb = self.screenshot.scaled(THUMB, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+                self.preview_shot.setIcon(QtGui.QIcon(thumb))
+                self.preview_shot.setIconSize(thumb.size())
             self.preview_shot.setVisible(shot_on)
 
     def _show_preview(self, on: bool) -> None:
@@ -365,13 +374,36 @@ class FeedbackDialog(QtWidgets.QDialog):
         self.state_label.show()
 
     def _send(self) -> None:
-        if not self._ready() or self._report is not None or self.sender is None:
+        if not self._ready() or self._report is not None or self.feedback_sender is None:
             return
         self._report = self.report()
         self.content.setEnabled(False)
         self.send_btn.setEnabled(False)
+        self.cancel_btn.setText("Close")  # nothing to cancel: the report goes, or waits on this PC
         self._say("Sending…")
-        self.sender.send(self._report, self._answered)
+        try:
+            self.feedback_sender.send(self._report, self._answered)
+        except Exception:  # a broken disk or anything else: never left on "Sending…"
+            self._answered("not_kept", fb.NOT_KEPT)
+
+    def show_picture(self) -> None:
+        """The window's picture at full size, to see exactly what a saved file would hold."""
+        if self.screenshot is None:
+            return
+        win = self.picture_window = QtWidgets.QDialog(self)
+        win.setWindowTitle("The picture that goes in a saved file")
+        lay = QtWidgets.QVBoxLayout(win)
+        area = QtWidgets.QScrollArea()
+        label = QtWidgets.QLabel()
+        label.setPixmap(self.screenshot)
+        area.setWidget(label)
+        lay.addWidget(area)
+        avail = self.screen().availableGeometry() if self.screen() is not None else QtCore.QRect(0, 0, 1280, 720)
+        dpr = self.screenshot.devicePixelRatio() or 1.0
+        win.resize(min(int(self.screenshot.width() / dpr) + 40, avail.width() - 60),
+                   min(int(self.screenshot.height() / dpr) + 40, avail.height() - 60))
+        win.setAttribute(Qt.WA_DeleteOnClose)
+        win.show()
 
     def _answered(self, state: str, sentence: str) -> None:
         try:
@@ -417,19 +449,19 @@ def _sender_for(win) -> fb.Sender:
         from .mappicker import NetworkFetcher
 
         folder = feedback_folder()
-        fetcher = NetworkFetcher(win, cache_dir=folder / "web_cache")  # a child of the window: never GC'd early
+        fetcher = NetworkFetcher(win, cache_mb=0)  # a child of the window: never GC'd early; posts need no cache
         s = win._feedback_sender = fb.Sender(fetcher, folder, None)
     s.config = form_config()
     return s
 
 
 def _grab(win) -> QtGui.QPixmap | None:
-    """The window as it is on the screen (its 3D view too), before the feedback window covers it."""
+    """The window itself (its 3D view too), drawn by Qt: never other windows, a toast or the ☰ panel fading out
+    on top of it, as a picture of the screen would be. The screen is only the fallback."""
     try:
-        scr = win.screen()
-        pm = scr.grabWindow(int(win.winId())) if scr is not None else QtGui.QPixmap()
-        if pm.isNull():
-            pm = win.grab()
+        pm = win.grab()
+        if pm.isNull() and win.screen() is not None:
+            pm = win.screen().grabWindow(int(win.winId()))
         return None if pm.isNull() else pm
     except Exception:
         return None
@@ -477,8 +509,9 @@ def open_feedback(win) -> FeedbackDialog:
     return dlg
 
 
-def flush_outbox_later(win, delay_ms: int = 20000) -> None:
-    """A little after start, quietly send reports that waited (offline, or before the form was set up)."""
+def flush_outbox_later(win, delay_ms: int = 20000, every_ms: int = RETRY_MS) -> None:
+    """A little after start, and then every *every_ms* while the app stays open, quietly send reports that waited
+    (offline, or before the form was set up)."""
 
     def go():
         try:
@@ -494,3 +527,7 @@ def flush_outbox_later(win, delay_ms: int = 20000) -> None:
             pass
 
     QtCore.QTimer.singleShot(int(delay_ms), win, go)
+    timer = QtCore.QTimer(win)  # a child of the window: it stops with it
+    timer.setObjectName("FeedbackRetryTimer")
+    timer.timeout.connect(go)
+    timer.start(int(every_ms))

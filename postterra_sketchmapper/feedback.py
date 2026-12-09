@@ -45,6 +45,8 @@ NOT_SET_UP = ("Sending isn't switched on in this copy yet: your report is kept o
               "Save to file… lets you e-mail it now.")
 LIMIT = "You've sent a lot in the last hour: this one is kept and goes out a little later."
 REFUSED = "The feedback form did not take it (answer {status}). It is kept and tried again later."
+NOT_KEPT = ("Your report could not be sent now, and it could not be kept on this PC either (the disk may be full). "
+            "Save to file… keeps it.")
 
 _FIELDS = ("kind", "rating", "message", "contact", "details")
 _ID = re.compile(r"^[0-9a-f]{12}$")
@@ -150,8 +152,8 @@ def scrub(text: str) -> str:
     text = str(text or "")
     home = str(Path.home())
     for h in {home, home.replace("\\", "/")}:
-        if len(h) > 3:
-            text = re.sub(re.escape(h), "~", text, flags=re.IGNORECASE)
+        if len(h) > 3:  # only the whole name: home C:\Users\Al must not cut C:\Users\Alice to ~ice
+            text = re.sub(re.escape(h) + r"""(?=[\\/"'\s<>|:*?]|$)""", "~", text, flags=re.IGNORECASE)
     return _HOME.sub("~", text)
 
 
@@ -178,13 +180,18 @@ def _write_atomic(path: Path, data: bytes) -> None:
     os.replace(tmp, path)
 
 
-def remember_error(folder, message: str, details: str = "") -> None:
-    """Keep the last error the app showed (scrubbed, its details trimmed to their last MAX_ERROR characters)."""
+def _error_texts(message: str, details: str) -> tuple:
+    """Scrubbed, the message at most 300 characters and the details their last MAX_ERROR."""
     details = scrub(details).strip()
     if len(details) > MAX_ERROR:
         details = "…" + details[-(MAX_ERROR - 1):]
-    doc = {"when": datetime.datetime.now().strftime("%Y-%m-%d %H:%M"), "message": scrub(message).strip()[:300],
-           "details": details}
+    return scrub(message).strip()[:300], details
+
+
+def remember_error(folder, message: str, details: str = "") -> None:
+    """Keep the last error the app showed (scrubbed, its details trimmed to their last MAX_ERROR characters)."""
+    message, details = _error_texts(message, details)
+    doc = {"when": datetime.datetime.now().strftime("%Y-%m-%d %H:%M"), "message": message, "details": details}
     _write_atomic(Path(folder) / "last_error.json", json.dumps(doc, ensure_ascii=False).encode("utf-8"))
 
 
@@ -196,7 +203,8 @@ def last_error(folder) -> dict | None:
         return None
     if not isinstance(doc, dict) or not all(isinstance(doc.get(k), str) for k in ("when", "message", "details")):
         return None
-    return {k: doc[k] for k in ("when", "message", "details")}
+    message, details = _error_texts(doc["message"], doc["details"])  # again: the file may not be the app's
+    return {"when": doc["when"][:20], "message": message, "details": details}
 
 
 def app_version() -> str:
@@ -352,7 +360,10 @@ class Sender:
         return len(self._recent()) + len(self._in_flight) >= PER_HOUR
 
     def _count_sent(self) -> None:
-        _write_atomic(self._sent_path(), json.dumps(self._recent() + [self.now()]).encode("utf-8"))
+        try:
+            _write_atomic(self._sent_path(), json.dumps(self._recent() + [self.now()]).encode("utf-8"))
+        except OSError:
+            pass  # the limit just counts one less: never a reason to lose the answer
 
     # posting
     def _post(self, report: Report, answered) -> None:
@@ -376,16 +387,23 @@ class Sender:
 
     def send(self, report: Report, done) -> None:
         """Send *report* now if it can go: done(state, sentence), state "sent", "queued" (offline or refused: it
-        waits), "limit" (10 this hour: it waits) or "not_set_up" (no form yet: it waits)."""
-        self.outbox.add(report)
+        waits), "limit" (10 this hour: it waits) or "not_set_up" (no form yet: it waits); "not_kept" when it could
+        not go and the outbox could not be written either (Save to file… is left)."""
+        try:
+            self.outbox.add(report)
+            kept = True
+        except OSError:
+            kept = False
         if not self.ready():
-            done("not_set_up", NOT_SET_UP)
+            done("not_set_up", NOT_SET_UP) if kept else done("not_kept", NOT_KEPT)
             return
         if self._limited():
-            done("limit", LIMIT)
+            done("limit", LIMIT) if kept else done("not_kept", NOT_KEPT)
             return
 
         def answered(state, sentence, _status):
+            if state != "sent" and not kept:
+                state, sentence = "not_kept", NOT_KEPT
             done(state, sentence)
             if state == "sent":
                 self.flush()  # older reports that waited go too, now the form answers

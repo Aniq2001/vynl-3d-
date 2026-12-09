@@ -3,10 +3,11 @@ starts unticked and the preview shows only what is ticked, the screenshot never 
 blocks Send, the stars clear on a second click, a missing fact can't be ticked, the window fits a 1024×600 screen,
 a sent report says so, Save to file writes the page, and the Help menu has the item."""
 import re
+import time
 from pathlib import Path
 
 import pytest
-from PySide6 import QtCore, QtGui
+from PySide6 import QtCore, QtGui, QtWidgets
 
 from postterra_sketchmapper import feedback as fb
 from postterra_sketchmapper.ui import feedback_dialog as fd
@@ -160,7 +161,7 @@ def test_fits_1024x600(dlg, qapp):
 def test_send_shows_confirmation(dlg):
     _fill(dlg)
     dlg.send_btn.click()
-    assert dlg.sender.sent and dlg.sender.sent[0].message == "More door styles, please"
+    assert dlg.feedback_sender.sent and dlg.feedback_sender.sent[0].message == "More door styles, please"
     assert dlg.state_label.text().startswith("Sent") and not dlg.state_label.isHidden()
     assert dlg.send_btn.isHidden() and dlg.cancel_btn.text() == "Close"
     assert dlg.state_label.property("heading") is True  # the answer stands out, not small print
@@ -175,7 +176,7 @@ def test_waiting_report_can_still_be_saved(qapp, tmp_path):
         assert d.file_btn.isVisible() or not d.file_btn.isHidden()
         out = tmp_path / "r.html"
         d.save_to(out)
-        assert d.sender.sent[0].id in out.read_text(encoding="utf-8")  # the same report that waits
+        assert d.feedback_sender.sent[0].id in out.read_text(encoding="utf-8")  # the same report that waits
     finally:
         d.deleteLater()
 
@@ -189,9 +190,10 @@ def test_save_to_writes_the_page(dlg, tmp_path):
     assert "Too many &lt;menus&gt; &amp; panels" in page and "data:image/png;base64," in page
 
 
-def test_form_config_from_the_setting(qapp):
+def test_form_config_from_the_setting(qapp, monkeypatch):
     from postterra_sketchmapper.ui import store
 
+    monkeypatch.setattr(fb, "FORM_LINK", "")
     assert fd.form_config() is None  # FORM_LINK is empty until the owner's form exists
     store.settings().setValue(fb.SETTING_KEY, "https://docs.google.com/forms/d/e/AB/viewform?entry.5=MESSAGE")
     try:
@@ -200,6 +202,115 @@ def test_form_config_from_the_setting(qapp):
         assert fd.form_config() is None
     finally:
         store.settings().remove(fb.SETTING_KEY)
+
+
+GOOD_LINK = "https://docs.google.com/forms/d/e/GOOD/viewform?entry.1=Idea&entry.5=MESSAGE"
+
+
+def test_a_bad_setting_falls_back_to_the_shipped_link(qapp, monkeypatch):
+    from postterra_sketchmapper.ui import store
+
+    monkeypatch.setattr(fb, "FORM_LINK", GOOD_LINK)
+    store.settings().setValue(fb.SETTING_KEY, "nonsense")
+    try:
+        assert fd.form_config().action == "https://docs.google.com/forms/d/e/GOOD/formResponse"
+    finally:
+        store.settings().remove(fb.SETTING_KEY)
+
+
+class SilentSender:
+    def send(self, report, done):
+        self.done = done  # the answer comes later
+
+
+class BrokenSender:
+    def send(self, report, done):
+        raise OSError("disk full")
+
+
+def test_cancel_becomes_close_while_sending(qapp):
+    d = fd.FeedbackDialog(None, None, dict(FACTS), sender=SilentSender())
+    try:
+        _fill(d)
+        d.send_btn.click()
+        assert d.state_label.text() == "Sending…" and d.cancel_btn.text() == "Close"
+    finally:
+        d.deleteLater()
+
+
+def test_a_send_that_breaks_never_leaves_sending_on_screen(qapp):
+    d = fd.FeedbackDialog(None, None, dict(FACTS), sender=BrokenSender())
+    try:
+        _fill(d)
+        d.send_btn.click()
+        assert d.state_label.text() != "Sending…" and "Save to file" in d.state_label.text()
+        assert d.send_btn.isHidden() and d.file_btn.isEnabled() and d.cancel_btn.text() == "Close"
+    finally:
+        d.deleteLater()
+
+
+def test_window_picture_is_the_window_only(qapp, monkeypatch):
+    red = QtGui.QPixmap(80, 60)
+    red.fill(QtGui.QColor("#ff0000"))
+    monkeypatch.setattr(QtGui.QScreen, "grabWindow", lambda self, *a, **k: red)  # what else is on the screen
+    w = QtWidgets.QWidget()
+    w.resize(80, 60)
+    pal = w.palette()
+    pal.setColor(QtGui.QPalette.Window, QtGui.QColor("#0000ff"))
+    w.setPalette(pal)
+    w.setAutoFillBackground(True)
+    try:
+        pm = fd._grab(w)
+        assert pm is not None and pm.toImage().pixelColor(pm.width() // 2, pm.height() // 2).name() == "#0000ff"
+    finally:
+        w.deleteLater()
+
+
+def test_picture_opens_full_size(dlg):
+    dlg.extras["screenshot"].setChecked(True)
+    dlg.preview_toggle.click()
+    assert dlg.preview_shot.iconSize().width() >= 300
+    dlg.preview_shot.click()
+    win = dlg.picture_window
+    assert win is not None and win.isVisible()
+    assert win.findChild(QtWidgets.QLabel).pixmap().size() == dlg.screenshot.size()
+    win.close()
+
+
+def test_waiting_reports_are_retried_while_the_app_stays_open(qapp, monkeypatch):
+    answers = [(None, 0, True)]  # offline at the first try, online after
+
+    class Fetcher:
+        posts = 0
+
+        def post(self, url, body, content_type, done, follow_redirects=True):
+            Fetcher.posts += 1
+            done(*(answers.pop(0) if answers else (b"ok", 200, False)))
+
+    box = fb.Outbox(fd.feedback_folder())
+    box.add(fb.Report(kind="Idea", message="waiting"))
+    sender = fb.Sender(Fetcher(), fd.feedback_folder(), fb.parse_form_link(GOOD_LINK))
+    monkeypatch.setattr(fd, "_sender_for", lambda w: sender)
+    monkeypatch.setattr(fd, "form_config", lambda: sender.config)
+    win = QtWidgets.QMainWindow()
+    try:
+        fd.flush_outbox_later(win, delay_ms=1, every_ms=20)
+        end = time.time() + 5
+        while box.items() and time.time() < end:
+            qapp.processEvents()
+            time.sleep(0.005)
+        assert Fetcher.posts == 2 and box.items() == []
+    finally:
+        win.deleteLater()
+
+
+def test_feedback_makes_no_cache_folder(qapp):
+    win = QtWidgets.QMainWindow()
+    try:
+        fd._sender_for(win)
+        assert not (fd.feedback_folder() / "web_cache").exists()
+    finally:
+        win.deleteLater()
 
 
 def test_remember_error_never_raises(qapp, tmp_path, monkeypatch):

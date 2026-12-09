@@ -3815,6 +3815,33 @@ def check_a_model_redraw_draws_the_view_once(win, files):
     _settle()
 
 
+def check_selecting_a_building_draws_the_view_once(win, files):
+    """Clicking another building redraws the outlines, its highlight and its dimensions once, then draws the view
+    once: the list cleared and then selected (two redraws), and each line or label drew a frame of its own."""
+    if len(win.project.buildings) < 2:
+        _open(win, files)
+    a, b = win.project.buildings[:2]
+    win._select_building(a.id)
+    frames, outlines = [], []
+    plotter = win.plotter
+    old_render = plotter.__dict__.get("render")
+    real_render, real_outlines = plotter.render, win.render_outlines
+    plotter.render = lambda *a_, **k: frames.append(1) or real_render(*a_, **k)
+    win.render_outlines = lambda: outlines.append(1) or real_outlines()
+    try:
+        win._select_building(b.id)
+    finally:
+        del win.render_outlines
+        if old_render is None:
+            del plotter.render
+        else:
+            plotter.render = old_render
+    assert win._selected_building_ids() == [b.id] and win.highlight_actor is not None, "the click selected nothing"
+    assert len(outlines) == 1, f"one click that selects a building redrew the outlines {len(outlines)} times"
+    assert len(frames) <= 1, f"one click that selects a building drew {len(frames)} frames"
+    _settle()
+
+
 def check_a_redraw_keeps_the_actors_of_unchanged_surfaces(win, files):
     """A redraw keeps the actor of every surface that comes again unchanged (after an edit most of a big design is
     the same) and makes new ones when the look changes (another face style)."""
@@ -3887,6 +3914,7 @@ CHECKS = (
     check_graphics_quality_levels,
     check_a_model_redraw_draws_the_view_once,
     check_a_redraw_keeps_the_actors_of_unchanged_surfaces,
+    check_selecting_a_building_draws_the_view_once,
 )
 
 

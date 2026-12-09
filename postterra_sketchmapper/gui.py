@@ -5493,14 +5493,18 @@ def _selftest_christmas(win) -> None:
     """Christmas: snow, lights, snow caps and the star show, the festive clock runs, and the 3D view never renders for
     them; back on Light the clock stops."""
     import time
+    from dataclasses import replace
 
     from .ui import appearance as ap
+    from .ui import graphics
 
     app = QtWidgets.QApplication.instance()
     c = festive.clock()
     patched = app.applicationState() != Qt.ApplicationActive  # a hidden desktop never puts the app in front
     if patched:
         c._active = lambda: True
+    profile = graphics._current  # Balanced and Low keep the festive things still: this checks them moving, as High
+    graphics._current = replace(graphics.current(), animations=True)
 
     def settle(seconds: float) -> None:
         end = time.perf_counter() + seconds
@@ -5532,6 +5536,7 @@ def _selftest_christmas(win) -> None:
     finally:
         if patched:
             del c._active
+        graphics._current = profile
     print("christmas: snow, lights, caps, star; no 3D renders OK")
 
 

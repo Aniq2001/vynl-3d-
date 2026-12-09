@@ -1196,9 +1196,11 @@ def check_festive_themes_dress_the_window(win, files):
     on a control or the 3D view), the Chinese New Year dragon setting off when it is picked, props in the status row,
     the Hari Raya moon, the Gawai beads; the festive clock runs and the 3D view never renders for them. Mirrored and in
     Present too; back on Light everything is gone and the clock stops."""
+    from dataclasses import replace
+
     from . import khubaib as kb
     from .ui import appearance as ap
-    from .ui import dragon, festive, store
+    from .ui import dragon, festive, graphics, store
     from .ui import theme as th
     from .ui.festive_stage import FLYERS, GROUND, HANGING
 
@@ -1207,6 +1209,8 @@ def check_festive_themes_dress_the_window(win, files):
     patched = app.applicationState() != Qt.ApplicationActive  # a hidden desktop never puts the app in front
     if patched:
         c._active = lambda: True
+    profile = graphics._current  # Balanced and Low keep the festive things still: this checks them moving, as High
+    graphics._current = replace(graphics.current(), animations=True)
     start = th.active()
     was_mirrored = bool(store.ui_layout()["mirror"])
     if win.is_presenting:
@@ -1363,6 +1367,7 @@ def check_festive_themes_dress_the_window(win, files):
     finally:
         if patched:
             del c._active
+        graphics._current = profile
         win.apply_ui_theme(start)
         win.new_scene()
         _settle()

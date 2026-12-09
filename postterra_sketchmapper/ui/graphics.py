@@ -6,7 +6,8 @@ Three levels, and Automatic (the default), which picks one from the computer at 
   smooth edges (FXAA), see-through things sorted exactly (depth peeling, 6 layers), textures up to 8192 px.
 * **Balanced**: as High, but the glass panels measure what reading the view costs; where that is slow (most built-in
   graphics: on an Intel UHD 770 it was 88 % of a frame), they keep their picture while the view moves and read it
-  again as soon as it stops. 4 depth-peeling layers, textures up to 4096 px.
+  again as soon as it stops. 4 depth-peeling layers, textures up to 4096 px. The festive snow and lights stand still:
+  moving them kept a whole core busy on built-in graphics, and every click waited for them (only High moves them).
 * **Low**, for old or weak graphics, remote desktops, virtual machines and 4 GB computers: solid panels (no glass
   reading the view at all), no FXAA, see-through things simply blended (no depth peeling), textures up to 2048 px,
   at most 1 million scan points drawn, and no festive animation.
@@ -56,7 +57,7 @@ class Profile:
 
 PROFILES = {
     "high": Profile("high", "live", True, 6, 8192, 3_000_000, True),
-    "balanced": Profile("balanced", "adaptive", True, 4, 4096, 3_000_000, True),
+    "balanced": Profile("balanced", "adaptive", True, 4, 4096, 3_000_000, False),
     "low": Profile("low", "off", False, 0, 2048, 1_000_000, False),
 }
 

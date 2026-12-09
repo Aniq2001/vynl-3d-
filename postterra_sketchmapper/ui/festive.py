@@ -10,9 +10,10 @@ drawn in code (:mod:`.festive_art`, :mod:`.dragon`).
 They dress the UI only: snow falls behind the window frame (top bar, rails, around the cards), on the panel cards'
 glass and on dialogs, never on the 3D view, and nothing here ever makes the 3D view render. The Sakura theme's
 cherry-blossom petals (``petals``) and the Autumn theme's maple leaves (``leaves``) fall the same way, and the
-Halloween theme's ghosts (``ghosts``) fade in and out there. One :class:`FestiveClock`
-repaints only what moves, at most 20 times a second, and only while the theme has something that moves
-(:func:`wants_motion`), animations are on and the app is in front. Cards and dialogs join it for snow and petals
+Halloween theme's ghosts (``ghosts``) fade in and out there. One :class:`FestiveClock` repaints only what moves (for
+these, only where they were drawn and are drawn now: :func:`falling_moved`), at most 20 times a second, and only while
+the theme has something that moves (:func:`wants_motion`), animations are on, the graphics quality moves them (High)
+and the app is in front. Cards and dialogs join it for snow and petals
 only.
 """
 from __future__ import annotations
@@ -21,6 +22,7 @@ import math
 import random
 import time
 
+import numpy as np
 from PySide6 import QtCore, QtGui, QtWidgets
 from PySide6.QtCore import Qt
 
@@ -519,8 +521,74 @@ def paint_falling(p: QtGui.QPainter, area: QtCore.QRect, origin: QtCore.QPoint, 
         paint_leaves(p, area, origin, window, now, light, pointer)
 
 
+MASK_SCALE = 4  # the falling things' footprint is drawn at a quarter of the window's size: 4 px cells
+
+
+def _fall_footprint(win: QtWidgets.QWidget) -> QtGui.QRegion:
+    """Where :func:`paint_falling` draws in *win* at the clock's frame (window coordinates), a cell wider all round:
+    drawn by the painters themselves at a quarter of the size, so it always matches what they draw (wind, gusts,
+    flurries, the pointer's push)."""
+    s = MASK_SCALE
+    w, h = math.ceil(win.width() / s) + 2, math.ceil(win.height() / s) + 2
+    img = QtGui.QImage(w, h, QtGui.QImage.Format_ARGB32_Premultiplied)
+    img.fill(0)
+    p = QtGui.QPainter(img)
+    p.translate(1, 1)  # a cell of room for what hangs just over the window's top and left edges
+    p.scale(1 / s, 1 / s)
+    paint_falling(p, win.rect(), QtCore.QPoint(0, 0), win.size(), pointer_in(win))
+    p.end()
+    drawn = np.frombuffer(img.constBits(), np.uint8).reshape(h, img.bytesPerLine() // 4, 4)[:, :w, 3] > 0
+    grown = drawn.copy()  # and a cell round each: what the smoothed edges reach
+    grown[1:] |= drawn[:-1]
+    grown[:-1] |= drawn[1:]
+    wide = grown.copy()
+    wide[:, 1:] |= grown[:, :-1]
+    wide[:, :-1] |= grown[:, 1:]
+    bits = np.packbits(wide, axis=1, bitorder="little")
+    mask = QtGui.QBitmap.fromData(QtCore.QSize(w, h), bits.tobytes(), QtGui.QImage.Format_MonoLSB)
+    return QtGui.QTransform(s, 0, 0, s, -s, -s).map(QtGui.QRegion(mask))
+
+
+def falling_moved(w: QtWidgets.QWidget, within: QtGui.QRegion | None = None) -> QtGui.QRegion:
+    """Where *w*'s falling things were drawn at the frame before and are drawn now (in *w*'s coordinates, inside
+    *within*, all of *w* by default): all a tick needs to repaint of it, a few hundredths of it, not the whole."""
+    within = QtGui.QRegion(w.rect()) if within is None else within
+    win = w if w.isWindow() else w.window()
+    moved = clock()._moved(win)
+    if w is not win:
+        o = w.mapTo(win, QtCore.QPoint(0, 0))
+        moved = moved.translated(-o.x(), -o.y())
+    return moved.intersected(within)
+
+
+_cap_cache: dict = {}
+
+
 def paint_snow_cap(p: QtGui.QPainter, rect: QtCore.QRectF, radius: float) -> None:
-    """A soft white rim of snow lying along the top edge of *rect* (a card or bar with corners of *radius*)."""
+    """A soft white rim of snow lying along the top edge of *rect* (a card or bar with corners of *radius*): drawn once
+    for a place, size and screen, then shown again as it is."""
+    dev = p.device()
+    dpr = dev.devicePixelRatioF() if dev is not None else 1.0
+    key = (rect.x(), rect.y(), rect.width(), rect.height(), float(radius), dpr)
+    got = _cap_cache.get(key)
+    if got is None:
+        x0, y0 = math.floor(rect.left() * dpr) - 2, math.floor(rect.top() * dpr) - 4  # whole screen pixels
+        w = math.ceil(rect.right() * dpr) + 2 - x0
+        h = math.ceil((rect.top() + CAP_DEPTH + 6) * dpr) - y0  # down past the wave's lowest point and its line
+        img = QtGui.QImage(max(1, w), max(1, h), QtGui.QImage.Format_ARGB32_Premultiplied)
+        img.setDevicePixelRatio(dpr)
+        img.fill(0)
+        q = QtGui.QPainter(img)
+        q.translate(-x0 / dpr, -y0 / dpr)
+        _draw_snow_cap(q, rect, radius)
+        q.end()
+        if len(_cap_cache) > 32:
+            _cap_cache.clear()
+        got = _cap_cache[key] = (QtCore.QPointF(x0 / dpr, y0 / dpr), QtGui.QPixmap.fromImage(img))
+    p.drawPixmap(*got)
+
+
+def _draw_snow_cap(p: QtGui.QPainter, rect: QtCore.QRectF, radius: float) -> None:
     edge = QtGui.QPainterPath()
     edge.addRoundedRect(rect, radius, radius)
     band = QtGui.QPainterPath()
@@ -598,13 +666,15 @@ class FestiveClock(QtCore.QObject):
         self._t0 = time.perf_counter()
         self._frame = 0.0  # the time of the last frame drawn: still while the clock is stopped
         self._pointer: QtCore.QPoint | None = None  # the pointer (global) at the last frame; None while stopped
+        self._drawn: dict = {}  # window -> (frame, where its falling things are drawn then, and the frame before)
 
     def time(self) -> float:
         return time.perf_counter() - self._t0
 
     def frame_time(self) -> float:
         """The time of the frame being drawn: it moves on only when the clock ticks, so a part of a window that
-        repaints in between (a hovered button) draws the same snow and petals as the rest of it."""
+        repaints in between (a hovered button) draws the same snow and petals as the rest of it, and a tick repaints
+        only where they moved (:func:`falling_moved`)."""
         return self._frame
 
     def pointer(self) -> QtCore.QPoint | None:
@@ -615,9 +685,21 @@ class FestiveClock(QtCore.QObject):
     def running(self) -> bool:
         return self._timer.isActive()
 
+    def _moved(self, win: QtWidgets.QWidget) -> QtGui.QRegion:
+        """Where *win*'s falling things were drawn at the frame before and are drawn at this one (window coordinates;
+        all of it the first time, when what is on screen is not known). Worked out once a frame per window."""
+        got = self._drawn.get(win)
+        if got is None or got[0] != self._frame:
+            now = _fall_footprint(win)
+            got = self._drawn[win] = (self._frame, now, QtGui.QRegion(win.rect()) if got is None else got[1])
+        return got[1].united(got[2])
+
     def register(self, w: QtWidgets.QWidget, region=None, needs: str | tuple | None = None) -> None:
         """Repaint *w* (only *region()* of it, when given) on every tick; with *needs* ("snow", or a tuple such as
-        :data:`FALLING`), only while the theme has that switch (one of them) on."""
+        :data:`FALLING`), only while the theme has that switch (one of them) on. A widget that joins for falling things
+        only and gives no region repaints only where they moved."""
+        if region is None and needs and set((needs,) if isinstance(needs, str) else needs) <= set(FALLING):
+            region = lambda: falling_moved(w)  # noqa: E731
         self._widgets[w] = region
         if needs:
             self._needs[w] = needs
@@ -626,6 +708,7 @@ class FestiveClock(QtCore.QObject):
 
     def unregister(self, w: QtWidgets.QWidget) -> None:
         self._widgets.pop(w, None)
+        self._drawn.pop(w, None)
         self._needs.pop(w, None)
 
     def _serves(self, w, t) -> bool:
@@ -643,7 +726,7 @@ class FestiveClock(QtCore.QObject):
 
     def _wanted(self) -> bool:
         t = th.active()
-        from . import graphics  # Low graphics quality: no festive animation (ui/graphics.py)
+        from . import graphics  # Balanced and Low graphics quality: no festive animation (ui/graphics.py)
 
         return bool(wants_motion(t) and motion.enabled() and graphics.current().animations and self._active()
                     and any(_alive(w) and w.isVisible() and self._serves(w, t) for w in self._widgets))
@@ -654,11 +737,17 @@ class FestiveClock(QtCore.QObject):
             if not self._timer.isActive():
                 self._frame = self.time()
                 self._pointer = _cursor_pos()
+                self._drawn.clear()
                 self._timer.start()
+                t = th.active()
+                for w in list(self._widgets):  # one whole frame first: ticks repaint only what then moves
+                    if _alive(w) and self._serves(w, t):
+                        w.update()
         elif self._timer.isActive():
             self._timer.stop()
             self._frame = self.time()
             self._pointer = None
+            self._drawn.clear()
             for w in list(self._widgets):  # one last frame, so nothing stays half-drawn
                 if _alive(w):
                     w.update()
@@ -674,6 +763,7 @@ class FestiveClock(QtCore.QObject):
             if not _alive(w):
                 self._widgets.pop(w, None)
                 self._needs.pop(w, None)
+                self._drawn.pop(w, None)
             elif w.isVisible() and self._serves(w, t):
                 if region is None:
                     w.update()
@@ -684,6 +774,7 @@ class FestiveClock(QtCore.QObject):
         self._timer.stop()
         self._widgets.clear()
         self._needs.clear()
+        self._drawn.clear()
 
 
 def _cursor_pos() -> QtCore.QPoint:
@@ -720,6 +811,18 @@ def clock() -> FestiveClock:
 
 
 # ---------------------------------------------------------------------------------------------- overlays
+def _draw_wire(p: QtGui.QPainter, width: int, colour: str) -> None:
+    """The lights' wire, sagging between the bulbs along a strip *width* wide."""
+    p.setRenderHint(QtGui.QPainter.Antialiasing)
+    wire = QtGui.QPainterPath()
+    wire.moveTo(0, 2)
+    for x in range(0, width + BULB_STEP, BULB_STEP):
+        wire.quadTo(x + BULB_STEP / 2, 5.0, x + BULB_STEP, 2.0)
+    p.setPen(QtGui.QPen(th.qcolor(colour), 1.0))
+    p.setBrush(Qt.NoBrush)
+    p.drawPath(wire)
+
+
 class LightsStrip(QtWidgets.QWidget):
     """A string of small coloured bulbs, gently twinkling, along the bottom edge of its parent."""
 
@@ -751,19 +854,31 @@ class LightsStrip(QtWidgets.QWidget):
             k = max(k * (1.0 - 0.75 * fade), run)
         return max(0.1, min(1.0, k))
 
+    def _wire(self, p: QtGui.QPainter) -> QtGui.QPixmap:
+        """The wire the bulbs hang on, drawn once per width, screen and colour (one long curve: about 7 ms a draw)."""
+        dev = p.device()
+        dpr = (dev.devicePixelRatioF() if dev is not None else 0) or 1.0
+        colour = th.palette()["muted"]
+        key = (self.width(), self.height(), dpr, colour)
+        if getattr(self, "_wire_key", None) != key:
+            self._wire_key = key
+            img = QtGui.QImage(max(1, math.ceil(self.width() * dpr)), max(1, math.ceil(self.height() * dpr)),
+                               QtGui.QImage.Format_ARGB32_Premultiplied)
+            img.setDevicePixelRatio(dpr)
+            img.fill(0)
+            q = QtGui.QPainter(img)
+            _draw_wire(q, self.width(), colour)
+            q.end()
+            self._wire_picture = QtGui.QPixmap.fromImage(img)
+        return self._wire_picture
+
     def paintEvent(self, e):
         p = QtGui.QPainter(self)
         try:
+            p.drawPixmap(0, 0, self._wire(p))
             p.setRenderHint(QtGui.QPainter.Antialiasing)
             t = clock().time()
             w = self.width()
-            wire = QtGui.QPainterPath()
-            wire.moveTo(0, 2)
-            for x in range(0, w + BULB_STEP, BULB_STEP):
-                wire.quadTo(x + BULB_STEP / 2, 5.0, x + BULB_STEP, 2.0)
-            p.setPen(QtGui.QPen(th.qcolor(th.palette()["muted"]), 1.0))
-            p.setBrush(Qt.NoBrush)
-            p.drawPath(wire)
             p.setPen(Qt.NoPen)
             dark = th.qcolor(th.palette()["backdrop"]).lightness() <= 128  # bulbs glow brighter in the dark
             for i, x in enumerate(range(BULB_STEP // 2, w, BULB_STEP)):
@@ -978,7 +1093,7 @@ def retheme(win) -> None:
     c = clock()
     top = win.top_bar
     decor = getattr(t, "decor", "")
-    _overlay(top, "lights", t.lights, lambda: LightsStrip(top))
+    lights = _overlay(top, "lights", t.lights, lambda: LightsStrip(top))
     _overlay(top, "beads", decor == "gawai", lambda: BeadStrip(top))
     _overlay(top, "cap", t.snow_caps, lambda: SnowCap(top, (0, 0, 0), 0.0))
     cmd = getattr(win, "cmd_bar", None)
@@ -988,13 +1103,15 @@ def retheme(win) -> None:
         top.set_star(t.star)
     if hasattr(top, "set_moon"):
         top.set_moon(decor == "raya")
-    if t.lights:
-        c.register(top)
-    else:
-        c.unregister(top)
+    c.unregister(top)  # the bulbs repaint their own strip: Qt repaints the bar only under it, not every button on it
+    if lights is not None:
+        if t.lights:
+            c.register(lights)
+        else:
+            c.unregister(lights)
     cards = [d for d in getattr(win, "_panel_docks", lambda: [])()]
     if any(getattr(t, n, False) for n in FALLING):
-        c.register(win, lambda: frame_region(win), needs=FALLING)
+        c.register(win, lambda: falling_moved(win, frame_region(win)), needs=FALLING)
         for d in cards:
             c.register(d, needs=FALLING)
     else:

@@ -331,6 +331,45 @@ def test_the_web_view_search_address_and_that_it_loads_only_when_shown():
     assert out.stdout.strip().endswith("False"), out.stderr[-2000:]
 
 
+# A window deleted while one of its background jobs runs used to freeze for ever: PySide holds Python's lock while it
+# deletes the window, its thread pool waits for the job, and the job needs that lock. It froze full test runs in
+# test_ui_widgets (the first QTest.qWait after these tests deletes their windows). Run apart: the old code hangs.
+_DELETE_WHILE_BUSY = """
+import time
+from PySide6 import QtWidgets
+from PySide6.QtTest import QTest
+from postterra_sketchmapper.ui.warehousetools import WarehouseTools
+
+class Window(WarehouseTools, QtWidgets.QWidget):
+    pass
+
+app = QtWidgets.QApplication([])
+
+def busy():
+    end = time.time() + 1.5
+    while time.time() < end:
+        pass
+
+for stop_first in (False, True):
+    w = Window()
+    for _ in range(4):
+        w._wh_run(busy, lambda *a: None)
+    time.sleep(0.2)
+    if stop_first:
+        w._wh_stop_work()
+        w._wh_run(busy, lambda *a: None)  # work asked for after the stop (a timer, a picture callback) is not started
+    w.deleteLater()
+    QTest.qWait(20)
+print("deleted")
+"""
+
+
+def test_deleting_a_window_while_its_pictures_are_being_made_does_not_freeze():
+    out = subprocess.run([sys.executable, "-c", _DELETE_WHILE_BUSY], capture_output=True, text=True, timeout=60,
+                         env={**__import__("os").environ, "QT_QPA_PLATFORM": "offscreen"})
+    assert out.stdout.strip() == "deleted", out.stderr[-2000:]
+
+
 # ---------------------------------------------------------------- the tray panel and the menus
 def test_the_tray_panel_searches_and_a_click_places(make_host):
     h, _f = make_host()

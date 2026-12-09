@@ -25,7 +25,7 @@ from PySide6 import QtCore, QtGui, QtWidgets
 
 from .. import _vtk as vtk
 from .. import osm
-from ..photo_ground import PHOTO_FILTER, read_world_file, world_corners
+from ..photo_ground import MAX_SIDE, PHOTO_FILTER, load_photo, photo_place, side_for_many, world_corners
 from . import graphics, store
 
 MAP_NAME = "osm_map"
@@ -93,10 +93,11 @@ class MapLayer:
                                          toolTip="A satellite picture of the place under a design that has a "
                                                  "Location (Export → Location on Earth…)")
             self.map_act.toggled.connect(lambda on: self.set_map_wanted(on))
-            self.photo_act = QtGui.QAction("Put an aerial photo under the design…", self,
-                                           toolTip="Your own aerial or drone photo on the ground: placed exactly by "
-                                                   "its world file (.jgw, .pgw, .tfw, .wld), else under the design "
-                                                   "to line up")
+            self.photo_act = QtGui.QAction("Put an aerial photo or GeoTIFF map under the design…", self,
+                                           toolTip="Your own aerial or drone photos, or GeoTIFF maps (.tif), on the "
+                                                   "ground: placed exactly by their GeoTIFF tags or world file (.jgw, "
+                                                   ".pgw, .tfw, .wld), else under the design to line up. Ctrl+A "
+                                                   "picks every tile of a map at once")
             self.photo_act.triggered.connect(lambda *_: self.add_photo_ground_dialog())
         return [self.map_act, self.photo_act]
 
@@ -313,33 +314,57 @@ class MapLayer:
             self.plotter.render()
 
     # ------------------------------------------------------------------ your own photo
-    def add_photo_ground_dialog(self, path=None):
-        """Put an aerial photo under the design: exactly by its world file, else under the design to line up."""
+    def add_photo_ground_dialog(self, path=None, max_side=None):
+        """Put aerial photos or GeoTIFF maps under the design: each exactly where its world file or its GeoTIFF tags
+        say (turned into the design's coordinate system), else under the design to line up. Several can be picked at
+        once (Ctrl+A: the tiles of one big map); then each is made smaller so all of them fit the graphics card. The
+        file is read on a helper thread. Returns the new model when it is made straight away (the self-test)."""
         if path is None:
-            path, _ = QtWidgets.QFileDialog.getOpenFileName(self, "Put an aerial photo under the design", "",
-                                                            PHOTO_FILTER)
-            if not path:
+            paths = self._ask_open_paths("Put aerial photos or GeoTIFF maps under the design (Ctrl+A picks all)",
+                                         PHOTO_FILTER)
+            if len(paths) > 1:
+                side = side_for_many(len(paths))
+                self.open_many(paths, lambda p: self.add_photo_ground_dialog(p, max_side=side))
                 return None
-        wf = read_world_file(path)
-        corners = None
-        if wf is not None:
-            from PIL import Image
+            if not paths:
+                return None
+            path = paths[0]
+        path, side = str(path), int(max_side or MAX_SIDE)
 
+        def work():
             try:
-                with Image.open(path) as im:
-                    corners = world_corners(wf, *im.size)
-            except Exception:
+                place = photo_place(path)
                 corners = None
-        try:
-            m = self.project.add_photo_ground(path, corners)
-        except ValueError as e:
-            self.error(str(e))
-            return None
-        self._after_model_change()
-        self.selected_models = {m.id}
-        self._model_selection_changed()
-        how = ("Placed by its world file" if corners is not None
-               else "Move, rotate and scale it to line it up, then Lock its layer")
-        self.statusBar().showMessage(f"{m.name}: {how} (Ctrl+Z to undo)")
-        self.cmd_bar.log(f"Aerial photo '{m.name}' · {how}")
-        return m
+                if place.wf is not None:
+                    from PIL import Image
+
+                    Image.MAX_IMAGE_PIXELS = None
+                    with Image.open(path) as im:
+                        corners = world_corners(place.wf, *im.size)  # the full picture's pixels, not the smaller one
+                return place, corners, load_photo(path, side), None
+            except Exception as e:  # reported on the main thread
+                return None, None, None, e
+
+        made = []
+
+        def done(result):
+            place, corners, image, err = result
+            if err is not None:
+                return self.error(f"Could not read the photo {Path(path).name}: {err}")
+            try:
+                m = self.project.add_photo_ground(path, corners, epsg=place.epsg, image=image)
+            except ValueError as e:
+                return self.error(str(e))
+            made.append(m)
+            self._after_model_change()
+            self.selected_models = {m.id}
+            self._model_selection_changed()
+            if corners is not None:
+                self.reset_view()  # where its file says: maybe far from what was in view
+            how = (f"Placed by {place.how}" if corners is not None
+                   else "Move, rotate and scale it to line it up, then Lock its layer")
+            self.statusBar().showMessage(f"{m.name}: {how} (Ctrl+Z to undo)")
+            self.cmd_bar.log(f"Aerial photo '{m.name}' · {how}")
+
+        self.run_task(f"Reading {Path(path).name}…", work, done)
+        return made[0] if made else None

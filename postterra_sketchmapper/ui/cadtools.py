@@ -1034,10 +1034,10 @@ class CadTools:
     def import_model_dialog(self, path=None):
         if self.is_presenting:
             self.leave_present()
-        if path is None:
-            path, _ = QtWidgets.QFileDialog.getOpenFileName(self, "Import 3D model", "", model_filter())
-            if not path:
-                return
+        if path is None:  # several can be picked (Ctrl+A picks all): they come in one after another
+            for p in self._ask_open_paths("Import 3D models (Ctrl+A picks all)", model_filter()):
+                self.import_model_dialog(p)  # into the import queue, in the order picked
+            return
         up = {0: "auto", 1: "z", 2: "y"}[self.up_axis.currentIndex()]
         unit = self.import_units.currentData()
         if unit is None:  # Auto: 3MF files say millimetres, Collada files say their unit; others are metres
@@ -1101,9 +1101,11 @@ class CadTools:
         if not dxf_import.available():
             return self.error("Importing DXF drawings needs the ezdxf package. Install it with:  "
                               "python -m pip install ezdxf")
-        if path is None:
-            path, _ = QtWidgets.QFileDialog.getOpenFileName(self, "Import a DXF drawing", "",
-                                                            "AutoCAD drawings (*.dxf);;All files (*)")
+        if path is None:  # several can be picked: each asks for its layers in turn
+            paths = self._ask_open_paths("Import DXF drawings", "AutoCAD drawings (*.dxf);;All files (*)")
+            if len(paths) > 1:
+                return self.open_many(paths, self.import_dxf_dialog)
+            path = paths[0] if paths else ""
             if not path:
                 return
         path = str(path)
@@ -1137,10 +1139,10 @@ class CadTools:
     def import_geo_dialog(self):
         """Pick an ArcGIS scene layer package (.slpk) to bring in at its real place (Google Earth files and
         geodatabases have their own Import items)."""
-        path, _ = QtWidgets.QFileDialog.getOpenFileName(
-            self, "Import an ArcGIS scene layer package", "", "ArcGIS scene layer package (*.slpk);;All files (*)")
-        if path:
-            self.import_geo_file(path)
+        paths = self._ask_open_paths("Import ArcGIS scene layer packages",
+                                     "ArcGIS scene layer package (*.slpk);;All files (*)")
+        if paths:
+            self.open_many(paths, self.import_geo_file)
 
     @staticmethod
     def _geo_display_path(path) -> Path:

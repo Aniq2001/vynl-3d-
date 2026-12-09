@@ -2269,6 +2269,196 @@ def check_lines_on_walls_push_in_and_out(win, files):
     _settle()
 
 
+def _qt_mouse(win, kind, p, button=Qt.LeftButton):
+    """A real Qt mouse press / move / release at display pixel *p* of the 3D view (VTK's y is up)."""
+    w = win.plotter.interactor
+    dpr = w.devicePixelRatioF()
+    at = QtCore.QPointF(int(p[0]) / dpr, w.height() - 1 - int(p[1]) / dpr)
+    buttons = Qt.NoButton if kind == QtCore.QEvent.MouseButtonRelease else button
+    QtWidgets.QApplication.sendEvent(w, QtGui.QMouseEvent(kind, at, w.mapToGlobal(at), button, buttons,
+                                                           Qt.NoModifier))
+
+
+def check_the_cut_tool_draws_and_pushes_on_walls(win, files):
+    """The Cut tool (U) on a 12 × 8 × 9 m block, by clicks in the window's own view: a square pushed in 0.3 m, a circle
+    pulled out 0.4 m, an arched window (a curve with straight sides) pushed in, and a free-drawn shape (a real mouse
+    stroke) opened right through. Four cuts, each one Undo step, the solid closed, the cut sides drawn as wall, the
+    roof where it was; Tab cycles the chips; Esc while pushing changes nothing. A push frame on a busy scene (30
+    blocks, an apartment and an office) works out its mesh in under 50 ms."""
+    import statistics
+    import time
+
+    from shapely.geometry import box
+
+    from . import design_buildings as db
+    from .gui import _world_to_display
+    from .ui.cuttools import CUT_SHAPES
+
+    if win.is_presenting:
+        win.leave_present()
+    win.new_scene()
+    win.set_view_count(1)
+    prj = win.project
+    a = prj.add_building(box(0, 0, 12, 8), 9.0, base_z=0.0)
+    win._after_model_change(select=[])
+    snap0 = win.snap.currentIndex()
+    win.snap.setCurrentIndex(win.snap.findData(0.0))  # Off: the clicks land where they are
+    cam = win.plotter.renderer.GetActiveCamera()
+    cam.SetFocalPoint(6, 0, 4.5)
+    cam.SetPosition(6, -32, 6)
+    cam.SetViewUp(0, 0, 1)
+    win.plotter.renderer.ResetCameraClippingRange()
+    win.plotter.render()
+    _settle()
+
+    def px(p):
+        return _world_to_display(win.plotter, np.asarray(p, float))
+
+    def push_mouse(depth):
+        """Hover where the shape's middle would be *depth* along the wall's normal."""
+        plan = win._cut["plan"]
+        _vtk_hover(win, px(plan.middle3d() + depth * plan.n))
+        _settle()
+
+    def zones():
+        s = prj.building(a.id).solid
+        return () if s is None or not s.zones else s.zones
+
+    steps = len(prj._undo)
+    win.set_mode("cut")
+    assert not win.cut_chips.isHidden(), "the Cut tool's shape chips are not shown"
+    shown = []
+    for _ in CUT_SHAPES:  # Tab in the view cycles the chips
+        shown.append(win.cut_chips.lit_text())
+        _send_key(win, Qt.Key_Tab)
+    assert shown == ["Square", "Circle", "Curve", "Free draw"] and win.cut_chips.lit_text() == shown[0], \
+        f"Tab did not cycle the shapes ({shown})"
+
+    # 1. a square, two clicks, pushed in by the mouse, then exactly 0.3 m typed
+    win.choose_cut_shape("square")
+    assert win.click_at(*px((1.0, 0, 1.0))) and win.click_at(*px((3.0, 0, 3.0))), "the square did not close"
+    assert win._cut is not None and win._cut["stage"] == "push", "the square is not being pushed"
+    push_mouse(-0.25)
+    assert prj.building(a.id).solid is None, "the push changed the building before the click"
+    assert any(n.startswith("cut_preview_") for n in win.plotter.actors), "the push is not drawn"
+    win._cmd_submit("0.3")
+    assert len(zones()) == 1 and abs(zones()[0].depth + 0.3) < 1e-9, "the square was not pushed in 0.3 m"
+    assert len(prj._undo) == steps + 1, "the square was not one Undo step"
+    assert not any(n.startswith("cut_preview_") for n in win.plotter.actors), "the push preview stayed"
+
+    # 2. a circle (middle, then a click on its edge) pulled out 0.4 m
+    win.choose_cut_shape("circle")
+    assert win.click_at(*px((6.0, 0, 4.5))) and win.click_at(*px((7.0, 0, 4.5))), "the circle did not close"
+    push_mouse(0.3)
+    win._cmd_submit("0.4")
+    assert len(zones()) == 2 and abs(zones()[1].depth - 0.4) < 1e-9, "the circle was not pulled out 0.4 m"
+
+    # Esc while pushing changes nothing
+    assert win.click_at(*px((9.5, 0, 6.5))) and win.click_at(*px((10.0, 0, 6.5)))
+    push_mouse(-0.3)
+    v_before = prj.building(a.id).solid.volume()
+    win.escape_pressed()
+    assert win._cut is None and len(zones()) == 2 and len(prj._undo) == steps + 2, "Esc did not drop the push"
+    assert abs(prj.building(a.id).solid.volume() - v_before) < 1e-9
+
+    # 3. an arched window: straight bottom and sides (L), a curved top, closed with Enter, pushed in 0.2 m
+    win.choose_cut_shape("curve")
+    for p, straight in (((9.0, 0, 1.0), True), ((11.0, 0, 1.0), True), ((11.0, 0, 3.0), False),
+                        ((10.0, 0, 4.0), False), ((9.0, 0, 3.0), True)):
+        assert win.click_at(*px(p)), f"the curve did not take the click at {p}"
+        if straight:
+            win._tool_chosen("line")  # L: the next side straight
+    assert win.click_mode == "cut", "L changed the tool while drawing a curve"
+    win.finish_polygon()  # Enter
+    assert win._cut is not None and win._cut["stage"] == "push", "Enter did not close the curve"
+    push_mouse(-0.15)
+    win._cmd_submit("0.2")
+    arch = zones()[-1]
+    assert len(zones()) == 3 and abs(arch.depth + 0.2) < 1e-9, "the arched window was not pushed in"
+    top = arch.outline[:, 2].max()
+    assert 3.9 < top < 4.05 and len(arch.outline) > 12, "the arch is not curved through its top point"
+
+    # 4. a free-drawn shape: a real mouse stroke round (4, 0, 6.5), then t: right through the wall
+    win.choose_cut_shape("free")
+    ring = [(4.0 + 0.8 * np.cos(t), 0.0, 6.5 + 0.8 * np.sin(t)) for t in np.linspace(0, 2 * np.pi, 60)]
+    _qt_mouse(win, QtCore.QEvent.MouseButtonPress, px(ring[0]))
+    for p in ring[1:]:
+        _qt_mouse(win, QtCore.QEvent.MouseMove, px(p))
+    _qt_mouse(win, QtCore.QEvent.MouseButtonRelease, px(ring[-1]))
+    _settle()
+    assert win._cut is not None and win._cut["stage"] == "push", "the free stroke did not close a shape"
+    win._cmd_submit("t")
+    assert len(zones()) == 4 and zones()[-1].through, "the free shape did not go through the wall"
+
+    s = prj.building(a.id).solid
+    assert s.is_closed() and s.volume() > 0, "the cut building is not closed"
+    assert len(prj._undo) == steps + 4, "the four cuts are not four Undo steps"
+    assert abs(prj.building(a.id).roof_z - 9.0) < 1e-9, "a cut moved the roof"
+    walls = [o for o in win.model_objs if o.name.startswith("walls") and o.building_ids is not None]
+    roofs = [o for o in win.model_objs if o.name.startswith("roof") and o.building_ids is not None]
+
+    sq = zones()[0].outline  # the clicks land a few mm off whole numbers (snap is off)
+    z_lo, x_lo, x_hi = sq[:, 2].min(), sq[:, 0].min(), sq[:, 0].max()
+
+    def low_sill(objs):  # the square's bottom side: facing up, ~1 m up, 0..0.3 m into the wall
+        for o in objs:
+            T = o.vertices[o.faces]
+            mid = T.mean(axis=1)
+            if np.any((np.abs(mid[:, 2] - z_lo) < 1e-4) & (mid[:, 0] > x_lo) & (mid[:, 0] < x_hi)
+                      & (mid[:, 1] > 0.0) & (mid[:, 1] < 0.3)):
+                return True
+        return False
+
+    assert low_sill(walls) and not low_sill(roofs), "the square's sides that face up are not drawn as wall"
+    win.undo()
+    assert len(zones()) == 3, "Undo did not take back the last cut"
+    win.redo()
+    assert len(zones()) == 4
+
+    # a push frame on a busy scene: 30 blocks, an apartment and an office
+    win.set_mode("select")
+    win.new_scene()
+    prj = win.project
+    for i in range(30):
+        prj.add_building(box(i % 6 * 25.0, i // 6 * 25.0, i % 6 * 25.0 + 12, i // 6 * 25.0 + 8), 9.0, base_z=0.0)
+    db.place_building(prj, "apartment", (200.0, 0.0, 0.0), textured=True)
+    db.place_building(prj, "office", (260.0, 0.0, 0.0), textured=True)
+    win._after_model_change(select=[])
+    cam = win.plotter.renderer.GetActiveCamera()
+    cam.SetFocalPoint(6, 0, 4.5)
+    cam.SetPosition(6, -40, 12)
+    cam.SetViewUp(0, 0, 1)
+    win.plotter.renderer.ResetCameraClippingRange()
+    win.plotter.render()
+    _settle()
+    win.set_mode("cut")
+    win.choose_cut_shape("circle")
+    assert win.click_at(*px((6.0, 0, 4.5))) and win.click_at(*px((7.0, 0, 4.5))), "no circle on the busy scene"
+    plan = win._cut["plan"]
+    times, renders = [], []
+    real_render = win.plotter.render
+    try:
+        win.plotter.render = lambda *a, **k: None  # the frame's own work; the redraw is timed on its own below
+        for k in range(1, 11):
+            t0 = time.perf_counter()
+            win._cut_move(*px(plan.middle3d() - 0.04 * k * plan.n))
+            times.append(time.perf_counter() - t0)
+    finally:
+        win.plotter.render = real_render
+    for _ in range(5):
+        t0 = time.perf_counter()
+        win.plotter.render()
+        renders.append(time.perf_counter() - t0)
+    frame, draw = statistics.median(times), statistics.median(renders)
+    print(f"cut push frame: {frame * 1000:.1f} ms work + {draw * 1000:.1f} ms redraw (32 buildings)")
+    assert frame < 0.05, f"a push frame took {frame * 1000:.0f} ms to work out (over 50 ms)"
+    win.escape_pressed()
+    win.snap.setCurrentIndex(snap0)
+    win.set_mode("select")
+    win.new_scene()
+    _settle()
+
+
 class _TileReply:
     def __init__(self, data):
         self._data = data
@@ -3561,6 +3751,7 @@ CHECKS = (
     check_follow_me_3d_text_walk_protractor_and_rotated_rectangle,
     check_sandbox_terrain_scale_grips_and_tape_resize,
     check_lines_on_walls_push_in_and_out,
+    check_the_cut_tool_draws_and_pushes_on_walls,
     check_high_contrast_is_solid_and_saved,
     check_sounds_are_off_until_switched_on,
     check_the_plan_has_hatching_and_dimensions,

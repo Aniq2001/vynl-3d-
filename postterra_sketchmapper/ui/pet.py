@@ -1,10 +1,12 @@
-"""A small pet idling in the status row (Customize theme… › Extras): a cat, a dog or a penguin. Off unless the person
-switches it on (store.pet). It sits in the free stretch between the status message and the right corner (never on
-the memory reading, the message, the festive props or the size grip), blinks, looks round, now and then strolls a few
-steps, naps after a while, looks at the pointer when it comes near and hops with a heart when clicked.
+"""A small pet living in the status row (Customize theme… › Extras): a cat, a dog or a penguin. Off unless the person
+switches it on (store.pet). It has the free stretch between the status message and the right corner to itself (never
+the memory reading, the message, the festive props or the size grip): it walks left and right along it, sits and looks
+round, plays with its toy (a ball of yarn, a tennis ball, a snowball: a play bow, a pat, then a chase; the penguin
+chases on its belly), naps after a while, looks at the pointer when it comes near and hops with a heart when clicked.
+While it shows, the status row is a little taller (:data:`ROW_H`) so it can be big enough to see.
 
 It moves only while animations are on, graphics are High and the app is in front; otherwise it sits still and no timer
-runs. The timer repaints only the pet's own small box."""
+runs. The timer repaints only where the pet and its toy were and are."""
 from __future__ import annotations
 
 import math
@@ -18,13 +20,24 @@ from . import theme as th
 
 KINDS = [("cat", "Cat"), ("dog", "Dog"), ("penguin", "Penguin")]
 FPS = 15
-ART_H = 20  # the pet's drawing height (px), a little less on a thin row
-ROOM = 10  # extra width beside the drawing for the heart and the "z"
+ART_H = 28  # the pet's drawing height (px)
+ROW_H = 34  # the status row is at least this tall while the pet shows
+ROOM = 12  # room beside the drawing for the heart and the "z"
 GAP = 14  # kept clear of the message text and of what stands on the right
-WALK_SPEED = 13.0  # px a second
-SIT_S = (4.0, 10.0)
-NAP_AFTER_S = (50.0, 70.0)  # awake this long, it naps ...
-NAP_S = (45.0, 90.0)  # ... for this long (the pointer or a click wakes it sooner)
+WALK_SPEED = 22.0  # px a second
+RUN_SPEED = {"cat": 50.0, "dog": 54.0, "penguin": 60.0}  # chasing the toy (the penguin slides)
+WALK_PX = (60.0, 350.0)  # how far one stroll goes
+SIT_S = (2.5, 6.0)
+NAP_AFTER_S = (35.0, 55.0)  # awake this long, it naps ...
+NAP_S = (18.0, 35.0)  # ... for this long (the pointer or a click wakes it sooner)
+WALK_EVERY_S = 15.0  # sitting about longer than this, it goes for a stroll ...
+PLAY_EVERY_S = 40.0  # ... and without a game for this long, it fetches its toy
+PLAY_ROUNDS = (2, 4)  # pats in one game
+BOW_S, BAT_AT_S = 0.9, 0.5  # a play bow lasts this long; the paw sends the toy off this far into it
+BAT_SPEED = (75.0, 135.0)  # px a second
+TOY_DRAG = 1.5  # the toy slows by this share a second
+TOY_FADE_S = 1.2
+GAME_MAX_S = 14.0  # a chase that can't end in this long is over
 HOP_S = 0.7
 HAPPY_S = 2.0
 HEART_S = 1.3
@@ -39,7 +52,8 @@ def _graphics_animate() -> bool:
 
 
 class Pet(QtWidgets.QWidget):
-    """The pet, a child of the status bar *bar*. *rng*: its random choices (a seeded one in tests)."""
+    """The pet, a child of the status bar *bar*, covering its free stretch. *rng*: its random choices (a seeded one in
+    tests)."""
 
     def __init__(self, bar: QtWidgets.QStatusBar, kind: str = "cat", rng: random.Random | None = None):
         super().__init__(bar)
@@ -49,16 +63,20 @@ class Pet(QtWidgets.QWidget):
         self.setFocusPolicy(Qt.NoFocus)
         self.setMouseTracking(True)
         self._bar = bar
+        self._row_min: int | None = None  # the row's own minimum height, put back when the pet goes
         self._rng = rng or random.Random()
         self._kind = kind if kind in dict(KINDS) else "cat"
         self._on = False
         self._t = 0.0  # animation time
         self._pose = "sit"
-        self._pose_left = self._rng.uniform(*SIT_S)  # time left in the pose (sit, sleep, hop)
+        self._pose_left = 2.0  # time left in the pose (sit, sleep); the first look round comes soon
         self._awake = 0.0  # time since it last woke
         self._nap_at = self._rng.uniform(*NAP_AFTER_S)
-        self._x = None  # the widget's left edge in the bar (float, for smooth walking)
+        self._since_walk = 0.0
+        self._since_play = 0.0
+        self._px: float | None = None  # the middle of the pet, in the status bar's x
         self._target = 0.0
+        self._last_way = -1
         self._facing = -1
         self._look = 0.0
         self._glance = 0.0  # time left of a look round
@@ -67,11 +85,13 @@ class Pet(QtWidgets.QWidget):
         self._happy = 0.0
         self._hop = 0.0  # time into a hop
         self._hearts: list[float] = []  # each heart's age
+        self._toy: dict | None = None  # {"x" (status bar x), "vx", "spin", "fade" (None, or time into fading)}
+        self._game = {"rounds": 0, "bow": 0.0, "batted": False, "time": 0.0}
+        self._dirty = QtCore.QRect()
         self._place_queued = False
         self._timer = QtCore.QTimer(self)
         self._timer.setInterval(int(1000 / FPS))
         self._timer.timeout.connect(self._tick)
-        self._last = None  # perf time of the last tick
         self._clock = QtCore.QElapsedTimer()
         bar.installEventFilter(self)
         bar.messageChanged.connect(lambda *_: self.place_soon())
@@ -84,10 +104,16 @@ class Pet(QtWidgets.QWidget):
     def set_on(self, on: bool) -> None:
         self._on = bool(on)
         if self._on:
+            if self._row_min is None:
+                self._row_min = self._bar.minimumHeight()
+            self._bar.setMinimumHeight(max(self._row_min, ROW_H))
             self._watch()
             self._place()
         else:
             self.hide()
+            if self._row_min is not None:
+                self._bar.setMinimumHeight(self._row_min)
+                self._row_min = None
         self.sync()
 
     def is_on(self) -> bool:
@@ -103,7 +129,12 @@ class Pet(QtWidgets.QWidget):
 
     # ------------------------------------------------------------------ what it is doing
     def pose(self) -> str:
+        """"sit", "walk", "run" (chasing its toy), "play" (a play bow, patting the toy), "sleep" or "hop"."""
         return self._pose
+
+    def facing(self) -> int:
+        """1: facing right, -1: facing left."""
+        return self._facing
 
     def look(self) -> float:
         """Where its eyes turn: -1 left .. 1 right (on screen)."""
@@ -129,12 +160,12 @@ class Pet(QtWidgets.QWidget):
         msg = bar.findChild(QtWidgets.QLabel, "statusMessage")
         props = bar.findChild(QtWidgets.QWidget, "FestiveProps")
         grip = bar.findChild(QtWidgets.QSizeGrip)
-        meter = msg.parentWidget().layout().itemAt(0).widget() if msg is not None and msg.parentWidget() and \
-            msg.parentWidget().layout() and msg.parentWidget().layout().count() else None
+        row = msg.parentWidget().layout() if msg is not None and msg.parentWidget() is not None else None
+        meter = row.itemAt(0).widget() if row is not None and row.count() else None
         return strip, msg, props, grip, meter
 
     def span(self) -> tuple[int, int]:
-        """The x range (in the status bar) the pet may stand in: from past the status message's text to before the
+        """The x range (in the status bar) that is the pet's: from past the status message's text to before the
         festive props, the size grip or the corner."""
         bar = self._bar
         strip, msg, props, grip, meter = self._bounds()
@@ -151,11 +182,20 @@ class Pet(QtWidgets.QWidget):
                 right = min(right, w.geometry().left() - GAP // 2)
         return left, right
 
-    def _size(self) -> QtCore.QSize:
-        h = max(12, self._bar.height())
-        art_h = min(ART_H, h - 4)
-        art_w = int(math.ceil(art_h * pet_art.UNIT_W / pet_art.UNIT_H))
-        return QtCore.QSize(art_w + 2 * ROOM, h)
+    def _art(self) -> tuple[float, float]:
+        """The drawing's height and width (px)."""
+        h = max(12, self.height() if self._on and not self.isHidden() else self._bar.height())
+        art_h = float(min(ART_H, max(12, h - 6)))
+        return art_h, art_h * pet_art.UNIT_W / pet_art.UNIT_H
+
+    def _toy_r(self) -> float:
+        return self._art()[0] * 0.17
+
+    def _limits(self) -> tuple[float, float]:
+        """Where the middle of the pet may be (status bar x)."""
+        left, right = self.span()
+        half = self._art()[1] / 2.0 + 2.0
+        return left + half, max(left + half, right - half)
 
     def place_soon(self) -> None:
         if not self._place_queued:
@@ -167,20 +207,31 @@ class Pet(QtWidgets.QWidget):
         if not self._on or not self._bar.isVisible():
             return
         left, right = self.span()
-        size = self._size()
-        if right - left < size.width():  # no room: not shown, still switched on
+        art_w = self._art()[1]
+        if right - left < art_w + 2 * ROOM:  # no room: not shown, still switched on
             if not self.isHidden():
                 self.hide()
             return
-        if self._x is None:
-            self._x = float(right - size.width())  # starts at the right end
-            self._target = self._x
-        self._x = min(max(self._x, float(left)), float(right - size.width()))
-        self._target = min(max(self._target, float(left)), float(right - size.width()))
-        self.setGeometry(int(round(self._x)), 0, size.width(), size.height())
+        self.setGeometry(left, 0, right - left, self._bar.height())
+        if self._px is None:
+            self._px = float(right) - art_w / 2.0 - 4.0  # starts at the right end
+            self._target = self._px
+        self._keep_inside()
         if self.isHidden():
             self.show()
             self.raise_()
+        self.update()
+
+    def _keep_inside(self) -> None:
+        if self._px is None:
+            return
+        lo, hi = self._limits()
+        self._px = min(max(self._px, lo), hi)
+        self._target = min(max(self._target, lo), hi)
+        if self._toy is not None:
+            left, right = self.span()
+            r = self._toy_r()
+            self._toy["x"] = min(max(self._toy["x"], left + r), right - r)
 
     # ------------------------------------------------------------------ moving or not
     def _app_active(self) -> bool:
@@ -199,7 +250,9 @@ class Pet(QtWidgets.QWidget):
                 self._timer.start()
         elif self._timer.isActive():
             self._timer.stop()
-            self._pose, self._hop, self._hearts, self._blink = ("sit" if self._pose == "hop" else self._pose), 0.0, [], 0.0
+            if self._pose in ("hop", "walk", "run", "play"):
+                self._sit()
+            self._toy, self._hop, self._hearts, self._blink = None, 0.0, [], 0.0
             self.update()
 
     def _tick(self) -> None:
@@ -207,18 +260,25 @@ class Pet(QtWidgets.QWidget):
             self.sync()
             return
         dt = min(0.25, self._clock.restart() / 1000.0)
+        before = self._extent()
         self.advance(dt, QtGui.QCursor.pos())
-        self.update()
+        self.update(before.united(self._extent()))
+
+    def _extent(self) -> QtCore.QRect:
+        """Where the pet, its hearts, its "z" and its toy are drawn now (widget coordinates)."""
+        body = self.body_rect()
+        r = QtCore.QRectF(body.left() - ROOM, 0, body.width() + 2 * ROOM, self.height())
+        toy = self.toy_rect()
+        if toy is not None:
+            r = r.united(toy.adjusted(-2.5 * toy.width(), -2, 2, 2))
+        return r.toAlignedRect()
 
     # ------------------------------------------------------------------ behaviour
-    def _centre_x(self) -> float:
-        return (self._x if self._x is not None else self.x()) + self.width() / 2.0
-
     def _near(self, pointer: QtCore.QPoint | None) -> float | None:
         """How far right of the pet (px, on screen) the pointer is, when it is near; else None."""
         if pointer is None or not self.isVisible():
             return None
-        c = self.mapToGlobal(QtCore.QPoint(self.width() // 2, self.height() // 2))
+        c = self.mapToGlobal(self.body_rect().center().toPoint())
         dx, dy = pointer.x() - c.x(), pointer.y() - c.y()
         return float(dx) if abs(dx) <= NEAR_X and abs(dy) <= NEAR_Y else None
 
@@ -234,19 +294,26 @@ class Pet(QtWidgets.QWidget):
     def advance(self, dt: float, pointer: QtCore.QPoint | None = None) -> None:
         """Move the pet on by *dt* seconds; *pointer*: where the pointer is on screen (None: far away)."""
         self._t += dt
-        self._awake += dt if self._pose != "sleep" else 0.0
+        if self._pose != "sleep":
+            self._awake += dt
+            self._since_play += dt
+            if self._pose != "walk":
+                self._since_walk += dt
         self._hearts = [a + dt for a in self._hearts if a + dt < HEART_S]
         self._happy = max(0.0, self._happy - dt)
         self._blink = max(0.0, self._blink - dt)
         self._blink_in -= dt
         if self._blink_in <= 0:
             self._blink, self._blink_in = BLINK_S, self._rng.uniform(2.5, 5.0)
+        self._roll_toy(dt)
         near = self._near(pointer)
         if self._pose == "hop":
             self._hop += dt
             if self._hop >= HOP_S:
                 self._hop = 0.0
                 self._sit()
+        elif self._pose in ("play", "run"):
+            self._play(dt)
         elif near is not None:
             if self._pose in ("sleep", "walk"):
                 self._wake()
@@ -256,7 +323,7 @@ class Pet(QtWidgets.QWidget):
             self._pose_left = max(self._pose_left, 1.0)  # stays sitting while watched
         else:
             self._idle(dt)
-        self._place_x()
+        self._keep_inside()
 
     def _idle(self, dt: float) -> None:
         if self._glance > 0:
@@ -264,14 +331,9 @@ class Pet(QtWidgets.QWidget):
         elif self._pose != "sleep":
             self._look *= max(0.0, 1.0 - 4.0 * dt)
         if self._pose == "walk":
-            step = WALK_SPEED * dt
-            gap = self._target - (self._x or 0.0)
-            if abs(gap) <= step:
-                self._x = self._target
+            if self._step_to(self._target, WALK_SPEED * dt):
+                self._since_walk = 0.0
                 self._sit()
-            else:
-                self._x = (self._x or 0.0) + math.copysign(step, gap)
-                self._facing = 1 if gap > 0 else -1
             return
         self._pose_left -= dt
         if self._pose == "sit" and self._awake >= self._nap_at:  # time for a nap
@@ -282,41 +344,118 @@ class Pet(QtWidgets.QWidget):
         if self._pose == "sleep":
             self._wake()
             return
+        if self._since_play >= PLAY_EVERY_S and self._start_game():
+            return
+        if self._since_walk >= WALK_EVERY_S and self._walk():
+            return
         roll = self._rng.random()
-        if roll < 0.55 and self._walk():
+        if roll < 0.45 and self._walk():
+            return
+        if roll < 0.7 and self._start_game():
             return
         self._sit()
-        if roll < 0.85:  # a look round
-            self._look, self._glance = self._rng.choice((-1.0, -0.6, 0.6, 1.0)), self._rng.uniform(1.0, 2.2)
+        self._look, self._glance = self._rng.choice((-1.0, -0.6, 0.6, 1.0)), self._rng.uniform(1.0, 2.2)  # a look round
 
-    def _walk(self) -> bool:
-        """Set off a few steps along the row; False when there is no room."""
-        if self._x is None:
-            return False
-        left, right = self.span()
-        hi = right - self.width()
-        if hi - left < 20:
-            return False
-        for _ in range(6):
-            target = self._x + self._rng.choice((-1, 1)) * self._rng.uniform(20.0, 110.0)
-            target = min(max(target, float(left)), float(hi))
-            if abs(target - self._x) >= 15:
-                self._target, self._pose = target, "walk"
-                return True
+    def _step_to(self, target: float, step: float) -> bool:
+        """Move toward *target* by *step*, facing that way; True on arriving."""
+        if self._px is None:
+            return True
+        gap = target - self._px
+        if abs(gap) <= step:
+            self._px = target
+            return True
+        self._px += math.copysign(step, gap)
+        self._facing = 1 if gap > 0 else -1
         return False
 
-    def _place_x(self) -> None:
-        if self._x is None or not self._on:
+    def _walk(self) -> bool:
+        """Set off along the row, mostly the other way from the last stroll; False when there is no room."""
+        if self._px is None:
+            return False
+        lo, hi = self._limits()
+        room = {-1: self._px - lo, 1: hi - self._px}
+        ways = [w for w in (-1, 1) if room[w] >= WALK_PX[0]]
+        if not ways:
+            return False
+        way = -self._last_way if -self._last_way in ways and self._rng.random() < 0.75 else self._rng.choice(ways)
+        self._target = self._px + way * self._rng.uniform(WALK_PX[0], min(WALK_PX[1], room[way]))
+        self._pose, self._last_way, self._facing = "walk", way, way
+        return True
+
+    # ------------------------------------------------------------------ the game
+    def _start_game(self) -> bool:
+        """Fetch the toy and start a game; False when there is no room for one."""
+        if self._px is None:
+            return False
+        lo, hi = self._limits()
+        if hi - lo < 120:
+            return False
+        if (self._facing > 0 and hi - self._px < 60) or (self._facing < 0 and self._px - lo < 60):
+            self._facing = -self._facing  # play toward the open side
+        art_w, r = self._art()[1], self._toy_r()
+        self._toy = {"x": self._px + self._facing * (art_w * 0.5 + r), "vx": 0.0, "spin": 0.0, "fade": None}
+        self._game = {"rounds": self._rng.randint(*PLAY_ROUNDS), "bow": 0.0, "batted": False, "time": 0.0}
+        self._pose, self._since_play, self._look = "play", 0.0, 0.0
+        self._keep_inside()
+        return True
+
+    def _end_game(self) -> None:
+        if self._toy is not None and self._toy["fade"] is None:
+            self._toy["fade"] = 0.0
+        self._happy = HAPPY_S
+        self._sit()
+
+    def _play(self, dt: float) -> None:
+        g, toy = self._game, self._toy
+        if toy is None or toy["fade"] is not None:
+            self._sit()
             return
+        g["time"] += dt
+        if self._pose == "play":
+            g["bow"] += dt
+            if not g["batted"] and g["bow"] >= BAT_AT_S:
+                toy["vx"] = self._facing * self._rng.uniform(*BAT_SPEED)
+                g["batted"], g["rounds"] = True, g["rounds"] - 1
+            if g["bow"] >= BOW_S:
+                self._pose = "run"
+            return
+        # running after the toy: catch up with it from the side it is on
+        art_w, r = self._art()[1], self._toy_r()
+        way = 1 if toy["x"] >= self._px else -1
+        target = toy["x"] - way * (art_w * 0.5 + r)
+        arrived = self._step_to(target, RUN_SPEED.get(self._kind, 50.0) * dt)
+        self._facing = way
+        if arrived and abs(toy["vx"]) < 20.0:
+            if g["rounds"] > 0:
+                lo, hi = self._limits()
+                if (way > 0 and hi - self._px < 50) or (way < 0 and self._px - lo < 50):
+                    self._end_game()  # cornered: the game is over
+                    return
+                self._pose, g["bow"], g["batted"] = "play", 0.0, False
+            else:
+                self._end_game()
+        elif g["time"] > GAME_MAX_S:
+            self._end_game()
+
+    def _roll_toy(self, dt: float) -> None:
+        toy = self._toy
+        if toy is None:
+            return
+        if toy["fade"] is not None:
+            toy["fade"] += dt
+            if toy["fade"] >= TOY_FADE_S:
+                self._toy = None
+                return
+        r = self._toy_r()
+        toy["x"] += toy["vx"] * dt
+        toy["spin"] += toy["vx"] * dt / max(1.0, r)
+        toy["vx"] *= math.exp(-TOY_DRAG * dt)
+        if abs(toy["vx"]) < 3.0:
+            toy["vx"] = 0.0
         left, right = self.span()
-        hi = right - self.width()
-        if hi < left:
-            return
-        self._x = min(max(self._x, float(left)), float(hi))
-        self._target = min(max(self._target, float(left)), float(hi))
-        x = int(round(self._x))
-        if x != self.x():
-            self.move(x, 0)
+        if toy["x"] < left + r or toy["x"] > right - r:  # off the end of the stretch: it bounces back
+            toy["x"] = min(max(toy["x"], left + r), right - r)
+            toy["vx"] = -0.6 * toy["vx"]
 
     # ------------------------------------------------------------------ events
     def eventFilter(self, obj, e):
@@ -336,11 +475,17 @@ class Pet(QtWidgets.QWidget):
 
     def body_rect(self) -> QtCore.QRectF:
         """Where the pet is drawn now (widget coordinates), lifted while it hops."""
-        size = self._size()
-        art_h = min(ART_H, size.height() - 4)
-        art_w = art_h * pet_art.UNIT_W / pet_art.UNIT_H
+        art_h, art_w = self._art()
+        cx = (self._px if self._px is not None else self.x() + self.width() / 2.0) - self.x()
         lift = math.sin(math.pi * min(1.0, self._hop / HOP_S)) * 4.0 if self._pose == "hop" else 0.0
-        return QtCore.QRectF((self.width() - art_w) / 2.0, self.height() - 2 - art_h - lift, art_w, art_h)
+        return QtCore.QRectF(cx - art_w / 2.0, self.height() - 2 - art_h - lift, art_w, art_h)
+
+    def toy_rect(self) -> QtCore.QRectF | None:
+        """Where the toy is (widget coordinates); None without one."""
+        if self._toy is None:
+            return None
+        r = self._toy_r()
+        return QtCore.QRectF(self._toy["x"] - self.x() - r, self.height() - 2 - 2 * r, 2 * r, 2 * r)
 
     def mouseMoveEvent(self, e):
         on = self.body_rect().contains(e.position()) and self.moving()
@@ -352,6 +497,8 @@ class Pet(QtWidgets.QWidget):
                 self.moving() or (motion.enabled() and _graphics_animate())):
             e.ignore()
             return
+        if self._toy is not None:
+            self._end_game()
         self._pose, self._hop, self._happy = "hop", 0.0, HAPPY_S
         self._awake = 0.0
         self._hearts.append(0.0)
@@ -369,15 +516,20 @@ class Pet(QtWidgets.QWidget):
             pet_art.paint(p, self._kind, body, self._pose, t=0.0 if still else self._t, facing=self._facing,
                           blink=self._blink > 0 and self._pose != "sleep", look=look, dark=dark,
                           happy=self._happy > 0)
+            toy = self.toy_rect()
+            if toy is not None:
+                fade = self._toy["fade"]
+                pet_art.paint_toy(p, self._kind, toy.center(), toy.width() / 2.0, self._toy["spin"],
+                                  1.0 if fade is None else 1.0 - fade / TOY_FADE_S)
             head_x = body.center().x() + self._facing * body.width() * 0.32
             if self._pose == "sleep":
-                size = max(5.0, body.height() * 0.3)
+                size = max(5.0, body.height() * 0.28)
                 rise = (self._t * 0.5) % 1.0 if not still else 0.4
-                at = QtCore.QPointF(head_x + self._facing * 3.0 - size * 0.4, body.top() - size * 0.2 - rise * 3.0)
+                at = QtCore.QPointF(head_x + self._facing * 3.0 - size * 0.4, body.top() - size * 0.1 - rise * 3.0)
                 pet_art.paint_z(p, at, size, 1.0 - 0.6 * rise, pal.get("muted", "#8a8f98"))
             for age in self._hearts:
                 f = age / HEART_S
-                centre = QtCore.QPointF(head_x + self._facing * (3.0 + 2.0 * f), body.top() + 2.0 - 7.0 * f)
-                pet_art.paint_heart(p, centre, 7.0, 1.0 - f * f)
+                centre = QtCore.QPointF(head_x + self._facing * (3.0 + 2.0 * f), body.top() + 3.0 - 7.0 * f)
+                pet_art.paint_heart(p, centre, 8.0, 1.0 - f * f)
         finally:
             p.end()

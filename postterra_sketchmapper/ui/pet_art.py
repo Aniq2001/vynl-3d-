@@ -93,6 +93,37 @@ def _legs(p: QtGui.QPainter, xs, top: float, col: dict, phase: float | None) -> 
 
 
 # ---------------------------------------------------------------------------------------------- cat
+def _cat_head(p, hx, hy, blink, look, happy):
+    c = CAT
+    dx = 0.8 * look
+    _fill(p, _poly((hx - 3.6, hy - 2.6), (hx - 3.0, hy - 7.6), (hx - 0.2, hy - 4.8)), c["body"], c["line"])
+    _fill(p, _poly((hx + 0.6, hy - 5.0), (hx + 3.6, hy - 7.8), (hx + 4.4, hy - 2.8)), c["body"], c["line"])
+    _fill(p, _ellipse(hx, hy, 5.0, 4.7), c["body"], c["line"])
+    _fill(p, _ellipse(hx + 2.1, hy + 1.9, 2.4, 1.7), c["light"], None)
+    _eyes(p, ((hx - 0.9 + dx, hy - 0.4), (hx + 2.1 + dx, hy - 0.4)), c["eye"], blink, happy)
+    _fill(p, _poly((hx + 3.4, hy + 0.9), (hx + 4.6, hy + 0.9), (hx + 4.0, hy + 1.7)), c["nose"], None)
+
+
+def _bow(p, col: dict, t: float, sway: float, stripes: bool) -> None:
+    """A play bow's body: chest down, rear up, the hind legs long, both front paws on the ground ahead, one patting."""
+    pat = max(0.0, math.sin(t * 9.0)) * 2.2
+    _legs(p, (8.2, 10.6), 14.2, col, None)
+    p.save()
+    p.translate(14.6, 15.6)
+    p.rotate(16.0)
+    _fill(p, _ellipse(0.0, 0.0, 8.2, 4.4), col["body"], col["line"])
+    if stripes:
+        p.setPen(_pen(col["dark"], 0.9))
+        for x in (-4.0, -1.6, 0.8):
+            p.drawLine(QPointF(x, -4.0), QPointF(x + 0.7, -2.0))
+    else:
+        _fill(p, _ellipse(-3.2, -1.4, 2.6, 1.9), col["dark"], None)
+    p.restore()
+    for x, lift in ((17.6, 0.0), (19.2, pat)):
+        paw = QtGui.QPainterPath()
+        paw.addRoundedRect(QtCore.QRectF(x, 21.5 - lift, 8.2, 2.5), 1.2, 1.2)
+        _fill(p, paw, col["body"], col["line"])
+
 def _cat(p, pose, t, blink, look, happy):
     c = CAT
     sway = math.sin(t * 1.8) * 1.8
@@ -115,8 +146,8 @@ def _cat(p, pose, t, blink, look, happy):
         _fill(p, _ellipse(24.4, 19.0, 2.2, 1.5), c["light"], None)
         _closed_eyes(p, ((21.4, 17.4), (24.2, 17.4)), c["eye"])
         return
-    if pose == "walk":
-        phase = t * 9.0
+    if pose in ("walk", "run"):
+        phase = t * (17.0 if pose == "run" else 9.0)
         tail = QtGui.QPainterPath(QPointF(7.5, 14.0))
         tail.cubicTo(QPointF(4.0, 11.0), QPointF(3.0, 6.0), QPointF(5.0 + sway, 3.0))
         _stroke(p, tail, c["body"], 2.2, c["line"])
@@ -126,15 +157,14 @@ def _cat(p, pose, t, blink, look, happy):
         p.setPen(_pen(c["dark"], 0.9))
         for x in (11.0, 13.4, 15.8):
             p.drawLine(QPointF(x, 11.2), QPointF(x + 0.7, 13.2))
-        hx, hy = 24.0, 10.4
-        bob = 0.35 * math.sin(phase * 2)
-        hy += bob
-        _fill(p, _poly((hx - 3.6, hy - 2.6), (hx - 3.0, hy - 7.6), (hx - 0.2, hy - 4.8)), c["body"], c["line"])
-        _fill(p, _poly((hx + 0.6, hy - 5.0), (hx + 3.6, hy - 7.8), (hx + 4.4, hy - 2.8)), c["body"], c["line"])
-        _fill(p, _ellipse(hx, hy, 5.0, 4.7), c["body"], c["line"])
-        _fill(p, _ellipse(hx + 2.1, hy + 1.9, 2.4, 1.7), c["light"], None)
-        _eyes(p, ((hx - 0.9 + dx, hy - 0.4), (hx + 2.1 + dx, hy - 0.4)), c["eye"], blink, happy)
-        _fill(p, _poly((hx + 3.4, hy + 0.9), (hx + 4.6, hy + 0.9), (hx + 4.0, hy + 1.7)), c["nose"], None)
+        _cat_head(p, 24.0, 10.4 + 0.35 * math.sin(phase * 2), blink, look, happy)
+        return
+    if pose == "play":  # a play bow, the tail high and swishing
+        tail = QtGui.QPainterPath(QPointF(7.4, 12.6))
+        tail.cubicTo(QPointF(4.6, 9.0), QPointF(6.6 + sway, 4.4), QPointF(4.0 + 1.4 * sway, 1.8))
+        _stroke(p, tail, c["body"], 2.2, c["line"])
+        _bow(p, c, t, sway, True)
+        _cat_head(p, 23.4, 15.0, blink, look, True)
         return
     # sit (and hop: the same pose, lifted by the widget)
     tail = QtGui.QPainterPath(QPointF(10.5, 22.6))
@@ -204,9 +234,14 @@ def _dog(p, pose, t, blink, look, happy):
         ear.cubicTo(QPointF(21.0, 20.4), QPointF(21.8, 17.6), QPointF(21.0, 15.4))
         _fill(p, ear, c["dark"], c["line"])
         return
-    if pose == "walk":
-        phase = t * 9.0
-        _dog_tail(p, QPointF(7.2, 13.4), t, happy, 50.0)
+    if pose == "play":  # a play bow, the tail up and wagging hard
+        _dog_tail(p, QPointF(7.4, 12.8), t, True, 70.0)
+        _bow(p, c, t, 0.0, False)
+        _dog_head(p, 23.2, 15.4, blink, look, True, 0.8 * math.sin(t * 9.0))
+        return
+    if pose in ("walk", "run"):
+        phase = t * (17.0 if pose == "run" else 9.0)
+        _dog_tail(p, QPointF(7.2, 13.4), t, happy or pose == "run", 50.0)
         _legs(p, (8.4, 10.8, 17.4, 19.8), 16.0, c, phase)
         _fill(p, _ellipse(14.4, 15.0, 8.6, 4.8), c["body"], c["line"])
         _fill(p, _ellipse(12.0, 13.6, 2.8, 2.0), c["dark"], None)
@@ -227,13 +262,34 @@ def _penguin(p, pose, t, blink, look, happy, dark):
     c = PENGUIN
     line = c["line_dark"] if dark else c["line"]
     dx = 0.7 * look
+    if pose == "run":  # a belly slide
+        for x, y in ((4.4, 21.2), (5.2, 22.6)):
+            _fill(p, _ellipse(x, y, 2.0, 0.9), c["beak"], line)
+        _fill(p, _ellipse(15.6, 20.2, 11.0, 3.9), c["body"], line)
+        _fill(p, _ellipse(16.8, 21.9, 9.0, 1.9), c["belly"], None)
+        p.save()
+        p.translate(13.0, 18.4)
+        p.rotate(-8.0)
+        _fill(p, _ellipse(-3.0, 0.0, 4.4, 1.3), c["body"], line)
+        p.restore()
+        _fill(p, _ellipse(25.6, 17.6, 4.0, 3.7), c["body"], line)
+        _fill(p, _ellipse(26.8, 17.9, 2.6, 2.3), c["belly"], None)
+        _eyes(p, ((27.4, 17.0),), c["eye"], blink, True)
+        _fill(p, _ellipse(27.6, 19.0, 0.9, 0.5), c["cheek"], None)
+        _fill(p, _poly((29.2, 17.0), (32.0, 17.9), (29.2, 18.8)), c["beak"], line)
+        streak = QtGui.QColor(line)
+        streak.setAlphaF(0.55)
+        p.setPen(QtGui.QPen(streak, 0.7))
+        for x, y, w in ((0.0, 17.6, 2.6), (0.8, 19.6, 2.0)):
+            p.drawLine(QPointF(x, y), QPointF(x + w, y))
+        return
     if pose == "walk":
         phase = t * 8.0
         tilt = 9.0 * math.sin(phase)
         lift = (max(0.0, math.sin(phase)) * 1.1, max(0.0, -math.sin(phase)) * 1.1)
     else:
-        tilt = 3.0 * math.sin(t * 1.4) if pose != "sleep" else 6.0
-        lift = (0.0, 0.0)
+        tilt = {"sleep": 6.0, "play": 7.0 * math.sin(t * 9.0)}.get(pose, 3.0 * math.sin(t * 1.4))
+        lift = (max(0.0, math.sin(t * 9.0)) * 1.2, max(0.0, -math.sin(t * 9.0)) * 1.2) if pose == "play" else (0.0, 0.0)
     squash = 0.9 if pose == "sleep" else 1.0
     for k, x in enumerate((13.6, 18.4)):
         _fill(p, _ellipse(x, 23.2 - lift[k], 2.3, 0.95), c["beak"], line)
@@ -248,15 +304,17 @@ def _penguin(p, pose, t, blink, look, happy, dark):
     _fill(p, _ellipse(17.4, 15.4, 4.9, 7.4), c["belly"], None)
     _fill(p, _ellipse(18.8, 8.2, 3.5, 2.7), c["belly"], None)
     p.save()
-    raised = pose == "hop"
     p.translate(11.4, 11.0)
-    p.rotate(140.0 if raised else 14.0 + 4.0 * math.sin(t * (8.0 if pose == "walk" else 1.4)))
+    if pose == "play":
+        p.rotate(135.0 + 30.0 * math.sin(t * 14.0))  # flapping with joy
+    else:
+        p.rotate(140.0 if pose == "hop" else 14.0 + 4.0 * math.sin(t * (8.0 if pose == "walk" else 1.4)))
     _fill(p, _ellipse(0.0, 4.2, 1.8, 4.8), c["body"], line)
     p.restore()
     if pose == "sleep":
         _closed_eyes(p, ((19.4, 7.9),), c["eye"])
     else:
-        _eyes(p, ((19.4 + dx, 7.7),), c["eye"], blink, happy)
+        _eyes(p, ((19.4 + dx, 7.7),), c["eye"], blink, happy or pose == "play")
     _fill(p, _ellipse(20.0, 10.4, 1.1, 0.6), c["cheek"], None)
     _fill(p, _poly((21.4, 8.4), (25.4, 9.5), (21.4, 10.6)), c["beak"], line)
     p.restore()
@@ -265,7 +323,8 @@ def _penguin(p, pose, t, blink, look, happy, dark):
 # ---------------------------------------------------------------------------------------------- the one entry
 def paint(p: QtGui.QPainter, kind: str, rect: QtCore.QRectF, pose: str, t: float = 0.0, facing: int = 1,
           blink: bool = False, look: float = 0.0, dark: bool = False, happy: bool = False) -> None:
-    """Draw the *kind* pet ("cat", "dog", "penguin") in *pose* ("sit", "walk", "sleep", "hop") standing on the bottom
+    """Draw the *kind* pet ("cat", "dog", "penguin") in *pose* ("sit", "walk", "run", "play", "sleep", "hop"; a
+    penguin runs on its belly) standing on the bottom
     of *rect*, centred across it and as large as it fits. *t*: the animation time (tail, legs, breathing); *facing*:
     1 right, -1 left; *blink*: eyes shut a moment; *look*: -1..1, the eyes turned back .. forward; *dark*: a dark
     backdrop (the penguin's outline lightens); *happy*: just played with (smiling eyes, a dog's tongue and fast wag)."""
@@ -319,3 +378,45 @@ def paint_z(p: QtGui.QPainter, at: QPointF, size: float, alpha: float, color: st
     x, y, w = at.x(), at.y(), size * 0.8
     p.drawPolyline([QPointF(x, y), QPointF(x + w, y), QPointF(x, y + size), QPointF(x + w, y + size)])
     p.restore()
+
+
+TOYS = {"cat": ("#ec7fa0", "#a8405f"), "dog": ("#cfe24a", "#6f7f17"), "penguin": ("#f6f9fc", "#7f95ab")}
+
+
+def paint_toy(p: QtGui.QPainter, kind: str, centre: QPointF, r: float, spin: float = 0.0, alpha: float = 1.0) -> None:
+    """The *kind* pet's toy, a ball of radius *r* pixels at *centre*, turned by *spin* (radians) as it rolls: a ball of
+    yarn for the cat, a tennis ball for the dog, a snowball for the penguin."""
+    fill, line = TOYS.get(kind, TOYS["cat"])
+    p.save()
+    try:
+        p.setRenderHint(QtGui.QPainter.Antialiasing, True)
+        p.setOpacity(p.opacity() * max(0.0, min(1.0, alpha)))
+        p.translate(centre)
+        if kind == "cat":  # a loose strand trailing on the ground
+            strand = QtGui.QPainterPath(QPointF(0.0, r))
+            strand.quadTo(QPointF(-r * 1.2, r * 1.05), QPointF(-r * 2.0, r * 0.75))
+            p.setPen(_pen(line, max(0.8, r * 0.16)))
+            p.setBrush(Qt.NoBrush)
+            p.drawPath(strand)
+        p.rotate(math.degrees(spin))
+        p.setBrush(QtGui.QColor(fill))
+        p.setPen(_pen(line, max(0.9, r * 0.18)))
+        p.drawEllipse(QPointF(0.0, 0.0), r, r)
+        if kind == "cat":
+            p.setPen(_pen(line, max(0.7, r * 0.13)))
+            p.setBrush(Qt.NoBrush)
+            for k in (-1, 0, 1):
+                p.drawArc(QtCore.QRectF(-r * 0.8, -r * 0.8 + k * r * 0.42, r * 1.6, r * 1.6), 200 * 16, 140 * 16)
+        elif kind == "dog":
+            p.setPen(_pen("#ffffff", max(0.8, r * 0.17)))
+            p.setBrush(Qt.NoBrush)
+            p.drawArc(QtCore.QRectF(-r * 1.7, -r * 0.8, r * 1.6, r * 1.6), -55 * 16, 110 * 16)
+            p.drawArc(QtCore.QRectF(r * 0.1, -r * 0.8, r * 1.6, r * 1.6), 125 * 16, 110 * 16)
+        else:
+            p.setPen(Qt.NoPen)
+            p.setBrush(QtGui.QColor("#d6e4f1"))
+            p.drawEllipse(QPointF(r * 0.22, r * 0.3), r * 0.6, r * 0.5)
+            p.setBrush(QtGui.QColor(255, 255, 255, 230))
+            p.drawEllipse(QPointF(-r * 0.35, -r * 0.35), r * 0.28, r * 0.28)
+    finally:
+        p.restore()

@@ -37,3 +37,17 @@ chosen in Customize. Some users don't want one, so it can be switched off. **The
 - Where the code lives: `ui/pet.py` (the widget and its behaviour) and `ui/pet_art.py` (the drawings).
 - How the settings are stored: `store.pet()` / `store.set_pet()`, carried in the window's layout dict as `pet` and
   `pet_kind`.
+
+## Second round (12-09, the owner: "make it bit bigger ... make it walk left right, sleep and playing")
+- **Bigger:** the drawing is 28 px tall (was 20). While the pet shows, the status row is at least 34 px tall; it goes
+  back to its own height when the pet is switched off.
+- **The whole stretch is the pet's:** the widget covers the free stretch, and the pet and its toy move inside it.
+  Each tick repaints only where they were and where they are now.
+- **Walks left and right:** strolls go 60-350 px, at 22 px/s, mostly the other way from the last stroll. After 15 s
+  of sitting about, it goes for a stroll.
+- **Plays:** at least every 40 s it fetches its toy: a ball of yarn (cat), a tennis ball (dog) or a snowball
+  (penguin).
+  - A game is 2-4 rounds. In each round it does a play bow and pats the toy, which rolls off, slows and bounces back
+    off the ends of the stretch. Then it runs after the toy (the penguin slides on its belly).
+  - After the last round the toy fades away. A click or a corner ends the game early.
+- **Sleeps** after 35-55 s awake, for 18-35 s, with a "z". The pointer or a click wakes it.

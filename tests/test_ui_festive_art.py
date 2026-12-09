@@ -158,3 +158,18 @@ def test_the_sapes_strings_ring_only_when_plucked(qapp):
     still = _drawn("sape", 0.0)
     assert (_drawn("sape", 0.37) == still).all()  # no pluck: still strings
     assert (_drawn("sape", 0.37, pluck=1.0) != still).any() and "sape" in art.PLUCKS
+
+
+def _pale_round_the_head(px):
+    """Pale pixels over the hornbill's front half (x >= 20 of 44: body, neck, head, bill: nothing white there)."""
+    part = px[:, 20 * 4:].astype(int)
+    r, g, b, a = (part[..., i] for i in range(4))
+    return int(((a > 120) & (r > 170) & (g > 170) & (b > 150)).sum())
+
+
+def test_the_hornbill_has_a_pale_rim_on_dark_backdrops(qapp):
+    """Black on the dark Gawai backdrop it is lost: on a dark backdrop (*glow*) a thin pale outline goes round it."""
+    assert _pale_round_the_head(_drawn("hornbill", 0.3)) == 0
+    assert _pale_round_the_head(_drawn("hornbill", 0.3, glow=True)) > 60
+    plain, rimmed = _drawn("hornbill", 0.3)[..., 3] > 120, _drawn("hornbill", 0.3, glow=True)[..., 3] > 120
+    assert rimmed.sum() > plain.sum() and (plain & ~rimmed).sum() == 0  # round the bird, never in place of it

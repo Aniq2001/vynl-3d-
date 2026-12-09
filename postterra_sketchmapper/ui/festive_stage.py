@@ -589,7 +589,7 @@ class FestiveStage(QtWidgets.QWidget):
                           glow=glow, twirl=self.twirl_at(i, clock_now))
             if moving:
                 for i, (kind, r) in enumerate(self.flyers(now)):
-                    art.paint(p, kind, QtCore.QRectF(r), now + 0.3 * i)
+                    art.paint(p, kind, QtCore.QRectF(r), now + 0.3 * i, glow=glow)  # the hornbill: a pale rim
                 at = self._dragon_at(now)
                 if at is not None:
                     dragon.paint_dragon(p, QtCore.QRectF(self.rect()), at, now)

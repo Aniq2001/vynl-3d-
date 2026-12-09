@@ -1,6 +1,8 @@
 ﻿"""PostTerra SketchMapper - a 3D modeller with drafting tools, stickers and textures."""
 import os as _os
 
+__version__ = "0.1.0"  # keep equal to pyproject.toml's (a test checks); the packaged app has no pyproject
+
 # numpy and scipy each bring OpenBLAS, which reserves a work buffer for every CPU thread: on a 24-thread PC that was
 # 1.5 GB of committed memory (and 40 idle threads) before anything was drawn, too much for an 8 GB laptop. The app's
 # geometry gains nothing from more than four. Set before numpy loads; a value set outside the app wins.

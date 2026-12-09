@@ -352,3 +352,144 @@ def recut(s, zones):
         except FaceError:
             lost += 1
     return out, kept, lost
+
+
+# =========================================================================== the live preview
+def _lift(xy, o, u, v) -> np.ndarray:
+    xy = np.asarray(xy, float).reshape(-1, 2)
+    return o + xy[:, :1] * u + xy[:, 1:2] * v
+
+
+def _flat_mesh(geom, o, u, v) -> tuple:
+    """(vertices, triangles) of a 2D (multi)polygon in the plane o + x u + y v, facing u x v."""
+    from .outlines import triangulate_polygon
+
+    tris = [t for p in _polygons(geom) if p.area > 1e-12 for t in [triangulate_polygon(p)] if len(t)]
+    if not tris:
+        return np.zeros((0, 3)), np.zeros((0, 3), np.int64)
+    t = np.concatenate(tris)
+    return _lift(t.reshape(-1, 2), o, u, v), np.arange(len(t) * 3, dtype=np.int64).reshape(-1, 3)
+
+
+def _on_face(s, g, V, F) -> np.ndarray:
+    """Which triangles (V, F) lie on face *g* of *s*: in its plane, facing its way, their middle on it."""
+    if not len(F):
+        return np.zeros(0, bool)
+    poly, o, u, v = s.polygon2d(g)
+    n = s.normal(g)
+    T = V[F]
+    flat = np.all(np.abs((T - o) @ n) < 1e-5, axis=1)
+    facing = np.cross(T[:, 1] - T[:, 0], T[:, 2] - T[:, 0]) @ n > 0
+    mid = T.mean(axis=1) - o
+    inside = shapely.contains_xy(poly.buffer(1e-6), mid @ u, mid @ v)
+    return flat & facing & inside
+
+
+class CutPreview:
+    """The building while a shape is pushed or pulled: its own triangles less the face the shape is on, plus pieces
+    made once (the face less the shape, the shape's cap; for a hole through, the face behind less the hole), so each
+    mesh() only moves the cap and makes the sides (numpy). A shape that touches the face's edge (*exact*) runs the
+    real cut every time instead.
+
+    *V, F, kinds*: the building's own triangles (Project.building_triangles)."""
+
+    def __init__(self, s, plan: CutPlan, V, F, kinds):
+        from .outlines import ROOF, WALL, solid_kinds
+
+        self.s, self.plan = s, plan
+        self.exact = not plan.inside
+        self.kind = ROOF if plan.kind == "roof" else WALL
+        self._zmin = float(s.vertices[:, 2].min())
+        self._through_mesh = None
+        if self.exact:
+            return
+        V = np.asarray(V, float).reshape(-1, 3)
+        F = np.asarray(F, np.int64).reshape(-1, 3)
+        kinds = np.asarray(kinds, np.uint8)
+        self._V, self._F, self._K = V, F, kinds
+        self._face_kinds = solid_kinds(s)
+        front = _on_face(s, plan.face, V, F)
+        self._keep = ~front
+        poly = s.polygon2d(plan.face)[0]
+        shape = Polygon(plan.outline)
+        self._front = _flat_mesh(poly.difference(shape), plan.o, plan.u, plan.v)
+        self._cap = _flat_mesh(shape, plan.o, plan.u, plan.v)
+        self._ring = plan.points3d()
+        self._base = self._join([(V, F[self._keep], kinds[self._keep]),
+                                 (*self._front, self._face_kinds[plan.face])])
+
+    @staticmethod
+    def _join(parts) -> tuple:
+        Vs, Fs, Ks, off = [], [], [], 0
+        for v, f, k in parts:
+            if not len(f):
+                continue
+            Vs.append(v)
+            Fs.append(f + off)
+            Ks.append(np.broadcast_to(np.asarray(k, np.uint8), (len(f),)))
+            off += len(v)
+        if not Fs:
+            return np.zeros((0, 3)), np.zeros((0, 3), np.int64), np.zeros(0, np.uint8)
+        return np.vstack(Vs), np.vstack(Fs), np.concatenate(Ks)
+
+    def _sides(self, front, back) -> tuple:
+        """(vertices, triangles, kinds) of the quads from ring *front* to ring *back* (in front of it for a bump,
+        behind it for a recess or a hole: the same winding faces out of the solid either way)."""
+        m = len(front)
+        i = np.arange(m)
+        j = (i + 1) % m
+        F = np.vstack([np.column_stack([i, j, m + j]), np.column_stack([i, m + j, m + i])])
+        V = np.vstack([front, back])
+        return V, F, self._kinds_of(V, F)
+
+    def _kinds_of(self, V, F) -> np.ndarray:
+        from .outlines import FLOOR, ROOF, WALL
+
+        if self.kind == ROOF:
+            return np.full(len(F), ROOF, np.uint8)
+        T = V[F]
+        n = np.cross(T[:, 1] - T[:, 0], T[:, 2] - T[:, 0])
+        nz = n[:, 2] / np.maximum(np.linalg.norm(n, axis=1), 1e-12)
+        ground = np.all(T[:, :, 2] - self._zmin < 0.05, axis=1)
+        return np.where((nz < -0.7) & ground, FLOOR, WALL).astype(np.uint8)
+
+    def mesh(self, depth: float, through: bool = False) -> tuple:
+        """(vertices, triangles, kinds) of the building with the shape pushed in (*depth* < 0), pulled out (> 0) or
+        right through (*through*); kinds are outlines.WALL / ROOF / FLOOR."""
+        from .outlines import solid_mesh
+
+        plan = self.plan
+        if through and plan.through_reason is not None:
+            raise FaceError(plan.through_reason)
+        if self.exact:
+            return solid_mesh(cut(self.s, plan, depth, through))
+        if through:
+            if self._through_mesh is None:
+                self._through_mesh = self._make_through()
+            return self._through_mesh
+        depth = float(depth)
+        if depth < 0:
+            depth = max(depth, -plan.max_depth)
+        cv, cf = self._cap
+        cap = cv + plan.n * depth
+        parts = [self._base, (cap, cf, self._kinds_of(cap, cf) if len(cf) else np.zeros(0, np.uint8))]
+        if abs(depth) > 1e-9:
+            parts.append(self._sides(self._ring, self._ring + plan.n * depth))
+        return self._join(parts)
+
+    def _make_through(self) -> tuple:
+        plan, s = self.plan, self.s
+        g = plan.back
+        back = _on_face(s, g, self._V, self._F)
+        keep = self._keep & ~back
+        gp, go, gu, gv = s.polygon2d(g)
+        gn = s.normal(g)
+        t = ((self._ring - go) @ gn) / float(plan.n @ gn)
+        ring_back = self._ring - t[:, None] * plan.n
+        q = ring_back - go
+        hole = Polygon(np.column_stack([q @ gu, q @ gv]))
+        parts = [(self._V, self._F[keep], self._K[keep]),
+                 (*self._front, self._face_kinds[plan.face]),
+                 (*_flat_mesh(gp.difference(hole), go, gu, gv), self._face_kinds[g]),
+                 self._sides(self._ring, ring_back)]
+        return self._join(parts)

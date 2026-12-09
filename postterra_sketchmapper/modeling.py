@@ -301,7 +301,11 @@ def ray_plane_z(origin, direction, z: float):
     if abs(d[2]) < 1e-12:
         return None
     t = (z - o[2]) / d[2]
-    return None if t <= 0 else o + t * d
+    if t <= 0:
+        return None
+    p = o + t * d
+    p[2] = z  # on the plane exactly: the height worked out along the ray keeps its rounding (7.200000000000002)
+    return p
 
 
 def line_ray_param(line_point, line_dir, ray_origin, ray_dir) -> float:

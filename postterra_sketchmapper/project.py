@@ -1930,7 +1930,25 @@ class Project(GroupOps):
         return exp.SceneObject(name, V, F, uv=base_uv, image=base_image, color=color)
 
     def _building_mesh_objects(self, hidden=None, plain: bool = False) -> list:
+        return self._mesh_objects(self.building_mesh, hidden, plain)
+
+    def building_triangles(self, bid: int) -> tuple:
+        """(vertices, (n, 3) triangles, kinds) of building *bid* as the model draws it now (wallcut.CutPreview)."""
         bm = self.building_mesh
+        if bm is None or not len(bm.faces):
+            return np.zeros((0, 3)), np.zeros((0, 3), np.int64), np.zeros(0, np.uint8)
+        m = bm.building_ids == int(bid)
+        v, f, _ = _subset(bm.vertices, bm.faces, m)
+        return v, f, bm.kinds[m]
+
+    def preview_objects(self, bid: int, V, F, kinds) -> list:
+        """Surfaces that draw building *bid* as the mesh (V, F, kinds) in place of its own (a Cut being pushed or
+        pulled), with its own textures and colours, as model_objects would draw it."""
+        F = np.asarray(F, np.int64).reshape(-1, 3)
+        bm = BuildingMesh(np.asarray(V, float), F, np.asarray(kinds, np.uint8), np.full(len(F), int(bid), np.int32))
+        return self._mesh_objects(bm)
+
+    def _mesh_objects(self, bm, hidden=None, plain: bool = False) -> list:
         base_of = {b.id: b.base_z for b in self.buildings}
         face_base = np.array([base_of.get(int(i), 0.0) for i in bm.building_ids])
         shown = ~np.isin(bm.building_ids, list(hidden)) if hidden else np.ones(len(bm.kinds), bool)

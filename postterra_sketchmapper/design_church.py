@@ -1,0 +1,383 @@
+"""Church ornaments copied from the user's drawing sheet (12-09): a budded cross on its plinth (or high on a shaft),
+a cross finial for a roof top, a crocketed pinnacle with a cross on top, a fleur-de-lis cresting, a wheel rose
+window, a trefoil window in a toothed ring and a double flying buttress. They make the Designs panel's Church kind,
+which also shows the Gothic pieces of design_gothic.py (designs.ALSO).
+
+Built like the rest of designs.py: closed pieces gathered by colour into named parts; x across, y away from the
+front, z up, from the design's bottom middle. Imported at the end of designs.py, after design_gothic; adds its
+designs and builders to designs.DESIGNS, BY_KEY, BUILDERS, ROUND (round openings) and ALSO."""
+from __future__ import annotations
+
+import math
+
+import numpy as np
+import shapely
+from shapely import affinity
+from shapely.geometry import LineString, Point, Polygon, box
+
+from . import design_gothic as dg
+from . import designs as ds
+from .solid import _polygons
+
+_P = ds.Param
+KIND = "Church"
+TOL = 2e-4  # m: outlines are simplified this much before they get depth (no slivers between near points)
+
+
+def _put(m, colour, geom, y0: float, y1: float, piece: str | None = None, turn: float = 0.0, at=(0.0, 0.0, 0.0)):
+    """Every polygon of *geom* (drawn in (x, z) as seen from the front) given depth from y0 to y1, then turned
+    *turn* about the upright and moved to *at*."""
+    geom = shapely.make_valid(geom.simplify(TOL)).buffer(0)
+    for poly in _polygons(geom, 1e-7):
+        VF = ds.front_profile(poly, y0, y1)
+        if turn:
+            VF = ds._turned(VF, turn)
+        m.add(colour, *ds._moved(VF, *at), piece=piece)
+
+
+def _ring(cx: float, cz: float, r_out: float, r_in: float, n: int = 48):
+    return ds.circle(cx, cz, r_out, n).difference(ds.circle(cx, cz, r_in, n))
+
+
+def _square_frustum(half0: float, half1: float, z0: float, z1: float):
+    """(V, F): a square block, *half0* wide (half) at z0 tapering to *half1* at z1, sides facing x and y."""
+    return ds._turned(ds.frustum(half0 * math.sqrt(2), half1 * math.sqrt(2), z0, z1, 4), math.pi / 4)
+
+
+# =========================================================================== the budded cross
+def cross_shapes(H: float) -> dict:
+    """The parts of a budded cross *H* tall in its own (x, z), its stem's foot at (0, 0): "arms" (the stem and the
+    cross bar), "buds" (three round buds at the top and each side end), "rims" (their raised rims), "ring" (the
+    ring round the crossing and a roundel in each corner), "ribs" (raised ribs along the arms)."""
+    a, zc, rb = 0.12 * H, 0.60 * H, 0.065 * H  # the arms' width, the crossing's height, a bud's radius
+    L = 0.40 * H - 1.95 * rb  # the crossing to the knot where an end's three buds meet
+    arms = box(-a / 2, 0.0, a / 2, zc + L).union(box(-L, zc - a / 2, L, zc + a / 2))
+    buds, rims = [], []
+    for kx, kz, dx, dz in ((0.0, zc + L, 0.0, 1.0), (L, zc, 1.0, 0.0), (-L, zc, -1.0, 0.0)):
+        px, pz = -dz, dx  # across the arm
+        for ox, oz in ((dx, dz), (px, pz), (-px, -pz)):
+            cx, cz = kx + 0.95 * rb * ox, kz + 0.95 * rb * oz
+            buds.append(ds.circle(cx, cz, rb, 28))
+            rims.append(_ring(cx, cz, 0.9 * rb, 0.58 * rb, 28))
+    R, w = 0.19 * H, 0.04 * H  # the ring's middle and width
+    inner = R - w / 2
+    c = (inner + a / 2) / (1 + math.sqrt(0.5))  # a roundel touches the ring and the two arms of its corner
+    rho = 1.08 * (inner - c)  # a little over, so it joins them
+    ring = [_ring(0.0, zc, R + w / 2, inner, 64)]
+    for k in range(4):
+        t = math.pi / 4 + k * math.pi / 2
+        ring.append(_ring(c * math.cos(t), zc + c * math.sin(t), rho, 0.55 * rho, 28))
+    ribs = box(-0.14 * a, 0.1 * H, 0.14 * a, zc + L - rb).union(box(-L + rb, zc - 0.14 * a, L - rb, zc + 0.14 * a))
+    return {"arms": arms, "buds": shapely.unary_union(buds), "rims": shapely.unary_union(rims),
+            "ring": shapely.unary_union(ring).difference(arms), "ribs": ribs}
+
+
+def _cross(m, H: float, t: float, at=(0.0, 0.0, 0.0), turn: float = 0.0, colour=ds.STONE, tag: str = ""):
+    """A budded cross *H* tall and *t* thick standing at *at*, in the x-z plane turned *turn* about the upright."""
+    s = cross_shapes(H)
+    e = 0.18 * t  # how far the ribs and the buds' rims stand out of the arms
+    _put(m, colour, s["arms"], -t / 2, t / 2, "cross" + tag, turn, at)
+    _put(m, colour, s["buds"], -t / 2, t / 2, "buds" + tag, turn, at)
+    _put(m, colour, s["rims"], -t / 2 - e, t / 2 + e, "buds" + tag, turn, at)
+    _put(m, colour, s["ring"], -0.35 * t, 0.35 * t, "ring" + tag, turn, at)
+    _put(m, colour, s["ribs"], -t / 2 - e, t / 2 + e, "ribs" + tag, turn, at)
+
+
+def _cross_budded(m, v):
+    """A budded cross on a stepped stone plinth (the sheet's 3D cross), or high on a shaft with collars (its
+    drawing) when *shaft* is given."""
+    H, t, shaft = v["height"], v["thick"], v["shaft"]
+    P = 0.34 * H  # the plinth's top
+    m.add(ds.STONE, *ds.block(-0.3 * H, -0.3 * H, 0.0, 0.3 * H, 0.3 * H, 0.05 * H), piece="plinth")
+    m.add(ds.STONE, *_square_frustum(0.28 * H, 0.14 * H, 0.05 * H, 0.16 * H), piece="plinth")
+    m.add(ds.STONE, *ds.block(-0.13 * H, -0.13 * H, 0.16 * H, 0.13 * H, 0.13 * H, P - 0.03 * H), piece="plinth")
+    m.add(ds.STONE, *ds.block(-0.15 * H, -0.15 * H, P - 0.03 * H, 0.15 * H, 0.15 * H, P), piece="plinth")
+    top = P
+    if shaft > 0.01:
+        sa, ca, ch = 0.07 * H, 0.1 * H, min(0.04 * H, shaft / 6)  # the shaft's half width, a collar's, its height
+        m.add(ds.STONE, *ds.block(-sa, -sa, P, sa, sa, P + shaft), piece="shaft")
+        for z in (P + 0.3 * shaft, P + shaft - ch):
+            m.add(ds.STONE, *ds.block(-ca, -ca, z, ca, ca, z + ch), piece="collars")
+        top = P + shaft
+    _cross(m, H, t, at=(0.0, 0.0, top - 0.02 * H))
+
+
+# =========================================================================== crockets and leaves
+def crocket_shape(k: float) -> Polygon:
+    """A crocket (a curled leaf) about *k* across, drawn in (s, t): s out from the edge it grows on, t up. Its stem
+    starts a little inside the edge so it is joined to it."""
+    a = np.radians(np.linspace(-110.0, 200.0, 18))
+    curl = np.column_stack([0.5 * k + 0.22 * k * np.cos(a), 0.45 * k + 0.22 * k * np.sin(a)])
+    line = LineString(np.vstack([[[-0.06 * k, -0.04 * k], [0.2 * k, 0.1 * k]], curl]))
+    end = Point(curl[-1]).buffer(0.1 * k, 12)
+    return line.buffer(0.07 * k, 8).union(end)
+
+
+def _leaf(m, shape: Polygon, point, out_dir, thick: float, colour=ds.STONE, piece: str = "crockets"):
+    """*shape* (drawn in (s, t): s along *out_dir*, t up) made *thick* across and stood with its (0, 0) at *point*."""
+    es = np.array([out_dir[0], out_dir[1], 0.0], float)
+    es /= np.linalg.norm(es)
+    x0, z0, x1, z1 = shape.bounds
+    shape = shapely.make_valid(shape.simplify(0.01 * max(x1 - x0, z1 - z0))).buffer(0)
+    for poly in _polygons(shape, 1e-8):
+        V, F = ds.extrude(poly, es, ds.Z, -thick / 2, thick / 2)
+        m.add(colour, V + np.asarray(point, float), F, piece=piece)
+
+
+# =========================================================================== the crocketed pinnacle
+def drum_profile(R: float, H: float) -> list:
+    """(z, r) up the round drum of a crocketed pinnacle *H* tall, *R* in radius: a base course, the drum, a big
+    rounded moulding on top and the ledge the needle stands on."""
+    out = [(0.0, 1.1 * R), (0.03 * H, 1.1 * R), (0.03 * H, R), (0.15 * H, R)]
+    for t in np.radians(np.linspace(-60.0, 90.0, 7)):  # the rounded moulding (half a torus)
+        out.append((0.175 * H + 0.025 * H * math.sin(t), R + 0.16 * R * math.cos(t)))
+    return out + [(0.2 * H, 0.85 * R), (0.21 * H, 0.85 * R)]
+
+
+def _pinnacle_crocketed_at(m, x: float, y: float, z: float, W: float, H: float):
+    """A crocketed pinnacle *H* tall standing at (x, y, z): a round moulded drum *W* across, a four-sided needle
+    with curled crockets close up its four edges and a budded cross on top (its top at exactly z + H)."""
+    R = W / 2
+    prof = drum_profile(R, H)
+    m.add(ds.STONE, *ds._tube([(x, y, z + zz) for zz, _r in prof], [r for _z, r in prof], 32), piece="drum")
+    hc = min(0.17 * H, 1.2 * W)  # the cross
+    zb = H - hc
+    z0, z1 = prof[-1][0], zb + 0.03 * hc  # the needle's foot and its point (inside the cross's stem)
+    rn = 0.62 * R  # the needle's corners from its middle at its foot
+    m.add(ds.STONE, *ds._moved(dg._pyramid(rn, z0, z1, 4), x, y, z), piece="needle")
+    k = min(0.035 * H, 0.45 * R)  # a crocket's size
+    lo, hi = z0 + 0.04 * H, zb - 0.05 * H
+    n = min(40, max(3, int((hi - lo) / (1.1 * k)) + 1))
+    for i in range(n):
+        zz = lo + i * (hi - lo) / max(1, n - 1)
+        r = rn * (z1 - zz) / (z1 - z0)
+        size = k * (0.8 + 0.2 * r / rn)  # a little smaller up the needle
+        for q in range(4):
+            d = (math.cos(q * math.pi / 2), math.sin(q * math.pi / 2))
+            _leaf(m, crocket_shape(size), (x + r * d[0], y + r * d[1], z + zz), d, 0.35 * size)
+    m.add(ds.STONE, *ds._ellipsoid(x, y, z + zb + 0.02 * hc, 0.09 * hc, 0.09 * hc, 0.06 * hc, 10, 6), piece="knot")
+    _cross(m, hc, 0.12 * hc, at=(x, y, z + zb))
+
+
+def _pinnacle_crocketed(m, v):
+    _pinnacle_crocketed_at(m, 0.0, 0.0, 0.0, v["width"], v["height"])
+
+
+# =========================================================================== the cross finial
+def _cross_finial(m, v):
+    """Two budded crosses crossing on an eight-sided shaft, curled leaves at its foot, on a little square base
+    (the sheet's 3D finial)."""
+    H, t = v["height"], v["thick"]
+    hc = 0.55 * H
+    zs = H - hc  # where the crosses stand
+    b = 0.16 * H
+    m.add(ds.STONE, *ds.block(-b, -b, 0.0, b, b, 0.06 * H), piece="base")
+    r = 0.075 * H / math.cos(math.pi / 8)
+    m.add(ds.STONE, *ds._turned(ds.frustum(1.05 * r, 0.9 * r, 0.06 * H, zs + 0.02 * H, 8), math.pi / 8),
+          piece="shaft")
+    m.add(ds.STONE, *ds._turned(ds.frustum(1.4 * r, 1.2 * r, zs - 0.05 * H, zs, 8), math.pi / 8), piece="collar")
+    leaf = affinity.rotate(fleur_shape(0.3 * H), -62.0, origin=(0.0, 0.0))  # a fleur-de-lis splayed out and up
+    for q in range(4):
+        d = (math.cos(math.pi / 4 + q * math.pi / 2), math.sin(math.pi / 4 + q * math.pi / 2))
+        _leaf(m, leaf, (0.8 * r * d[0], 0.8 * r * d[1], 0.06 * H), d, 0.05 * H, piece="leaves")
+    a = 0.12 * hc
+    t2 = t if abs(a - t) > 1e-4 else t + 1e-3  # the second cross's sides never on the first's
+    _cross(m, hc, t, at=(0.0, 0.0, zs))
+    _cross(m, hc, t2, at=(0.0, 0.0, zs), turn=math.pi / 2, tag=" across")
+
+
+# =========================================================================== the fleur-de-lis cresting
+def fleur_shape(hf: float) -> Polygon:
+    """A fleur-de-lis *hf* tall in (x, z), its foot at (0, 0): a pointed middle petal, two side petals curling out
+    and down, a band across and a short stem under it."""
+    t = np.linspace(0.0, 1.0, 17)
+    z = 0.30 * hf + t * 0.70 * hf
+    half = 0.13 * hf * np.sin(np.pi * t) ** 0.7 * (1 - 0.35 * t)
+    middle = Polygon(np.vstack([np.column_stack([half, z]), np.column_stack([-half[::-1], z[::-1]])]))
+    parts = [middle, box(-0.17 * hf, 0.33 * hf, 0.17 * hf, 0.41 * hf),
+             Polygon([(-0.06 * hf, 0.0), (0.06 * hf, 0.0), (0.035 * hf, 0.34 * hf), (-0.035 * hf, 0.34 * hf)])]
+    side = np.array([(0.04, 0.40), (0.12, 0.56), (0.22, 0.65), (0.31, 0.65), (0.37, 0.57), (0.37, 0.46),
+                     (0.32, 0.38)]) * hf
+    low = np.array([(0.03, 0.33), (0.10, 0.28), (0.15, 0.20), (0.13, 0.12)]) * hf
+    for sx in (1.0, -1.0):
+        for pts, w, ball in ((side, 0.045, 0.055), (low, 0.03, 0.04)):
+            p = pts * (sx, 1.0)
+            parts.append(LineString(p).buffer(w * hf, 8))
+            parts.append(Point(p[-1]).buffer(ball * hf, 12))
+    return shapely.unary_union(parts)
+
+
+def cresting_shape(w: float, h: float):
+    """A cresting *w* long and *h* tall in (x, z) from its bottom middle: a stone rail with fleurs-de-lis along it
+    and pairs of C-scrolls between them."""
+    r0 = 0.14 * h  # the rail
+    hf = h - r0
+    n = max(1, int(round(w / (0.75 * h))))
+    u = w / n
+    parts = [box(-w / 2, 0.0, w / 2, r0)]
+    rho = min(0.14 * u, 0.18 * hf)
+    for i in range(n):
+        x = -w / 2 + (i + 0.5) * u
+        parts.append(affinity.translate(fleur_shape(min(hf, 1.6 * u)), x, r0 - 0.005 * h))
+        xm = x + u / 2  # the scrolls between this fleur and the next (and before the first)
+        for m_x in ((xm,) if i < n - 1 else ()) + ((x - u / 2,) if i == 0 else ()):
+            for s in (1.0, -1.0):
+                cx, cz = m_x + s * 0.16 * u, r0 + rho - 0.01 * hf
+                a = np.radians(np.linspace(60.0, 300.0, 16)) if s > 0 else np.radians(np.linspace(120.0, -120.0, 16))
+                arc = np.column_stack([cx + rho * np.cos(a), cz + rho * np.sin(a)])
+                parts.append(LineString(arc).buffer(0.035 * hf, 8))
+                parts.extend(Point(p).buffer(0.045 * hf, 10) for p in (arc[0], arc[-1]))
+    return shapely.unary_union(parts).intersection(box(-w / 2, 0.0, w / 2, 2 * h))
+
+
+def _cresting_fleur(m, v):
+    w, h = v["width"], v["height"]
+    tk = min(0.08, max(0.02, 0.1 * h))
+    _put(m, ds.STONE, cresting_shape(w, h), -tk, 0.0, "cresting")
+
+
+# =========================================================================== round church windows
+def wheel_rose_layout(w: float, h: float, lights: int) -> tuple:
+    """(lights, middle) glass holes of a wheel rose window *w* x *h* in its (x, z), centred at (0, h/2): *lights*
+    round-headed lights fanning out from a hub between straight spokes, and a round middle light quartered by a
+    cross. Laid out for a circle, then stretched to an oval."""
+    D = min(w, h)
+    f, b = max(0.08, D / 30), max(0.04, D / 36)
+    R = D / 2 - f
+    N = max(6, int(round(lights)))
+    ri, ro = 0.32 * R, 0.42 * R  # the middle light and the hub round it
+    s = math.sin(math.pi / N)
+    rc = (R - b / 2) / (1 + s)  # where a light's round head starts
+    rho = R - b - rc
+    r0 = ro + b
+    hw0, hwc = max(0.01 * R, r0 * s - b / 2), rc * s - b / 2  # half widths where a light starts and its head
+    light = Polygon([(r0, -hw0), (rc, -hwc), (rc, hwc), (r0, hw0)]).union(  # drawn along +x, then turned
+        Point(rc, 0.0).buffer(rho, 24).intersection(box(rc, -2 * rho, rc + 2 * rho, 2 * rho)))
+    out = [affinity.rotate(light, math.pi / 2 + j * 2 * math.pi / N, origin=(0.0, 0.0), use_radians=True)
+           for j in range(N)]
+    middle = ds.circle(0.0, 0.0, ri, 48).difference(box(-b / 2, -ri, b / 2, ri)).difference(
+        box(-ri, -b / 2, ri, b / 2)).difference(ds.circle(0.0, 0.0, 1.6 * b, 24))
+    sx, sy = w / D, h / D
+
+    def place(p):
+        return affinity.translate(affinity.scale(p, sx, sy, origin=(0.0, 0.0)), 0.0, h / 2)
+
+    return [place(p) for p in out], place(middle)
+
+
+def _window_rose_wheel(m, v):
+    w, h, d = v["width"], v["height"], v["depth"]
+    D = min(w, h)
+    f = max(0.08, D / 30)
+    outer = Polygon(ds.opening_outline("window_rose_foiled", w, h))
+    inner = outer.buffer(-f, join_style=2)
+    lights, middle = wheel_rose_layout(w, h, v["lights"])
+    holes = shapely.unary_union(lights + [middle]).intersection(inner)
+    _put(m, ds.STONE, outer.difference(inner), 0.02, max(0.06, d - 0.01), "frame")
+    bead = outer.buffer(-0.35 * f, join_style=2).difference(inner)  # a moulded bead on the frame's front
+    _put(m, ds.STONE, bead, 0.0, 0.02, "frame")
+    _put(m, ds.STONE, inner.difference(holes), 0.02, d * 0.5, "tracery")
+    _put(m, ds.STAINED_GLASS, inner, d * 0.5, d * 0.5 + 0.01, "glass")
+
+
+def trefoil_shape(R: float) -> Polygon:
+    """A trefoil light inside a circle *R* in radius (centred at (0, 0)): three overlapping round lobes, one down
+    and two up, their cusps pointing in."""
+    dl, rl = 0.40 * R, 0.56 * R
+    lobes = [Point(dl * math.cos(t), dl * math.sin(t)).buffer(rl, 32) for t in np.radians((270.0, 30.0, 150.0))]
+    return shapely.unary_union(lobes)
+
+
+def _window_trefoil(m, v):
+    """A round window with a trefoil light in a stone plate, in a ring with teeth (dentils) round its front."""
+    w, h, d = v["width"], v["height"], v["depth"]
+    D = min(w, h)
+    f = max(0.08, D / 12)
+    outer = Polygon(ds.opening_outline("window_trefoil", w, h))
+    inner = outer.buffer(-f, join_style=2)
+    _put(m, ds.STONE, outer.difference(inner), 0.02, max(0.06, d - 0.01), "frame")
+    n = max(16, int(round(math.pi * D / (0.045 * max(D, 1.0)))))  # about 4.5 cm a tooth at 1 m across
+    r0, r1 = D / 2 - 0.85 * f, D / 2 - 0.12 * f
+    teeth = []
+    for k in range(n):
+        a = np.linspace(2 * math.pi * k / n, 2 * math.pi * (k + 0.55) / n, 4)
+        pts = np.vstack([np.column_stack([r1 * np.cos(a), r1 * np.sin(a)]),
+                         np.column_stack([r0 * np.cos(a[::-1]), r0 * np.sin(a[::-1])])])
+        teeth.append(Polygon(pts))
+    sx, sy = w / D, h / D
+    teeth = affinity.translate(affinity.scale(shapely.unary_union(teeth), sx, sy, origin=(0.0, 0.0)), 0.0, h / 2)
+    _put(m, ds.STONE, teeth, 0.0, 0.02, "dentils")
+    b = max(0.04, D / 30)
+    hole = affinity.translate(affinity.scale(trefoil_shape(D / 2 - f - b), sx, sy, origin=(0.0, 0.0)), 0.0, h / 2)
+    hole = hole.intersection(inner.buffer(-b, join_style=2))
+    _put(m, ds.STONE, inner.difference(hole), 0.02, d * 0.5, "tracery")
+    _put(m, ds.STAINED_GLASS, inner, d * 0.5, d * 0.5 + 0.01, "glass")
+
+
+# =========================================================================== the double flying buttress
+LOWER = 0.62  # the lower arm meets the wall this share of the upper one's height up
+
+
+def _flying_buttress_double(m, v):
+    """A pier with a crocketed pinnacle (at y 0 to 1.5 x its width) and two arms reaching *reach* on to the wall
+    (the model's far end, +y), the upper one meeting it *height* up and the lower one LOWER of that."""
+    wp, t = v["pier"], v["width"]
+    dp = 1.5 * wp
+    arms = [dg.arm_lines(v), dg.arm_lines(dict(v, height=LOWER * v["height"]))]
+    for coping, under in arms:
+        arm = Polygon(list(coping.coords) + list(under.coords)[::-1])
+        for p in _polygons(arm.buffer(0)):
+            m.add(ds.STONE, *ds.side_profile(p, -t / 2, t / 2), piece="arms")
+    top = arms[0][0].coords[-1][1] + 0.4
+    m.add(ds.STONE, *ds.block(-wp / 2 - 0.1, -0.1, 0.0, wp / 2 + 0.1, dp + 0.1, 0.6), piece="plinth")
+    m.add(ds.STONE, *ds.block(-wp / 2, 0.0, 0.6, wp / 2, dp, top), piece="pier")
+    W = 0.8 * wp
+    _pinnacle_crocketed_at(m, 0.0, dp / 2, top, W, 4.0 * W)
+
+
+# =========================================================================== the catalogue
+DESIGNS = (
+    ds.Design("cross_budded", KIND, "Budded cross", "ground",
+              "Church cross: a stone cross with a ring, round buds at its ends and raised ribs, on a stepped "
+              "plinth; give it a shaft to stand it up high",
+              (_P("height", "Cross height", 1.5, 0.4, 6.0), _P("thick", "Thickness", 0.15, 0.04, 0.6, step=0.01),
+               _P("shaft", "Shaft", 0.0, 0.0, 8.0))),
+    ds.Design("cross_finial", KIND, "Cross finial", "ground",
+              "Church cross finial: two budded crosses crossing on an eight-sided shaft with curled leaves at its "
+              "foot, for a roof ridge, a gable or a spire top",
+              (_P("height", "Height", 1.6, 0.5, 6.0), _P("thick", "Thickness", 0.1, 0.04, 0.4, step=0.01))),
+    ds.Design("pinnacle_crocketed", KIND, "Crocketed pinnacle", "ground",
+              "Church pinnacle: a slender needle with curled leaves (crockets) up its edges and a budded cross on "
+              "top, on a round moulded drum",
+              (_P("width", "Drum width", 1.0, 0.3, 2.5), _P("height", "Height", 3.2, 1.0, 15.0))),
+    ds.Design("cresting_fleur", KIND, "Fleur-de-lis cresting", "facade",
+              "Church cresting: a row of fleurs-de-lis with scrolls between them on a stone rail; click the top of "
+              "a wall and it runs along it",
+              (_P("width", "Length", 3.0, 0.5, 20.0), _P("height", "Height", 0.5, 0.2, 1.5, step=0.05))),
+    ds.Design("window_rose_foiled", KIND, "Wheel rose window", "wall",
+              "Church rose window: round-headed lights round a hub like a wheel's spokes, a cross in the middle "
+              "light and stained glass",
+              (_P("width", "Width", 2.4, 1.0, 8.0), _P("height", "Height", 2.4, 1.0, 8.0),
+               _P("depth", "Push in", 0.3, 0.05, 0.8, step=0.05),
+               _P("lights", "Lights", 8, 6, 16, step=1, unit="", decimals=0))),
+    ds.Design("window_trefoil", KIND, "Trefoil window", "wall",
+              "Church trefoil window: a round window with a three-lobed light, in a stone ring with teeth (dentils)",
+              (_P("width", "Width", 1.2, 0.5, 4.0), _P("height", "Height", 1.2, 0.5, 4.0),
+               _P("depth", "Push in", 0.25, 0.05, 0.6, step=0.05))),
+    ds.Design("flying_buttress_double", KIND, "Double flying buttress", "ground",
+              "Church double flying buttress: a pier with a crocketed pinnacle and two half-arches reaching to the "
+              "wall, one over the other (turn it to face the wall)",
+              (_P("reach", "Reach", 3.5, 2.0, 6.0), _P("height", "Height at the wall", 12.5, 4.0, 25.0, step=0.5),
+               _P("width", "Arm width", 0.5, 0.3, 1.0), _P("pier", "Pier width", 0.9, 0.6, 1.4))),
+)
+BUILDERS = {
+    "cross_budded": _cross_budded, "cross_finial": _cross_finial, "pinnacle_crocketed": _pinnacle_crocketed,
+    "cresting_fleur": _cresting_fleur, "window_rose_foiled": _window_rose_wheel, "window_trefoil": _window_trefoil,
+    "flying_buttress_double": _flying_buttress_double,
+}
+
+ds.DESIGNS = ds.DESIGNS + DESIGNS
+ds.BY_KEY.update({d.key: d for d in DESIGNS})
+ds.BUILDERS.update(BUILDERS)
+ds.ROUND.update({"window_rose_foiled", "window_trefoil"})
+ds.ALSO[KIND] = tuple(d.key for d in dg.DESIGNS)  # the Church kind shows the Gothic pieces too, after its own

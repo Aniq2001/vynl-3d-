@@ -168,7 +168,8 @@ def _finer(tris, cols, parts: int = 10, rounds: int = 4):
 
 
 # the code a tile's drawing comes from: a change to any of these draws the tiles again
-_DRAWN_BY = ("designs.py", "design_buildings.py", "design_materials.py", "solid.py", "ui/designs_panel.py")
+_DRAWN_BY = ("designs.py", "design_buildings.py", "design_materials.py", "design_gothic.py", "design_church.py",
+             "solid.py", "ui/designs_panel.py")
 
 
 @lru_cache(maxsize=1)
@@ -494,7 +495,7 @@ class DesignsPanel(QtWidgets.QWidget):
             self.search.setPlaceholderText(f"Search {len(ds.DESIGNS)} designs: house, door, roof, tree…")
         self._show_tiles(ds.in_category(kind))
         self.kind = kind
-        if self.key is None or ds.design(self.key).category != kind:
+        if self.key is None or self.key not in {d.key for d in ds.in_category(kind)}:
             self.select(ds.in_category(kind)[0].key)
 
     def find(self, text: str) -> list:

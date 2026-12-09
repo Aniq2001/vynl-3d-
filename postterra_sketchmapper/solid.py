@@ -45,6 +45,20 @@ def _on_segment(q, a, b, tol: float = 1e-7) -> bool:
     return tol < t < L - tol and float(np.linalg.norm(aq - (t / L) * ab)) < tol
 
 
+def _edge_candidates(P: np.ndarray, pa: np.ndarray, pb: np.ndarray) -> tuple:
+    """(edge indices e, point indices k), same length: the pairs worth testing exactly, so every point P[k] that
+    might lie within ON_EDGE of segment pa[e]-pb[e]. An extra pair only costs a little time; a missed one leaves
+    a crack between two faces of the model."""
+    from scipy.spatial import cKDTree
+
+    if not len(pa) or not len(P):
+        return np.zeros(0, np.int64), np.zeros(0, np.int64)
+    # a point within ON_EDGE of a segment is within half its length + ON_EDGE of its middle: one ball per edge
+    near = cKDTree(P).query_ball_point((pa + pb) / 2, np.linalg.norm(pb - pa, axis=1) / 2 + ON_EDGE)
+    e = np.repeat(np.arange(len(near), dtype=np.int64), [len(c) for c in near])
+    return e, np.fromiter((i for c in near for i in c), np.int64, len(e))
+
+
 def _newell(points: np.ndarray) -> np.ndarray:
     """Normal of a (possibly slightly bent) loop; its length is twice the area."""
     p = np.asarray(points, float)
@@ -1061,23 +1075,30 @@ class Solid:
         faces = [[tidy(loop) for loop in face] for face in faces]
         faces = [[face[0]] + [h for h in face[1:] if len(h) >= 3] for face in faces if len(face[0]) >= 3]
         used = np.array(sorted({i for face in faces for loop in face for i in loop}), np.int64)
-        if len(used):
+        if len(used):  # every edge at once: only the vertices near an edge are tested exactly against it
             P = V[used]
-            for face in faces:
-                for li, loop in enumerate(face):
-                    out = []
-                    for a, b in _pairs(loop):
-                        out.append(a)
-                        pa, d = V[a], V[b] - V[a]
-                        L2 = float(d @ d)
-                        if L2 < 1e-18:
-                            continue
-                        t = ((P - pa) @ d) / L2
-                        near = np.linalg.norm(P - (pa + t[:, None] * d), axis=1) < ON_EDGE
-                        hit = near & (t > 1e-9) & (t < 1 - 1e-9) & (used != a) & (used != b)
-                        if hit.any():
-                            out += [int(used[k]) for k in np.nonzero(hit)[0][np.argsort(t[hit])]]
-                    face[li] = out
+            spots = [(face, li) for face in faces for li in range(len(face))]
+            loops = [face[li] for face, li in spots]
+            A = np.fromiter((a for loop in loops for a in loop), np.int64)
+            B = np.fromiter((b for loop in loops for b in loop[1:] + loop[:1]), np.int64)
+            e, k = _edge_candidates(P, V[A], V[B])
+            pa, d = V[A[e]], V[B[e]] - V[A[e]]
+            L2 = np.einsum("ij,ij->i", d, d)
+            t = np.einsum("ij,ij->i", P[k] - pa, d) / np.maximum(L2, 1e-18)
+            off = np.linalg.norm(P[k] - (pa + t[:, None] * d), axis=1)
+            hit = (L2 >= 1e-18) & (off < ON_EDGE) & (t > 1e-9) & (t < 1 - 1e-9) & (used[k] != A[e]) & (used[k] != B[e])
+            e, k, t = e[hit], k[hit], t[hit]
+            order = np.lexsort((t, e))  # by edge, then along it
+            e, ins = e[order], used[k[order]]
+            cut = np.searchsorted(e, np.arange(len(A) + 1))  # edge n's vertices are ins[cut[n]:cut[n + 1]]
+            n = 0
+            for (face, li), loop in zip(spots, loops):
+                out = []
+                for a in loop:
+                    out.append(a)
+                    out += ins[cut[n]:cut[n + 1]].tolist()
+                    n += 1
+                face[li] = out
         solid = Solid(V, faces)
         if drop_degenerate:
             keep = []

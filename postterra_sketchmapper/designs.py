@@ -1908,13 +1908,21 @@ def apply_roof(prj, key: str, bid: int, values=None):
     base, eave = float(b.base_z), float(b.roof_z)
     openings = openings_on(prj, bid)
     poly = b.polygon
+    zones = b.solid.zones if b.solid is not None else None
+    counts = [0, 0]
 
     def fn(_s):
+        from . import wallcut
+
         s = roof_solid(poly, key, vals, base, eave)
         if key == "roof_spire" and not s.is_closed():  # never keep a building with a hole in it
             raise ValueError("That spire roof didn't come out whole on this building: try another number of sides.")
-        return cut_openings(s, openings)[0]  # the doors and windows already pushed in stay
-    return prj._face_edit(bid, fn)
+        s = cut_openings(s, openings)[0]  # the doors and windows already pushed in stay
+        s, counts[0], counts[1] = wallcut.recut(s, zones)  # and so do the shapes cut with the Cut tool
+        return s
+    out = prj._face_edit(bid, fn)
+    prj.last_recut = (counts[0], counts[1])
+    return out
 
 
 def _rim_point(poly: Polygon, thick: float):

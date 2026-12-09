@@ -57,3 +57,66 @@ def test_depth_zero_keeps_the_shape_as_its_own_face(prj):
 def test_a_through_cut_from_the_project(prj):
     b = prj.cut_shape(1, (5, 0, 3), SOUTH, ring((5, 3), 1), 0.0, through=True)
     assert b.solid.is_closed() and b.solid.zones[0].through and b.roof_z == pytest.approx(6.0)
+
+
+# =========================================================================== cuts come back after a roof change
+from postterra_sketchmapper import designs as ds  # noqa: E402
+
+
+def rect3d(a, b):
+    c = wc.square_outline(a, b)
+    return np.column_stack([c[:, 0], np.zeros(len(c)), c[:, 1]])
+
+
+def roof_ring(centre, r):
+    c = wc.circle_outline(centre, r)
+    return np.column_stack([c, np.full(len(c), 6.0)])
+
+
+def hip_volume_without_cuts():
+    p = Project()
+    p.new_scene()
+    p.add_building(box(0, 0, 10, 8), 6.0, base_z=0.0)
+    return ds.apply_roof(p, "roof_hip", 1).solid.volume()
+
+
+def test_a_designs_roof_brings_the_cuts_back(prj):
+    prj.cut_shape(1, (5, 0, 3), SOUTH, ring((5, 3), 1), -0.3)
+    prj.cut_shape(1, (2, 0, 1), SOUTH, rect3d((1.5, 0), (2.5, 2.1)), -0.3)
+    v = prj.building(1).solid.volume()
+    b = ds.apply_roof(prj, "roof_hip", 1)
+    assert prj.last_recut == (2, 0) and len(b.solid.zones) == 2 and b.solid.is_closed()
+    assert hip_volume_without_cuts() - b.solid.volume() == pytest.approx(480 - v, rel=1e-3)
+
+
+def test_a_roof_with_no_cuts_says_none(prj):
+    ds.apply_roof(prj, "roof_hip", 1)
+    assert prj.last_recut == (0, 0) and not prj.building(1).solid.zones
+
+
+def test_a_cut_on_the_old_flat_roof_cannot_come_back(prj):
+    prj.cut_shape(1, (5, 4, 6), (0, 0, 1), roof_ring((5, 4), 1), -0.3)
+    b = ds.apply_roof(prj, "roof_hip", 1)
+    assert prj.last_recut == (0, 1) and not b.solid.zones
+
+
+def test_undo_after_a_roof_brings_back_the_old_roof_and_cuts(prj):
+    prj.cut_shape(1, (5, 0, 3), SOUTH, ring((5, 3), 1), -0.3)
+    ds.apply_roof(prj, "roof_hip", 1)
+    prj.undo()
+    assert prj.building(1).solid.zones and prj.building(1).top_z == pytest.approx(6.0)
+
+
+def test_make_block_drops_the_cuts(prj):
+    prj.cut_shape(1, (5, 0, 3), SOUTH, ring((5, 3), 1), -0.3)
+    assert prj.make_block(1).solid is None
+
+
+def test_cuts_follow_a_move_and_a_mirror_then_come_back_after_a_roof(prj):
+    prj.cut_shape(1, (5, 0, 3), SOUTH, ring((5, 3), 1), -0.3)
+    prj.move_buildings([1], 5.0, 1.0)
+    new, _ = prj.mirror_items([1], [], (0, -100), (0, 100))
+    b = ds.apply_roof(prj, "roof_hip", new[0])
+    assert prj.last_recut == (1, 0) and b.solid.is_closed()
+    mid = b.solid.zones[0].outline.mean(axis=0)
+    assert mid[0] == pytest.approx(-10.0, abs=0.01) and mid[1] == pytest.approx(1.0, abs=0.01)

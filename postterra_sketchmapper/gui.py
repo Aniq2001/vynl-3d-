@@ -1137,6 +1137,8 @@ class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, 
         self.removeToolBar(bar)
         if place == "top":
             self.addToolBarBreak(Qt.TopToolBarArea)  # a row of its own after the top bar's
+        elif self._tray_on(area):
+            self.addToolBarBreak(area)  # a column of its own beside the panel icons, not squeezed under them
         self.addToolBar(area, bar)
         self.rail.set_orientation(Qt.Horizontal if place in ("top", "bottom") else Qt.Vertical)
         bar.set_place(place)
@@ -1145,6 +1147,11 @@ class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, 
             store.set_rail_place(place)
         self._queue_place_panels()
         festive.relayout(self)
+
+    def _tray_on(self, area) -> bool:
+        """The panel icons (tray bar) stand on this edge."""
+        tray = getattr(self, "tray_bar", None)
+        return tray is not None and area in (Qt.LeftToolBarArea, Qt.RightToolBarArea) and self.toolBarArea(tray) == area
 
     def _rail_moved(self) -> None:
         """After the tool bar was dragged: keep the edge it was dropped on (nothing while it floats), lie down or
@@ -1157,6 +1164,10 @@ class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, 
             return
         if place == "top" and (not self.toolBarBreak(bar) or bar.y() < self.top_bar_holder.y()):
             self.place_rail("top")
+            return
+        tray = getattr(self, "tray_bar", None)
+        if self._tray_on(self.toolBarArea(bar)) and not self.toolBarBreak(bar) and not self.toolBarBreak(tray):
+            self.place_rail(place)  # dropped into the panel icons' column: a column of its own
             return
         self.rail.set_orientation(bar.orientation())
         bar.set_place(place)

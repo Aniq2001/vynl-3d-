@@ -225,6 +225,34 @@ def size_caption(key: str, values=None, scale: float = 1.0) -> str:
     return text
 
 
+def merged(parts) -> list:
+    """*parts* joined into one part per picture (or plain colour): a ready building's hundreds of window and door
+    pieces draw as a handful of meshes (one VTK actor each took a ready apartment's preview to 5 s a change)."""
+    groups = {}
+    for p in parts:
+        if not len(p.faces):
+            continue
+        textured = p.image is not None and p.uv is not None
+        key = ("image", id(p.image), p.name == "Khubaib") if textured else ("colour", tuple(p.color or (200,) * 3))
+        groups.setdefault(key, []).append(p)
+    out = []
+    for key, same in groups.items():
+        if len(same) == 1:
+            out.append(same[0])
+            continue
+        V, F, UV, base = [], [], [], 0
+        for p in same:
+            V.append(np.asarray(p.vertices, float))
+            F.append(np.asarray(p.faces, np.int64) + base)
+            if key[0] == "image":
+                UV.append(np.asarray(p.uv, float))
+            base += len(p.vertices)
+        first = same[0]
+        out.append(MeshPart(vertices=np.vstack(V), faces=np.vstack(F), uv=np.vstack(UV) if UV else None,
+                            image=first.image if UV else None, color=first.color, name=first.name))
+    return out
+
+
 def grid_lines(area) -> np.ndarray | None:
     """(n, 2, 3) segments of a grid over *area* (x0, y0, x1, y1) on z = 0: 1 m squares, 5 m on a big area."""
     if area is None:
@@ -287,7 +315,7 @@ class PreviewRenderer:
 
         pl.clear_actors()
         textures = {}
-        for p in parts:
+        for p in merged(parts):
             mesh = pv.PolyData.from_regular_faces(np.asarray(p.vertices, float), np.asarray(p.faces, np.int64))
             common = dict(ambient=0.3, diffuse=0.8, reset_camera=False, smooth_shading=False)
             if p.image is not None and p.uv is not None:
@@ -331,7 +359,9 @@ class PreviewRenderer:
         pl.renderer.ResetCameraClippingRange()
         img = pl.screenshot(transparent_background=True, return_img=True)
         self.renders += 1
-        img = np.ascontiguousarray(img)
+        img = np.array(img, np.uint8, copy=True)
+        # line edges come with less alpha than colour, which no premultiplied picture can hold (speckles): clamp
+        np.minimum(img[..., :3], img[..., 3:4], out=img[..., :3])
         q = QtGui.QImage(img.data, img.shape[1], img.shape[0], img.shape[1] * 4,
                          QtGui.QImage.Format_RGBA8888_Premultiplied)
         return q.copy()
@@ -424,6 +454,7 @@ class DesignPreview(QtWidgets.QWidget):
         self.key = None
         self._spec = None  # (key, values, scale, textured) on show
         self._scene_spec = None  # what the render window holds
+        self._scenes = {}  # spec -> (parts, grid) of the last few designs and sizes shown
         self._fit = (np.zeros(3), 1.0)  # (centre, radius) of the scene
         self.renderer = PreviewRenderer()
         self._fallback = None  # (tris, colours) for the flat drawing when there is no render window
@@ -490,13 +521,19 @@ class DesignPreview(QtWidgets.QWidget):
         if self._spec is None:
             return
         key, values, scale, textured = self._spec
-        try:
-            parts, grid = scene_parts(key, dict(values), scale, textured)
-        except Exception as e:  # sizes it can't be built at: say so, keep the card
-            self.note = f"Can't draw it at these sizes: {e}"
-            self.image = None
-            self.picture.update()
-            return
+        made = self._scenes.pop(self._spec, None)
+        if made is None:
+            try:
+                made = scene_parts(key, dict(values), scale, textured)
+            except Exception as e:  # sizes it can't be built at: say so, keep the card
+                self.note = f"Can't draw it at these sizes: {e}"
+                self.image = None
+                self.picture.update()
+                return
+        self._scenes[self._spec] = made  # the last few, newest last: back to one of them is at once
+        while len(self._scenes) > 6:
+            self._scenes.pop(next(iter(self._scenes)))
+        parts, grid = made
         self.note = ""
         lo, hi = _bounds(parts)
         self._fit = ((lo + hi) / 2, float(np.linalg.norm(hi - lo)) / 2)

@@ -1,6 +1,6 @@
 """Small screens (1366 x 768, or 1920 x 1080 at 125-150 %): the tool rail goes two by two when the window is short."""
 import pytest
-from PySide6 import QtGui, QtWidgets
+from PySide6 import QtCore, QtGui, QtWidgets
 
 from postterra_sketchmapper.ui.toolrail import ToolRail
 
@@ -22,6 +22,9 @@ def rail(qapp):
     host.show()
     yield r, tools
     host.close()
+    host.deleteLater()
+    owner.deleteLater()
+    QtCore.QCoreApplication.sendPostedEvents(None, QtCore.QEvent.DeferredDelete)  # now, not inside a later test
 
 
 def _settle():

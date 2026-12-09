@@ -137,25 +137,74 @@ def _moved():
     vtkCamera().Azimuth(10)  # any change to the scene
 
 
-def _glass(qapp, mode):
-    host = QtWidgets.QWidget()
-    host.resize(400, 200)
-    host.show()
-    card = QtWidgets.QLabel("card", host)
-    card.setGeometry(QtCore.QRect(250, 10, 120, 180))
-    card.show()
+def _flush_deletes():
+    """Delete what deleteLater() asked for now: tests run no event loop, so it would happen inside a later test."""
+    QtCore.QCoreApplication.sendPostedEvents(None, QtCore.QEvent.DeferredDelete)
     QtWidgets.QApplication.processEvents()
-    rw = _View()
-    plotter = type("P", (), {"ren_win": rw})()
-    plotter.render = rw.render
-    g = glass.GlassBackdrop(plotter, host, lambda: th.PALETTES["dark"])
-    g.attach(card, 22, blur_radius=26, style="liquid")
-    g.set_mode(mode)
-    return host, card, rw, g
 
 
-def test_still_glass_keeps_its_picture_while_the_view_moves_and_reads_once_it_stops(qapp):
-    host, card, rw, g = _glass(qapp, "still")
+@pytest.fixture
+def _glass(qapp):
+    """make(mode) -> (window, card, view, glass). Everything made is closed and deleted when the test ends: left to
+    Python's garbage collector (the glass and the fake view hold each other), a shown window with a glass timer was
+    deleted at a random moment of a later test, inside another widget's constructor, and crashed the whole run."""
+    made = []
+
+    def make(mode):
+        host = QtWidgets.QWidget()
+        host.resize(400, 200)
+        host.show()
+        card = QtWidgets.QLabel("card", host)
+        card.setGeometry(QtCore.QRect(250, 10, 120, 180))
+        card.show()
+        QtWidgets.QApplication.processEvents()
+        rw = _View()
+        plotter = type("P", (), {"ren_win": rw})()
+        plotter.render = rw.render
+        g = glass.GlassBackdrop(plotter, host, lambda: th.PALETTES["dark"])
+        g.attach(card, 22, blur_radius=26, style="liquid")
+        g.set_mode(mode)
+        made.append((host, card, rw, g))
+        return host, card, rw, g
+
+    yield make
+    for host, card, rw, g in made:
+        g._catch_up.stop()
+        card.removeEventFilter(g)
+        rw.observers.clear()  # the cycle between the glass and the view is broken
+        host.close()
+        host.deleteLater()
+        g.deleteLater()
+    _flush_deletes()
+
+
+@pytest.fixture
+def _app_as_before(qapp):
+    """The test may dress the app in a theme: afterwards it looks as before, and the window-glass filter that
+    theme.apply() puts on the whole app is taken off again unless it was there already (left on, it painted every
+    dialog of the tests after this one)."""
+    from postterra_sketchmapper.ui import windowglass as wg
+
+    had_glass = wg.installed() is not None
+    sheet, palette, style = qapp.styleSheet(), QtGui.QPalette(qapp.palette()), qapp.style().name()
+    name, active = qapp.property("ptTheme"), dict(th._active)
+    applied = th._APPLIED.get(id(qapp))
+    yield
+    if not had_glass:
+        wg.uninstall()
+    qapp.setStyle(style)
+    qapp.setPalette(palette)
+    qapp.setStyleSheet(sheet)
+    qapp.setProperty("ptTheme", name)
+    th._active.update(active)
+    if applied is None:
+        th._APPLIED.pop(id(qapp), None)
+    else:
+        th._APPLIED[id(qapp)] = applied
+
+
+def test_still_glass_keeps_its_picture_while_the_view_moves_and_reads_once_it_stops(_glass):
+    host, card, rw, g = _glass("still")
     for _ in range(3):  # the view moves: nothing is read
         _moved()
         rw.render()
@@ -172,8 +221,8 @@ def test_still_glass_keeps_its_picture_while_the_view_moves_and_reads_once_it_st
     assert not g.clock.changed()  # the read's own pixel array is no change: the 5 a second redraw stays idle
 
 
-def test_after_a_catch_up_read_the_auto_redraw_has_nothing_to_draw(qapp):
-    host, card, rw, g = _glass(qapp, "still")
+def test_after_a_catch_up_read_the_auto_redraw_has_nothing_to_draw(_glass):
+    host, card, rw, g = _glass("still")
     rw.render()
     assert rw.reads == 0
     g._read_again()  # nothing changed since that render: read straight from the last frame
@@ -181,8 +230,8 @@ def test_after_a_catch_up_read_the_auto_redraw_has_nothing_to_draw(qapp):
     assert not g.clock.changed()
 
 
-def test_adaptive_glass_goes_still_once_reading_is_slow(qapp):
-    host, card, rw, g = _glass(qapp, "adaptive")
+def test_adaptive_glass_goes_still_once_reading_is_slow(_glass):
+    host, card, rw, g = _glass("adaptive")
     g.max_fps = 1e9
     g.slow_ms = -1.0  # every read counts as slow
     for _ in range(2):
@@ -199,8 +248,8 @@ def test_adaptive_glass_goes_still_once_reading_is_slow(qapp):
     assert rw.reads == 3  # live reads again
 
 
-def test_glass_off_reads_nothing_and_drops_its_pictures(qapp):
-    host, card, rw, g = _glass(qapp, "live")
+def test_glass_off_reads_nothing_and_drops_its_pictures(_glass):
+    host, card, rw, g = _glass("live")
     rw.render()
     assert rw.reads == 1 and g.pictures(card)[0] is not None
     g.set_mode("off")
@@ -236,11 +285,13 @@ def test_designs_tiles_are_kept_on_disk_and_the_first_kind_waits_until_shown(qap
     for _ in range(len(first) + 3):
         QtWidgets.QApplication.processEvents()
     assert all(panel.tiles[d.key]._drawn for d in first) and not panel._waiting
+    panel.close()
     panel.deleteLater()
     panel2.deleteLater()
+    _flush_deletes()
 
 
-def test_the_same_theme_given_again_restyles_nothing(qapp, monkeypatch):
+def test_the_same_theme_given_again_restyles_nothing(qapp, monkeypatch, _app_as_before):
     from postterra_sketchmapper.ui import appearance
 
     calls = []

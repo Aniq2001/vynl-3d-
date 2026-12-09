@@ -184,12 +184,24 @@ class CutZone:
 
 
 class Solid:
-    __slots__ = ("vertices", "faces", "zones")
+    __slots__ = ("vertices", "faces", "zones", "_memo")
 
     def __init__(self, vertices, faces, zones=None):
         self.vertices = np.asarray(vertices, float).reshape(-1, 3)
         self.faces = [[[int(i) for i in loop] for loop in face] for face in faces]
         self.zones = None if zones is None else tuple(zones)  # CutZones; None: not set (a later edit keeps them)
+        self._memo = None  # what is worked out once from the faces (a Solid never changes: edits make a new one)
+
+    def _kept(self, key: str, make):
+        """*make()*, worked out once for this solid and kept (read-only)."""
+        if self._memo is None:
+            self._memo = {}
+        if key not in self._memo:
+            value = make()
+            if isinstance(value, np.ndarray):
+                value.flags.writeable = False
+            self._memo[key] = value
+        return self._memo[key]
 
     def with_zones(self, zones) -> "Solid":
         """The same faces with these cut zones (an empty tuple: none, on purpose)."""
@@ -404,9 +416,22 @@ class Solid:
         return self.vertices[self.faces[f][i]]
 
     def normal(self, f: int) -> np.ndarray:
+        if self._memo is not None and "normals" in self._memo:
+            return self._memo["normals"][f].copy()
         n = _newell(self.loop_points(f))
         length = np.linalg.norm(n)
         return n / length if length > 0 else np.array([0.0, 0.0, 1.0])
+
+    def normals(self) -> np.ndarray:
+        """Every face's outward normal, (faces, 3), worked out once (read-only: copy it to change it)."""
+        def make():
+            out = np.zeros((len(self.faces), 3))
+            for f in range(len(self.faces)):
+                n = _newell(self.loop_points(f))
+                length = np.linalg.norm(n)
+                out[f] = n / length if length > 0 else (0.0, 0.0, 1.0)
+            return out
+        return self._kept("normals", make)
 
     def area(self, f: int) -> float:
         return float(self.polygon2d(f)[0].area)
@@ -445,14 +470,17 @@ class Solid:
         """The face under *point* (that faces the way of *normal*, if given)."""
         p = np.asarray(point, float)
         best = None
-        for f in range(len(self.faces)):
-            n = self.normal(f)
-            if normal is not None and float(np.dot(n, normal)) < 0.8:
-                continue
+        N = self.normals()
+        firsts = self._kept("firsts", lambda: self.vertices[[face[0][0] for face in self.faces]]
+                            if self.faces else np.zeros((0, 3)))
+        near = np.abs(np.einsum("ij,ij->i", p - firsts, N)) <= tol  # its plane passes by the point
+        if normal is not None:
+            near &= N @ np.asarray(normal, float) >= 0.8
+        for f in np.flatnonzero(near):
+            f = int(f)
+            n = N[f]
             poly, o, u, v = self.polygon2d(f)
             dist = abs(float(np.dot(p - o, n)))
-            if dist > tol:
-                continue
             q = Point(float((p - o) @ u), float((p - o) @ v))
             inside = poly.buffer(0).distance(q) if not poly.is_valid else poly.distance(q)
             if inside > tol:
@@ -580,8 +608,8 @@ class Solid:
         """Which faces are roof (one bool per face): those looking up more than ROOF_NZ, and steeper ones leaning
         back more than LEAN_NZ that start above the ground and are open to the sky (a spire, a steep mansard).
         Walls standing on the ground, even leaning in, and the curved sides of a window recess stay walls."""
-        if normals is None:
-            normals = [self.normal(f) for f in range(len(self.faces))]
+        if normals is None:  # worked out once for this solid
+            return self._kept("roof_faces", lambda: self.roof_faces(self.normals())).copy()
         base = float(self.vertices[:, 2].min()) if len(self.vertices) else 0.0
         out = np.zeros(len(self.faces), bool)
         down = foot = None

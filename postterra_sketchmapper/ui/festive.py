@@ -408,7 +408,7 @@ def ghosts(width: int, height: int, t: float) -> list[tuple[float, float, float,
     for i in range(n):
         period = 9.0 + rng.random() * 6.0
         offset = rng.random() * period
-        size = 18.0 + rng.random() * 10.0
+        size = 26.0 + rng.random() * 12.0
         rise = 5.0 + rng.random() * 7.0
         sway = 8.0 + rng.random() * 12.0
         wob = rng.random() * math.tau
@@ -462,7 +462,8 @@ def paint_ghosts(p: QtGui.QPainter, area: QtCore.QRect, origin: QtCore.QPoint, w
     """Draw the ghosts showing inside *area* (in *p*'s coordinates), as :func:`paint_snow` draws the flakes; those
     near the *pointer* (window coordinates) fade away."""
     ox, oy = origin.x(), origin.y()
-    left, top, right, bottom = area.left() - 20, area.top() - 20, area.right() + 20, area.bottom() + 20
+    m = 30  # the biggest ghost's glow reaches this far from its middle
+    left, top, right, bottom = area.left() - m, area.top() - m, area.right() + m, area.bottom() + m
     shape = _ghost_shape()
     p.save()
     p.setRenderHint(QtGui.QPainter.Antialiasing)

@@ -881,9 +881,15 @@ class Project(GroupOps):
 
     def pushed_face(self, s: Solid, point, normal, distance: float, soft: float | None = None) -> Solid:
         """Solid *s* with the face under *point* pushed or pulled, as push_pull_face does, without changing the
-        project (the Push/Pull drag draws it while the mouse moves; ui/facetools.py)."""
+        project (the Push/Pull drag draws it while the mouse moves; ui/facetools.py). A Cut's end face takes its cut
+        zone along, so the cut's sides keep the wall's look (wallcut.follow_push)."""
         f = self._face(s, point, normal)
-        return s.push_pull(s.wall_run(f, soft) if soft else f, distance)
+        out = s.push_pull(s.wall_run(f, soft) if soft else f, distance)
+        if s.zones:
+            from . import wallcut
+
+            out = out.with_zones(wallcut.follow_push(s, f, distance, s.zones))
+        return out
 
     def line_round(self, bid: int, z: float, checkpoint: bool = True):
         """A level line round every wall of the building at height *z* (in the same heights as base_z): each wall it

@@ -76,11 +76,16 @@ class LiveBuilding:
     without drawing the others again: it is taken out of the drawn surfaces (their meshes swapped for the rows of the
     other buildings, the old ones kept to put back) and drawn from Project.preview_objects, with its own textures."""
 
-    def _live_show(self, bid: int, V, F, K) -> None:
+    def _live_show(self, bid: int, V, F, K, solid=None) -> None:
+        """Draw building *bid* as the mesh (V, F, K). With *solid* (a Push/Pull drag) its lines and selection
+        highlight follow it too (gui._outline_polylines reads _live_solid)."""
         live = getattr(self, "_live", None)
+        drawn = tuple(id(a) for a in getattr(self, "model_actors", ()))
         if live is None or live["bid"] != int(bid):
             self._live_clear()
-            live = self._live = {"bid": int(bid), "swapped": self._live_hide(int(bid)), "names": []}
+            live = self._live = {"bid": int(bid), "swapped": self._live_hide(int(bid)), "names": [], "drawn": drawn}
+        elif live["drawn"] != drawn:  # the model was drawn again meanwhile (render_model): hide it in the new meshes
+            live["swapped"], live["drawn"] = self._live_hide(int(bid)), drawn
         names = []
         for i, o in enumerate(self.project.preview_objects(bid, V, F, K)):
             name = f"cut_preview_{i}"
@@ -89,7 +94,18 @@ class LiveBuilding:
         for name in live["names"][len(names):]:
             self.plotter.remove_actor(name, render=False)
         live["names"] = names
-        self.plotter.render()
+        live["solid"] = solid
+        if solid is not None and hasattr(self, "render_outlines"):
+            self.render_outlines()  # it renders
+        else:
+            self.plotter.render()
+
+    def _live_solid(self, b):
+        """Building *b*'s solid as drawn now: the live one while it is dragged, else its own."""
+        live = getattr(self, "_live", None)
+        if live is not None and live.get("solid") is not None and live["bid"] == b.id:
+            return live["solid"]
+        return getattr(b, "solid", None)
 
     def _live_clear(self) -> None:
         """The building drawn as it is again (its live mesh removed, the others' meshes put back)."""
@@ -437,6 +453,12 @@ class CutTools(LiveBuilding):
         c["depth"], c["through"] = t, through
         if abs(t) > 1e-9:
             c["sign"] = -1.0 if t < 0 else 1.0
+        front = self._cut_3d(np.vstack([plan.outline, plan.outline[:1]])) + plan.n * LIFT
+        rings = [front]
+        far = -plan.thickness if through else t
+        if abs(far) > 1e-9:  # the shape at the back of the recess (or the hole, or the top of the bump) too
+            rings.append(front + plan.n * (far + (-2 * LIFT if far < 0 else 0.0)))
+        self._show_preview(rings, [front[0]], [CUT_LABELS[c["shape"]]])
         self._live_show(c["fd"]["bid"], V, F, K)
         self._cut_say(msg)
 
@@ -501,6 +523,16 @@ class CutTools(LiveBuilding):
         self._live_clear()
         for name in ("preview", "preview_label"):
             self.plotter.remove_actor(name, render=False)
+
+    def _cut_interrupted(self) -> bool:
+        """Undo, Redo or another project while a shape is under way: only that shape is dropped, as Esc does (the
+        step before it stays, so Redo can't be lost). Whether there was one."""
+        if getattr(self, "_cut", None) is None:
+            return False
+        self._cut_drop()
+        self.plotter.render()
+        self._hint("The Cut under way was cancelled")
+        return True
 
     # ------------------------------------------------------------------ the preview while drawing
     def _cut_move(self, x, y):

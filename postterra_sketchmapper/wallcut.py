@@ -320,8 +320,8 @@ def cut(s, plan: CutPlan, depth: float, through: bool = False):
         return out.with_zones(before + (CutZone(plan.points3d(), plan.n.copy(), -thick, True, plan.kind),))
     depth = float(depth)
     drawn = s.draw_on_face(plan.face, plan.points3d())
-    if abs(depth) < 1e-9:
-        return drawn if s.zones is None else drawn.with_zones(before)
+    if abs(depth) < 1e-9:  # kept as a zone of depth 0: a Push/Pull of that face later takes it along (follow_push)
+        return drawn.with_zones(before + (CutZone(plan.points3d(), plan.n.copy(), 0.0, False, plan.kind),))
     if depth < 0:
         depth = max(depth, -plan.max_depth)
         if depth > -1e-6:
@@ -331,6 +331,28 @@ def cut(s, plan: CutPlan, depth: float, through: bool = False):
         raise FaceError("The shape could not be drawn on that face.")
     out = drawn.push_pull(g, depth)
     return out.with_zones(before + (CutZone(plan.points3d(), plan.n.copy(), depth, False, plan.kind),))
+
+
+def follow_push(s, f, distance: float, zones) -> tuple:
+    """The cut zones of *s* after its face *f* is pushed *distance* along its normal (Push/Pull): a cut whose end
+    face it is (a recess's back, a bump's top, a shape kept as a face) goes as deep as that face now goes, so its
+    sides keep the look of the face it was cut from. Other cuts stay as they are."""
+    from dataclasses import replace
+
+    from .solid import ZONE_TOL
+
+    n = s.normal(f)
+    loop = s.vertices[s.faces[f][0]]
+    out = []
+    for z in zones:
+        o, u, v, poly = z._shape[:4]
+        if not z.through and float(n @ z.normal) > 1 - 1e-6:
+            q = loop - o
+            if (np.all(np.abs(q @ z.normal - z.depth) <= ZONE_TOL)  # in the plane of the cut's end
+                    and shapely.covers(poly, shapely.points(np.column_stack([q @ u, q @ v]))).all()):
+                z = replace(z, depth=float(z.depth + distance))
+        out.append(z)
+    return tuple(out)
 
 
 def recut(s, zones):

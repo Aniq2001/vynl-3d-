@@ -50,7 +50,7 @@ def test_project_cut_is_one_undo_step_keeps_textures_and_saves(prj, tmp_path):
 
 def test_depth_zero_keeps_the_shape_as_its_own_face(prj):
     b = prj.cut_shape(1, (5, 0, 3), SOUTH, ring((5, 3), 1), 0.0)
-    assert len(b.solid.faces) == 7 and not b.solid.zones
+    assert len(b.solid.faces) == 7 and [z.depth for z in b.solid.zones] == [0.0]  # Push/Pull takes it along later
     assert Polygon(b.polygon).area == pytest.approx(80.0)
 
 
@@ -120,3 +120,48 @@ def test_cuts_follow_a_move_and_a_mirror_then_come_back_after_a_roof(prj):
     assert prj.last_recut == (1, 0) and b.solid.is_closed()
     mid = b.solid.zones[0].outline.mean(axis=0)
     assert mid[0] == pytest.approx(-10.0, abs=0.01) and mid[1] == pytest.approx(1.0, abs=0.01)
+
+
+def roof_in_the_hole(prj, centre=(5, 3), r=1.0):
+    """Faces of the hole's lower half that face up and count as roof (the roof's colour) in building 1."""
+    s = prj.building(1).solid
+    roof = s.roof_faces()
+    hit = 0
+    for f in range(len(s.faces)):
+        c, n = s.centroid(f), s.normal(f)
+        if roof[f] and n[2] > 0.2 and abs(c[0] - centre[0]) < r and c[2] < centre[1] and c[1] > 1e-6:
+            hit += 1
+    return hit
+
+
+def test_a_cut_pushed_deeper_later_keeps_its_sides_as_wall(prj):
+    prj.cut_shape(1, (5, 0, 3), SOUTH, ring((5, 3), 1), -0.3)
+    assert roof_in_the_hole(prj) == 0
+    prj.push_pull_face(1, (5, 0.3, 3), SOUTH, -0.4)  # its back, 0.4 m deeper
+    (z,) = prj.building(1).solid.zones
+    assert z.depth == pytest.approx(-0.7) and roof_in_the_hole(prj) == 0
+
+
+def test_a_shape_kept_as_a_face_then_pushed_keeps_its_sides_as_wall(prj):
+    prj.cut_shape(1, (5, 0, 3), SOUTH, ring((5, 3), 1), 0.0)  # a click without moving: a face of its own
+    prj.push_pull_face(1, (5, 0, 3), SOUTH, -0.3)  # as the Cut's message says: Push/Pull it in later
+    (z,) = prj.building(1).solid.zones
+    assert z.depth == pytest.approx(-0.3) and roof_in_the_hole(prj) == 0
+
+
+def test_a_bump_pulled_further_keeps_its_top_and_sides_as_wall(prj):
+    prj.cut_shape(1, (5, 0, 3), SOUTH, ring((5, 3), 1), 0.2)
+    prj.push_pull_face(1, (5, -0.2, 3), SOUTH, 0.3)
+    (z,) = prj.building(1).solid.zones
+    assert z.depth == pytest.approx(0.5)
+    s = prj.building(1).solid
+    roof = s.roof_faces()
+    ups = [f for f in range(len(s.faces)) if s.normal(f)[2] > 0.2 and s.centroid(f)[1] < -1e-6]
+    assert ups and not roof[ups].any()
+
+
+def test_pushing_another_face_leaves_the_cuts_alone(prj):
+    prj.cut_shape(1, (5, 0, 3), SOUTH, ring((5, 3), 1), -0.3)
+    prj.push_pull_face(1, (5, 8, 3), (0.0, 1.0, 0.0), 0.5)  # the north wall
+    (z,) = prj.building(1).solid.zones
+    assert z.depth == pytest.approx(-0.3) and roof_in_the_hole(prj) == 0

@@ -510,7 +510,7 @@ class FaceTools:
             d["t"] = t
             if t:
                 d["sign"] = 1.0 if t > 0 else -1.0  # a typed distance goes the way the face was dragged
-            self._live_show(bid, *solid_mesh(s))
+            self._live_show(bid, *solid_mesh(s), solid=s)
             return self._face_moved(d, t) + " · type a distance to make it exact"
         prj.move_edge(d["ids"][0], d["a"], d["b"], (0.0, 0.0, t), checkpoint=False, base=d["base"])
         return f"Edge {'raised' if t >= 0 else 'lowered'} {abs(t):.2f} m · type a height to make it exact"

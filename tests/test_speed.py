@@ -2,6 +2,7 @@
 import subprocess
 import sys
 
+import numpy as np
 import pytest
 
 from postterra_sketchmapper.ui.redraw import one_redraw
@@ -80,3 +81,30 @@ def test_the_material_presets_are_made_without_scipy():
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=120)
     assert out.returncode == 0, out.stderr
     assert out.stdout.strip().splitlines()[-1] == "False"
+
+
+def _surface(v, f, uv=None, image=None):
+    from postterra_sketchmapper.export import SceneObject
+
+    return SceneObject("s", np.asarray(v, float), np.asarray(f, np.int64), uv=uv, image=image)
+
+
+def test_the_same_surface_in_new_arrays_has_the_same_digest():
+    from postterra_sketchmapper.ui.redraw import piece_digest
+
+    v, f = [[0, 0, 0], [1, 0, 0], [0, 1, 0]], [[0, 1, 2]]
+    assert piece_digest(_surface(v, f)) == piece_digest(_surface(list(v), list(f)))
+    assert len(piece_digest(_surface(v, f))) == 16
+
+
+def test_a_moved_point_another_triangle_or_a_picture_changes_the_digest():
+    from postterra_sketchmapper.ui.redraw import piece_digest
+
+    v, f = [[0, 0, 0], [1, 0, 0], [0, 1, 0]], [[0, 1, 2]]
+    base = piece_digest(_surface(v, f))
+    assert piece_digest(_surface([[0, 0, 0], [1, 0, 0], [0, 1, 1e-9]], f)) != base
+    assert piece_digest(_surface(v, [[0, 2, 1]])) != base
+    uv, img = np.zeros((3, 2)), np.zeros((2, 2, 3), np.uint8)
+    assert piece_digest(_surface(v, f, uv, img)) != base  # drawn with texture coordinates
+    assert piece_digest(_surface(v, f, uv)) == base  # (without a picture they are not drawn)
+    assert piece_digest(_surface(v, f, uv + 0.5, img)) != piece_digest(_surface(v, f, uv, img))

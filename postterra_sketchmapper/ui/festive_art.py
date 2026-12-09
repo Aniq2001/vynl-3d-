@@ -11,17 +11,20 @@ import math
 from PySide6 import QtCore, QtGui
 
 KINDS = ("lantern", "ketupat", "moon_star", "bat", "beads", "oranges", "red_packet", "pelita", "rice", "tajau", "jack",
-         "jack_lantern", "tree", "gifts")
-MOVING = frozenset({"lantern", "ketupat", "bat", "pelita", "rice", "jack", "jack_lantern"})
+         "jack_lantern", "tree", "gifts", "blossom_branch", "sakura_tree")
+MOVING = frozenset({"lantern", "ketupat", "bat", "pelita", "rice", "jack", "jack_lantern", "blossom_branch",
+                    "sakura_tree"})
 SIZES = {
     "lantern": (30, 52), "ketupat": (24, 40), "moon_star": (30, 22), "bat": (30, 14), "beads": (48, 6),
     "oranges": (34, 20), "red_packet": (16, 22), "pelita": (12, 22), "rice": (16, 22), "tajau": (22, 22),
-    "jack": (22, 20), "jack_lantern": (40, 64), "tree": (18, 22), "gifts": (26, 14),
+    "jack": (22, 20), "jack_lantern": (40, 64), "tree": (18, 22), "gifts": (26, 14), "blossom_branch": (48, 44),
+    "sakura_tree": (24, 24),
 }
-_HANGING = frozenset({"lantern", "ketupat", "jack_lantern"})
-_GROUND = frozenset({"oranges", "red_packet", "pelita", "rice", "tajau", "jack", "tree", "gifts"})
+_HANGING = frozenset({"lantern", "ketupat", "jack_lantern", "blossom_branch"})
+_GROUND = frozenset({"oranges", "red_packet", "pelita", "rice", "tajau", "jack", "tree", "gifts", "sakura_tree"})
 
 RED, GOLD, GREEN = "#c8102e", "#e0a526", "#3d9b3f"
+BLOSSOM, BLOSSOM_DEEP, BLOSSOM_HEART, BARK = "#f7b6c8", "#f4a6bd", "#e0607f", "#7a4a2e"
 P = QtCore.QPointF
 
 
@@ -315,10 +318,48 @@ def _gifts(p, t):
         _fill(p, _ellipse(cx, cy - 1.2, 0.9, 0.9), "#b7811a")
 
 
+def _blossom(p, cx: float, cy: float, r: float, colour: str = BLOSSOM) -> None:
+    """A five-petalled cherry blossom of radius *r* with its deep pink heart."""
+    brush = _shade(cx - r, cy - r, cx + r, cy + r, colour, 110, 106)
+    for i in range(5):
+        a = math.radians(-90 + i * 72)
+        _fill(p, _ellipse(cx + 0.55 * r * math.cos(a), cy + 0.55 * r * math.sin(a), 0.5 * r, 0.5 * r), brush)
+    _fill(p, _ellipse(cx, cy, 0.3 * r, 0.3 * r), BLOSSOM_HEART)
+
+
+def _blossom_branch(p, t):
+    """A cherry branch hanging from the top bar, swaying a little, thick with blossom."""
+    _swing(p, 24, 0, 3.0 * math.sin(2 * math.pi * t / 3.4))
+    for a, b, w in (((24, 0), (22, 10), 2.4), ((22, 10), (16, 20), 2.1), ((16, 20), (11, 30), 1.8),
+                    ((22, 10), (32, 18), 1.6), ((32, 18), (37, 28), 1.4), ((16, 20), (24, 30), 1.2),
+                    ((22, 10), (29, 7), 1.0)):
+        _line(p, P(*a), P(*b), BARK, w)
+    for cx, cy, r, c in ((11, 32, 5.0, BLOSSOM), (16, 23, 4.6, BLOSSOM_DEEP), (7, 25, 4.0, BLOSSOM),
+                         (24, 32, 4.4, BLOSSOM_DEEP), (33, 20, 4.6, BLOSSOM), (38, 30, 5.0, BLOSSOM_DEEP),
+                         (30, 27, 3.8, BLOSSOM), (20, 14, 3.6, BLOSSOM), (29, 8, 3.4, BLOSSOM_DEEP),
+                         (17, 37, 3.2, BLOSSOM)):
+        _blossom(p, cx, cy, r, c)
+    for cx, cy in ((42, 37), (5, 34), (27, 38)):  # buds
+        _fill(p, _ellipse(cx, cy, 1.7, 1.9), BLOSSOM_HEART)
+
+
+def _sakura_tree(p, t):
+    """A small cherry tree in bloom; its crown sways a little in the breeze."""
+    _fill(p, QtGui.QPolygonF([P(10.2, 24), P(13.8, 24), P(13.0, 13), P(11.0, 13)]), _shade(10, 13, 14, 24, BARK))
+    _swing(p, 12, 22, 1.8 * math.sin(2 * math.pi * t / 3.0))
+    _line(p, P(12, 15), P(7, 10), BARK, 1.3)
+    _line(p, P(12, 14), P(17, 9), BARK, 1.3)
+    for cx, cy, r, c in ((12, 9, 6.4, BLOSSOM), (6, 11, 4.8, BLOSSOM_DEEP), (18, 11, 4.8, BLOSSOM_DEEP),
+                         (8, 6, 4.4, BLOSSOM), (16, 6, 4.4, BLOSSOM), (12, 4.6, 4.2, BLOSSOM_DEEP)):
+        _fill(p, _ellipse(cx, cy, r, r), _shade(cx - r, cy - r, cx + r, cy + r, c, 110, 106))
+    for cx, cy in ((9, 8), (14, 4.5), (17.5, 12), (5.5, 12.5), (12, 11.5), (19.5, 7.5), (4, 8)):  # single blossoms
+        _blossom(p, cx, cy, 1.9, "#fbd3df")
+
+
 _PAINTERS = {"lantern": _lantern, "ketupat": _ketupat, "moon_star": _moon_star, "bat": _bat, "oranges": _oranges,
              "red_packet": _red_packet, "pelita": _pelita, "rice": _rice, "tajau": _tajau, "jack": _jack,
              "jack_lantern": _jack_lantern,
-             "tree": _tree, "gifts": _gifts}
+             "tree": _tree, "gifts": _gifts, "blossom_branch": _blossom_branch, "sakura_tree": _sakura_tree}
 
 
 # ---------------------------------------------------------------------------------------------- public

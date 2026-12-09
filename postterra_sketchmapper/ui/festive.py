@@ -8,9 +8,11 @@ row; Gawai beads line the top bar and a gold moon and star sit before the app's 
 drawn in code (:mod:`.festive_art`, :mod:`.dragon`).
 
 They dress the UI only: snow falls behind the window frame (top bar, rails, around the cards), on the panel cards'
-glass and on dialogs, never on the 3D view, and nothing here ever makes the 3D view render. One :class:`FestiveClock`
+glass and on dialogs, never on the 3D view, and nothing here ever makes the 3D view render. The Sakura theme's
+cherry-blossom petals (``petals``) fall the same way. One :class:`FestiveClock`
 repaints only what moves, at most 20 times a second, and only while the theme has something that moves
-(:func:`wants_motion`), animations are on and the app is in front. Cards and dialogs join it for snow only.
+(:func:`wants_motion`), animations are on and the app is in front. Cards and dialogs join it for snow and petals
+only.
 """
 from __future__ import annotations
 
@@ -26,6 +28,10 @@ from . import theme as th
 
 FPS = 20
 FLAKE_AREA = 9000  # one flake per this many square pixels
+PETAL_AREA = 10000  # one cherry-blossom petal per this many square pixels (Sakura)
+PETAL_TONES = ("#f7b6c8", "#f9c3d3", "#f4a6bd", "#f2b8cf")
+PETAL_RIM = "#d9809d"  # a deeper pink edge, so petals show on a light backdrop as the snow's rim does
+FALLING = ("snow", "petals")  # the theme switches whose fall repaints the window frame, cards and dialogs
 BULBS = ("#e5484d", "#30a46c", "#ffc53d", "#4ea8ff")
 BULB_STEP = 34
 CAP_DEPTH = 7.0
@@ -85,6 +91,100 @@ def paint_snow(p: QtGui.QPainter, area: QtCore.QRect, origin: QtCore.QPoint, win
     p.restore()
 
 
+# ---------------------------------------------------------------------------------------------- petals (Sakura)
+_petal_cache: dict = {}
+_petal_path: QtGui.QPainterPath | None = None
+
+
+def petals(width: int, height: int, t: float, density: float = 1.0) -> list[tuple]:
+    """The cherry-blossom petals over a *width* x *height* window at time *t* (seconds): (x, y, size, angle in
+    degrees, flutter 0.35..1 (how much of its width faces you), tone index) each. The same arguments always give the
+    same list; each drifts down slower than snow, sways wider and turns as it falls."""
+    key = (int(width), int(height), round(t, 4), density)
+    got = _petal_cache.get(key)
+    if got is not None:
+        return got
+    n = int(width * height / PETAL_AREA * density)
+    rng = random.Random(20260401)
+    out = []
+    span = height + 14
+    for _ in range(n):
+        x0, y0 = rng.random() * width, rng.random() * span
+        speed = 14.0 + rng.random() * 14.0
+        size = 5.0 + rng.random() * 4.0
+        amp = 10.0 + rng.random() * 16.0
+        period = 3.0 + rng.random() * 3.0
+        phase = rng.random() * math.tau
+        spin = (40.0 + rng.random() * 80.0) * (1 if rng.random() < 0.5 else -1)
+        angle0 = rng.random() * 360.0
+        tone = rng.randrange(len(PETAL_TONES))
+        x = (x0 + amp * math.sin(math.tau * t / period + phase)) % max(1, width)
+        y = (y0 + speed * t) % span - 7.0
+        flutter = 0.35 + 0.65 * abs(math.cos(math.tau * t / (period * 0.7) + phase))
+        out.append((x, y, size, (angle0 + spin * t) % 360.0, flutter, tone))
+    if len(_petal_cache) > 8:
+        _petal_cache.clear()
+    _petal_cache[key] = out
+    return out
+
+
+def _petal_shape() -> QtGui.QPainterPath:
+    """One petal, 2 units long and about 1.5 wide round (0, 0), with the small notch at its tip."""
+    global _petal_path
+    if _petal_path is None:
+        path = QtGui.QPainterPath(QtCore.QPointF(0.0, -1.0))
+        path.cubicTo(QtCore.QPointF(0.8, -0.8), QtCore.QPointF(0.75, 0.55), QtCore.QPointF(0.16, 1.0))
+        path.lineTo(QtCore.QPointF(0.0, 0.8))
+        path.lineTo(QtCore.QPointF(-0.16, 1.0))
+        path.cubicTo(QtCore.QPointF(-0.75, 0.55), QtCore.QPointF(-0.8, -0.8), QtCore.QPointF(0.0, -1.0))
+        _petal_path = path
+    return _petal_path
+
+
+def paint_petals(p: QtGui.QPainter, area: QtCore.QRect, origin: QtCore.QPoint, window: QtCore.QSize, t: float,
+                 light: bool) -> None:
+    """Draw the petals that fall inside *area* (in *p*'s coordinates), as :func:`paint_snow` draws the flakes: one
+    petal fall for the whole window, *origin* being where *p*'s (0, 0) lies in it."""
+    ox, oy = origin.x(), origin.y()
+    left, top, right, bottom = area.left() - 6, area.top() - 6, area.right() + 6, area.bottom() + 6
+    shape = _petal_shape()
+    p.save()
+    p.setRenderHint(QtGui.QPainter.Antialiasing)
+    rim = QtGui.QColor(PETAL_RIM)
+    rim.setAlpha(170)
+    pen = QtGui.QPen(rim, 0.7)
+    pen.setCosmetic(True)  # the rim keeps its width however the petal is scaled
+    p.setPen(pen if light else Qt.NoPen)
+    tones = [QtGui.QColor(c) for c in PETAL_TONES]
+    for c in tones:
+        c.setAlpha(225)
+    for x, y, size, angle, flutter, tone in petals(window.width(), window.height(), t):
+        x, y = x - ox, y - oy
+        if not (left <= x <= right and top <= y <= bottom):
+            continue
+        p.save()
+        p.translate(x, y)
+        p.rotate(angle)
+        p.scale(0.5 * size * flutter, 0.5 * size)
+        p.setBrush(tones[tone])
+        p.drawPath(shape)
+        p.restore()
+    p.restore()
+
+
+def paint_falling(p: QtGui.QPainter, area: QtCore.QRect, origin: QtCore.QPoint, window: QtCore.QSize) -> None:
+    """The snow and the petals the active theme has, falling inside *area* now (see :func:`paint_snow`)."""
+    theme = th.active()
+    if not (theme.snow or getattr(theme, "petals", False)):
+        return
+    light = th.qcolor(th.palette()["backdrop"]).lightness() > 128
+    now = clock().time()
+    if theme.snow:
+        paint_snow(p, area, origin, window, now, light)
+    if getattr(theme, "petals", False):
+        paint_petals(p, area, origin, window, now, light)
+
+
 def paint_snow_cap(p: QtGui.QPainter, rect: QtCore.QRectF, radius: float) -> None:
     """A soft white rim of snow lying along the top edge of *rect* (a card or bar with corners of *radius*)."""
     edge = QtGui.QPainterPath()
@@ -111,7 +211,8 @@ def paint_snow_cap(p: QtGui.QPainter, rect: QtCore.QRectF, radius: float) -> Non
 # ---------------------------------------------------------------------------------------------- the clock
 def wants_motion(t) -> bool:
     """The theme *t* has something the clock moves: snow, lights, festive decorations or the dragon."""
-    return bool(t.snow or t.lights or getattr(t, "decor", "") or getattr(t, "dragon", False))
+    return bool(t.snow or getattr(t, "petals", False) or t.lights or getattr(t, "decor", "")
+                or getattr(t, "dragon", False))
 
 
 class FestiveClock(QtCore.QObject):
@@ -132,9 +233,9 @@ class FestiveClock(QtCore.QObject):
     def running(self) -> bool:
         return self._timer.isActive()
 
-    def register(self, w: QtWidgets.QWidget, region=None, needs: str | None = None) -> None:
-        """Repaint *w* (only *region()* of it, when given) on every tick; with *needs* ("snow" ...), only while the
-        theme has that switch on."""
+    def register(self, w: QtWidgets.QWidget, region=None, needs: str | tuple | None = None) -> None:
+        """Repaint *w* (only *region()* of it, when given) on every tick; with *needs* ("snow", or a tuple such as
+        :data:`FALLING`), only while the theme has that switch (one of them) on."""
         self._widgets[w] = region
         if needs:
             self._needs[w] = needs
@@ -147,7 +248,9 @@ class FestiveClock(QtCore.QObject):
 
     def _serves(self, w, t) -> bool:
         need = self._needs.get(w)
-        return not need or bool(getattr(t, need, False))
+        if not need:
+            return True
+        return any(getattr(t, n, False) for n in ((need,) if isinstance(need, str) else need))
 
     def _active(self) -> bool:
         """The app is in front and its windows are not minimised."""
@@ -354,33 +457,29 @@ def frame_region(win: QtWidgets.QWidget) -> QtGui.QRegion:
 
 
 def paint_window(win: QtWidgets.QWidget, p: QtGui.QPainter) -> None:
-    """The snow behind the window frame (from the window's paintEvent, after the colour backdrop)."""
-    if th.active().snow:
-        paint_snow(p, win.rect(), QtCore.QPoint(0, 0), win.size(), clock().time(),
-                   th.qcolor(th.palette()["backdrop"]).lightness() > 128)
+    """The snow or petals behind the window frame (from the window's paintEvent, after the colour backdrop)."""
+    paint_falling(p, win.rect(), QtCore.QPoint(0, 0), win.size())
 
 
 def paint_card(card: QtWidgets.QWidget, p: QtGui.QPainter, radius: float) -> None:
-    """Snow on a panel card's glass and a snow cap on its top edge (after the glass, under the card's contents)."""
+    """Snow or petals on a panel card's glass and a snow cap on its top edge (after the glass, under the card's
+    contents)."""
     t = th.active()
-    if t.snow:
-        win = card.window()
-        paint_snow(p, card.rect(), card.mapTo(win, QtCore.QPoint(0, 0)), win.size(), clock().time(),
-                   th.qcolor(th.palette()["backdrop"]).lightness() > 128)
+    win = card.window()
+    paint_falling(p, card.rect(), card.mapTo(win, QtCore.QPoint(0, 0)), win.size())
     if t.snow_caps:
         paint_snow_cap(p, QtCore.QRectF(card.rect()), th.radius(radius))
 
 
 def paint_dialog(dlg: QtWidgets.QWidget, p: QtGui.QPainter, sheet: QtCore.QRectF, radius: float) -> None:
-    """Snow on a dialog's glass sheet and its cap (after the sheet, under the dialog's contents)."""
+    """Snow or petals on a dialog's glass sheet and its cap (after the sheet, under the dialog's contents)."""
     t = th.active()
-    if t.snow:
+    if t.snow or getattr(t, "petals", False):
         p.save()
         path = QtGui.QPainterPath()
         path.addRoundedRect(sheet, th.radius(radius), th.radius(radius))
         p.setClipPath(path)
-        paint_snow(p, dlg.rect(), QtCore.QPoint(0, 0), dlg.size(), clock().time(),
-                   th.qcolor(th.palette()["backdrop"]).lightness() > 128)
+        paint_falling(p, dlg.rect(), QtCore.QPoint(0, 0), dlg.size())
         p.restore()
     if t.snow_caps:
         paint_snow_cap(p, sheet, th.radius(radius))
@@ -448,10 +547,10 @@ def retheme(win) -> None:
     else:
         c.unregister(top)
     cards = [d for d in getattr(win, "_panel_docks", lambda: [])()]
-    if t.snow:
-        c.register(win, lambda: frame_region(win), needs="snow")
+    if t.snow or getattr(t, "petals", False):
+        c.register(win, lambda: frame_region(win), needs=FALLING)
         for d in cards:
-            c.register(d, needs="snow")
+            c.register(d, needs=FALLING)
     else:
         c.unregister(win)
         for d in cards:

@@ -72,9 +72,14 @@ REPORTS = [
 ]
 
 
-def render(tmp_path: Path, data: dict, size: str = "1280,900", shot: Path | None = None, dark: bool = False) -> str:
-    """The page with *data* behind a stand-in google.script.run, after its script ran: the DOM as HTML (or a
-    picture saved to *shot*)."""
+OPEN_FIRST = """<script>(function () { var t = setInterval(function () { var r = document.querySelector('.row');
+if (r) { clearInterval(t); r.click(); } }, 20); })();</script>"""
+
+
+def render(tmp_path: Path, data: dict, size: str = "1280,900", shot: Path | None = None, dark: bool = False,
+           extra: str = "") -> str:
+    """The page with *data* behind a stand-in google.script.run, after its script ran (and *extra*, a script put at
+    the end of the page): the DOM as HTML (or a picture saved to *shot*)."""
     exe = _browser()
     if not exe:
         pytest.skip("no Edge or Chrome")

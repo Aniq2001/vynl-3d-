@@ -65,8 +65,10 @@ class FakeSheet {
 
 function makeGoogle({ active = "owner@example.com", effective = "owner@example.com" } = {}) {
   const g = { active, effective, logs: [], items: new Map(), props: new Map(), fetches: [], fetchAnswers: [],
-    noAccess: false, editorsThrow: false, trashThrows: false, nextId: 1 };
+    calls: [], noAccess: false, editorsThrow: false, trashThrows: false, nextId: 1 };
   const newId = (p) => `${p}${g.nextId++}`;
+  // the script itself is a Drive file of its owner's (who may differ from whoever runs it)
+  g.items.set("script0", { id: "script0", kind: "script", name: "PostTerra feedback", owner: "owner@example.com" });
 
   const blob = (bytes, mime, name) => ({
     getBytes: () => bytes.slice(),
@@ -133,6 +135,7 @@ function makeGoogle({ active = "owner@example.com", effective = "owner@example.c
     getFileById: (id) => {
       const rec = g.items.get(id);
       if (!rec || g.noAccess) throw new Error("No item with the given ID could be found");
+      if (rec.kind === "script") return { getId: () => id, getOwner: () => ({ getEmail: () => rec.owner }) };
       return rec.kind === "sheet" ? { getId: () => id, moveTo: (f) => (rec.parent = f.getId()) } : file(rec);
     },
   };
@@ -151,7 +154,9 @@ function makeGoogle({ active = "owner@example.com", effective = "owner@example.c
       const m = /\/d\/([A-Za-z0-9_-]+)/.exec(url);
       return g.SpreadsheetApp.openById(m ? m[1] : "");
     },
+    flush: () => g.calls.push("flush"),
   };
+  g.ScriptApp = { getScriptId: () => "script0" };
   g.Utilities = {
     base64Decode: (s) => {
       s = String(s);
@@ -161,7 +166,8 @@ function makeGoogle({ active = "owner@example.com", effective = "owner@example.c
     base64Encode: (bytes) => unsigned(bytes).toString("base64"),
     newBlob: (bytes, mime, name) => blob(bytes, mime, name),
   };
-  g.LockService = { getScriptLock: () => ({ waitLock() {}, tryLock: () => true, releaseLock() {} }) };
+  g.LockService = { getScriptLock: () => ({ waitLock: () => g.calls.push("lock"), tryLock: () => true,
+    releaseLock: () => g.calls.push("release") }) };
   g.Session = {
     getActiveUser: () => ({ getEmail: () => g.active }),
     getEffectiveUser: () => ({ getEmail: () => g.effective }),
@@ -228,7 +234,8 @@ function makeGoogle({ active = "owner@example.com", effective = "owner@example.c
 
 function loadServer(g, dashboardHtml) {
   const ctx = vm.createContext({
-    SpreadsheetApp: g.SpreadsheetApp, DriveApp: g.DriveApp, Utilities: g.Utilities, LockService: g.LockService,
+    SpreadsheetApp: g.SpreadsheetApp, DriveApp: g.DriveApp, ScriptApp: g.ScriptApp, Utilities: g.Utilities,
+    LockService: g.LockService,
     Session: g.Session, PropertiesService: g.PropertiesService, ContentService: g.ContentService,
     HtmlService: g.HtmlService, UrlFetchApp: g.UrlFetchApp, Logger: g.Logger, console,
   });

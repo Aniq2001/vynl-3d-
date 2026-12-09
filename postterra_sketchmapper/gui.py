@@ -78,6 +78,7 @@ from .ui.compare import CompareHandle, CompareSplit
 from .ui.lod import BIG_MODEL_TRIS, LIGHT_POINTS, LevelOfDetail, light_mesh, light_points
 from .ui.present import PresentOverlay, present_subtitle
 from .ui.widgets import Fold, HintCard, OkCard, card, elide
+from .photo_ground import GEOTIFF_EXTS as PHOTO_GEOTIFF_EXTS, has_place as photo_has_place
 from .walls import ROOF as ON_ROOF
 from .walls import building_walls, nearest_wall, sticker_wall, wall_counts
 
@@ -94,15 +95,16 @@ DRAWING_EXTS = {".dxf"}  # AutoCAD drawings: their closed outlines are imported 
 EARTH_EXTS = {".kmz", ".kml"}  # Google Earth: models at their place, outlines as buildings, a pin as the place
 SLPK_EXTS = {".slpk"}  # ArcGIS scene layer packages: textured 3D models at their place
 PRESET_EXTS = {".ptpreset"}  # community presets: a door, a building, a material or a theme someone shared
+GEOTIFF_EXTS = set(PHOTO_GEOTIFF_EXTS)  # maps (GeoTIFF orthophotos): on the ground where they say
 _ALL_GLOBS = " ".join(["*.ptsm", "*.vynl", _SCAN_GLOBS, "*.dxf", "*.kmz", "*.kml", "*.slpk", "*.gdbtable", "gdb",
-                       "*.ptpreset"]
+                       "*.ptpreset", "*.tif", "*.tiff"]
                       + [f"*{e}" for e in sorted(MODEL_EXTS)])
 # the Open dialog: projects, scans, drawings and 3D models (both imported into the scene)
 OPEN_FILTER = (f"Everything it opens ({_ALL_GLOBS});;PostTerra SketchMapper project (*.ptsm *.vynl);;"
                f"Scans: LAS, LAZ, BIN, XYZ, PTS ({_SCAN_GLOBS});;AutoCAD drawings (*.dxf);;"
                "Google Earth (*.kmz *.kml);;ArcGIS scene layer package (*.slpk);;"
                "Esri File Geodatabase: any file in the .gdb folder, or a .zip (*.gdbtable *.gdbtablx gdb *.zip);;"
-               "SketchMapper preset (*.ptpreset);;" + model_filter())
+               "SketchMapper preset (*.ptpreset);;GeoTIFF maps (*.tif *.tiff);;" + model_filter())
 SCAN_FILTER = (f"Scans and meshes ({_SCAN_GLOBS} {' '.join(f'*{e}' for e in sorted(MODEL_EXTS))});;"
                f"Point clouds ({_SCAN_GLOBS});;Meshes ({' '.join(f'*{e}' for e in sorted(MODEL_EXTS))});;All files (*)")
 IMAGE_FILTER = "Images (*.png *.jpg *.jpeg *.bmp *.tif *.tiff *.webp *.gif)"
@@ -2270,8 +2272,56 @@ class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, 
     def take_handed_over(self, paths: list[str]) -> None:
         """Files a second start handed over (handoff.Listener): to the front, then each one in order."""
         self.come_forward()
-        for p in paths:
-            self._guard(self.open_dropped, p)
+        self.open_many(paths, self.open_dropped)
+
+    def _ask_open_paths(self, title, file_filter) -> list[str]:
+        """The files picked in an Open / Import window: one, several (Ctrl+click, Shift+click) or all (Ctrl+A)."""
+        paths, _ = QtWidgets.QFileDialog.getOpenFileNames(self, title, "", file_filter)
+        return [str(p) for p in paths]
+
+    def open_many(self, paths, open_one=None) -> None:
+        """Several files at once (picked together in an Open / Import window, dropped together, or handed over):
+        each goes to *open_one* (default open_data) in turn, and the next waits until the one before is done (its
+        reading, its windows, a model on the mouse being placed), so they never change the design at the same
+        time. A project or a scan starts a new design, so only the first of those opens (first of all)."""
+        open_one = open_one or self.open_data
+        new_design = (*PROJECT_EXTS, *SCAN_EXTS)
+        paths = [str(p) for p in paths]
+        starts = [p for p in paths if Path(p).suffix.lower() in new_design]
+        if len(starts) > 1:
+            self.cmd_bar.log(f"Only {Path(starts[0]).name} opens: each project or scan starts a new design "
+                             f"({', '.join(Path(p).name for p in starts[1:])} not opened)")
+        paths = starts[:1] + [p for p in paths if p not in starts]
+        if self.synchronous:
+            for p in paths:
+                open_one(p)
+            return
+        queue = self.__dict__.setdefault("_open_queue", [])
+        queue.extend((open_one, p) for p in paths)
+        timer = self.__dict__.get("_open_timer")
+        if timer is None:
+            timer = self._open_timer = QtCore.QTimer(self, interval=120)
+            timer.timeout.connect(self._open_next)
+        if not timer.isActive():
+            timer.start()
+            self._open_next()
+
+    def _busy_opening(self) -> bool:
+        """True while a file is still being read or asked about, so the next one of open_many waits."""
+        return bool(self._tasks or getattr(self, "_importing", False) or getattr(self, "_wh_place", None) is not None
+                    or QtWidgets.QApplication.activeModalWidget() is not None)
+
+    def _open_next(self):
+        queue = self.__dict__.get("_open_queue", [])
+        if not queue:
+            self._open_timer.stop()
+            return
+        if self._busy_opening():
+            return
+        open_one, p = queue.pop(0)
+        if queue:
+            self.statusBar().showMessage(f"Opening {Path(p).name} ({len(queue)} more after it)…")
+        self._guard(open_one, p)
 
     def listen_for_handoff(self) -> bool:
         """Take the files of later starts (dropped on PostTerra's icon) here instead of a second copy starting."""
@@ -2300,10 +2350,12 @@ class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, 
             return self.import_geo_file(path)
         if ext in PRESET_EXTS:
             return self.import_preset_file(path)
+        if ext in GEOTIFF_EXTS:  # a map (GeoTIFF orthophoto): on the ground where it says, else to line up
+            return self.add_photo_ground_dialog(path)
         return self.error(f"{APP_NAME} can't open {Path(path).name}. It opens projects (.ptsm), scans "
                           f"({', '.join(e[1:].upper() for e in sorted(SCAN_EXTS))}), AutoCAD drawings (DXF), "
                           "Google Earth files (KMZ, KML), File Geodatabases (GDB), ArcGIS scene layer packages (SLPK), "
-                          "community presets (.ptpreset) "
+                          "GeoTIFF maps (TIF), community presets (.ptpreset) "
                           f"and 3D models ({', '.join(e[1:].upper() for e in sorted(MODEL_EXTS))}).")
 
     def open_scan(self, path=None):
@@ -5318,8 +5370,11 @@ class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, 
     def open_project(self, path=None):
         if self.is_presenting:
             self.leave_present()
-        if path is None:
-            path = self._ask_open_path("Open project")
+        if path is None:  # several files can be picked (Ctrl+A picks all): each opens in turn
+            paths = self._ask_open_paths("Open project (or pick several files to open them all)", OPEN_FILTER)
+            if len(paths) > 1:
+                return self.open_many(paths)
+            path = paths[0] if paths else ""
             if not path:
                 return
         if Path(path).suffix.lower() not in PROJECT_EXTS:  # a 3D model picked from the same dialog
@@ -5399,13 +5454,16 @@ class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, 
         if e.mimeData().hasFormat(SHAPE_MIME):  # a tile of the Shapes panel dropped on the 3D view
             self._drop_shape_at(e.position().toPoint(), bytes(e.mimeData().data(SHAPE_MIME)).decode("utf-8"))
             return
+        files = []
         for url in e.mimeData().urls():
             p = Path(url.toLocalFile())
             ext = p.suffix.lower()
-            if ext in IMAGE_EXTS:
+            if ext in IMAGE_EXTS and not (ext in GEOTIFF_EXTS and photo_has_place(p)):  # a GeoTIFF map: the ground
                 self._guard(lambda p=p: self.add_library_image(p.stem, load_image(p)))
             else:
-                self.open_dropped(str(p))
+                files.append(str(p))
+        if files:
+            self.open_many(files, self.open_dropped)  # one after another, never two at once
 
     def _drop_sticker_at(self, pos):
         """Place the chosen library sticker where its tile was dropped (*pos* in window coordinates)."""

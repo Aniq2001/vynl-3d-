@@ -507,9 +507,9 @@ class CommunityTools:
             self.export_preset_file(path)
 
     def import_preset_dialog(self):
-        path, _ = QtWidgets.QFileDialog.getOpenFileName(self, "Import preset file", "", PRESET_FILTER)
-        if path:
-            self.import_preset_file(path)
+        paths = self._ask_open_paths("Import preset files", PRESET_FILTER)
+        if paths:
+            self.open_many(paths, self.import_preset_file)
 
     def open_community(self):
         """☰ Community › Browse: the Designs panel on its Community kind."""

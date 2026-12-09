@@ -146,9 +146,11 @@ class MapTools:
 
         if getattr(self, "is_presenting", False):
             self.leave_present()
-        if path is None:
-            path, _ = QtWidgets.QFileDialog.getOpenFileName(self, "Import from Google Earth", "",
-                                                            f"{KMZ_FILTER};;All files (*)")
+        if path is None:  # several can be picked (Ctrl+A picks all): each comes in turn
+            paths = self._ask_open_paths("Import from Google Earth", f"{KMZ_FILTER};;All files (*)")
+            if len(paths) > 1:
+                return self.open_many(paths, self.import_kmz_dialog)
+            path = paths[0] if paths else ""
             if not path:
                 return
         path = str(path)
@@ -1077,9 +1079,9 @@ class MapTools:
             "SketchUp C SDK, which can't be shipped with this app:<ol style='margin-left:-20px'>"
             "<li>Open the SDK page and sign in with your Trimble ID.</li>"
             "<li>Download the <b>SketchUp C API SDK for Windows</b>.</li>"
-            "<li>Unzip it into the SketchUp SDK folder (button below), or choose the folder where you unzipped "
-            "it.</li></ol>Then Import 3D model opens every .skp file (with textures) and Export 3D model saves "
-            "them.", wordWrap=True)
+            "<li>Click <b>Install the downloaded SDK</b>: it finds the zip in Downloads and sets it up (or unzip "
+            "it into the SketchUp SDK folder yourself, or choose the folder where you unzipped it).</li></ol>Then "
+            "Import 3D model opens every .skp file (with textures) and Export 3D model saves them.", wordWrap=True)
         steps.setTextFormat(QtCore.Qt.RichText)
         v.addWidget(steps)
         dlg.state = QtWidgets.QLabel(wordWrap=True)
@@ -1088,6 +1090,9 @@ class MapTools:
 
         def refresh():
             ready, message = skp.status()
+            if not ready and skp.downloaded_sdk_zips():
+                message = (f"{skp.downloaded_sdk_zips()[0].name} is in Downloads: click Install the downloaded SDK. "
+                           + message)
             dlg.state.setText(("✔ " if ready else "Not set up yet. ") + message)
             dlg.state.setStyleSheet("color: #2e7d32;" if ready else "")
 
@@ -1105,8 +1110,30 @@ class MapTools:
                 store.set_sketchup_sdk(folder)
                 refresh()
 
+        def install(zip_path=None):
+            """The SDK zip from Trimble's page into the SketchUp SDK folder: the newest one in Downloads, else the
+            one picked."""
+            if zip_path is None:
+                found = skp.downloaded_sdk_zips()
+                start = str(found[0] if found else Path.home() / "Downloads")
+                zip_path, _ = QtWidgets.QFileDialog.getOpenFileName(dlg, "The SketchUp C SDK zip you downloaded",
+                                                                    start, "SketchUp SDK zip (*.zip)")
+                if not zip_path:
+                    return None
+            try:
+                dll = skp.install_sdk_zip(zip_path)
+            except skp.SketchUpUnavailable as e:
+                dlg.state.setText(str(e))
+                dlg.state.setStyleSheet("color: #c0392b;")
+                return None
+            refresh()
+            self.cmd_bar.log(f"SketchUp SDK installed from {Path(zip_path).name}: {dll.parent}")
+            return dll
+
+        dlg.install = install
         row = QtWidgets.QGridLayout()
         for i, (text, fn) in enumerate((("Open the SDK page", open_page),
+                                        ("Install the downloaded SDK…", lambda: install()),
                                         ("Open the SketchUp SDK folder", open_folder),
                                         ("Choose the SDK folder…", choose), ("Check again", refresh))):
             b = QtWidgets.QPushButton(text)

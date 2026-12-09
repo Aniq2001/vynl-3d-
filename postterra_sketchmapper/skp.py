@@ -75,6 +75,67 @@ def find_dll() -> Path | None:
     return None
 
 
+def _api_in_zip(names) -> str | None:
+    """The zip member that is SketchUpAPI.dll (the 64-bit one first), or None."""
+    from pathlib import PurePosixPath
+
+    found = [n for n in names if PurePosixPath(n).name.lower() == "sketchupapi.dll"]
+    found.sort(key=lambda n: ("x64" not in n.lower(), len(n)))
+    return found[0] if found else None
+
+
+def downloaded_sdk_zips(folder=None) -> list[Path]:
+    """SketchUp C SDK zips in the Downloads folder (or *folder*), newest first: zips with SketchUpAPI.dll inside."""
+    import zipfile
+
+    folder = Path(folder) if folder is not None else Path.home() / "Downloads"
+    try:
+        zips = sorted((p for p in folder.glob("*.zip") if "sdk" in p.name.lower() or "sketchup" in p.name.lower()),
+                      key=lambda p: p.stat().st_mtime, reverse=True)
+    except OSError:
+        return []
+    found = []
+    for z in zips[:20]:
+        try:
+            with zipfile.ZipFile(z) as f:
+                if _api_in_zip(f.namelist()):
+                    found.append(z)
+        except (zipfile.BadZipFile, OSError):
+            continue
+    return found
+
+
+def install_sdk_zip(zip_path, folder=None) -> Path:
+    """Unpack the SketchUp C SDK zip that Trimble's page gives into the SketchUp SDK folder (or *folder*): only the
+    folder with SketchUpAPI.dll (it and the DLLs it needs, not the headers, samples and documents). Returns the new
+    SketchUpAPI.dll. A zip without it raises SketchUpUnavailable with what to download instead."""
+    import shutil
+    import zipfile
+    from pathlib import PurePosixPath
+
+    zip_path = Path(zip_path)
+    try:
+        z = zipfile.ZipFile(zip_path)
+    except (zipfile.BadZipFile, OSError) as e:
+        raise SketchUpUnavailable(f"{zip_path.name} can't be read as a zip file ({e}).") from None
+    with z:
+        api = _api_in_zip(z.namelist())
+        if api is None:
+            raise SketchUpUnavailable(f"{zip_path.name} has no SketchUpAPI.dll in it. Download the SketchUp C API "
+                                      f"SDK for Windows at {SDK_PAGE} (not the Ruby API or another SDK).")
+        where = PurePosixPath(api).parent
+        name = "".join(c if c.isalnum() or c in "-_." else "_" for c in zip_path.stem) or "sdk"
+        target = (Path(folder) if folder is not None else sdk_folder()) / name
+        target.mkdir(parents=True, exist_ok=True)
+        for info in z.infolist():
+            p = PurePosixPath(info.filename)
+            if info.is_dir() or p.parent != where:
+                continue
+            with z.open(info) as src, open(target / p.name, "wb") as dst:  # its own name only: nothing lands outside
+                shutil.copyfileobj(src, dst)
+    return target / PurePosixPath(api).name
+
+
 def status() -> tuple[bool, str]:
     """(ready, a sentence for the user)."""
     dll = find_dll()

@@ -5,6 +5,7 @@ import math
 
 import numpy as np
 import pytest
+import shiboken6
 from PySide6 import QtCore, QtWidgets
 from shapely.geometry import Polygon, box
 
@@ -24,11 +25,15 @@ class _Plotter:
         pass
 
 
+MADE = []  # every stand-in window, to check none outlives its test
+
+
 class Host(CutTools, QtWidgets.QWidget):
     """What CutTools uses of the main window."""
 
     def __init__(self, prj):
         QtWidgets.QWidget.__init__(self)
+        MADE.append(self)
         self.resize(800, 600)
         self.project = prj
         self.click_mode = "select"
@@ -106,6 +111,21 @@ class Host(CutTools, QtWidgets.QWidget):
         self.plotter.actors[name] = o
 
 
+def dispose(w):
+    """Destroy stand-in window *w* now (deleteLater waits for an event loop the tests never run)."""
+    shiboken6.delete(w)
+
+
+@pytest.fixture(autouse=True)
+def _no_window_outlives_its_test():
+    """Left to Python's garbage collector (the chips' signal holds the window in a cycle), a stand-in window was
+    destroyed in the middle of a later test's painting, under the app-wide glass filter, and the suite crashed."""
+    yield
+    alive = [h for h in MADE if shiboken6.isValid(h)]
+    MADE.clear()
+    assert not alive, f"{len(alive)} stand-in window(s) outlived the test"
+
+
 @pytest.fixture
 def host(qapp):
     prj = Project()
@@ -113,7 +133,7 @@ def host(qapp):
     h = Host(prj)
     h.set_mode("cut")
     yield h
-    h.deleteLater()
+    dispose(h)
 
 
 def test_tab_cycles_the_shapes_and_is_remembered(host):
@@ -125,7 +145,7 @@ def test_tab_cycles_the_shapes_and_is_remembered(host):
     host.next_cut_shape()
     again = Host(host.project)
     assert again.cut_shape_kind == "circle"
-    again.deleteLater()
+    dispose(again)
 
 
 def test_the_chip_row_shows_only_while_cut_is_the_tool(host):
@@ -356,7 +376,7 @@ def test_push_pull_drag_redraws_one_building_and_commits_once(qapp, monkeypatch)
     s0 = b.solid
     want = s0.push_pull(s0.face_at((6.0, 0.0, 4.0), SOUTH), 0.5).volume()
     assert prj.building(1).solid.volume() == pytest.approx(want)
-    h.deleteLater()
+    dispose(h)
 
 
 class PickHost(FaceTools):

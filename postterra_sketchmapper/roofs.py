@@ -30,6 +30,7 @@ FLAT_OVERHANG = 0.3
 PARAPET_THICK = 0.2
 RIDGE_SNAP = 0.3
 RIDGED = ("gable", "hip", "pyramid", "mansard", "gambrel", "butterfly")  # kinds whose ridge (or valley) can move across
+HAND_MADE = "Hand-made roof · pick a type to start again from settings (your hand edits will go)"
 
 
 @dataclass(frozen=True)
@@ -165,7 +166,7 @@ def build(spec: RoofSpec, outline: Polygon, eave: float) -> RoofPiece:
         raise FaceError("The walls have no top to put a roof on.")
     kind = spec.kind
     if kind == "custom":
-        raise FaceError("Hand-made roof · pick a type to start again from settings (your hand edits will go)")
+        raise FaceError(HAND_MADE)
     if kind == "spire":
         return _spire(spec, F, eave)
     if kind not in KINDS and kind != "drawn":

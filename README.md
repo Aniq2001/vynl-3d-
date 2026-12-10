@@ -194,7 +194,7 @@ On a short screen (1366 x 768, or a laptop scaled to 125 % or more) the rail's b
 | **Offset** | F | Click a face, move inwards and click, or type the distance: a copy of the face's outline inside it (a parapet, a frame, a roof light). |
 | **Push/Pull** | P | Drag a roof up/down to change the height, or a wall out/in. On a shaped building (one with its own faces) it pushes or pulls the face you grab: the faces at right angles to it stretch, the others get new side faces; type the distance after the drag to make it exact (it goes the way you dragged: drag into a wall and type `0.3` for a 0.3 m recess; a minus sign turns it round). |
 | **Move** | M | Drag the selected buildings and models together. Their stickers come along. Grab an edge of a shaped building instead and it moves that edge up or down: a line across a flat roof raised 2 m makes a gable roof; grab a point (a corner, or where lines meet on the roof) and just that point goes up. |
-| **Rotate** | Q | Drag around them to turn them (15° steps while Snap is on). |
+| **Rotate** | Q | Drag around them to turn them (15° steps while Snap is on). Everything turns: press **→** or **←** to tilt models round the red or green axis (↑, ↓ or the same arrow again: back to blue; buildings stay upright); press a dimension, a guide line, the selected sticker or the section plane's edge to turn just that. Text labels put on a building or model turn with it. |
 | **Scale** | S | Drag away from or towards the middle to resize (0.1 steps while Snap is on). |
 | **Eraser** | E | Click a building, model, sticker or text label to delete it. |
 | **Measure** | T | Click two points for the distance (Show ▾ → *Clear measurements*). |
@@ -326,7 +326,7 @@ fold the left / right panels · **Ctrl+Space** command line.
 ☰ **Tools** is in SketchUp's order: Select, Lasso, Eraser, Paint, Tag · Move, Rotate, Scale, Flip Along · Push/Pull,
 Follow Me, Offset · Outer Shell, Solid Tools · Measure, Protractor · Dimension, Text, 3D Text · Section · the drawing
 tools · Sandbox · stickers, then the rest as before. ☰ **Extensions** (next to Tools) holds the extra tools below and
-quick ways to some others (Designs, Mirror, Rotated Rectangle, Unhide All, Units, North angle). All of them are in
+quick ways to some others (Designs, Mirror, Tilt, Turn the scan, Rotated Rectangle, Unhide All, Units, North angle). All of them are in
 **Find a tool…** and have a typed command. They are our own tools, made for this app.
 
 * **Lasso** (☰ Tools, **Shift+Space**, or `LASSO`): draw a loop round things: what is wholly inside is selected
@@ -379,6 +379,8 @@ and press Enter.
 |---|---|---|
 | MOVE / COPY | M / CO | base point, then the second point (`@dx,dy`, `@d<angle`, or a distance toward the mouse). COPY repeats until Enter. |
 | ROTATE | RO | base point, then an angle (or click the new direction) |
+| TILT | | the selected models round red, green or blue, then an angle (buildings stay upright) |
+| TURNSCAN | | turn the scan itself round its middle by an angle (Ctrl+Z puts it back; the saved design keeps it) |
 | SCALE | SC | base point, then a factor (2 = twice as big) |
 | MIRROR | MI | two points of the mirror line, keep the originals? |
 | ARRAY | AR | Rectangular (rows, columns, spacing) or Polar (centre, count, angle to fill) |

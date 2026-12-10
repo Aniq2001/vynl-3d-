@@ -68,7 +68,10 @@ class TurnTools:
         else:
             self._turn_apply(d, 0.0)
         d["axis"], d["start3"], d["angle"] = axis, None, 0.0
-        self._drag_update(*self.plotter.iren.interactor.GetEventPosition())
+        x, y = self.plotter.iren.interactor.GetEventPosition()
+        if axis != "z" and d.get("centre3") is not None:  # on from where the mouse is now
+            d["start3"] = self._plane_point(*self._display_ray(x, y), d["centre3"], axis)
+        self._drag_update(x, y)
 
     def _plane_point(self, o, ray, centre, axis):
         """Where the mouse ray meets the plane through *centre* square to *axis*; None when it runs along it."""
@@ -98,8 +101,9 @@ class TurnTools:
         p = self._plane_point(o, ray, d["centre3"], axis)
         if p is None:
             return None
-        if d.get("start3") is None:
-            d["start3"] = p
+        if d.get("start3") is None:  # the point pressed, onto the plane the tilt turns in
+            pos, n = np.asarray(d["pos"], float), np.asarray(turning.AXES[axis], float)
+            d["start3"] = pos - n * float((pos - d["centre3"]) @ n)
         a = turning.drag_angle(axis, d["centre3"], d["start3"], p)
         if step:
             a = round(a / STEP_DEGREES) * STEP_DEGREES
@@ -243,6 +247,15 @@ class TurnTools:
             if p is None:
                 return
             a = self._step_angle(_wrap(rotation_from_point(st.center, st.normal, p) - d["a0"]))
+        elif d["turn"] == "guide":  # the guide points at the mouse, round the point pressed on it
+            p = self._plane_point(o, ray, d["centre3"], "z")
+            v = None if p is None else p[:2] - d["centre3"][:2]
+            if v is None or float(np.linalg.norm(v)) < 1e-6:
+                return
+            u = np.asarray(d["base"]["u"], float)
+            a = _wrap(float(np.degrees(np.arctan2(v[1], v[0]) - np.arctan2(u[1], u[0]))))
+            a = a - 180.0 if a > 90.0 else a + 180.0 if a <= -90.0 else a  # a line has no front: the nearer way
+            a = self._step_angle(a)
         else:
             p = self._plane_point(o, ray, d["centre3"], d["axis"])
             if p is None:

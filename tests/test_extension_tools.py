@@ -134,3 +134,55 @@ def test_stretch_typed_area_on_the_selected_building(win):
     assert win.start_stretch()
     assert win._su_typed("150")
     assert abs(win.project.building(b.id).area - 150.0) < 1e-6
+
+
+# ---------------------------------------------------------------------------------------------- Dimension tool
+def _dimensioned(win):
+    import numpy as np
+    from shapely.geometry import box
+
+    b = win.project.add_building(box(0, 0, 10, 6), 3.0, base_z=0.0)
+    win._after_model_change()
+    win.set_mode("dimension")
+    assert win.dimension_click_at(np.array([0.0, 0.0, 3.0]))
+    assert win.dimension_click_at(np.array([10.0, 0.0, 3.0]))
+    assert win.dimension_click_at(np.array([4.0, -2.0, 3.0]))
+    return b
+
+
+def test_three_points_make_a_dimension(win):
+    import numpy as np
+
+    b = _dimensioned(win)
+    (d,) = win.project.dimensions
+    assert d["owner"] == ["b", b.id] and np.allclose(d["offset"], (0, -2, 0))
+    assert "dimensions" in win.plotter.actors and "dimension_labels" in win.plotter.actors
+    win.project.undo()
+    assert win.project.dimensions == []
+
+
+def test_typed_text_replaces_label(win):
+    _dimensioned(win)
+    assert win._su_typed("Front <>")
+    assert win.project.dimensions[0]["text"] == "Front <>"
+    assert win._dimension_labels() == ["Front 10.00 m"]
+
+
+def test_dimensions_hide_with_the_view_switch(win):
+    _dimensioned(win)
+    win.show_dims_act.setChecked(False)
+    assert "dimensions" not in win.plotter.actors
+    win.show_dims_act.setChecked(True)
+    assert "dimensions" in win.plotter.actors
+
+
+def test_eraser_removes_a_dimension(win):
+    from postterra_sketchmapper import dimensions as dm
+    from postterra_sketchmapper.gui import _world_to_display
+
+    _dimensioned(win)
+    ren = _renderer((5.0, -40.0, 30.0), focal=(5.0, 0.0, 2.0))
+    win._renderer_at = lambda x, y: ren
+    x, y = _world_to_display(win.plotter, dm.label_point(win.project.dimensions[0]), ren)
+    assert win._ext_erase_at(x + 3, y - 2)
+    assert win.project.dimensions == []

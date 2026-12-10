@@ -1,9 +1,10 @@
 """Help › Send feedback…: the window where a user tells the PostTerra team about a problem, an idea, praise or
 criticism (feedback.py does the rest).
 
-What it is (four buttons, none picked), an optional 1–5 rating, the message, an optional contact e-mail, and extras
-that all start unticked: a picture of the window (a small JPEG), the app version, the graphics mode, the Windows
-version and the last error. "What will be sent" shows the exact text. Send posts it to the PostTerra team's private
+What it is (four buttons, none picked), an optional 1–5 rating, the message, an optional contact e-mail, pictures and
+a video (pasted with Ctrl+V or dropped, up to 5 pictures; one video, recorded with Record the problem or attached, at
+most 25 MB), and extras that all start unticked: a picture of the window (a small JPEG), the app version, the graphics
+mode, the Windows version and the last error. "What will be sent" shows the exact text. Send posts it to the PostTerra team's private
 feedback page, or keeps it on this PC until it can go; Save to file… writes it as one page. The window says which
 happened. It never opens by itself.
 
@@ -11,13 +12,17 @@ open_feedback(win) opens it; remember_error() keeps the last error box's text fo
 waiting reports quietly a little after start."""
 from __future__ import annotations
 
+import secrets
+import shutil
 from pathlib import Path
 
 from PySide6 import QtCore, QtGui, QtWidgets
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QEvent, Qt
 
 from .. import feedback as fb
 from . import store
+from .media import can_record
+from .recorder import ProblemRecorder, RecordingStrip
 
 PLACEHOLDERS = {"": "Pick what it is above, then tell us here.",
                 "Problem": "What went wrong? What were you doing when it happened?",
@@ -28,6 +33,9 @@ TIPS = {"Problem": "Something is broken or hard to use", "Idea": "Something you'
         "Praise": "Something you like", "Criticism": "Something you don't like"}
 SHOT_MAX_WIDTH = 1600  # the window's picture is made no wider than this before it is sent or saved
 THUMB = QtCore.QSize(320, 200)  # its preview in "What will be sent" (a click shows it at full size)
+PICTURE_EXTS = {".png", ".jpg", ".jpeg", ".bmp", ".gif", ".webp"}  # picture files that can be dropped
+MEDIA_THUMB = QtCore.QSize(96, 64)  # an added picture's thumbnail
+GONE = "The video can't be read any more (was it moved or deleted?). Remove it or attach it again."
 RETRY_MS = 15 * 60 * 1000  # waiting reports are tried again this often while the app stays open
 
 
@@ -89,6 +97,11 @@ class FeedbackDialog(QtWidgets.QDialog):
         self.screenshot = screenshot if screenshot is not None and not screenshot.isNull() else None
         self._shot_jpeg = None
         self._report = None  # the report once Send was pressed (Save to file… then saves the same one)
+        self.added = []  # JPEGs of the pictures pasted or dropped, in order
+        self.video_path = None  # the video that goes with the report (attached, or recorded here)
+        self._video_size, self._video_seconds = 0, None
+        self._recording_file = None  # a recording made here: removed when the window closes (the outbox has a copy)
+        self.strip = self.recorder = None
 
         outer = QtWidgets.QVBoxLayout(self)
         outer.setContentsMargins(14, 14, 14, 12)
@@ -164,6 +177,63 @@ class FeedbackDialog(QtWidgets.QDialog):
         self.contact_hint.hide()
         lay.addWidget(self.contact_hint)
 
+        lay.addWidget(self._heading("Pictures and video (optional)"))
+        how = QtWidgets.QLabel("Paste a picture with Ctrl+V, or drop pictures or a video here. Up to 5 pictures and "
+                               "one video of at most 25 MB.")
+        how.setWordWrap(True)
+        how.setProperty("muted", True)
+        lay.addWidget(how)
+        media_row = QtWidgets.QHBoxLayout()
+        media_row.setSpacing(6)
+        self.paste_btn = QtWidgets.QPushButton("Paste picture  Ctrl+V")
+        self.paste_btn.setObjectName("FeedbackPaste")
+        self.paste_btn.setToolTip("Add the picture you copied (a screenshot, or a picture copied from anywhere)")
+        self.paste_btn.clicked.connect(self._paste_clicked)
+        self.record_btn = QtWidgets.QPushButton("● Record the problem")
+        self.record_btn.setObjectName("FeedbackRecord")
+        able, why = can_record()
+        if able and parent is None:
+            able, why = False, "Open Send feedback from PostTerra's window to record it."
+        self.record_btn.setEnabled(able)
+        self.record_btn.setToolTip("Show us what happens: records PostTerra's own windows (never other programs), "
+                                   "up to a minute, no sound" if able else why)
+        self.record_btn.clicked.connect(self.start_recording)
+        self.attach_btn = QtWidgets.QPushButton("Attach a video…")
+        self.attach_btn.setObjectName("FeedbackAttachVideo")
+        self.attach_btn.setToolTip("MP4, MOV, WebM, MKV, AVI or WMV, at most 25 MB")
+        self.attach_btn.clicked.connect(self._attach_clicked)
+        for b in (self.paste_btn, self.record_btn, self.attach_btn):
+            media_row.addWidget(b)
+        media_row.addStretch(1)
+        lay.addLayout(media_row)
+        self.thumbs = QtWidgets.QWidget()
+        self.thumbs_row = QtWidgets.QHBoxLayout(self.thumbs)
+        self.thumbs_row.setContentsMargins(0, 0, 0, 0)
+        self.thumbs_row.setSpacing(4)
+        self.thumbs_row.addStretch(1)
+        self.thumbs.hide()
+        lay.addWidget(self.thumbs)
+        self.video_line = QtWidgets.QWidget()
+        vrow = QtWidgets.QHBoxLayout(self.video_line)
+        vrow.setContentsMargins(0, 0, 0, 0)
+        self.video_label = QtWidgets.QLabel()
+        self.video_label.setObjectName("FeedbackVideo")
+        self.video_remove = QtWidgets.QToolButton()
+        self.video_remove.setObjectName("FeedbackVideoRemove")
+        self.video_remove.setText("×")
+        self.video_remove.setToolTip("Remove the video")
+        self.video_remove.clicked.connect(self.remove_video)
+        vrow.addWidget(self.video_label)
+        vrow.addWidget(self.video_remove)
+        vrow.addStretch(1)
+        self.video_line.hide()
+        lay.addWidget(self.video_line)
+        self.media_hint = QtWidgets.QLabel()
+        self.media_hint.setObjectName("FeedbackMediaHint")
+        self.media_hint.setWordWrap(True)
+        self.media_hint.hide()
+        lay.addWidget(self.media_hint)
+
         lay.addWidget(self._heading("Add to the report (optional)"))
         err = self.facts.get("error") or None
         labels = {
@@ -209,8 +279,8 @@ class FeedbackDialog(QtWidgets.QDialog):
         self.preview_shot.hide()
         lay.addWidget(self.preview_shot)
 
-        privacy = QtWidgets.QLabel("Nothing else leaves your PC: no projects, no files, no name. Reports go to the "
-                                   "PostTerra team's private feedback page.")
+        privacy = QtWidgets.QLabel("Nothing else leaves your PC: no projects, no other files, no name. Reports go to "
+                                   "the PostTerra team's private feedback page.")
         privacy.setWordWrap(True)
         privacy.setProperty("muted", True)
         lay.addWidget(privacy)
@@ -242,6 +312,10 @@ class FeedbackDialog(QtWidgets.QDialog):
         self.send_btn.clicked.connect(self._send)
         self.file_btn.clicked.connect(self._save_file)
         self.cancel_btn.clicked.connect(self.reject)
+        self.setAcceptDrops(True)
+        for w in (self.message_edit, self.contact_edit, self.message_edit.viewport()):
+            w.installEventFilter(self)
+        self.finished.connect(self._closed)
         self._fitted = False
         self._draw_stars()
         self._update()
@@ -297,12 +371,18 @@ class FeedbackDialog(QtWidgets.QDialog):
                                windows=self.facts.get("windows", "") if on["windows"] else "",
                                error=self.facts.get("error") if on["error"] else None)
 
-    def report(self) -> fb.Report:
-        """The report as the window shows it now."""
+    def _pictures(self) -> list:
+        """The pictures that go: the window's first (when ticked), then those added; at most MAX_PICTURES."""
         shot = self.extras["screenshot"]
+        first = [self._shot_bytes()] if shot.isChecked() and shot.isEnabled() and self._shot_bytes() else []
+        return (first + self.added)[:fb.MAX_PICTURES]
+
+    def report(self) -> fb.Report:
+        """The report as the window shows it now. OSError or ValueError when its video can't be read any more."""
+        video = fb.Video.of_file(self.video_path) if self.video_path else None
         return fb.Report(kind=self.kind(), message=self.message_edit.toPlainText().strip(), rating=self._rating,
                          contact=self.contact_edit.text().strip(), details=self._details(),
-                         picture_jpeg=self._shot_bytes() if shot.isChecked() and shot.isEnabled() else b"")
+                         pictures=self._pictures(), video=video)
 
     def preview_text(self) -> str:
         """Exactly what Send sends (the picture as a line: it shows below)."""
@@ -315,10 +395,14 @@ class FeedbackDialog(QtWidgets.QDialog):
         details = self._details()
         if details:
             lines.append(details)
-        shot = self.extras["screenshot"]
-        if shot.isChecked() and shot.isEnabled() and self._shot_bytes():
-            kb = max(1, round(len(self._shot_bytes()) / 1024))
+        pictures = self._pictures()
+        kb = max(1, round(sum(len(p) for p in pictures) / 1024))
+        if len(pictures) == 1:
             lines.append(f"Picture: included (JPEG, {kb} KB)")
+        elif pictures:
+            lines.append(f"Pictures: {len(pictures)} (JPEG, {kb} KB in all)")
+        if self.video_path:
+            lines.append(f"Video: {Path(self.video_path).name}, {self._video_size / 1_000_000:.1f} MB")
         return "\n".join(lines)
 
     def _ready(self) -> bool:
@@ -383,7 +467,12 @@ class FeedbackDialog(QtWidgets.QDialog):
     def _send(self) -> None:
         if not self._ready() or self._report is not None or self.feedback_sender is None:
             return
-        self._report = self.report()
+        try:
+            report = self.report()
+        except (OSError, ValueError):  # the video was moved, deleted or changed since it was added
+            self._say(GONE)
+            return
+        self._report = report
         self.content.setEnabled(False)
         self.send_btn.setEnabled(False)
         self.cancel_btn.setText("Close")  # nothing to cancel: the report goes, or waits on this PC
@@ -427,8 +516,15 @@ class FeedbackDialog(QtWidgets.QDialog):
             pass
 
     def save_to(self, path) -> None:
+        """The page at *path*; the video (if any) beside it under the same name (report.html, report.mp4)."""
         r = self._report or self.report()
-        Path(path).write_text(fb.report_html(r), encoding="utf-8")
+        video_file = ""
+        if r.video is not None:
+            target = Path(path).with_suffix(Path(r.video.name).suffix.lower() or ".mp4")
+            if target.resolve() != Path(r.video.path).resolve():
+                shutil.copyfile(r.video.path, target)
+            video_file = target.name
+        Path(path).write_text(fb.report_html(r, video_file=video_file), encoding="utf-8")
 
     def _save_file(self) -> None:
         if not self._ready():
@@ -445,6 +541,256 @@ class FeedbackDialog(QtWidgets.QDialog):
             self._say(f"Could not save it there ({e.strerror or e}). Try another folder.")
             return
         self._say(f"Saved as {Path(path).name} in {Path(path).parent}. It opens in any web browser.")
+
+
+    # ------------------------------------------------------------------ pictures
+    def _hint(self, text: str) -> None:
+        self.media_hint.setText(text)
+        self.media_hint.setVisible(bool(text))
+
+    def add_picture(self, image: QtGui.QImage) -> bool:
+        """Add a pasted or dropped picture (made a small JPEG); False, with a sentence, when it can't be."""
+        shot = self.extras["screenshot"]
+        counted = len(self.added) + (1 if shot.isChecked() and shot.isEnabled() else 0)
+        if counted >= fb.MAX_PICTURES:
+            self._hint(f"A report takes at most {fb.MAX_PICTURES} pictures (the window's picture counts as one). "
+                       "Remove one to add another.")
+            return False
+        data = _jpeg(QtGui.QPixmap.fromImage(image)) if image is not None and not image.isNull() else b""
+        if not data:
+            self._hint("That picture could not be added.")
+            return False
+        self.added.append(data)
+        self._hint("")
+        self._draw_thumbs()
+        self._update()
+        return True
+
+    def remove_picture(self, i: int) -> None:
+        if 0 <= i < len(self.added):
+            del self.added[i]
+            self._hint("")
+            self._draw_thumbs()
+            self._update()
+
+    def _draw_thumbs(self) -> None:
+        while self.thumbs_row.count() > 1:  # all but the stretch at the end
+            w = self.thumbs_row.takeAt(0).widget()
+            if w is not None:
+                w.setParent(None)
+                w.deleteLater()
+        for i, data in enumerate(self.added):
+            pm = QtGui.QPixmap()
+            pm.loadFromData(data, "JPG")
+            thumb = QtWidgets.QToolButton()
+            thumb.setObjectName("FeedbackPicture")
+            thumb.setIcon(QtGui.QIcon(pm.scaled(MEDIA_THUMB, Qt.KeepAspectRatio, Qt.SmoothTransformation)))
+            thumb.setIconSize(MEDIA_THUMB)
+            thumb.setToolTip("Click to see it at full size")
+            thumb.setAccessibleName(f"Picture {i + 1}: click to see it at full size")
+            thumb.clicked.connect(lambda _=False, p=pm: self._show_pixmap(p, "A picture that goes with the report"))
+            remove = QtWidgets.QToolButton()
+            remove.setObjectName("FeedbackPictureRemove")
+            remove.setText("×")
+            remove.setToolTip("Remove this picture")
+            remove.setAccessibleName(f"Remove picture {i + 1}")
+            remove.clicked.connect(lambda _=False, n=i: self.remove_picture(n))
+            self.thumbs_row.insertWidget(self.thumbs_row.count() - 1, thumb)
+            self.thumbs_row.insertWidget(self.thumbs_row.count() - 1, remove)
+        self.thumbs.setVisible(bool(self.added))
+
+    def _show_pixmap(self, pm: QtGui.QPixmap, title: str) -> None:
+        win = self.picture_window = QtWidgets.QDialog(self)
+        win.setWindowTitle(title)
+        lay = QtWidgets.QVBoxLayout(win)
+        area = QtWidgets.QScrollArea()
+        label = QtWidgets.QLabel()
+        label.setPixmap(pm)
+        area.setWidget(label)
+        lay.addWidget(area)
+        avail = self.screen().availableGeometry() if self.screen() is not None else QtCore.QRect(0, 0, 1280, 720)
+        win.resize(min(pm.width() + 40, avail.width() - 60), min(pm.height() + 40, avail.height() - 60))
+        win.setAttribute(Qt.WA_DeleteOnClose)
+        win.show()
+
+    @staticmethod
+    def _clipboard_picture() -> bool:
+        md = QtWidgets.QApplication.clipboard().mimeData()
+        return md is not None and (md.hasImage() or bool(FeedbackDialog._media_files(md)))
+
+    @staticmethod
+    def _media_files(md) -> list:
+        if md is None or not md.hasUrls():
+            return []
+        paths = [u.toLocalFile() for u in md.urls() if u.isLocalFile()]
+        return [p for p in paths if Path(p).suffix.lower() in PICTURE_EXTS | set(fb.VIDEO_TYPES)]
+
+    def paste(self) -> bool:
+        """Add what the clipboard holds: a picture (preferred over text that came with it), or picture/video files."""
+        cb = QtWidgets.QApplication.clipboard()
+        md = cb.mimeData()
+        if md is not None and md.hasImage():
+            return self.add_picture(cb.image())
+        return self.add_files(self._media_files(md)) > 0
+
+    def _paste_clicked(self) -> None:
+        if not self.paste():
+            if not self.media_hint.isVisible():
+                self._hint("There's no picture to paste. Copy one first (for example with Windows+Shift+S).")
+
+    def add_files(self, paths) -> int:
+        """Add dropped or pasted files: pictures and a video. How many were added."""
+        n = 0
+        for path in paths:
+            ext = Path(path).suffix.lower()
+            if ext in PICTURE_EXTS:
+                n += self.add_picture(QtGui.QImage(str(path)))
+            elif ext in fb.VIDEO_TYPES:
+                n += self.attach_video(str(path))
+        return n
+
+    def eventFilter(self, obj, e):
+        if e.type() == QEvent.KeyPress and e.matches(QtGui.QKeySequence.Paste) and self._clipboard_picture():
+            self.paste()  # the picture, not the text that may come with it; text alone pastes as usual
+            return True
+        if obj is self.message_edit.viewport() and e.type() in (QEvent.DragEnter, QEvent.DragMove, QEvent.Drop) \
+                and self._media_files(e.mimeData()):
+            if e.type() == QEvent.Drop:
+                self.dropEvent(e)
+            else:
+                e.acceptProposedAction()
+            return True
+        return super().eventFilter(obj, e)
+
+    def keyPressEvent(self, e):
+        if e.matches(QtGui.QKeySequence.Paste) and self._clipboard_picture():
+            self.paste()
+            return
+        super().keyPressEvent(e)
+
+    def dragEnterEvent(self, e):
+        if self._media_files(e.mimeData()):
+            e.acceptProposedAction()
+
+    def dragMoveEvent(self, e):
+        if self._media_files(e.mimeData()):
+            e.acceptProposedAction()
+
+    def dropEvent(self, e):
+        files = self._media_files(e.mimeData())
+        if files:
+            self.add_files(files)
+            e.acceptProposedAction()
+
+    # ------------------------------------------------------------------ the video
+    def attach_video(self, path: str) -> bool:
+        """Add the video in *path*; False, with a sentence, when it can't go (too big, not a video, or the user
+        keeps the one already added)."""
+        try:
+            fb.Video.of_file(path)
+        except ValueError as e:
+            self._hint(str(e))
+            return False
+        except OSError:
+            self._hint("That video file can't be read.")
+            return False
+        if self.video_path and not self._replace_ok():
+            return False
+        self.set_video(path)
+        return True
+
+    def _replace_ok(self) -> bool:
+        return QtWidgets.QMessageBox.question(self, "Send feedback", "Replace the video you added?") == \
+            QtWidgets.QMessageBox.Yes
+
+    def set_video(self, path: str, seconds: float | None = None) -> None:
+        path = str(Path(path))  # one spelling (a dropped file's comes with forward slashes)
+        old = self._recording_file
+        if old and old != path:
+            self._forget_recording()
+        self.video_path = path
+        self._video_size = Path(path).stat().st_size
+        self._video_seconds = seconds
+        bits = [f"🎬 {Path(path).name if not self._recording_file else 'Recording of PostTerra'}"]
+        if seconds is not None:
+            bits.append(f"{int(seconds) // 60}:{int(seconds) % 60:02d}")
+        bits.append(f"{self._video_size / 1_000_000:.1f} MB")
+        self.video_label.setText("  ·  ".join(bits))
+        self.video_line.show()
+        self._hint("")
+        self._update()
+
+    def remove_video(self) -> None:
+        self._forget_recording()
+        self.video_path, self._video_size, self._video_seconds = None, 0, None
+        self.video_line.hide()
+        self._update()
+
+    def _forget_recording(self) -> None:
+        if self._recording_file:
+            Path(self._recording_file).unlink(missing_ok=True)
+            self._recording_file = None
+
+    def _attach_clicked(self) -> None:
+        start = QtCore.QStandardPaths.writableLocation(QtCore.QStandardPaths.MoviesLocation) or str(Path.home())
+        path, _ = QtWidgets.QFileDialog.getOpenFileName(self, "Attach a video", start,
+                                                        "Videos (*.mp4 *.mov *.webm *.mkv *.avi *.wmv)")
+        if path:
+            self.attach_video(path)
+
+    def start_recording(self) -> None:
+        """Hide this window and record PostTerra until Stop (or a minute); the video is then added here."""
+        main = self.parentWidget()
+        if main is None or (self.recorder is not None and self.recorder.is_recording()):
+            return
+        if self.video_path and not self._replace_ok():
+            return
+        folder = feedback_folder() / "recordings"
+        folder.mkdir(parents=True, exist_ok=True)
+        path = folder / f"{secrets.token_hex(6)}.mp4"
+        self.strip = RecordingStrip()
+        self.recorder = ProblemRecorder(self, leave_out=self.strip)
+        self.recorder.finished.connect(self._recorded)
+        self.recorder.failed.connect(self._record_failed)
+        self.recorder.tick.connect(self.strip.show_time)
+        self.strip.stop_requested.connect(self.recorder.stop)
+        self.hide()
+        if not self.recorder.start(main, str(path)):
+            return  # failed() said why, and brought this window back
+        hint = self.strip.sizeHint()
+        self.strip.move(main.mapToGlobal(QtCore.QPoint(max(0, (main.width() - hint.width()) // 2), 8)))
+        self.strip.show()
+
+    def _end_strip(self) -> None:
+        if self.strip is not None:
+            self.strip.close()
+            self.strip.deleteLater()
+            self.strip = None
+        self.show()
+        self.raise_()
+
+    def _recorded(self, path: str) -> None:
+        seconds = getattr(self.recorder, "seconds", None)
+        self._end_strip()
+        self._forget_recording()
+        self._recording_file = str(Path(path))
+        self.set_video(path, seconds)
+
+    def _record_failed(self, why: str) -> None:
+        self._end_strip()
+        self._hint(why)
+
+    def _closed(self, *_):
+        """The window closed: a recording still running is thrown away; one made here goes (the outbox keeps its
+        own copy of a report's video)."""
+        try:
+            self._forget_recording()
+            if self.recorder is not None and self.recorder.is_recording():
+                self.recorder.cancel()
+            if self.strip is not None:
+                self.strip.close()
+        except RuntimeError:
+            pass
 
 
 # ---------------------------------------------------------------------------------------------- the app's side

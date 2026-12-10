@@ -79,7 +79,7 @@ from .ui.communitytools import CommunityTools
 from .ui.warehousetools import WarehouseTools
 from .ui.khubaibtools import KhubaibTools, greets_new_designs
 from .ui.sketchtools import EDGE_STYLES, SketchTools
-from .ui.navigation import CAMERA_MODES, NavigationTools
+from .ui.navigation import CAMERA_MODES, FRAME_RATES, NavigationTools
 from .ui.glass import GlassBackdrop, ViewCorners
 from .ui.floatpanel import RADIUS as PANEL_RADIUS, FloatPanel, place_panels
 from .ui.viewchip import ViewChip
@@ -1326,6 +1326,7 @@ class MainWindow(SuKeys, ComponentTools, CompactTools, NavigationTools, SketchUp
         self._label_graphics_auto()
         self._draw_as_graphics(prof)
         self.glass.set_mode(prof.glass)
+        self._nav_pacer.set_fps(FRAME_RATES[prof.level])
         festive.clock().sync()
         self._pet_sync()
         self._model_textures = {}  # pictures again at the new size limit

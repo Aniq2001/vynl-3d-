@@ -6,8 +6,8 @@ import numpy as np
 import pytest
 import vtk
 
-from postterra_sketchmapper.ui.navigation import (MAX_PITCH, ZOOM_STEP, centre_camera, orbit_camera, pan_camera,
-                                                  zoom_camera, zoom_window_camera)
+from postterra_sketchmapper.ui.navigation import (MAX_PITCH, ZOOM_STEP, FramePacer, centre_camera, orbit_camera,
+                                                  pan_camera, zoom_camera, zoom_window_camera)
 
 VIEW = (1000, 600)
 
@@ -139,6 +139,24 @@ def test_a_pan_keeps_the_point_under_the_mouse(parallel):
     px = _pixel(cam, p)
     pan_camera(cam, 40, -25, depth, VIEW)
     assert np.allclose(_pixel(cam, p), px + (40, -25), atol=1e-6)
+
+
+def test_frame_pacer_coalesces_moves_and_draws_the_latest_position(qapp):
+    from PySide6 import QtTest
+
+    renders = []
+    pacer = FramePacer(None, lambda: renders.append(1), fps=100)
+    pacer.request()
+    pacer.request()
+    pacer.request()
+    assert len(renders) == 1
+    pacer.flush()
+    assert len(renders) == 2
+    pacer.flush()
+    assert len(renders) == 2
+    QtTest.QTest.qWait(12)
+    pacer.request()
+    assert len(renders) == 3
 
 
 def test_centre_and_zoom_window():

@@ -223,16 +223,17 @@ def _ray_hits(origins, direction, V, F) -> np.ndarray:
     return out
 
 
-def plan_cut(s, f: int, outline3d, tris=None) -> CutPlan:
+def plan_cut(s, f: int, outline3d, tris=None, floor: float | None = None) -> CutPlan:
     """Get a shape (3D points on face *f*) ready to cut: cut to the face; on a wall standing on the building's foot,
     kept SILL above it; and, behind it, how thick the solid is and whether a hole right through can be made.
-    *tris*: the solid's triangles (V, F), when the caller has them already."""
+    *tris*: the solid's triangles (V, F), when the caller has them already. *floor*: the building's foot (default
+    the solid's lowest point; -inf for a roof piece, whose bottom sits on the walls)."""
     poly, o, u, v = s.polygon2d(f)
     n = s.normal(f)
     q = np.asarray(outline3d, float) - o
     shape = shapely.make_valid(Polygon(np.column_stack([q @ u, q @ v])))
     wall = abs(float(n[2])) < 0.3
-    base = float(s.vertices[:, 2].min())
+    base = float(s.vertices[:, 2].min()) if floor is None else float(floor)
     face_low = float(s.vertices[[i for loop in s.faces[f] for i in loop], 2].min())
     if wall and face_low - base < 1e-3 and v[2] > 1e-6:  # a door down to the floor: keep a sill
         y = (base + SILL - o[2]) / v[2]
@@ -355,10 +356,10 @@ def follow_push(s, f, distance: float, zones) -> tuple:
     return tuple(out)
 
 
-def recut(s, zones):
+def recut(s, zones, floor: float | None = None):
     """(solid, kept, lost): *s* (a new roof on the same walls) with the cuts *zones* (CutZone, oldest first) made
     again, each where it was and as deep. A cut whose face is gone (a cut in the old roof) or that no longer fits is
-    lost; the solid's zones are the cuts that came back."""
+    lost; the solid's zones are the cuts that came back. *floor*: as plan_cut's."""
     out = s.with_zones(())
     kept = lost = 0
     for zone in zones or ():
@@ -369,7 +370,7 @@ def recut(s, zones):
             lost += 1
             continue
         try:
-            out = cut(out, plan_cut(out, f, zone.outline), zone.depth, zone.through)
+            out = cut(out, plan_cut(out, f, zone.outline, floor=floor), zone.depth, zone.through)
             kept += 1
         except FaceError:
             lost += 1

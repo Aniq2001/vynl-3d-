@@ -68,6 +68,8 @@ from .ui.turntools import TurnTools
 from .ui.su_keys import SuKeys  # SketchUp's Quick Reference Card keys the other tools don't cover
 from .ui.facetools import FaceTools
 from .ui.freerect import SHAPE_KINDS, FreeRectangles
+from .ui.rectaxes import RectAxes
+from . import rectdraw
 from .ui.selectmove import SelectMove
 from .ui.sizeboxes import SizeBox, SizeBoxes
 from .ui.cuttools import CutTools
@@ -438,7 +440,7 @@ class TextStickerDialog(QtWidgets.QDialog):
 
 
 # =========================================================================== main window
-class MainWindow(SuKeys, ComponentTools, CompactTools, NavigationTools, SketchUpExtras, ExtensionTools, TurnTools, SketchUpTools, TrayPanels, SketchTools, CadTools, MapTools, MapLayer,
+class MainWindow(SuKeys, RectAxes, ComponentTools, CompactTools, NavigationTools, SketchUpExtras, ExtensionTools, TurnTools, SketchUpTools, TrayPanels, SketchTools, CadTools, MapTools, MapLayer,
                  MapPaintTools, FaceTools, CutTools, FacadeTools, OrnamentTools, KhubaibTools, DesignTools, CommunityTools,
                  WarehouseTools, SelectMove, RoofSelect, RoofTools, SizeBoxes, FreeRectangles,
                  QtWidgets.QMainWindow):
@@ -590,6 +592,7 @@ class MainWindow(SuKeys, ComponentTools, CompactTools, NavigationTools, SketchUp
         self._init_extension_tools()  # Lasso, Dimension, Solid Tools, Extensions menu ... (ui/extension_tools.py)
         self._init_su_keys()  # Shift / Alt held: an axis lock; the Zoom and Orbit keys (ui/su_keys.py)
         self._init_cut_tools()  # Cut: a square, circle, curve or free shape pushed into a wall (ui/cuttools.py)
+        self._init_rect_axes()  # Rectangle | Any angle | Turn axes chips, turned drawing axes (ui/rectaxes.py)
         self._init_roof_select()  # Select: a click on a roof piece picks just the roof (ui/roofsel.py)
         self._init_roof_tools()  # Roof: put a roof piece on a building and change it (ui/rooftools.py)
         self._init_warehouse()  # ☰ › 3D Warehouse: ready-made models (ui/warehousetools.py)
@@ -2233,6 +2236,7 @@ class MainWindow(SuKeys, ComponentTools, CompactTools, NavigationTools, SketchUp
         chip.show_text(getattr(self, "_chip_text", ""))
         self._place_cut_chips()  # the Cut tool's shape chips, at the top of the free part of the view
         self._place_roof_chips()  # the Roof tool's type chips and value bar (ui/rooftools.py)
+        self._place_rect_chips()  # Rectangle | Any angle | Turn axes (ui/rectaxes.py)
         if not chip.isVisible():
             return
         # a chip that just appeared or grew past the glass read behind it needs one more frame to read it again
@@ -2837,7 +2841,7 @@ class MainWindow(SuKeys, ComponentTools, CompactTools, NavigationTools, SketchUp
         prj = self.project
         points_visible = self.points_actor is not None and self.show_points.isChecked()
         if not self.show_ground.isChecked() or points_visible:
-            for name in ("ground", "grid"):
+            for name in ("ground", "grid", "draw_axes_red", "draw_axes_green"):
                 self.plotter.remove_actor(name, render=False)
             self._ground_key = None
             if render:
@@ -2859,7 +2863,8 @@ class MainWindow(SuKeys, ComponentTools, CompactTools, NavigationTools, SketchUp
         z = prj.ground_z() - 0.02
         vs = self.view_style
         mapped = self.map_on_ground()  # the map's photo lies on the ground: the grid's lines would show through it
-        key = (cx, cy, size, z, vs.ground, vs.grid, mapped)
+        axes = getattr(prj, "axes", None)  # turned drawing axes turn the grid (ui/rectaxes.py)
+        key = (cx, cy, size, z, vs.ground, vs.grid, mapped, None if not axes else (axes["angle"], *axes["origin"]))
         same = key == getattr(self, "_ground_key", None)
         if same and "ground" in self.plotter.actors and (mapped or "grid" in self.plotter.actors):
             if render:
@@ -2868,6 +2873,7 @@ class MainWindow(SuKeys, ComponentTools, CompactTools, NavigationTools, SketchUp
         for name in ("ground", "grid"):
             self.plotter.remove_actor(name, render=False)
         self._ground_key = key
+        self._render_draw_axes(z)  # red and green lines out of turned axes' origin (ui/rectaxes.py)
         plane = pv.Plane(center=(cx, cy, z), direction=(0, 0, 1), i_size=size, j_size=size)
         self.plotter.add_mesh(plane, color=vs.ground, ambient=0.35, diffuse=0.7, pickable=False, name="ground",
                               reset_camera=False)
@@ -2875,9 +2881,13 @@ class MainWindow(SuKeys, ComponentTools, CompactTools, NavigationTools, SketchUp
             if render:
                 self.plotter.render()
             return
-        ticks = np.arange(-size / 2, size / 2 + step / 2, step)
-        lines = [np.array([[cx + t, cy - size / 2, z + 0.01], [cx + t, cy + size / 2, z + 0.01]]) for t in ticks]
-        lines += [np.array([[cx - size / 2, cy + t, z + 0.01], [cx + size / 2, cy + t, z + 0.01]]) for t in ticks]
+        if axes:  # square to the turned drawing axes, through their origin (ui/rectaxes.py)
+            _mid, flat = self._grid_lines(cx, cy, size, step)
+            lines = [np.column_stack([ln, np.full(2, z + 0.01)]) for ln in flat]
+        else:
+            ticks = np.arange(-size / 2, size / 2 + step / 2, step)
+            lines = [np.array([[cx + t, cy - size / 2, z + 0.01], [cx + t, cy + size / 2, z + 0.01]]) for t in ticks]
+            lines += [np.array([[cx - size / 2, cy + t, z + 0.01], [cx + size / 2, cy + t, z + 0.01]]) for t in ticks]
         grid = self.plotter.add_mesh(lines_mesh(lines), color=vs.grid, line_width=1, pickable=False, name="grid",
                                      reset_camera=False, lighting=False, opacity=0.6)
         # drawn with the solid things, just after the ground it lies on, still blended at 60 %: a see-through actor
@@ -4599,6 +4609,9 @@ class MainWindow(SuKeys, ComponentTools, CompactTools, NavigationTools, SketchUp
         if getattr(self, "_outline_corners", None) is None:
             self._outline_corners = OutlineCorners()  # read once until an outline changes
         verts = self._outline_corners(self.project.buildings)
+        turned = self._turned_grid()  # turned drawing axes, or a Rectangle lined up with an edge (ui/rectaxes.py)
+        if turned is not None:
+            return rectdraw.grid_snap(xy, step, *turned, vertices=verts, radius=max(0.3, step))
         return np.array(snap_point(xy, grid=step, vertices=verts, radius=max(0.3, step)))
 
     # ---- clicks
@@ -4621,6 +4634,8 @@ class MainWindow(SuKeys, ComponentTools, CompactTools, NavigationTools, SketchUp
             return True
         if mode in CAMERA_MODES:  # Orbit, Pan, Zoom: the drag is the whole tool
             return False
+        if mode == "drawaxes":  # Turn axes: the origin, then a point along the new red axis (ui/rectaxes.py)
+            return self._draw_axes_click(x, y)
         if mode in SU_CLICK_TOOLS or mode in EXT_CLICK_TOOLS:  # Follow Me, 3D Text, Protractor ... (ui/sketchup_tools.py,
             # ui/extension_tools.py)
             return self._su_tools_click(mode, x, y, ctrl)
@@ -4849,7 +4864,7 @@ class MainWindow(SuKeys, ComponentTools, CompactTools, NavigationTools, SketchUp
             r = np.asarray(poly.exterior.coords)[:, :2]
             x0, y0, x1, y1 = poly.bounds
             self._show_preview([np.column_stack([r, np.full(len(r), z)])], [[(x0 + x1) / 2, (y0 + y1) / 2, z]],
-                               [f"{x1 - x0:.2f} × {y1 - y0:.2f} m"])
+                               [self._rect_label(cur)])  # its own sides, turned or not (ui/rectaxes.py)
         else:
             self._poly_preview(cur, z)  # the side to the cursor, straight or curved (ui/sketchtools.py)
 

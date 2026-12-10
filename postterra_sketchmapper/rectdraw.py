@@ -175,19 +175,19 @@ def infer_direction(base, point, edges=(), axes: float = 0.0, tol_deg: float = I
     for k, kind in ((0, "x"), (1, "y")):
         for flip in (0.0, 180.0):
             target = axes + 90.0 * k + flip
-            off = abs(norm_angle(ang - target))
+            off = round(abs(norm_angle(ang - target)), 9)
             if off <= tol_deg and (best is None or (off, 0) < best[:2]):
                 best = (off, 0, kind, target, None)
     for e in _segments(edges):
         ea = segment_angle(e[:2], e[2:])
         if float(np.hypot(*(e[2:] - e[:2]))) < 1e-6:
             continue
-        for extra, kind in ((0.0, "parallel"), (90.0, "perpendicular")):
-            for flip in (0.0, 180.0):
+        for extra, kind, rank in ((0.0, "parallel", 1), (90.0, "perpendicular", 2)):  # a tie: parallel (the
+            for flip in (0.0, 180.0):  # same direction on a square-cornered building, the edge it runs along lit)
                 target = ea + extra + flip
-                off = abs(norm_angle(ang - target))
-                if off <= tol_deg and (best is None or (off, 1) < best[:2]):
-                    best = (off, 1, kind, target, e.copy())
+                off = round(abs(norm_angle(ang - target)), 9)
+                if off <= tol_deg and (best is None or (off, rank) < best[:2]):
+                    best = (off, rank, kind, target, e.copy())
     if best is None:
         return p.copy(), None, None
     u = np.array(_cs(best[3]))

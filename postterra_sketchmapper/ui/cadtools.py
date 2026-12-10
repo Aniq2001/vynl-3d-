@@ -550,7 +550,7 @@ class CadTools:
             out = np.array(snap.point, float)
         elif base is not None and self.ortho_on:
             out = np.asarray(self._snap_xy(xy), float)
-            out = np.array(cad.ortho(tuple(np.asarray(base, float)[:2]), tuple(out)), float)
+            out = np.array(self._ortho_xy(base, out), float)  # along X or Y (turned axes: ui/rectaxes.py)
         elif base is not None and not (getattr(self, "click_mode", None) == "rect" and not self.command_running):
             out = self._along_axis(xy, base)  # SketchUp-style inference: nearly along X or Y snaps onto that axis
             # (never a Rectangle's far corner from its first: its diagonal is not meant to be on an axis, and a thin
@@ -559,13 +559,23 @@ class CadTools:
             out = np.asarray(self._snap_xy(xy), float)
         lock = self._axis_lock_now(base) if base is not None and hasattr(self, "_axis_lock_now") else None
         if lock is not None:  # SketchUp's arrow keys: the point stays on the red or green line from the last one
-            b = np.asarray(base, float)
-            out = np.array((out[0], b[1]) if lock == "x" else (b[0], out[1]), float)
+            out = np.array(self._on_axis_line(base, out, lock), float)  # turned axes: ui/rectaxes.py
             self._axis_hit = lock
         elif snap is None and getattr(self, "guides", None):  # On Guide: near a Tape Measure guide goes onto it
             out = np.asarray(self._on_guide(out, self._pick_tolerance(screen)), float)
         self._snap_hit = snap
         return out, snap
+
+    @staticmethod
+    def _ortho_xy(base, xy):
+        """Ortho: *xy* on the X or Y line through *base*, whichever is nearer (ui/rectaxes.py turns it)."""
+        return cad.ortho(tuple(np.asarray(base, float)[:2]), tuple(np.asarray(xy, float)[:2]))
+
+    @staticmethod
+    def _on_axis_line(base, xy, axis):
+        """An arrow key's lock: *xy* on the X ("x") or Y ("y") line through *base* (ui/rectaxes.py turns it)."""
+        b, p = np.asarray(base, float)[:2], np.asarray(xy, float)[:2]
+        return (p[0], b[1]) if axis == "x" else (b[0], p[1])
 
     def _along_axis(self, xy, base) -> np.ndarray:
         """The next point from *base* with the mouse at *xy*: straight along X or Y when the hand is nearly so, else

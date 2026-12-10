@@ -404,6 +404,8 @@ class Project(GroupOps):
         # Earth-centred models (heights above the ellipsoid): z = height - (the drawing's z = 0 height) + earth_dz.
         # 0 when the place came from such a file; set by the first one put on the ground of a placed design
         self.earth_dz: float | None = None
+        # drawing axes turned on the plan (ui/rectaxes.py): {"angle": degrees from X, "origin": [x, y]} or None
+        self.axes: dict | None = None
         self.buildings: list[Building] = []
         self.building_mesh: BuildingMesh | None = None
         self.models: list[ModelObject] = []  # imported 3D models
@@ -562,6 +564,7 @@ class Project(GroupOps):
         self.location = Location(epsg=epsg) if epsg else Location()  # a LAS file that names its system
         self.map_size = 0.0  # a new design: the map is just round it again
         self.earth_dz = None
+        self.axes = None
         self.buildings = []
         self.building_mesh = None
         self._reset_models_and_layers()
@@ -592,6 +595,7 @@ class Project(GroupOps):
         self.location_note, self.location_guess, self.location_offer = "", None, None
         self.map_size = 0.0  # a new design: the map is just round it again
         self.earth_dz = None
+        self.axes = None
         self.buildings = []
         self.building_mesh = extrude_buildings([])
         self._reset_models_and_layers()
@@ -2855,6 +2859,8 @@ class Project(GroupOps):
             "location": self.location.to_dict(),
             "earth_dz": self.earth_dz,
             **({"map_size": float(self.map_size)} if self.map_size > 0 else {}),
+            **({"axes": {"angle": float(self.axes["angle"]), "origin": [float(c) for c in self.axes["origin"]]}}
+               if self.axes else {}),
             "outline_params": asdict(self.outline_params),
             "buildings": [_building_row(b) for b in self.buildings],
             "built_3d": self.building_mesh is not None,
@@ -2930,6 +2936,7 @@ class Project(GroupOps):
             prj.location = Location.from_dict(doc.get("location"))
             dz = doc.get("earth_dz")
             prj.earth_dz = float(dz) if isinstance(dz, (int, float)) and math.isfinite(dz) else None
+            prj.axes = _axes_from(doc.get("axes"))  # turned drawing axes (ui/rectaxes.py)
             size = doc.get("map_size")
             prj.map_size = (min(float(size), MAX_MAP_SIZE)  # as the Location window's box allows
                             if isinstance(size, (int, float)) and math.isfinite(size) and size > 0 else 0.0)
@@ -2995,3 +3002,19 @@ class Project(GroupOps):
             if self.layer(name) is None:
                 self.layers.append(Layer(name, self._next_layer_color()))
         self.current_layer = current if self.layer(current) is not None else DEFAULT_LAYER
+
+
+def _axes_from(value):
+    """Turned drawing axes read from a project file: {"angle", "origin"} or None (anything odd is left out)."""
+    if not isinstance(value, dict):
+        return None
+    try:
+        angle = float(value.get("angle", 0.0))
+        origin = [float(c) for c in value.get("origin", (0.0, 0.0))][:2]
+    except (TypeError, ValueError):
+        return None
+    if len(origin) != 2 or not all(math.isfinite(c) for c in (angle, *origin)):
+        return None
+    if abs(angle) < 1e-9 and not any(abs(c) > 1e-9 for c in origin):
+        return None
+    return {"angle": (angle + 180.0) % 360.0 - 180.0, "origin": origin}

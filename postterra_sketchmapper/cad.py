@@ -458,6 +458,8 @@ COMMANDS: tuple[CommandSpec, ...] = (
     _cmd("camera", "poscam pc", "Stand somewhere: click a floor or the ground, then type an eye height.", "Position Camera"),
     _cmd("angle", "protractor prot", "Put a guide line at an angle: click the centre, the base line, then the angle (or a slope like 1:2).", "Protractor"),
     _cmd("box", "rotrect rr", "Draw a rectangle at any angle: two corners for one side, then the width.", "Rotated Rectangle"),
+    _cmd("axes", "", "Turn the drawing axes and grid: click the origin and a point along the red axis, or type "
+                     "AXES 30 (AXES 0 puts them back).", "Turn axes"),
     _cmd("terrain", "fromscratch scratch", "A terrain grid to shape: click two corners on the ground (type the grid spacing first).", "Sandbox From Scratch"),
     _cmd("contours", "fromcontours", "A terrain through the selected contour shapes, each at its height.", "Sandbox From Contours"),
     _cmd("smoove", "sm", "Hills and hollows: press on a terrain and drag up or down (type the radius first).", "Smoove"),
@@ -505,7 +507,7 @@ COMMANDS: tuple[CommandSpec, ...] = (
 )
 
 
-TAKES_TEXT = {"locate"}  # commands that take the rest of the typed line ("LOCATE Jalan Padungan")
+TAKES_TEXT = {"locate", "axes"}  # commands that take the rest of the typed line ("LOCATE Jalan Padungan")
 
 
 AXIS_LOCK_DEG = 2.5  # a point this near straight along X or Y from the last one goes onto that axis

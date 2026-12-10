@@ -174,16 +174,15 @@ def test_not_on_master_is_skipped(env):
 
 
 def test_no_reference_runtime_is_skipped(env):
-    shutil.rmtree(pu.LIVE_DIR / "reference")
-    # before the first --setup the package built in dist\ is the reference; there is none here yet
-    assert pu.reference_runtime(env.repo) == env.repo / "dist" / pu.NAME
+    shutil.rmtree(pu.LIVE_DIR / "reference")  # before the first --setup
+    make_packaged(env.repo / "dist" / pu.NAME, "cd" * 32)  # a package built in dist\ is no reference: only --setup's
+    assert pu.reference_runtime() == pu.LIVE_DIR / "reference"
     assert run(env) == "skipped: no reference runtime"
-    assert released(env) == []
-    make_packaged(env.repo / "dist" / pu.NAME, "cd" * 32)
-    assert run(env, 1).startswith("published ")
-    assert manifest(env).runtime_id == "cd" * 32
-    other = make_packaged(env.tmp / "other", "ef" * 32)  # --reference <folder>
-    change_app(env.repo, 43)
+    (pu.LIVE_DIR / "reference" / "runtime").mkdir(parents=True)  # a reference folder without the exe and Python
+    assert run(env, 1) == "skipped: no reference runtime"
+    assert released(env) == [] and record(env) is None
+    assert log_lines(env)[-1].endswith("skipped: no reference runtime")
+    other = make_packaged(env.tmp / "other", "ef" * 32)  # --reference <folder> overrides it
     assert run(env, 2, reference=other).startswith("published ")
     assert manifest(env).runtime_id == "ef" * 32
 
@@ -422,7 +421,7 @@ def test_setup_option_uploads_the_setup_and_publishes_on_its_runtime(env):
     assert m.setup == {"file": exe.name, "runtime_id": "cd" * 32, "size": 11,
                        "sha256": hashlib.sha256(b"setup bytes").hexdigest()}
     ref = pu.LIVE_DIR / "reference"
-    assert pu.reference_runtime(env.repo) == ref
+    assert pu.reference_runtime() == ref and pu.is_packaged(ref)
     assert json.loads((ref / "setup.json").read_text(encoding="utf-8")) == m.setup
     assert (ref / "runtime" / "runtime-id.txt").read_text().strip() == "cd" * 32
     assert run(env, 6) == "skipped: unchanged"

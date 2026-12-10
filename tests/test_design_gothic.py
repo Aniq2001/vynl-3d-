@@ -14,6 +14,7 @@ from shapely.geometry import Polygon, box
 from postterra_sketchmapper import design_gothic as dg
 from postterra_sketchmapper import design_materials as dm
 from postterra_sketchmapper import designs as ds
+from postterra_sketchmapper import roofs
 from postterra_sketchmapper.project import Project
 from postterra_sketchmapper.solid import Solid
 
@@ -216,28 +217,29 @@ def _steep(s, eave):
 def test_a_spire_roof_on_a_square_tower():
     prj, bid = _block(6.0, 6.0, 20.0)
     b = ds.apply_roof(prj, "roof_spire", bid, {"height": 10.0})
-    s = b.solid
+    s = roofs.whole(b)  # the walls and the spire, a roof piece of its own on them
     assert s.is_closed() and b.roof_z == pytest.approx(20.0) and b.top_z == pytest.approx(30.0)
     assert len(_steep(s, 20.0)) == 8 and all(s.roof_faces()[f] for f in _steep(s, 20.0))
-    ledges = [f for f in range(len(s.faces)) if s.normal(f)[2] > 0.99 and s.vertices[s.faces[f][0], 2].max() < 20.01]
-    assert len(ledges) == 4  # the corners stay flat for pinnacles
-    four = ds.apply_roof(prj, "roof_spire", bid, {"height": 10.0, "sides": 4}).solid
+    ledges = [f for f in range(len(s.faces)) if s.normal(f)[2] > 0.99 and s.vertices[s.faces[f][0], 2].max() < 20.11]
+    assert len(ledges) == 4  # the corners stay flat for pinnacles (the roof piece sits 0.1 m on the walls there)
+    four = roofs.whole(ds.apply_roof(prj, "roof_spire", bid, {"height": 10.0, "sides": 4}))
     assert len(_steep(four, 20.0)) == 4
 
 
 def test_a_spire_roof_on_a_turned_tower_follows_its_edges():
     prj = Project(); prj.new_scene()
     sq = shapely.affinity.rotate(box(0, 0, 6, 6), 30, origin="centroid")
-    b = prj.add_building(sq, 20.0)
-    s = ds.apply_roof(prj, "roof_spire", b.id).solid
-    assert s.is_closed() and len(_steep(s, 20.0)) == 8 and s.heights()[1] == pytest.approx(20.0)
+    b = ds.apply_roof(prj, "roof_spire", prj.add_building(sq, 20.0).id)
+    s = roofs.whole(b)
+    assert s.is_closed() and len(_steep(s, 20.0)) == 8 and b.roof_z == pytest.approx(20.0)
 
 
 def test_another_roof_after_a_spire_starts_at_the_old_eaves():
     prj, bid = _block(6.0, 6.0, 20.0)
     ds.apply_roof(prj, "roof_spire", bid, {"sides": 4})  # no flat ledges: only the rule keeps the eaves
     b = ds.apply_roof(prj, "roof_pyramid", bid, {"pitch": 30})
-    assert b.roof_z == pytest.approx(20.0) and b.top_z == pytest.approx(20.0 + 3.0 * np.tan(np.radians(30)))
+    slab = roofs.THICKNESS / np.cos(np.radians(30))  # the roof piece's own thickness
+    assert b.roof_z == pytest.approx(20.0) and b.top_z == pytest.approx(20.0 + 3.0 * np.tan(np.radians(30)) + slab)
 
 
 def _ngon(m, r, cx, cy, turn):
@@ -249,7 +251,7 @@ def _ngon(m, r, cx, cy, turn):
 def test_a_spire_roof_the_review_found_open_is_whole(poly, sides):
     prj = Project(); prj.new_scene()
     b = prj.add_building(poly, 20.0)
-    s = ds.apply_roof(prj, "roof_spire", b.id, {"sides": sides}).solid
+    s = roofs.whole(ds.apply_roof(prj, "roof_spire", b.id, {"sides": sides}))
     assert s.is_closed() and s.volume() > poly.area * 20.0
 
 
@@ -281,11 +283,12 @@ def test_a_spire_roof_on_a_long_or_odd_tower_has_all_its_spire(poly):
 def test_a_spire_roof_that_comes_out_broken_is_refused(monkeypatch):
     prj, bid = _block(6.0, 6.0, 20.0)
     before = prj.building(bid).solid
-    real = ds.roof_solid
-    monkeypatch.setattr(ds, "roof_solid", lambda *a: (lambda s: Solid(s.vertices, s.faces[:-1]))(real(*a)))
+    real = Solid.from_facets  # what the spire roof piece is made with (roofs.py): one face lost
+    monkeypatch.setattr(Solid, "from_facets",
+                        classmethod(lambda cls, *a, **k: (lambda s: Solid(s.vertices, s.faces[:-1]))(real(*a, **k))))
     with pytest.raises(ValueError, match="didn't come out whole"):
         ds.apply_roof(prj, "roof_spire", bid)
-    assert prj.building(bid).solid is before
+    assert prj.building(bid).solid is before and prj.building(bid).roof is None
 
 
 def test_a_spire_roof_needs_no_inward_corners():

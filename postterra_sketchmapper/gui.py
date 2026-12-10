@@ -6764,16 +6764,16 @@ def selftest(screenshot: str) -> int:
     card.start_editing()
     card.editor.setText("Selftest Church")
     QTest.keyClick(card.editor, Qt.Key_Return)
-    assert win.project.title == "Selftest Church" and card.title.text() == "Selftest Church"
+    assert win.project.title == "Selftest Church" and card.title.text() == "Selftest st Peter Church"
     win._save_path = lambda *a: str(tmp / "present.png")
     ov.bar.save_btn.click()
     del win._save_path
     assert (tmp / "present.png").exists(), "Save picture saved nothing"
     win.grab().save(str(shot.with_name(shot.stem + "_present.png")))
-    if win.isMinimized():  # someone minimised the test window: full screen needs it on screen
+    if win.isMinimized():  
         win.showNormal()
         settle()
-    def wait_until(cond, ms=1500):  # window state changes reach Windows and come back a little later
+    def wait_until(cond, ms=1500):  
         for _ in range(ms // 50):
             if cond():
                 break
@@ -6877,4 +6877,8 @@ def main(argv=None, start_card=None) -> int:
     if "--open" in argv[1:]:  # the launcher's "Open a file..." button: a project or a 3D model
         QtCore.QTimer.singleShot(0, win.open_project)
     return app.exec()
+<<<<<<< HEAD
+    
+=======
        
+>>>>>>> 0998d2de55b75d8ad4fca0fd3103c4c2be9be76c

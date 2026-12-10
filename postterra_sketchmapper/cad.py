@@ -112,7 +112,7 @@ def _xyz(point) -> tuple[float, float, float | None]:
 def parse_point(text: str, last: tuple | None = None) -> tuple[float, float, float | None]:
     """A point typed AutoCAD-style: "x,y", "x,y,z", "@dx,dy[,dz]", "@d<a", "d<a" or "@".
 
-    The @ forms are relative to `last`. z is None when it was not typed (or carried over from `last`).
+    The @ forms are relative to `last`. z is None when it was not typed(or carried over from `last`).
     """
     raw = (text or "").strip()
     if not raw:
@@ -445,7 +445,7 @@ COMMANDS: tuple[CommandSpec, ...] = (
                           "windows, doors, signboards and balconies as stickers, or the whole facade picture.",
          "Facade from photos"),
     _cmd("ornament", "orn trace", "Make a rose window, grille, carved panel or railing from a photo: it is traced, "
-                                  "cleaned up by its symmetry and made 3D, then pushed into a wall, hung on it or "
+                                  "cleaned up by its symmetry and made 3D better, then pushed into a wall, hung on it or "
                                   "stood on the ground.", "Ornament from a photo"),
     _cmd("block", "blk", "Turn the selected shaped buildings back into plain blocks (footprint and height)."),
     _cmd("group", "grp", "Group the selection (a box asks for the group's name)."),

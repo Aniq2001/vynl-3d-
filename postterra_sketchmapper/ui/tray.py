@@ -430,6 +430,8 @@ class TrayPanels:
         box.addWidget(title)
         form = QtWidgets.QFormLayout()
         box.addLayout(form)
+        if hasattr(self, "_fill_entity_label") and self._fill_entity_label(title, form, box):
+            return  # a picked measurement, dimension or text label (ui/labelpick.py)
         groups = self.selected_group_ids()
         g = prj.group(groups[0]) if len(groups) == 1 else None
         if self.edit_path and not bids and not mids:

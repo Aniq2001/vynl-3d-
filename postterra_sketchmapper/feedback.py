@@ -57,6 +57,9 @@ VIDEO_TYPES = {".mp4": "video/mp4", ".mov": "video/quicktime", ".webm": "video/w
                ".avi": "video/x-msvideo", ".wmv": "video/x-ms-wmv"}
 
 SENT = "Sent — thank you! The PostTerra team reads every report."
+SENT_VIDEO = ("Sent — thank you! The video follows in the background: keep PostTerra open for a minute or two "
+              "(otherwise it carries on the next time PostTerra starts).")
+SENT_NO_VIDEO = "Sent — thank you! The video could not be read on this PC, so it did not go with it."
 OFFLINE = "No internet just now: your report is kept on this PC and goes out by itself later."
 NOT_SET_UP = ("Sending isn't switched on in this copy yet: your report is kept on this PC and goes out once it is. "
               "Save to file… keeps a copy now.")
@@ -431,7 +434,8 @@ class Outbox:
         self.now = now
 
     # reports
-    def add(self, report: Report) -> None:
+    def add(self, report: Report) -> Report:
+        """Keep *report* until it is sent; the report as kept (its video is the outbox's own copy) comes back."""
         if not _ID.match(report.id):
             raise ValueError("bad report id")
         if report.video is not None:
@@ -441,6 +445,7 @@ class Outbox:
         doc = {"queued_at": self.now(), "report": report.to_json()}
         _write_atomic(self.folder / f"{report.id}.json", json.dumps(doc, ensure_ascii=False).encode("utf-8"))
         self.prune()
+        return report
 
     def _keep_video(self, report_id: str, video: Video) -> Video:
         """The outbox's own copy of *video* (made once), and its progress file."""
@@ -667,7 +672,7 @@ class Sender:
                     self.outbox.set_video_state(report.id, {"report_sent": True, "taken": 0})
                 self.outbox.drop(report.id)
                 self._count_sent()
-                answered("sent", SENT, "sent")
+                answered("sent", SENT_VIDEO if report.video is not None else SENT, "sent")
             elif offline or not status:
                 answered("queued", OFFLINE, "offline")
             elif answer.get("ok") is False and answer.get("why") == "busy":
@@ -687,11 +692,19 @@ class Sender:
         """Send *report* now if it can go: done(state, sentence), state "sent", "queued" (offline or refused: it
         waits), "limit" (10 this hour: it waits) or "not_set_up" (no form yet: it waits); "not_kept" when it could
         not go and the outbox could not be written either (Save to file… is left)."""
+        no_video = False
         try:
-            self.outbox.add(report)
+            report = self.outbox.add(report)  # what goes is what was kept: the pieces come from the same copy
             kept = True
         except OSError:
             kept = False
+            if report.video is not None:  # it could not be copied (in use, gone, disk full): never half-sent
+                report, no_video = report.without_video(), True
+                try:
+                    report = self.outbox.add(report)
+                    kept = True
+                except OSError:
+                    pass
         if not self.ready():
             done("not_set_up", NOT_SET_UP) if kept else done("not_kept", NOT_KEPT)
             return
@@ -702,6 +715,8 @@ class Sender:
         def answered(state, sentence, _outcome):
             if state != "sent" and not kept:
                 state, sentence = "not_kept", NOT_KEPT
+            elif state == "sent" and no_video:
+                sentence = SENT_NO_VIDEO
             done(state, sentence)
             if state == "sent":
                 self.flush()  # older reports that waited go too, now the receiving address answers

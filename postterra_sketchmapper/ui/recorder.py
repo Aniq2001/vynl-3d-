@@ -18,6 +18,7 @@ from .media import can_record
 MAX_SECONDS = 60
 FPS = 10
 MAX_WIDTH = 1280
+BITRATE = 450_000  # bits a second
 _STEP_US = 1_000_000 // FPS
 
 _ON_TOP = (Qt.Popup, Qt.ToolTip)  # drawn last: they float over everything else
@@ -171,6 +172,8 @@ class ProblemRecorder(QtCore.QObject):
         fmt.setVideoCodec(M.QMediaFormat.VideoCodec.H264)
         self._recorder.setMediaFormat(fmt)
         self._recorder.setVideoFrameRate(FPS)
+        self._recorder.setEncodingMode(M.QMediaRecorder.EncodingMode.AverageBitRateEncoding)
+        self._recorder.setVideoBitRate(BITRATE)  # about 3.5 MB a minute: a full minute stays far under 25 MB
         self._recorder.setOutputLocation(QtCore.QUrl.fromLocalFile(self._path))
         self._recorder.errorOccurred.connect(self._error)
         self._recorder.recorderStateChanged.connect(self._state)

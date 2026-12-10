@@ -141,3 +141,14 @@ def test_recording_says_why_when_it_cannot(main, tmp_path, monkeypatch):
     failed = []
     rec.failed.connect(failed.append)
     assert rec.start(main, str(tmp_path / "x.mp4")) is False and failed == ["no encoder here"]
+
+
+def test_the_video_is_kept_small(main, tmp_path):
+    _needs_recording()
+    rec = recorder.ProblemRecorder()
+    assert rec.start(main, str(tmp_path / "s.mp4"))
+    try:
+        assert 0 < rec._recorder.videoBitRate() <= 1_000_000  # a minute stays well under 25 MB
+    finally:
+        rec.cancel()
+        _wait(rec, 3000)

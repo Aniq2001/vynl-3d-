@@ -230,7 +230,7 @@ test("ptList pages newest first and counts everything", () => {
   assert.equal(first.canEdit, true);
   assert.equal(first.moved, "");
   assert.deepEqual(Object.keys(first.reports[0]).sort(), ["changedAt", "changedBy", "contact", "created", "details",
-    "id", "kind", "message", "note", "picture", "pictures", "rating", "received", "status", "video"].sort());
+    "id", "kind", "message", "note", "picture", "pictures", "rating", "received", "status", "video", "videoUrl"].sort());
 });
 
 test("ptList refuses strangers and people without the folder", () => {
@@ -740,4 +740,18 @@ test("bringOver carries every picture and a complete video, not one still arrivi
   assert.equal(mine(d.Video), g.props.get("VIDEOS_ID"));
   assert.equal(rowOf(g, "eeeeeeeeeeee").Video, "Did not arrive");
   assert.match(g.logs.at(-1), /Brought over 2 reports \(3 pictures, 1 video\)/);
+});
+
+test("ptPicture reads the nth picture; ptList gives a video's Drive address once it is complete", () => {
+  const { g, s } = ready();
+  started(g);
+  const sent = pics(3);
+  post(s, good2({ pictures: sent, video: video(1000) }));
+  assert.equal(s.ptPicture("a1b2c3d4e5f6", 2), "data:image/jpeg;base64," + sent[2]);
+  assert.equal(s.ptPicture("a1b2c3d4e5f6"), "data:image/jpeg;base64," + sent[0]);
+  assert.equal(s.ptPicture("a1b2c3d4e5f6", 5), "");
+  assert.equal(plain(s.ptList(0)).reports[0].videoUrl, "");
+  g.fetchAnswers.push({ code: 200, text: JSON.stringify({ id: "vid1" }) });
+  post(s, piece(0, video(1000)));
+  assert.equal(plain(s.ptList(0)).reports[0].videoUrl, "https://drive.google.com/file/d/vid1/view");
 });

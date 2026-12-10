@@ -558,6 +558,8 @@ function report_(values) {
   return { id: text("ID"), received: text("Received"), created: text("Sent"), kind: text("Kind"),
     rating: Number(v("Rating")) || 0, message: text("Message"), contact: text("Contact"), details: text("Details"),
     picture: text("Picture") !== "", pictures: pictureIds_(values).length, video: videoState_(text("Video")),
+    videoUrl: videoState_(text("Video")) === "ready" && /^[A-Za-z0-9_-]+$/.test(text("Video")) ?
+      "https://drive.google.com/file/d/" + text("Video") + "/view" : "",
     status: text("Status") || "New", note: text("Note"),
     changedBy: text("Changed by"), changedAt: text("Changed at") };
 }
@@ -604,12 +606,12 @@ function ptList(offset) {
     moved: PropertiesService.getScriptProperties().getProperty("MOVED_DASHBOARD") || "" };
 }
 
-/** The report's picture as a data: address, or "". */
-function ptPicture(id) {
+/** The report's picture number *index* (0, the first, by default) as a data: address, or "". */
+function ptPicture(id, index) {
   const s = guard_();
   const row = findRow_(s.reports, String(id));
   if (!row) return "";
-  const fileId = String(readRow_(s.reports, row)[COL.Picture] || "");
+  const fileId = pictureIds_(readRow_(s.reports, row))[Math.max(0, Math.floor(Number(index) || 0))] || "";
   if (!fileId) return "";
   try {
     return "data:image/jpeg;base64," + Utilities.base64Encode(DriveApp.getFileById(fileId).getBlob().getBytes());

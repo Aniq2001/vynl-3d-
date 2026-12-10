@@ -47,3 +47,18 @@ test("mailto rejects anything but a plain address", () => {
     assert.equal(PT.mailto(bad), "", bad);
   }
 });
+
+test("videoText says how far a video got", () => {
+  assert.equal(PT.videoText("arriving 3 of 7"), "Video arriving (3 of 7 pieces)");
+  assert.equal(PT.videoText("missing"), "The video did not arrive");
+  assert.equal(PT.videoText("ready"), "");
+  assert.equal(PT.videoText(""), "");
+});
+
+test("driveLink is only ever a Google Drive file address", () => {
+  assert.equal(PT.driveLink("https://drive.google.com/file/d/1aB_c-9/view"), "https://drive.google.com/file/d/1aB_c-9/view");
+  for (const bad of ["javascript:alert(1)", "https://evil.example/file/d/x/view", "", null,
+    "https://drive.google.com/file/d/x/view?x=<b>", "https://drive.google.com.evil.co/file/d/x/view"]) {
+    assert.equal(PT.driveLink(bad), "", String(bad));
+  }
+});

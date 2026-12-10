@@ -33,7 +33,10 @@
         reports: all.slice(start, start + size).map((r) => Object.assign({}, r)),
         more: start + size < all.length, moved: data.moved || "" };
     },
-    ptPicture: (id) => (data.pictures || {})[id] || "",
+    ptPicture: (id, index) => { // pictures: {id: data address} or {id: [data addresses]}
+      const p = (data.pictures || {})[id];
+      return (Array.isArray(p) ? p[index || 0] : index ? "" : p) || "";
+    },
     ptMark(id, status, onlyIf) {
       const r = find(id);
       if (onlyIf && r.status !== onlyIf) return Object.assign({}, r);

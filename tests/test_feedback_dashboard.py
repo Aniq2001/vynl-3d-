@@ -201,3 +201,28 @@ def test_a_note_being_typed_survives_a_redraw(tmp_path):
     dom = render(tmp_path, data, extra=TYPE_DURING_THE_ROUND_TRIP)
     assert any(c.startswith("ptMark") for c in _calls(dom)), _calls(dom)
     assert 'data-note="half a note|true"' in dom
+
+
+def test_an_opened_report_shows_every_picture_and_the_video(tmp_path):
+    pics = [f"data:image/jpeg;base64,/9j/4AAQSkZJRgABA{c}==" for c in "QRS"]
+    url = "https://drive.google.com/file/d/vid1/view"
+    data = {"reports": [dict(REPORTS[0], picture=True, pictures=3, video="ready", videoUrl=url)], "canEdit": True,
+            "pictures": {"aaaaaaaaaaa1": pics}}
+    dom = _known_scripts_out(render(tmp_path, data, extra=OPEN_FIRST))
+    for p in pics:
+        assert p in dom
+    assert sum(c.startswith("ptPicture") for c in _calls(dom)) == 3  # each fetched once
+    link = re.search(r'<a [^>]*href="https://drive.google.com/file/d/vid1/view"[^>]*>([^<]*)</a>', dom)
+    assert link and link.group(1) == "Open the video in Google Drive"
+    assert 'target="_blank"' in link.group(0) and 'rel="noopener"' in link.group(0)
+    assert "🎬" in dom
+
+
+def test_a_video_on_its_way_or_lost_says_so(tmp_path):
+    arriving = dict(REPORTS[0], video="arriving 3 of 7", videoUrl="")
+    dom = render(tmp_path, {"reports": [arriving], "canEdit": True}, extra=OPEN_FIRST)
+    assert "Video arriving (3 of 7 pieces)" in dom and "drive.google.com" not in dom
+    lost = dict(REPORTS[0], video="missing", videoUrl="javascript:alert(1)")
+    (tmp_path / "2").mkdir()
+    dom = render(tmp_path / "2", {"reports": [lost], "canEdit": True}, extra=OPEN_FIRST)
+    assert "The video did not arrive" in dom and 'href="javascript' not in dom

@@ -1,9 +1,11 @@
 """Shared test setup: widgets are created off-screen, and the app never writes to the real profile."""
 import os
+import sys
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest  # noqa: E402
+import shiboken6  # noqa: E402
 
 
 @pytest.fixture(scope="session")
@@ -16,6 +18,37 @@ def qapp():
 def _postterra_home(tmp_path, monkeypatch):
     monkeypatch.setenv("POSTTERRA_HOME", str(tmp_path / "postterra_home"))
     monkeypatch.setenv("POSTTERRA_TODAY", "2027-07-15")  # no festival: the festive themes don't switch by themselves
+
+
+def _main_windows(app):
+    gui = sys.modules.get("postterra_sketchmapper.gui")  # not imported by this file: most tests never open a window
+    if app is None or gui is None:
+        return []
+    return [w for w in app.topLevelWidgets() if isinstance(w, gui.MainWindow)]
+
+
+@pytest.fixture(autouse=True)
+def _no_window_left_open(_postterra_home):
+    """Each main window a test opened is closed and deleted before the next test starts.
+
+    A window left alive (about 1,000 widgets) is restyled again on every change of look, so a full run that kept
+    them got slower with every test and stalled at about 90 %.
+    """
+    from PySide6 import QtCore, QtWidgets
+
+    before = {shiboken6.getCppPointer(w)[0] for w in _main_windows(QtWidgets.QApplication.instance())}
+    yield
+    app = QtWidgets.QApplication.instance()
+    left = [w for w in _main_windows(app) if shiboken6.getCppPointer(w)[0] not in before]
+    if not left:
+        return
+    for w in left:
+        w._may_close = lambda *a: True
+        w.close()  # a window the test closed already: its 3D view is only closed once
+    app.processEvents()  # the windows' queued calls run while the windows still exist
+    for w in left:
+        w.deleteLater()
+    QtCore.QCoreApplication.sendPostedEvents(None, QtCore.QEvent.DeferredDelete)
 
 
 @pytest.fixture(autouse=True)

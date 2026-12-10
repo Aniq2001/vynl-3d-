@@ -153,3 +153,56 @@ def test_tiny_building_closed_or_refused(kind):
         _ok(roofs.build(RoofSpec(kind, overhang=2.0, thickness=1.0), box(0, 0, 1.5, 1.0), 3.0).solid)
     except FaceError as e:
         assert str(e).endswith(".")
+
+
+# =========================================================================== Draw: a roof from a ridge drawn by hand
+def _slopes(p):
+    return sum(1 for f in range(len(p.solid.faces)) if p.solid.normal(f)[2] > 0.3)
+
+
+def test_drawn_peak_is_a_pyramid():
+    p = roofs.build(RoofSpec("drawn", ridge=((4, 4, 9.0),), overhang=0), box(0, 0, 8, 8), 6.0)
+    _ok(p.solid)
+    assert _slopes(p) == 4
+
+
+def test_drawn_ridge_inside_makes_hips():
+    p = roofs.build(RoofSpec("drawn", ridge=((2, 3, 8.0), (8, 3, 8.0)), overhang=0), W, 6.0)
+    _ok(p.solid)
+    assert _slopes(p) == 4
+
+
+def test_drawn_ridge_on_the_walls_makes_gables():
+    p = roofs.build(RoofSpec("drawn", ridge=((0, 3, 8.0), (10, 3, 8.0)), overhang=0), W, 6.0)
+    s, k = p.solid, p.kinds()
+    _ok(s)
+    assert _slopes(p) == 2
+    assert sum(1 for f in range(len(s.faces)) if abs(s.normal(f)[0]) > 0.99 and k[f] == WALL and s.area(f) > 1) == 2
+
+
+def test_drawn_l_ridge_on_an_l_house():
+    L = Polygon([(0, 0), (10, 0), (10, 4), (4, 4), (4, 10), (0, 10)])
+    p = roofs.build(RoofSpec("drawn", ridge=((10, 2, 8.0), (2, 2, 8.0), (2, 10, 8.0)), overhang=0.3), L, 6.0)
+    _ok(p.solid)
+    assert _slopes(p) == 4
+    assert p.top() == pytest.approx(8.0 + 0.2 * math.sqrt(2), abs=1e-6)
+
+
+def test_drawn_overhang_carries_the_slopes_out():
+    p = roofs.build(RoofSpec("drawn", ridge=((0, 3, 8.0), (10, 3, 8.0)), overhang=0.5), W, 6.0)
+    _ok(p.solid)
+    lo = p.solid.vertices[:, :2].min(0)
+    assert lo == pytest.approx((-0.5, -0.5), abs=1e-6)
+    assert p.solid.vertices[:, 2].min() == pytest.approx(6.0 - 0.5 * 2 / 3, abs=1e-6)  # the eaves' soffit slopes on
+
+
+@pytest.mark.parametrize("ridge", [((12, 3, 8.0),), ((1, 1, 8), (9, 5, 8), (9, 1, 8), (1, 5, 8))],
+                         ids=["outside", "crossing"])
+def test_bad_ridges_are_refused(ridge):
+    with pytest.raises(FaceError, match="Draw the ridge inside the walls, without crossing itself"):
+        roofs.build(RoofSpec("drawn", ridge=ridge), W, 6.0)
+
+
+def test_ridge_points_snap_onto_a_wall():
+    assert np.allclose(roofs.snap_ridge_point(W, (0.2, 3.0)), (0.0, 3.0))
+    assert np.allclose(roofs.snap_ridge_point(W, (0.5, 3.0)), (0.5, 3.0))

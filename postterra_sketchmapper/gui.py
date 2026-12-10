@@ -181,7 +181,7 @@ TOOLS = [
     ("rotatebld", "Rotate", "Q", "Drag around a building or model to turn it (15° steps while snapping is on) · "
                                  "on a shape drawn on a face: turn just it there"),
     ("scalebld", "Scale", "S", "Drag away from or towards the middle to resize · then type a factor like 2"),
-    ("eraser", "Eraser", "E", "Click a building, model, sticker or text label to delete it"),
+    ("eraser", "Eraser", "E", "Click a building, model, sticker, measurement or label to delete it"),
     ("tape", "Measure", "T", "Click two points to measure the distance between them"),
     ("text", "Text", "X", "Click a wall, roof or the ground, then type the label"),
     ("section", "Section", "Y", "Click a wall or roof to cut the model open there · drag to move the cut"),
@@ -718,6 +718,7 @@ class MainWindow(SuKeys, RectAxes, ComponentTools, CompactTools, NavigationTools
         self._flash_timer.stop()
         self.plotter.remove_actor("wallflash", render=False)
         self.render_outlines()  # without the outlines and the selection marks while presenting
+        self.drop_label_pick(render=False)  # nor a picked label's colour (ui/labelpick.py)
         self.plotter.renderer.hide_axes()
         vs = self.view_style
         self.plotter.set_background(vs.sky_bottom, top=vs.sky_top)
@@ -912,7 +913,8 @@ class MainWindow(SuKeys, RectAxes, ComponentTools, CompactTools, NavigationTools
         self.undo_act.setEnabled(idle and self.project.can_undo)
         self.redo_act.setEnabled(idle and self.project.can_redo)
         self.delete_act.setEnabled(not self.is_presenting and (self._has_selection()
-                                                               or self.current_sticker() is not None))
+                                                               or self.current_sticker() is not None
+                                                               or self.selected_label_now() is not None))
         self.refresh_steps()  # stickers, undo and redo change which steps are done
         if hasattr(self, "make_group_act"):
             self._sync_group_actions()

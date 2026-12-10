@@ -97,7 +97,9 @@ def test_a_click_beside_the_label_does_not_pick_it_and_clears_the_pick(win):
 def test_delete_key_removes_the_picked_measurement_and_undo_brings_it_back(win):
     x, y = _measured(win)
     win.set_mode("select")
+    assert not win.delete_act.isEnabled()
     assert win.click_at(x + 14, y + 6)
+    assert win.delete_act.isEnabled()  # it was greyed out with only a label picked
     win.delete_act.trigger()
     assert win.project.measurements == [] and win.measurements == []
     assert _label_actors(win) == [] and "measure_0" not in win.plotter.actors

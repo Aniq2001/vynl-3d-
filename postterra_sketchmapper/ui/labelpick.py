@@ -213,6 +213,7 @@ class LabelPick:
         self._clear_model_selection()
         self._label_pick = (kind, int(i), self._label_key())
         self._show_label_pick()
+        self._update_edit_actions()  # Delete is greyed out with nothing selected
         self.statusBar().showMessage(f"Selected {KIND_NAMES[kind].lower()} {self._label_text(kind, i)} · Delete or "
                                      "the Eraser removes it")
         return True
@@ -222,11 +223,16 @@ class LabelPick:
         goes on to the buildings and models)."""
         hit = self.label_at(x, y)
         if hit is None:
-            if self._label_pick is not None:
-                self._label_pick = None
-                self._show_label_pick()
+            self.drop_label_pick()
             return False
         return self.select_label(*hit)
+
+    def drop_label_pick(self, render=True):
+        """No label picked any more (a click elsewhere, Present)."""
+        if self._label_pick is not None:
+            self._label_pick = None
+            self._show_label_pick(render)
+            self._update_edit_actions()
 
     def _show_label_pick(self, render=True):
         """The picked label drawn over itself in the selection colour."""
@@ -257,6 +263,7 @@ class LabelPick:
             self.render_annotations()
         self._label_pick = None
         self._show_label_pick()
+        self._update_edit_actions()
         self.statusBar().showMessage(f"{KIND_NAMES[kind]} {text} erased (Ctrl+Z to undo)")
         return True
 

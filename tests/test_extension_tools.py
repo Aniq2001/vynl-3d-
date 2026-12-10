@@ -186,3 +186,80 @@ def test_eraser_removes_a_dimension(win):
     x, y = _world_to_display(win.plotter, dm.label_point(win.project.dimensions[0]), ren)
     assert win._ext_erase_at(x + 3, y - 2)
     assert win.project.dimensions == []
+
+
+# ---------------------------------------------------------------------------------------------- Pipe, Copy Along Path
+def test_pipe_from_three_points_is_one_model_and_one_undo_step(win):
+    import numpy as np
+
+    prj = win.project
+    win.set_mode("pipe")
+    undo = len(prj._undo)
+    for p in ((0, 0, 1), (5, 0, 1), (5, 5, 1)):
+        assert win.path_click_at(np.array(p, float))
+    assert win._ext_finish()
+    (m,) = prj.models
+    assert m.source == "pipe" and len(prj._undo) == undo + 1
+    lo, hi = m.bounds()
+    assert np.allclose(lo, (0.0, -0.05, 0.95), atol=1e-6) and np.allclose(hi, (5.05, 5.0, 1.05), atol=1e-6)
+    assert win._su_typed("20cm")  # the radius typed right after remakes it
+    lo, hi = prj.models[0].bounds()
+    assert np.allclose(lo[2], 0.8) and len(prj.models) == 1 and len(prj._undo) == undo + 1
+
+
+def test_pipe_round_a_roof_belongs_to_the_building(win):
+    from shapely.geometry import box
+
+    prj = win.project
+    b = prj.add_building(box(0, 0, 10, 6), 3.0, base_z=0.0)
+    win._after_model_change()
+    win.set_mode("pipe")
+    assert win.pipe_round_roof(b.id)
+    (m,) = prj.models
+    assert prj.attached == {m.id: b.id}
+    prj.move_items([b.id], [], 10.0, 0.0)
+    assert prj.model(m.id).bounds()[0][0] > 9.9
+
+
+def _copy_along(win, path, typed, footprint=(0, 0, 2, 2), turn=True):
+    import numpy as np
+    from shapely.geometry import box
+
+    prj = win.project
+    b = prj.add_building(box(*footprint), 3.0, base_z=0.0)
+    win._after_model_change()
+    win._set_selection({b.id}, set())
+    win.set_mode("copypath")
+    if not turn:
+        win.copypath_toggle_turn()
+    for p in path:
+        assert win.path_click_at(np.array(p, float))
+    assert win._ext_finish()
+    assert win._su_typed(typed)
+    return [x for x in prj.buildings if x.id != b.id]
+
+
+def test_copy_along_path_makes_ten_copies_ending_at_the_end(win):
+    copies = _copy_along(win, [(1, 1, 0), (21, 1, 0)], "10")
+    assert len(copies) == 10
+    xs = sorted(c.polygon.centroid.x for c in copies)
+    assert abs(xs[0] - 1) < 1e-6 and abs(xs[-1] - 21) < 1e-6
+    assert len(win.project._undo) >= 1
+
+
+def test_copy_along_path_spacing(win):
+    copies = _copy_along(win, [(1, 1, 0), (21, 1, 0)], "5m")
+    assert sorted(round(c.polygon.centroid.x, 6) for c in copies) == [1, 6, 11, 16, 21]
+
+
+def test_copies_turn_with_the_path_unless_tab(win):
+    path = [(2, 1, 0), (12, 1, 0), (12, 11, 0)]
+    copies = _copy_along(win, path, "3", footprint=(0, 0, 4, 2))
+    last = max(copies, key=lambda c: c.polygon.centroid.y)
+    x0, y0, x1, y1 = last.polygon.bounds
+    assert abs((x1 - x0) - 2) < 1e-6 and abs((y1 - y0) - 4) < 1e-6  # turned a quarter
+    win.project.new_scene()
+    copies = _copy_along(win, path, "3", footprint=(0, 0, 4, 2), turn=False)
+    last = max(copies, key=lambda c: c.polygon.centroid.y)
+    x0, y0, x1, y1 = last.polygon.bounds
+    assert abs((x1 - x0) - 4) < 1e-6  # Tab: keeps facing the same way

@@ -397,6 +397,7 @@ class Project(GroupOps):
         self.stickers: list[Sticker] = []
         self.annotations: list[dict] = []  # text labels: {"text", "point": [x, y, z]}
         self.dimensions: list[dict] = []  # dimensions that stay in the model (dimensions.py)
+        self.attached: dict[int, int] = {}  # model id -> the building it was made on (curtain walls, pipes ...)
         self.scenes: list[dict] = []  # saved views: {"name", "camera": {position, focal_point, up, ...}}
         self.colors = dict(DEFAULT_COLORS)
         self.outline_params = OutlineParams()
@@ -422,6 +423,7 @@ class Project(GroupOps):
             "current_layer": self.current_layer,
             "annotations": [dict(a, point=list(a["point"])) for a in self.annotations],
             "dimensions": [dims.copy_dimension(d) for d in self.dimensions],
+            "attached": dict(self.attached),
             "groups": [g.copy() for g in self.groups],
             "definitions": [replace(d) for d in self.definitions],
             "compact": self.compact,
@@ -440,6 +442,7 @@ class Project(GroupOps):
         self.current_layer = s.get("current_layer", DEFAULT_LAYER)
         self.annotations = [dict(a, point=list(a["point"])) for a in s.get("annotations", [])]
         self.dimensions = [dims.copy_dimension(d) for d in s.get("dimensions", [])]
+        self.attached = dict(s.get("attached", {}))
         self.groups = [g.copy() for g in s.get("groups", [])]
         self.definitions = [replace(d) for d in s.get("definitions", [])]
         self.compact = s.get("compact")
@@ -577,6 +580,7 @@ class Project(GroupOps):
         self.current_layer = DEFAULT_LAYER
         self.annotations = []
         self.dimensions = []  # dimensions that stay in the model (dimensions.py)
+        self.attached = {}
         self.scenes = []
 
     # ------------------------------------------------------------------ text labels and scenes
@@ -618,6 +622,22 @@ class Project(GroupOps):
             raise ValueError("There is no such dimension.")
         self.checkpoint()
         self.dimensions[index]["text"] = str(text or "").strip()
+
+    # ------------------------------------------------------------------ models made on a building
+    def attach_model(self, mid: int, bid: int):
+        """Model *mid* belongs to building *bid* from now on: it moves, turns, is copied and deleted with it. No
+        undo step of its own: call it inside the step that made the model."""
+        if self.model(int(mid)) is None or self.building(int(bid)) is None:
+            raise ValueError("There is no such model or building.")
+        self.attached[int(mid)] = int(bid)
+
+    def attached_models(self, bid: int) -> list:
+        return sorted(m for m, b in self.attached.items() if b == int(bid) and self.model(m) is not None)
+
+    def _with_attached(self, bids, mids) -> set:
+        """*mids* and the models attached to the buildings *bids*."""
+        bids = set(bids)
+        return set(mids) | {m for m, b in self.attached.items() if b in bids and self.model(m) is not None}
 
     def _owned_dimensions(self, bids, mids) -> list:
         """Indexes of the dimensions owned by these buildings or models."""
@@ -1533,9 +1553,11 @@ class Project(GroupOps):
         locked_b, locked_m = self.locked_items()
         bids = ({int(i) for i in bids} & {b.id for b in self.buildings}) - locked_b
         mids = ({int(i) for i in mids} & {m.id for m in self.models}) - locked_m
+        mids = self._with_attached(bids, mids) - locked_m  # what was made on a building goes with it
         if not bids and not mids:
             return
         self.checkpoint()
+        self.attached = {m: b for m, b in self.attached.items() if m not in mids and b not in bids}
         self.buildings = [b for b in self.buildings if b.id not in bids]
         self.models = [m for m in self.models if m.id not in mids]
         self.stickers = [st for st in self.stickers if st.building_id not in bids and st.model_id not in mids]
@@ -1717,7 +1739,7 @@ class Project(GroupOps):
         """Copy of buildings, model placements and their stickers; pass it as *base* to the drag tools
         (move_items, rotate_items, scale_items) so the steps of a drag don't add up."""
         bids = {int(i) for i in (bids or ())}
-        mids = {int(i) for i in (mids or ())}
+        mids = self._with_attached(bids, {int(i) for i in (mids or ())})  # what was made on a building goes too
         mine = [i for i, st in enumerate(self.stickers)
                 if (st.building_id is not None and st.building_id in bids)
                 or (st.model_id is not None and st.model_id in mids)]
@@ -1859,6 +1881,7 @@ class Project(GroupOps):
     def _copy_with(self, bids, mids, transforms) -> tuple:
         """One copy of the items (with stickers and building materials) per transform, in one undo step."""
         bids, mids = self._selection(bids, mids)
+        mids = self._with_attached(bids, mids)  # copies of a building get copies of what was made on it
         if not transforms:
             return [], []
         src_b = [b for b in self.buildings if b.id in bids]
@@ -1893,6 +1916,9 @@ class Project(GroupOps):
                 self.stickers.append(replace(st, center=c, normal=n, width=st.width * scale,
                                              height=st.height * scale, building_id=bmap.get(st.building_id),
                                              model_id=mmap.get(st.model_id), decal=None))
+            for m in src_m:
+                if self.attached.get(m.id) in bmap:
+                    self.attached[mmap[m.id]] = bmap[self.attached[m.id]]
             if full or self.groups:
                 self._copy_groups(full, owners, bmap, mmap, a)
         if new_b or any(self.definition(self.group(g).definition) is not None
@@ -2337,6 +2363,10 @@ class Project(GroupOps):
         }
         if self.dimensions:  # only when there are some: files without dimensions stay as they were
             doc["dimensions"] = self.dimensions
+        attached = [[m, b] for m, b in sorted(self.attached.items())
+                    if self.model(m) is not None and self.building(b) is not None]
+        if attached:
+            doc["attached"] = attached
         if self.compact:
             doc["compact"] = dict(self.compact)
         from .projectzip import ZipWriter
@@ -2406,6 +2436,7 @@ class Project(GroupOps):
             prj.annotations = [{"text": str(a["text"]), "point": [float(c) for c in a["point"]]}
                                for a in doc.get("annotations", [])]
             prj.dimensions = [dims.copy_dimension(d) for d in doc.get("dimensions", [])]
+            prj.attached = {int(m): int(b) for m, b in doc.get("attached", [])}
             prj.scenes = [{"name": str(s["name"]), "camera": _plain(s.get("camera", {}))}
                           for s in doc.get("scenes", [])]
 

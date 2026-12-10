@@ -77,6 +77,7 @@ KEEP_ZIPS = 3
 LOCK_STALE_S = 15 * 60
 RETRY_FAILED_S = 60 * 60
 CARGO_TIMEOUT_S = 10 * 60
+ENGINE_CACHE_KEEP = 3  # built Rust engines kept in live-update\rust-cache\<source hash>\
 LOG_MAX_BYTES = 512 * 1024
 CHECK_OK = "UPDATE CHECK OK"
 _SAFE_NAME = re.compile(r"^[A-Za-z0-9._-]+$")
@@ -207,6 +208,9 @@ def check(app: Path, check_dir: Path, timeout: float = 180) -> tuple[bool, str]:
         cwd.mkdir()
         env = bp.clean_env(home)
         env["QT_QPA_PLATFORM"] = "offscreen"
+        # it runs in an installed layout (exe, runtime\, app\): it must not act as an installed app (no update checks,
+        # no running-app mutex, no carry-over)
+        env["POSTTERRA_NO_UPDATES"] = "1"
         try:
             proc = subprocess.Popen(_check_command(check_dir), cwd=cwd, env=env, stdin=subprocess.DEVNULL,
                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8",
@@ -427,21 +431,61 @@ def _cargo_build(crate: Path, dest: Path) -> None:
     shutil.copy2(target_dir / "release" / "_core.dll", dest)
 
 
+def _cache_engine(cache: Path, key: str, built: Path, keep: int = ENGINE_CACHE_KEEP) -> None:
+    """Keep *built* as cache\\<key>\\_core.pyd, and only the newest *keep* engines. A cache that can't be written
+    only means the next build runs cargo again."""
+    try:
+        part = cache / f"{key}.part"
+        shutil.rmtree(part, ignore_errors=True)
+        part.mkdir(parents=True)
+        shutil.copy2(built, part / "_core.pyd")
+        try:
+            part.rename(cache / key)
+        except OSError:  # already there (built twice): keep the one there
+            shutil.rmtree(part, ignore_errors=True)
+        entries = sorted((d for d in cache.iterdir() if d.is_dir() and not d.name.endswith(".part")),
+                         key=lambda d: d.stat().st_mtime, reverse=True)
+        others = [d for d in entries if d.name != key]
+        for d in others[keep - 1:]:
+            shutil.rmtree(d, ignore_errors=True)
+    except OSError:
+        pass
+
+
 def _add_engine(repo: Path, src: Path, pkg: Path) -> None:
-    """_core.pyd for the built app: the working folder's when it was built from this commit's Rust source (its
-    stamp), else built afresh. A commit without rust/ gets none (the app then uses its NumPy versions)."""
+    """_core.pyd for the built app, always from this commit's Rust source (rust_source_hash): the working folder's
+    when its stamp says it was built from that source, else the one cached for that source, else built by cargo
+    (then cached). A commit without rust/ gets none (the app then uses its NumPy versions)."""
     crate = src / "rust"
     if not (crate / "Cargo.toml").is_file():
         return
+    want = build_rust.rust_source_hash(crate)
+    dest = pkg / "_core.pyd"
     live = Path(repo) / "postterra_sketchmapper"
     try:
         stamp = (live / "_core.pyd.stamp").read_text(encoding="ascii").strip()
     except OSError:
         stamp = ""
-    if stamp and stamp == build_rust.rust_source_hash(crate) and (live / "_core.pyd").is_file():
-        shutil.copy2(live / "_core.pyd", pkg / "_core.pyd")
-    else:
-        _cargo_build(crate, pkg / "_core.pyd")
+    if stamp == want and (live / "_core.pyd").is_file():
+        shutil.copy2(live / "_core.pyd", dest)
+        return
+    cache = LIVE_DIR / "rust-cache"
+    cached = cache / want / "_core.pyd"
+    if cached.is_file():
+        shutil.copy2(cached, dest)
+        try:
+            os.utime(cached.parent, None)  # recently used: kept when older ones go
+        except OSError:
+            pass
+        return
+    # git archive dates every file with its commit's time, and cargo rebuilds only sources newer than its last
+    # build: changed source from a commit dated earlier than that build would count as built already
+    now = time.time()
+    for p in crate.rglob("*"):
+        if p.is_file():
+            os.utime(p, (now, now))
+    _cargo_build(crate, dest)
+    _cache_engine(cache, want, dest)
 
 
 def _version(src: Path) -> str:

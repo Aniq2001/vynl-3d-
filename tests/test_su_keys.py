@@ -1,0 +1,190 @@
+"""SketchUp's Quick Reference Card keys that ui/su_keys.py adds: typed values (3:12, 10m, 24s, 5r, x5, a field of
+view in Zoom), Select's Ctrl / Shift clicks, Push/Pull with Ctrl, Shift and Alt locks, Zoom with Shift, Orbit with
+Alt, the Eraser's Ctrl / Alt, the Flip tool and the Protractor's Ctrl."""
+import math
+
+import numpy as np
+import pytest
+from shapely.geometry import box
+
+from postterra_sketchmapper import cad
+from postterra_sketchmapper.ui import su_keys as sk
+
+
+# ---------------------------------------------------------------------------------------------- typed values
+@pytest.mark.parametrize("text, deg", [("3:12", math.degrees(math.atan2(3, 12))), ("1:1", 45.0), ("0:5", 0.0),
+                                       ("-3:12", -math.degrees(math.atan2(3, 12))), (" 6 : 12 ", 26.565051177)])
+def test_a_slope_reads_as_an_angle(text, deg):
+    assert cad.parse_angle(text) == pytest.approx(deg)
+
+
+@pytest.mark.parametrize("text", ["0:0", "3:", ":12", "3:12:4"])
+def test_a_slope_without_rise_and_run_is_refused(text):
+    with pytest.raises(cad.CadInputError):
+        cad.parse_angle(text)
+
+
+def test_plain_angles_still_read_as_before():
+    assert cad.parse_angle("30") == 30.0 and cad.parse_angle("-45deg") == -45.0
+
+
+@pytest.mark.parametrize("text, n", [("24s", 24), (" 12 S ", 12), ("8s", 8)])
+def test_segments_typed_like_sketchup(text, n):
+    assert sk.parse_segments(text) == n
+
+
+@pytest.mark.parametrize("text", ["24", "s", "2.5s", "-4s", "5r", "24m", ""])
+def test_other_text_is_not_segments(text):
+    assert sk.parse_segments(text) is None
+
+
+@pytest.mark.parametrize("text, r", [("5r", 5.0), (" 7.5 R ", 7.5), ("250cmr", 2.5)])
+def test_radius_typed_like_sketchup(text, r):
+    assert sk.parse_radius(text) == pytest.approx(r)
+
+
+@pytest.mark.parametrize("text", ["5", "r", "24s", "5m", ""])
+def test_other_text_is_not_a_radius(text):
+    assert sk.parse_radius(text) is None
+
+
+@pytest.mark.parametrize("text, want", [("10m", True), ("850cm", True), ("2*3m", True), ("1200 mm", True),
+                                        ("1.5", False), ("2", False), ("3:12", False)])
+def test_a_length_has_a_unit(text, want):
+    assert sk.has_length_unit(text) is want
+
+
+def test_radius_makes_the_bulge():
+    assert sk.bulge_for_radius(8.0, 5.0) == pytest.approx(2.0)  # 5 - sqrt(25 - 16)
+    assert sk.bulge_for_radius(8.0, 4.0) == pytest.approx(4.0)  # a half circle
+    with pytest.raises(ValueError):
+        sk.bulge_for_radius(8.0, 3.9)
+
+
+def test_segments_pick_the_sides_of_a_turn():
+    from postterra_sketchmapper.modeling import bulge_arc
+
+    for n in (4, 8, 12, 30):
+        per_turn = sk.per_turn_for_segments(n, 8.0, 2.0)
+        assert len(bulge_arc((0, 0), (8, 0), 2.0, (0, 1), per_turn)) + 1 == n
+    assert len(bulge_arc((0, 0), (8, 0), 2.0, (0, 1), sk.per_turn_for_segments(7, 8.0, 2.0))) + 1 == 8  # even
+
+
+# ---------------------------------------------------------------------------------------------- in the window
+@pytest.fixture
+def win(qapp, tmp_path, monkeypatch):
+    monkeypatch.setenv("POSTTERRA_HOME", str(tmp_path / "home"))
+    from postterra_sketchmapper import gui
+
+    w = gui.MainWindow()
+    w.synchronous = True
+    yield w
+    w._may_close = lambda: True
+    w.close()
+
+
+def _scale_drag(win, bid, press):
+    prj = win.project
+    lo, hi = np.array(prj.building(bid).polygon.bounds[:2]), np.array(prj.building(bid).polygon.bounds[2:])
+    ctr = (lo + hi) / 2
+    prj.checkpoint()
+    d = {"kind": "scale", "ids": [bid], "mids": [], "pos": np.array([*press, 1.0]), "origin": (*ctr, 0.0),
+         "copy": None, "r0": float(np.hypot(*(np.array(press) - ctr))), "base": prj.item_pose([bid], [])}
+    win._remember_drag(d)
+    return d
+
+
+def _size(win, bid):
+    x0, y0, x1, y1 = win.project.building(bid).polygon.bounds
+    return x1 - x0, y1 - y0
+
+
+def test_scale_takes_a_typed_length_on_the_side_dragged(win):
+    b = win.project.add_building(box(0, 0, 8, 4), 3.0, base_z=0.0)
+    _scale_drag(win, b.id, (8.0, 2.0))  # pressed on the east wall: the width
+    undo = len(win.project._undo)
+    win._cmd_submit("10m")
+    assert _size(win, b.id) == pytest.approx((10.0, 5.0))
+    assert len(win.project._undo) == undo  # one undo step with the drag
+    win._cmd_submit("600cm")  # another length replaces it
+    assert _size(win, b.id) == pytest.approx((6.0, 3.0))
+
+
+def test_scale_length_on_the_north_side_sets_the_depth(win):
+    b = win.project.add_building(box(0, 0, 8, 4), 3.0, base_z=0.0)
+    _scale_drag(win, b.id, (4.0, 4.0))
+    win._cmd_submit("2m")
+    assert _size(win, b.id) == pytest.approx((4.0, 2.0))
+
+
+def test_scale_plain_number_is_still_a_factor(win):
+    b = win.project.add_building(box(0, 0, 8, 4), 3.0, base_z=0.0)
+    _scale_drag(win, b.id, (8.0, 2.0))
+    win._cmd_submit("2")
+    assert _size(win, b.id) == pytest.approx((16.0, 8.0))
+
+
+def test_24s_remakes_the_circle_just_drawn(win):
+    win.set_mode("circle")
+    win._circle_center = np.array([0.0, 0.0])
+    assert win._circle_radius(5.0)
+    (b,) = win.project.buildings
+    assert len(b.polygon.exterior.coords) - 1 == win.circle_sides.value() == 24
+    undo = len(win.project._undo)
+    win._cmd_submit("12s")
+    (b,) = win.project.buildings
+    assert len(b.polygon.exterior.coords) - 1 == 12 == win.circle_sides.value()
+    assert len(win.project._undo) == undo  # still one step: Ctrl+Z takes the circle away
+    x0, y0, x1, y1 = b.polygon.bounds
+    assert (x1 - x0) / 2 == pytest.approx(5.0)
+
+
+def test_24s_before_a_circle_sets_its_sides(win):
+    win.set_mode("circle")
+    win._cmd_submit("36s")
+    assert win.circle_sides.value() == 36
+    assert not win.project.buildings
+
+
+def test_curve_takes_a_radius_and_segments(win):
+    prj = win.project
+    b = prj.add_building(box(0, 0, 8, 4), 3.0, base_z=0.0)
+    d = win._curve_drag_start({"pos": np.array([4.0, 0.0, 1.0])}, b)
+    d["base"] = prj.building_pose([b.id])
+    prj.checkpoint()
+    win._curve_drag_update(d, 1.0)  # bent 1 m out of the south wall
+    win._remember_drag(d)
+    win._cmd_submit("5r")
+    poly = prj.building(b.id).polygon
+    assert poly.bounds[1] == pytest.approx(-2.0, abs=1e-6)  # radius 5 over an 8 m wall: 2 m out
+    win._cmd_submit("12s")
+    poly = prj.building(b.id).polygon
+    assert len(poly.exterior.coords) - 1 == 4 + 11  # 12 pieces: 11 corners along the arc
+    assert poly.bounds[1] == pytest.approx(-2.0, abs=1e-6)
+    win._cmd_submit("1.5")  # a bulge after it keeps the 12 pieces
+    assert len(prj.building(b.id).polygon.exterior.coords) - 1 == 4 + 11
+
+
+def test_x_goes_to_the_command_line_after_a_copy(win):
+    from PySide6 import QtCore, QtGui
+    from PySide6.QtCore import Qt
+
+    def press_x():
+        e = QtGui.QKeyEvent(QtCore.QEvent.KeyPress, Qt.Key_X, Qt.NoModifier, "x")
+        return win._type_filter.eventFilter(win.plotter.interactor, e)
+
+    assert not press_x()  # X is the Text tool
+    b = win.project.add_building(box(0, 0, 4, 4), 3.0, base_z=0.0)
+    win.project.checkpoint()
+    win._remember_drag({"kind": "move", "ids": [b.id], "mids": [], "copy": ([b.id], []), "last": (6.0, 0.0),
+                        "base": win.project.item_pose([b.id], [])})
+    assert press_x()
+    assert win.cmd_bar.edit.text() == "x"
+
+
+def test_zoom_tool_takes_a_typed_field_of_view(win):
+    win.set_mode("zoom")
+    win._cmd_submit("50")
+    assert win._main_camera().GetViewAngle() == pytest.approx(50.0)
+    win._cmd_submit("35deg")
+    assert win._main_camera().GetViewAngle() == pytest.approx(35.0)

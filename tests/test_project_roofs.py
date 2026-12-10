@@ -270,3 +270,17 @@ def test_a_cut_in_a_flat_top_is_not_a_roof_to_lift():
     assert prj.last_recut == (0, 0)
     gone = prj.delete_roof(b.id)
     assert gone.solid is cut and len(gone.solid.zones) == 1  # and show again when the roof comes off
+
+
+def test_a_round_window_recess_is_not_a_roof_to_lift():
+    from postterra_sketchmapper import designs as ds
+
+    prj = Project()
+    b = prj.add_building(box(0, 0, 12, 8), 9.0, base_z=0.0)
+    ds.place_in_wall(prj, "window_round", b.id, (6.0, 0.0, 4.5), (0.0, -1.0, 0.0),
+                     {"width": 2.5, "height": 2.5, "depth": 0.5})
+    s = prj.building(b.id).solid
+    walls, lid, z = roofs.split_at(s)  # the recess floor faces up, under the wall above it: no roof
+    assert lid is None and walls is s and z == pytest.approx(9.0)
+    nb = prj.set_roof(b.id, RoofSpec("gable"))
+    assert nb.solid is s and nb.roof.eave == pytest.approx(9.0)

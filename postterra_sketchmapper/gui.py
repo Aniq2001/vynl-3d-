@@ -587,6 +587,7 @@ class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, 
             if place is not None:
                 self._place_bar(which, place)  # the edge the user dragged the tool bar / panel icons to last time
         self._init_panel_layout()
+        self.arrange_tools_menu()  # ☰ Tools in SketchUp's order, the Extensions menu filled (ui/extension_tools.py)
         self.apply_ui_theme(self._start_theme, by_calendar=self._calendar_pid is not None)
         # a window left open over the change of month follows the calendar (the festive themes)
         self._calendar_timer = QtCore.QTimer(self, interval=10 * 60 * 1000, timeout=self.follow_calendar)

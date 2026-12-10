@@ -943,6 +943,164 @@ class ExtensionTools:
                                          left["message"]))
         return info
 
+    # ---- the ☰ Tools menu in SketchUp's order, the Extensions menu, the typed commands
+    def _menu_named(self, title):
+        return next((a.menu() for a in self.main_menu.actions()
+                     if a.menu() is not None and a.menu().title().replace("&", "") == title), None)
+
+    def arrange_tools_menu(self):
+        """Tools in SketchUp's order (the items are moved, never made again; what isn't named keeps its order at
+        the end) and the Extensions menu filled. Run at the end of the window's setup; again: no change."""
+        tools = self._menu_named("Tools")
+        if tools is None:
+            return
+        if getattr(self, "flip_along_menu", None) is None:
+            self.flip_along_menu = QtWidgets.QMenu("Flip Along", self)
+            for text, axis in (("Red Direction", "x"), ("Green Direction", "y"), ("Blue Direction", "z")):
+                self.flip_along_menu.addAction(text, lambda a=axis: self.flip_selection(a))
+        old = list(tools.actions())
+
+        def item(text):
+            return next((a for a in old if not a.isSeparator() and a.text().replace("&", "") == text), None)
+
+        ta = self.tool_actions
+        groups = [
+            [item("Select"), ta.get("lasso"), item("Eraser"), item("Paint"), ta.get("tagtool")],
+            [item("Move"), item("Rotate"), item("Scale"), self.flip_along_menu.menuAction()],
+            [item("Push/Pull"), item("Follow Me"), item("Offset")],
+            [self.solid_actions["shell"], self.solid_tools_menu.menuAction()],
+            [item("Measure"), item("Protractor")],
+            [ta.get("dimension"), item("Text"), item("3D Text…")],
+            [item("Section")],
+            [item("Rectangle"), item("Rotated Rectangle"), item("Polygon"), item("Circle"), item("Curve"),
+             item("Line"), item("Cut")],
+            [item("Sandbox")],
+            [item("Place sticker"), item("Move sticker")],
+        ]
+        placed = [a for g in groups for a in g if a is not None]
+        rest = [a for a in old if a not in placed]
+        for a in old:
+            tools.removeAction(a)
+        for g in groups:
+            g = [a for a in g if a is not None]
+            if g and tools.actions():
+                tools.addSeparator()
+            for a in g:
+                tools.addAction(a)
+        first, gap = True, False
+        for a in rest:  # Auto 3D model … List the commands, as they were
+            if a.isSeparator():
+                gap = True
+                continue
+            if first or gap:
+                tools.addSeparator()
+            first = gap = False
+            tools.addAction(a)
+        self._fill_extensions_menu()
+
+    def _fill_extensions_menu(self):
+        if getattr(self, "_ext_menu_groups", None) is None:
+            def new(text, fn, tip):
+                a = QtGui.QAction(text, self, toolTip=tip)
+                a.triggered.connect(lambda _=False: fn())
+                return a
+
+            ta = self.tool_actions
+            self.stretch_act = new("Stretch to area", self.start_stretch,
+                                   "Make the selected building's floor area what you type (120, or 120,x one way)")
+            self.purge_act = new("Purge unused", self.purge_unused, "Take away the components and tags nothing uses")
+            self.no_paint_act = new("Remove all paint", self.remove_all_paint,
+                                    "Take every texture and colour off the buildings and models")
+            unhide = getattr(self, "unhide_all_act", None) or new("Unhide All", self.unhide_all, "Show everything")
+            self._ext_menu_groups = [
+                [self.check_solid_act, self.fix_solid_act],
+                [ta["pipe"], ta["copypath"], ta["curtain"], ta["lattice"], self.round_act, self.stretch_act],
+                [self.purge_act, self.no_paint_act,
+                 new("Show only this material", self.show_only_material,
+                     "Hide everything not painted like the selected thing"),
+                 new("Select same material", lambda: self.select_same("material"),
+                     "Select everything painted like the selected thing"),
+                 new("Select same tag", lambda: self.select_same("tag"),
+                     "Select everything on the selected thing's tag")],
+                [new("Stairs and doors (Designs…)", self.open_designs,
+                     "Ready stairs, doors, windows and more to place"),
+                 new("Mirror", lambda: self.run_command("mirror"), "Flip the selection across a line you pick"),
+                 ta.get("rrect") or new("Rotated Rectangle", lambda: self.run_command("box"),
+                                        "A rectangle at any angle"),
+                 unhide,
+                 new("Units (Model Info)", lambda: self.open_panel("modelinfo"),
+                     "The model's units, name, location and statistics"),
+                 new("North angle (Location on Earth…)", self.ask_location,
+                     "Where the model is on Earth, and which way is north")],
+            ]
+        ext = self.extensions_menu
+        for a in list(ext.actions()):
+            ext.removeAction(a)
+        for i, g in enumerate(self._ext_menu_groups):
+            if i:
+                ext.addSeparator()
+            for a in g:
+                ext.addAction(a)
+
+    def _cmd_lasso(self):
+        self.tool_actions["lasso"].trigger()
+
+    def _cmd_tag(self):
+        self.tool_actions["tagtool"].trigger()
+
+    def _cmd_dimension(self):
+        self.tool_actions["dimension"].trigger()
+
+    def _cmd_pipe(self):
+        self.tool_actions["pipe"].trigger()
+
+    def _cmd_copypath(self):
+        self.tool_actions["copypath"].trigger()
+
+    def _cmd_curtain(self):
+        self.tool_actions["curtain"].trigger()
+
+    def _cmd_lattice(self):
+        self.tool_actions["lattice"].trigger()
+
+    def _cmd_union(self):
+        self.run_solid_op("union")
+
+    def _cmd_subtract(self):
+        self.run_solid_op("subtract")
+
+    def _cmd_intersect(self):
+        self.run_solid_op("intersect")
+
+    def _cmd_trim(self):
+        self.run_solid_op("trim")
+
+    def _cmd_split(self):
+        self.run_solid_op("split")
+
+    def _cmd_shell(self):
+        self.run_solid_op("shell")
+
+    def _cmd_checksolid(self):
+        self.check_solid()
+
+    def _cmd_fixsolid(self):
+        self.fix_solid()
+
+    def _cmd_round(self):
+        if self.start_round():  # the command's end puts the idle prompt back: ask for the radius again after it
+            QtCore.QTimer.singleShot(0, lambda: self._ext_state and self._round_prompt())
+
+    def _cmd_stretch(self):
+        if self.start_stretch():
+            QtCore.QTimer.singleShot(0, lambda: self._ext_state and self.start_stretch())
+
+    def _cmd_purge(self):
+        self.purge_unused()
+
+    def _cmd_nopaint(self):
+        self.remove_all_paint()
+
     # ---- Round Corner
     def start_round(self) -> bool:
         """Extensions > Round Corner on the selected buildings: type the radius; Tab changes round / cut off and

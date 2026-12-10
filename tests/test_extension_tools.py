@@ -473,11 +473,13 @@ def test_extensions_menu_has_our_names(win):
         ["Purge unused", "Remove all paint", "Show only this material", "Select same material", "Select same tag"],
         ["Stairs and doors (Designs…)", "Mirror", "Rotated Rectangle", "Unhide All", "Units (Model Info)",
          "North angle (Location on Earth…)"]]
-    words = " ".join(" ".join(g) + " " + " ".join(a.toolTip() for a in ext.actions()) for g in groups).lower()
-    for name in ("fredo", "artisan", "1001bit", "tig", "fullmer", "curic", "eneroth", "jhs", "s4u", "roundcorner",
-                 "solid inspector", "cleanup", "profile builder", "selection toys", "joint push"):
-        assert name not in words.split() and name not in words.replace(" ", "|").split("|"), name
-        assert f" {name} " not in f" {words} ", name
+    import re
+
+    said = " ".join([*sum(groups, []), *(a.toolTip() for a in ext.actions())]).lower()
+    words = f" {re.sub(r'[^a-z0-9]+', ' ', said)} "
+    for name in ("fredo", "fredo6", "artisan", "1001bit", "tig", "fullmer", "curic", "eneroth", "jhs", "s4u",
+                 "roundcorner", "solid inspector", "cleanup", "profile builder", "selection toys", "joint push pull"):
+        assert f" {name} " not in words, name
 
 
 def test_find_a_tool_finds_the_new_tools(win):
@@ -488,7 +490,7 @@ def test_find_a_tool_finds_the_new_tools(win):
                        ("subtract", win.solid_actions["subtract"]), ("dimension", win.tool_actions["dimension"]),
                        ("lasso", win.tool_actions["lasso"]), ("round corner", win.round_act),
                        ("check solid", win.check_solid_act)):
-        assert toolfinder.rank(entries, query)[0].act is act, query
+        assert toolfinder.rank(entries, query)[0].action is act, query
 
 
 def test_new_commands_resolve(win):

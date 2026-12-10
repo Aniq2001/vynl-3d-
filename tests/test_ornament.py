@@ -9,6 +9,7 @@ from shapely.geometry import box
 
 from postterra_sketchmapper import designs as ds
 from postterra_sketchmapper import ornament as orn
+from postterra_sketchmapper import roofs
 from postterra_sketchmapper.project import Project
 
 
@@ -195,11 +196,14 @@ def test_copies_share_one_component_and_a_new_roof_keeps_them(scene, rose):
     assert len(prj.definitions) == 1 and len(prj.groups) == 2
     orn.place(prj, rose, "wall", 1.5, 0.12, bid=b.id, point=(9.0, 0.0, 5.0), normal=(0, -1, 0))
     assert len(prj.definitions) == 2  # another size, another component
-    before = prj.building(b.id).solid.volume()
+    walls = prj.building(b.id).solid
+    before = walls.volume()
     nb = ds.apply_roof(prj, "roof_hip", b.id)
-    whole = ds.roof_solid(nb.polygon, "roof_hip", {"pitch": 25}, 0.0, 9.0)
     assert len(ds.openings_on(prj, b.id)) == 3
-    assert abs((whole.volume() - nb.solid.volume()) - (12 * 8 * 9 - before)) < 1e-3
+    # the roof is a piece of its own on the walls (roofs.py): the walls keep the three recesses as they were
+    assert nb.solid is walls and nb.roof is not None and nb.roof.spec.kind == "hip"
+    whole = roofs.whole(nb)
+    assert abs((12 * 8 * 9 + nb.roof.solid.volume() - whole.volume()) - (12 * 8 * 9 - before)) < 1e-3
 
 
 def test_it_slides_along_the_wall_to_fit_or_says_why_not(scene, rose):

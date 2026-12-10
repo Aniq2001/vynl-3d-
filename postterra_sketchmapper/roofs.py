@@ -585,6 +585,9 @@ def split_at(solid: Solid) -> tuple:
     V = solid.vertices
     # truly sloping: not level, and not upright (a Cut hole in a flat top has upright sides in the roof's colour)
     sloping = [f for f in range(len(solid.faces)) if roof[f] and 0.05 < normals[f][2] < 0.999]
+    if sloping:  # and open to the sky: the floor of a round window or a traced ornament is under its wall
+        down = solid._overhangs(normals, float(solid.vertices[:, 2].min()))
+        sloping = [f for f in sloping if not solid._under_cover(f, down)]
     if not sloping:
         return solid, None, float(V[:, 2].max())
     feet = {f: float(V[solid.faces[f][0], 2].min()) for f in sloping}

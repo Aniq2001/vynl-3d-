@@ -437,7 +437,7 @@ def test_command_line_publishes_into_a_folder(env, monkeypatch, capsys):
     assert ed25519.public_key(seed).hex() in pub and seed.hex() not in pub
     folder = env.tmp / "served"
     assert pu.main([str(env.repo), "--folder", str(folder)]) == 0
-    assert capsys.readouterr().out.startswith("published ")
+    assert capsys.readouterr().out.splitlines()[-1].startswith("published ")  # after build_package's own lines
     data, sig = (folder / "manifest.json").read_bytes(), (folder / "manifest.json.sig").read_bytes()
     assert liveupdate.parse_manifest(data, sig, public=ed25519.public_key(seed)).commit == git(env.repo, "rev-parse",
                                                                                               "HEAD")

@@ -1019,7 +1019,11 @@ class Project(GroupOps):
             raise ValueError(f"There is no building #{bid}.")
         if bid in self.locked_items()[0]:
             raise ValueError(f"Building #{bid} is on a locked layer.")
-        nb = _with_solid(b0, fn(_solid_of(b0)))
+        s0 = _solid_of(b0)
+        out = fn(s0)
+        if s0.marks and out.marks is None:  # softened / hardened lines that are still there stay so
+            out = out.with_marks(out.carried_marks(s0.marks))
+        nb = _with_solid(b0, out)
         if checkpoint:
             self.checkpoint()
         self.buildings = [nb if b.id == bid else b for b in self.buildings]
@@ -1158,6 +1162,11 @@ class Project(GroupOps):
         return self._put_roof(b0, replace(b1, roof=piece), checkpoint)
 
     # ------------------------------------------------------------------ which piece a face is in (roofs.py)
+    def mark_edge(self, bid: int, a, b, kind, checkpoint: bool = True):
+        """Soften (kind "soft": the line is not drawn), harden ("hard": drawn even on a soft fold) or reset (None)
+        the edge from *a* to *b* of the building's walls (the Eraser with Ctrl / Alt). A block becomes faces."""
+        return self._face_edit(bid, lambda s: s.marked(a, b, kind), checkpoint)
+
     def view_solid(self, bid: int, base=None) -> Solid:
         """Building *bid* as one solid, its walls and its roof piece (roofs.whole): where the face tools find faces
         and edges, and what they draw while the mouse moves."""

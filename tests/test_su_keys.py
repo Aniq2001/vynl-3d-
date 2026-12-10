@@ -476,3 +476,96 @@ def test_alt_drag_in_orbit_has_no_gravity(win):
     assert abs(right()[2]) < 1e-6
     _nav_drag(win, [(300, 200), (420, 200)], alt=True)
     assert abs(right()[2]) > 1e-3
+
+
+# ---------------------------------------------------------------------------------------------- Eraser: soften
+def _corner(s):
+    """The ends of the upright edge at (0, 0) of a prism."""
+    return np.array([0.0, 0.0, 0.0]), np.array([0.0, 0.0, 3.0])
+
+
+def _line_count(s, soft=20.0):
+    from postterra_sketchmapper.ui.facetools import solid_edge_lines
+
+    return sum(len(line) - 1 for line in solid_edge_lines(s, soft))
+
+
+def test_a_softened_line_is_not_drawn_and_a_hardened_one_is():
+    from postterra_sketchmapper.solid import Solid
+
+    s = Solid.from_prism(box(0, 0, 4, 4), 0.0, 3.0)
+    n = _line_count(s)
+    soft = s.marked(*_corner(s), "soft")
+    assert _line_count(soft) == n - 1
+    assert _line_count(soft.marked(*_corner(s), None)) == n
+    round_ = Solid.from_prism(box(0, 0, 4, 4).buffer(2.0, quad_segs=8), 0.0, 3.0)  # soft folds round the corners
+    m = _line_count(round_)
+    i, j = next((i, j) for i, j in round_.edges() if abs(round_.vertices[i, 2] - round_.vertices[j, 2]) > 1
+                and round_.vertices[i, 0] > 4.05 and round_.vertices[i, 1] > 4.05)  # inside a corner's arc
+    assert _line_count(round_.marked(round_.vertices[i], round_.vertices[j], "hard")) == m + 1
+
+
+def test_a_mark_is_only_for_an_edge():
+    from postterra_sketchmapper.solid import FaceError, Solid
+
+    s = Solid.from_prism(box(0, 0, 4, 4), 0.0, 3.0)
+    with pytest.raises(FaceError):
+        s.marked((0, 0, 0), (4, 4, 3), "soft")
+
+
+def test_marks_move_turn_save_and_stay_through_edits():
+    from postterra_sketchmapper.solid import Solid, mark_key
+
+    s = Solid.from_prism(box(0, 0, 4, 4), 0.0, 3.0).marked(*_corner(None), "soft")
+    a = np.eye(4)
+    a[:3, 3] = (10.0, 5.0, 0.0)
+    moved = s.transformed(a)
+    assert moved.marks == {mark_key((10, 5, 0), (10, 5, 3)): "soft"}
+    assert Solid.from_dict(moved.to_dict()).marks == moved.marks
+    assert s.scaled_z(0.0, 2.0).marks == {mark_key((0, 0, 0), (0, 0, 6)): "soft"}
+
+
+def test_softening_on_a_block_is_one_undo_step_and_survives_a_push():
+    from postterra_sketchmapper.project import Project
+    from postterra_sketchmapper.solid import mark_key
+
+    prj = Project()
+    b = prj.add_building(box(0, 0, 4, 4), 3.0, base_z=0.0)
+    undo = len(prj._undo)
+    prj.mark_edge(b.id, (0, 0, 0), (0, 0, 3), "soft")
+    assert len(prj._undo) == undo + 1
+    key = mark_key((0, 0, 0), (0, 0, 3))
+    assert prj.building(b.id).solid.marks == {key: "soft"}
+    prj.push_pull_face(b.id, (4, 2, 1.5), (1, 0, 0), 1.0)  # the east wall out: the west corner line is still there
+    assert prj.building(b.id).solid.marks == {key: "soft"}
+    prj.mark_edge(b.id, (0, 0, 0), (0, 0, 3), None)  # back to normal: none, and it stays none
+    assert not prj.building(b.id).solid.marks
+    prj.push_pull_face(b.id, (5, 2, 1.5), (1, 0, 0), 1.0)
+    assert not prj.building(b.id).solid.marks
+    prj.undo()
+    prj.undo()
+    assert prj.building(b.id).solid.marks == {key: "soft"}
+
+
+def test_eraser_ctrl_softens_and_alt_shows_again(win, monkeypatch):
+    from postterra_sketchmapper.project import _solid_of
+    from postterra_sketchmapper.solid import mark_key
+
+    b = win.project.add_building(box(0, 0, 4, 4), 3.0, base_z=0.0)
+    win._after_model_change()
+    monkeypatch.setattr(win, "_model_hit", lambda x, y: {"bid": b.id, "mid": None, "roof": False,
+                                                         "pos": np.zeros(3), "normal": np.array([0.0, -1.0, 0.0])})
+    monkeypatch.setattr(win, "_su_edge_near", lambda x, y, bid: (np.array([0.0, 0, 0]), np.array([0.0, 0, 3])))
+    monkeypatch.setattr(win, "_sticker_at", lambda x, y: None)
+    monkeypatch.setattr(win, "_in_plan", lambda x, y: False)
+    key = mark_key((0, 0, 0), (0, 0, 3))
+    win.set_mode("eraser")
+    monkeypatch.setattr(win, "_su_alt_held", lambda: False)
+    assert win.click_at(100, 100, ctrl=True)
+    assert _solid_of(win.project.building(b.id)).marks == {key: "soft"}
+    assert win.project.building(b.id) is not None  # softened, not erased
+    monkeypatch.setattr(win, "_su_alt_held", lambda: True)
+    assert win.click_at(100, 100)
+    assert _solid_of(win.project.building(b.id)).marks == {key: "hard"}
+    assert win.click_at(100, 100)
+    assert not _solid_of(win.project.building(b.id)).marks

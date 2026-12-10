@@ -32,7 +32,7 @@ import shapely
 from shapely.geometry import LineString, Point
 
 from ..modeling import line_ray_param
-from ..solid import Solid, face_axes
+from ..solid import Solid, face_axes, mark_key
 
 EDGE_PICK_PX = 8  # how near (screen pixels) the mouse must be to grab an edge with Move
 POINT_PICK_PX = 7  # ... and to grab a point (it wins over the edges through it)
@@ -99,7 +99,13 @@ def solid_edge_lines(s: Solid, soft_deg: float = 20.0, lift: float = 0.02) -> li
     normals = np.array([s.normal(f) for f in range(len(s.faces))])
     cos_soft, cos_flat = math.cos(math.radians(float(soft_deg))), math.cos(math.radians(0.5))
     keep = []
+    marks = s.marks or {}  # the Eraser's Ctrl (soft: not drawn) and Alt (hard: drawn) on single lines
     for (a, b), fs in s._edge_faces().items():
+        mark = marks.get(mark_key(s.vertices[a], s.vertices[b])) if marks else None
+        if mark is not None:
+            if mark == "hard":
+                keep.append((a, b))
+            continue
         if len(fs) == 2 and fs[0] != fs[1]:
             c = float(normals[fs[0]] @ normals[fs[1]])
             if cos_soft < c < cos_flat:

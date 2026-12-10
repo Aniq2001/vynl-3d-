@@ -69,6 +69,31 @@ def slider_pos(width: float) -> int:
     return int(round(SLIDER_STEPS * math.log(width / SLIDER_MIN) / math.log(SLIDER_MAX / SLIDER_MIN)))
 
 
+class ElidedLabel(QtWidgets.QLabel):
+    """One line of text cut short with "…" when it doesn't fit (the whole text in its tooltip): a long name, such as a
+    copied file's, never widens the panel."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._full = ""
+        self.setSizePolicy(QtWidgets.QSizePolicy.Ignored, QtWidgets.QSizePolicy.Preferred)
+
+    def set_full_text(self, text: str) -> None:
+        self._full = text
+        self.setToolTip(text)
+        self._elide()
+
+    def full_text(self) -> str:
+        return self._full
+
+    def resizeEvent(self, e) -> None:
+        super().resizeEvent(e)
+        self._elide()
+
+    def _elide(self) -> None:
+        self.setText(self.fontMetrics().elidedText(self._full, Qt.ElideMiddle, max(self.width(), 24)))
+
+
 class PasteBox(QtWidgets.QFrame):
     """A dashed box under Upload image / Add text: a picture copied anywhere (a browser's Copy image, a screenshot,
     a picture file copied in File Explorer) is pasted here with Ctrl+V, right-click > Paste or the Paste button. When
@@ -122,9 +147,8 @@ class PasteBox(QtWidgets.QFrame):
         g.setVerticalSpacing(4)
         self.preview = QtWidgets.QLabel()
         self.preview.setFixedSize(PREVIEW, PREVIEW)
-        self.pic_name = QtWidgets.QLabel()
+        self.pic_name = ElidedLabel()
         self.pic_name.setObjectName("PasteTitle")
-        self.pic_name.setWordWrap(True)
         self.size_text = QtWidgets.QLabel()
         self.size_text.setProperty("muted", True)
         self.size_text.setToolTip("How big it will be on the wall (width × height)")
@@ -162,7 +186,7 @@ class PasteBox(QtWidgets.QFrame):
     def show_preview(self, image, name: str) -> None:
         """Show the picture just pasted (as its library tile looks) and its name."""
         self.preview.setPixmap(tile_pixmap(image, PREVIEW))
-        self.pic_name.setText(name)
+        self.pic_name.set_full_text(name)
         self.preview_part.show()
 
     def close_preview(self) -> None:
@@ -175,7 +199,8 @@ class PasteBox(QtWidgets.QFrame):
         """Show the size the sticker will have (metres) without asking for a new one."""
         self._quiet = True
         try:
-            self.size_box.setValue(width)
+            if abs(self.size_box.value() - width) > 1e-9:  # (setting the same value rewrites the text being typed)
+                self.size_box.setValue(width)
             self.size_slider.setValue(slider_pos(width))
         finally:
             self._quiet = False

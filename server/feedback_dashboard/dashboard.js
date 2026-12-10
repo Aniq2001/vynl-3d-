@@ -64,15 +64,28 @@ var PT = (function () {
     return EMAIL.test(contact) ? "mailto:" + contact + "?subject=Your%20SketchMapper%20feedback" : "";
   }
 
+  /** What the page says about a video not (yet) here: "arriving 3 of 7" → "Video arriving (3 of 7 pieces)". */
+  function videoText(state) {
+    var m = /^arriving (\d+) of (\d+)$/.exec(String(state || ""));
+    if (m) return "Video arriving (" + m[1] + " of " + m[2] + " pieces)";
+    return state === "missing" ? "The video did not arrive" : "";
+  }
+
+  /** A Google Drive file's page address, else "" (nothing else ever becomes a link). */
+  function driveLink(url) {
+    url = String(url || "");
+    return /^https:\/\/drive\.google\.com\/file\/d\/[A-Za-z0-9_-]+\/view$/.test(url) ? url : "";
+  }
+
   return { stars: stars, firstLine: firstLine, when: when, whenLong: whenLong, version: version, matches: matches,
-    mailto: mailto };
+    mailto: mailto, videoText: videoText, driveLink: driveLink };
 })();
 
 function boot() {
   var PLURAL = { Problem: "Problems", Idea: "Ideas", Praise: "Praise", Criticism: "Criticism" };
   var state = { data: null, reports: [], filter: { kind: "", status: "", q: "" }, openId: "", loading: false };
-  var pictures = {}; // report id -> its picture's data: address, fetched once
-  var fetching = {}; // report id -> true while its picture is on the way
+  var pictures = {}; // "<report id>/<n>" -> that picture's data: address, fetched once
+  var fetching = {}; // "<report id>/<n>" -> true while that picture is on the way
   var $ = function (id) {
     return document.getElementById(id);
   };
@@ -258,7 +271,10 @@ function boot() {
       el("span", { class: "muted", text: PT.when(r.received) }),
       el("span", { class: "muted c-ver", text: ver ? "v" + ver : "—" }),
       el("span", { class: "text", text: PT.firstLine(r.message) }),
-      r.picture ? el("span", { title: "Has a picture", text: "📷" }) : el("span"),
+      el("span", { class: "media" }, [
+        r.picture ? el("span", { title: (r.pictures || 1) > 1 ? r.pictures + " pictures" : "Has a picture",
+          text: "📷" + ((r.pictures || 1) > 1 ? r.pictures : "") }) : null,
+        r.video ? el("span", { title: "Has a video", text: "🎬" }) : null]),
     ]);
   }
 
@@ -290,34 +306,45 @@ function boot() {
         el("span", { class: "stars", text: PT.stars(r.rating) }), " · " + PT.whenLong(r.received)]),
       el("p", { class: "message", text: r.message }),
     ];
-    if (r.picture) {
-      var shot = function (src) {
-        return el("button", { type: "button", class: "shot", title: "Click for full size", onclick: function () {
-          showPicture(src);
-        } }, [el("img", { src: src, alt: "Picture of the user's SketchMapper window" })]);
-      };
-      if (pictures[r.id]) {
-        parts.push(shot(pictures[r.id]));
-      } else {
-        parts.push(el("div", { class: "muted small", "data-picture": r.id, text: "Loading the picture…" }));
-        if (!fetching[r.id]) {
-          fetching[r.id] = true;
-          var arrived = function (src) {
-            fetching[r.id] = false;
-            var holder = $("detail").querySelector("[data-picture]"); // the detail may have been drawn again
-            var mine = holder && holder.getAttribute("data-picture") === r.id;
-            if (!/^data:image\/jpeg;base64,/.test(src || "")) {
-              if (mine) holder.textContent = "The picture could not be loaded.";
-              return;
-            }
-            pictures[r.id] = src;
-            if (mine) holder.replaceWith(shot(src));
-          };
-          call("ptPicture", [r.id], arrived, function () {
-            arrived("");
-          });
+    var count = r.picture ? Math.max(1, Number(r.pictures) || 1) : 0;
+    var shot = function (src, n) {
+      return el("button", { type: "button", class: "shot", title: "Click for full size", onclick: function () {
+        showPicture(src);
+      } }, [el("img", { src: src, alt: "Picture " + (n + 1) + " sent with the report" })]);
+    };
+    var shots = el("div", { class: count > 1 ? "shots" : "" }); // several: a row of thumbnails
+    if (count) parts.push(shots);
+    for (var n = 0; n < count; n++) {
+      (function (key, n) {
+        if (pictures[key]) {
+          shots.appendChild(shot(pictures[key], n));
+          return;
         }
-      }
+        shots.appendChild(el("div", { class: "muted small", "data-picture": key, text: "Loading the picture…" }));
+        if (fetching[key]) return;
+        fetching[key] = true;
+        var arrived = function (src) {
+          fetching[key] = false;
+          // the detail may have been drawn again since: find this picture's holder now
+          var holder = $("detail").querySelector('[data-picture="' + key + '"]');
+          if (!/^data:image\/jpeg;base64,/.test(src || "")) {
+            if (holder) holder.textContent = "The picture could not be loaded.";
+            return;
+          }
+          pictures[key] = src;
+          if (holder) holder.replaceWith(shot(src, n));
+        };
+        call("ptPicture", [r.id, n], arrived, function () {
+          arrived("");
+        });
+      })(r.id + "/" + n, n);
+    }
+    var videoLink = PT.driveLink(r.videoUrl);
+    if (r.video === "ready" && videoLink) {
+      parts.push(el("p", { class: "video" }, [el("a", { class: "btn", href: videoLink, target: "_blank",
+        rel: "noopener", text: "Open the video in Google Drive" })]));
+    } else if (PT.videoText(r.video)) {
+      parts.push(el("p", { class: "muted small", text: PT.videoText(r.video) }));
     }
     parts.push(r.details ? el("pre", { class: "facts", text: r.details })
       : el("p", { class: "muted small", text: "No details added." }));

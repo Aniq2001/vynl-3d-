@@ -1311,7 +1311,7 @@ class Project(GroupOps):
         return f
 
     def push_pull_face(self, bid: int, point, normal, distance: float, checkpoint: bool = True, base=None,
-                       soft: float | None = None):
+                       soft: float | None = None, copy: bool = False):
         """Push/Pull the face under *point*: out along its normal (in, if *distance* is negative). With *soft* (the
         Soften angle) the other facets of the curved or many-sided wall (or band) it is part of move with it, as one
         surface with mitred corners (Solid.wall_run).
@@ -1321,8 +1321,8 @@ class Project(GroupOps):
         b0 = self._roof_target(bid, base)
         f = self._roof_face(b0, point, normal)
         if f is None:
-            return self._face_edit(bid, lambda s: self.pushed_face(s, point, normal, distance, soft), checkpoint,
-                                   base)
+            return self._face_edit(bid, lambda s: self.pushed_face(s, point, normal, distance, soft, copy),
+                                   checkpoint, base)
         if not self._flush(b0.roof, f):
             return self.roof_face_edit(bid, lambda s: self.pushed_face(s, point, normal, distance, soft), checkpoint,
                                        base)
@@ -1333,12 +1333,14 @@ class Project(GroupOps):
             return self._face_edit(bid, lambda s: self.pushed_face(s, q, n, distance, soft), checkpoint, base)
         return self._push_both(b0, q, point, n, distance, soft, checkpoint)
 
-    def pushed_face(self, s: Solid, point, normal, distance: float, soft: float | None = None) -> Solid:
+    def pushed_face(self, s: Solid, point, normal, distance: float, soft: float | None = None,
+                    copy: bool = False) -> Solid:
         """Solid *s* with the face under *point* pushed or pulled, as push_pull_face does, without changing the
         project (the Push/Pull drag draws it while the mouse moves; ui/facetools.py). A Cut's end face takes its cut
-        zone along, so the cut's sides keep the wall's look (wallcut.follow_push)."""
+        zone along, so the cut's sides keep the wall's look (wallcut.follow_push). With *copy* (SketchUp's Ctrl)
+        a pull leaves the face where it was: new side faces, the faces round it unstretched."""
         f = self._face(s, point, normal)
-        out = s.push_pull(s.wall_run(f, soft) if soft else f, distance)
+        out = s.push_pull(s.wall_run(f, soft) if soft else f, distance, new_sides=bool(copy) and distance > 0)
         if s.zones:
             from . import wallcut
 

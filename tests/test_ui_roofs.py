@@ -568,3 +568,34 @@ def test_a_point_well_off_square_is_kept_where_it_is(tool):
     tool._roof_click(200, 300)
     tool._roof_click(700, 500)  # 22° off square: a crooked ridge on purpose
     assert tool._roof_draw["pts"][1] == pytest.approx((7.0, 5.0))
+
+
+# =========================================================================== final review 6: closed groups
+def test_roof_tool_refuses_a_building_shut_inside_a_closed_group(qapp):
+    from postterra_sketchmapper.ui.components import ComponentTools
+
+    class GroupHost(ComponentTools, ToolHost):
+        edit_path = []  # no group opened
+
+    prj = Project()
+    prj.add_building(box(0, 0, 10, 6), 6.0, base_z=0.0)
+    prj.make_group([1], [], "Terrace")
+    w = GroupHost(prj)
+    try:
+        w.set_mode("roof")
+        _on_top(w)
+        steps = len(prj._undo)
+        for kind in ("gable", "drawn"):
+            w.choose_roof_kind(kind)
+            w._roof_click(10, 10)
+            assert prj.building(1).roof is None and len(prj._undo) == steps and w._roof_draw is None, kind
+            assert "double-click it to edit inside it" in w.hints[-1]
+        prj.set_roof(1, RoofSpec("hip"), checkpoint=False)  # (put on inside the group, earlier)
+        w.edit_roof_with_tool(1)  # the right-click menu's "Roof tool…"
+        assert w.roof_editing is None and "double-click it to edit inside it" in w.hints[-1]
+        w.edit_path = [prj.groups[0].id]  # opened: its buildings can be edited
+        w.choose_roof_kind("gable")
+        w._roof_click(10, 10)
+        assert prj.building(1).roof.spec.kind == "gable"
+    finally:
+        shiboken6.delete(w)

@@ -333,6 +333,9 @@ class RoofTools(LiveBuilding):
         b = self.project.building(int(bid))
         if b is None:
             return False
+        editable = getattr(self, "_editable", None)  # shut inside a closed group: refused, with a hint (as Push/Pull)
+        if editable is not None and not editable(b.id):
+            return True
         if self.roof_kind == "drawn":
             draw = getattr(self, "_roof_draw_click", None)
             return bool(draw(x, y, hit)) if draw is not None else False
@@ -427,7 +430,8 @@ class RoofTools(LiveBuilding):
         """The right-click menu's "Roof tool…": the Roof tool, editing building *bid*'s roof."""
         self.set_mode("roof")
         b = self.project.building(int(bid))
-        if b is not None and b.roof is not None:
+        editable = getattr(self, "_editable", None)
+        if b is not None and b.roof is not None and (editable is None or editable(b.id)):
             self.roof_editing = b.id
             if b.roof.spec.kind in ROOF_CHIPS and b.roof.spec.kind != self.roof_kind:
                 self.roof_kind = b.roof.spec.kind  # its own type lit, without changing it

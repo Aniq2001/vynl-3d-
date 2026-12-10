@@ -647,7 +647,7 @@ class FaceTools:
 
             bid = d["ids"][0]
             s0 = prj.view_solid(bid, base=d["base"])  # its walls and its roof piece, as before the drag
-            s = prj.pushed_face(s0, d["pos"], d["normal"], t, d.get("soft"))
+            s = prj.pushed_face(s0, d["pos"], d["normal"], t, d.get("soft"), copy=d.get("pushcopy", False))
             if s.zones is None and s0.zones:  # the Cut tool's shapes keep their look (wallcut.py)
                 s = s.with_zones(s0.zones)
             d["t"] = t
@@ -671,7 +671,7 @@ class FaceTools:
                                             soft=d.get("soft"))
                 return
             self.project.push_pull_face(d["ids"][0], d["pos"], d["normal"], t, checkpoint=False, base=d["base"],
-                                        soft=d.get("soft"))
+                                        soft=d.get("soft"), copy=d.get("pushcopy", False))
         except ValueError as e:
             d["t"] = 0.0
             self.statusBar().showMessage(str(e))
@@ -686,7 +686,7 @@ class FaceTools:
         if d["kind"] == "face":
             value *= d.get("sign", 1.0)  # as SketchUp: along the drag (a face dragged in goes in), minus turns it
             self.project.push_pull_face(d["ids"][0], d["pos"], d["normal"], value, checkpoint=False, base=d["base"],
-                                        soft=d.get("soft"))
+                                        soft=d.get("soft"), copy=d.get("pushcopy", False))
             d["t"] = value
             return self._face_moved(d, value, "exactly ")
         self.project.move_edge(d["ids"][0], d["a"], d["b"], (0.0, 0.0, value), checkpoint=False, base=d["base"])

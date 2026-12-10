@@ -934,9 +934,10 @@ class Solid:
         zones = None if self.zones is None else [z.transformed(a) for z in self.zones]
         return Solid(v, faces, zones)
 
-    def push_pull(self, f, distance: float) -> "Solid":
+    def push_pull(self, f, distance: float, new_sides: bool = False) -> "Solid":
         """Move face *f* out along its normal (in, if negative). Neighbouring faces at right angles stretch with
-        it; along other edges new side faces are made (a step, a bump-out or a recess).
+        it; along other edges new side faces are made (a step, a bump-out or a recess). With *new_sides* (SketchUp's
+        Ctrl) every edge gets a new side face: the faces round it stay as they were, with a line where it was.
 
         *f* may also be a list of faces that move together, each *distance* along its own normal: where two of
         them meet, the corner goes to where both moved planes cross (a mitre), so a band round a many-sided wall
@@ -963,7 +964,7 @@ class Solid:
                     g = owner.get((b, a))
                     if g is not None and g != k and g in chosen:
                         continue  # between two faces that move together
-                    if g is not None and g != k and abs(float(np.dot(normals[g], n))) < PERPENDICULAR:
+                    if g is not None and g != k and not new_sides and abs(float(np.dot(normals[g], n))) < PERPENDICULAR:
                         stretch[(a, b)] = g
                     else:
                         side.append((a, b))

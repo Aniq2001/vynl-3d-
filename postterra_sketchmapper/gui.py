@@ -4984,10 +4984,12 @@ class MainWindow(SuKeys, ComponentTools, CompactTools, NavigationTools, SketchUp
                 return False
             self._select_building(bid)
         elif self.click_mode == "pushpull":
-            if b.solid is not None or b.roof is not None:  # shaped, or a roof piece: the face itself
+            copy = self._pushpull_copy()  # SketchUp's Ctrl: a new part, a line where the face was (su_keys.py)
+            if b.solid is not None or b.roof is not None or copy:  # shaped, or a roof piece: the face itself
                 drag = self._begin_face_drag(hit, b)
                 if drag is None:
                     return False
+                drag["pushcopy"] = copy
             elif n[2] > 0.7:
                 drag = {"kind": "roof", "ids": [bid], "pos": pos, "dir": np.array([0.0, 0.0, 1.0]), "h0": b.height}
             elif abs(n[2]) < 0.3:

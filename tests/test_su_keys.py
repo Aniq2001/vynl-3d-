@@ -243,3 +243,62 @@ def test_a_plain_click_still_selects_just_that(win, monkeypatch):
     win.click_at(100, 100, shift=False)
     win.click_at(500, 100, shift=False)
     assert _selected(win) == {b}
+
+
+# ---------------------------------------------------------------------------------------------- Push/Pull with Ctrl
+def _top(s):
+    return int(np.argmax([s.normal(f)[2] for f in range(len(s.faces))]))
+
+
+def test_ctrl_pull_makes_new_sides_and_leaves_the_walls():
+    from postterra_sketchmapper.solid import Solid
+
+    s = Solid.from_prism(box(0, 0, 4, 4), 0.0, 3.0)
+    plain = s.push_pull(_top(s), 2.0)
+    copy = s.push_pull(_top(s), 2.0, new_sides=True)
+    for out in (plain, copy):
+        assert out.is_closed() and out.volume() == pytest.approx(4 * 4 * 5)
+    assert len(plain.faces) == 6  # the walls stretched up to 5 m
+    assert len(copy.faces) == 10  # the old walls (to 3 m) and four new sides above them: a line round at 3 m
+    walls = [f for f in range(len(copy.faces)) if abs(copy.normal(f)[2]) < 0.1]
+    tops = sorted(round(float(copy.vertices[[i for loop in copy.faces[f] for i in loop], 2].max()), 6) for f in walls)
+    assert tops == [3.0] * 4 + [5.0] * 4
+
+
+def test_ctrl_push_in_is_a_plain_push():
+    from postterra_sketchmapper.project import Project
+
+    prj = Project()
+    b = prj.add_building(box(0, 0, 4, 4), 3.0, base_z=0.0)
+    prj.push_pull_face(b.id, (2, 2, 3), (0, 0, 1), -1.0, copy=True)
+    s = prj.building(b.id).solid
+    assert s is not None and s.volume() == pytest.approx(4 * 4 * 2) and len(s.faces) == 6
+
+
+def test_ctrl_pull_on_a_block_is_one_undo_step():
+    from postterra_sketchmapper.project import Project
+
+    prj = Project()
+    b = prj.add_building(box(0, 0, 4, 4), 3.0, base_z=0.0)
+    undo = len(prj._undo)
+    prj.push_pull_face(b.id, (2, 2, 3), (0, 0, 1), 2.0, copy=True)
+    s = prj.building(b.id).solid
+    assert s.is_closed() and s.volume() == pytest.approx(80.0) and len(s.faces) == 10
+    assert len(prj._undo) == undo + 1
+    prj.undo()
+    assert prj.building(b.id).solid is None and prj.building(b.id).roof_z == pytest.approx(3.0)
+
+
+def test_ctrl_in_push_pull_means_copy(win, monkeypatch):
+    win.set_mode("pushpull")
+    iren = win.plotter.iren.interactor
+    monkeypatch.setattr(iren, "GetControlKey", lambda: 1)
+    assert win._pushpull_copy()
+    monkeypatch.setattr(iren, "GetControlKey", lambda: 0)
+    assert not win._pushpull_copy()
+    win._ctrl_tapped()  # a tap of Ctrl: copying on until tapped again
+    assert win._pushpull_copy()
+    win._ctrl_tapped()
+    assert not win._pushpull_copy()
+    win.set_mode("movebld")
+    assert not win._pushpull_copy()

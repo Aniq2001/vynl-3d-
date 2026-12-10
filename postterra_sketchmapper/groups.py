@@ -751,6 +751,7 @@ class GroupOps:
             self.building_textures.pop(bid, None)
         self.groups = [x for x in self.groups if x.id not in inner]
         g.buildings, g.models = [], []
+        self._prune_links()  # the content comes back with new ids
 
     def _pack(self, gid) -> dict:
         """The content of group *gid* in its own axes. Copies of other components inside it are kept as a
@@ -876,7 +877,9 @@ class GroupOps:
             self.groups = keep
 
     def _forget_grouped_buildings(self):
-        """The buildings were replaced (new outlines): the old groups' buildings are gone."""
+        """The buildings were replaced (new outlines): the old groups' buildings are gone, and so are the links of
+        models and dimensions to them."""
+        self._prune_links(buildings_replaced=True)
         for g in self.groups:
             g.buildings = []
         self._tidy_groups()

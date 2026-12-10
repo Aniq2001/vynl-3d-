@@ -654,6 +654,20 @@ class Project(GroupOps):
         bids = set(bids)
         return set(mids) | {m for m, b in self.attached.items() if b in bids and self.model(m) is not None}
 
+    def _prune_links(self, buildings_replaced: bool = False):
+        """Links (attached models, owned dimensions) to things no longer in the design go: ids come back for new
+        things, which must not take them over. *buildings_replaced*: every building is new (outlines found again),
+        so no link to a building holds; the models and dimensions stay, on their own."""
+        bset = set() if buildings_replaced else {b.id for b in self.buildings}
+        mset = {m.id for m in self.models}
+        self.attached = {m: b for m, b in self.attached.items() if m in mset and b in bset}
+
+        def holds(o):
+            return not o or (o[0] == "b" and o[1] in bset) or (o[0] == "m" and o[1] in mset)
+
+        if not all(holds(d.get("owner")) for d in self.dimensions):
+            self.dimensions = [d if holds(d.get("owner")) else dict(d, owner=None) for d in self.dimensions]
+
     def _owned_dimensions(self, bids, mids) -> list:
         """Indexes of the dimensions owned by these buildings or models."""
         bids, mids = set(bids), set(mids)
@@ -761,19 +775,9 @@ class Project(GroupOps):
         return res.report
 
     def remove_buildings(self, ids):
-        """Delete buildings (and their stickers); buildings on locked layers are left alone."""
-        asked = {int(i) for i in ids}
-        ids = asked - self.locked_items()[0]
-        if asked and not ids:
-            return
-        self.checkpoint()
-        self.buildings = [b for b in self.buildings if b.id not in ids]
-        self.stickers = [st for st in self.stickers if st.building_id not in ids]
-        for bid in ids:
-            self.building_textures.pop(bid, None)
-        self._tidy_groups()
-        if self.building_mesh is not None:
-            self._rebuild()
+        """Delete buildings with their stickers, their dimensions and the models made on them (remove_items: a new
+        building that takes a deleted one's id must not get its links); buildings on locked layers are left alone."""
+        self.remove_items(ids, [])
 
     def building(self, bid: int) -> Building | None:
         return next((b for b in self.buildings if b.id == bid), None)
@@ -1933,6 +1937,9 @@ class Project(GroupOps):
         self.checkpoint()
         self.models = [m for m in self.models if m.id not in ids]
         self.stickers = [st for st in self.stickers if st.model_id not in ids]
+        owned = set(self._owned_dimensions((), ids))  # its dimensions go too, and its link to a building
+        self.dimensions = [d for i, d in enumerate(self.dimensions) if i not in owned]
+        self.attached = {m: b for m, b in self.attached.items() if m not in ids}
         self._tidy_groups()
         if any(self.definition(g.definition) is not None and self.definition(g.definition).cut_opening
                for g in self.groups) and self.building_mesh is not None:

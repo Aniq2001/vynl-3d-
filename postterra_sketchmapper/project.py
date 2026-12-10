@@ -348,6 +348,13 @@ def _xy_matrix(m2x3) -> np.ndarray:
     return a
 
 
+def _labels_of(prj, bids, mids) -> dict:
+    """The text labels on these buildings or models, for a pose (turning.py)."""
+    from . import turning
+
+    return turning.owned_labels(prj, bids, mids)
+
+
 def _transform_sticker_frame(a: np.ndarray, center, normal) -> tuple:
     c = a[:3, :3] @ np.asarray(center, float) + a[:3, 3]
     n = a[:3, :3] @ np.asarray(normal, float)
@@ -441,6 +448,7 @@ class Project(GroupOps):
             "groups": [g.copy() for g in self.groups],
             "definitions": [replace(d) for d in self.definitions],
             "compact": self.compact,
+            "scan_turn": getattr(self.data, "turned", None),  # Turn the scan (turning.py): the matrix, not the points
             "rev": self._rev,
         }
 
@@ -460,7 +468,14 @@ class Project(GroupOps):
         self.groups = [g.copy() for g in s.get("groups", [])]
         self.definitions = [replace(d) for d in s.get("definitions", [])]
         self.compact = s.get("compact")
+        self._put_scan_turn(s.get("scan_turn"))
         self._rev = s.get("rev", self._rev)
+
+    def _put_scan_turn(self, matrix):
+        """Undo / redo of Turn the scan: the points turned to where *matrix* has them (turning.py)."""
+        from . import turning
+
+        turning.put_scan_turn(self, matrix)
 
     def checkpoint(self):
         """Remember the current state so the next change can be undone."""
@@ -601,12 +616,19 @@ class Project(GroupOps):
 
     # ------------------------------------------------------------------ text labels and scenes
     def add_annotation(self, text: str, point) -> int:
-        """A text label at a point (one undo step). Returns its index."""
+        """A text label at a point (one undo step). Returns its index. A label put on a building or a model goes
+        with it when it is moved, turned, scaled or mirrored (turning.py)."""
+        from . import turning
+
         text = str(text).strip()
         if not text:
             raise ValueError("A text label needs some text.")
         self.checkpoint()
-        self.annotations.append({"text": text, "point": [float(c) for c in np.asarray(point, float)[:3]]})
+        label = {"text": text, "point": [float(c) for c in np.asarray(point, float)[:3]]}
+        owner = turning.label_owner(self, label["point"])
+        if owner is not None:
+            label["owner"] = owner
+        self.annotations.append(label)
         return len(self.annotations) - 1
 
     def remove_annotation(self, index: int):
@@ -2187,6 +2209,7 @@ class Project(GroupOps):
                 "sticker_sizes": {i: (self.stickers[i].width, self.stickers[i].height) for i in mine},
                 "dimensions": {i: dims.copy_dimension(self.dimensions[i])
                                for i in self._owned_dimensions(bids, mids)},
+                "labels": _labels_of(self, bids, mids),
                 "groups": {gid: np.array(self.group(gid).matrix, float) for gid in self.groups_within(bids, mids)}}
 
     def _pose_bounds(self, base) -> tuple | None:
@@ -2246,6 +2269,10 @@ class Project(GroupOps):
             o = d0.get("owner")
             if i < len(self.dimensions) and o and o[1] not in (lb if o[0] == "b" else lm):
                 self.dimensions[i] = dims.transformed(d0, a)
+        if base.get("labels"):  # text labels put on these things go with them (turning.py)
+            from . import turning
+
+            turning.move_labels(self, base, a, lb, lm)
         if moved_buildings:
             self._rebuild()
         else:
@@ -2846,6 +2873,9 @@ class Project(GroupOps):
         }
         if self.dimensions:  # only when there are some: files without dimensions stay as they were
             doc["dimensions"] = self.dimensions
+        turned = getattr(self.data, "turned", None)
+        if turned is not None:  # Turn the scan: the scan is read again from its file and turned as it was
+            doc["scan_turn"] = np.asarray(turned, float).tolist()
         attached = [[m, b] for m, b in sorted(self.attached.items())
                     if self.model(m) is not None and self.building(b) is not None]
         if attached:
@@ -2883,6 +2913,8 @@ class Project(GroupOps):
             if version >= 3:
                 if src_ok:  # the data file of an outlines-from-a-scan job
                     prj.load(src, doc.get("up_axis", "auto"), doc.get("bin_layout", "auto"))
+                    if doc.get("scan_turn") is not None:
+                        prj._put_scan_turn(doc["scan_turn"])
             elif src_ok and Path(src).suffix.lower() in MODEL_EXTS:
                 legacy_model = src
             prj.source = src
@@ -2919,7 +2951,8 @@ class Project(GroupOps):
             if legacy_model is not None:
                 prj._add_legacy_model(legacy_model, doc.get("up_axis", "auto"))
             prj._tidy_layers(doc.get("current_layer", DEFAULT_LAYER))
-            prj.annotations = [{"text": str(a["text"]), "point": [float(c) for c in a["point"]]}
+            prj.annotations = [{"text": str(a["text"]), "point": [float(c) for c in a["point"]],
+                                **({"owner": [str(a["owner"][0]), int(a["owner"][1])]} if a.get("owner") else {})}
                                for a in doc.get("annotations", [])]
             prj.dimensions = [dims.copy_dimension(d) for d in doc.get("dimensions", [])]
             prj.attached = {int(m): int(b) for m, b in doc.get("attached", [])}

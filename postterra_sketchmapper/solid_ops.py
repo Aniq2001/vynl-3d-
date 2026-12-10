@@ -348,11 +348,15 @@ class _OneStep:
         self.prj = prj
 
     def __enter__(self):
+        self.inner = "checkpoint" in vars(self.prj)  # inside another one step: that one keeps the step
         self.prj.checkpoint()
-        self.prj.checkpoint = lambda: None
+        if not self.inner:
+            self.prj.checkpoint = lambda: None
         return self
 
     def __exit__(self, *exc):
+        if self.inner:
+            return False
         del self.prj.checkpoint
         if self.prj.building_mesh is not None:
             self.prj._rebuild()
@@ -918,6 +922,10 @@ def round_building(prj, bid: int, r: float, style: str = "round", which: str = "
     if r >= shortest / 2:
         raise ValueError(f"The radius is too big: the shortest wall of {label} is {shortest:.2f} m, so the "
                          f"radius must be under {shortest / 2:.2f} m.")
+    walls = float(b.roof_z - b.base_z)
+    if which in ("roof", "both") and r >= walls:
+        raise ValueError(f"The radius is too big: the walls of {label} are {walls:.2f} m high, so the radius must "
+                         f"be under that.")
     roof_cut = None
     if which in ("roof", "both"):  # along the roof's own sharp edges: round corners would pinch the sweep to a point
         roof_cut, _skipped = _roof_cutter(_solid_of(b), r, style)

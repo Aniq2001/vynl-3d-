@@ -27,6 +27,9 @@ SOLID_MODES = ("solid_union", "solid_subtract", "solid_intersect", "solid_trim",
 EXT_CLICK_TOOLS: tuple = ("tagtool", "dimension", "pipe", "copypath", "curtain", "lattice",
                           *SOLID_MODES)  # modes whose clicks come to _su_tools_click
 SOLID_BIG = 5000  # triangles: more than this and a Solid Tools job runs on a helper thread
+ROUND_STYLE_WORDS = {"round": "Round", "bevel": "Cut off"}
+ROUND_WHICH_WORDS = {"corners": "Corners", "roof": "Roof edge", "both": "Both"}
+ROUND_CHOICES = [(s, w) for w in so.ROUND_WHICH for s in so.ROUND_STYLES]  # Tab: the style, then which edges
 EXT_LABELS: dict = {  # mode -> the tool's name in the menus
     "lasso": "Lasso",
     "tagtool": "Tag",
@@ -126,6 +129,7 @@ class ExtensionTools:
         self._curtain_cfg = {"cells": (4, 3), "sizes": None, "frame": 0.1, "pattern": "square"}
         self._ext_keys = _ExtKeys(self)
         self.plotter.interactor.installEventFilter(self._ext_keys)
+        self.cmd_bar.edit.installEventFilter(self._ext_keys)  # Round Corner's Tab while the radius is typed
 
     def _key_taken(self, key: str) -> bool:
         seq = QtGui.QKeySequence(key)
@@ -796,6 +800,10 @@ class ExtensionTools:
         self.fix_solid_act.triggered.connect(lambda: self.fix_solid())
         self.extensions_menu.addAction(self.check_solid_act)
         self.extensions_menu.addAction(self.fix_solid_act)
+        self.round_act = QtGui.QAction("Round Corner", self, toolTip="Round or cut off the selected buildings' "
+                                       "corners and roof edges: type the radius, Tab for the choices")
+        self.round_act.triggered.connect(lambda: self.start_round())
+        self.extensions_menu.addAction(self.round_act)
 
     def _solid_say(self, text):
         self.statusBar().showMessage(text)
@@ -935,6 +943,65 @@ class ExtensionTools:
                                          left["message"]))
         return info
 
+    # ---- Round Corner
+    def start_round(self) -> bool:
+        """Extensions > Round Corner on the selected buildings: type the radius; Tab changes round / cut off and
+        corners / roof edge / both."""
+        bids, _mids = self._selection()
+        if not bids:
+            self.statusBar().showMessage("Select buildings, then Round Corner")
+            return False
+        if getattr(self, "_round_cfg", None) is None:
+            self._round_cfg = ROUND_CHOICES[0]
+        self._ext_state = {"mode": "round", "bids": sorted(bids)}
+        self._round_prompt()
+        self.focus_command_line()
+        return True
+
+    def _round_prompt(self):
+        style, which = self._round_cfg
+        prompt = (f"Type the radius, like 0.5 · Tab: Round / Cut off · Corners / Roof edge / Both · now "
+                  f"{ROUND_STYLE_WORDS[style]} · {ROUND_WHICH_WORDS[which]}")
+        self.cmd_bar.set_prompt(prompt)
+        self.statusBar().showMessage(prompt)
+
+    def round_tab(self):
+        self._round_cfg = ROUND_CHOICES[(ROUND_CHOICES.index(self._round_cfg) + 1) % len(ROUND_CHOICES)]
+        self._round_prompt()
+
+    def round_selected(self, r) -> int:
+        """Round every building of the tool (or the selection) by *r*, all in one undo step; how many were done."""
+        st = self._ext_state if (self._ext_state or {}).get("mode") == "round" else None
+        bids = st["bids"] if st is not None else sorted(self._selection()[0])
+        style, which = getattr(self, "_round_cfg", None) or ROUND_CHOICES[0]
+        prj, done, said = self.project, [], []
+        with so._OneStep(prj):
+            for bid in bids:
+                try:
+                    so.round_building(prj, bid, r, style, which)
+                    done.append(bid)
+                except ValueError as e:
+                    said.append(str(e))
+            if not done:
+                prj._undo.pop()  # nothing changed: no undo step
+        if done:
+            self._after_model_change(select=done)
+        n = len(done)
+        text = (f"Rounded {n} building{'s' if n != 1 else ''} (Ctrl+Z to undo)" if done else "Nothing rounded")
+        self._solid_say(" · ".join([text] + said[:1]) if said else text)
+        return n
+
+    def _round_typed(self, text) -> bool:
+        try:
+            r = cad.parse_length(text)
+        except Exception:
+            return False
+        if not np.isfinite(r) or r <= 0:
+            self.statusBar().showMessage("The radius must be above 0")
+            return True
+        self.round_selected(float(r))
+        return True
+
     # ---- Tag tool
     def tag_hit(self, hit, take: bool = False) -> bool:
         """The Tag tool's click on *hit* (_model_hit's): put the thing on the current tag, or take its tag."""
@@ -1003,6 +1070,8 @@ class ExtensionTools:
         st = self._ext_state
         if st is not None and st.get("mode") == "stretch" and self._stretch_typed(text):
             return True
+        if st is not None and st.get("mode") == "round" and self._round_typed(text):
+            return True
         if self._dimension_typed(text):
             return True
         if self.click_mode == "copypath" and self._copypath_typed(text):
@@ -1028,6 +1097,11 @@ class _ExtKeys(QtCore.QObject):
 
     def eventFilter(self, obj, e):
         if e.type() == QtCore.QEvent.KeyPress and e.key() == Qt.Key_Tab:
+            if (self.win._ext_state or {}).get("mode") == "round":
+                self.win.round_tab()
+                return True
+            if obj is not self.win.plotter.interactor:
+                return False
             if self.win.click_mode == "copypath":
                 self.win.copypath_toggle_turn()
                 return True

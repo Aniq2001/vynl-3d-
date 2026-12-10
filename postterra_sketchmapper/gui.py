@@ -74,6 +74,7 @@ from .ui.freerect import SHAPE_KINDS, FreeRectangles
 from .ui.rectaxes import RectAxes
 from . import rectdraw
 from .ui.selectmove import SelectMove
+from .ui.stickertools import StickerTools  # placed stickers: select again, move, grips, Stickers in scene
 from .ui.sizeboxes import SizeBox, SizeBoxes
 from .ui.cuttools import CutTools
 from .ui.roofsel import RoofSelect
@@ -448,7 +449,7 @@ class TextStickerDialog(QtWidgets.QDialog):
 class MainWindow(SuKeys, RectAxes, ComponentTools, CompactTools, NavigationTools, SketchUpExtras, ExtensionTools, TurnTools, SketchUpTools, TrayPanels, SketchTools, CadTools, MapTools, MapLayer,
                  MapPaintTools, FaceTools, CutTools, FacadeTools, OrnamentTools, KhubaibTools, DesignTools, CommunityTools,
                  WarehouseTools, LabelPick, SelectMove, RoofSelect, RoofTools, SizeBoxes, FreeRectangles,
-                 SkylineTools, ThreePointArc, QtWidgets.QMainWindow):
+                 SkylineTools, ThreePointArc, StickerTools, QtWidgets.QMainWindow):
     def paintEvent(self, e):
         """The soft colour backdrop that the glass panels let through."""
         p = QtGui.QPainter(self)
@@ -1745,6 +1746,7 @@ class MainWindow(SuKeys, RectAxes, ComponentTools, CompactTools, NavigationTools
         self.library_panel.paste_box.mime_source = lambda: self._clipboard_mime()
         self.library_panel.listChanged.connect(lambda: self.refresh_steps() if hasattr(self, "top_bar") else None)
         v.addWidget(self.library_panel)
+        self._sticker_done_button(v)  # shown while placing: back to Select (ui/stickertools.py)
         self.facade_btn = QtWidgets.QPushButton("Facade from photos…")
         self.facade_btn.setObjectName("FacadeButton")
         self.facade_btn.setToolTip("A photo of the real building: its facade straightened and its windows, doors and "
@@ -4383,6 +4385,7 @@ class MainWindow(SuKeys, RectAxes, ComponentTools, CompactTools, NavigationTools
         self._cut_mode_changed(mode)  # ui/cuttools.py
         self._roof_mode_changed(mode)  # ui/rooftools.py
         self._nav_mode_changed(mode)
+        self._sticker_mode_changed(mode)  # the Stickers page's Done button (ui/stickertools.py)
 
     def _width_changed(self, *_):
         aspect = self._current_aspect()
@@ -4588,8 +4591,13 @@ class MainWindow(SuKeys, RectAxes, ComponentTools, CompactTools, NavigationTools
         return pos, n, two_sided
 
     def _sticker_at(self, x, y):
+        """The sticker under the mouse; a sign in front of a facade picture (backdrop) wins over the picture."""
         by_actor = {_addr(a): st for st in self.project.stickers if (a := self.sticker_actors.get(id(st)))}
-        hit = self._pick(x, y, list(self.sticker_actors.values()))
+        fronts = [a for st in self.project.stickers if not getattr(st, "backdrop", False)
+                  and (a := self.sticker_actors.get(id(st)))]
+        hit = self._pick(x, y, fronts) if fronts and len(fronts) < len(by_actor) else None
+        if hit is None:
+            hit = self._pick(x, y, list(self.sticker_actors.values()))
         return None if hit is None else by_actor.get(_addr(hit[0]))
 
     def _model_hit(self, x, y):
@@ -4760,8 +4768,10 @@ class MainWindow(SuKeys, RectAxes, ComponentTools, CompactTools, NavigationTools
             return self._paint_click(x, y)
         st = self._sticker_at(x, y)
         if st is not None:
-            self._select_sticker(st)
+            self._select_sticker(st, only=(mode == "select" and not ctrl))
             return True
+        if mode == "select" and not ctrl:
+            self._unselect_sticker()  # a click on anything else lets the sticker go (ui/stickertools.py)
         hit = self._model_hit(x, y)
         if mode == "select":  # groups: one click selects the whole group, a double click opens it
             done = self._group_click(hit, ctrl, x, y)
@@ -4786,10 +4796,20 @@ class MainWindow(SuKeys, RectAxes, ComponentTools, CompactTools, NavigationTools
             self._clear_model_selection()
         return False
 
-    def _select_sticker(self, st):
-        if st in self.project.stickers:
-            self.placed_list.setCurrentRow(self.project.stickers.index(st))
-            self.statusBar().showMessage(f"Selected sticker '{st.name}'")
+    def _select_sticker(self, st, only=False):
+        """Make *st* the selected sticker (*only*: and let go of the buildings and models, so Delete, Move and
+        the grips are for the sticker)."""
+        i = next((k for k, s in enumerate(self.project.stickers) if s is st), -1)
+        if i < 0:
+            return
+        self.placed_list.setCurrentRow(i)
+        if only:
+            if self._has_selection():
+                self._set_selection(set(), set())
+            if getattr(self, "selected_roof", None) is not None:
+                self.clear_roof_selection()
+        self.statusBar().showMessage(f"Selected sticker '{st.name}' · drag it to move it, pull its grips to resize "
+                                     "it, Delete to delete it")
 
     def _select_building(self, bid, toggle=False):
         gid = self._group_target("building", bid) if self.project.groups else None
@@ -5103,16 +5123,8 @@ class MainWindow(SuKeys, RectAxes, ComponentTools, CompactTools, NavigationTools
             d = self._drag
         if d["kind"] == "box":
             return self._box_drag_to(x, y)
-        if d["kind"] == "handle":
-            return self._drag_handle_to(x, y)
-        if d["kind"] == "sticker":
-            if not d.get("started", True):  # Select: a press on the sticker is a click until the mouse moves
-                px, py = d["press"]
-                if abs(x - px) + abs(y - py) <= 4:
-                    return
-                self.project.checkpoint()
-                d["started"] = True
-            return self._drag_sticker_to(x, y)
+        if d["kind"] in ("handle", "sticker"):  # a sticker's grip, or the sticker moved (ui/stickertools.py)
+            return self._sticker_drag_update(x, y)
         if d["kind"] == "section":
             return self._section_drag_to(x, y)
         o, ray = self._display_ray(x, y)
@@ -5238,19 +5250,8 @@ class MainWindow(SuKeys, RectAxes, ComponentTools, CompactTools, NavigationTools
         if d["kind"] == "section":
             self.statusBar().showMessage(f"Section {d['t']:.2f} m in · View → Section plane to remove or hide it")
             return
-        if d["kind"] == "sticker":
-            if d.get("started", True):
-                self.statusBar().showMessage("Sticker moved (Ctrl+Z to undo)")
-                self._stickers_changed()
-                self.plotter.render()
-            return
-        if d["kind"] == "handle":
-            st = d["st"]
-            self.statusBar().showMessage(f"Sticker turned to {st.rotation:.0f}° (Ctrl+Z to undo)" if d["handle"] == 4
-                                         else f"Sticker resized to {st.width:.2f} × {st.height:.2f} m (Ctrl+Z to undo)")
-            self._stickers_changed()
-            self.plotter.render()
-            return
+        if d["kind"] in ("sticker", "handle"):  # a sticker moved, resized or turned (ui/stickertools.py)
+            return self._sticker_drag_end(d)
         if d["kind"] == "face":
             self._face_drag_commit(d)  # the drag only drew the building: one real Push/Pull now (facetools)
         if d["kind"] in SHAPE_KINDS:
@@ -5261,151 +5262,7 @@ class MainWindow(SuKeys, RectAxes, ComponentTools, CompactTools, NavigationTools
         if repeated:
             self.statusBar().showMessage(repeated)
 
-    # ---- the selected sticker's handles (Select tool)
-    def _handle_points(self, st):
-        """The 4 corners and the rotate handle of *st*."""
-        return sticker_handles(st.center, st.normal, st.width, st.height, st.rotation)
-
-    def _clear_handles(self):
-        for a in self._handle_props:
-            self.plotter.renderer.RemoveViewProp(a)
-        self._handle_props = []
-        self._handles_key = None
-
-    def render_handles(self, render=True):
-        """Outline, corner handles and rotate handle of the selected sticker, in the main 3D view, while the Select
-        tool is on; nothing otherwise. Redrawn only when the sticker, the tool or the theme changed."""
-        st = self.current_sticker()
-        key = None
-        if st is not None and self.click_mode == "select" and id(st) in self.sticker_actors:
-            key = (id(st), *np.round(st.center, 4), *np.round(st.normal, 4), round(st.width, 4),
-                   round(st.height, 4), round(st.rotation, 3), self.theme_name)
-        if key == self._handles_key:
-            return
-        self._clear_handles()
-        self._handles_key = key
-        if key is not None:
-            # screen overlays at world positions: never hidden by the wall or the sticker, same size at any zoom
-            corners, rot = self._handle_points(st)
-            top = (corners[2] + corners[3]) / 2
-            accent = QtGui.QColor(th.palette(self.theme_name)["accent"]).getRgbF()[:3]
-            pts = pv.PolyData(np.vstack([corners, rot[None]]))
-            outline = lines_mesh([np.vstack([corners, corners[:1]]), np.array([top, rot])])
-            for layer, (poly, rgb, size) in enumerate(((outline, accent, 1), (pts, accent, 13), (pts, (1, 1, 1), 8))):
-                where = vtk.vtkCoordinate()
-                where.SetCoordinateSystemToWorld()
-                mapper = vtk.vtkPolyDataMapper2D()
-                mapper.SetInputData(poly)
-                mapper.SetTransformCoordinate(where)
-                a = vtk.vtkActor2D()
-                a.SetMapper(mapper)
-                a.SetLayerNumber(layer)
-                prop = a.GetProperty()
-                prop.SetColor(*rgb)
-                prop.SetPointSize(size)
-                prop.SetLineWidth(2)
-                self.plotter.renderer.AddViewProp(a)
-                self._handle_props.append(a)
-        if render:
-            self.plotter.render()
-
-    def _handle_at(self, x, y):
-        """The handle of the selected sticker under display point (x, y): 0-3 the corners (bottom-left, bottom-right,
-        top-right, top-left), 4 the rotate handle, None if none is within a few pixels. Screen distance, no picking."""
-        st = self.current_sticker()
-        if st is None or self._handles_key is None or self._view_at(x, y) is not self.main_view:
-            return None
-        corners, rot = self._handle_points(st)
-        tol = HANDLE_PICK_PX * self.plotter.interactor.devicePixelRatioF()
-        best = None
-        for i, point in enumerate([*corners, rot]):
-            px, py = _world_to_display(self.plotter, point)
-            dist = math.hypot(px - x, py - y)
-            if dist <= tol and (best is None or dist < best[0]):
-                best = (dist, i)
-        return None if best is None else best[1]
-
-    def _handle_cursor(self, x, y):
-        i = self._handle_at(x, y)
-        it = self.plotter.interactor
-        if i is None:
-            if it.cursor().shape() != Qt.ArrowCursor:
-                it.unsetCursor()
-        else:
-            it.setCursor(Qt.PointingHandCursor if i == 4 else (Qt.SizeBDiagCursor if i in (1, 3)
-                                                               else Qt.SizeFDiagCursor))
-
-    def _begin_select_drag(self, x, y):
-        """Select tool: a press on a handle of the selected sticker resizes or turns it; a press on the sticker itself
-        moves it once the mouse moves (a click just selects)."""
-        st = self.current_sticker()
-        if st is None or self._view_at(x, y) is not self.main_view:
-            return False
-        i = self._handle_at(x, y)
-        if i is not None:
-            self.project.checkpoint()
-            self._drag = {"kind": "handle", "st": st, "handle": i,
-                          "aspect": (st.height / st.width) if st.width > 0 else None}
-            return True
-        if self._sticker_at(x, y) is st:
-            self._drag = {"kind": "sticker", "st": st, "press": (x, y), "started": False}
-            return True
-        return False
-
-    def _drag_handle_to(self, x, y):
-        d = self._drag
-        st = d["st"]
-        o, ray = self._display_ray(x, y)
-        n = np.asarray(st.normal, float) / (np.linalg.norm(st.normal) or 1.0)
-        denom = float(np.dot(ray, n))
-        if abs(denom) < 1e-9:
-            return
-        t = float(np.dot(np.asarray(st.center, float) - o, n)) / denom
-        if t <= 0:
-            return
-        point = o + t * np.asarray(ray, float)  # where the mouse meets the sticker's plane
-        if d["handle"] == 4:
-            changes = {"rotation": rotation_from_point(st.center, n, point)}
-        else:
-            w, h = resize_from_point(st.center, n, st.rotation, point,
-                                     d["aspect"] if self.s_lock.isChecked() else None)
-            changes = {"width": w, "height": h}
-        try:
-            self.project.update_sticker(st, checkpoint=False, **changes)
-        except Exception:
-            return
-        for wdg, val in ((self.s_w, st.width), (self.s_h, st.height), (self.s_rot, st.rotation),
-                         (self.s_rot_slider, int(round(st.rotation)))):
-            self._sync_pair(wdg, val)
-        self._sync_paste_preview()  # a corner dragged: the paste preview shows the new size
-        self._render_sticker(st)
-
-    def _begin_sticker_drag(self, x, y):
-        st = self._sticker_at(x, y)
-        if st is not None:
-            self._select_sticker(st)
-        else:
-            st = self.current_sticker()
-            if st is None or self._surface_hit(x, y) is None:
-                return False
-        self.project.checkpoint()
-        self._drag = {"kind": "sticker", "st": st}
-        self._drag_sticker_to(x, y)
-        return True
-
-    def _drag_sticker_to(self, x, y):
-        st, hit = self._drag["st"], self._surface_hit(x, y)
-        if hit is None:
-            return
-        pos, n, two_sided = hit
-        old = (st.center, st.normal, st.two_sided)
-        try:
-            self.project.update_sticker(st, checkpoint=False, center=pos, normal=n, two_sided=two_sided)
-            if len(st.decal.faces) == 0:  # nothing to stick to here: stay where it was
-                self.project.update_sticker(st, checkpoint=False, center=old[0], normal=old[1], two_sided=old[2])
-        except Exception:
-            return
-        self._render_sticker(st)
+    # ---- the selected sticker's grips, moving and resizing it: ui/stickertools.py
 
     def delete_selection(self):
         """Delete key: the sticker selected in its list, else the selected buildings, else the sticker."""
@@ -6475,7 +6332,8 @@ def selftest(screenshot: str) -> int:
     st = win.project.stickers[0]
     assert st.width > w0 + 0.1, f"dragging the corner left the width at {st.width:.2f} m (was {w0:.2f})"
     assert abs(win.s_w.value() - st.width) < 0.01, "the W box did not follow the corner"
-    assert np.allclose(st.center, center0), "resizing moved the sticker"
+    assert np.allclose(win._handle_points(st)[0][0], corners[0], atol=1e-6), "the opposite corner moved"
+    assert not np.allclose(st.center, center0), "the sticker grew about its middle, not from the opposite corner"
     win.undo()
     assert abs(win.project.stickers[0].width - w0) < 1e-6, "undo did not bring the size back"
     print(f"corner handle: {w0:.2f} m wide grew to {st.width:.2f} m; undo OK")

@@ -30,6 +30,8 @@ PANELS = (  # key, title, Tabler icon, tooltip
     ("designs", "Designs", "stairs", "Ready buildings, stairs, lifts, pillars, doors, windows, balconies, roofs, "
                                      "wall designs and outdoor things"),
     ("components", "Components", "components", "The components in this model: place copies, edit how they glue"),
+    ("stickers", "Stickers in scene", "sticker", "Every sticker placed in the model: click one to select it and see "
+                                                 "it, rename it or delete it"),
     ("instructor", "Instructor", "school", "How to use the tool you have now"),
     ("library", "3D Warehouse", "building-warehouse", "Ready-made models to search and place: free models, My "
                                                       "warehouse, SketchUp's 3D Warehouse downloads, designs"),
@@ -46,6 +48,8 @@ PANELS = (  # key, title, Tabler icon, tooltip
 INSTRUCTOR = {  # tool -> (what it does, steps, keys)
     "select": ("Select things to work on.",
                ["Click a building, model or group to select it.",
+                "Click a sticker to select it: drag it to move it along the walls, pull a corner grip to resize it "
+                "(Shift stretches it), a side grip to stretch it one way.",
                 "Ctrl+click adds, Shift+click adds or takes out, Ctrl+Shift+click takes out.",
                 "Double-click a group or component (or press Enter) to edit inside it.",
                 "Click empty space to close the group you are editing."],
@@ -123,7 +127,10 @@ INSTRUCTOR = {  # tool -> (what it does, steps, keys)
                                                "its place (the design must be on the map)."],
               ["Alt+click: take the material of what you click (Sample Paint)",
                "Roofs from the map (Materials panel): every roof at once"]),
-    "place": ("Place a sticker on a wall or roof.", ["Pick a sticker in the library.", "Click where it goes."], []),
+    "place": ("Place a sticker on a wall or roof.",
+              ["Pick a sticker in the library.", "Click where it goes; each click places one more.",
+               "Press Done (or Esc) when they are all on: click any sticker then to select it again."],
+              ["Esc / Done: stop placing", "Stickers in scene: every sticker placed"]),
     "move": ("Move a sticker.", ["Drag a sticker along the walls.", "Or click where the selected sticker goes."],
              []),
     "orbit": ("Orbit round the model.", ["Press where you want to turn about and drag.",
@@ -207,7 +214,7 @@ class TrayPanels:
         self.tray_stack = QtWidgets.QStackedWidget()
         self.tray_pages = {}
         builders = {"entity": self._tray_entity, "shapes": self._tray_shapes, "designs": self._tray_designs,
-                    "components": self._tray_components,
+                    "components": self._tray_components, "stickers": self._tray_stickers,  # ui/stickertools.py
                     "instructor": self._tray_instructor, "library": self._tray_library,
                     "materials": self._tray_materials, "styles": self._tray_styles, "tags": self._tray_tags,
                     "shadows": self._tray_shadows, "scenes": self._tray_scenes, "display": self._tray_display,
@@ -369,6 +376,8 @@ class TrayPanels:
             return base + sel + (tuple(sorted(self.hidden_ids)), tuple(sorted(self.hidden_models)), label)
         if key == "components":
             return base + sel + (tuple(d.name for d in prj.definitions),)
+        if key == "stickers":  # every placed sticker (ui/stickertools.py)
+            return self._stickers_signature()
         if key == "instructor":
             return (self.click_mode, self._placing)
         if key == "designs":  # it edits the placed design that is selected (ui/design_edit.py)

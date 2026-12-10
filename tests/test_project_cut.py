@@ -5,6 +5,7 @@ import numpy as np
 import pytest
 from shapely.geometry import Polygon, box
 
+from postterra_sketchmapper import roofs
 from postterra_sketchmapper import wallcut as wc
 from postterra_sketchmapper.project import Project
 from postterra_sketchmapper.solid import Solid
@@ -80,27 +81,31 @@ def hip_volume_without_cuts():
     p = Project()
     p.new_scene()
     p.add_building(box(0, 0, 10, 8), 6.0, base_z=0.0)
-    return ds.apply_roof(p, "roof_hip", 1).solid.volume()
+    return roofs.whole(ds.apply_roof(p, "roof_hip", 1)).volume()
 
 
-def test_a_designs_roof_brings_the_cuts_back(prj):
+def test_a_designs_roof_keeps_the_cuts(prj):
     prj.cut_shape(1, (5, 0, 3), SOUTH, ring((5, 3), 1), -0.3)
     prj.cut_shape(1, (2, 0, 1), SOUTH, rect3d((1.5, 0), (2.5, 2.1)), -0.3)
-    v = prj.building(1).solid.volume()
+    s = prj.building(1).solid
+    v = s.volume()
     b = ds.apply_roof(prj, "roof_hip", 1)
-    assert prj.last_recut == (2, 0) and len(b.solid.zones) == 2 and b.solid.is_closed()
-    assert hip_volume_without_cuts() - b.solid.volume() == pytest.approx(480 - v, rel=1e-3)
+    # the roof is a piece of its own on the walls (roofs.py): the walls keep their cuts as they are, nothing is re-cut
+    assert prj.last_recut == (0, 0) and b.solid is s and len(b.solid.zones) == 2 and roofs.whole(b).is_closed()
+    assert hip_volume_without_cuts() - roofs.whole(b).volume() == pytest.approx(480 - v, rel=1e-3)
 
 
 def test_a_roof_with_no_cuts_says_none(prj):
-    ds.apply_roof(prj, "roof_hip", 1)
-    assert prj.last_recut == (0, 0) and not prj.building(1).solid.zones
-
-
-def test_a_cut_on_the_old_flat_roof_cannot_come_back(prj):
-    prj.cut_shape(1, (5, 4, 6), (0, 0, 1), roof_ring((5, 4), 1), -0.3)
     b = ds.apply_roof(prj, "roof_hip", 1)
-    assert prj.last_recut == (0, 1) and not b.solid.zones
+    assert prj.last_recut == (0, 0) and not (b.solid is not None and b.solid.zones)
+
+
+def test_a_cut_on_the_old_flat_top_stays_under_the_new_roof(prj):
+    prj.cut_shape(1, (5, 4, 6), (0, 0, 1), roof_ring((5, 4), 1), -0.3)
+    s = prj.building(1).solid
+    b = ds.apply_roof(prj, "roof_hip", 1)
+    assert prj.last_recut == (0, 0) and b.solid is s and len(b.solid.zones) == 1
+    assert b.roof.eave == pytest.approx(6.0)  # the roof sits on the walls' top, over the cut
 
 
 def test_undo_after_a_roof_brings_back_the_old_roof_and_cuts(prj):
@@ -120,7 +125,7 @@ def test_cuts_follow_a_move_and_a_mirror_then_come_back_after_a_roof(prj):
     prj.move_buildings([1], 5.0, 1.0)
     new, _ = prj.mirror_items([1], [], (0, -100), (0, 100))
     b = ds.apply_roof(prj, "roof_hip", new[0])
-    assert prj.last_recut == (1, 0) and b.solid.is_closed()
+    assert prj.last_recut == (0, 0) and roofs.whole(b).is_closed()  # the walls keep the cut, as it was
     mid = b.solid.zones[0].outline.mean(axis=0)
     assert mid[0] == pytest.approx(-10.0, abs=0.01) and mid[1] == pytest.approx(1.0, abs=0.01)
 

@@ -373,12 +373,15 @@ def snap_to_ridge(prj, key: str, hit, end: float = 1.5) -> np.ndarray | None:
     if not 0.05 < n[2] < 0.98:  # a wall, or a flat top: the usual floor rule
         return None
     b = prj.building(int(hit["bid"]))
-    if b is None or getattr(b, "solid", None) is None:
+    if b is None or (getattr(b, "solid", None) is None and getattr(b, "roof", None) is None):
         return None
-    V = np.asarray(b.solid.vertices, float)
+    from .roofs import whole
+
+    s = whole(b)  # its walls and its roof piece
+    V = np.asarray(s.vertices, float)
     p = np.asarray(hit["pos"], float)
     up = -n[:2] / max(float(np.hypot(*n[:2])), 1e-9)  # up the slope, seen from above
-    segs = [(V[a], V[c]) for a, c in b.solid.edges() if abs(V[a][2] - V[c][2]) < 0.01]  # level edges
+    segs = [(V[a], V[c]) for a, c in s.edges() if abs(V[a][2] - V[c][2]) < 0.01]  # level edges
     segs += [(v, v) for v in V]  # and single points (a pyramid's peak)
     best, best_d = None, math.inf
     for a, c in segs:

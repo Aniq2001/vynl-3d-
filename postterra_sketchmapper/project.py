@@ -1449,6 +1449,24 @@ class Project(GroupOps):
         piece it is a hand edit of the roof."""
         return self._edit_drawn(bid, point, normal, None, lambda s, f: s.offset_face(f, distance))
 
+    def move_drawn(self, bid: int, point, normal, delta=(0.0, 0.0, 0.0), angle: float = 0.0, centre=None,
+                   checkpoint: bool = True, base=None):
+        """Move the shape drawn flat on the face under *point* (a Rectangle on a wall or roof, not yet pushed or
+        pulled) by *delta* along its face and turn it *angle* degrees about *centre* (its middle when None): the face
+        heals where it was (drawnshape.py). On a roof piece it is a hand edit of the roof. With *base* (building_pose,
+        for drags) it starts from that copy."""
+        from . import drawnshape
+
+        b0 = self._roof_target(bid, base)
+        piece, p = self._drawn_on(b0, point, normal)
+
+        def fn(s):
+            return drawnshape.move_drawn(s, self._face(s, p, normal), delta, angle, centre)
+
+        if piece == "roof":
+            return self.roof_face_edit(bid, fn, checkpoint, base)
+        return self._face_edit(bid, fn, checkpoint, base)
+
     def move_edge(self, bid: int, a, b, delta, checkpoint: bool = True, base=None):
         """Move the edge from *a* to *b* by *delta* (x, y, z): pull a ridge line up for a gable roof. An edge of a
         roof piece only (a ridge, a hip) is a hand edit of the roof; one the walls have too moves the walls."""

@@ -470,3 +470,53 @@ test("the owner's address may differ in capitals between Google's answers", () =
   s.setup();
   assert.ok(g.props.get("SHEET_ID"));
 });
+
+/** The message *fn* throws with. */
+function thrown(fn) {
+  try {
+    fn();
+  } catch (e) {
+    return String(e.message);
+  }
+  return "(nothing thrown)";
+}
+
+test("no access says which account Google ran the dashboard as", () => {
+  const { g, s } = ready({ active: "mate@example.com", effective: "mate@example.com" });
+  g.noAccess = true; // the folder is not shared with this account
+  assert.equal(thrown(() => s.ptList(0)), "NO_ACCESS mate@example.com");
+  assert.equal(thrown(() => s.ptMark("x", "Seen")), "NO_ACCESS mate@example.com");
+});
+
+test("a box left unticked on Google's permission screen is told apart from no access", () => {
+  const { g, s } = ready({ active: "mate@example.com", effective: "mate@example.com" });
+  g.sheetsUnticked = true;
+  assert.equal(thrown(() => s.ptList(0)),
+    "NEEDS_PERMISSION https://accounts.google.com/o/oauth2/auth?client_id=fake&scope=sheets");
+  g.authUrl = null; // Google gave no address to ask again: the page says how to by hand
+  assert.equal(thrown(() => s.ptList(0)), "NEEDS_PERMISSION ");
+});
+
+test("before setup the dashboard says so", () => {
+  const g = makeGoogle();
+  const s = loadServer(g, PAGE);
+  assert.equal(thrown(() => s.ptList(0)), "NOT_SET_UP");
+});
+
+test("the dashboard page knows which account opened it", () => {
+  const g = makeGoogle({ active: 'mate"<b>@example.com', effective: 'mate"<b>@example.com' });
+  const s = loadServer(g, '<!DOCTYPE html><body data-opened-as="%PT_OPENED_AS%">DASHBOARD_PAGE');
+  s.setup = undefined; // not needed: doGet reads no sheet
+  const out = s.doGet({});
+  assert.equal(out.mime, undefined, "a page, not text");
+  assert.ok(out.getContent().includes('data-opened-as="mate&quot;&lt;b&gt;@example.com"'), out.getContent());
+});
+
+test("a visitor whose e-mail box was left unticked is told how to fix it", () => {
+  const { s } = ready({ active: "", effective: "" }); // the dashboard runs as them; Google gave no address at all
+  const out = s.doGet({});
+  assert.equal(out.mime, "TEXT");
+  assert.match(out.getContent(), /e-mail address/);
+  assert.match(out.getContent(), /Select all/);
+  assert.match(out.getContent(), /myaccount.google.com.permissions/);
+});

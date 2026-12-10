@@ -23,6 +23,8 @@ def page_html() -> str:
     js = (HERE / "dashboard.js").read_text(encoding="utf-8")
     if page.count("/*DASHBOARD_JS*/") != 1:
         raise ValueError("dashboard.html needs exactly one /*DASHBOARD_JS*/")
+    if page.count("%PT_OPENED_AS%") != 1:  # doGet puts the visitor's address there (several accounts signed in)
+        raise ValueError("dashboard.html needs exactly one %PT_OPENED_AS%")
     return page.replace("/*DASHBOARD_JS*/", js.strip())
 
 

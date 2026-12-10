@@ -153,6 +153,10 @@ function makeGoogle({ active = "owner@example.com", effective = "owner@example.c
     },
     openById: (id) => {
       const rec = g.items.get(id);
+      if (g.sheetsUnticked) { // the visitor left the Sheets box unticked on Google's permission screen
+        throw new Error("You do not have permission to call SpreadsheetApp.openById. Required permissions: " +
+          "https://www.googleapis.com/auth/spreadsheets");
+      }
       if (!rec || rec.kind !== "sheet" || g.noAccess) throw new Error("You do not have permission to access it");
       return spreadsheet(rec);
     },
@@ -164,6 +168,8 @@ function makeGoogle({ active = "owner@example.com", effective = "owner@example.c
   };
   // Google's permission screen lets people untick boxes; requireAllScopes then stops the run and asks again
   g.ScriptApp = { getScriptId: () => "script0", AuthMode: { FULL: "FULL" },
+    getAuthorizationInfo: () => ({ getAuthorizationUrl: () => (g.authUrl === undefined ?
+      "https://accounts.google.com/o/oauth2/auth?client_id=fake&scope=sheets" : g.authUrl) }),
     requireAllScopes: (mode) => {
       g.calls.push("requireAllScopes " + mode);
       if (g.scopesMissing) throw new Error("Authorization is required to perform that action.");

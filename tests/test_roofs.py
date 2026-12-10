@@ -323,3 +323,13 @@ def test_gable_eaves_are_its_long_sides():
     piece = roofs.build(roofs.RoofSpec("gable"), _box(0, 0, 10, 6), 6.0)
     outs = sorted(tuple(np.round(o, 6)) for _p, _q, o in piece.eave_edges())
     assert outs == [(0.0, -1.0, 0.0), (0.0, 1.0, 0.0)]
+
+
+@pytest.mark.parametrize("ridge", [((2.8, 3.0, 8.05), (7.0, 3.0, 8.05)),
+                                   ((3.005076606185434, 3.0, 8.05), (6.9923435836976, 3.0, 8.05)),
+                                   ((3.5, 3.0, 8.0), (6.0, 3.0, 8.0))])
+def test_a_drawn_hip_with_uneven_ends_has_one_face_a_slope(ridge):
+    piece = roofs.build(RoofSpec("drawn", ridge=ridge), box(0, 0, 10, 6), 6.0)
+    n = piece.solid.normals()
+    assert int(((n[:, 2] > 0.05) & (n[:, 2] < 0.999)).sum()) == 4
+    assert piece.solid.is_closed()

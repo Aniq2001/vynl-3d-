@@ -5,10 +5,10 @@ Corner and the small model clean-ups (see docs/superpowers/specs/2026-12-10-sket
 The geometry lives in Qt-free modules (quick_ops.py, dimensions.py, pathtools.py, curtain.py, csg.py,
 solid_ops.py); this mixin is the mouse, the typed values and the menus.
 
-How it hooks in: ``ExtensionTools`` comes before ``SketchUpTools`` (and so before ``SketchTools``) in
-``MainWindow``'s bases, so its ``_su_tools_mode_changed``, ``_su_tools_click``, ``_su_tools_move``, ``_su_typed`` and
-``_sketch_after_render`` run first: each handles this mixin's tools and hands everything else on with ``super()``.
-gui.py sends clicks here for the modes in ``EXT_CLICK_TOOLS``.
+How it hooks in: no window part may define a method another part has (tests/test_window_parts.py), so SketchUpTools
+calls ``_ext_tools_mode_changed``, ``_ext_tools_click``, ``_ext_tools_move`` and ``_ext_typed`` first, and
+SketchTools calls ``_ext_after_render`` at the end of ``_sketch_after_render``. gui.py sends clicks here for the modes
+in ``EXT_CLICK_TOOLS``.
 """
 from __future__ import annotations
 
@@ -1194,17 +1194,18 @@ class ExtensionTools:
         return self.tag_hit(self._model_hit(x, y), take=alt)
 
     # ---- hooks (see the module notes)
-    def _su_tools_mode_changed(self, mode):
+    # ---- hooks the SketchUp tools part calls (sketchup_tools.py, sketchtools.py): never the same names as theirs
+    def _ext_tools_mode_changed(self, mode):
         self._ext_state = None
         self._drop_problems()
         for name in ("dimension_preview", "ext_preview"):
             if name in self.plotter.actors:
                 self.plotter.remove_actor(name, render=False)
-        super()._su_tools_mode_changed(mode)
         if mode == "copypath":
             self._start_copypath()
 
-    def _su_tools_click(self, mode, x, y, ctrl=False) -> bool:
+    def _ext_tools_click(self, mode, x, y):
+        """A click of one of these tools: True / False; None when *mode* isn't one of them."""
         if mode == "tagtool":
             return self._tagtool_click(x, y)
         if mode == "dimension":
@@ -1215,18 +1216,18 @@ class ExtensionTools:
             return self._curtain_click(x, y)
         if mode in SOLID_MODES:
             return self._solid_click(x, y)
-        return super()._su_tools_click(mode, x, y, ctrl)
+        return None
 
-    def _su_tools_move(self, x, y):
+    def _ext_tools_move(self, x, y) -> bool:
         if self.click_mode == "dimension":
             self._dimension_move(x, y)
-            return
+            return True
         if self.click_mode in PATH_TOOLS:
             self._path_move(x, y)
-            return
-        super()._su_tools_move(x, y)
+            return True
+        return False
 
-    def _su_typed(self, text) -> bool:
+    def _ext_typed(self, text) -> bool:
         st = self._ext_state
         if st is not None and st.get("mode") == "stretch" and self._stretch_typed(text):
             return True
@@ -1240,10 +1241,9 @@ class ExtensionTools:
             return True
         if self.click_mode in FACE_TOOLS and self._curtain_typed(text):
             return True
-        return super()._su_typed(text)
+        return False
 
-    def _sketch_after_render(self):
-        super()._sketch_after_render()
+    def _ext_after_render(self):
         self.render_dimensions(render=False)
         self._drop_problems()  # Check solid's red edges last until the model changes
 

@@ -259,7 +259,8 @@ def build(spec: RoofSpec, outline: Polygon, eave: float) -> RoofPiece:
         facets = drawn_facets(F, eave, spec.ridge)
         rise = max(float(p[2]) for p in spec.ridge) - eave
         resolved = replace(spec, pitch=None, rise=rise, overhang=over)
-        return RoofPiece(resolved, _layered(F, O, eave, thick, _carried_out(F, facets, over)), F, eave)
+        facets = _one_facet_a_plane(_carried_out(F, facets, over))
+        return RoofPiece(resolved, _layered(F, O, eave, thick, facets), F, eave)
     rise = _rise_of(spec, F)
     resolved = replace(spec, pitch=None, rise=rise, overhang=over)
     if kind in LOWER_PITCH:
@@ -553,6 +554,27 @@ def drawn_facets(outline: Polygon, eave: float, ridge) -> list:
             if abs(np.linalg.det(A)) < 1e-12:
                 continue
             out.append((orient(tri, 1.0), tuple(float(v) for v in np.linalg.solve(A, z))))
+    return out
+
+
+def _one_facet_a_plane(facets) -> list:
+    """*facets* with those on one plane joined (a drawn slope comes as two triangles where its ends differ): the
+    slab's top is then one face a slope, as for the typed kinds, not two that miss each other by a hair."""
+    groups = []  # [(a, b, c), [polygons]]
+    for poly, abc in facets:
+        abc = tuple(float(v) for v in abc)
+        for g in groups:
+            if max(abs(x - y) for x, y in zip(g[0], abc)) < 1e-7:
+                g[1].append(poly)
+                break
+        else:
+            groups.append((abc, [poly]))
+    out = []
+    for abc, polys in groups:
+        joined = shapely.union_all(polys) if len(polys) > 1 else polys[0]
+        for part in getattr(joined, "geoms", [joined]):
+            if isinstance(part, Polygon) and part.area > 1e-9:
+                out.append((orient(part, 1.0), abc))
     return out
 
 

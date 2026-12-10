@@ -9,6 +9,9 @@ roof's (its own override, else the one for all buildings, else the plain colour)
 from __future__ import annotations
 
 import hashlib
+import math
+
+import numpy as np
 
 ALL = ("building", "model")
 
@@ -73,3 +76,104 @@ def tag_items(prj, bids, mids, tag: str) -> int:
         return 0
     prj.move_to_layer(bids, mids, tag)
     return len(bids) + len(mids)
+
+
+# ---------------------------------------------------------------------------------------------- flip upside down
+def _z_reflection(zc: float) -> np.ndarray:
+    a = np.eye(4)
+    a[2, 2], a[2, 3] = -1.0, 2.0 * zc
+    return a
+
+
+def flip_z(prj, bids, mids) -> int:
+    """Flip Along the blue direction: models and shaped buildings turn upside down about the selection's middle
+    height (one undo step). A plain block looks the same flipped, so it stays as it is. How many were flipped."""
+    from .project import _with_solid
+
+    locked_b, locked_m = prj.locked_items()
+    blds = [b for b in prj.buildings if b.id in {int(i) for i in bids} and b.id not in locked_b]
+    mdls = [m for m in prj.models if m.id in {int(i) for i in mids} and m.id not in locked_m]
+    lows, highs = [], []
+    for b in blds:
+        lows.append(b.base_z)
+        highs.append(float(b.top_z if b.top_z is not None else b.roof_z))
+    for m in mdls:
+        lo, hi = m.bounds()
+        lows.append(float(lo[2]))
+        highs.append(float(hi[2]))
+    shaped = [b for b in blds if b.solid is not None]
+    if not shaped and not mdls:
+        return 0
+    a = _z_reflection((min(lows) + max(highs)) / 2.0)
+    prj.checkpoint()
+    if mdls:
+        prj._transform_items([], [m.id for m in mdls], lambda _base: a, checkpoint=False, base=None)
+    for b in shaped:
+        i = next(k for k, x in enumerate(prj.buildings) if x.id == b.id)
+        prj.buildings[i] = _with_solid(b, b.solid.transformed(a))
+    if shaped and prj.building_mesh is not None:
+        prj._rebuild()
+    elif shaped:
+        prj._refresh_stickers()
+    return len(shaped) + len(mdls)
+
+
+# ---------------------------------------------------------------------------------------------- purge, remove paint
+def purge_unused(prj) -> dict:
+    """Remove the components with no copy in the model and the tags with nothing on them (never tag "0" or the
+    current tag), in one undo step. {"components": names, "tags": names} of what went."""
+    used_defs = prj.used_definitions()
+    gone_defs = [d.name for d in prj.definitions if d.name not in used_defs]
+    used_tags = {b.layer for b in prj.buildings} | {m.layer for m in prj.models} | {"0", prj.current_layer}
+    gone_tags = [lay.name for lay in prj.layers if lay.name not in used_tags]
+    if gone_defs or gone_tags:
+        prj.checkpoint()
+        prj.definitions = [d for d in prj.definitions if d.name not in gone_defs]
+        prj.layers = [lay for lay in prj.layers if lay.name not in gone_tags]
+    return {"components": gone_defs, "tags": gone_tags}
+
+
+def remove_all_paint(prj) -> int:
+    """Buildings back to the materials for all buildings, models back to their own colours (one undo step). How
+    many things changed."""
+    painted_b = [bid for bid, d in prj.building_textures.items() if d]
+    painted_m = [m for m in prj.models if m.color is not None]
+    if not painted_b and not painted_m:
+        return 0
+    prj.checkpoint()
+    prj.building_textures = {}
+    for m in painted_m:
+        m.color = None
+    return len(painted_b) + len(painted_m)
+
+
+# ---------------------------------------------------------------------------------------------- stretch to area
+def stretch_to_area(prj, bid: int, area: float, axis: str | None = None):
+    """Scale building *bid*'s footprint about its middle so its floor area is *area* m²: evenly, or along "x"
+    (red) or "y" (green) only. One undo step; its stickers go with it. Returns the new building."""
+    b = prj.building(int(bid))
+    if b is None:
+        raise ValueError("There is no such building.")
+    area = float(area)
+    if not math.isfinite(area) or area <= 0:
+        raise ValueError("Type a floor area above 0, like 120.")
+    if b.id in prj.locked_items()[0]:
+        raise ValueError("That building is locked (its tag or its group): unlock it first.")
+    old = float(b.polygon.area)
+    if old <= 0:
+        raise ValueError("That building has no floor area to stretch.")
+    k = area / old
+    if axis is None:
+        fx = fy = math.sqrt(k)
+    elif str(axis).lower() == "x":
+        fx, fy = k, 1.0
+    elif str(axis).lower() == "y":
+        fx, fy = 1.0, k
+    else:
+        raise ValueError('Stretch along "x" or "y", or leave it out for both.')
+    cx, cy = b.polygon.centroid.coords[0]
+    a = np.eye(4)
+    a[0, 0], a[1, 1] = fx, fy
+    a[0, 3], a[1, 3] = cx * (1.0 - fx), cy * (1.0 - fy)
+    prj._transform_items([b.id], [], lambda _base: a, checkpoint=True, base=None)
+    return prj.building(b.id)

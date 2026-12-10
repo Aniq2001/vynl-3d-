@@ -168,6 +168,59 @@ class ExtensionTools:
         menu.addAction("Select same tag", lambda: self.select_same("tag"))
         menu.addAction("Show only this material", lambda: self.show_only_material())
 
+    # ---- Purge unused, Remove all paint, Stretch to area (Extensions menu)
+    def purge_unused(self) -> dict:
+        gone = qo.purge_unused(self.project)
+        parts = [f"{len(v)} unused {k}" for k, v in gone.items() if v]
+        if parts:
+            self._after_model_change()
+            self.statusBar().showMessage("Purged " + " and ".join(parts) + " (Ctrl+Z to undo)")
+        else:
+            self.statusBar().showMessage("Nothing unused to purge")
+        return gone
+
+    def remove_all_paint(self, ask: bool = True) -> int:
+        if ask and QtWidgets.QMessageBox.question(
+                self, "Remove all paint",
+                "Put every building back to the materials for all buildings, and every model back to its own "
+                "colours?", QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No,
+                QtWidgets.QMessageBox.No) != QtWidgets.QMessageBox.Yes:
+            return 0
+        n = qo.remove_all_paint(self.project)
+        if n:
+            self._after_model_change()
+        self.statusBar().showMessage(f"Paint removed from {n} (Ctrl+Z to undo)" if n else "Nothing is painted")
+        return n
+
+    def start_stretch(self) -> bool:
+        """Stretch to area: one building selected, then type its floor area (120, or 120,x / 120,y)."""
+        bids, _mids = self._selection()
+        if len(bids) != 1:
+            self.statusBar().showMessage("Select one building, then type its new floor area")
+            return False
+        b = self.project.building(sorted(bids)[0])
+        self._ext_state = {"mode": "stretch", "bid": b.id}
+        prompt = f"Floor area now {b.area:.1f} m² · type the new area, like 120 (120,x or 120,y: one way only)"
+        self.cmd_bar.set_prompt(prompt)
+        self.statusBar().showMessage(prompt)
+        self.focus_command_line()
+        return True
+
+    def _stretch_typed(self, text) -> bool:
+        import re
+
+        m = re.fullmatch(r"\s*([0-9]*\.?[0-9]+)\s*(?:m2|m²|sqm)?\s*(?:,\s*([xXyY]))?\s*", text)
+        if m is None:
+            return False
+        try:
+            b = qo.stretch_to_area(self.project, self._ext_state["bid"], float(m.group(1)), m.group(2))
+        except ValueError as e:
+            self.statusBar().showMessage(str(e))
+            return True
+        self._after_model_change(select=[b.id])
+        self.statusBar().showMessage(f"Floor area {b.area:.1f} m² (Ctrl+Z to undo)")
+        return True
+
     # ---- Tag tool
     def tag_hit(self, hit, take: bool = False) -> bool:
         """The Tag tool's click on *hit* (_model_hit's): put the thing on the current tag, or take its tag."""
@@ -213,6 +266,9 @@ class ExtensionTools:
         super()._su_tools_move(x, y)
 
     def _su_typed(self, text) -> bool:
+        st = self._ext_state
+        if st is not None and st.get("mode") == "stretch" and self._stretch_typed(text):
+            return True
         return super()._su_typed(text)
 
     def _sketch_after_render(self):

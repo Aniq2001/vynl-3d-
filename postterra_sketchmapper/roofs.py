@@ -100,6 +100,11 @@ class RoofPiece:
         """The slope in degrees (mansard / gambrel: the low slope on top); None for roofs with no one pitch."""
         return _pitch_of(self.spec, self.outline)
 
+    def eave_edges(self) -> list:
+        """[(p, q, out)]: the piece's eaves, its level outer edges at the bottom of the roof (3D end points, and the
+        outward direction in plan as a unit 3-vector): what the Roof tool drags out for the overhang."""
+        return self.solid.kept("eave_edges", lambda: _eave_edges(self.solid))
+
     def fits(self, outline: Polygon, eave: float) -> bool:
         """Built on these walls (the same top outline and eaves, within 1 mm)."""
         if abs(float(eave) - self.eave) > 1e-3 or outline is None or outline.is_empty:
@@ -137,6 +142,43 @@ class RoofPiece:
 
 
 # =========================================================================== the walls' top
+def _eave_edges(solid: Solid) -> tuple:
+    """RoofPiece.eave_edges: the level edges of *solid*'s faces that lie on the outer edge of its plan, the lowest
+    one where several do (a flat slab's fascia has a top and a bottom edge there)."""
+    V = np.asarray(solid.vertices, float)
+    tops = []
+    for face in solid.faces:
+        ring = V[face[0]]
+        if len(ring) >= 3 and shapely.Polygon(ring[:, :2]).area > 1e-9:
+            tops.append(shapely.Polygon(ring[:, :2]).buffer(1e-7))
+    if not tops:
+        return ()
+    rim = shapely.unary_union(tops).buffer(-1e-7)
+    rim = max(rim.geoms, key=lambda g: g.area) if hasattr(rim, "geoms") else rim
+    edge_line = rim.exterior
+    best = {}
+    for face in solid.faces:
+        for loop in face:
+            for i, j in zip(loop, loop[1:] + loop[:1]):
+                p, q = V[i], V[j]
+                if abs(p[2] - q[2]) > 1e-9 or np.hypot(*(q[:2] - p[:2])) < 1e-6:
+                    continue
+                if max(edge_line.distance(shapely.Point(*c[:2])) for c in (p, q, (p + q) / 2)) > 1e-5:
+                    continue
+                key = tuple(sorted((tuple(np.round(p[:2], 6)), tuple(np.round(q[:2], 6)))))
+                if key not in best or p[2] < best[key][0][2] - 1e-9:
+                    best[key] = (p, q)
+    out = []
+    for p, q in best.values():
+        d = (q - p)[:2] / np.hypot(*(q - p)[:2])
+        n = np.array([d[1], -d[0]])
+        mid = (p + q)[:2] / 2
+        if rim.contains(shapely.Point(*(mid + 1e-3 * n))):
+            n = -n
+        out.append((p.copy(), q.copy(), np.array([n[0], n[1], 0.0])))
+    return tuple(out)
+
+
 def walls_top(walls: Solid | None, polygon: Polygon, roof_z: float) -> tuple:
     """(F, eave): the outline of the walls' top and its height: the walls' up-facing faces at their top height
     (within 1 cm); a plain block (no solid), or a solid with no flat top, gives its polygon at *roof_z*."""

@@ -100,7 +100,7 @@ are wholly in or out), so a small cut in a big model only works on the triangles
   right-click menu. "Material" = a building's wall / roof material (its own override, else the project's) and a
   model's paint colour (or "its own colours").
 - **Show only this material**: hides everything that does not use the clicked / selected thing's material; Unhide
-  All brings it back (it is an ordinary Hide, so it is undoable the same way Hide is).
+  All brings it back (it is an ordinary Hide).
 - **Purge unused**: one command that removes unused components (existing `purge_definitions`), tags with nothing on
   them (never tag "0" or the current tag) and any other unused list the app keeps; says what went. One undo step.
 - **Remove all paint**: buildings back to the project's default materials (clears `building_textures` overrides),
@@ -187,6 +187,36 @@ are wholly in or out), so a small cut in a big model only works on the triangles
   *Remove all paint*, *Show only this material*, *Select same...* | shortcuts to what already exists (Stairs and
   Doors → Designs, Mirror, Rotated Rectangle, Unhide All, Units → Model Info, North angle → Location on Earth).
 - Find a tool reads the menus, so every new item is found there with its tooltip.
+
+## Calls made after the builder check (12-10, mine — the user can overrule)
+
+1. **Groups and component copies.** A group counts as one thing: its members are joined first. A component copy
+   is made unique first (`make_unique`), so the other copies never change; the result replaces it as a plain
+   item. Results made while editing inside a group stay in that group. The same rule for Round Corner, Stretch to
+   area and Check solid > Fix.
+2. **Which is first.** Union, Intersect, Split and Outer Shell run on the selection (order does not matter; with
+   3+ selected, Union / Intersect go pairwise, Split needs exactly two). **Subtract and Trim always ask for two
+   clicks** — the first click is the cutter — so a wrong order can't happen; a selection is ignored by them.
+3. **Copy Along Path.** The selection's bottom-centre goes on the path; the original stays and is not counted;
+   `10` = 10 copies from the path's start to its end (both ends included). Copies only **turn about the
+   vertical** to follow the path seen from above (buildings can't tilt; models don't either, for the same look).
+4. **Tag tool.** Works on buildings and models; clicking a group tags all its members; a sticker is skipped with a
+   message (it follows its wall). No new tag fields on stickers or groups.
+5. **Size and speed.** The Python twin is used in the app when `_core` is missing (house rule), not only in tests.
+   Target with Rust: buildings at once; a 100k-triangle model cut in a few seconds (helper thread, busy message),
+   thanks to the box guard (only triangles near the other solid enter the tree). The twin refuses when more than
+   20 000 triangles would enter the tree: "This model is too big without the fast part (tools/build_rust.py)".
+6. **What carries over.** The result keeps the **first** input's id, name, tag and paint (first click; for a
+   selection, the lowest id). Stickers whose centre is still on the result's surface stay, the others are dropped
+   (Ctrl+Z brings them back). Owned dimensions whose two points are still on the surface stay. A building joined
+   with a model becomes a model with the building's wall / roof **colours**; its tiled photo textures are not
+   carried (said in the status message).
+7. **Curtain walls, lattices, pipes made on a building belong to it.** The project keeps an `attached` link
+   (model id → building id; saved, part of undo): they move, turn, scale, mirror and delete with the building,
+   like stickers. Moving the model alone just moves it. A pipe drawn in the air or on the ground belongs to nothing.
+
+Also corrected: Hide is view state, not an undo step — *Show only this material* is brought back by Unhide like
+any Hide.
 
 ## Order of work
 

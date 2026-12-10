@@ -32,9 +32,9 @@ def _dialog(tmp_path, ticks=(".obj",), name="house", located=True, offset=None):
     return dlg
 
 
-def test_the_window_offers_the_five_formats(qapp, tmp_path):
+def test_the_window_offers_the_six_formats(qapp, tmp_path):
     dlg = _dialog(tmp_path)
-    assert tuple(dlg.formats) == EXPORT_KINDS == (".obj", ".dae", ".kmz", ".gdb", ".slpk")
+    assert tuple(dlg.formats) == EXPORT_KINDS == (".obj", ".dae", ".kmz", ".gdb", ".slpk", ".3dml")
 
 
 def test_targets_name_every_file(qapp, tmp_path):
@@ -96,7 +96,7 @@ def test_the_geodatabase_zip_unzips_to_one_gdb_folder(qapp, tmp_path):
 @pytest.mark.skipif(not collada_available(), reason="pycollada is not installed")
 def test_every_format_is_written_and_old_ones_replaced(qapp, tmp_path):
     (tmp_path / "house.obj").write_text("old")
-    dlg = _dialog(tmp_path, ticks=EXPORT_KINDS, name="house")
+    dlg = _dialog(tmp_path, ticks=[k for k in EXPORT_KINDS if k != ".3dml"], name="house")  # 3DML: test_skyline_3dml
     written = write_exports(dlg.project, dlg.choice())
     assert [p.name for p in written] == ["house.obj", "house.dae", "house.kmz", "house.gdb", "house.gdb.zip",
                                          "house.slpk"]

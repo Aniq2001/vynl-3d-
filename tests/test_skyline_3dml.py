@@ -122,7 +122,7 @@ def test_the_design_is_written_as_3d_tiles_placed_by_the_root_alone(tmp_path):
     got = np.vstack(got)
     want = frame.lonlat(_world_points(prj))
     mid = (want.min(0) + want.max(0)) / 2
-    want[:, 2] += skyline3dml.geoid_height(mid[1], mid[0])  # on the ellipsoid: Skyline takes the geoid off again
+    want[:, 2] += skyline3dml.geoid_height(want[:, 1], want[:, 0])  # on the ellipsoid: Skyline takes it off again
     metres = np.array([111320 * np.cos(np.radians(mid[1])), 110574, 1.0])
     assert _nearest(got * metres, want * metres) < 0.002 and _nearest(want * metres, got * metres) < 0.002
 

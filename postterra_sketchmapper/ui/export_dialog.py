@@ -1,5 +1,5 @@
-"""One Export window: tick the formats (OBJ, DAE, KMZ, GDB, SLPK), pick a folder and a name, and they are all written
-in one go.
+"""One Export window: tick the formats (OBJ, DAE, KMZ, GDB, SLPK, 3DML), pick a folder and a name, and they are all
+written in one go. 3DML is made by Skyline's converter (TerraExplorer Pro): without it its box is off and says why.
 
 The map formats need to know where the design is on Earth. When it isn't placed yet, the window says so itself (no
 pop-up) and offers the Location window, to find the place on the map (this window carries on when it closes). Files
@@ -19,8 +19,8 @@ from PySide6.QtCore import Qt
 from ..loaders import collada_available
 from . import store
 
-EXPORT_KINDS = (".obj", ".dae", ".kmz", ".gdb", ".slpk")
-MAP_KINDS = {".kmz", ".gdb", ".slpk"}
+EXPORT_KINDS = (".obj", ".dae", ".kmz", ".gdb", ".slpk", ".3dml")
+MAP_KINDS = {".kmz", ".gdb", ".slpk", ".3dml"}
 NEEDS_COLLADA = {".dae", ".kmz"}
 LABELS = {  # extension: (name, what it is for)
     ".obj": ("OBJ", "3D model with its textures, for most 3D programs"),
@@ -28,6 +28,7 @@ LABELS = {  # extension: (name, what it is for)
     ".kmz": ("KMZ", "Google Earth: the model placed on the globe"),
     ".gdb": ("GDB", "Esri File Geodatabase: footprints and 3D buildings for ArcGIS and QGIS"),
     ".slpk": ("SLPK", "Esri Scene Layer Package: the textured model for ArcGIS scenes"),
+    ".3dml": ("3DML", "Skyline 3D mesh layer: the textured model for TerraExplorer"),
 }
 
 
@@ -112,6 +113,14 @@ class ExportDialog(QtWidgets.QDialog):
             if ext in NEEDS_COLLADA and not collada:
                 cb.setEnabled(False)
                 cb.setToolTip("Needs the pycollada package:  python -m pip install pycollada")
+            if ext == ".3dml":
+                from ..skyline3dml import status as skyline_status
+
+                ready, why = skyline_status()
+                if not ready:
+                    cb.setChecked(False)
+                    cb.setEnabled(False)
+                    cb.setToolTip(why)
             cb.toggled.connect(lambda _on: self.refresh())
             self.formats[ext] = cb
             box.addWidget(cb)
@@ -143,7 +152,7 @@ class ExportDialog(QtWidgets.QDialog):
         self.folder.textChanged.connect(lambda _t: self.refresh())
         self.name.textChanged.connect(lambda _t: self.refresh())
 
-        self.place_note = QtWidgets.QLabel("KMZ, GDB and SLPK need to know where the design is on Earth.")
+        self.place_note = QtWidgets.QLabel("KMZ, GDB, SLPK and 3DML need to know where the design is on Earth.")
         self.place_note.setWordWrap(True)
         self.place_btn = QtWidgets.QPushButton("Find it on the map…")
         self.place_btn.setToolTip("The Location window: find the place and put the design on the map (or type the "

@@ -43,14 +43,15 @@ def test_regular_polygon_is_a_circle_of_the_right_size():
 def test_text_labels_are_undoable_and_saved(tmp_path):
     prj = Project()
     prj.new_scene()
-    prj.add_building(box(0, 0, 10, 6), height=8)
-    i = prj.add_annotation("Main entrance", (5, 0, 1.5))
-    assert prj.annotations[i] == {"text": "Main entrance", "point": [5.0, 0.0, 1.5]}
+    b = prj.add_building(box(0, 0, 10, 6), height=8)
+    i = prj.add_annotation("Main entrance", (5, 0, 1.5))  # on the front wall: it goes with the building
+    assert prj.annotations[i] == {"text": "Main entrance", "point": [5.0, 0.0, 1.5], "owner": ["b", b.id]}
     prj.undo()
     assert prj.annotations == []
     prj.redo()
     prj.save(tmp_path / "t.ptsm")
-    assert Project.open(tmp_path / "t.ptsm").annotations == [{"text": "Main entrance", "point": [5.0, 0.0, 1.5]}]
+    assert Project.open(tmp_path / "t.ptsm").annotations == [{"text": "Main entrance", "point": [5.0, 0.0, 1.5],
+                                                             "owner": ["b", b.id]}]
     prj.remove_annotation(0)
     assert prj.annotations == []
     with pytest.raises(ValueError):

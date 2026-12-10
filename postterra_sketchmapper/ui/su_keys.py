@@ -1,0 +1,181 @@
+"""The keys of SketchUp's Quick Reference Card that the other tools don't cover yet, for the main window (a mixin
+placed first in MainWindow's bases, chaining the hooks it takes over with super()).
+
+Typed values (the command line, as SketchUp's Measurements box):
+
+* **24s** in Circle: circles get 24 sides; right after a circle is drawn it is made again with them (one undo step).
+* **5r / 12s** right after a Curve bend: the bent wall's radius becomes 5 m; the arc is made of 12 pieces.
+* **10m** (a length with its unit: 850cm, 1200mm) right after a Scale drag: the side you pulled becomes that long,
+  the rest in step. A plain number (1.5) is still a factor.
+* **3:12** wherever an angle is typed (Rotate): a slope, rise over run (cad.parse_angle).
+* **x5** right after a Ctrl copy with Move or Rotate: X goes to the command line (instead of picking Text), so x5
+  makes the array as 5x does.
+* A number (35, 35deg) with the **Zoom** tool: the field of view.
+"""
+from __future__ import annotations
+
+import math
+import re
+
+import numpy as np
+
+from .. import cad
+from ..modeling import arc_steps
+
+_SEGMENTS = re.compile(r"^\s*(\d+)\s*s\s*$", re.I)
+_RADIUS = re.compile(r"^\s*(.*\S)\s*r\s*$", re.I)
+_UNIT = re.compile(r"\d\s*(mm|cm|km|m)\b", re.I)
+
+
+def parse_segments(text: str) -> int | None:
+    """24 from "24s" (SketchUp's segments), None for anything else."""
+    m = _SEGMENTS.match(text or "")
+    return int(m.group(1)) if m and int(m.group(1)) > 0 else None
+
+
+def parse_radius(text: str) -> float | None:
+    """5.0 from "5r" (SketchUp's radius for an arc), None for anything else."""
+    m = _RADIUS.match(text or "")
+    if not m:
+        return None
+    try:
+        r = cad.parse_length(m.group(1))
+    except cad.CadInputError:
+        return None
+    return r if r > 0 else None
+
+
+def has_length_unit(text: str) -> bool:
+    """Whether *text* is a length with its unit (10m, 850cm), not a bare number."""
+    return bool(_UNIT.search(text or ""))
+
+
+def bulge_for_radius(chord: float, radius: float) -> float:
+    """How far the middle of an arc of *radius* over a *chord* stands off it (the smaller arc)."""
+    half = float(chord) / 2.0
+    if radius < half - 1e-9:
+        raise ValueError(f"A radius of {radius:.2f} m is too small for this {chord:.2f} m wall: at least "
+                         f"{half:.2f} m")
+    return float(radius) - math.sqrt(max(float(radius) ** 2 - half * half, 0.0))
+
+
+def per_turn_for_segments(n: int, chord: float, bulge: float) -> int:
+    """The sides a full turn would have (bulge_arc's per_turn) for the arc over *chord* to be *n* pieces (rounded up
+    to an even count: an arc keeps a corner at its middle)."""
+    want = int(n) + int(n) % 2
+    sweep = 4.0 * math.atan2(2.0 * abs(float(bulge)), float(chord))
+    guess = max(3, int(want * 2 * math.pi / max(sweep, 1e-9)))
+    for per_turn in sorted(range(max(3, guess - 3), guess + 4), key=lambda p: abs(p - guess)):
+        k = arc_steps(sweep, per_turn)
+        if k + k % 2 == want:
+            return per_turn
+    return guess
+
+
+class SuKeys:
+    """Mixed into MainWindow (see the module docstring)."""
+
+    # ------------------------------------------------------------------ typed values
+    def _su_keys_typed(self, text) -> bool:
+        """cadtools._cmd_submit: True when *text* was one of the typed values above."""
+        if self.click_mode == "zoom":
+            try:
+                self.set_field_of_view(cad.parse_angle(text))
+            except cad.CadInputError:
+                return False
+            return True
+        n = parse_segments(text)
+        d = self._recent_drag()
+        if d is not None and d["kind"] == "curve" and (n is not None or parse_radius(text) is not None):
+            return self._typed_curve(d, text, n)
+        if d is not None and d["kind"] == "scale" and has_length_unit(text):
+            return self._typed_scale_length(d, text)
+        if n is not None and self.click_mode == "circle":
+            return self._typed_circle_sides(n)
+        return False
+
+    def _recent_drag(self):
+        """The last drag, while a typed number still makes it exact (sketchtools._remember_drag)."""
+        d = getattr(self, "_last_drag", None)
+        return d if d is not None and len(self.project._undo) == self._last_drag_undo else None
+
+    def _array_possible(self) -> bool:
+        """Right after a Ctrl copy with Move or Rotate: x5 makes an array (cadtools._TypeToCommandLine)."""
+        d = self._recent_drag()
+        return bool(d is not None and d.get("copy") and d["kind"] in ("move", "rotate"))
+
+    def _typed_circle_sides(self, n: int) -> bool:
+        box = self.circle_sides
+        sides = min(max(n, box.minimum()), box.maximum())
+        box.setValue(sides)
+        note = "" if sides == n else f" (circles have {box.minimum()} to {box.maximum()})"
+        last = getattr(self, "_su_circle", None)
+        if last is not None and len(self.project._undo) == last[2] and self.project.building(last[3]) is not None:
+            center, radius = last[0], last[1]
+            self.undo()  # the circle just drawn goes, and comes back with its new sides: one undo step still
+            self._circle_center = np.asarray(center, float)
+            self._circle_radius(radius)
+            msg = f"Circle made again with {sides} sides{note}"
+        else:
+            msg = f"Circles now have {sides} sides{note}"
+        self.cmd_bar.log(msg)
+        self.statusBar().showMessage(msg)
+        return True
+
+    def _circle_radius(self, radius):
+        """sketchtools._circle_radius, remembering the circle so 24s right after it can make it again."""
+        center = getattr(self, "_circle_center", None)
+        center = None if center is None else np.array(center, float)
+        done = super()._circle_radius(radius)
+        if done and center is not None and self.project.buildings:
+            self._su_circle = (center, float(radius), len(self.project._undo), self.project.buildings[-1].id)
+        return done
+
+    def _typed_curve(self, d, text, n) -> bool:
+        prj = self.project
+        try:
+            if n is not None:
+                bulge = float(d.get("t", 0.0))
+                if abs(bulge) < 1e-6:
+                    raise ValueError("Bend the wall first, then type the pieces (12s)")
+                d["per_turn"] = per_turn_for_segments(n, d["chord"], bulge)
+                msg = f"Wall bent in {n + n % 2} pieces"
+            else:
+                r = parse_radius(text)
+                bulge = math.copysign(bulge_for_radius(d["chord"], r), d.get("t", 0.0) or 1.0)
+                msg = f"Wall bent to a radius of exactly {r:.2f} m ({abs(bulge):.2f} m {'out' if bulge > 0 else 'in'})"
+            prj.curve_wall(d["ids"][0], d["ring"], d["edge"], bulge,
+                           per_turn=d.get("per_turn", self.circle_sides.value()), checkpoint=False, base=d["base"])
+            d["t"] = bulge
+        except ValueError as e:
+            self.cmd_bar.log(str(e))
+            return True
+        self._after_model_change()
+        self._last_drag_undo = len(prj._undo)
+        self.cmd_bar.log(msg)
+        self.statusBar().showMessage(msg + " (Ctrl+Z to undo)")
+        return True
+
+    def _typed_scale_length(self, d, text) -> bool:
+        """A length after a Scale drag: the side pressed on (east/west: the width, north/south: the depth) becomes
+        that long, as SketchUp's typed length for the grip pulled."""
+        try:
+            length = cad.parse_length(text)
+        except cad.CadInputError as e:
+            self.cmd_bar.log(str(e))
+            return True
+        bounds = self.project._pose_bounds(d["base"])
+        if bounds is None or length <= 0:
+            self.cmd_bar.log("Type a length above 0, like 10m")
+            return True
+        lo, hi = np.asarray(bounds[0], float), np.asarray(bounds[1], float)
+        size, ctr = hi - lo, (lo + hi) / 2
+        pos = np.asarray(d["pos"], float)
+        across = [abs(pos[k] - ctr[k]) / max(size[k] / 2, 1e-9) for k in (0, 1)]
+        k = 0 if across[0] >= across[1] else 1
+        if size[k] < 1e-6:
+            k = 1 - k
+        factor = float(length / max(size[k], 1e-9))  # a plain float: its repr is the typed text
+        if not self._typed_after_drag(repr(factor)):
+            return False
+        si

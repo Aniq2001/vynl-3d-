@@ -101,7 +101,9 @@ class RoofSelect:
             return False
         self.selected_roof = None
         self._after_model_change(select=[b.id])
-        self.statusBar().showMessage(f"The roof of building #{b.id} is off; its walls stay (Ctrl+Z to undo)")
+        done = f"The roof of building #{b.id} is off; its walls stay (Ctrl+Z to undo)"
+        self._hint(done)  # the chip said what Delete would do; now it says what it did
+        self.statusBar().showMessage(done)
         return True
 
     def _render_roof_labels(self, b):

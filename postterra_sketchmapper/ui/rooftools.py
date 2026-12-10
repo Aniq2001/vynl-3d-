@@ -422,7 +422,7 @@ class RoofTools(LiveBuilding):
             self._roof_say(str(e))
             return False
         self._after_model_change(select=[b.id])
-        self.statusBar().showMessage(f"The roof of building #{b.id} is off; its walls stay (Ctrl+Z to undo)")
+        self._roof_say(f"The roof of building #{b.id} is off; its walls stay (Ctrl+Z to undo)")
         self._roof_bar_update()
         return True
 

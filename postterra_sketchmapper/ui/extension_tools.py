@@ -1079,8 +1079,8 @@ class ExtensionTools:
             [item("Measure"), item("Protractor")],
             [ta.get("dimension"), item("Text"), item("3D Text…")],
             [item("Section")],
-            [item("Rectangle"), item("Rotated Rectangle"), item("Polygon"), item("Circle"), item("Curve"),
-             item("Line"), item("Cut"), item("Roof")],
+            [item("Rectangle"), item("Rotated Rectangle"), item("Polygon"), item("Circle"), item("3 Point Arc"),
+             item("Curve"), item("Line"), item("Cut"), item("Roof")],
             [item("Sandbox")],
             [item("Place sticker"), item("Move sticker")],
         ]

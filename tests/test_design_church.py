@@ -43,7 +43,7 @@ def _pieces(part) -> int:
 
 # ------------------------------------------------------------------ the kind
 def test_the_church_kind_has_the_sheet_then_the_gothic_pieces():
-    assert ds.CATEGORIES[-1] == "Church"
+    assert ds.CATEGORIES[-2:] == ("Church", "Sarawak")
     own = [d.key for d in ds.DESIGNS if d.category == "Church"]
     assert tuple(own) == CHURCH
     gothic = tuple(d.key for d in dg.DESIGNS)

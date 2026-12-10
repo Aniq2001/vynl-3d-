@@ -396,7 +396,7 @@ COMMANDS: tuple[CommandSpec, ...] = (
          "Push/Pull"),
     _cmd("height", "h", "Set the exact height of the selected objects, like 3 or 2.5m."),
     _cmd("move", "m", "Move the selected objects: pick a base point, then where it goes (or type @dx,dy)."),
-    _cmd("copy", "co cp", "Copy the selected objects: pick a base point, then where each copy goes."),
+    _cmd("copy", "co cp cop", "Copy the selected objects: pick a base point, then where each copy goes."),
     _cmd("rotate", "ro", "Turn the selected objects around a point: pick the center, then pick or type the angle."),
     _cmd("scale", "sc", "Make the selected objects bigger or smaller from a base point, like 2 or 0.5."),
     _cmd("mirror", "mi", "Flip the selected objects across a line you pick with two points."),
@@ -419,7 +419,7 @@ COMMANDS: tuple[CommandSpec, ...] = (
     _cmd("grid", "gr", "Turn the snap grid on or off, or change its spacing."),
     _cmd("select", "sel", "Pick the objects the next command will work on."),
     _cmd("circle", "c ci", "Draw a round building: pick the centre, then pick or type the radius."),
-    _cmd("curve", "cv arc", "Bend a wall into a curve: press on the wall, drag out or in, then type the exact "
+    _cmd("curve", "cv arc cur", "Bend a wall into a curve: press on the wall, drag out or in, then type the exact "
                             "bulge. While drawing a polygon, A makes the next side curved and L straight."),
     _cmd("shapes", "shp", "Ready building shapes (circle, oval, L, U, star...): click one, then click the "
                           "ground."),

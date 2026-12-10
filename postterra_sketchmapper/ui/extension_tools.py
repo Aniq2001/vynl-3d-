@@ -27,6 +27,8 @@ SOLID_MODES = ("solid_union", "solid_subtract", "solid_intersect", "solid_trim",
 EXT_CLICK_TOOLS: tuple = ("tagtool", "dimension", "pipe", "copypath", "curtain", "lattice",
                           *SOLID_MODES)  # modes whose clicks come to _su_tools_click
 SOLID_BIG = 5000  # triangles: more than this and a Solid Tools job runs on a helper thread
+CHECK_BIG = 20_000  # triangles: Check solid and Fix solid on a bigger model run on a helper thread
+SNAP_PIXELS = 10  # a Dimension or path click this close to a corner or an edge middle goes onto it
 ROUND_STYLE_WORDS = {"round": "Round", "bevel": "Cut off"}
 ROUND_WHICH_WORDS = {"corners": "Corners", "roof": "Roof edge", "both": "Both"}
 ROUND_CHOICES = [(s, w) for w in so.ROUND_WHICH for s in so.ROUND_STYLES]  # Tab: the style, then which edges
@@ -274,7 +276,7 @@ class ExtensionTools:
             self.statusBar().showMessage("Select one building, then type its new floor area")
             return False
         b = self.project.building(sorted(bids)[0])
-        self._ext_state = {"mode": "stretch", "bid": b.id}
+        self._ext_state = {"mode": "stretch", "bid": b.id, "rev": self.project._rev}
         prompt = f"Floor area now {b.area:.1f} m² · type the new area, like 120 (120,x or 120,y: one way only)"
         self.cmd_bar.set_prompt(prompt)
         self.statusBar().showMessage(prompt)
@@ -287,11 +289,18 @@ class ExtensionTools:
         m = re.fullmatch(r"\s*([0-9]*\.?[0-9]+)\s*(?:m2|m²|sqm)?\s*(?:,\s*([xXyY]))?\s*", text)
         if m is None:
             return False
+        st = self._ext_state
+        bids = self._selection()[0]
+        if len(bids) != 1:  # the selection changed: the number is not for Stretch any more
+            self._ext_state = None
+            return False
+        st["bid"] = next(iter(bids))  # it follows the selection, like Round Corner
         try:
-            b = qo.stretch_to_area(self.project, self._ext_state["bid"], float(m.group(1)), m.group(2))
+            b = qo.stretch_to_area(self.project, st["bid"], float(m.group(1)), m.group(2))
         except ValueError as e:
             self.statusBar().showMessage(str(e))
             return True
+        st["rev"] = self.project._rev
         self._after_model_change(select=[b.id])
         self.statusBar().showMessage(f"Floor area {b.area:.1f} m² (Ctrl+Z to undo)")
         return True
@@ -368,7 +377,61 @@ class ExtensionTools:
         pts = st.get("pts", [])
         if len(pts) == 2:
             return self._dimension_offset_point(x, y, *pts)
-        return self._tape_point(x, y)
+        return self._ext_snap(self._tape_point(x, y), x, y)
+
+    def _ext_snap(self, p, x, y, pixels: float = SNAP_PIXELS):
+        """Where a Dimension or path click at world point *p* (screen x, y) really goes: onto the nearest corner,
+        else edge middle, of the buildings and models there, the path's own points and the Tape Measure guide
+        points, when one is within *pixels* on the screen; else *p*."""
+        from ..gui import _world_to_display
+
+        if p is None:
+            return None
+        p = np.asarray(p, float)
+        ren = self._renderer_at(x, y)
+        cam = np.asarray(ren.GetActiveCamera().GetPosition(), float)
+        corners, middles = self._ext_snap_points(p, max(1.0, 0.05 * float(np.linalg.norm(cam - p))))
+
+        def screen(P):
+            return np.array([[*_world_to_display(self.plotter, q, ren), 0.0] for q in P], float).reshape(-1, 3)
+
+        Sc, Sm = screen(corners), screen(middles)
+        q, kind = dims.snap_point((x, y, 0.0), Sc, Sm, pixels)
+        if kind is None:
+            return p
+        P, S = (corners, Sc) if kind == "corner" else (middles, Sm)
+        return np.asarray(P[int(np.flatnonzero(np.all(S == q, axis=1))[0])], float)
+
+    def _ext_snap_points(self, p, reach: float) -> tuple:
+        """(corners, edge middles) within *reach* metres of world point *p*."""
+        prj = self.project
+        hidden_b, hidden_m = self._hidden_now()
+        cs, ms = [], []
+        for b in prj.buildings:
+            lo, hi = dims.building_box(b)
+            if b.id in hidden_b or np.any(p < lo - reach) or np.any(p > hi + reach):
+                continue
+            c, m = dims.snap_points_of_building(b)
+            cs.append(c)
+            ms.append(m)
+        for m in prj.models:
+            lo, hi = (np.asarray(v, float) for v in m.bounds())
+            if m.id in hidden_m or np.any(p < lo - reach) or np.any(p > hi + reach):
+                continue
+            V = np.asarray(m.world_mesh()[0], float)
+            cs.append(V[np.linalg.norm(V - p, axis=1) <= reach][:5000])
+        st = self._ext_state or {}
+        if st.get("pts"):
+            cs.append(np.asarray(st["pts"], float))
+        if getattr(self, "guide_points", None):
+            cs.append(np.asarray(self.guide_points, float))
+
+        def near(L):
+            L = [np.asarray(a, float).reshape(-1, 3) for a in L if len(a)]
+            A = np.vstack(L) if L else np.zeros((0, 3))
+            return A[np.linalg.norm(A - p, axis=1) <= reach]
+
+        return near(cs), near(ms)
 
     def dimension_click_at(self, p) -> bool:
         """The Dimension tool's click at world point *p*: the first point, the second, then where the line goes."""
@@ -599,10 +662,11 @@ class ExtensionTools:
             return False
         t = text.strip()
         try:
+            closed = bool(st.get("closed"))  # round a loop: never two copies on its start
             if t.isdigit():
-                pos, head = pathtools.points_along(st["path"], count=int(t))
+                pos, head = pathtools.points_along(st["path"], count=int(t), closed=closed)
             else:
-                pos, head = pathtools.points_along(st["path"], spacing=cad.parse_length(t))
+                pos, head = pathtools.points_along(st["path"], spacing=cad.parse_length(t), closed=closed)
         except Exception as e:
             self.statusBar().showMessage(str(e) if isinstance(e, ValueError) else
                                          "Type how many copies (10) or the spacing (2.5m)")
@@ -636,7 +700,7 @@ class ExtensionTools:
             hit = self._model_hit(x, y)
             if hit is not None and hit.get("bid") is not None:
                 return self.pipe_round_roof(hit["bid"])
-        return self.path_click_at(self._tape_point(x, y))
+        return self.path_click_at(self._ext_snap(self._tape_point(x, y), x, y))
 
     # ---- Curtain wall, Lattice
     def _curtain_parts_for(self, outline, normal, holes, mode, cols=None, rows=None) -> list:
@@ -911,15 +975,32 @@ class ExtensionTools:
         if not items or items[0][0] == "g":
             self._solid_say("Select one building or model to check")
             return None
-        r = so.check_item(self.project, *items[0])
-        edges = [e for e in (r["open_edges"], r["many_edges"]) if len(e)]
-        if edges:
-            E = np.vstack(edges)
-            self.plotter.add_mesh(lines_mesh([r["vertices"][list(e)] for e in E]), color="#e53935", line_width=4,
-                                  pickable=False, name="solid_problems", reset_camera=False, lighting=False)
-        self.plotter.render()
-        self._solid_say(r["message"])
-        return r
+        prj, item = self.project, items[0]
+
+        def work():
+            try:
+                return so.check_item(prj, *item)
+            except ValueError as e:
+                return e
+
+        def done(r):
+            if isinstance(r, Exception):
+                self._solid_say(str(r))
+                return None
+            edges = [e for e in (r["open_edges"], r["many_edges"]) if len(e)]
+            if edges:
+                E = np.vstack(edges)
+                self.plotter.add_mesh(lines_mesh([r["vertices"][list(e)] for e in E]), color="#e53935",
+                                      line_width=4, pickable=False, name="solid_problems", reset_camera=False,
+                                      lighting=False)
+            self.plotter.render()
+            self._solid_say(r["message"])
+            return r
+
+        if so.triangles_in(prj, [item]) > CHECK_BIG and not self.synchronous:
+            self.run_task("Checking…", work, done)
+            return None
+        return done(work())
 
     def fix_solid(self):
         """Extensions > Fix solid on the selected model (one undo step)."""
@@ -927,11 +1008,36 @@ class ExtensionTools:
         if not items or items[0][0] != "m":
             self._solid_say("Select one model to fix (buildings are always closed solids)")
             return None
-        try:
-            info = so.fix_model(self.project, items[0][1])
-        except ValueError as e:
-            self._solid_say(str(e))
+        prj, mid = self.project, items[0][1]
+        rev = prj._rev
+
+        def work():
+            try:
+                return so.mend_model(prj, mid)
+            except ValueError as e:
+                return e
+
+        def done(res):
+            if isinstance(res, Exception):
+                self._solid_say(str(res))
+                return None
+            if prj._rev != rev:
+                self._solid_say("The model changed while that was worked out: try again.")
+                return None
+            try:
+                return self._fixed(mid, so.put_mended(prj, mid, *res))
+            except ValueError as e:
+                self._solid_say(str(e))
+                return None
+
+        if so.triangles_in(prj, items[:1]) > CHECK_BIG and not self.synchronous:
+            self.run_task("Mending…", work, done)
             return None
+        return done(work())
+
+    def _fixed(self, mid, info):
+        """Fix solid's model *mid* is mended: show it and say what was done."""
+        items = [("m", mid)]
         self._drop_problems()
         self._after_model_change()
         self._set_selection(set(), {items[0][1]})
@@ -1112,7 +1218,7 @@ class ExtensionTools:
             return False
         if getattr(self, "_round_cfg", None) is None:
             self._round_cfg = ROUND_CHOICES[0]
-        self._ext_state = {"mode": "round", "bids": sorted(bids)}
+        self._ext_state = {"mode": "round", "bids": sorted(bids), "rev": self.project._rev}
         self._round_prompt()
         self.focus_command_line()
         return True
@@ -1145,6 +1251,8 @@ class ExtensionTools:
                     said.append(str(e))
             if not done:
                 prj._undo.pop()  # nothing changed: no undo step
+        if st is not None:
+            st["rev"] = prj._rev  # a number typed next is still a radius, until something else changes
         if done:
             self._after_model_change(select=done)
         n = len(done)
@@ -1230,6 +1338,8 @@ class ExtensionTools:
 
     def _ext_typed(self, text) -> bool:
         st = self._ext_state
+        if st is not None and st.get("mode") in ("stretch", "round") and st.get("rev") != self.project._rev:
+            self._ext_state = st = None  # the design changed since (a drag, an undo): the number is for that
         if st is not None and st.get("mode") == "stretch" and self._stretch_typed(text):
             return True
         if st is not None and st.get("mode") == "round" and self._round_typed(text):

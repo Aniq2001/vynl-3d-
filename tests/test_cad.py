@@ -297,11 +297,11 @@ def test_formatting():
 
 EXPECTED_COMMANDS = {
     "rectangle": ("rec", "rect"), "polygon": ("pol", "pl"), "pushpull": ("pp", "p"), "height": ("h",),
-    "move": ("m",), "copy": ("co", "cp"), "rotate": ("ro",), "scale": ("sc",), "mirror": ("mi",),
+    "move": ("m",), "copy": ("co", "cp", "cop"), "rotate": ("ro",), "scale": ("sc",), "mirror": ("mi",),
     "array": ("ar",), "offset": ("o",), "erase": ("e", "del"), "undo": ("u",), "redo": ("re",),
     "distance": ("di", "dist"), "area": ("aa",), "zoom": ("z",), "layer": ("la",), "import": ("imp", "i"),
     "export": ("exp",), "paint": ("b",), "sticker": ("st",), "ortho": ("or",), "osnap": ("os",),
-    "grid": ("gr",), "select": ("sel",), "circle": ("c", "ci"), "curve": ("cv", "arc"), "shapes": ("shp",), "text": ("tx",), "section": ("sec",),
+    "grid": ("gr",), "select": ("sel",), "circle": ("c", "ci"), "curve": ("cv", "arc", "cur"), "shapes": ("shp",), "text": ("tx",), "section": ("sec",),
     "scene": ("scn",), "style": ("sty",), "line": ("ln",), "around": ("band",), "inset": ("in", "f"),
     "auto": ("auto3d",),
     "facade": ("fac",), "ornament": ("orn", "trace"), "block": ("blk",), "group": ("grp",), "component": ("comp",), "explode": ("xp",),

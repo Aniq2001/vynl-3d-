@@ -12,6 +12,10 @@ change it, apart from its walls.
 * A value typed then makes it exact: ``30°`` or ``30d`` is the pitch, a plain number the ridge height (right after a
   drag: what was dragged, in place of the drag's value). Delete takes the roof off; Esc stops editing (Esc again:
   back to Select). Ctrl+Z during a drag cancels the drag only.
+* Draw: click the ridge's points on top of the walls (a point near a wall goes onto it: a gable end there; one
+  near the walls' middle line goes onto it; a side nearly square to the walls is made square), then Enter or a
+  second click on the last point; one point is a peak. Then move the mouse up for the height and click,
+  or type it (metres above the eaves). Esc drops the drawing.
 * A hand-made roof (edited face by face) keeps its shape: its bar says so, and picking a type starts it again from
   settings.
 * In Select, the bar shows for a roof selected on its own (ui/roofsel.py), so its settings can be typed there too.
@@ -37,6 +41,8 @@ SHAPE_KEY = "roof/kind"
 CHIP_TOP = 12  # the chip row's gap from the top of the view (as the Cut tool's)
 BAR_GAP = 6  # between the chips and the value bar
 GRAB_PX = 8  # how near (screen pixels) the mouse must be to grab a handle
+MIDDLE_SNAP = 0.15  # Draw: a ridge point this near (metres) the walls' middle line goes onto it
+SQUARE_SNAP = 3.0  # Draw: a ridge side this near square to the walls (degrees) is made square
 DECIDE_PX = 6  # the first pixels of a ridge drag decide: up or down (its height) or across (moved over)
 HANDLE_COLOUR = "#ff8c1a"
 DRAG_WORDS = {"rise": "ridge {:.2f} m above the eaves", "shift": "ridge moved {:+.2f} m",
@@ -120,7 +126,8 @@ class RoofBar(QtWidgets.QWidget):
         spec = piece.spec
         hand = not piece.parametric
         flat = spec.kind == "flat"
-        shown = {"pitch": not flat, "ridge": not flat, "overhang": True, "thickness": True, "parapet": flat}
+        sloped = not flat and spec.kind != "drawn"  # a drawn roof's ridge is drawn again, not typed
+        shown = {"pitch": sloped, "ridge": sloped, "overhang": True, "thickness": True, "parapet": flat}
         pitch = piece.pitch_deg()
         rise = spec.rise if spec.rise is not None else piece.top() - piece.eave
         values = {"pitch": pitch or 0.0, "ridge": rise, "overhang": spec.overhang, "thickness": spec.thickness,
@@ -133,7 +140,7 @@ class RoofBar(QtWidgets.QWidget):
             sb.setEnabled(not hand)
             sb.setVisible(shown[name] and not hand)
             self._labels[name].setVisible(shown[name] and not hand)
-        self.turn_btn.setVisible(not hand and spec.kind not in ("flat", "pyramid"))
+        self.turn_btn.setVisible(not hand and spec.kind not in ("flat", "pyramid", "drawn"))
         self.note.setVisible(hand)
         self.adjustSize()
 
@@ -168,6 +175,7 @@ class RoofTools(LiveBuilding):
         self.roof_editing = None  # the building whose roof the tool is editing
         self._roof_drag = None  # a handle being dragged: {"h", "x0", "y0", "base", "field", "dir", "v0", "value"}
         self._roof_last = None  # the drag just made, which a typed value replaces: {"bid", "field", "base"}
+        self._roof_draw = None  # Draw under way: {"bid", "pts": [xy], "stage": "points" | "lift", "F", "eave", "z"}
         host = self.plotter.interactor.parentWidget() if hasattr(self.plotter, "interactor") else self
         self.roof_chips = RoofChips(host)
         self.roof_chips.set_index(ROOF_CHIPS.index(self.roof_kind))
@@ -195,6 +203,8 @@ class RoofTools(LiveBuilding):
         """Put *kind* on from now on; the roof being edited changes to it (one undo step)."""
         if kind not in ROOF_CHIPS:
             return
+        if kind != "drawn":
+            self._roof_draw_drop()
         self.roof_kind = kind
         store.settings().setValue(SHAPE_KEY, kind)
         if self.roof_chips.index() != ROOF_CHIPS.index(kind):
@@ -213,6 +223,7 @@ class RoofTools(LiveBuilding):
     def _roof_mode_changed(self, mode):
         """set_mode: editing stops; the chips show while Roof is the tool."""
         self._roof_drop()
+        self._roof_draw_drop()
         self._roof_last = None
         self.roof_editing = None
         chips = getattr(self, "roof_chips", None)
@@ -245,12 +256,13 @@ class RoofTools(LiveBuilding):
                             size.height())
 
     def _roof_busy(self) -> bool:
-        """Esc stops editing first (navigation._tool_busy)."""
-        return self.click_mode == "roof" and self.roof_editing is not None
+        """Esc stops editing (or drawing) first (navigation._tool_busy)."""
+        return self.click_mode == "roof" and (self.roof_editing is not None or self._roof_draw is not None)
 
     def escape_roof(self) -> None:
-        """Esc: stop editing the roof (the tool stays); a drag under way is dropped."""
+        """Esc: stop editing the roof (the tool stays); a drag or a drawing under way is dropped."""
         self._roof_drop()
+        self._roof_draw_drop()
         self._roof_last = None
         self.roof_editing = None
         self._roof_bar_update()
@@ -308,6 +320,8 @@ class RoofTools(LiveBuilding):
 
     def _roof_click(self, x, y, ctrl=False) -> bool:
         """A click in the Roof tool: the building under the mouse gets the lit type and becomes the one edited."""
+        if self._roof_draw is not None:  # the next point of a drawn ridge, or its height
+            return self._roof_draw_click(x, y, None)
         hit = self._model_hit(x, y)
         bid = None if hit is None else hit.get("bid")
         if bid is None:
@@ -360,6 +374,8 @@ class RoofTools(LiveBuilding):
     def _roof_typed(self, text) -> bool:
         """A value typed while a roof is edited: 30° / 30d the pitch, a plain number the ridge height (or what was
         last dragged)."""
+        if self._roof_draw is not None:  # Enter ends the points; a number is the height
+            return self._roof_draw_typed(text)
         b = self._roof_edited_building()
         if b is None or b.roof is None:
             return False
@@ -423,7 +439,7 @@ class RoofTools(LiveBuilding):
     def _roof_handle_lines(self, piece) -> list:
         """[(kind, points (n, 3), extra)] of *piece*: its ridge (or peak) and each eaves edge (extra: (p, q, out))."""
         out = []
-        ridge = piece.ridge_line()
+        ridge = piece.ridge_line() if piece.spec.kind != "drawn" else None  # a drawn ridge: draw it again
         if ridge is not None and len(ridge):
             out.append(("ridge", np.asarray(ridge, float), None))
         for e in piece.eave_edges():
@@ -579,9 +595,14 @@ class RoofTools(LiveBuilding):
         self._live_clear()
 
     def _roof_interrupted(self) -> bool:
-        """Undo, Redo or another project: a drag under way is dropped (nothing is undone then), and a typed value no
-        longer replaces the last drag. Whether a drag was dropped."""
+        """Undo, Redo or another project: a drag or a drawing under way is dropped (nothing is undone then), and a
+        typed value no longer replaces the last drag. Whether one was dropped."""
         self._roof_last = None
+        if getattr(self, "_roof_draw", None) is not None:
+            self._roof_draw_drop()
+            self.plotter.render()
+            self._hint("The roof drawing was cancelled")
+            return True
         if getattr(self, "_roof_drag", None) is None:
             return False
         self._roof_drop()
@@ -606,6 +627,9 @@ class RoofTools(LiveBuilding):
             self._roof_abort("press")
 
     def _roof_vtk_move(self, obj, _event):
+        if self._roof_draw is not None and self.click_mode == "roof":  # the line follows the mouse; the view still can
+            self._roof_draw_move(*obj.GetEventPosition())
+            return
         if self._roof_drag is None:
             return
         if self._roof_drag_move(*obj.GetEventPosition()):
@@ -616,3 +640,194 @@ class RoofTools(LiveBuilding):
             return
         if self._roof_release(*obj.GetEventPosition()):
             self._roof_abort("release")
+
+    # ------------------------------------------------------------------ Draw: the ridge clicked, then lifted
+    def _roof_plane_point(self, x, y, z):
+        """Where the mouse at (x, y) meets the level plane at height *z* (plan x, y), or None."""
+        from ..modeling import ray_plane_z
+
+        o, d = self._display_ray(x, y)
+        p = ray_plane_z(o, d, z)
+        return None if p is None else np.asarray(p, float)[:2]
+
+    def _roof_draw_click(self, x, y, hit) -> bool:
+        """Draw: a click starts the ridge on the building clicked, adds a point, ends the points (a second click on
+        the last one), or, once lifted, puts the roof on."""
+        d = self._roof_draw
+        if d is None:
+            bid = None if hit is None else hit.get("bid")
+            b = None if bid is None else self.project.building(int(bid))
+            if b is None:
+                return False
+            F, eave = roofs.walls_top(b.solid, b.polygon, b.roof_z)
+            d = {"bid": b.id, "pts": [], "stage": "points", "F": F, "eave": float(eave), "z": None}
+            if not self._roof_draw_add(d, x, y):
+                return True
+            self._roof_draw = d
+            self._roof_draw_show()
+            self._hint("Draw · click the next ridge point, or Enter (one point: a peak)")
+            return True
+        if d["stage"] == "lift":
+            if d["z"] is None:
+                self._roof_draw_move(x, y)
+            return self._roof_draw_finish(d["z"]) or True
+        xy = self._roof_plane_point(x, y, d["eave"])
+        if xy is not None and d["pts"] and np.hypot(*(self._roof_draw_snap(d, xy) - d["pts"][-1])) < 0.05:
+            return self._roof_draw_lift() or True  # the last point again: a double click ends the points
+        if self._roof_draw_add(d, x, y):
+            self._roof_draw_show()
+        return True
+
+    def _roof_draw_add(self, d, x, y) -> bool:
+        """The point under the mouse on the walls' top, snapped onto a wall near it; refused outside the walls."""
+        xy = self._roof_plane_point(x, y, d["eave"])
+        if xy is None:
+            return False
+        xy = self._roof_draw_snap(d, xy)
+        inside = d["F"].buffer(1e-6)
+        from shapely.geometry import LineString, Point
+
+        path = LineString([*d["pts"], xy]) if d["pts"] else Point(*xy)
+        if not inside.covers(path) or (d["pts"] and not path.is_simple):
+            self._hint(roofs._DRAW_REFUSED)
+            return False
+        d["pts"].append(np.asarray(xy, float))
+        return True
+
+    @staticmethod
+    def _roof_draw_snap(d, xy) -> np.ndarray:
+        """A ridge point as clicked, tidied: onto a wall near it (a gable end), else onto the walls' middle line near
+        it, and in line with the last point when the side between them is nearly square to the walls (a clean
+        hip from rough clicks)."""
+        xy = np.asarray(xy, float)
+        on_wall = roofs.snap_ridge_point(d["F"], xy)
+        if np.hypot(*(on_wall - xy)) > 1e-9:
+            return on_wall
+        c, a, b, _l, _w = roofs._axes(d["F"], False)
+        c, a, b = (np.asarray(v, float) for v in (c, a, b))
+        for along, off in ((a, b), (b, a)):  # the middle lines, along each way of the walls
+            t = float(np.dot(xy - c, off))
+            if abs(t) <= MIDDLE_SNAP:
+                xy = xy - t * off
+        if d["pts"]:
+            prev = np.asarray(d["pts"][-1], float)
+            v = xy - prev
+            n = float(np.hypot(*v))
+            for axis in (a, b):
+                if n > 1e-6 and abs(float(np.dot(v, axis))) / n >= np.cos(np.radians(SQUARE_SNAP)):
+                    xy = prev + float(np.dot(v, axis)) * axis
+                    break
+        return xy
+
+    def _roof_draw_show(self, extra=None) -> None:
+        """The ridge drawn so far, a line just above the walls' top (and on to the mouse)."""
+        from ..gui import lines_mesh
+
+        d = self._roof_draw
+        self.plotter.remove_actor("roof_draw", render=False)
+        if d is None:
+            return
+        pts = [*d["pts"], *([extra] if extra is not None else [])]
+        z = d["eave"] + 0.05
+        ring = np.array([[p[0], p[1], z] for p in pts], float)
+        if len(ring) == 1:  # a peak: a small cross
+            c = ring[0]
+            lines = [np.array([c - (0.3, 0, 0), c + (0.3, 0, 0)]), np.array([c - (0, 0.3, 0), c + (0, 0.3, 0)])]
+        else:
+            lines = [ring]
+        colour = getattr(getattr(self, "view_style", None), "highlight", HANDLE_COLOUR)
+        self.plotter.add_mesh(lines_mesh(lines), color=colour, line_width=4, name="roof_draw", pickable=False,
+                              reset_camera=False, lighting=False)
+        self.plotter.render()
+
+    def _roof_draw_move(self, x, y) -> None:
+        """The mouse moved while drawing: the line runs on to it; once lifted, the roof follows its height."""
+        d = self._roof_draw
+        if d is None:
+            return
+        if d["stage"] == "points":
+            xy = self._roof_plane_point(x, y, d["eave"])
+            if xy is not None:
+                self._roof_draw_show(self._roof_draw_snap(d, xy))
+            return
+        p0 = np.array([*d["pts"][0], d["eave"]])
+        s0 = np.asarray(self._roof_screen(p0), float)
+        up = np.asarray(self._roof_screen(p0 + (0.0, 0.0, 1.0)), float) - s0
+        if float(np.dot(up, up)) < 1e-9:
+            return
+        h = round(float(np.dot(np.array([x, y], float) - s0, up) / np.dot(up, up)), 2)
+        if h <= 0.05:
+            self._hint("Move up for the ridge's height above the eaves")
+            return
+        b = self.project.building(d["bid"])
+        try:
+            piece = roofs.build(self._roof_draw_spec(d, h), d["F"], d["eave"])
+        except (FaceError, ValueError) as e:
+            self._hint(str(e))
+            return
+        d["z"] = h
+        self._roof_live(replace(b, roof=piece, top_z=max(b.top_z or 0.0, piece.top())))
+        self._hint(f"Ridge {h:.2f} m above the eaves · click, or type the height")
+
+    def _roof_draw_spec(self, d, h: float):
+        old = self.project.building(d["bid"]).roof
+        spec = RoofSpec("drawn", ridge=tuple((float(p[0]), float(p[1]), d["eave"] + float(h)) for p in d["pts"]))
+        if old is not None and old.parametric:
+            spec = replace(spec, overhang=old.spec.overhang, thickness=old.spec.thickness)
+        return spec
+
+    def _roof_draw_lift(self) -> bool:
+        """Enter (or the last point clicked again): the points are done; now the height."""
+        d = self._roof_draw
+        if d is None or d["stage"] != "points" or not d["pts"]:
+            return False
+        d["stage"] = "lift"
+        self._hint("Draw · move the mouse up for the ridge's height and click, or type it (metres above the eaves)")
+        return True
+
+    def _roof_draw_typed(self, text) -> bool:
+        d = self._roof_draw
+        text = text.strip()
+        if d["stage"] == "points":
+            if text:
+                self._hint("Click the ridge points first, then Enter")
+                return True
+            return self._roof_draw_lift() or True
+        if not text:
+            return self._roof_draw_finish(d["z"]) or True
+        from .. import cad
+
+        try:
+            h = cad.parse_length(text)
+        except ValueError:
+            self._hint("Type the ridge's height above the eaves, e.g. 2.5")
+            return True
+        return self._roof_draw_finish(h) or True
+
+    def _roof_draw_finish(self, h) -> bool:
+        """Put the drawn roof on at *h* above the eaves (one undo step); the drawing ends."""
+        d = self._roof_draw
+        if h is None:
+            self._hint("Move the mouse up for the ridge's height, or type it")
+            return False
+        try:
+            nb = self.project.set_roof(d["bid"], self._roof_draw_spec(d, float(h)))
+        except (FaceError, ValueError) as e:
+            self._roof_say(str(e))
+            return False
+        self._roof_draw_drop()
+        self._roof_last = None
+        self.roof_editing = nb.id
+        self._after_model_change(select=[nb.id])
+        note = getattr(self.project, "last_roof_note", "")
+        self.statusBar().showMessage(note or f"Drawn roof on building #{nb.id} · Ctrl+Z to undo")
+        self._roof_bar_update()
+        return True
+
+    def _roof_draw_drop(self) -> None:
+        """Forget a drawing under way: its line and live roof go."""
+        if getattr(self, "_roof_draw", None) is None:
+            return
+        self._roof_draw = None
+        self._live_clear()
+        self.plotter.remove_actor("roof_draw", render=False)

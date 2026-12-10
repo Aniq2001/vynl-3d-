@@ -4731,6 +4731,8 @@ class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, 
             return True
         if self.click_mode == "cut" and self._cut_typed(""):  # Enter closes a Cut curve or free shape
             return True
+        if self.click_mode == "roof" and self._roof_typed(""):  # Enter ends a drawn ridge's points (ui/rooftools.py)
+            return True
         if hasattr(self, "_ext_finish") and self._ext_finish():  # ends a Pipe / Copy Along Path path
             return True
         if self.click_mode != "poly" and not self._draw_pts and self._single_group() is not None:

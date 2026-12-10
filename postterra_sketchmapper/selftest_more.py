@@ -4409,6 +4409,60 @@ def check_roof_tool_handles_drag(win, files):
     win.new_scene()
 
 
+def check_roof_draw_a_hip_by_hand(win, files):
+    """Roof tool, Draw: two clicks inside a house's walls, Enter, the mouse moved up 2 m and a click put a drawn roof
+    on (one undo step) with four sloping faces (a hip); a click outside the walls is refused and says why."""
+    from shapely.geometry import box
+
+    from .gui import _world_to_display
+
+    if win.is_presenting:
+        win.leave_present()
+    win.new_scene()
+    win.set_view_count(1)
+    prj = win.project
+    b = prj.add_building(box(0, 0, 10, 6), 6.0, base_z=0.0)
+    win._after_model_change(select=[])
+    cam = win.plotter.renderer.GetActiveCamera()
+    cam.SetFocalPoint(5, 3, 5)
+    cam.SetPosition(-6, -22, 19)
+    cam.SetViewUp(0, 0, 1)
+    win.plotter.renderer.ResetCameraClippingRange()
+    win.plotter.render()
+    iren = win.plotter.iren.interactor
+    steps = len(prj._undo)
+
+    def px(p):
+        return _world_to_display(win.plotter, np.asarray(p, float))
+
+    win.set_mode("roof")
+    win.choose_roof_kind("drawn")
+    assert win.click_at(*px((3.0, 3.0, 6.0))), "the first ridge point did not start a drawing"
+    assert win._roof_draw is not None and np.allclose(win._roof_draw["pts"][0], (3.0, 3.0), atol=0.05)
+    win.click_at(*px((14.0, 3.0, 6.0)))
+    assert len(win._roof_draw["pts"]) == 1 and "inside the walls" in win._last_hint, win._last_hint
+    win.click_at(*px((7.0, 3.0, 6.0)))
+    assert len(win._roof_draw["pts"]) == 2, win._roof_draw["pts"]
+    assert win.finish_polygon(), "Enter did not end the points"
+    assert win._roof_draw["stage"] == "lift"
+    x, y = px((3.0, 3.0, 8.0))  # 2 m above the eaves over the first point
+    iren.SetEventInformation(int(round(x)), int(round(y)), 0, 0, "\0", 0)
+    iren.InvokeEvent("MouseMoveEvent")
+    assert win._roof_draw["z"] is not None and abs(win._roof_draw["z"] - 2.0) < 0.15, win._roof_draw["z"]
+    assert prj.building(b.id).roof is None, "the lift changed the project before the click"
+    win.click_at(x, y)
+    r = prj.building(b.id).roof
+    assert r is not None and r.spec.kind == "drawn", "the click did not put the drawn roof on"
+    assert len(prj._undo) == steps + 1 and win._roof_draw is None
+    n = r.solid.normals()
+    slopes = int(((n[:, 2] > 0.05) & (n[:, 2] < 0.999)).sum())
+    assert slopes == 4, f"the drawn roof is not a hip (4 slopes): {slopes}, ridge {r.spec.ridge}"
+    win.undo()
+    assert prj.building(b.id).roof is None
+    win.set_mode("select")
+    win.new_scene()
+
+
 CHECKS = (
     check_sticker_edits_redraw_the_plan_chip_and_wall_bar,
     check_opening_a_file_forgets_the_chosen_wall,
@@ -4467,6 +4521,7 @@ CHECKS = (
     check_select_a_roof_and_delete_it,
     check_roof_tool_puts_a_roof_on_and_edits_it,
     check_roof_tool_handles_drag,
+    check_roof_draw_a_hip_by_hand,
 )
 
 

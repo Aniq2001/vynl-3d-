@@ -358,3 +358,200 @@ def test_help_menu_has_send_feedback():
     error_fn = error_fn[:error_fn.index("\n    def ")]
     assert re.search(r"feedback_dialog\.remember_error\(msg, details\)", error_fn)
     assert "feedback_dialog.flush_outbox_later(win)" in src
+
+
+# ------------------------------------------------------------------ pasted pictures and a video
+from PySide6.QtCore import Qt  # noqa: E402
+from PySide6.QtTest import QTest  # noqa: E402
+
+
+def _image(w=120, h=80, colour="#22aa55"):
+    img = QtGui.QImage(w, h, QtGui.QImage.Format_RGB32)
+    img.fill(QtGui.QColor(colour))
+    return img
+
+
+def _video(tmp_path, size=2_000_000, name="clip.mp4"):
+    p = tmp_path / name
+    with open(p, "wb") as f:
+        f.truncate(size)
+    return p
+
+
+@pytest.fixture
+def clip(qapp):
+    cb = QtWidgets.QApplication.clipboard()
+    yield cb
+    cb.clear()
+
+
+def test_ctrl_v_adds_a_picture_and_shows_a_thumbnail(dlg, clip):
+    clip.setImage(_image())
+    QTest.keyClick(dlg.message_edit, Qt.Key_V, Qt.ControlModifier)
+    assert len(dlg.added) == 1 and dlg.added[0].startswith(b"\xff\xd8\xff")
+    thumbs = dlg.findChildren(QtWidgets.QToolButton, "FeedbackPicture")
+    assert len(thumbs) == 1 and not thumbs[0].icon().isNull()
+    dlg.findChildren(QtWidgets.QToolButton, "FeedbackPictureRemove")[0].click()
+    assert dlg.added == [] and not dlg.findChildren(QtWidgets.QToolButton, "FeedbackPicture")
+
+
+def test_paste_prefers_the_picture_but_text_still_pastes(dlg, clip):
+    both = QtCore.QMimeData()
+    both.setImageData(_image())
+    both.setText("https://example.com/picture.png")
+    clip.setMimeData(both)
+    dlg.message_edit.setPlainText("Hello")
+    QTest.keyClick(dlg.message_edit, Qt.Key_V, Qt.ControlModifier)
+    assert len(dlg.added) == 1 and dlg.message_edit.toPlainText() == "Hello"
+    clip.setText(" world")
+    dlg.message_edit.moveCursor(QtGui.QTextCursor.End)
+    QTest.keyClick(dlg.message_edit, Qt.Key_V, Qt.ControlModifier)
+    assert dlg.message_edit.toPlainText() == "Hello world" and len(dlg.added) == 1
+
+
+def test_a_sixth_picture_is_refused_with_a_sentence(dlg):
+    for _ in range(fb.MAX_PICTURES):
+        assert dlg.add_picture(_image())
+    assert dlg.add_picture(_image()) is False
+    assert "at most 5 pictures" in dlg.media_hint.text() and len(dlg.added) == 5
+    dlg.extras["screenshot"].setChecked(True)  # the window's picture counts too: the report keeps five
+    _fill(dlg)
+    assert len(dlg.report().pictures) == 5
+
+
+def test_a_huge_pasted_picture_is_shrunk(dlg):
+    assert dlg.add_picture(_image(7680, 4320))
+    data = dlg.added[0]
+    assert len(data) <= fb.MAX_PICTURE and QtGui.QImage.fromData(data).width() <= fd.SHOT_MAX_WIDTH
+
+
+def test_dropping_files_adds_pictures_and_a_video(dlg, tmp_path):
+    pic = tmp_path / "shot.png"
+    _image().save(str(pic))
+    vid = _video(tmp_path)
+    data = QtCore.QMimeData()
+    data.setUrls([QtCore.QUrl.fromLocalFile(str(pic)), QtCore.QUrl.fromLocalFile(str(vid))])
+    ev = QtGui.QDropEvent(QtCore.QPointF(10, 10), Qt.CopyAction, data, Qt.LeftButton, Qt.NoModifier)
+    dlg.dropEvent(ev)
+    assert len(dlg.added) == 1 and dlg.video_path == str(vid)
+    assert "clip.mp4" in dlg.video_label.text() and "2.0 MB" in dlg.video_label.text()
+
+
+def test_a_video_over_25_mb_is_refused_with_the_sentence(dlg, tmp_path):
+    assert dlg.attach_video(str(_video(tmp_path, fb.MAX_VIDEO + 1))) is False
+    assert dlg.media_hint.text() == fb.TOO_BIG and dlg.video_path is None
+
+
+def test_a_second_video_asks_before_replacing(dlg, tmp_path, monkeypatch):
+    first, second = _video(tmp_path, name="a.mp4"), _video(tmp_path, name="b.mov")
+    assert dlg.attach_video(str(first))
+    asked = []
+    answer = [QtWidgets.QMessageBox.No]
+    monkeypatch.setattr(QtWidgets.QMessageBox, "question",
+                        lambda parent, title, text, *a, **k: (asked.append(text), answer[0])[1])
+    assert dlg.attach_video(str(second)) is False and dlg.video_path == str(first)
+    assert asked == ["Replace the video you added?"]
+    answer[0] = QtWidgets.QMessageBox.Yes
+    assert dlg.attach_video(str(second)) and dlg.video_path == str(second)
+
+
+def test_report_has_the_window_picture_first_then_the_added_ones(dlg, tmp_path):
+    _fill(dlg)
+    dlg.add_picture(_image(colour="#ff0000"))
+    dlg.add_picture(_image(colour="#0000ff"))
+    dlg.extras["screenshot"].setChecked(True)
+    dlg.attach_video(str(_video(tmp_path)))
+    r = dlg.report()
+    assert len(r.pictures) == 3 and r.pictures[0] == dlg._shot_bytes() and r.pictures[1:] == dlg.added
+    assert r.video is not None and r.video.name == "clip.mp4" and r.needs_v2()
+    text = dlg.preview_text()
+    assert re.search(r"Pictures: 3 \(JPEG, \d+ KB in all\)", text) and "Video: clip.mp4, 2.0 MB" in text
+
+
+def test_an_attached_video_gone_before_send(dlg, tmp_path):
+    _fill(dlg)
+    vid = _video(tmp_path)
+    dlg.attach_video(str(vid))
+    vid.unlink()
+    dlg.send_btn.click()
+    assert dlg.feedback_sender.sent == [] and dlg.content.isEnabled() and dlg.send_btn.isEnabled()
+    assert "can't be read" in dlg.state_label.text()
+
+
+def test_record_is_greyed_with_the_reason_when_it_cannot(qapp, monkeypatch):
+    monkeypatch.setattr(fd, "can_record", lambda: (False, "No encoder on this PC."))
+    d = fd.FeedbackDialog(None, None, dict(FACTS), sender=FakeSender())
+    try:
+        assert not d.record_btn.isEnabled() and "No encoder on this PC." in d.record_btn.toolTip()
+        assert d.attach_btn.isEnabled()
+    finally:
+        d.deleteLater()
+
+
+class FakeRecorder(QtCore.QObject):
+    finished = QtCore.Signal(str)
+    failed = QtCore.Signal(str)
+    tick = QtCore.Signal(float)
+    made = []
+
+    def __init__(self, parent=None, leave_out=None):
+        super().__init__(parent)
+        self.leave_out, self.seconds = leave_out, 4.0
+        FakeRecorder.made.append(self)
+
+    def start(self, main, path):
+        self.main, self.path = main, path
+        return True
+
+    def is_recording(self):
+        return not Path(self.path).exists()
+
+    def stop(self):
+        Path(self.path).parent.mkdir(parents=True, exist_ok=True)
+        Path(self.path).write_bytes(b"\x00" * 1000)
+        self.finished.emit(self.path)
+
+    def cancel(self):
+        pass
+
+
+def test_recording_hides_the_dialog_and_attaches_the_video(qapp, monkeypatch):
+    monkeypatch.setattr(fd, "can_record", lambda: (True, ""))
+    monkeypatch.setattr(fd, "ProblemRecorder", FakeRecorder)
+    main = QtWidgets.QWidget()
+    main.resize(500, 400)
+    main.show()
+    d = fd.FeedbackDialog(main, None, dict(FACTS), sender=FakeSender())
+    d.show()
+    try:
+        d.record_btn.click()
+        rec = FakeRecorder.made[-1]
+        strip = d.strip
+        assert d.isHidden() and rec.main is main and rec.leave_out is strip and strip.isVisible()
+        strip.stop_btn.click()
+        assert d.isVisible() and not strip.isVisible() and d.video_path == rec.path
+        assert "0:04" in d.video_label.text()
+        recording = Path(rec.path)
+        d.close()
+        qapp.processEvents()
+        assert not recording.exists()  # a recording not sent is not left behind
+    finally:
+        d.deleteLater()
+        main.close()
+        main.deleteLater()
+
+
+def test_save_to_keeps_the_video_beside_the_page(dlg, tmp_path):
+    _fill(dlg)
+    dlg.attach_video(str(_video(tmp_path, 3000, name="mine.webm")))
+    out = tmp_path / "saved" / "report.html"
+    out.parent.mkdir()
+    dlg.save_to(out)
+    copy = out.with_suffix(".webm")
+    assert copy.is_file() and copy.stat().st_size == 3000
+    assert "saved next to this page as report.webm" in out.read_text(encoding="utf-8")
+
+
+def test_privacy_sentence_is_the_new_one(dlg):
+    texts = [l.text() for l in dlg.findChildren(QtWidgets.QLabel)]
+    assert any("Nothing else leaves your PC: no projects, no other files, no name." in t for t in texts)

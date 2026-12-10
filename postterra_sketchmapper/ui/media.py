@@ -47,10 +47,20 @@ def load_ffmpeg() -> bool:
     return _loaded
 
 
+_probed: tuple | None = None  # the encoder check, made once (FFmpeg tries every encoder it has: slow and chatty)
+
+
 def can_record() -> tuple[bool, str]:
     """(True, "") when PostTerra can record an MP4 here; else (False, the reason, in plain words)."""
+    global _probed
     if not load_ffmpeg():
         return False, CANNOT
+    if _probed is None:
+        _probed = _probe()
+    return _probed
+
+
+def _probe() -> tuple[bool, str]:
     try:
         from PySide6 import QtMultimedia as M
 

@@ -3043,8 +3043,8 @@ def check_a_scene_layer_package_comes_in_at_its_place(win, files):
     from pathlib import Path
 
     _open(win, files)
-    file_menu = next(a.menu() for a in win.main_menu.actions() if a.text() == "&File")
-    assert "Import ArcGIS scene layer package (SLPK)…" in [a.text() for a in file_menu.actions()],         "File has no SLPK item"
+    map_menu = next(a.menu() for a in win.main_menu.actions() if a.text() == "&Map")
+    assert "Import ArcGIS scene layer package (SLPK)…" in [a.text() for a in map_menu.actions()],         "Map has no SLPK item"
     assert any(b.text() == "Import an ArcGIS scene layer package (SLPK)…"
                for b in win.findChildren(QtWidgets.QPushButton)), "the Start page has no SLPK button"
     win.project.set_location(lat=3.139, lon=101.687)

@@ -1,6 +1,6 @@
 """The 3D Warehouse in the main window (warehouse.py is the data, ui/warehouse_window.py the window):
 
-* File › 3D Warehouse…, View › 3D Warehouse…, the panel tray's 3D Warehouse panel (search with pictures, a click
+* ☰ › 3D Warehouse, the panel tray's 3D Warehouse panel (search with pictures, a click
   places) and the Components panel's Get models… button.
 * Placing a model file (the "warehouse" mode): a box follows the mouse on the ground or a floor; a click places a
   copy of the model's component (ONE undo step), Ctrl+click places more, Esc stops. A model from My warehouse is a
@@ -169,6 +169,8 @@ class WarehouseTools:
         return w
 
     def _init_warehouse(self):
+        from .warehouse_window import SKETCHUP_PAGE
+
         self._wh_state()
         self.warehouse_act = QtGui.QAction("3D Warehouse… (ready-made models)", self,
                                            toolTip="Search ready-made models with pictures and put one in the design: "
@@ -179,20 +181,19 @@ class WarehouseTools:
         self.save_warehouse_act = QtGui.QAction("Save to My warehouse… (the selection)", self,
                                                 toolTip="Keep the selection in My warehouse, to place it in any design")
         self.save_warehouse_act.triggered.connect(lambda: self.save_to_my_warehouse())
+        self.sketchup_warehouse_act = QtGui.QAction("SketchUp 3D Warehouse…", self,
+                                                    toolTip="Search SketchUp's 3D Warehouse and bring a download in")
+        self.sketchup_warehouse_act.triggered.connect(lambda: self.open_warehouse(place=SKETCHUP_PAGE))
+        # the ☰ menu's own 3D Warehouse section, above what is there already (Add a sample model)
         menus = {a.text().replace("&", ""): a.menu() for a in self.main_menu.actions() if a.menu() is not None}
-        file_menu, view = menus.get("File"), menus.get("View")
-        if file_menu is not None:
-            acts = file_menu.actions()
-            at = next((i for i, a in enumerate(acts) if a.text().startswith("Import 3D model")), None)
-            before = acts[at + 1] if at is not None and at + 1 < len(acts) else None
-            for act in (self.warehouse_act, self.save_warehouse_act):
-                if before is not None:
-                    file_menu.insertAction(before, act)
+        menu = menus.get("3D Warehouse")
+        if menu is not None:
+            first = menu.actions()[0] if menu.actions() else None
+            for act in (self.warehouse_act, self.sketchup_warehouse_act, self.save_warehouse_act):
+                if first is not None:
+                    menu.insertAction(first, act)
                 else:
-                    file_menu.addAction(act)
-        if view is not None:
-            view.addSeparator()
-            view.addAction("3D Warehouse…", lambda: self.open_warehouse())
+                    menu.addAction(act)
 
     def _wh_state(self):
         if hasattr(self, "_wh_pics"):

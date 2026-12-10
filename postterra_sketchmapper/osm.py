@@ -39,6 +39,10 @@ class MapOffline(Exception):
     """The map service could not be reached."""
 
 
+class MapCancelled(Exception):
+    """The map was no longer wanted (its size or place changed while it was on its way)."""
+
+
 def lonlat_to_pixel(lon: float, lat: float, z: int) -> tuple[float, float]:
     """Where *lon*, *lat* (degrees) is on the whole world's map at zoom *z*, in pixels from its top left."""
     n = TILE * 2 ** int(z)
@@ -74,6 +78,34 @@ def pick_zoom(lon0: float, lat0: float, lon1: float, lat1: float) -> int:
     return 0
 
 
+def tiles_under(corners_lonlat, z: int) -> list[tuple[int, int]]:
+    """The tiles (x, y) at zoom *z* that the area with these (lon, lat) corners touches. For a design turned on the
+    map that is a diamond: the tiles in the corners of its north-south box are left out (they would never show)."""
+    from shapely.geometry import Polygon, box
+
+    last = 2 ** int(z) - 1
+    px = [lonlat_to_pixel(lon, lat, z) for lon, lat in np.asarray(corners_lonlat, float)[:, :2]]
+    shape = Polygon(px).buffer(1.0)  # a pixel to spare: the area's edges are a hair off straight in Web Mercator
+    bx0, by0, bx1, by1 = shape.bounds
+    clamp = lambda v: max(0, min(last, int(v // TILE)))  # noqa: E731
+    tx0, ty0, tx1, ty1 = clamp(bx0), clamp(by0), clamp(bx1), clamp(by1)
+    if (tx1 - tx0 + 1) * (ty1 - ty0 + 1) > 4 * MAX_TILES:  # a turned square fills at least half its box: far too many
+        return [(x, y) for y in range(ty0, ty1 + 1) for x in range(tx0, tx1 + 1)]
+    return [(x, y) for y in range(ty0, ty1 + 1) for x in range(tx0, tx1 + 1)
+            if shape.intersects(box(x * TILE, y * TILE, (x + 1) * TILE, (y + 1) * TILE))]
+
+
+def pick_zoom_for(corners_lonlat) -> int:
+    """pick_zoom for an area given by its corners: the closest zoom whose tiles under it are at most MAX_TILES."""
+    lat = float(np.mean(np.asarray(corners_lonlat, float)[:, 1]))
+    for z in range(MAX_ZOOM, -1, -1):
+        if metres_per_pixel(lat, z) < MIN_MPP:
+            continue
+        if len(tiles_under(corners_lonlat, z)) <= MAX_TILES:
+            return z
+    return 0
+
+
 def design_area(bounds_xy) -> tuple[float, float, float, float]:
     """The area to map round the design's (xmin, ymin, xmax, ymax): a margin of 40 m or 30 % of its size."""
     x0, y0, x1, y1 = (float(v) for v in bounds_xy)
@@ -84,15 +116,16 @@ def design_area(bounds_xy) -> tuple[float, float, float, float]:
 
 def map_area(bounds_xy, size: float = 0.0) -> tuple[float, float, float, float]:
     """The area to map with the Map size the user chose (the Location window): a square *size* metres wide round the
-    middle of the design's (xmin, ymin, xmax, ymax), but never less than design_area (a design bigger than the
-    square still gets a map under all of it). A *size* of 0 is just round the design, as before."""
+    drawing's origin, but never less than design_area round the design's (xmin, ymin, xmax, ymax) (a design bigger
+    than the square still gets a map under all of it). The origin is the pin placed on the map, or the middle of a
+    file with real-world coordinates: it stays put while the design grows, so the map doesn't drift as you model. A
+    *size* of 0 is just round the design, as before."""
     x0, y0, x1, y1 = design_area(bounds_xy)
     size = float(size or 0.0)
     if not size > 0:  # 0, below 0 or not a number: just round the design
         return x0, y0, x1, y1
-    bx0, by0, bx1, by1 = (float(v) for v in bounds_xy)
-    cx, cy, half = (bx0 + bx1) / 2, (by0 + by1) / 2, size / 2
-    return min(x0, cx - half), min(y0, cy - half), max(x1, cx + half), max(y1, cy + half)
+    half = size / 2
+    return min(x0, -half), min(y0, -half), max(x1, half), max(y1, half)
 
 
 def needs_refetch(mapped_xy, design_xy) -> bool:
@@ -168,6 +201,7 @@ class MapImage:
     z: int
     missing: int  # tiles that couldn't be had (filled grey)
     offline: bool  # the map service couldn't be reached for at least one tile
+    needed: int = 0  # tiles under the area (the rest of the picture, outside a turned area, is never shown)
 
 
 def _corners_lonlat(frame, area_xy) -> np.ndarray:
@@ -175,38 +209,41 @@ def _corners_lonlat(frame, area_xy) -> np.ndarray:
     return frame.lonlat([[x0, y0, 0.0], [x1, y0, 0.0], [x1, y1, 0.0], [x0, y1, 0.0]])
 
 
-def map_image(frame, area_xy, cache: TileCache, opener=urllib.request.urlopen) -> MapImage:
-    """The satellite map under *area_xy* (local xmin, ymin, xmax, ymax of the design placed by *frame*)."""
+def map_image(frame, area_xy, cache: TileCache, opener=urllib.request.urlopen, cancelled=None) -> MapImage:
+    """The satellite map under *area_xy* (local xmin, ymin, xmax, ymax of the design placed by *frame*). Only the
+    tiles under the area are fetched (fewer for a design turned on the map, which then keeps its zoom). *cancelled*,
+    a function, is asked before each tile: when it says True, MapCancelled is raised (a new map is wanted)."""
     from PIL import Image
 
-    ll = _corners_lonlat(frame, area_xy)
-    lon0, lat0 = ll[:, 0].min(), ll[:, 1].min()
-    lon1, lat1 = ll[:, 0].max(), ll[:, 1].max()
-    z = pick_zoom(lon0, lat0, lon1, lat1)
-    tx0, ty0, tx1, ty1 = _tile_range(lon0, lat0, lon1, lat1, z)
+    ll = _corners_lonlat(frame, area_xy)[:, :2]
+    z = pick_zoom_for(ll)
+    wanted = tiles_under(ll, z)
+    tx0, ty0 = min(t[0] for t in wanted), min(t[1] for t in wanted)
+    tx1, ty1 = max(t[0] for t in wanted), max(t[1] for t in wanted)
     out = Image.new("RGB", ((tx1 - tx0 + 1) * TILE, (ty1 - ty0 + 1) * TILE), MISSING)
     missing, offline = 0, False
-    for ty in range(ty0, ty1 + 1):
-        for tx in range(tx0, tx1 + 1):
-            data = cache.get(z, tx, ty)
-            if data is not None and not is_picture(data):  # a broken tile kept earlier: fetch it again
-                cache.drop(z, tx, ty)
-                data = None
-            if data is None and not offline:  # once the map service is out of reach, only the cache is used
-                try:
-                    data = fetch_tile(z, tx, ty, cache, opener)
-                except MapOffline:
-                    offline = True
-            if data is None:
-                missing += 1
-                continue
+    for tx, ty in wanted:
+        if cancelled is not None and cancelled():
+            raise MapCancelled()
+        data = cache.get(z, tx, ty)
+        if data is not None and not is_picture(data):  # a broken tile kept earlier: fetch it again
+            cache.drop(z, tx, ty)
+            data = None
+        if data is None and not offline:  # once the map service is out of reach, only the cache is used
             try:
-                with Image.open(io.BytesIO(data)) as tile:
-                    out.paste(tile.convert("RGB"), ((tx - tx0) * TILE, (ty - ty0) * TILE))
-            except Exception:  # a broken tile: grey, and not kept
-                cache.drop(z, tx, ty)
-                missing += 1
-    return MapImage(out, (float(tx0 * TILE), float(ty0 * TILE)), int(z), missing, offline)
+                data = fetch_tile(z, tx, ty, cache, opener)
+            except MapOffline:
+                offline = True
+        if data is None:
+            missing += 1
+            continue
+        try:
+            with Image.open(io.BytesIO(data)) as tile:
+                out.paste(tile.convert("RGB"), ((tx - tx0) * TILE, (ty - ty0) * TILE))
+        except Exception:  # a broken tile: grey, and not kept
+            cache.drop(z, tx, ty)
+            missing += 1
+    return MapImage(out, (float(tx0 * TILE), float(ty0 * TILE)), int(z), missing, offline, len(wanted))
 
 
 def drape_mesh(frame, area_xy, m: MapImage, z_height: float, n: int = 33):

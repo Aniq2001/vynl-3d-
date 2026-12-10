@@ -8,7 +8,8 @@ import pytest
 from PIL import Image
 
 from postterra_sketchmapper.geo import GeoFrame, Location
-from postterra_sketchmapper.osm import (CREDIT, MAX_TILES, TILE, TILE_URL, USER_AGENT, MapOffline, TileCache,
+from postterra_sketchmapper.osm import (CREDIT, MAX_TILES, TILE, TILE_URL, USER_AGENT, MapCancelled, MapOffline,
+                                        TileCache,
                                         design_area, drape_mesh, fetch_tile, lonlat_to_pixel, map_area,
                                         map_image, metres_per_pixel, needs_refetch, pick_zoom)
 
@@ -80,7 +81,7 @@ def test_metres_per_pixel():
     assert metres_per_pixel(60, 1) == pytest.approx(156543.03392 * 0.5 / 2)
 
 
-def test_the_zoom_gives_about_half_a_metre_and_at_most_64_tiles():
+def test_the_zoom_gives_about_half_a_metre_and_at_most_max_tiles():
     assert pick_zoom(101.70, 3.15, 101.7011, 3.1508) == 18  # ~120 x 90 m in Kuala Lumpur: 0.6 m a pixel
     z = pick_zoom(101.6, 3.0, 101.8, 3.2)
     assert _tile_count(z, 101.6, 3.0, 101.8, 3.2) <= MAX_TILES < _tile_count(z + 1, 101.6, 3.0, 101.8, 3.2)
@@ -91,9 +92,11 @@ def test_the_area_has_a_margin_of_40m_or_30_percent():
     assert design_area((0, 0, 1000, 500)) == (-300, -150, 1300, 650)
 
 
-def test_a_map_size_gives_a_square_round_the_design_middle():
-    assert map_area((0, 0, 0, 0), 2500) == (-1250, -1250, 1250, 1250)  # nothing modelled yet: round the spot clicked
-    assert map_area((100, 0, 120, 20), 1000) == (-390, -490, 610, 510)
+def test_a_map_size_gives_a_square_round_the_drawing_origin():
+    # the origin is the pin placed on the map (or the middle of a file with real-world coordinates): the square
+    # stays there while the design grows, so the window's square and the 3D map never drift apart
+    assert map_area((0, 0, 0, 0), 2500) == (-1250, -1250, 1250, 1250)
+    assert map_area((100, 0, 120, 20), 1000) == (-500, -500, 500, 500)
 
 
 def test_no_map_size_is_just_round_the_design():
@@ -103,7 +106,7 @@ def test_no_map_size_is_just_round_the_design():
 
 
 def test_a_design_bigger_than_the_map_size_still_gets_all_its_map():
-    assert map_area((0, 0, 3000, 100), 1000) == (-900, -450, 3900, 550)
+    assert map_area((0, 0, 3000, 100), 1000) == (-900, -500, 3900, 500)
 
 
 def test_a_2_5_km_map_in_kuching_is_zoom_17():
@@ -236,3 +239,19 @@ def test_the_texture_follows_a_turned_map_grid(tmp_path):
     # the left edge of the area (x = 0) is not a vertical line on the map: its u changes going north
     assert abs(uv[0, 0, 0] - uv[-1, 0, 0]) > 1e-4 or abs(uv[0, 0, 0] - uv[0, -1, 0]) > 1e-4
     assert math.isfinite(uv.sum())
+
+
+def test_a_turned_2_5_km_map_is_still_zoom_17_and_fetches_only_what_shows(tmp_path):
+    frame = GeoFrame(Location(lat=1.5597561, lon=110.345397, north=45.0))
+    seen = []
+    m = map_image(frame, map_area((0, 0, 0, 0), 2500), TileCache(tmp_path), opener=_recording(seen))
+    assert m.z == 17, "a turned design got a blurrier map"
+    assert len(seen) == m.needed <= MAX_TILES and m.missing == 0
+    assert m.needed < _tiles_needed(m), "tiles outside the turned square were fetched"
+
+
+def test_a_map_on_its_way_stops_when_cancelled(tmp_path):
+    seen = []
+    with pytest.raises(MapCancelled):
+        map_image(_frame(), (0, 0, 50, 50), TileCache(tmp_path), opener=_recording(seen), cancelled=lambda: True)
+    assert not seen, "a cancelled map still fetched tiles"

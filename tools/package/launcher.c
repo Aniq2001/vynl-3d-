@@ -21,7 +21,8 @@
         new version failed to start twice, so app\ becomes app.bad\, app.prev\ becomes app\ again, the bad build is
         added to updates\bad.txt and app.bad\ deleted. With no app.prev\ to go back to, app\ stays and PENDING goes.
    None of this shows a message or stops a start: whatever is in app\ then is started.
-   POSTTERRA_LAUNCHER_SWAP_ONLY=1 (tests) does steps 1-3 and exits without loading Python. */
+   POSTTERRA_LAUNCHER_SWAP_ONLY=1 (tests) does steps 1-3 and exits without loading Python;
+   POSTTERRA_LAUNCHER_MUTEX (tests) names another mutex to watch, so an app open on the PC doesn't change them. */
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <shellapi.h>
@@ -37,7 +38,7 @@ typedef int(__cdecl *PyMainFn)(int, wchar_t **);
 
 #define LONG_PATH 32768
 #define APP_MUTEX L"Local\\PostTerraSketchMapper.App"
-#define LAUNCHER_MUTEX L"Local\\PostTerraSketchMapper.Launcher" /* two launchers started at once take turns */
+static wchar_t app_mutex[256] = APP_MUTEX, launcher_mutex[280]; /* <app mutex>.Launcher: two launchers take turns */
 
 static int fail(const wchar_t *what, const wchar_t *path)
 {
@@ -72,7 +73,7 @@ static int is_folder(const wchar_t *path)
 
 static int app_open(void)
 {
-    HANDLE h = OpenMutexW(SYNCHRONIZE, FALSE, APP_MUTEX);
+    HANDLE h = OpenMutexW(SYNCHRONIZE, FALSE, app_mutex);
     if (!h)
         return 0;
     CloseHandle(h);
@@ -277,6 +278,10 @@ static void update_folders(const wchar_t *here)
     DWORD wait_ms = 10000, n = GetEnvironmentVariableW(L"POSTTERRA_LAUNCHER_WAIT_MS", val, 16);
     if (n > 0 && n < 16)
         wait_ms = wcstoul(val, NULL, 10);
+    n = GetEnvironmentVariableW(L"POSTTERRA_LAUNCHER_MUTEX", top, 256);
+    if (n > 0 && n < 256)
+        wmemcpy(app_mutex, top, n + 1);
+    _snwprintf_s(launcher_mutex, 280, _TRUNCATE, L"%s.Launcher", app_mutex);
 
     /* \\?\ paths: a folder deeper than 260 characters can still be moved and deleted */
     if (wcsncmp(here, L"\\\\?\\", 4) == 0)
@@ -295,7 +300,7 @@ static void update_folders(const wchar_t *here)
     _snwprintf_s(f.updates, LONG_PATH, _TRUNCATE, L"%s\\updates", top);
     _snwprintf_s(f.bad_list, LONG_PATH, _TRUNCATE, L"%s\\updates\\bad.txt", top);
 
-    HANDLE lock = CreateMutexW(NULL, FALSE, LAUNCHER_MUTEX);
+    HANDLE lock = CreateMutexW(NULL, FALSE, launcher_mutex);
     if (lock && WaitForSingleObject(lock, wait_ms + 5000) == WAIT_TIMEOUT) {
         CloseHandle(lock); /* the other launcher is still at it: leave the folders to it */
         return;

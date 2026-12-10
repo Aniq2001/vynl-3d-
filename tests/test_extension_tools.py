@@ -524,3 +524,113 @@ def test_round_corner_follows_a_new_selection(win):
     win._set_selection({b.id}, set())  # still in Round Corner: the next radius goes to what is selected now
     win._su_typed("0.5")
     assert abs(prj.building(a.id).polygon.area - area_a) < 1e-9 and prj.building(b.id).polygon.area < 60 - 0.1
+
+
+
+# ---------------------------------------------------------------------------------------------- review fixes 12-10
+def test_a_number_typed_after_another_change_is_not_for_stretch_or_round_corner(win):
+    from shapely.geometry import box
+
+    prj = win.project
+    a = prj.add_building(box(0, 0, 10, 10), 3.0, base_z=0.0)
+    b = prj.add_building(box(20, 0, 30, 10), 3.0, base_z=0.0)
+    win._after_model_change()
+    win._set_selection({a.id}, set())
+    assert win.start_stretch()
+    assert win._su_typed("120")
+    assert abs(prj.building(a.id).area - 120.0) < 1e-6
+    prj.move_items([b.id], [], 1.0, 0.0)  # something else changed (a drag of another building)
+    win._after_model_change()
+    win._su_typed("5")
+    assert abs(prj.building(a.id).area - 120.0) < 1e-6
+    win._set_selection({a.id}, set())
+    assert win.start_round()
+    assert win._su_typed("0.5")
+    area = prj.building(a.id).area
+    assert area < 120.0
+    prj.move_items([b.id], [], 1.0, 0.0)
+    win._after_model_change()
+    win._su_typed("2")
+    assert prj.building(a.id).area == area
+
+
+def test_stretch_follows_the_selection_not_the_building_it_started_on(win):
+    from shapely.geometry import box
+
+    prj = win.project
+    a = prj.add_building(box(0, 0, 10, 10), 3.0, base_z=0.0)
+    b = prj.add_building(box(20, 0, 30, 10), 3.0, base_z=0.0)
+    win._after_model_change()
+    win._set_selection({a.id}, set())
+    assert win.start_stretch()
+    win._set_selection({b.id}, set())
+    win._su_typed("50")
+    assert abs(prj.building(a.id).area - 100.0) < 1e-6
+
+
+def test_dimension_and_path_points_snap_to_corners_and_edge_middles(win):
+    import numpy as np
+    from shapely.geometry import box
+
+    from postterra_sketchmapper.gui import _world_to_display
+
+    win.project.add_building(box(0, 0, 10, 6), 3.0, base_z=0.0)
+    win._after_model_change()
+    win.set_mode("dimension")
+    ren = _renderer((5.0, -40.0, 30.0), focal=(5.0, 0.0, 2.0))
+    win._renderer_at = lambda x, y: ren
+    x, y = _world_to_display(win.plotter, (10.0, 0.0, 3.0), ren)
+    assert np.allclose(win._ext_snap(np.array([9.93, 0.0, 2.96]), x + 3, y - 2), (10, 0, 3))
+    x, y = _world_to_display(win.plotter, (5.0, 0.0, 3.0), ren)
+    assert np.allclose(win._ext_snap(np.array([5.05, 0.0, 2.98]), x + 2, y), (5, 0, 3))
+    far = np.array([7.0, 0.0, 1.0])
+    x, y = _world_to_display(win.plotter, far, ren)
+    assert np.allclose(win._ext_snap(far, x, y), far)
+    win.set_mode("pipe")  # a path drawn on open ground closes on its first point
+    for p in ((30, 0, 0), (40, 0, 0), (40, 10, 0)):
+        assert win.path_click_at(np.array(p, float))
+    x, y = _world_to_display(win.plotter, (30.0, 0.0, 0.0), ren)
+    assert np.allclose(win._ext_snap(np.array([30.04, 0.03, 0.0]), x + 2, y + 1), (30, 0, 0))
+
+
+def test_copy_along_a_closed_path_puts_one_copy_on_its_start(win):
+    import numpy as np
+    from shapely.geometry import box
+
+    prj = win.project
+    b = prj.add_building(box(-1, -1, 1, 1), 3.0, base_z=0.0)
+    win._after_model_change()
+    win._set_selection({b.id}, set())
+    win.set_mode("copypath")
+    for p in ((0, 0, 0), (10, 0, 0), (10, 10, 0), (0, 10, 0), (0, 0, 0)):
+        assert win.path_click_at(np.array(p, float))
+    assert win._su_typed("4")
+    copies = [x for x in prj.buildings if x.id != b.id]
+    centres = sorted((round(c.polygon.centroid.x, 6), round(c.polygon.centroid.y, 6)) for c in copies)
+    assert centres == [(0, 0), (0, 10), (10, 0), (10, 10)]
+
+
+def test_check_and_fix_of_a_big_model_run_on_a_helper_thread(win, monkeypatch):
+    from postterra_sketchmapper import csg
+    from postterra_sketchmapper import solid_ops as so
+    from postterra_sketchmapper.loaders import MeshPart
+    from postterra_sketchmapper.ui import extension_tools as et
+
+    monkeypatch.setattr(et, "CHECK_BIG", 10)
+    V, F, _uv, _t = csg.box_mesh((0, 0, 0), (1, 1, 1))
+    m = win.project._add_geo_model("Box", [MeshPart(vertices=V, faces=F[1:], name="box")], "solid")
+    win._after_model_change()
+    win._set_selection(set(), {m.id})
+    jobs = []
+
+    def run_task(label, work, done):  # what the helper thread would do, at once
+        jobs.append(label)
+        done(work())
+
+    win.synchronous = False
+    monkeypatch.setattr(win, "run_task", run_task)
+    win.check_solid()
+    assert len(jobs) == 1 and "open edges" in win.statusBar().currentMessage()
+    win.fix_solid()
+    assert len(jobs) == 2 and so.check_item(win.project, "m", m.id)["closed"]
+    assert "closed solid" in win.statusBar().currentMessage()

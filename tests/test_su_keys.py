@@ -641,3 +641,26 @@ def test_lasso_alt_adds_and_shift_alt_takes_out(win, monkeypatch, keys, want):
         iren.SetShiftKey(0)
         iren.SetAltKey(0)
     assert set(win._selected_building_ids()) == {ids[i - 1] for i in want}
+
+
+class _SlantRenderer:
+    """A fixed slanted view: world (x, y, z) shows at pixel (100x + 30y, 100z + 30y)."""
+
+    def SetWorldPoint(self, x, y, z, w):
+        self._p = (x, y, z)
+
+    def WorldToDisplay(self):
+        pass
+
+    def GetDisplayPoint(self):
+        x, y, z = self._p
+        return (100 * x + 30 * y, 100 * z + 30 * y, 0.0)
+
+
+def test_the_eraser_finds_the_line_under_the_mouse(win, monkeypatch):
+    b = win.project.add_building(box(0, 0, 4, 4), 3.0, base_z=0.0)
+    win._after_model_change()
+    monkeypatch.setattr(win, "_renderer_at", lambda x, y: _SlantRenderer())
+    ends = win._su_edge_near(403, 150, b.id)  # 3 pixels from the upright corner line at (4, 0)
+    assert sorted(map(tuple, np.round(ends, 6))) == [(4.0, 0.0, 0.0), (4.0, 0.0, 3.0)]
+    assert win._su_edge_near(200, 150, b.id) is None  # in the middle of the front wall: no line near

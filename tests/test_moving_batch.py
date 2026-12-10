@@ -10,7 +10,7 @@ import pyvista as pv
 import pytest
 from vtkmodules.vtkRenderingCore import vtkRenderer, vtkTexture
 
-from postterra_sketchmapper.ui import batch
+from postterra_sketchmapper.ui import batch, navigation
 from postterra_sketchmapper.ui.batch import MovingBatch
 
 
@@ -92,6 +92,35 @@ def test_the_merged_copy_is_made_again_only_after_a_change(scene):
     assert len(ren.GetActors()) == len(actors) and _visible(ren) == actors
 
 
+def test_starting_again_with_nothing_changed_does_not_look_over_each_surface_again(scene, monkeypatch):
+    """Each wheel run starts the merged copy afresh: with nothing changed that has to be quick (it was 19 ms on St
+    Peter's, more than the frame it saves)."""
+    ren, actors, *_ = scene
+    b = MovingBatch(ren)
+    b.moving(actors)
+    first = _visible(ren)
+    b.stopped()
+    looked = []
+    real = batch._eligible
+    monkeypatch.setattr(batch, "_eligible", lambda a: looked.append(a) or real(a))
+    b.moving(actors)
+    assert looked == [] and _visible(ren) == first
+
+
+def test_a_surface_hidden_or_reshaped_between_two_moves_is_seen(scene):
+    ren, actors, reds, blues, pictured = scene
+    b = MovingBatch(ren)
+    b.moving(actors)
+    b.stopped()
+    reds[4].SetVisibility(False)  # hidden
+    blues[0].GetMapper().SetInputData(pv.Plane(center=(40, 0, 0), i_resolution=7, j_resolution=1).triangulate())
+    b.moving(actors)
+    cells = sum(a.GetMapper().GetInput().GetNumberOfCells() for a in _visible(ren))
+    assert cells == sum(a.GetMapper().GetInput().GetNumberOfCells() for a in actors if a is not reds[4])
+    b.stopped()
+    assert not reds[4].GetVisibility()
+
+
 def test_a_few_surfaces_are_drawn_as_they_are(scene):
     ren, actors, *_ = scene
     b = MovingBatch(ren)
@@ -168,12 +197,50 @@ def test_an_orbit_drag_draws_the_merged_copy_and_the_parts_are_back_when_it_ends
     assert not win.batch.shown and all(a.GetVisibility() for a in parts)
 
 
-def test_a_wheel_notch_draws_the_parts_as_they_are(win, monkeypatch):
+def _rest(win):
+    """Wait until the wheel has rested."""
+    from PySide6.QtTest import QTest
+
+    QTest.qWait(navigation.WHEEL_REST_MS + 150)
+
+
+def test_turning_the_wheel_draws_the_merged_copy_until_the_wheel_rests(win):
+    """Zooming was ~20 ms a notch on St Peter's, all 332 parts drawn one by one."""
     parts = _many_parts(win)
-    seen = []
-    monkeypatch.setattr(win.batch, "moving", lambda actors: seen.append(len(actors)))
     win.zoom_at(100, 100, 1.0)
-    assert seen == [] and all(a.GetVisibility() for a in parts)
+    win.zoom_at(100, 100, 1.0)
+    assert win.batch.shown and not any(a.GetVisibility() for a in parts)
+    assert win.glass._camera_moving  # the glass follows 10 times a second meanwhile
+    _rest(win)
+    assert not win.batch.shown and all(a.GetVisibility() for a in parts)
+    assert not win.glass._camera_moving
+
+
+@pytest.mark.parametrize("event", ["MouseMoveEvent", "LeftButtonPressEvent", "RightButtonPressEvent"])
+def test_the_mouse_moving_or_a_click_just_after_the_wheel_finds_the_real_parts(win, event):
+    """The merged copy can't be picked: what the mouse does next (snapping, a Line tool click) sees the parts."""
+    parts = _many_parts(win)
+    win.set_mode("line")
+    seen = []
+    win.plotter.iren.interactor.AddObserver(event, lambda *_: seen.append(win.batch.shown), 30.0)  # as the first tool
+    win.zoom_at(100, 100, 1.0)
+    iren = win.plotter.iren.interactor
+    iren.SetEventInformation(110, 105, 0, 0, "a", 0)
+    getattr(iren, event)()
+    assert seen == [False]  # the tools (up to priority 30: the right-click menu) saw the real parts
+    if win._nav is not None:  # no tool took the press in this hidden window: it began an orbit
+        win._nav_end(_Mouse())
+    assert all(a.GetVisibility() for a in parts)
+    win.escape_pressed()
+
+
+def test_walk_and_look_drags_draw_the_merged_copy_too(win):
+    _many_parts(win)
+    win._walk = {"mode": "look"}
+    win._camera_moving(True)
+    assert win.batch.shown
+    win._walk_stop()
+    assert not win.batch.shown
 
 
 def test_drawing_the_model_again_drops_the_merged_copy(win):
@@ -185,10 +252,8 @@ def test_drawing_the_model_again_drops_the_merged_copy(win):
     win._nav = None
 
 
-def test_the_glass_follows_the_view_less_often_during_a_camera_drag_only(win):
+def test_the_glass_follows_the_view_less_often_during_a_camera_drag(win):
     win._nav_begin("orbit", _Mouse(), "middle")
     assert win.glass._camera_moving
     win._nav_end(_Mouse())
-    assert not win.glass._camera_moving
-    win.zoom_at(100, 100, 1.0)  # a wheel notch
     assert not win.glass._camera_moving

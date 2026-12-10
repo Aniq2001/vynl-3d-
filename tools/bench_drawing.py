@@ -32,7 +32,7 @@ def main(argv=None) -> int:
     ap.add_argument("--buildings", type=int, default=400, help="buildings in the made-up town (default 400)")
     ap.add_argument("--project", help="open this saved project (.ptsm) instead of the made-up town")
     ap.add_argument("--moves", type=int, default=MOVES, help=f"mouse moves per case (default {MOVES})")
-    ap.add_argument("--profile", nargs="?", const="draw", choices=("draw", "orbit"),
+    ap.add_argument("--profile", nargs="?", const="draw", choices=("draw", "orbit", "zoom"),
                     help="also profile the Polygon moves (draw, the default) or the orbit with cProfile")
     args = ap.parse_args(argv)
 
@@ -186,6 +186,21 @@ def main(argv=None) -> int:
     timed("Orbit (middle button)", [(cx + 6 * k, cy + (k % 7)) for k in range(1, n + 1)])
     iren.MiddleButtonReleaseEvent()
 
+    def notch(x, y, sign):
+        win.zoom_at(x, y, sign)
+
+    zoom_path = [(cx + 3 * (k % 5), cy + 2 * (k % 3)) for k in range(1, n + 1)]
+    overview()  # the wheel turned notch by notch near the middle of the view: in, then back out
+    timed("Zoom: wheel in", zoom_path[: n // 2], lambda x, y: notch(x, y, 1.0))
+    timed("Zoom: wheel out", zoom_path[n // 2:], lambda x, y: notch(x, y, -1.0))
+    overview()  # the Zoom tool: left button held, the mouse going up
+    win.set_mode("zoom")
+    iren.SetEventInformation(cx, cy, 0, 0, "\0", 0)
+    iren.LeftButtonPressEvent()
+    timed("Zoom tool drag", [(cx, cy + 3 * k) for k in range(1, n + 1)])
+    iren.LeftButtonReleaseEvent()
+    win.set_mode("select")
+
     tris = sum(int(getattr(o, "faces", np.empty((0, 3))).shape[0]) for o in getattr(win, "model_objs", []))
     print(f"{what}: {len(prj.buildings)} buildings, {tris:,} triangles, "
           f"{ren.GetActors().GetNumberOfItems()} actors, view {w} x {h}, glass {win.glass.mode}")
@@ -202,6 +217,9 @@ def main(argv=None) -> int:
             iren.SetEventInformation(cx, cy, 0, 0, "\0", 0)
             iren.MiddleButtonPressEvent()
             path = [(cx + 6 * k, cy + (k % 7)) for k in range(1, n + 1)]
+        elif args.profile == "zoom":
+            path = [(x, y) for x, y in zoom_path]
+            move_to = lambda x, y, _k=iter(range(10 ** 6)): notch(x, y, 1.0 if next(_k) < n // 2 else -1.0)  # noqa: E731
         else:
             start_polygon()
             path = ground_path(a)

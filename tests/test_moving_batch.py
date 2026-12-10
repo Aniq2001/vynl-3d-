@@ -183,3 +183,12 @@ def test_drawing_the_model_again_drops_the_merged_copy(win):
     win.render_model()  # an edit while the camera moves (or just after)
     assert not win.batch.shown and len(win.plotter.renderer.GetActors()) < n
     win._nav = None
+
+
+def test_the_glass_follows_the_view_less_often_during_a_camera_drag_only(win):
+    win._nav_begin("orbit", _Mouse(), "middle")
+    assert win.glass._camera_moving
+    win._nav_end(_Mouse())
+    assert not win.glass._camera_moving
+    win.zoom_at(100, 100, 1.0)  # a wheel notch
+    assert not win.glass._camera_moving

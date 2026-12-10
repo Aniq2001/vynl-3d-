@@ -484,9 +484,13 @@ class NavigationTools:
         lod = getattr(self, "lod", None)
         if lod is not None:
             lod.moving() if on else lod.stopped()
+        dragged = on and self._nav is not None  # a wheel notch is one frame: too short to count as moving
         batch = getattr(self, "batch", None)
-        if batch is not None:  # a drag only: a wheel notch is one frame, too short to be worth merging for
-            batch.moving(self.model_actors) if on and self._nav is not None else batch.stopped()
+        if batch is not None:  # many small parts drawn merged while the camera is dragged (ui/batch.py)
+            batch.moving(self.model_actors) if dragged else batch.stopped()
+        glass = getattr(self, "glass", None)
+        if glass is not None:  # the glass panels follow the view 10 times a second meanwhile (ui/glass.py)
+            glass.camera_moving(dragged)
 
     def _nav_end(self, obj):
         nav, self._nav = self._nav, None

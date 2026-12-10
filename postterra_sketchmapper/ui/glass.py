@@ -314,6 +314,9 @@ class GlassBackdrop(QtCore.QObject):
     # wait for the graphics card to finish the frame, and repaints the controls with all their contents, so the frames
     # in between are left free of both. When the view stops, the glass reads the last frame once more.
     max_fps = 20.0
+    # while the camera is dragged (orbit, pan, zoom tool) half as often: each read waits for the graphics card, and
+    # orbiting stays smoother (the user's pick, 2026-12-10); the last frame is still read once the view stops
+    moving_fps = 10.0
     slow_ms = 8.0  # "adaptive": reads of all the glass costing more than this wait for the view to stop
     MODES = ("live", "adaptive", "still", "off")
 
@@ -331,6 +334,7 @@ class GlassBackdrop(QtCore.QObject):
         self.mode = "live"  # see the module text; set_mode() changes it
         self._costs = []  # ms that the last live reads of all the glass took ("adaptive")
         self._held = 0  # inside held(): frames drawn now are read once the moves stop
+        self._camera_moving = False  # a camera drag is under way: read at most moving_fps times a second
         plotter.ren_win.AddObserver("StartEvent", self._before_render, 1000.0)
         self._tag = plotter.ren_win.AddObserver("EndEvent", self._after_render)
         # a card that skipped frames while the view moved reads the last frame once the view stops
@@ -374,6 +378,10 @@ class GlassBackdrop(QtCore.QObject):
                 w.update()
         elif was_off:
             self.restyle()
+
+    def camera_moving(self, on: bool) -> None:
+        """A camera drag started (True) or ended (False)."""
+        self._camera_moving = bool(on)
 
     @property
     def holding(self) -> bool:
@@ -492,7 +500,8 @@ class GlassBackdrop(QtCore.QObject):
             dpr = self._view.devicePixelRatioF()
             light = th.qcolor(self._palette()["backdrop"]).lightness() > 128
             now = time.perf_counter()
-            soon = not (catch_up or settled) and now - self._t < 1.0 / self.max_fps  # read a moment ago
+            fps = min(self.max_fps, self.moving_fps) if self._camera_moving else self.max_fps
+            soon = not (catch_up or settled) and now - self._t < 1.0 / fps  # read a moment ago
             if not (catch_up or settled) and (self.mode == "still" or (self.mode == "adaptive" and self.slow)
                                               or self.holding):
                 soon = True  # reading is slow here: keep the pictures while the view moves, read once it stops

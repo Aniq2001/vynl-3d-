@@ -23,7 +23,7 @@ from .geo import GeoFrame, Location
 from .groups import ComponentDef, Group, GroupOps, content_signature
 from .loaders import MODEL_EXTS, MeshModel, MeshPart, OutlineFile, PointCloud, load_file, load_mesh
 from .modeling import bend_edge, edge_geometry, push_pull_polygon, rotate_xy
-from .solid import ROOF_EDGE_THICKNESS, FaceError, Solid
+from .solid import ROOF_EDGE_THICKNESS, FaceError, Solid, _polygons
 from .outlines import (FLOOR, ROOF, WALL, Building, BuildingMesh, GroundModel, OutlineParams, extrude_buildings,
                        outlines_from_mesh, outlines_from_points)
 from .wrap import wrap_decal
@@ -952,7 +952,7 @@ class Project(GroupOps):
             self.checkpoint()
         self.buildings = [nb if b.id == bid else b for b in self.buildings]
         self._rebuild()
-        return nb
+        return self.building(bid)  # as rebuilt: its roof piece fitted to the walls again
 
     # ------------------------------------------------------------------ roof pieces (roofs.py)
     def _roof_target(self, bid: int, base=None) -> Building:
@@ -997,7 +997,7 @@ class Project(GroupOps):
         zones = b.roof.solid.zones if b.roof is not None else None
         if not zones:
             return piece, 0, 0
-        s, kept, lost = wallcut.recut(piece.solid, zones)
+        s, kept, lost = wallcut.recut(piece.solid, zones, floor=-math.inf)
         return replace(piece, solid=s), kept, lost
 
     def set_roof(self, bid: int, spec, checkpoint: bool = True) -> Building:
@@ -1069,6 +1069,146 @@ class Project(GroupOps):
         piece = b1.roof.with_solid(fn(b1.roof.solid))
         return self._put_roof(b0, replace(b1, roof=piece), checkpoint)
 
+    # ------------------------------------------------------------------ which piece a face is in (roofs.py)
+    def view_solid(self, bid: int, base=None) -> Solid:
+        """Building *bid* as one solid, its walls and its roof piece (roofs.whole): where the face tools find faces
+        and edges, and what they draw while the mouse moves."""
+        from . import roofs
+
+        b = base["buildings"].get(int(bid)) if base else self.building(int(bid))
+        if b is None:
+            raise ValueError(f"There is no building #{bid}.")
+        return roofs.whole(b)
+
+    @staticmethod
+    def _roof_face(b, point, normal) -> int | None:
+        """The face of *b*'s roof piece under *point* (facing *normal*), or None. A point below the eaves on a face
+        of the walls is the walls'."""
+        if b is None or b.roof is None:
+            return None
+        p = np.asarray(point, float)
+        if p[2] < b.roof.eave - 1e-6 and _solid_of(b).face_at(p, normal, tol=0.01) is not None:
+            return None
+        return b.roof.solid.face_at(p, normal, tol=0.05)
+
+    @staticmethod
+    def _flush(piece, f: int) -> bool:
+        """Whether face *f* of roof *piece* stands flush on its walls (a gable triangle, a flat slab's edge with no
+        overhang, a parapet's outer face): upright, its foot on the walls' top outline at the eaves."""
+        s = piece.solid
+        if abs(float(s.normal(f)[2])) > 0.01:
+            return False
+        V = s.vertices[s.faces[f][0]]
+        low = float(V[:, 2].min())
+        if abs(low - piece.eave) > 1e-3:
+            return False
+        foot = V[np.abs(V[:, 2] - low) < 1e-6]
+        edge = piece.outline.boundary
+        return len(foot) >= 2 and all(edge.distance(shapely.Point(*q[:2])) < 0.01 for q in foot)
+
+    def piece_at(self, bid: int, point, normal, base=None) -> str:
+        """"roof" or "walls": which piece of building *bid* the face under *point* belongs to, as Push/Pull sees it
+        (a roof face standing flush on a wall, a gable triangle, goes with the walls)."""
+        b = base["buildings"].get(int(bid)) if base else self.building(int(bid))
+        f = self._roof_face(b, point, normal)
+        return "roof" if f is not None and not self._flush(b.roof, f) else "walls"
+
+    def _drawn_on(self, b, point, normal, pts=None) -> tuple:
+        """("roof" | "walls", a point on that piece's face): where a line, shape or offset drawn on the face under
+        *point* (its points *pts*) goes. Raises FaceError for one drawn across the eaves of a gable end."""
+        if b is None or b.roof is None:
+            return "walls", point
+        n = np.asarray(normal, float)
+        rs, ws = b.roof.solid, _solid_of(b)
+        P = [np.asarray(point, float)] if pts is None else [np.asarray(q, float) for q in pts]
+        in_roof = [rs.face_at(q, n, tol=0.05) is not None for q in P]
+        in_walls = [ws.face_at(q, n, tol=0.05) is not None for q in P]
+        if all(in_walls) and (not all(in_roof) or all(q[2] <= b.roof.eave + 1e-6 for q in P)):
+            piece, s = "walls", ws
+        elif all(in_roof):
+            piece, s = "roof", rs
+        elif any(in_roof) and any(in_walls):
+            raise FaceError("Draw it on the wall or on the roof, not across the eaves.")
+        else:
+            return "walls", point  # the walls' own check says what is wrong
+        mid = np.mean(P, axis=0)
+        rep = next((q for q in (np.asarray(point, float), mid) if s.face_at(q, n, tol=0.05) is not None), P[0])
+        return piece, rep
+
+    def _edit_drawn(self, bid: int, point, normal, pts, fn, checkpoint: bool = True):
+        """A hand edit *fn(solid, face)* on the face under *point* in the piece the drawing *pts* is on."""
+        b0 = self._roof_target(bid)
+        piece, p = self._drawn_on(b0, point, normal, pts)
+        if piece == "roof":
+            return self.roof_face_edit(bid, lambda s: fn(s, self._face(s, p, normal)), checkpoint)
+        return self._face_edit(bid, lambda s: fn(s, self._face(s, p, normal)), checkpoint)
+
+    @staticmethod
+    def _plane_axes(normal) -> tuple:
+        """(u, v): two directions in the plane facing *normal* (u level, v up the plane when it stands upright)."""
+        n = np.asarray(normal, float) / max(float(np.linalg.norm(normal)), 1e-12)
+        u = np.cross((0.0, 0.0, 1.0), n)
+        if np.linalg.norm(u) < 1e-9:
+            u = np.array([1.0, 0.0, 0.0])
+        u = u / np.linalg.norm(u)
+        return u, np.cross(n, u)
+
+    def _eave_parts(self, b, point, normal, outline3d) -> list | None:
+        """[("walls" | "roof", points)] a shape drawn on the face under *point* splits into at *b*'s eaves (on an
+        upright face of a gable end, each piece takes its part), or None when it all lies on the walls (as before
+        there were roof pieces)."""
+        if b is None or b.roof is None:
+            return None
+        n = np.asarray(normal, float)
+        P = np.asarray(outline3d, float)
+        eave = b.roof.eave
+        if abs(n[2]) >= 0.3 or P[:, 2].min() >= eave - 1e-6 or _solid_of(b).face_at(point, n, tol=0.05) is None:
+            return [("roof", P)] if self._roof_face(b, point, n) is not None else None
+        if P[:, 2].max() <= eave + 1e-6:
+            return None
+        u, v = self._plane_axes(n)
+        o = P[0]
+        shape = shapely.make_valid(shapely.Polygon(np.column_stack([(P - o) @ u, (P - o) @ v])))
+        cut = float(eave - o[2]) / float(v[2])  # the eave line in the plane
+        x0, y0, x1, y1 = shape.bounds
+        out = []
+        for piece, keep in (("walls", shapely.box(x0 - 1, y0 - 1, x1 + 1, cut)),
+                            ("roof", shapely.box(x0 - 1, cut, x1 + 1, y1 + 1))):
+            for part in _polygons(shape.intersection(keep), 1e-6):  # solid._polygons
+                xy = np.asarray(orient(part, 1.0).exterior.coords)[:-1]
+                out.append((piece, o + xy[:, :1] * u + xy[:, 1:2] * v))
+        return out
+
+    def _cut_pieces(self, b0, normal, parts, fn, checkpoint: bool = True) -> Building:
+        """Cut each of *parts* (_eave_parts) into its piece of building *b0* with *fn(solid, face, points, floor)*,
+        in one undo step. The roof keeps its settings: a Cut doesn't make it hand-made."""
+        n = np.asarray(normal, float)
+        solids = {"walls": _solid_of(b0), "roof": b0.roof.solid}
+        changed = set()
+        for piece, pts in parts:
+            s = solids[piece]
+            u, v = self._plane_axes(n)
+            q = shapely.Polygon(np.column_stack([(pts - pts[0]) @ u, (pts - pts[0]) @ v])).representative_point()
+            f = s.face_at(pts[0] + q.x * u + q.y * v, n, tol=0.05)
+            if f is None:
+                raise FaceError("That doesn't fit on the wall.")
+            solids[piece] = fn(s, f, pts, -math.inf if piece == "roof" else None)
+            changed.add(piece)
+        nb = _with_solid(b0, solids["walls"]) if "walls" in changed else b0
+        if "roof" in changed:
+            nb = replace(nb, roof=replace(b0.roof, solid=solids["roof"]))
+        return self._put_roof(b0, nb, checkpoint)
+
+    def _push_both(self, b0, wall_point, roof_point, normal, distance: float, soft, checkpoint: bool):
+        """A hand-made roof's face flush on a wall pushed with it: the wall under it and that face, by *distance*."""
+        from . import roofs
+
+        walls = self.pushed_face(_solid_of(b0), wall_point, normal, distance, soft)
+        nb = _with_solid(b0, walls)
+        F, eave = roofs.walls_top(walls, nb.polygon, nb.roof_z)
+        rs = self.pushed_face(b0.roof.solid, roof_point, normal, distance)
+        return self._put_roof(b0, replace(nb, roof=replace(b0.roof, solid=rs, outline=F, eave=eave)), checkpoint)
+
     @staticmethod
     def _face(s: Solid, point, normal) -> int:
         f = s.face_at(point, normal)
@@ -1080,8 +1220,24 @@ class Project(GroupOps):
                        soft: float | None = None):
         """Push/Pull the face under *point*: out along its normal (in, if *distance* is negative). With *soft* (the
         Soften angle) the other facets of the curved or many-sided wall (or band) it is part of move with it, as one
-        surface with mitred corners (Solid.wall_run)."""
-        return self._face_edit(bid, lambda s: self.pushed_face(s, point, normal, distance, soft), checkpoint, base)
+        surface with mitred corners (Solid.wall_run).
+        On a roof piece (roofs.py) it is a hand edit of the roof, except on a roof face standing flush on a wall (a
+        gable triangle): that pushes the wall, and the roof goes with it (made again from its settings, or a
+        hand-made roof's face pushed as far)."""
+        b0 = self._roof_target(bid, base)
+        f = self._roof_face(b0, point, normal)
+        if f is None:
+            return self._face_edit(bid, lambda s: self.pushed_face(s, point, normal, distance, soft), checkpoint,
+                                   base)
+        if not self._flush(b0.roof, f):
+            return self.roof_face_edit(bid, lambda s: self.pushed_face(s, point, normal, distance, soft), checkpoint,
+                                       base)
+        n = b0.roof.solid.normal(f)
+        q = np.asarray(point, float).copy()
+        q[2] = b0.roof.eave - 0.01  # the wall under it, on the same plane
+        if b0.roof.parametric:
+            return self._face_edit(bid, lambda s: self.pushed_face(s, q, n, distance, soft), checkpoint, base)
+        return self._push_both(b0, q, point, n, distance, soft, checkpoint)
 
     def pushed_face(self, s: Solid, point, normal, distance: float, soft: float | None = None) -> Solid:
         """Solid *s* with the face under *point* pushed or pulled, as push_pull_face does, without changing the
@@ -1171,43 +1327,60 @@ class Project(GroupOps):
         return sorted((g, i) for i, g in out.items())
 
     def draw_on_face(self, bid: int, point, normal, points):
-        """Draw a shape (3D points on the face under *point*): it becomes a face of its own, ready to Push/Pull."""
-        return self._face_edit(bid, lambda s: s.draw_on_face(self._face(s, point, normal), points))
+        """Draw a shape (3D points on the face under *point*): it becomes a face of its own, ready to Push/Pull. On a
+        roof piece it is a hand edit of the roof."""
+        return self._edit_drawn(bid, point, normal, points, lambda s, f: s.draw_on_face(f, points))
 
-    def cut_shape(self, bid: int, point, normal, outline3d, depth: float, through: bool = False):
+    def cut_shape(self, bid: int, point, normal, outline3d, depth: float, through: bool = False,
+                  checkpoint: bool = True):
         """Cut a shape (3D points on the face under *point*: a square, circle, curve or free drawing) into the
         building: pushed in (*depth* < 0, stopping 2 cm short of the far side), pulled out (> 0), right through a
-        wall (*through*) or only drawn (0). One undo step; the cut's faces keep the look of the face it was cut from."""
+        wall (*through*) or only drawn (0). One undo step; the cut's faces keep the look of the face it was cut from.
+        A shape on a gable end across the eaves of a roof piece is cut into both, each its part; a cut in a roof
+        piece keeps its settings and comes back when it is made again (roofs.py)."""
         from . import wallcut
 
-        def fn(s):
-            f = self._face(s, point, normal)
-            return wallcut.cut(s, wallcut.plan_cut(s, f, outline3d), depth, through)
+        b0 = self._roof_target(bid)
+        parts = self._eave_parts(b0, point, normal, outline3d)
+        if parts is None:
+            def fn(s):
+                f = self._face(s, point, normal)
+                return wallcut.cut(s, wallcut.plan_cut(s, f, outline3d), depth, through)
 
-        return self._face_edit(bid, fn)
+            return self._face_edit(bid, fn, checkpoint)
+        return self._cut_pieces(b0, normal, parts, lambda s, f, pts, floor: wallcut.cut(
+            s, wallcut.plan_cut(s, f, pts, floor=floor), depth, through), checkpoint)
 
     def split_face(self, bid: int, point, normal, a, b, *more):
         """Split the face under *point* with a line from *a* to *b* (both on its edges), or with a bent line a, b,
-        more... from one edge to another."""
-        return self._face_edit(bid, lambda s: s.split_face(self._face(s, point, normal), a, b, *more))
+        more... from one edge to another. On a roof piece it is a hand edit of the roof."""
+        return self._edit_drawn(bid, point, normal, (a, b, *more), lambda s, f: s.split_face(f, a, b, *more))
 
     def offset_face(self, bid: int, point, normal, distance: float):
-        """A copy of the face's outline *distance* inside it (for a parapet, a window frame, a roof light)."""
-        return self._face_edit(bid, lambda s: s.offset_face(self._face(s, point, normal), distance))
+        """A copy of the face's outline *distance* inside it (for a parapet, a window frame, a roof light). On a roof
+        piece it is a hand edit of the roof."""
+        return self._edit_drawn(bid, point, normal, None, lambda s, f: s.offset_face(f, distance))
 
     def move_edge(self, bid: int, a, b, delta, checkpoint: bool = True, base=None):
-        """Move the edge from *a* to *b* by *delta* (x, y, z): pull a ridge line up for a gable roof."""
-        def fn(s):
+        """Move the edge from *a* to *b* by *delta* (x, y, z): pull a ridge line up for a gable roof. An edge of a
+        roof piece only (a ridge, a hip) is a hand edit of the roof; one the walls have too moves the walls."""
+        def ids_of(s, need=True):
             ids = []
             for p in (a, b):
                 d = np.linalg.norm(s.vertices - np.asarray(p, float), axis=1)
                 k = int(np.argmin(d))
                 if d[k] > 1e-4:
-                    raise FaceError("Pick an edge of the building.")
+                    if need:
+                        raise FaceError("Pick an edge of the building.")
+                    return None
                 ids.append(k)
-            return s.move_vertices(ids, delta)
+            return ids
 
-        return self._face_edit(bid, fn, checkpoint, base)
+        b0 = self._roof_target(bid, base)
+        if (b0.roof is not None and ids_of(b0.roof.solid, False) is not None
+                and ids_of(_solid_of(b0), False) is None):
+            return self.roof_face_edit(bid, lambda s: s.move_vertices(ids_of(s), delta), checkpoint, base)
+        return self._face_edit(bid, lambda s: s.move_vertices(ids_of(s), delta), checkpoint, base)
 
     def make_block(self, bid: int):
         """Back to a plain block (footprint and height), dropping shaped roofs and face edits."""
@@ -2127,7 +2300,8 @@ class Project(GroupOps):
                         new = roofs.build(spec, F, eave)
                         if r.solid.zones:
                             up = _translation(0.0, 0.0, dz)
-                            s, _kept, _lost = wallcut.recut(new.solid, [c.transformed(up) for c in r.solid.zones])
+                            s, _kept, _lost = wallcut.recut(new.solid, [c.transformed(up) for c in r.solid.zones],
+                                                            floor=-math.inf)
                             new = replace(new, solid=s)
                     except (FaceError, ValueError):
                         new = None
@@ -2288,7 +2462,7 @@ class Project(GroupOps):
         if n[2] < -0.5:
             return "floor"
         b = self.building(int(bid)) if bid is not None else None
-        s = _solid_of(b) if b is not None else None
+        s = self.view_solid(b.id) if b is not None else None  # its walls and its roof piece
         f = s.face_at(point, n, tol=0.1) if s is not None else None
         if f is None:
             return "roof" if n[2] > 0.5 else "walls"

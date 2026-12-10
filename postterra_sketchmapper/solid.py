@@ -379,6 +379,132 @@ class Solid:
                       for r in [fp.exterior, *fp.interiors]])
         return cls._cleaned(V, faces, drop_degenerate=True).merged_coplanar()
 
+    @classmethod
+    def from_layers(cls, region: Polygon, top, bottom, step: float = 0.02) -> "Solid":
+        """The closed solid between two surfaces over *region*: *top* and *bottom* = [(2D polygon, (a, b, c))], each
+        piece on its plane z = a·x + b·y + c, each list together covering the region (small gaps and overlaps are
+        fine, as in from_facets). Where neighbouring pieces meet at different heights, on top or underneath, a
+        vertical face joins them (a roof's gable over its wall, the edge of its overhang); round the region's edge
+        the sides go from the bottom up to the top. Raises FaceError when the bottom comes up through the top."""
+        rg = orient(region, 1.0)
+        layers = []
+        for pieces in (top, bottom):
+            shapes = [(p, np.asarray(abc, float)) for p, abc in pieces if p is not None and p.area > 1e-6]
+            if not shapes:
+                raise FaceError("The roof has no faces.")
+            layers.append(shapes)
+        lines = shapely.union_all([rg.boundary] + [p.boundary for shapes in layers for p, _ in shapes])
+        cells = [orient(g, 1.0) for g in shapely.get_parts(shapely.polygonize(shapely.get_parts(lines)))
+                 if g.area > 1e-8 and rg.contains(g.representative_point())]
+        if rg.is_empty or not cells:
+            raise FaceError("The roof doesn't cover the walls.")
+
+        def owner_of(g, shapes):
+            areas = [g.intersection(p).area if p.intersects(g) else 0.0 for p, _ in shapes]
+            k = int(np.argmax(areas))
+            if areas[k] <= 0:
+                rp = g.representative_point()
+                k = int(np.argmin([p.distance(rp) for p, _ in shapes]))
+            return k
+
+        owners = [(owner_of(g, layers[0]), owner_of(g, layers[1])) for g in cells]
+
+        def key(x, y):
+            return (round(float(x), 7), round(float(y), 7))
+
+        def heights(side):  # (node, owner) -> z, heights within *step* of each other at a node become one
+            raw = {}
+            for g, own in zip(cells, owners):
+                k = own[side]
+                a, b, c = layers[side][k][1]
+                for ring in [g.exterior, *g.interiors]:
+                    for x, y in np.asarray(ring.coords)[:-1, :2]:
+                        raw.setdefault(key(x, y), {})[k] = a * x + b * y + c
+            out = {}
+            for node, zs in raw.items():
+                items = sorted(zs.items(), key=lambda kv: kv[1])
+                group = [items[0]]
+                for item in items[1:] + [None]:
+                    if item is not None and item[1] - group[-1][1] < step:
+                        group.append(item)
+                        continue
+                    mean = float(np.mean([z for _, z in group]))
+                    for k, _z in group:
+                        out[(node, k)] = mean
+                    group = [item] if item is not None else []
+            return out
+
+        z_top, z_bot = heights(0), heights(1)
+        for g, (kt, kb) in zip(cells, owners):
+            for ring in [g.exterior, *g.interiors]:
+                for x, y in np.asarray(ring.coords)[:-1, :2]:
+                    if z_bot[(key(x, y), kb)] > z_top[(key(x, y), kt)] - 1e-6:
+                        raise FaceError("The roof's underside comes through its top.")
+
+        V, faces = [], []
+
+        def vid(xy, z):
+            V.append((float(xy[0]), float(xy[1]), float(z)))
+            return len(V) - 1
+
+        def step_faces(p, q, zl, zr, below):
+            """The vertical face along p -> q between the left cell's height *zl* and the right cell's *zr* (each a
+            pair: at p, at q) of one surface: *below* = the solid is below it (the top) or above it (the bottom).
+            It looks to the side where the solid stops first."""
+            ep, eq = (zl[0] - zr[0], zl[1] - zr[1]) if below else (zr[0] - zl[0], zr[1] - zl[1])
+            if abs(ep) < 1e-9 and abs(eq) < 1e-9:
+                return
+            lo = (min(zl[0], zr[0]), min(zl[1], zr[1]))
+            hi = (max(zl[0], zr[0]), max(zl[1], zr[1]))
+            if ep >= 0 and eq >= 0:  # looks right
+                faces.append([[vid(p, lo[0]), vid(q, lo[1]), vid(q, hi[1]), vid(p, hi[0])]])
+            elif ep <= 0 and eq <= 0:  # looks left
+                faces.append([[vid(q, lo[1]), vid(p, lo[0]), vid(p, hi[0]), vid(q, hi[1])]])
+            else:  # the two surfaces cross along this edge: two triangles
+                t = ep / (ep - eq)
+                m = (p[0] + t * (q[0] - p[0]), p[1] + t * (q[1] - p[1]))
+                zm = zl[0] + t * (zl[1] - zl[0])
+                if ep > 0:
+                    faces.append([[vid(p, lo[0]), vid(m, zm), vid(p, hi[0])]])
+                    faces.append([[vid(q, lo[1]), vid(m, zm), vid(q, hi[1])]])
+                else:
+                    faces.append([[vid(m, zm), vid(p, lo[0]), vid(p, hi[0])]])
+                    faces.append([[vid(m, zm), vid(q, lo[1]), vid(q, hi[1])]])
+
+        edges = {}  # directed edge (start, end) -> (top owner, bottom owner) of the cell on its left
+        for g, own in zip(cells, owners):
+            for ring in [g.exterior, *g.interiors]:
+                xy = np.asarray(ring.coords)[:-1, :2]
+                for i in range(len(xy)):
+                    edges[(key(*xy[i]), key(*xy[(i + 1) % len(xy)]))] = own
+        for (p, q), (ta, ba) in edges.items():
+            other = edges.get((q, p))
+            if other is None:  # the region's edge: a side from the bottom up to the top
+                faces.append([[vid(p, z_bot[(p, ba)]), vid(q, z_bot[(q, ba)]), vid(q, z_top[(q, ta)]),
+                               vid(p, z_top[(p, ta)])]])
+                continue
+            if (p, q) > (q, p):  # done from the other side
+                continue
+            tb, bb = other
+            if ta != tb:
+                step_faces(p, q, (z_top[(p, ta)], z_top[(q, ta)]), (z_top[(p, tb)], z_top[(q, tb)]), True)
+            if ba != bb:
+                step_faces(p, q, (z_bot[(p, ba)], z_bot[(q, ba)]), (z_bot[(p, bb)], z_bot[(q, bb)]), False)
+        for side, z_of, up in ((0, z_top, True), (1, z_bot, False)):  # each piece's cells together, on its plane
+            for k in sorted({own[side] for own in owners}):
+                merged = shapely.union_all([g for g, own in zip(cells, owners) if own[side] == k])
+                abc = layers[side][k][1]
+                for part in _polygons(merged, 1e-8):
+                    part = orient(part, 1.0)
+                    loops = []
+                    for ring in [part.exterior, *part.interiors]:
+                        xy = np.asarray(ring.coords)[:-1, :2]
+                        loop = [vid((x, y), z_of.get((key(x, y), k), float(abc[0] * x + abc[1] * y + abc[2])))
+                                for x, y in xy]
+                        loops.append(loop if up else loop[::-1])
+                    faces.append(loops)
+        return cls._cleaned(V, faces, drop_degenerate=True).merged_coplanar()
+
     def merged_coplanar(self, angle_deg: float = 0.5, dist: float = 1e-3, only=None) -> "Solid":
         """Neighbouring faces on one plane become one face, as when SketchUp erases the edge between them: a gable
         end is one wall, not one piece each side of the ridge. With *only* (face indices), only those faces are

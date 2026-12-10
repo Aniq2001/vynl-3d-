@@ -17,19 +17,25 @@ from PySide6 import QtCore, QtGui, QtWidgets
 from PySide6.QtCore import Qt
 
 from .. import cad
+from .. import curtain as cw
 from .. import dimensions as dims
 from .. import pathtools
 from .. import quick_ops as qo
 
-EXT_CLICK_TOOLS: tuple = ("tagtool", "dimension", "pipe", "copypath")  # modes whose clicks come to _su_tools_click
+EXT_CLICK_TOOLS: tuple = ("tagtool", "dimension", "pipe", "copypath", "curtain", "lattice")  # clicks come here
 EXT_LABELS: dict = {  # mode -> the tool's name in the menus
     "lasso": "Lasso",
     "tagtool": "Tag",
     "dimension": "Dimension",
     "pipe": "Pipe Along Path",
     "copypath": "Copy Along Path",
+    "curtain": "Curtain wall",
+    "lattice": "Lattice",
 }
 PATH_TOOLS = ("pipe", "copypath")
+FACE_TOOLS = ("curtain", "lattice")
+CURTAIN_FRAMES = (0.06, 0.1, 0.15)  # m: Tab goes round these frame widths
+LATTICE_COLOUR = (150, 112, 74)
 PIPE_COLOUR = (150, 155, 160)
 PIPE_RADIUS = 0.05  # m, until a radius is typed
 EXT_HINTS: dict = {  # mode -> the status bar hint while it is on
@@ -43,6 +49,10 @@ EXT_HINTS: dict = {  # mode -> the status bar hint while it is on
             "radius (like 5cm) any time · Alt+click a building: a pipe round its roof edge",
     "copypath": "Select what to copy first, then click the points of a path · Enter ends it, then type how many "
                 "copies (10) or the spacing (2.5m) · Tab: the copies keep facing the same way",
+    "curtain": "Click a building's wall to cover it with glass and frames · type the panes (4,3) or their size "
+               "(1.5m,1.2m) before or right after · Tab: thinner or thicker frames",
+    "lattice": "Click a wall or roof to put a lattice on it · type the bays (4,3) or their size (0.6m,0.6m) "
+               "before or right after · Tab: square or diagonal",
 }
 EXT_INSTRUCTOR: dict = {  # mode -> (what it does, steps, keys) for the Instructor panel
     "lasso": ("Select things by drawing a loop round them.",
@@ -71,6 +81,16 @@ EXT_INSTRUCTOR: dict = {  # mode -> (what it does, steps, keys) for the Instruct
                   "Click the points of the path and press Enter.",
                   "Type how many copies (10: from start to end) or the spacing (2.5m)."],
                  ["Tab: copies keep facing the same way (or turn with the path)", "Esc: start again"]),
+    "curtain": ("Cover a wall with a curtain wall: frames and glass panes.",
+                ["Type the panes across and up (4,3) or a pane size (1.5m,1.2m), or keep the last ones.",
+                 "Click a building's wall: the curtain wall goes on it and moves with the building.",
+                 "Type new numbers right after to remake it."],
+                ["Tab: frame 6 / 10 / 15 cm", "Openings in the wall are left open"]),
+    "lattice": ("Put a lattice (bars, no glass) on a wall or roof.",
+                ["Type the bays across and up (4,3) or a bay size (0.6m,0.6m).",
+                 "Click a building's wall or roof: the lattice goes on it and moves with the building.",
+                 "Type new numbers right after to remake it."],
+                ["Tab: square or diagonal bars"]),
 }
 EXT_KEYS: dict = {  # mode -> its shortcut (only when the window doesn't use that key yet)
     "lasso": "Shift+Space",
@@ -90,6 +110,7 @@ class ExtensionTools:
         self._ext_menu()
         self._ext_view_switches()
         self._pipe_radius = PIPE_RADIUS
+        self._curtain_cfg = {"cells": (4, 3), "sizes": None, "frame": 0.1, "pattern": "square"}
         self._ext_keys = _ExtKeys(self)
         self.plotter.interactor.installEventFilter(self._ext_keys)
 
@@ -599,6 +620,140 @@ class ExtensionTools:
                 return self.pipe_round_roof(hit["bid"])
         return self.path_click_at(self._tape_point(x, y))
 
+    # ---- Curtain wall, Lattice
+    def _curtain_parts_for(self, outline, normal, holes, mode, cols=None, rows=None) -> list:
+        cfg = self._curtain_cfg
+        lattice = mode == "lattice"
+        if cols is None or rows is None:
+            if cfg["sizes"] is not None:
+                O, u, v = cw.face_frame(outline, normal)
+                P = np.asarray(outline, float) - O
+                cols, rows = cw.cells_for_sizes(float(np.ptp(P @ u)), float(np.ptp(P @ v)), *cfg["sizes"])
+            else:
+                cols, rows = cfg["cells"]
+        return cw.curtain_parts(outline, normal, cols, rows, frame=cfg["frame"], glass=not lattice,
+                                pattern=cfg["pattern"] if lattice else "square", holes=holes,
+                                frame_colour=LATTICE_COLOUR if lattice else cw.FRAME_COLOUR)
+
+    @staticmethod
+    def _mesh_parts(parts) -> list:
+        from ..loaders import MeshPart
+
+        return [MeshPart(vertices=V, faces=F, color=tuple(rgb), name=name) for name, V, F, rgb in parts]
+
+    def curtain_on_face(self, bid, point, normal=None, cols=None, rows=None):
+        """A curtain wall (or a lattice, in that tool) on the face of building *bid* at *point*; it belongs to the
+        building. One undo step; returns the new model's id, or None when it can't go there."""
+        from ..project import _solid_of
+
+        prj = self.project
+        mode = self.click_mode if self.click_mode in FACE_TOOLS else "curtain"
+        b = prj.building(int(bid))
+        if b is None:
+            return None
+        if b.id in prj.locked_items()[0]:
+            self.statusBar().showMessage("That building is locked (its tag or its group): unlock it first")
+            return None
+        s = _solid_of(b)
+        f = s.face_at(point, normal)
+        if f is None:
+            self.statusBar().showMessage("Click a face of the building")
+            return None
+        n = s.normal(f)
+        if mode == "curtain" and abs(float(n[2])) > 0.3:
+            self.statusBar().showMessage("Click a wall: a curtain wall goes on walls (Lattice goes on roofs too)")
+            return None
+        outline = s.loop_points(f, 0)
+        holes = [s.loop_points(f, i) for i in range(1, len(s.faces[f]))]
+        try:
+            parts = self._curtain_parts_for(outline, n, holes, mode, cols, rows)
+        except ValueError as e:
+            self.statusBar().showMessage(str(e))
+            return None
+        name = "Curtain wall" if mode == "curtain" else "Lattice"
+        prj.checkpoint()
+        m = prj._add_geo_model(name, self._mesh_parts(parts), mode)
+        prj.attach_model(m.id, b.id)
+        self._ext_state = {"mode": mode, "last": {"mid": m.id, "undo": len(prj._undo), "outline": outline,
+                                                  "normal": n, "holes": holes, "bid": b.id, "mode": mode}}
+        self._after_model_change()
+        self._set_selection(set(), {m.id})
+        self.plotter.render()
+        self.statusBar().showMessage(f"{name} made · type the panes (4,3) or their size (1.5m,1.2m) now to "
+                                     "remake it · Ctrl+Z to undo")
+        return m.id
+
+    def _remake_curtain(self) -> bool:
+        """The last curtain wall or lattice again with the new settings (the same undo step)."""
+        last = (self._ext_state or {}).get("last")
+        prj = self.project
+        if (last is None or "outline" not in last or len(prj._undo) != last["undo"]
+                or prj.model(last["mid"]) is None):
+            return False
+        parts = self._curtain_parts_for(last["outline"], last["normal"], last["holes"], last["mode"])
+        old = prj.model(last["mid"])
+        prj.models.remove(old)
+        prj.attached.pop(old.id, None)
+        new = prj._add_geo_model(old.name, self._mesh_parts(parts), old.source)
+        new.layer = old.layer
+        prj.attach_model(new.id, last["bid"])
+        last["mid"] = new.id
+        self._after_model_change()
+        self._set_selection(set(), {new.id})
+        self.plotter.render()
+        return True
+
+    def _curtain_typed(self, text) -> bool:
+        bits = [t.strip() for t in text.replace(";", ",").split(",")]
+        if len(bits) != 2 or not all(bits):
+            return False
+        cfg = self._curtain_cfg
+        try:
+            if all(t.isdigit() for t in bits):
+                cols, rows = int(bits[0]), int(bits[1])
+                if cols < 1 or rows < 1:
+                    raise ValueError("Type at least 1 across and 1 up, like 4,3.")
+                cfg["cells"], cfg["sizes"] = (cols, rows), None
+                said = f"{cols} × {rows}"
+            else:
+                su, sv = cad.parse_length(bits[0]), cad.parse_length(bits[1])
+                if su <= 0 or sv <= 0:
+                    raise ValueError("Pane sizes must be above 0.")
+                cfg["sizes"] = (su, sv)
+                said = f"about {su:g} m × {sv:g} m each"
+        except ValueError as e:
+            self.statusBar().showMessage(str(e))
+            return True
+        except Exception:
+            return False
+        if self._remake_curtain():
+            self.statusBar().showMessage(f"Remade: {said} (Ctrl+Z to undo)")
+        else:
+            self.statusBar().showMessage(f"Next one: {said} · click a {'wall' if self.click_mode == 'curtain' else 'face'}")
+        return True
+
+    def curtain_tab(self) -> str:
+        """Tab: the curtain wall's frame width goes round 6 / 10 / 15 cm; the lattice turns square or diagonal."""
+        cfg = self._curtain_cfg
+        if self.click_mode == "lattice":
+            cfg["pattern"] = "diagonal" if cfg["pattern"] == "square" else "square"
+            said = f"{cfg['pattern'].capitalize()} bars"
+        else:
+            i = min(range(len(CURTAIN_FRAMES)), key=lambda k: abs(CURTAIN_FRAMES[k] - cfg["frame"]))
+            cfg["frame"] = CURTAIN_FRAMES[(i + 1) % len(CURTAIN_FRAMES)]
+            said = f"Frames {cfg['frame'] * 100:.0f} cm"
+        self._remake_curtain()
+        self.statusBar().showMessage(said)
+        return said
+
+    def _curtain_click(self, x, y) -> bool:
+        hit = self._model_hit(x, y)
+        if hit is None or hit.get("bid") is None or hit.get("mid") is not None:
+            self.statusBar().showMessage("Click a building's " + ("wall" if self.click_mode == "curtain"
+                                                                 else "wall or roof"))
+            return False
+        return self.curtain_on_face(hit["bid"], hit["pos"], hit.get("normal")) is not None
+
     # ---- Tag tool
     def tag_hit(self, hit, take: bool = False) -> bool:
         """The Tag tool's click on *hit* (_model_hit's): put the thing on the current tag, or take its tag."""
@@ -647,6 +802,8 @@ class ExtensionTools:
             return self.dimension_click_at(self._dimension_point(x, y))
         if mode in PATH_TOOLS:
             return self._path_click(x, y)
+        if mode in FACE_TOOLS:
+            return self._curtain_click(x, y)
         return super()._su_tools_click(mode, x, y, ctrl)
 
     def _su_tools_move(self, x, y):
@@ -668,6 +825,8 @@ class ExtensionTools:
             return True
         if self.click_mode == "pipe" and self._pipe_typed(text):
             return True
+        if self.click_mode in FACE_TOOLS and self._curtain_typed(text):
+            return True
         return super()._su_typed(text)
 
     def _sketch_after_render(self):
@@ -676,14 +835,18 @@ class ExtensionTools:
 
 
 class _ExtKeys(QtCore.QObject):
-    """Tab in Copy Along Path: the copies keep facing the same way, or turn with the path again."""
+    """Tab: Copy Along Path turns the copies or not; Curtain wall and Lattice change the frame or the bars."""
 
     def __init__(self, win):
         super().__init__(win)
         self.win = win
 
     def eventFilter(self, obj, e):
-        if e.type() == QtCore.QEvent.KeyPress and e.key() == Qt.Key_Tab and self.win.click_mode == "copypath":
-            self.win.copypath_toggle_turn()
-            return True
+        if e.type() == QtCore.QEvent.KeyPress and e.key() == Qt.Key_Tab:
+            if self.win.click_mode == "copypath":
+                self.win.copypath_toggle_turn()
+                return True
+            if self.win.click_mode in FACE_TOOLS:
+                self.win.curtain_tab()
+                return True
         return False

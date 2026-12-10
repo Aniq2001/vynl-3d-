@@ -641,3 +641,125 @@ def test_report_html_shows_every_picture_and_names_the_video(tmp_path):
         assert "data:image/jpeg;base64," + base64.b64encode(p).decode("ascii") in page
     assert "clip.mp4" in page and "3.1 MB" in page and "SketchMapper feedback 2026-12-10 1402.mp4" in page
     assert "default-src 'none'" in page
+
+
+# ------------------------------------------------------------------ sending a video in pieces
+class ScriptFake:
+    """Answers like the new receiving script: a report → {"ok", "id"}, a piece → {"ok", "id", "index"}, a dropped
+    message → {"ok", "id"}. *answer(doc)* may return (data, status, offline) instead, or None for the usual."""
+
+    def __init__(self, answer=lambda doc: None):
+        self.docs, self.answer = [], answer
+
+    def post(self, url, body, content_type, done, follow_redirects=True):
+        doc = json.loads(body)
+        self.docs.append(doc)
+        special = self.answer(doc)
+        if special is not None:
+            return done(*special)
+        if "part_of" in doc:
+            a = {"ok": True, "id": doc["part_of"]}
+            if "index" in doc:
+                a["index"] = doc["index"]
+        else:
+            a = {"ok": True, "id": doc["id"]}
+        done(json.dumps(a).encode(), 200, False)
+
+    def pieces(self):
+        return [d["index"] for d in self.docs if "index" in d]
+
+
+BUSY_ANSWER = (json.dumps({"ok": False, "why": "busy"}).encode(), 200, False)
+
+
+def _video_report(tmp_path, size=9_000_000, **more):
+    return fb.Report(kind="Problem", message="see the video", video=fb.Video.of_file(_video_file(tmp_path, size)),
+                     **more)
+
+
+def test_the_report_goes_first_then_its_pieces_in_order(tmp_path):
+    f = ScriptFake()
+    s = fb.Sender(f, tmp_path / "home", URL)
+    r = _video_report(tmp_path)
+    assert _send(s, r) == ("sent", fb.SENT)
+    assert f.docs[0]["v"] == 2 and f.docs[0]["id"] == r.id and f.docs[0]["video"]["parts"] == 3
+    assert f.pieces() == [0, 1, 2] and all(d["part_of"] == r.id for d in f.docs[1:])
+    assert s.outbox.items() == [] and s.outbox.video_state(r.id) is None
+    assert not list((s.outbox.videos).glob("*"))
+
+
+def test_a_piece_taken_twice_is_harmless(tmp_path):
+    lost = [True]
+
+    def answer(doc):  # the script takes piece 1, but its answer never arrives
+        if doc.get("index") == 1 and lost[0]:
+            lost[0] = False
+            return b"", 0, True
+        return None
+
+    f = ScriptFake(answer)
+    s = fb.Sender(f, tmp_path / "home", URL)
+    r = _video_report(tmp_path)
+    _send(s, r)
+    assert f.pieces() == [0, 1] and s.outbox.video_state(r.id) == {"report_sent": True, "taken": 1}
+    s.flush()
+    assert f.pieces() == [0, 1, 1, 2] and s.outbox.video_state(r.id) is None
+
+
+def test_pieces_resume_after_a_restart(tmp_path):
+    f = ScriptFake(lambda doc: BUSY_ANSWER if doc.get("index") == 2 else None)
+    r = _video_report(tmp_path)
+    _send(fb.Sender(f, tmp_path / "home", URL), r)
+    assert f.pieces() == [0, 1, 2]
+    g = ScriptFake()
+    done = []
+    fb.Sender(g, tmp_path / "home", URL).flush(done.append)  # PostTerra started again
+    assert g.pieces() == [2] and len(g.docs) == 1 and done == [0]  # no report again, no piece twice
+    assert fb.Outbox(tmp_path / "home").video_state(r.id) is None
+
+
+def test_no_video_wanted_drops_the_video_not_the_report(tmp_path):
+    no = (json.dumps({"ok": False, "why": "no video wanted: too many videos today"}).encode(), 200, False)
+    f = ScriptFake(lambda doc: no if "index" in doc else None)
+    s = fb.Sender(f, tmp_path / "home", URL)
+    r = _video_report(tmp_path)
+    assert _send(s, r)[0] == "sent"
+    assert f.pieces() == [0] and s.outbox.video_state(r.id) is None and not list(s.outbox.videos.glob("*"))
+    s.flush()
+    assert f.pieces() == [0]
+
+
+def test_a_dropped_video_is_told_to_the_script(tmp_path):
+    clock = Clock()
+    f = ScriptFake(lambda doc: BUSY_ANSWER if doc.get("index") == 1 else None)
+    s = fb.Sender(f, tmp_path / "home", URL, now=clock)
+    r = _video_report(tmp_path)
+    _send(s, r)
+    clock.t += 8 * 86400
+    g = ScriptFake()
+    fb.Sender(g, tmp_path / "home", URL, now=clock).flush()
+    assert g.docs == [{"v": 2, "part_of": r.id, "video": r.video.id, "dropped": True}]
+    assert fb.Outbox(tmp_path / "home").video_state(r.id) is None
+
+
+def test_a_report_whose_video_was_dropped_goes_without_it(tmp_path):
+    clock = Clock()
+    s = fb.Sender(ScriptFake(), tmp_path / "home", None, now=clock)
+    r = _video_report(tmp_path, pictures=[JPEG])
+    assert _send(s, r)[0] == "not_set_up"
+    clock.t += 8 * 86400
+    f = ScriptFake()
+    fb.Sender(f, tmp_path / "home", URL, now=clock).flush()
+    assert len(f.docs) == 1 and f.docs[0]["v"] == 1 and "video" not in f.docs[0]
+    assert f.docs[0]["details"].endswith(fb.VIDEO_NOT_SENT) and base64.b64decode(f.docs[0]["picture"]) == JPEG
+
+
+def test_an_old_script_keeps_v2_reports_with_the_update_sentence(tmp_path):
+    old = (json.dumps({"ok": False, "why": "unknown report version"}).encode(), 200, False)
+    f = ScriptFake(lambda doc: old if doc.get("v") == 2 else None)
+    s = fb.Sender(f, tmp_path / "home", URL)
+    r = _video_report(tmp_path)
+    assert _send(s, r) == ("queued", fb.NEEDS_UPDATE)
+    assert f.pieces() == [] and [x.id for x in s.outbox.items()] == [r.id]
+    one = fb.Report(kind="Idea", message="a v1 report still goes")
+    assert _send(s, one) == ("sent", fb.SENT)

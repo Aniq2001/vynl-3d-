@@ -624,7 +624,7 @@ class Sender:
         self.outbox = Outbox(self.folder, now=now)
         self._in_flight = set()
         self._flushing = False  # one flush at a time: a flush asked for meanwhile joins the running one
-        self._waiters, self._tried, self._run_sent = [], set(), 0
+        self._waiters, self._tried, self._run_sent, self._tried_videos = [], set(), 0, set()
 
     def ready(self) -> bool:
         return bool(self.url)
@@ -663,6 +663,8 @@ class Sender:
             self._in_flight.discard(report.id)
             answer = read_answer(data) if status == 200 else {}
             if answer.get("ok") is True and answer.get("id") == report.id:
+                if report.video is not None:  # its pieces go next: the video stays when the report leaves
+                    self.outbox.set_video_state(report.id, {"report_sent": True, "taken": 0})
                 self.outbox.drop(report.id)
                 self._count_sent()
                 answered("sent", SENT, "sent")
@@ -670,6 +672,8 @@ class Sender:
                 answered("queued", OFFLINE, "offline")
             elif answer.get("ok") is False and answer.get("why") == "busy":
                 answered("queued", BUSY, "busy")
+            elif answer.get("ok") is False and answer.get("why") == "unknown report version":
+                answered("queued", NEEDS_UPDATE, "refused")  # the owner's script predates pictures and videos
             elif answer.get("ok") is False:
                 why = " ".join(str(answer.get("why") or "no reason given").split())[:80]
                 answered("queued", REFUSED_BY.format(why=why), "refused")
@@ -712,7 +716,11 @@ class Sender:
             self._waiters.append(done)
         if self._flushing:
             return
-        self._flushing, self._tried, self._run_sent = True, set(), 0
+        self._flushing, self._tried, self._run_sent, self._tried_videos = True, set(), 0, set()
+        try:
+            self.outbox.prune()  # a video kept too long is given up (its report still goes, or the script is told)
+        except OSError:
+            pass
         self._step()
 
     def _step(self) -> None:
@@ -722,7 +730,7 @@ class Sender:
             nxt = next((r for r in self.outbox.items() if r.id not in self._in_flight and r.id not in self._tried),
                        None)
         if nxt is None:
-            self._end_flush()
+            self._piece_step()  # the reports that could go went: now the videos of those taken
             return
         self._tried.add(nxt.id)
         self._post(nxt, self._stepped)
@@ -734,6 +742,56 @@ class Sender:
             self._end_flush()
             return
         self._step()
+
+    # videos, piece by piece, after their reports
+    def _piece_step(self) -> None:
+        """Post the next piece of the oldest video whose report was taken (or tell the script a video was given up).
+        A piece taken moves its video on; "no video wanted" drops it; busy, offline or an odd answer stops (the
+        pieces wait, and go on from the first piece not taken, even after PostTerra starts again)."""
+        nxt = None
+        if self.ready():
+            try:
+                nxt = next(((rid, v, st) for rid, v, st in self.outbox.waiting_videos()
+                            if rid not in self._tried_videos), None)
+            except OSError:
+                nxt = None
+        if nxt is None:
+            self._end_flush()
+            return
+        rid, video, state = nxt
+        if video is None:
+            body, index = dropped_body(rid, str(state.get("video_id") or "")), None
+        else:
+            index = int(state.get("taken", 0))
+            if index >= video.parts:
+                self.outbox.video_done(rid)
+                self._piece_step()
+                return
+            try:
+                body = piece_body(rid, video, index, video.piece(index))
+            except OSError:  # the outbox's copy can't be read: the script is told it won't come
+                self.outbox.set_video_state(rid, {**state, "dropped": True})
+                self._piece_step()
+                return
+
+        def done(data, status, _offline):
+            answer = read_answer(data) if status == 200 else {}
+            why = str(answer.get("why") or "")
+            if answer.get("ok") is True and answer.get("id") == rid and (index is None or answer.get("index") == index):
+                if index is None or index + 1 >= video.parts:
+                    self.outbox.video_done(rid)
+                else:
+                    self.outbox.set_video_state(rid, {"report_sent": True, "taken": index + 1})
+            elif answer.get("ok") is False and why.startswith("no video wanted"):
+                self.outbox.video_done(rid)
+            elif answer.get("ok") is False and why != "busy":
+                self._tried_videos.add(rid)  # refused for another reason: kept, tried again next time
+            else:
+                self._end_flush()  # busy, no internet or an odd answer: the rest would fare the same
+                return
+            self._piece_step()
+
+        self.fetcher.post(self.url, body, "application/json; charset=utf-8", done, follow_redirects=True)
 
     def _end_flush(self) -> None:
         waiters, self._waiters, self._flushing = self._waiters, [], False

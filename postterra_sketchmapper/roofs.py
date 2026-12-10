@@ -150,10 +150,37 @@ def walls_top(walls: Solid | None, polygon: Polygon, roof_z: float) -> tuple:
     top = max(zs.values())
     parts = [Polygon(walls.vertices[walls.faces[f][0], :2], [walls.vertices[h, :2] for h in walls.faces[f][1:]])
              for f in up if zs[f] > top - 0.01]
-    polys = _polygons(shapely.union_all([p.buffer(0) for p in parts]), 1e-6)
+    polys = _polygons(shapely.union_all([p.buffer(0) for p in parts] + _cut_into_top(walls, top)), 1e-6)
     if not polys:
         return orient(polygon, 1.0), float(roof_z)
     return orient(max(polys, key=lambda p: p.area).simplify(1e-6), 1.0), top
+
+
+def _cut_into_top(walls: Solid, top: float) -> list:
+    """Where shapes pushed in with Cut open the walls' top (a hole cut down into it, a wall cut reaching it, the
+    walls' part of a window across the eaves): those patches, so the walls' top keeps its outline and the roof on
+    it stays as it is."""
+    out = []
+    for c in walls.zones or ():
+        if c.depth >= 0:
+            continue
+        P = np.asarray(c.outline, float)
+        n = np.asarray(c.normal, float)
+        if n[2] > 0.9 and abs(P[:, 2].max() - top) < 0.01:  # cut down into the top
+            out.append(Polygon(P[:, :2]).buffer(0))
+        elif abs(n[2]) < 0.3 and P[:, 2].max() > top - 1e-3:  # a wall cut reaching the top: the strip it opens
+            nh = n[:2] / max(float(np.hypot(n[0], n[1])), 1e-12)
+            h = np.array([-nh[1], nh[0]])
+            o = P[0, :2]
+            along = (P[:, :2] - o) @ h
+            shape = Polygon(np.column_stack([along, P[:, 2]])).buffer(0)
+            strip = shape.intersection(shapely.box(along.min() - 1.0, top - 1e-3, along.max() + 1.0, top + 1.0))
+            if strip.is_empty:
+                continue
+            a, b = o + strip.bounds[0] * h, o + strip.bounds[2] * h
+            d = abs(float(c.depth))
+            out.append(Polygon([a, b, b - nh * d, a - nh * d]).buffer(0))
+    return out
 
 
 # =========================================================================== building a piece

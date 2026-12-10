@@ -43,6 +43,7 @@ class RoofSpec:
     rise: float | None = None
     shift: float = 0.0
     turn: bool = False
+    flip: bool = False  # the across axis the other way round (set when the building is turned or mirrored)
     overhang: float | None = None
     thickness: float = THICKNESS
     spacing: float = 5.0
@@ -89,7 +90,7 @@ class RoofPiece:
 
     def axes(self):
         """(centre, along, across, half length, half width): the walls' turned rectangle, the ridge running along."""
-        return _axes(self.outline, self.spec.turn)
+        return _axes(self.outline, self.spec.turn, self.spec.flip)
 
     def ridge_line(self):
         """The ridge (or a butterfly's valley, a shed's high edge) on top of the roof as (k, 3) points; None for
@@ -114,10 +115,11 @@ class RoofPiece:
     def transformed(self, a) -> "RoofPiece":
         """Moved / turned with the building by the 4x4 matrix *a*."""
         a = np.asarray(a, float)
-        outline = shapely.transform(self.outline, lambda xy: xy @ a[:2, :2].T + a[:2, 3])
+        outline = orient(shapely.transform(self.outline, lambda xy: xy @ a[:2, :2].T + a[:2, 3]), 1.0)
         eave = float(a[2, 2] * self.eave + a[2, 3])
         ridge = tuple(tuple(float(v) for v in (a[:3, :3] @ np.asarray(p, float) + a[:3, 3])) for p in self.spec.ridge)
-        return RoofPiece(replace(self.spec, ridge=ridge), self.solid.transformed(a), orient(outline, 1.0), eave)
+        spec = _spec_transformed(replace(self.spec, ridge=ridge), self.outline, outline, a)
+        return RoofPiece(spec, self.solid.transformed(a), outline, eave)
 
     def moved_z(self, dz: float) -> "RoofPiece":
         a = np.eye(4)
@@ -269,13 +271,36 @@ def build(spec: RoofSpec, outline: Polygon, eave: float) -> RoofPiece:
     return RoofPiece(resolved, _layered(F, O, eave, thick, facets), F, eave)
 
 
-def _axes(F: Polygon, turn: bool):
+def _axes(F: Polygon, turn: bool, flip: bool = False):
     from .designs import _rectangle_axes
 
     c, a, b, L, Wd = _rectangle_axes(F)
     if turn:
         a, b, L, Wd = b, a, Wd, L
-    return c, a, b, L, Wd
+    return c, a, (-b if flip else b), L, Wd
+
+
+def _spec_transformed(spec: RoofSpec, F0: Polygon, F1: Polygon, a) -> RoofSpec:
+    """*spec* for the roof moved by the 4x4 matrix *a* from walls *F0* to *F1*: its lengths scaled with it, and its
+    across axis kept pointing the same way on the building (a shed's high side, a moved ridge, the saw-tooth's
+    steps), so that building it again from its settings gives the same roof."""
+    m = np.asarray(a, float)[:2, :2]
+    sxy, sz = math.sqrt(abs(float(np.linalg.det(m)))), abs(float(a[2, 2]))
+    if abs(sxy - 1.0) > 1e-12 or abs(sz - 1.0) > 1e-12:
+        sc = lambda v, k: None if v is None else float(v) * k  # noqa: E731
+        spec = replace(spec, rise=sc(spec.rise, sz), overhang=sc(spec.overhang, sxy), shift=spec.shift * sxy,
+                       spacing=spec.spacing * sxy, thickness=spec.thickness * sz, parapet=spec.parapet * sz)
+    if np.allclose(m, np.eye(2)) or spec.kind in ("custom", "drawn") or F0.is_empty or F1.is_empty:
+        return spec
+    _c, _a, b0, _L, _W = _axes(F0, spec.turn, spec.flip)
+    bt = m @ b0
+    bt = bt / np.linalg.norm(bt)
+    turn = spec.turn
+    _c, a1, b1, _L, _W = _axes(F1, turn)
+    if abs(float(bt @ a1)) > abs(float(bt @ b1)) + 1e-9:  # the long and short sides changed places
+        turn = not turn
+        _c, a1, b1, _L, _W = _axes(F1, turn)
+    return replace(spec, turn=turn, flip=bool(float(bt @ b1) < 0.0))
 
 
 def _lower_run(Wd: float) -> float:
@@ -298,7 +323,7 @@ def _bays(Wd: float, spacing: float) -> int:
 
 def _rise_of(spec: RoofSpec, F: Polygon) -> float:
     """The rise from the spec: its rise if it has one, else from its pitch (or the kind's default pitch)."""
-    _c, _a, _b, _L, Wd = _axes(F, spec.turn)
+    _c, _a, _b, _L, Wd = _axes(F, spec.turn, spec.flip)
     if spec.rise is not None:
         rise = float(spec.rise)
         if spec.kind in LOWER_PITCH:
@@ -323,7 +348,7 @@ def _rise_of(spec: RoofSpec, F: Polygon) -> float:
 def _pitch_of(spec: RoofSpec, F: Polygon):
     if spec.kind not in KINDS or spec.kind == "flat" or spec.rise is None:
         return None
-    _c, _a, _b, _L, Wd = _axes(F, spec.turn)
+    _c, _a, _b, _L, Wd = _axes(F, spec.turn, spec.flip)
     if spec.kind in LOWER_PITCH:
         d = _lower_run(Wd)
         lower = math.tan(math.radians(spec.extra.get("lower", LOWER_PITCH[spec.kind])))
@@ -353,7 +378,7 @@ def _type_facets(spec: RoofSpec, F: Polygon, eave: float, grow: float) -> list:
     reaching *grow* past the walls (clipped later)."""
     from .designs import _plane_through
 
-    c, a, b, L, Wd = _axes(F, spec.turn)
+    c, a, b, L, Wd = _axes(F, spec.turn, spec.flip)
     kind, rise, s = spec.kind, float(spec.rise), float(spec.shift) if spec.kind in RIDGED else 0.0
     L2, W2 = L + grow, Wd + grow
     far = 4.0 * (grow + L + Wd)
@@ -633,7 +658,7 @@ def _ridge_line(spec: RoofSpec, F: Polygon, eave: float):
         return np.array([(float(x), float(y), float(z) + float(spec.thickness)) for x, y, z in spec.ridge])
     if kind not in RIDGED and kind != "shed" or spec.rise is None:
         return None
-    c, a, b, L, Wd = _axes(F, spec.turn)
+    c, a, b, L, Wd = _axes(F, spec.turn, spec.flip)
     s, rise, t = float(spec.shift), float(spec.rise), float(spec.thickness)
 
     def at(pts, z, slopes):
@@ -852,7 +877,7 @@ def whole(b) -> Solid:
 def face_kinds(solid: Solid, outline: Polygon, thickness: float) -> np.ndarray:
     """ROOF for each face of a roof piece, except vertical faces that stand on the walls' top outline (a gable
     triangle, a parapet's outer face) or are taller than max(0.5 m, 2 x thickness): those are WALL, so they take the
-    walls' colour and texture."""
+    walls' colour and texture; the sides of a Cut look like the face it was cut from."""
     out = np.full(len(solid.faces), ROOF, dtype=np.int8)
     edge = outline.boundary
     tall = max(0.5, 2.0 * float(thickness))
@@ -865,4 +890,8 @@ def face_kinds(solid: Solid, outline: Polygon, thickness: float) -> np.ndarray:
             out[f] = WALL
         elif all(edge.distance(Point(x, y)) < 0.01 for x, y in pts[:, :2]):
             out[f] = WALL
+    if solid.zones:  # a Cut's sides look like the face it was cut from, as in the walls (Solid.roof_faces)
+        is_roof = out == ROOF
+        solid._zone_looks(is_roof)
+        out = np.where(is_roof, ROOF, WALL).astype(np.int8)
     return out

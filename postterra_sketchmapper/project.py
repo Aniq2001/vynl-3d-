@@ -1250,8 +1250,9 @@ class Project(GroupOps):
         n = np.asarray(normal, float)
         P = np.asarray(outline3d, float)
         eave = b.roof.eave
-        if abs(n[2]) >= 0.3 or P[:, 2].min() >= eave - 1e-6 or _solid_of(b).face_at(point, n, tol=0.05) is None:
-            return [("roof", P)] if self._roof_face(b, point, n) is not None else None
+        roof_only = [("roof", P)] if self._roof_face(b, point, n) is not None else None
+        if abs(n[2]) >= 0.3 or P[:, 2].min() >= eave - 1e-6:
+            return roof_only
         if P[:, 2].max() <= eave + 1e-6:
             return None
         u, v = self._plane_axes(n)
@@ -1259,6 +1260,11 @@ class Project(GroupOps):
         shape = shapely.make_valid(shapely.Polygon(np.column_stack([(P - o) @ u, (P - o) @ v])))
         cut = float(eave - o[2]) / float(v[2])  # the eave line in the plane
         x0, y0, x1, y1 = shape.bounds
+        below = shape.intersection(shapely.box(x0 - 1, y0 - 1, x1 + 1, cut))
+        q = below.representative_point() if not below.is_empty else None
+        on_wall = q is not None and _solid_of(b).face_at(o + q.x * u + q.y * v, n, tol=0.05) is not None
+        if not on_wall and _solid_of(b).face_at(point, n, tol=0.05) is None:  # the wall is found under the part
+            return roof_only  # below the eaves, wherever the shape was clicked; none there: it is all on the roof
         out = []
         for piece, keep in (("walls", shapely.box(x0 - 1, y0 - 1, x1 + 1, cut)),
                             ("roof", shapely.box(x0 - 1, cut, x1 + 1, y1 + 1))):

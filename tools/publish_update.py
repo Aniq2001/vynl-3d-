@@ -161,31 +161,13 @@ def checked_files(check_dir: Path) -> dict[str, str] | None:
     return files if isinstance(files, dict) and files else None
 
 
-class _QuietSubprocess:
-    """Stands in for build_package's subprocess module while make_sourceless runs, so its compileall gets no
-    console window (the auto-sync starts this script with pythonw: a console child would flash a window) and runs
-    at below-normal priority."""
-
-    def __getattr__(self, name):
-        return getattr(subprocess, name)
-
-    @staticmethod
-    def run(*args, **kw):
-        kw.setdefault("creationflags", QUIET)
-        return subprocess.run(*args, **kw)
-
-
 def _make_sourceless(app_dir: Path, python: Path) -> int:
-    real = bp.subprocess
-    bp.subprocess = _QuietSubprocess()
     try:
-        return bp.make_sourceless(app_dir, python)
+        return bp.make_sourceless(app_dir, python)  # its compileall runs with CREATE_NO_WINDOW
     except SystemExit as e:  # build_package's way of saying a file did not compile
         raise PublishError(f"the app did not compile: {e}") from None
     except OSError as e:
         raise PublishError(f"the app could not be compiled: {e}") from None
-    finally:
-        bp.subprocess = real
 
 
 def _stop(proc: subprocess.Popen) -> None:
@@ -260,13 +242,10 @@ def is_packaged(folder: Path) -> bool:
     return (folder / f"{NAME}.exe").is_file() and (folder / "runtime" / "python.exe").is_file()
 
 
-def reference_runtime(repo: Path | None = None) -> Path:
-    """The exe + runtime\\ of the last --setup (app data\\live-update\\reference); before the first --setup, the package
-    built in dist\\."""
-    ref = LIVE_DIR / "reference"
-    if is_packaged(ref):
-        return ref
-    return Path(repo or ROOT) / "dist" / NAME
+def reference_runtime() -> Path:
+    """The exe + runtime\\ of the last --setup (app data\\live-update\\reference). Before the first --setup it holds
+    none, and nothing is published (--reference <folder> overrides it for checks)."""
+    return LIVE_DIR / "reference"
 
 
 def reference_id(ref: Path) -> str:
@@ -846,7 +825,7 @@ def publish(repo: Path, target: Target, seed: bytes, check_fn=check, *, referenc
         if _git(repo, "symbolic-ref", "--quiet", "--short", "HEAD", check=False) != "master":
             return _log(gitdir, commit, "skipped: not on master")
         commit = _git(repo, "rev-parse", "HEAD")
-        ref = Path(reference) if reference else reference_runtime(repo)
+        ref = Path(reference) if reference else reference_runtime()
         if not is_packaged(ref):
             return _log(gitdir, commit, "skipped: no reference runtime")
         rid = reference_id(ref)

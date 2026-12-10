@@ -307,7 +307,7 @@ def make_sourceless(app_dir: Path, python: Path) -> int:
     files and __pycache__ folders: the package ships compiled code only. Returns how many modules were compiled."""
     r = subprocess.run([str(python), "-m", "compileall", "-b", "-q", "-j", "0", "--invalidation-mode",
                         "unchecked-hash", str(app_dir)], capture_output=True, text=True, encoding="utf-8",
-                       errors="replace")
+                       errors="replace", creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     out = r.stdout + r.stderr
     if r.returncode != 0:
         bad = [ln for ln in out.splitlines() if ln.startswith("***") or ".py" in ln]

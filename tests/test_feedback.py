@@ -510,3 +510,134 @@ def test_a_receiver_that_asks_for_sign_in_keeps_the_report(qapp, tmp_path):
     got = _round_trip(qapp, tmp_path, _SignIn, fb.Report(kind="Problem", message="x"))
     assert got and got[0][0] == "queued" and "did not answer as expected" in got[0][1], got
     assert len(fb.Outbox(tmp_path / "fb").items()) == 1
+
+
+# ------------------------------------------------------------------ several pictures and a video (v2)
+JPEG2 = b"\xff\xd8\xff\xe1" + b"\x08" * 50
+JPEG3 = b"\xff\xd8\xff\xe2" + b"\x09" * 40
+
+
+def _video_file(tmp_path, size, name="clip.mp4"):
+    p = tmp_path / "src" / name
+    p.parent.mkdir(exist_ok=True)
+    p.write_bytes(bytes(i % 251 for i in range(size)))
+    return p
+
+
+def test_one_picture_and_no_video_still_goes_as_v1():
+    r = fb.Report(kind="Problem", message="one picture", rating=2, contact=" a@b.co ", details="d", pictures=[JPEG])
+    assert not r.needs_v2() and r.picture_jpeg == JPEG
+    want = {"v": 1, "id": r.id, "created": r.created, "kind": "Problem", "rating": 2, "message": "one picture",
+            "contact": "a@b.co", "details": "d", "picture": base64.b64encode(JPEG).decode("ascii")}
+    assert fb.report_body(r) == json.dumps(want, ensure_ascii=False).encode("utf-8")
+    old_style = fb.Report(kind="Problem", message="x", picture_jpeg=JPEG)  # the window picture, as before
+    assert old_style.pictures == [JPEG]
+
+
+def test_v2_body_has_all_pictures_window_first_and_the_video(tmp_path):
+    v = fb.Video.of_file(_video_file(tmp_path, 5 * fb.PIECE + 10))
+    r = fb.Report(kind="Problem", message="three and a video", picture_jpeg=JPEG, pictures=[JPEG2, JPEG3], video=v)
+    assert r.needs_v2() and r.pictures == [JPEG, JPEG2, JPEG3]
+    d = json.loads(fb.report_body(r))
+    assert d["v"] == 2 and "picture" not in d
+    assert [base64.b64decode(p) for p in d["pictures"]] == [JPEG, JPEG2, JPEG3]
+    assert d["video"] == {"id": v.id, "name": "clip.mp4", "bytes": 5 * fb.PIECE + 10, "parts": 6, "type": "video/mp4"}
+    two = fb.Report(kind="Idea", message="two pictures", pictures=[JPEG, JPEG2])
+    assert two.needs_v2() and "video" not in json.loads(fb.report_body(two))
+    with pytest.raises(ValueError):
+        fb.Report(kind="Idea", message="six", pictures=[JPEG] * 6)
+
+
+def test_pieces_cover_the_video_exactly(tmp_path):
+    src = _video_file(tmp_path, 9_000_000)
+    v = fb.Video.of_file(src)
+    assert v.parts == 3
+    got = b""
+    for i in range(v.parts):
+        d = json.loads(fb.piece_body("a1b2c3d4e5f6", v, i, v.piece(i)))
+        assert (d["v"], d["part_of"], d["video"], d["index"], d["parts"]) == (2, "a1b2c3d4e5f6", v.id, i, 3)
+        data = base64.b64decode(d["data"])
+        assert len(data) <= fb.PIECE
+        got += data
+    assert got == src.read_bytes()
+    assert json.loads(fb.dropped_body("a1b2c3d4e5f6", v.id)) == {"v": 2, "part_of": "a1b2c3d4e5f6", "video": v.id,
+                                                                  "dropped": True}
+
+
+def test_a_video_over_25_mb_or_of_another_type_is_refused(tmp_path):
+    big = tmp_path / "big.mp4"
+    with open(big, "wb") as f:
+        f.truncate(fb.MAX_VIDEO + 1)
+    with pytest.raises(ValueError, match="larger than 25 MB"):
+        fb.Video.of_file(big)
+    with pytest.raises(ValueError):
+        fb.Video.of_file(_video_file(tmp_path, 100, name="notes.txt"))
+    assert fb.Video.of_file(_video_file(tmp_path, 100, name="Clip.MOV")).type == "video/quicktime"
+
+
+def test_outbox_keeps_the_video_beside_the_report(tmp_path):
+    src = _video_file(tmp_path, 5000)
+    box = fb.Outbox(tmp_path / "home")
+    r = fb.Report(kind="Problem", message="with a video", video=fb.Video.of_file(src))
+    box.add(r)
+    src.unlink()  # the user's own file may go: the outbox has its copy
+    back = box.items()[0]
+    copy = Path(back.video.path)
+    assert copy.parent == box.folder / "videos" and copy.read_bytes() == bytes(i % 251 for i in range(5000))
+    assert back.video.id == r.video.id and box.video_state(r.id) == {"report_sent": False, "taken": 0}
+    box.set_video_state(r.id, {"report_sent": True, "taken": 2})
+    assert box.video_state(r.id) == {"report_sent": True, "taken": 2}
+
+
+def test_an_outbox_video_outside_the_outbox_is_never_sent(tmp_path):
+    box = fb.Outbox(tmp_path / "home")
+    r = fb.Report(kind="Problem", message="x", video=fb.Video.of_file(_video_file(tmp_path, 100)))
+    box.add(r)
+    p = box.folder / f"{r.id}.json"
+    doc = json.loads(p.read_text(encoding="utf-8"))
+    doc["report"]["video"]["path"] = str(tmp_path / "src" / "clip.mp4")  # someone else's file
+    p.write_text(json.dumps(doc), encoding="utf-8")
+    back = box.items()[0]
+    assert back.video is None and back.details.endswith(fb.VIDEO_NOT_SENT)
+
+
+def test_outbox_drops_videos_after_7_days_and_keeps_3(tmp_path):
+    clock = Clock()
+    box = fb.Outbox(tmp_path / "home", now=clock)
+    ids = []
+    for i in range(4):
+        r = fb.Report(kind="Problem", message=f"video {i}", video=fb.Video.of_file(_video_file(tmp_path, 100 + i)))
+        box.add(r)
+        ids.append(r.id)
+        clock.t += 1
+    assert [r.video is not None for r in box.items()] == [False, True, True, True]  # the oldest video went
+    first = box.items()[0]
+    assert first.message == "video 0" and first.details.endswith(fb.VIDEO_NOT_SENT)
+    box.set_video_state(ids[1], {"report_sent": True, "taken": 1})
+    box.drop(ids[1])  # its report went; its video still waits for its pieces
+    clock.t += 8 * 86400
+    dropped = box.prune()
+    assert sorted(dropped) == sorted(ids[1:])
+    assert box.video_state(ids[1]) == {"report_sent": True, "taken": 1, "dropped": True}  # the script is told
+    assert [r.video for r in box.items()] == [None, None, None]
+    assert [r.message for r in box.items()] == ["video 0", "video 2", "video 3"]  # the reports themselves stay
+    assert not list((box.folder / "videos").glob("*.mp4"))
+
+
+def test_old_outbox_reports_with_one_picture_still_read(tmp_path):
+    old = {"queued_at": time.time(), "report": {"kind": "Idea", "message": "v1", "rating": 0, "contact": "",
+                                                "details": "", "id": "dddddddddddd", "created": "2026-12-09T10:00:00",
+                                                "picture": base64.b64encode(JPEG).decode("ascii")}}
+    (tmp_path / "outbox").mkdir()
+    (tmp_path / "outbox" / "dddddddddddd.json").write_text(json.dumps(old), encoding="utf-8")
+    assert fb.Outbox(tmp_path).items()[0].pictures == [JPEG]
+
+
+def test_report_html_shows_every_picture_and_names_the_video(tmp_path):
+    v = fb.Video.of_file(_video_file(tmp_path, 3_100_000))
+    r = fb.Report(kind="Problem", message="x", pictures=[JPEG, JPEG2], video=v)
+    page = fb.report_html(r, video_file="SketchMapper feedback 2026-12-10 1402.mp4")
+    for p in (JPEG, JPEG2):
+        assert "data:image/jpeg;base64," + base64.b64encode(p).decode("ascii") in page
+    assert "clip.mp4" in page and "3.1 MB" in page and "SketchMapper feedback 2026-12-10 1402.mp4" in page
+    assert "default-src 'none'" in page

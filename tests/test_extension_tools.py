@@ -156,7 +156,7 @@ def test_three_points_make_a_dimension(win):
     b = _dimensioned(win)
     (d,) = win.project.dimensions
     assert d["owner"] == ["b", b.id] and np.allclose(d["offset"], (0, -2, 0))
-    assert "dimensions" in win.plotter.actors and "dimension_labels" in win.plotter.actors
+    assert {"dimensions", "dimension_labels-labels"} <= set(win.plotter.actors)
     win.project.undo()
     assert win.project.dimensions == []
 
@@ -171,7 +171,7 @@ def test_typed_text_replaces_label(win):
 def test_dimensions_hide_with_the_view_switch(win):
     _dimensioned(win)
     win.show_dims_act.setChecked(False)
-    assert "dimensions" not in win.plotter.actors
+    assert not [k for k in win.plotter.actors if k.startswith("dimension")]
     win.show_dims_act.setChecked(True)
     assert "dimensions" in win.plotter.actors
 

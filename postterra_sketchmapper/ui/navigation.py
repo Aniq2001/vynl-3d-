@@ -34,10 +34,12 @@ MAX_PITCH = 89.5  # degrees: the orbit stops just short of looking straight up o
 MIN_SCALE, MAX_SCALE = 1e-3, 1e7  # half the height of a flat (parallel) view, in metres
 REUSE_PX = 3  # wheel notches this close to the last one zoom on to the same point without looking again
 REUSE_SECONDS = 0.8
+WHEEL_REST_MS = 250  # the turning wheel counts as moving the camera until it has rested this long (as ui/lod.py)
 CAMERA_MODES = ("orbit", "pan", "zoom", "zoomwin")
 CAMERA_CURSORS = {"orbit": Qt.SizeAllCursor, "pan": Qt.OpenHandCursor, "zoom": Qt.SizeVerCursor,
                   "zoomwin": Qt.CrossCursor}
 _EARLY, _LATE = 20.0, 5.0  # observer priorities: before the tools (10), and after them
+_FIRST = 50.0  # before every tool (the highest, the right-click menu, is 30)
 FRAME_RATES = {"high": 60.0, "balanced": 45.0, "low": 30.0}
 
 
@@ -234,7 +236,10 @@ class NavigationTools:
         self._nav_drawn = {}  # renderer -> its camera's modified time when the last frame was drawn
         self._nav_band = None
         self._nav_pacer = FramePacer(self, self.plotter.render, FRAME_RATES[graphics.current().level])
+        self._wheel_rest = QtCore.QTimer(self, singleShot=True, interval=WHEEL_REST_MS, timeout=self._wheel_rested)
         iren = self.plotter.iren.interactor
+        for event in ("MouseMoveEvent", "LeftButtonPressEvent", "MiddleButtonPressEvent", "RightButtonPressEvent"):
+            iren.AddObserver(event, self._wheel_stop_now, _FIRST)  # before anything looks at the parts
         self._nav_obs = {  # name -> observer tag (an observer stops an event by setting its own abort flag)
             "left": iren.AddObserver("LeftButtonPressEvent", self._nav_left_early, _EARLY),
             "left_late": iren.AddObserver("LeftButtonPressEvent", self._nav_left_late, _LATE),
@@ -423,6 +428,7 @@ class NavigationTools:
                 and now - last["t"] < REUSE_SECONDS and last["mtime"] == cam.GetMTime()
                 and (notches < 0 or last["ahead"] > floor))
         target = last["point"] if same else self._nav_point(ren, x, y)
+        self._wheel_rest.start()  # merged parts and slower glass while the wheel turns (_camera_moving)
         self._camera_moving(True)  # light while the wheel turns; full detail a moment after the last notch
         self._camera_moving(False)
         ahead = zoom_camera(cam, target, notches, floor)
@@ -541,13 +547,29 @@ class NavigationTools:
         lod = getattr(self, "lod", None)
         if lod is not None:
             lod.moving() if on else lod.stopped()
-        dragged = on and self._nav is not None  # a wheel notch is one frame: too short to count as moving
+        self._view_moving()
+
+    def _view_moving(self):
+        """While the camera is dragged (orbit, pan, zoom, Walk, Look) or the wheel turns, many small parts are drawn
+        merged (ui/batch.py) and the glass panels follow the view 10 times a second (ui/glass.py)."""
+        moving = (self._nav is not None or getattr(self, "_walk", None) is not None
+                  or self._wheel_rest.isActive())
         batch = getattr(self, "batch", None)
-        if batch is not None:  # many small parts drawn merged while the camera is dragged (ui/batch.py)
-            batch.moving(self.model_actors) if dragged else batch.stopped()
+        if batch is not None:
+            batch.moving(self.model_actors) if moving else batch.stopped()
         glass = getattr(self, "glass", None)
-        if glass is not None:  # the glass panels follow the view 10 times a second meanwhile (ui/glass.py)
-            glass.camera_moving(dragged)
+        if glass is not None:
+            glass.camera_moving(moving)
+
+    def _wheel_rested(self):
+        self._view_moving()
+
+    def _wheel_stop_now(self, *_):
+        """The mouse moves or a button goes down: the wheel has rested, so snapping, picking and clicks see the real
+        parts (the merged copy can't be picked)."""
+        if self._wheel_rest.isActive():
+            self._wheel_rest.stop()
+            self._view_moving()
 
     def _nav_end(self, obj):
         nav, self._nav = self._nav, None

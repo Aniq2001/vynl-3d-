@@ -65,14 +65,28 @@ def _eligible(actor) -> bool:
     return actor.GetNumberOfConsumers() <= 1  # in one view only (a split view's other renderer holds it too)
 
 
+def _quick_key(actors) -> tuple:
+    """What every surface is now, cheaply: an actor's own time stamp covers its look, picture, visibility and place;
+    its mapper's and its input's cover cuts, colouring and shape."""
+    key = []
+    for a in actors:
+        m = a.GetMapper()
+        data = m.GetInput() if m is not None else None
+        key.append((_addr(a), a.GetMTime(), m.GetMTime() if m is not None else 0,
+                    data.GetMTime() if data is not None else 0, a.GetNumberOfConsumers()))
+    return tuple(key)
+
+
 class MovingBatch:
     """See the module text. *renderer* is the view the model is drawn in."""
 
     def __init__(self, renderer):
         self._ren = renderer
         self._groups: list[tuple] = []  # (merged actor, [real actors it stands for])
+        self._actors: list = []  # the surfaces the camera last moved over
         self._sig = None
         self._shown = False
+        self._still = None  # _quick_key of the surfaces when the copy was last put away: unchanged, it is reused as is
 
     @property
     def shown(self) -> bool:
@@ -82,8 +96,16 @@ class MovingBatch:
         """The camera started moving: show the merged copies (made first if anything changed)."""
         if self._shown:
             return
+        if self._still is not None and self._still == _quick_key(actors):  # nothing changed since the last time
+            if self._groups:
+                self._show(True)
+            return
+        self._still = None
         members = [a for a in actors if _eligible(a)]
         if len(members) < MIN_ACTORS or sum(a.GetMapper().GetInput().GetNumberOfCells() for a in members) > MAX_CELLS:
+            self._drop()  # not worth merging: drawn as they are, and not looked over again until something changes
+            self._sig = None
+            self._still = _quick_key(actors)
             return
         sig = tuple((_addr(a), a.GetProperty().GetMTime(), a.GetMapper().GetInput().GetMTime(),
                      _addr(a.GetTexture())) for a in members)
@@ -91,27 +113,29 @@ class MovingBatch:
             self._drop()
             self._build(members)
             self._sig = sig
-        for merged, group in self._groups:
-            for a in group:
-                a.SetVisibility(False)
-            merged.SetVisibility(True)
-        self._shown = True
+        self._actors = list(actors)
+        self._show(True)
 
     def stopped(self) -> None:
         """The camera stopped: the real surfaces are back (no new frame is needed: they look the same)."""
         if not self._shown:
             return
+        self._show(False)
+        self._still = _quick_key(self._actors)  # after showing them again (that changed their time stamps)
+
+    def _show(self, merged_on: bool) -> None:
         for merged, group in self._groups:
-            merged.SetVisibility(False)
+            merged.SetVisibility(merged_on)
             for a in group:
-                a.SetVisibility(True)
-        self._shown = False
+                a.SetVisibility(not merged_on)
+        self._shown = merged_on
 
     def forget(self) -> None:
         """The model is being drawn again: the real surfaces are shown and the copies dropped."""
         self.stopped()
         self._drop()
         self._sig = None
+        self._still = None
 
     def _drop(self) -> None:
         for merged, _group in self._groups:

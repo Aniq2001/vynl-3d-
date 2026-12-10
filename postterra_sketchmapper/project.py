@@ -410,6 +410,7 @@ class Project(GroupOps):
         self.outline_params = OutlineParams()
         self.sticker_offset = 0.01  # metres in front of the surface
         self.last_roof_note = ""  # set by a change after which a roof piece no longer fits its walls (roofs.py)
+        self.last_recut = (0, 0)  # (cuts made again, cuts lost) by the last new roof
         self._undo: list[dict] = []
         self._redo: list[dict] = []
         self._ground: GroundModel | None = None  # terrain of a loaded scan, for drawing new buildings
@@ -1004,8 +1005,6 @@ class Project(GroupOps):
         colours, textures, doors, windows and cuts stay. An old roof that is part of the walls is lifted off first;
         one that can't be (walls above its lowest roof) gives way to walls rebuilt up to the eaves, as a Designs roof
         did (last_roof_note says what was lost). last_recut = (cuts made again, cuts lost)."""
-        from . import roofs
-
         b0 = self._roof_target(bid)
         note = ""
         try:
@@ -1057,7 +1056,8 @@ class Project(GroupOps):
         b1 = self.lifted(b0)
         if b1.roof is None:
             raise ValueError(f"Building #{b0.id} has no roof piece.")
-        return self._put_roof(b0, replace(b1, roof=None, top_z=None), checkpoint)
+        top = float(b1.solid.vertices[:, 2].max()) if b1.solid is not None else None
+        return self._put_roof(b0, replace(b1, roof=None, top_z=top), checkpoint)
 
     def roof_face_edit(self, bid: int, fn, checkpoint: bool = True, base=None) -> Building:
         """Change building *bid*'s roof by hand: *fn(roof solid)* returns the new Solid; the roof becomes hand-made

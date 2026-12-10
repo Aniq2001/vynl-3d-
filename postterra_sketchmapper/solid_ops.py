@@ -9,6 +9,7 @@ with a model gives a model, coloured as its pieces were (a building's walls, roo
 """
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field, replace
 
 import numpy as np
@@ -89,10 +90,78 @@ def _pieces(F) -> int:
     return len({find(int(i)) for i in np.unique(F)})
 
 
+def _flat_faces(V, F, angle_deg: float = 0.5, dist: float = 1e-3) -> list:
+    """Triangles that join edge to edge on one plane become one face [outer loop, holes...]: each face's loops are
+    its edges with no partner inside it (no polygon union, so slivers can't upset it). A group whose edges don't
+    make simple loops stays as its triangles."""
+    F = np.asarray(F, np.int64).reshape(-1, 3)
+    a, b, c = V[F[:, 0]], V[F[:, 1]], V[F[:, 2]]
+    n = np.cross(b - a, c - a)
+    n /= np.maximum(np.linalg.norm(n, axis=1), 1e-300)[:, None]
+    off = np.einsum("ij,ij->i", n, a)
+    parent = np.arange(len(F))
+
+    def find(i):
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    cos = np.cos(np.radians(angle_deg))
+    for uses in _edge_faces(F).values():
+        if len(uses) == 2:
+            f, g = uses[0][0], uses[1][0]
+            if n[f] @ n[g] >= cos and abs(off[f] - off[g]) < dist:
+                parent[find(g)] = find(f)
+    groups = {}
+    for f in range(len(F)):
+        groups.setdefault(find(f), []).append(f)
+    faces = []
+    for members in groups.values():
+        if len(members) == 1:
+            faces.append([[int(i) for i in F[members[0]]]])
+            continue
+        own = {(int(F[f, k]), int(F[f, (k + 1) % 3])) for f in members for k in range(3)}
+        nxt = {}
+        simple = True
+        for u, v in own:
+            if (v, u) not in own:
+                if u in nxt:
+                    simple = False
+                    break
+                nxt[u] = v
+        loops, seen = [], set()
+        for start in (list(nxt) if simple else []):
+            if start in seen:
+                continue
+            loop, u = [], start
+            while u not in seen:
+                seen.add(u)
+                loop.append(u)
+                u = nxt.get(u)
+                if u is None:
+                    simple = False
+                    break
+            if not simple or u != start:
+                simple = False
+                break
+            loops.append(loop)
+        normal = n[members].sum(axis=0)
+        normal /= max(np.linalg.norm(normal), 1e-300)
+        signed = [float(np.cross(V[lp], np.roll(V[lp], -1, axis=0)).sum(axis=0) @ normal) for lp in loops]
+        outer = [k for k, s in enumerate(signed) if s > 0]
+        if not simple or len(outer) != 1:
+            faces.extend([[int(i) for i in F[f]]] for f in members)
+            continue
+        faces.append([loops[outer[0]]] + [lp for k, lp in enumerate(loops) if k != outer[0]])
+    return faces
+
+
 def solid_from_mesh(V, F) -> Solid:
     """A Solid of planar faces from a closed triangle mesh (triangles on one plane become one face)."""
-    s = Solid._cleaned(np.asarray(V, float), [[list(map(int, t))] for t in np.asarray(F, np.int64)],
-                       drop_degenerate=True).merged_coplanar()
+    V, F = _welded(np.asarray(V, float), F, 1e-7)
+    F = F[(F[:, 0] != F[:, 1]) & (F[:, 1] != F[:, 2]) & (F[:, 0] != F[:, 2])]
+    s = Solid._cleaned(V, _flat_faces(V, F))
     if not s.is_closed():
         raise FaceError("The result isn't closed.")
     return s
@@ -633,3 +702,220 @@ def fix_model(prj, mid: int) -> dict:
         _set_model_parts(prj, m, parts)
     info["left"] = check_item(prj, "m", m.id)
     return info
+
+
+# ---------------------------------------------------------------------------------------------- Round Corner
+ARC_STEPS = 8  # straight pieces per quarter turn of a rounded corner or edge
+ROUND_STYLES = ("round", "bevel")
+ROUND_WHICH = ("corners", "roof", "both")
+
+
+def rounded_footprint(poly, r: float, style: str = "round"):
+    """*poly* with every corner rounded (or cut off, "bevel") by *r*: outside corners lose a piece, inside corners
+    gain one."""
+    from shapely.geometry.polygon import orient
+
+    join = "round" if style == "round" else "bevel"
+    out = poly.buffer(-r, join_style="mitre").buffer(r, join_style=join, quad_segs=ARC_STEPS)
+    out = out.buffer(r, join_style="mitre").buffer(-r, join_style=join, quad_segs=ARC_STEPS)
+    if out.geom_type != "Polygon" or out.is_empty:
+        raise ValueError("The radius is too big for this footprint.")
+    return orient(out, 1.0)
+
+
+def _arc(c, r, a0, a1, steps):
+    t = np.linspace(a0, a1, steps + 1)
+    return np.column_stack([c[0] + r * np.cos(t), c[1] + r * np.sin(t)])
+
+
+def _fillet_piece(p, w1, w2, r, style) -> np.ndarray:
+    """The 2D piece between corner *p* (walls going off along unit *w1* and *w2*) and its rounding, reaching a
+    little past the walls on the far side of the corner (so it never leaves a sliver)."""
+    phi = math.acos(float(np.clip(w1 @ w2, -1.0, 1.0)))
+    t = r / math.tan(phi / 2)
+    t1, t2 = p + w1 * t, p + w2 * t
+    e = min(0.01, r / 4)
+    n1 = -w2 + (w2 @ w1) * w1  # off wall 1, away from wall 2
+    n2 = -w1 + (w1 @ w2) * w2
+    n1, n2 = n1 / np.linalg.norm(n1), n2 / np.linalg.norm(n2)
+    if style == "round":
+        bis = (w1 + w2) / np.linalg.norm(w1 + w2)
+        c = p + bis * (r / math.sin(phi / 2))
+        a2, a1 = math.atan2(*(t2 - c)[::-1]), math.atan2(*(t1 - c)[::-1])
+        if a1 - a2 > math.pi:
+            a1 -= 2 * math.pi
+        elif a2 - a1 > math.pi:
+            a1 += 2 * math.pi
+        steps = max(2, int(round(ARC_STEPS * (math.pi - phi) / (math.pi / 2))))
+        arc = _arc(c, r, a2, a1, steps)[1:-1]  # from beside t2 round to beside t1
+    else:
+        arc = np.zeros((0, 2))
+    return np.vstack([[t1, t1 + n1 * e, p + (n1 + n2) * e, t2 + n2 * e, t2], arc])
+
+
+def _corner_pieces(s, r, style) -> tuple:
+    """(cutters, fillers) as one mesh each: a prism per vertical corner of the solid *s* whose walls turn by more
+    than 30°: outside corners are cut, inside corners filled."""
+    from shapely.geometry import Polygon
+
+    from .solid import _pairs
+
+    V, N = s.vertices, s.normals()
+    used = {}
+    for f, face in enumerate(s.faces):
+        for loop in face:
+            for a, b in _pairs(loop):
+                used.setdefault((min(a, b), max(a, b)), []).append((f, a, b))
+    found = {}
+    for (lo, hi), uses in used.items():
+        if len(uses) != 2:
+            continue
+        d = V[hi] - V[lo]
+        if np.linalg.norm(d[:2]) > 1e-6 or abs(d[2]) < 1e-6:
+            continue
+        (f1, a1, b1), (f2, a2, b2) = uses
+        n1, n2 = N[f1], N[f2]
+        if abs(n1[2]) > 0.01 or abs(n2[2]) > 0.01 or float(n1 @ n2) > math.cos(math.radians(30)):
+            continue
+        w = []
+        for f, a, b in ((f1, a1, b1), (f2, a2, b2)):
+            into = np.cross(N[f], V[b] - V[a])[:2]
+            w.append(into / np.linalg.norm(into))
+        convex = float(w[0] @ n2[:2]) < 0
+        key = (round(float(V[lo][0]), 6), round(float(V[lo][1]), 6), convex)
+        z0, z1 = sorted((float(V[lo][2]), float(V[hi][2])))
+        found.setdefault(key, (w, []))[1].append((z0, z1))
+    cut, fill = [], []
+    for (x, y, convex), (w, spans) in found.items():
+        spans.sort()
+        merged = [list(spans[0])]
+        for z0, z1 in spans[1:]:
+            if z0 <= merged[-1][1] + 1e-6:
+                merged[-1][1] = max(merged[-1][1], z1)
+            else:
+                merged.append([z0, z1])
+        piece = Polygon(_fillet_piece(np.array([x, y]), w[0], w[1], r, style))
+        for z0, z1 in merged:
+            v, f, _k = Solid.from_prism(piece, z0, z1).triangles()
+            (cut if convex else fill).append((v, f))
+    return _stack(cut), _stack(fill)
+
+
+def _stack(meshes) -> tuple:
+    if not meshes:
+        return None
+    V, F, k = [], [], 0
+    for v, f in meshes:
+        V.append(np.asarray(v, float))
+        F.append(np.asarray(f, np.int64) + k)
+        k += len(v)
+    V, F = np.vstack(V), np.vstack(F)
+    return V, F, None, np.zeros(len(F), np.int64)
+
+
+def _roof_profile(r, style) -> np.ndarray:
+    """The piece a roof edge loses, across the edge: s out from the wall, t up from the roof."""
+    e = min(0.01, r / 4)
+    edge = _arc((-r, -r), r, math.pi / 2, 0.0, 2 * ARC_STEPS)[1:-1] if style == "round" else np.zeros((0, 2))
+    return np.vstack([[(0.0, -r), (e, -r), (e, e), (-r, e), (-r, 0.0)], edge])
+
+
+def _roof_cutter(s, r, style) -> tuple:
+    """The sweep round every flat roof whose edges all stand on a wall going down at least *r* (a roof meeting a
+    higher wall is left as it is). (mesh or None, how many roofs were skipped)."""
+    from .sketchup_shapes import sweep_ring
+    from .solid import _pairs
+
+    V, N = s.vertices, s.normals()
+    owner = {}
+    for f, face in enumerate(s.faces):
+        for loop in face:
+            for a, b in _pairs(loop):
+                owner.setdefault((a, b), f)
+    prof = _roof_profile(r, style)
+    out, skipped = [], 0
+    for f, face in enumerate(s.faces):
+        if N[f][2] < 0.999:
+            continue
+        z = float(V[face[0][0]][2])
+        ok = True
+        for loop in face:
+            for a, b in _pairs(loop):
+                g = owner.get((b, a))
+                d = (V[b] - V[a])[:2]
+                out2 = np.array([d[1], -d[0]]) / max(np.linalg.norm(d), 1e-12)
+                if g is None or abs(N[g][2]) > 0.01 or float(N[g][:2] @ out2) < 0.99:
+                    ok = False
+                    break
+                low = min(float(V[i][2]) for loop_g in s.faces[g] for i in loop_g)
+                if low > z - r - 1e-9:
+                    ok = False
+                    break
+            if not ok:
+                break
+        if not ok:
+            skipped += 1
+            continue
+        for loop in face:
+            v, fs = sweep_ring(V[loop][:, :2], z, prof)
+            if len(fs):
+                out.append((v, fs))
+    return _stack(out), skipped
+
+
+def _shortest_wall(poly) -> float:
+    from .sketchup_shapes import _clean_ring
+
+    best = math.inf
+    for ring in [poly.exterior, *poly.interiors]:
+        r = _clean_ring(np.asarray(ring.coords))
+        if len(r) >= 3:
+            best = min(best, float(np.linalg.norm(np.roll(r, -1, axis=0) - r, axis=1).min()))
+    return best
+
+
+def round_building(prj, bid: int, r: float, style: str = "round", which: str = "corners"):
+    """Round (or cut off) a building's corners, its roof edges or both, by radius *r* (one undo step). A block
+    rounded at its corners stays a block (its footprint rounds); anything else becomes faces. Returns the building."""
+    from .project import _solid_of, _with_solid
+
+    b = prj.building(int(bid))
+    if b is None:
+        raise ValueError("There is no such building.")
+    label = f"'{b.name}'" if b.name else f"Building #{b.id}"
+    if b.id in prj.locked_items()[0]:
+        raise ValueError(f"{label} is locked (its tag or its group): unlock it first.")
+    if style not in ROUND_STYLES or which not in ROUND_WHICH:
+        raise ValueError("Round Corner: style is round or bevel; which is corners, roof or both.")
+    r = float(r)
+    if not r > 0:
+        raise ValueError("Type a radius bigger than 0.")
+    if b.roof is not None:
+        raise ValueError(f"{label} has a roof of its own: Round Corner works on buildings without one.")
+    shortest = _shortest_wall(b.polygon)
+    if r >= shortest / 2:
+        raise ValueError(f"The radius is too big: the shortest wall of {label} is {shortest:.2f} m, so the "
+                         f"radius must be under {shortest / 2:.2f} m.")
+    nb = b
+    if which in ("corners", "both"):
+        if nb.solid is None:
+            nb = replace(nb, polygon=rounded_footprint(nb.polygon, r, style))
+        else:
+            cut, fill = _corner_pieces(nb.solid, r, style)
+            mesh = mesh_of_building(nb)
+            if cut is not None:
+                mesh = csg.csg("subtract", mesh, cut)
+            if fill is not None:
+                mesh = csg.csg("union", mesh, fill)
+            nb = _with_solid(nb, solid_from_mesh(mesh[0], mesh[1]))
+    if which in ("roof", "both"):
+        s = _solid_of(nb)
+        cutter, _skipped = _roof_cutter(s, r, style)
+        if cutter is None:
+            raise ValueError(f"{label} has no flat roof edge to round.")
+        mesh = csg.csg("subtract", mesh_of_building(nb), cutter)
+        nb = _with_solid(nb, solid_from_mesh(mesh[0], mesh[1]))
+    with _OneStep(prj):
+        i = next(k for k, x in enumerate(prj.buildings) if x.id == b.id)
+        prj.buildings[i] = nb
+    return nb

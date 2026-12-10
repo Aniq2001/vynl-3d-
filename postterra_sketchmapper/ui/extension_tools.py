@@ -13,18 +13,25 @@ gui.py sends clicks here for the modes in ``EXT_CLICK_TOOLS``.
 from __future__ import annotations
 
 import numpy as np
-from PySide6 import QtGui, QtWidgets
+from PySide6 import QtCore, QtGui, QtWidgets
 from PySide6.QtCore import Qt
 
+from .. import cad
 from .. import dimensions as dims
+from .. import pathtools
 from .. import quick_ops as qo
 
-EXT_CLICK_TOOLS: tuple = ("tagtool", "dimension")  # modes whose clicks come to _su_tools_click
+EXT_CLICK_TOOLS: tuple = ("tagtool", "dimension", "pipe", "copypath")  # modes whose clicks come to _su_tools_click
 EXT_LABELS: dict = {  # mode -> the tool's name in the menus
     "lasso": "Lasso",
     "tagtool": "Tag",
     "dimension": "Dimension",
+    "pipe": "Pipe Along Path",
+    "copypath": "Copy Along Path",
 }
+PATH_TOOLS = ("pipe", "copypath")
+PIPE_COLOUR = (150, 155, 160)
+PIPE_RADIUS = 0.05  # m, until a radius is typed
 EXT_HINTS: dict = {  # mode -> the status bar hint while it is on
     "lasso": "Draw a loop round things to select them: what is wholly inside · drawn anticlockwise: what it "
              "touches · Ctrl adds, Shift adds or takes out · a click selects as Select does",
@@ -32,6 +39,10 @@ EXT_HINTS: dict = {  # mode -> the status bar hint while it is on
                "a thing's tag as the current one",
     "dimension": "Click the two points to measure, then where the dimension line goes · type a text right after "
                  "to replace its label (<> stands for the length) · Eraser removes one",
+    "pipe": "Click the points of the pipe's path · Enter ends it, a click on the first point closes it · type the "
+            "radius (like 5cm) any time · Alt+click a building: a pipe round its roof edge",
+    "copypath": "Select what to copy first, then click the points of a path · Enter ends it, then type how many "
+                "copies (10) or the spacing (2.5m) · Tab: the copies keep facing the same way",
 }
 EXT_INSTRUCTOR: dict = {  # mode -> (what it does, steps, keys) for the Instructor panel
     "lasso": ("Select things by drawing a loop round them.",
@@ -50,6 +61,16 @@ EXT_INSTRUCTOR: dict = {  # mode -> (what it does, steps, keys) for the Instruct
                    "Move the mouse off the line and click where the dimension line goes.",
                    "Type a text right away to replace the label; <> in it stands for the length."],
                   ["Esc: start again", "Eraser: remove a dimension", "View > Dimensions: show or hide them"]),
+    "pipe": ("Make a round pipe along a path you click.",
+             ["Click the points of the path (they snap like Measure).",
+              "Press Enter to end it, or click the first point again to close it into a loop.",
+              "Type the radius (like 5cm) before or right after: the pipe is remade."],
+             ["Enter: end", "Alt+click a building: round its roof edge", "Esc: start again"]),
+    "copypath": ("Copy what is selected along a path.",
+                 ["Select the things to copy, then pick Copy Along Path.",
+                  "Click the points of the path and press Enter.",
+                  "Type how many copies (10: from start to end) or the spacing (2.5m)."],
+                 ["Tab: copies keep facing the same way (or turn with the path)", "Esc: start again"]),
 }
 EXT_KEYS: dict = {  # mode -> its shortcut (only when the window doesn't use that key yet)
     "lasso": "Shift+Space",
@@ -68,6 +89,9 @@ class ExtensionTools:
         self._ext_tool_actions()
         self._ext_menu()
         self._ext_view_switches()
+        self._pipe_radius = PIPE_RADIUS
+        self._ext_keys = _ExtKeys(self)
+        self.plotter.interactor.installEventFilter(self._ext_keys)
 
     def _key_taken(self, key: str) -> bool:
         seq = QtGui.QKeySequence(key)
@@ -401,6 +425,180 @@ class ExtensionTools:
         self.statusBar().showMessage(f"Dimension {label} erased (Ctrl+Z to undo)")
         return True
 
+    # ---- Pipe Along Path, Copy Along Path
+    def _path_state(self) -> dict:
+        st = self._ext_state
+        if st is None or st.get("mode") != self.click_mode:
+            st = self._ext_state = {"mode": self.click_mode, "pts": []}
+        st.setdefault("pts", [])
+        return st
+
+    def _ext_preview(self, lines=None):
+        from ..gui import lines_mesh
+
+        self.plotter.remove_actor("ext_preview", render=False)
+        lines = [ln for ln in (lines or []) if len(ln) >= 2]
+        if lines:
+            self.plotter.add_mesh(lines_mesh(lines), color="#00e5ff", line_width=3, pickable=False,
+                                  name="ext_preview", reset_camera=False, lighting=False)
+        self.plotter.render()
+
+    def path_click_at(self, p) -> bool:
+        """A point of the path for Pipe Along Path or Copy Along Path; the first point again closes the path."""
+        st = self._path_state()
+        if p is None:
+            self._hint(self.click_mode)
+            return False
+        if st.get("ready"):
+            self.statusBar().showMessage("Type how many copies (10) or the spacing (2.5m) · Esc starts again")
+            return False
+        if self.click_mode == "copypath" and not (st.get("bids") or st.get("mids")):
+            self.statusBar().showMessage("Select what to copy first, then pick Copy Along Path")
+            return False
+        p = np.asarray(p, float)
+        pts = st["pts"]
+        if pts and np.linalg.norm(p - pts[-1]) < 1e-6:
+            return False
+        if len(pts) >= 3 and np.linalg.norm(p - pts[0]) < 1e-6:
+            st["closed"] = True
+            return self._ext_finish()
+        pts.append(p)
+        self._ext_preview([np.array(pts)])
+        n = len(pts)
+        self.statusBar().showMessage(f"{n} point{'s' if n > 1 else ''} · Enter ends the path, the first point "
+                                     "closes it · Esc starts again")
+        return True
+
+    def _path_move(self, x, y):
+        st = self._ext_state
+        if st is None or st.get("mode") != self.click_mode or not st.get("pts") or st.get("ready"):
+            return
+        q = self._tape_point(x, y)
+        if q is not None:
+            self._ext_preview([np.vstack([*st["pts"], q])])
+
+    def _ext_finish(self) -> bool:
+        """Enter: ends the path of Pipe Along Path or Copy Along Path (gui.finish_polygon asks here)."""
+        if self.click_mode not in PATH_TOOLS:
+            return False
+        st = self._ext_state
+        if st is None or st.get("mode") != self.click_mode or len(st.get("pts", [])) < 2 or st.get("ready"):
+            return False
+        pts, closed = np.array(st["pts"]), bool(st.get("closed"))
+        self._ext_preview([np.vstack([pts, pts[:1]]) if closed else pts])
+        if self.click_mode == "pipe":
+            ok = self._make_pipe(pts, closed)
+            self._ext_preview()
+            return ok
+        if closed:
+            pts = np.vstack([pts, pts[:1]])
+        st["path"], st["ready"] = pts, True
+        prompt = "Type how many copies (10: from the start to the end) or the spacing (2.5m)"
+        self.cmd_bar.set_prompt(prompt)
+        self.statusBar().showMessage(prompt)
+        self.focus_command_line()
+        return True
+
+    def _make_pipe(self, pts, closed, attach_to=None) -> bool:
+        try:
+            V, F = pathtools.pipe_mesh(pts, self._pipe_radius, closed=closed)
+        except ValueError as e:
+            self.statusBar().showMessage(str(e))
+            return False
+        m = self._add_shape_model("Pipe", V, F, PIPE_COLOUR, "pipe")
+        if attach_to is not None:
+            self.project.attach_model(m.id, attach_to)
+        self._ext_state = {"mode": "pipe", "pts": [],
+                           "last": {"mid": m.id, "undo": len(self.project._undo), "path": np.array(pts),
+                                    "closed": closed}}
+        self.statusBar().showMessage(f"Pipe made, radius {self._pipe_radius * 100:.0f} cm · type a radius now to "
+                                     "change it · Ctrl+Z to undo")
+        return True
+
+    def pipe_round_roof(self, bid) -> bool:
+        """A closed pipe round building *bid*'s roof edge, belonging to the building."""
+        b = self.project.building(int(bid))
+        if b is None:
+            return False
+        ring = np.array([(x, y, float(b.roof_z)) for x, y in list(b.polygon.exterior.coords)[:-1]], float)
+        return self._make_pipe(ring, True, attach_to=b.id)
+
+    def _pipe_typed(self, text) -> bool:
+        try:
+            r = cad.parse_length(text)
+        except Exception:
+            return False
+        if not np.isfinite(r) or r <= 0:
+            self.statusBar().showMessage("The radius must be above 0")
+            return True
+        self._pipe_radius = float(r)
+        last = (self._ext_state or {}).get("last")
+        if last is not None and self.project.model(last["mid"]) is not None:
+            V, F = pathtools.pipe_mesh(last["path"], self._pipe_radius, closed=last["closed"])
+            if self._replace_shape_model(last, V, F):
+                self.statusBar().showMessage(f"Pipe radius {r * 100:.1f} cm (Ctrl+Z to undo)")
+                return True
+        self.statusBar().showMessage(f"Pipe radius {r * 100:.1f} cm")
+        return True
+
+    def _start_copypath(self):
+        bids, mids = self._selection()
+        self._ext_state = {"mode": "copypath", "pts": [], "bids": set(bids), "mids": set(mids), "turn": True}
+        if not bids and not mids:
+            self.statusBar().showMessage("Select what to copy first, then pick Copy Along Path")
+
+    def copypath_toggle_turn(self) -> bool:
+        st = self._path_state()
+        st["turn"] = not st.get("turn", True)
+        self.statusBar().showMessage("Copies turn with the path" if st["turn"] else
+                                     "Copies keep facing the same way")
+        return st["turn"]
+
+    def _copypath_typed(self, text) -> bool:
+        st = self._ext_state
+        if st is None or st.get("mode") != "copypath" or not st.get("ready"):
+            return False
+        t = text.strip()
+        try:
+            if t.isdigit():
+                pos, head = pathtools.points_along(st["path"], count=int(t))
+            else:
+                pos, head = pathtools.points_along(st["path"], spacing=cad.parse_length(t))
+        except Exception as e:
+            self.statusBar().showMessage(str(e) if isinstance(e, ValueError) else
+                                         "Type how many copies (10) or the spacing (2.5m)")
+            return True
+        from ..project import _rotation_z, _translation
+
+        bids, mids = st["bids"], st["mids"]
+        lo, hi = self._selection_bounds(bids, mids)
+        c = np.array([(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0, lo[2]])
+        transforms = []
+        for p, h in zip(pos, head):
+            a = _translation(*(p - c))
+            if st.get("turn", True):
+                a = _rotation_z(float(h - head[0]), p[:2]) @ a
+            transforms.append(a)
+        try:
+            new_b, new_m = self.project._copy_with(bids, mids, transforms)
+        except ValueError as e:
+            self.statusBar().showMessage(str(e))
+            return True
+        self._after_model_change(select=list(new_b))
+        self._set_selection(set(new_b), set(new_m))
+        self._ext_preview()
+        self._ext_state = {"mode": "copypath", "pts": [], "bids": bids, "mids": mids, "turn": st.get("turn", True)}
+        self.statusBar().showMessage(f"{len(transforms)} copies along the path (Ctrl+Z to undo) · click another "
+                                     "path to copy again")
+        return True
+
+    def _path_click(self, x, y) -> bool:
+        if (self.click_mode == "pipe" and QtWidgets.QApplication.keyboardModifiers() & Qt.AltModifier):
+            hit = self._model_hit(x, y)
+            if hit is not None and hit.get("bid") is not None:
+                return self.pipe_round_roof(hit["bid"])
+        return self.path_click_at(self._tape_point(x, y))
+
     # ---- Tag tool
     def tag_hit(self, hit, take: bool = False) -> bool:
         """The Tag tool's click on *hit* (_model_hit's): put the thing on the current tag, or take its tag."""
@@ -435,20 +633,28 @@ class ExtensionTools:
     # ---- hooks (see the module notes)
     def _su_tools_mode_changed(self, mode):
         self._ext_state = None
-        if "dimension_preview" in self.plotter.actors:
-            self.plotter.remove_actor("dimension_preview", render=False)
+        for name in ("dimension_preview", "ext_preview"):
+            if name in self.plotter.actors:
+                self.plotter.remove_actor(name, render=False)
         super()._su_tools_mode_changed(mode)
+        if mode == "copypath":
+            self._start_copypath()
 
     def _su_tools_click(self, mode, x, y, ctrl=False) -> bool:
         if mode == "tagtool":
             return self._tagtool_click(x, y)
         if mode == "dimension":
             return self.dimension_click_at(self._dimension_point(x, y))
+        if mode in PATH_TOOLS:
+            return self._path_click(x, y)
         return super()._su_tools_click(mode, x, y, ctrl)
 
     def _su_tools_move(self, x, y):
         if self.click_mode == "dimension":
             self._dimension_move(x, y)
+            return
+        if self.click_mode in PATH_TOOLS:
+            self._path_move(x, y)
             return
         super()._su_tools_move(x, y)
 
@@ -458,8 +664,26 @@ class ExtensionTools:
             return True
         if self._dimension_typed(text):
             return True
+        if self.click_mode == "copypath" and self._copypath_typed(text):
+            return True
+        if self.click_mode == "pipe" and self._pipe_typed(text):
+            return True
         return super()._su_typed(text)
 
     def _sketch_after_render(self):
         super()._sketch_after_render()
         self.render_dimensions(render=False)
+
+
+class _ExtKeys(QtCore.QObject):
+    """Tab in Copy Along Path: the copies keep facing the same way, or turn with the path again."""
+
+    def __init__(self, win):
+        super().__init__(win)
+        self.win = win
+
+    def eventFilter(self, obj, e):
+        if e.type() == QtCore.QEvent.KeyPress and e.key() == Qt.Key_Tab and self.win.click_mode == "copypath":
+            self.win.copypath_toggle_turn()
+            return True
+        return False

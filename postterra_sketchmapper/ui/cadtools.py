@@ -380,6 +380,8 @@ class CadTools:
             if hasattr(self, "_cut_typed") and self._cut_typed(text):  # a Cut's size or depth; Enter closes a curve
                 return
             if not text:
+                if hasattr(self, "_ext_finish") and self._ext_finish():  # ends a Pipe / Copy Along Path path
+                    return
                 if self._last_cmd:
                     self.run_command(self._last_cmd)
                 return

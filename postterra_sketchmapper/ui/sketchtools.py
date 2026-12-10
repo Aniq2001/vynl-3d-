@@ -215,6 +215,8 @@ class SketchTools:
         self._apply_section()
         if hasattr(self, "scenes_bar"):
             self._refresh_scenes_bar()
+        if hasattr(self, "_ext_after_render"):  # dimensions, Check solid's red edges (ui/extension_tools.py)
+            self._ext_after_render()
 
     # ------------------------------------------------------------------ section plane
     def set_section(self, origin, normal):

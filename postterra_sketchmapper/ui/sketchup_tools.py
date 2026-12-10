@@ -374,8 +374,13 @@ class SketchUpTools(SandboxTools):
         if mode in SANDBOX_LABELS:
             self._sandbox_hint(mode)
         self._sb_drag = None
+        if hasattr(self, "_ext_tools_mode_changed"):  # Lasso, Dimension, Solid Tools ... (ui/extension_tools.py)
+            self._ext_tools_mode_changed(mode)
 
     def _su_tools_click(self, mode, x, y, ctrl=False) -> bool:
+        done = self._ext_tools_click(mode, x, y) if hasattr(self, "_ext_tools_click") else None
+        if done is not None:  # one of the Extensions tools (ui/extension_tools.py)
+            return done
         if mode == "followme":
             return self._followme_click(x, y)
         if mode == "text3d":
@@ -393,6 +398,8 @@ class SketchUpTools(SandboxTools):
         return False
 
     def _su_tools_move(self, x, y):
+        if hasattr(self, "_ext_tools_move") and self._ext_tools_move(x, y):
+            return
         st = self._su_state
         if st is None or st.get("mode") != self.click_mode:
             return
@@ -405,6 +412,8 @@ class SketchUpTools(SandboxTools):
 
     def _su_typed(self, text) -> bool:
         """A value typed in the command line while one of these tools is on (then the guides' own typing)."""
+        if hasattr(self, "_ext_typed") and self._ext_typed(text):  # Pipe radius, Round Corner ... (extension_tools)
+            return True
         mode = self.click_mode
         if mode == "followme" and self._followme_typed(text):
             return True

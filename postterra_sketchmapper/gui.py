@@ -66,6 +66,7 @@ from .ui.sketchup_tools import CLICK_TOOLS as SU_CLICK_TOOLS, SketchUpTools
 from .ui.extension_tools import EXT_CLICK_TOOLS, ExtensionTools
 from .ui.facetools import FaceTools
 from .ui.selectmove import SelectMove
+from .ui.sizeboxes import SizeBox, SizeBoxes
 from .ui.cuttools import CutTools
 from .ui.roofsel import RoofSelect
 from .ui.rooftools import RoofTools
@@ -432,7 +433,7 @@ class TextStickerDialog(QtWidgets.QDialog):
 # =========================================================================== main window
 class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, ExtensionTools, SketchUpTools, TrayPanels, SketchTools, CadTools, MapTools, MapLayer,
                  MapPaintTools, FaceTools, CutTools, FacadeTools, OrnamentTools, KhubaibTools, DesignTools, CommunityTools,
-                 WarehouseTools, SelectMove, RoofSelect, RoofTools,
+                 WarehouseTools, SelectMove, RoofSelect, RoofTools, SizeBoxes,
                  QtWidgets.QMainWindow):
     def paintEvent(self, e):
         """The soft colour backdrop that the glass panels let through."""
@@ -2958,8 +2959,10 @@ class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, 
         self.plotter.render()
 
     def _render_dimensions(self, b):
-        """Wall lengths and height of the one selected building."""
+        """Wall lengths and height of the one selected building (typed into with a click: ui/sizeboxes.py)."""
         self.plotter.remove_actor("dims", render=False)
+        self._close_size_box()
+        self._size_boxes = []
         if b is None:
             return
         ring = np.asarray(b.polygon.exterior.coords)[:, :2]
@@ -2973,8 +2976,11 @@ class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, 
             length = float(side[run].sum())
             labels.append(f"{length:.2f} m" if len(run) == 1 else
                           f"around {length:.2f} m" if len(run) == len(side) else f"curve {length:.2f} m")
+            self._size_boxes.append(SizeBox(np.array(pts[-1]), "side" if len(run) == 1 else "curve", int(run[0]),
+                                            length, labels[-1]))
         pts.append([*ring[0], (b.base_z + b.roof_z) / 2])
         labels.append(f"height {b.height:.2f} m")
+        self._size_boxes.append(SizeBox(np.array(pts[-1]), "height", -1, float(b.height), labels[-1]))
         vs = self.view_style
         self.plotter.add_point_labels(np.array(pts), labels, name="dims", font_size=13, text_color=vs.label_text,
                                       shape_color=vs.label_bg, shape_opacity=0.85, show_points=False,
@@ -4589,6 +4595,8 @@ class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, 
             return self._axes_click(x, y)
         if self._placing is not None:  # a copy of a component from the Components panel
             return self._place_click(x, y)
+        if mode == "select" and self._size_box_click(x, y):  # a size box of the selected building: type its size
+            return True
         if mode in CAMERA_MODES:  # Orbit, Pan, Zoom: the drag is the whole tool
             return False
         if mode in SU_CLICK_TOOLS or mode in EXT_CLICK_TOOLS:  # Follow Me, 3D Text, Protractor ... (ui/sketchup_tools.py,

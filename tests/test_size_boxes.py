@@ -1,0 +1,154 @@
+"""The size boxes of a finished building (its wall lengths and its height) can be typed into: click a box, type the
+size, Enter. A new wall length moves the wall at the far end of that wall (the corner it starts from stays put), so a
+box stays square; what is on that far wall (a door, a picture) goes with it."""
+import numpy as np
+import pytest
+from PySide6 import QtCore
+from PySide6.QtTest import QTest
+from shapely.geometry import Polygon, box
+
+from postterra_sketchmapper import designs as ds
+from postterra_sketchmapper.project import Project
+
+
+def _side(b, p, q) -> int:
+    """The index of the side of *b*'s outline from corner *p* to corner *q*."""
+    ring = np.asarray(b.polygon.exterior.coords)[:, :2]
+    for i in range(len(ring) - 1):
+        if np.allclose(ring[i], p) and np.allclose(ring[i + 1], q):
+            return i
+    raise AssertionError(f"no side {p} -> {q} in {ring.tolist()}")
+
+
+def _corners(b) -> set:
+    return {(round(x, 6), round(y, 6)) for x, y in np.asarray(b.polygon.exterior.coords)[:-1, :2]}
+
+
+@pytest.fixture
+def prj():
+    p = Project()
+    p.new_scene()
+    return p
+
+
+# ---------------------------------------------------------------- the project: a wall's length, typed
+def test_a_typed_wall_length_moves_the_far_wall(prj):
+    b = prj.add_building(box(0, 0, 10, 7), 6.0)
+    nb = prj.set_wall_length(b.id, _side(b, (0, 0), (10, 0)), 12.0)
+    assert _corners(nb) == {(0, 0), (12, 0), (12, 7), (0, 7)}
+    assert nb.height == pytest.approx(6.0)
+
+
+def test_a_shorter_length_brings_the_far_wall_in(prj):
+    b = prj.add_building(box(0, 0, 10, 7), 6.0)
+    nb = prj.set_wall_length(b.id, _side(b, (10, 0), (10, 7)), 4.5)
+    assert _corners(nb) == {(0, 0), (10, 0), (10, 4.5), (0, 4.5)}
+
+
+def test_a_length_that_would_fold_the_outline_is_refused(prj):
+    b = prj.add_building(Polygon([(0, 0), (10, 0), (10, 6), (6, 6), (6, 3), (0, 3)]), 6.0)
+    before = _corners(b)
+    with pytest.raises(ValueError):
+        prj.set_wall_length(b.id, _side(b, (0, 0), (10, 0)), 2.0)  # the right side would cut through the low part
+    with pytest.raises(ValueError):
+        prj.set_wall_length(b.id, _side(b, (0, 0), (10, 0)), 0.0)
+    assert _corners(prj.building(b.id)) == before
+
+
+def test_a_building_with_shaped_faces_stretches_too(prj):
+    b = prj.add_building(box(0, 0, 10, 7), 6.0)
+    b = prj.push_pull_face(b.id, (5.0, 3.5, 6.0), (0.0, 0.0, 1.0), 2.0)  # the top pulled up: faces, not a block
+    assert b.solid is not None
+    nb = prj.set_wall_length(b.id, _side(b, (0, 0), (10, 0)), 12.0)
+    assert _corners(nb) == {(0, 0), (12, 0), (12, 7), (0, 7)}
+    assert nb.height == pytest.approx(8.0)
+
+
+def test_a_door_and_a_picture_on_the_far_wall_go_with_it(prj):
+    b = prj.add_building(box(0, 0, 10, 7), 6.0)
+    _b, door, _m = ds.place_in_wall(prj, "door_panel", b.id, (10.0, 3.5, 1.0), (1.0, 0.0, 0.0))
+    far = prj.add_sticker(np.zeros((8, 8, 3), np.uint8), (10.0, 2.0, 4.0), (1.0, 0.0, 0.0), 1.0, name="far")
+    near = prj.add_sticker(np.zeros((8, 8, 3), np.uint8), (0.0, 2.0, 4.0), (-1.0, 0.0, 0.0), 1.0, name="near")
+    door_x = float(prj.group(door.id).matrix[0, 3])
+    b = prj.building(b.id)
+    prj.set_wall_length(b.id, _side(b, (0, 0), (10, 0)), 12.0)
+    assert float(prj.group(door.id).matrix[0, 3]) == pytest.approx(door_x + 2.0)
+    assert far.center[0] == pytest.approx(12.0)
+    assert near.center[0] == pytest.approx(0.0)
+
+
+def test_undo_puts_the_wall_back(prj):
+    b = prj.add_building(box(0, 0, 10, 7), 6.0)
+    prj.set_wall_length(b.id, _side(b, (0, 0), (10, 0)), 12.0)
+    assert prj.undo()
+    assert _corners(prj.building(b.id)) == {(0, 0), (10, 0), (10, 7), (0, 7)}
+
+
+# ---------------------------------------------------------------- the window: click a box, type, Enter
+PX = 40.0
+
+
+@pytest.fixture
+def win(qapp, tmp_path, monkeypatch):
+    monkeypatch.setenv("POSTTERRA_HOME", str(tmp_path))
+    from postterra_sketchmapper import gui
+
+    w = gui.MainWindow()
+    w.synchronous = True
+    w._label_display = lambda p: (float(p[0]) * PX, float(p[1]) * PX)  # the view seen from above, 40 px = 1 m
+    b = w.project.add_building(box(0, 0, 10, 7), 6.0)
+    w._after_model_change(select=[b.id])
+    w.bid = b.id
+    yield w
+    w._may_close = lambda: True
+    w.close()
+
+
+def _click_box(w, near_xy=None, kind="side"):
+    """Click the size box of *kind* (at the wall whose middle is *near_xy*)."""
+    boxes = [s for s in w._size_boxes if s.kind == kind and (near_xy is None or np.allclose(s.point[:2], near_xy))]
+    assert len(boxes) == 1, w._size_boxes
+    x, y = w._label_display(boxes[0].point)
+    assert w.click_at(x + 12, y + 5)
+    assert w._size_edit is not None
+    return w._size_edit[0]
+
+
+def test_clicking_a_wall_box_and_typing_a_length_changes_that_wall(win):
+    editor = _click_box(win, (5.0, 0.0))
+    assert editor.text() == "10.00"
+    editor.setText("12")
+    editor.returnPressed.emit()
+    assert win._size_edit is None
+    assert _corners(win.project.building(win.bid)) == {(0, 0), (12, 0), (12, 7), (0, 7)}
+    assert win._selected_building_ids() == [win.bid]  # still selected: its new boxes are showing
+
+
+def test_the_height_box_sets_the_height(win):
+    editor = _click_box(win, kind="height")
+    assert editor.text() == "6.00"
+    editor.setText("9 m")
+    editor.returnPressed.emit()
+    assert win.project.building(win.bid).height == pytest.approx(9.0)
+
+
+def test_escape_leaves_the_building_as_it_was(win):
+    editor = _click_box(win, (10.0, 3.5))
+    editor.setText("20")
+    QTest.keyClick(editor, QtCore.Qt.Key.Key_Escape)
+    assert win._size_edit is None
+    assert _corners(win.project.building(win.bid)) == {(0, 0), (10, 0), (10, 7), (0, 7)}
+
+
+def test_a_wrong_entry_keeps_the_box_open(win):
+    editor = _click_box(win, (5.0, 7.0))
+    editor.setText("abc")
+    editor.returnPressed.emit()
+    assert win._size_edit is not None  # still there to put right
+    assert _corners(win.project.building(win.bid)) == {(0, 0), (10, 0), (10, 7), (0, 7)}
+
+
+def test_a_click_away_from_the_boxes_still_selects_as_before(win):
+    win._model_hit = lambda x, y: None
+    assert not win.click_at(5 * PX, 3.5 * PX + 60)  # inside the building's plan, nowhere near a box
+    assert win._size_edit is None

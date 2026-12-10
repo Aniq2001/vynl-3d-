@@ -419,8 +419,8 @@ def test_the_size_shown_follows_a_corner_drag(win):
     box.size_box.setValue(1.0)
     assert win._place_sticker(*wall, False)
     st = win.project.stickers[-1]
-    win._drag = {"kind": "handle", "st": st, "handle": 0, "aspect": st.height / st.width}
-    win._display_ray = lambda x, y: (np.array([6.5, -10.0, 3.5]), np.array([0.0, 1.0, 0.0]))  # at a far corner
+    win._drag = {"kind": "handle", "st": st, "handle": 2}  # the top-right corner (the bottom-left one stays put)
+    win._display_ray = lambda x, y: (np.array([6.5, -10.0, 3.5]), np.array([0.0, 1.0, 0.0]))  # pulled out past it
     win._drag_handle_to(0, 0)
     win._drag = None
     assert st.width > 1.5

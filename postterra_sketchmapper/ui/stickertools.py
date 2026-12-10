@@ -673,7 +673,7 @@ class StickerTools:
             lst.blockSignals(True)
             lst.clear()
             for i, st, name, where, hidden in rows:
-                text = f"{name}\n{where} · {st.width:.2f} × {st.height:.2f} m" + (" · hidden" if hidden else "")
+                text = f"{name}\n{where}\n{st.width:.2f} × {st.height:.2f} m" + (" · hidden" if hidden else "")
                 it = QtWidgets.QListWidgetItem(self._stk_icon(st), text)
                 it.setData(Qt.UserRole, i)
                 it.setToolTip(f"{name} — {where}\nClick: select it and turn the view to it · double-click or F2: "

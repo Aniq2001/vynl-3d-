@@ -412,16 +412,22 @@ def export_3dml(objects, frame, path, title: str = "Design") -> int:
         if not out.is_file() or out.stat().st_size == 0:
             raise ValueError("Skyline's converter made no 3DML (it said nothing wrong).")
         part = path.with_name(path.name + ".part")
-        shutil.copyfile(out, part)
-        os.replace(part, path)
+        try:
+            shutil.copyfile(out, part)
+            os.replace(part, path)
+        except OSError as e:
+            with contextlib.suppress(OSError):
+                part.unlink()
+            raise ValueError(f"{path.name} could not be written ({e.strerror or e}). Is it open in TerraExplorer?") \
+                from e
     finally:
         shutil.rmtree(work, ignore_errors=True)
-    grid = path.with_suffix(".prj")
     epsg = getattr(getattr(frame, "location", None), "epsg", None)
-    if epsg:
+    grid = path.with_suffix(".prj")
+    # the grid, for opening it again; a .prj already there with another grid is left alone (it may be a shapefile's):
+    # opening still puts the model in the right place, in that grid
+    if epsg and (not grid.exists() or (grid.is_file() and grid.stat().st_size == 0)):
         grid.write_text(_grid_text(epsg), encoding="utf-8")
-    elif grid.is_file():
-        grid.unlink()  # from an earlier save in a grid: it would put this one in the wrong place
     return count
 
 

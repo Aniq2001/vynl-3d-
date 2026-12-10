@@ -6,7 +6,8 @@ import vtk
 from shapely.geometry import box
 
 from postterra_sketchmapper.project import Project, _translation
-from postterra_sketchmapper.ui.sketchup_extras import array_steps, box_hits, parse_array, project_to_display
+from postterra_sketchmapper.ui.sketchup_extras import (array_steps, box_hits, loop_is_anticlockwise, parse_array,
+                                                       project_to_display)
 
 
 @pytest.mark.parametrize("text, want", [
@@ -84,3 +85,30 @@ def test_a_window_needs_all_of_it_and_a_crossing_any_of_it():
     assert not box_hits(pts, front, (520, 290, 600, 410), crossing=True)  # beside it
     assert box_hits(pts, front, (420, 320, 430, 330), crossing=True)  # a small box in its middle touches it
     assert not box_hits(pts[:0], front[:0], (0, 0, 800, 600), crossing=True)
+
+
+# ---------------------------------------------------------------------------------------------- Lasso
+L_LOOP = [(0, 0), (10, 0), (10, 4), (4, 4), (4, 10), (0, 10)]  # an L: its foot along the bottom, a notch top right
+
+
+def _square(x0, y0, x1, y1):
+    return np.array([(x0, y0), (x1, y0), (x1, y1), (x0, y1)], float)
+
+
+def test_box_hits_takes_a_loop():
+    from shapely.geometry import Polygon
+
+    loop = Polygon(L_LOOP)
+    front = np.ones(4, bool)
+    in_foot, in_notch, on_corner = _square(6, 1, 9, 3), _square(6, 6, 9, 9), _square(3, 3, 6, 6)
+    assert box_hits(in_foot, front, loop, crossing=False)
+    assert not box_hits(in_notch, front, loop, crossing=False)
+    assert not box_hits(on_corner, front, loop, crossing=False)
+    assert not box_hits(in_notch, front, loop, crossing=True)
+    assert box_hits(on_corner, front, loop, crossing=True)
+
+
+def test_anticlockwise_loop_means_crossing():
+    square = [(0, 0), (10, 0), (10, 10), (0, 10)]  # display y points up: this goes round anticlockwise
+    assert loop_is_anticlockwise(np.array(square, float))
+    assert not loop_is_anticlockwise(np.array(square[::-1], float))

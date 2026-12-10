@@ -89,7 +89,8 @@ Decisions made with the user on 12-10:
   - `kind`: flat, shed, gable, hip, pyramid, mansard, gambrel, butterfly, sawtooth, spire, drawn or custom
   - `rise`: ridge height above the eaves, m; for a shed, the rise across it; for a butterfly, how high its sides rise
     over the valley
-  - `pitch_top` (mansard / gambrel upper slope)
+  - mansard / gambrel: `rise` is the total height; the steep lower pitch is `extra["lower"]` (70° / 60°), and the
+    upper slope follows from what is left of the rise
   - `shift`: the ridge moved across, m
   - `turn`: False = ridge along the long side, True = across
   - `overhang`: eaves, m

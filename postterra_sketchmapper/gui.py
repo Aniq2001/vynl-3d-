@@ -61,6 +61,7 @@ from .ui.maptools import MAP_FORMATS, MapTools
 from .ui.mappaint import MAP_MATERIALS, MapPaintTools
 from .ui.sketchup_extras import SketchUpExtras, parse_array
 from .ui.sketchup_tools import CLICK_TOOLS as SU_CLICK_TOOLS, SketchUpTools
+from .ui.extension_tools import EXT_CLICK_TOOLS, ExtensionTools
 from .ui.facetools import FaceTools
 from .ui.selectmove import SelectMove
 from .ui.cuttools import CutTools
@@ -421,7 +422,7 @@ class TextStickerDialog(QtWidgets.QDialog):
 
 
 # =========================================================================== main window
-class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, SketchUpTools, TrayPanels, SketchTools, CadTools, MapTools, MapLayer,
+class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, ExtensionTools, SketchUpTools, TrayPanels, SketchTools, CadTools, MapTools, MapLayer,
                  MapPaintTools, FaceTools, CutTools, FacadeTools, OrnamentTools, KhubaibTools, DesignTools, CommunityTools,
                  WarehouseTools, SelectMove,
                  QtWidgets.QMainWindow):
@@ -567,6 +568,7 @@ class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, 
         self._init_map_paint()  # the Paint Bucket's map materials and Roofs from the map
         self._init_sketchup_extras()  # Ctrl copies and arrays with Move / Rotate, and more of SketchUp's ways
         self._init_sketchup_tools()  # Follow Me, 3D Text, Walk / Look Around / Position Camera, Protractor ...
+        self._init_extension_tools()  # Lasso, Dimension, Solid Tools, Extensions menu ... (ui/extension_tools.py)
         self._init_cut_tools()  # Cut: a square, circle, curve or free shape pushed into a wall (ui/cuttools.py)
         self._init_warehouse()  # File / View › 3D Warehouse…: ready-made models (ui/warehousetools.py)
         self._init_tray()
@@ -4554,7 +4556,8 @@ class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, 
             return self._place_click(x, y)
         if mode in CAMERA_MODES:  # Orbit, Pan, Zoom: the drag is the whole tool
             return False
-        if mode in SU_CLICK_TOOLS:  # Follow Me, 3D Text, Protractor ... (ui/sketchup_tools.py)
+        if mode in SU_CLICK_TOOLS or mode in EXT_CLICK_TOOLS:  # Follow Me, 3D Text, Protractor ... (ui/sketchup_tools.py,
+            # ui/extension_tools.py)
             return self._su_tools_click(mode, x, y, ctrl)
         if mode == "design":  # a design from the Designs panel: the ground, a wall or a building
             return self._design_click(x, y, ctrl)

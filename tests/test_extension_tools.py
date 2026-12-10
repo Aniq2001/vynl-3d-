@@ -526,7 +526,6 @@ def test_round_corner_follows_a_new_selection(win):
     assert abs(prj.building(a.id).polygon.area - area_a) < 1e-9 and prj.building(b.id).polygon.area < 60 - 0.1
 
 
-
 # ---------------------------------------------------------------------------------------------- review fixes 12-10
 def test_a_number_typed_after_another_change_is_not_for_stretch_or_round_corner(win):
     from shapely.geometry import box

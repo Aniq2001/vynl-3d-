@@ -1738,6 +1738,8 @@ class MainWindow(SuKeys, RectAxes, ComponentTools, CompactTools, NavigationTools
         self.library_panel.picked.connect(self._library_picked)
         self.library_panel.uploadClicked.connect(self.add_library_images)
         self.library_panel.textClicked.connect(self.add_text_sticker)
+        self.library_panel.pasted.connect(self._add_pasted_picture)
+        self.library_panel.paste_box.mime_source = lambda: self._clipboard_mime()
         self.library_panel.listChanged.connect(lambda: self.refresh_steps() if hasattr(self, "top_bar") else None)
         v.addWidget(self.library_panel)
         self.facade_btn = QtWidgets.QPushButton("Facade from photos…")
@@ -1919,6 +1921,13 @@ class MainWindow(SuKeys, RectAxes, ComponentTools, CompactTools, NavigationTools
         self.delete_act.triggered.connect(self.delete_selection)
         for act in (self.undo_act, self.redo_act, self.delete_act):
             self.addAction(act)
+        # Ctrl+V on the Stickers page pastes a copied picture as a sticker (text boxes keep their own Ctrl+V)
+        self.paste_sticker_act = QtGui.QAction("Paste picture as sticker", self, shortcut=QtGui.QKeySequence.Paste,
+                                               toolTip="Paste a copied picture as a sticker (Ctrl+V)")
+        self.paste_sticker_act.triggered.connect(lambda: self.paste_sticker())
+        self.addAction(self.paste_sticker_act)
+        self.tabs.currentChanged.connect(lambda i: self.paste_sticker_act.setEnabled(i == 2))
+        self.paste_sticker_act.setEnabled(self.tabs.currentIndex() == 2)
         group = QtGui.QActionGroup(self)
         group.setExclusive(True)
         self.tool_actions = {}
@@ -4266,6 +4275,26 @@ class MainWindow(SuKeys, RectAxes, ComponentTools, CompactTools, NavigationTools
         for p in paths:
             self._guard(lambda p=p: self.add_library_image(Path(p).stem, load_image(p)))
 
+    def _clipboard_mime(self):
+        """What was copied (tests hand in their own instead of the real clipboard)."""
+        return QtWidgets.QApplication.clipboard().mimeData()
+
+    def _add_pasted_picture(self, pic):
+        """A pasted picture goes in the library like an uploaded one, picked so the next click on a wall or roof
+        places it."""
+        self.add_library_image(pic.name, pic.image)
+
+    def paste_sticker(self) -> bool:
+        """Ctrl+V on the Stickers page: the copied picture becomes a sticker ready to place; when nothing copied is a
+        picture, the view says how to copy one. Other steps and Present leave Ctrl+V alone."""
+        if self.is_presenting or self.tabs.currentIndex() != 2:
+            return False
+        box = self.library_panel.paste_box
+        if box.paste():
+            return True
+        self._hint(box.message.text())
+        return False
+
     def add_text_sticker(self):
         dlg = TextStickerDialog(self)
         if dlg.exec() == QtWidgets.QDialog.Accepted:
@@ -5705,7 +5734,8 @@ class MainWindow(SuKeys, RectAxes, ComponentTools, CompactTools, NavigationTools
             "2. Buildings: Find outlines in a scan or mesh. Select wrong ones and delete them; fix heights if needed.\n"
             "   Build 3D blocks turns the outlines into a solid model (meshes can be decorated directly).\n\n"
             "3. Stickers: click a sticker in the library, then click a wall or roof (or drag it onto the 3D view).\n"
-            "   Upload image / Add text add your own; the library is kept for next time. With Select on, drag a\n"
+            "   Upload image / Add text add your own, or copy any picture and press Ctrl+V to paste it in. The\n"
+            "   library is kept for next time. With Select on, drag a\n"
             "   sticker's corners to resize it, the handle above it to turn it, or its middle to move it.\n"
             "   Surface material tiles a texture over walls or roofs (sizes in metres), on all or selected buildings.\n\n"
             "4. Export: outlines to GeoJSON/DXF, the decorated model to GLB/OBJ, a screenshot, or the project.\n\n"

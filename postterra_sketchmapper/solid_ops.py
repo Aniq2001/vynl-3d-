@@ -823,7 +823,7 @@ def _roof_profile(r, style) -> np.ndarray:
 def _roof_cutter(s, r, style) -> tuple:
     """The sweep round every flat roof whose edges all stand on a wall going down at least *r* (a roof meeting a
     higher wall is left as it is). (mesh or None, how many roofs were skipped)."""
-    from .sketchup_shapes import sweep_ring
+    from .sketchup_shapes import _clean_ring, mitre_offsets, sweep_ring
     from .solid import _pairs
 
     V, N = s.vertices, s.normals()
@@ -857,6 +857,13 @@ def _roof_cutter(s, r, style) -> tuple:
             skipped += 1
             continue
         for loop in face:
+            ring = _clean_ring(V[loop][:, :2])
+            if len(ring) >= 3:
+                off = mitre_offsets(ring)
+                step = np.roll(ring, -1, axis=0) - ring
+                inner = ring + off * prof[:, 0].min()
+                if (np.einsum("ij,ij->i", np.roll(inner, -1, axis=0) - inner, step) <= 0).any():
+                    raise ValueError("A roof edge there curves more tightly than that radius: use a smaller radius.")
             v, fs = sweep_ring(V[loop][:, :2], z, prof)
             if len(fs):
                 out.append((v, fs))
@@ -864,13 +871,28 @@ def _roof_cutter(s, r, style) -> tuple:
 
 
 def _shortest_wall(poly) -> float:
+    """The shortest run of wall between two corners that turn by more than 30° (the pieces of a rounded corner
+    are one run with the walls beside them)."""
     from .sketchup_shapes import _clean_ring
 
     best = math.inf
     for ring in [poly.exterior, *poly.interiors]:
         r = _clean_ring(np.asarray(ring.coords))
-        if len(r) >= 3:
-            best = min(best, float(np.linalg.norm(np.roll(r, -1, axis=0) - r, axis=1).min()))
+        if len(r) < 3:
+            continue
+        d = np.roll(r, -1, axis=0) - r
+        side = np.linalg.norm(d, axis=1)
+        u = d / side[:, None]
+        turn = np.degrees(np.arccos(np.clip(np.einsum("ij,ij->i", np.roll(u, 1, axis=0), u), -1.0, 1.0)))
+        sharp = np.nonzero(turn > 30.0)[0]  # corner i: between side i-1 and side i
+        if not len(sharp):
+            continue
+        along = np.concatenate([[0.0], np.cumsum(side)])
+        total = along[-1]
+        for k, i in enumerate(sharp):
+            j = sharp[(k + 1) % len(sharp)]
+            run = along[j] - along[i] if j > i else total - along[i] + along[j]
+            best = min(best, float(run))
     return best
 
 
@@ -896,6 +918,11 @@ def round_building(prj, bid: int, r: float, style: str = "round", which: str = "
     if r >= shortest / 2:
         raise ValueError(f"The radius is too big: the shortest wall of {label} is {shortest:.2f} m, so the "
                          f"radius must be under {shortest / 2:.2f} m.")
+    roof_cut = None
+    if which in ("roof", "both"):  # along the roof's own sharp edges: round corners would pinch the sweep to a point
+        roof_cut, _skipped = _roof_cutter(_solid_of(b), r, style)
+        if roof_cut is None:
+            raise ValueError(f"{label} has no flat roof edge to round.")
     nb = b
     if which in ("corners", "both"):
         if nb.solid is None:
@@ -908,13 +935,12 @@ def round_building(prj, bid: int, r: float, style: str = "round", which: str = "
             if fill is not None:
                 mesh = csg.csg("union", mesh, fill)
             nb = _with_solid(nb, solid_from_mesh(mesh[0], mesh[1]))
-    if which in ("roof", "both"):
-        s = _solid_of(nb)
-        cutter, _skipped = _roof_cutter(s, r, style)
-        if cutter is None:
-            raise ValueError(f"{label} has no flat roof edge to round.")
-        mesh = csg.csg("subtract", mesh_of_building(nb), cutter)
-        nb = _with_solid(nb, solid_from_mesh(mesh[0], mesh[1]))
+    try:
+        if roof_cut is not None:
+            mesh = csg.csg("subtract", mesh_of_building(nb), roof_cut)
+            nb = _with_solid(nb, solid_from_mesh(mesh[0], mesh[1]))
+    except FaceError:
+        raise ValueError("Round Corner couldn't make a closed shape there: use a smaller radius.") from None
     with _OneStep(prj):
         i = next(k for k, x in enumerate(prj.buildings) if x.id == b.id)
         prj.buildings[i] = nb

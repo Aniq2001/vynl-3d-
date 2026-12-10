@@ -373,6 +373,7 @@ def place_building(prj, key: str, position, values=None, turn_deg: float = 0.0, 
         groups += [ds.add_copy(prj, k, v, a, after=False, textured=textured) for k, a, v in extras]
         prj._tidy_groups()
         prj._rebuild()
+        b = prj.building(b.id)  # as built (its top takes in the roof)
     except Exception:
         prj.undo()
         prj._redo.pop() if prj._redo else None

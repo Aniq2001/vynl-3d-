@@ -105,3 +105,15 @@ def test_round_is_one_undo_step():
     assert len(prj._undo) == undo + 1
     prj.undo()
     assert prj.building(b.id).solid.volume() == pytest.approx(60.0)
+
+
+def test_roof_tighter_than_its_corners_is_refused():
+    prj = Project()
+    b = prj.add_building(box(0, 0, 10, 6), 3.0, base_z=0.0)
+    so.round_building(prj, b.id, 1.0)
+    undo = len(prj._undo)
+    with pytest.raises(ValueError, match="smaller radius"):
+        so.round_building(prj, b.id, 1.0, which="roof")
+    assert len(prj._undo) == undo and prj.building(b.id).solid is None
+    so.round_building(prj, b.id, 0.5, which="roof")
+    assert _solid_of(prj.building(b.id)).is_closed()

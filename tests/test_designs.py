@@ -13,6 +13,7 @@ from shapely.geometry import Polygon, box
 
 from postterra_sketchmapper import design_buildings as db
 from postterra_sketchmapper import designs as ds
+from postterra_sketchmapper import roofs
 from postterra_sketchmapper.project import Project
 from postterra_sketchmapper.solid import Solid
 
@@ -178,7 +179,11 @@ def test_roofs_keep_the_walls_and_their_openings(key):
            "roof_parapet": 9 + 1.0, "roof_mansard": 9 + t * d + t2 * (4 - d), "roof_gambrel": 9 + t * d + t2 * (4 - d),
            "roof_butterfly": 9 + 4 * t, "roof_sawtooth": 9 + 4 * t,  # two 4 m bays of saw-tooth
            "roof_spire": 9 + v.get("height", 0)}[key]
-    assert b.top_z == pytest.approx(top, abs=1e-6)
+    # the roof is a piece of its own on the walls (roofs.py), a slab roofs.THICKNESS thick across its slope
+    slope = {"roof_mansard": t2, "roof_gambrel": t2}.get(key, t)
+    slab = 0.0 if key == "roof_spire" else roofs.THICKNESS * (1.0 if key == "roof_parapet" else np.hypot(1, slope))
+    assert b.roof is not None and b.roof.solid.is_closed() and b.solid.volume() == pytest.approx(12 * 8 * 9, rel=0.02)
+    assert b.top_z == pytest.approx(top + slab, abs=1e-6)
     recesses = [f for f in range(len(s.faces)) if abs(s.normal(f)[2]) < 0.1
                 and min(abs(s.vertices[s.faces[f][0], 1]).max(), abs(s.vertices[s.faces[f][0], 0] - 12).max()) > 0.1
                 and 0 < s.vertices[s.faces[f][0], 2].min() < 9]

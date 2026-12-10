@@ -374,3 +374,44 @@ def test_check_solid_shows_problem_edges_then_fix_clears_them(win):
     r = win.fix_solid()
     assert r["left"]["closed"] and "solid_problems" not in win.plotter.actors
     assert win.check_solid()["closed"]
+
+
+# ---------------------------------------------------------------------------------------------- Round Corner
+def test_round_corner_on_the_selection_by_typed_radius(win):
+    import math
+
+    from PySide6 import QtCore, QtGui, QtWidgets
+    from shapely.geometry import box
+
+    from postterra_sketchmapper.project import _solid_of
+
+    prj = win.project
+    a = prj.add_building(box(0, 0, 10, 6), 3.0, base_z=0.0)
+    b = prj.add_building(box(20, 0, 30, 6), 3.0, base_z=0.0)
+    win._after_model_change()
+    win._set_selection({a.id, b.id}, set())
+    assert win.start_round()
+    msg = win.statusBar().currentMessage()
+    assert "radius" in msg and "Round · Corners" in msg
+    tab = QtGui.QKeyEvent(QtCore.QEvent.KeyPress, QtCore.Qt.Key_Tab, QtCore.Qt.NoModifier)
+    QtWidgets.QApplication.sendEvent(win.cmd_bar.edit, tab)  # Tab works while typing the radius
+    assert "Cut off · Corners" in win.statusBar().currentMessage()
+    win.round_tab()
+    assert "Round · Roof edge" in win.statusBar().currentMessage()
+    for _ in range(4):
+        win.round_tab()
+    assert "Round · Corners" in win.statusBar().currentMessage()
+    undo = len(prj._undo)
+    assert win._su_typed("1")
+    assert len(prj._undo) == undo + 1
+    for bid in (a.id, b.id):
+        r = prj.building(bid)
+        assert r.solid is None and abs(r.polygon.area - (60 - (4 - math.pi))) < 0.15
+    assert "Rounded 2 buildings" in win.statusBar().currentMessage()
+    win._set_selection({a.id}, set())
+    win.start_round()
+    win.round_tab(), win.round_tab()  # Round · Roof edge
+    assert win._su_typed("5")  # too big: said, nothing changed
+    assert "too big" in win.statusBar().currentMessage() and prj.building(a.id).solid is None
+    assert win._su_typed("0.25")
+    assert _solid_of(prj.building(a.id)).is_closed() and prj.building(a.id).solid is not None

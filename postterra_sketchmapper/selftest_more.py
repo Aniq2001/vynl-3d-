@@ -560,7 +560,8 @@ def check_the_menu_panel_and_page_buttons_replace_the_step_bar(win, files):
     _settle()
     panel = win.top_bar.menu_panel
     assert panel is not None and panel.isVisible(), "☰ did not open the menu panel"
-    assert [s.title for s in panel.sections][:3] == ["File", "Edit", "Workflow"]
+    sections = [s.title for s in panel.sections]
+    assert sections[:5] == ["File", "Map", "3D Warehouse", "Edit", "Workflow"], sections  # Map, 3D Warehouse: own
     before = win.show_ground.isChecked()
     QTest.keyClicks(panel.search, "ground and grid")
     QTest.keyClick(panel.search, Qt.Key_Return)

@@ -89,6 +89,7 @@ def log(install: Path, text: str) -> None:
     """One line in updates\\update.log (kept short); never raises."""
     try:
         path = Path(install) / "updates" / "update.log"
+        path.parent.mkdir(exist_ok=True)
         if path.exists() and path.stat().st_size > LOG_BYTES:
             path.write_text(path.read_text(encoding="utf-8", errors="replace")[-LOG_BYTES // 2:], encoding="utf-8")
         with open(path, "a", encoding="utf-8") as f:
@@ -171,8 +172,7 @@ class Updater(QtCore.QObject):
         super().__init__(win)
         self._win = win
         self.install = Path(install)
-        self._nam = nam or QtNetwork.QNetworkAccessManager(self)
-        self._nam.setRedirectPolicy(QtNetwork.QNetworkRequest.NoLessSafeRedirectPolicy)
+        self._nam = nam or QtNetwork.QNetworkAccessManager(self)  # each request sets its redirect policy itself
         self._timer = QtCore.QTimer(self, interval=CHECK_EVERY_MS)
         self._timer.timeout.connect(self._auto_check)
         self._first = QtCore.QTimer(self, singleShot=True, interval=FIRST_CHECK_MS)
@@ -236,7 +236,7 @@ class Updater(QtCore.QObject):
         if self._busy:
             if manual:
                 self._manual = True
-                self.message.emit(DOWNLOADING if self._dl is not None else CHECKING)
+                self.message.emit(DOWNLOADING if self._dl is not None or self._relay is not None else CHECKING)
             return
         if self._read_only or not can_write(self.install):
             self._read_only = True
@@ -488,7 +488,10 @@ def restart(win, install: Path) -> bool:
     updater = getattr(win, "updater", None)
     if updater is not None:
         updater.stop()
-    return start_detached(Path(install) / EXE)
+    if start_detached(Path(install) / EXE):
+        return True
+    log(install, f"restart: {EXE} could not be started")
+    return False
 
 
 # ---------------------------------------------------------------------------------------------- wiring

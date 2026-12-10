@@ -332,3 +332,20 @@ def test_rotate_or_mirror_then_rebuild_keeps_the_roof_where_it_was(spec, op):
     r = _rebuilt(prj, b.id)
     assert np.allclose(sorted(map(tuple, np.round(r.roof.solid.vertices, 6))),
                        sorted(map(tuple, np.round(moved.roof.solid.vertices, 6))), atol=1e-5), op
+
+
+@pytest.mark.parametrize("kind", ["gable", "hip", "flat"])
+def test_a_type_roof_on_an_old_parapet_roof_covers_the_whole_building(kind):  # final review 5
+    prj, b = _block()
+    prj._face_edit(b.id, lambda s: ds.roof_solid(b.polygon, "roof_parapet", {"parapet": 1.0, "thick": 0.25}, 0.0, 6.0))
+    nb = prj.set_roof(b.id, RoofSpec(kind))
+    assert not nb.roof.outline.interiors and nb.roof.outline.area == pytest.approx(60.0, abs=1e-6)
+    assert nb.roof.solid.is_closed()
+
+
+def test_a_courtyard_keeps_its_hole_under_a_type_roof():
+    prj = Project()
+    ring = box(0, 0, 20, 20).difference(box(6, 6, 14, 14))
+    b = prj.add_building(ring, 6.0, base_z=0.0)
+    nb = prj.set_roof(b.id, RoofSpec("flat"))
+    assert len(nb.roof.outline.interiors) == 1

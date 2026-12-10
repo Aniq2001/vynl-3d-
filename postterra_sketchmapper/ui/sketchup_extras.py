@@ -853,7 +853,8 @@ class SketchUpExtras:
         hit = self._model_hit(x, y)
         bids, mids = self._selection()
         roof = None  # a building's roof piece under the mouse (roofs.py): selected on its own
-        if hit is not None and hit.get("roof") and hit.get("mid") is None and hasattr(self, "select_roof"):
+        if (hit is not None and hit.get("roof") and hit.get("mid") is None and hasattr(self, "select_roof")
+                and self._loose(hit["bid"])):  # not shut inside a closed group
             if self.selected_roof != hit["bid"]:
                 self._clear_model_selection()
                 self.select_roof(hit["bid"])

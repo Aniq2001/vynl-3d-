@@ -12,6 +12,9 @@ Typed values (the command line, as SketchUp's Measurements box):
   makes the array as 5x does.
 * A number (35, 35deg) with the **Zoom** tool: the field of view.
 
+Push/Pull with **Ctrl** held at the press (or Ctrl tapped first: the tool says *Copy*): a pull leaves the face where
+it was, as a line round the new part, whose sides are faces of their own (the walls round it don't stretch).
+
 Select clicks: **Ctrl** adds what is clicked, **Shift** adds it or takes it out, **Ctrl+Shift** takes it out (as the
 selection box does already).
 """
@@ -232,3 +235,24 @@ class SuKeys:
             self._set_selection(want_b, want_m)
             self.plotter.render()
         return done
+
+    # ------------------------------------------------------------------ Push/Pull: Ctrl pulls a copy of the face
+    def _pushpull_copy(self) -> bool:
+        """Push/Pull pressed with Ctrl held, or after a tap of Ctrl turned copying on."""
+        if self.click_mode != "pushpull":
+            return False
+        try:
+            held = bool(self.plotter.iren.interactor.GetControlKey())
+        except AttributeError:
+            held = False
+        return held or getattr(self, "_copy_mode", None) == "pushpull"
+
+    def _ctrl_tapped(self):
+        """sketchup_extras._CtrlTap: in Push/Pull a tap of Ctrl turns copying on or off."""
+        if self.click_mode != "pushpull":
+            return super()._ctrl_tapped()
+        on = getattr(self, "_copy_mode", None) != "pushpull"
+        self._copy_mode = "pushpull" if on else None
+        self._hint("Copy: the next Push/Pull makes a new part and leaves a line where the face was · tap Ctrl again "
+                   "to stop" if on else "Copy off: Push/Pull moves the face itself")
+        return True

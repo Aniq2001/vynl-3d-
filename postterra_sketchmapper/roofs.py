@@ -197,7 +197,14 @@ def walls_top(walls: Solid | None, polygon: Polygon, roof_z: float) -> tuple:
     polys = _polygons(shapely.union_all([p.buffer(0) for p in parts] + _cut_into_top(walls, top)), 1e-6)
     if not polys:
         return orient(polygon, 1.0), float(roof_z)
-    return orient(max(polys, key=lambda p: p.area).simplify(1e-6), 1.0), top
+    F = max(polys, key=lambda p: p.area).simplify(1e-6)
+    if F.interiors:  # a parapet's well (a lower roof of the building inside the ring) is covered; a courtyard isn't
+        base = float(walls.vertices[:, 2].min())
+        lower = [Polygon(walls.vertices[walls.faces[f][0], :2]).buffer(0) for f in up
+                 if base + 0.05 < zs[f] <= top - 0.01]
+        keep = [r for r in F.interiors if not any(Polygon(r).intersection(q).area > 1e-6 for q in lower)]
+        F = Polygon(F.exterior, keep)
+    return orient(F, 1.0), top
 
 
 def _cut_into_top(walls: Solid, top: float) -> list:

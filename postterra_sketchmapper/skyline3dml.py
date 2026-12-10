@@ -333,6 +333,8 @@ def write_tiles(objects, frame, folder, title: str = "Design") -> int:
         if not len(f):
             continue
         geo = frame.lonlat(v[f].reshape(-1, 3))
+        n = geoid_height(geo[:, 1], geo[:, 0])
+        geo[:, 2] += np.where(np.isfinite(n), n, 0.0)  # above sea level -> on the ellipsoid (each corner its own)
         textured = o.image is not None and o.uv is not None and np.asarray(o.image).size
         if textured:
             uv = np.asarray(o.uv, float)[f].reshape(-1, 2)
@@ -353,9 +355,7 @@ def write_tiles(objects, frame, folder, title: str = "Design") -> int:
     allg = np.vstack([geo for key in order for geo, _uv in groups[key][0]])
     lo, hi = allg.min(axis=0), allg.max(axis=0)
     mid = (lo + hi) / 2
-    n = geoid_height(mid[1], mid[0])
-    lift = n if math.isfinite(n) else 0.0  # heights above sea level -> on the ellipsoid
-    lon0, lat0, h0 = float(mid[0]), float(mid[1]), float(mid[2] + lift)
+    lon0, lat0, h0 = float(mid[0]), float(mid[1]), float(mid[2])
     lam, phi = math.radians(lon0), math.radians(lat0)
     east = np.array([-math.sin(lam), math.cos(lam), 0.0])
     north = np.array([-math.sin(phi) * math.cos(lam), -math.sin(phi) * math.sin(lam), math.cos(phi)])
@@ -365,7 +365,7 @@ def write_tiles(objects, frame, folder, title: str = "Design") -> int:
 
     def region(a, b):
         return {"region": [math.radians(a[0] - 1e-6), math.radians(a[1] - 1e-6), math.radians(b[0] + 1e-6),
-                           math.radians(b[1] + 1e-6), float(a[2] + lift - 0.5), float(b[2] + lift + 0.5)]}
+                           math.radians(b[1] + 1e-6), float(a[2] - 0.5), float(b[2] + 0.5)]}
 
     (folder / "tiles").mkdir(parents=True, exist_ok=True)
     children = []
@@ -373,7 +373,7 @@ def write_tiles(objects, frame, folder, title: str = "Design") -> int:
         pieces, picture, png, blend = groups[key]
         geo = np.vstack([g for g, _uv in pieces])
         uv = np.vstack([t for _g, t in pieces])
-        d = _ecef(geo[:, 0], geo[:, 1], geo[:, 2] + lift) - origin
+        d = _ecef(geo[:, 0], geo[:, 1], geo[:, 2]) - origin
         e, nn, u = d @ east, d @ north, d @ up
         pos = np.column_stack([e, u, -nn])  # glTF's y up
         (folder / "tiles" / f"{i}.b3dm").write_bytes(_b3dm(pos, uv, picture, png, blend))

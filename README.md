@@ -174,7 +174,7 @@ and a **Next: … →** button; ☰ **Workflow** (or **Alt+1 … Alt+4**) goes s
 | **Start** | **New empty scene**, **Open a scan…** (Ctrl+Shift+O: LAS, LAZ, BIN, XYZ, PTS, or a mesh), **Import 3D model…** (Ctrl+I, as many as you like), **Import a DXF drawing…** (AutoCAD: the closed outlines on the layers you tick become buildings, on layers named after the drawing's; outlines inside another are courtyards, a thickness or a roof-over-base pair gives the height, and real-world coordinates are kept for exports), **Open project…**, **Add a sample model**, **Try the demo scan**, or a **recent file**. *Import options ▸*: the up axis and the units the file was drawn in. *Scan options ▸*: the `.bin` layout and how points are drawn (RGB, elevation or LAS class; point size; P shows / hides them). |
 | **Model** | With a scan open: **Auto 3D model (one click)** (see below), or step by step: **Find outlines** (its settings under *Advanced ▸*), then **Build 3D blocks**. The selected building (name, height, hide, delete) or model (name, layer, colour, hide, delete). **Layers**: tick = visible, *Locked* stops edits, *New*, *Zoom to layer* (the view fits everything on it), *Make current*, *Move here* (moves the selection onto it), *Colour…*, *Delete*; right-click a layer for the same and *Select everything on it*. In the Scene list, right-click any row (group, component, building, model or sticker) → *Zoom to*. |
 | **Stickers** | The **sticker library** (below): click a sticker, then a wall or roof. On a building wall it **wraps round corners and over the roof edge** like vinyl (untick *Wrap round corners* in the sticker's panel to stop it at the edge). **Facade from photos…** puts a real building's facade from a photo onto a wall (below). *Surface material ▸* tiles brick, windows, glass, roof tiles, concrete or your own picture over all buildings or the selected ones. |
-| **Export** | The whole scene as **OBJ, GLB, glTF, STL, PLY, OFF, 3MF**, **Collada (DAE)** or **SketchUp (SKP)**; building **footprints** or **3D outlines** (roof and base rings plus every corner edge from roof to bottom) as **DXF** or **GeoJSON**, in real-world coordinates; **maps and GIS**: Google Earth (**KMZ**), File Geodatabase (**GDB**), Scene Layer Package (**SLPK**); a screenshot; the project (`.ptsm`; older `.vynl` projects still open). |
+| **Export** | The whole scene as **OBJ, GLB, glTF, STL, PLY, OFF, 3MF**, **Collada (DAE)** or **SketchUp (SKP)**; building **footprints** or **3D outlines** (roof and base rings plus every corner edge from roof to bottom) as **DXF** or **GeoJSON**, in real-world coordinates; **maps and GIS**: Google Earth (**KMZ**), File Geodatabase (**GDB**), Scene Layer Package (**SLPK**), Skyline TerraExplorer (**3DML**, needs TerraExplorer Pro); a screenshot; the project (`.ptsm`; older `.vynl` projects still open). |
 
 ## Tool rail
 
@@ -884,7 +884,7 @@ longitude); real-world numbers with no system named open *Location on Earth* to 
 smaller so they all fit the graphics card. No-data areas show soft grey, height maps (one band of numbers) show as
 grey. A photo with no place lies under the middle of the design to move, turn and scale into line.
 
-Every **Import…** window (3D models, DXF drawings, Google Earth, SLPK, presets) and **Open project…** take several
+Every **Import…** window (3D models, DXF drawings, Google Earth, SLPK, 3DML, presets) and **Open project…** take several
 files at once too (Ctrl+A picks all, Ctrl / Shift+click picks some); files dropped together do the same. Each opens
 after the one before is done; only the first project or scan opens, since each starts a new design.
 
@@ -993,11 +993,42 @@ when the map is open or you search or look up, with its own name and nothing abo
 | **KMZ** | The whole design as one textured Collada model standing on the ground, plus the footprints as extruded outlines in a folder (off at first). | Google Earth, ArcGIS Earth, QGIS |
 | **GDB** (a folder) | `Footprints` (polygons), `Buildings3D` (one MultiPatch per building), `Outlines3D` (roof, base and corner lines), `Models3D` (imported models), with name, height, base, roof, area and layer; in the EPSG system, or the UTM zone for latitude / longitude. No textures. Writing over an existing geodatabase asks first, and a folder that isn't one is never deleted. Opens again in this app (above). | ArcGIS Pro, QGIS |
 | **SLPK** | An I3S 1.8 3D object scene layer: each building, model and sticker its own object with its texture, name and ID. | ArcGIS Pro, ArcGIS Earth, ArcGIS Online / Enterprise scenes |
+| **3DML** | Skyline's 3D mesh layer: the whole design, textured, in longitude / latitude with heights above sea level. Made by Skyline's own converter (below). | Skyline TerraExplorer |
 
 Written with pyproj and pyogrio (GDAL); ArcGIS does not need to be installed. Checked in ArcGIS Pro 3.5: the
 geodatabase opens with its MultiPatch buildings, the KMZ converts with *KML To Layer*, and the SLPK passes *Validate
 Scene Layer Package* with no warnings. A geodatabase ArcGIS Pro wrote (outlines in Web Mercator with a true circle, a
 MultiPatch from *Import 3D Files*, a line layer and a table) and the ones PostTerra CloudMapper writes come in here.
+
+### Skyline 3DML (TerraExplorer)
+
+3DML is Skyline's own closed format, so this app never reads or writes it itself: **Skyline's converter**
+(`SLMeshConverter.exe`, part of **TerraExplorer Pro**) does. TerraExplorer Pro has to be installed on this computer,
+with a licence that is still valid. It is found in `Program Files\Skyline\TerraExplorer Pro`; set
+`POSTTERRA_SLMESHCONVERTER` to use one somewhere else. Without it, or when Skyline's licence has run out, the app
+says so in plain words and changes nothing (SLPK and KMZ need nothing extra).
+
+* **Save / export**: ☰ File → *Save project…* and pick *Skyline 3D mesh layer (\*.3dml)*, or Map → *Export for maps*
+  → *Skyline 3DML…*, the Export page's *Skyline 3DML…* button, or tick **3DML** in the Export window. Like the other
+  map formats it needs the design's place on Earth first. Buildings, models and stickers go in with their textures;
+  plain colours are painted into small pictures, because Skyline's converter drops colours that are not pictures.
+  Heights are above sea level (EGM96), as Skyline PhotoMesh's models are. A design in a projected grid (an EPSG code)
+  also gets `<name>.prj` beside the 3DML, so opening it puts it back in that grid; PostTerra CloudMapper reads and
+  writes the same file.
+* **Open / import**: Open, a dropped `.3dml`, or Map → *Import Skyline 3DML…*. The model comes in at its real place,
+  as one undo step; a design with no place yet takes the file's. The grid is the `.prj` beside it, else the one the
+  3DML names (PhotoMesh's UTM zone, for example), else longitude / latitude.
+* **Big files**: Skyline's converter turns the whole model first, about 25 seconds a GB (11 minutes for a 22 GB
+  PhotoMesh model), and needs about 1.25 times the file's size free on the drive of the temporary folder. It runs in
+  the background, so the window stays free. The model then comes in at the most detailed level that fits (about
+  4 million triangles), and the command log says when that is a coarser one.
+* Skyline rounds positions to about 1/40,000 of the model's size (1 mm on a 40 m building, 6 cm on a 2.4 km city
+  model). A converter still running when the app quits is stopped.
+
+How it works: the design is written as 3D Tiles (one tile per surface, placed on the Earth by the root tile alone,
+heights on the ellipsoid), and the converter turns those into the 3DML; opening goes the other way, through a scene
+layer package in a temporary folder that is deleted afterwards (`postterra_sketchmapper/skyline3dml.py`). Tests:
+`tests/test_skyline_3dml.py`, with a stand-in for the converter (`tests/fake_slmeshconverter.py`).
 
 ## SketchUp files (.skp)
 

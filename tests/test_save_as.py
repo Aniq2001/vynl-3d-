@@ -50,8 +50,8 @@ def host(qapp):
     w.deleteLater()
 
 
-def test_the_save_as_type_list_has_the_project_and_the_six_formats_in_order():
-    assert list(save_as.SAVE_TYPES) == [".ptsm", ".gdb", ".slpk", ".obj", ".kmz", ".dae", ".skp"]
+def test_the_save_as_type_list_has_the_project_and_the_seven_formats_in_order():
+    assert list(save_as.SAVE_TYPES) == [".ptsm", ".gdb", ".slpk", ".obj", ".kmz", ".dae", ".skp", ".3dml"]
     assert save_as.filters().split(";;") == list(save_as.SAVE_TYPES.values())
     assert all(f"(*{ext})" in line for ext, line in save_as.SAVE_TYPES.items())
 

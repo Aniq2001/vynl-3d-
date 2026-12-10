@@ -379,12 +379,16 @@ class MenuPanel(QtWidgets.QWidget):
         self.scroll.setWidgetResizable(True)
         self.scroll.setFrameShape(QtWidgets.QFrame.NoFrame)
         self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        self.page = QtWidgets.QWidget()
-        self.page_lay = QtWidgets.QVBoxLayout(self.page)
-        self.page_lay.setContentsMargins(0, 0, 6, 0)
-        self.page_lay.setSpacing(1)
-        self.scroll.setWidget(self.page)
-        for w in (self.scroll, self.scroll.viewport(), self.page):
+        # The scroll area holds every list built since the panel opened, one showing: a section pointed at again is
+        # shown, not built again (building ~30 rows per hover made the menu lag). popup() reads the menu afresh.
+        self.holder = QtWidgets.QWidget()
+        self.holder_lay = QtWidgets.QVBoxLayout(self.holder)
+        self.holder_lay.setContentsMargins(0, 0, 0, 0)
+        self.holder_lay.setSpacing(0)
+        self.scroll.setWidget(self.holder)
+        self._pages: dict = {}  # section index or "search" -> (page, its layout, its rows)
+        self.page, self.page_lay = self._new_page("search")
+        for w in (self.scroll, self.scroll.viewport(), self.holder):
             w.setAutoFillBackground(False)
         self.scroll.setStyleSheet("QScrollArea, QScrollArea > QWidget > QWidget { background: transparent; }")
         body.addWidget(self.scroll, 1)
@@ -412,6 +416,7 @@ class MenuPanel(QtWidgets.QWidget):
     def popup(self, anchor: QtWidgets.QWidget, text: str = "") -> None:
         """Open under *anchor* (left edges lined up), on the last used section, with the search box ready."""
         self.sections = read_menu(self.menu)
+        self._drop_pages()
         self.current = min(self.current, max(len(self.sections) - 1, 0))
         self._build_side()
         self.search.blockSignals(True)
@@ -485,8 +490,42 @@ class MenuPanel(QtWidgets.QWidget):
         self.side_lay.addStretch(1)
 
     # ------------------------------------------------------------------ pages
+    def _new_page(self, key):
+        page = QtWidgets.QWidget(self.holder)
+        page.setAutoFillBackground(False)
+        lay = QtWidgets.QVBoxLayout(page)
+        lay.setContentsMargins(0, 0, 6, 0)
+        lay.setSpacing(1)
+        page.hide()
+        self.holder_lay.addWidget(page)
+        self._pages[key] = (page, lay, [])
+        return page, lay
+
+    def _turn_to(self, key) -> bool:
+        """Show the list kept under *key* and put the others away; False when there is none yet."""
+        if key not in self._pages:
+            return False
+        self.set_hot(None)
+        page, lay, rows = self._pages[key]
+        for other, _l, _r in self._pages.values():
+            if other is not page and not other.isHidden():
+                other.hide()
+        self.page, self.page_lay, self.rows = page, lay, rows
+        page.show()
+        return True
+
+    def _drop_pages(self) -> None:
+        """Forget every list but the search one (popup() reads the menu afresh)."""
+        for key in [k for k in self._pages if k != "search"]:
+            page = self._pages.pop(key)[0]
+            page.hide()
+            self.holder_lay.removeWidget(page)
+            page.setParent(None)
+            page.deleteLater()
+
     def _clear_page(self):
-        self.rows, self.hot = [], None
+        self.set_hot(None)
+        self.rows.clear()
 
         def drop(w):  # gone at once (deleteLater alone would leave it showing until the event loop runs)
             w.hide()
@@ -514,7 +553,12 @@ class MenuPanel(QtWidgets.QWidget):
         for b in getattr(self, "section_buttons", []):
             b.setChecked(b.index == i)
             b.update()
-        self._clear_page()
+        if self._turn_to(i):  # built since the panel opened: just show it
+            self._settle_page()
+            self.scroll.verticalScrollBar().setValue(0)
+            return
+        self._new_page(i)
+        self._turn_to(i)
         section = self.sections[i]
         quick = []
         if section.title.lower() == "file":
@@ -536,7 +580,24 @@ class MenuPanel(QtWidgets.QWidget):
             elif id(value) not in skip:
                 self._add_row(Row(self, value))
         self.page_lay.addStretch(1)
+        self._settle_page()
         self.scroll.verticalScrollBar().setValue(0)
+
+    def _settle_page(self) -> None:
+        """Lay the new list out now, at its full height. Left to Qt's queued layout pass, the next frame drew a long
+        list squeezed into the old short list's height, its rows on top of each other."""
+        for i in range(self.page_lay.count()):  # new rows would only show on Qt's next pass; till then the layout skips them
+            it = self.page_lay.itemAt(i)
+            subs = [it.widget()] if it.widget() is not None else [
+                it.layout().itemAt(k).widget() for k in range(it.layout().count())] if it.layout() is not None else []
+            for w in subs:
+                if w is not None and not w.testAttribute(Qt.WA_WState_ExplicitShowHide):  # never one hidden on purpose
+                    w.show()
+        self.page_lay.activate()
+        self.holder_lay.activate()
+        view = self.scroll.viewport()
+        self.holder.resize(view.width(), max(view.height(), self.holder_lay.totalSizeHint().height()))
+        self.holder_lay.activate()
 
     def _add_row(self, row: Row):
         self.page_lay.addWidget(row)
@@ -550,6 +611,7 @@ class MenuPanel(QtWidgets.QWidget):
         for b in getattr(self, "section_buttons", []):
             b.setChecked(False)
             b.update()
+        self._turn_to("search")
         self._clear_page()
         found = []
         for s in self.sections:
@@ -566,6 +628,7 @@ class MenuPanel(QtWidgets.QWidget):
             empty.setAlignment(Qt.AlignCenter)
             self.page_lay.addWidget(empty)
         self.page_lay.addStretch(1)
+        self._settle_page()
         self.scroll.verticalScrollBar().setValue(0)
         self._move_hot(1, from_top=True)
 

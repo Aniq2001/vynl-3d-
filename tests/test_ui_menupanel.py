@@ -116,3 +116,65 @@ def test_the_top_bar_opens_the_panel_and_has_no_step_bar_showing(qapp):
         panel.hide()
     finally:
         top.hide()
+
+
+def test_pointing_at_a_long_section_never_squashes_its_rows(qapp):
+    """Seen in a recording: going from a short section (Workflow) to a long one (View) drew the long list squeezed
+    into the short list's height for a moment, rows on top of each other. The rows must be laid out at once."""
+    owner = QtWidgets.QWidget()
+    mb = QtWidgets.QMenu(owner)
+    short = mb.addMenu("Workflow")
+    for i in range(3):
+        short.addAction(f"step {i}")
+    long_ = mb.addMenu("View")
+    for i in range(40):
+        long_.addAction(f"view command {i}")
+    panel = MenuPanel(mb, owner)
+    panel.popup(owner)
+    try:
+        for i in (1, 0, 1, 0, 1):  # back and forth, like a mouse running down the side list
+            panel.show_section(i)
+            ys = [r.geometry().y() for r in panel.rows]  # laid out before any event runs, so no frame is drawn squashed
+            assert all(r.isVisible() for r in panel.rows)
+            assert all(b - a >= menupanel.ROW_H for a, b in zip(ys, ys[1:])), (i, ys[:6])
+            QtWidgets.QApplication.processEvents()
+            ys = [r.geometry().y() for r in panel.rows]
+            assert all(b - a >= menupanel.ROW_H for a, b in zip(ys, ys[1:])), (i, ys[:6])
+            assert panel.page.height() >= panel.page_lay.sizeHint().height()
+        panel._search_changed("view command")  # a search that turns a short list long
+        QtWidgets.QApplication.processEvents()
+        ys = [r.geometry().y() for r in panel.rows]
+        assert len(ys) > 10 and all(b - a >= menupanel.ROW_H for a, b in zip(ys, ys[1:])), ys[:6]
+    finally:
+        panel.hide()
+
+
+def test_a_section_seen_once_is_not_built_again_while_the_panel_is_open(qapp):
+    """Pointing down the side list rebuilt every row each time (Python made and destroyed ~30 widgets per hover, and
+    the app's event filters saw thousands of events): the menu lagged. A section's list is built once per opening."""
+    owner = QtWidgets.QWidget()
+    mb, _ran, _g = _menu(owner)
+    panel = MenuPanel(mb, owner)
+    panel.popup(owner)
+    try:
+        file_rows = list(panel.rows)
+        panel.show_section(1)
+        view_rows = list(panel.rows)
+        assert view_rows and not set(map(id, view_rows)) & set(map(id, file_rows))
+        panel.show_section(0)
+        assert panel.rows == file_rows and all(r.isVisible() for r in file_rows)
+        assert not any(r.isVisible() for r in view_rows)  # the other list is put away, not drawn under this one
+        panel.show_section(1)
+        assert panel.rows == view_rows
+        panel.search.setText("google")  # a search is its own list, and clearing it brings the section back
+        assert [r.item.text for r in panel.rows] == ["Google Earth, KMZ…"]
+        assert not any(r.isVisible() for r in view_rows)
+        panel.search.clear()
+        assert panel.rows == view_rows and all(r.isVisible() for r in view_rows)
+    finally:
+        panel.hide()
+    panel.popup(owner)  # opened again: the menu is read afresh, so the lists are new
+    try:
+        assert panel.rows and panel.rows[0] not in view_rows + file_rows
+    finally:
+        panel.hide()

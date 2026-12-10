@@ -646,11 +646,23 @@ class SketchUpExtras:
 
     # ------------------------------------------------------------------ Flip Along
     def flip_selection(self, axis) -> bool:
-        """Flip Along the red ("x") or green ("y") direction: the selection is mirrored in place about its middle."""
+        """Flip Along the red ("x"), green ("y") or blue ("z", upside down) direction: the selection is mirrored in
+        place about its middle."""
         bids, mids = self._selection()
         if not bids and not mids:
             self.statusBar().showMessage("Select something to flip")
             return False
+        if axis == "z":  # models and shaped buildings turn upside down; a plain block looks the same (quick_ops.py)
+            from ..quick_ops import flip_z
+
+            n = flip_z(self.project, bids, mids)
+            if not n:
+                self.statusBar().showMessage("A plain block looks the same upside down: nothing to flip")
+                return False
+            self._after_model_change(select=list(bids))
+            self._set_selection(set(bids), set(mids))
+            self.statusBar().showMessage(f"Flipped along the {AXIS_WORDS[axis]} direction (Ctrl+Z to undo)")
+            return True
         lo, hi = self._selection_bounds(bids, mids)
         cx, cy = (lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0
         p1, p2 = ((cx, cy - 1.0), (cx, cy + 1.0)) if axis == "x" else ((cx - 1.0, cy), (cx + 1.0, cy))
@@ -863,6 +875,7 @@ class SketchUpExtras:
             flip = menu.addMenu("Flip Along")
             flip.addAction("Red Direction", lambda: self.flip_selection("x"))
             flip.addAction("Green Direction", lambda: self.flip_selection("y"))
+            flip.addAction("Blue Direction", lambda: self.flip_selection("z"))
             menu.addAction(self.zoom_selection_act)
             if hasattr(self, "_ext_context_items"):  # Select same material / tag, Show only (ui/extension_tools.py)
                 self._ext_context_items(menu)

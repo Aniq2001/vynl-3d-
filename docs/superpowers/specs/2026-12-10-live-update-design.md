@@ -171,6 +171,32 @@ matches (the app redraws any that don't, as it does today).
   (`POSTTERRA_UPDATE_URL` points the app there; tests only), see the chip, restart, new build running; a broken
   update goes back by itself.
 
+## Calls made after the builder check (designer's calls, the owner can overrule)
+
+* **Rust engine `_core.pyd`** (not in git: `.gitignore`'s `*.py[cod]` matches it). tools/build_rust.py writes
+  `_core.pyd.stamp` beside it: the git tree hash of `rust/` it was built from. The publisher takes the working
+  folder's `_core.pyd` only when that stamp equals the pushed commit's `rust/` tree hash; otherwise it builds one
+  from the archived commit's `rust/` (cargo, below-normal priority) before the check. An update never ships without
+  `_core.pyd`.
+* **"For all users" installs** (`C:\Program Files`) can't update: the next setup drops that choice
+  (`PrivilegesRequiredOverridesAllowed` removed, per user only). An all-users install found at start says once, in
+  Help › Check for updates: "Updates need the per-user install: install the newest setup again."
+* **Signed updates.** The manifest is signed with an Ed25519 key made once on this PC and kept outside the repo
+  (`%APPDATA%\PostTerra SketchMapper\update-signing.key`, never synced); the public key is built into the app.
+  Apps refuse a manifest whose signature doesn't check, so a stolen GitHub sign-in alone can't push code to
+  installs. No new library: Ed25519 verification is a short pure-Python routine (RFC 8032) in liveupdate.py, and
+  the publisher signs with the same code. The key must be kept: losing it means one more hand-delivered setup.
+* **Reference runtime**: the runtime of the last setup published with `--setup` (its runtime_id and a copy of its
+  `runtime\` kept in `<app data>\live-update\runtime\`), not whatever `dist\` holds.
+* Publishing runs from the `master` branch only, also after a sync that only pulled Aniq's commits.
+* The launcher swaps only on a real app start (not when started with Python's own `-m` / `-c` flags, as the app's
+  background jobs and the setup's warm-up do), and not while another copy of the app is open (a named mutex the
+  app holds).
+* The setup and the uninstaller clear `app.next`, `app.prev`, `app.bad` and `updates\`.
+* The check runs the packaged exe in one kept check folder (`<app data>\live-update\check\`: the exe and
+  `runtime\` copied once per reference runtime, only `app\` replaced each run), so `python313._pth`'s fixed
+  `..\app` path holds and nothing big is copied every 5 minutes.
+
 ## Left to the builder
 
 * Exact chip look and wording beyond the lines above (match the memory display's style and the theme).

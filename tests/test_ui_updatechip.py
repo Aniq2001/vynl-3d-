@@ -268,6 +268,24 @@ def test_read_only_install_says_so_once(env, win):
     assert said == [need, need] and env.server.hits == []
 
 
+def test_no_key_means_no_checks(env, win, monkeypatch):
+    """The placeholder (all-zero) key is not a key: the updater asks nothing until the real one is built in."""
+    monkeypatch.setattr(lu, "PUBLIC_KEY", bytes(32))
+    monkeypatch.setattr(uc, "FIRST_CHECK_MS", 20)
+    monkeypatch.setattr(uc, "CHECK_EVERY_MS", 60)
+    publish(env.server)
+    up = uc.install(win)
+    said = heard(up)
+    wait_ms(300)
+    up.check_now()
+    assert said == [] and env.server.hits == []
+    up.check_now(manual=True)
+    assert said == ["Updates aren't switched on in this copy yet."]
+    assert env.server.hits == [] and not (env.inst / "app.next").exists()
+    logged = (env.inst / "updates" / "update.log").read_text(encoding="utf-8")
+    assert logged.count("no update key") == 1, "logged once"
+
+
 def test_auto_off_means_no_timer_checks(env, win, monkeypatch):
     monkeypatch.setattr(uc, "FIRST_CHECK_MS", 20)
     monkeypatch.setattr(uc, "CHECK_EVERY_MS", 60)

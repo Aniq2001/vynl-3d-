@@ -85,7 +85,54 @@ def test_never_takes_an_older_or_same_build():
     assert lu.newer(m, None) is True
 
 
-def test_dev_copy_is_not_an_install():
+def test_dev_copy_is_not_an_install(monkeypatch):
+    assert lu.install_dir() is None
+    repo = Path(lu.__file__).resolve().parent.parent  # even run by an exe that sits in the dev folder
+    monkeypatch.setattr(lu.sys, "executable", str(repo / "PostTerra SketchMapper.exe"))
+    assert lu.install_dir() is None
+
+
+def installed_layout(tmp_path, monkeypatch, exe: str, package_under: str = "app"):
+    """<top>\\<exe> beside runtime\\ and app\\postterra_sketchmapper\\, this module seen from there."""
+    top = tmp_path / "PostTerra SketchMapper"
+    pkg = top / package_under / "postterra_sketchmapper"
+    pkg.mkdir(parents=True)
+    (top / "runtime").mkdir()
+    (pkg / "liveupdate.pyc").write_bytes(b"")
+    (top / exe).parent.mkdir(parents=True, exist_ok=True)
+    (top / exe).write_bytes(b"MZ")
+    monkeypatch.setattr(lu, "__file__", str(pkg / "liveupdate.pyc"))
+    monkeypatch.setattr(lu.sys, "executable", str(top / exe))
+    return top
+
+
+# the launcher runs Python inside its own process (Py_Main): sys.executable is the exe itself; background jobs may run
+# runtime\python.exe or pythonw.exe
+@pytest.mark.parametrize("exe", ["PostTerra SketchMapper.exe", "PostTerra SketchMapper (safe graphics).exe",
+                                 "runtime/python.exe", "runtime/pythonw.exe"])
+def test_installed_app_is_found(tmp_path, monkeypatch, exe):
+    top = installed_layout(tmp_path, monkeypatch, exe)
+    assert lu.install_dir() == top.resolve()
+
+
+@pytest.mark.skipif(not lu.sys.platform.startswith("win"), reason="Windows paths ignore case")
+def test_installed_app_is_found_whatever_the_case(tmp_path, monkeypatch):
+    top = installed_layout(tmp_path, monkeypatch, "PostTerra SketchMapper.exe")
+    monkeypatch.setattr(lu.sys, "executable", str(top / "PostTerra SketchMapper.exe").upper())
+    assert lu.install_dir() == top.resolve()
+
+
+def test_not_an_install_without_its_layout(tmp_path, monkeypatch):
+    top = installed_layout(tmp_path, monkeypatch, "PostTerra SketchMapper.exe")
+    (top / "runtime").rmdir()  # no runtime\ beside the exe
+    assert lu.install_dir() is None
+    (top / "runtime").mkdir()
+    monkeypatch.setattr(lu.sys, "executable", str(tmp_path / "elsewhere" / "PostTerra SketchMapper.exe"))
+    assert lu.install_dir() is None  # an exe in another folder
+
+
+def test_not_an_install_when_the_code_is_not_in_app(tmp_path, monkeypatch):
+    installed_layout(tmp_path, monkeypatch, "PostTerra SketchMapper.exe", package_under="src")
     assert lu.install_dir() is None
 
 

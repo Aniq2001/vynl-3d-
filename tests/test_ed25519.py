@@ -49,6 +49,37 @@ def test_verify_rejects_bad_lengths():
     assert ed25519.verify(b"", msg, b"") is False
 
 
+def _small_order_points() -> list:
+    """The 8 points of order dividing 8 (the identity, order 2, 4 and 8), compressed: [L]Q of random points Q."""
+    import os
+
+    found = set()
+    while len(found) < 8:
+        q = ed25519._decompress(os.urandom(32))
+        if q is not None:
+            found.add(ed25519._compress(ed25519._mul(ed25519._L, q)))
+    return sorted(found)
+
+
+def test_the_small_order_points_include_the_all_zero_key():
+    points = _small_order_points()
+    assert bytes(32) in points and (1).to_bytes(32, "little") in points  # order 4 and the identity
+    assert all(ed25519._equal(ed25519._mul(8, ed25519._decompress(p)), (0, 1, 1, 0)) for p in points)
+
+
+def test_verify_rejects_small_order_public_keys():
+    """With a small-order key A, [k]A is often the identity, so R = [s]B 'verifies' for any message: refused."""
+    import os
+
+    for pk in _small_order_points():
+        for _ in range(40):
+            msg = os.urandom(16)
+            s = int.from_bytes(os.urandom(32), "little") % ed25519._L
+            forged = ed25519._compress(ed25519._mul(s, ed25519._G)) + s.to_bytes(32, "little")
+            assert ed25519.verify(pk, msg, forged) is False, pk.hex()
+            assert ed25519.verify(pk, msg, os.urandom(32) + s.to_bytes(32, "little")) is False, pk.hex()
+
+
 def test_verify_rejects_s_not_below_L():
     seed, pk, msg, sig = map(bytes.fromhex, VECTORS[1])
     L = 2**252 + 27742317777372353535851937790883648493

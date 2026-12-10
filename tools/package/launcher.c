@@ -20,6 +20,8 @@
      3. If app\PENDING exists (the app deletes it once it has run for 10 s): below 2 it counts this start; at 2 the
         new version failed to start twice, so app\ becomes app.bad\, app.prev\ becomes app\ again, the bad build is
         added to updates\bad.txt and app.bad\ deleted. With no app.prev\ to go back to, app\ stays and PENDING goes.
+   With no app\ at all (a swap or a roll-back cut off half-way), the staged app, else app.prev\ (finishing the
+   roll-back), else app.bad\ is put back: before, between and after the steps, at every start until one works.
    None of this shows a message or stops a start: whatever is in app\ then is started.
    POSTTERRA_LAUNCHER_SWAP_ONLY=1 (tests) does steps 1-3 and exits without loading Python;
    POSTTERRA_LAUNCHER_MUTEX (tests) names another mutex to watch, so an app open on the PC doesn't change them. */
@@ -219,21 +221,19 @@ static void note_bad_build(void)
     CloseHandle(h);
 }
 
-/* step 2: app.next\ becomes app\, the old app is kept as app.prev\ */
+/* step 2: app.next\ becomes app\, the old app is kept as app.prev\ (with no app\ at all, put_app_back does it) */
 static void swap_in(DWORD wait_ms)
 {
-    if (is_folder(f.app)) {
-        ULONGLONG end = GetTickCount64() + wait_ms;
-        while (app_open() || !remove_tree(f.prev) || !MoveFileExW(f.app, f.prev, 0)) {
-            if (GetTickCount64() >= end)
-                return; /* still open, or its files still in use: the old app starts; the swap waits for next time */
-            Sleep(250);
-        }
-        if (!MoveFileExW(f.next, f.app, 0)) {
-            move_back(f.prev, f.app);
-            return;
-        }
-    } else if (!MoveFileExW(f.next, f.app, 0)) { /* no app\ at all: nothing to keep */
+    if (!is_folder(f.app))
+        return;
+    ULONGLONG end = GetTickCount64() + wait_ms;
+    while (app_open() || !remove_tree(f.prev) || !MoveFileExW(f.app, f.prev, 0)) {
+        if (GetTickCount64() >= end)
+            return; /* still open, or its files still in use: the old app starts; the swap waits for next time */
+        Sleep(250);
+    }
+    if (!MoveFileExW(f.next, f.app, 0)) {
+        move_back(f.prev, f.app);
         return;
     }
     write_small(f.pending, "0");
@@ -271,6 +271,28 @@ static void count_start(void)
         write_small(f.pending, count ? "2" : "1");
 }
 
+/* no app\ (a swap or a roll-back cut off half-way by a crash or a power cut, or a move that failed): put one back,
+   the first of these that works. Tried at every start, so a start that can't do it is followed by one that can. */
+static void put_app_back(void)
+{
+    if (is_folder(f.app))
+        return;
+    if (exists(f.ready) && MoveFileExW(f.next, f.app, 0)) { /* the staged update: finish the swap */
+        write_small(f.pending, "0");
+        return;
+    }
+    if (is_folder(f.prev) && MoveFileExW(f.prev, f.app, 0)) { /* the previous app */
+        if (is_folder(f.bad)) {                               /* a roll-back was cut off: finish it */
+            DeleteFileW(f.pending);
+            note_bad_build();
+            remove_tree(f.bad);
+        }
+        return;
+    }
+    if (is_folder(f.bad)) /* only the failing one is left: better than none (it stays, uncounted) */
+        MoveFileExW(f.bad, f.app, 0);
+}
+
 static void update_folders(const wchar_t *here)
 {
     static wchar_t top[LONG_PATH];
@@ -305,10 +327,13 @@ static void update_folders(const wchar_t *here)
         CloseHandle(lock); /* the other launcher is still at it: leave the folders to it */
         return;
     }
+    put_app_back();
     if (exists(f.ready))
         swap_in(wait_ms);
+    put_app_back();
     if (!app_open()) /* another copy open: its start was counted already */
         count_start();
+    put_app_back();
     if (lock) {
         ReleaseMutex(lock);
         CloseHandle(lock);

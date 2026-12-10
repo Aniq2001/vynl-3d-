@@ -1,7 +1,8 @@
-"""Save as: the project (.ptsm), or the design as GDB, SLPK, OBJ, KMZ, DAE or SKP, picked from "Save as type".
+"""Save as: the project (.ptsm), or the design as GDB, SLPK, OBJ, KMZ, DAE, SKP or 3DML, picked from "Save as type".
 
-GDB, SLPK and KMZ are map formats: they need the design's place on Earth, and ask for it first when it isn't set
-(MapTools.export_map). A geodatabase is a folder, so replacing one is asked here (the file window only asks about
+GDB, SLPK, KMZ and 3DML are map formats: they need the design's place on Earth, and ask for it first when it isn't set
+(MapTools.export_map). 3DML (Skyline TerraExplorer) is made by Skyline's own converter, so it needs TerraExplorer Pro
+on this computer (skyline3dml.py); without it the window says so. A geodatabase is a folder, so replacing one is asked here (the file window only asks about
 files). OBJ and DAE follow "Use real-world coordinates"; SKP is always centred near 0,0, because SketchUp loses
 precision far from its origin. SKP needs Trimble's SketchUp C SDK: without it the SketchUp set-up window says how to
 get it (MapTools.sketchup_ready_or_explain). Saving another format leaves the project as it is.
@@ -20,8 +21,9 @@ SAVE_TYPES = {  # extension: its line in "Save as type", in the list's order
     ".kmz": "Google Earth (*.kmz)",
     ".dae": "Collada (*.dae)",
     ".skp": "SketchUp (*.skp)",
+    ".3dml": "Skyline 3D mesh layer (*.3dml)",
 }
-MAP_EXTS = (".gdb", ".slpk", ".kmz")
+MAP_EXTS = (".gdb", ".slpk", ".kmz", ".3dml")
 MODEL_EXTS = (".obj", ".dae", ".skp")
 
 

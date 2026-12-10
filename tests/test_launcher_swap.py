@@ -153,6 +153,62 @@ def test_old_app_missing_takes_the_staged_one(install):
     assert not (install / "app.next").exists()
 
 
+# ---------------------------------------------------------------------------------------------- no app\ left
+# a swap or a roll-back cut off half-way (the PC lost power, a move failed): the next start puts an app back
+def test_cut_off_swap_is_finished(install):
+    shutil.move(install / "app", install / "app.prev")  # app -> app.prev done, app.next -> app never happened
+    stage(install)
+
+    start(install)
+
+    assert build_in(install / "app") == NEW and build_in(install / "app.prev") == OLD
+    assert pending(install) == "1" and not (install / "app.next").exists()
+
+
+def test_cut_off_rollback_is_finished(install):
+    shutil.move(install / "app", install / "app.prev")
+    make_app(install / "app.bad", NEW)  # app -> app.bad done, app.prev -> app never happened
+    (install / "app.bad" / "PENDING").write_text("2", encoding="utf-8")
+
+    start(install)
+
+    assert build_in(install / "app") == OLD and pending(install) is None
+    assert not (install / "app.prev").exists() and not (install / "app.bad").exists()
+    assert lu.bad_builds(install) == {NEW}
+
+
+def test_only_the_previous_app_left_comes_back(install):
+    shutil.move(install / "app", install / "app.prev")
+
+    start(install)
+
+    assert build_in(install / "app") == OLD and not (install / "app.prev").exists()
+    assert pending(install) is None
+
+
+def test_no_app_and_the_staged_one_stuck_takes_the_previous(install):
+    shutil.move(install / "app", install / "app.prev")
+    stage(install)
+    with held_open(install / "app.next" / "postterra_sketchmapper" / "__init__.pyc"):
+        start(install)
+
+    assert build_in(install / "app") == OLD and lu.staged_build(install) == NEW
+    assert pending(install) is None
+
+    start(install)  # let go: the next start swaps as usual
+    assert build_in(install / "app") == NEW and build_in(install / "app.prev") == OLD and pending(install) == "1"
+
+
+def test_only_the_bad_app_left_comes_back(install):
+    shutil.move(install / "app", install / "app.bad")
+    (install / "app.bad" / "PENDING").write_text("2", encoding="utf-8")
+
+    start(install)
+
+    assert build_in(install / "app") == OLD and not (install / "app.bad").exists()
+    assert pending(install) is None  # nothing to go back to: it stays, uncounted
+
+
 # ---------------------------------------------------------------------------------------------- counting, going back
 def test_good_start_count_rises_until_cleared(install):
     stage(install)

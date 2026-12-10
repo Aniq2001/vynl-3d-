@@ -206,3 +206,91 @@ def test_bad_ridges_are_refused(ridge):
 def test_ridge_points_snap_onto_a_wall():
     assert np.allclose(roofs.snap_ridge_point(W, (0.2, 3.0)), (0.0, 3.0))
     assert np.allclose(roofs.snap_ridge_point(W, (0.5, 3.0)), (0.5, 3.0))
+
+
+# =========================================================================== lifting an old roof off, joining one back
+from types import SimpleNamespace  # noqa: E402
+
+from postterra_sketchmapper import designs as ds  # noqa: E402
+
+
+def _clipped(poly, key, eave):  # a design roof's pieces kept inside *poly* (roof_facets reach 1 m past it)
+    return [(p.intersection(poly), abc) for p, abc in ds.roof_facets(poly, key, {"pitch": 30}, eave)]
+
+
+def test_split_a_design_gable():
+    old = ds.roof_solid(W, "roof_gable", {"pitch": 30}, 0.0, 6.0)
+    walls, roof, z = roofs.split_at(old)
+    assert z == pytest.approx(6.0)
+    _ok(walls)
+    _ok(roof)
+    assert walls.volume() == pytest.approx(360.0, abs=1e-6)
+    assert walls.volume() + roof.volume() == pytest.approx(old.volume(), abs=1e-6)
+
+
+def test_split_a_podium_with_a_gabled_tower_keeps_the_tower_walls():
+    tower = box(5, 5, 15, 15)
+    old = Solid.from_facets(box(0, 0, 20, 20), 0.0,
+                            [(box(0, 0, 20, 20).difference(tower), (0, 0, 5.0))] + _clipped(tower, "roof_gable", 15.0))
+    _ok(old)
+    walls, roof, z = roofs.split_at(old)
+    assert z == pytest.approx(15.0)
+    _ok(walls)
+    _ok(roof)
+    assert np.allclose(roof.vertices[:, :2].min(0), (5, 5)) and np.allclose(roof.vertices[:, :2].max(0), (15, 15))
+    assert walls.vertices[:, 2].max() == pytest.approx(15.0)
+
+
+def test_split_refuses_walls_above_the_lowest_roof():
+    old = Solid.from_facets(box(0, 0, 20, 10), 0.0, _clipped(box(0, 0, 10, 10), "roof_gable", 5.0)
+                            + _clipped(box(10, 0, 20, 10), "roof_gable", 8.0))
+    _ok(old)
+    with pytest.raises(FaceError, match="walls above its lowest roof"):
+        roofs.split_at(old)
+
+
+@pytest.mark.parametrize("make", [lambda: Solid.from_prism(W, 0.0, 6.0),
+                                  lambda: ds.roof_solid(W, "roof_parapet", {}, 0.0, 6.0)], ids=["block", "parapet"])
+def test_nothing_to_lift_off_a_flat_top(make):
+    old = make()
+    walls, roof, z = roofs.split_at(old)
+    assert roof is None and walls is old
+
+
+def test_split_keeps_cut_zones_on_their_side():
+    from postterra_sketchmapper.solid import CutZone
+    old = ds.roof_solid(W, "roof_gable", {"pitch": 30}, 0.0, 6.0)
+    door = CutZone(np.array([[4, 0, 0], [5, 0, 0], [5, 0, 2], [4, 0, 2]], float), np.array([0, -1.0, 0]), -0.3)
+    gable = CutZone(np.array([[0, 2.5, 6.3], [0, 3.5, 6.3], [0, 3, 7.0]], float), np.array([-1.0, 0, 0]), -0.2)
+    walls, roof, z = roofs.split_at(old.with_zones((door, gable)))
+    assert walls.zones == (door,) and roof.zones == (gable,)
+
+
+@pytest.mark.parametrize("overhang", [0.0, 0.4])
+def test_joined_is_one_closed_building(overhang):
+    walls = Solid.from_prism(W, 0.0, 6.0)
+    p = roofs.build(RoofSpec("gable", overhang=overhang), W, 6.0)
+    j = roofs.joined(walls, p.solid)
+    _ok(j)
+    assert j.volume() == pytest.approx(walls.volume() + p.solid.volume(), abs=1e-6)
+    if overhang == 0.0:  # the gable end and the wall under it are one face again
+        assert sum(1 for f in range(len(j.faces)) if j.normal(f)[0] < -0.99) == 1
+
+
+def test_joined_flat_slab_with_eaves_keeps_its_soffit():
+    walls = Solid.from_prism(W, 0.0, 6.0)
+    p = roofs.build(RoofSpec("flat"), W, 6.0)  # 0.3 m eaves all round
+    j = roofs.joined(walls, p.solid)
+    _ok(j)
+    soffit = [f for f in range(len(j.faces)) if j.normal(f)[2] < -0.999 and j.loop_points(f)[:, 2].min() > 5.99]
+    assert sum(j.area(f) for f in soffit) == pytest.approx(10.6 * 6.6 - 60.0, abs=1e-6)
+
+
+def test_whole_is_walls_and_roof_together():
+    p = roofs.build(RoofSpec("hip"), W, 6.0)
+    block = SimpleNamespace(solid=None, polygon=W, base_z=0.0, roof_z=6.0, roof=p)
+    s = roofs.whole(block)
+    _ok(s)
+    assert s.volume() == pytest.approx(360.0 + p.solid.volume(), abs=1e-6)
+    assert roofs.whole(SimpleNamespace(solid=None, polygon=W, base_z=0.0, roof_z=6.0, roof=None)).volume() == \
+        pytest.approx(360.0)

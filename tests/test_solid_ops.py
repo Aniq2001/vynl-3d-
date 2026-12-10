@@ -114,7 +114,7 @@ def test_result_keeps_the_first_ones_name_tag_paint():
     prj = Project()
     a = prj.add_building(box(0, 0, 2, 2), 2.0, base_z=0.0)
     b = prj.add_building(box(1, 0, 3, 2), 2.0, base_z=0.0)
-    prj.set_building_name(a.id, "Hall")
+    prj.rename_building(a.id, "Hall")
     prj.add_layer("Shops")
     prj.move_to_layer([a.id], [], "Shops")
     prj.set_surface_texture("walls", np.full((4, 4, 3), 150, np.uint8), 1.0, name="Brick", building_ids=[a.id])
@@ -170,3 +170,91 @@ def test_attached_models_go_to_the_result():
     prj.attach_model(m.id, b.id)
     so.solid_op(prj, "union", ("b", a.id), ("b", b.id))
     assert prj.model(m.id) is not None and prj.attached == {m.id: a.id}
+
+
+# ---------------------------------------------------------------------------------------------- Check solid, Fix solid
+def _unit_cube():
+    from postterra_sketchmapper import csg
+
+    V, F, _uv, _t = csg.box_mesh((0, 0, 0), (1, 1, 1))
+    return V, F
+
+
+def test_cube_is_closed():
+    V, F = _unit_cube()
+    r = so.check_mesh(V, F)
+    assert r["closed"] and len(r["open_edges"]) == 0 and len(r["many_edges"]) == 0
+    assert r["flipped"] == 0 and r["tiny"] == 0
+
+
+def test_cube_with_a_missing_face_has_four_open_edges():
+    V, F = _unit_cube()
+    r = so.check_mesh(V, F[2:])
+    assert not r["closed"] and np.asarray(r["open_edges"]).shape == (4, 2)
+
+
+def test_fix_fills_the_hole_and_closes_it():
+    from postterra_sketchmapper import csg
+
+    V, F = _unit_cube()
+    V2, F2, info = so.fix_mesh(V, F[2:])
+    assert info["filled"] == 1 and info["left"]["closed"]
+    assert csg.mesh_volume(V2, F2) == pytest.approx(1.0)
+
+
+def test_fix_turns_a_flipped_face():
+    from postterra_sketchmapper import csg
+
+    V, F = _unit_cube()
+    F = F.copy()
+    F[5] = F[5][::-1]
+    assert so.check_mesh(V, F)["flipped"] == 1
+    V2, F2, info = so.fix_mesh(V, F)
+    assert info["turned"] == 1 and info["left"]["closed"] and csg.mesh_volume(V2, F2) == pytest.approx(1.0)
+
+
+def test_fix_turns_an_inside_out_mesh_outward():
+    from postterra_sketchmapper import csg
+
+    V, F = _unit_cube()
+    V2, F2, info = so.fix_mesh(V, F[:, ::-1])
+    assert csg.mesh_volume(V2, F2) == pytest.approx(1.0) and info["left"]["closed"]
+
+
+def test_fix_drops_tiny_and_duplicates():
+    V, F = _unit_cube()
+    V = np.vstack([V, [[5, 5, 5], [5 + 1e-7, 5, 5], [5, 5 + 1e-7, 5]]])
+    F = np.vstack([F, F[:1], [[8, 9, 10]]])
+    r = so.check_mesh(V, F)
+    assert r["tiny"] >= 1 and not r["closed"]
+    V2, F2, info = so.fix_mesh(V, F)
+    assert info["dropped"] == 2 and len(F2) == 12 and info["left"]["closed"]
+
+
+def test_two_cubes_sharing_an_edge_report_many_edges():
+    from postterra_sketchmapper import csg
+
+    V1, F1, _uv, _t = csg.box_mesh((0, 0, 0), (1, 1, 1))
+    V2, F2, _uv, _t = csg.box_mesh((1, 1, 0), (2, 2, 1))
+    r = so.check_mesh(np.vstack([V1, V2]), np.vstack([F1, F2 + 8]))
+    assert len(r["many_edges"]) == 1 and not r["closed"]
+
+
+def test_fix_model_is_one_undo_step():
+    prj = Project()
+    p = _cube_part((0, 0, 0), 1.0)
+    m = prj._add_geo_model("Open box", [MeshPart(vertices=p.vertices, faces=p.faces[2:], color=p.color, name="c")],
+                           "test")
+    assert not so.check_item(prj, "m", m.id)["closed"]
+    undo = len(prj._undo)
+    info = so.fix_model(prj, m.id)
+    assert info["left"]["closed"] and len(prj._undo) == undo + 1
+    assert so.check_item(prj, "m", m.id)["closed"]
+    assert prj.model(m.id).parts[0].color == (200, 30, 30)
+
+
+def test_buildings_are_always_closed():
+    prj = Project()
+    b = prj.add_building(box(0, 0, 2, 2), 2.0, base_z=0.0)
+    r = so.check_item(prj, "b", b.id)
+    assert r["closed"] and "closed solid" in r["message"]

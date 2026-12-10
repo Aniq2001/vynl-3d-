@@ -568,6 +568,190 @@ def _ridge_line(spec: RoofSpec, F: Polygon, eave: float):
     return at([(-r, s), (r, s)], eave + rise, [up / (Wh - s), up / (Wh + s), up / (Lh - r)])
 
 
+# =========================================================================== lifting an old roof off, joining one back
+LIFT_REFUSED = ("This building has walls above its lowest roof, so the roof tools can't lift that roof off. Use "
+                "Push/Pull and Line on it, or pick a roof type to put a new roof on its top.")
+
+
+def split_at(solid: Solid) -> tuple:
+    """(walls, roof or None, z): an old building whose roof is part of its walls, split where its lowest sloping
+    roof starts. A building with no sloping roof stays whole (walls = *solid*, roof None, z its top). Raises
+    FaceError(LIFT_REFUSED) when walls stand above the lowest roof (a lower wing next to a taller block)."""
+    from .solid import _pairs
+
+    normals = solid.normals()
+    roof = solid.roof_faces()
+    V = solid.vertices
+    sloping = [f for f in range(len(solid.faces)) if roof[f] and normals[f][2] < 0.999]
+    if not sloping:
+        return solid, None, float(V[:, 2].max())
+    feet = {f: float(V[solid.faces[f][0], 2].min()) for f in sloping}
+    z = min(feet.values())
+    edge_faces = solid._edge_faces()
+    for f in sloping:  # a higher roof standing on a wall: walls above the lowest roof
+        if feet[f] <= z + 1e-3:
+            continue
+        for a, b in _pairs(solid.faces[f][0]):
+            if abs(V[a, 2] - feet[f]) > 1e-4 or abs(V[b, 2] - feet[f]) > 1e-4:
+                continue
+            for g in edge_faces.get((min(a, b), max(a, b)), []):
+                if g != f and abs(normals[g][2]) < 0.1 and V[solid.faces[g][0], 2].min() < feet[f] - 1e-3:
+                    raise FaceError(LIFT_REFUSED)
+    try:
+        cut = solid.cut_walls(z)
+    except FaceError:  # no wall crosses the eaves (a hip on a box): nothing to cut
+        cut = solid
+    below, above = [], []
+    for f, face in enumerate(cut.faces):
+        zs = cut.vertices[face[0], 2]
+        if zs.max() <= z + 1e-6:
+            below.append(f)
+        elif zs.min() >= z - 1e-6:
+            above.append(f)
+        else:
+            raise FaceError(LIFT_REFUSED)
+    zones = solid.zones
+    wall_zones = None if zones is None else tuple(c for c in zones if c.outline[:, 2].min() < z - 1e-6)
+    roof_zones = None if zones is None else tuple(c for c in zones if c.outline[:, 2].max() > z + 1e-6)
+    walls = _capped(cut, below, True)
+    lid = _capped(cut, above, False)
+    if not (walls.is_closed() and lid.is_closed()) or walls.volume() <= 0 or lid.volume() <= 0:
+        raise FaceError(LIFT_REFUSED)
+    if wall_zones is not None:
+        walls, lid = walls.with_zones(wall_zones), lid.with_zones(roof_zones)
+    return walls, lid, z
+
+
+def _capped(solid: Solid, part, up: bool) -> Solid:
+    """The faces *part* of *solid* closed by a level face over their open edges (looking up for the walls, down for
+    the roof)."""
+    from .solid import _pairs
+
+    V = solid.vertices
+
+    def key(i):
+        return tuple(np.round(V[i], 6))
+
+    directed = {}
+    for f in part:
+        for loop in solid.faces[f]:
+            for a, b in _pairs(loop):
+                directed[(key(a), key(b))] = (a, b)
+    nxt = {}
+    for (ka, kb), (a, b) in directed.items():
+        if (kb, ka) not in directed:
+            nxt.setdefault(kb, []).append(ka)  # the cap runs the open edge the other way
+    loops = []
+    while nxt:
+        start = next(iter(nxt))
+        loop, here = [start], start
+        while True:
+            options = nxt.get(here)
+            if not options:
+                break
+            there = options.pop()
+            if not options:
+                del nxt[here]
+            if there == start:
+                break
+            loop.append(there)
+            here = there
+        if len(loop) >= 3:
+            loops.append(np.array(loop, float))
+    outers, holes = [], []
+    for loop in loops:
+        x, y = loop[:, 0], loop[:, 1]
+        area = 0.5 * float(np.dot(x, np.roll(y, -1)) - np.dot(np.roll(x, -1), y))
+        (outers if (area > 0) == up else holes).append(loop)
+    caps = [[o] for o in outers]
+    for h in holes:
+        p = Point(*h[0, :2])
+        owner = next((c for c in caps if Polygon(c[0][:, :2]).buffer(1e-7).contains(p)), None)
+        if owner is not None:
+            owner.append(h)
+    verts = [V]
+    faces = [solid.faces[f] for f in part]
+    n = len(V)
+    for cap in caps:
+        face = []
+        for loop in cap:
+            verts.append(loop)
+            face.append(list(range(n, n + len(loop))))
+            n += len(loop)
+        faces.append(face)
+    return Solid._cleaned(np.vstack(verts), faces, drop_degenerate=True)
+
+
+def joined(walls: Solid, roof: Solid) -> Solid:
+    """Walls and a roof piece as one closed building: the walls' top and the roof's seat over it go, the rest is
+    welded. Falls back to both shells in one Solid when they don't meet cleanly."""
+    zones = None if walls.zones is None and roof.zones is None else (walls.zones or ()) + (roof.zones or ())
+    wn, rn = walls.normals(), roof.normals()
+    seats = [f for f in range(len(roof.faces)) if rn[f][2] < -0.999]
+    two_shells = Solid(np.vstack([walls.vertices, roof.vertices]),
+                       walls.faces + [[[i + len(walls.vertices) for i in loop] for loop in face] for face in roof.faces],
+                       zones)
+    if not seats:
+        return two_shells
+    z = min(float(roof.vertices[roof.faces[f][0], 2].mean()) for f in seats)
+
+    def level(s, normals, sign):
+        out = []
+        for f in range(len(s.faces)):
+            if sign * normals[f][2] > 0.999 and np.all(np.abs(s.vertices[s.faces[f][0], 2] - z) < 1e-4):
+                out.append(f)
+        return out
+
+    def area(s, faces):
+        return shapely.union_all([Polygon(s.vertices[s.faces[f][0], :2],
+                                          [s.vertices[h, :2] for h in s.faces[f][1:]]).buffer(0) for f in faces])
+
+    top, seat = level(walls, wn, 1), level(roof, rn, -1)
+    if not top or not seat:
+        return two_shells
+    A, B = area(walls, top), area(roof, seat)
+    verts = [walls.vertices, roof.vertices]
+    n0 = len(walls.vertices)
+    n = n0 + len(roof.vertices)
+    faces = [walls.faces[f] for f in range(len(walls.faces)) if f not in set(top)]
+    faces += [[[i + n0 for i in loop] for loop in roof.faces[f]] for f in range(len(roof.faces)) if f not in set(seat)]
+    for geom, up in ((A.difference(B), True), (B.difference(A), False)):
+        for part in _polygons(geom, 1e-8):
+            part = orient(part, 1.0)
+            face = []
+            for ring in [part.exterior, *part.interiors]:
+                xy = np.asarray(ring.coords)[:-1, :2]
+                if not up:
+                    xy = xy[::-1]
+                verts.append(np.column_stack([xy, np.full(len(xy), z)]))
+                face.append(list(range(n, n + len(xy))))
+                n += len(xy)
+            faces.append(face)
+    out = Solid._cleaned(np.vstack(verts), faces, drop_degenerate=True).merged_coplanar()
+    if not out.is_closed() or abs(out.volume() - walls.volume() - roof.volume()) > 1e-6 * max(1.0, out.volume()):
+        return two_shells
+    return out if zones is None else out.with_zones(zones)
+
+
+def whole(b) -> Solid:
+    """Building *b*'s walls and roof piece as one solid (to find faces on, draw outlines of, share or export); without
+    a roof piece, its walls."""
+    walls = b.solid if b.solid is not None else None
+    roof = getattr(b, "roof", None)
+    if roof is None:
+        return walls if walls is not None else Solid.from_prism(b.polygon, b.base_z, b.roof_z)
+    holder = walls if walls is not None else roof.solid
+    key = "whole" if walls is not None else f"whole_block:{hash((b.polygon.wkb, float(b.base_z), float(b.roof_z)))}"
+    if holder._memo is None:
+        holder._memo = {}
+    hit = holder._memo.get(key)
+    if hit is not None and hit[0] is roof.solid:
+        return hit[1]
+    out = joined(walls if walls is not None else Solid.from_prism(b.polygon, b.base_z, b.roof_z), roof.solid)
+    holder._memo[key] = (roof.solid, out)
+    return out
+
+
 # =========================================================================== face kinds
 def face_kinds(solid: Solid, outline: Polygon, thickness: float) -> np.ndarray:
     """ROOF for each face of a roof piece, except vertical faces that stand on the walls' top outline (a gable

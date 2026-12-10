@@ -29,7 +29,8 @@ SECTION_COLOUR = "#f08c00"
 AXIS_COLOURS = {"x": "#d62828", "y": "#2a9d3c"}
 AXIS_NAMES = {"x": "On Red Axis", "y": "On Green Axis"}
 DRAG_UNITS = {"roof": "height (m)", "wall": "distance (m)", "move": "distance (m)", "rotate": "angle (°)",
-              "scale": "factor", "face": "distance (m)", "edge": "height (m)", "curve": "bulge (m)"}
+              "scale": "factor", "face": "distance (m)", "edge": "height (m)", "curve": "bulge (m)",
+              "shape": "distance (m)", "shapeturn": "angle (°)"}  # a shape on a face (ui/freerect.py)
 
 
 class SketchTools:
@@ -662,7 +663,7 @@ class SketchTools:
         if spec is not None and d.get("copy") and d["kind"] in ("move", "rotate"):
             return self._typed_array(d, spec)  # 5x / /5 after a Ctrl copy
         try:
-            value = cad.parse_angle(text) if d["kind"] == "rotate" else cad.parse_length(text)
+            value = cad.parse_angle(text) if d["kind"] in ("rotate", "shapeturn") else cad.parse_length(text)
         except CadInputError:
             return False
         prj = self.project
@@ -680,6 +681,8 @@ class SketchTools:
                 msg = f"Wall {'pushed out' if value >= 0 else 'pulled in'} exactly {abs(value):.2f} m"
             elif d["kind"] in ("face", "edge"):
                 msg = self._face_drag_typed(d, value)
+            elif d["kind"] in ("shape", "shapeturn"):  # a shape drawn on a face (ui/freerect.py)
+                msg = self._shape_drag_typed(d, value)
             elif d["kind"] == "curve":
                 prj.curve_wall(d["ids"][0], d["ring"], d["edge"], value, per_turn=self.circle_sides.value(),
                                checkpoint=False, base=d["base"])

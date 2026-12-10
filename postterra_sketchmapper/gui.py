@@ -65,6 +65,7 @@ from .ui.sketchup_extras import SketchUpExtras, parse_array
 from .ui.sketchup_tools import CLICK_TOOLS as SU_CLICK_TOOLS, SketchUpTools
 from .ui.extension_tools import EXT_CLICK_TOOLS, ExtensionTools
 from .ui.facetools import FaceTools
+from .ui.freerect import SHAPE_KINDS, FreeRectangles
 from .ui.selectmove import SelectMove
 from .ui.sizeboxes import SizeBox, SizeBoxes
 from .ui.cuttools import CutTools
@@ -149,7 +150,7 @@ TOOLS = [
     ("select", "Select", "Space", "Click a building or sticker to select it (Ctrl+click adds) · drag a box: left to "
                                   "right takes what is wholly inside, right to left whatever it touches"),
     ("rect", "Rectangle", "R", "Click two corners on the ground to draw a new building, or on a face to draw on it · "
-                               "Esc cancels"),
+                               "Tab: turned, at any angle · Esc cancels"),
     ("poly", "Polygon", "Shift+L", "Click the corners of a new building · click the first corner or press Enter to finish"),
     ("circle", "Circle", "C", "Click the centre, then click or type the radius: a round building of the New height"),
     ("curve", "Curve", "A", "Press on a wall and drag out or in to bend it into a curve · then type the exact bulge · "
@@ -168,8 +169,10 @@ TOOLS = [
                                    "near a flat roof's side, drag sideways to pull that side out or in · then type "
                                    "an exact value"),
     ("movebld", "Move", "M", "Drag a building or model to move it, or an edge or point of a shaped building to raise "
-                             "it (roofs by hand) · then type the exact distance"),
-    ("rotatebld", "Rotate", "Q", "Drag around a building or model to turn it (15° steps while snapping is on)"),
+                             "it (roofs by hand), or a shape drawn on a face to move just it there · then type the "
+                             "exact distance"),
+    ("rotatebld", "Rotate", "Q", "Drag around a building or model to turn it (15° steps while snapping is on) · "
+                                 "on a shape drawn on a face: turn just it there"),
     ("scalebld", "Scale", "S", "Drag away from or towards the middle to resize · then type a factor like 2"),
     ("eraser", "Eraser", "E", "Click a building, model, sticker or text label to delete it"),
     ("tape", "Measure", "T", "Click two points to measure the distance between them"),
@@ -433,7 +436,7 @@ class TextStickerDialog(QtWidgets.QDialog):
 # =========================================================================== main window
 class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, ExtensionTools, SketchUpTools, TrayPanels, SketchTools, CadTools, MapTools, MapLayer,
                  MapPaintTools, FaceTools, CutTools, FacadeTools, OrnamentTools, KhubaibTools, DesignTools, CommunityTools,
-                 WarehouseTools, SelectMove, RoofSelect, RoofTools, SizeBoxes,
+                 WarehouseTools, SelectMove, RoofSelect, RoofTools, SizeBoxes, FreeRectangles,
                  QtWidgets.QMainWindow):
     def paintEvent(self, e):
         """The soft colour backdrop that the glass panels let through."""
@@ -573,6 +576,7 @@ class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, 
         self._init_cad()
         self._init_sketch()
         self._init_faces()
+        self._init_free_rect()  # Move / Rotate a shape drawn on a face, Tab: a turned Rectangle (ui/freerect.py)
         self._init_select_move()  # Select: drag what is selected to move it, arrow keys nudge it (ui/selectmove.py)
         self._init_components()
         self._init_navigation()  # the wheel, middle button and SketchUp's camera keys
@@ -4710,7 +4714,7 @@ class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, 
         xy = np.asarray(xy, float)[:2]
         if not self._draw_pts:
             self._draw_pts = [xy]
-            self._hint("Click or type the opposite corner (e.g. @12,8) · Esc cancels")
+            self._hint("Click or type the opposite corner (e.g. @12,8) · Tab: turned, at any angle · Esc cancels")
             return True
         poly = rectangle(self._draw_pts[0], xy)
         self._cancel_drawing()
@@ -4947,9 +4951,11 @@ class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, 
         hit = self._model_hit(x, y)
         if hit is None:
             return False
-        if (self.click_mode == "movebld" and hit.get("bid") is not None and hit.get("mid") is None
+        if (self.click_mode in ("movebld", "rotatebld") and hit.get("bid") is not None and hit.get("mid") is None
                 and self._loose(hit["bid"])):
-            drag = self._begin_edge_drag(x, y, hit)  # near an edge of a shaped building: move that edge
+            drag = self._begin_edge_drag(x, y, hit) if self.click_mode == "movebld" else None  # near an edge of a
+            # shaped building: move that edge; inside a shape drawn on a face: move or turn it there (ui/freerect.py)
+            drag = drag if drag is not None else self._begin_shape_drag(x, y, hit)
             if drag is not None:
                 self._select_building(hit["bid"])
                 self.project.checkpoint()
@@ -5046,6 +5052,9 @@ class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, 
                 if d["kind"] == "face":  # it drew that one building itself; the change is made at the release
                     self.statusBar().showMessage(msg)
                     return
+            elif d["kind"] in SHAPE_KINDS:  # a shape drawn on a face, moved or turned there (ui/freerect.py): it
+                self.statusBar().showMessage(self._shape_drag_update(d, o, ray, snap))  # drew that building itself
+                return
             elif d["kind"] == "move" and self._move_lock(d):  # SketchUp's arrow keys: along one axis only
                 msg = self._locked_move(d, o, ray, snap)
             else:
@@ -5148,6 +5157,8 @@ class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, 
             return
         if d["kind"] == "face":
             self._face_drag_commit(d)  # the drag only drew the building: one real Push/Pull now (facetools)
+        if d["kind"] in SHAPE_KINDS:
+            self._shape_drag_commit(d)  # the drag only drew the building: the shape moved or turned now (freerect)
         repeated = self._pushpull_end(d) if d["kind"] in ("roof", "wall", "face") else None  # double click: again
         self._after_model_change()
         self._remember_drag(d)

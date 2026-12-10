@@ -1,0 +1,197 @@
+"""Rectangles that move and turn freely (a mixin for the main window).
+
+* **A shape drawn on a face moves and turns on it.** Move (M) pressed inside a rectangle (or any closed shape) drawn
+  flat on a wall or roof drags just that shape over its face, with Snap and Ortho as in Move; Rotate (Q) pressed on
+  it turns it about its middle (15° steps while snapping is on). The face heals where it was. Then type a distance
+  or an angle to make it exact. One undo step. Edges and points near the mouse still raise roofs by hand (Move), and
+  a press anywhere else moves or turns the whole building as before. Once Push/Pull has made it part of the
+  building's shape it moves with the building (drawnshape.py).
+* **Rectangle at any angle.** Tab while drawing with Rectangle (R) turns it into a turned rectangle: the next click
+  sets the end of the first side at any angle (or type its length), the one after the width (Rotated Rectangle in
+  ☰ Tools, ui/sketchup_tools.py); the corner already clicked stays. Tab again: square to the axes.
+"""
+from __future__ import annotations
+
+import math
+
+import numpy as np
+from PySide6 import QtCore
+from PySide6.QtCore import Qt
+
+from .. import drawnshape
+from ..solid import FaceError, face_axes
+
+SHAPE_KINDS = ("shape", "shapeturn")  # the drags of a shape on its face: moved, turned
+TURN_STEP = 15.0  # degrees: Rotate's steps while snapping is on
+RECT_TAB_HINT = "Tab: turned, at any angle"
+
+
+class _RectKeys(QtCore.QObject):
+    """Tab in the 3D view while Rectangle or Rotated Rectangle is the tool: the other one, keeping the first corner."""
+
+    def __init__(self, win):
+        super().__init__(win)
+        self.win = win
+
+    def eventFilter(self, obj, e):
+        if (e.type() == QtCore.QEvent.KeyPress and e.key() == Qt.Key_Tab
+                and self.win.click_mode in ("rect", "rrect")
+                and not e.modifiers() & (Qt.ControlModifier | Qt.AltModifier)):
+            self.win.toggle_turned_rectangle()
+            return True
+        return False
+
+
+class FreeRectangles:
+    """Mixed into MainWindow (see the module docstring)."""
+
+    def _init_free_rect(self):
+        self._rect_keys = None
+        it = getattr(getattr(self, "plotter", None), "interactor", None)
+        if it is not None:
+            self._rect_keys = _RectKeys(self)
+            it.installEventFilter(self._rect_keys)
+
+    # ------------------------------------------------------------------ Rectangle (R) <-> turned (Tab)
+    def toggle_turned_rectangle(self) -> bool:
+        """Tab with Rectangle: a turned rectangle (the corner clicked so far stays); Tab again: square to the axes."""
+        mode = self.click_mode
+        if mode == "rect":
+            if getattr(self, "_face_draw", None) is not None:
+                self._hint("A rectangle on a face is drawn square to it: draw it, then turn it with Rotate (Q) · Esc "
+                           "cancels")
+                return False
+            first = np.asarray(self._draw_pts[0], float)[:2] if self._draw_pts else None
+            self.set_mode("rrect")
+            btn = getattr(self, "mode_buttons", {}).get("rect")
+            if btn is not None:
+                btn.setChecked(True)  # still the Rectangle on the tool rail
+            if first is not None:
+                self._su_state = {"mode": "rrect", "pts": [np.array([*first, self.project.ground_z()])]}
+                self._hint("Turned rectangle: click the end of the first side at any angle, or type its length · "
+                           "Tab: square again · Esc cancels")
+            else:
+                self._hint("Turned rectangle: click a corner, then the end of the first side at any angle, then the "
+                           "width · Tab: square again · Esc cancels")
+            self.statusBar().showMessage("Rectangle: turned, at any angle (Tab: square to the axes again)")
+            return True
+        if mode == "rrect":
+            st = getattr(self, "_su_state", None)
+            first = np.asarray(st["pts"][0], float)[:2] if st and st.get("pts") else None
+            self.set_mode("rect")
+            if first is not None:
+                self._draw_pts = [first]
+                self._hint(f"Click or type the opposite corner (e.g. @12,8) · {RECT_TAB_HINT} · Esc cancels")
+            self.statusBar().showMessage(f"Rectangle: square to the axes ({RECT_TAB_HINT})")
+            return True
+        return False
+
+    # ------------------------------------------------------------------ Move / Rotate a shape drawn on a face
+    def _begin_shape_drag(self, x, y, hit):
+        """gui._begin_drag (Move, Rotate): pressed inside a shape drawn flat on a face, a drag of just that shape on
+        its face; None for anything else (the building moves or turns as before)."""
+        if self.click_mode not in ("movebld", "rotatebld") or self._in_plan(x, y):
+            return None
+        if hasattr(self, "_copy_wanted") and self._copy_wanted():  # Ctrl: a copy of the building, as before
+            return None
+        bid = hit.get("bid")
+        b = None if bid is None or hit.get("mid") is not None else self.project.building(bid)
+        if b is None or (b.solid is None and getattr(b, "roof", None) is None):
+            return None
+        if hasattr(self, "_loose") and not self._loose(bid):
+            return None
+        s = self.project.view_solid(bid)  # its walls and its roof piece (roofs.py)
+        f = s.face_at(hit["pos"], hit["normal"], tol=0.1)
+        if f is None:
+            return None
+        ray = self._display_ray(x, y)
+        if ray is not None and hasattr(self, "_face_toward"):
+            f = self._face_toward(s, f, hit["pos"], ray[1])
+        if not drawnshape.is_drawn_shape(s, f):
+            return None
+        n = s.normal(f)
+        u, v = face_axes(n)
+        centre = s.centroid(f)  # a point inside it: finds it again in the solid as it was
+        pos = np.asarray(hit["pos"], float)
+        pos = pos - n * float(np.dot(pos - centre, n))  # exactly on its plane
+        q = pos - centre
+        turn = self.click_mode == "rotatebld"
+        self._hint("Turn the shape on its face · then type an angle to make it exact" if turn else
+                   "Drag the shape over its face · then type a distance to make it exact")
+        return {"kind": "shapeturn" if turn else "shape", "ids": [int(bid)], "pos": pos, "point": centre,
+                "centre": centre, "normal": n, "u": u, "v": v, "a0": math.atan2(float(q @ v), float(q @ u)),
+                "delta": np.zeros(3), "angle": 0.0}
+
+    def _shape_moved(self, s0, d, delta, angle):
+        f = s0.face_at(d["point"], d["normal"], tol=0.05)
+        if f is None:
+            raise FaceError("The shape isn't on its face any more")
+        s = drawnshape.move_drawn(s0, f, delta, angle, d["centre"])
+        if s.zones is None and s0.zones:  # the Cut tool's shapes keep their look (wallcut.py)
+            s = s.with_zones(s0.zones)
+        return s
+
+    @staticmethod
+    def _shape_msg(d, exactly="") -> str:
+        if d["kind"] == "shapeturn":
+            return f"Shape turned {exactly}{d['angle']:.1f}° on its face"
+        return f"Shape moved {exactly}{float(np.linalg.norm(d['delta'])):.2f} m on its face"
+
+    def _shape_drag_update(self, d, o, ray, snap) -> str:
+        """gui._drag_update: the shape where the mouse takes it, drawn (only that building); made at the release."""
+        from ..outlines import solid_mesh
+
+        n, u, v = d["normal"], d["u"], d["v"]
+        denom = float(np.dot(ray, n))
+        if abs(denom) < 1e-9:
+            return "Look at the face more from the front to move the shape on it"
+        p = o + float(np.dot(d["pos"] - o, n)) / denom * np.asarray(ray, float)
+        delta, angle = np.zeros(3), 0.0
+        if d["kind"] == "shape":
+            w = p - d["pos"]
+            du, dv = snap(float(w @ u)), snap(float(w @ v))
+            if getattr(self, "ortho_on", False):  # only along one of the face's axes
+                du, dv = (du, 0.0) if abs(du) >= abs(dv) else (0.0, dv)
+            delta = du * u + dv * v
+        else:
+            q = p - d["centre"]
+            angle = math.degrees(math.atan2(float(q @ v), float(q @ u)) - d["a0"])
+            angle = (angle + 180.0) % 360.0 - 180.0
+            if self._snap_step():
+                angle = round(angle / TURN_STEP) * TURN_STEP
+        bid = d["ids"][0]
+        try:
+            s = self._shape_moved(self.project.view_solid(bid, base=d["base"]), d, delta, angle)
+        except ValueError as e:  # off the face: it stays where it last fitted
+            return f"{e} · {self._shape_msg(d)}"
+        d["delta"], d["angle"] = delta, angle
+        self._live_show(bid, *solid_mesh(s), solid=s)
+        return self._shape_msg(d) + (" · type an angle to make it exact" if d["kind"] == "shapeturn"
+                                     else " · type a distance to make it exact")
+
+    def _shape_drag_commit(self, d):
+        """gui._end_drag: the one real change (the mouse moves only drew that building)."""
+        self._live_clear()
+        if not np.any(d["delta"]) and not d["angle"]:
+            return
+        try:
+            self.project.move_drawn(d["ids"][0], d["point"], d["normal"], d["delta"], d["angle"], d["centre"],
+                                    checkpoint=False, base=d["base"])
+        except ValueError as e:
+            d["delta"], d["angle"] = np.zeros(3), 0.0
+            self.statusBar().showMessage(str(e))
+            return
+        self.statusBar().showMessage(self._shape_msg(d) + " (Ctrl+Z to undo)")
+
+    def _shape_drag_typed(self, d, value) -> str:
+        """ui/sketchtools._typed_after_drag: a distance (Move) or an angle (Rotate) typed after the drag."""
+        if d["kind"] == "shapeturn":
+            delta, angle = np.zeros(3), float(value)
+        else:
+            length = float(np.linalg.norm(d["delta"]))
+            way = d["delta"] / length if length > 1e-9 else d["u"]  # the way it was dragged
+            delta, angle = way * float(value), 0.0
+        self.project.move_drawn(d["ids"][0], d["point"], d["normal"], delta, angle, d["centre"], checkpoint=False,
+                                base=d["base"])
+        d["delta"], d["angle"] = delta, angle
+        return self._shape_msg(d, "exactly ")

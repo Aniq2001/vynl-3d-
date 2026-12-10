@@ -291,7 +291,8 @@ class FaceTools:
         corners = [a, a + du * u, a + du * u + dv * v, a + dv * v]
         self._cancel_drawing()
         return self._face_edit(lambda: self.project.draw_on_face(fd["bid"], fd["pos"], fd["normal"], corners),
-                               f"{abs(du):.2f} × {abs(dv):.2f} m drawn on the face · Push/Pull (P) it in or out")
+                               f"{abs(du):.2f} × {abs(dv):.2f} m drawn on the face · Push/Pull (P) it in or out, "
+                               "or Move (M) or Rotate (Q) it on the face")
 
     def _face_tool_click(self, mode, x, y):
         """Line and Offset tools."""
@@ -366,7 +367,8 @@ class FaceTools:
         if len(path) >= 3 and np.linalg.norm(q - path[0]) <= self._line_tol(fd):  # back to the start: a shape
             self._cancel_drawing()
             return self._face_edit(lambda: self.project.draw_on_face(fd["bid"], fd["pos"], fd["normal"], path),
-                                   f"A {len(path)}-sided shape drawn on the face · Push/Pull (P) it in or out")
+                                   f"A {len(path)}-sided shape drawn on the face · Push/Pull (P) it in or out, or "
+                                   "Move (M) or Rotate (Q) it on the face")
         if kind == "edge" and fd["from_edge"]:
             line = [*path, q]
             length = sum(float(np.linalg.norm(b - a)) for a, b in zip(line, line[1:]))

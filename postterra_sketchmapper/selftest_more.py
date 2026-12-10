@@ -1782,7 +1782,6 @@ def check_designs_from_the_panel(win, files):
     straight stair clicked onto the ground; each one undo step, and Esc leaves the tool."""
     from . import designs as ds
     from .gui import _world_to_display
-    from .solid import Solid
 
     if win.is_presenting:
         win.leave_present()

@@ -1113,7 +1113,7 @@ class MainWindow(SuKeys, RectAxes, ComponentTools, CompactTools, NavigationTools
 
     def ui_layout(self) -> dict:
         """The layout switches as they are now: mirror, spacing, icons (store.ui_layout), tool_names and the pet in
-        the status row (pet: on or off, pet_kind: cat, dog or penguin)."""
+        the status row (pet: on or off, pet_kind: cat, dog, penguin or waifu)."""
         layout = store.ui_layout()
         layout["tool_names"] = self.rail.labels()
         pet = store.pet()

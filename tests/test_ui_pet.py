@@ -1,4 +1,4 @@
-"""The pet in the status row: off by default, cat / dog / penguin, kept out of the way, still without animations."""
+"""The pet in the status row: off by default, cat / dog / penguin / waifu, kept out of the way, still without animations."""
 import random
 
 import pytest
@@ -57,11 +57,14 @@ def test_the_pet_is_off_until_switched_on_and_kept():
     assert store.pet() == {"on": True, "kind": "penguin"}
     store.set_pet(kind="dragon")  # not a pet: ignored
     assert store.pet()["kind"] == "penguin"
+    store.set_pet(kind="waifu")
+    assert store.pet() == {"on": True, "kind": "waifu"}
 
 
-def test_three_pets_to_choose_from():
-    assert [k for k, _ in KINDS] == ["cat", "dog", "penguin"]
-    assert [t for _, t in KINDS] == ["Cat", "Dog", "Penguin"]
+def test_four_pets_to_choose_from():
+    assert [k for k, _ in KINDS] == ["cat", "dog", "penguin", "waifu"]
+    assert [t for _, t in KINDS] == ["Cat", "Dog", "Penguin", "Waifu"]
+    assert set(store.PET_KINDS) == {k for k, _ in KINDS}  # every pet in the list can be kept
 
 
 # --------------------------------------------------------------------------- where it lives
@@ -122,7 +125,7 @@ def test_it_is_big_enough_to_see_and_the_row_makes_room(qapp):
 
 # --------------------------------------------------------------------------- what it does
 
-@pytest.mark.parametrize("kind", ["cat", "dog", "penguin"])
+@pytest.mark.parametrize("kind", ["cat", "dog", "penguin", "waifu"])
 def test_it_walks_both_ways_plays_and_naps_and_never_leaves_its_stretch(host, kind):
     win, p = host
     p.set_kind(kind)
@@ -190,7 +193,7 @@ def test_it_stands_still_without_animations(host, monkeypatch):
     assert not p.isVisible() and not p.moving()
 
 
-@pytest.mark.parametrize("kind", ["cat", "dog", "penguin"])
+@pytest.mark.parametrize("kind", ["cat", "dog", "penguin", "waifu"])
 @pytest.mark.parametrize("pose", ["sit", "walk", "run", "play", "sleep", "hop"])
 def test_every_pet_draws_every_pose(kind, pose, qapp):
     img = QtGui.QImage(64, 48, QtGui.QImage.Format_ARGB32_Premultiplied)
@@ -213,8 +216,8 @@ def test_the_kinds_look_different(qapp):
         p.end()
         return img
 
-    cat, dog, penguin = shot("cat"), shot("dog"), shot("penguin")
-    assert cat != dog and dog != penguin and cat != penguin
+    shots = [shot(kind) for kind, _ in KINDS]
+    assert all(a != b for i, a in enumerate(shots) for b in shots[i + 1:])
 
 
 def test_set_kind_changes_the_pet(host):
@@ -267,6 +270,38 @@ def test_a_pet_switched_on_comes_back_next_start(win):
         w2.close()
 
 
+def test_choosing_the_waifu_shows_her_and_keeps_the_choice(win):
+    win.show()
+    win.apply_ui_layout({"pet": True, "pet_kind": "waifu"})
+    _settle()
+    assert win.pet.isVisible() and win.pet.kind() == "waifu"
+    assert store.pet() == {"on": True, "kind": "waifu"} and win.ui_layout()["pet_kind"] == "waifu"
+    from postterra_sketchmapper import gui
+
+    w2 = gui.MainWindow()  # the next start
+    try:
+        w2.show()
+        _settle()
+        assert w2.pet is not None and w2.pet.is_on() and w2.pet.kind() == "waifu"
+    finally:
+        w2._may_close = lambda: True
+        w2.close()
+
+
+def test_the_waifu_moves_as_she_walks_and_breathes_as_she_sleeps(qapp):
+    def shot(pose, t):
+        img = QtGui.QImage(64, 48, QtGui.QImage.Format_ARGB32_Premultiplied)
+        img.fill(Qt.transparent)
+        p = QtGui.QPainter(img)
+        pet_art.paint(p, "waifu", QtCore.QRectF(8, 8, 44, 33), pose, t=t, facing=1, blink=False, look=0.0, dark=False)
+        p.end()
+        return img
+
+    for pose in ("walk", "run", "play", "sleep"):
+        assert shot(pose, 0.3) != shot(pose, 1.1), pose
+    assert shot("sit", 0.0) != shot("walk", 0.0) != shot("sleep", 0.0)
+
+
 def test_present_hides_the_pet(win):
     win.show()
     win.apply_ui_layout({"pet": True})
@@ -302,7 +337,7 @@ def test_switching_animations_or_graphics_starts_and_stops_it_at_once(win, monke
     assert win.pet.moving()
 
 
-@pytest.mark.parametrize("kind", ["cat", "dog", "penguin"])
+@pytest.mark.parametrize("kind", ["cat", "dog", "penguin", "waifu"])
 def test_every_pet_has_its_own_toy(kind, qapp):
     img = QtGui.QImage(32, 32, QtGui.QImage.Format_ARGB32_Premultiplied)
     img.fill(Qt.transparent)

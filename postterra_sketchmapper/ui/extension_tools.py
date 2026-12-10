@@ -1118,10 +1118,10 @@ class ExtensionTools:
 
     def _round_prompt(self):
         style, which = self._round_cfg
-        prompt = (f"Type the radius, like 0.5 · Tab: Round / Cut off · Corners / Roof edge / Both · now "
-                  f"{ROUND_STYLE_WORDS[style]} · {ROUND_WHICH_WORDS[which]}")
-        self.cmd_bar.set_prompt(prompt)
-        self.statusBar().showMessage(prompt)
+        now = f"{ROUND_STYLE_WORDS[style]} · {ROUND_WHICH_WORDS[which]}"
+        self.cmd_bar.set_prompt(f"Round Corner radius · {now} (Tab changes)")
+        self.statusBar().showMessage(f"Type the radius, like 0.5 · Tab: Round / Cut off · Corners / Roof edge / Both"
+                                     f" · now {now}")
 
     def round_tab(self):
         self._round_cfg = ROUND_CHOICES[(ROUND_CHOICES.index(self._round_cfg) + 1) % len(ROUND_CHOICES)]
@@ -1130,7 +1130,9 @@ class ExtensionTools:
     def round_selected(self, r) -> int:
         """Round every building of the tool (or the selection) by *r*, all in one undo step; how many were done."""
         st = self._ext_state if (self._ext_state or {}).get("mode") == "round" else None
-        bids = st["bids"] if st is not None else sorted(self._selection()[0])
+        bids = sorted(self._selection()[0]) or (st["bids"] if st is not None else [])
+        if st is not None:
+            st["bids"] = bids
         style, which = getattr(self, "_round_cfg", None) or ROUND_CHOICES[0]
         prj, done, said = self.project, [], []
         with so._OneStep(prj):

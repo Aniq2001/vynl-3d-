@@ -16,6 +16,7 @@ from shapely import affinity, wkt
 from shapely.geometry.polygon import orient
 
 from . import compact as compacting
+from . import dimensions as dims
 from . import export as exp
 from . import mapphoto
 from .geo import GeoFrame, Location
@@ -395,6 +396,7 @@ class Project(GroupOps):
         self.building_textures: dict[int, dict[str, SurfaceTexture]] = {}  # building id -> overrides
         self.stickers: list[Sticker] = []
         self.annotations: list[dict] = []  # text labels: {"text", "point": [x, y, z]}
+        self.dimensions: list[dict] = []  # dimensions that stay in the model (dimensions.py)
         self.scenes: list[dict] = []  # saved views: {"name", "camera": {position, focal_point, up, ...}}
         self.colors = dict(DEFAULT_COLORS)
         self.outline_params = OutlineParams()
@@ -419,6 +421,7 @@ class Project(GroupOps):
             "layers": [replace(lay) for lay in self.layers],
             "current_layer": self.current_layer,
             "annotations": [dict(a, point=list(a["point"])) for a in self.annotations],
+            "dimensions": [dims.copy_dimension(d) for d in self.dimensions],
             "groups": [g.copy() for g in self.groups],
             "definitions": [replace(d) for d in self.definitions],
             "compact": self.compact,
@@ -436,6 +439,7 @@ class Project(GroupOps):
         self.layers = [replace(lay) for lay in s.get("layers", [Layer(DEFAULT_LAYER)])]
         self.current_layer = s.get("current_layer", DEFAULT_LAYER)
         self.annotations = [dict(a, point=list(a["point"])) for a in s.get("annotations", [])]
+        self.dimensions = [dims.copy_dimension(d) for d in s.get("dimensions", [])]
         self.groups = [g.copy() for g in s.get("groups", [])]
         self.definitions = [replace(d) for d in s.get("definitions", [])]
         self.compact = s.get("compact")
@@ -572,6 +576,7 @@ class Project(GroupOps):
         self.layers = [Layer(DEFAULT_LAYER)]
         self.current_layer = DEFAULT_LAYER
         self.annotations = []
+        self.dimensions = []  # dimensions that stay in the model (dimensions.py)
         self.scenes = []
 
     # ------------------------------------------------------------------ text labels and scenes
@@ -589,6 +594,40 @@ class Project(GroupOps):
             raise ValueError("There is no such text label.")
         self.checkpoint()
         del self.annotations[index]
+
+    # ------------------------------------------------------------------ dimensions (dimensions.py)
+    def add_dimension(self, a, b, offset, owner=None, text: str = "") -> int:
+        """A dimension from a to b with its line at *offset* (one undo step); *owner* ["b", id] / ["m", id] makes
+        it move and go with that building or model. Returns its index."""
+        d = dims.make_dimension(a, b, offset, owner, text)
+        if dims.length(d) < 1e-9:
+            raise ValueError("Pick two different points to dimension.")
+        self.checkpoint()
+        self.dimensions.append(d)
+        return len(self.dimensions) - 1
+
+    def remove_dimension(self, index: int):
+        if not 0 <= index < len(self.dimensions):
+            raise ValueError("There is no such dimension.")
+        self.checkpoint()
+        del self.dimensions[index]
+
+    def set_dimension_text(self, index: int, text: str):
+        """The dimension's own text (empty: its length; <> in it stands for the length), one undo step."""
+        if not 0 <= index < len(self.dimensions):
+            raise ValueError("There is no such dimension.")
+        self.checkpoint()
+        self.dimensions[index]["text"] = str(text or "").strip()
+
+    def _owned_dimensions(self, bids, mids) -> list:
+        """Indexes of the dimensions owned by these buildings or models."""
+        bids, mids = set(bids), set(mids)
+        out = []
+        for i, d in enumerate(self.dimensions):
+            o = d.get("owner")
+            if o and ((o[0] == "b" and o[1] in bids) or (o[0] == "m" and o[1] in mids)):
+                out.append(i)
+        return out
 
     def add_scene(self, camera: dict, name: str = "") -> dict:
         """Remember a view (camera position, target, up, zoom) as a named scene."""
@@ -1502,6 +1541,8 @@ class Project(GroupOps):
         self.stickers = [st for st in self.stickers if st.building_id not in bids and st.model_id not in mids]
         for bid in bids:
             self.building_textures.pop(bid, None)
+        owned = set(self._owned_dimensions(bids, mids))
+        self.dimensions = [d for i, d in enumerate(self.dimensions) if i not in owned]
         self._tidy_groups()
         if self.building_mesh is not None:
             self._rebuild()
@@ -1685,6 +1726,8 @@ class Project(GroupOps):
                 "stickers": {i: (np.array(self.stickers[i].center, float), np.array(self.stickers[i].normal, float))
                              for i in mine},
                 "sticker_sizes": {i: (self.stickers[i].width, self.stickers[i].height) for i in mine},
+                "dimensions": {i: dims.copy_dimension(self.dimensions[i])
+                               for i in self._owned_dimensions(bids, mids)},
                 "groups": {gid: np.array(self.group(gid).matrix, float) for gid in self.groups_within(bids, mids)}}
 
     def _pose_bounds(self, base) -> tuple | None:
@@ -1740,6 +1783,10 @@ class Project(GroupOps):
             if i in sizes:
                 st.width, st.height = sizes[i][0] * scale, sizes[i][1] * scale
             moved.add(i)
+        for i, d0 in base.get("dimensions", {}).items():  # dimensions measuring these things go with them
+            o = d0.get("owner")
+            if i < len(self.dimensions) and o and o[1] not in (lb if o[0] == "b" else lm):
+                self.dimensions[i] = dims.transformed(d0, a)
         if moved_buildings:
             self._rebuild()
         else:
@@ -2288,6 +2335,8 @@ class Project(GroupOps):
             "groups": [g.to_dict() for g in self.groups],
             "definitions": [],
         }
+        if self.dimensions:  # only when there are some: files without dimensions stay as they were
+            doc["dimensions"] = self.dimensions
         if self.compact:
             doc["compact"] = dict(self.compact)
         from .projectzip import ZipWriter
@@ -2356,6 +2405,7 @@ class Project(GroupOps):
             prj._tidy_layers(doc.get("current_layer", DEFAULT_LAYER))
             prj.annotations = [{"text": str(a["text"]), "point": [float(c) for c in a["point"]]}
                                for a in doc.get("annotations", [])]
+            prj.dimensions = [dims.copy_dimension(d) for d in doc.get("dimensions", [])]
             prj.scenes = [{"name": str(s["name"]), "camera": _plain(s.get("camera", {}))}
                           for s in doc.get("scenes", [])]
 

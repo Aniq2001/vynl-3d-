@@ -70,11 +70,48 @@ def test_a_door_and_a_picture_on_the_far_wall_go_with_it(prj):
     far = prj.add_sticker(np.zeros((8, 8, 3), np.uint8), (10.0, 2.0, 4.0), (1.0, 0.0, 0.0), 1.0, name="far")
     near = prj.add_sticker(np.zeros((8, 8, 3), np.uint8), (0.0, 2.0, 4.0), (-1.0, 0.0, 0.0), 1.0, name="near")
     door_x = float(prj.group(door.id).matrix[0, 3])
+    _gb, (mid,) = prj.group_items(door.id)
+    model_x = float(next(m for m in prj.models if m.id == mid).matrix[0, 3])
     b = prj.building(b.id)
     prj.set_wall_length(b.id, _side(b, (0, 0), (10, 0)), 12.0)
     assert float(prj.group(door.id).matrix[0, 3]) == pytest.approx(door_x + 2.0)
+    assert float(next(m for m in prj.models if m.id == mid).matrix[0, 3]) == pytest.approx(model_x + 2.0)  # the door
     assert far.center[0] == pytest.approx(12.0)
     assert near.center[0] == pytest.approx(0.0)
+
+
+def _solid_xs(b) -> set:
+    return {round(float(x), 4) for x in b.solid.vertices[:, 0]}
+
+
+@pytest.mark.parametrize("length", [9.0, 12.0])
+def test_a_recess_in_the_far_wall_keeps_its_depth(prj, length):
+    b = prj.add_building(box(0, 0, 10, 7), 6.0)
+    square = [(10.0, 2.5, 2.0), (10.0, 4.5, 2.0), (10.0, 4.5, 4.0), (10.0, 2.5, 4.0)]
+    b = prj.cut_shape(b.id, (10.0, 3.5, 3.0), (1.0, 0.0, 0.0), square, -0.3)  # a window's recess, 0.3 m deep
+    assert _solid_xs(b) == {0.0, 9.7, 10.0}
+    nb = prj.set_wall_length(b.id, _side(b, (0, 0), (10, 0)), length)
+    assert _solid_xs(nb) == {0.0, round(length - 0.3, 4), length}
+
+
+def test_a_slightly_out_of_square_outline_moves_its_whole_far_wall(prj):
+    b = prj.add_building(Polygon([(0, 0), (10, 0), (9.98, 7), (0, 7)]), 6.0)  # traced: the far wall 2 cm off upright
+    nb = prj.set_wall_length(b.id, _side(b, (0, 0), (10, 0)), 12.0)
+    assert _corners(nb) == {(0, 0), (12, 0), (11.98, 7), (0, 7)}
+
+
+def test_groups_of_a_neighbour_or_round_this_building_are_left_alone(prj):
+    a = prj.add_building(box(0, 0, 10, 7), 6.0)
+    nb = prj.add_building(box(10.4, 0, 15, 7), 6.0)
+    g = prj.make_group([nb.id], [])
+    held = prj.make_group([a.id], [])
+    g_m, held_m = prj.group(g.id).matrix.copy(), prj.group(held.id).matrix.copy()
+    prj.set_wall_length(a.id, _side(prj.building(a.id), (0, 0), (10, 0)), 12.0)
+    assert np.allclose(prj.group(g.id).matrix, g_m) and _corners(prj.building(nb.id)) == {(10.4, 0), (15, 0), (15, 7), (10.4, 7)}
+    a = prj.building(a.id)
+    prj.set_wall_length(a.id, _side(a, (12, 7), (0, 7)), 14.0)  # grows the other way, towards the group's corner
+    assert np.allclose(prj.group(held.id).matrix, held_m)
+    assert _corners(prj.building(a.id)) == {(-2, 0), (12, 0), (12, 7), (-2, 7)}
 
 
 def test_undo_puts_the_wall_back(prj):
@@ -162,3 +199,37 @@ def test_a_press_on_a_size_box_does_not_start_moving_the_building(win):
     x, y = win._label_display(wall.point)
     assert not win._begin_select_move(x + 12, y + 5)
     assert win._begin_select_move(5 * PX, 3.5 * PX + 60)  # elsewhere on the selected building: a drag moves it
+
+
+# ---------------------------------------------------------------- real keys, with the window active (its shortcuts live)
+@pytest.fixture
+def live(win):
+    win.show()
+    win.activateWindow()
+    QTest.qWaitForWindowActive(win)
+    return win
+
+
+def test_the_enter_key_applies_the_typed_size(live):
+    editor = _click_box(live, (5.0, 0.0))
+    editor.selectAll()
+    QTest.keyClicks(editor, "12")
+    QTest.keyClick(editor, QtCore.Qt.Key.Key_Return)  # the window's "finish polygon" shortcut must not take it
+    assert live._size_edit is None
+    assert _corners(live.project.building(live.bid)) == {(0, 0), (12, 0), (12, 7), (0, 7)}
+
+
+def test_the_esc_key_closes_the_box(live):
+    editor = _click_box(live, (5.0, 0.0))
+    QTest.keyClicks(editor, "20")
+    QTest.keyClick(editor, QtCore.Qt.Key.Key_Escape)
+    assert live._size_edit is None
+    assert _corners(live.project.building(live.bid)) == {(0, 0), (10, 0), (10, 7), (0, 7)}
+
+
+def test_arrow_keys_in_the_box_do_not_nudge_the_building(live):
+    editor = _click_box(live, (5.0, 0.0))
+    for key in (QtCore.Qt.Key.Key_Up, QtCore.Qt.Key.Key_Down, QtCore.Qt.Key.Key_Left, QtCore.Qt.Key.Key_Right):
+        QTest.keyClick(editor, key)
+    assert live._size_edit is not None
+    assert _corners(live.project.building(live.bid)) == {(0, 0), (10, 0), (10, 7), (0, 7)}

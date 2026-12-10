@@ -62,3 +62,14 @@ def test_the_lock_does_not_flicker_at_its_edge(win):
     # coming back from a lean it locks only within 2.5 degrees again
     assert np.isclose(_end(win, 368, 520)[0], 9.2)
     assert np.isclose(_end(win, 350, 520)[0], 8.5)
+
+
+def test_a_thin_rectangle_is_not_flattened_onto_an_axis(win):
+    """A rectangle's far corner is never locked level with its first one (as in SketchUp): a 15 x 1 m strip, drawn by
+    going out along X first, stays a strip and does not collapse to a line."""
+    _snap(win, 0.5)
+    win.set_mode("rect")
+    assert win.click_at(100, 100)  # (2.5, 2.5)
+    for x, y in ((300, 104), (500, 108), (700, 112), (700, 140)):  # out along X, then up 1 m
+        end = _end(win, x, y)
+    assert np.allclose(end, (17.5, 3.5))

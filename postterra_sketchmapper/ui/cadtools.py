@@ -548,8 +548,10 @@ class CadTools:
         elif base is not None and self.ortho_on:
             out = np.asarray(self._snap_xy(xy), float)
             out = np.array(cad.ortho(tuple(np.asarray(base, float)[:2]), tuple(out)), float)
-        elif base is not None:  # SketchUp-style inference: nearly along X or Y snaps onto that axis
-            out = self._along_axis(xy, base)
+        elif base is not None and not (getattr(self, "click_mode", None) == "rect" and not self.command_running):
+            out = self._along_axis(xy, base)  # SketchUp-style inference: nearly along X or Y snaps onto that axis
+            # (never a Rectangle's far corner from its first: its diagonal is not meant to be on an axis, and a thin
+            # strip drawn out along X first would be flattened into a line)
         else:
             out = np.asarray(self._snap_xy(xy), float)
         lock = self._axis_lock_now(base) if base is not None and hasattr(self, "_axis_lock_now") else None

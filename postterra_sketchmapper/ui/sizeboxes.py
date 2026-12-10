@@ -23,13 +23,24 @@ class SizeBox(NamedTuple):
 
 
 class _SizeEdit(QtWidgets.QLineEdit):
+    """Keys typed here stay here: the window's own one-key shortcuts (Enter finishes a polygon, Esc, tool letters)
+    and the 3D view's arrow-key nudge (ui/selectmove.py) would otherwise take them."""
     cancelled = QtCore.Signal()
+
+    def event(self, e):
+        if e.type() == QtCore.QEvent.Type.ShortcutOverride and not (
+                e.modifiers() & (QtCore.Qt.KeyboardModifier.ControlModifier | QtCore.Qt.KeyboardModifier.AltModifier)):
+            e.accept()  # claimed before the window's shortcuts: it comes to keyPressEvent
+            return True
+        return super().event(e)
 
     def keyPressEvent(self, e):
         if e.key() == QtCore.Qt.Key.Key_Escape:
             self.cancelled.emit()
+            e.accept()
             return
         super().keyPressEvent(e)
+        e.accept()  # not passed on to the 3D view behind (Up / Down would nudge the selected building)
 
     def focusOutEvent(self, e):
         super().focusOutEvent(e)

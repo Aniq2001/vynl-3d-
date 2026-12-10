@@ -2047,34 +2047,39 @@ def roof_solid(poly: Polygon, key, values, base: float, eave: float):
     return Solid.from_roof(poly, base, roof_facets(poly, key, vals, eave)).merged_coplanar()  # a turned gable is one wall
 
 
-def apply_roof(prj, key: str, bid: int, values=None):
-    """Give building *bid* the roof design *key* (one undo step); its walls, colours and textures stay. Returns the
-    building."""
+ROOF_KIND = {"roof_gable": "gable", "roof_hip": "hip", "roof_shed": "shed", "roof_pyramid": "pyramid",
+             "roof_mansard": "mansard", "roof_gambrel": "gambrel", "roof_butterfly": "butterfly",
+             "roof_sawtooth": "sawtooth", "roof_parapet": "flat", "roof_spire": "spire"}
+
+
+def roof_spec(key: str, values=None):
+    """The roofs.RoofSpec of roof design *key* at these values: flush on the walls (no eaves), as the Designs roofs
+    always were. Mansard / gambrel: their "pitch" is the steep lower slope, "top" the low slope on top."""
+    from .roofs import RoofSpec
+
     d = design(key)
-    if d.place != "roof":
+    if d.place != "roof" or key not in ROOF_KIND:
         raise ValueError(f"{d.name} is not a roof.")
-    vals = d.values(values)
-    b = prj.building(int(bid))
-    if b is None:
+    v = d.values(values)
+    kind = ROOF_KIND[key]
+    if kind == "flat":
+        return RoofSpec("flat", overhang=0.0, parapet=float(v["parapet"]), extra={"ring": float(v["thick"])})
+    if kind == "spire":
+        return RoofSpec("spire", overhang=0.0, extra=dict(v))
+    if kind in ("mansard", "gambrel"):
+        return RoofSpec(kind, pitch=float(v["top"]), overhang=0.0, extra={"lower": float(v["pitch"])})
+    if kind == "sawtooth":
+        return RoofSpec(kind, pitch=float(v["pitch"]), overhang=0.0, spacing=float(v["spacing"]))
+    return RoofSpec(kind, pitch=float(v["pitch"]), overhang=0.0)
+
+
+def apply_roof(prj, key: str, bid: int, values=None):
+    """Give building *bid* the roof design *key* (one undo step): a roof piece of its own on the walls, in place of
+    the roof it had; its walls, colours, textures, doors, windows and cuts stay (Project.set_roof). Returns the
+    building."""
+    if prj.building(int(bid)) is None:
         raise ValueError(f"There is no building #{bid}.")
-    base, eave = float(b.base_z), float(b.roof_z)
-    openings = openings_on(prj, bid)
-    poly = b.polygon
-    zones = b.solid.zones if b.solid is not None else None
-    counts = [0, 0]
-
-    def fn(_s):
-        from . import wallcut
-
-        s = roof_solid(poly, key, vals, base, eave)
-        if key == "roof_spire" and not s.is_closed():  # never keep a building with a hole in it
-            raise ValueError("That spire roof didn't come out whole on this building: try another number of sides.")
-        s = cut_openings(s, openings)[0]  # the doors and windows already pushed in stay
-        s, counts[0], counts[1] = wallcut.recut(s, zones)  # and so do the shapes cut with the Cut tool
-        return s
-    out = prj._face_edit(bid, fn)
-    prj.last_recut = (counts[0], counts[1])
-    return out
+    return prj.set_roof(int(bid), roof_spec(key, values))
 
 
 def _rim_point(poly: Polygon, thick: float):

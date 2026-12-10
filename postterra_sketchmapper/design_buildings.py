@@ -341,8 +341,12 @@ def place_building(prj, key: str, position, values=None, turn_deg: float = 0.0, 
     a new building with its roof, doors and windows pushed in, wall design, balconies and the rest, in one undo
     step. *textured*: real textures on its roof and on its doors, windows and the rest (timber, glass, metal ...),
     else plain colours. Returns (building, groups, skipped openings)."""
+    from dataclasses import replace
+
+    from . import roofs
     from .outlines import Building
     from .project import _with_solid
+    from .solid import Solid
 
     d = ds.design(key)
     p = plan(key, values)
@@ -351,13 +355,13 @@ def place_building(prj, key: str, position, values=None, turn_deg: float = 0.0, 
     base = float(M[2, 3])
     openings = [(k, M @ a, v) for k, v, a in p.openings]
     extras = [(k, M @ a, v) for k, v, a in p.extras]
-    s = ds.roof_solid(poly, p.roof, p.roof_values, base, base + p.height)
-    s, skipped = ds.cut_openings(s, openings)
+    s, skipped = ds.cut_openings(Solid.from_prism(poly, base, base + p.height), openings)  # the walls
+    roof = roofs.build(ds.roof_spec(p.roof, p.roof_values), poly, base + p.height) if p.roof else None  # its roof
     prj.checkpoint()
     try:
         b = Building(polygon=poly, base_z=base, roof_z=base + p.height,
                      id=max((x.id for x in prj.buildings), default=0) + 1, layer=prj.current_layer, name=d.name)
-        b = _with_solid(b, s)
+        b = replace(_with_solid(b, s), roof=roof)
         prj.buildings.append(b)
         if p.walls:
             prj.building_textures.setdefault(b.id, {})["walls"] = _texture(p.walls)

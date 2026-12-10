@@ -361,3 +361,35 @@ def test_ready_buildings_save_and_open(tmp_path):
     assert {t["walls"].name for t in back.building_textures.values()} == {"Brick"}
     with pytest.raises(ValueError):
         db.place_building(prj, "door_panel", (0.0, 0.0, 0.0))
+
+
+# =========================================================================== roofs are pieces of their own (roofs.py)
+@pytest.mark.parametrize("key", ROOFS)
+def test_roof_designs_make_a_piece_and_leave_the_walls(key):
+    prj = Project()
+    b = prj.add_building(box(0, 0, 10, 6), 6.0, base_z=0.0)
+    walls = prj.buildings[0].solid
+    nb = ds.apply_roof(prj, key, b.id)
+    assert nb.roof is not None and nb.roof.spec.kind == ds.ROOF_KIND[key]
+    assert nb.solid is walls and nb.roof_z == pytest.approx(6.0)
+    assert nb.roof.solid.is_closed() and nb.roof.solid.volume() > 0
+    assert nb.roof.spec.overhang == 0.0  # Designs roofs sit flush on the walls, as they always did
+
+
+def test_roof_design_values_carry_over():
+    m = ds.roof_spec("roof_mansard", {"pitch": 75, "top": 15})
+    assert m.kind == "mansard" and m.pitch == 15 and m.extra["lower"] == 75
+    p = ds.roof_spec("roof_parapet", {"parapet": 1.2, "thick": 0.3})
+    assert p.kind == "flat" and p.parapet == pytest.approx(1.2) and p.extra["ring"] == pytest.approx(0.3)
+    s = ds.roof_spec("roof_sawtooth", {"pitch": 20, "spacing": 4.0})
+    assert s.pitch == 20 and s.spacing == pytest.approx(4.0)
+
+
+def test_a_ready_house_has_a_gable_piece_and_its_windows_in_the_walls():
+    prj = Project()
+    b, groups, skipped = db.place_building(prj, "house_gable", (0.0, 0.0, 0.0))
+    assert b.roof is not None and b.roof.spec.kind == "gable" and not skipped
+    assert b.roof_z == pytest.approx(db.plan("house_gable").height)
+    assert len(prj._undo) == 1
+    prj.undo()
+    assert not prj.buildings

@@ -379,6 +379,8 @@ class CadTools:
         if self._cmd is None:
             if hasattr(self, "_cut_typed") and self._cut_typed(text):  # a Cut's size or depth; Enter closes a curve
                 return
+            if hasattr(self, "_roof_typed") and self._roof_typed(text):  # a roof's pitch (30°) or ridge height
+                return
             if not text:
                 if hasattr(self, "_ext_finish") and self._ext_finish():  # ends a Pipe / Copy Along Path path
                     return

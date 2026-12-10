@@ -68,6 +68,7 @@ from .ui.facetools import FaceTools
 from .ui.selectmove import SelectMove
 from .ui.cuttools import CutTools
 from .ui.roofsel import RoofSelect
+from .ui.rooftools import RoofTools
 from .ui.facadetools import FacadeTools
 from .ui.ornamenttools import OrnamentTools
 from .ui.designtools import DesignTools
@@ -159,6 +160,9 @@ TOOLS = [
                               "inside it"),
     ("cut", "Cut", "U", "Draw a square, circle, curve or free shape on a wall, then push it in, pull it out or right "
                         "through · Tab: next shape"),
+    ("roof", "Roof", "Shift+R", "Pick a roof type in the chips, then click a building · drag the ridge up or down, or "
+                                "across · drag an eaves edge out for the overhang · Tab: next type · then type an "
+                                "exact value"),
     ("pushpull", "Push/Pull", "P", "Drag a roof up or down, a wall in or out, or any face of a shaped building · "
                                    "near a flat roof's side, drag sideways to pull that side out or in · then type "
                                    "an exact value"),
@@ -212,7 +216,7 @@ class _View:
 DRAG_TOOLS = {"move", "pushpull", "movebld", "rotatebld", "scalebld", "section", "curve"}
 HANDLE_PICK_PX = 8  # how near (screen pixels) the mouse must be to grab a sticker handle
 MODEL_TOOLS = {"pushpull", "movebld", "rotatebld", "scalebld", "section", "paint", "place", "move", "line", "offset",
-               "curve", "cut"}  # need 3D blocks / a mesh
+               "curve", "cut", "roof"}  # need 3D blocks / a mesh
 
 
 FACECAM_SHADOW_TRIANGLES = 20000  # bigger models in face-the-camera copies cast no shadow (too slow to work out)
@@ -428,7 +432,7 @@ class TextStickerDialog(QtWidgets.QDialog):
 # =========================================================================== main window
 class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, ExtensionTools, SketchUpTools, TrayPanels, SketchTools, CadTools, MapTools, MapLayer,
                  MapPaintTools, FaceTools, CutTools, FacadeTools, OrnamentTools, KhubaibTools, DesignTools, CommunityTools,
-                 WarehouseTools, SelectMove, RoofSelect,
+                 WarehouseTools, SelectMove, RoofSelect, RoofTools,
                  QtWidgets.QMainWindow):
     def paintEvent(self, e):
         """The soft colour backdrop that the glass panels let through."""
@@ -577,6 +581,7 @@ class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, 
         self._init_extension_tools()  # Lasso, Dimension, Solid Tools, Extensions menu ... (ui/extension_tools.py)
         self._init_cut_tools()  # Cut: a square, circle, curve or free shape pushed into a wall (ui/cuttools.py)
         self._init_roof_select()  # Select: a click on a roof piece picks just the roof (ui/roofsel.py)
+        self._init_roof_tools()  # Roof: put a roof piece on a building and change it (ui/rooftools.py)
         self._init_warehouse()  # File / View › 3D Warehouse…: ready-made models (ui/warehousetools.py)
         self._init_tray()
         self._init_compact()  # File › Make the model compact…
@@ -2208,6 +2213,7 @@ class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, 
         chip.set_area(area, reserve_right=axes)  # the axes in the lower-right corner of the free part
         chip.show_text(getattr(self, "_chip_text", ""))
         self._place_cut_chips()  # the Cut tool's shape chips, at the top of the free part of the view
+        self._place_roof_chips()  # the Roof tool's type chips and value bar (ui/rooftools.py)
         if not chip.isVisible():
             return
         # a chip that just appeared or grew past the glass read behind it needs one more frame to read it again
@@ -2948,6 +2954,7 @@ class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, 
             self._render_roof_labels(rb)
         else:
             self._render_dimensions(hb[0] if len(hb) == 1 and not presenting else None)
+        self._roof_bar_update()  # the value bar of the roof selected or being edited (ui/rooftools.py)
         self.render_group_marks()
         self._apply_section()
         self.render_plan()
@@ -4274,6 +4281,7 @@ class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, 
         self._refresh_sections()
         self._su_tools_mode_changed(mode)  # ui/sketchup_tools.py
         self._cut_mode_changed(mode)  # ui/cuttools.py
+        self._roof_mode_changed(mode)  # ui/rooftools.py
         self._nav_mode_changed(mode)
 
     def _width_changed(self, *_):
@@ -4597,6 +4605,8 @@ class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, 
             return self._warehouse_click(x, y, ctrl)
         if mode == "ornament":  # a piece traced from a photo (ui/ornamenttools.py): a wall or the ground
             return self._ornament_click(x, y, ctrl)
+        if mode == "roof":  # a roof piece of the lit type on the building clicked (ui/rooftools.py)
+            return self._roof_click(x, y, ctrl)
         if mode == "cut":  # a shape on a wall, then pushed in, pulled out or through (ui/cuttools.py)
             return self._cut_click(x, y, ctrl)
         if mode == "line" and self._face_draw is None and (
@@ -5286,7 +5296,7 @@ class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, 
         """Delete key: the sticker selected in its list, else the selected buildings, else the sticker."""
         if self.placed_list.hasFocus() and self.current_sticker() is not None:
             self.delete_sticker()
-        elif self.delete_selected_roof():  # a roof piece selected on its own: just the roof (ui/roofsel.py)
+        elif self.delete_edited_roof() or self.delete_selected_roof():  # just the roof (ui/rooftools.py, roofsel.py)
             pass
         elif self._has_selection():
             self.delete_items(*self._selection())

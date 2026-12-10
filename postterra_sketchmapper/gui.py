@@ -80,6 +80,7 @@ from .ui.floatpanel import RADIUS as PANEL_RADIUS, FloatPanel, place_panels
 from .ui.viewchip import ViewChip
 from .ui.sounds import Sounds
 from .ui.compare import CompareHandle, CompareSplit
+from .ui.batch import MovingBatch
 from .ui.lod import BIG_MODEL_TRIS, LIGHT_POINTS, LevelOfDetail, light_mesh, light_points
 from .ui import memorymeter
 from .ui.present import PresentOverlay, present_subtitle
@@ -1342,6 +1343,8 @@ class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, 
         iren = p.iren.interactor
         # huge scans and models are drawn from light copies while the camera moves (smooth orbiting)
         self.lod = LevelOfDetail(iren, render=self.plotter.render, parent=self)
+        # a design of many parts is drawn as a few merged surfaces while the camera is dragged (ui/batch.py)
+        self.batch = MovingBatch(p.renderer)
         # priority above the camera controls, so a sticker drag can stop the view from rotating
         self._obs = {
             "press": iren.AddObserver("LeftButtonPressEvent", self._on_left_press, 10.0),
@@ -2690,6 +2693,7 @@ class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, 
 
     def _render_model_now(self):
         self.lod.forget("model_")  # (every actor shows its full mesh again)
+        self.batch.forget()  # the merged copy of the parts goes; the next camera drag makes it from the new ones
         # last time's actors by what they show: a surface that comes again unchanged keeps its actor. After an edit
         # most of a big design is the same, and making ~500 actors anew took a second on St Peter's.
         old = {}

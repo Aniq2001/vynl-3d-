@@ -151,7 +151,7 @@ class FaceTools:
         b = self.project.building(hit["bid"])
         if b is None or not getattr(self, "_loose", lambda _b: True)(b.id):  # shut inside a group
             return None
-        s = b.solid if b.solid is not None else Solid.from_prism(b.polygon, b.base_z, b.roof_z)
+        s = self.project.view_solid(b.id)  # its walls and its roof piece (roofs.py)
         f = s.face_at(hit["pos"], hit["normal"], tol=0.1)
         if f is None:
             return None
@@ -217,10 +217,10 @@ class FaceTools:
         """(a, b, at): the end points of the shaped building's edge under the mouse (within a few pixels) and the
         point on it nearest the mouse, or None. Near a point (a corner, or lines meeting) a, b and at are that point."""
         b = self.project.building(bid)
-        if b is None or b.solid is None:
+        if b is None or (b.solid is None and b.roof is None):
             return None
         ren = self._view_at(x, y).renderer
-        s = b.solid
+        s = self.project.view_solid(b.id)  # its walls and its roof piece (roofs.py)
         zmin = s.vertices[:, 2].min()
 
         def disp(p):
@@ -495,7 +495,7 @@ class FaceTools:
     # ------------------------------------------------------------------ drags: Push/Pull a face, Move an edge
     def _begin_face_drag(self, hit, b):
         """Push/Pull on a shaped building: the face under the mouse, along its normal."""
-        s = b.solid
+        s = self.project.view_solid(b.id)  # its walls and its roof piece (roofs.py)
         f = s.face_at(hit["pos"], hit["normal"], tol=0.1)
         if f is None:
             return None
@@ -523,6 +523,8 @@ class FaceTools:
         """gui._begin_drag (Push/Pull): pressed on a flat roof near one of its sides, the drag may pull that side out
         instead; the way the mouse first goes decides (_choose_roof_edge)."""
         if drag is None or hit.get("normal") is None or float(np.asarray(hit["normal"], float)[2]) < 0.99:
+            return
+        if getattr(b, "roof", None) is not None:  # the walls' flat top is under a roof piece (roofs.py)
             return
         s = b.solid if b.solid is not None else Solid.from_prism(b.polygon, b.base_z, b.roof_z)
         pos = np.asarray(hit["pos"], float)
@@ -625,10 +627,9 @@ class FaceTools:
             return self._roof_edge_update(d, t)
         if d["kind"] == "face":  # only drawn while the mouse moves (one building); _face_drag_commit makes it
             from ..outlines import solid_mesh
-            from ..project import _solid_of
 
             bid = d["ids"][0]
-            s0 = _solid_of(d["base"]["buildings"][bid])
+            s0 = prj.view_solid(bid, base=d["base"])  # its walls and its roof piece, as before the drag
             s = prj.pushed_face(s0, d["pos"], d["normal"], t, d.get("soft"))
             if s.zones is None and s0.zones:  # the Cut tool's shapes keep their look (wallcut.py)
                 s = s.with_zones(s0.zones)

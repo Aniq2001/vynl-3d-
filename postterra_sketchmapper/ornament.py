@@ -1081,7 +1081,7 @@ def place(prj, tr: Trace, place: str = "wall", size: float | None = None, thickn
         if place == "wall":
             L = layout(tr, size, thickness, place)
             vals = {"outline": shape, "depth": L.depth, "width": L.width, "height": L.height}
-            b = prj._face_edit(int(bid), lambda s: ds.cut_opening(s, "ornament", axes, vals), checkpoint=False)
+            b = ds.cut_opening_at(prj, int(bid), "ornament", axes, vals, checkpoint=False)  # walls or roof gable
         g = _add(prj, tr, size, thickness, place, glass, textured, axes)
     except Exception:
         prj.undo()

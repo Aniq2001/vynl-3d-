@@ -1664,15 +1664,14 @@ def place_model(prj, key: str, position, values=None, turn_deg: float = 0.0, tex
 
 def wall_frame(prj, bid: int, point, normal):
     """(solid, face, u, n, face outline in (u, z) as a Polygon, origin) for the wall face of building *bid* under
-    *point*: u runs along the wall (to the right seen from outside), n out of it."""
+    *point*: u runs along the wall (to the right seen from outside), n out of it. A gable end is one face, the
+    walls' part and the roof piece's triangle over it (Project.view_solid)."""
     from .solid import FaceError
 
     b = prj.building(int(bid))
     if b is None:
         raise ValueError(f"There is no building #{bid}.")
-    from .project import _solid_of
-
-    s = _solid_of(b)
+    s = prj.view_solid(b.id)
     f = s.face_at(point, normal, tol=0.1)
     if f is None:
         raise FaceError("Click on a wall of the building.")
@@ -1767,7 +1766,7 @@ def place_in_wall(prj, key: str, bid: int, point, normal, values=None, textured:
     corners, axes, vals = opening_place(prj, key, bid, point, normal, values)
     prj.checkpoint()
     try:
-        b = prj._face_edit(bid, lambda s: cut_opening(s, key, axes, vals), checkpoint=False)
+        b = cut_opening_at(prj, bid, key, axes, vals, checkpoint=False)
         parts = build(key, vals)
         g, model = _add_component(prj, d, vals, parts, axes, undo=False, textured=textured, variant=variant)
     except Exception:
@@ -1822,6 +1821,21 @@ def place_on_wall(prj, key: str, bid: int, point, normal, values=None, textured:
     d = design(key)
     axes, vals = facade_place(prj, key, bid, point, normal, values, scale=scale)
     return _add_component(prj, d, vals, build(key, vals), axes, textured=textured, variant=variant)
+
+
+def cut_opening_at(prj, bid: int, key: str, axes, vals, checkpoint: bool = True):
+    """Push door/window *key* (placed at *axes*) into building *bid* (one undo step): into its walls as cut_opening
+    does; one reaching above the eaves of its roof piece (roofs.py) is cut like a Cut shape instead, its part above
+    the eaves into the roof's gable, so it comes back when the roof is made again. Returns the building."""
+    b = prj.building(int(bid))
+    shape = opening_shape(key, vals)
+    o, u, z = axes[:3, 3], axes[:3, 0], axes[:3, 2]
+    corners = np.array([o + x * u + h * z for x, h in shape])
+    if b is None or b.roof is None or corners[:, 2].max() <= b.roof.eave + 1e-6:
+        return prj._face_edit(bid, lambda s: cut_opening(s, key, axes, vals), checkpoint=checkpoint)
+    q = Polygon(shape).representative_point()
+    return prj.cut_shape(bid, o + q.x * u + q.y * z, -axes[:3, 1], corners, -float(vals["depth"]),
+                         checkpoint=checkpoint)
 
 
 def cut_opening(s, key: str, axes, vals):

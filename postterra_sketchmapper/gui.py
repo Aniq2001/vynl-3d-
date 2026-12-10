@@ -4937,7 +4937,7 @@ class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, 
                 return False
             self._select_building(bid)
         elif self.click_mode == "pushpull":
-            if b.solid is not None:  # a shaped building: push/pull the face itself
+            if b.solid is not None or b.roof is not None:  # shaped, or a roof piece: the face itself
                 drag = self._begin_face_drag(hit, b)
                 if drag is None:
                     return False

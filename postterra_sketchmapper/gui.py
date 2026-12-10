@@ -1738,6 +1738,7 @@ class MainWindow(SuKeys, RectAxes, ComponentTools, CompactTools, NavigationTools
         self.library_panel.picked.connect(self._library_picked)
         self.library_panel.uploadClicked.connect(self.add_library_images)
         self.library_panel.textClicked.connect(self.add_text_sticker)
+        self._pasted_path = self._pasted_name = None  # the picture the paste box's preview shows
         self.library_panel.pasted.connect(self._add_pasted_picture)
         self.library_panel.paste_box.mime_source = lambda: self._clipboard_mime()
         self.library_panel.listChanged.connect(lambda: self.refresh_steps() if hasattr(self, "top_bar") else None)
@@ -1792,6 +1793,10 @@ class MainWindow(SuKeys, RectAxes, ComponentTools, CompactTools, NavigationTools
         self.s_rot.valueChanged.connect(lambda val: self._sync_pair(self.s_rot_slider, int(round(val))))
         self.s_rot_slider.valueChanged.connect(lambda val: self.s_rot.setValue(val))
         self.s_op.valueChanged.connect(self._sticker_edit)
+        # the paste box's preview: its Size is this width (the size the next click uses, or the selected sticker's)
+        self.library_panel.paste_box.sizeChanged.connect(self.s_w.setValue)
+        self.s_w.valueChanged.connect(self._sync_paste_preview)
+        self.s_h.valueChanged.connect(self._sync_paste_preview)
 
         # the placed stickers: an internal list (the Scene tree shows them under their building)
         self.placed_list = QtWidgets.QListWidget()
@@ -4259,12 +4264,15 @@ class MainWindow(SuKeys, RectAxes, ComponentTools, CompactTools, NavigationTools
     def add_library_image(self, name, image, category=None):
         """Save a picture in the library (the chosen category, or Logos under "All") and pick it for placing."""
         try:
-            self.library_panel.add_image(name, image, category)
+            return self.library_panel.add_image(name, image, category)
         except OSError as e:
             self._hint(f"Could not save '{name}' in the sticker library: {e}")
+            return None
 
     def _library_picked(self, item):
         """A tile was chosen: the next click on a wall places it."""
+        if self.library_panel.paste_box.in_preview() and item.path != self._pasted_path:
+            self.library_panel.paste_box.close_preview()  # the preview's Size is for the pasted picture only
         self.placed_list.setCurrentRow(-1)
         self._library_changed(self.lib_list.currentRow())
         self.set_mode("place")
@@ -4281,8 +4289,25 @@ class MainWindow(SuKeys, RectAxes, ComponentTools, CompactTools, NavigationTools
 
     def _add_pasted_picture(self, pic):
         """A pasted picture goes in the library like an uploaded one, picked so the next click on a wall or roof
-        places it."""
-        self.add_library_image(pic.name, pic.image)
+        places it; the paste box then shows it with the size it will have on the wall."""
+        item = self.add_library_image(pic.name, pic.image)
+        if item is None:  # it couldn't be saved (the hint says why)
+            return
+        self._pasted_path, self._pasted_name = item.path, item.name
+        self.library_panel.paste_box.show_preview(item.image, item.name)
+        self._sync_paste_preview()
+
+    def _sync_paste_preview(self, *_):
+        """The paste box's preview shows the size the next click uses (or the selected sticker's, when that one is
+        of the pasted picture); selecting a sticker of another picture closes it, so its Size never resizes that."""
+        box = self.library_panel.paste_box
+        if not box.in_preview():
+            return
+        st = self.current_sticker()
+        if st is not None and st.name != self._pasted_name:
+            box.close_preview()
+            return
+        box.set_size(self.s_w.value(), self.s_h.value())
 
     def paste_sticker(self) -> bool:
         """Ctrl+V on the Stickers page: the copied picture becomes a sticker ready to place; when nothing copied is a
@@ -4424,6 +4449,7 @@ class MainWindow(SuKeys, RectAxes, ComponentTools, CompactTools, NavigationTools
         if any(self._is_plan(v) for v in self.order):
             self.render_plan()
             self.plotter.render()
+        self._sync_paste_preview()
 
     def _refresh_placed_list(self, select=None):
         self.placed_list.blockSignals(True)

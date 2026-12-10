@@ -197,6 +197,22 @@ def test_a_design_in_a_projected_grid_keeps_it_through_the_prj(fake, tmp_path):
     assert _nearest(real_new, real_old) < 0.005 and _nearest(real_old, real_new) < 0.005
 
 
+def test_a_prj_already_there_is_left_alone_and_the_model_still_lands_right(fake, tmp_path):
+    theirs = pyproj.CRS.from_epsg(3376).to_wkt("WKT1_GDAL")  # e.g. a shapefile's, with the same name
+    (tmp_path / "utm.prj").write_text(theirs, encoding="utf-8")
+    prj = _design(epsg=32649)
+    prj.export_map(tmp_path / "utm.3dml")
+    assert (tmp_path / "utm.prj").read_text(encoding="utf-8") == theirs
+    new = Project()
+    new.new_scene()
+    r = new.import_geo(tmp_path / "utm.3dml")
+    assert new.location.epsg == 3376  # opened in that grid, but at the same place on Earth
+    a = new.geo_frame().lonlat(_model_points(r.models[0]))
+    b = prj.geo_frame().lonlat(_world_points(prj))
+    metres = np.array([111320 * np.cos(np.radians(1.55)), 110574, 1.0])
+    assert _nearest(a * metres, b * metres) < 0.01
+
+
 def test_save_as_3dml_from_the_file_menu_writes_one_that_opens_again(fake, tmp_path, qapp):
     from test_save_as import Host
     from postterra_sketchmapper.ui import save_as

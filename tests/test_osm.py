@@ -255,3 +255,16 @@ def test_a_map_on_its_way_stops_when_cancelled(tmp_path):
     with pytest.raises(MapCancelled):
         map_image(_frame(), (0, 0, 50, 50), TileCache(tmp_path), opener=_recording(seen), cancelled=lambda: True)
     assert not seen, "a cancelled map still fetched tiles"
+
+
+def test_a_huge_area_picks_its_zoom_without_listing_every_tile():
+    import time
+
+    from postterra_sketchmapper.osm import _corners_lonlat, pick_zoom_for, tiles_under
+
+    frame = GeoFrame(Location(lat=1.5597561, lon=110.345397, north=30.0))
+    corners = _corners_lonlat(frame, (-150000, -150000, 150000, 150000))  # a 300 km imported file
+    t = time.perf_counter()
+    z = pick_zoom_for(corners)
+    assert time.perf_counter() - t < 0.5, "it counted millions of tiles one by one"
+    assert len(tiles_under(corners, z)) <= MAX_TILES

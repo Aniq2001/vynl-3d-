@@ -66,16 +66,29 @@ fn grid_index<'py>(
 
 fn grid_reduce(xy: &ArrayView2<f64>, z: &ArrayView1<f64>, ox: f64, oy: f64, cell: f64, nx: usize, ny: usize,
                lowest: bool) -> Array2<f64> {
-    let mut grid = Array2::from_elem((nx, ny), if lowest { f64::INFINITY } else { f64::NEG_INFINITY });
-    for k in 0..xy.nrows() {
-        let (i, j) = cell_of(xy[[k, 0]], xy[[k, 1]], ox, oy, cell, nx, ny);
-        let v = z[k];
-        let g = &mut grid[[i, j]];
-        if (lowest && v < *g) || (!lowest && v > *g) {
-            *g = v;
-        }
-    }
-    grid
+    let empty = || Array2::from_elem((nx, ny), if lowest { f64::INFINITY } else { f64::NEG_INFINITY });
+    (0..xy.nrows())
+        .into_par_iter()
+        .fold(empty, |mut grid, k| {
+            let (i, j) = cell_of(xy[[k, 0]], xy[[k, 1]], ox, oy, cell, nx, ny);
+            let v = z[k];
+            let g = &mut grid[[i, j]];
+            if (lowest && v < *g) || (!lowest && v > *g) {
+                *g = v;
+            }
+            grid
+        })
+        .reduce(empty, |mut left, right| {
+            for i in 0..nx {
+                for j in 0..ny {
+                    let (a, b) = (&mut left[[i, j]], right[[i, j]]);
+                    if (lowest && b < *a) || (!lowest && b > *a) {
+                        *a = b;
+                    }
+                }
+            }
+            left
+        })
 }
 
 /// Lowest z in every grid cell (+inf where a cell has no points).

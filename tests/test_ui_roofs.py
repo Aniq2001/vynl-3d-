@@ -104,6 +104,14 @@ def test_delete_selected_roof_takes_just_the_roof_off(host):
     assert not host.delete_selected_roof()  # nothing selected now
 
 
+def test_after_delete_the_hint_says_the_roof_is_off(host):
+    # the chip in the 3D view said 'Gable roof ... Delete takes the roof off' after the roof was off
+    host.select_roof(1)
+    host.delete_selected_roof()
+    assert "Delete takes the roof off" not in host.hints[-1]
+    assert host.hints[-1].startswith("The roof of building #1 is off")
+
+
 def test_clear_roof_selection(host):
     host.select_roof(1)
     host.clear_roof_selection()
@@ -327,6 +335,7 @@ def test_delete_and_esc(tool):
     tool._roof_click(10, 10)
     assert tool.delete_edited_roof()
     assert prj.building(1).roof is None and tool.roof_editing is None
+    assert tool.hints[-1].startswith("The roof of building #1 is off")  # not the stale 'Gable roof on ...'
     tool._roof_click(10, 10)
     assert tool.roof_editing == 1 and tool._roof_busy()
     tool.escape_roof()

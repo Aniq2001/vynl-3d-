@@ -7,7 +7,10 @@ dashboard only the team can open. The app holds no secret: the receiving address
 a report waits in an outbox on this PC and goes out by itself later; Save to file… writes it as one readable page.
 
 Nothing beyond the kind, the rating and the message leaves the PC unless the user ticks it (a picture of the window,
-app version, graphics, Windows version, the last error) or types a contact e-mail; home-folder paths are shown as ~.
+app version, graphics, Windows version, the last error), adds it (up to 5 pictures, pasted or dropped, and one video
+of at most 25 MB, recorded in PostTerra or attached) or types a contact e-mail; home-folder paths are shown as ~.
+A report that fits the first version (at most one picture, no video) goes as before (v1); otherwise as v2, and its
+video follows in 4 MiB pieces once the report is taken.
 
 This module has no Qt: *Sender* posts through a fetcher with post(url, body, content_type, done(data, status,
 offline), follow_redirects), the app's ui.mappicker.NetworkFetcher."""
@@ -20,10 +23,12 @@ import html
 import json
 import os
 import re
+import math
 import secrets
+import shutil
 import sys
 import time
-from dataclasses import dataclass, field
+from dataclasses import InitVar, dataclass, field
 from pathlib import Path
 
 from . import __version__
@@ -42,6 +47,14 @@ MAX_ERROR = 3000  # characters of the last error's details (its end: where the t
 KEEP_DAYS = 60  # a report that could not go out in this long is dropped
 KEEP_MAX = 20  # the outbox keeps the newest this many
 PER_HOUR = 10  # sends from one PC in a rolling hour; more wait in the outbox
+MAX_PICTURES = 5  # pictures in one report, the window's picture included
+MAX_VIDEO = 25_000_000  # bytes of one video (MB = 1,000,000 bytes)
+PIECE = 4_194_304  # a video goes in pieces of this many bytes (4 MiB; the last is smaller)
+KEEP_VIDEO_DAYS = 7  # a video that could not go out in this long is dropped (its report still goes)
+KEEP_VIDEOS = 3  # the outbox keeps the newest this many videos
+MAX_VIDEO_NAME = 200
+VIDEO_TYPES = {".mp4": "video/mp4", ".mov": "video/quicktime", ".webm": "video/webm", ".mkv": "video/x-matroska",
+               ".avi": "video/x-msvideo", ".wmv": "video/x-ms-wmv"}
 
 SENT = "Sent — thank you! The PostTerra team reads every report."
 OFFLINE = "No internet just now: your report is kept on this PC and goes out by itself later."
@@ -52,6 +65,11 @@ BUSY = "The PostTerra feedback page is busy just now: your report is kept and go
 REFUSED_BY = "The PostTerra feedback page did not take it ({why}). It is kept and tried again later."
 ODD = ("The PostTerra feedback page did not answer as expected (answer {status}). Your report is kept and tried again "
        "later.")
+TOO_BIG = "That video is larger than 25 MB. Use Record the problem (it keeps videos small), or trim it first."
+NOT_A_VIDEO = "PostTerra takes MP4, MOV, WebM, MKV, AVI or WMV videos."
+NEEDS_UPDATE = ("The PostTerra feedback page needs an update to take pictures or videos: your report is kept and goes "
+                "out once it has it.")
+VIDEO_NOT_SENT = "A video was attached but could not be sent"
 NOT_KEPT = ("Your report could not be sent now, and it could not be kept on this PC either (the disk may be full). "
             "Save to file… keeps it.")
 
@@ -79,9 +97,66 @@ def _picture(text) -> bytes:
 
 
 @dataclass
+class Video:
+    """A video that goes with a report: *path* the file sent (the outbox's own copy once the report is kept)."""
+    name: str
+    bytes: int
+    type: str
+    path: str
+    id: str = field(default_factory=lambda: secrets.token_hex(6))
+
+    @property
+    def parts(self) -> int:
+        return max(1, math.ceil(self.bytes / PIECE))
+
+    def piece(self, index: int) -> bytes:
+        """Piece *index* (0-based) of the file: PIECE bytes, the last fewer."""
+        with open(self.path, "rb") as f:
+            f.seek(index * PIECE)
+            return f.read(PIECE)
+
+    def meta(self) -> dict:
+        """What the receiving script is told about it."""
+        return {"id": self.id, "name": self.name, "bytes": self.bytes, "parts": self.parts, "type": self.type}
+
+    def to_json(self) -> dict:
+        return {**self.meta(), "path": self.path}
+
+    @classmethod
+    def of_file(cls, path) -> "Video":
+        """The video in file *path*; ValueError (a sentence for the user) when it is not one PostTerra takes."""
+        p = Path(path)
+        kind = VIDEO_TYPES.get(p.suffix.lower())
+        if kind is None:
+            raise ValueError(NOT_A_VIDEO)
+        size = p.stat().st_size
+        if size > MAX_VIDEO:
+            raise ValueError(TOO_BIG)
+        if size <= 0:
+            raise ValueError("That video file is empty.")
+        name = p.name if len(p.name) <= MAX_VIDEO_NAME else p.stem[:MAX_VIDEO_NAME - len(p.suffix)] + p.suffix
+        return cls(name=name, bytes=size, type=kind, path=str(p))
+
+    @classmethod
+    def from_json(cls, d) -> "Video":
+        if not isinstance(d, dict):
+            raise ValueError("not a video")
+        vid, name, size, kind, path = d.get("id"), d.get("name"), d.get("bytes"), d.get("type"), d.get("path")
+        if not isinstance(vid, str) or not _ID.match(vid) or not isinstance(name, str) or \
+                not 0 < len(name) <= MAX_VIDEO_NAME:
+            raise ValueError("bad video id or name")
+        if isinstance(size, bool) or not isinstance(size, int) or not 0 < size <= MAX_VIDEO:
+            raise ValueError("bad video size")
+        if kind not in VIDEO_TYPES.values() or not isinstance(path, str) or not path:
+            raise ValueError("bad video type or file")
+        return cls(name=name, bytes=size, type=kind, path=path, id=vid)
+
+
+@dataclass
 class Report:
-    """One report. *rating* 0 = none given; *details* the ticked extras as text (details_text); *picture_jpeg* the
-    window's picture when the user ticked it (sent with the report, and kept with it in the outbox)."""
+    """One report. *rating* 0 = none given; *details* the ticked extras as text (details_text); *pictures* JPEGs
+    (the window's picture first when ticked: *picture_jpeg* given when it is made goes first), at most MAX_PICTURES;
+    *video* one Video or None. All of it is sent with the report and kept with it in the outbox."""
     kind: str
     message: str
     rating: int = 0
@@ -89,13 +164,35 @@ class Report:
     details: str = ""
     id: str = field(default_factory=lambda: secrets.token_hex(6))
     created: str = field(default_factory=_now_iso)
-    picture_jpeg: bytes = field(default=b"", repr=False)
+    pictures: list = field(default_factory=list, repr=False)
+    video: Video | None = None
+    picture_jpeg: InitVar[bytes] = b""
+
+    def __post_init__(self, picture_jpeg: bytes) -> None:
+        pictures = [bytes(picture_jpeg)] if picture_jpeg else []
+        self.pictures = pictures + [bytes(p) for p in self.pictures if p]
+        if len(self.pictures) > MAX_PICTURES:
+            raise ValueError(f"at most {MAX_PICTURES} pictures")
+
+    def needs_v2(self) -> bool:
+        """More than the first version takes: several pictures, or a video."""
+        return len(self.pictures) > 1 or self.video is not None
+
+    def without_video(self) -> "Report":
+        """The same report, its video gone and a note saying so in its details."""
+        details = f"{self.details}\n{VIDEO_NOT_SENT}" if self.details else VIDEO_NOT_SENT
+        return Report(kind=self.kind, message=self.message, rating=self.rating, contact=self.contact, details=details,
+                      id=self.id, created=self.created, pictures=list(self.pictures))
 
     def to_json(self) -> dict:
         d = {"kind": self.kind, "message": self.message, "rating": self.rating, "contact": self.contact,
              "details": self.details, "id": self.id, "created": self.created}
-        if self.picture_jpeg:
-            d["picture"] = base64.b64encode(self.picture_jpeg).decode("ascii")
+        if len(self.pictures) == 1:  # as the first version kept it: an older PostTerra still reads it
+            d["picture"] = base64.b64encode(self.pictures[0]).decode("ascii")
+        elif self.pictures:
+            d["pictures"] = [base64.b64encode(p).decode("ascii") for p in self.pictures]
+        if self.video is not None:
+            d["video"] = self.video.to_json()
         return d
 
     @classmethod
@@ -113,9 +210,19 @@ class Report:
             raise ValueError("bad contact or details")
         if not isinstance(rid, str) or not _ID.match(rid) or not isinstance(created, str) or len(created) > 40:
             raise ValueError("bad id or date")
-        picture = _picture(d["picture"]) if "picture" in d else b""  # reports kept by the form version have none
+        if "pictures" in d:  # this version
+            if not isinstance(d["pictures"], list) or len(d["pictures"]) > MAX_PICTURES:
+                raise ValueError("bad pictures")
+            pictures = [_picture(p) for p in d["pictures"]]
+        else:  # kept by an earlier version: one picture at most (the form version: none)
+            pictures = [_picture(d["picture"])] if "picture" in d else []
+        video = Video.from_json(d["video"]) if d.get("video") is not None else None
         return cls(kind=kind, message=message, rating=rating, contact=contact, details=details, id=rid,
-                   created=created, picture_jpeg=picture)
+                   created=created, pictures=pictures, video=video)
+
+
+# the window's picture (or the first one added), for code written when a report had at most one
+Report.picture_jpeg = property(lambda self: self.pictures[0] if self.pictures else b"")
 
 
 # ------------------------------------------------------------------ the receiving address and what goes to it
@@ -125,12 +232,30 @@ def receiver_ok(url: str) -> bool:
 
 
 def report_body(report: Report) -> bytes:
-    """The report as the receiving script reads it (UTF-8 JSON); the picture only when there is one."""
-    d = {"v": 1, "id": report.id, "created": report.created, "kind": report.kind, "rating": report.rating,
-         "message": report.message, "contact": report.contact.strip(), "details": report.details[:MAX_DETAILS]}
-    if report.picture_jpeg:
-        d["picture"] = base64.b64encode(report.picture_jpeg).decode("ascii")
+    """The report as the receiving script reads it (UTF-8 JSON). v1 (as before) when it has at most one picture and
+    no video; else v2: every picture in *pictures* (no *picture*) and what its video is (the file follows in pieces)."""
+    v2 = report.needs_v2()
+    d = {"v": 2 if v2 else 1, "id": report.id, "created": report.created, "kind": report.kind,
+         "rating": report.rating, "message": report.message, "contact": report.contact.strip(),
+         "details": report.details[:MAX_DETAILS]}
+    if v2:
+        d["pictures"] = [base64.b64encode(p).decode("ascii") for p in report.pictures]
+        if report.video is not None:
+            d["video"] = report.video.meta()
+    elif report.pictures:
+        d["picture"] = base64.b64encode(report.pictures[0]).decode("ascii")
     return json.dumps(d, ensure_ascii=False).encode("utf-8")
+
+
+def piece_body(report_id: str, video: Video, index: int, data: bytes) -> bytes:
+    """Piece *index* of *report_id*'s video, as the receiving script reads it."""
+    return json.dumps({"v": 2, "part_of": report_id, "video": video.id, "index": index, "parts": video.parts,
+                       "data": base64.b64encode(data).decode("ascii")}).encode("utf-8")
+
+
+def dropped_body(report_id: str, video_id: str) -> bytes:
+    """Tells the receiving script that the rest of *report_id*'s video will never come."""
+    return json.dumps({"v": 2, "part_of": report_id, "video": video_id, "dropped": True}).encode("utf-8")
 
 
 def read_answer(data) -> dict:
@@ -258,23 +383,31 @@ img {{ max-width: 100%; border: 1px solid #dde; border-radius: 8px; margin-top: 
 <tr><th>Message</th><td class="text">{message}</td></tr>
 <tr><th>Contact</th><td>{contact}</td></tr>
 <tr><th>Details</th><td>{details}</td></tr>
+<tr><th>Video</th><td>{video}</td></tr>
 </table>
 {shot}
 </main></body></html>
 """
 
 
-def report_html(report: Report) -> str:
-    """One page to e-mail by hand: every text escaped, nothing it can load or run (only its own picture)."""
+def report_html(report: Report, video_file: str = "") -> str:
+    """One page to e-mail by hand: every text escaped, nothing it can load or run (only its own pictures).
+    *video_file*: the name the video was saved under next to the page (Save to file… copies it there)."""
     e = html.escape
     rating = f"{'★' * report.rating}{'☆' * (5 - report.rating)} ({report.rating} of 5)" if report.rating else "none given"
-    shot = ""
-    if report.picture_jpeg:
-        data = base64.b64encode(report.picture_jpeg).decode("ascii")
-        shot = f'<img alt="Picture of the SketchMapper window" src="data:image/jpeg;base64,{data}">'
+    shots = []
+    for i, p in enumerate(report.pictures):
+        data = base64.b64encode(p).decode("ascii")
+        shots.append(f'<img alt="Picture {i + 1} with the report" src="data:image/jpeg;base64,{data}">')
+    video = "none added"
+    if report.video is not None:
+        video = f"{e(report.video.name)}, {report.video.bytes / 1_000_000:.1f} MB"
+        if video_file:
+            video += f" — saved next to this page as {e(video_file)}"
     return _PAGE.format(kind=e(report.kind), created=e(report.created.replace("T", " ")), rid=e(report.id),
                         rating=e(rating), message=e(report.message), contact=e(report.contact.strip()) or "none given",
-                        details=f"<pre>{e(report.details)}</pre>" if report.details else "none added", shot=shot)
+                        details=f"<pre>{e(report.details)}</pre>" if report.details else "none added",
+                        video=video, shot="\n".join(shots))
 
 
 def default_file_name(report: Report) -> str:
@@ -287,18 +420,53 @@ def default_file_name(report: Report) -> str:
 
 # ------------------------------------------------------------------ the outbox
 class Outbox:
-    """Reports waiting to go out, one JSON file each in *folder*/outbox, oldest first."""
+    """Reports waiting to go out, one JSON file each in *folder*/outbox, oldest first. A report's video is copied to
+    *folder*/outbox/videos/<report id><ext>, with <report id>.json beside it: when it was kept, what it is, and how
+    far it got ({"report_sent", "taken"}, and "dropped" once given up after its report went). A video stays after its
+    report is sent, until its last piece is taken."""
 
     def __init__(self, folder, now=time.time):
         self.folder = Path(folder) / "outbox"
+        self.videos = self.folder / "videos"
         self.now = now
 
+    # reports
     def add(self, report: Report) -> None:
         if not _ID.match(report.id):
             raise ValueError("bad report id")
+        if report.video is not None:
+            report = Report(kind=report.kind, message=report.message, rating=report.rating, contact=report.contact,
+                            details=report.details, id=report.id, created=report.created,
+                            pictures=list(report.pictures), video=self._keep_video(report.id, report.video))
         doc = {"queued_at": self.now(), "report": report.to_json()}
         _write_atomic(self.folder / f"{report.id}.json", json.dumps(doc, ensure_ascii=False).encode("utf-8"))
         self.prune()
+
+    def _keep_video(self, report_id: str, video: Video) -> Video:
+        """The outbox's own copy of *video* (made once), and its progress file."""
+        ext = Path(video.name).suffix.lower()
+        if ext not in VIDEO_TYPES:
+            ext = next((k for k, v in VIDEO_TYPES.items() if v == video.type), ".mp4")
+        copy = self.videos / f"{report_id}{ext}"
+        if not self._inside(video.path) or Path(video.path) != copy:
+            self.videos.mkdir(parents=True, exist_ok=True)
+            tmp = copy.with_name(copy.name + f".{secrets.token_hex(3)}.tmp")
+            try:
+                shutil.copyfile(video.path, tmp)
+                os.replace(tmp, copy)
+            finally:
+                tmp.unlink(missing_ok=True)
+        kept = Video(name=video.name, bytes=copy.stat().st_size, type=video.type, path=str(copy), id=video.id)
+        if self._video_doc(report_id) is None:
+            self._write_video_doc(report_id, {"queued_at": self.now(), "video": kept.to_json(),
+                                              "state": {"report_sent": False, "taken": 0}})
+        return kept
+
+    def _inside(self, path) -> bool:
+        try:
+            return Path(path).resolve().parent == self.videos.resolve()
+        except (OSError, ValueError):
+            return False
 
     def _rows(self) -> list:
         rows = []
@@ -307,7 +475,11 @@ class Outbox:
         for p in self.folder.glob("*.json"):
             try:
                 doc = json.loads(p.read_text(encoding="utf-8"))
-                rows.append((float(doc["queued_at"]), Report.from_json(doc["report"]), p))
+                report = Report.from_json(doc["report"])
+                if report.video is not None and not (self._inside(report.video.path) and
+                                                     Path(report.video.path).is_file()):
+                    report = report.without_video()  # never a file from anywhere else; a lost copy: it goes without
+                rows.append((float(doc["queued_at"]), report, p))
             except (OSError, ValueError, KeyError, TypeError):
                 try:
                     p.unlink()  # half-written or not the app's: it can never be sent
@@ -320,21 +492,123 @@ class Outbox:
         return [r for _t, r, _p in self._rows()]
 
     def drop(self, report_id: str) -> None:
+        """The report is gone (sent, or given up); its video too unless the report went and the video still goes."""
         if _ID.match(str(report_id)):
             try:
                 (self.folder / f"{report_id}.json").unlink()
             except OSError:
                 pass
+            state = self.video_state(report_id)
+            if state is not None and not state.get("report_sent"):
+                self._remove_video(report_id)
 
-    def prune(self) -> None:
+    # videos
+    def _video_doc(self, report_id: str) -> dict | None:
+        try:
+            doc = json.loads((self.videos / f"{report_id}.json").read_text(encoding="utf-8"))
+            return doc if isinstance(doc, dict) and isinstance(doc.get("state"), dict) else None
+        except (OSError, ValueError):
+            return None
+
+    def _write_video_doc(self, report_id: str, doc: dict) -> None:
+        _write_atomic(self.videos / f"{report_id}.json", json.dumps(doc, ensure_ascii=False).encode("utf-8"))
+
+    def _video_files(self, report_id: str) -> list:
+        return [f for f in self.videos.glob(f"{report_id}.*") if f.suffix.lower() in VIDEO_TYPES]
+
+    def _remove_video(self, report_id: str, keep_state: bool = False) -> None:
+        for f in self._video_files(report_id):
+            f.unlink(missing_ok=True)
+        if not keep_state:
+            (self.videos / f"{report_id}.json").unlink(missing_ok=True)
+
+    def video_state(self, report_id: str) -> dict | None:
+        """How far *report_id*'s video got: {"report_sent": bool, "taken": pieces taken} (and "dropped": True once
+        given up after its report went), or None when it has none waiting."""
+        doc = self._video_doc(report_id) if _ID.match(str(report_id)) else None
+        return dict(doc["state"]) if doc else None
+
+    def set_video_state(self, report_id: str, state: dict) -> None:
+        doc = self._video_doc(report_id)
+        if doc is not None:
+            doc["state"] = dict(state)
+            self._write_video_doc(report_id, doc)
+
+    def video_done(self, report_id: str) -> None:
+        """Every piece was taken, or the script wants no more: the video and its progress go."""
+        if _ID.match(str(report_id)):
+            self._remove_video(report_id)
+
+    def waiting_videos(self) -> list:
+        """(report id, Video or None when dropped, state) for each video whose report went, oldest first."""
+        out = []
+        if not self.videos.is_dir():
+            return out
+        for p in self.videos.glob("*.json"):
+            rid = p.stem
+            doc = self._video_doc(rid) if _ID.match(rid) else None
+            if doc is None or not doc["state"].get("report_sent"):
+                continue
+            video = None
+            if not doc["state"].get("dropped"):
+                try:
+                    video = Video.from_json(doc["video"])
+                except (ValueError, KeyError):
+                    video = None
+                if video is None or not (self._inside(video.path) and Path(video.path).is_file()):
+                    doc["state"]["dropped"] = True  # its file is gone: the script is told
+                    video = None
+            out.append((float(doc.get("queued_at", 0)), rid, video, dict(doc["state"]), doc.get("video", {})))
+        out.sort(key=lambda r: r[0])
+        return [(rid, video, state | ({"video_id": meta.get("id")} if video is None else {}))
+                for _t, rid, video, state, meta in out]
+
+    def prune(self) -> list[str]:
+        """Drop reports past KEEP_DAYS and all but the newest KEEP_MAX, and videos past KEEP_VIDEO_DAYS and all but the
+        newest KEEP_VIDEOS. A report whose video is dropped before it went is kept without it (with a note); after
+        it went, its progress is marked "dropped" so the receiving script is told. The report ids whose videos were
+        dropped."""
         rows = self._rows()
         too_old = self.now() - KEEP_DAYS * 86400
-        for i, (t, _r, p) in enumerate(rows):
+        for i, (t, r, p) in enumerate(rows):
             if t < too_old or i < len(rows) - KEEP_MAX:
                 try:
                     p.unlink()
                 except OSError:
                     pass
+                state = self.video_state(r.id)
+                if state is not None and not state.get("report_sent"):
+                    self._remove_video(r.id)
+        dropped = []
+        if not self.videos.is_dir():
+            return dropped
+        live = []
+        for p in self.videos.glob("*.json"):
+            doc = self._video_doc(p.stem) if _ID.match(p.stem) else None
+            if doc is None:
+                p.unlink(missing_ok=True)
+            elif not doc["state"].get("dropped"):
+                live.append((float(doc.get("queued_at", 0)), p.stem, doc))
+        live.sort(key=lambda x: x[0])
+        video_too_old = self.now() - KEEP_VIDEO_DAYS * 86400
+        for i, (t, rid, doc) in enumerate(live):
+            if t >= video_too_old and i >= len(live) - KEEP_VIDEOS:
+                continue
+            dropped.append(rid)
+            if doc["state"].get("report_sent"):
+                self._remove_video(rid, keep_state=True)
+                doc["state"]["dropped"] = True
+                self._write_video_doc(rid, doc)
+            else:
+                self._remove_video(rid)
+                report_file = self.folder / f"{rid}.json"
+                try:
+                    rdoc = json.loads(report_file.read_text(encoding="utf-8"))
+                    rdoc["report"] = Report.from_json(rdoc["report"]).without_video().to_json()
+                    _write_atomic(report_file, json.dumps(rdoc, ensure_ascii=False).encode("utf-8"))
+                except (OSError, ValueError, KeyError, TypeError):
+                    pass  # no report (or a broken one): nothing to keep
+        return dropped
 
 
 # ------------------------------------------------------------------ sending

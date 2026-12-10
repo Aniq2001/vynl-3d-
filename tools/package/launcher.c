@@ -8,11 +8,25 @@
    runtime\python313._pth fixes the module search path, so a Python installed on the PC (or PYTHONPATH) never mixes in.
 
    Given Python's own first argument (-m, -c, -I ...) it runs Python as given: the app starts jobs with its own
-   sys.executable that way. Anything else (no argument, a file to open, --open, --graphics=low) starts the app. */
+   sys.executable that way. Anything else (no argument, a file to open, --open, --graphics=low) starts the app.
+
+   Updates. The app stages a new version in app.next\ and writes app.next\READY last. At an app start (never at a
+   start with Python's own flags), before Python is loaded:
+     1. While another copy of the app is open (it holds the mutex Local\PostTerraSketchMapper.App) nothing is moved.
+     2. If app.next\READY exists: app.prev\ is deleted, app\ renamed to app.prev\ and app.next\ to app\, and
+        app\PENDING written as 0. A closing app (Restart) still holds the mutex and its loaded files for a moment, so
+        this is tried every 250 ms for up to 10 s (POSTTERRA_LAUNCHER_WAIT_MS); then the old app starts as it is.
+        If app.next\ can't become app\, app.prev\ goes back to app\.
+     3. If app\PENDING exists (the app deletes it once it has run for 10 s): below 2 it counts this start; at 2 the
+        new version failed to start twice, so app\ becomes app.bad\, app.prev\ becomes app\ again, the bad build is
+        added to updates\bad.txt and app.bad\ deleted. With no app.prev\ to go back to, app\ stays and PENDING goes.
+   None of this shows a message or stops a start: whatever is in app\ then is started.
+   POSTTERRA_LAUNCHER_SWAP_ONLY=1 (tests) does steps 1-3 and exits without loading Python. */
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <shellapi.h>
 #include <stdlib.h>
+#include <string.h>
 #include <wchar.h>
 
 /* laptops with two graphics chips: draw on the fast one (NVIDIA Optimus, AMD PowerXpress / Enduro) */
@@ -22,6 +36,8 @@ __declspec(dllexport) int AmdPowerXpressRequestHighPerformance = 1;
 typedef int(__cdecl *PyMainFn)(int, wchar_t **);
 
 #define LONG_PATH 32768
+#define APP_MUTEX L"Local\\PostTerraSketchMapper.App"
+#define LAUNCHER_MUTEX L"Local\\PostTerraSketchMapper.Launcher" /* two launchers started at once take turns */
 
 static int fail(const wchar_t *what, const wchar_t *path)
 {
@@ -37,18 +53,285 @@ static int python_flag(const wchar_t *a)
     return a[0] == L'-' && a[1] != L'-' && a[1] != 0;
 }
 
+/* ---------------------------------------------------------------------- updates: swap in, count starts, go back */
+static struct {
+    wchar_t app[LONG_PATH], next[LONG_PATH], ready[LONG_PATH], prev[LONG_PATH], bad[LONG_PATH], pending[LONG_PATH],
+        bad_build[LONG_PATH], updates[LONG_PATH], bad_list[LONG_PATH];
+} f;
+
+static int exists(const wchar_t *path)
+{
+    return GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES;
+}
+
+static int is_folder(const wchar_t *path)
+{
+    DWORD a = GetFileAttributesW(path);
+    return a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY);
+}
+
+static int app_open(void)
+{
+    HANDLE h = OpenMutexW(SYNCHRONIZE, FALSE, APP_MUTEX);
+    if (!h)
+        return 0;
+    CloseHandle(h);
+    return 1;
+}
+
+/* delete what is in the folder path[0..len), then the folder (path: a LONG_PATH buffer, given back unchanged) */
+static void remove_in(wchar_t *path, size_t len)
+{
+    WIN32_FIND_DATAW fd;
+    HANDLE h = INVALID_HANDLE_VALUE;
+    if (len + 3 <= LONG_PATH) {
+        path[len] = L'\\', path[len + 1] = L'*', path[len + 2] = 0;
+        h = FindFirstFileW(path, &fd);
+        path[len] = 0;
+    }
+    if (h != INVALID_HANDLE_VALUE) {
+        do {
+            const wchar_t *name = fd.cFileName;
+            size_t n = wcslen(name);
+            if ((name[0] == L'.' && (name[1] == 0 || (name[1] == L'.' && name[2] == 0))) || len + n + 2 > LONG_PATH)
+                continue;
+            path[len] = L'\\';
+            wmemcpy(path + len + 1, name, n + 1);
+            if (fd.dwFileAttributes & FILE_ATTRIBUTE_READONLY)
+                SetFileAttributesW(path, FILE_ATTRIBUTE_NORMAL);
+            if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY))
+                DeleteFileW(path);
+            else if (fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)
+                RemoveDirectoryW(path); /* a link: only the link goes, never what it points at */
+            else
+                remove_in(path, len + 1 + n);
+            path[len] = 0;
+        } while (FindNextFileW(h, &fd));
+        FindClose(h);
+    }
+    RemoveDirectoryW(path);
+}
+
+/* delete a folder with all that is in it (or a file); 1 when it is gone */
+static int remove_tree(const wchar_t *path)
+{
+    static wchar_t buf[LONG_PATH];
+    DWORD a = GetFileAttributesW(path);
+    if (a == INVALID_FILE_ATTRIBUTES)
+        return 1;
+    if (a & FILE_ATTRIBUTE_READONLY)
+        SetFileAttributesW(path, FILE_ATTRIBUTE_NORMAL);
+    if (!(a & FILE_ATTRIBUTE_DIRECTORY))
+        DeleteFileW(path);
+    else if (a & FILE_ATTRIBUTE_REPARSE_POINT)
+        RemoveDirectoryW(path);
+    else {
+        size_t n = wcslen(path);
+        wmemcpy(buf, path, n + 1);
+        remove_in(buf, n);
+    }
+    return !exists(path);
+}
+
+/* putting a folder back where it was: a virus scanner may hold a file in it for a moment, so try for 2 s */
+static int move_back(const wchar_t *from, const wchar_t *to)
+{
+    for (int i = 0; i < 8; ++i) {
+        if (MoveFileExW(from, to, 0))
+            return 1;
+        Sleep(250);
+    }
+    return MoveFileExW(from, to, 0);
+}
+
+/* the start of a small file, as a 0-terminated string (empty when it can't be read) */
+static void read_small(const wchar_t *path, char *buf, DWORD size)
+{
+    DWORD got = 0;
+    HANDLE h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
+                           OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h != INVALID_HANDLE_VALUE) {
+        if (!ReadFile(h, buf, size - 1, &got, NULL))
+            got = 0;
+        CloseHandle(h);
+    }
+    buf[got] = 0;
+}
+
+static void write_small(const wchar_t *path, const char *text)
+{
+    DWORD done = 0;
+    HANDLE h = CreateFileW(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h != INVALID_HANDLE_VALUE) {
+        WriteFile(h, text, (DWORD)strlen(text), &done, NULL);
+        CloseHandle(h);
+    }
+}
+
+/* the build named in app.bad\postterra_sketchmapper\BUILD.txt goes on a line of its own in updates\bad.txt: the app
+   never takes that update again */
+static void note_bad_build(void)
+{
+    static char text[4096];
+    char *build = NULL, *line = text;
+    read_small(f.bad_build, text, sizeof text);
+    if (strncmp(line, "\xEF\xBB\xBF", 3) == 0)
+        line += 3;
+    while (line && *line && !build) {
+        char *end = strchr(line, '\n');
+        if (end)
+            *end = 0;
+        if (strncmp(line, "build=", 6) == 0)
+            build = line + 6;
+        line = end ? end + 1 : NULL;
+    }
+    if (!build)
+        return;
+    while (*build == ' ' || *build == '\t')
+        ++build;
+    size_t n = strlen(build);
+    while (n && (build[n - 1] == '\r' || build[n - 1] == ' ' || build[n - 1] == '\t'))
+        build[--n] = 0;
+    if (!n)
+        return;
+    build[n] = '\n'; /* its terminator becomes the line end: n + 1 bytes are written */
+
+    CreateDirectoryW(f.updates, NULL);
+    HANDLE h = CreateFileW(f.bad_list, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ, NULL, OPEN_ALWAYS,
+                           FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE)
+        return;
+    LARGE_INTEGER size, at;
+    char last = '\n';
+    DWORD got = 0, done = 0;
+    if (GetFileSizeEx(h, &size) && size.QuadPart > 0) {
+        at.QuadPart = size.QuadPart - 1;
+        if (!SetFilePointerEx(h, at, NULL, FILE_BEGIN) || !ReadFile(h, &last, 1, &got, NULL) || got != 1)
+            last = '\n';
+    }
+    at.QuadPart = 0;
+    if (SetFilePointerEx(h, at, NULL, FILE_END)) {
+        if (last != '\n')
+            WriteFile(h, "\n", 1, &done, NULL);
+        WriteFile(h, build, (DWORD)n + 1, &done, NULL);
+    }
+    CloseHandle(h);
+}
+
+/* step 2: app.next\ becomes app\, the old app is kept as app.prev\ */
+static void swap_in(DWORD wait_ms)
+{
+    if (is_folder(f.app)) {
+        ULONGLONG end = GetTickCount64() + wait_ms;
+        while (app_open() || !remove_tree(f.prev) || !MoveFileExW(f.app, f.prev, 0)) {
+            if (GetTickCount64() >= end)
+                return; /* still open, or its files still in use: the old app starts; the swap waits for next time */
+            Sleep(250);
+        }
+        if (!MoveFileExW(f.next, f.app, 0)) {
+            move_back(f.prev, f.app);
+            return;
+        }
+    } else if (!MoveFileExW(f.next, f.app, 0)) { /* no app\ at all: nothing to keep */
+        return;
+    }
+    write_small(f.pending, "0");
+}
+
+/* step 3 at 2: the new version failed to start twice, so the one before it comes back */
+static void go_back(void)
+{
+    if (!is_folder(f.prev)) { /* nothing to go back to: this one stays */
+        DeleteFileW(f.pending);
+        return;
+    }
+    if (!remove_tree(f.bad) || !MoveFileExW(f.app, f.bad, 0))
+        return; /* in use: PENDING stays, and the next start tries again */
+    if (!MoveFileExW(f.prev, f.app, 0)) {
+        move_back(f.bad, f.app);
+        return;
+    }
+    DeleteFileW(f.pending); /* the app that came back ran before: nothing to count */
+    note_bad_build();
+    remove_tree(f.bad);
+}
+
+/* step 3: count the starts of a new version until the app says it started fine (by deleting PENDING) */
+static void count_start(void)
+{
+    char text[32];
+    if (!exists(f.pending))
+        return;
+    read_small(f.pending, text, sizeof text);
+    unsigned long count = strtoul(text, NULL, 10);
+    if (count >= 2)
+        go_back();
+    else
+        write_small(f.pending, count ? "2" : "1");
+}
+
+static void update_folders(const wchar_t *here)
+{
+    static wchar_t top[LONG_PATH];
+    wchar_t val[16];
+    DWORD wait_ms = 10000, n = GetEnvironmentVariableW(L"POSTTERRA_LAUNCHER_WAIT_MS", val, 16);
+    if (n > 0 && n < 16)
+        wait_ms = wcstoul(val, NULL, 10);
+
+    /* \\?\ paths: a folder deeper than 260 characters can still be moved and deleted */
+    if (wcsncmp(here, L"\\\\?\\", 4) == 0)
+        _snwprintf_s(top, LONG_PATH, _TRUNCATE, L"%s", here);
+    else if (wcsncmp(here, L"\\\\", 2) == 0)
+        _snwprintf_s(top, LONG_PATH, _TRUNCATE, L"\\\\?\\UNC\\%s", here + 2);
+    else
+        _snwprintf_s(top, LONG_PATH, _TRUNCATE, L"\\\\?\\%s", here);
+    _snwprintf_s(f.app, LONG_PATH, _TRUNCATE, L"%s\\app", top);
+    _snwprintf_s(f.next, LONG_PATH, _TRUNCATE, L"%s\\app.next", top);
+    _snwprintf_s(f.ready, LONG_PATH, _TRUNCATE, L"%s\\app.next\\READY", top);
+    _snwprintf_s(f.prev, LONG_PATH, _TRUNCATE, L"%s\\app.prev", top);
+    _snwprintf_s(f.bad, LONG_PATH, _TRUNCATE, L"%s\\app.bad", top);
+    _snwprintf_s(f.pending, LONG_PATH, _TRUNCATE, L"%s\\app\\PENDING", top);
+    _snwprintf_s(f.bad_build, LONG_PATH, _TRUNCATE, L"%s\\app.bad\\postterra_sketchmapper\\BUILD.txt", top);
+    _snwprintf_s(f.updates, LONG_PATH, _TRUNCATE, L"%s\\updates", top);
+    _snwprintf_s(f.bad_list, LONG_PATH, _TRUNCATE, L"%s\\updates\\bad.txt", top);
+
+    HANDLE lock = CreateMutexW(NULL, FALSE, LAUNCHER_MUTEX);
+    if (lock && WaitForSingleObject(lock, wait_ms + 5000) == WAIT_TIMEOUT) {
+        CloseHandle(lock); /* the other launcher is still at it: leave the folders to it */
+        return;
+    }
+    if (exists(f.ready))
+        swap_in(wait_ms);
+    if (!app_open()) /* another copy open: its start was counted already */
+        count_start();
+    if (lock) {
+        ReleaseMutex(lock);
+        CloseHandle(lock);
+    }
+}
+
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show)
 {
     static wchar_t here[LONG_PATH], runtime[LONG_PATH], dll[LONG_PATH];
     wchar_t flag[4];
-    if (GetEnvironmentVariableW(L"POSTTERRA_LAUNCHER_SWAP_ONLY", flag, 4) == 1 && flag[0] == L'1')
-        return 0;
+    int swap_only = GetEnvironmentVariableW(L"POSTTERRA_LAUNCHER_SWAP_ONLY", flag, 4) == 1 && flag[0] == L'1';
     DWORD n = GetModuleFileNameW(NULL, here, LONG_PATH);
     if (n == 0 || n >= LONG_PATH)
-        return fail(L"The program could not find its own folder.", L"");
+        return swap_only ? 1 : fail(L"The program could not find its own folder.", L"");
     wchar_t *slash = wcsrchr(here, L'\\');
     if (slash)
         *slash = 0;
+
+    int argc = 0;
+    wchar_t **argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+    if (!argv)
+        return swap_only ? 1 : fail(L"The command line could not be read.", L"");
+    int app_start = !(argc > 1 && python_flag(argv[1]));
+    if (app_start)
+        update_folders(here); /* a staged update goes in, one that keeps failing goes out; never stops the start */
+    if (swap_only)
+        return 0;
+
     _snwprintf_s(runtime, LONG_PATH, _TRUNCATE, L"%s\\runtime", here);
     _snwprintf_s(dll, LONG_PATH, _TRUNCATE, L"%s\\python313.dll", runtime);
 
@@ -63,16 +346,12 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show)
     if (!py_main)
         return fail(L"Its Python runtime is damaged:", dll);
 
-    int argc = 0;
-    wchar_t **argv = CommandLineToArgvW(GetCommandLineW(), &argc);
-    if (!argv)
-        return fail(L"The command line could not be read.", L"");
     wchar_t **args = (wchar_t **)calloc((size_t)argc + 8, sizeof *args);
     if (!args)
         return fail(L"Out of memory.", L"");
     int k = 0;
     args[k++] = argv[0];
-    if (!(argc > 1 && python_flag(argv[1]))) {
+    if (app_start) {
         args[k++] = L"-m";
         args[k++] = L"postterra_sketchmapper";
 #ifdef SAFE_GRAPHICS

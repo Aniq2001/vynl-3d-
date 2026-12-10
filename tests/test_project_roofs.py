@@ -284,3 +284,15 @@ def test_a_round_window_recess_is_not_a_roof_to_lift():
     assert lid is None and walls is s and z == pytest.approx(9.0)
     nb = prj.set_roof(b.id, RoofSpec("gable"))
     assert nb.solid is s and nb.roof.eave == pytest.approx(9.0)
+
+
+def test_roof_preview_changes_nothing():
+    prj, b = _house()
+    steps, mesh = len(prj._undo), prj.building_mesh
+    nb = prj.roof_preview(b.id, rise=2.5)
+    assert nb.roof.spec.rise == pytest.approx(2.5) and nb.roof.top() > b.roof.top()
+    assert prj.building(b.id) is b and len(prj._undo) == steps and prj.building_mesh is mesh
+    assert prj.roof_preview(b.id, pitch=40.0).roof.pitch_deg() == pytest.approx(40.0)  # a pitch clears the rise
+    with pytest.raises(roofs.FaceError):
+        prj.roof_face_edit(b.id, lambda s: s)
+        prj.roof_preview(b.id, rise=2.0)  # a hand-made roof has no settings to change

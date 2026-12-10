@@ -135,6 +135,10 @@ class _Plotter:
     def render(self):
         pass
 
+    def add_mesh(self, mesh, name=None, **kw):
+        self.actors[name] = mesh
+        return mesh
+
 
 class ToolHost(RoofTools, Host):
     """What the Roof tool uses of the main window; _model_hit gives what self.hit says."""
@@ -156,6 +160,21 @@ class ToolHost(RoofTools, Host):
 
     def _model_hit(self, x, y):
         return self.hit
+
+    @staticmethod
+    def _roof_screen(p):
+        """Metres to pixels: x and y (plan) both run across the screen, z up it; 100 px a metre."""
+        p = np.asarray(p, float)
+        return float(100.0 * (p[0] + p[1])), float(100.0 * p[2])
+
+    def _live_actor(self, o, name):
+        self.plotter.actors[name] = o
+
+    def undo(self):
+        """As the window's undo: a roof drag under way is cancelled first, and nothing is undone."""
+        if self._roof_interrupted():
+            return
+        self.project.undo()
 
 
 @pytest.fixture
@@ -305,3 +324,117 @@ def test_value_bar_shows_for_a_roof_selected_in_select(tool):
     assert tool.roof_bar.isVisibleTo(tool)
     tool.roof_bar.overhang.setValue(0.9)
     assert tool.project.building(1).roof.spec.overhang == pytest.approx(0.9)
+
+
+# ---------------------------------------------------------------------------------------------- handles and drags
+def _gable(tool):
+    _on_top(tool)
+    tool.choose_roof_kind("gable")
+    tool._roof_click(10, 10)
+    return tool.project.building(1)
+
+
+def _ridge(tool, b):
+    p, q = b.roof.ridge_line()
+    return {"kind": "ridge", "bid": b.id, "point": (np.asarray(p) + np.asarray(q)) / 2, "edge": None}
+
+
+def _eave(tool, b, out):
+    p, q, o = next(e for e in b.roof.eave_edges() if np.allclose(e[2], out))
+    return {"kind": "eave", "bid": b.id, "point": (p + q) / 2, "edge": (p, q, o)}
+
+
+def _drag(tool, h, dx, dy, monkeypatch, release=True):
+    monkeypatch.setattr(tool, "_roof_handle_at", lambda x, y: h)
+    x0, y0 = tool._roof_screen(h["point"])
+    assert tool._roof_press(x0, y0)
+    for t in (0.25, 0.5, 1.0):
+        tool._roof_drag_move(x0 + t * dx, y0 + t * dy)
+    if release:
+        tool._roof_release(x0 + dx, y0 + dy)
+
+
+def test_ridge_drag_up_sets_the_rise(tool, monkeypatch):
+    prj = tool.project
+    b = _gable(tool)
+    rise, steps = b.roof.spec.rise, len(prj._undo)
+    _drag(tool, _ridge(tool, b), 0, 40, monkeypatch, release=False)
+    assert "cut_preview_0" in tool.plotter.actors and prj.building(1) is b  # drawn live, the project unchanged
+    tool._roof_release(*np.add(tool._roof_screen(_ridge(tool, b)["point"]), (0, 40)))
+    nb = prj.building(1)
+    assert nb.roof.spec.rise == pytest.approx(rise + 0.4, abs=0.01) and len(prj._undo) == steps + 1
+    assert tool._roof_drag is None and tool._live is None
+
+
+def test_ridge_drag_across_sets_the_shift(tool, monkeypatch):
+    prj = tool.project
+    b = _gable(tool)
+    _drag(tool, _ridge(tool, b), 50, 0, monkeypatch)
+    assert prj.building(1).roof.spec.shift == pytest.approx(0.5, abs=0.01)
+    assert prj.building(1).roof.spec.rise == pytest.approx(b.roof.spec.rise)
+
+
+def test_eave_drag_out_sets_the_overhang(tool, monkeypatch):
+    prj = tool.project
+    b = _gable(tool)
+    o = b.roof.spec.overhang
+    _drag(tool, _eave(tool, b, (0.0, -1.0, 0.0)), -30, 0, monkeypatch)  # south eaves: out is -y, -100 px a metre
+    assert prj.building(1).roof.spec.overhang == pytest.approx(o + 0.3, abs=0.01)
+
+
+def test_typed_after_a_drag_is_exact(tool, monkeypatch):
+    prj = tool.project
+    b = _gable(tool)
+    steps = len(prj._undo)
+    _drag(tool, _ridge(tool, b), 0, 40, monkeypatch)
+    assert tool._roof_typed("3")
+    assert prj.building(1).roof.spec.rise == pytest.approx(3.0) and len(prj._undo) == steps + 1
+    _drag(tool, _eave(tool, prj.building(1), (0.0, 1.0, 0.0)), 20, 0, monkeypatch)
+    assert tool._roof_typed("0.75")  # after an eaves drag: the overhang
+    assert prj.building(1).roof.spec.overhang == pytest.approx(0.75) and len(prj._undo) == steps + 2
+    prj.undo()
+    assert prj.building(1).roof.spec.overhang == pytest.approx(b.roof.spec.overhang)
+    assert prj.building(1).roof.spec.rise == pytest.approx(3.0)
+
+
+def test_a_small_wiggle_changes_nothing(tool, monkeypatch):
+    prj = tool.project
+    b = _gable(tool)
+    steps = len(prj._undo)
+    _drag(tool, _ridge(tool, b), 2, 2, monkeypatch)
+    assert len(prj._undo) == steps and prj.building(1) is b
+
+
+def test_undo_during_ridge_drag_cancels_it(tool, monkeypatch):
+    prj = tool.project
+    b = _gable(tool)
+    steps = len(prj._undo)
+    _drag(tool, _ridge(tool, b), 0, 40, monkeypatch, release=False)
+    tool.undo()
+    assert tool._roof_drag is None and tool._live is None and "cut_preview_0" not in tool.plotter.actors
+    assert prj.building(1) is b and len(prj._undo) == steps
+    tool._roof_release(0, 0)  # the release after it does nothing
+    assert prj.building(1) is b
+
+
+def test_handles_hidden_on_a_hand_made_roof(tool):
+    prj = tool.project
+    b = _gable(tool)
+    x, y = tool._roof_screen(_ridge(tool, b)["point"])
+    assert tool._roof_handle_at(x, y) is not None
+    assert "roof_handles" in tool.plotter.actors
+    prj.roof_face_edit(b.id, lambda s: s)
+    tool._roof_click(10, 10)
+    assert tool._roof_handle_at(x, y) is None and "roof_handles" not in tool.plotter.actors
+
+
+def test_handle_at_finds_the_ridge_and_the_eaves(tool):
+    b = _gable(tool)
+    x, y = tool._roof_screen(_ridge(tool, b)["point"])
+    h = tool._roof_handle_at(x + 3, y)
+    assert h is not None and h["kind"] == "ridge" and h["bid"] == b.id
+    p, q, _o = next(e for e in b.roof.eave_edges() if e[2][1] < 0)
+    x, y = tool._roof_screen((p + q) / 2)
+    h = tool._roof_handle_at(x, y - 4)
+    assert h is not None and h["kind"] == "eave"
+    assert tool._roof_handle_at(x, y - 40) is None

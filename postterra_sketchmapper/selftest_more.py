@@ -1830,8 +1830,9 @@ def check_designs_from_the_panel(win, files):
     assert win.click_at(*at((7.0, 0.0, 3.0))), win._last_hint
     nb = prj.building(b.id)
     assert nb.roof_z == 7.0 and nb.top_z > 9.0 and nb.solid.is_closed()
-    whole = Solid.from_roof(nb.polygon, 0.0, ds.roof_facets(nb.polygon, "roof_hip", {"pitch": 25}, 7.0))
-    assert abs((whole.volume() - nb.solid.volume()) - (14 * 9 * 7 - vol)) < 1e-3, "the roof lost the openings"
+    # the hip is a roof piece of its own on the walls (roofs.py); the walls keep the door and windows
+    assert nb.roof is not None and nb.roof.spec.kind == "hip" and nb.roof.solid.is_closed()
+    assert abs(nb.solid.volume() - vol) < 1e-3, "the roof lost the openings"
     panel.show_kind("Walls")
     panel.tiles["wall_stone"].click()
     assert win.click_at(*at((3.0, 0.0, 3.0))), win._last_hint

@@ -182,7 +182,7 @@ On a short screen (1366 x 768, or a laptop scaled to 125 % or more) the rail's b
 
 | Tool | Key | Use |
 |---|---|---|
-| **Select** | Space | Click a building, model or sticker (Ctrl+click adds more). A selected sticker gets handles to resize and turn it. |
+| **Select** | Space | Click a building, model or sticker (Ctrl+click adds more). Drag any sticker to move it; a selected sticker gets grips to resize, stretch and turn it. |
 | **Rectangle** | R | Click two corners on the ground, or type them: `0,0` then `@12,8`. Started on a building's face (a roof, a wall) it draws on that face instead: click the opposite corner or type `width,height`; the rectangle becomes a face of its own. |
 | **Polygon** | Shift+L | Click or type the corners (`@10<90` = 10 m at 90°); click the first corner or press Enter to finish. Press **A** and the next side is **curved**: an arc that carries on smoothly from the side before (the first side becomes a half circle); **L** makes the sides straight again (typing `a` / `l` in the command line does the same, as in AutoCAD's PLINE). |
 | **Circle** | C | Click the centre, then click or type the radius: a round building of the New height, drawn with *Circle sides* straight sides (Drawing section). |
@@ -554,6 +554,7 @@ folds it away. The card widens by itself when a page needs more room (Components
 | **Shapes** | 23 ready building shapes in three groups: *Basic* (square, rectangle, rounded box, triangle, pentagon, hexagon, octagon, star, plus), *Round and curved* (circle, oval, pill, half and quarter circle, round front, bowed front, round courtyard) and *Building plans* (L, U, T, H, courtyard, stepped). Click a tile and the shape follows the mouse as an outline of the block (Ctrl+click places more), then click the ground; or drag the tile onto the 3D view. *Size* (across the longer side), *Turn* and *Height* (the same value as New height) are set at the top; a search box finds a shape by name. The new building is selected, ready for Scale, Move, Push/Pull or Curve. Every shape's walls face outwards (courtyards too). |
 | **Designs** | the design library: ready buildings, stairs, lifts, pillars, doors, windows, balconies, roofs, wall designs and outdoor things (see *Designs* below) |
 | **Components** | every definition in the model with how many copies; *Place a copy* (glued to faces as it is set), *Select instances*, edit name and settings, *Purge unused* |
+| **Stickers in scene** | every placed sticker with its picture, name, building and wall (and its size); a search box; click one to select it and turn the 3D view to it; *Name* renames it, *Zoom to*, *Delete* (or the Delete key, F2 renames); right-click for *Select its building*. It follows Undo, Redo and opening a file |
 | **Instructor** | how to use the current tool |
 | **3D Warehouse** | ready-made models: a search box with pictures (free Poly Haven models, My warehouse, Downloaded, the Model library folder and Designs); a click puts one on the mouse. *Open 3D Warehouse…*, *SketchUp 3D Warehouse…*, *Save to My warehouse…*, *Bring in a file…*, *Import…*, *Open folder* (see *3D Warehouse* below) |
 | **Materials** | colour and texture swatches, and the two map materials (Satellite photo, Street map); picking one switches to Paint. *Roofs from the map* paints every roof from the map in one click |
@@ -591,8 +592,18 @@ folds it away. The card widens by itself when a page needs more room (Components
   places it. You can also drag a thumbnail onto the 3D view. **Upload image** (PNG with transparency works) and
   **Add text** add stickers; right-click a thumbnail to *Rename*, *Move to category* or *Remove from library*. The
   library is kept between sessions (in the app's data folder) and starts with a few starter stickers.
-* With **Select** on, the selected sticker shows handles: drag a **corner** to resize it, the **top handle** to turn
-  it, the **middle** to move it along the walls. Each drag is one undo step. Stickers on a model move with it.
+* While a sticker is being placed every click puts one more on; **Done placing stickers** (on the Stickers page, or
+  Esc) stops. Any sticker can be selected again at any time: in **Select**, click it (two copies of one logo are two
+  stickers, each can be picked), or click its row in the **Stickers in scene** panel. Selecting a sticker lets go of
+  its building, so Delete deletes the sticker; a click anywhere else lets the sticker go.
+* **Move it freely:** press on any sticker and drag. It slides along its wall or roof with the point you pressed under
+  the mouse, and round a corner onto the next wall (or onto the roof) of the same building or model. Then type a
+  distance to make the move exact.
+* **Scale it freely:** the selected sticker shows grips. A **corner** resizes it and keeps its shape (hold **Shift** to
+  stretch it, or untick *Keep proportions*), a **side grip** stretches it one way; the opposite corner or side stays
+  where it was (hold **Ctrl**: the middle stays). The **top handle** turns it. Then type a size: `2` (metres: the side
+  you pulled, or the width), `2,1` (width, height), `2x` or `/2`. Each drag (with the numbers typed after it) is one
+  undo step. Stickers on a model move with it.
 
 ## Facade from photos
 

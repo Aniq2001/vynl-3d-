@@ -9,6 +9,8 @@ use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use rayon::prelude::*;
 
+mod csg;
+
 /// The grid cell (i, j) of a point: floor((p - origin) / cell), held inside the grid.
 #[inline]
 fn cell_of(x: f64, y: f64, ox: f64, oy: f64, cell: f64, nx: usize, ny: usize) -> (usize, usize) {
@@ -207,5 +209,6 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(grid_min, m)?)?;
     m.add_function(wrap_pyfunction!(grid_max, m)?)?;
     m.add_function(wrap_pyfunction!(surface_variation, m)?)?;
+    m.add_function(wrap_pyfunction!(csg::csg, m)?)?;
     Ok(())
 }

@@ -1,9 +1,17 @@
 """Roofs as pieces of their own (roofs.py) and the closed solid between two piecewise-flat surfaces they are made
 of (Solid.from_layers): every piece is closed and faces outwards."""
-import pytest
-from shapely.geometry import box
+import math
 
+import numpy as np
+import pytest
+from shapely.geometry import Point, Polygon, box
+
+from postterra_sketchmapper import roofs
+from postterra_sketchmapper.outlines import ROOF, WALL
+from postterra_sketchmapper.roofs import RoofSpec
 from postterra_sketchmapper.solid import FaceError, Solid
+
+W = box(0, 0, 10, 6)
 
 
 def _ok(s):
@@ -40,3 +48,108 @@ def test_from_layers_refuses_inside_out():
     O = box(0, 0, 2, 2)
     with pytest.raises(FaceError, match="underside comes through its top"):
         Solid.from_layers(O, [(O, (0, 0, 1.0))], [(O, (0, 0, 2.0))])
+
+
+# =========================================================================== roof types
+@pytest.mark.parametrize("kind", roofs.KINDS)
+def test_every_kind_is_closed_and_faces_out(kind):
+    _ok(roofs.build(RoofSpec(kind), W, 6.0).solid)
+
+
+def test_gable_rise_from_pitch_and_top():
+    p = roofs.build(RoofSpec("gable", pitch=30, overhang=0), W, 6.0)
+    assert p.spec.rise == pytest.approx(3 * math.tan(math.radians(30)))
+    assert p.top() == pytest.approx(6.0 + p.spec.rise + 0.2 / math.cos(math.radians(30)), abs=1e-6)
+
+
+def test_rise_sets_pitch():
+    p = roofs.build(RoofSpec("gable", rise=3.0, overhang=0), W, 6.0)
+    assert p.pitch_deg() == pytest.approx(45.0)
+
+
+def test_shift_moves_the_ridge_across():
+    p = roofs.build(RoofSpec("gable", shift=1.0, overhang=0), W, 6.0)
+    c, along, across, L, Wd = p.axes()
+    mid = p.ridge_line()[:, :2].mean(0)
+    assert np.allclose(mid, c + 1.0 * across, atol=1e-6)
+
+
+def test_turn_puts_the_ridge_across_the_short_side():
+    r = roofs.build(RoofSpec("gable", turn=True, overhang=0), W, 6.0).ridge_line()
+    d = r[-1, :2] - r[0, :2]
+    assert abs(d[0]) < 1e-6 and abs(abs(d[1]) - 6.0) < 1e-6
+
+
+def test_overhang_reaches_past_the_walls_and_sits_on_them():
+    p = roofs.build(RoofSpec("gable", overhang=0.5), W, 6.0)
+    lo, hi = p.solid.vertices[:, :2].min(0), p.solid.vertices[:, :2].max(0)
+    assert (*lo, *hi) == pytest.approx((-0.5, -0.5, 10.5, 6.5), abs=1e-6)
+    seat = [f for f in range(len(p.solid.faces)) if p.solid.normal(f)[2] < -0.999
+            and np.allclose(p.solid.loop_points(f)[:, 2], 6.0)]
+    assert sum(p.solid.area(f) for f in seat) == pytest.approx(60.0, abs=1e-6)
+
+
+def test_flat_slab_thickness():
+    p = roofs.build(RoofSpec("flat", thickness=0.3), W, 6.0)
+    assert p.top() == pytest.approx(6.3) and p.spec.overhang == pytest.approx(0.3)
+
+
+def test_gable_triangles_are_wall_kind_and_slopes_roof():
+    p = roofs.build(RoofSpec("gable", overhang=0), W, 6.0)
+    k, s = p.kinds(), p.solid
+    ends = [f for f in range(len(s.faces)) if abs(s.normal(f)[0]) > 0.99 and s.area(f) > 1.0]
+    assert ends and all(k[f] == WALL for f in ends)
+    assert all(k[f] == ROOF for f in range(len(s.faces)) if s.normal(f)[2] > 0.3)
+
+
+def test_parapet_forces_no_overhang_and_is_wall_coloured():
+    p = roofs.build(RoofSpec("flat", parapet=1.0), W, 6.0)
+    assert p.spec.overhang == 0.0 and p.top() == pytest.approx(6.0 + 0.2 + 1.0)
+    outer = [f for f in range(len(p.solid.faces)) if abs(p.solid.normal(f)[2]) < 0.01
+             and W.exterior.distance(Point(*p.solid.centroid(f)[:2])) < 1e-6]
+    assert outer and all(p.kinds()[f] == WALL for f in outer)
+
+
+def test_shift_past_the_walls_is_refused():
+    with pytest.raises(FaceError, match="ridge can't go past the walls"):
+        roofs.build(RoofSpec("gable", shift=3.0), W, 6.0)
+
+
+def test_spire_piece():
+    _ok(roofs.build(RoofSpec("spire", extra={"sides": 8, "height": 10.0}), box(0, 0, 6, 6), 9.0).solid)
+
+
+def test_spec_and_piece_round_trip():
+    p = roofs.build(RoofSpec("hip", shift=0.5, overhang=0.3), W, 6.0)
+    q = roofs.RoofPiece.from_dict(p.to_dict())
+    assert q.spec == p.spec and np.allclose(q.solid.vertices, p.solid.vertices) and q.eave == p.eave
+
+
+def test_walls_top_of_a_block_and_of_a_stepped_solid():
+    F, z = roofs.walls_top(None, W, 6.0)
+    assert F.equals(W) and z == 6.0
+    tower = box(5, 5, 15, 15)
+    stepped = Solid.from_facets(box(0, 0, 20, 20), 0.0,
+                                [(box(0, 0, 20, 20).difference(tower), (0, 0, 5.0)), (tower, (0, 0, 15.0))])
+    F, z = roofs.walls_top(stepped, stepped.footprint(), 5.0)
+    assert z == pytest.approx(15.0) and F.area == pytest.approx(100.0)
+
+
+# Review Focus 1 and 2: odd footprints and tiny buildings come out closed, or are refused with a sentence
+@pytest.mark.parametrize("fp", [Polygon([(0, 0), (10, 0), (10, 4), (4, 4), (4, 10), (0, 10)]),
+                                Point(0, 0).buffer(5, 12), box(0, 0, 20, 20).difference(box(8, 8, 12, 12))],
+                         ids=["L", "round", "courtyard"])
+@pytest.mark.parametrize("kind", roofs.KINDS)
+def test_odd_footprints_closed_or_refused(fp, kind):
+    try:
+        _ok(roofs.build(RoofSpec(kind), fp, 6.0).solid)
+    except FaceError as e:
+        assert str(e).endswith(".") and len(str(e)) > 10
+
+
+@pytest.mark.parametrize("kind", roofs.KINDS)
+def test_tiny_building_closed_or_refused(kind):
+    try:
+        _ok(roofs.build(RoofSpec(kind, overhang=2.0, thickness=1.0), box(0, 0, 1.5, 1.0), 3.0).solid)
+    except FaceError as e:
+        assert str(e).endswith(".")

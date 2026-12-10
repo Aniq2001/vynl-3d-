@@ -94,6 +94,10 @@ def content_signature(content: dict) -> str:
         if b.solid is not None:
             h.update(_r(b.solid.vertices))
             h.update(repr(b.solid.faces).encode())
+        if getattr(b, "roof", None) is not None:  # its roof piece (roofs.py): settings and faces
+            h.update(repr(sorted(b.roof.spec.to_dict().items())).encode())
+            h.update(_r(b.roof.solid.vertices))
+            h.update(repr(b.roof.solid.faces).encode())
     for m in content.get("models", []):
         h.update(repr((m.id, m.name, m.layer, m.color, tuple(id(p) for p in m.parts))).encode())
         h.update(_r(m.matrix))
@@ -263,6 +267,8 @@ class GroupOps:
         pts = []
         for b in self.buildings:
             if b.id in bids:
+                if getattr(b, "roof", None) is not None:  # its roof piece (roofs.py), eaves and all
+                    pts.append(np.asarray(b.roof.solid.vertices, float))
                 if b.solid is not None:
                     pts.append(np.asarray(b.solid.vertices, float))
                     continue

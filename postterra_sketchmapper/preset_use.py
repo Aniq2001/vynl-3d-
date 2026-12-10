@@ -300,6 +300,16 @@ def _size(content: dict) -> list:
     return [0.0, 0.0, 0.0] if not np.isfinite(lo).all() else [round(float(v), 3) for v in hi - lo]
 
 
+def _shared_building(b, layer: str):
+    """*b* as a preset carries it: on *layer*, its roof piece (roofs.py) joined back onto its walls as one solid, as
+    presets always were (their format, checks and review stay as they are; the roof tools lift it off again)."""
+    if getattr(b, "roof", None) is None:
+        return replace(b, layer=layer)
+    from .roofs import whole
+
+    return replace(b, layer=layer, roof=None, solid=whole(b))
+
+
 def _fitted(defs: list, side: int) -> list:
     """The definitions with every picture at most *side* pixels a side (shared pictures, parts and textures stay
     shared, so they are written once)."""
@@ -332,7 +342,7 @@ def _fitted(defs: list, side: int) -> list:
         c = d.content
         content = dict(c, models=[replace(m, parts=[part(p) for p in m.parts], source=source(m.source),
                                           layer=DEFAULT_LAYER) for m in c.get("models", [])],
-                       buildings=[replace(b, layer=DEFAULT_LAYER) for b in c.get("buildings", [])],
+                       buildings=[_shared_building(b, DEFAULT_LAYER) for b in c.get("buildings", [])],
                        stickers=[replace(st, image=pic(st.image)) for st in c.get("stickers", [])],
                        textures={bid: {k: texture(t) for k, t in ov.items()} for bid, ov in c.get("textures", {}).items()})
         out.append(replace(d, content=content))

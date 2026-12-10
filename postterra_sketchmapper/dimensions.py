@@ -130,11 +130,11 @@ def _near(p: np.ndarray, V: np.ndarray, F: np.ndarray, tol: float) -> bool:
 
 def owner_of(prj, a, b, tol: float = OWNER_TOLERANCE):
     """["b", id] or ["m", id] when both points are on that building's or model's surface, else None."""
-    from .project import _solid_of
+    from .roofs import whole
 
     a, b = _vec(a), _vec(b)
     for bld in prj.buildings:
-        V, F, _faces = _solid_of(bld).triangles()
+        V, F, _faces = whole(bld).triangles()  # its walls and its roof piece (roofs.py)
         if _near(a, V, F, tol) and _near(b, V, F, tol):
             return ["b", bld.id]
     for m in prj.models:

@@ -70,6 +70,10 @@ def outline_3d_lines(b, offset=(0, 0, 0)) -> dict:
     ox, oy, oz = (float(o) for o in offset)
     roof_z, base_z = float(b.roof_z) + oz, float(b.base_z) + oz
     s = getattr(b, "solid", None)
+    if getattr(b, "roof", None) is not None:  # walls and roof piece as one (roofs.py)
+        from .roofs import whole
+
+        s = whole(b)
     if s is not None:  # shaped: every roof face's outline, the footprint, and every other edge above the ground
         V = s.vertices + np.array([ox, oy, oz])
         roof_faces = [int(f) for f in np.flatnonzero(s.roof_faces())]

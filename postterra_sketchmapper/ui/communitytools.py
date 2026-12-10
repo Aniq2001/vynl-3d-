@@ -44,6 +44,23 @@ def _mean_colour(img, fallback) -> tuple:
     return tuple(float(c) for c in a[..., :3].reshape(-1, 3).mean(axis=0))
 
 
+def building_triangles(prj, b) -> tuple:
+    """(triangles (N, 3, 3), colours (N, 3)) of building *b* for a shared picture: its walls and its roof piece
+    (roofs.py), up-facing ones in the roof's colour."""
+    from ..project import _solid_of
+
+    pieces = [_solid_of(b)] + ([b.roof.solid] if getattr(b, "roof", None) is not None else [])
+    t = np.concatenate([np.asarray(V, float)[np.asarray(F, int)] for V, F, _faces in (s.triangles() for s in pieces)])
+    tex = prj.building_textures.get(b.id, {})
+    wall = _mean_colour(next((x.image for k, x in tex.items() if "wall" in k), None), WALL)
+    roof = _mean_colour(next((x.image for k, x in tex.items() if "roof" in k), None), ROOF)
+    n = np.cross(t[:, 1] - t[:, 0], t[:, 2] - t[:, 0])
+    up = n[:, 2] > 0.3 * (np.linalg.norm(n, axis=1) + 1e-12)
+    c = np.tile(np.asarray(wall, float), (len(t), 1))
+    c[up] = roof
+    return t, c
+
+
 class CommunityTools:
     # ------------------------------------------------------------------ the community and its list
     @property
@@ -298,8 +315,6 @@ class CommunityTools:
         return self._selection_pixmap(bids, mids, size)
 
     def _selection_pixmap(self, bids, mids, size) -> QtGui.QPixmap:
-        from ..project import _solid_of
-
         prj = self.project
         all_b, all_m = set(bids), set(mids)
         try:
@@ -315,15 +330,7 @@ class CommunityTools:
             b = prj.building(bid)
             if b is None:
                 continue
-            V, F, _faces = _solid_of(b).triangles()
-            t = np.asarray(V, float)[np.asarray(F, int)]
-            tex = prj.building_textures.get(bid, {})
-            wall = _mean_colour(next((x.image for k, x in tex.items() if "wall" in k), None), WALL)
-            roof = _mean_colour(next((x.image for k, x in tex.items() if "roof" in k), None), ROOF)
-            n = np.cross(t[:, 1] - t[:, 0], t[:, 2] - t[:, 0])
-            up = n[:, 2] > 0.3 * (np.linalg.norm(n, axis=1) + 1e-12)
-            c = np.tile(np.asarray(wall, float), (len(t), 1))
-            c[up] = roof
+            t, c = building_triangles(prj, b)
             tris.append(t)
             cols.append(c)
         for mid in sorted(all_m):

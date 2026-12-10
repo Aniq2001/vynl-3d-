@@ -75,9 +75,17 @@ def _bar(win):
         bar.apply_btn.clicked.connect(lambda: apply(win))
         bar.back_btn.clicked.connect(lambda: load(win, force=True))
         panel.sizes_changed.connect(lambda: update(win))
-        panel.selected.connect(lambda *_: update(win))
+        panel.selected.connect(lambda *_: (_enter_applies(win), update(win)))
         panel.chosen.connect(lambda *_: stop(win))  # a tile clicked: the panel is for placing a new one
+        panel.community_opened.connect(lambda *_: update(win))
     return bar
+
+
+def _enter_applies(win):
+    """The panel made its size boxes again: Enter in one applies to the selected copy, as in Entity Info (only
+    while one is being edited; placing, Enter just takes the size)."""
+    for box in win.designs_panel.boxes.values():
+        box.lineEdit().returnPressed.connect(lambda: QtCore.QTimer.singleShot(0, lambda: apply(win, enter=True)))
 
 
 def selected_copy(win):
@@ -120,8 +128,6 @@ def load(win, info=None, force: bool = False):
         kept = panel._sizes.get(d.key, {})
         panel._sizes[d.key] = dict(info.own, _turn=kept.get("_turn", 0.0), _scale=info.scale)
         panel.select(d.key)  # its sizes in the boxes (the panel's own path: Scale, Step height, notes ...)
-        for box in panel.boxes.values():  # Enter in a size box applies, as in Entity Info
-            box.lineEdit().returnPressed.connect(lambda: QtCore.QTimer.singleShot(0, lambda: apply(win, enter=True)))
     lo, hi = ds.scale_range(d.key, panel.values())
     bar.scale_ok = info.even and lo - 1e-9 <= info.scale <= hi + 1e-9
     bar.every.setText(f"All {info.copies} copies")
@@ -157,7 +163,9 @@ def update(win):
     if bar is None or bar.info is None:
         return
     info = bar.info
-    if panel.key != info.design.key:  # another design on show (a kind, a search): not the selected copy's
+    from .designs_panel import COMMUNITY
+
+    if panel.key != info.design.key or panel.kind == COMMUNITY:  # another design on show (a kind, a search)
         bar.hide()
         return
     bar.show()

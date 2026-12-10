@@ -4,6 +4,7 @@ undo step; the walls stay as they are)."""
 from __future__ import annotations
 
 import numpy as np
+from PySide6 import QtCore
 
 from .. import roofs
 
@@ -67,6 +68,20 @@ class RoofSelect:
             self.selected_roof = None
             return None
         return b
+
+    def _show_roof_note(self) -> None:
+        """After a change: what the project noted about a roof (it no longer fits its walls, or other wall edits went
+        with a new roof) shows as a hint, once, after the tool's own message."""
+        note = getattr(self.project, "last_roof_note", "")
+        if not note:
+            return
+        self.project.last_roof_note = ""
+
+        def show():
+            self._hint(note)
+            self.statusBar().showMessage(note)
+
+        QtCore.QTimer.singleShot(0, self, show)
 
     def clear_roof_selection(self):
         if self.selected_roof is None:

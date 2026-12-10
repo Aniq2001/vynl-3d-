@@ -599,3 +599,25 @@ def test_roof_tool_refuses_a_building_shut_inside_a_closed_group(qapp):
         assert prj.building(1).roof.spec.kind == "gable"
     finally:
         shiboken6.delete(w)
+
+
+def test_new_or_open_forgets_the_roof_being_edited(tool):  # final review 7
+    _on_top(tool)
+    tool.choose_roof_kind("gable")
+    tool._roof_click(10, 10)
+    assert tool.roof_editing == 1 and tool.roof_bar.isVisibleTo(tool)
+    tool._roof_project_changed()  # New, or another project opened: ids start at 1 again
+    assert tool.roof_editing is None and tool._roof_last is None and not tool.roof_bar.isVisibleTo(tool)
+    assert "roof_handles" not in tool.plotter.actors
+
+
+def test_a_roof_note_shows_once_after_a_change(host):  # final review 8: the spec's hints outside the Roof tool
+    host.project.last_roof_note = "The roof no longer fits the walls, so it stays as it was."
+    host._show_roof_note()
+    QtWidgets.QApplication.processEvents()  # after the tool's own message
+    assert host.hints[-1] == "The roof no longer fits the walls, so it stays as it was."
+    assert host.project.last_roof_note == ""
+    n = len(host.hints)
+    host._show_roof_note()
+    QtWidgets.QApplication.processEvents()
+    assert len(host.hints) == n  # once

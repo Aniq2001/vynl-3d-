@@ -603,6 +603,14 @@ class RoofTools(LiveBuilding):
         self._roof_drag = None
         self._live_clear()
 
+    def _roof_project_changed(self) -> None:
+        """New, or another project opened: a drag or drawing under way is dropped and no roof is being edited (the
+        building ids start again, so the old one would be another building)."""
+        self._roof_interrupted()
+        self.roof_editing = None
+        self._roof_last = None
+        self._roof_bar_update()
+
     def _roof_interrupted(self) -> bool:
         """Undo, Redo or another project: a drag or a drawing under way is dropped (nothing is undone then), and a
         typed value no longer replaces the last drag. Whether one was dropped."""

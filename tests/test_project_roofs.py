@@ -349,3 +349,12 @@ def test_a_courtyard_keeps_its_hole_under_a_type_roof():
     b = prj.add_building(ring, 6.0, base_z=0.0)
     nb = prj.set_roof(b.id, RoofSpec("flat"))
     assert len(nb.roof.outline.interiors) == 1
+
+
+def test_a_hand_made_roof_that_still_fits_after_a_height_change_says_nothing():  # final review 8
+    prj, b = _house()
+    prj.roof_face_edit(b.id, lambda s: s)
+    prj.set_building_height(b.id, 8.0)  # the eaves go up; the roof goes up with them and still fits
+    nb = prj.building(b.id)
+    assert nb.roof.spec.kind == "custom" and nb.roof.eave == pytest.approx(8.0)
+    assert prj.last_roof_note == ""

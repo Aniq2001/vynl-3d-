@@ -587,6 +587,7 @@ class MainWindow(SuKeys, ComponentTools, CompactTools, NavigationTools, SketchUp
         self._init_sketchup_extras()  # Ctrl copies and arrays with Move / Rotate, and more of SketchUp's ways
         self._init_sketchup_tools()  # Follow Me, 3D Text, Walk / Look Around / Position Camera, Protractor ...
         self._init_extension_tools()  # Lasso, Dimension, Solid Tools, Extensions menu ... (ui/extension_tools.py)
+        self._init_su_keys()  # Shift / Alt held: an axis lock; the Zoom and Orbit keys (ui/su_keys.py)
         self._init_cut_tools()  # Cut: a square, circle, curve or free shape pushed into a wall (ui/cuttools.py)
         self._init_roof_select()  # Select: a click on a roof piece picks just the roof (ui/roofsel.py)
         self._init_roof_tools()  # Roof: put a roof piece on a building and change it (ui/rooftools.py)
@@ -4786,6 +4787,7 @@ class MainWindow(SuKeys, ComponentTools, CompactTools, NavigationTools, SketchUp
             self._update_info()
             self._refresh_layers()
             self._model_selection_changed()
+        self._show_roof_note()  # a roof that no longer fits its walls says so (ui/roofsel.py)
 
     def _cancel_drawing(self):
         self._draw_pts, self._tape_start = [], None
@@ -5336,6 +5338,7 @@ class MainWindow(SuKeys, ComponentTools, CompactTools, NavigationTools, SketchUp
         if self.is_presenting:
             self.leave_present()
         self.cancel_command(quiet=True)
+        self._roof_project_changed()  # no roof drag, drawing or roof being edited (ui/rooftools.py)
         self.project.new_scene()
         self.selected_models, self.hidden_models = set(), set()
         self.selected_roof = None
@@ -5643,7 +5646,7 @@ class MainWindow(SuKeys, ComponentTools, CompactTools, NavigationTools, SketchUp
     def _project_opened(self, prj, path=None):
         self.cancel_command(quiet=True)
         self._cut_interrupted()  # a shape under way belongs to the old project's building
-        self._roof_interrupted()  # so does a roof handle drag (ui/rooftools.py)
+        self._roof_project_changed()  # so does a roof handle drag, and no roof is being edited (ui/rooftools.py)
         self.project = prj
         self.selected_models, self.hidden_models = set(), set()
         self.selected_roof = None

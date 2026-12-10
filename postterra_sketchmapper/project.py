@@ -2421,10 +2421,11 @@ class Project(GroupOps):
                         new = None
                 if new is None:
                     moved = r.moved_z(dz)
+                    if r.parametric or not moved.fits(F, eave):  # a hand-made roof just moved with the eaves fits
+                        self.last_roof_note = ("The roof no longer fits the walls, so it stays as it was. Pick a "
+                                               "roof type to fit it again.")
                     new = replace(moved if not moved.parametric else moved.with_solid(moved.solid), outline=F,
                                   eave=eave)
-                    self.last_roof_note = ("The roof no longer fits the walls, so it stays as it was. Pick a roof "
-                                           "type to fit it again.")
                 r = new
             walls_top_z = float(b.solid.vertices[:, 2].max()) if b.solid is not None else float(b.roof_z)
             top = max(walls_top_z, r.top())

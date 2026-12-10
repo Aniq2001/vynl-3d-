@@ -15,6 +15,10 @@ Typed values (the command line, as SketchUp's Measurements box):
 Push/Pull with **Ctrl** held at the press (or Ctrl tapped first: the tool says *Copy*): a pull leaves the face where
 it was, as a line round the new part, whose sides are faces of their own (the walls round it don't stretch).
 
+Held keys (as SketchUp's inference locks): **Shift** held during a Move drag holds it to the axis it is going along
+most (red, green or blue) until let go; **Alt** (or Shift) held while drawing a Line or Polygon side on the ground holds
+the side to the red or green axis it is nearest.
+
 Select clicks: **Ctrl** adds what is clicked, **Shift** adds it or takes it out, **Ctrl+Shift** takes it out (as the
 selection box does already).
 """
@@ -24,6 +28,8 @@ import math
 import re
 
 import numpy as np
+from PySide6 import QtCore
+from PySide6.QtCore import Qt
 
 from .. import cad
 from ..modeling import arc_steps
@@ -78,8 +84,41 @@ def per_turn_for_segments(n: int, chord: float, bulge: float) -> int:
     return guess
 
 
+HOLD_KEYS = (Qt.Key_Shift, Qt.Key_Alt)
+AXIS_NAMES = {"x": "red (X)", "y": "green (Y)", "z": "blue (up)"}
+
+
+def dominant_axis(v) -> str | None:
+    """"x", "y" or "z": the axis *v* goes along most; None when it hardly goes anywhere."""
+    v = np.zeros(3) if v is None else np.asarray(list(v) + [0.0] * (3 - len(v)), float)[:3]
+    if float(np.linalg.norm(v)) < 1e-6:
+        return None
+    return "xyz"[int(np.argmax(np.abs(v)))]
+
+
+class _HoldKeys(QtCore.QObject):
+    """Shift / Alt pressed and let go over the 3D view (SketchUp's held inference locks)."""
+
+    def __init__(self, win):
+        super().__init__(win)
+        self.win = win
+
+    def eventFilter(self, obj, e):
+        t = e.type()
+        if t in (QtCore.QEvent.KeyPress, QtCore.QEvent.KeyRelease) and e.key() in HOLD_KEYS                 and not e.isAutoRepeat():
+            if t == QtCore.QEvent.KeyPress:
+                self.win._hold_lock_on(e.key())
+            else:
+                self.win._hold_lock_off(e.key())
+        return False
+
+
 class SuKeys:
     """Mixed into MainWindow (see the module docstring)."""
+
+    def _init_su_keys(self):
+        self._hold_keys = _HoldKeys(self)
+        self.plotter.interactor.installEventFilter(self._hold_keys)
 
     # ------------------------------------------------------------------ typed values
     def _su_keys_typed(self, text) -> bool:
@@ -256,3 +295,56 @@ class SuKeys:
         self._hint("Copy: the next Push/Pull makes a new part and leaves a line where the face was · tap Ctrl again "
                    "to stop" if on else "Copy off: Push/Pull moves the face itself")
         return True
+
+    # ------------------------------------------------------------------ Shift held in Move, Alt held in Line
+    def _mouse_xy(self):
+        return self.plotter.iren.interactor.GetEventPosition()
+
+    def _hold_lock_on(self, key) -> bool:
+        """Shift pressed during a Move drag, or Alt / Shift while a Line side is drawn on the ground: hold it to the
+        axis it is going along most, until the key is let go."""
+        d = self._drag
+        if d is not None and d.get("kind") == "move":
+            if key != Qt.Key_Shift:
+                return False
+            axis = dominant_axis(d.get("last"))
+            if axis is None or self._move_lock(d) is not None:
+                return False  # not moving yet, or an arrow key holds it already
+            d["lock"], d["held_lock"] = axis, True
+            self._drag_update(*self._mouse_xy())
+            self.statusBar().showMessage(f"Locked to the {AXIS_NAMES[axis]} axis while Shift is held")
+            return True
+        if self.click_mode in ("poly", "line") and self._draw_pts and getattr(self, "_axis_lock", None) is None:
+            x, y = self._mouse_xy()
+            p = self._ground_point(x, y)
+            if p is None:
+                return False
+            axis = dominant_axis(np.asarray(p[:2], float) - np.asarray(self._draw_pts[-1], float))
+            if axis is None:
+                return False
+            self._axis_lock = {"axis": axis, "mode": self.click_mode, "base": None, "held": True}
+            self._update_preview(x, y)
+            self.plotter.render()
+            name = "Alt" if key == Qt.Key_Alt else "Shift"
+            self.statusBar().showMessage(f"Locked to the {AXIS_NAMES[axis]} axis while {name} is held")
+            return True
+        return False
+
+    def _hold_lock_off(self, key) -> bool:
+        d = self._drag
+        if d is not None and d.get("held_lock") and key == Qt.Key_Shift:
+            d["lock"] = None
+            d.pop("held_lock", None)
+            self._clear_lock_line()
+            self._drag_update(*self._mouse_xy())
+            self.statusBar().showMessage("Axis lock off")
+            return True
+        lock = getattr(self, "_axis_lock", None)
+        if lock is not None and lock.get("held"):
+            self._axis_lock = None
+            if self._draw_pts:
+                self._update_preview(*self._mouse_xy())
+                self.plotter.render()
+            self.statusBar().showMessage("Axis lock off")
+            return True
+        return False

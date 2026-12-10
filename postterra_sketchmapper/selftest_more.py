@@ -4314,6 +4314,9 @@ def check_roof_tool_puts_a_roof_on_and_edits_it(win, files):
     while len(prj._undo) > steps:
         win.undo()
     assert prj.building(b.id).roof is None, "Undo did not take the roof off"
+    assert win.click_at(x, y) and win.roof_editing == b.id
+    win.new_scene()  # a new design: no roof is being edited any more (its ids start again)
+    assert win.roof_editing is None and not win.roof_bar.isVisible(), "New kept the roof being edited"
     win.set_mode("select")
     win.new_scene()
 

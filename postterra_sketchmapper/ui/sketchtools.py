@@ -684,8 +684,7 @@ class SketchTools:
             elif d["kind"] in ("shape", "shapeturn"):  # a shape drawn on a face (ui/freerect.py)
                 msg = self._shape_drag_typed(d, value)
             elif d["kind"] == "curve":
-                prj.curve_wall(d["ids"][0], d["ring"], d["edge"], value,  # 12s keeps its pieces (su_keys.py)
-                               per_turn=d.get("per_turn", self.circle_sides.value()),
+                prj.curve_wall(d["ids"][0], d["ring"], d["edge"], value, per_turn=self.circle_sides.value(),
                                checkpoint=False, base=d["base"])
                 msg = f"Wall bent exactly {abs(value):.2f} m {'out' if value >= 0 else 'in'}"
             elif d["kind"] == "move":

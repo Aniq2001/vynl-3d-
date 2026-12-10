@@ -85,6 +85,7 @@ def win(qapp, tmp_path, monkeypatch):
 
 def _scale_drag(win, bid, press):
     prj = win.project
+    win._after_model_change()  # drawn once, as in the app (the first drawing forgets an older drag)
     lo, hi = np.array(prj.building(bid).polygon.bounds[:2]), np.array(prj.building(bid).polygon.bounds[2:])
     ctr = (lo + hi) / 2
     prj.checkpoint()
@@ -149,6 +150,7 @@ def test_24s_before_a_circle_sets_its_sides(win):
 def test_curve_takes_a_radius_and_segments(win):
     prj = win.project
     b = prj.add_building(box(0, 0, 8, 4), 3.0, base_z=0.0)
+    win._after_model_change()
     d = win._curve_drag_start({"pos": np.array([4.0, 0.0, 1.0])}, b)
     d["base"] = prj.building_pose([b.id])
     prj.checkpoint()

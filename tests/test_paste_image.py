@@ -204,3 +204,52 @@ def test_ctrl_v_in_the_sticker_search_box_pastes_text_there(win):
     override.ignore()
     QtWidgets.QApplication.sendEvent(win.library_panel._search, override)
     assert override.isAccepted()  # the text box takes Ctrl+V; the window's paste doesn't fire
+
+
+# -- review fixes -----------------------------------------------------------------------------------------------
+def test_a_bitmap_with_no_see_through_values_pastes_solid(qapp):
+    img = QtGui.QImage(4, 3, QtGui.QImage.Format_ARGB32)  # some programs leave every alpha byte at 0
+    img.fill(QtGui.QColor(255, 0, 0, 0))
+    m = QtCore.QMimeData()
+    m.setImageData(img)
+    pic = picture_from(m)
+    assert isinstance(pic, PastedPicture)
+    assert pic.image[0, 0].tolist() == [255, 0, 0, 255] and pic.image[..., 3].min() == 255
+
+
+def test_a_bitmap_with_real_see_through_parts_keeps_them(qapp):
+    img = QtGui.QImage(4, 3, QtGui.QImage.Format_ARGB32)
+    img.fill(QtGui.QColor(0, 0, 255, 255))
+    img.setPixelColor(0, 0, QtGui.QColor(0, 0, 255, 0))
+    m = QtCore.QMimeData()
+    m.setImageData(img)
+    pic = picture_from(m)
+    assert pic.image[0, 0, 3] == 0 and pic.image[1, 1, 3] == 255
+
+
+def test_a_pasted_picture_also_comes_as_a_qimage(qapp):
+    rgba = np.zeros((3, 5, 4), np.uint8)
+    rgba[..., 0], rgba[..., 3] = 200, 255
+    rgba[0, 0, 3] = 0
+    q = PastedPicture(rgba, "x", "png").qimage()
+    assert isinstance(q, QtGui.QImage) and (q.width(), q.height()) == (5, 3)
+    assert q.pixelColor(1, 1).getRgb() == (200, 0, 0, 255) and q.pixelColor(0, 0).alpha() == 0
+    rgba[1, 1] = 0
+    assert q.pixelColor(1, 1).red() == 200  # its own copy
+
+
+def test_a_ctrl_v_the_window_takes_is_not_a_ctrl_tap(win):
+    taps = []
+    win._ctrl_tapped = lambda: taps.append(1)  # a Ctrl tap turns copying (Move) or guides (Measure) on
+    view = win.plotter.interactor
+
+    def send(kind, key, mods=QtCore.Qt.NoModifier):
+        QtWidgets.QApplication.sendEvent(view, QtGui.QKeyEvent(kind, key, mods))
+
+    send(QtCore.QEvent.KeyPress, QtCore.Qt.Key_Control, QtCore.Qt.ControlModifier)
+    send(QtCore.QEvent.ShortcutOverride, QtCore.Qt.Key_V, QtCore.Qt.ControlModifier)  # the window's Ctrl+V takes V
+    send(QtCore.QEvent.KeyRelease, QtCore.Qt.Key_Control)
+    assert taps == []
+    send(QtCore.QEvent.KeyPress, QtCore.Qt.Key_Control, QtCore.Qt.ControlModifier)
+    send(QtCore.QEvent.KeyRelease, QtCore.Qt.Key_Control)
+    assert taps == [1]  # a plain tap of Ctrl still counts

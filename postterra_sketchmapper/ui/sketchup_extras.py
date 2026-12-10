@@ -89,6 +89,8 @@ class _CtrlTap(QtCore.QObject):
             self.armed = e.key() == Qt.Key_Control and not e.isAutoRepeat()
             if e.key() in ARROW_AXES and not e.isAutoRepeat() and self.win.arrow_lock(e.key()):
                 return True  # SketchUp's arrow keys lock an axis
+        elif t == QtCore.QEvent.ShortcutOverride and e.key() != Qt.Key_Control:
+            self.armed = False  # a shortcut (Ctrl+V, Ctrl+Z...) took the key: letting go of Ctrl is not a tap
         elif t in (QtCore.QEvent.MouseButtonPress, QtCore.QEvent.Wheel):
             self.armed = False
         elif t == QtCore.QEvent.KeyRelease and e.key() == Qt.Key_Control and not e.isAutoRepeat():

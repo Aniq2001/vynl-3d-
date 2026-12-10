@@ -27,6 +27,12 @@ class PastedPicture:
     name: str
     source: str  # "png", "bitmap" or "file"
 
+    def qimage(self) -> QtGui.QImage:
+        """The picture as its own QImage (RGBA), for code that wants Qt's picture rather than an array."""
+        img = np.ascontiguousarray(self.image)
+        h, w = img.shape[:2]
+        return QtGui.QImage(img.data, w, h, 4 * w, QtGui.QImage.Format_RGBA8888).copy()
+
 
 def _big_enough(img: np.ndarray | None) -> bool:
     return img is not None and img.shape[0] >= 2 and img.shape[1] >= 2
@@ -61,7 +67,10 @@ def _from_bitmap(mime: QtCore.QMimeData) -> np.ndarray | None:
         img = img.toImage()
     if not isinstance(img, QtGui.QImage) or img.isNull():
         return None
-    return qimage_rgba(img)
+    rgba = qimage_rgba(img)
+    if rgba.size and rgba[..., 3].max() == 0:  # some programs leave every alpha byte at 0: the picture is solid
+        rgba[..., 3] = 255
+    return rgba
 
 
 def _from_files(mime: QtCore.QMimeData) -> PastedPicture | str | None:

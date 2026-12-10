@@ -16,6 +16,7 @@ from postterra_sketchmapper import design_materials as dm
 from postterra_sketchmapper import designs as ds
 from postterra_sketchmapper import osm
 from postterra_sketchmapper import preset_use as pu
+from postterra_sketchmapper import roofs
 from postterra_sketchmapper import presets as pr
 from postterra_sketchmapper.loaders import MeshPart
 from postterra_sketchmapper.project import ModelObject, Project, _solid_of
@@ -156,7 +157,8 @@ def test_ready_building_stays_editable():
     g = target.place_component(name, np.eye(4))
     assert len(g.buildings) == 1
     nb = target.building(g.buildings[0])
-    assert nb.solid.is_closed() and nb.solid.volume() == pytest.approx(prj.building(b.id).solid.volume(), rel=1e-6)
+    whole = roofs.whole(prj.building(b.id))  # a preset carries the roof joined onto its walls (roofs.py)
+    assert nb.roof is None and nb.solid.is_closed() and nb.solid.volume() == pytest.approx(whole.volume(), rel=1e-6)
     assert len(ds.openings_on(target, nb.id)) == len(ds.openings_on(prj, b.id)) > 0
     assert ({k: t.name for k, t in target.building_textures[nb.id].items()}
             == {k: t.name for k, t in prj.building_textures[b.id].items()})

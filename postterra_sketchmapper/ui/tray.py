@@ -437,7 +437,12 @@ class TrayPanels:
             form.addRow("Area", QtWidgets.QLabel(f"{b.area:,.1f} m²"))
             form.addRow("Height", QtWidgets.QLabel(f"{b.height:.2f} m"))
             form.addRow("Base", QtWidgets.QLabel(f"{b.base_z:.2f} m"))
-            form.addRow("Shape", QtWidgets.QLabel("Faces (shaped)" if b.solid is not None else "Block"))
+            shape = "Faces (shaped)" if b.solid is not None else "Block"
+            if b.roof is not None:  # a roof piece of its own (roofs.py)
+                from ..roofs import LABELS
+
+                shape += f" · roof: {LABELS.get(b.roof.spec.kind, b.roof.spec.kind)}"
+            form.addRow("Shape", QtWidgets.QLabel(shape))
             self._entity_hidden_row(form, bids, mids)
         elif len(mids) == 1 and not bids:
             m = prj.model(mids[0])

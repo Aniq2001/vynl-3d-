@@ -92,11 +92,12 @@ def test_the_area_has_a_margin_of_40m_or_30_percent():
     assert design_area((0, 0, 1000, 500)) == (-300, -150, 1300, 650)
 
 
-def test_a_map_size_gives_a_square_round_the_drawing_origin():
-    # the origin is the pin placed on the map (or the middle of a file with real-world coordinates): the square
-    # stays there while the design grows, so the window's square and the 3D map never drift apart
-    assert map_area((0, 0, 0, 0), 2500) == (-1250, -1250, 1250, 1250)
-    assert map_area((100, 0, 120, 20), 1000) == (-500, -500, 500, 500)
+def test_a_map_size_gives_a_square_round_the_design_middle():
+    # round the design, not the drawing's 0,0: a file whose numbers start at its corner (or a design modelled to one
+    # side of the pin) still gets a map of that size under it, not a bigger, blurrier one reaching back to 0,0
+    assert map_area((0, 0, 0, 0), 2500) == (-1250, -1250, 1250, 1250)  # nothing modelled yet: round the spot clicked
+    assert map_area((100, 0, 120, 20), 1000) == (-390, -490, 610, 510)
+    assert map_area((3000, 0, 3500, 20), 1000) == (2750, -490, 3750, 510)
 
 
 def test_no_map_size_is_just_round_the_design():
@@ -106,7 +107,7 @@ def test_no_map_size_is_just_round_the_design():
 
 
 def test_a_design_bigger_than_the_map_size_still_gets_all_its_map():
-    assert map_area((0, 0, 3000, 100), 1000) == (-900, -500, 3900, 500)
+    assert map_area((0, 0, 3000, 100), 1000) == (-900, -450, 3900, 550)
 
 
 def test_a_2_5_km_map_in_kuching_is_zoom_17():
@@ -268,3 +269,56 @@ def test_a_huge_area_picks_its_zoom_without_listing_every_tile():
     z = pick_zoom_for(corners)
     assert time.perf_counter() - t < 0.5, "it counted millions of tiles one by one"
     assert len(tiles_under(corners, z)) <= MAX_TILES
+
+
+def _tiles_at(frame, z, points_xy):
+    ll = frame.lonlat([[x, y, 0.0] for x, y in points_xy])
+    return {(int(px // TILE), int(py // TILE)) for px, py in (lonlat_to_pixel(lon, lat, z) for lon, lat, _ in ll)}
+
+
+def _edge_points(area, n=400, out=0.0):
+    x0, y0, x1, y1 = area[0] - out, area[1] - out, area[2] + out, area[3] + out
+    t = np.linspace(0.0, 1.0, n)
+    return ([(x0 + (x1 - x0) * u, y0) for u in t] + [(x1, y0 + (y1 - y0) * u) for u in t]
+            + [(x0 + (x1 - x0) * u, y1) for u in t] + [(x0, y0 + (y1 - y0) * u) for u in t])
+
+
+def _fetched(seen, z):
+    tiles = set()
+    for req in seen:
+        url = req.full_url if hasattr(req, "full_url") else str(req)
+        zz, y, x = (int(v) for v in url.rstrip("/").split("/")[-3:])
+        assert zz == z
+        tiles.add((x, y))
+    return tiles
+
+
+def test_a_huge_turned_map_misses_no_tile_at_its_edges(tmp_path):
+    # far north and very big, the turned square's edges bend on the map (its 4 corners alone miss 13 tiles here)
+    frame = GeoFrame(Location(lat=70.0, lon=25.0, north=30.0))
+    area = (-1000000, -1000000, 1000000, 1000000)
+    seen = []
+    m = map_image(frame, area, TileCache(tmp_path), opener=_recording(seen))
+    assert _tiles_at(frame, m.z, _edge_points(area)) <= _fetched(seen, m.z)
+
+
+@pytest.mark.parametrize("lon, north", [(110.3, 45.0), (110.345397, 45.0), (110.37, 45.0), (110.3, 30.0)])
+def test_a_turned_map_has_real_map_a_little_past_its_edges(tmp_path, lon, north):
+    # seen from far, the picture is blurred (mipmaps): grey tiles right at the edge would show as a grey rim
+    frame = GeoFrame(Location(lat=1.5597561, lon=lon, north=north))
+    area = map_area((0, 0, 0, 0), 2500)
+    seen = []
+    m = map_image(frame, area, TileCache(tmp_path), opener=_recording(seen))
+    ll = frame.lonlat([[x, y, 0.0] for x, y in _edge_points(area)])
+    near = set()  # the tiles of every spot within 30 pixels of the edge, in 16 directions
+    for lon, lat, _ in ll:
+        px, py = lonlat_to_pixel(lon, lat, m.z)
+        for a in np.linspace(0, 2 * np.pi, 16, endpoint=False):
+            near.add((int((px + 30 * np.cos(a)) // TILE), int((py + 30 * np.sin(a)) // TILE)))
+    assert near <= _fetched(seen, m.z)
+
+
+def test_a_thin_turned_strip_keeps_its_picture_small(tmp_path):
+    frame = GeoFrame(Location(lat=1.5597561, lon=110.345397, north=45.0))
+    m = map_image(frame, (-2500, -10, 2500, 10), TileCache(tmp_path), opener=_recording([]))
+    assert (m.image.width // TILE) * (m.image.height // TILE) <= 2 * MAX_TILES, "the picture grew too big for memory"

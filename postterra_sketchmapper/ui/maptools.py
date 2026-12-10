@@ -435,6 +435,7 @@ class MapTools:
                             "grows past it. Lowest: just round the design")
         dlg.map_size.setSingleStep(0.5)
         dlg.map_size.setSpecialValueText("Round the design")
+        dlg.map_size_start = dlg.map_size.value()  # while unchanged, the square shows where the map really is
         form.addRow("Map size", dlg.map_size)
         v.addSpacing(6)
         v.addLayout(form)
@@ -609,7 +610,9 @@ class MapTools:
             Round the design, so there is always a square whose corners can be dragged)."""
             from ..osm import map_area
 
-            x0, y0, x1, y1 = map_area(design_xy(), dlg.map_size.value() * 1000.0)
+            shown = getattr(self, "map_area_shown", None)  # the map under the design (the main window has one)
+            shown = shown() if shown is not None and dlg.map_size.value() == dlg.map_size_start else None
+            x0, y0, x1, y1 = shown or map_area(design_xy(), dlg.map_size.value() * 1000.0)
             if not all(math.isfinite(v) for v in (x0, y0, x1, y1)):  # a broken model (points not numbers): no square
                 dlg.map.set_area(None)
                 return

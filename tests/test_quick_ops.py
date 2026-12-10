@@ -76,3 +76,96 @@ def test_tag_items_leaves_locked_items_alone():
     prj.set_layer_locked("Locked", True)
     assert qo.tag_items(prj, {b1, b2}, set(), "Trees") == 1
     assert prj.building(b1).layer == "Locked" and prj.building(b2).layer == "Trees"
+
+
+# ---------------------------------------------------------------------------------------------- flip upside down
+def test_flip_z_turns_a_model_upside_down():
+    prj, b1, b2, b3, m1, m2 = _scene()
+    before, _ = prj.model(m1).world_mesh()
+    undo = len(prj._undo)
+    assert qo.flip_z(prj, [], [m1]) == 1
+    after, _ = prj.model(m1).world_mesh()
+    assert np.allclose(after[:, :2], before[:, :2])
+    assert np.allclose(after[:, 2], 1.0 - before[:, 2])  # about its middle height (0.5)
+    assert len(prj._undo) == undo + 1 and prj.model(m1).mirrored
+
+
+def test_flip_z_leaves_a_block_alone():
+    prj, b1, b2, b3, m1, m2 = _scene()
+    poly = prj.building(b1).polygon
+    undo = len(prj._undo)
+    assert qo.flip_z(prj, [b1], []) == 0
+    assert prj.building(b1).polygon.equals(poly) and len(prj._undo) == undo
+
+
+# ---------------------------------------------------------------------------------------------- purge, remove paint
+def test_purge_removes_unused_components_and_empty_tags_only():
+    prj, b1, b2, b3, m1, m2 = _scene()
+    prj.make_component([b1], [], name="Kiosk", replace_selection=False)
+    for name in ("Empty", "Trees", "Now"):
+        prj.add_layer(name)
+    prj.move_to_layer([b2], [], "Trees")
+    prj.set_current_layer("Now")
+    undo = len(prj._undo)
+    assert qo.purge_unused(prj) == {"components": ["Kiosk"], "tags": ["Empty"]}
+    assert [lay.name for lay in prj.layers] == ["0", "Trees", "Now"]
+    assert not prj.definitions and len(prj._undo) == undo + 1
+    assert qo.purge_unused(prj) == {"components": [], "tags": []} and len(prj._undo) == undo + 1
+    prj.undo()
+    assert "Empty" in [lay.name for lay in prj.layers] and [d.name for d in prj.definitions] == ["Kiosk"]
+
+
+def test_remove_all_paint_and_undo():
+    prj, b1, b2, b3, m1, m2 = _scene()
+    prj.set_surface_texture("walls", _brick(), 1.0, name="Brick", building_ids=[b1])
+    prj.set_model_color(m1, (255, 0, 0))
+    undo = len(prj._undo)
+    assert qo.remove_all_paint(prj) == 2
+    assert not prj.building_textures and prj.model(m1).color is None
+    assert len(prj._undo) == undo + 1
+    assert qo.remove_all_paint(prj) == 0 and len(prj._undo) == undo + 1
+    prj.undo()
+    assert b1 in prj.building_textures and prj.model(m1).color == (255, 0, 0)
+
+
+# ---------------------------------------------------------------------------------------------- stretch to area
+def test_stretch_to_area_even():
+    prj = Project()
+    b = prj.add_building(box(0, 0, 10, 10), 3.0, base_z=0.0)
+    undo = len(prj._undo)
+    nb = qo.stretch_to_area(prj, b.id, 200.0)
+    assert abs(nb.area - 200.0) < 1e-6 and len(prj._undo) == undo + 1
+    assert np.allclose(nb.polygon.centroid.coords[0], (5.0, 5.0))
+    assert nb.height == pytest.approx(3.0)
+
+
+def test_stretch_to_area_along_x():
+    prj = Project()
+    b = prj.add_building(box(0, 0, 10, 10), 3.0, base_z=0.0)
+    nb = qo.stretch_to_area(prj, b.id, 200.0, axis="x")
+    assert np.allclose(nb.polygon.bounds, (-5.0, 0.0, 15.0, 10.0))
+
+
+def test_stretch_to_area_scales_a_shaped_building_too():
+    from postterra_sketchmapper.solid import Solid
+
+    prj = Project()
+    b = prj.add_building(box(0, 0, 10, 10), 3.0, base_z=0.0)
+    prj.set_building_height(b.id, 3.0)
+    solid = Solid.from_prism(box(0, 0, 10, 10), 0.0, 3.0)
+    from postterra_sketchmapper.project import _with_solid
+    prj.buildings[0] = _with_solid(prj.buildings[0], solid)
+    nb = qo.stretch_to_area(prj, b.id, 400.0)
+    assert nb.solid is not None and abs(nb.solid.footprint().area - 400.0) < 1e-6
+
+
+def test_stretch_refuses_bad_areas_and_locked_buildings():
+    prj = Project()
+    b = prj.add_building(box(0, 0, 10, 10), 3.0, base_z=0.0)
+    with pytest.raises(ValueError):
+        qo.stretch_to_area(prj, b.id, 0.0)
+    prj.add_layer("Locked")
+    prj.move_to_layer([b.id], [], "Locked")
+    prj.set_layer_locked("Locked", True)
+    with pytest.raises(ValueError):
+        qo.stretch_to_area(prj, b.id, 200.0)

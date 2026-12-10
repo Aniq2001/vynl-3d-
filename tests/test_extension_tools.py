@@ -108,3 +108,29 @@ def test_show_only_this_material_hides_the_rest_and_unhide_all_brings_it_back(wi
     assert win.hidden_ids == {c.id}
     win.unhide_all()
     assert not win.hidden_ids
+
+
+# ---------------------------------------------------------------------------------------------- Flip blue, Stretch
+def test_flip_along_blue_from_the_window(win):
+    import numpy as np
+
+    from postterra_sketchmapper.loaders import MeshPart
+
+    v = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 2]], float)
+    m = win.project._add_geo_model("Tet", [MeshPart(vertices=v, faces=np.array([[0, 2, 1], [0, 1, 3], [1, 2, 3],
+                                                                               [0, 3, 2]]), name="t")], "test")
+    win._after_model_change()
+    win._set_selection(set(), {m.id})
+    assert win.flip_selection("z")
+    assert win.project.model(m.id).mirrored
+
+
+def test_stretch_typed_area_on_the_selected_building(win):
+    from shapely.geometry import box
+
+    b = win.project.add_building(box(0, 0, 10, 10), 3.0, base_z=0.0)
+    win._after_model_change()
+    win._set_selection({b.id}, set())
+    assert win.start_stretch()
+    assert win._su_typed("150")
+    assert abs(win.project.building(b.id).area - 150.0) < 1e-6

@@ -190,3 +190,56 @@ def test_zoom_tool_takes_a_typed_field_of_view(win):
     assert win._main_camera().GetViewAngle() == pytest.approx(50.0)
     win._cmd_submit("35deg")
     assert win._main_camera().GetViewAngle() == pytest.approx(35.0)
+
+
+# ---------------------------------------------------------------------------------------------- Select clicks
+def _two_blocks(win, monkeypatch):
+    """Two blocks; a click at x < 400 lands on the first, at x >= 400 on the second."""
+    a = win.project.add_building(box(0, 0, 4, 4), 3.0, base_z=0.0)
+    b = win.project.add_building(box(10, 0, 14, 4), 3.0, base_z=0.0)
+    win._after_model_change()
+    monkeypatch.setattr(win, "_in_plan", lambda x, y: False)
+    monkeypatch.setattr(win, "_sticker_at", lambda x, y: None)
+    monkeypatch.setattr(win, "_model_hit", lambda x, y: {"bid": a.id if x < 400 else b.id, "mid": None,
+                                                         "roof": False, "pos": np.zeros(3), "normal": np.zeros(3)})
+    win.set_mode("select")
+    return a.id, b.id
+
+
+def _selected(win):
+    return set(win._selected_building_ids())
+
+
+def test_ctrl_click_adds_and_never_takes_out(win, monkeypatch):
+    a, b = _two_blocks(win, monkeypatch)
+    win.click_at(100, 100, shift=False)
+    assert _selected(win) == {a}
+    win.click_at(500, 100, ctrl=True, shift=False)
+    assert _selected(win) == {a, b}
+    win.click_at(100, 100, ctrl=True, shift=False)  # already selected: stays
+    assert _selected(win) == {a, b}
+
+
+def test_shift_click_adds_or_takes_out(win, monkeypatch):
+    a, b = _two_blocks(win, monkeypatch)
+    win.click_at(100, 100, shift=False)
+    win.click_at(500, 100, shift=True)
+    assert _selected(win) == {a, b}
+    win.click_at(100, 100, shift=True)
+    assert _selected(win) == {b}
+
+
+def test_ctrl_shift_click_takes_out_only(win, monkeypatch):
+    a, b = _two_blocks(win, monkeypatch)
+    win.click_at(100, 100, shift=False)
+    win.click_at(500, 100, ctrl=True, shift=True)  # not selected: stays out
+    assert _selected(win) == {a}
+    win.click_at(100, 100, ctrl=True, shift=True)
+    assert _selected(win) == set()
+
+
+def test_a_plain_click_still_selects_just_that(win, monkeypatch):
+    a, b = _two_blocks(win, monkeypatch)
+    win.click_at(100, 100, shift=False)
+    win.click_at(500, 100, shift=False)
+    assert _selected(win) == {b}

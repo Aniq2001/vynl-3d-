@@ -389,6 +389,10 @@ QToolButton[chip="true"]:checked { background: $accent_soft; color: $accent_text
 #Chips QToolButton:checked { background: $accent_soft; color: $accent_text; border-color: $glass_edge; }
 QPushButton[dashed="true"] { border: 1px dashed $glass_line; background: transparent; }
 QPushButton[dashed="true"]:hover { border-color: $accent; }
+QFrame#PasteBox { border: 1px dashed $glass_line; border-radius: 10px; background: transparent; }
+QFrame#PasteBox:focus, QFrame#PasteBox:hover { border-color: $accent; }
+QLabel#PasteTitle { font-weight: 600; }
+QLabel#PasteMessage { color: $muted; }
 QListWidget#LibraryGrid { background: transparent; }
 QListWidget#LibraryGrid::item { padding: 2px; border: 2px solid transparent; border-radius: 12px; }
 QListWidget#LibraryGrid::item:selected { background: transparent; border: 2px solid $accent; }

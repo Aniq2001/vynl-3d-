@@ -5,8 +5,9 @@ Nothing here touches the real clipboard: copied data is built as QMimeData and h
 import io
 
 import numpy as np
+import pytest
 from PIL import Image
-from PySide6 import QtCore, QtGui
+from PySide6 import QtCore, QtGui, QtWidgets
 
 from postterra_sketchmapper.ui.paste_image import LINK_HINT, NOTHING_HINT, PastedPicture, picture_from
 
@@ -100,3 +101,106 @@ def test_nothing_or_plain_text_says_copy_one_first(qapp):
     tiny = QtCore.QMimeData()
     tiny.setImageData(_qimage(1, 1))
     assert picture_from(tiny) == NOTHING_HINT
+
+
+# -- the paste box ----------------------------------------------------------------------------------------------
+def _link() -> QtCore.QMimeData:
+    m = QtCore.QMimeData()
+    m.setText("https://example.test/a.png")
+    return m
+
+
+@pytest.fixture
+def panel(qapp, tmp_path):
+    from PySide6 import QtWidgets
+
+    from postterra_sketchmapper.library import StickerLibrary
+    from postterra_sketchmapper.ui.library_panel import LibraryPanel
+
+    p = LibraryPanel(StickerLibrary(tmp_path / "stickers"), QtWidgets.QListWidget())
+    p.got = []
+    p.pasted.connect(p.got.append)
+    yield p
+    p.deleteLater()
+
+
+def test_the_box_pastes_a_picture_and_says_why_when_it_cant(panel):
+    box = panel.paste_box
+    assert box.paste_from(_link()) is False
+    assert box.message.text() == LINK_HINT and not box.message.isHidden()
+    assert box.paste_from(_with_image()) is True
+    assert len(panel.got) == 1 and panel.got[0].source == "bitmap"
+    assert box.message.isHidden()
+
+
+def test_the_box_s_paste_button_reads_what_was_copied(panel):
+    panel.paste_box.mime_source = lambda: _with_image(4, 4)
+    panel.paste_box.paste_btn.click()
+    assert len(panel.got) == 1 and panel.got[0].image.shape == (4, 4, 4)
+
+
+def test_ctrl_v_in_the_box_pastes_there(panel):
+    box = panel.paste_box
+    box.mime_source = lambda: _with_image()
+    override = QtGui.QKeyEvent(QtCore.QEvent.ShortcutOverride, QtCore.Qt.Key_V, QtCore.Qt.ControlModifier)
+    override.ignore()
+    QtWidgets.QApplication.sendEvent(box, override)
+    assert override.isAccepted()  # the window's own Ctrl+V doesn't fire as well
+    QtWidgets.QApplication.sendEvent(box, QtGui.QKeyEvent(QtCore.QEvent.KeyPress, QtCore.Qt.Key_V,
+                                                          QtCore.Qt.ControlModifier))
+    assert len(panel.got) == 1
+
+
+# -- Ctrl+V on the Stickers page --------------------------------------------------------------------------------
+@pytest.fixture
+def win(qapp):
+    from postterra_sketchmapper import gui
+
+    w = gui.MainWindow()
+    w._may_close = lambda *a: True
+    yield w
+
+
+def test_ctrl_v_on_the_stickers_page_makes_a_sticker_ready_to_place(win):
+    win._clipboard_mime = lambda: _with_image(8, 4, (0, 128, 255))
+    win.go_to_step(2)
+    win.paste_sticker_act.trigger()
+    item = win.library_panel.current()
+    assert item is not None and item.name == "Pasted picture"
+    assert item.image.shape == (4, 8, 4) and item.image[0, 0].tolist() == [0, 128, 255, 255]
+    assert win.click_mode == "place"
+    win.paste_sticker_act.trigger()  # a second paste is a second sticker, not a replacement
+    assert win.library_panel.current().name == "Pasted picture (2)"
+
+
+def test_ctrl_v_does_nothing_on_other_steps(win):
+    win._clipboard_mime = lambda: _with_image()
+    assert not win.paste_sticker_act.isEnabled()  # the window opens on step 1
+    win.go_to_step(1)
+    before = len(win.library_panel.shown())
+    assert win.paste_sticker() is False and len(win.library_panel.shown()) == before
+    win.go_to_step(2)
+    assert win.paste_sticker_act.isEnabled()
+
+
+def test_ctrl_v_while_presenting_does_nothing(win):
+    win._clipboard_mime = lambda: _with_image()
+    win.go_to_step(2)
+    win._present_state = {}
+    before = len(win.library_panel.shown())
+    assert win.paste_sticker() is False and len(win.library_panel.shown()) == before
+    win._present_state = None
+
+
+def test_a_paste_that_finds_no_picture_says_why_in_the_view(win):
+    win._clipboard_mime = _link
+    win.go_to_step(2)
+    assert win.paste_sticker() is False
+    assert win._last_hint == LINK_HINT
+
+
+def test_ctrl_v_in_the_sticker_search_box_pastes_text_there(win):
+    override = QtGui.QKeyEvent(QtCore.QEvent.ShortcutOverride, QtCore.Qt.Key_V, QtCore.Qt.ControlModifier)
+    override.ignore()
+    QtWidgets.QApplication.sendEvent(win.library_panel._search, override)
+    assert override.isAccepted()  # the text box takes Ctrl+V; the window's paste doesn't fire

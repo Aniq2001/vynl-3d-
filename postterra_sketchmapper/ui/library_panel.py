@@ -1,4 +1,5 @@
-"""The sticker library on the Stickers step: search, category chips, a grid of tiles, Upload image and Add text."""
+"""The sticker library on the Stickers step: search, category chips, a grid of tiles, Upload image, Add text and
+the paste box (a picture copied anywhere becomes a sticker)."""
 from __future__ import annotations
 
 import math
@@ -9,6 +10,7 @@ from PySide6.QtCore import Qt
 
 from ..library import CATEGORIES, LibraryItem, StickerLibrary
 from . import theme as th
+from .paste_image import picture_from
 from .widgets import Segmented
 
 CHIPS = ("All", *CATEGORIES)
@@ -50,12 +52,92 @@ def tile_pixmap(img: np.ndarray, size: int = 96) -> QtGui.QPixmap:
     return canvas
 
 
+class PasteBox(QtWidgets.QFrame):
+    """A dashed box under Upload image / Add text: a picture copied anywhere (a browser's Copy image, a screenshot,
+    a picture file copied in File Explorer) is pasted here with Ctrl+V, right-click > Paste or the Paste button. When
+    there is no picture to paste, the box says why (a copied link is never downloaded)."""
+
+    pasted = QtCore.Signal(object)  # paste_image.PastedPicture
+    MESSAGE_MS = 6000
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setObjectName("PasteBox")
+        self.setFocusPolicy(Qt.StrongFocus)  # a click on the box gives it Ctrl+V
+        self.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.customContextMenuRequested.connect(self._menu)
+        self.setToolTip("Copy a picture anywhere (right-click it > Copy image, or Win+Shift+S), then click here and "
+                        "press Ctrl+V. It goes in the library, ready to stick on a wall or roof.")
+        self.mime_source = lambda: QtWidgets.QApplication.clipboard().mimeData()  # what was copied
+
+        lay = QtWidgets.QGridLayout(self)
+        lay.setContentsMargins(12, 8, 8, 8)
+        lay.setHorizontalSpacing(8)
+        lay.setVerticalSpacing(2)
+        self.title = QtWidgets.QLabel("Paste a picture here")
+        self.title.setObjectName("PasteTitle")
+        self.sub = QtWidgets.QLabel("copy any image · Ctrl+V")
+        self.sub.setProperty("muted", True)
+        self.paste_btn = QtWidgets.QPushButton("Paste")
+        self.paste_btn.clicked.connect(self.paste)
+        self.message = QtWidgets.QLabel()
+        self.message.setObjectName("PasteMessage")
+        self.message.setWordWrap(True)
+        self.message.hide()
+        lay.addWidget(self.title, 0, 0)
+        lay.addWidget(self.sub, 1, 0)
+        lay.addWidget(self.paste_btn, 0, 1, 2, 1, Qt.AlignVCenter)
+        lay.addWidget(self.message, 2, 0, 1, 2)
+        lay.setColumnStretch(0, 1)
+        self._message_timer = QtCore.QTimer(self)
+        self._message_timer.setSingleShot(True)
+        self._message_timer.setInterval(self.MESSAGE_MS)
+        self._message_timer.timeout.connect(self.message.hide)
+
+    def paste(self) -> bool:
+        """Paste what was copied."""
+        mime = self.mime_source()
+        return self.paste_from(mime if mime is not None else QtCore.QMimeData())
+
+    def paste_from(self, mime: QtCore.QMimeData) -> bool:
+        """Hand on the picture in *mime*; without one, say why under the box."""
+        found = picture_from(mime)
+        if isinstance(found, str):
+            self.message.setText(found)
+            self.message.show()
+            self._message_timer.start()
+            return False
+        self._message_timer.stop()
+        self.message.hide()
+        self.pasted.emit(found)
+        return True
+
+    def event(self, e) -> bool:
+        if e.type() == QtCore.QEvent.ShortcutOverride and e.matches(QtGui.QKeySequence.Paste):
+            e.accept()  # Ctrl+V in the box is the box's (the window's own paste doesn't fire as well)
+            return True
+        return super().event(e)
+
+    def keyPressEvent(self, e) -> None:
+        if e.matches(QtGui.QKeySequence.Paste):
+            self.paste()
+            e.accept()
+            return
+        super().keyPressEvent(e)
+
+    def _menu(self, pos) -> None:
+        m = QtWidgets.QMenu(self)
+        m.addAction("Paste", self.paste)
+        m.exec(self.mapToGlobal(pos))
+
+
 class LibraryPanel(QtWidgets.QWidget):
-    """Search box, category chips, the tile grid (the window's ``lib_list``) and the two add buttons."""
+    """Search box, category chips, the tile grid (the window's ``lib_list``), the two add buttons and the paste box."""
 
     picked = QtCore.Signal(object)  # LibraryItem
     uploadClicked = QtCore.Signal()
     textClicked = QtCore.Signal()
+    pasted = QtCore.Signal(object)  # a picture pasted in the paste box (paste_image.PastedPicture)
     listChanged = QtCore.Signal()  # the tiles shown were rebuilt
 
     def __init__(self, store: StickerLibrary, grid: QtWidgets.QListWidget, parent=None):
@@ -113,6 +195,9 @@ class LibraryPanel(QtWidgets.QWidget):
             b.clicked.connect(sig.emit)
             row.addWidget(b)
         lay.addLayout(row)
+        self.paste_box = PasteBox()
+        self.paste_box.pasted.connect(self.pasted.emit)
+        lay.addWidget(self.paste_box)
         self.refresh()
 
     # -- state --------------------------------------------------------------------------------------------
@@ -260,3 +345,4 @@ class LibraryPanel(QtWidgets.QWidget):
         self._search_icon.setIcon(th.icon("search", p["muted"], 16))
         self.upload_btn.setIcon(th.icon("upload", p["text"], 16))
         self.text_btn.setIcon(th.icon("typography", p["text"], 16))
+        self.paste_box.paste_btn.setIcon(th.icon("clipboard", p["text"], 16))

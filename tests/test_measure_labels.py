@@ -166,6 +166,15 @@ def test_view_switch_hides_the_labels_too(win):
     assert win.plotter.actors["measure_label_0-labels"].GetVisibility()
 
 
+def test_present_lets_a_picked_label_go(win):
+    x, y = _measured(win)
+    win.set_mode("select")
+    assert win.click_at(x + 14, y + 6)
+    win.enter_present()
+    assert win.selected_label_now() is None and "label_selection-labels" not in win.plotter.actors
+    win.leave_present()
+
+
 def test_a_hidden_measurement_is_not_picked(win):
     x, y = _measured(win)
     win.show_measures_act.setChecked(False)

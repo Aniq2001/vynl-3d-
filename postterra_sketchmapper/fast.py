@@ -51,6 +51,7 @@ def grid_max(xy, z, origin, cell, shape) -> np.ndarray:
 
 
 def _reduce(xy, z, origin, cell, shape, lowest: bool) -> np.ndarray:
+    """Reduce points into a grid, in parallel when the Rust extension is available."""
     xy = _xy(xy)
     z = np.ascontiguousarray(np.asarray(z, dtype=np.float64))
     nx, ny = int(shape[0]), int(shape[1])

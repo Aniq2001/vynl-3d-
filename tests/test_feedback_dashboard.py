@@ -226,3 +226,14 @@ def test_a_video_on_its_way_or_lost_says_so(tmp_path):
     (tmp_path / "2").mkdir()
     dom = render(tmp_path / "2", {"reports": [lost], "canEdit": True}, extra=OPEN_FIRST)
     assert "The video did not arrive" in dom and 'href="javascript' not in dom
+
+
+def test_setup_doc_explains_updating_the_script():
+    doc = (Path(__file__).resolve().parents[1] / "docs" / "feedback-setup.md").read_text(encoding="utf-8")
+    flat = lambda text: " ".join(text.split())  # the guide's lines wrap anywhere
+    part = flat(doc.split("## Updating the script", 1)[1].split("\n## ", 1)[0])
+    for words in ("Code.gs", "setup", "New version", "each", "stay the same", "old account", "pictures or a video"):
+        assert words in part, words
+    for limit in ("5 pictures", "25 MB", "100 MB of pictures a day", "300 MB of videos a day", "1 GB"):
+        assert limit in flat(doc), limit
+    assert "Videos" in doc.split("## What you will have", 1)[1].split("\n## ", 1)[0]

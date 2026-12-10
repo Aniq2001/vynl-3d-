@@ -13,7 +13,8 @@ You need a Google account. A personal Gmail is fine; you can move to another acc
 ## What you will have
 
 - A Drive folder **PostTerra feedback**. In it: the Sheet **PostTerra feedback reports** (one row per report, tabs
-  **Reports** and **Deleted**) and a folder **Pictures** (the window pictures users chose to send).
+  **Reports** and **Deleted**), a folder **Pictures** (the pictures users chose to send: a picture of the window, or
+  ones they pasted) and a folder **Videos** (the videos users recorded in PostTerra or attached).
 - Two web addresses from the same script:
   - the **receiving address**: SketchMapper sends reports here. Opened in a browser it only says "nothing here".
   - the **dashboard**: the page where you read reports. Bookmark it.
@@ -115,8 +116,10 @@ Anyone**. If it says the page is "busy", the daily limit was reached (see below)
 
 - Newest first. The top shows "N new · M in all", a count for each kind and the average rating.
 - Filter by kind and by status (All / New / Seen / Done), or search the text.
-- Click a report to read it all, see its picture (click the picture for full size), and its details (only what the
-  user ticked: app version, graphics mode, Windows version, the last error; home-folder names show as `~`).
+- Click a report to read it all, see its pictures (click one for full size), and its details (only what the user
+  ticked: app version, graphics mode, Windows version, the last error; home-folder names show as `~`). A report with
+  a video has **Open the video in Google Drive**; a video still on its way says "Video arriving (3 of 7 pieces)", and
+  one that never came says "The video did not arrive". In the list, 📷 marks pictures (with how many) and 🎬 a video.
 - **Write back** opens an e-mail to the user, if they gave a contact address.
 - Opening a New report marks it **Seen** (for you and Editors). You can set it back to New.
 - The note box saves when you click outside it; "Changed by … on …" shows who changed it last.
@@ -126,26 +129,39 @@ Anyone**. If it says the page is "busy", the daily limit was reached (see below)
 ## Deleting junk
 
 **Delete** (you and Editors) asks "Delete this report?" first. The row moves to the **Deleted** tab of the Sheet, so
-a mistake can be undone: copy the row back to the **Reports** tab. When you delete, the picture goes to your Drive bin
-too (restore it from the bin within 30 days if needed). When an Editor deletes, the picture stays in **Pictures**:
-Google lets only a file's owner put it in the bin.
+a mistake can be undone: copy the row back to the **Reports** tab. When you delete, its pictures and video go to your
+Drive bin too (restore them from the bin within 30 days if needed). When an Editor deletes, they stay in **Pictures**
+and **Videos**: Google lets only a file's owner put it in the bin.
 
 ## Limits
 
 - The app sends at most 10 reports an hour from one PC.
 - The dashboard takes at most **500 reports a day** in all. Past that the app keeps reports and sends them later, so
   a flood of junk cannot fill your Drive.
-- It keeps at most **50 MB of pictures a day** in all. Past that, reports are still kept but without their picture,
-  and the report's note says so.
-- Each report: message up to 4,000 characters, a picture up to 1.5 MB.
+- It keeps at most **100 MB of pictures a day** and **300 MB of videos a day** in all. Past that, reports are still
+  kept but without them, and the report's note says so.
+- When your Google Drive has less than **1 GB** free, reports are kept without pictures or videos (the note says so),
+  so the feedback can never fill your Drive.
+- Each report: message up to 4,000 characters, up to **5 pictures** of up to 1.5 MB each, and one video of up to
+  **25 MB**. A video comes in pieces after its report; the app sends them in the background, even after a restart.
 - **setup**, **moveTo**, **undoMove** and **bringOver** run only for you, the script's owner, from the script editor.
   Nobody else can run them, through either address.
 
-## After a change to the script
+## Updating the script
 
-When Claude changes the script, `PostTerraFeedback.gs` is made again. Paste the new file into **Code.gs** (as in step
-1) and save. Then **Deploy › Manage deployments**, and for **each** of the two deployments: click the pencil, set
-**Version** to **New version**, click **Deploy**. The two addresses stay the same; nothing needs to change in the app.
+When Claude changes the script, `PostTerraFeedback.gs` is made again. To put the new one in place (about 3 minutes):
+
+1. Paste the new file into **Code.gs** (as in step 1), replacing everything there, and save.
+2. Pick **setup** in the function list and **Run** it once. It only adds what is missing (for example the **Videos**
+   folder and the Sheet's new columns **More pictures** and **Video**) and never touches your reports. If Google shows
+   its permission screen, tick every box (**Select all**).
+3. **Deploy › Manage deployments**, and for **each** of the two deployments: click the pencil, set **Version** to
+   **New version**, click **Deploy**.
+
+The two addresses stay the same; nothing needs to change in the app. Until you do this, a report with pictures or a
+video waits on the user's PC (it says "The PostTerra feedback page needs an update…") and goes out by itself once the
+new script is deployed. If you moved accounts (below), update the old account's script the same way too, so it can
+pass pictures and videos on.
 
 ## Moving to another account
 
@@ -177,6 +193,8 @@ reports from old copies wait on users' PCs (up to 60 days, as when offline) unti
 ## Privacy
 
 - The app sends only the kind, the rating and the message, plus what the user ticks (a picture of the SketchMapper
-  window, app version, graphics, Windows version, the last error) and a contact e-mail if they type one.
+  window, app version, graphics, Windows version, the last error), the pictures and video they add, and a contact
+  e-mail if they type one. A recording made with **Record the problem** shows only PostTerra's own windows and the
+  pointer: never the desktop or other programs, and no sound.
 - Reports stay in your Google Drive. The dashboard reads them with each visitor's own rights.
 - Report text is always shown as plain text on the dashboard, and the page loads nothing from outside.

@@ -259,8 +259,8 @@ def test_any_angle_first_side_snaps_parallel_to_a_nearby_edge(win, monkeypatch):
     assert win._rr_infer is not None and win._rr_infer[0] == "parallel"
     assert rd.segment_angle(start, q[:2]) == pytest.approx(20.0)
     win._rrect_preview(*screen(near))
-    label = win.plotter.actors.get("preview_label")
-    assert label is not None and "rect_guide" in win.plotter.actors
+    assert "parallel to the edge" in " ".join(_label_texts(win._preview_kept[2]))
+    assert "rect_guide" in win.plotter.actors and "rect_guide_edge" in win.plotter.actors
     assert win.click_at(*screen(near))
     before = {b.id for b in win.project.buildings}
     assert win.click_at(*screen(q[:2] + 4 * v))
@@ -284,7 +284,7 @@ def test_any_angle_typed_length_width_and_angle(win, monkeypatch):
     before = {b.id for b in win.project.buildings}
     assert win._su_typed("-3")
     poly = _new(win, before).polygon
-    assert poly.area == pytest.approx(30.0) and _side_angles(poly) == pytest.approx([0.0] * 4)
+    assert poly.area == pytest.approx(30.0) and _side_angles(poly) == pytest.approx([30.0] * 4)
 
 
 def test_the_chips_switch_between_rectangle_any_angle_and_turn_axes(win):
@@ -353,9 +353,9 @@ def test_a_rectangle_on_a_wall_or_a_sloping_roof_shows_its_outline_and_size_whil
     assert np.allclose((P - o) @ n, 0.03, atol=1e-6)  # just in front of the face
     uv = np.column_stack([(P - o) @ u, (P - o) @ v])
     assert np.allclose(uv.min(0), (1.0, 1.0), atol=0.01) and np.allclose(uv.max(0), (2.5, 1.8), atol=0.01)
-    label = win.plotter.actors.get("preview_label")
+    label = win._preview_kept[2]  # (renderer, line, label) of the preview shown (gui._show_preview)
     assert label is not None and label.GetVisibility()
-    assert "1.50 × 0.80 m" in str(_label_texts(label))
+    assert "1.50 × 0.80 m" in _label_texts(label)
     win._on_mouse_move(_Mouse(400, 300), "MouseMoveEvent")  # it keeps following
     P = np.asarray(win.plotter.actors["preview"].GetMapper().GetInput().points)
     uv = np.column_stack([(P - o) @ u, (P - o) @ v])

@@ -37,7 +37,11 @@ fn plane_of(v: &[Vtx]) -> Option<Plane> {
 
 /// Where edge vi-vj crosses the plane, worked out from the edge's lower end so both faces of an edge agree.
 fn cut(vi: &Vtx, vj: &Vtx, p: &Plane) -> Vtx {
-    let (a, b) = if [vi[0], vi[1], vi[2]] <= [vj[0], vj[1], vj[2]] { (vi, vj) } else { (vj, vi) };
+    let (a, b) = if [vi[0], vi[1], vi[2]] <= [vj[0], vj[1], vj[2]] {
+        (vi, vj)
+    } else {
+        (vj, vi)
+    };
     let ta = p[0] * a[0] + p[1] * a[1] + p[2] * a[2] - p[3];
     let tb = p[0] * b[0] + p[1] * b[1] + p[2] * b[2] - p[3];
     let t = ta / (ta - tb);
@@ -63,7 +67,13 @@ fn split(p: &Plane, poly: Poly) -> Split {
     let mut ptype = 0u8;
     for v in &poly.verts {
         let t = p[0] * v[0] + p[1] * v[1] + p[2] * v[2] - p[3];
-        let ty = if t < -EPS { 2u8 } else if t > EPS { 1u8 } else { 0u8 };
+        let ty = if t < -EPS {
+            2u8
+        } else if t > EPS {
+            1u8
+        } else {
+            0u8
+        };
         ptype |= ty;
         types.push(ty);
     }
@@ -96,8 +106,24 @@ fn split(p: &Plane, poly: Poly) -> Split {
                     bv.push(v);
                 }
             }
-            let f = if fv.len() >= 3 { Some(Poly { verts: fv, plane: poly.plane, tag: poly.tag }) } else { None };
-            let b = if bv.len() >= 3 { Some(Poly { verts: bv, plane: poly.plane, tag: poly.tag }) } else { None };
+            let f = if fv.len() >= 3 {
+                Some(Poly {
+                    verts: fv,
+                    plane: poly.plane,
+                    tag: poly.tag,
+                })
+            } else {
+                None
+            };
+            let b = if bv.len() >= 3 {
+                Some(Poly {
+                    verts: bv,
+                    plane: poly.plane,
+                    tag: poly.tag,
+                })
+            } else {
+                None
+            };
             Split::Both(f, b)
         }
     }
@@ -105,7 +131,12 @@ fn split(p: &Plane, poly: Poly) -> Split {
 
 fn flip(mut poly: Poly) -> Poly {
     poly.verts.reverse();
-    poly.plane = [-poly.plane[0], -poly.plane[1], -poly.plane[2], -poly.plane[3]];
+    poly.plane = [
+        -poly.plane[0],
+        -poly.plane[1],
+        -poly.plane[2],
+        -poly.plane[3],
+    ];
     poly
 }
 
@@ -123,7 +154,9 @@ struct Tree {
 
 impl Tree {
     fn new(polys: Vec<Poly>) -> Tree {
-        let mut t = Tree { nodes: vec![Node::default()] };
+        let mut t = Tree {
+            nodes: vec![Node::default()],
+        };
         if !polys.is_empty() {
             t.build(polys);
         }
@@ -147,7 +180,11 @@ impl Tree {
     }
 
     fn child(&mut self, n: usize, front: bool) -> usize {
-        let have = if front { self.nodes[n].front } else { self.nodes[n].back };
+        let have = if front {
+            self.nodes[n].front
+        } else {
+            self.nodes[n].back
+        };
         if let Some(c) = have {
             return c;
         }
@@ -340,7 +377,11 @@ fn polygons(m: &Mesh, keep: &[bool]) -> Vec<Poly> {
         }
         let verts = vec![m.v[t[0]], m.v[t[1]], m.v[t[2]]];
         if let Some(plane) = plane_of(&verts) {
-            out.push(Poly { verts, plane, tag: m.tag[i] });
+            out.push(Poly {
+                verts,
+                plane,
+                tag: m.tag[i],
+            });
         }
     }
     out
@@ -361,7 +402,11 @@ fn sub3(a: &Vtx, b: &Vtx) -> [f64; 3] {
 
 #[inline]
 fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
-    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
 }
 
 #[inline]
@@ -397,8 +442,11 @@ fn mend_t_junctions(loops: Vec<(Vec<usize>, i64)>, v: &[Vtx]) -> Vec<(Vec<usize>
             sides.insert((ids[k], ids[(k + 1) % ids.len()]), n);
         }
     }
-    let lonely: Vec<(usize, usize)> =
-        sides.keys().filter(|(i, j)| !sides.contains_key(&(*j, *i))).cloned().collect();
+    let lonely: Vec<(usize, usize)> = sides
+        .keys()
+        .filter(|(i, j)| !sides.contains_key(&(*j, *i)))
+        .cloned()
+        .collect();
     if lonely.is_empty() {
         return loops;
     }
@@ -452,7 +500,10 @@ fn mend_t_junctions(loops: Vec<(Vec<usize>, i64)>, v: &[Vtx]) -> Vec<(Vec<usize>
 
 /// Weld the polygons' corners and cut them into triangles.
 fn to_mesh(polys: Vec<(Vec<Vtx>, i64)>) -> Mesh {
-    let mut w = Welder { index: HashMap::new(), v: Vec::new() };
+    let mut w = Welder {
+        index: HashMap::new(),
+        v: Vec::new(),
+    };
     let mut loops = Vec::new();
     for (verts, tag) in polys {
         let mut ids: Vec<usize> = Vec::with_capacity(verts.len());
@@ -515,7 +566,11 @@ fn to_mesh(polys: Vec<(Vec<Vtx>, i64)>) -> Mesh {
             keep_t.push(tag);
         }
     }
-    Mesh { v, f: keep_f, tag: keep_t }
+    Mesh {
+        v,
+        f: keep_f,
+        tag: keep_t,
+    }
 }
 
 fn run(op: &str, a: Mesh, b: Mesh) -> Mesh {
@@ -558,27 +613,47 @@ fn read_mesh(
     which: &str,
 ) -> PyResult<Mesh> {
     let (v, f, uv, tag) = (v.as_array(), f.as_array(), uv.as_array(), tag.as_array());
-    if v.ncols() != 3 || f.ncols() != 3 || uv.ncols() != 2 || uv.nrows() != v.nrows() || tag.len() != f.nrows() {
-        return Err(PyValueError::new_err(format!("the {which} mesh has the wrong shape")));
+    if v.ncols() != 3
+        || f.ncols() != 3
+        || uv.ncols() != 2
+        || uv.nrows() != v.nrows()
+        || tag.len() != f.nrows()
+    {
+        return Err(PyValueError::new_err(format!(
+            "the {which} mesh has the wrong shape"
+        )));
     }
     let n = v.nrows();
-    let verts: Vec<Vtx> = (0..n).map(|i| [v[[i, 0]], v[[i, 1]], v[[i, 2]], uv[[i, 0]], uv[[i, 1]]]).collect();
+    let verts: Vec<Vtx> = (0..n)
+        .map(|i| [v[[i, 0]], v[[i, 1]], v[[i, 2]], uv[[i, 0]], uv[[i, 1]]])
+        .collect();
     let mut faces = Vec::with_capacity(f.nrows());
     for r in 0..f.nrows() {
         let mut t = [0usize; 3];
         for k in 0..3 {
             let i = f[[r, k]];
             if i < 0 || i as usize >= n {
-                return Err(PyValueError::new_err(format!("the {which} mesh has a corner number out of range")));
+                return Err(PyValueError::new_err(format!(
+                    "the {which} mesh has a corner number out of range"
+                )));
             }
             t[k] = i as usize;
         }
         faces.push(t);
     }
-    Ok(Mesh { v: verts, f: faces, tag: tag.iter().cloned().collect() })
+    Ok(Mesh {
+        v: verts,
+        f: faces,
+        tag: tag.iter().cloned().collect(),
+    })
 }
 
-type Out<'py> = (Bound<'py, PyArray2<f64>>, Bound<'py, PyArray2<i64>>, Bound<'py, PyArray2<f64>>, Bound<'py, PyArray1<i64>>);
+type Out<'py> = (
+    Bound<'py, PyArray2<f64>>,
+    Bound<'py, PyArray2<i64>>,
+    Bound<'py, PyArray2<f64>>,
+    Bound<'py, PyArray1<i64>>,
+);
 
 /// a union / subtract (a - b) / intersect b, as (vertices, triangles, uv, tags).
 #[pyfunction]
@@ -596,7 +671,9 @@ pub fn csg<'py>(
     tagb: PyReadonlyArray1<'py, i64>,
 ) -> PyResult<Out<'py>> {
     if !matches!(op, "union" | "subtract" | "intersect") {
-        return Err(PyValueError::new_err(format!("unknown solid operation {op:?}")));
+        return Err(PyValueError::new_err(format!(
+            "unknown solid operation {op:?}"
+        )));
     }
     let a = read_mesh(&va, &fa, &uva, &taga, "first")?;
     let b = read_mesh(&vb, &fb, &uvb, &tagb, "second")?;
@@ -619,5 +696,10 @@ pub fn csg<'py>(
         }
     }
     let tag = Array1::from_vec(m.tag);
-    Ok((v.into_pyarray(py), f.into_pyarray(py), uv.into_pyarray(py), tag.into_pyarray(py)))
+    Ok((
+        v.into_pyarray(py),
+        f.into_pyarray(py),
+        uv.into_pyarray(py),
+        tag.into_pyarray(py),
+    ))
 }

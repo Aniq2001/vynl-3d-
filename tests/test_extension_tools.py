@@ -415,3 +415,93 @@ def test_round_corner_on_the_selection_by_typed_radius(win):
     assert "too big" in win.statusBar().currentMessage() and prj.building(a.id).solid is None
     assert win._su_typed("0.25")
     assert _solid_of(prj.building(a.id)).is_closed() and prj.building(a.id).solid is not None
+
+
+# ---------------------------------------------------------------------------------------------- menus, Find a tool, commands
+def _menu(win, title):
+    return next(a.menu() for a in win.main_menu.actions()
+                if a.menu() is not None and a.menu().title().replace("&", "") == title)
+
+
+def _texts(menu):
+    return [a.text().replace("&", "") for a in menu.actions() if not a.isSeparator()]
+
+
+def test_tools_menu_follows_sketchups_order(win):
+    assert _texts(_menu(win, "Tools"))[:20] == [
+        "Select", "Lasso", "Eraser", "Paint", "Tag", "Move", "Rotate", "Scale", "Flip Along", "Push/Pull",
+        "Follow Me", "Offset", "Outer Shell", "Solid Tools", "Measure", "Protractor", "Dimension", "Text",
+        "3D Text…", "Section"]
+    rest = _texts(_menu(win, "Tools"))[20:]
+    assert rest[:7] == ["Rectangle", "Rotated Rectangle", "Polygon", "Circle", "Curve", "Line", "Cut"]
+    assert rest[7:10] == ["Sandbox", "Place sticker", "Move sticker"]
+    assert rest[10] == "Auto 3D model from the scan" and rest[-1] == "List the commands"
+    flip = next(a.menu() for a in _menu(win, "Tools").actions() if a.text() == "Flip Along")
+    assert _texts(flip) == ["Red Direction", "Green Direction", "Blue Direction"]
+
+
+def test_no_tool_lost_when_reordering(win):
+    from postterra_sketchmapper import gui
+
+    tools = _menu(win, "Tools")
+    before = [id(a) for a in tools.actions() if not a.isSeparator()]
+    win.arrange_tools_menu()  # a second time changes nothing
+    after = [id(a) for a in tools.actions() if not a.isSeparator()]
+    assert before == after
+    shown = set(after)
+    for mode, *_ in gui.TOOLS:
+        assert id(win.tool_actions[mode]) in shown, mode
+    texts = _texts(tools)
+    for text in ("Auto 3D model from the scan", "Designs… (ready buildings, stairs, doors, windows, balconies, roofs, "
+                 "walls, trees)", "Khubaib says hi in new designs", "Command line (type HELP for the list)"):
+        assert text in texts
+
+
+def test_extensions_menu_has_our_names(win):
+    ext = _menu(win, "Extensions")
+    groups, cur = [], []
+    for a in ext.actions():
+        if a.isSeparator():
+            groups.append(cur)
+            cur = []
+        else:
+            cur.append(a.text().replace("&", ""))
+    groups.append(cur)
+    assert groups == [
+        ["Check solid", "Fix solid"],
+        ["Pipe Along Path", "Copy Along Path", "Curtain wall", "Lattice", "Round Corner", "Stretch to area"],
+        ["Purge unused", "Remove all paint", "Show only this material", "Select same material", "Select same tag"],
+        ["Stairs and doors (Designs…)", "Mirror", "Rotated Rectangle", "Unhide All", "Units (Model Info)",
+         "North angle (Location on Earth…)"]]
+    words = " ".join(" ".join(g) + " " + " ".join(a.toolTip() for a in ext.actions()) for g in groups).lower()
+    for name in ("fredo", "artisan", "1001bit", "tig", "fullmer", "curic", "eneroth", "jhs", "s4u", "roundcorner",
+                 "solid inspector", "cleanup", "profile builder", "selection toys", "joint push"):
+        assert name not in words.split() and name not in words.replace(" ", "|").split("|"), name
+        assert f" {name} " not in f" {words} ", name
+
+
+def test_find_a_tool_finds_the_new_tools(win):
+    from postterra_sketchmapper.ui import toolfinder
+
+    entries = toolfinder.collect(win.main_menu, [])
+    for query, act in (("pipe", win.tool_actions["pipe"]), ("curtain", win.tool_actions["curtain"]),
+                       ("subtract", win.solid_actions["subtract"]), ("dimension", win.tool_actions["dimension"]),
+                       ("lasso", win.tool_actions["lasso"]), ("round corner", win.round_act),
+                       ("check solid", win.check_solid_act)):
+        assert toolfinder.rank(entries, query)[0].act is act, query
+
+
+def test_new_commands_resolve(win):
+    from postterra_sketchmapper import cad
+
+    for name, word in (("lasso", "lasso"), ("tag", "tag"), ("dimension", "dimension"), ("dimension", "dim"),
+                       ("pipe", "pipe"), ("copypath", "copypath"), ("copypath", "cpath"), ("curtain", "curtain"),
+                       ("curtain", "cw"), ("lattice", "lattice"), ("union", "union"), ("subtract", "subtract"),
+                       ("intersect", "intersect"), ("trim", "trim"), ("split", "split"), ("shell", "shell"),
+                       ("checksolid", "checksolid"), ("checksolid", "cs"), ("fixsolid", "fixsolid"),
+                       ("round", "round"), ("stretch", "stretch"), ("purge", "purge"), ("nopaint", "nopaint")):
+        spec = cad.resolve_command(word)
+        assert spec is not None and spec.name == name, word
+        assert callable(getattr(win, f"_cmd_{name}")), name
+    assert win.run_command("pipe") and win.click_mode == "pipe"
+    assert win.run_command("dim") and win.click_mode == "dimension"

@@ -320,6 +320,47 @@ fold the left / right panels · **Ctrl+Space** command line.
 * **Resize the model with the Tape**: measure something whose real length you know, then type that length (with
   Measure still on): the app asks, then makes the whole model that much bigger or smaller (one Ctrl+Z undoes it).
 
+### Solid Tools, Dimension, Lasso and the Extensions menu
+
+☰ **Tools** is in SketchUp's order: Select, Lasso, Eraser, Paint, Tag · Move, Rotate, Scale, Flip Along · Push/Pull,
+Follow Me, Offset · Outer Shell, Solid Tools · Measure, Protractor · Dimension, Text, 3D Text · Section · the drawing
+tools · Sandbox · stickers, then the rest as before. ☰ **Extensions** (next to Tools) holds the extra tools below and
+quick ways to some others (Designs, Mirror, Rotated Rectangle, Unhide All, Units, North angle). All of them are in
+**Find a tool…** and have a typed command. They are our own tools, made for this app.
+
+* **Lasso** (☰ Tools, **Shift+Space**, or `LASSO`): draw a loop round things: what is wholly inside is selected
+  (drawn anticlockwise: whatever it touches). **Ctrl** adds, **Shift** adds or takes out, a click selects as Select does.
+* **Tag** (☰ Tools, or `TAG`): click a building, model or group to put it on the current tag (Tags panel);
+  **Alt+click** takes a thing's tag as the current one.
+* **Flip Along** (☰ Tools, or right-click): Red, Green, or **Blue Direction** (upside down).
+* **Dimension** (☰ Tools, or `DIM`): click the two points, then where the line goes. It stays in the model, is saved
+  with it, and moves with its building; type a text right after to replace the label (`<>` stands for the length).
+  ☰ View › **Dimensions** shows or hides them all; the Eraser takes one away.
+* **Pipe Along Path** (☰ Extensions, or `PIPE`): click the path's points, Enter ends it (a click on the first point
+  closes it); type the radius (`5cm`) any time. **Alt+click** a building: a pipe round its roof edge.
+* **Copy Along Path** (☰ Extensions, or `CPATH`): select what to copy, click the path's points, Enter, then type how
+  many copies (`10`) or the spacing (`2.5m`). **Tab**: the copies turn with the path or keep facing the same way.
+* **Curtain wall** (☰ Extensions, or `CW`): click a building's wall for glass in frames; type the panes (`4,3`) or
+  their size (`1.5m,1.2m`) before or right after; **Tab**: thinner or thicker frames. It moves with the building.
+* **Lattice** (☰ Extensions, or `LATTICE`): the same on a wall or roof, with bars only; **Tab**: square or diagonal.
+* **Solid Tools** (☰ Tools › Solid Tools, or `UNION`, `SUBTRACT`, `INTERSECT`, `TRIM`, `SPLIT`): with two things
+  selected, Union, Intersect and Split run at once; otherwise click the first thing, then the second. **Subtract** and
+  **Trim**: click the cutter first, then what it cuts (Trim keeps the cutter). **Outer Shell** (☰ Tools, or `SHELL`)
+  joins everything selected into one shape. Buildings stay buildings made of faces you can keep editing; anything with
+  a model gives a model in the pieces' colours; the result keeps the first one's name, tag and paint. A group counts as
+  one thing; a component copy is made unique first. One Ctrl+Z undoes it. The engine is our own, written in Rust
+  (with a Python twin that gives the same answer when Rust isn't built); big jobs run without freezing the window.
+* **Check solid** / **Fix solid** (☰ Extensions, or `CS` / `FIXSOLID`): is the selected model a closed solid? Its open
+  edges show in red. Fix closes the holes, turns faces the same way, drops specks and doubled faces (one undo step).
+  Solid Tools ask for a closed model first.
+* **Round Corner** (☰ Extensions, or `ROUND`): select buildings, type the radius (`0.5`); **Tab**: Round or Cut off ·
+  Corners, Roof edge or Both. A block rounded at its corners stays a block.
+* **Stretch to area** (☰ Extensions, or `STRETCH`): one building selected, type its new floor area (`120`, or
+  `120,x` / `120,y` to stretch one way only).
+* **Purge unused** (`PURGE`) takes away the components and tags nothing uses; **Remove all paint** (`NOPAINT`) takes
+  every texture and colour off. **Select same material / same tag** (☰ Edit › Select, right-click) and **Show only
+  this material** (right-click, ☰ Extensions).
+
 ## Command line (AutoCAD style)
 
 Under the views. Type a command and press Enter; **Ctrl+Space** jumps to it (Space is the Select tool, as in
@@ -353,6 +394,11 @@ and press Enter.
 | SCENE / STYLE | SCN / STY | add, go to or step through scenes / pick a face style |
 | DISTANCE / AREA | DI / AA | measure between two points / inside clicked corners |
 | RECTANGLE / POLYGON / PUSHPULL / PAINT / STICKER | REC / POL / PP / B / ST | switch to that tool |
+| LASSO / TAG / DIMENSION | – / – / DIM | the Lasso, Tag and Dimension tools |
+| PIPE / COPYPATH / CURTAIN / LATTICE | – / CPATH / CW / – | Pipe Along Path, Copy Along Path, Curtain wall, Lattice |
+| UNION / SUBTRACT / INTERSECT / TRIM / SPLIT / SHELL | | the Solid Tools and Outer Shell |
+| CHECKSOLID / FIXSOLID | CS / – | Check solid / Fix solid on the selected model |
+| ROUND / STRETCH / PURGE / NOPAINT | | Round Corner / Stretch to area / Purge unused / Remove all paint |
 | LAYER, IMPORT, EXPORT, NEW, OPEN, SAVE, ZOOM, UNDO, REDO, HELP | LA, I, EXP, …, Z, U, RE, ? | NEW asks for the new model's name first |
 
 **Points**: `10,5` absolute · `@3,4` from the last point · `@10<30` 10 m at 30° · `d<a` from the origin ·
@@ -1003,6 +1049,9 @@ python tools/build_rust.py    # needs Rust (https://rustup.rs); writes postterra
 
 The built `_core.pyd` is kept in the repository (one file for Python 3.10 and later on Windows), so the app is fast
 without Rust installed. Set `POSTTERRA_NO_RUST=1` to compare with the NumPy versions.
+
+The Solid Tools engine (`rust/src/csg.rs`, a BSP-tree mesh Boolean) is in the same module; `csg.py` is its Python
+twin and the tests run both. Joining two 49 000-triangle shapes takes about 0.07 s with Rust.
 
 Code (in the `postterra_sketchmapper` package): `cad.py` (typed coordinates, commands, object snaps) ·
 `project.py` (scene, models, layers, undo, save/open) · `loaders.py` / `export.py` (3D model formats) ·

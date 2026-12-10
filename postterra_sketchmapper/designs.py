@@ -35,7 +35,7 @@ from shapely.geometry import Polygon, box
 from shapely.geometry.polygon import orient
 
 CATEGORIES = ("Buildings", "Stairs", "Escalators", "Lifts", "Pillars", "Doors", "Windows", "Balconies", "Roofs",
-              "Walls", "Outdoor", "Church", "Sarawak")
+              "Walls", "Outdoor", "Church")  # design_sarawak.py adds its kinds after these
 ALSO: dict = {}  # kind -> keys of designs of other kinds it shows too, after its own (Church: the Gothic pieces)
 PLACES = ("ground", "wall", "facade", "roof", "material", "site")
 SOURCE = "design:"  # ModelObject.source of a placed design: "design:<key>"

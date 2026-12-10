@@ -1,4 +1,4 @@
-"""The Sarawak kind of the design library: ready-made pieces of the hard parts of Sarawak buildings (longhouses,
+"""The Sarawak kinds of the design library: ready-made pieces of the hard parts of Sarawak buildings (longhouses,
 Malay houses and mosques, Chinese temples and shophouses, colonial buildings, churches), so nobody models a curved
 temple roof, an onion dome or a carved roof board by hand. Each group of pieces lives in its own module (GROUPS) and
 registers itself here with register(); this module holds what they share: the colours of Sarawak building materials
@@ -17,7 +17,9 @@ import numpy as np
 from . import design_church as dc
 from . import designs as ds
 
-KIND = "Sarawak"
+# the Sarawak kinds, in the order they come after Church in the Designs panel (register() adds each one when its
+# first piece is registered)
+KINDS = ("Longhouse", "Mosque & Malay", "Chinese", "Colonial", "Modern")
 
 # the colours of Sarawak building materials and motifs (each has a word, so its part is named for what it is)
 BELIAN = (78, 52, 36)  # ironwood, dark with age
@@ -44,7 +46,7 @@ WORDS = {
 COLOURS = tuple(WORDS)
 
 # the modules of the pieces, in the catalogue's order (each calls register() at its end)
-GROUPS: tuple = ()
+GROUPS: tuple = tuple(f"design_sw_long{i}" for i in range(1, 11))  # Longhouse
 # the files whose code draws the Sarawak tiles (ui/designs_panel.py redraws them when one changes)
 FILES = ("design_sarawak.py",) + tuple(g.replace(".", "/") + ".py" for g in GROUPS)
 
@@ -92,6 +94,9 @@ def register(designs, builders, round_=(), outlines=None, doorlike=(), on_ridge=
     taken = [k for k in keys if k in ds.BY_KEY] + [k for k in set(keys) if keys.count(k) > 1]
     if taken:
         raise ValueError(f"These designs are already in the library: {', '.join(sorted(set(taken)))}.")
+    for d in designs:
+        if d.category not in ds.CATEGORIES:
+            ds.CATEGORIES = ds.CATEGORIES + (d.category,)  # a new kind goes last
     ds.DESIGNS = ds.DESIGNS + designs
     ds.BY_KEY.update({d.key: d for d in designs})
     ds.BUILDERS.update(builders)

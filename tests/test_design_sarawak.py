@@ -21,8 +21,11 @@ def _closed_and_outward(V, F):
     return float(np.einsum("ij,ij->i", t[:, 0], np.cross(t[:, 1], t[:, 2])).sum() / 6)
 
 
-def test_sarawak_is_the_last_kind_right_after_church():
-    assert ds.CATEGORIES[-2:] == ("Church", "Sarawak")
+def test_the_sarawak_kinds_come_after_church_in_order():
+    after = ds.CATEGORIES[ds.CATEGORIES.index("Church") + 1:]
+    assert after == tuple(k for k in sw.KINDS if any(d.category == k for d in ds.DESIGNS))  # each once it has pieces
+    for k in after:
+        assert len(ds.in_category(k)) >= 2, k
 
 
 def test_the_lathe_turns_a_profile_into_a_closed_round_solid():
@@ -37,18 +40,19 @@ def test_the_lathe_turns_a_profile_into_a_closed_round_solid():
 
 
 def test_register_puts_pieces_in_the_library(monkeypatch):
-    for name in ("DESIGNS", "BY_KEY", "BUILDERS", "ROUND", "OUTLINES", "DOORLIKE", "COLOUR_WORDS"):
+    for name in ("CATEGORIES", "DESIGNS", "BY_KEY", "BUILDERS", "ROUND", "OUTLINES", "DOORLIKE", "COLOUR_WORDS"):
         old = getattr(ds, name)
         monkeypatch.setattr(ds, name, type(old)(old) if not isinstance(old, tuple) else old)
     monkeypatch.setattr(dc, "ON_RIDGE", set(dc.ON_RIDGE))
-    gate = ds.Design("zz_gate", "Sarawak", "Test gate", "wall", "A test",
+    gate = ds.Design("zz_gate", "Zz kind", "Test gate", "wall", "A test",
                      (ds.Param("width", "Width", 2.0, 1.0, 3.0), ds.Param("height", "Height", 2.0, 1.0, 3.0),
                       ds.Param("depth", "Push in", 0.3, 0.1, 0.5)))
-    post = ds.Design("zz_post", "Sarawak", "Test post", "ground", "A test", (ds.Param("height", "Height", 1, 1, 2),))
+    post = ds.Design("zz_post", "Zz kind", "Test post", "ground", "A test", (ds.Param("height", "Height", 1, 1, 2),))
     ring = lambda w, h: np.array([[-w / 2, 0.0], [w / 2, 0.0], [0.0, h]])  # noqa: E731
     sw.register((gate, post), {"zz_post": lambda m, v: None}, round_=("zz_gate",), outlines={"zz_gate": ring},
                 doorlike=("zz_gate",), on_ridge=("zz_post",), words={(1, 2, 3): "test paint"})
     assert ds.DESIGNS[-2:] == (gate, post) and ds.design("zz_post") is post
+    assert ds.CATEGORIES[-1] == "Zz kind" and ds.CATEGORIES.count("Zz kind") == 1  # a new kind, once
     assert "zz_post" in ds.BUILDERS and "zz_gate" in ds.ROUND and "zz_post" in dc.ON_RIDGE
     assert ds.opening_outline("zz_gate", 2.0, 3.0).tolist() == [[-1.0, 0.0], [1.0, 0.0], [0.0, 3.0]]
     assert ds.stands_on_floor(gate) and not ds.stands_on_floor(post)

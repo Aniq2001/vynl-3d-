@@ -3,6 +3,7 @@
 import json
 import zipfile
 
+import numpy as np
 import pytest
 
 from postterra_sketchmapper.project import Project
@@ -337,19 +338,75 @@ def test_a_hand_edited_map_size_over_10_km_opens_as_10_km(tmp_path):
     assert Project.open(path).map_size == 10000.0
 
 
-def test_the_map_stays_round_the_pin_while_modelling(win):
+def test_the_window_shows_where_the_map_is_after_modelling(win):
     from shapely.geometry import box
-
-    from postterra_sketchmapper.osm import map_area
 
     win.project.set_location(lat=KUCHING[0], lon=KUCHING[1])
     win.project.map_size = 2500.0
     win.map_follow(now=True)
-    assert win._map_area == (-1250, -1250, 1250, 1250)
-    win.project.add_building(box(500, 0, 520, 20), 6.0)  # modelled to one side, still inside the map
+    made = win._map_area
+    win.project.add_building(box(500, 0, 520, 20), 6.0)  # modelled to one side, still on the map: it stays put
     win.map_follow(now=True)
-    assert win._map_area == map_area(win._design_xy(), 2500.0), "the window's square and the 3D map drifted apart"
+    assert win._map_area == made
+    dlg = win.location_dialog()
+    assert np.allclose(dlg.map._area.min(axis=0), made[:2]) and np.allclose(dlg.map._area.max(axis=0), made[2:]),         "the window's square isn't where the 3D map is"
+    calls = win._map_opener.calls
+    win.apply_location_dialog(dlg)  # nothing changed: the map isn't made again
+    assert win._map_opener.calls == calls
 
+
+def test_a_design_away_from_the_pin_gets_a_map_of_its_size_round_it(win):
+    from shapely.geometry import box
+
+    win.project.set_location(lat=KUCHING[0], lon=KUCHING[1])
+    win.project.add_building(box(3000, 0, 3500, 20), 6.0)  # e.g. a file whose numbers start at its corner
+    win.project.map_size = 1000.0
+    win.map_follow(now=True)
+    x0, y0, x1, y1 = win._map_area
+    assert (x1 - x0, (x0 + x1) / 2) == (1000, 3250), "the map reached back to the pin"
+
+
+def test_grabbing_a_corner_without_moving_keeps_the_size(host):
+    from shapely.geometry import box
+
+    host.project.add_building(box(0, 0, 400, 20), 6.0)  # pokes out of a 0.6 km square on its long side
+    dlg = _placed(host, 0.6)
+    _drag_corner(dlg, 1.0)
+    assert dlg.map_size.value() == pytest.approx(0.6), "the size jumped when a corner was grabbed"
+
+
+def test_turning_the_map_off_stops_the_map_on_its_way(win, monkeypatch):
+    from PySide6 import QtCore
+
+    jobs = []
+    monkeypatch.setattr(QtCore.QThreadPool, "globalInstance", staticmethod(lambda: _Pool(jobs)))
+    win.synchronous = False
+    win.project.set_location(lat=KUCHING[0], lon=KUCHING[1])
+    win.project.map_size = 10000.0
+    win.map_follow(now=True)
+    win.set_map_wanted(False, save=False)
+    jobs[0].run()
+    assert win._map_opener.calls == 0, "the map kept fetching tiles after it was turned off"
+
+
+def test_a_map_that_failed_still_lets_the_next_one_start(win, monkeypatch):
+    from PySide6 import QtCore
+
+    from postterra_sketchmapper import osm
+
+    jobs = []
+    monkeypatch.setattr(QtCore.QThreadPool, "globalInstance", staticmethod(lambda: _Pool(jobs)))
+    win.synchronous = False
+    win.project.set_location(lat=KUCHING[0], lon=KUCHING[1])
+    win.project.map_size = 2500.0
+    real = osm.map_image
+    monkeypatch.setattr(osm, "map_image", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("broken tile store")))
+    win.map_follow(now=True)
+    win.project.map_size = 3000.0  # changed while the first is on its way, and that one then fails
+    win.map_follow(now=True)
+    jobs[0].run()
+    monkeypatch.setattr(osm, "map_image", real)
+    assert len(jobs) == 2, "the new size's map never started"
 
 def test_changing_the_size_stops_the_map_on_its_way(win, monkeypatch):
     from PySide6 import QtCore

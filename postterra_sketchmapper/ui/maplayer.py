@@ -134,6 +134,7 @@ class MapLayer:
             self.map_act.blockSignals(False)
         if not on:
             self._map_timer.stop()
+            self._stop_map_on_its_way()
             self._remove_map()
             return
         if not self.project.location.is_set:
@@ -211,8 +212,26 @@ class MapLayer:
 
         return any(str(m.source).startswith(SOURCE_PREFIX) for m in self.project.models)
 
+    def _stop_map_on_its_way(self):
+        """A map still being fetched stops at its next tile (it isn't wanted any more)."""
+        stop = getattr(self, "_map_stop", None)
+        if stop is not None and self._map_job is not None:
+            stop.set()
+
+    def map_area_shown(self):
+        """The ground (local xmin, ymin, xmax, ymax) the map under the design covers now, or None: no map, or one that
+        is about to be made again (another place or Map size, or the design outgrew it). The Location window draws
+        its square there, so it shows where the map really is after modelling."""
+        area = getattr(self, "_map_area", None)
+        if not getattr(self, "map_wanted", False) or area is None or self._map_key != self._map_key_now():
+            return None
+        if osm.needs_refetch(area, self._design_xy()):
+            return None
+        return tuple(float(v) for v in area)
+
     def _map_check(self):
         if not self.map_wanted or not self.project.location.is_set:
+            self._stop_map_on_its_way()  # e.g. the Location was removed
             return
         if self._map_plate_here():
             if self._map_drawn is not None or self.plotter.actors.get(MAP_NAME) is not None:
@@ -220,9 +239,8 @@ class MapLayer:
             return
         if self._map_job is not None:  # a map is on its way: look again when it is here
             self._map_again = True
-            stop = getattr(self, "_map_stop", None)
-            if stop is not None and getattr(self, "_map_job_key", None) != self._map_key_now():
-                stop.set()  # its size or place changed: it isn't wanted any more, so it stops at the next tile
+            if getattr(self, "_map_job_key", None) != self._map_key_now():
+                self._stop_map_on_its_way()  # its size or place changed: it isn't wanted any more
             return
         design, key = self._design_xy(), self._map_key_now()
         if key == self._map_key and not osm.needs_refetch(self._map_area, design):
@@ -270,6 +288,9 @@ class MapLayer:
             self._map_job = None
             loaded()
             self.statusBar().showMessage(f"The map couldn't be made: {msg.splitlines()[0]}", 8000)
+            if self._map_again:  # another place or size was asked for meanwhile: that one may well work
+                self._map_again = False
+                self._map_check()
 
         if self.synchronous:
             self._map_job = True

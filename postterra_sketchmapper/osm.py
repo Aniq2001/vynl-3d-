@@ -78,35 +78,50 @@ def pick_zoom(lon0: float, lat0: float, lon1: float, lat1: float) -> int:
     return 0
 
 
-def tiles_under(corners_lonlat, z: int) -> list[tuple[int, int]]:
-    """The tiles (x, y) at zoom *z* that the area with these (lon, lat) corners touches. For a design turned on the
-    map that is a diamond: the tiles in the corners of its north-south box are left out (they would never show)."""
+EDGE_PX = 32  # real map kept past the area's edge, in pixels: seen from far the picture is blurred (mipmaps)
+EDGE_POINTS = 16  # points along each side of the area: in Web Mercator its edges bend a little (a lot when huge)
+
+
+def _outline_px(outline_lonlat, z):
+    return np.array([lonlat_to_pixel(lon, lat, z) for lon, lat in np.asarray(outline_lonlat, float)[:, :2]])
+
+
+def _box_tiles(px, z):
+    """The tiles (x0, y0, x1, y1, inclusive) round the outline's pixels and their EDGE_PX margin."""
+    last = 2 ** int(z) - 1
+    clamp = lambda v: max(0, min(last, int(v // TILE)))  # noqa: E731
+    (bx0, by0), (bx1, by1) = px.min(axis=0) - EDGE_PX, px.max(axis=0) + EDGE_PX
+    return clamp(bx0), clamp(by0), clamp(bx1), clamp(by1)
+
+
+def tiles_under(outline_lonlat, z: int) -> list[tuple[int, int]]:
+    """The tiles (x, y) at zoom *z* under the area with this (lon, lat) outline, and EDGE_PX past it. For a design
+    turned on the map that is a diamond: the tiles in the corners of its north-south box are left out (they would
+    never show, so they stay grey in the picture)."""
     from shapely.geometry import Polygon, box
 
-    last = 2 ** int(z) - 1
-    px = [lonlat_to_pixel(lon, lat, z) for lon, lat in np.asarray(corners_lonlat, float)[:, :2]]
-    shape = Polygon(px).buffer(1.0)  # a pixel to spare: the area's edges are a hair off straight in Web Mercator
-    bx0, by0, bx1, by1 = shape.bounds
-    clamp = lambda v: max(0, min(last, int(v // TILE)))  # noqa: E731
-    tx0, ty0, tx1, ty1 = clamp(bx0), clamp(by0), clamp(bx1), clamp(by1)
-    if (tx1 - tx0 + 1) * (ty1 - ty0 + 1) > 4 * MAX_TILES:  # a turned square fills at least half its box: far too many
+    px = _outline_px(outline_lonlat, z)
+    tx0, ty0, tx1, ty1 = _box_tiles(px, z)
+    if (tx1 - tx0 + 1) * (ty1 - ty0 + 1) > 4 * MAX_TILES:  # far too many to look at one by one: take them all
         return [(x, y) for y in range(ty0, ty1 + 1) for x in range(tx0, tx1 + 1)]
+    shape = Polygon(px).buffer(EDGE_PX)
     return [(x, y) for y in range(ty0, ty1 + 1) for x in range(tx0, tx1 + 1)
             if shape.intersects(box(x * TILE, y * TILE, (x + 1) * TILE, (y + 1) * TILE))]
 
 
-def pick_zoom_for(corners_lonlat) -> int:
-    """pick_zoom for an area given by its corners: the closest zoom whose tiles under it are at most MAX_TILES."""
-    ll = np.asarray(corners_lonlat, float)[:, :2]
+def pick_zoom_for(outline_lonlat) -> int:
+    """pick_zoom for an area given by its outline: the closest zoom whose tiles under it are at most MAX_TILES, and
+    whose picture (the box round those tiles) is at most twice that, so a thin strip turned on the map doesn't make a
+    picture too big for memory."""
+    ll = np.asarray(outline_lonlat, float)[:, :2]
     lat = float(ll[:, 1].mean())
-    (lon0, lat0), (lon1, lat1) = ll.min(axis=0), ll.max(axis=0)
     for z in range(MAX_ZOOM, -1, -1):
         if metres_per_pixel(lat, z) < MIN_MPP:
             continue
-        x0, y0, x1, y1 = _tile_range(lon0, lat0, lon1, lat1, z)
-        if (x1 - x0 + 1) * (y1 - y0 + 1) > 4 * MAX_TILES:  # far too many to count one by one (a huge file up close):
-            continue  # a turned square covers half its box, so this zoom can't fit anyway
-        if len(tiles_under(corners_lonlat, z)) <= MAX_TILES:
+        x0, y0, x1, y1 = _box_tiles(_outline_px(ll, z), z)
+        if (x1 - x0 + 1) * (y1 - y0 + 1) > 2 * MAX_TILES:  # the picture would be too big (or a huge file up close)
+            continue
+        if len(tiles_under(ll, z)) <= MAX_TILES:
             return z
     return 0
 
@@ -121,16 +136,17 @@ def design_area(bounds_xy) -> tuple[float, float, float, float]:
 
 def map_area(bounds_xy, size: float = 0.0) -> tuple[float, float, float, float]:
     """The area to map with the Map size the user chose (the Location window): a square *size* metres wide round the
-    drawing's origin, but never less than design_area round the design's (xmin, ymin, xmax, ymax) (a design bigger
-    than the square still gets a map under all of it). The origin is the pin placed on the map, or the middle of a
-    file with real-world coordinates: it stays put while the design grows, so the map doesn't drift as you model. A
-    *size* of 0 is just round the design, as before."""
+    middle of the design's (xmin, ymin, xmax, ymax), but never less than design_area (a design bigger than the
+    square still gets a map under all of it). Round the design, not the drawing's 0,0: a file whose numbers start at
+    its corner still gets a map of that size under it. (The map made stays put while you model inside it; the
+    Location window shows where it is.) A *size* of 0 is just round the design, as before."""
     x0, y0, x1, y1 = design_area(bounds_xy)
     size = float(size or 0.0)
     if not size > 0:  # 0, below 0 or not a number: just round the design
         return x0, y0, x1, y1
-    half = size / 2
-    return min(x0, -half), min(y0, -half), max(x1, half), max(y1, half)
+    bx0, by0, bx1, by1 = (float(v) for v in bounds_xy)
+    cx, cy, half = (bx0 + bx1) / 2, (by0 + by1) / 2, size / 2
+    return min(x0, cx - half), min(y0, cy - half), max(x1, cx + half), max(y1, cy + half)
 
 
 def needs_refetch(mapped_xy, design_xy) -> bool:
@@ -214,13 +230,22 @@ def _corners_lonlat(frame, area_xy) -> np.ndarray:
     return frame.lonlat([[x0, y0, 0.0], [x1, y0, 0.0], [x1, y1, 0.0], [x0, y1, 0.0]])
 
 
+def _outline_lonlat(frame, area_xy, n: int = EDGE_POINTS) -> np.ndarray:
+    """(lon, lat) of EDGE_POINTS points along each side of *area_xy*, going round."""
+    x0, y0, x1, y1 = (float(v) for v in area_xy)
+    t = np.linspace(0.0, 1.0, n, endpoint=False)
+    xs = np.concatenate([x0 + (x1 - x0) * t, np.full(n, x1), x1 - (x1 - x0) * t, np.full(n, x0)])
+    ys = np.concatenate([np.full(n, y0), y0 + (y1 - y0) * t, np.full(n, y1), y1 - (y1 - y0) * t])
+    return np.asarray(frame.lonlat(np.column_stack([xs, ys, np.zeros_like(xs)])), float)[:, :2]
+
+
 def map_image(frame, area_xy, cache: TileCache, opener=urllib.request.urlopen, cancelled=None) -> MapImage:
     """The satellite map under *area_xy* (local xmin, ymin, xmax, ymax of the design placed by *frame*). Only the
     tiles under the area are fetched (fewer for a design turned on the map, which then keeps its zoom). *cancelled*,
     a function, is asked before each tile: when it says True, MapCancelled is raised (a new map is wanted)."""
     from PIL import Image
 
-    ll = _corners_lonlat(frame, area_xy)[:, :2]
+    ll = _outline_lonlat(frame, area_xy)
     z = pick_zoom_for(ll)
     wanted = tiles_under(ll, z)
     tx0, ty0 = min(t[0] for t in wanted), min(t[1] for t in wanted)

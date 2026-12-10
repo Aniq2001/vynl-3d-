@@ -165,8 +165,9 @@ Decisions made with the user on 12-10:
   `custom` piece, so it looks the same.
 - In Select, clicking the roof of an old joined building selects the building as before. The hint says the Roof tool
   makes the roof a piece of its own.
-- **Hand edits** on a piece's faces (Line split, Move edge/point, Push/Pull face, Offset, Cut) edit `roof.solid` and
-  turn the spec into `custom` (`from_kind` remembered). Picking a type again rebuilds it from settings.
+- **Hand edits** on a piece's faces (Line split, Move edge/point, Push/Pull face, Offset) edit `roof.solid` and turn
+  the spec into `custom` (`from_kind` remembered). Picking a type again rebuilds it from settings. A Cut does **not**
+  make it custom (call 6 below).
 - **Cuts in a roof piece** (Cut on a roof face) are `CutZone`s on the roof's solid. When the piece is rebuilt from
   settings, `wallcut.recut` puts them back where they still fit, and the hint says how many came back, as Cut does for
   walls now.
@@ -253,6 +254,53 @@ Decisions made with the user on 12-10:
   it; an eaves drag gives an overhang; Draw a hip; select the roof and Delete it.
 - Pictures for the user, taken on the hidden desktop: the Roof tool chips + handles on a house, an overhang, a drawn
   L roof, a selected roof with labels.
+
+## Calls made after the builder check (12-10, mine; the user can overrule)
+
+1. **Where an old joined roof is split.**
+   - The split height is the foot of the lowest *sloping* roof face that is open to the sky (not `b.roof_z`, which
+     can be a podium's flat top).
+   - No sloping roof face: nothing is lifted off. The building stays whole, and a new piece goes on the walls' top F,
+     which is the highest up-facing level (a tower's top, not its podium).
+   - The part above the split must be one roof. If it holds vertical faces taller than 0.5 m whose foot is above the
+     split plane and not on its outline (the walls of a higher block standing on a lower roof), the split is refused:
+     "This building has walls above its lowest roof, so the roof tools can't lift that roof off. Use Push/Pull and
+     Line on it, or pick a roof type to put a new roof on its top."
+   - `roofs.split_at(solid)` works the height out itself; the tests cover a design gable, a podium + gabled tower,
+     an Auto 3D stepped roof and a parapet roof.
+2. **When an old roof can't be split and the user picks a type**, it does what applying a roof design does today:
+   - the walls become a block up to the eave, with the doors, windows, traced ornaments and Cut shapes cut in again
+     (`openings_on` + `cut_openings` + `wallcut.recut`), and the new piece goes on top;
+   - it is one undo step, and the hint says other wall edits were lost and that Undo brings them back;
+   - a type chip is therefore never stuck in a loop.
+3. **When a roof can't be refitted after a wall change**, the wall change always goes ahead.
+   - Refit never raises: on FaceError the roof is kept as it was, turned `custom`, and moved with the eave.
+   - The project notes it (`last_roof_note`) and the window shows it as a hint: "The roof no longer fits the walls,
+     so it stays as it was. Pick a roof type to fit it again."
+   - Refit runs inside the same change (in `_rebuild`, before the mesh is made). Drags work from `base`, so each step
+     starts from the roof before the drag.
+4. **Doors, windows, traced ornaments and Cut shapes on gable ends work as today**, anywhere on the gable end:
+   - in the triangle (the roof piece), below it (the walls), or across the eave line (cut into both pieces, each with
+     its part of the outline and the same depth);
+   - `designs.wall_frame` / `opening_place` / `cut_opening`, `ornament.place` and the Cut tool find the face in either
+     piece;
+   - after a roof rebuild, openings that touch the roof piece (from `openings_on` and the roof's `CutZone`s) are cut
+     again where they still fit, and the hint says how many came back.
+5. **Push/Pull on a roof face standing flush on a wall** (a gable triangle, a flat slab's edge with no overhang, a
+   parapet's outer face) does what it does today. It pushes that wall, and the roof goes with it: a parametric roof
+   refits; on a hand-made roof the flush face is pushed by the same distance. Push/Pull on any other roof face is a
+   roof edit. Move and Offset on a roof face are always roof edits.
+6. **Handles and the value bar work only on roofs built from settings.**
+   - On a hand-made roof the bar says "Hand-made roof · pick a type to start again from settings (your hand edits will
+     go)", and the type chips are the way back.
+   - A Cut in a roof is a `CutZone` on the roof's solid, put back after each rebuild (call 4), so a roof window does not
+     freeze the roof's settings.
+7. **Shared presets (`.ptpreset`) carry each roof joined back onto its building**, as one solid like today
+   (`roofs.joined(walls, roof)`: the walls' top and the roof's bottom over F are removed and the rest is welded;
+   if that doesn't come out closed, the two closed shells go in one solid).
+   - The preset format, `presets._check_building` and the community review job stay as they are, so nothing needs
+     redeploying.
+   - A building from a preset arrives with a joined roof that the roof tools split as in call 1.
 
 ## Left to the builder
 

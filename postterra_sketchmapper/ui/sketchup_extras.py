@@ -852,7 +852,17 @@ class SketchUpExtras:
         """SketchUp's right-click menu for display point (x, y): what is under the mouse gets selected first."""
         hit = self._model_hit(x, y)
         bids, mids = self._selection()
-        if hit is not None and (hit.get("bid") is not None or hit.get("mid") is not None):
+        roof = None  # a building's roof piece under the mouse (roofs.py): selected on its own
+        if hit is not None and hit.get("roof") and hit.get("mid") is None and hasattr(self, "select_roof"):
+            if self.selected_roof != hit["bid"]:
+                self._clear_model_selection()
+                self.select_roof(hit["bid"])
+            roof = self.selected_roof_building()
+            bids, mids = self._selection()
+            self.plotter.render()
+        elif hit is not None and (hit.get("bid") is not None or hit.get("mid") is not None):
+            if getattr(self, "selected_roof", None) is not None:
+                self.clear_roof_selection()
             bid, mid = hit.get("bid"), hit.get("mid")
             if mid is not None and mid not in mids:
                 self._set_selection(set(), set())
@@ -863,6 +873,9 @@ class SketchUpExtras:
             bids, mids = self._selection()
             self.plotter.render()
         menu = QtWidgets.QMenu(self)
+        if roof is not None:  # the roof alone: take it off; its walls stay (ui/roofsel.py)
+            menu.addAction("Delete roof", self.delete_selected_roof)
+            menu.addSeparator()
         if bids or mids:
             menu.addAction("Erase", lambda: self.delete_items(*self._selection()))
             menu.addAction(self.hide_act)

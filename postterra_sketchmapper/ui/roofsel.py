@@ -49,7 +49,7 @@ class RoofSelect:
         if b is None or b.roof is None:
             return False
         self.selected_roof = b.id  # first, so the redraw for the row shows just the roof
-        if b.id not in self._selected_building_ids():
+        if list(self._selected_building_ids()) != [b.id]:
             self._select_building(b.id)
         self.selected_roof = b.id
         self.render_outlines()
@@ -57,13 +57,13 @@ class RoofSelect:
         return True
 
     def selected_roof_building(self):
-        """The building whose roof is selected, while that building is still selected; else None (and the roof
-        selection goes)."""
+        """The building whose roof is selected, while that building alone is still selected; else None (and the
+        roof selection goes)."""
         bid = self.selected_roof
         if bid is None:
             return None
         b = self.project.building(bid)
-        if b is None or b.roof is None or bid not in self._selected_building_ids():
+        if b is None or b.roof is None or list(self._selected_building_ids()) != [bid]:
             self.selected_roof = None
             return None
         return b

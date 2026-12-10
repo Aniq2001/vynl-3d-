@@ -47,7 +47,7 @@ class Host(RoofSelect, QtWidgets.QWidget):
 
 
 @pytest.fixture
-def host():
+def host(qapp):
     prj = Project()
     b = prj.add_building(box(0, 0, 10, 6), 6.0, base_z=0.0)
     prj.set_roof(b.id, RoofSpec("gable"))
@@ -68,7 +68,7 @@ def test_a_roof_is_no_longer_selected_once_its_building_is_not(host):
     assert host.selected_roof_building() is None and host.selected_roof is None
 
 
-def test_a_building_without_a_roof_piece_has_no_roof_to_select():
+def test_a_building_without_a_roof_piece_has_no_roof_to_select(qapp):
     prj = Project()
     prj.add_building(box(0, 0, 10, 6), 6.0, base_z=0.0)
     w = Host(prj)
@@ -108,3 +108,9 @@ def test_clear_roof_selection(host):
     host.select_roof(1)
     host.clear_roof_selection()
     assert host.selected_roof is None
+
+
+def test_a_roof_is_selected_only_while_its_building_is_selected_alone(host):
+    host.select_roof(1)
+    host.selected = [1, 2]  # Ctrl added another building: a roof alone is no longer what is selected
+    assert host.selected_roof_building() is None and host.selected_roof is None

@@ -9,7 +9,7 @@ from __future__ import annotations
 import sys
 
 import shiboken6
-from PySide6 import QtCore, QtWidgets
+from PySide6 import QtCore, QtGui, QtWidgets
 from PySide6.QtCore import Qt
 
 from . import store
@@ -23,6 +23,17 @@ def _spring_curve() -> QtCore.QEasingCurve:
 
 
 SPRING = _spring_curve()
+
+
+def _bouncy_curve() -> QtCore.QEasingCurve:
+    """Bounce: overshoots about 18 %, swings back a little and settles (Qt's OutElastic, as for SPRING)."""
+    curve = QtCore.QEasingCurve(QtCore.QEasingCurve.OutElastic)
+    curve.setAmplitude(1.0)
+    curve.setPeriod(0.5)
+    return curve
+
+
+BOUNCY = _bouncy_curve()
 SMOOTH = QtCore.QEasingCurve(QtCore.QEasingCurve.OutCubic)
 
 _enabled: bool | None = None
@@ -109,6 +120,50 @@ def running(target: QtCore.QObject, prop: bytes) -> QtCore.QPropertyAnimation | 
     return anim
 
 
+# how the tool bars (the tool rail and the panel tray) move: right-click a bar › Animation
+RAIL_EFFECTS = (("glide", "Glide", "The glass pill glides to the tool you pick"),
+                ("bounce", "Bounce", "The tool you pick hops like an app in a dock, and the pill lands with a bounce"),
+                ("spotlight", "Spotlight", "A soft light follows the mouse along the bar"),
+                ("both", "Bounce + spotlight", "The hop and the light together"))
+
+
+def rail_effect() -> str:
+    return store.rail_effect()
+
+
+def set_rail_effect(name: str) -> None:
+    store.set_rail_effect(name)
+
+
+def bounces() -> bool:
+    """Whether the tool bars bounce now (Bounce or both picked, and animations on)."""
+    return enabled() and rail_effect() in ("bounce", "both")
+
+
+def spotlights() -> bool:
+    """Whether a light follows the mouse along the tool bars now (Spotlight or both picked, and animations on)."""
+    return enabled() and rail_effect() in ("spotlight", "both")
+
+
+def effect_menu(parent: QtWidgets.QWidget | None = None) -> QtWidgets.QMenu:
+    """The "Animation" menu of a tool bar's right-click menu: the four choices, the current one ticked."""
+    menu = QtWidgets.QMenu("Animation", parent)
+    menu.setToolTipsVisible(True)
+    group = QtGui.QActionGroup(menu)
+    now = rail_effect()
+    for key, text, tip in RAIL_EFFECTS:
+        act = menu.addAction(text)
+        act.setCheckable(True)
+        act.setChecked(key == now)
+        act.setToolTip(tip)
+        group.addAction(act)
+        act.triggered.connect(lambda _=False, k=key: set_rail_effect(k))
+    if not enabled():
+        menu.addSeparator()
+        menu.addAction("Animations are off (View › Animations)").setEnabled(False)
+    return menu
+
+
 def stop(target: QtCore.QObject, prop: bytes) -> None:
     """Stop the glide of *target*'s *prop*, if any (Qt then deletes it, so it is forgotten first)."""
     anims = getattr(target, "_motion_anims", None)
@@ -148,9 +203,11 @@ class SlidingPill(QtCore.QObject):
     *current*, if given, chooses the button instead (a callable giving one of *buttons*, or None); the owner then
     calls :meth:`slide` when its choice changes."""
 
-    def __init__(self, container: QtWidgets.QWidget, buttons, accent: bool = False, current=None):
+    def __init__(self, container: QtWidgets.QWidget, buttons, accent: bool = False, current=None,
+                 lively: bool = False):
         super().__init__(container)
         self._container = container
+        self._lively = lively  # a tool bar's pill: lands with a bounce when the bars bounce
         self._chooser = current
         self._buttons = list(buttons)
         self.widget = QtWidgets.QWidget(container)
@@ -199,7 +256,10 @@ class SlidingPill(QtCore.QObject):
             self.snap(b)
             return
         self._current = b
-        animate(self.widget, b"geometry", b.geometry(), ms=420)
+        if self._lively and bounces():
+            animate(self.widget, b"geometry", b.geometry(), ms=640, curve=BOUNCY)
+        else:
+            animate(self.widget, b"geometry", b.geometry(), ms=420)
 
     def snap(self, button=None) -> None:
         """Put the pill under *button* (or else the checked one) at once."""

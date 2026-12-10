@@ -108,6 +108,21 @@ def set_motion(on: bool) -> None:
     s.sync()
 
 
+RAIL_EFFECTS = ("glide", "bounce", "spotlight", "both")
+
+
+def rail_effect() -> str:
+    """How the tool bars move (right-click a bar › Animation): glide, bounce, spotlight or both; glide until picked."""
+    value = str(settings().value("rail_effect", "glide"))
+    return value if value in RAIL_EFFECTS else "glide"
+
+
+def set_rail_effect(name: str) -> None:
+    s = settings()
+    s.setValue("rail_effect", name if name in RAIL_EFFECTS else "glide")
+    s.sync()
+
+
 def sounds() -> bool:
     """The app's small sounds (a tick on snaps, a chime after long jobs, a tone on errors): off until switched on."""
     return str(settings().value("sounds", False)).lower() in ("true", "1")

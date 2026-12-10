@@ -368,6 +368,7 @@ QLabel[heading="true"] { font-size: 11pt; font-weight: 600; }
 #ToolRail QToolButton:hover { background: $glass_hover; border-color: transparent; }
 #ToolRail QToolButton:checked { background: $accent_soft; color: $accent_text; border-color: transparent; }
 QToolButton[pilled="true"]:checked { background: transparent; border-color: transparent; }
+#ToolRail QToolButton[pilled="true"]:checked { background: transparent; border-color: transparent; }
 #Segmented { background: $glass_track; border: 1px solid $glass_line; border-radius: 12px; }
 #Segmented QToolButton { padding: 4px 14px; color: $muted; border: none; border-radius: 9px; background: transparent; }
 #Segmented QToolButton:hover { color: $text; background: transparent; }

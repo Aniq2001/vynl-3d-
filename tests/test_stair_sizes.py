@@ -329,6 +329,7 @@ def test_enter_in_a_size_box_takes_the_size_not_the_selected_group(win):
     win.select_group(g.id)
     win.open_panel("designs")
     _settle()
+    win.refresh()  # (the tray's own timer does this in the app: the panel shows the selected stairs' sizes)
     panel = win.designs_panel
     panel.select("stairs_straight")
     box_ = panel.boxes["riser"]
@@ -336,8 +337,114 @@ def test_enter_in_a_size_box_takes_the_size_not_the_selected_group(win):
     QTest.keyClicks(box_, "0.18")
     QTest.keyClick(box_, Qt.Key_Return)
     _settle()
-    assert box_.value() == pytest.approx(0.176) and panel.boxes["steps"].value() == 17
+    win.refresh()
+    _settle()
+    assert panel.boxes["riser"].value() == pytest.approx(0.176) and panel.boxes["steps"].value() == 17
     assert win.edit_path == []
+    assert dz.sized_copy(win.project, g.id).own["steps"] == 17  # (the selected stairs took it: design_edit)
+
+
+def _edit_bar(win):
+    win.refresh()
+    _settle()
+    return getattr(win.designs_panel, "edit_bar", None)
+
+
+def test_the_designs_panel_edits_the_selected_stairs(win):
+    """Select placed stairs with the Designs panel open: the panel shows its sizes and Scale; Step height, then
+    Apply to the selected, draws it again in one undo step, its Scale and its foot kept."""
+    prj = win.project
+    g, _ = ds.place_model(prj, "stairs_straight", (4.0, 2.0, 0.0), scale=1.75)
+    win._after_model_change()
+    win.open_panel("designs")
+    win.select_group(g.id)
+    bar = _edit_bar(win)
+    panel = win.designs_panel
+    assert bar is not None and bar.isVisibleTo(panel) and bar.info.gid == g.id
+    assert panel.key == "stairs_straight" and panel.scale() == pytest.approx(1.75)
+    assert panel.boxes["steps"].value() == 18 and panel.boxes["riser"].value() == pytest.approx(3 / 18, abs=1e-3)
+    assert "editing the selected straight stairs" in bar.label.text().lower()
+    assert not bar.apply_btn.isEnabled()  # nothing changed yet
+    foot = np.array(g.matrix)[:3, 3].copy()
+    n = len(prj._undo)
+    panel.set_step_height(130)  # taller steps: the climb stays, fewer steps
+    steps = int(panel.boxes["steps"].value())
+    assert steps < 18 and bar.apply_btn.isEnabled()
+    bar.apply_btn.click()
+    _settle()
+    info = dz.sized_copy(prj, g.id)
+    assert info.own["steps"] == steps and info.own["height"] == pytest.approx(3.0)
+    assert info.scale == pytest.approx(1.75) and len(prj._undo) == n + 1
+    assert np.allclose(np.array(prj.group(g.id).matrix)[:3, 3], foot)
+    assert set(win.selected_models) == set(prj.group(g.id).models)  # still selected
+    bar = _edit_bar(win)
+    assert bar.info.own["steps"] == steps and not bar.apply_btn.isEnabled()
+    assert prj.undo() and dz.sized_copy(prj, g.id).own["steps"] == 18
+
+
+def test_the_designs_panel_scale_redraws_only_the_selected_copy(win):
+    prj = win.project
+    g1, _ = ds.place_model(prj, "tree_round", (0.0, 0.0, 0.0), scale=1.5)
+    g2, _ = ds.place_model(prj, "tree_round", (9.0, 0.0, 0.0), scale=1.5)
+    win._after_model_change()
+    win.open_panel("designs")
+    win.select_group(g1.id)
+    bar = _edit_bar(win)
+    panel = win.designs_panel
+    assert panel.key == "tree_round" and panel.scale() == pytest.approx(1.5)
+    assert bar.every.isVisibleTo(panel) and bar.every.text() == "All 2 copies"
+    before = [m.color for m in (prj.model(i) for i in g1.models)]
+    n = len(prj._undo)
+    panel.set_scale(2.0)
+    assert bar.apply_btn.isEnabled()
+    bar.apply_btn.click()
+    _settle()
+    assert dz.sized_copy(prj, g1.id).scale == pytest.approx(2.0)
+    assert dz.sized_copy(prj, g2.id).scale == pytest.approx(1.5)  # the other copy keeps its own
+    assert g1.definition == g2.definition and len(prj._undo) == n + 1  # same sizes: still one component
+    assert [m.color for m in (prj.model(i) for i in prj.group(g1.id).models)] == before
+    assert prj.undo() and dz.sized_copy(prj, g1.id).scale == pytest.approx(1.5)
+
+
+def test_the_designs_panel_changes_every_ladder(win):
+    prj = win.project
+    g1, _ = ds.place_model(prj, "ladder", (0.0, 0.0, 0.0))
+    g2, _ = ds.place_model(prj, "ladder", (3.0, 0.0, 0.0), scale=1.2)
+    win._after_model_change()
+    win.open_panel("designs")
+    win.select_group(g1.id)
+    bar = _edit_bar(win)
+    panel = win.designs_panel
+    panel.boxes["angle"].setValue(90.0)
+    bar.every.setChecked(True)
+    bar.apply_btn.click()
+    _settle()
+    for g in (g1, g2):
+        assert dz.sized_copy(prj, g.id).own["angle"] == 90.0
+    assert dz.sized_copy(prj, g2.id).scale == pytest.approx(1.2)
+
+
+def test_placing_a_new_design_is_not_editing_the_selected_one(win):
+    prj = win.project
+    g, _ = ds.place_model(prj, "stairs_spiral", (0.0, 0.0, 0.0))
+    b = prj.add_building(box(20, 0, 30, 8), 6.0)
+    win._after_model_change()
+    win.open_panel("designs")
+    win.select_group(g.id)
+    bar = _edit_bar(win)
+    assert bar.isVisibleTo(win.designs_panel)
+    win.designs_panel.pick("stairs_straight")  # a tile: the panel is for the next one
+    assert bar.isHidden()
+    assert _edit_bar(win).isHidden() and win.click_mode == "design"
+    win.set_mode("select")
+    win.select_none()  # nothing selected: nothing to edit
+    assert _edit_bar(win).isHidden()
+    win._after_model_change(select=[b.id])  # a building: nothing to edit
+    assert _edit_bar(win).isHidden()
+    win.select_group(g.id)
+    assert _edit_bar(win).isVisibleTo(win.designs_panel) and win.designs_panel.key == "stairs_spiral"
+    win.designs_panel.show_kind("Doors")  # another design on show: not the selected copy's sizes
+    assert win.designs_panel.edit_bar.isHidden()
 
 
 def _editor(win):

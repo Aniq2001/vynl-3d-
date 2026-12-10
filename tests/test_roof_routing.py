@@ -126,3 +126,25 @@ def test_a_line_across_the_eave_is_refused():
     prj, bid = _house()
     with pytest.raises(ValueError, match="eave"):
         prj.split_face(bid, (0.0, 3.0, 6.0), WEST, (0.0, 0.0, 5.0), (0.0, 3.0, 6.0 + 3 * T))
+
+
+@pytest.mark.parametrize("click_z", [5.6, 6.4], ids=["clicked below the eave", "clicked above the eave"])
+def test_a_rose_window_across_the_eave_is_cut_whole_wherever_it_is_clicked(click_z):  # final review 3
+    prj, bid = _house()
+    before = roofs.whole(prj.building(bid)).volume()
+    pts, area = _disk(3.0, 6.3, 1.0)
+    nb = prj.cut_shape(bid, (0.0, 3.0, click_z), WEST, pts, -0.3)
+    assert len(nb.solid.zones) == 1 and len(nb.roof.solid.zones) == 1
+    assert before - roofs.whole(nb).volume() == pytest.approx(area * 0.3, abs=1e-6)
+
+
+def test_a_window_cut_in_the_gable_triangle_has_sides_in_the_walls_colour():  # final review 4
+    from postterra_sketchmapper.outlines import WALL
+
+    prj, bid = _house()
+    pts, _area = _disk(3.0, 6.9, 0.5)
+    nb = prj.cut_shape(bid, (0.0, 3.0, 6.9), WEST, pts, -0.3)
+    s, kinds = nb.roof.solid, nb.roof.kinds()
+    inside = [f for f, face in enumerate(s.faces)
+              if 1e-6 < s.vertices[face[0], 0].max() <= 0.3 + 1e-6]  # the window's sides and back
+    assert inside and all(kinds[f] == WALL for f in inside), [int(kinds[f]) for f in inside]

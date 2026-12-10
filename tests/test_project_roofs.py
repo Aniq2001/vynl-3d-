@@ -296,3 +296,39 @@ def test_roof_preview_changes_nothing():
     with pytest.raises(roofs.FaceError):
         prj.roof_face_edit(b.id, lambda s: s)
         prj.roof_preview(b.id, rise=2.0)  # a hand-made roof has no settings to change
+
+
+# =========================================================================== final review: transforms keep the roof
+def _rebuilt(prj, bid):
+    """The roof built again from its settings (what any later wall or bar change does)."""
+    prj.change_roof(bid, thickness=prj.building(bid).roof.spec.thickness)
+    return prj.building(bid)
+
+
+def test_scale_keeps_the_roofs_settings_true_to_its_shape():
+    prj, b = _house()
+    top0 = b.roof.top()
+    prj.scale_items([b.id], [], 2.0, origin=(0.0, 0.0))
+    s = prj.building(b.id)
+    assert abs(s.roof.pitch_deg() - 30.0) < 1e-6 and abs(s.roof.spec.rise - 2 * b.roof.spec.rise) < 1e-9
+    assert abs(s.roof.spec.overhang - 2 * b.roof.spec.overhang) < 1e-9
+    top = s.roof.top()
+    assert abs(top - 2 * top0) < 1e-6
+    r = _rebuilt(prj, b.id)
+    assert abs(r.roof.top() - top) < 1e-6 and abs(r.roof.pitch_deg() - 30.0) < 1e-6
+    assert abs(r.roof.solid.volume() - s.roof.solid.volume()) < 1e-6
+
+
+@pytest.mark.parametrize("spec", [RoofSpec("shed"), RoofSpec("gable", shift=1.5), RoofSpec("sawtooth")],
+                         ids=["shed", "shifted gable", "sawtooth"])
+@pytest.mark.parametrize("op", ["rotate 180", "rotate 90", "rotate 270", "mirror"])
+def test_rotate_or_mirror_then_rebuild_keeps_the_roof_where_it_was(spec, op):
+    prj, b = _house(spec)
+    if op == "mirror":
+        prj.mirror_items([b.id], [], (-1.0, 2.0), (11.0, 2.0), keep_original=False)  # across the ridge
+    else:
+        prj.rotate_items([b.id], [], float(op.split()[1]))
+    moved = prj.building(b.id)
+    r = _rebuilt(prj, b.id)
+    assert np.allclose(sorted(map(tuple, np.round(r.roof.solid.vertices, 6))),
+                       sorted(map(tuple, np.round(moved.roof.solid.vertices, 6))), atol=1e-5), op

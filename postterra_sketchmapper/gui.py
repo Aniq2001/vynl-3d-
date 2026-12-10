@@ -148,8 +148,9 @@ STEP_HINTS = {
 # the hints. Drag tools take the mouse when pressed on the model; elsewhere it orbits. The keys are SketchUp's
 # defaults (Space Select, L Line, P Push/Pull, ...); tools SketchUp has no key for keep keys it does not use.
 TOOLS = [
-    ("select", "Select", "Space", "Click a building or sticker to select it (Ctrl+click adds) · drag a box: left to "
-                                  "right takes what is wholly inside, right to left whatever it touches"),
+    ("select", "Select", "Space", "Click a building or sticker to select it (Ctrl+click adds, Shift+click adds or "
+                                  "takes out, Ctrl+Shift+click takes out) · drag a box: left to right takes what "
+                                  "is wholly inside, right to left whatever it touches"),
     ("rect", "Rectangle", "R", "Click two corners on the ground to draw a new building, or on a face to draw on it · "
                                "type width,height after the first corner · Alt at the first click: from the centre · "
                                "Tab: turned, at any angle · Esc cancels"),
@@ -4590,9 +4591,13 @@ class MainWindow(SuKeys, ComponentTools, CompactTools, NavigationTools, SketchUp
         return np.array(snap_point(xy, grid=step, vertices=verts, radius=max(0.3, step)))
 
     # ---- clicks
-    def click_at(self, x, y, ctrl=False):
-        """A click at display coordinates (x, y), handled by the current tool."""
+    def click_at(self, x, y, ctrl=False, shift=None, keys=True):
+        """A click at display coordinates (x, y), handled by the current tool (*shift* None: as the mouse had it)."""
         mode = self.click_mode
+        if mode == "select" and keys:  # SketchUp: Ctrl adds, Shift adds or takes out (su_keys.py)
+            done = self._su_select_click(x, y, ctrl, shift)
+            if done is not None:
+                return done
         if mode == "present":
             return False
         if self._cad_click(x, y, ctrl):  # a running command takes the click

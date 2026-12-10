@@ -45,7 +45,8 @@ PANELS = (  # key, title, Tabler icon, tooltip
 
 INSTRUCTOR = {  # tool -> (what it does, steps, keys)
     "select": ("Select things to work on.",
-               ["Click a building, model or group to select it.", "Ctrl+click adds to or takes from the selection.",
+               ["Click a building, model or group to select it.",
+                "Ctrl+click adds, Shift+click adds or takes out, Ctrl+Shift+click takes out.",
                 "Double-click a group or component (or press Enter) to edit inside it.",
                 "Click empty space to close the group you are editing."],
                ["Ctrl: add / remove", "Enter: edit the selected group", "Delete: erase the selection",

@@ -211,17 +211,15 @@ class SuKeys:
             pass
         return bool(QtWidgets.QApplication.keyboardModifiers() & Qt.ShiftModifier)
 
-    def click_at(self, x, y, ctrl=False, shift=None):
-        """gui.click_at, with SketchUp's Select keys on a click: Ctrl adds, Shift adds or takes out, Ctrl+Shift takes
-        out. (gui's own click with Ctrl adds or takes out, as Shift does here.)"""
-        if self.click_mode != "select":
-            return super().click_at(x, y, ctrl)
+    def _su_select_click(self, x, y, ctrl, shift):
+        """gui.click_at in the Select tool: SketchUp's keys on a click, Ctrl adds, Shift adds or takes out, Ctrl+Shift
+        takes out (gui's own Ctrl click adds or takes out, as Shift does here). None: a plain click, gui's own."""
         if shift is None:
             shift = self._shift_held()
         if not (ctrl or shift):
-            return super().click_at(x, y, ctrl)
+            return None
         before_b, before_m = set(self._selected_building_ids()), set(self.selected_models)
-        done = super().click_at(x, y, True)  # keeps the selection and turns what was clicked on or off
+        done = self.click_at(x, y, True, keys=False)  # keeps the selection, turns what was clicked on or off
         after_b, after_m = set(self._selected_building_ids()), set(self.selected_models)
         hit_b, hit_m = before_b ^ after_b, before_m ^ after_m
         if not shift:  # Ctrl: adds only

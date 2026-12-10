@@ -216,7 +216,8 @@ class _TypeToCommandLine(QtCore.QObject):
 
     def eventFilter(self, obj, e):
         if e.type() == QtCore.QEvent.KeyPress and not (e.modifiers() & (Qt.ControlModifier | Qt.AltModifier)):
-            if e.text() and e.text() in TYPE_KEYS:
+            if e.text() and (e.text() in TYPE_KEYS or (e.text() in "xX" and getattr(  # x5 after a Ctrl copy
+                    self.win, "_array_possible", lambda: False)())):  # (su_keys.py), else X is Text
                 self.win.focus_command_line(e.text())
                 return True
         return False
@@ -390,6 +391,8 @@ class CadTools:
             if getattr(self, "_face_draw", None) is not None and self._face_typed(text):
                 return  # the size of a rectangle on a face, or an Offset distance
             if hasattr(self, "_su_typed") and self._su_typed(text):  # Follow Me size, eye height, guides ...
+                return
+            if hasattr(self, "_su_keys_typed") and self._su_keys_typed(text):  # 24s, 5r, 10m, Zoom's field of view
                 return
             if self._typed_after_drag(text):  # a number right after a drag makes it exact
                 return
@@ -693,6 +696,12 @@ class CadTools:
             self.cmd_bar.log("Polygon: the next sides are curved (L for straight)" if self._poly_arc
                              else "Polygon: the next sides are straight (A for curved)")
             return True
+        if mode == "rect" and self._draw_pts and hasattr(self, "_rect_typed_size"):
+            done = self._rect_typed_size(text)  # "20,40": the width and height, as SketchUp (ui/freerect.py)
+            if done is not None:
+                return done
+        if base is not None:  # "@" counts from the last point, clicked or typed (a clicked corner set no _last_pt)
+            self._last_pt = tuple(float(c) for c in base)
         self.cmd_bar.log(f"{dict(rect='Rectangle', poly='Polygon', tape='Measure', circle='Circle')[mode]}: {text}")
         if mode == "circle" and self._circle_center is not None and not any(c in text for c in ",<@"):
             try:  # a bare number after the centre is the radius

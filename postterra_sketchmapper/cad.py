@@ -24,6 +24,7 @@ class CadInputError(ValueError):
 
 LENGTH_HINT = "Type a distance like 5 or 2.5m"
 ANGLE_HINT = "Type an angle in degrees like 30 or -45"
+SLOPE_HINT = "Type a slope as rise:run, like 3:12"
 POINT_HINT = "Type a point like 10,5 or @3,4 or @5<30"
 NO_LAST_POINT = "There is no previous point yet: type an absolute point like 10,5"
 
@@ -81,7 +82,17 @@ def parse_length(text: str) -> float:
 
 
 def parse_angle(text: str) -> float:
-    """An angle in degrees from text like "30", "-45", "30deg" or "1.5708rad"."""
+    """An angle in degrees from text like "30", "-45", "30deg" or "1.5708rad", or a slope "3:12" (rise:run, as
+    SketchUp's Rotate takes it)."""
+    raw = (text or "").strip()
+    if ":" in raw:
+        parts = raw.split(":")
+        if len(parts) != 2 or not all(t.strip() for t in parts):
+            raise CadInputError(SLOPE_HINT)
+        rise, run = (_evaluate(t, _LENGTH_UNITS, _LENGTH_RE, SLOPE_HINT) for t in parts)
+        if rise == 0 and run == 0:
+            raise CadInputError(SLOPE_HINT)
+        return math.degrees(math.atan2(rise, run))
     return _evaluate(text, _ANGLE_UNITS, _ANGLE_RE, ANGLE_HINT)
 
 

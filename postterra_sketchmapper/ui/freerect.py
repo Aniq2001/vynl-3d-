@@ -9,16 +9,21 @@
 * **Rectangle at any angle.** Tab while drawing with Rectangle (R) turns it into a turned rectangle: the next click
   sets the end of the first side at any angle (or type its length), the one after the width (Rotated Rectangle in
   ☰ Tools, ui/sketchup_tools.py); the corner already clicked stays. Tab again: square to the axes.
+* **Rectangle from its centre, and typed sizes (SketchUp).** Alt held at the first click makes that point the
+  rectangle's centre (on the ground and on a face); the second click is a corner. After the first point, typing
+  ``20,40`` gives the width and height, out from the first corner the way the mouse is (minus turns a side round;
+  from the centre they are the whole size); ``@12,8`` counts from the first point, clicked or typed.
 """
 from __future__ import annotations
 
 import math
 
 import numpy as np
-from PySide6 import QtCore
+from PySide6 import QtCore, QtWidgets
 from PySide6.QtCore import Qt
 
 from .. import drawnshape
+from ..modeling import rectangle
 from ..solid import FaceError, face_axes
 
 SHAPE_KINDS = ("shape", "shapeturn")  # the drags of a shape on its face: moved, turned
@@ -79,12 +84,63 @@ class FreeRectangles:
             st = getattr(self, "_su_state", None)
             first = np.asarray(st["pts"][0], float)[:2] if st and st.get("pts") else None
             self.set_mode("rect")
+            self._rect_from_centre = False  # the turned rectangle's first point was a corner
             if first is not None:
                 self._draw_pts = [first]
                 self._hint(f"Click or type the opposite corner (e.g. @12,8) · {RECT_TAB_HINT} · Esc cancels")
             self.statusBar().showMessage(f"Rectangle: square to the axes ({RECT_TAB_HINT})")
             return True
         return False
+
+    # ------------------------------------------------------------------ Rectangle (R): from the centre, typed sizes
+    @staticmethod
+    def _alt_held() -> bool:
+        return bool(QtWidgets.QApplication.keyboardModifiers() & Qt.AltModifier)
+
+    def _rect_started(self, xy) -> str:
+        """gui._rect_xy, the first point: Alt held makes it the centre. "@" counts from it. Returns the hint."""
+        self._rect_from_centre = self._alt_held()
+        self._last_pt = (float(xy[0]), float(xy[1]), float(self.project.ground_z()))
+        if self._rect_from_centre:
+            return f"From the centre: click a corner, or type width,height (e.g. 12,8) · {RECT_TAB_HINT} · Esc cancels"
+        return (f"Click the opposite corner, or type width,height (e.g. 12,8) or @12,8 · {RECT_TAB_HINT} · Esc "
+                "cancels")
+
+    def _rect_poly(self, xy):
+        """The rectangle from the first point to *xy*: corner to corner, or centre to corner (Alt at the start)."""
+        first = np.asarray(self._draw_pts[0], float)[:2]
+        xy = np.asarray(xy, float)[:2]
+        if getattr(self, "_rect_from_centre", False):
+            d = np.abs(xy - first)
+            return rectangle(first - d, first + d)
+        return rectangle(first, xy)
+
+    def _rect_typed_size(self, text):
+        """ui/cadtools._tool_typed: ``20,40`` after the first point is the width and height (SketchUp), out from the
+        first corner the way the mouse is (minus turns that side round); from the centre the whole size. None when
+        it is something else (``@12,8``, ``10<30``, a bare length)."""
+        from .. import cad
+        from ..cad import CadInputError
+
+        t = text.strip().replace(";", ",")
+        if any(c in t for c in "@<") or t.count(",") != 1:
+            return None
+        try:
+            w, h = (cad.parse_length(p) for p in t.split(","))
+        except CadInputError as e:
+            self.cmd_bar.log(str(e))
+            return False
+        first = np.asarray(self._draw_pts[0], float)[:2]
+        if getattr(self, "_rect_from_centre", False):
+            corner = first + (abs(w) / 2.0, abs(h) / 2.0)
+        else:
+            cur = getattr(self, "_cursor_xy", None)
+            sx = -1.0 if cur is not None and cur[0] < first[0] else 1.0
+            sy = -1.0 if cur is not None and cur[1] < first[1] else 1.0
+            corner = first + (sx * w, sy * h)
+        self.cmd_bar.log(f"Rectangle: {text} (width, height)")
+        self._last_pt = (float(corner[0]), float(corner[1]), float(self.project.ground_z()))
+        return self._rect_xy(corner)
 
     # ------------------------------------------------------------------ Move / Rotate a shape drawn on a face
     def _begin_shape_drag(self, x, y, hit):

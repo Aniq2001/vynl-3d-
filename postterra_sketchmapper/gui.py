@@ -64,6 +64,7 @@ from .ui.mappaint import MAP_MATERIALS, MapPaintTools
 from .ui.sketchup_extras import SketchUpExtras, parse_array
 from .ui.sketchup_tools import CLICK_TOOLS as SU_CLICK_TOOLS, SketchUpTools
 from .ui.extension_tools import EXT_CLICK_TOOLS, ExtensionTools
+from .ui.su_keys import SuKeys  # SketchUp's Quick Reference Card keys the other tools don't cover
 from .ui.facetools import FaceTools
 from .ui.freerect import SHAPE_KINDS, FreeRectangles
 from .ui.selectmove import SelectMove
@@ -150,6 +151,7 @@ TOOLS = [
     ("select", "Select", "Space", "Click a building or sticker to select it (Ctrl+click adds) · drag a box: left to "
                                   "right takes what is wholly inside, right to left whatever it touches"),
     ("rect", "Rectangle", "R", "Click two corners on the ground to draw a new building, or on a face to draw on it · "
+                               "type width,height after the first corner · Alt at the first click: from the centre · "
                                "Tab: turned, at any angle · Esc cancels"),
     ("poly", "Polygon", "Shift+L", "Click the corners of a new building · click the first corner or press Enter to finish"),
     ("circle", "Circle", "C", "Click the centre, then click or type the radius: a round building of the New height"),
@@ -434,7 +436,7 @@ class TextStickerDialog(QtWidgets.QDialog):
 
 
 # =========================================================================== main window
-class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, ExtensionTools, SketchUpTools, TrayPanels, SketchTools, CadTools, MapTools, MapLayer,
+class MainWindow(SuKeys, ComponentTools, CompactTools, NavigationTools, SketchUpExtras, ExtensionTools, SketchUpTools, TrayPanels, SketchTools, CadTools, MapTools, MapLayer,
                  MapPaintTools, FaceTools, CutTools, FacadeTools, OrnamentTools, KhubaibTools, DesignTools, CommunityTools,
                  WarehouseTools, SelectMove, RoofSelect, RoofTools, SizeBoxes, FreeRectangles,
                  QtWidgets.QMainWindow):
@@ -4714,9 +4716,9 @@ class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, 
         xy = np.asarray(xy, float)[:2]
         if not self._draw_pts:
             self._draw_pts = [xy]
-            self._hint("Click or type the opposite corner (e.g. @12,8) · Tab: turned, at any angle · Esc cancels")
+            self._hint(self._rect_started(xy))  # Alt held: from the centre; "@" counts from here (ui/freerect.py)
             return True
-        poly = rectangle(self._draw_pts[0], xy)
+        poly = self._rect_poly(xy)  # corner to corner, or from the centre
         self._cancel_drawing()
         return poly.area >= 0.01 and self._create_building(poly)
 
@@ -4826,10 +4828,11 @@ class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, 
         cur = self._cad_xy(p[:2], np.array([*anchor, p[2]]), (x, y))[0]
         first = self._draw_pts[0]
         if self.click_mode == "rect":
-            r = np.asarray(rectangle(first, cur).exterior.coords)[:, :2]
-            w, h = np.abs(cur - first)
-            self._show_preview([np.column_stack([r, np.full(len(r), z)])], [[*(cur + first) / 2, z]],
-                               [f"{w:.2f} × {h:.2f} m"])
+            poly = self._rect_poly(cur)  # corner to corner, or from the centre (Alt at the start; ui/freerect.py)
+            r = np.asarray(poly.exterior.coords)[:, :2]
+            x0, y0, x1, y1 = poly.bounds
+            self._show_preview([np.column_stack([r, np.full(len(r), z)])], [[(x0 + x1) / 2, (y0 + y1) / 2, z]],
+                               [f"{x1 - x0:.2f} × {y1 - y0:.2f} m"])
         else:
             self._poly_preview(cur, z)  # the side to the cursor, straight or curved (ui/sketchtools.py)
 

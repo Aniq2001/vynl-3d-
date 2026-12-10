@@ -264,9 +264,11 @@ class FaceTools:
             fd = self._face_under(x, y)
             if fd is None:
                 return None
-            fd.update(mode="rect", start=fd["pos"])
+            centre = bool(getattr(self, "_alt_held", lambda: False)())  # Alt: from the centre (ui/freerect.py)
+            fd.update(mode="rect", start=fd["pos"], centre=centre)
             self._face_draw = fd
-            self._hint("Click the opposite corner on the same face, or type width,height · Esc cancels")
+            self._hint(("From the centre: click a corner on the same face" if centre else
+                        "Click the opposite corner on the same face") + ", or type width,height · Esc cancels")
             return True
         p = self._on_face_plane(x, y, fd)
         if p is None:
@@ -281,13 +283,22 @@ class FaceTools:
             du, dv = round(du / step) * step, round(dv / step) * step
         return du, dv
 
+    @staticmethod
+    def _face_rect_corner(fd, du, dv) -> tuple:
+        """(first corner, width, height along the face's axes) of the rectangle from the first click out by (du, dv):
+        corner to corner, or from the centre (Alt at the first click) twice as big each way."""
+        if not fd.get("centre"):
+            return fd["start"], du, dv
+        u, v = face_axes(fd["normal"])
+        return fd["start"] - du * u - dv * v, 2 * du, 2 * dv
+
     def _finish_face_rect(self, size):
         fd = self._face_draw
         du, dv = size
         if abs(du) < 0.01 or abs(dv) < 0.01:
             return False
         u, v = face_axes(fd["normal"])
-        a = fd["start"]
+        a, du, dv = self._face_rect_corner(fd, du, dv)
         corners = [a, a + du * u, a + du * u + dv * v, a + dv * v]
         self._cancel_drawing()
         return self._face_edit(lambda: self.project.draw_on_face(fd["bid"], fd["pos"], fd["normal"], corners),
@@ -437,6 +448,8 @@ class FaceTools:
                 parts = [cad.parse_length(t) for t in text.replace(";", ",").split(",")]
                 if len(parts) != 2:
                     raise ValueError("Type the width and height, e.g. 3,2")
+                if fd.get("centre"):  # from the centre: the typed size is the whole rectangle
+                    parts = [p / 2.0 for p in parts]
                 return self._finish_face_rect(parts) or True
             if fd["mode"] == "offset":
                 return self._finish_offset(cad.parse_length(text)) or True
@@ -456,9 +469,9 @@ class FaceTools:
             return
         lift = fd["normal"] * 0.03  # just in front of the face
         if fd["mode"] == "rect":
-            du, dv = self._face_rect_size(fd, p)
+            a, du, dv = self._face_rect_corner(fd, *self._face_rect_size(fd, p))  # from the centre with Alt
             u, v = face_axes(fd["normal"])
-            a = fd["start"] + lift
+            a = a + lift
             ring = np.array([a, a + du * u, a + du * u + dv * v, a + dv * v, a])
             self._show_preview([ring], [a + (du * u + dv * v) / 2], [f"{abs(du):.2f} × {abs(dv):.2f} m"])
         elif fd["mode"] == "line":

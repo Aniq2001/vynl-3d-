@@ -86,7 +86,8 @@ class SuKeys:
             return True
         n = parse_segments(text)
         d = self._recent_drag()
-        if d is not None and d["kind"] == "curve" and (n is not None or parse_radius(text) is not None):
+        if d is not None and d["kind"] == "curve" and (n is not None or parse_radius(text) is not None
+                                                    or "segments" in d):
             return self._typed_curve(d, text, n)
         if d is not None and d["kind"] == "scale" and has_length_unit(text):
             return self._typed_scale_length(d, text)
@@ -132,20 +133,30 @@ class SuKeys:
         return done
 
     def _typed_curve(self, d, text, n) -> bool:
+        """After a Curve bend: 12s (pieces), 5r (radius), or, once the pieces are set, a bulge that keeps them."""
         prj = self.project
+        r = parse_radius(text)
         try:
             if n is not None:
                 bulge = float(d.get("t", 0.0))
                 if abs(bulge) < 1e-6:
                     raise ValueError("Bend the wall first, then type the pieces (12s)")
-                d["per_turn"] = per_turn_for_segments(n, d["chord"], bulge)
+                d["segments"] = n
                 msg = f"Wall bent in {n + n % 2} pieces"
-            else:
-                r = parse_radius(text)
+            elif r is not None:
                 bulge = math.copysign(bulge_for_radius(d["chord"], r), d.get("t", 0.0) or 1.0)
                 msg = f"Wall bent to a radius of exactly {r:.2f} m ({abs(bulge):.2f} m {'out' if bulge > 0 else 'in'})"
-            prj.curve_wall(d["ids"][0], d["ring"], d["edge"], bulge,
-                           per_turn=d.get("per_turn", self.circle_sides.value()), checkpoint=False, base=d["base"])
+            else:
+                try:
+                    bulge = cad.parse_length(text)
+                except cad.CadInputError:
+                    return False
+                msg = f"Wall bent exactly {abs(bulge):.2f} m {'out' if bulge >= 0 else 'in'}"
+            per_turn = self.circle_sides.value()
+            if "segments" in d and abs(bulge) > 1e-6:
+                per_turn = per_turn_for_segments(d["segments"], d["chord"], bulge)
+            prj.curve_wall(d["ids"][0], d["ring"], d["edge"], bulge, per_turn=per_turn, checkpoint=False,
+                           base=d["base"])
             d["t"] = bulge
         except ValueError as e:
             self.cmd_bar.log(str(e))
@@ -178,4 +189,8 @@ class SuKeys:
         factor = float(length / max(size[k], 1e-9))  # a plain float: its repr is the typed text
         if not self._typed_after_drag(repr(factor)):
             return False
-        si
+        side = "width" if k == 0 else "depth"
+        msg = f"Scaled so its {side} is exactly {length:.2f} m (× {factor:.3g})"
+        self.cmd_bar.log(msg)
+        self.statusBar().showMessage(msg + " (Ctrl+Z to undo)")
+        return True

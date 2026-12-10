@@ -246,3 +246,78 @@ def test_the_rectangle_hint_names_tab():
 
     tip = next(t for m, _l, _k, t in gui.TOOLS if m == "rect")
     assert "Tab" in tip and "Click two corners on the ground" in tip
+
+
+# ---------------------------------------------------------------------------------------------- Rectangle (R): SketchUp
+def _new_building(w, before):
+    (b,) = [b for b in w.project.buildings if b.id not in before]
+    return b
+
+
+def test_typed_width_height_goes_the_way_the_mouse_is(win):
+    win.set_mode("rect")
+    for cursor, text, want in (((30.0, 30.0), "20,40", (10, 10, 30, 50)),  # mouse up and right of the corner
+                               ((0.0, 0.0), "20,40", (-10, -30, 10, 10)),  # down and left
+                               ((30.0, 30.0), "-20,40", (-10, 10, 10, 50))):  # minus turns that side round
+        before = {b.id for b in win.project.buildings}
+        assert win._rect_xy((10.0, 10.0))
+        win._cursor_xy = np.array(cursor)
+        assert win._tool_typed(text)
+        assert _new_building(win, before).polygon.equals(box(*want)), (cursor, text)
+
+
+def test_typed_at_counts_from_the_clicked_first_corner(win):
+    win.set_mode("rect")
+    win._last_pt = (100.0, 100.0, 0.0)  # an old typed point: "@" must not count from it
+    before = {b.id for b in win.project.buildings}
+    assert win._rect_xy((10.0, 10.0))  # clicked
+    assert win._tool_typed("@12,8")
+    assert _new_building(win, before).polygon.equals(box(10, 10, 22, 18))
+    win.set_mode("poly")
+    win._last_pt = (100.0, 100.0, 0.0)
+    assert win._poly_xy((0.0, 0.0))
+    assert win._tool_typed("@10,0")
+    assert np.allclose(win._draw_pts[-1], (10.0, 0.0))
+
+
+def test_typed_absolute_first_corner_then_at_still_works(win):
+    win.set_mode("rect")
+    before = {b.id for b in win.project.buildings}
+    assert win._tool_typed("300,0") and win._tool_typed("@12,8")  # the selftest's way (gui.py)
+    assert _new_building(win, before).polygon.equals(box(300, 0, 312, 8))
+
+
+def test_alt_at_the_first_click_draws_from_the_centre(win, monkeypatch):
+    win.set_mode("rect")
+    monkeypatch.setattr(win, "_alt_held", lambda: True)
+    before = {b.id for b in win.project.buildings}
+    assert win._rect_xy((10.0, 10.0))
+    monkeypatch.setattr(win, "_alt_held", lambda: False)  # let go after the first click: still from the centre
+    assert win._rect_xy((13.0, 12.0))
+    assert _new_building(win, before).polygon.equals(box(7, 8, 13, 12))
+    monkeypatch.setattr(win, "_alt_held", lambda: True)
+    before = {b.id for b in win.project.buildings}
+    assert win._rect_xy((50.0, 50.0))
+    assert win._tool_typed("6,4")  # from the centre a typed size is the whole rectangle
+    assert _new_building(win, before).polygon.equals(box(47, 48, 53, 52))
+    monkeypatch.setattr(win, "_alt_held", lambda: False)
+    before = {b.id for b in win.project.buildings}
+    assert win._rect_xy((60.0, 60.0)) and win._rect_xy((62.0, 61.0))  # without Alt: corner to corner again
+    assert _new_building(win, before).polygon.equals(box(60, 60, 62, 61))
+
+
+def test_alt_on_a_wall_draws_from_the_centre(win, monkeypatch):
+    _front_view(win, monkeypatch)
+    win.project.add_building(box(0, 0, 10, 4), 6.0, base_z=0.0)
+    win._after_model_change()
+    win.set_mode("rect")
+    monkeypatch.setattr(win, "_alt_held", lambda: True)
+    assert win.click_at(300, 300)  # the centre, at x 3, z 3
+    assert win._face_draw is not None and win._face_draw["centre"]
+    assert win.click_at(400, 350)  # a corner 1 m across, 0.5 m up
+    s = win.project.building(1).solid
+    assert sorted(map(tuple, _corners(s, (3, 0, 3))[:, [0, 2]])) == [(2, 2.5), (2, 3.5), (4, 2.5), (4, 3.5)]
+    assert win.click_at(700, 300)  # typed on a face from the centre: the whole size
+    assert win._face_typed("2,1")
+    s = win.project.building(1).solid
+    assert sorted(map(tuple, _corners(s, (7, 0, 3))[:, [0, 2]])) == [(6, 2.5), (6, 3.5), (8, 2.5), (8, 3.5)]

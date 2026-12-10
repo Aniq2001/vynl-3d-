@@ -139,8 +139,8 @@ class GeoImport:
 GEO_EXTS = (".slpk", ".3dml")  # map files Project.import_geo reads (Google Earth, geodatabases: import_kmz, import_gdb)
 
 
-@dataclass
-class Sticker:
+@dataclass(eq=False)  # one sticker is itself, never "equal" to a copy: two copies of a logo are two stickers
+class Sticker:  # (comparing the numpy fields raised, so the second copy could not be selected or deleted)
     name: str
     image: np.ndarray  # RGBA
     center: np.ndarray

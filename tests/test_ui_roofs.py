@@ -170,6 +170,11 @@ class ToolHost(RoofTools, Host):
     def _live_actor(self, o, name):
         self.plotter.actors[name] = o
 
+    @staticmethod
+    def _roof_plane_point(x, y, z):
+        """Draw's points: pixels straight onto the plan, 100 px a metre."""
+        return np.array([x / 100.0, y / 100.0])
+
     def undo(self):
         """As the window's undo: a roof drag under way is cancelled first, and nothing is undone."""
         if self._roof_interrupted():
@@ -438,3 +443,111 @@ def test_handle_at_finds_the_ridge_and_the_eaves(tool):
     h = tool._roof_handle_at(x, y - 4)
     assert h is not None and h["kind"] == "eave"
     assert tool._roof_handle_at(x, y - 40) is None
+
+
+# ---------------------------------------------------------------------------------------------- the Draw chip
+def _start_draw(tool):
+    prj = tool.project
+    tool.choose_roof_kind("drawn")
+    _on_top(tool)
+    return len(prj._undo)
+
+
+def test_draw_two_points_then_type_height_makes_a_drawn_roof(tool):
+    prj = tool.project
+    steps = _start_draw(tool)
+    assert tool._roof_click(200, 300) and tool._roof_draw["pts"][0] == pytest.approx((2.0, 3.0))
+    assert "roof_draw" in tool.plotter.actors  # the line drawn so far
+    tool.hit = None  # the next points needn't be over the building's faces
+    assert tool._roof_click(800, 300)
+    assert tool._roof_typed("")  # Enter: the points are done, now the height
+    assert tool._roof_draw["stage"] == "lift" and prj.building(1).roof is None
+    assert tool._roof_typed("2")
+    r = prj.building(1).roof
+    assert r.spec.kind == "drawn" and [tuple(p) for p in r.spec.ridge] == [(2.0, 3.0, 8.0), (8.0, 3.0, 8.0)]
+    assert len(prj._undo) == steps + 1 and tool._roof_draw is None and tool.roof_editing == 1
+    assert "roof_draw" not in tool.plotter.actors
+    n = r.solid.normals()
+    assert int(((n[:, 2] > 0.05) & (n[:, 2] < 0.999)).sum()) == 4  # a hip: four slopes
+
+
+def test_draw_one_point_is_a_peak(tool):
+    prj = tool.project
+    _start_draw(tool)
+    tool._roof_click(500, 300)
+    tool._roof_typed("")
+    tool._roof_typed("3")
+    assert [tuple(p) for p in prj.building(1).roof.spec.ridge] == [(5.0, 3.0, 9.0)]
+
+
+def test_a_second_click_on_the_same_point_ends_the_points(tool):
+    _start_draw(tool)
+    tool._roof_click(200, 300)
+    tool._roof_click(800, 300)
+    tool._roof_click(800, 300)  # a double click
+    assert tool._roof_draw["stage"] == "lift" and len(tool._roof_draw["pts"]) == 2
+
+
+def test_a_point_near_a_wall_snaps_onto_it(tool):
+    _start_draw(tool)
+    tool._roof_click(20, 300)
+    assert tool._roof_draw["pts"][0] == pytest.approx((0.0, 3.0))
+
+
+def test_draw_refused_outside_the_walls_says_why(tool):
+    prj = tool.project
+    steps = _start_draw(tool)
+    tool._roof_click(200, 300)
+    tool._roof_click(1200, 300)
+    assert "Draw the ridge inside the walls" in tool.hints[-1]
+    assert len(tool._roof_draw["pts"]) == 1 and prj.building(1).roof is None and len(prj._undo) == steps
+
+
+def test_lift_with_the_mouse_then_click(tool):
+    prj = tool.project
+    _start_draw(tool)
+    tool._roof_click(200, 300)
+    tool._roof_click(800, 300)
+    tool._roof_typed("")
+    tool._roof_draw_move(200, 750)  # 1.5 m above the eaves (100 px a metre up the screen)
+    assert "cut_preview_0" in tool.plotter.actors and prj.building(1).roof is None
+    tool._roof_click(200, 750)
+    assert [p[2] for p in prj.building(1).roof.spec.ridge] == pytest.approx([7.5, 7.5])
+    assert tool._live is None
+
+
+def test_esc_drops_the_drawing(tool):
+    prj = tool.project
+    steps = _start_draw(tool)
+    tool._roof_click(200, 300)
+    assert tool._roof_busy()
+    tool.escape_roof()
+    assert tool._roof_draw is None and "roof_draw" not in tool.plotter.actors
+    assert prj.building(1).roof is None and len(prj._undo) == steps
+
+
+def test_undo_during_a_drawing_drops_it(tool):
+    prj = tool.project
+    steps = _start_draw(tool)
+    tool._roof_click(200, 300)
+    tool.undo()
+    assert tool._roof_draw is None and len(prj._undo) == steps
+
+
+def test_rough_clicks_snap_to_the_middle_and_square_to_the_walls(tool):
+    prj = tool.project
+    _start_draw(tool)
+    tool._roof_click(200, 308)  # 8 cm off the middle line: onto it
+    tool._roof_click(800, 280)  # 20 cm off it, but less than 3° off square: in line with the first
+    assert tool._roof_draw["pts"][0] == pytest.approx((2.0, 3.0)) and tool._roof_draw["pts"][1] == pytest.approx((8.0, 3.0))
+    tool._roof_typed("")
+    tool._roof_typed("2")
+    n = prj.building(1).roof.solid.normals()
+    assert int(((n[:, 2] > 0.05) & (n[:, 2] < 0.999)).sum()) == 4
+
+
+def test_a_point_well_off_square_is_kept_where_it_is(tool):
+    _start_draw(tool)
+    tool._roof_click(200, 300)
+    tool._roof_click(700, 500)  # 22° off square: a crooked ridge on purpose
+    assert tool._roof_draw["pts"][1] == pytest.approx((7.0, 5.0))

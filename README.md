@@ -306,8 +306,14 @@ fold the left / right panels · **Ctrl+Space** command line.
 * **Protractor** (☰ Tools, or `PROTRACTOR`): click the centre, then a point on the base line, then click or type the
   angle (`30`, `-45`, or a slope like `1:2`); typed straight after the centre, the angle is from the red axis. A
   dashed guide line goes through the centre at that angle (15° steps while snapping is on); drawing snaps to it.
-* **Rotated Rectangle** (☰ Tools, or `ROTRECT`): click two corners for one side at any angle (or type its length, or
-  `length,angle`), then click or type the width (on the side the mouse is): a building of the New height.
+* **Rotated Rectangle** (☰ Tools, the *Any angle* chip over the view while the Rectangle is on, or `ROTRECT`):
+  click two corners for one side at any angle (or type its length, `length,angle`, `length<angle` or
+  `length,width,angle`), then click or type the width (on the side the mouse is): a building of the New height.
+  The first side snaps to the red and green axes and to lines parallel or at right angles to a nearby edge; a
+  dashed red / green / magenta guide and the lit edge show which.
+* **Turn axes** (the *Turn axes* chip, or `AXES`): click the new origin and a point along the new red axis, or type
+  `AXES 30`. The Rectangle, the grid and Ortho follow the turned axes (saved with the project); `AXES 0` puts them
+  back. A Rectangle started on a building edge that is not square to the axes lines up with that edge.
 * **Sandbox** (☰ Tools › Sandbox): **From Scratch** (`TERRAIN`): type the grid spacing (1 m to start), click two
   corners on the ground (or type the size like `40,30` after the first): a level terrain of triangles, on the
   Ground layer. **From Contours** (`CONTOURS`): select outlines at their heights (contour lines from a DXF, say) for
@@ -443,7 +449,8 @@ Drawn and automatic buildings can be reshaped face by face. A building gets its 
 (a plain block stays a simple footprint-and-height block until then):
 
 * **Rectangle on a face**: start the Rectangle on a roof or a wall; the rectangle becomes a face of its own. Pull it
-  up with Push/Pull for a tower or a chimney, push it in for a recess or a doorway.
+  up with Push/Pull for a tower or a chimney, push it in for a recess or a doorway. Its outline and size follow the
+  mouse on walls and roof slopes, as on the ground.
 * **Line** (L): from one edge of a face to another, it splits the face. Then **Move** (M) the line up for a pitched
   roof, or Push/Pull one part.
 * **Lines on walls, pushed in or out**: clicks inside the face between the two edges bend the line (a door outline

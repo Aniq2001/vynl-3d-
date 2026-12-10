@@ -200,9 +200,23 @@ def _start_publisher(repo) -> bool:
         if _git(repo, "config", "--bool", "autosync.publishUpdates", check=False).stdout.strip() != "true":
             return False
         flags = NO_WINDOW | getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0)
-        subprocess.Popen([pythonw_path(), str(repo / "tools" / "publish_update.py"), str(repo)],
-                         creationflags=flags, close_fds=True,
-                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        cmd = [pythonw_path(), str(repo / "tools" / "publish_update.py"), str(repo)]
+        breakaway = getattr(subprocess, "CREATE_BREAKAWAY_FROM_JOB", 0x01000000 if os.name == "nt" else 0)
+
+        def start(extra):
+            subprocess.Popen(cmd, creationflags=flags | extra, close_fds=True,
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+        try:  # leave the scheduler's job so a long publish can't block or kill the next syncs
+            start(breakaway)
+            how = "publisher started"
+        except OSError:  # the job forbids breakaway
+            start(0)
+            how = "publisher started inside the sync's job"
+        try:
+            _log(repo, how)
+        except Exception:
+            pass
         return True
     except Exception as e:
         try:

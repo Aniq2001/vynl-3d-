@@ -250,7 +250,7 @@ def test_setup_stops_when_the_answer_is_no(repos, monkeypatch):
 REAL_POPEN = subprocess.Popen
 
 
-def _record_popen(monkeypatch, fail=False):
+def _record_popen(monkeypatch, fail=False, fail_first=False):
     """Replace Popen for the publisher only: git (which subprocess.run starts through Popen) still runs for real."""
     calls = []
 
@@ -258,6 +258,8 @@ def _record_popen(monkeypatch, fail=False):
         if args and args[0] == "git":
             return REAL_POPEN(args, *a, **kw)
         calls.append((args, kw))
+        if fail_first and len(calls) == 1:
+            raise OSError("job forbids breakaway")
         if fail:
             raise OSError("no pythonw")
         return object()
@@ -331,3 +333,33 @@ def test_publisher_error_never_breaks_the_sync(repos, monkeypatch):
 
     assert not res.message.startswith("error") and remote_file(remote, "app.py") == "print('v2')\n"
     assert "publisher" in (work / ".git" / "autosync.log").read_text(encoding="utf-8")
+
+
+BREAKAWAY = 0x01000000
+
+
+def test_publisher_breaks_away_from_the_schedulers_job(repos, monkeypatch):
+    remote, work, tmp_path = repos
+    git(work, "config", "autosync.publishUpdates", "true")
+    calls = _record_popen(monkeypatch)
+
+    autosync.run(work)
+
+    assert len(calls) == 1
+    if autosync.os.name == "nt":
+        assert calls[0][1]["creationflags"] & BREAKAWAY
+    assert "publisher started" in (work / ".git" / "autosync.log").read_text(encoding="utf-8")
+
+
+def test_publisher_retries_without_breakaway_when_the_job_forbids_it(repos, monkeypatch):
+    remote, work, tmp_path = repos
+    git(work, "config", "autosync.publishUpdates", "true")
+    calls = _record_popen(monkeypatch, fail_first=True)
+    (work / "app.py").write_text("print('v2')\n")
+
+    res = autosync.run(work)
+
+    assert len(calls) == 2
+    assert not calls[1][1]["creationflags"] & BREAKAWAY
+    assert not res.message.startswith("error") and remote_file(remote, "app.py") == "print('v2')\n"
+    assert "inside the sync's job" in (work / ".git" / "autosync.log").read_text(encoding="utf-8")

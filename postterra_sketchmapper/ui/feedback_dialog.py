@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import secrets
 import shutil
+import time
 from pathlib import Path
 
 from PySide6 import QtCore, QtGui, QtWidgets
@@ -469,7 +470,10 @@ class FeedbackDialog(QtWidgets.QDialog):
             return
         try:
             report = self.report()
-        except (OSError, ValueError):  # the video was moved, deleted or changed since it was added
+        except ValueError as e:  # the video changed since it was added (it grew past 25 MB, say): say what
+            self._say(str(e))
+            return
+        except OSError:  # the video was moved or deleted since it was added
             self._say(GONE)
             return
         self._report = report
@@ -650,6 +654,11 @@ class FeedbackDialog(QtWidgets.QDialog):
         return n
 
     def eventFilter(self, obj, e):
+        if e.type() == QEvent.Close and obj is self.parentWidget() and self.recorder is not None \
+                and self.recorder.is_recording():
+            self.recorder.cancel()  # stops grabbing now; the half file goes (or at the next start, if PostTerra ends)
+            self._record_failed("The recording stopped: PostTerra was closing.")
+            return False
         if e.type() == QEvent.KeyPress and e.matches(QtGui.QKeySequence.Paste) and self._clipboard_picture():
             self.paste()  # the picture, not the text that may come with it; text alone pastes as usual
             return True
@@ -755,13 +764,24 @@ class FeedbackDialog(QtWidgets.QDialog):
         self.recorder.tick.connect(self.strip.show_time)
         self.strip.stop_requested.connect(self.recorder.stop)
         self.hide()
-        if not self.recorder.start(main, str(path)):
+        try:
+            started = self.recorder.start(main, str(path))
+        except Exception as e:  # never leave this window hidden with the user's report in it
+            self.recorder = None
+            self._record_failed(f"The recording could not start ({type(e).__name__}).")
+            Path(path).unlink(missing_ok=True)
+            return
+        if not started or self.strip is None:
             return  # failed() said why, and brought this window back
+        main.installEventFilter(self)  # PostTerra closing ends the recording at once
         hint = self.strip.sizeHint()
         self.strip.move(main.mapToGlobal(QtCore.QPoint(max(0, (main.width() - hint.width()) // 2), 8)))
         self.strip.show()
 
     def _end_strip(self) -> None:
+        main = self.parentWidget()
+        if main is not None:
+            main.removeEventFilter(self)
         if self.strip is not None:
             self.strip.close()
             self.strip.deleteLater()
@@ -772,6 +792,12 @@ class FeedbackDialog(QtWidgets.QDialog):
     def _recorded(self, path: str) -> None:
         seconds = getattr(self.recorder, "seconds", None)
         self._end_strip()
+        try:
+            fb.Video.of_file(path)
+        except (OSError, ValueError) as e:
+            Path(path).unlink(missing_ok=True)
+            self._hint(str(e) if isinstance(e, ValueError) else GONE)
+            return
         self._forget_recording()
         self._recording_file = str(Path(path))
         self.set_video(path, seconds)
@@ -861,14 +887,31 @@ def open_feedback(win) -> FeedbackDialog:
     return dlg
 
 
+def clear_old_recordings(older_than_s: float = 15 * 60) -> None:
+    """Recordings left behind (PostTerra closed or crashed while one ran) go. A recent one may be another open
+    PostTerra's, so it stays."""
+    folder = feedback_folder() / "recordings"
+    try:
+        old = [p for p in folder.glob("*.mp4") if time.time() - p.stat().st_mtime > older_than_s]
+    except OSError:
+        return
+    for p in old:
+        try:
+            p.unlink()
+        except OSError:
+            pass
+
+
 def flush_outbox_later(win, delay_ms: int = 20000, every_ms: int = RETRY_MS) -> None:
     """A little after start, and then every *every_ms* while the app stays open, quietly send reports that waited
-    (offline, or before sending was switched on)."""
+    (offline, or before sending was switched on), and the pieces of videos whose report already went."""
+    clear_old_recordings()
 
     def go():
         try:
-            if receiver_url() is None or not fb.Outbox(feedback_folder()).items():
-                return
+            box = fb.Outbox(feedback_folder())
+            if receiver_url() is None or not (box.items() or box.waiting_videos()):
+                return  # nothing waits: no report, and no video whose report went before its pieces
 
             def done(n):
                 if n:

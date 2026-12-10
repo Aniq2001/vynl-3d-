@@ -555,3 +555,139 @@ def test_save_to_keeps_the_video_beside_the_page(dlg, tmp_path):
 def test_privacy_sentence_is_the_new_one(dlg):
     texts = [l.text() for l in dlg.findChildren(QtWidgets.QLabel)]
     assert any("Nothing else leaves your PC: no projects, no other files, no name." in t for t in texts)
+
+
+# ------------------------------------------------------------------ review fixes
+def test_waiting_video_pieces_go_out_without_another_report(qapp, monkeypatch, tmp_path):
+    class Fetcher:
+        pieces = []
+
+        def post(self, url, body, content_type, done, follow_redirects=True):
+            d = json.loads(body)
+            Fetcher.pieces.append(d.get("index"))
+            done(json.dumps({"ok": True, "id": d["part_of"], "index": d["index"]}).encode(), 200, False)
+
+    box = fb.Outbox(fd.feedback_folder())
+    r = fb.Report(kind="Problem", message="sent already", video=fb.Video.of_file(_video(tmp_path, 5000)))
+    box.add(r)
+    box.set_video_state(r.id, {"report_sent": True, "taken": 0})
+    box.drop(r.id)  # the report went before PostTerra closed; its video did not
+    sender = fb.Sender(Fetcher(), fd.feedback_folder(), GOOD_URL)
+    monkeypatch.setattr(fd, "_sender_for", lambda w: sender)
+    monkeypatch.setattr(fd, "receiver_url", lambda: sender.url)
+    win = QtWidgets.QMainWindow()
+    try:
+        fd.flush_outbox_later(win, delay_ms=1, every_ms=60000)
+        end = time.time() + 5
+        while box.video_state(r.id) is not None and time.time() < end:
+            qapp.processEvents()
+            time.sleep(0.005)
+        assert Fetcher.pieces == [0] and box.video_state(r.id) is None
+    finally:
+        win.close()
+        win.deleteLater()
+
+
+class CancelRecorder(FakeRecorder):
+    def cancel(self):
+        self.cancelled = True
+
+
+def test_closing_postterra_while_recording_throws_the_recording_away(qapp, monkeypatch):
+    monkeypatch.setattr(fd, "can_record", lambda: (True, ""))
+    monkeypatch.setattr(fd, "ProblemRecorder", CancelRecorder)
+    main = QtWidgets.QWidget()
+    main.show()
+    d = fd.FeedbackDialog(main, None, dict(FACTS), sender=FakeSender())
+    d.show()
+    try:
+        d.record_btn.click()
+        rec = FakeRecorder.made[-1]
+        main.close()  # the timer must not grab a closed window
+        assert getattr(rec, "cancelled", False)
+    finally:
+        d.close()  # hidden now, so later tests never see it in their frames
+        d.deleteLater()
+        main.close()
+        main.deleteLater()
+
+
+def test_recordings_left_by_a_crash_are_cleared(qapp):
+    folder = fd.feedback_folder() / "recordings"
+    folder.mkdir(parents=True, exist_ok=True)
+    old, new = folder / "aaaaaaaaaaaa.mp4", folder / "bbbbbbbbbbbb.mp4"
+    old.write_bytes(b"x")
+    new.write_bytes(b"x")
+    past = time.time() - 3600
+    import os
+    os.utime(old, (past, past))
+    fd.clear_old_recordings()
+    assert not old.exists() and new.exists()  # a recording made just now may be another PostTerra's
+
+
+class BigRecorder(FakeRecorder):
+    def stop(self):
+        Path(self.path).parent.mkdir(parents=True, exist_ok=True)
+        with open(self.path, "wb") as f:
+            f.truncate(fb.MAX_VIDEO + 1)
+        self.finished.emit(self.path)
+
+
+def test_a_recording_over_25_mb_says_so(qapp, monkeypatch):
+    monkeypatch.setattr(fd, "can_record", lambda: (True, ""))
+    monkeypatch.setattr(fd, "ProblemRecorder", BigRecorder)
+    main = QtWidgets.QWidget()
+    main.show()
+    d = fd.FeedbackDialog(main, None, dict(FACTS), sender=FakeSender())
+    d.show()
+    try:
+        d.record_btn.click()
+        rec = FakeRecorder.made[-1]
+        d.strip.stop_btn.click()
+        assert d.video_path is None and "larger than 25 MB" in d.media_hint.text()
+        assert not Path(rec.path).exists()
+    finally:
+        d.close()  # hidden now, so later tests never see it in their frames
+        d.deleteLater()
+        main.close()
+        main.deleteLater()
+
+
+def test_a_video_grown_past_25_mb_before_send_says_so(dlg, tmp_path):
+    _fill(dlg)
+    vid = _video(tmp_path, 1000)
+    dlg.attach_video(str(vid))
+    with open(vid, "r+b") as f:
+        f.truncate(fb.MAX_VIDEO + 1)
+    dlg.send_btn.click()
+    assert dlg.state_label.text() == fb.TOO_BIG and dlg.feedback_sender.sent == []
+
+
+class BrokenRecorder(FakeRecorder):
+    def start(self, main, path):
+        raise RuntimeError("no camera session")
+
+
+def test_a_recorder_that_breaks_brings_the_window_back(qapp, monkeypatch):
+    monkeypatch.setattr(fd, "can_record", lambda: (True, ""))
+    monkeypatch.setattr(fd, "ProblemRecorder", BrokenRecorder)
+    main = QtWidgets.QWidget()
+    main.show()
+    d = fd.FeedbackDialog(main, None, dict(FACTS), sender=FakeSender())
+    d.show()
+    try:
+        d.record_btn.click()
+        assert d.isVisible() and d.strip is None and "could not start" in d.media_hint.text()
+    finally:
+        d.close()  # hidden now, so later tests never see it in their frames
+        d.deleteLater()
+        main.close()
+        main.deleteLater()
+
+
+def test_sounds_load_the_video_encoder_first(qapp, monkeypatch, tmp_path):
+    from postterra_sketchmapper.ui import media, sounds
+    calls = []
+    monkeypatch.setattr(media, "load_ffmpeg", lambda: calls.append(1) or True)
+    sounds._new_effect(tmp_path / "tick.wav")
+    assert calls  # else Qt picks its "windows" backend for the sound, and recording can't work afterwards

@@ -81,6 +81,9 @@ def _new_effect(path: Path):
     """A QSoundEffect for the file at *path*, at the quiet volume (QtMultimedia is loaded only now)."""
     from PySide6 import QtCore, QtMultimedia
 
+    from . import media
+
+    media.load_ffmpeg()  # before Qt Multimedia's first use picks its backend: else Record the problem can't work
     effect = QtMultimedia.QSoundEffect()
     effect.setSource(QtCore.QUrl.fromLocalFile(str(path)))
     effect.setVolume(VOLUME)

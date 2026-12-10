@@ -263,3 +263,51 @@ def test_copies_turn_with_the_path_unless_tab(win):
     last = max(copies, key=lambda c: c.polygon.centroid.y)
     x0, y0, x1, y1 = last.polygon.bounds
     assert abs((x1 - x0) - 4) < 1e-6  # Tab: keeps facing the same way
+
+
+# ---------------------------------------------------------------------------------------------- Curtain wall, Lattice
+def _block(win):
+    from shapely.geometry import box
+
+    b = win.project.add_building(box(0, 0, 10, 6), 3.0, base_z=0.0)
+    win._after_model_change()
+    return b
+
+
+def test_curtain_wall_on_a_block_wall_is_attached_and_one_undo_step(win):
+    prj = win.project
+    b = _block(win)
+    win.set_mode("curtain")
+    undo = len(prj._undo)
+    mid = win.curtain_on_face(b.id, (5.0, 0.0, 1.5), (0.0, -1.0, 0.0), 4, 3)
+    m = prj.model(mid)
+    assert [p.name for p in m.parts] == ["Frame", "Glass"]
+    assert prj.attached == {mid: b.id} and len(prj._undo) == undo + 1
+    lo, hi = m.bounds()
+    assert hi[1] < 0 and lo[0] >= -1e-9 and hi[0] <= 10 + 1e-9  # in front of the wall, within it
+
+
+def test_curtain_refuses_a_roof(win):
+    b = _block(win)
+    win.set_mode("curtain")
+    assert win.curtain_on_face(b.id, (5.0, 3.0, 3.0), (0.0, 0.0, 1.0), 4, 3) is None
+    assert win.project.models == []
+    win.set_mode("lattice")
+    mid = win.curtain_on_face(b.id, (5.0, 3.0, 3.0), (0.0, 0.0, 1.0), 4, 3)
+    assert [p.name for p in win.project.model(mid).parts] == ["Frame"]  # a lattice goes on a roof too
+
+
+def test_typed_size_after_replaces_the_last_one(win):
+    prj = win.project
+    b = _block(win)
+    win.set_mode("curtain")
+    win.curtain_on_face(b.id, (5.0, 0.0, 1.5), (0.0, -1.0, 0.0), 4, 3)
+    undo = len(prj._undo)
+    assert win._su_typed("2,2")
+    (m,) = prj.models
+    glass = next(p for p in m.parts if p.name == "Glass")
+    assert len(glass.faces) == 4 * 12  # four panes, each a 12-triangle slab
+    assert len(prj._undo) == undo and prj.attached == {m.id: b.id}
+    assert win._su_typed("2.5m,1.5m")  # pane sizes: 10 m / 2.5 = 4 across, 3 m / 1.5 = 2 up
+    glass = next(p for p in prj.models[0].parts if p.name == "Glass")
+    assert len(glass.faces) == 8 * 12

@@ -61,6 +61,7 @@ from .ui.tray import TrayPanels
 from .ui.labelpick import LabelPick  # measurement, dimension and text labels: picked, shown, erased, undone
 from .ui.maplayer import MAP_NAME, MapLayer
 from .ui.maptools import MAP_FORMATS, MapTools
+from .ui.skyline_tools import SkylineTools  # Skyline 3DML import (through TerraExplorer Pro's converter)
 from .ui.mappaint import MAP_MATERIALS, MapPaintTools
 from .ui.sketchup_extras import SketchUpExtras, parse_array
 from .ui.sketchup_tools import CLICK_TOOLS as SU_CLICK_TOOLS, SketchUpTools
@@ -110,15 +111,16 @@ _SCAN_GLOBS = " ".join(f"*{e}" for e in sorted(SCAN_EXTS))
 DRAWING_EXTS = {".dxf"}  # AutoCAD drawings: their closed outlines are imported as buildings
 EARTH_EXTS = {".kmz", ".kml"}  # Google Earth: models at their place, outlines as buildings, a pin as the place
 SLPK_EXTS = {".slpk"}  # ArcGIS scene layer packages: textured 3D models at their place
+SKYLINE_EXTS = {".3dml"}  # Skyline TerraExplorer 3D mesh layers: read through Skyline's converter (skyline3dml.py)
 PRESET_EXTS = {".ptpreset"}  # community presets: a door, a building, a material or a theme someone shared
 GEOTIFF_EXTS = set(PHOTO_GEOTIFF_EXTS)  # maps (GeoTIFF orthophotos): on the ground where they say
-_ALL_GLOBS = " ".join(["*.ptsm", "*.vynl", _SCAN_GLOBS, "*.dxf", "*.kmz", "*.kml", "*.slpk", "*.gdbtable", "gdb",
+_ALL_GLOBS = " ".join(["*.ptsm", "*.vynl", _SCAN_GLOBS, "*.dxf", "*.kmz", "*.kml", "*.slpk", "*.3dml", "*.gdbtable", "gdb",
                        "*.ptpreset", "*.tif", "*.tiff"]
                       + [f"*{e}" for e in sorted(MODEL_EXTS)])
 # the Open dialog: projects, scans, drawings and 3D models (both imported into the scene)
 OPEN_FILTER = (f"Everything it opens ({_ALL_GLOBS});;PostTerra SketchMapper project (*.ptsm *.vynl);;"
                f"Scans: LAS, LAZ, BIN, XYZ, PTS ({_SCAN_GLOBS});;AutoCAD drawings (*.dxf);;"
-               "Google Earth (*.kmz *.kml);;ArcGIS scene layer package (*.slpk);;"
+               "Google Earth (*.kmz *.kml);;ArcGIS scene layer package (*.slpk);;Skyline 3D mesh layer (*.3dml);;"
                "Esri File Geodatabase: any file in the .gdb folder, or a .zip (*.gdbtable *.gdbtablx gdb *.zip);;"
                "SketchMapper preset (*.ptpreset);;GeoTIFF maps (*.tif *.tiff);;" + model_filter())
 SCAN_FILTER = (f"Scans and meshes ({_SCAN_GLOBS} {' '.join(f'*{e}' for e in sorted(MODEL_EXTS))});;"
@@ -444,7 +446,7 @@ class TextStickerDialog(QtWidgets.QDialog):
 class MainWindow(SuKeys, RectAxes, ComponentTools, CompactTools, NavigationTools, SketchUpExtras, ExtensionTools, TurnTools, SketchUpTools, TrayPanels, SketchTools, CadTools, MapTools, MapLayer,
                  MapPaintTools, FaceTools, CutTools, FacadeTools, OrnamentTools, KhubaibTools, DesignTools, CommunityTools,
                  WarehouseTools, LabelPick, SelectMove, RoofSelect, RoofTools, SizeBoxes, FreeRectangles,
-                 QtWidgets.QMainWindow):
+                 SkylineTools, QtWidgets.QMainWindow):
     def paintEvent(self, e):
         """The soft colour backdrop that the glass panels let through."""
         p = QtGui.QPainter(self)
@@ -1851,7 +1853,7 @@ class MainWindow(SuKeys, RectAxes, ComponentTools, CompactTools, NavigationTools
                 parts.append(b)
             v.addWidget(card(*parts))
 
-        group("Several formats at once", [("Export… (OBJ, DAE, KMZ, GDB, SLPK in one go)", lambda: self.export_dialog())])
+        group("Several formats at once", [("Export… (OBJ, DAE, KMZ, GDB, SLPK, 3DML in one go)", lambda: self.export_dialog())])
         self.georef = QtWidgets.QCheckBox("Use real-world coordinates (otherwise centred near 0,0)")
         self.georef.hide()  # only projects saved from scans have real-world coordinates
         group("3D model: buildings, models, stickers and textures",
@@ -2027,6 +2029,7 @@ class MainWindow(SuKeys, RectAxes, ComponentTools, CompactTools, NavigationTools
         m.addAction("Import Google Earth (KMZ, KML)…", lambda: self.import_kmz_dialog())
         m.addAction("Import File Geodatabase (GDB)…", lambda: self.import_gdb_dialog())
         m.addAction("Import ArcGIS scene layer package (SLPK)…", lambda: self.import_geo_dialog())
+        m.addAction("Import Skyline 3DML…", lambda: self.import_3dml_dialog())
         maps = m.addMenu("Export for maps")
         for ext, (text, _filt, _tip) in MAP_FORMATS.items():
             maps.addAction(text, lambda e=ext: self.export_map(e))
@@ -2548,6 +2551,8 @@ class MainWindow(SuKeys, RectAxes, ComponentTools, CompactTools, NavigationTools
             return self.import_kmz_dialog(path)
         if ext in SLPK_EXTS:
             return self.import_geo_file(path)
+        if ext in SKYLINE_EXTS:
+            return self.import_3dml_file(path)
         if ext in PRESET_EXTS:
             return self.import_preset_file(path)
         if ext in GEOTIFF_EXTS:  # a map (GeoTIFF orthophoto): on the ground where it says, else to line up
@@ -2555,7 +2560,7 @@ class MainWindow(SuKeys, RectAxes, ComponentTools, CompactTools, NavigationTools
         return self.error(f"{APP_NAME} can't open {Path(path).name}. It opens projects (.ptsm), scans "
                           f"({', '.join(e[1:].upper() for e in sorted(SCAN_EXTS))}), AutoCAD drawings (DXF), "
                           "Google Earth files (KMZ, KML), File Geodatabases (GDB), ArcGIS scene layer packages (SLPK), "
-                          "GeoTIFF maps (TIF), community presets (.ptpreset) "
+                          "Skyline 3DML, GeoTIFF maps (TIF), community presets (.ptpreset) "
                           f"and 3D models ({', '.join(e[1:].upper() for e in sorted(MODEL_EXTS))}).")
 
     def open_scan(self, path=None):

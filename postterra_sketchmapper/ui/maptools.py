@@ -21,6 +21,8 @@ MAP_FORMATS = {  # extension: (button text, file dialog filter, what it is for)
              "footprints, 3D buildings (MultiPatch) and 3D outlines for ArcGIS and QGIS"),
     ".slpk": ("Scene Layer Package, SLPK…", "Esri Scene Layer Package (*.slpk)",
               "the textured model for ArcGIS Pro, ArcGIS Earth and ArcGIS Online scenes"),
+    ".3dml": ("Skyline 3DML…", "Skyline 3D mesh layer (*.3dml)",
+              "the textured model for Skyline TerraExplorer (made by TerraExplorer Pro's converter on this computer)"),
 }
 
 
@@ -1091,6 +1093,12 @@ class MapTools:
         if not prj.buildings and not prj.models and not prj.stickers:
             return self.error("There is nothing to put on the map yet: draw buildings, find them in a scan, or "
                               "import a model.")
+        if ext == ".3dml":  # Skyline's converter is needed: said before the place or a file name is asked
+            from .. import skyline3dml
+
+            ready, why = skyline3dml.status()
+            if not ready:
+                return self.error(why)
         if not prj.location.is_set and (self.synchronous or not self.ask_location()):
             if self.synchronous:
                 raise LocationError("Choose Location on Earth first.")
@@ -1118,7 +1126,8 @@ class MapTools:
             overwrite = True
 
         def done(result):
-            what = {".gdb": lambda r: f"layers {', '.join(r)}", ".slpk": lambda r: f"{r - 1} objects"}
+            what = {".gdb": lambda r: f"layers {', '.join(r)}", ".slpk": lambda r: f"{r - 1} objects",
+                    ".3dml": lambda r: f"{r} tile{'' if r == 1 else 's'}, through Skyline's converter"}
             extra = f" ({what[ext](result)})" if ext in what and result else ""
             self.statusBar().showMessage(f"Saved {path}{extra}")
             self.cmd_bar.log(f"Exported {Path(path).name}{extra}")

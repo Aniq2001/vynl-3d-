@@ -136,7 +136,7 @@ class GeoImport:
     notes: list = field(default_factory=list)  # things the user should know (pictures left out, a coarser level)
 
 
-GEO_EXTS = (".slpk",)  # map files Project.import_geo reads (Google Earth and geodatabases: import_kmz, import_gdb)
+GEO_EXTS = (".slpk", ".3dml")  # map files Project.import_geo reads (Google Earth, geodatabases: import_kmz, import_gdb)
 
 
 @dataclass
@@ -1934,15 +1934,19 @@ class Project(GroupOps):
         base, roof, height, top above the ground)] (none in a package), surfaces [(name, MeshParts, source)], placed
         [] (kept for the shape import_geo reads), heights (real heights above sea level that set a new design's
         ground), notes."""
-        if path.suffix.lower() != ".slpk":
-            raise ValueError(f"{path.name} is not a scene layer package (.slpk).")
-        from .slpk_import import read_slpk
+        kind = path.suffix.lower()[1:]
+        if kind == "3dml":  # Skyline's TerraExplorer layer: read through Skyline's converter (skyline3dml.py)
+            from .skyline3dml import read_3dml as read_slpk
+        elif kind == "slpk":
+            from .slpk_import import read_slpk
+        else:
+            raise ValueError(f"{path.name} is not a scene layer package (.slpk) or a Skyline 3DML (.3dml).")
 
         data = read_slpk(path)
         source = str(path.resolve())
         got = {"crs": f"EPSG:{data.wkid}", "outlines": [], "surfaces": [(path.stem, data.parts, source)], "placed": [],
                "heights": [min(float(np.asarray(p.vertices)[:, 2].min()) for p in data.parts)],
-               "notes": list(data.notes), "kind": "slpk", "had_models": True}
+               "notes": list(data.notes), "kind": kind, "had_models": True}
         return got
 
     def _geo_buildings(self, outlines, to_local, h0: float) -> list:
@@ -2864,13 +2868,17 @@ class Project(GroupOps):
 
     def export_map(self, path, overwrite: bool = False):
         """The design for maps and GIS, by *path*'s extension: .kmz (Google Earth), .gdb (Esri File Geodatabase,
-        a folder) or .slpk (Esri Scene Layer Package)."""
+        a folder), .slpk (Esri Scene Layer Package) or .3dml (Skyline 3DML, through Skyline's converter)."""
         from . import gis_export, slpk
 
         ext = Path(path).suffix.lower()
-        if ext not in (".kmz", ".gdb", ".slpk"):
-            raise ValueError("Map formats are .kmz, .gdb and .slpk.")
+        if ext not in (".kmz", ".gdb", ".slpk", ".3dml"):
+            raise ValueError("Map formats are .kmz, .gdb, .slpk and .3dml.")
         frame = self.geo_frame()
+        if ext == ".3dml":
+            from . import skyline3dml
+
+            return skyline3dml.export_3dml(self.scene_objects(), frame, path, self.display_title)
         if ext == ".kmz":
             return gis_export.export_kmz(self.scene_objects(), self.buildings, frame, path, self.display_title,
                                          self.ground_z())

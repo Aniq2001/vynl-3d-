@@ -72,6 +72,9 @@ class MapLayer:
         self._map_job = None
         self._map_again = False
         self._map_timer = QtCore.QTimer(self, singleShot=True, interval=MAP_DELAY_MS, timeout=self._map_check)
+        app = QtCore.QCoreApplication.instance()
+        if app is not None:  # Qt waits for background work before the app is gone: a big map stops at its next tile
+            app.aboutToQuit.connect(self._stop_map_on_its_way)
         credit = self.map_credit = vtk.vtkTextActor()
         credit.SetInput(osm.CREDIT)
         tp = credit.GetTextProperty()

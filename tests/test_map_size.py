@@ -465,3 +465,64 @@ def test_the_square_of_a_scan_placed_by_its_system_is_round_the_scan(host):
     lon, lat = GeoFrame(Location(epsg=32649), offset=host.project.offset).lonlat(np.zeros((1, 3)))[0][:2]
     assert abs((s + n) / 2 - lat) < 1e-4 and abs((w + e) / 2 - lon) < 1e-4, "the square isn't round the scan"
     assert abs((n - s) * 111320.0 - 2500.0) < 60.0
+
+
+_CLOSE_WHILE_LOADING = r'''
+import io, sys, time
+from PIL import Image
+from PySide6 import QtCore, QtWidgets
+from postterra_sketchmapper import gui
+
+buf = io.BytesIO()
+Image.new("RGB", (256, 256), (10, 200, 30)).save(buf, format="PNG")
+PNG = buf.getvalue()
+fetched = []
+
+
+class Reply:
+    def read(self):
+        return PNG
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+def slow_network(req, timeout=None):  # half a second a tile: a 10 km map takes over a minute
+    time.sleep(0.5)
+    fetched.append(req)
+    return Reply()
+
+
+app = QtWidgets.QApplication(sys.argv)
+win = gui.MainWindow()
+win._may_close = lambda *a: True
+win._map_opener = slow_network
+win.project.set_location(lat=1.5597561, lon=110.345397)
+win.project.map_size = 10000.0
+win.show()
+win.set_map_wanted(True, save=False)
+QtCore.QTimer.singleShot(1500, win.close)  # the user closes the app while the map is on its way
+app.exec()
+t = time.perf_counter()
+QtCore.QThreadPool.globalInstance().waitForDone()  # what Qt does before the app is gone
+print(f"WAITED {time.perf_counter() - t:.2f} FETCHED {len(fetched)}", flush=True)
+'''
+
+
+def test_closing_the_app_doesnt_wait_for_a_big_map_on_its_way(tmp_path):
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    env = dict(os.environ, POSTTERRA_HOME=str(tmp_path), QT_QPA_PLATFORM="offscreen")
+    done = subprocess.run([sys.executable, "-c", _CLOSE_WHILE_LOADING], cwd=Path(__file__).resolve().parent.parent,
+                          capture_output=True, text=True, timeout=180, env=env)
+    line = next((s for s in done.stdout.splitlines() if s.startswith("WAITED")), None)
+    assert line, done.stdout + done.stderr
+    waited, fetched = float(line.split()[1]), int(line.split()[3])
+    assert fetched >= 1, "the map never started, so this test proves nothing"
+    assert waited < 3.0, f"after the window closed, the app waited {waited:.0f} s for the map ({fetched} tiles)"

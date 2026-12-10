@@ -294,3 +294,32 @@ def test_whole_is_walls_and_roof_together():
     assert s.volume() == pytest.approx(360.0 + p.solid.volume(), abs=1e-6)
     assert roofs.whole(SimpleNamespace(solid=None, polygon=W, base_z=0.0, roof_z=6.0, roof=None)).volume() == \
         pytest.approx(360.0)
+
+
+# ---------------------------------------------------------------------------------------------- eaves edges (Roof tool)
+@pytest.mark.parametrize("kind, n", [("gable", 2), ("hip", 4), ("pyramid", 4), ("flat", 4), ("butterfly", 2),
+                                     ("shed", 2), ("mansard", 4)])
+def test_eave_edges_are_the_level_outer_edges_at_the_bottom(kind, n):
+    from shapely.geometry import box as _box
+
+    piece = roofs.build(roofs.RoofSpec(kind), _box(0, 0, 10, 6), 6.0)
+    edges = piece.eave_edges()
+    assert len(edges) == n
+    V = piece.solid.vertices
+    lo, hi = V[:, :2].min(axis=0), V[:, :2].max(axis=0)
+    for p, q, out in edges:
+        p, q, out = np.asarray(p), np.asarray(q), np.asarray(out)
+        assert abs(p[2] - q[2]) < 1e-9 and abs(np.linalg.norm(out) - 1.0) < 1e-9 and abs(out[2]) < 1e-12
+        mid = (p + q) / 2
+        assert np.any(np.abs(mid[:2] - lo) < 1e-6) or np.any(np.abs(mid[:2] - hi) < 1e-6)  # on the outer edge
+        assert np.dot(out[:2], mid[:2] - (lo + hi) / 2) > 0  # pointing out
+        col = V[np.all(np.abs(V[:, :2] - p[:2]) < 1e-6, axis=1)]
+        assert p[2] <= col[:, 2].min() + 1e-9  # the bottom of the roof there
+
+
+def test_gable_eaves_are_its_long_sides():
+    from shapely.geometry import box as _box
+
+    piece = roofs.build(roofs.RoofSpec("gable"), _box(0, 0, 10, 6), 6.0)
+    outs = sorted(tuple(np.round(o, 6)) for _p, _q, o in piece.eave_edges())
+    assert outs == [(0.0, -1.0, 0.0), (0.0, 1.0, 0.0)]

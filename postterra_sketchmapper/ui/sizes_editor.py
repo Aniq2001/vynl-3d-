@@ -178,11 +178,12 @@ def sizes_editor_for(win, g):
     return editor
 
 
-def apply_sizes(win, gid, sizes, every: bool = False) -> bool:
-    """Give placed design copy *gid* the *sizes* (as drawn) and show it, still selected. One undo step."""
+def apply_sizes(win, gid, sizes, every: bool = False, scale=None, own: bool = False) -> bool:
+    """Give placed design copy *gid* the *sizes* (as drawn; *own*: the design's own, before its Scale) and *scale*
+    (None: it keeps its own) and show it, still selected. One undo step."""
     prj = win.project
     try:
-        g = dz.resize(prj, gid, sizes, every)
+        g = dz.resize(prj, gid, sizes, every, scale=scale, own=own)
     except ValueError as e:
         win._hint(str(e))
         return False

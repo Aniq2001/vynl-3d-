@@ -190,6 +190,7 @@ On a short screen (1366 x 768, or a laptop scaled to 125 % or more) the rail's b
 | **Shapes** | | Opens the **Shapes** panel (below): ready building shapes to drop in, like Canva's shapes. |
 | **Line** | L | Click an edge of a face, then another edge of the same face: the line splits the face in two (corners and edge middles snap). Clicked on open ground it draws a new building's outline instead, as SketchUp's Line closes into a face (it carries on as Polygon). |
 | **Cut** | U | Doors, windows and openings on any wall (or roof): pick **Square**, **Circle**, **Curve** or **Free draw** in the chips at the top of the view (Tab goes to the next), draw the shape on the face, then move the mouse to push it in or pull it out and click, or type a depth (`0.3`) or `t` for a hole right through. Round shapes stay round. Each cut is one Undo step. |
+| **Roof** | Shift+R | A roof of its own on any building, apart from its walls: pick **Flat**, **Shed**, **Gable**, **Hip**, **Pyramid**, **Mansard**, **Gambrel**, **Butterfly**, **Saw-tooth** or **Draw** in the chips, then click a building. The bar under the chips sets the pitch, ridge height, eaves overhang, thickness (a flat roof's parapet) and turns the ridge; drag the ridge up, down or across, or an eaves edge out, and type `30°` or a length to make it exact. Tab changes the roof being edited; Delete takes it off. Each change is one Undo step. |
 | **Offset** | F | Click a face, move inwards and click, or type the distance: a copy of the face's outline inside it (a parapet, a frame, a roof light). |
 | **Push/Pull** | P | Drag a roof up/down to change the height, or a wall out/in. On a shaped building (one with its own faces) it pushes or pulls the face you grab: the faces at right angles to it stretch, the others get new side faces; type the distance after the drag to make it exact (it goes the way you dragged: drag into a wall and type `0.3` for a 0.3 m recess; a minus sign turns it round). |
 | **Move** | M | Drag the selected buildings and models together. Their stickers come along. Grab an edge of a shaped building instead and it moves that edge up or down: a line across a flat roof raised 2 m makes a gable roof; grab a point (a corner, or where lines meet on the roof) and just that point goes up. |
@@ -450,11 +451,28 @@ Drawn and automatic buildings can be reshaped face by face. A building gets its 
   (or the band you drew there with Line or R), and the walls below stay put. Dragged out towards the next block it
   stops at that block's wall and the status bar says the gap is closed; type a distance to make it exact (`1.2`, or
   `-1` for the other way). Dragged *up* instead, the press raises the roof as before.
-* **Roofs by hand**: draw the roof's lines on a flat roof with Line, then lift them with Move (type the height).
+* **Roofs by hand**: the **Roof** tool's **Draw** chip draws one: click the ridge's points on top of the walls
+  (a point near a wall makes a gable end there; one point is a peak), press Enter, move the mouse up for the height
+  and click, or type it. Or draw the roof's lines on a flat roof with Line, then lift them with Move (type the height).
   Move near a line lifts the line (a ridge: a gable roof); near a point (a corner, or where lines meet) it lifts just
   that point. A pyramid roof: lines from the corners to the middle, then the middle lifted. A gable with eaves: pull
   the two long sides of the roof out first, then draw the ridge line and lift it. Ready-made shapes stay in
   Designs › Roofs.
+* **Roof** (Shift+R): a building's roof is a piece of its own, on top of its walls. Pick a type in the chips at
+  the top of the 3D view and click a building: it gets that roof (its walls, colours, textures, doors, windows and
+  cuts stay). That roof is then the one being edited: handles show on its ridge and eaves, and the bar under the
+  chips shows its **Pitch**, **Ridge** height, **Eaves** overhang and **Thick**ness (a flat roof: its **Parapet**)
+  and **Turn ridge**. Drag the ridge up or down for its height or across to move it over, or an eaves edge out or
+  in for the overhang; the roof follows the mouse and changes once, at the release. Then type `30°` (or `30d`) for
+  the pitch or a length for what you dragged. A chip lights the type the next click puts on; **Tab** changes the
+  roof being edited; **Delete** takes it off (the walls keep a flat top); **Esc** stops editing. A roof edited face
+  by face with Push/Pull or Move becomes hand-made and keeps its shape when the walls change; pick a type and click
+  it again to start again from settings.
+  * In **Select**, a click on a roof selects just the roof: its lines are highlighted with its type, pitch, ridge
+    height and eaves, the same bar shows its settings, and Delete (or the right-click menu's **Delete roof**) takes
+    only the roof off. The right-click menu's **Roof tool…** opens the Roof tool on it. A click on a wall selects
+    the whole building as before.
+  * Roofs from **Designs › Roofs** and on ready buildings are roof pieces too.
 * **Cut** (U): openings of any shape, pushed in, pulled out or right through, in one go. Choose the shape in the
   chips at the top of the 3D view (or press Tab):
   * **Square**: two corners (Shift: a true square), or the first corner and a typed `1.2,2.1` (width,height).

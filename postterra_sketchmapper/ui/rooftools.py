@@ -5,7 +5,8 @@ change it, apart from its walls.
   Butterfly, Saw-tooth, or Draw (click the ridge yourself). Tab: the next one; the choice is remembered.
 * Click a building and it gets the lit type (one undo step). That building's roof is then "the roof being edited":
   the value bar under the chips shows its pitch, ridge height, eaves overhang, thickness (and a flat roof's parapet)
-  and a Turn button; each change there is one undo step. A chip or Tab changes the type of the roof being edited.
+  and a Turn button; each change there is one undo step. A chip lights the type the next click puts on (a click on
+  the roof being edited changes it); Tab changes the type of the roof being edited at once.
 * Handles on the roof being edited: its ridge (or peak) and its eaves edges, drawn as lines. Drag the ridge up or
   down for its height, or across to move it over (the first few pixels decide which); drag an eaves edge out or in
   for the overhang. The roof is drawn live and changes once, at the release (one undo step).
@@ -16,8 +17,8 @@ change it, apart from its walls.
   near the walls' middle line goes onto it; a side nearly square to the walls is made square), then Enter or a
   second click on the last point; one point is a peak. Then move the mouse up for the height and click,
   or type it (metres above the eaves). Esc drops the drawing.
-* A hand-made roof (edited face by face) keeps its shape: its bar says so, and picking a type starts it again from
-  settings.
+* A hand-made roof (edited face by face) keeps its shape: a click on it edits it and its bar says so; with a type
+  picked, a second click on it starts it again from settings.
 * In Select, the bar shows for a roof selected on its own (ui/roofsel.py), so its settings can be typed there too.
 """
 from __future__ import annotations
@@ -199,8 +200,9 @@ class RoofTools(LiveBuilding):
             }
 
     # ------------------------------------------------------------------ the type chosen
-    def choose_roof_kind(self, kind: str) -> None:
-        """Put *kind* on from now on; the roof being edited changes to it (one undo step)."""
+    def choose_roof_kind(self, kind: str, apply: bool = False) -> None:
+        """Put *kind* on with the next click; with *apply* (Tab) the roof being edited changes to it now (one undo
+        step)."""
         if kind not in ROOF_CHIPS:
             return
         if kind != "drawn":
@@ -211,13 +213,14 @@ class RoofTools(LiveBuilding):
             self.roof_chips.set_index(ROOF_CHIPS.index(kind))
         if self.click_mode == "roof":
             self._hint(f"Roof · {CHIP_TEXT[kind]}: {KIND_HINTS[kind]} · click a building · Tab: the next type")
-        b = self._roof_edited_building()
+        b = self._roof_edited_building() if apply and self.click_mode == "roof" else None
         if b is not None and kind != "drawn" and (b.roof is None or b.roof.spec.kind != kind):
             self._roof_put(b, kind)
 
     def next_roof_kind(self) -> None:
+        """Tab: the next type, put on the roof being edited."""
         i = ROOF_CHIPS.index(self.roof_kind)
-        self.choose_roof_kind(ROOF_CHIPS[(i + 1) % len(ROOF_CHIPS)])
+        self.choose_roof_kind(ROOF_CHIPS[(i + 1) % len(ROOF_CHIPS)], apply=True)
 
     # ------------------------------------------------------------------ hooks from gui.py
     def _roof_mode_changed(self, mode):
@@ -333,13 +336,15 @@ class RoofTools(LiveBuilding):
         if self.roof_kind == "drawn":
             draw = getattr(self, "_roof_draw_click", None)
             return bool(draw(x, y, hit)) if draw is not None else False
-        if self.roof_editing != b.id:
+        was = self.roof_editing
+        if was != b.id:
             self._roof_last = None
         self.roof_editing = b.id
-        if b.roof is not None and (b.roof.spec.kind == self.roof_kind or not b.roof.parametric):
-            self._after_model_change(select=[b.id])  # its own type, or hand-made: just edit it
-            if not b.roof.parametric:
-                self._hint(roofs.HAND_MADE)
+        hand = b.roof is not None and not b.roof.parametric
+        if b.roof is not None and (b.roof.spec.kind == self.roof_kind or (hand and was != b.id)):
+            self._after_model_change(select=[b.id])  # its own type, or a first click on a hand-made one: edit it
+            if hand:
+                self._hint(roofs.HAND_MADE + f" · click it again to put a {CHIP_TEXT[self.roof_kind]} roof on")
             self._roof_bar_update()
             return True
         return self._roof_put(b, self.roof_kind)

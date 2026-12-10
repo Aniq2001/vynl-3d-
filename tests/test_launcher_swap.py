@@ -26,6 +26,9 @@ from postterra_sketchmapper import liveupdate as lu  # noqa: E402
 EXE = "PostTerra SketchMapper.exe"
 OLD, NEW, OLDER = "2026-12-10T0815Z-aaaaaaa", "2026-12-10T1505Z-bbbbbbb", "2026-12-09T1200Z-ccccccc"
 WINDOWS = sys.platform.startswith("win")
+# the launchers started here watch a mutex of their own: an app open on this PC (or a handle another test leaked)
+# holds the real one, Local\PostTerraSketchMapper.App, and must not change what these tests see
+TEST_MUTEX = f"Local\\PostTerraSketchMapper.Test{os.getpid()}"
 
 if WINDOWS:
     _k32 = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -33,8 +36,6 @@ if WINDOWS:
     _k32.CreateFileW.argtypes = [ctypes.c_wchar_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p,
                                  ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p]
     _k32.CloseHandle.argtypes = [ctypes.c_void_p]
-    _k32.OpenMutexW.restype = ctypes.c_void_p
-    _k32.OpenMutexW.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.c_wchar_p]
 
 
 # ---------------------------------------------------------------------------------------------- helpers
@@ -45,18 +46,16 @@ def launcher_exe(tmp_path_factory):
     return bp.compile_launcher(tmp_path_factory.mktemp("launcher"))
 
 
-def app_is_open() -> bool:
-    h = _k32.OpenMutexW(0x00100000, False, lu.MUTEX_NAME)  # SYNCHRONIZE
-    if h:
-        _k32.CloseHandle(h)
-    return bool(h)
+@pytest.fixture
+def app_mutex(monkeypatch):
+    """liveupdate.hold_running_mutex() makes the mutex these launchers watch: this test process plays the open app."""
+    monkeypatch.setattr(lu, "MUTEX_NAME", TEST_MUTEX)
+    return lu.hold_running_mutex
 
 
 @pytest.fixture
 def install(tmp_path, launcher_exe):
     """An installed app: the launcher and app\\ holding build OLD (no runtime: the launcher never loads Python)."""
-    if app_is_open():
-        pytest.skip("the app's 'running' mutex is held on this PC (an open app or a leaked handle)")
     top = tmp_path / "PostTerra SketchMapper"
     top.mkdir()
     shutil.copy2(launcher_exe, top / EXE)
@@ -92,14 +91,18 @@ def pending(top: Path) -> str | None:
     return p.read_text(encoding="utf-8").strip() if p.exists() else None
 
 
-def env_for(wait_ms: int) -> dict:
-    return dict(os.environ, POSTTERRA_LAUNCHER_SWAP_ONLY="1", POSTTERRA_LAUNCHER_WAIT_MS=str(wait_ms))
+def env_for(wait_ms: int, mutex: str | None = TEST_MUTEX) -> dict:
+    env = dict(os.environ, POSTTERRA_LAUNCHER_SWAP_ONLY="1", POSTTERRA_LAUNCHER_WAIT_MS=str(wait_ms))
+    env.pop("POSTTERRA_LAUNCHER_MUTEX", None)
+    if mutex:
+        env["POSTTERRA_LAUNCHER_MUTEX"] = mutex
+    return env
 
 
-def start(top: Path, *args, wait_ms: int = 500) -> float:
+def start(top: Path, *args, wait_ms: int = 500, mutex: str | None = TEST_MUTEX) -> float:
     """Start the launcher as a click (or with *args) would; returns the seconds it took."""
     t = time.perf_counter()
-    r = subprocess.run([str(top / EXE), *args], env=env_for(wait_ms), capture_output=True, timeout=60)
+    r = subprocess.run([str(top / EXE), *args], env=env_for(wait_ms, mutex), capture_output=True, timeout=60)
     assert r.returncode == 0
     return time.perf_counter() - t
 
@@ -224,9 +227,9 @@ def test_going_back_waits_while_the_new_app_is_in_use(install):
 
 
 # ---------------------------------------------------------------------------------------------- when not to swap
-def test_no_swap_while_the_app_is_open(install):
+def test_no_swap_while_the_app_is_open(install, app_mutex):
     stage(install)
-    h = lu.hold_running_mutex()  # this test process plays the open app
+    h = app_mutex()  # liveupdate.hold_running_mutex(): this test process plays the open app
     assert h
     try:
         took = start(install, wait_ms=500)
@@ -242,10 +245,10 @@ def test_no_swap_while_the_app_is_open(install):
         _k32.CloseHandle(h)
 
 
-def test_waits_for_the_closing_app_then_swaps(install):
+def test_waits_for_the_closing_app_then_swaps(install, app_mutex):
     """Restart: the new exe starts while the old app is still closing, with its files in app\\ still loaded."""
     stage(install)
-    h = lu.hold_running_mutex()
+    h = app_mutex()
     assert h
     with held_open(install / "app" / "postterra_sketchmapper" / "__init__.pyc") as f:
         p = subprocess.Popen([str(install / EXE)], env=env_for(10000))
@@ -283,6 +286,21 @@ def test_python_flag_start_never_swaps(install):
 
     assert build_in(install / "app") == OLD and lu.staged_build(install) == NEW
     assert pending(install) == "1"
+
+
+def test_the_launcher_watches_the_apps_own_mutex(install):
+    """Without the tests' override the launcher watches the mutex the app makes, liveupdate.MUTEX_NAME."""
+    src = (ROOT / "tools" / "package" / "launcher.c").read_text(encoding="utf-8")
+    assert lu.MUTEX_NAME == "Local\\PostTerraSketchMapper.App"
+    assert '#define APP_MUTEX L"Local\\\\PostTerraSketchMapper.App"' in src
+    stage(install)
+    h = lu.hold_running_mutex()  # the real name (an app open on this PC would hold it too: the same outcome)
+    assert h
+    try:
+        start(install, mutex=None)
+    finally:
+        _k32.CloseHandle(h)
+    assert build_in(install / "app") == OLD and lu.staged_build(install) == NEW
 
 
 # ---------------------------------------------------------------------------------------------- the setup

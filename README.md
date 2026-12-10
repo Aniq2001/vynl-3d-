@@ -334,13 +334,16 @@ quick ways to some others (Designs, Mirror, Rotated Rectangle, Unhide All, Units
 * **Tag** (☰ Tools, or `TAG`): click a building, model or group to put it on the current tag (Tags panel);
   **Alt+click** takes a thing's tag as the current one.
 * **Flip Along** (☰ Tools, or right-click): Red, Green, or **Blue Direction** (upside down).
-* **Dimension** (☰ Tools, or `DIM`): click the two points, then where the line goes. It stays in the model, is saved
-  with it, and moves with its building; type a text right after to replace the label (`<>` stands for the length).
+* **Dimension** (☰ Tools, or `DIM`): click the two points, then where the line goes. A click near a corner or the
+  middle of an edge goes exactly onto it. It stays in the model, is saved with it, and moves with its building (and
+  goes when it is deleted); type a text right after to replace the label (`<>` stands for the length).
   ☰ View › **Dimensions** shows or hides them all; the Eraser takes one away.
-* **Pipe Along Path** (☰ Extensions, or `PIPE`): click the path's points, Enter ends it (a click on the first point
-  closes it); type the radius (`5cm`) any time. **Alt+click** a building: a pipe round its roof edge.
+* **Pipe Along Path** (☰ Extensions, or `PIPE`): click the path's points (they snap like Dimension's), Enter ends it
+  (a click on the first point closes it); type the radius (`5cm`) any time. **Alt+click** a building: a pipe round
+  its roof edge.
 * **Copy Along Path** (☰ Extensions, or `CPATH`): select what to copy, click the path's points, Enter, then type how
-  many copies (`10`) or the spacing (`2.5m`). **Tab**: the copies turn with the path or keep facing the same way.
+  many copies (`10`) or the spacing (`2.5m`); round a closed path they go evenly, never two on the start. **Tab**:
+  the copies turn with the path or keep facing the same way.
 * **Curtain wall** (☰ Extensions, or `CW`): click a building's wall for glass in frames; type the panes (`4,3`) or
   their size (`1.5m,1.2m`) before or right after; **Tab**: thinner or thicker frames. It moves with the building.
 * **Lattice** (☰ Extensions, or `LATTICE`): the same on a wall or roof, with bars only; **Tab**: square or diagonal.
@@ -349,13 +352,16 @@ quick ways to some others (Designs, Mirror, Rotated Rectangle, Unhide All, Units
   **Trim**: click the cutter first, then what it cuts (Trim keeps the cutter). **Outer Shell** (☰ Tools, or `SHELL`)
   joins everything selected into one shape. Buildings stay buildings made of faces you can keep editing; anything with
   a model gives a model in the pieces' colours; the result keeps the first one's name, tag and paint. A group counts as
-  one thing; a component copy is made unique first. One Ctrl+Z undoes it. The engine is our own, written in Rust
-  (with a Python twin that gives the same answer when Rust isn't built); big jobs run without freezing the window.
+  one thing; a component copy is made unique first. Stickers and dimensions still on the result's surface stay; a
+  building cut right through becomes one building per piece; a result that wouldn't be closed is refused and
+  nothing changes. One Ctrl+Z undoes it. The engine is our own, written in Rust (with a Python twin that gives the
+  same answer when Rust isn't built); big jobs run without freezing the window.
 * **Check solid** / **Fix solid** (☰ Extensions, or `CS` / `FIXSOLID`): is the selected model a closed solid? Its open
   edges show in red. Fix closes the holes, turns faces the same way, drops specks and doubled faces (one undo step).
-  Solid Tools ask for a closed model first.
+  Solid Tools ask for a closed model first. Big models are checked and mended without freezing the window.
 * **Round Corner** (☰ Extensions, or `ROUND`): select buildings, type the radius (`0.5`); **Tab**: Round or Cut off ·
-  Corners, Roof edge or Both. A block rounded at its corners stays a block.
+  Corners, Roof edge or Both. A block rounded at its corners stays a block. Round Corner, Stretch to area, Flip upside
+  down and Fix solid make a component copy unique first, so the other copies stay as they are.
 * **Stretch to area** (☰ Extensions, or `STRETCH`): one building selected, type its new floor area (`120`, or
   `120,x` / `120,y` to stretch one way only).
 * **Purge unused** (`PURGE`) takes away the components and tags nothing uses; **Remove all paint** (`NOPAINT`) takes

@@ -12,21 +12,26 @@ gui.py sends clicks here for the modes in ``EXT_CLICK_TOOLS``.
 """
 from __future__ import annotations
 
+import numpy as np
 from PySide6 import QtGui, QtWidgets
 from PySide6.QtCore import Qt
 
+from .. import dimensions as dims
 from .. import quick_ops as qo
 
-EXT_CLICK_TOOLS: tuple = ("tagtool",)  # modes whose clicks come to _su_tools_click
+EXT_CLICK_TOOLS: tuple = ("tagtool", "dimension")  # modes whose clicks come to _su_tools_click
 EXT_LABELS: dict = {  # mode -> the tool's name in the menus
     "lasso": "Lasso",
     "tagtool": "Tag",
+    "dimension": "Dimension",
 }
 EXT_HINTS: dict = {  # mode -> the status bar hint while it is on
     "lasso": "Draw a loop round things to select them: what is wholly inside · drawn anticlockwise: what it "
              "touches · Ctrl adds, Shift adds or takes out · a click selects as Select does",
     "tagtool": "Click a building, model or group to put it on the current tag (Tags panel) · Alt+click takes "
                "a thing's tag as the current one",
+    "dimension": "Click the two points to measure, then where the dimension line goes · type a text right after "
+                 "to replace its label (<> stands for the length) · Eraser removes one",
 }
 EXT_INSTRUCTOR: dict = {  # mode -> (what it does, steps, keys) for the Instructor panel
     "lasso": ("Select things by drawing a loop round them.",
@@ -39,6 +44,12 @@ EXT_INSTRUCTOR: dict = {  # mode -> (what it does, steps, keys) for the Instruct
                  "Click a building, model or group: it goes on that tag (a group: everything in it).",
                  "Alt+click a thing to make its tag the current one."],
                 ["Alt+click: take the tag", "Things on locked tags stay"]),
+    "dimension": ("Put a dimension in the model that stays there.",
+                  ["Click the first point (it snaps like Measure).",
+                   "Click the second point.",
+                   "Move the mouse off the line and click where the dimension line goes.",
+                   "Type a text right away to replace the label; <> in it stands for the length."],
+                  ["Esc: start again", "Eraser: remove a dimension", "View > Dimensions: show or hide them"]),
 }
 EXT_KEYS: dict = {  # mode -> its shortcut (only when the window doesn't use that key yet)
     "lasso": "Shift+Space",
@@ -56,6 +67,7 @@ class ExtensionTools:
         self._ext_state = None  # the clicks the current tool has had so far
         self._ext_tool_actions()
         self._ext_menu()
+        self._ext_view_switches()
 
     def _key_taken(self, key: str) -> bool:
         seq = QtGui.QKeySequence(key)
@@ -221,6 +233,174 @@ class ExtensionTools:
         self.statusBar().showMessage(f"Floor area {b.area:.1f} m² (Ctrl+Z to undo)")
         return True
 
+    # ---- Dimension tool
+    def _ext_view_switches(self):
+        self.show_dims_act = QtGui.QAction("Dimensions", self, checkable=True, checked=True,
+                                           toolTip="Show the dimensions placed with the Dimension tool")
+        self.show_dims_act.toggled.connect(lambda _on: self.render_dimensions())
+        view = next((a.menu() for a in self.main_menu.actions()
+                     if a.menu() is not None and a.menu().title().replace("&", "") == "View"), None)
+        if view is not None:
+            view.addAction(self.show_dims_act)
+
+    def _dimension_labels(self) -> list:
+        return [dims.dimension_text(d) for d in getattr(self.project, "dimensions", [])]
+
+    def _dimension_lines(self, ds) -> list:
+        segs = []
+        for d in ds:
+            pts, pairs = dims.dimension_geometry(d)
+            segs += [pts[[i, j]] for i, j in pairs]
+        return segs
+
+    def render_dimensions(self, render=True):
+        from ..gui import lines_mesh
+
+        for name in ("dimensions", "dimension_labels", "dimension_labels-labels"):  # pyvista adds "-labels"
+            self.plotter.remove_actor(name, render=False)
+        ds = getattr(self.project, "dimensions", [])
+        if ds and self.show_dims_act.isChecked():
+            vs = self.view_style
+            self.plotter.add_mesh(lines_mesh(self._dimension_lines(ds)), color=vs.label_text, line_width=1.5,
+                                  pickable=False, name="dimensions", reset_camera=False, lighting=False)
+            self.plotter.add_point_labels(np.array([dims.label_point(d) for d in ds]), self._dimension_labels(),
+                                          name="dimension_labels", font_size=13, text_color=vs.label_text,
+                                          shape_color=vs.label_bg, shape_opacity=0.92, show_points=False,
+                                          always_visible=True, reset_camera=False)
+        if render:
+            self.plotter.render()
+
+    def _dimension_preview(self, d=None):
+        from ..gui import lines_mesh
+
+        self.plotter.remove_actor("dimension_preview", render=False)
+        if d is not None:
+            self.plotter.add_mesh(lines_mesh(self._dimension_lines([d])), color=self.view_style.label_text,
+                                  line_width=1.5, pickable=False, name="dimension_preview", reset_camera=False,
+                                  lighting=False)
+        self.plotter.render()
+
+    def _dimension_offset_point(self, x, y, a, b):
+        """Where the mouse is on the flat or upright plane through AB that faces the view most."""
+        o, ray = self._display_ray(x, y)
+        u = b - a
+        u = u / np.linalg.norm(u)
+        best = None
+        for e in np.eye(3):
+            n = e - np.dot(e, u) * u
+            if np.linalg.norm(n) < 0.3:
+                continue
+            n = n / np.linalg.norm(n)
+            score = abs(float(np.dot(n, ray)))
+            if best is None or score > best[0]:
+                best = (score, n)
+        if best is None or best[0] < 1e-6:
+            return self._tape_point(x, y)
+        n = best[1]
+        t = float(np.dot(a - o, n)) / float(np.dot(ray, n))
+        return o + ray * t
+
+    def _dimension_point(self, x, y):
+        st = self._ext_state or {}
+        pts = st.get("pts", [])
+        if len(pts) == 2:
+            return self._dimension_offset_point(x, y, *pts)
+        return self._tape_point(x, y)
+
+    def dimension_click_at(self, p) -> bool:
+        """The Dimension tool's click at world point *p*: the first point, the second, then where the line goes."""
+        st = self._ext_state
+        if st is None or st.get("mode") != "dimension":
+            st = self._ext_state = {"mode": "dimension", "pts": []}
+        if p is None:
+            self._hint("dimension")
+            return False
+        p = np.asarray(p, float)
+        pts = st["pts"]
+        if len(pts) == 1 and np.linalg.norm(p - pts[0]) < 1e-6:
+            self.statusBar().showMessage("Click a second point away from the first")
+            return False
+        pts.append(p)
+        if len(pts) == 1:
+            self.statusBar().showMessage("Click the second point · Esc starts again")
+            return True
+        if len(pts) == 2:
+            self.statusBar().showMessage(f"{np.linalg.norm(pts[1] - pts[0]):.2f} m · click where the dimension "
+                                         "line goes")
+            return True
+        a, b, q = pts
+        prj = self.project
+        i = prj.add_dimension(a, b, dims.offset_towards(a, b, q), owner=dims.owner_of(prj, a, b))
+        self._ext_state = {"mode": "dimension", "pts": [], "last": i, "undo": len(prj._undo)}
+        self.plotter.remove_actor("dimension_preview", render=False)
+        if not self.show_dims_act.isChecked():
+            self.show_dims_act.setChecked(True)  # a new dimension shows them again (and draws them)
+        else:
+            self.render_dimensions()
+        self.statusBar().showMessage(f"Dimension {dims.dimension_text(prj.dimensions[i])} · type a text now to "
+                                     "replace its label (<> keeps the length) · Ctrl+Z to undo")
+        return True
+
+    def _dimension_move(self, x, y):
+        st = self._ext_state
+        if st is None or st.get("mode") != "dimension" or not st.get("pts"):
+            return
+        q = self._dimension_point(x, y)
+        if q is None:
+            return
+        pts = st["pts"]
+        if len(pts) == 1:
+            if np.linalg.norm(q - pts[0]) > 1e-9:
+                self._dimension_preview(dims.make_dimension(pts[0], q, (0, 0, 0)))
+            return
+        a, b = pts
+        self._dimension_preview(dims.make_dimension(a, b, dims.offset_towards(a, b, q)))
+
+    def _dimension_typed(self, text) -> bool:
+        st = self._ext_state
+        if (st is None or st.get("mode") != "dimension" or st.get("pts") or st.get("last") is None
+                or len(self.project._undo) != st.get("undo")):
+            return False
+        self.project.set_dimension_text(st["last"], text)
+        st["undo"] = len(self.project._undo)
+        self.render_dimensions()
+        self.statusBar().showMessage(f"Label: {dims.dimension_text(self.project.dimensions[st['last']])}")
+        return True
+
+    def _dimension_near(self, x, y, pixels=10):
+        """Index of the dimension whose label or line is within *pixels* of display point (x, y), else None."""
+        from ..gui import _world_to_display
+
+        ren = self._renderer_at(x, y)
+        tol = pixels * self.plotter.interactor.devicePixelRatioF()
+        best = None
+        for i, d in enumerate(getattr(self.project, "dimensions", [])):
+            a = np.asarray(d["a"], float) + np.asarray(d["offset"], float)
+            b = np.asarray(d["b"], float) + np.asarray(d["offset"], float)
+            sa = np.array(_world_to_display(self.plotter, a, ren)[:2], float)
+            sb = np.array(_world_to_display(self.plotter, b, ren)[:2], float)
+            sl = np.array(_world_to_display(self.plotter, dims.label_point(d), ren)[:2], float)
+            p = np.array([x, y], float)
+            seg = sb - sa
+            t = float(np.clip(np.dot(p - sa, seg) / max(float(np.dot(seg, seg)), 1e-12), 0.0, 1.0))
+            dist = min(float(np.linalg.norm(p - (sa + seg * t))), float(np.linalg.norm(p - sl)) - 2 * pixels / 3)
+            if dist <= tol and (best is None or dist < best[0]):
+                best = (dist, i)
+        return None if best is None else best[1]
+
+    def _ext_erase_at(self, x, y) -> bool:
+        """The Eraser's click on a dimension (ui/sketchtools.py asks here first)."""
+        if not getattr(self.project, "dimensions", None) or not self.show_dims_act.isChecked():
+            return False
+        i = self._dimension_near(x, y)
+        if i is None:
+            return False
+        label = dims.dimension_text(self.project.dimensions[i])
+        self.project.remove_dimension(i)
+        self.render_dimensions()
+        self.statusBar().showMessage(f"Dimension {label} erased (Ctrl+Z to undo)")
+        return True
+
     # ---- Tag tool
     def tag_hit(self, hit, take: bool = False) -> bool:
         """The Tag tool's click on *hit* (_model_hit's): put the thing on the current tag, or take its tag."""
@@ -255,21 +435,31 @@ class ExtensionTools:
     # ---- hooks (see the module notes)
     def _su_tools_mode_changed(self, mode):
         self._ext_state = None
+        if "dimension_preview" in self.plotter.actors:
+            self.plotter.remove_actor("dimension_preview", render=False)
         super()._su_tools_mode_changed(mode)
 
     def _su_tools_click(self, mode, x, y, ctrl=False) -> bool:
         if mode == "tagtool":
             return self._tagtool_click(x, y)
+        if mode == "dimension":
+            return self.dimension_click_at(self._dimension_point(x, y))
         return super()._su_tools_click(mode, x, y, ctrl)
 
     def _su_tools_move(self, x, y):
+        if self.click_mode == "dimension":
+            self._dimension_move(x, y)
+            return
         super()._su_tools_move(x, y)
 
     def _su_typed(self, text) -> bool:
         st = self._ext_state
         if st is not None and st.get("mode") == "stretch" and self._stretch_typed(text):
             return True
+        if self._dimension_typed(text):
+            return True
         return super()._su_typed(text)
 
     def _sketch_after_render(self):
         super()._sketch_after_render()
+        self.render_dimensions(render=False)

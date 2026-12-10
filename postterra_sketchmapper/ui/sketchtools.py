@@ -595,6 +595,8 @@ class SketchTools:
             self._select_sticker(st)
             self.delete_sticker()
             return True
+        if hasattr(self, "_ext_erase_at") and self._ext_erase_at(x, y):  # a dimension (ui/extension_tools.py)
+            return True
         i = self._annotation_at(x, y)
         if i is not None:
             text = self.project.annotations[i]["text"]

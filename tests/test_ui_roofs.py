@@ -229,16 +229,27 @@ def test_click_puts_the_lit_type_on_and_edits_it(tool):
     _on_top(tool)
     assert tool._roof_click(10, 10)
     assert prj.building(1).roof.spec.kind == "hip" and tool.roof_editing == 1 and len(prj._undo) == steps + 1
-    tool.choose_roof_kind("gable")  # a chip (or Tab) changes the roof being edited
+    tool.choose_roof_kind("gable")  # a chip lights the type for the next click; the roof edited stays (picked
+    assert prj.building(1).roof.spec.kind == "hip" and len(prj._undo) == steps + 1  # for the next building, say)
+    assert tool._roof_click(10, 10)  # a click with Gable lit: a gable
     assert prj.building(1).roof.spec.kind == "gable" and len(prj._undo) == steps + 2
     assert tool._roof_click(10, 10)  # the same type again: just goes on editing it
     assert len(prj._undo) == steps + 2
     tool.escape_roof()
     assert tool.roof_editing is None
-    tool.choose_roof_kind("flat")  # nothing being edited: the chip alone changes no roof
-    assert prj.building(1).roof.spec.kind == "gable"
+    tool.choose_roof_kind("flat")
     assert tool._roof_click(10, 10)
     assert prj.building(1).roof.spec.kind == "flat" and len(prj._undo) == steps + 3
+
+
+def test_tab_changes_the_roof_being_edited(tool):
+    prj = tool.project
+    tool.choose_roof_kind("gable")
+    _on_top(tool)
+    tool._roof_click(10, 10)
+    steps = len(prj._undo)
+    tool.next_roof_kind()  # Tab
+    assert tool.roof_kind == "hip" and prj.building(1).roof.spec.kind == "hip" and len(prj._undo) == steps + 1
 
 
 def test_a_click_off_the_buildings_puts_no_roof_on(tool):
@@ -298,12 +309,15 @@ def test_hand_made_roof_bar_says_so(tool):
     b = prj.building(1)
     prj.roof_face_edit(b.id, lambda s: s)  # any hand edit makes it hand-made
     assert not prj.building(1).roof.parametric
-    tool._roof_click(10, 10)  # a click on a hand-made roof: edits it, keeps the hand edits
+    tool.escape_roof()
+    tool._roof_click(10, 10)  # a first click on a hand-made roof: edits it, keeps the hand edits
     bar = tool.roof_bar
     assert prj.building(1).roof.spec.kind == "custom"
     assert bar.note.isVisibleTo(bar) and bar.note.text() == roofs.HAND_MADE
     assert not any(box.isEnabled() for box in (bar.pitch, bar.ridge, bar.overhang, bar.thickness, bar.parapet))
-    tool.choose_roof_kind("hip")  # picking a type starts again from settings
+    tool.choose_roof_kind("hip")
+    assert prj.building(1).roof.spec.kind == "custom"  # the chip alone: still hand-made
+    tool._roof_click(10, 10)  # a type picked, the roof clicked again: starts again from settings
     assert prj.building(1).roof.spec.kind == "hip" and bar.pitch.isEnabled()
 
 
@@ -429,7 +443,10 @@ def test_handles_hidden_on_a_hand_made_roof(tool):
     assert tool._roof_handle_at(x, y) is not None
     assert "roof_handles" in tool.plotter.actors
     prj.roof_face_edit(b.id, lambda s: s)
+    assert tool._roof_handle_at(x, y) is None
+    tool.escape_roof()  # a hand edit is made with another tool, which ends the Roof tool's editing
     tool._roof_click(10, 10)
+    assert prj.building(1).roof.spec.kind == "custom"
     assert tool._roof_handle_at(x, y) is None and "roof_handles" not in tool.plotter.actors
 
 

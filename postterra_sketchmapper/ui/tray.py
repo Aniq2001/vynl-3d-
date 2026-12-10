@@ -358,6 +358,8 @@ class TrayPanels:
             return base + sel + (tuple(d.name for d in prj.definitions),)
         if key == "instructor":
             return (self.click_mode, self._placing)
+        if key == "designs":  # it edits the placed design that is selected (ui/design_edit.py)
+            return base + sel + (self.click_mode,)
         if key == "tags":
             return base + tuple((lay.name, lay.visible, lay.locked, lay.color) for lay in prj.layers) + (
                 prj.current_layer,)
@@ -389,6 +391,13 @@ class TrayPanels:
         self.designs_panel.from_photo.connect(lambda: self.open_ornament_dialog())
         self._wire_community(self.designs_panel)  # its Community kind (ui/communitytools.py)
         lay.addWidget(self.designs_panel)
+
+    def _fill_designs(self):
+        """The selection, the tool or the model changed: the Designs panel edits the placed design that is
+        selected (stairs: its steps, Step height, Scale ...), or is for placing a new one."""
+        from .design_edit import follow_selection
+
+        follow_selection(self)
 
     def _tray_entity(self, lay):
         self.ei_box = QtWidgets.QVBoxLayout()

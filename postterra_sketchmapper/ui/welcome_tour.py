@@ -208,7 +208,8 @@ def steps() -> tuple:
              target=_workflow_button),
         Step("push", "Push/Pull and the main tools",
              "Pick Push/Pull (P) and drag a roof up or a wall out; type a number and press Enter for an exact "
-             "size. Select (Space), Move (M), Rotate (Q) and Eraser (E) do what they say. Ctrl+Z undoes anything.",
+             "size. Select (Space), Move (M), Rotate (Q) and Eraser (E) do what they say. Roof (Shift+R) puts a "
+             "gable, hip or any roof on a building, or draws one by hand. Ctrl+Z undoes anything.",
              "Try it: push or pull a face.", "Great, you shaped it!", "Pick Push/Pull",
              do=_trigger("pushpull"), target=_tool_button("pushpull"), tried=_changed_with("pushpull")),
         Step("decorate", "Materials, stickers and ready designs",

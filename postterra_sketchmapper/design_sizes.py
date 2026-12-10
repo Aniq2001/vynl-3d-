@@ -240,11 +240,13 @@ def size_text(d, values) -> str:
     return " × ".join(f"{values[p.key]:g}{p.unit}" for p in d.params if p.unit == "m" and not p.extra)
 
 
-def resize(prj, gid, values, every: bool = False):
-    """Give the placed design copy *gid* the sizes *values* (as drawn: what Entity Info shows): its component is
-    drawn again at them, in the same place, each part keeping the paint it was given. One undo step. *every*: all
-    copies of its component change; else only this copy (it gets a component of its own when there are other
-    copies). Returns the group (the same one)."""
+def resize(prj, gid, values, every: bool = False, scale: float | None = None, own: bool = False):
+    """Give the placed design copy *gid* the sizes *values* (as drawn: what Entity Info shows; *own*: the design's
+    own sizes, before its Scale, as the Designs panel shows them): its component is drawn again at them, in the
+    same place, each part keeping the paint it was given. One undo step. *every*: all copies of its component
+    change; else only this copy (it gets a component of its own when there are other copies). *scale*: this copy
+    drawn that many times its sizes from now on (as placing at a Scale does; its foot stays where it is), when it
+    is scaled evenly. Returns the group (the same one)."""
     from . import design_materials as dm
     from . import designs as ds
     from .groups import content_signature
@@ -259,10 +261,15 @@ def resize(prj, gid, values, every: bool = False):
         raise ValueError("It is locked: unlock it first.")
     d = info.design
     given = {k: float(v) for k, v in dict(values).items() if k in info.values}
-    own = unshown(d, {**info.values, **given}, info.scale)
+    mine = {**info.own, **given} if own else unshown(d, {**info.values, **given}, info.scale)
     # one size given: the others follow it as when it is typed in a box; several: they are taken as consistent
-    new = settle(d, own, next(iter(given))) if len(given) == 1 else d.values(own)
+    new = settle(d, mine, next(iter(given))) if len(given) == 1 else d.values(mine)
+    rescale = scale is not None and info.even and abs(float(scale) - info.scale) > 1e-6
     if ds.values_text(new) == ds.values_text(info.own):
+        if not rescale:
+            return g
+        prj.checkpoint()  # the same sizes, another Scale: only this copy is drawn bigger or smaller
+        _rescale(prj, g, float(scale) / info.scale)
         return g
     cd = prj.definition(g.definition)
     old_model = cd.content["models"][0]
@@ -296,6 +303,8 @@ def resize(prj, gid, values, every: bool = False):
         if len(h.models) == 1 and prj.model(h.models[0]) is not None:
             painted[h.id] = (list(prj.model(h.models[0]).parts), prj.model(h.models[0]).color)
     made = {_key(old_model.parts): parts}  # copies drawn from the same parts keep sharing them
+    if rescale:  # (this copy's own Scale: the others keep theirs)
+        g.matrix = _scaled_matrix(g.matrix, float(scale) / info.scale)
     for h in targets:
         h.definition = nd.name
         prj._clear_group(h)
@@ -311,6 +320,27 @@ def resize(prj, gid, values, every: bool = False):
         m._bounds_cache = None
     ds._after_added(prj, nd)
     return g
+
+
+def _scaled_matrix(matrix, k: float) -> np.ndarray:
+    """A copy's matrix drawn *k* times bigger round its own origin (the foot it was placed at)."""
+    m = np.array(matrix, float)
+    m[:3, :3] *= float(k)
+    return m
+
+
+def _rescale(prj, g, k: float):
+    """Draw copy *g* *k* times bigger (its sizes and component unchanged), each model keeping its own paint."""
+    kept = [(list(m.parts), m.color) for m in (prj.model(i) for i in g.models) if m is not None]
+    cd = prj.definition(g.definition)
+    g.matrix = _scaled_matrix(g.matrix, k)
+    prj._clear_group(g)
+    prj._unpack_into(g, cd.content)
+    if len(kept) == len(g.models):
+        for mid, (parts, colour) in zip(g.models, kept):
+            m = prj.model(mid)
+            m.parts, m.color = parts, colour
+            m._bounds_cache = None
 
 
 def _key(parts) -> tuple:

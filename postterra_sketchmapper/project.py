@@ -36,6 +36,7 @@ DEFAULT_COLORS = {WALL: (222, 214, 200), ROOF: (150, 82, 66), FLOOR: (110, 110, 
 UNDO_LIMIT = 50
 
 PROJECT_EXT = ".ptsm"  # new project files
+MAX_MAP_SIZE = 10000.0  # metres: the largest Map size (the satellite map under the design, Location window)
 LEGACY_PROJECT_EXTS = (".vynl",)  # still open
 PROJECT_VERSION = 3
 DEFAULT_LAYER = "0"
@@ -2898,7 +2899,8 @@ class Project(GroupOps):
             dz = doc.get("earth_dz")
             prj.earth_dz = float(dz) if isinstance(dz, (int, float)) and math.isfinite(dz) else None
             size = doc.get("map_size")
-            prj.map_size = float(size) if isinstance(size, (int, float)) and math.isfinite(size) and size > 0 else 0.0
+            prj.map_size = (min(float(size), MAX_MAP_SIZE)  # as the Location window's box allows
+                            if isinstance(size, (int, float)) and math.isfinite(size) and size > 0 else 0.0)
             prj.outline_params = OutlineParams(**doc.get("outline_params", {}))
             prj.colors = {NAME_KINDS[k]: tuple(v) for k, v in doc.get("colors", {}).items()} or dict(DEFAULT_COLORS)
             prj.buildings = [_building_from_row(b) for b in doc.get("buildings", [])]

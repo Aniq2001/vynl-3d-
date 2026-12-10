@@ -26,10 +26,11 @@ latitude and longitude and is never stretched.
 
 - **The box.** "Map size" goes under Ground in the window's form: a number box in km, 0 to 10, in steps of 0.5,
   one decimal. At 0 it reads "Round the design" (as now). It stays usable in coordinate-system (EPSG) mode.
-- **What it covers.** A square that wide, centred on the design's middle (the clicked spot when nothing is modelled
-  yet). If the model grows past it, the map still grows, as it does now. The map is never smaller than today's
-  "round the design" area. In code: `osm.map_area(design_xy, size)`, the union of `design_area(design_xy)` and the
-  square.
+- **What it covers.** A square that wide, centred on the drawing's origin: the pin placed on the map, or the
+  middle of a file with real-world coordinates. (First built round the design's middle; changed on 2026-12-10
+  because the middle moves as you model, so the window's square drifted off the 3D map.) If the model grows past
+  the square, the map still grows, as it does now; it is never smaller than today's "round the design" area.
+  In code: `osm.map_area(design_xy, size)`.
 - **On the small map.** While a size is set, a dashed square shows the ground the map will cover. It is drawn
   through the same placing and turning as the design. When the size changes, the view zooms out so the square fits.
 - **Saved with the design.** `Project.map_size` (metres, 0 = round the design) is written to project.json as
@@ -60,9 +61,19 @@ The user asked to set the size by hand on the map, as well as by typing it (appr
   once a size is set.)
 - **Four corner handles.** Small white squares with the orange edge. Hovering one shows a diagonal resize cursor
   and "Drag to change the Map size".
-- **Dragging a corner** resizes the square about its middle: it stays centred on the design. The size is twice
+- **Dragging a corner** resizes the square about its middle: it stays centred on the pin. The size is twice
   the farther of the mouse's two distances from the middle, measured along the square's own sides, so a turned
   design and a scan placed by its coordinate system work too. The size is converted to metres at the map's zoom,
   rounded to 0.1 km and kept between 0.1 and 10 km. The Map size box follows as you drag, and the view does not
   move while dragging.
 - The turn handle and the design itself still come first when they are under the mouse.
+
+## Review leftovers fixed (2026-12-10)
+
+- The square is centred on the drawing's origin (see What it covers), so it no longer drifts off the 3D map.
+- A design turned on the map keeps its sharpness: only the tiles under the turned square are counted and fetched
+  (`osm.tiles_under`, `pick_zoom_for`). For example, 2.5 km at 45° is zoom 17 again, not 16.
+- A map still on its way stops at its next tile when its size or place changes, and the new one starts.
+- Resizing the window after a size change keeps the view on the square.
+- A Map size over 10 km in a hand-edited file opens as 10 km (`project.MAX_MAP_SIZE`).
+- A design box that isn't a number (a broken model) draws no square instead of breaking the window's map.

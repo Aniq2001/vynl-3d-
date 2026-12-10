@@ -324,3 +324,87 @@ def test_a_map_size_keeps_the_wrong_coordinate_system_warning(host):
     dlg.map_size.setValue(2.5)
     texts = [w.text() for w in dlg.findChildren(QtWidgets.QLabel)]
     assert any("don't land on Earth" in t for t in texts), "the Map size hid the wrong-system warning"
+
+
+
+# ---------------------------------------------------------------------------------------------- review leftovers
+def test_a_hand_edited_map_size_over_10_km_opens_as_10_km(tmp_path):
+    prj = Project()
+    prj.new_scene()
+    prj.map_size = 50000.0
+    path = tmp_path / "big.ptsm"
+    prj.save(path)
+    assert Project.open(path).map_size == 10000.0
+
+
+def test_the_map_stays_round_the_pin_while_modelling(win):
+    from shapely.geometry import box
+
+    from postterra_sketchmapper.osm import map_area
+
+    win.project.set_location(lat=KUCHING[0], lon=KUCHING[1])
+    win.project.map_size = 2500.0
+    win.map_follow(now=True)
+    assert win._map_area == (-1250, -1250, 1250, 1250)
+    win.project.add_building(box(500, 0, 520, 20), 6.0)  # modelled to one side, still inside the map
+    win.map_follow(now=True)
+    assert win._map_area == map_area(win._design_xy(), 2500.0), "the window's square and the 3D map drifted apart"
+
+
+def test_changing_the_size_stops_the_map_on_its_way(win, monkeypatch):
+    from PySide6 import QtCore
+
+    jobs = []
+    monkeypatch.setattr(QtCore.QThreadPool, "globalInstance", staticmethod(lambda: _Pool(jobs)))
+    win.synchronous = False
+    win.project.set_location(lat=KUCHING[0], lon=KUCHING[1])
+    win.project.map_size = 10000.0
+    win.map_follow(now=True)
+    assert len(jobs) == 1
+    win.project.map_size = 2500.0  # changed while the 10 km map is on its way
+    win.map_follow(now=True)
+    calls = win._map_opener.calls
+    jobs[0].run()  # the old job: stops before fetching anything
+    assert win._map_opener.calls == calls, "the old map kept fetching tiles"
+    assert len(jobs) == 2, "the new size's map didn't start"
+    jobs[1].run()
+    x0, y0, x1, y1 = win._map_area
+    assert x1 - x0 == 2500
+
+
+def test_resizing_the_window_keeps_the_view_on_the_square(host):
+    from PySide6 import QtCore, QtGui
+
+    host.project.set_location(lat=KUCHING[0], lon=KUCHING[1])  # placed before: the window opens on the design
+    dlg = host.location_dialog()
+    dlg.map_size.setValue(2.5)  # the view goes to the square
+    view = (dlg.map.zoom, dlg.map.center())
+    dlg.map.resizeEvent(QtGui.QResizeEvent(QtCore.QSize(900, 600), QtCore.QSize(800, 500)))
+    assert (dlg.map.zoom, dlg.map.center()) == view, "resizing went back to the design"
+
+
+def test_a_broken_design_box_leaves_the_small_map_working(host):
+    import math
+
+    host._design_xy = lambda: (math.nan,) * 4  # e.g. a model with broken points
+    dlg = _placed(host, 2.5)
+    lat, lon = dlg.map.center()
+    assert math.isfinite(lat) and math.isfinite(lon), "the small map's view broke"
+    assert dlg.map._geometry().area is None
+
+
+def test_the_square_of_a_scan_placed_by_its_system_is_round_the_scan(host):
+    import numpy as np
+    from shapely.geometry import box
+
+    from postterra_sketchmapper.geo import GeoFrame, Location
+
+    host.project.offset = np.array([500000.0, 172000.0, 0.0])  # UTM 49N, near Kuching
+    host.project.add_building(box(-10, -10, 10, 10), 6.0)
+    dlg = host.location_dialog()
+    dlg.epsg.setText("32649")
+    dlg.map_size.setValue(2.5)
+    s, n, w, e = dlg.map.area_box()
+    lon, lat = GeoFrame(Location(epsg=32649), offset=host.project.offset).lonlat(np.zeros((1, 3)))[0][:2]
+    assert abs((s + n) / 2 - lat) < 1e-4 and abs((w + e) / 2 - lon) < 1e-4, "the square isn't round the scan"
+    assert abs((n - s) * 111320.0 - 2500.0) < 60.0

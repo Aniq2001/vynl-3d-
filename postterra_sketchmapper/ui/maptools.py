@@ -5,6 +5,7 @@ A mixin like CadTools / SketchTools: it uses the window's project, run_task, err
 """
 from __future__ import annotations
 
+import math
 from pathlib import Path
 
 import numpy as np
@@ -609,6 +610,9 @@ class MapTools:
             from ..osm import map_area
 
             x0, y0, x1, y1 = map_area(design_xy(), dlg.map_size.value() * 1000.0)
+            if not all(math.isfinite(v) for v in (x0, y0, x1, y1)):  # a broken model (points not numbers): no square
+                dlg.map.set_area(None)
+                return
             ring = np.array([[x0, y0], [x1, y0], [x1, y1], [x0, y1]], float)
             if dlg.by_epsg.isChecked():  # the scan at its real place: the square goes through its system too
                 ll = None
@@ -623,6 +627,7 @@ class MapTools:
             box = dlg.map.area_box() if fit else None
             if box:
                 dlg.map.show_box(*box, fill=0.8)
+                dlg.map._want_fit = False  # the user looks at the square now: resizing the window keeps it
 
         dlg.sizing = False  # True while a corner of the square is dragged: the view stays still then
 

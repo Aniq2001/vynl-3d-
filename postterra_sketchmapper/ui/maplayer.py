@@ -15,6 +15,7 @@ A mixin like MapTools: it uses the window's project, plotter, statusBar, cmd_bar
 """
 from __future__ import annotations
 
+import threading
 import traceback
 import urllib.request
 from pathlib import Path
@@ -219,6 +220,9 @@ class MapLayer:
             return
         if self._map_job is not None:  # a map is on its way: look again when it is here
             self._map_again = True
+            stop = getattr(self, "_map_stop", None)
+            if stop is not None and getattr(self, "_map_job_key", None) != self._map_key_now():
+                stop.set()  # its size or place changed: it isn't wanted any more, so it stops at the next tile
             return
         design, key = self._design_xy(), self._map_key_now()
         if key == self._map_key and not osm.needs_refetch(self._map_area, design):
@@ -236,10 +240,15 @@ class MapLayer:
         z = prj.ground_z() + MAP_LIFT
         cache = osm.TileCache(store.app_data_dir() / "satellite_tiles")
         opener = self._map_opener
+        stop = self._map_stop = threading.Event()
+        self._map_job_key = key
 
         def work():
-            m = osm.map_image(frame, area, cache, opener)
-            whole = (m.image.width // osm.TILE) * (m.image.height // osm.TILE)
+            try:
+                m = osm.map_image(frame, area, cache, opener, cancelled=stop.is_set)
+            except osm.MapCancelled:
+                return None  # a newer map is wanted: done() looks again
+            whole = m.needed or (m.image.width // osm.TILE) * (m.image.height // osm.TILE)
             if m.missing >= whole:
                 return m, None, None
             return m, osm.drape_mesh(frame, area, m, z), np.asarray(m.image)
@@ -251,7 +260,8 @@ class MapLayer:
         def done(result):
             self._map_job = None
             loaded()
-            self._map_made(result, area, key)
+            if result is not None:  # None: stopped on its way, a newer one is wanted
+                self._map_made(result, area, key)
             if self._map_again:
                 self._map_again = False
                 self._map_check()

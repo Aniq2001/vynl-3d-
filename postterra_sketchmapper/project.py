@@ -310,6 +310,9 @@ def _reflection(p1, p2) -> np.ndarray:
     return a
 
 
+WALL_ZONE = 0.6  # m: a typed wall length moves what is this near the far wall with it (Project.set_wall_length)
+
+
 def _transform_building(b: Building, a: np.ndarray) -> Building:
     """*b* under a transform that keeps walls vertical (move, turn about Z, uniform scale, vertical mirror)."""
     poly = affinity.affine_transform(b.polygon, [a[0, 0], a[0, 1], a[1, 0], a[1, 1], a[0, 3], a[1, 3]])
@@ -942,9 +945,11 @@ class Project(GroupOps):
 
     def set_wall_length(self, bid: int, side: int, length: float, checkpoint: bool = True) -> Building:
         """Make side *side* of the building's outline (ring corner *side* to the next) *length* long by moving the
-        wall at its far end: every corner, face corner, door or window frame and picture at or past that end slides
-        along the side, so a box stays square. Raises (and changes nothing) for a length that is not more than 0 or
-        that would fold the outline over itself."""
+        wall at its far end: everything of this building within WALL_ZONE of that end (outline corners, face corners
+        such as the back of a window's recess, pictures) and the groups standing wholly there (a door with its frame)
+        slide along the side, so a box stays square, a traced wall a few cm off square moves whole and a recess keeps
+        its depth. Raises (and changes nothing) for a length that is not more than 0 or that would fold the building
+        over itself."""
         length = _num(length, "length")
         b = self.building(int(bid))
         if b is None:
@@ -959,9 +964,10 @@ class Project(GroupOps):
         if old < 1e-9:
             raise ValueError("That side has no length to change.")
         u = (q - p) / old
-        far = float(q @ u) - 1e-4  # a corner this far along the side, or further, is on the far wall's side
+        far = float(q @ u) - max(1e-4, min(WALL_ZONE, 0.2 * old))  # this far along the side or further: the far wall
         d2 = (length - old) * u
         d3 = np.array([d2[0], d2[1], 0.0])
+        folds = ValueError("That length would fold the building over itself.")
 
         def stretched(coords):
             c = np.asarray(coords, float)[:, :2].copy()
@@ -971,26 +977,37 @@ class Project(GroupOps):
         poly = shapely.Polygon(stretched(b.polygon.exterior.coords),
                                [stretched(r.coords) for r in b.polygon.interiors])
         if not poly.is_valid or poly.area < 1e-6:
-            raise ValueError("That length would fold the outline over itself.")
+            raise folds
         if b.solid is not None:
-            ids = np.nonzero(b.solid.vertices[:, :2] @ u >= far)[0]
-            nb = _with_solid(b, b.solid.move_vertices(ids, d3))
+            along = b.solid.vertices[:, :2] @ u
+            moving = along >= far
+            if moving.all() or (~moving).any() and along[moving].min() + (length - old) <= along[~moving].max() + 1e-6:
+                raise folds  # the far wall's faces would pass through the rest (a recess poking out the back)
+            nb = _with_solid(b, b.solid.move_vertices(np.nonzero(moving)[0], d3))
         else:
             nb = replace(b, polygon=orient(poly, 1.0))
+        near = b.polygon.buffer(WALL_ZONE)
+        gb, gm = set(), set()
+        for g in self.groups:  # whole groups standing on the far wall (a door and its frame), nothing else
+            if g.parent is not None or g.locked:
+                continue
+            ib, im = self.group_items(g.id)
+            if b.id in ib or not (ib or im):
+                continue
+            pts = self._items_points(ib, im)[:, :2]
+            if len(pts) and (pts @ u >= far - WALL_ZONE).all() and near.contains(shapely.MultiPoint(pts)):
+                gb |= ib
+                gm |= im
         if checkpoint:
             self.checkpoint()
         self.buildings = [nb if x.id == b.id else x for x in self.buildings]
-        near = b.polygon.buffer(0.6)  # what sits on this building's far wall, not elsewhere past it
-        for g in self.groups:
-            o = g.matrix[:3, 3]
-            if g.parent is None and not g.locked and o[:2] @ u >= far - 0.6 and near.contains(shapely.Point(o[:2])):
-                g.matrix = g.matrix.copy()
-                g.matrix[:3, 3] = o + d3
+        if gb or gm:
+            self._apply_transform(self.item_pose(gb, gm), _translation(*d3))  # members, axes and their pictures
         for st in self.stickers:
-            if st.building_id == b.id and np.asarray(st.center)[:2] @ u >= far - 0.05:
+            if st.building_id == b.id and np.asarray(st.center)[:2] @ u >= far:
                 st.center = np.asarray(st.center, float) + d3
         self._rebuild()
-        return nb
+        return self.building(b.id)
 
     # ------------------------------------------------------------------ SketchUp-style face editing
     def _face_edit(self, bid: int, fn, checkpoint: bool = True, base=None) -> Building:

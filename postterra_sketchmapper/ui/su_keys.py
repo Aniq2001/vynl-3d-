@@ -427,7 +427,7 @@ class SuKeys:
         if b is None:
             return None
         s = _solid_of(b)
-        ren = self._view_at(x, y).renderer
+        ren = self._renderer_at(x, y)
 
         def disp(p):
             ren.SetWorldPoint(*p, 1.0)

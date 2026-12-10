@@ -165,8 +165,9 @@ def test_the_place_menu_offers_four_edges(rail):
     bar, got = RailBar("Tools", r), []
     bar.placeWanted.connect(got.append)
     menu = bar.place_menu()
-    assert [a.text() for a in menu.actions()] == ["Left", "Top", "Right", "Bottom"]
-    menu.actions()[1].trigger()
+    edges = [a for a in menu.actions() if not a.isSeparator() and a.menu() is None]
+    assert [a.text() for a in edges] == ["Left", "Top", "Right", "Bottom"]  # then the Animation choices
+    edges[1].trigger()
     assert got == ["top"]
 
 

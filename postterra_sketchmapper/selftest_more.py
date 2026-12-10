@@ -4466,6 +4466,43 @@ def check_roof_draw_a_hip_by_hand(win, files):
     win.new_scene()
 
 
+def check_the_tool_bars_can_bounce_and_light_up(win, files):
+    from .ui import motion
+    from .ui.toolrail import RailButton
+
+    _open(win, files)
+    was, effect = motion.enabled(), motion.rail_effect()
+    motion.set_enabled(True, remember=False)
+    try:
+        motion.set_rail_effect("both")
+        rect = next(b for b in win.rail.buttons() if b.defaultAction() is win.tool_actions["rect"])
+        win.tool_actions["rect"].trigger()  # as a click or the R key does
+        assert isinstance(rect, RailButton) and motion.is_running(rect, b"hop"),             "Bounce: the Rectangle tool did not hop when picked"
+        _settle(RailButton.HOP_MS + 200)
+        assert rect.lift() == 0.0, "the Rectangle tool did not land after its hop"
+        for rail in (win.rail, getattr(win, "tray_rail", None)):
+            if rail is None or not rail.isVisible() or not rail.buttons():
+                continue
+            b = rail.buttons()[0]
+            at = QtCore.QPoint(b.width() // 2, b.height() // 2)
+            move = QtGui.QMouseEvent(QtCore.QEvent.MouseMove, QtCore.QPointF(at), QtCore.QPointF(b.mapToGlobal(at)),
+                                     Qt.NoButton, Qt.NoButton, Qt.NoModifier)
+            QtWidgets.QApplication.sendEvent(b, move)
+            assert rail.spotlight.isVisible(), f"Spotlight: no light under the mouse on {rail.objectName()}"
+            QtWidgets.QApplication.sendEvent(rail, QtCore.QEvent(QtCore.QEvent.Leave))
+            _settle(450)
+            assert not rail.spotlight.isVisible(), f"Spotlight: the light stayed on {rail.objectName()} after leaving"
+        motion.set_rail_effect("glide")
+        win.tool_actions["select"].trigger()
+        sel = next(b for b in win.rail.buttons() if b.defaultAction() is win.tool_actions["select"])
+        assert not motion.is_running(sel, b"hop"), "Glide: the Select tool hopped"
+    finally:
+        motion.set_rail_effect(effect)
+        motion.set_enabled(was, remember=False)
+        win.set_mode("select")
+        _settle()
+
+
 CHECKS = (
     check_sticker_edits_redraw_the_plan_chip_and_wall_bar,
     check_opening_a_file_forgets_the_chosen_wall,
@@ -4525,6 +4562,7 @@ CHECKS = (
     check_roof_tool_puts_a_roof_on_and_edits_it,
     check_roof_tool_handles_drag,
     check_roof_draw_a_hip_by_hand,
+    check_the_tool_bars_can_bounce_and_light_up,
 )
 
 

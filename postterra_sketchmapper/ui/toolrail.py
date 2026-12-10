@@ -2,7 +2,11 @@
 unless View › Tool names on the rail puts the word under each icon. When the window is too short for one column of
 buttons (a 1366 x 768 laptop, or a screen scaled to 125 % or more), the buttons go two by two, like SketchUp's large
 tool set, so the window still fits the screen. On the top or bottom edge the rail lies down: one row, or two when the
-window is too narrow. RailBar is the movable tool bar that carries it."""
+window is too narrow. RailBar is the movable tool bar that carries it.
+
+Right-click a bar › Animation picks how the bars move (motion.RAIL_EFFECTS): the glass pill glides to the chosen tool;
+with Bounce the tool you pick hops like an app in a dock (RailButton) and the pill lands with a bounce; with Spotlight
+a soft light follows the mouse along the bar (RailSpotlight)."""
 from __future__ import annotations
 
 from PySide6 import QtCore, QtGui, QtWidgets
@@ -15,6 +19,131 @@ from . import theme as th
 # icon size of each layout choice: (icons only, with names under them)
 ICON_SIZES = {"small": (14, 18), "normal": (16, 22), "large": (24, 28)}  # compact since 12-09 (normal was 20)
 QWIDGETSIZE_MAX = 16777215  # Qt's "no limit" for a widget's size
+LINEAR = QtCore.QEasingCurve(QtCore.QEasingCurve.Linear)
+
+
+# a dock bounce: like a ball dropped on the bar, each hop a parabola 60 % as long and about a third as high as the one
+# before (a ball that keeps 60 % of its speed at each landing); the lengths add up to the whole hop
+HOPS = ((0.51, 5.0), (0.306, 1.8), (0.184, 0.65))  # (share of the hop's time, height in px)
+
+
+def hop_lift(t: float) -> float:
+    """How many pixels a hopping tool is lifted when its hop is *t* of the way through (0 at the start, 1 at the end):
+    0 at both ends, a peak of 5 px (a normal icon has 5 px of room above it in its button), then two smaller
+    bounces."""
+    start = 0.0
+    for length, height in HOPS:
+        if t < start + length:
+            u = (t - start) / length
+            return 4.0 * height * u * (1.0 - u)
+        start += length
+    return 0.0
+
+
+class RailButton(QtWidgets.QToolButton):
+    """A tool bar button that can hop (Bounce): while its hop runs, its whole face is drawn lift() pixels higher. The
+    button itself stays put, so the layout, the glass pill and the other buttons don't move."""
+
+    HOP_MS = 680  # about 350 ms up and down, then two quick small bounces
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._hop = 1.0  # how far through its hop (1: resting)
+
+    def _get_hop(self) -> float:
+        return self._hop
+
+    def _set_hop(self, t: float) -> None:
+        self._hop = float(t)
+        self.update()
+
+    hop = QtCore.Property(float, _get_hop, _set_hop)
+
+    def lift(self) -> float:
+        return hop_lift(self._hop) if 0.0 < self._hop < 1.0 else 0.0
+
+    def start_hop(self) -> None:
+        motion.animate(self, b"hop", 1.0, ms=self.HOP_MS, curve=LINEAR, start=0.0)
+
+    def _picked(self) -> None:
+        if motion.bounces():
+            self.start_hop()
+
+    def paintEvent(self, e) -> None:
+        lift = self.lift()
+        if not lift:
+            super().paintEvent(e)
+            return
+        p = QtWidgets.QStylePainter(self)
+        p.translate(0, -lift)
+        opt = QtWidgets.QStyleOptionToolButton()
+        self.initStyleOption(opt)
+        p.drawComplexControl(QtWidgets.QStyle.CC_ToolButton, opt)
+
+
+class RailSpotlight(QtWidgets.QWidget):
+    """Spotlight: a soft round light that follows the mouse along a bar. It lies over the glass pill and under the
+    buttons, fades in where the mouse comes in and fades out when it leaves."""
+
+    RADIUS = 30
+
+    def __init__(self, rail: QtWidgets.QWidget):
+        super().__init__(rail)
+        self.setObjectName("RailSpotlight")
+        self.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        self._at = QtCore.QPointF()
+        self._strength = 0.0
+        self._colour = QtGui.QColor(255, 255, 255)
+        self.hide()
+
+    def _get_strength(self) -> float:
+        return self._strength
+
+    def _set_strength(self, v: float) -> None:
+        self._strength = float(v)
+        self.update()
+
+    strength = QtCore.Property(float, _get_strength, _set_strength)
+
+    def center(self) -> QtCore.QPointF:
+        return QtCore.QPointF(self._at)
+
+    def set_colour(self, colour: QtGui.QColor) -> None:
+        self._colour = QtGui.QColor(colour)
+        self.update()
+
+    def follow(self, at: QtCore.QPoint) -> None:
+        """Light the bar at *at* (the bar's own coordinates)."""
+        self._at = QtCore.QPointF(at)
+        self.setGeometry(self.parentWidget().rect())
+        if not self.isVisible() or motion.running(self, b"strength") is not None:
+            self.show()
+            motion.animate(self, b"strength", 1.0, ms=160, curve=motion.SMOOTH)
+        self.update()
+
+    def fade(self) -> None:
+        if self.isVisible():
+            motion.animate(self, b"strength", 0.0, ms=260, curve=motion.SMOOTH, done=self._faded)
+
+    def _faded(self) -> None:
+        if self._strength <= 0.0:
+            self.hide()
+
+    def paintEvent(self, e) -> None:
+        if self._strength <= 0.0:
+            return
+        glow = QtGui.QRadialGradient(self._at, self.RADIUS)
+        core, rim = QtGui.QColor(self._colour), QtGui.QColor(self._colour)
+        core.setAlphaF(core.alphaF() * self._strength)
+        rim.setAlpha(0)
+        glow.setColorAt(0.0, core)
+        glow.setColorAt(1.0, rim)
+        p = QtGui.QPainter(self)
+        p.setRenderHint(QtGui.QPainter.Antialiasing)
+        p.setPen(Qt.NoPen)
+        p.setBrush(glow)
+        p.drawEllipse(self._at, self.RADIUS, self.RADIUS)
+        p.end()
 
 
 class ToolRail(QtWidgets.QWidget):
@@ -46,7 +175,15 @@ class ToolRail(QtWidgets.QWidget):
         self._sizes = {}  # lanes -> the size the buttons need laid out in that many lanes
         self._measure()
         # a tinted glass pill slides to the chosen tool; the Sun below is on or off by itself and keeps its own look
-        self.pill = motion.SlidingPill(self, tools, accent=True)
+        self.pill = motion.SlidingPill(self, tools, accent=True, lively=True)
+        # Spotlight: a light that follows the mouse, over the pill and under the buttons
+        self.spotlight = RailSpotlight(self)
+        if self._buttons:
+            self.spotlight.stackUnder(self._buttons[0])
+        self.setAttribute(Qt.WA_Hover, True)
+        self.installEventFilter(self)
+        for b in self._buttons:
+            b.installEventFilter(self)
 
     def lanes(self) -> int:
         return self._lanes
@@ -175,9 +312,34 @@ class ToolRail(QtWidgets.QWidget):
         except RuntimeError:  # closed meanwhile
             pass
 
+    def eventFilter(self, obj, e) -> bool:
+        """Spotlight: the light follows the mouse over the bar and its buttons and fades when the mouse leaves."""
+        kind = e.type()
+        if kind in (QtCore.QEvent.MouseMove, QtCore.QEvent.HoverMove, QtCore.QEvent.HoverEnter):
+            if motion.spotlights():
+                at = e.position().toPoint()
+                self.spotlight.follow(at if obj is self else obj.mapTo(self, at))
+            elif self.spotlight.isVisible():
+                self.spotlight.fade()
+        elif obj is self and kind in (QtCore.QEvent.Leave, QtCore.QEvent.HoverLeave):
+            self.spotlight.fade()
+        return False
+
+    def contextMenuEvent(self, e) -> None:
+        """A right-click offers the Animation choices (on the tool bar they come with its places, from RailBar)."""
+        if isinstance(self.parentWidget(), RailBar):
+            e.ignore()
+            return
+        menu = th.round_menu(motion.effect_menu(self))
+        menu.exec(e.globalPos())
+        menu.deleteLater()
+        e.accept()
+
     def _button(self, act: QtGui.QAction) -> QtWidgets.QToolButton:
-        b = QtWidgets.QToolButton(self)
+        b = RailButton(self)
         b.setDefaultAction(act)
+        b.setAttribute(Qt.WA_Hover, True)
+        act.triggered.connect(b._picked)  # a click or the tool's key: the button hops when the bars bounce
         b.setCursor(Qt.PointingHandCursor)
         self._style_button(b)
         self._buttons.append(b)
@@ -242,6 +404,14 @@ class ToolRail(QtWidgets.QWidget):
             ico.addPixmap(off, QtGui.QIcon.Normal, QtGui.QIcon.Off)
             ico.addPixmap(on, QtGui.QIcon.Normal, QtGui.QIcon.On)
             act.setIcon(ico)
+        # the light: white on a dark theme (light icons); on a light one a pale glow of the accent, as white would
+        # not show and the accent's own dark text colour would look like a shadow
+        if QtGui.QColor(color).lightness() > 140:
+            light = QtGui.QColor(255, 255, 255, 54)
+        else:
+            tint = QtGui.QColor(active)
+            light = QtGui.QColor.fromHsl(tint.hslHue(), min(255, tint.hslSaturation() + 40), 175, 90)
+        self.spotlight.set_colour(light)
 
 
 
@@ -291,10 +461,12 @@ class RailBar(QtWidgets.QToolBar):
             act = menu.addAction(text)
             act.setToolTip(f"Put the {self.what} on the {key} edge of the window")
             act.triggered.connect(lambda _=False, k=key: self.placeWanted.emit(k))
+        menu.addSeparator()
+        menu.addMenu(motion.effect_menu(menu))  # how the bars move: Glide, Bounce, Spotlight or both
         return menu
 
     def contextMenuEvent(self, e) -> None:
-        menu = self.place_menu()
+        menu = th.round_menu(self.place_menu())
         menu.exec(e.globalPos())
         menu.deleteLater()
         e.accept()

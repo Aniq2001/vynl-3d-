@@ -65,3 +65,26 @@ def _restore(obj, name, old):
         obj.__dict__.pop(name, None)
     else:
         setattr(obj, name, old)
+
+
+def set_point_labels(actor, points, labels) -> bool:
+    """Give a label actor made by ``plotter.add_point_labels`` new places and texts, keeping the actor (making it
+    again on each mouse move took a few ms). False if the actor is not built that way: then make a new one."""
+    try:
+        data = actor.GetMapper().GetInputConnection(0, 0).GetProducer().GetInputDataObject(0, 0)
+    except AttributeError:
+        return False
+    if data is None:
+        return False
+    import pyvista as pv
+    from vtkmodules.vtkCommonCore import vtkStringArray
+
+    new = pv.PolyData(np.asarray(points, float).reshape(-1, 3))
+    texts = vtkStringArray()
+    texts.SetName("labels")
+    for text in labels:
+        texts.InsertNextValue(str(text))
+    new.GetPointData().AddArray(texts)
+    data.ShallowCopy(new)  # (marks it changed: the labels are placed again at the next frame)
+    return True
+

@@ -588,7 +588,7 @@ class CadTools:
                 gs, gc = self._guide_snap_geometry()
                 segs += gs
                 centers += gc
-            self._snap_cache = (segs, centers)
+            self._snap_cache = (cad._segment_array(segs), centers)  # as one array: not converted on each move
         return self._snap_cache
 
     def _cad_model_changed(self):

@@ -248,6 +248,26 @@ def test_adaptive_glass_goes_still_once_reading_is_slow(_glass):
     assert rw.reads == 3  # live reads again
 
 
+def test_live_glass_held_by_a_drawing_tool_reads_once_the_mouse_rests(_glass):
+    """A preview line moving with the mouse changes nothing the glass shows: reading the view back for it (a few ms a
+    frame) is put off until the moves stop, as when the view moves on slow graphics."""
+    host, card, rw, g = _glass("live")
+    g.max_fps = 1e9
+    rw.render()
+    assert rw.reads == 1
+    with g.held():
+        assert g.holding
+        for _ in range(3):
+            _moved()
+            rw.render()
+    assert not g.holding and rw.reads == 1 and g._catch_up.isActive()
+    g._read_again()  # the mouse rests: read once, from the last frame
+    assert rw.reads == 2 and rw.renders == 4
+    _moved()
+    rw.render()  # not held: live again
+    assert rw.reads == 3
+
+
 def test_glass_off_reads_nothing_and_drops_its_pictures(_glass):
     host, card, rw, g = _glass("live")
     rw.render()

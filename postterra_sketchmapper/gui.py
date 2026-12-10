@@ -28,6 +28,7 @@ from . import _vtk as vtk
 from . import demo_data
 from . import handoff  # files from a second start (dropped on the icon) come to this window
 from . import warehouse as wh
+from .cad import OutlineCorners  # the snap grid's corners, kept until an outline changes
 from .loaders import POINT_EXTS, SUPPORTED_EXTS, OutlineFile, PointCloud, load_file
 from .modeling import (edge_geometry, edge_runs, hard_corners, line_ray_param, nearest_edge, ray_plane_z, rectangle,
                        shadow_polygon, snap_point, sun_direction)
@@ -44,7 +45,8 @@ from .ui import welcome_tour
 from .ui import feedback_dialog  # Help › Send feedback…
 from .ui import toolfinder  # the top bar's "Find a tool…" box
 from .ui.library_panel import LibraryPanel
-from .ui.redraw import one_redraw, piece_digest
+from .ui.framemeter import FrameMeter  # View › Frame rate
+from .ui.redraw import one_redraw, piece_digest, set_point_labels
 from .gdb_import import is_gdb_path
 from .ui.shapes import SHAPE_MIME
 from .ui.rightpanel import RightPanel, visible_sections
@@ -537,6 +539,8 @@ class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, 
         self._build_present()
         self._quiet_auto_render()
         self.view_corners = ViewCorners(self.plotter.interactor, 14, lambda: self.theme_name, self)
+        self.frame_meter = FrameMeter(self.plotter, self.plotter.interactor)  # View › Frame rate (ui/framemeter.py)
+        self.frame_meter_act.setChecked(os.environ.get("POSTTERRA_FPS") == "1")
         self.setContentsMargins(0, 0, 8, 2)  # a strip of backdrop between the glass panels and the window's edge
         self.progress = QtWidgets.QProgressBar(maximumWidth=160)
         self.progress.setRange(0, 0)
@@ -2044,6 +2048,10 @@ class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, 
             self.view_count_actions[n] = act
         self.view_count_actions[1].setChecked(True)
         m.addAction("Theme studio… (colours, glass, corners, font, Christmas)", self.open_theme_studio)
+        self.frame_meter_act = QtGui.QAction("Frame rate (FPS meter)", self, checkable=True,
+                                             toolTip="Frames per second and the time each frame of the 3D view takes")
+        self.frame_meter_act.toggled.connect(lambda on: self.frame_meter.set_on(on))
+        m.addAction(self.frame_meter_act)
         bar_menu = m.addMenu("Tool bar")  # or drag the tool bar's grip; right-click it for the same four edges
         for _text, key in RailBar.PLACES:
             act = bar_menu.addAction(f"Tool bar on the {key}", lambda k=key: self.place_rail(k))
@@ -4383,18 +4391,22 @@ class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, 
             self._drag_update(x, y)
             self._abort("move")
             return
-        if self._draw_pts or self._tape_start is not None:
-            self._update_preview(x, y)
-        elif self._handles_key is not None:
-            self._handle_cursor(x, y)
-        self._cad_mouse_move(x, y)
-        self._sketch_mouse_move(x, y)
-        self._design_mouse_move(x, y)
-        self._preset_mouse_move(x, y)
-        self._warehouse_mouse_move(x, y)
-        self._ornament_mouse_move(x, y)
-        self._su_tools_move(x, y)
-        self._cut_move(x, y)
+        # the preview, axis guide, snap marker and ghosts below each drew a frame of their own (up to four a move):
+        # one at the end is enough. The glass panels read that frame once the mouse rests (a preview changes nothing
+        # they show, and each read waits for the graphics card).
+        with self.glass.held(), one_redraw(self):
+            if self._draw_pts or self._tape_start is not None:
+                self._update_preview(x, y)
+            elif self._handles_key is not None:
+                self._handle_cursor(x, y)
+            self._cad_mouse_move(x, y)
+            self._sketch_mouse_move(x, y)
+            self._design_mouse_move(x, y)
+            self._preset_mouse_move(x, y)
+            self._warehouse_mouse_move(x, y)
+            self._ornament_mouse_move(x, y)
+            self._su_tools_move(x, y)
+            self._cut_move(x, y)
 
     def _on_left_release(self, obj, _event):
         """Release seen by the interactor: ends drags (the camera never had the mouse then)."""
@@ -4539,9 +4551,9 @@ class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, 
         step = self._snap_step()
         if not step:
             return np.asarray(xy, float)[:2]
-        rings = [np.asarray(r.coords)[:, :2] for b in self.project.buildings
-                 for r in [b.polygon.exterior, *b.polygon.interiors]]
-        verts = np.vstack(rings) if rings else None
+        if getattr(self, "_outline_corners", None) is None:
+            self._outline_corners = OutlineCorners()  # read once until an outline changes
+        verts = self._outline_corners(self.project.buildings)
         return np.array(snap_point(xy, grid=step, vertices=verts, radius=max(0.3, step)))
 
     # ---- clicks
@@ -4733,12 +4745,21 @@ class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, 
         self.plotter.render()
 
     def _show_preview(self, lines, label_pts, labels):
-        # both pieces first, then one frame (each add would otherwise draw a whole frame of its own)
-        self.plotter.add_mesh(lines_mesh(lines), color="#00e5ff", line_width=3, pickable=False, name="preview",
-                              reset_camera=False, lighting=False, render=False)
-        self.plotter.add_point_labels(np.asarray(label_pts, float), labels, name="preview_label", font_size=13,
-                                      text_color="white", shape_color="#00718a", shape_opacity=0.85,
-                                      show_points=False, always_visible=True, reset_camera=False, render=False)
+        mesh = lines_mesh(lines)
+        ren, line, label = getattr(self, "_preview_kept", None) or (None, None, None)
+        # the line and label of the last move, if still shown, take the new points and text: taking them out and making
+        # them again on every move cost a few ms
+        if (ren is self.plotter.renderer and ren.HasViewProp(line) and ren.HasViewProp(label)
+                and set_point_labels(label, label_pts, labels)):
+            line.GetMapper().GetInput().ShallowCopy(mesh)
+        else:  # both pieces first, then one frame (each add would otherwise draw a whole frame of its own)
+            line = self.plotter.add_mesh(mesh, color="#00e5ff", line_width=3, pickable=False, name="preview",
+                                         reset_camera=False, lighting=False, render=False)
+            label = self.plotter.add_point_labels(np.asarray(label_pts, float), labels, name="preview_label",
+                                                  font_size=13, text_color="white", shape_color="#00718a",
+                                                  shape_opacity=0.85, show_points=False, always_visible=True,
+                                                  reset_camera=False, render=False)
+            self._preview_kept = (self.plotter.renderer, line, label)
         self.plotter.render()
 
     def _update_preview(self, x, y):

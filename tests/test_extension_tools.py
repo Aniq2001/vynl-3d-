@@ -566,6 +566,7 @@ def test_stretch_follows_the_selection_not_the_building_it_started_on(win):
     win._set_selection({b.id}, set())
     win._su_typed("50")
     assert abs(prj.building(a.id).area - 100.0) < 1e-6
+    assert abs(prj.building(b.id).area - 50.0) < 1e-6
 
 
 def test_dimension_and_path_points_snap_to_corners_and_edge_middles(win):

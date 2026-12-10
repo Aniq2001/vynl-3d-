@@ -128,12 +128,54 @@ def _near(p: np.ndarray, V: np.ndarray, F: np.ndarray, tol: float) -> bool:
     return bool(_point_triangle_distance(p, V[F[:, 0]], V[F[:, 1]], V[F[:, 2]]).min() <= tol)
 
 
+def building_box(b) -> tuple:
+    """(lo, hi) corners of a box round building *b*: its footprint and heights, its solid and its roof piece."""
+    x0, y0, x1, y1 = b.polygon.bounds
+    zs = [float(b.base_z), float(b.roof_z)] + ([float(b.top_z)] if b.top_z is not None else [])
+    lo, hi = np.array([x0, y0, min(zs)], float), np.array([x1, y1, max(zs)], float)
+    for s in (b.solid, getattr(getattr(b, "roof", None), "solid", None)):
+        if s is not None and len(s.vertices):
+            lo, hi = np.minimum(lo, s.vertices.min(axis=0)), np.maximum(hi, s.vertices.max(axis=0))
+    return lo, hi
+
+
+def snap_points_of_building(b) -> tuple:
+    """(corners (N, 3), edge middles (M, 3)) of building *b*'s walls and roof piece, for the Dimension tool."""
+    from .roofs import whole
+
+    s = whole(b)
+    V = np.asarray(s.vertices, float).reshape(-1, 3)
+    edges = {(min(i, j), max(i, j)) for face in s.faces for loop in face
+             for i, j in zip(loop, loop[1:] + loop[:1]) if i != j}
+    E = np.array(sorted(edges), np.int64).reshape(-1, 2)
+    if not len(E):
+        return np.zeros((0, 3)), np.zeros((0, 3))
+    return V[np.unique(E)], (V[E[:, 0]] + V[E[:, 1]]) / 2.0
+
+
+def snap_point(p, corners, middles, tol: float) -> tuple:
+    """The corner nearest to *p* within *tol*, else the nearest edge middle within it, else *p* itself:
+    (point, "corner" | "middle" | None)."""
+    p = _vec(p)
+    for P, kind in ((corners, "corner"), (middles, "middle")):
+        P = np.asarray(P, float).reshape(-1, 3)
+        if len(P):
+            d = np.linalg.norm(P - p, axis=1)
+            i = int(np.argmin(d))
+            if d[i] <= tol:
+                return P[i].copy(), kind
+    return p, None
+
+
 def owner_of(prj, a, b, tol: float = OWNER_TOLERANCE):
     """["b", id] or ["m", id] when both points are on that building's or model's surface, else None."""
     from .roofs import whole
 
     a, b = _vec(a), _vec(b)
     for bld in prj.buildings:
+        lo, hi = building_box(bld)  # far ones are skipped before their triangles are made
+        if np.any(np.minimum(a, b) < lo - tol) or np.any(np.maximum(a, b) > hi + tol):
+            continue
         V, F, _faces = whole(bld).triangles()  # its walls and its roof piece (roofs.py)
         if _near(a, V, F, tol) and _near(b, V, F, tol):
             return ["b", bld.id]

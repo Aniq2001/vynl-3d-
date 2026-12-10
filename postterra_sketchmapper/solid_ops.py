@@ -420,6 +420,24 @@ class _OneStep:
         return False
 
 
+def _unique_for(prj, bids=(), mids=()):
+    """The component copies holding these buildings / models are made unique first, so editing them never changes
+    the other copies (outermost first). No undo step of its own: call it right after the step's checkpoint."""
+    inner = "checkpoint" in vars(prj)
+    if not inner:
+        prj.checkpoint = lambda: None
+    try:
+        for kind, ids in (("building", bids), ("model", mids)):
+            for iid in ids:
+                for gid in reversed(prj.item_chain(kind, int(iid))):
+                    g = prj.group(gid)
+                    if g is not None and g.is_component and len(prj.instances(g.definition)) > 1:
+                        prj.make_unique(gid)
+    finally:
+        if not inner:
+            del prj.checkpoint
+
+
 def _make_unique(prj, items):
     for it in items:
         if it.kind == "g":
@@ -729,15 +747,19 @@ def check_item(prj, kind: str, iid: int) -> dict:
     if m is None:
         raise ValueError("There is no such model.")
     V, F = m.world_mesh()
-    r = check_mesh(V, F)
+    return _with_message(m.name, check_mesh(V, F))
+
+
+def _with_message(name, r) -> dict:
+    """check_mesh's result *r* with a sentence about the model called *name*."""
     if r["closed"]:
-        r["message"] = f"'{m.name}' is a closed solid"
+        r["message"] = f"'{name}' is a closed solid"
     else:
         bits = [f"{len(r['open_edges'])} open edges" if len(r["open_edges"]) else "",
                 f"{len(r['many_edges'])} edges shared by more than two faces" if len(r["many_edges"]) else "",
                 f"{r['flipped']} faces turned round" if r["flipped"] else "",
                 f"{r['tiny']} specks" if r["tiny"] else ""]
-        r["message"] = f"'{m.name}' isn't a closed solid: " + ", ".join(b for b in bits if b) + \
+        r["message"] = f"'{name}' isn't a closed solid: " + ", ".join(b for b in bits if b) + \
                        " · Fix solid can mend it"
     return r
 
@@ -745,6 +767,24 @@ def check_item(prj, kind: str, iid: int) -> dict:
 def fix_model(prj, mid: int) -> dict:
     """Mend model *mid* (one undo step): its parts keep their colours and textures; filled holes take the colour
     of the face beside them."""
+    parts, info = mend_model(prj, mid)
+    return put_mended(prj, mid, parts, info)
+
+
+def put_mended(prj, mid: int, parts, info) -> dict:
+    """mend_model's parts into model *mid* (one undo step; a component copy is made unique first)."""
+    m = prj.model(int(mid))
+    if m is None:
+        raise ValueError("The model changed while that was worked out: try again.")
+    with _OneStep(prj):
+        _unique_for(prj, (), [m.id])
+        _set_model_parts(prj, m, parts)
+    return info
+
+
+def mend_model(prj, mid: int) -> tuple:
+    """Fix solid worked out without changing anything (safe on a helper thread): (world parts, info), with
+    info["left"] the check of the mended model."""
     m = prj.model(int(mid))
     if m is None:
         raise ValueError("There is no such model.")
@@ -773,10 +813,10 @@ def fix_model(prj, mid: int) -> dict:
         Vp, Fp, uv = weld(Vp, Fp, uv)
         parts.append(MeshPart(vertices=Vp, faces=Fp, uv=uv, image=image if uv is not None else None,
                               color=m.parts[t].color, name=name))
-    with _OneStep(prj):
-        _set_model_parts(prj, m, parts)
-    info["left"] = check_item(prj, "m", m.id)
-    return info
+    offs = np.cumsum([0] + [len(p.vertices) for p in parts])[:-1]
+    left = check_mesh(np.vstack([p.vertices for p in parts]), np.vstack([p.faces + o for p, o in zip(parts, offs)]))
+    info["left"] = _with_message(m.name, left)
+    return parts, info
 
 
 # ---------------------------------------------------------------------------------------------- Round Corner
@@ -1021,6 +1061,7 @@ def round_building(prj, bid: int, r: float, style: str = "round", which: str = "
     except FaceError:
         raise ValueError("Round Corner couldn't make a closed shape there: use a smaller radius.") from None
     with _OneStep(prj):
+        _unique_for(prj, [b.id])  # a component copy: the other copies stay as they are
         i = next(k for k, x in enumerate(prj.buildings) if x.id == b.id)
         prj.buildings[i] = nb
     return nb

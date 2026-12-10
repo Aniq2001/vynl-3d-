@@ -645,9 +645,12 @@ class SketchUpExtras:
         return bool(self._hide(bids, mids, "{n} hidden (Shift+Eraser) · Edit > Unhide brings it back"))
 
     # ------------------------------------------------------------------ Flip Along
-    def flip_selection(self, axis) -> bool:
+    def flip_selection(self, axis, copy=None) -> bool:
         """Flip Along the red ("x"), green ("y") or blue ("z", upside down) direction: the selection is mirrored in
-        place about its middle."""
+        place about its middle. With *copy* (Ctrl held when it is chosen, as SketchUp's Flip with Ctrl) red and green
+        leave the original where it is and flip a copy."""
+        if copy is None:
+            copy = bool(QtWidgets.QApplication.keyboardModifiers() & Qt.ControlModifier)
         bids, mids = self._selection()
         if not bids and not mids:
             self.statusBar().showMessage("Select something to flip")
@@ -667,13 +670,14 @@ class SketchUpExtras:
         cx, cy = (lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0
         p1, p2 = ((cx, cy - 1.0), (cx, cy + 1.0)) if axis == "x" else ((cx - 1.0, cy), (cx + 1.0, cy))
         try:
-            nb, nm = self.project.mirror_items(bids, mids, p1, p2, keep_original=False)
+            nb, nm = self.project.mirror_items(bids, mids, p1, p2, keep_original=bool(copy))
         except ValueError as e:
             self.statusBar().showMessage(str(e))
             return False
         self._after_model_change(select=list(nb))
         self._set_selection(set(nb), set(nm))
-        self.statusBar().showMessage(f"Flipped along the {AXIS_WORDS[axis]} direction (Ctrl+Z to undo)")
+        self.statusBar().showMessage(f"Flipped {'a copy ' if copy else ''}along the {AXIS_WORDS[axis]} direction "
+                                     "(Ctrl+Z to undo)")
         return True
 
     def _selection_bounds(self, bids, mids):

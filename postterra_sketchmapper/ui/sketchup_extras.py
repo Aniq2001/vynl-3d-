@@ -431,7 +431,8 @@ class SketchUpExtras:
         self.plotter.render()
 
     def items_in_box(self, ren, rect, crossing: bool) -> tuple:
-        """(building ids, model ids) a selection box picks in renderer *ren* (display pixels x0, y0, x1, y1).
+        """(building ids, model ids) a selection box picks in renderer *ren* (display pixels x0, y0, x1, y1, or a
+        Lasso's loop as a shapely polygon in display pixels).
         Hidden things are left out; a closed group is one thing (a window needs all of it inside)."""
         prj = self.project
         hb, hm = self._hidden_now()

@@ -15,10 +15,23 @@ from __future__ import annotations
 from PySide6 import QtGui, QtWidgets
 
 EXT_CLICK_TOOLS: tuple = ()  # modes whose clicks come to _su_tools_click
-EXT_LABELS: dict = {}  # mode -> the tool's name in the menus
-EXT_HINTS: dict = {}  # mode -> the status bar hint while it is on
-EXT_INSTRUCTOR: dict = {}  # mode -> the Instructor panel's text
-EXT_KEYS: dict = {}  # mode -> its shortcut (only when the window doesn't use that key yet)
+EXT_LABELS: dict = {  # mode -> the tool's name in the menus
+    "lasso": "Lasso",
+}
+EXT_HINTS: dict = {  # mode -> the status bar hint while it is on
+    "lasso": "Draw a loop round things to select them: what is wholly inside · drawn anticlockwise: what it "
+             "touches · Ctrl adds, Shift adds or takes out · a click selects as Select does",
+}
+EXT_INSTRUCTOR: dict = {  # mode -> (what it does, steps, keys) for the Instructor panel
+    "lasso": ("Select things by drawing a loop round them.",
+              ["Press and draw a loop round what you want: what is wholly inside is selected.",
+               "Go round anticlockwise to take whatever the loop touches (the line turns dashed).",
+               "A click without drawing selects the thing under the mouse, as Select does."],
+              ["Ctrl: add", "Shift: add or take out", "Ctrl+Shift: take out"]),
+}
+EXT_KEYS: dict = {  # mode -> its shortcut (only when the window doesn't use that key yet)
+    "lasso": "Shift+Space",
+}
 
 
 class ExtensionTools:

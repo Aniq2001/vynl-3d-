@@ -34,6 +34,27 @@ def test_window_has_extension_tools_and_menu(win):
 
 
 # ---------------------------------------------------------------------------------------------- Lasso
+_KEEP = []
+
+
+def _renderer(position, focal=(0.0, 0.0, 0.0), size=(800, 600)):
+    """A renderer of its own to judge screen positions in (see tests/test_roof_edge_and_select_move.py)."""
+    import vtk
+
+    rw = vtk.vtkRenderWindow()
+    rw.SetOffScreenRendering(1)
+    rw.SetSize(*size)
+    ren = vtk.vtkRenderer()
+    rw.AddRenderer(ren)
+    cam = ren.GetActiveCamera()
+    cam.SetPosition(*position)
+    cam.SetFocalPoint(*focal)
+    cam.SetViewUp(0, 0, 1)
+    ren.ResetCameraClippingRange()
+    _KEEP.append(rw)
+    return ren
+
+
 def test_lasso_selects_what_is_inside(win):
     import numpy as np
     from shapely.geometry import MultiPoint, box
@@ -44,9 +65,8 @@ def test_lasso_selects_what_is_inside(win):
     a = win.project.add_building(box(0, 0, 4, 4), 3.0, base_z=0.0)
     win.project.add_building(box(20, 0, 24, 4), 3.0, base_z=0.0)
     win._after_model_change()
-    win.plotter.reset_camera()
-    win.plotter.render()
-    ren = win.plotter.renderer
+    ren = _renderer((12.0, -40.0, 40.0), focal=(12.0, 2.0, 0.0))  # an offscreen window has no 3D view of its own
+    win._renderer_at = lambda x, y: ren
     corners = np.array([[x, y, z] for x in (0, 4) for y in (0, 4) for z in (0, 3)], float)
     pts, _front = project_to_display(ren, corners)
     loop = orient(MultiPoint(pts).convex_hull.buffer(6, join_style="mitre"), -1.0)  # clockwise: a window
@@ -58,3 +78,33 @@ def test_lasso_selects_what_is_inside(win):
         win._box_drag_to(int(x), int(y))
     win._end_box(win._drag)
     assert set(win._selected_building_ids()) == {a.id}
+
+
+# ---------------------------------------------------------------------------------------------- Tag tool, Show only
+def test_tag_tool_click_puts_a_thing_on_the_current_tag(win):
+    from shapely.geometry import box
+
+    a = win.project.add_building(box(0, 0, 4, 4), 3.0, base_z=0.0)
+    win.project.add_layer("Trees")
+    win.project.set_current_layer("Trees")
+    assert win.tag_hit({"bid": a.id, "mid": None})
+    assert win.project.building(a.id).layer == "Trees"
+    win.project.set_current_layer("0")
+    assert win.tag_hit({"bid": a.id, "mid": None}, take=True)  # Alt+click: take its tag
+    assert win.project.current_layer == "Trees"
+
+
+def test_show_only_this_material_hides_the_rest_and_unhide_all_brings_it_back(win):
+    import numpy as np
+    from shapely.geometry import box
+
+    prj = win.project
+    a = prj.add_building(box(0, 0, 4, 4), 3.0, base_z=0.0)
+    b = prj.add_building(box(10, 0, 14, 4), 3.0, base_z=0.0)
+    c = prj.add_building(box(20, 0, 24, 4), 3.0, base_z=0.0)
+    prj.set_surface_texture("walls", np.full((4, 4, 3), 150, np.uint8), 1.0, name="Brick", building_ids=[a.id, b.id])
+    win._after_model_change()
+    assert win.show_only_material("building", a.id) == 1
+    assert win.hidden_ids == {c.id}
+    win.unhide_all()
+    assert not win.hidden_ids

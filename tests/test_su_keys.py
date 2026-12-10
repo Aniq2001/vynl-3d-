@@ -392,5 +392,87 @@ def test_alt_held_in_a_line_keeps_the_side_on_its_axis(win, monkeypatch):
     monkeypatch.setattr(win, "_mouse_xy", lambda: (520, 400))  # mostly green from (5, 0)
     assert win._hold_lock_on(Qt.Key_Alt) and win._axis_lock["axis"] == "y"
     assert win._hold_lock_off(Qt.Key_Alt) and win._axis_lock is None  # let go before clicking: free again
-    assert win._poly_click(520, 400)
-    assert np.allclose(win._draw_pts[-1], (5.2, 4.0), atol=1e-6)
+    assert win._poly_click(800, 400)  # not held: wherever the mouse is
+    assert np.allclose(win._draw_pts[-1], (8.0, 4.0), atol=1e-6)
+
+
+# ---------------------------------------------------------------------------------------------- Zoom / Orbit keys
+def _camera(position, focal=(0.0, 0.0, 0.0)):
+    import vtk
+
+    cam = vtk.vtkCamera()
+    cam.SetPosition(*position)
+    cam.SetFocalPoint(*focal)
+    cam.SetViewUp(0, 0, 1)
+    cam.OrthogonalizeViewUp()
+    return cam
+
+
+def test_free_orbit_keeps_the_distance_and_lets_the_horizon_tilt():
+    from postterra_sketchmapper.ui.navigation import orbit_camera
+
+    free, level = _camera((0, -10, 10)), _camera((0, -10, 10))
+    sk.free_orbit_camera(free, (0, 0, 0), 60.0, 0.0)
+    orbit_camera(level, (0, 0, 0), 60.0, 0.0)
+    assert np.linalg.norm(free.GetPosition()) == pytest.approx(np.linalg.norm((0, -10, 10)))
+    right = lambda cam: np.cross(np.subtract(cam.GetFocalPoint(), cam.GetPosition()), cam.GetViewUp())  # noqa: E731
+    assert abs(right(level)[2]) < 1e-6  # gravity: the horizon stays level
+    assert abs(right(free)[2]) > 0.5  # no gravity: it tilts
+    sk.free_orbit_camera(free, (0, 0, 0), -60.0, 0.0)  # and back again
+    assert np.allclose(free.GetPosition(), (0, -10, 10), atol=1e-9)
+
+
+class _Iren:
+    """What navigation reads from VTK's interactor during a drag."""
+
+    def __init__(self, x, y, shift=False, alt=False):
+        self.pos, self.shift, self.alt = (x, y), shift, alt
+
+    def GetEventPosition(self):
+        return self.pos
+
+    def GetShiftKey(self):
+        return int(self.shift)
+
+    def GetAltKey(self):
+        return int(self.alt)
+
+    def GetControlKey(self):
+        return 0
+
+    def GetRepeatCount(self):
+        return 0
+
+
+def _nav_drag(win, path, **keys):
+    (x0, y0), *rest = path
+    win._nav_left_early(_Iren(x0, y0, **keys), "LeftButtonPressEvent")
+    for x, y in rest:
+        win._nav_move(_Iren(x, y, **keys), "MouseMoveEvent")
+    win._nav_release_left(_Iren(*path[-1], **keys), "LeftButtonReleaseEvent")
+
+
+def test_shift_drag_in_zoom_changes_the_field_of_view(win):
+    win.project.add_building(box(0, 0, 4, 4), 3.0, base_z=0.0)
+    win._after_model_change()
+    cam = win._main_camera()
+    cam.SetViewAngle(35.0)
+    pos = cam.GetPosition()
+    win.set_mode("zoom")
+    _nav_drag(win, [(300, 200), (300, 300)], shift=True)  # 100 pixels up: 10 degrees narrower
+    assert cam.GetViewAngle() == pytest.approx(25.0)
+    assert np.allclose(cam.GetPosition(), pos)  # the camera itself stays
+    _nav_drag(win, [(300, 300), (300, 200)])  # without Shift: a zoom as before
+    assert cam.GetViewAngle() == pytest.approx(25.0) and not np.allclose(cam.GetPosition(), pos)
+
+
+def test_alt_drag_in_orbit_has_no_gravity(win):
+    win.project.add_building(box(0, 0, 4, 4), 3.0, base_z=0.0)
+    win._after_model_change()
+    cam = win._main_camera()
+    win.set_mode("orbit")
+    _nav_drag(win, [(300, 200), (420, 200)])
+    right = lambda: np.cross(np.subtract(cam.GetFocalPoint(), cam.GetPosition()), cam.GetViewUp())  # noqa: E731
+    assert abs(right()[2]) < 1e-6
+    _nav_drag(win, [(300, 200), (420, 200)], alt=True)
+    assert abs(right()[2]) > 1e-3

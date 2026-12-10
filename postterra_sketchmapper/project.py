@@ -1279,11 +1279,14 @@ class Project(GroupOps):
         n = np.asarray(normal, float)
         solids = {"walls": _solid_of(b0), "roof": b0.roof.solid}
         changed = set()
+        on_walls = any(piece == "walls" for piece, _pts in parts)
         for piece, pts in parts:
             s = solids[piece]
             u, v = self._plane_axes(n)
             q = shapely.Polygon(np.column_stack([(pts - pts[0]) @ u, (pts - pts[0]) @ v])).representative_point()
             f = s.face_at(pts[0] + q.x * u + q.y * v, n, tol=0.05)
+            if f is None and piece == "roof" and on_walls:
+                continue  # above a long wall's eaves, under the overhang: cut up to the eaves, as before roof pieces
             if f is None:
                 raise FaceError("That doesn't fit on the wall.")
             solids[piece] = fn(s, f, pts, -math.inf if piece == "roof" else None)

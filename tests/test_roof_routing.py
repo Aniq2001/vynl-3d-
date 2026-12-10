@@ -148,3 +148,14 @@ def test_a_window_cut_in_the_gable_triangle_has_sides_in_the_walls_colour():  # 
     inside = [f for f, face in enumerate(s.faces)
               if 1e-6 < s.vertices[face[0], 0].max() <= 0.3 + 1e-6]  # the window's sides and back
     assert inside and all(kinds[f] == WALL for f in inside), [int(kinds[f]) for f in inside]
+
+
+def test_a_window_poking_above_the_eaves_of_a_long_wall_is_cut_up_to_them():  # final review: as before roof pieces
+    prj = Project()
+    b = prj.add_building(box(0, 0, 10, 6), 6.0, base_z=0.0)
+    roof = prj.set_roof(b.id, RoofSpec("gable", overhang=0.4)).roof
+    c = wc.circle_outline((5.0, 5.8), 0.5)
+    pts = np.column_stack([c[:, 0], np.zeros(len(c)), c[:, 1]])
+    steps = len(prj._undo)
+    nb = prj.cut_shape(b.id, (5.0, 0.0, 5.8), (0.0, -1.0, 0.0), pts, -0.3)
+    assert len(nb.solid.zones) == 1 and nb.roof.solid is roof.solid and len(prj._undo) == steps + 1

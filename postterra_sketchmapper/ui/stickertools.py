@@ -63,7 +63,8 @@ def parse_sticker_size(text: str, width: float, height: float, grip=None, keep_a
     t = (text or "").strip()
     m = _FACTOR.match(t)
     if m:
-        f = 1.0 / float(m.group(3)) if m.group(3) else float(m.group(1) or m.group(2))
+        n = float(m.group(3) or m.group(1) or m.group(2))
+        f = (1.0 / n if n > 0 else 0.0) if m.group(3) else n
         if not f > 0:
             raise cad.CadInputError("Type a size above 0, like 2, 2,1 or 2x")
         return width * f, height * f
@@ -234,7 +235,7 @@ class StickerTools:
         for i, p in enumerate(pts):
             if i in sides:
                 a, b = sides[i]
-                if float(np.linalg.norm(pts[a] - pts[b])) < 4 * tol:
+                if float(np.linalg.norm(pts[a] - pts[b])) < 2.5 * tol:
                     continue
             dist = math.hypot(p[0] - x, p[1] - y)
             if dist <= tol and (best is None or dist < best[0]):

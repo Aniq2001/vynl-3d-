@@ -1,7 +1,8 @@
 ; PostTerra SketchMapper setup (Inno Setup 6 or 7). tools/build_package.py builds it:
 ;   ISCC /DSourceDir=<dist\PostTerra SketchMapper> /DAppVersion=0.1.0 /O<dist> setup.iss
-; It installs for the current user without admin rights (or for everyone, if the user picks that), into
-; Program Files. Installing a newer version over an older one replaces the program files, never the user's projects.
+; It installs for the current user only, without admin rights, into their own Programs folder
+; (%LOCALAPPDATA%\Programs), so the app can update itself there. Installing a newer version over an older one
+; replaces the program files and any staged or kept update, never the user's projects.
 
 #ifndef SourceDir
   #error Pass /DSourceDir= the built folder
@@ -22,7 +23,6 @@ DefaultDirName={autopf}\{#AppName}
 DefaultGroupName={#AppName}
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
-PrivilegesRequiredOverridesAllowed=dialog
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0
@@ -41,9 +41,14 @@ Name: "desktopicon"; Description: "Put a shortcut on the desktop"; GroupDescript
 Name: "ptsmfiles"; Description: "Open .ptsm projects with {#AppName} (double-click)"; GroupDescription: "Files:"
 
 [InstallDelete]
-; a newer version brings its own runtime and app: nothing of the old one may linger
+; a newer version brings its own runtime and app: nothing of the old one may linger (nor a live update of it)
 Type: filesandordirs; Name: "{app}\runtime"
 Type: filesandordirs; Name: "{app}\app"
+Type: filesandordirs; Name: "{app}\app.next"
+Type: filesandordirs; Name: "{app}\app.next.tmp"
+Type: filesandordirs; Name: "{app}\app.prev"
+Type: filesandordirs; Name: "{app}\app.bad"
+Type: filesandordirs; Name: "{app}\updates"
 
 [Files]
 Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubdirs ignoreversion
@@ -70,3 +75,8 @@ Filename: "{app}\{#AppExe}"; Description: "Start {#AppName} now"; Flags: nowait 
 [UninstallDelete]
 Type: filesandordirs; Name: "{app}\runtime"
 Type: filesandordirs; Name: "{app}\app"
+Type: filesandordirs; Name: "{app}\app.next"
+Type: filesandordirs; Name: "{app}\app.next.tmp"
+Type: filesandordirs; Name: "{app}\app.prev"
+Type: filesandordirs; Name: "{app}\app.bad"
+Type: filesandordirs; Name: "{app}\updates"

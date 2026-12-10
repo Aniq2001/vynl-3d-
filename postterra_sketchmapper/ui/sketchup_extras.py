@@ -873,8 +873,9 @@ class SketchUpExtras:
             bids, mids = self._selection()
             self.plotter.render()
         menu = QtWidgets.QMenu(self)
-        if roof is not None:  # the roof alone: take it off; its walls stay (ui/roofsel.py)
+        if roof is not None:  # the roof alone: take it off (its walls stay), or change it (ui/roofsel.py, rooftools.py)
             menu.addAction("Delete roof", self.delete_selected_roof)
+            menu.addAction("Roof tool…", lambda bid=roof.id: self.edit_roof_with_tool(bid))
             menu.addSeparator()
         if bids or mids:
             menu.addAction("Erase", lambda: self.delete_items(*self._selection()))

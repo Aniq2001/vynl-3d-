@@ -104,8 +104,11 @@ def flip_z(prj, bids, mids) -> int:
     shaped = [b for b in blds if b.solid is not None]
     if not shaped and not mdls:
         return 0
+    from .solid_ops import _unique_for
+
     a = _z_reflection((min(lows) + max(highs)) / 2.0)
     prj.checkpoint()
+    _unique_for(prj, [b.id for b in shaped], [m.id for m in mdls])  # a component copy: the others stay
     if mdls:
         prj._transform_items([], [m.id for m in mdls], lambda _base: a, checkpoint=False, base=None)
     for b in shaped:
@@ -175,5 +178,9 @@ def stretch_to_area(prj, bid: int, area: float, axis: str | None = None):
     a = np.eye(4)
     a[0, 0], a[1, 1] = fx, fy
     a[0, 3], a[1, 3] = cx * (1.0 - fx), cy * (1.0 - fy)
-    prj._transform_items([b.id], [], lambda _base: a, checkpoint=True, base=None)
+    from .solid_ops import _unique_for
+
+    prj.checkpoint()
+    _unique_for(prj, [b.id])  # a component copy: the other copies stay as they are
+    prj._transform_items([b.id], [], lambda _base: a, checkpoint=False, base=None)
     return prj.building(b.id)

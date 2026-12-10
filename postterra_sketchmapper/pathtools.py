@@ -118,10 +118,11 @@ def pipe_mesh(path, radius: float, sides: int = 16, closed: bool = False) -> tup
     return V, F
 
 
-def points_along(path, count: int | None = None, spacing: float | None = None) -> tuple:
+def points_along(path, count: int | None = None, spacing: float | None = None, closed: bool = False) -> tuple:
     """(positions (K, 3), headings in degrees (K,)) along *path*: *count* points from the start to the end, or one
     every *spacing* metres from the start (the end only when it falls on a step). The heading is the direction of
-    travel seen from above, from +X anticlockwise (at a corner: the way out)."""
+    travel seen from above, from +X anticlockwise (at a corner: the way out). A *closed* path (its last point is
+    its first) never gets a point on its end, which is its start: *count* points go round it evenly."""
     p = _clean(path)
     if len(p) < 2:
         raise ValueError("Pick at least two different points for the path.")
@@ -133,13 +134,18 @@ def points_along(path, count: int | None = None, spacing: float | None = None) -
         count = int(count)
         if count < 1:
             raise ValueError("Type how many copies: 1 or more.")
-        s = np.array([0.0]) if count == 1 else np.linspace(0.0, total, count)
+        if closed:
+            s = np.arange(count) * (total / count)
+        else:
+            s = np.array([0.0]) if count == 1 else np.linspace(0.0, total, count)
     elif spacing is not None:
         spacing = float(spacing)
         if not math.isfinite(spacing) or spacing <= 0:
             raise ValueError("Type a spacing above 0, like 2.5m.")
         s = np.arange(0.0, total + total * 1e-9 + 1e-12, spacing)
         s = s[s <= total + 1e-9]
+        if closed:
+            s = s[s < total - 1e-9]
     else:
         raise ValueError("Give a count or a spacing.")
     j = np.clip(np.searchsorted(cum, s, side="right") - 1, 0, len(seg) - 1)

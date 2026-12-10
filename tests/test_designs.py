@@ -39,7 +39,7 @@ def _weld(V, F):
 
 def test_the_library_has_every_kind():
     assert ds.CATEGORIES == ("Buildings", "Stairs", "Escalators", "Lifts", "Pillars", "Doors", "Windows", "Balconies",
-                             "Roofs", "Walls", "Outdoor", "Church")
+                             "Roofs", "Walls", "Outdoor", "Church", "Sarawak")
     for kind in ds.CATEGORIES:
         assert len(ds.in_category(kind)) >= 2, kind
     assert len(ds.DESIGNS) >= 80 and len(ds.in_category("Buildings")) >= 10

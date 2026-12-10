@@ -448,3 +448,5 @@ ds.BY_KEY.update({d.key: d for d in DESIGNS})
 ds.BUILDERS.update(BUILDERS)
 ds.ROUND.update({"window_rose_foiled", "window_trefoil"})
 ds.ALSO[KIND] = tuple(d.key for d in dg.DESIGNS)  # the Church kind shows the Gothic pieces too, after its own
+
+from . import design_sarawak  # noqa: E402,F401  the Sarawak kind and the extra Church pieces (design_sarawak.py)

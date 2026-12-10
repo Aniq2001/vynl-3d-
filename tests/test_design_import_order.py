@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
-MODULES = ("designs", "design_gothic", "design_church", "ui.designtools")
+MODULES = ("designs", "design_gothic", "design_church", "design_sarawak", "ui.designtools")
 SHOW = ("import postterra_sketchmapper.{m}; from postterra_sketchmapper import designs as ds; "
         "print(len(ds.DESIGNS), ds.DESIGNS[-1].key, sorted(ds.ALSO))")
 

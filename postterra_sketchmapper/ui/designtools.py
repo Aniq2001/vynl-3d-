@@ -142,7 +142,7 @@ class DesignTools:
             text = f"Click a wall to hang the {name} on it ({_size_text(d, v, self._design_scale())})"
         elif d.place == "wall":
             text = (f"Click a wall to push in the {name} ({v['width']:g} × {v['height']:g} m, {v['depth']:g} m deep)"
-                    + (": it stands on the floor" if d.category == "Doors" else ": centred where you click"))
+                    + (": it stands on the floor" if ds.stands_on_floor(d) else ": centred where you click"))
         elif d.place == "roof":
             extra = f" ({v['pitch']:g}°)" if "pitch" in v else (f" ({v['height']:g} m)" if "height" in v
                                                                  else f" ({v['parapet']:g} m)")

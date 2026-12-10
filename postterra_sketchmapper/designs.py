@@ -35,7 +35,7 @@ from shapely.geometry import Polygon, box
 from shapely.geometry.polygon import orient
 
 CATEGORIES = ("Buildings", "Stairs", "Escalators", "Lifts", "Pillars", "Doors", "Windows", "Balconies", "Roofs",
-              "Walls", "Outdoor", "Church")
+              "Walls", "Outdoor", "Church", "Sarawak")
 ALSO: dict = {}  # kind -> keys of designs of other kinds it shows too, after its own (Church: the Gothic pieces)
 PLACES = ("ground", "wall", "facade", "roof", "material", "site")
 SOURCE = "design:"  # ModelObject.source of a placed design: "design:<key>"
@@ -53,6 +53,8 @@ PLASTER, SOIL, LIGHT = (236, 226, 200), (92, 70, 50), (250, 236, 170)
 LEAF, LEAF_LIGHT, LEAF_DARK = (86, 130, 62), (112, 156, 74), (62, 100, 50)
 ARCHED = ("window_arched", "door_arched")  # openings with a round top
 ROUND = {"window_round", "window_rose"}  # round (or oval) openings; design_church.py adds its round windows
+OUTLINES: dict = {}  # key -> fn(width, height) -> (N, 2): a wall piece's own opening outline (design_sarawak.py)
+DOORLIKE: set = set()  # wall pieces of other kinds that stand on the floor like a door (a moon gate)
 ARCH_RATIO = {"window_lancet": 1.5, "window_twin_lancet": 1.0, "door_pointed": 1.0}  # pointed tops: arc radius / width
 
 
@@ -754,8 +756,15 @@ def _pointed_ring(w: float, h: float, k: float = 1.0, n: int = 12) -> tuple:
     return np.vstack([[[-w / 2, 0.0], [w / 2, 0.0]], right, left]), spring, rise
 
 
+def stands_on_floor(d) -> bool:
+    """Whether wall design *d* stands on the bottom of the wall like a door (doors, and DOORLIKE pieces)."""
+    return d.category == "Doors" or d.key in DOORLIKE
+
+
 def opening_outline(key: str, w: float, h: float) -> np.ndarray:
     """(N, 2) points (x across, z up) of the opening a door or window is pushed into, from its bottom middle."""
+    if key in OUTLINES:
+        return np.asarray(OUTLINES[key](w, h), float)
     if key in ARCH_RATIO:
         return _pointed_ring(w, h, ARCH_RATIO[key])[0]
     if key in ROUND:
@@ -1700,11 +1709,12 @@ def opening_place(prj, key: str, bid: int, point, normal, values=None):
     p = np.asarray(point, float)
     cu = float((p - o) @ u)
     lo_u, lo_z, hi_u, hi_z = outline.bounds
-    if d.category == "Doors" or key == "window_shop":
+    door = stands_on_floor(d)
+    if door or key == "window_shop":
         # stands on the bottom of the wall right under the click
         col = outline.intersection(box(cu - 1e-3, lo_z - 1, cu + 1e-3, hi_z + 1))
         z0 = col.bounds[1] if not col.is_empty else lo_z
-        z0 += THRESHOLD if d.category == "Doors" else 0.3  # a door's threshold keeps the floor (and footprint) whole
+        z0 += THRESHOLD if door else 0.3  # a door's threshold keeps the floor (and footprint) whole
     else:
         z0 = float(p[2]) - h / 2
     cu = round(cu / 0.05) * 0.05
@@ -1714,7 +1724,7 @@ def opening_place(prj, key: str, bid: int, point, normal, values=None):
 
     def fits(cx, bz):
         piece = Polygon(shape + (cx, bz))
-        if d.category == "Doors":  # a door stands on its threshold: only its sides and top keep the margin
+        if door:  # a door stands on its threshold: only its sides and top keep the margin
             piece = piece.intersection(box(cx - w, bz + MARGIN + 1e-3, cx + w, bz + h + 1.0))
             if not outline.buffer(-THRESHOLD / 2, join_style=2).contains(Polygon(shape + (cx, bz))):
                 return False
@@ -1722,13 +1732,13 @@ def opening_place(prj, key: str, bid: int, point, normal, values=None):
 
     no_room = ValueError(f"There's no room for a {w:.2f} × {h:.2f} m {d.name.lower()} on that wall: make it "
                          "smaller or pick a bigger wall.")
-    stands = d.category == "Doors" or key == "window_shop"  # on the bottom of the wall: the margin only on top
+    stands = door or key == "window_shop"  # on the bottom of the wall: the margin only on top
     if w + 2 * MARGIN > hi_u - lo_u or h + (1 if stands else 2) * MARGIN > hi_z - lo_z:
         raise no_room  # bigger than the whole wall: no need to look (the ghost asks on every mouse move)
 
     # only places where it lies inside the wall's extent (less the margin) can fit: start from the nearest of them
     u_lo, u_hi = lo_u + MARGIN - shape[:, 0].min(), hi_u - MARGIN - shape[:, 0].max()
-    z_lo, z_hi = (z0, z0) if d.category == "Doors" else (lo_z + MARGIN - shape[:, 1].min(),
+    z_lo, z_hi = (z0, z0) if door else (lo_z + MARGIN - shape[:, 1].min(),
                                                           hi_z - MARGIN - shape[:, 1].max())
     if u_lo > u_hi + 1e-9 or z_lo > z_hi + 1e-9:
         raise no_room

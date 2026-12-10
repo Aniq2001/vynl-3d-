@@ -24,6 +24,7 @@ import numpy as np
 from PySide6 import QtCore, QtGui, QtWidgets
 from PySide6.QtCore import Qt
 
+from . import graphics
 from .su_keys import free_orbit_camera  # Orbit with Alt held: no gravity
 
 ZOOM_STEP = 0.2  # a wheel notch goes this part of the way to what is under the mouse
@@ -37,6 +38,50 @@ CAMERA_MODES = ("orbit", "pan", "zoom", "zoomwin")
 CAMERA_CURSORS = {"orbit": Qt.SizeAllCursor, "pan": Qt.OpenHandCursor, "zoom": Qt.SizeVerCursor,
                   "zoomwin": Qt.CrossCursor}
 _EARLY, _LATE = 20.0, 5.0  # observer priorities: before the tools (10), and after them
+FRAME_RATES = {"high": 60.0, "balanced": 45.0, "low": 30.0}
+
+
+class FramePacer(QtCore.QObject):
+    """Coalesce camera renders to the display's useful frame budget.
+
+    A mouse move can arrive several times between two frames. Rendering each one makes a slow laptop spend the
+    next event loop turn waiting for OpenGL, so the latest camera position is drawn once per budget instead.
+    """
+
+    def __init__(self, parent, render, fps: float):
+        super().__init__(parent)
+        self._render = render
+        self._interval = 1.0 / fps
+        self._last = None
+        self._pending = False
+        self._timer = QtCore.QTimer(self, singleShot=True, timeout=self._draw_pending)
+
+    def request(self) -> None:
+        now = time.perf_counter()
+        if self._last is None or now - self._last >= self._interval:
+            self._draw()
+            return
+        self._pending = True
+        if not self._timer.isActive():
+            self._timer.start(max(1, round((self._interval - (now - self._last)) * 1000)))
+
+    def flush(self) -> None:
+        """Draw the latest queued position, if there is one."""
+        self._timer.stop()
+        if self._pending:
+            self._draw()
+
+    def set_fps(self, fps: float) -> None:
+        self._interval = 1.0 / fps
+
+    def _draw_pending(self) -> None:
+        if self._pending:
+            self._draw()
+
+    def _draw(self) -> None:
+        self._pending = False
+        self._last = time.perf_counter()
+        self._render()
 
 
 def _unit(v):
@@ -188,6 +233,7 @@ class NavigationTools:
         self._wheel_last = None  # the point the last wheel notch zoomed on
         self._nav_drawn = {}  # renderer -> its camera's modified time when the last frame was drawn
         self._nav_band = None
+        self._nav_pacer = FramePacer(self, self.plotter.render, FRAME_RATES[graphics.current().level])
         iren = self.plotter.iren.interactor
         self._nav_obs = {  # name -> observer tag (an observer stops an event by setting its own abort flag)
             "left": iren.AddObserver("LeftButtonPressEvent", self._nav_left_early, _EARLY),
@@ -351,7 +397,7 @@ class NavigationTools:
             if want < near and far > 0:
                 ren.SetNearClippingPlaneTolerance(min(max(want / far, 1e-5), 0.001))
         ren.ResetCameraClippingRange()
-        self.plotter.render()
+        self._nav_pacer.request()
 
     def _qt_to_display(self, pos):
         it = self.plotter.interactor
@@ -507,6 +553,7 @@ class NavigationTools:
         nav, self._nav = self._nav, None
         if nav["kind"] != "zoomwin":
             self._camera_moving(False)
+            self._nav_pacer.flush()
         it = self.plotter.interactor
         if nav["kind"] == "pan" and "cursor" in nav:
             it.setCursor(nav["cursor"]) if nav["cursor"] != Qt.ArrowCursor else it.unsetCursor()

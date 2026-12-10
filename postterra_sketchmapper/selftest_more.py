@@ -4318,6 +4318,97 @@ def check_roof_tool_puts_a_roof_on_and_edits_it(win, files):
     win.new_scene()
 
 
+def check_roof_tool_handles_drag(win, files):
+    """Roof tool handles, through the 3D view's own mouse events: a gabled house's ridge dragged up 60 px raises it
+    (drawn live, one undo step at the release, the camera left alone); an eaves edge dragged out lengthens the
+    overhang; Ctrl+Z during a ridge drag cancels the drag only; Ctrl+Z twice gets back to the plain gable."""
+    from shapely.geometry import box
+
+    from .gui import _world_to_display
+
+    if win.is_presenting:
+        win.leave_present()
+    win.new_scene()
+    win.set_view_count(1)
+    prj = win.project
+    b = prj.add_building(box(0, 0, 10, 6), 6.0, base_z=0.0)
+    win._after_model_change(select=[])
+    cam = win.plotter.renderer.GetActiveCamera()
+    cam.SetFocalPoint(5, 3, 5)
+    cam.SetPosition(-9, -24, 17)
+    cam.SetViewUp(0, 0, 1)
+    win.plotter.renderer.ResetCameraClippingRange()
+    win.plotter.render()
+    iren = win.plotter.iren.interactor
+
+    def px(p):
+        return _world_to_display(win.plotter, np.asarray(p, float))
+
+    def mouse(event, x, y):
+        iren.SetEventInformation(int(round(x)), int(round(y)), 0, 0, "\0", 0)
+        iren.InvokeEvent(event)
+
+    def drag(start, end, release=True):
+        mouse("LeftButtonPressEvent", *start)
+        for t in (0.15, 0.4, 0.7, 1.0):
+            mouse("MouseMoveEvent", start[0] + t * (end[0] - start[0]), start[1] + t * (end[1] - start[1]))
+        if release:
+            mouse("LeftButtonReleaseEvent", *end)
+
+    win.set_mode("roof")
+    win.choose_roof_kind("gable")
+    assert win.click_at(*px((5.0, 3.0, 6.0))), "a click on the block put no roof on"
+    g = prj.building(b.id)
+    assert g.roof.spec.kind == "gable" and win.roof_editing == b.id
+    assert "roof_handles" in win.plotter.actors, "the roof's handles were not drawn"
+    rise0, over0, steps = g.roof.spec.rise, g.roof.spec.overhang, len(prj._undo)
+    cam0 = (cam.GetPosition(), cam.GetFocalPoint())
+
+    # 1. the ridge, 60 px up
+    p, q = g.roof.ridge_line()
+    mid = (np.asarray(p) + np.asarray(q)) / 2
+    x, y = px(mid)
+    assert win._roof_handle_at(x, y + 3) is not None, "the ridge can't be grabbed"
+    drag((x, y), (x, y + 60), release=False)
+    assert win._roof_drag is not None and win._roof_drag["field"] == "rise", win._roof_drag
+    assert prj.building(b.id) is g, "the drag changed the project before the release"
+    mouse("LeftButtonReleaseEvent", x, y + 60)
+    r = prj.building(b.id).roof
+    assert r.spec.rise > rise0 + 0.2, (rise0, r.spec.rise)
+    assert len(prj._undo) == steps + 1, "the ridge drag was not one undo step"
+    assert (cam.GetPosition(), cam.GetFocalPoint()) == cam0, "the drag turned the camera"
+
+    # 2. the south eaves, dragged out
+    e = next(e for e in r.eave_edges() if e[2][1] < -0.5)
+    emid = (e[0] + e[1]) / 2
+    ex, ey = px(emid)
+    out = np.subtract(px(emid + e[2]), (ex, ey))
+    out = out / np.linalg.norm(out)
+    drag((ex, ey), (ex + 40 * out[0], ey + 40 * out[1]))
+    assert prj.building(b.id).roof.spec.overhang > over0 + 0.1, prj.building(b.id).roof.spec.overhang
+    assert len(prj._undo) == steps + 2
+
+    # 3. Ctrl+Z during a ridge drag: just the drag goes
+    before = prj.building(b.id)
+    p, q = before.roof.ridge_line()
+    x, y = px((np.asarray(p) + np.asarray(q)) / 2)
+    drag((x, y), (x, y + 40), release=False)
+    assert win._roof_drag is not None
+    win.undo()
+    assert win._roof_drag is None and win._live is None, "Ctrl+Z left the drag going"
+    assert prj.building(b.id) is before and len(prj._undo) == steps + 2, "Ctrl+Z during a drag undid a step"
+    mouse("LeftButtonReleaseEvent", x, y + 40)
+    assert prj.building(b.id) is before, "the release after Ctrl+Z changed the roof"
+
+    # 4. Ctrl+Z twice: the plain gable
+    win.undo()
+    win.undo()
+    r = prj.building(b.id).roof
+    assert r.spec.kind == "gable" and abs(r.spec.rise - rise0) < 1e-9 and abs(r.spec.overhang - over0) < 1e-9
+    win.set_mode("select")
+    win.new_scene()
+
+
 CHECKS = (
     check_sticker_edits_redraw_the_plan_chip_and_wall_bar,
     check_opening_a_file_forgets_the_chosen_wall,
@@ -4375,6 +4466,7 @@ CHECKS = (
     check_roof_edge_drag_move_and_roofs_by_hand,
     check_select_a_roof_and_delete_it,
     check_roof_tool_puts_a_roof_on_and_edits_it,
+    check_roof_tool_handles_drag,
 )
 
 

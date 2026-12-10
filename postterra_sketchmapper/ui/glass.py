@@ -22,6 +22,7 @@ frame), keeps the pictures while the view moves and reads once it stops; "still"
 from __future__ import annotations
 
 import math
+from contextlib import contextmanager
 import time
 
 import numpy as np
@@ -329,6 +330,7 @@ class GlassBackdrop(QtCore.QObject):
         self._t = -1e9  # when the glass last read the view
         self.mode = "live"  # see the module text; set_mode() changes it
         self._costs = []  # ms that the last live reads of all the glass took ("adaptive")
+        self._held = 0  # inside held(): frames drawn now are read once the moves stop
         plotter.ren_win.AddObserver("StartEvent", self._before_render, 1000.0)
         self._tag = plotter.ren_win.AddObserver("EndEvent", self._after_render)
         # a card that skipped frames while the view moved reads the last frame once the view stops
@@ -372,6 +374,21 @@ class GlassBackdrop(QtCore.QObject):
                 w.update()
         elif was_off:
             self.restyle()
+
+    @property
+    def holding(self) -> bool:
+        return self._held > 0
+
+    @contextmanager
+    def held(self):
+        """Frames drawn inside are read once things rest (the catch-up), as "still" glass does while the view moves:
+        a drawing tool's preview line changes nothing the glass shows, and each read makes the computer wait for the
+        graphics card (a few ms a frame)."""
+        self._held += 1
+        try:
+            yield
+        finally:
+            self._held -= 1
 
     @property
     def slow(self) -> bool:
@@ -476,7 +493,8 @@ class GlassBackdrop(QtCore.QObject):
             light = th.qcolor(self._palette()["backdrop"]).lightness() > 128
             now = time.perf_counter()
             soon = not (catch_up or settled) and now - self._t < 1.0 / self.max_fps  # read a moment ago
-            if not (catch_up or settled) and (self.mode == "still" or (self.mode == "adaptive" and self.slow)):
+            if not (catch_up or settled) and (self.mode == "still" or (self.mode == "adaptive" and self.slow)
+                                              or self.holding):
                 soon = True  # reading is slow here: keep the pictures while the view moves, read once it stops
             read_any = False
             for w in shown:

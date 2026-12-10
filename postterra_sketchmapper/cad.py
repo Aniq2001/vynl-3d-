@@ -200,6 +200,26 @@ def polygon_segments(geom) -> list[tuple[tuple[float, float], tuple[float, float
     return [(a, b) for a, b in zip(coords, coords[1:]) if a != b]
 
 
+class OutlineCorners:
+    """Every corner of the buildings' outlines (outer rings and holes) as one (n, 2) array, for the snap grid, or None
+    without buildings. Kept until an outline changes: reading them all on each mouse move took 8 ms on 400 buildings.
+    Outlines are shapely shapes, which never change in place, so a building with a new shape has a new object: the
+    ones last read are held, so a new one can't be taken for an old one at the same address."""
+
+    def __init__(self):
+        self._polygons: list | None = None
+        self._corners: np.ndarray | None = None
+
+    def __call__(self, buildings) -> np.ndarray | None:
+        polygons = [b.polygon for b in buildings]
+        old = self._polygons
+        if old is None or len(old) != len(polygons) or any(p is not q for p, q in zip(polygons, old)):
+            rings = [np.asarray(r.coords)[:, :2] for poly in polygons for r in [poly.exterior, *poly.interiors]]
+            self._corners = np.vstack(rings) if rings else None
+            self._polygons = polygons
+        return self._corners
+
+
 def _segment_array(segments) -> np.ndarray:
     arr = np.asarray(segments, dtype=float)
     return arr.reshape(-1, 4) if arr.size else np.empty((0, 4))

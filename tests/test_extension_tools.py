@@ -507,3 +507,20 @@ def test_new_commands_resolve(win):
         assert callable(getattr(win, f"_cmd_{name}")), name
     assert win.run_command("pipe") and win.click_mode == "pipe"
     assert win.run_command("dim") and win.click_mode == "dimension"
+
+
+def test_round_corner_follows_a_new_selection(win):
+    from shapely.geometry import box
+
+    prj = win.project
+    a = prj.add_building(box(0, 0, 10, 6), 3.0, base_z=0.0)
+    b = prj.add_building(box(20, 0, 30, 6), 3.0, base_z=0.0)
+    win._after_model_change()
+    win._set_selection({a.id}, set())
+    assert win.start_round()
+    assert len(win.cmd_bar.prompt.text()) <= 90 and not win.cmd_bar.prompt.text().endswith("…:")
+    win._su_typed("1")
+    area_a = prj.building(a.id).polygon.area
+    win._set_selection({b.id}, set())  # still in Round Corner: the next radius goes to what is selected now
+    win._su_typed("0.5")
+    assert abs(prj.building(a.id).polygon.area - area_a) < 1e-9 and prj.building(b.id).polygon.area < 60 - 0.1

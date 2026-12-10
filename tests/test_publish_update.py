@@ -282,6 +282,13 @@ def test_check_compiles_runs_and_lists_the_files(standin, monkeypatch):
     assert not list((standin.check_dir / "app").rglob("*.py"))
 
 
+def test_check_runs_offscreen_with_updates_off(standin, monkeypatch):
+    monkeypatch.setattr(pu, "CHECK_CODE", "import os; print('env', os.environ.get('QT_QPA_PLATFORM'), "
+                                          "os.environ.get('POSTTERRA_NO_UPDATES')); print('UPDATE CHECK OK')")
+    ok, text = pu.check(standin.app, standin.check_dir)
+    assert ok and "env offscreen 1" in text, text
+
+
 def test_check_says_a_new_setup_is_needed(standin, monkeypatch):
     monkeypatch.setattr(pu, "CHECK_CODE", "import a_library_the_runtime_lacks")
     assert pu.check(standin.app, standin.check_dir) == (False, "needs a new setup: a_library_the_runtime_lacks")
@@ -481,6 +488,59 @@ def test_prepare_builds_the_commit_and_takes_the_matching_engine(env, monkeypatc
     head2 = commit_all(env.repo, "engine 2")
     app2 = pu.prepare(env.repo, head2, env.tmp / "work2", now=T0)
     assert (app2 / "postterra_sketchmapper" / "_core.pyd").read_bytes() == b"fresh build" and len(built) == 1
+
+
+def commit_dated(repo, message, when):
+    """Commit everything with this author and committer time (git archive dates the files with it)."""
+    env = dict(os.environ, GIT_AUTHOR_DATE=when, GIT_COMMITTER_DATE=when)
+    for args in (["add", "-A"], ["commit", "-q", "-m", message]):
+        r = subprocess.run(["git", *args], cwd=repo, capture_output=True, text=True, env=env)
+        assert r.returncode == 0, r.stderr
+    return git(repo, "rev-parse", "HEAD")
+
+
+def test_engine_is_built_from_each_commits_rust_even_when_dated_earlier(env, monkeypatch):
+    crate = env.repo / "rust"
+    (crate / "src").mkdir(parents=True)
+    (crate / "Cargo.toml").write_text('[package]\nname = "core"\n')
+    lib = crate / "src" / "lib.rs"
+
+    def rust_commit(n, when):
+        lib.write_text(f"// engine {n}\n")
+        return commit_dated(env.repo, f"engine {n}", when)
+
+    first = rust_commit(1, "2026-12-01T12:00:00+00:00")
+    second = rust_commit(2, "2026-12-01T11:00:00+00:00")  # e.g. rebased onto, or a PC whose clock is behind
+    cargo = {"runs": 0}
+
+    def fake_cargo(crate_dir, dest):
+        """Like cargo: the last build's output stays unless a source file is newer than that build."""
+        newest = max(p.stat().st_mtime for p in crate_dir.rglob("*") if p.is_file())
+        if "built" not in cargo or newest > cargo["built"]:
+            cargo["dll"] = f"engine for {build_rust.rust_source_hash(crate_dir)}"
+            cargo["built"] = time.time()
+            cargo["runs"] += 1
+        dest.write_text(cargo["dll"])
+
+    monkeypatch.setattr(pu, "_cargo_build", fake_cargo)
+
+    def engine(commit, work):
+        app = pu.prepare(env.repo, commit, env.tmp / work, now=T0)
+        src = env.tmp / work / "src" / "rust"
+        return (app / "postterra_sketchmapper" / "_core.pyd").read_text(), build_rust.rust_source_hash(src)
+
+    got, want = engine(first, "w1")
+    assert got == f"engine for {want}"
+    got2, want2 = engine(second, "w2")
+    assert want2 != want and got2 == f"engine for {want2}", "the first commit's engine shipped with the second"
+    assert cargo["runs"] == 2
+    assert engine(first, "w3") == (got, want) and cargo["runs"] == 2  # the same source again: from the cache
+    cache = pu.LIVE_DIR / "rust-cache"
+    assert sorted(d.name for d in cache.iterdir()) == sorted([want, want2])
+    want3 = engine(rust_commit(3, "2026-12-01T13:00:00+00:00"), "w4")[1]
+    want4 = engine(rust_commit(4, "2026-12-01T14:00:00+00:00"), "w5")[1]
+    # the newest three stay: engines 4 and 3, and engine 1 (used again since engine 2 was built)
+    assert sorted(d.name for d in cache.iterdir()) == sorted([want4, want3, want])
 
 
 # ---------------------------------------------------------------------------------------------- keys and secrets

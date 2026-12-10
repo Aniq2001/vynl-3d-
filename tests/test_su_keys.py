@@ -302,3 +302,95 @@ def test_ctrl_in_push_pull_means_copy(win, monkeypatch):
     assert not win._pushpull_copy()
     win.set_mode("movebld")
     assert not win._pushpull_copy()
+
+
+def test_ctrl_push_pull_drag_on_a_block(win, monkeypatch):
+    """Looking along +y: screen (x, y) is the point (x / 100, -50, y / 100); the top of a 4 x 4 x 3 block dragged
+    from 3 m up to 5 m with Ctrl held leaves a line round at 3 m."""
+    b = win.project.add_building(box(0, 0, 4, 4), 3.0, base_z=0.0)
+    win._after_model_change()
+    monkeypatch.setattr(win, "_in_plan", lambda x, y: False)
+    monkeypatch.setattr(win, "_display_ray", lambda x, y: (np.array([x / 100.0, -50.0, y / 100.0]),
+                                                           np.array([0.0, 1.0, 0.0])))
+    monkeypatch.setattr(win, "_model_hit", lambda x, y: {"bid": b.id, "mid": None, "roof": False,
+                                                         "pos": np.array([2.0, 2.0, 3.0]),
+                                                         "normal": np.array([0.0, 0.0, 1.0])})
+    monkeypatch.setattr(win, "_edge_under", lambda x, y, bid: None)
+    monkeypatch.setattr(win, "_snap_step", lambda: 0.0)
+    monkeypatch.setattr(win.plotter.iren.interactor, "GetControlKey", lambda: 1)
+    win.set_mode("pushpull")
+    undo = len(win.project._undo)
+    assert win._begin_drag(200, 300)
+    assert win._drag.get("pushcopy") is True
+    win._drag_update(200, 500)
+    win._end_drag()
+    s = win.project.building(b.id).solid
+    assert s is not None and s.is_closed() and s.volume() == pytest.approx(80.0) and len(s.faces) == 10
+    assert len(win.project._undo) == undo + 1
+
+
+# ---------------------------------------------------------------------------------------------- Shift / Alt held
+def test_the_axis_a_move_goes_along_most():
+    assert sk.dominant_axis((3.0, 1.0)) == "x"
+    assert sk.dominant_axis((0.5, -2.0, 0.1)) == "y"
+    assert sk.dominant_axis((0.1, 0.1, 0.5)) == "z"
+    assert sk.dominant_axis((0.0, 0.0)) is None and sk.dominant_axis(None) is None
+
+
+def _top_view(win, monkeypatch, hit_bid=None):
+    """Looking straight down: screen (x, y) is the ground point (x / 100, y / 100)."""
+    monkeypatch.setattr(win, "_in_plan", lambda x, y: False)
+    monkeypatch.setattr(win, "_display_ray", lambda x, y: (np.array([x / 100.0, y / 100.0, 50.0]),
+                                                           np.array([0.0, 0.0, -1.0])))
+    monkeypatch.setattr(win, "_ground_point", lambda x, y: np.array([x / 100.0, y / 100.0, 0.0]))
+    monkeypatch.setattr(win, "_snap_step", lambda: 0.0)
+    if hit_bid is not None:
+        monkeypatch.setattr(win, "_model_hit", lambda x, y: {"bid": hit_bid, "mid": None, "roof": False,
+                                                             "pos": np.array([x / 100.0, y / 100.0, 3.0]),
+                                                             "normal": np.array([0.0, 0.0, 1.0])})
+        monkeypatch.setattr(win, "_edge_under", lambda x, y, bid: None)
+
+
+def test_shift_held_in_a_move_keeps_it_on_its_axis(win, monkeypatch):
+    from PySide6.QtCore import Qt
+
+    b = win.project.add_building(box(0, 0, 4, 4), 3.0, base_z=0.0)
+    win._after_model_change(select=[b.id])
+    _top_view(win, monkeypatch, b.id)
+    win.ortho_on = False
+    win.set_mode("movebld")
+    assert win._begin_drag(200, 200)
+    win._drag_update(500, 250)  # 3 m east, 0.5 m north: mostly red
+    monkeypatch.setattr(win, "_mouse_xy", lambda: (500, 250))
+    assert win._hold_lock_on(Qt.Key_Shift)
+    assert win._drag["lock"] == "x"
+    win._drag_update(600, 400)  # 4 m east, 2 m north: held on red
+    x0, y0, _x1, _y1 = win.project.building(b.id).polygon.bounds
+    assert (x0, y0) == pytest.approx((4.0, 0.0), abs=1e-6)
+    monkeypatch.setattr(win, "_mouse_xy", lambda: (600, 400))
+    assert win._hold_lock_off(Qt.Key_Shift)  # let go: free again
+    assert win._drag["lock"] is None
+    x0, y0, _x1, _y1 = win.project.building(b.id).polygon.bounds
+    assert (x0, y0) == pytest.approx((4.0, 2.0), abs=1e-6)
+    win._end_drag()
+
+
+def test_alt_held_in_a_line_keeps_the_side_on_its_axis(win, monkeypatch):
+    from PySide6.QtCore import Qt
+
+    _top_view(win, monkeypatch)
+    win.ortho_on = False
+    win.set_mode("poly")
+    assert win._poly_click(0, 0)
+    monkeypatch.setattr(win, "_mouse_xy", lambda: (300, 50))  # mostly red from the first corner
+    assert win._hold_lock_on(Qt.Key_Alt)
+    assert win._axis_lock["axis"] == "x"
+    assert win._poly_click(500, 120)  # held: straight east
+    assert np.allclose(win._draw_pts[-1], (5.0, 0.0), atol=1e-6)
+    win._hold_lock_off(Qt.Key_Alt)  # (the click let it go already, as an arrow's lock does)
+    assert win._axis_lock is None
+    monkeypatch.setattr(win, "_mouse_xy", lambda: (520, 400))  # mostly green from (5, 0)
+    assert win._hold_lock_on(Qt.Key_Alt) and win._axis_lock["axis"] == "y"
+    assert win._hold_lock_off(Qt.Key_Alt) and win._axis_lock is None  # let go before clicking: free again
+    assert win._poly_click(520, 400)
+    assert np.allclose(win._draw_pts[-1], (5.2, 4.0), atol=1e-6)

@@ -953,6 +953,122 @@ class Project(GroupOps):
         self._rebuild()
         return nb
 
+    # ------------------------------------------------------------------ roof pieces (roofs.py)
+    def _roof_target(self, bid: int, base=None) -> Building:
+        bid = int(bid)
+        b0 = base["buildings"].get(bid) if base else self.building(bid)
+        if b0 is None:
+            raise ValueError(f"There is no building #{bid}.")
+        if bid in self.locked_items()[0]:
+            raise ValueError(f"Building #{bid} is on a locked layer.")
+        return b0
+
+    def lifted(self, b: Building) -> Building:
+        """*b* with an old roof that is part of its walls lifted off as a hand-made roof piece (the walls keep their
+        doors, windows and cuts); *b* itself when it has a roof piece already or no sloping roof. Raises FaceError
+        (roofs.LIFT_REFUSED) when walls stand above its lowest roof. Changes nothing in the project."""
+        from . import roofs
+
+        if b.roof is not None or b.solid is None:
+            return b
+        walls, lid, _z = roofs.split_at(b.solid)
+        if lid is None:
+            return b
+        nb = _with_solid(replace(b, solid=None), walls)
+        F, eave = roofs.walls_top(walls, nb.polygon, nb.roof_z)
+        return replace(nb, roof=roofs.RoofPiece(roofs.RoofSpec("custom"), lid, F, eave))
+
+    def _put_roof(self, b0: Building, nb: Building, checkpoint: bool, note: str = "") -> Building:
+        if checkpoint:
+            self.checkpoint()
+        self.buildings = [nb if b.id == b0.id else b for b in self.buildings]
+        self._rebuild()
+        if note:
+            self.last_roof_note = note
+        return self.building(b0.id)
+
+    def _roof_from(self, b: Building, spec) -> tuple:
+        """(piece, kept, lost): the roof *spec* makes on *b*'s walls, the cuts in *b*'s old roof piece made in it
+        again."""
+        from . import roofs, wallcut
+
+        piece = roofs.build(spec, *roofs.walls_top(b.solid, b.polygon, b.roof_z))
+        zones = b.roof.solid.zones if b.roof is not None else None
+        if not zones:
+            return piece, 0, 0
+        s, kept, lost = wallcut.recut(piece.solid, zones)
+        return replace(piece, solid=s), kept, lost
+
+    def set_roof(self, bid: int, spec, checkpoint: bool = True) -> Building:
+        """Put the roof *spec* (roofs.RoofSpec) on building *bid* in place of its roof (one undo step); its walls,
+        colours, textures, doors, windows and cuts stay. An old roof that is part of the walls is lifted off first;
+        one that can't be (walls above its lowest roof) gives way to walls rebuilt up to the eaves, as a Designs roof
+        did (last_roof_note says what was lost). last_recut = (cuts made again, cuts lost)."""
+        from . import roofs
+
+        b0 = self._roof_target(bid)
+        note = ""
+        try:
+            b1 = self.lifted(b0)
+            kept0 = lost0 = 0
+        except FaceError:
+            b1, kept0, lost0 = self._walls_to_the_eaves(b0)
+            note = ("The old roof couldn't be lifted off, so the walls were rebuilt up to the eaves with their doors, "
+                    "windows and cuts; other wall edits were lost (Undo brings them back).")
+        piece, kept, lost = self._roof_from(b1, spec)
+        out = self._put_roof(b0, replace(b1, roof=piece), checkpoint, note)
+        self.last_recut = (kept0 + kept, lost0 + lost)
+        return out
+
+    def _walls_to_the_eaves(self, b: Building) -> tuple:
+        """(building, kept, lost): *b*'s walls rebuilt as a block up to its eaves with its doors and windows pushed
+        in again and its cuts made again."""
+        from . import designs, wallcut
+
+        openings = designs.openings_on(self, b.id)
+        walls = designs.cut_openings(Solid.from_prism(b.polygon, b.base_z, b.roof_z), openings)[0]
+        walls, kept, lost = wallcut.recut(walls, b.solid.zones if b.solid is not None else None)
+        return _with_solid(replace(b, solid=None), walls), kept, lost
+
+    def change_roof(self, bid: int, checkpoint: bool = True, base=None, **settings) -> Building:
+        """Change building *bid*'s roof settings (roofs.RoofSpec field names: pitch, rise, shift, turn, overhang,
+        thickness, parapet, ...): one undo step, or none with checkpoint=False and *base* (building_pose) for drags.
+        A pitch sets the rise from it. A hand-made roof is refused: pick a type to start again."""
+        from . import roofs
+
+        b0 = self._roof_target(bid, base)
+        if b0.roof is None:
+            raise ValueError(f"Building #{b0.id} has no roof piece.")
+        if not b0.roof.parametric:
+            raise FaceError(roofs.HAND_MADE)
+        if "pitch" in settings and "rise" not in settings:
+            settings["rise"] = None
+        elif "rise" in settings and "pitch" not in settings:
+            settings["pitch"] = None
+        piece, kept, lost = self._roof_from(b0, replace(b0.roof.spec, **settings))
+        out = self._put_roof(b0, replace(b0, roof=piece), checkpoint)
+        self.last_recut = (kept, lost)
+        return out
+
+    def delete_roof(self, bid: int, checkpoint: bool = True) -> Building:
+        """Take building *bid*'s roof off (one undo step); the walls stay as they are. An old roof that is part of
+        the walls is lifted off and taken away."""
+        b0 = self._roof_target(bid)
+        b1 = self.lifted(b0)
+        if b1.roof is None:
+            raise ValueError(f"Building #{b0.id} has no roof piece.")
+        return self._put_roof(b0, replace(b1, roof=None, top_z=None), checkpoint)
+
+    def roof_face_edit(self, bid: int, fn, checkpoint: bool = True, base=None) -> Building:
+        """Change building *bid*'s roof by hand: *fn(roof solid)* returns the new Solid; the roof becomes hand-made
+        (it keeps its shape when the walls change). An old roof that is part of the walls is lifted off first."""
+        b0 = self._roof_target(bid, base)
+        b1 = self.lifted(b0)
+        if b1.roof is None:
+            raise ValueError(f"Building #{b0.id} has no roof piece.")
+        piece = b1.roof.with_solid(fn(b1.roof.solid))
+        return self._put_roof(b0, replace(b1, roof=piece), checkpoint)
+
     @staticmethod
     def _face(s: Solid, point, normal) -> int:
         f = s.face_at(point, normal)

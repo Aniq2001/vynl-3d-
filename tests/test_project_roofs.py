@@ -112,3 +112,144 @@ def test_a_roof_that_no_longer_fits_stays_and_says_so():
     assert np.allclose(r.solid.vertices, b.roof.solid.vertices)  # it stays as it was
     prj._rebuild()  # and says so once, not on every later change
     assert prj.last_roof_note == ""
+
+
+# =========================================================================== set, change, delete, hand edits
+from postterra_sketchmapper import designs as ds  # noqa: E402
+from postterra_sketchmapper import wallcut as wc  # noqa: E402
+from postterra_sketchmapper.project import SurfaceTexture  # noqa: E402
+from postterra_sketchmapper.solid import FaceError, Solid  # noqa: E402
+
+SOUTH = (0.0, -1.0, 0.0)
+
+
+def _ring(centre, r):
+    c = wc.circle_outline(centre, r)
+    return np.column_stack([c[:, 0], np.zeros(len(c)), c[:, 1]])
+
+
+def _block():
+    prj = Project()
+    b = prj.add_building(box(0, 0, 10, 6), 6.0, base_z=0.0)
+    return prj, b
+
+
+def test_set_change_delete_are_one_undo_step_each():
+    prj, b = _block()
+    n = len(prj._undo)
+    prj.set_roof(b.id, RoofSpec("gable"))
+    assert len(prj._undo) == n + 1
+    prj.change_roof(b.id, rise=2.5)
+    assert len(prj._undo) == n + 2 and prj.buildings[0].roof.spec.rise == pytest.approx(2.5)
+    prj.delete_roof(b.id)
+    assert len(prj._undo) == n + 3 and prj.buildings[0].roof is None
+    assert prj.buildings[0].top_z in (None, pytest.approx(6.0))
+    prj.undo()
+    assert prj.buildings[0].roof.spec.rise == pytest.approx(2.5)
+    prj.redo()
+    assert prj.buildings[0].roof is None
+
+
+def test_change_pitch_sets_the_rise_from_it():
+    prj, b = _block()
+    prj.set_roof(b.id, RoofSpec("gable", rise=1.0))
+    prj.change_roof(b.id, pitch=45)
+    assert prj.buildings[0].roof.spec.rise == pytest.approx(3.0) and prj.buildings[0].roof.pitch_deg() == \
+        pytest.approx(45.0)
+
+
+def test_walls_colours_textures_and_cuts_stay():
+    prj, b = _block()
+    prj.cut_shape(b.id, (5, 0, 3), SOUTH, _ring((5, 3), 1), -0.3)
+    brick = SurfaceTexture(np.zeros((4, 4, 3), np.uint8), 1.0, 1.0, "Brick")
+    prj.building_textures[b.id] = {"walls": brick}
+    prj.colors[WALL] = (200, 10, 10)
+    walls = prj.buildings[0].solid
+    prj.set_roof(b.id, RoofSpec("hip"))
+    prj.change_roof(b.id, overhang=0.8)
+    prj.set_roof(b.id, RoofSpec("shed"))
+    after = prj.buildings[0]
+    assert after.solid is walls and len(after.solid.zones) == 1 and after.id == b.id
+    assert prj.building_textures[b.id]["walls"] is brick and prj.colors[WALL] == (200, 10, 10)
+
+
+def test_an_old_joined_roof_is_lifted_off_in_the_same_step():
+    prj, b = _block()
+    prj._face_edit(b.id, lambda s: ds.roof_solid(b.polygon, "roof_gable", {"pitch": 30}, 0.0, 6.0))  # the old way
+    n = len(prj._undo)
+    prj.set_roof(b.id, RoofSpec("hip"))
+    nb = prj.buildings[0]
+    assert len(prj._undo) == n + 1 and nb.roof.spec.kind == "hip"
+    assert nb.solid.volume() == pytest.approx(360.0, abs=1e-6) and nb.roof_z == pytest.approx(6.0)
+
+
+def test_delete_lifts_an_old_roof_off_and_leaves_the_walls():
+    prj, b = _block()
+    prj._face_edit(b.id, lambda s: ds.roof_solid(b.polygon, "roof_gable", {"pitch": 30}, 0.0, 6.0))
+    prj.delete_roof(b.id)
+    nb = prj.buildings[0]
+    assert nb.roof is None and nb.solid.volume() == pytest.approx(360.0, abs=1e-6)
+    with pytest.raises(ValueError, match="has no roof piece"):
+        prj.delete_roof(b.id)
+
+
+def _two_eaves(prj, b):
+    def clipped(poly, eave):
+        return [(p.intersection(poly), abc) for p, abc in ds.roof_facets(poly, "roof_gable", {"pitch": 30}, eave)]
+    old = Solid.from_facets(box(0, 0, 20, 10), 0.0, clipped(box(0, 0, 10, 10), 5.0) + clipped(box(10, 0, 20, 10), 8.0))
+    prj._face_edit(b.id, lambda s: old)
+
+
+def test_an_old_roof_that_cant_be_lifted_falls_back_to_a_block_with_its_openings():
+    prj = Project()
+    b = prj.add_building(box(0, 0, 20, 10), 5.0, base_z=0.0)
+    _two_eaves(prj, b)
+    prj.cut_shape(b.id, (5, 0, 2), SOUTH, _ring((5, 2), 1), -0.3)
+    n = len(prj._undo)
+    prj.set_roof(b.id, RoofSpec("gable"))
+    nb = prj.buildings[0]
+    assert len(prj._undo) == n + 1 and nb.roof.spec.kind == "gable"
+    assert nb.roof_z == pytest.approx(5.0) and len(nb.solid.zones) == 1
+    assert nb.solid.volume() == pytest.approx(20 * 10 * 5.0 - np.pi * 0.3, rel=1e-2)  # the cut is back
+    assert "other wall edits were lost" in prj.last_roof_note
+
+
+def test_hand_edits_on_an_old_roof_that_cant_be_lifted_are_refused():
+    prj = Project()
+    b = prj.add_building(box(0, 0, 20, 10), 5.0, base_z=0.0)
+    _two_eaves(prj, b)
+    with pytest.raises(FaceError, match="walls above its lowest roof"):
+        prj.roof_face_edit(b.id, lambda s: s)
+
+
+def test_hand_edit_makes_it_custom_then_a_type_starts_again():
+    prj, b = _block()
+    prj.set_roof(b.id, RoofSpec("gable"))
+    n = len(prj._undo)
+    prj.roof_face_edit(b.id, lambda s: s.move_vertices([int(np.argmax(s.vertices[:, 2]))], (0, 0, 1.0)))
+    r = prj.buildings[0].roof
+    assert len(prj._undo) == n + 1 and r.spec.kind == "custom" and r.spec.from_kind == "gable"
+    with pytest.raises(FaceError, match="Hand-made roof"):
+        prj.change_roof(b.id, rise=2.0)
+    prj.set_roof(b.id, RoofSpec("gable"))
+    assert prj.buildings[0].roof.parametric
+
+
+def test_locked_layer_refuses_roof_changes():  # Review Focus 4
+    prj, b = _block()
+    prj.set_roof(b.id, RoofSpec("gable"))
+    prj.set_layer_locked(b.layer, True)
+    for act in (lambda: prj.set_roof(b.id, RoofSpec("hip")), lambda: prj.change_roof(b.id, rise=1.0),
+                lambda: prj.delete_roof(b.id), lambda: prj.roof_face_edit(b.id, lambda s: s)):
+        with pytest.raises(ValueError, match="locked layer"):
+            act()
+    assert prj.buildings[0].roof.spec.kind == "gable"
+
+
+def test_a_refused_roof_changes_nothing():
+    prj, b = _block()
+    prj.set_roof(b.id, RoofSpec("gable"))
+    n, before = len(prj._undo), prj.buildings[0]
+    with pytest.raises(FaceError, match="ridge can't go past the walls"):
+        prj.change_roof(b.id, shift=5.0)
+    assert len(prj._undo) == n and prj.buildings[0] is before

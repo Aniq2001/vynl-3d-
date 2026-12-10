@@ -50,3 +50,19 @@ latitude and longitude and is never stretched.
 
 `osm.py` and `ui/maplayer.py` (the user's), `project.py` (save, load, reset), and in Anthony's files small additions:
 `ui/maptools.py` (the box) and `ui/mappicker.py` (the dashed square).
+
+## Addendum (2026-12-10): drag the square to resize
+
+The user asked to set the size by hand on the map, as well as by typing it (approved from a sketch).
+
+- **The square always shows** the ground the map will cover, including at "Round the design" (then it is the
+  small area round the design), so there is always something to drag. (The user picked this over showing it only
+  once a size is set.)
+- **Four corner handles.** Small white squares with the orange edge. Hovering one shows a diagonal resize cursor
+  and "Drag to change the Map size".
+- **Dragging a corner** resizes the square about its middle: it stays centred on the design. The size is twice
+  the farther of the mouse's two distances from the middle, measured along the square's own sides, so a turned
+  design and a scan placed by its coordinate system work too. The size is converted to metres at the map's zoom,
+  rounded to 0.1 km and kept between 0.1 and 10 km. The Map size box follows as you drag, and the view does not
+  move while dragging.
+- The turn handle and the design itself still come first when they are under the mouse.

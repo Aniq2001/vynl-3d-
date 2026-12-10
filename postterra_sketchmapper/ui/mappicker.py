@@ -362,10 +362,12 @@ class MapPicker(QtWidgets.QWidget):
 
     placeChanged = QtCore.Signal(float, float)  # latitude, longitude of the drawing's origin
     northChanged = QtCore.Signal(float)  # degrees clockwise from north that the drawing's +Y points
+    areaResized = QtCore.Signal(float)  # metres across, while a corner of the Map size's square is dragged
 
     FILL = QtGui.QColor(255, 122, 26, 115)
     EDGE = QtGui.QColor(214, 84, 0)
     HANDLE_HIT = 14.0
+    CORNER_HIT = 10.0
 
     def __init__(self, parent=None, fetcher=None):
         super().__init__(parent)
@@ -621,7 +623,7 @@ class MapPicker(QtWidgets.QWidget):
     def _geometry(self):
         """Where things are on screen: design paths, the origin point, the turn handle."""
         ox, oy = self._origin()
-        g = SimpleNamespace(paths=[], anchor=None, handle=None, size=0.0, centre=None, area=None)
+        g = SimpleNamespace(paths=[], anchor=None, handle=None, size=0.0, centre=None, area=None, corners=[])
         rings_ll = self._rings_lonlat()
         shift = None
         if self._fixed is None and self._place:
@@ -646,9 +648,11 @@ class MapPicker(QtWidgets.QWidget):
             wx, wy = lonlat_to_world(area[:, 0], area[:, 1], self.zoom)
             if shift is None:
                 shift = self._near_copy(float(wx[0]))
+            pts_area = [QtCore.QPointF(a + shift - ox, b - oy) for a, b in zip(wx, wy)]
             g.area = QtGui.QPainterPath()
-            g.area.addPolygon(QtGui.QPolygonF([QtCore.QPointF(a + shift - ox, b - oy) for a, b in zip(wx, wy)]))
+            g.area.addPolygon(QtGui.QPolygonF(pts_area))
             g.area.closeSubpath()
+            g.corners = pts_area if len(pts_area) == 4 else []  # the square's handles: drag one to resize it
         if pts:
             allp = np.vstack(pts)
             lo, hi = allp.min(axis=0), allp.max(axis=0)
@@ -808,10 +812,14 @@ class MapPicker(QtWidgets.QWidget):
         p.drawLine(QtCore.QPointF(rect.left() + 8, y), QtCore.QPointF(rect.right() - 8, y))
 
     def _paint_design(self, p, g):
-        if g.area is not None:  # the Map size: dashed, under the design
+        if g.area is not None:  # the Map size: dashed, under the design, with a handle at each corner
             p.setBrush(QtCore.Qt.NoBrush)
             p.strokePath(g.area, QtGui.QPen(QtGui.QColor(255, 255, 255, 190), 4.0))
             p.strokePath(g.area, QtGui.QPen(self.EDGE, 2.0, QtCore.Qt.DashLine))
+            p.setPen(QtGui.QPen(self.EDGE, 1.6))
+            p.setBrush(QtGui.QColor(255, 255, 255))
+            for c in g.corners:
+                p.drawRect(QtCore.QRectF(c.x() - 4.5, c.y() - 4.5, 9.0, 9.0))
         for path in g.paths:
             p.fillPath(path, self.FILL)
             p.strokePath(path, QtGui.QPen(QtGui.QColor(255, 255, 255, 210), 4.0))
@@ -964,6 +972,40 @@ class MapPicker(QtWidgets.QWidget):
         self.update()
         self.placeChanged.emit(lat, lon)
 
+    # ------------------------------------------------------------ the Map size's square
+    def _corner_at(self, pos, g):
+        """The square's corner under *pos* (a QPointF on screen), or None."""
+        for c in g.corners:
+            if math.hypot(pos.x() - c.x(), pos.y() - c.y()) <= self.CORNER_HIT:
+                return c
+        return None
+
+    @staticmethod
+    def _area_mid(g) -> QtCore.QPointF:
+        return QtCore.QPointF(sum(c.x() for c in g.corners) / 4.0, sum(c.y() for c in g.corners) / 4.0)
+
+    def _size_at(self, pos, g):
+        """Metres across the square whose corner is dragged to *pos*: it stays round its middle, and its size is
+        twice the farther of the mouse's distances from the middle along the square's own sides (so a turned
+        design works too)."""
+        if len(g.corners) != 4:
+            return None
+        c0, c1, c3 = g.corners[0], g.corners[1], g.corners[3]
+        mid = self._area_mid(g)
+        ux, uy = pos.x() - mid.x(), pos.y() - mid.y()
+        half = 0.0
+        for end in (c1, c3):  # the square's two side directions on screen
+            ax, ay = end.x() - c0.x(), end.y() - c0.y()
+            n = math.hypot(ax, ay)
+            if n > 1e-9:
+                half = max(half, abs(ux * ax + uy * ay) / n)
+        _lon, lat = world_to_lonlat(*self._screen_to_world(mid), self.zoom)
+        return 2.0 * half * metres_per_pixel(lat, self.zoom)
+
+    def _screen_to_world(self, at):
+        ox, oy = self._origin()
+        return at.x() + ox, at.y() + oy
+
     def mousePressEvent(self, e):
         if e.button() != QtCore.Qt.LeftButton:
             return super().mousePressEvent(e)
@@ -974,6 +1016,8 @@ class MapPicker(QtWidgets.QWidget):
                 math.hypot(pos.x() - g.handle.x(), pos.y() - g.handle.y()) <= self.HANDLE_HIT:
             self._drag = ("turn",)
             self.setCursor(QtCore.Qt.ClosedHandCursor)
+        elif self._corner_at(pos, g) is not None:
+            self._drag = ("size",)
         elif self.movable and self._place is not None and self._on_design(pos, g):
             self._drag = ("move", pos.x() - g.anchor.x(), pos.y() - g.anchor.y())
             self.setCursor(QtCore.Qt.SizeAllCursor)
@@ -985,10 +1029,16 @@ class MapPicker(QtWidgets.QWidget):
         pos = e.position()
         if self._drag is None:
             g = self._geometry()
+            corner = self._corner_at(pos, g)
             if self.movable and g.handle is not None and \
                     math.hypot(pos.x() - g.handle.x(), pos.y() - g.handle.y()) <= self.HANDLE_HIT:
                 self.setCursor(QtCore.Qt.PointingHandCursor)
                 self.setToolTip("Drag to turn the design")
+            elif corner is not None:
+                mid = self._area_mid(g)
+                down_right = (corner.x() - mid.x()) * (corner.y() - mid.y()) > 0  # a "\" corner, else a "/" one
+                self.setCursor(QtCore.Qt.SizeFDiagCursor if down_right else QtCore.Qt.SizeBDiagCursor)
+                self.setToolTip("Drag to change the Map size: the ground the satellite map under the design covers")
             elif self.movable and self._place is not None and self._on_design(pos, g):
                 self.setCursor(QtCore.Qt.SizeAllCursor)
                 self.setToolTip("Drag to move the design")
@@ -1005,6 +1055,10 @@ class MapPicker(QtWidgets.QWidget):
                 self._cx, self._cy = cx - dx, cy - dy
                 self._clamp()
                 self.update()
+        elif kind == "size":
+            metres = self._size_at(pos, self._geometry())
+            if metres is not None:
+                self.areaResized.emit(metres)
         elif kind == "move":
             self._place_at(QtCore.QPointF(pos.x() - self._drag[1], pos.y() - self._drag[2]))
         elif kind == "turn":

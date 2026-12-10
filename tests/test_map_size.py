@@ -216,5 +216,111 @@ def test_the_small_map_shows_the_area_as_a_square(host):
     assert area is not None, "no square for the Map size"
     r = area.boundingRect()
     assert r.width() > 20 and abs(r.width() / r.height() - 1) < 0.02, "the area is not a square"
-    dlg.map_size.setValue(0)
-    assert dlg.map._geometry().area is None, "a square with no Map size"
+
+
+# ---------------------------------------------------------------------------------------------- dragging the square
+def _mouse(widget, kind, pos, buttons=None):
+    from PySide6 import QtCore, QtGui
+
+    left = QtCore.Qt.LeftButton
+    types = {"press": QtCore.QEvent.MouseButtonPress, "move": QtCore.QEvent.MouseMove,
+             "release": QtCore.QEvent.MouseButtonRelease}
+    held = QtCore.Qt.NoButton if kind == "release" else left
+    e = QtGui.QMouseEvent(types[kind], QtCore.QPointF(pos), QtCore.QPointF(widget.mapToGlobal(pos.toPoint())),
+                          QtCore.Qt.NoButton if kind == "move" else left, held, QtCore.Qt.NoModifier)
+    {"press": widget.mousePressEvent, "move": widget.mouseMoveEvent, "release": widget.mouseReleaseEvent}[kind](e)
+
+
+def _drag_corner(dlg, factor):
+    """Drag the square's first corner to *factor* times its distance from the square's middle."""
+    from PySide6 import QtCore
+
+    g = dlg.map._geometry()
+    assert len(g.corners) == 4, "the square has no corner handles"
+    mid = QtCore.QPointF(sum(c.x() for c in g.corners) / 4, sum(c.y() for c in g.corners) / 4)
+    c = g.corners[0]
+    to = QtCore.QPointF(mid.x() + (c.x() - mid.x()) * factor, mid.y() + (c.y() - mid.y()) * factor)
+    _mouse(dlg.map, "press", c)
+    for t in (0.5, 1.0):
+        _mouse(dlg.map, "move", QtCore.QPointF(c.x() + (to.x() - c.x()) * t, c.y() + (to.y() - c.y()) * t))
+    _mouse(dlg.map, "release", to)
+
+
+def test_the_square_shows_even_round_the_design(host):
+    dlg = _placed(host, 0.0)
+    dlg.resize(1100, 720)
+    dlg.map.center_on(*KUCHING, 18)
+    assert dlg.map_size.text() == "Round the design"
+    g = dlg.map._geometry()
+    assert g.area is not None and len(g.corners) == 4, "nothing to drag at Round the design"
+    s, n, w, e = dlg.map.area_box()
+    assert abs((n - s) * 111320.0 - 80.0) < 1.0, "the square isn't the 80 m round an empty design"
+
+
+def test_dragging_a_corner_sets_the_map_size(host):
+    dlg = _placed(host, 2.5)
+    dlg.resize(1100, 720)
+    view = (dlg.map.zoom, dlg.map.center())
+    _drag_corner(dlg, 1.6)
+    assert dlg.map_size.value() == 4.0, "the Map size didn't follow the drag"  # 2.5 km x 1.6
+    assert (dlg.map.zoom, dlg.map.center()) == view, "the view moved while dragging"
+    _drag_corner(dlg, 0.001)  # right into the middle: the smallest size, not 0
+    assert dlg.map_size.value() == 0.1
+
+
+def test_dragging_works_on_a_turned_design(host):
+    dlg = _placed(host, 2.5)
+    dlg.north.setValue(30.0)
+    dlg.resize(1100, 720)
+    _drag_corner(dlg, 1.6)
+    assert dlg.map_size.value() == 4.0
+
+
+def test_dragging_from_round_the_design_gives_a_size(host):
+    dlg = _placed(host, 0.0)
+    dlg.resize(1100, 720)
+    dlg.map.center_on(*KUCHING, 18)
+    _drag_corner(dlg, 10.0)  # the 80 m square pulled out ten times: 0.8 km
+    assert dlg.map_size.value() == 0.8
+
+
+def test_a_corner_shows_a_resize_cursor(host):
+    from PySide6 import QtCore
+
+    dlg = _placed(host, 2.5)
+    dlg.resize(1100, 720)
+    _mouse(dlg.map, "move", dlg.map._geometry().corners[2])
+    assert dlg.map.cursor().shape() in (QtCore.Qt.SizeFDiagCursor, QtCore.Qt.SizeBDiagCursor)
+    assert "Map size" in dlg.map.toolTip()
+
+
+def test_the_hint_says_the_square_can_be_dragged(host):
+    dlg = host.location_dialog()
+    assert "corner" in dlg.map_hint.text() and "map size" in dlg.map_hint.text()
+
+
+# ---------------------------------------------------------------------------------------------- review fixes
+def test_a_saved_map_size_shows_its_square_when_the_window_opens(host):
+    host.project.set_location(lat=KUCHING[0], lon=KUCHING[1])
+    host.project.map_size = 2500.0
+    dlg = host.location_dialog()
+    assert dlg.map._geometry().area is not None, "the saved Map size has no square"
+    dlg.advanced.setChecked(True)
+    dlg.by_epsg.setChecked(True)
+    dlg.by_lat_lon.setChecked(True)  # and back
+    assert dlg.map._geometry().area is not None, "the square went away after the coordinate system and back"
+
+
+def test_a_map_size_keeps_the_wrong_coordinate_system_warning(host):
+    import numpy as np
+    from PySide6 import QtWidgets
+    from shapely.geometry import box
+
+    host.project.offset = np.array([90000000.0, 5000000.0, 0.0])  # real-world numbers...
+    host.project.add_building(box(0, 0, 10, 10), 6.0)
+    dlg = host.location_dialog()
+    assert dlg.by_epsg.isChecked()
+    dlg.epsg.setText("32633")  # ...that don't land on Earth in UTM 33N (an easting of 90,000 km)
+    dlg.map_size.setValue(2.5)
+    texts = [w.text() for w in dlg.findChildren(QtWidgets.QLabel)]
+    assert any("don't land on Earth" in t for t in texts), "the Map size hid the wrong-system warning"

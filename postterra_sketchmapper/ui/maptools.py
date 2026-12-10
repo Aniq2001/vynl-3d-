@@ -573,6 +573,7 @@ class MapTools:
             """Coordinate-system mode: the scan where its coordinates say; else back to placing it by hand."""
             if not dlg.by_epsg.isChecked():
                 dlg.map.set_fixed(None)
+                show_area()
                 return
             code = code_typed()
             fixed = None
@@ -603,28 +604,34 @@ class MapTools:
             return (*allp.min(axis=0).tolist(), *allp.max(axis=0).tolist())
 
         def show_area(fit=False):
-            """The Map size as a dashed square on the map: the ground the map under the design will cover."""
+            """The Map size as a dashed square on the map: the ground the map under the design will cover (also at
+            Round the design, so there is always a square whose corners can be dragged)."""
             from ..osm import map_area
 
-            size = dlg.map_size.value() * 1000.0
-            if size <= 0:
-                dlg.map.set_area(None)
-                return
-            x0, y0, x1, y1 = map_area(design_xy(), size)
+            x0, y0, x1, y1 = map_area(design_xy(), dlg.map_size.value() * 1000.0)
             ring = np.array([[x0, y0], [x1, y0], [x1, y1], [x0, y1]], float)
             if dlg.by_epsg.isChecked():  # the scan at its real place: the square goes through its system too
-                code, ll = code_typed(), None
-                if code is not None:
-                    try:
-                        ll = self._footprints_lonlat(code, [[ring]])
-                    except (LocationError, ValueError, RuntimeError):
-                        ll = None
+                ll = None
+                try:  # read quietly: the label under the code keeps what show_scan said (a warning, maybe)
+                    text = dlg.epsg.text().strip()
+                    ll = self._footprints_lonlat(check_epsg(text), [[ring]]) if text else None
+                except (LocationError, ValueError, RuntimeError):
+                    ll = None
                 dlg.map.set_area(None, ll[0][0] if ll else None)
             else:
                 dlg.map.set_area(ring)
             box = dlg.map.area_box() if fit else None
             if box:
                 dlg.map.show_box(*box, fill=0.8)
+
+        dlg.sizing = False  # True while a corner of the square is dragged: the view stays still then
+
+        def dragged_size(metres):
+            dlg.sizing = True
+            try:  # at least 0.1 km: dragging never goes back to Round the design by accident
+                dlg.map_size.setValue(min(max(metres / 1000.0, 0.1), dlg.map_size.maximum()))
+            finally:
+                dlg.sizing = False
 
         def mode_changed():
             on = dlg.by_epsg.isChecked()
@@ -633,9 +640,10 @@ class MapTools:
             for w in (dlg.lat, dlg.lon, dlg.north, dlg.elevation, dlg.lookup):
                 w.setEnabled(not on)
             dlg.map_hint.setText("Shown where the scan's coordinates say; to place it by hand instead, choose Place "
-                                 "it on the map (Advanced)  ·  scroll: zoom" if on else
+                                 "it on the map (Advanced)  ·  drag a corner of the square: map size  ·  scroll: zoom"
+                                 if on else
                                  "Click: put the design there  ·  drag it: move  ·  drag the round handle: turn "
-                                 "(Shift: 15° steps)  ·  scroll: zoom")
+                                 "(Shift: 15° steps)  ·  drag a corner of the square: map size  ·  scroll: zoom")
             if not on and dlg.map.place() is not None:
                 set_spins(*dlg.map.place())
             show_scan()
@@ -914,7 +922,8 @@ class MapTools:
         dlg.lat.valueChanged.connect(typed_place)
         dlg.lon.valueChanged.connect(typed_place)
         dlg.north.valueChanged.connect(dlg.map.set_north)
-        dlg.map_size.valueChanged.connect(lambda _v: show_area(fit=True))
+        dlg.map_size.valueChanged.connect(lambda _v: show_area(fit=not dlg.sizing))
+        dlg.map.areaResized.connect(dragged_size)
         dlg.search.returnPressed.connect(find)
         dlg.find.clicked.connect(find)
         dlg.results.currentItemChanged.connect(lambda cur, _prev: picked(cur))

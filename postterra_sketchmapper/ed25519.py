@@ -109,12 +109,17 @@ def sign(seed: bytes, message: bytes) -> bytes:
     return big_r + int.to_bytes(s, 32, "little")
 
 
+def _small_order(p) -> bool:
+    """True for the 8 points with [8]P = identity: no real key is one of them."""
+    return _equal(_mul(8, p), (0, 1, 1, 0))
+
+
 def verify(public: bytes, message: bytes, signature: bytes) -> bool:
     try:
         if len(public) != 32 or len(signature) != 64:
             return False
         a_pt = _decompress(bytes(public))
-        if a_pt is None:
+        if a_pt is None or _small_order(a_pt):  # e.g. the all-zero key: [k]A is often the identity, forgeable
             return False
         r_bytes = bytes(signature[:32])
         r_pt = _decompress(r_bytes)

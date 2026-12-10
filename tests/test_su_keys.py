@@ -569,3 +569,75 @@ def test_eraser_ctrl_softens_and_alt_shows_again(win, monkeypatch):
     assert _solid_of(win.project.building(b.id)).marks == {key: "hard"}
     assert win.click_at(100, 100)
     assert not _solid_of(win.project.building(b.id)).marks
+
+
+# ---------------------------------------------------------------------------------------------- Flip / Protractor
+def test_flip_along_with_ctrl_flips_a_copy(win):
+    b = win.project.add_building(box(0, 0, 4, 2), 3.0, base_z=0.0)
+    win._after_model_change(select=[b.id])
+    win._set_selection({b.id}, set())
+    assert win.flip_selection("x", copy=True)
+    assert len(win.project.buildings) == 2  # the original and its flipped copy
+    assert win.flip_selection("y", copy=False)
+    assert len(win.project.buildings) == 2
+
+
+def test_ctrl_tap_in_the_protractor_measures_only(win):
+    win.set_mode("protractor")
+    guides = len(win.guides)
+    win._ctrl_tapped()
+    assert win.add_angle_guide((0.0, 0.0, 0.0), (1.0, 0.0), 30.0)
+    assert len(win.guides) == guides  # measured only
+    assert "30.0°" in win.statusBar().currentMessage()
+    win._ctrl_tapped()
+    assert win.add_angle_guide((0.0, 0.0, 0.0), (1.0, 0.0), 30.0)
+    assert len(win.guides) == guides + 1
+
+
+# ---------------------------------------------------------------------------------------------- Line on a face
+def test_a_typed_length_draws_a_line_on_a_wall(win, monkeypatch):
+    """Looking straight at the front wall: screen (x, y) is the wall's point (x / 100, 0, y / 100)."""
+    b = win.project.add_building(box(0, 0, 10, 4), 6.0, base_z=0.0)
+    win._after_model_change()
+    monkeypatch.setattr(win, "_in_plan", lambda x, y: False)
+    monkeypatch.setattr(win, "_display_ray", lambda x, y: (np.array([x / 100.0, -50.0, y / 100.0]),
+                                                           np.array([0.0, 1.0, 0.0])))
+    monkeypatch.setattr(win, "_model_hit", lambda x, y: {"bid": b.id, "mid": None, "roof": False,
+                                                         "pos": np.array([x / 100.0, 0.0, y / 100.0]),
+                                                         "normal": np.array([0.0, -1.0, 0.0])})
+    monkeypatch.setattr(win, "_snap_step", lambda: 0.0)
+    win.set_mode("line")
+    assert win.click_at(300, 0)  # on the floor edge of the front wall
+    win._last_mouse = (300, 250)  # the mouse above it: straight up
+    assert win._face_typed("2")
+    assert np.allclose(win._face_draw["path"][-1], (3.0, 0.0, 2.0), atol=1e-6)
+    win._last_mouse = (600, 200)  # then across
+    assert win._face_typed("150cm")
+    assert np.allclose(win._face_draw["path"][-1], (4.5, 0.0, 2.0), atol=1e-6)
+    assert win._face_typed("R")  # the other typed words go on as before (R: round the walls)
+
+
+# ---------------------------------------------------------------------------------------------- Lasso: Alt
+@pytest.mark.parametrize("keys, want", [((False, False, True), {1, 2, 3}),  # Alt adds
+                                        ((False, True, True), {1}),  # Shift+Alt takes out
+                                        ((True, False, False), {1, 2, 3}),  # Ctrl adds (as before)
+                                        ((False, False, False), {2, 3})])  # nothing held: just what it rings
+def test_lasso_alt_adds_and_shift_alt_takes_out(win, monkeypatch, keys, want):
+    ids = [win.project.add_building(box(10 * i, 0, 10 * i + 4, 4), 3.0).id for i in range(3)]
+    win._after_model_change()
+    win._set_selection({ids[0], ids[1]}, set())
+    monkeypatch.setattr(win, "items_in_box", lambda ren, shape, crossing: ({ids[1], ids[2]}, set()))
+    iren = win.plotter.iren.interactor
+    ctrl, shift, alt = keys
+    iren.SetControlKey(int(ctrl))
+    iren.SetShiftKey(int(shift))
+    iren.SetAltKey(int(alt))
+    try:
+        loop = [(0, 0), (50, 0), (50, 50), (0, 50)]
+        win._end_box({"kind": "box", "press": (0, 0), "end": (0, 50), "started": True, "ren": None,
+                      "lasso": True, "loop": loop})
+    finally:
+        iren.SetControlKey(0)
+        iren.SetShiftKey(0)
+        iren.SetAltKey(0)
+    assert set(win._selected_building_ids()) == {ids[i - 1] for i in want}

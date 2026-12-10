@@ -258,3 +258,77 @@ def test_buildings_are_always_closed():
     b = prj.add_building(box(0, 0, 2, 2), 2.0, base_z=0.0)
     r = so.check_item(prj, "b", b.id)
     assert r["closed"] and "closed solid" in r["message"]
+
+
+# ---------------------------------------------------------------------------------------------- review fixes 12-10
+def test_union_keeps_the_second_ones_stickers_and_dimensions_that_sit_on_the_result():
+    from postterra_sketchmapper.project import Sticker
+
+    prj = Project()
+    a = prj.add_building(box(0, 0, 2, 2), 2.0, base_z=0.0)
+    b = prj.add_building(box(1, 0, 3, 2), 2.0, base_z=0.0)
+    img = np.zeros((4, 4, 4), np.uint8)
+    prj.stickers += [Sticker(name="sign", image=img, center=np.array([3.0, 1.0, 1.0]),
+                             normal=np.array([1.0, 0, 0]), width=0.5, height=0.5, building_id=b.id),
+                     Sticker(name="inside", image=img, center=np.array([1.0, 1.0, 1.0]),
+                             normal=np.array([-1.0, 0, 0]), width=0.5, height=0.5, building_id=b.id)]
+    prj.add_dimension((3, 0, 0), (3, 2, 0), (1, 0, 0), owner=["b", b.id])
+    so.solid_op(prj, "union", ("b", a.id), ("b", b.id))
+    assert [st.name for st in prj.stickers] == ["sign"] and prj.stickers[0].building_id == a.id
+    assert len(prj.dimensions) == 1 and prj.dimensions[0]["owner"] == ["b", a.id]
+
+
+def test_subtract_takes_the_cutters_attached_models_away_with_it():
+    prj = Project()
+    a = prj.add_building(box(0, 0, 4, 4), 3.0, base_z=0.0)
+    c = prj.add_building(box(3, 3, 5, 5), 4.0, base_z=0.0)
+    m = prj._add_geo_model("Pipe", [_cube_part((4.5, 4.5, 0), 0.2)], "pipe")
+    prj.attach_model(m.id, c.id)
+    so.solid_op(prj, "subtract", ("b", c.id), ("b", a.id))
+    assert prj.model(m.id) is None and prj.attached == {}
+
+
+def test_subtract_that_cuts_a_building_in_two_makes_two_buildings():
+    prj = Project()
+    a = prj.add_building(box(0, 0, 4, 4), 3.0, base_z=0.0)
+    prj.rename_building(a.id, "Hall")
+    slot = prj.add_building(box(1.5, -1, 2.5, 5), 4.0, base_z=0.0)
+    out = so.solid_op(prj, "subtract", ("b", slot.id), ("b", a.id))
+    assert len(out["buildings"]) == 2 and out["buildings"][0] == a.id
+    pieces = [prj.building(i) for i in out["buildings"]]
+    assert sorted(round(p.polygon.area, 6) for p in pieces) == [6.0, 6.0]
+    assert sorted(round(_vol(p), 6) for p in pieces) == [18.0, 18.0]
+    assert all(p.solid.is_closed() for p in pieces) and {p.name for p in pieces} == {"Hall"}
+
+
+def test_an_open_result_is_refused_and_nothing_changes(monkeypatch):
+    prj = Project()
+    a = prj._add_geo_model("A", [_cube_part((0, 0, 0), 2.0)], "solid")
+    b = prj._add_geo_model("B", [_cube_part((1, 0, 0), 2.0)], "solid")
+    real = so._joined
+
+    def leaky(*args):
+        (V, F, UV, tag), pal = real(*args)
+        return (V, F[1:], UV, tag[1:]), pal  # the engine left a gap
+
+    monkeypatch.setattr(so, "_joined", leaky)
+    undo = len(prj._undo)
+    with pytest.raises(ValueError, match="closed"):
+        so.solid_op(prj, "union", ("m", a.id), ("m", b.id))
+    assert len(prj.models) == 2 and len(prj._undo) == undo
+
+
+def test_fix_model_in_a_component_copy_makes_it_unique_first():
+    prj = Project()
+    v = _unit_cube()[0]
+    f = _unit_cube()[1][1:]  # a hole
+    m = prj._add_geo_model("Kiosk", [MeshPart(vertices=v, faces=f, name="box")], "solid")
+    d, g = prj.make_component([], [m.id], name="Kiosk", replace_selection=True)
+    mm = np.eye(4)
+    mm[0, 3] = 10.0
+    g2 = prj.place_component("Kiosk", matrix=mm)
+    m2 = next(iter(prj.group_items(g2.id)[1]))
+    undo = len(prj._undo)
+    so.fix_model(prj, m2)
+    assert len(prj._undo) == undo + 1
+    assert prj.group(g2.id).definition != "Kiosk" and len(prj.instances("Kiosk")) == 1

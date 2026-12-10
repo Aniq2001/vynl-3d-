@@ -75,3 +75,41 @@ def test_attached_round_trip_and_old_files(tmp_path):
         for n, data in names.items():
             z.writestr(n, data)
     assert Project.open(path).attached == {}
+
+
+# ---------------------------------------------------------------------------------------------- review fixes 12-10
+def test_deleting_a_building_takes_what_was_made_on_it():
+    prj, bid, mid = _scene()
+    prj.add_dimension((0, 0, 3), (10, 0, 3), (0, -1, 0), owner=["b", bid])
+    prj.remove_buildings([bid])
+    assert prj.model(mid) is None and prj.attached == {} and prj.dimensions == []
+    prj.undo()
+    assert prj.model(mid) is not None and prj.attached == {mid: bid} and len(prj.dimensions) == 1
+
+
+def test_a_new_model_with_a_deleted_ones_id_is_not_linked():
+    prj, bid, mid = _scene()
+    prj.add_dimension((0, -0.2, 0), (10, -0.2, 0), (0, -1, 0), owner=["m", mid])
+    prj.remove_models([mid])
+    assert prj.attached == {} and prj.dimensions == []
+    v = np.array([[30, 0, 0], [31, 0, 0], [31, 0, 1]], float)
+    m2 = prj._add_geo_model("Box", [MeshPart(vertices=v, faces=np.array([[0, 1, 2]]), name="box")], "solid")
+    assert m2.id == mid  # ids come back
+    prj.move_items([bid], [], 5.0, 0.0)
+    assert np.allclose(_lo(prj, m2.id), (30, 0, 0))
+
+
+def test_finding_outlines_again_unlinks_the_old_buildings_things(tmp_path):
+    from postterra_sketchmapper import demo_data
+
+    files = demo_data.write_demo_files(tmp_path)
+    prj = Project()
+    prj.load(files["las"])
+    b = prj.extract_outlines()[0]
+    v = np.array([[0, 0, 0], [1, 0, 0], [1, 0, 1]], float) + np.asarray(b.polygon.exterior.coords[0] + (0.0,))
+    m = prj._add_geo_model("Pipe", [MeshPart(vertices=v, faces=np.array([[0, 1, 2]]), name="pipe")], "pipe")
+    prj.attach_model(m.id, b.id)
+    prj.add_dimension(v[0], v[1], (0, -1, 0), owner=["b", b.id])
+    prj.extract_outlines()
+    assert prj.attached == {} and prj.model(m.id) is not None
+    assert len(prj.dimensions) == 1 and prj.dimensions[0]["owner"] is None

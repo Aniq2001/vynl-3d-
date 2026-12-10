@@ -115,3 +115,36 @@ def test_owned_dimension_goes_with_its_building():
     assert len(prj.dimensions) == 1 and prj.dimensions[0]["owner"] is None
     prj.undo()
     assert len(prj.dimensions) == 2
+
+
+# ---------------------------------------------------------------------------------------------- review fixes 12-10
+def test_owner_is_found_fast_among_many_buildings():
+    import time
+
+    prj = Project()
+    for i in range(300):
+        prj.add_building(box(i * 5, 0, i * 5 + 4, 4), 3.0, base_z=0.0, checkpoint=False)
+    last = prj.buildings[-1]
+    x0 = last.polygon.bounds[0]
+    t = time.perf_counter()
+    assert dm.owner_of(prj, (x0, 0, 3), (x0 + 4, 0, 3)) == ["b", last.id]
+    assert time.perf_counter() - t < 0.5
+
+
+def test_snap_points_of_a_block_are_its_corners_and_edge_middles():
+    prj = Project()
+    b = prj.add_building(box(0, 0, 10, 6), 3.0, base_z=0.0)
+    corners, middles = dm.snap_points_of_building(b)
+    assert len(corners) == 8 and any(np.allclose(c, (10, 0, 3)) for c in corners)
+    assert any(np.allclose(m, (5, 0, 3)) for m in middles) and any(np.allclose(m, (10, 0, 1.5)) for m in middles)
+
+
+def test_snap_takes_a_near_corner_first_then_an_edge_middle():
+    corners = np.array([[0, 0, 3], [10, 0, 3]], float)
+    middles = np.array([[5, 0, 3]], float)
+    p, kind = dm.snap_point(np.array([9.9, 0.05, 3.0]), corners, middles, 0.3)
+    assert kind == "corner" and np.allclose(p, (10, 0, 3))
+    p, kind = dm.snap_point(np.array([5.1, 0.0, 3.0]), corners, middles, 0.3)
+    assert kind == "middle" and np.allclose(p, (5, 0, 3))
+    p, kind = dm.snap_point(np.array([7.0, 0.0, 3.0]), corners, middles, 0.3)
+    assert kind is None and np.allclose(p, (7, 0, 3))

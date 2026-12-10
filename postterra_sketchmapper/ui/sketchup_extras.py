@@ -398,6 +398,7 @@ class SketchUpExtras:
             band.deleteLater()
         iren = self.plotter.iren.interactor
         ctrl, shift = bool(iren.GetControlKey()), bool(iren.GetShiftKey())
+        alt = bool(iren.GetAltKey())  # SketchUp's Lasso: Alt adds, Shift+Alt takes out (as Ctrl, Ctrl+Shift)
         if not d["started"]:  # no box: the press was a click
             x, y = d["press"]
             QtCore.QTimer.singleShot(0, lambda: self.click_at(x, y, ctrl))
@@ -416,11 +417,11 @@ class SketchUpExtras:
             rect = (min(px, x), min(py, y), max(px, x), max(py, y))
             bids, mids = self.items_in_box(d["ren"], rect, crossing=x < px)
         cur_b, cur_m = set(self._selected_building_ids()), set(self.selected_models)
-        if ctrl and shift:
+        if (ctrl or alt) and shift:
             want_b, want_m = cur_b - bids, cur_m - mids
         elif shift:
             want_b, want_m = cur_b ^ bids, cur_m ^ mids
-        elif ctrl:
+        elif ctrl or alt:
             want_b, want_m = cur_b | bids, cur_m | mids
         else:
             want_b, want_m = bids, mids

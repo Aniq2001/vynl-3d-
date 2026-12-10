@@ -72,3 +72,14 @@ def test_points_along_spacing():
 def test_headings_follow_the_path():
     _pos, head = pt.points_along(np.array([[0, 0, 0], [10, 0, 0], [10, 10, 0]], float), count=5)
     assert np.allclose(head, [0, 0, 90, 90, 90])  # at the corner: the way out
+
+
+# ---------------------------------------------------------------------------------------------- review fixes 12-10
+def test_a_closed_path_never_puts_two_copies_on_its_start():
+    square = [(0, 0, 0), (10, 0, 0), (10, 10, 0), (0, 10, 0), (0, 0, 0)]
+    pos, _head = pt.points_along(square, count=4, closed=True)
+    assert np.allclose(pos, [(0, 0, 0), (10, 0, 0), (10, 10, 0), (0, 10, 0)])
+    pos, _head = pt.points_along(square, spacing=10.0, closed=True)
+    assert len(pos) == 4
+    pos, _head = pt.points_along(square, spacing=15.0, closed=True)
+    assert len(pos) == 3  # 0, 15 and 30 m along the 40 m loop

@@ -545,13 +545,13 @@ class CadTools:
                                      base=None if base is None else tuple(np.asarray(base, float)[:2]))
         if snap is not None:
             out = np.array(snap.point, float)
+        elif base is not None and self.ortho_on:
+            out = np.asarray(self._snap_xy(xy), float)
+            out = np.array(cad.ortho(tuple(np.asarray(base, float)[:2]), tuple(out)), float)
+        elif base is not None:  # SketchUp-style inference: nearly along X or Y snaps onto that axis
+            out = self._along_axis(xy, base)
         else:
             out = np.asarray(self._snap_xy(xy), float)
-            if base is not None and self.ortho_on:
-                out = np.array(cad.ortho(tuple(np.asarray(base, float)[:2]), tuple(out)), float)
-            elif base is not None:  # SketchUp-style inference: nearly along X or Y snaps onto that axis
-                locked, self._axis_hit = cad.axis_lock(tuple(np.asarray(base, float)[:2]), tuple(out))
-                out = np.array(locked, float)
         lock = self._axis_lock_now(base) if base is not None and hasattr(self, "_axis_lock_now") else None
         if lock is not None:  # SketchUp's arrow keys: the point stays on the red or green line from the last one
             b = np.asarray(base, float)
@@ -561,6 +561,32 @@ class CadTools:
             out = np.asarray(self._on_guide(out, self._pick_tolerance(screen)), float)
         self._snap_hit = snap
         return out, snap
+
+    def _along_axis(self, xy, base) -> np.ndarray:
+        """The next point from *base* with the mouse at *xy*: straight along X or Y when the hand is nearly so, else
+        on the snap grid. The lock is judged where the hand is, before the grid (rounded first, a side drawn nearly
+        straight flipped between straight and a whole 0.5 m step off), and it holds until the hand is twice as far
+        off (at its edge the smallest wobble flipped it on and off). Only the free coordinate goes on the grid."""
+        b = np.asarray(base, float)[:2]
+        raw = np.asarray(xy, float)[:2]
+        held = getattr(self, "_axis_held", None)
+        held = held[1] if held is not None and np.allclose(held[0], b) else None
+        axis = None
+        if held is not None:
+            _p, axis = cad.axis_lock(tuple(b), tuple(raw), tolerance_deg=2 * cad.AXIS_LOCK_DEG)
+            axis = axis if axis == held else None
+        if axis is None:
+            _p, axis = cad.axis_lock(tuple(b), tuple(raw))
+        step = self._snap_step()
+        if axis == "x":
+            out = np.array((round(raw[0] / step) * step if step else raw[0], b[1]), float)
+        elif axis == "y":
+            out = np.array((b[0], round(raw[1] / step) * step if step else raw[1]), float)
+        else:
+            out = np.asarray(self._snap_xy(raw), float)
+        self._axis_hit = axis
+        self._axis_held = (b, axis) if axis else None
+        return out
 
     def _pick_tolerance(self, screen, pixels=12) -> float:
         if screen is None:

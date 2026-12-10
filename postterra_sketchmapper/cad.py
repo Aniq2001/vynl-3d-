@@ -493,7 +493,10 @@ COMMANDS: tuple[CommandSpec, ...] = (
 TAKES_TEXT = {"locate"}  # commands that take the rest of the typed line ("LOCATE Jalan Padungan")
 
 
-def axis_lock(base, point, tolerance_deg: float = 2.5):
+AXIS_LOCK_DEG = 2.5  # a point this near straight along X or Y from the last one goes onto that axis
+
+
+def axis_lock(base, point, tolerance_deg: float = AXIS_LOCK_DEG):
     """SketchUp-style axis inference: a point almost straight along X (red) or Y (green) from *base* is put
     exactly on that axis. Returns ((x, y), "x" | "y" | None)."""
     bx, by = float(base[0]), float(base[1])

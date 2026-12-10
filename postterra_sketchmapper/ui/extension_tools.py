@@ -21,8 +21,12 @@ from .. import curtain as cw
 from .. import dimensions as dims
 from .. import pathtools
 from .. import quick_ops as qo
+from .. import solid_ops as so
 
-EXT_CLICK_TOOLS: tuple = ("tagtool", "dimension", "pipe", "copypath", "curtain", "lattice")  # clicks come here
+SOLID_MODES = ("solid_union", "solid_subtract", "solid_intersect", "solid_trim", "solid_split")
+EXT_CLICK_TOOLS: tuple = ("tagtool", "dimension", "pipe", "copypath", "curtain", "lattice",
+                          *SOLID_MODES)  # modes whose clicks come to _su_tools_click
+SOLID_BIG = 5000  # triangles: more than this and a Solid Tools job runs on a helper thread
 EXT_LABELS: dict = {  # mode -> the tool's name in the menus
     "lasso": "Lasso",
     "tagtool": "Tag",
@@ -53,6 +57,13 @@ EXT_HINTS: dict = {  # mode -> the status bar hint while it is on
                "(1.5m,1.2m) before or right after · Tab: thinner or thicker frames",
     "lattice": "Click a wall or roof to put a lattice on it · type the bays (4,3) or their size (0.6m,0.6m) "
                "before or right after · Tab: square or diagonal",
+}
+SOLID_HINTS = {  # the Solid Tools' two clicks (no buttons of their own: picked from Tools > Solid Tools)
+    "solid_union": "Union: click the first thing, then the second · they become one",
+    "solid_intersect": "Intersect: click the first thing, then the second · only what they share stays",
+    "solid_split": "Split: click the first thing, then the second · three pieces: each alone and what they share",
+    "solid_subtract": "Subtract: click the cutter, then what it cuts · the cutter goes",
+    "solid_trim": "Trim: click the cutter, then what it cuts · the cutter stays",
 }
 EXT_INSTRUCTOR: dict = {  # mode -> (what it does, steps, keys) for the Instructor panel
     "lasso": ("Select things by drawing a loop round them.",
@@ -103,12 +114,14 @@ class ExtensionTools:
         from . import tray as _tray
 
         _gui.STEP_HINTS.update(EXT_HINTS)
+        _gui.STEP_HINTS.update(SOLID_HINTS)
         _tray.INSTRUCTOR.update({k: v for k, v in EXT_INSTRUCTOR.items() if k not in _tray.INSTRUCTOR})
         self.tool_labels = dict(getattr(self, "tool_labels", {}), **EXT_LABELS)
         self._ext_state = None  # the clicks the current tool has had so far
         self._ext_tool_actions()
         self._ext_menu()
         self._ext_view_switches()
+        self._solid_menus()
         self._pipe_radius = PIPE_RADIUS
         self._curtain_cfg = {"cells": (4, 3), "sizes": None, "frame": 0.1, "pattern": "square"}
         self._ext_keys = _ExtKeys(self)
@@ -754,6 +767,174 @@ class ExtensionTools:
             return False
         return self.curtain_on_face(hit["bid"], hit["pos"], hit.get("normal")) is not None
 
+    # ---- Solid Tools, Check solid, Fix solid
+    def _solid_menus(self):
+        tools = next((a.menu() for a in self.main_menu.actions()
+                      if a.menu() is not None and a.menu().title().replace("&", "") == "Tools"), None)
+        self.solid_tools_menu = QtWidgets.QMenu("Solid Tools", self)
+        self.solid_tools_menu.setToolTipsVisible(True)
+        self.solid_actions = {}
+        for op, tip in (("union", "Join two things into one"),
+                        ("subtract", "Cut one thing out of another: click the cutter first (it goes)"),
+                        ("intersect", "Keep only what two things share"),
+                        ("trim", "Cut one thing out of another: click the cutter first (it stays)"),
+                        ("split", "Three pieces: each thing alone, and what they share"),
+                        ("shell", "Join everything selected into one shape, the faces inside it gone")):
+            act = QtGui.QAction(so.WORDS[op], self, toolTip=tip)
+            act.triggered.connect(lambda _=False, o=op: self.run_solid_op(o))
+            if op == "shell":
+                self.solid_tools_menu.addSeparator()
+            self.solid_tools_menu.addAction(act)
+            self.solid_actions[op] = act
+        if tools is not None:
+            tools.addMenu(self.solid_tools_menu)
+        self.check_solid_act = QtGui.QAction("Check solid", self, toolTip="Is the selected model a closed solid? "
+                                             "Its open edges are drawn in red")
+        self.check_solid_act.triggered.connect(lambda: self.check_solid())
+        self.fix_solid_act = QtGui.QAction("Fix solid", self, toolTip="Mend the selected model: close its holes, "
+                                           "turn its faces the same way, drop specks and doubled faces")
+        self.fix_solid_act.triggered.connect(lambda: self.fix_solid())
+        self.extensions_menu.addAction(self.check_solid_act)
+        self.extensions_menu.addAction(self.fix_solid_act)
+
+    def _solid_say(self, text):
+        self.statusBar().showMessage(text)
+        if hasattr(self, "cmd_bar"):
+            self.cmd_bar.log(text)
+
+    def _solid_items(self) -> list:
+        """The selection as Solid Tools items: a thing in a group stands for the whole group."""
+        bids, mids = self._selection()
+        items = []
+        for kind, ids in (("building", sorted(bids)), ("model", sorted(mids))):
+            for i in ids:
+                gid = self._group_target(kind, i) if self.project.groups else None
+                it = ("g", gid) if gid is not None else (kind[0], int(i))
+                if it not in items:
+                    items.append(it)
+        return items
+
+    def run_solid_op(self, op, first=None, second=None):
+        """Tools > Solid Tools: with two things given (or two selected for Union, Intersect and Split, two or more
+        for Outer Shell) it runs at once; else the tool waits for two clicks (Subtract and Trim always do)."""
+        if op == "shell":
+            items = self._solid_items()
+            if len(items) < 2:
+                self._solid_say("Select two or more things that touch, then Outer Shell")
+                return False
+            return self._do_solid("shell", items=items)
+        if first is not None and second is not None:
+            return self._do_solid(op, first, second)
+        items = self._solid_items()
+        if op in ("union", "intersect", "split") and len(items) == 2:
+            return self._do_solid(op, *items)
+        self.set_mode(f"solid_{op}")
+        self._ext_state = {"mode": f"solid_{op}", "picked": []}
+        self._solid_say("Click the cutter" if op in ("subtract", "trim") else "Click the first thing")
+        return None
+
+    def solid_pick(self, item) -> bool:
+        """A click of a Solid Tools mode on *item* ("b"/"m"/"g", id): the first, then the second runs it."""
+        op = self.click_mode[len("solid_"):]
+        st = self._ext_state
+        if st is None or st.get("mode") != self.click_mode:
+            st = self._ext_state = {"mode": self.click_mode, "picked": []}
+        if item in st["picked"]:
+            return False
+        st["picked"].append(item)
+        if len(st["picked"]) == 1:
+            self._solid_say("Click what it cuts" if op in ("subtract", "trim") else "Click the second thing")
+            return True
+        first, second = st["picked"]
+        st["picked"] = []
+        return bool(self._do_solid(op, first, second))
+
+    def _solid_click(self, x, y) -> bool:
+        thing = self._hit_thing(self._model_hit(x, y))
+        if thing is None:
+            self._solid_say("Click a building, a model or a group")
+            return False
+        kind, iid = thing
+        gid = self._group_target(kind, iid) if self.project.groups else None
+        return self.solid_pick(("g", gid) if gid is not None else (kind[0], int(iid)))
+
+    def _do_solid(self, op, first=None, second=None, items=None):
+        prj = self.project
+        todo = items if items is not None else [first, second]
+
+        def work():
+            try:
+                return so.prepare(prj, op, first, second, items=items)
+            except ValueError as e:
+                return e
+
+        def done(plan):
+            if isinstance(plan, Exception):
+                self._solid_say(str(plan))
+                return False
+            try:
+                out = so.apply(prj, plan)
+            except ValueError as e:
+                self._solid_say(str(e))
+                return False
+            self._after_model_change(select=list(out["buildings"]))
+            self._set_selection(set(out["buildings"]), set(out["models"]))
+            self.plotter.render()
+            self._solid_say(out["message"])
+            return True
+
+        if so.triangles_in(prj, todo) > SOLID_BIG and not self.synchronous:
+            self.run_task("Working…", work, done)
+            return None
+        return done(work())
+
+    def _drop_problems(self):
+        if "solid_problems" in self.plotter.actors:
+            self.plotter.remove_actor("solid_problems", render=False)
+
+    def check_solid(self):
+        """Extensions > Check solid on the selected thing: its open edges (and edges shared by more than two
+        faces) in red, and what is wrong in the status bar."""
+        from ..gui import lines_mesh
+
+        self._drop_problems()
+        items = self._solid_items()
+        if not items or items[0][0] == "g":
+            self._solid_say("Select one building or model to check")
+            return None
+        r = so.check_item(self.project, *items[0])
+        edges = [e for e in (r["open_edges"], r["many_edges"]) if len(e)]
+        if edges:
+            E = np.vstack(edges)
+            self.plotter.add_mesh(lines_mesh([r["vertices"][list(e)] for e in E]), color="#e53935", line_width=4,
+                                  pickable=False, name="solid_problems", reset_camera=False, lighting=False)
+        self.plotter.render()
+        self._solid_say(r["message"])
+        return r
+
+    def fix_solid(self):
+        """Extensions > Fix solid on the selected model (one undo step)."""
+        items = self._solid_items()
+        if not items or items[0][0] != "m":
+            self._solid_say("Select one model to fix (buildings are always closed solids)")
+            return None
+        try:
+            info = so.fix_model(self.project, items[0][1])
+        except ValueError as e:
+            self._solid_say(str(e))
+            return None
+        self._drop_problems()
+        self._after_model_change()
+        self._set_selection(set(), {items[0][1]})
+        done = [f"{info['filled']} holes filled" if info["filled"] else "",
+                f"{info['turned']} faces turned" if info["turned"] else "",
+                f"{info['dropped']} specks dropped" if info["dropped"] else ""]
+        said = ", ".join(x for x in done if x) or "Nothing needed mending"
+        left = info["left"]
+        self._solid_say(f"{said} · " + ("now a closed solid (Ctrl+Z to undo)" if left["closed"] else
+                                         left["message"]))
+        return info
+
     # ---- Tag tool
     def tag_hit(self, hit, take: bool = False) -> bool:
         """The Tag tool's click on *hit* (_model_hit's): put the thing on the current tag, or take its tag."""
@@ -788,6 +969,7 @@ class ExtensionTools:
     # ---- hooks (see the module notes)
     def _su_tools_mode_changed(self, mode):
         self._ext_state = None
+        self._drop_problems()
         for name in ("dimension_preview", "ext_preview"):
             if name in self.plotter.actors:
                 self.plotter.remove_actor(name, render=False)
@@ -804,6 +986,8 @@ class ExtensionTools:
             return self._path_click(x, y)
         if mode in FACE_TOOLS:
             return self._curtain_click(x, y)
+        if mode in SOLID_MODES:
+            return self._solid_click(x, y)
         return super()._su_tools_click(mode, x, y, ctrl)
 
     def _su_tools_move(self, x, y):
@@ -832,6 +1016,7 @@ class ExtensionTools:
     def _sketch_after_render(self):
         super()._sketch_after_render()
         self.render_dimensions(render=False)
+        self._drop_problems()  # Check solid's red edges last until the model changes
 
 
 class _ExtKeys(QtCore.QObject):

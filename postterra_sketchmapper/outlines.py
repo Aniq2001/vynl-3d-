@@ -47,6 +47,8 @@ class Building:
     name: str = ""  # e.g. the outline's name in a CloudCompare file
     layer: str = "0"  # the layer it is on (Project.layers)
     solid: object = None  # solid.Solid when it is more than a block (shaped roof, SketchUp-style face edits)
+    # roofs.RoofPiece: a roof of its own sitting on the walls (polygon, solid, roof_z stay the walls; roof_z its eaves)
+    roof: object = None
 
     @property
     def height(self) -> float:
@@ -683,6 +685,7 @@ class BuildingMesh:
     faces: np.ndarray  # (M, 3)
     kinds: np.ndarray  # (M,) WALL / ROOF / FLOOR
     building_ids: np.ndarray  # (M,)
+    parts: np.ndarray | None = None  # (M,) 0 the walls, 1 the building's roof piece (roofs.py); None: all walls
 
 
 def triangulate_polygon(poly: Polygon) -> np.ndarray:
@@ -723,22 +726,31 @@ def solid_mesh(s) -> tuple:
 
 def extrude_buildings(buildings) -> BuildingMesh:
     """LOD1 block model: walls + flat roof + floor for every building."""
-    V, F, K, B = [], [], [], []
+    V, F, K, B, P = [], [], [], [], []
     base = 0
 
-    def add(verts, faces, kind, bid):
+    def add(verts, faces, kind, bid, part=0):
         nonlocal base
         V.append(verts)
         F.append(faces + base)
         K.append(np.full(len(faces), kind, np.uint8) if np.isscalar(kind) else np.asarray(kind, np.uint8))
         B.append(np.full(len(faces), bid, np.int32))
+        P.append(np.full(len(faces), part, np.uint8))
         base += len(verts)
+
+    def add_roof(b):  # the roof piece on top of the walls, after them
+        roof = getattr(b, "roof", None)
+        if roof is not None:
+            v, f, owner = roof.solid.triangles()
+            if len(f):
+                add(v, f, roof.kinds()[owner], b.id, 1)
 
     for b in buildings:
         if b.solid is not None:
             v, f, kind = solid_mesh(b.solid)
             if len(f):
                 add(v, f, kind, b.id)
+            add_roof(b)
             continue
         poly = orient(b.polygon, 1.0)
         z0, z1 = float(b.base_z), float(b.roof_z)
@@ -761,8 +773,11 @@ def extrude_buildings(buildings) -> BuildingMesh:
             add(roof, idx, ROOF, b.id)
             floor = np.column_stack([tri.reshape(-1, 2), np.full(nt * 3, z0)])
             add(floor, idx[:, ::-1].copy(), FLOOR, b.id)
+        add_roof(b)
 
     if not V:
         z = np.zeros((0, 3))
-        return BuildingMesh(z, np.zeros((0, 3), np.int64), np.zeros(0, np.uint8), np.zeros(0, np.int32))
-    return BuildingMesh(np.vstack(V), np.vstack(F).astype(np.int64), np.concatenate(K), np.concatenate(B))
+        return BuildingMesh(z, np.zeros((0, 3), np.int64), np.zeros(0, np.uint8), np.zeros(0, np.int32),
+                            np.zeros(0, np.uint8))
+    return BuildingMesh(np.vstack(V), np.vstack(F).astype(np.int64), np.concatenate(K), np.concatenate(B),
+                        np.concatenate(P))

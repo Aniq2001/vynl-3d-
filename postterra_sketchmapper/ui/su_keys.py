@@ -11,6 +11,9 @@ Typed values (the command line, as SketchUp's Measurements box):
 * **x5** right after a Ctrl copy with Move or Rotate: X goes to the command line (instead of picking Text), so x5
   makes the array as 5x does.
 * A number (35, 35deg) with the **Zoom** tool: the field of view.
+
+Select clicks: **Ctrl** adds what is clicked, **Shift** adds it or takes it out, **Ctrl+Shift** takes it out (as the
+selection box does already).
 """
 from __future__ import annotations
 
@@ -194,3 +197,40 @@ class SuKeys:
         self.cmd_bar.log(msg)
         self.statusBar().showMessage(msg + " (Ctrl+Z to undo)")
         return True
+
+    # ------------------------------------------------------------------ Select: Ctrl adds, Shift toggles, both take out
+    def _shift_held(self) -> bool:
+        """Shift down at the click: the 3D view's last mouse event, or the keyboard now."""
+        from PySide6 import QtWidgets
+        from PySide6.QtCore import Qt
+
+        try:
+            if self.plotter.iren.interactor.GetShiftKey():
+                return True
+        except AttributeError:
+            pass
+        return bool(QtWidgets.QApplication.keyboardModifiers() & Qt.ShiftModifier)
+
+    def click_at(self, x, y, ctrl=False, shift=None):
+        """gui.click_at, with SketchUp's Select keys on a click: Ctrl adds, Shift adds or takes out, Ctrl+Shift takes
+        out. (gui's own click with Ctrl adds or takes out, as Shift does here.)"""
+        if self.click_mode != "select":
+            return super().click_at(x, y, ctrl)
+        if shift is None:
+            shift = self._shift_held()
+        if not (ctrl or shift):
+            return super().click_at(x, y, ctrl)
+        before_b, before_m = set(self._selected_building_ids()), set(self.selected_models)
+        done = super().click_at(x, y, True)  # keeps the selection and turns what was clicked on or off
+        after_b, after_m = set(self._selected_building_ids()), set(self.selected_models)
+        hit_b, hit_m = before_b ^ after_b, before_m ^ after_m
+        if not shift:  # Ctrl: adds only
+            want_b, want_m = before_b | hit_b, before_m | hit_m
+        elif ctrl:  # Ctrl+Shift: takes out only
+            want_b, want_m = before_b - hit_b, before_m - hit_m
+        else:
+            return done
+        if (want_b, want_m) != (after_b, after_m):
+            self._set_selection(want_b, want_m)
+            self.plotter.render()
+        return done

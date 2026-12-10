@@ -572,6 +572,8 @@ class SketchTools:
         if mode == "circle":
             return self._circle_click(x, y)
         if mode == "eraser":
+            if hasattr(self, "_soften_click") and self._soften_click(x, y, ctrl):  # Ctrl softens, Alt unsoftens
+                return True  # a line (ui/su_keys.py)
             if self.plotter.iren.interactor.GetShiftKey() and self._hide_at(x, y):  # SketchUp: Shift hides
                 return True
             return self._erase_at(x, y)

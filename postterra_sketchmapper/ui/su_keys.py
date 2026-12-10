@@ -22,6 +22,10 @@ the side to the red or green axis it is nearest.
 Camera: **Shift** + drag in Zoom changes the field of view (drag up: narrower); **Alt** held in Orbit turns freely, the
 horizon may tilt (no gravity); **Shift** held in an Orbit drag pans.
 
+Eraser: **Ctrl**+click on a line of a building softens it (the line goes, the faces each side read as one surface);
+**Alt**+click shows it again (hardened: drawn even on a soft fold); Alt+click on a hardened line puts it back as it was.
+(Shift hides, as before.)
+
 Select clicks: **Ctrl** adds what is clicked, **Shift** adds it or takes it out, **Ctrl+Shift** takes it out (as the
 selection box does already).
 """
@@ -99,6 +103,7 @@ def dominant_axis(v) -> str | None:
     return "xyz"[int(np.argmax(np.abs(v)))]
 
 
+EDGE_NEAR_PX = 10  # the Eraser's Ctrl / Alt: how near a line (screen pixels) the click must be
 FOV_DEG_PER_PX = 0.1  # Shift + drag in Zoom: 300 pixels up narrows the view 30 degrees
 
 
@@ -389,3 +394,75 @@ class SuKeys:
         self.statusBar().showMessage(f"Field of view {deg:.0f}°" + (" (it shows in Perspective)"
                                                                      if cam.GetParallelProjection() else ""))
         return deg
+
+    # ------------------------------------------------------------------ Eraser: Ctrl softens a line, Alt shows it again
+    def _su_alt_held(self) -> bool:
+        from PySide6 import QtWidgets
+
+        try:
+            if self.plotter.iren.interactor.GetAltKey():
+                return True
+        except AttributeError:
+            pass
+        return bool(QtWidgets.QApplication.keyboardModifiers() & Qt.AltModifier)
+
+    def _su_edge_near(self, x, y, bid):
+        """(a, b): the ends of the building's wall line nearest the click, within EDGE_NEAR_PX, or None."""
+        from ..project import _solid_of
+
+        b = self.project.building(bid)
+        if b is None:
+            return None
+        s = _solid_of(b)
+        ren = self._view_at(x, y).renderer
+
+        def disp(p):
+            ren.SetWorldPoint(*p, 1.0)
+            ren.WorldToDisplay()
+            return np.array(ren.GetDisplayPoint()[:2])
+
+        m = np.array([x, y], float)
+        best = None
+        for i, j in s.edges():
+            da, db = disp(s.vertices[i]), disp(s.vertices[j])
+            d = db - da
+            t = float(np.clip(np.dot(m - da, d) / max(float(np.dot(d, d)), 1e-9), 0.0, 1.0))
+            px = float(np.linalg.norm(m - (da + t * d)))
+            if px <= EDGE_NEAR_PX and (best is None or px < best[0]):
+                best = (px, s.vertices[i].copy(), s.vertices[j].copy())
+        return None if best is None else best[1:]
+
+    def _soften_click(self, x, y, ctrl=False) -> bool:
+        """sketchtools._sketch_click in the Eraser: Ctrl softens the line clicked, Alt shows it again."""
+        alt = self._su_alt_held()
+        if not (ctrl or alt):
+            return False
+        hit = self._model_hit(x, y)
+        bid = None if hit is None else hit.get("bid")
+        if bid is None:
+            self._hint("Click on a line of a building" + (" to soften it" if not alt else " to show it again"))
+            return True
+        edge = self._su_edge_near(x, y, bid)
+        if edge is None:
+            self._hint("Click right on a line (an edge) of the building")
+            return True
+        from ..project import _solid_of
+        from ..solid import mark_key
+
+        a, b = edge
+        now = (_solid_of(self.project.building(bid)).marks or {}).get(mark_key(a, b))
+        if alt:
+            kind, msg = (None, "Line back as it was") if now == "hard" else (
+                "hard", "Line shown again (it stays drawn) · Alt+click it again to put it back as it was")
+        else:
+            kind, msg = "soft", "Line softened: the faces each side read as one surface · Alt+click shows it again"
+        try:
+            self.project.mark_edge(bid, a, b, kind)
+        except ValueError as e:
+            self._hint(str(e))
+            self.statusBar().showMessage(str(e))
+            return True
+        self._after_model_change(select=[bid])
+        self._hint(msg)
+        self.statusBar().showMessage(msg + " (Ctrl+Z to undo)")
+        return True

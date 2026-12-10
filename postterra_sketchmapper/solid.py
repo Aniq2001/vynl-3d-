@@ -107,6 +107,13 @@ def face_axes(normal) -> tuple:
     return u, np.array([n[1] * u[2] - n[2] * u[1], n[2] * u[0] - n[0] * u[2], n[0] * u[1] - n[1] * u[0]])
 
 
+def mark_key(p, q) -> tuple:
+    """The key of the line from *p* to *q* in Solid.marks: both ends rounded to 0.1 mm, in order."""
+    a = tuple(round(float(c), 4) + 0.0 for c in np.asarray(p, float)[:3])
+    b = tuple(round(float(c), 4) + 0.0 for c in np.asarray(q, float)[:3])
+    return (a, b) if a <= b else (b, a)
+
+
 def envelope_facets(polygon: Polygon, planes, upper: bool = False) -> list:
     """Roof facets from planes z = a·x + b·y + c: each plane where it is the lowest (gable, hip, shed and pyramid
     roofs), or with *upper* the highest (valley and butterfly roofs). Returns [(2D polygon, (a, b, c))]."""
@@ -235,13 +242,15 @@ class CutZone:
 
 
 class Solid:
-    __slots__ = ("vertices", "faces", "zones", "_memo")
+    __slots__ = ("vertices", "faces", "zones", "_memo", "marks")
 
-    def __init__(self, vertices, faces, zones=None):
+    def __init__(self, vertices, faces, zones=None, marks=None):
         self.vertices = np.asarray(vertices, float).reshape(-1, 3)
         self.faces = [[[int(i) for i in loop] for loop in face] for face in faces]
         self.zones = None if zones is None else tuple(zones)  # CutZones; None: not set (a later edit keeps them)
         self._memo = None  # what is worked out once from the faces (a Solid never changes: edits make a new one)
+        self.marks = None if marks is None else dict(marks)  # the Eraser's Ctrl / Alt: {mark_key(p, q): "soft" |
+        # "hard"}; None: not set (an edit keeps the lines still there), empty: none, on purpose
 
     def kept(self, key: str, make):
         """*make()*, worked out once for this solid and kept (read-only)."""
@@ -257,7 +266,42 @@ class Solid:
 
     def with_zones(self, zones) -> "Solid":
         """The same faces with these cut zones (an empty tuple: none, on purpose)."""
-        return Solid(self.vertices, self.faces, tuple(zones))
+        return Solid(self.vertices, self.faces, tuple(zones), self.marks)
+
+    # ------------------------------------------------------------------ softened and hardened lines (Eraser)
+    def with_marks(self, marks) -> "Solid":
+        """The same faces with these softened / hardened lines ({mark_key(p, q): "soft" | "hard"})."""
+        return Solid(self.vertices, self.faces, self.zones, marks)
+
+    def marked(self, a, b, kind) -> "Solid":
+        """The line from point *a* to point *b* (an edge of this solid) softened ("soft": not drawn, the faces each
+        side read as one), hardened ("hard": drawn even on a soft fold) or back to normal (None)."""
+        key = mark_key(a, b)
+        if key not in {mark_key(self.vertices[i], self.vertices[j]) for i, j in self.edges()}:
+            raise FaceError("That line isn't an edge of the building's walls.")
+        marks = dict(self.marks or {})
+        if kind is None:
+            marks.pop(key, None)
+        else:
+            marks[key] = kind
+        return self.with_marks(marks)
+
+    def carried_marks(self, marks) -> dict | None:
+        """The marks (of the solid this one was made from) whose lines are still edges here."""
+        if not marks:
+            return None
+        have = {mark_key(self.vertices[i], self.vertices[j]) for i, j in self.edges()}
+        kept = {k: v for k, v in marks.items() if k in have}
+        return kept or None
+
+    def _moved_marks(self, fn) -> dict | None:
+        if not self.marks:
+            return None
+        out = {}
+        for (p, q), kind in self.marks.items():
+            pq = fn(np.array([p, q], float))
+            out[mark_key(pq[0], pq[1])] = kind
+        return out
 
     # ------------------------------------------------------------------ making one
     @classmethod
@@ -576,19 +620,22 @@ class Solid:
         return cls.from_facets(polygon, base_z, facets)
 
     def copy(self) -> "Solid":
-        return Solid(self.vertices.copy(), self.faces, self.zones)
+        return Solid(self.vertices.copy(), self.faces, self.zones, self.marks)
 
     # ------------------------------------------------------------------ saving
     def to_dict(self) -> dict:
         d = {"v": np.round(self.vertices, 6).tolist(), "f": self.faces}
         if self.zones:
             d["z"] = [z.to_dict() for z in self.zones]
+        if self.marks:
+            d["m"] = [[list(p), list(q), kind] for (p, q), kind in self.marks.items()]
         return d
 
     @classmethod
     def from_dict(cls, d) -> "Solid":
         zones = tuple(CutZone.from_dict(z) for z in d["z"]) if d.get("z") else None
-        return cls(np.asarray(d["v"], float), d["f"], zones)
+        marks = {mark_key(p, q): kind for p, q, kind in d["m"]} if d.get("m") else None
+        return cls(np.asarray(d["v"], float), d["f"], zones, marks)
 
     # ------------------------------------------------------------------ looking at it
     def loop_points(self, f: int, i: int = 0) -> np.ndarray:
@@ -932,7 +979,7 @@ class Solid:
         if np.linalg.det(a[:3, :3]) < 0:
             faces = [[loop[::-1] for loop in face] for face in faces]
         zones = None if self.zones is None else [z.transformed(a) for z in self.zones]
-        return Solid(v, faces, zones)
+        return Solid(v, faces, zones, self._moved_marks(lambda P: P @ a[:3, :3].T + a[:3, 3]))
 
     def push_pull(self, f, distance: float, new_sides: bool = False) -> "Solid":
         """Move face *f* out along its normal (in, if negative). Neighbouring faces at right angles stretch with
@@ -1271,7 +1318,11 @@ class Solid:
         V = self.vertices.copy()
         V[:, 2] = base + (V[:, 2] - base) * float(factor)
         zones = None if self.zones is None else [z.scaled_z(base, factor) for z in self.zones]
-        return Solid(V, self.faces, zones)
+        def up(P):
+            P = P.copy()
+            P[:, 2] = base + (P[:, 2] - base) * float(factor)
+            return P
+        return Solid(V, self.faces, zones, self._moved_marks(up))
 
     # ------------------------------------------------------------------ helpers
     def _planar(self, f: int, tol: float = 1e-4) -> bool:

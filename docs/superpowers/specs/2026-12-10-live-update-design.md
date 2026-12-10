@@ -78,8 +78,17 @@ auto-sync** (every 5 minutes) over "only when I say update".
   * `PostTerra-SketchMapper-Setup-<build>.exe`: the newest setup, uploaded when a setup is built (below).
 * Apps read `https://github.com/Anthony03s/postterra-sketchmapper-updates/releases/download/live/manifest.json`
   (a redirect to GitHub's file host; no sign-in, no API rate limit).
-* The compiled code in a public zip can be read by anyone who downloads it, the same as the setup shared today.
-  No `.py` source is in the zip, only `.pyc` and data files. Tests, docs and tools are left out.
+* **The code stays hidden (owner's choice):** updates and, from now on, setups carry compiled code only. Each
+  module is compiled with the runtime's Python 3.13 as a legacy `.pyc` beside where its `.py` was
+  (`compileall -b`), and the `.py` is left out (Python ignores `__pycache__` files when the source is missing).
+  Data files (pictures, JSON, shaders) are kept; tests, docs and tools are left out. People can run the app but not
+  simply open its code; a determined expert could still partly decode `.pyc` files.
+  * Costs: error tracebacks (also the "last error" in Send feedback) show file and line numbers but not the code
+    lines. `ui/designs_panel.py drawing_stamp()` and `khubaib.cut_files()` hash the `.py` bytes: they must hash the
+    file the module was actually loaded from (`.py` or `.pyc`), so the stamps still change when the code does.
+  * The next setup (the one that brings the updater) is already code-free, and each update replaces the whole
+    `app\` folder, so no `.py` stays behind. Setups shared before today still hold readable code; that can't be
+    taken back.
 
 ### manifest.json
 

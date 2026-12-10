@@ -19,7 +19,7 @@ from __future__ import annotations
 import math
 
 import numpy as np
-from PySide6 import QtCore, QtWidgets
+from PySide6 import QtCore
 from PySide6.QtCore import Qt
 
 from .. import drawnshape
@@ -93,13 +93,9 @@ class FreeRectangles:
         return False
 
     # ------------------------------------------------------------------ Rectangle (R): from the centre, typed sizes
-    @staticmethod
-    def _alt_held() -> bool:
-        return bool(QtWidgets.QApplication.keyboardModifiers() & Qt.AltModifier)
-
     def _rect_started(self, xy) -> str:
         """gui._rect_xy, the first point: Alt held makes it the centre. "@" counts from it. Returns the hint."""
-        self._rect_from_centre = self._alt_held()
+        self._rect_from_centre = self._alt_held()  # ui/mappaint.py
         self._last_pt = (float(xy[0]), float(xy[1]), float(self.project.ground_z()))
         if self._rect_from_centre:
             return f"From the centre: click a corner, or type width,height (e.g. 12,8) · {RECT_TAB_HINT} · Esc cancels"

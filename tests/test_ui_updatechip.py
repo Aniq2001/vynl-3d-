@@ -54,6 +54,12 @@ class _Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         st = self.server.state
         st.hits.append(self.path)
+        if self.path in st.moved:  # as GitHub's release downloads do: the file is somewhere else
+            self.send_response(302)
+            self.send_header("Location", st.moved[self.path])
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
         body = st.files.get(self.path)
         if body is None:
             self.send_error(404)
@@ -77,7 +83,8 @@ class _Handler(BaseHTTPRequestHandler):
 def server():
     srv = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
     srv.daemon_threads = True
-    srv.state = SimpleNamespace(files={}, cut=set(), hits=[], url=f"http://127.0.0.1:{srv.server_address[1]}/")
+    srv.state = SimpleNamespace(files={}, cut=set(), moved={}, hits=[],
+                                url=f"http://127.0.0.1:{srv.server_address[1]}/")
     t = threading.Thread(target=srv.serve_forever, daemon=True)
     t.start()
     yield srv.state
@@ -168,6 +175,9 @@ def help_items(win) -> dict:
 # ---------------------------------------------------------------------------------------------- the tests
 def test_new_build_is_staged_and_the_chip_shows(env, win):
     d = publish(env.server)
+    zip_path = "/" + d["zip"]
+    env.server.files["/objects" + zip_path] = env.server.files.pop(zip_path)
+    env.server.moved[zip_path] = env.server.url + "objects" + zip_path  # the download is sent on: it is followed
     up = uc.install(win)
     assert up is win.updater and win.update_chip.objectName() == "updateChip"
     assert win.update_chip.parent() is win.memory_meter.parent(), "the chip sits in the status strip"
@@ -179,8 +189,8 @@ def test_new_build_is_staged_and_the_chip_shows(env, win):
     assert win.update_chip.text() == "Update ready · Restart"
     assert "Downloading the update…" in said
     assert (env.inst / "app.next" / "postterra_sketchmapper" / "__init__.py").read_bytes() == b"# the new code\n"
-    assert "/" + d["zip"] in env.server.hits
-    assert not list((env.inst / "updates").glob("*.part"))
+    assert zip_path in env.server.hits and "/objects" + zip_path in env.server.hits
+    assert not list((env.inst / "updates").glob("app-*")), "no part file, and the unpacked zip is gone"
     assert store.settings().value("updates/last_check"), "the time of the check is kept"
     assert win._app_mutex == MUTEX and env.calls.carry == [env.inst]
 

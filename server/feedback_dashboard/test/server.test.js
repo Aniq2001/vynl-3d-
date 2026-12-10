@@ -6,7 +6,7 @@ const { makeGoogle, loadServer, JPEG } = require("./fakes");
 
 const PAGE = "<!DOCTYPE html><title>dash</title>DASHBOARD_PAGE";
 const HEADER = ["Received", "Sent", "ID", "Kind", "Rating", "Message", "Contact", "Details", "Picture", "Status",
-  "Note", "Changed by", "Changed at"];
+  "Note", "Changed by", "Changed at", "More pictures", "Video"];
 const plain = (x) => JSON.parse(JSON.stringify(x)); // values from the script's own realm, made comparable
 
 /** A set-up script (the owner ran setup); *who* ({active, effective, noAccess}) is who calls it from then on. */
@@ -156,7 +156,7 @@ test("past the day's picture budget a report is kept without its picture", () =>
   const { g, s } = ready();
   g.props.set("DAY", TODAY());
   g.props.set("DAY_COUNT", "3");
-  g.props.set("DAY_PICTURE_BYTES", String(50000000 - 1000));
+  g.props.set("DAY_PICTURE_BYTES", String(100000000 - 1000));
   assert.deepEqual(post(s, good({ picture: JPEG(2048).toString("base64") })), { ok: true, id: "a1b2c3d4e5f6" });
   assert.equal(g.files().length, 0, "no picture kept");
   const rows = g.sheet("Reports").rows;
@@ -230,7 +230,7 @@ test("ptList pages newest first and counts everything", () => {
   assert.equal(first.canEdit, true);
   assert.equal(first.moved, "");
   assert.deepEqual(Object.keys(first.reports[0]).sort(), ["changedAt", "changedBy", "contact", "created", "details",
-    "id", "kind", "message", "note", "picture", "rating", "received", "status"].sort());
+    "id", "kind", "message", "note", "picture", "pictures", "rating", "received", "status", "video"].sort());
 });
 
 test("ptList refuses strangers and people without the folder", () => {
@@ -519,4 +519,225 @@ test("a visitor whose e-mail box was left unticked is told how to fix it", () =>
   assert.match(out.getContent(), /e-mail address/);
   assert.match(out.getContent(), /Select all/);
   assert.match(out.getContent(), /myaccount.google.com.permissions/);
+});
+
+
+// ------------------------------------------------------------------ several pictures and videos (v2)
+const PIECE = 4194304;
+const UPLOAD = "https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable";
+const SESSION = "https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&upload_id=abc";
+const pics = (n) => Array.from({ length: n }, (_, i) => JPEG(100 + i).toString("base64"));
+const video = (bytes = 2 * PIECE + 100, more = {}) => ({ id: "0f0f0f0f0f0f", name: "clip.mp4", bytes,
+  parts: Math.ceil(bytes / PIECE), type: "video/mp4", ...more });
+const good2 = (more = {}) => ({ ...good(), v: 2, pictures: [], ...more });
+const rowOf = (g, id) => {
+  const rows = g.sheet("Reports").rows;
+  const r = rows.find((x) => x[2] === id);
+  return r && Object.fromEntries(rows[0].map((h, i) => [h, r[i] === undefined ? "" : r[i]]));
+};
+const piece = (index, v = video(), more = {}) => {
+  const size = index < v.parts - 1 ? PIECE : v.bytes - PIECE * (v.parts - 1);
+  return { v: 2, part_of: "a1b2c3d4e5f6", video: v.id, index, parts: v.parts,
+    data: Buffer.alloc(size, index + 1).toString("base64"), ...more };
+};
+const started = (g) => g.fetchAnswers.push({ code: 200, text: "", headers: { location: SESSION } });
+
+test("v2 report keeps every picture", () => {
+  const { g, s } = ready();
+  assert.deepEqual(post(s, good2({ pictures: pics(3) })), { ok: true, id: "a1b2c3d4e5f6" });
+  assert.equal(g.files().length, 3);
+  const row = rowOf(g, "a1b2c3d4e5f6");
+  const more = String(row["More pictures"]).split(",");
+  assert.equal(more.length, 2);
+  assert.ok(row.Picture && !more.includes(row.Picture));
+  const r = plain(s.ptList(0)).reports[0];
+  assert.equal(r.pictures, 3);
+  assert.equal(r.picture, true);
+  assert.equal(post(s, good2({ id: "bbbbbbbbbbbb" })).ok, true, "v2 with no pictures and no video");
+});
+
+test("a sixth picture, or v2 with a single picture field, is refused", () => {
+  const { g, s } = ready();
+  assert.equal(post(s, good2({ pictures: pics(6) })).ok, false);
+  assert.equal(post(s, good2({ picture: pics(1)[0] })).ok, false);
+  assert.equal(post(s, good2({ pictures: "x" })).ok, false);
+  for (const v of [video(25000001), video(1000, { parts: 2 }), video(1000, { type: "text/plain" }),
+    video(1000, { id: "nope" }), video(1000, { name: "" })]) {
+    assert.equal(post(s, good2({ video: v })).ok, false, JSON.stringify(v));
+  }
+  assert.equal(g.sheet("Reports").rows.length, 1);
+});
+
+test("a video is started as one resumable upload", () => {
+  const { g, s } = ready();
+  started(g);
+  assert.deepEqual(post(s, good2({ video: video() })), { ok: true, id: "a1b2c3d4e5f6" });
+  const [call] = g.fetches;
+  assert.equal(call.url, UPLOAD);
+  assert.equal(call.opts.method, "post");
+  assert.equal(call.opts.headers.Authorization, "Bearer token");
+  assert.equal(call.opts.headers["X-Upload-Content-Type"], "video/mp4");
+  assert.equal(call.opts.headers["X-Upload-Content-Length"], String(2 * PIECE + 100));
+  assert.deepEqual(JSON.parse(call.opts.payload), { name: "a1b2c3d4e5f6.mp4", parents: [g.props.get("VIDEOS_ID")] });
+  assert.equal(rowOf(g, "a1b2c3d4e5f6").Video, "Arriving 0 of 3");
+  assert.equal(JSON.parse(g.props.get("VIDEO_a1b2c3d4e5f6")).session, SESSION);
+  assert.equal(plain(s.ptList(0)).reports[0].video, "arriving 0 of 3");
+  assert.equal(g.props.get("DAY_VIDEO_BYTES"), String(2 * PIECE + 100));
+});
+
+test("a video that cannot be started keeps the report waiting on the PC", () => {
+  const { g, s } = ready();
+  g.fetchAnswers.push({ code: 403, text: "no" });
+  assert.deepEqual(post(s, good2({ pictures: pics(2), video: video() })), { ok: false, why: "busy" });
+  assert.equal(g.sheet("Reports").rows.length, 1);
+  assert.equal(g.files().length, 0, "no pictures kept twice when it comes again");
+});
+
+test("pieces go into that upload in order and the last makes the file", () => {
+  const { g, s } = ready();
+  started(g);
+  post(s, good2({ video: video() }));
+  g.fetchAnswers.push({ code: 308, text: "" }, { code: 308, text: "" }, { code: 200, text: JSON.stringify({ id: "vid1" }) });
+  for (const i of [0, 1, 2]) {
+    assert.deepEqual(post(s, piece(i)), { ok: true, id: "a1b2c3d4e5f6", index: i });
+    const call = g.fetches.at(-1);
+    assert.equal(call.url, SESSION);
+    assert.equal(call.opts.method, "put");
+    assert.equal(call.opts.followRedirects, false);
+    const start = i * PIECE, size = i < 2 ? PIECE : 100;
+    assert.equal(call.opts.headers["Content-Range"], `bytes ${start}-${start + size - 1}/${2 * PIECE + 100}`);
+    assert.equal(call.opts.payload.length, size);
+  }
+  assert.equal(rowOf(g, "a1b2c3d4e5f6").Video, "vid1");
+  assert.equal(g.props.get("VIDEO_a1b2c3d4e5f6"), undefined);
+  assert.equal(plain(s.ptList(0)).reports[0].video, "ready");
+  assert.deepEqual(post(s, piece(2)), { ok: true, id: "a1b2c3d4e5f6", index: 2 }, "a late repeat of the last");
+});
+
+test("a repeated piece is answered ok and not sent again; one out of order is busy", () => {
+  const { g, s } = ready();
+  started(g);
+  post(s, good2({ video: video() }));
+  assert.deepEqual(post(s, piece(1)), { ok: false, why: "busy" });
+  assert.equal(g.fetches.length, 1);
+  g.fetchAnswers.push({ code: 308, text: "" });
+  post(s, piece(0));
+  const n = g.fetches.length;
+  assert.deepEqual(post(s, piece(0)), { ok: true, id: "a1b2c3d4e5f6", index: 0 });
+  assert.equal(g.fetches.length, n);
+  assert.equal(rowOf(g, "a1b2c3d4e5f6").Video, "Arriving 1 of 3");
+  g.fetchAnswers.push({ code: 503, text: "" });
+  assert.deepEqual(post(s, piece(1)), { ok: false, why: "busy" }, "Google busy: the app tries again");
+  assert.equal(JSON.parse(g.props.get("VIDEO_a1b2c3d4e5f6")).taken, 1);
+  assert.equal(post(s, piece(1, video(), { data: "AAAA" })).ok, false, "a piece of the wrong size");
+});
+
+test("a piece for an unknown, deleted or video-less report is not wanted", () => {
+  const { g, s } = ready();
+  assert.match(post(s, piece(0)).why, /^no video wanted/);
+  post(s, good2({ pictures: pics(2) }));
+  assert.match(post(s, piece(0)).why, /^no video wanted/);
+  s.ptDelete("a1b2c3d4e5f6");
+  started(g);
+  post(s, good2({ id: "bbbbbbbbbbbb", video: video() }));
+  s.ptDelete("bbbbbbbbbbbb");
+  assert.equal(g.props.get("VIDEO_bbbbbbbbbbbb"), undefined);
+  assert.match(post(s, piece(0, video(), { part_of: "bbbbbbbbbbbb" })).why, /^no video wanted/);
+  assert.equal(post(s, piece(0, video(), { part_of: "nope" })).ok, false);
+});
+
+test("past the day's video budget the report is kept without its video, with a note", () => {
+  const { g, s } = ready();
+  g.props.set("DAY", TODAY());
+  g.props.set("DAY_VIDEO_BYTES", String(300000000 - 1000));
+  assert.deepEqual(post(s, good2({ video: video() })), { ok: true, id: "a1b2c3d4e5f6" });
+  assert.equal(g.fetches.length, 0);
+  const row = rowOf(g, "a1b2c3d4e5f6");
+  assert.equal(row.Video, "");
+  assert.match(row.Note, /video/i);
+  assert.match(post(s, piece(0)).why, /^no video wanted/);
+});
+
+test("with under 1 GB free in Drive reports keep coming without media", () => {
+  const { g, s } = ready();
+  g.storageLimit = 15000000000;
+  g.storageUsed = 15000000000 - 500000000;
+  assert.deepEqual(post(s, good2({ pictures: pics(2), video: video() })), { ok: true, id: "a1b2c3d4e5f6" });
+  assert.equal(g.files().length, 0);
+  assert.equal(g.fetches.length, 0);
+  assert.match(rowOf(g, "a1b2c3d4e5f6").Note, /Drive/);
+  g.storageLimit = 0; // no limit
+  assert.equal(post(s, good({ id: "bbbbbbbbbbbb", picture: pics(1)[0] })).ok, true);
+  assert.equal(g.files().length, 1);
+});
+
+test("a dropped video marks the row", () => {
+  const { g, s } = ready();
+  started(g);
+  post(s, good2({ video: video() }));
+  assert.deepEqual(post(s, { v: 2, part_of: "a1b2c3d4e5f6", video: "0f0f0f0f0f0f", dropped: true }),
+    { ok: true, id: "a1b2c3d4e5f6" });
+  assert.equal(rowOf(g, "a1b2c3d4e5f6").Video, "Did not arrive");
+  assert.equal(g.props.get("VIDEO_a1b2c3d4e5f6"), undefined);
+  assert.equal(plain(s.ptList(0)).reports[0].video, "missing");
+});
+
+test("deleting a report bins its pictures and its video", () => {
+  const { g, s } = ready();
+  started(g);
+  post(s, good2({ pictures: pics(3), video: video(1000) }));
+  g.fetchAnswers.push({ code: 200, text: JSON.stringify({ id: "vid1" }) });
+  post(s, piece(0, video(1000)));
+  g.items.set("vid1", { id: "vid1", kind: "file", name: "a1b2c3d4e5f6.mp4", mime: "video/mp4", bytes: [],
+    parent: g.props.get("VIDEOS_ID"), trashed: false });
+  s.ptDelete("a1b2c3d4e5f6");
+  assert.ok(g.files().every((f) => f.trashed), "every picture and the video are in the bin");
+  assert.equal(g.files().length, 4);
+});
+
+test("a moved script forwards pieces and dropped messages", () => {
+  const { g, s } = ready();
+  moved(g, s);
+  g.fetchAnswers.push({ code: 200, text: JSON.stringify({ ok: true, id: "a1b2c3d4e5f6", index: 0 }) });
+  assert.deepEqual(post(s, piece(0)), { ok: true, id: "a1b2c3d4e5f6", index: 0 });
+  assert.equal(g.fetches.at(-1).url, NEW_RECEIVER);
+  assert.equal(JSON.parse(g.fetches.at(-1).opts.payload).index, 0);
+  g.fetchAnswers.push({ code: 200, text: JSON.stringify({ ok: false, why: "no video wanted: no such report" }) });
+  assert.match(post(s, piece(0)).why, /^no video wanted/);
+  g.fetchAnswers.push({ code: 200, text: JSON.stringify({ ok: true, id: "a1b2c3d4e5f6" }) });
+  assert.deepEqual(post(s, { v: 2, part_of: "a1b2c3d4e5f6", video: "0f0f0f0f0f0f", dropped: true }),
+    { ok: true, id: "a1b2c3d4e5f6" });
+});
+
+test("setup adds the two new columns to an existing sheet and makes Videos", () => {
+  const { g, s } = ready();
+  for (const tab of ["Reports", "Deleted"]) g.sheet(tab).rows[0] = HEADER.slice(0, 13);
+  g.props.delete("VIDEOS_ID");
+  s.setup();
+  for (const tab of ["Reports", "Deleted"]) assert.deepEqual(plain(g.sheet(tab).rows[0]), HEADER);
+  assert.equal(g.items.get(g.props.get("VIDEOS_ID")).name, "Videos");
+  assert.equal(g.items.get(g.props.get("VIDEOS_ID")).parent, g.props.get("FOLDER_ID"));
+});
+
+test("bringOver carries every picture and a complete video, not one still arriving", () => {
+  const { g, s } = ready();
+  const old = g.SpreadsheetApp.create("PostTerra feedback reports");
+  const tab = old.insertSheet("Reports");
+  const folder = g.DriveApp.createFolder("old");
+  const make = (name) => folder.createFile(g.Utilities.newBlob(Array.from(JPEG(40)), "image/jpeg", name)).getId();
+  tab.appendRow(HEADER);
+  const row = (id, more) => HEADER.map((h) => ({ Received: "2026-11-01T10:00:00.000Z", Sent: "2026-11-01T18:00:00",
+    ID: id, Kind: "Problem", Rating: 2, Message: `old ${id}`, Status: "New", ...more })[h] ?? "");
+  tab.appendRow(row("dddddddddddd", { Picture: make("d1.jpg"), "More pictures": [make("d2.jpg"), make("d3.jpg")].join(","),
+    Video: make("d.mp4") }));
+  tab.appendRow(row("eeeeeeeeeeee", { Video: "Arriving 1 of 3" }));
+  s.BRING_OVER_FROM = old.getUrl();
+  s.bringOver();
+  const d = rowOf(g, "dddddddddddd");
+  const mine = (id) => g.items.get(id) && g.items.get(id).parent;
+  assert.equal(mine(d.Picture), g.props.get("PICTURES_ID"));
+  assert.deepEqual(String(d["More pictures"]).split(",").map(mine), [g.props.get("PICTURES_ID"), g.props.get("PICTURES_ID")]);
+  assert.equal(mine(d.Video), g.props.get("VIDEOS_ID"));
+  assert.equal(rowOf(g, "eeeeeeeeeeee").Video, "Did not arrive");
+  assert.match(g.logs.at(-1), /Brought over 2 reports \(3 pictures, 1 video\)/);
 });

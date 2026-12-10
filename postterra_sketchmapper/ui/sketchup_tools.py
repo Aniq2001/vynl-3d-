@@ -376,6 +376,8 @@ class SketchUpTools(SandboxTools):
         self._sb_drag = None
         if hasattr(self, "_ext_tools_mode_changed"):  # Lasso, Dimension, Solid Tools ... (ui/extension_tools.py)
             self._ext_tools_mode_changed(mode)
+        if hasattr(self, "_rect_axes_mode_changed"):  # Rectangle chips, Turn axes (ui/rectaxes.py)
+            self._rect_axes_mode_changed(mode)
 
     def _su_tools_click(self, mode, x, y, ctrl=False) -> bool:
         done = self._ext_tools_click(mode, x, y) if hasattr(self, "_ext_tools_click") else None
@@ -398,6 +400,8 @@ class SketchUpTools(SandboxTools):
         return False
 
     def _su_tools_move(self, x, y):
+        if hasattr(self, "_rect_axes_move") and self._rect_axes_move(x, y):  # Turn axes, edge guides (ui/rectaxes.py)
+            return
         if hasattr(self, "_ext_tools_move") and self._ext_tools_move(x, y):
             return
         st = self._su_state
@@ -412,6 +416,8 @@ class SketchUpTools(SandboxTools):
 
     def _su_typed(self, text) -> bool:
         """A value typed in the command line while one of these tools is on (then the guides' own typing)."""
+        if hasattr(self, "_rect_axes_typed") and self._rect_axes_typed(text):  # AXES: an angle (ui/rectaxes.py)
+            return True
         if hasattr(self, "_ext_typed") and self._ext_typed(text):  # Pipe radius, Round Corner ... (extension_tools)
             return True
         mode = self.click_mode
@@ -913,7 +919,10 @@ class SketchUpTools(SandboxTools):
         p = np.asarray(p, float)
         b3 = None if base is None else np.asarray(base, float)
         xy = self._cad_xy(p[:2], b3, (x, y))[0]
-        return np.array([xy[0], xy[1], p[2] if base is None else float(base[2])])
+        out = np.array([xy[0], xy[1], p[2] if base is None else float(base[2])])
+        if base is not None and hasattr(self, "_rrect_inferred"):  # parallel / square to an edge (ui/rectaxes.py)
+            out = self._rrect_inferred(x, y, base, out)
+        return out
 
     def _protractor_click(self, x, y) -> bool:
         st = self._su_state
@@ -1010,11 +1019,18 @@ class SketchUpTools(SandboxTools):
             if np.linalg.norm(q[:2] - pts[0][:2]) < 0.01:
                 return False
             pts.append(np.asarray(q, float))
-            self._hint("Rotated Rectangle: click or type the width · Esc cancels")
+            if hasattr(self, "_rrect_side_done"):  # its guide goes (ui/rectaxes.py)
+                self._rrect_side_done()
+            self._hint("Rotated Rectangle: click or type the width (minus: the other side) · Esc cancels")
             return True
-        return self._rrect_finish(side_offset(pts[0], pts[1], q))
+        w = side_offset(pts[0], pts[1], q)
+        if hasattr(self, "_rrect_width"):  # in snap steps unless it snapped (ui/rectaxes.py)
+            w = self._rrect_width(q)
+        return self._rrect_finish(w)
 
     def _rrect_finish(self, width) -> bool:
+        if hasattr(self, "_clear_rect_guide"):  # ui/rectaxes.py
+            self._clear_rect_guide()
         a, b = self._su_state["pts"][:2]
         poly = rotated_rectangle(a, b, width)
         self._su_state = None
@@ -1033,16 +1049,25 @@ class SketchUpTools(SandboxTools):
         z = pts[0][2] + 0.05
         if len(pts) == 1:
             d = q[:2] - pts[0][:2]
-            self._show_preview([np.array([[*pts[0][:2], z], [*q[:2], z]])], [[*q[:2], z]],
-                               [f"{np.linalg.norm(d):.2f} m at {signed_angle((1, 0), d):.1f}°"])
+            label = f"{np.linalg.norm(d):.2f} m at {signed_angle((1, 0), d):.1f}°"
+            if hasattr(self, "_rrect_side_label"):  # from the red axis, "parallel to the edge" (ui/rectaxes.py)
+                label = self._rrect_side_label(d)
+            self._show_preview([np.array([[*pts[0][:2], z], [*q[:2], z]])], [[*q[:2], z]], [label])
+            if hasattr(self, "_show_rect_guide"):  # the dashed guide and the edge it follows (ui/rectaxes.py)
+                self._show_rect_guide(pts[0][:2], q[:2], z)
             return
         w = side_offset(pts[0], pts[1], q)
+        if hasattr(self, "_rrect_width"):  # in snap steps unless it snapped; the guide goes (ui/rectaxes.py)
+            self._clear_rect_guide()
+            w = self._rrect_width(q)
         r = np.asarray(rotated_rectangle(pts[0], pts[1], w).exterior.coords)[:, :2]
         length = float(np.linalg.norm(pts[1][:2] - pts[0][:2]))
         self._show_preview([np.column_stack([r, np.full(len(r), z)])], [[*r[:4].mean(0), z]],
                            [f"{length:.2f} × {abs(w):.2f} m"])
 
     def _rrect_typed(self, text) -> bool:
+        """Typed while drawing: ``12`` (along the mouse), ``12,30`` or ``12<30`` (the angle from the red axis) or
+        ``12,8,30`` (length, width, angle: done at once) for the first side; then the width (``-8``: the other side)."""
         from .. import cad
         from ..cad import CadInputError
 
@@ -1050,25 +1075,30 @@ class SketchUpTools(SandboxTools):
         pts = st["pts"]
         x, y = self.plotter.iren.interactor.GetEventPosition()
         cur = self._plan_point(x, y, pts[-1])
+        red = self.draw_axes()[0] if hasattr(self, "draw_axes") else 0.0  # turned drawing axes (ui/rectaxes.py)
         if len(pts) == 1:
-            nums = _numbers(text)
-            if not nums:
+            nums = _numbers(text.strip().replace("<", ","))  # length<angle, as AutoCAD's polar points
+            if not nums or len(nums) > 3 or nums[0] <= 0:
                 return False
             length = nums[0]
-            if len(nums) > 1:  # length,angle
-                d = turn((1.0, 0.0), nums[1])
+            if len(nums) > 1:  # length,angle or length,width,angle
+                d = turn((1.0, 0.0), red + nums[-1])
             else:
                 d = None if cur is None else cur[:2] - pts[0][:2]
                 if d is None or np.linalg.norm(d) < 1e-9:
-                    d = np.array([1.0, 0.0])
+                    d = turn((1.0, 0.0), red)
                 d = d / np.linalg.norm(d)
-            if length <= 0:
+            self.cmd_bar.log(f"Rotated Rectangle: {text}")
+            if not self._rrect_point(np.array([*(pts[0][:2] + d * length), pts[0][2]])):
                 return False
-            return self._rrect_point(np.array([*(pts[0][:2] + d * length), pts[0][2]]))
+            return self._rrect_finish(nums[1]) if len(nums) == 3 else True
         try:
             w = cad.parse_length(text)
         except CadInputError:
             return False
+        self.cmd_bar.log(f"Rotated Rectangle: width {text}")
+        if w < 0:  # minus: the other side from the mouse
+            return self._rrect_finish(w if cur is None or side_offset(pts[0], pts[1], cur) >= 0 else -w)
         side = -1.0 if cur is not None and side_offset(pts[0], pts[1], cur) < 0 else 1.0
         return self._rrect_finish(side * abs(w))
 

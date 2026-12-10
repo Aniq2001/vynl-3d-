@@ -483,6 +483,9 @@ class NavigationTools:
         lod = getattr(self, "lod", None)
         if lod is not None:
             lod.moving() if on else lod.stopped()
+        batch = getattr(self, "batch", None)
+        if batch is not None:  # a drag only: a wheel notch is one frame, too short to be worth merging for
+            batch.moving(self.model_actors) if on and self._nav is not None else batch.stopped()
 
     def _nav_end(self, obj):
         nav, self._nav = self._nav, None

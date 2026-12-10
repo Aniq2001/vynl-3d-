@@ -3,7 +3,8 @@
     python tools/bench_drawing.py                     # a made-up town of 400 buildings
     python tools/bench_drawing.py --buildings 1200
     python tools/bench_drawing.py --project "C:/path/to/design.ptsm"
-    python tools/bench_drawing.py --profile           # and the 25 slowest functions of the drawing moves (cProfile)
+    python tools/bench_drawing.py --profile           # and the 25 slowest functions of the Polygon moves (cProfile)
+    python tools/bench_drawing.py --profile orbit     # ... of the orbit moves
 
 It drives the app's own MainWindow, kept off the screen (Qt's WA_DontShowOnScreen: the 3D view draws on the graphics
 card as usual, nothing is shown and nothing is read from the screen), through the mouse moves of Line, Polygon and
@@ -31,7 +32,8 @@ def main(argv=None) -> int:
     ap.add_argument("--buildings", type=int, default=400, help="buildings in the made-up town (default 400)")
     ap.add_argument("--project", help="open this saved project (.ptsm) instead of the made-up town")
     ap.add_argument("--moves", type=int, default=MOVES, help=f"mouse moves per case (default {MOVES})")
-    ap.add_argument("--profile", action="store_true", help="also profile the Polygon moves with cProfile")
+    ap.add_argument("--profile", nargs="?", const="draw", choices=("draw", "orbit"),
+                    help="also profile the Polygon moves (draw, the default) or the orbit with cProfile")
     args = ap.parse_args(argv)
 
     os.environ["POSTTERRA_HOME"] = tempfile.mkdtemp(prefix="postterra_home_")
@@ -196,14 +198,22 @@ def main(argv=None) -> int:
         import pstats
 
         overview()
-        start_polygon()
+        if args.profile == "orbit":
+            iren.SetEventInformation(cx, cy, 0, 0, "\0", 0)
+            iren.MiddleButtonPressEvent()
+            path = [(cx + 6 * k, cy + (k % 7)) for k in range(1, n + 1)]
+        else:
+            start_polygon()
+            path = ground_path(a)
         prof = cProfile.Profile()
-        path = ground_path(a)
         prof.enable()
         for x, y in path:
             move_to(x, y)
             app.processEvents()
+            rw.WaitForCompletion()
         prof.disable()
+        if args.profile == "orbit":
+            iren.MiddleButtonReleaseEvent()
         win.escape_pressed()
         pstats.Stats(prof).sort_stats("cumulative").print_stats(25)
 

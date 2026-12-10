@@ -97,10 +97,15 @@ def tiles_under(corners_lonlat, z: int) -> list[tuple[int, int]]:
 
 def pick_zoom_for(corners_lonlat) -> int:
     """pick_zoom for an area given by its corners: the closest zoom whose tiles under it are at most MAX_TILES."""
-    lat = float(np.mean(np.asarray(corners_lonlat, float)[:, 1]))
+    ll = np.asarray(corners_lonlat, float)[:, :2]
+    lat = float(ll[:, 1].mean())
+    (lon0, lat0), (lon1, lat1) = ll.min(axis=0), ll.max(axis=0)
     for z in range(MAX_ZOOM, -1, -1):
         if metres_per_pixel(lat, z) < MIN_MPP:
             continue
+        x0, y0, x1, y1 = _tile_range(lon0, lat0, lon1, lat1, z)
+        if (x1 - x0 + 1) * (y1 - y0 + 1) > 4 * MAX_TILES:  # far too many to count one by one (a huge file up close):
+            continue  # a turned square covers half its box, so this zoom can't fit anyway
         if len(tiles_under(corners_lonlat, z)) <= MAX_TILES:
             return z
     return 0

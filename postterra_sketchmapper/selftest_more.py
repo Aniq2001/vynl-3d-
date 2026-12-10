@@ -4191,6 +4191,73 @@ def check_roof_edge_drag_move_and_roofs_by_hand(win, files):
     win.set_mode("select")
 
 
+def check_select_a_roof_and_delete_it(win, files):
+    """Select: a click on a house's roof piece selects just the roof (its building's row too; the highlight lies on
+    the roof only), Delete takes the roof off and leaves the walls as they were; a click on a wall selects the whole
+    building; the right-click menu on a roof offers "Delete roof"; Undo brings the roof back."""
+    import math
+
+    from shapely.geometry import box
+
+    from .gui import _world_to_display
+    from .roofs import RoofSpec
+
+    if win.is_presenting:
+        win.leave_present()
+    win.new_scene()
+    win.set_view_count(1)
+    prj = win.project
+    b = prj.add_building(box(0, 0, 10, 6), 6.0, base_z=0.0)
+    b = prj.set_roof(b.id, RoofSpec("gable"))
+    walls = b.solid
+    win._after_model_change(select=[])
+    cam = win.plotter.renderer.GetActiveCamera()
+    cam.SetFocalPoint(5, 3, 5)
+    cam.SetPosition(5, -22, 18)
+    cam.SetViewUp(0, 0, 1)
+    win.plotter.renderer.ResetCameraClippingRange()
+    win.plotter.render()
+
+    def px(p):
+        return _world_to_display(win.plotter, np.asarray(p, float))
+
+    a = math.radians(30.0)
+    slope = (5.0, 1.5, 6.0 + 1.5 * math.tan(a) + 0.2 / math.cos(a))  # the south slope, halfway up
+    wall = (5.0, 0.0, 3.0)
+    win.set_mode("select")
+
+    # 1. a click on the roof: just the roof
+    assert win.click_at(*px(slope)), "a click on the roof selected nothing"
+    assert win.selected_roof == b.id, f"the roof was not selected: {win.selected_roof}"
+    assert list(win._selected_building_ids()) == [b.id], "the building's row was not selected with its roof"
+    win.render_outlines()
+    pts = np.asarray(win.highlight_actor.mapper.dataset.points)
+    low = float(b.roof.solid.vertices[:, 2].min())  # its overhanging eaves: below the walls' top
+    assert len(pts) and pts[:, 2].min() >= low - 0.01, f"the highlight reaches below the roof: {pts[:, 2].min()}"
+
+    # 2. Delete: the roof goes, the walls stay
+    steps = len(prj._undo)
+    win.delete_selection()
+    nb = prj.building(b.id)
+    assert nb is not None and nb.roof is None, "Delete did not take the roof off"
+    assert nb.solid is walls, "Delete changed the walls"
+    assert len(prj._undo) == steps + 1 and win.selected_roof is None
+
+    # 3. Undo brings it back; a click on a wall selects the whole building
+    win.undo()
+    assert prj.building(b.id).roof is not None, "Undo did not bring the roof back"
+    assert win.click_at(*px(wall)), "a click on the wall selected nothing"
+    assert win.selected_roof is None and list(win._selected_building_ids()) == [b.id], "a wall click took the roof"
+
+    # 4. the right-click menu on the roof
+    menu = win.view_menu_at(*px(slope))
+    names = [act.text() for act in menu.actions()]
+    menu.deleteLater()
+    assert "Delete roof" in names, names
+    assert win.selected_roof == b.id, "the right-click did not select the roof"
+    win.new_scene()
+
+
 CHECKS = (
     check_sticker_edits_redraw_the_plan_chip_and_wall_bar,
     check_opening_a_file_forgets_the_chosen_wall,
@@ -4246,6 +4313,7 @@ CHECKS = (
     check_selecting_a_building_draws_the_view_once,
     check_the_welcome_tour_shows_the_basics,
     check_roof_edge_drag_move_and_roofs_by_hand,
+    check_select_a_roof_and_delete_it,
 )
 
 

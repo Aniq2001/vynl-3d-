@@ -67,6 +67,7 @@ from .ui.extension_tools import EXT_CLICK_TOOLS, ExtensionTools
 from .ui.facetools import FaceTools
 from .ui.selectmove import SelectMove
 from .ui.cuttools import CutTools
+from .ui.roofsel import RoofSelect
 from .ui.facadetools import FacadeTools
 from .ui.ornamenttools import OrnamentTools
 from .ui.designtools import DesignTools
@@ -427,7 +428,7 @@ class TextStickerDialog(QtWidgets.QDialog):
 # =========================================================================== main window
 class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, ExtensionTools, SketchUpTools, TrayPanels, SketchTools, CadTools, MapTools, MapLayer,
                  MapPaintTools, FaceTools, CutTools, FacadeTools, OrnamentTools, KhubaibTools, DesignTools, CommunityTools,
-                 WarehouseTools, SelectMove,
+                 WarehouseTools, SelectMove, RoofSelect,
                  QtWidgets.QMainWindow):
     def paintEvent(self, e):
         """The soft colour backdrop that the glass panels let through."""
@@ -575,6 +576,7 @@ class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, 
         self._init_sketchup_tools()  # Follow Me, 3D Text, Walk / Look Around / Position Camera, Protractor ...
         self._init_extension_tools()  # Lasso, Dimension, Solid Tools, Extensions menu ... (ui/extension_tools.py)
         self._init_cut_tools()  # Cut: a square, circle, curve or free shape pushed into a wall (ui/cuttools.py)
+        self._init_roof_select()  # Select: a click on a roof piece picks just the roof (ui/roofsel.py)
         self._init_warehouse()  # File / View › 3D Warehouse…: ready-made models (ui/warehousetools.py)
         self._init_tray()
         self._init_compact()  # File › Make the model compact…
@@ -2935,11 +2937,17 @@ class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, 
                                                            lighting=False)
         sel = set(self._selected_building_ids())
         hb = [b for b in blds if b.id in sel]
+        rb = self.selected_roof_building()  # a roof piece selected on its own (ui/roofsel.py): just its lines
         if hb and not presenting:  # selected buildings are always shown, even with outlines hidden
-            self.highlight_actor = self.plotter.add_mesh(lines_mesh(self._outline_polylines(hb)), color=vs.highlight,
+            lines = (self._solid_outline(rb.roof.solid, float(getattr(self, "soften_angle", 20.0))) if rb is not None
+                     else self._outline_polylines(hb))
+            self.highlight_actor = self.plotter.add_mesh(lines_mesh(lines), color=vs.highlight,
                                                          line_width=5, pickable=False, name="highlight",
                                                          reset_camera=False, lighting=False)
-        self._render_dimensions(hb[0] if len(hb) == 1 and not presenting else None)
+        if rb is not None and not presenting:
+            self._render_roof_labels(rb)
+        else:
+            self._render_dimensions(hb[0] if len(hb) == 1 and not presenting else None)
         self.render_group_marks()
         self._apply_section()
         self.render_plan()
@@ -4485,19 +4493,22 @@ class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, 
         if hit is None:
             return None
         actor, cell, pos, n = hit
-        bid, mid, addr, found, part = None, None, _addr(actor), None, None
+        bid, mid, addr, found, part, roof = None, None, _addr(actor), None, None, False
         for i, (a, obj) in enumerate(zip(self.model_actors, self.model_objs)):
             if _addr(a) != addr:
                 continue
             found = obj
             if obj.building_ids is not None and 0 <= cell < len(obj.building_ids):
                 bid = int(obj.building_ids[cell])
+                rp = getattr(obj, "roof_part", None)  # a triangle of the building's roof piece (roofs.py)
+                roof = rp is not None and 0 <= cell < len(rp) and bool(rp[cell])
             if getattr(obj, "model_id", None) is not None:
                 mid = int(obj.model_id)
                 # which of its parts (a door's leaf, frame, glass ...): a model is drawn one surface per part
                 part = sum(1 for o in self.model_objs[:i] if getattr(o, "model_id", None) == mid)
         # obj / cell: the surface and triangle clicked (Sample Paint copies the real picture there)
-        return {"bid": bid, "mid": mid, "pos": pos, "normal": n, "obj": found, "cell": cell, "part": part}
+        return {"bid": bid, "mid": mid, "pos": pos, "normal": n, "obj": found, "cell": cell, "part": part,
+                "roof": roof}
 
     def _footprint_at(self, xy):
         """The visible building whose footprint holds the point (the smallest one, e.g. a tower on a roof)."""
@@ -4634,9 +4645,14 @@ class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, 
         if bid is not None:
             if not ctrl:
                 self._clear_model_selection()
+            if mode == "select" and not ctrl and hit.get("roof"):  # a roof piece: just the roof (ui/roofsel.py)
+                if self.select_roof(bid):
+                    return True
+            self.clear_roof_selection()
             self._select_building(bid, toggle=ctrl)
             return True
         if mode == "select" and not ctrl:
+            self.selected_roof = None
             self.bld_list.clearSelection()
             self._clear_model_selection()
         return False
@@ -5270,6 +5286,8 @@ class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, 
         """Delete key: the sticker selected in its list, else the selected buildings, else the sticker."""
         if self.placed_list.hasFocus() and self.current_sticker() is not None:
             self.delete_sticker()
+        elif self.delete_selected_roof():  # a roof piece selected on its own: just the roof (ui/roofsel.py)
+            pass
         elif self._has_selection():
             self.delete_items(*self._selection())
         elif self.current_sticker() is not None:
@@ -5282,6 +5300,7 @@ class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, 
         self.cancel_command(quiet=True)
         self.project.new_scene()
         self.selected_models, self.hidden_models = set(), set()
+        self.selected_roof = None
         self.edit_path, self._placing = [], None
         self.top_bar.set_file_name("Untitled design")
         self._clear_scene()
@@ -5585,6 +5604,7 @@ class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, 
         self._cut_interrupted()  # a shape under way belongs to the old project's building
         self.project = prj
         self.selected_models, self.hidden_models = set(), set()
+        self.selected_roof = None
         self.edit_path, self._placing = [], None
         if path:
             self.top_bar.set_file_name(Path(path).name)

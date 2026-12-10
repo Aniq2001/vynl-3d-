@@ -70,6 +70,8 @@ class SelectMove:
         """gui._on_left_press (Select): a press on something already selected may become a move of the selection."""
         if self.click_mode != "select" or getattr(self, "is_presenting", False):
             return False
+        if getattr(self, "_size_boxes", None) and self._size_box_at(x, y) is not None:
+            return False  # a press on a size box is for typing the size (ui/sizeboxes.py), not for moving
         bids, mids = self._selection()
         if not bids and not mids:
             return False

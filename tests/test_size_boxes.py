@@ -152,3 +152,13 @@ def test_a_click_away_from_the_boxes_still_selects_as_before(win):
     win._model_hit = lambda x, y: None
     assert not win.click_at(5 * PX, 3.5 * PX + 60)  # inside the building's plan, nowhere near a box
     assert win._size_edit is None
+
+
+def test_a_press_on_a_size_box_does_not_start_moving_the_building(win):
+    """Select can drag what is selected (ui/selectmove.py); a press on one of its size boxes is for typing, so a hand
+    that drifts a few pixels before letting go must not move the building."""
+    win._model_hit = lambda x, y: {"bid": win.bid, "mid": None, "pos": np.array([x / PX, y / PX, 6.0])}
+    wall = [s for s in win._size_boxes if s.kind == "side" and np.allclose(s.point[:2], (5.0, 0.0))][0]
+    x, y = win._label_display(wall.point)
+    assert not win._begin_select_move(x + 12, y + 5)
+    assert win._begin_select_move(5 * PX, 3.5 * PX + 60)  # elsewhere on the selected building: a drag moves it

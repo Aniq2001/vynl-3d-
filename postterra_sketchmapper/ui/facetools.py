@@ -459,6 +459,10 @@ class FaceTools:
                 return self._finish_face_rect(parts) or True
             if fd["mode"] == "offset":
                 return self._finish_offset(cad.parse_length(text)) or True
+            if fd["mode"] == "line" and hasattr(self, "_face_line_length"):  # a length: the next point (su_keys.py)
+                done = self._face_line_length(fd, text)
+                if done is not None:
+                    return done
             words = text.strip().split(None, 1)
             if fd["mode"] == "line" and words and words[0].lower() in ROUND_WORDS:  # R, R 9.5, R -0.6
                 height = cad.parse_length(words[1]) if len(words) > 1 else None

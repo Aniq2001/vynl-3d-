@@ -117,3 +117,49 @@ def test_roof_tighter_than_its_corners_is_refused():
     assert len(prj._undo) == undo and prj.building(b.id).solid is None
     so.round_building(prj, b.id, 0.5, which="roof")
     assert _solid_of(prj.building(b.id)).is_closed()
+
+
+# ---------------------------------------------------------------------------------------------- review fixes 12-10
+def _two_kiosks(prj):
+    import numpy as np
+
+    k = prj.add_building(box(0, 0, 4, 4), 3.0, base_z=0.0)
+    _d, g = prj.make_component([k.id], [], name="Kiosk", replace_selection=True)
+    m = np.eye(4)
+    m[0, 3] = 10.0
+    g2 = prj.place_component("Kiosk", matrix=m)
+    return g, g2, next(iter(prj.group_items(g2.id)[0]))
+
+
+def test_round_corner_on_a_component_copy_makes_it_unique_first():
+    prj = Project()
+    g, g2, bid = _two_kiosks(prj)
+    undo = len(prj._undo)
+    so.round_building(prj, bid, 0.5)
+    assert len(prj._undo) == undo + 1
+    assert prj.group(g2.id).definition != "Kiosk" and len(prj.instances("Kiosk")) == 1
+    assert prj.building(bid).area < 16.0 - 0.1
+
+
+def test_stretch_on_a_component_copy_makes_it_unique_first():
+    from postterra_sketchmapper import quick_ops as qo
+
+    prj = Project()
+    g, g2, bid = _two_kiosks(prj)
+    undo = len(prj._undo)
+    qo.stretch_to_area(prj, bid, 32.0)
+    assert len(prj._undo) == undo + 1
+    assert prj.group(g2.id).definition != "Kiosk" and len(prj.instances("Kiosk")) == 1
+
+
+def test_flip_upside_down_on_a_component_copy_makes_it_unique_first():
+    from postterra_sketchmapper import quick_ops as qo
+
+    prj = Project()
+    g, g2, bid = _two_kiosks(prj)
+    i = next(k for k, x in enumerate(prj.buildings) if x.id == bid)
+    prj.buildings[i] = _with_solid(prj.buildings[i], _solid_of(prj.buildings[i]))
+    undo = len(prj._undo)
+    assert qo.flip_z(prj, [bid], []) == 1
+    assert len(prj._undo) == undo + 1
+    assert prj.group(g2.id).definition != "Kiosk" and len(prj.instances("Kiosk")) == 1

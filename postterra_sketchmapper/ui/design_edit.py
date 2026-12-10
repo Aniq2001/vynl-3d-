@@ -171,7 +171,7 @@ def update(win):
     bar.show()
     d = info.design
     now = (dz.summary(d.key, info.own, info.scale) if d.key in ds.LINKED else "")
-    bar.label.setText(f"Editing the selected {d.name.lower()}" + (f": {now}" if now else ""))
+    bar.label.setText(f"Editing the selected {d.name.lower()}" + (f" · now {now}" if now else ""))
     if not info.even:
         tip = "It is stretched, so the Scale here leaves it as it is."
     elif not bar.scale_ok:

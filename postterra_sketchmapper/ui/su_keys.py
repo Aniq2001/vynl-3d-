@@ -26,6 +26,12 @@ Eraser: **Ctrl**+click on a line of a building softens it (the line goes, the fa
 **Alt**+click shows it again (hardened: drawn even on a soft fold); Alt+click on a hardened line puts it back as it was.
 (Shift hides, as before.)
 
+Protractor: a tap of **Ctrl** switches between making a guide line (as before) and only measuring the angle.
+Flip Along (right-click menu) chosen with **Ctrl** held flips a copy (red or green), the original stays.
+
+Line on a wall or roof: a length typed (2.5, 120cm) puts the next point that far from the last one, the way the mouse
+points (as on the ground).
+
 Select clicks: **Ctrl** adds what is clicked, **Shift** adds it or takes it out, **Ctrl+Shift** takes it out (as the
 selection box does already).
 """
@@ -324,7 +330,14 @@ class SuKeys:
         return held or getattr(self, "_copy_mode", None) == "pushpull"
 
     def _ctrl_tapped(self):
-        """sketchup_extras._CtrlTap: in Push/Pull a tap of Ctrl turns copying on or off."""
+        """sketchup_extras._CtrlTap: in Push/Pull a tap of Ctrl turns copying on or off; in the Protractor it switches
+        between making guides and only measuring."""
+        if self.click_mode == "protractor":
+            self._protractor_measure = not getattr(self, "_protractor_measure", False)
+            self._hint("Protractor: measures the angle only, no guide · tap Ctrl to make guides again"
+                       if self._protractor_measure else "Protractor: makes a guide line at the angle · tap Ctrl to "
+                       "only measure")
+            return True
         if self.click_mode != "pushpull":
             return super()._ctrl_tapped()
         on = getattr(self, "_copy_mode", None) != "pushpull"
@@ -466,3 +479,38 @@ class SuKeys:
         self._hint(msg)
         self.statusBar().showMessage(msg + " (Ctrl+Z to undo)")
         return True
+
+    # ------------------------------------------------------------------ Protractor: Ctrl measures only
+    def add_angle_guide(self, centre, base_u, degrees: float) -> bool:
+        """sketchup_tools.add_angle_guide, or, after a tap of Ctrl in the Protractor, the angle measured only."""
+        if self.click_mode != "protractor" or not getattr(self, "_protractor_measure", False):
+            return super().add_angle_guide(centre, base_u, degrees)
+        self._su_state = None
+        self._cancel_drawing()
+        msg = f"Angle {float(degrees):.1f}° (measured only, no guide · tap Ctrl to make guides again)"
+        self.cmd_bar.log(msg)
+        self.statusBar().showMessage(msg)
+        return True
+
+    # ------------------------------------------------------------------ Line on a face: a typed length
+    def _face_line_length(self, fd, text):
+        """facetools._face_typed for a Line on a face: a length puts the next point that far from the last one, the
+        way the mouse points. None when *text* is not a length (R 9.5 and the rest go on as before)."""
+        try:
+            length = cad.parse_length(text)
+        except cad.CadInputError:
+            return None
+        path = fd.get("path") or []
+        mouse = getattr(self, "_last_mouse", None)
+        p = None if mouse is None or not path else self._on_face_plane(*mouse, fd)
+        if p is None:
+            self._hint("Move the mouse the way the line should go, then type its length")
+            return True
+        n = np.asarray(fd["normal"], float)
+        d = np.asarray(p, float) - path[-1]
+        d = d - n * float(np.dot(d, n))  # in the face's plane
+        if float(np.linalg.norm(d)) < 1e-6 or length <= 0:
+            self._hint("Move the mouse the way the line should go, then type a length above 0")
+            return True
+        q = path[-1] + d / float(np.linalg.norm(d)) * length
+        return bool(self._line_click(fd, q)) or True

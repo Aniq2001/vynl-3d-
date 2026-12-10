@@ -47,7 +47,8 @@ PIPE_COLOUR = (150, 155, 160)
 PIPE_RADIUS = 0.05  # m, until a radius is typed
 EXT_HINTS: dict = {  # mode -> the status bar hint while it is on
     "lasso": "Draw a loop round things to select them: what is wholly inside · drawn anticlockwise: what it "
-             "touches · Ctrl adds, Shift adds or takes out · a click selects as Select does",
+             "touches · Ctrl or Alt adds, Shift adds or takes out, Ctrl+Shift or Shift+Alt takes out · a click "
+             "selects as Select does",
     "tagtool": "Click a building, model or group to put it on the current tag (Tags panel) · Alt+click takes "
                "a thing's tag as the current one",
     "dimension": "Click the two points to measure, then where the dimension line goes · type a text right after "
@@ -73,7 +74,7 @@ EXT_INSTRUCTOR: dict = {  # mode -> (what it does, steps, keys) for the Instruct
               ["Press and draw a loop round what you want: what is wholly inside is selected.",
                "Go round anticlockwise to take whatever the loop touches (the line turns dashed).",
                "A click without drawing selects the thing under the mouse, as Select does."],
-              ["Ctrl: add", "Shift: add or take out", "Ctrl+Shift: take out"]),
+              ["Ctrl or Alt: add", "Shift: add or take out", "Ctrl+Shift or Shift+Alt: take out"]),
     "tagtool": ("Put things on a tag by clicking them.",
                 ["Pick the tag in the Tags panel (it becomes the current tag).",
                  "Click a building, model or group: it goes on that tag (a group: everything in it).",

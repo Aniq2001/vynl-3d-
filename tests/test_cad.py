@@ -359,3 +359,8 @@ def test_suggestions():
     assert [s.name for s in cad.suggestions("p")] == ["pushpull", "paint", "pipe", "polygon", "purge", "angle"]
     assert len(cad.suggestions("s", limit=2)) == 2
     assert cad.suggestions("") == [] and cad.suggestions("qq") == []
+
+
+def test_three_letter_names_that_worked_still_work():
+    assert cad.resolve_command("cop").name == "copy"
+    assert cad.resolve_command("cur").name == "curve"

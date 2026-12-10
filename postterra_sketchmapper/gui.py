@@ -4372,6 +4372,8 @@ class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, 
             self._abort("press")
         elif self.click_mode == "select" and self._begin_box_select(x, y):  # SketchUp: a drag draws a selection box
             self._abort("press")
+        elif self.click_mode == "lasso" and self._begin_box_select(x, y, lasso=True):  # a free loop (extension_tools)
+            self._abort("press")
         elif self.click_mode in DRAG_TOOLS and self._begin_drag(x, y):
             self._abort("press")
 

@@ -665,6 +665,8 @@ class SketchTools:
             return False
         if d.get("turn"):  # a dimension, guide, sticker or the section plane turned in Rotate (ui/turntools.py)
             return self._turn_typed(d, text)
+        if d.get("kind") in ("sticker", "handle"):  # a sticker moved, resized or turned (ui/stickertools.py)
+            return self._sticker_typed(d, text)
         spec = parse_array(text)
         if spec is not None and d.get("copy") and d["kind"] in ("move", "rotate"):
             return self._typed_array(d, spec)  # 5x / /5 after a Ctrl copy

@@ -1,0 +1,172 @@
+"""Solid Tools on buildings and models (solid_ops.py): union, subtract, intersect, trim, split and outer shell, each one
+undo step; the result keeps the first one's id, name, tag and paint; open models and locked things are refused."""
+import numpy as np
+import pytest
+from shapely.geometry import box
+
+from postterra_sketchmapper import solid_ops as so
+from postterra_sketchmapper.loaders import MeshPart
+from postterra_sketchmapper.outlines import ROOF, WALL
+from postterra_sketchmapper.project import Project, _solid_of
+
+
+def _vol(b) -> float:
+    return _solid_of(b).volume()
+
+
+def _cube_part(lo, size, colour=(200, 30, 30)):
+    v = np.array([[x, y, z] for z in (0, size) for y in (0, size) for x in (0, size)], float) + lo
+    f = np.array([[0, 2, 1], [1, 2, 3], [4, 5, 6], [5, 7, 6], [0, 1, 4], [1, 5, 4],
+                  [2, 6, 3], [3, 6, 7], [0, 4, 2], [2, 4, 6], [1, 3, 5], [3, 7, 5]], np.int64)
+    return MeshPart(vertices=v, faces=f, color=colour, name="cube")
+
+
+def test_union_of_two_blocks_is_one_editable_building():
+    prj = Project()
+    a = prj.add_building(box(0, 0, 1, 1), 1.0, base_z=0.0)
+    b = prj.add_building(box(1, 0, 2, 1), 1.0, base_z=0.0)
+    out = so.solid_op(prj, "union", ("b", a.id), ("b", b.id))
+    assert out["buildings"] == [a.id] and [x.id for x in prj.buildings] == [a.id]
+    r = prj.building(a.id)
+    assert r.solid is not None and r.solid.is_closed() and len(r.solid.faces) == 6
+    assert _vol(r) == pytest.approx(2.0)
+
+
+def test_subtract_cuts_a_notch():
+    prj = Project()
+    a = prj.add_building(box(0, 0, 4, 4), 3.0, base_z=0.0)
+    c = prj.add_building(box(3, 3, 5, 5), 4.0, base_z=0.0)
+    so.solid_op(prj, "subtract", ("b", c.id), ("b", a.id))  # the first is the cutter
+    assert [x.id for x in prj.buildings] == [a.id]
+    assert _vol(prj.building(a.id)) == pytest.approx(45.0)
+
+
+def test_trim_keeps_the_cutter():
+    prj = Project()
+    a = prj.add_building(box(0, 0, 4, 4), 3.0, base_z=0.0)
+    c = prj.add_building(box(3, 3, 5, 5), 4.0, base_z=0.0)
+    so.solid_op(prj, "trim", ("b", c.id), ("b", a.id))
+    assert sorted(x.id for x in prj.buildings) == sorted([a.id, c.id])
+    assert _vol(prj.building(a.id)) == pytest.approx(45.0) and _vol(prj.building(c.id)) == pytest.approx(16.0)
+
+
+def test_split_gives_three_pieces():
+    prj = Project()
+    a = prj.add_building(box(0, 0, 4, 4), 3.0, base_z=0.0)
+    c = prj.add_building(box(3, 0, 6, 4), 3.0, base_z=0.0)
+    out = so.solid_op(prj, "split", ("b", a.id), ("b", c.id))
+    assert len(prj.buildings) == 3 and len(out["buildings"]) == 3
+    assert sorted(round(_vol(x), 6) for x in prj.buildings) == [12.0, 24.0, 36.0]
+    assert _vol(prj.building(a.id)) == pytest.approx(36.0) and _vol(prj.building(c.id)) == pytest.approx(24.0)
+
+
+def test_intersect():
+    prj = Project()
+    a = prj.add_building(box(0, 0, 4, 4), 3.0, base_z=0.0)
+    c = prj.add_building(box(3, 0, 6, 4), 3.0, base_z=0.0)
+    so.solid_op(prj, "intersect", ("b", a.id), ("b", c.id))
+    assert [x.id for x in prj.buildings] == [a.id] and _vol(prj.building(a.id)) == pytest.approx(12.0)
+
+
+def test_outer_shell_of_three():
+    prj = Project()
+    ids = [prj.add_building(box(x, 0, x + 2, 2), 2.0, base_z=0.0).id for x in (0, 1, 2)]
+    out = so.outer_shell(prj, [("b", i) for i in ids])
+    assert [x.id for x in prj.buildings] == [ids[0]] and out["buildings"] == [ids[0]]
+    r = prj.building(ids[0])
+    assert _vol(r) == pytest.approx(16.0) and r.solid.is_closed() and len(r.solid.faces) == 6
+
+
+def test_subtract_without_overlap_changes_nothing():
+    prj = Project()
+    a = prj.add_building(box(0, 0, 4, 4), 3.0, base_z=0.0)
+    c = prj.add_building(box(10, 10, 12, 12), 3.0, base_z=0.0)
+    undo = len(prj._undo)
+    with pytest.raises(ValueError, match="don't overlap"):
+        so.solid_op(prj, "subtract", ("b", c.id), ("b", a.id))
+    assert len(prj._undo) == undo and len(prj.buildings) == 2 and prj.building(a.id).solid is None
+
+
+def test_open_model_is_refused():
+    prj = Project()
+    a = prj.add_building(box(0, 0, 4, 4), 3.0, base_z=0.0)
+    quad = MeshPart(vertices=np.array([[1, 1, 1], [3, 1, 1], [3, 3, 1], [1, 3, 1]], float),
+                    faces=np.array([[0, 1, 2], [0, 2, 3]]), name="sheet")
+    m = prj._add_geo_model("Sheet", [quad], "test")
+    with pytest.raises(ValueError, match="isn't a closed solid"):
+        so.solid_op(prj, "union", ("b", a.id), ("m", m.id))
+
+
+def test_building_and_model_make_a_model_with_colours():
+    prj = Project()
+    a = prj.add_building(box(0, 0, 2, 2), 2.0, base_z=0.0)
+    m = prj._add_geo_model("Box", [_cube_part((1.5, 0.5, 0.5), 1.0)], "test")
+    out = so.solid_op(prj, "union", ("b", a.id), ("m", m.id))
+    assert prj.buildings == [] and len(prj.models) == 1 and out["models"] == [prj.models[0].id]
+    colours = {tuple(p.color) for p in prj.models[0].parts}
+    assert tuple(prj.colors[WALL]) in colours and tuple(prj.colors[ROOF]) in colours and (200, 30, 30) in colours
+    V, F = prj.models[0].world_mesh()
+    from postterra_sketchmapper import csg
+    assert csg.mesh_volume(V, F) == pytest.approx(8.0 + 0.5)
+
+
+def test_result_keeps_the_first_ones_name_tag_paint():
+    prj = Project()
+    a = prj.add_building(box(0, 0, 2, 2), 2.0, base_z=0.0)
+    b = prj.add_building(box(1, 0, 3, 2), 2.0, base_z=0.0)
+    prj.set_building_name(a.id, "Hall")
+    prj.add_layer("Shops")
+    prj.move_to_layer([a.id], [], "Shops")
+    prj.set_surface_texture("walls", np.full((4, 4, 3), 150, np.uint8), 1.0, name="Brick", building_ids=[a.id])
+    so.solid_op(prj, "union", ("b", a.id), ("b", b.id))
+    r = prj.building(a.id)
+    assert r.name == "Hall" and r.layer == "Shops" and prj.building_textures[a.id]["walls"].name == "Brick"
+
+
+def test_component_copy_is_made_unique_first():
+    prj = Project()
+    k = prj.add_building(box(0, 0, 2, 2), 2.0, base_z=0.0)
+    d, g = prj.make_component([k.id], [], name="Kiosk", replace_selection=True)
+    m = np.eye(4)
+    m[0, 3] = 10.0
+    g2 = prj.place_component("Kiosk", matrix=m)
+    other = prj.add_building(box(11, 0, 13, 2), 2.0, base_z=0.0)
+    undo = len(prj._undo)
+    so.solid_op(prj, "union", ("g", g2.id), ("b", other.id))
+    assert len(prj._undo) == undo + 1
+    kept_b, _ = prj.group_items(g.id)
+    assert len(kept_b) == 1 and _vol(prj.building(next(iter(kept_b)))) == pytest.approx(8.0)
+    assert prj.definition("Kiosk") is not None and len(prj.instances("Kiosk")) == 1
+
+
+def test_locked_items_are_left_alone():
+    prj = Project()
+    a = prj.add_building(box(0, 0, 2, 2), 2.0, base_z=0.0)
+    b = prj.add_building(box(1, 0, 3, 2), 2.0, base_z=0.0)
+    prj.add_layer("Locked")
+    prj.move_to_layer([b.id], [], "Locked")
+    prj.set_layer_locked("Locked", True)
+    with pytest.raises(ValueError, match="locked"):
+        so.solid_op(prj, "union", ("b", a.id), ("b", b.id))
+    assert len(prj.buildings) == 2
+
+
+def test_solid_op_is_one_undo_step():
+    prj = Project()
+    a = prj.add_building(box(0, 0, 2, 2), 2.0, base_z=0.0)
+    b = prj.add_building(box(1, 0, 3, 2), 2.0, base_z=0.0)
+    undo = len(prj._undo)
+    so.solid_op(prj, "union", ("b", a.id), ("b", b.id))
+    assert len(prj._undo) == undo + 1
+    prj.undo()
+    assert len(prj.buildings) == 2 and prj.building(a.id).solid is None
+
+
+def test_attached_models_go_to_the_result():
+    prj = Project()
+    a = prj.add_building(box(0, 0, 2, 2), 2.0, base_z=0.0)
+    b = prj.add_building(box(1, 0, 3, 2), 2.0, base_z=0.0)
+    m = prj._add_geo_model("Pipe", [_cube_part((2.5, -0.5, 0), 0.2)], "pipe")
+    prj.attach_model(m.id, b.id)
+    so.solid_op(prj, "union", ("b", a.id), ("b", b.id))
+    assert prj.model(m.id) is not None and prj.attached == {m.id: a.id}

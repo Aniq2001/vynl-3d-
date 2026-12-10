@@ -186,7 +186,10 @@ def build(spec: RoofSpec, outline: Polygon, eave: float) -> RoofPiece:
         solid = _flat(F, O, eave, thick, parapet, spec.extra.get("ring", PARAPET_THICK))
         return RoofPiece(resolved, solid, F, eave)
     if kind == "drawn":
-        raise FaceError("Draw the ridge inside the walls, without crossing itself.")
+        facets = drawn_facets(F, eave, spec.ridge)
+        rise = max(float(p[2]) for p in spec.ridge) - eave
+        resolved = replace(spec, pitch=None, rise=rise, overhang=over)
+        return RoofPiece(resolved, _layered(F, O, eave, thick, _carried_out(F, facets, over)), F, eave)
     rise = _rise_of(spec, F)
     resolved = replace(spec, pitch=None, rise=rise, overhang=over)
     if kind in LOWER_PITCH:
@@ -400,8 +403,142 @@ def _spire(spec: RoofSpec, F: Polygon, eave: float) -> RoofPiece:
     return RoofPiece(resolved, solid, F, eave)
 
 
+# =========================================================================== Draw
+_DRAW_REFUSED = "Draw the ridge inside the walls, without crossing itself."
+
+
+def snap_ridge_point(outline: Polygon, xy, tol: float = RIDGE_SNAP) -> np.ndarray:
+    """*xy* moved onto the nearest wall line when it is within *tol* of it (a gable end goes there)."""
+    p = Point(float(xy[0]), float(xy[1]))
+    edge = outline.boundary
+    if edge.distance(p) <= tol:
+        q = edge.interpolate(edge.project(p))
+        return np.array([q.x, q.y])
+    return np.array([p.x, p.y])
+
+
+def drawn_facets(outline: Polygon, eave: float, ridge) -> list:
+    """[(2D triangle, (a, b, c))]: the underside of a roof drawn by hand, from its *ridge* points (x, y, z) over the
+    walls' top *outline* at *eave*. Every outline corner joins its nearest ridge point; the pieces between two
+    neighbouring joins, the wall between them and the ridge between them slope from the eaves up to the ridge (a ridge
+    point on a wall makes a gable end there). Raises FaceError when the ridge leaves the walls or crosses itself."""
+    from shapely.geometry import LineString
+
+    F = orient(outline, 1.0)
+    R = [np.array([float(p[0]), float(p[1])]) for p in ridge]
+    Rz = [float(p[2]) for p in ridge]
+    if not R or any(z <= eave + 1e-3 for z in Rz):
+        raise FaceError(_DRAW_REFUSED if R else "Draw the ridge first.")
+    inside = F.buffer(1e-6)
+    path = LineString(R) if len(R) > 1 else Point(R[0])
+    if not inside.covers(path) or (len(R) > 1 and (not path.is_simple or path.length < 1e-6)):
+        raise FaceError(_DRAW_REFUSED)
+    if any(np.hypot(*(R[i] - R[i + 1])) < 1e-6 for i in range(len(R) - 1)):
+        raise FaceError(_DRAW_REFUSED)
+
+    def key(xy):
+        return (round(float(xy[0]), 7), round(float(xy[1]), 7))
+
+    height = {key(p): z for p, z in zip(R, Rz)}
+    on_wall = [i for i, p in enumerate(R) if F.boundary.distance(Point(*p)) < 1e-6]
+    regions = []
+    for ring in [F.exterior, *F.interiors]:
+        pts = [np.array(p) for p in np.asarray(ring.coords)[:-1, :2]]
+        for i in on_wall:  # ridge points on this wall line split it
+            for k in range(len(pts)):
+                a, b = pts[k], pts[(k + 1) % len(pts)]
+                seg = LineString([a, b])
+                if seg.distance(Point(*R[i])) < 1e-6 and np.hypot(*(R[i] - a)) > 1e-6 and np.hypot(*(R[i] - b)) > 1e-6:
+                    pts.insert(k + 1, R[i].copy())
+                    break
+        near = []
+        for p in pts:
+            d = [np.hypot(*(p - r)) for r in R]
+            near.append(int(np.argmin(d)))
+        for k in range(len(pts)):
+            j = (k + 1) % len(pts)
+            ti, tj = near[k], near[j]
+            step = 1 if ti >= tj else -1
+            loop = _poly([tuple(p) for p in [pts[k], pts[j]] + [R[m] for m in range(tj, ti + step, step)]])
+            if len(loop) < 3:  # a wall line up to a ridge point on it: nothing in between
+                continue
+            poly = Polygon(loop)
+            if poly.area < 1e-8:
+                continue
+            if not poly.is_valid or not inside.covers(poly):
+                raise FaceError(_DRAW_REFUSED)
+            regions.append(poly)
+    for i in range(len(regions)):
+        for j in range(i + 1, len(regions)):
+            if regions[i].intersection(regions[j]).area > 1e-6:
+                raise FaceError(_DRAW_REFUSED)
+    if abs(sum(r.area for r in regions) - F.area) > 1e-6 * max(1.0, F.area):
+        raise FaceError(_DRAW_REFUSED)
+    out = []
+    for poly in regions:
+        for tri in shapely.get_parts(shapely.constrained_delaunay_triangles(poly)):
+            xy = np.asarray(tri.exterior.coords)[:3, :2]
+            z = [height.get(key(p), eave) for p in xy]
+            A = np.column_stack([xy, np.ones(3)])
+            if abs(np.linalg.det(A)) < 1e-12:
+                continue
+            out.append((orient(tri, 1.0), tuple(float(v) for v in np.linalg.solve(A, z))))
+    return out
+
+
+def _carried_out(F: Polygon, facets, over: float) -> list:
+    """*facets* inside the walls' top with the overhang added: past each wall line the facet on that line goes on
+    out (the same plane, so the eaves and the rakes keep their slope)."""
+    if over <= 0:
+        return facets
+    from shapely.geometry import LineString
+
+    reach = 1.5 * over
+    extra = [[] for _ in facets]
+    corners = np.unique(np.round(np.vstack([np.asarray(f.exterior.coords)[:-1, :2] for f, _ in facets]), 9), axis=0)
+    for ring in [F.exterior, *F.interiors]:
+        ring_pts = np.asarray(ring.coords)[:-1, :2]
+        pts = []  # the ring with the facets' corners on it put in (a gable end splits its wall line)
+        for k in range(len(ring_pts)):
+            p, q = ring_pts[k], ring_pts[(k + 1) % len(ring_pts)]
+            d = q - p
+            t = ((corners - p) @ d) / float(d @ d)
+            off = np.abs((corners[:, 0] - p[0]) * d[1] - (corners[:, 1] - p[1]) * d[0]) / np.hypot(*d)
+            mid = sorted(float(s) for s in t[(off < 1e-6) & (t > 1e-9) & (t < 1 - 1e-9)])
+            pts.append(p)
+            pts.extend(p + s * d for s in mid)
+        pts = np.asarray(pts)
+        n = len(pts)
+        e = np.roll(pts, -1, axis=0) - pts
+        out_n = np.column_stack([e[:, 1], -e[:, 0]]) / np.hypot(e[:, 0], e[:, 1])[:, None]  # the inside is left
+        miter = []
+        for k in range(n):
+            a, b = out_n[k - 1], out_n[k]
+            m = (a + b) / max(1e-9, 1.0 + float(a @ b))
+            ln = float(np.hypot(*m))
+            miter.append(m * min(1.0, 3.0 / ln) if ln > 0 else b)
+        for k in range(n):
+            p, q = pts[k], pts[(k + 1) % n]
+            pe, qe = p + miter[k] * reach, q + miter[(k + 1) % n] * reach
+            cross = LineString([p, pe]).intersection(LineString([q, qe]))
+            if not cross.is_empty and cross.geom_type == "Point":
+                quad = Polygon([p, q, (cross.x, cross.y)])
+            else:
+                quad = Polygon([p, q, qe, pe])
+            if not quad.is_valid or quad.area < 1e-10:
+                continue
+            mid = Point(*((p + q) / 2))
+            seg = LineString([p, q])
+            shared = [f.boundary.intersection(seg).length if f.distance(mid) < 1e-6 else 0.0 for f, _ in facets]
+            i = int(np.argmax(shared)) if max(shared) > 0 else int(np.argmin([f.distance(mid) for f, _ in facets]))
+            extra[i].append(quad)
+    return [(shapely.union_all([f, *more]) if more else f, abc) for (f, abc), more in zip(facets, extra)]
+
+
 def _ridge_line(spec: RoofSpec, F: Polygon, eave: float):
     kind = spec.kind
+    if kind == "drawn":
+        return np.array([(float(x), float(y), float(z) + float(spec.thickness)) for x, y, z in spec.ridge])
     if kind not in RIDGED and kind != "shed" or spec.rise is None:
         return None
     c, a, b, L, Wd = _axes(F, spec.turn)

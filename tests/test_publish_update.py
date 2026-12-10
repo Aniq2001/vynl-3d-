@@ -429,6 +429,17 @@ def test_setup_option_uploads_the_setup_and_publishes_on_its_runtime(env):
     assert any("PostTerra-SketchMapper-Setup-0.2.0.exe" in ln for ln in log_lines(env))
 
 
+def test_setup_waits_for_a_running_publish(env):
+    dist = env.tmp / "copy" / "dist"
+    make_packaged(dist / pu.NAME, "cd" * 32)
+    exe = dist / "PostTerra-SketchMapper-Setup-0.2.0.exe"
+    exe.write_bytes(b"setup bytes")
+    (env.gitdir / "live-update.lock").write_text("4242 a publish at work")
+    with pytest.raises(pu.PublishError, match="try --setup again"):
+        pu.add_setup(exe, env.repo, env.target, SEED, check_fn=passing_check)
+    assert released(env) == [] and pu.reference_id(pu.LIVE_DIR / "reference") == RUNTIME_ID
+
+
 def test_command_line_publishes_into_a_folder(env, monkeypatch, capsys):
     monkeypatch.setattr(pu, "check", passing_check)
     assert pu.main(["--make-key"]) == 0

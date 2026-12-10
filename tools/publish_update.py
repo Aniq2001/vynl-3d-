@@ -856,8 +856,9 @@ def publish(repo: Path, target: Target, seed: bytes, check_fn=check, *, referenc
                 and not app_changed(repo, rec.get("commit"), commit)):
             return _log(gitdir, commit, "skipped: unchanged")
         failed = _read_json(gitdir / FAILED)
+        at = failed.get("at")
         if (failed.get("commit") == commit and failed.get("runtime_id") == rid
-                and time.time() - float(failed.get("at", 0)) < RETRY_FAILED_S):
+                and isinstance(at, (int, float)) and time.time() - at < RETRY_FAILED_S):
             return _log(gitdir, commit, "skipped: the check failed for this commit; it is tried again after an hour")
         why = busy()
         if why:
@@ -944,12 +945,21 @@ def add_setup(exe: Path, repo: Path, target: Target, seed: bytes, packaged: Path
     if not is_packaged(packaged):
         raise PublishError(f"no packaged app (exe and runtime) in {packaged}")
     rid = reference_id(packaged)
-    data = exe.read_bytes()
-    setup = {"file": exe.name, "runtime_id": rid, "size": len(data), "sha256": hashlib.sha256(data).hexdigest()}
-    _put(target, exe.name, data)
-    del data
-    set_reference(packaged, setup)
-    _log(gitdir, "", f"setup {exe.name} uploaded ({setup['size'] / 1e6:.0f} MB); its runtime is the reference now")
+    lock = gitdir / LOCK
+    me = _take_lock(lock)  # a publish running now must not see the reference half replaced
+    if me is None:
+        raise PublishError("a publish is running right now: try --setup again in a few minutes")
+    try:
+        data = exe.read_bytes()
+        setup = {"file": exe.name, "runtime_id": rid, "size": len(data),
+                 "sha256": hashlib.sha256(data).hexdigest()}
+        _put(target, exe.name, data)
+        del data
+        set_reference(packaged, setup)
+        _log(gitdir, "", f"setup {exe.name} uploaded ({setup['size'] / 1e6:.0f} MB); its runtime is the reference "
+                         "now")
+    finally:
+        _drop_lock(lock, me)
     return publish(repo, target, seed, check_fn, now=now)
 
 

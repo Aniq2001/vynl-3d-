@@ -81,11 +81,26 @@ In Google Drive, right-click the **PostTerra feedback** folder › **Share**, an
 - **Editor**: can read reports, mark them New / Seen / Done, write notes, and Delete junk.
 - **Viewer**: can only read. Opening a report does not change it for anyone else.
 
+Share the **folder** (the one with the folder icon), not the script: both are called PostTerra feedback. Sharing the
+script gives no access to the reports, and Editor on the script lets people change its code and deployments. Leave
+the script's own Share box at **Restricted**, with nobody added.
+
 Send them the dashboard address. They approve once on their first visit, ticking **Select all** (they see your
-e-mail address on Google's approval screen; users of the app never do). Google's screen asks them to let "PostTerra feedback" see, edit, create
-and delete their Google Drive files and connect to outside services. That is how Google words what the script's code
-may do. The dashboard runs it with their own rights while they use it, and it only reads and changes the **PostTerra
-feedback** folder.
+e-mail address on Google's approval screen; users of the app never do). Google's screen asks them to let "PostTerra
+feedback" see, edit, create and delete their Google Drive files and connect to outside services. That is how Google
+words what the script's code may do. The dashboard runs it with their own rights while they use it, and it only reads
+and changes the **PostTerra feedback** folder.
+
+If the dashboard cannot open for someone, it says why:
+
+- **No access** (with the account they are signed in as): the folder is not shared with that account. Share the
+  folder with that exact address, or they sign in with the address you shared it with.
+- **Signed in to more than one Google account**: Google ran the page as another of their accounts. They open the link
+  in a private (Incognito) window and sign in only with the shared account.
+- **Google needs your permission**: a box was left unticked when they approved the page. They click **Give
+  permission** and tick **Select all**.
+- A plain page saying Google gave no e-mail address: the same, for the e-mail box. They go to
+  myaccount.google.com/permissions, remove PostTerra feedback, open the dashboard again and tick **Select all**.
 
 ## 6. Check it works
 

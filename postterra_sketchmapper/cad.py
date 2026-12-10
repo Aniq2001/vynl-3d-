@@ -423,6 +423,8 @@ COMMANDS: tuple[CommandSpec, ...] = (
     _cmd("grid", "gr", "Turn the snap grid on or off, or change its spacing."),
     _cmd("select", "sel", "Pick the objects the next command will work on."),
     _cmd("circle", "c ci", "Draw a round building: pick the centre, then pick or type the radius."),
+    _cmd("arc3", "3parc", "3 Point Arc: click where the arc starts, a point it passes through and where it "
+                          "ends (12s: 12 pieces).", "3 Point Arc"),
     _cmd("curve", "cv arc cur", "Bend a wall into a curve: press on the wall, drag out or in, then type the exact "
                             "bulge. While drawing a polygon, A makes the next side curved and L straight."),
     _cmd("shapes", "shp", "Ready building shapes (circle, oval, L, U, star...): click one, then click the "

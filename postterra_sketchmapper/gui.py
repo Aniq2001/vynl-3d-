@@ -68,6 +68,7 @@ from .ui.sketchup_tools import CLICK_TOOLS as SU_CLICK_TOOLS, SketchUpTools
 from .ui.extension_tools import EXT_CLICK_TOOLS, ExtensionTools
 from .ui.turntools import TurnTools
 from .ui.su_keys import SuKeys  # SketchUp's Quick Reference Card keys the other tools don't cover
+from .ui.arc3 import ThreePointArc  # SketchUp's 3 Point Arc
 from .ui.facetools import FaceTools
 from .ui.freerect import SHAPE_KINDS, FreeRectangles
 from .ui.rectaxes import RectAxes
@@ -446,7 +447,7 @@ class TextStickerDialog(QtWidgets.QDialog):
 class MainWindow(SuKeys, RectAxes, ComponentTools, CompactTools, NavigationTools, SketchUpExtras, ExtensionTools, TurnTools, SketchUpTools, TrayPanels, SketchTools, CadTools, MapTools, MapLayer,
                  MapPaintTools, FaceTools, CutTools, FacadeTools, OrnamentTools, KhubaibTools, DesignTools, CommunityTools,
                  WarehouseTools, LabelPick, SelectMove, RoofSelect, RoofTools, SizeBoxes, FreeRectangles,
-                 SkylineTools, QtWidgets.QMainWindow):
+                 SkylineTools, ThreePointArc, QtWidgets.QMainWindow):
     def paintEvent(self, e):
         """The soft colour backdrop that the glass panels let through."""
         p = QtGui.QPainter(self)
@@ -593,6 +594,7 @@ class MainWindow(SuKeys, RectAxes, ComponentTools, CompactTools, NavigationTools
         self._init_sketchup_tools()  # Follow Me, 3D Text, Walk / Look Around / Position Camera, Protractor ...
         self._init_extension_tools()  # Lasso, Dimension, Solid Tools, Extensions menu ... (ui/extension_tools.py)
         self._init_su_keys()  # Shift / Alt held: an axis lock; the Zoom and Orbit keys (ui/su_keys.py)
+        self._init_arc3()  # 3 Point Arc, in Tools by Rotated Rectangle (ui/arc3.py)
         self._init_cut_tools()  # Cut: a square, circle, curve or free shape pushed into a wall (ui/cuttools.py)
         self._init_rect_axes()  # Rectangle | Any angle | Turn axes chips, turned drawing axes (ui/rectaxes.py)
         self._init_roof_select()  # Select: a click on a roof piece picks just the roof (ui/roofsel.py)
@@ -4466,6 +4468,7 @@ class MainWindow(SuKeys, RectAxes, ComponentTools, CompactTools, NavigationTools
             self._warehouse_mouse_move(x, y)
             self._ornament_mouse_move(x, y)
             self._su_tools_move(x, y)
+            self._arc3_move(x, y)  # 3 Point Arc (ui/arc3.py)
             self._cut_move(x, y)
 
     def _on_left_release(self, obj, _event):
@@ -4646,6 +4649,8 @@ class MainWindow(SuKeys, RectAxes, ComponentTools, CompactTools, NavigationTools
             return False
         if mode == "drawaxes":  # Turn axes: the origin, then a point along the new red axis (ui/rectaxes.py)
             return self._draw_axes_click(x, y)
+        if mode == "arc3":  # 3 Point Arc: start, a point it passes through, end (ui/arc3.py)
+            return self._arc3_click(x, y)
         if mode in SU_CLICK_TOOLS or mode in EXT_CLICK_TOOLS:  # Follow Me, 3D Text, Protractor ... (ui/sketchup_tools.py,
             # ui/extension_tools.py)
             return self._su_tools_click(mode, x, y, ctrl)

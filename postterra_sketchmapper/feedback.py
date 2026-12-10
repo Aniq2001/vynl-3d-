@@ -210,7 +210,17 @@ def last_error(folder) -> dict | None:
 
 
 def app_version() -> str:
-    return __version__
+    """"0.1.0"; with a BUILD.txt beside the package (a packaged app): "0.1.0 (build 2026-12-10 15:05, a1b2c3d)"."""
+    try:
+        text = (Path(__file__).resolve().parent / "BUILD.txt").read_text(encoding="utf-8")
+    except OSError:
+        return __version__
+    info = dict(ln.split("=", 1) for ln in text.splitlines() if "=" in ln)
+    build = info.get("build", "").strip()
+    m = re.fullmatch(r"(\d{4}-\d\d-\d\d)T(\d\d)(\d\d)Z-(\w+)", build)
+    if m:
+        return f"{__version__} (build {m[1]} {m[2]}:{m[3]}, {m[4]})"
+    return f"{__version__} (build {build})" if build else __version__
 
 
 def windows_version() -> str:

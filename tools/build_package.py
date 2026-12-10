@@ -17,6 +17,8 @@ The 3D Warehouse then opens the SketchUp site in the web browser instead of insi
 from __future__ import annotations
 
 import argparse
+import datetime
+import hashlib
 import importlib.metadata as md
 import os
 import re
@@ -294,10 +296,59 @@ def build_libraries(out: Path):
     log(f"  {len(dists)} libraries: {total / 1e6:.0f} MB before thinning Qt")
 
 
-def build_app(out: Path):
-    size = copy_tree(APP, out / "app" / APP.name,
+def build_app(out: Path, src: Path = APP):
+    size = copy_tree(src, out / "app" / src.name,
                      skip_dir=lambda d: d == "design_tiles", skip_file=lambda f: f.startswith("postterra_selftest"))
     log(f"  the app: {size / 1e6:.1f} MB")
+
+
+def make_sourceless(app_dir: Path, python: Path) -> int:
+    """Compile every module under *app_dir* to a .pyc beside it (hash-based, never checked), then delete the .py
+    files and __pycache__ folders: the package ships compiled code only. Returns how many modules were compiled."""
+    r = subprocess.run([str(python), "-m", "compileall", "-b", "-q", "-j", "0", "--invalidation-mode",
+                        "unchecked-hash", str(app_dir)], capture_output=True, text=True, encoding="utf-8",
+                       errors="replace")
+    out = r.stdout + r.stderr
+    if r.returncode != 0:
+        bad = [ln for ln in out.splitlines() if ln.startswith("***") or ".py" in ln]
+        raise SystemExit("a file did not compile:\n" + "\n".join(bad or [out.strip()]))
+    n = 0
+    for py in sorted(app_dir.rglob("*.py")):
+        if not py.with_suffix(".pyc").is_file():
+            raise SystemExit(f"{py} has no compiled file")
+        py.unlink()
+        n += 1
+    for cache in list(app_dir.rglob("__pycache__")):
+        shutil.rmtree(cache, ignore_errors=True)
+    return n
+
+
+def runtime_id(runtime: Path) -> str:
+    """Names this Python and its libraries: the same id means a code-only update fits the installed runtime."""
+    parts = [f"python {sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}"]
+    site = runtime / "Lib" / "site-packages"
+    for d in sorted(site.glob("*.dist-info")) if site.is_dir() else []:
+        name, _, ver = d.name[: -len(".dist-info")].rpartition("-")
+        parts.append(f"{name}=={ver}")
+    return hashlib.sha256("\n".join(parts).encode("utf-8")).hexdigest()
+
+
+def build_stamp(commit: str, when: datetime.datetime) -> str:
+    """"2026-12-10T1505Z-a1b2c3d": the build's name (UTC time, first 7 hex digits of the commit)."""
+    return f"{when.astimezone(datetime.timezone.utc):%Y-%m-%dT%H%MZ}-{commit[:7]}"
+
+
+def write_build_info(pkg: Path, build: str, commit: str, built_at: str):
+    (pkg / "BUILD.txt").write_text(f"build={build}\ncommit={commit}\nbuilt_at={built_at}\n", encoding="utf-8")
+
+
+def git_commit() -> str:
+    """The commit this build comes from, with "-dirty" when the tree has uncommitted changes."""
+    def git(*a):
+        return subprocess.run(["git", *a], cwd=ROOT, capture_output=True, text=True, encoding="utf-8",
+                              errors="replace").stdout.strip()
+    sha = git("rev-parse", "HEAD") or "unknown"
+    return sha + "-dirty" if git("status", "--porcelain") else sha
 
 
 def clean_env(home: Path) -> dict:
@@ -410,8 +461,14 @@ def build(args):
     build_runtime(OUT)
     build_libraries(OUT)
     build_app(OUT)
+    (OUT / "runtime" / "runtime-id.txt").write_text(runtime_id(OUT / "runtime") + "\n", encoding="ascii")
+    now = datetime.datetime.now(datetime.timezone.utc)
+    commit = git_commit()
+    write_build_info(OUT / "app" / APP.name, build_stamp(commit, now), commit, f"{now:%Y-%m-%dT%H:%M:%SZ}")
     build_launchers(OUT)
     compile_ahead(OUT)
+    n = make_sourceless(OUT / "app", OUT / "runtime" / "python.exe")
+    log(f"  {n} app modules compiled, their source removed")
     draw_tiles(OUT)
     (OUT / "Read me.txt").write_text(README.format(version=version()), encoding="utf-8")
     size = sum(p.stat().st_size for p in OUT.rglob("*") if p.is_file())

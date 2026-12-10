@@ -43,3 +43,6 @@ community_service/relay/.dev.vars
 
 # tools/build_package.py: the packaged app, its zip and setup
 dist/
+
+# the Rust engine build stamp (tools/build_rust.py)
+postterra_sketchmapper/_core.pyd.stamp

@@ -24,6 +24,7 @@ from PySide6.QtCore import Qt
 from .. import designs as ds
 from ..design_sizes import linked_keys
 from ..design_sizes import summary as size_summary
+from ..sourcehash import code_bytes
 from .community_panel import CommunityView
 from .sizes_editor import TIPS as SIZE_TIPS
 from .sizes_editor import settle_boxes
@@ -184,10 +185,10 @@ def drawing_stamp() -> str:
     root = Path(__file__).resolve().parent.parent
     h = hashlib.sha1(b"design tiles 1")
     for name in _DRAWN_BY:
-        try:
-            h.update((root / name).read_bytes())
-        except OSError:
-            h.update(name.encode())
+        path = root / name
+        if not path.exists():
+            path = root / (name + "c")  # a packaged app keeps only the compiled file
+        h.update(code_bytes(path))
     return h.hexdigest()[:12]
 
 

@@ -433,9 +433,9 @@ def test_tools_menu_follows_sketchups_order(win):
         "Follow Me", "Offset", "Outer Shell", "Solid Tools", "Measure", "Protractor", "Dimension", "Text",
         "3D Text…", "Section"]
     rest = _texts(_menu(win, "Tools"))[20:]
-    assert rest[:7] == ["Rectangle", "Rotated Rectangle", "Polygon", "Circle", "Curve", "Line", "Cut"]
-    assert rest[7:10] == ["Sandbox", "Place sticker", "Move sticker"]
-    assert rest[10] == "Auto 3D model from the scan" and rest[-1] == "List the commands"
+    assert rest[:8] == ["Rectangle", "Rotated Rectangle", "Polygon", "Circle", "Curve", "Line", "Cut", "Roof"]
+    assert rest[8:11] == ["Sandbox", "Place sticker", "Move sticker"]
+    assert rest[11] == "Auto 3D model from the scan" and rest[-1] == "List the commands"
     flip = next(a.menu() for a in _menu(win, "Tools").actions() if a.text() == "Flip Along")
     assert _texts(flip) == ["Red Direction", "Green Direction", "Blue Direction"]
 

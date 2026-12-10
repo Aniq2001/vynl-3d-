@@ -8,6 +8,7 @@ from shapely.geometry import box
 
 from postterra_sketchmapper import designs as ds
 from postterra_sketchmapper import export as exp
+from postterra_sketchmapper import roofs
 from postterra_sketchmapper import outlines as ol
 from postterra_sketchmapper.outlines import Building
 from postterra_sketchmapper.project import Project, SurfaceTexture
@@ -55,11 +56,14 @@ def test_a_leaning_wall_split_by_a_line_stays_a_wall():
 def test_a_spire_split_by_a_line_is_still_roof():
     prj = Project(); prj.new_scene()
     bid = prj.add_building(box(0, 0, 6, 6), 20.0).id
-    s = ds.apply_roof(prj, "roof_spire", bid, {"sides": 4}).solid
+    b = ds.apply_roof(prj, "roof_spire", bid, {"sides": 4})
+    s0 = s = roofs.whole(b)  # the walls and the spire, a roof piece of its own on them
     f = s.face_at((3.0, 1.0, 23.33), s.normal(next(g for g in _steep(s) if s.normal(g)[1] < -0.5)))
-    s = s.split_face(f, (1.5, 1.5, 25.0), (4.5, 1.5, 25.0))  # a line across a face of the spire, 5 m up
+    z = 0.5 * (s.vertices[s.faces[f][0], 2].min() + 30.0)  # halfway up the face (the spire stands on a 0.1 m foot)
+    s = s.split_face(f, (1.5, 1.5, z), (4.5, 1.5, z))  # a line across a face of the spire, 5 m up
     roof = s.roof_faces()
-    assert len(_steep(s)) == 5 and all(roof[g] for g in _steep(s)) and s.heights()[1] == pytest.approx(20.0)
+    assert len(_steep(s)) == 5 and all(roof[g] for g in _steep(s)) and b.roof_z == pytest.approx(20.0)
+    assert s.heights()[1] == pytest.approx(s0.heights()[1])  # the split leaves the eaves where they were
 
 
 def test_a_round_window_recess_leaves_the_roof_height():

@@ -691,3 +691,41 @@ def test_sounds_load_the_video_encoder_first(qapp, monkeypatch, tmp_path):
     monkeypatch.setattr(media, "load_ffmpeg", lambda: calls.append(1) or True)
     sounds._new_effect(tmp_path / "tick.wav")
     assert calls  # else Qt picks its "windows" backend for the sound, and recording can't work afterwards
+
+
+# ------------------------------------------------------------------ the shared clipboard reader
+def _png_bytes(img: QtGui.QImage) -> bytes:
+    buf = QtCore.QBuffer()
+    buf.open(QtCore.QIODevice.WriteOnly)
+    img.save(buf, "PNG")
+    return bytes(buf.data())
+
+
+def test_a_picture_copied_from_a_browser_as_png_only_is_added(dlg, clip):
+    md = QtCore.QMimeData()
+    md.setData("image/png", _png_bytes(_image(64, 48, "#3366aa")))  # no bitmap: what clipboard.image() may miss
+    clip.setMimeData(md)
+    QTest.keyClick(dlg.message_edit, Qt.Key_V, Qt.ControlModifier)
+    assert len(dlg.added) == 1
+    assert QtGui.QImage.fromData(dlg.added[0]).pixelColor(32, 24).blue() > 150
+
+
+def test_see_through_parts_of_a_pasted_picture_turn_white_not_black(dlg, clip):
+    img = QtGui.QImage(64, 48, QtGui.QImage.Format_ARGB32)
+    img.fill(QtGui.QColor(0, 0, 0, 0))  # all see-through
+    md = QtCore.QMimeData()
+    md.setData("image/png", _png_bytes(img))
+    clip.setMimeData(md)
+    assert dlg.paste()
+    c = QtGui.QImage.fromData(dlg.added[0]).pixelColor(10, 10)
+    assert min(c.red(), c.green(), c.blue()) > 240
+
+
+def test_paste_with_a_copied_link_says_how_to_copy_the_picture(dlg, clip):
+    from postterra_sketchmapper.ui import paste_image
+    clip.setText("https://example.com/picture.png")
+    dlg.paste_btn.click()
+    assert dlg.added == [] and dlg.media_hint.text() == paste_image.LINK_HINT
+    dlg.message_edit.setPlainText("")
+    QTest.keyClick(dlg.message_edit, Qt.Key_V, Qt.ControlModifier)  # Ctrl+V in the box still pastes the text
+    assert dlg.message_edit.toPlainText() == "https://example.com/picture.png"

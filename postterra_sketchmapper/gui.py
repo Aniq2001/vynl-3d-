@@ -58,6 +58,7 @@ from .ui.cadtools import CadTools, export_formats, model_exts, model_filter
 from .ui.compact import CompactTools
 from .ui.components import FADED_OPACITY, ComponentTools
 from .ui.tray import TrayPanels
+from .ui.labelpick import LabelPick  # measurement, dimension and text labels: picked, shown, erased, undone
 from .ui.maplayer import MAP_NAME, MapLayer
 from .ui.maptools import MAP_FORMATS, MapTools
 from .ui.mappaint import MAP_MATERIALS, MapPaintTools
@@ -442,7 +443,7 @@ class TextStickerDialog(QtWidgets.QDialog):
 # =========================================================================== main window
 class MainWindow(SuKeys, RectAxes, ComponentTools, CompactTools, NavigationTools, SketchUpExtras, ExtensionTools, TurnTools, SketchUpTools, TrayPanels, SketchTools, CadTools, MapTools, MapLayer,
                  MapPaintTools, FaceTools, CutTools, FacadeTools, OrnamentTools, KhubaibTools, DesignTools, CommunityTools,
-                 WarehouseTools, SelectMove, RoofSelect, RoofTools, SizeBoxes, FreeRectangles,
+                 WarehouseTools, LabelPick, SelectMove, RoofSelect, RoofTools, SizeBoxes, FreeRectangles,
                  QtWidgets.QMainWindow):
     def paintEvent(self, e):
         """The soft colour backdrop that the glass panels let through."""
@@ -475,8 +476,7 @@ class MainWindow(SuKeys, RectAxes, ComponentTools, CompactTools, NavigationTools
         self._drag = None  # what a drag tool is doing right now (dict), or None
         self._draw_pts = []  # corners clicked so far with Rectangle / Polygon
         self._tape_start = None
-        self.measurements = []  # [(a, b, distance)]
-        self._measure_names = []
+        self._measure_names = []  # the measurements' actors (the project keeps the measurements, ui/labelpick.py)
         self.ground_actor = None
         self.grid_actor = None
         self._shadows_on = False
@@ -2677,7 +2677,7 @@ class MainWindow(SuKeys, RectAxes, ComponentTools, CompactTools, NavigationTools
         self._draw_pts, self._tape_start = [], None
         self.selected_wall = None  # a wall of the old scene
         self._wall_bar_key = None
-        self.clear_measurements(render=False)
+        self.render_measurements(render=False)  # the old scene's go; the project's own (none when new) stay
 
     def render_points(self):
         self.lod.forget("points")
@@ -2826,6 +2826,7 @@ class MainWindow(SuKeys, RectAxes, ComponentTools, CompactTools, NavigationTools
         self._turn_facecam()
         self.render_group_marks()
         self._sketch_after_render()
+        self.render_measurements(render=False)  # after an undo: as the project has them (ui/labelpick.py)
         self.render_ground(render=False)
         self.render_shadows(render=False)
         if getattr(self, "compare", None) is not None and self.compare.active:  # the left side follows the edit
@@ -4632,6 +4633,8 @@ class MainWindow(SuKeys, RectAxes, ComponentTools, CompactTools, NavigationTools
             return self._place_click(x, y)
         if mode == "select" and self._size_box_click(x, y):  # a size box of the selected building: type its size
             return True
+        if mode == "select" and self.select_label_at(x, y):  # a measurement, dimension or text label (labelpick.py)
+            return True
         if mode in CAMERA_MODES:  # Orbit, Pan, Zoom: the drag is the whole tool
             return False
         if mode == "drawaxes":  # Turn axes: the origin, then a point along the new red axis (ui/rectaxes.py)
@@ -4893,36 +4896,7 @@ class MainWindow(SuKeys, RectAxes, ComponentTools, CompactTools, NavigationTools
         self._hint("tape")
         return True
 
-    def _show_measurements(self, on):
-        for name in self._measure_names:
-            actor = self.plotter.actors.get(name)
-            if actor is not None:
-                actor.SetVisibility(bool(on))
-        self.plotter.render()
-
-    def _add_measurement(self, a, b):
-        if hasattr(self, "show_measures_act") and not self.show_measures_act.isChecked():
-            self.show_measures_act.setChecked(True)  # a new measurement shows the hidden ones again
-        dist = float(np.linalg.norm(b - a))
-        i = len(self._measure_names)
-        line_name, label_name = f"measure_{i}", f"measure_label_{i}"
-        self.measurements.append((a, b, dist))
-        self.plotter.add_mesh(lines_mesh([np.vstack([a, b])]), color="#ffe14d", line_width=3, pickable=False,
-                              name=line_name, reset_camera=False, lighting=False)
-        self.plotter.add_point_labels(np.array([(a + b) / 2]), [f"{dist:.2f} m"], name=label_name, font_size=14,
-                                      text_color="black", shape_color="#ffe14d", shape_opacity=0.9,
-                                      show_points=False, always_visible=True, reset_camera=False)
-        self._measure_names += [line_name, label_name]
-        d = np.abs(b - a)
-        self.statusBar().showMessage(f"Distance {dist:.3f} m   (across {d[0]:.2f} · {d[1]:.2f} m, up {d[2]:.2f} m)")
-        self.plotter.render()
-
-    def clear_measurements(self, render=True):
-        for name in self._measure_names:
-            self.plotter.remove_actor(name, render=False)
-        self._measure_names, self.measurements = [], []
-        if render:
-            self.plotter.render()
+    # the measurements themselves (kept in the project, drawn, picked, erased, undone): ui/labelpick.py
 
     # ---- paint bucket
     def _current_material(self):
@@ -5362,6 +5336,8 @@ class MainWindow(SuKeys, RectAxes, ComponentTools, CompactTools, NavigationTools
         """Delete key: the sticker selected in its list, else the selected buildings, else the sticker."""
         if self.placed_list.hasFocus() and self.current_sticker() is not None:
             self.delete_sticker()
+        elif self.delete_selected_label():  # a measurement, dimension or text label (ui/labelpick.py)
+            pass
         elif self.delete_edited_roof() or self.delete_selected_roof():  # just the roof (ui/rooftools.py, roofsel.py)
             pass
         elif self._has_selection():

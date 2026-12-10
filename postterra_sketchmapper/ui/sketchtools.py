@@ -595,6 +595,8 @@ class SketchTools:
         return None if best is None else best[1]
 
     def _erase_at(self, x, y):
+        if hasattr(self, "erase_label_at") and self.erase_label_at(x, y):  # a label drawn on top (ui/labelpick.py)
+            return True
         st = self._sticker_at(x, y)
         if st is not None:
             self._select_sticker(st)

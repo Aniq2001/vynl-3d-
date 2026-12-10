@@ -86,3 +86,32 @@ def test_ctrl_v_in_the_sticker_search_box_pastes_text_there(win)            # fo
 
 - [ ] Full suite (two passes: `--ignore=tests/test_ui_cut.py`, then `tests/test_ui_cut.py`), and the self-test; compare any red against origin/main before blaming this change.
 - [ ] `git fetch`; rebase onto origin/main; `git cherry -v origin/main` to skip what's already up; push the tested sha to `origin` and `mine` with `<sha>:refs/heads/main`.
+
+### Task 4: Preview and size after a paste
+
+**Files:**
+- Modify: `postterra_sketchmapper/ui/library_panel.py` (PasteBox: the preview part)
+- Modify: `postterra_sketchmapper/gui.py` (`_add_pasted_picture`, `_library_picked`, `_placed_changed`, the size wiring)
+- Test: `tests/test_paste_image.py`
+
+**Interfaces:**
+- Produces (library_panel.py): `slider_width(pos: int) -> float`, `slider_pos(width: float) -> int` (0..`SLIDER_STEPS`=1000 ↔ 0.1..50 m, log); `PasteBox.show_preview(image: np.ndarray, name: str)`, `close_preview()`, `in_preview() -> bool`, `set_size(width: float, height: float)` (no signal), signal `sizeChanged(float)` (width, m); widgets `preview`, `pic_name`, `size_slider`, `size_box` (0.05–500 m), `size_text`, `close_btn`.
+- Produces (gui.py): `MainWindow._sync_paste_preview()`; `_pasted_path`, `_pasted_name`.
+
+- [ ] **Step 1: Write the failing tests**
+
+```python
+def test_the_size_slider_runs_from_ten_centimetres_to_fifty_metres()   # slider_width(0) == 0.1, slider_width(1000) == 50, slider_pos(4.0) round-trips within 1 %
+def test_the_box_preview_shows_the_picture_and_its_size(panel)         # show_preview(8x4, "Logo") -> in_preview, pic_name "Logo", preview pixmap; set_size(4, 2) -> size_box 4.0, size_text "4.00 × 2.00 m", no sizeChanged
+def test_moving_the_size_slider_or_box_asks_for_that_width(panel)     # size_box.setValue(1.5) -> sizeChanged 1.5; slider to 1000 -> 50.0
+def test_the_cross_closes_the_preview(panel)                           # close_btn.click() -> not in_preview
+def test_a_paste_shows_its_preview_at_the_size_the_next_click_uses(win)  # paste 8x4 -> in_preview, "Pasted picture", "4.00 × 2.00 m"; size_box 1.0 -> s_w 1.0, s_h 0.5
+def test_the_size_set_in_the_preview_is_the_size_on_the_wall(win)     # paste, size 1.0, _place_sticker -> width 1.0; then size 2.0 resizes it (after _apply_sticker_edits)
+def test_picking_another_tile_closes_the_preview(win)
+def test_selecting_a_sticker_of_another_picture_closes_the_preview(win)
+```
+
+- [ ] **Step 2: Run** `python -m pytest -q -p no:cacheprovider tests/test_paste_image.py` — Expected: the 8 new tests FAIL/ERROR (no `show_preview`, `slider_width`).
+- [ ] **Step 3: Implement** the preview part (hidden until a paste) under the prompt row; gui wiring as in the spec.
+- [ ] **Step 4: Run** the same command — Expected: all pass; then the sticker/shortcut-related tests.
+- [ ] **Step 5: Commit** `git commit -m "Paste box: a preview of the pasted picture with its size on the wall (slider + metres)"`

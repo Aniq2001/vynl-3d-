@@ -14,6 +14,8 @@ from .paste_image import picture_from
 from .widgets import Segmented
 
 CHIPS = ("All", *CATEGORIES)
+SLIDER_MIN, SLIDER_MAX, SLIDER_STEPS = 0.1, 50.0, 1000  # the paste preview's Size slider, in metres
+PREVIEW = 64  # the paste preview's picture, in pixels
 COLUMNS = 3
 MAX_ROWS = 3  # taller libraries scroll
 
@@ -52,12 +54,28 @@ def tile_pixmap(img: np.ndarray, size: int = 96) -> QtGui.QPixmap:
     return canvas
 
 
+def slider_width(pos: int) -> float:
+    """The sticker width (m) at Size slider position *pos*: 0.1 m to 50 m, the small sizes getting most of the
+    travel (each step is the same share bigger)."""
+    return SLIDER_MIN * (SLIDER_MAX / SLIDER_MIN) ** (pos / SLIDER_STEPS)
+
+
+def slider_pos(width: float) -> int:
+    """The Size slider position for *width* (m); widths past either end sit at that end."""
+    if width <= SLIDER_MIN:
+        return 0
+    if width >= SLIDER_MAX:
+        return SLIDER_STEPS
+    return int(round(SLIDER_STEPS * math.log(width / SLIDER_MIN) / math.log(SLIDER_MAX / SLIDER_MIN)))
+
+
 class PasteBox(QtWidgets.QFrame):
     """A dashed box under Upload image / Add text: a picture copied anywhere (a browser's Copy image, a screenshot,
     a picture file copied in File Explorer) is pasted here with Ctrl+V, right-click > Paste or the Paste button. When
     there is no picture to paste, the box says why (a copied link is never downloaded)."""
 
     pasted = QtCore.Signal(object)  # paste_image.PastedPicture
+    sizeChanged = QtCore.Signal(float)  # the preview's Size was moved: the width (m) the sticker should have
     MESSAGE_MS = 6000
 
     def __init__(self, parent=None):
@@ -88,11 +106,101 @@ class PasteBox(QtWidgets.QFrame):
         lay.addWidget(self.sub, 1, 0)
         lay.addWidget(self.paste_btn, 0, 1, 2, 1, Qt.AlignVCenter)
         lay.addWidget(self.message, 2, 0, 1, 2)
+        lay.addWidget(self._build_preview(), 3, 0, 1, 2)
         lay.setColumnStretch(0, 1)
         self._message_timer = QtCore.QTimer(self)
         self._message_timer.setSingleShot(True)
         self._message_timer.setInterval(self.MESSAGE_MS)
         self._message_timer.timeout.connect(self.message.hide)
+
+    def _build_preview(self) -> QtWidgets.QWidget:
+        """After a paste: the picture, its name, how big it will be on the wall, and a Size slider + metres box."""
+        part = self.preview_part = QtWidgets.QWidget()
+        g = QtWidgets.QGridLayout(part)
+        g.setContentsMargins(0, 8, 0, 0)
+        g.setHorizontalSpacing(8)
+        g.setVerticalSpacing(4)
+        self.preview = QtWidgets.QLabel()
+        self.preview.setFixedSize(PREVIEW, PREVIEW)
+        self.pic_name = QtWidgets.QLabel()
+        self.pic_name.setObjectName("PasteTitle")
+        self.pic_name.setWordWrap(True)
+        self.size_text = QtWidgets.QLabel()
+        self.size_text.setProperty("muted", True)
+        self.size_text.setToolTip("How big it will be on the wall (width × height)")
+        self.close_btn = QtWidgets.QToolButton()
+        self.close_btn.setText("×")
+        self.close_btn.setAutoRaise(True)
+        self.close_btn.setToolTip("Close the preview")
+        self.close_btn.clicked.connect(self.close_preview)
+        self.size_slider = QtWidgets.QSlider(Qt.Horizontal)
+        self.size_slider.setRange(0, SLIDER_STEPS)
+        self.size_slider.setToolTip("How wide it will be on the wall: 10 cm to 50 m (type any size in the box)")
+        self.size_box = QtWidgets.QDoubleSpinBox()
+        self.size_box.setRange(0.05, 500)
+        self.size_box.setDecimals(2)
+        self.size_box.setSingleStep(0.25)
+        self.size_box.setSuffix(" m")
+        self.size_box.setMinimumWidth(68)
+        self.size_box.setToolTip("Width on the wall; the height keeps the picture's shape")
+        self._quiet = False
+        self.size_slider.valueChanged.connect(self._slider_moved)
+        self.size_box.valueChanged.connect(self._box_changed)
+        g.addWidget(self.preview, 0, 0, 2, 1)
+        g.addWidget(self.pic_name, 0, 1)
+        g.addWidget(self.close_btn, 0, 2, Qt.AlignTop)
+        g.addWidget(self.size_text, 1, 1, 1, 2)
+        row = QtWidgets.QHBoxLayout()
+        row.addWidget(QtWidgets.QLabel("Size"))
+        row.addWidget(self.size_slider, 1)
+        row.addWidget(self.size_box)
+        g.addLayout(row, 2, 0, 1, 3)
+        g.setColumnStretch(1, 1)
+        part.hide()
+        return part
+
+    def show_preview(self, image, name: str) -> None:
+        """Show the picture just pasted (as its library tile looks) and its name."""
+        self.preview.setPixmap(tile_pixmap(image, PREVIEW))
+        self.pic_name.setText(name)
+        self.preview_part.show()
+
+    def close_preview(self) -> None:
+        self.preview_part.hide()
+
+    def in_preview(self) -> bool:
+        return not self.preview_part.isHidden()
+
+    def set_size(self, width: float, height: float) -> None:
+        """Show the size the sticker will have (metres) without asking for a new one."""
+        self._quiet = True
+        try:
+            self.size_box.setValue(width)
+            self.size_slider.setValue(slider_pos(width))
+        finally:
+            self._quiet = False
+        self.size_text.setText(f"{width:.2f} × {height:.2f} m")
+
+    def _slider_moved(self, pos: int) -> None:
+        if self._quiet:
+            return
+        width = slider_width(pos)
+        self._quiet = True
+        try:
+            self.size_box.setValue(width)
+        finally:
+            self._quiet = False
+        self.sizeChanged.emit(width)
+
+    def _box_changed(self, width: float) -> None:
+        if self._quiet:
+            return
+        self._quiet = True
+        try:
+            self.size_slider.setValue(slider_pos(width))
+        finally:
+            self._quiet = False
+        self.sizeChanged.emit(width)
 
     def paste(self) -> bool:
         """Paste what was copied."""

@@ -253,3 +253,113 @@ def test_a_ctrl_v_the_window_takes_is_not_a_ctrl_tap(win):
     send(QtCore.QEvent.KeyPress, QtCore.Qt.Key_Control, QtCore.Qt.ControlModifier)
     send(QtCore.QEvent.KeyRelease, QtCore.Qt.Key_Control)
     assert taps == [1]  # a plain tap of Ctrl still counts
+
+
+# -- the preview and its size on the wall -----------------------------------------------------------------------
+def _rgba(w, h, colour=(200, 30, 30)):
+    img = np.zeros((h, w, 4), np.uint8)
+    img[..., :3], img[..., 3] = colour, 255
+    return img
+
+
+def _a_wall(win):
+    """A 10 m house; the middle of its south wall and the way that wall faces."""
+    from shapely.geometry import box
+
+    win.project.new_scene()
+    win.project.add_building(box(0, 0, 10, 10), 6.0, base_z=0.0)
+    return np.array([5.0, 0.0, 3.0]), np.array([0.0, -1.0, 0.0])
+
+
+def test_the_size_slider_runs_from_ten_centimetres_to_fifty_metres():
+    from postterra_sketchmapper.ui.library_panel import SLIDER_STEPS, slider_pos, slider_width
+
+    assert slider_width(0) == pytest.approx(0.1) and slider_width(SLIDER_STEPS) == pytest.approx(50.0)
+    for w in (0.25, 1.0, 4.0, 20.0):
+        assert slider_width(slider_pos(w)) == pytest.approx(w, rel=0.01)
+    assert slider_pos(0.05) == 0 and slider_pos(500) == SLIDER_STEPS  # the box goes further than the slider
+
+
+def test_the_box_preview_shows_the_picture_and_its_size(panel):
+    box = panel.paste_box
+    asked = []
+    box.sizeChanged.connect(asked.append)
+    assert not box.in_preview()
+    box.show_preview(_rgba(8, 4), "Logo")
+    assert box.in_preview() and box.pic_name.text() == "Logo"
+    assert not box.preview.pixmap().isNull()
+    box.set_size(4.0, 2.0)
+    assert box.size_box.value() == pytest.approx(4.0) and box.size_text.text() == "4.00 × 2.00 m"
+    assert asked == []  # showing a size isn't asking for one
+
+
+def test_moving_the_size_slider_or_box_asks_for_that_width(panel):
+    from postterra_sketchmapper.ui.library_panel import SLIDER_STEPS
+
+    box = panel.paste_box
+    box.show_preview(_rgba(8, 4), "Logo")
+    box.set_size(4.0, 2.0)
+    asked = []
+    box.sizeChanged.connect(asked.append)
+    box.size_box.setValue(1.5)
+    box.size_slider.setValue(SLIDER_STEPS)
+    assert asked[0] == pytest.approx(1.5) and asked[-1] == pytest.approx(50.0)
+
+
+def test_the_cross_closes_the_preview(panel):
+    box = panel.paste_box
+    box.show_preview(_rgba(8, 4), "Logo")
+    box.close_btn.click()
+    assert not box.in_preview()
+
+
+def test_a_paste_shows_its_preview_at_the_size_the_next_click_uses(win):
+    win._clipboard_mime = lambda: _with_image(8, 4)
+    win.go_to_step(2)
+    win.s_w.setValue(4.0)
+    assert win.paste_sticker()
+    box = win.library_panel.paste_box
+    assert box.in_preview() and box.pic_name.text() == "Pasted picture"
+    assert box.size_text.text() == "4.00 × 2.00 m"
+    box.size_box.setValue(1.0)
+    assert win.s_w.value() == pytest.approx(1.0) and win.s_h.value() == pytest.approx(0.5)
+    assert box.size_text.text() == "1.00 × 0.50 m"
+
+
+def test_the_size_set_in_the_preview_is_the_size_on_the_wall(win):
+    wall = _a_wall(win)
+    win._clipboard_mime = lambda: _with_image(8, 4)
+    win.go_to_step(2)
+    assert win.paste_sticker()
+    box = win.library_panel.paste_box
+    box.size_box.setValue(1.0)
+    assert win._place_sticker(*wall, False)
+    st = win.project.stickers[-1]
+    assert st.width == pytest.approx(1.0) and st.height == pytest.approx(0.5)
+    assert box.in_preview() and box.size_text.text() == "1.00 × 0.50 m"
+    box.size_box.setValue(2.0)  # the sticker just placed is still selected: the slider resizes it
+    win._apply_sticker_edits()
+    assert st.width == pytest.approx(2.0) and st.height == pytest.approx(1.0)
+
+
+def test_picking_another_tile_closes_the_preview(win):
+    win._clipboard_mime = lambda: _with_image(8, 4)
+    win.go_to_step(2)
+    assert win.paste_sticker()
+    other = next(it for it in win.library_panel.shown() if it.name != "Pasted picture")
+    win.library_panel.select(other)
+    assert not win.library_panel.paste_box.in_preview()
+
+
+def test_selecting_a_sticker_of_another_picture_closes_the_preview(win):
+    wall = _a_wall(win)
+    win.go_to_step(2)
+    other = next(it for it in win.library_panel.shown())
+    win.library_panel.select(other)
+    assert win._place_sticker(*wall, False)
+    win._clipboard_mime = lambda: _with_image(8, 4)
+    assert win.paste_sticker()
+    box = win.library_panel.paste_box
+    assert box.in_preview()
+    win.placed_list.setCurrentRow(0)  # the sticker of the other picture
+    assert not box.in_preview()

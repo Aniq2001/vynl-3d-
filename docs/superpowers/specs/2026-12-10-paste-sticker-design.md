@@ -46,3 +46,23 @@ PostTerra, where it becomes a sticker ready to put on a wall or roof.
 
 The clipboard reader is one function shared with anything else that pastes pictures (the feedback window may use
 it): `ui/paste_image.py`. Order of reading: PNG data, then the bitmap, then a copied file, then a link.
+
+## Preview and size (added 2026-12-10, approved in chat: "A: size on wall", then "Yes, build it")
+
+The user wants to see what they pasted and set how big it will be **on the wall** before sticking it (not crop or
+zoom the picture itself).
+
+- After a paste, the paste box shows, under its Paste button: a preview of the picture with its library name, a
+  **Size** slider and a metres box, and a line like "4.00 × 2.67 m". The height keeps the picture's shape (the
+  existing "Keep proportions" setting is honoured when it is off).
+- The slider runs 0.1 m to 50 m on a log scale (the small sizes get most of the travel); the box takes any width
+  from 0.05 m to 500 m, like the W box in Selected sticker.
+- It is the same size the next wall click uses (the window's sticker width, `s_w`, as the W box in Selected sticker).
+  After the sticker is placed it stays selected, so moving the slider resizes it; new stickers use that size too.
+- Paste again shows the new picture. A small × closes the preview; picking another library tile, or selecting a
+  placed sticker made from another picture, closes it too (so the slider never resizes something else).
+- Only pasted pictures get the preview (library tiles could later).
+
+Approaches: inside the paste box (picked: no extra window, the 3D view stays clear for the click); a pop-up after the
+paste (an extra window to close every time, covering the view); opening the Selected sticker section before placing
+(that section is about a sticker already on a wall: where it is, Delete).

@@ -1036,18 +1036,34 @@ class Project(GroupOps):
         from . import roofs
 
         b0 = self._roof_target(bid, base)
+        piece, kept, lost = self._roof_from(b0, self._changed_spec(b0, settings))
+        out = self._put_roof(b0, replace(b0, roof=piece), checkpoint)
+        self.last_recut = (kept, lost)
+        return out
+
+    @staticmethod
+    def _changed_spec(b0, settings: dict):
+        """*b0*'s roof settings with *settings* changed (a pitch sets the rise from it, a rise the pitch)."""
+        from . import roofs
+
         if b0.roof is None:
             raise ValueError(f"Building #{b0.id} has no roof piece.")
         if not b0.roof.parametric:
             raise FaceError(roofs.HAND_MADE)
+        settings = dict(settings)
         if "pitch" in settings and "rise" not in settings:
             settings["rise"] = None
         elif "rise" in settings and "pitch" not in settings:
             settings["pitch"] = None
-        piece, kept, lost = self._roof_from(b0, replace(b0.roof.spec, **settings))
-        out = self._put_roof(b0, replace(b0, roof=piece), checkpoint)
-        self.last_recut = (kept, lost)
-        return out
+        return replace(b0.roof.spec, **settings)
+
+    def roof_preview(self, bid: int, base=None, **settings) -> Building:
+        """Building *bid* as change_roof(**settings) would make it, the project left as it is (the Roof tool's live
+        drags draw it)."""
+        b0 = self._roof_target(bid, base)
+        piece, _kept, _lost = self._roof_from(b0, self._changed_spec(b0, settings))
+        walls_top_z = float(b0.solid.vertices[:, 2].max()) if b0.solid is not None else float(b0.roof_z)
+        return replace(b0, roof=piece, top_z=max(walls_top_z, piece.top()))  # as _refit_roofs sets it
 
     def delete_roof(self, bid: int, checkpoint: bool = True) -> Building:
         """Take building *bid*'s roof off (one undo step); the walls stay as they are. An old roof that is part of

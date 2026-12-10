@@ -5446,6 +5446,9 @@ class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, 
         if self._cut_interrupted():  # Ctrl+Z while a Cut is under way cancels that shape only (ui/cuttools.py)
             self.statusBar().showMessage("The Cut under way was cancelled; nothing was undone")
             return
+        if self._roof_interrupted():  # Ctrl+Z during a roof handle drag cancels the drag only (ui/rooftools.py)
+            self.statusBar().showMessage("The roof drag was cancelled; nothing was undone")
+            return
         row = self.placed_list.currentRow()
         if not fn():
             self.statusBar().showMessage(nothing)
@@ -5612,6 +5615,7 @@ class MainWindow(ComponentTools, CompactTools, NavigationTools, SketchUpExtras, 
     def _project_opened(self, prj, path=None):
         self.cancel_command(quiet=True)
         self._cut_interrupted()  # a shape under way belongs to the old project's building
+        self._roof_interrupted()  # so does a roof handle drag (ui/rooftools.py)
         self.project = prj
         self.selected_models, self.hidden_models = set(), set()
         self.selected_roof = None

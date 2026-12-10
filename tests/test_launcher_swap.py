@@ -1,0 +1,304 @@
+"""tools/package/launcher.c: a staged update is swapped in at the start, and a new version that fails to start
+twice is replaced by the previous one again.
+
+The launcher is built once into a temp folder (the way tools/build_package.py builds it) and run from fake installs
+with POSTTERRA_LAUNCHER_SWAP_ONLY=1: it moves the folders, then exits without loading Python, so no runtime is
+needed and no window can open.
+"""
+import ctypes
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+from contextlib import contextmanager
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "tools"))
+import build_package as bp  # noqa: E402
+
+from postterra_sketchmapper import liveupdate as lu  # noqa: E402
+
+EXE = "PostTerra SketchMapper.exe"
+OLD, NEW, OLDER = "2026-12-10T0815Z-aaaaaaa", "2026-12-10T1505Z-bbbbbbb", "2026-12-09T1200Z-ccccccc"
+WINDOWS = sys.platform.startswith("win")
+
+if WINDOWS:
+    _k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    _k32.CreateFileW.restype = ctypes.c_void_p
+    _k32.CreateFileW.argtypes = [ctypes.c_wchar_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p,
+                                 ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p]
+    _k32.CloseHandle.argtypes = [ctypes.c_void_p]
+    _k32.OpenMutexW.restype = ctypes.c_void_p
+    _k32.OpenMutexW.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.c_wchar_p]
+
+
+# ---------------------------------------------------------------------------------------------- helpers
+@pytest.fixture(scope="module")
+def launcher_exe(tmp_path_factory):
+    if not WINDOWS or bp.find_vcvars() is None:
+        pytest.skip("no MSVC")
+    return bp.compile_launcher(tmp_path_factory.mktemp("launcher"))
+
+
+def app_is_open() -> bool:
+    h = _k32.OpenMutexW(0x00100000, False, lu.MUTEX_NAME)  # SYNCHRONIZE
+    if h:
+        _k32.CloseHandle(h)
+    return bool(h)
+
+
+@pytest.fixture
+def install(tmp_path, launcher_exe):
+    """An installed app: the launcher and app\\ holding build OLD (no runtime: the launcher never loads Python)."""
+    if app_is_open():
+        pytest.skip("the app's 'running' mutex is held on this PC (an open app or a leaked handle)")
+    top = tmp_path / "PostTerra SketchMapper"
+    top.mkdir()
+    shutil.copy2(launcher_exe, top / EXE)
+    make_app(top / "app", OLD)
+    return top
+
+
+def make_app(folder: Path, build: str):
+    pkg = folder / "postterra_sketchmapper"
+    (pkg / "ui").mkdir(parents=True)
+    bp.write_build_info(pkg, build, "0123456789abcdef0123456789abcdef01234567", "2026-12-10T15:05:00Z")
+    (pkg / "__init__.pyc").write_bytes(b"code of " + build.encode())
+    (pkg / "ui" / "chip.pyc").write_bytes(b"more code")
+
+
+def stage(top: Path, build: str = NEW):
+    """What the app's updater leaves: app.next\\ with READY written last."""
+    make_app(top / "app.next", build)
+    (top / "app.next" / "READY").write_text(build, encoding="utf-8")
+
+
+def build_in(folder: Path) -> str | None:
+    try:
+        text = (folder / "postterra_sketchmapper" / "BUILD.txt").read_text(encoding="utf-8")
+    except OSError:
+        return None
+    m = re.search(r"^build=(.*)$", text, re.M)
+    return m.group(1).strip() if m else None
+
+
+def pending(top: Path) -> str | None:
+    p = top / "app" / "PENDING"
+    return p.read_text(encoding="utf-8").strip() if p.exists() else None
+
+
+def env_for(wait_ms: int) -> dict:
+    return dict(os.environ, POSTTERRA_LAUNCHER_SWAP_ONLY="1", POSTTERRA_LAUNCHER_WAIT_MS=str(wait_ms))
+
+
+def start(top: Path, *args, wait_ms: int = 500) -> float:
+    """Start the launcher as a click (or with *args) would; returns the seconds it took."""
+    t = time.perf_counter()
+    r = subprocess.run([str(top / EXE), *args], env=env_for(wait_ms), capture_output=True, timeout=60)
+    assert r.returncode == 0
+    return time.perf_counter() - t
+
+
+@contextmanager
+def held_open(path: Path):
+    """An exclusive handle on *path*, as a running app holds its loaded files: its folder can't be renamed."""
+    h = _k32.CreateFileW(str(path), 0x80000000, 0, None, 3, 0x80, None)  # GENERIC_READ, no sharing, OPEN_EXISTING
+    assert h and h != ctypes.c_void_p(-1).value, ctypes.get_last_error()
+    try:
+        yield h
+    finally:
+        _k32.CloseHandle(h)
+
+
+# ---------------------------------------------------------------------------------------------- the swap
+def test_staged_update_is_swapped_in(install):
+    make_app(install / "app.prev", OLDER)  # left from an earlier update
+    stage(install)
+
+    start(install)
+
+    assert build_in(install / "app") == NEW
+    assert build_in(install / "app.prev") == OLD
+    assert not (install / "app.next").exists()
+    assert pending(install) == "1"  # the swap writes 0, this same start counts 1
+    assert (install / "app" / "postterra_sketchmapper" / "ui" / "chip.pyc").is_file()
+
+
+def test_failed_second_move_keeps_the_old_app(install):
+    stage(install)
+    with held_open(install / "app.next" / "postterra_sketchmapper" / "__init__.pyc"):
+        start(install)
+
+    assert build_in(install / "app") == OLD
+    assert not (install / "app.prev").exists()  # moved aside and back again
+    assert lu.staged_build(install) == NEW  # still staged: tried again at the next start
+    assert pending(install) is None
+
+
+def test_old_app_missing_takes_the_staged_one(install):
+    shutil.rmtree(install / "app")
+    stage(install)
+
+    start(install)
+
+    assert build_in(install / "app") == NEW and pending(install) == "1"
+    assert not (install / "app.next").exists()
+
+
+# ---------------------------------------------------------------------------------------------- counting, going back
+def test_good_start_count_rises_until_cleared(install):
+    stage(install)
+    start(install)
+    assert pending(install) == "1"
+    start(install)
+    assert pending(install) == "2"
+
+    (install / "app" / "PENDING").unlink()  # the app's main window stayed open 10 s: it started fine
+    start(install)
+    start(install)
+
+    assert pending(install) is None
+    assert build_in(install / "app") == NEW and build_in(install / "app.prev") == OLD
+    assert not (install / "updates").exists()
+
+
+@pytest.mark.parametrize("before", [None, f"{OLDER}\n", OLDER])
+def test_two_failed_starts_go_back(install, before):
+    shutil.move(install / "app", install / "app.prev")
+    make_app(install / "app", NEW)
+    (install / "app" / "PENDING").write_text("2", encoding="utf-8")
+    if before is not None:
+        (install / "updates").mkdir()
+        (install / "updates" / "bad.txt").write_text(before, encoding="utf-8")
+
+    start(install)
+
+    assert build_in(install / "app") == OLD
+    assert not (install / "app.prev").exists() and not (install / "app.bad").exists()
+    assert pending(install) is None
+    lines = (install / "updates" / "bad.txt").read_text(encoding="utf-8").splitlines()
+    assert lines == ([OLDER] if before else []) + [NEW]
+    assert lu.bad_builds(install) == ({OLDER, NEW} if before else {NEW})
+
+
+def test_rollback_comes_at_the_third_start_after_a_swap(install):
+    stage(install)
+    start(install)  # swap: PENDING 0 -> 1; the new app fails
+    start(install)  # 1 -> 2; fails again
+    assert build_in(install / "app") == NEW
+
+    start(install)  # 2: back to the old app
+
+    assert build_in(install / "app") == OLD and pending(install) is None
+    assert lu.bad_builds(install) == {NEW}
+
+
+def test_going_back_without_a_previous_app_keeps_this_one(install):
+    (install / "app" / "PENDING").write_text("2", encoding="utf-8")
+
+    start(install)
+
+    assert build_in(install / "app") == OLD and pending(install) is None
+    assert not (install / "updates").exists()
+
+
+def test_going_back_waits_while_the_new_app_is_in_use(install):
+    shutil.move(install / "app", install / "app.prev")
+    make_app(install / "app", NEW)
+    (install / "app" / "PENDING").write_text("2", encoding="utf-8")
+
+    with held_open(install / "app" / "postterra_sketchmapper" / "__init__.pyc"):
+        start(install)
+
+    assert build_in(install / "app") == NEW and build_in(install / "app.prev") == OLD
+    assert pending(install) == "2"  # tried again at the next start
+    assert not (install / "app.bad").exists()
+
+    start(install)
+    assert build_in(install / "app") == OLD and lu.bad_builds(install) == {NEW}
+
+
+# ---------------------------------------------------------------------------------------------- when not to swap
+def test_no_swap_while_the_app_is_open(install):
+    stage(install)
+    h = lu.hold_running_mutex()  # this test process plays the open app
+    assert h
+    try:
+        took = start(install, wait_ms=500)
+        assert build_in(install / "app") == OLD and lu.staged_build(install) == NEW
+        assert took >= 0.4  # it waited for the app to close first
+
+        (install / "app" / "PENDING").write_text("1", encoding="utf-8")
+        shutil.rmtree(install / "app.next")
+        took = start(install, wait_ms=10000)
+        assert pending(install) == "1"  # another copy is open: its start is not counted
+        assert took < 5  # and nothing staged: no waiting
+    finally:
+        _k32.CloseHandle(h)
+
+
+def test_waits_for_the_closing_app_then_swaps(install):
+    """Restart: the new exe starts while the old app is still closing, with its files in app\\ still loaded."""
+    stage(install)
+    h = lu.hold_running_mutex()
+    assert h
+    with held_open(install / "app" / "postterra_sketchmapper" / "__init__.pyc") as f:
+        p = subprocess.Popen([str(install / EXE)], env=env_for(10000))
+        try:
+            time.sleep(0.8)
+            _k32.CloseHandle(h)  # the old app lets go of its mutex...
+            h = None
+            time.sleep(0.6)
+            assert p.poll() is None  # ...but its files are still loaded: still waiting
+        finally:
+            if h:
+                _k32.CloseHandle(h)
+    assert p.wait(timeout=30) == 0  # ...then they are let go too
+
+    assert build_in(install / "app") == NEW and build_in(install / "app.prev") == OLD
+    assert pending(install) == "1"
+
+
+def test_wait_runs_out_starts_the_old_app(install):
+    stage(install)
+    with held_open(install / "app" / "postterra_sketchmapper" / "__init__.pyc"):
+        took = start(install, wait_ms=500)
+
+    assert 0.4 <= took < 10
+    assert build_in(install / "app") == OLD and lu.staged_build(install) == NEW
+    assert not (install / "app.prev").exists() and pending(install) is None
+
+
+def test_python_flag_start_never_swaps(install):
+    stage(install)
+    (install / "app" / "PENDING").write_text("1", encoding="utf-8")
+
+    start(install, "-c", "pass")
+    start(install, "-m", "postterra_sketchmapper.warmup")
+
+    assert build_in(install / "app") == OLD and lu.staged_build(install) == NEW
+    assert pending(install) == "1"
+
+
+# ---------------------------------------------------------------------------------------------- the setup
+def _section(iss: str, name: str) -> list[str]:
+    m = re.search(rf"^\[{name}\]\s*$(.*?)(?=^\[|\Z)", iss, re.M | re.S)
+    assert m, name
+    return [ln.strip() for ln in m.group(1).splitlines() if ln.strip() and not ln.strip().startswith(";")]
+
+
+def test_setup_script_is_per_user_only():
+    iss = (ROOT / "tools" / "package" / "setup.iss").read_text(encoding="utf-8")
+    assert "PrivilegesRequired=lowest" in iss
+    assert "PrivilegesRequiredOverridesAllowed" not in iss  # no "for all users" choice: those installs can't update
+    header = "\n".join(ln for ln in iss.splitlines()[:8] if ln.startswith(";")).lower()
+    assert "everyone" not in header and "all users" not in header and "current user" in header
+    for section in ("InstallDelete", "UninstallDelete"):
+        lines = _section(iss, section)
+        for name in ("runtime", "app", "app.next", "app.next.tmp", "app.prev", "app.bad", "updates"):
+            assert f'Type: filesandordirs; Name: "{{app}}\\{name}"' in lines, (section, name)

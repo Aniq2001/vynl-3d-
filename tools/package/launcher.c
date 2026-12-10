@@ -40,6 +40,9 @@ static int python_flag(const wchar_t *a)
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show)
 {
     static wchar_t here[LONG_PATH], runtime[LONG_PATH], dll[LONG_PATH];
+    wchar_t flag[4];
+    if (GetEnvironmentVariableW(L"POSTTERRA_LAUNCHER_SWAP_ONLY", flag, 4) == 1 && flag[0] == L'1')
+        return 0;
     DWORD n = GetModuleFileNameW(NULL, here, LONG_PATH);
     if (n == 0 || n >= LONG_PATH)
         return fail(L"The program could not find its own folder.", L"");

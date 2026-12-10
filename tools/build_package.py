@@ -409,31 +409,42 @@ def draw_tiles(out: Path):
     log("  " + (r.stdout.strip() or r.stderr.strip()[-600:]))
 
 
-def build_launchers(out: Path):
-    vcvars = next((p for p in sorted(Path(r"C:\Program Files\Microsoft Visual Studio").glob(
+def find_vcvars() -> Path | None:
+    """Visual Studio's vcvars64.bat (not an Insiders preview), or None when the C++ tools are not on this PC."""
+    return next((p for p in sorted(Path(r"C:\Program Files\Microsoft Visual Studio").glob(
         "*/*/VC/Auxiliary/Build/vcvars64.bat")) if "Insiders" not in str(p)), None)
+
+
+def compile_launcher(work: Path, safe: bool = False) -> Path:
+    """Build the launcher in *work* (its sources are copied there): normal.exe, or safe.exe (--graphics=low)."""
+    vcvars = find_vcvars()
     if vcvars is None:
         raise SystemExit("Visual Studio's C++ tools (vcvars64.bat) are needed to build the launcher")
-    work = DIST / "_build"
-    shutil.rmtree(work, ignore_errors=True)
-    work.mkdir(parents=True)
+    work.mkdir(parents=True, exist_ok=True)
     for n in ("launcher.c", "launcher.rc"):
         shutil.copy2(HERE / n, work / n)
     shutil.copy2(APP / "icons" / "app.ico", work / "app.ico")
     nums = [int(x) for x in re.findall(r"\d+", version())[:3]] + [0, 0, 0]
     commas = ",".join(str(x) for x in nums[:4])
     dots = ".".join(str(x) for x in nums[:3])
-    cl = "cl /nologo /O2 /MT /W3 /DUNICODE /D_UNICODE"
-    link = "/link /SUBSYSTEM:WINDOWS shell32.lib user32.lib"
     (work / "version.h").write_text(f'#define VER_COMMAS {commas}\n#define VER_DOTS "{dots}"\n', encoding="ascii")
+    name = "safe" if safe else "normal"
+    cl = "cl /nologo /O2 /MT /W3 /DUNICODE /D_UNICODE" + (" /DSAFE_GRAPHICS" if safe else "")
+    link = "/link /SUBSYSTEM:WINDOWS shell32.lib user32.lib"
     cmd = (f'call "{vcvars}" >nul && rc /nologo /fo launcher.res launcher.rc && '
-           f'{cl} /Fe"normal.exe" launcher.c launcher.res {link} && '
-           f'{cl} /DSAFE_GRAPHICS /Fo"safe.obj" /Fe"safe.exe" launcher.c launcher.res {link}')
-    r = subprocess.run(cmd, shell=True, cwd=work, capture_output=True, text=True, errors="replace")
+           f'{cl} /Fo"{name}.obj" /Fe"{name}.exe" launcher.c launcher.res {link}')
+    r = subprocess.run(cmd, shell=True, cwd=work, capture_output=True, text=True, errors="replace",
+                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     if r.returncode != 0:
         raise SystemExit(f"the launcher did not build:\n{r.stdout}\n{r.stderr}")
-    shutil.copy2(work / "normal.exe", out / f"{NAME}.exe")
-    shutil.copy2(work / "safe.exe", out / f"{NAME} (safe graphics).exe")
+    return work / f"{name}.exe"
+
+
+def build_launchers(out: Path):
+    work = DIST / "_build"
+    shutil.rmtree(work, ignore_errors=True)
+    shutil.copy2(compile_launcher(work), out / f"{NAME}.exe")
+    shutil.copy2(compile_launcher(work, safe=True), out / f"{NAME} (safe graphics).exe")
     log("  launchers built")
 
 

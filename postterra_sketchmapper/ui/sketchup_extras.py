@@ -864,6 +864,8 @@ class SketchUpExtras:
             flip.addAction("Red Direction", lambda: self.flip_selection("x"))
             flip.addAction("Green Direction", lambda: self.flip_selection("y"))
             menu.addAction(self.zoom_selection_act)
+            if hasattr(self, "_ext_context_items"):  # Select same material / tag, Show only (ui/extension_tools.py)
+                self._ext_context_items(menu)
             if hasattr(self, "share_selection"):  # ui/communitytools.py
                 menu.addAction("Share to the community…", self.share_selection)
             menu.addSeparator()

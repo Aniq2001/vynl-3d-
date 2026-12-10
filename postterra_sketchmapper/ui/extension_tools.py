@@ -13,14 +13,20 @@ gui.py sends clicks here for the modes in ``EXT_CLICK_TOOLS``.
 from __future__ import annotations
 
 from PySide6 import QtGui, QtWidgets
+from PySide6.QtCore import Qt
 
-EXT_CLICK_TOOLS: tuple = ()  # modes whose clicks come to _su_tools_click
+from .. import quick_ops as qo
+
+EXT_CLICK_TOOLS: tuple = ("tagtool",)  # modes whose clicks come to _su_tools_click
 EXT_LABELS: dict = {  # mode -> the tool's name in the menus
     "lasso": "Lasso",
+    "tagtool": "Tag",
 }
 EXT_HINTS: dict = {  # mode -> the status bar hint while it is on
     "lasso": "Draw a loop round things to select them: what is wholly inside · drawn anticlockwise: what it "
              "touches · Ctrl adds, Shift adds or takes out · a click selects as Select does",
+    "tagtool": "Click a building, model or group to put it on the current tag (Tags panel) · Alt+click takes "
+               "a thing's tag as the current one",
 }
 EXT_INSTRUCTOR: dict = {  # mode -> (what it does, steps, keys) for the Instructor panel
     "lasso": ("Select things by drawing a loop round them.",
@@ -28,6 +34,11 @@ EXT_INSTRUCTOR: dict = {  # mode -> (what it does, steps, keys) for the Instruct
                "Go round anticlockwise to take whatever the loop touches (the line turns dashed).",
                "A click without drawing selects the thing under the mouse, as Select does."],
               ["Ctrl: add", "Shift: add or take out", "Ctrl+Shift: take out"]),
+    "tagtool": ("Put things on a tag by clicking them.",
+                ["Pick the tag in the Tags panel (it becomes the current tag).",
+                 "Click a building, model or group: it goes on that tag (a group: everything in it).",
+                 "Alt+click a thing to make its tag the current one."],
+                ["Alt+click: take the tag", "Things on locked tags stay"]),
 }
 EXT_KEYS: dict = {  # mode -> its shortcut (only when the window doesn't use that key yet)
     "lasso": "Shift+Space",
@@ -77,6 +88,116 @@ class ExtensionTools:
             self.main_menu.insertMenu(before, self.extensions_menu)
         else:
             self.main_menu.addMenu(self.extensions_menu)
+        edit = next((a.menu() for a in acts if a.menu() is not None and a.menu().title().replace("&", "") == "Edit"),
+                    None)
+        if edit is not None:
+            self.select_same_menu = edit.addMenu("Select")
+            for text, what, tip in (
+                    ("Same material", "material", "Everything painted like the selected thing"),
+                    ("Same tag", "tag", "Everything on the selected thing's tag"),
+                    ("All buildings", "buildings", "Every building (not the models)"),
+                    ("All models", "models", "Every model (not the buildings)")):
+                a = self.select_same_menu.addAction(text, lambda w=what: self.select_same(w))
+                a.setToolTip(tip)
+            self.select_same_menu.setToolTipsVisible(True)
+
+    # ---- what a click or the selection is about
+    def _first_selected(self):
+        """("building" | "model", id) of the first selected thing, or None."""
+        bids, mids = self._selection()
+        if bids:
+            return "building", sorted(bids)[0]
+        if mids:
+            return "model", sorted(mids)[0]
+        return None
+
+    def _hit_thing(self, hit):
+        if hit is None:
+            return None
+        if hit.get("mid") is not None:
+            return "model", int(hit["mid"])
+        if hit.get("bid") is not None:
+            return "building", int(hit["bid"])
+        return None
+
+    def _thing_members(self, kind, iid) -> tuple:
+        """(building ids, model ids) a click on the thing means: a thing in a group means the whole group."""
+        prj = self.project
+        gid = prj.pick_target(kind, iid, getattr(self, "edit_context", None)) if prj.groups else None
+        if gid is not None:
+            return prj.group_items(gid)
+        return ({iid}, set()) if kind == "building" else (set(), {iid})
+
+    # ---- Select same, Show only this material (Edit > Select, right-click)
+    def select_same(self, what: str) -> int:
+        prj = self.project
+        if what == "buildings":
+            bids, mids = {b.id for b in prj.buildings}, set()
+        elif what == "models":
+            bids, mids = set(), {m.id for m in prj.models}
+        else:
+            thing = self._first_selected()
+            if thing is None:
+                self.statusBar().showMessage("Select something first: then everything with its " + what)
+                return 0
+            bids, mids = (qo.same_material if what == "material" else qo.same_tag)(prj, *thing)
+        hb, hm = self._hidden_now()
+        bids, mids = set(bids) - hb, set(mids) - hm
+        self._set_selection(bids, mids)
+        n = len(bids) + len(mids)
+        self.statusBar().showMessage(f"{n} selected")
+        self.plotter.render()
+        return n
+
+    def show_only_material(self, kind=None, iid=None) -> int:
+        """Hide everything not painted like the thing (Unhide brings it back). How many were hidden."""
+        thing = (kind, iid) if kind is not None else self._first_selected()
+        if thing is None:
+            self.statusBar().showMessage("Select something first: everything not painted like it is hidden")
+            return 0
+        prj = self.project
+        bids, mids = qo.same_material(prj, *thing)
+        return self._hide({b.id for b in prj.buildings} - bids, {m.id for m in prj.models} - mids,
+                          "{n} hidden: only this material shows · Edit > Unhide > All brings them back")
+
+    def _ext_context_items(self, menu):
+        thing = self._first_selected()
+        if thing is None:
+            return
+        menu.addAction("Select same material", lambda: self.select_same("material"))
+        menu.addAction("Select same tag", lambda: self.select_same("tag"))
+        menu.addAction("Show only this material", lambda: self.show_only_material())
+
+    # ---- Tag tool
+    def tag_hit(self, hit, take: bool = False) -> bool:
+        """The Tag tool's click on *hit* (_model_hit's): put the thing on the current tag, or take its tag."""
+        thing = self._hit_thing(hit)
+        if thing is None:
+            self._hint("tagtool")
+            return False
+        prj = self.project
+        if take:
+            tag = qo.tag_of(prj, *thing)
+            prj.set_current_layer(tag)
+            self._after_model_change()
+            self.statusBar().showMessage(f"The current tag is now {tag}")
+            return True
+        bids, mids = self._thing_members(*thing)
+        tag = prj.current_layer
+        n = qo.tag_items(prj, bids, mids, tag)
+        if n:
+            self._after_model_change()
+            self.statusBar().showMessage(f"{n} put on tag {tag} (Ctrl+Z to undo)")
+        else:
+            self.statusBar().showMessage(f"Already on tag {tag}, or on a locked tag")
+        return bool(n)
+
+    def _tagtool_click(self, x, y) -> bool:
+        if self._sticker_at(x, y) is not None:
+            self.statusBar().showMessage("Stickers follow their wall: tag the building or model they are on")
+            return False
+        alt = bool(QtWidgets.QApplication.keyboardModifiers() & Qt.AltModifier)
+        return self.tag_hit(self._model_hit(x, y), take=alt)
 
     # ---- hooks (see the module notes)
     def _su_tools_mode_changed(self, mode):
@@ -84,6 +205,8 @@ class ExtensionTools:
         super()._su_tools_mode_changed(mode)
 
     def _su_tools_click(self, mode, x, y, ctrl=False) -> bool:
+        if mode == "tagtool":
+            return self._tagtool_click(x, y)
         return super()._su_tools_click(mode, x, y, ctrl)
 
     def _su_tools_move(self, x, y):

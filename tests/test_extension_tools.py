@@ -471,7 +471,8 @@ def test_extensions_menu_has_our_names(win):
         ["Check solid", "Fix solid"],
         ["Pipe Along Path", "Copy Along Path", "Curtain wall", "Lattice", "Round Corner", "Stretch to area"],
         ["Purge unused", "Remove all paint", "Show only this material", "Select same material", "Select same tag"],
-        ["Stairs and doors (Designs…)", "Mirror", "Rotated Rectangle", "Unhide All", "Units (Model Info)",
+        ["Stairs and doors (Designs…)", "Mirror", "Tilt…", "Turn the scan…", "Rotated Rectangle", "Unhide All",
+         "Units (Model Info)",
          "North angle (Location on Earth…)"]]
     import re
 

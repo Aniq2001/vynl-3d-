@@ -297,7 +297,7 @@ def test_formatting():
 
 EXPECTED_COMMANDS = {
     "rectangle": ("rec", "rect"), "polygon": ("pol", "pl"), "pushpull": ("pp", "p"), "height": ("h",),
-    "move": ("m",), "copy": ("co", "cp", "cop"), "rotate": ("ro",), "scale": ("sc",), "mirror": ("mi",),
+    "move": ("m",), "copy": ("co", "cp", "cop"), "rotate": ("ro",), "tilt": (), "turnscan": (), "scale": ("sc",), "mirror": ("mi",),
     "array": ("ar",), "offset": ("o",), "erase": ("e", "del"), "undo": ("u",), "redo": ("re",),
     "distance": ("di", "dist"), "area": ("aa",), "zoom": ("z",), "layer": ("la",), "import": ("imp", "i"),
     "export": ("exp",), "paint": ("b",), "sticker": ("st",), "ortho": ("or",), "osnap": ("os",),

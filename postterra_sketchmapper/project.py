@@ -207,14 +207,20 @@ def _plain(value):
 
 
 def _building_row(b: Building) -> dict:
-    return {"id": b.id, "wkt": b.polygon.wkt, "base_z": b.base_z, "roof_z": b.roof_z, "top_z": b.top_z,
-            "name": b.name, "layer": b.layer, "solid": None if b.solid is None else b.solid.to_dict()}
+    row = {"id": b.id, "wkt": b.polygon.wkt, "base_z": b.base_z, "roof_z": b.roof_z, "top_z": b.top_z,
+           "name": b.name, "layer": b.layer, "solid": None if b.solid is None else b.solid.to_dict()}
+    if b.roof is not None:  # only then: files with no roof pieces stay as they were
+        row["roof"] = b.roof.to_dict()
+    return row
 
 
 def _building_from_row(b: dict) -> Building:
+    from .roofs import RoofPiece
+
     return Building(polygon=wkt.loads(b["wkt"]), base_z=b["base_z"], roof_z=b["roof_z"], id=b["id"],
                     top_z=b.get("top_z"), name=b.get("name", ""), layer=str(b.get("layer", DEFAULT_LAYER)),
-                    solid=Solid.from_dict(b["solid"]) if b.get("solid") else None)
+                    solid=Solid.from_dict(b["solid"]) if b.get("solid") else None,
+                    roof=RoofPiece.from_dict(b["roof"]) if b.get("roof") else None)  # as saved, never rebuilt
 
 
 def _copy_sticker(st: Sticker) -> Sticker:
@@ -310,7 +316,8 @@ def _transform_building(b: Building, a: np.ndarray) -> Building:
     zs, zo = float(a[2, 2]), float(a[2, 3])
     return replace(b, polygon=orient(poly, 1.0), base_z=zs * b.base_z + zo, roof_z=zs * b.roof_z + zo,
                    top_z=None if b.top_z is None else zs * b.top_z + zo,
-                   solid=None if b.solid is None else b.solid.transformed(a))
+                   solid=None if b.solid is None else b.solid.transformed(a),
+                   roof=None if b.roof is None else b.roof.transformed(a))
 
 
 def _with_solid(b: Building, solid: Solid) -> Building:
@@ -402,6 +409,7 @@ class Project(GroupOps):
         self.colors = dict(DEFAULT_COLORS)
         self.outline_params = OutlineParams()
         self.sticker_offset = 0.01  # metres in front of the surface
+        self.last_roof_note = ""  # set by a change after which a roof piece no longer fits its walls (roofs.py)
         self._undo: list[dict] = []
         self._redo: list[dict] = []
         self._ground: GroundModel | None = None  # terrain of a loaded scan, for drawing new buildings
@@ -822,14 +830,19 @@ class Project(GroupOps):
                 "stickers": {i: (np.array(st.center, float), np.array(st.normal, float))
                              for i, st in enumerate(self.stickers) if st.building_id in ids}}
 
-    def _apply_pose(self, base, poly_fn, sticker_fn, solid_fn=None):
+    def _apply_pose(self, base, poly_fn, sticker_fn, solid_fn=None, matrix=None):
+        """*matrix*: the 4x4 move the buildings make (a roof piece goes with them); without it a roof piece is
+        fitted to its changed walls again (_refit_roofs)."""
         for i, b in enumerate(self.buildings):
             if b.id in base["buildings"]:
                 b0 = base["buildings"][b.id]
                 if b0.solid is not None and solid_fn is not None:
-                    self.buildings[i] = _with_solid(b0, solid_fn(b0))
+                    nb = _with_solid(b0, solid_fn(b0))
                 else:
-                    self.buildings[i] = replace(b0, polygon=poly_fn(b0))
+                    nb = replace(b0, polygon=poly_fn(b0))
+                if b0.roof is not None and matrix is not None:
+                    nb = replace(nb, roof=b0.roof.transformed(matrix))
+                self.buildings[i] = nb
         for i, (c, n) in base["stickers"].items():
             if i < len(self.stickers):
                 self.stickers[i].center, self.stickers[i].normal = sticker_fn(c.copy(), n.copy())
@@ -839,9 +852,10 @@ class Project(GroupOps):
         if checkpoint:
             self.checkpoint()
         base = base or self.building_pose(ids)
+        shift = _xy_matrix([[1, 0, dx], [0, 1, dy]])
         self._apply_pose(base, lambda b: affinity.translate(b.polygon, dx, dy),
                          lambda c, n: (c + np.array([dx, dy, 0.0]), n),
-                         lambda b: b.solid.transformed(_xy_matrix([[1, 0, dx], [0, 1, dy]])))
+                         lambda b: b.solid.transformed(shift), shift)
 
     def rotate_buildings(self, ids, angle_deg: float, origin=None, checkpoint: bool = True, base=None):
         """Turn buildings about *origin* (default: the middle of their footprints)."""
@@ -863,7 +877,7 @@ class Project(GroupOps):
         turn = _xy_matrix([[c, -s_, origin[0] - c * origin[0] + s_ * origin[1]],
                            [s_, c, origin[1] - s_ * origin[0] - c * origin[1]]])
         self._apply_pose(base, lambda b: affinity.rotate(b.polygon, angle_deg, origin=origin), turn_sticker,
-                         lambda b: b.solid.transformed(turn))
+                         lambda b: b.solid.transformed(turn), turn)
 
     def push_pull_wall(self, bid: int, ring: int, edge: int, distance: float, checkpoint: bool = True, base=None):
         """Push one wall out (distance > 0) or pull it in; stickers on that wall move with it."""
@@ -1968,9 +1982,50 @@ class Project(GroupOps):
         return mesh
 
     def _rebuild(self):
+        self._refit_roofs()
         self.building_mesh = self._building_mesh_now()
         self._refresh_stickers()
         return self.building_mesh
+
+    def _refit_roofs(self):
+        """Each roof piece fitted to its walls again when they changed (a wall pushed, the height changed): a roof
+        made from settings is made again on them (its cuts made again); a roof edited by hand, or one its settings
+        can't make there, stays as it was, moved up or down with the eaves, and last_roof_note says so. Never
+        raises; also keeps each building's top_z (walls and roof together)."""
+        from . import roofs, wallcut
+
+        self.last_roof_note = ""
+        for i, b in enumerate(self.buildings):
+            r = b.roof
+            if r is None:
+                continue
+            F, eave = roofs.walls_top(b.solid, b.polygon, b.roof_z)
+            if not r.fits(F, eave):
+                dz = eave - r.eave
+                new = None
+                if r.parametric:
+                    spec = r.spec
+                    if spec.kind == "drawn":  # its ridge goes up and down with the eaves
+                        spec = replace(spec, ridge=tuple((x, y, z + dz) for x, y, z in spec.ridge))
+                    try:
+                        new = roofs.build(spec, F, eave)
+                        if r.solid.zones:
+                            up = _translation(0.0, 0.0, dz)
+                            s, _kept, _lost = wallcut.recut(new.solid, [c.transformed(up) for c in r.solid.zones])
+                            new = replace(new, solid=s)
+                    except (FaceError, ValueError):
+                        new = None
+                if new is None:
+                    moved = r.moved_z(dz)
+                    new = replace(moved if not moved.parametric else moved.with_solid(moved.solid), outline=F,
+                                  eave=eave)
+                    self.last_roof_note = ("The roof no longer fits the walls, so it stays as it was. Pick a roof "
+                                           "type to fit it again.")
+                r = new
+            walls_top_z = float(b.solid.vertices[:, 2].max()) if b.solid is not None else float(b.roof_z)
+            top = max(walls_top_z, r.top())
+            if r is not b.roof or b.top_z is None or abs(b.top_z - top) > 1e-9:
+                self.buildings[i] = replace(b, roof=r, top_z=top)
 
     def build_3d(self):
         self.checkpoint()
@@ -2177,6 +2232,8 @@ class Project(GroupOps):
                 obj = self._surface_object(name, v, f, tex, self.colors[kind], z_ref=face_base[mask],
                                            wall_limit=0.0 if from_above else 0.5)  # a map photo: seen from above
                 obj.building_ids = bm.building_ids[mask].copy()
+                parts = getattr(bm, "parts", None)  # which triangles are a roof piece's (picking a roof)
+                obj.roof_part = (parts[mask] == 1) if parts is not None else np.zeros(int(mask.sum()), bool)
                 out.append(obj)
         return out
 

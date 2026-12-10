@@ -63,9 +63,9 @@ class FreeRectangles:
                 return False
             first = np.asarray(self._draw_pts[0], float)[:2] if self._draw_pts else None
             self.set_mode("rrect")
-            btn = getattr(self, "mode_buttons", {}).get("rect")
-            if btn is not None:
-                btn.setChecked(True)  # still the Rectangle on the tool rail
+            act = getattr(self, "tool_actions", {}).get("rect")
+            if act is not None:
+                act.setChecked(True)  # still the Rectangle on the tool rail (checking it picks no tool)
             if first is not None:
                 self._su_state = {"mode": "rrect", "pts": [np.array([*first, self.project.ground_z()])]}
                 self._hint("Turned rectangle: click the end of the first side at any angle, or type its length · "

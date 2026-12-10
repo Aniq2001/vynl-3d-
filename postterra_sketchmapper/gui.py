@@ -94,6 +94,7 @@ from .ui.compare import CompareHandle, CompareSplit
 from .ui.batch import MovingBatch
 from .ui.lod import LIGHT_POINTS, LevelOfDetail, light_points
 from .ui import memorymeter
+from .ui import updatechip
 from .ui.present import PresentOverlay, present_subtitle
 from .ui.widgets import Fold, HintCard, OkCard, card, elide
 from .photo_ground import GEOTIFF_EXTS as PHOTO_GEOTIFF_EXTS, has_place as photo_has_place
@@ -566,6 +567,7 @@ class MainWindow(SuKeys, RectAxes, ComponentTools, CompactTools, NavigationTools
         self.progress.hide()
         self.statusBar().addPermanentWidget(self.progress)
         memorymeter.install(self)  # bottom left: "Memory 12.5 / 15.7 GB", the status messages beside it
+        updatechip.install(self)  # the installed app updates itself: "Update ready · Restart" beside the meter
         self.pet = None  # the pet in the status row (Customize theme… › Extras), made when first switched on
         self._sync_pet()
         self._hint("start")
@@ -2184,6 +2186,7 @@ class MainWindow(SuKeys, RectAxes, ComponentTools, CompactTools, NavigationTools
         self.welcome_tour_act.setToolTip("Khubaib shows you the basics, step by step (new users see it once at their first start)")
         self.feedback_act = m.addAction("Send feedback…", lambda: feedback_dialog.open_feedback(self))  # ui/feedback_dialog.py
         self.feedback_act.setToolTip("Tell the PostTerra team about a problem, an idea, or what you like or don't like")
+        updatechip.add_help_items(self, m)  # Check for updates, Get updates automatically (ui/updatechip.py)
         search = m.addAction("Search commands…", lambda: self.focus_find_box())  # the top bar's "Find a tool…"
         search.setShortcuts([QtGui.QKeySequence("Ctrl+K"), QtGui.QKeySequence("Shift+S")])  # Shift+S: SketchUp's
         th.round_menu(self.main_menu)  # rounded glass corners, should the plain menu ever be shown

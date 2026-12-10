@@ -1,0 +1,120 @@
+"""The size boxes of the selected building can be typed into: a click on a wall's length or on its height turns that
+box into a small typing field with the number ready to replace. Enter makes the building that size (a wall: the wall at
+its far end moves, Project.set_wall_length); Esc or a click elsewhere leaves it as it was. Curves ("curve 12.30 m",
+"around 40.00 m") are only shown, not typed into.
+
+MainWindow._render_dimensions fills self._size_boxes; click_at asks _size_box_click first in the Select tool."""
+from __future__ import annotations
+
+from typing import NamedTuple
+
+import numpy as np
+from PySide6 import QtCore, QtWidgets
+
+from .. import cad
+
+
+class SizeBox(NamedTuple):
+    point: np.ndarray  # where the label hangs (world)
+    kind: str  # "side" (a straight wall) or "height"
+    side: int  # the side of the outline's ring ("side" only)
+    value: float
+    text: str  # as shown
+
+
+class _SizeEdit(QtWidgets.QLineEdit):
+    cancelled = QtCore.Signal()
+
+    def keyPressEvent(self, e):
+        if e.key() == QtCore.Qt.Key.Key_Escape:
+            self.cancelled.emit()
+            return
+        super().keyPressEvent(e)
+
+    def focusOutEvent(self, e):
+        super().focusOutEvent(e)
+        self.cancelled.emit()
+
+
+class SizeBoxes:
+    _size_boxes: list = []
+    _size_edit = None  # (the typing field, its SizeBox, the building's id) while one is open
+
+    def _label_display(self, point) -> tuple:
+        """Where a world point is on the 3D view, in VTK display pixels (as clicks come)."""
+        ren = self.plotter.renderer
+        ren.SetWorldPoint(*np.asarray(point, float)[:3], 1.0)
+        ren.WorldToDisplay()
+        x, y, _ = ren.GetDisplayPoint()
+        return float(x), float(y)
+
+    def _size_box_at(self, x, y):
+        """The size box under display point (x, y), or None. A label is drawn up and to the right of its point."""
+        s = self.plotter.interactor.devicePixelRatioF()
+        best = None
+        for box in self._size_boxes:
+            if box.kind not in ("side", "height"):
+                continue
+            ax, ay = self._label_display(box.point)
+            w, h = (7.5 * len(box.text) + 8) * s, 20 * s
+            if ax - 6 * s <= x <= ax + w and ay - 6 * s <= y <= ay + h:
+                d = abs(x - (ax + w / 2)) + abs(y - (ay + h / 2))
+                if best is None or d < best[0]:
+                    best = (d, box)
+        return None if best is None else best[1]
+
+    def _size_box_click(self, x, y) -> bool:
+        box = self._size_box_at(x, y) if self._size_boxes else None
+        if box is None:
+            return False
+        ids = self._selected_building_ids()
+        if len(ids) != 1:
+            return False
+        self._open_size_box(box, ids[0])
+        return True
+
+    def _open_size_box(self, box: SizeBox, bid: int):
+        self._close_size_box()
+        widget = self.plotter.interactor
+        editor = _SizeEdit(widget)
+        editor.setText(f"{box.value:.2f}")
+        editor.setToolTip("Type the size (e.g. 12, 1250mm, 40ft) and press Enter; Esc leaves it as it is")
+        editor.setFixedWidth(90)
+        s = widget.devicePixelRatioF()
+        ax, ay = self._label_display(box.point)
+        qx, qy = ax / s, widget.height() - 1 - ay / s  # the label's point, in the view's own coordinates
+        editor.move(int(qx) - 4, int(qy) - editor.sizeHint().height() + 4)
+        self._size_edit = (editor, box, bid)
+        editor.returnPressed.connect(self._apply_size_box)
+        editor.cancelled.connect(self._close_size_box)
+        editor.show()
+        editor.selectAll()
+        editor.setFocus()
+        self._hint("Type the " + ("height" if box.kind == "height" else "wall's length") + " and press Enter")
+
+    def _close_size_box(self):
+        if self._size_edit is None:
+            return
+        editor = self._size_edit[0]
+        self._size_edit = None
+        editor.hide()
+        editor.deleteLater()
+
+    def _apply_size_box(self):
+        if self._size_edit is None:
+            return
+        editor, box, bid = self._size_edit
+        try:
+            value = cad.parse_length(editor.text())
+            if value <= 0:
+                raise ValueError("The size must be more than 0.")
+            if box.kind == "height":
+                self.project.set_building_height(bid, value)
+            else:
+                self.project.set_wall_length(bid, box.side, value)
+        except ValueError as exc:  # stays open to put right
+            self._hint(str(exc))
+            editor.selectAll()
+            return
+        self._close_size_box()
+        self._after_model_change(select=[bid])

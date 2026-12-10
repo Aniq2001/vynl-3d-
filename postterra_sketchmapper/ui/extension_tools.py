@@ -1132,6 +1132,10 @@ class ExtensionTools:
                 [new("Stairs and doors (Designs…)", self.open_designs,
                      "Ready stairs, doors, windows and more to place"),
                  new("Mirror", lambda: self.run_command("mirror"), "Flip the selection across a line you pick"),
+                 new("Tilt…", lambda: self.run_command("tilt"),
+                     "Tilt the selected models round the red, green or blue axis by an angle you type"),
+                 new("Turn the scan…", lambda: self.run_command("turnscan"),
+                     "Turn the loaded scan round its middle by an angle you type"),
                  ta.get("rrect") or new("Rotated Rectangle", lambda: self.run_command("box"),
                                         "A rectangle at any angle"),
                  unhide,
@@ -1306,6 +1310,7 @@ class ExtensionTools:
     # ---- hooks the SketchUp tools part calls (sketchup_tools.py, sketchtools.py): never the same names as theirs
     def _ext_tools_mode_changed(self, mode):
         self._ext_state = None
+        self._turn_axis = "z"  # Rotate starts on the blue axis again (ui/turntools.py)
         self._drop_problems()
         for name in ("dimension_preview", "ext_preview"):
             if name in self.plotter.actors:

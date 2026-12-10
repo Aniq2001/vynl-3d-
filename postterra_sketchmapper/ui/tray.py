@@ -103,7 +103,9 @@ INSTRUCTOR = {  # tool -> (what it does, steps, keys)
                 ["Snap (F9) rounds the distance", "Ctrl: move a copy, then 5x or /5 for more",
                  "Hold Shift: keep it on the axis it is going along", "Arrows: lock red / green / blue"]),
     "rotatebld": ("Turn the selection about its middle.", ["Press on it and drag around the middle."],
-                  ["15° steps while snapping is on", "Ctrl: turn a copy", "Type 30 or a slope like 3:12"]),
+                  ["15° steps while snapping is on", "Ctrl: turn a copy", "Type 30 or a slope like 3:12",
+                   "Right / Left arrow: tilt models round red / green", "Press a dimension, guide, the selected "
+                   "sticker or the section edge: turn just that"]),
     "scalebld": ("Resize the selection.", ["Drag away from or towards the middle.", "Or type a factor like 2."],
                  ["Type a length like 10m: the side you pulled becomes that long", "Ctrl: about the middle"]),
     "eraser": ("Erase things.", ["Click a building, model, group, sticker or label to delete it."],

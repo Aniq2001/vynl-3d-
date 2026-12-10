@@ -661,6 +661,8 @@ class SketchTools:
         if d is None or len(self.project._undo) != self._last_drag_undo:
             self._last_drag = None
             return False
+        if d.get("turn"):  # a dimension, guide, sticker or the section plane turned in Rotate (ui/turntools.py)
+            return self._turn_typed(d, text)
         spec = parse_array(text)
         if spec is not None and d.get("copy") and d["kind"] in ("move", "rotate"):
             return self._typed_array(d, spec)  # 5x / /5 after a Ctrl copy
@@ -698,6 +700,8 @@ class SketchTools:
                                float(v[2] * value), checkpoint=False, base=d["base"])
                 d["last"] = tuple(float(c * value) for c in v)
                 msg = f"Moved exactly {value:.2f} m"
+            elif d["kind"] == "rotate" and d.get("axis", "z") != "z":  # a tilt round red / green (ui/turntools.py)
+                msg = self._tilt_typed(d, value)
             elif d["kind"] == "rotate":
                 prj.rotate_items(d["ids"], d.get("mids", []), value, origin=tuple(d["origin"]), checkpoint=False,
                                  base=d["base"])

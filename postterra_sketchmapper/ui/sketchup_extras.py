@@ -314,7 +314,12 @@ class SketchUpExtras:
             what = f"{abs((dx ** 2 + dy ** 2 + dz ** 2) ** 0.5 * (1 if kind == 'times' else 1 / n)):.2f} m apart"
         else:
             a = float(d.get("angle", 0.0))
-            transforms = [_rotation_z(a * s, tuple(d["origin"])) for s in steps]
+            if d.get("axis", "z") != "z":  # copies tilted round the red / green axis (turning.py)
+                from ..turning import rotation
+
+                transforms = [rotation(a * s, d["axis"], d["centre3"]) for s in steps]
+            else:
+                transforms = [_rotation_z(a * s, tuple(d["origin"])) for s in steps]
             what = f"{abs(a if kind == 'times' else a / n):.1f}° apart"
         if transforms:
             prj._copy_with(src_b, src_m, transforms)
@@ -475,6 +480,8 @@ class SketchUpExtras:
     def arrow_lock(self, key) -> bool:
         """Right / Left / Up lock the red / green / blue axis (the same arrow again, or Down, lets go). True when the
         key was used."""
+        if hasattr(self, "_ext_turn_arrow") and self._ext_turn_arrow(key):  # Rotate: tilt round red / green
+            return True  # (ui/turntools.py)
         mode = self.click_mode
         moving = self._drag is not None and self._drag.get("kind") == "move"  # also a drag of the selection in Select
         if getattr(self, "is_presenting", False) or (mode not in LOCK_TOOLS and not self.command_running

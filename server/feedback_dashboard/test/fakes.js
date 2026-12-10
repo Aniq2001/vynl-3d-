@@ -125,8 +125,12 @@ function makeGoogle({ active = "owner@example.com", effective = "owner@example.c
     },
   });
 
+  g.storageLimit = 15000000000; // a free account's 15 GB
+  g.storageUsed = 0;
   g.DriveApp = {
     createFolder: (name) => makeFolder(name),
+    getStorageLimit: () => g.storageLimit,
+    getStorageUsed: () => g.storageUsed,
     getFolderById: (id) => {
       const rec = g.items.get(id);
       if (!rec || rec.kind !== "folder" || g.noAccess) throw new Error("No item with the given ID could be found");
@@ -167,7 +171,7 @@ function makeGoogle({ active = "owner@example.com", effective = "owner@example.c
     flush: () => g.calls.push("flush"),
   };
   // Google's permission screen lets people untick boxes; requireAllScopes then stops the run and asks again
-  g.ScriptApp = { getScriptId: () => "script0", AuthMode: { FULL: "FULL" },
+  g.ScriptApp = { getScriptId: () => "script0", AuthMode: { FULL: "FULL" }, getOAuthToken: () => "token",
     getAuthorizationInfo: () => ({ getAuthorizationUrl: () => (g.authUrl === undefined ?
       "https://accounts.google.com/o/oauth2/auth?client_id=fake&scope=sheets" : g.authUrl) }),
     requireAllScopes: (mode) => {
@@ -238,7 +242,8 @@ function makeGoogle({ active = "owner@example.com", effective = "owner@example.c
       g.fetches.push({ url, opts });
       const a = g.fetchAnswers.length ? g.fetchAnswers.shift() : { code: 200, text: "{}" };
       if (a.throws) throw new Error(a.throws);
-      return { getResponseCode: () => a.code, getContentText: () => a.text };
+      return { getResponseCode: () => a.code, getContentText: () => a.text, getHeaders: () => a.headers || {},
+        getAllHeaders: () => a.headers || {} };
     },
   };
   g.Logger = { log: (...a) => g.logs.push(a.join(" ")) };

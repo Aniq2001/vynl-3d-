@@ -365,7 +365,8 @@ class TrayPanels:
         sel = (tuple(sorted(self._selected_building_ids())), tuple(sorted(self.selected_models)),
                tuple(self.edit_path))
         if key == "entity":
-            return base + sel + (tuple(sorted(self.hidden_ids)), tuple(sorted(self.hidden_models)))
+            label = getattr(self, "selected_label_now", lambda: None)()  # a picked label (ui/labelpick.py)
+            return base + sel + (tuple(sorted(self.hidden_ids)), tuple(sorted(self.hidden_models)), label)
         if key == "components":
             return base + sel + (tuple(d.name for d in prj.definitions),)
         if key == "instructor":

@@ -1163,7 +1163,7 @@ class SketchUpTools(SandboxTools):
             return False
         o = np.asarray(origin, float)
         prj.scale_items(bids, mids, float(factor), origin=(float(o[0]), float(o[1])))
-        self.clear_measurements()
+        self.clear_measurements(undo=False)  # the resize's own undo step brings them back
         self._after_model_change()
         self.reset_view()
         self.statusBar().showMessage(f"The model is {factor:.4g} times as big (Ctrl+Z undoes it)")

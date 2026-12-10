@@ -114,18 +114,65 @@ function boot() {
   }
 
   function failed(e) {
-    if (/NO_ACCESS/.test(why(e))) return noAccess();
+    if (trouble(e)) return;
     toast("That did not work (" + why(e) + "). Try again.");
   }
 
-  function noAccess() {
+  /** The address of the account that opened the page (the script's doGet puts it in), or "". */
+  function openedAs() {
+    var a = document.body.getAttribute("data-opened-as") || "";
+    return /^[^@\s%]+@[^@\s]+$/.test(a) ? a : "";
+  }
+
+  /** The page in place of the reports: a heading and its lines (text, or ready elements). */
+  function notice(title, lines) {
     ["moved", "stats", "filters", "layout"].forEach(function (id) {
       $(id).hidden = true;
     });
     $("summary").textContent = "";
-    $("notice").replaceChildren(el("h2", { text: "No access" }),
-      el("p", { text: "You don't have access. Ask the owner to share the PostTerra feedback folder with you." }));
+    $("notice").replaceChildren.apply($("notice"), [el("h2", { text: title })].concat(lines.map(function (x) {
+      return typeof x === "string" ? el("p", { text: x }) : x;
+    })));
     $("notice").hidden = false;
+  }
+
+  /** Shows why the dashboard cannot work for this visitor and gives true, or false for passing trouble. The script
+   * says which: NO_ACCESS <the account it ran as>, NEEDS_PERMISSION <address to approve again>, NOT_SET_UP. */
+  function trouble(e) {
+    var w = why(e), m, opened = openedAs();
+    if ((m = /NO_ACCESS ?(\S*)/.exec(w))) {
+      var ranAs = m[1];
+      if (opened && ranAs && opened.toLowerCase() !== ranAs.toLowerCase()) {
+        notice("Signed in to more than one Google account", [
+          "This page opened as " + opened + ", but Google ran it as " + ranAs + ", which has no access.",
+          "Open the link in a private (Incognito) window and sign in only with the account the PostTerra " +
+            "feedback folder is shared with."]);
+      } else {
+        notice("No access", [
+          ranAs ? "You're signed in as " + ranAs + ", and the PostTerra feedback folder is not shared with this " +
+            "account." : "The PostTerra feedback folder is not shared with this account.",
+          "Ask the owner to share the Drive folder named PostTerra feedback with " + (ranAs || "you") + ". Sharing " +
+            "the script of the same name is not enough: it must be the folder.",
+          "Or open this page signed in with the account they shared it with. Signed in to several Google " +
+            "accounts? Use a private (Incognito) window."]);
+      }
+      return true;
+    }
+    if ((m = /NEEDS_PERMISSION ?(\S*)/.exec(w))) {
+      var again = /^https:\/\/(accounts|script)\.google\.com\//.test(m[1]) ? m[1] : ""; // never any other link
+      notice("Google needs your permission", [
+        "When you approved this page, a box was left unticked, so it cannot read the reports.",
+        again ? el("p", {}, [el("a", { href: again, target: "_blank", rel: "noopener", class: "btn primary",
+          text: "Give permission" }), " then tick Select all, click Continue, and reload this page."]) : null,
+        "Or go to myaccount.google.com/permissions, remove PostTerra feedback, then open this page again and, " +
+          "on Google's permission screen, tick Select all."].filter(Boolean));
+      return true;
+    }
+    if (/NOT_SET_UP/.test(w)) {
+      notice("Not set up yet", ["The owner has not run setup in the script yet (docs/feedback-setup.md, step 2)."]);
+      return true;
+    }
+    return false;
   }
 
   function current() {
@@ -146,7 +193,7 @@ function boot() {
       render();
     }, function (e) {
       state.loading = false;
-      if (/NO_ACCESS/.test(why(e))) return noAccess();
+      if (trouble(e)) return;
       $("summary").textContent = "Could not load the reports (" + why(e) + "). ↻ tries again.";
     });
   }

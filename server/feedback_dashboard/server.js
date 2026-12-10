@@ -268,19 +268,44 @@ function doGet(e) {
   }
   if (!allowed_()) {
     // plain text, not a page: a page of this script could call its functions (google.script.run)
+    if (!String(Session.getEffectiveUser().getEmail() || "")) {
+      // the dashboard runs as its visitor, and Google gave no e-mail address for them (the receiving address runs
+      // as the owner, whose address Google always gives): a box was left unticked when they approved the page
+      return ContentService.createTextOutput("PostTerra feedback: Google did not give this page your e-mail " +
+        "address (a box was left unticked when you approved it), so it cannot check your access. Go to " +
+        "https://myaccount.google.com/permissions, remove PostTerra feedback, then open this page again and, on " +
+        "Google's permission screen, tick Select all.");
+    }
     return ContentService.createTextOutput("PostTerra feedback — nothing here.");
   }
-  return HtmlService.createHtmlOutput(DASHBOARD_HTML).setTitle("PostTerra feedback")
-    .addMetaTag("viewport", "width=device-width, initial-scale=1");
+  // the page learns which account opened it: Google may run its calls as another one (several accounts signed in)
+  const me = String(Session.getActiveUser().getEmail()).replace(/[&<>"']/g,
+    (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+  return HtmlService.createHtmlOutput(DASHBOARD_HTML.replace("%PT_OPENED_AS%", () => me))
+    .setTitle("PostTerra feedback").addMetaTag("viewport", "width=device-width, initial-scale=1");
 }
 
-/** The visitor's sheets, or Error("NO_ACCESS") for strangers and people the folder is not shared with. */
+/** The visitor's sheets. Otherwise Error "NO_ACCESS <their address>" (the folder is not shared with the account
+ * Google ran this as), "NEEDS_PERMISSION <address to approve again>" (a box was left unticked on Google's
+ * permission screen) or "NOT_SET_UP". */
 function guard_() {
-  if (!allowed_()) throw new Error("NO_ACCESS");
+  const me = String(Session.getActiveUser().getEmail() || "");
+  if (!allowed_()) throw new Error("NO_ACCESS " + me);
   try {
     return sheets_();
   } catch (e) {
-    throw new Error("NO_ACCESS");
+    const why = String((e && e.message) || e);
+    if (why === "NOT_SET_UP") throw new Error("NOT_SET_UP");
+    if (/Required permissions|permission to call|Authorization is required/.test(why)) {
+      let again = "";
+      try {
+        again = String(ScriptApp.getAuthorizationInfo(ScriptApp.AuthMode.FULL).getAuthorizationUrl() || "");
+      } catch (e2) {
+        again = "";
+      }
+      throw new Error("NEEDS_PERMISSION " + again);
+    }
+    throw new Error("NO_ACCESS " + me);
   }
 }
 

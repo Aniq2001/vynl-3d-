@@ -16,7 +16,9 @@
   };
   const API = {
     ptList(offset) {
-      if (data.noAccess) throw new Error("NO_ACCESS");
+      if (data.noAccess) throw new Error("NO_ACCESS " + (data.me || ""));
+      if (data.needsPermission !== undefined) throw new Error("NEEDS_PERMISSION " + data.needsPermission);
+      if (data.notSetUp) throw new Error("NOT_SET_UP");
       const all = reports.slice().sort((a, b) => (a.received < b.received ? 1 : -1));
       const counts = { Problem: 0, Idea: 0, Praise: 0, Criticism: 0 };
       let newCount = 0, sum = 0, rated = 0;

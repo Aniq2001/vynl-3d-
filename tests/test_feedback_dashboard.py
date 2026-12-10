@@ -90,6 +90,7 @@ def render(tmp_path: Path, data: dict, size: str = "1280,900", shot: Path | None
         "<head>", "<head><script>window.FAKE_DATA = " + data_js + "; window.alert = function () { "
         "document.documentElement.setAttribute('data-alerted', '1'); };</script><script>" + fake + "</script>", 1)
     page = page.replace("</body>", extra + "</body>", 1)
+    page = page.replace("%PT_OPENED_AS%", html.escape(data.get("openedAs", "")), 1)  # as the script's doGet does
     f = tmp_path / "page.html"
     f.write_text(page, encoding="utf-8")
     args = [exe, "--headless=new", "--disable-gpu", "--no-first-run", "--no-default-browser-check",
@@ -125,8 +126,37 @@ def test_page_shows_reports_as_text(tmp_path):
 
 
 def test_page_tells_people_without_access(tmp_path):
-    dom = render(tmp_path, {"reports": [], "noAccess": True})
-    assert "Ask the owner to share the PostTerra feedback folder with you." in dom
+    dom = render(tmp_path, {"reports": [], "noAccess": True, "me": "mate@example.com",
+                            "openedAs": "mate@example.com"})
+    assert "You're signed in as mate@example.com" in dom
+    assert "share the Drive folder named PostTerra feedback with mate@example.com" in dom
+    assert "it must be the folder" in dom  # the script has the same name; sharing it gives no access
+
+
+def test_page_spots_several_signed_in_accounts(tmp_path):
+    dom = render(tmp_path, {"reports": [], "noAccess": True, "me": "b@example.com", "openedAs": "a@example.com"})
+    assert "Signed in to more than one Google account" in dom
+    assert "This page opened as a@example.com, but Google ran it as b@example.com" in dom
+    assert "private (Incognito) window" in dom
+
+
+def test_page_asks_for_the_permission_left_unticked(tmp_path):
+    url = "https://accounts.google.com/o/oauth2/auth?client_id=fake"
+    dom = render(tmp_path, {"reports": [], "needsPermission": url, "openedAs": "mate@example.com"})
+    assert "Google needs your permission" in dom
+    assert f'href="{url}"' in dom and "Select all" in dom
+
+
+def test_page_never_links_an_odd_permission_address(tmp_path):
+    dom = render(tmp_path, {"reports": [], "needsPermission": "javascript:alert(1)"})
+    assert "Google needs your permission" in dom
+    assert 'href="javascript' not in dom
+    assert "myaccount.google.com/permissions" in dom  # the way to do it by hand
+
+
+def test_page_says_when_setup_has_not_run(tmp_path):
+    dom = render(tmp_path, {"reports": [], "notSetUp": True})
+    assert "Not set up yet" in dom
 
 
 def test_page_shows_where_it_moved(tmp_path):

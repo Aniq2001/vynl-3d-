@@ -398,6 +398,10 @@ COMMANDS: tuple[CommandSpec, ...] = (
     _cmd("move", "m", "Move the selected objects: pick a base point, then where it goes (or type @dx,dy)."),
     _cmd("copy", "co cp cop", "Copy the selected objects: pick a base point, then where each copy goes."),
     _cmd("rotate", "ro", "Turn the selected objects around a point: pick the center, then pick or type the angle."),
+    _cmd("tilt", "", "Tilt the selected models round the red, green or blue axis: pick the axis, then type the angle "
+         "(buildings stay upright)."),
+    _cmd("turnscan", "", "Turn the scan itself round its middle: type the angle (Ctrl+Z puts it back).",
+         "Turn the scan"),
     _cmd("scale", "sc", "Make the selected objects bigger or smaller from a base point, like 2 or 0.5."),
     _cmd("mirror", "mi", "Flip the selected objects across a line you pick with two points."),
     _cmd("array", "ar", "Make many copies of the selection in rows and columns or around a center point."),

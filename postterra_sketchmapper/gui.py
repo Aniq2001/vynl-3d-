@@ -64,6 +64,7 @@ from .ui.mappaint import MAP_MATERIALS, MapPaintTools
 from .ui.sketchup_extras import SketchUpExtras, parse_array
 from .ui.sketchup_tools import CLICK_TOOLS as SU_CLICK_TOOLS, SketchUpTools
 from .ui.extension_tools import EXT_CLICK_TOOLS, ExtensionTools
+from .ui.turntools import TurnTools
 from .ui.su_keys import SuKeys  # SketchUp's Quick Reference Card keys the other tools don't cover
 from .ui.facetools import FaceTools
 from .ui.freerect import SHAPE_KINDS, FreeRectangles
@@ -437,7 +438,7 @@ class TextStickerDialog(QtWidgets.QDialog):
 
 
 # =========================================================================== main window
-class MainWindow(SuKeys, ComponentTools, CompactTools, NavigationTools, SketchUpExtras, ExtensionTools, SketchUpTools, TrayPanels, SketchTools, CadTools, MapTools, MapLayer,
+class MainWindow(SuKeys, ComponentTools, CompactTools, NavigationTools, SketchUpExtras, ExtensionTools, TurnTools, SketchUpTools, TrayPanels, SketchTools, CadTools, MapTools, MapLayer,
                  MapPaintTools, FaceTools, CutTools, FacadeTools, OrnamentTools, KhubaibTools, DesignTools, CommunityTools,
                  WarehouseTools, SelectMove, RoofSelect, RoofTools, SizeBoxes, FreeRectangles,
                  QtWidgets.QMainWindow):
@@ -4959,6 +4960,8 @@ class MainWindow(SuKeys, ComponentTools, CompactTools, NavigationTools, SketchUp
             return self._begin_section_drag(x, y)
         if self.click_mode == "move":
             return self._begin_sticker_drag(x, y)
+        if self.click_mode == "rotatebld" and self._ext_turn_begin(x, y):  # a dimension, guide, the selected
+            return True  # sticker or the section plane's edge turns on its own (ui/turntools.py)
         hit = self._model_hit(x, y)
         if hit is None:
             return False
@@ -5019,6 +5022,8 @@ class MainWindow(SuKeys, ComponentTools, CompactTools, NavigationTools, SketchUp
 
     def _drag_update(self, x, y):
         d = self._drag
+        if d.get("turn"):  # Rotate turning one dimension, guide, sticker or the section plane (ui/turntools.py)
+            return self._ext_turn_to(x, y)
         if d["kind"] == "selmove":  # Select: a press on the selection, a move once the mouse goes (ui/selectmove.py)
             return self._select_move_to(x, y)
         if "edge_choice" in d:  # Push/Pull near a flat roof's side: sideways pulls that side out (ui/facetools.py)
@@ -5070,6 +5075,10 @@ class MainWindow(SuKeys, ComponentTools, CompactTools, NavigationTools, SketchUp
                 return
             elif d["kind"] == "move" and self._move_lock(d):  # SketchUp's arrow keys: along one axis only
                 msg = self._locked_move(d, o, ray, snap)
+            elif d["kind"] == "rotate" and d.get("axis", "z") != "z":  # tilting models round red / green
+                msg = self._ext_tilt_drag(d, o, ray, step)  # (ui/turntools.py)
+                if msg is None:
+                    return
             else:
                 p = ray_plane_z(o, ray, d["pos"][2])
                 if p is None:
@@ -5140,6 +5149,7 @@ class MainWindow(SuKeys, ComponentTools, CompactTools, NavigationTools, SketchUp
             self.project.checkpoint()
         self._drag = {"kind": kind, "ids": list(bids), "mids": list(mids), "pos": pos, "origin": ctr, "copy": copy,
                       "a0": math.atan2(pos[1] - ctr[1], pos[0] - ctr[0]),
+                      "axis": self._turn_axis_now() if kind == "rotate" else "z",  # arrows tilt (ui/turntools.py)
                       "r0": max(0.1, math.hypot(pos[0] - ctr[0], pos[1] - ctr[1])),
                       "base": self.project.item_pose(list(bids), list(mids))}
         return True
@@ -5148,6 +5158,8 @@ class MainWindow(SuKeys, ComponentTools, CompactTools, NavigationTools, SketchUp
         d, self._drag = self._drag, None
         self._press_pos = None
         self._clear_lock_line()  # an arrow key's axis lock lasts one drag
+        if d.get("turn"):  # one dimension, guide, sticker or the section plane turned (ui/turntools.py)
+            return self._ext_turn_end(d)
         if d["kind"] == "box":
             return self._end_box(d)
         if d["kind"] == "selmove":  # pressed on the selection, never moved: a click
@@ -5482,9 +5494,12 @@ class MainWindow(SuKeys, ComponentTools, CompactTools, NavigationTools, SketchUp
             self.statusBar().showMessage("The roof drag was cancelled; nothing was undone")
             return
         row = self.placed_list.currentRow()
+        scan = getattr(self.project.data, "turned", None)  # Turn the scan is undone too (turning.py)
         if not fn():
             self.statusBar().showMessage(nothing)
             return
+        if getattr(self.project.data, "turned", None) is not scan:
+            self._scan_moved()
         self._sync_color_buttons()
         self.render_model()
         self.render_stickers()

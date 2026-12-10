@@ -566,14 +566,16 @@ class CadTools:
         self._snap_hit = snap
         return out, snap
 
-    @staticmethod
-    def _ortho_xy(base, xy):
-        """Ortho: *xy* on the X or Y line through *base*, whichever is nearer (ui/rectaxes.py turns it)."""
+    def _ortho_xy(self, base, xy):
+        """Ortho: *xy* on the X or Y line through *base*, whichever is nearer (turned drawing axes: ui/rectaxes.py)."""
+        if hasattr(self, "axes_turned") and self.axes_turned():
+            return self._turned_ortho(base, xy)
         return cad.ortho(tuple(np.asarray(base, float)[:2]), tuple(np.asarray(xy, float)[:2]))
 
-    @staticmethod
-    def _on_axis_line(base, xy, axis):
-        """An arrow key's lock: *xy* on the X ("x") or Y ("y") line through *base* (ui/rectaxes.py turns it)."""
+    def _on_axis_line(self, base, xy, axis):
+        """An arrow key's lock: *xy* on the X ("x") or Y ("y") line through *base* (turned axes: ui/rectaxes.py)."""
+        if hasattr(self, "axes_turned") and self.axes_turned():
+            return self._turned_axis_line(base, xy, axis)
         b, p = np.asarray(base, float)[:2], np.asarray(xy, float)[:2]
         return (p[0], b[1]) if axis == "x" else (b[0], p[1])
 
@@ -582,6 +584,8 @@ class CadTools:
         on the snap grid. The lock is judged where the hand is, before the grid (rounded first, a side drawn nearly
         straight flipped between straight and a whole 0.5 m step off), and it holds until the hand is twice as far
         off (at its edge the smallest wobble flipped it on and off). Only the free coordinate goes on the grid."""
+        if hasattr(self, "axes_turned") and self.axes_turned():  # turned drawing axes (ui/rectaxes.py)
+            return self._turned_along_axis(xy, base)
         b = np.asarray(base, float)[:2]
         raw = np.asarray(xy, float)[:2]
         held = getattr(self, "_axis_held", None)

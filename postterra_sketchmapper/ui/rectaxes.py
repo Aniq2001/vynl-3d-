@@ -17,10 +17,12 @@ snapping align to grid need improve)". As in SketchUp (geometry in rectdraw.py):
   snaps in steps (or to a corner). Typed: ``12`` (along the mouse), ``12,30`` or ``12<30`` (length at an angle from
   the red axis), ``12,8,30`` (length, width, angle: done at once); then ``8`` (``-8``: the other side).
 
-Hooks: gui.MainWindow lists this mixin before SketchUpTools / CadTools / FreeRectangles, so it overrides their steps
-(``_rect_started``, ``_rect_poly``, ``_rect_typed_size``, ``_plan_point``, ``_rrect_*``, ``_along_axis``,
-``_ortho_xy``, ``_on_axis_line``, ``_su_tools_*``); gui calls ``_init_rect_axes``, ``_turned_grid``,
-``_rect_label``, ``_draw_axes_click`` and ``_place_rect_chips``.
+Hooks (no method here shares a name with another window part: tests/test_window_parts.py): ui/cadtools.py calls
+``_turned_along_axis``, ``_turned_ortho`` and ``_turned_axis_line`` while the axes are turned; ui/freerect.py calls
+``_rect_line_up``, ``_rect_is_turned``, ``_turned_rect_poly`` and ``_turned_rect_typed_size``; ui/sketchup_tools.py
+calls ``_rrect_inferred``, ``_rrect_side_done``, ``_rrect_side_label``, ``_rrect_width``, the guides and
+``_rect_axes_mode_changed`` / ``_rect_axes_move`` / ``_rect_axes_typed``; gui calls ``_init_rect_axes``,
+``_turned_grid``, ``_rect_label``, ``_draw_axes_click`` and ``_place_rect_chips``.
 """
 from __future__ import annotations
 
@@ -147,10 +149,8 @@ class RectAxes:
         return rd.grid_lines((cx, cy), size, step, angle, origin)
 
     # ------------------------------------------------------------------ red / green inference, Ortho, arrow keys
-    def _along_axis(self, xy, base) -> np.ndarray:
+    def _turned_along_axis(self, xy, base) -> np.ndarray:
         """ui/cadtools._along_axis on turned axes: nearly along the red or green axis from *base* snaps onto it."""
-        if not self.axes_turned():
-            return super()._along_axis(xy, base)
         angle, origin = self.draw_axes()
         b = np.asarray(base, float)[:2]
         raw = np.asarray(xy, float)[:2]
@@ -174,30 +174,25 @@ class RectAxes:
         self._axis_held = (b, axis) if axis else None
         return np.asarray(out, float)
 
-    def _ortho_xy(self, base, xy):
-        """Ortho: along the red or green axis through *base*, whichever is nearer (turned with the axes)."""
-        if not self.axes_turned():
-            return super()._ortho_xy(base, xy)
+    def _turned_ortho(self, base, xy):
+        """ui/cadtools._ortho_xy on turned axes: along the red or green axis through *base*, whichever is nearer."""
         angle, _o = self.draw_axes()
         b = np.asarray(base, float)[:2]
         uv = rd.to_axes(xy, angle, b)
         uv = (uv[0], 0.0) if abs(uv[0]) >= abs(uv[1]) else (0.0, uv[1])
         return rd.from_axes(uv, angle, b)
 
-    def _on_axis_line(self, base, xy, axis):
-        """An arrow key's lock: on the red ("x") or green ("y") line through *base* (turned with the axes)."""
-        if not self.axes_turned():
-            return super()._on_axis_line(base, xy, axis)
+    def _turned_axis_line(self, base, xy, axis):
+        """ui/cadtools._on_axis_line on turned axes: an arrow key's lock on the red ("x") or green ("y") line."""
         angle, _o = self.draw_axes()
         b = np.asarray(base, float)[:2]
         uv = rd.to_axes(xy, angle, b)
         return rd.from_axes((uv[0], 0.0) if axis == "x" else (0.0, uv[1]), angle, b)
 
     # ------------------------------------------------------------------ Rectangle (R): square to the axes or an edge
-    def _rect_started(self, xy) -> str:
-        """The first corner: lined up with the outline edge it is on (when that edge is turned from the axes), else
-        square to the axes. Returns the hint."""
-        hint = super()._rect_started(xy)
+    def _rect_line_up(self, xy, hint) -> str:
+        """ui/freerect._rect_started, the first corner: lined up with the outline edge it is on (when that edge is
+        turned from the axes), else square to the axes. Returns the hint."""
         angle, _o = self.draw_axes()
         segs = self._snap_geometry()[0] if hasattr(self, "_snap_geometry") else ()
         edge_angle = rd.edge_angle_at(xy, segs, ON_EDGE_M, axes=angle)
@@ -215,10 +210,12 @@ class RectAxes:
             return self._rect_angle
         return self.draw_axes()[0]
 
-    def _rect_poly(self, xy):
-        """The rectangle from the first point to *xy*, square to the axes (or the edge it started on)."""
-        if self._rect_angle is None and not self.axes_turned():
-            return super()._rect_poly(xy)
+    def _rect_is_turned(self) -> bool:
+        """The Rectangle under way is square to turned axes or to the edge it started on (ui/freerect.py asks)."""
+        return self._rect_angle is not None or self.axes_turned()
+
+    def _turned_rect_poly(self, xy):
+        """ui/freerect._rect_poly: the rectangle from the first point to *xy*, square to the axes or the edge."""
         return rd.frame_rectangle(self._draw_pts[0], xy, self._rect_frame(), getattr(self, "_rect_from_centre", False))
 
     def _rect_label(self, xy) -> str:
@@ -231,11 +228,10 @@ class RectAxes:
             return text + f" · axes {self.draw_axes()[0]:.1f}°"
         return text
 
-    def _rect_typed_size(self, text):
-        """``20,40`` after the first corner: width along the red axis (or the edge it lines up with), height along
-        the green, out the way the mouse is (minus turns a side round); from the centre: the whole size."""
-        if self._rect_angle is None and not self.axes_turned():
-            return super()._rect_typed_size(text)
+    def _turned_rect_typed_size(self, text):
+        """ui/freerect._rect_typed_size, turned: ``20,40`` after the first corner is the width along the red axis (or
+        the edge it lines up with) and the height along the green, out the way the mouse is (minus turns a side
+        round); from the centre: the whole size."""
         from ..cad import CadInputError
 
         t = text.strip().replace(";", ",")
@@ -268,17 +264,15 @@ class RectAxes:
             near = np.vstack([near.reshape(-1, 4), self._rr_last_edge.reshape(1, 4)])
         return near
 
-    def _plan_point(self, x, y, base=None):
-        """The Any angle's first side: snapped (corners, edges), on the red / green axis, parallel to a nearby edge
-        or square to it (SketchUp's inference), else on the grid. Other points as before."""
+    def _rrect_inferred(self, x, y, base, p):
+        """ui/sketchup_tools._plan_point, the Any angle's first side: *p* is snapped already (corners, edges, Ortho,
+        arrow keys, the red / green axis, else the grid); unless it snapped, it goes parallel to a nearby edge or
+        square to it (SketchUp's inference). Other points stay as they are."""
         st = getattr(self, "_su_state", None)
         if not (self.click_mode == "rrect" and base is not None and st is not None and st.get("mode") == "rrect"
                 and len(st["pts"]) == 1):
-            return super()._plan_point(x, y, base)
-        p = super()._plan_point(x, y, base)  # object snap, Ortho, arrow keys, the red / green axis, else the grid
+            return p
         self._rr_infer = None
-        if p is None:
-            return None
         axis = getattr(self, "_axis_hit", None)
         if getattr(self, "_snap_hit", None) is not None or getattr(self, "ortho_on", False):
             return p
@@ -312,95 +306,21 @@ class RectAxes:
             w = math.copysign(round(abs(w) / step) * step, w)
         return w
 
-    def _rrect_point(self, q) -> bool:
-        pts = self._su_state["pts"]
-        if len(pts) == 1:
-            done = super()._rrect_point(q)
-            self._rr_infer = None
-            self._clear_rect_guide()
-            if done:
-                self._hint("Any angle: click or type the width (minus: the other side) · Esc cancels")
-            return done
-        return self._rrect_finish(self._rrect_width(q))
-
-    def _rrect_finish(self, width) -> bool:
+    def _rrect_side_done(self):
+        """ui/sketchup_tools._rrect_point: the first side is down; its guide goes."""
+        self._rr_infer = None
         self._clear_rect_guide()
-        return super()._rrect_finish(width)
 
     def _side_angle(self, d) -> float:
         """Degrees of plan direction *d* from the red axis (counter-clockwise)."""
         return rd.norm_angle(math.degrees(math.atan2(d[1], d[0])) - self.draw_axes()[0])
 
-    def _rrect_preview(self, x, y):
-        from .sketchup_tools import rotated_rectangle
-
-        st = self._su_state
-        pts = st["pts"]
-        q = self._plan_point(x, y, pts[-1])
-        if q is None:
-            return
-        z = pts[0][2] + 0.05
-        if len(pts) == 1:
-            d = q[:2] - pts[0][:2]
-            label = f"{np.linalg.norm(d):.2f} m at {self._side_angle(d):.1f}°"
-            if self._rr_infer is not None:
-                label += f" · {GUIDE_WORDS[self._rr_infer[0]]}"
-            self._show_preview([np.array([[*pts[0][:2], z], [*q[:2], z]])], [[*q[:2], z]], [label])
-            self._show_rect_guide(pts[0][:2], q[:2], z)
-            return
-        self._clear_rect_guide()
-        w = self._rrect_width(q)
-        r = np.asarray(rotated_rectangle(pts[0], pts[1], w).exterior.coords)[:, :2]
-        length = float(np.linalg.norm(pts[1][:2] - pts[0][:2]))
-        self._show_preview([np.column_stack([r, np.full(len(r), z)])], [[*r[:4].mean(0), z]],
-                           [f"{length:.2f} × {abs(w):.2f} m"])
-
-    def _rrect_typed(self, text) -> bool:
-        """Typed while drawing at any angle: ``12`` / ``12,30`` / ``12<30`` / ``12,8,30`` for the first side (the
-        angle from the red axis), then the width (``-8``: the other side)."""
-        from ..cad import CadInputError
-        from .sketchup_tools import _numbers, side_offset
-
-        st = self._su_state
-        pts = st["pts"]
-        x, y = self.plotter.iren.interactor.GetEventPosition()
-        cur = self._plan_point(x, y, pts[-1])
-        red = self.draw_axes()[0]
-        if len(pts) == 1:
-            t = text.strip()
-            if "<" in t:  # length<angle, as AutoCAD's polar points
-                nums = _numbers(t.replace("<", ","))
-            else:
-                nums = _numbers(t)
-            if not nums or not 1 <= len(nums) <= 3 or nums[0] <= 0:
-                return False
-            length = nums[0]
-            if len(nums) == 3:  # length, width, angle: the whole rectangle at once
-                d = rd.axis_dirs(red + nums[2])[0]
-            elif len(nums) == 2:
-                d = rd.axis_dirs(red + nums[1])[0]
-            else:
-                d = None if cur is None else cur[:2] - pts[0][:2]
-                if d is None or np.linalg.norm(d) < 1e-9:
-                    d = rd.axis_dirs(red)[0]
-                d = d / np.linalg.norm(d)
-            self.cmd_bar.log(f"Any angle: {text}")
-            if not super()._rrect_point(np.array([*(pts[0][:2] + d * length), pts[0][2]])):
-                return False
-            self._clear_rect_guide()
-            if len(nums) == 3:
-                return self._rrect_finish(nums[1])
-            self._hint("Any angle: click or type the width (minus: the other side) · Esc cancels")
-            return True
-        try:
-            w = cad.parse_length(text)
-        except CadInputError:
-            return False
-        self.cmd_bar.log(f"Any angle: width {text}")
-        if w < 0:
-            return self._rrect_finish(w if cur is None or side_offset(pts[0], pts[1], cur) >= 0 else -w)
-        side = -1.0 if cur is not None and side_offset(pts[0], pts[1], cur) < 0 else 1.0
-        return self._rrect_finish(side * abs(w))
+    def _rrect_side_label(self, d) -> str:
+        """ui/sketchup_tools._rrect_preview: the first side's label, its angle from the red axis and what it follows."""
+        label = f"{np.linalg.norm(d):.2f} m at {self._side_angle(d):.1f}°"
+        if self._rr_infer is not None:
+            label += f" · {GUIDE_WORDS[self._rr_infer[0]]}"
+        return label
 
     # ------------------------------------------------------------------ guides
     def _show_rect_guide(self, a, b, z, edge=None, kind=None):
@@ -450,14 +370,14 @@ class RectAxes:
     def _draw_axes_click(self, x, y) -> bool:
         st = self._su_state
         if st is None or st.get("mode") != "drawaxes":
-            p = super()._plan_point(x, y)
+            p = self._plan_point(x, y)
             if p is None:
                 return False
             self._su_state = {"mode": "drawaxes", "pts": [p]}
             self._hint("Turn axes: click a point along the new red axis, or type its angle · Esc cancels")
             return True
         o = st["pts"][0]
-        q = super()._plan_point(x, y, o)
+        q = self._plan_point(x, y, o)
         if q is None:
             return False
         angle = rd.axes_from_points(o, q)
@@ -483,7 +403,7 @@ class RectAxes:
         if st is None or st.get("mode") != "drawaxes":
             return
         o = st["pts"][0]
-        q = super()._plan_point(x, y, o)
+        q = self._plan_point(x, y, o)
         if q is None:
             return
         angle = rd.axes_from_points(o, q)
@@ -555,8 +475,8 @@ class RectAxes:
         chips.setGeometry(free.left() + max(0, (free.width() - size.width()) // 2), free.top() + CHIP_TOP,
                           size.width(), size.height())
 
-    def _su_tools_mode_changed(self, mode):
-        super()._su_tools_mode_changed(mode)
+    def _rect_axes_mode_changed(self, mode):
+        """ui/sketchup_tools._su_tools_mode_changed: a new tool drops the lined-up edge and the guides."""
         self._rect_edge = self._rect_angle = self._rr_infer = None
         self._clear_rect_guide()
         if mode == "drawaxes":
@@ -566,10 +486,13 @@ class RectAxes:
                 act.setChecked(True)  # the Rectangle stays lit on the rail
         self._sync_rect_chips()
 
-    def _su_tools_move(self, x, y):
+    def _rect_axes_move(self, x, y) -> bool:
+        """ui/sketchup_tools._su_tools_move: Turn axes follows the mouse (True: nothing else to do); the Rectangle
+        lights the edge it lines up with."""
         mode = self.click_mode
         if mode == "drawaxes":
-            return self._draw_axes_preview(x, y)
+            self._draw_axes_preview(x, y)
+            return True
         if mode in ("rect", "rrect") and not self._in_plan(x, y):
             self._remember_hovered_edge(x, y)
         if mode == "rect":
@@ -579,12 +502,11 @@ class RectAxes:
                 self._show_rect_guide(e[0], e[1], z, edge=self._rect_edge, kind="parallel")
             else:
                 self._clear_rect_guide()
-        return super()._su_tools_move(x, y)
+        return False
 
-    def _su_typed(self, text) -> bool:
-        if self.click_mode == "drawaxes" and self._draw_axes_typed(text):
-            return True
-        return super()._su_typed(text)
+    def _rect_axes_typed(self, text) -> bool:
+        """ui/sketchup_tools._su_typed: an angle (or reset) typed while turning the axes."""
+        return self.click_mode == "drawaxes" and self._draw_axes_typed(text)
 
 
 def _lines(lines):

@@ -98,12 +98,18 @@ class FreeRectangles:
         self._rect_from_centre = self._alt_held()  # ui/mappaint.py
         self._last_pt = (float(xy[0]), float(xy[1]), float(self.project.ground_z()))
         if self._rect_from_centre:
-            return f"From the centre: click a corner, or type width,height (e.g. 12,8) · {RECT_TAB_HINT} · Esc cancels"
-        return (f"Click the opposite corner, or type width,height (e.g. 12,8) or @12,8 · {RECT_TAB_HINT} · Esc "
-                "cancels")
+            hint = f"From the centre: click a corner, or type width,height (e.g. 12,8) · {RECT_TAB_HINT} · Esc cancels"
+        else:
+            hint = (f"Click the opposite corner, or type width,height (e.g. 12,8) or @12,8 · {RECT_TAB_HINT} · Esc "
+                    "cancels")
+        if hasattr(self, "_rect_line_up"):  # square to turned axes, or lined up with the edge it starts on (rectaxes)
+            hint = self._rect_line_up(xy, hint)
+        return hint
 
     def _rect_poly(self, xy):
         """The rectangle from the first point to *xy*: corner to corner, or centre to corner (Alt at the start)."""
+        if hasattr(self, "_rect_is_turned") and self._rect_is_turned():  # turned axes or edge (ui/rectaxes.py)
+            return self._turned_rect_poly(xy)
         first = np.asarray(self._draw_pts[0], float)[:2]
         xy = np.asarray(xy, float)[:2]
         if getattr(self, "_rect_from_centre", False):
@@ -115,6 +121,8 @@ class FreeRectangles:
         """ui/cadtools._tool_typed: ``20,40`` after the first point is the width and height (SketchUp), out from the
         first corner the way the mouse is (minus turns that side round); from the centre the whole size. None when
         it is something else (``@12,8``, ``10<30``, a bare length)."""
+        if hasattr(self, "_rect_is_turned") and self._rect_is_turned():  # turned axes or edge (ui/rectaxes.py)
+            return self._turned_rect_typed_size(text)
         from .. import cad
         from ..cad import CadInputError
 

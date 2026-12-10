@@ -4258,6 +4258,66 @@ def check_select_a_roof_and_delete_it(win, files):
     win.new_scene()
 
 
+def check_roof_tool_puts_a_roof_on_and_edits_it(win, files):
+    """The Roof tool (Shift+R): it has a rail button and Find a tool lists it; with Hip lit a click on a block puts
+    a hip roof on (one undo step) and the value bar shows its settings; a typed 30d makes the pitch exact; Tab puts
+    the next type on the roof being edited; Esc stops editing and hides the bar; Undo takes it all back."""
+    from PySide6 import QtCore, QtGui
+    from PySide6.QtCore import Qt
+    from shapely.geometry import box
+
+    from .gui import _world_to_display
+
+    if win.is_presenting:
+        win.leave_present()
+    win.new_scene()
+    win.set_view_count(1)
+    prj = win.project
+    b = prj.add_building(box(0, 0, 10, 6), 6.0, base_z=0.0)
+    win._after_model_change(select=[])
+    cam = win.plotter.renderer.GetActiveCamera()
+    cam.SetFocalPoint(5, 3, 4)
+    cam.SetPosition(5, -20, 22)
+    cam.SetViewUp(0, 0, 1)
+    win.plotter.renderer.ResetCameraClippingRange()
+    win.plotter.render()
+    steps = len(prj._undo)
+
+    rail = [getattr(btn, "defaultAction", lambda: None)() for btn in win.rail.buttons()]
+    assert win.tool_actions["roof"] in rail, "the Roof tool has no rail button"
+    cut = rail.index(win.tool_actions["cut"])
+    assert rail[cut + 1] is win.tool_actions["roof"], "the Roof tool is not next to Cut on the rail"
+    assert win.tool_actions["roof"].shortcut().toString() == "Shift+R", win.tool_actions["roof"].shortcut().toString()
+    found = [e.name for e in win.top_bar.find_box.entries()]
+    assert "Roof" in found, "Find a tool does not list the Roof tool"
+
+    win.set_mode("roof")
+    assert win.roof_chips.isVisible(), "the type chips did not show"
+    win.choose_roof_kind("hip")
+    x, y = _world_to_display(win.plotter, np.array([5.0, 3.0, 6.0]))
+    assert win.click_at(x, y), "a click on the block put no roof on"
+    nb = prj.building(b.id)
+    assert nb.roof is not None and nb.roof.spec.kind == "hip", "the click did not put a hip roof on"
+    assert len(prj._undo) == steps + 1 and win.roof_editing == b.id
+    assert win.roof_bar.isVisible(), "the value bar did not show"
+    assert win.roof_bar.geometry().top() >= win.roof_chips.geometry().bottom(), "the value bar is not under the chips"
+
+    win._cmd_submit("30d")
+    assert abs(prj.building(b.id).roof.pitch_deg() - 30.0) < 1e-6, prj.building(b.id).roof.pitch_deg()
+    tab = QtGui.QKeyEvent(QtCore.QEvent.KeyPress, Qt.Key_Tab, Qt.NoModifier)
+    QtWidgets.QApplication.sendEvent(win.plotter.interactor, tab)
+    assert prj.building(b.id).roof.spec.kind == "pyramid", prj.building(b.id).roof.spec.kind
+
+    win.escape_pressed()
+    assert win.click_mode == "roof" and win.roof_editing is None, "Esc did not stop editing (or left the tool)"
+    assert not win.roof_bar.isVisible(), "the value bar stayed after Esc"
+    while len(prj._undo) > steps:
+        win.undo()
+    assert prj.building(b.id).roof is None, "Undo did not take the roof off"
+    win.set_mode("select")
+    win.new_scene()
+
+
 CHECKS = (
     check_sticker_edits_redraw_the_plan_chip_and_wall_bar,
     check_opening_a_file_forgets_the_chosen_wall,
@@ -4314,6 +4374,7 @@ CHECKS = (
     check_the_welcome_tour_shows_the_basics,
     check_roof_edge_drag_move_and_roofs_by_hand,
     check_select_a_roof_and_delete_it,
+    check_roof_tool_puts_a_roof_on_and_edits_it,
 )
 
 

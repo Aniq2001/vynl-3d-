@@ -71,10 +71,11 @@ def _closed(V, F) -> bool:
     return len(F) > 0 and csg.open_edges(F) == 0
 
 
-def _pieces(F) -> int:
+def _piece_labels(F) -> np.ndarray:
+    """For each triangle, the number of the piece it is in (triangles joined through shared corners)."""
     F = np.asarray(F, np.int64).reshape(-1, 3)
     if not len(F):
-        return 0
+        return np.zeros(0, np.int64)
     parent = np.arange(int(F.max()) + 1)
 
     def find(i):
@@ -87,7 +88,29 @@ def _pieces(F) -> int:
         ra, rb, rc = find(a), find(b), find(c)
         parent[rb] = ra
         parent[rc] = ra
-    return len({find(int(i)) for i in np.unique(F)})
+    roots = np.array([find(int(a)) for a in F[:, 0]])
+    return np.unique(roots, return_inverse=True)[1].reshape(-1)
+
+
+def _pieces(F) -> int:
+    lab = _piece_labels(F)
+    return int(lab.max()) + 1 if len(lab) else 0
+
+
+def _split_mesh(mesh) -> list:
+    """The separate pieces of a (V, F, UV, tag) mesh, the biggest first."""
+    V, F, UV, tag = mesh
+    _wv, wf = _welded(V, F)
+    lab = _piece_labels(wf)
+    if len(lab) == 0 or lab.max() == 0:
+        return [mesh]
+    out = []
+    for k in range(int(lab.max()) + 1):
+        sel = lab == k
+        used, inv = np.unique(F[sel], return_inverse=True)
+        out.append((V[used], inv.reshape(-1, 3).astype(np.int64), UV[used] if UV is not None else None,
+                    np.asarray(tag)[sel]))
+    return sorted(out, key=lambda m: -abs(_volume(m)))
 
 
 def _flat_faces(V, F, angle_deg: float = 0.5, dist: float = 1e-3) -> list:
@@ -292,27 +315,39 @@ def _keep_near(prj, kind: str, iid: int, mesh):
                           and dims._near(np.asarray(d["b"], float), V, F, NEAR))]
 
 
-def _place(prj, mesh, palette, keeper: _Item, as_building: bool, new: bool = False) -> tuple:
+def _new_building(prj, nb, keeper_id) -> int:
+    nid = max(b.id for b in prj.buildings) + 1
+    prj.buildings.append(replace(nb, id=nid))
+    if keeper_id in prj.building_textures:
+        prj.building_textures[nid] = dict(prj.building_textures[keeper_id])
+    return nid
+
+
+def _place(prj, mesh, palette, keeper: _Item, as_building: bool, new: bool = False, extra=None) -> tuple:
     """Put a result into the project: ("b", id) or ("m", id). *keeper* gives its id (unless *new*), name, tag and
-    paint; a building result that can't stand as a building (no floor, not closed) becomes a model."""
+    paint; a building result that can't stand as a building (no floor, not closed) becomes a model. A building
+    result in separate pieces (a cut right through) is one building per piece: the biggest keeps the id, the others
+    are new and go into *extra*."""
     from .project import _with_solid
 
     if as_building and keeper.kind == "b":
         old = prj.building(keeper.id)
+        pieces = _split_mesh(mesh)
         try:
-            nb = _with_solid(old, solid_from_mesh(mesh[0], mesh[1]))
+            nbs = [_with_solid(old, solid_from_mesh(p[0], p[1])) for p in pieces]
         except FaceError:
-            nb = None
-        if nb is not None:
+            nbs = None
+        if nbs:
             if new:
-                nid = max(b.id for b in prj.buildings) + 1
-                prj.buildings.append(replace(nb, id=nid))
-                if keeper.id in prj.building_textures:
-                    prj.building_textures[nid] = dict(prj.building_textures[keeper.id])
-                return "b", nid
+                return "b", _new_building(prj, nbs[0], keeper.id)
             i = next(k for k, b in enumerate(prj.buildings) if b.id == keeper.id)
-            prj.buildings[i] = nb
+            prj.buildings[i] = nbs[0]
             _keep_near(prj, "b", keeper.id, mesh)
+            for nb, p in zip(nbs[1:], pieces[1:]):
+                nid = _new_building(prj, nb, keeper.id)
+                _rehome(prj, {keeper.id}, set(), ("b", nid), p)
+                if extra is not None:
+                    extra.append(("b", nid))
             return "b", keeper.id
     parts = _model_parts(mesh, palette)
     if keeper.kind == "m" and not new:
@@ -327,16 +362,36 @@ def _place(prj, mesh, palette, keeper: _Item, as_building: bool, new: bool = Fal
     return "m", m.id
 
 
-def _remove(prj, items, kept: set, into_building: int | None):
-    """Take away the inputs' things not kept; what was made on a building taken away goes to *into_building*."""
+def _rehome(prj, gone_b: set, gone_m: set, res, mesh):
+    """Stickers and owned dimensions of the things in *gone_b* / *gone_m* that sit on *mesh* (the result *res*) go
+    to it; the others are left as they are."""
+    kind, rid = res
+    V, F = np.asarray(mesh[0], float), np.asarray(mesh[1], np.int64)
+
+    def on(p):
+        return dims._near(np.asarray(p, float), V, F, NEAR)
+
+    def theirs(k, i):
+        return (k == "b" and i in gone_b) or (k == "m" and i in gone_m)
+
+    prj.stickers = [replace(st, building_id=rid if kind == "b" else None, model_id=rid if kind == "m" else None)
+                    if (theirs("b", st.building_id) or theirs("m", st.model_id)) and on(st.center) else st
+                    for st in prj.stickers]
+    prj.dimensions = [dict(d, owner=[kind, rid]) if d.get("owner") and theirs(*d["owner"]) and on(d["a"])
+                      and on(d["b"]) else d for d in prj.dimensions]
+
+
+def _remove(prj, items, kept: set, into_building: int | None, result=None):
+    """Take away the inputs' things not kept, with the models made on them; those go to *into_building* instead
+    when it is given (a Union). Stickers and dimensions of theirs that sit on *result* ((res, mesh)) go to it."""
     bids = set().union(*(it.bids for it in items)) - {i for k, i in kept if k == "b"}
     mids = set().union(*(it.mids for it in items)) - {i for k, i in kept if k == "m"}
-    for m, b in list(prj.attached.items()):
-        if b in bids and m not in mids:
-            if into_building is not None:
+    if result is not None:
+        _rehome(prj, bids, mids, *result)
+    if into_building is not None:
+        for m, b in list(prj.attached.items()):
+            if b in bids and m not in mids:
                 prj.attached[m] = into_building
-            else:
-                del prj.attached[m]
     if bids or mids:
         prj.remove_items(bids, mids)
 
@@ -390,6 +445,7 @@ def prepare(prj, op: str, first=None, second=None, items=None) -> dict:
             raise ValueError(str(e)) from None
         if _pieces(_welded(mesh[0], mesh[1])[1]) > 1:
             raise ValueError("They don't all touch: Outer Shell needs one joined shape.")
+        _need_closed(mesh)
         return {"op": op, "items": its, "result": mesh, "palette": palette}
     if op not in SOLID_OPS:
         raise ValueError(f"Unknown solid operation {op!r}.")
@@ -414,13 +470,23 @@ def prepare(prj, op: str, first=None, second=None, items=None) -> dict:
             only_b, pal_b = _joined(b.mesh, b.palette, a.mesh, a.palette, "subtract")
             plan["pieces"] = [(only_a, pal_a, a, False), (inter, a.palette + b.palette, a, True),
                               (only_b, pal_b, b, False)]
+            for piece in (only_a, inter, only_b):
+                _need_closed(piece)
             return plan
     except csg.TooBig as e:
         raise ValueError(str(e)) from None
     if _empty(result):
         raise ValueError("Nothing would be left of it.")
+    _need_closed(result)
     plan["result"], plan["palette"] = result, palette
     return plan
+
+
+def _need_closed(mesh):
+    """A result with a gap is refused (an engine slip on a dense curved model): nothing changes."""
+    if len(mesh[1]) and not _closed(mesh[0], mesh[1]):
+        raise ValueError("That didn't come out as a closed shape, so nothing was changed. Check solid and Fix solid "
+                         "on each of them may help.")
 
 
 def _still_there(prj, items):
@@ -446,7 +512,8 @@ def apply(prj, plan: dict) -> dict:
             res = _place(prj, plan["result"], plan["palette"], first, all(it.kind == "b" for it in its),
                          new=first.kind == "g")
             note(res)
-            _remove(prj, its, {res} if res[0] == first.kind else set(), res[1] if res[0] == "b" else None)
+            _remove(prj, its, {res} if res[0] == first.kind else set(), res[1] if res[0] == "b" else None,
+                    result=(res, plan["result"]))
         return {"buildings": out_b, "models": out_m, "message": "Outer Shell done (Ctrl+Z to undo)"}
     a, b = plan["a"], plan["b"]
     all_b = a.kind == "b" and b.kind == "b"
@@ -469,12 +536,16 @@ def apply(prj, plan: dict) -> dict:
     as_building = target.kind == "b" and (op in ("subtract", "trim") or all_b)
     with _OneStep(prj):
         _make_unique(prj, its)
-        res = _place(prj, plan["result"], plan["palette"], target, as_building, new=target.kind == "g")
+        extra = []
+        res = _place(prj, plan["result"], plan["palette"], target, as_building, new=target.kind == "g", extra=extra)
         note(res)
+        for r in extra:
+            note(r)
         kept = {res} if res[0] == target.kind else set()
         if op == "trim":
             kept |= {("b", i) for i in cutter.bids} | {("m", i) for i in cutter.mids}
-        _remove(prj, its, kept, res[1] if res[0] == "b" else None)
+        # a Union's other building is part of the result: what was made on it goes to it; a cutter's goes with it
+        _remove(prj, its, kept, res[1] if res[0] == "b" and op == "union" else None, result=(res, plan["result"]))
     return {"buildings": out_b, "models": out_m, "message": f"{WORDS[op]} done (Ctrl+Z to undo)"}
 
 

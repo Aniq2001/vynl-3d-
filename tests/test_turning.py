@@ -109,3 +109,62 @@ def test_a_mesh_scan_turns_too():
     turning.turn_scan(prj, 180.0)
     V, _F = prj.mesh_data.combined()
     assert np.allclose(V, [[10, 2, 0], [0, 2, 0], [0, 0, 0]])
+
+
+def test_a_turned_scan_and_label_owners_stay_in_the_saved_design(tmp_path):
+    xyz = tmp_path / "scan.xyz"
+    xyz.write_text("0 0 0\n10 0 1\n10 4 2\n")
+    prj = Project()
+    prj.load(str(xyz))
+    b = prj.add_building(box(0, 0, 4, 4), 3.0, base_z=0.0)
+    prj.add_annotation("Door", (4.0, 2.0, 1.0))
+    turning.turn_scan(prj, 30.0)
+    turned = prj.points_data.points.copy()
+    prj.save(tmp_path / "d.vynl")
+
+    back = Project.open(tmp_path / "d.vynl")
+
+    assert np.allclose(back.points_data.points, turned)
+    assert back.annotations[0]["owner"] == ["b", b.id]
+    back.rotate_items([b.id], [], 90.0, origin=(2.0, 2.0))
+    assert np.allclose(back.annotations[0]["point"], (2, 4, 1))
+
+
+def test_a_copy_of_a_building_leaves_its_labels_on_the_original():
+    prj = Project()
+    b = prj.add_building(box(0, 0, 4, 4), 3.0, base_z=0.0)
+    i = prj.add_annotation("Door", (4.0, 2.0, 1.0))
+    new_b, _new_m = prj._copy_with([b.id], [], [np.eye(4)])
+    prj.move_items(new_b, [], 10.0, 0.0)
+    assert np.allclose(prj.annotations[i]["point"], (4, 2, 1))
+
+
+def test_a_guide_line_turns_round_a_point():
+    g = turning.turn_guide({"p": np.array([0.0, 0.0]), "u": np.array([1.0, 0.0]), "z": 0.0}, 90.0, (1.0, 0.0))
+    assert np.allclose(g["p"], (1, -1)) and np.allclose(g["u"], (0, 1)) and g["z"] == 0.0
+
+
+def test_the_section_plane_turns_round_its_own_origin():
+    s = turning.turn_section({"origin": np.array([5.0, 0.0, 2.0]), "normal": np.array([1.0, 0.0, 0.0])}, 90.0)
+    assert np.allclose(s["origin"], (5, 0, 2)) and np.allclose(s["normal"], (0, 1, 0))
+    s = turning.turn_section(s, 90.0, "x")
+    assert np.allclose(s["normal"], (0, 0, 1))
+
+
+def test_the_drag_angle_follows_each_axis_the_right_way_round():
+    assert turning.drag_angle("z", (0, 0, 0), (1, 0, 0), (0, 1, 0)) == pytest.approx(90)
+    assert turning.drag_angle("x", (0, 0, 0), (0, 1, 0), (0, 0, 1)) == pytest.approx(90)
+    assert turning.drag_angle("y", (0, 0, 0), (0, 0, 1), (1, 0, 0)) == pytest.approx(90)
+    a = turning.rotation(turning.drag_angle("y", (0, 0, 0), (0, 0, 1), (1, 0, 0)), "y", (0, 0, 0))
+    assert np.allclose(a[:3, :3] @ (0, 0, 1), (1, 0, 0))
+
+
+def test_wrong_axes_and_angles_are_refused_in_plain_words():
+    prj = Project()
+    m = _cube_model(prj)
+    with pytest.raises(ValueError, match="red"):
+        turning.turn_items(prj, [], [m.id], 10, "w")
+    with pytest.raises(ValueError, match="degrees"):
+        turning.turn_items(prj, [], [m.id], "lots", "x")
+    with pytest.raises(ValueError, match="no scan"):
+        turning.turn_scan(prj, 10)

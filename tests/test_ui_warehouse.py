@@ -395,14 +395,15 @@ def test_the_menus_get_3d_warehouse(make_host):
     menu = QtWidgets.QMenu()
     file_menu = menu.addMenu("&File")
     file_menu.addAction("Import 3D model…")
-    file_menu.addAction("Import DXF drawing… (AutoCAD outlines)")
+    wh = menu.addMenu("3D Wa&rehouse")
+    wh.addAction("Add a sample model")
     view = menu.addMenu("&View")
     h.main_menu = menu
     h._init_warehouse()
-    names = [a.text() for a in file_menu.actions()]
-    assert names[:3] == ["Import 3D model…", "3D Warehouse… (ready-made models)",
-                         "Save to My warehouse… (the selection)"]
-    assert "3D Warehouse…" in [a.text() for a in view.actions()]
+    assert [a.text() for a in wh.actions()] == ["3D Warehouse… (ready-made models)", "SketchUp 3D Warehouse…",
+                                                "Save to My warehouse… (the selection)", "Add a sample model"]
+    assert [a.text() for a in file_menu.actions()] == ["Import 3D model…"]  # File keeps only files
+    assert view.actions() == []
     h.warehouse_act.trigger()
     assert h._wh_window is not None and h._wh_window.isVisible()
     menu.deleteLater()

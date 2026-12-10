@@ -268,6 +268,30 @@ def test_live_glass_held_by_a_drawing_tool_reads_once_the_mouse_rests(_glass):
     assert rw.reads == 3
 
 
+def _reads_in_a_second(clock, rw, fps=60):
+    """Frames of a moving view at *fps* for the next second of the fake *clock*: how many times the glass read it."""
+    before = rw.reads
+    for _ in range(fps):
+        _moved()
+        rw.render()
+        clock["t"] += 1.0 / fps
+    return rw.reads - before
+
+
+def test_live_glass_reads_the_view_ten_times_a_second_while_the_camera_is_dragged(_glass, monkeypatch):
+    """The user's pick (2026-12-10): orbiting is smoother with the glass following the view 10 times a second instead
+    of 20 (each read waits for the graphics card); it reads the last frame once more when the view stops."""
+    host, card, rw, g = _glass("live")
+    clock = {"t": 1000.0}
+    monkeypatch.setattr(glass.time, "perf_counter", lambda: clock["t"])
+    assert _reads_in_a_second(clock, rw) >= 15  # (at most 20 a second; 60 frames don't split evenly)
+    g.camera_moving(True)
+    assert 8 <= _reads_in_a_second(clock, rw) <= 10
+    assert g._catch_up.isActive()  # the frames it skipped: the last one is read once the view stops
+    g.camera_moving(False)
+    assert _reads_in_a_second(clock, rw) >= 15
+
+
 def test_glass_off_reads_nothing_and_drops_its_pictures(_glass):
     host, card, rw, g = _glass("live")
     rw.render()

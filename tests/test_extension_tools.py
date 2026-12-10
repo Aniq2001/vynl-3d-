@@ -311,3 +311,66 @@ def test_typed_size_after_replaces_the_last_one(win):
     assert win._su_typed("2.5m,1.5m")  # pane sizes: 10 m / 2.5 = 4 across, 3 m / 1.5 = 2 up
     glass = next(p for p in prj.models[0].parts if p.name == "Glass")
     assert len(glass.faces) == 8 * 12
+
+
+# ---------------------------------------------------------------------------------------------- Solid Tools, Check solid
+def test_union_of_selection_from_the_menu(win):
+    from shapely.geometry import box
+
+    prj = win.project
+    a = prj.add_building(box(0, 0, 2, 2), 2.0, base_z=0.0)
+    b = prj.add_building(box(1, 0, 3, 2), 2.0, base_z=0.0)
+    win._after_model_change()
+    win._set_selection({a.id, b.id}, set())
+    titles = [x.text() for x in win.solid_tools_menu.actions()]
+    assert titles[:5] == ["Union", "Subtract", "Intersect", "Trim", "Split"] and "Outer Shell" in titles
+    win.solid_actions["union"].trigger()
+    assert [x.id for x in prj.buildings] == [a.id] and prj.building(a.id).solid is not None
+
+
+def test_subtract_by_two_clicks(win):
+    from shapely.geometry import box
+
+    from postterra_sketchmapper.project import _solid_of
+
+    prj = win.project
+    a = prj.add_building(box(0, 0, 4, 4), 3.0, base_z=0.0)
+    c = prj.add_building(box(3, 3, 5, 5), 4.0, base_z=0.0)
+    win._after_model_change()
+    win._set_selection(set(), set())
+    win.run_solid_op("subtract")
+    assert win.click_mode == "solid_subtract" and "cutter" in win.statusBar().currentMessage()
+    assert win.solid_pick(("b", c.id))
+    assert "cuts" in win.statusBar().currentMessage()
+    assert win.solid_pick(("b", a.id))
+    assert [x.id for x in prj.buildings] == [a.id] and abs(_solid_of(prj.building(a.id)).volume() - 45.0) < 1e-6
+
+
+def test_solid_op_refusal_goes_to_the_status_bar(win):
+    from shapely.geometry import box
+
+    prj = win.project
+    a = prj.add_building(box(0, 0, 2, 2), 2.0, base_z=0.0)
+    c = prj.add_building(box(10, 0, 12, 2), 2.0, base_z=0.0)
+    win._after_model_change()
+    assert not win.run_solid_op("intersect", ("b", a.id), ("b", c.id))
+    assert "don't overlap" in win.statusBar().currentMessage() and len(prj.buildings) == 2
+
+
+def test_check_solid_shows_problem_edges_then_fix_clears_them(win):
+    import numpy as np
+
+    from postterra_sketchmapper.loaders import MeshPart
+
+    v = np.array([[x, y, z] for z in (0, 1) for y in (0, 1) for x in (0, 1)], float)
+    f = np.array([[0, 2, 1], [1, 2, 3], [4, 5, 6], [5, 7, 6], [0, 1, 4], [1, 5, 4],
+                  [2, 6, 3], [3, 6, 7], [0, 4, 2], [2, 4, 6], [1, 3, 5], [3, 7, 5]], np.int64)
+    m = win.project._add_geo_model("Open box", [MeshPart(vertices=v, faces=f[2:], color=(90, 90, 200), name="c")],
+                                   "test")
+    win._after_model_change()
+    win._set_selection(set(), {m.id})
+    r = win.check_solid()
+    assert not r["closed"] and "solid_problems" in win.plotter.actors
+    r = win.fix_solid()
+    assert r["left"]["closed"] and "solid_problems" not in win.plotter.actors
+    assert win.check_solid()["closed"]

@@ -412,7 +412,8 @@ class Solid:
         def key(x, y):
             return (round(float(x), 7), round(float(y), 7))
 
-        def heights(side):  # (node, owner) -> z, heights within *step* of each other at a node become one
+        def heights(side):  # (node, owner) -> z; heights within *step* of each other at a node take the height of
+            # the piece listed first (a roof's seat on its walls, listed first, stays exactly at the eaves)
             raw = {}
             for g, own in zip(cells, owners):
                 k = own[side]
@@ -428,9 +429,9 @@ class Solid:
                     if item is not None and item[1] - group[-1][1] < step:
                         group.append(item)
                         continue
-                    mean = float(np.mean([z for _, z in group]))
+                    first = min(group)[1]
                     for k, _z in group:
-                        out[(node, k)] = mean
+                        out[(node, k)] = first
                     group = [item] if item is not None else []
             return out
 

@@ -7,7 +7,8 @@ status strip beside the memory display. Restart closes the window the normal way
 A version that needs a new runtime can't come this way: the chip then offers the new setup instead.
 
 Only the installed app does any of this (liveupdate.install_dir() is not None), and never with POSTTERRA_NO_UPDATES=1
-(the publisher's check runs the app in an installed layout with it set). Help › Check for updates and Help › Get
+(the publisher's check runs the app in an installed layout with it set), and nothing is fetched while
+liveupdate.PUBLIC_KEY is still the all-zero placeholder. Help › Check for updates and Help › Get
 updates automatically (settings ``updates/auto``, on unless switched off) work in every copy.
 
 The network calls run in the main thread on Qt's event loop (as ui/mappicker.py's); the checksum and unpacking run in
@@ -47,6 +48,7 @@ CANT_DOWNLOAD = "The update couldn't be downloaded. Try again later."
 NEED_PER_USER = "Updates need the per-user install: install the newest setup again."
 DEV_COPY = "The development copy doesn't update itself"
 UPDATES_OFF = "Updates are turned off for this copy of the app"
+NO_KEY = "Updates aren't switched on in this copy yet."
 READY_TEXT = "Update ready · Restart"
 SETUP_TEXT = "New setup needed · Download"
 
@@ -181,6 +183,7 @@ class Updater(QtCore.QObject):
         self._manual = False
         self._read_only = False
         self._said_read_only = False
+        self._said_no_key = False
         self._fetched: dict = {}
         self._dl = None  # the download under way: {reply, fh, part, whole, m, got, too_big}
         self._relay: _Relay | None = None
@@ -237,6 +240,14 @@ class Updater(QtCore.QObject):
             if manual:
                 self._manual = True
                 self.message.emit(DOWNLOADING if self._dl is not None or self._relay is not None else CHECKING)
+            return
+        if not any(lu.PUBLIC_KEY):  # the all-zero placeholder: no list could be trusted, so none is fetched
+            self.set_auto(False, save=False)
+            if not self._said_no_key:
+                self._said_no_key = True
+                log(self.install, "no update key in this copy: updates are not switched on")
+            if manual:
+                self.message.emit(NO_KEY)
             return
         if self._read_only or not can_write(self.install):
             self._read_only = True

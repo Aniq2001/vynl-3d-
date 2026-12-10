@@ -100,13 +100,23 @@ def newer(m: Manifest, current_build: str | None) -> bool:
 
 
 def install_dir() -> Path | None:
+    """The installed app's folder (the exe beside runtime\\ and app\\, this code in app\\), else None (dev copy).
+
+    The launcher runs Python inside its own process, so sys.executable is <install>\\PostTerra SketchMapper.exe (or
+    the safe-graphics exe); jobs started with runtime\\python.exe or pythonw.exe count too."""
     exe_dir = Path(sys.executable).resolve().parent
-    pkg = Path(__file__).resolve().parent
-    if exe_dir.name.lower() != "runtime":
+    if exe_dir.name.lower() == "runtime":
+        exe_dir = exe_dir.parent
+    app = Path(__file__).resolve().parent.parent
+    if app.name.lower() != "app" or not _same_path(app.parent, exe_dir):
         return None
-    if pkg.parent.name.lower() != "app" or pkg.parent.parent != exe_dir.parent:
+    if not (exe_dir / "runtime").is_dir():
         return None
-    return exe_dir.parent
+    return exe_dir
+
+
+def _same_path(a: Path, b: Path) -> bool:
+    return os.path.normcase(str(a)) == os.path.normcase(str(b))
 
 
 def current_build(install: Path) -> dict | None:

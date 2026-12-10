@@ -163,7 +163,8 @@ function boot() {
       notice("Google needs your permission", [
         "When you approved this page, a box was left unticked, so it cannot read the reports.",
         again ? el("p", {}, [el("a", { href: again, target: "_blank", rel: "noopener", class: "btn primary",
-          text: "Give permission" }), " then tick Select all, click Continue, and reload this page."]) : null,
+          text: "Give permission" })]) : null,
+        again ? "On Google's screen tick Select all and click Continue, then reload this page." : null,
         "Or go to myaccount.google.com/permissions, remove PostTerra feedback, then open this page again and, " +
           "on Google's permission screen, tick Select all."].filter(Boolean));
       return true;

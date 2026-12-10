@@ -182,7 +182,7 @@ class Updater(QtCore.QObject):
         self._read_only = False
         self._said_read_only = False
         self._fetched: dict = {}
-        self._dl = None  # the download under way: SimpleNamespace-like dict
+        self._dl = None  # the download under way: {reply, fh, part, whole, m, got, too_big}
         self._relay: _Relay | None = None
         self._started_timer: QtCore.QTimer | None = None
 

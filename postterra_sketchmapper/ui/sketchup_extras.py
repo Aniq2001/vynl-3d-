@@ -116,19 +116,54 @@ def project_to_display(ren, pts) -> tuple:
 
 
 def box_hits(screen_pts, front, rect, crossing: bool) -> bool:
-    """Does a thing drawn at *screen_pts* fall in the box *rect* (x0, y0, x1, y1): wholly inside for a window,
-    touching it for a crossing? Points behind the camera never count as inside."""
+    """Does a thing drawn at *screen_pts* fall in the box *rect* (x0, y0, x1, y1) or in a Lasso's loop (a shapely
+    polygon): wholly inside for a window, touching it for a crossing? Points behind the camera never count as
+    inside."""
     from shapely.geometry import MultiPoint, box
 
     if not len(screen_pts):
         return False
-    b = box(*rect)
+    b = rect if hasattr(rect, "covers") else box(*rect)
     if not crossing:
         return bool(np.all(front)) and bool(b.covers(MultiPoint(screen_pts).convex_hull))
     seen = screen_pts[front]
     if not len(seen):
         return False
     return bool(b.intersects(MultiPoint(seen).convex_hull))
+
+
+def loop_is_anticlockwise(pts) -> bool:
+    """Is a Lasso's loop (display pixels, y up) drawn anticlockwise on screen? Then it takes what it touches."""
+    p = np.asarray(pts, float)
+    if len(p) < 3:
+        return False
+    x, y = p[:, 0], p[:, 1]
+    return float(np.dot(x, np.roll(y, -1)) - np.dot(y, np.roll(x, -1))) > 0.0
+
+
+class _LassoPath(QtWidgets.QWidget):
+    """The Lasso's loop over the 3D view (Qt pixels): solid while it takes what is wholly inside, dashed while it
+    goes round anticlockwise and takes what it touches."""
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.setAttribute(Qt.WA_TransparentForMouseEvents)
+        self.setAttribute(Qt.WA_NoSystemBackground)
+        self.crossing = False
+        self.points: list = []
+
+    def paintEvent(self, _e):
+        if len(self.points) < 2:
+            return
+        p = QtGui.QPainter(self)
+        p.setRenderHint(QtGui.QPainter.Antialiasing)
+        colour = QtGui.QColor(30, 110, 230)
+        p.setPen(QtGui.QPen(colour, 1.5, Qt.DashLine if self.crossing else Qt.SolidLine))
+        fill = QtGui.QColor(colour)
+        fill.setAlpha(28 if self.crossing else 40)
+        p.setBrush(fill)
+        p.drawPolygon(QtGui.QPolygonF([QtCore.QPointF(q) for q in self.points]))
+        p.end()
 
 
 class _SelectBox(QtWidgets.QWidget):
@@ -306,12 +341,39 @@ class SketchUpExtras:
         return None
 
     # ------------------------------------------------------------------ selection box (Select tool)
-    def _begin_box_select(self, x, y) -> bool:
-        self._drag = {"kind": "box", "press": (x, y), "started": False, "ren": self._renderer_at(x, y)}
+    def _begin_box_select(self, x, y, lasso: bool = False) -> bool:
+        """A press in Select (a box) or in Lasso (a free loop, ui/extension_tools.py)."""
+        self._drag = {"kind": "box", "press": (x, y), "started": False, "ren": self._renderer_at(x, y),
+                      "lasso": lasso, "loop": [(x, y)]}
         return True
+
+    def _lasso_drag_to(self, x, y):
+        d = self._drag
+        loop = d["loop"]
+        lx, ly = loop[-1]
+        if abs(x - lx) + abs(y - ly) >= 2:
+            loop.append((x, y))
+        if not d["started"]:
+            px, py = d["press"]
+            if abs(x - px) + abs(y - py) <= 4:
+                return
+            d["started"] = True
+            d["band"] = _LassoPath(self.plotter.interactor)
+            d["band"].setGeometry(self.plotter.interactor.rect())
+        crossing = loop_is_anticlockwise(loop)
+        band = d["band"]
+        band.crossing = crossing
+        band.points = [self._display_to_qt(*q) for q in loop]
+        band.show()
+        band.update()
+        d["end"] = (x, y)
+        self.statusBar().showMessage("Lasso, drawn anticlockwise: what the loop touches" if crossing
+                                     else "Lasso: what is wholly inside the loop")
 
     def _box_drag_to(self, x, y):
         d = self._drag
+        if d.get("lasso"):
+            return self._lasso_drag_to(x, y)
         px, py = d["press"]
         if not d["started"]:
             if abs(x - px) + abs(y - py) <= 4:
@@ -341,8 +403,18 @@ class SketchUpExtras:
             QtCore.QTimer.singleShot(0, lambda: self.click_at(x, y, ctrl))
             return
         (px, py), (x, y) = d["press"], d.get("end", d["press"])
-        rect = (min(px, x), min(py, y), max(px, x), max(py, y))
-        bids, mids = self.items_in_box(d["ren"], rect, crossing=x < px)
+        if d.get("lasso"):  # the loop closes back to where it started; a figure eight is cleaned into its parts
+            from shapely.geometry import Polygon
+
+            loop = d["loop"]
+            shape = Polygon(loop).buffer(0) if len(loop) >= 3 else None
+            if shape is None or shape.is_empty:
+                self.statusBar().showMessage("Draw a loop round what you want to select")
+                return
+            bids, mids = self.items_in_box(d["ren"], shape, crossing=loop_is_anticlockwise(loop))
+        else:
+            rect = (min(px, x), min(py, y), max(px, x), max(py, y))
+            bids, mids = self.items_in_box(d["ren"], rect, crossing=x < px)
         cur_b, cur_m = set(self._selected_building_ids()), set(self.selected_models)
         if ctrl and shift:
             want_b, want_m = cur_b - bids, cur_m - mids

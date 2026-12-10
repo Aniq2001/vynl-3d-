@@ -19,6 +19,9 @@ Held keys (as SketchUp's inference locks): **Shift** held during a Move drag hol
 most (red, green or blue) until let go; **Alt** (or Shift) held while drawing a Line or Polygon side on the ground holds
 the side to the red or green axis it is nearest.
 
+Camera: **Shift** + drag in Zoom changes the field of view (drag up: narrower); **Alt** held in Orbit turns freely, the
+horizon may tilt (no gravity); **Shift** held in an Orbit drag pans.
+
 Select clicks: **Ctrl** adds what is clicked, **Shift** adds it or takes it out, **Ctrl+Shift** takes it out (as the
 selection box does already).
 """
@@ -94,6 +97,35 @@ def dominant_axis(v) -> str | None:
     if float(np.linalg.norm(v)) < 1e-6:
         return None
     return "xyz"[int(np.argmax(np.abs(v)))]
+
+
+FOV_DEG_PER_PX = 0.1  # Shift + drag in Zoom: 300 pixels up narrows the view 30 degrees
+
+
+def _turned(v, axis, deg: float) -> np.ndarray:
+    """*v* turned *deg* degrees about the unit *axis* (right hand)."""
+    k = np.asarray(axis, float)
+    v = np.asarray(v, float)
+    t = math.radians(deg)
+    return v * math.cos(t) + np.cross(k, v) * math.sin(t) + k * float(np.dot(k, v)) * (1.0 - math.cos(t))
+
+
+def free_orbit_camera(cam, pivot, azimuth: float, elevation: float):
+    """Orbit with no gravity (SketchUp's Orbit with Alt): *azimuth* degrees round the screen's up and *elevation*
+    degrees over its right (the camera rises), both about *pivot*. The view is not levelled: the horizon may tilt."""
+    p = np.asarray(pivot, float)
+    c, f = np.array(cam.GetPosition(), float), np.array(cam.GetFocalPoint(), float)
+    up = np.array(cam.GetViewUp(), float)
+    dop = (f - c) / max(float(np.linalg.norm(f - c)), 1e-12)
+    up = up - dop * float(np.dot(up, dop))
+    up = up / max(float(np.linalg.norm(up)), 1e-12)
+    right = np.cross(dop, up)
+    for axis, deg in ((up, azimuth), (-right, elevation)):
+        c, f, up = p + _turned(c - p, axis, deg), p + _turned(f - p, axis, deg), _turned(up, axis, deg)
+    cam.SetPosition(*c)
+    cam.SetFocalPoint(*f)
+    cam.SetViewUp(*up)
+    cam.OrthogonalizeViewUp()
 
 
 class _HoldKeys(QtCore.QObject):
@@ -348,3 +380,12 @@ class SuKeys:
             self.statusBar().showMessage("Axis lock off")
             return True
         return False
+
+    # ------------------------------------------------------------------ Zoom with Shift: the field of view
+    def _nav_fov(self, cam, dy) -> float:
+        """navigation._nav_move: a Shift + drag in Zoom, *dy* pixels up, narrows the field of view."""
+        deg = float(min(max(cam.GetViewAngle() - dy * FOV_DEG_PER_PX, 1.0), 120.0))
+        cam.SetViewAngle(deg)
+        self.statusBar().showMessage(f"Field of view {deg:.0f}°" + (" (it shows in Perspective)"
+                                                                     if cam.GetParallelProjection() else ""))
+        return deg

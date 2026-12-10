@@ -24,6 +24,8 @@ import numpy as np
 from PySide6 import QtCore, QtGui, QtWidgets
 from PySide6.QtCore import Qt
 
+from .su_keys import free_orbit_camera  # Orbit with Alt held: no gravity
+
 ZOOM_STEP = 0.2  # a wheel notch goes this part of the way to what is under the mouse
 ORBIT_DEGREES = 200.0  # a drag across the whole view turns it this far (as the old camera control did)
 DRAG_ZOOM_PX = 25.0  # a Zoom tool drag of this many pixels is one wheel notch
@@ -421,6 +423,8 @@ class NavigationTools:
         """The camera tools take the left button before any other tool."""
         if self.click_mode in CAMERA_MODES and not self.is_presenting:
             kind = "pan" if self.click_mode == "orbit" and obj.GetShiftKey() else self.click_mode
+            if kind == "zoom" and obj.GetShiftKey():  # SketchUp: Shift + drag in Zoom changes the field of view
+                kind = "fov"
             self._nav_begin(kind, obj, "left")
             self._abort_nav("left")
 
@@ -456,8 +460,15 @@ class NavigationTools:
         ren, cam = nav["ren"], nav["ren"].GetActiveCamera()
         w, h = nav["size"]
         kind = nav["kind"]
-        if kind == "orbit" and (dx or dy):
-            orbit_camera(cam, nav["pivot"], -dx * ORBIT_DEGREES / max(w, 1), -dy * ORBIT_DEGREES / max(h, 1))
+        if kind == "orbit" and (dx or dy) and obj.GetShiftKey() and nav["button"] == "left":  # Shift held: Pan
+            pan_camera(cam, dx, dy, nav["depth"], (w, h))
+            self._nav_done(ren)
+        elif kind == "orbit" and (dx or dy):
+            turn = free_orbit_camera if obj.GetAltKey() else orbit_camera  # Alt: no gravity (ui/su_keys.py)
+            turn(cam, nav["pivot"], -dx * ORBIT_DEGREES / max(w, 1), -dy * ORBIT_DEGREES / max(h, 1))
+            self._nav_done(ren)
+        elif kind == "fov" and dy:
+            self._nav_fov(cam, dy)
             self._nav_done(ren)
         elif kind == "pan" and (dx or dy):
             pan_camera(cam, dx, dy, nav["depth"], (w, h))

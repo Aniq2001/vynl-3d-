@@ -21,7 +21,7 @@ from PySide6 import QtCore, QtGui, QtWidgets
 from PySide6.QtCore import QEvent, Qt
 
 from .. import feedback as fb
-from . import store
+from . import paste_image, store
 from .media import can_record
 from .recorder import ProblemRecorder, RecordingStrip
 
@@ -71,7 +71,15 @@ def _jpeg(pixmap: QtGui.QPixmap | None) -> bytes:
     SHOT_MAX_WIDTH wide at quality 80; if still too big, quality 60, then 1200 wide. b"" when there is none."""
     if pixmap is None or pixmap.isNull():
         return b""
-    img = pixmap.toImage().convertToFormat(QtGui.QImage.Format_RGB32)  # no alpha: JPEG has none
+    img = pixmap.toImage()
+    if img.hasAlphaChannel():  # JPEG has no see-through: lay it on white (Qt alone would make it black)
+        flat = QtGui.QImage(img.size(), QtGui.QImage.Format_RGB32)
+        flat.fill(Qt.white)
+        painter = QtGui.QPainter(flat)
+        painter.drawImage(0, 0, img)
+        painter.end()
+        img = flat
+    img = img.convertToFormat(QtGui.QImage.Format_RGB32)
     data = b""
     for width, quality in ((SHOT_MAX_WIDTH, 80), (SHOT_MAX_WIDTH, 60), (1200, 60)):
         im = img.scaledToWidth(width, Qt.SmoothTransformation) if img.width() > width else img
@@ -619,8 +627,12 @@ class FeedbackDialog(QtWidgets.QDialog):
 
     @staticmethod
     def _clipboard_picture() -> bool:
+        """The clipboard holds a picture (or picture/video files): Ctrl+V adds it instead of pasting text."""
         md = QtWidgets.QApplication.clipboard().mimeData()
-        return md is not None and (md.hasImage() or bool(FeedbackDialog._media_files(md)))
+        if md is None:
+            return False
+        return bool(FeedbackDialog._media_files(md)) or isinstance(paste_image.picture_from(md),
+                                                                   paste_image.PastedPicture)
 
     @staticmethod
     def _media_files(md) -> list:
@@ -631,15 +643,21 @@ class FeedbackDialog(QtWidgets.QDialog):
 
     def paste(self) -> bool:
         """Add what the clipboard holds: a picture (preferred over text that came with it), or picture/video files."""
-        cb = QtWidgets.QApplication.clipboard()
-        md = cb.mimeData()
-        if md is not None and md.hasImage():
-            return self.add_picture(cb.image())
-        return self.add_files(self._media_files(md)) > 0
+        md = QtWidgets.QApplication.clipboard().mimeData()
+        if md is None:
+            return False
+        files = self._media_files(md)  # copied in File Explorer: every picture, and a video
+        if files:
+            return self.add_files(files) > 0
+        found = paste_image.picture_from(md)  # PNG first (as browsers copy), then the bitmap; never downloads
+        if isinstance(found, paste_image.PastedPicture):
+            return self.add_picture(found.qimage())
+        self._hint(found)  # a link, or nothing: how to copy the picture
+        return False
 
     def _paste_clicked(self) -> None:
         if not self.paste():
-            if not self.media_hint.isVisible():
+            if not self.media_hint.text():
                 self._hint("There's no picture to paste. Copy one first (for example with Windows+Shift+S).")
 
     def add_files(self, paths) -> int:

@@ -286,7 +286,7 @@ def test_the_box_preview_shows_the_picture_and_its_size(panel):
     box.sizeChanged.connect(asked.append)
     assert not box.in_preview()
     box.show_preview(_rgba(8, 4), "Logo")
-    assert box.in_preview() and box.pic_name.text() == "Logo"
+    assert box.in_preview() and box.pic_name.full_text() == "Logo"
     assert not box.preview.pixmap().isNull()
     box.set_size(4.0, 2.0)
     assert box.size_box.value() == pytest.approx(4.0) and box.size_text.text() == "4.00 × 2.00 m"
@@ -319,7 +319,7 @@ def test_a_paste_shows_its_preview_at_the_size_the_next_click_uses(win):
     win.s_w.setValue(4.0)
     assert win.paste_sticker()
     box = win.library_panel.paste_box
-    assert box.in_preview() and box.pic_name.text() == "Pasted picture"
+    assert box.in_preview() and box.pic_name.full_text() == "Pasted picture"
     assert box.size_text.text() == "4.00 × 2.00 m"
     box.size_box.setValue(1.0)
     assert win.s_w.value() == pytest.approx(1.0) and win.s_h.value() == pytest.approx(0.5)
@@ -363,3 +363,65 @@ def test_selecting_a_sticker_of_another_picture_closes_the_preview(win):
     assert box.in_preview()
     win.placed_list.setCurrentRow(0)  # the sticker of the other picture
     assert not box.in_preview()
+
+
+# -- preview review fixes ---------------------------------------------------------------------------------------
+def _pasted(win, w=8, h=4):
+    win._clipboard_mime = lambda: _with_image(w, h)
+    win.go_to_step(2)
+    assert win.paste_sticker()
+    return win.library_panel.paste_box
+
+
+def test_typing_a_decimal_size_keeps_it(win):
+    from PySide6.QtTest import QTest
+
+    box = _pasted(win)
+    box.size_box.lineEdit().selectAll()
+    for ch in "1.5":
+        QTest.keyClick(box.size_box, ch)
+    assert box.size_box.value() == pytest.approx(1.5) and win.s_w.value() == pytest.approx(1.5)
+
+
+def test_a_long_picture_name_does_not_widen_the_panel(panel):
+    box = panel.paste_box
+    panel.show()  # (sizes only pass up through widgets that have been shown)
+    box.show_preview(_rgba(8, 4), "Logo")
+    QtWidgets.QApplication.processEvents()
+    narrow = box.minimumSizeHint().width()
+    name = "photo-1503023345310-bd7c1de61c7d-ixid_M3wxMjA3fDB8MXxzZWFyY2h8M3x8Y2FmZXxlbnwwfHx8fDE3MDAwMDAwMDB8MA"
+    box.show_preview(_rgba(8, 4), name)  # a name that can't wrap made the Stickers page 645 px wide instead of 283
+    QtWidgets.QApplication.processEvents()
+    assert box.minimumSizeHint().width() <= narrow
+    assert box.pic_name.full_text() == name and box.pic_name.toolTip() == name
+
+
+def test_removing_the_pasted_tile_closes_the_preview(win):
+    box = _pasted(win)
+    win.library_panel.remove_item(win.library_panel.current())
+    assert not box.in_preview()
+
+
+def test_the_size_shown_follows_keep_proportions(win):
+    box = _pasted(win)
+    win.s_w.setValue(2.0)
+    assert box.size_text.text() == "2.00 × 1.00 m"
+    win.s_lock.setChecked(False)
+    win.s_h.setValue(3.0)
+    assert box.size_text.text() == "2.00 × 3.00 m"
+    win.s_lock.setChecked(True)  # the height follows the picture's shape again
+    assert box.size_text.text() == "2.00 × 1.00 m"
+
+
+def test_the_size_shown_follows_a_corner_drag(win):
+    wall = _a_wall(win)
+    box = _pasted(win)
+    box.size_box.setValue(1.0)
+    assert win._place_sticker(*wall, False)
+    st = win.project.stickers[-1]
+    win._drag = {"kind": "handle", "st": st, "handle": 0, "aspect": st.height / st.width}
+    win._display_ray = lambda x, y: (np.array([6.5, -10.0, 3.5]), np.array([0.0, 1.0, 0.0]))  # at a far corner
+    win._drag_handle_to(0, 0)
+    win._drag = None
+    assert st.width > 1.5
+    assert box.size_text.text() == f"{st.width:.2f} × {st.height:.2f} m"

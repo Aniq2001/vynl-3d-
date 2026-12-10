@@ -1795,8 +1795,7 @@ class MainWindow(SuKeys, RectAxes, ComponentTools, CompactTools, NavigationTools
         self.s_op.valueChanged.connect(self._sticker_edit)
         # the paste box's preview: its Size is this width (the size the next click uses, or the selected sticker's)
         self.library_panel.paste_box.sizeChanged.connect(self.s_w.setValue)
-        self.s_w.valueChanged.connect(self._sync_paste_preview)
-        self.s_h.valueChanged.connect(self._sync_paste_preview)
+        self.library_panel.listChanged.connect(self._sync_paste_preview)  # its tile removed, renamed or moved
 
         # the placed stickers: an internal list (the Scene tree shows them under their building)
         self.placed_list = QtWidgets.QListWidget()
@@ -4303,6 +4302,9 @@ class MainWindow(SuKeys, RectAxes, ComponentTools, CompactTools, NavigationTools
         box = self.library_panel.paste_box
         if not box.in_preview():
             return
+        if self._pasted_path is None or not Path(self._pasted_path).exists():  # its tile is gone from the library
+            box.close_preview()
+            return
         st = self.current_sticker()
         if st is not None and st.name != self._pasted_name:
             box.close_preview()
@@ -4386,6 +4388,7 @@ class MainWindow(SuKeys, RectAxes, ComponentTools, CompactTools, NavigationTools
             self.s_h.setValue(self.s_w.value() * aspect)
             self.s_h.blockSignals(False)
         self._sticker_edit()
+        self._sync_paste_preview()
 
     def _height_changed(self, *_):
         aspect = self._current_aspect()
@@ -4394,6 +4397,7 @@ class MainWindow(SuKeys, RectAxes, ComponentTools, CompactTools, NavigationTools
             self.s_w.setValue(self.s_h.value() / aspect)
             self.s_w.blockSignals(False)
         self._sticker_edit()
+        self._sync_paste_preview()
 
     def _sticker_edit(self, *_):
         if self.current_sticker() is not None:
@@ -5370,6 +5374,7 @@ class MainWindow(SuKeys, RectAxes, ComponentTools, CompactTools, NavigationTools
         for wdg, val in ((self.s_w, st.width), (self.s_h, st.height), (self.s_rot, st.rotation),
                          (self.s_rot_slider, int(round(st.rotation)))):
             self._sync_pair(wdg, val)
+        self._sync_paste_preview()  # a corner dragged: the paste preview shows the new size
         self._render_sticker(st)
 
     def _begin_sticker_drag(self, x, y):

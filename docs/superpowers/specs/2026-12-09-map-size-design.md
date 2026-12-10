@@ -83,5 +83,6 @@ The user asked to set the size by hand on the map, as well as by typing it (appr
 - Resizing the window after a size change keeps the view on the square.
 - A Map size over 10 km in a hand-edited file opens as 10 km (`project.MAX_MAP_SIZE`).
 - A design box that isn't a number (a broken model) draws no square instead of breaking the window's map.
-- Not done: closing the app while a big map is on its way may wait for it (the main window's close doesn't stop
-  the map).
+- Closing the app while a big map is on its way no longer waits for it: Qt waits for background work before
+  the app is gone (a 10 km map on a slow network kept it running 49 s after the window closed), so the map
+  stops at its next tile when the app is about to quit (QCoreApplication.aboutToQuit). Now about 0.5 s.

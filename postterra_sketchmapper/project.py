@@ -418,6 +418,7 @@ class Project(GroupOps):
         self.stickers: list[Sticker] = []
         self.annotations: list[dict] = []  # text labels: {"text", "point": [x, y, z]}
         self.dimensions: list[dict] = []  # dimensions that stay in the model (dimensions.py)
+        self.measurements: list[dict] = []  # the Measure tool's distances {"a", "b"}: undone, never saved
         self.attached: dict[int, int] = {}  # model id -> the building it was made on (curtain walls, pipes ...)
         self.scenes: list[dict] = []  # saved views: {"name", "camera": {position, focal_point, up, ...}}
         self.colors = dict(DEFAULT_COLORS)
@@ -446,6 +447,7 @@ class Project(GroupOps):
             "current_layer": self.current_layer,
             "annotations": [dict(a, point=list(a["point"])) for a in self.annotations],
             "dimensions": [dims.copy_dimension(d) for d in self.dimensions],
+            "measurements": [{"a": list(m["a"]), "b": list(m["b"])} for m in self.measurements],
             "attached": dict(self.attached),
             "groups": [g.copy() for g in self.groups],
             "definitions": [replace(d) for d in self.definitions],
@@ -466,6 +468,7 @@ class Project(GroupOps):
         self.current_layer = s.get("current_layer", DEFAULT_LAYER)
         self.annotations = [dict(a, point=list(a["point"])) for a in s.get("annotations", [])]
         self.dimensions = [dims.copy_dimension(d) for d in s.get("dimensions", [])]
+        self.measurements = [{"a": list(m["a"]), "b": list(m["b"])} for m in s.get("measurements", [])]
         self.attached = dict(s.get("attached", {}))
         self.groups = [g.copy() for g in s.get("groups", [])]
         self.definitions = [replace(d) for d in s.get("definitions", [])]
@@ -615,6 +618,7 @@ class Project(GroupOps):
         self.current_layer = DEFAULT_LAYER
         self.annotations = []
         self.dimensions = []  # dimensions that stay in the model (dimensions.py)
+        self.measurements = []  # the Measure tool's distances
         self.attached = {}
         self.scenes = []
 
@@ -657,6 +661,37 @@ class Project(GroupOps):
             raise ValueError("There is no such dimension.")
         self.checkpoint()
         del self.dimensions[index]
+
+    # ------------------------------------------------------------------ the Measure tool's distances
+    def _view_checkpoint(self):
+        """An undo step for something the design file does not keep (a measurement): the design keeps its state
+        number, so it does not count as changed (no "save changes?" for a measurement)."""
+        rev = self._rev
+        self.checkpoint()
+        self._rev = rev
+
+    def add_measurement(self, a, b) -> int:
+        """A distance measured from a to b (one undo step; Select picks its label, Delete or the Eraser removes it,
+        ui/labelpick.py). Returns its index."""
+        self._view_checkpoint()
+        self.measurements.append({"a": [float(c) for c in np.asarray(a, float)[:3]],
+                                  "b": [float(c) for c in np.asarray(b, float)[:3]]})
+        return len(self.measurements) - 1
+
+    def remove_measurement(self, index: int):
+        if not 0 <= index < len(self.measurements):
+            raise ValueError("There is no such measurement.")
+        self._view_checkpoint()
+        del self.measurements[index]
+
+    def clear_measurements(self, undo: bool = True) -> bool:
+        """Every measurement goes (one undo step, or none: *undo* False when a change of its own was just made)."""
+        if not self.measurements:
+            return False
+        if undo:
+            self._view_checkpoint()
+        self.measurements = []
+        return True
 
     def set_dimension_text(self, index: int, text: str):
         """The dimension's own text (empty: its length; <> in it stands for the length), one undo step."""

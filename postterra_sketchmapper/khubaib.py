@@ -25,6 +25,8 @@ from pathlib import Path
 
 import numpy as np
 
+from .sourcehash import code_bytes
+
 NAME = "Khubaib"
 SOURCE = "figure:khubaib"  # ModelObject.source of his model, so the window can find him
 KIND = "Scale figure"  # ComponentDef.attributes["type"]
@@ -182,11 +184,11 @@ def cut_files(outfit: str = "") -> list:
 
     outfit = outfit_or_everyday(outfit)
     h = hashlib.sha1(b"khubaib cut-out 1")
-    for part in (Path(__file__), art_path(outfit)):
-        try:
-            h.update(part.read_bytes())
-        except OSError:
-            h.update(str(part).encode())
+    h.update(code_bytes(Path(__file__)))  # the .pyc in a packaged app: its stored source hash
+    try:
+        h.update(art_path(outfit).read_bytes())
+    except OSError:
+        h.update(str(art_path(outfit)).encode())
     name = f"{outfit or 'everyday'}-{h.hexdigest()[:16]}.npz"
     files = [FIGURES / "cut" / name]
     try:

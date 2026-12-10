@@ -32,7 +32,9 @@ fn check_grid(xy: &ArrayView2<f64>, cell: f64, nx: usize, ny: usize) -> PyResult
         return Err(PyValueError::new_err("points need x and y columns"));
     }
     if !(cell > 0.0) || nx == 0 || ny == 0 {
-        return Err(PyValueError::new_err("the grid needs a cell size above 0 and at least one cell"));
+        return Err(PyValueError::new_err(
+            "the grid needs a cell size above 0 and at least one cell",
+        ));
     }
     Ok(())
 }
@@ -60,13 +62,31 @@ fn grid_index<'py>(
             })
             .collect()
     });
-    let out = Array2::from_shape_vec((n, 2), flat).map_err(|e| PyValueError::new_err(e.to_string()))?;
+    let out =
+        Array2::from_shape_vec((n, 2), flat).map_err(|e| PyValueError::new_err(e.to_string()))?;
     Ok(out.into_pyarray(py))
 }
 
-fn grid_reduce(xy: &ArrayView2<f64>, z: &ArrayView1<f64>, ox: f64, oy: f64, cell: f64, nx: usize, ny: usize,
-               lowest: bool) -> Array2<f64> {
-    let empty = || Array2::from_elem((nx, ny), if lowest { f64::INFINITY } else { f64::NEG_INFINITY });
+fn grid_reduce(
+    xy: &ArrayView2<f64>,
+    z: &ArrayView1<f64>,
+    ox: f64,
+    oy: f64,
+    cell: f64,
+    nx: usize,
+    ny: usize,
+    lowest: bool,
+) -> Array2<f64> {
+    let empty = || {
+        Array2::from_elem(
+            (nx, ny),
+            if lowest {
+                f64::INFINITY
+            } else {
+                f64::NEG_INFINITY
+            },
+        )
+    };
     (0..xy.nrows())
         .into_par_iter()
         .fold(empty, |mut grid, k| {
@@ -150,7 +170,8 @@ fn sym3_extreme_eigen(a: [[f64; 3]; 3]) -> (f64, f64) {
         return (q, q);
     }
     let b = |i: usize, j: usize| (a[i][j] - if i == j { q } else { 0.0 }) / p;
-    let det = b(0, 0) * (b(1, 1) * b(2, 2) - b(1, 2) * b(2, 1)) - b(0, 1) * (b(1, 0) * b(2, 2) - b(1, 2) * b(2, 0))
+    let det = b(0, 0) * (b(1, 1) * b(2, 2) - b(1, 2) * b(2, 1))
+        - b(0, 1) * (b(1, 0) * b(2, 2) - b(1, 2) * b(2, 0))
         + b(0, 2) * (b(1, 0) * b(2, 1) - b(1, 1) * b(2, 0));
     let r = (det / 2.0).clamp(-1.0, 1.0);
     let phi = r.acos() / 3.0;
@@ -173,7 +194,9 @@ fn surface_variation<'py>(
     }
     let n = pts.nrows() as i64;
     if nb.iter().any(|&i| i < 0 || i >= n) {
-        return Err(PyValueError::new_err("a neighbour index is outside the points"));
+        return Err(PyValueError::new_err(
+            "a neighbour index is outside the points",
+        ));
     }
     let k = nb.ncols();
     let out: Vec<f64> = py.allow_threads(|| {
@@ -193,7 +216,11 @@ fn surface_variation<'py>(
                 let mut cov = [[0.0f64; 3]; 3];
                 for c in 0..k {
                     let i = nb[[s, c]] as usize;
-                    let v = [pts[[i, 0]] - mean[0], pts[[i, 1]] - mean[1], pts[[i, 2]] - mean[2]];
+                    let v = [
+                        pts[[i, 0]] - mean[0],
+                        pts[[i, 1]] - mean[1],
+                        pts[[i, 2]] - mean[2],
+                    ];
                     for r in 0..3 {
                         for q in r..3 {
                             cov[r][q] += v[r] * v[q];
@@ -217,7 +244,10 @@ fn surface_variation<'py>(
 
 #[pymodule]
 fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    m.add("__doc__", "Fast parts of PostTerra SketchMapper, written in Rust.")?;
+    m.add(
+        "__doc__",
+        "Fast parts of PostTerra SketchMapper, written in Rust.",
+    )?;
     m.add_function(wrap_pyfunction!(grid_index, m)?)?;
     m.add_function(wrap_pyfunction!(grid_min, m)?)?;
     m.add_function(wrap_pyfunction!(grid_max, m)?)?;

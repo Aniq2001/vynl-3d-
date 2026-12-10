@@ -2,7 +2,7 @@
 name = "postterra_core"
 version = "0.1.0"
 edition = "2021"
-description = "The fast parts of PostTerra SketchMapper: gridding point clouds and measuring surface roughness"
+description = "The fast parts of PostTerra SketchMapper: gridding point clouds, measuring surface roughness and the Solid Tools engine"
 publish = false
 
 [lib]

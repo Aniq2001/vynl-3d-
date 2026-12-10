@@ -242,7 +242,7 @@ def test_extras_has_the_pet_switch_and_choice(qapp):
     box = s.findChild(QtWidgets.QCheckBox, "layout_pet")
     kind = s.findChild(QtWidgets.QComboBox, "layout_pet_kind")
     assert box is not None and kind is not None and not box.isChecked()  # off by default
-    assert [kind.itemText(i) for i in range(kind.count())] == ["Cat", "Dog", "Penguin"]
+    assert [kind.itemText(i) for i in range(kind.count())] == ["Cat", "Dog", "Penguin", "Waifu"]
     box.setChecked(True)
     assert layouts[-1] == {"pet": True}
     kind.setCurrentIndex(kind.findData("penguin"))

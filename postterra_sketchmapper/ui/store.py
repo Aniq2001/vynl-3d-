@@ -195,12 +195,12 @@ def set_rail_place(place: str) -> None:
     set_bar_place("rail", place)
 
 
-PET_KINDS = ("cat", "dog", "penguin")
+PET_KINDS = ("cat", "dog", "penguin", "waifu")
 
 
 def pet() -> dict:
-    """The pet in the status row (Customize theme… › Extras): {"on": off unless switched on, "kind": cat, dog or
-    penguin}. One setting for the whole app, not per theme."""
+    """The pet in the status row (Customize theme… › Extras): {"on": off unless switched on, "kind": cat, dog,
+    penguin or waifu}. One setting for the whole app, not per theme."""
     s = settings()
     kind = str(s.value("pet/kind", "cat"))
     return {"on": str(s.value("pet/on", False)).lower() in ("true", "1"), "kind": kind if kind in PET_KINDS else "cat"}

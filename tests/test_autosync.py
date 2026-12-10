@@ -243,3 +243,91 @@ def test_setup_stops_when_the_answer_is_no(repos, monkeypatch):
 
     assert not autosync.install(work, ask=True)
     assert remote_file(remote, "app.py") == "print('v1')\n"  # nothing uploaded
+
+
+# ---- live update: the owner's PC starts the publisher after a good sync ----
+
+REAL_POPEN = subprocess.Popen
+
+
+def _record_popen(monkeypatch, fail=False):
+    """Replace Popen for the publisher only: git (which subprocess.run starts through Popen) still runs for real."""
+    calls = []
+
+    def fake(args, *a, **kw):
+        if args and args[0] == "git":
+            return REAL_POPEN(args, *a, **kw)
+        calls.append((args, kw))
+        if fail:
+            raise OSError("no pythonw")
+        return object()
+
+    monkeypatch.setattr(autosync.subprocess, "Popen", fake)
+    return calls
+
+
+def test_publisher_started_when_switched_on(repos, monkeypatch):
+    remote, work, tmp_path = repos
+    git(work, "config", "autosync.publishUpdates", "true")
+    calls = _record_popen(monkeypatch)
+    (work / "app.py").write_text("print('v2')\n")
+
+    res = autosync.run(work)
+
+    assert not res.conflict and remote_file(remote, "app.py") == "print('v2')\n"
+    assert len(calls) == 1
+    args, kw = calls[0]
+    assert args == [autosync.pythonw_path(), str(work.resolve() / "tools" / "publish_update.py"), str(work.resolve())]
+    flags = kw["creationflags"]
+    assert flags & autosync.NO_WINDOW == autosync.NO_WINDOW
+    assert flags & getattr(subprocess, "DETACHED_PROCESS", 0) == getattr(subprocess, "DETACHED_PROCESS", 0)
+    assert flags & getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0) == getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0)
+    assert kw["close_fds"] is True
+    assert kw["stdin"] == kw["stdout"] == kw["stderr"] == subprocess.DEVNULL
+
+
+def test_publisher_not_started_by_default(repos, monkeypatch):
+    remote, work, tmp_path = repos
+    calls = _record_popen(monkeypatch)
+    (work / "app.py").write_text("print('v2')\n")
+
+    autosync.run(work)
+
+    assert calls == []
+
+
+def test_publisher_not_started_after_a_conflict_or_error(repos, monkeypatch):
+    remote, work, tmp_path = repos
+    git(work, "config", "autosync.publishUpdates", "true")
+    calls = _record_popen(monkeypatch)
+    monkeypatch.setattr(autosync, "sync", lambda repo: autosync.SyncResult(conflict=True, message="paused: x"))
+    autosync.run(work)
+    def boom(repo):
+        raise RuntimeError("network down")
+    monkeypatch.setattr(autosync, "sync", boom)
+    autosync.run(work)
+
+    assert calls == []
+
+
+def test_publisher_started_even_when_up_to_date(repos, monkeypatch):
+    remote, work, tmp_path = repos
+    git(work, "config", "autosync.publishUpdates", "true")
+    calls = _record_popen(monkeypatch)
+
+    res = autosync.run(work)
+
+    assert res.message == "up to date" and len(calls) == 1
+
+
+def test_publisher_error_never_breaks_the_sync(repos, monkeypatch):
+    remote, work, tmp_path = repos
+    git(work, "config", "autosync.publishUpdates", "true")
+
+    _record_popen(monkeypatch, fail=True)
+    (work / "app.py").write_text("print('v2')\n")
+
+    res = autosync.run(work)
+
+    assert not res.message.startswith("error") and remote_file(remote, "app.py") == "print('v2')\n"
+    assert "publisher" in (work / ".git" / "autosync.log").read_text(encoding="utf-8")

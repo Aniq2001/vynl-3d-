@@ -192,6 +192,26 @@ def _mirror_note(failed) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _start_publisher(repo) -> bool:
+    """Owner's PC only (git config --bool autosync.publishUpdates true): start tools/publish_update.py in the
+    background and never wait for it. Any error is logged, never raised. Returns True when it was started."""
+    repo = Path(repo).resolve()
+    try:
+        if _git(repo, "config", "--bool", "autosync.publishUpdates", check=False).stdout.strip() != "true":
+            return False
+        flags = NO_WINDOW | getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0)
+        subprocess.Popen([pythonw_path(), str(repo / "tools" / "publish_update.py"), str(repo)],
+                         creationflags=flags, close_fds=True,
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return True
+    except Exception as e:
+        try:
+            _log(repo, f"publisher not started: {e}")
+        except Exception:
+            pass
+        return False
+
+
 def run(repo) -> SyncResult:
     """sync() with a lock (no overlapping runs), logging and a note on errors. Never raises."""
     repo = Path(repo).resolve()
@@ -211,6 +231,8 @@ def run(repo) -> SyncResult:
                           "push once from VS Code's Source Control panel and accept the sign-in window.\n")
     if res.message != "up to date":
         _log(repo, res.message)
+    if not res.conflict and not res.message.startswith(("error:", "skipped:", "paused:")):
+        _start_publisher(repo)  # good sync (or up to date): the publisher skips an unchanged commit itself
     return res
 
 

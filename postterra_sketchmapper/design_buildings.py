@@ -114,7 +114,7 @@ def _either_side(W, half_gap, size, gap=1.0):
 def _house_gable(v):
     W, D, H = v["width"], v["depth"], v["height"]
     L = _Layout(W, D)
-    L.hole("front", "door_panel", 0.0, THR, width=1.0, height=2.2, depth=0.2)
+    L.hole("front", "door_panel", 0.0, THR, width=1.0, height=2.2, depth=002)
     if H >= 3.5:
         L.hang("front", "canopy", 0.0, 2.45, width=1.8, depth=1.0)
     else:

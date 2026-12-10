@@ -68,7 +68,8 @@ def _welded(V, F, tol: float = 1e-6) -> tuple:
 
 def _closed(V, F) -> bool:
     _V, F = _welded(V, F)
-    return len(F) > 0 and csg.open_edges(F) == 0
+    F = F[(F[:, 0] != F[:, 1]) & (F[:, 1] != F[:, 2]) & (F[:, 0] != F[:, 2])]  # a sliver with two corners on one
+    return len(F) > 0 and csg.open_edges(F) == 0  # point is no gap (the engine leaves some on dense curved models)
 
 
 def _piece_labels(F) -> np.ndarray:

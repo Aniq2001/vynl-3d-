@@ -332,3 +332,21 @@ def test_fix_model_in_a_component_copy_makes_it_unique_first():
     so.fix_model(prj, m2)
     assert len(prj._undo) == undo + 1
     assert prj.group(g2.id).definition != "Kiosk" and len(prj.instances("Kiosk")) == 1
+
+
+def test_a_result_with_a_zero_length_sliver_is_still_closed(monkeypatch):
+    prj = Project()
+    a = prj._add_geo_model("A", [_cube_part((0, 0, 0), 2.0)], "solid")
+    b = prj._add_geo_model("B", [_cube_part((1, 0, 0), 2.0)], "solid")
+    real = so._joined
+
+    def with_sliver(*args):
+        (V, F, UV, tag), pal = real(*args)
+        n = len(V)  # a copy of corner 0: welded, the extra triangle has two corners on one point
+        V = np.vstack([V, V[:1]])
+        UV = None if UV is None else np.vstack([UV, UV[:1]])
+        return (V, np.vstack([F, [[F[0, 0], n, F[0, 1]]]]), UV, np.append(tag, tag[0])), pal
+
+    monkeypatch.setattr(so, "_joined", with_sliver)
+    out = so.solid_op(prj, "union", ("m", a.id), ("m", b.id))
+    assert out["models"] == [a.id] and len(prj.models) == 1

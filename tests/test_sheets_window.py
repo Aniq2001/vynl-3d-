@@ -5,7 +5,7 @@ from PySide6 import QtWidgets
 from postterra_sketchmapper.sheets import kinds, model, store
 from postterra_sketchmapper.ui import sheets_window as sw
 from postterra_sketchmapper.ui import store as ui_store
-from tests.sheets_fixtures import design_box, design_two_buildings
+from sheets_fixtures import design_box, design_two_buildings
 
 
 class Host(QtWidgets.QWidget):
@@ -41,6 +41,16 @@ def fake_kind():
     off = kinds.register_view_kind(k)
     yield k
     off()
+
+
+@pytest.fixture
+def stand_ins(qapp):
+    """Stand-in plan and section kinds (the built-in views come in a later task)."""
+    offs = [kinds.register_view_kind(kinds.ViewKind(n, n.title(), lambda *a: None, lambda c: None, lambda c: n.upper()))
+            for n in ("plan", "section")]
+    yield
+    for off in offs:
+        off()
 
 
 def _open(host):
@@ -114,7 +124,7 @@ def test_drawn_by_is_remembered(qapp, clean_settings):
     assert store.sheets_of(w2.prj)[0].drawn_by == "A. Builder"
 
 
-def test_section_tool_plane_button(qapp, clean_settings):
+def test_section_tool_plane_button(qapp, clean_settings, stand_ins):
     prj = design_box()
     sec = {"origin": (5.0, 3.0, 0.0), "normal": (1.0, 0.0, 0.0)}
     w = _open(Host(prj, section=sec))
@@ -201,7 +211,7 @@ def test_export_errors_go_to_the_warnings(qapp, clean_settings, tmp_path, monkey
     assert "boom" in w.warnings.text()
 
 
-def test_fit_uses_the_designs_size(qapp, clean_settings):
+def test_fit_uses_the_designs_size(qapp, clean_settings, stand_ins):
     prj = design_two_buildings()  # about 32 x 10 m on A3 landscape: 420-40 wide
     w = _open(Host(prj))
     w.scale.setCurrentIndex(w.scale.findData(20))

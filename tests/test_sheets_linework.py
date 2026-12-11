@@ -195,6 +195,75 @@ def test_agrees_with_the_brute_force_oracle_on_random_boxes(view):
     assert vis.sum() > 50 and (~vis).sum() > 10
 
 
+def _literal(tris, edges, proj, rect, clip=None):
+    """Rules 1-6 read word for word, one edge and one sample at a time, every occluder tried (as the Rust twin does)."""
+    T = clip_triangles(tris, *clip) if clip is not None else tris
+    x0, y0, x1, y1 = rect
+    V = proj.to_view(T.reshape(-1, 3)).reshape(-1, 3, 2)
+    T = T[(V[:, :, 0].max(1) >= x0) & (V[:, :, 0].min(1) <= x1) & (V[:, :, 1].max(1) >= y0) & (V[:, :, 1].min(1) <= y1)]
+    reach = 4 * max(1.0, float(np.abs(T - proj.anchor).max(initial=0))) + 10
+    tmin, d = max(1e-4, 2e-6 * reach), -proj.look
+    A, E1, E2 = T[:, 0] - proj.anchor, T[:, 1] - T[:, 0], T[:, 2] - T[:, 0]
+    P = np.cross(d, E2)
+    det = (E1 * P).sum(1)
+
+    def visible(p):
+        S = (p - proj.anchor) - A
+        with np.errstate(divide="ignore", invalid="ignore"):
+            u, Q = (S * P).sum(1) / det, np.cross(S, E1)
+            v, t = Q @ d / det, (E2 * Q).sum(1) / det
+            return not np.any((np.abs(det) >= DET_MIN) & (u >= -BARY_TOL) & (u <= 1 + BARY_TOL) & (v >= -BARY_TOL)
+                              & (u + v <= 1 + BARY_TOL) & (t > tmin) & (t < 2 * reach))
+
+    rows = []
+    for idx, (a, b) in enumerate(edges):
+        ta, tb = 0.0, 1.0
+        if clip is not None:
+            da, db = ((p - clip[0]) @ np.asarray(clip[1], dtype=float) for p in (a, b))
+            if da < 0 and db < 0:
+                continue
+            if da < 0:
+                ta = da / (da - db)
+            elif db < 0:
+                tb = da / (da - db)
+        s, e = a + (b - a) * ta, a + (b - a) * tb
+        (pa, pb) = proj.to_view([s, e])
+        r = clip_line(pa, pb, rect)
+        if r is None:
+            continue
+        t0, t1 = r
+        length = np.hypot(*(pb - pa)) * (t1 - t0)
+        if length < MIN_LEN:
+            continue
+        S0, S1 = s + (e - s) * t0, s + (e - s) * t1
+        n = min(max(int(np.ceil(length / SAMPLE_SPACING)), 8), 4000)
+        vis = [visible(S0 + (S1 - S0) * (i / n)) for i in range(n + 1)]
+        cuts = [(0.0, vis[0])]
+        for i in range(n):
+            if vis[i] != vis[i + 1]:
+                lo, hi = i / n, (i + 1) / n
+                while (hi - lo) * length > RESOLUTION:
+                    mid = (lo + hi) / 2
+                    lo, hi = (mid, hi) if visible(S0 + (S1 - S0) * mid) == vis[i] else (lo, mid)
+                cuts.append(((lo + hi) / 2, vis[i + 1]))
+        for k, (u0, seen) in enumerate(cuts):
+            u1 = cuts[k + 1][0] if k + 1 < len(cuts) else 1.0
+            if (u1 - u0) * length >= MIN_LEN:
+                g0, g1 = (ta + (tb - ta) * (t0 + (t1 - t0) * u) for u in (u0, u1))
+                rows.append((idx, g0, g1, float(seen)))
+    return np.array(rows, dtype=float).reshape(-1, 4)
+
+
+@pytest.mark.parametrize("view", ["east-ish", "plan"])
+def test_matches_a_literal_reading_of_the_rules(view):
+    proj, clip = _VIEWS[view]
+    tris, edges = _random_boxes(23)
+    rect = (-400, -400, 400, 400)
+    want = _literal(tris, edges, proj, rect, clip)
+    got = spans_numpy(tris, edges, proj, rect, clip)
+    assert got.shape == want.shape and np.allclose(got, want, rtol=0, atol=1e-12)
+
+
 def test_grid_does_not_change_results(monkeypatch):
     tris, edges = _random_boxes(11)
     for proj, clip in _VIEWS.values():

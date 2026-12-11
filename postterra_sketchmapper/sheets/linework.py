@@ -54,6 +54,7 @@ _GRID_CELLS = 65536             # about this many cells over the frame, none sma
 _GRID_MAX_ENTRIES = 8_000_000   # (triangle, cell) entries before the cells are made twice as large
 _GRID_PAD = 1e-4                # metres added round every occluder's box ...
 _GRID_PAD_PER_M = 3e-5          # ... plus this much per metre of its longest edge (>= 2 * BARY_TOL)
+_DEPTH_FILTER = True            # skip a cell's triangles that lie wholly behind the sample
 _CHUNK_PAIRS = 4_000_000        # (sample, triangle) pairs tested at once
 _BATCH_SAMPLES = 1_000_000      # samples per batch of edges
 
@@ -86,6 +87,12 @@ class Projection:
         for name in ("anchor", "right", "up", "look"):
             object.__setattr__(self, name, _vec3(getattr(self, name)))
         object.__setattr__(self, "k", float(self.k))
+        # the grid and the depth filter of the NumPy engine rely on a true parallel projection
+        axes = np.stack([self.right, self.up, self.look])
+        if not (np.isfinite(axes).all() and np.isfinite(self.anchor).all() and self.k > 0 and math.isfinite(self.k)):
+            raise ValueError("a projection needs a finite anchor and axes and a positive k")
+        if np.abs(axes @ axes.T - np.eye(3)).max() > 1e-9:
+            raise ValueError("a projection's right, up and look must be unit vectors at right angles")
 
     def __eq__(self, other):
         if not isinstance(other, Projection):
@@ -217,7 +224,18 @@ class _Occluders:
         P = np.cross(self.d, E2)
         det = E1[:, 0] * P[:, 0] + E1[:, 1] * P[:, 1] + E1[:, 2] * P[:, 2]
         good = np.abs(det) >= DET_MIN                       # the others can never hide anything (rule 4)
-        A, E1, E2, P, det, lo, hi = rel[good, 0], E1[good], E2[good], P[good], det[good], lo[good], hi[good]
+        rel, E1, E2, P, det, lo, hi = rel[good], E1[good], E2[good], P[good], det[good], lo[good], hi[good]
+        longest = np.sqrt(np.max([(E1 * E1).sum(1), (E2 * E2).sum(1), ((E2 - E1) ** 2).sum(1)], axis=0)) if len(det) \
+            else np.zeros(0)
+        pad = _GRID_PAD + _GRID_PAD_PER_M * longest         # metres: a hit lies within 2 * BARY_TOL * longest of it
+        # a hit is never nearer the viewer than this (depth along look, from the anchor): a sample whose depth less
+        # tmin is not past it can't be hidden by the triangle. Triangles are kept in this order, so each cell's list
+        # runs nearest first and a sample needs only the front of its list (the order changes no answer)
+        key = _dot(rel.reshape(-1, 3), proj.look).reshape(-1, 3).min(axis=1, initial=np.inf) - pad
+        o = np.argsort(key, kind="stable")
+        rel, E1, E2, P, det, lo, hi, pad, key = rel[o], E1[o], E2[o], P[o], det[o], lo[o], hi[o], pad[o], key[o]
+        A = rel[:, 0]
+        self.look = proj.look
         self.count = len(det)
         # one contiguous array per component: gathers per (sample, triangle) pair stay cheap
         self.Ax, self.Ay, self.Az = (np.ascontiguousarray(A[:, i]) for i in range(3))
@@ -225,9 +243,8 @@ class _Occluders:
         self.E2x, self.E2y, self.E2z = (np.ascontiguousarray(E2[:, i]) for i in range(3))
         self.Px, self.Py, self.Pz = (np.ascontiguousarray(P[:, i]) for i in range(3))
         self.det = det
-        longest = np.sqrt(np.max([(E1 * E1).sum(1), (E2 * E2).sum(1), ((E2 - E1) ** 2).sum(1)], axis=0)) if len(det) \
-            else np.zeros(0)
-        self._grid(lo, hi, (_GRID_PAD + _GRID_PAD_PER_M * longest) * self.k, rect)
+        self._grid(lo, hi, pad * self.k, rect)
+        self.cell_key = key[self.cell_tris]
 
     def _grid(self, lo, hi, grow, rect):
         x0, y0, x1, y1 = rect
@@ -263,7 +280,11 @@ class _Occluders:
         x, y = _dot(q, self.right) * self.k, _dot(q, self.up) * self.k
         c = _cells(y, self.y0, self.cell, self.ny) * self.nx + _cells(x, self.x0, self.cell, self.nx)
         start = self.cell_start[c]
-        cnt = self.cell_start[c + 1] - start
+        end = self.cell_start[c + 1]
+        if _DEPTH_FILTER:
+            # only the front of the cell's list, the triangles whose key is below the sample's depth less tmin
+            end = _first_at_or_above(self.cell_key, start, end, _dot(q, self.look) - self.tmin)
+        cnt = end - start
         cum = np.cumsum(cnt)
         before = cum - cnt
         total = int(cum[-1])
@@ -292,6 +313,19 @@ class _Occluders:
         Qx, Qy, Qz, det, si, tj = Qx[m], Qy[m], Qz[m], det[m], si[m], tj[m]
         t = (self.E2x[tj] * Qx + self.E2y[tj] * Qy + self.E2z[tj] * Qz) / det
         return si[(t > self.tmin) & (t < self.tmax)]
+
+
+def _first_at_or_above(keys: np.ndarray, lo: np.ndarray, hi: np.ndarray, value: np.ndarray) -> np.ndarray:
+    """Per row, the first index in ``keys[lo:hi]`` (ascending there) whose key is not below ``value``; hi if none."""
+    lo, hi = lo.copy(), hi.copy()
+    act = np.flatnonzero(lo < hi)
+    while act.size:
+        mid = (lo[act] + hi[act]) // 2
+        below = keys[mid] < value[act]
+        lo[act[below]] = mid[below] + 1
+        hi[act[~below]] = mid[~below]
+        act = act[lo[act] < hi[act]]
+    return lo
 
 
 def _cells(v: np.ndarray, origin: float, cell: float, n: int) -> np.ndarray:

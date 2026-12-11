@@ -417,8 +417,12 @@ class _Collector:
 def load_skp(path):
     """A SketchUp file as a MeshModel (metres, Z up): with the SketchUp SDK when it is set up (textures come too),
     otherwise with the built-in reader for SketchUp 2021+ files. Raises SketchUpUnavailable for an older file when
-    the SDK is not set up."""
+    the SDK is not set up. With the "skp_open" feature on, skp_open.load_any reads it instead (SDK last)."""
     from . import skp_native
+    from . import features
+    if features.enabled("skp_open"):
+        from . import skp_open
+        return skp_open.load_any(path)
 
     name = Path(path).name
     native = skp_native.can_read(path)

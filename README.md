@@ -97,16 +97,24 @@ the page's secret token, and only does the fixed jobs listed above. It stops whe
 ## The window
 
 ```
-☰  PostTerra SketchMapper  file                          ◧ ◨  ↶ ↷  Design|Present  ☾  Export
-tool │ 3D | Plan + 3D | 3 views  Scenes +                        Fit  Show ▾ │ tray
+☰  PostTerra SketchMapper  file   3D | Plan + 3D | 3 views  Scenes +  Find a tool…  ◧ ◨  ↶ ↷  Design|Present  ☾  Export
+tool │                                                       3D ▾  Fit  Show ▾ │ tray
 rail │ ┌ the 3D view, the whole width ──────────────────────────────────────┐ │ icons
      │ │ ╭ Workflow ───╮                                    ╭ Scene ─────╮ │ │ (Scene,
      │ │ │ step page    │   (panels float over the view    │ selected … │ │ │ Materials,
      │ │ │ ← Back Next →│    as cards of liquid glass)     │            │ │ │ Tags …)
      │ │ ╰──────────────╯  status chip               axes  ╰────────────╯ │ │
  Sun │ └────────────────────────────────────────────────────────────────────┘ │
-     │ wall bar · command line · SNAP GRID ORTHO OSNAP                        │
+Memory 12.4 / 15.7 GB  ▴ Command: [            ]  SNAP GRID ORTHO OSNAP   messages   pet
 ```
+
+* **Compact, so the 3D view is big** (2026-12-11): the **3D | Plan + 3D | 3 views** switch and **Scenes** sit in the top
+  bar; each view's picker (**3D ▾**: what it looks at and, with more views, ◀ ▶ moving and fitting it), **Fit** and
+  **Show ▾** end the tool row (with the tools on the top they share its row; when it is full, or the tools stand on a
+  side, they have a thin row of their own). The **command line** is in the status row, one line: **▴** opens its
+  messages above it (HELP opens them itself), and each answer also shows as the status message. The 3D view has the same
+  strip of backdrop at the left and the right edge. A narrow window drops the file name, then the app's name, then
+  Scenes from the top bar rather than squeezing it.
 
 * **The window opens filling the screen** (maximized: the title bar and the Windows taskbar stay). **F5** (Present)
   takes it to true full screen; **Esc** comes back to the maximized window.
@@ -405,7 +413,8 @@ quick ways to some others (Designs, Mirror, Tilt, Turn the scan, Rotated Rectang
 
 ## Command line (AutoCAD style)
 
-Under the views. Type a command and press Enter; **Ctrl+Space** jumps to it (Space is the Select tool, as in
+In the status row, one line (**▴** beside it opens the messages above it; HELP opens them by itself). Type a command
+and press Enter; **Ctrl+Space** jumps to it (Space is the Select tool, as in
 SketchUp), and typing numbers over the 3D view goes to it by itself, like SketchUp's Measurements box. Enter on an empty line repeats the last command; Esc stops one; ↑ ↓ go through earlier entries.
 With something selected, a command works on it straight away; otherwise it asks you to click objects (or type `ALL`)
 and press Enter.
@@ -607,9 +616,10 @@ folds it away. The card widens by itself when a page needs more room (Components
 
 ## Views, plan and wall bar
 
-* **View bar**: **3D**, **Plan + 3D** or **3 views** (Plan, 3D, Front). **Fit** fits every view; **Show ▾** turns edges,
-  ground and grid and measurements on or off. Each view can be **3D / Plan (top) / Front / Back / Left / Right**,
-  moved with **◀ ▶**, or fitted. All tools and commands work in every view, e.g. draw in the plan.
+* **Views**: **3D**, **Plan + 3D** or **3 views** (Plan, 3D, Front) in the top bar. **Fit** fits every view; **Show ▾**
+  turns edges, ground and grid and measurements on or off (both at the end of the tool row). Each view's **▾** button
+  there makes it **3D / Plan (top) / Front / Back / Left / Right**, moves it left or right, or fits it. All tools and
+  commands work in every view, e.g. draw in the plan.
 * The **plan** is a flat drawing seen from above: footprints, the selection in the accent colour, a mark under each
   sticker, wall lengths, a north arrow and a scale bar. Click a footprint to select it, or near a wall to pick that wall.
 * The **wall bar** lists the selected building's walls by the way they face ("South wall · 1 sticker"), then **Roof**;

@@ -284,10 +284,10 @@ class CadTools:
         in_status = strip is not None and strip.layout() is not None
         if in_status:
             row = strip.layout()
-            # typing gets up to 900 px, the messages (and the pet beside them) the same share of the rest
+            # typing gets 3/5 of the row up to 900 px, the messages (and the pet beside them) the rest
             self.cmd_bar.setMaximumWidth(900)
-            row.insertWidget(row.indexOf(message), self.cmd_bar, 1)
-            row.setStretchFactor(message, 1)
+            row.insertWidget(row.indexOf(message), self.cmd_bar, 3)
+            row.setStretchFactor(message, 2)
         else:
             self._central_layout.addWidget(self.cmd_bar)
         self._central_layout.setStretchFactor(self.plotter.interactor, 1)

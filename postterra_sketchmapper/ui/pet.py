@@ -63,7 +63,8 @@ class Pet(QtWidgets.QWidget):
         self.setFocusPolicy(Qt.NoFocus)
         self.setMouseTracking(True)
         self._bar = bar
-        self._row_min: int | None = None  # the row's own minimum height, put back when the pet goes
+        self._row_min: int | None = None  # the row's own minimum height, put back when the pet goes (no strip)
+        self._strut: QtWidgets.QWidget | None = None  # holds the row at ROW_H from inside its strip (see set_on)
         self._rng = rng or random.Random()
         self._kind = kind if kind in dict(KINDS) else "cat"
         self._on = False
@@ -103,18 +104,38 @@ class Pet(QtWidgets.QWidget):
     # ------------------------------------------------------------------ settings
     def set_on(self, on: bool) -> None:
         self._on = bool(on)
+        strut = self._row_strut()
         if self._on:
-            if self._row_min is None:
-                self._row_min = self._bar.minimumHeight()
-            self._bar.setMinimumHeight(max(self._row_min, ROW_H))
+            if strut is not None:  # a spacer in the row's own layout: the row still grows for anything taller (the
+                strut.show()       # command messages); a minimum height on the bar would pin it at ROW_H
+            else:
+                if self._row_min is None:
+                    self._row_min = self._bar.minimumHeight()
+                self._bar.setMinimumHeight(max(self._row_min, ROW_H))
             self._watch()
             self._place()
         else:
             self.hide()
+            if strut is not None:
+                strut.hide()
             if self._row_min is not None:
                 self._bar.setMinimumHeight(self._row_min)
                 self._row_min = None
         self.sync()
+
+    def _row_strut(self) -> QtWidgets.QWidget | None:
+        """A zero-wide spacer at the end of the status row's strip, ROW_H tall less the bar's own 3 + 2 px above and
+        below the strip (made once; None when the bar has no strip)."""
+        if self._strut is None:
+            strip = self._bounds()[0]
+            if strip is None or strip.layout() is None:
+                return None
+            self._strut = QtWidgets.QWidget(strip)
+            self._strut.setObjectName("PetStrut")
+            self._strut.setFixedSize(0, ROW_H - 5)
+            self._strut.hide()
+            strip.layout().addWidget(self._strut)
+        return self._strut
 
     def is_on(self) -> bool:
         return self._on

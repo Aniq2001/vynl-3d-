@@ -462,6 +462,9 @@ class MainWindow(SuKeys, RectAxes, ComponentTools, CompactTools, NavigationTools
         super().resizeEvent(e)
         festive.relayout(self)  # the festive stage follows the top band (no event filters: see ui/festive.py)
         welcome_tour.relayout(self)  # the welcome tour's card stays in its corner of the view
+        if getattr(self, "_view_tools_added", False) and not getattr(self, "_laying_bars", False):
+            if self._view_tools_share() != getattr(self, "_view_tools_shared", None):
+                QtCore.QTimer.singleShot(0, self, self._relay_view_tools)  # into the tool row, or a row of their own
 
     def __init__(self):
         super().__init__()
@@ -1242,6 +1245,10 @@ class MainWindow(SuKeys, RectAxes, ComponentTools, CompactTools, NavigationTools
         self._laying_bars = True  # the bars' own moved signals, queued meanwhile, must not lay them out again
         for bar in bars.values():
             self.removeToolBar(bar)
+        tools = getattr(self, "view_tools_bar", None)  # laid again after them (see _add_view_tools)
+        tools_hidden = tools.isHidden() if getattr(self, "_view_tools_added", False) else False
+        if getattr(self, "_view_tools_added", False):
+            self.removeToolBar(tools)
         for edge, order in self.BAR_ORDER.items():
             area = RAIL_AREAS[edge]
             for i, k in enumerate(k for k in order if k in bars and places.get(k) == edge):
@@ -1254,7 +1261,8 @@ class MainWindow(SuKeys, RectAxes, ComponentTools, CompactTools, NavigationTools
                 bar.rail.set_orientation(Qt.Horizontal if edge in ("top", "bottom") else Qt.Vertical)
                 bar.set_place(edge)
                 bar.setHidden(hidden[k])
-        self._place_view_tools()
+        if tools is not None:
+            self._add_view_tools(tools_hidden)
         self._balance_edges()
         QtCore.QTimer.singleShot(0, self, self._bars_laid)
 
@@ -1280,23 +1288,36 @@ class MainWindow(SuKeys, RectAxes, ComponentTools, CompactTools, NavigationTools
         if again:  # once more after the bars' own layout has run
             QtCore.QTimer.singleShot(0, self, lambda: self._balance_edges(again=False))
 
-    def _place_view_tools(self) -> None:
-        """The view pickers, Fit and Show end the row of tool bars on the top; with no bar on the top they have a row
-        of their own under the top bar."""
-        tb = getattr(self, "view_tools_bar", None)
-        if tb is None:
-            return
-        on_top = any(self.bar_place(k) == "top" and not b.isFloating() for k, b in self._bars().items())
-        placed = self.toolBarArea(tb) == Qt.TopToolBarArea
-        if placed and not on_top:
-            return  # already in its own row under the top bar
-        hidden = tb.isHidden() if placed else False
-        if placed:
-            self.removeToolBar(tb)  # its emptied row goes with it
-        if not on_top:
+    def _view_tools_share(self) -> bool:
+        """Whether the view pickers, Fit and Show fit at the end of the tool row on the top, beside the tools and the
+        panel icons at their full width (they never squeeze those into a » menu)."""
+        top = [b for k, b in self._bars().items() if self.bar_place(k) == "top" and not b.isFloating()]
+        if not top:
+            return False
+        m = self.contentsMargins()
+        room = self.width() - m.left() - m.right()
+        return sum(b.sizeHint().width() for b in top) + self.view_tools_bar.sizeHint().width() <= room
+
+    def _add_view_tools(self, hidden: bool = False) -> None:
+        """The view pickers, Fit and Show end the row of tool bars on the top (last in the row, they take the rest
+        and keep their buttons on the right); with no bar on the top, or no room left there, they have a row of their
+        own under it. Called by _lay_bars, which takes them away first."""
+        tb = self.view_tools_bar
+        share = self._view_tools_share()
+        if not share:
             self.addToolBarBreak(Qt.TopToolBarArea)
-        self.addToolBar(Qt.TopToolBarArea, tb)  # last in the row: it takes the rest, its buttons on the right
+        self.addToolBar(Qt.TopToolBarArea, tb)
         tb.setHidden(hidden)
+        self._view_tools_added, self._view_tools_shared = True, share
+
+    def _relay_view_tools(self) -> None:
+        """After a resize: into the tool row or out of it, when that changed."""
+        if self._view_tools_share() == getattr(self, "_view_tools_shared", None):
+            return
+        if any(b.isFloating() for b in self._bars().values()):
+            return  # a bar held in the air: leave the rows as they are
+        self._lay_bars({k: self.bar_place(k) for k in self._bars()})
+        festive.relayout(self)
 
     def _festive_rows(self) -> tuple:
         """The tool bars between the top bar and the 3D view: the festive decorations hang through them, clear of
@@ -3215,30 +3236,32 @@ class MainWindow(SuKeys, RectAxes, ComponentTools, CompactTools, NavigationTools
                 w.hide()  # gone from sight now (deleteLater waits for the event loop): the festive stage skips it
                 w.deleteLater()
         n = len(self.order)
+        later = lambda f: QtCore.QTimer.singleShot(0, self, f)  # after the menu has closed: the bar is rebuilt
         for i, v in enumerate(self.order):
-            seg = QtWidgets.QFrame()
-            seg.setStyleSheet("QToolButton { padding: 0 6px; }")
-            h = QtWidgets.QHBoxLayout(seg)
-            h.setContentsMargins(6, 1, 4, 1)
-            h.setSpacing(2)
-            combo = QtWidgets.QComboBox()
+            # one small button per view, in the views' order: "3D ▾" opens what it looks at, and with more views
+            # than one, moving it and fitting it
+            b = QtWidgets.QToolButton(text=("Plan" if v.kind == "Top" else v.kind) + " ▾")
+            b.setObjectName("ViewPicker")
+            b.setPopupMode(QtWidgets.QToolButton.InstantPopup)
+            b.setStyleSheet("QToolButton { padding: 2px 8px; } QToolButton::menu-indicator { image: none; width: 0; }")
+            b.setToolTip("What this view looks at" + (", and moving or fitting it" if n > 1 else ""))
+            menu = QtWidgets.QMenu(b)
+            kinds = QtGui.QActionGroup(menu)
             for kind in VIEW_KINDS:
-                combo.addItem("Plan (top)" if kind == "Top" else kind, kind)
-            combo.setCurrentIndex(list(VIEW_KINDS).index(v.kind))
-            combo.setToolTip("What this view looks at")
-            combo.currentIndexChanged.connect(lambda i, v=v, c=combo: self._set_view_kind(v, c.itemData(i)))
-            h.addWidget(combo)
-            if n > 1:  # one view: Fit beside them fits it, and there is nowhere to move it
-                for text, step, tip in (("◀", -1, "Move this view to the left"),
-                                        ("▶", 1, "Move this view to the right")):
-                    b = QtWidgets.QToolButton(text=text, toolTip=tip)
-                    b.setEnabled(0 <= i + step < n)
-                    b.clicked.connect(lambda _=False, i=i, s=step: self.move_view(i, s))
-                    h.addWidget(b)
-                fit = QtWidgets.QToolButton(text="Fit", toolTip="Fit the model in this view")
-                fit.clicked.connect(lambda _=False, v=v: (self._fit_view(v), self.plotter.render()))
-                h.addWidget(fit)
-            self.view_bar_layout.addWidget(seg)  # in the tool row, in the views' order, each as wide as it needs
+                act = menu.addAction("Plan (top)" if kind == "Top" else kind)
+                act.setCheckable(True)
+                act.setChecked(kind == v.kind)
+                kinds.addAction(act)
+                act.triggered.connect(lambda _=False, v=v, k=kind: later(lambda: self._set_view_kind(v, k)))
+            if n > 1:  # one view: Fit beside it fits it, and there is nowhere to move it
+                menu.addSeparator()
+                for text, step in (("◀ Move left", -1), ("Move right ▶", 1)):
+                    act = menu.addAction(text)
+                    act.setEnabled(0 <= i + step < n)
+                    act.triggered.connect(lambda _=False, i=i, s=step: later(lambda: self.move_view(i, s)))
+                menu.addAction("Fit this view", lambda v=v: (self._fit_view(v), self.plotter.render()))
+            b.setMenu(th.round_menu(menu))
+            self.view_bar_layout.addWidget(b)
         festive.relayout(self)  # the festive decorations move off the new controls (once they show)
 
     # ------------------------------------------------------------------ the plan (top) view
@@ -3572,7 +3595,7 @@ class MainWindow(SuKeys, RectAxes, ComponentTools, CompactTools, NavigationTools
         tb.toggleViewAction().setVisible(False)
         tb.addWidget(self.view_bar_widget.tools)
         self.view_tools_bar = tb
-        self._place_view_tools()
+        self._add_view_tools()  # under the top bar for now: _lay_bars puts it in the tool row once a bar is there
 
     def _content_bounds(self):
         actors = [*self.model_actors, *self.sticker_actors.values()]

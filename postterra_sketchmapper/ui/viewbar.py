@@ -1,5 +1,5 @@
 """The view switch [3D | Plan + 3D | 3 views] (it sits in the top bar, Scenes beside it), and its tools: Fit and a Show ▾
-menu of what the views draw (they end the tool row, after the view pickers: see gui._place_view_tools)."""
+menu of what the views draw (they end the tool row, after the view pickers: see gui._add_view_tools)."""
 from __future__ import annotations
 
 from PySide6 import QtCore, QtWidgets

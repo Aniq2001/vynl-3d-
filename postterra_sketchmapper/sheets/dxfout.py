@@ -5,7 +5,6 @@ warnings. DXF paper space is millimetres from the paper's bottom-left corner, as
 """
 from __future__ import annotations
 
-import datetime
 import math
 import re
 from pathlib import Path
@@ -126,13 +125,10 @@ def write_dxf(sds, names, path) -> Path:
     return path
 
 
-def _today() -> str:
-    return datetime.date.today().isoformat()
-
-
 def export_dxf(prj, sheets, path, project_name="") -> Path:
-    from . import layout  # Task 9; imported here so this module loads without it
+    import postterra_sketchmapper.sheets  # noqa: F401  (registers the built-in views)
+    from . import layout
 
     sheets = list(sheets)
-    sds = [layout.compose(prj, s, project_name, _today()) for s in sheets]
+    sds = [layout.compose(prj, s, project_name) for s in sheets]
     return write_dxf(sds, [s.name for s in sheets], path)

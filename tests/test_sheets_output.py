@@ -140,3 +140,81 @@ def test_drawn_by_is_remembered_and_never_the_windows_user(monkeypatch):
     assert store.last_drawn_by() == ""
     store.remember_drawn_by("A. Lee")
     assert store.last_drawn_by() == "A. Lee"
+
+
+# ---- phase 2: real sheets composed from a design --------------------------------------------------------------------
+
+import postterra_sketchmapper.sheets  # noqa: E402,F401  (registers the built-in views)
+from postterra_sketchmapper.sheets.model import ViewSpec  # noqa: E402
+from sheets_fixtures import design_two_buildings  # noqa: E402
+
+
+def _real():
+    prj = design_two_buildings()
+    s1 = Sheet(name="Plan and elevation", paper="A3", landscape=True, title="GROUND FLOOR PLAN", number="1",
+               views=[ViewSpec("plan", 100), ViewSpec("elevation", 100, options={"side": "S"})])
+    s2 = Sheet(name="Section", paper="A4", landscape=False, title="SECTION", number="2",
+               views=[ViewSpec("section", 100, options={"origin": [5, 3, 0], "normal": [1, 0, 0]})])
+    return prj, [s1, s2]
+
+
+def test_real_pdf_pages_and_pixels(qapp, tmp_path):
+    from PySide6 import QtCore, QtPdf
+
+    prj, sheets = _real()
+    path = paint.export_pdf(prj, sheets, tmp_path / "r.pdf", "Two buildings")
+    assert b"/Subtype /Image" not in path.read_bytes()
+    doc = QtPdf.QPdfDocument(None)
+    doc.load(str(path))
+    assert doc.status() == QtPdf.QPdfDocument.Status.Ready and doc.pageCount() == 2
+    s0, s1 = doc.pagePointSize(0), doc.pagePointSize(1)
+    assert (s0.width(), s0.height()) == pytest.approx((1190.55, 841.89), abs=1.5)
+    assert (s1.width(), s1.height()) == pytest.approx((595.28, 841.89), abs=1.5)
+    assert _dark(doc.render(0, QtCore.QSize(600, 424))) > 200
+
+
+def test_real_png_preview_size(qapp, tmp_path):
+    prj, sheets = _real()
+    img = paint.render_png(prj, sheets[0], tmp_path / "p.png", 100, "Two buildings")
+    assert (img.width(), img.height()) == (1654, 1169)
+    assert (tmp_path / "p.png").exists() and _dark(img) > 200
+
+
+def test_real_dxf_layers(tmp_path):
+    prj, sheets = _real()
+    path = dxfout.export_dxf(prj, sheets, tmp_path / "r.dxf", "Two buildings")
+    doc = ezdxf.readfile(str(path))
+    names = [n for n in doc.layout_names_in_taborder() if n != "Model"]
+    assert names == ["Plan and elevation", "Section"]
+    lay = doc.layout("Plan and elevation")
+    assert (lay.dxf_layout.dxf.paper_width, lay.dxf_layout.dxf.paper_height) == pytest.approx((420, 297))
+    layers = {e.dxf.layer for e in lay}
+    for layer in ("PT-CUT", "PT-OUTLINE", "PT-DIM", "PT-TEXT", "PT-HATCH", "PT-SHEET"):
+        assert layer in layers, layer
+
+
+def test_real_dimensions_are_on_their_own_layer(tmp_path):
+    prj, sheets = _real()
+    lay = ezdxf.readfile(str(dxfout.export_dxf(prj, sheets[:1], tmp_path / "d.dxf"))).layout("Plan and elevation")
+    dim = [e for e in lay if e.dxf.layer == "PT-DIM"]
+    assert dim
+    assert all(e.dxf.true_color == 0xC80000 for e in dim if e.dxftype() == "TEXT")
+
+
+def test_real_non_ascii_title(qapp, tmp_path):
+    prj, sheets = _real()
+    sheets[0].title = TITLE
+    assert paint.export_pdf(prj, sheets[:1], tmp_path / "t.pdf").stat().st_size > 500
+    doc = ezdxf.readfile(str(dxfout.export_dxf(prj, sheets[:1], tmp_path / "t.dxf")))
+    texts = [e.dxf.text for e in doc.layout("Plan and elevation") if e.dxftype() == "TEXT"]
+    assert any(TITLE in t for t in texts)
+
+
+def test_sheet_with_an_empty_view_still_exports(qapp, tmp_path):
+    from postterra_sketchmapper.project import Project
+
+    prj = Project()
+    sheet = Sheet(name="Empty", views=[ViewSpec("plan", 100), ViewSpec("profile", 100)])
+    assert paint.export_pdf(prj, [sheet], tmp_path / "e.pdf").exists()
+    assert dxfout.export_dxf(prj, [sheet], tmp_path / "e.dxf").exists()
+    assert paint.render_png(prj, sheet).width() > 0

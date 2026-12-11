@@ -103,11 +103,11 @@ def _arrow(sd):
 def test_north_arrow_turns_with_the_project_north():
     prj = design_box()
     base = _arrow(_compose(prj))
-    tip = base[0] - base[1:].mean(0)
+    tip = base[0] - base[2]
     assert abs(tip[0]) < 1e-6 and tip[1] > 0
     prj.location.north = 90.0
     turned = _arrow(_compose(prj))
-    tip2 = turned[0] - turned[1:].mean(0)
+    tip2 = turned[0] - turned[2]
     # drawing +Y is 90 deg clockwise from north: north points to drawing -X
     assert tip2[0] < 0 and abs(tip2[1]) < 1e-6
     assert "N" in _compose(prj).drawing.texts()

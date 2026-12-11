@@ -10,6 +10,7 @@ use pyo3::prelude::*;
 use rayon::prelude::*;
 
 mod csg;
+mod draft;
 
 /// The grid cell (i, j) of a point: floor((p - origin) / cell), held inside the grid.
 #[inline]
@@ -253,5 +254,6 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(grid_max, m)?)?;
     m.add_function(wrap_pyfunction!(surface_variation, m)?)?;
     m.add_function(wrap_pyfunction!(csg::csg, m)?)?;
+    m.add_function(wrap_pyfunction!(draft::hidden_spans, m)?)?;
     Ok(())
 }

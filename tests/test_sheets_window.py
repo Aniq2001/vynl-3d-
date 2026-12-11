@@ -84,11 +84,11 @@ def test_new_window_starts_with_a_plan_of_the_selection(qapp, clean_settings, fa
     assert w2.shows.text() == "Whole design"
 
 
-def test_new_window_plan_has_its_kind_even_when_unregistered(qapp, clean_settings):
+def test_new_window_plan_is_a_plan(qapp, clean_settings):
     prj = design_box()
     w = _open(Host(prj))
     assert store.sheets_of(prj)[0].views[0].kind == "plan"
-    assert w.view_list.item(0).text() == "plan (not available in this copy)" or "plan" in kinds.VIEW_KINDS
+    assert w.view_list.item(0).text() == "Plan"
 
 
 def test_changes_are_saved_with_one_undo_step_each(qapp, clean_settings):
@@ -161,13 +161,18 @@ def test_add_view_lists_registered_kinds(qapp, clean_settings, fake_kind):
     prj = design_box()
     w = _open(Host(prj))
     w._fill_add_menu()
-    assert [a.text() for a in w.add_view_menu.actions()] == ["Fake view"]
-    w.add_view_menu.actions()[0].trigger()
+    labels = [a.text() for a in w.add_view_menu.actions()]
+    assert labels == ["Plan", "Section", "Elevation", "Site plan", "Fake view"]
+    w.add_view_menu.actions()[-1].trigger()
     views = store.sheets_of(prj)[0].views
     assert [v.kind for v in views] == ["plan", "fake"]
     assert w.view_list.count() == 2 and w.view_list.currentRow() == 1
     w.remove_view()
     assert len(store.sheets_of(prj)[0].views) == 1
+    kinds.VIEW_KINDS.pop("fake")  # what unregistering does
+    w._fill_add_menu()
+    assert "Fake view" not in [a.text() for a in w.add_view_menu.actions()]
+    kinds.VIEW_KINDS["fake"] = fake_kind
 
 
 def test_a_kind_that_is_not_available_is_not_offered(qapp, clean_settings):
@@ -194,8 +199,41 @@ def test_reloads_after_undo_in_the_main_window(qapp, clean_settings):
 
 def test_the_preview_never_crashes_the_window(qapp, clean_settings, monkeypatch):
     w = _open(Host(design_box()))
-    w.refresh_preview()  # layout may not exist yet: the reason is shown, nothing is raised
-    assert w.warnings.text() == "" or "could not" in w.warnings.text().lower() or w.preview.pixmap() is not None
+    import postterra_sketchmapper.sheets.layout as layout
+
+    monkeypatch.setattr(layout, "compose", lambda *a, **k: (_ for _ in ()).throw(ValueError("bad sheet")))
+    w.refresh_preview()
+    assert "bad sheet" in w.warnings.text()
+
+
+def test_preview_shows_a_picture(qapp, clean_settings):
+    import time
+
+    w = _open(Host(design_two_buildings()))
+    w.resize(1100, 650)
+    w.show()
+    w.schedule_preview()
+    deadline = time.time() + 5
+    while w._preview_img is None and time.time() < deadline:
+        qapp.processEvents()
+        time.sleep(0.02)
+    assert w._preview_img is not None and not w._preview_img.isNull()
+    pm = w.preview.pixmap()
+    assert pm is not None and not pm.isNull()
+    assert "could not" not in w.warnings.text().lower()
+    w.close()
+
+
+def test_export_pdf_dxf_and_png_write_files(qapp, clean_settings, tmp_path):
+    w = _open(Host(design_two_buildings()))
+    w._ask_path = lambda title, suffix, flt: str(tmp_path / ("out" + suffix))
+    assert w.export_pdf() and (tmp_path / "out.pdf").read_bytes()[:4] == b"%PDF"
+    assert w.export_dxf() and (tmp_path / "out.dxf").stat().st_size > 100
+    assert w.save_png() and (tmp_path / "out.png").read_bytes()[:4] == b"\x89PNG"
+    assert w._folder() == str(tmp_path)
+    assert "Could not" not in w.warnings.text()
+    w._ask_path = lambda *a: ""
+    assert w.export_pdf() is None
 
 
 def test_export_errors_go_to_the_warnings(qapp, clean_settings, tmp_path, monkeypatch):

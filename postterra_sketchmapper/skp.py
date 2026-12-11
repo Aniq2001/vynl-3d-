@@ -499,7 +499,12 @@ def _weld(vertices, faces, tol=1e-6):
 
 
 def export_skp(objects, path, offset=None):
-    """Save SceneObjects (local metres, Z up) as a SketchUp file: one named group per object."""
+    """Save SceneObjects (local metres, Z up) as a SketchUp file: one named group per object. With the "skp_open"
+    feature on and the SDK not set up, skp_save writes it (SketchUp 2017, through OpenSKP) instead."""
+    from . import features
+    if features.enabled("skp_open") and not status()[0]:
+        from .skp_save import save
+        return save(objects, path, offset)
     from PIL import Image
 
     from .export import _safe, base_rgba

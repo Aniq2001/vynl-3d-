@@ -203,3 +203,64 @@ def test_height_map_drapes_the_map_photo(win, tmp_path):
     part = m.parts[0]
     assert part.image is img and part.uv is not None and len(part.uv) == len(part.vertices)
     assert np.all((part.uv >= 0) & (part.uv <= 1))
+
+
+def _screen(win, p):
+    from postterra_sketchmapper.ui.sketchup_extras import project_to_display
+
+    win.plotter.ren_win.SetSize(800, 600)  # off-screen the view has no size of its own
+    win.plotter.reset_camera()
+    xy, front = project_to_display(win.plotter.renderer, np.asarray([p], float))
+    assert front[0]
+    return float(xy[0, 0]), float(xy[0, 1])
+
+
+def _second_file(tmp_path):
+    p = tmp_path / "more.csv"
+    p.write_text("ID,E,N,Z\n10,500030,4000000,20\n11,500040,4000000,21\n12,500040,4000010,22\n13,500030,4000010,23\n")
+    return p
+
+
+def test_click_on_a_survey_point_picks_its_list_and_make_ground_uses_it(win, csv_path, tmp_path):
+    win.import_survey_points(csv_path)
+    win.import_survey_points(_second_file(tmp_path))
+    a, b = (it["id"] for it in win.project.survey_points)
+    x, y = _screen(win, win.project.survey_points[1]["xyz"][0])
+    assert win.select_survey_at(x, y, add=False)
+    assert set(win.survey_selection) == {b} and len(win.survey_selection[b]) == 4
+    assert "survey_selected" in win._survey_names
+    m = win.make_ground_from_points()
+    V = np.vstack([np.asarray(v) for _n, v, *_r in m.world_parts()])
+    assert V[:, 2].min() == pytest.approx(20.0)  # only the picked list
+    x, y = _screen(win, win.project.survey_points[0]["xyz"][0])
+    assert win.select_survey_at(x, y, add=True)  # Shift adds
+    assert set(win.survey_selection) == {a, b}
+    win.select_survey_at(-500, -500, add=False)  # a plain click elsewhere lets them go
+    assert win.survey_selection == {}
+
+
+def test_box_selection_picks_single_survey_points(win, csv_path):
+    win.import_survey_points(csv_path)
+    iid = win.project.survey_points[0]["id"]
+    x, y = _screen(win, win.project.survey_points[0]["xyz"][4])  # the middle point
+    win.items_in_box(win.plotter.renderer, (x - 3, y - 3, x + 3, y + 3), False)
+    assert win.survey_selection == {iid: {4}}
+
+
+def test_draping_hides_the_flat_photo_in_the_same_undo_step(win, tmp_path):
+    from postterra_sketchmapper.ui.survey_tools import DRAPED_LAYER
+
+    p = tmp_path / "dem.asc"
+    rows = "\n".join(" ".join(str(100 + r + c) for c in range(6)) for r in range(5))
+    p.write_text(f"ncols 6\nnrows 5\nxllcorner 0\nyllcorner 0\ncellsize 2\n{rows}\n")
+    photo = win.project.add_photo_ground(tmp_path / "photo.png", corners=[[-5, 20], [20, 20], [20, -5], [-5, -5]],
+                                         image=np.zeros((8, 8, 3), np.uint8))
+    layer_before = photo.layer
+    n = len(win.project.models)
+    win.height_map_ground(p, drape=True)
+    prj = win.project
+    ph = prj.model(photo.id)
+    assert ph.layer == DRAPED_LAYER and ph.id in prj.hidden_items()[1]
+    win.undo()
+    assert len(prj.models) == n and prj.model(photo.id).layer == layer_before
+    assert photo.id not in prj.hidden_items()[1]

@@ -529,8 +529,11 @@ class SheetsWindow(QtWidgets.QDialog):
 
     # ---- scale -----------------------------------------------------------------------------------------------
     def _view_area(self, sheet: model.Sheet):
-        pw, ph = model.paper_size(sheet.paper, sheet.landscape)
-        return pw - 40.0, ph - 40.0 - 42.0
+        """(width, height) in paper mm of the area a view may use."""
+        from ..sheets import layout
+
+        x0, y0, x1, y1 = layout.view_area(sheet)
+        return x1 - x0, y1 - y0
 
     def _fit_for(self, sheet: model.Sheet, v: model.ViewSpec):
         """The suggested scale of *v* on *sheet*'s paper, or None when there is nothing to measure."""
@@ -545,7 +548,11 @@ class SheetsWindow(QtWidgets.QDialog):
         lo, hi = b
         dx, dy, dz = (float(hi[0] - lo[0]), float(hi[1] - lo[1]), float(hi[2] - lo[2]))
         w, h = (dx, dy) if v.kind == "plan" else (max(dx, dy), dz)
-        aw, ah = self._view_area(sheet)
+        try:
+            aw, ah = self._view_area(sheet)
+        except Exception:
+            pw, ph = model.paper_size(sheet.paper, sheet.landscape)
+            aw, ah = pw - 40.0, ph - 82.0
         return model.suggest_scale(w, h, aw, ah)
 
     def fit_scale(self):
@@ -576,7 +583,7 @@ class SheetsWindow(QtWidgets.QDialog):
         try:
             from ..sheets import layout, paint
 
-            sd = layout.compose(self.prj, sh, self._project_name(), datetime.date.today().isoformat())
+            sd = layout.compose(self.prj, sh, self._project_name(), datetime.date.today())
             img = paint.render_drawing(sd, PREVIEW_DPI)
             self._preview_img = img
             self._warn(getattr(sd, "warnings", []) or [])

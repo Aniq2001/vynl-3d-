@@ -335,3 +335,13 @@ def test_m4_blank_ids_do_not_collide_with_numeric_ids(tmp_path):
     result = read_points(_write(tmp_path, text), sniff(_lines(text)), epsg=32649)
     assert result.duplicates == []
     assert len(result.ids) == 3
+
+
+def test_read_points_explicit_guess_wins_over_the_value_rule(tmp_path):
+    # the import window's choice (easting first) is kept even when the values look the other way round
+    text = "P1,4150000.25,500000.5,12.5\n"
+    path = _write(tmp_path, text)
+    guess = Guess(sep=",", header=False, roles={0: "id", 1: "e", 2: "n", 3: "z"}, order="EN")
+    result = read_points(path, guess)
+    assert result.xyz[0, 0] == pytest.approx(4150000.25)
+    assert read_points(path).xyz[0, 0] == pytest.approx(500000.5)  # no guess: sniffed and checked

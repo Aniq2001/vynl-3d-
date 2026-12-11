@@ -19,7 +19,7 @@ from sheets_fixtures import add_model
 def _registered():
     sheet_views.register()
     yield
-    sheet_views.register()
+    sheet_views.unregister()  # nothing left behind for other test files
 
 
 def _design():
@@ -115,5 +115,43 @@ def test_unregister():
     assert "P1 10.25" not in texts
     sheet_views.unregister()  # twice is harmless
     sheet_views.register()
+    sheet_views.register()  # once only
+    assert sum(fn is sheet_views.draw_on_site for _t, _n, fn in kinds._CONTRIBUTORS) == 1
     assert "profile" in kinds.VIEW_KINDS
     assert "P1 10.25" in kinds.build_view(prj, ViewSpec("site", 200)).drawing.texts()
+
+
+def test_site_plan_keeps_far_survey_out():
+    prj, _t = _design()
+    prj.survey_points.append(sm.SurveyPoints(9, "Far", ["F1"], np.array([[300.0, 300.0, 5.0]]), [""]).to_dict())
+    prj.contours.append(sm.Contours(8, "Far", _t.id, 1.0, 5, [
+        (15.0, np.array([[-500.0, 0.0, 15.0], [500.0, 0.0, 15.0]]))]).to_dict())
+    d = kinds.build_view(prj, ViewSpec("site", 200)).drawing
+    assert "F1 5.00" not in d.texts() and "P1 10.25" in d.texts()
+    x0, y0, x1, y1 = d.bbox()
+    assert x1 - x0 < 100 * 5 and y1 - y0 < 100 * 5  # the terrain (60 x 50 m) and a margin, not 1 km
+    long = [p for p in d.lines("outline") if np.ptp(p[:, 1]) < 1e-9 and np.ptp(p[:, 0]) > 100]
+    assert long and all(np.ptp(p[:, 0]) < 100 * 5 for p in long)  # the far contour is clipped
+
+
+def test_site_plan_with_a_selection_keeps_to_it():
+    prj, _t = _design()
+    bid = prj.buildings[0].id
+    texts = kinds.build_view(prj, ViewSpec("site", 200, items={"buildings": [bid]})).drawing.texts()
+    assert "P1 10.25" in texts and "P12 23.46" not in texts  # 10 x 6 m building + 5 m margin
+
+
+def test_survey_alone_is_not_clipped():
+    prj = Project()
+    prj.survey_points = [sm.SurveyPoints(1, "Pts", ["A"], np.array([[300.0, 300.0, 5.0]]), [""]).to_dict()]
+    assert "A 5.00" in kinds.build_view(prj, ViewSpec("site", 200)).drawing.texts()
+
+
+def test_window_registers_only_with_survey_on(monkeypatch):
+    from postterra_sketchmapper import features
+    from postterra_sketchmapper.ui import survey_tools
+
+    sheet_views.unregister()
+    monkeypatch.setattr(features, "enabled", lambda name: False)
+    survey_tools.SurveyTools._init_survey_tools(type("W", (), {})())
+    assert "profile" not in kinds.VIEW_KINDS

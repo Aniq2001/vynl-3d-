@@ -147,14 +147,14 @@ class SurveyTools(ProfileTools):  # the Profile path tool's hooks (ui/profile_wi
         self._survey_snap_cache = (None, None)
         self.survey_selection = {}  # picked survey points: item id -> set of point indices (Make ground uses them)
         self.survey_menu = None
-        try:  # survey points, contours and long profiles on drawing sheets (drawn always, like the view)
+        if not features.enabled("survey"):
+            return
+        try:  # survey points, contours and the Long profile view on drawing sheets (only with Survey on)
             from ..survey import sheet_views
 
             sheet_views.register()
         except Exception:  # sheets missing or broken in this copy: the window still opens
             pass
-        if not features.enabled("survey"):
-            return
         from PySide6 import QtGui
 
         self.survey_codes_act = QtGui.QAction("Show point codes", self, checkable=True,

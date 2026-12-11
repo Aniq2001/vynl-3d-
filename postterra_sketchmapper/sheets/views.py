@@ -142,10 +142,10 @@ def _under_cut(ctx):
     return u
 
 
-def _pieces(src, geoms, va, vb) -> tuple:
-    """(span index, t0, t1) of every line piece (at least MIN_LEN mm) of geoms[i], each a part of span src[i]."""
+def _pieces(src, geoms, va, vb, min_len) -> tuple:
+    """(span index, t0, t1) of every line piece (at least min_len mm) of geoms[i], each a part of span src[i]."""
     parts, which = shapely.get_parts(geoms, return_index=True)
-    ok = (shapely.get_type_id(parts) == 1) & (shapely.length(parts) >= linework.MIN_LEN)
+    ok = (shapely.get_type_id(parts) == 1) & (shapely.length(parts) >= min_len)
     parts, s = parts[ok], np.asarray(src)[which[ok]]
     if len(parts) == 0:
         return np.zeros(0, np.int64), np.zeros(0), np.zeros(0)
@@ -192,8 +192,9 @@ def _edge_lines(ctx, items, extra_detail=None) -> None:
         if hit.any():
             src, lines = vis[hit], lines[hit]
             whole[src] = False
-            rows.append((*_pieces(src, shapely.difference(lines, under), va, vb), True))
-            rows.append((*_pieces(src, shapely.intersection(lines, under), va, vb), False))
+            # stubs left in the UNDER_CUT band at a cut face's edge lie under its cut line: not drawn
+            rows.append((*_pieces(src, shapely.difference(lines, under), va, vb, 2 * UNDER_CUT), True))
+            rows.append((*_pieces(src, shapely.intersection(lines, under), va, vb, linework.MIN_LEN), False))
     w = np.flatnonzero(whole)
     rows.insert(0, (w, np.zeros(len(w)), np.ones(len(w)), None))
     s = np.concatenate([r[0] for r in rows])

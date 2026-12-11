@@ -5,6 +5,7 @@ import time
 
 import numpy as np
 import pytest
+from sheets_fixtures import box_mesh
 
 from postterra_sketchmapper.sheets import linework
 from postterra_sketchmapper.sheets.linework import (
@@ -14,26 +15,13 @@ from postterra_sketchmapper.sheets.linework import (
 
 RECT = (-300.0, -300.0, 300.0, 300.0)
 
-# a box's 12 edges as pairs of its 8 corners (see _box_mesh): bottom ring, top ring, uprights
+# a box's 12 edges as pairs of its 8 corners (box_mesh's order): bottom ring, top ring, uprights
 _BOX_EDGES = np.array([(0, 1), (1, 2), (2, 3), (3, 0), (4, 5), (5, 6), (6, 7), (7, 4), (0, 4), (1, 5), (2, 6), (3, 7)])
-
-
-def _box_mesh(x0, y0, z0, x1, y1, z1):
-    """The 8 corners and 12 triangles of an axis-aligned box, every triangle wound outward."""
-    V = np.array([[x0, y0, z0], [x1, y0, z0], [x1, y1, z0], [x0, y1, z0],
-                  [x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1]], dtype=float)
-    F = np.array([[0, 2, 1], [0, 3, 2],     # bottom (-z)
-                  [4, 5, 6], [4, 6, 7],     # top (+z)
-                  [0, 1, 5], [0, 5, 4],     # front, y0 (-y)
-                  [1, 2, 6], [1, 6, 5],     # right, x1 (+x)
-                  [2, 3, 7], [2, 7, 6],     # back, y1 (+y)
-                  [3, 0, 4], [3, 4, 7]])    # left, x0 (-x)
-    return V, F
 
 
 def _box(*corners):
     """A box as triangles (12, 3, 3) and feature edges (12, 2, 3)."""
-    V, F = _box_mesh(*corners)
+    V, F = box_mesh(*corners)
     return V[F], V[_BOX_EDGES]
 
 

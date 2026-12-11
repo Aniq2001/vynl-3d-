@@ -260,7 +260,7 @@ class RoomTools:
                 continue
             p = o + t * d
             if Polygon(r.world_inside()).buffer(1e-9).contains(Point(p[0], p[1])):
-                best = (float(t), float(r.base_z))
+                best = (float(t), float(r.base_z), r.id)
         return best
 
     def _room_base_at(self, x, y) -> float:
@@ -271,7 +271,7 @@ class RoomTools:
         cands = []
         floor = self._room_floor_hit(o, d)
         if floor is not None:
-            cands.append(floor)
+            cands.append(floor[:2])
         t, hit = self._room_surface_t(x, y, o)
         if hit is not None and float(np.asarray(hit[1], float)[2]) > 0.7:
             cands.append((t, float(np.asarray(hit[0], float)[2])))
@@ -630,6 +630,58 @@ class RoomTools:
         if removed:
             msg += f" · removed with the walls that are gone: {', '.join(removed)}"
         self._room_log(msg + " (Ctrl+Z to undo)")
+        return True
+
+    # ------------------------------------------------------------------ Eraser
+    def room_under(self, x, y):
+        """The editable room whose wall or floor is under the mouse with nothing in front of it, or None."""
+        if not features.enabled("rooms") or not getattr(self.project, "rooms", None):
+            return None
+        o, d = self._room_ray(x, y)
+        cands = []
+        wall = self.room_wall_at(o, d)
+        if wall is not None:
+            cands.append((wall[0], wall[1]))
+        floor = self._room_floor_hit(o, d)
+        if floor is not None:
+            cands.append((floor[0], floor[2]))
+        if not cands:
+            return None
+        t, rid = min(cands)
+        if self._room_surface_t(x, y, o)[0] < t - 0.01:
+            return None
+        room = rm.find(self.project.rooms, rid)
+        return room if self._room_editable(room) else None
+
+    def delete_room(self, rid) -> tuple:
+        """Delete room *rid* with the doors and windows standing only in its walls (one undo step). Returns the
+        names of the doors and windows deleted."""
+        from .. import room_ops
+
+        prj = self.project
+        room = rm.find(prj.rooms, rid)
+        rest = [r for r in prj.rooms if r.id != room.id]
+        theirs = set()
+        for r in rest:  # a door in a wall shared with another room stays: that room's wall stays
+            theirs |= set(room_ops.room_openings(prj, r))
+        gone = room_ops.deletable_groups(prj, [g for g in room_ops.room_openings(prj, room) if g not in theirs])
+        names = tuple(prj.group_label(g) for g in gone)
+        prj.checkpoint()
+        prj.rooms = rest
+        if gone:
+            room_ops._delete_groups(prj, gone)
+        return names
+
+    def _room_erase_click(self, x, y) -> bool:
+        """The Eraser on a room: it goes, with its doors and windows."""
+        room = self.room_under(x, y)
+        if room is None:
+            return False
+        names = self.delete_room(room.id)
+        self._after_model_change()
+        msg = f"{room.name} deleted" + (f" with {', '.join(names)}" if names else "") + " · Ctrl+Z to undo"
+        self.statusBar().showMessage(msg)
+        self._hint(msg)
         return True
 
     # ------------------------------------------------------------------ doors and windows in room walls

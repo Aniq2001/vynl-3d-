@@ -15,11 +15,8 @@ from ezdxf.enums import TextEntityAlignment
 from .drawing import CLASSES, INK, LAYERS, LINE_PITCH, Fill, Line, Logo, Text
 
 LINEWEIGHTS = {"cut": 50, "outline": 25, "detail": 13, "hidden": 13, "dim": 13, "text": 18, "hatch": 9, "sheet": 35}
-_ALIGN = {("left", "bottom"): TextEntityAlignment.BOTTOM_LEFT, ("center", "bottom"): TextEntityAlignment.BOTTOM_CENTER,
-          ("right", "bottom"): TextEntityAlignment.BOTTOM_RIGHT, ("left", "middle"): TextEntityAlignment.MIDDLE_LEFT,
-          ("center", "middle"): TextEntityAlignment.MIDDLE_CENTER,
-          ("right", "middle"): TextEntityAlignment.MIDDLE_RIGHT, ("left", "top"): TextEntityAlignment.TOP_LEFT,
-          ("center", "top"): TextEntityAlignment.TOP_CENTER, ("right", "top"): TextEntityAlignment.TOP_RIGHT}
+_ALIGN = {"left": TextEntityAlignment.LEFT, "center": TextEntityAlignment.CENTER,
+          "right": TextEntityAlignment.RIGHT}  # baseline alignments: the vertical offset is applied by the caller
 _BAD_NAME = re.compile(r'[<>/\\":;?*|=`\x00-\x1f]')
 
 
@@ -66,7 +63,7 @@ def _new_doc():
 
 def _text(lay, t: Text, text, pos, height):
     e = lay.add_text(text, height=height, rotation=t.angle, dxfattribs=_attribs(t.cls, t.rgb))
-    e.set_placement((float(pos[0]), float(pos[1])), align=_ALIGN[(t.align, "bottom")])
+    e.set_placement((float(pos[0]), float(pos[1])), align=_ALIGN[t.align])
     return e
 
 

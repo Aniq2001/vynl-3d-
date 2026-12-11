@@ -78,7 +78,7 @@ def _midpoints(ctx, segs, n_max=MAX_MIDPOINTS, min_mm=MIN_SPAN_MM):
 
 def _points_along(lines, step=STEP_MM):
     """Points every `step` mm along view-mm polylines (their corners included)."""
-    geoms = shapely.segmentize(shapely.linestrings([np.asarray(c, float) for c in lines]), step)
+    geoms = shapely.segmentize(np.array([shapely.LineString(np.asarray(c, float)) for c in lines]), step)
     return np.concatenate([shapely.get_coordinates(g) for g in geoms])
 
 
@@ -117,8 +117,9 @@ def _trimesh_cut(prj, ctx):
         path = mesh.section(plane_origin=(0.0, 0.0, z), plane_normal=(0.0, 0.0, 1.0))
         if path is None:
             continue
-        for poly in path.discrete:
-            p = np.asarray(poly, float)
+        # every entity, open chains included (Path3D.discrete holds the closed loops only)
+        for ent in path.entities:
+            p = np.asarray(ent.discrete(path.vertices), float)
             assert np.allclose(p[:, 2], z, atol=1e-6)
             lines.append(np.column_stack([(p[:, 0] - a[0]) * k, (p[:, 1] - a[1]) * k]))
     return lines
@@ -163,3 +164,16 @@ def test_stpeter_no_hidden_edge_drawn_visible(spec, engine):
     occluders = ctx.scene.tris(exclude_doors=spec.kind == "plan")
     hidden = _oracle_hidden(mids, occluders, ctx.proj.look, ctx.clip)
     assert not hidden.any(), f"{int(hidden.sum())} of {len(mids)} drawn spans are hidden, e.g. {mids[hidden][:5]}"
+
+
+@pytest.mark.parametrize("kind", ["plan", "elevation"])
+def test_stpeter_oracle_finds_the_hidden_spans_hidden(kind, engine):
+    """The oracle is not blind on this model: the spans drawn as hidden (options["hidden"]) are hidden to it."""
+    prj = stpeter_or_skip()
+    spec = ViewSpec(kind, 100, options={"side": "S", "hidden": True} if kind == "elevation" else {"hidden": True})
+    ctx = run_view(prj, spec)[1]
+    hid = [s for s in ctx.segments if s[0] == "hidden"]
+    mids = _midpoints(ctx, hid)
+    assert len(mids) >= 100
+    hidden = _oracle_hidden(mids, ctx.scene.tris(exclude_doors=kind == "plan"), ctx.proj.look, ctx.clip)
+    assert hidden.all(), f"{int((~hidden).sum())} of {len(mids)} hidden spans look visible, e.g. {mids[~hidden][:5]}"

@@ -203,7 +203,10 @@ def test_the_preview_never_crashes_the_window(qapp, clean_settings, monkeypatch)
 
     monkeypatch.setattr(layout, "compose", lambda *a, **k: (_ for _ in ()).throw(ValueError("bad sheet")))
     w.refresh_preview()
+    assert w.warnings.text() == ""  # not shown yet: nothing is drawn
+    w.show()  # drawn on show
     assert "bad sheet" in w.warnings.text()
+    w.close()
 
 
 def test_preview_shows_a_picture(qapp, clean_settings):
@@ -257,3 +260,96 @@ def test_fit_uses_the_designs_size(qapp, clean_settings, stand_ins):
     w.fit_btn.click()
     assert store.sheets_of(prj)[0].views[0].scale == 100
     assert w.scale.currentData() == 100
+
+
+def test_section_plane_can_be_dropped_by_looking_or_offset(qapp, clean_settings, stand_ins):
+    prj = design_box()
+    sec = {"origin": (5.0, 3.0, 0.0), "normal": (1.0, 0.0, 0.0)}
+    w = _open(Host(prj, section=sec))
+    sh = store.sheets_of(prj)[0]
+    sh.views.append(model.ViewSpec("section", 100))
+    store.set_sheets(prj, [sh])
+    w.reload_if_changed()
+    w.view_list.setCurrentRow(1)
+    w.plane_btn.click()
+    assert "origin" in store.sheets_of(prj)[0].views[1].options
+    assert w.looking.isEnabled() and w.offset.isEnabled()
+    n = len(prj._undo)
+    w.looking.setCurrentIndex(2)
+    w.looking.activated.emit(2)
+    o = store.sheets_of(prj)[0].views[1].options
+    assert "origin" not in o and "normal" not in o and o["side"] == "S" and len(prj._undo) == n + 1
+    w.plane_btn.click()
+    w.offset.setValue(1.5)
+    w.offset.editingFinished.emit()
+    o = store.sheets_of(prj)[0].views[1].options
+    assert "origin" not in o and o["offset"] == 1.5
+
+
+def test_site_view_is_fitted_like_a_plan(qapp, clean_settings, fake_kind):
+    prj = design_two_buildings()
+    w = _open(Host(prj))
+    sh = w._cur_sheet()
+    plan = model.ViewSpec("plan", 100)
+    site = model.ViewSpec("site", 100)
+    assert w._fit_for(sh, site) == w._fit_for(sh, plan)
+
+
+def test_spin_box_changes_make_one_undo_step(qapp, clean_settings):
+    prj = design_box()
+    w = _open(Host(prj))
+    n = len(prj._undo)
+    for v in (1.3, 1.4, 1.5, 1.6):  # holding an arrow
+        w.cut_height.setValue(v)
+    assert len(prj._undo) == n  # nothing saved yet
+    w.flush_spin()
+    assert len(prj._undo) == n + 1
+    assert store.sheets_of(prj)[0].views[0].options["cut_above"] == 1.6
+    w.cut_height.setValue(2.0)
+    w.cut_height.editingFinished.emit()
+    assert len(prj._undo) == n + 2
+
+
+def test_pending_spin_edit_is_saved_when_switching_view(qapp, clean_settings, stand_ins):
+    prj = design_box()
+    w = _open(Host(prj))
+    sh = store.sheets_of(prj)[0]
+    sh.views.append(model.ViewSpec("section", 100))
+    store.set_sheets(prj, [sh])
+    w.reload_if_changed()
+    w.view_list.setCurrentRow(0)
+    w.cut_height.setValue(2.5)
+    w.view_list.setCurrentRow(1)  # switch at once, before the timer
+    v = store.sheets_of(prj)[0].views
+    assert v[0].options["cut_above"] == 2.5 and "cut_above" not in v[1].options
+    w.show()
+    w.view_list.setCurrentRow(0)
+    w.cut_height.setValue(3.0)
+    w.hide()
+    assert store.sheets_of(prj)[0].views[0].options["cut_above"] == 3.0
+
+
+def test_a_new_project_in_the_main_window_never_gets_the_old_sheets(qapp, clean_settings):
+    a, b = design_box(), design_two_buildings()
+    host = Host(a)
+    w = _open(host)
+    a_sheets = [dict(d) for d in a.sheets]
+    w.title_edit.setText("OLD PROJECT TITLE")  # typed, not yet saved
+    host.project = b
+    w.title_edit.editingFinished.emit()  # the edit lands after the switch
+    assert a.sheets == a_sheets  # A unchanged
+    assert "OLD PROJECT TITLE" not in str(b.sheets)
+    assert [s.name for s in store.sheets_of(b)] == ["Sheet 1"]  # B got its own starting sheet only
+    assert w.prj is b and w.title_edit.text() == ""
+    w.title_edit.setText("NEW")
+    w.title_edit.editingFinished.emit()
+    assert store.sheets_of(b)[0].title == "NEW" and a.sheets == a_sheets
+
+
+def test_undo_in_the_main_window_refreshes_the_preview(qapp, clean_settings):
+    prj = design_box()
+    w = _open(Host(prj))
+    w.add_sheet()
+    w._timer.stop()
+    prj.undo()
+    assert w.reload_if_changed() and w._timer.isActive()

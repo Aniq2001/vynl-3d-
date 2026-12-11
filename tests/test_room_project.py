@@ -122,6 +122,32 @@ def test_subtract_deletes_the_doors_in_walls_that_are_gone_in_the_same_undo_step
     assert prj.group(gone.id) is not None and len(find(prj.rooms, room.id).outline) == 4
 
 
+def test_subtract_with_deletions_is_one_undo_step_with_a_full_undo_stack():
+    from postterra_sketchmapper.project import UNDO_LIMIT
+
+    prj = _prj()
+    room, _ = prj.add_room((0, 0), (6, 4))
+    gone, _ = room_ops.place_in_room_wall(prj, "window_casement", room.id, 1, 1.0)
+    for _ in range(UNDO_LIMIT + 10):
+        prj.checkpoint()
+    _changed, removed = prj.add_room((4, -1), (7, 2), "subtract")
+    assert len(removed) == 1 and prj.group(gone.id) is None
+    assert prj.undo()
+    assert prj.group(gone.id) is not None and len(find(prj.rooms, room.id).outline) == 4
+
+
+def test_locked_doors_in_walls_that_are_gone_stay_and_are_not_listed():
+    from postterra_sketchmapper.project import Layer
+
+    prj = _prj()
+    room, _ = prj.add_room((0, 0), (6, 4))
+    g, m = room_ops.place_in_room_wall(prj, "window_casement", room.id, 1, 1.0)
+    prj.layers.append(Layer("Locked", locked=True))
+    m.layer = "Locked"
+    _changed, removed = prj.add_room((4, -1), (7, 2), "subtract")
+    assert removed == () and prj.group(g.id) is not None
+
+
 # --- wall pull ------------------------------------------------------------------------------------------------------
 
 
@@ -175,8 +201,15 @@ def test_pull_refused_when_a_door_of_a_shortened_wall_would_end_outside_it():
     with pytest.raises(RoomError, match="door or window"):
         prj.pull_room_wall(room.id, 1, -1.5)  # the south wall would end at x = 2.5, the door reaches 3.5
     assert prj.rooms == before and len(prj._undo) == n and np.allclose(_origin(prj, g.id), o)
-    prj.pull_room_wall(room.id, 1, -0.4)  # ends at 3.6: the door still fits
+    with pytest.raises(RoomError, match="door or window"):
+        # ends at 3.6, but its inside face less the margin is at 3.425: the door (to 3.5) couldn't be cut
+        prj.pull_room_wall(room.id, 1, -0.4)
+    assert prj.rooms == before
+    prj.pull_room_wall(room.id, 1, -0.2)  # ends at 3.8 (room for the door to 3.625)
     assert np.allclose(_origin(prj, g.id), o)
+    bare = _prj()
+    bare.rooms = list(prj.rooms)
+    assert prj.rooms_solid().volume() == pytest.approx(bare.rooms_solid().volume() - _door_area() * T, abs=1e-4)
 
 
 # --- 3D walls and floors ----------------------------------------------------------------------------------------------

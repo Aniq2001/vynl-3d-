@@ -173,6 +173,25 @@ def test_awkward_surfaces_still_save_with_the_same_area(on, tmp_path):
     assert len(definition_of(model, "Odd").faces) == 2 + 14 + 2  # the pinched piece triangle by triangle
 
 
+def test_textured_triangles_whose_uv_have_no_area_still_save(on, tmp_path):
+    one_texel = [[((0, 0, 0), (0.5, 0.5)), ((1, 0, 0), (0.5, 0.5)), ((1, 1, 0), (0.5, 0.5))]]
+    on_a_line = [[((0, 0, 0), (0, 0)), ((1, 1, 0), (1, 1)), ((0, 1, 0), (2, 2))]]  # collinear u/v
+    patch = [[((0, 0, 2), (0.3, 0.3)), ((1, 0, 2), (0.3, 0.3)), ((1, 1, 2), (0.3, 0.3))],  # a flat patch on one texel
+             [((0, 0, 2), (0.3, 0.3)), ((1, 1, 2), (0.3, 0.3)), ((0, 1, 2), (0.3, 0.3))]]
+    o = soup(one_texel + on_a_line + patch + grid(4, size=1), name="Atlas")
+    path = tmp_path / "atlas.skp"
+    skp_save.save([o], path)
+    m = skp_open.load(path)
+    assert model_area(m) == pytest.approx(area(o), rel=1e-6)
+    assert np.array_equal(textured_part(m).image, IMAGE)  # all of it in the textured material
+    assert len(definition_of(SkpFile.open(path).parse(), "Atlas").faces) == 1 + 1 + 1 + 1
+
+    alone = tmp_path / "dot.skp"
+    skp_save.save([soup(one_texel, name="Dot")], alone)
+    assert [i.name for i in SkpFile.open(alone).parse().root.instances] == ["Dot"]
+    assert model_area(skp_open.load(alone)) == pytest.approx(0.5, rel=1e-6)
+
+
 def test_a_flat_ring_becomes_one_face_with_a_hole(on, tmp_path):
     ring = soup(grid(0, skip={(1, 1)}), name="Ring", textured=False)
     path = tmp_path / "ring.skp"

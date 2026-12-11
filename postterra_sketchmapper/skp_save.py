@@ -9,8 +9,7 @@ painted with that material. Corners are written in inches, the offset (metres) a
 
 The writer stores true flat faces, so an item's triangles are joined back into them:
 1. Corners within 1e-6 m are welded (a textured item's triangles each get their own corners first, as skp._fill
-   does, so every corner keeps its own u/v). Triangles without area are dropped, and so are textured triangles whose
-   u/v have none (the writer can't fit a texture position on them and refuses them; the log counts them as left out).
+   does, so every corner keeps its own u/v). Triangles without area are dropped.
 2. Flat regions: triangles join across an edge exactly two of them share (walked both ways) when their unit normals
    agree (dot >= 0.999999), every corner lies within 1e-5 inch of the region's first triangle's plane and, when
    textured, the affine u/v map of that first triangle gives the neighbour's corner u/v within 1e-6.
@@ -18,9 +17,12 @@ The writer stores true flat faces, so an item's triangles are joined back into t
    loop with the largest area is the outer one, the others are holes. A corner two outline edges leave (the outline
    touches itself there) is a pinch: that region is written triangle by triangle, and so is one whose loops don't
    wind the way an outline and its holes do (overlapping triangles).
-4. Each region is one face, textured ones placed by the u/v of their first triangle's three corners. When the writer
-   refuses a face (it checks everything before writing a byte, so the file stays whole), its triangles are written
-   one by one and any it still refuses are left out, with a warning in the log.
+4. Each region is one face, textured ones placed by the u/v of their first triangle's three corners. When those u/v
+   have no area (on one line or one point, as where an atlas texture gives a patch one texel), no position can be
+   fitted: the face keeps the textured material without one (SketchUp's default projection), never left out. When
+   the writer refuses a face (it checks everything before writing a byte, so the file stays whole), its triangles are
+   written one by one, one refused with its texture position tried again without it, and any it still refuses are
+   left out, with a warning in the log.
 """
 from __future__ import annotations
 
@@ -37,7 +39,7 @@ TILE = 1.0 / INCH  # inches: one tile of a texture covers 1 m
 SAME_WAY = 0.999999  # dot product of two unit normals facing the same way
 ON_PLANE = 1e-5  # inches from the plane of a region's first triangle
 SAME_UV = 1e-6  # u/v (in tiles) the first triangle's map may miss a neighbour's corner by
-NO_AREA = 1e-8  # in²: below this twice a triangle's area, or its u/v determinant, is none (the writer refuses 1e-9)
+NO_AREA = 1e-8  # in²: twice a triangle's area, or its u/v determinant, below this is none (the writer's limit: 1e-9)
 
 
 def save(objects, path, offset=None) -> None:
@@ -53,7 +55,6 @@ def save(objects, path, offset=None) -> None:
     for i, o in enumerate(objects):  # every material before the first group: the writer's rule
         png = _png(o.image) if o.uv is not None and o.image is not None else None
         mesh = _Mesh(o, shift, textured=png is not None)
-        lost += mesh.unplaced
         if not len(mesh.tris):
             continue
         name = f"{_safe(o.name)}_{i}"
@@ -95,13 +96,13 @@ def _png(image) -> bytes | None:
 class _Mesh:
     """An item's triangles ready for the writer (step 1): the welded corners as point tuples in inches (equal corners
     are the same tuple, so the writer shares them), the triangles kept (rows into them), their unit normals and,
-    when textured, the u/v of their three corners. *unplaced*: triangles with area left out for u/v without any."""
+    when textured, the u/v of their three corners and whether those can place the texture (*placed*: u/v with area)."""
 
     def __init__(self, o, shift, textured):
         from .skp import _weld
 
         faces = np.asarray(o.faces, np.int64).reshape(-1, 3)
-        self.points, self.uv, self.unplaced = [], None, 0
+        self.points, self.uv, self.placed = [], None, None
         self.tris, self.normals = np.zeros((0, 3), np.int64), np.zeros((0, 3))
         if not len(faces):
             return
@@ -120,9 +121,7 @@ class _Mesh:
         if uv is not None:
             d1, d2 = uv[:, 1] - uv[:, 0], uv[:, 2] - uv[:, 0]
             placed = np.abs(d1[:, 0] * d2[:, 1] - d1[:, 1] * d2[:, 0]) * TILE * TILE >= NO_AREA
-            self.unplaced = int(np.count_nonzero(keep & ~placed))
-            keep &= placed
-            self.uv = uv[keep]
+            self.uv, self.placed = uv[keep], placed[keep]
         self.points = [tuple(p) for p in pts.tolist()]
         self.tris = tris[keep]
         self.normals = n[keep] / size[keep, None]
@@ -247,31 +246,32 @@ def _write(group, mat, mesh, refused) -> tuple[int, int, int]:
     triangles left out)."""
     P, tris = mesh.points, mesh.tris.tolist()
     uv = [[tuple(q) for q in t] for t in mesh.uv.tolist()] if mesh.uv is not None else None
+    placed = mesh.placed.tolist() if uv is not None else None
 
     def pins(t):
-        return [(P[c], q) for c, q in zip(tris[t], uv[t])] if uv is not None else None
+        """Triangle t's corners with their u/v; None (the default projection) when untextured or they have no area."""
+        return [(P[c], q) for c, q in zip(tris[t], uv[t])] if uv is not None and placed[t] else None
+
+    def add(points, holes, pin) -> bool:
+        try:
+            group.add_face(points, material=mat, back_material=mat, holes=holes, front_uv=pin, back_uv=pin)
+            return True
+        except refused:
+            return False
 
     faces = split = lost = 0
     for region in _regions(mesh, tris, uv):
         outline = _outline(P, tris, region, mesh.normals[region[0]])
         if outline is not None:
             outer, holes = outline
-            try:
-                group.add_face([P[c] for c in outer], material=mat, back_material=mat,
-                               holes=[[P[c] for c in h] for h in holes], front_uv=pins(region[0]),
-                               back_uv=pins(region[0]))
+            if add([P[c] for c in outer], [[P[c] for c in h] for h in holes], pins(region[0])):
                 faces += 1
                 continue
-            except refused:
-                if len(region) == 1:
-                    lost += 1
-                    continue
-        split += 1
+        split += len(region) > 1
         for t in region:
-            try:
-                group.add_face([P[c] for c in tris[t]], material=mat, back_material=mat, front_uv=pins(t),
-                               back_uv=pins(t))
+            corners, pin = [P[c] for c in tris[t]], pins(t)
+            if add(corners, [], pin) or (pin is not None and add(corners, [], None)):  # else without its position
                 faces += 1
-            except refused:
+            else:
                 lost += 1
     return faces, split, lost

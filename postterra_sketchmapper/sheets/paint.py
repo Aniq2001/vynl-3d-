@@ -38,15 +38,13 @@ def ensure_fonts() -> list:
                         return fams[0]
         return None
 
-    if "Arial" not in QtGui.QFontDatabase.families():
+    fams = set(QtGui.QFontDatabase.families())
+    if "Arial" not in fams:
         add(("arial.ttf", "arialbd.ttf"))
     out = ["Arial"]
-    cjk = add(_CJK_FILES)
-    if cjk is None:
-        for fam in ("Microsoft YaHei", "SimSun"):
-            if fam in QtGui.QFontDatabase.families():
-                cjk = fam
-                break
+    cjk = next((f for f in ("Microsoft YaHei", "SimSun") if f in fams), None)
+    if cjk is None:  # the platform has none: load one from the Fonts folder
+        cjk = add(_CJK_FILES)
     if cjk:
         out.append(cjk)
     _fonts = out
@@ -162,6 +160,9 @@ def render_drawing(sd, dpi: int = 100) -> QtGui.QImage:
 def write_pdf(sds, path) -> Path:
     """One vector PDF page per composed sheet, each with its own page size."""
     path = Path(path)
+    sds = list(sds)
+    if not sds:
+        raise ValueError("There are no sheets to export.")
     writer = QtGui.QPdfWriter(str(path))
     writer.setResolution(PDF_DPI)
     writer.setCreator("PostTerra SketchMapper")
@@ -171,7 +172,10 @@ def write_pdf(sds, path) -> Path:
             writer.setPageSize(QtGui.QPageSize(QtCore.QSizeF(sd.width, sd.height), QtGui.QPageSize.Unit.Millimeter))
             writer.setPageMargins(QtCore.QMarginsF(0, 0, 0, 0), QtGui.QPageLayout.Unit.Millimeter)
             if painter is None:
-                painter = QtGui.QPainter(writer)
+                painter = QtGui.QPainter()
+                if not painter.begin(writer) or not painter.isActive():
+                    painter = None
+                    raise OSError(f"Could not write {path.name}: is it open in another program?")
             else:
                 writer.newPage()
             paint(painter, sd, PDF_DPI / 25.4)
@@ -191,7 +195,8 @@ def _compose(prj, sheet, project_name):
 def render_png(prj, sheet, path=None, dpi=100, project_name="") -> QtGui.QImage:
     img = render_drawing(_compose(prj, sheet, project_name), dpi)
     if path is not None:
-        img.save(str(path), "PNG")
+        if not img.save(str(path), "PNG"):
+            raise OSError(f"Could not write {Path(path).name}: is it open in another program?")
     return img
 
 

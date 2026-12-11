@@ -194,11 +194,20 @@ def test_real_dxf_layers(tmp_path):
 
 
 def test_real_dimensions_are_on_their_own_layer(tmp_path):
+    from postterra_sketchmapper.sheets import layout
+    from postterra_sketchmapper.sheets.drawing import Fill, Line, Text
+
     prj, sheets = _real()
+    prims = [p for p in layout.compose(prj, sheets[0]).drawing.prims if getattr(p, "cls", None) == "dim"]
+    want = {"LWPOLYLINE": sum(isinstance(p, Line) for p in prims), "HATCH": sum(isinstance(p, Fill) for p in prims),
+            "TEXT": sum(len(p.text.split("\n")) for p in prims if isinstance(p, Text))}
+    assert want["LWPOLYLINE"] and want["TEXT"]
     lay = ezdxf.readfile(str(dxfout.export_dxf(prj, sheets[:1], tmp_path / "d.dxf"))).layout("Plan and elevation")
-    dim = [e for e in lay if e.dxf.layer == "PT-DIM"]
-    assert dim
-    assert all(e.dxf.true_color == 0xC80000 for e in dim if e.dxftype() == "TEXT")
+    got = {"LWPOLYLINE": 0, "HATCH": 0, "TEXT": 0}
+    for e in lay:
+        if e.dxf.layer == "PT-DIM" and e.dxftype() in got:
+            got[e.dxftype()] += 1
+    assert got == want
 
 
 def test_real_non_ascii_title(qapp, tmp_path):
@@ -245,3 +254,52 @@ def test_logo_fills_its_rectangle(qapp):
             blue += (abs(c.red() - 0x17) < 12 and abs(c.green() - 0x47) < 12 and abs(c.blue() - 0xE6) < 12)
     side = 30 / 25.4 * 100
     assert blue > 0.6 * side * side
+
+
+# ---- fix round 2: failures are reported, DXF text sits on the baseline -------------------------------------------------
+
+def test_pdf_to_a_missing_folder_raises(qapp, tmp_path):
+    with pytest.raises(OSError, match="Could not write"):
+        paint.write_pdf(_two_sheets(), tmp_path / "no_such_folder" / "x.pdf")
+
+
+def test_pdf_to_a_locked_file_raises(qapp, tmp_path):
+    import sys
+    if sys.platform != "win32":
+        pytest.skip("share-mode locking is Windows only")
+    import ctypes
+    from ctypes import wintypes
+    k = ctypes.WinDLL("kernel32", use_last_error=True)
+    k.CreateFileW.restype = wintypes.HANDLE
+    k.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID, wintypes.DWORD,
+                              wintypes.DWORD, wintypes.HANDLE]
+    path = tmp_path / "locked.pdf"
+    h = k.CreateFileW(str(path), 0x40000000, 0, None, 2, 0x80, None)  # write, no sharing
+    assert h not in (None, wintypes.HANDLE(-1).value)
+    try:
+        with pytest.raises(OSError, match="Could not write"):
+            paint.write_pdf(_two_sheets(), path)
+    finally:
+        k.CloseHandle(h)
+
+
+def test_no_sheets_raises(qapp, tmp_path):
+    with pytest.raises(ValueError, match="no sheets"):
+        paint.write_pdf([], tmp_path / "n.pdf")
+
+
+def test_png_to_a_missing_folder_raises(qapp, tmp_path):
+    from postterra_sketchmapper.project import Project
+
+    with pytest.raises(OSError):
+        paint.render_png(Project(), Sheet(), tmp_path / "nope" / "x.png")
+
+
+def test_dxf_text_sits_on_the_baseline(tmp_path):
+    d = Drawing()
+    d.text("text", (50, 50), "base", 5.0, align="left", valign="bottom")
+    d.text("text", (50, 80), "mid", 5.0, align="center", valign="middle")
+    path = dxfout.write_dxf([FakeSheet(100, 100, d)], ["T"], tmp_path / "b.dxf")
+    for e in ezdxf.readfile(str(path)).layout("T"):
+        if e.dxftype() == "TEXT":
+            assert e.dxf.valign == 0 and e.dxf.halign in (0, 1)

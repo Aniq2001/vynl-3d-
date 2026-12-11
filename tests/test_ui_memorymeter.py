@@ -51,6 +51,7 @@ def win(qapp, tmp_path, monkeypatch):
 def test_the_meter_sits_bottom_left_with_the_messages_beside_it(qapp, win, monkeypatch):
     monkeypatch.setattr(mm, "system_memory", lambda: (int(12.5 * GB), int(15.7 * GB)))
     monkeypatch.setattr(mm, "app_memory", lambda: int(1.2 * GB))
+    win.resize(1500, 800)  # the row also holds the command line now (2026-12-11), and off-screen letters are wide
     win.show()
     meter = win.memory_meter
     meter.refresh()

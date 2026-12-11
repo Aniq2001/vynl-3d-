@@ -1260,18 +1260,25 @@ class MainWindow(SuKeys, RectAxes, ComponentTools, CompactTools, NavigationTools
 
     EDGE = 8  # px of backdrop between the window's left / right edge and what stands there
 
-    def _balance_edges(self) -> None:
+    def _balance_edges(self, again: bool = True) -> None:
         """The same strip of backdrop at the left and the right edge of the window, whatever stands there: the 3D
-        view, a glass panel or a tool bar. The tool bar standing on a side brings 6 px of its own (RailHolder's
-        padding in the theme); the panel icons bring none."""
-        places = {k: self.bar_place(k) for k in self._bars()}
+        view, a glass panel or a tool bar (whose own padding counts: measured again once the bars are laid out)."""
         m = self.contentsMargins()
         side = {}
         for edge in ("left", "right"):
-            own = 6 if places.get("rail") == edge and places.get("tray") != edge else 0
-            side[edge] = self.EDGE - own
+            own = 0
+            bars = [b for k, b in self._bars().items()
+                    if self.bar_place(k) == edge and not b.isFloating() and b.isVisibleTo(self)]
+            if bars:  # the bar nearest the edge: how far in its icons start
+                bar = min(bars, key=lambda b: b.x()) if edge == "left" else max(bars, key=lambda b: b.geometry().right())
+                inner = bar.rail.geometry()
+                own = inner.left() if edge == "left" else bar.width() - 1 - inner.right()
+            side[edge] = max(0, self.EDGE - max(0, own))
         if (m.left(), m.right()) != (side["left"], side["right"]):
             self.setContentsMargins(side["left"], m.top(), side["right"], m.bottom())
+            festive.relayout(self)
+        if again:  # once more after the bars' own layout has run
+            QtCore.QTimer.singleShot(0, self, lambda: self._balance_edges(again=False))
 
     def _place_view_tools(self) -> None:
         """The view pickers, Fit and Show end the row of tool bars on the top; with no bar on the top they have a row

@@ -604,6 +604,56 @@ folds it away. The card widens by itself when a page needs more room (Components
 | **Soften / Smooth** | the angle under which edges are softened, and smooth shading; the short sides of a curved wall meet at less than it, so a curve gets no corner line at every side and one size label (*curve 15.15 m*) |
 | **Model Info** | name, description, units, location, statistics, purge unused |
 
+## Large Tool Set and Default Tray (SketchUp's layout)
+
+Two panels laid out like SketchUp 2024's (the reference picture is
+`docs/reference/sketchup_2024_large_toolset_default_tray.webp`). Both are off on a new install; **View › Toolbars ›
+SketchUp layout** turns them on in one click and **PostTerra layout (as it was)** goes back.
+
+**Large Tool Set** (View › Toolbars › *Large Tool Set*): a tall bar with two icons per row, in groups split by lines:
+
+| Group | Tools |
+|---|---|
+| Select | Select, Lasso, Paint Bucket, Eraser, Tag, Make Component |
+| Draw | Line, Freehand, Rectangle, Rotated Rectangle, Circle, Polygon, Arc, 2 Point Arc, 3 Point Arc, Pie |
+| Edit | Move, Push/Pull, Rotate, Follow Me, Scale, Offset, Flip, Mirror |
+| Measure | Tape Measure, Dimension, Protractor, Text, Axes, 3D Text |
+| Camera | Orbit, Pan, Zoom, Zoom Window, Zoom Extents, Previous |
+| Walk | Position Camera, Walk, Look Around, Section Plane |
+| More | Sandbox, Solid Tools (each opens its list beside the button) |
+
+Each button is the same tool as on the rail or in the menus (the same check mark and key). A SketchUp tool that
+SketchMapper does not have yet (Freehand, Arc from the centre, Pie) is shown greyed, and its tooltip says so and
+what to use instead. Right-click the bar to put it on the left, right, top or bottom edge or to hide it; the edge is
+remembered. View › Toolbars also turns the *Drawing tools* rail and the *Panel icons* column on and off.
+
+**Default Tray** (Window › *Default Tray*): one column of folding sections, each with its own close ×. SketchUp's
+sections come first: Components, Styles, Tags, Shadows, Scenes, Instructor, Materials. Window › Default Tray:
+
+* *Show Default Tray* shows or hides it.
+* one tick per panel (Entity Info, Shapes, Designs, Stickers, 3D Warehouse, Display, Soften, Model Info too) adds or
+  closes that section; a closed section comes back at the bottom.
+* *Dock on the left*, *Dock on the right* or *Float* (its own small window you can move anywhere).
+* *Reset to SketchUp's sections*.
+
+Click a section's title to fold or open it; right-click it for *Move up*, *Move down*, *Close* and *Fold*. The
+sections are the panels' own pages, so they work the same as in the icon column; clicking a panel icon while the
+tray shows scrolls to its section. The tray takes the Scene's place on its side (the Scene comes back when the tray
+is hidden; showing the Scene hides the tray).
+
+* **Tags** has SketchUp's head: *Add tag* (a new tag ready to name), a search box, *Details* (the tag menu), and
+  columns *Name* (with an eye to show or hide), *Locked* and *Dashes*.
+* **Materials** has a swatch and the material's name at the top, *Select* / *Edit* tabs (Edit holds the size and
+  sharing), back / forward / home arrows and a library box (*In this app*, Brick, Stone, Concrete, Wood, Tiles,
+  Roofing, Glass, Metal, Ground, Map pictures) that filters the list and searches the free textures.
+
+**Status bar**: with View › Toolbars › *Tool instruction in the status bar* ticked (the default), the status bar says
+what the current tool does, e.g. *Click or drag to select. Shift = add or take out. Ctrl = add. Shift + Ctrl = take
+out.* A passing message takes its place for a moment.
+
+Every choice (bars shown, edges, the tray's sections, folds, order, side, width and floating place) is remembered
+between runs.
+
 ## Scene and properties (right panel)
 
 * **Scene**: every building with its materials and stickers, and every imported model. Click to select, untick to

@@ -71,7 +71,7 @@ def test_large_tool_set_has_sketchups_groups():
     assert {label for group in LARGE_TOOL_SET for _s, label, how in group if how is None} == MISSING
 
 
-def test_every_large_tool_set_icon_is_our_own_file():
+def test_every_large_tool_set_icon_is_our_own_file(qapp):  # a pixmap needs the app, or Python dies
     from postterra_sketchmapper.ui import theme as th
     from postterra_sketchmapper.ui.large_toolset import LARGE_TOOL_SET, icon_for
 

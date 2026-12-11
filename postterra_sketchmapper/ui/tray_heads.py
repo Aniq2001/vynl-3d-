@@ -92,6 +92,10 @@ class DashesDelegate(QtWidgets.QStyledItemDelegate):
         if not option.text:
             option.text = "Default"
 
+    def sizeHint(self, option, index):  # the column sizes to "Default", not to an empty cell
+        size = super().sizeHint(option, index)
+        return QtCore.QSize(max(size.width(), option.fontMetrics.horizontalAdvance("Default") + 16), size.height())
+
 
 class LibraryHistory:
     """Back and Forward through the libraries chosen in the Materials panel, as a browser's."""

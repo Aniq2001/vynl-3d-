@@ -361,6 +361,7 @@ def test_tags_head_search_add_eye_and_dashes(win, monkeypatch):
     head = t.header()  # the name gets the room; Locked and Dashes only what they need
     assert head.sectionResizeMode(0) == QtWidgets.QHeaderView.Stretch and not head.stretchLastSection()
     assert head.sectionResizeMode(1) == head.sectionResizeMode(2) == QtWidgets.QHeaderView.ResizeToContents
+    assert t.sizeHintForColumn(2) >= t.fontMetrics().horizontalAdvance("Default") + 12  # never cut to "Defa…"
     assert isinstance(t.itemDelegateForColumn(0), TagEyeDelegate)
     assert not win.tag_folder_btn.isEnabled() and "not in SketchMapper" in win.tag_folder_btn.toolTip()
     win.tag_search.setText("wal")

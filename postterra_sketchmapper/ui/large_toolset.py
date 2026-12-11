@@ -275,7 +275,7 @@ class LargeToolSet:
             at = button.mapToGlobal(QtCore.QPoint(button.width() + 2, 0))
         else:
             at = QtGui.QCursor.pos()
-        menu.exec(at)
+        menu.popup(at)  # not exec: no second event loop inside the button's click
 
     def _lts_moved(self):
         self._bar_moved("lts")

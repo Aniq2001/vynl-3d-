@@ -132,12 +132,15 @@ def test_tools_without_a_match_are_greyed_with_a_tooltip(win):
     assert all(win.lts_actions[s] in shown for s, _l in missing)  # greyed, never a gap
 
 
-def test_flip_sandbox_and_solid_tools_open_their_menus(win, monkeypatch):
-    opened = []
-    monkeypatch.setattr(QtWidgets.QMenu, "exec", lambda self, *a, **k: opened.append(self.title()))
-    for slug in ("flip", "sandbox", "solid"):
+def test_flip_sandbox_and_solid_tools_open_their_menus(win):
+    win.show_large_tool_set(True)
+    _settle()
+    for slug, menu in (("flip", win.flip_along_menu), ("sandbox", win.sandbox_menu),
+                       ("solid", win.solid_tools_menu)):
         win.lts_actions[slug].trigger()
-    assert opened == ["Flip Along", win.sandbox_menu.title(), win.solid_tools_menu.title()]
+        assert menu.isVisible(), slug  # opened beside the button, without a second event loop
+        menu.hide()
+    assert win.flip_along_menu.title() == "Flip Along"
 
 
 def test_mirror_and_axes_run_their_commands(win, monkeypatch):

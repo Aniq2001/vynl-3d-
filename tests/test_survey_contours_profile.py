@@ -164,3 +164,61 @@ def test_profile_csv():
     assert [r[4] for r in rows if r[4]] == ["1", "2", "3"]
     assert rows[0][:4] == ["0.000", "1.500", "0.000", "0.000"]
     assert rows[-1][0] == "5.000"
+
+
+def _big_grid(n=708, size=700.0):
+    x = np.linspace(0, size, n + 1)
+    gx, gy = np.meshgrid(x, x, indexing="ij")
+    V = np.column_stack([gx.ravel(), gy.ravel(), (20 * np.sin(gx / 60) * np.cos(gy / 45) + gx / 20).ravel()])
+    i, j = np.meshgrid(np.arange(n), np.arange(n), indexing="ij")
+    a = (i * (n + 1) + j).ravel()
+    F = np.vstack([np.column_stack([a, a + n + 1, a + n + 2]), np.column_stack([a, a + n + 2, a + 1])])
+    return V, F
+
+
+def test_profile_of_a_2000_point_path_on_a_million_triangles_under_2_seconds():
+    V, F = _big_grid()
+    assert len(F) >= 1_000_000
+    a = np.linspace(0, 6 * np.pi, 2000)
+    path = np.column_stack([350 + (20 + 15 * a) * np.cos(a), 350 + (20 + 15 * a) * np.sin(a)])
+    t = time.perf_counter()
+    d = sample_profile(V, F, path, step=1.0)
+    assert time.perf_counter() - t < 2.0
+    assert np.all(np.isfinite(d.z))
+    # direct barycentric on the grid's own triangles (cell (i, j) split along its (i, j)-(i+1, j+1) diagonal)
+    n, h = 708, 700.0 / 708
+    Z = V[:, 2].reshape(n + 1, n + 1)
+    i = np.clip(np.floor(d.xy[:, 0] / h).astype(int), 0, n - 1)
+    j = np.clip(np.floor(d.xy[:, 1] / h).astype(int), 0, n - 1)
+    u, v = d.xy[:, 0] / h - i, d.xy[:, 1] / h - j
+    z00, z10, z01, z11 = Z[i, j], Z[i + 1, j], Z[i, j + 1], Z[i + 1, j + 1]
+    ref = np.where(u >= v, z00 + u * (z10 - z00) + v * (z11 - z10), z00 + u * (z11 - z01) + v * (z01 - z00))
+    assert np.max(np.abs(ref - d.z)) < 1e-3
+    t = time.perf_counter()
+    assert first_terrain_under([("big", V, F)], path) == "big"
+    assert time.perf_counter() - t < 2.0
+
+
+def test_first_terrain_under_a_single_point():
+    A = grid_terrain(10, 0, 20, 10, 0.0, 1.0)
+    B = grid_terrain(30, 0, 40, 10, 0.0, 1.0)
+    assert first_terrain_under([("a", *A), ("b", *B)], [(35.0, 5.0)]) == "b"
+    assert first_terrain_under([("a", *A), ("b", *B)], [(25.0, 5.0), (25.0, 5.0)]) is None
+    assert first_terrain_under([("a", *A)], []) is None
+
+
+def test_levels_are_rounded():
+    V, F = _plane(0.05, 0.0, 0.0, size=20.0)  # z 0 .. 1
+    levels = [lv for lv, _, _ in contour_lines(V, F, interval=0.1)]
+    assert 0.3 in levels and 0.7 in levels
+    assert all(lv == round(lv, 9) for lv in levels)
+
+
+def test_fallback_chain_keeps_higher_ground_on_the_left(monkeypatch):
+    import postterra_sketchmapper.survey.contours as c
+
+    monkeypatch.setattr(c, "_chain_directed", lambda *a: None)
+    V, F = grid_terrain(-10, -10, 10, 10, 0.0, 0.5)
+    V[:, 2] = 10 - np.hypot(V[:, 0], V[:, 1])
+    for lv, _, p in c.contour_lines(V, F, interval=1.0):
+        assert np.sum(p[:-1, 0] * p[1:, 1] - p[1:, 0] * p[:-1, 1]) > 0, lv

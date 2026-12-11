@@ -1,0 +1,179 @@
+"""Survey in the window (ui/survey_tools.py): menus behind the "survey" switch, importing a point file, ground from
+the points, contours, drawing and undo. Off-screen; no dialogs (the methods take their answers as arguments)."""
+import numpy as np
+import pytest
+
+CSV = """ID,E,N,Z,Code
+1,500000.0,4000000.0,10.0,TREE
+2,500010.0,4000000.0,11.0,
+3,500010.0,4000010.0,12.5,WALL
+4,500000.0,4000010.0,11.5,
+5,500005.0,4000005.0,14.0,TOP
+3,500010.0,4000010.0,12.0,WALL
+x,abc,def,1,
+"""
+
+
+def _window(monkeypatch, tmp_path, on=True):
+    monkeypatch.setenv("POSTTERRA_HOME", str(tmp_path / "home"))
+    if on:
+        monkeypatch.setenv("POSTTERRA_FEATURES", "survey")
+    else:
+        monkeypatch.delenv("POSTTERRA_FEATURES", raising=False)
+    from postterra_sketchmapper import gui
+
+    w = gui.MainWindow()
+    w.synchronous = True
+    return w
+
+
+@pytest.fixture
+def win(qapp, tmp_path, monkeypatch):
+    w = _window(monkeypatch, tmp_path)
+    yield w
+    w._may_close = lambda: True
+    w.close()
+
+
+@pytest.fixture
+def csv_path(tmp_path):
+    p = tmp_path / "site.csv"
+    p.write_text(CSV, encoding="utf-8")
+    return p
+
+
+def _menus(win) -> dict:
+    return {a.menu().title().replace("&", ""): a.menu() for a in win.main_menu.actions() if a.menu() is not None}
+
+
+def _texts(menu) -> list:
+    return [a.text().replace("&", "") for a in menu.actions() if not a.isSeparator()]
+
+
+def test_menus_absent_when_switched_off(qapp, tmp_path, monkeypatch):
+    w = _window(monkeypatch, tmp_path, on=False)
+    try:
+        menus = _menus(w)
+        assert "Survey" not in _texts(menus["Tools"])
+        assert not any("survey" in t.lower() for t in _texts(menus["File"]))
+        assert getattr(w, "survey_menu", None) is None
+    finally:
+        w._may_close = lambda: True
+        w.close()
+
+
+def test_menus_present_when_switched_on(win):
+    menus = _menus(win)
+    assert "Survey" in _texts(menus["Tools"])
+    assert _texts(win.survey_menu) == ["Survey points…", "Make ground from points", "Height map as ground…",
+                                       "Contours…", "Profile path", "Profiles…", "Show point codes"]
+    file_texts = _texts(menus["File"])
+    assert "Import survey points…" in file_texts
+    assert "Import height map as ground…" in file_texts
+    assert hasattr(win, "start_profile_path") and hasattr(win, "open_profiles")
+
+
+def test_import_makes_a_survey_points_item_on_the_survey_layer(win, csv_path):
+    prj = win.project
+    report = win.import_survey_points(csv_path)
+    assert len(prj.survey_points) == 1
+    item = prj.survey_points[0]
+    assert item["layer"] == "Survey"
+    assert any(lay.name == "Survey" for lay in prj.layers)
+    assert item["ids"] == ["1", "2", "3", "4", "5"]
+    assert item["codes"][0] == "TREE"
+    # an empty design takes the points' place: the offset is their rounded middle
+    assert np.allclose(prj.offset[:2], [500005.0, 4000005.0])
+    xyz = np.asarray(item["xyz"])
+    assert np.allclose(xyz[0], [-5.0, -5.0, 10.0])
+    assert np.allclose(xyz[2], [5.0, 5.0, 12.0])  # the last of the duplicate kept
+    assert "3" in report and "1 row" in report  # duplicates and skipped rows are reported
+    assert any(n.startswith("survey_pts_") for n in win._survey_names)
+    win.undo()
+    assert prj.survey_points == []
+    assert not any(n.startswith("survey_pts_") for n in win._survey_names)
+
+
+def test_survey_points_are_offered_to_snapping(win, csv_path):
+    win.import_survey_points(csv_path)
+    segs, _centres = win._snap_geometry()
+    ends = np.asarray(segs)[:, :2]
+    assert np.any(np.all(np.isclose(ends, [5.0, 5.0]), axis=1))
+    corners, _mid = win._ext_snap_points(np.array([5.0, 5.0, 12.0]), 1.0)
+    assert np.any(np.all(np.isclose(corners, [5.0, 5.0, 12.0]), axis=1))
+
+
+def test_hidden_survey_layer_is_not_drawn(win, csv_path):
+    win.import_survey_points(csv_path)
+    win.project.set_layer_visible("Survey", False)
+    win.render_model()
+    assert not any(n.startswith("survey_pts_") for n in win._survey_names)
+
+
+def test_show_point_codes_is_one_undo_step(win, csv_path):
+    win.import_survey_points(csv_path)
+    win.set_show_point_codes(True)
+    assert win.project.survey_points[0]["show_codes"] is True
+    win.undo()
+    assert win.project.survey_points[0]["show_codes"] is False
+
+
+def test_make_ground_from_points_makes_a_terrain(win, csv_path):
+    from postterra_sketchmapper.ui.sandbox_tools import is_terrain
+
+    win.import_survey_points(csv_path)
+    n = len(win.project.models)
+    m = win.make_ground_from_points(max_edge=None)
+    assert m is not None and is_terrain(m)
+    assert len(win.project.models) == n + 1
+    assert m.name.startswith("Ground from points")
+    V = np.vstack([np.asarray(v) for _n, v, *_r in m.world_parts()])
+    assert np.isclose(V[:, 2].max(), 14.0) and np.isclose(V[:, 2].min(), 10.0)
+    win.undo()
+    assert len(win.project.models) == n
+    assert len(win.project.survey_points) == 1
+
+
+def test_contours_item_saved_replaced_and_undone(win, csv_path, tmp_path):
+    from postterra_sketchmapper.project import Project
+
+    win.import_survey_points(csv_path)
+    m = win.make_ground_from_points()
+    c = win.make_contours(m.id, interval=1.0, index_every=2)
+    assert c is not None
+    prj = win.project
+    assert len(prj.contours) == 1 and prj.contours[0]["terrain_id"] == m.id
+    assert prj.contours[0]["lines"]
+    assert any(n.startswith("survey_ct_") for n in win._survey_names)
+    win.make_contours(m.id, interval=0.5, index_every=5)  # replaces the earlier one for that terrain
+    assert len(prj.contours) == 1 and prj.contours[0]["interval"] == 0.5
+    prj.save(tmp_path / "a.ptsm")
+    back = Project.open(tmp_path / "a.ptsm")
+    assert len(back.contours) == 1 and back.contours[0]["interval"] == 0.5
+    win.undo()
+    assert len(prj.contours) == 1 and prj.contours[0]["interval"] == 1.0
+    win.undo()
+    assert prj.contours == []
+
+
+def test_contours_terrain_choice(win, csv_path):
+    win.import_survey_points(csv_path)
+    assert win._contour_terrain(ask=False) is None  # no terrain yet
+    m = win.make_ground_from_points()
+    win._set_selection(set(), set())
+    assert win._contour_terrain(ask=False).id == m.id  # the only one
+
+
+def test_height_map_as_ground(win, tmp_path):
+    from postterra_sketchmapper.ui.sandbox_tools import is_terrain
+
+    p = tmp_path / "dem.asc"
+    rows = "\n".join(" ".join(str(100 + r + c) for c in range(6)) for r in range(5))
+    p.write_text(f"ncols 6\nnrows 5\nxllcorner 300000\nyllcorner 6000000\ncellsize 2\nNODATA_value -9999\n{rows}\n")
+    m = win.height_map_ground(p, drape=False)
+    assert m is not None and is_terrain(m)
+    lo, hi = m.bounds()
+    assert hi[0] - lo[0] == pytest.approx(10.0) and hi[1] - lo[1] == pytest.approx(8.0)
+    assert max(abs(lo[0]), abs(hi[0])) < 1000  # moved near the origin, the offset kept
+    win.undo()
+    assert not any(is_terrain(x) for x in win.project.models)

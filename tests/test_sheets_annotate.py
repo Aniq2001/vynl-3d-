@@ -455,6 +455,145 @@ def test_wall_cut_corners_are_not_stops():
     assert _dim_texts(ctx) == ["10.00"] * 2 + ["6.00"] * 2
 
 
+# ---- what the chains measure: the structure, never what sticks out of it ------------------------------------------
+
+_SIDE = {(1.0, 0.0, 0.0, 1.0): "top", (1.0, 0.0, 0.0, -1.0): "bottom", (0.0, 1.0, 1.0, 0.0): "right",
+         (0.0, 1.0, -1.0, 0.0): "left"}
+LIBRARY_HOUSES = ("house_gable", "terrace", "villa", "bungalow")
+
+
+def _drawn_chains(prj, scale):
+    """(drawing, [(side, stops in m along it in the plan's own frame, span figures in cm, total in cm or None)]) of
+    a built plan: every chain plan_chains drew, each drawn once more on its own to read its figures (its total is
+    the largest)."""
+    from dataclasses import replace
+    from postterra_sketchmapper.sheets.kinds import run_view
+    real, got = annotate._draw_chains, []
+
+    def spy(drawing, chains, fr, k):
+        for c in chains:
+            alone = Drawing()
+            real(alone, [replace(c)], fr, k)
+            cents = sorted(round(float(t.text) * 100) for t in alone.prims if isinstance(t, Text))
+            total = cents.pop() if c.has_total else None
+            got.append((_SIDE[tuple(float(v) for v in (*c.A, *c.O))], [float(s) / k for s in c.ks], cents, total))
+        return real(drawing, chains, fr, k)
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(annotate, "_draw_chains", spy)
+        scene._CACHE.clear()
+        res, _ctx = run_view(prj, ViewSpec("plan", scale))
+    scene._CACHE.clear()
+    return res.drawing, got
+
+
+def _overall(chains) -> dict:
+    """Each side's overall figure in cm: its total, else its one span."""
+    out = {}
+    for side, _stops, spans, total in chains:
+        assert total is not None or len(spans) == 1, (side, spans)
+        out[side] = total if total is not None else spans[0]
+    return out
+
+
+def _library_house(key):
+    """A ready building of the library placed at the origin: (project, its length along x, its width along y)."""
+    from postterra_sketchmapper import design_buildings
+    prj = Project()
+    b, _groups, _skipped = design_buildings.place_building(prj, key, (0, 0, 0), textured=False)
+    x0, y0, x1, y1 = b.polygon.bounds
+    return prj, x1 - x0, y1 - y0
+
+
+def _red_size(drawing) -> list:
+    return [t.text for t in drawing.prims if isinstance(t, Text) and t.rgb == RED and "×" in t.text]
+
+
+@pytest.mark.parametrize("key", LIBRARY_HOUSES)
+def test_library_buildings_read_their_true_overall_size(key):
+    """Window frames stick out of the walls and planters stand in front of them: the chains measure the building
+    itself (its footprint's corners and the jambs of its openings), so each overall figure is the footprint's and
+    agrees with the red label."""
+    prj, length, width = _library_house(key)
+    drawing, chains = _drawn_chains(prj, 100)
+    L, W = round(length * 100), round(width * 100)
+    assert _overall(chains) == {"top": L, "bottom": L, "right": W, "left": W}, key
+    assert _red_size(drawing) == [f"{max(length, width):.2f} × {min(length, width):.2f}"]
+
+
+def test_a_sliding_door_sticking_out_does_not_change_the_size():
+    """A sliding door is drawn as it is, 5 cm proud of the wall: no stop of its own, so 6.00 reads 6.00."""
+    prj = design_with_door()
+    prj.models[0].source = "design:door_sliding"
+    drawing, chains = _drawn_chains(prj, 100)
+    assert _overall(chains) == {"top": 1000, "bottom": 1000, "right": 600, "left": 600}
+    assert _red_size(drawing) == ["10.00 × 6.00"]
+
+
+def test_a_window_reads_its_opening_not_its_frame():
+    """house_gable's back wall has four 1.20 m casement windows whose frames stick out 6 cm each side: each reads
+    1.20 (jamb to jamb), not 1.32 (frame to frame)."""
+    prj, _length, _width = _library_house("house_gable")
+    _drawing, chains = _drawn_chains(prj, 100)
+    (top,) = [spans for side, _stops, spans, _total in chains if side == "top"]
+    assert top.count(120) == 4 and 132 not in top
+    assert sorted(top) == sorted([110, 120, 100, 120, 100, 120, 100, 120, 110])
+
+
+def test_every_chain_adds_up_to_its_total():
+    """The stops are rounded to the centimetre before the spans are taken, so the printed spans add up to the printed
+    total on every side."""
+    from sheets_fixtures import design_courtyard, design_two_buildings, design_wall_with_windows
+    turned = Project()
+    turned.add_building(affinity.rotate(box(0, 0, 10, 6), 30, origin=(0, 0)), 6.0, base_z=0.0)
+    sliding = design_with_door()
+    sliding.models[0].source = "design:door_sliding"
+    cases = [(design_box(), 100), (design_l_shape(), 100), (design_l_shape(), 50), (design_courtyard(), 100),
+             (design_two_buildings(), 100), (turned, 100), (design_with_door(), 100), (sliding, 100),
+             (design_wall_with_windows(), 50)] + [(_library_house(key)[0], 100) for key in LIBRARY_HOUSES]
+    for i, (prj, scale) in enumerate(cases):
+        _drawing, chains = _drawn_chains(prj, scale)
+        assert chains, i
+        for side, stops, spans, total in chains:
+            assert len(spans) == len(stops) - 1, (i, side)
+            assert total is None or sum(spans) == total, (i, side, spans, total)
+
+
+def test_st_peter_stops_only_at_corners_of_its_structure():
+    """St Peter: a hidden line's loose end or a break along a straight wall is no stop (none at x = -23.05 or 16.35 m
+    on the north side, nor at 21.81 or 26.33 m on the south side, in the plan's own frame); the south transept
+    window's two jambs (about x = 20.4-20.6 and 23.0-23.3 m) are both stops with none between them; every chain adds
+    up to its total. At 1:200 and 1:100."""
+    from sheets_fixtures import stpeter_or_skip
+    prj = stpeter_or_skip()
+    for scale in (200, 100):
+        _drawing, chains = _drawn_chains(prj, scale)
+        stops = {side: np.array(s) for side, s, _spans, _total in chains}
+        for side, x in (("top", -23.05), ("top", 16.35), ("bottom", 21.81), ("bottom", 26.33)):
+            assert np.abs(stops[side] - x).min() > 0.1, (scale, side, x)
+        south = stops["bottom"]
+        assert ((south > 20.3) & (south < 20.75)).any() and ((south > 22.95) & (south < 23.35)).any(), scale
+        assert not ((south > 20.75) & (south < 22.95)).any(), scale
+        for side, _stops, spans, total in chains:
+            assert total is None or sum(spans) == total, (scale, side, spans, total)
+
+
+def test_chains_go_round_the_models_own_dimensions():
+    """The model's own dimensions are drawn first, so a plan's chains lie beyond them and no figures overlap."""
+    from postterra_sketchmapper.sheets.kinds import run_view
+    prj = design_l_shape()
+    prj.dimensions.append(make_dimension((0, 0, 0), (5, 0, 0), (0, -1.0, 0)))
+    scene._CACHE.clear()
+    res, ctx = run_view(prj, ViewSpec("plan", 100))
+    scene._CACHE.clear()
+    (own,) = [t for t in _texts(res.drawing) if t.text == "5.00 m"]
+    lowest = float(own.corners()[:, 1].min())
+    below = [p for p in res.drawing.lines("dim") if len(p) == 2 and abs(p[0][1] - p[1][1]) < 1e-9
+             and max(p[0][1], p[1][1]) < lowest]
+    assert below and max(p[0][1] for p in below) <= lowest - CHAIN_GAP + 1e-6  # the bottom chain, CHAIN_GAP beyond
+    _clear_texts(res.drawing)
+
+
 # ---- labels -------------------------------------------------------------------------------------------------------
 
 def test_building_label_is_red_with_area_and_size():

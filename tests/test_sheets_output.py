@@ -218,3 +218,30 @@ def test_sheet_with_an_empty_view_still_exports(qapp, tmp_path):
     assert paint.export_pdf(prj, [sheet], tmp_path / "e.pdf").exists()
     assert dxfout.export_dxf(prj, [sheet], tmp_path / "e.dxf").exists()
     assert paint.render_png(prj, sheet).width() > 0
+
+
+# ---- fix round 1: glyphs and logo -------------------------------------------------------------------------------------
+
+def _ink(text, qapp, **kw):
+    d = Drawing()
+    d.text("text", (5, 5), text, 6.0, align="left", valign="bottom", **kw)
+    return _dark(paint.render_drawing(FakeSheet(60, 20, d), dpi=200))
+
+
+def test_text_draws_glyphs_not_boxes(qapp):
+    h, i = _ink("HHHH", qapp), _ink("IIII", qapp)
+    assert h > 0 and i > 0 and h != i and abs(h - i) / max(h, i) > 0.1
+    assert _ink("圣彼得", qapp) > 0
+
+
+def test_logo_fills_its_rectangle(qapp):
+    d = Drawing()
+    d.add(Logo((10, 10, 40, 40)))
+    img = paint.render_drawing(FakeSheet(50, 50, d), dpi=100)
+    blue = 0
+    for x in range(img.width()):
+        for y in range(img.height()):
+            c = img.pixelColor(x, y)
+            blue += (abs(c.red() - 0x17) < 12 and abs(c.green() - 0x47) < 12 and abs(c.blue() - 0xE6) < 12)
+    side = 30 / 25.4 * 100
+    assert blue > 0.6 * side * side

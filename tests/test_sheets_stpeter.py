@@ -1,0 +1,165 @@
+"""Drawing sheets on the owner's real project, St Peter Church Kuching (opened read-only, never saved; skipped when it
+is not on this PC): speed, the plan's cut against an independent section (trimesh), and no hidden edge drawn as
+visible. Every check runs with the NumPy hidden-line engine and, when this copy's _core has it, with the Rust one."""
+import time
+
+import numpy as np
+import pytest
+import shapely
+import trimesh
+
+import postterra_sketchmapper.sheets  # noqa: F401  (registers the built-in views)
+from postterra_sketchmapper.sheets import linework, paint
+from postterra_sketchmapper.sheets.kinds import run_view, visible_segments
+from postterra_sketchmapper.sheets.model import Sheet, ViewSpec
+from sheets_fixtures import stpeter_or_skip
+
+MAX_MIDPOINTS = 400
+MIN_SPAN_MM = 0.2  # spans shorter than this on paper are left out of the oracle check (the T7 ruling)
+TOL_MM = 0.5
+STEP_MM = 0.5  # lines are compared at points this far apart along them, not only at their corners
+
+
+@pytest.fixture(params=["numpy", "rust"])
+def engine(request, monkeypatch):
+    """The hidden-line engine the views use: NumPy (POSTTERRA_NO_RUST) or Rust (skipped when _core lacks it)."""
+    if request.param == "numpy":
+        monkeypatch.setenv("POSTTERRA_NO_RUST", "1")
+    else:
+        monkeypatch.delenv("POSTTERRA_NO_RUST", raising=False)
+        if linework._rust_fn() is None:
+            pytest.skip("this copy's _core has no hidden_spans")
+    return request.param
+
+
+# ---- helpers ------------------------------------------------------------------------------------------------------
+
+def _oracle_hidden(points, tris, look, clip=None, tmin=1e-3, chunk=25):
+    """Brute force of the hidden-line rule over every triangle (no grid, no BVH): is anything between each point and
+    the viewer? With *clip* (origin, normal) a hit counts only on the kept side of the plane. (The idea of
+    tests/test_sheets_views.py's oracle, in smaller chunks for 36 thousand triangles.)"""
+    p = np.asarray(points, float).reshape(-1, 3)
+    T = np.asarray(tris, float).reshape(-1, 3, 3)
+    out = np.zeros(len(p), bool)
+    if len(T) == 0 or len(p) == 0:
+        return out
+    d = -np.asarray(look, float)
+    a, e1, e2 = T[:, 0], T[:, 1] - T[:, 0], T[:, 2] - T[:, 0]
+    pv = np.cross(d, e2)
+    det = np.einsum("ij,ij->i", e1, pv)
+    ok = np.abs(det) >= 1e-12
+    a, e1, e2, pv, det = a[ok], e1[ok], e2[ok], pv[ok], det[ok]
+    for i in range(0, len(p), chunk):
+        pp = p[i:i + chunk, None, :]
+        s = pp - a
+        u = np.einsum("ntk,tk->nt", s, pv) / det
+        q = np.cross(s, e1)
+        v = q @ d / det
+        t = np.einsum("ntk,tk->nt", q, e2) / det
+        hit = (u >= -1e-5) & (u <= 1 + 1e-5) & (v >= -1e-5) & (u + v <= 1 + 1e-5) & (t > tmin)
+        if clip is not None:
+            o, n = (np.asarray(c, float) for c in clip)
+            hit &= (pp + t[..., None] * d - o) @ n >= 0
+        out[i:i + chunk] = hit.any(axis=1)
+    return out
+
+
+def _midpoints(ctx, segs, n_max=MAX_MIDPOINTS, min_mm=MIN_SPAN_MM):
+    """Midpoints (world) of up to n_max drawn spans longer than min_mm on paper, picked the same way every run."""
+    A = np.array([a for _c, a, _b in segs], float).reshape(-1, 3)
+    B = np.array([b for _c, _a, b in segs], float).reshape(-1, 3)
+    long = np.linalg.norm(ctx.to_view(B) - ctx.to_view(A), axis=1) > min_mm
+    A, B = A[long], B[long]
+    if len(A) > n_max:
+        pick = np.sort(np.random.default_rng(11).choice(len(A), n_max, replace=False))
+        A, B = A[pick], B[pick]
+    return (A + B) / 2
+
+
+def _points_along(lines, step=STEP_MM):
+    """Points every `step` mm along view-mm polylines (their corners included)."""
+    geoms = shapely.segmentize(shapely.linestrings([np.asarray(c, float) for c in lines]), step)
+    return np.concatenate([shapely.get_coordinates(g) for g in geoms])
+
+
+def _farthest(points, lines):
+    """The largest distance (mm) from any of the points to the nearest of the polylines, and that point."""
+    segs = []
+    for c in lines:
+        c = np.asarray(c, float)
+        segs += [shapely.linestrings(np.stack([c[:-1], c[1:]], axis=1))]
+    tree = shapely.STRtree(np.concatenate(segs))
+    pts = shapely.points(points)
+    (src, _dst), dist = tree.query_nearest(pts, return_distance=True, all_matches=False)
+    best = np.full(len(points), np.inf)
+    np.minimum.at(best, src, dist)
+    i = int(np.argmax(best))
+    return float(best[i]), points[i]
+
+
+def _trimesh_cut(prj, ctx):
+    """The plan's cut, made independently: trimesh sections each drawn model at the cut height (world triangles
+    straight from the model, not from the sheets code), mapped to the plan's view mm."""
+    z = float(ctx.clip[0][2])
+    a, k = ctx.proj.anchor, ctx.proj.k
+    meshes = []
+    by_id = {m.id: m for m in prj.models}
+    for it in ctx.scene.items:
+        if it.door:
+            continue  # the plan's cut leaves doors out (they get swing symbols)
+        if it.key[0] == "m":
+            V, F = by_id[it.key[1]].world_mesh()
+        else:  # a building (or another source): its own world triangles
+            V, F = it.tris.reshape(-1, 3), np.arange(3 * len(it.tris)).reshape(-1, 3)
+        meshes.append(trimesh.Trimesh(vertices=V, faces=F, process=True))
+    lines = []
+    for mesh in meshes:
+        path = mesh.section(plane_origin=(0.0, 0.0, z), plane_normal=(0.0, 0.0, 1.0))
+        if path is None:
+            continue
+        for poly in path.discrete:
+            p = np.asarray(poly, float)
+            assert np.allclose(p[:, 2], z, atol=1e-6)
+            lines.append(np.column_stack([(p[:, 0] - a[0]) * k, (p[:, 1] - a[1]) * k]))
+    return lines
+
+
+# ---- the checks ---------------------------------------------------------------------------------------------------
+
+def test_stpeter_plan_sheet_in_under_20_s(qapp, tmp_path, engine):
+    prj = stpeter_or_skip()
+    t = time.perf_counter()
+    sheet = Sheet(paper="A0", views=[ViewSpec("plan", 100)])
+    out = paint.export_pdf(prj, [sheet], tmp_path / "p.pdf")
+    took = time.perf_counter() - t
+    assert out.stat().st_size > 10_000
+    assert took < 20.0, f"St Peter A0 plan at 1:100 took {took:.1f} s ({engine})"
+
+
+def test_stpeter_plan_cut_matches_an_independent_section():
+    prj = stpeter_or_skip()
+    res, ctx = run_view(prj, ViewSpec("plan", 100))
+    assert ctx.proj.k == pytest.approx(10.0)  # 1:100
+    assert ctx.clip[0][2] == pytest.approx(ctx.scene.lowest_base + 1.2)
+    ours = res.drawing.lines("cut")
+    theirs = _trimesh_cut(prj, ctx)
+    assert len(ours) > 20 and len(theirs) > 20
+    far, at = _farthest(_points_along(ours), theirs)
+    assert far <= TOL_MM, f"a plan cut line is {far:.3f} mm from trimesh's section at view mm {at}"
+    far, at = _farthest(_points_along(theirs), ours)
+    assert far <= TOL_MM, f"trimesh's section is {far:.3f} mm from the plan's cut lines at view mm {at}"
+
+
+@pytest.mark.parametrize("spec", [ViewSpec("plan", 100), ViewSpec("elevation", 100, options={"side": "S"})],
+                         ids=["plan", "south-elevation"])
+def test_stpeter_no_hidden_edge_drawn_visible(spec, engine):
+    prj = stpeter_or_skip()
+    ctx = run_view(prj, spec)[1]
+    segs = visible_segments(prj, spec)
+    assert segs and all(cls in ("outline", "detail") for cls, _a, _b in segs)
+    assert len(segs) == len(ctx.segments)  # the same view both times
+    mids = _midpoints(ctx, segs)
+    assert 100 <= len(mids) <= MAX_MIDPOINTS
+    occluders = ctx.scene.tris(exclude_doors=spec.kind == "plan")
+    hidden = _oracle_hidden(mids, occluders, ctx.proj.look, ctx.clip)
+    assert not hidden.any(), f"{int(hidden.sum())} of {len(mids)} drawn spans are hidden, e.g. {mids[hidden][:5]}"

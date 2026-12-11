@@ -447,7 +447,7 @@ def test_plan_cut_matches_the_outlines_within_half_a_millimetre(make):
 
 def test_wall_with_windows_plan_shows_three_piers():
     res = build_view(design_wall_with_windows(), ViewSpec("plan", 100))
-    piers = [p for p in res.drawing.prims if isinstance(p, Fill)]
+    piers = [p for p in res.drawing.prims if isinstance(p, Fill) and p.cls != "dim"]  # not the chains' arrowheads
     assert len(piers) == 3 and all(p.cls == "hatch" and p.rgb == POCHE for p in piers)
     assert res.drawing.count("cut") >= 3
 
@@ -455,7 +455,7 @@ def test_wall_with_windows_plan_shows_three_piers():
 def test_mass_regions_are_hatched_at_45_degrees():
     res = build_view(design_box(), ViewSpec("plan", 100))
     hatch = res.drawing.lines("hatch")
-    assert len(hatch) > 10 and not any(isinstance(p, Fill) for p in res.drawing.prims)
+    assert len(hatch) > 10 and not any(isinstance(p, Fill) and p.cls != "dim" for p in res.drawing.prims)
     for h in hatch:
         d = h[-1] - h[0]
         assert abs(abs(d[0]) - abs(d[1])) < 1e-6 and d[0] * d[1] > 0  # x - y = c lines
@@ -617,9 +617,10 @@ def test_section_cut_leaves_doors_out():
 def test_draw_order_inside_a_view():
     res = build_view(design_two_buildings(), ViewSpec("section", 100, options={"hidden": True}))
     rank = {("Fill", "hatch"): 0, ("Line", "hatch"): 1, ("Line", "detail"): 2, ("Line", "outline"): 3,
-            ("Line", "hidden"): 4, ("Line", "cut"): 5}
+            ("Line", "hidden"): 4, ("Line", "cut"): 5,
+            ("Line", "dim"): 6, ("Fill", "dim"): 6, ("Text", "dim"): 6, ("Text", "text"): 6}  # annotations last
     ranks = [rank[(type(p).__name__, p.cls)] for p in res.drawing.prims]
-    assert ranks == sorted(ranks) and {1, 3, 5} <= set(ranks)
+    assert ranks == sorted(ranks) and {1, 3, 5, 6} <= set(ranks)
 
 
 def test_run_view_gives_the_result_and_its_context():

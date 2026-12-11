@@ -22,6 +22,7 @@ VIEW_TITLE_BAND = 14.0
 GAP = 12.0
 SCALE_BAR_MAX = 60.0
 
+ARROW_ZONE = 26.0  # the north arrow's square at the top right of the view area
 NOTE_FAILED = "This view could not be drawn."
 LOGO_CELL_W = 40.0
 NOTE_H = 2.5
@@ -77,7 +78,7 @@ def _bigger(scale: int) -> int:
     for s in SCALES:
         if s > scale:
             return s
-    return SCALES[-1]
+    return None
 
 
 # ---- views --------------------------------------------------------------------------------------------------------
@@ -106,9 +107,13 @@ def _view_title(drawing: Drawing, cx: float, y_top: float, title: str, scale: in
 
 def _place(drawing: Drawing, sheet: Sheet, specs, results, warnings) -> list:
     """Place every view (and its title) in drawing; returns the box of each, in view order."""
-    ax0, ay0, ax1, ay1 = view_area(sheet)
-    ax0, ay0, ax1, ay1 = ax0 + 3, ay0 + 3, ax1 - 3, ay1 - 3
+    vx0, vy0, vx1, vy1 = view_area(sheet)
+    ax0, ay0, ax1, ay1 = vx0 + 3, vy0 + 3, vx1 - 3, vy1 - 3
     aw, ah = ax1 - ax0, ay1 - ay0
+    arrow = any(s.kind in _NORTH_KINDS for s in specs)
+    abot = vy1 - ARROW_ZONE  # views starting above this keep clear of the north arrow
+    def limit(top):
+        return min(ax1, vx1 - ARROW_ZONE) if arrow and top > abot else ax1
     info = []
     for spec, res in zip(specs, results):
         bb = res.drawing.bbox() or (0.0, 0.0, 0.0, 0.0)
@@ -128,7 +133,7 @@ def _place(drawing: Drawing, sheet: Sheet, specs, results, warnings) -> list:
             drawing.extend(results[i].drawing.moved(dx, dy))
             _view_title(drawing, cx, by0, results[i].title, results[i].scale, aw)
             boxes[i] = (cx - w / 2, by0 - VIEW_TITLE_BAND, cx + w / 2, by1)
-            if w > aw or h > ah:
+            if w > vx1 - vx0 or h > vy1 - vy0:
                 _warn_fit(warnings, results[i], sheet)
         else:
             auto.append(i)
@@ -136,15 +141,18 @@ def _place(drawing: Drawing, sheet: Sheet, specs, results, warnings) -> list:
     x, ytop, row_h = ax0, ay1, 0.0
     for i in auto:
         bb, w, h = info[i]
-        if x > ax0 and x + w > ax1:
+        if x > ax0 and x + w > limit(ytop):
             x, ytop, row_h = ax0, ytop - row_h - GAP, 0.0
+        if x == ax0 and x + w > limit(ytop):
+            ytop = min(ytop, abot)  # too wide to sit beside the north arrow: start below it
         dx = x + w / 2 - (bb[0] + bb[2]) / 2
         dy = ytop - bb[3]
         drawing.extend(results[i].drawing.moved(dx, dy))
         cx = x + w / 2
         _view_title(drawing, cx, ytop - (bb[3] - bb[1]), results[i].title, results[i].scale, aw)
         boxes[i] = (x, ytop - h, x + w, ytop)
-        if w > aw or h > ah or ytop - h < ay0 - 1e-6:
+        b = boxes[i]
+        if b[2] - b[0] > vx1 - vx0 or b[3] - b[1] > vy1 - vy0 or b[1] < vy0 - 1e-6 or b[2] > vx1 + 1e-6:
             _warn_fit(warnings, results[i], sheet)
         x += w + GAP
         row_h = max(row_h, h)
@@ -152,8 +160,9 @@ def _place(drawing: Drawing, sheet: Sheet, specs, results, warnings) -> list:
 
 
 def _warn_fit(warnings: list, res: ViewResult, sheet: Sheet):
-    warnings.append(f"{res.title} does not fit on {sheet.paper} at 1:{res.scale}: "
-                    f"try 1:{_bigger(res.scale)} or a bigger paper.")
+    bigger = _bigger(res.scale)
+    tip = f"try 1:{bigger} or a bigger paper." if bigger else "try a bigger paper."
+    warnings.append(f"{res.title} does not fit on {sheet.paper} at 1:{res.scale}: {tip}")
 
 
 # ---- furniture ----------------------------------------------------------------------------------------------------
@@ -230,7 +239,7 @@ def _north_arrow(drawing: Drawing, area, north: float):
     drawing.text("text", (cx + ex, cy + ey), "N", 3.5, bold=True)
 
 
-def _note_lines(prj, specs, sheet: Sheet) -> list:
+def _note_lines(prj, specs, sheet: Sheet) -> tuple:
     lines = ["Dimensions in metres."]
     names = []
     try:
@@ -250,17 +259,17 @@ def _note_lines(prj, specs, sheet: Sheet) -> list:
                 names.append(f"{it.name}: {b.height:.2f} m to the eaves")
     except Exception:
         pass
-    lines += names[:4]
-    lines += [ln for ln in sheet.note.splitlines() if ln.strip()]
-    return lines
+    return lines, names[:4], [ln for ln in sheet.note.splitlines() if ln.strip()]
 
 
-def _notes(drawing: Drawing, zone, lines: list):
+def _notes(drawing: Drawing, zone, parts: tuple):
     zx0, zy0, zx1, zy1 = zone
     base = zy0 + 12.0
     room = int((zy1 - 1.0 - base - NOTE_H) / NOTE_PITCH) + 1
-    if len(lines) > room:
-        lines = lines[:room]
+    fixed, buildings, owner = (list(p) for p in parts)
+    while len(fixed) + len(buildings) + len(owner) > room and buildings:
+        buildings.pop()  # the building lines go first, the owner's own note last
+    lines = (fixed + buildings + owner)[:room]
     width = zx1 - zx0 - 4.0
     for i, text in enumerate(lines):
         y = base + (len(lines) - 1 - i) * NOTE_PITCH

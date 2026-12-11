@@ -5,6 +5,7 @@ y up, origin bottom-left) and warnings. Paper mm are turned into device pixels h
 """
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 from PySide6 import QtCore, QtGui, QtSvg
@@ -13,6 +14,43 @@ from .drawing import DASH, LINE_PITCH, WEIGHTS, Fill, Line, Logo, Text
 
 LOGO_SVG = Path(__file__).resolve().parent.parent / "icons" / "logo.svg"
 PDF_DPI = 1200
+LOGO_BLUE = (0x17, 0x47, 0xE6)  # the logo's background; Qt reads its width="100%" rectangle far too small
+_CJK_FILES = ("msyh.ttc", "simsun.ttc")
+_fonts: list | None = None
+
+
+def ensure_fonts() -> list:
+    """The font families to draw with, Arial first. Where the platform has no fonts (offscreen Qt), Arial and a CJK
+    face are loaded from the Windows Fonts folder, once; where Arial exists nothing is added for it."""
+    global _fonts
+    if _fonts is not None:
+        return _fonts
+    fonts = Path(os.environ.get("WINDIR", r"C:\Windows")) / "Fonts"
+
+    def add(names):
+        for n in names:
+            f = fonts / n
+            if f.is_file():
+                i = QtGui.QFontDatabase.addApplicationFont(str(f))
+                if i >= 0:
+                    fams = QtGui.QFontDatabase.applicationFontFamilies(i)
+                    if fams:
+                        return fams[0]
+        return None
+
+    if "Arial" not in QtGui.QFontDatabase.families():
+        add(("arial.ttf", "arialbd.ttf"))
+    out = ["Arial"]
+    cjk = add(_CJK_FILES)
+    if cjk is None:
+        for fam in ("Microsoft YaHei", "SimSun"):
+            if fam in QtGui.QFontDatabase.families():
+                cjk = fam
+                break
+    if cjk:
+        out.append(cjk)
+    _fonts = out
+    return out
 
 
 def _color(rgb) -> QtGui.QColor:
@@ -51,6 +89,7 @@ def text_lines(t: Text):
 
 def _paint_text(p: QtGui.QPainter, t: Text, H, s):
     font = QtGui.QFont("Arial")
+    font.setFamilies(ensure_fonts())
     font.setPixelSize(max(1, round(t.height / 0.7 * s)))
     font.setBold(bool(t.bold))
     p.setFont(font)
@@ -97,6 +136,9 @@ def paint(painter: QtGui.QPainter, sd, px_per_mm: float) -> None:
                 k = min(box.width() / vb.width(), box.height() / vb.height())
                 w, h = vb.width() * k, vb.height() * k
                 box = QtCore.QRectF(box.center().x() - w / 2, box.center().y() - h / 2, w, h)
+            painter.setPen(QtCore.Qt.PenStyle.NoPen)
+            painter.setBrush(QtGui.QBrush(_color(LOGO_BLUE)))
+            painter.drawRect(box)
             renderer.render(painter, box)
     painter.restore()
 

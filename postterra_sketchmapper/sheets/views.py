@@ -4,7 +4,8 @@ Each kind is registered with kinds.register_view_kind when the sheets package is
 one hidden-line call (linework.hidden_spans) over every item's feature edges, classed once (edges.edge_classes):
 outline where the surface turns away, detail where it carries on; hidden parts are drawn only with
 options["hidden"]. Cut faces (kinds.build_view computes the cut) are solid grey for walls and 45 degree hatching for
-anything thicker. Draw order: fills, hatch, detail, outline, hidden, cut; contributors and annotations come after.
+anything thicker. Draw order: fills, hatch, detail, outline, hidden, cut; then the annotations (annotate.for_plan,
+for_side, for_site at the end of each build), then contributors.
 
 Options read from ViewSpec.options:
 - plan: "cut_above" (m above the lowest base, default 1.2), "hidden".
@@ -26,7 +27,7 @@ from shapely.geometry import box as _box
 
 from .. import geo
 from .. import plan as _plan
-from . import kinds, linework, section
+from . import annotate, kinds, linework, section
 from .drawing import POCHE, Line
 from .edges import DETAIL, EdgeSet, edge_classes
 from .model import SIDES
@@ -205,6 +206,7 @@ def _plan_build(ctx) -> None:
     _cut_faces(ctx)
     _edge_lines(ctx, items)
     _cut_lines(ctx)
+    annotate.for_plan(ctx)  # chains, building labels, door swings, the model's own dimensions
 
 
 def _plan_title(ctx) -> str:
@@ -253,6 +255,7 @@ def _section_build(ctx) -> None:
     tris = _all_tris(items)
     kept = linework.clip_triangles(tris, ctx.clip[0], ctx.clip[1])
     _ground_line(ctx, ctx.clip[0], ctx.clip[1], kept if len(kept) else tris)
+    annotate.for_side(ctx)  # level marks, the model's own dimensions
 
 
 # ---- elevation ------------------------------------------------------------------------------------------------------
@@ -269,6 +272,7 @@ def _elevation_build(ctx) -> None:
         return
     _edge_lines(ctx, items)
     _ground_line(ctx, ctx.proj.anchor, ctx.proj.look, _all_tris(items))
+    annotate.for_side(ctx)  # level marks, the model's own dimensions
 
 
 def _elevation_title(ctx) -> str:
@@ -295,6 +299,7 @@ def _site_build(ctx) -> None:
     if not ctx.scene.items and not len(edge):
         return
     _edge_lines(ctx, ctx.scene.items, extra_detail=edge)
+    annotate.for_site(ctx)  # building labels without sizes
 
 
 # ---- registration ---------------------------------------------------------------------------------------------------

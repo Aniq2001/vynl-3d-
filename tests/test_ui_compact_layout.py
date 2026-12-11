@@ -71,7 +71,7 @@ def test_fit_show_and_the_view_picker_end_the_tool_row(win):
     assert win.toolBarArea(tools) == Qt.TopToolBarArea and tools.isVisible()
     rail, tray = _rect(win.rail_bar, win), _rect(win.tray_bar, win)
     fit, show = _rect(win.view_bar_widget.fit_btn, win), _rect(win.view_bar_widget.show_btn, win)
-    picker = win.view_bar.findChildren(QtWidgets.QComboBox)
+    picker = _pickers(win)
     assert len(picker) == 1 and picker[0].isVisible()
     assert abs(_rect(tools, win).top() - rail.top()) <= 2, "the view tools should share the tool row"
     assert _rect(picker[0], win).left() > tray.right() and fit.left() > _rect(picker[0], win).right()
@@ -95,18 +95,45 @@ def test_with_the_bars_on_the_sides_the_view_tools_have_a_row_under_the_top_bar(
     assert win.view_bar_widget.show_btn.isVisible()
 
 
-def test_one_view_has_no_arrows_and_three_views_have_three_pickers(win):
+def _pickers(win):
+    return [b for b in win.view_bar.findChildren(QtWidgets.QToolButton) if b.isVisibleTo(win)]
+
+
+def test_each_view_has_one_small_picker_with_its_choices(win):
     _on_top(win)
-    arrows = lambda: [b for b in win.view_bar.findChildren(QtWidgets.QToolButton) if b.isVisibleTo(win)]
+    win.resize(1800, 900)
     win.choose_layout(1)
     _settle()
-    assert arrows() == []
+    (one,) = _pickers(win)
+    texts = [a.text() for a in one.menu().actions() if a.text()]
+    assert one.text().startswith("3D") and "Plan (top)" in texts and not any("Move" in t for t in texts)
     win.choose_layout(3)
     _settle()
-    combos = [c for c in win.view_bar.findChildren(QtWidgets.QComboBox) if c.isVisibleTo(win)]
-    assert len(combos) == 3 and len(arrows()) == 9  # ◀ ▶ Fit for each view
+    three = _pickers(win)
+    assert len(three) == 3 and all(b.width() <= 110 for b in three)
+    first = {a.text(): a for a in three[0].menu().actions() if a.text()}
+    assert not first["◀ Move left"].isEnabled() and first["Move right ▶"].isEnabled() and "Fit this view" in first
+    tray = win.tray_bar
+    assert tray.width() >= tray.sizeHint().width(), "the panel icons were squeezed into a » menu"
     assert abs(_rect(win.view_tools_bar, win).top() - _rect(win.rail_bar, win).top()) <= 2
+    first["Front"].trigger()
+    _settle()
+    assert win.order[0].kind == "Front" and _pickers(win)[0].text().startswith("Front")
     win.choose_layout(1)
+
+
+def test_a_full_tool_row_gives_fit_and_show_a_row_of_their_own(win):
+    _on_top(win)
+    need = win.rail_bar.sizeHint().width() + win.tray_bar.sizeHint().width()
+    win.resize(need + 60, 900)  # the tools and panel icons fit, Fit and Show do not
+    _settle()
+    rail, tools = _rect(win.rail_bar, win), _rect(win.view_tools_bar, win)
+    assert win.rail_bar.width() >= win.rail_bar.sizeHint().width() - 1
+    assert win.tray_bar.width() >= win.tray_bar.sizeHint().width() - 1
+    assert tools.top() >= rail.bottom() and win.view_bar_widget.show_btn.isVisible()
+    win.resize(need + 900, 900)  # room again: back in the tool row
+    _settle()
+    assert abs(_rect(win.view_tools_bar, win).top() - _rect(win.rail_bar, win).top()) <= 2
 
 
 def test_the_3d_view_has_the_same_edge_on_the_left_and_the_right(win):

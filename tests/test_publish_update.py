@@ -319,6 +319,16 @@ def test_a_store_python_uses_its_package_folder_that_other_programs_see():
     assert isinstance(pu.package_family(), str)
 
 
+def test_the_work_folder_is_short_and_outside_app_data():
+    """12-11: copying the runtime into the Store package folder hit the 260-character limit ('WinError 3')."""
+    live = str(pu.LIVE_DIR).lower()
+    for var in ("APPDATA", "LOCALAPPDATA"):
+        if os.environ.get(var):
+            assert not live.startswith(os.environ[var].lower()), live
+    deepest = pu.LIVE_DIR / "check" / "runtime" / "Lib" / "site-packages" / ("x" * 150)
+    assert len(str(deepest)) < 260, len(str(deepest))
+
+
 def test_what_the_publisher_writes_is_seen_by_the_programs_it_starts(tmp_path):
     """A file under the publisher's own folder is there for a child process too (as cargo and the check need)."""
     fam = pu.package_family()

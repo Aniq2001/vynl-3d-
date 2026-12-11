@@ -90,8 +90,10 @@ APP_DATA = real_roaming(Path(os.environ.get("APPDATA") or Path.home() / "AppData
                         package_family()) / NAME
 KEY_PATH = APP_DATA / "update-signing.key"
 # reference\ (exe + runtime of the last --setup, its setup.json), check\ (the check runs there), work\ (the build),
-# rust-target\ (cargo's build folder, kept so a changed engine builds quickly)
-LIVE_DIR = APP_DATA / "live-update"
+# rust-target\ (cargo's build folder, kept so a changed engine builds quickly). Kept in the user's folder, not in
+# AppData: a Store Python hides its AppData from the programs it starts, and its package folder's path is so long
+# that the runtime's deepest files pass Windows' 260-character limit there.
+LIVE_DIR = Path.home() / ".postterra-live-update"
 
 UPDATES_REPO = "Anthony03s/postterra-sketchmapper-updates"
 UPDATES_TAG = "live"

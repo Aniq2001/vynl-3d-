@@ -1,0 +1,625 @@
+"""Survey in the window (☰ Tools › Survey, ☰ File › Import survey points…): a mixin of the main window.
+
+Only while ``features.enabled("survey")``: the menus, the import window and the tools. The survey items themselves
+(project.survey_points / contours, plain dicts, survey/model.py) are drawn always, so a saved design shows them.
+
+* **Survey points…**: a text point file (CSV, TXT…) read with survey/points_io.py; a window shows the first rows with
+  the separator, header, E/N order and each column's role guessed, OK imports them as one Survey points item on the
+  Survey layer. File coordinates go into the design's like other georeferenced imports; an empty design takes the
+  points' place (offset = their rounded middle).
+* **Make ground from points**: a terrain (Sandbox) through the points, longest triangle side optional.
+* **Height map as ground…**: a one-band GeoTIFF or ESRI ASCII grid as a terrain, thinned to the graphics budget; the
+  map photo under the design can be laid on it.
+* **Contours…**: contour lines of a terrain, one item per terrain (made again: replaced).
+* **Profile path** / **Profiles…**: ui/profile_window.py (start_profile_path(win) / open_profiles(win)) when present.
+* **Show point codes**: the labels give each point's code too.
+
+Survey points snap: drawing tools (as Endpoints), Dimension and path clicks, and the Measure tool.
+"""
+from __future__ import annotations
+
+import numpy as np
+
+from .. import features
+from ..survey import model as sm
+
+LABEL_LIMIT = 2000  # points per item that get a label (thousands of labels make the view slow)
+POINT_COLOUR = "#c0392b"
+CONTOUR_COLOUR = "#8a5a2b"
+SNAP_PIXELS = 10
+ROLE_NAMES = {"id": "Point ID", "e": "Easting", "n": "Northing", "z": "Height", "code": "Code", "skip": "Skip"}
+SEP_NAMES = {",": "Comma", ";": "Semicolon", "\t": "Tab", "whitespace": "Spaces"}
+POINT_FILTER = "Survey point files (*.csv *.txt *.xyz *.pts *.asc *.dat);;All files (*)"
+HEIGHT_MAP_FILTER = "Height maps (*.tif *.tiff *.asc)"
+
+
+def _plural(n: int, word: str) -> str:
+    return f"{n:,} {word}{'' if n == 1 else 's'}"
+
+
+# ---------------------------------------------------------------------------------------------- import window
+def make_import_dialog(path, parent=None):
+    """The import window for point file *path*: .guess() and .epsg() after exec()."""
+    from pathlib import Path
+
+    from PySide6 import QtWidgets
+
+    from ..survey import points_io as pio
+
+    lines = pio._clean_lines(pio._read_text(path).splitlines())
+    guess = pio.sniff(lines)
+
+    class _Dialog(QtWidgets.QDialog):
+        def __init__(self):
+            super().__init__(parent)
+            self.setWindowTitle(f"Import survey points: {Path(path).name}")
+            self.setMinimumWidth(640)
+            self._lines = lines[:20]
+            v = QtWidgets.QVBoxLayout(self)
+            intro = QtWidgets.QLabel("Check how the file is read: the first rows are shown below. Choose each "
+                                     "column's meaning in the top row.")
+            intro.setWordWrap(True)
+            v.addWidget(intro)
+            form = QtWidgets.QFormLayout()
+            self.sep = QtWidgets.QComboBox()
+            for key, text in SEP_NAMES.items():
+                self.sep.addItem(text, key)
+            self.sep.setCurrentIndex(max(0, self.sep.findData(guess.sep)))
+            self.header = QtWidgets.QCheckBox("The first row is a header")
+            self.header.setChecked(bool(guess.header))
+            self.order = QtWidgets.QComboBox()
+            self.order.addItem("Easting, then Northing", "EN")
+            self.order.addItem("Northing, then Easting", "NE")
+            self.order.setCurrentIndex(0 if guess.order == "EN" else 1)
+            self.epsg_box = QtWidgets.QLineEdit()
+            self.epsg_box.setPlaceholderText("blank: the design's own coordinates")
+            self.epsg_box.setToolTip("The coordinate system's EPSG number, e.g. 32633, when it differs from the "
+                                     "design's")
+            form.addRow("Separator", self.sep)
+            form.addRow("", self.header)
+            form.addRow("Plan columns", self.order)
+            form.addRow("EPSG (optional)", self.epsg_box)
+            v.addLayout(form)
+            self.table = QtWidgets.QTableWidget()
+            self.table.verticalHeader().setVisible(False)
+            v.addWidget(self.table, 1)
+            buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
+            buttons.button(QtWidgets.QDialogButtonBox.Ok).setText("Import")
+            buttons.accepted.connect(self.accept)
+            buttons.rejected.connect(self.reject)
+            v.addWidget(buttons)
+            self._roles = dict(guess.roles)
+            self._fill()
+            self.sep.currentIndexChanged.connect(self._fill)
+            self.order.currentIndexChanged.connect(self._swap_order)
+
+        def _rows(self):
+            sep = self.sep.currentData()
+            return [pio._split(line, sep) for line in self._lines]
+
+        def _fill(self, *_):
+            rows = self._rows()
+            width = max((len(r) for r in rows), default=0)
+            self.table.clear()
+            self.table.setColumnCount(width)
+            self.table.setRowCount(len(rows) + 1)
+            self.table.setHorizontalHeaderLabels([str(j + 1) for j in range(width)])
+            self._combos = []
+            for j in range(width):
+                c = QtWidgets.QComboBox()
+                for key, text in ROLE_NAMES.items():
+                    c.addItem(text, key)
+                c.setCurrentIndex(max(0, c.findData(self._roles.get(j, "skip"))))
+                self.table.setCellWidget(0, j, c)
+                self._combos.append(c)
+            for i, r in enumerate(rows, start=1):
+                for j, cell in enumerate(r):
+                    self.table.setItem(i, j, QtWidgets.QTableWidgetItem(cell))
+
+        def _swap_order(self, *_):
+            for c in self._combos:
+                k = c.currentData()
+                if k in ("e", "n"):
+                    c.setCurrentIndex(c.findData("n" if k == "e" else "e"))
+
+        def guess(self):
+            roles = {j: c.currentData() for j, c in enumerate(self._combos) if c.currentData() != "skip"}
+            return pio.Guess(sep=self.sep.currentData(), header=self.header.isChecked(), roles=roles,
+                             order=self.order.currentData())
+
+        def epsg(self):
+            t = self.epsg_box.text().strip().upper().replace("EPSG:", "").strip()
+            return int(t) if t.isdigit() else None
+
+    return _Dialog()
+
+
+# ---------------------------------------------------------------------------------------------- the mixin
+class SurveyTools:
+    def _init_survey_tools(self):
+        self._survey_names = []  # actors in the view
+        self._survey_snap_cache = (None, None)
+        self.survey_selection = set()  # Survey points item ids picked for Make ground (empty: every item)
+        self.survey_menu = None
+        if not features.enabled("survey"):
+            return
+        from PySide6 import QtGui
+
+        self.survey_codes_act = QtGui.QAction("Show point codes", self, checkable=True,
+                                              toolTip="The labels give each point's code too")
+        self.survey_codes_act.toggled.connect(lambda on: self.set_show_point_codes(on))
+        menus = {a.menu().title().replace("&", ""): a.menu() for a in self.main_menu.actions() if a.menu()}
+        tools = menus.get("Tools")
+        if tools is not None:
+            self.survey_menu = self._survey_menu(tools)
+            sandbox = next((a for a in tools.actions() if a.menu() is not None
+                            and a.menu().title().replace("&", "") == "Sandbox"), None)
+            after = None
+            if sandbox is not None:
+                acts = tools.actions()
+                k = acts.index(sandbox)
+                after = acts[k + 1] if k + 1 < len(acts) else None
+            tools.insertMenu(after, self.survey_menu) if after is not None else tools.addMenu(self.survey_menu)
+        file_menu = menus.get("File")
+        if file_menu is not None:
+            acts = file_menu.actions()
+            k = next((i for i, a in enumerate(acts) if a.text().replace("&", "").startswith("Import DXF")), None)
+            before = acts[k + 1] if k is not None and k + 1 < len(acts) else None
+            for text, fn in (("Import survey points…", self.import_survey_points_dialog),
+                             ("Import height map as ground…", self.height_map_dialog)):
+                a = QtGui.QAction(text, self)
+                a.triggered.connect(lambda _=False, f=fn: f())
+                file_menu.insertAction(before, a) if before is not None else file_menu.addAction(a)
+
+    def _survey_menu(self, parent):
+        from PySide6 import QtWidgets
+
+        m = QtWidgets.QMenu("Survey", parent)
+        m.setToolTipsVisible(True)
+        m.addAction("Survey points…", lambda: self.import_survey_points_dialog()).setToolTip(
+            "Import a surveyed point list (CSV or text: ID, easting, northing, height, code)")
+        m.addSeparator()
+        m.addAction("Make ground from points", lambda: self.make_ground_dialog()).setToolTip(
+            "A terrain through the survey points")
+        m.addAction("Height map as ground…", lambda: self.height_map_dialog()).setToolTip(
+            "A GeoTIFF or ASCII grid height map as a terrain")
+        m.addAction("Contours…", lambda: self.contours_dialog()).setToolTip("Contour lines of a terrain")
+        m.addSeparator()
+        m.addAction("Profile path", lambda: self.start_profile_path() if hasattr(self, "start_profile_path")
+                    else None).setToolTip("Click a path over the ground for a long profile")
+        m.addAction("Profiles…", lambda: self.open_profiles() if hasattr(self, "open_profiles") else None
+                    ).setToolTip("The long profiles of this design")
+        m.addSeparator()
+        m.addAction(self.survey_codes_act)
+        return m
+
+    # ------------------------------------------------------------------ Task 6 hook points
+    def start_profile_path(self):
+        try:
+            from . import profile_window
+        except ImportError:
+            profile_window = None
+        fn = getattr(profile_window, "start_profile_path", None)
+        if fn is None:
+            self._hint("Profile path is not ready in this copy yet")
+            return None
+        return fn(self)
+
+    def open_profiles(self):
+        try:
+            from . import profile_window
+        except ImportError:
+            profile_window = None
+        fn = getattr(profile_window, "open_profiles", None)
+        if fn is None:
+            self._hint("Profiles are not ready in this copy yet")
+            return None
+        return fn(self)
+
+    # ------------------------------------------------------------------ items
+    def survey_items(self) -> list:
+        return sm.survey_points_from_dicts(self.project.survey_points)
+
+    def contour_items(self) -> list:
+        return sm.contours_from_dicts(self.project.contours)
+
+    def _layer_shown(self, name) -> bool:
+        lay = next((x for x in self.project.layers if x.name == name), None)
+        return lay is None or bool(lay.visible)
+
+    def _survey_points_xyz(self, only_selected=False) -> np.ndarray:
+        items = [s for s in self.survey_items() if self._layer_shown(s.layer)]
+        if only_selected and self.survey_selection:
+            picked = [s for s in items if s.id in self.survey_selection]
+            items = picked or items
+        L = [np.asarray(s.xyz, float).reshape(-1, 3) for s in items]
+        return np.vstack(L) if L else np.zeros((0, 3))
+
+    @staticmethod
+    def _next_id(dicts) -> int:
+        ids = [d.get("id") for d in dicts if isinstance(d, dict) and isinstance(d.get("id"), int)]
+        return max(ids, default=0) + 1
+
+    def _survey_to_design(self, xyz, epsg=None, name="survey") -> np.ndarray:
+        """(N, 3) in the file's CRS (EPSG *epsg*, or the design's own real-world numbers when None) as design
+        coordinates. An empty design not on the map takes the points' place first."""
+        from ..geodetect import has_real_coordinates
+        from ..loaders import _recentre_offset
+
+        prj = self.project
+        xyz = np.asarray(xyz, float).reshape(-1, 3)
+        empty = (prj.scene_bounds() is None and prj.data is None and not prj.survey_points
+                 and not prj.location.is_set and not has_real_coordinates(prj.offset))
+        if empty and epsg is None:
+            prj.offset = _recentre_offset(xyz)
+        xy = prj._photo_local(xyz[:, :2], epsg, name)  # the GeoTIFF / photo placement rules
+        if epsg is not None and prj.location.is_set:
+            z = prj.geo_frame().to_local(xyz, crs=f"EPSG:{int(epsg)}")[:, 2]
+        else:
+            z = xyz[:, 2] - float(np.asarray(prj.offset, float)[2])
+        return np.column_stack([xy, z])
+
+    # ------------------------------------------------------------------ Survey points
+    def import_survey_points_dialog(self, path=None):
+        from PySide6 import QtWidgets
+
+        if path is None:
+            path, _ = QtWidgets.QFileDialog.getOpenFileName(self, "Import survey points", "", POINT_FILTER)
+            if not path:
+                return None
+        try:
+            dlg = make_import_dialog(path, self)
+        except Exception as e:
+            return self.error(f"Could not read {path}: {e}")
+        if dlg.exec() != QtWidgets.QDialog.Accepted:
+            return None
+        try:
+            report = self.import_survey_points(path, dlg.guess(), dlg.epsg())
+        except Exception as e:
+            return self.error(f"Could not import the survey points: {e}")
+        if not getattr(self, "synchronous", False):
+            QtWidgets.QMessageBox.information(self, "Survey points", report)
+        return report
+
+    def import_survey_points(self, path, guess=None, epsg=None) -> str:
+        """Read point file *path* (guessed when *guess* is None) into one Survey points item on the Survey layer (one
+        undo step). Returns the report."""
+        from pathlib import Path
+
+        from ..survey import points_io as pio
+
+        path = Path(path)
+        if guess is None:
+            guess = pio.sniff(pio._clean_lines(pio._read_text(path).splitlines()))
+        got = pio.read_points(path, guess, epsg)
+        if not len(got.xyz):
+            raise ValueError(f"No points could be read from {path.name}.")
+        prj = self.project
+        prj.checkpoint()
+        xyz = self._survey_to_design(got.xyz, epsg, path.name)
+        lay = sm.survey_layer(prj)
+        item = sm.SurveyPoints(self._next_id(prj.survey_points), path.stem, list(got.ids), xyz, list(got.codes),
+                               layer=lay.name)
+        prj.survey_points.append(item.to_dict())
+        self._after_model_change()
+        lines = [f"{_plural(len(got.ids), 'point')} imported from {path.name} on the {lay.name} layer."]
+        if got.duplicates:
+            shown = ", ".join(got.duplicates[:20]) + (" …" if len(got.duplicates) > 20 else "")
+            lines.append(f"Repeated IDs (the last values kept): {shown}")
+        if got.skipped_rows:
+            lines.append(f"Skipped: {_plural(got.skipped_rows, 'row')} without usable numbers.")
+        report = "\n".join(lines)
+        self.statusBar().showMessage(lines[0])
+        return report
+
+    def set_show_point_codes(self, on: bool):
+        """Every Survey points item's labels with or without codes (one undo step)."""
+        prj = self.project
+        on = bool(on)
+        if not prj.survey_points or all(bool(d.get("show_codes")) == on for d in prj.survey_points):
+            return
+        prj.checkpoint()
+        for d in prj.survey_points:
+            d["show_codes"] = on
+        self.render_survey()
+
+    # ------------------------------------------------------------------ drawing
+    def render_survey(self, render=True):
+        """The survey points (markers, "ID height" labels) and contours, on layers that are shown."""
+        import pyvista as pv
+
+        pl = self.plotter
+        for name in getattr(self, "_survey_names", []):
+            pl.remove_actor(name, render=False)
+        self._survey_names = names = []
+        prj = self.project
+        colours = {lay.name: lay.color for lay in prj.layers}
+        for s in self.survey_items():
+            if not self._layer_shown(s.layer) or not len(s.xyz):
+                continue
+            xyz = np.asarray(s.xyz, float)
+            colour = POINT_COLOUR
+            name = f"survey_pts_{s.id}"
+            pl.add_points(pv.PolyData(xyz), color=colour, point_size=7, render_points_as_spheres=True,
+                          name=name, pickable=False, reset_camera=False)
+            names.append(name)
+            k = min(len(xyz), LABEL_LIMIT)
+            labels = []
+            for i in range(k):
+                t = f"{s.ids[i]} {xyz[i, 2]:.2f}"
+                if s.show_codes and s.codes[i]:
+                    t += f" {s.codes[i]}"
+                labels.append(t)
+            name = f"survey_lbl_{s.id}"
+            pl.add_point_labels(xyz[:k] + [0.0, 0.0, 0.15], labels, name=name, font_size=10, text_color="black",
+                                shape_opacity=0.0, show_points=False, always_visible=False, reset_camera=False)
+            names.append(name)
+        for c in self.contour_items():
+            if not self._layer_shown(c.layer) or not c.lines:
+                continue
+            from ..survey.contours import is_index_level
+
+            groups = {False: [], True: []}
+            for lv, pts in c.lines:
+                groups[is_index_level(lv, c.interval, c.index_every)].append((lv, np.asarray(pts, float)))
+            rgb = colours.get(c.layer)
+            colour = CONTOUR_COLOUR if rgb is None else tuple(v / 255 for v in rgb)
+            for index, lines in groups.items():
+                if not lines:
+                    continue
+                P, cells, base = [], [], 0
+                for _lv, pts in lines:
+                    P.append(pts)
+                    cells.append(np.concatenate([[len(pts)], np.arange(base, base + len(pts))]))
+                    base += len(pts)
+                mesh = pv.PolyData(np.vstack(P), lines=np.concatenate(cells))
+                name = f"survey_ct{'i' if index else ''}_{c.id}"
+                pl.add_mesh(mesh, color=colour, line_width=3 if index else 1, name=name, pickable=False,
+                            reset_camera=False, lighting=False)
+                names.append(name)
+            if groups[True]:
+                at = np.array([pts[len(pts) // 2] for _lv, pts in groups[True]]) + [0.0, 0.0, 0.1]
+                name = f"survey_ctl_{c.id}"
+                pl.add_point_labels(at, [f"{lv:g}" for lv, _p in groups[True]], name=name, font_size=10,
+                                    text_color="black", shape_opacity=0.0, show_points=False, reset_camera=False)
+                names.append(name)
+        if render:
+            pl.render()
+
+    # ------------------------------------------------------------------ snapping
+    def _survey_snap_xyz(self) -> np.ndarray:
+        return self._survey_points_xyz()
+
+    def _snap_geometry(self):
+        """Object snap's edges and centres (ui/cadtools.py) with the survey points as Endpoints."""
+        base = super()._snap_geometry()
+        if not getattr(self, "project", None) or not self.project.survey_points:
+            return base
+        if getattr(self, "_survey_snap_cache", (None,))[0] is not base:
+            P = self._survey_snap_xyz()[:, :2]
+            segs = np.vstack([np.asarray(base[0], float).reshape(-1, 4), np.column_stack([P, P])])
+            self._survey_snap_cache = (base, (segs, base[1]))
+        return self._survey_snap_cache[1]
+
+    def _ext_snap_points(self, p, reach: float) -> tuple:
+        """Dimension and path snapping (ui/extension_tools.py): the survey points are corners too."""
+        corners, middles = super()._ext_snap_points(p, reach)
+        if not self.project.survey_points:
+            return corners, middles
+        S = self._survey_snap_xyz()
+        S = S[np.linalg.norm(S - np.asarray(p, float), axis=1) <= reach]
+        if len(S):
+            corners = np.vstack([np.asarray(corners, float).reshape(-1, 3), S])
+        return corners, middles
+
+    def _survey_snap(self, p, x, y, pixels: float = SNAP_PIXELS):
+        """The Measure tool: a point within *pixels* of a survey point on the screen goes onto it."""
+        if p is None or not self.project.survey_points:
+            return p
+        from ..gui import _world_to_display
+
+        S = self._survey_snap_xyz()
+        if not len(S):
+            return p
+        ren = self._renderer_at(x, y) if hasattr(self, "_renderer_at") else self.plotter.renderer
+        cam = np.asarray(ren.GetActiveCamera().GetPosition(), float)
+        reach = max(1.0, 0.05 * float(np.linalg.norm(cam - np.asarray(p, float))))
+        S = S[np.linalg.norm(S - np.asarray(p, float), axis=1) <= reach]
+        best, bd = None, pixels
+        for q in S:
+            sx, sy = _world_to_display(self.plotter, q, ren)[:2]
+            d = float(np.hypot(sx - x, sy - y))
+            if d <= bd:
+                best, bd = q, d
+        return p if best is None else np.asarray(best, float)
+
+    # ------------------------------------------------------------------ ground from points
+    def make_ground_dialog(self):
+        from PySide6 import QtWidgets
+
+        from .. import cad
+
+        if not len(self._survey_points_xyz(True)):
+            return self._hint("Make ground: import survey points first (☰ Tools › Survey › Survey points…)")
+        text, ok = QtWidgets.QInputDialog.getText(self, "Make ground from points",
+                                                  "Longest triangle side in metres (blank: no limit):")
+        if not ok:
+            return None
+        max_edge = None
+        if text.strip():
+            try:
+                max_edge = cad.parse_length(text)
+            except Exception:
+                return self.error(f"{text!r} is not a length.")
+            if max_edge <= 0:
+                return self.error("The longest side must be more than 0.")
+        return self.make_ground_from_points(max_edge)
+
+    def make_ground_from_points(self, max_edge=None):
+        """A terrain through the picked survey points (all when none are picked), one undo step."""
+        from ..survey.ground import ground_from_points
+
+        xyz = self._survey_points_xyz(True)
+        if len(xyz) < 3:
+            self._hint("Make ground: it needs at least three survey points")
+            return None
+        V, F = ground_from_points(xyz, max_edge)
+        if not len(F):
+            self._hint("Make ground: those points give no triangles (in a line, or the longest side is too short)")
+            return None
+        m = self._add_terrain(V, F, "Ground from points")
+        self.statusBar().showMessage(f"Ground from {_plural(len(xyz), 'point')} ({len(F):,} triangles)")
+        return m
+
+    # ------------------------------------------------------------------ height map
+    def height_map_dialog(self, path=None):
+        from PySide6 import QtWidgets
+
+        if path is None:
+            path, _ = QtWidgets.QFileDialog.getOpenFileName(self, "Height map as ground", "", HEIGHT_MAP_FILTER)
+            if not path:
+                return None
+        try:
+            return self.height_map_ground(path)
+        except Exception as e:
+            return self.error(f"Could not make ground from {path}: {e}")
+
+    def _photo_grounds(self) -> list:
+        hidden = set(getattr(self, "hidden_models", set()))
+        return [m for m in self.project.models if m.id not in hidden and len(m.parts) == 1
+                and m.parts[0].name == "photo" and m.parts[0].image is not None]
+
+    def height_map_ground(self, path, drape=None):
+        """A height map (one-band GeoTIFF or ESRI ASCII grid) as a terrain (one undo step), placed by the GeoTIFF
+        rules. *drape*: lay the design's map photo on it (None: ask when there is one)."""
+        from pathlib import Path
+
+        from ..survey.ground import budget_for_level, dem_ground, is_height_map, read_dem
+
+        path = Path(path)
+        if not is_height_map(path):
+            raise ValueError(f"{path.name} is not a height map (one band of heights).")
+        dem = read_dem(path)
+        V, F = dem_ground(dem, budget_for_level("auto"))
+        if not len(F):
+            self._hint("Height map: the map has no heights to make ground from")
+            return None
+        kept_offset = np.array(self.project.offset, float)
+        V = self._survey_to_design(V, dem.epsg, path.name)
+        try:
+            m = self._add_terrain(V, F, f"Ground from {path.stem}")
+        except Exception:
+            self.project.offset = kept_offset
+            raise
+        photos = self._photo_grounds()
+        if photos and drape is None and not getattr(self, "synchronous", False):
+            from PySide6 import QtWidgets
+
+            drape = QtWidgets.QMessageBox.question(self, "Height map as ground", "Lay the map photo on the new "
+                                                   "ground?") == QtWidgets.QMessageBox.Yes
+        if photos and drape:
+            self._drape_photo(m, photos)
+        self.statusBar().showMessage(f"Ground from {path.name} ({len(F):,} triangles)")
+        return m
+
+    def _drape_photo(self, terrain, photos) -> bool:
+        """The map photo laid on *terrain* as its picture (part of the step that made it)."""
+        from dataclasses import replace
+
+        lo, hi = (np.asarray(v, float) for v in terrain.bounds())
+        best = None
+        for ph in photos:
+            W = np.asarray(ph.world_parts()[0][1], float)
+            a, b = W[:, :2].min(0), W[:, :2].max(0)
+            overlap = np.prod(np.clip(np.minimum(b, hi[:2]) - np.maximum(a, lo[:2]), 0, None))
+            if overlap > 0 and (best is None or overlap > best[0]):
+                best = (overlap, ph, W)
+        if best is None:
+            return False
+        _o, ph, W = best
+        origin, eu, ev = W[3, :2], W[2, :2] - W[3, :2], W[0, :2] - W[3, :2]  # LL, LL→LR, LL→UL
+        M = np.column_stack([eu, ev])
+        if abs(np.linalg.det(M)) < 1e-12:
+            return False
+        inv = np.linalg.inv(M)
+        image = ph.parts[0].image
+        parts = []
+        for p, (_n, Vw, *_r) in zip(terrain.parts, terrain.world_parts()):
+            uv = (np.asarray(Vw, float)[:, :2] - origin) @ inv.T
+            parts.append(replace(p, uv=np.clip(uv, 0.0, 1.0), image=image))
+        terrain.parts = parts
+        terrain._bounds_cache = None
+        self._after_model_change()
+        return True
+
+    # ------------------------------------------------------------------ contours
+    def _contour_terrain(self, ask=True):
+        """The selected terrain, else the only one, else the one the user picks (None: none, or cancelled)."""
+        from .sandbox_tools import is_terrain
+
+        _bids, mids = self._selection()
+        sel = [self.project.model(i) for i in mids]
+        sel = [m for m in sel if m is not None and is_terrain(m)]
+        if sel:
+            return sel[0]
+        ts = self.terrains()
+        if len(ts) == 1:
+            return ts[0]
+        if not ts or not ask:
+            return None
+        from PySide6 import QtWidgets
+
+        names = [f"{m.name} (#{m.id})" for m in ts]
+        name, ok = QtWidgets.QInputDialog.getItem(self, "Contours", "Which terrain?", names, 0, False)
+        return ts[names.index(name)] if ok else None
+
+    def contours_dialog(self):
+        from PySide6 import QtWidgets
+
+        m = self._contour_terrain()
+        if m is None:
+            if not self.terrains():
+                self._hint("Contours: make a ground first (☰ Tools › Survey or Sandbox)")
+            return None
+        old = next((c for c in self.contour_items() if c.terrain_id == m.id), None)
+        d = QtWidgets.QDialog(self)
+        d.setWindowTitle(f"Contours of {m.name}")
+        f = QtWidgets.QFormLayout(d)
+        interval = QtWidgets.QDoubleSpinBox(decimals=2, minimum=0.01, maximum=1000.0, suffix=" m")
+        interval.setValue(old.interval if old else 1.0)
+        every = QtWidgets.QSpinBox(minimum=1, maximum=100)
+        every.setValue(old.index_every if old else 5)
+        f.addRow("Interval", interval)
+        f.addRow("Index line every", every)
+        b = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
+        b.accepted.connect(d.accept)
+        b.rejected.connect(d.reject)
+        f.addRow(b)
+        if d.exec() != QtWidgets.QDialog.Accepted:
+            return None
+        return self.make_contours(m.id, interval.value(), every.value())
+
+    def make_contours(self, terrain_id, interval=1.0, index_every=5):
+        """Contour lines of terrain *terrain_id* as one Contours item (replacing that terrain's earlier one), one
+        undo step."""
+        from ..survey.contours import contour_lines
+
+        m = self.project.model(terrain_id)
+        if m is None:
+            return None
+        V, F = self._model_mesh(m)
+        got = contour_lines(V, F, float(interval), int(index_every))
+        if not got:
+            self._hint("Contours: no contour level crosses that terrain at this interval")
+            return None
+        prj = self.project
+        prj.checkpoint()
+        lay = sm.survey_layer(prj)
+        cid = self._next_id(prj.contours)
+        prj.contours = [d for d in prj.contours if not (isinstance(d, dict) and d.get("terrain_id") == m.id)]
+        c = sm.Contours(cid, f"Contours of {m.name}", m.id, float(interval), int(index_every),
+                        [(lv, pts) for lv, _ix, pts in got], layer=lay.name)
+        prj.contours.append(c.to_dict())
+        self._after_model_change()
+        self.statusBar().showMessage(f"{_plural(len(got), 'contour line')} every {float(interval):g} m")
+        return c

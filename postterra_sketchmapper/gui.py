@@ -68,6 +68,7 @@ from .ui.mappaint import MAP_MATERIALS, MapPaintTools
 from .ui.sketchup_extras import SketchUpExtras, parse_array
 from .ui.sketchup_tools import CLICK_TOOLS as SU_CLICK_TOOLS, SketchUpTools
 from .ui.extension_tools import EXT_CLICK_TOOLS, ExtensionTools
+from .ui.survey_tools import SurveyTools
 from .ui.turntools import TurnTools
 from .ui.su_keys import SuKeys  # SketchUp's Quick Reference Card keys the other tools don't cover
 from .ui.arc3 import ThreePointArc  # SketchUp's 3 Point Arc
@@ -448,7 +449,7 @@ class TextStickerDialog(QtWidgets.QDialog):
 
 
 # =========================================================================== main window
-class MainWindow(SuKeys, RectAxes, ComponentTools, CompactTools, NavigationTools, SketchUpExtras, ExtensionTools, TurnTools, SketchUpTools, LargeToolSet, DefaultTray, TrayPanels, SketchTools, CadTools, MapTools, MapLayer,
+class MainWindow(SurveyTools, SuKeys, RectAxes,ComponentTools, CompactTools, NavigationTools, SketchUpExtras, ExtensionTools, TurnTools, SketchUpTools, LargeToolSet, DefaultTray, TrayPanels, SketchTools, CadTools, MapTools, MapLayer,
                  MapPaintTools, FaceTools, CutTools, FacadeTools, OrnamentTools, KhubaibTools, DesignTools, CommunityTools,
                  WarehouseTools, LabelPick, SelectMove, RoofSelect, RoofTools, SizeBoxes, FreeRectangles,
                  SkylineTools, ThreePointArc, StickerTools, QtWidgets.QMainWindow):
@@ -609,6 +610,7 @@ class MainWindow(SuKeys, RectAxes, ComponentTools, CompactTools, NavigationTools
         self._init_roof_select()  # Select: a click on a roof piece picks just the roof (ui/roofsel.py)
         self._init_roof_tools()  # Roof: put a roof piece on a building and change it (ui/rooftools.py)
         self._init_warehouse()  # ☰ › 3D Warehouse: ready-made models (ui/warehousetools.py)
+        self._init_survey_tools()  # ☰ Tools › Survey, File › Import survey points… (ui/survey_tools.py)
         self._init_tray()
         self._init_compact()  # File › Make the model compact…
         self._init_find_box()  # the top bar's "Find a tool…" (ui/toolfinder.py): needs the menu, rail and tray
@@ -2936,6 +2938,7 @@ class MainWindow(SuKeys, RectAxes, ComponentTools, CompactTools, NavigationTools
         self.render_group_marks()
         self._sketch_after_render()
         self.render_measurements(render=False)  # after an undo: as the project has them (ui/labelpick.py)
+        self.render_survey(render=False)  # survey points and contours (ui/survey_tools.py)
         self.render_ground(render=False)
         self.render_shadows(render=False)
         if getattr(self, "compare", None) is not None and self.compare.active:  # the left side follows the edit
@@ -5064,7 +5067,8 @@ class MainWindow(SuKeys, RectAxes, ComponentTools, CompactTools, NavigationTools
     # ---- tape measure
     def _tape_point(self, x, y):
         hit = self._pick(x, y, self.model_actors + list(self.sticker_actors.values()))
-        return hit[2] if hit is not None else self._ground_point(x, y)
+        p = hit[2] if hit is not None else self._ground_point(x, y)
+        return self._survey_snap(p, x, y)  # onto a survey point near the mouse (ui/survey_tools.py)
 
     def _tape_click(self, x, y):
         if self._guide_click(x, y):  # SketchUp's Tape Measure guides (ui/sketchup_extras.py)

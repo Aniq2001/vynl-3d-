@@ -1,0 +1,206 @@
+"""Opening any .skp through OpenSKP (skp_open.py): the vendored OpenSKP parses the file, SketchMapper triangulates."""
+import io
+
+import numpy as np
+import pytest
+from PIL import Image
+from skp_helpers import CROSS_CHECK, DATA, IN2, model_area, model_box, reference, textured_part, triangle_normals
+
+from postterra_sketchmapper import skp_native, skp_open
+from postterra_sketchmapper.loaders import MeshModel
+from postterra_sketchmapper.third_party.openskp import _core, create
+from postterra_sketchmapper.third_party.openskp.model import SkpFile
+
+INCH = 0.0254
+FIXTURES = sorted(f for f in DATA.glob("*.skp") if f.name not in CROSS_CHECK)
+# fixtures OpenSKP reads only in part (SkpModel.unread_root_entities): skp_open refuses them rather than bring in
+# half a model, so the SketchUp SDK can have its try
+READ_IN_PART = {"classic_scenes_2018.skp": 65}
+
+
+def _fixtures():
+    for f in FIXTURES:
+        marks = ()
+        if f.name in READ_IN_PART:
+            marks = pytest.mark.xfail(raises=skp_open.SkpOpenError, strict=True,
+                                      reason="OpenSKP reads only part of it, so skp_open refuses it")
+        yield pytest.param(f, id=f.name, marks=marks)
+
+
+@pytest.mark.parametrize("path", _fixtures())
+def test_every_2013_to_2020_fixture_matches_openskps_own_reading(path):
+    area, lo, hi = reference(path)
+    if area == 0:
+        with pytest.raises(ValueError, match="No faces found"):
+            skp_open.load(path)
+        return
+    m = skp_open.load(path)
+    assert model_area(m) == pytest.approx(area, rel=0.005)
+    got_lo, got_hi = model_box(m)
+    assert np.allclose(got_lo, lo, atol=0.001) and np.allclose(got_hi, hi, atol=0.001)
+
+
+def test_a_file_openskp_reads_only_in_part_is_refused_not_half_imported():
+    for name, unread in READ_IN_PART.items():
+        assert SkpFile.open(DATA / name).parse().unread_root_entities == unread
+        with pytest.raises(skp_open.SkpOpenError, match=rf"^{unread} items of the file could not be read$"):
+            skp_open.load(DATA / name)
+
+
+def test_openskps_own_triangulation_is_never_used(monkeypatch):
+    calls = []
+
+    def fail(*args, **kwargs):
+        calls.append(args)
+        raise AssertionError("OpenSKP's own triangulation was used")
+
+    monkeypatch.setattr(_core, "triangulate_face_3d", fail)
+    for path in FIXTURES:
+        try:
+            skp_open.load(path)
+        except ValueError as e:
+            assert "No faces found" in str(e)
+        except skp_open.SkpOpenError:
+            assert path.name in READ_IN_PART
+    assert not calls
+
+
+# ---------------------------------------------------------------- files written with the vendored writer
+def _save(builder, tmp_path, name):
+    path = tmp_path / name
+    builder.save(str(path))
+    return path
+
+
+def _png(width, height):
+    """A PNG whose top-left pixel is red and the rest green."""
+    im = Image.new("RGBA", (width, height), (10, 200, 30, 255))
+    im.putpixel((0, 0), (255, 0, 0, 255))
+    buf = io.BytesIO()
+    im.save(buf, "PNG")
+    return buf.getvalue()
+
+
+def _textured_file(tmp_path):
+    """A 40 x 10 inch face with a 4 x 2 pixel texture applied 20 x 10 inches (no pins), and a red face beside it."""
+    b = create.create()
+    grass = b.add_texture_material_bytes("Grass", _png(4, 2), applied_width=20, applied_height=10)
+    red = b.add_material("Red", (255, 0, 0))
+    b.add_face([(0, 0, 0), (40, 0, 0), (40, 10, 0), (0, 10, 0)], material=grass)
+    b.add_face([(0, 20, 0), (40, 20, 0), (40, 30, 0), (0, 30, 0)], material=red)
+    return _save(b, tmp_path, "textured.skp")
+
+
+def test_a_face_with_a_hole_keeps_its_hole(tmp_path):
+    b = create.create()
+    b.add_face([(0, 0, 0), (200, 0, 0), (200, 0, 100), (0, 0, 100)],
+               holes=[[(80, 0, 30), (120, 0, 30), (120, 0, 70), (80, 0, 70)]])
+    path = _save(b, tmp_path, "hole.skp")
+    assert model_area(skp_open.load(path)) == pytest.approx((200 * 100 - 40 * 40) * IN2, rel=1e-9)
+
+
+L_SHAPE = [(10, 10, 0), (0, 10, 0), (0, 20, 0), (30, 20, 0), (30, 0, 0), (10, 0, 0)]  # (10, 10) is the reflex corner
+
+
+@pytest.mark.parametrize("start", range(len(L_SHAPE)), ids=lambda s: "reflex corner first" if s == 0 else f"from {s}")
+def test_a_concave_face_is_not_fanned(tmp_path, start):
+    # a fan from the reflex corner happens to cover an L exactly, so the face is tried from every corner: a fan from
+    # (0, 10), say, would cover 600 square inches
+    b = create.create()
+    b.add_face(L_SHAPE[start:] + L_SHAPE[:start])
+    path = _save(b, tmp_path, "l_shape.skp")
+    assert model_area(skp_open.load(path)) == pytest.approx((30 * 20 - 10 * 10) * IN2, rel=1e-9)
+
+
+def test_matrix_matches_openskps_transform_point():
+    m13 = [0, -1, 0, 1, 0, 0, 0, 0, 1, 10, 20, 30, 0.5]
+    p = (1.0, 2.0, 3.0)
+    assert np.allclose((skp_open._matrix(m13) @ [*p, 1])[:3], _core.transform_point(p, m13))
+    assert np.allclose(skp_open._matrix([]), np.eye(4))  # no matrix: where it is, as transform_point
+
+
+def test_mirrored_and_painted_copies_face_out_and_take_their_paint(tmp_path):
+    b = create.create()
+    red = b.add_material("Red", (255, 0, 0))
+    blue = b.add_material("Blue", (0, 0, 255))
+    with b.add_component_definition("Tile") as tile:
+        tile.add_face([(0, 0, 0), (10, 0, 0), (10, 10, 0), (0, 10, 0)])  # unpainted, normal +Z
+    b.add_instance(tile, translation=(100, 0, 0), material=red)
+    b.add_instance(tile, translation=(200, 0, 0), material=blue, matrix3x3=(-1, 0, 0, 0, 1, 0, 0, 0, 1))
+    path = _save(b, tmp_path, "copies.skp")
+    m = skp_open.load(path)
+    parts = {p.name: p for p in m.parts}
+    assert set(parts) == {"Red", "Blue"}
+    assert parts["Red"].color == (255, 0, 0) and parts["Blue"].color == (0, 0, 255)
+    for p in parts.values():  # every triangle normal points +Z
+        assert (triangle_normals(p)[:, 2] > 0.99).all()
+    x = parts["Blue"].vertices[:, 0] + m.offset[0]
+    assert np.allclose([x.min(), x.max()], [190 * INCH, 200 * INCH])  # the mirrored copy
+
+
+def test_a_face_takes_its_front_material_then_the_copys_paint_then_its_back_material(tmp_path):
+    b = create.create()
+    front = b.add_material("Front", (255, 0, 0))
+    paint = b.add_material("Paint", (0, 255, 0))
+    back = b.add_material("Back", (0, 0, 255))
+    with b.add_component_definition("Panel") as panel:
+        panel.add_face([(0, 0, 0), (10, 0, 0), (10, 10, 0), (0, 10, 0)], material=front, back_material=back)
+        panel.add_face([(20, 0, 0), (30, 0, 0), (30, 10, 0), (20, 10, 0)], back_material=back)
+        panel.add_face([(40, 0, 0), (50, 0, 0), (50, 10, 0), (40, 10, 0)])
+    b.add_instance(panel, translation=(0, 0, 0))
+    b.add_instance(panel, translation=(0, 100, 0), material=paint)
+    path = _save(b, tmp_path, "sides.skp")
+    parts = {p.name: p for p in skp_open.load(path).parts}
+    squares = {name: model_area(MeshModel(parts=[p])) / (100 * IN2) for name, p in parts.items()}
+    # unpainted copy: front, back, default; painted copy: front, paint, paint
+    assert squares == pytest.approx({"Front": 2, "Back": 1, "Default": 1, "Paint": 2})
+    assert parts["Default"].color == skp_native.DEFAULT_COLOUR and parts["Paint"].color == (0, 255, 0)
+
+
+def test_textures_come_in_as_images_at_their_tile_size(tmp_path):
+    part = textured_part(skp_open.load(_textured_file(tmp_path)))
+    assert part.name == "Grass"
+    assert part.image.shape == (2, 4, 4) and part.image.dtype == np.uint8 and part.uv.shape == (len(part.vertices), 2)
+    assert tuple(part.image[0, 0]) == (255, 0, 0, 255)  # as Pillow opens it: row 0 is the top
+    assert np.ptp(part.uv[:, 0]) == pytest.approx(2.0) and np.ptp(part.uv[:, 1]) == pytest.approx(1.0)
+    assert len(part.vertices) == 3 * len(part.faces)  # every triangle its own three corners
+
+
+def test_the_2017_tiff_fixture_has_its_texture():
+    assert any(p.image is not None for p in skp_open.load(DATA / "texture_tiff_2017.skp").parts)
+
+
+def test_an_unreadable_texture_comes_in_as_its_colour(tmp_path, monkeypatch):
+    assert skp_open._image(b"not an image") is None
+    path = _textured_file(tmp_path)
+    colour = next(tuple(m.color[:3]) for m in SkpFile.open(path).parse().materials if m.name == "Grass")
+    monkeypatch.setattr(skp_open, "_image", lambda data: None)
+    parts = {p.name: p for p in skp_open.load(path).parts}
+    assert set(parts) == {"Grass", "Red"}  # the rest of the file still opens
+    grass = parts["Grass"]
+    assert grass.image is None and grass.uv is None and grass.color == colour
+    assert model_area(MeshModel(parts=[grass])) == pytest.approx(40 * 10 * IN2, rel=1e-9)
+
+
+@pytest.mark.parametrize("name", sorted(CROSS_CHECK))
+def test_2021_files_read_the_same_as_skp_native(name):
+    a, b = skp_native.load(DATA / name), skp_open.load(DATA / name)
+    assert model_area(b) == pytest.approx(model_area(a), rel=0.005)
+    assert np.allclose(model_box(a), model_box(b), atol=0.001)
+
+
+def test_a_file_openskp_cant_follow_is_a_skp_open_error(tmp_path):
+    bad = tmp_path / "bad.skp"
+    bad.write_bytes(b"\xff\xfe\xff\x0e" + bytes(300))
+    with pytest.raises(skp_open.SkpOpenError) as e:
+        skp_open.load(bad)
+    assert e.value.__cause__ is not None and "\n" not in str(e.value) and str(e.value)
+
+
+def test_running_out_of_memory_is_not_turned_into_a_skp_open_error(monkeypatch):
+    def parse(self):
+        raise MemoryError
+
+    monkeypatch.setattr(SkpFile, "parse", parse)
+    with pytest.raises(MemoryError):
+        skp_open.load(DATA / "nesting_2017.skp")

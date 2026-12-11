@@ -1,10 +1,14 @@
 """Annotations of drawing sheets in the owner's floor-plan style (decision 4) (no Qt).
 
 - Arrowed dimensions: a line with filled arrowheads (not ticks) and its text along it, on the outer side.
-- Plan chains: along every side of a plan, outside it, a chain stopping at each corner seen from that side (and at
-  every registered chain point), plus a total chain beyond it.
+- Plan chains: along every side of a plan, beyond everything drawn, a chain stopping at each corner of the drawn
+  geometry truly seen from that side (and at every registered chain point, which wins over a wall-face corner next to
+  it), plus a total chain beyond it when the side has more than one span. Their texts never overlap each other, the
+  drawing or an extension line: when the usual place is taken they go to the other side of the chain, then to a
+  second row with a short leader.
 - Labels: building and room labels in red (name, area, L x W for rectangles); door widths in red.
-- Level marks on sections and elevations; the model's own dimensions where they lie in the view plane.
+- Level marks on sections and elevations (staggered in columns when close on paper); the model's own dimensions
+  where they lie in the view plane.
 - Door swings: an open leaf and its quarter arc.
 
 Everything is drawn in view mm into ``ctx.drawing``; the sizes below are paper mm. Nothing here raises on odd input
@@ -14,6 +18,8 @@ Everything is drawn in view mm into ``ctx.drawing``; the sizes below are paper m
 from __future__ import annotations
 
 import math
+import sys
+from dataclasses import dataclass
 
 import numpy as np
 import shapely
@@ -29,21 +35,31 @@ from .drawing import CHAR_W, INK, LINE_PITCH, RED, Drawing, Line, Text
 ARROW_LEN = 2.5
 ARROW_HALF = 0.6
 DIM_TEXT = 2.5
-CHAIN_GAP = 8.0  # first chain from the outline
+CHAIN_GAP = 8.0  # first chain beyond everything drawn
 TOTAL_GAP = 6.0  # total chain beyond the first one
-EXT_GAP = 1.5  # extension lines start this far off the outline ...
+EXT_GAP = 1.5  # extension lines start this far off the corner ...
 EXT_OVER = 1.5  # ... and run this far past their chain
 MIN_STOP_GAP = 3.0  # stops closer than this along a side are one
 MAX_STOPS = 40  # the gap grows until a side has at most this many stops
 
 TEXT_OFF = 0.8  # between a dimension line and its text
+TEXT_CLEAR = 1.0  # a text stays centred on its span while its width plus this fits; spans shorter than two
+#                   arrowheads plus this have their arrowheads outside, pointing in
 PAST_END = 1.0  # between the far end and a text moved past it
+TEXT_PAD = 0.1  # round a chain text, kept clear of other texts and lines
+ROW_GAP = 1.0  # between the first and the second row of chain texts
+ROW_SHIFT = 1.0  # steps a second-row text slides along its chain to find room
 ANGLE_SNAP = 1.0  # degrees: a dominant direction this close to the paper's axes is the axes
 SIMPLIFY = 0.02  # corners this close to the line through their neighbours are none (cut loops along a wall)
-SEEN_EPS = 0.01  # the outline is shrunk by this before rays are tested against its inside
+GRID = 0.001  # drawn lines are snapped to this grid before they are joined
+RAY_EPS = 0.05  # a corner's ray starts this far out from it
+FREE_SNAP = 0.2  # a line's loose end this close to another line is no corner (a gap left by hidden lines)
+SIL_SHRINK = 0.05  # the closed silhouette is shrunk by this before rays are tested against it
 LEVEL_GAP = 6.0  # level marks start this far right of the drawing
-LEVEL_LEN = 14.0  # their line
+LEVEL_LEN = 14.0  # shortest level line (it is made long enough for the longest label)
 LEVEL_TRI = (1.0, 1.6)  # their triangle: half width, height
+LEVEL_ROOM = DIM_TEXT + 1.0 + 0.6  # closest two levels on paper in one column (labels sit 0.6 above their line)
+LEVEL_COL_GAP = 3.0  # between columns of staggered level marks
 DOOR_TEXT = 2.0
 ARC_STEPS = 16  # a quarter arc as this many straight pieces
 
@@ -52,8 +68,11 @@ LEVEL_MERGE = 0.05  # levels this close are one
 MAX_LEVELS = 8
 DOOR_PROBE = 0.3  # how far each side of a door the footprint is probed for the building's inside
 DOOR_REACH = 3.0  # a door is on a plan when its bottom is at most this far below the cut (its own floor)
-NO_SWING = ("door_sliding", "door_shutter", "door_garage")
+CLOSE_M = 1.0  # openings narrower than twice this (doorways) are closed when finding what a side sees
+CHAIN_POINT_WINS = 0.5  # a corner this close (along the side) to a registered chain point gives way to it
+NO_SWING = ("door_sliding", "door_shutter", "door_garage")  # drawn as they are, with no swing
 
+_COS_TURN = math.cos(math.radians(1.0))
 _SIDES = (((1.0, 0.0), (0.0, 1.0)), ((1.0, 0.0), (0.0, -1.0)),  # top, bottom: (along, out) in the plan's own frame
           ((0.0, 1.0), (1.0, 0.0)), ((0.0, 1.0), (-1.0, 0.0)))  # right, left
 
@@ -78,6 +97,10 @@ def _rot(deg: float) -> np.ndarray:
     a = math.radians(deg)
     c, s = math.cos(a), math.sin(a)
     return np.array([[c, -s], [s, c]])
+
+
+def _text_w(text: str, height: float) -> float:
+    return max(len(r) for r in str(text).split("\n")) * CHAR_W * height
 
 
 def _polys(g) -> list:
@@ -125,12 +148,52 @@ def _door_keys(ctx) -> set:
     return {it.key for it in ctx.scene.items if it.door}
 
 
+def swings(item) -> bool:
+    """True for a door drawn as a swing on plans (panel, double, glass, arched ...); sliding doors, shutters and
+    garage doors keep their own geometry."""
+    door = getattr(item, "door", None)
+    if not door:
+        return False
+    design = str(door.get("design", "")) if isinstance(door, dict) else ""
+    return design not in NO_SWING
+
+
+def _text_frame(u) -> tuple:
+    """(angle in degrees, along (2,), up (2,)) of a text running along u, turned to read from the bottom or the right."""
+    ang = math.degrees(math.atan2(u[1], u[0]))
+    if ang > 90.0 + 1e-9:
+        ang -= 180.0
+    elif ang <= -90.0 + 1e-9:
+        ang += 180.0
+    th = math.radians(ang)
+    return ang, np.array([math.cos(th), math.sin(th)]), np.array([-math.sin(th), math.cos(th)])
+
+
 # ---- arrowed dimensions -----------------------------------------------------------------------------------------------
 
+def _arrow_pieces(a, b) -> tuple:
+    """(line points, [two arrowhead triangles]) of a dimension a -> b, tips on a and b. The arrowheads sit inside
+    the span, or outside pointing in (with the line run out under them) on a span shorter than two arrowheads and
+    TEXT_CLEAR."""
+    a, b = np.asarray(a, float), np.asarray(b, float)
+    u = _unit(b - a)
+    n = np.array([-u[1], u[0]])
+    w = n * ARROW_HALF
+    if float(np.linalg.norm(b - a)) < 2 * ARROW_LEN + TEXT_CLEAR:
+        line = np.array([a - u * ARROW_LEN, b + u * ARROW_LEN])
+        tris = [np.array([a, a - u * ARROW_LEN + w, a - u * ARROW_LEN - w]),
+                np.array([b, b + u * ARROW_LEN + w, b + u * ARROW_LEN - w])]
+    else:
+        line = np.array([a, b])
+        tris = [np.array([a, a + u * ARROW_LEN + w, a + u * ARROW_LEN - w]),
+                np.array([b, b - u * ARROW_LEN + w, b - u * ARROW_LEN - w])]
+    return line, tris
+
+
 def arrow_dimension(a, b, out, text, rgb=INK) -> Drawing:
-    """A dimension a -> b (view mm): the line, two filled arrowheads whose tips touch a and b, and the text along it
-    on the *out* side, reading from the bottom or the right. A span too short for its text and two arrowheads has
-    its text just past the far end (b)."""
+    """A dimension a -> b (view mm): the line, two filled arrowheads whose tips touch a and b (outside, pointing in,
+    on a span shorter than two arrowheads and TEXT_CLEAR), and the text along it on the *out* side, reading from the
+    bottom or the right: centred while its width and TEXT_CLEAR fit the span, else just past the far end (b)."""
     d = Drawing()
     a, b = _v2(a), _v2(b)
     if not (np.isfinite(a).all() and np.isfinite(b).all()):
@@ -139,28 +202,20 @@ def arrow_dimension(a, b, out, text, rgb=INK) -> Drawing:
     if u is None:
         return d
     span = float(np.linalg.norm(b - a))
-    n = np.array([-u[1], u[0]])
     o = np.asarray(out, float).reshape(2)
     o = _unit(o - u * float(o @ u)) if np.isfinite(o).all() else None
-    o = n if o is None else o
-    d.line("dim", [a, b], rgb=rgb)
-    for tip, back in ((a, u), (b, -u)):
-        base = tip + back * ARROW_LEN
-        d.fill("dim", [[tip, base + n * ARROW_HALF, base - n * ARROW_HALF]], rgb=rgb)
+    o = np.array([-u[1], u[0]]) if o is None else o
+    line, tris = _arrow_pieces(a, b)
+    d.line("dim", line, rgb=rgb)
+    for t in tris:
+        d.fill("dim", [t], rgb=rgb)
     text = str(text or "")
     if not text:
         return d
-    ang = math.degrees(math.atan2(u[1], u[0]))
-    if ang > 90.0 + 1e-9:
-        ang -= 180.0
-    elif ang <= -90.0 + 1e-9:
-        ang += 180.0
-    th = math.radians(ang)
-    along, up = np.array([math.cos(th), math.sin(th)]), np.array([-math.sin(th), math.cos(th)])
+    ang, along, up = _text_frame(u)
     side = 1.0 if float(o @ up) >= 0 else -1.0
     valign = "bottom" if side > 0 else "top"
-    width = max(len(r) for r in text.split("\n")) * CHAR_W * DIM_TEXT
-    if span >= width + 2 * ARROW_LEN:
+    if span >= _text_w(text, DIM_TEXT) + TEXT_CLEAR:
         pos, align = (a + b) / 2 + up * side * TEXT_OFF, "center"
     else:
         pos = b + u * PAST_END + up * side * TEXT_OFF
@@ -169,7 +224,7 @@ def arrow_dimension(a, b, out, text, rgb=INK) -> Drawing:
     return d
 
 
-# ---- chains around plans ----------------------------------------------------------------------------------------------
+# ---- what a plan's chains go round ------------------------------------------------------------------------------------
 
 def plan_outline(ctx):
     """The union of the building footprints and the cut regions in view mm (doors left out), corners on straight
@@ -194,35 +249,204 @@ def plan_outline(ctx):
     return unary_union(ps) if ps else None
 
 
-def dominant_angle(outline) -> float:
-    """Degrees in (-45, 45]: the outline edges' length-weighted direction modulo 90°, 0 within ANGLE_SNAP of it."""
+def _linear(g):
+    """Every ring and line of a geometry."""
+    for p in shapely.get_parts(g):
+        t = p.geom_type
+        if t == "Polygon":
+            yield p.exterior
+            yield from p.interiors
+        elif t in ("LineString", "LinearRing"):
+            yield p
+        elif t.startswith("Multi") or t == "GeometryCollection":
+            yield from _linear(p)
+
+
+def dominant_angle(geom) -> float:
+    """Degrees in (-45, 45]: the edges' length-weighted direction modulo 90°, 0 within ANGLE_SNAP of it."""
     sx = sy = 0.0
-    for p in _polys(outline):
-        for ring in (p.exterior, *p.interiors):
-            c = np.asarray(ring.coords, float)[:, :2]
-            dv = np.diff(c, axis=0)
-            length = np.hypot(dv[:, 0], dv[:, 1])
-            th = 4.0 * np.arctan2(dv[:, 1], dv[:, 0])
-            sx += float((length * np.cos(th)).sum())
-            sy += float((length * np.sin(th)).sum())
+    if geom is None:
+        return 0.0
+    for ring in _linear(geom):
+        c = np.asarray(ring.coords, float)[:, :2]
+        if len(c) < 2:
+            continue
+        dv = np.diff(c, axis=0)
+        length = np.hypot(dv[:, 0], dv[:, 1])
+        th = 4.0 * np.arctan2(dv[:, 1], dv[:, 0])
+        sx += float((length * np.cos(th)).sum())
+        sy += float((length * np.sin(th)).sum())
     if math.hypot(sx, sy) < 1e-12:
         return 0.0
     a = math.degrees(math.atan2(sy, sx)) / 4.0
     return 0.0 if abs(a) < ANGLE_SNAP else a
 
 
-def _corners(poly) -> np.ndarray:
+def _drawn_segments(drawing, classes=("cut", "outline")) -> np.ndarray:
+    """(M, 2, 2) every straight piece of the drawing's lines of those classes."""
     out = []
-    for p in _polys(poly):
-        for ring in (p.exterior, *p.interiors):
-            out.append(np.asarray(ring.coords, float)[:-1, :2])
-    return np.concatenate(out) if out else np.zeros((0, 2))
+    for p in drawing.prims:
+        if isinstance(p, Line) and p.cls in classes and len(p.pts) >= 2:
+            q = np.vstack([p.pts, p.pts[:1]]) if p.closed else p.pts
+            out.append(np.stack([q[:-1], q[1:]], axis=1))
+    if not out:
+        return np.zeros((0, 2, 2))
+    s = np.concatenate(out)
+    return s[np.isfinite(s).all(axis=(1, 2)) & (np.linalg.norm(s[:, 1] - s[:, 0], axis=1) > 0)]
+
+
+def _prim_points(drawing) -> np.ndarray:
+    """(N, 2) every point of every primitive (texts by their estimated box)."""
+    out = []
+    for p in drawing.prims:
+        if isinstance(p, Line):
+            out.append(p.pts)
+        elif hasattr(p, "rings"):
+            out.extend(p.rings)
+        elif isinstance(p, Text):
+            out.append(p.corners())
+    out = [np.asarray(q, float).reshape(-1, 2) for q in out if len(q)]
+    if not out:
+        return np.zeros((0, 2))
+    allp = np.concatenate(out)
+    return allp[np.isfinite(allp).all(1)]
+
+
+def _ring_segments(geom) -> np.ndarray:
+    out = []
+    for ring in _linear(geom) if geom is not None else ():
+        c = np.asarray(ring.coords, float)[:, :2]
+        if len(c) >= 2:
+            out.append(np.stack([c[:-1], c[1:]], axis=1))
+    return np.concatenate(out) if out else np.zeros((0, 2, 2))
+
+
+def _corner_candidates(parts) -> np.ndarray:
+    """(N, 2) corners of merged, noded lines: where a line turns, where lines meet, and loose ends not just short
+    of another line."""
+    if not len(parts):
+        return np.zeros((0, 2))
+    simp = shapely.simplify(parts, SIMPLIFY)
+    cands, ends, owner = [], [], []
+    for i, p in enumerate(simp):
+        c = shapely.get_coordinates(p)
+        if len(c) < 2:
+            continue
+        if len(c) >= 4 and np.allclose(c[0], c[-1], atol=GRID):
+            ring = c[:-1]
+            d1, d2 = ring - np.roll(ring, 1, axis=0), np.roll(ring, -1, axis=0) - ring
+            n = np.linalg.norm(d1, axis=1) * np.linalg.norm(d2, axis=1)
+            cosv = np.where(n > 0, (d1 * d2).sum(1) / np.where(n > 0, n, 1.0), 1.0)
+            cands.append(ring[cosv < _COS_TURN])
+        else:
+            cands.append(c[1:-1])
+            ends += [c[0], c[-1]]
+            owner += [i, i]
+    if ends:
+        E, own = np.array(ends), np.array(owner)
+        _, inv, cnt = np.unique(np.round(E / GRID).astype(np.int64), axis=0, return_inverse=True, return_counts=True)
+        free = np.flatnonzero(cnt[np.asarray(inv).reshape(-1)] == 1)
+        keep = np.ones(len(E), bool)
+        if len(free):
+            qi, ti = shapely.STRtree(simp).query(shapely.points(E[free]), predicate="dwithin", distance=FREE_SNAP)
+            near = qi[ti != own[free][qi]]
+            keep[free[np.unique(near)]] = False
+        cands.append(E[keep])
+    cands = [c for c in cands if len(c)]
+    if not cands:
+        return np.zeros((0, 2))
+    C = np.concatenate(cands)
+    _, first = np.unique(np.round(C / GRID).astype(np.int64), axis=0, return_index=True)
+    return C[np.sort(first)]
+
+
+def _silhouette(lines, outline, k: float):
+    """What the plan covers, doorways closed and holes filled (local mm), or None."""
+    try:
+        faces = list(shapely.get_parts(shapely.polygonize(shapely.get_parts(lines)))) if lines is not None else []
+    except Exception:
+        faces = []
+    faces = [f for f in faces if f.geom_type == "Polygon" and f.area > 0] + _polys(outline)
+    if not faces:
+        return None
+    r = CLOSE_M * k
+    closed = shapely.union_all(faces).buffer(r).buffer(-r)
+    filled = [Polygon(p.exterior) for p in _polys(closed)]
+    return shapely.union_all(filled) if filled else None
+
+
+@dataclass
+class _Frame:
+    """A plan's drawn geometry in its own frame (turned by -alpha; view = local @ R.T)."""
+    R: np.ndarray
+    lines: object  # noded drawn cut and outline lines (prepared)
+    parts: np.ndarray  # the same, merged into parts
+    sil: object  # silhouette shrunk by SIL_SHRINK (prepared) or None
+    sil_full: object
+    corners: np.ndarray  # (N, 2)
+    pts: np.ndarray  # (M, 2) every point of the geometry
+    ext: np.ndarray  # (K, 2) every point of everything drawn so far
+
+
+def _plan_frame(ctx) -> _Frame | None:
+    outline = plan_outline(ctx)
+    segs = _drawn_segments(ctx.drawing)
+    if outline is None and not len(segs):
+        return None
+    alpha = dominant_angle(outline if outline is not None else shapely.multilinestrings(shapely.linestrings(segs)))
+    R = _rot(alpha)
+    local = affinity.rotate(outline, -alpha, origin=(0, 0)) if outline is not None and alpha else outline
+    L = segs @ R if len(segs) else _ring_segments(local)
+    if not len(L):
+        return None
+    lines = shapely.union_all(shapely.linestrings(L), grid_size=GRID)
+    if lines.is_empty:
+        return None
+    parts = shapely.get_parts(shapely.line_merge(lines))
+    sil_full = _silhouette(lines, local, _k(ctx))
+    sil = None
+    if sil_full is not None:
+        sil = sil_full.buffer(-SIL_SHRINK)
+        sil = None if sil.is_empty else sil
+    shapely.prepare(lines)
+    if sil is not None:
+        shapely.prepare(sil)
+    pts = shapely.get_coordinates(lines)
+    if local is not None:
+        pts = np.vstack([pts, shapely.get_coordinates(local)])
+    ext = _prim_points(ctx.drawing)
+    return _Frame(R, lines, parts, sil, sil_full, _corner_candidates(parts), pts, ext @ R if len(ext) else ext)
+
+
+def _seen(fr: _Frame, P, O, w_to: float) -> np.ndarray:
+    """Which points see out of the plan along O: a ray from each, out to w_to, meets no drawn cut or outline line and
+    does not enter the plan's silhouette."""
+    if not len(P):
+        return np.zeros(0, bool)
+    start = P + O * RAY_EPS
+    end = P + O[None, :] * np.maximum(w_to - P @ O, 2 * RAY_EPS)[:, None]
+    rays = shapely.linestrings(np.stack([start, end], axis=1))
+    hit = shapely.intersects(rays, fr.lines)
+    if fr.sil is not None:
+        hit |= shapely.intersects(rays, fr.sil)
+    return ~hit
+
+
+def _foot(fr: _Frame, s: float, A, O, lo: float, hi: float) -> float:
+    """How far out (along O) the plan reaches at s along A; hi when the line misses it."""
+    try:
+        line = LineString([A * s + O * (lo - 1.0), A * s + O * (hi + 1.0)])
+        geoms = [fr.lines] + ([fr.sil_full] if fr.sil_full is not None else [])
+        c = np.concatenate([shapely.get_coordinates(line.intersection(g)) for g in geoms])
+    except Exception:
+        return hi
+    return float((c @ O).max()) if len(c) else hi
 
 
 def merge_stops(vals, feet, gap: float) -> tuple[list, list]:
     """Stops along a side, sorted, closer than *gap* merged into the first of them; the first and the last stop are
-    always kept (the last one moves to the far end). feet: how far out the outline reaches at each stop (the
-    largest of those merged)."""
+    always kept (the last one moves to the far end). feet: how far out the plan reaches at each stop (the largest of
+    those merged)."""
     order = np.argsort(vals, kind="stable")
     v, f = np.asarray(vals, float)[order], np.asarray(feet, float)[order]
     ks, kf = [float(v[0])], [float(f[0])]
@@ -241,110 +465,195 @@ def merge_stops(vals, feet, gap: float) -> tuple[list, list]:
     return ks, kf
 
 
-def _foot(local, s: float, A, O, lo: float, hi: float, W: float) -> float:
-    """How far out (along O) the outline reaches at s along A; W when the line misses it."""
-    try:
-        line = LineString([A * s + O * (lo - 1.0), A * s + O * (hi + 1.0)])
-        c = shapely.get_coordinates(line.intersection(local))
-    except Exception:
-        return W
-    return float((c @ O).max()) if len(c) else W
+# ---- chains -----------------------------------------------------------------------------------------------------------
+
+@dataclass
+class _Chain:
+    A: np.ndarray  # along, in the plan's frame
+    O: np.ndarray  # out
+    ks: list  # stops along A
+    kf: list  # how far out the plan reaches at each
+    W: float  # the outer edge of everything drawn on this side
+    total_off: float = TOTAL_GAP
+
+    @property
+    def has_total(self) -> bool:
+        return len(self.ks) > 2
+
+    @property
+    def wc(self) -> float:
+        return self.W + CHAIN_GAP
+
+    @property
+    def wt(self) -> float:
+        return self.wc + self.total_off
+
+    def at(self, s, w) -> np.ndarray:
+        return self.A * s + self.O * w
+
+    def box(self, s0, s1, w0, w1) -> tuple:
+        """The local axis-aligned box of an along/out range."""
+        p, q = self.at(s0, w0), self.at(s1, w1)
+        return min(p[0], q[0]), min(p[1], q[1]), max(p[0], q[0]), max(p[1], q[1])
 
 
 def plan_chains(ctx) -> None:
-    """Arrowed chains along every side of a plan, CHAIN_GAP outside the outline, and a total chain TOTAL_GAP beyond
-    it; extension lines from EXT_GAP off the outline to EXT_OVER past their chain. All on "dim"."""
+    """Arrowed chains along every side of a plan, CHAIN_GAP beyond everything drawn, and a total chain TOTAL_GAP
+    beyond that when a side has more than one span; extension lines from EXT_GAP off each stop's corner to EXT_OVER
+    past their chain. Stops: the corners of the drawn cut and outline lines truly seen from that side and every
+    registered chain point (a corner within CHAIN_POINT_WINS of one gives way to it). All on "dim"."""
     if not _looks_down(ctx):
         return
-    outline = plan_outline(ctx)
-    if outline is None:
+    fr = _plan_frame(ctx)
+    if fr is None:
         return
-    alpha = dominant_angle(outline)
-    R = _rot(alpha)  # the plan's own frame -> view mm
-    local = affinity.rotate(outline, -alpha, origin=(0, 0)) if alpha else outline
-    C = _corners(local)
-    if len(C) < 2:
-        return
-    allc = shapely.get_coordinates(local)
-    try:
-        shrunk = local.buffer(-SEEN_EPS)
-    except Exception:
-        shrunk = None
-    if shrunk is not None and not shrunk.is_empty:
-        shapely.prepare(shrunk)
-    else:
-        shrunk = None
-    P = kinds.chain_points(ctx)
-    P = ctx.to_view(P) @ R if len(P) else np.zeros((0, 2))  # rows times R = R.T applied: view -> the plan's frame
-    P = P[np.isfinite(P).all(1)]
     k = _k(ctx)
-    reach = float(np.ptp(allc, axis=0).max()) + 10.0
+    P = kinds.chain_points(ctx)
+    P = ctx.to_view(P) @ fr.R if len(P) else np.zeros((0, 2))
+    P = P[np.isfinite(P).all(1)]
+    chains = []
     for along, out in _SIDES:
         A, O = np.array(along), np.array(out)
-        s_all, w_all = allc @ A, allc @ O
-        s0, s1, W = float(s_all.min()), float(s_all.max()), float(w_all.max())
+        s_geo, w_geo = fr.pts @ A, fr.pts @ O
+        s0, s1, Wg = float(s_geo.min()), float(s_geo.max()), float(w_geo.max())
         if s1 - s0 < 1e-6:
             continue
-        if shrunk is not None:
-            rays = shapely.linestrings(np.stack([C, C + O * reach], axis=1))
-            seen = ~shapely.intersects(rays, shrunk)
-        else:
-            seen = np.ones(len(C), bool)
-        vals, feet = list(C[seen] @ A), list(C[seen] @ O)
-        for s in (P @ A if len(P) else ()):
-            if s0 - 1e-6 <= s <= s1 + 1e-6:
-                vals.append(float(s))
-                feet.append(_foot(local, float(s), A, O, float(w_all.min()), W, W))
-        if len(vals) < 2:
-            continue
-        gap = MIN_STOP_GAP
+        W = max(Wg, float((fr.ext @ O).max())) if len(fr.ext) else Wg
+        C = fr.corners[_seen(fr, fr.corners, O, Wg + 1.0)]
+        cv, cf = C @ A, C @ O
+        cp = P @ A if len(P) else np.zeros(0)
+        cp = cp[(cp >= s0 - 1e-6) & (cp <= s1 + 1e-6)]
+        pf = np.array([_foot(fr, float(s), A, O, float(w_geo.min()), Wg) for s in cp])
+        gap, ks = MIN_STOP_GAP, None
         for _ in range(200):
+            keep = np.ones(len(cv), bool)
+            if len(cp) and len(cv):
+                keep = np.abs(cv[:, None] - cp[None, :]).min(axis=1) >= max(CHAIN_POINT_WINS * k, gap)
+            vals, feet = np.concatenate([cv[keep], cp]), np.concatenate([cf[keep], pf])
+            if len(vals) < 2:
+                ks = None
+                break
             ks, kf = merge_stops(vals, feet, gap)
             if len(ks) <= MAX_STOPS:
                 break
             gap *= 1.25
-        _draw_chain(ctx.drawing, ks, kf, W, A, O, R, k)
+        if ks is not None and len(ks) >= 2:
+            chains.append(_Chain(A, O, ks, kf, W))
+    if chains:
+        _draw_chains(ctx.drawing, chains, fr, k)
 
 
-def _clear_of(dim: Drawing, placed: list) -> None:
-    """When the text of *dim* overlaps a text already placed on its chain, mirror it to the line's other side (the
-    inner side, between the chain and the outline) if that side is clear; then add its box to *placed*."""
-    t = next((p for p in dim.prims if isinstance(p, Text)), None)
-    if t is None:
-        return
-    box = Polygon(t.corners())
-    if any(box.intersection(q).area > 1e-3 for q in placed):
-        line = next(p for p in dim.prims if isinstance(p, Line))
-        th = math.radians(t.angle)
-        up = np.array([-math.sin(th), math.cos(th)])
-        pos = t.pos - 2.0 * up * float((t.pos - line.pts[0]) @ up)
-        valign = "top" if t.valign == "bottom" else "bottom"
-        moved = Text(t.cls, pos, t.text, t.height, t.angle, t.align, valign, t.rgb, t.bold)
-        mbox = Polygon(moved.corners())
-        if not any(mbox.intersection(q).area > 1e-3 for q in placed):
-            t.pos, t.valign, box = moved.pos, valign, mbox
-    placed.append(box)
-
-
-def _draw_chain(drawing, ks, kf, W, A, O, R, k) -> None:
-    wc, wt = W + CHAIN_GAP, W + CHAIN_GAP + TOTAL_GAP
-    out = R @ O
-
-    def at(s, w):
-        return R @ (A * s + O * w)
-
-    placed: list = []
-    for s, t in zip(ks[:-1], ks[1:]):
-        dim = arrow_dimension(at(s, wc), at(t, wc), out, fmt_m((t - s) / k))
-        _clear_of(dim, placed)
-        drawing.extend(dim)
-    drawing.extend(arrow_dimension(at(ks[0], wt), at(ks[-1], wt), out, fmt_m((ks[-1] - ks[0]) / k)))
-    last = len(ks) - 1
-    for i, (s, f) in enumerate(zip(ks, kf)):
-        top = (wt if i in (0, last) else wc) + EXT_OVER
-        start = min(f, W) + EXT_GAP
+def _chain_geometry(c: _Chain) -> tuple:
+    """(lines, triangles) of a chain in the plan's frame: its spans, its total, its extension lines."""
+    lines, tris = [], []
+    for sa, sb in zip(c.ks[:-1], c.ks[1:]):
+        line, tr = _arrow_pieces(c.at(sa, c.wc), c.at(sb, c.wc))
+        lines.append(line)
+        tris += tr
+    if c.has_total:
+        line, tr = _arrow_pieces(c.at(c.ks[0], c.wt), c.at(c.ks[-1], c.wt))
+        lines.append(line)
+        tris += tr
+    last = len(c.ks) - 1
+    for i, (s, f) in enumerate(zip(c.ks, c.kf)):
+        top = (c.wt if c.has_total and i in (0, last) else c.wc) + EXT_OVER
+        start = min(f, c.W) + EXT_GAP
         if top > start:
-            drawing.line("dim", [at(s, start), at(s, top)])
+            lines.append(np.array([c.at(s, start), c.at(s, top)]))
+    return lines, tris
+
+
+class _Placer:
+    """Finds room for texts (local axis-aligned boxes): clear of placed texts, of the static lines and of leaders."""
+
+    def __init__(self, static: list):
+        self.tree = shapely.STRtree(static)
+        self.boxes: list = []
+        self.leaders: list = []
+
+    def clear(self, box, leader=None) -> bool:
+        b = (box[0] - TEXT_PAD, box[1] - TEXT_PAD, box[2] + TEXT_PAD, box[3] + TEXT_PAD)
+        if self.boxes:
+            B = np.array(self.boxes)
+            if ((B[:, 0] < b[2]) & (B[:, 2] > b[0]) & (B[:, 1] < b[3]) & (B[:, 3] > b[1])).any():
+                return False
+        g = shapely.box(*b)
+        if len(self.tree.query(g, predicate="intersects")):
+            return False
+        if self.leaders and shapely.intersects(np.array(self.leaders, dtype=object), g).any():
+            return False
+        if leader is not None and self.boxes:
+            B = np.array(self.boxes)
+            if shapely.intersects(shapely.box(B[:, 0], B[:, 1], B[:, 2], B[:, 3]), LineString(leader)).any():
+                return False
+        return True
+
+    def take(self, box, leader=None) -> None:
+        self.boxes.append(tuple(float(v) for v in box))
+        if leader is not None:
+            self.leaders.append(LineString(leader))
+
+
+def _candidates(c: _Chain, sa: float, sb: float, w: float, tw: float):
+    """(s0, s1, w0, w1, leader or None) places for the text of the span sa..sb on the chain at w, best first: its usual
+    place (centred while it fits, else past the far end), the other side of the chain, then a second row further out
+    (sliding along) with a leader from the span's middle."""
+    h, m = DIM_TEXT, (sa + sb) / 2
+    s_lo = m - tw / 2 if tw + TEXT_CLEAR <= sb - sa else sb + PAST_END
+    yield s_lo, s_lo + tw, w + TEXT_OFF, w + TEXT_OFF + h, None
+    yield s_lo, s_lo + tw, w - TEXT_OFF - h, w - TEXT_OFF, None
+    r0 = w + TEXT_OFF + h + ROW_GAP
+    steps = int((2 * tw + (sb - sa)) / ROW_SHIFT)
+    for i in range(2 * steps + 1):
+        cen = m + ((i + 1) // 2) * ROW_SHIFT * (1 if i % 2 else -1)
+        lo, hi = cen - tw / 2, cen + tw / 2
+        tip = min(max(m, lo + 0.3), hi - 0.3)
+        yield lo, hi, r0, r0 + h, [c.at(m, w), c.at(tip, r0 - 0.2)]
+
+
+def _draw_chains(drawing, chains: list, fr: _Frame, k: float) -> None:
+    static_geo = list(fr.parts)
+    for attempt in range(2):
+        geo = [_chain_geometry(c) for c in chains]
+        static = static_geo + [LineString(l) for g in geo for l in g[0]] + [Polygon(t) for g in geo for t in g[1]]
+        placer = _Placer(static)
+        texts, need = [], set()
+        for ci, c in enumerate(chains):
+            spans = []
+            if c.has_total:
+                spans.append((c.ks[0], c.ks[-1], c.wt))
+            spans += [(sa, sb, c.wc) for sa, sb in zip(c.ks[:-1], c.ks[1:])]
+            for sa, sb, w in spans:
+                text = fmt_m((sb - sa) / k)
+                tw = _text_w(text, DIM_TEXT)
+                first = got = None
+                for s0, s1, w0, w1, leader in _candidates(c, sa, sb, w, tw):
+                    lb = None if leader is None else [np.asarray(p) for p in leader]
+                    first = first or (s0, s1, w0, w1, lb)
+                    if placer.clear(c.box(s0, s1, w0, w1), lb):
+                        got = (s0, s1, w0, w1, lb)
+                        break
+                if got is None:
+                    need.add(ci)
+                    got = first
+                placer.take(c.box(*got[:4]), got[4])
+                texts.append((c, got, text))
+        grow = [ci for ci in need if chains[ci].has_total and chains[ci].total_off == TOTAL_GAP]
+        if attempt or not grow:
+            break
+        for ci in grow:  # room for a second row of texts between the chain and its total
+            chains[ci].total_off = TOTAL_GAP + DIM_TEXT + ROW_GAP
+    RT = fr.R.T
+    for lines, tris in geo:
+        for line in lines:
+            drawing.line("dim", line @ RT)
+        for t in tris:
+            drawing.fill("dim", [t @ RT])
+    for c, (s0, s1, w0, w1, leader), text in texts:
+        if leader is not None:
+            drawing.line("dim", np.array(leader) @ RT)
+        ang = _text_frame(fr.R @ c.A)[0]
+        drawing.text("dim", c.at((s0 + s1) / 2, (w0 + w1) / 2) @ RT, text, DIM_TEXT, ang)
 
 
 # ---- labels -----------------------------------------------------------------------------------------------------------
@@ -412,21 +721,15 @@ def building_labels(ctx, sizes: bool = True) -> None:
 # ---- levels -----------------------------------------------------------------------------------------------------------
 
 def _ridge(b):
-    """(z, name) of a building's top: a ridged roof's eaves + rise, else top_z, else its roof piece's top."""
+    """(z, name) of the top of a building's drawn roof: top_z, else its roof piece's top; "Top" for a flat roof."""
     piece = getattr(b, "roof", None)
-    spec = getattr(piece, "spec", None)
-    kind = str(getattr(spec, "kind", "") or "")
+    kind = str(getattr(getattr(piece, "spec", None), "kind", "") or "")
     name = "Top" if kind == "flat" else "Ridge"
-    rise = getattr(spec, "rise", None)
-    if piece is not None and kind != "flat" and rise is not None:
-        try:
-            z = float(piece.eave) + float(rise)
-            if math.isfinite(z) and float(rise) > 0:
-                return z, name
-        except (TypeError, ValueError):
-            pass
     if getattr(b, "top_z", None) is not None:
-        return float(b.top_z), name
+        try:
+            return float(b.top_z), name
+        except (TypeError, ValueError):
+            return None
     if piece is not None:
         try:
             return float(piece.top()), name
@@ -436,8 +739,9 @@ def _ridge(b):
 
 
 def levels(ctx) -> list:
-    """[(z, name)] low to high: each building's base "Ground", eaves "Eaves" and ridge "Ridge"; the models' lowest
-    point "Ground" and highest "Top"; merged within LEVEL_MERGE (the building's name wins), at most MAX_LEVELS."""
+    """[(z, name)] low to high: each building's base "Ground", eaves "Eaves" and roof top "Ridge" ("Top" when flat);
+    the models' lowest point "Ground" and highest "Top"; merged within LEVEL_MERGE (the building's name wins), at
+    most MAX_LEVELS."""
     bmap = {b.id: b for b in getattr(ctx.project, "buildings", None) or []}
     cand = []  # (z, priority, name)
     zs = []
@@ -487,56 +791,85 @@ def _right_edge(ctx) -> float:
 
 
 def level_marks(ctx) -> None:
-    """Sections and elevations: right of the drawing, a short line, a filled down-pointing triangle and "+3.00 Eaves"
-    for each level, relative to the lowest ("±0.00 Ground")."""
+    """Sections and elevations: right of the drawing, a line long enough for its label, a filled down-pointing
+    triangle and "+3.00 Eaves" for each level, relative to the lowest ("±0.00 Ground"). Levels closer on paper than
+    LEVEL_ROOM go into columns side by side, so no label meets another or another level's line."""
     if not _looks_level(ctx):
         return
     lv = levels(ctx)
     if not lv:
         return
-    x0 = _right_edge(ctx) + LEVEL_GAP
-    tx = x0 + 3.0
     hw, h = LEVEL_TRI
     ax, ay = float(ctx.proj.anchor[0]), float(ctx.proj.anchor[1])
     base = lv[0][0]
+    rows = []
     for z, name in lv:
         y = float(ctx.to_view(np.array([ax, ay, z]))[0, 1])
-        if not math.isfinite(y):
-            continue
-        ctx.drawing.line("dim", [(x0, y), (x0 + LEVEL_LEN, y)])
+        if math.isfinite(y):
+            dz = z - base
+            rows.append((y, f"±0.00 {name}" if abs(dz) < 0.005 else f"{dz:+.2f} {name}"))
+    if not rows:
+        return
+    length = max(LEVEL_LEN, 3.0 + hw + 1.5 + max(_text_w(t, DIM_TEXT) for _y, t in rows) + 1.0)
+    x_base = _right_edge(ctx) + LEVEL_GAP
+    last: list = []  # the last level's y in each column
+    for y, text in sorted(rows):
+        col = next((i for i, ly in enumerate(last) if y - ly >= LEVEL_ROOM), None)
+        if col is None:
+            col = len(last)
+            last.append(y)
+        else:
+            last[col] = y
+        x0 = x_base + col * (length + LEVEL_COL_GAP)
+        tx = x0 + 3.0
+        ctx.drawing.line("dim", [(x0, y), (x0 + length, y)])
         ctx.drawing.fill("dim", [[(tx, y), (tx + hw, y + h), (tx - hw, y + h)]])
-        dz = z - base
-        text = f"±0.00 {name}" if abs(dz) < 0.005 else f"{dz:+.2f} {name}"
         ctx.drawing.text("dim", (tx + hw + 1.5, y + 0.6), text, DIM_TEXT, align="left", valign="bottom")
 
 
 # ---- the model's own dimensions ---------------------------------------------------------------------------------------
 
+def _owner_key(owner):
+    try:
+        return str(owner[0]), int(owner[1])
+    except (TypeError, ValueError, IndexError, KeyError):
+        return None
+
+
 def model_dimensions(ctx) -> None:
-    """prj.dimensions lying in the view plane (a -> b and the offset square to the look, within 1e-3), for a section
-    only on its kept side; for a selection only those of its items. Text from dimensions.dimension_text."""
+    """prj.dimensions lying in the view plane (a -> b and the offset square to the look, within 1e-3); for a section
+    only on its kept side, for a plan only with both ends at or below the cut; for a selection only those of its items.
+    Text from dimensions.dimension_text."""
     if not ctx.scene.items:
         return
     look = np.asarray(getattr(ctx.proj, "look", (0.0, 0.0, -1.0)), float).reshape(3)
     keys = {it.key for it in ctx.scene.items}
     picked = ctx.spec.items is not None
     clip = ctx.clip if ctx.spec.kind == "section" else None
+    cut_z = None
+    if ctx.clip is not None and _looks_down(ctx):
+        try:
+            cut_z = float(np.asarray(ctx.clip[0], float).reshape(3)[2])
+        except (TypeError, ValueError):
+            cut_z = None
     for d in list(getattr(ctx.project, "dimensions", None) or []):
         try:
             a, b, o = (np.asarray(d[n], float).reshape(3) for n in ("a", "b", "offset"))
-            owner = d.get("owner")
             text = _dims.dimension_text(d)
+            owner = d.get("owner")
         except Exception:
             continue
         if not (np.isfinite(a).all() and np.isfinite(b).all() and np.isfinite(o).all()):
             continue
-        if picked and (not owner or (str(owner[0]), int(owner[1])) not in keys):
+        if picked and (not owner or _owner_key(owner) not in keys):
             continue
         u = _unit(b - a)
         if u is None or abs(float(u @ look)) >= 1e-3:
             continue
         uo = _unit(o)
         if uo is not None and abs(float(uo @ look)) >= 1e-3:
+            continue
+        if cut_z is not None and (a[2] > cut_z + 1e-6 or b[2] > cut_z + 1e-6):
             continue
         if clip is not None:
             origin, normal = np.asarray(clip[0], float), np.asarray(clip[1], float)
@@ -612,11 +945,12 @@ def _footprints(ctx) -> list:
 
 
 def door_swings(ctx) -> None:
-    """Plans: each door's leaf and swing, opening into the building it stands in; hinge at the jamb with the smaller
-    x (then y); double doors two half leaves, sliding doors, shutters and garage doors none; the width in red."""
+    """Plans: each swing door's leaf and swing, opening into the building it stands in; hinge at the jamb with the
+    smaller x (then y); double doors two half leaves; sliding doors, shutters and garage doors none (they keep their
+    own geometry); the width in red when it fits the opening."""
     if not _looks_down(ctx):
         return
-    doors = [it for it in ctx.scene.items if it.door]
+    doors = [it for it in ctx.scene.items if swings(it)]
     if not doors:
         return
     cut_z = float(np.asarray(ctx.clip[0], float).reshape(3)[2]) if ctx.clip is not None else None
@@ -624,8 +958,6 @@ def door_swings(ctx) -> None:
     k = _k(ctx)
     for it in doors:
         design = str(it.door.get("design", "")) if isinstance(it.door, dict) else ""
-        if design in NO_SWING:
-            continue
         p = np.asarray(it.tris, float).reshape(-1, 3)
         p = p[np.isfinite(p).all(1)]
         if len(p) < 2:
@@ -665,7 +997,9 @@ def door_swings(ctx) -> None:
         else:
             door_swing(ctx.drawing, h1, cdir, odir, w)
             pos = h1 + (cdir + odir) * w * 0.4
-        ctx.drawing.text("dim", pos, fmt_m(width), DOOR_TEXT, rgb=RED)
+        text = fmt_m(width)
+        if _text_w(text, DOOR_TEXT) + TEXT_CLEAR <= w:
+            ctx.drawing.text("dim", pos, text, DOOR_TEXT, rgb=RED)
 
 
 # ---- what the built-in views call -------------------------------------------------------------------------------------
@@ -674,8 +1008,13 @@ def _each(ctx, *fns) -> None:
     for fn in fns:
         try:
             fn(ctx)
-        except Exception:
-            pass  # an annotation that cannot be drawn is left out; the view still draws
+        except Exception as e:  # an annotation that cannot be drawn is left out; the view still draws
+            print(f"PostTerra sheets: {getattr(fn, '__name__', 'annotation')} left out of the "
+                  f"{getattr(ctx.spec, 'kind', '?')} view: {type(e).__name__}: {e}", file=sys.stderr)
+
+
+def _labels_without_sizes(ctx) -> None:
+    building_labels(ctx, sizes=False)
 
 
 def for_plan(ctx) -> None:
@@ -690,4 +1029,4 @@ def for_side(ctx) -> None:
 
 def for_site(ctx) -> None:
     """Site plans: building labels without sizes."""
-    _each(ctx, lambda c: building_labels(c, sizes=False))
+    _each(ctx, _labels_without_sizes)

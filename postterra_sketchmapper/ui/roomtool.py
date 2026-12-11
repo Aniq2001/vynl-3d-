@@ -36,8 +36,9 @@ ROOM_LABEL = "Room"
 ROOM_KEY = "Shift+M"
 ROOM_HINT = ("Drag a box on the ground, a floor or a roof (or click two corners) for a room · over a room it is "
              "added on, Alt cuts a notch · drag a room wall sideways to pull it · then type the size (4,3.5) or "
-             "distance · Esc cancels")
+             "distance · type one number first (3) to draw the next rooms at that height · Esc cancels")
 ROOM_COLOUR = "#e9e4da"
+WALL_TOP_COLOUR = "#6f675c"  # the wall tops, darker than the floors: the walls read from straight above
 PREVIEW_OK = "#00e5ff"
 PREVIEW_BAD = "#e53935"
 CLICK_PIXELS = 4  # a press and release closer than this is a click, not a drag
@@ -67,10 +68,18 @@ class RoomTools:
         self.room_preview = None  # {"ok", "text", "colour"} of the preview shown, None without one
         self.room_label_texts = []  # the label texts drawn (tests read them)
         self.room_action = None
+        self._room_height = None  # a typed height the next rooms stand at (None: as clicked)
         self.selected_rooms = set()  # ids of selected rooms; the Sheets window reads it (Select can't pick rooms yet)
         if not features.enabled("rooms"):
             return
-        from ..room_sheets import start as _room_sheets_start; _room_sheets_start()  # rooms on drawing sheets
+        try:  # rooms on drawing sheets; never stops the window opening (room_sheets.start logs its own errors)
+            from ..room_sheets import start as _room_sheets_start
+
+            _room_sheets_start()
+        except Exception as e:
+            import sys
+
+            print(f"PostTerra: rooms could not be added to drawing sheets: {e!r}", file=sys.stderr)
         from PySide6 import QtGui
 
         from .. import gui as _gui
@@ -133,6 +142,33 @@ class RoomTools:
         self._room_mesh_cache = (key, mesh)
         return mesh
 
+    @staticmethod
+    def _room_coloured(mesh, rooms):
+        """A copy of *mesh* with a cell colour "room_rgb": the wall tops darker than everything else."""
+        import shapely
+        from PySide6 import QtGui
+
+        def rgb(name):
+            c = QtGui.QColor(name)
+            return np.array([c.red(), c.green(), c.blue()], np.uint8)
+
+        mesh = mesh.copy()
+        n = mesh.compute_normals(cell_normals=True, point_normals=False, auto_orient_normals=False,
+                                 split_vertices=False)["Normals"]
+        centres = mesh.cell_centers().points
+        top = np.zeros(mesh.n_cells, bool)
+        up = n[:, 2] > 0.9
+        for r in rooms:
+            z = r.base_z + r.height
+            near = up & (np.abs(centres[:, 2] - z) < 1e-4)
+            if near.any():
+                band = rm.wall_band(r)
+                top[near] |= shapely.contains_xy(band.buffer(1e-6), centres[near, 0], centres[near, 1])
+        colours = np.tile(rgb(ROOM_COLOUR), (mesh.n_cells, 1))
+        colours[top] = rgb(WALL_TOP_COLOUR)
+        mesh.cell_data["room_rgb"] = colours
+        return mesh
+
     def render_rooms(self, render=True):
         """The rooms on shown layers (walls with their doors and windows cut through, floors) and their labels."""
         pl = self.plotter
@@ -151,8 +187,13 @@ class RoomTools:
             mesh = None
             self.statusBar().showMessage(f"The rooms could not be drawn: {e}")
         if mesh is not None and mesh.n_points:
-            pl.add_mesh(mesh, color=ROOM_COLOUR, name="rooms_mesh", pickable=False, reset_camera=False,
-                        smooth_shading=False, render=False)
+            try:
+                mesh = self._room_coloured(mesh, rooms)
+                pl.add_mesh(mesh, scalars="room_rgb", rgb=True, name="rooms_mesh", pickable=False,
+                            reset_camera=False, smooth_shading=False, render=False)
+            except Exception:  # plain, as before
+                pl.add_mesh(mesh, color=ROOM_COLOUR, name="rooms_mesh", pickable=False, reset_camera=False,
+                            smooth_shading=False, render=False)
             names.append("rooms_mesh")
         if rooms:
             pts, texts = [], []
@@ -203,8 +244,9 @@ class RoomTools:
 
         mode = self._room_mode_now()
         try:
-            plan = rm.room_plan(self.project.rooms, a, b, mode, rm.DEFAULT_THICKNESS, angle=self._room_angle(),
-                                base_z=z)
+            from .. import room_ops
+
+            plan = room_ops.plan_room(self.project, a, b, mode, z, rm.DEFAULT_THICKNESS, self._room_angle())
         except rm.RoomError as e:
             ok, text = False, _first_upper(e)
             line = self._room_box(a, b, z + 0.05)
@@ -275,6 +317,8 @@ class RoomTools:
     def _room_base_at(self, x, y) -> float:
         """The height a room drawn from (x, y) stands at: the room floor, roof or flat face clicked, else the
         ground."""
+        if getattr(self, "_room_height", None) is not None:  # typed: the next rooms stand there
+            return float(self._room_height)
         o, d = self._room_ray(x, y)
         ground = float(self.project.ground_z()) if hasattr(self.project, "ground_z") else 0.0
         cands = []
@@ -520,6 +564,8 @@ class RoomTools:
                 self.plotter.render()
         self._room_first = self._room_hover = None
         self._room_last = None
+        if mode == ROOM_MODE and getattr(self, "_room_height", None) is not None:
+            self._hint(f"{ROOM_HINT} · rooms at {self._room_height:.2f} m")
 
     # ------------------------------------------------------------------ making the room
     def _room_make(self, a, b, z, mode=None) -> bool:
@@ -614,7 +660,9 @@ class RoomTools:
             mode = self._room_mode_now()
             b = self._room_far_corner(a, self._room_hover, *sizes, rm.DEFAULT_THICKNESS)
             try:  # over a room, the typed sizes are the box's (wall centre lines), as for a typed size after
-                plan = rm.room_plan(prj.rooms, a, b, mode, rm.DEFAULT_THICKNESS, angle=self._room_angle(), base_z=z)
+                from .. import room_ops
+
+                plan = room_ops.plan_room(prj, a, b, mode, z, rm.DEFAULT_THICKNESS, self._room_angle())
                 if plan.mode != "new":
                     b = self._room_far_corner(a, self._room_hover, *sizes, 0.0)
             except rm.RoomError:
@@ -624,7 +672,22 @@ class RoomTools:
             self._room_make(a, b, z, mode)
             return True
         last = self._room_last
-        if last is None or not self._room_mark_holds(last):
+        valid = last is not None and self._room_mark_holds(last)
+        if self.click_mode == ROOM_MODE and "," not in text and ";" not in text and not (
+                valid and last["kind"] == "wall"):  # one number before the first corner: the rooms' height
+            from .. import cad
+            from ..cad import CadInputError
+
+            try:
+                h = cad.parse_length(text)
+            except CadInputError:
+                return False
+            self._room_height = float(h)
+            msg = f"Rooms at {h:.2f} m"
+            self._room_log(msg + " · draw the next rooms, or type another height")
+            self._hint(f"{ROOM_HINT} · rooms at {h:.2f} m")
+            return True
+        if not valid:
             self._room_last = None
             return False
         if last["kind"] == "wall":
@@ -687,9 +750,9 @@ class RoomTools:
         if not cands:
             return None
         t, rid = min(cands)
-        if self._room_surface_t(x, y, o)[0] < t - 0.01:
-            return None
         room = rm.find(self.project.rooms, rid)
+        if self._room_surface_t(x, y, o)[0] < t + room.thickness + 0.01:  # a door or window in the wall, or
+            return None  # anything else in front of it, comes first
         return room if self._room_editable(room) else None
 
     def delete_room(self, rid) -> tuple:

@@ -2280,6 +2280,8 @@ class MainWindow(SurveyTools, SuKeys, RectAxes,ComponentTools, CompactTools, Nav
         updatechip.add_help_items(self, m)  # Check for updates, Get updates automatically (ui/updatechip.py)
         search = m.addAction("Search commands…", lambda: self.focus_find_box())  # the top bar's "Find a tool…"
         search.setShortcuts([QtGui.QKeySequence("Ctrl+K"), QtGui.QKeySequence("Shift+S")])  # Shift+S: SketchUp's
+        from .ui import about_dialog  # Help › About: the version and the open-source parts (ui/about_dialog.py)
+        self.about_act = m.addAction("About SketchMapper…", lambda: about_dialog.open_about(self))
         th.round_menu(self.main_menu)  # rounded glass corners, should the plain menu ever be shown
         self.menuBar().hide()  # the ☰ button in the top bar opens a panel drawn from this menu (ui/menupanel.py)
 

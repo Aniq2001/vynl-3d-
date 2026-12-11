@@ -67,6 +67,13 @@ def _ink(px) -> int:
     return int((px.min(axis=-1) < INK).sum())
 
 
+def _titles(prj, sheet):
+    """Each view's title, as the layout's warnings name it."""
+    from postterra_sketchmapper.sheets.kinds import build_view
+
+    return [build_view(prj, v).title for v in sheet.views]
+
+
 def _shrunk(rect, by):
     x0, y0, x1, y1 = rect
     return x0 + by, y0 + by, x1 - by, y1 - by
@@ -106,6 +113,14 @@ def test_sheet_picture(qapp, name):
     for spec, (x0, y0, x1, y1) in zip(sheet.views, sd.boxes):
         assert _ink(_region(rgb, h, (x0, y0 + layout.VIEW_TITLE_BAND, x1, y1))) > 100, spec.kind
         assert _ink(_region(rgb, h, (x0, y0, x1, y0 + layout.VIEW_TITLE_BAND))) > 20, f"{spec.kind} title"
+
+    # a view the layout did not warn about stays inside the view area (off the title block and the notes)
+    ax0, ay0, ax1, ay1 = layout.view_area(sheet)
+    for res_title, (x0, y0, x1, y1) in zip(_titles(prj, sheet), sd.boxes):
+        if any(wn.startswith(res_title) for wn in sd.warnings):
+            continue
+        assert ax0 - 1e-6 <= x0 and x1 <= ax1 + 1e-6 and ay0 - 1e-6 <= y0 and y1 <= ay1 + 1e-6, \
+            (res_title, (x0, y0, x1, y1), (ax0, ay0, ax1, ay1))
 
     # no ink between the page edge and the frame
     m = layout.MARGIN - EDGE_CLEAR

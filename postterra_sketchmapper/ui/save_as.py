@@ -4,8 +4,8 @@ GDB, SLPK, KMZ and 3DML are map formats: they need the design's place on Earth, 
 (MapTools.export_map). 3DML (Skyline TerraExplorer) is made by Skyline's own converter, so it needs TerraExplorer Pro
 on this computer (skyline3dml.py); without it the window says so. A geodatabase is a folder, so replacing one is asked here (the file window only asks about
 files). OBJ and DAE follow "Use real-world coordinates"; SKP is always centred near 0,0, because SketchUp loses
-precision far from its origin. SKP needs Trimble's SketchUp C SDK: without it the SketchUp set-up window says how to
-get it (MapTools.sketchup_ready_or_explain). Saving another format leaves the project as it is.
+precision far from its origin. SKP is written by the built-in writer (SketchUp 2017 files, skp_save.py); Trimble's
+SketchUp C SDK is optional and used instead when it is set up (MapTools.sketchup_ready_or_explain). Saving another format leaves the project as it is.
 """
 from __future__ import annotations
 

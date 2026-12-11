@@ -9,7 +9,7 @@ from shapely.geometry import box
 
 pytest.importorskip("pyproj")
 
-from postterra_sketchmapper import skp  # noqa: E402
+from postterra_sketchmapper import features, skp  # noqa: E402
 from postterra_sketchmapper.geo import Location, LocationError  # noqa: E402
 from postterra_sketchmapper.project import Project  # noqa: E402
 from postterra_sketchmapper.ui import store  # noqa: E402
@@ -141,6 +141,8 @@ def test_map_exports_need_a_location_and_write_the_file(host, tmp_path):
 
 
 def test_the_sketchup_dialog_says_how_to_set_up_and_remembers_the_chosen_folder(host, monkeypatch, tmp_path):
+    monkeypatch.delenv("POSTTERRA_FEATURES", raising=False)
+    monkeypatch.setitem(features.DEFAULTS, "skp_open", False)  # the old path: the SDK is required
     monkeypatch.setattr(skp, "_api_instance", None)
     dlg = host.sketchup_setup_dialog("Couldn't open x.skp")
     assert "Not set up yet" in dlg.state.text() and skp.SDK_PAGE in dlg.state.text()

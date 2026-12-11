@@ -240,7 +240,7 @@ EXPORT_FORMATS = {".obj": "Wavefront OBJ", ".glb": "glTF binary", ".gltf": "glTF
                   ".off": "OFF", ".3mf": "3MF"}
 if collada_available():
     EXPORT_FORMATS[".dae"] = "Collada"
-EXPORT_FORMATS[".skp"] = "SketchUp"  # needs the SketchUp SDK (skp.py)
+EXPORT_FORMATS[".skp"] = "SketchUp"  # written built in (skp_save.py); the SketchUp SDK is optional (skp.py)
 
 Y_UP_FORMATS = {".obj", ".glb", ".gltf", ".dae"}  # the rest (STL, PLY, OFF, 3MF) are written Z-up
 

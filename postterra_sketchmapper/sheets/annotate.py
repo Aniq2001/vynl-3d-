@@ -41,6 +41,9 @@ EXT_GAP = 1.5  # extension lines start this far off the corner ...
 EXT_OVER = 1.5  # ... and run this far past their chain
 MIN_STOP_GAP = 3.0  # stops closer than this along a side are one
 MAX_STOPS = 40  # the gap grows until a side has at most this many stops
+MAX_DEPTH = 50.0  # a stop lies at most this far behind its side's outer edge (deeper ones belong to another side) ...
+END_DEPTH = 75.0  # ... a side's two extreme stops (the ends of its total) at most this far, except on the side of each
+#                   opposite pair whose extremes lie shallower: there at any depth, so each overall size shows once
 
 TEXT_OFF = 0.8  # between a dimension line and its text
 TEXT_CLEAR = 1.0  # a text stays centred on its span while its width plus this fits; spans shorter than two
@@ -474,11 +477,12 @@ class _Chain:
     ks: list  # stops along A
     kf: list  # how far out the plan reaches at each
     W: float  # the outer edge of everything drawn on this side
+    full: bool = True  # the chain reaches both of the side's extremes
     total_off: float = TOTAL_GAP
 
     @property
     def has_total(self) -> bool:
-        return len(self.ks) > 2
+        return self.full and len(self.ks) > 2
 
     @property
     def wc(self) -> float:
@@ -497,11 +501,63 @@ class _Chain:
         return min(p[0], q[0]), min(p[1], q[1]), max(p[0], q[0]), max(p[1], q[1])
 
 
+@dataclass
+class _Side:
+    A: np.ndarray
+    O: np.ndarray
+    W: float
+    cv: np.ndarray  # seen corners: along, out
+    cf: np.ndarray
+    cp: np.ndarray  # registered chain points: along, how far out the plan reaches there
+    pf: np.ndarray
+    wins: np.ndarray  # along: the chain points on this side (a corner next to one gives way to it)
+
+    def end_depth(self) -> float:
+        """How far behind the outer edge the deeper of the side's two extremes lies (inf when it has none)."""
+        vals, feet = np.concatenate([self.cv, self.cp]), np.concatenate([self.cf, self.pf])
+        if len(vals) < 2:
+            return math.inf
+        lo, hi = vals.min(), vals.max()
+        return self.W - min(feet[vals <= lo + MIN_STOP_GAP].max(), feet[vals >= hi - MIN_STOP_GAP].max())
+
+    def stops(self, k: float, overall: bool) -> _Chain | None:
+        """The side's chain: its stops merged (the gap growing until at most MAX_STOPS), none deeper than MAX_DEPTH
+        but its extremes (END_DEPTH, any depth when it carries the overall size)."""
+        gap = MIN_STOP_GAP
+        for _ in range(200):
+            keep = np.ones(len(self.cv), bool)
+            if len(self.wins) and len(self.cv):
+                keep = np.abs(self.cv[:, None] - self.wins[None, :]).min(axis=1) >= max(CHAIN_POINT_WINS * k, gap)
+            vals = np.concatenate([self.cv[keep], self.cp])
+            feet = np.concatenate([self.cf[keep], self.pf])
+            if len(vals) < 2:
+                return None
+            lo, hi = vals.min(), vals.max()
+            at_lo, at_hi = vals <= lo + gap, vals >= hi - gap
+            lo_ok = overall or self.W - feet[at_lo].max() <= END_DEPTH + 1e-6
+            hi_ok = overall or self.W - feet[at_hi].max() <= END_DEPTH + 1e-6
+            sel = self.W - feet <= MAX_DEPTH + 1e-6
+            if lo_ok:
+                sel |= at_lo
+            if hi_ok:
+                sel |= at_hi
+            if sel.sum() < 2:
+                return None
+            ks, kf = merge_stops(vals[sel], feet[sel], gap)
+            if len(ks) <= MAX_STOPS:
+                return _Chain(self.A, self.O, ks, kf, self.W, full=bool(lo_ok and hi_ok)) if len(ks) >= 2 else None
+            gap *= 1.25
+        return None
+
+
 def plan_chains(ctx) -> None:
     """Arrowed chains along every side of a plan, CHAIN_GAP beyond everything drawn, and a total chain TOTAL_GAP
-    beyond that when a side has more than one span; extension lines from EXT_GAP off each stop's corner to EXT_OVER
-    past their chain. Stops: the corners of the drawn cut and outline lines truly seen from that side and every
-    registered chain point (a corner within CHAIN_POINT_WINS of one gives way to it). All on "dim"."""
+    beyond that when a side has more than one span and reaches both its extremes; extension lines from EXT_GAP off
+    each stop's corner to EXT_OVER past their chain. Stops: the corners of the drawn cut and outline lines truly seen
+    from that side (their extension lines cross nothing drawn) and every registered chain point, where a chain point
+    on the side wins over a corner within CHAIN_POINT_WINS of it; none deeper than MAX_DEPTH behind the side's outer
+    edge but its extremes (END_DEPTH; any depth on the side of each opposite pair whose extremes lie shallower, so the
+    overall length and width show). All on "dim"."""
     if not _looks_down(ctx):
         return
     fr = _plan_frame(ctx)
@@ -511,34 +567,31 @@ def plan_chains(ctx) -> None:
     P = kinds.chain_points(ctx)
     P = ctx.to_view(P) @ fr.R if len(P) else np.zeros((0, 2))
     P = P[np.isfinite(P).all(1)]
-    chains = []
+    sides: list = []
     for along, out in _SIDES:
         A, O = np.array(along), np.array(out)
         s_geo, w_geo = fr.pts @ A, fr.pts @ O
         s0, s1, Wg = float(s_geo.min()), float(s_geo.max()), float(w_geo.max())
         if s1 - s0 < 1e-6:
+            sides.append(None)
             continue
         W = max(Wg, float((fr.ext @ O).max())) if len(fr.ext) else Wg
         C = fr.corners[_seen(fr, fr.corners, O, Wg + 1.0)]
-        cv, cf = C @ A, C @ O
-        cp = P @ A if len(P) else np.zeros(0)
-        cp = cp[(cp >= s0 - 1e-6) & (cp <= s1 + 1e-6)]
-        pf = np.array([_foot(fr, float(s), A, O, float(w_geo.min()), Wg) for s in cp])
-        gap, ks = MIN_STOP_GAP, None
-        for _ in range(200):
-            keep = np.ones(len(cv), bool)
-            if len(cp) and len(cv):
-                keep = np.abs(cv[:, None] - cp[None, :]).min(axis=1) >= max(CHAIN_POINT_WINS * k, gap)
-            vals, feet = np.concatenate([cv[keep], cp]), np.concatenate([cf[keep], pf])
-            if len(vals) < 2:
-                ks = None
-                break
-            ks, kf = merge_stops(vals, feet, gap)
-            if len(ks) <= MAX_STOPS:
-                break
-            gap *= 1.25
-        if ks is not None and len(ks) >= 2:
-            chains.append(_Chain(A, O, ks, kf, W))
+        Ps = P[((P @ A) >= s0 - 1e-6) & ((P @ A) <= s1 + 1e-6)] if len(P) else np.zeros((0, 2))
+        cp = Ps @ A
+        pf = np.array([_foot(fr, float(s), A, O, float(w_geo.min()), Wg) for s in cp]).reshape(-1)
+        wins = cp[(pf - Ps @ O) <= CHAIN_POINT_WINS * k + 1e-6] if len(cp) else cp
+        sides.append(_Side(A, O, W, C @ A, C @ O, cp, pf, wins))
+    depth = [math.inf if s is None else s.end_depth() for s in sides]
+    chains = []
+    for i, side in enumerate(sides):
+        if side is None:
+            continue
+        j = i ^ 1  # top <-> bottom, right <-> left
+        overall = depth[i] < depth[j] or (depth[i] == depth[j] and i < j)
+        c = side.stops(k, overall)
+        if c is not None:
+            chains.append(c)
     if chains:
         _draw_chains(ctx.drawing, chains, fr, k)
 

@@ -7,7 +7,7 @@ from shapely.geometry import box
 
 pytest.importorskip("pyproj")
 
-from postterra_sketchmapper import skp  # noqa: E402
+from postterra_sketchmapper import features, skp  # noqa: E402
 from postterra_sketchmapper.geo import LocationError  # noqa: E402
 from postterra_sketchmapper.loaders import collada_available  # noqa: E402
 from postterra_sketchmapper.project import Project  # noqa: E402
@@ -109,6 +109,8 @@ def test_map_formats_need_the_place_on_earth_then_are_written(host, tmp_path):
 
 
 def test_skp_needs_the_sketchup_sdk_and_is_saved_centred(host, tmp_path, monkeypatch):
+    monkeypatch.delenv("POSTTERRA_FEATURES", raising=False)
+    monkeypatch.setitem(features.DEFAULTS, "skp_open", False)  # the old path: the SDK is required
     monkeypatch.setattr(skp, "status", lambda: (False, "Needs the SketchUp C SDK."))
     with pytest.raises(skp.SketchUpUnavailable, match="SDK"):
         save_as.save_as(host, tmp_path / "site.skp")

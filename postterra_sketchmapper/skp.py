@@ -1,8 +1,9 @@
 """SketchUp files (.skp): open them as models and save the design as one.
 
-Files from SketchUp 2021 and newer open without anything extra: skp_native.py reads them. Files from SketchUp 2020
-and before, and saving .skp files, need Trimble's free SketchUp C SDK (SketchUpAPI.dll and
-SketchUpCommonPreferences.dll, Windows 64-bit). It cannot be shipped with this app: sign in at
+Every version opens without anything extra: skp_native.py reads SketchUp 2021 and newer, skp_open.py (OpenSKP) reads
+older files, and Save as SKP writes SketchUp 2017 files by itself (skp_save.py). Trimble's free SketchUp C SDK
+(SketchUpAPI.dll and SketchUpCommonPreferences.dll, Windows 64-bit) is optional: it is used for saving when it is set
+up, and as a last try for a file the built-in readers can't open. It cannot be shipped with this app: sign in at
 https://extensions.sketchup.com/sketchup-sdk with a Trimble ID, download the C SDK for Windows, and unzip it into
 the "sketchup-sdk" folder (☰ File → SketchUp files…), or set POSTTERRA_SKETCHUP_SDK to where it is. When the SDK is
 set up it reads every .skp (it brings textures too).

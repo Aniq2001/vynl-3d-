@@ -9,6 +9,9 @@ import pytest
 
 def _window(monkeypatch, tmp_path, on=True, sheets=False):
     monkeypatch.setenv("POSTTERRA_HOME", str(tmp_path / "home"))
+    from postterra_sketchmapper import features
+
+    monkeypatch.setitem(features.DEFAULTS, "survey", on)
     names = [n for n, want in (("survey", on), ("sheets", sheets)) if want]
     if names:
         monkeypatch.setenv("POSTTERRA_FEATURES", ",".join(names))

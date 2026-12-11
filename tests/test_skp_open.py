@@ -9,27 +9,16 @@ from skp_helpers import CROSS_CHECK, DATA, IN2, model_area, model_box, reference
 from postterra_sketchmapper import skp_native, skp_open
 from postterra_sketchmapper.loaders import MeshModel
 from postterra_sketchmapper.third_party.openskp import _core, create
-from postterra_sketchmapper.third_party.openskp.model import SkpFile
+from postterra_sketchmapper.third_party.openskp.model import (Definition, Edge, Face, Instance, SkpFile, SkpModel,
+                                                               Vertex)
 
 INCH = 0.0254
 FIXTURES = sorted(f for f in DATA.glob("*.skp") if f.name not in CROSS_CHECK)
-# fixtures OpenSKP reads only in part (SkpModel.unread_root_entities): skp_open refuses them rather than bring in
-# half a model, so the SketchUp SDK can have its try
+# a fixture OpenSKP reads only in part (SkpModel.unread_root_entities): what it read opens, with a warning
 READ_IN_PART = {"classic_scenes_2018.skp": 65}
 
 
-def _fixtures():
-    out = []
-    for f in FIXTURES:
-        marks = ()
-        if f.name in READ_IN_PART:
-            marks = pytest.mark.xfail(raises=skp_open.SkpOpenError, strict=True,
-                                      reason="OpenSKP reads only part of it, so skp_open refuses it")
-        out.append(pytest.param(f, id=f.name, marks=marks))
-    return out
-
-
-@pytest.mark.parametrize("path", _fixtures())
+@pytest.mark.parametrize("path", FIXTURES, ids=lambda p: p.name)
 def test_every_2013_to_2020_fixture_matches_openskps_own_reading(path):
     area, lo, hi = reference(path)
     if area == 0:
@@ -42,11 +31,37 @@ def test_every_2013_to_2020_fixture_matches_openskps_own_reading(path):
     assert np.allclose(got_lo, lo, atol=0.001) and np.allclose(got_hi, hi, atol=0.001)
 
 
-def test_a_file_openskp_reads_only_in_part_is_refused_not_half_imported():
+def test_a_file_openskp_reads_only_in_part_opens_what_was_read_with_a_warning(caplog):
     for name, unread in READ_IN_PART.items():
         assert SkpFile.open(DATA / name).parse().unread_root_entities == unread
-        with pytest.raises(skp_open.SkpOpenError, match=rf"^{unread} items of the file could not be read$"):
-            skp_open.load(DATA / name)
+        caplog.clear()
+        with caplog.at_level("WARNING", logger=skp_open.__name__):
+            m = skp_open.load(DATA / name)
+        assert model_area(m) > 0
+        said = [r.getMessage() for r in caplog.records if r.name == skp_open.__name__]
+        assert said == [f"{name}: {unread} items of the file could not be read and were left out."]
+
+
+def _placed(ref, x=0.0, y=0.0):
+    return Instance(ref_idx=ref, matrix=[1, 0, 0, 0, 1, 0, 0, 0, 1, x, y, 0, 1])
+
+
+def test_a_component_placed_inside_itself_is_left_out(tmp_path, monkeypatch):
+    # only a damaged file has one: placed twice inside itself it would make 2 ** 64 copies, a hang
+    loop = Definition(id=7, name="Loop", instances=[_placed(7, x=20), _placed(7, y=20)])
+    for i, (x, y) in enumerate([(0, 0), (10, 0), (10, 10), (0, 10)], start=1):
+        loop.vertices[i] = Vertex(i, x, y, 0.0)
+        loop.edges[i] = Edge(i, i, i % 4 + 1)
+    loop.faces[1] = Face(1, loops=[[(e, 1) for e in range(1, 5)]], normal=(0.0, 0.0, 1.0))
+    model = SkpModel(definitions={7: loop}, root=Definition(name="ROOT", instances=[_placed(7), _placed(7, x=100)]))
+    monkeypatch.setattr(SkpFile, "parse", lambda self: model)
+    monkeypatch.setattr(skp_open, "MAX_DEPTH", 8)  # without the guard: 2 x 255 squares, quickly, not a hang
+    path = tmp_path / "loop.skp"
+    path.write_bytes(b"")
+    m = skp_open.load(path)
+    assert model_area(m) == pytest.approx(2 * 100 * IN2, rel=1e-9)  # once per placement in the model
+    lo, hi = model_box(m)
+    assert np.allclose(lo, 0.0) and np.allclose(hi, np.array([110.0, 10.0, 0.0]) * INCH)
 
 
 def test_openskps_own_triangulation_is_never_used(monkeypatch):
@@ -62,8 +77,6 @@ def test_openskps_own_triangulation_is_never_used(monkeypatch):
             skp_open.load(path)
         except ValueError as e:
             assert "No faces found" in str(e)
-        except skp_open.SkpOpenError:
-            assert path.name in READ_IN_PART
     assert not calls
 
 

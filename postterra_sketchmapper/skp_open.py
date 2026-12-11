@@ -4,8 +4,9 @@ OpenSKP (vendored in third_party/openskp, MIT) parses the file: SketchUp 2013-20
 vertices, edges, faces with holes, groups and components with their placement, materials and textures. SketchMapper
 then triangulates the faces itself, with skp_native's mesher (simple convex faces as fans, faces with holes or dents
 cut inside their outline), not with OpenSKP's own triangulation. Each group or component definition is triangulated
-once, in its own inches, and every visible copy of it is placed; hidden faces and hidden copies are left out. Models
-come in metres, Z up, one part per material.
+once, in its own inches, and every visible copy of it is placed; hidden faces and hidden copies are left out, and so
+is a component placed inside itself (only a damaged file has one). Models come in metres, Z up, one part per material.
+When OpenSKP can read only part of an older file, what it read comes in and a warning is logged.
 
 Materials: a face takes its front material, else the paint of the group or component it sits in (passed down to the
 copies inside it), else its back material, else none (the grey "Default" part). A textured material keeps its image
@@ -17,6 +18,7 @@ image Pillow can't decode comes in as the material's colour.
 from __future__ import annotations
 
 import io
+import logging
 from pathlib import Path
 
 import numpy as np
@@ -27,6 +29,7 @@ from .third_party.openskp._face_groups import compute_face_uv, face_uv_basis
 from .third_party.openskp.errors import SkpParseError
 from .third_party.openskp.model import SkpFile
 
+log = logging.getLogger(__name__)
 MAX_DEPTH = 64  # groups and components inside each other, as skp_native and the SDK reader
 
 
@@ -206,19 +209,22 @@ class _Assembler:
         return corners, np.arange(len(corners), dtype=np.int64).reshape(-1, 3), np.asarray(uv, float).reshape(-1, 2)
 
     # ------------------------------------------------------------------ the walk
-    def place(self, definition, matrix, paint, depth):
+    def place(self, definition, matrix, paint, depth, path=frozenset()):
+        """Place a definition and, inside it, its visible copies of others. *path*: the definitions it sits in."""
         if depth > MAX_DEPTH:
             return
         mirrored = np.linalg.det(matrix[:3, :3]) < 0
         for key, (corners, tris, uv) in self.groups_of(definition, paint).items():
             pts = corners @ matrix[:3, :3].T + matrix[:3, 3]
             self.out.setdefault(key, []).append((pts, tris[:, ::-1] if mirrored else tris, uv))
+        path = path | {id(definition)}
         for inst in definition.instances:
             child = self.model.definitions.get(inst.ref_idx)
-            if inst.hidden or child is None:
+            # a component inside itself (only a damaged file has one) is left out: it would never end
+            if inst.hidden or child is None or id(child) in path:
                 continue
             own = self.material(inst.material_id)
-            self.place(child, matrix @ _matrix(inst.matrix), own if own is not None else paint, depth + 1)
+            self.place(child, matrix @ _matrix(inst.matrix), own if own is not None else paint, depth + 1, path)
 
     def parts(self):
         from .loaders import MeshPart
@@ -244,8 +250,8 @@ class _Assembler:
 def load(path):
     """A .skp file of any SketchUp version as a MeshModel (metres, Z up), read with OpenSKP.
 
-    Raises SkpOpenError when OpenSKP can't follow the file or reads only part of it, ValueError when nothing in it
-    is visible."""
+    Raises SkpOpenError when OpenSKP can't follow the file, ValueError when nothing in it is visible. When OpenSKP
+    could read only part of the file, what it read opens and a warning is logged."""
     from .loaders import MeshModel, _recentre_offset
 
     try:
@@ -254,9 +260,10 @@ def load(path):
         raise
     except Exception as e:
         raise SkpOpenError(_reason(e)) from e
-    if model.unread_root_entities > 0:  # nothing is brought in half
-        n = model.unread_root_entities
-        raise SkpOpenError(f"{n} item{'s' if n != 1 else ''} of the file could not be read")
+    n = model.unread_root_entities
+    if n > 0:
+        log.warning("%s: %d item%s of the file could not be read and %s left out.", Path(path).name, n,
+                    "s" if n != 1 else "", "were" if n != 1 else "was")
     work = _Assembler(model)
     work.place(model.root, np.eye(4), None, 0)
     parts = work.parts()

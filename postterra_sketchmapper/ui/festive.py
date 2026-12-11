@@ -1290,7 +1290,9 @@ def _stage(win, top):
         return None
     from .festive_stage import FestiveStage
 
-    rows = tuple(w for w in (getattr(win, "view_bar_widget", None), getattr(win, "view_bar", None)) if w is not None)
+    rows = getattr(win, "_festive_rows", None)  # the main window: the tool bars on the top, the view tools' row
+    if rows is None:
+        rows = tuple(w for w in (getattr(win, "view_bar_widget", None), getattr(win, "view_bar", None)) if w is not None)
     stage = win._festive_stage = FestiveStage(win, top, rows, view)
     stage.hide()
     return stage

@@ -84,8 +84,11 @@ class SketchTools:
         add.clicked.connect(self.add_scene_now)
         lay.addWidget(add)
         self.scenes_bar = bar
-        # in the row of the 3D / Plan + 3D / 3 views switch, so it costs no height of its own
+        # beside the 3D / Plan + 3D / 3 views switch in the top bar, so it costs no height of its own; a narrow window
+        # drops it there (View › Scenes and the Scenes panel still have them)
         self.view_bar_widget.layout().insertWidget(1, bar)
+        if hasattr(self.top_bar, "add_optional"):
+            self.top_bar.add_optional(bar)
         self._refresh_scenes_bar(force=True)
         self.rail.set_labels(store.rail_labels())
 

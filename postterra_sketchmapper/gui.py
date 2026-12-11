@@ -529,7 +529,7 @@ class MainWindow(SuKeys, RectAxes, ComponentTools, CompactTools, NavigationTools
         self.view_bar_layout = QtWidgets.QHBoxLayout(self.view_bar)
         self.view_bar_layout.setContentsMargins(0, 0, 0, 0)
         self.view_bar_layout.setSpacing(2)
-        lay.addWidget(self.view_bar)
+        # the views' pickers end the tool row (with Fit and Show: _build_view_switch), not a row over the 3D view
         # no multisampling: FXAA smooths the edges (see _setup_plotter). 4x multisampling looked the same but took a
         # third more drawing time, and its big buffers are made again at every change of the view's size (Present, a
         # resized window), the graphics driver keeping the old ones: hundreds of MB after a few Present rounds.
@@ -685,6 +685,7 @@ class MainWindow(SuKeys, RectAxes, ComponentTools, CompactTools, NavigationTools
         return (self.dock, self.scene_dock, self.rail_bar, self.view_bar_widget, self.view_bar, self.wall_bar,
                 self.top_bar.step_bar, self.statusBar(), self.cmd_bar, self.top_bar.find_box,
                 *getattr(self.top_bar, "panel_btns", ()),
+                *([self.view_tools_bar] if hasattr(self, "view_tools_bar") else []),
                 *([self.tray_dock] if hasattr(self, "tray_dock") else []))
 
     def enter_present(self):
@@ -1252,7 +1253,33 @@ class MainWindow(SuKeys, RectAxes, ComponentTools, CompactTools, NavigationTools
                 bar.rail.set_orientation(Qt.Horizontal if edge in ("top", "bottom") else Qt.Vertical)
                 bar.set_place(edge)
                 bar.setHidden(hidden[k])
+        self._place_view_tools()
         QtCore.QTimer.singleShot(0, self, self._bars_laid)
+
+    def _place_view_tools(self) -> None:
+        """The view pickers, Fit and Show end the row of tool bars on the top; with no bar on the top they have a row
+        of their own under the top bar."""
+        tb = getattr(self, "view_tools_bar", None)
+        if tb is None:
+            return
+        on_top = any(self.bar_place(k) == "top" and not b.isFloating() for k, b in self._bars().items())
+        placed = self.toolBarArea(tb) == Qt.TopToolBarArea
+        if placed and not on_top:
+            return  # already in its own row under the top bar
+        hidden = tb.isHidden() if placed else False
+        if placed:
+            self.removeToolBar(tb)  # its emptied row goes with it
+        if not on_top:
+            self.addToolBarBreak(Qt.TopToolBarArea)
+        self.addToolBar(Qt.TopToolBarArea, tb)  # last in the row: it takes the rest, its buttons on the right
+        tb.setHidden(hidden)
+
+    def _festive_rows(self) -> tuple:
+        """The tool bars between the top bar and the 3D view: the festive decorations hang through them, clear of
+        their buttons."""
+        rows = [b for k, b in self._bars().items() if self.bar_place(k) == "top" and not b.isFloating()]
+        tb = getattr(self, "view_tools_bar", None)
+        return tuple(rows + ([tb] if tb is not None else []))
 
     def _bars_laid(self) -> None:
         self._laying_bars = False
@@ -3177,16 +3204,17 @@ class MainWindow(SuKeys, RectAxes, ComponentTools, CompactTools, NavigationTools
             combo.setToolTip("What this view looks at")
             combo.currentIndexChanged.connect(lambda i, v=v, c=combo: self._set_view_kind(v, c.itemData(i)))
             h.addWidget(combo)
-            h.addStretch(1)
-            for text, step, tip in (("◀", -1, "Move this view to the left"), ("▶", 1, "Move this view to the right")):
-                b = QtWidgets.QToolButton(text=text, toolTip=tip)
-                b.setEnabled(0 <= i + step < n)
-                b.clicked.connect(lambda _=False, i=i, s=step: self.move_view(i, s))
-                h.addWidget(b)
-            fit = QtWidgets.QToolButton(text="Fit", toolTip="Fit the model in this view")
-            fit.clicked.connect(lambda _=False, v=v: (self._fit_view(v), self.plotter.render()))
-            h.addWidget(fit)
-            self.view_bar_layout.addWidget(seg, 1)
+            if n > 1:  # one view: Fit beside them fits it, and there is nowhere to move it
+                for text, step, tip in (("◀", -1, "Move this view to the left"),
+                                        ("▶", 1, "Move this view to the right")):
+                    b = QtWidgets.QToolButton(text=text, toolTip=tip)
+                    b.setEnabled(0 <= i + step < n)
+                    b.clicked.connect(lambda _=False, i=i, s=step: self.move_view(i, s))
+                    h.addWidget(b)
+                fit = QtWidgets.QToolButton(text="Fit", toolTip="Fit the model in this view")
+                fit.clicked.connect(lambda _=False, v=v: (self._fit_view(v), self.plotter.render()))
+                h.addWidget(fit)
+            self.view_bar_layout.addWidget(seg)  # in the tool row, in the views' order, each as wide as it needs
         festive.relayout(self)  # the festive decorations move off the new controls (once they show)
 
     # ------------------------------------------------------------------ the plan (top) view
@@ -3510,7 +3538,17 @@ class MainWindow(SuKeys, RectAxes, ComponentTools, CompactTools, NavigationTools
                                         clear])
         self.view_bar_widget.layoutChanged.connect(lambda i: self.choose_layout(i + 1))
         self.view_bar_widget.fitClicked.connect(self.reset_view)
-        self._central_layout.insertWidget(0, self.view_bar_widget)
+        # compact (2026-12-11): the switch goes in the top bar; the views' pickers, Fit and Show end the tool row
+        self.top_bar.add_view_switch(self.view_bar_widget)
+        self.view_bar_widget.add_view_pickers(self.view_bar)
+        tb = QtWidgets.QToolBar("View tools", self)
+        tb.setObjectName("ViewToolsHolder")
+        tb.setMovable(False)
+        tb.setFloatable(False)
+        tb.toggleViewAction().setVisible(False)
+        tb.addWidget(self.view_bar_widget.tools)
+        self.view_tools_bar = tb
+        self._place_view_tools()
 
     def _content_bounds(self):
         actors = [*self.model_actors, *self.sticker_actors.values()]

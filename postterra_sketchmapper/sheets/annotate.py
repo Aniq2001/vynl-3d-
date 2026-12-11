@@ -2,8 +2,9 @@
 
 - Arrowed dimensions: a line with filled arrowheads (not ticks) and its text along it, on the outer side.
 - Plan chains: along every side of a plan, beyond everything drawn, a chain stopping at each corner of the drawn
-  geometry truly seen from that side (and at every registered chain point, which wins over a wall-face corner next to
-  it), plus a total chain beyond it when the side has more than one span. Their texts never overlap each other, the
+  geometry truly seen from that side and not deep behind it (and at every registered chain point, which wins over a
+  wall-face corner next to it), plus a total chain beyond it when the side has more than one span and reaches both
+  its extremes (each overall length and width shows on one side at least). Their texts never overlap each other, the
   drawing or an extension line: when the usual place is taken they go to the other side of the chain, then to a
   second row with a short leader.
 - Labels: building and room labels in red (name, area, L x W for rectangles); door widths in red.
@@ -651,14 +652,19 @@ class _Placer:
             self.leaders.append(LineString(leader))
 
 
-def _candidates(c: _Chain, sa: float, sb: float, w: float, tw: float):
+def _candidates(c: _Chain, sa: float, sb: float, w: float, tw: float, first: bool, last: bool):
     """(s0, s1, w0, w1, leader or None) places for the text of the span sa..sb on the chain at w, best first: its usual
-    place (centred while it fits, else past the far end), the other side of the chain, then a second row further out
-    (sliding along) with a leader from the span's middle."""
+    place, then the other side of the chain, then a second row further out (sliding along) with a leader from the
+    span's middle. The usual place is centred on the span while the text fits it; a text that doesn't goes just past
+    the chain's end when its span is the chain's first or last, and never alongside another span of the chain."""
     h, m = DIM_TEXT, (sa + sb) / 2
-    s_lo = m - tw / 2 if tw + TEXT_CLEAR <= sb - sa else sb + PAST_END
-    yield s_lo, s_lo + tw, w + TEXT_OFF, w + TEXT_OFF + h, None
-    yield s_lo, s_lo + tw, w - TEXT_OFF - h, w - TEXT_OFF, None
+    if tw + TEXT_CLEAR <= sb - sa:
+        starts = [m - tw / 2]
+    else:
+        starts = ([sb + PAST_END] if last else []) + ([sa - PAST_END - tw] if first else [])
+    for w0 in (w + TEXT_OFF, w - TEXT_OFF - h):
+        for lo in starts:
+            yield lo, lo + tw, w0, w0 + h, None
     r0 = w + TEXT_OFF + h + ROW_GAP
     steps = int((2 * tw + (sb - sa)) / ROW_SHIFT)
     for i in range(2 * steps + 1):
@@ -676,18 +682,19 @@ def _draw_chains(drawing, chains: list, fr: _Frame, k: float) -> None:
         placer = _Placer(static)
         jobs = []
         for ci, c in enumerate(chains):
-            spans = [(c.ks[0], c.ks[-1], c.wt)] if c.has_total else []
-            spans += [(sa, sb, c.wc) for sa, sb in zip(c.ks[:-1], c.ks[1:])]
-            for sa, sb, w in spans:
+            n = len(c.ks) - 1
+            spans = [(c.ks[0], c.ks[-1], c.wt, True, True)] if c.has_total else []
+            spans += [(sa, sb, c.wc, i == 0, i == n - 1) for i, (sa, sb) in enumerate(zip(c.ks[:-1], c.ks[1:]))]
+            for sa, sb, w, is_first, is_last in spans:
                 text = fmt_m((sb - sa) / k)
                 tw = _text_w(text, DIM_TEXT)
-                jobs.append((tw + TEXT_CLEAR > sb - sa, ci, sa, sb, w, text, tw))
+                jobs.append((tw + TEXT_CLEAR > sb - sa, ci, sa, sb, w, is_first, is_last, text, tw))
         jobs.sort(key=lambda j: j[0])  # texts centred on their spans first; those that don't fit find room round them
         texts, need = [], set()
-        for _short, ci, sa, sb, w, text, tw in jobs:
+        for _short, ci, sa, sb, w, is_first, is_last, text, tw in jobs:
             c = chains[ci]
             first = got = None
-            for s0, s1, w0, w1, leader in _candidates(c, sa, sb, w, tw):
+            for s0, s1, w0, w1, leader in _candidates(c, sa, sb, w, tw, is_first, is_last):
                 lb = None if leader is None else [np.asarray(p) for p in leader]
                 first = first or (s0, s1, w0, w1, lb)
                 if placer.clear(c.box(s0, s1, w0, w1), lb):

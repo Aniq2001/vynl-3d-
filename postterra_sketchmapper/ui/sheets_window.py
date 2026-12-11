@@ -91,8 +91,9 @@ class SheetsWindow(QtWidgets.QDialog):
         except Exception:
             bids = []
         mids = sorted(int(i) for i in getattr(self.win, "selected_models", ()) or ())
-        if bids or mids:
-            return {"buildings": bids, "models": mids}
+        rids = sorted(int(i) for i in getattr(self.win, "selected_rooms", None) or ())
+        if bids or mids or rids:
+            return {"buildings": bids, "models": mids, "rooms": rids}
         return None
 
     # ---- building the window ---------------------------------------------------------------------------------

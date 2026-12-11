@@ -76,7 +76,7 @@ def test_new_window_starts_with_a_plan_of_the_selection(qapp, clean_settings, fa
     sheets = store.sheets_of(prj)
     assert [s.name for s in sheets] == ["Sheet 1"]
     assert len(sheets[0].views) == 1
-    assert sheets[0].views[0].items == {"buildings": ids, "models": []}
+    assert sheets[0].views[0].items == {"buildings": ids, "models": [], "rooms": []}
     assert w.sheet_list.count() == 1 and w.view_list.count() == 1
     assert "1 item" in w.shows.text() and "selection" in w.shows.text()
     w2 = _open(Host(design_box()))
@@ -353,3 +353,14 @@ def test_undo_in_the_main_window_refreshes_the_preview(qapp, clean_settings):
     w._timer.stop()
     prj.undo()
     assert w.reload_if_changed() and w._timer.isActive()
+
+
+def test_selected_rooms_are_kept_in_the_view_items(qapp, clean_settings):
+    host = Host(design_box())
+    host.selected_rooms = {5, 2}
+    w = _open(host)
+    v = store.sheets_of(host.project)[0].views[0]
+    assert v.items == {"buildings": [], "models": [], "rooms": [2, 5]}
+    assert "2 items" in w.shows.text()
+    w2 = _open(Host(design_box(), selected=[]))  # a host without rooms: no "rooms" key problem
+    assert store.sheets_of(w2.prj)[0].views[0].items is None

@@ -301,3 +301,19 @@ def test_points_far_from_the_design_get_a_warning(win, tmp_path):
     p.write_text("ID,E,N,Z\n1,500000,4300000,10\n2,500010,4300000,11\n3,500010,4300010,12\n")
     report = win.import_survey_points(p)
     assert "Warning" in report and "300 km" in report
+
+
+def test_height_map_keeps_detail_at_the_design_middle(win, tmp_path):
+    from postterra_sketchmapper.survey.ground import Dem
+
+    win.project.add_photo_ground(tmp_path / "photo.png", corners=[[30, 34], [34, 34], [34, 30], [30, 30]],
+                                 image=np.zeros((4, 4, 3), np.uint8))
+    dem = Dem(np.zeros((50, 50), np.float32), (0.0, 1.0, 0.0, 1.0), None)
+    c = win._dem_centre(dem, "dem.asc")
+    assert c is not None and abs(c[0] - 32) < 1e-6 and abs(c[1] - 32) < 1e-6
+
+
+def test_point_file_filter_names_pnts_not_asc():
+    from postterra_sketchmapper.ui.survey_tools import POINT_FILTER
+
+    assert "*.pnts" in POINT_FILTER and "*.asc" not in POINT_FILTER

@@ -67,6 +67,7 @@ class RoomTools:
         self.room_preview = None  # {"ok", "text", "colour"} of the preview shown, None without one
         self.room_label_texts = []  # the label texts drawn (tests read them)
         self.room_action = None
+        self.selected_rooms = set()  # ids of selected rooms; the Sheets window reads it (Select can't pick rooms yet)
         if not features.enabled("rooms"):
             return
         from ..room_sheets import start as _room_sheets_start; _room_sheets_start()  # rooms on drawing sheets

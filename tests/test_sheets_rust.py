@@ -179,6 +179,18 @@ def test_rust_checks_its_input():
             core.hidden_spans(np.zeros((1, 9)), np.zeros((1, 6)), *args, k, (-1, -1, 1, 1))
     out = core.hidden_spans(np.zeros((0, 9)), np.zeros((0, 6)), *args, proj.k, (-1, -1, 1, 1))
     assert out.shape == (0, 4) and out.dtype == np.float64
+    # a non-finite view value is refused
+    rect, clip = [-1.0, -1.0, 1.0, 1.0], [0.0, 0.0, 0.0, 0.0, 0.0, -1.0]
+    for which in range(6):
+        for bad in (float("nan"), float("inf")):
+            a = [list(v) for v in args] + [list(rect), list(clip)]
+            a[which][which % 3] = bad
+            with pytest.raises(ValueError):
+                core.hidden_spans(np.zeros((1, 9)), np.zeros((1, 6)), *a[:4], proj.k, a[4], clip=a[5])
+    # an absurd frame (a cover grid of more cells than there are numbers) still answers
+    tris, edges = np.array([[0, 1, 0, 1, 1, 0, 0, 1, 1.0]]), np.array([[-1, 2, 0, 1, 2, 0.0]])
+    out = core.hidden_spans(tris, edges, *args, proj.k, (-1.0, -1e-300, 1e300, 1e-300))
+    assert out.shape[1] == 4
 
 
 def test_old_core_without_hidden_spans_uses_numpy(monkeypatch):

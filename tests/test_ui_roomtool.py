@@ -312,3 +312,82 @@ def test_eraser_keeps_a_door_in_a_wall_shared_with_another_room(win):
     assert win.click_at(20, 15) is True
     assert len(prj.rooms) == 1 and prj.rooms[0].id != left.id
     assert len(prj.models) == n_models and len(prj.room_openings(prj.rooms[0].id)) == 1
+
+
+# ---------------------------------------------------------------------------------------------- Round 1
+def test_a_typed_size_after_undo_and_another_edit_leaves_that_edit_alone(win):
+    _room_tool(win)
+    prj = win.project
+    drag(win, (0, 0), (31, 22))
+    win.undo()
+    prj.add_annotation("Kitchen", [1.0, 1.0, 0.0])
+    win._cmd_submit("4,3.5")
+    assert prj.rooms == [] and [a["text"] for a in prj.annotations] == ["Kitchen"]
+
+
+def test_a_typed_size_with_a_full_undo_stack_is_still_checked_by_identity(win):
+    from postterra_sketchmapper.project import UNDO_LIMIT
+
+    _room_tool(win)
+    prj = win.project
+    for _ in range(UNDO_LIMIT + 5):
+        prj.checkpoint()
+    drag(win, (0, 0), (31, 22))
+    n = len(prj._undo)
+    prj.add_annotation("Hall", [1.0, 1.0, 0.0])
+    assert len(prj._undo) == n  # trimmed: the length alone can't tell
+    win._cmd_submit("4,3.5")
+    assert [a["text"] for a in prj.annotations] == ["Hall"] and rm.labels(prj.rooms[0])[2] != "4.00 × 3.50"
+
+
+def _redo_ready(win):
+    _room_tool(win)
+    prj = win.project
+    drag(win, (0, 0), (40, 30))
+    prj.add_annotation("Note", [1.0, 1.0, 0.0])
+    win.undo()
+    assert prj.can_redo
+    return prj, prj.has_unsaved_changes, len(prj._undo)
+
+
+def test_a_click_on_a_room_wall_keeps_redo_and_the_unsaved_mark(win):
+    prj, unsaved, n = _redo_ready(win)
+    click(win, 40, 15)
+    assert prj.can_redo and prj.has_unsaved_changes == unsaved and len(prj._undo) == n
+    win.redo()
+    assert [a["text"] for a in prj.annotations] == ["Note"]
+
+
+def test_esc_during_a_pull_keeps_redo_and_the_unsaved_mark(win):
+    prj, unsaved, n = _redo_ready(win)
+    press(win, 40, 15)
+    move(win, 45, 15)
+    move(win, 55, 15)
+    assert _width(prj) == pytest.approx(5.5)
+    win.escape_pressed()
+    release(win, 55, 15)
+    assert _width(prj) == pytest.approx(4.0)
+    assert prj.can_redo and prj.has_unsaved_changes == unsaved and len(prj._undo) == n
+
+
+def test_the_eraser_takes_a_text_label_over_a_room_before_the_room(win, monkeypatch):
+    _room_tool(win)
+    prj = win.project
+    drag(win, (0, 0), (40, 30))
+    prj.add_annotation("Bed", [2.0, 1.5, 0.0])
+    monkeypatch.setattr(win, "_annotation_at", lambda x, y: 0)
+    win.set_mode("eraser")
+    assert win.click_at(20, 15) is True
+    assert prj.annotations == [] and len(prj.rooms) == 1
+
+
+def test_a_label_that_fails_does_not_stop_the_rooms_drawing(win, monkeypatch):
+    _room_tool(win)
+    drag(win, (0, 0), (40, 30))
+
+    def broken(room):
+        raise ValueError("no inside")
+
+    monkeypatch.setattr(rm, "labels", broken)
+    win.render_rooms()
+    assert "rooms_mesh" in win._room_names and win.room_label_texts == []

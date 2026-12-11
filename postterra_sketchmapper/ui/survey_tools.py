@@ -35,7 +35,7 @@ FAR_METRES = 100_000.0  # points placed further than this from the design get a 
 DRAPED_LAYER = "Map photo (draped)"  # where a flat map photo goes, hidden, once it is laid on a ground
 ROLE_NAMES = {"id": "Point ID", "e": "Easting", "n": "Northing", "z": "Height", "code": "Code", "skip": "Skip"}
 SEP_NAMES = {",": "Comma", ";": "Semicolon", "\t": "Tab", "whitespace": "Spaces"}
-POINT_FILTER = "Survey point files (*.csv *.txt *.xyz *.pts *.asc *.dat);;All files (*)"
+POINT_FILTER = "Survey point files (*.csv *.txt *.pnts *.xyz *.pts *.dat);;All files (*)"
 HEIGHT_MAP_FILTER = "Height maps (*.tif *.tiff *.asc)"
 
 
@@ -631,7 +631,7 @@ class SurveyTools(ProfileTools):  # the Profile path tool's hooks (ui/profile_wi
         if not is_height_map(path):
             raise ValueError(f"{path.name} is not a height map (one band of heights).")
         dem = read_dem(path)
-        V, F = dem_ground(dem, budget_for_level("auto"))
+        V, F = dem_ground(dem, budget_for_level("auto"), self._dem_centre(dem, path.name))
         if not len(F):
             self._hint("Height map: the map has no heights to make ground from")
             return None
@@ -660,6 +660,31 @@ class SurveyTools(ProfileTools):  # the Profile path tool's hooks (ui/profile_wi
 
             QtWidgets.QMessageBox.warning(self, "Height map as ground", note)
         return m
+
+    def _dem_centre(self, dem, name):
+        """The middle of the design in the height map's own coordinates (its finest detail goes there), or None
+        (the map's middle) for an empty design or when it cannot be worked out."""
+        from dataclasses import replace as _replace
+
+        prj = self.project
+        sb = prj.scene_bounds()
+        if sb is None:
+            return None
+        mid = (np.asarray(sb[0], float)[:2] + np.asarray(sb[1], float)[:2]) / 2
+        x0, dx, y0, dy = dem.transform
+        rows, cols = np.asarray(dem.z).shape[:2]
+        src = np.array([[x0, y0], [x0 + (cols - 1) * dx, y0], [x0, y0 + (rows - 1) * dy],
+                        [x0 + (cols - 1) * dx, y0 + (rows - 1) * dy]], float)
+        kept = (np.array(prj.offset, float), _replace(prj.location), prj.location_note)
+        try:  # map the map's corners into the design, then undo that mapping for the design's middle (affine fit)
+            dst = np.asarray(prj._photo_local(src, dem.epsg, name), float)
+            A = np.column_stack([dst, np.ones(len(dst))])
+            coef, *_ = np.linalg.lstsq(A, src, rcond=None)
+            return tuple(np.array([mid[0], mid[1], 1.0]) @ coef)
+        except Exception:
+            return None
+        finally:
+            prj.offset, prj.location, prj.location_note = kept
 
     def _drape_photo(self, terrain, photos) -> bool:
         """The map photo laid on *terrain* as its picture (part of the step that made it)."""

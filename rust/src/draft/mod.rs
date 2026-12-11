@@ -92,6 +92,12 @@ pub fn hidden_spans<'py>(
             "the scale factor k (paper mm per metre) must be above 0",
         ));
     }
+    let view_values = anchor.iter().chain(&right).chain(&up).chain(&look).chain(&rect);
+    if !view_values.chain(clip.iter().flatten()).all(|v| v.is_finite()) {
+        return Err(PyValueError::new_err(
+            "the view (anchor, right, up, look, rect and clip) must be finite numbers",
+        ));
+    }
     let tri_rows: Vec<[f64; 9]> = t
         .rows()
         .into_iter()

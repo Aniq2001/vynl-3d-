@@ -30,7 +30,8 @@ The rules (``rust/src/draft/`` follows them word for word, and ``spans_numpy`` i
    ``|det| >= DET_MIN``; ``S = p - A``; ``u = S.(d x E2)/det`` in ``[-BARY_TOL, 1+BARY_TOL]``; ``Q = S x E1``;
    ``v = d.Q/det >= -BARY_TOL``; ``u + v <= 1 + BARY_TOL``; ``t = E2.Q/det`` with ``tmin < t < 2*reach``.
 5. Where visibility changes between samples ``i`` and ``i+1``: bisect ``(lo, hi)`` while ``(hi-lo)*len > RESOLUTION``;
-   ``mid``; ``visible(mid) == vis[i]`` -> ``lo = mid``, else ``hi = mid``; the change is at ``(lo+hi)/2``.
+   ``mid``; ``visible(mid) == vis[i]`` -> ``lo = mid``, else ``hi = mid``; the change is at ``(lo+hi)/2``. At most
+   ``BISECT_ROUNDS`` rounds (past about 4.5e14 mm the interval stops shrinking in float64).
 6. Spans between changes, ``(u0, u1, vis)``; drop spans shorter than ``MIN_LEN`` on paper (``(u1-u0)*len``); map
    ``u`` -> ``h = t0 + (t1-t0)*u`` -> ``g = ta + (tb-ta)*h`` (a fraction along the edge, as in world coordinates).
 
@@ -55,6 +56,7 @@ RESOLUTION = 0.05       # paper mm: how finely a change between seen and hidden 
 MIN_LEN = 0.02          # paper mm: edges and spans shorter than this are not drawn
 BARY_TOL = 1e-5         # how far outside a triangle (in its own barycentric terms) a ray still hits it
 DET_MIN = 1e-12         # triangles seen edge-on (or vanishingly small) hide nothing
+BISECT_ROUNDS = 64      # most bisection rounds per change (rule 5)
 
 # the NumPy grid: a speed-up that never changes an answer
 _GRID_CELLS = 65536             # about this many cells over the frame, none smaller than 1 mm
@@ -406,7 +408,9 @@ def _spans(occ: _Occluders, idx, S0, S1, length, n, t0, t1, ta, tb) -> np.ndarra
     ce, was, now = eid[ch], vis[ch], vis[ch + 1]
     lo, hi = i[ch] / n[ce], (i[ch] + 1) / n[ce]
     active = np.flatnonzero((hi - lo) * length[ce] > RESOLUTION)
-    while active.size:
+    for _ in range(BISECT_ROUNDS):                               # every change starts together: rounds per change
+        if not active.size:
+            break
         mid = (lo[active] + hi[active]) / 2
         k = ce[active]
         same = ~occ.hidden(S0[k] + (S1[k] - S0[k]) * mid[:, None]) == was[active]

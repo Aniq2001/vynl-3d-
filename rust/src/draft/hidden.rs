@@ -1,12 +1,16 @@
 //! Which parts of which model edges a parallel view can see. Ported from SketchCraft `core/src/draft/hidden.rs`
 //! (sampling, bisection, the `Cover` grid) and `core/src/draft/ir.rs` (`clip_line`), following the NumPy engine's
-//! rules 1-6 (`postterra_sketchmapper/sheets/linework.py`) step for step:
+//! rules 0-6 (`postterra_sketchmapper/sheets/linework.py`) step for step:
 //!
+//! 0. non-finite triangles and edges dropped; the anchor taken off every corner, edge end and the clip origin before
+//!    anything else, so all that follows is anchor-relative (cut far from the world origin, a wall's new corners
+//!    would round off its plane and the nearly edge-on wall would hide its own foot);
 //! 1. occluders: the triangles cut by the section plane, those whose projected box misses the frame dropped;
 //! 2. each edge cut by the plane, projected, cut to the frame, dropped when shorter than `MIN_LEN` on the paper;
 //! 3. samples every `SAMPLE_SPACING` mm (8 to 4000 of them);
 //! 4. a sample is hidden when a ray from it towards the viewer meets an occluder (the BVH answers that);
-//! 5. where the answer changes between two samples, the interval is bisected down to `RESOLUTION` on the paper;
+//! 5. where the answer changes between two samples, the interval is bisected down to `RESOLUTION` on the paper
+//!    (at most `BISECT_ROUNDS` rounds);
 //! 6. spans between the changes, the ones shorter than `MIN_LEN` dropped, mapped back to the whole edge.
 //!
 //! View mm: x along `right`, y along `up` (y up, as the sheets code), (0, 0) at the anchor; `rect` is (x0, y0, x1, y1).
@@ -21,6 +25,8 @@ pub const SAMPLE_SPACING: f64 = 0.5;
 pub const RESOLUTION: f64 = 0.05;
 /// A span or edge shorter than this on the paper isn't drawn.
 pub const MIN_LEN: f64 = 0.02;
+/// Most bisection rounds per change (rule 5).
+pub const BISECT_ROUNDS: usize = 64;
 
 /// Most cells in a `Cover` (about 2 MB), and the most it may have when the frame is long and thin.
 const COVER_CELLS: usize = 250_000;
@@ -173,8 +179,8 @@ impl Cover {
         let pad = 0.02 + 4e-6 * far * pr.k;
         let dpad = 1e-3 + tmin;
         let (x0, y0) = (rect[0] - cell, rect[1] - cell);
-        let nx = (w / cell).ceil() as usize + 3;
-        let ny = (h / cell).ceil() as usize + 3;
+        let nx = ((w / cell).ceil() as usize).saturating_add(3);
+        let ny = ((h / cell).ceil() as usize).saturating_add(3);
         if nx.saturating_mul(ny) > COVER_CELLS_MAX {
             return Cover::none();
         }
@@ -295,7 +301,10 @@ impl Occluder<'_> {
         for i in 0..n {
             if vis[i] != vis[i + 1] {
                 let (mut lo, mut hi) = (i as f64 / n as f64, (i + 1) as f64 / n as f64);
-                while (hi - lo) * it.len > RESOLUTION {
+                // at most BISECT_ROUNDS rounds: past about 4.5e14 mm the interval stops shrinking in f64
+                let mut rounds = 0;
+                while (hi - lo) * it.len > RESOLUTION && rounds < BISECT_ROUNDS {
+                    rounds += 1;
                     let mid = (lo + hi) / 2.0;
                     if self.visible(at(mid)) == vis[i] {
                         lo = mid;
@@ -350,7 +359,7 @@ impl View {
                         far = far.max(x.abs());
                     }
                 }
-                // the sides from the world corners (as the NumPy engine), the corner relative to the anchor
+                // A = a - anchor, E1 = b - a, E2 = c - a (the corners are anchor-relative already: rule 0)
                 if let Some(tri) = Tri::new(sub(c[0], pr.anchor), sub(c[1], c[0]), sub(c[2], c[0]), d) {
                     tris.push(tri);
                 }
@@ -394,6 +403,22 @@ impl View {
 
     /// All spans, rows `[edge index, g0, g1, visible 1.0 | 0.0]` sorted by edge then `g0`; edges in parallel.
     pub fn spans(&self, tris: &[[f64; 9]], edges: &[[f64; 6]]) -> Vec<[f64; 4]> {
+        // rule 0: the anchor off every corner, end and the clip origin first; below, the anchor is the origin
+        let an = self.proj.anchor;
+        let tris: Vec<[f64; 9]> = tris.iter().map(|r| std::array::from_fn(|i| r[i] - an[i % 3])).collect();
+        let edges: Vec<[f64; 6]> = edges.iter().map(|r| std::array::from_fn(|i| r[i] - an[i % 3])).collect();
+        let pr = &self.proj;
+        let rel = View {
+            proj: Proj { anchor: [0.0; 3], right: pr.right, up: pr.up, look: pr.look, k: pr.k },
+            rect: self.rect,
+            clip: self.clip.map(|(o, n)| (sub(o, an), n)),
+            cover: self.cover,
+        };
+        rel.spans_rel(&tris, &edges)
+    }
+
+    /// Rules 1-6 for anchor-relative input (the view's anchor at the origin).
+    fn spans_rel(&self, tris: &[[f64; 9]], edges: &[[f64; 6]]) -> Vec<[f64; 4]> {
         let items = self.items(edges);
         if items.is_empty() {
             return Vec::new();

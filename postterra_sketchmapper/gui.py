@@ -4862,8 +4862,6 @@ class MainWindow(RoomTools, SurveyTools, SuKeys,RectAxes,ComponentTools, Compact
                 return False
             if mode == "select":
                 return self._plan_select(x, y, ctrl)
-        if mode == "eraser" and self._room_erase_click(x, y):  # a room under the mouse (ui/roomtool.py)
-            return True
         if mode in ("circle", "eraser", "text", "shape"):
             return self._sketch_click(mode, x, y, ctrl)
         if mode == "rect":

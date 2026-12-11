@@ -156,15 +156,22 @@ class RoomTools:
         if rooms:
             pts, texts = [], []
             for r in rooms:
-                name, area, size = rm.labels(r)
-                p = rm.label_point(r)
+                try:  # a room whose label can't be worked out goes without one; the view still draws
+                    name, area, size = rm.labels(r)
+                    p = rm.label_point(r)
+                except Exception:
+                    continue
                 pts.append((p[0], p[1], r.base_z + 0.1))
                 texts.append("\n".join(t for t in (name, area, size) if t))
             self.room_label_texts = list(texts)
-            pl.add_point_labels(np.asarray(pts, float), texts, name="rooms_labels", font_size=12,
-                                text_color="black", shape_color="white", shape_opacity=0.75, show_points=False,
-                                always_visible=True, reset_camera=False, render=False)
-            names.append("rooms_labels")
+            if texts:
+                try:
+                    pl.add_point_labels(np.asarray(pts, float), texts, name="rooms_labels", font_size=12,
+                                        text_color="black", shape_color="white", shape_opacity=0.75,
+                                        show_points=False, always_visible=True, reset_camera=False, render=False)
+                    names.append("rooms_labels")
+                except Exception as e:
+                    self.statusBar().showMessage(f"The room labels could not be drawn: {e}")
         if render:
             pl.render()
 
@@ -363,13 +370,33 @@ class RoomTools:
             self._hint(_first_upper(e))
             return False
         base = prj.room_pose()
-        prj.checkpoint()
         self._drag = {"room": True, "kind": "roomwall", "rid": int(rid), "edge": int(edge),
                       "pos": np.asarray(pos, float), "dir": np.array([plan.normal[0], plan.normal[1], 0.0]),
-                      "base": base, "t": 0.0, "undo": len(prj._undo)}
+                      "base": base, "t": 0.0, "saved": None}  # no undo step until the wall really moves
         name = rm.find(prj.rooms, rid).name
         self.statusBar().showMessage(f"Pulling a wall of {name} · drag sideways, Esc puts it back")
         return True
+
+    def _room_checkpoint(self, d):
+        """The Wall pull's undo step, made at its first real move; what the history was is kept to take it back."""
+        prj = self.project
+        if d.get("saved") is None:
+            d["saved"] = (list(prj._undo), list(prj._redo), prj._rev)
+            prj.checkpoint()
+
+    def _room_uncheckpoint(self, d):
+        """Take the Wall pull's undo step back: undo, redo and the unsaved mark as they were before the press."""
+        saved, d["saved"] = d.get("saved"), None
+        if saved is not None:
+            prj = self.project
+            prj._undo[:], prj._redo[:] = saved[0], saved[1]
+            prj._rev = saved[2]
+
+    def _room_cancel_pull(self, d):
+        self._room_put_back(d)
+        self._room_uncheckpoint(d)
+        d["t"] = 0.0
+        self._room_redraw(d)
 
     def _room_put_back(self, d):
         """A Wall pull under way, undone: the rooms and the doors and windows as they were at the press."""
@@ -405,9 +432,13 @@ class RoomTools:
             d["t"] = 0.0
             msg = "Wall where it was"
         else:
+            fresh = d.get("saved") is None
+            self._room_checkpoint(d)
             try:
                 prj.pull_room_wall(d["rid"], d["edge"], t, checkpoint=False, base=d["base"])
             except rm.RoomError as e:
+                if fresh:  # refused before anything moved: no undo step
+                    self._room_uncheckpoint(d)
                 text = f"Can't pull it {abs(t):.2f} m: {e}"
                 self.statusBar().showMessage(text)
                 self._hint(text)
@@ -429,14 +460,11 @@ class RoomTools:
         prj = self.project
         if d["kind"] == "roomwall":
             if not d["t"]:  # pressed and let go without pulling: nothing changed, no undo step
-                self._room_put_back(d)
-                if len(prj._undo) == d["undo"] and prj._undo:
-                    prj._undo.pop()
-                self._room_redraw(d)
+                self._room_cancel_pull(d)
                 return
             self._after_model_change()
             self._room_last = {"kind": "wall", "rid": d["rid"], "edge": d["edge"], "base": d["base"],
-                               "sign": 1.0 if d["t"] > 0 else -1.0, "undo": len(prj._undo)}
+                               "sign": 1.0 if d["t"] > 0 else -1.0, **self._room_mark()}
             name = rm.find(prj.rooms, d["rid"]).name
             msg = f"Wall of {name} pulled {'out' if d['t'] > 0 else 'in'} {abs(d['t']):.2f} m"
             self._room_prompt("Type the exact distance")
@@ -481,11 +509,8 @@ class RoomTools:
         if d is not None and d.get("room"):
             self._drag = None
             if d["kind"] == "roomwall":
-                prj = self.project
-                self._room_put_back(d)
-                if len(prj._undo) == d["undo"] and prj._undo:
-                    prj._undo.pop()  # nothing changed: no undo step
-                self._room_redraw(d)
+                self._room_cancel_pull(d)  # nothing changed: no undo step, redo and the unsaved mark kept
+                self._press_pos = None  # the release that follows is no click
                 self.statusBar().showMessage("Wall pull cancelled: the wall is back where it was")
         if getattr(self, "plotter", None) is not None and hasattr(self, "_room_first"):
             had = self.room_preview is not None
@@ -519,11 +544,22 @@ class RoomTools:
         if removed:
             msg += f" · removed with the walls that are gone: {', '.join(removed)}"
         self._room_last = {"kind": "box", "a": tuple(a), "b": tuple(b), "z": float(z), "mode": mode, "new": new,
-                           "thickness": room.thickness, "undo": len(prj._undo)}
+                           "thickness": room.thickness, **self._room_mark()}
         self._room_prompt("Type the inside size (4,3.5)" if new else "Type the box size (4,3.5)")
         self.statusBar().showMessage(msg + " · Ctrl+Z to undo")
         self._hint(msg)
         return True
+
+    def _room_mark(self) -> dict:
+        """Which state the project is in right after a room action: its undo step (by identity) and revision."""
+        prj = self.project
+        return {"state": prj._undo[-1] if prj._undo else None, "rev": prj._rev}
+
+    def _room_mark_holds(self, last) -> bool:
+        """The project is still exactly as the room action left it (no undo, redo or other change since)."""
+        prj = self.project
+        return (last.get("state") is not None and bool(prj._undo) and prj._undo[-1] is last["state"]
+                and prj._rev == last.get("rev"))
 
     def _room_prompt(self, text):
         bar = getattr(self, "cmd_bar", None)
@@ -587,7 +623,7 @@ class RoomTools:
             self._room_make(a, b, z, mode)
             return True
         last = self._room_last
-        if last is None or len(prj._undo) != last["undo"]:
+        if last is None or not self._room_mark_holds(last):
             self._room_last = None
             return False
         if last["kind"] == "wall":
@@ -605,7 +641,7 @@ class RoomTools:
                 self._room_log(f"Can't pull it {abs(value):.2f} m: {e}")
                 return True
             self._after_model_change()
-            last["undo"] = len(prj._undo)
+            last.update(self._room_mark())
             self._room_log(f"Wall pulled {'out' if value > 0 else 'in'} exactly {abs(value):.2f} m (Ctrl+Z to undo)")
             return True
         sizes = self._room_sizes(text)
@@ -622,10 +658,11 @@ class RoomTools:
             room, removed = prj.add_room(last["a"], b, last["mode"], base_z=last["z"])
         except rm.RoomError as e:
             prj.redo()
+            last.update(self._room_mark())  # the room as dragged is back: a new size can still be typed
             self._room_log(f"Can't make it {sizes[0]:g} × {sizes[1]:g}: {e}")
             return True
         self._after_model_change()
-        last.update(b=tuple(b), undo=len(prj._undo), thickness=room.thickness)
+        last.update(b=tuple(b), thickness=room.thickness, **self._room_mark())
         name, area, size = rm.labels(room)
         msg = f"{name} made exactly {sizes[0]:g} × {sizes[1]:g}: {area}" + (f", {size} m" if size else "")
         if removed:

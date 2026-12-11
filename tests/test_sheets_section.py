@@ -141,3 +141,70 @@ def test_a_doubled_segment_does_not_split_a_loop():
     assert len(segs) == len(plane_segments(t, (0, 0, 0.6), Z_UP))
     loops, opens = chain_loops(np.concatenate([segs, segs]))
     assert len(loops) == 1 and not opens
+
+
+# ---- separate solids of one model (St Peter's buttresses): each body is filled on its own, then they are joined -----
+
+def _room_ring(x0, y0, x1, y1, t, h):
+    """One closed solid: a walled room (outer and inner side, top and bottom), as (V, F)."""
+    outer = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+    inner = [(x0 + t, y0 + t), (x1 - t, y0 + t), (x1 - t, y1 - t), (x0 + t, y1 - t)]
+    V = np.array([(x, y, z) for z in (0.0, h) for x, y in outer + inner], float)
+    F = []
+    for i in range(4):
+        j = (i + 1) % 4
+        F += [(i, j, 8 + j), (i, 8 + j, 8 + i)]                  # outer side
+        F += [(4 + j, 4 + i, 12 + i), (4 + j, 12 + i, 12 + j)]  # inner side
+        F += [(8 + i, 8 + j, 12 + j), (8 + i, 12 + j, 12 + i)]  # top
+        F += [(j, i, 4 + i), (j, 4 + i, 4 + j)]                  # bottom
+    return V, np.array(F)
+
+
+def _one_item(*meshes):
+    tris = np.concatenate([np.asarray(V)[np.asarray(F)] for V, F in meshes])
+    return GeomItem(key=("m", 1), name="x", tris=tris, edges=None, base_z=0.0)
+
+
+def _filled(c):
+    import shapely
+    return shapely.union_all([r.polygon for r in c.regions])
+
+
+def _mm(x0, y0, x1, y1):
+    from shapely.geometry import box
+    return box(x0 * 10, y0 * 10, x1 * 10, y1 * 10)  # world metres to view mm at 1:100, anchor at the origin
+
+
+def test_buttress_overlapping_its_wall_in_one_model_is_solid():
+    c = cut([_one_item(box_mesh(0, 0, 0, 10, 0.3, 3), box_mesh(4, -0.4, 0, 5, 0.6, 2))], (0, 0, 1.2), Z_UP,
+            _proj_plan())
+    want = _mm(0, 0, 10, 0.3).union(_mm(4, -0.4, 5, 0.6))
+    assert _filled(c).symmetric_difference(want).area < 1e-6
+    assert all(not r.polygon.interiors for r in c.regions)
+
+
+def test_room_with_a_cross_wall_and_a_pilaster_in_one_model_is_solid():
+    """A walled room (one solid with an outer and an inner loop) plus a cross wall and a pilaster that stand inside
+    the outer loop and reach into the room: neither is a hole in the walls."""
+    c = cut([_one_item(_room_ring(0, 0, 10, 6, 0.3, 3), box_mesh(5, 0.1, 0, 5.3, 5.9, 3),
+                       box_mesh(2, 0.1, 0, 2.6, 0.7, 3))], (0, 0, 1.2), Z_UP, _proj_plan())
+    want = _mm(0, 0, 10, 6).difference(_mm(0.3, 0.3, 9.7, 5.7)).union(_mm(5, 0.1, 5.3, 5.9)).union(
+        _mm(2, 0.1, 2.6, 0.7))
+    got = _filled(c)
+    assert want.difference(got).area < 1e-6 and got.difference(want).area < 1e-6
+
+
+def test_pier_embedded_flush_in_its_wall_leaves_the_wall_whole():
+    c = cut([_one_item(box_mesh(0, 0, 0, 10, 0.6, 3), box_mesh(4, 0, 0, 4.6, 0.6, 3))], (0, 0, 1.2), Z_UP,
+            _proj_plan())
+    assert _filled(c).symmetric_difference(_mm(0, 0, 10, 0.6)).area < 1e-6
+    assert all(not r.polygon.interiors for r in c.regions)
+
+
+def test_island_in_a_courtyard_and_the_courtyard_hole():
+    c = cut([_one_item(_room_ring(0, 0, 20, 16, 4, 6), box_mesh(8, 6, 0, 12, 10, 6))], (0, 0, 1.2), Z_UP,
+            _proj_plan())
+    want = _mm(0, 0, 20, 16).difference(_mm(4, 4, 16, 12)).union(_mm(8, 6, 12, 10))
+    got = _filled(c)
+    assert got.symmetric_difference(want).area < 1e-6
+    assert len(c.regions) == 2 and sum(len(r.polygon.interiors) for r in c.regions) == 1

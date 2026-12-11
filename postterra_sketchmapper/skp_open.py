@@ -151,7 +151,7 @@ class _Assembler:
         front = self.material(face.material_id)
         if front is not None:
             return front, face.uv_transform
-        if paint is not None:
+        if paint is not None:  # the paint shows on the front side, so the front's texture position (as OpenSKP)
             return paint, face.uv_transform
         back = self.material(face.back_material_id)
         if back is not None:
@@ -195,17 +195,15 @@ class _Assembler:
         """Every triangle its own three corners, each with its u/v (as OpenSKP maps a texture)."""
         tile_w = texture.width if texture.width and texture.width > 1e-9 else 1.0
         tile_h = texture.height if texture.height and texture.height > 1e-9 else 1.0
-        points = t.xyz.tolist()
-        bases = {}
-        uv = np.empty((len(tris), 3, 2))
-        for j, (tri, f) in enumerate(zip(tris.tolist(), faces.tolist())):
+        corners = t.xyz[tris.reshape(-1)]
+        points = corners.tolist()
+        bases, uv = {}, []
+        for j, f in enumerate(faces.tolist()):
             if f not in bases:
                 bases[f] = face_uv_basis(tuple(float(c) for c in t.normals[f]))
             xr, yr = bases[f]
-            for k in range(3):
-                uv[j, k] = compute_face_uv(points[tri[k]], xr, yr, uvts[f], tile_w, tile_h)
-        corners = t.xyz[tris.reshape(-1)]
-        return corners, np.arange(len(corners), dtype=np.int64).reshape(-1, 3), uv.reshape(-1, 2)
+            uv.extend(compute_face_uv(p, xr, yr, uvts[f], tile_w, tile_h) for p in points[3 * j:3 * j + 3])
+        return corners, np.arange(len(corners), dtype=np.int64).reshape(-1, 3), np.asarray(uv, float).reshape(-1, 2)
 
     # ------------------------------------------------------------------ the walk
     def place(self, definition, matrix, paint, depth):

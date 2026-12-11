@@ -78,27 +78,33 @@ def test_it_sits_in_the_free_part_of_the_status_row(host):
     assert p.geometry().left() > meter.mapTo(bar, QtCore.QPoint(meter.width(), 0)).x()  # never on the reading
 
 
-def test_a_status_message_pushes_it_aside_and_a_long_one_hides_it(host):
+def _text_end(w, bar):
+    """Where *w*'s text ends (status bar x), no further than its own right edge."""
+    end = w.contentsRect().left() + min(w.width(), w.fontMetrics().horizontalAdvance(w.text()))
+    return w.mapTo(bar, QtCore.QPoint(end, 0)).x()
+
+
+def test_a_status_message_pushes_it_aside_and_a_long_one_stops_before_its_corner(host):
     win, p = host
-    bar = win.statusBar()
+    bar, msg = win.statusBar(), win.status_message
     bar.showMessage("Imported 12 buildings from the scan")
     _settle()
-    msg = win.status_message
-    text_end = msg.mapTo(bar, QtCore.QPoint(msg.fontMetrics().horizontalAdvance(msg.text()), 0)).x()
-    assert p.isVisible() and p.geometry().left() > text_end
+    assert p.isVisible() and p.geometry().left() > _text_end(msg, bar)
     bar.showMessage("A very long message " * 40)
     _settle()
-    assert not p.isVisible() and p.is_on()  # no room: not shown, still switched on
+    assert p.isVisible() and p.geometry().left() > _text_end(msg, bar)  # cut short with … before the pet's corner
+    assert _span_ok(win, p)
     bar.clearMessage()
     _settle()
     assert p.isVisible()
 
 
 def test_a_line_laid_over_the_message_pushes_it_aside_too(host):
-    """The tool's hint line (ui/large_toolset.py) is drawn over the message's place: the pet keeps off its text."""
+    """The tool's hint line (ui/large_toolset.py) is drawn over the message's place: the pet keeps off its text,
+    and however long the line, the pet still has its corner."""
     win, p = host
     bar, msg = win.statusBar(), win.status_message
-    line = QtWidgets.QLabel("Click or drag to select. Shift = add or take out.", msg)
+    line = QtWidgets.QLabel("Click or drag to select. Shift = add or take out. Ctrl = add. " * 3, msg)
     line.setGeometry(msg.rect())
     line.hide()
     bar.showMessage("x")  # the app's hint line comes and goes as messages do
@@ -106,8 +112,8 @@ def test_a_line_laid_over_the_message_pushes_it_aside_too(host):
     _settle()
     line.show()
     _settle()
-    text_end = line.mapTo(bar, QtCore.QPoint(line.fontMetrics().horizontalAdvance(line.text()), 0)).x()
-    assert p.span()[0] > text_end and p.geometry().left() > text_end
+    text_end = _text_end(line, bar)
+    assert p.isVisible() and p.span()[0] > text_end and p.geometry().left() > text_end
     line.hide()
     _settle()
     assert p.span()[0] < text_end  # the line gone, its room is the pet's again

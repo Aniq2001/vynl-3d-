@@ -24,6 +24,7 @@ ART_H = 28  # the pet's drawing height (px)
 ROW_H = 34  # the status row is at least this tall while the pet shows
 ROOM = 12  # room beside the drawing for the heart and the "z"
 GAP = 14  # kept clear of the message text and of what stands on the right
+CORNER = 110  # the end of the status row kept for it: messages and the tool's hint line are cut short before it
 WALK_SPEED = 22.0  # px a second
 RUN_SPEED = {"cat": 50.0, "dog": 54.0, "penguin": 60.0, "waifu": 48.0}  # chasing the toy (the penguin slides)
 WALK_PX = (60.0, 350.0)  # how far one stroll goes
@@ -124,15 +125,16 @@ class Pet(QtWidgets.QWidget):
         self.sync()
 
     def _row_strut(self) -> QtWidgets.QWidget | None:
-        """A zero-wide spacer at the end of the status row's strip, ROW_H tall less the bar's own 3 + 2 px above and
-        below the strip (made once; None when the bar has no strip)."""
+        """The pet's corner: a spacer CORNER wide at the end of the status row's strip, ROW_H tall less the bar's own
+        3 + 2 px above and below the strip (made once; None when the bar has no strip). The message, and the hint line
+        laid over it, end before it, so the pet always has a place to sit."""
         if self._strut is None:
             strip = self._bounds()[0]
             if strip is None or strip.layout() is None:
                 return None
             self._strut = QtWidgets.QWidget(strip)
             self._strut.setObjectName("PetStrut")
-            self._strut.setFixedSize(0, ROW_H - 5)
+            self._strut.setFixedSize(CORNER, ROW_H - 5)
             self._strut.hide()
             strip.layout().addWidget(self._strut)
         return self._strut

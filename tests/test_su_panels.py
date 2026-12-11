@@ -358,6 +358,9 @@ def test_tags_head_search_add_eye_and_dashes(win, monkeypatch):
     t = win.layer_tree
     headers = [t.headerItem().text(i) for i in range(t.columnCount())]
     assert headers[0] == "Name" and headers[-1] == "Dashes"
+    head = t.header()  # the name gets the room; Locked and Dashes only what they need
+    assert head.sectionResizeMode(0) == QtWidgets.QHeaderView.Stretch and not head.stretchLastSection()
+    assert head.sectionResizeMode(1) == head.sectionResizeMode(2) == QtWidgets.QHeaderView.ResizeToContents
     assert isinstance(t.itemDelegateForColumn(0), TagEyeDelegate)
     assert not win.tag_folder_btn.isEnabled() and "not in SketchMapper" in win.tag_folder_btn.toolTip()
     win.tag_search.setText("wal")
@@ -476,3 +479,6 @@ def test_both_panels_follow_every_theme(win, theme):
             if c.alpha() > 200 and abs(c.red() - want.red()) + abs(c.green() - want.green())
             + abs(c.blue() - want.blue()) < 24]
     assert near  # drawn in the theme's text colour
+    tabs = win.mat_tabs  # Select / Edit keep their room (High contrast draws tabs with a style sheet: no padding)
+    assert all(tabs.tabRect(i).width() >= tabs.fontMetrics().horizontalAdvance(tabs.tabText(i)) + 16
+               for i in range(tabs.count())), [tabs.tabRect(i).width() for i in range(tabs.count())]

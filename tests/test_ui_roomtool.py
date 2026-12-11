@@ -391,3 +391,127 @@ def test_a_label_that_fails_does_not_stop_the_rooms_drawing(win, monkeypatch):
     monkeypatch.setattr(rm, "labels", broken)
     win.render_rooms()
     assert "rooms_mesh" in win._room_names and win.room_label_texts == []
+
+
+# ---------------------------------------------------------------------------------------------- final wave
+def _on_layer(prj, name, **flags):
+    from postterra_sketchmapper.project import Layer
+
+    prj.layers.append(Layer(name, **flags))
+
+
+@pytest.mark.parametrize("flag, word", [("visible", "hidden"), ("locked", "locked")])
+def test_combine_and_subtract_refuse_a_room_on_a_hidden_or_locked_layer(win, monkeypatch, flag, word):
+    _room_tool(win)
+    prj = win.project
+    drag(win, (0, 0), (40, 30))
+    _on_layer(prj, "L2")
+    prj.rooms = [rm.Room(**{**rm.to_dict(prj.rooms[0]), "outline": prj.rooms[0].outline,
+                            "origin": prj.rooms[0].origin, "layer": "L2"})]
+    lay = prj.layers[-1]
+    setattr(lay, flag, flag == "locked")
+    before, n0 = list(prj.rooms), len(prj._undo)
+    for mode in ("combine", "subtract"):
+        with pytest.raises(rm.RoomError, match=f"Room 1 is on the {word} layer"):
+            prj.add_room((3.0, 1.0), (6.0, 2.0), mode)
+    assert prj.rooms == before and len(prj._undo) == n0
+    press(win, 60, 10)
+    move(win, 45, 15)
+    move(win, 30, 20)  # the preview says so too, in red
+    assert win.room_preview["ok"] is False and word in win.room_preview["text"]
+    release(win, 30, 20)
+    assert prj.rooms == before and len(prj._undo) == n0
+
+
+def test_a_wall_pull_is_refused_when_a_sharing_neighbour_is_locked(win):
+    _room_tool(win)
+    prj = win.project
+    drag(win, (0, 0), (40, 30))
+    drag(win, (80, 30), (40, 0))
+    assert len(prj.rooms) == 2
+    _on_layer(prj, "Locked", locked=True)
+    right = prj.rooms[1]
+    prj.rooms = [prj.rooms[0], rm.Room(**{**rm.to_dict(right), "outline": right.outline, "origin": right.origin,
+                                          "layer": "Locked"})]
+    left = prj.rooms[0]
+    edge = next(i for i in range(4) if all(abs(p[0] - 4.0) < 1e-6 for p in left.wall_segment(i)))
+    before, n0 = list(prj.rooms), len(prj._undo)
+    with pytest.raises(rm.RoomError, match="Room 2 is on the locked layer"):
+        prj.pull_room_wall(left.id, edge, 1.0)
+    assert prj.rooms == before and len(prj._undo) == n0
+    drag(win, (40, 15), (50, 15))  # in the window: refused, nothing changes, no undo step
+    assert prj.rooms == before and len(prj._undo) == n0
+
+
+def test_the_eraser_on_a_door_in_a_room_wall_takes_the_door_not_the_room(win, monkeypatch):
+    _room_tool(win)
+    prj = win.project
+    drag(win, (0, 0), (40, 30))
+    win._design_key = "door_panel"
+    win.click_mode = "design"
+    assert win.click_at(20, 0) is True
+    rid = prj.rooms[0].id
+    (gid,) = prj.room_openings(rid)
+    mids = set(prj.group_items(gid)[1])
+    win.set_mode("eraser")
+    # from the south, level with the door: the door's face is 0.02 m behind the wall's outer face
+    monkeypatch.setattr(win, "_display_ray", lambda x, y: (np.array([2.0, -10.0, 1.0]), np.array([0.0, 1.0, 0.0])))
+    monkeypatch.setattr(win, "_surface_hit", lambda x, y: (np.array([2.0, -0.055, 1.0]),
+                                                           np.array([0.0, -1.0, 0.0]), False))
+    monkeypatch.setattr(win, "_model_hit", lambda x, y: {"bid": None, "mid": next(iter(mids)),
+                                                         "pos": np.array([2.0, -0.055, 1.0]),
+                                                         "normal": np.array([0.0, -1.0, 0.0])})
+    assert win.room_under(20, 0) is None
+    win.click_at(20, 0)
+    assert len(prj.rooms) == 1 and prj.room_openings(rid) == []
+
+
+def test_a_failing_sheets_registration_never_stops_the_window_and_leaves_nothing_registered(qapp, tmp_path,
+                                                                                            monkeypatch):
+    from postterra_sketchmapper import room_sheets
+    from postterra_sketchmapper.sheets import kinds, scene
+
+    room_sheets.unregister()
+    try:
+        def broken(fn):
+            raise AttributeError("register_chain_points was renamed")
+
+        monkeypatch.setattr(kinds, "register_chain_points", broken)
+        room_sheets.start()  # logs, doesn't raise
+        assert room_sheets._UNREG == [] and room_sheets.geometry not in scene._SOURCES
+        w = _window(monkeypatch, tmp_path)  # the window still opens, with its Room tool
+        try:
+            assert "room" in w.tool_actions
+        finally:
+            w._may_close = lambda: True
+            w.close()
+        assert room_sheets._UNREG == []
+    finally:
+        monkeypatch.undo()
+        room_sheets.unregister()
+        room_sheets.register()
+
+
+def test_one_number_typed_first_sets_the_height_of_the_next_rooms(win):
+    _room_tool(win)
+    prj = win.project
+    win._cmd_submit("3")
+    assert "Rooms at 3.00 m" in win.statusBar().currentMessage()
+    drag(win, (0, 0), (40, 30))
+    drag(win, (60, 0), (90, 30))
+    assert [r.base_z for r in prj.rooms] == [3.0, 3.0]
+    win._cmd_submit("0")
+    drag(win, (0, 50), (40, 80))
+    assert prj.rooms[-1].base_z == 0.0
+
+
+def test_wall_tops_are_darker_than_the_floor_from_above(win):
+    _room_tool(win)
+    drag(win, (0, 0), (40, 30))
+    mesh = win.plotter.actors["rooms_mesh"].mapper.dataset
+    rgb = np.asarray(mesh.cell_data["room_rgb"])
+    centres = mesh.cell_centers().points
+    dark = np.all(rgb == QtGui.QColor(roomtool.WALL_TOP_COLOUR).getRgb()[:3], axis=1)
+    assert dark.any() and np.allclose(centres[dark, 2], 3.0)
+    floor = np.isclose(centres[:, 2], 0.0)
+    assert floor.any() and not dark[floor].any()

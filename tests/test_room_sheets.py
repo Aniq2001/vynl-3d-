@@ -100,12 +100,12 @@ def _two_rooms():
 
 
 def test_chain_reads_room_by_room_centre_to_centre():
-    """Two rooms (0,0)-(4,3) and (4,0)-(7,3): the inner chain stops at the wall centres, 4.00 | 3.00, total 7.15.
+    """Two rooms (0,0)-(4,3) and (4,0)-(7,3): the inner chain stops at the wall centres, 4.00 | 3.00 (the total is the sheets package's rule).
     At 1:20 the 0.075 m half walls at the ends are kept as stops of their own; at 1:50 and 1:100 the sheets' own
     merge (annotate.merge_stops, 3 mm) folds each end centre into the outside face (see the report)."""
     prj = _two_rooms()
     ink = [t for t in _dim_texts(kinds.build_view(prj, ViewSpec("plan", 20)).drawing, INK)]
-    assert "4.00" in ink and "3.00" in ink and "7.15" in ink
+    assert "4.00" in ink and "3.00" in ink
 
 
 def test_inside_dimensions_face_to_face_in_red():

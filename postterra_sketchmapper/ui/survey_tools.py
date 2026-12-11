@@ -8,7 +8,7 @@ Only while ``features.enabled("survey")``: the menus, the import window and the 
   Survey layer. File coordinates go into the design's like other georeferenced imports; an empty design takes the
   points' place (offset = their rounded middle).
 * **Make ground from points**: a terrain (Sandbox) through the points, longest triangle side optional.
-* **Height map as ground…**: a one-band GeoTIFF or ESRI ASCII grid as a terrain, thinned to the graphics budget; the
+* **Ground from heights (DEM)…**: a one-band GeoTIFF or ESRI ASCII grid as a terrain, thinned to the graphics budget; the
   map photo under the design can be laid on it.
 * **Contours…**: contour lines of a terrain, one item per terrain (made again: replaced).
 * **Profile path** / **Profiles…**: ui/profile_window.py (start_profile_path(win) / open_profiles(win)) when present.
@@ -178,7 +178,7 @@ class SurveyTools(ProfileTools):  # the Profile path tool's hooks (ui/profile_wi
             k = next((i for i, a in enumerate(acts) if a.text().replace("&", "").startswith("Import DXF")), None)
             before = acts[k + 1] if k is not None and k + 1 < len(acts) else None
             for text, fn in (("Import survey points…", self.import_survey_points_dialog),
-                             ("Import height map as ground…", self.height_map_dialog)):
+                             ("Import ground heights (DEM)…", self.height_map_dialog)):
                 a = QtGui.QAction(text, self)
                 a.triggered.connect(lambda _=False, f=fn: f())
                 file_menu.insertAction(before, a) if before is not None else file_menu.addAction(a)
@@ -193,7 +193,7 @@ class SurveyTools(ProfileTools):  # the Profile path tool's hooks (ui/profile_wi
         m.addSeparator()
         m.addAction("Make ground from points", lambda: self.make_ground_dialog()).setToolTip(
             "A terrain through the survey points")
-        m.addAction("Height map as ground…", lambda: self.height_map_dialog()).setToolTip(
+        m.addAction("Ground from heights (DEM)…", lambda: self.height_map_dialog()).setToolTip(
             "A GeoTIFF or ASCII grid height map as a terrain")
         m.addAction("Contours…", lambda: self.contours_dialog()).setToolTip("Contour lines of a terrain")
         m.addSeparator()
@@ -607,7 +607,7 @@ class SurveyTools(ProfileTools):  # the Profile path tool's hooks (ui/profile_wi
         from PySide6 import QtWidgets
 
         if path is None:
-            path, _ = QtWidgets.QFileDialog.getOpenFileName(self, "Height map as ground", "", HEIGHT_MAP_FILTER)
+            path, _ = QtWidgets.QFileDialog.getOpenFileName(self, "Ground from heights", "", HEIGHT_MAP_FILTER)
             if not path:
                 return None
         try:
@@ -649,7 +649,7 @@ class SurveyTools(ProfileTools):  # the Profile path tool's hooks (ui/profile_wi
         if photos and drape is None and not getattr(self, "synchronous", False):
             from PySide6 import QtWidgets
 
-            drape = QtWidgets.QMessageBox.question(self, "Height map as ground", "Lay the map photo on the new "
+            drape = QtWidgets.QMessageBox.question(self, "Ground from heights", "Lay the map photo on the new "
                                                    "ground?") == QtWidgets.QMessageBox.Yes
         if photos and drape:
             self._drape_photo(m, photos)
@@ -658,7 +658,7 @@ class SurveyTools(ProfileTools):  # the Profile path tool's hooks (ui/profile_wi
         if "Warning" in note and not getattr(self, "synchronous", False):
             from PySide6 import QtWidgets
 
-            QtWidgets.QMessageBox.warning(self, "Height map as ground", note)
+            QtWidgets.QMessageBox.warning(self, "Ground from heights", note)
         return m
 
     def _dem_centre(self, dem, name):

@@ -68,11 +68,11 @@ def test_menus_absent_when_switched_off(qapp, tmp_path, monkeypatch):
 def test_menus_present_when_switched_on(win):
     menus = _menus(win)
     assert "Survey" in _texts(menus["Tools"])
-    assert _texts(win.survey_menu) == ["Survey points…", "Make ground from points", "Height map as ground…",
+    assert _texts(win.survey_menu) == ["Survey points…", "Make ground from points", "Ground from heights (DEM)…",
                                        "Contours…", "Profile path", "Profiles…", "Show point codes"]
     file_texts = _texts(menus["File"])
     assert "Import survey points…" in file_texts
-    assert "Import height map as ground…" in file_texts
+    assert "Import ground heights (DEM)…" in file_texts
     assert hasattr(win, "start_profile_path") and hasattr(win, "open_profiles")
 
 

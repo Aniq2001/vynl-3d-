@@ -312,8 +312,15 @@ def test_busy_reads_the_real_process_list(monkeypatch):
 
 def test_not_on_master_is_skipped(env):
     git(env.repo, "checkout", "-q", "-b", "trial")
-    assert run(env) == "skipped: not on master"
+    assert run(env) == "skipped: not on the main branch"
     assert released(env) == []
+
+
+def test_a_main_branch_publishes_like_master(env):
+    """The real code repository's main line is called "main" (the publisher once looked for "master" only)."""
+    git(env.repo, "branch", "-m", "main")
+    assert run(env).startswith("published")
+    assert any(n.endswith(".zip") for n in released(env))
 
 
 def test_no_reference_runtime_is_skipped(env):

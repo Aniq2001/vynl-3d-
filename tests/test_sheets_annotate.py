@@ -3,12 +3,14 @@ the model's own dimensions and door swings (sheets/annotate.py)."""
 import math
 
 import numpy as np
+import pytest
 from shapely import affinity
-from shapely.geometry import Point, Polygon, box
+from shapely.geometry import LineString, Point, Polygon, box
 from shapely.ops import unary_union
 
 from postterra_sketchmapper.dimensions import make_dimension
 from postterra_sketchmapper.project import Project
+from postterra_sketchmapper.roofs import RoofSpec
 from postterra_sketchmapper.sheets import annotate, scene, section
 from postterra_sketchmapper.sheets.annotate import (ARROW_HALF, ARROW_LEN, CHAIN_GAP, DIM_TEXT, EXT_GAP, EXT_OVER,
                                                     MAX_STOPS, MIN_STOP_GAP, TOTAL_GAP, arrow_dimension,
@@ -228,21 +230,175 @@ def test_stops_closer_than_the_gap_merge_and_ends_stay():
     assert side["left"] == ["3.00", "3.00", "6.00"]
 
 
-def test_crowded_short_span_texts_take_the_inner_side():
+def _text_boxes(res):
+    return [(t, Polygon(t.corners())) for t in _texts(res)]
+
+
+def _clear_texts(drawing, line_classes=("dim", "cut", "outline")):
+    """No two dim texts overlap, and no line of those classes crosses one."""
+    boxes = _text_boxes(drawing)
+    for i, (t, b) in enumerate(boxes):
+        for u, c in boxes[i + 1:]:
+            assert b.intersection(c).area < 1e-6, (t.text, u.text)
+    lines = unary_union([LineString(p.pts) for p in drawing.prims
+                         if isinstance(p, Line) and p.cls in line_classes and len(p.pts) >= 2])
+    for t, b in boxes:
+        assert not lines.intersects(b), t.text
+
+
+def test_crowded_chain_texts_never_overlap_and_no_line_crosses_them():
     prj = design_box()
-    unregister = register_chain_points(lambda ctx: np.array([[0.5, 3.0], [1.0, 3.0]]))  # 5 mm spans at 1:100
+    pts = np.array([[0.5, 3.0], [1.0, 3.0], [1.4, 3.0], [1.75, 3.0], [9.0, 3.0]])  # 5, 4, 3.5 mm spans at 1:100
+    unregister = register_chain_points(lambda ctx: pts)
     try:
         ctx = _plan_ctx(prj)
         plan_chains(ctx)
     finally:
         unregister()
+    top = sorted(t.text for t in _by_side(ctx, prj)["top"])
+    assert top == sorted(["0.50", "0.50", "0.40", "0.35", "7.25", "1.00", "10.00"])
+    _clear_texts(ctx.drawing)
+    # each text still sits by its own span: within one text width and a row of it
     y1 = _outline_box(ctx, prj)[3]
-    short = [t for t in _by_side(ctx, prj)["top"] if t.text == "0.50"]
-    assert len(short) == 2 and all(t.align == "left" for t in short)  # both past their far ends
-    chain_y = y1 + CHAIN_GAP
-    assert sorted(np.sign(t.pos[1] - chain_y) for t in short) == [-1, 1]  # the second one mirrored inwards
-    boxes = [Polygon(t.corners()) for t in short]
-    assert boxes[0].intersection(boxes[1]).area < 1e-6
+    x0 = ctx.to_view(np.array([[0.0, 0.0]]))[0][0]
+    for t in _by_side(ctx, prj)["top"]:
+        if t.text in ("0.50", "0.40", "0.35"):
+            assert x0 - 10 < t.pos[0] < x0 + 30 and y1 < t.pos[1] < y1 + CHAIN_GAP + TOTAL_GAP + 2 * DIM_TEXT + 3
+
+
+def test_text_stays_centred_while_it_fits():
+    (t,) = [p for p in arrow_dimension((0.0, 0.0), (10.0, 0.0), (0.0, 1.0), "2.00").prims if isinstance(p, Text)]
+    assert t.align == "center" and math.isclose(t.pos[0], 5.0)  # 8 mm of text and 1 mm fit a 10 mm span
+    (t,) = [p for p in arrow_dimension((0.0, 0.0), (8.5, 0.0), (0.0, 1.0), "2.00").prims if isinstance(p, Text)]
+    assert t.corners()[:, 0].min() > 8.5  # 9 mm don't fit 8.5: past the far end
+    # chains too: a 1.00 m span at 1:100 (10 mm) carries its text centred
+    unregister = register_chain_points(lambda ctx: np.array([[4.0, 3.0], [5.0, 3.0]]))
+    try:
+        ctx = _plan_ctx(design_box())
+        plan_chains(ctx)
+    finally:
+        unregister()
+    (t,) = [t for t in _by_side(ctx, design_box())["top"] if t.text == "1.00"]
+    assert math.isclose(t.pos[0], ctx.to_view(np.array([[4.5, 0.0]]))[0][0], abs_tol=1e-6)
+
+
+def test_short_spans_have_their_arrowheads_outside_pointing_in():
+    d = arrow_dimension((0.0, 0.0), (5.0, 0.0), (0.0, 1.0), "0.50")  # shorter than 2 * ARROW_LEN + 1
+    left, right = sorted((f.rings[0] for f in d.prims if isinstance(f, Fill)), key=lambda r: r[:, 0].min())
+    assert any(np.allclose(p, (0.0, 0.0)) for p in left) and (left[:, 0] <= 1e-9).all()  # tip on a, body outside
+    assert any(np.allclose(p, (5.0, 0.0)) for p in right) and (right[:, 0] >= 5.0 - 1e-9).all()
+    (line,) = [p.pts for p in d.prims if isinstance(p, Line)]
+    assert math.isclose(line[:, 0].min(), -ARROW_LEN) and math.isclose(line[:, 0].max(), 5.0 + ARROW_LEN)
+    d = arrow_dimension((0.0, 0.0), (6.5, 0.0), (0.0, 1.0), "0.65")  # long enough: inside
+    left, right = sorted((f.rings[0] for f in d.prims if isinstance(f, Fill)), key=lambda r: r[:, 0].min())
+    assert (left[:, 0] >= -1e-9).all() and (right[:, 0] <= 6.5 + 1e-9).all()
+
+
+def _geometry_bounds(drawing):
+    pts = np.concatenate([p.pts for p in drawing.prims if isinstance(p, Line) and p.cls in ("cut", "outline")])
+    return pts[:, 0].min(), pts[:, 1].min(), pts[:, 0].max(), pts[:, 1].max()
+
+
+def _sides_of(drawing, bounds):
+    x0, y0, x1, y1 = bounds
+    out = {"top": [], "bottom": [], "right": [], "left": []}
+    for t in _texts(drawing):
+        x, y = t.pos
+        if y > y1 and x0 - 1 <= x <= x1 + 1:
+            out["top"].append(t.text)
+        elif y < y0 and x0 - 1 <= x <= x1 + 1:
+            out["bottom"].append(t.text)
+        elif x > x1:
+            out["right"].append(t.text)
+        elif x < x0:
+            out["left"].append(t.text)
+    return {k: sorted(v) for k, v in out.items()}
+
+
+def test_chains_lie_beyond_everything_drawn_and_stop_at_corners_seen():
+    """A low slab, drawn but not cut, sticks out east of the building: the chains go round it, its corners are stops
+    and nothing of a chain crosses what is drawn."""
+    from sheets_fixtures import add_model, box_mesh
+    from postterra_sketchmapper.sheets.kinds import run_view
+    prj = design_box()
+    add_model(prj, "Slab", *box_mesh(10, 1, 0, 13, 5, 0.3))
+    res, ctx = run_view(prj, ViewSpec("plan", 100))
+    x0, y0, x1, y1 = bounds = _geometry_bounds(res.drawing)
+    assert math.isclose(x1 - x0, 130.0, abs_tol=1e-6)  # the slab is drawn
+    sides = _sides_of(res.drawing, bounds)
+    assert sides["right"] == sorted(["1.00", "4.00", "1.00", "6.00"])
+    assert sides["top"] == sorted(["10.00", "3.00", "13.00"])
+    vertical = [p for p in res.drawing.lines("dim") if len(p) == 2 and abs(p[0][0] - p[1][0]) < 1e-9
+                and min(p[0][1], p[1][1]) >= y0 - 1e-6 and max(p[0][1], p[1][1]) <= y1 + 1e-6 and p[0][0] > x1]
+    assert vertical and min(p[0][0] for p in vertical) >= x1 + CHAIN_GAP - 1e-6
+    drawn = unary_union([LineString(p.pts) for p in res.drawing.prims
+                         if isinstance(p, Line) and p.cls in ("cut", "outline") and len(p.pts) >= 2])
+    for p in res.drawing.prims:
+        if isinstance(p, Line) and p.cls == "dim":
+            assert not drawn.intersects(LineString(p.pts))
+    _clear_texts(res.drawing)
+
+
+def test_chains_reach_past_labels_and_contributions_drawn_before_them():
+    prj = design_box()
+    ctx = _plan_ctx(prj)
+    far = ctx.to_view(np.array([[12.0, 3.0]]))[0]
+    ctx.drawing.text("text", far, "NOTE", DIM_TEXT)  # something already drawn east of the building
+    plan_chains(ctx)
+    right = [p for p in ctx.drawing.lines("dim") if len(p) == 2 and abs(p[0][0] - p[1][0]) < 1e-9
+             and p[0][0] > far[0]]
+    note_right = max(t.corners()[:, 0].max() for t in ctx.drawing.prims if isinstance(t, Text) and t.text == "NOTE")
+    assert right and min(p[0][0] for p in right) >= note_right + CHAIN_GAP - 1e-6
+
+
+def test_room_centre_points_win_over_the_wall_faces_next_to_them():
+    """Rooms register wall centre-line corners: two rooms (0,0)-(4,3) and (4,0)-(7,3) with 0.15 m walls read
+    4.00 | 3.00 and 7.00 centre to centre, not 4.08 | 3.08 to the outer faces."""
+    from sheets_fixtures import add_model, box_mesh
+    from postterra_sketchmapper.sheets.kinds import run_view
+    h = 0.075
+    prj = Project()
+    for x0, y0, x1, y1 in ((-h, -h, 7 + h, h), (-h, 3 - h, 7 + h, 3 + h), (-h, -h, h, 3 + h), (4 - h, -h, 4 + h, 3 + h),
+                           (7 - h, -h, 7 + h, 3 + h)):
+        add_model(prj, "Wall", *box_mesh(x0, y0, 0.0, x1, y1, 3.0))
+    centres = np.array([[0, 0], [4, 0], [7, 0], [0, 3], [4, 3], [7, 3]], float)
+    unregister = register_chain_points(lambda ctx: centres)
+    try:
+        for scale in (100, 50):
+            scene._CACHE.clear()
+            res, _ctx = run_view(prj, ViewSpec("plan", scale))
+            sides = _sides_of(res.drawing, _geometry_bounds(res.drawing))
+            assert sides["top"] == sorted(["4.00", "3.00", "7.00"]), scale
+            assert sides["bottom"] == sorted(["4.00", "3.00", "7.00"]), scale
+            assert sides["left"] == ["3.00"] and sides["right"] == ["3.00"], scale
+    finally:
+        unregister()
+        scene._CACHE.clear()
+
+
+def test_st_peter_plan_chains_are_readable():
+    """St Peter at 1:200: no chain text overlaps another or the drawing, no chain line crosses what is drawn, and the
+    extension lines are short but for the ends of the overall length and width (one side of each)."""
+    from sheets_fixtures import stpeter_or_skip
+    from postterra_sketchmapper.sheets.kinds import run_view
+    prj = stpeter_or_skip()
+    res, _ctx = run_view(prj, ViewSpec("plan", 200))
+    _clear_texts(res.drawing)
+    drawn = unary_union([LineString(p.pts) for p in res.drawing.prims
+                         if isinstance(p, Line) and p.cls in ("cut", "outline") and len(p.pts) >= 2])
+    dims = [p.pts for p in res.drawing.prims if isinstance(p, Line) and p.cls == "dim"]
+    assert dims and not any(drawn.intersects(LineString(p)) for p in dims)
+    x0, y0, x1, y1 = _geometry_bounds(res.drawing)
+    ext = []  # extension lines: square to their side, within the drawing's extent along it
+    for a, b in (p for p in dims if len(p) == 2):
+        if abs(a[0] - b[0]) < 1e-6 and x0 - 1e-6 <= a[0] <= x1 + 1e-6:
+            ext.append((abs(a[1] - b[1]), a[0], x0, x1))
+        elif abs(a[1] - b[1]) < 1e-6 and y0 - 1e-6 <= a[1] <= y1 + 1e-6:
+            ext.append((abs(a[0] - b[0]), a[1], y0, y1))
+    assert len(ext) > 20
+    long = [e for e in ext if e[0] >= 60.0]
+    assert all(min(abs(at - lo), abs(at - hi)) < 1e-3 and length < 120.0 for length, at, lo, hi in long)
+    assert len(long) <= 4  # the two ends of the overall length and of the overall width at most
 
 
 def test_many_corners_keep_at_most_max_stops():
@@ -353,6 +509,43 @@ def test_no_level_marks_on_plans():
     assert ctx.drawing.prims == []
 
 
+def test_close_levels_are_staggered_on_paper():
+    """A flat roof's top 0.2 m over its eaves and a shed's top between them: 1-2 mm apart at 1:100. No label meets
+    another or another level's line, and every line is long enough for its label."""
+    from sheets_fixtures import add_model, box_mesh
+    from postterra_sketchmapper.roofs import RoofSpec
+    prj = design_box()
+    prj.set_roof(prj.buildings[0].id, RoofSpec("flat"))
+    add_model(prj, "Shed", *box_mesh(20, 0, 0.0, 24, 3, 6.1))
+    ctx = _side_ctx(prj)
+    level_marks(ctx)
+    texts = _texts(ctx)
+    names = {t.text.split(" ")[1] for t in texts}
+    assert {"Ground", "Eaves", "Top"} <= names and len(texts) >= 3
+    zs = sorted(float(t.text.split(" ")[0].replace("±", "+")) for t in texts)
+    assert min(np.diff(zs)) < 0.25  # they are close in the world
+    boxes = [(t, Polygon(t.corners())) for t in texts]
+    for i, (t, b) in enumerate(boxes):
+        for u, c in boxes[i + 1:]:
+            assert b.distance(c) >= 0.5, (t.text, u.text)
+    lines = [p for p in ctx.drawing.prims if isinstance(p, Line) and p.cls == "dim"]
+    for t, b in boxes:
+        own = [l for l in lines if abs(l.pts[0][1] - (t.pos[1] - 0.6)) < 1e-9
+               and l.pts[:, 0].min() < t.pos[0] < l.pts[:, 0].max()]
+        assert len(own) == 1 and own[0].pts[:, 0].max() >= t.corners()[:, 0].max(), t.text  # long enough
+        assert not any(LineString(l.pts).intersects(b) for l in lines), t.text
+
+
+def test_ridge_is_the_top_of_the_drawn_roof():
+    prj = design_gable()
+    b = prj.buildings[0]
+    assert annotate._ridge(b) == (pytest.approx(b.top_z), "Ridge") and b.top_z > b.roof_z + 2.5
+    prj = design_box()
+    prj.set_roof(prj.buildings[0].id, RoofSpec("flat"))
+    z, name = annotate._ridge(prj.buildings[0])
+    assert name == "Top" and z == pytest.approx(prj.buildings[0].top_z)
+
+
 # ---- the model's own dimensions -----------------------------------------------------------------------------------
 
 def test_model_dimension_in_plan():
@@ -395,6 +588,41 @@ def test_model_dimensions_of_a_selection_are_its_own():
     assert _dim_texts(_run(model_dimensions, _plan_ctx(prj))) == ["10.00 m", "5.00 m"]
     assert _dim_texts(_run(model_dimensions, _plan_ctx(prj, items={"buildings": [1]}))) == ["10.00 m"]
     assert _run(model_dimensions, _plan_ctx(prj, items={"buildings": [999]})).drawing.prims == []
+
+
+def test_plans_show_only_model_dimensions_at_or_below_the_cut():
+    prj = design_box()
+    prj.dimensions.append(make_dimension((0, 0, 0), (10, 0, 0), (0, -2, 0)))
+    prj.dimensions.append(make_dimension((0, 6, 3), (10, 6, 3), (0, 2, 0)))  # level, but 3 m up: above the cut
+    prj.dimensions.append(make_dimension((0, 0, 1.0), (5, 0, 1.0), (0, -4, 0)))  # 1 m up: below the 1.2 m cut
+    ctx = _plan_ctx(prj)
+    model_dimensions(ctx)
+    assert _dim_texts(ctx) == ["10.00 m", "5.00 m"]
+
+
+def test_a_malformed_owner_skips_only_that_dimension():
+    prj = design_box()
+    bad = make_dimension((0, 0, 0), (4, 0, 0), (0, -3, 0), owner=["b", 1])
+    bad["owner"] = ["b", "one"]
+    prj.dimensions.append(bad)
+    prj.dimensions.append(make_dimension((0, 0, 0), (10, 0, 0), (0, -2, 0), owner=["b", 1]))
+    odd = make_dimension((0, 0, 0), (6, 0, 0), (0, -5, 0), owner=["b", 1])
+    odd["owner"] = 7
+    prj.dimensions.append(odd)
+    ctx = _plan_ctx(prj, items={"buildings": [1]})
+    model_dimensions(ctx)
+    assert _dim_texts(ctx) == ["10.00 m"]
+
+
+def test_an_annotation_that_fails_leaves_a_note_on_stderr(capsys):
+    def broken(ctx):
+        raise ValueError("odd input")
+
+    ctx = _plan_ctx(design_box())
+    annotate._each(ctx, broken, building_labels)
+    err = capsys.readouterr().err.strip().splitlines()
+    assert len(err) == 1 and "broken" in err[0] and "odd input" in err[0]
+    assert "60.00 m²" in ctx.drawing.texts()  # the rest still drew
 
 
 def _run(fn, ctx, **kw):
@@ -446,6 +674,33 @@ def test_double_doors_get_two_leaves_and_sliding_ones_none():
         ctx = _plan_ctx(prj)
         door_swings(ctx)
         assert ctx.drawing.prims == [], kind
+
+
+def test_door_width_only_when_it_fits_the_opening():
+    ctx = _plan_ctx(design_with_door(), scale=200)  # 0.90 m is 4.5 mm: "0.90" does not fit
+    door_swings(ctx)
+    assert ctx.drawing.lines("detail") and "0.90" not in ctx.drawing.texts()
+    ctx = _plan_ctx(design_with_door(), scale=100)
+    door_swings(ctx)
+    assert "0.90" in ctx.drawing.texts()
+
+
+def _drawn_lines(prj, scale=100):
+    from postterra_sketchmapper.sheets.kinds import run_view
+    scene._CACHE.clear()
+    res, _ctx = run_view(prj, ViewSpec("plan", scale))
+    return sum(1 for p in res.drawing.prims if isinstance(p, Line) and p.cls in ("cut", "outline", "hidden", "detail"))
+
+
+def test_plans_draw_sliding_doors_shutters_and_garage_doors_as_they_are():
+    plain = _drawn_lines(design_box())
+    prj = design_with_door()
+    assert _drawn_lines(prj) == plain + 2  # a swing door: only its leaf and its swing
+    for kind in ("door_sliding", "door_shutter", "door_garage"):
+        prj.models[0].source = "design:" + kind
+        assert _drawn_lines(prj) > plain, kind  # its own geometry, no swing
+    scene._CACHE.clear()
+    assert annotate.swings(scene.gather(design_with_door()).items[-1])
 
 
 # ---- odd input ----------------------------------------------------------------------------------------------------

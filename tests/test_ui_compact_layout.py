@@ -1,0 +1,157 @@
+"""The compact window (2026-12-11, for a big 3D view): the 3D | Plan + 3D | 3 views tabs and Scenes in the top bar,
+Fit, Show and the view pickers at the end of the tool row, and the command line in the status row (its history opens
+on request), so nothing stands between the tool row and the 3D view and the bottom is one row."""
+import pytest
+from PySide6 import QtCore, QtWidgets
+from PySide6.QtCore import Qt
+from PySide6.QtTest import QTest
+
+
+def _settle():
+    for _ in range(6):
+        QtWidgets.QApplication.processEvents()
+
+
+def _rect(w, win):
+    return QtCore.QRect(w.mapTo(win, QtCore.QPoint(0, 0)), w.size())
+
+
+@pytest.fixture
+def win(qapp):
+    from postterra_sketchmapper import gui
+
+    w = gui.MainWindow()
+    w.synchronous = True
+    w.resize(1500, 900)
+    w.show()
+    _settle()
+    yield w
+    w._may_close = lambda: True
+    w.close()  # closed, not deleted (queued calls of a deleted window would fault the next test)
+
+
+def _on_top(win):
+    win.place_rail("top", keep=False)
+    win.place_tray("top", keep=False)
+    _settle()
+
+
+def test_the_view_tabs_and_scenes_sit_in_the_top_bar_before_find(win):
+    tabs, find = win.view_bar_widget, win.top_bar.find_box
+    assert win.top_bar.isAncestorOf(tabs) and tabs.isVisible()
+    assert win.top_bar.isAncestorOf(win.scenes_bar) and win.scenes_bar.isVisible()
+    assert _rect(tabs, win).right() < _rect(find, win).left()
+    assert _rect(tabs, win).left() > _rect(win.top_bar.file_label, win).left()
+
+
+def test_fit_show_and_the_view_picker_end_the_tool_row(win):
+    _on_top(win)
+    tools = win.view_tools_bar
+    assert win.toolBarArea(tools) == Qt.TopToolBarArea and tools.isVisible()
+    rail, tray = _rect(win.rail_bar, win), _rect(win.tray_bar, win)
+    fit, show = _rect(win.view_bar_widget.fit_btn, win), _rect(win.view_bar_widget.show_btn, win)
+    picker = win.view_bar.findChildren(QtWidgets.QComboBox)
+    assert len(picker) == 1 and picker[0].isVisible()
+    assert abs(_rect(tools, win).top() - rail.top()) <= 2, "the view tools should share the tool row"
+    assert _rect(picker[0], win).left() > tray.right() and fit.left() > _rect(picker[0], win).right()
+    assert show.left() > fit.right() and show.right() > win.width() - 40, "Show should end the row on the right"
+
+
+def test_nothing_stands_between_the_tool_row_and_the_3d_view(win):
+    _on_top(win)
+    view = _rect(win.plotter.interactor, win)
+    assert win._central_layout.itemAt(0).widget() is win.plotter.interactor
+    assert 0 <= view.top() - _rect(win.rail_bar, win).bottom() <= 3
+
+
+def test_with_the_bars_on_the_sides_the_view_tools_have_a_row_under_the_top_bar(win):
+    win.place_rail("left", keep=False)
+    win.place_tray("right", keep=False)
+    _settle()
+    tools = _rect(win.view_tools_bar, win)
+    top = _rect(win.top_bar_holder, win)
+    assert win.view_tools_bar.isVisible() and tools.top() >= top.bottom() and tools.height() <= 44
+    assert win.view_bar_widget.show_btn.isVisible()
+
+
+def test_one_view_has_no_arrows_and_three_views_have_three_pickers(win):
+    _on_top(win)
+    arrows = lambda: [b for b in win.view_bar.findChildren(QtWidgets.QToolButton) if b.isVisibleTo(win)]
+    win.choose_layout(1)
+    _settle()
+    assert arrows() == []
+    win.choose_layout(3)
+    _settle()
+    combos = [c for c in win.view_bar.findChildren(QtWidgets.QComboBox) if c.isVisibleTo(win)]
+    assert len(combos) == 3 and len(arrows()) == 9  # ◀ ▶ Fit for each view
+    assert abs(_rect(win.view_tools_bar, win).top() - _rect(win.rail_bar, win).top()) <= 2
+    win.choose_layout(1)
+
+
+def test_the_command_line_is_one_row_in_the_status_row(win):
+    bar, cmd = win.statusBar(), win.cmd_bar
+    assert bar.isAncestorOf(cmd) and cmd.isVisible()
+    assert not cmd.history.isVisibleTo(win)
+    assert bar.height() <= 40
+    meter, msg = _rect(win.memory_meter, win), _rect(win.status_message, win)
+    assert meter.right() < _rect(cmd, win).left() and _rect(cmd, win).right() < msg.left()
+
+
+def test_the_history_opens_on_click_and_for_help(win):
+    cmd = win.cmd_bar
+    cmd.history_btn.click()
+    _settle()
+    assert cmd.history.isVisibleTo(win)
+    cmd.history_btn.click()
+    _settle()
+    assert not cmd.history.isVisibleTo(win)
+    QTest.keyClicks(cmd.edit, "help")
+    QTest.keyClick(cmd.edit, Qt.Key_Return)
+    _settle()
+    assert cmd.history.isVisibleTo(win) and "MIRROR (mi)" in cmd.history.toPlainText()
+    QTest.keyClick(cmd.edit, Qt.Key_Escape)
+
+
+def test_a_command_answer_shows_in_the_status_row(win):
+    win.cmd_bar.log("Distance = 5.000 m")
+    _settle()
+    assert win.status_message.text_shown() == "Distance = 5.000 m"
+
+
+def test_the_3d_view_gets_nearly_all_the_height(win):
+    _on_top(win)
+    view = _rect(win.plotter.interactor, win)
+    outside = win.centralWidget().window().height() - view.height()
+    assert outside <= 150, f"{outside} px of the window's height is not 3D view"
+
+
+def test_present_hides_the_moved_bars_and_brings_them_back(win):
+    _on_top(win)
+    moved = (win.view_tools_bar, win.view_bar_widget, win.cmd_bar)
+    win.enter_present()
+    _settle()
+    assert not any(w.isVisible() for w in moved)
+    win.leave_present()
+    _settle()
+    assert all(w.isVisible() for w in moved)
+
+
+def test_festive_hanging_items_keep_off_every_control_of_the_top_rows(win):
+    from postterra_sketchmapper.ui import appearance as ap, festive, theme
+    from postterra_sketchmapper.ui.festive_stage import control_rects
+
+    _on_top(win)
+    try:
+        theme.set_active(ap.preset("cny"))
+        festive.retheme(win)
+        _settle()
+        stage = win._festive_stage
+        host = stage.parentWidget()
+        rows = (win.top_bar, win.rail_bar, win.tray_bar, win.view_tools_bar)
+        controls = control_rects(rows, host)
+        over = [(k, c) for k, r in stage.items() for c in controls if r.translated(stage.pos()).intersects(c)]
+        assert over == []
+        assert stage.band().bottom() < _rect(win.plotter.interactor, win).top()
+    finally:
+        theme.set_active(ap.preset("light"))
+        festive.retheme(win)

@@ -15,6 +15,8 @@ standing in them.
 from __future__ import annotations
 
 import math
+import numbers
+import operator
 from dataclasses import dataclass
 
 from shapely.geometry import Polygon
@@ -30,7 +32,7 @@ from .rooms import (
     find,
     from_frame,
     inside_ok,
-    same_angle,
+    same_axes,
 )
 
 #: largest pull (metres)
@@ -83,17 +85,21 @@ def _segment(e: rp.Edge, angle: float) -> tuple:
 
 def pull_plan(rooms, rid: int, edge: int) -> PullPlan:
     """What pulling wall ``edge`` of room ``rid`` (edge ``i`` runs from outline corner ``i`` to ``i + 1``) moves: that
-    wall, and the walls of rooms on the same level and angle lying on the same line alongside it (shared walls, and
+    wall, and the walls of rooms on the same level and square axes lying on the same line alongside it (shared walls, and
     walls shared with those). Raises ``RoomError`` for a room or wall that isn't there."""
     rooms = list(rooms)
     room = find(rooms, rid)
     n = len(room.outline)
-    if not isinstance(edge, int) or not 0 <= edge < n:
+    try:
+        edge = operator.index(edge)
+    except TypeError:
+        raise RoomError(f"{room.name} has no such wall") from None
+    if not 0 <= edge < n:
         raise RoomError(f"{room.name} has no such wall")
     mine = rp.edges(room.frame_outline())
     e = mine[edge]
-    near = [r for r in rooms if abs(r.base_z - room.base_z) < LEVEL and same_angle(r.angle, room.angle)]
-    all_edges = {(r.id, i): f for r in near for i, f in enumerate(rp.edges(r.frame_outline()))}
+    near = [r for r in rooms if abs(r.base_z - room.base_z) < LEVEL and same_axes(r.angle, room.angle)]
+    all_edges = {(r.id, i): f for r in near for i, f in enumerate(rp.edges(r.frame_outline(room.angle)))}
     group = [(room.id, edge)]
     grew = True
     while grew:
@@ -119,15 +125,16 @@ def pull(rooms, rid: int, edge: int, distance: float) -> PullResult:
     """Pull wall ``edge`` of room ``rid`` by ``distance`` metres (positive: away from the room's inside). Returns the
     rooms after the pull, or raises ``RoomError`` with nothing changed when a room would collapse, get too small,
     turn inside out, cross itself or run into another room."""
-    if not isinstance(distance, (int, float)) or not math.isfinite(distance) or abs(distance) > MAX_PULL:
+    if not isinstance(distance, numbers.Real) or not math.isfinite(float(distance)) or abs(distance) > MAX_PULL:
         raise RoomError("that distance isn't one the wall can be pulled")
+    distance = float(distance)
     if abs(distance) < 1e-9:
         raise RoomError("pull the wall some distance (not zero)")
     rooms = list(rooms)
     plan = pull_plan(rooms, rid, edge)
     picked = find(rooms, rid)
     angle = picked.angle
-    e = rp.edges(picked.frame_outline())[edge]
+    e = rp.edges(picked.frame_outline())[plan.edge]
     nf = _frame_normal(e)
     dx, dy = nf[0] * distance, nf[1] * distance
 
@@ -137,7 +144,7 @@ def pull(rooms, rid: int, edge: int, distance: float) -> PullResult:
     changed = {}
     for r_id, idxs in by_room.items():
         r = find(rooms, r_id)
-        old = r.frame_outline()
+        old = r.frame_outline(angle)
         n = len(old)
         pts = [list(p) for p in old]
         for i in idxs:
@@ -148,15 +155,15 @@ def pull(rooms, rid: int, edge: int, distance: float) -> PullResult:
                     pts[k][0] = old[k][0] + dx
         new = [tuple(p) for p in pts]
         _check_room(r, old, new)
-        changed[r_id] = r.with_frame_outline(new)
+        changed[r_id] = r.with_frame_outline(new, angle)
 
     after = [changed.get(r.id, r) for r in rooms]
     # nothing may run into anything: each moved room against every other room on its level
     for r_id, r in changed.items():
         level = [x for x in after if x.id != r_id and abs(x.base_z - r.base_z) < LEVEL]
-        others = [_Other.of(x) for x in level if same_angle(x.angle, angle)]
-        turned = [x for x in level if not same_angle(x.angle, angle)]
-        check_clear(r.frame_outline(), r.thickness, angle, others, turned, "pull")
+        others = [_Other.of(x, angle) for x in level if same_axes(x.angle, angle)]
+        turned = [x for x in level if not same_axes(x.angle, angle)]
+        check_clear(r.frame_outline(angle), r.thickness, angle, others, turned, "pull")
     vector = (plan.normal[0] * distance, plan.normal[1] * distance)
     return PullResult(tuple(after), vector, plan.segment, plan.segments, plan)
 
@@ -171,7 +178,11 @@ def _check_room(room, old, new) -> None:
     if rp.signed_area(new) <= 0.0 or not Polygon(new).is_valid:
         raise RoomError(f"can't pull that far: the outline of {room.name} would cross itself")
     t = room.thickness
-    if not inside_ok(new, rp.offset(new, -t / 2.0)) or any(f.hi - f.lo <= t for f in rp.edges(new)):
+    # only the walls whose length the pull changes have to stay longer than the wall is thick
+    shorter = any(
+        f.hi - f.lo <= t and abs((f.hi - f.lo) - (o.hi - o.lo)) > EPS for o, f in zip(rp.edges(old), rp.edges(new))
+    )
+    if shorter or not inside_ok(new, rp.offset(new, -t / 2.0)):
         raise RoomError(
             f"can't pull that far: {room.name} would be too small (its inside must be at least {MIN_INSIDE:g} m each "
             "way)"

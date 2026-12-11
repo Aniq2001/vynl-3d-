@@ -8,8 +8,9 @@ own axes (counter-clockwise), and ``origin`` / ``angle`` place those axes in the
 labels) is the outline moved in by half a wall. Rooms that touch share a wall: the wall mesh is the union of every
 room's wall band (:func:`wall_bands`), so a shared wall is built once.
 
-All planning happens in a frame turned by the rooms' angle, where every room on that angle is axis-aligned. Rooms on
-a different angle never combine or share walls with each other; they are only kept from running into each other.
+All planning happens in a frame turned by the plan's angle, where every room whose axes are square to it (its angle
+differs by a whole number of quarter turns, turned exactly) is axis-aligned. Rooms on other angles never combine or
+share walls; they are only kept from running into each other.
 Rooms whose ``base_z`` differ by more than 5 cm are on other levels and are ignored.
 
 Nothing here changes anything: :func:`room_plan` returns the rooms as they would be after the action, or raises
@@ -18,6 +19,7 @@ Nothing here changes anything: :func:`room_plan` returns the rooms as they would
 from __future__ import annotations
 
 import math
+import numbers
 from dataclasses import dataclass, field, replace
 
 import shapely
@@ -71,6 +73,26 @@ def from_frame(p, angle: float) -> tuple:
 
 def same_angle(a: float, b: float) -> bool:
     return abs((float(a) - float(b) + 180.0) % 360.0 - 180.0) < 1e-6
+
+
+def quarter_turns(a: float, b: float) -> int | None:
+    """How many quarter turns (0-3) take axes at ``b`` degrees to axes at ``a``, or None when they aren't square to
+    each other. Rooms whose axes are square to each other (0° and 90°, say) snap, share walls and combine."""
+    k = (float(a) - float(b)) / 90.0
+    r = round(k)
+    if abs(k - r) * 90.0 >= 1e-6:
+        return None
+    return int(r) % 4
+
+
+def same_axes(a: float, b: float) -> bool:
+    return quarter_turns(a, b) is not None
+
+
+def _quarter(p, k: int) -> tuple:
+    """``p`` turned by ``k`` quarter turns counter-clockwise, exactly."""
+    x, y = p
+    return ((x, y), (-y, x), (-x, -y), (y, -x))[k % 4]
 
 
 # --- the room ------------------------------------------------------------------------------------------------------
@@ -132,13 +154,27 @@ class Room:
         """Where the room's axes start in the frame turned by its angle."""
         return to_frame(self.origin, self.angle)
 
-    def frame_outline(self) -> list:
-        """The centre-line outline in the frame turned by the room's angle (shared by every room on that angle)."""
-        o = self.frame_origin()
-        return [(o[0] + p[0], o[1] + p[1]) for p in self.outline]
+    def _turns(self, angle) -> int:
+        k = quarter_turns(self.angle, angle)
+        if k is None:
+            raise RoomError(f"{self.name} isn't square to axes at {float(angle):g}°")
+        return k
 
-    def with_frame_outline(self, centre) -> "Room":
-        """This room with a new centre-line outline given in the frame turned by its angle."""
+    def frame_outline(self, angle: float | None = None) -> list:
+        """The centre-line outline in the frame turned by ``angle`` (default: the room's own angle), which must be
+        square to the room's axes. Quarter turns are exact, and the outline stays counter-clockwise."""
+        o = self.frame_origin()
+        pts = [(o[0] + p[0], o[1] + p[1]) for p in self.outline]
+        if angle is None:
+            return pts
+        k = self._turns(angle)
+        return [_quarter(p, k) for p in pts]
+
+    def with_frame_outline(self, centre, angle: float | None = None) -> "Room":
+        """This room with a new centre-line outline given in the frame turned by ``angle`` (default: its own)."""
+        if angle is not None:
+            k = self._turns(angle)
+            centre = [_quarter(p, -k) for p in centre]
         o = self.frame_origin()
         return replace(self, outline=tuple((p[0] - o[0], p[1] - o[1]) for p in centre))
 
@@ -282,8 +318,8 @@ class _Other:
     bodies: list
 
     @classmethod
-    def of(cls, room: Room) -> "_Other":
-        centre = room.frame_outline()
+    def of(cls, room: Room, angle: float | None = None) -> "_Other":
+        centre = room.frame_outline(angle)
         es = rp.edges(centre)
         return cls(room, centre, rp.offset(centre, -room.thickness / 2.0), es, [_body(e, room.thickness) for e in es])
 
@@ -384,7 +420,7 @@ class RoomPlan:
 
 
 def _finite(*vs) -> bool:
-    return all(isinstance(v, (int, float)) and math.isfinite(v) for v in vs)
+    return all(isinstance(v, numbers.Real) and math.isfinite(float(v)) for v in vs)
 
 
 def room_plan(rooms, a, b, mode: str = "new", thickness: float = DEFAULT_THICKNESS, *, angle: float = 0.0,
@@ -399,14 +435,16 @@ def room_plan(rooms, a, b, mode: str = "new", thickness: float = DEFAULT_THICKNE
     a, b = tuple(a)[:2], tuple(b)[:2]
     if not _finite(*a, *b, thickness, angle, base_z) or not (0.0 < thickness <= MAX_THICKNESS):
         raise RoomError("that isn't a size a room can have")
+    a, b = (float(a[0]), float(a[1])), (float(b[0]), float(b[1]))
+    thickness, angle, base_z = float(thickness), float(angle), float(base_z)
     rooms = list(rooms)
     fa, fb = to_frame(a, angle), to_frame(b, angle)
     r = [min(fa[0], fb[0]), min(fa[1], fb[1]), max(fa[0], fb[0]), max(fa[1], fb[1])]
     if r[2] - r[0] > MAX_SIDE or r[3] - r[1] > MAX_SIDE:
         raise RoomError(f"that room is too big (over {MAX_SIDE:g} m on a side)")
     level = [x for x in rooms if abs(x.base_z - base_z) < LEVEL]
-    others = [_Other.of(x) for x in level if same_angle(x.angle, angle)]
-    turned = [x for x in level if not same_angle(x.angle, angle)]
+    others = [_Other.of(x, angle) for x in level if same_axes(x.angle, angle)]
+    turned = [x for x in level if not same_axes(x.angle, angle)]
 
     # snap to touch: a side within one wall thickness of a neighbour's wall line (running alongside it) goes onto it
     before = list(r)
@@ -472,7 +510,7 @@ def room_plan(rooms, a, b, mode: str = "new", thickness: float = DEFAULT_THICKNE
     t, shared = _shared(centre, t, True, rest)
     _check_size(centre, t)
     check_clear(centre, t, angle, rest, turned, mode)
-    room = target.room.with_frame_outline(centre)
+    room = target.room.with_frame_outline(centre, angle)
     removed = _removed(target, centre, rest, angle)
     after = tuple(room if x.id == room.id else x for x in rooms)
     return RoomPlan(after, room, mode, room.id, tuple(shared), snapped, removed)

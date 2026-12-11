@@ -269,24 +269,40 @@ def test_grid_does_not_change_results(monkeypatch):
     for proj, clip in _VIEWS.values():
         fine = spans_numpy(tris, edges, proj, (-400, -400, 400, 400), clip)
         monkeypatch.setattr(linework, "_GRID_CELLS", 1)           # one cell: every triangle tested
+        monkeypatch.setattr(linework, "_DEPTH_FILTER", False)     # even those behind the sample
         monkeypatch.setattr(linework, "_CHUNK_PAIRS", 1000)       # in many small chunks
         coarse = spans_numpy(tris, edges, proj, (-400, -400, 400, 400), clip)
         monkeypatch.undo()
         assert np.array_equal(fine, coarse)
 
 
-def test_grid_keeps_grazing_hits_near_big_triangles(monkeypatch):
-    # a 1 km triangle facing the viewer and, 5 m behind it, an edge just past its corner (0, 0, 1000) but inside
-    # rule 4's tolerance there (u = -0.9 BARY_TOL, v = 1 + 1.8 BARY_TOL): hidden, and the grid must not lose that
-    tri = np.array([[[0, 0, 0], [1000, 0, 0], [0, 0, 1000]]], dtype=float)
-    x, z = -0.9 * BARY_TOL * 1000, (1 + 1.8 * BARY_TOL) * 1000
-    edges = np.array([[[x - 0.03, 5, z], [x + 0.03, 5, z]], [[x, 5, z - 0.03], [x, 5, z + 0.03]]])
+@pytest.mark.parametrize("tilted", [False, True])
+def test_grid_keeps_grazing_hits_near_big_triangles(tilted):
+    # a 1 km triangle and, behind it, edges just past its corner C = (0, y, 1000) but inside rule 4's tolerance there
+    # (u = -0.9 BARY_TOL, v = 1 + 1.8 BARY_TOL): hidden, and neither the grid nor the depth filter may lose that.
+    # Tilted, the hit lies 9 mm nearer the viewer than any corner and only 10.5 mm (just past tmin) before the edge.
+    tri = np.array([[[0, 500 * tilted, 0], [1000, 500 * tilted, 0], [0, 0, 1000]]], dtype=float)
+    u, v = -0.9 * BARY_TOL, 1 + 1.8 * BARY_TOL
+    hit = tri[0, 0] + u * (tri[0, 1] - tri[0, 0]) + v * (tri[0, 2] - tri[0, 0])
+    y = hit[1] + (0.0105 if tilted else 5)
+    x, z = hit[0], hit[2]
+    edges = np.array([[[x - 0.03, y, z], [x + 0.03, y, z]], [[x, y, z - 0.03], [x, y, z + 0.03]]])
     proj = Projection(anchor=(0, 0, 1000), right=(1, 0, 0), up=(0, 0, 1), look=(0, 1, 0), k=1000.0)
     rect = (-40, -40, 40, 40)
-    fine = spans_numpy(tri, edges, proj, rect)
-    monkeypatch.setattr(linework, "_GRID_CELLS", 1)
-    assert np.array_equal(fine, spans_numpy(tri, edges, proj, rect))
-    assert (fine[:, 3] == 0).any()
+    got = spans_numpy(tri, edges, proj, rect)
+    assert np.array_equal(got, _literal(tri, edges, proj, rect))
+    assert (got[got[:, 0] == 0, 3] == 0).any() and (got[got[:, 0] == 1, 3] == 0).any()
+
+
+def test_projection_must_be_a_true_parallel_projection():
+    with pytest.raises(ValueError):
+        Projection(anchor=(0, 0, 0), right=(1, 0, 0), up=(0, 1, 0), look=(0, 0.1, -1), k=10)
+    with pytest.raises(ValueError):
+        Projection(anchor=(0, 0, 0), right=(2, 0, 0), up=(0, 1, 0), look=(0, 0, -1), k=10)
+    with pytest.raises(ValueError):
+        Projection.plan((0, 0, 0), 0)
+    assert Projection.plan((0, 0, 0), 100) == Projection.plan([0, 0, 0], 100.0)
+    assert hash(Projection.plan((0, 0, 0), 100)) == hash(Projection.plan((0, 0, 0), 100))
 
 
 def test_no_occluders_means_all_visible_and_no_edges_means_empty():
@@ -302,7 +318,8 @@ def test_no_occluders_means_all_visible_and_no_edges_means_empty():
 def test_non_finite_triangles_and_edges_are_dropped():
     tris, edges = _box(0, 0, 0, 10, 6, 6)
     # a NaN triangle, and an inf one in front of the box that would hide it all if it counted
-    bad_tris = np.concatenate([tris, [[[np.nan, 0, 0], [1, 0, 0], [0, 0, 1]], [[0, -1, 0], [np.inf, -1, 0], [0, -1, 9]]]])
+    bad_tris = np.concatenate([tris, [[[np.nan, 0, 0], [1, 0, 0], [0, 0, 1]],
+                                      [[0, -1, 0], [np.inf, -1, 0], [0, -1, 9]]]])
     bad_edges = np.concatenate([edges, [[[np.nan, 0, 0], [1, 0, 0]], [[0, 0, 0], [np.inf, 0, 0]]]])
     for proj, clip in [(Projection.side((5, 3, 3), (0, 1), 100), None),
                        (Projection.side((5, 3, 3), (0, 1), 100), ((0, 3, 0), (0, 1, 0))),

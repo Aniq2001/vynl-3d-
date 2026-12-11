@@ -34,7 +34,10 @@ The grid (NumPy only): each occluder's projected box, grown by ``(1e-4 + 3e-5 * 
 tolerance lets a hit sit up to ``2 * BARY_TOL * longest edge`` outside the triangle), is binned into square cells over
 ``rect`` of ``max(1, sqrt(rect area / 65536))`` mm, doubled while there are more than 8 million (triangle, cell)
 entries; a sample is tested only against its cell's triangles, at most 4 million pairs at a time, and the bisection
-rounds run for all changes at once.
+rounds run for all changes at once. Each cell lists its triangles nearest the viewer first, by their least corner
+depth less that same pad (in metres), and a sample tries only those listed before its own depth less ``tmin``: the
+others can't satisfy ``t > tmin``. Both rely on ``right``, ``up`` and ``look`` being orthonormal, which ``Projection``
+checks.
 """
 from __future__ import annotations
 

@@ -333,6 +333,56 @@ def test_dict_round_trip_and_empty_bands():
     assert r.name == "Room 7" and rp.signed_area(r.outline) > 0 and r.thickness == 0.15 and r.layer == "0"
 
 
+
+# --- round 1: square axes at other angles, turned removed walls, numpy numbers ---------------------------------------
+
+
+def test_a_room_drawn_at_90_degrees_shares_with_a_room_at_0():
+    rooms = add([], (0, 0), (4, 4))
+    p = plan(rooms, (4, 0), (8, 4), t=0.3, angle=90)
+    assert p.room.angle == 90 and p.shared == ((1, "north"),)
+    assert p.room.thickness == T, "it takes the shared wall's thickness"
+    bands = wall_bands(p.rooms)
+    assert bands.geom_type == "Polygon" and len(bands.interiors) == 2
+    assert close(bands.area, 8.2 * 4.2 - 2 * 3.8 * 3.8, 1e-6)
+    assert plan(rooms, (4.1, 0), (8, 4), angle=-90).snapped
+
+
+def test_combine_and_subtract_across_a_quarter_turn():
+    rooms = add([], (0, 0), (4, 4))
+    for angle in (90, 180, -90, 270):
+        c = plan(rooms, (2, 2), (6, 6), "combine", angle=angle)
+        assert c.target == 1 and c.room.angle == 0 and len(c.room.outline) == 8
+        assert close(c.room.area(), 28.0 - 0.1 * 24.0 + 0.01 * 4.0)
+        assert rp.signed_area(c.room.outline) > 0
+        assert close(sum(seg_len(s) for s in c.removed_walls), 4.0)
+    s = plan(rooms, (3, 1), (6, 3), "subtract", angle=180)
+    (a, b), = s.removed_walls
+    assert sorted([a, b]) == [(4.0, 1.0), (4.0, 3.0)]
+
+
+def test_removed_walls_of_a_turned_room_are_world_segments():
+    c, sn = math.cos(math.radians(30)), math.sin(math.radians(30))
+
+    def w(p):
+        return (c * p[0] - sn * p[1] + 10, sn * p[0] + c * p[1] + 5)
+
+    rooms = add([], w((0, 0)), w((4, 4)), angle=30)
+    p = plan(rooms, w((3, 1)), w((6, 3)), "subtract", angle=30)
+    (a, b), = p.removed_walls
+    ends = sorted([a, b])
+    want = sorted([w((4, 1)), w((4, 3))])
+    assert all(math.dist(x, y) < 1e-9 for x, y in zip(ends, want))
+
+
+def test_numpy_numbers_are_accepted():
+    import numpy as np
+
+    p = room_plan([], np.array([0.0, 0.0], np.float32), np.array([4.0, 3.0]), "new", np.float64(0.2),
+                  angle=np.int64(0), base_z=np.float32(0))
+    assert close(p.room.area(), 3.8 * 2.8, 1e-6)
+    assert type(p.room.thickness) is float and type(p.room.angle) is float
+
 # Skipped from SketchCraft (core/tests/room_mode.rs, room_boolean.rs):
 # - Undo / redo and "refusals change nothing" snapshots: room_plan is a pure function; one Undo step is Task 4
 #   (Project.add_room) and is tested there. Here "nothing changed" is checked by the input list staying as it was.

@@ -192,9 +192,16 @@ matches (the app redraws any that don't, as it does today).
   Help › Check for updates: "Updates need the per-user install: install the newest setup again."
 * **Signed updates.** The manifest is signed with an Ed25519 key made once on this PC and kept outside the repo
   (`%APPDATA%\PostTerra SketchMapper\update-signing.key`, never synced); the public key is built into the app.
-  Apps refuse a manifest whose signature doesn't check, so a stolen GitHub sign-in alone can't push code to
-  installs. No new library: Ed25519 verification is a short pure-Python routine (RFC 8032) in liveupdate.py, and
-  the publisher signs with the same code. The key must be kept: losing it means one more hand-delivered setup.
+  Apps refuse a manifest whose signature doesn't check. No new library: Ed25519 verification is a short pure-Python
+  routine (RFC 8032) in liveupdate.py, and the publisher signs with the same code. The key must be kept: losing it
+  means one more hand-delivered setup.
+* **What the signature does and doesn't protect (corrected 2026-12-11).** The signature only stops someone from
+  changing the files in the public updates release: a zip or manifest put there by anyone but this PC's publisher is
+  refused. It does not stop code pushed to the private code repository. Anyone who can push there (with either
+  GitHub account: the owner's or Aniq's) can ship code to every install, because the auto-sync on this PC pulls that
+  code and the publisher then builds, checks, signs and uploads it like any other change. So a stolen GitHub sign-in
+  can reach installs this way. To keep that risk small: keep two-factor sign-in on both GitHub accounts, and keep an
+  offline copy of the signing key (for example on a USB stick kept somewhere safe).
 * **Reference runtime**: the runtime of the last setup published with `--setup` (its runtime_id and a copy of its
   `runtime\` kept in `<app data>\live-update\runtime\`), not whatever `dist\` holds.
 * Publishing runs from the `master` branch only, also after a sync that only pulled Aniq's commits.

@@ -150,3 +150,84 @@ def test_build_app_takes_a_source_folder(tmp_path):
     src = _fake_package(tmp_path / "s")
     bp.build_app(tmp_path / "out", src)
     assert (tmp_path / "out" / "app" / "pkg" / "mod.py").is_file()
+
+
+# ------------------------------------------------------------------ no build-PC paths, the allow-list, LF line ends
+import marshal  # noqa: E402
+
+
+def _co_filename(pyc: Path) -> str:
+    return marshal.loads(pyc.read_bytes()[16:]).co_filename
+
+
+def test_compiled_files_name_no_folder_of_the_build_pc(tmp_path):
+    app = tmp_path / "build here" / "app"
+    pkg = _fake_package(app)
+    bp.make_sourceless(app, Path(sys.executable))
+    for pyc, want in ((pkg / "mod.pyc", r"app\pkg\mod.py"), (pkg / "sub" / "deep.pyc", r"app\pkg\sub\deep.py")):
+        name = _co_filename(pyc)
+        assert name.replace("/", "\\") == want, name
+        assert str(tmp_path) not in name and tmp_path.name not in name and "build here" not in name
+    r = subprocess.run([sys.executable, "-c", "import pkg.mod as m, inspect; print(m.__file__)"], cwd=app,
+                       capture_output=True, text=True)
+    assert r.stdout.strip().endswith("mod.pyc"), r.stderr  # the module itself is found where it is, as before
+
+
+def test_compiled_ahead_libraries_name_their_place_in_the_package(tmp_path):
+    out = tmp_path / "dist build" / "PostTerra SketchMapper"
+    lib = out / "runtime" / "Lib" / "site-packages" / "somelib"
+    lib.mkdir(parents=True)
+    (lib / "__init__.py").write_text("X = 1\n", encoding="utf-8")
+    _fake_package(out / "app")
+    bp.compile_ahead(out, python=Path(sys.executable))
+    pyc = next((lib / "__pycache__").glob("__init__.*.pyc"))
+    name = _co_filename(pyc)
+    assert name.replace("/", "\\") == r"runtime\Lib\site-packages\somelib\__init__.py", name
+    assert str(tmp_path) not in name and "dist build" not in name
+    app_pyc = next((out / "app" / "pkg" / "__pycache__").glob("mod.*.pyc"))
+    assert _co_filename(app_pyc).replace("/", "\\") == r"app\pkg\mod.py"
+
+
+@pytest.mark.parametrize("stray", [".env", "NOTES.md", "scan.las", "sub/secret.key"])
+def test_build_app_refuses_files_the_app_never_ships(tmp_path, stray):
+    src = _fake_package(tmp_path / "s")
+    (src / stray).write_text("not for the public", encoding="utf-8")
+    with pytest.raises(SystemExit) as e:
+        bp.build_app(tmp_path / "out", src)
+    assert stray in str(e.value)
+    assert not (tmp_path / "out" / "app").exists()  # nothing copied
+
+
+def test_build_app_ships_only_the_allowed_kinds(tmp_path):
+    src = _fake_package(tmp_path / "s")
+    for rel in ("icons/a.svg", "icons/b.PNG", "icons/app.ico", "data/x.json", "data/egm.geoid", "help/h.html",
+                "_core.pyd", "_core.pyd.stamp", "old.pyc", "__pycache__/mod.cpython-313.pyc",
+                "icons/design_tiles/k/1.png", "postterra_selftest.png"):
+        (src / rel).parent.mkdir(parents=True, exist_ok=True)
+        (src / rel).write_bytes(b"x")
+    bp.build_app(tmp_path / "out", src)
+    got = sorted(p.relative_to(tmp_path / "out" / "app" / "pkg").as_posix()
+                 for p in (tmp_path / "out" / "app" / "pkg").rglob("*") if p.is_file())
+    assert got == sorted(["__init__.py", "mod.py", "sub/__init__.py", "sub/deep.py", "data.txt", "icons/a.svg",
+                          "icons/b.PNG", "icons/app.ico", "data/x.json", "data/egm.geoid", "help/h.html",
+                          "_core.pyd"])
+    assert bp.not_shipped(["pkg/a.pyc", "pkg/BUILD.txt", "pkg/_core.pyd", "pkg/x.md", "pkg/.env"]) == [
+        "pkg/.env", "pkg/x.md"]
+
+
+def test_build_app_gives_python_files_lf_line_ends(tmp_path):
+    src = _fake_package(tmp_path / "s")
+    (src / "crlf.py").write_bytes(b"A = 1\r\nB = 2\r\n")
+    (src / "data.txt").write_bytes(b"left\r\nas it is\r\n")
+    bp.build_app(tmp_path / "out", src)
+    out = tmp_path / "out" / "app" / "pkg"
+    assert (out / "crlf.py").read_bytes() == b"A = 1\nB = 2\n"
+    assert (out / "data.txt").read_bytes() == b"left\r\nas it is\r\n"  # only Python files are changed
+    # the same source hash as the publisher's (git archive gives LF): the stamps of pictures drawn ahead match
+    from postterra_sketchmapper import sourcehash
+    bp.make_sourceless(tmp_path / "out" / "app", Path(sys.executable))
+    lf = tmp_path / "lf" / "app"
+    (lf / "pkg").mkdir(parents=True)
+    (lf / "pkg" / "crlf.py").write_bytes(b"A = 1\nB = 2\n")
+    bp.make_sourceless(lf, Path(sys.executable))
+    assert sourcehash.code_bytes(out / "crlf.pyc") == sourcehash.code_bytes(lf / "pkg" / "crlf.pyc")

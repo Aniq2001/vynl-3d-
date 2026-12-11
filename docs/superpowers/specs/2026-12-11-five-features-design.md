@@ -279,6 +279,10 @@ One session per feature, at most two running at once on this PC. Each writes its
    interface. The rest of 1 can start at once.
 3. **Then:** **2 Rooms and Wall pull**. Its rooms appear on plan sheets once 4 is in.
 4. **Last, alone:** **5 Speed**. It touches the drawing code every other feature uses.
+5. **Then a new setup.** The owner asked on 12-11 for an updated installer once all five are finished. Use the usual
+   recipe: full suite on a copy, `tools/build_package.py`, the install test on a hidden desktop, the previous setup
+   kept in `dist\previous`. Then `tools/publish_update.py --setup <exe>` makes it the download on the updates page.
+   Then send it to the owner.
 
 `features.py` and `open_source.py` exist already (12-11, with `tests/test_features.py`). The `skp_open` session wires
 the *Open-source parts* list into Help › About; every session adds its own entries.

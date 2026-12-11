@@ -19,12 +19,14 @@ READ_IN_PART = {"classic_scenes_2018.skp": 65}
 
 
 def _fixtures():
+    out = []
     for f in FIXTURES:
         marks = ()
         if f.name in READ_IN_PART:
             marks = pytest.mark.xfail(raises=skp_open.SkpOpenError, strict=True,
                                       reason="OpenSKP reads only part of it, so skp_open refuses it")
-        yield pytest.param(f, id=f.name, marks=marks)
+        out.append(pytest.param(f, id=f.name, marks=marks))
+    return out
 
 
 @pytest.mark.parametrize("path", _fixtures())
@@ -182,11 +184,26 @@ def test_an_unreadable_texture_comes_in_as_its_colour(tmp_path, monkeypatch):
     assert model_area(MeshModel(parts=[grass])) == pytest.approx(40 * 10 * IN2, rel=1e-9)
 
 
-@pytest.mark.parametrize("name", sorted(CROSS_CHECK))
+# skp_native divides by the scale term a 2021 file keeps at index 12 (it is 1 / w, 0.01 here), so it reads that copy
+# 100 times too big instead of 100 times smaller; see the next test for what SketchUp itself reports
+NATIVE_SCALE_TERM = pytest.mark.xfail(strict=True, reason="skp_native reads the placement's scale term upside down")
+
+
+@pytest.mark.parametrize("name", [pytest.param(n, marks=NATIVE_SCALE_TERM) if n == "instance_scale_term_2021.skp"
+                                  else n for n in sorted(CROSS_CHECK)])
 def test_2021_files_read_the_same_as_skp_native(name):
     a, b = skp_native.load(DATA / name), skp_open.load(DATA / name)
     assert model_area(b) == pytest.approx(model_area(a), rel=0.005)
     assert np.allclose(model_box(a), model_box(b), atol=0.001)
+
+
+def test_a_copy_scaled_through_the_scale_term_comes_in_as_sketchup_reports_it():
+    # one 100 inch cube placed twice: scaled 0.01 through its 3x3, and with w = 100 moved 2000 inches (in the scaled
+    # units); SketchUp reports both as 1 inch cubes, at x = 0 and x = 20 inches
+    m = skp_open.load(DATA / "instance_scale_term_2021.skp")
+    assert model_area(m) == pytest.approx(2 * 6 * IN2, rel=1e-9)
+    lo, hi = model_box(m)
+    assert np.allclose(lo, 0.0, atol=1e-9) and np.allclose(hi, np.array([21.0, 1.0, 1.0]) * INCH)
 
 
 def test_a_file_openskp_cant_follow_is_a_skp_open_error(tmp_path):

@@ -94,6 +94,25 @@ def test_a_status_message_pushes_it_aside_and_a_long_one_hides_it(host):
     assert p.isVisible()
 
 
+def test_a_line_laid_over_the_message_pushes_it_aside_too(host):
+    """The tool's hint line (ui/large_toolset.py) is drawn over the message's place: the pet keeps off its text."""
+    win, p = host
+    bar, msg = win.statusBar(), win.status_message
+    line = QtWidgets.QLabel("Click or drag to select. Shift = add or take out.", msg)
+    line.setGeometry(msg.rect())
+    line.hide()
+    bar.showMessage("x")  # the app's hint line comes and goes as messages do
+    bar.clearMessage()
+    _settle()
+    line.show()
+    _settle()
+    text_end = line.mapTo(bar, QtCore.QPoint(line.fontMetrics().horizontalAdvance(line.text()), 0)).x()
+    assert p.span()[0] > text_end and p.geometry().left() > text_end
+    line.hide()
+    _settle()
+    assert p.span()[0] < text_end  # the line gone, its room is the pet's again
+
+
 def test_switched_off_it_is_gone(host):
     win, p = host
     p.set_on(False)

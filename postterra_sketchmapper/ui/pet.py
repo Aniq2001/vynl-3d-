@@ -169,8 +169,12 @@ class Pet(QtWidgets.QWidget):
 
     # ------------------------------------------------------------------ where it lives
     def _watch(self) -> None:
-        """Follow the widgets that bound its stretch (they may be made after the pet)."""
-        for w in self._bounds():
+        """Follow the widgets that bound its stretch (they may be made after the pet), lines laid over the message
+        included."""
+        bounds = self._bounds()
+        msg = bounds[1]
+        over = msg.findChildren(QtWidgets.QLabel, options=Qt.FindDirectChildrenOnly) if msg is not None else []
+        for w in (*bounds, *over):
             if w is not None and not w.property("_pet_watched"):
                 w.setProperty("_pet_watched", True)
                 w.installEventFilter(self)
@@ -186,17 +190,21 @@ class Pet(QtWidgets.QWidget):
         return strip, msg, props, grip, meter
 
     def span(self) -> tuple[int, int]:
-        """The x range (in the status bar) that is the pet's: from past the status message's text to before the
-        festive props, the size grip or the corner."""
+        """The x range (in the status bar) that is the pet's: from past the status message's text (and the text of a
+        line laid over it, such as the tool's hint, ui/large_toolset.py) to before the festive props, the size grip
+        or the corner."""
         bar = self._bar
         strip, msg, props, grip, meter = self._bounds()
         left = 4
         if meter is not None and meter.isVisible():
             left = max(left, meter.mapTo(bar, QtCore.QPoint(meter.width(), 0)).x() + GAP)
         if msg is not None and msg.isVisible():
-            text = msg.text()
-            end = msg.contentsRect().left() + (msg.fontMetrics().horizontalAdvance(text) if text else 0)
-            left = max(left, msg.mapTo(bar, QtCore.QPoint(end, 0)).x() + GAP)
+            lines = [msg] + [w for w in msg.findChildren(QtWidgets.QLabel, options=Qt.FindDirectChildrenOnly)
+                             if w.isVisible()]
+            for w in lines:
+                text = w.text()
+                end = w.contentsRect().left() + min(w.width(), w.fontMetrics().horizontalAdvance(text) if text else 0)
+                left = max(left, w.mapTo(bar, QtCore.QPoint(end, 0)).x() + GAP)
         right = bar.width() - 4
         for w in (props, grip):
             if w is not None and w.isVisible() and w.parentWidget() is bar:
@@ -227,6 +235,7 @@ class Pet(QtWidgets.QWidget):
         self._place_queued = False
         if not self._on or not self._bar.isVisible():
             return
+        self._watch()  # a line laid over the message since (the tool's hint) moves it too
         left, right = self.span()
         art_w = self._art()[1]
         if right - left < art_w + 2 * ROOM:  # no room: not shown, still switched on

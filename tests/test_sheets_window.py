@@ -5,7 +5,7 @@ from PySide6 import QtWidgets
 from postterra_sketchmapper.sheets import kinds, model, store
 from postterra_sketchmapper.ui import sheets_window as sw
 from postterra_sketchmapper.ui import store as ui_store
-from sheets_fixtures import design_box, design_two_buildings
+from sheets_fixtures import design_box, design_l_shape, design_two_buildings
 
 
 class Host(QtWidgets.QWidget):
@@ -364,3 +364,22 @@ def test_selected_rooms_are_kept_in_the_view_items(qapp, clean_settings):
     assert "2 items" in w.shows.text()
     w2 = _open(Host(design_box(), selected=[]))  # a host without rooms: no "rooms" key problem
     assert store.sheets_of(w2.prj)[0].views[0].items is None
+
+
+@pytest.mark.parametrize("design", [design_two_buildings, design_l_shape])
+@pytest.mark.parametrize("paper", ["A3", "A4"])
+def test_suggested_scale_fits_the_sheet(qapp, clean_settings, design, paper):
+    from postterra_sketchmapper.sheets import layout
+
+    prj = design()
+    w = _open(Host(prj))
+    sh = w._cur_sheet()
+    sh.paper, sh.landscape = paper, True
+    for kind in ("plan", "elevation"):  # each on a sheet of its own
+        sh.views = [w._new_view(kind, sh)]
+        if kind == "elevation":
+            sh.views[0].options["side"] = "S"
+        w._commit()
+        assert sh.views[0].scale == w._fit_for(sh, sh.views[0])
+        sd = layout.compose(prj, sh, "T")
+        assert not [x for x in sd.warnings if "does not fit" in x], (kind, sd.warnings)

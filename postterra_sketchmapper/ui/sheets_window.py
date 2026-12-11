@@ -586,7 +586,8 @@ class SheetsWindow(QtWidgets.QDialog):
         except Exception:
             pw, ph = model.paper_size(sheet.paper, sheet.landscape)
             aw, ah = pw - 40.0, ph - 82.0
-        return model.suggest_scale(w, h, aw, ah)
+        margin = 50.0 if v.kind in ("plan", "site") else 45.0  # room for dimension chains / level marks
+        return model.suggest_scale(w, h, aw, ah, margin)
 
     def fit_scale(self):
         sh, v = self._cur_sheet(), self._cur_view()

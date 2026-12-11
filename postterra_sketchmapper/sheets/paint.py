@@ -1,0 +1,161 @@
+"""Paints composed sheets with QPainter: vector PDF, PNG previews.
+
+A composed sheet ("sd") is anything with width and height (paper mm), drawing (a sheets.drawing.Drawing in paper mm,
+y up, origin bottom-left) and warnings. Paper mm are turned into device pixels here, with y flipped.
+"""
+from __future__ import annotations
+
+import datetime
+from pathlib import Path
+
+from PySide6 import QtCore, QtGui, QtSvg
+
+from .drawing import DASH, LINE_PITCH, WEIGHTS, Fill, Line, Logo, Text
+
+LOGO_SVG = Path(__file__).resolve().parent.parent / "icons" / "logo.svg"
+PDF_DPI = 1200
+
+
+def _color(rgb) -> QtGui.QColor:
+    return QtGui.QColor(int(rgb[0]), int(rgb[1]), int(rgb[2]))
+
+
+def _pen(cls, rgb, s) -> QtGui.QPen:
+    w = max(WEIGHTS[cls] * s, 0.5)
+    pen = QtGui.QPen(_color(rgb), w)
+    pen.setCapStyle(QtCore.Qt.PenCapStyle.FlatCap)
+    pen.setJoinStyle(QtCore.Qt.PenJoinStyle.MiterJoin)
+    if cls == "hidden":
+        pen.setDashPattern([DASH[0] * s / w, DASH[1] * s / w])  # Qt counts dashes in pen widths
+    return pen
+
+
+def _path(rings, closed, H, s) -> QtGui.QPainterPath:
+    path = QtGui.QPainterPath()
+    for r in rings:
+        path.moveTo(float(r[0][0]) * s, (H - float(r[0][1])) * s)
+        for x, y in r[1:]:
+            path.lineTo(float(x) * s, (H - float(y)) * s)
+        if closed:
+            path.closeSubpath()
+    return path
+
+
+def text_lines(t: Text):
+    """[(dx, dy_up, line)]: each line's left-bottom-origin start in the text's own frame (anchor at 0, 0, not turned),
+    where dx is the line's x origin for its alignment sans width (the caller adds the width share)."""
+    rows = t.text.split("\n")
+    total = t.height * (1 + LINE_PITCH * (len(rows) - 1))
+    y0 = {"bottom": 0.0, "middle": -total / 2, "top": -total}[t.valign]
+    return [(y0 + total - t.height - i * LINE_PITCH * t.height, row) for i, row in enumerate(rows)]
+
+
+def _paint_text(p: QtGui.QPainter, t: Text, H, s):
+    font = QtGui.QFont("Arial")
+    font.setPixelSize(max(1, round(t.height / 0.7 * s)))
+    font.setBold(bool(t.bold))
+    p.setFont(font)
+    p.setPen(QtGui.QPen(_color(t.rgb)))
+    fm = QtGui.QFontMetricsF(font)
+    p.save()
+    p.translate(float(t.pos[0]) * s, (H - float(t.pos[1])) * s)
+    p.rotate(-t.angle)
+    for y_up, row in text_lines(t):
+        w = fm.horizontalAdvance(row)
+        x = {"left": 0.0, "center": -w / 2, "right": -w}[t.align]
+        p.drawText(QtCore.QPointF(x, -y_up * s), row)
+    p.restore()
+
+
+def paint(painter: QtGui.QPainter, sd, px_per_mm: float) -> None:
+    """Draw every primitive of sd.drawing in list order; paper mm y up becomes device y down."""
+    s = float(px_per_mm)
+    H = float(sd.height)
+    painter.save()
+    painter.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing, True)
+    painter.setRenderHint(QtGui.QPainter.RenderHint.TextAntialiasing, True)
+    renderer = None
+    for prim in sd.drawing.prims:
+        if isinstance(prim, Line):
+            painter.setPen(_pen(prim.cls, prim.rgb, s))
+            painter.setBrush(QtCore.Qt.BrushStyle.NoBrush)
+            painter.drawPath(_path([prim.pts], prim.closed, H, s))
+        elif isinstance(prim, Fill):
+            path = _path(prim.rings, True, H, s)
+            path.setFillRule(QtCore.Qt.FillRule.OddEvenFill)
+            painter.setPen(QtCore.Qt.PenStyle.NoPen)
+            painter.setBrush(QtGui.QBrush(_color(prim.rgb)))
+            painter.drawPath(path)
+        elif isinstance(prim, Text):
+            _paint_text(painter, prim, H, s)
+        elif isinstance(prim, Logo):
+            if renderer is None:
+                renderer = QtSvg.QSvgRenderer(str(LOGO_SVG))
+            x0, y0, x1, y1 = prim.rect
+            box = QtCore.QRectF(min(x0, x1) * s, (H - max(y0, y1)) * s, abs(x1 - x0) * s, abs(y1 - y0) * s)
+            vb = renderer.viewBoxF()
+            if vb.width() > 0 and vb.height() > 0:  # keep the logo's proportions, centred in its rectangle
+                k = min(box.width() / vb.width(), box.height() / vb.height())
+                w, h = vb.width() * k, vb.height() * k
+                box = QtCore.QRectF(box.center().x() - w / 2, box.center().y() - h / 2, w, h)
+            renderer.render(painter, box)
+    painter.restore()
+
+
+def render_drawing(sd, dpi: int = 100) -> QtGui.QImage:
+    """A white page image of a composed sheet at dpi."""
+    w = max(1, round(sd.width / 25.4 * dpi))
+    h = max(1, round(sd.height / 25.4 * dpi))
+    img = QtGui.QImage(w, h, QtGui.QImage.Format.Format_RGB32)
+    img.fill(QtGui.QColor("white"))
+    img.setDotsPerMeterX(round(dpi / 0.0254))
+    img.setDotsPerMeterY(round(dpi / 0.0254))
+    p = QtGui.QPainter(img)
+    try:
+        paint(p, sd, dpi / 25.4)
+    finally:
+        p.end()
+    return img
+
+
+def write_pdf(sds, path) -> Path:
+    """One vector PDF page per composed sheet, each with its own page size."""
+    path = Path(path)
+    writer = QtGui.QPdfWriter(str(path))
+    writer.setResolution(PDF_DPI)
+    writer.setCreator("PostTerra SketchMapper")
+    painter = None
+    try:
+        for i, sd in enumerate(sds):
+            writer.setPageSize(QtGui.QPageSize(QtCore.QSizeF(sd.width, sd.height), QtGui.QPageSize.Unit.Millimeter))
+            writer.setPageMargins(QtCore.QMarginsF(0, 0, 0, 0), QtGui.QPageLayout.Unit.Millimeter)
+            if painter is None:
+                painter = QtGui.QPainter(writer)
+            else:
+                writer.newPage()
+            paint(painter, sd, PDF_DPI / 25.4)
+    finally:
+        if painter is not None:
+            painter.end()
+    return path
+
+
+def _today() -> str:
+    return datetime.date.today().isoformat()
+
+
+def _compose(prj, sheet, project_name):
+    from . import layout  # Task 9; imported here so this module loads without it
+
+    return layout.compose(prj, sheet, project_name, _today())
+
+
+def render_png(prj, sheet, path=None, dpi=100, project_name="") -> QtGui.QImage:
+    img = render_drawing(_compose(prj, sheet, project_name), dpi)
+    if path is not None:
+        img.save(str(path), "PNG")
+    return img
+
+
+def export_pdf(prj, sheets, path, project_name="") -> Path:
+    return write_pdf([_compose(prj, s, project_name) for s in sheets], path)

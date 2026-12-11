@@ -68,7 +68,7 @@ def reference(path):
     """OpenSKP's own reading, with no triangulation: (area m², lo, hi) of every visible face, walked with
     _core.transform_point / _core.multiply_matrices (hidden faces and hidden instances skipped, depth 64);
     area = Newell area of the outer loop minus its holes', loops turned to points with reconstruct_loop_vertices.
-    lo and hi are None when no face is visible."""
+    A face with a loop that can't be followed is left out. lo and hi are None when no face is visible."""
     from postterra_sketchmapper.third_party.openskp import _core
     from postterra_sketchmapper.third_party.openskp._face_groups import reconstruct_loop_vertices
     from postterra_sketchmapper.third_party.openskp.model import SkpFile
@@ -89,10 +89,13 @@ def reference(path):
         for face in definition.faces.values():
             if face.hidden:
                 continue
+            # a face with a loop that can't be followed (an edge or corner it doesn't know, under 3 corners) is no
+            # face: OpenSKP's triangulator drops one with an unknown corner, and without its hole it would be wrong
+            used = [edges.get(eid) for loop in face.loops for eid, _o in loop]
+            if not face.loops or any(e is None or e[0] not in verts or e[1] not in verts for e in used):
+                continue
             loops = [reconstruct_loop_vertices(loop, edges) for loop in face.loops]
-            loops = [lp for lp in loops if lp]
-            # as OpenSKP's triangulator: no outer loop of 3+ corners, or a corner it doesn't know, is no face
-            if not loops or len(loops[0]) < 3 or any(v not in verts for lp in loops for v in lp):
+            if any(len(lp) < 3 for lp in loops):
                 continue
             rings = [[_core.transform_point((verts[v].x, verts[v].y, verts[v].z), matrix) for v in lp]
                      for lp in loops]

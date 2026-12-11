@@ -199,10 +199,139 @@ def test_5000_points_read_under_two_seconds(tmp_path):
     lines = [f"P{i},{500000 + i * 0.5},{4150000 + i * 0.25},{10 + i % 7},code {i % 5}" for i in range(5000)]
     text = "\n".join(lines) + "\n"
     path = _write(tmp_path, text)
-    guess = sniff(_lines(text))
     started = time.perf_counter()
+    guess = sniff(_lines(text))
     result = read_points(path, guess, epsg=32649)
     elapsed = time.perf_counter() - started
     assert len(result.ids) == 5000
     assert isinstance(result.xyz, np.ndarray)
     assert elapsed < 2.0
+
+
+# --- Review fixes (task-2-review.md) ---
+
+
+def test_c1_optional_code_column_mixed_4_and_5_fields(tmp_path):
+    rows = []
+    for i in range(1, 10):
+        row = f"PT{i},{512344.1 + i},{170233.5 + i},{12.2 + i / 10:.1f}"
+        if i % 3 == 0:
+            row += ",TREE"
+        rows.append(row)
+    text = "\n".join(rows) + "\n"
+    guess = sniff(_lines(text))
+    assert guess.sep == ","
+    assert guess.header is False
+    assert guess.roles == {0: "id", 1: "e", 2: "n", 3: "z", 4: "code"}
+    result = read_points(_write(tmp_path, text), guess, epsg=32649)
+    assert len(result.ids) == 9
+    assert result.codes[2] == "TREE"
+    assert result.codes[0] == ""
+    assert result.xyz[0] == pytest.approx([512345.1, 170234.5, 12.3])
+
+
+def test_c2_integer_ids_with_duplicate_keep_roles(tmp_path):
+    text = (
+        "1,512345.1,170234.5,12.3,TREE\n"
+        "2,512346.1,170235.5,12.4,TREE\n"
+        "2,512347.1,170236.5,12.5,POLE\n"
+        "3,512348.1,170237.5,12.6,X\n"
+    )
+    guess = sniff(_lines(text))
+    assert guess.roles == {0: "id", 1: "e", 2: "n", 3: "z", 4: "code"}
+    result = read_points(_write(tmp_path, text), guess, epsg=32649)
+    assert result.ids == ["1", "2", "3"]
+    assert result.duplicates == ["2"]
+    assert result.xyz[1] == pytest.approx([512347.1, 170236.5, 12.5])
+    assert result.codes == ["TREE", "POLE", "X"]
+
+
+def test_c2_mixed_text_and_integer_ids(tmp_path):
+    text = (
+        "1,512345.1,170234.5,12.3,TREE\n"
+        "2,512346.1,170235.5,12.4,TREE\n"
+        "CP1,512347.1,170236.5,12.5,CTRL\n"
+        "3,512348.1,170237.5,12.6,X\n"
+    )
+    guess = sniff(_lines(text))
+    assert guess.roles == {0: "id", 1: "e", 2: "n", 3: "z", 4: "code"}
+    result = read_points(_write(tmp_path, text), guess, epsg=32649)
+    assert result.ids == ["1", "2", "CP1", "3"]
+
+
+def test_c3_trailing_empty_columns_do_not_make_a_header(tmp_path):
+    text = "PT1,512345.1,170234.5,12.3,TREE,,\nPT2,512346.1,170235.5,12.4,POLE,,\n"
+    guess = sniff(_lines(text))
+    assert guess.header is False
+    assert guess.roles == {0: "id", 1: "e", 2: "n", 3: "z", 4: "code"}
+    result = read_points(_write(tmp_path, text), guess, epsg=32649)
+    assert result.ids == ["PT1", "PT2"]
+    assert result.skipped_rows == 0
+
+
+def test_i1_numeric_codes_are_kept_as_text(tmp_path):
+    text = "PT1,512345.1,170234.5,12.3,101\nPT2,512346.1,170235.5,12.4,205\n"
+    guess = sniff(_lines(text))
+    assert guess.roles[4] == "code"
+    result = read_points(_write(tmp_path, text), guess, epsg=32649)
+    assert result.codes == ["101", "205"]
+
+
+def test_i1_integer_ids_with_numeric_codes(tmp_path):
+    text = "1,512345.1,170234.5,12.3,101\n2,512346.1,170235.5,12.4,205\n"
+    guess = sniff(_lines(text))
+    assert guess.roles == {0: "id", 1: "e", 2: "n", 3: "z", 4: "code"}
+    result = read_points(_write(tmp_path, text), guess, epsg=32649)
+    assert result.ids == ["1", "2"]
+    assert result.codes == ["101", "205"]
+
+
+def test_no_id_with_whole_number_coordinates_and_numeric_code():
+    text = "512345,170234,12.3,101\n512346,170235,12.4,205\n"
+    guess = sniff(_lines(text))
+    assert guess.roles == {0: "e", 1: "n", 2: "z", 3: "code"}
+
+
+def test_i2_semicolon_with_decimal_comma(tmp_path):
+    text = "PT1;512345,1;170234,5;12,3;TREE\nPT2;512346,1;170235,5;12,4;POLE\n"
+    guess = sniff(_lines(text))
+    assert guess.sep == ";"
+    assert guess.header is False
+    assert guess.roles == {0: "id", 1: "e", 2: "n", 3: "z", 4: "code"}
+    result = read_points(_write(tmp_path, text), guess, epsg=32649)
+    assert result.xyz[0] == pytest.approx([512345.1, 170234.5, 12.3])
+    assert result.codes == ["TREE", "POLE"]
+
+
+def test_comma_separated_file_does_not_take_decimal_commas():
+    # "12,3" in a comma file is two fields, never a decimal comma.
+    from postterra_sketchmapper.survey.points_io import _to_float
+
+    assert _to_float("12,3", ",") is None
+    assert _to_float("12,3", ";") == pytest.approx(12.3)
+
+
+def test_m2_header_names_decide_north_east_order(tmp_path):
+    # Both columns sit in 100 000-900 000 (UTM 49N near the equator); names decide.
+    text = "Point,North,East,Elev,Code\nP1,170234.5,512345.1,12.3,TREE\n"
+    guess = sniff(_lines(text))
+    assert guess.order == "NE"
+    assert guess.roles[1] == "n" and guess.roles[2] == "e"
+    result = read_points(_write(tmp_path, text), guess, epsg=32649)
+    assert result.xyz[0] == pytest.approx([512345.1, 170234.5, 12.3])
+
+
+def test_m3_units_row_is_not_counted_as_skipped(tmp_path):
+    text = "ID,East,North,Z,Code\n,m,m,m,\nP1,512345.1,170234.5,12.3,TREE\n"
+    guess = sniff(_lines(text))
+    assert guess.roles == {0: "id", 1: "e", 2: "n", 3: "z", 4: "code"}
+    result = read_points(_write(tmp_path, text), guess, epsg=32649)
+    assert result.ids == ["P1"]
+    assert result.skipped_rows == 0
+
+
+def test_m4_blank_ids_do_not_collide_with_numeric_ids(tmp_path):
+    text = "2,512345.1,170234.5,12.3\n,512346.1,170235.5,12.4\n3,512347.1,170236.5,12.5\n"
+    result = read_points(_write(tmp_path, text), sniff(_lines(text)), epsg=32649)
+    assert result.duplicates == []
+    assert len(result.ids) == 3

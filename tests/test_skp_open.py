@@ -64,6 +64,40 @@ def test_a_component_placed_inside_itself_is_left_out(tmp_path, monkeypatch):
     assert np.allclose(lo, 0.0) and np.allclose(hi, np.array([110.0, 10.0, 0.0]) * INCH)
 
 
+@pytest.mark.parametrize("damage", [None, "missing edge", "unknown corner", "two corners"])
+def test_a_face_whose_hole_cant_be_followed_is_left_out_not_filled(tmp_path, monkeypatch, damage):
+    # a 100 x 100 in square with a 20 x 20 in hole, and a 10 x 10 in square beside it
+    root = Definition(name="ROOT")
+    points = [(0, 0), (100, 0), (100, 100), (0, 100), (40, 40), (60, 40), (60, 60), (40, 60),
+              (200, 0), (210, 0), (210, 10), (200, 10)]
+    for i, (x, y) in enumerate(points, start=1):
+        root.vertices[i] = Vertex(i, x, y, 0.0)
+    for start in (1, 5, 9):  # each ring of four corners closed by its own four edges
+        for k in range(4):
+            root.edges[start + k] = Edge(start + k, start + k, start + (k + 1) % 4)
+    hole = [(e, 1) for e in range(5, 9)]
+    if damage == "missing edge":
+        hole[-1] = (99, 1)
+    elif damage == "unknown corner":
+        root.edges[8] = Edge(8, 8, 77)
+    elif damage == "two corners":
+        hole = hole[:2]
+    root.faces[1] = Face(1, loops=[[(e, 1) for e in range(1, 5)], hole], normal=(0.0, 0.0, 1.0))
+    root.faces[2] = Face(2, loops=[[(e, 1) for e in range(9, 13)]], normal=(0.0, 0.0, 1.0))
+    model = SkpModel(root=root)
+    monkeypatch.setattr(SkpFile, "parse", lambda self: model)
+    path = tmp_path / "holed.skp"
+    path.write_bytes(b"")
+    m = skp_open.load(path)
+    squares = 100 * 100 - 20 * 20 + 10 * 10 if damage is None else 10 * 10  # never the square filled over its hole
+    assert model_area(m) == pytest.approx(squares * IN2, rel=1e-9)
+    area, lo, hi = reference(path)
+    assert area == pytest.approx(squares * IN2, rel=1e-9)
+    assert np.allclose(model_box(m), (lo, hi))
+    if damage is not None:  # the other face still comes in
+        assert np.allclose(lo, np.array([200.0, 0.0, 0.0]) * INCH) and np.allclose(hi, np.array([210, 10, 0]) * INCH)
+
+
 def test_openskps_own_triangulation_is_never_used(monkeypatch):
     calls = []
 

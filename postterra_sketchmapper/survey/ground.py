@@ -16,6 +16,8 @@ from ..sandbox import _up
 BUDGETS = {"low": 500_000, "balanced": 1_000_000, "high": 2_000_000}
 BLOCK = 64  # cells per side of a thinning block (grows for very big maps so the coarsest still fits)
 _NODATA_TAG = 42113  # GDAL_NODATA (ASCII)
+_ASC_KEYS = {"ncols", "nrows", "xllcorner", "xllcenter", "yllcorner", "yllcenter", "cellsize", "dx", "dy",
+             "nodata_value"}
 _HEIGHT_MODES = ("F", "I", "I;16", "I;16L", "I;16B", "I;16S", "I;16N")
 
 
@@ -77,7 +79,7 @@ def read_dem(path) -> Dem:
 def _read_tiff(path: Path) -> Dem:
     from PIL import Image
 
-    from ..photo_ground import read_geotiff
+    from ..photo_ground import photo_place
 
     Image.MAX_IMAGE_PIXELS = None
     with Image.open(path) as im:
@@ -99,18 +101,15 @@ def _read_tiff(path: Path) -> Dem:
                 z[z == np.float32(nd)] = np.nan
         except ValueError:
             pass
-    wf, epsg = read_geotiff(path)
-    if wf is None:
-        from ..photo_ground import photo_place
-
-        place = photo_place(path)
-        wf, epsg = place.wf, place.epsg
-    if wf is None:
+    place = photo_place(path)  # the same rules as a photo: a world file beside it wins, EPSG checked by pyproj
+    if place.wf is None:
         transform = (0.0, 1.0, float(z.shape[0] - 1), -1.0)  # no place: one unit per cell, north up
     else:
-        a, _d, _b, e, c, f = (float(v) for v in wf)  # rotation terms are not kept (north-up maps only)
+        a, d, b, e, c, f = (float(v) for v in place.wf)
+        if d or b:
+            raise ValueError(f"{path.name} is turned (not north up); only north-up height maps can be read.")
         transform = (c, a, f, e)
-    return Dem(z=z, transform=transform, epsg=epsg)
+    return Dem(z=z, transform=transform, epsg=place.epsg)
 
 
 def _read_asc(path: Path) -> Dem:
@@ -120,15 +119,26 @@ def _read_asc(path: Path) -> Dem:
         first = None
         while line:
             parts = line.split()
-            if parts and parts[0][:1].isalpha():
+            if parts and parts[0].lower() in _ASC_KEYS:
                 if len(parts) >= 2:
                     head[parts[0].lower()] = float(parts[1])
                 line = fh.readline()
                 continue
+            if not parts:
+                line = fh.readline()
+                continue
             first = line
             break
+        missing = [k for k in ("ncols", "nrows") if k not in head]
+        if "cellsize" not in head and "dx" not in head:
+            missing.append("cellsize")
+        if missing or ("xllcorner" not in head and "xllcenter" not in head) \
+                or ("yllcorner" not in head and "yllcenter" not in head):
+            raise ValueError(f"{path.name} is not a usable ESRI ASCII grid (its header lacks "
+                             f"{', '.join(missing) or 'the lower-left corner'}).")
         ncols, nrows = int(head["ncols"]), int(head["nrows"])
-        cs = float(head["cellsize"])
+        cs = float(head.get("cellsize", head.get("dx", 0.0)))
+        cs_y = float(head.get("cellsize", head.get("dy", cs)))
         z = np.empty(nrows * ncols, np.float32)
         n = 0
         line = first
@@ -150,7 +160,7 @@ def _read_asc(path: Path) -> Dem:
     if "yllcenter" in head:
         y_bottom = head["yllcenter"]
     else:
-        y_bottom = head["yllcorner"] + cs / 2
+        y_bottom = head["yllcorner"] + cs_y / 2
     epsg = None
     from ..geodetect import epsg_from_text
 
@@ -162,7 +172,7 @@ def _read_asc(path: Path) -> Dem:
             epsg = None
         if epsg:
             break
-    return Dem(z=z, transform=(x0, cs, y_bottom + (nrows - 1) * cs, -cs), epsg=epsg or None)
+    return Dem(z=z, transform=(x0, cs, y_bottom + (nrows - 1) * cs_y, -cs_y), epsg=epsg or None)
 
 
 # ---------------------------------------------------------------------------------------------- thinning
@@ -195,8 +205,9 @@ def _count(h: np.ndarray, w: np.ndarray, s: np.ndarray) -> int:
 def dem_ground(dem: Dem, budget_triangles: int, centre_xy=None):
     """(V, F): the height map as triangles, at most about *budget_triangles*. The map is cut into square blocks;
     each keeps every 1st, 2nd, 4th... node, finest near *centre_xy* (the map's middle when None). Along a seam
-    between blocks of different steps the finer block uses the coarser one's nodes, so there are no cracks. Cells with
-    a no-data corner are left out."""
+    between blocks of different steps the finer block uses the coarser one's nodes, so there are no cracks. No-data is never
+    covered: blocks holding some keep every cell (budget allowing), and any cell whose footprint holds no-data is left
+    out."""
     z = np.asarray(dem.z)
     rows, cols = z.shape
     x0, dx, y0, dy = (float(v) for v in dem.transform)
@@ -217,53 +228,76 @@ def dem_ground(dem: Dem, budget_triangles: int, centre_xy=None):
     R1, C1 = np.meshgrid(br1, bc1, indexing="ij")
     H, W = R1 - R0, C1 - C0
 
+    ax, ay = abs(dx) or 1.0, abs(dy) or 1.0  # distances in metres (cells need not be square)
     if centre_xy is None:
         cr, cc = cells_r / 2, cells_c / 2
     else:
         cc = (float(centre_xy[0]) - x0) / dx if dx else cells_c / 2
         cr = (float(centre_xy[1]) - y0) / dy if dy else cells_r / 2
-    dist = np.hypot(np.maximum(0, np.maximum(R0 - cr, cr - R1)), np.maximum(0, np.maximum(C0 - cc, cc - C1)))
+    dist = np.hypot(ay * np.maximum(0, np.maximum(R0 - cr, cr - R1)),
+                    ax * np.maximum(0, np.maximum(C0 - cc, cc - C1)))
     kmax = int(math.log2(B))
 
-    def steps(r: float) -> np.ndarray:
-        k = np.floor(np.log2(1.0 + dist / r)).astype(np.int64)
-        return (1 << np.clip(k, 0, kmax)).astype(np.int64)
+    # blocks holding no-data keep every cell, so only the no-data cells themselves drop out (when the budget allows)
+    nan = np.isnan(z)
+    has_nan = np.zeros(H.shape, bool)
+    if nan.any():
+        for i in range(nbr):
+            for j in range(nbc):
+                has_nan[i, j] = nan[R0[i, j]:R1[i, j] + 1, C0[i, j]:C1[i, j] + 1].any()
+    force = has_nan.copy()
 
-    ones = np.ones_like(H)
-    if _count(H, W, ones) <= budget:
-        S = ones
+    def steps(r: float, kmin: int = 0) -> np.ndarray:
+        k = np.floor(np.log2(1.0 + dist / r)).astype(np.int64)
+        s = (1 << np.clip(k, kmin, kmax)).astype(np.int64)
+        s[force] = 1
+        return s
+
+    if force.any() and _count(H, W, steps(1e-9, kmax)) > budget:
+        force[:] = False  # too much no-data to keep it all fine: thin it too (no-data is still never covered)
+    scale = max(rows * ay, cols * ax) * 4
+    if _count(H, W, steps(scale * 1e6)) <= budget:
+        S = steps(scale * 1e6)
     else:
-        lo, hi = 1e-6, float(max(rows, cols)) * 4  # steps(lo) is all coarsest; steps(hi) near all finest
-        if _count(H, W, steps(hi)) <= budget:
-            lo = hi
-        for _ in range(50):
+        for kmin in range(kmax + 1):  # the centre blocks stay finest unless that alone breaks the budget
+            lo, hi = scale * 1e-12, scale * 1e6
+            if _count(H, W, steps(lo, kmin)) <= budget:
+                break
+        for _ in range(60):
             mid = math.sqrt(lo * hi)
-            if _count(H, W, steps(mid)) <= budget:
+            if _count(H, W, steps(mid, kmin)) <= budget:
                 lo = mid
             else:
                 hi = mid
-        S = steps(lo)
+        S = steps(lo, kmin)
 
     flat = z.reshape(-1)
     tris = []
     for i in range(nbr):
         for j in range(nbc):
             s = int(S[i, j])
-            rr = _nodes(int(R0[i, j]), int(R1[i, j]), s)
-            cs = _nodes(int(C0[i, j]), int(C1[i, j]), s)
+            r0, r1, c0, c1 = int(R0[i, j]), int(R1[i, j]), int(C0[i, j]), int(C1[i, j])
+            rr = _nodes(r0, r1, s)
+            cs = _nodes(c0, c1, s)
             ids = rr[:, None] * cols + cs[None, :]
             a, b, c, d = ids[:-1, :-1].ravel(), ids[:-1, 1:].ravel(), ids[1:, 1:].ravel(), ids[1:, :-1].ravel()
-            ok = ~(np.isnan(flat[a]) | np.isnan(flat[b]) | np.isnan(flat[c]) | np.isnan(flat[d]))
-            if not ok.any():
-                continue
-            a, b, c, d = a[ok], b[ok], c[ok], d[ok]
+            if has_nan[i, j]:  # leave out every cell whose footprint (not just its corners) holds no-data
+                P = np.zeros((r1 - r0 + 2, c1 - c0 + 2), np.int32)
+                P[1:, 1:] = nan[r0:r1 + 1, c0:c1 + 1].cumsum(0).cumsum(1)
+                ra, rb, ca, cb = rr[:-1] - r0, rr[1:] - r0 + 1, cs[:-1] - c0, cs[1:] - c0 + 1
+                cnt = (P[rb][:, cb] - P[ra][:, cb] - P[rb][:, ca] + P[ra][:, ca]).ravel()
+                ok = cnt == 0
+                if not ok.any():
+                    continue
+                a, b, c, d = a[ok], b[ok], c[ok], d[ok]
             tris.append(np.column_stack([a, b, c, a, c, d]).reshape(-1, 3))
     if not tris:
         return np.zeros((0, 3)), np.zeros((0, 3), np.int64)
     F = np.concatenate(tris)
     del tris
 
-    # seams: nodes only the finer block has are moved onto the nearest node of the coarser one
+    # seams: nodes only the finer block has are moved onto the nearest node of the coarser one (no cracks). Where the
+    # coarser block's seam span holds no-data it has no triangle there, so the finer nodes stay put (nothing to meet).
     src, dst = [], []
 
     def seam(a0: int, a1: int, s1: int, s2: int, fixed: int, along_rows: bool):
@@ -275,6 +309,10 @@ def dem_ground(dem: Dem, budget_triangles: int, centre_xy=None):
         lo_, hi_ = coarse[k - 1], coarse[k]
         near = np.where(fine - lo_ <= hi_ - fine, lo_, hi_)
         move = near != fine
+        line = nan[a0:a1 + 1, fixed] if along_rows else nan[fixed, a0:a1 + 1]
+        if line.any():
+            cum = np.concatenate([[0], np.cumsum(line)])
+            move &= (cum[hi_ - a0 + 1] - cum[lo_ - a0]) == 0
         if along_rows:  # a vertical seam at column *fixed*
             src.append(fine[move] * cols + fixed)
             dst.append(near[move] * cols + fixed)

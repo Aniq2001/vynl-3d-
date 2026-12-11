@@ -161,3 +161,107 @@ def test_budget_for_level():
     assert ground.budget_for_level("balanced") == 1_000_000
     assert ground.budget_for_level("high") == 2_000_000
     assert ground.budget_for_level("auto") in (500_000, 1_000_000, 2_000_000)
+
+
+# ---------------------------------------------------------------------------------------------- no-data is never bridged
+def _covers_no_data(dem, V, F):
+    """True when some triangle's footprint (in cells) holds a no-data node."""
+    x0, dx, y0, dy = dem.transform
+    c = np.rint((V[:, 0] - x0) / dx).astype(int)
+    r = np.rint((V[:, 1] - y0) / dy).astype(int)
+    nan = np.isnan(dem.z)
+    P = np.zeros((nan.shape[0] + 1, nan.shape[1] + 1), int)
+    P[1:, 1:] = nan.cumsum(0).cumsum(1)
+    ra, rb = r[F].min(1), r[F].max(1) + 1
+    ca, cb = c[F].min(1), c[F].max(1) + 1
+    return bool(((P[rb, cb] - P[ra, cb] - P[rb, ca] + P[ra, ca]) > 0).any())
+
+
+@pytest.mark.parametrize("budget", [5000, 100_000])
+def test_no_data_square_is_not_covered(budget):
+    n = 1025
+    z = np.zeros((n, n), np.float32)
+    z[900:960, 900:960] = np.nan
+    dem = Dem(z=z, transform=(0.0, 1.0, float(n - 1), -1.0), epsg=None)
+    V, F = ground.dem_ground(dem, budget, (0.0, float(n - 1)))  # centre at the top left
+    assert len(F) <= budget
+    assert not _covers_no_data(dem, V, F)
+    assert _edges(F)[1].max() == 2
+    if budget == 100_000:  # room to keep the blocks with no-data whole: only the cells touching it go (plus at
+        # most a sliver where a seam to a coarser block meets the hole's edge)
+        kept, whole = _areas(V, F).sum(), (n - 1) ** 2 - 61 ** 2
+        assert whole - 64 <= kept <= whole + 1e-6
+
+
+def test_no_data_column_next_to_a_stripe_is_not_bridged():
+    n = 1025
+    z = np.zeros((n, n), np.float32)
+    z[:, 700:] = np.nan
+    z[:, 701:705] = 5.0  # a thin strip of data beyond a no-data column
+    dem = Dem(z=z, transform=(0.0, 1.0, float(n - 1), -1.0), epsg=None)
+    for budget in (5000, 200_000):
+        V, F = ground.dem_ground(dem, budget, (0.0, float(n - 1)))
+        assert not _covers_no_data(dem, V, F)
+        assert len(F) <= budget
+
+
+def test_budget_is_a_hard_cap_even_at_the_centre():
+    z = np.zeros((513, 513), np.float32)
+    dem = Dem(z=z, transform=(0.0, 1.0, 512.0, -1.0), epsg=None)
+    V, F = ground.dem_ground(dem, 3000, (256.0, 256.0))  # the centre touches 4 blocks of 8192 triangles each
+    assert 0 < len(F) <= 3000
+
+
+# ---------------------------------------------------------------------------------------------- more reading
+def test_int16_geotiff_reads(tmp_path):
+    z = (np.arange(20, dtype=np.uint16).reshape(4, 5) + 1000)
+    ifd = TiffImagePlugin.ImageFileDirectory_v2()
+    ifd[33550] = (1.0, 1.0, 0.0)
+    ifd.tagtype[33550] = 12
+    ifd[33922] = (0.0, 0.0, 0.0, 10.0, 20.0, 0.0)
+    ifd.tagtype[33922] = 12
+    p = tmp_path / "i16.tif"
+    Image.fromarray(z).save(p, tiffinfo=ifd)
+    assert ground.is_height_map(p)
+    dem = ground.read_dem(p)
+    assert dem.z.dtype == np.float32 and dem.z[3, 4] == 1019
+    assert dem.transform == pytest.approx((10.5, 1.0, 19.5, -1.0))
+
+
+def test_world_file_beside_wins_and_prj_gives_epsg(tmp_path):
+    z = np.ones((4, 4), np.float32)
+    p = _float_geotiff(tmp_path / "w.tif", z, epsg=32767)  # user-defined system in the keys
+    (tmp_path / "w.tfw").write_text("3\n0\n0\n-3\n700001.5\n5000001.5\n")
+    (tmp_path / "w.prj").write_text("EPSG:32650")
+    dem = ground.read_dem(p)
+    assert dem.transform == pytest.approx((700001.5, 3.0, 5000001.5, -3.0))
+    assert dem.epsg == 32650
+
+
+def test_turned_geotiff_is_refused(tmp_path):
+    p = _float_geotiff(tmp_path / "t.tif", np.ones((3, 3), np.float32))
+    (tmp_path / "t.tfw").write_text("1\n0.5\n0.5\n-1\n0\n0\n")
+    with pytest.raises(ValueError):
+        ground.read_dem(p)
+
+
+def test_asc_first_row_nan_and_bad_header(tmp_path):
+    p = tmp_path / "n.asc"
+    p.write_text("ncols 2\nnrows 2\nxllcorner 0\nyllcorner 0\ncellsize 1\nnan 2\n3 4\n")
+    dem = ground.read_dem(p)
+    assert np.isnan(dem.z[0, 0]) and dem.z[1, 1] == 4
+    q = tmp_path / "bad.asc"
+    q.write_text("ncols 2\nnrows 2\n1 2\n3 4\n")
+    with pytest.raises(ValueError):
+        ground.read_dem(q)
+
+
+def test_budget_auto_follows_graphics(monkeypatch):
+    from types import SimpleNamespace
+
+    from postterra_sketchmapper.ui import graphics
+
+    monkeypatch.setattr(graphics, "_current", SimpleNamespace(level="low"))
+    assert ground.budget_for_level("auto") == 500_000
+    monkeypatch.setattr(graphics, "_current", None)
+    assert ground.budget_for_level("auto") == 1_000_000

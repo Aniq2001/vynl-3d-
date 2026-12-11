@@ -249,6 +249,8 @@ def _outline(P, tris, region, normal):
         if cur != start:
             return None
         loops.append(loop)
+    if not loops:
+        return None
     areas = [_signed_area(P, loop, normal) for loop in loops]
     outer = max(range(len(loops)), key=lambda i: abs(areas[i]))
     holes = [i for i in range(len(loops)) if i != outer and not _slit(P, loops[i])]  # a slit's area sign is noise

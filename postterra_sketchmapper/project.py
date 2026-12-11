@@ -47,7 +47,7 @@ KNOWN_KEYS = frozenset({
     "version", "source", "title", "description", "up_axis", "bin_layout", "offset", "location", "earth_dz",
     "map_size", "axes", "outline_params", "buildings", "built_3d", "colors", "textures", "building_textures",
     "stickers", "layers", "current_layer", "annotations", "scenes", "models", "groups", "definitions",
-    "dimensions", "scan_turn", "attached", "compact", "sheets",
+    "dimensions", "scan_turn", "attached", "compact", "sheets", "survey_points", "contours", "profiles",
 })
 DEFAULT_LAYER = "0"
 LAYER_PALETTE = [(231, 111, 81), (42, 157, 143), (233, 196, 106), (69, 123, 157), (244, 162, 97),
@@ -432,6 +432,9 @@ class Project(GroupOps):
         self.attached: dict[int, int] = {}  # model id -> the building it was made on (curtain walls, pipes ...)
         self.scenes: list[dict] = []  # saved views: {"name", "camera": {position, focal_point, up, ...}}
         self.sheets: list[dict] = []  # drawing sheets (plain JSON-ready dicts), saved under "sheets"
+        self.survey_points: list[dict] = []  # survey point lists (survey/model.py dicts), saved under "survey_points"
+        self.contours: list[dict] = []  # contour items (survey/model.py dicts), saved under "contours"
+        self.profiles: list[dict] = []  # long profiles (survey/model.py dicts), saved under "profiles"
         self.extra_doc: dict = {}  # top-level keys of an opened file this copy does not know, written back as they were
         self.colors = dict(DEFAULT_COLORS)
         self.outline_params = OutlineParams()
@@ -465,6 +468,9 @@ class Project(GroupOps):
             "definitions": [replace(d) for d in self.definitions],
             "compact": self.compact,
             "sheets": copy.deepcopy(self.sheets),
+            "survey_points": copy.deepcopy(self.survey_points),
+            "contours": copy.deepcopy(self.contours),
+            "profiles": copy.deepcopy(self.profiles),
             "scan_turn": getattr(self.data, "turned", None),  # Turn the scan (turning.py): the matrix, not the points
             "rev": self._rev,
         }
@@ -487,6 +493,9 @@ class Project(GroupOps):
         self.definitions = [replace(d) for d in s.get("definitions", [])]
         self.compact = s.get("compact")
         self.sheets = copy.deepcopy(s.get("sheets", []))
+        self.survey_points = copy.deepcopy(s.get("survey_points", []))
+        self.contours = copy.deepcopy(s.get("contours", []))
+        self.profiles = copy.deepcopy(s.get("profiles", []))
         self._put_scan_turn(s.get("scan_turn"))
         self._rev = s.get("rev", self._rev)
 
@@ -636,6 +645,9 @@ class Project(GroupOps):
         self.attached = {}
         self.scenes = []
         self.sheets = []
+        self.survey_points = []
+        self.contours = []
+        self.profiles = []
         self.extra_doc = {}
 
     # ------------------------------------------------------------------ text labels and scenes
@@ -2949,6 +2961,9 @@ class Project(GroupOps):
             doc["compact"] = dict(self.compact)
         if self.sheets:
             doc["sheets"] = copy.deepcopy(self.sheets)
+        for key in ("survey_points", "contours", "profiles"):  # survey items (survey/model.py), when there are any
+            if getattr(self, key):
+                doc[key] = copy.deepcopy(getattr(self, key))
         from .projectzip import ZipWriter
 
         with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
@@ -3030,6 +3045,10 @@ class Project(GroupOps):
                           for s in doc.get("scenes", [])]
 
             prj.sheets = [copy.deepcopy(s) for s in doc.get("sheets", []) if isinstance(s, dict)]
+            for key in ("survey_points", "contours", "profiles"):  # survey items (survey/model.py)
+                items = doc.get(key)
+                setattr(prj, key, [copy.deepcopy(s) for s in items if isinstance(s, dict)]
+                        if isinstance(items, list) else [])
             prj.extra_doc = {k: copy.deepcopy(v) for k, v in doc.items() if k not in KNOWN_KEYS}
 
             prj.groups = [Group.from_dict(g) for g in doc.get("groups", [])]

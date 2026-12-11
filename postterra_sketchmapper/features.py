@@ -11,7 +11,7 @@ import os
 
 # name -> on for everyone; each feature's session flips its own entry once its final review is clean
 DEFAULTS: dict[str, bool] = {
-    "skp_open": False,  # older .skp files (2013-2020) and Save as SKP without the SketchUp SDK (OpenSKP)
+    "skp_open": True,  # older .skp files (2013-2020) and Save as SKP without the SketchUp SDK (OpenSKP)
     "sheets": False,  # drawing sheets: plan, section, elevation, site plan, long profile to PDF and DXF
     "survey": True,  # survey points, ground from points or a height map, contours, path and long profile
     "rooms": True,  # Room tool, room labels and Wall pull

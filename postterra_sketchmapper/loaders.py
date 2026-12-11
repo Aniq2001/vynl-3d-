@@ -305,7 +305,7 @@ def load_mesh(path, up_axis: str = "auto"):
     import trimesh
 
     ext = Path(path).suffix.lower()
-    if ext == ".skp":  # SketchUp (Z up, metres): skp.py picks the built-in reader for the version; the SDK is the last try
+    if ext == ".skp":  # SketchUp (Z up, metres): skp.py picks the built-in reader; the SDK is the last try
         from .skp import load_skp
 
         return load_skp(path)

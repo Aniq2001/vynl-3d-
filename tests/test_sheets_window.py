@@ -148,10 +148,10 @@ def test_section_tool_plane_button(qapp, clean_settings, stand_ins):
 
 def test_unknown_view_kind_is_listed_as_not_available(qapp, clean_settings):
     prj = design_box()
-    prj.sheets = [{"name": "S", "views": [{"kind": "profile", "scale": 500, "options": {"path": 3}, "future": 1}]}]
+    prj.sheets = [{"name": "S", "views": [{"kind": "nosuchkind", "scale": 500, "options": {"path": 3}, "future": 1}]}]
     w = _open(Host(prj))
     assert w.view_list.count() == 1
-    assert w.view_list.item(0).text() == "profile (not available in this copy)"
+    assert w.view_list.item(0).text() == "nosuchkind (not available in this copy)"
     assert not w.scale.isEnabled() and not w.hidden.isEnabled() and not w.view_title.isEnabled()
     # it is kept as it was
     assert prj.sheets[0]["views"][0]["future"] == 1 and prj.sheets[0]["views"][0]["options"] == {"path": 3}

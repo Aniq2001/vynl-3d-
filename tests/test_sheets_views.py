@@ -32,7 +32,7 @@ class _Proj:
         return p[:, :2] * self.k
 
 
-def _fake_kind(name="profile", label="Long profile", title="LONG PROFILE", log=None):
+def _fake_kind(name="testkind", label="Test kind", title="TEST KIND", log=None):
     """A kind with no clip that draws each item's XY bounding box as a closed outline."""
 
     def setup(prj, spec, scene):
@@ -56,6 +56,19 @@ def _fake_kind(name="profile", label="Long profile", title="LONG PROFILE", log=N
 def _ctx():
     return ViewContext(project=None, spec=ViewSpec("site"), scene=SceneGeometry(), proj=_Proj(), clip=None,
                        cut=None, drawing=Drawing(), scale=100)
+
+
+def _registries():
+    return (dict(kinds.VIEW_KINDS), {k: list(v) for k, v in kinds._KIND_STACK.items()}, list(kinds._CONTRIBUTORS),
+            list(kinds._CHAIN_SOURCES))
+
+
+@pytest.fixture(autouse=True)
+def _registries_restored():
+    """Each test leaves the view kinds, contributors and chain-point sources as it found them."""
+    before = _registries()
+    yield
+    assert _registries() == before
 
 
 @pytest.fixture
@@ -199,14 +212,14 @@ def test_bbox_of_an_empty_drawing_is_none():
 
 # ---- kinds.py: the registry -----------------------------------------------------------------------------------------
 
-def test_unknown_kind_is_drawn_as_a_note(reg, monkeypatch):
-    monkeypatch.delitem(VIEW_KINDS, "profile", raising=False)
+def test_unknown_kind_is_drawn_as_a_note(reg):
+    assert "testkind" not in VIEW_KINDS
     seen = []
     reg(register_contributor("*", lambda ctx: seen.append(ctx.spec.kind)))
-    res = build_view(design_box(), ViewSpec("profile", 200))
+    res = build_view(design_box(), ViewSpec("testkind", 200))
     assert isinstance(res, ViewResult)
     assert res.drawing.prims == [] and res.scale == 200
-    assert res.note == "This view (profile) needs a newer SketchMapper."
+    assert res.note == "This view (testkind) needs a newer SketchMapper."
     assert seen == []  # contributors run only for kinds this copy knows
 
 
@@ -216,40 +229,40 @@ def test_registered_view_kind_builds(reg):
     with pytest.raises(Exception):
         kind.name = "other"  # frozen
     reg(register_view_kind(kind))
-    assert VIEW_KINDS["profile"] is kind
-    res = build_view(design_box(), ViewSpec("profile", 100))
-    assert res.note == "" and res.title == "LONG PROFILE" and res.label == "Long profile" and res.scale == 100
+    assert VIEW_KINDS["testkind"] is kind
+    res = build_view(design_box(), ViewSpec("testkind", 100))
+    assert res.note == "" and res.title == "TEST KIND" and res.label == "Test kind" and res.scale == 100
     assert res.drawing.count("outline") == 1
     assert res.drawing.bbox() == pytest.approx((0, 0, 100, 60))
-    assert build_view(design_two_buildings(), ViewSpec("profile", 100)).drawing.count("outline") == 2
+    assert build_view(design_two_buildings(), ViewSpec("testkind", 100)).drawing.count("outline") == 2
 
 
 def test_spec_title_overrides_the_kind_title(reg):
     reg(register_view_kind(_fake_kind()))
-    assert build_view(design_box(), ViewSpec("profile", 100, title="Profile A")).title == "Profile A"
+    assert build_view(design_box(), ViewSpec("testkind", 100, title="Test A")).title == "Test A"
 
 
 def test_no_clip_means_no_cut(reg):
     log = []
     reg(register_view_kind(_fake_kind(log=log)))
-    build_view(design_box(), ViewSpec("profile", 100))
-    assert log == [("setup", "profile"), ("build", "profile", None, 0)]
+    build_view(design_box(), ViewSpec("testkind", 100))
+    assert log == [("setup", "testkind"), ("build", "testkind", None, 0)]
 
 
 def test_contributors_run_after_build_in_registration_order_for_their_kinds(reg):
-    reg(register_view_kind(_fake_kind("profile")))
+    reg(register_view_kind(_fake_kind("testkind")))
     reg(register_view_kind(_fake_kind("strip", label="Strip", title="STRIP")))
     calls = []
 
     def contributor(tag):
         return lambda ctx: calls.append((tag, ctx.spec.kind, ctx.drawing.count("outline")))
 
-    reg(register_contributor(("profile",), contributor("c1")))
+    reg(register_contributor(("testkind",), contributor("c1")))
     reg(register_contributor("*", contributor("c2")))
     reg(register_contributor("strip", contributor("c3")))
-    reg(register_contributor(("strip", "profile"), contributor("c4")))
-    build_view(design_box(), ViewSpec("profile", 100))
-    assert calls == [("c1", "profile", 1), ("c2", "profile", 1), ("c4", "profile", 1)]
+    reg(register_contributor(("strip", "testkind"), contributor("c4")))
+    build_view(design_box(), ViewSpec("testkind", 100))
+    assert calls == [("c1", "testkind", 1), ("c2", "testkind", 1), ("c4", "testkind", 1)]
     calls.clear()
     build_view(design_box(), ViewSpec("strip", 100))
     assert calls == [("c2", "strip", 1), ("c3", "strip", 1), ("c4", "strip", 1)]
@@ -263,8 +276,8 @@ def test_contributor_draws_into_the_view(reg):
         ctx.drawing.line("detail", [xy - (0.5, 0), xy + (0.5, 0)])
         ctx.drawing.text("text", xy + (1, 1), "P1 12.30", 1.8, align="left")
 
-    reg(register_contributor(("profile",), survey_points))
-    res = build_view(design_box(), ViewSpec("profile", 100))
+    reg(register_contributor(("testkind",), survey_points))
+    res = build_view(design_box(), ViewSpec("testkind", 100))
     assert res.drawing.count("detail") == 1 and res.drawing.texts() == ["P1 12.30"]
     assert [p.cls for p in res.drawing.prims] == ["outline", "detail", "text"]  # after the kind's own drawing
 
@@ -273,41 +286,40 @@ def test_broken_contributor_does_not_stop_the_view(reg):
     reg(register_view_kind(_fake_kind()))
     reg(register_contributor("*", lambda ctx: 1 / 0))
     reg(register_contributor("*", lambda ctx: ctx.drawing.text("text", (0, 0), "after", 2.0)))
-    res = build_view(design_box(), ViewSpec("profile", 100))
+    res = build_view(design_box(), ViewSpec("testkind", 100))
     assert res.drawing.count("outline") == 1 and res.drawing.texts() == ["after"] and res.note == ""
 
 
-def test_unregister_really_unregisters(reg, monkeypatch):
-    monkeypatch.delitem(VIEW_KINDS, "profile", raising=False)
+def test_unregister_really_unregisters(reg):
+    assert "testkind" not in VIEW_KINDS
     first, second = _fake_kind(title="FIRST"), _fake_kind(title="SECOND")
-    un_first = register_view_kind(first)
-    reg(un_first)
-    un_second = register_view_kind(second)
-    assert VIEW_KINDS["profile"] is second
+    un_first = reg(register_view_kind(first))
+    un_second = reg(register_view_kind(second))  # also undone after the test should an assertion stop it
+    assert VIEW_KINDS["testkind"] is second
     un_second()
-    assert VIEW_KINDS["profile"] is first  # the kind it stood in for comes back
+    assert VIEW_KINDS["testkind"] is first  # the kind it stood in for comes back
     un_second()  # a second call does nothing
-    assert VIEW_KINDS["profile"] is first
+    assert VIEW_KINDS["testkind"] is first
     un_first()
-    assert "profile" not in VIEW_KINDS
-    assert build_view(design_box(), ViewSpec("profile", 100)).note.startswith("This view (profile)")
+    assert "testkind" not in VIEW_KINDS
+    assert build_view(design_box(), ViewSpec("testkind", 100)).note.startswith("This view (testkind)")
 
     reg(register_view_kind(_fake_kind()))
     calls = []
     fn = lambda ctx: calls.append(1)  # noqa: E731
-    un_a = register_contributor("*", fn)
-    un_b = register_contributor("*", fn)  # the same function twice: each registration has its own unregister
-    build_view(design_box(), ViewSpec("profile", 100))
+    un_a = reg(register_contributor("*", fn))
+    un_b = reg(register_contributor("*", fn))  # the same function twice: each registration has its own unregister
+    build_view(design_box(), ViewSpec("testkind", 100))
     assert len(calls) == 2
     un_a()
     un_a()
-    build_view(design_box(), ViewSpec("profile", 100))
+    build_view(design_box(), ViewSpec("testkind", 100))
     assert len(calls) == 3
     un_b()
-    build_view(design_box(), ViewSpec("profile", 100))
+    build_view(design_box(), ViewSpec("testkind", 100))
     assert len(calls) == 3
 
-    un_c = register_chain_points(lambda ctx: [[1.0, 2.0]])
+    un_c = reg(register_chain_points(lambda ctx: [[1.0, 2.0]]))
     assert chain_points(_ctx()).shape == (1, 2)
     un_c()
     un_c()
@@ -340,29 +352,29 @@ def test_view_of_deleted_items_is_empty_with_a_note(reg):
     reg(register_view_kind(_fake_kind(log=log)))
     seen = []
     reg(register_contributor("*", lambda ctx: seen.append(len(ctx.scene.items))))
-    res = build_view(design_box(), ViewSpec("profile", 100, items={"buildings": [999]}))
+    res = build_view(design_box(), ViewSpec("testkind", 100, items={"buildings": [999]}))
     assert res.drawing.prims == [] and res.note == "Nothing to draw in this view."
-    assert res.title == "LONG PROFILE" and res.scale == 100
+    assert res.title == "TEST KIND" and res.scale == 100
     assert seen == [0]  # contributors still run
-    ok = build_view(design_box(), ViewSpec("profile", 100, items={"buildings": [1]}))
+    ok = build_view(design_box(), ViewSpec("testkind", 100, items={"buildings": [1]}))
     assert ok.note == "" and ok.drawing.count("outline") == 1
 
 
 def test_contributor_drawing_on_an_empty_view_is_kept(reg):
     reg(register_view_kind(_fake_kind()))
     reg(register_contributor("*", lambda ctx: ctx.drawing.line("detail", [[0, 0], [1, 1]])))
-    res = build_view(design_box(), ViewSpec("profile", 100, items={"buildings": []}))
+    res = build_view(design_box(), ViewSpec("testkind", 100, items={"buildings": []}))
     assert res.drawing.count("detail") == 1 and res.note == ""  # survey points on a site with no buildings
 
 
-def test_visible_segments_returns_the_recorded_spans(reg, monkeypatch):
-    reg(register_view_kind(_fake_kind()))
-    segs = visible_segments(design_box(), ViewSpec("profile", 100))
+def test_visible_segments_returns_the_recorded_spans(reg):
+    off = reg(register_view_kind(_fake_kind()))
+    segs = visible_segments(design_box(), ViewSpec("testkind", 100))
     assert len(segs) == 1
     cls, a, b = segs[0]
     assert cls == "outline" and np.allclose(a, [0, 0, 0]) and np.allclose(b, [10, 0, 0])
-    monkeypatch.delitem(VIEW_KINDS, "profile")
-    assert visible_segments(design_box(), ViewSpec("profile", 100)) == []
+    off()  # unregistered, not deleted behind the registry's back (a restored entry outlived the registration)
+    assert visible_segments(design_box(), ViewSpec("testkind", 100)) == []
     assert kinds.visible_segments is visible_segments
 
 

@@ -5,8 +5,8 @@ older files, and Save as SKP writes SketchUp 2017 files by itself (skp_save.py).
 (SketchUpAPI.dll and SketchUpCommonPreferences.dll, Windows 64-bit) is optional: it is used for saving when it is set
 up, and as a last try for a file the built-in readers can't open. It can't be shipped with this app: sign in at
 https://extensions.sketchup.com/sketchup-sdk with a Trimble ID, download the C SDK for Windows, and unzip it into
-the "sketchup-sdk" folder (☰ File → SketchUp files…), or set POSTTERRA_SKETCHUP_SDK to where it is. When the SDK is
-set up it reads every .skp (it brings textures too).
+the "sketchup-sdk" folder (☰ File → SketchUp files…), or set POSTTERRA_SKETCHUP_SDK to where it is.
+When the SDK is set up it reads every .skp (it brings textures too).
 
 Reading with the SDK: every face (inside groups and components too, with their placement) is turned into
 triangles; faces are grouped by material, textures come along. SketchUp works in inches; models come in metres, Z up.

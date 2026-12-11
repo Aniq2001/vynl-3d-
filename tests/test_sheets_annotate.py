@@ -255,13 +255,13 @@ def test_crowded_chain_texts_never_overlap_and_no_line_crosses_them():
         plan_chains(ctx)
     finally:
         unregister()
-    top = sorted(t.text for t in _by_side(ctx, prj)["top"])
-    assert top == sorted(["0.50", "0.50", "0.40", "0.35", "7.25", "1.00", "10.00"])
+    y1 = _outline_box(ctx, prj)[3]
+    top = [t for t in _texts(ctx) if t.pos[1] > y1]
+    assert sorted(t.text for t in top) == sorted(["0.50", "0.50", "0.40", "0.35", "7.25", "1.00", "10.00"])
     _clear_texts(ctx.drawing)
     # each text still sits by its own span: within one text width and a row of it
-    y1 = _outline_box(ctx, prj)[3]
     x0 = ctx.to_view(np.array([[0.0, 0.0]]))[0][0]
-    for t in _by_side(ctx, prj)["top"]:
+    for t in top:
         if t.text in ("0.50", "0.40", "0.35"):
             assert x0 - 10 < t.pos[0] < x0 + 30 and y1 < t.pos[1] < y1 + CHAIN_GAP + TOTAL_GAP + 2 * DIM_TEXT + 3
 

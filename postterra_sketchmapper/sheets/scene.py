@@ -128,8 +128,8 @@ def gather(prj, items: dict | None = None) -> SceneGeometry:
                                       feature_edges(V, F), float(b.base_z), footprint=b.polygon))
     # models
     for m in prj.models:
-        if m.id in hm or (wm is not None and m.id not in wm):
-            continue
+        if m.id in hm or (wm is not None and m.id not in wm and not _is_terrain(m)):
+            continue  # a selection limits items only: terrain always goes to the ground list
         src = str(getattr(m, "source", ""))
         if src.startswith("map-photo:"):
             continue

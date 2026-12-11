@@ -134,6 +134,39 @@ def building_wall_groups(prj, b, p, q, n) -> list:
     return out
 
 
+def place_in_room_wall(prj, key: str, rid: int, edge: int, at: float, values=None, sill: float = 0.9,
+                       textured: bool = True):
+    """A door or window design in wall *edge* of room *rid*, its middle *at* metres along the wall's centre line from
+    corner *edge*, on the wall's outside face; a door stands on the floor, a window *sill* metres above it. One undo
+    step. Returns (group, model). Raises ValueError when it doesn't fit the wall."""
+    from . import designs as ds
+
+    d = ds.design(key)
+    if d.place != "wall":
+        raise ValueError(f"{d.name} is not a door or a window.")
+    room = rm.find(prj.rooms, rid)
+    if not 0 <= int(edge) < len(room.outline):
+        raise ValueError(f"{room.name} has no such wall.")
+    vals = d.values(values)
+    seg = room.wall_segment(int(edge))
+    length = math.dist(*seg)
+    xs = ds.opening_shape(key, vals)
+    half = room.thickness / 2.0
+    z0 = room.base_z + (ds.THRESHOLD if d.category == "Doors" else float(sill))
+    at = float(at)
+    if (at + xs[:, 0].min() < half + ds.MARGIN - 1e-9 or at + xs[:, 0].max() > length - half - ds.MARGIN + 1e-9
+            or z0 + xs[:, 1].max() > room.base_z + room.height - ds.MARGIN + 1e-9):
+        raise ValueError(f"There's no room for that {d.name.lower()} there: make it smaller or move it along the "
+                         "wall.")
+    a = np.asarray(seg[0], float)
+    u2 = (np.asarray(seg[1], float) - a) / length
+    n2 = _seg_normal(seg)
+    origin = np.array([*(a + at * u2 + half * n2), z0])
+    axes = np.eye(4)
+    axes[:3, 0], axes[:3, 1], axes[:3, 2], axes[:3, 3] = (*u2, 0.0), (*-n2, 0.0), (0.0, 0.0, 1.0), origin
+    return ds._add_component(prj, d, vals, ds.build(key, vals), axes, textured=textured)
+
+
 def group_pose(prj, gids) -> dict:
     """Project.item_pose of everything in groups *gids* (pass to move_groups)."""
     bids, mids = set(), set()

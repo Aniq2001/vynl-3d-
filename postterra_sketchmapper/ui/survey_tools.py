@@ -15,6 +15,8 @@ Only while ``features.enabled("survey")``: the menus, the import window and the 
 * **Show point codes**: the labels give each point's code too.
 
 Survey points snap: drawing tools (as Endpoints), Dimension and path clicks, and the Measure tool.
+Select: a click on a survey point picks its point list (Shift or Ctrl adds); a box or Lasso picks the points inside
+it. Make ground uses the picked points, all shown ones when none are picked.
 """
 from __future__ import annotations
 
@@ -27,6 +29,7 @@ LABEL_LIMIT = 2000  # points per item that get a label (thousands of labels make
 POINT_COLOUR = "#c0392b"
 CONTOUR_COLOUR = "#8a5a2b"
 SNAP_PIXELS = 10
+DRAPED_LAYER = "Map photo (draped)"  # where a flat map photo goes, hidden, once it is laid on a ground
 ROLE_NAMES = {"id": "Point ID", "e": "Easting", "n": "Northing", "z": "Height", "code": "Code", "skip": "Skip"}
 SEP_NAMES = {",": "Comma", ";": "Semicolon", "\t": "Tab", "whitespace": "Spaces"}
 POINT_FILTER = "Survey point files (*.csv *.txt *.xyz *.pts *.asc *.dat);;All files (*)"
@@ -46,7 +49,7 @@ def make_import_dialog(path, parent=None):
 
     from ..survey import points_io as pio
 
-    lines = pio._clean_lines(pio._read_text(path).splitlines())
+    lines = pio.clean_lines(pio.read_text(path).splitlines())
     guess = pio.sniff(lines)
 
     class _Dialog(QtWidgets.QDialog):
@@ -95,7 +98,7 @@ def make_import_dialog(path, parent=None):
 
         def _rows(self):
             sep = self.sep.currentData()
-            return [pio._split(line, sep) for line in self._lines]
+            return [pio.split_line(line, sep) for line in self._lines]
 
         def _fill(self, *_):
             rows = self._rows()
@@ -139,7 +142,7 @@ class SurveyTools:
     def _init_survey_tools(self):
         self._survey_names = []  # actors in the view
         self._survey_snap_cache = (None, None)
-        self.survey_selection = set()  # Survey points item ids picked for Make ground (empty: every item)
+        self.survey_selection = {}  # picked survey points: item id -> set of point indices (Make ground uses them)
         self.survey_menu = None
         if not features.enabled("survey"):
             return
@@ -228,12 +231,113 @@ class SurveyTools:
         return lay is None or bool(lay.visible)
 
     def _survey_points_xyz(self, only_selected=False) -> np.ndarray:
+        """The points of the survey items on shown layers (*only_selected*: the picked ones, when any are)."""
         items = [s for s in self.survey_items() if self._layer_shown(s.layer)]
-        if only_selected and self.survey_selection:
-            picked = [s for s in items if s.id in self.survey_selection]
-            items = picked or items
         L = [np.asarray(s.xyz, float).reshape(-1, 3) for s in items]
+        if only_selected:
+            sel = self._survey_selection_now()
+            picked = [np.asarray(s.xyz, float).reshape(-1, 3)[sorted(sel[s.id])] for s in items if s.id in sel]
+            picked = [a for a in picked if len(a)]
+            L = picked or L
         return np.vstack(L) if L else np.zeros((0, 3))
+
+    # ------------------------------------------------------------------ picking survey points (Select tool)
+    def _survey_selection_now(self) -> dict:
+        """The picked points, without items or indices that are gone (an undo, an open)."""
+        sel = getattr(self, "survey_selection", None) or {}
+        sizes = {s.id: len(s.xyz) for s in self.survey_items() if self._layer_shown(s.layer)}
+        out = {i: {k for k in ks if 0 <= k < sizes[i]} for i, ks in sel.items() if i in sizes}
+        out = {i: ks for i, ks in out.items() if ks}
+        if out != sel:
+            self.survey_selection = out
+        return out
+
+    def _survey_screen(self, ren=None):
+        """[(item id, (N, 2) display pixels, (N,) in front)] of the survey items on shown layers."""
+        from .sketchup_extras import project_to_display
+
+        ren = ren or self.plotter.renderer
+        out = []
+        for s in self.survey_items():
+            if self._layer_shown(s.layer) and len(s.xyz):
+                xy, front = project_to_display(ren, np.asarray(s.xyz, float))
+                out.append((s.id, xy, front))
+        return out
+
+    def survey_point_at(self, x, y, pixels: float = SNAP_PIXELS):
+        """(item id, point index) of the survey point drawn within *pixels* of display point (x, y), else None."""
+        if not self.project.survey_points:
+            return None
+        ren = self._renderer_at(x, y) if hasattr(self, "_renderer_at") else self.plotter.renderer
+        best = None
+        for iid, xy, front in self._survey_screen(ren):
+            d = np.hypot(xy[:, 0] - x, xy[:, 1] - y)
+            d[~front] = np.inf
+            k = int(np.argmin(d))
+            if d[k] <= pixels and (best is None or d[k] < best[0]):
+                best = (float(d[k]), iid, k)
+        return None if best is None else best[1:]
+
+    def _modifiers_held(self) -> bool:
+        try:
+            iren = self.plotter.iren.interactor
+            return bool(iren.GetShiftKey() or iren.GetControlKey())
+        except AttributeError:
+            return False
+
+    def select_survey_at(self, x, y, add=None) -> bool:
+        """The Select tool's click: on a survey point it picks that point list (*add*: Shift or Ctrl held, added to
+        the picked ones). Anywhere else a plain click lets the picked points go and returns False."""
+        add = self._modifiers_held() if add is None else bool(add)
+        hit = self.survey_point_at(x, y)
+        if hit is None:
+            if not add and self.survey_selection:
+                self.survey_selection = {}
+                self.render_survey()
+            return False
+        iid = hit[0]
+        item = next(s for s in self.survey_items() if s.id == iid)
+        sel = dict(self._survey_selection_now()) if add else {}
+        sel[iid] = set(range(len(item.xyz)))
+        self.survey_selection = sel
+        if not add:
+            self._set_selection(set(), set())
+        self.render_survey()
+        n = sum(len(v) for v in sel.values())
+        self.statusBar().showMessage(f"{item.name}: {_plural(n, 'survey point')} picked · Make ground uses them")
+        return True
+
+    def select_label_at(self, x, y) -> bool:
+        """gui.click_at in Select: a survey point picks its list first (ui/labelpick.py's labels next)."""
+        if self.select_survey_at(x, y):
+            return True
+        return super().select_label_at(x, y)
+
+    def items_in_box(self, ren, rect, crossing: bool) -> tuple:
+        """A selection box or Lasso (ui/sketchup_extras.py) also picks the survey points inside it."""
+        got = super().items_in_box(ren, rect, crossing)
+        if not self.project.survey_points:
+            return got
+        from shapely.geometry import MultiPoint, box
+
+        shape = rect if hasattr(rect, "covers") else box(*rect)
+        inside = {}
+        for iid, xy, front in self._survey_screen(ren):
+            if not front.any():
+                continue
+            idx = np.flatnonzero(front)
+            mp = MultiPoint(xy[idx])
+            hits = [int(idx[j]) for j, g in enumerate(mp.geoms) if shape.covers(g)]
+            if hits:
+                inside[iid] = set(hits)
+        add = self._modifiers_held()
+        sel = dict(self._survey_selection_now()) if add else {}
+        for iid, ks in inside.items():
+            sel[iid] = sel.get(iid, set()) | ks
+        if sel != self.survey_selection:
+            self.survey_selection = sel
+            self.render_survey(render=False)
+        return got
 
     @staticmethod
     def _next_id(dicts) -> int:
@@ -289,9 +393,7 @@ class SurveyTools:
         from ..survey import points_io as pio
 
         path = Path(path)
-        if guess is None:
-            guess = pio.sniff(pio._clean_lines(pio._read_text(path).splitlines()))
-        got = pio.read_points(path, guess, epsg)
+        got = pio.read_points(path, guess, epsg)  # no guess: sniffed, E/N checked on every row
         if not len(got.xyz):
             raise ValueError(f"No points could be read from {path.name}.")
         prj = self.project
@@ -359,6 +461,14 @@ class SurveyTools:
             pl.add_point_labels(xyz[:k] + [0.0, 0.0, 0.15], labels, name=name, font_size=10, text_color="black",
                                 shape_opacity=0.0, show_points=False, always_visible=False, reset_camera=False)
             names.append(name)
+        sel = self._survey_selection_now()
+        if sel:
+            picked = [np.asarray(s.xyz, float)[sorted(sel[s.id])] for s in self.survey_items() if s.id in sel]
+            name = "survey_selected"
+            hl = getattr(getattr(self, "view_style", None), "highlight", None) or "#ffcc00"
+            pl.add_points(pv.PolyData(np.vstack(picked)), color=hl, point_size=12, render_points_as_spheres=True,
+                          name=name, pickable=False, reset_camera=False)
+            names.append(name)
         for c in self.contour_items():
             if not self._layer_shown(c.layer) or not c.lines:
                 continue
@@ -421,22 +531,17 @@ class SurveyTools:
         """The Measure tool: a point within *pixels* of a survey point on the screen goes onto it."""
         if p is None or not self.project.survey_points:
             return p
-        from ..gui import _world_to_display
+        from .sketchup_extras import project_to_display
 
         S = self._survey_snap_xyz()
         if not len(S):
             return p
         ren = self._renderer_at(x, y) if hasattr(self, "_renderer_at") else self.plotter.renderer
-        cam = np.asarray(ren.GetActiveCamera().GetPosition(), float)
-        reach = max(1.0, 0.05 * float(np.linalg.norm(cam - np.asarray(p, float))))
-        S = S[np.linalg.norm(S - np.asarray(p, float), axis=1) <= reach]
-        best, bd = None, pixels
-        for q in S:
-            sx, sy = _world_to_display(self.plotter, q, ren)[:2]
-            d = float(np.hypot(sx - x, sy - y))
-            if d <= bd:
-                best, bd = q, d
-        return p if best is None else np.asarray(best, float)
+        xy, front = project_to_display(ren, S)
+        d = np.hypot(xy[:, 0] - x, xy[:, 1] - y)
+        d[~front] = np.inf
+        k = int(np.argmin(d))
+        return np.asarray(S[k], float) if d[k] <= pixels else p
 
     # ------------------------------------------------------------------ ground from points
     def make_ground_dialog(self):
@@ -490,7 +595,7 @@ class SurveyTools:
             return self.error(f"Could not make ground from {path}: {e}")
 
     def _photo_grounds(self) -> list:
-        hidden = set(getattr(self, "hidden_models", set()))
+        hidden = set(getattr(self, "hidden_models", set())) | set(self.project.hidden_items()[1])
         return [m for m in self.project.models if m.id not in hidden and len(m.parts) == 1
                 and m.parts[0].name == "photo" and m.parts[0].image is not None]
 
@@ -554,6 +659,15 @@ class SurveyTools:
             parts.append(replace(p, uv=np.clip(uv, 0.0, 1.0), image=image))
         terrain.parts = parts
         terrain._bounds_cache = None
+        prj = self.project  # the flat photo goes onto a hidden layer (same undo step as the new ground)
+        lay = next((x for x in prj.layers if x.name == DRAPED_LAYER), None)
+        if lay is None:
+            from ..project import Layer
+
+            lay = Layer(DRAPED_LAYER, prj._next_layer_color(), visible=False)
+            prj.layers.append(lay)
+        lay.visible = False
+        ph.layer = lay.name
         self._after_model_change()
         return True
 

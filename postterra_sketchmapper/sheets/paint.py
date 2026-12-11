@@ -5,7 +5,6 @@ y up, origin bottom-left) and warnings. Paper mm are turned into device pixels h
 """
 from __future__ import annotations
 
-import datetime
 from pathlib import Path
 
 from PySide6 import QtCore, QtGui, QtSvg
@@ -140,14 +139,11 @@ def write_pdf(sds, path) -> Path:
     return path
 
 
-def _today() -> str:
-    return datetime.date.today().isoformat()
-
-
 def _compose(prj, sheet, project_name):
-    from . import layout  # Task 9; imported here so this module loads without it
+    import postterra_sketchmapper.sheets  # noqa: F401  (registers the built-in views)
+    from . import layout
 
-    return layout.compose(prj, sheet, project_name, _today())
+    return layout.compose(prj, sheet, project_name)
 
 
 def render_png(prj, sheet, path=None, dpi=100, project_name="") -> QtGui.QImage:

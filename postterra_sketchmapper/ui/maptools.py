@@ -1224,7 +1224,11 @@ class MapTools:
         self.sketchup_setup_dialog(reason).exec()
 
     def sketchup_ready_or_explain(self) -> bool:
-        """True when .skp files work; otherwise shows the set-up dialog."""
+        """True when .skp files work; otherwise shows the set-up dialog. With the "skp_open" feature on they always
+        do: saving needs no SDK."""
+        from .. import features
+        if features.enabled("skp_open"):
+            return True
         ready, message = skp.status()
         if not ready:
             self.show_sketchup_setup(message)

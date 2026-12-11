@@ -187,3 +187,11 @@ def test_scene_arrays_are_read_only():
     for it in sc.items:
         for arr in (it.tris, it.edges.a, it.edges.b, it.edges.c1, it.edges.c2, it.edges.hard):
             assert not arr.flags.writeable
+
+
+def test_selection_keeps_terrain_in_ground():
+    prj = design_two_buildings()
+    t = add_model(prj, "Terrain", *box_mesh(-5, -5, -1, 40, 20, 0), source="auto:terrain")
+    sc = gather(prj, {"buildings": [prj.buildings[0].id]})
+    assert [i.key for i in sc.items] == [("b", prj.buildings[0].id)]
+    assert [i.key for i in sc.ground] == [("m", t.id)]

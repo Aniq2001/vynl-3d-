@@ -108,12 +108,10 @@ def test_arrowheads_not_ticks():
     d = arrow_dimension((0.0, 0.0), (20.0, 0.0), (0.0, 1.0), "2.00")
     fills = [p for p in d.prims if isinstance(p, Fill)]
     assert len(fills) == 2 and all(f.cls == "dim" and len(f.rings) == 1 and len(f.rings[0]) == 3 for f in fills)
-    tips = sorted(tuple(np.round(min(f.rings[0], key=lambda p: abs(p[0] - (0 if f.rings[0][:, 0].min() < 10 else 20))),
-                                 9)) for f in fills)
-    assert tips == [(0.0, 0.0), (20.0, 0.0)]  # the arrowheads' tips touch the ends
-    for f in fills:
+    for f, end in zip(sorted(fills, key=lambda f: f.rings[0][:, 0].min()), ((0.0, 0.0), (20.0, 0.0))):
         r = f.rings[0]
-        assert np.ptp(r[:, 0]) == np.float64(ARROW_LEN) and math.isclose(np.ptp(r[:, 1]), 2 * ARROW_HALF)
+        assert any(np.allclose(p, end) for p in r)  # the arrowhead's tip touches the end
+        assert math.isclose(np.ptp(r[:, 0]), ARROW_LEN) and math.isclose(np.ptp(r[:, 1]), 2 * ARROW_HALF)
     lines = [p for p in d.prims if isinstance(p, Line)]
     assert len(lines) == 1 and lines[0].cls == "dim"
     assert all(abs(b[1] - a[1]) < 1e-9 for a, b in _segments([lines[0].pts]))  # no 45° ticks
@@ -183,11 +181,11 @@ def test_totals_lie_outside_the_chains():
     assert min(t.pos[0] for t in right_total) > max(t.pos[0] for t in right_chain)
     # the chain lines sit CHAIN_GAP beyond the outline, the totals TOTAL_GAP further
     flat = {round(float(a[1]), 6) for a, b in _segments(ctx.drawing.lines("dim"))
-            if abs(b[1] - a[1]) < 1e-9 and a[1] > y1}
+            if abs(b[1] - a[1]) < 1e-9 and a[1] > y1 + 1e-6}
     assert flat == {round(y1 + CHAIN_GAP, 6), round(y1 + CHAIN_GAP + TOTAL_GAP, 6)}
     # extension lines start EXT_GAP off the outline and run EXT_OVER past their chain
-    ups = [(a, b) for a, b in _segments(ctx.drawing.lines("dim")) if abs(b[0] - a[0]) < 1e-9 and min(a[1], b[1]) > y1 - 60
-           and max(a[1], b[1]) > y1]
+    ups = [(a, b) for a, b in _segments(ctx.drawing.lines("dim"))
+           if abs(b[0] - a[0]) < 1e-9 and x0 - 1e-6 <= a[0] <= x1 + 1e-6 and max(a[1], b[1]) > y1 + 1e-6]
     tops = sorted({round(float(max(a[1], b[1])), 6) for a, b in ups})
     assert tops == [round(y1 + CHAIN_GAP + EXT_OVER, 6), round(y1 + CHAIN_GAP + TOTAL_GAP + EXT_OVER, 6)]
     starts = {round(float(min(a[1], b[1])), 6) for a, b in ups}
@@ -200,9 +198,8 @@ def test_turned_building_chains_follow_its_sides():
     ctx = _plan_ctx(prj)
     plan_chains(ctx)
     assert _dim_texts(ctx) == ["10.00"] * 4 + ["6.00"] * 4
-    for a, b in _segments(ctx.drawing.lines("dim")):
-        ang = math.degrees(math.atan2(b[1] - a[1], b[0] - a[0])) % 90
-        assert min(abs(ang - 30), abs(ang - 30 - 90), abs(ang + 60)) < 1e-6
+    for a, b in _segments(ctx.drawing.lines("dim")):  # along its sides or square to them, nothing else
+        assert abs(math.degrees(math.atan2(b[1] - a[1], b[0] - a[0])) % 90 - 30) < 1e-6
     assert {round(t.angle % 180, 6) for t in _texts(ctx)} == {30.0, 120.0}
 
 

@@ -186,7 +186,7 @@ def _title_block(drawing: Drawing, w: float, prj, sheet: Sheet, results, project
     row = BAND_H / 3
     _cell(drawing, rx, ty + 2 * row, rx + rw, ty + BAND_H, "Project", project)
     _cell(drawing, rx, ty + row, rx + rw, ty + 2 * row, "Drawing", name)
-    widths = (24.0, 32.0, 44.0, 20.0, 20.0)
+    widths = (26.0, 36.0, 38.0, 20.0, 20.0)
     labels = ("Scale", "Date", "Drawn by", "Sheet", "Revision")
     values = (scale, date, sheet.drawn_by, sheet.number, sheet.revision)
     x = rx

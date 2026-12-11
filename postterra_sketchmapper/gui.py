@@ -2112,6 +2112,11 @@ class MainWindow(SurveyTools, SuKeys, RectAxes,ComponentTools, CompactTools, Nav
         m.addAction("Export…", lambda: self.export_dialog(), QtGui.QKeySequence("Ctrl+E"))
         m.addAction("Export 3D model…", lambda: self.export_model_dialog(), QtGui.QKeySequence("Ctrl+Alt+E"))
         m.addAction("Export preset file… (the selection, to pass by hand)", lambda: self.export_preset_dialog())
+        try:  # drawing sheets: only while the "sheets" feature is switched on
+            from .ui import sheets_window
+            sheets_window.add_menu_entry(m, self)
+        except Exception as exc:  # a sheets fault must never break the File menu
+            print("Drawing sheets menu:", exc, file=sys.stderr)
         m.addSeparator()
         m.addAction("SketchUp files (.skp)…", lambda: self.sketchup_setup_dialog().exec())
         m.addAction("Try the demo scan", self.generate_demo)

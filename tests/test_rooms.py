@@ -9,7 +9,6 @@ import shapely
 
 from postterra_sketchmapper import rectpoly as rp
 from postterra_sketchmapper.rooms import (
-    Room,
     RoomError,
     from_dict,
     label_point,
@@ -289,7 +288,7 @@ def test_turned_rooms():
 
     p = plan([], w((0, 0)), w((4, 3)), angle=30)
     assert p.room.angle == 30 and close(p.room.area(), 3.8 * 2.8)
-    assert close(Polygon_area(p.room.world_inside()), 3.8 * 2.8)
+    assert close(world_area(p.room.world_inside()), 3.8 * 2.8)
     q = plan(p.rooms, w((4.05, 0)), w((7, 3)), angle=30)
     assert q.snapped and q.shared == ((1, "west"),)
     bands = wall_bands(q.rooms)
@@ -301,7 +300,7 @@ def test_turned_rooms():
     assert "overlaps Room 1" in refused(q.rooms, (10, 6.3), (12, 8.3))
 
 
-def Polygon_area(pts):
+def world_area(pts):
     return abs(rp.signed_area(pts))
 
 

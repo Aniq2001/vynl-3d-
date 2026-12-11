@@ -96,9 +96,14 @@ class _Triangles:
             if face.hidden or not face.loops:
                 continue
             loops = [[(eid, orientation == -1) for eid, orientation in loop] for loop in face.loops]
+            rings = [_ring(geo, loop) for loop in loops]
+            # a loop that can't be followed (an edge or corner the file lost, under 3 corners) leaves the whole face
+            # out: without its hole, a face would be filled over the hole
+            if any(r is None or len(r) < 3 for r in rings):
+                continue
             n = _unit(face.normal) if face.normal is not None else None
             if n is None:
-                n = _unit(_newell(geo, loops[0]))
+                n = _unit(_newell(geo, rings[0]))
             if n is None:  # no normal and no area
                 continue
             todo.append((len(self.faces), n, loops))
@@ -113,16 +118,19 @@ class _Triangles:
         self.normals = normals
 
 
-def _newell(geo, loop):
-    """The Newell normal (area vector) of a loop of (edge id, reversed) uses; zero when an edge is unknown."""
+def _ring(geo, loop):
+    """The rows of a loop's corners, from its (edge id, reversed) uses; None when it names an edge not known."""
     rows = []
     for eid, reversed_ in loop:
         e = geo.edges.get(eid)
         if e is None:
-            return np.zeros(3)
+            return None
         rows.append(e[1] if reversed_ else e[0])
-    if len(rows) < 3:
-        return np.zeros(3)
+    return rows
+
+
+def _newell(geo, rows):
+    """The Newell normal (area vector) of a ring of corner rows."""
     p = np.asarray([geo.xyz[r] for r in rows], float)
     return np.cross(p, np.roll(p, -1, axis=0)).sum(axis=0) / 2.0
 

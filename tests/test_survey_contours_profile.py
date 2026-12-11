@@ -59,6 +59,26 @@ def test_closed_contour_round_a_hill_is_closed():
     assert len(five) == 1
     assert np.allclose(five[0][0], five[0][-1])
     assert np.allclose(np.hypot(five[0][:, 0], five[0][:, 1]), 5.0, atol=0.05)
+    p = five[0]
+    assert np.sum(p[:-1, 0] * p[1:, 1] - p[1:, 0] * p[:-1, 1]) > 0  # anticlockwise: higher ground on the left
+
+
+def test_fast_chaining_matches_the_plain_walk(monkeypatch):
+    import postterra_sketchmapper.survey.contours as c
+
+    V, F = grid_terrain(0, 0, 60, 60, 0.0, 1.0)
+    V[:, 2] = np.random.default_rng(3).uniform(0, 10, len(V))
+
+    def key(lines):
+        out = []
+        for lv, _, p in lines:
+            closed = bool(np.allclose(p[0], p[-1]))
+            out.append((lv, len(p), closed, round(float(np.abs(p[:-1] if closed else p).sum()), 5)))
+        return sorted(out)
+
+    fast = key(c.contour_lines(V, F, 1.0))
+    monkeypatch.setattr(c, "_chain_directed", lambda *a: None)
+    assert key(c.contour_lines(V, F, 1.0)) == fast
 
 
 def test_flat_and_empty_give_no_lines():

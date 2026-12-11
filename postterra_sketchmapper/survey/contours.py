@@ -77,7 +77,7 @@ def _chain_directed(S0, S1, n):
     # closed loops: find each loop's smallest node and cut the loop just before it
     J, mn = succ.copy(), np.arange(n + 1)
     mn[n] = n + 1
-    while True:
+    for _ in range(int(n).bit_length() + 1):  # 2**rounds > n: every loop fully seen (loops never settle)
         mn = np.minimum(mn, mn[J])
         J2 = J[J]
         if np.array_equal(J2, J):

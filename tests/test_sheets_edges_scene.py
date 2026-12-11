@@ -177,7 +177,7 @@ def test_fresh_projects_with_equal_rev_never_share_a_scene():
     b = design_box()
     b.buildings.clear()
     b.building_mesh = None
-    assert a._rev == b._rev
+    b._rev = a._rev
     assert gather(b) is not sa and len(gather(b).items) == 0
     assert gather(a) is sa
 

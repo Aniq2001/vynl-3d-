@@ -1,11 +1,14 @@
 """Drawing primitives, the view-kind registry and the built-in views of drawing sheets."""
 import numpy as np
 import pytest
-from shapely.geometry import LineString, MultiLineString, Point
+import shapely
+from shapely.geometry import LineString, MultiLineString
 from shapely.geometry import box as shp_box
 
 from postterra_sketchmapper.project import Project
 from postterra_sketchmapper.sheets import kinds
+from postterra_sketchmapper.sheets.edges import feature_edges
+from postterra_sketchmapper.sheets.scene import GeomItem, register_geometry_source
 from postterra_sketchmapper.sheets.drawing import (CLASSES, DASH, INK, LAYERS, POCHE, RED, WEIGHTS, Drawing, Fill,
                                                    Line, Logo, Text)
 from postterra_sketchmapper.sheets.kinds import (VIEW_KINDS, ViewContext, ViewKind, ViewResult, build_view,
@@ -13,7 +16,7 @@ from postterra_sketchmapper.sheets.kinds import (VIEW_KINDS, ViewContext, ViewKi
                                                  register_view_kind, run_view, visible_segments)
 from postterra_sketchmapper.sheets.model import ViewSpec
 from postterra_sketchmapper.sheets.scene import SceneGeometry
-from sheets_fixtures import (add_model, design_box, design_courtyard, design_gable, design_l_shape,
+from sheets_fixtures import (add_model, box_mesh, design_box, design_courtyard, design_gable, design_l_shape,
                              design_two_buildings, design_wall_with_windows, design_with_door)
 
 
@@ -127,6 +130,17 @@ def test_lines_and_rings_with_too_few_or_bad_points_are_dropped():
     assert f is not None and len(f.rings) == 1
     assert d.text("text", (np.nan, 0), "x", 2.0) is None
     assert len(d.prims) == 1
+
+
+def test_points_that_are_not_2d_are_refused():
+    d = Drawing()
+    with pytest.raises(ValueError):
+        d.line("cut", np.zeros((4, 3)))  # world points must go through ctx.to_view first
+    with pytest.raises(ValueError):
+        d.fill("hatch", [np.zeros((4, 3))], POCHE)
+    with pytest.raises(ValueError):
+        Line("cut", [0, 0, 1, 1])
+    assert d.line("cut", [[0, 0], [1, 1]]) is not None and d.line("cut", [0, 0]) is None
 
 
 def test_add_and_extend_keep_order():
@@ -439,10 +453,10 @@ def test_plan_cut_matches_the_outlines_within_half_a_millimetre(make):
     cuts = res.drawing.lines("cut")
     assert cuts
     cut_lines = MultiLineString([c.tolist() for c in cuts])
-    for c in cuts:
-        assert max(outline.distance(Point(p)) for p in c) <= 0.5
-    for r in rings:
-        assert max(cut_lines.distance(Point(p)) for p in r) <= 0.5
+    # directed Hausdorff distance both ways, both sides densified to 0.1 mm so whole edges count, not just corners
+    for a, b in ((cut_lines, outline), (outline, cut_lines)):
+        pts = shapely.get_coordinates(shapely.segmentize(a, 0.1))
+        assert shapely.distance(shapely.points(pts), b).max() <= 0.5
 
 
 def test_wall_with_windows_plan_shows_three_piers():
@@ -628,3 +642,70 @@ def test_run_view_gives_the_result_and_its_context():
     assert isinstance(res, ViewResult) and isinstance(ctx, ViewContext) and ctx.drawing is res.drawing
     assert ctx.clip is not None and ctx.cut is not None and ctx.scale == 100
     assert run_view(design_box(), ViewSpec("nothing-like-it", 100))[1] is None
+
+
+PLAN_AND_SECTIONS = [ViewSpec("plan", 100), ViewSpec("section", 100), ViewSpec("section", 100, options={"side": "E"}),
+                     ViewSpec("section", 100, options={"hidden": True})]
+
+
+def _inside_cut(ctx, tol=0.1):
+    """(cls, mm) of every outline/detail span lying more than tol mm inside the view's cut regions."""
+    if ctx.cut is None or not ctx.cut.regions:
+        return []
+    inner = shapely.union_all([r.polygon for r in ctx.cut.regions]).buffer(-tol)
+    out = []
+    for cls, a, b in ctx.segments:
+        if cls in ("outline", "detail"):
+            n = LineString(ctx.to_view(np.array([a, b]))).intersection(inner).length
+            if n > 1e-3:
+                out.append((cls, n, a, b))
+    return out
+
+
+@pytest.mark.parametrize("make", DESIGNS)
+@pytest.mark.parametrize("spec", PLAN_AND_SECTIONS, ids=lambda s: _spec_id(s) + ("-hidden" if s.options.get("hidden") else ""))
+def test_no_edge_is_drawn_over_the_cut_material(make, spec):
+    res, ctx = run_view(make(), spec)
+    assert ctx.cut is not None and ctx.cut.regions
+    assert _inside_cut(ctx) == []
+    drawn = sum(len(c) for c in res.drawing.lines("outline")) + sum(len(c) for c in res.drawing.lines("detail"))
+    assert drawn == 2 * sum(1 for c, _a, _b in ctx.segments if c in ("outline", "detail"))
+
+
+@pytest.mark.parametrize("x", [0.3, 1.0, 1.5, 3.0, 4.5])
+def test_wall_sections_across_the_windows_draw_nothing_over_the_piers(x):
+    spec = ViewSpec("section", 100, options={"origin": [x, 0.1, 0], "normal": [1, 0, 0]})
+    assert _inside_cut(run_view(design_wall_with_windows(), spec)[1]) == []
+
+
+def test_the_far_eaves_behind_a_gable_section_cut_are_hidden():
+    # the gable section (looking north through y = 3) cuts the whole body: the far eaves (y = 6, z = 4) are behind it
+    spec = ViewSpec("section", 100)
+    segs = visible_segments(design_gable(), spec)
+    eaves = [(c, a, b) for c, a, b in segs if abs(a[1] - 6) < 1e-6 and abs(b[1] - 6) < 1e-6
+             and abs(a[2] - 4) < 1e-6 and abs(b[2] - 4) < 1e-6]
+    assert not [e for e in eaves if e[0] != "hidden"]
+    spec = ViewSpec("section", 100, options={"hidden": True})
+    segs = visible_segments(design_gable(), spec)
+    hid = [(a, b) for c, a, b in segs if c == "hidden" and abs(a[1] - 6) < 1e-6 and abs(b[1] - 6) < 1e-6
+           and abs(a[2] - 4) < 1e-6 and abs(b[2] - 4) < 1e-6]
+    assert sum(np.linalg.norm(np.asarray(b) - np.asarray(a)) for a, b in hid) > 9.0  # nearly all of its 10 m
+
+
+def test_a_section_with_nothing_on_its_kept_side_is_empty_with_a_note():
+    spec = ViewSpec("section", 100, options={"origin": [20, 3, 0], "normal": [1, 0, 0]})  # the box is all at x < 20
+    res = build_view(design_box(), spec)
+    assert res.drawing.prims == [] and res.note == "Nothing to draw in this view."
+
+
+def test_a_geometry_source_with_nan_corners_does_not_stop_the_views(reg):
+    V, F = box_mesh(20, 0, 0, 22, 2, 3)
+    tris = np.concatenate([V[F], [[[np.nan, 0, 0], [21, 1, 1], [21, 1, 2]], [[np.nan] * 3] * 3]])
+
+    def source(prj, items):
+        return [GeomItem(("x", "bad"), "Bad", tris, feature_edges(V, F), 0.0)]
+
+    reg(register_geometry_source(source))
+    for spec in SPECS:
+        res = build_view(design_box(), spec)
+        assert res.drawing.prims and np.isfinite(res.drawing.bbox()).all(), spec

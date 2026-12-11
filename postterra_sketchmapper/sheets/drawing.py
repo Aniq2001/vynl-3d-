@@ -34,7 +34,16 @@ def _check_cls(cls):
 
 
 def _pts(p) -> np.ndarray:
-    return np.asarray(p, float).reshape(-1, 2)
+    """(N, 2) float points; one point may be given as (2,). Anything else (world (N, 3) points, a flat list of
+    numbers) is refused rather than silently reshaped into wrong points."""
+    a = np.asarray(p, float)
+    if a.size == 0:
+        return np.zeros((0, 2))
+    if a.ndim == 1 and a.shape[0] == 2:
+        return a.reshape(1, 2)
+    if a.ndim != 2 or a.shape[1] != 2:
+        raise ValueError(f"points must be (N, 2) view mm, not an array of shape {a.shape}")
+    return a
 
 
 @dataclass(eq=False)

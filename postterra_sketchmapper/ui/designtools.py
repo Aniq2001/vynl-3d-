@@ -390,6 +390,10 @@ class DesignTools:
                     return False
                 return self.place_design(d.key, position=p, values=v, turn_deg=self._design_turn(), keep=ctrl,
                                          variant=self._design_variant(), scale=self._design_scale())
+            if d.place == "wall" and hasattr(self, "_room_design_click"):  # into a room wall (ui/roomtool.py)
+                done = self._room_design_click(d, v, x, y, ctrl)
+                if done is not None:
+                    return done
             if d.place in ("wall", "facade"):
                 fd = self._face_under(x, y)
                 if fd is None:

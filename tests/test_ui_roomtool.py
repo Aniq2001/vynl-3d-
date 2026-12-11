@@ -1,0 +1,265 @@
+"""The Room tool in the window (ui/roomtool.py): behind the "rooms" switch, drawing rooms by drag or click-click,
+typed sizes, Alt subtract, the refused preview, labels following undo, Wall pull (Room tool and Push/Pull, typed
+distance, Esc) and a door from the Designs panel in a room wall. Off-screen; the mouse goes through the window's own
+press / move / release handlers, with a top-down view: pixel (x, y) looks straight down on (x / 10, y / 10) m."""
+import numpy as np
+import pytest
+from PySide6 import QtGui
+
+from postterra_sketchmapper import rooms as rm
+from postterra_sketchmapper.ui import roomtool
+
+
+def _window(monkeypatch, tmp_path, on=True):
+    monkeypatch.setenv("POSTTERRA_HOME", str(tmp_path / "home"))
+    if on:
+        monkeypatch.setenv("POSTTERRA_FEATURES", "rooms")
+    else:
+        monkeypatch.delenv("POSTTERRA_FEATURES", raising=False)
+    from postterra_sketchmapper import gui
+
+    w = gui.MainWindow()
+    w.synchronous = True
+    w._display_ray = lambda x, y: (np.array([x / 10.0, y / 10.0, 100.0]), np.array([0.0, 0.0, -1.0]))
+    w._snap_xy = lambda xy: np.asarray(xy, float)[:2]
+    w._snap_step = lambda: 0.0
+    w._in_plan = lambda x, y: False
+    return w
+
+
+@pytest.fixture
+def win(qapp, tmp_path, monkeypatch):
+    monkeypatch.setattr(roomtool, "alt_held", lambda: False)
+    w = _window(monkeypatch, tmp_path)
+    yield w
+    w._may_close = lambda: True
+    w.close()
+
+
+class _Ev:
+    def __init__(self, x, y):
+        self.xy = (x, y)
+
+    def GetEventPosition(self):
+        return self.xy
+
+
+def press(w, x, y):
+    w._on_left_press(_Ev(x, y), None)
+
+
+def move(w, x, y):
+    w._on_mouse_move(_Ev(x, y), None)
+
+
+def release(w, x, y):
+    w._on_left_release(_Ev(x, y), None)
+
+
+def drag(w, a, b):
+    press(w, *a)
+    move(w, (a[0] + b[0]) / 2, (a[1] + b[1]) / 2)
+    move(w, *b)
+    release(w, *b)
+
+
+def click(w, x, y):
+    press(w, x, y)
+    release(w, x, y)
+
+
+def _menus(w) -> dict:
+    return {a.menu().title().replace("&", ""): a.menu() for a in w.main_menu.actions() if a.menu() is not None}
+
+
+def _texts(menu) -> list:
+    return [a.text().replace("&", "") for a in menu.actions() if not a.isSeparator()]
+
+
+def _bbox(room):
+    xs = [p[0] for p in room.world_outline()]
+    ys = [p[1] for p in room.world_outline()]
+    return (min(xs), min(ys), max(xs), max(ys))
+
+
+def _room_tool(w):
+    w.tool_actions["room"].trigger()
+    assert w.click_mode == "room"
+
+
+# ---------------------------------------------------------------------------------------------- the switch
+def test_switched_off_there_is_no_room_tool(qapp, tmp_path, monkeypatch):
+    w = _window(monkeypatch, tmp_path, on=False)
+    try:
+        assert "room" not in w.tool_actions
+        assert "Room" not in _texts(_menus(w)["Tools"])
+        seq = QtGui.QKeySequence("Shift+M")
+        assert not any(seq in a.shortcuts() for a in w.findChildren(QtGui.QAction))
+        assert w._room_wall_press(10, 10) is False
+    finally:
+        w._may_close = lambda: True
+        w.close()
+
+
+def test_switched_on_the_tool_is_in_tools_find_a_tool_and_on_shift_m(win):
+    act = win.tool_actions["room"]
+    assert act.shortcut() == QtGui.QKeySequence("Shift+M")
+    assert "Room" in _texts(_menus(win)["Tools"])
+    from postterra_sketchmapper.ui import toolfinder
+
+    assert any(e.action is act for e in toolfinder.collect(win.main_menu, []))
+    seq = QtGui.QKeySequence("Shift+M")
+    owners = [a for a in win.findChildren(QtGui.QAction) if seq in a.shortcuts()]
+    assert owners == [act]  # no other key is Shift+M
+    _room_tool(win)
+
+
+# ---------------------------------------------------------------------------------------------- drawing rooms
+def test_a_drag_makes_a_room_in_one_undo_step(win):
+    _room_tool(win)
+    prj = win.project
+    n0 = len(prj._undo)
+    drag(win, (0, 0), (40, 35))
+    assert len(prj.rooms) == 1 and len(prj._undo) == n0 + 1
+    assert _bbox(prj.rooms[0]) == pytest.approx((0.0, 0.0, 4.0, 3.5))
+    assert win.room_label_texts and win.room_label_texts[0].startswith("Room 1\n")
+    assert "rooms_mesh" in win._room_names and win.room_preview is None
+
+
+def test_typed_size_after_a_drag_makes_it_exact_still_one_undo_step(win):
+    _room_tool(win)
+    prj = win.project
+    n0 = len(prj._undo)
+    drag(win, (0, 0), (31, 22))
+    win._cmd_submit("4,3.5")
+    assert len(prj.rooms) == 1 and len(prj._undo) == n0 + 1
+    name, area, size = rm.labels(prj.rooms[0])
+    assert size == "4.00 × 3.50" and area == "14.00 m²"
+    assert any("4.00 × 3.50" in t for t in win.room_label_texts)
+    win.undo()
+    assert prj.rooms == [] and win.room_label_texts == []
+
+
+def test_click_click_and_a_typed_size_after_the_first_corner(win):
+    _room_tool(win)
+    prj = win.project
+    click(win, 0, 0)
+    assert prj.rooms == [] and win._room_first is not None
+    move(win, 30, 30)  # the preview follows the mouse
+    assert win.room_preview["ok"]
+    win._cmd_submit("5,4")
+    assert rm.labels(prj.rooms[0])[2] == "5.00 × 4.00"
+    click(win, 100, 0)
+    click(win, 130, 20)
+    assert len(prj.rooms) == 2 and _bbox(prj.rooms[1]) == pytest.approx((10.0, 0.0, 13.0, 2.0))
+
+
+def test_over_a_room_the_default_combines_and_alt_subtracts(win, monkeypatch):
+    _room_tool(win)
+    prj = win.project
+    drag(win, (0, 0), (40, 40))
+    a0 = prj.rooms[0].area()
+    drag(win, (60, 0), (30, 20))  # combine: an L (started off the walls: a press on a wall pulls it)
+    assert len(prj.rooms) == 1 and len(prj.rooms[0].outline) == 6 and prj.rooms[0].area() > a0
+    a1 = prj.rooms[0].area()
+    monkeypatch.setattr(roomtool, "alt_held", lambda: True)
+    drag(win, (20, 30), (50, 50))  # subtract: a notch
+    assert len(prj.rooms) == 1 and prj.rooms[0].area() < a1
+    assert "Cut out of Room 1" in win.statusBar().currentMessage()
+
+
+def test_a_refused_box_is_red_with_the_reason_and_changes_nothing(win, monkeypatch):
+    _room_tool(win)
+    prj = win.project
+    monkeypatch.setattr(roomtool, "alt_held", lambda: True)  # Subtract over bare ground
+    n0 = len(prj._undo)
+    press(win, 0, 0)
+    move(win, 20, 20)
+    move(win, 40, 40)
+    assert win.room_preview["ok"] is False and win.room_preview["colour"] == roomtool.PREVIEW_BAD
+    assert "notch" in win.room_preview["text"]
+    release(win, 40, 40)
+    assert prj.rooms == [] and len(prj._undo) == n0
+    assert "Can't make that room" in win.statusBar().currentMessage()
+
+
+def test_labels_follow_undo_and_redo(win):
+    _room_tool(win)
+    drag(win, (0, 0), (40, 30))
+    drag(win, (60, 0), (90, 30))
+    assert [t.split("\n")[0] for t in win.room_label_texts] == ["Room 1", "Room 2"]
+    win.undo()
+    assert [t.split("\n")[0] for t in win.room_label_texts] == ["Room 1"]
+    win.redo()
+    assert len(win.room_label_texts) == 2
+
+
+def test_rooms_on_hidden_layers_are_not_drawn(win):
+    _room_tool(win)
+    drag(win, (0, 0), (40, 30))
+    from postterra_sketchmapper.project import Layer
+
+    win.project.layers.append(Layer("Hidden", visible=False))
+    win.project.rooms = [rm.Room(**{**rm.to_dict(win.project.rooms[0]), "outline": win.project.rooms[0].outline,
+                                    "origin": win.project.rooms[0].origin, "layer": "Hidden"})]
+    win.render_rooms()
+    assert win.room_label_texts == [] and "rooms_mesh" not in win._room_names
+
+
+# ---------------------------------------------------------------------------------------------- Wall pull
+def _width(prj):
+    x0, _y0, x1, _y1 = _bbox(prj.rooms[0])
+    return x1 - x0
+
+
+def test_wall_pull_drag_typed_distance_and_one_undo_step(win):
+    _room_tool(win)
+    prj = win.project
+    drag(win, (0, 0), (40, 30))
+    n0 = len(prj._undo)
+    drag(win, (40, 15), (50, 15))  # the east wall, 1 m out
+    assert _width(prj) == pytest.approx(5.0) and len(prj._undo) == n0 + 1
+    win._cmd_submit("2")
+    assert _width(prj) == pytest.approx(6.0) and len(prj._undo) == n0 + 1
+    win.undo()
+    assert _width(prj) == pytest.approx(4.0)
+
+
+def test_esc_during_a_wall_pull_puts_it_back_with_no_undo_step(win):
+    _room_tool(win)
+    prj = win.project
+    drag(win, (0, 0), (40, 30))
+    n0 = len(prj._undo)
+    press(win, 40, 15)
+    move(win, 45, 15)
+    move(win, 55, 15)
+    assert _width(prj) == pytest.approx(5.5)
+    win.escape_pressed()
+    assert win._drag is None and _width(prj) == pytest.approx(4.0) and len(prj._undo) == n0
+    release(win, 55, 15)
+    assert _width(prj) == pytest.approx(4.0) and len(prj.rooms) == 1
+
+
+def test_push_pull_on_a_room_wall_pulls_it(win):
+    _room_tool(win)
+    prj = win.project
+    drag(win, (0, 0), (40, 30))
+    win.set_mode("pushpull")
+    drag(win, (20, 30), (20, 20))  # the north wall, 1 m in
+    _x0, y0, _x1, y1 = _bbox(prj.rooms[0])
+    assert y1 - y0 == pytest.approx(2.0)
+
+
+# ---------------------------------------------------------------------------------------------- doors
+def test_a_door_from_the_designs_panel_goes_through_a_room_wall(win):
+    _room_tool(win)
+    prj = win.project
+    drag(win, (0, 0), (40, 30))
+    plain = prj.rooms_solid().volume()
+    win._design_key = "door_panel"
+    win.click_mode = "design"
+    assert win.click_at(20, 0) is True  # the south wall's middle
+    rid = prj.rooms[0].id
+    assert len(prj.room_openings(rid)) == 1
+    s = prj.rooms_solid()
+    assert s.is_closed() and s.volume() < plain - 0.2  # the opening goes right through

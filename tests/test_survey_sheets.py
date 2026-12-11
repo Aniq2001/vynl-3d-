@@ -57,8 +57,9 @@ def test_hidden_survey_layer_is_left_out():
 
 def test_plan_view_has_no_survey():
     prj, _t = _design()
-    texts = kinds.build_view(prj, ViewSpec("plan", 100)).drawing.texts()
-    assert not any(t.startswith("P1 ") for t in texts) and "10.00" not in texts
+    d = kinds.build_view(prj, ViewSpec("plan", 100)).drawing
+    assert not any(t.startswith("P1 ") for t in d.texts())
+    assert not any(p.rgb == sheet_views.CONTOUR_RGB for p in d.prims if isinstance(p, (Line, Text)))
 
 
 def test_profile_view_builds():

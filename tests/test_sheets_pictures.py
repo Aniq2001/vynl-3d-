@@ -3,7 +3,8 @@ and of St Peter Church's plan (when the project is on this PC). When POSTTERRA_S
 are also saved there for a person to look at.
 
 Per picture: the page size; a sensible share of dark pixels; ink inside the title block and inside every placed
-view; nothing at all between the page edge and the frame."""
+view; every view the layout did not warn about inside the view area; nothing at all between the page edge and the
+frame."""
 import os
 from pathlib import Path
 

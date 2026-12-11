@@ -1,6 +1,7 @@
 """Drawing sheets on the owner's real project, St Peter Church Kuching (opened read-only, never saved; skipped when it
-is not on this PC): speed, the plan's cut against an independent section (trimesh), and no hidden edge drawn as
-visible. Every check runs with the NumPy hidden-line engine and, when this copy's _core has it, with the Rust one."""
+is not on this PC): speed, the plan's cut against an independent section (trimesh), no hidden edge drawn as visible
+(a brute-force oracle, itself checked on the hidden spans), no edge drawn inside cut material, and the sheet note.
+The hidden-line checks run with the NumPy engine and, when this copy's _core has it, with the Rust one."""
 import time
 
 import numpy as np
@@ -9,7 +10,7 @@ import shapely
 import trimesh
 
 import postterra_sketchmapper.sheets  # noqa: F401  (registers the built-in views)
-from postterra_sketchmapper.sheets import linework, paint
+from postterra_sketchmapper.sheets import layout, linework, paint
 from postterra_sketchmapper.sheets.kinds import run_view, visible_segments
 from postterra_sketchmapper.sheets.model import Sheet, ViewSpec
 from sheets_fixtures import stpeter_or_skip
@@ -18,6 +19,7 @@ MAX_MIDPOINTS = 400
 MIN_SPAN_MM = 0.2  # spans shorter than this on paper are left out of the oracle check (the T7 ruling)
 TOL_MM = 0.5
 STEP_MM = 0.5  # lines are compared at points this far apart along them, not only at their corners
+INSIDE_CUT_MM = 0.1  # how far inside a cut region a drawn edge may reach (view mm)
 
 
 @pytest.fixture(params=["numpy", "rust"])
@@ -177,3 +179,33 @@ def test_stpeter_oracle_finds_the_hidden_spans_hidden(kind, engine):
     assert len(mids) >= 100
     hidden = _oracle_hidden(mids, ctx.scene.tris(exclude_doors=kind == "plan"), ctx.proj.look, ctx.clip)
     assert hidden.all(), f"{int((~hidden).sum())} of {len(mids)} hidden spans look visible, e.g. {mids[~hidden][:5]}"
+
+
+def test_stpeter_ground_level_note_has_no_minus_zero():
+    """St Peter's lowest point is -3.6e-15 m: the sheet note must read +0.00, not -0.00."""
+    prj = stpeter_or_skip()
+    texts = layout.compose(prj, Sheet(paper="A1", views=[ViewSpec("plan", 200)])).drawing.texts()
+    assert "Ground floor level ±0.00 = +0.00 m." in texts
+    assert not any("-0.00" in t for t in texts)
+
+
+@pytest.mark.parametrize("spec", [ViewSpec("plan", 100), ViewSpec("section", 100, options={"side": "N", "offset": 0})],
+                         ids=["plan", "section-N"])
+def test_stpeter_no_edge_drawn_inside_the_cut(spec, engine):
+    """The cut leaves the solids open, so a ray from inside a wall can see out of it: no outline or detail span may
+    lie more than 0.1 mm inside the view's cut regions (they are filled or hatched; edges there are inside material)."""
+    prj = stpeter_or_skip()
+    ctx = run_view(prj, spec)[1]
+    assert ctx.cut is not None and ctx.cut.regions
+    inner = shapely.union_all([r.polygon for r in ctx.cut.regions]).buffer(-INSIDE_CUT_MM)
+    assert not inner.is_empty
+    segs = [(a, b) for cls, a, b in visible_segments(prj, spec) if cls in ("outline", "detail")]
+    assert segs
+    va = ctx.to_view(np.array([a for a, _b in segs]))
+    vb = ctx.to_view(np.array([b for _a, b in segs]))
+    lines = shapely.linestrings(np.stack([va, vb], axis=1))
+    shapely.prepare(inner)
+    inside = shapely.length(shapely.intersection(lines, inner))
+    bad = np.flatnonzero(inside > 1e-6)
+    assert len(bad) == 0, (f"{len(bad)} of {len(segs)} drawn spans run inside the cut, up to {inside.max():.2f} mm, "
+                           f"e.g. view mm {[np.round([va[i], vb[i]], 2).tolist() for i in bad[:3]]}")

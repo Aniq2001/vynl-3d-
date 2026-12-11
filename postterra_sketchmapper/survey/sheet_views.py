@@ -168,13 +168,15 @@ def _profile_build(ctx) -> None:
     # the path's points
     for n, (vc, vz) in enumerate(zip(data.vertex_chainage, data.vertex_z), 1):
         x = float(vc) * kx
+        d.text("text", (x, H + 1.5), f"P{n}", TEXT_H, valign="bottom")  # a row of names above the grid
         if np.isfinite(vz):
             gy = (float(vz) - datum) * ky
+            d.line("detail", [[x, 0.0], [x, H]], rgb=GRID_RGB)
             d.line("detail", [[x, 0.0], [x, gy]])
-            d.text("text", (x - 0.6, 1.0), f"{vz:.2f}", TEXT_H, angle=90.0, align="left", valign="bottom")
-            d.text("text", (x, gy + 2.0), f"P{n}", TEXT_H, valign="bottom")
-        else:
-            d.text("text", (x, H + 2.0), f"P{n}", TEXT_H, valign="bottom")
+            # the height up the line, on its inner side (rotated 90: "top" is right of the anchor)
+            right = x < W - 1e-6
+            d.text("text", (x + (0.6 if right else -0.6), 1.0), f"{vz:.2f}", TEXT_H, angle=90.0, align="left",
+                   valign="top" if right else "bottom")
 
     vscale = ctx.scale / ex
     d.text("text", (0.0, -1.5 - TEXT_H * 3.6),

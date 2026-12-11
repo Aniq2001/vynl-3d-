@@ -19,8 +19,8 @@ from postterra_sketchmapper import fast
 from postterra_sketchmapper.sheets import linework
 from postterra_sketchmapper.sheets.linework import Projection, hidden_spans, spans_numpy
 from postterra_sketchmapper.sheets.scene import default_cut_height, gather
-from sheets_fixtures import (design_box, design_courtyard, design_gable, design_l_shape, design_two_buildings,
-                             design_wall_with_windows, design_with_door, stpeter_or_skip)
+from sheets_fixtures import (box_mesh, design_box, design_courtyard, design_gable, design_l_shape,
+                             design_two_buildings, design_wall_with_windows, design_with_door, stpeter_or_skip)
 
 TOL_MM = 0.1   # per edge, the seen length and the hidden length on the paper agree this closely
 _LOADED: dict = {}
@@ -142,6 +142,28 @@ def test_rust_matches_numpy_on_random_boxes(monkeypatch):
                 want = spans_numpy(tris, E, proj, rect, clip)
                 got = hidden_spans(tris, E, proj, rect, clip)
                 _assert_same(got, want, E, proj, f"{name} {rect} cover={cover}")
+
+
+@pytest.mark.parametrize("scale", [100, 20])
+def test_rust_matches_numpy_far_from_the_origin(scale, monkeypatch):
+    # a 10 x 6 x 6 box turned 30 degrees, cut 1.2 m up, at the origin and 10, 100 and 500 km out: both engines work
+    # anchor-relative, so they agree exactly and the walls' feet stay whole wherever the design is
+    core = _core_or_skip()
+    _use_rust(monkeypatch, core)
+    V, F = box_mesh(-5, -3, 0, 5, 3, 6)
+    turn = np.radians(30)
+    R = np.array([[np.cos(turn), -np.sin(turn), 0], [np.sin(turn), np.cos(turn), 0], [0, 0, 1]])
+    pairs = np.array([(0, 1), (1, 2), (2, 3), (3, 0), (4, 5), (5, 6), (6, 7), (7, 4), (0, 4), (1, 5), (2, 6), (3, 7)])
+    rect, clip = (-400.0, -400.0, 400.0, 400.0), ((0.0, 0.0, 1.2), (0.0, 0.0, -1.0))
+    for off in (0.0, 1e4, 1e5, 5e5):
+        shift = np.array([off, 0.6 * off, 0.0])
+        W = V @ R.T + shift
+        proj = Projection.plan(shift + (0, 0, 1.2), scale)
+        want = spans_numpy(W[F], W[pairs], proj, rect, clip)
+        got = hidden_spans(W[F], W[pairs], proj, rect, clip, engine="rust")
+        assert np.array_equal(got, want), off
+        for i in range(4):                                       # the walls' feet: seen whole, in one piece
+            assert np.allclose(got[got[:, 0] == i], [[i, 0, 1, 1]]), (off, got[got[:, 0] == i])
 
 
 def test_rust_checks_its_input():

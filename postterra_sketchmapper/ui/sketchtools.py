@@ -614,6 +614,8 @@ class SketchTools:
             self.render_annotations()
             self.statusBar().showMessage(f"Text '{text}' erased (Ctrl+Z to undo)")
             return True
+        if hasattr(self, "_room_erase_click") and self._room_erase_click(x, y):  # a room (ui/roomtool.py)
+            return True
         hit = self._model_hit(x, y)
         if hit is not None and (hit.get("mid") is not None or hit.get("bid") is not None):
             if hasattr(self, "_hit_items"):  # a thing in a group: the whole group goes

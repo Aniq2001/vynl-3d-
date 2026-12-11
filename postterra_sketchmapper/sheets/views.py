@@ -36,6 +36,7 @@ CUT_ABOVE = 1.2  # m above the lowest base: a ground floor plan
 HATCH_SPACING = 1.5  # mm between the 45 degree lines of a thick cut
 GROUND_PAST = 2.0  # m the ground line runs past both ends of the design
 RECT_PAD = 1.0  # mm round the frame handed to the hidden-line engine
+UNDER_CUT = 0.05  # mm: a seen span this far inside a cut face lies under the cut material (hidden)
 SIDE_NAMES = {"N": "NORTH", "E": "EAST", "S": "SOUTH", "W": "WEST"}
 
 
@@ -60,11 +61,16 @@ def _hidden_wanted(spec) -> bool:
     return bool(spec.options.get("hidden", False))
 
 
+def _finite(pts) -> np.ndarray:
+    """(N, 3) points without the rows that have a NaN or an infinity (a geometry source may hand those in)."""
+    p = np.asarray(pts, float).reshape(-1, 3)
+    return p[np.isfinite(p).all(axis=1)]
+
+
 def _bounds(parts):
-    parts = [np.asarray(t, float).reshape(-1, 3) for t in parts if len(t)]
-    if not parts:
+    p = _finite(np.concatenate([np.asarray(t, float).reshape(-1, 3) for t in parts])) if parts else np.zeros((0, 3))
+    if len(p) == 0:
         return None
-    p = np.concatenate(parts)
     return p.min(0), p.max(0)
 
 
@@ -86,7 +92,9 @@ def _facing(prj, side: str) -> np.ndarray:
 
 
 def _frame(proj, pts) -> tuple:
-    v = proj.to_view(np.asarray(pts, float).reshape(-1, 3))
+    v = proj.to_view(_finite(pts))
+    if len(v) == 0:
+        return -RECT_PAD, -RECT_PAD, RECT_PAD, RECT_PAD
     lo, hi = v.min(0) - RECT_PAD, v.max(0) + RECT_PAD
     return float(lo[0]), float(lo[1]), float(hi[0]), float(hi[1])
 
@@ -121,9 +129,39 @@ def _cut_lines(ctx) -> None:
             ctx.drawing.line("cut", line)
 
 
+def _under_cut(ctx):
+    """The cut faces shrunk by UNDER_CUT (view mm, prepared), or None when the view cuts nothing. Clipping leaves
+    each solid open at the plane, so the engine sees into it: whatever is drawn inside a cut face lies under it."""
+    cut = ctx.cut
+    if cut is None or not cut.regions:
+        return None
+    u = shapely.union_all([r.polygon for r in cut.regions]).buffer(-UNDER_CUT)
+    if u.is_empty:
+        return None
+    shapely.prepare(u)
+    return u
+
+
+def _pieces(src, geoms, va, vb) -> tuple:
+    """(span index, t0, t1) of every line piece (at least MIN_LEN mm) of geoms[i], each a part of span src[i]."""
+    parts, which = shapely.get_parts(geoms, return_index=True)
+    ok = (shapely.get_type_id(parts) == 1) & (shapely.length(parts) >= linework.MIN_LEN)
+    parts, s = parts[ok], np.asarray(src)[which[ok]]
+    if len(parts) == 0:
+        return np.zeros(0, np.int64), np.zeros(0), np.zeros(0)
+    p0 = shapely.get_coordinates(shapely.get_point(parts, 0))
+    p1 = shapely.get_coordinates(shapely.get_point(parts, -1))
+    d = vb[s] - va[s]
+    dd = (d * d).sum(1)
+    t0 = np.clip(((p0 - va[s]) * d).sum(1) / dd, 0.0, 1.0)
+    t1 = np.clip(((p1 - va[s]) * d).sum(1) / dd, 0.0, 1.0)
+    return s, np.minimum(t0, t1), np.maximum(t0, t1)
+
+
 def _edge_lines(ctx, items, extra_detail=None) -> None:
     """Every item's feature edges (plus extra_detail (M, 2, 3), always detail) through one hidden-line call; the
-    spans drawn detail, outline, then hidden (only with options["hidden"]), and recorded in ctx.segments."""
+    spans drawn detail, outline, then hidden (only with options["hidden"]), and recorded in ctx.segments. The
+    parts of seen spans that lie inside a cut face are under the cut material: they count as hidden."""
     proj = ctx.proj
     es = EdgeSet.concat([i.edges for i in items])
     E = np.stack([es.a, es.b], axis=1) if len(es) else np.zeros((0, 2, 3))
@@ -143,14 +181,35 @@ def _edge_lines(ctx, items, extra_detail=None) -> None:
     wa, wb = a + (b - a) * sp[:, 1:2], a + (b - a) * sp[:, 2:3]
     va, vb = proj.to_view(wa), proj.to_view(wb)
     seen = sp[:, 3] > 0.5
-    groups = [("detail", seen & detail[idx]), ("outline", seen & ~detail[idx])]
+    # rows (span, t0, t1, seen): whole spans, except seen ones crossing a cut face, which are split there
+    whole = np.ones(len(sp), bool)
+    rows = []
+    under = _under_cut(ctx)
+    if under is not None and seen.any():
+        vis = np.flatnonzero(seen)
+        lines = shapely.linestrings(np.stack([va[vis], vb[vis]], axis=1))
+        hit = shapely.intersects(lines, under)
+        if hit.any():
+            src, lines = vis[hit], lines[hit]
+            whole[src] = False
+            rows.append((*_pieces(src, shapely.difference(lines, under), va, vb), True))
+            rows.append((*_pieces(src, shapely.intersection(lines, under), va, vb), False))
+    w = np.flatnonzero(whole)
+    rows.insert(0, (w, np.zeros(len(w)), np.ones(len(w)), None))
+    s = np.concatenate([r[0] for r in rows])
+    t0 = np.concatenate([r[1] for r in rows])[:, None]
+    t1 = np.concatenate([r[2] for r in rows])[:, None]
+    shown = np.concatenate([seen[r[0]] if r[3] is None else np.full(len(r[0]), r[3]) for r in rows])
+    pa, pb = va[s] + (vb[s] - va[s]) * t0, va[s] + (vb[s] - va[s]) * t1
+    qa, qb = wa[s] + (wb[s] - wa[s]) * t0, wa[s] + (wb[s] - wa[s]) * t1
+    groups = [("detail", shown & detail[idx[s]]), ("outline", shown & ~detail[idx[s]])]
     if _hidden_wanted(ctx.spec):
-        groups.append(("hidden", ~seen))
+        groups.append(("hidden", ~shown))
     prims, segs = ctx.drawing.prims, ctx.segments
     for cls, sel in groups:
         for i in np.flatnonzero(sel):
-            prims.append(Line(cls, np.array([va[i], vb[i]])))
-            segs.append((cls, wa[i], wb[i]))
+            prims.append(Line(cls, np.array([pa[i], pb[i]])))
+            segs.append((cls, qa[i], qb[i]))
 
 
 def _clip_x(pts, x0, x1) -> list:
@@ -168,7 +227,7 @@ def _ground_line(ctx, origin, normal, extent_tris) -> None:
     """The terrain's cut by the plane (origin, normal), kept to the design's width plus GROUND_PAST either side;
     without terrain there, a straight line at the lowest base. Class cut."""
     proj, sc = ctx.proj, ctx.scene
-    v = proj.to_view(np.asarray(extent_tris, float).reshape(-1, 3))
+    v = proj.to_view(_finite(extent_tris))
     if len(v) == 0:
         return
     x0, x1 = float(v[:, 0].min()) - GROUND_PAST * proj.k, float(v[:, 0].max()) + GROUND_PAST * proj.k
@@ -247,14 +306,13 @@ def _section_setup(prj, spec, sc):
 
 def _section_build(ctx) -> None:
     items = ctx.scene.items
-    if not items:
-        return
+    kept = linework.clip_triangles(_all_tris(items), ctx.clip[0], ctx.clip[1]) if items else np.zeros((0, 3, 3))
+    if len(_finite(kept)) == 0:
+        return  # nothing on the side the section looks at: "Nothing to draw in this view.", not a lone ground line
     _cut_faces(ctx)
     _edge_lines(ctx, items)
     _cut_lines(ctx)
-    tris = _all_tris(items)
-    kept = linework.clip_triangles(tris, ctx.clip[0], ctx.clip[1])
-    _ground_line(ctx, ctx.clip[0], ctx.clip[1], kept if len(kept) else tris)
+    _ground_line(ctx, ctx.clip[0], ctx.clip[1], kept)
     annotate.for_side(ctx)  # level marks, the model's own dimensions
 
 

@@ -110,3 +110,29 @@ def test_st_peter_opens_through_skp_native_with_no_extra_work(on, monkeypatch):
     m = skp.load_skp(CHURCH)
     assert len(calls) == 1 and calls[0][1] - t0 < 0.05
     assert sum(len(p.faces) for p in m.parts) > 4_000_000
+
+
+# --------------------------------------------------------------------------- the SketchUp set-up window
+@pytest.fixture
+def host(qapp):
+    from test_ui_maptools import Host
+    w = Host()
+    yield w
+    w.deleteLater()
+
+
+def test_switch_on_the_sketchup_window_is_optional_help(on, no_sdk, host):
+    from PySide6 import QtWidgets
+    dlg = host.sketchup_setup_dialog()
+    text = " ".join(l.text() for l in dlg.findChildren(QtWidgets.QLabel))
+    assert "not needed any more" in text and "Optional, not set up" in dlg.state.text()
+    assert "Not set up yet" not in dlg.state.text()
+    assert "Then Import 3D model" not in text
+
+
+def test_switch_off_the_sketchup_window_is_unchanged(off, no_sdk, host):
+    from PySide6 import QtWidgets
+    dlg = host.sketchup_setup_dialog()
+    assert "Not set up yet" in dlg.state.text()
+    text = " ".join(l.text() for l in dlg.findChildren(QtWidgets.QLabel))
+    assert "Then Import 3D model" in text

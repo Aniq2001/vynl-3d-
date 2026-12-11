@@ -1144,15 +1144,27 @@ class MapTools:
             why = QtWidgets.QLabel(reason, wordWrap=True)
             why.setStyleSheet("color: #c0392b;")
             v.addWidget(why)
+        from .. import features
+        skp_open = features.enabled("skp_open")
+        if skp_open:
+            intro = ("SketchUp files of every version open with the built-in reader, and Save as SKP writes SketchUp "
+                     "2017 files. Trimble's SketchUp C SDK is <b>not needed any more</b>. It is optional: when it is "
+                     "set up, Save as SKP uses it, and it gets a last try at a file the built-in reader can't open. "
+                     "To set it up:")
+            outro = ""
+        else:
+            intro = ("Files from <b>SketchUp 2021 and newer</b> open straight away with the built-in reader "
+                     "(textures come in as their colour). Files from SketchUp 2020 or older, and saving .skp files, "
+                     "need Trimble's free SketchUp C SDK, which can't be shipped with this app:")
+            outro = ("Then Import 3D model opens every .skp file (with textures) and Export 3D model saves "
+                     "them.")
         steps = QtWidgets.QLabel(
-            "Files from <b>SketchUp 2021 and newer</b> open straight away with the built-in reader (textures come "
-            "in as their colour). Files from SketchUp 2020 or older, and saving .skp files, need Trimble's free "
-            "SketchUp C SDK, which can't be shipped with this app:<ol style='margin-left:-20px'>"
+            intro + "<ol style='margin-left:-20px'>"
             "<li>Open the SDK page and sign in with your Trimble ID.</li>"
             "<li>Download the <b>SketchUp C API SDK for Windows</b>.</li>"
             "<li>Click <b>Install the downloaded SDK</b>: it finds the zip in Downloads and sets it up (or unzip "
-            "it into the SketchUp SDK folder yourself, or choose the folder where you unzipped it).</li></ol>Then "
-            "Import 3D model opens every .skp file (with textures) and Export 3D model saves them.", wordWrap=True)
+            "it into the SketchUp SDK folder yourself, or choose the folder where you unzipped it).</li></ol>" + outro,
+            wordWrap=True)
         steps.setTextFormat(QtCore.Qt.RichText)
         v.addWidget(steps)
         dlg.state = QtWidgets.QLabel(wordWrap=True)
@@ -1164,7 +1176,10 @@ class MapTools:
             if not ready and skp.downloaded_sdk_zips():
                 message = (f"{skp.downloaded_sdk_zips()[0].name} is in Downloads: click Install the downloaded SDK. "
                            + message)
-            dlg.state.setText(("✔ " if ready else "Not set up yet. ") + message)
+            if skp_open and not ready:
+                dlg.state.setText("Optional, not set up. Everything works without it.")
+            else:
+                dlg.state.setText(("✔ " if ready else "Not set up yet. ") + message)
             dlg.state.setStyleSheet("color: #2e7d32;" if ready else "")
 
         def open_page():

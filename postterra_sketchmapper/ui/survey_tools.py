@@ -24,6 +24,8 @@ import numpy as np
 
 from .. import features
 from ..survey import model as sm
+from . import profile_window
+from .profile_window import ProfileTools
 
 LABEL_LIMIT = 2000  # points per item that get a label (thousands of labels make the view slow)
 POINT_COLOUR = "#c0392b"
@@ -139,12 +141,18 @@ def make_import_dialog(path, parent=None):
 
 
 # ---------------------------------------------------------------------------------------------- the mixin
-class SurveyTools:
+class SurveyTools(ProfileTools):  # the Profile path tool's hooks (ui/profile_window.py)
     def _init_survey_tools(self):
         self._survey_names = []  # actors in the view
         self._survey_snap_cache = (None, None)
         self.survey_selection = {}  # picked survey points: item id -> set of point indices (Make ground uses them)
         self.survey_menu = None
+        try:  # survey points, contours and long profiles on drawing sheets (drawn always, like the view)
+            from ..survey import sheet_views
+
+            sheet_views.register()
+        except Exception:  # sheets missing or broken in this copy: the window still opens
+            pass
         if not features.enabled("survey"):
             return
         from PySide6 import QtGui
@@ -197,28 +205,12 @@ class SurveyTools:
         m.addAction(self.survey_codes_act)
         return m
 
-    # ------------------------------------------------------------------ Task 6 hook points
+    # ------------------------------------------------------------------ Task 6: long profiles (ui/profile_window.py)
     def start_profile_path(self):
-        try:
-            from . import profile_window
-        except ImportError:
-            profile_window = None
-        fn = getattr(profile_window, "start_profile_path", None)
-        if fn is None:
-            self._hint("Profile path is not ready in this copy yet")
-            return None
-        return fn(self)
+        return profile_window.start_profile_path(self)
 
-    def open_profiles(self):
-        try:
-            from . import profile_window
-        except ImportError:
-            profile_window = None
-        fn = getattr(profile_window, "open_profiles", None)
-        if fn is None:
-            self._hint("Profiles are not ready in this copy yet")
-            return None
-        return fn(self)
+    def open_profiles(self, profile_id=None):
+        return profile_window.open_profiles(self, profile_id)
 
     # ------------------------------------------------------------------ items
     def survey_items(self) -> list:

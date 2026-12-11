@@ -105,7 +105,7 @@ def test_clicks_add_points_and_a_double_click_finishes(win):
     win.plotter.view_xy()
     win.plotter.reset_camera()
     win.start_profile_path()
-    xy, _front = project_to_display(win.plotter.renderer, np.array([[2.0, 5.0, 11.0], [18.0, 5.0, 19.0]]))
+    xy, _front = project_to_display(win.plotter.renderer, np.array([[2.5, 4.5, 11.25], [17.5, 4.5, 18.75]]))
     (x0, y0), (x1, y1) = xy
     assert win.click_at(x0, y0)
     assert len(win._profile_pts) == 1
@@ -114,7 +114,7 @@ def test_clicks_add_points_and_a_double_click_finishes(win):
     assert len(win.project.profiles) == 1
     path = np.asarray(win.project.profiles[0]["path"])
     assert len(path) == 2
-    assert path[0] == pytest.approx([2, 5], abs=0.3) and path[1] == pytest.approx([18, 5], abs=0.3)
+    assert path[0] == pytest.approx([2.5, 4.5], abs=0.75) and path[1] == pytest.approx([17.5, 4.5], abs=0.75)  # or snapped
 
 
 def test_typed_point_and_escape(win):

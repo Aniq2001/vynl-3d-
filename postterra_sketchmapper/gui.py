@@ -69,6 +69,7 @@ from .ui.sketchup_extras import SketchUpExtras, parse_array
 from .ui.sketchup_tools import CLICK_TOOLS as SU_CLICK_TOOLS, SketchUpTools
 from .ui.extension_tools import EXT_CLICK_TOOLS, ExtensionTools
 from .ui.survey_tools import SurveyTools
+from .ui.roomtool import RoomTools
 from .ui.turntools import TurnTools
 from .ui.su_keys import SuKeys  # SketchUp's Quick Reference Card keys the other tools don't cover
 from .ui.arc3 import ThreePointArc  # SketchUp's 3 Point Arc
@@ -449,7 +450,7 @@ class TextStickerDialog(QtWidgets.QDialog):
 
 
 # =========================================================================== main window
-class MainWindow(SurveyTools, SuKeys, RectAxes,ComponentTools, CompactTools, NavigationTools, SketchUpExtras, ExtensionTools, TurnTools, SketchUpTools, LargeToolSet, DefaultTray, TrayPanels, SketchTools, CadTools, MapTools, MapLayer,
+class MainWindow(RoomTools, SurveyTools, SuKeys,RectAxes,ComponentTools, CompactTools, NavigationTools, SketchUpExtras, ExtensionTools, TurnTools, SketchUpTools, LargeToolSet, DefaultTray, TrayPanels, SketchTools, CadTools, MapTools, MapLayer,
                  MapPaintTools, FaceTools, CutTools, FacadeTools, OrnamentTools, KhubaibTools, DesignTools, CommunityTools,
                  WarehouseTools, LabelPick, SelectMove, RoofSelect, RoofTools, SizeBoxes, FreeRectangles,
                  SkylineTools, ThreePointArc, StickerTools, QtWidgets.QMainWindow):
@@ -623,6 +624,7 @@ class MainWindow(SurveyTools, SuKeys, RectAxes,ComponentTools, CompactTools, Nav
                 self._place_bar(which, place)  # the edge the user dragged the tool bar / panel icons to last time
         self._init_panel_layout()
         self.arrange_tools_menu()  # ☰ Tools in SketchUp's order, the Extensions menu filled (ui/extension_tools.py)
+        self._init_room_tool()  # Room tool (Shift+M) after Roof, behind features "rooms" (ui/roomtool.py)
         self._init_large_tool_set()  # SketchUp's Large Tool Set, ☰ View › Toolbars (ui/large_toolset.py)
         self._init_default_tray()  # SketchUp's Default Tray, ☰ Window › Default Tray (ui/default_tray.py)
         self.apply_ui_theme(self._start_theme, by_calendar=self._calendar_pid is not None)
@@ -2946,6 +2948,7 @@ class MainWindow(SurveyTools, SuKeys, RectAxes,ComponentTools, CompactTools, Nav
         self._sketch_after_render()
         self.render_measurements(render=False)  # after an undo: as the project has them (ui/labelpick.py)
         self.render_survey(render=False)  # survey points and contours (ui/survey_tools.py)
+        self.render_rooms(render=False)  # rooms and their labels (ui/roomtool.py)
         self.render_ground(render=False)
         self.render_shadows(render=False)
         if getattr(self, "compare", None) is not None and self.compare.active:  # the left side follows the edit
@@ -4489,6 +4492,7 @@ class MainWindow(SurveyTools, SuKeys, RectAxes,ComponentTools, CompactTools, Nav
         self._refresh_sections()
         self._su_tools_mode_changed(mode)  # ui/sketchup_tools.py
         self._cut_mode_changed(mode)  # ui/cuttools.py
+        self._room_mode_changed(mode)  # ui/roomtool.py
         self._roof_mode_changed(mode)  # ui/rooftools.py
         self._nav_mode_changed(mode)
         self._sticker_mode_changed(mode)  # the Stickers page's Done button (ui/stickertools.py)
@@ -4615,6 +4619,8 @@ class MainWindow(SurveyTools, SuKeys, RectAxes,ComponentTools, CompactTools, Nav
             self._abort("press")
         elif self.click_mode == "lasso" and self._begin_box_select(x, y, lasso=True):  # a free loop (extension_tools)
             self._abort("press")
+        elif self.click_mode == "room" and self._room_press(x, y):  # a room's box or a Wall pull (ui/roomtool.py)
+            self._abort("press")
         elif self.click_mode in DRAG_TOOLS and self._begin_drag(x, y):
             self._abort("press")
 
@@ -4641,6 +4647,7 @@ class MainWindow(SurveyTools, SuKeys, RectAxes,ComponentTools, CompactTools, Nav
             self._su_tools_move(x, y)
             self._arc3_move(x, y)  # 3 Point Arc (ui/arc3.py)
             self._cut_move(x, y)
+            self._room_move(x, y)  # the Room tool's second corner (ui/roomtool.py)
 
     def _on_left_release(self, obj, _event):
         """Release seen by the interactor: ends drags (the camera never had the mouse then)."""
@@ -4840,6 +4847,8 @@ class MainWindow(SurveyTools, SuKeys, RectAxes,ComponentTools, CompactTools, Nav
             return self._ornament_click(x, y, ctrl)
         if mode == "roof":  # a roof piece of the lit type on the building clicked (ui/rooftools.py)
             return self._roof_click(x, y, ctrl)
+        if mode == "room":  # the Room tool works on press and release (ui/roomtool.py)
+            return self._room_click(x, y, ctrl)
         if mode == "cut":  # a shape on a wall, then pushed in, pulled out or through (ui/cuttools.py)
             return self._cut_click(x, y, ctrl)
         if mode == "line" and self._face_draw is None and (
@@ -5154,6 +5163,8 @@ class MainWindow(SurveyTools, SuKeys, RectAxes,ComponentTools, CompactTools, Nav
     def _begin_drag(self, x, y):
         if self.click_mode in ("pushpull", "move", "section") and self._in_plan(x, y):
             return False  # these need the walls and roofs of the 3D view
+        if self.click_mode == "pushpull" and self._room_wall_press(x, y):  # a room wall: Wall pull (ui/roomtool.py)
+            return True
         if self.click_mode == "section":
             return self._begin_section_drag(x, y)
         if self.click_mode == "move":
@@ -5220,6 +5231,8 @@ class MainWindow(SurveyTools, SuKeys, RectAxes,ComponentTools, CompactTools, Nav
 
     def _drag_update(self, x, y):
         d = self._drag
+        if d.get("room"):  # a room's box or a Wall pull (ui/roomtool.py)
+            return self._room_drag_to(x, y)
         if d.get("turn"):  # Rotate turning one dimension, guide, sticker or the section plane (ui/turntools.py)
             return self._ext_turn_to(x, y)
         if d["kind"] == "selmove":  # Select: a press on the selection, a move once the mouse goes (ui/selectmove.py)
@@ -5348,6 +5361,8 @@ class MainWindow(SurveyTools, SuKeys, RectAxes,ComponentTools, CompactTools, Nav
         d, self._drag = self._drag, None
         self._press_pos = None
         self._clear_lock_line()  # an arrow key's axis lock lasts one drag
+        if d.get("room"):  # a room's box or a Wall pull (ui/roomtool.py)
+            return self._room_drag_end(d)
         if d.get("turn"):  # one dimension, guide, sticker or the section plane turned (ui/turntools.py)
             return self._ext_turn_end(d)
         if d["kind"] == "box":

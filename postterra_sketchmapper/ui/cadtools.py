@@ -421,6 +421,8 @@ class CadTools:
                 return
             if hasattr(self, "_roof_typed") and self._roof_typed(text):  # a roof's pitch (30°) or ridge height
                 return
+            if hasattr(self, "_room_typed") and self._room_typed(text):  # a room's size, a wall pull's distance
+                return
             if not text:
                 if hasattr(self, "_ext_finish") and self._ext_finish():  # ends a Pipe / Copy Along Path path
                     return

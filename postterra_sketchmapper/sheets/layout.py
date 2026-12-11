@@ -251,7 +251,8 @@ def _note_lines(prj, specs, sheet: Sheet) -> tuple:
                 for k in union:
                     union[k] += [i for i in s.items.get(k, []) if i not in union[k]]
             sc = _scene.gather(prj, union)
-        lines.append(f"Ground floor level ±0.00 = {sc.lowest_base:+.2f} m.")
+        base = sc.lowest_base if abs(sc.lowest_base) >= 0.005 else 0.0  # never "-0.00" (a base of -3e-15 m)
+        lines.append(f"Ground floor level ±0.00 = {base:+.2f} m.")
         by_id = {b.id: b for b in getattr(prj, "buildings", [])}
         for it in sc.items:
             b = by_id.get(it.key[1]) if it.key[0] == "b" else None

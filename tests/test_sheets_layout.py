@@ -196,3 +196,50 @@ def test_empty_sheet_still_composes():
     sd = _compose(sheet=Sheet())
     assert "Dimensions in metres." in sd.drawing.texts()
     assert kinds is not None
+
+
+def test_views_keep_clear_of_the_north_arrow():
+    prj = design_two_buildings()
+    sd = _compose(prj, _sheet("A3", views=[ViewSpec("plan", 100), ViewSpec("plan", 200)]))
+    ax0, ay0, ax1, ay1 = layout.view_area(_sheet("A3"))
+    zone = (ax1 - layout.ARROW_ZONE, ay1 - layout.ARROW_ZONE, ax1, ay1)
+    for b in sd.boxes:
+        assert b[2] <= zone[0] + 1e-6 or b[1] >= zone[3] - 1e-6 or b[3] <= zone[1] + 1e-6 or b[0] >= zone[2]
+
+
+def test_wide_view_starts_below_the_north_arrow():
+    sd = _compose(design_two_buildings(), _sheet("A3", views=[ViewSpec("plan", 50)]))
+    ax0, ay0, ax1, ay1 = layout.view_area(_sheet("A3"))
+    b = sd.boxes[0]
+    assert b[2] <= ax1 - layout.ARROW_ZONE + 1e-6 or b[3] <= ay1 - layout.ARROW_ZONE + 1e-6
+
+
+def test_a_view_inside_the_area_gives_no_false_warning():
+    # a view whose box sits inside view_area (below the 3 mm placement inset) must not warn
+    sheet = _sheet("A3", views=[ViewSpec("plan", 100), ViewSpec("elevation", 100)])
+    sd = _compose(design_two_buildings(), sheet)
+    x0, y0, x1, y1 = layout.view_area(sheet)
+    inside = all(b[0] >= x0 and b[1] >= y0 and b[2] <= x1 and b[3] <= y1 for b in sd.boxes)
+    assert (sd.warnings == []) == inside
+    sd = _compose(design_two_buildings(), _sheet("A2", views=[ViewSpec("plan", 100), ViewSpec("elevation", 100)]))
+    assert sd.warnings == []
+    # inside view_area but under the 3 mm inset: no warning
+    sd = _compose(design_box(), _sheet("A4", views=[ViewSpec("plan", 100, x=100.0, y=100.0)]))
+    assert sd.warnings == []
+
+
+def test_notes_drop_building_lines_before_the_owners_note():
+    s = _sheet("A3", note="\n".join(f"Owner line {i}" for i in range(5)))
+    t = _compose(design_two_buildings(), s).drawing.texts()
+    assert all(f"Owner line {i}" in t for i in range(5))
+    assert "Dimensions in metres." in t
+
+
+def test_largest_scale_warning_only_asks_for_a_bigger_paper():
+    sd = _compose(design_two_buildings(), _sheet("A4", views=[ViewSpec("plan", 1000, x=0.0, y=0.0)]))
+    sd2 = _compose(design_two_buildings(), _sheet("A4", views=[ViewSpec("plan", 20)]))
+    assert any(w.endswith("try 1:50 or a bigger paper.") for w in sd2.warnings)
+    assert layout._bigger(1000) is None
+    w = []
+    layout._warn_fit(w, kinds.ViewResult(layout.Drawing(), "T", "x", 1000), _sheet("A4"))
+    assert w == ["T does not fit on A4 at 1:1000: try a bigger paper."] and sd is not None

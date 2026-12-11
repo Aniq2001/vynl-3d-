@@ -229,6 +229,23 @@ def test_stops_closer_than_the_gap_merge_and_ends_stay():
     assert side["left"] == ["3.00", "3.00", "6.00"]
 
 
+def test_crowded_short_span_texts_take_the_inner_side():
+    prj = design_box()
+    unregister = register_chain_points(lambda ctx: np.array([[0.5, 3.0], [1.0, 3.0]]))  # 5 mm spans at 1:100
+    try:
+        ctx = _plan_ctx(prj)
+        plan_chains(ctx)
+    finally:
+        unregister()
+    y1 = _outline_box(ctx, prj)[3]
+    short = [t for t in _by_side(ctx, prj)["top"] if t.text == "0.50"]
+    assert len(short) == 2 and all(t.align == "left" for t in short)  # both past their far ends
+    chain_y = y1 + CHAIN_GAP
+    assert sorted(np.sign(t.pos[1] - chain_y) for t in short) == [-1, 1]  # the second one mirrored inwards
+    boxes = [Polygon(t.corners()) for t in short]
+    assert boxes[0].intersection(boxes[1]).area < 1e-6
+
+
 def test_many_corners_keep_at_most_max_stops():
     teeth = [box(i, 5, i + 0.5, 7) for i in range(100)]  # 200 corners 5 mm apart along the top at 1:100
     prj = Project()

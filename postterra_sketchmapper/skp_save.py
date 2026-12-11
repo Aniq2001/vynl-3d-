@@ -10,14 +10,14 @@ painted with that material. Corners are written in inches, the offset (metres) a
 The writer stores true flat faces, so an item's triangles are joined back into them:
 1. Corners within 1e-6 m are welded (a textured item's triangles each get their own corners first, as skp._fill
    does, so every corner keeps its own u/v). Triangles without area are dropped, and so are textured triangles whose
-   u/v have none (the writer can't fit a texture position on them and refuses them).
+   u/v have none (the writer can't fit a texture position on them and refuses them; the log counts them as left out).
 2. Flat regions: triangles join across an edge exactly two of them share (walked both ways) when their unit normals
    agree (dot >= 0.999999), every corner lies within 1e-5 inch of the region's first triangle's plane and, when
    textured, the affine u/v map of that first triangle gives the neighbour's corner u/v within 1e-6.
 3. A region's outline: its edges used by one of its triangles, in the triangles' winding, chained into loops. The
    loop with the largest area is the outer one, the others are holes. A corner two outline edges leave (the outline
    touches itself there) is a pinch: that region is written triangle by triangle, and so is one whose loops don't
-   wind as an outline and its holes do.
+   wind the way an outline and its holes do (overlapping triangles).
 4. Each region is one face, textured ones placed by the u/v of their first triangle's three corners. When the writer
    refuses a face (it checks everything before writing a byte, so the file stays whole), its triangles are written
    one by one and any it still refuses are left out, with a warning in the log.
@@ -49,10 +49,11 @@ def save(objects, path, offset=None) -> None:
     shift = np.zeros(3) if offset is None else np.asarray(offset, float).reshape(3)
     builder = create.create()
     builder.set_document_options(length_unit=4)  # metres
-    items = []
+    items, faces, split, lost = [], 0, 0, 0
     for i, o in enumerate(objects):  # every material before the first group: the writer's rule
         png = _png(o.image) if o.uv is not None and o.image is not None else None
         mesh = _Mesh(o, shift, textured=png is not None)
+        lost += mesh.unplaced
         if not len(mesh.tris):
             continue
         name = f"{_safe(o.name)}_{i}"
@@ -64,7 +65,6 @@ def save(objects, path, offset=None) -> None:
             rgb = tuple(min(255, max(0, int(c))) for c in base_rgba(o)[:3])
             mat = builder.add_material(name, rgb, opacity=opacity)
         items.append((str(o.name or f"Surface {i + 1}"), mesh, mat))
-    faces = split = lost = 0
     for name, mesh, mat in items:
         with builder.add_group(name) as group:
             f, s, n = _write(group, mat, mesh, create.SkpWriteError)
@@ -95,13 +95,13 @@ def _png(image) -> bytes | None:
 class _Mesh:
     """An item's triangles ready for the writer (step 1): the welded corners as point tuples in inches (equal corners
     are the same tuple, so the writer shares them), the triangles kept (rows into them), their unit normals and,
-    when textured, the u/v of their three corners."""
+    when textured, the u/v of their three corners. *unplaced*: triangles with area left out for u/v without any."""
 
     def __init__(self, o, shift, textured):
         from .skp import _weld
 
         faces = np.asarray(o.faces, np.int64).reshape(-1, 3)
-        self.points, self.uv = [], None
+        self.points, self.uv, self.unplaced = [], None, 0
         self.tris, self.normals = np.zeros((0, 3), np.int64), np.zeros((0, 3))
         if not len(faces):
             return
@@ -119,7 +119,9 @@ class _Mesh:
         keep = size >= NO_AREA
         if uv is not None:
             d1, d2 = uv[:, 1] - uv[:, 0], uv[:, 2] - uv[:, 0]
-            keep &= np.abs(d1[:, 0] * d2[:, 1] - d1[:, 1] * d2[:, 0]) * TILE * TILE >= NO_AREA
+            placed = np.abs(d1[:, 0] * d2[:, 1] - d1[:, 1] * d2[:, 0]) * TILE * TILE >= NO_AREA
+            self.unplaced = int(np.count_nonzero(keep & ~placed))
+            keep &= placed
             self.uv = uv[keep]
         self.points = [tuple(p) for p in pts.tolist()]
         self.tris = tris[keep]
@@ -144,7 +146,7 @@ def _neighbours(tris, n_points) -> list:
 
 
 def _uv_test(corners, uv):
-    """Whether a triangle's corner u/v follow the affine u/v map of this triangle (corners in inches), within SAME_UV."""
+    """A test: do a triangle's corner u/v follow the affine u/v map of this one (corners in inches) within SAME_UV?"""
     p, q = np.asarray(corners, float), np.asarray(uv, float)
     e = p[1:] - p[0]
     m = ((q[1:] - q[0]).T @ np.linalg.pinv(e @ e.T) @ e).tolist()  # u/v per inch along the plane

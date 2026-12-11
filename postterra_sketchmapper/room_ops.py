@@ -187,16 +187,42 @@ def move_groups(prj, pose, vector) -> None:
     prj._apply_transform(pose, a)
 
 
+def deletable_groups(prj, gids) -> list:
+    """The groups of *gids* that can be deleted: none of their things is locked (a locked layer or group)."""
+    lb, lm = prj.locked_items()
+    out = []
+    for gid in gids:
+        g = prj.group(gid)
+        b, m = prj.group_items(gid)
+        if g is not None and not g.locked and not (b & lb) and not (m & lm):
+            out.append(gid)
+    return out
+
+
 def _delete_groups(prj, gids) -> None:
-    """Delete the groups *gids* and everything in them; no undo step of its own (the caller made one)."""
+    """Delete the groups *gids* and everything in them (as Project.remove_items does) inside the undo step the
+    caller already made: no undo step of its own."""
     bids, mids = set(), set()
     for gid in gids:
         b, m = prj.group_items(gid)
         bids |= b
         mids |= m
-    n = len(prj._undo)
-    prj.remove_items(bids, mids)
-    del prj._undo[n:]  # remove_items made an undo step: the caller's one covers it
+    mids = prj._with_attached(bids, mids)
+    if not bids and not mids:
+        return
+    prj.attached = {m: b for m, b in prj.attached.items() if m not in mids and b not in bids}
+    prj.buildings = [b for b in prj.buildings if b.id not in bids]
+    prj.models = [m for m in prj.models if m.id not in mids]
+    prj.stickers = [st for st in prj.stickers if st.building_id not in bids and st.model_id not in mids]
+    for bid in bids:
+        prj.building_textures.pop(bid, None)
+    owned = set(prj._owned_dimensions(bids, mids))
+    prj.dimensions = [d for i, d in enumerate(prj.dimensions) if i not in owned]
+    prj._tidy_groups()
+    if prj.building_mesh is not None:
+        prj._rebuild()
+    else:
+        prj._refresh_stickers()
 
 
 # --- Building walls: doors and windows follow Push/Pull --------------------------------------------------------------
@@ -264,7 +290,7 @@ def add_room(prj, a, b, mode: str = "new", base_z: float = 0.0, thickness: float
     gone = []
     if plan.removed_walls:
         walls = [(seg, room.thickness, room.base_z, room.height) for seg in plan.removed_walls]
-        gone = groups_in_segments(prj, walls)
+        gone = deletable_groups(prj, groups_in_segments(prj, walls))  # locked ones stay (and aren't listed)
     names = tuple(prj.group_label(gid) for gid in gone)
     prj.checkpoint()
     prj.rooms = after
@@ -280,7 +306,8 @@ def room_pose(prj) -> dict:
 
 
 def _changed_walls_ok(prj, before, after, designs) -> None:
-    """Refuse (RoomError) a pull that would leave a door or window of a shortened wall outside it."""
+    """Refuse (RoomError) a pull that would leave a door or window of a shortened wall outside it: past the wall's
+    inside face less the design margin at either end (the rule place_in_room_wall uses), where it couldn't be cut."""
     from . import designs as ds
 
     old = {r.id: r for r in before}
@@ -302,7 +329,8 @@ def _changed_walls_ok(prj, before, after, designs) -> None:
                 xs = ds.opening_shape(key, vals)[:, 0]
                 u = m[:3, 0][:2]
                 ends = [float((m[:3, 3][:2] + x * u - a) @ along) for x in (xs.min(), xs.max())]
-                if min(ends) < -1e-6 or max(ends) > l1 + 1e-6:
+                keep = r.thickness / 2.0 + ds.MARGIN
+                if min(ends) < keep - 1e-6 or max(ends) > l1 - keep + 1e-6:
                     raise rm.RoomError(f"can't pull that far: a door or window in a wall of {r.name} would end up "
                                        "outside that wall")
 

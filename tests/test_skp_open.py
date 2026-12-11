@@ -64,6 +64,20 @@ def test_a_component_placed_inside_itself_is_left_out(tmp_path, monkeypatch):
     assert np.allclose(lo, 0.0) and np.allclose(hi, np.array([110.0, 10.0, 0.0]) * INCH)
 
 
+def test_a_file_openskp_read_nothing_of_is_a_skp_open_error_not_no_faces(tmp_path, monkeypatch):
+    # part of the file could not be read and what was read has no faces: not "no surfaces", the SDK may still try
+    model = SkpModel(root=Definition(name="ROOT"))
+    model.unread_root_entities = 167
+    monkeypatch.setattr(SkpFile, "parse", lambda self: model)
+    path = tmp_path / "damaged.skp"
+    path.write_bytes(b"")
+    with pytest.raises(skp_open.SkpOpenError, match="only part of the file could be read"):
+        skp_open.load(path)
+    model.unread_root_entities = 0  # nothing unread and nothing visible: the file really is empty
+    with pytest.raises(ValueError, match="No faces found"):
+        skp_open.load(path)
+
+
 @pytest.mark.parametrize("damage", [None, "missing edge", "unknown corner", "two corners"])
 def test_a_face_whose_hole_cant_be_followed_is_left_out_not_filled(tmp_path, monkeypatch, damage):
     # a 100 x 100 in square with a 20 x 20 in hole, and a 10 x 10 in square beside it

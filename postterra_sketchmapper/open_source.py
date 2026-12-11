@@ -26,4 +26,5 @@ PARTS: list[tuple[str, str, str]] = [
     ("OpenSKP (SketchUp file reader and writer)", "MIT", "file:LICENSE-openskp.txt"),
     ("SketchCraft (rooms, wall pull, drawing lines)", "MIT", "file:LICENSE-sketchcraft.txt"),
     ("Tabler icons", "MIT", "file:icons/LICENSE-tabler.txt"),
+    ("SketchCraft (drawing method: hidden lines and sections)", "MIT", "file:LICENSE-sketchcraft.txt"),
 ]

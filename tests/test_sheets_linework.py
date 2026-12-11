@@ -230,13 +230,18 @@ def test_no_occluders_means_all_visible_and_no_edges_means_empty():
     assert hidden_spans(tris, np.zeros((0, 2, 3)), proj, RECT).shape == (0, 4)
 
 
-def test_bad_values_are_skipped():
+def test_non_finite_triangles_and_edges_are_dropped():
     tris, edges = _box(0, 0, 0, 10, 6, 6)
-    proj = Projection.side((5, 3, 3), (0, 1), 100)
-    good = hidden_spans(tris, edges, proj, RECT)
+    # a NaN triangle, and an inf one in front of the box that would hide it all if it counted
     bad_tris = np.concatenate([tris, [[[np.nan, 0, 0], [1, 0, 0], [0, 0, 1]], [[0, -1, 0], [np.inf, -1, 0], [0, -1, 9]]]])
     bad_edges = np.concatenate([edges, [[[np.nan, 0, 0], [1, 0, 0]], [[0, 0, 0], [np.inf, 0, 0]]]])
-    assert np.array_equal(hidden_spans(bad_tris, bad_edges, proj, RECT), good)
+    for proj, clip in [(Projection.side((5, 3, 3), (0, 1), 100), None),
+                       (Projection.side((5, 3, 3), (0, 1), 100), ((0, 3, 0), (0, 1, 0))),
+                       (Projection.plan((5, 3, 3), 100), ((0, 0, 3), (0, 0, -1)))]:
+        good = hidden_spans(tris, edges, proj, RECT, clip=clip)
+        with np.errstate(all="raise"):
+            assert np.array_equal(hidden_spans(bad_tris, bad_edges, proj, RECT, clip=clip), good)
+        assert len(good) and good[:, 0].max() < 12
 
 
 def test_engine_choice(monkeypatch):

@@ -296,20 +296,29 @@ def dem_ground(dem: Dem, budget_triangles: int, centre_xy=None):
     F = np.concatenate(tris)
     del tris
 
-    # seams: nodes only the finer block has are moved onto the nearest node of the coarser one (no cracks). Where the
-    # coarser block's seam span holds no-data it has no triangle there, so the finer nodes stay put (nothing to meet).
+    # seams: nodes only the finer block has are moved onto the nearest node of the coarser one (no cracks). That
+    # reshapes the finer block's strip of cells along the seam, so within a coarse span whose strip (or seam) holds
+    # no-data nothing is moved: the triangles there could otherwise be stretched over no-data.
     src, dst = [], []
 
-    def seam(a0: int, a1: int, s1: int, s2: int, fixed: int, along_rows: bool):
+    def seam(a0: int, a1: int, s1: int, s2: int, fixed: int, before: int, after: int, along_rows: bool):
+        """A seam at *fixed* between a block from *before* to *fixed* (step s1) and one from *fixed* to *after*
+        (step s2), running a0..a1."""
         if s1 == s2:
             return
-        fine = _nodes(a0, a1, min(s1, s2))
+        sf = min(s1, s2)
+        fine = _nodes(a0, a1, sf)
         coarse = _nodes(a0, a1, max(s1, s2))
         k = np.clip(np.searchsorted(coarse, fine), 1, len(coarse) - 1)
         lo_, hi_ = coarse[k - 1], coarse[k]
         near = np.where(fine - lo_ <= hi_ - fine, lo_, hi_)
         move = near != fine
-        line = nan[a0:a1 + 1, fixed] if along_rows else nan[fixed, a0:a1 + 1]
+        if s1 < s2:  # the finer block is before the seam: its last strip of cells
+            b0, b1 = int(_nodes(before, fixed, s1)[-2]), fixed
+        else:
+            b0, b1 = fixed, int(_nodes(fixed, after, s2)[1])
+        strip = nan[a0:a1 + 1, b0:b1 + 1] if along_rows else nan[b0:b1 + 1, a0:a1 + 1].T
+        line = strip.any(axis=1)
         if line.any():
             cum = np.concatenate([[0], np.cumsum(line)])
             move &= (cum[hi_ - a0 + 1] - cum[lo_ - a0]) == 0
@@ -323,9 +332,11 @@ def dem_ground(dem: Dem, budget_triangles: int, centre_xy=None):
     for i in range(nbr):
         for j in range(nbc):
             if j + 1 < nbc:
-                seam(int(R0[i, j]), int(R1[i, j]), int(S[i, j]), int(S[i, j + 1]), int(C1[i, j]), True)
+                seam(int(R0[i, j]), int(R1[i, j]), int(S[i, j]), int(S[i, j + 1]), int(C1[i, j]),
+                     int(C0[i, j]), int(C1[i, j + 1]), True)
             if i + 1 < nbr:
-                seam(int(C0[i, j]), int(C1[i, j]), int(S[i, j]), int(S[i + 1, j]), int(R1[i, j]), False)
+                seam(int(C0[i, j]), int(C1[i, j]), int(S[i, j]), int(S[i + 1, j]), int(R1[i, j]),
+                     int(R0[i, j]), int(R1[i + 1, j]), False)
     if src:
         src_a, dst_a = np.concatenate(src), np.concatenate(dst)
         order = np.argsort(src_a)

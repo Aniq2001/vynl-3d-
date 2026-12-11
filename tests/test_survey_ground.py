@@ -265,3 +265,47 @@ def test_budget_auto_follows_graphics(monkeypatch):
     assert ground.budget_for_level("auto") == 500_000
     monkeypatch.setattr(graphics, "_current", None)
     assert ground.budget_for_level("auto") == 1_000_000
+
+
+def _no_data_inside(dem, V, F):
+    """How many no-data nodes lie inside (or on) some triangle (exact point-in-triangle over nearby triangles)."""
+    x0, dx, y0, dy = dem.transform
+    r, c = np.nonzero(np.isnan(dem.z))
+    P = np.column_stack([x0 + c * dx, y0 + r * dy])
+    if not len(P) or not len(F):
+        return 0
+    A, B, C = V[F[:, 0], :2], V[F[:, 1], :2], V[F[:, 2], :2]
+    lo, hi = np.minimum(np.minimum(A, B), C), np.maximum(np.maximum(A, B), C)
+    near = ((lo[:, None, :] <= P.max(0)) & (hi[:, None, :] >= P.min(0))).all(-1).ravel()
+    hits = 0
+    for t in np.nonzero(near)[0]:
+        inb = ((P >= lo[t] - 1e-9) & (P <= hi[t] + 1e-9)).all(1)
+        if not inb.any():
+            continue
+        Q = P[inb]
+        cross = lambda u, v: (v[0] - u[0]) * (Q[:, 1] - u[1]) - (v[1] - u[1]) * (Q[:, 0] - u[0])
+        d1, d2, d3 = cross(A[t], B[t]), cross(B[t], C[t]), cross(C[t], A[t])
+        hits += int(((d1 >= -1e-9) & (d2 >= -1e-9) & (d3 >= -1e-9)).sum())
+    return hits
+
+
+@pytest.mark.parametrize("budget", [2000, 3000, 5000, 8000, 12_000, 20_000, 50_000, 100_000])
+@pytest.mark.parametrize("case", ["square", "column", "probe"])
+def test_no_no_data_node_inside_any_triangle(case, budget):
+    n = 513
+    z = np.zeros((n, n), np.float32)
+    if case == "square":
+        z[300:360, 300:360] = np.nan
+    elif case == "column":
+        z[:, 350:] = np.nan
+        z[:, 351:355] = 5.0
+    else:  # the reviewer's probe: lone no-data points next to block seams
+        z[139, 126] = np.nan
+        z[200:203, 127] = np.nan
+        z[63, 64:70] = np.nan
+    dem = Dem(z=z, transform=(0.0, 1.0, float(n - 1), -1.0), epsg=None)
+    for centre in [(0.0, float(n - 1)), (256.0, 256.0), (500.0, 10.0)]:
+        V, F = ground.dem_ground(dem, budget, centre)
+        assert len(F) <= budget
+        assert _no_data_inside(dem, V, F) == 0
+        assert not _covers_no_data(dem, V, F)

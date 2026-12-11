@@ -79,11 +79,11 @@ def failing_check(app, check_dir):
 
 
 def passing_updater(check_dir, data, signature, expect_url, build):
-    """Stands in for updater_check: the list must verify with this run's key and name *build*, and the address
-    asked for is the public one (no Python is started)."""
-    m = liveupdate.parse_manifest(data, signature, public=PUBLIC)
-    assert m.build == build and expect_url == liveupdate.BASE_URL == pu.UPDATES_URL
-    UPDATER_CALLS.append((Path(check_dir), m.build))
+    """Stands in for updater_check: it gets the signed list of *build* and is asked for the public address (no
+    Python is started)."""
+    assert json.loads(data)["build"] == build and re.fullmatch(rb"[0-9a-f]{128}", signature)
+    assert expect_url == liveupdate.BASE_URL == pu.UPDATES_URL
+    UPDATER_CALLS.append((Path(check_dir), build))
     return True, "UPDATER CHECK OK"
 
 
@@ -663,6 +663,49 @@ def test_upload_order_zip_sig_manifest(env):
     assert zip2 != zip1
     assert env.target.calls == [("upload", zip2), ("delete", "manifest.json.sig"), ("upload", "manifest.json.sig"),
                                 ("delete", "manifest.json"), ("upload", "manifest.json")]
+
+
+def test_the_updater_is_asked_after_signing_and_before_any_upload(env):
+    seen = []
+
+    class Watching(pu.FolderTarget):
+        def upload(self, name, data):
+            seen.append(("upload", name, len(UPDATER_CALLS)))
+            super().upload(name, data)
+
+    env.target = Watching(env.target.path)
+    assert run(env).startswith("published ")
+    assert len(UPDATER_CALLS) == 1 and UPDATER_CALLS[0] == (pu.LIVE_DIR / "check", manifest(env).build)
+    assert seen and all(n == 1 for *_, n in seen)  # every upload came after the updater said yes
+
+
+def test_the_order_of_builds_never_goes_back(env):
+    """M7: built_at is at least a minute after the last published one (a PC clock set back, two runs a minute)."""
+    assert run(env, 10).startswith("published ")
+    first = manifest(env)
+    assert first.built_at == "2026-12-10T15:15:12Z" and record(env)["built_at"] == first.built_at
+    change_app(env.repo, 43)
+    assert run(env, 0).startswith("published ")  # the clock went back ten minutes
+    second = manifest(env)
+    assert second.built_at == "2026-12-10T15:16:12Z" and second.build.startswith("2026-12-10T1516Z-")
+    assert liveupdate.newer(second, first.built_at)  # installed apps take it
+    change_app(env.repo, 44)
+    assert run(env, 11).startswith("published ")  # the same minute as the one before
+    assert manifest(env).built_at == "2026-12-10T15:17:12Z" and liveupdate.newer(manifest(env), second.built_at)
+    change_app(env.repo, 45)
+    assert run(env, 30).startswith("published ")  # later: its own time
+    assert manifest(env).built_at == "2026-12-10T15:35:12Z"
+    assert pu.built_at_after(T0, None) == T0 and pu.built_at_after(T0, "not a time") == T0
+
+
+def test_the_expected_address_is_the_apps_own(env):
+    assert pu.UPDATES_URL == liveupdate.BASE_URL == \
+        f"https://github.com/{pu.UPDATES_REPO}/releases/download/{pu.UPDATES_TAG}/"
+    asked = []
+    out = pu.publish(env.repo, env.target, SEED, check_fn=passing_check, now=T0, expect_url="http://127.0.0.1:9/",
+                     updater_fn=lambda *a: asked.append(a[3]) or (False, "it looks for updates elsewhere"))
+    assert asked == ["http://127.0.0.1:9/"] and out.startswith("check failed: the new build could not take")
+    assert released(env) == []
 
 
 def test_only_three_zips_kept(env):

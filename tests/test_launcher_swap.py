@@ -143,6 +143,21 @@ def test_failed_second_move_keeps_the_old_app(install):
     assert pending(install) is None
 
 
+def test_pending_moves_in_with_the_new_folder(install):
+    """PENDING is written into app.next\\ before app.next\\ becomes app\\: no moment has a new app uncounted (a
+    crash between the move and a later write would have left it so)."""
+    stage(install)
+    with held_open(install / "app.next" / "postterra_sketchmapper" / "__init__.pyc"):
+        start(install)  # app\ moved aside, PENDING written into app.next\, then app.next\ could not move
+
+    assert build_in(install / "app") == OLD and pending(install) is None
+    assert (install / "app.next" / "PENDING").read_text(encoding="utf-8") == "0"  # written first, in app.next\
+
+    start(install)  # let go: it moves in with its PENDING, and this start counts it
+    assert build_in(install / "app") == NEW and pending(install) == "1"
+    assert not (install / "app.next").exists()
+
+
 def test_old_app_missing_takes_the_staged_one(install):
     shutil.rmtree(install / "app")
     stage(install)
@@ -277,9 +292,28 @@ def test_going_back_waits_while_the_new_app_is_in_use(install):
     assert build_in(install / "app") == NEW and build_in(install / "app.prev") == OLD
     assert pending(install) == "2"  # tried again at the next start
     assert not (install / "app.bad").exists()
+    assert lu.bad_builds(install) == {NEW}  # noted before the moves: never taken again, however far they got
 
     start(install)
     assert build_in(install / "app") == OLD and lu.bad_builds(install) == {NEW}
+
+
+def test_the_bad_build_is_noted_before_the_moves(install):
+    """Going back: the failing build goes into updates\\bad.txt first, so a roll-back cut off half-way (or one that
+    can't move the folders yet) never lets the updater download that build again."""
+    shutil.move(install / "app", install / "app.prev")
+    make_app(install / "app", NEW)
+    (install / "app" / "PENDING").write_text("2", encoding="utf-8")
+    make_app(install / "app.bad", OLDER)  # left over, and in use: app\ can't become app.bad\ now
+    with held_open(install / "app.bad" / "postterra_sketchmapper" / "__init__.pyc"):
+        start(install)
+
+    assert build_in(install / "app") == NEW and build_in(install / "app.prev") == OLD and pending(install) == "2"
+    assert (install / "updates" / "bad.txt").read_text(encoding="utf-8").splitlines() == [NEW]
+
+    start(install)  # free again: the roll-back goes through; the build may be listed twice
+    assert build_in(install / "app") == OLD and pending(install) is None
+    assert set((install / "updates" / "bad.txt").read_text(encoding="utf-8").splitlines()) == {NEW}
 
 
 # ---------------------------------------------------------------------------------------------- when not to swap

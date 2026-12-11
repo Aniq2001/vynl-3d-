@@ -46,9 +46,9 @@ def test_bad_signature_refused():
         lu.parse_manifest(data, b"zz" * 64, PUB)
 
 
-def test_placeholder_key_refuses_everything():
+def test_built_in_key_is_real_and_refuses_other_keys():
     data, sig = signed(manifest_dict())
-    assert lu.PUBLIC_KEY == bytes(32)
+    assert len(lu.PUBLIC_KEY) == 32 and lu.PUBLIC_KEY != bytes(32)
     assert ed25519.verify(bytes(32), data, ed25519.sign(SEED, data)) is False
     with pytest.raises(lu.UpdateError):
         lu.parse_manifest(data, sig)

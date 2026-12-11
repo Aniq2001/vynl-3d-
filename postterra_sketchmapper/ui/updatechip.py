@@ -32,6 +32,7 @@ CHECK_EVERY_MS = 5 * 60 * 1000  # a check every five minutes...
 FIRST_CHECK_MS = 30 * 1000  # ...the first one 30 s after the start
 CLEAR_PENDING_MS = 10 * 1000  # the window has been open this long: the new version started fine
 MANIFEST_TIMEOUT_MS = 20 * 1000  # a stalled request (no bytes for this long) gives up
+LIST_MAX_BYTES = 64 * 1024  # manifest.json and its .sig are under 1 KB: reading stops past this
 ZIP_TIMEOUT_MS = 60 * 1000
 MESSAGE_MS = 8000
 LOG_BYTES = 64 * 1024
@@ -281,13 +282,30 @@ class Updater(QtCore.QObject):
 
     def _get(self, url: str, name: str) -> None:
         reply = self._nam.get(self._request(url, MANIFEST_TIMEOUT_MS))
+        reply.downloadProgress.connect(lambda got, total: self._limit(reply, got, total))
         reply.finished.connect(lambda: self._got(reply, name))
+
+    @staticmethod
+    def _limit(reply, got: int, total: int) -> None:
+        """The list and its signature are small: past LIST_MAX_BYTES it is not them, so reading stops there."""
+        if got > LIST_MAX_BYTES or total > LIST_MAX_BYTES:
+            try:
+                if not reply.property("tooBig"):
+                    reply.setProperty("tooBig", True)
+                    reply.abort()
+            except RuntimeError:  # gone meanwhile
+                pass
 
     def _got(self, reply, name: str) -> None:
         try:
-            ok = reply.error() == _E.NoError
+            too_big = bool(reply.property("tooBig"))
+            ok = not too_big and reply.error() == _E.NoError
             data = bytes(reply.readAll().data()) if ok else None
-            if not ok:
+            if data is not None and len(data) > LIST_MAX_BYTES:
+                data, too_big = None, True
+            if too_big:
+                log(self.install, f"{name}: bigger than {LIST_MAX_BYTES // 1024} KB, so not an update list: not read")
+            elif not ok:
                 log(self.install, f"{name}: {reply.errorString()}")
             reply.deleteLater()
         except RuntimeError:  # closed meanwhile

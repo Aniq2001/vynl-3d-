@@ -7,15 +7,20 @@
                                                    # reference, and the code is published again on that runtime
     python tools/publish_update.py --folder <dir>  # publish into a folder instead of GitHub (checks)
     python tools/publish_update.py --reference <packaged folder>   # check with this packaged app's runtime
+    python tools/publish_update.py --expect-url <url>  # the address the new build must look for updates at
 
 A run does nothing when the app's files (postterra_sketchmapper/, not *.md) are the same as the last published
-commit's (with the same reference runtime and setup), when a pytest run or a package build is busy on this PC, when
-the folder is not on master, or when there is no packaged runtime to check with. Otherwise, at below-normal priority
-and without windows: `git archive` of the commit into a temp folder, build app\\ from it (BUILD.txt, the Rust engine),
-compile it and start it offscreen on the reference runtime (draw a building, render, save and open a project), pack
-exactly the files that passed, then upload the zip, manifest.json.sig and manifest.json (Ed25519-signed), and delete
-zips beyond the newest three. Every outcome is one line in .git/live-update.log. The GitHub sign-in comes from Git's
-credential helper and stays in memory; neither it nor the signing key is ever printed or logged.
+commit's (with the same reference runtime and setup), when the PC is busy (a pytest run, a package build, a compiler,
+cargo, Inno Setup, PyInstaller or a CloudMapper test program running, under 1.2 GB of memory free, or no way to tell),
+when the folder is not on master, or when there is no packaged runtime to check with. Otherwise, at below-normal
+priority and without windows: `git archive` of the commit into a temp folder, build app\\ from it (BUILD.txt, the Rust
+engine; a file of a kind the app never ships stops it), compile it and start it the real way, offscreen, on the
+reference runtime (draw a building, render, save and open a project), pack exactly the files that passed, sign the
+list, check that the new build's own updater takes that signature and looks for updates at the public address, then
+upload the zip, manifest.json.sig and manifest.json (Ed25519-signed), and delete zips beyond the newest three. Every
+outcome is one line in .git/live-update.log (a skip that says the same as the line before is not written again). The
+GitHub sign-in comes from Git's credential helper and stays in memory; neither it nor the signing key is ever printed
+or logged.
 """
 from __future__ import annotations
 
@@ -40,7 +45,7 @@ import urllib.parse
 import urllib.request
 import uuid
 import zipfile
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Callable, Protocol
 
@@ -979,11 +984,14 @@ def _setup_sha(setup: dict | None) -> str | None:
 
 # ---------------------------------------------------------------------------------------------- the run
 def publish(repo: Path, target: Target, seed: bytes, check_fn=check, *, reference: Path | None = None,
-            now: datetime | None = None) -> str:
-    """One run: skip, or build + check + pack + sign + upload. Returns the outcome, also logged as one line.
+            now: datetime | None = None, updater_fn=None, expect_url: str = UPDATES_URL) -> str:
+    """One run: skip, or build + check + pack + sign + check the updater + upload. Returns the outcome, also logged
+    as one line.
 
     *check_fn(app, check_dir) -> (passed, text)* must leave the app that passed in check_dir\\app with its file list
-    (record_files), as check() does; exactly those files are packed."""
+    (record_files), as check() does; exactly those files are packed. *updater_fn(check_dir, manifest, signature,
+    expect_url, build) -> (passed, text)* (default updater_check) asks the checked app whether it can still take
+    updates: its built-in key must take the new signature and it must look for updates at *expect_url*."""
     repo = Path(repo).resolve()
     if isinstance(seed, (bytes, bytearray)):
         _SECRETS.update((bytes(seed).hex(), bytes(seed).hex().upper()))
@@ -1021,7 +1029,7 @@ def publish(repo: Path, target: Target, seed: bytes, check_fn=check, *, referenc
             return _log(gitdir, commit, "skipped: busy: another publish runs")
         try:
             return _log(gitdir, commit, _run(repo, gitdir, lock, target, bytes(seed), check_fn, ref, rid, setup,
-                                             commit, now))
+                                             commit, now, updater_fn or updater_check, expect_url))
         finally:
             _drop_lock(lock, me)
     except PublishError as e:
@@ -1030,12 +1038,24 @@ def publish(repo: Path, target: Target, seed: bytes, check_fn=check, *, referenc
         return _log(gitdir, commit, f"failed: {type(e).__name__}: {e}")
 
 
+def built_at_after(now: datetime | None, last: str | None) -> datetime:
+    """The new build's time: now, but at least a minute after the last published one (*last*, the record's
+    built_at), so the order of builds never goes back (a PC clock set back, two runs in one minute)."""
+    now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc).replace(microsecond=0)
+    try:
+        floor = datetime.strptime(str(last), "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc) + timedelta(minutes=1)
+    except ValueError:
+        return now
+    return max(now, floor)
+
+
 def _run(repo: Path, gitdir: Path, lock: Path, target: Target, seed: bytes, check_fn, ref: Path, rid: str,
-         setup: dict | None, commit: str, now: datetime | None) -> str:
+         setup: dict | None, commit: str, now: datetime | None, updater_fn=None, expect_url: str = UPDATES_URL) -> str:
     work = LIVE_DIR / "work"
     shutil.rmtree(work, ignore_errors=True)
     work.mkdir(parents=True)
     try:
+        now = built_at_after(now, _read_json(gitdir / RECORD).get("built_at"))
         app = prepare(repo, commit, work, now=now)
         _touch(lock)
         check_dir = LIVE_DIR / "check"
@@ -1049,6 +1069,9 @@ def _run(repo: Path, gitdir: Path, lock: Path, target: Target, seed: bytes, chec
         files = checked_files(check_dir)
         if not files:
             raise PublishError("the check left no list of the files it checked")
+        stray = bp.not_shipped(files)
+        if stray:
+            raise PublishError(f"files the app never ships are in the update: {', '.join(stray)}")
         info = liveupdate.current_build(check_dir) or {}
         if info.get("commit") != commit or not info.get("built_at"):
             raise PublishError("the checked app's BUILD.txt is not this commit's")
@@ -1065,12 +1088,19 @@ def _run(repo: Path, gitdir: Path, lock: Path, target: Target, seed: bytes, chec
                     "setup": setup}
         data = (json.dumps(manifest, indent=1) + "\n").encode("utf-8")
         signature = ed25519.sign(seed, data).hex().encode("ascii")
+        # before anything goes up: a build that can't read this list (a wrong or zero key, another address, an
+        # updater that doesn't import) would start fine and never update again
+        ok, text = (updater_fn or updater_check)(check_dir, data, signature, expect_url, build)
+        _touch(lock)
+        if not ok:
+            _write_json(gitdir / FAILED, {"commit": commit, "runtime_id": rid, "at": time.time()})
+            return f"check failed: the new build could not take later updates: {text}"
         _put(target, zip_name, (work / zip_name).read_bytes())
         _touch(lock)
         _put(target, SIGNATURE, signature)
         _put(target, MANIFEST, data)  # last: an app never sees a manifest whose zip is not there yet
-        _write_json(gitdir / RECORD, {"commit": commit, "build": build, "runtime_id": rid,
-                                      "setup": _setup_sha(setup)})
+        _write_json(gitdir / RECORD, {"commit": commit, "build": build, "built_at": info["built_at"],
+                                      "runtime_id": rid, "setup": _setup_sha(setup)})
         (gitdir / FAILED).unlink(missing_ok=True)
         done = f"published {build} ({size / 1e6:.1f} MB zip"
         try:
@@ -1083,7 +1113,7 @@ def _run(repo: Path, gitdir: Path, lock: Path, target: Target, seed: bytes, chec
 
 
 def add_setup(exe: Path, repo: Path, target: Target, seed: bytes, packaged: Path | None = None, check_fn=check,
-              now: datetime | None = None) -> str:
+              now: datetime | None = None, updater_fn=None, expect_url: str = UPDATES_URL) -> str:
     """--setup: upload the setup, make its packaged runtime (dist\\PostTerra SketchMapper beside it, or *packaged*)
     the reference with setup.json, then publish: the code is checked on that runtime and the manifest gets the setup.
     """
@@ -1112,7 +1142,7 @@ def add_setup(exe: Path, repo: Path, target: Target, seed: bytes, packaged: Path
                          "now")
     finally:
         _drop_lock(lock, me)
-    return publish(repo, target, seed, check_fn, now=now)
+    return publish(repo, target, seed, check_fn, now=now, updater_fn=updater_fn, expect_url=expect_url)
 
 
 # ---------------------------------------------------------------------------------------------- command line
@@ -1125,6 +1155,8 @@ def main(argv=None) -> int:
     ap.add_argument("--folder", metavar="DIR", help="publish into this folder instead of GitHub (checks)")
     ap.add_argument("--reference", metavar="FOLDER",
                     help="the packaged app (exe + runtime) to check with; with --setup, the one the setup was made of")
+    ap.add_argument("--expect-url", metavar="URL", default=UPDATES_URL,
+                    help="the address the new build must look for updates at (default: the public updates release)")
     args = ap.parse_args(argv)
     try:
         if args.make_key:
@@ -1144,9 +1176,11 @@ def main(argv=None) -> int:
     try:
         seed = read_key()
         if args.setup:
-            out = add_setup(Path(args.setup), repo, target, seed, packaged=args.reference, check_fn=check)
+            out = add_setup(Path(args.setup), repo, target, seed, packaged=args.reference, check_fn=check,
+                            updater_fn=updater_check, expect_url=args.expect_url)
         else:
-            out = publish(repo, target, seed, check_fn=check, reference=args.reference)
+            out = publish(repo, target, seed, check_fn=check, reference=args.reference, updater_fn=updater_check,
+                          expect_url=args.expect_url)
     except PublishError as e:
         out = log_outcome(repo, f"failed: {e}")
     except Exception as e:  # noqa: BLE001 - one line in the log, never a traceback nobody sees

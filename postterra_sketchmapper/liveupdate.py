@@ -19,8 +19,8 @@ from pathlib import Path
 from . import ed25519
 
 BASE_URL = "https://github.com/Anthony03s/postterra-sketchmapper-updates/releases/download/live/"
-# Placeholder until the real public key is set; nothing verifies against it.
-PUBLIC_KEY: bytes = bytes(32)
+# The public half of the owner's update-signing key (made 2026-12-11 by `publish_update.py --make-key`).
+PUBLIC_KEY: bytes = bytes.fromhex("4b1850320496f68690b70235d3487dce90836116912696ce178c9f89795d50e8")
 MUTEX_NAME = "Local\\PostTerraSketchMapper.App"
 _ZIP_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 

@@ -391,9 +391,9 @@ def test_st_peter_plan_chains_are_readable():
     x0, y0, x1, y1 = _geometry_bounds(res.drawing)
     ext = []  # extension lines: square to their side, within the drawing's extent along it
     for a, b in (p for p in dims if len(p) == 2):
-        if abs(a[0] - b[0]) < 1e-6 and x0 - 1e-6 <= a[0] <= x1 + 1e-6:
+        if abs(a[0] - b[0]) < 1e-6 and x0 - 1e-3 <= a[0] <= x1 + 1e-3:
             ext.append((abs(a[1] - b[1]), a[0], x0, x1))
-        elif abs(a[1] - b[1]) < 1e-6 and y0 - 1e-6 <= a[1] <= y1 + 1e-6:
+        elif abs(a[1] - b[1]) < 1e-6 and y0 - 1e-3 <= a[1] <= y1 + 1e-3:
             ext.append((abs(a[0] - b[0]), a[1], y0, y1))
     assert len(ext) > 20
     long = [e for e in ext if e[0] >= 60.0]

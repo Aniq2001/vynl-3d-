@@ -743,16 +743,19 @@ class RoomTools:
         cands = []
         wall = self.room_wall_at(o, d)
         if wall is not None:
-            cands.append((wall[0], wall[1]))
+            cands.append((wall[0], wall[1], True))
         floor = self._room_floor_hit(o, d)
         if floor is not None:
-            cands.append((floor[0], floor[2]))
+            cands.append((floor[0], floor[2], False))
         if not cands:
             return None
-        t, rid = min(cands)
+        t, rid, on_wall = min(cands)
         room = rm.find(self.project.rooms, rid)
-        if self._room_surface_t(x, y, o)[0] < t + room.thickness + 0.01:  # a door or window in the wall, or
-            return None  # anything else in front of it, comes first
+        # a wall: a door or window standing in it (within its thickness) comes first; a floor: only what is clearly
+        # in front of it (a roof the room stands on is level with its floor: the room wins)
+        allowance = room.thickness + 0.01 if on_wall else -0.01
+        if self._room_surface_t(x, y, o)[0] < t + allowance:
+            return None
         return room if self._room_editable(room) else None
 
     def delete_room(self, rid) -> tuple:

@@ -515,3 +515,21 @@ def test_wall_tops_are_darker_than_the_floor_from_above(win):
     assert dark.any() and np.allclose(centres[dark, 2], 3.0)
     floor = np.isclose(centres[:, 2], 0.0)
     assert floor.any() and not dark[floor].any()
+
+
+def test_the_eraser_on_a_room_on_a_building_roof_takes_the_room_not_the_building(win, monkeypatch):
+    from shapely.geometry import box
+
+    prj = win.project
+    b = prj.add_building(box(-2, -2, 8, 6), 6.0)
+    win._after_model_change()
+    z = b.roof_z if hasattr(b, "roof_z") else 6.0
+    room, _gone = prj.add_room((0.0, 0.0), (4.0, 3.0), "new", base_z=z)
+    win.render_model()
+    # the roof face under the mouse, level with the room's floor
+    monkeypatch.setattr(win, "_surface_hit", lambda x, y: (np.array([x / 10.0, y / 10.0, z]),
+                                                           np.array([0.0, 0.0, 1.0]), False))
+    win.set_mode("eraser")
+    assert win.room_under(20, 15) is not None
+    assert win.click_at(20, 15) is True
+    assert prj.rooms == [] and prj.building(b.id) is not None

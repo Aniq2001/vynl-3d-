@@ -14,7 +14,7 @@ DEFAULTS: dict[str, bool] = {
     "skp_open": False,  # older .skp files (2013-2020) and Save as SKP without the SketchUp SDK (OpenSKP)
     "sheets": False,  # drawing sheets: plan, section, elevation, site plan, long profile to PDF and DXF
     "survey": False,  # survey points, ground from points or a height map, contours, path and long profile
-    "rooms": False,  # Room tool, room labels and Wall pull
+    "rooms": True,  # Room tool, room labels and Wall pull
     "speed": False,  # instancing, chunked drawing and the prepared-mesh cache for big scenes
 }
 NAMES = tuple(DEFAULTS)

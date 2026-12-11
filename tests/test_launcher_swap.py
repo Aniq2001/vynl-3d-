@@ -393,6 +393,129 @@ def test_the_launcher_watches_the_apps_own_mutex(install):
     assert build_in(install / "app") == OLD and lu.staged_build(install) == NEW
 
 
+def test_a_copy_still_loading_holds_the_mutex(install):
+    """From the folders' check on, an app start holds the mutex itself (the app makes its own only once its window is
+    up, 5-40 s later): extra double-clicks meanwhile count no start, swap nothing and never go back."""
+    newest = "2026-12-11T0900Z-ddddddd"
+    stage(install)
+    env = dict(env_for(500), POSTTERRA_LAUNCHER_HOLD_MS="6000")
+    first = subprocess.Popen([str(install / EXE)], env=env)  # swaps NEW in, counts its start, then "loads" for 6 s
+    try:
+        deadline = time.monotonic() + 5
+        while pending(install) != "1" and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert build_in(install / "app") == NEW and pending(install) == "1"
+        assert first.poll() is None, "it should still be loading"
+
+        stage(install, newest)  # an update got ready meanwhile
+        start(install, wait_ms=300)  # a second double-click
+        assert build_in(install / "app") == NEW and lu.staged_build(install) == newest  # nothing swapped
+        assert pending(install) == "1"  # not counted
+
+        (install / "app" / "PENDING").write_text("2", encoding="utf-8")
+        start(install, wait_ms=300)  # a third one: at 2 it would go back, under the first copy's feet
+        assert build_in(install / "app") == NEW and build_in(install / "app.prev") == OLD
+        assert pending(install) == "2" and not (install / "updates").exists()
+        assert first.poll() is None, "the checks above ran while the first copy still held the mutex"
+    finally:
+        assert first.wait(timeout=30) == 0
+
+    (install / "app" / "PENDING").unlink()  # the first copy started fine
+    start(install)  # it has gone: the next start swaps as usual
+    assert build_in(install / "app") == newest and build_in(install / "app.prev") == NEW and pending(install) == "1"
+
+
+def _locked_mutex(name: str):
+    """A mutex nobody may open (an empty access list), as one made by another user or a stricter process."""
+    advapi = ctypes.WinDLL("advapi32", use_last_error=True)
+    advapi.ConvertStringSecurityDescriptorToSecurityDescriptorW.argtypes = [
+        ctypes.c_wchar_p, ctypes.c_uint32, ctypes.POINTER(ctypes.c_void_p), ctypes.c_void_p]
+    sd = ctypes.c_void_p()
+    assert advapi.ConvertStringSecurityDescriptorToSecurityDescriptorW("D:", 1, ctypes.byref(sd), None)
+
+    class SecurityAttributes(ctypes.Structure):
+        _fields_ = [("nLength", ctypes.c_uint32), ("lpSecurityDescriptor", ctypes.c_void_p),
+                    ("bInheritHandle", ctypes.c_int)]
+
+    sa = SecurityAttributes(ctypes.sizeof(SecurityAttributes), sd, 0)
+    _k32.CreateMutexW.restype = ctypes.c_void_p
+    _k32.CreateMutexW.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_wchar_p]
+    h = _k32.CreateMutexW(ctypes.byref(sa), False, name)
+    assert h, ctypes.get_last_error()
+    _k32.OpenMutexW.restype = ctypes.c_void_p
+    _k32.OpenMutexW.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.c_wchar_p]
+    probe = _k32.OpenMutexW(0x00100000, False, name)  # SYNCHRONIZE, as the launcher asks
+    if probe:
+        _k32.CloseHandle(probe)
+        _k32.CloseHandle(h)
+        pytest.skip("this account may open any mutex")
+    assert ctypes.get_last_error() == 5  # ERROR_ACCESS_DENIED
+    return h
+
+
+def test_a_mutex_it_may_not_open_still_means_the_app_is_open(install):
+    name = TEST_MUTEX + ".Locked"
+    (install / "app" / "PENDING").write_text("1", encoding="utf-8")
+    stage(install)
+    h = _locked_mutex(name)
+    try:
+        start(install, wait_ms=300, mutex=name)
+        assert build_in(install / "app") == OLD and lu.staged_build(install) == NEW  # open: no swap...
+        assert pending(install) == "1"  # ...and no count
+    finally:
+        _k32.CloseHandle(h)
+    start(install, mutex=name)  # gone: the swap goes ahead
+    assert build_in(install / "app") == NEW and pending(install) == "1"
+
+
+def _attributes(path: Path) -> int:
+    _k32.GetFileAttributesW.argtypes = [ctypes.c_wchar_p]
+    _k32.GetFileAttributesW.restype = ctypes.c_uint32
+    return _k32.GetFileAttributesW(str(path))
+
+
+def test_a_link_in_an_old_folder_goes_but_never_what_it_points_at(install, tmp_path):
+    """Deleting app.prev\\: a read-only file in it goes (only its read-only flag is taken away first, keeping its other
+    flags); a link in it (here a junction) is removed as a link: the read-only folder it points at, outside the
+    install, keeps its file and its flags."""
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "keep.txt").write_text("keep", encoding="utf-8")
+    make_app(install / "app.prev", OLDER)
+    old_file = install / "app.prev" / "postterra_sketchmapper" / "ui" / "chip.pyc"
+    link = install / "app.prev" / "postterra_sketchmapper" / "link"
+    r = subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(outside)], capture_output=True)
+    if r.returncode:
+        pytest.skip("no junctions on this drive")
+    try:
+        subprocess.run(["attrib", "+R", "+H", str(old_file)], check=True, capture_output=True)
+        subprocess.run(["attrib", "+R", str(outside / "keep.txt")], check=True, capture_output=True)
+        subprocess.run(["attrib", "+R", str(outside)], check=True, capture_output=True)
+        assert _attributes(link) & 0x400 and _attributes(old_file) & 3 == 3
+        assert _attributes(outside) & 1 and _attributes(outside / "keep.txt") & 1
+        stage(install)
+
+        # a read-only link: its flag is never touched (that could reach what it points at), so app.prev\ can't go
+        # yet and the swap waits, with nothing lost
+        subprocess.run(["attrib", "+R", str(link), "/L"], check=True, capture_output=True)
+        start(install)
+        assert build_in(install / "app") == OLD and lu.staged_build(install) == NEW
+        assert (outside / "keep.txt").read_text(encoding="utf-8") == "keep"
+        assert _attributes(outside) & 1 and _attributes(outside / "keep.txt") & 1
+        subprocess.run(["attrib", "-R", str(link), "/L"], check=True, capture_output=True)
+
+        start(install)  # app.prev\ (with the link) is deleted to make room for the swap
+
+        assert build_in(install / "app") == NEW and build_in(install / "app.prev") == OLD
+        assert not (install / "app.prev" / "postterra_sketchmapper" / "link").exists()
+        assert (outside / "keep.txt").read_text(encoding="utf-8") == "keep"
+        assert _attributes(outside) & 1, "the folder the link pointed at lost its read-only flag"
+        assert _attributes(outside / "keep.txt") & 1
+    finally:
+        subprocess.run(["attrib", "-R", str(outside / "keep.txt")], capture_output=True)
+        subprocess.run(["attrib", "-R", str(outside)], capture_output=True)
+
+
 # ---------------------------------------------------------------------------------------------- the setup
 def _section(iss: str, name: str) -> list[str]:
     m = re.search(rf"^\[{name}\]\s*$(.*?)(?=^\[|\Z)", iss, re.M | re.S)

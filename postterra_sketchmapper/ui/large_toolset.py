@@ -183,6 +183,19 @@ class ToolLine(QtWidgets.QLabel):
         p.end()
 
 
+class _FillParent(QtCore.QObject):
+    """Keeps a child laid over the whole of its parent (the tool line over the status message's place)."""
+
+    def __init__(self, child):
+        super().__init__(child)
+        self._child = child
+
+    def eventFilter(self, obj, e) -> bool:
+        if e.type() == QtCore.QEvent.Resize and obj is self._child.parentWidget():
+            self._child.setGeometry(obj.rect())
+        return False
+
+
 class ToolSetBar(RailBar):
     """The Large Tool Set's movable bar: the four edges, the animations, and Hide."""
 
@@ -373,10 +386,11 @@ class LargeToolSet:
         line.setObjectName("StatusToolLine")
         line.setTextFormat(Qt.PlainText)
         line.setToolTip("What the tool does and its keys (☰ View › Toolbars switches this line off)")
-        strip = getattr(self, "status_message", None)  # the memory meter's row (ui/memorymeter.py)
-        lay = strip.parentWidget().layout() if strip is not None and strip.parentWidget() is not None else None
-        if lay is not None:
-            lay.insertWidget(lay.indexOf(strip), line, 3)  # beside the meter; a message takes its place
+        host = getattr(self, "status_message", None)  # the message's place in the meter's row (ui/memorymeter.py)
+        if host is not None:  # laid over it: a message takes its turn there, the row keeps its room to type
+            line.setParent(host)
+            line.setGeometry(host.rect())
+            host.installEventFilter(_FillParent(line))
         else:
             self.statusBar().addWidget(line, 1)
         self.status_tool_line = line

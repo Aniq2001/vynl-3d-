@@ -165,8 +165,12 @@ class TopBar(QtWidgets.QWidget):
         self.logo = logo
         app = QtWidgets.QLabel("PostTerra SketchMapper")
         app.setObjectName("AppName")
+        self.app_name = app
         self.file_label = QtWidgets.QLabel("")
         self.file_label.setProperty("muted", True)
+        # a narrow window drops these first, in this order (the view switch's Scenes joins them): see _fit_width
+        self._optional = [self.file_label, app]
+        self._fit_queued = False
         self.step_bar = StepBar(steps)
         self.undo_btn = QtWidgets.QToolButton()
         self.undo_btn.setDefaultAction(undo)
@@ -245,6 +249,48 @@ class TopBar(QtWidgets.QWidget):
         lay.insertSpacing(at + 2, 10)
         self.retint(self._theme)
 
+    def add_view_switch(self, switch: QtWidgets.QWidget) -> None:
+        """The 3D | Plan + 3D | 3 views switch (and Scenes) just before "Find a tool…"."""
+        lay = self.layout()
+        lay.insertWidget(lay.indexOf(self.find_box), switch)
+        lay.insertSpacing(lay.indexOf(self.find_box), 6)
+        lay.setSizeConstraint(QtWidgets.QLayout.SetNoConstraint)  # a narrow window drops names (_fit_width) rather
+        self._queue_fit()  # than growing the window or pushing the bar into the tool bar's » menu
+
+    def add_optional(self, w: QtWidgets.QWidget) -> None:
+        """*w* goes, after the names, when the window is too narrow for everything."""
+        if w not in self._optional:
+            self._optional.append(w)
+            self._queue_fit()
+
+    def minimumSizeHint(self) -> QtCore.QSize:
+        return QtCore.QSize(240, 54)
+
+    def _queue_fit(self) -> None:
+        if not self._fit_queued:
+            self._fit_queued = True
+            QtCore.QTimer.singleShot(0, self, self._fit_width)
+
+    def _fit_width(self) -> None:
+        """Show the file name, the app's name and Scenes while everything fits; drop them in that order when not."""
+        self._fit_queued = False
+        lay = self.layout()
+        if lay is None:
+            return
+        extra = {w: w.minimumSizeHint().width() + lay.spacing() for w in self._optional}
+        base = lay.minimumSize().width() - sum(extra[w] for w in self._optional if not w.isHidden())
+        keep = list(self._optional)
+        while keep and base + sum(extra[w] for w in keep) > self.width():
+            keep.pop(0)
+        for w in self._optional:
+            if w.isHidden() == (w in keep):
+                w.setVisible(w in keep)
+
+    def event(self, e):
+        if e.type() == QtCore.QEvent.LayoutRequest:  # a longer file name, another scene: check the fit again
+            self._queue_fit()
+        return super().event(e)
+
     def set_file_name(self, name: str) -> None:
         self.file_label.setText(elide(name, 40))
         self.file_label.setToolTip(name)
@@ -264,6 +310,7 @@ class TopBar(QtWidgets.QWidget):
         from . import festive
 
         festive.follow(self)  # the theme's string of lights and snow cap stay on the edges
+        self._fit_width()
 
     def retint(self, theme_name: str) -> None:
         p = th.palette(theme_name)

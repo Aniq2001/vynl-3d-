@@ -334,6 +334,11 @@ class SurveyTools:
         self._survey_names = names = []
         prj = self.project
         colours = {lay.name: lay.color for lay in prj.layers}
+        act = getattr(self, "survey_codes_act", None)
+        if act is not None:  # after an undo or an open: the tick as the design has it
+            act.blockSignals(True)
+            act.setChecked(any(bool(d.get("show_codes")) for d in prj.survey_points if isinstance(d, dict)))
+            act.blockSignals(False)
         for s in self.survey_items():
             if not self._layer_shown(s.layer) or not len(s.xyz):
                 continue

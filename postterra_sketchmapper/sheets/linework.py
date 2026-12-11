@@ -418,8 +418,15 @@ def _spans(occ: _Occluders, idx, S0, S1, length, n, t0, t1, ta, tb) -> np.ndarra
 
 # ---------------------------------------------------------------------------------------------- engine choice
 def _rust_fn():
-    """The Rust engine, ``_core.hidden_spans``, or None when this copy's ``_core`` lacks it (filled in by Task 5)."""
-    return None
+    """The Rust engine, ``_core.hidden_spans`` (``rust/src/draft/``), or None when this copy's ``_core`` lacks it (an
+    older build) or ``POSTTERRA_NO_RUST`` is set."""
+    import os
+
+    from .. import fast
+
+    if os.environ.get("POSTTERRA_NO_RUST"):
+        return None
+    return getattr(fast._core, "hidden_spans", None)
 
 
 def hidden_spans(tris, edges, proj: Projection, rect, clip=None, engine: str = "auto") -> np.ndarray:

@@ -48,6 +48,7 @@ KNOWN_KEYS = frozenset({
     "map_size", "axes", "outline_params", "buildings", "built_3d", "colors", "textures", "building_textures",
     "stickers", "layers", "current_layer", "annotations", "scenes", "models", "groups", "definitions",
     "dimensions", "scan_turn", "attached", "compact", "sheets", "survey_points", "contours", "profiles",
+    "rooms",
 })
 DEFAULT_LAYER = "0"
 LAYER_PALETTE = [(231, 111, 81), (42, 157, 143), (233, 196, 106), (69, 123, 157), (244, 162, 97),
@@ -435,6 +436,7 @@ class Project(GroupOps):
         self.survey_points: list[dict] = []  # survey point lists (survey/model.py dicts), saved under "survey_points"
         self.contours: list[dict] = []  # contour items (survey/model.py dicts), saved under "contours"
         self.profiles: list[dict] = []  # long profiles (survey/model.py dicts), saved under "profiles"
+        self.rooms: list = []  # rooms.Room (frozen), saved under "rooms" (room_ops.py)
         self.extra_doc: dict = {}  # top-level keys of an opened file this copy does not know, written back as they were
         self.colors = dict(DEFAULT_COLORS)
         self.outline_params = OutlineParams()
@@ -471,6 +473,7 @@ class Project(GroupOps):
             "survey_points": copy.deepcopy(self.survey_points),
             "contours": copy.deepcopy(self.contours),
             "profiles": copy.deepcopy(self.profiles),
+            "rooms": list(self.rooms),
             "scan_turn": getattr(self.data, "turned", None),  # Turn the scan (turning.py): the matrix, not the points
             "rev": self._rev,
         }
@@ -496,6 +499,7 @@ class Project(GroupOps):
         self.survey_points = copy.deepcopy(s.get("survey_points", []))
         self.contours = copy.deepcopy(s.get("contours", []))
         self.profiles = copy.deepcopy(s.get("profiles", []))
+        self.rooms = list(s.get("rooms", []))
         self._put_scan_turn(s.get("scan_turn"))
         self._rev = s.get("rev", self._rev)
 
@@ -648,6 +652,7 @@ class Project(GroupOps):
         self.survey_points = []
         self.contours = []
         self.profiles = []
+        self.rooms = []
         self.extra_doc = {}
 
     # ------------------------------------------------------------------ text labels and scenes
@@ -981,10 +986,17 @@ class Project(GroupOps):
                          lambda b: b.solid.transformed(turn), turn)
 
     def push_pull_wall(self, bid: int, ring: int, edge: int, distance: float, checkpoint: bool = True, base=None):
-        """Push one wall out (distance > 0) or pull it in; stickers on that wall move with it."""
+        """Push one wall out (distance > 0) or pull it in; stickers, doors and windows on that wall move with it."""
+        from . import room_ops
+
         base = base or self.building_pose([bid])
         b0 = base["buildings"][bid]
         p, q, n = edge_geometry(b0.polygon, ring, edge)
+        follow = ("wall_groups", bid, ring, edge)  # the doors and windows in that wall, where the drag started
+        if follow not in base:
+            found = room_ops.building_wall_groups(self, b0, p, q, n)
+            base[follow] = ([x[1:] for x in found], room_ops.group_pose(self, [x[0] for x in found]))
+        recesses, group_pose = base[follow]
         solid_fn = None
         if b0.solid is not None:  # a shaped building: push the wall face standing on that edge
             mid = (np.asarray(p) + np.asarray(q)) / 2
@@ -992,7 +1004,7 @@ class Project(GroupOps):
             f = b0.solid.face_at(point, (n[0], n[1], 0.0), tol=0.05)
             if f is None:
                 raise FaceError("Push/Pull that wall's face in the 3D view.")
-            moved = b0.solid.push_pull(f, distance)  # raises before anything changes
+            moved = room_ops.push_wall_face(b0.solid, f, distance, recesses)  # raises before anything changes
             solid_fn = lambda b: moved  # noqa: E731
             new_poly = None
         else:
@@ -1006,7 +1018,45 @@ class Project(GroupOps):
                 c[:2] += n * distance
             return c, nn
 
+        room_ops.move_groups(self, group_pose, (n[0] * distance, n[1] * distance))
         self._apply_pose(base, lambda b: new_poly, move_sticker, solid_fn)
+
+    # ------------------------------------------------------------------ rooms (room_ops.py)
+    def add_room(self, a, b, mode: str = "new", base_z: float = 0.0, thickness: float = 0.15, angle=None):
+        """A room dragged from *a* to *b* (one undo step): room_ops.add_room. Returns (room, names of the doors and
+        windows deleted with walls that are gone)."""
+        from . import room_ops
+
+        return room_ops.add_room(self, a, b, mode, base_z, thickness, angle)
+
+    def room_pose(self) -> dict:
+        from . import room_ops
+
+        return room_ops.room_pose(self)
+
+    def pull_room_wall(self, rid: int, edge: int, distance: float, checkpoint: bool = True, base=None):
+        """Pull a room wall with its doors and windows (one undo step): room_ops.pull_room_wall."""
+        from . import room_ops
+
+        return room_ops.pull_room_wall(self, rid, edge, distance, checkpoint, base)
+
+    def room_openings(self, rid: int) -> list:
+        """Ids of the door and window groups standing in room *rid*'s walls."""
+        from . import room_ops, rooms
+
+        return room_ops.room_openings(self, rooms.find(self.rooms, rid))
+
+    def rooms_solid(self):
+        """The rooms' walls (doors and windows cut through) and floors as one Solid, or None."""
+        from . import room_ops
+
+        return room_ops.rooms_solid(self)
+
+    def rooms_mesh(self):
+        """rooms_solid as a pyvista PolyData, or None (drawn by the GUI)."""
+        from . import room_ops
+
+        return room_ops.rooms_mesh(self)
 
     def curve_wall(self, bid: int, ring: int, edge: int, bulge: float, per_turn: int = 24, checkpoint: bool = True,
                    base=None):
@@ -2964,6 +3014,10 @@ class Project(GroupOps):
         for key in ("survey_points", "contours", "profiles"):  # survey items (survey/model.py), when there are any
             if getattr(self, key):
                 doc[key] = copy.deepcopy(getattr(self, key))
+        if self.rooms:  # only when there are some (room_ops.py)
+            from . import room_ops
+
+            doc["rooms"] = room_ops.rooms_to_doc(self.rooms)
         from .projectzip import ZipWriter
 
         with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
@@ -3049,6 +3103,9 @@ class Project(GroupOps):
                 items = doc.get(key)
                 setattr(prj, key, [copy.deepcopy(s) for s in items if isinstance(s, dict)]
                         if isinstance(items, list) else [])
+            from . import room_ops
+
+            prj.rooms = room_ops.rooms_from_doc(doc.get("rooms"))
             prj.extra_doc = {k: copy.deepcopy(v) for k, v in doc.items() if k not in KNOWN_KEYS}
 
             prj.groups = [Group.from_dict(g) for g in doc.get("groups", [])]

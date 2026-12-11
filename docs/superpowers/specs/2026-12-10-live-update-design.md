@@ -203,13 +203,13 @@ matches (the app redraws any that don't, as it does today).
   can reach installs this way. To keep that risk small: keep two-factor sign-in on both GitHub accounts, and keep an
   offline copy of the signing key (for example on a USB stick kept somewhere safe).
 * **Reference runtime**: the runtime of the last setup published with `--setup` (its runtime_id and a copy of its
-  `runtime\` kept in `<app data>\live-update\runtime\`), not whatever `dist\` holds.
+  `runtime\` kept in `%USERPROFILE%\.postterra-live-update\reference\`), not whatever `dist\` holds. That folder is outside AppData on purpose: a Store Python hides its AppData from the programs it starts, and its package folder path is too long for the runtime's deepest files.
 * Publishing runs from the main branch only (`main` in the code repository; `master` is accepted too), also after a sync that only pulled Aniq's commits.
 * The launcher swaps only on a real app start (not when started with Python's own `-m` / `-c` flags, as the app's
   background jobs and the setup's warm-up do), and not while another copy of the app is open (a named mutex the
   app holds).
 * The setup and the uninstaller clear `app.next`, `app.prev`, `app.bad` and `updates\`.
-* The check runs the packaged exe in one kept check folder (`<app data>\live-update\check\`: the exe and
+* The check runs the packaged exe in one kept check folder (`%USERPROFILE%\.postterra-live-update\check\`: the exe and
   `runtime\` copied once per reference runtime, only `app\` replaced each run), so `python313._pth`'s fixed
   `..\app` path holds and nothing big is copied every 5 minutes.
 

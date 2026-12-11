@@ -52,7 +52,8 @@ installed before 11 December 2026 need the new setup once, by hand.
 On the owner's PC, `tools/autosync.py` starts `tools/publish_update.py` after each sync. The publisher builds the
 compiled app (no source code), checks that it starts, saves and opens a project and can still take later updates,
 signs it and uploads it. It waits while tests, builds or other heavy jobs run, or while memory is short. Its log is
-`.git/live-update.log`.
+`.git/live-update.log`. It works in `%USERPROFILE%\.postterra-live-update\` (about 1.7 GB: the last setup's Python,
+the check copy and the Rust build); deleting that folder is safe, but then nothing publishes until the next `--setup`.
 
 - **The signing key** is `update-signing.key` in `%APPDATA%\PostTerra SketchMapper\`. With the Microsoft Store
   Python, Windows keeps that file in

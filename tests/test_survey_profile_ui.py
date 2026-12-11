@@ -253,3 +253,12 @@ def test_window_follows_undo_and_terrain_edits(win, tmp_path):
     assert w.table.item(0, 2).text() == "11.00"
     win.undo()  # the profile itself: the window closes
     assert not w.isVisible()
+
+
+@pytest.fixture(autouse=True)
+def _no_leftover_sheet_kinds():
+    """A window built with the survey switch on registers the Long profile view; later test files must not see it."""
+    yield
+    from postterra_sketchmapper.survey import sheet_views
+
+    sheet_views.unregister()

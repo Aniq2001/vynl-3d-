@@ -258,8 +258,9 @@ class _Assembler:
 def load(path):
     """A .skp file of any SketchUp version as a MeshModel (metres, Z up), read with OpenSKP.
 
-    Raises SkpOpenError when OpenSKP can't follow the file, ValueError when nothing in it is visible. When OpenSKP
-    could read only part of the file, what it read opens and a warning is logged."""
+    Raises SkpOpenError when OpenSKP can't follow the file, or could read only part of it and that part has no faces;
+    ValueError when the whole file was read and nothing in it is visible. When OpenSKP could read only part of the
+    file, what it read opens and a warning is logged."""
     from .loaders import MeshModel, _recentre_offset
 
     try:
@@ -276,6 +277,8 @@ def load(path):
     work.place(model.root, np.eye(4), None, 0)
     parts = work.parts()
     if not parts:
+        if n > 0:  # part of the file could not be read: the visible part may be in what was lost, not "no surfaces"
+            raise SkpOpenError("only part of the file could be read, and that part has no faces")
         raise ValueError(f"No faces found in {Path(path).name}")
     off = _recentre_offset(np.vstack([p.vertices for p in parts]))
     for p in parts:
@@ -287,7 +290,9 @@ def load_any(path):
     """A .skp file as a MeshModel, trying the readers in turn: skp_native (2021+ files), then OpenSKP (any version),
     then Trimble's SDK, only when it is set up and both built-in readers could not follow the file.
 
-    A ValueError (nothing visible in the file) passes straight up. When every reader fails, raises
+    Whatever stops skp_native (its own SkpFormatError, or a damaged archive: BadZipFile, zlib.error, OSError ...) goes
+    on to OpenSKP, and then the SDK. Only MemoryError and skp_native's "No faces found" ValueError (the file really has
+    nothing visible) pass straight up; so does OpenSKP's ValueError. When every reader fails, raises
     skp.SketchUpUnavailable saying so in plain words."""
     from . import skp, skp_native
 
@@ -296,8 +301,14 @@ def load_any(path):
     if skp_native.can_read(path):
         try:
             return skp_native.load(path)
-        except skp_native.SkpFormatError as e:
-            reason = str(e)
+        except MemoryError:
+            raise
+        except ValueError as e:
+            if str(e).startswith("No faces found"):
+                raise
+            reason = _reason(e)
+        except Exception as e:  # SkpFormatError, or a damaged archive
+            reason = _reason(e)
     try:
         return load(path)
     except SkpOpenError as e:

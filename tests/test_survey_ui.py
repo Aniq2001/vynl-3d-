@@ -317,3 +317,12 @@ def test_point_file_filter_names_pnts_not_asc():
     from postterra_sketchmapper.ui.survey_tools import POINT_FILTER
 
     assert "*.pnts" in POINT_FILTER and "*.asc" not in POINT_FILTER
+
+
+@pytest.fixture(autouse=True)
+def _no_leftover_sheet_kinds():
+    """A window built with the survey switch on registers the Long profile view; later test files must not see it."""
+    yield
+    from postterra_sketchmapper.survey import sheet_views
+
+    sheet_views.unregister()

@@ -109,6 +109,29 @@ def test_one_view_has_no_arrows_and_three_views_have_three_pickers(win):
     win.choose_layout(1)
 
 
+def test_the_3d_view_has_the_same_edge_on_the_left_and_the_right(win):
+    _on_top(win)  # nothing on the sides: the view itself meets both edges
+    view = _rect(win.plotter.interactor, win)
+    assert view.left() == win.width() - 1 - view.right() > 0, (view.left(), win.width() - 1 - view.right())
+    win.place_rail("left", keep=False)  # the default: tools on the left, panel icons on the right
+    win.place_tray("right", keep=False)
+    _settle()
+    rail, tray = _rect(win.rail, win), _rect(win.tray_rail, win)
+    assert abs(rail.left() - (win.width() - 1 - tray.right())) <= 1, (rail.left(), win.width() - 1 - tray.right())
+
+
+def test_the_start_hint_stays_out_of_the_status_message(win):
+    assert "HELP" not in win.status_message.text_shown()
+
+
+def test_the_bottom_row_splits_between_typing_and_messages(win):
+    win.resize(2000, 900)
+    _settle()
+    cmd, msg = _rect(win.cmd_bar, win), _rect(win.status_message, win)
+    assert win.cmd_bar.edit.width() >= 300, "room to type"
+    assert msg.width() >= 0.4 * (cmd.width() + msg.width()), "room for messages and the pet"
+
+
 def test_the_command_line_is_one_row_in_the_status_row(win):
     bar, cmd = win.statusBar(), win.cmd_bar
     assert bar.isAncestorOf(cmd) and cmd.isVisible()

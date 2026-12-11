@@ -281,11 +281,13 @@ class CadTools:
         self.cmd_bar = CommandBar()
         message = getattr(self, "status_message", None)
         strip = message.parentWidget() if message is not None else None
-        if strip is not None and strip.layout() is not None:
+        in_status = strip is not None and strip.layout() is not None
+        if in_status:
             row = strip.layout()
-            row.insertWidget(row.indexOf(message), self.cmd_bar, 3)
-            row.setStretchFactor(message, 2)
-            self.cmd_bar.logged.connect(lambda text: self.statusBar().showMessage(text, 8000))
+            # typing gets up to 860 px, the messages (and the pet beside them) the same share of the rest
+            self.cmd_bar.setMaximumWidth(860)
+            row.insertWidget(row.indexOf(message), self.cmd_bar, 1)
+            row.setStretchFactor(message, 1)
         else:
             self._central_layout.addWidget(self.cmd_bar)
         self._central_layout.setStretchFactor(self.plotter.interactor, 1)
@@ -303,6 +305,8 @@ class CadTools:
         self._sync_toggles()
         self.cmd_bar.log("Type a command (HELP lists them all) · while drawing, type points like 10,5 or @4,3 "
                          "or a length · F3 object snap, F8 ortho, F9 snap")
+        if in_status:  # from now on each answer also shows as the status message (the start hint above does not)
+            self.cmd_bar.logged.connect(lambda text: self.statusBar().showMessage(text, 8000))
         self._idle_prompt()
 
     def focus_command_line(self, text=""):

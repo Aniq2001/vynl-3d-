@@ -562,7 +562,8 @@ class MainWindow(SuKeys, RectAxes, ComponentTools, CompactTools, NavigationTools
         self.view_corners = ViewCorners(self.plotter.interactor, 14, lambda: self.theme_name, self)
         self.frame_meter = FrameMeter(self.plotter, self.plotter.interactor)  # View › Frame rate (ui/framemeter.py)
         self.frame_meter_act.setChecked(os.environ.get("POSTTERRA_FPS") == "1")
-        self.setContentsMargins(0, 0, 8, 2)  # a strip of backdrop between the glass panels and the window's edge
+        self.setContentsMargins(0, 0, 0, 2)
+        self._balance_edges()  # a strip of backdrop at the window's left and right edges, the same on both
         self.progress = QtWidgets.QProgressBar(maximumWidth=160)
         self.progress.setRange(0, 0)
         self.progress.hide()
@@ -1254,7 +1255,23 @@ class MainWindow(SuKeys, RectAxes, ComponentTools, CompactTools, NavigationTools
                 bar.set_place(edge)
                 bar.setHidden(hidden[k])
         self._place_view_tools()
+        self._balance_edges()
         QtCore.QTimer.singleShot(0, self, self._bars_laid)
+
+    EDGE = 8  # px of backdrop between the window's left / right edge and what stands there
+
+    def _balance_edges(self) -> None:
+        """The same strip of backdrop at the left and the right edge of the window, whatever stands there: the 3D
+        view, a glass panel or a tool bar. The tool bar standing on a side brings 6 px of its own (RailHolder's
+        padding in the theme); the panel icons bring none."""
+        places = {k: self.bar_place(k) for k in self._bars()}
+        m = self.contentsMargins()
+        side = {}
+        for edge in ("left", "right"):
+            own = 6 if places.get("rail") == edge and places.get("tray") != edge else 0
+            side[edge] = self.EDGE - own
+        if (m.left(), m.right()) != (side["left"], side["right"]):
+            self.setContentsMargins(side["left"], m.top(), side["right"], m.bottom())
 
     def _place_view_tools(self) -> None:
         """The view pickers, Fit and Show end the row of tool bars on the top; with no bar on the top they have a row

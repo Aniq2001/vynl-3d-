@@ -296,18 +296,66 @@ def build_libraries(out: Path):
     log(f"  {len(dists)} libraries: {total / 1e6:.0f} MB before thinning Qt")
 
 
+# What the app folder may ship. Anything else under postterra_sketchmapper\ stops a setup build and a live update
+# (tools/publish_update.py uses these too), so a file dropped there by mistake never goes public. The .pyc files and
+# BUILD.txt are made later; _core.pyd is the Rust engine.
+SHIP_SUFFIXES = {".py", ".pyc", ".svg", ".png", ".json", ".ico", ".html", ".geoid", ".txt"}
+SHIP_NAMES = {"_core.pyd"}
+APP_SKIP_DIRS = {"design_tiles", "__pycache__"}  # drawn again on the PC; Python's own cache
+
+
+def _app_skip_file(name: str) -> bool:
+    """Never copied: the self-test's outputs, compiled files and tools/build_rust.py's note beside the engine."""
+    return name.startswith("postterra_selftest") or name.endswith(".pyc") or name == "_core.pyd.stamp"
+
+
+def not_shipped(names) -> list:
+    """Those of *names* (paths in the app folder) that are not a kind of file the app ships, sorted."""
+    return sorted(n for n in names if Path(n).name not in SHIP_NAMES and Path(n).suffix.lower() not in SHIP_SUFFIXES)
+
+
+def app_files(src: Path) -> list:
+    """The files build_app copies from *src*: paths relative to it, with forward slashes."""
+    found = []
+    for dirpath, dirnames, filenames in os.walk(src):
+        dirnames[:] = sorted(d for d in dirnames if d not in APP_SKIP_DIRS)
+        rel = Path(dirpath).relative_to(src)
+        found += [(rel / f).as_posix() for f in sorted(filenames) if not _app_skip_file(f)]
+    return found
+
+
 def build_app(out: Path, src: Path = APP):
-    size = copy_tree(src, out / "app" / src.name,
-                     skip_dir=lambda d: d == "design_tiles", skip_file=lambda f: f.startswith("postterra_selftest"))
+    """Copy the app from *src* into out\\app\\<its name>. Refuses (SystemExit naming them) when *src* holds files the
+    app never ships. Python files get LF line ends, as git stores them, so their compiled files carry the same source
+    hash as a live update's (built from git): pictures drawn ahead stay valid after an update."""
+    files = app_files(src)
+    stray = not_shipped(files)
+    if stray:
+        raise SystemExit(f"files the app never ships are in {src.name}: {', '.join(stray)} (move them out of the "
+                         "folder: the app ships only code, pictures and data)")
+    dst = out / "app" / src.name
+    size = 0
+    for rel in files:
+        target = dst / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if rel.endswith(".py"):
+            target.write_bytes((src / rel).read_bytes().replace(b"\r\n", b"\n"))
+            shutil.copystat(src / rel, target)
+        else:
+            shutil.copy2(src / rel, target)
+        size += target.stat().st_size
     log(f"  the app: {size / 1e6:.1f} MB")
 
 
 def make_sourceless(app_dir: Path, python: Path) -> int:
     """Compile every module under *app_dir* to a .pyc beside it (hash-based, never checked), then delete the .py
-    files and __pycache__ folders: the package ships compiled code only. Returns how many modules were compiled."""
+    files and __pycache__ folders: the package ships compiled code only. Returns how many modules were compiled.
+    The compiled files name their source as app\\<path in app_dir> (never this PC's folders), so tracebacks on other
+    PCs carry no path of the PC that built them."""
     r = subprocess.run([str(python), "-m", "compileall", "-b", "-q", "-j", "0", "--invalidation-mode",
-                        "unchecked-hash", str(app_dir)], capture_output=True, text=True, encoding="utf-8",
-                       errors="replace", creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                        "unchecked-hash", "-s", str(app_dir), "-p", "app", str(app_dir)], capture_output=True,
+                       text=True, encoding="utf-8", errors="replace",
+                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     out = r.stdout + r.stderr
     if r.returncode != 0:
         bad = [ln for ln in out.splitlines() if ln.startswith("***") or ".py" in ln]
@@ -371,10 +419,13 @@ def run_bundled(out: Path, code: str, env: dict, timeout=600) -> subprocess.Comp
                               text=True, encoding="utf-8", errors="replace", timeout=timeout)
 
 
-def compile_ahead(out: Path):
+def compile_ahead(out: Path, python: Path | None = None):
+    """Compile the libraries and the app ahead (runtime\\Lib\\..., app\\...: the compiled files name their source by
+    its place in the package, never by this PC's folders)."""
     t = time.time()
-    r = subprocess.run([str(out / "runtime" / "python.exe"), "-m", "compileall", "-q", "-j", "0",
-                        "--invalidation-mode", "unchecked-hash", str(out / "runtime" / "Lib"), str(out / "app")],
+    r = subprocess.run([str(python or out / "runtime" / "python.exe"), "-m", "compileall", "-q", "-j", "0",
+                        "--invalidation-mode", "unchecked-hash", "-s", str(out), str(out / "runtime" / "Lib"),
+                        str(out / "app")],
                        capture_output=True, text=True, encoding="utf-8", errors="replace")
     bad = [ln for ln in (r.stdout + r.stderr).splitlines() if ln.startswith("***")]
     log(f"  compiled ahead in {time.time() - t:.0f} s" + (f" ({len(bad)} files could not be, all in libraries' "

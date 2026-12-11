@@ -270,5 +270,15 @@ def test_base_url_env(monkeypatch):
 
 
 def test_mutex_is_held():
+    import sys
+
     h = lu.hold_running_mutex()
-    assert h is not None or not __import__("sys").platform.startswith("win")
+    try:
+        assert h is not None or not sys.platform.startswith("win")
+    finally:
+        if h:  # let go of it: a held real mutex would make the launcher tests' (and any launcher's) app look open
+            import ctypes
+
+            k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            k32.CloseHandle.argtypes = [ctypes.c_void_p]
+            assert k32.CloseHandle(h)

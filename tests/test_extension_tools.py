@@ -436,6 +436,10 @@ def test_tools_menu_follows_sketchups_order(win):
     assert rest[:10] == ["Rectangle", "Rotated Rectangle", "Polygon", "Circle", "3 Point Arc", "Curve", "Line", "Cut",
                         "Roof", "Room"]
     assert rest[10:13] == ["Sandbox", "Place sticker", "Move sticker"]
+    from postterra_sketchmapper import features
+
+    if features.enabled("survey"):  # Survey and site tools (ui/survey_tools.py) follow the stickers
+        rest = rest[:13] + [t for t in rest[13:] if t != "Survey"]
     assert rest[13] == "Auto 3D model from the scan" and rest[-1] == "List the commands"
     flip = next(a.menu() for a in _menu(win, "Tools").actions() if a.text() == "Flip Along")
     assert _texts(flip) == ["Red Direction", "Green Direction", "Blue Direction"]

@@ -2,6 +2,7 @@
 (plus, for now, the point cloud / mesh file the outlines came from)."""
 from __future__ import annotations
 
+import copy
 import io
 import itertools
 import json
@@ -39,6 +40,15 @@ PROJECT_EXT = ".ptsm"  # new project files
 MAX_MAP_SIZE = 10000.0  # metres: the largest Map size (the satellite map under the design, Location window)
 LEGACY_PROJECT_EXTS = (".vynl",)  # still open
 PROJECT_VERSION = 3
+# Every top-level key of project.json that save() writes or open() reads. Any other key in a file (written by a copy
+# with more features) is kept in Project.extra_doc and written back unchanged. A later feature that reads a new
+# top-level key must add it here, or it would be kept AND written by that feature.
+KNOWN_KEYS = frozenset({
+    "version", "source", "title", "description", "up_axis", "bin_layout", "offset", "location", "earth_dz",
+    "map_size", "axes", "outline_params", "buildings", "built_3d", "colors", "textures", "building_textures",
+    "stickers", "layers", "current_layer", "annotations", "scenes", "models", "groups", "definitions",
+    "dimensions", "scan_turn", "attached", "compact", "sheets",
+})
 DEFAULT_LAYER = "0"
 LAYER_PALETTE = [(231, 111, 81), (42, 157, 143), (233, 196, 106), (69, 123, 157), (244, 162, 97),
                  (138, 106, 176), (106, 153, 78), (214, 110, 140), (96, 165, 205), (190, 140, 90)]
@@ -421,6 +431,8 @@ class Project(GroupOps):
         self.measurements: list[dict] = []  # the Measure tool's distances {"a", "b"}: undone, never saved
         self.attached: dict[int, int] = {}  # model id -> the building it was made on (curtain walls, pipes ...)
         self.scenes: list[dict] = []  # saved views: {"name", "camera": {position, focal_point, up, ...}}
+        self.sheets: list[dict] = []  # drawing sheets (plain JSON-ready dicts), saved under "sheets"
+        self.extra_doc: dict = {}  # top-level keys of an opened file this copy does not know, written back as they were
         self.colors = dict(DEFAULT_COLORS)
         self.outline_params = OutlineParams()
         self.sticker_offset = 0.01  # metres in front of the surface
@@ -452,6 +464,7 @@ class Project(GroupOps):
             "groups": [g.copy() for g in self.groups],
             "definitions": [replace(d) for d in self.definitions],
             "compact": self.compact,
+            "sheets": copy.deepcopy(self.sheets),
             "scan_turn": getattr(self.data, "turned", None),  # Turn the scan (turning.py): the matrix, not the points
             "rev": self._rev,
         }
@@ -473,6 +486,7 @@ class Project(GroupOps):
         self.groups = [g.copy() for g in s.get("groups", [])]
         self.definitions = [replace(d) for d in s.get("definitions", [])]
         self.compact = s.get("compact")
+        self.sheets = copy.deepcopy(s.get("sheets", []))
         self._put_scan_turn(s.get("scan_turn"))
         self._rev = s.get("rev", self._rev)
 
@@ -621,6 +635,8 @@ class Project(GroupOps):
         self.measurements = []  # the Measure tool's distances
         self.attached = {}
         self.scenes = []
+        self.sheets = []
+        self.extra_doc = {}
 
     # ------------------------------------------------------------------ text labels and scenes
     def add_annotation(self, text: str, point) -> int:
@@ -2931,6 +2947,8 @@ class Project(GroupOps):
             doc["attached"] = attached
         if self.compact:
             doc["compact"] = dict(self.compact)
+        if self.sheets:
+            doc["sheets"] = copy.deepcopy(self.sheets)
         from .projectzip import ZipWriter
 
         with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
@@ -2942,6 +2960,8 @@ class Project(GroupOps):
             doc["stickers"] = [w.sticker(st) for st in self.stickers]
             doc["models"] = [w.model(m) for m in self.models]
             doc["definitions"] = [w.definition(d) for d in self.definitions]
+            for k, v in self.extra_doc.items():  # keys from a copy with more features: kept, never over ours
+                doc.setdefault(k, v)
             z.writestr("project.json", json.dumps(doc, indent=1))
         self._saved_rev = self._rev
 
@@ -3008,6 +3028,9 @@ class Project(GroupOps):
             prj.attached = {int(m): int(b) for m, b in doc.get("attached", [])}
             prj.scenes = [{"name": str(s["name"]), "camera": _plain(s.get("camera", {}))}
                           for s in doc.get("scenes", [])]
+
+            prj.sheets = [copy.deepcopy(s) for s in doc.get("sheets", []) if isinstance(s, dict)]
+            prj.extra_doc = {k: copy.deepcopy(v) for k, v in doc.items() if k not in KNOWN_KEYS}
 
             prj.groups = [Group.from_dict(g) for g in doc.get("groups", [])]
             prj.definitions = [reader.definition(d) for d in doc.get("definitions", [])]

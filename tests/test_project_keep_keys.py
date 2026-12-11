@@ -32,10 +32,10 @@ def _saved(tmp_path, name="a.ptsm"):
 
 def test_unknown_top_level_keys_survive_open_and_save(tmp_path):
     a = _saved(tmp_path)
-    _rewrite(a, lambda d: d.update(survey_points=[{"id": "P1", "xyz": [1, 2, 3]}], rooms={"x": 1}, future_flag=True))
+    _rewrite(a, lambda d: d.update(survey_points=[{"id": "P1", "xyz": [1, 2, 3]}], storeys={"x": 1}, future_flag=True))
     Project.open(a).save(tmp_path / "b.ptsm")
     doc = _json(tmp_path / "b.ptsm")
-    assert doc["survey_points"] == [{"id": "P1", "xyz": [1, 2, 3]}] and doc["rooms"] == {"x": 1}
+    assert doc["survey_points"] == [{"id": "P1", "xyz": [1, 2, 3]}] and doc["storeys"] == {"x": 1}
     assert doc["future_flag"] is True
 
 

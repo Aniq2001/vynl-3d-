@@ -42,9 +42,6 @@ EXT_GAP = 1.5  # extension lines start this far off the corner ...
 EXT_OVER = 1.5  # ... and run this far past their chain
 MIN_STOP_GAP = 3.0  # stops closer than this along a side are one
 MAX_STOPS = 40  # the gap grows until a side has at most this many stops
-MAX_DEPTH = 50.0  # a stop lies at most this far behind its side's outer edge (deeper ones belong to another side) ...
-END_DEPTH = 75.0  # ... a side's two extreme stops (the ends of its total) at most this far, except on the side of each
-#                   opposite pair whose extremes lie shallower: there at any depth, so each overall size shows once
 
 TEXT_OFF = 0.8  # between a dimension line and its text
 TEXT_CLEAR = 1.0  # a text stays centred on its span while its width plus this fits; spans shorter than two
@@ -74,6 +71,10 @@ DOOR_PROBE = 0.3  # how far each side of a door the footprint is probed for the 
 DOOR_REACH = 3.0  # a door is on a plan when its bottom is at most this far below the cut (its own floor)
 CLOSE_M = 1.0  # openings narrower than twice this (doorways) are closed when finding what a side sees
 CHAIN_POINT_WINS = 0.5  # a corner this close (along the side) to a registered chain point gives way to it
+MAX_DEPTH = 10.0  # a stop lies at most this far behind its side's outer edge (deeper ones belong to another side) ...
+END_DEPTH = 15.0  # ... a side's two extreme stops (the ends of its total) at most this far, except on the side of each
+#                   opposite pair whose extremes lie shallower: there at any depth, so each overall size shows once.
+#                   In metres, so a plan lists the same figures at every scale.
 NO_SWING = ("door_sliding", "door_shutter", "door_garage")  # drawn as they are, with no swing
 
 _COS_TURN = math.cos(math.radians(1.0))
@@ -539,9 +540,9 @@ class _Side:
                 return None
             lo, hi = vals.min(), vals.max()
             at_lo, at_hi = vals <= lo + gap, vals >= hi - gap
-            lo_ok = overall or self.W - feet[at_lo].max() <= END_DEPTH + 1e-6
-            hi_ok = overall or self.W - feet[at_hi].max() <= END_DEPTH + 1e-6
-            sel = self.W - feet <= MAX_DEPTH + 1e-6
+            lo_ok = overall or self.W - feet[at_lo].max() <= END_DEPTH * k + 1e-6
+            hi_ok = overall or self.W - feet[at_hi].max() <= END_DEPTH * k + 1e-6
+            sel = self.W - feet <= MAX_DEPTH * k + 1e-6
             if lo_ok:
                 sel |= at_lo
             if hi_ok:

@@ -1,6 +1,7 @@
 """Annotations of drawing sheets in the owner's floor-plan style: arrowed chains with totals, red labels, level marks,
 the model's own dimensions and door swings (sheets/annotate.py)."""
 import math
+import re
 
 import numpy as np
 import pytest
@@ -374,6 +375,29 @@ def test_room_centre_points_win_over_the_wall_faces_next_to_them():
     finally:
         unregister()
         scene._CACHE.clear()
+
+
+def _chain_numbers(prj, scale):
+    """The chain and total figures of a built plan (black dim texts that are plain numbers), as a sorted list."""
+    from postterra_sketchmapper.sheets.kinds import run_view
+    scene._CACHE.clear()
+    res, _ctx = run_view(prj, ViewSpec("plan", scale))
+    return sorted(t.text for t in _texts(res.drawing) if t.rgb == INK and re.fullmatch(r"\d+\.\d\d", t.text))
+
+
+def test_chains_list_the_same_numbers_at_every_scale():
+    """Which corners are stops is decided in metres, so a plan lists the same figures at 1:50 and 1:100."""
+    prj = design_l_shape()
+    assert _chain_numbers(prj, 50) == _chain_numbers(prj, 100) == sorted(
+        ["5.00", "7.00", "12.00", "5.00", "5.00", "10.00", "12.00", "10.00"])
+
+
+def test_st_peter_chains_list_the_same_numbers_at_1_100_and_1_200():
+    from sheets_fixtures import stpeter_or_skip
+    prj = stpeter_or_skip()
+    at_200 = _chain_numbers(prj, 200)
+    assert len(at_200) > 40 and at_200.count("1.00") >= 8  # the window bays
+    assert _chain_numbers(prj, 100) == at_200
 
 
 def test_st_peter_plan_chains_are_readable():

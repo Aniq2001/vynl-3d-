@@ -310,6 +310,32 @@ def test_busy_reads_the_real_process_list(monkeypatch):
         stand_in.wait(10)
 
 
+def test_a_store_python_uses_its_package_folder_that_other_programs_see():
+    """The Store Python hides its AppData writes from cargo and the checked app (12-11: 'Cargo.toml does not exist')."""
+    roaming, local = Path(r"C:\U\AppData\Roaming"), Path(r"C:\U\AppData\Local")
+    fam = "PythonSoftwareFoundation.Python.3.13_qbz5n2kfra8p0"
+    assert pu.real_roaming(roaming, local, "") == roaming
+    assert pu.real_roaming(roaming, local, fam) == local / "Packages" / fam / "LocalCache" / "Roaming"
+    assert isinstance(pu.package_family(), str)
+
+
+def test_what_the_publisher_writes_is_seen_by_the_programs_it_starts(tmp_path):
+    """A file under the publisher's own folder is there for a child process too (as cargo and the check need)."""
+    fam = pu.package_family()
+    base = pu.real_roaming(tmp_path / "Roaming", Path(os.environ.get("LOCALAPPDATA", tmp_path)), fam)
+    if fam:  # this Python is a Store Python: prove it on the real package folder, then clean up
+        probe = base / pu.NAME / f"child-view-{os.getpid()}.txt"
+    else:
+        probe = tmp_path / "Roaming" / pu.NAME / "child-view.txt"
+    probe.parent.mkdir(parents=True, exist_ok=True)
+    probe.write_text("seen", encoding="utf-8")
+    try:
+        r = subprocess.run(["cmd", "/c", "type", str(probe)], capture_output=True, text=True)
+        assert r.stdout.strip() == "seen", r.stderr
+    finally:
+        probe.unlink()
+
+
 def test_not_on_master_is_skipped(env):
     git(env.repo, "checkout", "-q", "-b", "trial")
     assert run(env) == "skipped: not on the main branch"

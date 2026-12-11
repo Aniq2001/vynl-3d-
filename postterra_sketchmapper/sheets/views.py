@@ -260,7 +260,8 @@ def _plan_setup(prj, spec, sc):
 
 
 def _plan_build(ctx) -> None:
-    items = [i for i in ctx.scene.items if not i.door]  # doors get swing symbols (annotations) instead
+    # swing doors get swing symbols (annotations) instead; sliding doors, shutters and garage doors draw as they are
+    items = [i for i in ctx.scene.items if not annotate.swings(i)]
     if not items:
         return
     _cut_faces(ctx)

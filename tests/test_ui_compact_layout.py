@@ -169,13 +169,17 @@ def test_the_command_line_is_one_row_in_the_status_row(win):
 
 
 def test_the_history_opens_on_click_and_for_help(win):
-    cmd = win.cmd_bar
+    cmd, bar = win.cmd_bar, win.statusBar()
+    row = bar.height()
     cmd.history_btn.click()
     _settle()
     assert cmd.history.isVisibleTo(win)
+    hist, edit = _rect(cmd.history, win), _rect(cmd.edit, win)
+    assert edit.height() >= 20 and hist.bottom() < edit.top(), "the messages sit above the typing box, not over it"
+    assert bar.height() >= row + hist.height() - 4, "the row grows to hold the messages"
     cmd.history_btn.click()
     _settle()
-    assert not cmd.history.isVisibleTo(win)
+    assert not cmd.history.isVisibleTo(win) and bar.height() <= row + 2
     QTest.keyClicks(cmd.edit, "help")
     QTest.keyClick(cmd.edit, Qt.Key_Return)
     _settle()

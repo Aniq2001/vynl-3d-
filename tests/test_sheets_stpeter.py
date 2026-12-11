@@ -13,7 +13,8 @@ import postterra_sketchmapper.sheets  # noqa: F401  (registers the built-in view
 from postterra_sketchmapper.sheets import layout, linework, paint
 from postterra_sketchmapper.sheets.kinds import run_view, visible_segments
 from postterra_sketchmapper.sheets.model import Sheet, ViewSpec
-from sheets_fixtures import stpeter_or_skip
+from postterra_sketchmapper.project import Project
+from sheets_fixtures import add_model, box_mesh, stpeter_or_skip
 
 MAX_MIDPOINTS = 400
 MIN_SPAN_MM = 0.2  # spans shorter than this on paper are left out of the oracle check (the T7 ruling)
@@ -213,3 +214,45 @@ def test_stpeter_no_edge_drawn_inside_the_cut(spec, engine):
     bad = np.flatnonzero(inside > 1e-6)
     assert len(bad) == 0, (f"{len(bad)} of {len(segs)} drawn spans run inside the cut, up to {inside.max():.2f} mm, "
                            f"e.g. view mm {[np.round([va[i], vb[i]], 2).tolist() for i in bad[:3]]}")
+
+
+@pytest.mark.parametrize("spec", [ViewSpec("plan", 100), ViewSpec("section", 100, options={"side": "N", "offset": 0})],
+                         ids=["plan", "section-N"])
+def test_stpeter_cut_material_is_filled(spec):
+    """Every closed cut loop that is not inside another one is solid cut material: the view's cut regions (poché or
+    hatch) cover it. St Peter's buttresses are separate solids overlapping the walls of one model; such an overlap
+    must not turn a buttress into a hole in its wall."""
+    prj = stpeter_or_skip()
+    ctx = run_view(prj, spec)[1]
+    loops = [shapely.Polygon(c) for c in ctx.cut.lines if len(c) >= 4 and np.allclose(c[0], c[-1])]
+    loops = [p if p.is_valid else p.buffer(0) for p in loops]
+    loops = [p for p in loops if p.area > 1e-6]
+    assert len(loops) > 10
+    filled = shapely.union_all([r.polygon for r in ctx.cut.regions])
+    tree = shapely.STRtree(loops)
+    bad = []
+    for i, p in enumerate(loops):
+        if any(j != i and loops[j].area > p.area and shapely.intersection(loops[j], p).area >= 0.999 * p.area
+               for j in tree.query(p)):
+            continue  # inside another loop: a hole, or another item's material
+        left = p.difference(filled).area / p.area
+        if left > 0.01:
+            bad.append((round(left, 3), np.round(p.centroid.coords[0], 1).tolist()))
+    assert not bad, f"{len(bad)} of {len(loops)} cut loops are not filled (share left empty, view mm): {bad[:5]}"
+
+
+def test_buttress_overlapping_its_wall_in_one_model_is_solid():
+    """The St Peter case on a typed design (runs without St Peter): one model holding a wall and a buttress that
+    overlaps it; the plan's cut fills both, with no hole where they overlap."""
+    prj = Project()
+    Vw, Fw = box_mesh(0.0, 0.0, 0.0, 10.0, 0.3, 3.0)
+    Vb, Fb = box_mesh(4.0, -0.4, 0.0, 5.0, 0.6, 2.0)
+    add_model(prj, "Wall and buttress", np.vstack([Vw, Vb]), np.vstack([Fw, Fb + len(Vw)]))
+    ctx = run_view(prj, ViewSpec("plan", 100))[1]
+    filled = shapely.union_all([r.polygon for r in ctx.cut.regions])
+    a = ctx.to_view(np.array([[4.0, -0.4, 0.0], [5.0, 0.6, 0.0]]))
+    buttress = shapely.box(a[0, 0], a[0, 1], a[1, 0], a[1, 1])
+    b = ctx.to_view(np.array([[0.0, 0.0, 0.0], [10.0, 0.3, 0.0]]))
+    wall = shapely.box(b[0, 0], b[0, 1], b[1, 0], b[1, 1])
+    assert filled.symmetric_difference(wall.union(buttress)).area < 1e-6
+    assert all(not r.polygon.interiors for r in ctx.cut.regions)

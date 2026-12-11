@@ -2,7 +2,9 @@
 
 The method (chain the cut segments into loops, then nest the loops so a loop inside an odd number of others is a
 hole) follows SketchCraft's ``core/src/section.rs`` (MIT, see LICENSE-sketchcraft.txt). The code is our own, written
-for triangle meshes with NumPy and shapely.
+for triangle meshes with NumPy and shapely. A loop counts as inside another only when that one holds (almost) all of
+it: loops that merely overlap, such as a buttress modelled as its own solid against a wall of the same model, are
+both solid.
 
 A region is per item (one building or model), so two buildings that touch stay two regions. A region that vanishes
 when shrunk by ``THIN_HALF`` metres is a wall (drawn solid); anything thicker is mass (drawn hatched).
@@ -17,6 +19,7 @@ from shapely.geometry import Polygon
 ON_PLANE = 1e-9  # m: a corner this close to the plane counts as on the positive side
 KEY_ROUND = 1e-6  # m: corners closer than this are one point when chaining
 THIN_HALF = 0.4  # m: a region that vanishes when shrunk by this is a wall
+INSIDE_SHARE = 0.999  # a loop is inside another (a hole, when once inside) when that one holds this share of its area
 
 
 @dataclass
@@ -170,10 +173,13 @@ def _regions(key, loops2d, k) -> list:
     m = len(shells)
     if m == 0:
         return []
-    # a loop is inside another that is bigger and holds a point of it (its representative point)
+    # a loop is inside another that is bigger and holds (almost) all of it; loops that only overlap (separate solids
+    # of one model, e.g. a buttress against its wall) are each solid, never a hole in the other
     areas = [p.area for p in shells]
     probes = [p.representative_point() for p in shells]
-    inside = [[i != j and areas[i] < areas[j] and shells[j].contains(probes[i]) for j in range(m)] for i in range(m)]
+    inside = [[i != j and areas[i] < areas[j] and shells[j].contains(probes[i])
+               and shells[j].intersection(shells[i]).area >= INSIDE_SHARE * areas[i] for j in range(m)]
+              for i in range(m)]
     depth = [sum(row) for row in inside]
     out = []
     for i in range(m):

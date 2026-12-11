@@ -1,16 +1,20 @@
 """Drawing primitives, the view-kind registry and the built-in views of drawing sheets."""
 import numpy as np
 import pytest
+from shapely.geometry import LineString, MultiLineString, Point
+from shapely.geometry import box as shp_box
 
+from postterra_sketchmapper.project import Project
 from postterra_sketchmapper.sheets import kinds
 from postterra_sketchmapper.sheets.drawing import (CLASSES, DASH, INK, LAYERS, POCHE, RED, WEIGHTS, Drawing, Fill,
                                                    Line, Logo, Text)
 from postterra_sketchmapper.sheets.kinds import (VIEW_KINDS, ViewContext, ViewKind, ViewResult, build_view,
                                                  chain_points, register_chain_points, register_contributor,
-                                                 register_view_kind, visible_segments)
+                                                 register_view_kind, run_view, visible_segments)
 from postterra_sketchmapper.sheets.model import ViewSpec
 from postterra_sketchmapper.sheets.scene import SceneGeometry
-from sheets_fixtures import design_box, design_two_buildings
+from sheets_fixtures import (add_model, design_box, design_courtyard, design_gable, design_l_shape,
+                             design_two_buildings, design_wall_with_windows, design_with_door)
 
 
 # ---- helpers ------------------------------------------------------------------------------------------------------

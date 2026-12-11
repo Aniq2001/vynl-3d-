@@ -1,0 +1,112 @@
+"""The reading order of skp.load_skp with the "skp_open" switch on and off."""
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).parent))
+
+from skp_helpers import DATA  # noqa: E402
+
+from postterra_sketchmapper import features, skp, skp_native, skp_open  # noqa: E402
+from postterra_sketchmapper.project import Project  # noqa: E402
+
+CHURCH = Path.home() / "Downloads" / "Telegram Desktop" / "ST_PETER_CHURCH.skp"
+SENTINEL = object()
+
+
+@pytest.fixture
+def on(monkeypatch):
+    monkeypatch.setenv("POSTTERRA_FEATURES", "skp_open")
+
+
+@pytest.fixture
+def off(monkeypatch):
+    monkeypatch.delenv("POSTTERRA_FEATURES", raising=False)
+    monkeypatch.setitem(features.DEFAULTS, "skp_open", False)
+
+
+@pytest.fixture
+def no_sdk(monkeypatch):
+    monkeypatch.setattr(skp, "find_dll", lambda: None)
+    monkeypatch.setattr(skp, "_api_instance", None)
+
+
+def fail(*a, **k):
+    raise AssertionError("this reader must not be called")
+
+
+def raise_(exc):
+    def f(*a, **k):
+        raise exc
+    return f
+
+
+def spy(monkeypatch, module, name):
+    """Wrap module.name; returns the list of (args, time) of its calls."""
+    real = getattr(module, name)
+    calls = []
+
+    def wrapper(*a, **k):
+        calls.append((a, time.perf_counter()))
+        return real(*a, **k)
+
+    monkeypatch.setattr(module, name, wrapper)
+    return calls
+
+
+def test_switch_off_an_old_file_still_asks_for_the_sdk(off, no_sdk):
+    with pytest.raises(skp.SketchUpUnavailable, match="2020 or older"):
+        skp.load_skp(DATA / "nesting_2013.skp")
+
+
+def test_switch_on_an_old_file_opens_without_the_sdk(on, no_sdk):
+    m = Project().import_model(DATA / "nesting_2013.skp")
+    assert sum(len(p.faces) for p in m.parts) > 0
+
+
+def test_2021_files_still_go_through_skp_native(on, monkeypatch):
+    monkeypatch.setattr(skp_open, "load", fail)
+    calls = spy(monkeypatch, skp_native, "load")
+    assert skp.load_skp(DATA / "nesting_2021.skp").parts
+    assert len(calls) == 1 and Path(calls[0][0][0]) == DATA / "nesting_2021.skp"
+
+
+def test_a_2021_file_skp_native_cant_follow_goes_to_openskp(on, monkeypatch):
+    monkeypatch.setattr(skp_native, "load", raise_(skp_native.SkpFormatError("odd")))
+    calls = spy(monkeypatch, skp_open, "load")
+    assert skp.load_skp(DATA / "nesting_2021.skp").parts
+    assert len(calls) == 1
+
+
+def test_the_sdk_is_only_the_last_try(on, monkeypatch):
+    monkeypatch.setattr(skp, "find_dll", lambda: Path("SketchUpAPI.dll"))
+    monkeypatch.setattr(skp, "_load_with_sdk", lambda path: SENTINEL)
+    assert skp.load_skp(DATA / "nesting_2013.skp") is not SENTINEL  # OpenSKP read it, SDK untouched
+    monkeypatch.setattr(skp_open, "load", raise_(skp_open.SkpOpenError("odd")))
+    assert skp.load_skp(DATA / "nesting_2013.skp") is SENTINEL
+
+
+def test_a_damaged_file_says_so_in_plain_words(on, no_sdk, tmp_path):
+    cut = tmp_path / "half.skp"
+    cut.write_bytes((DATA / "nesting_2017.skp").read_bytes()[:3000])
+    with pytest.raises(skp_open.SkpOpenError):  # the cut must really stop OpenSKP, or this test proves nothing
+        skp_open.load(cut)
+    with pytest.raises(skp.SketchUpUnavailable, match="half.skp.*damaged"):
+        Project().import_model(cut)  # not wrapped: the import window shows the (optional) SDK help
+
+
+def test_an_empty_file_says_it_has_no_faces(on, no_sdk):
+    with pytest.raises(ValueError, match="No faces found"):
+        skp.load_skp(DATA / "legacy_empty_2020.skp")
+
+
+@pytest.mark.skipif(not CHURCH.is_file(), reason="the user's own SketchUp 2024 file is not on this computer")
+def test_st_peter_opens_through_skp_native_with_no_extra_work(on, monkeypatch):
+    monkeypatch.setattr(skp_open, "load", fail)
+    calls = spy(monkeypatch, skp_native, "load")
+    t0 = time.perf_counter()
+    m = skp.load_skp(CHURCH)
+    assert len(calls) == 1 and calls[0][1] - t0 < 0.05
+    assert sum(len(p.faces) for p in m.parts) > 4_000_000

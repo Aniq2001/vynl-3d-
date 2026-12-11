@@ -281,3 +281,32 @@ def load(path):
     for p in parts:
         p.vertices = p.vertices - off
     return MeshModel(parts=parts, offset=off, source=str(path))
+
+
+def load_any(path):
+    """A .skp file as a MeshModel, trying the readers in turn: skp_native (2021+ files), then OpenSKP (any version),
+    then Trimble's SDK, only when it is set up and both built-in readers could not follow the file.
+
+    A ValueError (nothing visible in the file) passes straight up. When every reader fails, raises
+    skp.SketchUpUnavailable saying so in plain words."""
+    from . import skp, skp_native
+
+    name = Path(path).name
+    reason = ""
+    if skp_native.can_read(path):
+        try:
+            return skp_native.load(path)
+        except skp_native.SkpFormatError as e:
+            reason = str(e)
+    try:
+        return load(path)
+    except SkpOpenError as e:
+        reason = str(e)
+    if skp.find_dll() is not None:
+        try:
+            return skp._load_with_sdk(path)
+        except (skp.SketchUpUnavailable, skp.SketchUpError):
+            pass
+    raise skp.SketchUpUnavailable(
+        f"SketchMapper could not open {name} ({reason}). The file may be damaged, or saved by a SketchUp this reader "
+        f"doesn't know yet. Trimble's SketchUp C SDK can try it too (optional: ☰ File → SketchUp files…).")

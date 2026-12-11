@@ -12,7 +12,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 import numpy as np
-from shapely.geometry import Point, Polygon
+from shapely.geometry import Polygon
 
 ON_PLANE = 1e-9  # m: a corner this close to the plane counts as on the positive side
 KEY_ROUND = 1e-6  # m: corners closer than this are one point when chaining
@@ -62,7 +62,17 @@ def plane_segments(tris, origin, normal) -> np.ndarray:
         pts.append(a + (b - a) * t)
     seg = np.stack(pts, axis=1)
     keep = np.linalg.norm(seg[:, 0] - seg[:, 1], axis=1) > ON_PLANE
-    return seg[keep]
+    seg = seg[keep]
+    if len(seg) == 0:
+        return seg
+    # identical segments (same rounded ends, either way round) are one: two faces can emit the same in-plane edge
+    ends = np.round(seg / KEY_ROUND).astype(np.int64)
+    a, b = ends[:, 0], ends[:, 1]
+    swap = np.array([tuple(x) > tuple(y) for x, y in zip(a, b)])
+    lo = np.where(swap[:, None], b, a)
+    hi = np.where(swap[:, None], a, b)
+    _, first = np.unique(np.hstack([lo, hi]), axis=0, return_index=True)
+    return seg[np.sort(first)]
 
 
 def _key(p):
@@ -70,7 +80,11 @@ def _key(p):
 
 
 def chain_loops(segments):
-    """Join segments end to end: (closed loops, open chains), each a list of (N, 3). Loops do not repeat the start."""
+    """Join segments end to end: (closed loops, open chains), each a list of (N, 3). Loops do not repeat the start.
+
+    Where more than two segments meet, the walk keeps each key's place on its current path; coming back to a key
+    cuts that sub-loop out as its own loop, so rings touching at a point stay separate rings whatever the order.
+    """
     segs = np.asarray(segments, float).reshape(-1, 2, 3)
     n = len(segs)
     keys = [(_key(s[0]), _key(s[1])) for s in segs]
@@ -79,48 +93,55 @@ def chain_loops(segments):
         adj.setdefault(ka, []).append(i)
         adj.setdefault(kb, []).append(i)
     used = [False] * n
+    seen = set()
+    for i, (ka, kb) in enumerate(keys):  # a doubled segment (either way round) is one
+        pair = (ka, kb) if ka <= kb else (kb, ka)
+        if pair in seen:
+            used[i] = True
+        seen.add(pair)
+    loops: list = []
 
-    def other(i, k):
-        return 1 if keys[i][0] == k else 0
-
-    def walk(i, end):
-        """Follow from segment i's end `end` (0/1); returns (points after it, key reached, closed-on-key)."""
-        pts = []
-        k = keys[i][end]
+    def extend(pts, pkeys):
+        """Walk on from the last point of the path, cutting out every sub-loop that closes."""
+        where = {k: i for i, k in enumerate(pkeys)}
         while True:
+            k = pkeys[-1]
             nxt = next((j for j in adj.get(k, ()) if not used[j]), None)
             if nxt is None:
-                return pts, k
+                return
             used[nxt] = True
-            e = other(nxt, k)
-            if keys[nxt][e] == k:  # zero-length after rounding
+            e = 1 if keys[nxt][0] == k else 0
+            nk = keys[nxt][e]
+            if nk == k:  # zero length after rounding
                 continue
-            pts.append(segs[nxt][e])
-            k = keys[nxt][e]
-            if k == start_key:
-                return pts, k
+            if nk in where:
+                at = where[nk]
+                ring = pts[at:]
+                if len(ring) >= 3:
+                    loops.append(np.array(ring))
+                for gone in pkeys[at + 1:]:
+                    where.pop(gone, None)
+                del pts[at + 1:], pkeys[at + 1:]
+            else:
+                where[nk] = len(pts)
+                pts.append(segs[nxt][e])
+                pkeys.append(nk)
 
-    loops, opens = [], []
+    opens = []
     for s0 in range(n):
         if used[s0]:
             continue
         used[s0] = True
         if keys[s0][0] == keys[s0][1]:
             continue
-        start_key = keys[s0][0]
-        fwd, kend = walk(s0, 1)
-        pts = [segs[s0][0], segs[s0][1]] + fwd
-        if kend == start_key and len(pts) >= 4:
-            loops.append(np.array(pts[:-1]))  # last point repeats the first
-            continue
-        if kend == start_key:  # went back and forth: not a loop
-            opens.append(np.array(pts[:-1]))
-            continue
-        # open: continue backwards from the start
-        start_key = None
-        back, _ = walk(s0, 0)
-        pts = back[::-1] + pts
-        opens.append(np.array(pts))
+        pts = [segs[s0][0], segs[s0][1]]
+        pkeys = [keys[s0][0], keys[s0][1]]
+        extend(pts, pkeys)
+        pts.reverse()
+        pkeys.reverse()
+        extend(pts, pkeys)
+        if len(pts) >= 2:
+            opens.append(np.array(pts))
     return loops, opens
 
 
@@ -136,30 +157,31 @@ def _polygon(ring) -> Polygon | None:
 
 
 def _regions(key, loops2d, k) -> list:
-    polys = [_polygon(r) for r in loops2d]
-    polys = [p for p in polys if p is not None]
-    # a part of a MultiPolygon from buffer(0) is kept as its own loop
-    flat = []
-    for p in polys:
-        flat.extend(p.geoms if p.geom_type == "MultiPolygon" else [p])
-    polys = [Polygon(p.exterior) for p in flat if p.geom_type == "Polygon" and not p.is_empty]
-    m = len(polys)
+    # each loop's polygon; a part of a MultiPolygon from buffer(0) becomes its own shell and keeps its interiors
+    shells, own = [], []
+    for r in loops2d:
+        p = _polygon(r)
+        if p is None:
+            continue
+        for part in (p.geoms if p.geom_type == "MultiPolygon" else [p]):
+            if part.geom_type == "Polygon" and not part.is_empty:
+                shells.append(Polygon(part.exterior))
+                own.append([list(h.coords) for h in part.interiors])
+    m = len(shells)
     if m == 0:
         return []
-    # a loop is inside another when its first corner or the middle of its first edge is (as SketchCraft does)
-    probes = []
-    for p in polys:
-        c = p.exterior.coords
-        probes.append((Point(c[0]), Point((c[0][0] + c[1][0]) / 2, (c[0][1] + c[1][1]) / 2)))
-    inside = [[i != j and any(polys[j].contains(q) for q in probes[i]) for j in range(m)] for i in range(m)]
+    # a loop is inside another that is bigger and holds a point of it (its representative point)
+    areas = [p.area for p in shells]
+    probes = [p.representative_point() for p in shells]
+    inside = [[i != j and areas[i] < areas[j] and shells[j].contains(probes[i]) for j in range(m)] for i in range(m)]
     depth = [sum(row) for row in inside]
     out = []
     for i in range(m):
         if depth[i] % 2:
             continue
-        holes = [polys[h].exterior.coords[:] for h in range(m)
-                 if depth[h] % 2 == 1 and inside[h][i] and depth[h] == depth[i] + 1]
-        poly = Polygon(polys[i].exterior.coords[:], holes)
+        holes = own[i] + [list(shells[h].exterior.coords) for h in range(m)
+                          if depth[h] % 2 == 1 and inside[h][i] and depth[h] == depth[i] + 1]
+        poly = Polygon(shells[i].exterior.coords, holes)
         if not poly.is_valid:
             poly = poly.buffer(0)
         for part in (poly.geoms if poly.geom_type == "MultiPolygon" else [poly]):

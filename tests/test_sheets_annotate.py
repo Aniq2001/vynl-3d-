@@ -392,17 +392,24 @@ def test_chains_list_the_same_numbers_at_every_scale():
         ["5.00", "7.00", "12.00", "5.00", "5.00", "10.00", "12.00", "10.00"])
 
 
-def test_st_peter_chains_list_the_same_numbers_at_1_100_and_1_200():
+def test_st_peter_chains_list_the_same_numbers_at_1_100_and_1_200(monkeypatch):
+    """The stops are chosen in metres. Only the brief's merge of stops closer than MIN_STOP_GAP on paper differs by
+    scale, so 1:100 is also drawn with 1:200's merge distance in metres; the drawn lines themselves (sheets/views)
+    end up to 3 mm apart between scales, so the figures agree to the centimetre."""
     from sheets_fixtures import stpeter_or_skip
     prj = stpeter_or_skip()
     at_200 = _chain_numbers(prj, 200)
     assert len(at_200) > 40 and at_200.count("1.00") >= 8  # the window bays
-    assert _chain_numbers(prj, 100) == at_200
+    assert _chain_numbers(prj, 100).count("1.00") >= 8  # they don't vanish at 1:100
+    monkeypatch.setattr(annotate, "MIN_STOP_GAP", 2 * annotate.MIN_STOP_GAP)
+    at_100 = _chain_numbers(prj, 100)
+    assert len(at_100) == len(at_200)
+    assert np.abs(np.array(at_100, float) - np.array(at_200, float)).max() <= 0.0101
 
 
 def test_st_peter_plan_chains_are_readable():
     """St Peter at 1:200: no chain text overlaps another or the drawing, no chain line crosses what is drawn, and the
-    extension lines are short but for the ends of the overall length and width (one side of each)."""
+    extension lines are under 60 mm (12 m) but for the ends of the overall length and width (one side of each)."""
     from sheets_fixtures import stpeter_or_skip
     from postterra_sketchmapper.sheets.kinds import run_view
     prj = stpeter_or_skip()

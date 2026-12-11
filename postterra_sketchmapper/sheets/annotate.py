@@ -51,11 +51,6 @@ TEXT_PAD = 0.1  # round a chain text, kept clear of other texts and lines
 ROW_GAP = 1.0  # between the first and the second row of chain texts
 ROW_SHIFT = 1.0  # steps a second-row text slides along its chain to find room
 ANGLE_SNAP = 1.0  # degrees: a dominant direction this close to the paper's axes is the axes
-SIMPLIFY = 0.02  # corners this close to the line through their neighbours are none (cut loops along a wall)
-GRID = 0.001  # drawn lines are snapped to this grid before they are joined
-RAY_EPS = 0.05  # a corner's ray starts this far out from it
-FREE_SNAP = 0.2  # a line's loose end this close to another line is no corner (a gap left by hidden lines)
-SIL_SHRINK = 0.05  # the closed silhouette is shrunk by this before rays are tested against it
 LEVEL_GAP = 6.0  # level marks start this far right of the drawing
 LEVEL_LEN = 14.0  # shortest level line (it is made long enough for the longest label)
 LEVEL_TRI = (1.0, 1.6)  # their triangle: half width, height
@@ -71,6 +66,11 @@ DOOR_PROBE = 0.3  # how far each side of a door the footprint is probed for the 
 DOOR_REACH = 3.0  # a door is on a plan when its bottom is at most this far below the cut (its own floor)
 CLOSE_M = 1.0  # openings narrower than twice this (doorways) are closed when finding what a side sees
 CHAIN_POINT_WINS = 0.5  # a corner this close (along the side) to a registered chain point gives way to it
+SIMPLIFY = 0.002  # corners this close to the line through their neighbours are none (cut loops along a wall)
+GRID = 0.0001  # drawn lines are snapped to this grid before they are joined
+RAY_EPS = 0.005  # a corner's ray starts this far out from it
+FREE_SNAP = 0.02  # a line's loose end this close to another line is no corner (a gap left by hidden lines)
+SIL_SHRINK = 0.005  # the closed silhouette is shrunk by this before rays are tested against it
 MAX_DEPTH = 10.0  # a stop lies at most this far behind its side's outer edge (deeper ones belong to another side) ...
 END_DEPTH = 15.0  # ... a side's two extreme stops (the ends of its total) at most this far, except on the side of each
 #                   opposite pair whose extremes lie shallower: there at any depth, so each overall size shows once.
@@ -247,7 +247,7 @@ def plan_outline(ctx):
     if not parts:
         return None
     try:
-        u = unary_union(parts).simplify(SIMPLIFY, preserve_topology=True)
+        u = unary_union(parts).simplify(SIMPLIFY * _k(ctx), preserve_topology=True)
     except Exception:
         return None
     ps = _polys(u)
@@ -326,18 +326,19 @@ def _ring_segments(geom) -> np.ndarray:
     return np.concatenate(out) if out else np.zeros((0, 2, 2))
 
 
-def _corner_candidates(parts) -> np.ndarray:
+def _corner_candidates(parts, k: float) -> np.ndarray:
     """(N, 2) corners of merged, noded lines: where a line turns, where lines meet, and loose ends not just short
     of another line."""
     if not len(parts):
         return np.zeros((0, 2))
-    simp = shapely.simplify(parts, SIMPLIFY)
+    grid = GRID * k
+    simp = shapely.simplify(parts, SIMPLIFY * k)
     cands, ends, owner = [], [], []
     for i, p in enumerate(simp):
         c = shapely.get_coordinates(p)
         if len(c) < 2:
             continue
-        if len(c) >= 4 and np.allclose(c[0], c[-1], atol=GRID):
+        if len(c) >= 4 and np.allclose(c[0], c[-1], atol=grid):
             ring = c[:-1]
             d1, d2 = ring - np.roll(ring, 1, axis=0), np.roll(ring, -1, axis=0) - ring
             n = np.linalg.norm(d1, axis=1) * np.linalg.norm(d2, axis=1)
@@ -349,11 +350,12 @@ def _corner_candidates(parts) -> np.ndarray:
             owner += [i, i]
     if ends:
         E, own = np.array(ends), np.array(owner)
-        _, inv, cnt = np.unique(np.round(E / GRID).astype(np.int64), axis=0, return_inverse=True, return_counts=True)
+        _, inv, cnt = np.unique(np.round(E / grid).astype(np.int64), axis=0, return_inverse=True, return_counts=True)
         free = np.flatnonzero(cnt[np.asarray(inv).reshape(-1)] == 1)
         keep = np.ones(len(E), bool)
         if len(free):
-            qi, ti = shapely.STRtree(simp).query(shapely.points(E[free]), predicate="dwithin", distance=FREE_SNAP)
+            qi, ti = shapely.STRtree(simp).query(shapely.points(E[free]), predicate="dwithin",
+                                                     distance=FREE_SNAP * k)
             near = qi[ti != own[free][qi]]
             keep[free[np.unique(near)]] = False
         cands.append(E[keep])
@@ -361,7 +363,7 @@ def _corner_candidates(parts) -> np.ndarray:
     if not cands:
         return np.zeros((0, 2))
     C = np.concatenate(cands)
-    _, first = np.unique(np.round(C / GRID).astype(np.int64), axis=0, return_index=True)
+    _, first = np.unique(np.round(C / grid).astype(np.int64), axis=0, return_index=True)
     return C[np.sort(first)]
 
 
@@ -392,6 +394,7 @@ class _Frame:
     corners: np.ndarray  # (N, 2)
     pts: np.ndarray  # (M, 2) every point of the geometry
     ext: np.ndarray  # (K, 2) every point of everything drawn so far
+    k: float = 10.0  # view mm per metre
 
 
 def _plan_frame(ctx) -> _Frame | None:
@@ -405,14 +408,15 @@ def _plan_frame(ctx) -> _Frame | None:
     L = segs @ R if len(segs) else _ring_segments(local)
     if not len(L):
         return None
-    lines = shapely.union_all(shapely.linestrings(L), grid_size=GRID)
+    k = _k(ctx)
+    lines = shapely.union_all(shapely.linestrings(L), grid_size=GRID * k)
     if lines.is_empty:
         return None
     parts = shapely.get_parts(shapely.line_merge(lines))
-    sil_full = _silhouette(lines, local, _k(ctx))
+    sil_full = _silhouette(lines, local, k)
     sil = None
     if sil_full is not None:
-        sil = sil_full.buffer(-SIL_SHRINK)
+        sil = sil_full.buffer(-SIL_SHRINK * k)
         sil = None if sil.is_empty else sil
     if sil is not None:
         shapely.prepare(sil)
@@ -421,8 +425,8 @@ def _plan_frame(ctx) -> _Frame | None:
         pts = np.vstack([pts, shapely.get_coordinates(local)])
     ext = _prim_points(ctx.drawing)
     tree = shapely.STRtree(shapely.get_parts(lines))
-    return _Frame(R, lines, tree, parts, sil, sil_full, _corner_candidates(parts), pts,
-                  ext @ R if len(ext) else ext)
+    return _Frame(R, lines, tree, parts, sil, sil_full, _corner_candidates(parts, k), pts,
+                  ext @ R if len(ext) else ext, k)
 
 
 def _seen(fr: _Frame, P, O, w_to: float) -> np.ndarray:
@@ -430,8 +434,9 @@ def _seen(fr: _Frame, P, O, w_to: float) -> np.ndarray:
     does not enter the plan's silhouette."""
     if not len(P):
         return np.zeros(0, bool)
-    start = P + O * RAY_EPS
-    end = P + O[None, :] * np.maximum(w_to - P @ O, 2 * RAY_EPS)[:, None]
+    eps = RAY_EPS * fr.k
+    start = P + O * eps
+    end = P + O[None, :] * np.maximum(w_to - P @ O, 2 * eps)[:, None]
     rays = shapely.linestrings(np.stack([start, end], axis=1))
     hit = np.zeros(len(P), bool)
     hit[np.unique(fr.tree.query(rays, predicate="intersects")[0])] = True

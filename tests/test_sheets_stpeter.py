@@ -13,14 +13,15 @@ import postterra_sketchmapper.sheets  # noqa: F401  (registers the built-in view
 from postterra_sketchmapper.sheets import layout, linework, paint
 from postterra_sketchmapper.sheets.kinds import run_view, visible_segments
 from postterra_sketchmapper.sheets.model import Sheet, ViewSpec
-from postterra_sketchmapper.project import Project
-from sheets_fixtures import add_model, box_mesh, stpeter_or_skip
+from sheets_fixtures import design_room_cross_wall_pilaster, stpeter_or_skip
 
 MAX_MIDPOINTS = 400
 MIN_SPAN_MM = 0.2  # spans shorter than this on paper are left out of the oracle check (the T7 ruling)
 TOL_MM = 0.5
 STEP_MM = 0.5  # lines are compared at points this far apart along them, not only at their corners
 INSIDE_CUT_MM = 0.1  # how far inside a cut region a drawn edge may reach (view mm)
+MISSING_MM2 = 0.5  # cut material (view mm^2) the drawing may leave unfilled against the per-body oracle
+SECTION_N = ViewSpec("section", 100, options={"side": "N", "offset": 0})
 
 
 @pytest.fixture(params=["numpy", "rust"])
@@ -128,6 +129,33 @@ def _trimesh_cut(prj, ctx):
     return lines
 
 
+def _material_oracle(prj, ctx):
+    """Cut material made independently (view mm): trimesh splits each drawn model into its connected bodies and
+    sections each body with the view's plane; a body's closed loops are filled even-odd (a loop inside an odd number
+    of the body's other loops is a hole), and the bodies are joined."""
+    origin, normal = (np.asarray(v, float) for v in ctx.clip)
+    by_id = {m.id: m for m in prj.models}
+    filled = []
+    for it in ctx.scene.items:
+        if it.door:
+            continue
+        if it.key[0] == "m":
+            V, F = by_id[it.key[1]].world_mesh()
+        else:
+            V, F = it.tris.reshape(-1, 3), np.arange(3 * len(it.tris)).reshape(-1, 3)
+        for body in trimesh.Trimesh(vertices=V, faces=F, process=True).split(only_watertight=False):
+            path = body.section(plane_origin=origin, plane_normal=normal)
+            if path is None:
+                continue
+            acc = shapely.Polygon()
+            for loop in path.discrete:  # the closed paths
+                poly = shapely.Polygon(ctx.to_view(np.asarray(loop, float)))
+                acc = acc.symmetric_difference(poly if poly.is_valid else poly.buffer(0))
+            if not acc.is_empty:
+                filled.append(acc)
+    return shapely.union_all(filled) if filled else shapely.Polygon()
+
+
 # ---- the checks ---------------------------------------------------------------------------------------------------
 
 def test_stpeter_plan_sheet_in_under_20_s(qapp, tmp_path, engine):
@@ -136,8 +164,13 @@ def test_stpeter_plan_sheet_in_under_20_s(qapp, tmp_path, engine):
     sheet = Sheet(paper="A0", views=[ViewSpec("plan", 100)])
     out = paint.export_pdf(prj, [sheet], tmp_path / "p.pdf")
     took = time.perf_counter() - t
-    assert out.stat().st_size > 10_000
     assert took < 20.0, f"St Peter A0 plan at 1:100 took {took:.1f} s ({engine})"
+    from PySide6 import QtPdf
+
+    doc = QtPdf.QPdfDocument(None)
+    doc.load(str(out))
+    assert doc.status() == QtPdf.QPdfDocument.Status.Ready and doc.pageCount() == 1
+    assert b"/Subtype /Image" not in out.read_bytes()
 
 
 def test_stpeter_plan_cut_matches_an_independent_section():
@@ -154,8 +187,8 @@ def test_stpeter_plan_cut_matches_an_independent_section():
     assert far <= TOL_MM, f"trimesh's section is {far:.3f} mm from the plan's cut lines at view mm {at}"
 
 
-@pytest.mark.parametrize("spec", [ViewSpec("plan", 100), ViewSpec("elevation", 100, options={"side": "S"})],
-                         ids=["plan", "south-elevation"])
+@pytest.mark.parametrize("spec", [ViewSpec("plan", 100), ViewSpec("elevation", 100, options={"side": "S"}), SECTION_N],
+                         ids=["plan", "south-elevation", "section-N"])
 def test_stpeter_no_hidden_edge_drawn_visible(spec, engine):
     prj = stpeter_or_skip()
     ctx = run_view(prj, spec)[1]
@@ -194,8 +227,7 @@ def test_stpeter_ground_level_note_has_no_minus_zero():
     assert not any("-0.00" in t for t in texts)
 
 
-@pytest.mark.parametrize("spec", [ViewSpec("plan", 100), ViewSpec("section", 100, options={"side": "N", "offset": 0})],
-                         ids=["plan", "section-N"])
+@pytest.mark.parametrize("spec", [ViewSpec("plan", 100), SECTION_N], ids=["plan", "section-N"])
 def test_stpeter_no_edge_drawn_inside_the_cut(spec, engine):
     """The cut leaves the solids open, so a ray from inside a wall can see out of it: no outline or detail span may
     lie more than 0.1 mm inside the view's cut regions (they are filled or hatched; edges there are inside material)."""
@@ -216,43 +248,17 @@ def test_stpeter_no_edge_drawn_inside_the_cut(spec, engine):
                            f"e.g. view mm {[np.round([va[i], vb[i]], 2).tolist() for i in bad[:3]]}")
 
 
-@pytest.mark.parametrize("spec", [ViewSpec("plan", 100), ViewSpec("section", 100, options={"side": "N", "offset": 0})],
-                         ids=["plan", "section-N"])
-def test_stpeter_cut_material_is_filled(spec):
-    """Every closed cut loop that is not inside another one is solid cut material: the view's cut regions (poché or
-    hatch) cover it. St Peter's buttresses are separate solids overlapping the walls of one model; such an overlap
-    must not turn a buttress into a hole in its wall."""
-    prj = stpeter_or_skip()
-    ctx = run_view(prj, spec)[1]
-    loops = [shapely.Polygon(c) for c in ctx.cut.lines if len(c) >= 4 and np.allclose(c[0], c[-1])]
-    loops = [p if p.is_valid else p.buffer(0) for p in loops]
-    loops = [p for p in loops if p.area > 1e-6]
-    assert len(loops) > 10
-    filled = shapely.union_all([r.polygon for r in ctx.cut.regions])
-    tree = shapely.STRtree(loops)
-    bad = []
-    for i, p in enumerate(loops):
-        if any(j != i and loops[j].area > p.area and shapely.intersection(loops[j], p).area >= 0.999 * p.area
-               for j in tree.query(p)):
-            continue  # inside another loop: a hole, or another item's material
-        left = p.difference(filled).area / p.area
-        if left > 0.01:
-            bad.append((round(left, 3), np.round(p.centroid.coords[0], 1).tolist()))
-    assert not bad, f"{len(bad)} of {len(loops)} cut loops are not filled (share left empty, view mm): {bad[:5]}"
-
-
-def test_buttress_overlapping_its_wall_in_one_model_is_solid():
-    """The St Peter case on a typed design (runs without St Peter): one model holding a wall and a buttress that
-    overlaps it; the plan's cut fills both, with no hole where they overlap."""
-    prj = Project()
-    Vw, Fw = box_mesh(0.0, 0.0, 0.0, 10.0, 0.3, 3.0)
-    Vb, Fb = box_mesh(4.0, -0.4, 0.0, 5.0, 0.6, 2.0)
-    add_model(prj, "Wall and buttress", np.vstack([Vw, Vb]), np.vstack([Fw, Fb + len(Vw)]))
-    ctx = run_view(prj, ViewSpec("plan", 100))[1]
-    filled = shapely.union_all([r.polygon for r in ctx.cut.regions])
-    a = ctx.to_view(np.array([[4.0, -0.4, 0.0], [5.0, 0.6, 0.0]]))
-    buttress = shapely.box(a[0, 0], a[0, 1], a[1, 0], a[1, 1])
-    b = ctx.to_view(np.array([[0.0, 0.0, 0.0], [10.0, 0.3, 0.0]]))
-    wall = shapely.box(b[0, 0], b[0, 1], b[1, 0], b[1, 1])
-    assert filled.symmetric_difference(wall.union(buttress)).area < 1e-6
-    assert all(not r.polygon.interiors for r in ctx.cut.regions)
+@pytest.mark.parametrize("case", ["stpeter-plan", "stpeter-section-N", "room-cross-wall-plan"])
+def test_cut_material_is_all_filled(case):
+    """No cut material of the per-body oracle is left out of the drawn cut regions (one way: the oracle may miss
+    material where trimesh does not close a body's loops, e.g. St Peter's porch walls). The typed room with a cross
+    wall and a pilaster runs without St Peter."""
+    prj = design_room_cross_wall_pilaster() if case.startswith("room") else stpeter_or_skip()
+    ctx = run_view(prj, SECTION_N if case.endswith("section-N") else ViewSpec("plan", 100))[1]
+    want = _material_oracle(prj, ctx)
+    assert want.area > 100
+    drawn = shapely.union_all([r.polygon for r in ctx.cut.regions])
+    missing = want.difference(drawn)
+    parts = sorted(shapely.get_parts(missing), key=lambda g: -g.area)
+    assert missing.area <= MISSING_MM2, (f"{missing.area:.1f} mm2 of {want.area:.0f} mm2 of cut material is not filled, "
+                                         f"e.g. at view mm {[np.round(g.centroid.coords[0], 1).tolist() for g in parts[:3]]}")

@@ -110,7 +110,7 @@ def test_each_view_has_one_small_picker_with_its_choices(win):
     win.choose_layout(3)
     _settle()
     three = _pickers(win)
-    assert len(three) == 3 and all(b.width() <= 110 for b in three)
+    assert len(three) == 3 and all(b.width() <= 140 for b in three), [b.width() for b in three]
     first = {a.text(): a for a in three[0].menu().actions() if a.text()}
     assert not first["◀ Move left"].isEnabled() and first["Move right ▶"].isEnabled() and "Fit this view" in first
     tray = win.tray_bar

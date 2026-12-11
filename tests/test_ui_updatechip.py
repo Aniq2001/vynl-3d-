@@ -237,6 +237,35 @@ def test_bad_signature_is_ignored(env, win):
     assert not (env.inst / "app.next").exists() and win.update_chip.isHidden()
 
 
+@pytest.mark.parametrize("which", ["/manifest.json", "/manifest.json.sig"])
+def test_a_list_bigger_than_64_kb_is_not_read(env, win, which):
+    """The list and its signature are under 1 KB: a bigger file is not them, so reading stops (not kept in memory)."""
+    d = publish(env.server)
+    env.server.files[which] = env.server.files[which] + b" " * (2 * uc.LIST_MAX_BYTES)  # still signed/valid JSON
+    up = uc.install(win)
+    said = heard(up)
+    up.check_now(manual=True)
+    assert wait_until(lambda: "Couldn't check for updates right now. Try again later." in said)
+    assert wait_until(lambda: not up.busy)
+    assert "/" + d["zip"] not in env.server.hits and not (env.inst / "app.next").exists()
+    logged = (env.inst / "updates" / "update.log").read_text(encoding="utf-8")
+    assert f"{which[1:]}: bigger than 64 KB, so not an update list: not read" in logged, logged
+    assert uc.LIST_MAX_BYTES == 64 * 1024
+
+
+def test_a_list_just_under_64_kb_is_still_read(env, win):
+    d = publish(env.server)
+    data = env.server.files["/manifest.json"]
+    padded = data[:-1] + b" " * (uc.LIST_MAX_BYTES - len(data)) + data[-1:]  # JSON allows the spaces
+    assert len(padded) == uc.LIST_MAX_BYTES
+    env.server.files["/manifest.json"] = padded
+    env.server.files["/manifest.json.sig"] = ed25519.sign(SEED, padded).hex().encode() + b"\n"
+    up = uc.install(win)
+    up.check_now(manual=True)
+    assert wait_until(lambda: lu.staged_build(env.inst) == NEW)
+    assert "/" + d["zip"] in env.server.hits
+
+
 def test_other_runtime_offers_the_setup(env, win):
     setup = {"file": "PostTerra-SketchMapper-Setup-2.1.exe", "runtime_id": "runtime-two", "size": 1, "sha256": "0" * 64}
     d = publish(env.server, runtime="runtime-two", setup=setup)

@@ -280,8 +280,59 @@ One session per feature, at most two running at once on this PC. Each writes its
 3. **Then:** **2 Rooms and Wall pull**. Its rooms appear on plan sheets once 4 is in.
 4. **Last, alone:** **5 Speed**. It touches the drawing code every other feature uses.
 
-`features.py` and the *Open-source parts* list in Help › About are made by the first session that needs them (3 or
-4). The other sessions add their entries.
+`features.py` and `open_source.py` exist already (12-11, with `tests/test_features.py`). The `skp_open` session wires
+the *Open-source parts* list into Help › About; every session adds its own entries.
+
+## Decisions after the builder check (12-11)
+
+1. **Sources.** Download them from GitHub into a scratch folder outside the repo, never into it.
+   - OpenSKP from its release tag `python-v1.8.0`: `packages/python/src/openskp/`.
+   - SketchCraft from the `develop` branch: `core/src/room.rs`, `rectpoly.rs`, `wallpull.rs`, `draft/*.rs`,
+     `core/tests/`.
+   - Checked 12-11: OpenSKP's reader and writer are pure Python. They import numpy, `defusedxml` (replaced by our
+     `_safe_xml.py`), an optional `mapbox_earcut` (not shipped) and Pillow (shipped). Nothing compiled is needed.
+   - Port the tests that apply to SketchMapper's model, not literally every one, and list the skipped ones with why.
+2. **Layers exist.** They are `Project.layers` (`Layer(name, color, visible, locked)`), and every model has `layer`.
+   "Survey layer" means a layer named `Survey`, created when first needed. Contours and survey points go on it.
+   Rooms go on the current layer.
+3. **Project files.** New item kinds are new top-level keys in `project.json`: `survey_points`, `contours`,
+   `profiles`, `rooms`, `sheets`. `PROJECT_VERSION` stays the same.
+   - Older builds already ignore unknown keys (`doc.get`).
+   - From now on the loader also **keeps** unknown top-level keys and writes them back unchanged, so a project
+     saved by a copy that lacks a feature doesn't lose it. The sheets session adds this first; the others rely on
+     it.
+4. **Floor-plan style.** The owner's rules, from three example plans they sent:
+   - **Chains:** arrowed dimension chains (arrowheads, not ticks) outside the plan, room by room along every side,
+     wall centre to wall centre, plus total width and length.
+   - **Inside each room:** name, area, width × length (arrowed, wall face to wall face) and door widths.
+   - **Page:** a title such as "GROUND FLOOR PLAN", the scale, north arrow, scale bar bottom-left, and a note on
+     floors and floor heights.
+   - **Walls:** thin (inside about 0.12 m, outer at their real thickness). Doors are drawn as an open leaf with a
+     swing arc.
+   - **Colours and output:** room sizes in red. Deliver PDF and DXF with dimensions on their own layers.
+   - Every room always shows its numbers.
+5. **What a view includes.** With nothing selected, a view is the whole design. Plan cut height is 1.2 m above the
+   lowest `base_z` of the included buildings and rooms. Imported models (St Peter) count as geometry.
+   - Terrain is left out of plan, section and elevation linework, except as the ground line on sections and
+     elevations.
+   - Terrain and contours draw on site plans only.
+6. **Which terrain.** Contours use the selected terrain, else the only terrain, else the user is asked to pick one.
+   A profile path is sampled on the terrain under it (the first terrain it crosses), straight from the terrain
+   mesh's triangles. That mesh is also what the 1 mm acceptance is measured against.
+7. **Feature names are fixed** in `postterra_sketchmapper/features.py`, which already exists: `skp_open`, `sheets`,
+   `survey`, `rooms`, `speed`. `postterra_sketchmapper/open_source.py` (`PARTS`) also exists.
+   - The `skp_open` session wires Help › About › *Open-source parts* to `PARTS`.
+   - Each session adds its own entries and flips only its own default.
+8. **Benchmarks.**
+   - St Peter: the `.ptsm` in `Documents\PostTerra SketchMapper Projects\St Peter Church Kuching`.
+   - City: the largest Kuching city GDB the speed session finds among the 12-03 test batch outputs; name it in the
+     plan.
+   - 500 copies: built by the harness.
+   - Targets are measured against today's numbers on this PC (record the baseline first). A change ships when the
+     harness shows it faster. A target not reached is reported with numbers, not a failure that blocks the rest.
+9. **The SDK dialog** changes only when the OpenSKP read and write round trips pass and `skp_open` is switched on.
+10. **Title block.** The *drawn by* and *revision* fields are typed in the Sheets window. *Drawn by* is remembered
+    in the app's settings for the next sheet, never taken from the Windows user name. Revision defaults to "A".
 
 ## Left to the builder
 

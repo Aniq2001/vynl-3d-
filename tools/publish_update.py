@@ -60,7 +60,34 @@ import build_rust  # noqa: E402
 from postterra_sketchmapper import ed25519, liveupdate  # noqa: E402
 
 NAME = bp.NAME
-APP_DATA = Path(os.environ.get("APPDATA") or Path.home() / "AppData" / "Roaming") / NAME
+
+
+def package_family() -> str:
+    """The Microsoft Store package this Python runs in, or "" for an ordinary Python."""
+    if os.name != "nt":
+        return ""
+    try:
+        import ctypes
+        k32 = ctypes.windll.kernel32
+        n = ctypes.c_uint32(0)
+        if k32.GetCurrentPackageFamilyName(ctypes.byref(n), None) != 122 or not n.value:  # 122: buffer too small
+            return ""
+        buf = ctypes.create_unicode_buffer(n.value)
+        return buf.value if k32.GetCurrentPackageFamilyName(ctypes.byref(n), buf) == 0 else ""
+    except (AttributeError, OSError):
+        return ""
+
+
+def real_roaming(roaming: Path, local: Path, family: str) -> Path:
+    """Where this Python's AppData\\Roaming files really are. A Store Python keeps what it writes there in its own
+    package folder and shows it only to itself: cargo and the checked app, started from it, would look in the real
+    (empty) folder. With a package, the package folder's own path is used, which every program sees."""
+    return local / "Packages" / family / "LocalCache" / "Roaming" if family else roaming
+
+
+APP_DATA = real_roaming(Path(os.environ.get("APPDATA") or Path.home() / "AppData" / "Roaming"),
+                        Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local"),
+                        package_family()) / NAME
 KEY_PATH = APP_DATA / "update-signing.key"
 # reference\ (exe + runtime of the last --setup, its setup.json), check\ (the check runs there), work\ (the build),
 # rust-target\ (cargo's build folder, kept so a changed engine builds quickly)

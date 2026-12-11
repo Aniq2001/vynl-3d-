@@ -34,10 +34,10 @@ from pathlib import Path
 from . import __version__
 
 # the team's receiving address (docs/feedback-setup.md: Execute as Me, Anyone); empty would mean sending is off.
-# Moved to the team's new Google account on 2026-12-10; copies built before then send to the old account's address,
-# which passes every report on here (moveTo), so never delete the old script.
+# The owner's own account again since 2026-12-11. The 2026-12-11 13:25 build sends to a second account's address
+# (…AKfycbwxG7l2…), whose script passes every report on here (moveTo): never delete either script.
 RECEIVER_URL = ("https://script.google.com/macros/s/"
-                "AKfycbwxG7l2TZKm4f83MKZPoKSqTZ-ZcqxorRa9f28FiwR0ehfr17-PXC_MfTdTSbH75FkD/exec")
+                "AKfycbxixRYnWJLP_X-fTIS5Vkd7iXkbns5dQ0FTZRbsP-01bgn46n5Tg61uFDfYz95G1CA-/exec")
 SETTING_KEY = "feedback/receiver_url"  # a setting that overrides RECEIVER_URL (tests, or a new address early)
 
 KINDS = ("Problem", "Idea", "Praise", "Criticism")

@@ -425,6 +425,11 @@ def test_status_line_says_what_the_tool_does(win):
     win.statusBar().clearMessage()
     _settle()
     assert line.isVisibleTo(win.statusBar())
+    # it lies in the message's own place (a message takes its turn there), so the row keeps its room to type
+    win.resize(1500, 900)
+    _settle()
+    assert line.parentWidget() is win.status_message
+    assert line.geometry() == win.status_message.rect()
 
 
 def test_sketchup_layout_in_one_click_and_back(win):

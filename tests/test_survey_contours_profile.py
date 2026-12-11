@@ -70,7 +70,7 @@ def test_flat_and_empty_give_no_lines():
 
 
 def test_contours_of_a_million_triangles_under_3_seconds():
-    n = 707
+    n = 708
     x = np.linspace(0, 700, n + 1)
     gx, gy = np.meshgrid(x, x, indexing="ij")
     V = np.column_stack([gx.ravel(), gy.ravel(), (20 * np.sin(gx / 60) * np.cos(gy / 45) + gx / 20).ravel()])

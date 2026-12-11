@@ -5,8 +5,9 @@
 A vertex counts as on or above level ``k * interval`` when ``floor(z / interval) >= k``; a triangle is cut by
 the level when its vertices are not all on one side. Using the whole-number band of each vertex keeps the
 test exact (no rounding can make two triangles disagree about a shared edge). Each cut triangle gives one
-segment between two of its edges; segments are chained into polylines through the edges they share, so a
-line round a hill comes back to its first point."""
+segment between two of its edges, run with higher ground on its left; segments are chained into polylines
+through the edges they share (vectorised pointer jumping), so a line round a hill comes back to its first
+point."""
 from __future__ import annotations
 
 import numpy as np
@@ -64,6 +65,56 @@ def _chain(S0, S1, n):
     return out
 
 
+def _chain_directed(S0, S1, n):
+    """(flat node ids, lengths) of the polylines through directed segments S0[i] -> S1[i], all in NumPy
+    (pointer jumping), or None when some node has two segments out or two in (then use ``_chain``)."""
+    if np.bincount(S0, minlength=n).max(initial=0) > 1 or np.bincount(S1, minlength=n).max(initial=0) > 1:
+        return None
+    succ = np.full(n + 1, n, np.int64)  # n is the end of every open line
+    succ[S0] = S1
+    pred = np.full(n, -1, np.int64)
+    pred[S1] = S0
+    # closed loops: find each loop's smallest node and cut the loop just before it
+    J, mn = succ.copy(), np.arange(n + 1)
+    mn[n] = n + 1
+    while True:
+        mn = np.minimum(mn, mn[J])
+        J2 = J[J]
+        if np.array_equal(J2, J):
+            break
+        J = J2
+    nodes = np.arange(n)
+    loop = J[:n] != n
+    rep = loop & (mn[:n] == nodes)
+    pred[rep] = -1
+    # rank of each node from the head of its line
+    P = np.where(pred < 0, nodes, pred)
+    d = (pred >= 0).astype(np.int64)
+    while True:
+        PP = P[P]
+        if np.array_equal(PP, P):
+            break
+        d = d + d[P]
+        P = PP
+    order = np.lexsort((d, P))
+    heads, start, lens = np.unique(P[order], return_index=True, return_counts=True)
+    closed = loop[heads]
+    if closed.any():  # a loop ends back at its first point
+        ins = start[closed] + lens[closed]
+        order = np.insert(order, ins, heads[closed])
+        lens = lens + closed
+    return order, lens
+
+
+def _chain_flat(S0, S1, n):
+    out = _chain_directed(S0, S1, n)
+    if out is not None:
+        return out
+    paths = _chain(S0, S1, n)
+    lens = np.fromiter(map(len, paths), np.int64, len(paths))
+    return np.fromiter((u for path in paths for u in path), np.int64, int(lens.sum())), lens
+
+
 def contour_lines(V, F, interval: float = 1.0, index_every: int = 5):
     """[(level, is_index, pts (N, 3)), ...] for every level ``k * interval`` that cuts the terrain (V, F)."""
     interval = float(interval)
@@ -89,10 +140,14 @@ def contour_lines(V, F, interval: float = 1.0, index_every: int = 5):
     tri, k = tri[order], k[order]
 
     above = Q[tri] >= k[:, None]  # (P, 3)
-    cut = above[:, _EA] != above[:, _EB]  # exactly two edges per pair
-    e1 = np.argmax(cut, 1)
-    e2 = 2 - np.argmax(cut[:, ::-1], 1)
+    # each cut triangle has one edge going (anticlockwise) from above to below and one from below to above;
+    # the segment runs from the first to the second, so higher ground is on its left
+    e1 = np.argmax(above[:, _EA] & ~above[:, _EB], 1)
+    e2 = np.argmax(~above[:, _EA] & above[:, _EB], 1)
     Ft = F[tri]
+    A, B, C = (V[Ft[:, i], :2] for i in range(3))
+    cw = (B[:, 0] - A[:, 0]) * (C[:, 1] - A[:, 1]) - (B[:, 1] - A[:, 1]) * (C[:, 0] - A[:, 0]) < 0
+    e1, e2 = np.where(cw, e2, e1), np.where(cw, e1, e2)
     rows = np.arange(len(tri))
     N = np.int64(len(V))
 
@@ -115,11 +170,14 @@ def contour_lines(V, F, interval: float = 1.0, index_every: int = 5):
         P = V[va] + t[:, None] * (V[vb] - V[va])
         P[:, 2] = level
         flag = is_index_level(level, interval, index_every)
-        for path in _chain(inv[:m], inv[m:], len(ukeys)):
-            pts = P[path]
-            keep = np.ones(len(pts), bool)
-            keep[1:] = np.any(pts[1:] != pts[:-1], axis=1)  # drop repeats where a line runs through a vertex
-            pts = pts[keep]
-            if len(pts) >= 2:
-                out.append((level, flag, pts))
+        flat, lens = _chain_flat(inv[:m], inv[m:], len(ukeys))
+        pts = P[flat]
+        keep = np.ones(len(pts), bool)
+        keep[1:] = np.any(pts[1:] != pts[:-1], axis=1)  # drop repeats where a line runs through a vertex
+        starts = np.cumsum(lens) - lens
+        keep[starts] = True
+        kept = np.add.reduceat(keep.astype(np.int64), starts)
+        for piece, n in zip(np.split(pts[keep], np.cumsum(kept)[:-1]), kept.tolist()):
+            if n >= 2:
+                out.append((level, flag, piece))
     return out

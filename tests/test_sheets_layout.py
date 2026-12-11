@@ -14,7 +14,7 @@ try:  # the built-in views are written by another task
 except ImportError:  # pragma: no cover
     pass
 
-from tests.sheets_fixtures import design_box, design_two_buildings
+from sheets_fixtures import design_box, design_two_buildings
 
 TODAY = datetime.date(2026, 12, 11)
 
@@ -105,7 +105,6 @@ def test_north_arrow_turns_with_the_project_north():
     base = _arrow(_compose(prj))
     tip = base[0] - base[1:].mean(0)
     assert abs(tip[0]) < 1e-6 and tip[1] > 0
-    prj.location = type("L", (), {"north": 0.0})() if prj.location is None else prj.location
     prj.location.north = 90.0
     turned = _arrow(_compose(prj))
     tip2 = turned[0] - turned[1:].mean(0)

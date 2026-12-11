@@ -41,9 +41,11 @@ def _chain(S0, S1, n):
 
     def walk(u, s):
         path = [u]
+        ahead = 0  # segments walked the way they point, less those walked backwards
         while s >= 0:
             seen[s] = 1
             a, b = s0[s], s1[s]
+            ahead += 1 if a == u else -1
             u = b if a == u else a
             path.append(u)
             c1, c2 = n1[u], n2[u]
@@ -53,7 +55,7 @@ def _chain(S0, S1, n):
                 s = c2
             else:
                 s = -1
-        return path
+        return path if ahead >= 0 else path[::-1]  # keep the segments' direction (higher ground on the left)
 
     for u in np.flatnonzero(deg == 1).tolist():  # open lines start at a loose end
         s = n1[u]
@@ -168,6 +170,7 @@ def contour_lines(V, F, interval: float = 1.0, index_every: int = 5):
         za, zb = z[va], z[vb]
         t = np.clip((level - za) / (zb - za), 0.0, 1.0)
         P = V[va] + t[:, None] * (V[vb] - V[va])
+        level = round(level, 9)  # 0.3, not 0.30000000000000004
         P[:, 2] = level
         flag = is_index_level(level, interval, index_every)
         flat, lens = _chain_flat(inv[:m], inv[m:], len(ukeys))
@@ -177,7 +180,10 @@ def contour_lines(V, F, interval: float = 1.0, index_every: int = 5):
         starts = np.cumsum(lens) - lens
         keep[starts] = True
         kept = np.add.reduceat(keep.astype(np.int64), starts)
-        for piece, n in zip(np.split(pts[keep], np.cumsum(kept)[:-1]), kept.tolist()):
-            if n >= 2:
-                out.append((level, flag, piece))
+        pts = pts[keep]
+        ends = np.cumsum(kept)
+        long_ = np.flatnonzero(kept >= 2).tolist()
+        e = ends.tolist()
+        b = (ends - kept).tolist()
+        out.extend((level, flag, pts[b[i]:e[i]]) for i in long_)
     return out

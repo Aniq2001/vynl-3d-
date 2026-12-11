@@ -2,9 +2,13 @@
 
 * ``sample_profile(V, F, path_xy, step)``: a point every *step* metres along the path, at every path point
   and wherever the path crosses a triangle edge, so the profile is the mesh's own surface (straight between
-  samples). Heights are barycentric on the triangle under each point; off the terrain they are NaN.
+  samples). Heights are barycentric on the triangle under each point; off the terrain they are NaN. Where
+  faces overlap in plan (a vertical kerb or wall, doubled faces) the point takes the first such triangle.
 * ``first_terrain_under(terrains, path_xy)``: which of several terrains the path meets first.
-* ``profile_csv(data)``: the profile as CSV text."""
+* ``profile_csv(data)``: the profile as CSV text.
+
+The triangles near the path are put once into a uniform grid; each path segment only looks at the grid
+cells it runs through, so the cost follows the triangles near the path, not the whole terrain."""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -12,6 +16,8 @@ from dataclasses import dataclass
 import numpy as np
 
 _EPS = 1e-9
+_MAX_SIDE = 2000  # grid cells along the longer side at most
+_CHUNK = 2_000_000  # (point or segment, triangle) pairs tested at a time
 
 
 @dataclass
@@ -32,102 +38,128 @@ def _path(path_xy):
     return P, cum
 
 
-def _candidates(V, F, P, pad):
-    """Triangles whose plan box overlaps the box of some path segment."""
-    T = V[F][:, :, :2]
-    tmin, tmax = T.min(1), T.max(1)
-    hit = np.zeros(len(F), bool)
-    for a, b in zip(P[:-1], P[1:]):
-        lo, hi = np.minimum(a, b) - pad, np.maximum(a, b) + pad
-        hit |= np.all(tmin <= hi, 1) & np.all(tmax >= lo, 1)
-    return np.flatnonzero(hit)
+def _expand(starts, counts):
+    """Flat indices start[i] .. start[i] + count[i] - 1 for every i, and the i each belongs to."""
+    owner = np.repeat(np.arange(len(counts)), counts)
+    off = np.arange(int(counts.sum())) - np.repeat(np.cumsum(counts) - counts, counts)
+    return np.repeat(starts, counts) + off, owner
 
 
-def _crossings(V, F, cand, P, cum):
-    """Chainages where the path crosses an edge of the candidate triangles."""
-    if not len(cand):
-        return np.zeros(0)
-    Fc = F[cand]
-    E = np.sort(np.vstack([Fc[:, [0, 1]], Fc[:, [1, 2]], Fc[:, [2, 0]]]), axis=1)
-    E = np.unique(E, axis=0)
-    A, B = V[E[:, 0], :2], V[E[:, 1], :2]
-    emin, emax = np.minimum(A, B), np.maximum(A, B)
-    out = []
-    for i, (p0, p1) in enumerate(zip(P[:-1], P[1:])):
-        L = cum[i + 1] - cum[i]
-        if L <= 0:
-            continue
-        lo, hi = np.minimum(p0, p1) - _EPS, np.maximum(p0, p1) + _EPS
-        sel = np.flatnonzero(np.all(emin <= hi, 1) & np.all(emax >= lo, 1))
-        if not len(sel):
-            continue
-        a, e = A[sel], B[sel] - A[sel]
-        d = p1 - p0
-        den = d[0] * e[:, 1] - d[1] * e[:, 0]
-        ok = np.abs(den) > 1e-15 * L * np.hypot(e[:, 0], e[:, 1])
-        w = a[ok] - p0
-        s = (w[:, 0] * e[ok, 1] - w[:, 1] * e[ok, 0]) / den[ok]
-        u = (w[:, 0] * d[1] - w[:, 1] * d[0]) / den[ok]
-        good = (s >= -_EPS) & (s <= 1 + _EPS) & (u >= -_EPS) & (u <= 1 + _EPS)
-        out.append(cum[i] + np.clip(s[good], 0, 1) * L)
-    return np.concatenate(out) if out else np.zeros(0)
+class _Grid:
+    """The terrain's triangles whose plan box meets the box *lo*-*hi*, binned in a uniform grid."""
 
+    def __init__(self, V, F, lo, hi):
+        self.V, self.F = V, F
+        self.empty = True
+        if not len(F):
+            return
+        T = V[F][:, :, :2]
+        tmin, tmax = T.min(1), T.max(1)
+        near = np.flatnonzero(np.all(tmin <= hi, 1) & np.all(tmax >= lo, 1))
+        if not len(near):
+            return
+        self.empty = False
+        self.tri = near
+        tmin, tmax = tmin[near], tmax[near]
+        size = float(np.median(np.max(tmax - tmin, 1)))
+        self.lo = np.maximum(tmin.min(0), lo)
+        span = np.maximum(np.minimum(tmax.max(0), hi) - self.lo, 0.0)
+        self.h = h = max(size, float(span.max()) / _MAX_SIDE, 1e-6)
+        self.nx, self.ny = nx, ny = (np.floor(span / h).astype(np.int64) + 1).tolist()
+        pad = 1e-7 * max(1.0, float(span.max()))  # a point a hair past a triangle's box still finds it
+        i0 = np.clip(np.floor((tmin - pad - self.lo) / h).astype(np.int64), 0, [nx - 1, ny - 1])
+        i1 = np.clip(np.floor((tmax + pad - self.lo) / h).astype(np.int64), 0, [nx - 1, ny - 1])
+        cy = i1[:, 1] - i0[:, 1] + 1
+        cnt = (i1[:, 0] - i0[:, 0] + 1) * cy
+        r, t = _expand(np.zeros(len(cnt), np.int64), cnt)
+        cell = (i0[t, 0] + r // cy[t]) * ny + i0[t, 1] + r % cy[t]
+        order = np.argsort(cell, kind="stable")
+        self.cell_tri = t[order]  # index into self.tri
+        counts = np.bincount(cell, minlength=nx * ny)
+        self.first = np.cumsum(counts) - counts
+        self.count = counts
 
-def _locate_heights(V, F, cand, xy):
-    """Barycentric height at each plan point on the candidate triangle under it (NaN where there is none)."""
-    z = np.full(len(xy), np.nan)
-    if not len(cand) or not len(xy):
+    def _cells(self, xy):
+        g = np.floor((xy - self.lo) / self.h).astype(np.int64)
+        ok = (g[:, 0] >= -1) & (g[:, 1] >= -1) & (g[:, 0] <= self.nx) & (g[:, 1] <= self.ny)
+        g = np.clip(g, 0, [self.nx - 1, self.ny - 1])
+        return g, ok
+
+    def _pairs(self, cells, owner):
+        """(owner, triangle index into self.tri) for every triangle binned in each cell."""
+        idx, which = _expand(self.first[cells], self.count[cells])
+        return owner[which], self.cell_tri[idx]
+
+    def heights(self, xy):
+        """Barycentric height at each plan point on the triangle under it (NaN where there is none)."""
+        xy = np.asarray(xy, float).reshape(-1, 2)
+        z = np.full(len(xy), np.nan)
+        if self.empty or not len(xy):
+            return z
+        g, ok = self._cells(xy)
+        pts = np.flatnonzero(ok)
+        pid, t = self._pairs(g[pts, 0] * self.ny + g[pts, 1], pts)
+        for s in range(0, len(pid), _CHUNK):
+            self._bary(xy, z, pid[s:s + _CHUNK], t[s:s + _CHUNK])
         return z
-    T = V[F[cand]]  # (m, 3, 3)
-    tmin, tmax = T[:, :, :2].min(1), T[:, :, :2].max(1)
-    size = np.median(np.max(tmax - tmin, 1))
-    lo = tmin.min(0)
-    span = tmax.max(0) - lo
-    h = max(size, float(span.max()) / 2000.0, 1e-6)
-    nx, ny = (np.floor(span / h).astype(np.int64) + 1).tolist()
-    pad = 1e-7 * max(1.0, float(span.max()))  # a point a hair past a triangle's box still finds it
-    i0 = np.maximum(np.floor((tmin - pad - lo) / h).astype(np.int64), 0)
-    i1 = np.minimum(np.floor((tmax + pad - lo) / h).astype(np.int64), [nx - 1, ny - 1])
-    cx, cy = i1[:, 0] - i0[:, 0] + 1, i1[:, 1] - i0[:, 1] + 1
-    cnt = cx * cy
-    tri = np.repeat(np.arange(len(T)), cnt)
-    r = np.arange(int(cnt.sum())) - np.repeat(np.cumsum(cnt) - cnt, cnt)
-    gx = i0[tri, 0] + r // cy[tri]
-    gy = i0[tri, 1] + r % cy[tri]
-    cell = gx * ny + gy
-    order = np.argsort(cell, kind="stable")
-    cell_sorted, tri_sorted = cell[order], tri[order]
-    first = np.searchsorted(cell_sorted, np.arange(nx * ny))
-    last = np.searchsorted(cell_sorted, np.arange(nx * ny), side="right")
 
-    g = np.floor((xy - lo) / h).astype(np.int64)
-    # a point on a cell's far side may sit on a triangle registered only up to that line: clamp in range
-    inside = np.all(g >= -1, 1) & (g[:, 0] <= nx) & (g[:, 1] <= ny)
-    g = np.minimum(np.maximum(g, 0), [nx - 1, ny - 1])
-    pc = g[:, 0] * ny + g[:, 1]
-    pts = np.flatnonzero(inside)
-    n = last[pc[pts]] - first[pc[pts]]
-    pid = np.repeat(pts, n)
-    off = np.arange(int(n.sum())) - np.repeat(np.cumsum(n) - n, n)
-    cand_t = tri_sorted[np.repeat(first[pc[pts]], n) + off]
-    if not len(pid):
-        return z
-    a, b, c = T[cand_t, 0], T[cand_t, 1], T[cand_t, 2]
-    p = xy[pid]
-    v0, v1, v2 = b[:, :2] - a[:, :2], c[:, :2] - a[:, :2], p - a[:, :2]
-    den = v0[:, 0] * v1[:, 1] - v0[:, 1] * v1[:, 0]
-    good = np.abs(den) > 1e-14
-    den = np.where(good, den, 1.0)
-    w1 = (v2[:, 0] * v1[:, 1] - v2[:, 1] * v1[:, 0]) / den
-    w2 = (v0[:, 0] * v2[:, 1] - v0[:, 1] * v2[:, 0]) / den
-    w0 = 1.0 - w1 - w2
-    hit = good & (w0 >= -_EPS) & (w1 >= -_EPS) & (w2 >= -_EPS)
-    if not hit.any():
-        return z
-    zz = w0 * a[:, 2] + w1 * b[:, 2] + w2 * c[:, 2]
-    hp, idx = np.unique(pid[hit], return_index=True)
-    z[hp] = zz[hit][idx]
-    return z
+    def _bary(self, xy, z, pid, t):
+        tri = self.F[self.tri[t]]
+        a, b, c = self.V[tri[:, 0]], self.V[tri[:, 1]], self.V[tri[:, 2]]
+        v0, v1, v2 = b[:, :2] - a[:, :2], c[:, :2] - a[:, :2], xy[pid] - a[:, :2]
+        den = v0[:, 0] * v1[:, 1] - v0[:, 1] * v1[:, 0]
+        good = np.abs(den) > 1e-14
+        den = np.where(good, den, 1.0)
+        w1 = (v2[:, 0] * v1[:, 1] - v2[:, 1] * v1[:, 0]) / den
+        w2 = (v0[:, 0] * v2[:, 1] - v0[:, 1] * v2[:, 0]) / den
+        w0 = 1.0 - w1 - w2
+        hit = good & (w0 >= -_EPS) & (w1 >= -_EPS) & (w2 >= -_EPS) & np.isnan(z[pid])
+        if hit.any():
+            zz = w0 * a[:, 2] + w1 * b[:, 2] + w2 * c[:, 2]
+            hp, i = np.unique(pid[hit], return_index=True)
+            z[hp] = zz[hit][i]
+
+    def crossings(self, P, cum):
+        """Chainages where the path crosses an edge of the binned triangles."""
+        if self.empty:
+            return np.zeros(0)
+        # sample each segment at most one cell apart: a piece that short only runs through the 3 x 3 cells
+        # round its start, so those cells hold every triangle the segment can meet
+        L = np.diff(cum)
+        n = np.where(L > 0, np.ceil(L / self.h).astype(np.int64) + 1, 0)
+        k, seg = _expand(np.zeros(len(n), np.int64), n)
+        f = k / np.maximum(n[seg] - 1, 1)
+        g, ok = self._cells(P[seg] + f[:, None] * (P[seg + 1] - P[seg]))
+        g, seg = g[ok], seg[ok]
+        dx, dy = np.meshgrid([-1, 0, 1], [-1, 0, 1])
+        gx = (g[:, :1] + dx.ravel()).ravel()
+        gy = (g[:, 1:] + dy.ravel()).ravel()
+        seg = np.repeat(seg, 9)
+        inside = (gx >= 0) & (gy >= 0) & (gx < self.nx) & (gy < self.ny)
+        sc = np.unique(seg[inside] * (self.nx * self.ny) + gx[inside] * self.ny + gy[inside])
+        seg, t = self._pairs(sc % (self.nx * self.ny), sc // (self.nx * self.ny))
+        st = np.unique(seg * len(self.tri) + t)
+        seg, t = st // len(self.tri), st % len(self.tri)
+        out = []
+        for s in range(0, len(seg), _CHUNK // 3):
+            out.append(self._cross(P, cum, seg[s:s + _CHUNK // 3], t[s:s + _CHUNK // 3]))
+        return np.concatenate(out) if out else np.zeros(0)
+
+    def _cross(self, P, cum, seg, t):
+        tri = self.F[self.tri[t]]
+        E = np.sort(np.concatenate([tri[:, [0, 1]], tri[:, [1, 2]], tri[:, [2, 0]]]), axis=1)
+        seg = np.tile(seg, 3)
+        A, B = self.V[E[:, 0], :2], self.V[E[:, 1], :2]
+        p0, p1 = P[seg], P[seg + 1]
+        d, e, w = p1 - p0, B - A, A - p0
+        Ls = cum[seg + 1] - cum[seg]
+        den = d[:, 0] * e[:, 1] - d[:, 1] * e[:, 0]
+        ok = np.abs(den) > 1e-15 * Ls * np.hypot(e[:, 0], e[:, 1])
+        den = np.where(ok, den, 1.0)
+        s = (w[:, 0] * e[:, 1] - w[:, 1] * e[:, 0]) / den
+        u = (w[:, 0] * d[:, 1] - w[:, 1] * d[:, 0]) / den
+        good = ok & (s >= -_EPS) & (s <= 1 + _EPS) & (u >= -_EPS) & (u <= 1 + _EPS)
+        return cum[seg[good]] + np.clip(s[good], 0, 1) * Ls[good]
 
 
 def _xy_at(P, cum, ch):
@@ -143,6 +175,11 @@ def _terrain(V, F):
     return V, F
 
 
+def _grid(V, F, P):
+    pad = 1e-6 * max(1.0, float(np.abs(P).max()))
+    return _Grid(V, F, P.min(0) - pad, P.max(0) + pad)
+
+
 def sample_profile(V, F, path_xy, step: float = 1.0) -> ProfileData:
     V, F = _terrain(V, F)
     P, cum = _path(path_xy)
@@ -150,8 +187,8 @@ def sample_profile(V, F, path_xy, step: float = 1.0) -> ProfileData:
     if not step > 0:
         raise ValueError("The profile step must be more than 0.")
     total = cum[-1]
-    cand = _candidates(V, F, P, 1e-6) if len(F) else np.zeros(0, np.int64)
-    ch = np.concatenate([np.arange(0.0, total, step), cum, _crossings(V, F, cand, P, cum)])
+    grid = _grid(V, F, P)
+    ch = np.concatenate([np.arange(0.0, total, step), cum, grid.crossings(P, cum)])
     ch = np.sort(np.clip(ch, 0.0, total))
     keep = np.ones(len(ch), bool)
     keep[1:] = np.diff(ch) > 1e-7
@@ -159,33 +196,40 @@ def sample_profile(V, F, path_xy, step: float = 1.0) -> ProfileData:
     ch[-1] = total
     xy = _xy_at(P, cum, ch)
     xy[np.searchsorted(ch, cum - 1e-7).clip(0, len(ch) - 1)] = P  # path points exactly
-    z = _locate_heights(V, F, cand, xy)
-    vz = _locate_heights(V, F, cand, P)
-    return ProfileData(ch, z, xy, cum.copy(), vz)
-
-
-def _first_on(V, F, P, cum):
-    """Chainage where the path first is over the terrain, or None."""
-    if not len(F):
-        return None
-    cand = _candidates(V, F, P, 1e-6)
-    if not len(cand):
-        return None
-    if np.isfinite(_locate_heights(V, F, cand, P[:1]))[0]:
-        return 0.0
-    x = _crossings(V, F, cand, P, cum)  # coming onto the terrain from outside crosses one of its edges
-    return float(x.min()) if len(x) else None
+    return ProfileData(ch, grid.heights(xy), xy, cum.copy(), grid.heights(P))
 
 
 def first_terrain_under(terrains, path_xy):
-    """The key of the first terrain in [(key, V, F), ...] the path meets walking from its start, or None."""
-    P, cum = _path(path_xy)
+    """The key of the first terrain in [(key, V, F), ...] the path meets walking from its start, or None.
+
+    Touching a terrain (at a corner, say) counts as meeting it. A one-point path gives the first terrain
+    under that point. Ties go to the terrain listed first."""
+    P = np.asarray(path_xy, float).reshape(-1, 2)
+    if not len(P):
+        return None
+    try:
+        P, cum = _path(P)
+    except ValueError:  # a single point (or all points the same)
+        P, cum = P[:1], None
     best, best_key = None, None
     for key, V, F in terrains:
         V, F = _terrain(V, F)
-        c = _first_on(V, F, P, cum)
-        if c is not None and (best is None or c < best - 1e-9):
+        grid = _grid(V, F, P)
+        if grid.empty:
+            continue
+        if np.isfinite(grid.heights(P[:1]))[0]:
+            c = 0.0
+        elif cum is None:
+            continue
+        else:
+            x = grid.crossings(P, cum)  # coming onto the terrain from outside crosses one of its edges
+            if not len(x):
+                continue
+            c = float(x.min())
+        if best is None or c < best - 1e-9:
             best, best_key = c, key
+            if c == 0.0:
+                break
     return best_key
 
 

@@ -2,7 +2,8 @@
 
 A ViewKind turns a ViewSpec into a Drawing in view mm: `setup` picks the projection and the clip plane from the
 gathered scene, `build` draws into `ctx.drawing`, `title` names the view. build_view runs one view: scene, setup,
-the section cut (only when there is a clip plane), build, then every contributor registered for the kind.
+the section cut (only when there is a clip plane; doors are left out of it), build, then every contributor
+registered for the kind.
 Every register_* call returns its own unregister function; calling it twice is harmless.
 """
 from __future__ import annotations
@@ -147,7 +148,8 @@ def chain_points(ctx: ViewContext) -> np.ndarray:
 
 # ---- building a view ----------------------------------------------------------------------------------------------
 
-def _run(prj, spec: ViewSpec) -> tuple[ViewResult, ViewContext | None]:
+def run_view(prj, spec: ViewSpec) -> tuple[ViewResult, ViewContext | None]:
+    """build_view plus the context it was drawn in (None for an unknown kind): for tests and checks."""
     kind = VIEW_KINDS.get(spec.kind)
     if kind is None:
         res = ViewResult(Drawing(), spec.title or spec.kind.upper(), spec.kind, spec.scale,
@@ -158,7 +160,8 @@ def _run(prj, spec: ViewSpec) -> tuple[ViewResult, ViewContext | None]:
     cut = None
     if clip is not None:
         from . import section
-        cut = section.cut(sc.items, clip[0], clip[1], proj)
+        # doors get their swing symbols instead: a door leaf cut as solid wall would be wrong
+        cut = section.cut([i for i in sc.items if not i.door], clip[0], clip[1], proj)
     ctx = ViewContext(project=prj, spec=spec, scene=sc, proj=proj, clip=clip, cut=cut, drawing=Drawing(),
                       scale=spec.scale)
     kind.build(ctx)
@@ -175,10 +178,10 @@ def _run(prj, spec: ViewSpec) -> tuple[ViewResult, ViewContext | None]:
 def build_view(prj, spec: ViewSpec) -> ViewResult:
     """Draw one view in view mm. An unknown kind gives an empty drawing with a note; a view with nothing drawn
     (deleted items, an emptied design) gives "Nothing to draw in this view." Contributors run for every known kind."""
-    return _run(prj, spec)[0]
+    return run_view(prj, spec)[0]
 
 
 def visible_segments(prj, spec: ViewSpec) -> list:
     """The world segments (cls, a (3,), b (3,)) of every span the view's build drew."""
-    ctx = _run(prj, spec)[1]
+    ctx = run_view(prj, spec)[1]
     return [] if ctx is None else list(ctx.segments)

@@ -168,6 +168,72 @@ def test_rooms_on_another_level_do_not_move():
     assert find(r.rooms, 2) is find(rooms, 2)
 
 
+
+# --- round 1 ----------------------------------------------------------------------------------------------------------
+
+
+def test_pulling_walls_of_an_l_room():
+    rooms = list(room_plan(add([], (0, 0), (4, 4)), (2, 3), (4, 7), "combine", T).rooms)
+    room = rooms[0]
+    assert len(room.outline) == 6
+    es = rp.edges(room.outline)
+    top = next(i for i, e in enumerate(es) if e.horizontal and close(e.v, 7))
+    step = next(i for i, e in enumerate(es) if not e.horizontal and close(e.v, 2))
+    a0 = room.area()
+    r = pull(rooms, 1, top, 1.0)  # the bay's end wall out by a metre: 1.8 m more inside
+    assert vclose(r.vector, (0.0, 1.0)) and close(r.rooms[0].area() - a0, 1.8)
+    s = pull(rooms, 1, step, 1.0)  # the bay's inner side wall out (west) by a metre
+    assert vclose(s.vector, (-1.0, 0.0))
+    assert close(s.rooms[0].area() - a0, 3.0)
+    assert len(s.rooms[0].outline) == 6 and rp.signed_area(s.rooms[0].outline) > 0
+
+
+def test_a_pull_at_30_degrees_moves_the_corners_by_the_vector():
+    c, sn = math.cos(math.radians(30)), math.sin(math.radians(30))
+
+    def w(p):
+        return (c * p[0] - sn * p[1] + 10, sn * p[0] + c * p[1] + 5)
+
+    rooms = add([], w((0, 0)), w((4, 3)), angle=30)
+    r = pull(rooms, 1, EAST, 0.5)
+    assert vclose(r.vector, (0.5 * c, 0.5 * sn))
+    before, after = rooms[0].world_outline(), r.rooms[0].world_outline()
+    moved = [(q[0] - p[0], q[1] - p[1]) for p, q in zip(before, after)]
+    assert vclose(moved[1], r.vector) and vclose(moved[2], r.vector)
+    assert vclose(moved[0], (0, 0)) and vclose(moved[3], (0, 0))
+    assert close(r.rooms[0].area(), 4.3 * 2.8)
+
+
+def test_a_shared_wall_pulls_across_a_quarter_turn():
+    rooms = add([], (0, 0), (4, 4))
+    rooms = add(rooms, (4, 0), (8, 4), angle=90)
+    assert find(rooms, 2).angle == 90
+    r = pull(rooms, 1, EAST, 0.5)
+    assert len(r.plan.moves) == 2 and r.plan.moves[1][0] == 2
+    assert close(find(r.rooms, 1).area(), 4.3 * 3.8) and close(find(r.rooms, 2).area(), 3.3 * 3.8)
+    assert find(r.rooms, 2).angle == 90
+    # and from the 90 degree room's side
+    edge2 = r.plan.moves[1][1]
+    s = pull(rooms, 2, edge2, 0.5)
+    assert vclose(s.vector, (-0.5, 0.0))
+    assert close(find(s.rooms, 1).area(), 3.3 * 3.8) and close(find(s.rooms, 2).area(), 4.3 * 3.8)
+
+
+def test_a_short_jog_elsewhere_does_not_block_a_pull():
+    room = Room(1, "R", [(0, 0), (6, 0), (6, 3), (5.6, 3), (5.6, 6), (0, 6)], thickness=0.5)
+    west = next(i for i, e in enumerate(rp.edges(room.outline)) if not e.horizontal and e.v == 0)
+    r = pull([room], 1, west, 1.0)
+    assert rp.bbox(r.rooms[0].world_outline())[0] == pytest.approx(-1.0)
+
+
+def test_numpy_numbers_are_accepted():
+    import numpy as np
+
+    rooms = add([], (0, 0), (4, 4))
+    r = pull(rooms, np.int64(1), np.int64(WEST), np.float32(1.0))
+    assert close(r.rooms[0].area(), 4.8 * 3.8)
+    assert r.plan.edge == WEST and type(r.plan.edge) is int
+
 # Skipped from SketchCraft (core/tests/wall_pull.rs, room_mode.rs, room_openings_closed.rs):
 # - Undo / redo snapshots: `pull` is a pure function; one Undo step is Task 4 (Project.pull_room_wall).
 # - a window in the wall beside a pull that would no longer fit ("swallow a window"): openings are design groups

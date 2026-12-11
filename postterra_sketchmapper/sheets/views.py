@@ -1,0 +1,307 @@
+"""The four built-in view kinds of drawing sheets: plan, section, elevation and site plan (no Qt).
+
+Each kind is registered with kinds.register_view_kind when the sheets package is imported. A view's lines come from
+one hidden-line call (linework.hidden_spans) over every item's feature edges, classed once (edges.edge_classes):
+outline where the surface turns away, detail where it carries on; hidden parts are drawn only with
+options["hidden"]. Cut faces (kinds.build_view computes the cut) are solid grey for walls and 45 degree hatching for
+anything thicker. Draw order: fills, hatch, detail, outline, hidden, cut; contributors and annotations come after.
+
+Options read from ViewSpec.options:
+- plan: "cut_above" (m above the lowest base, default 1.2), "hidden".
+- section: "origin" and "normal" (the Section tool's plane; the normal is made level) or "side" (N, E, S, W: the
+  way the viewer looks, default N) and "offset" (m along that way from the middle of the design, default 0);
+  "hidden".
+- elevation: "side" (N, E, S, W: the face drawn, default S; the "N" elevation is seen by a viewer standing north
+  and looking south, with north turned by the project's location), "hidden".
+- site: "hidden".
+"""
+from __future__ import annotations
+
+import math
+
+import numpy as np
+import shapely
+from shapely.geometry import LineString
+from shapely.geometry import box as _box
+
+from .. import geo
+from .. import plan as _plan
+from . import kinds, linework, section
+from .drawing import POCHE, Line
+from .edges import DETAIL, EdgeSet, edge_classes
+from .model import SIDES
+
+CUT_ABOVE = 1.2  # m above the lowest base: a ground floor plan
+HATCH_SPACING = 1.5  # mm between the 45 degree lines of a thick cut
+GROUND_PAST = 2.0  # m the ground line runs past both ends of the design
+RECT_PAD = 1.0  # mm round the frame handed to the hidden-line engine
+SIDE_NAMES = {"N": "NORTH", "E": "EAST", "S": "SOUTH", "W": "WEST"}
+
+
+# ---- small helpers --------------------------------------------------------------------------------------------------
+
+def _num(v, default: float) -> float:
+    if isinstance(v, bool):
+        return default
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return default
+    return f if math.isfinite(f) else default
+
+
+def _side(spec, default: str) -> str:
+    s = spec.options.get("side", default)
+    return s if s in SIDES else default
+
+
+def _hidden_wanted(spec) -> bool:
+    return bool(spec.options.get("hidden", False))
+
+
+def _bounds(parts):
+    parts = [np.asarray(t, float).reshape(-1, 3) for t in parts if len(t)]
+    if not parts:
+        return None
+    p = np.concatenate(parts)
+    return p.min(0), p.max(0)
+
+
+def _middle(sc, with_ground: bool = False) -> np.ndarray:
+    """The middle of the scene's bounds (items; the ground too when asked or when there are no items), else 0."""
+    b = _bounds([i.tris for i in sc.items] + ([g.tris for g in sc.ground] if with_ground else []))
+    if b is None:
+        b = _bounds([g.tris for g in sc.ground])
+    return np.zeros(3) if b is None else (b[0] + b[1]) / 2
+
+
+def _facing(prj, side: str) -> np.ndarray:
+    """World XY unit vector of a compass side, with north turned by the project's location."""
+    loc = getattr(prj, "location", None)
+    turn = _num(getattr(loc, "north", 0.0), 0.0)
+    n = np.array(geo.unturn_xy(0.0, 1.0, turn), float)
+    e = np.array(geo.unturn_xy(1.0, 0.0, turn), float)
+    return {"N": n, "S": -n, "E": e, "W": -e}[side]
+
+
+def _frame(proj, pts) -> tuple:
+    v = proj.to_view(np.asarray(pts, float).reshape(-1, 3))
+    lo, hi = v.min(0) - RECT_PAD, v.max(0) + RECT_PAD
+    return float(lo[0]), float(lo[1]), float(hi[0]), float(hi[1])
+
+
+def _all_tris(items) -> np.ndarray:
+    parts = [i.tris for i in items if len(i.tris)]
+    return np.concatenate(parts) if parts else np.zeros((0, 3, 3))
+
+
+# ---- drawing pieces -------------------------------------------------------------------------------------------------
+
+def _cut_faces(ctx) -> None:
+    """Walls (thin regions) solid grey, thicker cuts hatched at 45 degrees; all on the hatch class."""
+    cut = ctx.cut
+    if cut is None or not cut.regions:
+        return
+    mass = []
+    for r in cut.regions:
+        poly = r.polygon
+        rings = [np.asarray(poly.exterior.coords, float)] + [np.asarray(h.coords, float) for h in poly.interiors]
+        if r.thin:
+            ctx.drawing.fill("hatch", rings, POCHE)
+        else:
+            mass.append((rings[0], rings[1:]))
+    for a, b in _plan.hatch_lines(mass, HATCH_SPACING):
+        ctx.drawing.line("hatch", [a, b])
+
+
+def _cut_lines(ctx) -> None:
+    if ctx.cut is not None:
+        for line in ctx.cut.lines:
+            ctx.drawing.line("cut", line)
+
+
+def _edge_lines(ctx, items, extra_detail=None) -> None:
+    """Every item's feature edges (plus extra_detail (M, 2, 3), always detail) through one hidden-line call; the
+    spans drawn detail, outline, then hidden (only with options["hidden"]), and recorded in ctx.segments."""
+    proj = ctx.proj
+    es = EdgeSet.concat([i.edges for i in items])
+    E = np.stack([es.a, es.b], axis=1) if len(es) else np.zeros((0, 2, 3))
+    detail = edge_classes(es, proj.look) == DETAIL
+    if extra_detail is not None and len(extra_detail):
+        E = np.concatenate([E, np.asarray(extra_detail, float).reshape(-1, 2, 3)])
+        detail = np.concatenate([detail, np.ones(len(extra_detail), bool)])
+    if len(E) == 0:
+        return
+    tris = _all_tris(items)
+    rect = _frame(proj, np.concatenate([tris.reshape(-1, 3), E.reshape(-1, 3)]))
+    sp = linework.hidden_spans(tris, E, proj, rect, ctx.clip)
+    if len(sp) == 0:
+        return
+    idx = sp[:, 0].astype(np.int64)
+    a, b = E[idx, 0], E[idx, 1]
+    wa, wb = a + (b - a) * sp[:, 1:2], a + (b - a) * sp[:, 2:3]
+    va, vb = proj.to_view(wa), proj.to_view(wb)
+    seen = sp[:, 3] > 0.5
+    groups = [("detail", seen & detail[idx]), ("outline", seen & ~detail[idx])]
+    if _hidden_wanted(ctx.spec):
+        groups.append(("hidden", ~seen))
+    prims, segs = ctx.drawing.prims, ctx.segments
+    for cls, sel in groups:
+        for i in np.flatnonzero(sel):
+            prims.append(Line(cls, np.array([va[i], vb[i]])))
+            segs.append((cls, wa[i], wb[i]))
+
+
+def _clip_x(pts, x0, x1) -> list:
+    """The parts of a view-mm polyline with x0 <= x <= x1."""
+    pts = np.asarray(pts, float)
+    if len(pts) < 2:
+        return []
+    lo, hi = pts[:, 1].min() - 1.0, pts[:, 1].max() + 1.0
+    got = LineString(pts).intersection(_box(x0, lo, x1, hi))
+    return [np.asarray(g.coords, float) for g in shapely.get_parts(got)
+            if g.geom_type == "LineString" and g.length > 0]
+
+
+def _ground_line(ctx, origin, normal, extent_tris) -> None:
+    """The terrain's cut by the plane (origin, normal), kept to the design's width plus GROUND_PAST either side;
+    without terrain there, a straight line at the lowest base. Class cut."""
+    proj, sc = ctx.proj, ctx.scene
+    v = proj.to_view(np.asarray(extent_tris, float).reshape(-1, 3))
+    if len(v) == 0:
+        return
+    x0, x1 = float(v[:, 0].min()) - GROUND_PAST * proj.k, float(v[:, 0].max()) + GROUND_PAST * proj.k
+    drew = False
+    for g in sc.ground:
+        segs = section.plane_segments(g.tris, origin, normal)
+        if len(segs) == 0:
+            continue
+        loops, opens = section.chain_loops(segs)
+        for chain in [np.vstack([lp, lp[:1]]) for lp in loops] + list(opens):
+            for piece in _clip_x(proj.to_view(chain), x0, x1):
+                drew = ctx.drawing.line("cut", piece) is not None or drew
+    if not drew:
+        y = float(proj.to_view(np.array([[*proj.anchor[:2], sc.lowest_base]]))[0, 1])
+        ctx.drawing.line("cut", [[x0, y], [x1, y]])
+
+
+# ---- plan -----------------------------------------------------------------------------------------------------------
+
+def _cut_above(spec) -> float:
+    return _num(spec.options.get("cut_above", CUT_ABOVE), CUT_ABOVE)
+
+
+def _plan_setup(prj, spec, sc):
+    z = sc.lowest_base + _cut_above(spec)
+    mid = _middle(sc)
+    proj = linework.Projection.plan((mid[0], mid[1], z), spec.scale)
+    return proj, ((0.0, 0.0, z), (0.0, 0.0, -1.0))
+
+
+def _plan_build(ctx) -> None:
+    items = [i for i in ctx.scene.items if not i.door]  # doors get swing symbols (annotations) instead
+    if not items:
+        return
+    _cut_faces(ctx)
+    _edge_lines(ctx, items)
+    _cut_lines(ctx)
+
+
+def _plan_title(ctx) -> str:
+    above = _cut_above(ctx.spec)
+    return "GROUND FLOOR PLAN" if abs(above - CUT_ABOVE) < 1e-9 else f"PLAN AT {above:+.2f}"
+
+
+# ---- section --------------------------------------------------------------------------------------------------------
+
+def _section_plane(prj, spec, sc):
+    """(origin (3,), normal (3,) level unit): the Section tool's plane when it is usable, else side and offset."""
+    o = spec.options
+    if "origin" in o and "normal" in o:
+        try:
+            origin = np.asarray(o["origin"], float).reshape(-1)
+            n = np.asarray(o["normal"], float).reshape(-1)
+        except (TypeError, ValueError):
+            origin = n = np.zeros(0)
+        if len(origin) >= 3 and len(n) >= 2 and np.isfinite(origin[:3]).all() and np.isfinite(n[:2]).all():
+            h = math.hypot(n[0], n[1])
+            if h > 1e-6:
+                return origin[:3].copy(), np.array([n[0] / h, n[1] / h, 0.0])
+    look = _facing(prj, _side(spec, "N"))
+    off = _num(o.get("offset", 0.0), 0.0)
+    mid = _middle(sc)
+    origin = np.array([mid[0] + look[0] * off, mid[1] + look[1] * off, sc.lowest_base])
+    return origin, np.array([look[0], look[1], 0.0])
+
+
+def _section_setup(prj, spec, sc):
+    origin, normal = _section_plane(prj, spec, sc)
+    mid = _middle(sc)
+    m = np.array([mid[0], mid[1], sc.lowest_base])
+    anchor = m - normal * float(np.dot(m - origin, normal))  # the design's middle moved onto the plane
+    proj = linework.Projection.side(anchor, normal[:2], spec.scale)
+    return proj, (tuple(map(float, origin)), tuple(map(float, normal)))
+
+
+def _section_build(ctx) -> None:
+    items = ctx.scene.items
+    if not items:
+        return
+    _cut_faces(ctx)
+    _edge_lines(ctx, items)
+    _cut_lines(ctx)
+    tris = _all_tris(items)
+    kept = linework.clip_triangles(tris, ctx.clip[0], ctx.clip[1])
+    _ground_line(ctx, ctx.clip[0], ctx.clip[1], kept if len(kept) else tris)
+
+
+# ---- elevation ------------------------------------------------------------------------------------------------------
+
+def _elevation_setup(prj, spec, sc):
+    look = -_facing(prj, _side(spec, "S"))  # the "N" elevation is seen from the north, looking south
+    mid = _middle(sc)
+    return linework.Projection.side((mid[0], mid[1], sc.lowest_base), look, spec.scale), None
+
+
+def _elevation_build(ctx) -> None:
+    items = ctx.scene.items
+    if not items:
+        return
+    _edge_lines(ctx, items)
+    _ground_line(ctx, ctx.proj.anchor, ctx.proj.look, _all_tris(items))
+
+
+def _elevation_title(ctx) -> str:
+    return f"{SIDE_NAMES[_side(ctx.spec, 'S')]} ELEVATION"
+
+
+# ---- site plan ------------------------------------------------------------------------------------------------------
+
+def _site_setup(prj, spec, sc):
+    mid = _middle(sc, with_ground=True)
+    return linework.Projection.plan(mid, spec.scale), None
+
+
+def _terrain_outline(sc) -> np.ndarray:
+    """(M, 2, 3) boundary edges of the terrain."""
+    es = EdgeSet.concat([g.edges for g in sc.ground])
+    if len(es) == 0:
+        return np.zeros((0, 2, 3))
+    return np.stack([es.a[es.hard], es.b[es.hard]], axis=1)
+
+
+def _site_build(ctx) -> None:
+    edge = _terrain_outline(ctx.scene)
+    if not ctx.scene.items and not len(edge):
+        return
+    _edge_lines(ctx, ctx.scene.items, extra_detail=edge)
+
+
+# ---- registration ---------------------------------------------------------------------------------------------------
+
+PLAN = kinds.ViewKind("plan", "Plan", _plan_setup, _plan_build, _plan_title)
+SECTION = kinds.ViewKind("section", "Section", _section_setup, _section_build, lambda ctx: "SECTION A-A")
+ELEVATION = kinds.ViewKind("elevation", "Elevation", _elevation_setup, _elevation_build, _elevation_title)
+SITE = kinds.ViewKind("site", "Site plan", _site_setup, _site_build, lambda ctx: "SITE PLAN")
+
+_UNREGISTER = [kinds.register_view_kind(k) for k in (PLAN, SECTION, ELEVATION, SITE)]

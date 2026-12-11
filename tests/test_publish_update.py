@@ -8,6 +8,7 @@ import base64
 import hashlib
 import io
 import json
+import marshal
 import os
 import re
 import shutil
@@ -34,6 +35,7 @@ PUBLIC = ed25519.public_key(SEED)
 TOKEN = "ghp_TestOnlyToken0123456789abcdefABCDEF"
 RUNTIME_ID = "ab" * 32
 T0 = datetime(2026, 12, 10, 15, 5, 12, tzinfo=timezone.utc)
+REAL_UPDATER_CHECK = pu.updater_check  # the env fixture puts a stand-in in its place
 
 
 # ---------------------------------------------------------------------------------------------- helpers
@@ -76,6 +78,18 @@ def failing_check(app, check_dir):
     return False, "Traceback (most recent call last):\nRuntimeError: boom"
 
 
+def passing_updater(check_dir, data, signature, expect_url, build):
+    """Stands in for updater_check: the list must verify with this run's key and name *build*, and the address
+    asked for is the public one (no Python is started)."""
+    m = liveupdate.parse_manifest(data, signature, public=PUBLIC)
+    assert m.build == build and expect_url == liveupdate.BASE_URL == pu.UPDATES_URL
+    UPDATER_CALLS.append((Path(check_dir), m.build))
+    return True, "UPDATER CHECK OK"
+
+
+UPDATER_CALLS: list = []
+
+
 @pytest.fixture
 def env(tmp_path, monkeypatch):
     appdata = tmp_path / "appdata"
@@ -83,6 +97,8 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(pu, "KEY_PATH", appdata / "update-signing.key")
     monkeypatch.setattr(pu, "LIVE_DIR", appdata / "live-update")
     monkeypatch.setattr(pu, "busy", lambda: None)  # this test run itself is a pytest process
+    monkeypatch.setattr(pu, "updater_check", passing_updater)  # tests of it start the checked app's Python below
+    UPDATER_CALLS.clear()
     repo = tmp_path / "repo"
     pkg = repo / "postterra_sketchmapper"
     pkg.mkdir(parents=True)
@@ -93,7 +109,6 @@ def env(tmp_path, monkeypatch):
     (repo / ".gitignore").write_text("*.pyd\n*.pyd.stamp\ndist/\n")
     (pkg / "__init__.py").write_text('__version__ = "0.1.0"\n')
     (pkg / "core.py").write_text("def answer():\n    return 42\n")
-    (pkg / "NOTES.md").write_text("notes\n")
     (repo / "tests").mkdir()
     (repo / "tests" / "test_core.py").write_text("def test_answer():\n    pass\n")
     (repo / "pyproject.toml").write_text('[project]\nname = "postterra-sketchmapper"\nversion = "0.1.0"\n')
@@ -131,15 +146,63 @@ def manifest(env):
 def test_unchanged_commit_is_skipped(env):
     assert run(env).startswith("published "), log_lines(env)
     assert run(env, 1) == "skipped: unchanged"
-    # tests, docs and notes are no change to the app
+    assert run(env, 2) == "skipped: unchanged"  # said once: the log keeps one line until something changes
+    # tests and docs are no change to the app
     (env.repo / "tests" / "test_core.py").write_text("def test_answer():\n    assert True\n")
-    (env.repo / "postterra_sketchmapper" / "NOTES.md").write_text("more notes\n")
-    commit_all(env.repo, "tests and notes only")
-    assert run(env, 2) == "skipped: unchanged"
+    commit_all(env.repo, "tests only")
+    assert run(env, 3) == "skipped: unchanged"
     change_app(env.repo, 43)
-    assert run(env, 3).startswith("published ")
+    assert run(env, 4).startswith("published ")
     lines = log_lines(env)
     assert len(lines) == 4 and lines[1].endswith("skipped: unchanged") and lines[2].endswith("skipped: unchanged")
+    assert lines[1].split()[2] != lines[2].split()[2]  # two commits, one line each
+
+
+def test_the_same_skip_is_logged_once(env, monkeypatch):
+    monkeypatch.setattr(pu, "busy", lambda: "a pytest run")
+    for i in range(3):
+        assert run(env, i) == "skipped: busy: a pytest run"
+    monkeypatch.setattr(pu, "busy", lambda: "low memory (0.9 GB free)")
+    run(env, 3)
+    monkeypatch.setattr(pu, "busy", lambda: "a pytest run")
+    run(env, 4)
+    assert [ln.split(" ", 3)[3] for ln in log_lines(env)] == [
+        "skipped: busy: a pytest run", "skipped: busy: low memory (0.9 GB free)", "skipped: busy: a pytest run"]
+
+
+def test_a_note_in_the_app_folder_is_no_change_but_is_never_shipped(env):
+    assert run(env).startswith("published ")
+    (env.repo / "postterra_sketchmapper" / "NOTES.md").write_text("notes\n")
+    commit_all(env.repo, "notes only")
+    assert run(env, 1) == "skipped: unchanged"
+    change_app(env.repo, 43)
+    out = run(env, 2)
+    assert out.startswith("failed: files the app never ships") and "NOTES.md" in out, out
+    assert released(env) == ["app-" + record(env)["build"] + ".zip", "manifest.json", "manifest.json.sig"]
+    (env.repo / "postterra_sketchmapper" / "NOTES.md").unlink()
+    commit_all(env.repo, "notes moved out")
+    assert run(env, 3).startswith("published ")
+
+
+@pytest.mark.parametrize("stray", [".env", "readme.md", "scan.las"])
+def test_a_stray_file_stops_the_publish_and_is_named(env, stray):
+    (env.repo / "postterra_sketchmapper" / "data").mkdir()
+    (env.repo / "postterra_sketchmapper" / "data" / stray).write_text("not for the public\n")
+    commit_all(env.repo, "a file dropped in by mistake")
+    out = run(env)
+    assert out.startswith("failed: files the app never ships") and f"data/{stray}" in out, out
+    assert released(env) == [] and record(env) is None and UPDATER_CALLS == []
+    assert f"data/{stray}" in log_lines(env)[-1]
+
+
+def test_an_odd_file_left_by_the_check_is_refused(env):
+    def leaving(app, check_dir):
+        (app / "postterra_sketchmapper" / "dump.las").write_bytes(b"points")  # then listed as checked
+        return passing_check(app, check_dir)
+
+    out = run(env, check=leaving)
+    assert out.startswith("failed: files the app never ships are in the update") and "dump.las" in out, out
+    assert released(env) == []
 
 
 def test_app_changed_looks_at_the_app_only(env):
@@ -160,11 +223,91 @@ def test_busy_pc_is_skipped(env, monkeypatch):
     assert log_lines(env)[-1].endswith("skipped: busy: a pytest run")
 
 
+def procs(*rows) -> str:
+    """Lines as busy()'s process list gives them: pid, image name and command line, tab-separated."""
+    return "".join(f"{pid}\t{name}\t{cmd}\n" for pid, name, cmd in rows)
+
+
 def test_busy_sees_test_runs_and_package_builds():
-    assert pu.busy_in("12 C:\\Python313\\python.exe -m pytest tests/test_x.py -q\n", own_pid=99) == "a pytest run"
-    assert pu.busy_in("13 python.exe tools\\build_package.py --no-setup\n", own_pid=99) == "a package build"
-    assert pu.busy_in("14 pythonw.exe tools\\autosync.py\n99 python.exe -m pytest\n", own_pid=99) is None
+    assert pu.busy_in(procs((12, "python.exe", "C:\\Python313\\python.exe -m pytest tests/test_x.py -q")),
+                      own_pid=99) == "a pytest run"
+    assert pu.busy_in(procs((13, "python.exe", "python.exe tools\\build_package.py --no-setup")),
+                      own_pid=99) == "a package build"
+    assert pu.busy_in(procs((15, "python3.13.exe", "python -m PyInstaller app.spec")), own_pid=99) == \
+        "a PyInstaller build"
+    assert pu.busy_in(procs((14, "pythonw.exe", "pythonw.exe tools\\autosync.py"),
+                            (99, "python.exe", "python.exe -m pytest")), own_pid=99) is None  # this run itself
     assert pu.busy_in("", own_pid=99) is None
+
+
+@pytest.mark.parametrize("image", ["cargo.exe", "RUSTC.EXE", "cl.exe", "link.exe", "MSBuild.exe", "ISCC.exe",
+                                   "pyinstaller.exe", "pt_gate.exe", "PT_All_Tools.exe"])
+def test_busy_sees_builds_and_cloudmapper_tests_by_name(image):
+    text = procs((7, "explorer.exe", "C:\\Windows\\explorer.exe"), (8, image, f'"C:\\x\\{image}" --some args'))
+    why = pu.busy_in(text, own_pid=99)
+    assert why and image in why, why
+
+
+def test_the_apps_the_owner_keeps_open_are_no_heavy_job():
+    text = procs((1, "PostTerraCloudMapper.exe", "PostTerraCloudMapper.exe"), (2, "CloudCompare.exe", ""),
+                 (3, "PostTerra SketchMapper.exe", '"PostTerra SketchMapper.exe" -m postterra_sketchmapper'),
+                 (4, "chrome.exe", "chrome.exe --type=renderer"), (5, "python.exe", "python -m postterra_sketchmapper"),
+                 (6, "Code.exe", "Code.exe pytest.ini"), (7, "pythonw.exe", "pythonw tools\\publish_update.py"))
+    assert pu.busy_in(text, own_pid=99) is None
+
+
+def test_busy_cant_tell_counts_as_busy(monkeypatch):
+    monkeypatch.setattr(pu, "free_memory_gb", lambda: 8.0)
+
+    def slow(cmd, **kw):
+        raise subprocess.TimeoutExpired(cmd, kw.get("timeout"))
+
+    monkeypatch.setattr(pu.subprocess, "run", slow)
+    assert pu.busy().startswith("can't tell")
+    monkeypatch.setattr(pu.subprocess, "run", lambda cmd, **kw: subprocess.CompletedProcess(cmd, 1, "", "denied"))
+    assert pu.busy().startswith("can't tell")
+    monkeypatch.setattr(pu.subprocess, "run", lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, "", ""))
+    assert pu.busy().startswith("can't tell")  # an empty list: something went wrong
+    quiet = procs((4, "System", ""), (5, "explorer.exe", "explorer.exe"))
+    monkeypatch.setattr(pu.subprocess, "run", lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, quiet, ""))
+    assert pu.busy() is None
+    busy_list = procs((4, "System", ""), (5, "cl.exe", "cl /O2 launcher.c"))
+    monkeypatch.setattr(pu.subprocess, "run", lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, busy_list, ""))
+    assert pu.busy() == "cl.exe runs"
+
+
+def test_busy_when_memory_is_low(monkeypatch):
+    asked = []
+    monkeypatch.setattr(pu.subprocess, "run", lambda cmd, **kw: asked.append(cmd))
+    monkeypatch.setattr(pu, "free_memory_gb", lambda: 0.94)
+    assert pu.busy() == "low memory (0.9 GB free)" and asked == []  # no need to ask for the process list
+    monkeypatch.setattr(pu, "free_memory_gb", lambda: None)
+    if os.name == "nt":  # Windows always says: not saying means something is wrong
+        assert pu.busy().startswith("can't tell")
+    assert pu.MIN_FREE_GB == 1.2  # ruling R12: this PC often has only 1-2 GB free with its sessions open
+
+
+def test_free_memory_is_read_from_windows():
+    if os.name != "nt":
+        pytest.skip("Windows only")
+    free = pu.free_memory_gb()
+    assert free is not None and 0 < free < 4096
+
+
+def test_busy_reads_the_real_process_list(monkeypatch):
+    """The real query (PowerShell, every process with its name): a Python running pytest other than this one is
+    seen."""
+    if os.name != "nt":
+        pytest.skip("Windows only")
+    monkeypatch.setattr(pu, "free_memory_gb", lambda: 8.0)
+    stand_in = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)  # a pytest stand-in"])
+    try:
+        time.sleep(0.5)
+        why = pu.busy()  # "a pytest run" (the stand-in), unless another heavy job on this PC comes first in the list
+        assert why and not why.startswith("can't tell"), why
+    finally:
+        stand_in.kill()
+        stand_in.wait(10)
 
 
 def test_not_on_master_is_skipped(env):
@@ -255,63 +398,123 @@ def test_files_the_check_wrote_are_not_packed(env):
     assert "postterra_sketchmapper/core.py" in names and "postterra_sketchmapper/drawn_ahead.png" not in names
 
 
+MAIN_OK = """\
+import os
+from pathlib import Path
+Path(os.environ["POSTTERRA_START_CHECK"]).write_text("START CHECK OK\\n", encoding="utf-8")
+"""
+
+
 @pytest.fixture
 def standin(monkeypatch, tmp_path):
-    """check() with this Python standing in for the packaged runtime (compiles and runs CHECK_CODE)."""
+    """check() with this Python standing in for the packaged runtime: it compiles the app and starts it as
+    `-m postterra_sketchmapper` would (the stand-in app's __main__ plays gui.main's check, START_OK by default)."""
     monkeypatch.setattr(pu, "_check_python", lambda check_dir: Path(sys.executable))
-    monkeypatch.setattr(pu, "_check_command", lambda check_dir: [sys.executable, "-c", pu.CHECK_CODE])
+
+    def start(check_dir):
+        app = str(Path(check_dir) / "app")
+        return [sys.executable, "-c", f"import sys, runpy; sys.path.insert(0, {app!r}); "
+                                      "runpy.run_module('postterra_sketchmapper', run_name='__main__', alter_sys=True)"]
+
+    monkeypatch.setattr(pu, "_check_command", start)
     app = tmp_path / "build" / "app"
     pkg = app / "postterra_sketchmapper"
     pkg.mkdir(parents=True)
     (pkg / "__init__.py").write_text("")
     (pkg / "core.py").write_text("X = 1\n")
+    (pkg / "__main__.py").write_text(MAIN_OK)
     (pkg / "BUILD.txt").write_text("build=b\ncommit=c\nbuilt_at=t\n")
     check_dir = tmp_path / "check"
     check_dir.mkdir()
-    return SimpleNamespace(app=app, check_dir=check_dir)
+    return SimpleNamespace(app=app, check_dir=check_dir, main=pkg / "__main__.py")
 
 
-def test_check_compiles_runs_and_lists_the_files(standin, monkeypatch):
-    monkeypatch.setattr(pu, "CHECK_CODE", "print('starting'); print('UPDATE CHECK OK')")
+def test_check_compiles_starts_and_lists_the_files(standin):
     (standin.check_dir / "app" / "old").mkdir(parents=True)  # the last check's app goes
     ok, text = pu.check(standin.app, standin.check_dir)
     assert ok, text
-    assert "UPDATE CHECK OK" in text
+    assert text == "START CHECK OK"
     assert sorted(pu.checked_files(standin.check_dir)) == [
-        "postterra_sketchmapper/BUILD.txt", "postterra_sketchmapper/__init__.pyc", "postterra_sketchmapper/core.pyc"]
+        "postterra_sketchmapper/BUILD.txt", "postterra_sketchmapper/__init__.pyc", "postterra_sketchmapper/__main__.pyc",
+        "postterra_sketchmapper/core.pyc"]
     assert not list((standin.check_dir / "app").rglob("*.py"))
 
 
-def test_check_runs_offscreen_with_updates_off(standin, monkeypatch):
-    monkeypatch.setattr(pu, "CHECK_CODE", "import os; print('env', os.environ.get('QT_QPA_PLATFORM'), "
-                                          "os.environ.get('POSTTERRA_NO_UPDATES')); print('UPDATE CHECK OK')")
+def test_check_starts_the_app_the_real_way():
+    """The packaged exe with python's -m: __main__.py, the start card and gui.main, as a click starts it (the
+    launcher passes -m on untouched: no swap, no counting)."""
+    assert pu._check_command(Path("C:/check")) == [str(Path("C:/check") / f"{pu.NAME}.exe"), "-m",
+                                                   "postterra_sketchmapper"]
+    assert pu.START_CHECK_ENV == "POSTTERRA_START_CHECK" and pu.START_OK == "START CHECK OK"
+    from postterra_sketchmapper import start_check
+
+    assert (start_check.ENV, start_check.OK) == (pu.START_CHECK_ENV, pu.START_OK)
+
+
+def test_check_runs_offscreen_with_updates_off(standin):
+    standin.main.write_text(MAIN_OK.replace(
+        '"START CHECK OK\\n"', '"START CHECK OK\\nenv " + os.environ["QT_QPA_PLATFORM"] + " " + '
+                               'os.environ["POSTTERRA_NO_UPDATES"]'))
     ok, text = pu.check(standin.app, standin.check_dir)
     assert ok and "env offscreen 1" in text, text
 
 
-def test_check_says_a_new_setup_is_needed(standin, monkeypatch):
-    monkeypatch.setattr(pu, "CHECK_CODE", "import a_library_the_runtime_lacks")
+def test_a_broken_main_is_refused(standin):
+    """A slip in __main__.py (before gui.main) is caught: the build is not published."""
+    standin.main.write_text('raise RuntimeError("this build is broken on purpose")\n' + MAIN_OK)
+    ok, text = pu.check(standin.app, standin.check_dir)
+    assert not ok and "broken on purpose" in text and "before its check had run" in text, text
+
+
+def test_a_failed_start_check_is_refused_with_what_it_said(standin):
+    standin.main.write_text(MAIN_OK.replace(
+        "START CHECK OK\\n", "START CHECK FAILED\\nAssertionError: the saved project opened with 0 buildings\\n") +
+        "raise SystemExit(1)\n")
+    ok, text = pu.check(standin.app, standin.check_dir)
+    assert not ok and text.startswith("START CHECK FAILED") and "0 buildings" in text, text
+
+
+def test_a_start_that_ends_without_its_check_is_refused(standin):
+    standin.main.write_text("print('started, but never checked')\n")
+    ok, text = pu.check(standin.app, standin.check_dir)
+    assert not ok and "never checked" in text and "before its check had run" in text, text
+    standin.main.write_text("")
+    ok, text = pu.check(standin.app, standin.check_dir)
+    assert not ok and "wrote no result" in text, text
+    standin.main.write_text(MAIN_OK + "raise SystemExit(5)\n")
+    ok, text = pu.check(standin.app, standin.check_dir)
+    assert not ok and "code 5 after its check had passed" in text, text
+
+
+def test_check_says_a_new_setup_is_needed(standin):
+    standin.main.write_text("import a_library_the_runtime_lacks\n")
     assert pu.check(standin.app, standin.check_dir) == (False, "needs a new setup: a_library_the_runtime_lacks")
 
 
-def test_check_fails_when_the_run_changes_the_apps_files(standin, monkeypatch):
+def test_the_apps_own_missing_module_is_a_normal_failure(standin):
+    """M4: a module of the app itself that is missing is a slip in the code, not a library a new setup brings."""
+    standin.main.write_text("import postterra_sketchmapper.gone_away\n")
+    ok, text = pu.check(standin.app, standin.check_dir)
+    assert not ok and not text.startswith("needs a new setup") and "gone_away" in text, text
+    assert pu._missing_library("ModuleNotFoundError: No module named 'postterra_sketchmapper.ui.x'") is None
+    assert pu._missing_library("ModuleNotFoundError: No module named 'pyproj'") == "pyproj"
+
+
+def test_check_fails_when_the_run_changes_the_apps_files(standin):
     build_txt = standin.check_dir / "app" / "postterra_sketchmapper" / "BUILD.txt"
-    monkeypatch.setattr(pu, "CHECK_CODE", f"open(r'{build_txt}', 'a').write('x'); print('UPDATE CHECK OK')")
+    standin.main.write_text(f"open(r'{build_txt}', 'a').write('x')\n" + MAIN_OK)
     ok, text = pu.check(standin.app, standin.check_dir)
     assert not ok and "BUILD.txt" in text
 
 
-def test_check_fails_without_the_ok_line_or_when_the_code_does_not_compile(standin, monkeypatch):
-    monkeypatch.setattr(pu, "CHECK_CODE", "print('half way'); raise SystemExit(3)")
-    ok, text = pu.check(standin.app, standin.check_dir)
-    assert not ok and "half way" in text
+def test_check_fails_when_the_code_does_not_compile(standin):
     (standin.app / "postterra_sketchmapper" / "core.py").write_text("def broken(:\n")
     ok, text = pu.check(standin.app, standin.check_dir)
     assert not ok and "compile" in text
 
 
-def test_check_has_a_time_limit(standin, monkeypatch):
-    monkeypatch.setattr(pu, "CHECK_CODE", "import time; time.sleep(60)")
+def test_check_has_a_time_limit(standin):
+    standin.main.write_text("import time; time.sleep(60)\n")
     t = time.monotonic()
     ok, text = pu.check(standin.app, standin.check_dir, timeout=2)
     assert not ok and "longer than" in text and time.monotonic() - t < 40
@@ -320,6 +523,8 @@ def test_check_has_a_time_limit(standin, monkeypatch):
 @pytest.mark.skipif(os.environ.get("POSTTERRA_SLOW_TESTS") != "1",
                     reason="opens the app offscreen on the packaged runtime for minutes (POSTTERRA_SLOW_TESTS=1)")
 def test_real_check_on_the_packaged_runtime(tmp_path):
+    """The real thing on dist\\'s packaged exe and runtime with this folder's app: the start check (the exe with
+    -m postterra_sketchmapper, gui.main's check mode), then the updater check (the exe's -c mode)."""
     dist = ROOT / "dist" / pu.NAME
     if not pu.is_packaged(dist):
         pytest.skip("no packaged app in dist")
@@ -327,9 +532,123 @@ def test_real_check_on_the_packaged_runtime(tmp_path):
     pu.sync_check_dir(dist, check_dir, pu.reference_id(dist))
     work = tmp_path / "work"
     bp.build_app(work, ROOT / "postterra_sketchmapper")
+    t = time.monotonic()
     ok, text = pu.check(work / "app", check_dir)
     assert ok, text
+    assert text == pu.START_OK and time.monotonic() - t < 180
     assert pu.checked_files(check_dir)
+    for pyc in (check_dir / "app").rglob("*.pyc"):  # I2: no folder of this PC in the compiled files
+        name = marshal.loads(pyc.read_bytes()[16:]).co_filename
+        assert name.startswith("app\\") and str(tmp_path) not in name, (pyc, name)
+    data, sig, build = signed_list()
+    ok, text = pu.updater_check(check_dir, data, sig, pu.UPDATES_URL, build)
+    if not any(liveupdate.PUBLIC_KEY):  # the source still has the all-zero placeholder: no build may go out yet
+        assert not ok and "built-in key does not take" in text, text
+    # with this run's key built in (liveupdate compiled again by the packaged Python) the same build passes
+    fix = tmp_path / "fix" / "app" / "postterra_sketchmapper"
+    fix.mkdir(parents=True)
+    src = (ROOT / "postterra_sketchmapper" / "liveupdate.py").read_text(encoding="utf-8")
+    src = re.sub(r"^PUBLIC_KEY\b.*$", f'PUBLIC_KEY: bytes = bytes.fromhex("{PUBLIC.hex()}")', src, count=1, flags=re.M)
+    (fix / "liveupdate.py").write_text(src, encoding="utf-8")
+    bp.make_sourceless(fix.parent, check_dir / "runtime" / "python.exe")
+    shutil.copy2(fix / "liveupdate.pyc", check_dir / "app" / "postterra_sketchmapper" / "liveupdate.pyc")
+    ok, text = pu.updater_check(check_dir, data, sig, pu.UPDATES_URL, build)
+    assert ok and pu.UPDATER_OK in text, text
+
+
+# ---------------------------------------------------------------------------------------------- can it update?
+LIVEUPDATE_FILES = ("__init__.py", "ed25519.py", "liveupdate.py", "ui/__init__.py", "ui/store.py", "ui/updatechip.py")
+
+
+@pytest.fixture
+def checked(monkeypatch, tmp_path):
+    """check_dir\\app as a check leaves it (compiled, no source) with the app's own liveupdate, ed25519 and updater,
+    its built-in key set to this run's key; updater_check runs it on this Python (the packaged exe's -c mode)."""
+    def build(key: bytes = PUBLIC, url: str | None = None, updatechip: str | None = None):
+        check_dir = tmp_path / f"check{len(list(tmp_path.glob('check*')))}"
+        pkg = check_dir / "app" / "postterra_sketchmapper"
+        for rel in LIVEUPDATE_FILES:
+            (pkg / rel).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(ROOT / "postterra_sketchmapper" / rel, pkg / rel)
+        lu = (pkg / "liveupdate.py").read_text(encoding="utf-8")
+        lu, n = re.subn(r"^PUBLIC_KEY\b.*$", f'PUBLIC_KEY: bytes = bytes.fromhex("{key.hex()}")', lu, count=1,
+                        flags=re.M)
+        assert n == 1 and f'BASE_URL = "{pu.UPDATES_URL}"' in lu
+        if url is not None:
+            lu = lu.replace(f'BASE_URL = "{pu.UPDATES_URL}"', f'BASE_URL = "{url}"')
+        (pkg / "liveupdate.py").write_text(lu, encoding="utf-8")
+        if updatechip is not None:
+            (pkg / "ui" / "updatechip.py").write_text(updatechip, encoding="utf-8")
+        bp.make_sourceless(check_dir / "app", Path(sys.executable))
+        return check_dir
+
+    def run_it(check_dir):
+        app = str(Path(check_dir) / "app")
+        return [sys.executable, "-c", f"import sys; sys.path.insert(0, {app!r})\n" + pu.UPDATER_CODE]
+
+    monkeypatch.setattr(pu, "_updater_command", run_it)
+    return build
+
+
+def signed_list(build="2026-12-10T1505Z-abcdef0", seed=SEED):
+    data = (json.dumps({"format": 1, "build": build, "version": "0.1.0", "commit": "abcdef0" * 5,
+                        "built_at": "2026-12-10T15:05:12Z", "runtime_id": RUNTIME_ID, "zip": f"app-{build}.zip",
+                        "size": 10, "sha256": "0" * 64, "setup": None}, indent=1) + "\n").encode()
+    return data, ed25519.sign(seed, data).hex().encode("ascii"), build
+
+
+def test_updater_check_passes_a_build_that_can_update(checked):
+    data, sig, build = signed_list()
+    ok, text = pu.updater_check(checked(), data, sig, pu.UPDATES_URL, build)
+    assert ok and pu.UPDATER_OK in text, text
+
+
+def test_updater_check_refuses_a_key_that_does_not_match_the_signing_key(checked):
+    data, sig, build = signed_list()
+    other = ed25519.public_key(bytes(range(2, 34)))
+    ok, text = pu.updater_check(checked(key=other), data, sig, pu.UPDATES_URL, build)
+    assert not ok and "built-in key does not take" in text, text
+    ok, text = pu.updater_check(checked(key=bytes(32)), data, sig, pu.UPDATES_URL, build)  # the all-zero placeholder
+    assert not ok and "built-in key does not take" in text, text
+
+
+def test_updater_check_refuses_another_address(checked):
+    data, sig, build = signed_list()
+    ok, text = pu.updater_check(checked(url="https://example.invalid/updates/"), data, sig, pu.UPDATES_URL, build)
+    assert not ok and "looks for updates at https://example.invalid/updates/" in text, text
+    # a --folder run may expect another address: whatever the run is set up to expect
+    ok, text = pu.updater_check(checked(url="http://127.0.0.1:8765/"), data, sig, "http://127.0.0.1:8765/", build)
+    assert ok, text
+
+
+def test_updater_check_refuses_an_updater_that_does_not_import(checked):
+    data, sig, build = signed_list()
+    broken = 'raise ImportError("the updater is broken on purpose")\n'
+    ok, text = pu.updater_check(checked(updatechip=broken), data, sig, pu.UPDATES_URL, build)
+    assert not ok and "broken on purpose" in text, text
+
+
+def test_a_build_that_cannot_update_is_not_published(env, checked, monkeypatch):
+    """The whole run: after signing, the checked build's own updater is asked; on a refusal nothing goes up."""
+    monkeypatch.setattr(pu, "updater_check", REAL_UPDATER_CHECK)
+
+    def check_with_its_updater(key):
+        def check_fn(app, check_dir):
+            ok, text = passing_check(app, check_dir)
+            made = checked(key=key)
+            shutil.copytree(made / "app", check_dir / "app", dirs_exist_ok=True)  # its updater beside the app
+            pu.record_files(check_dir)
+            return ok, text
+        return check_fn
+
+    out = run(env, check=check_with_its_updater(ed25519.public_key(bytes(range(2, 34)))))
+    assert out.startswith("check failed: the new build could not take later updates: ") and "built-in key" in out
+    assert released(env) == [] and record(env) is None
+    assert "could not take later updates" in log_lines(env)[-1]
+    change_app(env.repo, 43)  # the key put right
+    out = run(env, 1, check=check_with_its_updater(PUBLIC))
+    assert out.startswith("published "), out
+    assert manifest(env).build == record(env)["build"]
 
 
 # ---------------------------------------------------------------------------------------------- what is published

@@ -3121,7 +3121,9 @@ def check_one_export_window_writes_every_ticked_format(win, files):
     assert seen[2] == "location window" and seen[3] is True, f"Find it on the map did not lead to exporting: {seen}"
 
     prj.set_location(lat=3.139, lon=101.687)
-    kinds = [e for e in EXPORT_KINDS if collada_available() or e not in (".dae", ".kmz")]
+    # 3DML is left out: it needs Skyline's own licensed converter on this computer (tests/test_skyline_3dml.py
+    # checks it with a stand-in), so a missing or expired Skyline licence must not stop the self-test here.
+    kinds = [e for e in EXPORT_KINDS if (collada_available() or e not in (".dae", ".kmz")) and e != ".3dml"]
     folder = Path(tempfile.mkdtemp(prefix="postterra_export_"))
     try:
         win.export_all({"kinds": kinds, "folder": str(folder), "name": "selftest", "zip_gdb": True,

@@ -37,11 +37,32 @@ def _on_top(win):
 
 
 def test_the_view_tabs_and_scenes_sit_in_the_top_bar_before_find(win):
-    tabs, find = win.view_bar_widget, win.top_bar.find_box
-    assert win.top_bar.isAncestorOf(tabs) and tabs.isVisible()
-    assert win.top_bar.isAncestorOf(win.scenes_bar) and win.scenes_bar.isVisible()
+    win.resize(2200, 900)
+    _settle()
+    tabs, find, top = win.view_bar_widget, win.top_bar.find_box, win.top_bar
+    assert top.isAncestorOf(tabs) and tabs.isVisible()
+    assert top.isAncestorOf(win.scenes_bar) and win.scenes_bar.isVisible()
+    assert top.app_name.isVisible() and top.file_label.isVisible(), "a wide window has room for the names"
     assert _rect(tabs, win).right() < _rect(find, win).left()
-    assert _rect(tabs, win).left() > _rect(win.top_bar.file_label, win).left()
+    assert _rect(tabs, win).left() > _rect(top.file_label, win).right()
+
+
+@pytest.mark.parametrize("width", [1700, 1400, 1100])
+def test_a_narrow_window_drops_names_but_never_overlaps(win, width):
+    win.resize(width, 900)
+    _settle()
+    top = win.top_bar
+    parts = [w for w in (top.menu_btn, top.logo, top.app_name, top.file_label, win.view_bar_widget.switch,
+                         win.scenes_bar, top.find_box, *top.panel_btns, top.undo_btn, top.redo_btn, top.mode_seg,
+                         top.theme_btn, top.export_btn) if w.isVisibleTo(win)]
+    rects = [_rect(w, win) for w in parts]
+    bar = _rect(top, win)
+    assert all(bar.contains(r) for r in rects), "something is pushed off the top bar"
+    assert all(a.right() < b.left() for a, b in zip(rects, rects[1:])), "two pieces of the top bar overlap"
+    assert top.export_btn in parts and win.view_bar_widget.switch in parts
+    order = [top.file_label, top.app_name, win.scenes_bar]  # dropped in this order
+    shown = [w.isVisibleTo(win) for w in order]
+    assert shown == sorted(shown), f"{shown}: the file name goes first, then the app's name, then Scenes"
 
 
 def test_fit_show_and_the_view_picker_end_the_tool_row(win):
@@ -118,11 +139,12 @@ def test_a_command_answer_shows_in_the_status_row(win):
     assert win.status_message.text_shown() == "Distance = 5.000 m"
 
 
-def test_the_3d_view_gets_nearly_all_the_height(win):
+def test_the_3d_view_gets_all_the_height_but_three_rows(win):
     _on_top(win)
-    view = _rect(win.plotter.interactor, win)
-    outside = win.centralWidget().window().height() - view.height()
-    assert outside <= 150, f"{outside} px of the window's height is not 3D view"
+    view, status = _rect(win.plotter.interactor, win), _rect(win.statusBar(), win)
+    assert 0 <= status.top() - view.bottom() <= 3, "nothing between the 3D view and the status row"
+    rows = win.top_bar.height() + _rect(win.rail_bar, win).height() + status.height()
+    assert win.height() - view.height() <= rows + 4, "only the top bar, the tool row and the status row"
 
 
 def test_present_hides_the_moved_bars_and_brings_them_back(win):

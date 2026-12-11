@@ -274,10 +274,20 @@ class CadTools:
         self._importing = False
 
     def _init_cad(self):
-        """Build the command bar under the 3D view and the drafting shortcuts (after the rest of the window)."""
+        """Build the command bar and the drafting shortcuts (after the rest of the window). The command row sits in the
+        status row, after the memory reading and before the status message (one row at the bottom, so the 3D view
+        gets the room); a window without that strip has it under the 3D view."""
         self._cad_state()
         self.cmd_bar = CommandBar()
-        self._central_layout.addWidget(self.cmd_bar)
+        message = getattr(self, "status_message", None)
+        strip = message.parentWidget() if message is not None else None
+        if strip is not None and strip.layout() is not None:
+            row = strip.layout()
+            row.insertWidget(row.indexOf(message), self.cmd_bar, 3)
+            row.setStretchFactor(message, 2)
+            self.cmd_bar.logged.connect(lambda text: self.statusBar().showMessage(text, 8000))
+        else:
+            self._central_layout.addWidget(self.cmd_bar)
         self._central_layout.setStretchFactor(self.plotter.interactor, 1)
         self.cmd_bar.edit.submitted.connect(self._cmd_submit)
         self.cmd_bar.edit.cancelled.connect(lambda: self.cancel_command(back_to_view=True))
@@ -1103,6 +1113,7 @@ class CadTools:
         self._set_toggle("GRID", not self.show_ground.isChecked())
 
     def _cmd_help(self):
+        self.cmd_bar.show_history(True)  # a long list: the messages open above the command row
         self.cmd_bar.log("Commands (short form in brackets):")
         for c in cad.COMMANDS:
             short = f" ({', '.join(c.aliases)})" if c.aliases else ""

@@ -670,27 +670,30 @@ def _draw_chains(drawing, chains: list, fr: _Frame, k: float) -> None:
         geo = [_chain_geometry(c) for c in chains]
         static = static_geo + [LineString(l) for g in geo for l in g[0]] + [Polygon(t) for g in geo for t in g[1]]
         placer = _Placer(static)
-        texts, need = [], set()
+        jobs = []
         for ci, c in enumerate(chains):
-            spans = []
-            if c.has_total:
-                spans.append((c.ks[0], c.ks[-1], c.wt))
+            spans = [(c.ks[0], c.ks[-1], c.wt)] if c.has_total else []
             spans += [(sa, sb, c.wc) for sa, sb in zip(c.ks[:-1], c.ks[1:])]
             for sa, sb, w in spans:
                 text = fmt_m((sb - sa) / k)
                 tw = _text_w(text, DIM_TEXT)
-                first = got = None
-                for s0, s1, w0, w1, leader in _candidates(c, sa, sb, w, tw):
-                    lb = None if leader is None else [np.asarray(p) for p in leader]
-                    first = first or (s0, s1, w0, w1, lb)
-                    if placer.clear(c.box(s0, s1, w0, w1), lb):
-                        got = (s0, s1, w0, w1, lb)
-                        break
-                if got is None:
-                    need.add(ci)
-                    got = first
-                placer.take(c.box(*got[:4]), got[4])
-                texts.append((c, got, text))
+                jobs.append((tw + TEXT_CLEAR > sb - sa, ci, sa, sb, w, text, tw))
+        jobs.sort(key=lambda j: j[0])  # texts centred on their spans first; those that don't fit find room round them
+        texts, need = [], set()
+        for _short, ci, sa, sb, w, text, tw in jobs:
+            c = chains[ci]
+            first = got = None
+            for s0, s1, w0, w1, leader in _candidates(c, sa, sb, w, tw):
+                lb = None if leader is None else [np.asarray(p) for p in leader]
+                first = first or (s0, s1, w0, w1, lb)
+                if placer.clear(c.box(s0, s1, w0, w1), lb):
+                    got = (s0, s1, w0, w1, lb)
+                    break
+            if got is None:
+                need.add(ci)
+                got = first
+            placer.take(c.box(*got[:4]), got[4])
+            texts.append((c, got, text))
         grow = [ci for ci in need if chains[ci].has_total and chains[ci].total_off == TOTAL_GAP]
         if attempt or not grow:
             break

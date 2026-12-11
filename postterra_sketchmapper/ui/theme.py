@@ -342,6 +342,7 @@ QMenu::item:disabled { color: $muted; }
 QMenu::separator { height: 1px; background: $glass_line; margin: 4px 6px; }
 QStatusBar { background: transparent; border: none; color: $muted; }
 QStatusBar QLabel { color: $muted; }
+QStatusBar QLabel#CommandPrompt { color: $text; }
 QSlider::groove:horizontal { height: 5px; background: $glass_track; border-radius: 2px; }
 QSlider::sub-page:horizontal { background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 $accent_top, stop:1 $accent);
     border-radius: 2px; }

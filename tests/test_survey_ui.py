@@ -16,6 +16,9 @@ x,abc,def,1,
 
 def _window(monkeypatch, tmp_path, on=True):
     monkeypatch.setenv("POSTTERRA_HOME", str(tmp_path / "home"))
+    from postterra_sketchmapper import features
+
+    monkeypatch.setitem(features.DEFAULTS, "survey", on)
     if on:
         monkeypatch.setenv("POSTTERRA_FEATURES", "survey")
     else:

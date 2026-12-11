@@ -122,7 +122,7 @@ def test_arrowheads_not_ticks():
     ctx = _plan_ctx(design_box())
     plan_chains(ctx)
     n_spans = len(_texts(ctx))
-    assert n_spans == 8
+    assert n_spans == 4  # one span a side, and no total of a single span
     assert sum(1 for p in ctx.drawing.prims if isinstance(p, Fill) and p.cls == "dim") == 2 * n_spans
     for a, b in _segments(ctx.drawing.lines("dim")):
         assert abs(b[0] - a[0]) < 1e-6 or abs(b[1] - a[1]) < 1e-6
@@ -158,12 +158,11 @@ def test_l_shape_chains_and_totals():
     ctx = _plan_ctx(prj)
     plan_chains(ctx)
     # top side stops 0, 5, 12 -> "5.00", "7.00" and total "12.00"; right side 0, 5, 10 -> "5.00", "5.00", total "10.00"
-    # bottom "12.00" (chain) and "12.00" (total); left "10.00", "10.00"
-    assert _dim_texts(ctx) == sorted(["5.00", "7.00", "12.00", "5.00", "5.00", "10.00", "12.00", "12.00",
-                                      "10.00", "10.00"])
+    # bottom and left a single span each, with no separate total
+    assert _dim_texts(ctx) == sorted(["5.00", "7.00", "12.00", "5.00", "5.00", "10.00", "12.00", "10.00"])
     side = {k: sorted(t.text for t in v) for k, v in _by_side(ctx, prj).items()}
     assert side == {"top": ["12.00", "5.00", "7.00"], "right": ["10.00", "5.00", "5.00"],
-                    "bottom": ["12.00", "12.00"], "left": ["10.00", "10.00"]}
+                    "bottom": ["12.00"], "left": ["10.00"]}
     assert all(t.rgb == INK for t in _texts(ctx))
 
 
@@ -197,7 +196,7 @@ def test_turned_building_chains_follow_its_sides():
     prj.add_building(affinity.rotate(box(0, 0, 10, 6), 30, origin=(0, 0)), 6.0, base_z=0.0)
     ctx = _plan_ctx(prj)
     plan_chains(ctx)
-    assert _dim_texts(ctx) == ["10.00"] * 4 + ["6.00"] * 4
+    assert _dim_texts(ctx) == ["10.00"] * 2 + ["6.00"] * 2
     for a, b in _segments(ctx.drawing.lines("dim")):  # along its sides or square to them, nothing else
         assert abs(math.degrees(math.atan2(b[1] - a[1], b[0] - a[0])) % 90 - 30) < 1e-6
     assert {round(t.angle % 180, 6) for t in _texts(ctx)} == {30.0, 120.0}
@@ -213,7 +212,7 @@ def test_registered_chain_points_add_stops():
         unregister()
     side = {k: sorted(t.text for t in v) for k, v in _by_side(ctx, prj).items()}
     assert side["top"] == ["10.00", "4.00", "6.00"] and side["bottom"] == ["10.00", "4.00", "6.00"]
-    assert side["left"] == ["6.00", "6.00"] and side["right"] == ["6.00", "6.00"]  # y = 0 is a corner already
+    assert side["left"] == ["6.00"] and side["right"] == ["6.00"]  # y = 0 is a corner already
 
 
 def test_stops_closer_than_the_gap_merge_and_ends_stay():
@@ -225,7 +224,7 @@ def test_stops_closer_than_the_gap_merge_and_ends_stay():
     finally:
         unregister()
     side = {k: sorted(t.text for t in v) for k, v in _by_side(ctx, prj).items()}
-    assert side["top"] == ["10.00", "10.00"]  # merged into the corners; the total still runs corner to corner
+    assert side["top"] == ["10.00"]  # merged into the corners (they are 3 m off the top: no chain points of its own)
     assert side["left"] == ["3.00", "3.00", "6.00"]
 
 
@@ -266,7 +265,7 @@ def test_wall_cut_corners_are_not_stops():
     ctx = _plan_ctx(prj)
     assert ctx.cut.regions  # the plan cut is part of the outline
     plan_chains(ctx)
-    assert _dim_texts(ctx) == ["10.00"] * 4 + ["6.00"] * 4
+    assert _dim_texts(ctx) == ["10.00"] * 2 + ["6.00"] * 2
 
 
 # ---- labels -------------------------------------------------------------------------------------------------------
@@ -314,14 +313,14 @@ def test_level_marks_on_an_elevation():
     ctx = _side_ctx(prj)
     level_marks(ctx)
     texts = _dim_texts(ctx)
-    assert texts == sorted(["±0.00 Ground", "+4.00 Eaves", "+6.50 Ridge"])
+    assert texts == sorted(["±0.00 Ground", "+4.00 Eaves", "+6.76 Ridge"])  # the top of the drawn roof
     marks = {t.text: t for t in _texts(ctx)}
     # each mark at its height, right of the drawing, with a filled triangle pointing down onto its line
     k = ctx.proj.k
     xmax = ctx.proj.to_view(ctx.scene.tris().reshape(-1, 3))[:, 0].max()
     tris = [p for p in ctx.drawing.prims if isinstance(p, Fill) and p.cls == "dim"]
     assert len(tris) == 3
-    for z, name in ((0.0, "±0.00 Ground"), (4.0, "+4.00 Eaves"), (6.5, "+6.50 Ridge")):
+    for z, name in ((0.0, "±0.00 Ground"), (4.0, "+4.00 Eaves"), (prj.buildings[0].top_z, "+6.76 Ridge")):
         y = ctx.to_view(np.array([ctx.proj.anchor[0], ctx.proj.anchor[1], z]))[0, 1]
         assert math.isclose(y, z * k, abs_tol=1e-9)
         assert marks[name].pos[0] > xmax
@@ -491,9 +490,9 @@ def test_built_in_views_carry_the_annotations():
     for t in ("5.00", "7.00", "12.00", "10.00", "85.00 m²", "12.00 m"):
         assert t in texts, t
     texts = build_view(design_gable(), ViewSpec("elevation", 100, options={"side": "S"})).drawing.texts()
-    assert {"±0.00 Ground", "+4.00 Eaves", "+6.50 Ridge"} <= set(texts)
+    assert {"±0.00 Ground", "+4.00 Eaves", "+6.76 Ridge"} <= set(texts)
     texts = build_view(design_gable(), ViewSpec("section", 100)).drawing.texts()
-    assert {"±0.00 Ground", "+4.00 Eaves", "+6.50 Ridge"} <= set(texts)
+    assert {"±0.00 Ground", "+4.00 Eaves", "+6.76 Ridge"} <= set(texts)
     texts = build_view(design_box(), ViewSpec("site", 100)).drawing.texts()
     assert "60.00 m²" in texts and not any("×" in t for t in texts)
     res = build_view(design_with_door(), ViewSpec("plan", 100))

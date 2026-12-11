@@ -6,7 +6,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from postterra_sketchmapper import skp, skp_native
+from postterra_sketchmapper import features, skp, skp_native
 from postterra_sketchmapper.project import Project
 
 IN2 = 0.0254 ** 2  # square inch in square metres
@@ -177,6 +177,8 @@ def test_without_the_sdk_new_skp_files_open_with_the_built_in_reader(monkeypatch
 
 
 def test_an_old_skp_file_without_the_sdk_asks_for_the_sdk_not_a_plain_error(monkeypatch, tmp_path):
+    monkeypatch.delenv("POSTTERRA_FEATURES", raising=False)
+    monkeypatch.setitem(features.DEFAULTS, "skp_open", False)  # the old path: the SDK is required
     monkeypatch.setattr(skp, "find_dll", lambda: None)
     monkeypatch.setattr(skp, "_api_instance", None)
     old = tmp_path / "old.skp"

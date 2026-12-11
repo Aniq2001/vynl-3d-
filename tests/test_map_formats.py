@@ -11,7 +11,7 @@ from shapely.geometry import Polygon, box
 
 pyproj = pytest.importorskip("pyproj")
 
-from postterra_sketchmapper import gis_export, skp, slpk  # noqa: E402
+from postterra_sketchmapper import features, gis_export, skp, slpk  # noqa: E402
 from postterra_sketchmapper.export import SceneObject  # noqa: E402
 from postterra_sketchmapper.geo import GeoFrame, Location, LocationError, check_epsg, utm_epsg  # noqa: E402
 from postterra_sketchmapper.project import Project  # noqa: E402
@@ -178,6 +178,8 @@ def test_slpk_is_a_stored_zip_with_a_layer_a_node_page_and_geometry(design, tmp_
 
 # ---------------------------------------------------------------- SketchUp
 def test_without_the_sketchup_sdk_skp_files_explain_how_to_set_it_up(monkeypatch, tmp_path):
+    monkeypatch.delenv("POSTTERRA_FEATURES", raising=False)
+    monkeypatch.setitem(features.DEFAULTS, "skp_open", False)  # the old path: the SDK is required
     monkeypatch.setattr(skp, "find_dll", lambda: None)
     monkeypatch.setattr(skp, "_api_instance", None)
     ready, message = skp.status()

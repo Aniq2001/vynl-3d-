@@ -19,7 +19,7 @@ from shapely.geometry import Polygon
 ON_PLANE = 1e-9  # m: a corner this close to the plane counts as on the positive side
 KEY_ROUND = 1e-6  # m: corners closer than this are one point when chaining
 THIN_HALF = 0.4  # m: a region that vanishes when shrunk by this is a wall
-INSIDE_SHARE = 0.999  # a loop is inside another (a hole, when once inside) when that one holds this share of its area
+INSIDE_SHARE = 0.999  # a loop is inside another when that one holds this share of its area (odd depth: a hole)
 
 
 @dataclass

@@ -177,3 +177,29 @@ def test_height_map_as_ground(win, tmp_path):
     assert max(abs(lo[0]), abs(hi[0])) < 1000  # moved near the origin, the offset kept
     win.undo()
     assert not any(is_terrain(x) for x in win.project.models)
+
+
+def test_import_window_shows_the_guess(win, csv_path):
+    from postterra_sketchmapper.ui.survey_tools import make_import_dialog
+
+    d = make_import_dialog(csv_path, win)
+    g = d.guess()
+    assert g.sep == "," and g.header and g.order == "EN"
+    assert sorted(g.roles.values()) == sorted(["id", "e", "n", "z", "code"])
+    assert d.table.rowCount() == 1 + 8 and d.epsg() is None
+    d.order.setCurrentIndex(1)  # Northing first: the plan columns swap
+    roles = d.guess().roles
+    assert roles[1] == "n" and roles[2] == "e"
+    d.deleteLater()
+
+
+def test_height_map_drapes_the_map_photo(win, tmp_path):
+    p = tmp_path / "dem.asc"
+    rows = "\n".join(" ".join(str(100 + r + c) for c in range(6)) for r in range(5))
+    p.write_text(f"ncols 6\nnrows 5\nxllcorner 0\nyllcorner 0\ncellsize 2\n{rows}\n")
+    img = np.zeros((8, 8, 3), np.uint8)
+    win.project.add_photo_ground(tmp_path / "photo.png", corners=[[-5, 20], [20, 20], [20, -5], [-5, -5]], image=img)
+    m = win.height_map_ground(p, drape=True)
+    part = m.parts[0]
+    assert part.image is img and part.uv is not None and len(part.uv) == len(part.vertices)
+    assert np.all((part.uv >= 0) & (part.uv <= 1))

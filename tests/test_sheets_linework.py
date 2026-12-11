@@ -334,6 +334,7 @@ def test_engine_choice(monkeypatch):
     tris, edges = _box(0, 0, 0, 10, 6, 6)
     proj = Projection.side((5, 3, 3), (0, 1), 100)
     want = spans_numpy(tris, edges, proj, RECT)
+    monkeypatch.setenv("POSTTERRA_NO_RUST", "1")      # no Rust engine, even when this copy's _core has one
     assert linework._rust_fn() is None
     assert np.array_equal(hidden_spans(tris, edges, proj, RECT), want)
     assert np.array_equal(hidden_spans(tris, edges, proj, RECT, engine="numpy"), want)

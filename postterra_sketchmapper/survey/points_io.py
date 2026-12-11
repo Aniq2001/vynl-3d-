@@ -13,9 +13,10 @@ with ";", tab or whitespace separators a decimal comma ("12,3") is read as 12.3.
 
 E/N order: header names (N/North/Northing, E/East/Easting) decide when present.
 Otherwise the first plan column is easting unless its values sit outside
-100 000 to 900 000 while the second's sit inside it. With a UTM EPSG (326xx or
-327xx) or no EPSG, the same rule is checked again against every row. With any
-other EPSG the guess passed in is used as it stands.
+100 000 to 900 000 while the second's sit inside it. ``read_points`` with no guess
+sniffs the file and, with a UTM EPSG (326xx or 327xx) or no EPSG, checks the same
+rule again against every row. A guess passed in (the import window's choices) is
+used as it stands.
 """
 
 from __future__ import annotations
@@ -74,7 +75,8 @@ def _to_float(text, sep=","):
     return value if math.isfinite(value) else None
 
 
-def _split(line, sep):
+def split_line(line, sep):
+    """One line's fields with separator *sep* (",", ";", "\\t" or WHITESPACE)."""
     if sep == WHITESPACE:
         return [a or b for a, b in _WS_TOKEN_RE.findall(line)]
     if not line.strip():
@@ -85,16 +87,21 @@ def _split(line, sep):
     return row
 
 
-def _clean_lines(text_lines):
+def clean_lines(text_lines):
+    """The non-blank lines, line ends taken off."""
     return [line.rstrip("\r\n") for line in text_lines if line.strip()]
 
 
-def _read_text(path):
+def read_text(path):
+    """The file's text (UTF-8, else Windows-1252)."""
     data = Path(path).read_bytes()
     try:
         return data.decode("utf-8-sig")
     except UnicodeDecodeError:
         return data.decode("cp1252", errors="replace")
+
+
+_split, _clean_lines, _read_text = split_line, clean_lines, read_text  # the old private names
 
 
 def _numeric_count(fields, sep):
@@ -110,7 +117,7 @@ def _choose_sep(lines):
     # Header and units rows carry no digits; judge the separator on the data lines.
     lines = [line for line in lines if any(ch.isdigit() for ch in line)] or lines
     for sep in _EXPLICIT_SEPS:
-        rows = [_split(line, sep) for line in lines]
+        rows = [split_line(line, sep) for line in lines]
         fits = sum(len(r) >= _MIN_EXPLICIT_COLS and _numeric_count(r, sep) >= 2 for r in rows)
         if fits >= _ROW_SHARE * len(rows) or (len(rows) > 1 and fits >= len(rows) - 1):
             return sep
@@ -231,14 +238,14 @@ def _assign_roles(columns, sep=",", header=None):
 
 def sniff(text_lines):
     """Guess the separator, header row, column roles and E/N order from the first lines."""
-    lines = _clean_lines(text_lines)[:SNIFF_ROWS]
+    lines = clean_lines(text_lines)[:SNIFF_ROWS]
     if lines:
         lines[0] = lines[0].lstrip("\ufeff")
     if not lines:
         return Guess(sep=",", header=False, roles={}, order="EN")
 
     sep = _choose_sep(lines)
-    rows = [_split(line, sep) for line in lines]
+    rows = [split_line(line, sep) for line in lines]
     header = _is_header(rows[0], sep)
     data = rows[1:] if header else rows
     data = [r for r in data if _numeric_count(r, sep)]  # drop a units row and other text rows
@@ -253,11 +260,11 @@ def sniff(text_lines):
 
 def preview_rows(path, n=20):
     """First ``n`` non-blank rows of the file, split with the sniffed separator."""
-    lines = _clean_lines(_read_text(path).splitlines())
+    lines = clean_lines(read_text(path).splitlines())
     if not lines:
         return []
     sep = sniff(lines).sep
-    return [_split(line, sep) for line in lines[:n]]
+    return [split_line(line, sep) for line in lines[:n]]
 
 
 def _is_utm(epsg):
@@ -299,11 +306,15 @@ def _cell(fields, j):
     return fields[j]
 
 
-def read_points(path, guess, epsg=None):
-    """Read the point file using ``guess``. Duplicate ids keep the last values."""
+def read_points(path, guess=None, epsg=None):
+    """Read the point file using ``guess`` (sniffed, and the E/N order checked against every row, when None; a
+    guess passed in is used as it stands). Duplicate ids keep the last values."""
+    lines = clean_lines(read_text(path).splitlines())
+    recheck = guess is None
+    if recheck:
+        guess = sniff(lines)
     sep = guess.sep
-    lines = _clean_lines(_read_text(path).splitlines())
-    rows = [_split(line, sep) for line in lines]
+    rows = [split_line(line, sep) for line in lines]
     header = None
     if guess.header and rows:
         header, rows = rows[0], rows[1:]
@@ -314,7 +325,7 @@ def read_points(path, guess, epsg=None):
     rows = rows[lead:]
 
     roles = dict(guess.roles)
-    if epsg is None or _is_utm(epsg):
+    if recheck and (epsg is None or _is_utm(epsg)):
         roles = _resolve_order(rows, roles, sep, header)
 
     e_col = _role_col(roles, "e")

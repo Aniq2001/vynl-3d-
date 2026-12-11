@@ -79,7 +79,12 @@ RETRY_FAILED_S = 60 * 60
 CARGO_TIMEOUT_S = 10 * 60
 ENGINE_CACHE_KEEP = 3  # built Rust engines kept in live-update\rust-cache\<source hash>\
 LOG_MAX_BYTES = 512 * 1024
-CHECK_OK = "UPDATE CHECK OK"
+MIN_FREE_GB = 1.2  # less physical memory free than this: the PC is busy (the check needs about 600 MB)
+# programs that are heavy jobs, by image name (any case); "pt_*.exe" are PostTerra CloudMapper's test programs. The
+# apps the owner keeps open all day (CloudMapper, CloudCompare, SketchMapper, Chrome) don't count.
+HEAVY_PROGRAMS = {"cargo.exe", "rustc.exe", "cl.exe", "link.exe", "msbuild.exe", "iscc.exe", "pyinstaller.exe"}
+# where installed apps look for updates (liveupdate.BASE_URL): the check refuses a build that looks elsewhere
+UPDATES_URL = "https://github.com/Anthony03s/postterra-sketchmapper-updates/releases/download/live/"
 _SAFE_NAME = re.compile(r"^[A-Za-z0-9._-]+$")
 
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -93,33 +98,32 @@ class PublishError(Exception):
 
 
 # ---------------------------------------------------------------------------------------------- the check
-CHECK_CODE = r"""
-import os, sys, tempfile
+# The check starts the new build the real way (the exe with -m postterra_sketchmapper: __main__.py, the start card,
+# gui.main) with POSTTERRA_START_CHECK naming a file. Once the start has finished, the app draws a 12 x 8 m building,
+# renders, saves and opens a project, writes START_OK (or what went wrong) to that file and ends
+# (postterra_sketchmapper/start_check.py).
+START_CHECK_ENV = "POSTTERRA_START_CHECK"
+START_OK = "START CHECK OK"
+# After signing: the new build's own updater must take the signature just made (its built-in key), look for updates
+# at the public address, and import. Without Qt, nothing is made.
+UPDATER_OK = "UPDATER CHECK OK"
+UPDATER_TIMEOUT_S = 120
+UPDATER_CODE = r"""
+import sys
 from pathlib import Path
-from PySide6 import QtWidgets
-app = QtWidgets.QApplication(sys.argv[:1])
-import shapely
-from postterra_sketchmapper import gui
-from postterra_sketchmapper.project import Project
-win = gui.MainWindow()
-win.synchronous = True  # nobody is there to answer a question
-win.show()
-app.processEvents()
-win.project.add_building(shapely.box(0, 0, 12, 8), 6.0)
-redraw = getattr(win, "_after_model_change", None)
-if redraw is not None:
-    redraw()
-win.plotter.render()
-app.processEvents()
-with tempfile.TemporaryDirectory(prefix="ptsm_check_", ignore_cleanup_errors=True) as tmp:
-    path = Path(tmp) / "check.ptsm"
-    win.project.save(path)
-    n = len(Project.open(path).buildings)
-    assert n == 1, f"the saved project opened with {n} buildings"
-win.close()
-app.processEvents()
-print("UPDATE CHECK OK", flush=True)
-os._exit(0)
+data, sig = Path(sys.argv[1]).read_bytes(), Path(sys.argv[2]).read_bytes()
+want_url, want_build = sys.argv[3], sys.argv[4]
+from postterra_sketchmapper import liveupdate
+try:
+    m = liveupdate.parse_manifest(data, sig)
+except liveupdate.UpdateError as e:
+    raise SystemExit(f"its built-in key does not take the update's signature ({e})")
+if m.build != want_build:
+    raise SystemExit(f"it read build {m.build} from the update list, not {want_build}")
+if liveupdate.BASE_URL != want_url:
+    raise SystemExit(f"it looks for updates at {liveupdate.BASE_URL}, not at {want_url}")
+import postterra_sketchmapper.ui.updatechip
+print("UPDATER CHECK OK", flush=True)
 """
 
 
@@ -129,8 +133,21 @@ def _check_python(check_dir: Path) -> Path:
 
 
 def _check_command(check_dir: Path) -> list[str]:
-    """The packaged app's exe in its Python mode, running CHECK_CODE."""
-    return [str(Path(check_dir) / f"{NAME}.exe"), "-c", CHECK_CODE]
+    """The packaged app's exe starting the app as the launcher does (python's -m: no swap, no update folders)."""
+    return [str(Path(check_dir) / f"{NAME}.exe"), "-m", "postterra_sketchmapper"]
+
+
+def _updater_command(check_dir: Path) -> list[str]:
+    """The packaged app's exe in its Python mode, running UPDATER_CODE on check_dir\\app."""
+    return [str(Path(check_dir) / f"{NAME}.exe"), "-c", UPDATER_CODE]
+
+
+def _missing_library(text: str) -> str | None:
+    """A library the runtime lacks ("needs a new setup"); the app's own missing modules are a normal failure."""
+    for name in re.findall(r"ModuleNotFoundError: No module named '([^']+)'", text):
+        if name.split(".")[0] != "postterra_sketchmapper":
+            return name
+    return None
 
 
 def _sha256_file(path: Path) -> str | None:
@@ -184,11 +201,37 @@ def _stop(proc: subprocess.Popen) -> None:
         pass
 
 
+def _run_quietly(cmd: list[str], cwd: Path, env: dict, timeout: float) -> tuple[int | None, str]:
+    """Run *cmd* at below-normal priority with no window; (exit code, output). None as the code: it took longer than
+    *timeout* and was ended, with all it started."""
+    proc = subprocess.Popen(cmd, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                            stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace",
+                            creationflags=QUIET)
+    try:
+        out, _ = proc.communicate(timeout=timeout)
+        return proc.returncode, out or ""
+    except subprocess.TimeoutExpired:
+        _stop(proc)
+        out, _ = proc.communicate()
+        return None, out or ""
+
+
+def _check_env(home: Path) -> dict:
+    """A PC with nothing installed (build_package.clean_env), offscreen. The check runs in an installed layout (exe,
+    runtime\\, app\\), so it must not act as an installed app: no update checks, no running-app mutex, no carry-over."""
+    env = bp.clean_env(home)
+    env["QT_QPA_PLATFORM"] = "offscreen"
+    env["POSTTERRA_NO_UPDATES"] = "1"
+    return env
+
+
 def check(app: Path, check_dir: Path, timeout: float = 180) -> tuple[bool, str]:
-    """Start the new app on the reference runtime, offscreen, in a clean environment: draw a 12 x 8 m building,
-    render, save and open a project. check_dir holds the reference exe + runtime\\ (sync_check_dir); check_dir\\app is
-    replaced by a compiled copy of *app*, whose files are listed (record_files) before the run. Returns (passed, the
-    last 20 lines of output); a library the runtime lacks gives (False, "needs a new setup: <module>")."""
+    """Start the new app on the reference runtime the real way (the exe with -m postterra_sketchmapper), offscreen, in a
+    clean environment; once its start has finished it draws a 12 x 8 m building, renders, saves and opens a project
+    and writes its result (postterra_sketchmapper/start_check.py). check_dir holds the reference exe + runtime\\
+    (sync_check_dir); check_dir\\app is replaced by a compiled copy of *app*, whose files are listed (record_files)
+    before the run. Returns (passed, what it said); a library the runtime lacks gives (False, "needs a new setup:
+    <module>")."""
     app, check_dir = Path(app), Path(check_dir)
     target = check_dir / "app"
     (check_dir / FILES_LIST).unlink(missing_ok=True)
@@ -201,42 +244,65 @@ def check(app: Path, check_dir: Path, timeout: float = 180) -> tuple[bool, str]:
     except PublishError as e:
         return False, str(e)
     files = record_files(check_dir)
-    timed_out = False
     with tempfile.TemporaryDirectory(prefix="ptsm_check_", ignore_cleanup_errors=True) as tmp:
-        home, cwd = Path(tmp) / "home", Path(tmp) / "cwd"
+        home, cwd, result = Path(tmp) / "home", Path(tmp) / "cwd", Path(tmp) / "start-check.txt"
         home.mkdir()
         cwd.mkdir()
-        env = bp.clean_env(home)
-        env["QT_QPA_PLATFORM"] = "offscreen"
-        # it runs in an installed layout (exe, runtime\, app\): it must not act as an installed app (no update checks,
-        # no running-app mutex, no carry-over)
-        env["POSTTERRA_NO_UPDATES"] = "1"
+        env = _check_env(home)
+        env[START_CHECK_ENV] = str(result)
         try:
-            proc = subprocess.Popen(_check_command(check_dir), cwd=cwd, env=env, stdin=subprocess.DEVNULL,
-                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8",
-                                    errors="replace", creationflags=QUIET)
+            code, out = _run_quietly(_check_command(check_dir), cwd, env, timeout)
         except OSError as e:
             return False, f"the app could not be started for the check: {e}"
         try:
-            out, _ = proc.communicate(timeout=timeout)
-        except subprocess.TimeoutExpired:
-            _stop(proc)
-            out, _ = proc.communicate()
-            timed_out = True
-    out = out or ""
+            said = result.read_text(encoding="utf-8", errors="replace").strip()
+        except OSError:
+            said = ""
     lines = out.strip().splitlines()
     tail = "\n".join(lines[-20:])
-    missing = re.search(r"ModuleNotFoundError: No module named '([^']+)'", out)
+    missing = _missing_library(said + "\n" + out)
     if missing:
-        return False, f"needs a new setup: {missing.group(1)}"
-    if timed_out:
+        return False, f"needs a new setup: {missing}"
+    if code is None:
         return False, f"the check took longer than {timeout:g} s\n{tail}".strip()
     changed = sorted(rel for rel, h in files.items() if _sha256_file(target / rel) != h)
     if changed:
         return False, f"the app changed its own file {changed[0]} during the check\n{tail}".strip()
-    if proc.returncode != 0 or CHECK_OK not in (ln.strip() for ln in lines):
-        return False, tail or f"the app ended with code {proc.returncode} and printed nothing"
-    return True, tail
+    if said.splitlines()[:1] == [START_OK]:
+        if code == 0:
+            return True, said
+        return False, f"the app ended with code {code} after its check had passed\n{tail}".strip()
+    if said:
+        return False, said
+    return False, (f"the app ended with code {code} before its check had run\n{tail}" if tail else
+                   f"the app ended with code {code}, printed nothing and wrote no result")
+
+
+def updater_check(check_dir: Path, data: bytes, signature: bytes, expect_url: str, build: str,
+                  timeout: float = UPDATER_TIMEOUT_S) -> tuple[bool, str]:
+    """Can the checked build (check_dir\\app) still take later updates? Its own liveupdate must read the signed list
+    just made with its built-in key, look for updates at *expect_url*, and its updater must import (no Qt app, no
+    window). Returns (passed, what it said)."""
+    with tempfile.TemporaryDirectory(prefix="ptsm_updater_", ignore_cleanup_errors=True) as tmp:
+        tmp = Path(tmp)
+        home = tmp / "home"
+        home.mkdir()
+        (tmp / MANIFEST).write_bytes(data)
+        (tmp / SIGNATURE).write_bytes(signature)
+        env = _check_env(home)
+        env["PYTHONDONTWRITEBYTECODE"] = "1"
+        cmd = _updater_command(check_dir) + [str(tmp / MANIFEST), str(tmp / SIGNATURE), expect_url, build]
+        try:
+            code, out = _run_quietly(cmd, tmp, env, timeout)
+        except OSError as e:
+            return False, f"it could not be started: {e}"
+    lines = [ln.strip() for ln in out.strip().splitlines()]
+    tail = "\n".join(lines[-10:])
+    if code is None:
+        return False, f"it took longer than {timeout:g} s\n{tail}".strip()
+    if code == 0 and UPDATER_OK in lines:
+        return True, tail
+    return False, tail or f"it ended with code {code} and printed nothing"
 
 
 # ---------------------------------------------------------------------------------------------- reference runtime
@@ -362,28 +428,70 @@ def token_from_git() -> str:
 
 
 def busy_in(text: str, own_pid: int) -> str | None:
-    """From "<pid> <command line>" lines of Python processes: what heavy job runs, if any (not this process)."""
+    """From "<pid>\\t<image name>\\t<command line>" lines (every process): what heavy job runs, if any (not this
+    process). Python running pytest, build_package or PyInstaller; a compiler, linker, cargo, MSBuild, Inno Setup's
+    compiler or PyInstaller by name; a PostTerra CloudMapper test program (pt_*.exe)."""
     for line in text.splitlines():
-        pid, _, cmdline = line.strip().partition(" ")
-        if pid == str(own_pid):
+        pid, _, rest = line.strip().partition("\t")
+        name, _, cmdline = rest.partition("\t")
+        name = name.strip()
+        low_name = name.lower()
+        if not pid or pid == str(own_pid) or not low_name:
             continue
-        low = cmdline.lower()
-        if "pytest" in low:
-            return "a pytest run"
-        if "build_package" in low:
-            return "a package build"
+        if low_name in HEAVY_PROGRAMS:
+            return f"{name} runs"
+        if low_name.startswith("pt_") and low_name.endswith(".exe"):
+            return f"a CloudMapper test runs ({name})"
+        if low_name.startswith("python"):
+            low = cmdline.lower()
+            if "pytest" in low:
+                return "a pytest run"
+            if "build_package" in low:
+                return "a package build"
+            if "pyinstaller" in low:
+                return "a PyInstaller build"
     return None
 
 
+def free_memory_gb() -> float | None:
+    """Physical memory free right now, in GB (Windows' GlobalMemoryStatusEx); None when Windows can't say."""
+    if os.name != "nt":
+        return None
+    import ctypes
+
+    class MemoryStatus(ctypes.Structure):
+        _fields_ = [("dwLength", ctypes.c_ulong), ("dwMemoryLoad", ctypes.c_ulong),
+                    ("ullTotalPhys", ctypes.c_ulonglong), ("ullAvailPhys", ctypes.c_ulonglong),
+                    ("ullTotalPageFile", ctypes.c_ulonglong), ("ullAvailPageFile", ctypes.c_ulonglong),
+                    ("ullTotalVirtual", ctypes.c_ulonglong), ("ullAvailVirtual", ctypes.c_ulonglong),
+                    ("ullAvailExtendedVirtual", ctypes.c_ulonglong)]
+
+    st = MemoryStatus()
+    st.dwLength = ctypes.sizeof(MemoryStatus)
+    try:
+        if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(st)):
+            return None
+    except (OSError, AttributeError):
+        return None
+    return st.ullAvailPhys / 2**30
+
+
 def busy() -> str | None:
-    """A pytest run or a package build on this PC (one heavy job at a time), or None."""
-    query = ("Get-CimInstance Win32_Process -Filter \"Name like 'python%'\" | "
-             "ForEach-Object { \"$($_.ProcessId) $($_.CommandLine)\" }")
+    """Why this is no time for a heavy job (one at a time on this PC), or None: little free memory, a heavy job
+    running, or no way to tell (that counts as busy)."""
+    free = free_memory_gb()
+    if free is None and os.name == "nt":
+        return "can't tell (Windows didn't say how much memory is free)"
+    if free is not None and free < MIN_FREE_GB:
+        return f"low memory ({free:.1f} GB free)"
+    query = "Get-CimInstance Win32_Process | ForEach-Object { \"$($_.ProcessId)`t$($_.Name)`t$($_.CommandLine)\" }"
     try:
         r = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", query], capture_output=True,
                            text=True, encoding="utf-8", errors="replace", creationflags=NO_WINDOW, timeout=90)
     except (OSError, subprocess.TimeoutExpired):
-        return None
+        return "can't tell (the list of running programs didn't come)"
+    if r.returncode != 0 or not r.stdout.strip():
+        return "can't tell (the list of running programs didn't come)"
     return busy_in(r.stdout, os.getpid())
 
 
@@ -507,7 +615,10 @@ def prepare(repo: Path, commit: str, work: Path, now: datetime | None = None) ->
     repo, work = Path(repo), Path(work)
     src = work / "src"
     _archive(repo, commit, src)
-    bp.build_app(work, src / "postterra_sketchmapper")
+    try:
+        bp.build_app(work, src / "postterra_sketchmapper")  # refuses files the app never ships (its allow-list)
+    except SystemExit as e:
+        raise PublishError(str(e)) from None
     pkg = work / "app" / "postterra_sketchmapper"
     now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
     bp.write_build_info(pkg, bp.build_stamp(commit, now), commit, f"{now:%Y-%m-%dT%H:%M:%SZ}")
@@ -767,16 +878,34 @@ def _one_line(text: str, limit: int = 3000) -> str:
     return text if len(text) <= limit else text[: limit - 3] + "..."
 
 
+def _last_entry(path: Path) -> str:
+    """The log's last line without its date and time ("<commit> <text>"), or ""."""
+    try:
+        with open(path, "rb") as f:
+            f.seek(0, os.SEEK_END)
+            f.seek(max(0, f.tell() - 8192))
+            tail = f.read().decode("utf-8", errors="replace")
+    except OSError:
+        return ""
+    lines = [ln for ln in tail.splitlines() if ln.strip()]
+    parts = lines[-1].split(" ", 2) if lines else []
+    return parts[2] if len(parts) == 3 else ""
+
+
 def _log(gitdir: Path, commit: str, text: str) -> str:
-    """One line in .git/live-update.log; returns the line's text (secrets cut out)."""
+    """One line in .git/live-update.log; returns the line's text (secrets cut out). A skip that says the same as
+    the line before (the same commit, unchanged, every five minutes) is not written again."""
     text = _one_line(_scrub(text))
     path = Path(gitdir) / LOG
+    entry = f"{(commit or '-')[:7]} {text}"
     try:
+        if text.startswith("skipped:") and _last_entry(path) == entry:
+            return text
         if path.is_file() and path.stat().st_size > LOG_MAX_BYTES:
             keep = path.read_text(encoding="utf-8", errors="replace").splitlines()[-1000:]
             path.write_text("\n".join(keep) + "\n", encoding="utf-8")
         with open(path, "a", encoding="utf-8") as f:
-            f.write(f"{datetime.now():%Y-%m-%d %H:%M:%S} {(commit or '-')[:7]} {text}\n")
+            f.write(f"{datetime.now():%Y-%m-%d %H:%M:%S} {entry}\n")
     except OSError:
         pass
     return text

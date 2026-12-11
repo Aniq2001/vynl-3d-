@@ -6763,24 +6763,33 @@ def main(argv=None, start_card=None) -> int:
     setup_app_icon(app)
     th.apply(app, appearance.theme_now()[0])  # the theme it was left in, or this month's festival's
     prof = graphics.start()  # what this computer's graphics can do, before the 3D view is made
+    from . import start_check  # POSTTERRA_START_CHECK: the publisher's check of a new build starts the app this way
+
+    checking = start_check.result_file()  # then: no tour, greeting, feedback or message box (nobody is there)
     if not graphics.facts().gl_ok:  # it could not draw at all: say so and how to fix it, instead of crashing
         if start_card is not None:
             start_card.hide()
+        if checking:
+            return start_check.fail(checking, graphics.unsupported_message(graphics.facts()))
         QtWidgets.QMessageBox.critical(None, APP_NAME, graphics.unsupported_message(graphics.facts()))
         return 1
     win = MainWindow()
     win.showMaximized()  # opens filling the screen (the title bar and taskbar stay); F5 Present goes full screen
     win.listen_for_handoff()  # a model dropped on PostTerra's icon from now on comes here, not to a second copy
     win.new_scene()  # a modeller starts with an empty scene to draw in
-    welcome_tour.welcome_new_user(win, judged)  # a new user's first start: Khubaib's welcome tour (once)
-    win.greet_new_design()  # Khubaib stands by the origin and says hi (the tour's card speaks for him)
+    if not checking:
+        welcome_tour.welcome_new_user(win, judged)  # a new user's first start: Khubaib's welcome tour (once)
+        win.greet_new_design()  # Khubaib stands by the origin and says hi (the tour's card speaks for him)
     win.set_mode("select")
-    feedback_dialog.flush_outbox_later(win)  # feedback that waited (offline, or no form yet) goes out quietly
+    if not checking:
+        feedback_dialog.flush_outbox_later(win)  # feedback that waited (offline, or no form yet) goes out quietly
     if prof.level == "low" and prof.reason:  # picked for this computer: say why, and where to change it
         win.statusBar().showMessage(f"Graphics quality Low: {prof.reason}. View › Graphics quality changes it.", 15000)
     if start_card is not None:
         start_card.finish(win)
     QtCore.QTimer.singleShot(splash.LATER_MS, _load_later)  # what placing a first window needs, while users look round
+    if checking:  # once that has run: draw, render, save and open a project, write the result, end (start_check.py)
+        start_check.after_start(win, checking)
     for arg in argv[1:]:
         if not arg.startswith("--"):
             win.open_dropped(arg)  # a small model goes on the mouse; projects, scans ... open as before

@@ -275,14 +275,44 @@ def push_wall_face(solid, f: int, distance: float, recesses):
 # --- rooms -------------------------------------------------------------------------------------------------------
 
 
+def layer_block(prj, room) -> str | None:
+    """"hidden" or "locked" when *room* is on a layer that is, else None."""
+    lay = next((x for x in prj.layers if x.name == room.layer), None)
+    if lay is None:
+        return None
+    if not lay.visible:
+        return "hidden"
+    return "locked" if lay.locked else None
+
+
+def check_editable(prj, rooms, doing: str) -> None:
+    """Refuse (RoomError) *doing* when one of *rooms* is on a hidden or locked layer."""
+    for r in rooms:
+        why = layer_block(prj, r)
+        if why is not None:
+            what = "show" if why == "hidden" else "unlock"
+            raise rm.RoomError(f"can't {doing}: {r.name} is on the {why} layer \"{r.layer}\" ({what} it first)")
+
+
+def plan_room(prj, a, b, mode: str = "new", base_z: float = 0.0, thickness: float = rm.DEFAULT_THICKNESS,
+              angle: float | None = None):
+    """rooms.room_plan for the project, refused when the room it adds to or cuts from is on a hidden or locked
+    layer (the Room tool's preview uses it too)."""
+    if angle is None:
+        angle = float((prj.axes or {}).get("angle", 0.0) or 0.0)
+    plan = rm.room_plan(prj.rooms, a, b, mode, thickness, angle=angle, base_z=base_z)
+    if plan.target is not None:
+        check_editable(prj, [rm.find(prj.rooms, plan.target)],
+                       "add to that room" if plan.mode == "combine" else "cut that room")
+    return plan
+
+
 def add_room(prj, a, b, mode: str = "new", base_z: float = 0.0, thickness: float = rm.DEFAULT_THICKNESS,
              angle: float | None = None) -> RoomChange:
     """A room dragged from world point *a* to *b* (wall centre lines) at height *base_z*, on the current layer: new, or
     combined with / cut out of the room it overlaps (rooms.room_plan). One undo step; doors and windows in walls that
     are gone are deleted in it. Raises rooms.RoomError (a ValueError) with nothing changed."""
-    if angle is None:
-        angle = float((prj.axes or {}).get("angle", 0.0) or 0.0)
-    plan = rm.room_plan(prj.rooms, a, b, mode, thickness, angle=angle, base_z=base_z)
+    plan = plan_room(prj, a, b, mode, base_z, thickness, angle)
     room = plan.room
     if plan.mode == "new":
         room = replace(room, layer=prj.current_layer)
@@ -342,6 +372,9 @@ def pull_room_wall(prj, rid: int, edge: int, distance: float, checkpoint: bool =
     base = room_pose(prj) if base is None else base
     rooms0 = list(base["rooms"])
     res = wallpull.pull(rooms0, int(rid), edge, distance)
+    by_id0 = {r.id: r for r in rooms0}
+    check_editable(prj, [by_id0[r_id] for r_id in dict.fromkeys(r_id for r_id, _i in res.plan.moves)],
+                   "pull that wall")
     key = ("pull", int(rid), int(edge))
     if key not in base:  # the doors and windows in the moving walls, where they were when the drag started
         designs = wall_designs(prj)

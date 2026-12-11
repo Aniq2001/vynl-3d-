@@ -16,6 +16,8 @@ Labels and chain stops only cover the rooms on the floor the plan cuts through (
 """
 from __future__ import annotations
 
+import sys
+
 import numpy as np
 import shapely
 from shapely.geometry import LineString, Point, Polygon
@@ -178,19 +180,29 @@ def register() -> None:
         return
     from .sheets import kinds, scene
 
-    _UNREG.extend([scene.register_geometry_source(geometry),
-                   kinds.register_contributor(("plan",), draw_labels),
-                   kinds.register_chain_points(chain_stops)])
+    try:  # each undo kept as it is made: a failure part way leaves nothing registered
+        _UNREG.append(scene.register_geometry_source(geometry))
+        _UNREG.append(kinds.register_contributor(("plan",), draw_labels))
+        _UNREG.append(kinds.register_chain_points(chain_stops))
+    except BaseException:
+        unregister()
+        raise
 
 
 def unregister() -> None:
     while _UNREG:
-        _UNREG.pop()()
+        undo = _UNREG.pop()
+        try:
+            undo()
+        except Exception as e:  # one that can't be undone must not keep the others
+            print(f"PostTerra: rooms on sheets: unregister failed: {e!r}", file=sys.stderr)
 
 
 def start() -> None:
     """register() for the main window at start-up: a sheets package missing from this copy is not an error."""
     try:
         register()
-    except ImportError:  # only a sheets package missing from this copy; any other error is a bug and shows
+    except ImportError:  # a sheets package missing from this copy is not an error
         pass
+    except Exception as e:  # the sheets package changes on its own: its error must never stop the window opening
+        print(f"PostTerra: rooms could not be added to drawing sheets: {e!r}", file=sys.stderr)

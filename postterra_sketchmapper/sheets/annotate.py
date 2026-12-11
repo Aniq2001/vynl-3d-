@@ -382,7 +382,8 @@ def _silhouette(lines, outline, k: float):
 class _Frame:
     """A plan's drawn geometry in its own frame (turned by -alpha; view = local @ R.T)."""
     R: np.ndarray
-    lines: object  # noded drawn cut and outline lines (prepared)
+    lines: object  # noded drawn cut and outline lines
+    tree: object  # an STRtree of their pieces
     parts: np.ndarray  # the same, merged into parts
     sil: object  # silhouette shrunk by SIL_SHRINK (prepared) or None
     sil_full: object
@@ -411,14 +412,15 @@ def _plan_frame(ctx) -> _Frame | None:
     if sil_full is not None:
         sil = sil_full.buffer(-SIL_SHRINK)
         sil = None if sil.is_empty else sil
-    shapely.prepare(lines)
     if sil is not None:
         shapely.prepare(sil)
     pts = shapely.get_coordinates(lines)
     if local is not None:
         pts = np.vstack([pts, shapely.get_coordinates(local)])
     ext = _prim_points(ctx.drawing)
-    return _Frame(R, lines, parts, sil, sil_full, _corner_candidates(parts), pts, ext @ R if len(ext) else ext)
+    tree = shapely.STRtree(shapely.get_parts(lines))
+    return _Frame(R, lines, tree, parts, sil, sil_full, _corner_candidates(parts), pts,
+                  ext @ R if len(ext) else ext)
 
 
 def _seen(fr: _Frame, P, O, w_to: float) -> np.ndarray:
@@ -429,7 +431,8 @@ def _seen(fr: _Frame, P, O, w_to: float) -> np.ndarray:
     start = P + O * RAY_EPS
     end = P + O[None, :] * np.maximum(w_to - P @ O, 2 * RAY_EPS)[:, None]
     rays = shapely.linestrings(np.stack([start, end], axis=1))
-    hit = shapely.intersects(rays, fr.lines)
+    hit = np.zeros(len(P), bool)
+    hit[np.unique(fr.tree.query(rays, predicate="intersects")[0])] = True
     if fr.sil is not None:
         hit |= shapely.intersects(rays, fr.sil)
     return ~hit
@@ -439,8 +442,9 @@ def _foot(fr: _Frame, s: float, A, O, lo: float, hi: float) -> float:
     """How far out (along O) the plan reaches at s along A; hi when the line misses it."""
     try:
         line = LineString([A * s + O * (lo - 1.0), A * s + O * (hi + 1.0)])
-        geoms = [fr.lines] + ([fr.sil_full] if fr.sil_full is not None else [])
-        c = np.concatenate([shapely.get_coordinates(line.intersection(g)) for g in geoms])
+        geoms = list(fr.tree.geometries.take(fr.tree.query(line, predicate="intersects")))
+        geoms += [fr.sil_full] if fr.sil_full is not None else []
+        c = np.concatenate([np.zeros((0, 2))] + [shapely.get_coordinates(line.intersection(g)) for g in geoms])
     except Exception:
         return hi
     return float((c @ O).max()) if len(c) else hi
@@ -1065,8 +1069,9 @@ def _each(ctx, *fns) -> None:
         try:
             fn(ctx)
         except Exception as e:  # an annotation that cannot be drawn is left out; the view still draws
+            why = " ".join(str(e).split())
             print(f"PostTerra sheets: {getattr(fn, '__name__', 'annotation')} left out of the "
-                  f"{getattr(ctx.spec, 'kind', '?')} view: {type(e).__name__}: {e}", file=sys.stderr)
+                  f"{getattr(ctx.spec, 'kind', '?')} view: {type(e).__name__}: {why}", file=sys.stderr)
 
 
 def _labels_without_sizes(ctx) -> None:

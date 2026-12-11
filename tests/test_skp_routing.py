@@ -97,6 +97,45 @@ def test_a_damaged_file_says_so_in_plain_words(on, no_sdk, tmp_path):
         Project().import_model(cut)  # not wrapped: the import window shows the (optional) SDK help
 
 
+def _crc_damaged(tmp_path):
+    """A copy of nesting_2021.skp with one byte changed inside its model.dat member (zipfile: Bad CRC-32)."""
+    import zipfile
+    data = bytearray((DATA / "nesting_2021.skp").read_bytes())
+    with zipfile.ZipFile(DATA / "nesting_2021.skp") as z:
+        info = z.getinfo("model.dat")
+    data[info.header_offset + 30 + len(info.filename) + len(info.extra) + 1000] ^= 0xFF
+    path = tmp_path / "crc.skp"
+    path.write_bytes(bytes(data))
+    return path
+
+
+def test_a_2021_file_damaged_beyond_skp_native_says_damaged_in_plain_words(on, no_sdk, tmp_path):
+    path = _crc_damaged(tmp_path)
+    with pytest.raises(Exception) as native:  # the damage must stop skp_native with something that is not its own error
+        skp_native.load(path)
+    assert not isinstance(native.value, skp_native.SkpFormatError)
+    with pytest.raises(skp.SketchUpUnavailable, match="crc.skp.*damaged"):
+        skp.load_skp(path)
+
+
+def test_a_2021_file_damaged_beyond_skp_native_goes_on_to_the_sdk(on, monkeypatch, tmp_path):
+    path = _crc_damaged(tmp_path)
+    monkeypatch.setattr(skp_open, "load", raise_(skp_open.SkpOpenError("odd")))
+    monkeypatch.setattr(skp, "find_dll", lambda: Path("SketchUpAPI.dll"))
+    monkeypatch.setattr(skp, "_load_with_sdk", lambda p: SENTINEL)
+    assert skp.load_skp(path) is SENTINEL
+
+
+def test_skp_natives_no_faces_stops_the_chain(on, monkeypatch):
+    monkeypatch.setattr(skp_native, "can_read", lambda p: True)
+    monkeypatch.setattr(skp_native, "load", raise_(ValueError("No faces found in x.skp")))
+    monkeypatch.setattr(skp_open, "load", fail)
+    monkeypatch.setattr(skp, "find_dll", lambda: Path("SketchUpAPI.dll"))
+    monkeypatch.setattr(skp, "_load_with_sdk", fail)
+    with pytest.raises(ValueError, match="No faces found"):
+        skp.load_skp(DATA / "nesting_2021.skp")
+
+
 def test_an_empty_file_says_it_has_no_faces(on, no_sdk):
     with pytest.raises(ValueError, match="No faces found"):
         skp.load_skp(DATA / "legacy_empty_2020.skp")

@@ -121,17 +121,30 @@ def test_unregister():
     assert "P1 10.25" in kinds.build_view(prj, ViewSpec("site", 200)).drawing.texts()
 
 
-def test_site_plan_keeps_far_survey_out():
+def test_whole_design_site_plan_draws_all_survey():
     prj, _t = _design()
     prj.survey_points.append(sm.SurveyPoints(9, "Far", ["F1"], np.array([[300.0, 300.0, 5.0]]), [""]).to_dict())
+    assert "F1 5.00" in kinds.build_view(prj, ViewSpec("site", 200)).drawing.texts()
+
+
+def test_whole_design_without_ground_draws_all_points():
+    prj = Project()
+    prj.add_building(box(0, 0, 10, 6), 6.0, base_z=0.0)
+    prj.survey_points = [sm.SurveyPoints(1, "Pts", ["A", "B"], np.array([[2.0, 2.0, 1.0], [80.0, 60.0, 2.0]]),
+                                         ["", ""]).to_dict()]
+    texts = kinds.build_view(prj, ViewSpec("site", 200)).drawing.texts()
+    assert "A 1.00" in texts and "B 2.00" in texts
+
+
+def test_selection_clips_far_survey():
+    prj, _t = _design()
+    bid = prj.buildings[0].id
     prj.contours.append(sm.Contours(8, "Far", _t.id, 1.0, 5, [
-        (15.0, np.array([[-500.0, 0.0, 15.0], [500.0, 0.0, 15.0]]))]).to_dict())
-    d = kinds.build_view(prj, ViewSpec("site", 200)).drawing
-    assert "F1 5.00" not in d.texts() and "P1 10.25" in d.texts()
-    x0, y0, x1, y1 = d.bbox()
-    assert x1 - x0 < 100 * 5 and y1 - y0 < 100 * 5  # the terrain (60 x 50 m) and a margin, not 1 km
-    long = [p for p in d.lines("outline") if np.ptp(p[:, 1]) < 1e-9 and np.ptp(p[:, 0]) > 100]
-    assert long and all(np.ptp(p[:, 0]) < 100 * 5 for p in long)  # the far contour is clipped
+        (15.0, np.array([[-500.0, 3.0, 15.0], [500.0, 3.0, 15.0]]))]).to_dict())
+    d = kinds.build_view(prj, ViewSpec("site", 200, items={"buildings": [bid]})).drawing
+    assert "P12 23.46" not in d.texts()
+    long = [p for p in d.lines("outline") if np.ptp(p[:, 1]) < 1e-9 and np.ptp(p[:, 0]) > 30]
+    assert long and all(np.ptp(p[:, 0]) <= (10 + 2 * 5) * 5 + 1e-6 for p in long)  # cut to the box + 5 m
 
 
 def test_site_plan_with_a_selection_keeps_to_it():

@@ -201,6 +201,25 @@ def test_a_flat_ring_becomes_one_face_with_a_hole(on, tmp_path):
     assert model_area(skp_open.load(path)) == pytest.approx(8.0, rel=1e-9)
 
 
+def test_a_t_junction_inside_a_flat_area_leaves_no_sliver_hole(on, tmp_path):
+    # the centre square of a 3 x 3 grid: one side of its diagonal (1,1)-(2,2) is cut at (1.37, 1.37), the other not,
+    # so its outline has a loop with no area; turned and moved 12 fixed ways (float noise gives that loop either sign)
+    square = [t for t in grid(0, skip={(1, 1)})]
+    corners = [((1, 1), (2, 1), (2, 2)), ((1, 1), (1.37, 1.37), (1, 2)), ((1.37, 1.37), (2, 2), (1, 2))]
+    square += [[((x, y, 0), (x, y)) for x, y in t] for t in corners]
+    rng = np.random.default_rng(1)
+    for k in range(12):
+        q, _r = np.linalg.qr(rng.normal(size=(3, 3)))
+        q[:, 0] *= np.sign(np.linalg.det(q))  # a turn, not a mirror
+        shift = rng.uniform(-50, 50, 3)
+        o = soup([[(q @ np.asarray(p, float) + shift, uv) for p, uv in t] for t in square], name="T", textured=False)
+        path = tmp_path / f"t{k}.skp"
+        skp_save.save([o], path)
+        faces = list(definition_of(SkpFile.open(path).parse(), "T").faces.values())
+        assert [len(f.loops) for f in faces] == [1], k  # one face, its outline only
+        assert model_area(skp_open.load(path)) == pytest.approx(9.0, rel=1e-9), k
+
+
 def test_items_with_the_same_name_stay_apart(on, tmp_path):
     objs = [box_object("Wall", (1, 1, 1), color=(255, 0, 0)), box_object("Wall", (1, 1, 1), (0, 0, 255), (3, 0, 0))]
     path = tmp_path / "walls.skp"

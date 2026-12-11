@@ -170,7 +170,8 @@ def test_stpeter_no_hidden_edge_drawn_visible(spec, engine):
 
 @pytest.mark.parametrize("kind", ["plan", "elevation"])
 def test_stpeter_oracle_finds_the_hidden_spans_hidden(kind, engine):
-    """The oracle is not blind on this model: the spans drawn as hidden (options["hidden"]) are hidden to it."""
+    """The oracle is not blind on this model: the spans drawn as hidden (options["hidden"]) are hidden to it, or lie
+    under the cut material (inside a cut region, which the see-through rays of an opened solid miss)."""
     prj = stpeter_or_skip()
     spec = ViewSpec(kind, 100, options={"side": "S", "hidden": True} if kind == "elevation" else {"hidden": True})
     ctx = run_view(prj, spec)[1]
@@ -178,6 +179,9 @@ def test_stpeter_oracle_finds_the_hidden_spans_hidden(kind, engine):
     mids = _midpoints(ctx, hid)
     assert len(mids) >= 100
     hidden = _oracle_hidden(mids, ctx.scene.tris(exclude_doors=kind == "plan"), ctx.proj.look, ctx.clip)
+    if ctx.cut is not None and ctx.cut.regions:
+        under = shapely.union_all([r.polygon for r in ctx.cut.regions])
+        hidden |= shapely.contains_xy(under, *ctx.to_view(mids).T)
     assert hidden.all(), f"{int((~hidden).sum())} of {len(mids)} hidden spans look visible, e.g. {mids[~hidden][:5]}"
 
 

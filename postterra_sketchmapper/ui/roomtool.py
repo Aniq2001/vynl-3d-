@@ -69,6 +69,7 @@ class RoomTools:
         self.room_action = None
         if not features.enabled("rooms"):
             return
+        from ..room_sheets import start as _room_sheets_start; _room_sheets_start()  # rooms on drawing sheets
         from PySide6 import QtGui
 
         from .. import gui as _gui

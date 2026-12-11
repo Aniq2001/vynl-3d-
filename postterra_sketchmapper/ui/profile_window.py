@@ -62,6 +62,13 @@ def open_profiles(win, profile_id=None):
     return w
 
 
+def after_redraw(win):
+    """The view was drawn again (undo, redo, open, new, an edit): an open Profile window follows the project."""
+    w = getattr(win, "_profile_window", None)
+    if w is not None and w.isVisible():
+        w.project_changed()
+
+
 def profile_data(win, prof: sm.Profile):
     """(ProfileData, terrain name) for *prof* on its terrain, or (None, why not)."""
     from ..survey.profile import first_terrain_under, sample_profile
@@ -149,11 +156,11 @@ class ProfileTools:
         path = pts[:, :2]
         terrains = [(m.id, *self._model_mesh(m)) for m in self.terrains()]
         tid = first_terrain_under(terrains, path)
+        if tid is None:  # the points stay: the user can add more or Esc
+            self._hint("Profile path: that path is not over any ground · add points or Esc to start again")
+            return False
         self._profile_reset()
         self.plotter.render()
-        if tid is None:
-            self._hint("Profile path: that path is not over any ground · click a new one")
-            return False
         prj = self.project
         prj.checkpoint()
         pid = max((int(d.get("id", 0)) for d in prj.profiles if isinstance(d, dict)), default=0) + 1
@@ -168,7 +175,8 @@ class ProfileTools:
     # ---- hooks (see the module notes): each hands on with super()
     def _cad_click(self, x, y, ctrl=False) -> bool:
         if self.click_mode == PROFILE_MODE and getattr(self, "_ask", None) is None and _on():
-            return self.profile_click_at(x, y)
+            self.profile_click_at(x, y)
+            return True  # a click this tool can't use never falls through to selecting
         return super()._cad_click(x, y, ctrl)
 
     def _ext_tools_move(self, x, y) -> bool:
@@ -188,7 +196,8 @@ class ProfileTools:
 
     def _ext_finish(self) -> bool:
         if self.click_mode == PROFILE_MODE and _on():
-            return self.profile_finish()
+            self.profile_finish()  # it says why when it can't: Enter never re-runs a command or opens a group
+            return True
         return super()._ext_finish()
 
     def _ext_typed(self, text) -> bool:
@@ -332,6 +341,7 @@ def _window_class():
             super().__init__(win, Qt.Tool)
             self.win = win
             self.data = None
+            self._shown_key = None
             self.setWindowTitle("Long profiles")
             self.resize(720, 520)
             lay = QtWidgets.QVBoxLayout(self)
@@ -365,7 +375,8 @@ def _window_class():
             row.addWidget(self.sheet_button)
             row.addStretch(1)
             csv_btn = QtWidgets.QPushButton("Export CSV…")
-            csv_btn.setToolTip("Chainage, height and position of every sample, as a CSV file")
+            csv_btn.setToolTip("Chainage, height and position of every sample, as a CSV file (comma separated, "
+                              "decimal point)")
             csv_btn.clicked.connect(lambda: self.export_csv())
             row.addWidget(csv_btn)
             close = QtWidgets.QPushButton("Close")
@@ -397,6 +408,7 @@ def _window_class():
             self._show()
 
         def _show(self):
+            self._shown_key = self._key()
             prof = self.current()
             self.table.setRowCount(0)
             if prof is None:
@@ -423,8 +435,17 @@ def _window_class():
                         it.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
                     self.table.setItem(r, col, it)
 
-        def showEvent(self, e):
-            super().showEvent(e)
+        def _key(self):
+            prj = self.win.project
+            return id(prj), prj._rev, id(prj.profiles), id(prj.models)
+
+        def project_changed(self):
+            """After undo, redo, open, new or an edit: show the project as it is now; close when no profile is left."""
+            if self._shown_key == self._key():
+                return
+            if not self.profiles():
+                self.close()
+                return
             self.refresh()
 
         # ---- actions
@@ -448,8 +469,11 @@ def _window_class():
 
             from ..survey.profile import profile_csv
 
+            self._shown_key = None
+            self.project_changed()  # sampled again: never the heights of an older state of the project
             prof = self.current()
             if prof is None or self.data is None:
+                self.win.statusBar().showMessage("Export CSV: no profile heights to write")
                 return False
             if path is None:
                 path, _ = QtWidgets.QFileDialog.getSaveFileName(self, "Export the profile as CSV",
@@ -466,6 +490,8 @@ def _window_class():
 
         def make_sheet(self):
             fn = _sheet_fn()
+            self._shown_key = None
+            self.project_changed()
             prof = self.current()
             if fn is None or prof is None:
                 return None

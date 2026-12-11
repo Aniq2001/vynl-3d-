@@ -263,3 +263,52 @@ def test_a_door_from_the_designs_panel_goes_through_a_room_wall(win):
     assert len(prj.room_openings(rid)) == 1
     s = prj.rooms_solid()
     assert s.is_closed() and s.volume() < plain - 0.2  # the opening goes right through
+
+
+# ---------------------------------------------------------------------------------------------- Round 0
+def test_esc_with_only_the_first_corner_drops_it_and_stays_in_the_room_tool(win):
+    _room_tool(win)
+    click(win, 0, 0)
+    move(win, 30, 30)
+    assert win._room_first is not None and win.room_preview is not None
+    win.escape_pressed()
+    assert win.click_mode == "room" and win._room_first is None and win.room_preview is None
+    click(win, 50, 0)  # a new first corner, not the opposite one
+    assert win.project.rooms == [] and win._room_first is not None
+
+
+def test_eraser_deletes_a_room_with_its_door_in_one_undo_step(win):
+    _room_tool(win)
+    prj = win.project
+    drag(win, (0, 0), (40, 30))
+    win._design_key = "door_panel"
+    win.click_mode = "design"
+    assert win.click_at(20, 0) is True
+    rid = prj.rooms[0].id
+    assert len(prj.room_openings(rid)) == 1
+    n_models, n0 = len(prj.models), len(prj._undo)
+    win.set_mode("eraser")
+    assert win.click_at(20, 15) is True  # the floor
+    assert prj.rooms == [] and len(prj.models) < n_models and len(prj._undo) == n0 + 1
+    assert win.room_label_texts == []
+    win.undo()
+    assert len(prj.rooms) == 1 and len(prj.room_openings(rid)) == 1
+
+
+def test_eraser_keeps_a_door_in_a_wall_shared_with_another_room(win):
+    _room_tool(win)
+    prj = win.project
+    drag(win, (0, 0), (40, 30))
+    drag(win, (80, 30), (40, 0))  # shares the wall x = 4 (started off the walls)
+    assert len(prj.rooms) == 2
+    from postterra_sketchmapper import room_ops
+
+    left = prj.rooms[0]
+    edge = next(i for i in range(4) if all(abs(p[0] - 4.0) < 1e-6 for p in left.wall_segment(i)))
+    room_ops.place_in_room_wall(prj, "door_panel", left.id, edge, 1.5)
+    win.render_model()
+    n_models = len(prj.models)
+    win.set_mode("eraser")
+    assert win.click_at(20, 15) is True
+    assert len(prj.rooms) == 1 and prj.rooms[0].id != left.id
+    assert len(prj.models) == n_models and len(prj.room_openings(prj.rooms[0].id)) == 1

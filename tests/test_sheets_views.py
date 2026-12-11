@@ -666,7 +666,7 @@ def _inside_cut(ctx, tol=0.1):
 @pytest.mark.parametrize("spec", PLAN_AND_SECTIONS, ids=lambda s: _spec_id(s) + ("-hidden" if s.options.get("hidden") else ""))
 def test_no_edge_is_drawn_over_the_cut_material(make, spec):
     res, ctx = run_view(make(), spec)
-    assert ctx.cut is not None and ctx.cut.regions
+    assert ctx.cut is not None  # (a section between the two buildings cuts nothing)
     assert _inside_cut(ctx) == []
     drawn = sum(len(c) for c in res.drawing.lines("outline")) + sum(len(c) for c in res.drawing.lines("detail"))
     assert drawn == 2 * sum(1 for c, _a, _b in ctx.segments if c in ("outline", "detail"))

@@ -36,7 +36,10 @@ loads; unregister when it is switched off.
 
   ``available`` decides whether the kind is offered for a project. ``build`` runs even when the design has no
   buildings or models, so a profile drawn from survey data still draws. A clip plane makes ``ctx.cut`` (cut lines
-  and regions); ``None`` makes none.
+  and regions); ``None`` makes none. ``Projection.side`` only suits a straight alignment: a *Long profile* along a
+  winding line maps chainage and height to view mm itself (x = chainage * ctx.proj.k, y = (height - datum) *
+  ctx.proj.k, both relative to the anchor it chooses) and draws those points straight into ``ctx.drawing``; its
+  ``setup`` still returns a Projection (for ``k`` and ``to_view``) and ``None`` for the clip.
 
 * Drawing on site plans (survey points, contours): ``kinds.register_contributor(("site",), fn)``; ``fn(ctx)`` runs
   after the site plan's own drawing. Survey points: a small cross (two ``detail`` lines about 1.2 mm long) and the
@@ -49,10 +52,15 @@ loads; unregister when it is switched off.
   ``items`` is the view's selection (``{"buildings": [ids], "models": [ids]}`` or ``None`` for the whole design).
   ``gather`` freezes the arrays of what it returns (read-only) and caches scenes, so hand it fresh arrays, never
   shared mutable state, and never change ``ctx.scene`` in a build or contributor. A source that raises is skipped.
+  An item's ``base_z`` counts toward ``scene.lowest_base``, which sets every plan's cut height (lowest base +
+  ``cut_above``) and the ground line, so give a room's floor level, not something below it.
+  ``GeomItem(..., door={"design": ...})`` marks a door: its geometry is kept out of every section cut and out of
+  the plan's lines and occluders (plans draw a swing symbol instead; elevations still draw the door).
 
 * Room labels on plans: ``kinds.register_contributor(("plan",), fn)`` calling
   ``annotate.room_label(ctx.drawing, centre_mm, name, area_m2, size)`` (``size`` (L, W) in m or ``None``), the same
-  red block the plan uses for buildings.
+  red block the plan uses for buildings. A plan contributor finds the plan's cut height (world z) at
+  ``ctx.clip[0][2]``, e.g. to label only the rooms on the floor the plan cuts through.
 
 * Dimension chain stops: ``kinds.register_chain_points(fn)``; ``fn(ctx) -> (N, 2)`` world XY points the plan's
   dimension chains also stop at (e.g. room wall corners). ``kinds.chain_points(ctx)`` stacks every source's points.

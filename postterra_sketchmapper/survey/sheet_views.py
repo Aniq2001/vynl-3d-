@@ -10,8 +10,10 @@
 * ``add_profile_sheet(prj, profile_id)``: a new sheet with that profile's view, paper and scale picked to fit
   (one undo step).
 
-Registered when this module is imported, and again by ``register()`` (the main window calls it at start-up,
-ui/survey_tools.py ``_init_survey_tools``; ``add_profile_sheet`` too). The sheets package has no plug-in loader.
+Nothing is registered on import: ``register()`` does it (idempotent), called by the main window at start-up only
+while ``features.enabled("survey")`` (ui/survey_tools.py ``_init_survey_tools``) and by ``add_profile_sheet``. The
+sheets package has no plug-in loader. Survey items on a site plan are clipped to the view's area (the selected
+items, else the items and the ground, plus a margin), so far survey data never blows up the view.
 """
 from __future__ import annotations
 
@@ -209,36 +211,85 @@ def _readable(angle: float) -> float:
     return a
 
 
+def _extent(ctx):
+    """(x0, y0, x1, y1) world XY the survey is clipped to: the selected items' box when the view has a selection,
+    else the items and the ground; a margin of 10 % (5 m at least) round it. None (no clipping) when the view has
+    nothing but survey data."""
+    sc = ctx.scene
+    parts = [i.tris for i in sc.items if len(i.tris)]
+    if not (ctx.spec.items and parts):
+        parts += [g.tris for g in sc.ground if len(g.tris)]
+    if not parts:
+        return None
+    p = np.concatenate([np.asarray(t, float).reshape(-1, 3) for t in parts])
+    p = p[np.isfinite(p).all(1)]
+    if not len(p):
+        return None
+    lo, hi = p[:, :2].min(0), p[:, :2].max(0)
+    m = max(0.1 * float((hi - lo).max()), 5.0)
+    return lo[0] - m, lo[1] - m, hi[0] + m, hi[1] + m
+
+
+def _clip_line(pts, box):
+    """The pieces of polyline *pts* (N, 3) inside *box* (x0, y0, x1, y1), as (M, 2) world XY arrays."""
+    if box is None:
+        return [np.asarray(pts, float)[:, :2]]
+    p = np.asarray(pts, float)
+    x0, y0, x1, y1 = box
+    xy = p[:, :2]
+    if ((xy >= (x0, y0)) & (xy <= (x1, y1))).all():
+        return [xy]
+    if xy[:, 0].max() < x0 or xy[:, 0].min() > x1 or xy[:, 1].max() < y0 or xy[:, 1].min() > y1:
+        return []
+    from shapely import clip_by_rect
+    from shapely.geometry import LineString
+
+    g = clip_by_rect(LineString(xy), x0, y0, x1, y1)
+    geoms = getattr(g, "geoms", [g])
+    return [np.asarray(q.coords, float)[:, :2] for q in geoms if not q.is_empty and len(q.coords) >= 2]
+
+
 def draw_on_site(ctx) -> None:
+    from .contours import is_index_level
+
     prj, d = ctx.project, ctx.drawing
+    box = _extent(ctx)
     for c in sm.contours_from_dicts(getattr(prj, "contours", [])):
         if not _layer_shown(prj, c.layer):
             continue
         for lv, pts in c.lines:
-            v = ctx.to_view(pts)
-            q = lv / c.interval
-            index = abs(q - round(q)) < 1e-6 and int(round(q)) % c.index_every == 0
-            if not index:
-                d.line("detail", v, rgb=CONTOUR_RGB)
-                continue
-            d.line("outline", v, rgb=CONTOUR_RGB)
-            seg = np.diff(v, axis=0)
-            ln = np.hypot(seg[:, 0], seg[:, 1])
-            if not len(ln) or not ln.max() > 0:
-                continue
-            i = int(np.argmax(ln))
-            mid = (v[i] + v[i + 1]) / 2
-            ang = _readable(math.degrees(math.atan2(seg[i, 1], seg[i, 0])))
-            d.text("text", mid, f"{lv:.2f}", TEXT_H, angle=ang, valign="bottom", rgb=CONTOUR_RGB)
+            index = is_index_level(lv, c.interval, c.index_every)
+            for piece in _clip_line(pts, box):
+                v = ctx.to_view(piece)
+                if not index:
+                    d.line("detail", v, rgb=CONTOUR_RGB)
+                    continue
+                d.line("outline", v, rgb=CONTOUR_RGB)
+                seg = np.diff(v, axis=0)
+                ln = np.hypot(seg[:, 0], seg[:, 1])
+                if not len(ln) or not ln.max() > 0:
+                    continue
+                i = int(np.argmax(ln))
+                mid = (v[i] + v[i + 1]) / 2
+                ang = _readable(math.degrees(math.atan2(seg[i, 1], seg[i, 0])))
+                d.text("text", mid, f"{lv:.2f}", TEXT_H, angle=ang, valign="bottom", rgb=CONTOUR_RGB)
     for s in sm.survey_points_from_dicts(getattr(prj, "survey_points", [])):
         if not _layer_shown(prj, s.layer) or not len(s.xyz):
             continue
-        v = ctx.to_view(s.xyz)
-        for k, (p, xyz) in enumerate(zip(v, s.xyz)):
+        xyz_all = np.asarray(s.xyz, float)
+        keep = np.arange(len(xyz_all))
+        if box is not None:
+            x0, y0, x1, y1 = box
+            keep = np.flatnonzero((xyz_all[:, 0] >= x0) & (xyz_all[:, 0] <= x1)
+                                  & (xyz_all[:, 1] >= y0) & (xyz_all[:, 1] <= y1))
+        if not len(keep):
+            continue
+        v = ctx.to_view(xyz_all[keep])
+        for k, p in zip(keep, v):
             x, y = float(p[0]), float(p[1])
             d.line("detail", [[x - CROSS, y], [x + CROSS, y]])
             d.line("detail", [[x, y - CROSS], [x, y + CROSS]])
-            label = f"{s.ids[k]} {xyz[2]:.2f}"
+            label = f"{s.ids[k]} {xyz_all[k, 2]:.2f}"
             if s.show_codes and s.codes[k]:
                 label += f" {s.codes[k]}"
             d.text("text", (x + 1.0, y + 0.4), label, TEXT_H, align="left", valign="bottom")
@@ -260,9 +311,6 @@ def register():
     if not _UNREG:
         _UNREG.extend([kinds.register_view_kind(PROFILE), kinds.register_contributor(("site",), draw_on_site)])
     return unregister
-
-
-register()
 
 
 # ---- a profile sheet ------------------------------------------------------------------------------------------------

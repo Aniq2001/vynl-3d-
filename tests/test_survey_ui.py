@@ -264,3 +264,40 @@ def test_draping_hides_the_flat_photo_in_the_same_undo_step(win, tmp_path):
     win.undo()
     assert len(prj.models) == n and prj.model(photo.id).layer == layer_before
     assert photo.id not in prj.hidden_items()[1]
+
+
+def test_picked_points_go_when_another_design_is_opened_or_started(win, csv_path, tmp_path):
+    from postterra_sketchmapper.project import Project
+
+    win.import_survey_points(csv_path)
+    win.project.save(tmp_path / "b.ptsm")
+    x, y = _screen(win, win.project.survey_points[0]["xyz"][0])
+    assert win.select_survey_at(x, y, add=False) and win.survey_selection
+    win._project_opened(Project.open(tmp_path / "b.ptsm"))  # another design, its item 1 too
+    assert win._survey_selection_now() == {}
+    assert "survey_selected" not in win._survey_names
+    x, y = _screen(win, win.project.survey_points[0]["xyz"][0])
+    assert win.select_survey_at(x, y, add=False) and win.survey_selection
+    win.new_scene()
+    assert win._survey_selection_now() == {}
+
+
+def test_design_placed_by_latitude_reads_map_numbers_in_its_utm_zone(win, csv_path):
+    prj = win.project
+    prj.set_location(lat=36.1430, lon=15.0, elevation=50.0)  # UTM 33N: about E 500 000, N 4 000 000
+    report = win.import_survey_points(csv_path)  # EPSG left blank
+    xyz = np.asarray(prj.survey_points[0]["xyz"])
+    assert np.abs(xyz[:, :2]).max() < 1000.0  # near the design, not 4 000 km away
+    assert "EPSG:32633" in report and "Warning" not in report
+    frame = prj.geo_frame()
+    assert xyz[0, 2] == pytest.approx(10.0 - frame._z_shift)  # heights shifted as the Location says
+
+
+def test_points_far_from_the_design_get_a_warning(win, tmp_path):
+    prj = win.project
+    prj.set_location(epsg=32633)
+    prj.offset = np.array([500000.0, 4000000.0, 0.0])
+    p = tmp_path / "far.csv"
+    p.write_text("ID,E,N,Z\n1,500000,4300000,10\n2,500010,4300000,11\n3,500010,4300010,12\n")
+    report = win.import_survey_points(p)
+    assert "Warning" in report and "300 km" in report

@@ -18,7 +18,8 @@ from .. import features
 from ..sheets import model, store
 from . import theme
 
-SIDE_NAMES = {"N": "North", "E": "East", "S": "South", "W": "West"}
+SIDE_NAMES = {"N": "North", "E": "East", "S": "South", "W": "West"}  # tooltips of the side boxes
+SPIN_DELAY_MS = 600
 FOLDER_KEY = "sheets/folder"
 PREVIEW_DPI = 60
 PREVIEW_DELAY_MS = 400
@@ -62,6 +63,7 @@ class SheetsWindow(QtWidgets.QDialog):
         self.setModal(False)
         self.resize(1180, 700)
         self._busy = False
+        self._prj = win.project  # the project this window loaded; edits only ever go here
         self._sheets: list = []
         self._rev = None
         self._preview_img = None
@@ -75,7 +77,7 @@ class SheetsWindow(QtWidgets.QDialog):
     # ---- project access --------------------------------------------------------------------------------------
     @property
     def prj(self):
-        return self.win.project
+        return self._prj
 
     def _project_name(self) -> str:
         path = getattr(self.win, "project_path", "") or ""
@@ -194,7 +196,11 @@ class SheetsWindow(QtWidgets.QDialog):
         for w, label in self._rows.values():
             self.view_form.addRow(label, w)
         mid.addLayout(self.view_form)
-        cols.addLayout(mid, 2)
+        mid_w = QtWidgets.QWidget()
+        mid_w.setLayout(mid)
+        mid_w.setMaximumWidth(340)
+        mid.setContentsMargins(0, 0, 0, 0)
+        cols.addWidget(mid_w, 2)
 
         # right: preview + warnings
         right = QtWidgets.QVBoxLayout()
@@ -214,7 +220,7 @@ class SheetsWindow(QtWidgets.QDialog):
         self.warnings.setAlignment(Qt.AlignTop | Qt.AlignLeft)
         self.warnings.setMinimumHeight(60)
         right.addWidget(self.warnings)
-        cols.addLayout(right, 4)
+        cols.addLayout(right, 6)
 
         # bottom
         bottom = QtWidgets.QHBoxLayout()
@@ -243,9 +249,19 @@ class SheetsWindow(QtWidgets.QDialog):
         self.scale.activated.connect(lambda *_: self._set_view("scale", self.scale.currentData()))
         self.fit_btn.clicked.connect(lambda *_: self.fit_scale())
         self.view_title.editingFinished.connect(lambda: self._set_view("title", self.view_title.text().strip()))
-        self.cut_height.valueChanged.connect(lambda v: self._set_option("cut_above", round(v, 3)))
+        self._spin_timer = QtCore.QTimer(self)
+        self._spin_timer.setSingleShot(True)
+        self._spin_timer.setInterval(SPIN_DELAY_MS)
+        self._spin_timer.timeout.connect(self.flush_spin)
+        self._spin_pending = None
+        self.cut_height.valueChanged.connect(lambda v: self._spin_changed("cut_above"))
+        self.cut_height.editingFinished.connect(self.flush_spin)
+        self.offset.editingFinished.connect(self.flush_spin)
         self.looking.activated.connect(lambda *_: self._set_side_option("side", self.looking.currentData()))
-        self.offset.valueChanged.connect(lambda v: self._set_side_option("offset", round(v, 3)))
+        self.offset.valueChanged.connect(lambda v: self._spin_changed("offset"))
+        for combo in (self.looking, self.side):
+            for i, sd in enumerate(model.SIDES):
+                combo.setItemData(i, SIDE_NAMES[sd], Qt.ToolTipRole)
         self.plane_btn.clicked.connect(lambda *_: self.use_section_plane())
         self.side.activated.connect(lambda *_: self._set_option("side", self.side.currentData()))
         self.hidden.clicked.connect(lambda checked=False: self._set_option("hidden", bool(checked)))
@@ -256,8 +272,19 @@ class SheetsWindow(QtWidgets.QDialog):
         self._fill_add_menu()
 
     # ---- state <-> project -----------------------------------------------------------------------------------
+    def _project_switched(self) -> bool:
+        """The main window opened another project: forget pending edits and load that one instead."""
+        if self.win.project is self._prj:
+            return False
+        self._spin_pending = None
+        self._spin_timer.stop()
+        self._load(first=True)
+        self.schedule_preview()
+        return True
+
     def _load(self, first: bool = False):
-        prj = self.prj
+        self._prj = self.win.project
+        prj = self._prj
         self._sheets = store.sheets_of(prj)
         self._rev = getattr(prj, "_rev", None)
         if first and not self._sheets:
@@ -267,12 +294,15 @@ class SheetsWindow(QtWidgets.QDialog):
 
     def reload_if_changed(self) -> bool:
         """Reload sheets when the project moved on without this window (Undo/Redo in the main window)."""
+        if self._project_switched():
+            return True
         if getattr(self.prj, "_rev", None) == self._rev:
             return False
         keep_s, keep_v = self.sheet_list.currentRow(), self.view_list.currentRow()
         self._sheets = store.sheets_of(self.prj)
         self._rev = getattr(self.prj, "_rev", None)
         self._fill_sheets(keep_s, keep_v)
+        self.schedule_preview()
         return True
 
     def event(self, e):
@@ -284,6 +314,8 @@ class SheetsWindow(QtWidgets.QDialog):
         return super().event(e)
 
     def _commit(self, preview: bool = True) -> bool:
+        if self._project_switched():
+            return False  # the edit was made on the old project's sheets: never written into the new one
         changed = store.set_sheets(self.prj, self._sheets)
         self._rev = getattr(self.prj, "_rev", None)
         if preview:
@@ -327,6 +359,7 @@ class SheetsWindow(QtWidgets.QDialog):
 
     def _sheet_picked(self, _row):
         if not self._busy:
+            self.flush_spin()
             self._show_sheet(0)
             self.schedule_preview()
 
@@ -368,6 +401,7 @@ class SheetsWindow(QtWidgets.QDialog):
 
     def _view_picked(self, _row):
         if not self._busy:
+            self.flush_spin()
             self._show_view()
             self.schedule_preview()
 
@@ -407,8 +441,6 @@ class SheetsWindow(QtWidgets.QDialog):
                 using = "origin" in o and "normal" in o
                 self.plane_btn.setText("Using the Section tool's plane" if using else "Use the Section tool's plane")
                 self.plane_btn.setEnabled(known and self._section_plane() is not None)
-                self.looking.setEnabled(known and not using)
-                self.offset.setEnabled(known and not using)
         finally:
             self._busy = False
 
@@ -547,7 +579,7 @@ class SheetsWindow(QtWidgets.QDialog):
             return None
         lo, hi = b
         dx, dy, dz = (float(hi[0] - lo[0]), float(hi[1] - lo[1]), float(hi[2] - lo[2]))
-        w, h = (dx, dy) if v.kind == "plan" else (max(dx, dy), dz)
+        w, h = (dx, dy) if v.kind in ("plan", "site") else (max(dx, dy), dz)
         try:
             aw, ah = self._view_area(sheet)
         except Exception:
@@ -566,6 +598,47 @@ class SheetsWindow(QtWidgets.QDialog):
         self._show_view()
 
     # ---- preview ---------------------------------------------------------------------------------------------
+    def _spin_changed(self, key: str):
+        """A spin box changed (typing, arrows, wheel): saved when editing finishes or 600 ms after the last change."""
+        if self._busy:
+            return
+        self._spin_pending = (key, self._cur_view(), self.cut_height.value(), self.offset.value())
+        self._spin_timer.start()
+
+    def flush_spin(self):
+        """Save a pending spin-box change now, into the view it was made on."""
+        pend, self._spin_pending = self._spin_pending, None
+        self._spin_timer.stop()
+        if pend is None:
+            return
+        key, v, cut, off = pend
+        if v is None or self._busy:
+            return
+        if key == "cut_above":
+            if v.options.get("cut_above") != round(cut, 3):
+                v.options["cut_above"] = round(cut, 3)
+                self._commit()
+        elif key == "offset":
+            before = dict(v.options)
+            v.options.pop("origin", None)
+            v.options.pop("normal", None)
+            v.options["offset"] = round(off, 3)
+            if v.options != before:
+                self._commit()
+                self._show_view()
+
+    def hideEvent(self, e):
+        self.flush_spin()
+        super().hideEvent(e)
+
+    def showEvent(self, e):
+        super().showEvent(e)
+        try:
+            self.reload_if_changed()
+        except Exception as ex:
+            self._warn([f"Could not reload the sheets: {ex}"])
+        self.refresh_preview()
+
     def schedule_preview(self):
         self._timer.start()
 
@@ -574,6 +647,8 @@ class SheetsWindow(QtWidgets.QDialog):
 
     def refresh_preview(self):
         self._timer.stop()
+        if not self.isVisible():
+            return  # drawn when the window is shown
         sh = self._cur_sheet()
         if sh is None:
             self._preview_img = None
@@ -625,6 +700,7 @@ class SheetsWindow(QtWidgets.QDialog):
         s.sync()
 
     def _export(self, title: str, suffix: str, filter: str, what: str, run, sheets_needed=True):
+        self.flush_spin()
         if sheets_needed and not self._sheets:
             self._warn(["There is no sheet to export."])
             return None

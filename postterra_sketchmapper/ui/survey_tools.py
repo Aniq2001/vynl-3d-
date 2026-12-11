@@ -29,6 +29,7 @@ LABEL_LIMIT = 2000  # points per item that get a label (thousands of labels make
 POINT_COLOUR = "#c0392b"
 CONTOUR_COLOUR = "#8a5a2b"
 SNAP_PIXELS = 10
+FAR_METRES = 100_000.0  # points placed further than this from the design get a warning
 DRAPED_LAYER = "Map photo (draped)"  # where a flat map photo goes, hidden, once it is laid on a ground
 ROLE_NAMES = {"id": "Point ID", "e": "Easting", "n": "Northing", "z": "Height", "code": "Code", "skip": "Skip"}
 SEP_NAMES = {",": "Comma", ";": "Semicolon", "\t": "Tab", "whitespace": "Spaces"}
@@ -243,8 +244,12 @@ class SurveyTools:
 
     # ------------------------------------------------------------------ picking survey points (Select tool)
     def _survey_selection_now(self) -> dict:
-        """The picked points, without items or indices that are gone (an undo, an open)."""
+        """The picked points, without items or indices that are gone (an undo, an open). Another design (open, new
+        scene, undo: the survey list is another list object) starts with nothing picked."""
         sel = getattr(self, "survey_selection", None) or {}
+        if getattr(self, "_survey_sel_list", None) is not self.project.survey_points:
+            self._survey_sel_list = self.project.survey_points  # held, so its id is never reused
+            sel = self.survey_selection = {}
         sizes = {s.id: len(s.xyz) for s in self.survey_items() if self._layer_shown(s.layer)}
         out = {i: {k for k in ks if 0 <= k < sizes[i]} for i, ks in sel.items() if i in sizes}
         out = {i: ks for i, ks in out.items() if ks}
@@ -300,6 +305,7 @@ class SurveyTools:
         sel = dict(self._survey_selection_now()) if add else {}
         sel[iid] = set(range(len(item.xyz)))
         self.survey_selection = sel
+        self._survey_sel_list = self.project.survey_points
         if not add:
             self._set_selection(set(), set())
         self.render_survey()
@@ -309,14 +315,14 @@ class SurveyTools:
 
     def select_label_at(self, x, y) -> bool:
         """gui.click_at in Select: a survey point picks its list first (ui/labelpick.py's labels next)."""
-        if self.select_survey_at(x, y):
+        if features.enabled("survey") and self.select_survey_at(x, y):
             return True
         return super().select_label_at(x, y)
 
     def items_in_box(self, ren, rect, crossing: bool) -> tuple:
         """A selection box or Lasso (ui/sketchup_extras.py) also picks the survey points inside it."""
         got = super().items_in_box(ren, rect, crossing)
-        if not self.project.survey_points:
+        if not self.project.survey_points or not features.enabled("survey"):
             return got
         from shapely.geometry import MultiPoint, box
 
@@ -336,6 +342,7 @@ class SurveyTools:
             sel[iid] = sel.get(iid, set()) | ks
         if sel != self.survey_selection:
             self.survey_selection = sel
+            self._survey_sel_list = self.project.survey_points
             self.render_survey(render=False)
         return got
 
@@ -351,8 +358,17 @@ class SurveyTools:
         from ..loaders import _recentre_offset
 
         prj = self.project
+        self._survey_place_note = ""
         xyz = np.asarray(xyz, float).reshape(-1, 3)
-        empty = (prj.scene_bounds() is None and prj.data is None and not prj.survey_points
+        before = prj.scene_bounds()
+        if epsg is None and prj.location.is_set and prj.location.epsg is None and len(xyz) \
+                and float(np.abs(xyz[:, :2]).max()) > 1e4:
+            # a design placed by latitude and longitude, and map numbers with no system named: the design's own
+            # UTM zone (as the Location window works in), heights shifted as the Location says
+            epsg = int(prj.geo_frame().epsg)
+            self._survey_place_note = (f"The file names no coordinate system: its numbers were read as EPSG:{epsg} "
+                                       "(the UTM zone of the design's location).")
+        empty = (before is None and prj.data is None and not prj.survey_points
                  and not prj.location.is_set and not has_real_coordinates(prj.offset))
         if empty and epsg is None:
             prj.offset = _recentre_offset(xyz)
@@ -361,7 +377,14 @@ class SurveyTools:
             z = prj.geo_frame().to_local(xyz, crs=f"EPSG:{int(epsg)}")[:, 2]
         else:
             z = xyz[:, 2] - float(np.asarray(prj.offset, float)[2])
-        return np.column_stack([xy, z])
+        out = np.column_stack([xy, z])
+        ref = np.zeros(2) if before is None else (np.asarray(before[0], float)[:2] + np.asarray(before[1], float)[:2]) / 2
+        far = float(np.linalg.norm(out[:, :2].mean(axis=0) - ref)) if len(out) else 0.0
+        if far > FAR_METRES:
+            warn = (f"Warning: these points are about {far / 1000:,.0f} km from the design. Check the coordinate "
+                    "system (EPSG) of the file and the design's location.")
+            self._survey_place_note = (self._survey_place_note + "\n" + warn).strip()
+        return out
 
     # ------------------------------------------------------------------ Survey points
     def import_survey_points_dialog(self, path=None):
@@ -410,6 +433,8 @@ class SurveyTools:
             lines.append(f"Repeated IDs (the last values kept): {shown}")
         if got.skipped_rows:
             lines.append(f"Skipped: {_plural(got.skipped_rows, 'row')} without usable numbers.")
+        if self._survey_place_note:
+            lines.append(self._survey_place_note)
         report = "\n".join(lines)
         self.statusBar().showMessage(lines[0])
         return report
@@ -563,7 +588,10 @@ class SurveyTools:
                 return self.error(f"{text!r} is not a length.")
             if max_edge <= 0:
                 return self.error("The longest side must be more than 0.")
-        return self.make_ground_from_points(max_edge)
+        try:
+            return self.make_ground_from_points(max_edge)
+        except Exception as e:
+            return self.error(f"Could not make the ground: {e}")
 
     def make_ground_from_points(self, max_edge=None):
         """A terrain through the picked survey points (all when none are picked), one undo step."""
@@ -614,12 +642,15 @@ class SurveyTools:
         if not len(F):
             self._hint("Height map: the map has no heights to make ground from")
             return None
-        kept_offset = np.array(self.project.offset, float)
-        V = self._survey_to_design(V, dem.epsg, path.name)
+        from dataclasses import replace as _replace
+
+        prj = self.project
+        kept = (np.array(prj.offset, float), _replace(prj.location), prj.location_note)
         try:
+            V = self._survey_to_design(V, dem.epsg, path.name)
             m = self._add_terrain(V, F, f"Ground from {path.stem}")
         except Exception:
-            self.project.offset = kept_offset
+            prj.offset, prj.location, prj.location_note = kept
             raise
         photos = self._photo_grounds()
         if photos and drape is None and not getattr(self, "synchronous", False):
@@ -629,7 +660,12 @@ class SurveyTools:
                                                    "ground?") == QtWidgets.QMessageBox.Yes
         if photos and drape:
             self._drape_photo(m, photos)
-        self.statusBar().showMessage(f"Ground from {path.name} ({len(F):,} triangles)")
+        note = self._survey_place_note
+        self.statusBar().showMessage(f"Ground from {path.name} ({len(F):,} triangles)" + (f" · {note}" if note else ""))
+        if "Warning" in note and not getattr(self, "synchronous", False):
+            from PySide6 import QtWidgets
+
+            QtWidgets.QMessageBox.warning(self, "Height map as ground", note)
         return m
 
     def _drape_photo(self, terrain, photos) -> bool:
@@ -716,7 +752,10 @@ class SurveyTools:
         f.addRow(b)
         if d.exec() != QtWidgets.QDialog.Accepted:
             return None
-        return self.make_contours(m.id, interval.value(), every.value())
+        try:
+            return self.make_contours(m.id, interval.value(), every.value())
+        except Exception as e:
+            return self.error(f"Could not make the contours: {e}")
 
     def make_contours(self, terrain_id, interval=1.0, index_every=5):
         """Contour lines of terrain *terrain_id* as one Contours item (replacing that terrain's earlier one), one

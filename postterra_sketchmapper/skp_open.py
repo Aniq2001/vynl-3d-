@@ -176,7 +176,7 @@ class _Assembler:
         g = {}
         if len(t.tris):
             slot = {k: i for i, k in enumerate(dict.fromkeys(keys))}
-            tri_slot = np.asarray([slot[keys[f]] for f in t.face_of], np.int64)
+            tri_slot = np.asarray([slot[k] for k in keys], np.int64)[t.face_of]
             for key, i in slot.items():
                 pick = np.flatnonzero(tri_slot == i)
                 if not len(pick):
@@ -233,8 +233,6 @@ class _Assembler:
                 faces.append(tris + base)
                 uvs.append(uv)
                 base += len(pts)
-            if not base:
-                continue
             mat = self.materials[key]
             image = self.image(key)
             name = mat.name if mat is not None else "Default"

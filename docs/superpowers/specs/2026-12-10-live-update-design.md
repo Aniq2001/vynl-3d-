@@ -204,7 +204,7 @@ matches (the app redraws any that don't, as it does today).
   offline copy of the signing key (for example on a USB stick kept somewhere safe).
 * **Reference runtime**: the runtime of the last setup published with `--setup` (its runtime_id and a copy of its
   `runtime\` kept in `<app data>\live-update\runtime\`), not whatever `dist\` holds.
-* Publishing runs from the `master` branch only, also after a sync that only pulled Aniq's commits.
+* Publishing runs from the main branch only (`main` in the code repository; `master` is accepted too), also after a sync that only pulled Aniq's commits.
 * The launcher swaps only on a real app start (not when started with Python's own `-m` / `-c` flags, as the app's
   background jobs and the setup's warm-up do), and not while another copy of the app is open (a named mutex the
   app holds).

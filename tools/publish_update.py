@@ -12,7 +12,7 @@
 A run does nothing when the app's files (postterra_sketchmapper/, not *.md) are the same as the last published
 commit's (with the same reference runtime and setup), when the PC is busy (a pytest run, a package build, a compiler,
 cargo, Inno Setup, PyInstaller or a CloudMapper test program running, under 1.2 GB of memory free, or no way to tell),
-when the folder is not on master, or when there is no packaged runtime to check with. Otherwise, at below-normal
+when the folder is not on its main branch (main, or master), or when there is no packaged runtime to check with. Otherwise, at below-normal
 priority and without windows: `git archive` of the commit into a temp folder, build app\\ from it (BUILD.txt, the Rust
 engine; a file of a kind the app never ships stops it), compile it and start it the real way, offscreen, on the
 reference runtime (draw a building, render, save and open a project), pack exactly the files that passed, sign the
@@ -68,6 +68,7 @@ LIVE_DIR = APP_DATA / "live-update"
 
 UPDATES_REPO = "Anthony03s/postterra-sketchmapper-updates"
 UPDATES_TAG = "live"
+PUBLISH_BRANCHES = ("main", "master")  # the code repo's main line is "main"; side branches never publish
 API = "https://api.github.com"
 UPLOADS = "https://uploads.github.com"
 
@@ -1003,8 +1004,8 @@ def publish(repo: Path, target: Target, seed: bytes, check_fn=check, *, referenc
     try:
         if not isinstance(seed, (bytes, bytearray)) or len(seed) != 32:
             return _log(gitdir, commit, "failed: the signing key is not valid")
-        if _git(repo, "symbolic-ref", "--quiet", "--short", "HEAD", check=False) != "master":
-            return _log(gitdir, commit, "skipped: not on master")
+        if _git(repo, "symbolic-ref", "--quiet", "--short", "HEAD", check=False) not in PUBLISH_BRANCHES:
+            return _log(gitdir, commit, "skipped: not on the main branch")
         commit = _git(repo, "rev-parse", "HEAD")
         ref = Path(reference) if reference else reference_runtime()
         if not is_packaged(ref):

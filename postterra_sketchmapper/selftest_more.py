@@ -1216,7 +1216,7 @@ def check_festive_themes_dress_the_window(win, files):
     was_mirrored = bool(store.ui_layout()["mirror"])
     if win.is_presenting:
         win.leave_present()
-    bars = (win.top_bar, win.view_bar_widget, win.view_bar)
+    bars = (win.top_bar, *win._festive_rows())
     view = win.plotter.interactor
 
     def view_rect() -> QtCore.QRect:
@@ -1413,7 +1413,7 @@ def check_festive_decorations_take_clicks_safely(win, files):
         assert [b[0] for b in stage.bursts()] == ["sparks"], f"a click on a lantern ({under}): {stage.bursts()}"
         assert stage.swing_at(0, c.time()) != 0.0, "the clicked lantern did not swing"
 
-        bars = (win.top_bar, win.view_bar_widget, win.view_bar)
+        bars = (win.top_bar, *win._festive_rows())
         buttons = [b for bar in bars for b in bar.findChildren(QtWidgets.QAbstractButton)
                    if b.isVisible() and b.isEnabled() and b.width() > 4 and app.widgetAt(b.mapToGlobal(b.rect().center())) is b]
         near = min(buttons, key=lambda b: (b.mapTo(stage, b.rect().center()) - r0.center()).manhattanLength())

@@ -240,7 +240,8 @@ class FestiveStage(QtWidgets.QWidget):
         self.setAttribute(Qt.WA_TransparentForMouseEvents, True)
         self.setAttribute(Qt.WA_NoSystemBackground, True)
         self.setFocusPolicy(Qt.NoFocus)
-        self._top, self._rows, self._view = top, tuple(rows), view
+        self._top, self._view = top, view
+        self._rows_src = rows if callable(rows) else tuple(rows)  # a callable: the bars that are rows now
         self._decor = ""
         self._dragon = False
         self._dragon_t0: float | None = None  # clock time the dragon's passes started (None: never)
@@ -258,6 +259,12 @@ class FestiveStage(QtWidgets.QWidget):
         self._took = False  # a press on an item was taken: its release is taken too
 
     # ------------------------------------------------------------------ geometry
+    @property
+    def _rows(self) -> tuple:
+        """The rows of bars between the top bar and the 3D view (bars move between edges: asked each time)."""
+        src = self._rows_src
+        return tuple(src()) if callable(src) else src
+
     def _host_pos(self, w: QtWidgets.QWidget) -> QtCore.QPoint:
         return w.mapTo(self.parentWidget(), QtCore.QPoint(0, 0))
 

@@ -141,9 +141,12 @@ class CommandLineEdit(QtWidgets.QLineEdit):
 
 
 class CommandBar(QtWidgets.QWidget):
-    """Under the 3D view: the last few messages, the prompt, the typing box and the drafting toggles."""
+    """One row in the status row (compact, 2026-12-11): the history button, the prompt, the typing box and the
+    drafting toggles. The history of messages opens above the row on request (and for HELP); each new message also
+    shows as the status message (``logged``)."""
 
     toggled = QtCore.Signal(str, bool)
+    logged = QtCore.Signal(str)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -151,7 +154,7 @@ class CommandBar(QtWidgets.QWidget):
         self.setAttribute(Qt.WA_StyledBackground, True)
         self.setSizePolicy(QtWidgets.QSizePolicy.Preferred, QtWidgets.QSizePolicy.Fixed)  # the views get the room
         v = QtWidgets.QVBoxLayout(self)
-        v.setContentsMargins(8, 4, 8, 6)
+        v.setContentsMargins(0, 1, 0, 1)
         v.setSpacing(3)
         self.history = QtWidgets.QPlainTextEdit(readOnly=True)
         self.history.setObjectName("CommandHistory")
@@ -160,16 +163,25 @@ class CommandBar(QtWidgets.QWidget):
         mono = QtGui.QFontDatabase.systemFont(QtGui.QFontDatabase.FixedFont)
         mono.setPointSizeF(max(8.5, mono.pointSizeF() - 0.5))
         self.history.setFont(mono)
-        self.history.setFixedHeight(int(QtGui.QFontMetrics(mono).lineSpacing() * 2.6) + 6)
+        self.history.setFixedHeight(int(QtGui.QFontMetrics(mono).lineSpacing() * 6.6) + 6)
         self.history.setFrameShape(QtWidgets.QFrame.NoFrame)
+        self.history.hide()  # opened by the ▴ button (and HELP): the 3D view keeps the room
         v.addWidget(self.history)
         row = QtWidgets.QHBoxLayout()
         row.setSpacing(6)
+        self.history_btn = QtWidgets.QToolButton(text="▴", checkable=True)
+        self.history_btn.setObjectName("CommandHistoryButton")
+        self.history_btn.setToolTip("Show the command messages")
+        self.history_btn.setCursor(Qt.PointingHandCursor)
+        self.history_btn.setAutoRaise(True)
+        self.history_btn.toggled.connect(self.show_history)
         self.prompt = QtWidgets.QLabel("Command:")
+        self.prompt.setObjectName("CommandPrompt")
         self.prompt.setStyleSheet("font-weight: 600;")
         self.edit = CommandLineEdit()
         self.edit.setFont(mono)
         self.edit.setPlaceholderText("Type a command (HELP lists them) or a point like 10,5 · Space jumps here")
+        row.addWidget(self.history_btn)
         row.addWidget(self.prompt)
         row.addWidget(self.edit, 1)
         self.buttons = {}
@@ -192,6 +204,19 @@ class CommandBar(QtWidgets.QWidget):
     def log(self, text):
         self.history.appendPlainText(str(text))
         self.history.verticalScrollBar().setValue(self.history.verticalScrollBar().maximum())
+        self.logged.emit(str(text))
+
+    def show_history(self, on: bool = True) -> None:
+        """Open (or close) the messages above the command row."""
+        on = bool(on)
+        if self.history_btn.isChecked() != on:
+            self.history_btn.setChecked(on)  # comes back here through toggled
+            return
+        self.history.setVisible(on)
+        self.history_btn.setText("▾" if on else "▴")
+        self.history_btn.setToolTip("Hide the command messages" if on else "Show the command messages")
+        if on:
+            self.history.verticalScrollBar().setValue(self.history.verticalScrollBar().maximum())
 
     def set_prompt(self, text):
         text = text if text.endswith(":") else text + ":"

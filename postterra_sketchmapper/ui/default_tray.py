@@ -693,7 +693,11 @@ class DefaultTray:
                               "still, double-click a name to rename it.")
         t.setColumnCount(3)
         t.setHeaderLabels(["Name", "Locked", "Dashes"])
-        t.header().setSectionResizeMode(2, QtWidgets.QHeaderView.ResizeToContents)
+        head = t.header()  # the name gets the room, Locked and Dashes only what they need
+        head.setStretchLastSection(False)
+        head.setSectionResizeMode(0, QtWidgets.QHeaderView.Stretch)
+        head.setSectionResizeMode(1, QtWidgets.QHeaderView.ResizeToContents)
+        head.setSectionResizeMode(2, QtWidgets.QHeaderView.ResizeToContents)
         t.setItemDelegateForColumn(0, TagEyeDelegate(t, self._dt_eye_icons))
         t.setItemDelegateForColumn(2, DashesDelegate(t))
         self._dt_tag_timer = QtCore.QTimer(self, singleShot=True, interval=0, timeout=self._dt_filter_tags)
@@ -935,3 +939,5 @@ class DefaultTray:
             b.setIcon(th.icon(b.property("suIcon"), pal["text"], 18))
         if getattr(self, "layer_tree", None) is not None:
             self.layer_tree.viewport().update()
+        if getattr(self, "mat_tabs", None) is not None:  # High contrast draws tabs from a style sheet: give them room
+            self.mat_tabs.setStyleSheet("QTabBar::tab { padding: 3px 14px; }" if th.is_contrast(th.active()) else "")

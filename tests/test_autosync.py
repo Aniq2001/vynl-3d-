@@ -363,3 +363,34 @@ def test_publisher_retries_without_breakaway_when_the_job_forbids_it(repos, monk
     assert not calls[1][1]["creationflags"] & BREAKAWAY
     assert not res.message.startswith("error") and remote_file(remote, "app.py") == "print('v2')\n"
     assert "inside the sync's job" in (work / ".git" / "autosync.log").read_text(encoding="utf-8")
+
+
+def _log_lines(work) -> list:
+    return (work / ".git" / "autosync.log").read_text(encoding="utf-8").splitlines()
+
+
+def test_publisher_started_is_logged_at_most_hourly_while_nothing_changes(repos, monkeypatch):
+    """Every 5 minutes with nothing new: one "publisher started" line an hour, not 12 (the publisher still starts)."""
+    remote, work, tmp_path = repos
+    git(work, "config", "autosync.publishUpdates", "true")
+    calls = _record_popen(monkeypatch)
+
+    for _ in range(3):
+        assert autosync.run(work).message == "up to date"
+    assert len(calls) == 3
+    assert [ln.split("  ", 1)[1] for ln in _log_lines(work)] == ["publisher started"]
+
+    (work / "app.py").write_text("print('v2')\n")  # something happens: the next start is logged again
+    autosync.run(work)
+    said = [ln.split("  ", 1)[1] for ln in _log_lines(work)]
+    assert said[-1] == "publisher started" and said.count("publisher started") == 2 and len(calls) == 4
+
+    lines = _log_lines(work)  # an hour later: said again, so the log shows the publisher still runs
+    stamp, _, text = lines[-1].partition("  ")
+    old = autosync.dt.datetime.strptime(stamp, "%Y-%m-%d %H:%M:%S") - autosync.dt.timedelta(minutes=61)
+    lines[-1] = f"{old:%Y-%m-%d %H:%M:%S}  {text}"
+    (work / ".git" / "autosync.log").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    autosync.run(work)
+    assert [ln.split("  ", 1)[1] for ln in _log_lines(work)].count("publisher started") == 3 and len(calls) == 5
+    autosync.run(work)
+    assert [ln.split("  ", 1)[1] for ln in _log_lines(work)].count("publisher started") == 3 and len(calls) == 6

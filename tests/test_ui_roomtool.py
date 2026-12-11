@@ -16,6 +16,9 @@ def _window(monkeypatch, tmp_path, on=True):
         monkeypatch.setenv("POSTTERRA_FEATURES", "rooms")
     else:
         monkeypatch.delenv("POSTTERRA_FEATURES", raising=False)
+        from postterra_sketchmapper import features
+
+        monkeypatch.setitem(features.DEFAULTS, "rooms", False)
     from postterra_sketchmapper import gui
 
     w = gui.MainWindow()

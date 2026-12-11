@@ -273,6 +273,8 @@ class TrayPanels:
             act.setChecked(True)
 
     def _tray_toggled(self, key, on):
+        if on and self._dt_takes_panel(key):  # the Default Tray shows it: its section opens (ui/default_tray.py)
+            return
         if on:
             title = dict((k, t) for k, t, *_ in PANELS)[key]
             self.tray_stack.setCurrentWidget(self.tray_pages[key])

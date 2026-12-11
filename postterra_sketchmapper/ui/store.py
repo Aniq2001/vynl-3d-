@@ -179,7 +179,7 @@ def bar_place(which: str) -> str | None:
 
 def set_bar_place(which: str, place: str) -> None:
     """Keep a movable bar's edge for the next start (anything but the four edges is ignored)."""
-    if place not in RAIL_PLACES or which not in ("rail", "tray"):
+    if place not in RAIL_PLACES or which not in ("rail", "tray", "lts"):  # lts: the Large Tool Set
         return
     s = settings()
     s.setValue(f"layout/{which}_place", place)

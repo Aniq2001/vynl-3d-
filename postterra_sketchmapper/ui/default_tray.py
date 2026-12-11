@@ -309,12 +309,14 @@ class DefaultTray:
         if not on:
             self.default_tray.hide()
             self.default_tray_window.hide()
+            self._dt_visibility()  # Qt tells only a window on screen: the pages go back now
             return
         if self._dt_place == "float":
             self._dt_put_scroll(self.default_tray_window)
             self.default_tray_window.show()
             self.default_tray_window.raise_()
             self.default_tray.hide()
+            self._dt_visibility()
             return
         folded = getattr(self, "_folded", {}).get(self._dt_place)
         if folded is not None:  # that side is folded away (Ctrl+Alt+B): the tray comes back with it
@@ -325,6 +327,7 @@ class DefaultTray:
         self.default_tray.set_side(self._dt_place)
         self.default_tray_window.hide()
         self.default_tray.show()
+        self._dt_visibility()  # the pages move in now, not only when Qt says the card is on screen
 
     def dock_default_tray(self, place: str) -> None:
         """Dock the tray on the "left" or "right" of the 3D view, or "float" it in a window of its own."""
@@ -346,8 +349,7 @@ class DefaultTray:
             else:
                 self.default_tray.show()
                 self.default_tray_window.hide()
-            self._dt_lend_all()
-            self._dt_fit_scene()
+            self._dt_visibility()
 
     def _dt_put_scroll(self, holder) -> None:
         """Move the column of sections into the card or the floating window."""

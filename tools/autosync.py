@@ -58,6 +58,17 @@ def _log(repo: Path, text: str):
     log.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
+def _said_lately(repo: Path, text: str, within_s: float = 3600) -> bool:
+    """The log's last line already says *text*, less than *within_s* ago (nothing else happened since)."""
+    try:
+        lines = (repo / ".git" / "autosync.log").read_text(encoding="utf-8").splitlines()
+        stamp, _, said = lines[-1].partition("  ")
+        when = dt.datetime.strptime(stamp, "%Y-%m-%d %H:%M:%S")
+    except (OSError, IndexError, ValueError):
+        return False
+    return said == text and 0 <= (dt.datetime.now() - when).total_seconds() < within_s
+
+
 def _write_note(repo: Path, text: str):
     exclude = repo / ".git" / "info" / "exclude"  # keep the note itself out of git
     exclude.parent.mkdir(parents=True, exist_ok=True)
@@ -214,7 +225,8 @@ def _start_publisher(repo) -> bool:
             start(0)
             how = "publisher started inside the sync's job"
         try:
-            _log(repo, how)
+            if not _said_lately(repo, how):  # every 5 minutes while nothing changes: once an hour is enough
+                _log(repo, how)
         except Exception:
             pass
         return True

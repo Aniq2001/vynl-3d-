@@ -80,3 +80,27 @@ Type: filesandordirs; Name: "{app}\app.next.tmp"
 Type: filesandordirs; Name: "{app}\app.prev"
 Type: filesandordirs; Name: "{app}\app.bad"
 Type: filesandordirs; Name: "{app}\updates"
+
+[Code]
+// Older setups could install "for all users" (C:\Program Files). Such a copy can't update itself and would
+// stay beside this per-user one, so the setup says so once and how to remove it. It never runs that copy's
+// uninstaller itself: that needs an administrator, and Windows asks for one in Settings.
+const
+  OldUninstallKey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{A6D26846-8AB3-4B74-94A7-65879CF8C258}_is1';
+
+function OldAllUsersCopy: Boolean;
+begin
+  Result := RegKeyExists(HKLM64, OldUninstallKey) or RegKeyExists(HKLM32, OldUninstallKey);
+end;
+
+function InitializeSetup: Boolean;
+begin
+  Result := True;
+  if OldAllUsersCopy then
+    Result := SuppressibleTaskDialogMsgBox('An older copy is installed for all users',
+      'An older copy of PostTerra SketchMapper is installed for all users of this PC. It won''t get updates.' + #13#10#13#10 +
+      'To remove it, open Settings > Apps > Installed apps, find PostTerra SketchMapper and choose Uninstall. ' +
+      'Windows will ask for an administrator.' + #13#10#13#10 +
+      'This setup installs a copy for you only, which keeps itself up to date.',
+      mbConfirmation, MB_OKCANCEL, ['Continue anyway', 'Cancel'], 0, IDOK) = IDOK;
+end;

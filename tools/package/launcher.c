@@ -13,17 +13,22 @@
    Updates. The app stages a new version in app.next\ and writes app.next\READY last. At an app start (never at a
    start with Python's own flags), before Python is loaded:
      1. While another copy of the app is open (it holds the mutex Local\PostTerraSketchMapper.App) nothing is moved.
-     2. If app.next\READY exists: app.prev\ is deleted, app\ renamed to app.prev\ and app.next\ to app\, and
-        app\PENDING written as 0. A closing app (Restart) still holds the mutex and its loaded files for a moment, so
-        this is tried every 250 ms for up to 10 s (POSTTERRA_LAUNCHER_WAIT_MS); then the old app starts as it is.
-        If app.next\ can't become app\, app.prev\ goes back to app\.
+     2. If app.next\READY exists: app.prev\ is deleted, app\ renamed to app.prev\, app.next\PENDING written as 0 and
+        app.next\ renamed to app\ (PENDING moves in with the folder). A closing app (Restart) still holds the mutex
+        and its loaded files for a moment, so this is tried every 250 ms for up to 10 s (POSTTERRA_LAUNCHER_WAIT_MS);
+        then the old app starts as it is. If app.next\ can't become app\, app.prev\ goes back to app\.
      3. If app\PENDING exists (the app deletes it once it has run for 10 s): below 2 it counts this start; at 2 the
-        new version failed to start twice, so app\ becomes app.bad\, app.prev\ becomes app\ again, the bad build is
-        added to updates\bad.txt and app.bad\ deleted. With no app.prev\ to go back to, app\ stays and PENDING goes.
+        new version failed to start twice, so its build is added to updates\bad.txt first, then app\ becomes
+        app.bad\, app.prev\ becomes app\ again and app.bad\ is deleted. With no app.prev\ to go back to, app\ stays
+        and PENDING goes.
    With no app\ at all (a swap or a roll-back cut off half-way), the staged app, else app.prev\ (finishing the
    roll-back), else app.bad\ is put back: before, between and after the steps, at every start until one works.
+   From then on the start holds the mutex itself, for as long as it runs (the app opens the same one once its window
+   is up): a second start meanwhile, such as an extra double-click while the first copy still loads, counts nothing
+   and moves nothing.
    None of this shows a message or stops a start: whatever is in app\ then is started.
    POSTTERRA_LAUNCHER_SWAP_ONLY=1 (tests) does steps 1-3 and exits without loading Python;
+   POSTTERRA_LAUNCHER_HOLD_MS=<n> (tests) does them, then holds the mutex for n ms and exits without loading Python;
    POSTTERRA_LAUNCHER_MUTEX (tests) names another mutex to watch, so an app open on the PC doesn't change them. */
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -59,8 +64,9 @@ static int python_flag(const wchar_t *a)
 /* ---------------------------------------------------------------------- updates: swap in, count starts, go back */
 static struct {
     wchar_t app[LONG_PATH], next[LONG_PATH], ready[LONG_PATH], prev[LONG_PATH], bad[LONG_PATH], pending[LONG_PATH],
-        bad_build[LONG_PATH], updates[LONG_PATH], bad_list[LONG_PATH];
+        next_pending[LONG_PATH], app_build[LONG_PATH], bad_build[LONG_PATH], updates[LONG_PATH], bad_list[LONG_PATH];
 } f;
+static HANDLE running; /* this start's own hold on the app mutex, kept until the process ends */
 
 static int exists(const wchar_t *path)
 {
@@ -77,9 +83,27 @@ static int app_open(void)
 {
     HANDLE h = OpenMutexW(SYNCHRONIZE, FALSE, app_mutex);
     if (!h)
-        return 0;
+        return GetLastError() == ERROR_ACCESS_DENIED; /* there, but not ours to open: it is open all the same */
     CloseHandle(h);
     return 1;
+}
+
+/* from here on this start counts as the app running (once per process; never closed: it goes when the process does) */
+static void hold_app_mutex(void)
+{
+    if (!running)
+        running = CreateMutexW(NULL, FALSE, app_mutex);
+}
+
+/* a read-only file or folder can't be deleted: take away that flag alone, and never on a link (Windows would change
+   what the link points at, which may be outside the install) */
+static void clear_read_only(const wchar_t *path, DWORD a)
+{
+    if (!(a & FILE_ATTRIBUTE_READONLY) || (a & FILE_ATTRIBUTE_REPARSE_POINT))
+        return;
+    a &= FILE_ATTRIBUTE_ARCHIVE | FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM | FILE_ATTRIBUTE_TEMPORARY |
+         FILE_ATTRIBUTE_OFFLINE | FILE_ATTRIBUTE_NOT_CONTENT_INDEXED;
+    SetFileAttributesW(path, a ? a : FILE_ATTRIBUTE_NORMAL);
 }
 
 /* delete what is in the folder path[0..len), then the folder (path: a LONG_PATH buffer, given back unchanged) */
@@ -100,8 +124,7 @@ static void remove_in(wchar_t *path, size_t len)
                 continue;
             path[len] = L'\\';
             wmemcpy(path + len + 1, name, n + 1);
-            if (fd.dwFileAttributes & FILE_ATTRIBUTE_READONLY)
-                SetFileAttributesW(path, FILE_ATTRIBUTE_NORMAL);
+            clear_read_only(path, fd.dwFileAttributes);
             if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY))
                 DeleteFileW(path);
             else if (fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)
@@ -122,8 +145,7 @@ static int remove_tree(const wchar_t *path)
     DWORD a = GetFileAttributesW(path);
     if (a == INVALID_FILE_ATTRIBUTES)
         return 1;
-    if (a & FILE_ATTRIBUTE_READONLY)
-        SetFileAttributesW(path, FILE_ATTRIBUTE_NORMAL);
+    clear_read_only(path, a);
     if (!(a & FILE_ATTRIBUTE_DIRECTORY))
         DeleteFileW(path);
     else if (a & FILE_ATTRIBUTE_REPARSE_POINT)
@@ -171,13 +193,13 @@ static void write_small(const wchar_t *path, const char *text)
     }
 }
 
-/* the build named in app.bad\postterra_sketchmapper\BUILD.txt goes on a line of its own in updates\bad.txt: the app
-   never takes that update again */
-static void note_bad_build(void)
+/* the build named in *build_txt* (a postterra_sketchmapper\BUILD.txt) goes on a line of its own in updates\bad.txt:
+   the app never takes that update again (a line twice is fine) */
+static void note_bad_build(const wchar_t *build_txt)
 {
     static char text[4096];
     char *build = NULL, *line = text;
-    read_small(f.bad_build, text, sizeof text);
+    read_small(build_txt, text, sizeof text);
     if (strncmp(line, "\xEF\xBB\xBF", 3) == 0)
         line += 3;
     while (line && *line && !build) {
@@ -232,11 +254,13 @@ static void swap_in(DWORD wait_ms)
             return; /* still open, or its files still in use: the old app starts; the swap waits for next time */
         Sleep(250);
     }
+    write_small(f.next_pending, "0"); /* first, so it moves in with the folder: no moment with a new app uncounted */
     if (!MoveFileExW(f.next, f.app, 0)) {
         move_back(f.prev, f.app);
         return;
     }
-    write_small(f.pending, "0");
+    if (!exists(f.pending)) /* only if it could not be written into app.next */
+        write_small(f.pending, "0");
 }
 
 /* step 3 at 2: the new version failed to start twice, so the one before it comes back */
@@ -246,6 +270,7 @@ static void go_back(void)
         DeleteFileW(f.pending);
         return;
     }
+    note_bad_build(f.app_build); /* first: however far the moves get, the app never takes this build again */
     if (!remove_tree(f.bad) || !MoveFileExW(f.app, f.bad, 0))
         return; /* in use: PENDING stays, and the next start tries again */
     if (!MoveFileExW(f.prev, f.app, 0)) {
@@ -253,7 +278,6 @@ static void go_back(void)
         return;
     }
     DeleteFileW(f.pending); /* the app that came back ran before: nothing to count */
-    note_bad_build();
     remove_tree(f.bad);
 }
 
@@ -277,14 +301,18 @@ static void put_app_back(void)
 {
     if (is_folder(f.app))
         return;
-    if (exists(f.ready) && MoveFileExW(f.next, f.app, 0)) { /* the staged update: finish the swap */
-        write_small(f.pending, "0");
-        return;
+    if (exists(f.ready)) { /* the staged update: finish the swap (PENDING written first, as in swap_in) */
+        write_small(f.next_pending, "0");
+        if (MoveFileExW(f.next, f.app, 0)) {
+            if (!exists(f.pending))
+                write_small(f.pending, "0");
+            return;
+        }
     }
     if (is_folder(f.prev) && MoveFileExW(f.prev, f.app, 0)) { /* the previous app */
         if (is_folder(f.bad)) {                               /* a roll-back was cut off: finish it */
             DeleteFileW(f.pending);
-            note_bad_build();
+            note_bad_build(f.bad_build);
             remove_tree(f.bad);
         }
         return;
@@ -318,6 +346,8 @@ static void update_folders(const wchar_t *here)
     _snwprintf_s(f.prev, LONG_PATH, _TRUNCATE, L"%s\\app.prev", top);
     _snwprintf_s(f.bad, LONG_PATH, _TRUNCATE, L"%s\\app.bad", top);
     _snwprintf_s(f.pending, LONG_PATH, _TRUNCATE, L"%s\\app\\PENDING", top);
+    _snwprintf_s(f.next_pending, LONG_PATH, _TRUNCATE, L"%s\\app.next\\PENDING", top);
+    _snwprintf_s(f.app_build, LONG_PATH, _TRUNCATE, L"%s\\app\\postterra_sketchmapper\\BUILD.txt", top);
     _snwprintf_s(f.bad_build, LONG_PATH, _TRUNCATE, L"%s\\app.bad\\postterra_sketchmapper\\BUILD.txt", top);
     _snwprintf_s(f.updates, LONG_PATH, _TRUNCATE, L"%s\\updates", top);
     _snwprintf_s(f.bad_list, LONG_PATH, _TRUNCATE, L"%s\\updates\\bad.txt", top);
@@ -325,6 +355,7 @@ static void update_folders(const wchar_t *here)
     HANDLE lock = CreateMutexW(NULL, FALSE, launcher_mutex);
     if (lock && WaitForSingleObject(lock, wait_ms + 5000) == WAIT_TIMEOUT) {
         CloseHandle(lock); /* the other launcher is still at it: leave the folders to it */
+        hold_app_mutex();
         return;
     }
     put_app_back();
@@ -334,6 +365,7 @@ static void update_folders(const wchar_t *here)
     if (!app_open()) /* another copy open: its start was counted already */
         count_start();
     put_app_back();
+    hold_app_mutex(); /* before the next launcher gets its turn: it must see this copy as open */
     if (lock) {
         ReleaseMutex(lock);
         CloseHandle(lock);
@@ -357,8 +389,16 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show)
     if (!argv)
         return swap_only ? 1 : fail(L"The command line could not be read.", L"");
     int app_start = !(argc > 1 && python_flag(argv[1]));
-    if (app_start)
+    if (app_start) {
         update_folders(here); /* a staged update goes in, one that keeps failing goes out; never stops the start */
+        hold_app_mutex();     /* (done already) the app is running from now on: other starts leave app\ alone */
+        wchar_t ms[16];
+        DWORD m = GetEnvironmentVariableW(L"POSTTERRA_LAUNCHER_HOLD_MS", ms, 16);
+        if (m > 0 && m < 16) { /* tests: a copy that is still loading, without Python */
+            Sleep(wcstoul(ms, NULL, 10));
+            return 0;
+        }
+    }
     if (swap_only)
         return 0;
 

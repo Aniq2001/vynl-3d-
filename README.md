@@ -39,6 +39,34 @@ unpacking a zip takes longer while Windows' virus check reads the new files; the
 installs (`postterra_sketchmapper/warmup.py`), so the first start is as quick as any. `python tools/build_package.py --check`
 checks a build: every DLL it needs is in it, and it starts with a bare PATH and no Python settings.
 
+### Live updates
+
+Copies installed with a setup update themselves. Every five minutes they look at the `live` release of the public
+repository **Anthony03s/postterra-sketchmapper-updates**. When there is a newer version they download it in the
+background and show **Update ready · Restart** at the bottom of the window. It goes in at the next start.
+**Help > Check for updates** looks straight away; **Help > Get updates automatically** turns it off. If a new
+version fails to start twice, the third start goes back to the old one and never takes that version again. When an
+update needs a newer Python or new libraries, the window says **New setup needed · Download** instead. Copies
+installed before 11 December 2026 need the new setup once, by hand.
+
+On the owner's PC, `tools/autosync.py` starts `tools/publish_update.py` after each sync. The publisher builds the
+compiled app (no source code), checks that it starts, saves and opens a project and can still take later updates,
+signs it and uploads it. It waits while tests, builds or other heavy jobs run, or while memory is short. Its log is
+`.git/live-update.log`.
+
+- **The signing key** is `update-signing.key` in `%APPDATA%\PostTerra SketchMapper\`. With the Microsoft Store
+  Python, Windows keeps that file in
+  `%LOCALAPPDATA%\Packages\PythonSoftwareFoundation.Python.3.13_qbz5n2kfra8p0\LocalCache\Roaming\PostTerra SketchMapper\`.
+  Keep a copy offline (a USB stick). Without it no update can ever be signed again, and installed copies would
+  need a new setup. Never share it or put it in a repository.
+- **A new setup:** build it with `python tools/build_package.py`, then run
+  `python tools/publish_update.py --setup dist\PostTerra-SketchMapper-Setup-0.1.0.exe`. That uploads it and makes
+  its Python the one updates are checked with.
+- **Turn publishing off:** `git config autosync.publishUpdates false` (on again with `true`). Only this PC
+  publishes; Aniq's copy never does.
+- Anyone who can push to the code repository can ship code to every installed copy. Keep two-step sign-in on for
+  both GitHub accounts.
+
 ### Graphics quality (old and weak PCs)
 
 **View > Graphics quality**: **Automatic** (the default) looks at the graphics chip, the memory and whether it runs

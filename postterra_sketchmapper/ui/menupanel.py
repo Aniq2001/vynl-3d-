@@ -21,7 +21,7 @@ from . import theme as th
 from .glass import liquid_pictures, paint_liquid_glass
 
 SECTION_ICONS = {"file": "file", "map": "map", "3d warehouse": "building-warehouse", "edit": "pencil",
-                 "workflow": "list-numbers", "tools": "tool", "view": "eye", "help": "help-circle"}
+                 "workflow": "list-numbers", "tools": "tool", "view": "eye", "window": "layout-sidebar-right", "help": "help-circle"}
 # the start of a command's text -> its icon (commands with their own icon, like the tools, keep theirs)
 ACTION_ICONS = (
     ("new empty scene", "file-plus"), ("open project", "folder-open"), ("save project", "device-floppy"),

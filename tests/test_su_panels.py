@@ -254,6 +254,10 @@ def test_window_menu_has_the_default_tray_options(win):
     assert win.default_tray_shown()
     win.default_tray_actions["show"].trigger()
     assert not win.default_tray_shown()
+    from postterra_sketchmapper.ui.menupanel import read_menu  # the ☰ panel shows Window with its own icon
+
+    sections = {s.title: s for s in read_menu(win.main_menu)}
+    assert sections["Window"].icon == "layout-sidebar-right"
 
 
 def test_sections_move_up_and_down(win):

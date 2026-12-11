@@ -63,6 +63,14 @@ def _registries():
             list(kinds._CHAIN_SOURCES))
 
 
+@pytest.fixture(autouse=True, scope="module")
+def _registries_restored_after_the_file():
+    """After the whole file (every function fixture undone, monkeypatch too) the registries are as they were."""
+    before = _registries()
+    yield
+    assert _registries() == before
+
+
 @pytest.fixture(autouse=True)
 def _registries_restored():
     """Each test leaves the view kinds, contributors and chain-point sources as it found them."""

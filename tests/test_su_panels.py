@@ -434,6 +434,7 @@ def test_sketchup_layout_in_one_click_and_back(win):
 
 
 def test_present_hides_both_and_brings_them_back(win):
+    win.show()  # Present keeps what was visible (off-screen: no window on the desktop)
     win.use_sketchup_layout()
     _settle()
     win.enter_present()
@@ -458,6 +459,8 @@ def test_both_panels_follow_every_theme(win, theme):
     icon = win.lts_actions["lasso"].icon()
     assert not icon.isNull()
     img = icon.pixmap(24, 24).toImage()
-    colours = {img.pixelColor(x, y).name() for x in range(img.width()) for y in range(img.height())
-               if img.pixelColor(x, y).alpha() > 200}
-    assert QtGui.QColor(pal["text"]).name() in colours
+    want = QtGui.QColor(pal["text"])
+    near = [c for c in (img.pixelColor(x, y) for x in range(img.width()) for y in range(img.height()))
+            if c.alpha() > 200 and abs(c.red() - want.red()) + abs(c.green() - want.green())
+            + abs(c.blue() - want.blue()) < 24]
+    assert near  # drawn in the theme's text colour

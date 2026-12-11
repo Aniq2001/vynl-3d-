@@ -58,6 +58,8 @@ from .ui.cadtools import CadTools, export_formats, model_exts, model_filter
 from .ui.compact import CompactTools
 from .ui.components import FADED_OPACITY, ComponentTools
 from .ui.tray import TrayPanels
+from .ui.large_toolset import LargeToolSet  # SketchUp's Large Tool Set, ☰ View › Toolbars
+from .ui.default_tray import DefaultTray  # SketchUp's Default Tray, ☰ Window › Default Tray
 from .ui.labelpick import LabelPick  # measurement, dimension and text labels: picked, shown, erased, undone
 from .ui.maplayer import MAP_NAME, MapLayer
 from .ui.maptools import MAP_FORMATS, MapTools
@@ -446,7 +448,7 @@ class TextStickerDialog(QtWidgets.QDialog):
 
 
 # =========================================================================== main window
-class MainWindow(SuKeys, RectAxes, ComponentTools, CompactTools, NavigationTools, SketchUpExtras, ExtensionTools, TurnTools, SketchUpTools, TrayPanels, SketchTools, CadTools, MapTools, MapLayer,
+class MainWindow(SuKeys, RectAxes, ComponentTools, CompactTools, NavigationTools, SketchUpExtras, ExtensionTools, TurnTools, SketchUpTools, LargeToolSet, DefaultTray, TrayPanels, SketchTools, CadTools, MapTools, MapLayer,
                  MapPaintTools, FaceTools, CutTools, FacadeTools, OrnamentTools, KhubaibTools, DesignTools, CommunityTools,
                  WarehouseTools, LabelPick, SelectMove, RoofSelect, RoofTools, SizeBoxes, FreeRectangles,
                  SkylineTools, ThreePointArc, StickerTools, QtWidgets.QMainWindow):
@@ -619,6 +621,8 @@ class MainWindow(SuKeys, RectAxes, ComponentTools, CompactTools, NavigationTools
                 self._place_bar(which, place)  # the edge the user dragged the tool bar / panel icons to last time
         self._init_panel_layout()
         self.arrange_tools_menu()  # ☰ Tools in SketchUp's order, the Extensions menu filled (ui/extension_tools.py)
+        self._init_large_tool_set()  # SketchUp's Large Tool Set, ☰ View › Toolbars (ui/large_toolset.py)
+        self._init_default_tray()  # SketchUp's Default Tray, ☰ Window › Default Tray (ui/default_tray.py)
         self.apply_ui_theme(self._start_theme, by_calendar=self._calendar_pid is not None)
         # a window left open over the change of month follows the calendar (the festive themes)
         self._calendar_timer = QtCore.QTimer(self, interval=10 * 60 * 1000, timeout=self.follow_calendar)
@@ -690,7 +694,8 @@ class MainWindow(SuKeys, RectAxes, ComponentTools, CompactTools, NavigationTools
                 self.top_bar.step_bar, self.statusBar(), self.cmd_bar, self.top_bar.find_box,
                 *getattr(self.top_bar, "panel_btns", ()),
                 *([self.view_tools_bar] if hasattr(self, "view_tools_bar") else []),
-                *([self.tray_dock] if hasattr(self, "tray_dock") else []))
+                *([self.tray_dock] if hasattr(self, "tray_dock") else []),
+                *self._lts_present_widgets())  # the Large Tool Set and the Default Tray (ui/large_toolset.py)
 
     def enter_present(self):
         """Show the design to a customer: one big 3D view on a sky, a title card and a few controls; clicks don't
@@ -1033,6 +1038,7 @@ class MainWindow(SuKeys, RectAxes, ComponentTools, CompactTools, NavigationTools
             bar.retint_grip(pal["muted"])
         if hasattr(self, "tray_rail"):
             self.retint_tray()
+        self._retint_su_panels()  # the Large Tool Set and the Default Tray (ui/large_toolset.py)
         self.top_bar.retint(name)
         self.library_panel.retint(name)
         self.view_bar_widget.retint(name)
@@ -1151,7 +1157,7 @@ class MainWindow(SuKeys, RectAxes, ComponentTools, CompactTools, NavigationTools
             self.tray_dock.set_side("left" if mirror else "right")
             self._sync_panel_actions()
         floatpanel.set_spacing(spacing)
-        for rail in (self.rail, getattr(self, "tray_rail", None)):
+        for rail in (self.rail, getattr(self, "tray_rail", None), getattr(self, "lts_rail", None)):
             if rail is not None:
                 rail.set_icon_size(icons)
         if "tool_names" in layout and bool(layout["tool_names"]) != self.rail.labels():
@@ -1199,13 +1205,17 @@ class MainWindow(SuKeys, RectAxes, ComponentTools, CompactTools, NavigationTools
 
     # the order of the movable bars on each edge: on the top and bottom the tools come first and the panel icons
     # straight after them in the same row; on a side the panel icons stand at the window's edge, the tools inside
-    BAR_ORDER = {"top": ("rail", "tray"), "bottom": ("rail", "tray"), "left": ("tray", "rail"), "right": ("tray", "rail")}
+    # (lts: SketchUp's Large Tool Set, ui/large_toolset.py)
+    BAR_ORDER = {"top": ("lts", "rail", "tray"), "bottom": ("lts", "rail", "tray"),
+                 "left": ("tray", "lts", "rail"), "right": ("tray", "lts", "rail")}
 
     def _bars(self) -> dict:
         """The movable bars: "rail" the tool bar, "tray" the panel icons (once they are built)."""
         bars = {"rail": self.rail_bar}
         if getattr(self, "tray_bar", None) is not None:
             bars["tray"] = self.tray_bar
+        if getattr(self, "lts_bar", None) is not None:  # SketchUp's Large Tool Set (ui/large_toolset.py)
+            bars["lts"] = self.lts_bar
         return bars
 
     def bar_place(self, which: str) -> str | None:
@@ -3742,7 +3752,8 @@ class MainWindow(SuKeys, RectAxes, ComponentTools, CompactTools, NavigationTools
     PANEL_WIDTHS = {"left": 0, "right": 256}  # left: as narrow as its pages allow; both can be dragged wider
 
     def _panel_docks(self):
-        return [d for d in (self.dock, self.scene_dock, getattr(self, "tray_dock", None)) if d is not None]
+        return [d for d in (self.dock, self.scene_dock, getattr(self, "tray_dock", None),
+                            getattr(self, "default_tray", None)) if d is not None]  # + ui/default_tray.py
 
     def _side_docks(self, side):
         """The panels on one side of the 3D view."""

@@ -56,3 +56,15 @@ def _no_real_feedback_page(monkeypatch):
     """Tests never send to the team's real feedback page: no receiving address unless a test sets its own."""
     from postterra_sketchmapper import feedback
     monkeypatch.setattr(feedback, "RECEIVER_URL", "")
+
+
+@pytest.fixture(autouse=True)
+def _survey_sheet_kinds_unregistered():
+    """A main window registers Survey's Long profile view and site-plan drawing (survey/sheet_views.py) with the
+    sheets package; drop them after each test so the next one starts from the built-in view kinds."""
+    yield
+    import sys
+
+    mod = sys.modules.get("postterra_sketchmapper.survey.sheet_views")
+    if mod is not None:
+        mod.unregister()

@@ -93,8 +93,38 @@ def test_path_makes_a_profile_in_one_undo_step(win):
 def test_path_off_every_terrain_makes_nothing(win):
     _slope(win)
     _path(win, ([100, 100, 0], [120, 100, 0]))
-    assert not win.finish_polygon()
+    assert win.finish_polygon()  # Enter is used (no group opened), nothing saved
     assert win.project.profiles == []
+    assert len(win._profile_pts) == 2  # the points stay
+
+
+def test_enter_on_a_path_that_cannot_finish_never_reruns_the_last_command(win, monkeypatch):
+    _slope(win)
+    ran = []
+    monkeypatch.setattr(win, "run_command", lambda name, *a, **k: ran.append(name))
+    win._last_cmd = "ZOOMX"
+    win.start_profile_path()
+    win._cmd_submit("")  # no points
+    win.profile_add_point(np.array([100.0, 100, 0]))
+    win.profile_add_point(np.array([120.0, 100, 0]))
+    win._cmd_submit("")  # off every terrain
+    assert ran == [] and win.project.profiles == []
+
+
+def test_a_rejected_click_does_not_select(win):
+    from postterra_sketchmapper.ui.sketchup_extras import project_to_display
+
+    _slope(win)
+    win.plotter.ren_win.SetSize(800, 600)
+    win.plotter.view_xy()
+    win.plotter.reset_camera()
+    win.start_profile_path()
+    win._set_selection(set(), set())
+    xy, _f = project_to_display(win.plotter.renderer, np.array([[2.5, 4.5, 11.25]]))
+    assert win.click_at(*xy[0])
+    assert win.click_at(*xy[0])  # the same point again: not a second point, not a selection
+    assert len(win._profile_pts) == 1
+    assert not any(win._selection())
 
 
 def test_clicks_add_points_and_a_double_click_finishes(win):
@@ -200,3 +230,26 @@ def test_profiles_window_with_none_says_so(win):
     from postterra_sketchmapper.ui import profile_window as pw
 
     assert pw.open_profiles(win) is None
+
+
+def test_window_follows_undo_and_terrain_edits(win, tmp_path):
+    from postterra_sketchmapper.ui import profile_window as pw
+
+    t = _slope(win)
+    _path(win, ([2, 5, 0], [12, 5, 0]))
+    win.finish_polygon()
+    w = pw.open_profiles(win)
+    assert w.table.item(0, 2).text() == "11.00"
+    # the terrain goes up 5 m (one undo step, as Sandbox edits are)
+    win.project.checkpoint()
+    m = win.project.model(t.id)
+    win._set_model_vertices(m, [np.asarray(v, float) + [0, 0, 5] for _n, v, *_r in m.world_parts()])
+    win._after_model_change()
+    assert w.table.item(0, 2).text() == "16.00"
+    out = tmp_path / "p.csv"
+    assert w.export_csv(out)
+    assert out.read_text(encoding="utf-8").splitlines()[1].startswith("0.000,16.000,")
+    win.undo()  # the terrain edit
+    assert w.table.item(0, 2).text() == "11.00"
+    win.undo()  # the profile itself: the window closes
+    assert not w.isVisible()

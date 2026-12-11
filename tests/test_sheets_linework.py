@@ -67,8 +67,11 @@ def test_projection_axes_and_mapping():
     east = Projection.side((0, 0, 0), (1, 0), 100)          # looking east, north is on the left
     assert np.allclose(east.right, [0, -1, 0])
     assert np.allclose(east.to_view([[5, -2, 3]]), [[20, 30]]) and np.allclose(east.depth([[5, -2, 3]]), [5])
-    with pytest.raises(ValueError):
-        Projection.side((0, 0, 0), (0, 0), 100)
+    for bad in [(0, 0), (1e-12, -1e-12)]:
+        with pytest.raises(ValueError, match="too short"):
+            Projection.side((0, 0, 0), bad, 100)
+    with pytest.raises(ValueError, match="numbers"):
+        Projection.side((0, 0, 0), (np.nan, 1), 100)
 
 
 def test_clip_triangles_keeps_the_side_the_normal_points_to():
@@ -128,6 +131,28 @@ def test_plan_clip_keeps_below_the_cut():
         assert np.allclose(_rows(s, i), [[i, 0, 1, 1]])
 
 
+@pytest.mark.parametrize("scale", [100, 20])
+def test_a_design_far_from_the_origin_draws_the_same(scale):
+    # a 10 x 6 x 6 box turned 30 degrees, cut 1.2 m up. Clipped in world coordinates far out, the cut walls' new
+    # corners carried rounding off the wall planes, and those nearly edge-on walls hid their own foot edges
+    V, F = box_mesh(-5, -3, 0, 5, 3, 6)
+    turn = np.radians(30)
+    R = np.array([[np.cos(turn), -np.sin(turn), 0], [np.sin(turn), np.cos(turn), 0], [0, 0, 1]])
+    near = None
+    for off in (0.0, 1e4, 1e5, 5e5):
+        shift = np.array([off, 0.6 * off, 0.0])
+        W = V @ R.T + shift
+        proj = Projection.plan(shift + (0, 0, 1.2), scale)
+        s = spans_numpy(W[F], W[_BOX_EDGES], proj, (-400, -400, 400, 400), clip=((0, 0, 1.2), (0, 0, -1)))
+        for i in range(4):                                       # the walls' feet: seen whole, in one piece
+            assert np.allclose(s[s[:, 0] == i], [[i, 0, 1, 1]]), (off, s[s[:, 0] == i])
+        if near is None:
+            near = s
+            paper = np.hypot(*(proj.to_view(W[_BOX_EDGES[:, 1]]) - proj.to_view(W[_BOX_EDGES[:, 0]])).T)
+        assert s.shape == near.shape and np.array_equal(s[:, [0, 3]], near[:, [0, 3]])
+        assert (np.abs(s[:, 1:3] - near[:, 1:3]) * paper[near[:, 0].astype(int), None]).max() <= RESOLUTION
+
+
 def test_edges_cut_by_the_plane_keep_their_own_parameter():
     edges = np.array([[[0, 0, 0], [0, 0, 4]], [[0, 0, 4], [3, 0, 0]]], dtype=float)
     proj = Projection.side((0, 0, 0), (0, 1), 100)
@@ -184,7 +209,11 @@ def test_agrees_with_the_brute_force_oracle_on_random_boxes(view):
 
 
 def _literal(tris, edges, proj, rect, clip=None):
-    """Rules 1-6 read word for word, one edge and one sample at a time, every occluder tried (as the Rust twin does)."""
+    """Rules 0-6 read word for word, one edge and one sample at a time, every occluder tried (as the Rust twin does)."""
+    tris, edges = tris - proj.anchor, edges - proj.anchor           # rule 0: anchor-relative before anything else
+    if clip is not None:
+        clip = (np.asarray(clip[0], dtype=float) - proj.anchor, np.asarray(clip[1], dtype=float))
+    proj = Projection((0, 0, 0), proj.right, proj.up, proj.look, proj.k)
     T = clip_triangles(tris, *clip) if clip is not None else tris
     x0, y0, x1, y1 = rect
     V = proj.to_view(T.reshape(-1, 3)).reshape(-1, 3, 2)
@@ -249,7 +278,7 @@ def test_matches_a_literal_reading_of_the_rules(view):
     rect = (-400, -400, 400, 400)
     want = _literal(tris, edges, proj, rect, clip)
     got = spans_numpy(tris, edges, proj, rect, clip)
-    assert got.shape == want.shape and np.allclose(got, want, rtol=0, atol=1e-12)
+    assert np.array_equal(got, want)
 
 
 def test_grid_does_not_change_results(monkeypatch):

@@ -243,3 +243,16 @@ def test_largest_scale_warning_only_asks_for_a_bigger_paper():
     w = []
     layout._warn_fit(w, kinds.ViewResult(layout.Drawing(), "T", "x", 1000), _sheet("A4"))
     assert w == ["T does not fit on A4 at 1:1000: try a bigger paper."] and sd is not None
+
+
+def test_floor_level_never_reads_negative_zero(monkeypatch):
+    from postterra_sketchmapper.sheets import scene
+    real = scene.gather
+
+    def tiny(prj, items=None):
+        sc = real(prj, items)
+        return type("S", (), {"items": sc.items, "lowest_base": -1e-15})()
+
+    monkeypatch.setattr(layout._scene, "gather", tiny)
+    t = _compose().drawing.texts()
+    assert "Ground floor level ±0.00 = +0.00 m." in t

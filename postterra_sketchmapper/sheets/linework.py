@@ -12,23 +12,27 @@ Coordinates: world metres in, *view mm* out (the view's own paper millimetres, x
 
 The rules (``rust/src/draft/`` follows them word for word, and ``spans_numpy`` is the reference it is checked against):
 
-0. Triangles and edges with any non-finite coordinate (NaN, inf) are dropped first.
+0. Triangles and edges with any non-finite coordinate (NaN, inf) are dropped. The anchor is subtracted from every
+   triangle corner, every edge end and the clip origin first, and everything below works in these anchor-relative
+   coordinates (the projection's anchor is then the origin). Clipping far from the world origin would otherwise round
+   the cut walls' new corners off their planes, and such nearly edge-on walls hide their own foot edges.
 1. Occluders: ``tris`` clipped by ``clip`` (``clip_triangles``); those whose projected bounding box misses ``rect``
-   dropped. Relative to the anchor: ``A = a - anchor``, ``E1 = b - a``, ``E2 = c - a``. ``far = max(1, max |coordinate|
-   of the three corners)`` over all kept occluders (corners relative to the anchor), ``reach = 4*far + 10``,
+   dropped. With ``a``, ``b``, ``c`` the anchor-relative corners: ``A = a``, ``E1 = b - a``, ``E2 = c - a``.
+   ``far = max(1, max |coordinate| of the three corners)`` over all kept occluders, ``reach = 4*far + 10``,
    ``tmin = max(1e-4, 2e-6*reach)``.
-2. Each edge: plane clip - skip when both ends have ``da = (p-o).n < 0``; ``da < 0`` -> ``ta = da/(da-db)``, ``db < 0``
-   -> ``tb = da/(da-db)`` (else 0, 1); ``s``, ``e`` the clipped ends; project; ``clip_line`` against ``rect`` ->
-   ``(t0, t1)`` or skip; ``len`` = paper length of the kept part; skip ``len < MIN_LEN``.
+2. Each edge (anchor-relative ends, ``o`` the anchor-relative clip origin): plane clip - skip when both ends have
+   ``da = (p-o).n < 0``; ``da < 0`` -> ``ta = da/(da-db)``, ``db < 0`` -> ``tb = da/(da-db)`` (else 0, 1); ``s``, ``e``
+   the clipped ends; project; ``clip_line`` against ``rect`` -> ``(t0, t1)`` or skip; ``len`` = paper length of the
+   kept part; skip ``len < MIN_LEN``.
 3. Samples: ``n = clamp(ceil(len / SAMPLE_SPACING), 8, 4000)`` at ``u = i/n``, ``i = 0..n``, along the kept part
    (``p = S + (E - S)*u`` with ``S = s + (e-s)*t0``, ``E = s + (e-s)*t1``).
-4. ``visible(p)``: no occluder with, for ``d = -look``: ``det = E1.(d x E2)``, ``|det| >= DET_MIN``;
-   ``S = (p-anchor) - A``; ``u = S.(d x E2)/det`` in ``[-BARY_TOL, 1+BARY_TOL]``; ``Q = S x E1``;
+4. ``visible(p)`` (``p`` anchor-relative): no occluder with, for ``d = -look``: ``det = E1.(d x E2)``,
+   ``|det| >= DET_MIN``; ``S = p - A``; ``u = S.(d x E2)/det`` in ``[-BARY_TOL, 1+BARY_TOL]``; ``Q = S x E1``;
    ``v = d.Q/det >= -BARY_TOL``; ``u + v <= 1 + BARY_TOL``; ``t = E2.Q/det`` with ``tmin < t < 2*reach``.
 5. Where visibility changes between samples ``i`` and ``i+1``: bisect ``(lo, hi)`` while ``(hi-lo)*len > RESOLUTION``;
    ``mid``; ``visible(mid) == vis[i]`` -> ``lo = mid``, else ``hi = mid``; the change is at ``(lo+hi)/2``.
 6. Spans between changes, ``(u0, u1, vis)``; drop spans shorter than ``MIN_LEN`` on paper (``(u1-u0)*len``); map
-   ``u`` -> ``h = t0 + (t1-t0)*u`` -> ``g = ta + (tb-ta)*h``.
+   ``u`` -> ``h = t0 + (t1-t0)*u`` -> ``g = ta + (tb-ta)*h`` (a fraction along the edge, as in world coordinates).
 
 The grid (NumPy only): each occluder's projected box, grown by ``(1e-4 + 3e-5 * longest edge) * k`` mm (rule 4's
 tolerance lets a hit sit up to ``2 * BARY_TOL * longest edge`` outside the triangle), is binned into square cells over
@@ -42,7 +46,7 @@ checks.
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 
@@ -94,7 +98,7 @@ class Projection:
         axes = np.stack([self.right, self.up, self.look])
         if not (np.isfinite(axes).all() and np.isfinite(self.anchor).all() and self.k > 0 and math.isfinite(self.k)):
             raise ValueError("a projection needs a finite anchor and axes and a positive k")
-        if np.abs(axes @ axes.T - np.eye(3)).max() > 1e-9:
+        if np.abs(axes @ axes.T - np.eye(3)).max() > 1e-12:
             raise ValueError("a projection's right, up and look must be unit vectors at right angles")
 
     def __eq__(self, other):
@@ -118,8 +122,11 @@ class Projection:
         """Looking level along *look_xy* (a section or an elevation): Z up the paper, right = look x Z."""
         lx, ly = float(look_xy[0]), float(look_xy[1])
         h = math.hypot(lx, ly)
-        if not (h > 0 and math.isfinite(h)):
-            raise ValueError(f"a side view needs a level direction to look in, not {tuple(look_xy)!r}")
+        if not math.isfinite(h):
+            raise ValueError(f"a side view's direction to look in must be numbers, not {tuple(look_xy)!r}")
+        if h < 1e-9:
+            raise ValueError(f"a side view needs a level direction to look in; {tuple(look_xy)!r} is too short "
+                             f"(length {h:.3g}, under 1e-9) to tell which way that is")
         lx, ly = lx / h, ly / h
         return cls(anchor, (ly, -lx, 0.0), (0.0, 0.0, 1.0), (lx, ly, 0.0), _k(scale))
 
@@ -204,7 +211,8 @@ def _clip_lines(pa: np.ndarray, pb: np.ndarray, rect) -> tuple[np.ndarray, np.nd
 
 # ---------------------------------------------------------------------------------------------- occluders
 class _Occluders:
-    """Rule 1's triangles, ready for rule 4, binned in a grid over the frame."""
+    """Rule 1's triangles, ready for rule 4, binned in a grid over the frame. ``spans_numpy`` hands it anchor-relative
+    triangles and a projection anchored at the origin (rule 0)."""
 
     def __init__(self, tris, proj: Projection, rect, clip):
         T = np.asarray(tris, dtype=np.float64).reshape(-1, 3, 3)
@@ -340,10 +348,16 @@ def _cells(v: np.ndarray, origin: float, cell: float, n: int) -> np.ndarray:
 def spans_numpy(tris, edges, proj: Projection, rect, clip=None) -> np.ndarray:
     """``hidden_spans`` in NumPy (the reference engine): (S, 4) rows ``[edge index, g0, g1, visible 1.0|0.0]``."""
     rect = tuple(float(v) for v in rect)
-    E = np.asarray(edges, dtype=np.float64).reshape(-1, 2, 3)
+    # rule 0: everything relative to the anchor before any clipping, so a design far from the origin rounds no worse
+    # than one beside it (clipped in world coordinates, a cut wall's new corners leave its plane and it hides its foot)
+    E = np.asarray(edges, dtype=np.float64).reshape(-1, 2, 3) - proj.anchor
     if len(E) == 0:
         return _EMPTY.copy()
-    occ = _Occluders(tris, proj, rect, clip)
+    T = np.asarray(tris, dtype=np.float64).reshape(-1, 3, 3) - proj.anchor
+    if clip is not None:
+        clip = (_vec3(clip[0]) - proj.anchor, _vec3(clip[1]))
+    proj = replace(proj, anchor=(0.0, 0.0, 0.0))
+    occ = _Occluders(T, proj, rect, clip)
     a, b = E[:, 0], E[:, 1]
     ok = np.isfinite(E).all(axis=(1, 2))
     a, b = np.where(ok[:, None], a, 0.0), np.where(ok[:, None], b, 0.0)

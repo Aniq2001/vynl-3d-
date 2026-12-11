@@ -12,8 +12,9 @@
 
 Nothing is registered on import: ``register()`` does it (idempotent), called by the main window at start-up only
 while ``features.enabled("survey")`` (ui/survey_tools.py ``_init_survey_tools``) and by ``add_profile_sheet``. The
-sheets package has no plug-in loader. Survey items on a site plan are clipped to the view's area (the selected
-items, else the items and the ground, plus a margin), so far survey data never blows up the view.
+sheets package has no plug-in loader. A whole-design site plan draws all the survey; a site plan of chosen items
+clips the survey to those items' box plus a margin (the sheets API has no note hook for contributors, so nothing
+says points were left out).
 """
 from __future__ import annotations
 
@@ -212,13 +213,14 @@ def _readable(angle: float) -> float:
 
 
 def _extent(ctx):
-    """(x0, y0, x1, y1) world XY the survey is clipped to: the selected items' box when the view has a selection,
-    else the items and the ground; a margin of 10 % (5 m at least) round it. None (no clipping) when the view has
-    nothing but survey data."""
-    sc = ctx.scene
-    parts = [i.tris for i in sc.items if len(i.tris)]
-    if not (ctx.spec.items and parts):
-        parts += [g.tris for g in sc.ground if len(g.tris)]
+    """(x0, y0, x1, y1) world XY the survey is clipped to, or None (draw it all).
+
+    A view of the whole design (no item selection) draws every survey point and contour: they are part of the
+    design and the view grows to hold them. A view that names items keeps to those items' box, with a margin of
+    10 % (5 m at least)."""
+    if not ctx.spec.items:
+        return None
+    parts = [i.tris for i in ctx.scene.items if len(i.tris)]
     if not parts:
         return None
     p = np.concatenate([np.asarray(t, float).reshape(-1, 3) for t in parts])

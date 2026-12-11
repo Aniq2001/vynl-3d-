@@ -515,6 +515,7 @@ class SurveyTools(ProfileTools):  # the Profile path tool's hooks (ui/profile_wi
                 pl.add_point_labels(at, [f"{lv:g}" for lv, _p in groups[True]], name=name, font_size=10,
                                     text_color="black", shape_opacity=0.0, show_points=False, reset_camera=False)
                 names.append(name)
+        profile_window.after_redraw(self)  # the Profile window follows undo, open and terrain edits
         if render:
             pl.render()
 

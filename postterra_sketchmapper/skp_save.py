@@ -14,7 +14,9 @@ The writer stores true flat faces, so an item's triangles are joined back into t
    agree (dot >= 0.999999), every corner lies within 1e-5 inch of the region's first triangle's plane and, when
    textured, the affine u/v map of that first triangle gives the neighbour's corner u/v within 1e-6.
 3. A region's outline: its edges used by one of its triangles, in the triangles' winding, chained into loops. The
-   loop with the largest area is the outer one, the others are holes. A corner two outline edges leave (the outline
+   loop with the largest area is the outer one, the others are holes, except a loop no wider than 1e-5 inch (its
+   corners on one line, left by a T-junction inside the flat area): it covers nothing and is left out, the junction's
+   corner with it, so no edges lie on top of each other. A corner two outline edges leave (the outline
    touches itself there) is a pinch: that region is written triangle by triangle, and so is one whose loops don't
    wind the way an outline and its holes do (overlapping triangles).
 4. Each region is one face, textured ones placed by the u/v of their first triangle's three corners. When those u/v
@@ -201,6 +203,19 @@ def _signed_area(P, loop, normal) -> float:
     return 0.5 * float(np.cross(p, np.roll(p, -1, axis=0)).sum(axis=0) @ normal)
 
 
+def _slit(P, loop) -> bool:
+    """Whether a loop is no wider than ON_PLANE: its corners on one line, as a T-junction inside a flat area leaves
+    (one side of an edge cut at an extra corner, the other not). It covers nothing, so it is no hole."""
+    p = np.asarray([P[c] for c in loop], float)
+    p -= p[0]
+    far = p[int(np.argmax((p * p).sum(axis=1)))]
+    length = float(np.sqrt(far @ far))
+    if length == 0.0:
+        return True
+    off = p - np.outer(p @ far / length, far / length)  # how far each corner is from the line
+    return float(np.sqrt((off * off).sum(axis=1)).max()) <= ON_PLANE
+
+
 def _outline(P, tris, region, normal):
     """(outer loop, holes) of a region as corner rows (step 3); None when it must go triangle by triangle."""
     if len(region) == 1:
@@ -236,9 +251,10 @@ def _outline(P, tris, region, normal):
         loops.append(loop)
     areas = [_signed_area(P, loop, normal) for loop in loops]
     outer = max(range(len(loops)), key=lambda i: abs(areas[i]))
-    if areas[outer] <= 0 or any(a >= 0 for i, a in enumerate(areas) if i != outer):
+    holes = [i for i in range(len(loops)) if i != outer and not _slit(P, loops[i])]  # a slit's area sign is noise
+    if areas[outer] <= 0 or any(areas[i] >= 0 for i in holes):
         return None  # loops that don't wind as an outline and its holes: overlapping triangles
-    return loops[outer], [loop for i, loop in enumerate(loops) if i != outer]
+    return loops[outer], [loops[i] for i in holes]
 
 
 def _write(group, mat, mesh, refused) -> tuple[int, int, int]:

@@ -84,7 +84,10 @@ def line_point_on_face(poly, prev, q, tol: float, step: float = 0.0, lock_deg: f
         k = int(np.argmin(dist))
         if dist[k] <= tol:
             s = cands[k]
-        return (float(s[0]), float(s[1])), "edge"
+        if prev is None or float(np.hypot(*(s - prev))) > 1e-6:
+            return (float(s[0]), float(s[1])), "edge"
+        # the edge the line starts on pulled it back to its first point (a line of 0.00 m that did not follow the
+        # mouse): the point where the mouse is, inside the face, or off it
     if poly.buffer(1e-9).covers(Point(*q)):
         return (float(q[0]), float(q[1])), "inside"
     return None, None
@@ -335,6 +338,8 @@ class FaceTools:
             return True
         if mode == "offset" and self._clicked_again(fd.get("click"), x, y) and getattr(self, "_last_offset", None):
             return self._finish_offset(self._last_offset)  # SketchUp: a double click repeats the last Offset
+        if mode == "line":
+            self._line_onto_face_under(fd, x, y)
         p = self._on_face_plane(x, y, fd)
         if p is None:
             return False
@@ -346,6 +351,28 @@ class FaceTools:
         return self._finish_offset(d)
 
     # ------------------------------------------------------------------ Line on a face: bent lines, closed shapes
+    def _line_onto_face_under(self, fd, x, y) -> bool:
+        """While only its first point is down, the Line goes on the face the mouse is on, as in SketchUp: a point on
+        a line drawn before (or on a wall's corner) is on the edge of two faces, and the first click landed on either
+        of them. Before, the line kept to that one: on the other it went back to its first point (0.00 m) and clicks
+        were refused. True when it moved to another face."""
+        if len(fd.get("path", ())) != 1:
+            return False
+        other = self._face_under(x, y)
+        if other is None or other["bid"] != fd["bid"] or other["face"] == fd["face"]:
+            return False
+        start = np.asarray(fd["path"][0], float)
+        poly, o, u, v = other["solid"].polygon2d(other["face"])
+        d = start - o
+        if abs(float(d @ np.asarray(other["normal"], float))) > 1e-3 or \
+                poly.boundary.distance(Point(float(d @ u), float(d @ v))) > 1e-3:
+            return False  # its first point is not on that face's edge
+        inner = poly.representative_point()  # well inside: the face is found again from it when the line is made
+        fd.update(solid=other["solid"], face=other["face"], normal=np.asarray(other["normal"], float),
+                  pos=o + inner.x * u + inner.y * v, from_edge=True)
+        self._line_hint(fd)
+        return True
+
     def _line_tol(self, fd) -> float:
         """How near an edge (m) a Line click counts as on it: the snap step or 0.4 m, but at most a fifth of the
         face's smaller side (a narrow band still has room for its own clicks)."""
@@ -474,6 +501,8 @@ class FaceTools:
 
     def _face_preview(self, x, y):
         fd = self._face_draw
+        if fd["mode"] == "line":
+            self._line_onto_face_under(fd, x, y)
         p = self._on_face_plane(x, y, fd)
         if p is None:
             return

@@ -418,7 +418,7 @@ def _turn(angle: float, w: int, h: int) -> tuple[np.ndarray, str]:
 
 
 def _fit_to_target(H0: np.ndarray, hull: np.ndarray, target: int) -> tuple[np.ndarray, tuple[int, int]]:
-    """``H = S·H0`` with S scaling the building's long side to ``target`` px and leaving the margin; the picture size."""
+    """``H = S·H0``, S scaling the building's long side to ``target`` px and leaving the margin; and the size."""
     p = np.c_[hull, np.ones(len(hull))] @ H0.T
     q = p[:, :2] / p[:, 2:3]
     lo, hi = q.min(axis=0), q.max(axis=0)

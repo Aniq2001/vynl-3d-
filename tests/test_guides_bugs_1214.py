@@ -155,6 +155,22 @@ def test_a_typed_tape_length_keeps_the_upright_direction(win):
     assert np.allclose(m["a"], [1.0, 1.0, 0.0]) and np.allclose(m["b"], [1.0, 1.0, 1.1])
 
 
+def test_the_blue_arrow_locks_again_for_the_next_measurement(win):
+    """The lock of the last measurement was kept, so Up for the next one turned the lock off instead of on."""
+    from PySide6.QtCore import Qt
+
+    win.set_mode("tape")
+    assert win._tape_at((1.0, 1.0, 0.0))
+    win.arrow_lock(Qt.Key_Up)
+    win._display_ray = lambda x, y: (np.array([1.0, -10.0, 0.7]), np.array([0.0, 1.0, 0.0]))
+    win._cmd_submit("1.1")
+    assert win._tape_at((4.0, 1.0, 0.0))
+    win.arrow_lock(Qt.Key_Up)  # blue again, from the new first point
+    win._display_ray = lambda x, y: (np.array([4.0, -10.0, 0.7]), np.array([0.0, 1.0, 0.0]))
+    win._cmd_submit("2")
+    assert np.allclose(win.project.measurements[-1]["b"], [4.0, 1.0, 2.0])
+
+
 # ---- bug 3 --------------------------------------------------------------------------------------------------
 def _red(w=16, h=8):
     img = np.zeros((h, w, 4), np.uint8)

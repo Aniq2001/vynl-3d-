@@ -253,6 +253,9 @@ def mesh_pixmap(tris, colours, size: int, dpr: float = 2.0, az_deg: float = -32.
     return _pixmap_of(mesh_image(tris, colours, size, dpr, az_deg), dpr)
 
 
+SPECK = 0.0  # px: a drawn triangle no bigger than this each way is left out of a tile (0: only points)
+
+
 def mesh_image(tris, colours, size: int, dpr: float = 2.0, az_deg: float = -32.0) -> QtGui.QImage:
     """mesh_pixmap's drawing as a QImage: safe on any thread."""
     tris, cols = _finer(np.asarray(tris, float), np.asarray(colours, float))
@@ -278,15 +281,26 @@ def mesh_image(tris, colours, size: int, dpr: float = 2.0, az_deg: float = -32.0
     scale = (size - 2 * margin) / max(hi_x - lo_x, hi_y - lo_y, 1e-6)
     ox = margin + ((size - 2 * margin) - (hi_x - lo_x) * scale) / 2
     oy = margin + ((size - 2 * margin) - (hi_y - lo_y) * scale) / 2
+    sx, sy = ox + (xs - lo_x) * scale, size - oy - (ys - lo_y) * scale  # on the tile, every triangle at once
+    # a triangle inside a third of a pixel is a speck no one sees (a long thin one, a rod, is still drawn)
+    seen = (np.ptp(sx, axis=1) > SPECK) | (np.ptp(sy, axis=1) > SPECK)
+    rgb = np.clip(cols * shade[:, None], 0, 255).astype(int)
     p = QtGui.QPainter(pm)
     p.setRenderHint(QtGui.QPainter.Antialiasing)
+    pen, last = QtGui.QPen(QtGui.QColor(0, 0, 0), 0.6), None
     for i in np.argsort(-depth):  # far to near
-        c = np.clip(cols[i] * shade[i], 0, 255).astype(int)
-        colour = QtGui.QColor(*c)
-        p.setPen(QtGui.QPen(colour, 0.6))
-        p.setBrush(colour)
-        pts = [QtCore.QPointF(ox + (x - lo_x) * scale, size - oy - (y - lo_y) * scale) for x, y in zip(xs[i], ys[i])]
-        p.drawPolygon(QtGui.QPolygonF(pts))
+        if not seen[i]:
+            continue
+        c = tuple(rgb[i])
+        if c != last:  # neighbouring faces often share a colour: set it only when it changes
+            colour = QtGui.QColor(*c)
+            pen.setColor(colour)
+            p.setPen(pen)
+            p.setBrush(colour)
+            last = c
+        a, b = sx[i], sy[i]
+        p.drawPolygon(QtGui.QPolygonF([QtCore.QPointF(a[0], b[0]), QtCore.QPointF(a[1], b[1]),
+                                       QtCore.QPointF(a[2], b[2])]))
     p.end()
     return pm
 

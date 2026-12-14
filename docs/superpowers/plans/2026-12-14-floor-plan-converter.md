@@ -66,44 +66,48 @@ behind the feature switch `floorplan` until the final review.
   - `@dataclass class Opening: kind: str ("door"|"window"); x0, y0, x1, y1: float; thickness: float;
     exterior: bool = False` — the gap along its wall's centre line; `width -> float`; `polygon() -> Polygon`
     (the closure rectangle, same shape rule as Wall).
-  - `@dataclass class Room: name: str; polygon: Polygon` — `label_point() -> tuple[float, float]` (polylabel,
-    tolerance 1 px).
+  - `@dataclass class Room: name: str; polygon: Polygon; closed: bool = True` — `label_point() -> tuple[float,
+    float]` (polylabel, tolerance 1 px). `closed` False for a room that only closes against the picture's outside.
   - `@dataclass(frozen=True) class Scale: sx: float; sy: float; guessed: bool = True` (metres per px);
-    `Scale.from_thickness(thickness_px: float, metres: float) -> Scale` (sx = sy, guessed False unless metres is
-    the default call `guessed=True` keyword); `Scale.from_lengths(lengths: list[tuple[tuple, tuple, float]]) ->
-    Scale` — one length: uniform; two whose directions differ by ≥ 30°: least squares for (sx², sy²) from
+    `Scale.from_thickness(thickness_px: float, metres: float, guessed: bool = False) -> Scale` (sx = sy =
+    metres / thickness_px); `Scale.from_lengths(lengths: list[tuple[tuple, tuple, float]]) -> Scale` (guessed
+    False) — one length: uniform; two whose directions differ by ≥ 30°: least squares for (sx², sy²) from
     `(dx·sx)² + (dy·sy)² = m²`, falling back to uniform when the solution isn't positive; raises `ValueError` for no
     length, a length under 2 px, or metres ≤ 0.
   - `@dataclass class Plan: walls: list[Wall]; openings: list[Opening]; rooms: list[Room]; scale: Scale;
     thickness: float; origin_px: tuple[float, float]; picture: np.ndarray | None = None (H×W×3 uint8, straightened);
     outside: np.ndarray | None = None (H×W bool); homography: np.ndarray | None = None (3×3, original px →
-    straightened px); notes: list[str] = field(default_factory=list)`
+    straightened px); notes: list[str] = field(default_factory=list); excluded: list[tuple[float, float]] =
+    field(default_factory=list)` (label points of rooms the user deleted)
   - `Plan.to_metres(x: float, y: float) -> tuple[float, float]` = `((x - ox)·sx, (oy - y)·sy)` with
     `(ox, oy) = origin_px` (the wall mass's left and bottom edge at detection time).
   - `Plan.room_area_m2(room) -> float`, `Plan.total_area_m2() -> float`
   - `Plan.wall_mass() -> shapely geometry` = union of wall bodies minus union of opening rectangles.
   - `Plan.recompute_rooms() -> None` — `rooms_from(...)`, keeping the name of an old room whose label point lies in a
-    new room; new rooms get the next free "Room N".
+    new room; new rooms get the next free "Room N"; a new room containing any `excluded` point is left out.
   - Edits, each followed by `recompute_rooms()`: `add_wall(a: tuple, b: tuple, thickness: float | None = None) ->
     Wall` (made horizontal or vertical by the larger extent, ends kept; default thickness `self.thickness`);
     `add_opening(a: tuple, b: tuple, kind: str) -> Opening | None` (projected onto the nearest wall the line a→b
     crosses within its thickness + 2 px, clipped to that wall; None when it crosses none); `remove(item) -> None`
-    (a Wall or Opening; removing a wall removes the openings on it); `flip(opening) -> None` (door ↔ window);
-    `rename(room, name: str) -> None`.
-  - `Plan.state() -> object` / `Plan.set_state(state) -> None` — a deep copy of walls, openings, rooms and scale,
-    for the dialog's undo.
+    (a Wall or Opening; removing a wall removes the openings on it; a Room: its label point joins `excluded`);
+    `flip(opening) -> None` (door ↔ window); `rename(room, name: str) -> None`.
+  - `Plan.state() -> object` / `Plan.set_state(state) -> None` — a copy of everything the dialog's undo needs:
+    deep copies of walls, openings, rooms, excluded, notes; and the scale, thickness, origin_px, and references (not
+    copies) to picture, outside and homography — so undoing a "Find again" brings back the old picture too.
   - `rooms_from(walls, openings, outside: np.ndarray | None, scale: Scale) -> list[Room]` — the spec's step 7:
     mass = ∪ wall bodies ∪ ∪ opening rectangles; footprint = mass with holes filled ∪ (not `outside`, as polygons
     from `contourpy`/shapely when given); rooms = parts of footprint − mass; drop parts under `MIN_ROOM_M2` and
     strips (2 × polylabel distance < `SKIRT_M` in metres) touching the outside along ≥ 30 % of their perimeter;
-    named "Room 1…" sorted by label point (y, then x, in rows of 1 m).
+    `closed` True for holes of the mass, False for parts that only close against the outside; named "Room 1…"
+    sorted by label point (y, then x, in rows of 1 m).
 
 - [ ] **Step 1: Add the switch.** In `features.py`, after the `"speed"` entry add exactly:
   `"floorplan": False,  # floor plan from a picture: walls, doors, windows and rooms to DXF and the 3D model`
 
 - [ ] **Step 2: Write the failing tests** in `tests/test_planpic_model.py`:
-  - `test_switch_defaults_off`: `features.DEFAULTS["floorplan"] is False`; with env `POSTTERRA_FEATURES=floorplan`,
-    `features.enabled("floorplan")` is True.
+  - `test_switch_exists`: `"floorplan" in features.NAMES`; with `features.DEFAULTS["floorplan"]` monkeypatched to
+    False and no `POSTTERRA_FEATURES`, `enabled("floorplan")` is False; with env `POSTTERRA_FEATURES=floorplan` it is
+    True. (No test asserts the default itself: Task 11 flips it.)
   - `test_wall_polygon_and_length`: `Wall(10, 20, 110, 20, 8).polygon().bounds == (10, 16, 110, 24)`, length 100.
   - `test_rooms_of_a_box_split_by_a_wall_with_a_door`: four walls of a 400×300 px box (thickness 10) plus a
     vertical wall at x = 200 with a 60 px door gap (two wall pieces + one `Opening("door", 200, 100, 200, 160, 10)`);
@@ -117,6 +121,10 @@ behind the feature switch `floorplan` until the final review.
     middle wall pieces → 1 room, still named "Kitchen" if its label point was in it (assert the name is one of the
     old names); `add_wall((200, 20), (203, 320))` → vertical wall at x 200 (or 201.5) and 2 rooms again;
     `flip(opening)` turns door → window; `state()`/`set_state()` restores the walls exactly.
+  - `test_deleted_room_stays_out`: `remove(plan.rooms[0])` → one room fewer; `add_wall` elsewhere (recompute) →
+    still left out; `set_state` of the earlier state brings it back.
+  - `test_open_room_not_closed`: the split box with its right wall removed and `outside` given as a bool picture
+    that is True right of x = 400 → the right room has `closed` False, the left True.
   - `test_add_opening_projects_onto_wall`: `add_opening((195, 120), (205, 150), "window")` on the vertical wall
     gives an Opening on x = 200 spanning y 120–150; a line crossing no wall returns None.
 
@@ -146,8 +154,11 @@ behind the feature switch `floorplan` until the final review.
     6 rooms (living, kitchen, two bedrooms, bath, hall), 5 doors with leaf line and quarter-circle swing (one the
     entrance in an exterior wall), 5 windows (gap in an exterior wall with three thin parallel lines), furniture
     outlines (bed, sofa, round table, kitchen counter) in 2-px lines, room names as text in the rooms, two dimension
-    lines with ticks and numbers outside the walls, white margin of 1 m. Truth JSON: `{"px_per_m", "exterior_m",
-    "interior_m", "doors": 5, "windows": 5, "rooms": [{"name", "area_m2"}…], "wall_axis_length_m"}`.
+    lines with ticks and numbers outside the walls, white margin of 1 m. Truth JSON (all lengths in metres; points
+    with x right, y DOWN, origin at the PNG's top-left pixel, so px = m · px_per_m): `{"px_per_m", "exterior_m",
+    "interior_m", "doors": 5, "windows": 5, "walls": [{"x0", "y0", "x1", "y1", "thickness_m"}] (centre lines),
+    "openings": [{"kind", "x0", "y0", "x1", "y1", "width_m"}] (each gap's centre line), "furniture": [[x0, y0, x1,
+    y1]…], "rooms": [{"name", "area_m2", "x", "y"}…] (x, y a point inside the room), "wall_axis_length_m"}`.
     Run once with `python tests/data/floorplans/make_line_plan.py`; keep the PNG and JSON.
   - `picture.load(source) -> np.ndarray` — a path or an array; RGB uint8; RGBA composited on white; pictures with a
     long side over `MAX_SIDE = 2400` px shrunk (Lanczos); raises `ValueError("Can't read that picture: …")`.
@@ -196,8 +207,9 @@ behind the feature switch `floorplan` until the final review.
     across direction, the up-down direction (made exactly orthogonal) and their normal, signs chosen so x keeps
     going right and y down and the determinant is positive; when both families are within 0.3° of square and
     parallel, `H` is only the turn about the centre; S fits the not-outside area's bounding box to `target` px on
-    its long side plus a 4 % margin. Warp with `PIL.Image.transform(..., Image.PERSPECTIVE, ..., BILINEAR)`;
-    outside by NEAREST (fill True). `note` is "" or "Straightened: the picture was taken at an angle." or
+    its long side plus a 4 % margin. Warp with `PIL.Image.transform(..., Image.PERSPECTIVE, ..., BILINEAR,
+    fillcolor=<the background colour>)`; outside by NEAREST (fill True). Later steps use `Straightened.outside` as
+    it is and only re-threshold the straightened gray for the stroke mask (no second flood fill). `note` is "" or "Straightened: the picture was taken at an angle." or
     "Turned 3.1° to square it up.".
 
 - [ ] **Step 1: Write the failing tests** in `tests/test_planpic_straighten.py`:
@@ -286,10 +298,9 @@ behind the feature switch `floorplan` until the final review.
   - `planpic.__init__` re-exports `convert`, `Settings`, `Plan`.
 
 - [ ] **Step 1: Write the failing tests** in `tests/test_planpic_detect.py`:
-  - `test_line_plan_rooms`: `convert(line_apartment.png)` then `plan.scale = Scale.from_thickness(...)`? No —
-    instead set the scale from the truth with one known length (`Scale(1/px_per_m, …)` mapped through `H`: use
-    `Scale.from_lengths` with the straightened distance between two truth wall corners); 6 rooms; each truth room
-    matched by area within 5 %.
+  - `test_line_plan_rooms`: `convert(line_apartment.png)`, then set the true scale: the line plan's `H` is a
+    similarity, so `k = sqrt(|det(H[:2, :2] / H[2, 2])|)` and `plan.scale = Scale(1 / (px_per_m · k),
+    1 / (px_per_m · k), guessed=False)`; 6 rooms, all `closed`; each truth room matched by area within 5 %.
   - `test_render_rooms`: 7–14 rooms; no room over half the footprint; total room area within the not-outside area;
     ≥ 15 walls; runtime under 5 s.
   - `test_no_plan_in_picture`: a 400×300 picture of random soft noise (seeded) and a plain white picture both raise
@@ -362,13 +373,18 @@ behind the feature switch `floorplan` until the final review.
     their thickness + 3 px, then rooms); press/move/release run the current tool (wall and opening tools drag
     a → b, measure drags then asks metres with `QInputDialog.getDouble`; double-click a room asks its name with
     `QInputDialog.getText`).
+  - `FloorPlanDialog.confirm: Callable[[str], bool]` — asks yes/no (`QMessageBox.question`); tests replace it.
+    `find_again()` and `load_picture()` call it with "Find again? Your corrections will be replaced." when the plan
+    was edited since the last detection, and stop on False; the replaced plan's `state()` is pushed on the undo
+    stack first.
   - Right panel per the spec's sketch: picture name + Open…, notes, Wall darkness slider (0–255, starts at the auto
     threshold, "Find again" re-runs `convert` with it), Straighten checkbox, scale radio (wall thickness m / a
     length I know), tool buttons, Door ↔ Window, Delete, the summary, Wall height (0.5–20 m, 2.70), Save DXF…,
     Add to 3D model. Ctrl+Z / Ctrl+Y shortcuts. Every edit pushes `plan.state()` on the dialog's undo stack.
 - [ ] **Step 1: Write the failing tests** in `tests/test_ui_floorplan.py` (offscreen, `qapp` fixture; no main
   window except in the menu tests):
-  - `test_menu_entry_only_when_switched_on`: a QMenu and a dummy win: `add_menu_entry` returns None when off;
+  - `test_menu_entry_only_when_switched_on`: a QMenu and a dummy win: `add_menu_entry` returns None when off
+    (`features.DEFAULTS["floorplan"]` monkeypatched False, no `POSTTERRA_FEATURES`);
     with `POSTTERRA_FEATURES=floorplan` it returns an action titled "Floor plan from a picture… (to DXF)".
   - `test_dialog_loads_line_plan_and_summarises`: `FloorPlanDialog(None)`, `load_picture(line_apartment.png)` →
     True; `summary_text()` contains "6 rooms", "5 doors", "5 windows".
@@ -376,6 +392,9 @@ behind the feature switch `floorplan` until the final review.
     fewer; `undo()` → back; `redo()` → fewer again.
   - `test_flip_and_rename`: select a door, `flip_selected()` → windows + 1; `rename_room(plan.rooms[0], "Dapur")` →
     the summary is unchanged and `plan.rooms[0].name == "Dapur"`.
+  - `test_find_again_asks_and_undoes`: after an edit, `confirm` stubbed to return False → `find_again()` leaves the
+    edit in place; stubbed True → the edit is gone; `undo()` → the edit is back.
+  - `test_delete_room`: select a room by `item_at` on its label point, `delete_selected()` → rooms − 1.
   - `test_scale_from_known_length`: `add_known_length((0, 0), (100, 0), 2.0)` → `plan.scale.sx == 0.02` and
     `guessed` False.
   - `test_save_dxf_writes_file` and `test_save_dxf_failure_is_reported` (path in a folder that doesn't exist →
@@ -396,7 +415,8 @@ behind the feature switch `floorplan` until the final review.
 
 - [ ] **Step 1: Write the failing tests**: `test_main_window_file_menu_has_entry_when_on` (env
   `POSTTERRA_FEATURES=floorplan`, `gui.MainWindow()`, the File submenu of `w.main_menu` has an action whose text
-  starts "Floor plan from a picture") and `test_main_window_file_menu_hides_entry_when_off`.
+  starts "Floor plan from a picture") and `test_main_window_file_menu_hides_entry_when_off` (monkeypatch
+  `features.DEFAULTS["floorplan"]` to False and remove `POSTTERRA_FEATURES`, so it still holds after Task 11).
 - [ ] **Step 2: Run** — fail. **Step 3: Re-read `gui.py` around `sheets_window.add_menu_entry(m, self)` right before
   editing**, then insert, right after that `try`/`except` block, the same guarded pattern:
   ```python
@@ -420,8 +440,9 @@ behind the feature switch `floorplan` until the final review.
 - Consumes: `Plan`, `rooms.Room`, `rooms.next_id`, `rectpoly.simplify`, `rectpoly.is_rectilinear`,
   `room_ops._seg_normal`, `designs.design`, `designs.opening_shape`, `designs.build`, `designs._add_component(...,
   undo=False)`, `designs.THRESHOLD`, `designs.MARGIN`.
-- Produces: `@dataclass class AddResult: rooms: list[int]; doors: int; windows: int; skipped: int` and
-  `add_to_project(prj, plan, height: float = 2.7) -> AddResult` — spec "3D model": one `prj.checkpoint()`, rooms
+- Produces: `@dataclass class AddResult: rooms: list[int]; doors: int; windows: int; skipped: int;
+  open_left_out: int` and `add_to_project(prj, plan, height: float = 2.7) -> AddResult` — spec "3D model": open
+  rooms (`closed` False) left out and counted; one `prj.checkpoint()`, rooms
   with one thickness (median wall thickness in metres, clamped 0.08–0.5), centre-line outlines snapped to wall
   centre lines, `prj.current_layer`, then each opening as `door_panel` (≤ 1.3 m) / `door_sliding` (wider) /
   `window_sliding` (sill 0.9 m) at its width in the room wall it lies in, with `_add_component(..., undo=False)`;
@@ -434,6 +455,8 @@ behind the feature switch `floorplan` until the final review.
   - `test_rooms_are_rectilinear_and_ccw`: every added room's outline passes `rectpoly.is_rectilinear` and has
     positive signed area.
   - `test_moved_clear_of_existing_rooms`: adding the same plan twice → the second set doesn't overlap the first.
+  - `test_open_rooms_left_out`: a hand-made plan with one closed and one open room → 1 room added,
+    `open_left_out == 1`.
 - [ ] **Step 2: Run** — fail. **Step 3: Implement.** **Step 4: Run** — pass. **Step 5: No commit.**
 
 ---

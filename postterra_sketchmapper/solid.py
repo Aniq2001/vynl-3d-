@@ -995,6 +995,8 @@ class Solid:
             raise FaceError("Pick a face to push or pull.")
         if abs(d) < 1e-9:
             return self.copy()
+        if len(sel) == 1 and self._sweep_meets_others(sel[0], d):  # it would run into other faces: cut / add
+            return self._swept_push(sel[0], d)
         chosen = set(sel)
         normals = self.normals()  # read-only, worked out once for this shape
         faces = [[list(loop) for loop in face] for face in self.faces]
@@ -1049,6 +1051,8 @@ class Solid:
         raw = Solid(V, faces)
         for g in set(stretch.values()) | (chosen if len(sel) > 1 else set()):  # pushed through: inside out
             if float(np.dot(raw.normal(g), normals[g])) < 0.5 or np.linalg.norm(_newell(V[faces[g][0]])) < 1e-9:
+                if len(sel) == 1:  # past a neighbour's far edge: SketchUp cuts through (or adds), no limit
+                    return self._swept_push(sel[0], d)
                 raise FaceError("Can't push that far: faces would pass through each other.")
         if len(sel) > 1:  # the ledge under a band of many facets is one ring face, not one strip a facet
             twice_area = np.linalg.norm(_newells(V, [face[0] for face in faces[first_side:]]), axis=1)
@@ -1056,8 +1060,58 @@ class Solid:
             merged = raw.merged_coplanar(only=sides)
             V, faces = merged.vertices, merged.faces
         out = Solid._cleaned(V, faces, drop_degenerate=True)
-        out._check("push that far")
+        try:
+            out._check("push that far")
+        except FaceError:
+            if len(sel) != 1:
+                raise
+            return self._swept_push(sel[0], d)
         return out
+
+    def _sweep_box(self, f: int, d: float) -> tuple:
+        P = self.vertices[sorted({v for loop in self.faces[f] for v in loop})]
+        Q = np.vstack([P, P + self.normal(f) * d])
+        return Q.min(axis=0), Q.max(axis=0)
+
+    def _sweep_meets_others(self, f: int, d: float) -> bool:
+        """Might face *f* moved *d* along its normal run into a face that isn't next to it (one sharing none of
+        its corners)? A quick box test: when it might, push_pull cuts or adds the swept block instead
+        (_swept_push), which is right either way."""
+        lo, hi = self._sweep_box(f, d)
+        lo, hi = lo + 1e-6, hi - 1e-6
+        mine = {v for loop in self.faces[f] for v in loop}
+        for g, face in enumerate(self.faces):
+            if g == f or mine.intersection(face[0]):
+                continue
+            P = self.vertices[face[0]]
+            if (P.min(axis=0) < hi).all() and (P.max(axis=0) > lo).all():
+                return True
+        return False
+
+    def _swept_push(self, f: int, d: float) -> "Solid":
+        """Push/Pull with no limit, as SketchUp does: the block face *f* sweeps moving *d* along its normal is
+        added (pulled out) or cut away (pushed in). Pushed flush with a face behind, that part goes (the faces
+        merge); through the far side it is a hole, however far past it."""
+        from . import csg
+        from .solid_ops import solid_from_mesh
+
+        poly, o, u, v = self.polygon2d(f)
+        n = self.normal(f)
+        behind = -np.sign(d) * 1e-3  # the block starts just behind the face: no faces lying on each other
+        block = Solid.from_prism(poly, min(behind, d), max(behind, d))
+        B = block.vertices
+        block = Solid(o + B[:, :1] * u + B[:, 1:2] * v + B[:, 2:3] * n, block.faces)
+        meshes = []
+        for s in (self, block):
+            V, F, _ = s.triangles()
+            meshes.append((V, F, None, np.zeros(len(F), np.int64)))
+        V, F, _, _ = csg.csg("union" if d > 0 else "subtract", *meshes)
+        if len(F) == 0:
+            raise FaceError("That would push the whole building away: use Erase to delete it.")
+        try:
+            return solid_from_mesh(V, F)
+        except FaceError:
+            raise FaceError("Can't push that far: the shape would come apart there. Try a shorter push.") from None
 
     def _push_offsets(self, sel, fverts, stretch, d) -> np.ndarray:
         """How far each vertex of the pushed faces *sel* goes: *d* along the normal of every pushed face it is on,

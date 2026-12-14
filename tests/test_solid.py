@@ -110,7 +110,7 @@ def test_mirroring_keeps_the_faces_facing_out_and_saving_keeps_it_all(block):
 
 
 def test_impossible_edits_say_why(block):
-    with pytest.raises(FaceError, match="push that far"):
+    with pytest.raises(FaceError, match="whole building"):  # pushed past its own floor: nothing left
         block.push_pull(roof(block), -5.0)
     with pytest.raises(FaceError, match="edge"):
         block.split_face(roof(block), (3, 2, 4), (6, 2, 4))

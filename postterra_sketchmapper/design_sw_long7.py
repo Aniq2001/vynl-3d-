@@ -158,7 +158,7 @@ def _spline(ctrl, n: int = 24):
 
 def _curve(x0: float, z0: float, heading: float, length: float, turn: float, power: float = 2.0, n: int = 0):
     """(N, 2) points of a line *length* long from (x0, z0) setting off at *heading* and turning by *turn* radians in
-    all, more and more sharply towards its end (a curl): its heading at a fraction u along is heading + turn u^(power+1)."""
+    all, more and more sharply towards its end (a curl): its heading a fraction u along is heading + turn u^(power+1)."""
     n = n or int(np.clip(10 + 14 * abs(turn), 10, 90))
     u = np.linspace(0.0, 1.0, n)
     phi = heading + turn * u ** (power + 1)
@@ -623,14 +623,14 @@ def balustrade_panel_shapes(pw: float, ph: float, d: float = 0.5) -> dict:
     inner = box(-pw / 2 + b, b, pw / 2 - b, ph - b)
     border = box(-pw / 2, 0.0, pw / 2, ph).difference(inner)
     half = box(0.0, b, pw / 2 - b, ph - b)
-    s = min(0.62 * (pw / 2 - b), 0.62 * (ph - 2 * b))
-    aso = aso_head(0.03 + 0.25 * s, ph / 2 - 0.02 * s, s, 1).intersection(half.buffer(-0.003))
+    s = min(0.85 * (pw / 2 - b) / 1.05, 0.75 * (ph - 2 * b) / 0.85)
+    aso = aso_head(0.01 + 0.47 * s, ph / 2, s, 1).intersection(half.buffer(-0.003))
     spine = box(0.0, b, 0.012 + 0.006 * pw, ph - b)  # a spine up the middle joins the two halves
     wood = shapely.union_all([aso, spine, box(pw / 2 - b - 0.001, 0, pw / 2, ph), box(0, 0, pw / 2, b + 0.001),
                               box(0, ph - b - 0.001, pw / 2, ph)])
     sprouts = []
-    g = (0.36 - 0.12 * d) * min(pw, ph)
-    _fill(wood, half, sprouts, g, 2.0 * g, 1.3, 0, (pw, ph, d), x_min=0.0)
+    g = (0.3 - 0.1 * d) * min(pw, ph)
+    _fill(wood, half, sprouts, 0.8 * g, 2.2 * g, 1.5, 0, (pw, ph, d), x_min=0.0)
     motif = _both(shapely.union_all([aso, spine] + sprouts).buffer(0)).intersection(inner)
     return {"border": border, "motif": motif, "curls": 2 * (len(sprouts) + 3)}
 
@@ -671,7 +671,7 @@ def _balustrade(m, v):
     one = ds._Mesh()
     carve(one, sw.BELIAN, shapes["border"], yc - tp / 2, yc + tp / 2, "panels", "carving", edge, sink, tol=0.001)
     carve(one, sw.BELIAN, shapes["motif"], yc - tp / 2, yc + tp / 2 - 0.15 * tp, "panels", "carving", edge, sink,
-          tol=0.0016)
+          tol=0.003)
     for k in range(n):
         x0 = xs[k] + ps / 2
         _rail(m, sw.BELIAN, x0, xs[k + 1] - ps / 2, yc - 0.42 * ps, yc + 0.42 * ps, zb0, zb1, 0.12 * ps, "bottom rail")
@@ -755,7 +755,8 @@ def _aso_post(m, v):
         zb = 0.08 + (z0 - 0.2) * (k / max(1, nb - 1)) if nb > 1 else z0 - 0.1
         hb = min(0.06, 0.08 * z0)
         zb = min(zb, z0 - hb)
-        ring = sw.lathe([(0.97 * r, zb), (r + 0.018, zb + 0.15 * hb), (r + 0.018, zb + 0.85 * hb), (0.97 * r, zb + hb)], 24)
+        ring = sw.lathe([(0.97 * r, zb), (r + 0.018, zb + 0.15 * hb), (r + 0.018, zb + 0.85 * hb),
+                         (0.97 * r, zb + hb)], 24)
         m.add(sw.BELIAN, *ring, piece="bands")
     zz0, zz1 = z0 - 0.06 - min(0.25, 0.3 * z0), z0 - 0.08
     C = 2 * math.pi * r
@@ -972,8 +973,11 @@ def bead_pattern(motif: int, cols: int, rows: int) -> np.ndarray:
     outlined in black, filled white, with red and blue eyes and green tips, on yellow; mirrored about its middle."""
     out = np.ones((rows, cols), int)  # yellow ground
     shape, accents = _motif_drawing(int(motif))
-    x0, z0, x1, z1 = shape.bounds  # fitted to fill the field (its right half)
-    fit = lambda g: affinity.translate(affinity.scale(g, 0.47 / x1, 0.9 / (z1 - z0), origin=(0, z0)), 0, 0.05 - z0)  # noqa: E731
+    _, z0, x1, z1 = shape.bounds  # fitted to fill the field (its right half)
+
+    def fit(g):
+        return affinity.translate(affinity.scale(g, 0.47 / x1, 0.9 / (z1 - z0), origin=(0, z0)), 0, 0.05 - z0)
+
     shape, accents = fit(shape), fit(accents)
     bw = max(2, int(round(0.08 * min(rows, cols))))  # the border band's width in beads
     half = (cols + 1) // 2
@@ -1119,40 +1123,43 @@ def _croc(m, v):
         y, z = _croc_section(y0, b, h)
         rings.append(np.column_stack([np.full_like(y, x), y, z]))
     f.add(GRASS, *_loft(rings), piece="body")
-    xh, ych = (0.86 - 0.5) * L, 0.0
-    # the jaws: an upper jaw raised off the ground at its tip, a lower jaw low on the ground, both tapering
+    xh = (0.86 - 0.5) * L  # the back of the head
+    # the jaws, wide open: an upper jaw rising off the ground towards its tip, a lower jaw low on the ground
     ju = np.linspace(0.84, 1.0, 14)
     jx = (ju - 0.5) * L
     t = (ju - 0.84) / 0.16
+    gape = lambda tt: 0.3 * Hh * tt ** 0.9  # noqa: E731  (the upper jaw's underside)
+    jaw_b = lambda tt: (0.15 - 0.1 * tt ** 1.3) * Wd  # noqa: E731
     up_rings, lo_rings = [], []
     for x, tt in zip(jx, t):
-        b = (0.15 - 0.1 * tt ** 1.3) * Wd
-        y, z = _croc_section(0.0, b, (0.4 - 0.25 * tt) * Hh)
-        lift = 0.18 * Hh * tt ** 0.8
-        up_rings.append(np.column_stack([np.full_like(y, x), y, lift + z * (1 - 0.3 * tt)]))
-        y, z = _croc_section(0.0, 0.9 * b, (0.14 - 0.06 * tt) * Hh)
+        y, z = _croc_section(0.0, jaw_b(tt), (0.4 - 0.24 * tt) * Hh)
+        up_rings.append(np.column_stack([np.full_like(y, x), y, gape(tt) + z * (1 - 0.3 * tt)]))
+        y, z = _croc_section(0.0, 0.9 * jaw_b(tt), (0.12 - 0.05 * tt) * Hh)
         lo_rings.append(np.column_stack([np.full_like(y, x), y, z]))
     f.add(GRASS, *_loft(up_rings), piece="jaws")
     f.add(GRASS, *_loft(lo_rings[:-1]), piece="jaws")
-    f.add(EARTH, *ds._moved(ds.block(0.0, -0.08 * Wd, 0.0, 0.12 * L, 0.08 * Wd, 0.12 * Hh), (0.86 - 0.5) * L), piece="mouth")
-    for sx in (-1, 1):  # stone teeth along both jaws
+    f.add(EARTH, *ds._moved(ds.block(0.0, -0.09 * Wd, 0.0, 0.13 * L, 0.09 * Wd, 0.03 * Hh), xh - 0.02 * L),
+          piece="mouth")  # bare earth inside the mouth
+    for sx in (-1, 1):  # stone teeth set along both jaws
         for k in range(7):
-            tt = 0.12 + 0.11 * k
+            tt = 0.12 + 0.12 * k
             x = (0.84 + 0.16 * tt - 0.5) * L
-            b = (0.15 - 0.1 * tt ** 1.3) * Wd * 0.82
-            lift = 0.18 * Hh * tt ** 0.8
-            f.add(sw.GRANITE, *sweep([(x, sx * b, lift + 0.02 * Hh), (x, sx * b, max(lift - 0.07 * Hh, 0.01))],
-                                     [0.035 * Wd * 0.4, 0.004], 8), piece="teeth")
-            f.add(sw.GRANITE, *sweep([(x - 0.02 * L, sx * 0.9 * b, (0.1 - 0.05 * tt) * Hh),
-                                      (x - 0.02 * L, sx * 0.9 * b, (0.18 - 0.05 * tt) * Hh + 0.02)],
-                                     [0.03 * Wd * 0.4, 0.004], 8), piece="teeth")
-        # brow mounds with a stone eye in each, and nostril bumps at the snout
+            b = jaw_b(tt) * 0.84
+            top = gape(tt)
+            low = (0.12 - 0.05 * tt) * Hh
+            r = 0.022 * Wd * (1.0 - 0.3 * tt)
+            f.add(sw.GRANITE, *sweep([(x, sx * b, top + 0.03 * Hh), (x, sx * b, max(top - 0.11 * Hh, low + 0.01))],
+                                     [r, 0.15 * r], 8), piece="teeth")
+            f.add(sw.GRANITE, *sweep([(x - 0.012 * L, sx * 0.9 * b, low - 0.02 * Hh),
+                                      (x - 0.012 * L, sx * 0.9 * b, min(low + 0.09 * Hh, top - 0.01))],
+                                     [0.85 * r, 0.15 * r], 8), piece="teeth")
+        # brow mounds with a round stone eye set in each, and nostril bumps at the snout's tip
         f.add(GRASS, *ds._ellipsoid(xh - 0.02 * L, sx * 0.07 * Wd, 0.5 * Hh, 0.025 * L, 0.045 * Wd, 0.2 * Hh, 14, 8),
               piece="brows")
-        f.add(sw.GRANITE, *ds._ellipsoid(xh - 0.012 * L, sx * 0.075 * Wd, 0.58 * Hh, 0.01 * L, 0.025 * Wd, 0.06 * Hh,
-                                         12, 6), piece="eyes")
-        f.add(GRASS, *ds._ellipsoid(0.48 * L, sx * 0.025 * Wd, 0.26 * Hh, 0.008 * L, 0.018 * Wd, 0.06 * Hh, 10, 6),
-              piece="nostrils")
+        f.add(sw.GRANITE, *ds._ellipsoid(xh - 0.012 * L, sx * 0.108 * Wd, 0.58 * Hh, 0.009 * L, 0.018 * Wd,
+                                         0.07 * Hh, 12, 7), piece="eyes")
+        f.add(GRASS, *ds._ellipsoid(0.485 * L, sx * 0.022 * Wd, gape(0.95) + 0.12 * Hh, 0.007 * L, 0.016 * Wd,
+                                    0.05 * Hh, 10, 6), piece="nostrils")
     # humps down the spine and in pairs down the tail
     nh = int(np.clip(L / 1.2, 6, 14))
     for k in range(nh):
@@ -1267,11 +1274,10 @@ def _along(poly, p0, p1):
 # chain, where the starch settles and the water is let off (JKKN cultural gateway; Borneo Post "Hut, traditional
 # sago-making demo").
 def _jalur(m, v):
-    """Jalur starch troughs: hollowed belian logs with rounded, rising ends lying in a chain on pairs of log blocks
-    (running from the back to the front),
-    a layer of settled white sago starch in each under a little water; a split-bamboo gutter with node rings comes
-    down on two crossed-stick stands, lashed with rattan, into the first, and short bamboo spouts lead from each
-    trough into the next."""
+    """Jalur starch troughs: hollowed belian logs with rounded, rising ends lying in a chain (from the back to the
+    front) on pairs of log blocks, wedged on them, a layer of settled white sago starch in each under a little water;
+    a split-bamboo gutter with node rings comes down on two crossed-stick stands, lashed with rattan, into the first,
+    and short bamboo spouts lead from each trough into the next."""
     out = m
     m = ds._Mesh()
     L, W, n, wall = v["length"], v["width"], int(v["count"]), v["wall"]
@@ -1297,7 +1303,7 @@ def _jalur(m, v):
         cuts = np.linspace(xa, xb, 7)
         for c0, c1 in zip(cuts[:-1], cuts[1:]):  # the hollowed middle, in lengths
             m.add(sw.BELIAN, *ds.side_profile(u_wall, c0, c1), piece="troughs")
-        for x_end, sgn in ((x0, -1), (x0 + L, 1)):  # the rounded ends: narrowing and rising to a blunt tip
+        for sgn in (-1, 1):  # the rounded ends: narrowing and rising to a blunt tip
             rings = []
             for t in np.linspace(0.0, 1.0, 9):
                 sy = math.sqrt(max(1.0 - t ** 2, 0.0)) * 0.94 + 0.06
@@ -1315,8 +1321,13 @@ def _jalur(m, v):
             slab = disc.intersection(box(-R, z_lo, R, z_hi))
             if not slab.is_empty and slab.area > 1e-6:
                 m.add(colour, *ds.side_profile(slab, xa + 0.01, xb - 0.01), piece=piece)
-        for xc in (x0 + 0.2 * L, x0 + 0.8 * L):  # two log blocks under each
+        for xc in (x0 + 0.2 * L, x0 + 0.8 * L):  # two log blocks under each, the trough wedged on them
             m.add(sw.BELIAN, *sweep(np.array([(xc, -0.62 * W, rb), (xc, 0.62 * W, rb)]), rb, 16), piece="blocks")
+            for sy in (-1, 1):
+                hy = math.sqrt(max(R ** 2 - (R - 0.1) ** 2, 1e-6))  # the trough's half width 10 cm up
+                tri = Polygon([(sy * 0.45 * R, 2 * rb - 0.012), (sy * (R + 0.09), 2 * rb - 0.012),
+                               (sy * (hy + 0.004), zb + 0.1)])
+                m.add(sw.TIMBER_LIGHT, *ds.side_profile(tri, xc - 0.045, xc + 0.045), piece="wedges")
         if k + 1 < n:  # a spout into the next trough
             p0 = (x0 + L - 0.4 * le, 0.0, rim - 0.03)
             p1 = (x0 + L + gap + 0.4 * le, 0.0, rim - 0.06)
@@ -1510,8 +1521,8 @@ def _pole_relief(k: int, C: float, z0: float, z1: float):
 # =========================================================================== the pieces
 DESIGNS = (
     ds.Design("kenyah_relief_tree_panel", KIND, "Tree-of-life panel", "facade",
-              "Kenyah and Kayan tree-of-life panel (kalong kayu aren): a framed plank cut right through, leaving a tree "
-              "with curling branches, kelawit tendrils and two hornbills, for a chief's room front or over a door",
+              "Kenyah and Kayan tree-of-life panel (kalong kayu aren): a framed plank cut right through, leaving a "
+              "tree with curling branches, kelawit tendrils and two hornbills, for a chief's room front or over a door",
               (_P("width", "Width", 1.8, 0.8, 3.0, 0.05), _P("height", "Height", 1.2, 0.5, 2.0, 0.05),
                _P("thick", "Thickness", 0.05, 0.02, 0.1, 0.005, decimals=3),
                _P("density", "Hole density", 0.5, 0.2, 0.8, 0.05, ""))),

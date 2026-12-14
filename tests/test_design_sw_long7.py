@@ -384,7 +384,8 @@ def test_the_jalur_troughs_are_hollow_logs_in_a_chain():
     key = "melanau_jalur_trough"
     v = ds.design(key).values({"length": 4.0, "width": 0.6, "count": 2, "wall": 0.06})
     parts = ds.build(key, v)
-    assert {"troughs", "blocks", "bamboo gutter", "gutter stands", "lashing", "sago starch", "water"} <= _words(key, parts)
+    assert {"troughs", "blocks", "wedges", "bamboo gutter", "gutter stands", "lashing", "sago starch",
+            "water"} <= _words(key, parts)
     tr = _part(parts, "troughs")
     assert _pieces(tr) == 2
     T = tr.vertices

@@ -98,6 +98,8 @@ class ScaleGrips:
             return "items", tuple(bids), tuple(mids)
         if x is None:
             return None
+        if self._grip_target is not None and self._grip_pick(x, y) is not None:
+            return self._grip_target  # on a grip of what the mouse was on (a grip may stand out of it)
         hit = self._model_hit(x, y)
         if hit is not None and (hit.get("bid") is not None or hit.get("mid") is not None):
             b, m = self._hit_items(hit.get("bid"), hit.get("mid"))
@@ -231,7 +233,7 @@ class ScaleGrips:
         """The mouse moved: the stretch under way follows it (True), or the grips under it light up."""
         if self._grip is not None:
             st = self._grip
-            if not st["moved"] and np.hypot(x - st["down"][0], y - st["down"][1]) > MOVED_PX:
+            if st["down"] is not None and not st["moved"] and np.hypot(x - st["down"][0], y - st["down"][1]) > MOVED_PX:
                 st["moved"] = True
             self._grip_follow(x, y)
             return True

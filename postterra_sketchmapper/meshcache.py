@@ -1,10 +1,11 @@
 """Prepared arrays kept on disk, so a big project or geodatabase opens faster the next time (the "speed" switch).
 
-Two things are kept, under ``app_data_dir()/"mesh_cache"/<key>/<name>.npz``:
+Two things are kept, under ``app_data_dir()/"mesh_cache"/<key>/``:
 
 * what reading a File Geodatabase's files gives (gdb_import.read_layers: shapes, attributes, pictures). Placing it in
   the design is done afresh every time, so the design, the height asked for and the warnings are as without the cache.
-* a project's decoded pictures, keyed by the picture file's own bytes.
+* a project's decoded pictures, keyed by the picture file's own bytes: a plain ``.npy`` with a checksum after it
+  (a new .npz is slower to read the first time, about twice on the owner's PC, and no faster after).
 
 Nothing here ever stops a file from opening: a missing, damaged or unwritable cache only means reading it again.
 Arrays are read with allow_pickle=False: a cache file never runs code.
@@ -18,6 +19,7 @@ import os
 import shutil
 import tempfile
 import time
+import zlib
 from pathlib import Path
 
 import numpy as np
@@ -49,7 +51,7 @@ def build() -> str:
         here = Path(__file__).resolve().parent
         try:
             _build = (here / "BUILD.txt").read_text(encoding="utf-8")
-        except OSError:
+        except (OSError, ValueError):
             from .sourcehash import code_bytes
 
             h = hashlib.sha1()
@@ -86,34 +88,48 @@ def content_key(data: bytes) -> str:
 
 def load(key: str, name: str) -> dict | None:
     """The arrays kept under *key* and *name*; None when there are none or they can't be read."""
-    if not _on():
-        return None
-    try:
-        where = folder() / key
-        with np.load(where / f"{name}.npz", allow_pickle=False) as npz:
-            arrays = {k: npz[k] for k in npz.files}
-    except Exception:  # missing, cut short, damaged, unreadable
-        return None
-    with contextlib.suppress(OSError):
-        os.utime(where)  # used now
-    return arrays
+
+    def read(path):
+        with np.load(path, allow_pickle=False) as npz:  # the zip inside checks every array's CRC
+            return {k: npz[k] for k in npz.files}
+
+    return _read(key, f"{name}.npz", read)
 
 
 def store(key: str, name: str, arrays: dict) -> None:
     """Keep *arrays* under *key* and *name*. Never raises."""
+    # uncompressed; numbers only, so nothing is pickled
+    _write(key, f"{name}.npz", sum(a.nbytes for a in arrays.values()), lambda f: np.savez(f, **arrays))
+
+
+def _read(key: str, file: str, read):
+    if not _on():
+        return None
+    try:
+        where = folder() / key
+        found = read(where / file)
+    except Exception:  # missing, cut short, damaged, unreadable
+        return None
+    with contextlib.suppress(OSError):
+        os.utime(where)  # used now
+    return found
+
+
+def _write(key: str, file: str, size: int, write) -> None:
+    """*write(open file)* into *key*'s *file*, whole or not at all. Never raises."""
     if not _on():
         return
     temp = None
     try:
-        if sum(a.nbytes for a in arrays.values()) > CAP:
+        if size > CAP:
             return
         root = folder()
         where = root / key
         where.mkdir(parents=True, exist_ok=True)
         fd, temp = tempfile.mkstemp(suffix=".tmp", dir=where)
         with os.fdopen(fd, "wb") as f:
-            np.savez(f, **arrays)  # uncompressed; numbers only, so nothing is pickled
-        os.replace(temp, where / f"{name}.npz")
+            write(f)
+        os.replace(temp, where / file)
         temp = None
         os.utime(where)
         _prune(root, keep=key)
@@ -151,16 +167,34 @@ def _prune(root: Path, keep: str) -> None:
 
 
 # --------------------------------------------------------------------------- a project's pictures
+def _checksum(img: np.ndarray) -> bytes:
+    return zlib.crc32(img).to_bytes(4, "little")
+
+
+def _read_picture(path) -> np.ndarray:
+    with open(path, "rb") as f:
+        img = np.lib.format.read_array(f, allow_pickle=False)
+        if f.read() != _checksum(img):
+            raise ValueError("damaged")
+    return img
+
+
 def picture(data: bytes, decode) -> np.ndarray:
     """``decode(data)``, the decoded picture kept for the next time."""
     if not _on() or len(data) < MIN_PICTURE:
         return decode(data)
     k = content_key(data)
-    kept = load(k, "picture")
-    if kept is not None and "image" in kept:
-        return kept["image"]
+    kept = _read(k, "picture.npy", _read_picture)
+    if kept is not None:
+        return kept
     img = decode(data)
-    store(k, "picture", {"image": img})
+
+    def write(f):
+        whole = np.ascontiguousarray(img)
+        np.lib.format.write_array(f, whole, allow_pickle=False)
+        f.write(_checksum(whole))
+
+    _write(k, "picture.npy", img.nbytes, write)
     return img
 
 

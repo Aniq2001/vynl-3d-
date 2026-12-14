@@ -216,6 +216,8 @@ def measure(scene: str, path: Path, phase: str, result: Path, profile_out: Path 
             stats.sort_stats(order).print_stats(30)
         profile_out.write_text(text.getvalue(), encoding="utf-8")
         result.write_text("{}", encoding="utf-8")
+        win.close()
+        settle(0.3)
         return 0
     first_frame_ms = frame()
     if not win.model_objs:

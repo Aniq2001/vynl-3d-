@@ -274,16 +274,16 @@ def _item_regions(it, origin, normal, proj) -> list:
             continue
         loops, opens = chain_loops(segs)
         if opens:
-            unclosed.append((idx[0], segs))
+            unclosed.append(idx)
         else:
             polys += _filled([np.asarray(proj.to_view(l), float) for l in loops])
     if unclosed:
         group = _touching(corners)
         pools = {}
-        for first, segs in unclosed:
-            pools.setdefault(int(group[first]), []).append(segs)
-        for segs in pools.values():
-            loops, _opens = chain_loops(np.concatenate(segs))
+        for idx in unclosed:
+            pools.setdefault(int(group[idx[0]]), []).append(idx)
+        for idxs in pools.values():  # cut again as one, in the item's order: an edge two bodies share is one segment
+            loops, _opens = chain_loops(plane_segments(T[np.sort(np.concatenate(idxs))], origin, normal))
             polys += _filled([np.asarray(proj.to_view(l), float) for l in loops])
     if len(polys) > 1:
         polys = [g for g in shapely.get_parts(shapely.union_all(polys))

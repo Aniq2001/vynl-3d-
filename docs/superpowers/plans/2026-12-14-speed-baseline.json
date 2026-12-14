@@ -1,0 +1,201 @@
+{
+ "note": "Baseline with the speed switch off: the median of three runs per scene; 'samples' holds each run. Made by tools/speed_bench.py on the owner's PC (Intel UHD 770, 16 GB, hidden desktop). Compare orbit_median_ms / orbit_p95_ms (render and the card's work); orbit_wall_* also includes Qt's compositing of the window, which on a hidden desktop hardly depends on the window's size.",
+ "stpeter": {
+  "scene": "stpeter",
+  "file": "St Peter Church Kuching.ptsm",
+  "features": [
+   "rooms",
+   "skp_open",
+   "survey"
+  ],
+  "open_s": 0.413,
+  "load_s": 0.139,
+  "draw_s": 0.274,
+  "first_frame_ms": 31.3,
+  "orbit_median_ms": 11.91,
+  "orbit_p95_ms": 16.5,
+  "orbit_wall_median_ms": 47.84,
+  "orbit_wall_p95_ms": 63.43,
+  "batch_build_ms": 16.9,
+  "still_ms": 14.16,
+  "memory_mb": 836.5,
+  "gpu_mb": 381.2,
+  "actors": 43,
+  "drawn_actors_moving": 10,
+  "drawn_actors_still": 44,
+  "triangles": 35925,
+  "renderer": "Intel(R) UHD Graphics 770",
+  "graphics": "balanced",
+  "view_px": [
+   2274,
+   1317
+  ],
+  "reopen_s": 0.357,
+  "reopen_load_s": 0.128,
+  "reopen_draw_s": 0.229,
+  "samples": {
+   "open_s": [
+    0.817,
+    0.413,
+    0.371
+   ],
+   "reopen_s": [
+    0.353,
+    0.382,
+    0.357
+   ],
+   "orbit_median_ms": [
+    11.24,
+    12.06,
+    11.91
+   ],
+   "orbit_p95_ms": [
+    15.9,
+    16.5,
+    16.97
+   ],
+   "orbit_wall_median_ms": [
+    47.17,
+    47.84,
+    48.48
+   ],
+   "still_ms": [
+    13.21,
+    14.76,
+    14.16
+   ]
+  }
+ },
+ "city": {
+  "scene": "city",
+  "file": "175_LIVING_HOUSE_with_LAS_project.gdb",
+  "features": [
+   "rooms",
+   "skp_open",
+   "survey"
+  ],
+  "open_s": 3.491,
+  "load_s": 2.625,
+  "draw_s": 0.831,
+  "first_frame_ms": 56.7,
+  "orbit_median_ms": 14.46,
+  "orbit_p95_ms": 21.82,
+  "orbit_wall_median_ms": 60.9,
+  "orbit_wall_p95_ms": 64.16,
+  "batch_build_ms": 0.5,
+  "still_ms": 21.78,
+  "memory_mb": 1290.1,
+  "gpu_mb": 513.6,
+  "actors": 1,
+  "drawn_actors_moving": 4,
+  "drawn_actors_still": 4,
+  "triangles": 951908,
+  "renderer": "Intel(R) UHD Graphics 770",
+  "graphics": "balanced",
+  "view_px": [
+   2274,
+   1317
+  ],
+  "reopen_s": 2.92,
+  "reopen_load_s": 2.344,
+  "reopen_draw_s": 0.577,
+  "samples": {
+   "open_s": [
+    3.536,
+    3.491,
+    3.289
+   ],
+   "reopen_s": [
+    2.92,
+    2.946,
+    2.766
+   ],
+   "orbit_median_ms": [
+    14.46,
+    17.72,
+    14.37
+   ],
+   "orbit_p95_ms": [
+    21.82,
+    24.73,
+    20.98
+   ],
+   "orbit_wall_median_ms": [
+    60.35,
+    62.08,
+    60.9
+   ],
+   "still_ms": [
+    23.03,
+    14.87,
+    21.78
+   ]
+  }
+ },
+ "copies": {
+  "scene": "copies",
+  "file": "copies.ptsm",
+  "features": [
+   "rooms",
+   "skp_open",
+   "survey"
+  ],
+  "open_s": 2.061,
+  "load_s": 0.09,
+  "draw_s": 1.97,
+  "first_frame_ms": 55.5,
+  "orbit_median_ms": 15.05,
+  "orbit_p95_ms": 19.94,
+  "orbit_wall_median_ms": 69.27,
+  "orbit_wall_p95_ms": 117.16,
+  "batch_build_ms": 226.7,
+  "still_ms": 44.36,
+  "memory_mb": 1288.4,
+  "gpu_mb": 494.6,
+  "actors": 1500,
+  "drawn_actors_moving": 4,
+  "drawn_actors_still": 1502,
+  "triangles": 1490000,
+  "renderer": "Intel(R) UHD Graphics 770",
+  "graphics": "balanced",
+  "view_px": [
+   2274,
+   1317
+  ],
+  "reopen_s": 2.071,
+  "reopen_load_s": 0.101,
+  "reopen_draw_s": 1.979,
+  "samples": {
+   "open_s": [
+    2.195,
+    2.061,
+    2.04
+   ],
+   "reopen_s": [
+    1.957,
+    2.071,
+    2.823
+   ],
+   "orbit_median_ms": [
+    15.05,
+    12.89,
+    16.58
+   ],
+   "orbit_p95_ms": [
+    19.94,
+    19.63,
+    30.07
+   ],
+   "orbit_wall_median_ms": [
+    70.64,
+    61.98,
+    69.27
+   ],
+   "still_ms": [
+    61.07,
+    44.36,
+    39.26
+   ]
+  }
+ }
+}

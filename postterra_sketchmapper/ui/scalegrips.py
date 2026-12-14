@@ -167,7 +167,7 @@ class ScaleGrips:
                 rgb[i] = HOT_RGB
         cloud = pv.PolyData(pts)
         cloud["rgb"] = rgb
-        pl.add_mesh(cloud, scalars="rgb", rgb=True, point_size=12, render_points_as_spheres=True, name="scale_grips",
+        pl.add_mesh(cloud, scalars="rgb", rgb=True, point_size=14, render_points_as_spheres=True, name="scale_grips",
                     pickable=False, reset_camera=False, lighting=False, render=False, show_scalar_bar=False)
         lo, hi, frame, pad, _keys = self._grip_box
         lo2, hi2 = lo - pad * np.array([1.0, 1.0, 0.0]), hi + pad * np.array([1.0, 1.0, 0.0])

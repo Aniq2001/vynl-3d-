@@ -35,8 +35,9 @@ about the opposite corner or the middle.
 * `Project._apply_transform`: stickers' sizes follow the stretch along their own axes (only when the transform is not
   a plain move / turn / uniform scale, so nothing else changes).
 * `postterra_sketchmapper/ui/scalegrips.py` (mixin `ScaleGrips`): its own VTK observers above the tools (press, move,
-  release at priority 27, like ui/rooftools.py), drawing, hover, the scale under way, Esc (event filter), typed text.
-  Hooks: three lines in gui.py (mixin, init, `set_mode`) and one in cadtools `_cmd_submit` (typed text).
+  release at priority 27, like ui/rooftools.py), drawing, hover, the scale under way, Esc, typed text.
+  Hooks: four lines in gui.py (import, mixin, init, `set_mode`: Esc reaches it through navigation's `escape_pressed`),
+  one in navigation `_tool_busy` (a stretch under way is the tool being busy) and one in cadtools `_cmd_submit` (typed text).
 
 ## Not in this step
 

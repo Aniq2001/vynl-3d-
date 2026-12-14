@@ -304,6 +304,56 @@ def declared_unit_scale(path) -> float | None:
     return None
 
 
+def drop_back_twins(parts: list, keep_empty: bool = False) -> list:
+    """*parts* with each face that comes twice (a two-sided export writes it again, reversed, with its back material:
+    SketchUp's Collada, Sketchfab's glTF) kept once: the textured copy, else the one facing out of the model, else the
+    first. Both copies drawn fight for the same pixels (speckled patches of the back colour on Oggy's purple roof,
+    owner 14 Dec). Faces that come once stay; a part left with no faces goes."""
+    rows = []
+    for pi, p in enumerate(parts):
+        if len(p.faces):
+            T = np.asarray(p.vertices, float)[np.asarray(p.faces)]
+            rows.append((pi, T))
+    if not rows:
+        return parts
+    allv = np.vstack([T.reshape(-1, 3) for _pi, T in rows])
+    size = float(np.linalg.norm(allv.max(axis=0) - allv.min(axis=0))) or 1.0
+    centre = allv.mean(axis=0)
+    keys, owner, index, score = [], [], [], []
+    for pi, T in rows:
+        corners = np.round((T - centre) / (size * 1e-6)).astype(np.int64)
+        order = np.lexsort((corners[:, :, 2], corners[:, :, 1], corners[:, :, 0]), axis=-1)  # corners in one order
+        keys.append(np.take_along_axis(corners, order[:, :, None], axis=1).reshape(-1, 9))
+        n = np.cross(T[:, 1] - T[:, 0], T[:, 2] - T[:, 0])
+        out = np.einsum("ij,ij->i", n, T.mean(axis=1) - centre)
+        textured = parts[pi].uv is not None and parts[pi].image is not None
+        score.append(np.column_stack([np.full(len(T), 2.0 if textured else 0.0) + (out >= 0)]).ravel())
+        owner.append(np.full(len(T), pi))
+        index.append(np.arange(len(T)))
+    K, owner, index, score = np.vstack(keys), np.concatenate(owner), np.concatenate(index), np.concatenate(score)
+    _u, group = np.unique(K, axis=0, return_inverse=True)
+    group = group.ravel()
+    if len(_u) == len(K):
+        return parts
+    seq = np.arange(len(K))
+    best = np.lexsort((seq, -score, group))  # per group: best score first, then the first written
+    first = np.ones(len(K), bool)
+    first[1:] = group[best][1:] != group[best][:-1]
+    keep = np.zeros(len(K), bool)
+    keep[best[first]] = True
+    out_parts = []
+    for pi, p in enumerate(parts):
+        m = owner == pi
+        if not m.any():
+            out_parts.append(p)
+            continue
+        kept = np.asarray(p.faces)[index[m][keep[m]]]
+        if len(kept) or keep_empty:  # (*keep_empty*: a saved model keeps its parts in order)
+            out_parts.append(MeshPart(vertices=p.vertices, faces=kept, uv=p.uv, image=p.image, color=p.color,
+                                      name=p.name))
+    return out_parts
+
+
 def load_mesh(path, up_axis: str = "auto"):
     import trimesh
 
@@ -373,6 +423,7 @@ def load_mesh(path, up_axis: str = "auto"):
     off = _recentre_offset(np.vstack([p.vertices for p in parts]))
     for p in parts:
         p.vertices = p.vertices - off
+    parts = drop_back_twins(parts)  # a two-sided export: each face once
     return MeshModel(parts=parts, offset=off, source=str(path), earth=earth)
 
 

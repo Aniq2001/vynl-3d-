@@ -2021,7 +2021,7 @@ DESIGNS = (
                _P("bead", "Bead size (min)", 0.006, 0.004, 0.01, 0.001, decimals=3),
                _P("motif", "Motif", 0, 0, 3, 1, "", 0),
                _P("fringe", "Fringe length", 0.2, 0.0, 0.6, 0.05))),
-    ds.Design("dayak_earth_crocodile_effigy", KIND, "Earth crocodile", "ground",
+    ds.Design("dayak_earth_crocodile_effigy", KIND, "Earth-mound crocodile", "ground",
               "Lun Bawang earth crocodile (ulung buayeh, the Iban baya tanah): a long grassed mound shaped as a "
               "crocodile with open jaws, a ridged back, splayed legs and a waving tail, a ritual pole by its head",
               (_P("length", "Length", 12.0, 5.0, 17.0, 0.5), _P("width", "Width", 2.5, 1.0, 4.0),

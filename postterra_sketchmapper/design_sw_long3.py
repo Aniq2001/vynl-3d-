@@ -2170,7 +2170,7 @@ DESIGNS = (
                _P("thick", "Post thickness", 0.25, 0.15, 0.4, 0.01),
                _P("figure", "Figure share", 0.5, 0.3, 0.8, 0.05, "", 2),
                _P("style", "Style (1 blocky, 2 rounded)", 1, 1, 2, 1, "", 0))),
-    ds.Design("iban_pua_motif_relief_panel", KIND, "Pua motif panel", "facade",
+    ds.Design("iban_pua_motif_relief_panel", KIND, "Pua motif relief panel", "facade",
               "A pua kumbu motif panel: a board carved in shallow relief and painted with repeating, mirrored Iban "
               "motifs (vine scrolls, crocodiles, hornbills, diamonds or stepped warp bands) for bilik fronts, gables "
               "and feature walls.",
@@ -2187,7 +2187,7 @@ DESIGNS = (
                _P("width", "Width", 1.2, 0.8, 2.0, 0.05),
                _P("poles", "Poles", 4, 4, 8, 1, "", 0),
                _P("cloth", "Draped cloth (0 off, 1 on)", 1, 0, 1, 1, "", 0))),
-    ds.Design("iban_langkau_farm_hut", KIND, "Langkau farm hut", "ground",
+    ds.Design("iban_langkau_farm_hut", KIND, "Langkau rice-farm hut", "ground",
               "A langkau: the small Iban hill-padi farm hut on round stilts, with a split-bamboo floor, bark walls, a "
               "steep atap roof, a hearth inside, an open front platform and a notched-log ladder.",
               (_P("length", "Length", 4.0, 2.5, 6.0, 0.1),
@@ -2202,7 +2202,7 @@ DESIGNS = (
                _P("height", "Height", 2.4, 1.0, 4.0, 0.1),
                _P("sheet", "Sheet width", 0.8, 0.4, 1.2, 0.05),
                _P("batten", "Batten spacing", 0.5, 0.3, 1.0, 0.05))),
-    ds.Design("iban_bilik_door", KIND, "Bilik door with high threshold", "wall",
+    ds.Design("iban_bilik_door", KIND, "Bilik door with high sill", "wall",
               "A bilik door (pintu bilik): a plank door over a raised belian threshold, with a carved pua motif "
               "panel, a sliding latch bar inside and a pierced vent panel above.",
               (_P("width", "Width", 0.8, 0.6, 1.0, 0.05),
@@ -2217,7 +2217,7 @@ DESIGNS = (
                _P("height", "Height", 1.6, 1.0, 2.5, 0.05),
                _P("rails", "Rails", 2, 1, 4, 1, "", 0),
                _P("spacing", "Upright spacing", 1.8, 1.0, 3.0, 0.1))),
-    ds.Design("iban_lesung_mortar", KIND, "Log rice mortar and pestles", "ground",
+    ds.Design("iban_lesung_mortar", KIND, "Rice mortar and pestles", "ground",
               "A lesung: a waisted single-log rice mortar with its bowl hollowed in the top, long alu pestles "
               "leaning on it and a winnowing tray beside it.",
               (_P("height", "Height", 0.6, 0.4, 0.9, 0.05),

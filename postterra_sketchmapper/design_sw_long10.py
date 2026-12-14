@@ -1525,7 +1525,7 @@ DESIGNS = (
               (_P("rooms", "Rooms", 4, 1, 20, 1, "", 0), _P("room_w", "Room width", 4.5, 3.0, 6.0, 0.1),
                _P("depth", "Depth", 15.0, 10.0, 20.0, 0.5), _P("stilt", "Stilt height", 2.8, 1.5, 5.0, 0.1),
                _P("pitch", "Roof pitch", 42, 30, 55, 1, "°", 0))),
-    ds.Design("roof_atap", KIND, "Atap thatch roof", "ground",
+    ds.Design("roof_atap", KIND, "Atap leaf roof", "ground",
               "A steep gable roof of nipa palm thatch (atap): rows overlapping down the slope on bamboo battens, a "
               "thick ragged eave and a folded ridge cap tied down with rattan; it stands on its eave tips, so "
               "raise it until its wall plates sit on the walls",

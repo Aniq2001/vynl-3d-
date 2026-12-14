@@ -220,9 +220,11 @@ def test_sheet_button_only_with_sheets_and_the_module(qapp, tmp_path, monkeypatc
         _close(w)
 
 
-def test_sheet_button_hidden_without_sheets(win):
+def test_sheet_button_hidden_without_sheets(win, monkeypatch):
+    from postterra_sketchmapper import features
     from postterra_sketchmapper.ui import profile_window as pw
 
+    monkeypatch.setitem(features.DEFAULTS, "sheets", False)  # the env var names only "survey" (the win fixture)
     _slope(win)
     _path(win, ([2, 5, 0], [12, 5, 0]))
     win.finish_polygon()

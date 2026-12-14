@@ -437,6 +437,7 @@ class GdbLayer:
     broken: int = 0  # shapes that couldn't be read
     error: str = ""
     unpainted: int = 0  # 3D shapes whose pictures or colours couldn't be read (they come in plain)
+    partial: bool = False  # reading the pictures failed altogether: not kept in the cache
 
     @property
     def kind(self) -> str:
@@ -506,6 +507,8 @@ def _paint(folder, layers):
     try:
         found, unread = gdb_textures.read_painted(folder, layers)
     except Exception:  # pictures are a bonus: the shapes still come in
+        for lay in layers:
+            lay.partial = True
         return
     feats = {(lay.name, f.fid): f for lay in layers for f in lay.features}
     for key, p in found.items():
@@ -741,8 +744,9 @@ def import_gdb(prj, path, height: float = 6.0) -> GdbResult:
         h0 = math.nan
     if not (math.isfinite(h0) and h0 > 0):
         raise ValueError("The height must be more than 0.")
-    with opened(path) as folder:
-        layers = read_layers(folder)
+    from . import meshcache
+
+    layers = meshcache.gdb_layers(path)  # read_layers, kept on disk for the next time (the "speed" switch)
     notes = []
     kinds = {lay.name: lay.kind for lay in layers}
     own = "Footprints" in kinds  # this app's own geodatabase: its 3D outlines are made from the buildings

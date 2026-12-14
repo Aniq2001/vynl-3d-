@@ -14,6 +14,7 @@ import zipfile
 import numpy as np
 
 from . import compact as compacting
+from . import meshcache
 from .groups import ComponentDef, content_signature
 from .loaders import MeshPart
 from .project import (DEFAULT_LAYER, ModelObject, Sticker, SurfaceTexture, _building_from_row, _building_row,
@@ -166,7 +167,7 @@ class ZipReader:
 
     def _picture(self, fn: str) -> np.ndarray:
         if fn not in self._pictures:
-            self._pictures[fn] = _png_array(self.z.read(fn))
+            self._pictures[fn] = meshcache.picture(self.z.read(fn), _png_array)
         return self._pictures[fn]
 
     def texture(self, t: dict) -> SurfaceTexture:

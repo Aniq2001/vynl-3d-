@@ -94,6 +94,9 @@ class ScaleGrips:
 
     # ---- what the grips are on
     def _grip_find_target(self, x=None, y=None):
+        roof = self._grip_target_roof() if hasattr(self, "_grip_target_roof") else None
+        if roof is not None:  # a free roof selected on its own: the grips are on it (ui/roofobject.py)
+            return roof
         bids, mids = self._selection()
         if bids or mids:
             return "items", tuple(bids), tuple(mids)
@@ -122,10 +125,16 @@ class ScaleGrips:
             lo = np.array([*xy.min(axis=0), room.base_z])
             hi = np.array([*xy.max(axis=0), room.base_z + room.height])
             return lo, hi, _Frame(room), room.thickness / 2.0, _ROOM_KEYS
-        bounds = prj._pose_bounds(prj.item_pose(list(target[1]), list(target[2])))
+        bounds = prj._pose_bounds(self._grip_items_pose(target))
         if bounds is None:
             return None
         return np.asarray(bounds[0], float), np.asarray(bounds[1], float), _Frame(), 0.0, None
+
+    def _grip_items_pose(self, target) -> dict:
+        """What a stretch of *target* ("items" or a free "roof") starts from (Project.item_pose / roof_pose)."""
+        if hasattr(self, "_grip_pose"):
+            return self._grip_pose(target)
+        return self.project.item_pose(list(target[1]), list(target[2]))
 
     def _grip_refresh(self, x=None, y=None, force=False) -> None:
         """The grips on the selection or what is under the mouse, drawn again when that or the project changed."""
@@ -220,7 +229,7 @@ class ScaleGrips:
                 return True
             base = sg.room_base(prj, target[1])
         else:
-            base = prj.item_pose(list(target[1]), list(target[2]))
+            base = self._grip_items_pose(target)
         prj.checkpoint()
         self._grip_last = None
         self._grip = {"key": key, "lo": lo, "hi": hi, "frame": frame, "pad": pad, "base": base, "target": target,

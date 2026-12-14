@@ -558,8 +558,10 @@ class FaceTools:
             return None
         n = s.normal(f)
         soft = float(getattr(self, "soften_angle", 20.0))  # a curved wall's facets (or its band) move as one
-        return {"kind": "face", "ids": [b.id], "pos": np.asarray(hit["pos"], float), "normal": n, "dir": n,
-                "soft": soft, "run": len(s.wall_run(f, soft))}
+        d = {"kind": "face", "ids": [b.id], "pos": np.asarray(hit["pos"], float), "normal": n, "dir": n,
+             "soft": soft, "run": len(s.wall_run(f, soft))}
+        mark = getattr(self, "_roof_push_marked", None)  # a free roof's face: the roof alone (ui/roofobject.py)
+        return mark(d, b, hit) if mark is not None else d
 
     @staticmethod
     def _face_moved(d, t, exactly=""):
@@ -682,6 +684,8 @@ class FaceTools:
         t = snap(line_ray_param(d["pos"], d["dir"], o, ray))
         if d.get("roofedge"):
             return self._roof_edge_update(d, t)
+        if d.get("roofpush"):  # a free roof pushed or pulled alone (ui/roofobject.py)
+            return self._roof_push_update(d, t)
         if d["kind"] == "face":  # only drawn while the mouse moves (one building); _face_drag_commit makes it
             from ..outlines import solid_mesh
 

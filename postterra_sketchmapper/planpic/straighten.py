@@ -54,7 +54,7 @@ EDGE_SMOOTH_PX = 1.0           # blur before measuring the strokes' edge directi
 ANGLE_BIN_DEG = 0.5            # bin of the edge-direction histogram
 ANGLE_BINS_SMOOTHED = 5        # the histogram is smoothed over this many bins before taking its peak
 STRONG_EDGE_SHARE = 0.1        # only edges at least this strong (of the strongest) vote for the main direction
-HOUGH_CHUNK = 16               # Hough angles voted at once (bounds the memory used)
+HOUGH_CHUNK = 8                # Hough angles voted at once (bounds the memory used)
 
 # Vanishing points
 VP_OUTLIER_DEG = 1.5           # a line pointing more than this away from the vanishing point is left out
@@ -311,7 +311,9 @@ def _enough(family: list[Segment], long_side: float) -> bool:
     if len(family) < MIN_FAMILY_SEGMENTS or sum(s.length for s in family) < MIN_FAMILY_LENGTH * long_side:
         return False
     mid = np.array([((s.a[0] + s.b[0]) / 2, (s.a[1] + s.b[1]) / 2) for s in family])
-    ang = math.radians(float(np.median([s.angle for s in family])))
+    double = np.radians([2.0 * s.angle for s in family])  # doubled, so lines at +89° and -89° agree
+    wts = np.array([s.weight for s in family], float)
+    ang = 0.5 * math.atan2(float(wts @ np.sin(double)), float(wts @ np.cos(double)))
     across = mid @ np.array([-math.sin(ang), math.cos(ang)])
     return float(np.ptp(across)) >= MIN_FAMILY_SPREAD * long_side
 

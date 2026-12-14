@@ -1263,13 +1263,14 @@ def pua_motif(motif: int) -> tuple:
 
 
 def _pua_field(w: float, h: float, motif: int, repeats: int, x0: float, z0: float) -> tuple:
-    """(outlines, fill, inner lines) of a pua's motif field *w* x *h* with its bottom-left at (x0, z0): *repeats*
-    rows, the crocodiles in facing pairs (baya belanggar), the trees and vines one to a row."""
+    """(outlines, fill, inner lines, fillers) of a pua's motif field *w* x *h* with its bottom-left at (x0, z0):
+    *repeats* rows, the crocodiles in facing pairs (baya belanggar), the trees and vines one to a row; the room
+    left over in a row filled with rows of small hook scrolls and diamonds, as the weavers fill every space."""
     from shapely import affinity
 
     shape, lines = pua_motif(motif)
     ch = h / repeats
-    outs, fills, inner = [], [], []
+    outs, fills, inner, fillers = [], [], [], []
     for r in range(repeats):
         z = z0 + r * ch
         if motif in (1, 4):
@@ -1279,7 +1280,22 @@ def _pua_field(w: float, h: float, motif: int, repeats: int, x0: float, z0: floa
         for cx, cw, mirror in cells:
             if motif in (1, 4):  # a crocodile keeps its proportions, centred in its cell
                 k = min(cw, ch)
-                ax, az, sx_, sz_ = cx + (cw - k) / 2, z + (ch - k) / 2, k, k
+                kz = min(ch, 1.25 * k)
+                ax, az, sx_, sz_ = cx + (cw - k) / 2, z + (ch - kz) / 2, k, kz
+                spare = (ch - kz) / 2
+                nf = int(spare // 0.09)
+                for side in range(2):  # rows of hook scrolls above and below the crocodile
+                    for q in range(nf):
+                        zf = (z + 0.045 + q * 0.09) if side == 0 else (z + ch - 0.045 - q * 0.09)
+                        nx = max(1, int(cw // 0.08))
+                        for i in range(nx):
+                            xf = cx + (i + 0.5) * cw / nx
+                            sense = 1.0 if (i + q) % 2 else -1.0
+                            fillers.append(_ribbon(np.vstack([[(xf - 0.03 * sense, zf - 0.025)],
+                                                              _spiral(xf, zf + 0.005, 0.022, 1.1, -math.pi / 2,
+                                                                      sense, r1=0.005)]), 0.007))
+                            fillers.append(Polygon([(xf + 0.04, zf - 0.012), (xf + 0.048, zf), (xf + 0.04, zf + 0.012),
+                                                    (xf + 0.032, zf)]))
             else:
                 ax, az, sx_, sz_ = cx, z, cw, ch
             g = _affine(shape, ax, az, sx_, sz_, mirror)
@@ -1288,7 +1304,8 @@ def _pua_field(w: float, h: float, motif: int, repeats: int, x0: float, z0: floa
             outs.append(g.boundary.buffer(ow / 2, quad_segs=2).intersection(g.buffer(ow / 2)))
             fills.append(g.buffer(-ow / 2))
             inner.append(li)
-    return shapely.unary_union(outs), shapely.unary_union(fills), shapely.unary_union(inner)
+    return (shapely.unary_union(outs), shapely.unary_union(fills), shapely.unary_union(inner),
+            shapely.unary_union(fillers) if fillers else Polygon())
 
 
 # =========================================================================== the backstrap loom
@@ -1334,7 +1351,7 @@ def _backstrap_loom(m, v):
         clen = (yf - 0.06) * math.hypot(Lw, zw - zb) / Lw
         if clen > 0.08:
             rows = max(1, int(round(clen / (0.45 * w))))
-            outs, fills, inner = _pua_field(0.84 * w, clen, 1, rows, -0.42 * w, 0.04)
+            outs, fills, inner, _fill = _pua_field(0.84 * w, clen, 1, rows, -0.42 * w, 0.04)
             for colour, g, piece in ((sw.MOTIF_WHITE, outs, "cloth motif"), (sw.MOTIF_RED, fills, "cloth fill")):
                 _flat(m, colour, g, X, et, 0.0016, 0.0028, origin=(0.0, 0.0, zb), piece=piece)
         # the weft stick lying on the cloth
@@ -1458,11 +1475,13 @@ def _pua_kumbu_hanging(m, v):
                          w / 2 - bw, (zz + 0.042) if zz < 0.5 * (z0 + z1) else zz - 0.018))
     warped(sw.MOTIF_WHITE, shapely.unary_union(lines), 0.0, 0.0022, "borders")
     warped(sw.MOTIF_BLACK, shapely.unary_union(teeth), 0.0, 0.002, "border teeth")
-    outs, fills, inner = _pua_field(w - 2 * bw - 0.04, (z1 - z0) - 0.22, motif, reps, -w / 2 + bw + 0.02,
+    outs, fills, inner, fillers = _pua_field(w - 2 * bw - 0.04, (z1 - z0) - 0.22, motif, reps, -w / 2 + bw + 0.02,
                                     z0 + 0.11)
     warped(sw.MOTIF_RED, fills, 0.0, 0.0015, "motif fill")
     warped(sw.MOTIF_WHITE, outs, 0.0, 0.0028, "outlines")
     warped(sw.MOTIF_BLACK, inner, 0.0015, 0.0026, "motif lines")
+    if not fillers.is_empty:
+        warped(sw.MOTIF_WHITE, fillers, 0.0, 0.0024, "fillers")
     # the twisted fringe along the bottom, and the tabs round the pole
     for x in np.arange(-w / 2 + 0.01, w / 2 - 0.005, 0.02):
         zb = z0 + float(drop(x))

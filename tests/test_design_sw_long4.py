@@ -244,7 +244,7 @@ def test_the_backstrap_loom_has_its_warps_sticks_and_part_woven_cloth():
 def test_the_pua_kumbu_hangs_from_its_pole_with_motifs():
     p = _parts("iban_pua_kumbu_hanging")
     assert {"pole", "nodes", "pegs", "hanging loops", "cloth", "borders", "border teeth", "outlines", "motif fill",
-            "fringe"} <= set(p)
+            "motif lines", "fillers", "fringe"} <= set(p)
     lo, hi = _span(p["cloth"])
     assert hi[0] - lo[0] == pytest.approx(1.2, rel=0.02)
     assert hi[2] - lo[2] == pytest.approx(2.2 + 0.05, rel=0.02)  # its length, and its sag

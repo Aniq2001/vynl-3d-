@@ -928,3 +928,65 @@ def test_built_in_views_carry_the_annotations():
     assert "0.90" in res.drawing.texts() and "10.00 × 6.00" in res.drawing.texts()
     res = build_view(design_box(), ViewSpec("plan", 100, items={"buildings": [999]}))
     assert res.drawing.prims == [] and res.note == "Nothing to draw in this view."
+
+
+# ---- final review fixes -------------------------------------------------------------------------------------------
+
+def _tree(prj, x, y, z0):
+    """Trees as Auto 3D model makes them: one model (source "auto:trees"), here a 0.6 m trunk from z0 and a crown."""
+    from sheets_fixtures import add_model, box_mesh
+    trunk = box_mesh(x - 0.3, y - 0.3, z0, x + 0.3, y + 0.3, z0 + 4.0)
+    crown = box_mesh(x - 1.5, y - 1.5, z0 + 4.0, x + 1.5, y + 1.5, z0 + 7.0)
+    V = np.vstack([trunk[0], crown[0]])
+    F = np.vstack([trunk[1], crown[1] + len(trunk[0])])
+    return add_model(prj, "Trees", V, F, source="auto:trees")
+
+
+def test_trees_from_auto_model_never_set_the_plan_cut_the_chains_or_the_levels():
+    from postterra_sketchmapper.sheets.kinds import run_view
+    prj = design_box()
+    _tree(prj, 14.0, 3.0, -2.0)  # standing 2 m lower than the building
+    res, ctx = run_view(prj, ViewSpec("plan", 100))
+    assert ctx.clip[0][2] == pytest.approx(1.2)  # 1.2 m above the building's floor, not the tree's foot
+    assert _chain_numbers(prj, 100) == _chain_numbers(design_box(), 100)
+    assert "10.00" in _chain_numbers(prj, 100) and "6.00" in _chain_numbers(prj, 100)
+    assert "0.60" not in res.drawing.texts()
+    trunk = ctx.to_view(np.array([[13.7, 2.7, 0.0], [14.3, 3.3, 0.0]]))
+    assert any(np.all((c[:, 0] > trunk[0, 0] - 0.1) & (c[:, 0] < trunk[1, 0] + 0.1)) for c in res.drawing.lines("cut"))
+    for kind in ("elevation", "section"):
+        res = run_view(prj, ViewSpec(kind, 100))[0]
+        levels = sorted(t.text for t in _texts(res) if t.text.endswith(("Ground", "Eaves", "Top", "Ridge")))
+        assert levels == ["+6.00 Eaves", "±0.00 Ground"], kind
+        assert res.drawing.count("outline") + res.drawing.count("detail") > 0
+    elev = visible_segments_of(prj, ViewSpec("elevation", 100))
+    assert any(min(a[0], b[0]) > 12.0 for _c, a, b in elev)  # the tree is still drawn
+
+
+def visible_segments_of(prj, spec):
+    from postterra_sketchmapper.sheets.kinds import visible_segments
+    return visible_segments(prj, spec)
+
+
+def test_structure_reuses_the_views_cut():
+    """The chains' structure takes each item's regions from the cut the view already made (no second cut)."""
+    import shapely
+    from postterra_sketchmapper.sheets import annotate as an
+    prj = design_l_shape()
+    ctx = _plan_ctx(prj)
+    calls = []
+    real = section.cut
+
+    def counting(items, *a, **k):
+        calls.append([it.key for it in items])
+        return real(items, *a, **k)
+
+    want = an._structure(_plan_ctx(prj))
+    try:
+        section.cut = counting
+        got = an._structure(ctx)
+    finally:
+        section.cut = real
+    assert calls == []
+    for g, w in zip(got, want):
+        assert len(g) == len(w)
+    assert shapely.union_all(got[0]).symmetric_difference(shapely.union_all(want[0])).area < 1e-6

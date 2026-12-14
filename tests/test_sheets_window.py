@@ -383,3 +383,194 @@ def test_suggested_scale_fits_the_sheet(qapp, clean_settings, design, paper):
         assert sh.views[0].scale == w._fit_for(sh, sh.views[0])
         sd = layout.compose(prj, sh, "T")
         assert not [x for x in sd.warnings if "does not fit" in x], (kind, sd.warnings)
+
+
+# ---- final review fixes -------------------------------------------------------------------------------------------
+
+def _top_bar(host, name):
+    """The main window's top bar, as gui.py makes it: it shows the open file's name (set_file_name)."""
+    from PySide6 import QtGui
+    from postterra_sketchmapper.ui.topbar import TopBar
+
+    host.top_bar = TopBar(QtWidgets.QMenu(), QtGui.QAction("u"), QtGui.QAction("r"), ["One", "Two"])
+    host.top_bar.set_file_name(name)
+    return host.top_bar
+
+
+def test_title_block_and_file_names_come_from_the_open_project_file(qapp, clean_settings, tmp_path, monkeypatch):
+    from postterra_sketchmapper.sheets import layout
+    from postterra_sketchmapper.ui import save_as
+
+    prj = design_box()
+    host = Host(prj)
+    bar = _top_bar(host, "Untitled design")  # what File > New shows
+    w = _open(host)
+    assert w._project_name() == ""
+    assert "Untitled design" in layout.compose(prj, w._cur_sheet(), w._project_name()).drawing.texts()
+    bar.set_file_name("Kampung House.ptsm")  # what opening a project shows (gui._project_opened)
+    assert w._project_name() == "Kampung House"
+    assert "Kampung House" in layout.compose(prj, w._cur_sheet(), w._project_name()).drawing.texts()
+    seen = {}
+
+    def fake(parent, title, start, flt):
+        seen["start"] = start
+        return "", ""
+
+    monkeypatch.setattr(QtWidgets.QFileDialog, "getSaveFileName", staticmethod(fake))
+    w.export_pdf()
+    assert seen["start"].endswith("Kampung House.pdf")
+    # Save as a project: the top bar (and so the title block) names the new file
+    host.statusBar = lambda: QtWidgets.QStatusBar()
+    host.cmd_bar = type("Log", (), {"log": lambda self, text: None})()
+    host.error = lambda *a, **k: pytest.fail(f"save failed: {a}")
+    save_as.save_as(host, str(tmp_path / "Rumah Baru.ptsm"))
+    assert bar.file_label.toolTip() == "Rumah Baru.ptsm" and w._project_name() == "Rumah Baru"
+    bar.set_file_name("scan.las")  # a scan opened on its own: no project file, the design's own name
+    prj.title = "Shop lots"
+    assert w._project_name() == "Shop lots"
+
+
+def _test_kind(name="testkind", options=None, extent=None):
+    return kinds.ViewKind(name, "Test kind", lambda *a: None, lambda ctx: None, lambda ctx: "TEST KIND",
+                          new_options=options, extent=extent)
+
+
+def test_a_new_view_takes_its_kinds_options_and_fit_its_extent(qapp, clean_settings):
+    calls = []
+
+    def options(prj, items):
+        calls.append(items)
+        return {"thing": 7}
+
+    off = kinds.register_view_kind(_test_kind(options=options, extent=lambda prj, spec: (60.0, 10.0)))
+    try:
+        prj = design_box()
+        w = _open(Host(prj))
+        w.add_view("testkind")
+        v = store.sheets_of(prj)[0].views[1]
+        assert v.options == {"thing": 7} and calls == [None]
+        aw, ah = w._view_area(w._cur_sheet())
+        assert v.scale == model.suggest_scale(60.0, 10.0, aw, ah, 45.0) == 200  # not the box's 10 x 6 m
+        w.scale.setCurrentIndex(w.scale.findData(20))
+        w.scale.activated.emit(w.scale.currentIndex())
+        w.fit_btn.click()
+        assert store.sheets_of(prj)[0].views[1].scale == 200
+    finally:
+        off()
+
+
+def test_a_kind_whose_hooks_fail_or_say_nothing_still_adds_a_view(qapp, clean_settings, capsys):
+    def bad(*a):
+        raise RuntimeError("no profile here")
+
+    off = kinds.register_view_kind(_test_kind(options=bad, extent=lambda prj, spec: None))
+    try:
+        prj = design_box()
+        w = _open(Host(prj))
+        w.add_view("testkind")
+        v = store.sheets_of(prj)[0].views[1]
+        assert v.options == {} and v.scale == w._fit_for(w._cur_sheet(), model.ViewSpec("plan", 100))
+        assert "no profile here" in capsys.readouterr().err
+    finally:
+        off()
+    off = kinds.register_view_kind(_test_kind(extent=bad))
+    try:
+        assert w._fit_for(w._cur_sheet(), model.ViewSpec("testkind", 100)) is not None  # the scene's bounds
+    finally:
+        off()
+
+
+def _terrain(prj, x0, y0, x1, y1, z=0.0):
+    from sheets_fixtures import add_model
+    import numpy as np
+
+    V = np.array([[x0, y0, z], [x1, y0, z], [x1, y1, z], [x0, y1, z]], float)
+    return add_model(prj, "Terrain", V, np.array([[0, 1, 2], [0, 2, 3]]), source="auto:terrain")
+
+
+def test_site_plan_fit_covers_the_terrain_and_what_contributors_draw(qapp, clean_settings):
+    prj = design_box()
+    w = _open(Host(prj))
+    sh = w._cur_sheet()
+    plan, site = model.ViewSpec("plan", 100), model.ViewSpec("site", 100)
+    assert w._fit_for(sh, site) == w._fit_for(sh, plan)
+    _terrain(prj, -100, -60, 100, 60)
+    assert w._fit_for(sh, plan) == 50 and w._fit_for(sh, site) == 1000  # 200 x 120 m of ground on A3
+    off = kinds.register_contributor(("site",), lambda ctx: None, extent=lambda prj, spec: (-400, -10, 400, 10))
+    try:
+        assert w._fit_for(sh, site) == 1000
+        assert kinds.view_extent(prj, site) == (800.0, 120.0)
+    finally:
+        off()
+    assert kinds.view_extent(prj, site) == (200.0, 120.0)
+
+
+def test_a_project_with_only_terrain_or_survey_data_starts_with_a_site_plan(qapp, clean_settings):
+    from postterra_sketchmapper.project import Project
+
+    prj = Project()
+    _terrain(prj, -100, -60, 100, 60)
+    w = _open(Host(prj))
+    v = store.sheets_of(prj)[0].views[0]
+    assert v.kind == "site" and v.scale == w._fit_for(w._cur_sheet(), v) == 1000
+    prj2 = Project()
+    prj2.survey_points = [{"id": "P1", "xyz": [1, 2, 3]}]
+    _open(Host(prj2))
+    assert store.sheets_of(prj2)[0].views[0].kind == "site"
+    prj3 = design_box()
+    _terrain(prj3, -100, -60, 100, 60)
+    _open(Host(prj3))
+    assert store.sheets_of(prj3)[0].views[0].kind == "plan"  # a building as well: a plan, as always
+
+
+def test_export_shows_every_sheets_warnings(qapp, clean_settings, tmp_path):
+    prj = design_two_buildings()
+    w = _open(Host(prj))
+    w.add_sheet()
+    sh2 = w._sheets[1]
+    sh2.paper = "A4"
+    sh2.views = [model.ViewSpec("elevation", 20, options={"side": "S"})]
+    w._commit()
+    w.sheet_list.setCurrentRow(0)
+    w._ask_path = lambda title, suffix, flt: str(tmp_path / ("out" + suffix))
+    for export in (w.export_pdf, w.export_dxf):
+        assert export()
+        lines = w.warnings.text().split("\n")
+        assert lines[0].startswith("Wrote ")
+        assert "Sheet 2: SOUTH ELEVATION does not fit on A4 at 1:20: try 1:50 or a bigger paper." in lines[1:]
+
+
+def test_preview_and_export_show_a_wait_cursor(qapp, clean_settings, tmp_path, monkeypatch):
+    from PySide6.QtCore import Qt
+    from postterra_sketchmapper.sheets import layout, paint
+
+    seen = []
+    real = layout.compose
+
+    def compose(*a, **k):
+        cur = QtWidgets.QApplication.overrideCursor()
+        seen.append(None if cur is None else cur.shape())
+        return real(*a, **k)
+
+    monkeypatch.setattr(layout, "compose", compose)
+    w = _open(Host(design_box()))
+    w.show()
+    w.refresh_preview()
+    w._ask_path = lambda title, suffix, flt: str(tmp_path / ("out" + suffix))
+    assert w.export_pdf()
+    w.close()
+    assert seen and all(s == Qt.WaitCursor for s in seen)
+    assert QtWidgets.QApplication.overrideCursor() is None
+
+
+def test_a_pending_spin_edit_never_overwrites_an_undo_in_the_main_window(qapp, clean_settings):
+    prj = design_box()
+    w = _open(Host(prj))
+    w.add_sheet()
+    w.sheet_list.setCurrentRow(0)
+    w.cut_height.setValue(2.5)  # pending: saved 600 ms later
+    assert prj.undo()  # Undo in the main window takes the second sheet away
+    w.flush_spin()  # the timer fires
+    assert [s.name for s in store.sheets_of(prj)] == ["Sheet 1"]
+    assert "cut_above" not in store.sheets_of(prj)[0].views[0].options
+    assert prj.can_redo and w.sheet_list.count() == 1

@@ -486,8 +486,15 @@ def test_wall_with_windows_plan_shows_three_piers():
     assert res.drawing.count("cut") >= 3
 
 
+def _model_box():
+    """A 10 x 6 x 6 m box as an imported model (models keep their poché and hatching; typed buildings do not)."""
+    prj = Project()
+    add_model(prj, "Block", *box_mesh(0, 0, 0, 10, 6, 6))
+    return prj
+
+
 def test_mass_regions_are_hatched_at_45_degrees():
-    res = build_view(design_box(), ViewSpec("plan", 100))
+    res = build_view(_model_box(), ViewSpec("plan", 100))
     hatch = res.drawing.lines("hatch")
     assert len(hatch) > 10 and not any(isinstance(p, Fill) and p.cls != "dim" for p in res.drawing.prims)
     for h in hatch:
@@ -561,7 +568,7 @@ def test_section_from_the_section_tool_plane():
         r = ctx.cut.regions[0]
         x0, y0, x1, y1 = r.polygon.bounds
         assert (x1 - x0, y1 - y0) == (pytest.approx(60), pytest.approx(60)) and r.polygon.area == pytest.approx(3600)
-        assert not r.thin and res.drawing.count("hatch") > 0
+        assert not r.thin and res.drawing.count("hatch") == 0  # a typed building: its cut outline only
         # the kept side is where the normal points: nothing of the box's x < 5 half is drawn
         assert all(a[0] >= 5 - 1e-6 and b[0] >= 5 - 1e-6 for _c, a, b in ctx.segments)
 
@@ -649,7 +656,9 @@ def test_section_cut_leaves_doors_out():
 
 
 def test_draw_order_inside_a_view():
-    res = build_view(design_two_buildings(), ViewSpec("section", 100, options={"hidden": True}))
+    prj = design_two_buildings()
+    add_model(prj, "Block", *box_mesh(2, 1, 0, 8, 5, 3))  # a model: hatched where the section cuts it
+    res = build_view(prj, ViewSpec("section", 100, options={"hidden": True}))
     rank = {("Fill", "hatch"): 0, ("Line", "hatch"): 1, ("Line", "detail"): 2, ("Line", "outline"): 3,
             ("Line", "hidden"): 4, ("Line", "cut"): 5,
             ("Line", "dim"): 6, ("Fill", "dim"): 6, ("Text", "dim"): 6, ("Text", "text"): 6}  # annotations last
@@ -729,3 +738,70 @@ def test_a_geometry_source_with_nan_corners_does_not_stop_the_views(reg):
     for spec in SPECS:
         res = build_view(design_box(), spec)
         assert res.drawing.prims and np.isfinite(res.drawing.bbox()).all(), spec
+
+
+# ---- final review fixes -------------------------------------------------------------------------------------------
+
+def test_typed_buildings_are_cut_as_an_outline_and_models_keep_their_poche():
+    prj = design_box()
+    wall = add_model(prj, "Garden wall", *box_mesh(0, -3, 0, 10, -2.8, 2))  # thin: poché
+    block = add_model(prj, "Store", *box_mesh(14, 0, 0, 18, 4, 3))  # thick: hatched
+    for spec in (ViewSpec("plan", 100), ViewSpec("section", 100, options={"origin": [5, 0, 0], "normal": [1, 0, 0]})):
+        res, ctx = run_view(prj, spec)
+        bkey = ("b", prj.buildings[0].id)
+        assert any(r.key == bkey for r in ctx.cut.regions)
+        building = shapely.union_all([r.polygon for r in ctx.cut.regions if r.key == bkey]).buffer(-0.2)
+        others = [r for r in ctx.cut.regions if r.key != bkey]
+        fills = [p for p in res.drawing.prims if isinstance(p, Fill) and p.cls == "hatch"]
+        hatch = res.drawing.lines("hatch")
+        assert not any(shapely.intersects(building, shapely.polygons(f.rings[0])) for f in fills), spec.kind
+        assert not any(shapely.intersects(building, LineString(h)) for h in hatch), spec.kind
+        if spec.kind == "plan":
+            assert {r.key for r in others} == {("m", wall.id), ("m", block.id)}
+            assert fills and hatch  # the wall's poché, the store's hatching
+        cut = shapely.union_all([LineString(c) for c in res.drawing.lines("cut")])
+        assert cut.length > 0 and shapely.distance(cut, building.exterior) < 0.5  # its cut outline is drawn
+    plan = build_view(prj, ViewSpec("plan", 100))
+    assert any(t.startswith("Building") for t in plan.drawing.texts())  # the label is unchanged
+
+
+def test_view_kind_hooks_are_optional():
+    k = _fake_kind()
+    assert k.new_options is None and k.extent is None
+    assert kinds.view_extent(design_box(), ViewSpec("testkind", 100)) is None  # not registered
+    assert kinds.view_extent(design_box(), ViewSpec("plan", 100)) is None  # the window measures the scene
+
+
+def test_view_extent_asks_the_kind(reg):
+    reg(register_view_kind(ViewKind("testkind", "T", lambda *a: (_Proj(), None), lambda ctx: None, lambda ctx: "T",
+                                    extent=lambda prj, spec: (120.0, spec.scale / 10))))
+    assert kinds.view_extent(design_box(), ViewSpec("testkind", 200)) == (120.0, 20.0)
+    reg(register_view_kind(ViewKind("testkind", "T", lambda *a: (_Proj(), None), lambda ctx: None, lambda ctx: "T",
+                                    extent=lambda prj, spec: (float("nan"), 1.0))))
+    assert kinds.view_extent(design_box(), ViewSpec("testkind", 200)) is None
+
+
+def test_site_extent_covers_the_ground_and_contributors(reg):
+    prj = design_box()
+    assert kinds.view_extent(prj, ViewSpec("site", 100)) == pytest.approx((10.0, 6.0))
+    _terrain(prj, z=-0.5)  # -50 .. 60
+    assert kinds.view_extent(prj, ViewSpec("site", 100)) == pytest.approx((110.0, 110.0))
+    reg(register_contributor(("site",), lambda ctx: None, extent=lambda prj, spec: (-50.0, -50.0, 200.0, 0.0)))
+    reg(register_contributor(("plan",), lambda ctx: None, extent=lambda prj, spec: (-900.0, 0.0, 0.0, 0.0)))
+    assert kinds.view_extent(prj, ViewSpec("site", 100)) == pytest.approx((250.0, 110.0))
+    assert kinds.view_extent(Project(), ViewSpec("site", 100)) is None
+
+
+def test_broken_extensions_leave_a_note_on_stderr(reg, capsys):
+    def bad(*a):
+        raise ValueError("broken  on\npurpose")
+
+    reg(register_contributor("*", bad))
+    reg(register_chain_points(bad))
+    reg(register_geometry_source(bad))
+    res, ctx = run_view(design_box(), ViewSpec("plan", 100))
+    assert res.drawing.prims  # the view still draws
+    err = [ln for ln in capsys.readouterr().err.splitlines() if "broken on purpose" in ln]
+    assert len(err) == 3 and all(ln.startswith("PostTerra sheets: ") for ln in err), err
+    assert any("contributor" in ln for ln in err) and any("chain point" in ln for ln in err)
+    assert any("geometry source" in ln for ln in err)

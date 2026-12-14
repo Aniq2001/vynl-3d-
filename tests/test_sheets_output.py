@@ -82,7 +82,7 @@ def test_dxf_reads_back_with_its_layers(tmp_path):
           "PT-HATCH": 9, "PT-SHEET": 35}
     for name, w in lw.items():
         assert doc.layers.get(name).dxf.lineweight == w
-    assert doc.layers.get("PT-HIDDEN").dxf.linetype.upper() == "DASHED"
+    assert doc.layers.get("PT-HIDDEN").dxf.linetype == "PT-HIDDEN"
     names = [n for n in doc.layout_names_in_taborder() if n != "Model"]
     assert names == ["Plan A", "Plan A (2)"]
     lay = doc.layout("Plan A")
@@ -146,11 +146,12 @@ def test_drawn_by_is_remembered_and_never_the_windows_user(monkeypatch):
 
 import postterra_sketchmapper.sheets  # noqa: E402,F401  (registers the built-in views)
 from postterra_sketchmapper.sheets.model import ViewSpec  # noqa: E402
-from sheets_fixtures import design_two_buildings  # noqa: E402
+from sheets_fixtures import add_model, box_mesh, design_two_buildings  # noqa: E402
 
 
 def _real():
     prj = design_two_buildings()
+    add_model(prj, "Garden wall", *box_mesh(0, -3, 0, 10, -2.8, 2))  # a model: poché on PT-HATCH (buildings: outline)
     s1 = Sheet(name="Plan and elevation", paper="A3", landscape=True, title="GROUND FLOOR PLAN", number="1",
                views=[ViewSpec("plan", 100), ViewSpec("elevation", 100, options={"side": "S"})])
     s2 = Sheet(name="Section", paper="A4", landscape=False, title="SECTION", number="2",
@@ -303,3 +304,36 @@ def test_dxf_text_sits_on_the_baseline(tmp_path):
     for e in ezdxf.readfile(str(path)).layout("T"):
         if e.dxftype() == "TEXT":
             assert e.dxf.valign == 0 and e.dxf.halign in (0, 1)
+
+
+# ---- final review fixes -------------------------------------------------------------------------------------------
+
+def test_hidden_lines_dash_in_dxf_as_in_the_pdf(tmp_path):
+    from postterra_sketchmapper.sheets.drawing import DASH
+
+    doc = ezdxf.readfile(str(dxfout.write_dxf(_two_sheets()[:1], ["S"], tmp_path / "h.dxf")))
+    assert doc.header["$LTSCALE"] == pytest.approx(1.0)
+    assert doc.header.get("$PSLTSCALE", 1) == 1  # paper space: dashes in paper mm
+    assert doc.linetypes.get("PT-HIDDEN").simplified_line_pattern() == pytest.approx(DASH)  # 1.6 on, 1.0 off
+
+
+def test_exports_hand_back_every_sheets_warnings(qapp, tmp_path):
+    prj, sheets = _real()
+    sheets[1].views = [ViewSpec("elevation", 20, options={"side": "S"})]
+    want = "Section: SOUTH ELEVATION does not fit on A4 at 1:20: try 1:50 or a bigger paper."
+    for export, name in ((paint.export_pdf, "w.pdf"), (dxfout.export_dxf, "w.dxf")):
+        got = []
+        assert export(prj, sheets, tmp_path / name, "Two buildings", warnings=got).exists()
+        assert got == [want], export
+    got = []
+    paint.render_png(prj, sheets[1], None, 50, warnings=got)
+    assert got == [want]
+
+
+def test_sections_are_lettered_across_the_sheets(tmp_path):
+    prj, sheets = _real()
+    sheets[0].views.append(ViewSpec("section", 100, options={"side": "E"}))
+    doc = ezdxf.readfile(str(dxfout.export_dxf(prj, sheets, tmp_path / "s.dxf")))
+    texts = {name: {e.dxf.text for e in doc.layout(name) if e.dxftype() == "TEXT"} for name in ("Plan and elevation",
+                                                                                                "Section")}
+    assert "SECTION A-A" in texts["Plan and elevation"] and "SECTION B-B" in texts["Section"]

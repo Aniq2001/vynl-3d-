@@ -90,3 +90,11 @@ def test_new_scene_clears_sheets_and_kept_keys(tmp_path):
 
 def test_project_version_is_still_3():
     assert PROJECT_VERSION == 3
+
+
+def test_sheets_that_are_not_a_list_never_stop_a_project_opening(tmp_path):
+    for bad in (None, 5, "Sheet 1", {"name": "S"}):
+        a = _saved(tmp_path, "bad.ptsm")
+        _rewrite(a, lambda d: d.update(sheets=bad))
+        prj = Project.open(a)
+        assert prj.sheets == [] and len(prj.buildings) == 1, bad

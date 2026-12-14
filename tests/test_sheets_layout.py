@@ -143,8 +143,10 @@ def test_a_view_too_big_gives_a_warning():
 
 def test_scale_reads_as_shown_when_views_differ():
     sd = _compose(sheet=_sheet(views=[ViewSpec("plan", 100), ViewSpec("plan", 200)]))
-    assert "As shown" in sd.drawing.texts()
-    assert "1:100" not in sd.drawing.texts()
+    tb_x0 = sd.width - layout.MARGIN - layout.TITLE_W
+    block = [p.text for p in sd.drawing.prims if isinstance(p, Text) and p.pos[0] >= tb_x0]
+    assert "As shown" in block
+    assert "1:100" not in block
 
 
 def test_view_title_and_scale_under_each_view():
@@ -256,3 +258,52 @@ def test_floor_level_never_reads_negative_zero(monkeypatch):
     monkeypatch.setattr(layout._scene, "gather", tiny)
     t = _compose().drawing.texts()
     assert "Ground floor level ±0.00 = +0.00 m." in t
+
+
+# ---- final review fixes -------------------------------------------------------------------------------------------
+
+def test_the_scale_bar_reads_its_own_scale():
+    sd = _compose(sheet=_sheet(views=[ViewSpec("plan", 200), ViewSpec("plan", 100)]))
+    tb_x0 = sd.width - layout.MARGIN - layout.TITLE_W
+    bars = [p for p in sd.drawing.prims if isinstance(p, Line) and p.cls == "sheet" and p.closed
+            and np.ptp(p.pts[:, 1]) < 4 and np.ptp(p.pts[:, 0]) < 20]
+    x1 = max(b.pts[:, 0].max() for b in bars)
+    (cap,) = [p for p in sd.drawing.prims if isinstance(p, Text) and p.text == "1:200"]
+    assert x1 < cap.pos[0] < tb_x0 and cap.pos[1] < layout.MARGIN + layout.BAND_H  # beside the bar
+    assert [p for p in sd.drawing.prims if isinstance(p, Text) and p.text == "1:100"] == []
+    assert "1:100" in _compose().drawing.texts()
+
+
+def test_sections_are_lettered_in_sheet_order():
+    prj = design_box()
+    views = [ViewSpec("plan", 100), ViewSpec("section", 200), ViewSpec("section", 200, title="CUT THROUGH HALL"),
+             ViewSpec("section", 200, options={"side": "E"})]
+    t = _compose(prj, _sheet("A1", views=views)).drawing.texts()
+    assert "SECTION A-A" in t and "CUT THROUGH HALL" in t and "SECTION C-C" in t and "SECTION B-B" not in t
+    t = _compose(prj, _sheet("A1", views=views[1:2]), first_section=3).drawing.texts()
+    assert "SECTION D-D" in t and "SECTION A-A" not in t
+    assert [layout.section_letter(i) for i in (0, 1, 25, 26, 27)] == ["A", "B", "Z", "AA", "AB"]
+    assert layout.sections_before([_sheet(views=views), _sheet(views=views[1:2])], 1) == 3
+
+
+def test_the_floor_note_and_the_level_marks_share_one_datum():
+    from postterra_sketchmapper.project import Project
+    from postterra_sketchmapper.sheets import scene
+    from postterra_sketchmapper.sheets.edges import feature_edges
+    from sheets_fixtures import box_mesh
+
+    V, F = box_mesh(0, 0, 0.0, 4, 4, 3.0)  # a room level: slab bottom 0.0, its floor (base_z) the slab top 0.15
+
+    def rooms(prj, items):
+        if items is not None and 1 not in items.get("rooms", []):
+            return []
+        return [scene.GeomItem(("x", "rooms:1"), "Kitchen", V[F].copy(), feature_edges(V, F), 0.15)]
+
+    off = scene.register_geometry_source(rooms)
+    try:
+        sel = {"buildings": [], "models": [], "rooms": [1]}
+        t = _compose(Project(), _sheet(views=[ViewSpec("elevation", 100, items=sel)])).drawing.texts()
+        assert "Ground floor level ±0.00 = +0.15 m." in t
+        assert "±0.00 Ground" in t and "+2.85 Top" in t
+    finally:
+        off()

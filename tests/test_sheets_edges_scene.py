@@ -5,6 +5,7 @@ from shapely.geometry import box
 from postterra_sketchmapper.sheets import scene as scn
 from postterra_sketchmapper.sheets.edges import DETAIL, OUTLINE, edge_classes, feature_edges
 from postterra_sketchmapper.sheets.scene import default_cut_height, gather, register_geometry_source
+from postterra_sketchmapper.project import Project
 from sheets_fixtures import (add_model, box_mesh, design_box, design_courtyard, design_gable, design_l_shape,
                              design_two_buildings, design_wall_with_windows, design_with_door)
 
@@ -114,13 +115,56 @@ def test_hidden_layer_is_left_out():
 
 
 def test_lowest_base_and_default_cut():
+    """Decision 5: 1.2 m above the lowest floor of the included buildings and rooms; without any, of the models."""
     prj = design_box()
     prj.add_building(box(30, 0, 34, 4), 3.0, base_z=2.0)
     V, F = box_mesh(50, 0, 0.5, 51, 1, 2)
     add_model(prj, "M", V, F)
     sc = gather(prj, {"buildings": [prj.buildings[1].id], "models": [prj.models[0].id]})
+    assert sc.lowest_base == 2.0 and abs(default_cut_height(sc) - 3.2) < 1e-9  # the building's floor, not the model
+    sc = gather(prj, {"buildings": [], "models": [prj.models[0].id]})
     assert sc.lowest_base == 0.5 and abs(default_cut_height(sc) - 1.7) < 1e-9
     assert gather(design_box()).lowest_base == 0.0
+
+
+def test_rooms_set_the_floor_and_trees_never_do():
+    V, F = box_mesh(0, 0, 0.0, 4, 4, 3.0)  # a room level: slab bottom 0.0, its floor (base_z) the slab top 0.15
+
+    def rooms(prj, items):
+        return [scn.GeomItem(("x", "rooms:1,2"), "Rooms", V[F].copy(), feature_edges(V, F), 0.15)]
+
+    off = register_geometry_source(rooms)
+    try:
+        prj = Project()
+        add_model(prj, "Low model", *box_mesh(10, 0, -1.0, 11, 1, 1))
+        assert gather(prj).lowest_base == 0.15
+    finally:
+        off()
+    prj = design_box()
+    t = add_model(prj, "Trees", *box_mesh(20, 0, -2.0, 21, 1, 5), source="auto:trees")
+    sc = gather(prj)
+    assert sc.lowest_base == 0.0 and [i.source for i in sc.items] == ["", "auto:trees"]
+    assert scn.is_tree(sc.items[1]) and not scn.is_tree(sc.items[0])
+    prj = Project()
+    add_model(prj, "Shed", *box_mesh(0, 0, 0.3, 2, 2, 2))
+    add_model(prj, "Trees", *box_mesh(20, 0, -2.0, 21, 1, 5), source="auto:trees")
+    assert gather(prj).lowest_base == 0.3  # models without buildings: still not the trees
+    prj = Project()
+    add_model(prj, "Trees", *box_mesh(20, 0, -2.0, 21, 1, 5), source="auto:trees")
+    assert gather(prj).lowest_base == -2.0 and t is not None  # trees alone: theirs
+
+
+def test_a_broken_geometry_source_leaves_a_note_on_stderr(capsys):
+    def bad(prj, items):
+        raise RuntimeError("no rooms today")
+
+    off = register_geometry_source(bad)
+    try:
+        assert len(gather(design_box()).items) == 1
+    finally:
+        off()
+    err = capsys.readouterr().err
+    assert "PostTerra sheets: " in err and "no rooms today" in err and len(err.strip().splitlines()) == 1
 
 
 def test_buildings_draw_even_before_build_3d():

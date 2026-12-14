@@ -185,20 +185,28 @@ def write_pdf(sds, path) -> Path:
     return path
 
 
-def _compose(prj, sheet, project_name):
+def _layout():
     import postterra_sketchmapper.sheets  # noqa: F401  (registers the built-in views)
     from . import layout
 
-    return layout.compose(prj, sheet, project_name)
+    return layout
 
 
-def render_png(prj, sheet, path=None, dpi=100, project_name="") -> QtGui.QImage:
-    img = render_drawing(_compose(prj, sheet, project_name), dpi)
+def render_png(prj, sheet, path=None, dpi=100, project_name="", warnings: list | None = None,
+               first_section: int = 0) -> QtGui.QImage:
+    """The sheet as a picture (saved to path when given). The sheet's warnings, each starting with its name, are
+    added to *warnings* when it is given; first_section: how many section views the sheets before it have."""
+    sd = _layout().compose(prj, sheet, project_name, first_section=first_section)
+    if warnings is not None:
+        warnings.extend(f"{sheet.name}: {w}" for w in sd.warnings)
+    img = render_drawing(sd, dpi)
     if path is not None:
         if not img.save(str(path), "PNG"):
             raise OSError(f"Could not write {Path(path).name}: is it open in another program?")
     return img
 
 
-def export_pdf(prj, sheets, path, project_name="") -> Path:
-    return write_pdf([_compose(prj, s, project_name) for s in sheets], path)
+def export_pdf(prj, sheets, path, project_name="", warnings: list | None = None) -> Path:
+    """One page per sheet (sections lettered across them); every sheet's warnings, each starting with its sheet's
+    name, are added to *warnings* when it is given."""
+    return write_pdf(_layout().compose_all(prj, sheets, project_name, warnings), path)

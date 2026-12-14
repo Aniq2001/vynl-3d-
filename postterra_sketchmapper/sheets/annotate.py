@@ -9,8 +9,10 @@
   drawing or an extension line: when the usual place is taken they go to the other side of the chain, then to a
   second row with a short leader.
 - Labels: building and room labels in red (name, area, L x W for rectangles); door widths in red.
-- Level marks on sections and elevations (staggered in columns when close on paper); the model's own dimensions
-  where they lie in the view plane.
+- Level marks on sections and elevations (staggered in columns when close on paper), relative to the scene's floor
+  level (scene.floor_level, the same ±0.00 the sheet's note gives); the model's own dimensions where they lie in the
+  view plane.
+- The trees Auto 3D model makes (scene.is_tree) are drawn but never measured: no chain stops, no level marks.
 - Door swings: an open leaf and its quarter arc.
 
 Everything is drawn in view mm into ``ctx.drawing``; the sizes below are paper mm. Nothing here raises on odd input
@@ -20,7 +22,7 @@ Everything is drawn in view mm into ``ctx.drawing``; the sizes below are paper m
 from __future__ import annotations
 
 import math
-import sys
+from collections import Counter
 from dataclasses import dataclass
 
 import numpy as np
@@ -30,6 +32,7 @@ from shapely.ops import unary_union
 
 from .. import dimensions as _dims
 from . import kinds, linework, section
+from . import scene as _scene
 from .drawing import CHAR_W, INK, LINE_PITCH, RED, Drawing, Line, Text
 
 # ---- sizes (paper mm) -------------------------------------------------------------------------------------------------
@@ -341,12 +344,43 @@ def _shadow(ctx, it) -> list:
     return _polys(shapely.union_all(tris, grid_size=GRID * k).simplify(SIMPLIFY * k))
 
 
+def _views_regions(ctx) -> dict | None:
+    """{item key: [its regions]} of the cut the view already made (kinds.run_view cuts every item but the doors), or
+    None when there is none to take them from. Keys that are not unique are left out (they are cut again)."""
+    cut = ctx.cut
+    if cut is None or ctx.clip is None:
+        return None
+    count = Counter(it.key for it in ctx.scene.items if not it.door)
+    out = {k: [] for k, n in count.items() if n == 1}
+    for r in cut.regions:
+        if r.key in out:
+            out[r.key].append(r)
+    return out
+
+
+def _item_lines(it, clip, proj) -> list:
+    """An item's cut lines (view mm), as section.cut draws them: every loop closed, every open chain."""
+    n = np.asarray(clip[1], float).reshape(3)
+    n = n / np.linalg.norm(n)
+    at = np.asarray(clip[0], float).reshape(3) - n * float(getattr(section, "NUDGE", 0.0))
+    segs = section.plane_segments(it.tris, at, n)
+    if len(segs) == 0:
+        return []
+    loops, opens = section.chain_loops(segs)
+    out = []
+    for lp in loops:
+        l2 = np.asarray(proj.to_view(lp), float)
+        out.append(np.vstack([l2, l2[:1]]))
+    return out + [np.asarray(proj.to_view(o), float) for o in opens]
+
+
 def _structure(ctx) -> tuple:
     """What a plan's chains measure, view mm: (cut, lines, footprints, low). cut: the cut regions of every item but
-    the fixtures (_fixture_keys), unioned; lines: those items' cut lines (loops and open chains); footprints: the typed
-    buildings standing at or below the cut, each its own; low: per other item the cut misses, what it covers below
-    the cut (its footprint, else its triangles' outline). A design of fixtures alone is measured by them."""
-    items = [it for it in ctx.scene.items if not it.door]
+    the fixtures (_fixture_keys) and the trees, unioned; lines: those items' cut lines (loops and open chains);
+    footprints: the typed buildings standing at or below the cut, each its own; low: per other item the cut misses,
+    what it covers below the cut (its footprint, else its triangles' outline). A design of fixtures alone is measured
+    by them. Each item's regions come from the view's own cut where it has one (_views_regions)."""
+    items = [it for it in ctx.scene.items if not it.door and not _scene.is_tree(it)]
     fixed = _fixture_keys(ctx)
     items = [it for it in items if it.key not in fixed] or items
     clip = ctx.clip
@@ -354,18 +388,23 @@ def _structure(ctx) -> tuple:
         cut_z = float(np.asarray(clip[0], float).reshape(3)[2]) if clip is not None else math.inf
     except (TypeError, ValueError):
         cut_z = math.inf
+    made = _views_regions(ctx)
     regions, lines, feet, low = [], [], [], []
     for it in items:
-        got = None
+        got_lines, got_regions = [], []
         if clip is not None:
             try:
-                got = section.cut([it], clip[0], clip[1], ctx.proj)
+                if made is not None and it.key in made:
+                    got_lines, got_regions = _item_lines(it, clip, ctx.proj), made[it.key]
+                else:
+                    got = section.cut([it], clip[0], clip[1], ctx.proj)
+                    got_lines, got_regions = got.lines, got.regions
             except Exception:
-                got = None
-        its = [np.asarray(ln, float).reshape(-1, 2) for ln in (got.lines if got is not None else [])]
+                got_lines, got_regions = [], []
+        its = [np.asarray(ln, float).reshape(-1, 2) for ln in got_lines]
         its = [ln for ln in its if len(ln) >= 2 and np.isfinite(ln).all()]
         lines += its
-        regions += [p for r in (got.regions if got is not None else []) for p in _polys(r.polygon)]
+        regions += [p for r in got_regions for p in _polys(r.polygon)]
         fp = getattr(it, "footprint", None)
         stands = not float(getattr(it, "base_z", 0.0)) > cut_z + 1e-9
         if isinstance(it.key, tuple) and it.key[:1] == ("b",):
@@ -926,13 +965,13 @@ def _ridge(b):
 
 def levels(ctx) -> list:
     """[(z, name)] low to high: each building's base "Ground", eaves "Eaves" and roof top "Ridge" ("Top" when flat);
-    the models' lowest point "Ground" and highest "Top"; merged within LEVEL_MERGE (the building's name wins), at
-    most MAX_LEVELS."""
+    the other items' lowest base (a model's lowest point, a room level's floor) "Ground" and highest point "Top";
+    never the trees (scene.is_tree); merged within LEVEL_MERGE (the building's name wins), at most MAX_LEVELS."""
     bmap = {b.id: b for b in getattr(ctx.project, "buildings", None) or []}
     cand = []  # (z, priority, name)
-    zs = []
+    lows, highs = [], []
     for it in ctx.scene.items:
-        if it.door:
+        if it.door or _scene.is_tree(it):
             continue
         b = bmap.get(it.key[1]) if it.key[0] == "b" else None
         if b is not None:
@@ -946,9 +985,11 @@ def levels(ctx) -> list:
             z = np.asarray(it.tris, float).reshape(-1, 3)[:, 2]
             z = z[np.isfinite(z)]
             if len(z):
-                zs += [float(z.min()), float(z.max())]
-    if zs:
-        cand += [(min(zs), 0, "Ground"), (max(zs), 3, "Top")]
+                base = float(it.base_z)
+                lows.append(base if math.isfinite(base) else float(z.min()))
+                highs.append(float(z.max()))
+    if lows:
+        cand += [(min(lows), 0, "Ground"), (max(highs), 3, "Top")]
     cand = sorted((c for c in cand if math.isfinite(c[0])), key=lambda c: c[0])
     out = []
     for z, pri, name in cand:
@@ -978,8 +1019,9 @@ def _right_edge(ctx) -> float:
 
 def level_marks(ctx) -> None:
     """Sections and elevations: right of the drawing, a line long enough for its label, a filled down-pointing
-    triangle and "+3.00 Eaves" for each level, relative to the lowest ("±0.00 Ground"). Levels closer on paper than
-    LEVEL_ROOM go into columns side by side, so no label meets another or another level's line."""
+    triangle and "+3.00 Eaves" for each level, relative to the scene's floor level (scene.floor_level: "±0.00
+    Ground", the datum the sheet's note gives). Levels closer on paper than LEVEL_ROOM go into columns side by side,
+    so no label meets another or another level's line."""
     if not _looks_level(ctx):
         return
     lv = levels(ctx)
@@ -987,7 +1029,9 @@ def level_marks(ctx) -> None:
         return
     hw, h = LEVEL_TRI
     ax, ay = float(ctx.proj.anchor[0]), float(ctx.proj.anchor[1])
-    base = lv[0][0]
+    base = ctx.scene.lowest_base
+    if not math.isfinite(base):
+        base = lv[0][0]
     rows = []
     for z, name in lv:
         y = float(ctx.to_view(np.array([ax, ay, z]))[0, 1])
@@ -1195,9 +1239,8 @@ def _each(ctx, *fns) -> None:
         try:
             fn(ctx)
         except Exception as e:  # an annotation that cannot be drawn is left out; the view still draws
-            why = " ".join(str(e).split())
-            print(f"PostTerra sheets: {getattr(fn, '__name__', 'annotation')} left out of the "
-                  f"{getattr(ctx.spec, 'kind', '?')} view: {type(e).__name__}: {why}", file=sys.stderr)
+            _scene.note(f"{getattr(fn, '__name__', 'annotation')} left out of the "
+                        f"{getattr(ctx.spec, 'kind', '?')} view", e)
 
 
 def _labels_without_sizes(ctx) -> None:

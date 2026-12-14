@@ -3137,7 +3137,8 @@ class Project(GroupOps):
             prj.scenes = [{"name": str(s["name"]), "camera": _plain(s.get("camera", {}))}
                           for s in doc.get("scenes", [])]
 
-            prj.sheets = [copy.deepcopy(s) for s in doc.get("sheets", []) if isinstance(s, dict)]
+            sheets = doc.get("sheets")  # drawing sheets: anything but a list (e.g. null) is none
+            prj.sheets = [copy.deepcopy(s) for s in sheets if isinstance(s, dict)] if isinstance(sheets, list) else []
             for key in ("survey_points", "contours", "profiles"):  # survey items (survey/model.py)
                 items = doc.get(key)
                 setattr(prj, key, [copy.deepcopy(s) for s in items if isinstance(s, dict)]

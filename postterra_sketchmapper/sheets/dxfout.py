@@ -1,7 +1,8 @@
 """Writes composed sheets to DXF: one paper-space layout per sheet at real size, one layer per line class (no Qt).
 
 A composed sheet ("sd") has width and height (paper mm), drawing (a sheets.drawing.Drawing in paper mm, y up) and
-warnings. DXF paper space is millimetres from the paper's bottom-left corner, as the drawing already is.
+warnings. DXF paper space is millimetres from the paper's bottom-left corner, as the drawing already is. Hidden lines
+use the PT-HIDDEN line type, dashed as the PDF draws them (drawing.DASH, paper mm, $LTSCALE 1).
 """
 from __future__ import annotations
 
@@ -12,12 +13,13 @@ from pathlib import Path
 import ezdxf
 from ezdxf.enums import TextEntityAlignment
 
-from .drawing import CLASSES, INK, LAYERS, LINE_PITCH, Fill, Line, Logo, Text
+from .drawing import CLASSES, DASH, INK, LAYERS, LINE_PITCH, Fill, Line, Logo, Text
 
 LINEWEIGHTS = {"cut": 50, "outline": 25, "detail": 13, "hidden": 13, "dim": 13, "text": 18, "hatch": 9, "sheet": 35}
 _ALIGN = {"left": TextEntityAlignment.LEFT, "center": TextEntityAlignment.CENTER,
           "right": TextEntityAlignment.RIGHT}  # baseline alignments: the vertical offset is applied by the caller
 _BAD_NAME = re.compile(r'[<>/\\":;?*|=`\x00-\x1f]')
+HIDDEN_LTYPE = "PT-HIDDEN"
 
 
 def _true_color(rgb):
@@ -50,13 +52,16 @@ def _layout_names(names, n) -> list[str]:
 def _new_doc():
     doc = ezdxf.new("R2010", setup=True)
     doc.units = ezdxf.units.MM
-    doc.header["$LTSCALE"] = 0.3
+    doc.header["$LTSCALE"] = 1.0
+    doc.header["$PSLTSCALE"] = 1  # paper space: dashes in paper mm
+    on, off = DASH
+    doc.linetypes.add(HIDDEN_LTYPE, pattern=[on + off, on, -off], description="Hidden __ __ __")
     for cls in CLASSES:
         lay = doc.layers.get(LAYERS[cls]) if LAYERS[cls] in doc.layers else doc.layers.add(LAYERS[cls])
         lay.dxf.color = 7
         lay.dxf.lineweight = LINEWEIGHTS[cls]
         if cls == "hidden":
-            lay.dxf.linetype = "DASHED"
+            lay.dxf.linetype = HIDDEN_LTYPE
     doc.styles.get("Standard").dxf.font = "arial.ttf"
     return doc
 
@@ -122,10 +127,12 @@ def write_dxf(sds, names, path) -> Path:
     return path
 
 
-def export_dxf(prj, sheets, path, project_name="") -> Path:
+def export_dxf(prj, sheets, path, project_name="", warnings: list | None = None) -> Path:
+    """One layout per sheet (sections lettered across them); every sheet's warnings, each starting with its sheet's
+    name, are added to *warnings* when it is given."""
     import postterra_sketchmapper.sheets  # noqa: F401  (registers the built-in views)
     from . import layout
 
     sheets = list(sheets)
-    sds = [layout.compose(prj, s, project_name) for s in sheets]
+    sds = layout.compose_all(prj, sheets, project_name, warnings)
     return write_dxf(sds, [s.name for s in sheets], path)

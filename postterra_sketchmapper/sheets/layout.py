@@ -1,8 +1,11 @@
 """Lays a whole drawing sheet out in paper millimetres (no Qt).
 
 compose() builds every view of a Sheet with kinds.build_view, places them on the paper with their titles under
-them, and adds the frame, the PostTerra title block, the scale bar, the north arrow and the notes. The result is a
-SheetDrawing: width and height (paper mm, y up, (0, 0) the bottom-left corner), the Drawing and any warnings.
+them, and adds the frame, the PostTerra title block, the scale bar (captioned with its scale), the north arrow and
+the notes. The result is a SheetDrawing: width and height (paper mm, y up, (0, 0) the bottom-left corner), the
+Drawing and any warnings. Sections without a title of their own are lettered A-A, B-B, ... in sheet order
+(first_section: how many section views the sheets before this one have); compose_all composes a set of sheets
+so, and collects their warnings, each starting with its sheet's name.
 """
 from __future__ import annotations
 
@@ -204,6 +207,31 @@ def _title_block(drawing: Drawing, w: float, prj, sheet: Sheet, results, project
         x += wd
 
 
+def section_letter(i: int) -> str:
+    """A, B, ... Z, AA, AB, ... for the i-th section (from 0)."""
+    i, out = max(0, int(i)) + 1, ""
+    while i > 0:
+        i, r = divmod(i - 1, 26)
+        out = chr(65 + r) + out
+    return out
+
+
+def sections_before(sheets, index: int) -> int:
+    """How many section views the sheets before sheets[index] have (where that sheet's lettering starts)."""
+    return sum(1 for s in list(sheets)[:max(0, index)] for v in s.views if v.kind == "section")
+
+
+def _letter_sections(specs, results, first: int) -> None:
+    n = first
+    for spec, res in zip(specs, results):
+        if spec.kind != "section":
+            continue
+        if not spec.title:
+            letter = section_letter(n)
+            res.title = f"SECTION {letter}-{letter}"
+        n += 1
+
+
 def _scale_bar(drawing: Drawing, zone, scale: int):
     zx0, zy0, zx1, _zy1 = zone
     cap = min(SCALE_BAR_MAX, zx1 - zx0 - 15.0)
@@ -222,6 +250,8 @@ def _scale_bar(drawing: Drawing, zone, scale: int):
         drawing.line("sheet", ring, closed=True)
     for at, text in ((0.0, "0"), (mm / 2, f"{length / 2:g} m"), (mm, f"{length:g} m")):
         drawing.text("text", (x0 + at, y1 + 1.0), text, NOTE_H, align="center", valign="bottom")
+    # its scale beside it: on a sheet of mixed scales the bar is true to one of them only
+    drawing.text("text", (x0 + mm + 3.0, (y0 + y1) / 2), f"1:{scale}", NOTE_H, align="left", valign="middle")
 
 
 def _north_arrow(drawing: Drawing, area, north: float):
@@ -245,11 +275,13 @@ def _note_lines(prj, specs, sheet: Sheet) -> tuple:
     try:
         if any(s.items is None for s in specs) or not specs:
             sc = _scene.gather(prj, None)
-        else:
+        else:  # every key: "rooms" (and any other) are for geometry sources, and their floors count
             union = {"buildings": [], "models": []}
             for s in specs:
-                for k in union:
-                    union[k] += [i for i in s.items.get(k, []) if i not in union[k]]
+                for k, ids in s.items.items():
+                    if isinstance(ids, list):
+                        got = union.setdefault(k, [])
+                        got += [i for i in ids if i not in got]
             sc = _scene.gather(prj, union)
         base = sc.lowest_base if abs(sc.lowest_base) >= 0.005 else 0.0  # never "-0.00" (a base of -3e-15 m)
         lines.append(f"Ground floor level ±0.00 = {base:+.2f} m.")
@@ -279,11 +311,13 @@ def _notes(drawing: Drawing, zone, parts: tuple):
 
 # ---- the sheet ----------------------------------------------------------------------------------------------------
 
-def compose(prj, sheet: Sheet, project_name: str = "", today: datetime.date | None = None) -> SheetDrawing:
+def compose(prj, sheet: Sheet, project_name: str = "", today: datetime.date | None = None,
+            first_section: int = 0) -> SheetDrawing:
     w, h = paper_size(sheet.paper if sheet.paper in PAPERS else "A3", sheet.landscape)
     warnings: list = []
     specs = list(sheet.views)
     results = [_build(prj, s, warnings) for s in specs]
+    _letter_sections(specs, results, first_section)
     d = Drawing()
     boxes = _place(d, sheet, specs, results, warnings)
     _frame(d, w, h)
@@ -295,3 +329,17 @@ def compose(prj, sheet: Sheet, project_name: str = "", today: datetime.date | No
         north = float(getattr(getattr(prj, "location", None), "north", 0.0) or 0.0)
         _north_arrow(d, view_area(sheet), north)
     return SheetDrawing(w, h, d, warnings, boxes)
+
+
+def compose_all(prj, sheets, project_name: str = "", warnings: list | None = None,
+                today: datetime.date | None = None) -> list:
+    """Every sheet composed, its sections lettered on from the sheets before it; each sheet's warnings are added to
+    *warnings* (when given) as "<sheet name>: <warning>"."""
+    out, n = [], 0
+    for sheet in list(sheets):
+        sd = compose(prj, sheet, project_name, today, first_section=n)
+        n += sum(1 for v in sheet.views if v.kind == "section")
+        if warnings is not None:
+            warnings.extend(f"{sheet.name}: {w}" for w in sd.warnings)
+        out.append(sd)
+    return out

@@ -271,3 +271,8 @@ def test_few_copies_and_cut_copies_stay_as_they_are(open_window):
     win.batch.moving(win.model_actors)
     assert not _glyphs(win) and all(a.GetVisibility() for a in win.model_actors)
     win.batch.stopped()
+    win.section_on = False
+    win.set_face_style("xray")  # see-through copies are not glyphed
+    win.batch.moving(win.model_actors)
+    assert not _glyphs(win) and all(a.GetVisibility() for a in win.model_actors)
+    win.batch.stopped()

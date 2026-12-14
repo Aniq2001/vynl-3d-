@@ -15,8 +15,10 @@ MIN_COPIES = 20
 
 
 def _plain(actor) -> bool:
-    """Whether a glyph can stand in for this copy: shown, in one view only and not cut by a section."""
-    if not actor.GetVisibility() or actor.GetNumberOfConsumers() > 1:
+    """Whether a glyph can stand in for this copy: shown, in one view only, not cut by a section and not see-through
+    (one draw of many copies does not blend them as separate surfaces do)."""
+    if (not actor.GetVisibility() or actor.GetNumberOfConsumers() > 1
+            or actor.HasTranslucentPolygonalGeometry()):
         return False
     planes = actor.GetMapper().GetClippingPlanes()
     return planes is None or not planes.GetNumberOfItems()

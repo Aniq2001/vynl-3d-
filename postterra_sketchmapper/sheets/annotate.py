@@ -1,10 +1,11 @@
 """Annotations of drawing sheets in the owner's floor-plan style (decision 4) (no Qt).
 
 - Arrowed dimensions: a line with filled arrowheads (not ticks) and its text along it, on the outer side.
-- Plan chains: along every side of a plan, beyond everything drawn, a chain stopping at each corner of the drawn
-  geometry truly seen from that side and not deep behind it (and at every registered chain point, which wins over a
-  wall-face corner next to it), plus a total chain beyond it when the side has more than one span and reaches both
-  its extremes (each overall length and width shows on one side at least). Their texts never overlap each other, the
+- Plan chains: along every side of a plan, beyond everything drawn, a chain stopping at each corner of the
+  structure (footprints, opening jambs, cut walls; never frames, sills, planters or door leaves) truly seen from that
+  side and not deep behind it (and at every registered chain point, which wins over a wall-face corner next to it),
+  plus a total chain beyond it when the side has more than one span and reaches both its extremes (each overall
+  length and width shows on one side at least). Their texts never overlap each other, the
   drawing or an extension line: when the usual place is taken they go to the other side of the chain, then to a
   second row with a short leader.
 - Labels: building and room labels in red (name, area, L x W for rectangles); door widths in red.
@@ -24,12 +25,11 @@ from dataclasses import dataclass
 
 import numpy as np
 import shapely
-from shapely import affinity
 from shapely.geometry import LineString, Point, Polygon
 from shapely.ops import unary_union
 
 from .. import dimensions as _dims
-from . import kinds
+from . import kinds, linework, section
 from .drawing import CHAR_W, INK, LINE_PITCH, RED, Drawing, Line, Text
 
 # ---- sizes (paper mm) -------------------------------------------------------------------------------------------------
@@ -69,15 +69,17 @@ CHAIN_POINT_WINS = 0.5  # a corner this close (along the side) to a registered c
 SIMPLIFY = 0.002  # corners this close to the line through their neighbours are none (cut loops along a wall)
 GRID = 0.0001  # drawn lines are snapped to this grid before they are joined
 RAY_EPS = 0.005  # a corner's ray starts this far out from it
-FREE_SNAP = 0.02  # a line's loose end this close to another line is no corner (a gap left by hidden lines)
 SIL_SHRINK = 0.005  # the closed silhouette is shrunk by this before rays are tested against it
 MAX_DEPTH = 10.0  # a stop lies at most this far behind its side's outer edge (deeper ones belong to another side) ...
 END_DEPTH = 15.0  # ... a side's two extreme stops (the ends of its total) at most this far, except on the side of each
 #                   opposite pair whose extremes lie shallower: there at any depth, so each overall size shows once.
 #                   In metres, so a plan lists the same figures at every scale.
 NO_SWING = ("door_sliding", "door_shutter", "door_garage")  # drawn as they are, with no swing
+CORNER_TURN = 20.0  # degrees: a stop is where the structure's outline turns at least this much
+FIXTURES = ("Doors", "Windows", "Balconies", "Outdoor")  # library categories never measured by plan chains
+MAX_SHADOW_TRIS = 20000  # an uncut item with more triangles below the cut is taken by its convex hull
 
-_COS_TURN = math.cos(math.radians(1.0))
+_COS_CORNER = math.cos(math.radians(CORNER_TURN))
 _SIDES = (((1.0, 0.0), (0.0, 1.0)), ((1.0, 0.0), (0.0, -1.0)),  # top, bottom: (along, out) in the plan's own frame
           ((0.0, 1.0), (1.0, 0.0)), ((0.0, 1.0), (-1.0, 0.0)))  # right, left
 
@@ -317,121 +319,241 @@ def _prim_points(drawing) -> np.ndarray:
     return allp[np.isfinite(allp).all(1)]
 
 
-def _ring_segments(geom) -> np.ndarray:
-    out = []
-    for ring in _linear(geom) if geom is not None else ():
-        c = np.asarray(ring.coords, float)[:, :2]
-        if len(c) >= 2:
-            out.append(np.stack([c[:-1], c[1:]], axis=1))
-    return np.concatenate(out) if out else np.zeros((0, 2, 2))
-
-
-def _corner_candidates(parts, k: float) -> np.ndarray:
-    """(N, 2) corners of merged, noded lines: where a line turns, where lines meet, and loose ends not just short
-    of another line."""
-    if not len(parts):
-        return np.zeros((0, 2))
-    grid = GRID * k
-    simp = shapely.simplify(parts, SIMPLIFY * k)
-    cands, ends, owner = [], [], []
-    for i, p in enumerate(simp):
-        c = shapely.get_coordinates(p)
-        if len(c) < 2:
-            continue
-        if len(c) >= 4 and np.allclose(c[0], c[-1], atol=grid):
-            ring = c[:-1]
-            d1, d2 = ring - np.roll(ring, 1, axis=0), np.roll(ring, -1, axis=0) - ring
-            n = np.linalg.norm(d1, axis=1) * np.linalg.norm(d2, axis=1)
-            cosv = np.where(n > 0, (d1 * d2).sum(1) / np.where(n > 0, n, 1.0), 1.0)
-            cands.append(ring[cosv < _COS_TURN])
-        else:
-            cands.append(c[1:-1])
-            ends += [c[0], c[-1]]
-            owner += [i, i]
-    if ends:
-        E, own = np.array(ends), np.array(owner)
-        _, inv, cnt = np.unique(np.round(E / grid).astype(np.int64), axis=0, return_inverse=True, return_counts=True)
-        free = np.flatnonzero(cnt[np.asarray(inv).reshape(-1)] == 1)
-        keep = np.ones(len(E), bool)
-        if len(free):
-            qi, ti = shapely.STRtree(simp).query(shapely.points(E[free]), predicate="dwithin",
-                                                     distance=FREE_SNAP * k)
-            near = qi[ti != own[free][qi]]
-            keep[free[np.unique(near)]] = False
-        cands.append(E[keep])
-    cands = [c for c in cands if len(c)]
-    if not cands:
-        return np.zeros((0, 2))
-    C = np.concatenate(cands)
-    _, first = np.unique(np.round(C / grid).astype(np.int64), axis=0, return_index=True)
-    return C[np.sort(first)]
-
-
-def _silhouette(lines, outline, k: float):
-    """What the plan covers, doorways closed and holes filled (local mm), or None."""
+def _fixture_design(key: str) -> bool:
+    """True for a library design that sits in or against a wall without being one (FIXTURES, any door or window)."""
+    if key.startswith(("door_", "window_")):
+        return True
     try:
-        faces = list(shapely.get_parts(shapely.polygonize(shapely.get_parts(lines)))) if lines is not None else []
+        from .. import designs
+        return designs.design(key).category in FIXTURES
     except Exception:
-        faces = []
-    faces = [f for f in faces if f.geom_type == "Polygon" and f.area > 0] + _polys(outline)
+        return False
+
+
+def _fixture_keys(ctx) -> set:
+    """Keys of the items a plan's chains never measure: doors, and models of the library's doors, windows,
+    balconies, planters and the like (their frames, sills, leaves and pots stick out of the walls)."""
+    out = {it.key for it in ctx.scene.items if it.door}
+    try:
+        source = {m.id: str(getattr(m, "source", "") or "") for m in getattr(ctx.project, "models", None) or ()}
+    except Exception:
+        source = {}
+    for it in ctx.scene.items:
+        key = it.key
+        if isinstance(key, tuple) and len(key) == 2 and key[0] == "m":
+            src = source.get(key[1], "")
+            if src.startswith("design:") and _fixture_design(src[7:]):
+                out.add(key)
+    return out
+
+
+def _shadow(ctx, it) -> list:
+    """What an item covers below the plan's cut (view mm, valid polygons); a very big mesh by its convex hull."""
+    T = np.asarray(it.tris, float).reshape(-1, 3, 3)
+    if ctx.clip is not None and len(T):
+        T = linework.clip_triangles(T, ctx.clip[0], ctx.clip[1])
+    if not len(T):
+        return []
+    V = ctx.to_view(T.reshape(-1, 3)).reshape(-1, 3, 2)
+    V = V[np.isfinite(V).all(axis=(1, 2))]
+    if not len(V):
+        return []
+    k = _k(ctx)
+    if len(V) > MAX_SHADOW_TRIS:
+        return _polys(shapely.multipoints(V.reshape(-1, 2)).convex_hull)
+    tris = shapely.polygons(V)
+    tris = tris[shapely.area(tris) > 1e-9]
+    if not len(tris):
+        return []
+    return _polys(shapely.union_all(tris, grid_size=GRID * k).simplify(SIMPLIFY * k))
+
+
+def _structure(ctx) -> tuple:
+    """What a plan's chains measure, view mm: (cut, lines, footprints, low). cut: the cut regions of every item but
+    the fixtures (_fixture_keys), unioned; lines: those items' cut lines (loops and open chains); footprints: the typed
+    buildings standing at or below the cut, each its own; low: per other item the cut misses, what it covers below
+    the cut (its footprint, else its triangles' outline). A design of fixtures alone is measured by them."""
+    items = [it for it in ctx.scene.items if not it.door]
+    fixed = _fixture_keys(ctx)
+    items = [it for it in items if it.key not in fixed] or items
+    clip = ctx.clip
+    try:
+        cut_z = float(np.asarray(clip[0], float).reshape(3)[2]) if clip is not None else math.inf
+    except (TypeError, ValueError):
+        cut_z = math.inf
+    regions, lines, feet, low = [], [], [], []
+    for it in items:
+        got = None
+        if clip is not None:
+            try:
+                got = section.cut([it], clip[0], clip[1], ctx.proj)
+            except Exception:
+                got = None
+        its = [np.asarray(ln, float).reshape(-1, 2) for ln in (got.lines if got is not None else [])]
+        its = [ln for ln in its if len(ln) >= 2 and np.isfinite(ln).all()]
+        lines += its
+        regions += [p for r in (got.regions if got is not None else []) for p in _polys(r.polygon)]
+        fp = getattr(it, "footprint", None)
+        stands = not float(getattr(it, "base_z", 0.0)) > cut_z + 1e-9
+        if isinstance(it.key, tuple) and it.key[:1] == ("b",):
+            feet += _view_poly(ctx, fp) if fp is not None and stands else []
+        elif not its:
+            low += _view_poly(ctx, fp) if fp is not None and stands else _shadow(ctx, it)
+    cut = []
+    if regions:
+        k = _k(ctx)
+        try:
+            cut = _polys(shapely.union_all(regions, grid_size=GRID * k).simplify(SIMPLIFY * k))
+        except Exception:
+            cut = _polys(unary_union(regions))
+    return cut, lines, feet, low
+
+
+def _turning(c, closed: bool) -> np.ndarray:
+    """Which points of a polyline (closed: a ring, not repeating its first point) turn by CORNER_TURN or more; an
+    open line's two ends never do."""
+    out = np.zeros(len(c), bool)
+    if closed:
+        d1, d2, at = c - np.roll(c, 1, axis=0), np.roll(c, -1, axis=0) - c, slice(None)
+    elif len(c) >= 3:
+        d1, d2, at = c[1:-1] - c[:-2], c[2:] - c[1:-1], slice(1, -1)
+    else:
+        return out
+    n = np.linalg.norm(d1, axis=1) * np.linalg.norm(d2, axis=1)
+    out[at] = np.where(n > 0, (d1 * d2).sum(1) / np.where(n > 0, n, 1.0), 1.0) < _COS_CORNER
+    return out
+
+
+def _line_corners(c, closed: bool, k: float) -> np.ndarray:
+    """(N, 2) the corners of a polyline (closed: a ring): where it turns by CORNER_TURN or more, points within
+    SIMPLIFY of the line through their neighbours dropped first, never a loose end. A ring adds its extreme points
+    along the frame's axes where no corner is there, so a round shape has stops too."""
+    try:
+        c = shapely.get_coordinates(shapely.simplify(LineString(np.asarray(c, float)), SIMPLIFY * k))
+    except Exception:
+        return np.zeros((0, 2))
+    if len(c) >= 2:
+        c = c[np.r_[True, np.linalg.norm(np.diff(c, axis=0), axis=1) > GRID * k]]
+    if closed:
+        if len(c) >= 2 and np.linalg.norm(c[0] - c[-1]) <= GRID * k:
+            c = c[:-1]
+        if len(c) < 3:
+            return np.zeros((0, 2))
+    corner = _turning(c, closed)
+    out = [c[corner]]
+    if closed:
+        for axis in (0, 1):
+            for sign in (1.0, -1.0):
+                v = c[:, axis] * sign
+                at = v >= v.max() - SIMPLIFY * k
+                if not corner[at].any():
+                    out.append(c[np.flatnonzero(at)[:1]])
+    return np.concatenate(out)
+
+
+def _poly_corners(polys, k: float) -> np.ndarray:
+    """(N, 2) the corners of the polygons' outer rings (holes lie inside what the plan covers: never seen)."""
+    out = [_line_corners(np.asarray(p.exterior.coords, float), True, k) for p in polys]
+    return np.concatenate(out) if out else np.zeros((0, 2))
+
+
+def _rings(polys) -> list:
+    return [LineString(r.coords) for p in polys for r in [p.exterior, *p.interiors] if len(r.coords) >= 2]
+
+
+def _closed(faces, k: float):
+    """What the plan covers: the faces unioned, openings narrower than twice CLOSE_M closed, holes filled (or None)."""
+    faces = [f for f in faces if f is not None and not f.is_empty]
     if not faces:
         return None
     r = CLOSE_M * k
-    closed = shapely.union_all(faces).buffer(r).buffer(-r)
+    try:
+        closed = shapely.union_all(faces).buffer(r).buffer(-r)
+    except Exception:
+        return None
     filled = [Polygon(p.exterior) for p in _polys(closed)]
     return shapely.union_all(filled) if filled else None
 
 
+def _shrunk(sil, k: float):
+    if sil is None:
+        return None
+    s = sil.buffer(-SIL_SHRINK * k)
+    if s.is_empty:
+        return None
+    shapely.prepare(s)
+    return s
+
+
 @dataclass
 class _Frame:
-    """A plan's drawn geometry in its own frame (turned by -alpha; view = local @ R.T)."""
+    """A plan's structure in its own frame (turned by -alpha; view = local @ R.T). Rank 0 is what the plan cuts (and
+    the typed buildings' footprints), rank 1 what lies below the cut; a ray from a corner of rank r is stopped by the
+    structure of rank r and lower (a plinth never hides the walls above it)."""
     R: np.ndarray
-    lines: object  # noded drawn cut and outline lines
-    tree: object  # an STRtree of their pieces
-    parts: np.ndarray  # the same, merged into parts
-    sil: object  # silhouette shrunk by SIL_SHRINK (prepared) or None
-    sil_full: object
+    parts: np.ndarray  # every drawn cut and outline line, merged (chain texts keep clear of them)
+    trees: tuple  # per rank: an STRtree of the structure's lines (rays stop at them), or None
+    sils: tuple  # per rank: the structure's silhouette shrunk by SIL_SHRINK (prepared), or None
+    sil_full: object  # the whole structure's silhouette
     corners: np.ndarray  # (N, 2)
-    pts: np.ndarray  # (M, 2) every point of the geometry
+    rank: np.ndarray  # (N,)
+    pts: np.ndarray  # (M, 2) every point of the structure
     ext: np.ndarray  # (K, 2) every point of everything drawn so far
     k: float = 10.0  # view mm per metre
 
 
 def _plan_frame(ctx) -> _Frame | None:
-    outline = plan_outline(ctx)
-    segs = _drawn_segments(ctx.drawing)
-    if outline is None and not len(segs):
-        return None
-    alpha = dominant_angle(outline if outline is not None else shapely.multilinestrings(shapely.linestrings(segs)))
-    R = _rot(alpha)
-    local = affinity.rotate(outline, -alpha, origin=(0, 0)) if outline is not None and alpha else outline
-    L = segs @ R if len(segs) else _ring_segments(local)
-    if not len(L):
-        return None
     k = _k(ctx)
-    lines = shapely.union_all(shapely.linestrings(L), grid_size=GRID * k)
-    if lines.is_empty:
+    cut, lines, feet, low = _structure(ctx)
+    opens = [ln for ln in lines if np.linalg.norm(ln[0] - ln[-1]) > GRID * k]
+    shape = cut + feet + low + [LineString(ln) for ln in opens]
+    if not shape:
         return None
-    parts = shapely.get_parts(shapely.line_merge(lines))
-    sil_full = _silhouette(lines, local, k)
-    sil = None
-    if sil_full is not None:
-        sil = sil_full.buffer(-SIL_SHRINK * k)
-        sil = None if sil.is_empty else sil
-    if sil is not None:
-        shapely.prepare(sil)
-    pts = shapely.get_coordinates(lines)
-    if local is not None:
-        pts = np.vstack([pts, shapely.get_coordinates(local)])
+    alpha = dominant_angle(shapely.GeometryCollection(shape))
+    R = _rot(alpha)
+
+    def turn(g):
+        return shapely.transform(g, lambda c: c @ R) if alpha else g
+
+    cut, feet, low = [turn(p) for p in cut], [turn(p) for p in feet], [turn(p) for p in low]
+    lines = [ln @ R for ln in lines]
+    opens = [ln @ R for ln in opens]
+    hi = [LineString(ln) for ln in lines] + _rings(feet) + _rings(cut)
+    every = hi + _rings(low)
+    if not every:
+        return None
+    try:
+        noded = shapely.union_all([LineString(ln) for ln in lines], grid_size=GRID * k) if lines else None
+        faces = list(shapely.get_parts(shapely.polygonize(shapely.get_parts(noded)))) if noded is not None else []
+    except Exception:
+        faces = []
+    sil_hi = _closed(faces + cut + feet, k)
+    sil_all = _closed(faces + cut + feet + low, k)
+    rank0 = [_poly_corners(cut + feet, k)] + [_line_corners(ln, False, k) for ln in opens]
+    C0 = np.concatenate(rank0) if rank0 else np.zeros((0, 2))
+    C1 = _poly_corners(low, k)
+    corners = np.concatenate([C0, C1])
+    rank = np.r_[np.zeros(len(C0), np.int64), np.ones(len(C1), np.int64)]
+    if len(corners):  # one corner per point, the lower rank kept
+        _, first = np.unique(np.round(corners / (GRID * k)).astype(np.int64), axis=0, return_index=True)
+        first = np.sort(first)
+        corners, rank = corners[first], rank[first]
+    pts = shapely.get_coordinates(every)
+    segs = _drawn_segments(ctx.drawing)
+    drawn = shapely.linestrings(segs @ R) if len(segs) else np.array(every, dtype=object)
+    try:
+        parts = shapely.get_parts(shapely.line_merge(shapely.union_all(drawn, grid_size=GRID * k)))
+    except Exception:
+        parts = np.array(every, dtype=object)
     ext = _prim_points(ctx.drawing)
-    tree = shapely.STRtree(shapely.get_parts(lines))
-    return _Frame(R, lines, tree, parts, sil, sil_full, _corner_candidates(parts, k), pts,
+    return _Frame(R, parts, (shapely.STRtree(hi) if hi else None, shapely.STRtree(every)),
+                  (_shrunk(sil_hi, k), _shrunk(sil_all, k)), sil_all, corners, rank, pts,
                   ext @ R if len(ext) else ext, k)
 
 
-def _seen(fr: _Frame, P, O, w_to: float) -> np.ndarray:
-    """Which points see out of the plan along O: a ray from each, out to w_to, meets no drawn cut or outline line and
-    does not enter the plan's silhouette."""
+def _seen(fr: _Frame, P, O, w_to: float, rank: int = 1) -> np.ndarray:
+    """Which points see out of the plan along O: a ray from each, out to w_to, meets no line of the structure of
+    *rank* and lower and does not enter its silhouette."""
     if not len(P):
         return np.zeros(0, bool)
     eps = RAY_EPS * fr.k
@@ -439,17 +561,20 @@ def _seen(fr: _Frame, P, O, w_to: float) -> np.ndarray:
     end = P + O[None, :] * np.maximum(w_to - P @ O, 2 * eps)[:, None]
     rays = shapely.linestrings(np.stack([start, end], axis=1))
     hit = np.zeros(len(P), bool)
-    hit[np.unique(fr.tree.query(rays, predicate="intersects")[0])] = True
-    if fr.sil is not None:
-        hit |= shapely.intersects(rays, fr.sil)
+    tree, sil = fr.trees[rank], fr.sils[rank]
+    if tree is not None:
+        hit[np.unique(tree.query(rays, predicate="intersects")[0])] = True
+    if sil is not None:
+        hit |= shapely.intersects(rays, sil)
     return ~hit
 
 
 def _foot(fr: _Frame, s: float, A, O, lo: float, hi: float) -> float:
-    """How far out (along O) the plan reaches at s along A; hi when the line misses it."""
+    """How far out (along O) the structure reaches at s along A; hi when the line misses it."""
     try:
         line = LineString([A * s + O * (lo - 1.0), A * s + O * (hi + 1.0)])
-        geoms = list(fr.tree.geometries.take(fr.tree.query(line, predicate="intersects")))
+        tree = fr.trees[-1]
+        geoms = list(tree.geometries.take(tree.query(line, predicate="intersects")))
         geoms += [fr.sil_full] if fr.sil_full is not None else []
         c = np.concatenate([np.zeros((0, 2))] + [shapely.get_coordinates(line.intersection(g)) for g in geoms])
     except Exception:
@@ -457,26 +582,30 @@ def _foot(fr: _Frame, s: float, A, O, lo: float, hi: float) -> float:
     return float((c @ O).max()) if len(c) else hi
 
 
-def merge_stops(vals, feet, gap: float) -> tuple[list, list]:
-    """Stops along a side, sorted, closer than *gap* merged into the first of them; the first and the last stop are
-    always kept (the last one moves to the far end). feet: how far out the plan reaches at each stop (the largest of
-    those merged)."""
-    order = np.argsort(vals, kind="stable")
-    v, f = np.asarray(vals, float)[order], np.asarray(feet, float)[order]
-    ks, kf = [float(v[0])], [float(f[0])]
-    for x, y in zip(v[1:], f[1:]):
-        if x - ks[-1] >= gap:
-            ks.append(float(x))
-            kf.append(float(y))
-        else:
-            kf[-1] = max(kf[-1], float(y))
-    if v[-1] - ks[-1] > 1e-9:
-        if len(ks) == 1:
-            ks.append(float(v[-1]))
-            kf.append(float(f[-1]))
-        else:
-            ks[-1] = float(v[-1])
-    return ks, kf
+def merge_stops(vals, feet, gap: float, rank=None) -> tuple[list, list]:
+    """Stops along a side, sorted, none closer than *gap* but the side's two ends: the stops of the lowest rank (what
+    the plan cuts, chain points) are taken first, a higher rank's (what lies below the cut) only where they keep the
+    gap; within a rank its two extremes first, then the rest from the low end. feet: how far out the plan reaches at
+    each stop (the largest of those it stands for)."""
+    v = np.asarray(vals, float).reshape(-1)
+    f = np.asarray(feet, float).reshape(-1)
+    r = np.zeros(len(v), np.int64) if rank is None else np.asarray(rank, np.int64).reshape(-1)
+    if not len(v):
+        return [], []
+    order = []
+    for rk in np.unique(r):
+        idx = np.flatnonzero(r == rk)
+        idx = idx[np.argsort(v[idx], kind="stable")]
+        order += [int(idx[0]), int(idx[-1])] + [int(i) for i in idx[1:-1]]
+    lo, hi = order[0], order[1]
+    kept = [lo] + ([hi] if v[hi] - v[lo] > 1e-9 else [])
+    for i in order[2:] if len(order) > 2 else []:
+        if np.abs(v[kept] - v[i]).min() >= gap:
+            kept.append(i)
+    ks = np.sort(v[kept])
+    near = np.abs(v[:, None] - ks[None, :]).argmin(axis=1)
+    kf = [float(f[near == j].max()) for j in range(len(ks))]
+    return [float(s) for s in ks], kf
 
 
 # ---- chains -----------------------------------------------------------------------------------------------------------
@@ -517,8 +646,9 @@ class _Side:
     A: np.ndarray
     O: np.ndarray
     W: float
-    cv: np.ndarray  # seen corners: along, out
+    cv: np.ndarray  # seen corners: along, out, rank
     cf: np.ndarray
+    cr: np.ndarray
     cp: np.ndarray  # registered chain points: along, how far out the plan reaches there
     pf: np.ndarray
     wins: np.ndarray  # along: the chain points on this side (a corner next to one gives way to it)
@@ -541,6 +671,7 @@ class _Side:
                 keep = np.abs(self.cv[:, None] - self.wins[None, :]).min(axis=1) >= max(CHAIN_POINT_WINS * k, gap)
             vals = np.concatenate([self.cv[keep], self.cp])
             feet = np.concatenate([self.cf[keep], self.pf])
+            rank = np.concatenate([self.cr[keep], np.zeros(len(self.cp), np.int64)])
             if len(vals) < 2:
                 return None
             lo, hi = vals.min(), vals.max()
@@ -554,7 +685,7 @@ class _Side:
                 sel |= at_hi
             if sel.sum() < 2:
                 return None
-            ks, kf = merge_stops(vals[sel], feet[sel], gap)
+            ks, kf = merge_stops(vals[sel], feet[sel], gap, rank[sel])
             if len(ks) <= MAX_STOPS:
                 return _Chain(self.A, self.O, ks, kf, self.W, full=bool(lo_ok and hi_ok)) if len(ks) >= 2 else None
             gap *= 1.25
@@ -564,11 +695,13 @@ class _Side:
 def plan_chains(ctx) -> None:
     """Arrowed chains along every side of a plan, CHAIN_GAP beyond everything drawn, and a total chain TOTAL_GAP
     beyond that when a side has more than one span and reaches both its extremes; extension lines from EXT_GAP off
-    each stop's corner to EXT_OVER past their chain. Stops: the corners of the drawn cut and outline lines truly seen
-    from that side (their extension lines cross nothing drawn) and every registered chain point, where a chain point
-    on the side wins over a corner within CHAIN_POINT_WINS of it; none deeper than MAX_DEPTH behind the side's outer
-    edge but its extremes (END_DEPTH; any depth on the side of each opposite pair whose extremes lie shallower, so the
-    overall length and width show). All on "dim"."""
+    each stop's corner to EXT_OVER past their chain. Stops: the corners of the structure (_structure: footprints,
+    the jambs and corners of what the plan cuts, an uncut item's outline; never doors, window frames, sills or
+    planters) where its outline turns by CORNER_TURN or more, truly seen from that side, and every registered chain
+    point, where a chain point on the side wins over a corner within CHAIN_POINT_WINS of it; none deeper than
+    MAX_DEPTH behind the side's outer edge but its extremes (END_DEPTH; any depth on the side of each opposite pair
+    whose extremes lie shallower, so the overall length and width show). Stops are rounded to the centimetre before
+    the spans are taken, so they add up to the total. All on "dim"."""
     if not _looks_down(ctx):
         return
     fr = _plan_frame(ctx)
@@ -587,12 +720,17 @@ def plan_chains(ctx) -> None:
             sides.append(None)
             continue
         W = max(Wg, float((fr.ext @ O).max())) if len(fr.ext) else Wg
-        C = fr.corners[_seen(fr, fr.corners, O, Wg + 1.0)]
+        seen = np.zeros(len(fr.corners), bool)
+        for r in (0, 1):
+            at = fr.rank == r
+            if at.any():
+                seen[at] = _seen(fr, fr.corners[at], O, Wg + 1.0, r)
+        C, Cr = fr.corners[seen], fr.rank[seen]
         Ps = P[((P @ A) >= s0 - 1e-6) & ((P @ A) <= s1 + 1e-6)] if len(P) else np.zeros((0, 2))
         cp = Ps @ A
         pf = np.array([_foot(fr, float(s), A, O, float(w_geo.min()), Wg) for s in cp]).reshape(-1)
         wins = cp[(pf - Ps @ O) <= CHAIN_POINT_WINS * k + 1e-6] if len(cp) else cp
-        sides.append(_Side(A, O, W, C @ A, C @ O, cp, pf, wins))
+        sides.append(_Side(A, O, W, C @ A, C @ O, Cr, cp, pf, wins))
     depth = [math.inf if s is None else s.end_depth() for s in sides]
     chains = []
     for i, side in enumerate(sides):
@@ -689,10 +827,12 @@ def _draw_chains(drawing, chains: list, fr: _Frame, k: float) -> None:
         jobs = []
         for ci, c in enumerate(chains):
             n = len(c.ks) - 1
-            spans = [(c.ks[0], c.ks[-1], c.wt, True, True)] if c.has_total else []
-            spans += [(sa, sb, c.wc, i == 0, i == n - 1) for i, (sa, sb) in enumerate(zip(c.ks[:-1], c.ks[1:]))]
-            for sa, sb, w, is_first, is_last in spans:
-                text = fmt_m((sb - sa) / k)
+            cm = [round((s - c.ks[0]) / k * 100.0) for s in c.ks]  # stops to the centimetre: the spans add up
+            spans = [(c.ks[0], c.ks[-1], c.wt, True, True, cm[-1])] if c.has_total else []
+            spans += [(sa, sb, c.wc, i == 0, i == n - 1, cm[i + 1] - cm[i])
+                      for i, (sa, sb) in enumerate(zip(c.ks[:-1], c.ks[1:]))]
+            for sa, sb, w, is_first, is_last, cents in spans:
+                text = fmt_m(cents / 100.0)
                 tw = _text_w(text, DIM_TEXT)
                 jobs.append((tw + TEXT_CLEAR > sb - sa, ci, sa, sb, w, is_first, is_last, text, tw))
         jobs.sort(key=lambda j: j[0])  # texts centred on their spans first; those that don't fit find room round them
@@ -1092,8 +1232,8 @@ def _labels_without_sizes(ctx) -> None:
 
 
 def for_plan(ctx) -> None:
-    """Chains, building labels, door swings and the model's own dimensions."""
-    _each(ctx, plan_chains, building_labels, door_swings, model_dimensions)
+    """The model's own dimensions, then the chains (round them), building labels and door swings."""
+    _each(ctx, model_dimensions, plan_chains, building_labels, door_swings)
 
 
 def for_side(ctx) -> None:

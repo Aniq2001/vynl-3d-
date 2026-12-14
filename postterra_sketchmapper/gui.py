@@ -3058,8 +3058,10 @@ class MainWindow(ScaleGrips, RoomTools, SurveyTools, SuKeys,RectAxes,ComponentTo
                 for ring in [b.polygon.exterior, *b.polygon.interiors]:
                     xy = np.asarray(ring.coords)[:, :2]
                     n = len(xy)
-                    top = np.column_stack([xy, np.full(n, b.roof_z + 0.08)])
-                    bottom = np.column_stack([xy, np.full(n, b.base_z + 0.08)])
+                    # on the edges, 1:1 (a line is drawn in front of the face it lies on: vtkMapper's coincident
+                    # topology pulls lines 4 units nearer); 8 cm up, they floated over the roof edge
+                    top = np.column_stack([xy, np.full(n, b.roof_z)])
+                    bottom = np.column_stack([xy, np.full(n, b.base_z)])
                     lines += [top, bottom]
                     hard = hard_corners(xy, soft)
                     lines += [np.vstack([bottom[k], top[k]]) for k in range(n - 1) if hard[k]]

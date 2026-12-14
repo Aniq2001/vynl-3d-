@@ -993,3 +993,24 @@ def test_structure_reuses_the_views_cut():
         assert len(g) == len(w)
     assert all(np.allclose(a, b) for a, b in zip(got[1], want[1]))
     assert shapely.union_all(got[0]).symmetric_difference(shapely.union_all(want[0])).area < 1e-6
+
+
+def test_section_levels_come_only_from_what_it_keeps():
+    """A section shows the levels of what lies on its kept side; the building it cuts away adds none (elevations show
+    every item's)."""
+    from postterra_sketchmapper.sheets.kinds import run_view
+    from sheets_fixtures import design_two_buildings
+
+    def marks(spec):
+        res = run_view(design_two_buildings(), spec)[0]
+        return sorted(t.text for t in _texts(res) if t.text.endswith(("Ground", "Eaves", "Top", "Ridge")))
+
+    # building 1 is x 0..10 (6 m), building 2 x 20..32 (9 m)
+    keep_2 = ViewSpec("section", 100, options={"origin": [15, 3, 0], "normal": [1, 0, 0]})
+    keep_1 = ViewSpec("section", 100, options={"origin": [15, 3, 0], "normal": [-1, 0, 0]})
+    both = ViewSpec("section", 100, options={"origin": [5, 3, 0], "normal": [1, 0, 0]})  # cuts 1, keeps 2 too
+    assert marks(keep_2) == ["+9.00 Eaves", "±0.00 Ground"]
+    assert marks(keep_1) == ["+6.00 Eaves", "±0.00 Ground"]
+    assert marks(both) == ["+6.00 Eaves", "+9.00 Eaves", "±0.00 Ground"]
+    assert marks(ViewSpec("section", 100, options={"side": "E", "offset": -5})) == ["+9.00 Eaves", "±0.00 Ground"]
+    assert marks(ViewSpec("elevation", 100, options={"side": "S"})) == ["+6.00 Eaves", "+9.00 Eaves", "±0.00 Ground"]

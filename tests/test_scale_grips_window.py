@@ -40,7 +40,7 @@ def win(qapp, tmp_path, monkeypatch):
 @pytest.fixture
 def bld(win):
     b = win.project.add_building(box(0, 0, 6, 4), 3.0)
-    win.render_model()
+    win._after_model_change()  # the building list too
     win._select_building(b.id)
     win.set_mode("scalebld")
     return b.id

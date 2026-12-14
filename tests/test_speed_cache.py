@@ -70,7 +70,7 @@ def _reads(monkeypatch):
 
 def _files():
     root = meshcache.folder()
-    return sorted(root.glob("*/*.npz")) if root.is_dir() else []
+    return sorted(root.glob("*/*.np[yz]")) if root.is_dir() else []
 
 
 def _town(tmp_path):
@@ -269,16 +269,31 @@ def test_a_reopened_project_takes_its_pictures_from_the_cache(tmp_path, speed, m
     assert _array(Project.open(path).models[0].parts[0].image) == _array(_picture(2)) and len(seen) == 2
 
 
-def test_a_damaged_or_unwritable_picture_cache_opens_the_project(tmp_path, speed, monkeypatch):
+@pytest.mark.parametrize("damage", ["cut short", "rubbish", "a changed byte"])
+def test_a_damaged_picture_cache_file_is_decoded_again_and_rewritten(tmp_path, speed, monkeypatch, damage):
     path = _project(tmp_path)
     Project.open(path)
     (file,) = _files()
-    file.write_bytes(file.read_bytes()[:100])
+    good = file.read_bytes()
+    middle = len(good) // 2
+    file.write_bytes({"cut short": good[:middle], "rubbish": b"not a cache" * 100,
+                      "a changed byte": good[:middle] + bytes([good[middle] ^ 255]) + good[middle + 1:]}[damage])
     seen = _decodes(monkeypatch)
-    assert _array(Project.open(path).models[0].parts[0].image) == _array(_picture(1))
-    assert _array(Project.open(path).models[0].parts[0].image) == _array(_picture(1)) and len(seen) == 1
-    monkeypatch.setattr(meshcache, "folder", lambda: (_ for _ in ()).throw(PermissionError("read-only")))
-    assert _array(Project.open(path).models[0].parts[0].image) == _array(_picture(1))
+    for _ in range(2):  # decoded once, then from the rewritten file
+        assert _array(Project.open(path).models[0].parts[0].image) == _array(_picture(1)) and len(seen) == 1
+
+
+def test_an_unwritable_picture_cache_opens_the_project(tmp_path, speed, monkeypatch):
+    path = _project(tmp_path)
+
+    def locked():
+        raise PermissionError("read-only")
+
+    monkeypatch.setattr(meshcache, "folder", locked)
+    seen = _decodes(monkeypatch)
+    for _ in range(2):
+        assert _array(Project.open(path).models[0].parts[0].image) == _array(_picture(1))
+    assert len(seen) == 2
 
 
 def test_small_pictures_are_just_decoded(speed):

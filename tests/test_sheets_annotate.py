@@ -980,7 +980,9 @@ def test_structure_reuses_the_views_cut():
         calls.append([it.key for it in items])
         return real(items, *a, **k)
 
-    want = an._structure(_plan_ctx(prj))
+    ref = _plan_ctx(prj)
+    ref.cut = None  # no cut to take from: each item is cut on its own, as before
+    want = an._structure(ref)
     try:
         section.cut = counting
         got = an._structure(ctx)
@@ -989,4 +991,5 @@ def test_structure_reuses_the_views_cut():
     assert calls == []
     for g, w in zip(got, want):
         assert len(g) == len(w)
+    assert all(np.allclose(a, b) for a, b in zip(got[1], want[1]))
     assert shapely.union_all(got[0]).symmetric_difference(shapely.union_all(want[0])).area < 1e-6

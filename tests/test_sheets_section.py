@@ -341,3 +341,47 @@ def test_an_open_slab_with_its_top_at_the_cut_is_not_cut_even_beside_an_open_scr
         slab += _vface(a, b, 0.0, 1.2)
     c = _plan_cut(_SCREEN + slab)
     assert not c.regions
+
+
+# ---- Task 11 fix round 4: the retry re-cuts only the groups whose cut stayed open, each loop checked near itself ----
+
+def _grid_squares(n, size=0.5):
+    """n squares size x size m on a 1 m grid, 32 to a row (view mm at 1:100)."""
+    import shapely
+    return shapely.union_all([_mm(i % 32, i // 32, i % 32 + size, i // 32 + size) for i in range(n)])
+
+
+def test_1000_doubled_boxes_beside_one_open_face_cut_in_under_a_second():
+    """A two-sided export (every face twice, so no body is closed) with one single-sided face, a screen, that leaves
+    an open chain at the cut: only the screen's group is cut again below the plane, not the 1000 boxes whose own cuts
+    closed. The fill is the boxes' rings only."""
+    import time
+    tris = np.concatenate([(lambda V, F: V[F])(*box_mesh(i % 32, i // 32, 0, i % 32 + 0.5, i // 32 + 0.5, 3))
+                           for i in range(1000)])
+    tris = np.concatenate([tris, tris[:, ::-1], np.array(_vface((-5, -5), (-2, -5), 0, 3), float)])
+    t = time.perf_counter()
+    c = _plan_cut(tris)
+    took = time.perf_counter() - t
+    assert len(c.regions) == 1000 and _filled(c).symmetric_difference(_grid_squares(1000)).area < 1e-3
+    assert took < 1.0, f"{took:.2f} s"
+
+
+def _windowed_skin(x, y, s=0.5):
+    """Single-sided walls of an s x s m box (no top or bottom), a window 0.1..0.4 m along its south face with its sill
+    exactly at 1.2 m: cut a hair above 1.2 it is a U, a hair below a closed square."""
+    tris = _vface((x, y), (x + 0.1, y), 0, 3) + _vface((x + 0.4, y), (x + s, y), 0, 3)
+    tris += _vface((x + 0.1, y), (x + 0.4, y), 0, 1.2) + _vface((x + 0.1, y), (x + 0.4, y), 2.2, 3)
+    return tris + _vface((x + s, y), (x + s, y + s), 0, 3) + _vface((x + s, y + s), (x, y + s), 0, 3) + \
+        _vface((x, y + s), (x, y), 0, 3)
+
+
+def test_1000_retried_loops_cut_in_under_a_second():
+    """1000 such boxes in one model: every box is cut again below the plane and kept (the first cut runs along 1.7 of
+    its 2 m), and each retried loop is checked against the first cut's segments near it, not against all of them."""
+    import time
+    tris = [t for i in range(1000) for t in _windowed_skin(i % 32, i // 32)]
+    t = time.perf_counter()
+    c = _plan_cut(tris)
+    took = time.perf_counter() - t
+    assert len(c.regions) == 1000 and _filled(c).symmetric_difference(_grid_squares(1000)).area < 1e-3
+    assert took < 1.0, f"{took:.2f} s"

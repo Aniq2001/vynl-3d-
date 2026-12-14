@@ -8,9 +8,10 @@ buttress or pier against it or inside it, a cross wall, two boxes that touch) ar
 its own and the item's bodies are then joined, so one solid is never a hole in another. A body whose cut does not
 close is filled together with the other such bodies it touches (a wall stitched from several surfaces).
 
-A region is per item (one building or model), so two buildings that touch stay two regions. A region (after the
-join) that vanishes when shrunk by ``THIN_HALF`` metres is a wall (drawn solid); anything thicker is mass (drawn
-hatched).
+A region is per item (one building or model), so two buildings that touch stay two regions. After the join, the
+parts of a filled shape that are thicker than twice ``THIN_HALF`` metres (what is left of it after shrinking by
+``THIN_HALF`` and growing back) are mass (drawn hatched); the rest are walls (drawn solid), so a buttress or a pier
+joined to a thin wall does not turn the whole wall into mass.
 """
 from __future__ import annotations
 
@@ -25,6 +26,7 @@ from .edges import WELD
 ON_PLANE = 1e-9  # m: a corner this close to the plane counts as on the positive side
 KEY_ROUND = 1e-6  # m: corners closer than this are one point when chaining
 THIN_HALF = 0.4  # m: a region that vanishes when shrunk by this is a wall
+SLIVER = 1e-6  # m: a wall piece thinner than twice this, left between mass and the shape's edge, is float noise
 
 
 @dataclass
@@ -248,8 +250,21 @@ def _thin(poly, k) -> bool:
 
 
 def _regions(key, loops2d, k) -> list:
-    """The regions of one body's loops (view mm, k paper mm per metre)."""
+    """The regions of one body's loops (view mm, k paper mm per metre), each classed whole."""
     return [Region(key, p, _thin(p, k)) for p in _filled(loops2d)]
+
+
+def _classed(key, poly, k) -> list:
+    """The regions of one filled shape: its parts thicker than 2 * THIN_HALF are mass, the rest walls."""
+    core = poly.buffer(-THIN_HALF * k, join_style="mitre")
+    if core.is_empty:
+        return [Region(key, poly, True)]
+    thick = core.buffer((THIN_HALF + SLIVER) * k, join_style="mitre").intersection(poly)
+    rest = poly.difference(thick)
+    out = [Region(key, g, False) for g in shapely.get_parts(thick) if g.geom_type == "Polygon" and g.area >= 1e-9]
+    out += [Region(key, g, True) for g in shapely.get_parts(rest)
+            if g.geom_type == "Polygon" and g.area >= 1e-9 and not g.buffer(-SLIVER * k).is_empty]
+    return out
 
 
 def _item_regions(it, origin, normal, proj) -> list:
@@ -288,7 +303,7 @@ def _item_regions(it, origin, normal, proj) -> list:
     if len(polys) > 1:
         polys = [g for g in shapely.get_parts(shapely.union_all(polys))
                  if g.geom_type == "Polygon" and g.area >= 1e-9]
-    return [Region(it.key, p, _thin(p, proj.k)) for p in polys]
+    return [r for p in polys for r in _classed(it.key, p, proj.k)]
 
 
 def cut(items, origin, normal, proj) -> Cut:

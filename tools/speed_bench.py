@@ -1,6 +1,6 @@
 """Time a big scene: opening, the first frame, orbiting as during a real drag, one still frame, memory and reopening.
 
-    python tools/speed_bench.py --scene stpeter|city|copies --work DIR [--out FILE.json] [--profile]
+    python tools/speed_bench.py --scene stpeter|city|copies|empty --work DIR [--out FILE.json] [--profile]
 
 The window runs on a hidden desktop (tools/hidden_desktop.py): nothing shows on the screen. Features come from the
 environment (``POSTTERRA_FEATURES=speed``). The app's settings and data go under DIR (the user's are not touched),
@@ -27,7 +27,7 @@ sys.path[:0] = [p for p in (str(ROOT), str(ROOT / "tools")) if p not in sys.path
 
 import hidden_desktop  # noqa: E402
 
-SCENES = ("stpeter", "city", "copies")
+SCENES = ("stpeter", "city", "copies", "empty")
 NO_MESH = 3  # the child's exit code: this file holds no mesh, try the next
 FRAMES, STEP, STILLS = 120, 3.0, 20
 SIZE = (1600, 1000)
@@ -111,7 +111,17 @@ def scene_files(scene: str, work: Path) -> list[Path]:
                 / "St Peter Church Kuching.ptsm"]
     if scene == "city":
         return [profile / "Desktop" / "100 Testing" / "100 gdb" / n for n in GDBS]
-    return [work / "copies.ptsm"]
+    return [work / f"{scene}.ptsm"]
+
+
+def build_empty(path) -> Path:
+    """An empty design: what memory the window itself takes."""
+    from postterra_sketchmapper.project import Project
+
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    Project().save(path)
+    return path
 
 
 # --------------------------------------------------------------------------- measuring (on the hidden desktop)
@@ -220,7 +230,7 @@ def measure(scene: str, path: Path, phase: str, result: Path, profile_out: Path 
         settle(0.3)
         return 0
     first_frame_ms = frame()
-    if not win.model_objs:
+    if not win.model_objs and scene != "empty":
         return NO_MESH
     out = {"scene": scene, "file": path.name, "features": sorted(n for n in features.NAMES if features.enabled(n)),
            "open_s": round(open_s, 3), "load_s": round(spent["load"], 3),
@@ -324,6 +334,8 @@ def main(argv=None) -> int:
     files = scene_files(args.scene, args.work)
     if args.scene == "copies" and not files[0].exists():
         build_copies(files[0])
+    if args.scene == "empty":
+        build_empty(files[0])
     for path in files:
         if not path.exists():
             continue

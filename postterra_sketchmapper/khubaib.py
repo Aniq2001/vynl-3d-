@@ -364,7 +364,8 @@ def dressed(objs: list, prj, outfit: str) -> list:
             out.append(o)
             continue
         vertices, faces = view_mesh(m, outfit)
-        out.append(replace(o, vertices=vertices, faces=faces, uv=uv.copy(), image=picture(outfit)))
+        out.append(replace(o, vertices=vertices, faces=faces, uv=uv.copy(), image=picture(outfit), instance=None,
+                           source=None))
     return out
 
 

@@ -19,6 +19,7 @@ from shapely.geometry.polygon import orient
 from . import compact as compacting
 from . import dimensions as dims
 from . import export as exp
+from . import features
 from . import mapphoto
 from .geo import GeoFrame, Location
 from .groups import ComponentDef, Group, GroupOps, content_signature
@@ -233,6 +234,15 @@ def _building_from_row(b: dict) -> Building:
                     top_z=b.get("top_z"), name=b.get("name", ""), layer=str(b.get("layer", DEFAULT_LAYER)),
                     solid=Solid.from_dict(b["solid"]) if b.get("solid") else None,
                     roof=RoofPiece.from_dict(b["roof"]) if b.get("roof") else None)  # as saved, never rebuilt
+
+
+def _similarity(m) -> bool:
+    """Whether 4x4 *m* only turns, moves and scales evenly (no mirror, stretch or shear)."""
+    r = m[:3, :3]
+    g = r.T @ r
+    s2 = float(np.trace(g)) / 3.0
+    return bool(s2 > 0 and np.abs(g - s2 * np.eye(3)).max() <= 1e-9 * s2 and np.linalg.det(r) > 0
+                and np.array_equal(m[3], (0.0, 0.0, 0.0, 1.0)))
 
 
 def _copy_sticker(st: Sticker) -> Sticker:
@@ -2825,16 +2835,27 @@ class Project(GroupOps):
             out = self._building_mesh_objects(hidden, plain)
         else:
             out = self._mesh_data_objects(plain) if scan else []
+        share = features.enabled("speed")
+        uses, marked = {}, []  # key -> models drawing it; the surfaces that may share
         for m in self.models:
             if m.id in hidden_models:
                 continue
             painted = m.color is not None and not plain
-            for name, v, f, uv, image, color in m.world_parts():
+            placed = share and _similarity(m.matrix)  # mirrored or stretched: a mapper of its own
+            for p, (name, v, f, uv, image, color) in zip(m.parts, m.world_parts()):
                 if painted:
                     out.append(exp.SceneObject(f"{m.name}_{name}", v, f, color=tuple(m.color), model_id=m.id))
                 else:
                     out.append(exp.SceneObject(f"{m.name}_{name}", v, f, uv=uv, image=image,
                                                color=color or self.colors[WALL], model_id=m.id))
+                if placed and len(f):
+                    o = out[-1]
+                    key = (id(p.vertices), id(p.faces), id(o.uv))
+                    uses.setdefault(key, set()).add(m.id)
+                    marked.append((o, key, m.matrix, p))
+        for o, key, matrix, p in marked:
+            if len(uses[key]) > 1:
+                o.instance, o.source = (key, matrix.copy()), p
         return out
 
     def _mesh_data_objects(self, plain: bool) -> list:

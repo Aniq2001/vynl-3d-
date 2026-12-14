@@ -26,6 +26,9 @@ class SceneObject:
     opacity: float = 1.0
     building_ids: np.ndarray | None = None  # per face, for picking buildings in the viewer
     model_id: int | None = None  # the imported model (Project.models) this surface belongs to
+    # copies that may draw with one mapper (ui/instancing.py): (key, the copy's 4x4 matrix) and the MeshPart
+    instance: tuple | None = None
+    source: object = None
 
 
 # =========================================================================== outlines

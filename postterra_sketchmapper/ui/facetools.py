@@ -93,10 +93,11 @@ def line_point_on_face(poly, prev, q, tol: float, step: float = 0.0, lock_deg: f
     return None, None
 
 
-def solid_edge_lines(s: Solid, soft_deg: float = 20.0, lift: float = 0.02) -> list:
+def solid_edge_lines(s: Solid, soft_deg: float = 20.0, lift: float = 0.0) -> list:
     """The lines SketchUp draws on a shaped building: every edge where its faces fold by the Soften angle or more,
     and the lines drawn across one flat face (between two parts of a wall), but not the soft folds of a curved or
-    many-sided wall. Joined into polylines and lifted *lift* off the faces (never down into the ground)."""
+    many-sided wall. Joined into polylines, on the edges (1:1: the 3D view draws a line in front of the faces it lies
+    on), or lifted *lift* off the faces (never down into the ground)."""
     if not len(s.faces):
         return []
     normals = np.array([s.normal(f) for f in range(len(s.faces))])

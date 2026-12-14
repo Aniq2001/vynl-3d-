@@ -148,7 +148,8 @@ def _material_oracle(prj, ctx):
             V, F = by_id[it.key[1]].world_mesh()
         else:
             V, F = it.tris.reshape(-1, 3), np.arange(3 * len(it.tris)).reshape(-1, 3)
-        for body in trimesh.Trimesh(vertices=V, faces=F, process=True).split(only_watertight=False):
+        # repair=False: by default trimesh fills a body's small holes, which would close St Peter's bottomless caps
+        for body in trimesh.Trimesh(vertices=V, faces=F, process=True).split(only_watertight=False, repair=False):
             path = body.section(plane_origin=origin, plane_normal=normal)
             if path is None:
                 continue

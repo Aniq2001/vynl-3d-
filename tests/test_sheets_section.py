@@ -123,15 +123,36 @@ def test_inner_ring_touching_the_middle_of_an_outer_edge():
         assert abs(regs[0].polygon.area - 94) < 1e-6
 
 
-def test_box_inside_a_box_sharing_a_corner_gives_a_hole():
+def test_box_inside_a_box_sharing_a_corner_is_a_solid_inside_a_solid():
+    """Two closed boxes are two solids (Task 11 fix round 1: the fill is per body), even where one stands inside the
+    other and they share a corner edge: the inner one is not a hole."""
     V, F = box_mesh(0, 0, 0, 10, 10, 3)
     V2, F2 = box_mesh(0, 0, 0, 4, 4, 3)
     V2 = V2.copy()  # sheared so it shares only the corner (0, 0): (0,0) (4,1) (5,5) (1,4), area 15
     V2[:, :2] = np.column_stack([V2[:, 0] + 0.25 * V2[:, 1], V2[:, 1] + 0.25 * V2[:, 0]])
     tris = np.concatenate([V[F], V2[F2]])
     c = cut([GeomItem(key=("m", 1), name="x", tris=tris, edges=None, base_z=0.0)], (0, 0, 1.2), Z_UP, _proj_plan())
+    assert len(c.regions) == 1 and not c.regions[0].polygon.interiors
+    assert abs(c.regions[0].polygon.area - 100 * 100) < 1e-3
+
+
+def _solid_with_a_corner_hole(h=3.0):
+    """One closed solid: the square (0,0)-(10,10) less the triangle (0,0) (3,1) (1,3), a hole touching the shell at
+    the corner (0, 0); area 96."""
+    top = [((10, 0), (10, 10), (0, 10)), ((10, 0), (0, 10), (1, 3)), ((10, 0), (1, 3), (3, 1)),
+           ((0, 0), (10, 0), (3, 1)), ((0, 0), (1, 3), (0, 10))]  # counter-clockwise seen from above
+    tris = [[(x, y, h) for x, y in t] for t in top] + [[(x, y, 0.0) for x, y in t[::-1]] for t in top]
+    for ring in ([(0, 0), (10, 0), (10, 10), (0, 10)], [(0, 0), (1, 3), (3, 1)]):  # material on the left
+        for (ax, ay), (bx, by) in zip(ring, ring[1:] + ring[:1]):
+            tris += [[(ax, ay, 0.0), (bx, by, 0.0), (bx, by, h)], [(ax, ay, 0.0), (bx, by, h), (ax, ay, h)]]
+    return np.array(tris, float)
+
+
+def test_a_hole_touching_its_shell_at_a_corner_in_one_solid():
+    tris = _solid_with_a_corner_hole()
+    c = cut([GeomItem(key=("m", 1), name="x", tris=tris, edges=None, base_z=0.0)], (0, 0, 1.2), Z_UP, _proj_plan())
     assert len(c.regions) == 1 and len(c.regions[0].polygon.interiors) == 1
-    assert abs(c.regions[0].polygon.area - (100 - 15.0) * 100) < 1e-3
+    assert abs(c.regions[0].polygon.area - 96 * 100) < 1e-3
 
 
 def test_a_doubled_segment_does_not_split_a_loop():

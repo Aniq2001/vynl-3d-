@@ -66,5 +66,5 @@ def _survey_sheet_kinds_unregistered():
     import sys
 
     mod = sys.modules.get("postterra_sketchmapper.survey.sheet_views")
-    if mod is not None:
+    if mod is not None and hasattr(mod, "unregister"):  # a test may put a stand-in module there
         mod.unregister()

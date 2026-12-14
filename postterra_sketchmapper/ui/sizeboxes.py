@@ -3,7 +3,8 @@ box into a small typing field with the number ready to replace. Enter makes the 
 its far end moves, Project.set_wall_length); Esc or a click elsewhere leaves it as it was. Curves ("curve 12.30 m",
 "around 40.00 m") are only shown, not typed into.
 
-MainWindow._render_dimensions fills self._size_boxes; click_at asks _size_box_click first in the Select tool."""
+MainWindow._render_dimensions fills self._size_boxes; click_at asks _size_box_click first in the Select tool, and a
+press asks _size_box_press first in Move, Rotate and Scale (a Scale grip right under a label keeps the press)."""
 from __future__ import annotations
 
 from typing import NamedTuple
@@ -12,6 +13,9 @@ import numpy as np
 from PySide6 import QtCore, QtWidgets
 
 from .. import cad
+
+
+LABEL_TOOLS = ("movebld", "rotatebld", "scalebld")  # the size labels take a press in these tools too
 
 
 class SizeBox(NamedTuple):
@@ -73,6 +77,14 @@ class SizeBoxes:
                 if best is None or d < best[0]:
                     best = (d, box)
         return None if best is None else best[1]
+
+    def _size_box_press(self, x, y) -> bool:
+        """A press on a size label in Move, Rotate or Scale opens its typing field (Select opens it on the click,
+        click_at) instead of moving, turning or scaling the building."""
+        if self.click_mode not in LABEL_TOOLS or not self._size_box_click(x, y):
+            return False
+        self._press_pos = None  # not a click as well: that would draw the labels again and close the field
+        return True
 
     def _size_box_click(self, x, y) -> bool:
         box = self._size_box_at(x, y) if self._size_boxes else None

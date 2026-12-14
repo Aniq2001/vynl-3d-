@@ -15,7 +15,7 @@ DEFAULTS: dict[str, bool] = {
     "sheets": False,  # drawing sheets: plan, section, elevation, site plan, long profile to PDF and DXF
     "survey": True,  # survey points, ground from points or a height map, contours, path and long profile
     "rooms": True,  # Room tool, room labels and Wall pull
-    "speed": False,  # instancing, chunked drawing and the prepared-mesh cache for big scenes
+    "speed": True,  # component copies share geometry; disk cache for imported GDBs and project pictures
 }
 NAMES = tuple(DEFAULTS)
 

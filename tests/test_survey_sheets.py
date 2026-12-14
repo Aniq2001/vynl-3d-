@@ -168,3 +168,28 @@ def test_window_registers_only_with_survey_on(monkeypatch):
     monkeypatch.setattr(features, "enabled", lambda name: False)
     survey_tools.SurveyTools._init_survey_tools(type("W", (), {})())
     assert "profile" not in kinds.VIEW_KINDS
+
+
+def test_a_new_long_profile_view_picks_the_profile_and_draws():
+    prj, _t = _design()
+    opts = kinds.new_options(prj, "profile", None)
+    assert opts == {"profile": 3, "exaggeration": 2, "step": 1.0}
+    res = kinds.build_view(prj, ViewSpec("profile", 200, options=opts))
+    assert res.drawing.lines("outline") and not res.note
+    length, height = kinds.view_extent(prj, ViewSpec("profile", 100, options=opts))
+    assert length == pytest.approx(20 + np.hypot(20, 10))
+    assert height > 2.0  # the height range times the exaggeration
+
+
+def test_long_profile_hooks_without_a_profile():
+    prj, _t = _design()
+    prj.profiles = []
+    assert kinds.new_options(prj, "profile", None) == {}
+    assert kinds.view_extent(prj, ViewSpec("profile", 100)) is None
+
+
+def test_site_plan_extent_covers_the_survey():
+    prj, _t = _design()
+    boxes = kinds.contributor_boxes(prj, ViewSpec("site", 100))
+    assert (-5.0, -5.0, 20.0, 20.0) in boxes
+    assert not kinds.contributor_boxes(prj, ViewSpec("site", 100, items={"buildings": [1]}))

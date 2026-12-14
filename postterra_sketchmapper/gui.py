@@ -4640,6 +4640,8 @@ class MainWindow(ScaleGrips, RoomTools, SurveyTools, SuKeys,RectAxes,ComponentTo
             self._abort("press")
         elif self.click_mode == "room" and self._room_press(x, y):  # a room's box or a Wall pull (ui/roomtool.py)
             self._abort("press")
+        elif self._size_box_press(x, y):  # Move / Rotate / Scale: a size label, typed into (ui/sizeboxes.py)
+            self._abort("press")
         elif self.click_mode in DRAG_TOOLS and self._begin_drag(x, y):
             self._abort("press")
 

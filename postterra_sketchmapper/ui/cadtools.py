@@ -423,6 +423,8 @@ class CadTools:
                 return
             if hasattr(self, "_room_typed") and self._room_typed(text):  # a room's size, a wall pull's distance
                 return
+            if hasattr(self, "_grip_typed") and self._grip_typed(text):  # a Scale grip's 2, 2,1,1 or 9m
+                return
             if not text:
                 if hasattr(self, "_ext_finish") and self._ext_finish():  # ends a Pipe / Copy Along Path path
                     return

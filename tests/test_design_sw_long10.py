@@ -10,6 +10,7 @@ import numpy as np
 import pytest
 from scipy.sparse import coo_matrix
 from scipy.sparse.csgraph import connected_components
+from shapely import affinity
 
 from postterra_sketchmapper import design_sarawak as sw
 from postterra_sketchmapper import design_sw_long10 as lg
@@ -36,14 +37,20 @@ def _words(key, parts) -> set:
     return {ds.part_word(name, p) for p in parts}
 
 
-def _pieces(part) -> int:
-    """How many separate closed pieces a part is made of."""
+def _components(part) -> list:
+    """The vertices of each separate closed piece of a part."""
     V, F = np.asarray(part.vertices), np.asarray(part.faces)
     uniq, inv = np.unique(np.round(V, 6), axis=0, return_inverse=True)
     F = inv.ravel()[F]
     e = np.vstack([F[:, [0, 1]], F[:, [1, 2]]])
     n = len(uniq)
-    return connected_components(coo_matrix((np.ones(len(e)), (e[:, 0], e[:, 1])), shape=(n, n)), directed=False)[0]
+    k, lab = connected_components(coo_matrix((np.ones(len(e)), (e[:, 0], e[:, 1])), shape=(n, n)), directed=False)
+    return [uniq[lab == i] for i in range(k)]
+
+
+def _pieces(part) -> int:
+    """How many separate closed pieces a part is made of."""
+    return len(_components(part))
 
 
 # ------------------------------------------------------------------ the catalogue
@@ -109,7 +116,8 @@ def test_the_notched_ladder_has_a_notch_for_each_step():
 
 # ------------------------------------------------------------------ the longhouse section
 LONG_WORDS = {"posts", "beams", "joists", "floor", "tanju slats", "tanju joists", "walls", "wall frame", "doors",
-              "door frames", "thresholds", "rail", "gable", "hearths", "hearth stones", "drying racks", "loft",
+              "door frames", "thresholds", "rail", "gable", "hearths", "hearth frames", "hearth stones", "drying racks",
+              "loft",
               "roof frame", "ridge beam", "rafters", "battens", "thatch", "eave fringe", "ridge cap", "ridge ties",
               "lashings", "ladder"}
 
@@ -137,6 +145,29 @@ def test_the_longhouse_section_has_its_rooms_stilts_ruai_tanju_and_roof():
     assert ladder[:, 1].max() <= deck[:, 1].min() + 0.3  # in front of the tanju
     roof = _all([_part(parts, "thatch")])
     assert roof[:, 1].min() > deck[:, 1].min() + 0.5  # the tanju is open to the sky
+    # each hearth is a timber box filled with earth, the fill a little below the box's rim
+    assert _pieces(_part(parts, "hearth frames")) == 4 * 4
+    assert tuple(_part(parts, "hearth frames").color) == sw.BELIAN
+    rim = _all([_part(parts, "hearth frames")])[:, 2].max()
+    assert _all([_part(parts, "hearths")])[:, 2].max() < rim
+
+
+def test_the_longhouse_rooms_have_their_real_depths():
+    """Tanju about 3 m, ruai 4-5 m, bilik about 6-7 m (Sather; Sarawak Cultural Village); the tall main posts stand
+    under the ridge beam."""
+    yf, y1, y2, y3 = lg.longhouse_lines(15.0)
+    assert y3 - yf == pytest.approx(15.0)
+    assert y1 - yf == pytest.approx(3.0, abs=0.1)
+    assert 4.0 <= y2 - y1 <= 5.2
+    assert 6.0 <= y3 - y2 <= 7.5
+    parts = ds.build("longhouse_section")
+    rail = _all([_part(parts, "rail")])
+    assert rail[:, 1].mean() == pytest.approx(y1, abs=0.1)  # the rail along the ruai's front
+    sill = _all([_part(parts, "thresholds")])
+    assert sill[:, 1].min() < y2 < sill[:, 1].max() + 0.1  # the doors in the wall between ruai and bilik
+    tall = max(_components(_part(parts, "posts")), key=lambda v: v[:, 2].max())
+    beam = _all([_part(parts, "ridge beam")])
+    assert tall[:, 1].mean() == pytest.approx(beam[:, 1].mean(), abs=0.02)  # the main posts carry the ridge beam
 
 
 def test_the_longhouse_section_follows_its_sliders():
@@ -195,18 +226,54 @@ def test_the_atap_roof_is_laid_in_courses_with_ties_and_a_ragged_eave():
     assert len(fringe.vertices) > 8 * lg.fringe_teeth(10.0)  # a tassel of leaf tips every hand-width
     assert lg.fringe_teeth(60.0) <= lg.MAX_TEETH
     assert lg.thatch_courses(40.0) <= lg.MAX_COURSES and lg.thatch_courses(6.0) >= 15
-    # the rows are stepped: the thatch's top is not one flat plane
-    th = _all([_part(parts, "thatch")])
-    side = th[th[:, 1] > 1.0]
-    n = np.array([0.0, math.sin(math.radians(45.0)), math.cos(math.radians(45.0))])
-    h = side @ n
-    assert np.ptp(h) > 0.08
+
+    assert "eave" in ds.design("roof_atap").tip  # it says it rests on its eave tips
+
+
+def _rows_down_the_slope(parts, pitch):
+    """Each row of thatch on the +y slope as (s, h) of its vertices: s down the slope, h off it."""
+    p = math.radians(pitch)
+    et = np.array([0.0, math.cos(p), -math.sin(p)])
+    en = np.array([0.0, math.sin(p), math.cos(p)])
+    rows = [v for v in _components(_part(parts, "thatch")) if v[:, 1].mean() > 0.0]
+    rows = [(v @ et, v @ en) for v in rows]
+    return sorted(rows, key=lambda r: r[0].max())
+
+
+@pytest.mark.parametrize("pitch", (45.0, 30.0, 60.0))
+def test_the_atap_rows_overlap_and_step_down_at_every_butt(pitch):
+    parts = ds.build("roof_atap", {"pitch": pitch})
+    rows = _rows_down_the_slope(parts, pitch)
+    slope = 5.0 / math.cos(math.radians(pitch))
+    assert len(rows) == lg.thatch_courses(slope)
+    drops = []
+    for (s_up, h_up), (s_lo, h_lo) in zip(rows[:-1], rows[1:]):
+        butt = s_up.max()  # the upper row's lowest leaf tip
+        assert s_lo.min() < butt - 0.2  # the row below starts well under the row over it (they overlap)
+        top_up = h_up[s_up > butt - 0.12].max()  # the upper row's top at its thick butt
+        key = np.round(s_lo, 3)  # the row below's top: its highest point at each line across it, in between flat
+        ks = np.unique(key)
+        top_lo = np.array([h_lo[key == k].max() for k in ks])
+        drops.append(top_up - np.interp(butt + 0.03, ks, top_lo))  # down onto the row below, just past the butt
+    assert min(drops) > 0.05, np.round(drops, 3)  # a sawtooth: one clear step per course
+
+
+def test_the_atap_battens_are_tied_to_the_rafters():
+    for length, cap in ((10.0, lg.ROOF_TIES), (60.0, lg.ROOF_TIES)):
+        parts = ds.build("roof_atap", {"length": length})
+        C = lg.thatch_courses(5.0 / math.cos(math.radians(45.0)))
+        nr = lg.rafter_pairs(length)
+        ties = lg.batten_ties(C, nr, cap)
+        assert ties <= cap and ties >= min(2 * C * nr, cap) // 2
+        # a ring at each rafter's foot, two over the ridge, and the batten ties
+        assert _pieces(_part(parts, "lashings")) == 4 * nr + ties
+    assert lg.batten_ties(21, 17, lg.ROOF_TIES) == 2 * 21 * 17  # a small roof: every crossing tied
 
 
 # ------------------------------------------------------------------ the baruk
 BARUK_WORDS = {"posts", "joists", "ring beams", "floor", "walls", "wall bands", "wall plate", "door", "door frame",
-               "shutters", "railing", "rafters", "battens", "thatch", "eave fringe", "hatch", "finial", "hornbill",
-               "ladder", "lashings", "hearth", "hearth stones"}
+               "shutters", "railing", "rafters", "battens", "thatch", "eave fringe", "hatch", "hatch frame", "finial",
+               "hornbill", "ladder", "lashings", "hearth", "hearth frame", "hearth stones"}
 
 
 def test_the_baruk_stands_round_on_its_posts():
@@ -233,6 +300,41 @@ def test_the_baruk_stands_round_on_its_posts():
     assert np.hypot(walls[:, 0], walls[:, 1]).max() < 4.0 - 0.5  # a gallery ring round the walls
 
 
+@pytest.mark.parametrize("vals", ({}, {"diameter": 5.0, "stilt": 1.5, "roof_h": 4.0},
+                                  {"diameter": 12.0, "stilt": 4.0, "roof_h": 12.0}))
+def test_the_baruk_hatch_opens_a_hole_in_the_thatch(vals):
+    v = {**ds.design("baruk").values(), **vals}
+    parts = ds.build("baruk", v)
+    z_top, z_bot, a_h, half = lg.baruk_hatch(v["diameter"], v["stilt"], v["roof_h"])
+    th = _all([_part(parts, "thatch")])
+    ang = np.abs(np.arctan2(th[:, 1], th[:, 0]) - a_h)
+    r = np.hypot(th[:, 0], th[:, 1])
+    hole = (ang * r < 0.6 * half) & (th[:, 2] < z_top - 0.05) & (th[:, 2] > z_bot + 0.05)
+    assert not hole.any()  # no thatch over the opening
+    ring = (ang * r > 2.0 * half) & (th[:, 2] < z_top - 0.05) & (th[:, 2] > z_bot + 0.05)
+    assert ring.any()  # but all round the rest of the cone
+    # the hatch: its own short rows of thatch on a bamboo frame, propped open
+    assert _pieces(_part(parts, "hatch")) >= 3
+    assert tuple(_part(parts, "hatch").color) == sw.ATAP
+    assert _pieces(_part(parts, "hatch frame")) >= 5  # two rails, two bars and the prop
+    assert tuple(_part(parts, "hatch frame").color) == sw.BAMBOO
+    for b in _components(_part(parts, "battens")):  # every batten is a hoop round the cone, not the prop
+        assert abs(b[:, 0].mean()) < 0.05 and abs(b[:, 1].mean()) < 0.05
+    hv = _all([_part(parts, "hatch")])
+    assert hv[:, 2].min() > z_bot - 0.6 and hv[:, 2].max() < z_top + 0.4
+    # the hearth: a belian box frame filled with earth
+    assert _pieces(_part(parts, "hearth frame")) == 4
+    assert _all([_part(parts, "hearth")])[:, 2].max() < _all([_part(parts, "hearth frame")])[:, 2].max()
+
+
+def test_the_hornbill_perches_beside_the_spire_not_through_it():
+    parts = ds.build("baruk")
+    bird = _all([_part(parts, "hornbill")])
+    assert np.hypot(bird[:, 0], bird[:, 1]).min() > 0.14  # clear of the spire and its collars
+    fin = _all([_part(parts, "finial")])
+    assert np.hypot(fin[:, 0], fin[:, 1]).max() > 0.45  # a perch reaches out to its feet
+
+
 def test_the_baruk_follows_its_sliders():
     assert lg.baruk_posts(12.0) > lg.baruk_posts(8.0) > lg.baruk_posts(5.0) >= 6
     for D, s, r in ((5.0, 1.5, 4.0), (12.0, 4.0, 12.0)):
@@ -244,7 +346,7 @@ def test_the_baruk_follows_its_sliders():
 
 
 # ------------------------------------------------------------------ the aso panel
-ASO_WORDS = {"board", "border", "fills", "outlines", "grooves", "accents"}
+ASO_WORDS = {"board", "border", "fills", "outlines", "grooves", "accents", "red line"}
 
 
 def test_the_aso_panel_hangs_on_the_wall_symmetric():
@@ -278,7 +380,48 @@ def test_the_aso_head_has_its_eye_teeth_and_curls():
     assert len(s["teeth"].geoms if hasattr(s["teeth"], "geoms") else [s["teeth"]]) >= 2 * lg.TEETH
     assert s["fills"].area > 0.12 * 3.0 * 1.2  # a full motif, not a stick figure
     eyes = s["eyes"]
-    assert eyes.centroid.x == pytest.approx(0.0, abs=1e-6)  # a pair, one each side
+    assert len(eyes.geoms) == 2  # a pair, one each side
+    xs = sorted(g.centroid.x for g in eyes.geoms)
+    assert xs[0] == pytest.approx(-xs[1], abs=1e-6) and xs[1] > 0.05
+    assert s["accents"].intersection(s["teeth"]).area < 1e-7  # the tongue stays between the teeth
+
+
+SIZES = ((3.0, 1.2), (0.8, 3.0), (8.0, 0.4), (1.5, 1.2), (2.0, 1.0), (8.0, 3.0), (0.8, 0.4), (1.0, 1.2))
+
+
+@pytest.mark.parametrize("W,H", SIZES)
+def test_the_aso_painting_covers_the_whole_board(W, H):
+    """No big empty ground: the motif fills the board both ways and curly kelawit fill what it leaves."""
+    s = lg.aso_shapes(W, H)
+    least = 0.35 if (W, H) in SIZES[:3] else 0.32  # the default and the two far ends, then the rest
+    assert s["fills"].area / (W * H) > least, s["fills"].area / (W * H)
+    x0, z0, x1, z1 = s["fills"].bounds
+    b = lg._aso_margins(W, H)[0]
+    assert x1 - x0 > 0.85 * (W - 2 * b) and z1 - z0 > 0.85 * (H - 2 * b)
+    assert 0.85 <= s["fx"] <= 1.2  # the curls stay round, not stretched into ovals
+    kel = s["kelawit"]
+    assert len(getattr(kel, "geoms", [kel])) >= 4  # curls in the empty spaces
+    assert kel.intersection(s["border"]).area < 1e-9
+    mirrored = affinity.scale(s["fills"], -1.0, 1.0, origin=(0, 0))
+    assert s["fills"].symmetric_difference(mirrored).area < 0.01 * s["fills"].area  # the same both sides
+
+
+def test_the_aso_layers_do_not_share_faces_and_paint_stays_thin():
+    parts = ds.build("panel_aso")
+    border = _all([_part(parts, "border")])
+    board = _all([_part(parts, "board")])
+    b = lg._aso_margins(3.0, 1.2)[0]
+    assert np.abs(border[:, 0]).max() == pytest.approx(1.5) and border[:, 1].max() == pytest.approx(0.0)
+    # the planks sit inside the frame: no face of the frame lies on a plank's end, top or bottom face
+    assert np.abs(board[:, 0]).max() == pytest.approx(1.5 - b)
+    assert board[:, 2].min() == pytest.approx(b) and board[:, 2].max() == pytest.approx(1.2 - b)
+    assert border[:, 1].min() < board[:, 1].min() - 0.01  # and it stands proud of their front
+    line = _all([_part(parts, "red line")])
+    assert tuple(_part(parts, "red line").color) == sw.MOTIF_RED
+    assert -line[:, 1].min() - lg.BOARD <= 0.003  # painted on, not a rail
+    fills = -_all([_part(parts, "fills")])[:, 1].min()
+    outl = -_all([_part(parts, "outlines")])[:, 1].min()
+    assert 0.002 <= outl - fills <= 0.005  # the black outlines barely stand off the fills
 
 
 def test_the_aso_panel_repeats_its_scrolls_along_its_width():

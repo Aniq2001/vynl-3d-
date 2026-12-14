@@ -11,6 +11,7 @@ small irregularities (shingle widths, thatch tips, the shape of a stone) come fr
 the same every time."""
 from __future__ import annotations
 
+import functools
 import math
 
 import numpy as np
@@ -328,12 +329,13 @@ def _stroke_w(pts, widths):
 # =========================================================================== the designs
 DESIGNS = (
     ds.Design("ou_beam_end_carving", KIND, "Carved beam ends", "facade",
-              "A row of Kayan and Kenyah joist ends standing out of the wall, each carved into an aso dragon-dog "
-              "head with a curled snout, eyes, fangs and a rattan binding, spaced evenly along the row.",
-              (_P("projection", "Projection", 0.4, 0.2, 0.8, 0.05),
-               _P("section", "Section", 0.2, 0.1, 0.3, 0.01),
-               _P("width", "Row length", 8.0, 1.0, 60.0, 0.5),
-               _P("count", "Count", 6, 2, 40, 1, "", 0))),
+              "A row of Kayan and Kenyah joist ends standing out of the wall, each carved in the round into an aso "
+              "dragon-dog head with a spiral curl, eyes, fangs and a rattan binding, spaced evenly along the row "
+              "(the row's length and the count set the spacing).",
+              (_P("projection", "Projection", 0.5, 0.2, 0.8, 0.05),
+               _P("section", "Section", 0.25, 0.1, 0.3, 0.01),
+               _P("width", "Row length", 2.5, 1.0, 60.0, 0.5),
+               _P("count", "Count", 3, 2, 40, 1, "", 0))),
     ds.Design("ou_carved_tiang_post", KIND, "Carved longhouse post", "ground",
               "An Orang Ulu belian longhouse post (tiang) with bands of kelawit spiral relief, painted rings, a "
               "carved collar, rattan bindings and a bracket head for the beam.",
@@ -402,77 +404,144 @@ PLATE_OVER = 0.15  # m the wall plate runs on past the outer beams
 WRAPS = 3  # rattan turns binding each beam end near the wall
 
 
-def beam_end_shapes(P: float, s: float) -> dict:
-    """The side view of one carved beam end in (u, z): u out from the wall, z up from the beam's bottom; *P* its
-    projection, *s* its section. "beam": the beam and the aso head carved on its end (a head block, a jaw running
-    out to the tip and the snout curling up and back over the head); "teeth"; "tongue"; "relief": the raised lines
-    cut on its sides (along the beam ending in hooks, the brow, a line down the snout's curl); "eye": (u, z, r)."""
-    k = min(s, P / 1.5)  # the head's size
-    body = box(0.0, 0.0, P - 0.55 * k, s)
-    head = box(P - 0.95 * k, 0.0, P - 0.3 * k, s)
-    jaw = Polygon([(P - 0.95 * k, 0.0), (P, 0.0), (P, 0.2 * k), (P - 0.05 * k, 0.3 * k), (P - 0.45 * k, 0.36 * k),
-                   (P - 0.95 * k, 0.5 * k)])
-    cx, cz, R = P - 0.42 * k, s + 0.3 * k, 0.4 * k
-    path = _spiral(cx, cz, R, 0.07 * k, -0.45 * math.pi, 2.15 * math.pi, 72)
-    curl = _stroke(path, 0.22 * k, 0.05 * k)
-    beam = shapely.unary_union([body, head, jaw, curl]).intersection(box(0.0, -1.0, P, 10.0))
-    teeth = shapely.unary_union([Polygon([(u - 0.035 * k, zb - 0.02 * k), (u + 0.035 * k, zb - 0.02 * k),
-                                          (u, zb + 0.13 * k)])
-                                 for u, zb in ((P - 0.1 * k, 0.3 * k), (P - 0.2 * k, 0.315 * k),
-                                               (P - 0.29 * k, 0.33 * k))])
-    tongue = _stroke(_spiral(P - 0.2 * k, 0.55 * k, 0.12 * k, 0.04 * k, -0.9 * math.pi, 0.3 * math.pi, 16),
-                     0.06 * k, 0.03 * k)
-    eu, ez, er = P - 0.68 * k, 0.58 * s, 0.12 * k
-    lines = [_stroke(_spiral(cx, cz, 0.86 * R, 0.09 * k, 0.0, 1.95 * math.pi, 48), 0.04 * k, 0.018 * k),
-             _stroke(_spiral(eu, ez, 0.2 * k, 0.2 * k, math.radians(15), math.radians(165), 16), 0.045 * k)]
-    if P - 1.05 * k > 0.08:  # lines along the beam, ending in kelawit hooks by the head
-        for zl, sgn in ((0.8 * s, -1.0), (0.2 * s, 1.0)):
-            u1 = P - 1.05 * k
-            hook = _spiral(u1 - 0.0, zl + sgn * 0.08 * k, 0.08 * k, 0.025 * k, -sgn * math.pi / 2,
-                           -sgn * math.pi / 2 + sgn * 1.6 * math.pi, 20)
-            lines.append(_stroke(np.vstack([[[0.04, zl]], hook]), 0.04 * k, 0.018 * k))
-    relief = shapely.unary_union(lines).intersection(beam.buffer(-0.004))
-    return {"beam": beam, "teeth": teeth.difference(beam.buffer(-0.002)).union(teeth.intersection(jaw)),
-            "tongue": tongue.difference(jaw), "relief": relief, "eye": (eu, ez, er)}
+def _ring(hw: float, zlo: float, zhi: float, u: float, n: int = 20, e: float = 4.0):
+    """A rounded-square cross-section (a superellipse of power *e*) of a carved head at *u* out from the wall:
+    *hw* its half width, from *zlo* to *zhi*; points (x, y, z) in the facade's axes (y = -u)."""
+    a = np.linspace(0.0, 2.0 * math.pi, n, endpoint=False)
+    c, sn = np.cos(a), np.sin(a)
+    x = hw * np.sign(c) * np.abs(c) ** (2.0 / e)
+    z = (zlo + zhi) / 2 + (zhi - zlo) / 2 * np.sign(sn) * np.abs(sn) ** (2.0 / e)
+    return np.column_stack([x, np.full(n, -u), z])
+
+
+def _head_loft(us, hw, zlo, zhi, e=4.0):
+    """(V, F): a closed carved form lofted through rounded-square sections at *us* (out from the wall)."""
+    return _loft([_ring(w, a, b, u, 20, e) for u, w, a, b in zip(us, hw, zlo, zhi)])
 
 
 def _beam_end_one(P: float, s: float) -> _Bag:
-    """One carved beam end (the beam centred on x = 0) with its rattan binding and peg, in the facade's axes."""
+    """One carved beam end (the beam centred on x = 0) in the facade's axes (y = -u, u out from the wall): a
+    chamfered beam whose end is carved in the round into an aso head: a domed skull with brow ridges, round
+    bulging eyes in rimmed sockets, an upper snout and a lower jaw narrowing to the muzzle with the mouth open
+    between them (fangs, a red tongue curling out), the upper lip rolling up into a tapering spiral curl over
+    the head, nostril curls on the muzzle, scales on the beam's top and kelawit hooks carved along its sides; a
+    rattan binding and a peg near the wall."""
+    k = min(s, P / 1.5)  # the head's size
     zb = PLATE * s
+    zt = zb + s
     d_plate = min(PLATE * s, 0.8 * P)
-    S = beam_end_shapes(P, s)
-
-    def yz(g):  # (u, z) -> (y, z) in the facade's axes
-        return affinity.translate(affinity.scale(g, -1.0, 1.0, origin=(0.0, 0.0)), 0.0, zb)
-
-    e = 0.004 + 0.03 * s  # how far the carved lines stand out of the sides
+    uh = P - 0.95 * k  # the head's back
     bag = _Bag()
-    bag.add(sw.BELIAN, _yz(yz(S["beam"]), -s / 2, s / 2), "carved ends")
-    for sgn in (1.0, -1.0):  # a row of fangs along each lip
-        bag.add(sw.MOTIF_WHITE, _yz(yz(S["teeth"]), *sorted((sgn * 0.47 * s, sgn * 0.32 * s))), "teeth")
-    bag.add(sw.MOTIF_RED, _yz(yz(S["tongue"]), -0.12 * s, 0.12 * s), "tongue")
-    rel = yz(S["relief"])
-    bag.add(sw.BELIAN, _cat([_yz(rel, s / 2 - 0.001, s / 2 + e), _yz(rel, -s / 2 - e, -s / 2 + 0.001)]), "relief")
-    eu, ez, er = S["eye"]
-    eye = Point(-eu, zb + ez).buffer(er, 20)
-    pupil = Point(-eu - 0.15 * er, zb + ez + 0.05 * er).buffer(0.45 * er, 16)
-    e2 = 1.6 * e
-    for sgn in (1.0, -1.0):
-        x0, x1 = sorted((sgn * (s / 2 - 0.001), sgn * (s / 2 + e2)))
-        bag.add(sw.MOTIF_WHITE, _yz(eye, x0, x1), "eyes")
-        p0, p1 = sorted((sgn * (s / 2 + e2 - 0.001), sgn * (s / 2 + e2 + 0.004)))
-        bag.add(sw.MOTIF_BLACK, _yz(pupil, p0, p1), "pupils")
+    # the beam, its four long edges chamfered
+    c = 0.1 * s
+    sec = Polygon([(-s / 2 + c, zb), (s / 2 - c, zb), (s / 2, zb + c), (s / 2, zt - c), (s / 2 - c, zt),
+                   (-s / 2 + c, zt), (-s / 2, zt - c), (-s / 2, zb + c)])
+    bag.add(sw.BELIAN, ds.front_profile(sec, -(uh + 0.04 * k), 0.0), "beams")
+    # the head: the skull, the upper snout and the lower jaw, each shaped across the beam as well as along it
+    zm = zb + 0.36 * k  # the mouth
+    t = np.linspace(0.0, 1.0, 12)
+    us = uh + t * (0.48 * k)
+    brow = np.exp(-((t - 0.55) / 0.25) ** 2)
+    skull = _head_loft(us, s / 2 - c * 0.2 - 0.06 * s * t ** 2, np.full(12, zb) + 0.02 * k * t,
+                       zt + 0.1 * k * brow - 0.04 * k * t, 3.2)
+    bag.add(sw.BELIAN, skull, "carved heads")
+    t = np.linspace(0.0, 1.0, 14)
+    us = P - 0.55 * k + t * 0.55 * k
+    taper = 1.0 - 0.5 * t ** 1.5
+    snout_top = zt - 0.05 * k - 0.32 * k * t ** 1.4
+    upper = _head_loft(us, 0.44 * s * taper, np.full(14, zm + 0.03 * k) + 0.02 * k * t, snout_top, 3.0)
+    bag.add(sw.BELIAN, upper, "carved heads")
+    t = np.linspace(0.0, 1.0, 12)
+    usj = P - 0.55 * k + t * 0.49 * k
+    jaw = _head_loft(usj, 0.42 * s * (1.0 - 0.45 * t ** 1.5), zb + 0.06 * k * t ** 2, np.full(12, zm - 0.03 * k)
+                     - 0.04 * k * t, 3.0)
+    bag.add(sw.BELIAN, jaw, "carved heads")
+    # inside the open mouth: the red gullet, and the tongue curling out over the lower lip
+    bag.add(sw.MOTIF_RED, _boxes((-0.3 * s, -(P - 0.12 * k), zm - 0.05 * k), (0.3 * s, -(P - 0.6 * k),
+                                                                              zm + 0.05 * k)), "tongue")
+    a_ = np.linspace(0.0, 1.35 * math.pi, 22)
+    tp = np.column_stack([0.04 * k * np.sin(a_), -(P - 0.4 * k + 0.22 * k * np.sin(a_ / 1.35 * 0.9)),
+                          zm - 0.02 * k - 0.12 * k * (1 - np.cos(a_)) / 2 + 0.05 * k * np.sin(a_)])
+    bag.add(sw.MOTIF_RED, _tube_path(tp, np.linspace(0.05 * k, 0.018 * k, 22), 8), "tongue")
+    # fangs along both lips, the long ones at the front
+    teeth = []
+    for sx in (-1.0, 1.0):
+        for i, f in enumerate(np.linspace(0.12, 0.85, 5)):
+            u = P - f * 0.55 * k
+            L = (0.13 if i == 0 else 0.07) * k
+            wl = 0.42 * s * (1.0 - 0.5 * (1 - f) ** 1.5) - 0.025 * s
+            x = sx * wl
+            teeth.append(_rod((x, -u, zm + 0.04 * k), (x, -u, zm + 0.04 * k - L), 0.022 * k + 0.004, 8, 0.002))
+            teeth.append(_rod((x * 0.95, -u + 0.01 * k, zm - 0.04 * k), (x * 0.95, -u + 0.01 * k,
+                                                                         zm - 0.04 * k + 0.6 * L),
+                              0.018 * k + 0.003, 8, 0.002))
+    bag.add(sw.MOTIF_WHITE, _cat(teeth), "teeth")
+    # the upper lip rolls up into a spiral curl over the head: a swept, tapering tube stepping sideways as it turns
+    n = 96
+    turn = 3.7 * math.pi
+    f = np.linspace(0.0, 1.0, n)
+    th = f * turn
+    R = 0.36 * k * (1.0 - 0.86 * f)
+    cu, cz = P - 0.53 * k, zt + 0.2 * k
+    path = np.column_stack([0.16 * k * f - 0.08 * k, -(cu + R * np.cos(th)), cz + R * np.sin(th)])
+    root = np.array([[path[0, 0], -(P - 0.2 * k), snout_top[-4] - 0.04 * k]])  # out of the snout's top
+    path = np.vstack([root, path])
+    rr = np.r_[0.1 * k, 0.1 * k * (1.0 - 0.78 * f)]
+    bag.add(sw.BELIAN, _tube_path(path, rr, 10), "curls")
+    # relief on the head: nostril curls on the muzzle, brow ridges and the eyes' rims
+    rel = []
+    for sx in (-1.0, 1.0):
+        a_ = np.linspace(0.0, 1.8 * math.pi, 20)
+        rn = 0.07 * k * (1 - a_ / (1.8 * math.pi) * 0.7)
+        u_c = P - 0.08 * k
+        zc = snout_top[-2] + 0.005
+        rel.append(_tube_path(np.column_stack([sx * (0.1 * s + rn * np.cos(a_)), -(u_c + rn * np.sin(a_) * 0.6),
+                                               np.full(20, zc)]), 0.016 * k + 0.002, 6))
+    eu, ez, er = P - 0.72 * k, zb + 0.6 * s, 0.13 * k
+    xe = s / 2 - 0.02 * s
+    for sx in (-1.0, 1.0):
+        a_ = np.linspace(math.radians(10), math.radians(170), 18)
+        rel.append(_tube_path(np.column_stack([np.full(18, sx * (xe + 0.01 * k)), -(eu + 1.5 * er * np.cos(a_)),
+                                               ez + 0.2 * er + 1.3 * er * np.sin(a_)]), 0.025 * k + 0.003, 6))
+        rim = _xf(_torus(1.15 * er, 0.022 * k + 0.003, 20, 6), _ry(math.pi / 2), (sx * xe, -eu, ez))
+        rel.append(rim)
+    # scales over the crown behind the brow, in staggered rows, each a low rounded boss
+    sc = 0.085 * k
+    for j, tt in enumerate(np.arange(0.06, 0.42, sc / (0.48 * k))):
+        hw_ = s / 2 - c * 0.2 - 0.06 * s * tt ** 2
+        lo_, hi_ = zb + 0.02 * k * tt, zt + 0.1 * k * math.exp(-((tt - 0.55) / 0.25) ** 2) - 0.04 * k * tt
+        for x in ((-0.26 * s, 0.0, 0.26 * s) if j % 2 == 0 else (-0.13 * s, 0.13 * s)):
+            ztop = (lo_ + hi_) / 2 + (hi_ - lo_) / 2 * (1.0 - (abs(x) / hw_) ** 3.2) ** (1 / 3.2)
+            rel.append(ds._ellipsoid(x, -(uh + tt * 0.48 * k), ztop, 0.11 * s, 0.6 * sc, 0.01 * s + 0.003, 10, 4))
+    # kelawit hooks carved along both sides of the beam, ending by the head
+    for sx in (-1.0, 1.0):
+        for zl, sgn in ((zb + 0.78 * s, -1.0), (zb + 0.22 * s, 1.0)):
+            u1 = uh - 0.02
+            u0 = min(d_plate + 0.08, u1 - 0.05)
+            if u1 - u0 < 0.04:
+                continue
+            hook = _spiral(u1, zl + sgn * 0.07 * k, 0.07 * k, 0.02 * k, -sgn * math.pi / 2,
+                           -sgn * math.pi / 2 + sgn * 1.6 * math.pi, 18)
+            line = np.vstack([np.column_stack([np.linspace(u0, u1, 8)[:-1], np.full(7, zl)]), hook])
+            rel.append(_tube_path(np.column_stack([np.full(len(line), sx * s / 2), -line[:, 0], line[:, 1]]),
+                                  0.012 * s + 0.002, 6))
+    bag.add(sw.BELIAN, _cat(rel), "relief")
+    # the eyes: round, bulging, a black pupil on each
+    for sx in (-1.0, 1.0):
+        bag.add(sw.MOTIF_WHITE, ds._ellipsoid(sx * xe, -eu, ez, 0.45 * er, er, er, 16, 10), "eyes")
+        bag.add(sw.MOTIF_BLACK, ds._ellipsoid(sx * (xe + 0.4 * er), -(eu + 0.15 * er), ez + 0.05 * er, 0.12 * er,
+                                              0.45 * er, 0.45 * er, 12, 8), "pupils")
     # rattan turns binding the beam just past the wall plate
-    t = 0.008
-    ring = box(-s / 2, zb, s / 2, zb + s).buffer(t, 6).difference(box(-s / 2, zb, s / 2, zb + s))
-    u0 = min(d_plate + 0.03, max(0.02, P - 0.95 * min(s, P / 1.5) - 0.07))
+    t_ = 0.008
+    ring = box(-s / 2, zb, s / 2, zt).buffer(t_, 6).difference(box(-s / 2, zb, s / 2, zt))
+    u0 = min(d_plate + 0.03, max(0.02, uh - 0.07))
     for i in range(WRAPS):
         u = u0 + i * 0.022
         bag.add(sw.RATTAN, _xz(ring, -u - 0.009, -u + 0.009), "lashings")
     # a hardwood peg driven down through the beam into the wall plate, its head standing proud
     r = 0.09 * s
     up = d_plate / 2
-    z0, z1 = 0.3 * zb, zb + s
+    z0, z1 = 0.3 * zb, zt
     peg = sw.lathe([(0.0, z0), (r, z0), (r, z1), (1.35 * r, z1), (1.3 * r, z1 + 0.018), (0.0, z1 + 0.026)], 14)
     bag.add(sw.BELIAN, _xf(peg, None, (0.0, -up, 0.0)), "pegs")
     return bag
@@ -481,8 +550,10 @@ def _beam_end_one(P: float, s: float) -> _Bag:
 def _beam_ends(m, v):
     # Ref: Kenyah and Kayan longhouses (Baram, Rejang; Sarawak Cultural Village) let the floor joists and tie
     # beams run out through the walls and carve each end into an aso (dragon-dog) head: an upturned curling snout,
-    # round eyes, fangs. Joists about 0.1-0.3 m square, 0.8-3 m apart, standing 0.2-0.8 m out. The row is *width*
-    # long (so it fits the wall it hangs on), its *count* beams spread evenly along it.
+    # round eyes, fangs; aso heads also end Kayan-Kenyah house boards and roof-beam finials (Horniman Museum house
+    # board from Long Kiput, heads at both ends; Met Museum roof-beam finial). Joists about 0.1-0.3 m square,
+    # 0.8-3 m apart, standing 0.2-0.8 m out. The row is *width* long (so it fits the wall it hangs on), its
+    # *count* beams spread evenly along it (about 0.95 m apart at the defaults).
     P, s, Wr, n = v["projection"], v["section"], v["width"], int(round(v["count"]))
     room = Wr - s - 2 * PLATE_OVER  # from the first beam's middle to the last's
     n = max(2, min(n, int(room / (s + 0.05)) + 1))  # no closer than 5 cm apart
@@ -504,10 +575,12 @@ BUILDERS["ou_beam_end_carving"] = _beam_ends
 
 
 # =========================================================================== stones (shared)
-def _rock(size, seed: int, rough: float = 0.1, boxy: float = 0.6, n_lon: int = 48, n_lat: int = 24, chips: int = 0):
+def _rock(size, seed: int, rough: float = 0.1, boxy: float = 0.6, n_lon: int = 48, n_lat: int = 24, chips: int = 0,
+          soft: bool = False):
     """(V, F): a rough natural stone exactly *size* (x, y, z) across, centred on the origin: a rounded box
     (*boxy*: 1 an egg, smaller squarer) dented and swollen by smooth random bumps (*rough* of its size) from the
-    fixed *seed*, so it is the same stone every time; *chips* flat broken faces cut off it (split slabs)."""
+    fixed *seed*, so it is the same stone every time; *chips* flat broken faces cut off it (split slabs), with
+    *soft* their edges worn round (no thin slivers where the cut crosses the mesh)."""
     V, F = ds._ellipsoid(0.0, 0.0, 0.0, 1.0, 1.0, 1.0, n_lon, n_lat)
     d = V / np.linalg.norm(V, axis=1)[:, None]
     p = 2.0 / boxy
@@ -528,7 +601,13 @@ def _rock(size, seed: int, rough: float = 0.1, boxy: float = 0.6, n_lon: int = 4
         nrm /= np.linalg.norm(nrm)
         h = P @ nrm
         cut = h.max() - rng.uniform(0.06, 0.16) * np.ptp(h)
-        P = P - np.maximum(h - cut, 0.0)[:, None] * nrm
+        e = h - cut
+        if soft:  # a smooth max(e, 0): the broken face rounds over into the rest of the stone
+            k = 0.03 * np.ptp(h)
+            over = k * np.logaddexp(0.0, e / k)
+        else:
+            over = np.maximum(e, 0.0)
+        P = P - over[:, None] * nrm
     lo, hi = P.min(axis=0), P.max(axis=0)
     P = (P - (lo + hi) / 2) / (hi - lo) * np.asarray(size, float)
     return _outward((P, F))
@@ -544,9 +623,46 @@ def _sit(VF, z_cut_frac: float = 0.12):
     return V, F
 
 
+def _split4(V, F):
+    """Each triangle of (V, F) cut into four at its edges' middles (the new points shared, on the old faces)."""
+    E = np.vstack([F[:, [0, 1]], F[:, [1, 2]], F[:, [2, 0]]])
+    key = np.sort(E, axis=1)
+    uniq, inv = np.unique(key, axis=0, return_inverse=True)
+    inv = inv.ravel()
+    mid = len(V) + inv.reshape(3, -1).T  # the middles of edges 01, 12, 20 of each face
+    V2 = np.vstack([V, (V[uniq[:, 0]] + V[uniq[:, 1]]) / 2])
+    a, b, c = F[:, 0], F[:, 1], F[:, 2]
+    ab, bc, ca = mid[:, 0], mid[:, 1], mid[:, 2]
+    F2 = np.vstack([np.column_stack([a, ab, ca]), np.column_stack([ab, b, bc]), np.column_stack([ca, bc, c]),
+                    np.column_stack([ab, bc, ca])])
+    return V2, F2
+
+
+def _drape(V, F, thick_out, thick_in):
+    """A thin closed shell on the patch (V, F) of a surface: its faces moved out by *thick_out* (per point) along
+    the surface's normals and in by *thick_in*, joined round the patch's edge."""
+    t = V[F]
+    fn = np.cross(t[:, 1] - t[:, 0], t[:, 2] - t[:, 0])
+    vn = np.zeros_like(V)
+    for k in range(3):
+        np.add.at(vn, F[:, k], fn)
+    vn /= np.maximum(np.linalg.norm(vn, axis=1), 1e-15)[:, None]
+    n = len(V)
+    out = V + vn * np.asarray(thick_out, float).reshape(-1, 1)
+    inn = V - vn * thick_in
+    E = np.vstack([F[:, [0, 1]], F[:, [1, 2]], F[:, [2, 0]]]).astype(np.int64)
+    rim = E[~np.isin(E[:, 1] * n + E[:, 0], E[:, 0] * n + E[:, 1])]  # edges with no face on their other side
+    a, b = rim[:, 0], rim[:, 1]
+    sides = np.vstack([np.column_stack([a, n + a, n + b]), np.column_stack([a, n + b, b])])
+    return np.vstack([out, inn]), np.vstack([F, F[:, ::-1] + n, sides])
+
+
 def _lichen(m, VF, seed: int, count: int, size: float, up_only: bool = True):
-    """Patches of lichen and moss on a stone: thin flattened lumps half sunk into its surface where it faces up."""
+    """Patches of lichen and moss on a stone, where it faces up (or anywhere): each a thin crust draped over the
+    stone's own surface (cut from it, finely, with a ragged edge), so it follows every bump and edge instead of
+    standing off it."""
     V, F = VF
+    V = np.asarray(V, float)
     t = V[F]
     nrm = np.cross(t[:, 1] - t[:, 0], t[:, 2] - t[:, 0])
     area = np.linalg.norm(nrm, axis=1)
@@ -556,14 +672,40 @@ def _lichen(m, VF, seed: int, count: int, size: float, up_only: bool = True):
         return
     rng = np.random.default_rng(seed)
     pick = rng.choice(ok, size=min(count, len(ok)), replace=False, p=area[ok] / area[ok].sum())
+    cent = t.mean(axis=1)
     out = []
     for i in pick:
-        c = t[i].mean(axis=0)
+        c, nc = cent[i], nrm[i]
         r = size * rng.uniform(0.5, 1.2)
-        lump = ds._ellipsoid(0.0, 0.0, 0.0, r, r * rng.uniform(0.6, 1.0), 0.012, 10, 4)
-        R = _frame_to(nrm[i]) @ _rz(rng.uniform(0, math.pi))
-        out.append(_xf(lump, R, c - 0.004 * nrm[i]))
-    m.add(LICHEN, *_cat(out), piece="lichen")
+        el = rng.uniform(0.6, 1.0)
+        R = _frame_to(nc) @ _rz(rng.uniform(0, math.pi))
+        ph = rng.uniform(0, 2 * math.pi, 3)
+        near = np.flatnonzero((np.linalg.norm(cent - c, axis=1) < 1.6 * r) & (nrm @ nc > 0.2))
+        if not len(near):
+            continue
+        used, inv = np.unique(F[near], return_inverse=True)
+        Vp, Fp = V[used], inv.reshape(-1, 3)
+        while True:  # cut finely enough for a ragged edge
+            e = np.linalg.norm(Vp[Fp[:, 0]] - Vp[Fp[:, 1]], axis=1).max()
+            if e < 0.2 * r or len(Fp) > 2000:
+                break
+            Vp, Fp = _split4(Vp, Fp)
+
+        def edge_at(P):  # how far out a point is, 1 at the patch's ragged edge
+            d = (P - c) @ R
+            th = np.arctan2(d[:, 1] / el, d[:, 0])
+            rim = 1.0 + 0.22 * np.sin(3 * th + ph[0]) + 0.12 * np.sin(5 * th + ph[1]) + 0.07 * np.sin(9 * th + ph[2])
+            return np.hypot(d[:, 0], d[:, 1] / el) / (r * rim) + np.abs(d[:, 2]) / r
+
+        keep = edge_at(Vp[Fp].mean(axis=1)) < 1.0
+        if keep.sum() < 2:
+            continue
+        used, inv = np.unique(Fp[keep], return_inverse=True)
+        Vp, Fp = Vp[used], inv.reshape(-1, 3)
+        rr = np.clip(edge_at(Vp), 0.0, 1.0)
+        out.append(_drape(Vp, Fp, 0.0015 + 0.005 * np.sqrt(1.0 - rr), 0.002))
+    if out:
+        m.add(LICHEN, *_cat(out), piece="lichen")
 
 
 # =========================================================================== the carved post
@@ -1281,7 +1423,7 @@ BARN_GABLE = 0.4  # m: ... and past the gable walls
 DISC_T = 0.035  # m: a rat guard's thickness (the Penn Museum's is 3.5 cm thick, 61 cm across)
 CAP = 0.1  # m: the stilts' tenons stand this far over the discs to the sills
 THATCH = 0.03  # m: one row of thatch
-THATCH_RISE = 0.085  # m the thatch's height comes to over its slope's rise (rows over the ridge, tips at the eave)
+THATCH_RISE = 0.062  # m the thatch's height comes to over its slope's rise (it lies on the purlins, rows layered)
 
 
 def _rat_guard(R: float, z: float):
@@ -1399,23 +1541,22 @@ def _rice_barn(m, v):
     m.add(sw.BELIAN, *_segmented(_cat(rafters), 0.5), piece="rafters")
     m.add(sw.BAMBOO, *_cat(purl), piece="purlins")
     m.add(sw.RATTAN, *_cat(lash), piece="lashings")
-    th = []
-    for sgn in (-1.0, 1.0):
-        d = np.array([-sgn * math.cos(p), 0.0, math.sin(p)])
-        U = ds.Y * (-sgn)
-        O = np.array([sgn * xe, 0.0, ze]) + np.cross(U, d) * 0.045
-        th.append(thatch_courses(-Y, Y, slope - 0.02, 0.13, THATCH, 70 + int(sgn > 0), _plane(O, U, d)))
-    m.add(sw.ATAP, *_cat(th), piece="thatch roof")
-    # the ridge: a thatch cap over the top rows, a bamboo ridge pole and crossed bamboo pins holding it
-    caps = []
+    # the thatch lies on the purlins (rafters, then purlins across them, then the rows of atap, layered outwards),
+    # and the ridge cap sits down on its top rows
+    th, caps = [], []
     for sgn in (-1.0, 1.0):
         d = np.array([-sgn * math.cos(p), 0.0, math.sin(p)])
         nrm = np.array([sgn * math.sin(p), 0.0, math.cos(p)])
-        c = np.array([0.0, 0.0, zr]) - d * 0.16 + nrm * 0.12
-        caps.append(_oboxes(c, ds.Y, d, (Y + 0.02, 0.2, 0.03)) if sgn < 0 else _oboxes(c, -ds.Y, d,
-                                                                                       (Y + 0.02, 0.2, 0.03)))
+        base = np.array([sgn * xe, 0.0, ze])
+        O = base + nrm * (0.018 + 1.16 * 0.02 + 0.002)  # just over the purlins' tops
+        Vt, Ft = thatch_courses(-Y, Y, slope - 0.02, 0.13, THATCH, 70 + int(sgn > 0), _plane(O, ds.Y * sgn, d))
+        th.append((Vt, Ft))
+        top = float(((Vt - base) @ nrm).max())  # the top rows' outside
+        c = np.array([0.0, 0.0, zr]) - d * 0.16 + nrm * (top + 0.03)
+        caps.append(_oboxes(c, ds.Y * sgn, d, (Y + 0.02, 0.2, 0.03)))
+    m.add(sw.ATAP, *_cat(th), piece="thatch roof")
     m.add(sw.ATAP, *_cat(caps), piece="ridge")
-    zt = zr + 0.2
+    zt = float(_cat(caps)[0][:, 2].max()) + 0.025  # the ridge pole lies in the crook of the cap
     m.add(sw.BAMBOO, *_bamboo_pole((0.0, -Y - 0.1, zt), (0.0, Y + 0.1, zt), 0.04, 10, 0.4), piece="ridge pole")
     pins = []
     for y in np.linspace(-Y + 0.2, Y - 0.2, max(2, int(2 * Y / 0.6) + 1)):
@@ -1434,7 +1575,7 @@ def _rice_barn(m, v):
         for sgn in (-1.0, 1.0):
             d = np.array([-sgn * math.cos(p), 0.0, math.sin(p)])
             nrm = np.array([sgn * math.sin(p), 0.0, math.cos(p)])
-            c = np.array([sgn * xe, y, ze]) + d * (slope + 0.2) / 2 + nrm * 0.04
+            c = np.array([sgn * xe, y, ze]) + d * (slope + 0.2) / 2 + nrm * 0.05
             barge.append(_oboxes(c, d, nrm, ((slope + 0.2) / 2, 0.12, 0.02)))
     m.add(sw.BELIAN, *_segmented(_cat(barge), 0.5), piece="barge boards")
     # the removable notched step log up to the door
@@ -1653,19 +1794,144 @@ BUILDERS["ou_salong_mausoleum"] = _salong
 
 
 # =========================================================================== the Kelabit engraved boulder
-PROUD = 0.003  # m: a groove's dark worn line stands this far out of the stone's face (so it shows)
 FIGURE_PIECES = 8  # the figure's outline, two spirals, the arc over it and four cup marks
+LIP = 0.001  # m the carved face stands proud of the stone round it (so the two never draw through each other)
+CELL = 0.05  # m: the carved face is built in cells this big, so it follows the stone's surface
+
+
+def _front(V, F, step: float):
+    """The front of the stone (V, F) as seen from y = -inf: (face, zone). *face*(x, z) -> y of its surface there
+    (from a grid *step* apart; nan off it); *zone*: where (in x, z) the front faces you squarely enough to carve."""
+    V = np.asarray(V, float)
+    t = V[F]
+    n = np.cross(t[:, 1] - t[:, 0], t[:, 2] - t[:, 0])
+    n /= np.maximum(np.linalg.norm(n, axis=1), 1e-15)[:, None]
+    T = t[n[:, 1] < -0.05]
+    x0, z0 = V[:, 0].min() - step, V[:, 2].min() - step
+    nx = int(np.ptp(V[:, 0]) / step) + 3
+    nz = int(np.ptp(V[:, 2]) / step) + 3
+    Y = np.full((nz, nx), np.inf)
+    a, b, c = T[:, 0][:, [0, 2]], T[:, 1][:, [0, 2]], T[:, 2][:, [0, 2]]
+    lo = np.floor((np.minimum(np.minimum(a, b), c) - (x0, z0)) / step).astype(int)
+    hi = np.ceil((np.maximum(np.maximum(a, b), c) - (x0, z0)) / step).astype(int)
+    cnt = (hi - lo + 1).prod(axis=1)
+    ti = np.repeat(np.arange(len(T)), cnt)
+    k = np.arange(cnt.sum()) - np.repeat(np.cumsum(cnt) - cnt, cnt)
+    w_ = (hi - lo + 1)[ti, 0]
+    ix, iz = lo[ti, 0] + k % w_, lo[ti, 1] + k // w_
+    px, pz = x0 + ix * step - a[ti, 0], z0 + iz * step - a[ti, 1]
+    e1, e2 = b[ti] - a[ti], c[ti] - a[ti]
+    det = e1[:, 0] * e2[:, 1] - e2[:, 0] * e1[:, 1]
+    ok = np.abs(det) > 1e-14
+    det = np.where(ok, det, 1.0)
+    l1 = (px * e2[:, 1] - pz * e2[:, 0]) / det
+    l2 = (e1[:, 0] * pz - e1[:, 1] * px) / det
+    inside = ok & (l1 >= -1e-9) & (l2 >= -1e-9) & (l1 + l2 <= 1 + 1e-9) & (ix >= 0) & (iz >= 0) & (ix < nx) & \
+        (iz < nz)
+    y = (1 - l1 - l2) * T[ti, 0, 1] + l1 * T[ti, 1, 1] + l2 * T[ti, 2, 1]
+    np.minimum.at(Y, (iz[inside], ix[inside]), y[inside])
+    Y[np.isinf(Y)] = np.nan
+
+    def face(x, z):
+        x, z = np.asarray(x, float), np.asarray(z, float)
+        fx, fz = (x - x0) / step, (z - z0) / step
+        i, j = np.clip(np.floor(fx).astype(int), 0, nx - 2), np.clip(np.floor(fz).astype(int), 0, nz - 2)
+        u, w = fx - i, fz - j
+        out = ((1 - u) * (1 - w) * Y[j, i] + u * (1 - w) * Y[j, i + 1] + (1 - u) * w * Y[j + 1, i]
+               + u * w * Y[j + 1, i + 1])
+        return np.where((fx >= 0) & (fz >= 0) & (fx <= nx - 1) & (fz <= nz - 1), out, np.nan)
+
+    square = t[n[:, 1] < -0.45][:, :, [0, 2]]  # facing you within about 63 degrees
+    zone = Polygon()
+    if len(square):  # small gaps closed, then kept clear of its edge
+        zone = shapely.union_all(shapely.polygons(square)).buffer(0.05, 4).buffer(-0.05 - 2 * step, 4)
+        if zone.geom_type == "MultiPolygon":
+            zone = max(zone.geoms, key=lambda q: q.area)
+    return face, zone
+
+
+@functools.lru_cache(maxsize=8)
+def _narit(L: float, H: float):
+    """The batuh narit's stone *L* long and *H* high, sitting on the ground, before it is carved: (V, F, face,
+    zone) as _front gives them. The same stone every time."""
+    D = 0.55 * L + 0.2 * H
+    V, F = _sit(_rock((L, D, 1.2 * H), 31, 0.13, 0.95, 128, 64, 3, soft=True), 0.16)
+    V = V.copy()
+    V[:, 2] *= H / V[:, 2].max()
+    V.setflags(write=False)
+    face, zone = _front(V, F, max(0.012, L / 200))
+    return V, F, face, zone
 
 
 def narit_face(L: float, H: float):
-    """f(x, z) -> y of the engraved face of a batuh narit boulder *L* long and *H* high: a broad, gently domed
-    face towards you (y < 0)."""
-    D = 0.55 * L + 0.2 * H
+    """f(x, z) -> y of the engraved face of a batuh narit boulder *L* long and *H* high: the stone's own rounded
+    side towards you (y < 0), as it is, the grooves pecked into it."""
+    return _narit(L, H)[2]
 
-    def f(x, z):
-        u, w = np.asarray(x) / (L / 2), (np.asarray(z) - 0.5 * H) / (H / 2)
-        return -0.4 * D + 0.1 * D * u ** 2 + 0.08 * D * w ** 2
-    return f
+
+def _carve(face, grooves, depth: float, margin: float, within=None, inset: float = 0.0, cell: float = CELL):
+    """The carved face of a stone with real grooves cut in it: (face, floors, region). *face*: the face's surface
+    y = face(x, z); *grooves*: the grooves' outlines in (x, z); *depth*: how deep they are cut. The face is a slab of
+    stone round the grooves, in cells that follow the surface, its front on the face and the grooves open through
+    it; the floors are the dark worn bottoms of the grooves, *depth* in. *region*: the carved area (the grooves and
+    *margin* round them) the stone behind is pushed back from (_push_back). With *within*, all of it is kept
+    inside that area (where the stone faces you squarely, _front), and the grooves *inset* in from its edge (where
+    the stone behind is pushed fully back)."""
+    grooves = shapely.make_valid(grooves).buffer(0)
+    region = grooves.buffer(margin, 16)
+    if within is not None and not within.is_empty:
+        region = region.intersection(within)
+    region = shapely.unary_union([Polygon(q.exterior) for q in _polygons(region, 1e-6)])  # no islands left out
+    grooves = grooves.intersection(region.buffer(-inset))
+    slab = max(0.04, depth + 0.02)
+    field = region.difference(grooves)
+    shapely.prepare(field)
+    shapely.prepare(grooves)
+
+    def laid(VF):
+        V, F = VF
+        x, z, h = V[:, 0], V[:, 1], V[:, 2]
+        return _outward((np.column_stack([x, face(x, z) + h, z]), F))
+
+    def cut(geom, size, h0, h1):
+        """*geom* in cells *size* across given depth h0..h1 off the face: whole cells as one batch of blocks
+        bent onto the face, the cells its edges cross each made on its own."""
+        x0, z0, x1, z1 = geom.bounds
+        xs, zs = np.arange(x0, x1 + size, size), np.arange(z0, z1 + size, size)
+        X0, Z0 = (a.ravel() for a in np.meshgrid(xs[:-1], zs[:-1]))
+        cells = shapely.box(X0, Z0, X0 + size, Z0 + size)
+        whole = shapely.contains_properly(geom, cells)
+        out = []
+        if whole.any():
+            lo = np.column_stack([X0[whole], Z0[whole], np.full(whole.sum(), h0)])
+            V, F = _boxes(lo, lo + (size, size, h1 - h0))
+            x, z, h = V[:, 0], V[:, 1], V[:, 2]
+            out.append((np.column_stack([x, face(x, z) + h, z]), F[:, ::-1]))  # (x, z, h) -> (x, y, z) mirrors
+        edge = ~whole & shapely.intersects(geom, cells)
+        V, F = _cat([VF for g in shapely.intersection(cells[edge], geom) if not g.is_empty for VF in _each(g, h0, h1)])
+        out.append((np.column_stack([V[:, 0], face(V[:, 0], V[:, 1]) + V[:, 2], V[:, 1]]), F[:, ::-1]))
+        return _cat(out)
+
+    stone = cut(field, cell, -LIP, slab)
+    floors = cut(grooves, 0.7 * cell, depth, slab - 0.002)  # smaller: long thin floor triangles would cut under it
+    return stone, floors, region
+
+
+def _push_back(V, face, region, push: float, start: float, ramp: float):
+    """Stone *V* pushed in behind the carved *region* by *push* (none within *start* of its edge, so the stone
+    round it stays as it is, then growing over *ramp*), so the carved face covers it and its grooves show."""
+    V = np.array(V, float)
+    x0, z0, x1, z1 = region.bounds
+    near = np.flatnonzero((V[:, 0] > x0) & (V[:, 0] < x1) & (V[:, 2] > z0) & (V[:, 2] < z1))
+    pts = shapely.points(V[near][:, [0, 2]])
+    near = near[shapely.contains(region, pts)]
+    pts = shapely.points(V[near][:, [0, 2]])
+    w = np.clip((shapely.distance(region.boundary, pts) - start) / ramp, 0.0, 1.0)
+    f = face(V[near, 0], V[near, 2])
+    front = np.isfinite(f) & (V[near, 1] < f + push + 0.05)  # only the stone's front, not its back
+    near, f, w = near[front], f[front], w[front]
+    V[near, 1] = np.maximum(V[near, 1], f + w * push)
+    return V
 
 
 def narit_figure():
@@ -1701,38 +1967,34 @@ def narit_figure():
     return pieces
 
 
-def _on_face(geoms, face, h0, h1):
-    """The shapes *geoms* (drawn in (x, z)) laid onto the face y = face(x, z), from h0 in front of it to h1 into
-    it, following its curve."""
-    out = []
-    for g in geoms:
-        g = shapely.segmentize(g, 0.02)
-        for V, F in _each(g, h0, h1):
-            x, z, h = V[:, 0], V[:, 1], V[:, 2]
-            out.append(_outward((np.column_stack([x, face(x, z) + h, z]), F)))
-    return _cat(out)
-
-
 def _boulder(m, v):
     # Ref: Kelabit batuh narit (Batuh Narit Arur Bilit, Pa' Umor; stones near Pa' Lungan): rounded boulders
     # 1.5-5 m long and 1-3 m high with one face carved with shallow pecked grooves (0.5-4 cm) showing human or
-    # animal figures and symbols: a schematic spread-limbed outline figure, spirals and curves.
+    # animal figures and symbols: a schematic spread-limbed (spread-eagled) outline figure, spirals and curves
+    # (Lonely Planet, Pa' Umor; Rafee et al. 2019, IJRTE). The grooves are cut into the stone: their walls are
+    # stone and their worn bottoms dark, *groove* deep.
     L, H, gd, c = v["length"], v["height"], v["groove"], v["carving"]
     D = 0.55 * L + 0.2 * H
-    V, F = _sit(_rock((L, D, 1.2 * H), 21, 0.09, 0.8, 128, 64, 3), 0.16)
-    V = V.copy()
-    V[:, 2] *= H / V[:, 2].max()
-    face = narit_face(L, H)
-    V[:, 1] = np.maximum(V[:, 1], face(V[:, 0], V[:, 2]))
-    m.add(sw.GRANITE, V, F, piece="boulder")
+    V, F, face, zone = _narit(L, H)
     pieces = narit_figure()
     allg = shapely.unary_union(pieces)
     x0, z0, x1, z1 = allg.bounds
-    c = min(c, 0.78 * H, 0.8 * L * (z1 - z0) / (x1 - x0))
-    k = c / (z1 - z0)
-    zb = 0.46 * (H - c)
-    pieces = [affinity.translate(affinity.scale(g, k, k, origin=(0.0, z0)), 0.0, zb - z0) for g in pieces]
-    m.add(STONE_GROOVE, *_on_face(pieces, face, -PROUD, gd), piece="grooves")
+    c = min(c, 0.7 * H, 0.62 * L * (z1 - z0) / (x1 - x0))  # on the stone's front, clear of its shoulders
+    start = 0.02 * L  # the stone round the carved face is left as it is this far in (more than half a mesh step)
+    dx = float(np.clip(zone.centroid.x, -0.12 * L, 0.12 * L)) if not zone.is_empty else 0.0
+    for _ in range(12):  # smaller where the stone's front is too small for it: all of it is always carved
+        k = c / (z1 - z0)
+        zb = 0.46 * (H - c)
+        placed = [affinity.translate(affinity.scale(g, k, k, origin=(0.0, z0)), dx, zb - z0) for g in pieces]
+        if zone.is_empty or zone.contains(shapely.unary_union(placed).buffer(start + 0.045)):
+            break
+        c *= 0.88
+    pieces = placed
+    slab, floors, region = _carve(face, shapely.unary_union(pieces), gd, start + 0.075, zone, start + 0.045)
+    V = _push_back(V, face, region, gd + 0.006, start, 0.04)
+    m.add(sw.GRANITE, V, F, piece="boulder")
+    m.add(sw.GRANITE, *slab, piece="carved face")
+    m.add(STONE_GROOVE, *floors, piece="grooves")
     _lichen(m, (V, F), 22, 14, 0.1 + 0.05 * L)
     rng = np.random.default_rng(23)
     peb = []
@@ -1751,14 +2013,36 @@ BUILDERS["kelabit_batuh_narit_boulder"] = _boulder
 SEAT = 0.04  # m the capstone sits down onto its supports
 
 
+def _underside(VF, x: float, y: float) -> float:
+    """The lowest z where the vertical line through (x, y) meets the stone *VF* (nan if it misses)."""
+    V, F = VF
+    T = np.asarray(V, float)[F]
+    a, b, c = T[:, 0, :2], T[:, 1, :2], T[:, 2, :2]
+    det = (b[:, 0] - a[:, 0]) * (c[:, 1] - a[:, 1]) - (c[:, 0] - a[:, 0]) * (b[:, 1] - a[:, 1])
+    ok = np.abs(det) > 1e-14
+    T, a, b, c, det = T[ok], a[ok], b[ok], c[ok], det[ok]
+    px, py = x - a[:, 0], y - a[:, 1]
+    l1 = (px * (c[:, 1] - a[:, 1]) - py * (c[:, 0] - a[:, 0])) / det
+    l2 = ((b[:, 0] - a[:, 0]) * py - (b[:, 1] - a[:, 1]) * px) / det
+    inside = (l1 >= 0) & (l2 >= 0) & (l1 + l2 <= 1)
+    z = (1 - l1 - l2) * T[:, 0, 2] + l1 * T[:, 1, 2] + l2 * T[:, 2, 2]
+    return float(z[inside].min()) if inside.any() else float("nan")
+
+
+LOW_SLAB = 0.12  # m: the lowest a support gets (a flat stone or two wedged under the low end of a tilted capstone)
+
+
 def _dolmen(m, v):
     # Ref: Kelabit dolmens (batuh nangan, "supported stone"; Batu Ritong at Pa' Lungan, near Pa' Dalih and
     # Pa' Umor): two to four rough upright slabs about 0.8-2.2 m high holding a flat capstone 1.5-4 m long and
-    # 0.3-0.5 m thick (Batu Ritong's about 4.6 x 3 x 0.76 m on four slabs about 2 m high), sometimes tilted.
+    # 0.3-0.5 m thick (Batu Ritong: about 2-2.9 m high slabs, 0.5 m thick; it has slanted over the years, by
+    # local accounts to about 45 degrees (Sarawak Tourism, The Star 2015)). Tilted, the capstone turns about its
+    # seat on the high-end slabs; the low-end slabs are shorter, down to flat wedged stones, and where its low end
+    # reaches the ground it rests on it. Every support is seated under the capstone, so the slider always counts.
     L, h, n, tilt = v["length"], v["support"], int(round(v["supports"])), v["tilt"]
     Wc = 0.62 * L
     T = 0.3 + 0.06 * L
-    cap = _sit(_rock((L, Wc, T * 1.25), 31, 0.1, 0.4, 96, 48, 9), 0.2)
+    cap = _sit(_rock((L, Wc, T * 1.25), 31, 0.1, 0.4, 96, 48, 5, soft=True), 0.2)
     if n == 2:
         spots = [(-0.3 * L, 0.0), (0.3 * L, 0.0)]
     elif n == 3:
@@ -1769,16 +2053,23 @@ def _dolmen(m, v):
     pivot = np.array([-0.3 * L, 0.0, h - SEAT])
     V, F = cap
     V = (V + (0.0, 0.0, h - SEAT) - pivot) @ _ry(a).T + pivot  # the low end towards +x
-    lift = max(0.0, -V[:, 2].min())
+    lift = max(0.0, -V[:, 2].min())  # its low end comes down onto the ground and rests there
     V[:, 2] += lift
+    spots = [(pivot[0] + (x - pivot[0]) * math.cos(a), y) for x, y in spots]  # under the same places of the stone
+    unders = [_underside((V, F), x, y) for x, y in spots]
+    short = LOW_SLAB - SEAT - min(unders)
+    if short > 0:  # the low slabs would be thinner than a wedged stone: the whole stone sits that much higher
+        V[:, 2] += short
+        unders = [u + short for u in unders]
     m.add(sw.GRANITE, V, F, piece="capstone")
     rng = np.random.default_rng(33)
     sup, chock = [], []
-    for i, (x, y) in enumerate(spots):
-        top = h + lift - (x - pivot[0]) * math.tan(a)  # the capstone's underside over it, and the seat
-        if top < 0.35:
-            continue  # the slab rests on the ground there
-        S = _sit(_rock((0.32, 0.85, top + 0.1), 40 + i, 0.1, 0.4, 48, 32, 7), 0.08)
+    for i, ((x, y), under) in enumerate(zip(spots, unders)):
+        top = under + SEAT  # the slab's top, pressed up into the capstone's underside
+        if top >= 0.35:  # an upright slab
+            S = _sit(_rock((0.32, 0.85, top + 0.1), 40 + i, 0.1, 0.4, 48, 32, 7), 0.08)
+        else:  # a low, flat stone wedged under the low end
+            S = _sit(_rock((0.55, 0.8, top + 0.12), 40 + i, 0.12, 0.7, 40, 20), 0.1)
         S = (S[0] * (1.0, 1.0, top / S[0][:, 2].max()), S[1])
         sup.append(_xf(S, _rz(rng.uniform(-0.2, 0.2)), (x, y, 0.0)))
         for k in range(2):  # small stones wedged at its foot
@@ -1799,24 +2090,36 @@ BUILDERS["kelabit_dolmen_batuh_nangan"] = _dolmen
 BURIED = 0.3  # m of the standing stone in the ground
 
 
-def _menhir(m, v):
-    # Ref: Kelabit standing stones (batuh sinuped; Pa' Lungan, near Bario and Pa' Ukat): a rough upright stone
-    # 1-5 m tall and 0.3-1.2 m wide, tapering a little, sometimes with shallow incised lines or a figure, alone
-    # or with a row of small companion stones.
-    H, w, lean, k = v["height"], v["width"], v["lean"], int(round(v["companions"]))
-    V, F = _rock((w, 0.45 * w, H + BURIED), 51, 0.08, 0.5, 48, 64, 7)
+INCISE = 0.008  # m: how deep the standing stone's lines are cut
+
+
+@functools.lru_cache(maxsize=8)
+def _menhir_stone(H: float, w: float):
+    """The standing stone *H* tall over the ground (BURIED more under it) and *w* wide, upright, before its lines
+    are cut: (V, F, face, zone) as _front gives them."""
+    V, F = _rock((w, 0.45 * w, H + BURIED), 51, 0.08, 0.5, 96, 128, 7)
     V = V.copy()
     t = (V[:, 2] - V[:, 2].min()) / np.ptp(V[:, 2])
     V[:, :2] *= (1.0 - 0.3 * t)[:, None]
     V[:, 0] = (V[:, 0] - (V[:, 0].max() + V[:, 0].min()) / 2) * w / np.ptp(V[:, 0])
     V[:, 2] = t * (H + BURIED) - BURIED
-    th = 0.45 * w
+    V.setflags(write=False)
+    face, zone = _front(V, F, min(0.01, w / 80))
+    return V, F, face, zone
 
-    def face(x, z):
-        tt = (np.asarray(z) + BURIED) / (H + BURIED)
-        return -0.36 * th * (1.0 - 0.3 * tt) + 0.12 * th * (np.asarray(x) / (w / 2)) ** 2
 
-    V[:, 1] = np.maximum(V[:, 1], face(V[:, 0], V[:, 2]))
+def menhir_face(H: float, w: float):
+    """f(x, z) -> y of the face of a standing stone *H* tall and *w* wide (before it leans): the stone's own
+    rough front, the lines cut into it."""
+    return _menhir_stone(H, w)[2]
+
+
+def _menhir(m, v):
+    # Ref: Kelabit standing stones (batuh sinuped; Pa' Lungan, near Bario and Pa' Ukat): a rough upright stone
+    # 1-5 m tall and 0.3-1.2 m wide, tapering a little, sometimes with shallow incised lines or a figure, alone
+    # or with a row of small companion stones (Sarawak Museum; Kelabit Highlands megalith trail).
+    H, w, lean, k = v["height"], v["width"], v["lean"], int(round(v["companions"]))
+    V, F, face, zone = _menhir_stone(H, w)
     # the incised lines: a spine with chevrons down it and a ringed dot over it
     g = []
     z0, z1 = 0.3 * H, 0.72 * H
@@ -1828,12 +2131,15 @@ def _menhir(m, v):
     rc = min(0.12 * w, 0.06 * H)
     g.append(Point(0.0, 0.82 * H).buffer(rc + gw / 2, 20).difference(Point(0.0, 0.82 * H).buffer(rc - gw / 2, 20)))
     g.append(Point(0.0, 0.82 * H).buffer(0.35 * rc, 12))
-    inc = _on_face([shapely.unary_union(g)], face, -PROUD, 0.008)
+    start = 0.6 * max(w * math.pi / 96, (H + BURIED) / 64)  # past the stone's own mesh steps at the edge
+    slab, floors, region = _carve(face, shapely.unary_union(g), INCISE, start + 0.035, zone, start + 0.025, 0.025)
+    V = _push_back(V, face, region, INCISE + 0.01, start, 0.02)
     R = _ry(math.radians(lean))
     V = V @ R.T
     V[:, 2] = np.maximum(V[:, 2], 0.0)
     m.add(sw.GRANITE, V, F, piece="stone")
-    m.add(STONE_GROOVE, *_xf(inc, R), piece="incised lines")
+    m.add(sw.GRANITE, *_xf(slab, R), piece="carved face")
+    m.add(STONE_GROOVE, *_xf(floors, R), piece="incised lines")
     _lichen(m, (V, F), 52, 8, 0.06 + 0.04 * w, up_only=False)
     if k:
         rng = np.random.default_rng(53)

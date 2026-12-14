@@ -312,3 +312,23 @@ def test_push_pull_refused_on_a_roof_face_that_is_not_there():
     prj, b = _house()
     with pytest.raises(FaceError):
         prj.roof_pushed(b.id, np.array([50.0, 50.0, 50.0]), np.array([0.0, 0.0, 1.0]), 1.0)
+
+
+def test_a_spires_height_is_typed():
+    prj, b = _house(RoofSpec("spire"))
+    nb = prj.set_roof_size(b.id, height=6.0)
+    assert nb.roof.spec.kind == "spire" and roof_alone.size_of(nb.roof)["height"] == pytest.approx(6.0)
+
+
+def test_a_drawn_roofs_height_raises_its_ridge():
+    prj, b = _house(RoofSpec("drawn", ridge=((2, 3, 8.0), (8, 3, 8.0))))
+    nb = prj.set_roof_size(b.id, height=3.0)
+    assert nb.roof.spec.kind == "drawn" and max(p[2] for p in nb.roof.spec.ridge) == pytest.approx(9.0)
+
+
+def test_a_hand_made_roofs_width_stretches_it():
+    prj, b = _house()
+    hb = prj.roof_face_edit(b.id, lambda s: s)
+    nb = prj.set_roof_size(b.id, width=8.0)
+    assert not nb.roof.parametric and roof_alone.size_of(nb.roof)["width"] == pytest.approx(8.0)
+    assert roof_alone.size_of(nb.roof)["length"] == pytest.approx(roof_alone.size_of(hb.roof)["length"])

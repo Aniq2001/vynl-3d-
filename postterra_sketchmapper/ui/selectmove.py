@@ -130,9 +130,9 @@ class SelectMove:
         mark = (tuple(sorted(bids)), tuple(sorted(mids)))
         again = self._nudge_undo is not None and self._nudge_undo == (len(prj._undo), mark)
         try:
-            pose = getattr(self, "_pose_for", None)  # a selected free roof moves alone (ui/roofobject.py)
+            roof = getattr(self, "_roof_pose_for", None)  # a selected free roof moves alone (ui/roofobject.py)
             prj.move_items(bids, mids, dx, dy, dz, checkpoint=not again,
-                           base=pose(bids, mids) if pose is not None else None)
+                           base=roof(bids, mids) if roof is not None else None)
         except ValueError as e:
             self.statusBar().showMessage(str(e))
             return True

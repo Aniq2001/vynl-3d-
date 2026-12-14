@@ -31,13 +31,19 @@ class RoofObject:
         b = get() if get is not None else None
         return b if b is not None and not b.roof.spec.locked else None
 
-    def _pose_for(self, bids, mids) -> dict:
-        """The pose a Move, Rotate or Scale of the selection starts from: the free roof alone while it is selected,
-        else the selected buildings and models (Project.item_pose)."""
+    def _roof_pose_for(self, bids, mids):
+        """Project.roof_pose of the free roof selected on its own when *bids* / *mids* are its building alone, else
+        None."""
         b = self._roof_alone()
         if b is not None and [int(i) for i in bids] == [b.id] and not mids:
             return self.project.roof_pose(b.id)
-        return self.project.item_pose(list(bids), list(mids))
+        return None
+
+    def _pose_for(self, bids, mids) -> dict:
+        """The pose a Move of the selection starts from: the free roof alone while it is selected, else the selected
+        buildings and models (Project.item_pose)."""
+        roof = self._roof_pose_for(bids, mids)
+        return roof if roof is not None else self.project.item_pose(list(bids), list(mids))
 
     def _roof_item_drag(self, hit) -> bool:
         """gui._begin_drag: Move, Rotate or Scale pressed on the building whose free roof is selected: the drag moves,

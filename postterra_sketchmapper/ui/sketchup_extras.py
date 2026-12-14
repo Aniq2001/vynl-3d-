@@ -190,6 +190,11 @@ class _SelectBox(QtWidgets.QWidget):
 
 
 class SketchUpExtras:
+    # Tape Measure guides live in the project (project.guides / guide_points): undone, and gone with File > New/Open
+    guides = property(lambda self: self.project.guides, lambda self, v: setattr(self.project, "guides", list(v)))
+    guide_points = property(lambda self: self.project.guide_points,
+                            lambda self, v: setattr(self.project, "guide_points", list(v)))
+
     def _init_sketchup_extras(self):
         self._copy_mode = None  # the tool in which a tap of Ctrl turned copying on
         self._axis_lock = None  # {"axis", "mode", "base"}: an arrow key's lock waiting for (or held to) a point
@@ -198,7 +203,6 @@ class SketchUpExtras:
         self._cam_history, self._cam_at, self._cam_seen = [], -1, None
         self._right_press = None
         self.parallel_3d = False
-        self.guides, self.guide_points = [], []  # Tape Measure guides: {"p", "u", "z"} lines and 3D points
         self._guide, self._guide_mode = None, False
         self._pp_last = self._pp_click = self._last_offset = None
         self._ctrl_tap = _CtrlTap(self)
@@ -1055,7 +1059,7 @@ class SketchUpExtras:
     def _tape_locked(self, q, x, y):
         """The Measure tool's second point held on the axis an arrow key locked (from the first point)."""
         a = self._tape_start
-        if q is None or a is None:
+        if a is None:
             return q
         lock = self._axis_lock_now(a)
         if lock is None:
@@ -1066,6 +1070,25 @@ class SketchUpExtras:
         u = np.array(AXIS_UNITS[lock])
         o, ray = self._display_ray(x, y)
         return a + u * line_ray_param(a, u, o, ray)
+
+    def _tape_toward(self, base, text):
+        """A bare length typed for the Measure tool's second point: along the tape as the mouse (or an arrow
+        lock) holds it, up and down included; None when that is flat (then the plan's own typing, Ortho and all)."""
+        from .. import cad
+        from ..cad import CadInputError
+
+        try:
+            length = cad.parse_length(text)
+        except CadInputError:
+            return None
+        x, y = self.plotter.iren.interactor.GetEventPosition()
+        q = self._tape_locked(self._tape_point(x, y), x, y)
+        if q is None:
+            return None
+        d = np.asarray(q, float)[:3] - np.asarray(base, float)[:3]
+        if np.linalg.norm(d) < 1e-9 or abs(d[2]) < 1e-6:
+            return None
+        return np.asarray(base, float)[:3] + d / np.linalg.norm(d) * length
 
     def _edge_near(self, xy, tol):
         """(corner, None, z) for a building corner within *tol* of plan point *xy*, else (a, b, z) for the nearest
@@ -1127,14 +1150,35 @@ class SketchUpExtras:
         self._tape_start = p  # the tape's own Esc and cancel drop the guide too
         return True
 
+    def _guide_rise(self, g, x, y):
+        """How far above (or below) its edge a line guide goes when it goes upright: with the blue (Z) arrow lock,
+        or with the mouse on the wall straight above the edge (as SketchUp's Tape Measure); else None."""
+        from ..modeling import line_ray_param
+
+        a3 = np.array([*g["a"], g["z"]], float)
+        if self._axis_lock_now(self._tape_start) == "z":
+            o, ray = self._display_ray(x, y)
+            return float(line_ray_param(a3, np.array(AXIS_UNITS["z"]), o, ray))
+        q = self._tape_point(x, y)
+        if q is None:
+            return None
+        q = np.asarray(q, float)
+        off = abs(float((q[:2] - g["a"]) @ np.array([-g["u"][1], g["u"][0]])))
+        rise = float(q[2]) - g["z"]
+        return rise if abs(rise) > 0.05 and off < max(0.05, 0.1 * abs(rise)) else None
+
     def _guide_target(self, g, x, y):
-        """Line guides: the signed distance from the edge to the cursor (snapped); point guides: the cursor point."""
+        """Line guides: the signed distance from the edge to the cursor (snapped), across the ground or straight up
+        (g["up"] says which); point guides: the cursor point."""
         if g["kind"] == "line":
-            q = self._ground_point(x, y)
-            if q is None:
-                return None
-            n = np.array([-g["u"][1], g["u"][0]])
-            d = float((np.asarray(q[:2], float) - g["a"]) @ n)
+            d = self._guide_rise(g, x, y)
+            g["up"] = d is not None
+            if d is None:
+                q = self._ground_point(x, y)
+                if q is None:
+                    return None
+                n = np.array([-g["u"][1], g["u"][0]])
+                d = float((np.asarray(q[:2], float) - g["a"]) @ n)
             step = self._snap_step()
             return round(d / step) * step if step else d
         return self._tape_locked(self._tape_point(x, y), x, y)
@@ -1153,12 +1197,12 @@ class SketchUpExtras:
         if v is None:
             return
         if g["kind"] == "line":
-            n = np.array([-g["u"][1], g["u"][0]])
+            n = np.zeros(2) if g.get("up") else np.array([-g["u"][1], g["u"][0]])
             p = g["a"] + n * v
-            z = g["z"]
-            lines = [self._guide_line_points(p, g["u"], z, self._guide_reach()),
-                     np.array([[*g["a"], z + 0.03], [*p, z + 0.03]])]
-            self._show_preview(lines, [[*p, z + 0.03]], [f"Guide {abs(v):.2f} m"])
+            z, z1 = g["z"], g["z"] + (v if g.get("up") else 0.0)
+            lines = [self._guide_line_points(p, g["u"], z1, self._guide_reach()),
+                     np.array([[*g["a"], z + 0.03], [*p, z1 + 0.03]])]
+            self._show_preview(lines, [[*p, z1 + 0.03]], [f"Guide {abs(v):.2f} m" + (" up" if g.get("up") else "")])
         else:
             a, q = g["start"], np.asarray(v, float)
             self._show_preview([np.vstack([a, q])], [(a + q) / 2], [f"{np.linalg.norm(q - a):.2f} m"])
@@ -1169,12 +1213,16 @@ class SketchUpExtras:
             return False
         if g["kind"] == "line":
             d = float(value)
-            p = g["a"] + np.array([-g["u"][1], g["u"][0]]) * d
-            self.guides.append({"p": p, "u": np.asarray(g["u"], float), "z": float(g["z"])})
-            msg = f"Guide {abs(d):.2f} m from the edge"
+            if g.get("up"):  # straight above (or below) the edge
+                self.project.add_guide(g["a"], g["u"], float(g["z"]) + d)
+                msg = f"Guide {abs(d):.2f} m {'above' if d >= 0 else 'below'} the edge"
+            else:
+                p = g["a"] + np.array([-g["u"][1], g["u"][0]]) * d
+                self.project.add_guide(p, g["u"], g["z"])
+                msg = f"Guide {abs(d):.2f} m from the edge"
         else:
             q = np.asarray(value, float)
-            self.guide_points.append(q)
+            self.project.add_guide_point(q)
             msg = f"Guide point {np.linalg.norm(q - g['start']):.2f} m from the first point"
         self._guide = None
         self._cancel_drawing()
@@ -1229,6 +1277,7 @@ class SketchUpExtras:
         """Guides as thin dashed lines (and crosses for guide points), like SketchUp's construction lines."""
         from ..gui import lines_mesh
 
+        self._snap_cache = None  # drawing snaps to the guides as they are now (after an undo too)
         self.plotter.remove_actor("guides", render=False)
         reach = self._guide_reach() if self.guides else 0.0
         dashes = []
@@ -1250,8 +1299,8 @@ class SketchUpExtras:
 
     def delete_guides(self, render=True) -> int:
         """Edit > Delete Guides."""
-        n = len(self.guides) + len(self.guide_points)
-        self.guides, self.guide_points, self._guide = [], [], None
+        n = self.project.clear_guides()  # one undo step
+        self._guide = None
         self._snap_cache = None
         self.render_guides(render)
         if render:

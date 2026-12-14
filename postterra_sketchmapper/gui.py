@@ -70,6 +70,7 @@ from .ui.sketchup_tools import CLICK_TOOLS as SU_CLICK_TOOLS, SketchUpTools
 from .ui.extension_tools import EXT_CLICK_TOOLS, ExtensionTools
 from .ui.survey_tools import SurveyTools
 from .ui.roomtool import RoomTools
+from .ui.scalegrips import ScaleGrips
 from .ui.turntools import TurnTools
 from .ui.su_keys import SuKeys  # SketchUp's Quick Reference Card keys the other tools don't cover
 from .ui.arc3 import ThreePointArc  # SketchUp's 3 Point Arc
@@ -451,7 +452,7 @@ class TextStickerDialog(QtWidgets.QDialog):
 
 
 # =========================================================================== main window
-class MainWindow(RoomTools, SurveyTools, SuKeys,RectAxes,ComponentTools, CompactTools, NavigationTools, SketchUpExtras, ExtensionTools, TurnTools, SketchUpTools, LargeToolSet, DefaultTray, TrayPanels, SketchTools, CadTools, MapTools, MapLayer,
+class MainWindow(ScaleGrips, RoomTools, SurveyTools, SuKeys,RectAxes,ComponentTools, CompactTools, NavigationTools, SketchUpExtras, ExtensionTools, TurnTools, SketchUpTools, LargeToolSet, DefaultTray, TrayPanels, SketchTools, CadTools, MapTools, MapLayer,
                  MapPaintTools, FaceTools, CutTools, FacadeTools, OrnamentTools, KhubaibTools, DesignTools, CommunityTools,
                  WarehouseTools, LabelPick, SelectMove, RoofSelect, RoofTools, SizeBoxes, FreeRectangles,
                  SkylineTools, ThreePointArc, StickerTools, QtWidgets.QMainWindow):
@@ -626,6 +627,7 @@ class MainWindow(RoomTools, SurveyTools, SuKeys,RectAxes,ComponentTools, Compact
         self._init_panel_layout()
         self.arrange_tools_menu()  # ☰ Tools in SketchUp's order, the Extensions menu filled (ui/extension_tools.py)
         self._init_room_tool()  # Room tool (Shift+M) after Roof, behind features "rooms" (ui/roomtool.py)
+        self._init_scale_grips()  # Scale's stretch grips, as SketchUp's (ui/scalegrips.py)
         self._init_large_tool_set()  # SketchUp's Large Tool Set, ☰ View › Toolbars (ui/large_toolset.py)
         self._init_default_tray()  # SketchUp's Default Tray, ☰ Window › Default Tray (ui/default_tray.py)
         self.apply_ui_theme(self._start_theme, by_calendar=self._calendar_pid is not None)
@@ -4512,6 +4514,7 @@ class MainWindow(RoomTools, SurveyTools, SuKeys,RectAxes,ComponentTools, Compact
         self._roof_mode_changed(mode)  # ui/rooftools.py
         self._nav_mode_changed(mode)
         self._sticker_mode_changed(mode)  # the Stickers page's Done button (ui/stickertools.py)
+        self._grips_mode_changed(mode)  # Scale's grips (ui/scalegrips.py)
 
     def _width_changed(self, *_):
         aspect = self._current_aspect()

@@ -319,6 +319,7 @@ class NavigationTools:
                     or getattr(self, "_circle_center", None) is not None or getattr(self, "_drag", None) is not None
                     or getattr(self, "_su_state", None) is not None or getattr(self, "_cut", None) is not None
                     or getattr(self, "_room_first", None) is not None  # a room's first corner (ui/roomtool.py)
+                    or getattr(self, "_grip", None) is not None  # a Scale grip's stretch (ui/scalegrips.py)
                     or (hasattr(self, "_roof_busy") and self._roof_busy()))  # a roof being edited (ui/rooftools.py)
 
     def toggle_back_edges(self):

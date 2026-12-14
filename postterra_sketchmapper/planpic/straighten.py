@@ -72,7 +72,10 @@ F_MIN_DIAG = 0.3               # a believable focal length is at least this many
 F_MAX_DIAG = 6.0               # ... and at most this many
 F_FALLBACK_DIAG = 1.2          # the focal length taken when it can't be worked out
 MAX_DEPTH_RATIO = 6.0          # the building's far side at most this many times as far away as its near side
+MAX_WARP_STRETCH = 50.0        # over the whole output picture, the warp's far corner at most this much farther
 MIN_TURN_DEG = 0.05            # smaller turns are left alone
+SAFE_SHARE = 1e-9              # H[2, 2] above this share of H's size is safely positive (H is divided by it)
+WHITE = (255, 255, 255)        # the padding when even the background colour would count as a stroke
 
 NOTE_ANGLE = "Straightened: the picture was taken at an angle."
 NOTE_TURN = "Turned {:.1f}° to square it up."
@@ -303,7 +306,12 @@ def straighten(rgb: np.ndarray, strokes, target: int = TARGET_PX) -> Straightene
     if H0 is None:
         H0, note = _turn(_median_angle(segs), w, h)
     H, size = _fit_to_target(H0, hull, target)
-    return _warp(rgb, outside, H, size, note)
+    coeffs = _pil_coefficients(H, size)
+    if coeffs is None:  # the output's far corner would run off to the horizon: only remove the turn
+        H0, note = _turn(_median_angle(segs), w, h)
+        H, size = _fit_to_target(H0, hull, target)
+        coeffs = _pil_coefficients(H, size)
+    return _warp(rgb, outside, H, size, coeffs, _fill_colour(rgb, outside, float(strokes.threshold)), note)
 
 
 def _enough(family: list[Segment], long_side: float) -> bool:

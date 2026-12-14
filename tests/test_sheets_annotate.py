@@ -9,6 +9,7 @@ from shapely import affinity
 from shapely.geometry import LineString, Point, Polygon, box
 from shapely.ops import unary_union
 
+from postterra_sketchmapper import design_buildings
 from postterra_sketchmapper.dimensions import make_dimension
 from postterra_sketchmapper.project import Project
 from postterra_sketchmapper.roofs import RoofSpec
@@ -423,12 +424,16 @@ def test_st_peter_plan_chains_are_readable():
     ext = []  # extension lines: square to their side, within the drawing's extent along it
     for a, b in (p for p in dims if len(p) == 2):
         if abs(a[0] - b[0]) < 1e-6 and x0 - 1e-3 <= a[0] <= x1 + 1e-3:
-            ext.append((abs(a[1] - b[1]), a[0], x0, x1))
+            ext.append((abs(a[1] - b[1]), a[0], "x"))
         elif abs(a[1] - b[1]) < 1e-6 and y0 - 1e-3 <= a[1] <= y1 + 1e-3:
-            ext.append((abs(a[0] - b[0]), a[1], y0, y1))
+            ext.append((abs(a[0] - b[0]), a[1], "y"))
     assert len(ext) > 20
+    # the overall ends are the outermost extension lines (the structure's extremes: a plinth or a frame sticking out
+    # a few centimetres further is drawn, but measured by none)
+    ends = {axis: (min(at for _l, at, ax in ext if ax == axis), max(at for _l, at, ax in ext if ax == axis))
+            for axis in ("x", "y")}
     long = [e for e in ext if e[0] >= 60.0]
-    assert all(min(abs(at - lo), abs(at - hi)) < 1e-3 and length < 120.0 for length, at, lo, hi in long)
+    assert all(min(abs(at - ends[ax][0]), abs(at - ends[ax][1])) < 1e-3 and length < 120.0 for length, at, ax in long)
     assert len(long) <= 4  # the two ends of the overall length and of the overall width at most
 
 
@@ -459,7 +464,7 @@ def test_wall_cut_corners_are_not_stops():
 
 _SIDE = {(1.0, 0.0, 0.0, 1.0): "top", (1.0, 0.0, 0.0, -1.0): "bottom", (0.0, 1.0, 1.0, 0.0): "right",
          (0.0, 1.0, -1.0, 0.0): "left"}
-LIBRARY_HOUSES = ("house_gable", "terrace", "villa", "bungalow")
+LIBRARY_HOUSES = tuple(sorted(design_buildings.RECIPES))  # house_gable, terrace, villa, bungalow and the rest
 
 
 def _drawn_chains(prj, scale):
@@ -498,7 +503,6 @@ def _overall(chains) -> dict:
 
 def _library_house(key):
     """A ready building of the library placed at the origin: (project, its length along x, its width along y)."""
-    from postterra_sketchmapper import design_buildings
     prj = Project()
     b, _groups, _skipped = design_buildings.place_building(prj, key, (0, 0, 0), textured=False)
     x0, y0, x1, y1 = b.polygon.bounds

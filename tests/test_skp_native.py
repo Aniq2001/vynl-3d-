@@ -67,9 +67,10 @@ def polygon_entities(ids, key, rings, normal=(0, 0, 1), mat=None, placements=b""
     return rec(0x1388, body)
 
 
-def placement(ids, of, axes=np.eye(3), origin=(0, 0, 0), mat=None, hidden=False, component=True):
-    """A group (component=False) or component instance of the definition whose entities key is `of`."""
-    values = list(np.asarray(axes, float).ravel()) + list(origin) + [1.0]
+def placement(ids, of, axes=np.eye(3), origin=(0, 0, 0), mat=None, hidden=False, component=True, scale=1.0):
+    """A group (component=False) or component instance of the definition whose entities key is `of`; `scale` is the
+    13th value, SketchUp's overall scale kept as 1 / w."""
+    values = list(np.asarray(axes, float).ravel()) + list(origin) + [scale]
     body = rec(0x1964, header(ids(), mat, 7 if hidden else 6) + rec(0x1965) +
                rec(0x1966, struct.pack("<13d", *values)) + rec(0x1967, ref(of)))
     return rec(0x1D4C, body) if component else body
@@ -154,6 +155,20 @@ def test_groups_and_components_are_placed_scaled_mirrored_and_hidden_ones_left_o
     assert np.ptp(turned[:, 0]) == pytest.approx(10) and np.ptp(turned[:, 1]) == pytest.approx(30)
     red = [p for p in m.parts if p.color == (200, 10, 20)]
     assert red and red[0].name == "Red"
+
+
+def test_a_copy_scaled_through_its_placements_scale_term_comes_in_that_size(tmp_path):
+    # SketchUp can keep a uniform scale in a placement's 13th value (1 / w, 0.01 here), the move then in the scaled
+    # units: a 100 inch tile moved 2000 comes in as SketchUp reports it, a 1 inch tile at x = 20 inches
+    ids = Ids()
+    tile = polygon_entities(ids, 50, [square(0, 0, 100)])
+    model = polygon_entities(ids, 1, [square(0, 0, 1)], placements=placement(ids, 50, origin=(2000, 0, 0), scale=0.01))
+    m = skp_native.load(write_skp(tmp_path / "scale_term.skp", model, [("Tile", tile)]))
+    area, _normals = area_and_normals(m.parts)
+    assert area == pytest.approx(2 * IN2)
+    v = np.vstack([p.vertices for p in m.parts]) / 0.0254
+    assert v[:, 0].min() == pytest.approx(0) and v[:, 0].max() == pytest.approx(21)
+    assert v[:, 1].max() == pytest.approx(1)
 
 
 def test_a_component_with_a_material_paints_its_unpainted_faces(tmp_path):

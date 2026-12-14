@@ -245,13 +245,9 @@ def test_an_unreadable_texture_comes_in_as_its_colour(tmp_path, monkeypatch):
     assert model_area(MeshModel(parts=[grass])) == pytest.approx(40 * 10 * IN2, rel=1e-9)
 
 
-# skp_native divides by the scale term a 2021 file keeps at index 12 (it is 1 / w, 0.01 here), so it reads that copy
-# 100 times too big instead of 100 times smaller; see the next test for what SketchUp itself reports
-NATIVE_SCALE_TERM = pytest.mark.xfail(strict=True, reason="skp_native reads the placement's scale term upside down")
-
-
-@pytest.mark.parametrize("name", [pytest.param(n, marks=NATIVE_SCALE_TERM) if n == "instance_scale_term_2021.skp"
-                                  else n for n in sorted(CROSS_CHECK)])
+# instance_scale_term_2021 keeps a copy's scale at index 12 (1 / w, 0.01 there): both readers multiply by it; see the
+# next test for what SketchUp itself reports
+@pytest.mark.parametrize("name", sorted(CROSS_CHECK))
 def test_2021_files_read_the_same_as_skp_native(name):
     a, b = skp_native.load(DATA / name), skp_open.load(DATA / name)
     assert model_area(b) == pytest.approx(model_area(a), rel=0.005)

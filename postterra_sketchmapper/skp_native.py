@@ -187,8 +187,8 @@ class _Reader:
         m = np.eye(4)
         m[:3, :3] = np.reshape(v[:9], (3, 3))  # the three axes are its columns
         m[:3, 3] = v[9:12]
-        if abs(v[12]) > 1e-12 and v[12] != 1.0:  # an overall scale is kept as 1 / w
-            m[:3, :] /= v[12]
+        if abs(v[12]) > 1e-12 and v[12] != 1.0:  # an overall scale kept as 1 / w: a point goes to v[12] * (R p + t)
+            m[:3, :] *= v[12]
         out.placements.append((_int(buf, of), m, mat))
 
     def entities(self, a, b) -> tuple[int | None, _Entities]:

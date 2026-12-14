@@ -107,7 +107,8 @@ straightened picture has every black wall top square to the frame.
    - window or door: a gap in an exterior wall (one side is outside the building) with something drawn across it
      inside the wall band (thin lines or glass) is a window; every other gap is a door (**Call**). Doors wider than
      1.2 m are double doors (drawn with two leaves).
-   - Metric limits use the current scale (default: T is 0.20 m) and are re-run when the scale changes.
+   - Metric limits use the scale at the time of detection (default: T is 0.20 m). Changing the scale later only
+     changes the numbers (lengths, areas, the DXF); it does not run detection again (**Call**).
 7. **Rooms** (`model.py`, shapely): wall rectangles ∪ opening closures (a rectangle across each gap) = the wall mass.
    The footprint is the wall mass with its holes filled, together with the picture's not-outside area (the render's
    open balcony sides). Rooms are the free parts of the footprint. Dropped (**Call**): under 0.8 m², and strips
@@ -116,7 +117,10 @@ straightened picture has every black wall top square to the frame.
 8. **Result** (`model.py`): a `Plan` holding walls, openings and rooms in straightened-picture pixels, the pixel
    → metre scale (separate x and y scales when two known lengths were given), the picture and notes. Metres are
    x to the right, y up (north up), the plan's lower-left corner at (0, 0). `Plan.recompute_rooms()` re-derives rooms
-   after edits, keeping names of rooms that contain the same label point.
+   after edits, keeping names of rooms that contain the same label point, and leaving out rooms the user deleted
+  (each deleted room is remembered by its label point; a recomputed room holding one of those points stays out).
+  Each room also records whether it is closed (a hole of the wall mass, walls or openings all round) or open (it
+  only closes against the picture's outside, like the render's balcony).
 
 ### Scale (**Call**)
 
@@ -147,11 +151,16 @@ A non-modal dialog "Floor plan from a picture" opened from File ▸ "Floor plan 
 └─────────────────────────────────────────────┴───────────────────────────────┘
 ```
 
-- Select: click a wall, opening or room; Delete removes a wall or opening; "Door ↔ Window" flips an opening;
-  double-click a room renames it. Wall: drag to draw a straight wall (snaps square, thickness T). Door / Window: drag
-  across a wall to cut an opening. Measure: drag along a known length, then type its metres. Ctrl+Z / Ctrl+Y undo
-  and redo inside the dialog. Rooms recompute after every edit.
-- Room tool and "Add to 3D model" are only shown when the "rooms" feature is on.
+- Select: click a wall, opening or room; Delete removes a wall or opening, or a room that isn't one (it stays out
+  when rooms are recomputed); "Door ↔ Window" flips an opening; double-click a room renames it. Wall: drag to draw a
+  straight wall (snaps square, thickness T) — this is also how an open-plan space is split into rooms, and deleting
+  the wall between two rooms merges them. Door / Window: drag across a wall to cut an opening. Measure: drag along a
+  known length, then type its metres. Ctrl+Z / Ctrl+Y undo and redo inside the dialog. Rooms recompute after every
+  edit.
+- "Find again" (after moving the Wall darkness slider or the Straighten box) and opening another picture replace
+  the whole result, corrections included (**Call**): when there are corrections it asks first ("Find again? Your
+  corrections will be replaced."), and Ctrl+Z brings the previous result back.
+- "Add to 3D model" is only shown when the "rooms" feature is on.
 
 ### DXF — `planpic/dxf.py` (ezdxf, R2010, model space, metres)
 
@@ -171,7 +180,9 @@ A non-modal dialog "Floor plan from a picture" opened from File ▸ "Floor plan 
 ### 3D model — `planpic/to_model.py`
 
 "Add to 3D model" puts the plan into the project in one undo step:
-- every room becomes a `rooms.Room` (angle 0, counter-clockwise rectilinear centre-line outline: each room edge
+- open rooms (no wall or opening along part of their edge, like the render's balcony) are left out, because a
+  SketchMapper room has full-height walls on every edge; the status message says how many (**Call**);
+- every closed room becomes a `rooms.Room` (angle 0, counter-clockwise rectilinear centre-line outline: each room edge
   snapped to the nearest wall centre line, else pushed out half a wall), all with one thickness (the median wall
   thickness, 0.08–0.5 m), the chosen wall height (default 2.70 m), base 0, the current layer, the room's name;
 - each opening becomes a door or window design in the room wall it lies in (mirroring

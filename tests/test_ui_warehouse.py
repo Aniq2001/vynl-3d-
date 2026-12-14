@@ -190,6 +190,34 @@ def test_the_window_searches_every_place_with_pictures(make_host):
     assert f.gets.count(wh.PH_LIST) == 1  # the list once, though the window searched several times
 
 
+def test_church_and_each_sarawak_kind_have_their_own_place(make_host):
+    from postterra_sketchmapper import designs as ds
+    from postterra_sketchmapper import design_sarawak as sw
+
+    h, _f = make_host()
+    w = h.open_warehouse()
+    labels = [w.places.item(i).text().strip() for i in range(w.places.count())]
+    built = [k for k in sw.KINDS if k in ds.CATEGORIES]
+    assert "Longhouse" in built and "Church" in labels and "Sarawak" in labels
+    assert labels.index("Designs") < labels.index("Church") < labels.index("Sarawak")
+    assert all(k in labels for k in built) and not any(k in labels for k in sw.KINDS if k not in built)
+    assert labels.index("Sarawak") < labels.index("Longhouse") < labels.index("SketchUp 3D Warehouse ↗")
+    heading = w.places.item(labels.index("Sarawak"))
+    assert not heading.flags() & QtCore.Qt.ItemIsSelectable  # a heading, not a place
+    longhouse = {f"design:{d.key}" for d in ds.in_category("Longhouse")}
+    assert w.open_place("designs:Longhouse")
+    assert set(w.browser.shown()) <= longhouse and len(w.browser._found) == len(longhouse)
+    assert "in Longhouse" in w.browser.status.text()
+    w.browser.search("ladder")  # a search stays inside the kind
+    assert w.browser.shown() and set(w.browser.shown()) <= longhouse
+    assert w.open_place("designs:Church")
+    w.browser.search("")
+    church = {f"design:{d.key}" for d in ds.in_category("Church")}
+    assert set(w.browser._found and [it.key for it in w.browser._found]) == church
+    w.open_place("designs")  # the pieces stay in Designs too
+    w.browser.search("ladder")
+    assert set(w.browser.shown()) & longhouse
+
 def test_no_internet_still_finds_the_apps_own_models(make_host):
     h, f = make_host(pages={})
     f.offline = True

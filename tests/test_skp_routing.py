@@ -97,6 +97,19 @@ def test_a_damaged_file_says_so_in_plain_words(on, no_sdk, tmp_path):
         Project().import_model(cut)  # not wrapped: the import window shows the (optional) SDK help
 
 
+def test_when_the_sdk_tried_too_the_message_does_not_offer_it_again(on, monkeypatch, tmp_path):
+    path = tmp_path / "odd.skp"
+    path.write_bytes(b"not a SketchUp file")
+    monkeypatch.setattr(skp_open, "load", raise_(skp_open.SkpOpenError("odd")))
+    monkeypatch.setattr(skp, "find_dll", lambda: Path("SketchUpAPI.dll"))
+    monkeypatch.setattr(skp, "_load_with_sdk", raise_(skp.SketchUpError("SketchUp could not open odd.skp (error 3).")))
+    with pytest.raises(skp.SketchUpUnavailable) as e:
+        skp.load_skp(path)
+    text = str(e.value)
+    assert text.count("odd.skp") == 1 and "SketchUp C SDK could not open it either" in text
+    assert "can try it too" not in text
+
+
 def _crc_damaged(tmp_path):
     """A copy of nesting_2021.skp with one byte changed inside its model.dat member (zipfile: Bad CRC-32)."""
     import zipfile
@@ -149,6 +162,41 @@ def test_st_peter_opens_through_skp_native_with_no_extra_work(on, monkeypatch):
     m = skp.load_skp(CHURCH)
     assert len(calls) == 1 and calls[0][1] - t0 < 0.05
     assert sum(len(p.faces) for p in m.parts) > 4_000_000
+
+
+# --------------------------------------------------------------------------- importing in the window
+@pytest.fixture
+def win(qapp, tmp_path, monkeypatch):
+    monkeypatch.setenv("POSTTERRA_HOME", str(tmp_path / "home"))
+    from postterra_sketchmapper import gui
+
+    w = gui.MainWindow()
+    w.synchronous = True
+    w.map_wanted = False  # no satellite tiles from the internet here
+    yield w
+    w._may_close = lambda *a: True
+    w.close()
+
+
+def test_a_file_read_in_part_says_so_in_the_import_status_line(on, no_sdk, win):
+    win.import_model_dialog(DATA / "classic_scenes_2018.skp")
+    text = win.statusBar().currentMessage()
+    assert text.startswith("Imported 'classic_scenes_2018' (") and "(65 items of the file could not be read)" in text
+
+
+def test_a_whole_file_says_nothing_more(on, no_sdk, win):
+    win.import_model_dialog(DATA / "nesting_2013.skp")
+    assert "could not be read" not in win.statusBar().currentMessage()
+
+
+def test_a_file_no_reader_can_open_is_named_once(on, no_sdk, win, tmp_path):
+    path = tmp_path / "broken.skp"
+    path.write_bytes(b"not a SketchUp file at all")
+    said = []
+    win.show_sketchup_setup = lambda reason="": said.append(reason)
+    win.import_model_dialog(path)
+    assert len(said) == 1 and said[0].startswith("SketchMapper could not open broken.skp (")
+    assert said[0].count("broken.skp") == 1
 
 
 # --------------------------------------------------------------------------- the SketchUp set-up window

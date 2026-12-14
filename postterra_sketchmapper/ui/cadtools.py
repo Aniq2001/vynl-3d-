@@ -1166,7 +1166,8 @@ class CadTools:
             try:
                 if err is not None and type(err).__name__ == "SketchUpUnavailable":
                     self.statusBar().clearMessage()
-                    self.show_sketchup_setup(f"Couldn't open {Path(path).name}. {err}")
+                    name, said = Path(path).name, str(err)  # once: a reason that names the file needs no lead-in
+                    self.show_sketchup_setup(said if name in said else f"Couldn't open {name}. {said}")
                 elif err is not None:
                     self.statusBar().clearMessage()
                     self.error(f"Couldn't import {Path(path).name}: {err}")
@@ -1186,6 +1187,8 @@ class CadTools:
         self.go_to_step(1)
         tris = sum(len(p.faces) for p in m.parts)
         msg = f"Imported '{m.name}' ({tris:,} triangles)"
+        if getattr(m, "import_note", ""):  # a file read only in part: say what is missing
+            msg += f" ({m.import_note})"
         self.cmd_bar.log(msg + " · MOVE, ROTATE, SCALE or drag it with Move (M)")
         self.statusBar().showMessage(msg + " (Ctrl+Z to undo)")
         self._suggest_compact()  # a heavy model: say how to make it lighter
@@ -1325,7 +1328,10 @@ class CadTools:
             if box.clickedButton() is show:
                 QtGui.QDesktopServices.openUrl(QtCore.QUrl.fromLocalFile(str(folder)))
 
-        self.run_task("Exporting…", lambda: write_exports(prj, choice), done)
+        from ..skp_save import busy_label  # a big design says how long its SketchUp file takes
+
+        label = busy_label("Exporting…", prj) if ".skp" in choice["kinds"] else "Exporting…"
+        self.run_task(label, lambda: write_exports(prj, choice), done)
 
     def export_model_dialog(self, suffix=None):
         formats = export_formats()
@@ -1343,7 +1349,10 @@ class CadTools:
         if Path(path).suffix.lower() == ".skp" and not self.sketchup_ready_or_explain():
             return
         georef = self.georef.isChecked()
-        self.run_task("Exporting…", lambda: self.project.export_3d(path, georeferenced=georef),
+        from ..skp_save import busy_label  # a big design says how long its SketchUp file takes
+
+        label = busy_label("Exporting…", self.project) if Path(path).suffix.lower() == ".skp" else "Exporting…"
+        self.run_task(label, lambda: self.project.export_3d(path, georeferenced=georef),
                       lambda _r: (self.statusBar().showMessage(f"Saved {path}"),
                                   self.cmd_bar.log(f"Exported {Path(path).name}")))
 

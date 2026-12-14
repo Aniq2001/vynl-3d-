@@ -134,9 +134,9 @@ def _material_oracle(prj, ctx):
     sections each body with the view's plane; a body's closed loops are filled even-odd (a loop inside an odd number
     of the body's other loops is a hole), and the bodies are joined.
 
-    A face lying in the plane (St Peter's annex window sills sit exactly at the plan's cut height) is cut the way the
-    drawing cuts it: trimesh keeps a triangle's in-plane edge when its third corner is on the plane's positive side,
-    the drawing when it is on the side the view removes, so the oracle's plane faces the other way."""
+    A face lying in the plane (St Peter's annex window sills sit exactly at the plan's cut height) is cut as the
+    drawing cuts it, a hair into the side the view removes: trimesh keeps a triangle's in-plane edge when its third
+    corner is on the plane's positive side, so the oracle's plane faces the removed side."""
     origin, normal = (np.asarray(v, float) for v in ctx.clip)
     normal = -normal
     by_id = {m.id: m for m in prj.models}
@@ -268,3 +268,14 @@ def test_cut_material_is_all_filled(case):
     parts = sorted([g for g in shapely.get_parts(missing) if not g.is_empty], key=lambda g: -g.area)
     at = [np.round(g.representative_point().coords[0], 1).tolist() for g in parts[:3]]
     assert missing.area <= MISSING_MM2, f"{missing.area:.1f} of {want.area:.0f} mm2 of cut material unfilled at {at}"
+
+
+def test_stpeter_annex_walls_with_their_sills_at_the_cut_are_filled():
+    """The annex (model 7) has window sills exactly at the plan's cut height and wall skins open at the windows: its
+    north, south and east walls are filled (section.py cuts a hair below the sills where the cut above does not
+    close)."""
+    prj = stpeter_or_skip()
+    ctx = run_view(prj, ViewSpec("plan", 100))[1]
+    annex = shapely.union_all([r.polygon for r in ctx.cut.regions if r.key == ("m", 7)])
+    for x, y in ((436.4, -33.3), (437.5, 30.7), (471.5, -20.0)):  # view mm at 1:100: south, north and east wall
+        assert annex.contains(shapely.Point(x, y)), (x, y)

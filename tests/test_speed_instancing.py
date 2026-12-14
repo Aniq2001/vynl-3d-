@@ -4,6 +4,7 @@ from dataclasses import replace
 import numpy as np
 import pytest
 
+from postterra_sketchmapper import features
 from postterra_sketchmapper.gui import MainWindow, _world_to_display
 from postterra_sketchmapper.loaders import MeshPart
 from postterra_sketchmapper.project import ModelObject, Project
@@ -43,6 +44,7 @@ def _project(path, copies):
 @pytest.fixture
 def open_window(qapp, tmp_path, monkeypatch):
     def make(copies=3, speed=True):
+        monkeypatch.setitem(features.DEFAULTS, "speed", False)  # so "off" is off whatever the default
         monkeypatch.setenv("POSTTERRA_FEATURES", "speed" if speed else "")
         win = MainWindow()
         win.synchronous = True

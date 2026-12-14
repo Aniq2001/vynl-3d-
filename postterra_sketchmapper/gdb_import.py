@@ -437,7 +437,7 @@ class GdbLayer:
     broken: int = 0  # shapes that couldn't be read
     error: str = ""
     unpainted: int = 0  # 3D shapes whose pictures or colours couldn't be read (they come in plain)
-    partial: bool = False  # reading the pictures failed altogether: not kept in the cache
+    partial: bool = False  # something of the pictures couldn't be read: not kept in the cache
 
     @property
     def kind(self) -> str:
@@ -504,12 +504,16 @@ def _paint(folder, layers):
     from . import gdb_textures
 
     by_name = {lay.name: lay for lay in layers}
+    cache = {}
     try:
-        found, unread = gdb_textures.read_painted(folder, layers)
+        found, unread = gdb_textures.read_painted(folder, layers, cache)
     except Exception:  # pictures are a bonus: the shapes still come in
         for lay in layers:
             lay.partial = True
         return
+    if cache.get("failed"):  # something couldn't be read
+        for lay in layers:
+            lay.partial = True
     feats = {(lay.name, f.fid): f for lay in layers for f in lay.features}
     for key, p in found.items():
         f = feats.get(key)

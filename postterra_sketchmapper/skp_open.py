@@ -6,7 +6,9 @@ then triangulates the faces itself, with skp_native's mesher (simple convex face
 cut inside their outline), not with OpenSKP's own triangulation. Each group or component definition is triangulated
 once, in its own inches, and every visible copy of it is placed; hidden faces and hidden copies are left out, and so
 is a component placed inside itself (only a damaged file has one). Models come in metres, Z up, one part per material.
-When OpenSKP can read only part of an older file, what it read comes in and a warning is logged.
+When OpenSKP can read only part of an older file, what it read comes in, a warning is logged and the model's note
+says how many items are missing (the import shows it). A file whose copies, nested inside each other, come to more
+than OpenSKP's own cap (MAX_PLACEMENTS) is refused before any is placed: a crafted one would otherwise never end.
 
 Materials: a face takes its front material, else the paint of the group or component it sits in (passed down to the
 copies inside it), else its back material, else none (the grey "Default" part). A textured material keeps its image
@@ -334,11 +336,12 @@ def load_any(path):
         return load(path)
     except SkpOpenError as e:
         reason = str(e)
+    sdk = "Trimble's SketchUp C SDK can try it too (optional: ☰ File → SketchUp files…)."
     if skp.find_dll() is not None:
         try:
             return skp._load_with_sdk(path)
         except (skp.SketchUpUnavailable, skp.SketchUpError):
-            pass
+            sdk = "Trimble's SketchUp C SDK could not open it either."
     raise skp.SketchUpUnavailable(
         f"SketchMapper could not open {name} ({reason}). The file may be damaged, or saved by a SketchUp this reader "
-        f"doesn't know yet. Trimble's SketchUp C SDK can try it too (optional: ☰ File → SketchUp files…).")
+        f"doesn't know yet. {sdk}")

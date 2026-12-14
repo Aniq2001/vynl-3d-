@@ -230,3 +230,65 @@ def test_a_thick_pier_on_a_thin_wall_is_mass_and_the_wall_stays_a_wall():
     thin = shapely.union_all([r.polygon for r in c.regions if r.thin])
     assert mass.symmetric_difference(_mm(4, -1, 6, 1.3)).area < 1e-3  # view mm^2 (the split is grown by SLIVER)
     assert thin.symmetric_difference(_mm(0, 0, 4, 0.3).union(_mm(6, 0, 10, 0.3))).area < 1e-3
+
+
+# ---- Task 11 fix round 2: only a body closed on its own is filled alone; the cut is taken a hair into the removed side
+
+def _floor_and_ceiling(pts, z0, z1):
+    a, b, c, d = pts
+    return [[(*a, z0), (*c, z0), (*b, z0)], [(*a, z0), (*d, z0), (*c, z0)],  # facing down
+            [(*a, z1), (*b, z1), (*c, z1)], [(*a, z1), (*c, z1), (*d, z1)]]  # facing up
+
+
+def test_a_closed_box_room_keeps_its_hole():
+    """A walled room with a floor and a ceiling face on its inner edges (each inner edge then has three triangles):
+    the inner and outer wall faces are open bodies, cut as one, so the room is a hole (9.24 m2 of wall, 924 mm2)."""
+    V, F = room_ring_mesh(0, 0, 10, 6, 0.3, 3)
+    tris = np.concatenate([V[F], np.array(_floor_and_ceiling([(0.3, 0.3), (9.7, 0.3), (9.7, 5.7), (0.3, 5.7)], 0, 3),
+                                           float)])
+    c = cut([GeomItem(key=("m", 1), name="x", tris=tris, edges=None, base_z=0.0)], (0, 0, 1.2), Z_UP, _proj_plan())
+    want = _mm(0, 0, 10, 6).difference(_mm(0.3, 0.3, 9.7, 5.7))
+    got = _filled(c)
+    assert abs(got.area - 924.0) < 1e-3 and got.symmetric_difference(want).area < 1e-3
+
+
+def test_a_model_of_1000_boxes_with_doubled_faces_cuts_in_under_a_second():
+    """A two-sided export (every face twice, the copy reversed): no body is closed on its own, and the cut must not
+    slow down to one pass per triangle."""
+    import time
+    one = [(lambda V, F: V[F])(*box_mesh(i % 32, i // 32, 0, i % 32 + 0.5, i // 32 + 0.5, 3)) for i in range(1000)]
+    tris = np.concatenate(one)
+    tris = np.concatenate([tris, tris[:, ::-1]])
+    t = time.perf_counter()
+    c = cut([GeomItem(key=("m", 1), name="x", tris=tris, edges=None, base_z=0.0)], (0, 0, 1.2), Z_UP, _proj_plan())
+    took = time.perf_counter() - t
+    assert len(c.regions) == 1000 and abs(_filled(c).area - 1000 * 25.0) < 1e-3  # 0.5 x 0.5 m each, 25 mm2
+    assert took < 1.0, f"{took:.2f} s"
+
+
+PLAN_DOWN = (0.0, 0.0, -1.0)  # a plan keeps what is below its cut
+
+
+def test_a_window_sill_exactly_at_the_cut_height_leaves_the_wall_filled_beside_the_opening():
+    """The wall's windows have their sills at z = 1; a plan cut at exactly 1 m is taken a hair above them: the three
+    piers are filled, the two openings are not."""
+    from sheets_fixtures import _wall_with_windows
+    V, F = _wall_with_windows()
+    c = cut([_item(V, F)], (0, 0, 1.0), PLAN_DOWN, _proj_plan())
+    want = _mm(0, 0, 1, 0.25).union(_mm(2, 0, 4, 0.25)).union(_mm(5, 0, 6, 0.25))
+    assert _filled(c).symmetric_difference(want).area < 1e-3
+    assert len(c.regions) == 3 and all(r.thin for r in c.regions)
+
+
+def test_a_wall_open_at_its_windows_with_the_sill_at_the_cut_is_still_filled():
+    """The same wall without its reveals (its skin open at the windows, as St Peter's annex walls are): a hair above
+    the sills the cut does not close, so the wall is cut a hair below them and filled whole."""
+    from sheets_fixtures import _wall_with_windows
+    V, F = _wall_with_windows()
+    t = V[F]
+    reveal = (np.ptp(t[:, :, 1], axis=1) > 0.1) & (t[:, :, 0].min(axis=1) >= 1 - 1e-9) & \
+        (t[:, :, 0].max(axis=1) <= 5 + 1e-9)
+    assert reveal.sum() == 16  # 2 windows x 4 sides x 2 triangles
+    c = cut([GeomItem(key=("m", 1), name="x", tris=t[~reveal], edges=None, base_z=0.0)], (0, 0, 1.0), PLAN_DOWN,
+            _proj_plan())
+    assert _filled(c).symmetric_difference(_mm(0, 0, 6, 0.25)).area < 1e-3

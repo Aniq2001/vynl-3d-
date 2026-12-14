@@ -28,8 +28,9 @@ from . import features
 
 CAP = 2 * 1024**3  # bytes on disk; past this the least recently used keys are removed
 MIN_PICTURE = 64 * 1024  # picture files smaller than this decode quickly enough without a cache
-# in a copy run from source, the files whose code decides what is kept
-_SOURCES = ("meshcache.py", "gdb_import.py", "gdb_textures.py", "modeling.py", "project.py", "projectzip.py")
+# the files whose code decides what a geodatabase's layers come out as, and the packages that read it for them
+_SOURCES = ("meshcache.py", "gdb_import.py", "gdb_textures.py", "modeling.py")
+_PACKAGES = ("pyogrio", "shapely", "pillow", "numpy")
 _STALE_TEMP = 3600.0  # seconds after which a half-written file left by a stopped process is removed
 _build = None
 
@@ -45,20 +46,25 @@ def folder() -> Path:
 
 
 def build() -> str:
-    """What the app is: the packaged app's BUILD.txt, else the source files that prepare what is kept."""
+    """Of the code that prepares a geodatabase's layers (the .py files, or an installed copy's .pyc files). Not the
+    app's build: a live update that leaves this code alone keeps the cache."""
     global _build
     if _build is None:
-        here = Path(__file__).resolve().parent
-        try:
-            _build = (here / "BUILD.txt").read_text(encoding="utf-8")
-        except (OSError, ValueError):
-            from .sourcehash import code_bytes
+        from importlib import metadata
 
-            h = hashlib.sha1()
-            for name in _SOURCES:
-                path = here / name
-                h.update(code_bytes(path if path.is_file() else path.with_suffix(".pyc")))
-            _build = h.hexdigest()
+        from .sourcehash import code_bytes
+
+        here = Path(__file__).resolve().parent
+        h = hashlib.sha1()
+        for name in _SOURCES:
+            path = here / name
+            h.update(code_bytes(path if path.is_file() else path.with_suffix(".pyc")))
+        for name in _PACKAGES:
+            try:
+                h.update(f"{name} {metadata.version(name)};".encode())
+            except metadata.PackageNotFoundError:
+                pass
+        _build = h.hexdigest()
     return _build
 
 
@@ -67,7 +73,7 @@ def _digest(*texts) -> str:
 
 
 def key(path) -> str:
-    """Of a file's (or a folder's files') path, size and time, and the app build. Raises OSError for no such path.
+    """Of a file's (or a folder's files') path, size and time, and :func:`build`. Raises OSError for no such path.
 
     A folder's ``*.lock`` files are left out: ArcGIS makes them while it has a geodatabase open."""
     path = Path(path).resolve()
@@ -82,8 +88,14 @@ def key(path) -> str:
 
 
 def content_key(data: bytes) -> str:
-    """Of a file's own bytes and the app build: right wherever the file is, and never out of date."""
-    return _digest(hashlib.sha1(data).hexdigest(), len(data), build())
+    """Of a picture file's own bytes and the code that decodes it: right wherever the file is, never out of date."""
+    import PIL
+
+    from . import project
+
+    code = project._png_array.__code__  # only this function: project.py itself changes with most updates
+    return _digest(hashlib.sha1(data).hexdigest(), len(data), code.co_code.hex(), code.co_names, code.co_consts,
+                   PIL.__version__)
 
 
 def load(key: str, name: str) -> dict | None:

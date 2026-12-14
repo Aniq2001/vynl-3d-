@@ -80,6 +80,9 @@ class ModelObject:
     source: str = ""  # file it came from
     color: tuple | None = None  # paint override (rgb) for all its parts, None = the file's own colours
     _bounds_cache: tuple | None = field(default=None, init=False, repr=False)
+    # what the reader said about the file as it came in ("65 items of the file could not be read"), for the import's
+    # status line; not saved
+    import_note: str = field(default="", init=False, repr=False)
 
     def __post_init__(self):
         self.matrix = np.array(self.matrix, float).reshape(4, 4)
@@ -1774,6 +1777,7 @@ class Project(GroupOps):
         self.checkpoint()
         m = ModelObject(id=self._next_model_id(), name=self._unique_model_name(path.stem), parts=local,
                         matrix=_translation(*pos), layer=self.current_layer, source=str(path.resolve()))
+        m.import_note = getattr(data, "note", "")
         self.models.append(m)
         from . import geodetect  # a file that knows its place: the model goes there, or the scene is placed
 

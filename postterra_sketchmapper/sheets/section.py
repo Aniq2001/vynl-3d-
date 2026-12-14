@@ -5,8 +5,15 @@ hole) follows SketchCraft's ``core/src/section.rs`` (MIT, see LICENSE-sketchcraf
 for triangle meshes with NumPy and shapely. The nesting is done per *body*: the triangles of an item joined across
 edges that exactly two of them share (corners welded at ``edges.WELD``). The separate solids of one model (a wall, a
 buttress or pier against it or inside it, a cross wall, two boxes that touch) are separate bodies; each is filled on
-its own and the item's bodies are then joined, so one solid is never a hole in another. A body whose cut does not
-close is filled together with the other such bodies it touches (a wall stitched from several surfaces).
+its own and the item's bodies are then joined, so one solid is never a hole in another. Only a body that is closed
+on its own (each of its edges used by exactly two of its triangles) is filled alone; the others (open surfaces, faces
+stitched at edges three or more triangles share, doubled faces) are cut together with whatever they touch (share a
+corner with), as one.
+
+Every cut is taken ``NUDGE`` into the side the view removes, so a face lying in the stated plane (a window sill at
+the plan's cut height) is under the cut, not in it. A group of open surfaces whose cut still does not close there is
+also cut ``NUDGE`` on the kept side of the stated plane, and the loops that close there are filled too (a wall whose
+skin is open at its windows above the sill, as St Peter's annex walls are).
 
 A region is per item (one building or model), so two buildings that touch stay two regions. After the join, the
 parts of a filled shape that are thicker than twice ``THIN_HALF`` metres (what is left of it after shrinking by
@@ -27,6 +34,7 @@ ON_PLANE = 1e-9  # m: a corner this close to the plane counts as on the positive
 KEY_ROUND = 1e-6  # m: corners closer than this are one point when chaining
 THIN_HALF = 0.4  # m: a region that vanishes when shrunk by this is a wall
 SLIVER = 1e-6  # m: a wall piece thinner than twice this, left between mass and the shape's edge, is float noise
+NUDGE = 0.0005  # m: how far into the removed side a cut is taken (and, for open surfaces, a retry on the kept side)
 
 
 @dataclass
@@ -42,20 +50,22 @@ class Cut:
     regions: list = field(default_factory=list)
 
 
-def plane_segments(tris, origin, normal) -> np.ndarray:
-    """(S, 2, 3): where the plane cuts each triangle. A corner within ON_PLANE counts as on the positive side."""
+def _crossings(tris, origin, normal):
+    """(segments (S, 2, 3), triangle index (S,)): where the plane cuts each triangle, doubles kept. A corner within
+    ON_PLANE counts as on the positive side."""
     tris = np.asarray(tris, float).reshape(-1, 3, 3)
     n = np.asarray(normal, float)
     n = n / np.linalg.norm(n)
     if len(tris) == 0:
-        return np.zeros((0, 2, 3))
+        return np.zeros((0, 2, 3)), np.zeros(0, np.int64)
     d = (tris - np.asarray(origin, float)) @ n  # (T, 3)
     d = np.where(np.abs(d) < ON_PLANE, 0.0, d)
     neg = d < 0
     cross = neg.any(axis=1) & ~neg.all(axis=1)
+    which = np.flatnonzero(cross)
     tris, d, neg = tris[cross], d[cross], neg[cross]
     if len(tris) == 0:
-        return np.zeros((0, 2, 3))
+        return np.zeros((0, 2, 3)), np.zeros(0, np.int64)
     # the lone corner (the one on its own side) and the two others; the crossings are on its two edges
     count = neg.sum(axis=1)
     lone_is_neg = count == 1
@@ -72,7 +82,12 @@ def plane_segments(tris, origin, normal) -> np.ndarray:
         pts.append(a + (b - a) * t)
     seg = np.stack(pts, axis=1)
     keep = np.linalg.norm(seg[:, 0] - seg[:, 1], axis=1) > ON_PLANE
-    seg = seg[keep]
+    return seg[keep], which[keep]
+
+
+def plane_segments(tris, origin, normal) -> np.ndarray:
+    """(S, 2, 3): where the plane cuts each triangle. A corner within ON_PLANE counts as on the positive side."""
+    seg, _which = _crossings(tris, origin, normal)
     if len(seg) == 0:
         return seg
     # identical segments (same rounded ends, either way round) are one: two faces can emit the same in-plane edge
@@ -183,7 +198,15 @@ def _components(n, a, b) -> np.ndarray:
     return connected_components(coo_matrix((np.ones(len(a)), (a, b)), shape=(n, n)), directed=False)[1]
 
 
-def bodies(tris, corners=None) -> np.ndarray:
+def _edge_keys(corners):
+    """(key (E,), triangle (E,)): every triangle edge between two different corners, one int per corner pair."""
+    e = np.sort(np.concatenate([corners[:, [0, 1]], corners[:, [1, 2]], corners[:, [2, 0]]]), axis=1).astype(np.int64)
+    tri = np.tile(np.arange(len(corners)), 3)
+    ok = e[:, 0] != e[:, 1]
+    return e[ok, 0] * (int(corners.max()) + 1) + e[ok, 1], tri[ok]
+
+
+def bodies(tris, corners=None, edges=None) -> np.ndarray:
     """(T,) the body of each triangle: triangles are one body when joined, through other triangles, across edges that
     exactly two triangles share. Solids that only touch (at a corner, or along an edge more than two triangles use)
     stay separate bodies."""
@@ -191,16 +214,26 @@ def bodies(tris, corners=None) -> np.ndarray:
     if len(T) == 0:
         return np.zeros(0, np.int64)
     c = _corners(T) if corners is None else corners
-    e = np.sort(np.concatenate([c[:, [0, 1]], c[:, [1, 2]], c[:, [2, 0]]]), axis=1).astype(np.int64)
-    tri = np.tile(np.arange(len(T)), 3)
-    ok = e[:, 0] != e[:, 1]
-    e, tri = e[ok], tri[ok]
-    key = e[:, 0] * (int(c.max()) + 1) + e[:, 1]
+    key, tri = _edge_keys(c) if edges is None else edges
     order = np.argsort(key, kind="stable")
     key, tri = key[order], tri[order]
     _, start, count = np.unique(key, return_index=True, return_counts=True)
     two = start[count == 2]
-    return _components(len(T), tri[two], tri[two + 1]).astype(np.int64)
+    return _components(len(c), tri[two], tri[two + 1]).astype(np.int64)
+
+
+def _closed(body, key, tri) -> np.ndarray:
+    """(B,) whether each body is closed on its own: every edge of it used by exactly two of its own triangles."""
+    ok = np.ones(int(body.max()) + 1 if len(body) else 0, bool)
+    if len(key) == 0:
+        return ok
+    b = body[tri]
+    order = np.lexsort((key, b))
+    b, k = b[order], key[order]
+    start = np.flatnonzero(np.r_[True, (b[1:] != b[:-1]) | (k[1:] != k[:-1])])
+    count = np.diff(np.r_[start, len(b)])
+    ok[b[start[count != 2]]] = False
+    return ok
 
 
 def _touching(corners) -> np.ndarray:
@@ -267,39 +300,47 @@ def _classed(key, poly, k) -> list:
     return out
 
 
-def _item_regions(it, origin, normal, proj) -> list:
-    """An item's regions: each body crossing the plane filled on its own, the bodies joined, then classed. A body
-    whose cut does not close (its surface goes on in another body, past an edge more than two triangles share) is
-    filled together with the other such bodies it touches."""
+def _runs(idx, label):
+    """idx split into runs of equal label (a stable sort: each run keeps idx's order)."""
+    idx = idx[np.argsort(label[idx], kind="stable")]
+    return np.split(idx, np.flatnonzero(np.diff(label[idx])) + 1)
+
+
+def _item_regions(it, origin, normal, proj, retry=None) -> list:
+    """An item's regions (the plane through *origin*): each closed body filled on its own, every other body cut as
+    one with what it touches, then all joined and classed. A touching group whose cut does not close is also cut
+    through *retry* (a parallel plane), and what closes there is filled too."""
     T = np.asarray(it.tris, float).reshape(-1, 3, 3)
-    n = np.asarray(normal, float)
-    d = (T - np.asarray(origin, float)) @ (n / np.linalg.norm(n))
-    neg = np.where(np.abs(d) < ON_PLANE, 0.0, d) < 0
-    crossing = np.flatnonzero(neg.any(axis=1) & ~neg.all(axis=1))  # plane_segments' own test
-    if len(crossing) == 0:
+    seg, tri = _crossings(T, origin, normal)  # in the item's order
+    if len(seg) == 0:
         return []
-    corners = _corners(T)
-    body = bodies(T, corners)[crossing]
-    order = np.argsort(body, kind="stable")
-    crossing, body = crossing[order], body[order]
-    polys, unclosed = [], []
-    for idx in np.split(crossing, np.flatnonzero(np.diff(body)) + 1):
-        segs = plane_segments(T[idx], origin, normal)
-        if len(segs) == 0:
-            continue
+
+    def fill(segs):
         loops, opens = chain_loops(segs)
-        if opens:
-            unclosed.append(idx)
-        else:
-            polys += _filled([np.asarray(proj.to_view(l), float) for l in loops])
-    if unclosed:
+        return _filled([np.asarray(proj.to_view(l), float) for l in loops]), bool(opens)
+
+    corners = _corners(T)
+    edges = _edge_keys(corners)
+    body = bodies(T, corners, edges)
+    closed = _closed(body, *edges)
+    polys = []
+    pooled = ~closed[body[tri]]
+    alone = np.flatnonzero(~pooled)
+    if len(alone):
+        for part in _runs(alone, body[tri]):
+            got, opens = fill(seg[part])
+            if opens:  # closed, yet its cut is not (a degenerate face): cut with the others
+                pooled[part] = True
+            else:
+                polys += got
+    if pooled.any():
         group = _touching(corners)
-        pools = {}
-        for idx in unclosed:
-            pools.setdefault(int(group[idx[0]]), []).append(idx)
-        for idxs in pools.values():  # cut again as one, in the item's order: an edge two bodies share is one segment
-            loops, _opens = chain_loops(plane_segments(T[np.sort(np.concatenate(idxs))], origin, normal))
-            polys += _filled([np.asarray(proj.to_view(l), float) for l in loops])
+        for part in _runs(np.flatnonzero(pooled), group[tri]):
+            got, opens = fill(seg[part])
+            polys += got
+            if opens and retry is not None:
+                mine = np.flatnonzero(group == group[tri[part[0]]])
+                polys += fill(plane_segments(T[mine], retry, normal))[0]
     if len(polys) > 1:
         polys = [g for g in shapely.get_parts(shapely.union_all(polys))
                  if g.geom_type == "Polygon" and g.area >= 1e-9]
@@ -307,10 +348,15 @@ def _item_regions(it, origin, normal, proj) -> list:
 
 
 def cut(items, origin, normal, proj) -> Cut:
-    """Cut every item with the plane; lines are every loop and chain (view mm), regions are per item."""
+    """Cut every item with the plane; lines are every loop and chain (view mm), regions are per item. The plane is
+    taken NUDGE into the side the normal points away from (the removed side)."""
     res = Cut()
+    n = np.asarray(normal, float)
+    n = n / np.linalg.norm(n)
+    stated = np.asarray(origin, float)
+    at, retry = stated - n * NUDGE, stated + n * NUDGE
     for it in items:
-        segs = plane_segments(it.tris, origin, normal)
+        segs = plane_segments(it.tris, at, n)
         if len(segs) == 0:
             continue
         loops, opens = chain_loops(segs)
@@ -319,5 +365,5 @@ def cut(items, origin, normal, proj) -> Cut:
             res.lines.append(np.vstack([l2, l2[:1]]))
         for o in opens:
             res.lines.append(np.asarray(proj.to_view(o), float))
-        res.regions.extend(_item_regions(it, origin, normal, proj))
+        res.regions.extend(_item_regions(it, at, n, proj, retry))
     return res

@@ -107,4 +107,8 @@ def save_as(win, path, ext: str | None = None) -> None:
         if not collada_available():
             return win.error("Saving DAE needs the pycollada package:  python -m pip install pycollada")
     georef = ext != ".skp" and bool(getattr(win, "georef", None) is not None and win.georef.isChecked())
-    win.run_task(f"Saving {ext[1:].upper()}…", lambda: win.project.export_3d(path, georeferenced=georef), saved)
+    label = f"Saving {ext[1:].upper()}…"
+    if ext == ".skp":  # a big design says how long it takes
+        from ..skp_save import busy_label
+        label = busy_label(label, win.project)
+    win.run_task(label, lambda: win.project.export_3d(path, georeferenced=georef), saved)

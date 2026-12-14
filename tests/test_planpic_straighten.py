@@ -15,6 +15,7 @@ from postterra_sketchmapper.planpic import picture, straighten
 
 DATA = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "floorplans")
 WHITE = (255, 255, 255)
+CORNERS = ((0, 0), (0, -1), (-1, 0), (-1, -1))  # (row, column) of a picture's four corner pixels
 
 
 @pytest.fixture(scope="module")
@@ -193,6 +194,36 @@ def test_perspective_line_plan_squared(line):
     true_ratio = (corners[1, 0] - corners[0, 0]) / (corners[3, 1] - corners[0, 1])
     assert width / height == pytest.approx(true_ratio, rel=0.05), (width / height, true_ratio)
     assert all(_dark_at(st, s.threshold, _apply(whole, _wall_corners_px(truth))))
+    # H keeps the building in front (w > 0) and unmirrored (det > 0).
+    building = np.c_[_apply(h_test, _wall_corners_px(truth)), np.ones(4)] @ st.H.T
+    assert np.all(building[:, 2] > 0) and np.linalg.det(st.H) > 0
+    # The padding beyond the photo is the background colour and counts as outside.
+    background = np.median(photo[s.outside], axis=0)
+    for y, x in CORNERS:
+        assert st.outside[y, x], (y, x)
+        assert np.abs(st.rgb[y, x].astype(float) - background).max() <= 2, (y, x, st.rgb[y, x], background)
+
+
+@pytest.mark.parametrize("threshold", [None, 128.0])
+def test_tight_crop_padding_is_not_a_stroke(line, threshold):
+    """A plan cropped along the middle of its exterior walls: the border is mostly wall, so the border's colour and
+    even the "outside" flood-filled from it are black. The padding the warp adds must still not be a stroke, or
+    re-thresholding the straightened picture turns it into one big stroke along the border. ``threshold`` 128 is
+    the "Wall darkness" slider."""
+    rgb, _, truth = line
+    turned = np.asarray(Image.fromarray(rgb).rotate(0.8, resample=Image.BICUBIC, fillcolor=WHITE))
+    x0, y0, x1, y1 = (round(v) for v in _wall_corners_px(truth)[[0, 2]].ravel())  # centre-line corners TL, BR
+    tight = np.ascontiguousarray(turned[y0:y1, x0:x1])
+    s = picture.strokes(tight, threshold=threshold)
+    assert s.background < 128 and s.mask.any()  # the case at hand: walls along most of the border
+    st = straighten.straighten(tight, s)
+    assert st.note.startswith("Turned"), st.note
+    gray = st.rgb.astype(float).mean(axis=2)
+    for y, x in CORNERS:
+        assert st.outside[y, x] and gray[y, x] >= s.threshold, (y, x, st.rgb[y, x], s.threshold)
+    mask = gray < s.threshold
+    band = 10
+    assert not (mask[:band].any() or mask[-band:].any() or mask[:, :band].any() or mask[:, -band:].any())
 
 
 def test_blank_page_is_left_alone():

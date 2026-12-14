@@ -5,11 +5,14 @@ Each builds at its defaults and at every slider's ends, follows its sliders, has
 make it read as the real thing, and stays inside the triangle budget (detailed, but still smooth to draw)."""
 import math
 import time
+from collections import Counter
 
 import numpy as np
 import pytest
 from scipy.sparse import coo_matrix
+import shapely
 from scipy.sparse.csgraph import connected_components
+from shapely.geometry import box
 
 from postterra_sketchmapper import design_sw_long1 as sl
 from postterra_sketchmapper import designs as ds
@@ -57,6 +60,48 @@ def _inside(part, point) -> bool:
     return bool(hit.sum() % 2)
 
 
+def _weld(V, F):
+    uniq, inv = np.unique(np.round(V, 6), axis=0, return_inverse=True)
+    return uniq, inv.ravel()[F]
+
+
+def _closed_and_outwards(key, parts):
+    """Every part closed (each edge met by one turned the other way) and each of its pieces of positive volume."""
+    for p in parts:
+        V, F = _weld(np.asarray(p.vertices, float), np.asarray(p.faces))
+        edges = Counter(map(tuple, np.vstack([F[:, [0, 1]], F[:, [1, 2]], F[:, [2, 0]]])))
+        word = ds.part_word(ds.design(key).name, p)
+        assert all(edges[(b, a)] == k for (a, b), k in edges.items()), (key, word, "open or turned edges")
+        n = len(V)
+        e = np.vstack([F[:, [0, 1]], F[:, [1, 2]]])
+        k, lab = connected_components(coo_matrix((np.ones(len(e)), (e[:, 0], e[:, 1])), shape=(n, n)), directed=False)
+        t = V[F]
+        vol = np.einsum("ij,ij->i", t[:, 0], np.cross(t[:, 1], t[:, 2])) / 6
+        assert (np.bincount(lab[F[:, 0]], weights=vol, minlength=k) > 0).all(), (key, word, "a piece faces inwards")
+
+
+def _piece_list(part) -> list:
+    """The vertices of each separate piece of a part."""
+    V, F = _weld(np.asarray(part.vertices, float), np.asarray(part.faces))
+    e = np.vstack([F[:, [0, 1]], F[:, [1, 2]]])
+    n = len(V)
+    k, lab = connected_components(coo_matrix((np.ones(len(e)), (e[:, 0], e[:, 1])), shape=(n, n)), directed=False)
+    return [V[lab == i] for i in range(k)]
+
+
+def _fewest_sides(part) -> int:
+    """The fewest sides any long round piece of a part has: the vertices on the end ring of each piece, found
+    square to its length (its main axis)."""
+    fewest = 10 ** 6
+    for P in _piece_list(part):
+        c = P - P.mean(axis=0)
+        w, vecs = np.linalg.eigh(c.T @ c)
+        d = vecs[:, -1]
+        t = c @ d
+        fewest = min(fewest, int((t < t.min() + 1e-5).sum()))
+    return fewest
+
+
 def _by(key, values=None) -> dict:
     """The parts of a piece's model by their word ("posts", "thatch")."""
     d = ds.design(key)
@@ -94,6 +139,7 @@ def test_each_piece_builds_at_its_ends_and_stays_in_budget(key):
     lo, hi = _ends(key)
     for vals in (lo, hi):
         ps = ds.build(key, vals)
+        _closed_and_outwards(key, ps)
         V = _all(ps)
         assert np.isfinite(V).all() and V[:, 2].min() >= -0.06, (key, vals)
         assert _tris(ps) < BUDGET_HIGH, (key, _tris(ps))
@@ -139,7 +185,7 @@ def test_the_lijeng_is_a_tall_carved_post_with_a_jar_in_its_niche():
     tall = _pieces(_by("berawan_lijeng_pole", dict(v, height=12.0))["collars"])
     assert tall > short >= 2
     bands = sl.lijeng_bands(ds.design("berawan_lijeng_pole").values(v))
-    assert len(bands) >= 4 and _pieces(by["carving"]) >= 4 * len(bands)  # motifs on all four sides of each band
+    assert len(bands) >= 4 and _pieces(by["carving"]) >= len(bands)  # a band of carving cut round the trunk each
     assert _pieces(by["carving detail"]) >= 8 * len(bands)  # eyes, teeth and curl ends stand out further
     wide = _by("berawan_lijeng_pole", dict(v, diameter=1.2, overhang=0.0))["cap"].vertices
     assert np.ptp(wide[:, 0]) == pytest.approx(1.2 + 2 * 0.05, rel=0.02)  # a cap just over the carving
@@ -232,7 +278,7 @@ def test_the_water_pipe_drops_along_its_supports_to_a_spout():
 def test_the_baruk_ring_follows_the_many_sided_wall_round_a_hearth():
     v = {"diameter": 9.0, "sides": 8, "hearth": 1.4, "depth": 1.8}
     by = _by("bidayuh_baruk_hearth_ring", v)
-    assert {"bearers", "legs", "planks", "fascia", "mats", "hearth", "earth", "hearth stones", "firewood",
+    assert {"bearers", "legs", "planks", "edge boards", "mats", "hearth", "earth", "hearth stones", "firewood",
             "smoke rack", "hangers", "tie beam"} <= set(by)
     V = _all(by.values())
     assert np.hypot(V[:, 0], V[:, 1]).max() == pytest.approx(4.5, rel=0.01)
@@ -241,8 +287,8 @@ def test_the_baruk_ring_follows_the_many_sided_wall_round_a_hearth():
     c = math.cos(math.pi / 8)
     r_in = np.hypot(P[:, 0], P[:, 1]).min()
     assert r_in * c == pytest.approx(4.5 * c - 1.8, rel=0.02)  # deep as asked, measured square on
-    assert _pieces(by["legs"]) == 2 * 8
-    assert _pieces(_by("bidayuh_baruk_hearth_ring", dict(v, sides=12))["legs"]) == 2 * 12
+    assert _pieces(by["legs"]) == 3 * 8
+    assert _pieces(_by("bidayuh_baruk_hearth_ring", dict(v, sides=12))["legs"]) == 3 * 12
     assert _pieces(by["planks"]) >= 8 * 6  # planks with gaps on every side
     H = by["hearth"].vertices
     assert np.ptp(H[:, 0]) == pytest.approx(1.4) and np.ptp(H[:, 1]) == pytest.approx(1.4)
@@ -296,10 +342,8 @@ def test_the_hanging_bridge_sags_between_its_towers_on_hangers():
     assert n == round(40.0 / 1.5) - 1
     assert _pieces(by["hangers"]) == 2 * n  # one each side at each cross beam
     assert _pieces(by["cross beams"]) == n
-    H = by["hangers"].vertices
-    H = H[H[:, 1] > 0]
-    lengths = [np.ptp(H[np.abs(H[:, 0] - x) < 0.03, 2]) for x in (xs[0], xs[n // 2])]
-    assert lengths[0] > lengths[1] + 1.0  # each hanger its own length: long by the towers, short in the middle
+    lengths = [np.ptp(P[:, 2]) for P in _piece_list(by["hangers"])]
+    assert np.ptp(lengths) < 0.15  # the deck hangs from the hand cables and sags with them: hangers all alike
     D = by["deck"].vertices
     assert np.ptp(D[:, 1]) == pytest.approx(0.8, rel=0.03) and D[:, 2].min() > 0.2
     assert _pieces(by["deck"]) >= 40.0 / 0.15  # slats across the stringers
@@ -346,3 +390,124 @@ def test_the_gateway_has_posts_a_steep_roof_horns_and_motif_boards():
     assert np.ptp(R[:, 0]) > 8.0 + 1.0  # long overhangs
     tall = _all(_by("longhouse_roof_gateway", dict(v, horns=0.0, height=11.0)).values())
     assert tall[:, 2].max() == pytest.approx(11.0)
+
+
+# ------------------------------------------------------------------ what the review found
+def test_the_lijeng_carving_is_cut_round_the_trunk_and_carried_on_above_the_niche():
+    v = {"height": 7.0, "diameter": 0.8, "niche": 1.2, "overhang": 0.3}
+    by = _by("berawan_lijeng_pole", v)
+    r = 0.4
+    z0, z1, s, yb = sl.lijeng_niche(ds.design("berawan_lijeng_pole").values(v))
+    for word in ("carving", "carving detail", "niche frame"):
+        V = by[word].vertices
+        rad = np.hypot(V[:, 0], V[:, 1])
+        assert rad.max() <= r + 0.05 and rad.min() >= r - 0.06, word  # relief on the round trunk, no square plaques
+    C = by["carving"].vertices
+    band = C[(C[:, 2] > 1.0) & (C[:, 2] < 1.5)]
+    ang = np.arctan2(band[:, 1], band[:, 0])
+    assert len(np.unique(np.floor((ang + math.pi) / (2 * math.pi) * 36) % 36)) == 36  # all the way round the post
+    top = 7.0 - sl.LIJENG_CAP
+    above = C[C[:, 2] > z1 + 0.15]
+    assert len(above) and np.ptp(above[:, 2]) > 0.5 * (top - z1 - 0.15)  # carved on up above the niche
+    F = by["niche frame"].vertices  # its corner scrolls kept inside the frame
+    assert np.abs(F[:, 0]).max() <= s / 2 + 0.065 and z0 - 0.065 <= F[:, 2].min() and F[:, 2].max() <= z1 + 0.065
+
+
+@pytest.mark.parametrize("W,H", [(0.63, 0.57), (1.5, 0.7), (0.3, 0.5)])
+def test_the_aso_face_fills_its_whole_panel_with_scrollwork(W, H):
+    m = sl.aso_motif(W, H)
+    u = min(W, H)
+    fr = 0.06 * u
+    field = box(-W / 2 + fr, fr, W / 2 - fr, H - fr).difference(m["low"].union(m["high"]))
+    biggest = max(shapely.length(shapely.maximum_inscribed_circle(p)) for p in shapely.get_parts(field))
+    assert biggest < 0.08 * u, biggest / u  # no large empty background
+    assert len(shapely.get_parts(m["high"])) >= 24  # pupils, eye rings, teeth, fang tips and every curl's end
+
+
+def test_the_gateway_posts_are_carved_up_their_height_on_every_face():
+    v = {"width": 8.0, "height": 7.0, "horns": 1.2, "pitch": 50, "posts": 2}
+    by = _by("longhouse_roof_gateway", v)
+    sp = min(0.5, 0.28 + 0.015 * 8.0)
+    P = by["posts"].vertices
+    C, D = by["post carving"].vertices, by["post carving detail"].vertices
+    shown = by["motif board"].vertices[:, 2].min() - P[:, 2].min()  # the post's face under the motif board
+    assert np.ptp(C[:, 2]) >= 0.85 * shown  # carved up most of it
+    xm = P[:, 0].min() + sp / 2  # the first post's middle
+    one = C[np.abs(C[:, 0] - xm) < sp]
+    for col, mid in ((0, xm), (1, 0.0)):
+        for sgn in (-1.0, 1.0):
+            assert (sgn * (one[:, col] - mid)).max() >= sp / 2 + 0.04 - 1e-6  # 4-6 cm proud on each face
+    assert (np.abs(D[:, 1]) - sp / 2).max() <= 0.065
+    assert _pieces(by["post carving detail"]) >= 2 * 4 * 60  # many cells: eyes, teeth, curl ends
+
+
+@pytest.mark.parametrize("sides", [8, 7])
+def test_the_baruk_tie_beam_rests_on_wall_posts_and_the_platform_on_legs(sides):
+    v = {"diameter": 9.0, "sides": sides, "hearth": 1.4, "depth": 1.8}
+    by = _by("bidayuh_baruk_hearth_ring", v)
+    assert {"wall posts", "wall plate", "edge boards", "pegs", "bamboo floor", "rack", "mats"} <= set(by)
+    assert _pieces(by["wall posts"]) == 2 * sides  # at every corner of the wall and the middle of every side
+    W = by["wall plate"].vertices
+    T = by["tie beam"].vertices
+    assert T[:, 2].min() == pytest.approx(W[:, 2].max(), abs=0.01)  # the tie beam sits on the wall plate
+    posts = _piece_list(by["wall posts"])
+    ax = int(np.argmax(np.ptp(T[:, :2], axis=0)))  # along its length
+    for end in (T[np.argmin(T[:, ax])], T[np.argmax(T[:, ax])]):
+        under = [P for P in posts if np.hypot(*(P[:, :2].mean(axis=0) - end[:2])) < 0.3]
+        assert under and under[0][:, 2].max() == pytest.approx(W[:, 2].min(), abs=0.01)  # on a post under the plate
+    legs = _piece_list(by["legs"])
+    assert len(legs) == 3 * sides
+    apo = 4.5 * math.cos(math.pi / sides)
+    assert sum(np.hypot(*P[:, :2].mean(axis=0)) > apo - 0.3 for P in legs) == sides  # under the outer ring beam
+    assert min(len(P) for P in _piece_list(by["planks"])) >= 12  # chamfered planks
+    assert _tris(by.values()) >= 15_000
+
+
+@pytest.mark.parametrize("key,words,least", [
+    ("bidayuh_awah_deck", ("joists", "rafters", "purlins"), 12), ("bidayuh_awah_deck", ("benches",), 10),
+    ("longhouse_roof_gateway", ("purlins",), 12), ("bidayuh_half_bamboo_roof", ("purlins", "rafters"), 12),
+    ("bidayuh_bamboo_walkway", ("post forks",), 10), ("bidayuh_bamboo_water_pipe", ("supports",), 12)])
+def test_round_members_are_truly_round(key, words, least):
+    by = _by(key)
+    for w in words:
+        assert _fewest_sides(by[w]) >= least, (key, w, _fewest_sides(by[w]))
+
+
+@pytest.mark.parametrize("key,words", [
+    ("bidayuh_awah_deck", ("thatch", "purlins", "rafters", "wall plates", "bearers")),
+    ("bidayuh_half_bamboo_roof", ("channels", "caps", "ridge cap", "purlins", "rafters", "wall plates", "ridge beam",
+                                  "verges")),
+    ("longhouse_roof_gateway", ("thatch", "ridge roll", "purlins", "rafters", "wall plates", "ridge", "tie beam"))])
+def test_roofs_are_cut_into_short_pieces_so_their_tiles_draw_cleanly(key, words):
+    by = _by(key)
+    for w in words:
+        t = by[w].vertices[by[w].faces]
+        longest = np.linalg.norm(t - np.roll(t, 1, axis=1), axis=2).max()
+        assert longest <= 1.6, (key, w, longest)  # the tile draws far to near by triangle: long ones sort badly
+
+
+def test_the_hanging_bridge_deck_sags_with_its_hand_cables():
+    d = ds.design("bidayuh_hanging_bridge")
+    # a longer, deeper default than before, kept short enough that its tile still shows the towers and deck
+    assert d.values()["span"] == 20.0 and d.values()["sag"] == 1.5 and d.params[1].hi == 8.0
+    v = {"span": 40.0, "sag": 3.0, "width": 0.8, "tower": 5.0, "spacing": 1.5}
+    by = _by("bidayuh_hanging_bridge", v)
+    assert "deck cables" in by
+    C, D = by["cables"].vertices, by["deck"].vertices
+    for x in (-19.0, -10.0, 0.0, 10.0, 19.0):
+        cz = C[np.abs(C[:, 0] - x) < 0.3][:, 2].mean()
+        dz = D[np.abs(D[:, 0] - x) < 0.1][:, 2].max()
+        assert 0.8 <= cz - dz <= 1.3, x  # the hand cable about 1 m over the deck all the way across
+    for sx in (-1.0, 1.0):  # the landings meet the deck's ends
+        Lv = by["landings"].vertices
+        Lv = Lv[np.sign(Lv[:, 0]) == sx]
+        end = D[np.argmax(sx * D[:, 0])]
+        assert Lv[:, 2].max() == pytest.approx(end[2], abs=0.06)
+
+
+def test_the_water_pipe_stands_on_short_sticks_down_a_sloping_bank():
+    v = {"length": 12.0, "diameter": 0.12, "spacing": 2.0, "drop": 1.5}
+    for drop in (1.5, 5.0):
+        by = _by("bidayuh_bamboo_water_pipe", dict(v, drop=drop))
+        assert max(np.ptp(P[:, 2]) for P in _piece_list(by["supports"])) <= 1.6  # forked sticks 0.5-1.5 m high
+        assert by["bank"].vertices[:, 2].max() == pytest.approx(drop, abs=0.08)  # the ground falls instead

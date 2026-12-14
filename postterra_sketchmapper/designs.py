@@ -1718,7 +1718,7 @@ def opening_place(prj, key: str, bid: int, point, normal, values=None):
     else:
         z0 = float(p[2]) - h / 2
     cu = round(cu / 0.05) * 0.05
-    z0 = round(z0 / 0.05) * 0.05 if d.category != "Doors" else z0
+    z0 = round(z0 / 0.05) * 0.05 if not door else z0
     shape = opening_outline(key, w, h)
     room = outline.buffer(-MARGIN + 1e-6, join_style=2)
 

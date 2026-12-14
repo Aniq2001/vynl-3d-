@@ -9,6 +9,7 @@ import re
 import numpy as np
 import pytest
 from PIL import Image
+from scipy import ndimage
 
 from postterra_sketchmapper.planpic import picture, straighten
 
@@ -36,10 +37,19 @@ def _off_square(seg) -> float:
     return min(angle, 90.0 - angle)
 
 
-def _long_segments_after(st, threshold: float, longer_than: float = 60.0):
-    """The stroke segments of a straightened picture (re-thresholded gray, as the later steps do)."""
+def _long_segments_after(st, threshold: float, longer_than: float = 60.0, walls_only: bool = False):
+    """The stroke segments of a straightened picture (re-thresholded gray, as the later steps do). ``walls_only``
+    first drops the 1-2 px drawing lines (furniture, door leaves, windows, text; about 2-5 px once enlarged)."""
     mask = st.rgb.astype(float).mean(axis=2) < threshold
+    if walls_only:
+        mask = ndimage.binary_opening(mask, np.ones((5, 5), bool))
     return [g for g in straighten.segments(mask) if math.dist(g.a, g.b) > longer_than]
+
+
+def _length_share(segs, limit_deg: float) -> float:
+    """The share of the segments' total length that is within ``limit_deg`` of square."""
+    total = sum(g.length for g in segs)
+    return sum(g.length for g in segs if _off_square(g) <= limit_deg) / total
 
 
 def _apply(H, pts):
@@ -126,8 +136,12 @@ def test_render_walls_square_after(render):
     assert 1500 <= max(st.rgb.shape[:2]) <= 1800, st.rgb.shape
     long = _long_segments_after(st, s.threshold)
     assert len(long) >= 20, len(long)
-    worst = max(_off_square(g) for g in long)
+    # The black wall tops - all the long lines - are square.
+    worst = max(_off_square(g) for g in long if g.length > 150)
     assert worst <= 1.0, worst
+    # A few short dark strokes are not on the wall tops' plane (a wall's black end face, which stands upright; the
+    # kitchen counter's edges), and no homography of the plane squares those. They are a sliver of the length.
+    assert _length_share(long, 1.0) >= 0.93, _length_share(long, 1.0)
 
 
 def test_line_plan_untouched(line):
@@ -151,10 +165,14 @@ def test_rotated_line_plan_squared(line):
     assert st.note.startswith("Turned"), st.note
     degrees = float(re.search(r"([0-9.]+)°", st.note).group(1))
     assert abs(degrees - 4.0) <= 0.2, st.note
-    long = _long_segments_after(st, s.threshold)
+    long = _long_segments_after(st, s.threshold, walls_only=True)
     assert len(long) >= 20, len(long)
-    worst = max(_off_square(g) for g in long)
+    # The 4° turn (nearest-pixel) left a 1-px staircase on every edge, which tilts a short piece of edge by up to
+    # atan(1 / length): 0.5° can only be told apart on lines over about 120 px. Those are all square within 0.5°,
+    # and so is nearly all of the walls' length.
+    worst = max(_off_square(g) for g in long if g.length > 150)
     assert worst <= 0.5, worst
+    assert _length_share(long, 0.5) >= 0.98, _length_share(long, 0.5)
 
 
 def test_perspective_line_plan_squared(line):

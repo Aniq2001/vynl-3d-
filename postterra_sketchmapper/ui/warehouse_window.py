@@ -29,6 +29,7 @@ PLACES = (  # source, label, tip
     ("designs", "Designs", "The app's own doors, windows, stairs, ready buildings, roofs and more"),
 )
 SKETCHUP_PAGE = "sketchup"
+COMMUNITY_PAGE = "community"  # models other people shared (community_panel.CommunityView)
 KIND = "designs:"  # a place that shows one kind of the app's designs: "designs:Church", "designs:Longhouse"
 
 
@@ -313,6 +314,11 @@ class WarehouseWindow(QtWidgets.QDialog):
             it.setData(Qt.UserRole, source)
             it.setToolTip(tip)
             self.places.addItem(it)
+        com = QtWidgets.QListWidgetItem("Community")
+        com.setData(Qt.UserRole, COMMUNITY_PAGE)
+        com.setToolTip("Models other SketchMapper users shared with everyone: click one to place it")
+        self.places.addItem(com)
+
         def gap():
             sep = QtWidgets.QListWidgetItem("")
             sep.setFlags(Qt.NoItemFlags)
@@ -347,6 +353,14 @@ class WarehouseWindow(QtWidgets.QDialog):
         self.stack.addWidget(self.browser)
         self.sketchup_page = self._make_sketchup_page()
         self.stack.addWidget(self.sketchup_page)
+        from .community_panel import CommunityView
+
+        self.community_page = CommunityView()
+        self.community_page.refresh_clicked.connect(lambda: host.refresh_community(force=True))
+        self.community_page.chosen.connect(lambda e: host.start_preset(e))
+        self.community_page.share_clicked.connect(lambda: host.share_selection())
+        self.community_page.remove_clicked.connect(lambda e: host._remove_community_download(e))
+        self.stack.addWidget(self.community_page)
         body.addWidget(self.stack, 1)
 
         self.details = self._make_details()
@@ -359,6 +373,10 @@ class WarehouseWindow(QtWidgets.QDialog):
                                  "place it in any design")
         self.save_btn.clicked.connect(lambda: host.save_to_my_warehouse())
         foot.addWidget(self.save_btn)
+        self.share_btn = QtWidgets.QPushButton("Share to the community…")
+        self.share_btn.setToolTip("Share what is selected with every SketchMapper user (Community)")
+        self.share_btn.clicked.connect(lambda: host.share_selection())
+        foot.addWidget(self.share_btn)
         self.file_btn = QtWidgets.QPushButton("Bring in a file…")
         self.file_btn.setToolTip("Add a model file (.skp, .dae, .kmz, .glb, .obj, .zip …) to Downloaded and place it")
         self.file_btn.clicked.connect(lambda: host.bring_in_warehouse_file_dialog())
@@ -516,6 +534,11 @@ class WarehouseWindow(QtWidgets.QDialog):
             self.details.setVisible(False)
             if self.browser.search_edit.text().strip():  # the SketchUp search follows the last search here
                 self.su_search.setText(self.browser.search_edit.text().strip())
+            return
+        if source == COMMUNITY_PAGE:
+            self.stack.setCurrentWidget(self.community_page)
+            self.details.setVisible(False)
+            self.host.refresh_community()
             return
         self.stack.setCurrentWidget(self.browser)
         self.details.setVisible(True)

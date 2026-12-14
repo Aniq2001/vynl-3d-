@@ -218,6 +218,32 @@ def test_church_and_each_sarawak_kind_have_their_own_place(make_host):
     w.browser.search("ladder")
     assert set(w.browser.shown()) & longhouse
 
+def test_community_is_a_place_and_share_is_a_button(make_host, monkeypatch):
+    from postterra_sketchmapper.ui.community_panel import CommunityView
+    from postterra_sketchmapper.ui.warehouse_window import COMMUNITY_PAGE
+
+    h, _f = make_host()
+    asked, shared = [], []
+    monkeypatch.setattr(h, "refresh_community", lambda force=False: asked.append(force))
+    monkeypatch.setattr(h, "share_selection", lambda: shared.append(1))
+    w = h.open_warehouse()
+    labels = [w.places.item(i).text().strip() for i in range(w.places.count())]
+    assert labels.index("Designs") < labels.index("Community") < labels.index("Church")
+    assert isinstance(w.community_page, CommunityView)
+    assert w.open_place(COMMUNITY_PAGE)
+    assert w.stack.currentWidget() is w.community_page and not w.details.isVisible() and asked == [False]
+    w.community_page.refresh_clicked.emit()
+    assert asked == [False, True]
+    w.share_btn.click()  # the foot's button, and the Community page's own
+    w.community_page.share_clicked.emit()
+    assert "Share" in w.share_btn.text() and shared == [1, 1]
+    # the list and its pictures reach this page as well as the Designs panel's Community kind
+    assert w.community_page in h._community_views() and h.designs_panel.community in h._community_views()
+    h._community_listed([], "ok")
+    assert w.community_page.shown() == []
+    w.open_place("designs")
+    assert w.stack.currentWidget() is w.browser and w.details.isVisible()
+
 def test_no_internet_still_finds_the_apps_own_models(make_host):
     h, f = make_host(pages={})
     f.offline = True

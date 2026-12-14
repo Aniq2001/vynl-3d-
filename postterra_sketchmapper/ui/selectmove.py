@@ -97,9 +97,10 @@ class SelectMove:
             self.statusBar().showMessage("Part of the selection is on a locked layer: unlock it to move it")
             return
         self.project.checkpoint()
+        pose = getattr(self, "_pose_for", None)  # a selected free roof moves alone (ui/roofobject.py)
         self._drag = {"kind": "move", "ids": list(bids), "mids": list(mids), "pos": d["pos"], "copy": None,
                       "origin": np.asarray(d["pos"][:2], float), "a0": 0.0, "r0": 1.0, "selmove": True,
-                      "base": self.project.item_pose(list(bids), list(mids))}
+                      "base": (pose or self.project.item_pose)(list(bids), list(mids))}
         self._hint("Moving the selection · arrow keys lock it: Right = red, Left = green, Up = up or down · then type "
                    "a distance to make it exact")
         self._drag_update(x, y)
@@ -129,7 +130,9 @@ class SelectMove:
         mark = (tuple(sorted(bids)), tuple(sorted(mids)))
         again = self._nudge_undo is not None and self._nudge_undo == (len(prj._undo), mark)
         try:
-            prj.move_items(bids, mids, dx, dy, dz, checkpoint=not again)
+            pose = getattr(self, "_pose_for", None)  # a selected free roof moves alone (ui/roofobject.py)
+            prj.move_items(bids, mids, dx, dy, dz, checkpoint=not again,
+                           base=pose(bids, mids) if pose is not None else None)
         except ValueError as e:
             self.statusBar().showMessage(str(e))
             return True

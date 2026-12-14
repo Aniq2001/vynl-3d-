@@ -375,7 +375,8 @@ class TrayPanels:
                tuple(self.edit_path))
         if key == "entity":
             label = getattr(self, "selected_label_now", lambda: None)()  # a picked label (ui/labelpick.py)
-            return base + sel + (tuple(sorted(self.hidden_ids)), tuple(sorted(self.hidden_models)), label)
+            return base + sel + (tuple(sorted(self.hidden_ids)), tuple(sorted(self.hidden_models)), label,
+                                 getattr(self, "selected_roof", None))  # a roof selected on its own (roofsel.py)
         if key == "components":
             return base + sel + (tuple(d.name for d in prj.definitions),)
         if key == "stickers":  # every placed sticker (ui/stickertools.py)
@@ -443,6 +444,8 @@ class TrayPanels:
         box.addLayout(form)
         if hasattr(self, "_fill_entity_label") and self._fill_entity_label(title, form, box):
             return  # a picked measurement, dimension or text label (ui/labelpick.py)
+        if hasattr(self, "_fill_entity_roof") and self._fill_entity_roof(title, form, box):
+            return  # a roof selected on its own (ui/roofobject.py)
         groups = self.selected_group_ids()
         g = prj.group(groups[0]) if len(groups) == 1 else None
         if self.edit_path and not bids and not mids:
@@ -478,6 +481,8 @@ class TrayPanels:
 
                 shape += f" · roof: {LABELS.get(b.roof.spec.kind, b.roof.spec.kind)}"
             form.addRow("Shape", QtWidgets.QLabel(shape))
+            if b.roof is not None and hasattr(self, "_entity_roof_lock_row"):  # free or locked (ui/roofobject.py)
+                self._entity_roof_lock_row(form, b)
             self._entity_hidden_row(form, bids, mids)
         elif len(mids) == 1 and not bids:
             m = prj.model(mids[0])

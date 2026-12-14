@@ -891,6 +891,8 @@ class SketchUpExtras:
         if roof is not None:  # the roof alone: take it off (its walls stay), or change it (ui/roofsel.py, rooftools.py)
             menu.addAction("Delete roof", self.delete_selected_roof)
             menu.addAction("Roof tool…", lambda bid=roof.id: self.edit_roof_with_tool(bid))
+            if hasattr(self, "_roof_lock_menu_item"):  # free or locked to its walls (ui/roofobject.py)
+                self._roof_lock_menu_item(menu, roof)
             menu.addSeparator()
         if bids or mids:
             menu.addAction("Erase", lambda: self.delete_items(*self._selection()))

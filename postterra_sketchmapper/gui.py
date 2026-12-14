@@ -83,6 +83,7 @@ from .ui.stickertools import StickerTools  # placed stickers: select again, move
 from .ui.sizeboxes import SizeBox, SizeBoxes
 from .ui.cuttools import CutTools
 from .ui.roofsel import RoofSelect
+from .ui.roofobject import RoofObject  # a roof of its own: free unless locked to its walls
 from .ui.rooftools import RoofTools
 from .ui.facadetools import FacadeTools
 from .ui.ornamenttools import OrnamentTools
@@ -454,7 +455,7 @@ class TextStickerDialog(QtWidgets.QDialog):
 # =========================================================================== main window
 class MainWindow(ScaleGrips, RoomTools, SurveyTools, SuKeys,RectAxes,ComponentTools, CompactTools, NavigationTools, SketchUpExtras, ExtensionTools, TurnTools, SketchUpTools, LargeToolSet, DefaultTray, TrayPanels, SketchTools, CadTools, MapTools, MapLayer,
                  MapPaintTools, FaceTools, CutTools, FacadeTools, OrnamentTools, KhubaibTools, DesignTools, CommunityTools,
-                 WarehouseTools, LabelPick, SelectMove, RoofSelect, RoofTools, SizeBoxes, FreeRectangles,
+                 WarehouseTools, LabelPick, SelectMove, RoofSelect, RoofObject, RoofTools, SizeBoxes, FreeRectangles,
                  SkylineTools, ThreePointArc, StickerTools, QtWidgets.QMainWindow):
     def paintEvent(self, e):
         """The soft colour backdrop that the glass panels let through."""
@@ -5197,6 +5198,8 @@ class MainWindow(ScaleGrips, RoomTools, SurveyTools, SuKeys,RectAxes,ComponentTo
         hit = self._model_hit(x, y)
         if hit is None:
             return False
+        if self.click_mode in ("movebld", "rotatebld", "scalebld") and self._roof_item_drag(hit):
+            return True  # the selected free roof alone (ui/roofobject.py)
         if (self.click_mode in ("movebld", "rotatebld") and hit.get("bid") is not None and hit.get("mid") is None
                 and self._loose(hit["bid"])):
             drag = self._begin_edge_drag(x, y, hit) if self.click_mode == "movebld" else None  # near an edge of a

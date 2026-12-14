@@ -94,11 +94,10 @@ def _on_text(win, bx):
 
 
 def _off_labels(win):
-    """A screen point on no size label."""
-    for x, y in ((150, 640), (900, 700), (100, 100), (1200, 300)):
-        if win._size_box_at(x, y) is None:
-            return x, y
-    raise AssertionError("every point is on a label")
+    """Where the point under the mouse (win.hit) is on the screen: on no size label."""
+    x, y = _screen(win.hit["pos"])[:2]
+    assert win._size_box_at(x, y) is None
+    return x, y
 
 
 def _type(win, text):
@@ -208,10 +207,10 @@ def test_push_pull_up_on_a_free_roof_raises_its_ridge_not_the_walls(win):
     assert len(win.project._undo) == steps + 1
 
 
-def test_push_pull_on_a_free_roofs_gable_end_lengthens_it(win):
+@pytest.mark.parametrize("pos", [(10.0, 3.0, 6.8), (10.4, 1.0, 6.69)])  # the gable triangle; the barge board
+def test_push_pull_on_a_free_roofs_gable_end_lengthens_it(win, pos):
     walls = _walls(win)
-    win.hit = {"bid": win.bid, "mid": None, "pos": np.array([10.4, 3.0, 6.8]), "normal": np.array([1.0, 0.0, 0.0]),
-               "roof": True}
+    win.hit = {"bid": win.bid, "mid": None, "pos": np.array(pos), "normal": np.array([1.0, 0.0, 0.0]), "roof": True}
     win.set_mode("pushpull")
     a = _off_labels(win)
     _drag(win, a, (a[0] + 100, a[1]))

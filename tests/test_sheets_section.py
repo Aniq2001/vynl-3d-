@@ -375,13 +375,20 @@ def _windowed_skin(x, y, s=0.5):
         _vface((x, y + s), (x, y), 0, 3)
 
 
-def test_1000_retried_loops_cut_in_under_a_second():
-    """1000 such boxes in one model: every box is cut again below the plane and kept (the first cut runs along 1.7 of
-    its 2 m), and each retried loop is checked against the first cut's segments near it, not against all of them."""
+def test_100_retried_loops_beside_1000_doubled_boxes_cut_in_under_a_second():
+    """100 such boxes beside the 1000 doubled ones, in one model: each of the 100 is cut again below the plane and
+    kept (the first cut runs along 1.7 of its 2 m), checked only against the first cut's segments near it, not
+    against all 16 thousand of the doubled boxes'."""
     import time
-    tris = [t for i in range(1000) for t in _windowed_skin(i % 32, i // 32)]
+    import shapely
+    tris = np.concatenate([(lambda V, F: V[F])(*box_mesh(i % 32, i // 32, 0, i % 32 + 0.5, i // 32 + 0.5, 3))
+                           for i in range(1000)])
+    skins = np.array([t for j in range(100) for t in _windowed_skin(j % 32, -2 - j // 32)], float)
+    tris = np.concatenate([tris, tris[:, ::-1], skins])
     t = time.perf_counter()
     c = _plan_cut(tris)
     took = time.perf_counter() - t
-    assert len(c.regions) == 1000 and _filled(c).symmetric_difference(_grid_squares(1000)).area < 1e-3
+    want = shapely.union_all([_grid_squares(1000)] + [_mm(j % 32, -2 - j // 32, j % 32 + 0.5, -1.5 - j // 32)
+                                                       for j in range(100)])
+    assert len(c.regions) == 1100 and _filled(c).symmetric_difference(want).area < 1e-3
     assert took < 1.0, f"{took:.2f} s"

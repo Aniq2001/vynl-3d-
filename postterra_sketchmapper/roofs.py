@@ -813,6 +813,35 @@ def _capped(solid: Solid, part, up: bool) -> Solid:
     return Solid._cleaned(np.vstack(verts), faces, drop_degenerate=True)
 
 
+def _seam_faces(s: Solid, walls: Solid, roof: Solid) -> set:
+    """The faces of *s* (walls and roof welded) that lie on one plane with a neighbour from the other piece (a gable
+    triangle over its wall): only those join into one face. A shape drawn on a wall or on the roof stays its own face
+    (owner, 14 Dec: "After applying roof model, cannot draw shape on the sides anymore")."""
+    N = s.normals()
+    cos = math.cos(math.radians(0.5))
+    origin = {}
+
+    def piece(f):
+        if f not in origin:
+            poly, o, u, v = s.polygon2d(f)
+            q = poly.representative_point()
+            p = o + q.x * u + q.y * v
+            origin[f] = (0 if walls.face_at(p, N[f], tol=1e-4) is not None else
+                         1 if roof.face_at(p, N[f], tol=1e-4) is not None else 2)
+        return origin[f]
+
+    out = set()
+    for fs in s._edge_faces().values():
+        if len(fs) != 2 or fs[0] == fs[1]:
+            continue
+        f, g = fs
+        if N[f] @ N[g] < cos or abs(float(N[f] @ (s.vertices[s.faces[f][0][0]] - s.vertices[s.faces[g][0][0]]))) >= 1e-3:
+            continue
+        if piece(f) != piece(g):
+            out |= {f, g}
+    return out
+
+
 def joined(walls: Solid, roof: Solid) -> Solid:
     """Walls and a roof piece as one closed building: the walls' top and the roof's seat over it go, the rest is
     welded. Falls back to both shells in one Solid when they don't meet cleanly."""
@@ -858,7 +887,8 @@ def joined(walls: Solid, roof: Solid) -> Solid:
                 face.append(list(range(n, n + len(xy))))
                 n += len(xy)
             faces.append(face)
-    out = Solid._cleaned(np.vstack(verts), faces, drop_degenerate=True).merged_coplanar()
+    out = Solid._cleaned(np.vstack(verts), faces, drop_degenerate=True)
+    out = out.merged_coplanar(only=_seam_faces(out, walls, roof))
     if not out.is_closed() or abs(out.volume() - walls.volume() - roof.volume()) > 1e-6 * max(1.0, out.volume()):
         return two_shells
     return out if zones is None else out.with_zones(zones)

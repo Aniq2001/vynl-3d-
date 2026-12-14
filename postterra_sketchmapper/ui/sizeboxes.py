@@ -16,6 +16,9 @@ from .. import cad
 
 
 LABEL_TOOLS = ("movebld", "rotatebld", "scalebld")  # the size labels take a press in these tools too
+WHAT = {"height": "height", "side": "wall's length", "roof_height": "roof's height", "roof_width": "roof's width",
+        "roof_length": "roof's length", "roof_pitch": "roof's pitch", "roof_eaves": "roof's overhang",
+        "roof_parapet": "parapet's height"}  # a selected roof's labels (ui/roofsel.py) are "roof_..." boxes
 
 
 class SizeBox(NamedTuple):
@@ -68,7 +71,7 @@ class SizeBoxes:
         s = self.plotter.interactor.devicePixelRatioF()
         best = None
         for box in self._size_boxes:
-            if box.kind not in ("side", "height"):
+            if box.kind not in WHAT:  # a curve's length is only shown
                 continue
             ax, ay = self._label_display(box.point)
             w, h = (7.5 * len(box.text) + 8) * s, 20 * s
@@ -113,7 +116,7 @@ class SizeBoxes:
         editor.show()
         editor.selectAll()
         editor.setFocus()
-        self._hint("Type the " + ("height" if box.kind == "height" else "wall's length") + " and press Enter")
+        self._hint("Type the " + WHAT.get(box.kind, "size") + " and press Enter")
 
     def _close_size_box(self):
         if self._size_edit is None:
@@ -128,13 +131,16 @@ class SizeBoxes:
             return
         editor, box, bid = self._size_edit
         try:
-            value = cad.parse_length(editor.text())
-            if value <= 0:
-                raise ValueError("The size must be more than 0.")
-            if box.kind == "height":
-                self.project.set_building_height(bid, value)
+            if box.kind.startswith("roof_"):  # one of the selected roof's sizes (ui/roofobject.py)
+                self._apply_roof_box(box, bid, editor.text())
             else:
-                self.project.set_wall_length(bid, box.side, value)
+                value = cad.parse_length(editor.text())
+                if value <= 0:
+                    raise ValueError("The size must be more than 0.")
+                if box.kind == "height":
+                    self.project.set_building_height(bid, value)
+                else:
+                    self.project.set_wall_length(bid, box.side, value)
         except ValueError as exc:  # stays open to put right
             self._hint(str(exc))
             editor.selectAll()

@@ -151,12 +151,12 @@ behind the feature switch `floorplan` until the final review.
 - Produces:
   - `make_line_plan.draw(png_path, json_path, px_per_m=60) -> dict` (the truth, also written as JSON): a
     plain black-and-white apartment about 12 × 9 m: filled black walls (exterior 0.25 m, interior 0.12 m),
-    6 rooms (living, kitchen, two bedrooms, bath, hall), 5 doors with leaf line and quarter-circle swing (one the
-    entrance in an exterior wall), 5 windows (gap in an exterior wall with three thin parallel lines), furniture
+    6 rooms (living, kitchen, two bedrooms, bath, hall), 6 doors: 5 with leaf line and quarter-circle swing (one the
+    entrance in an exterior wall) and one 1.0 m doorless passage (kitchen–hall), 5 windows (gap in an exterior wall with three thin parallel lines), furniture
     outlines (bed, sofa, round table, kitchen counter) in 2-px lines, room names as text in the rooms, two dimension
     lines with ticks and numbers outside the walls, white margin of 1 m. Truth JSON (all lengths in metres; points
     with x right, y DOWN, origin at the PNG's top-left pixel, so px = m · px_per_m): `{"px_per_m", "exterior_m",
-    "interior_m", "doors": 5, "windows": 5, "walls": [{"x0", "y0", "x1", "y1", "thickness_m"}] (centre lines),
+    "interior_m", "doors": 6, "windows": 5, "walls": [{"x0", "y0", "x1", "y1", "thickness_m"}] (centre lines),
     "openings": [{"kind", "x0", "y0", "x1", "y1", "width_m"}] (each gap's centre line), "furniture": [[x0, y0, x1,
     y1]…], "rooms": [{"name", "area_m2", "x", "y"}…] (x, y a point inside the room), "wall_axis_length_m"}`.
     Run once with `python tests/data/floorplans/make_line_plan.py`; keep the PNG and JSON.
@@ -271,7 +271,7 @@ behind the feature switch `floorplan` until the final review.
   else door. Also sets `Wall.exterior` for walls with outside on one side (mutates the walls given).
 
 - [ ] **Step 1: Write the failing tests**:
-  - `test_line_plan_openings`: exactly 5 doors and 5 windows, each within 0.6 m of a truth opening's middle and its
+  - `test_line_plan_openings`: exactly 6 doors and 5 windows, each within 0.6 m of a truth opening's middle and its
     width within 15 %.
   - `test_render_openings`: at least 4 doors and 2 windows; every opening lies on a wall line (its middle within T of
     a wall's centre line).
@@ -387,7 +387,7 @@ behind the feature switch `floorplan` until the final review.
     (`features.DEFAULTS["floorplan"]` monkeypatched False, no `POSTTERRA_FEATURES`);
     with `POSTTERRA_FEATURES=floorplan` it returns an action titled "Floor plan from a picture… (to DXF)".
   - `test_dialog_loads_line_plan_and_summarises`: `FloorPlanDialog(None)`, `load_picture(line_apartment.png)` →
-    True; `summary_text()` contains "6 rooms", "5 doors", "5 windows".
+    True; `summary_text()` contains "6 rooms", "6 doors", "5 windows".
   - `test_edit_undo_redo`: delete the first wall via `canvas.item_at` on its middle + `delete_selected()` → one wall
     fewer; `undo()` → back; `redo()` → fewer again.
   - `test_flip_and_rename`: select a door, `flip_selected()` → windows + 1; `rename_room(plan.rooms[0], "Dapur")` →

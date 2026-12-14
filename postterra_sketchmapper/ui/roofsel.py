@@ -75,7 +75,10 @@ class RoofSelect:
             self._select_building(b.id)
         self.selected_roof = b.id
         self.render_outlines()
-        self._hint(" · ".join(t for _p, t in roof_labels(b.roof)) + " · Delete takes the roof off")
+        lock = ("locked to its walls" if b.roof.spec.locked else
+                "free of its walls (right-click › Lock roof to walls keeps it on them)")  # ui/roofobject.py
+        self._hint(" · ".join(t for _p, t in roof_labels(b.roof)) + f" · click a size to type it · {lock} · "
+                   "Delete takes the roof off")
         return True
 
     def selected_roof_building(self):

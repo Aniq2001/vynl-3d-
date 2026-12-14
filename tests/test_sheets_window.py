@@ -60,8 +60,14 @@ def _open(host):
 
 def test_menu_entry_only_when_switched_on(qapp, monkeypatch):
     host = Host(design_box())
+    from postterra_sketchmapper import features
     monkeypatch.delenv("POSTTERRA_FEATURES", raising=False)
+    monkeypatch.setitem(features.DEFAULTS, "sheets", False)  # switched off: no entry
     assert sw.add_menu_entry(QtWidgets.QMenu(), host) is None
+    monkeypatch.setitem(features.DEFAULTS, "sheets", True)  # on for everyone (the shipped default)
+    menu = QtWidgets.QMenu()
+    assert sw.add_menu_entry(menu, host) is not None
+    monkeypatch.setitem(features.DEFAULTS, "sheets", False)
     monkeypatch.setenv("POSTTERRA_FEATURES", "sheets")
     menu = QtWidgets.QMenu()
     act = sw.add_menu_entry(menu, host)

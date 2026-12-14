@@ -2,10 +2,11 @@
 
 The method (chain the cut segments into loops, then nest the loops so a loop inside an odd number of others is a
 hole) follows SketchCraft's ``core/src/section.rs`` (MIT, see LICENSE-sketchcraft.txt). The code is our own, written
-for triangle meshes with NumPy and shapely. The nesting is done per *body*: the triangles of an item that hang
-together (share a corner, welded at ``edges.WELD``). The separate solids of one model (a wall, a buttress or pier
-against it or inside it, a cross wall) are separate bodies; each is filled on its own and the item's bodies are then
-joined, so one solid is never a hole in another.
+for triangle meshes with NumPy and shapely. The nesting is done per *body*: the triangles of an item joined across
+edges that exactly two of them share (corners welded at ``edges.WELD``). The separate solids of one model (a wall, a
+buttress or pier against it or inside it, a cross wall, two boxes that touch) are separate bodies; each is filled on
+its own and the item's bodies are then joined, so one solid is never a hole in another. A body whose cut does not
+close is filled together with the other such bodies it touches (a wall stitched from several surfaces).
 
 A region is per item (one building or model), so two buildings that touch stay two regions. A region (after the
 join) that vanishes when shrunk by ``THIN_HALF`` metres is a wall (drawn solid); anything thicker is mass (drawn
@@ -163,24 +164,48 @@ def _polygon(ring) -> Polygon | None:
     return p
 
 
-def bodies(tris) -> np.ndarray:
-    """(T,) the body of each triangle: triangles that share a corner (corners closer than WELD are one) are one body."""
-    T = np.asarray(tris, float).reshape(-1, 3, 3)
-    if len(T) == 0:
-        return np.zeros(0, np.int64)
-    from scipy.sparse import coo_matrix
-    from scipy.sparse.csgraph import connected_components
-
+def _corners(T) -> np.ndarray:
+    """(T, 3) an id per triangle corner; corners closer than WELD (as edges.py) share one."""
     q = np.round(T.reshape(-1, 3) / WELD)
     bad = ~np.isfinite(q).all(axis=1)
     if bad.any():  # a corner that is not a number joins nothing
         q[bad] = np.column_stack([np.full(bad.sum(), np.inf), np.arange(bad.sum()), np.zeros(bad.sum())])
     _, inv = np.unique(q, axis=0, return_inverse=True)
-    inv = np.asarray(inv).reshape(-1, 3)
-    n = int(inv.max()) + 1
-    a, b = np.concatenate([inv[:, 0], inv[:, 1]]), np.concatenate([inv[:, 1], inv[:, 2]])
-    _, label = connected_components(coo_matrix((np.ones(len(a)), (a, b)), shape=(n, n)), directed=False)
-    return label[inv[:, 0]].astype(np.int64)
+    return np.asarray(inv).reshape(-1, 3)
+
+
+def _components(n, a, b) -> np.ndarray:
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import connected_components
+
+    return connected_components(coo_matrix((np.ones(len(a)), (a, b)), shape=(n, n)), directed=False)[1]
+
+
+def bodies(tris, corners=None) -> np.ndarray:
+    """(T,) the body of each triangle: triangles are one body when joined, through other triangles, across edges that
+    exactly two triangles share. Solids that only touch (at a corner, or along an edge more than two triangles use)
+    stay separate bodies."""
+    T = np.asarray(tris, float).reshape(-1, 3, 3)
+    if len(T) == 0:
+        return np.zeros(0, np.int64)
+    c = _corners(T) if corners is None else corners
+    e = np.sort(np.concatenate([c[:, [0, 1]], c[:, [1, 2]], c[:, [2, 0]]]), axis=1).astype(np.int64)
+    tri = np.tile(np.arange(len(T)), 3)
+    ok = e[:, 0] != e[:, 1]
+    e, tri = e[ok], tri[ok]
+    key = e[:, 0] * (int(c.max()) + 1) + e[:, 1]
+    order = np.argsort(key, kind="stable")
+    key, tri = key[order], tri[order]
+    _, start, count = np.unique(key, return_index=True, return_counts=True)
+    two = start[count == 2]
+    return _components(len(T), tri[two], tri[two + 1]).astype(np.int64)
+
+
+def _touching(corners) -> np.ndarray:
+    """(T,) a group per triangle: triangles that share a corner, directly or through others."""
+    n = int(corners.max()) + 1
+    lab = _components(n, np.concatenate([corners[:, 0], corners[:, 1]]), np.concatenate([corners[:, 1], corners[:, 2]]))
+    return lab[corners[:, 0]].astype(np.int64)
 
 
 def _filled(loops2d) -> list:
@@ -228,7 +253,9 @@ def _regions(key, loops2d, k) -> list:
 
 
 def _item_regions(it, origin, normal, proj) -> list:
-    """An item's regions: each body crossing the plane filled on its own, the bodies joined, then classed."""
+    """An item's regions: each body crossing the plane filled on its own, the bodies joined, then classed. A body
+    whose cut does not close (its surface goes on in another body, past an edge more than two triangles share) is
+    filled together with the other such bodies it touches."""
     T = np.asarray(it.tris, float).reshape(-1, 3, 3)
     n = np.asarray(normal, float)
     d = (T - np.asarray(origin, float)) @ (n / np.linalg.norm(n))
@@ -236,14 +263,27 @@ def _item_regions(it, origin, normal, proj) -> list:
     crossing = np.flatnonzero(neg.any(axis=1) & ~neg.all(axis=1))  # plane_segments' own test
     if len(crossing) == 0:
         return []
-    body = bodies(T)[crossing]
-    crossing = crossing[np.argsort(body, kind="stable")]
-    body = np.sort(body, kind="stable")
-    polys = []
+    corners = _corners(T)
+    body = bodies(T, corners)[crossing]
+    order = np.argsort(body, kind="stable")
+    crossing, body = crossing[order], body[order]
+    polys, unclosed = [], []
     for idx in np.split(crossing, np.flatnonzero(np.diff(body)) + 1):
         segs = plane_segments(T[idx], origin, normal)
-        if len(segs):
-            loops, _opens = chain_loops(segs)
+        if len(segs) == 0:
+            continue
+        loops, opens = chain_loops(segs)
+        if opens:
+            unclosed.append((idx[0], segs))
+        else:
+            polys += _filled([np.asarray(proj.to_view(l), float) for l in loops])
+    if unclosed:
+        group = _touching(corners)
+        pools = {}
+        for first, segs in unclosed:
+            pools.setdefault(int(group[first]), []).append(segs)
+        for segs in pools.values():
+            loops, _opens = chain_loops(np.concatenate(segs))
             polys += _filled([np.asarray(proj.to_view(l), float) for l in loops])
     if len(polys) > 1:
         polys = [g for g in shapely.get_parts(shapely.union_all(polys))

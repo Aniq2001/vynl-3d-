@@ -132,7 +132,7 @@ def test_doors_and_windows_are_pushed_into_the_wall(key):
     assert np.allclose(axes[:3, 1], (0, 1, 0)) and np.allclose(axes[:3, 0], (1, 0, 0))  # its y goes into the wall
     o = axes[:3, 3]
     assert abs(o[1]) < 1e-9 and abs(o[0] - 6.0) < 0.03
-    if ds.design(key).category == "Doors":
+    if ds.stands_on_floor(ds.design(key)):  # a door, or a piece that stands on the floor like one
         assert o[2] == pytest.approx(ds.THRESHOLD)
     elif key != "window_shop":
         assert o[2] + v["height"] / 2 == pytest.approx(1.6, abs=0.03)  # centred on the click
@@ -210,6 +210,10 @@ def test_a_wall_design_covers_one_buildings_walls():
     assert prj.undo() and bid not in prj.building_textures
 
 
+# tall poles and long boats fill little of their square tile
+THIN = {"street_lamp", "iban_kenyalang_pole", "kenyah_belawing_pole", "dayak_motif_lamp_post", "melanau_tall_ladder",
+        "river_longboat"}
+
 def test_the_designs_panel(qapp):
     from postterra_sketchmapper.ui.designs_panel import COMMUNITY, ICON, DesignsPanel, design_pixmap
 
@@ -258,7 +262,7 @@ def test_the_designs_panel(qapp):
         assert pm.width() == ICON * 2 and not img.isNull()
         alpha = np.array([img.pixelColor(x, y).alpha() for x in range(0, img.width(), 4)
                           for y in range(0, img.height(), 4)])
-        assert (alpha > 0).mean() > (0.03 if d.key == "street_lamp" else 0.08), d.key  # something is drawn
+        assert (alpha > 0).mean() > (0.03 if d.key in THIN else 0.08), d.key  # something is drawn
     panel.deleteLater()
 
 

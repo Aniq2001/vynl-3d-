@@ -328,7 +328,7 @@ def _stroke_w(pts, widths):
 
 # =========================================================================== the designs
 DESIGNS = (
-    ds.Design("ou_beam_end_carving", KIND, "Carved beam ends", "facade",
+    ds.Design("ou_beam_end_carving", KIND, "Carved crossbeam ends", "facade",
               "A row of Kayan and Kenyah joist ends standing out of the wall, each carved in the round into an aso "
               "dragon-dog head with a spiral curl, eyes, fangs and a rattan binding, spaced evenly along the row "
               "(the row's length and the count set the spacing).",
@@ -343,7 +343,7 @@ DESIGNS = (
                _P("diameter", "Diameter", 0.4, 0.2, 0.7, 0.02),
                _P("bands", "Carved bands", 3, 1, 8, 1, "", 0),
                _P("facets", "Facets", 8, 6, 32, 1, "", 0))),
-    ds.Design("ou_salong_end_panel", KIND, "Salong end panel", "facade",
+    ds.Design("ou_salong_end_panel", KIND, "Salong vault end panel", "facade",
               "The painted end board of a Kayan or Kenyah salong burial vault: a symmetrical aso and kelawit "
               "scroll relief in black, white and red, with tenons below and slots for the wall planks.",
               (_P("width", "Width", 1.2, 0.6, 2.0, 0.05),
@@ -373,7 +373,7 @@ DESIGNS = (
                _P("length", "Vault length", 2.0, 1.2, 3.5),
                _P("pitch", "Roof pitch", 50, 35, 65, 1, "°", 0),
                _P("horn", "Horn height", 0.6, 0.0, 1.2, 0.05))),
-    ds.Design("kelabit_batuh_narit_boulder", KIND, "Engraved boulder", "ground",
+    ds.Design("kelabit_batuh_narit_boulder", KIND, "Engraved stone", "ground",
               "A Kelabit batuh narit: a big rounded boulder with a spread-limbed outline figure, spirals and "
               "curves pecked into one face.",
               (_P("length", "Length", 3.0, 1.5, 5.0),

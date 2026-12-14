@@ -2048,7 +2048,7 @@ DESIGNS = (
                _P("bay", "Bay length", 5.0, 3.0, 8.0), _P("depth", "Depth", 15.0, 8.0, 22.0, 0.5),
                _P("post", "Post thickness", 0.2, 0.12, 0.35, 0.01),
                _P("braces", "Braces", 1, 0, 1, 1, "", 0))),
-    ds.Design("iban_tibang_rice_bin", KIND, "Tibang rice bin", "ground",
+    ds.Design("iban_tibang_rice_bin", KIND, "Tibang bark rice bin", "ground",
               "A tibang: the Iban bark rice bin, a bark sheet rolled round and sewn up its seam with rattan, hooped "
               "with rattan on a low timber base, full of padi.",
               (_P("diameter", "Diameter", 1.2, 0.6, 2.0), _P("height", "Height", 1.2, 0.6, 1.8),
@@ -2058,7 +2058,7 @@ DESIGNS = (
               "and big tawak gongs hung in a timber frame.",
               (_P("small", "Small gongs", 6, 3, 10, 1, "", 0), _P("big_d", "Big gong size", 0.6, 0.4, 0.9, 0.05),
                _P("big", "Big gongs", 1, 0, 3, 1, "", 0), _P("rack", "Rack length", 1.5, 1.0, 2.5))),
-    ds.Design("iban_pengkalan_landing", KIND, "Log raft landing", "ground",
+    ds.Design("iban_pengkalan_landing", KIND, "Log raft river landing", "ground",
               "A pengkalan: a floating raft of big logs lashed with rattan and decked with planks, with a small "
               "bath hut and a plank walkway up the river bank.",
               (_P("length", "Raft length", 8.0, 2.0, 14.0, 0.5), _P("width", "Raft width", 3.0, 1.5, 6.0),
@@ -2080,7 +2080,7 @@ DESIGNS = (
               (_P("width", "Width", 1.2, 0.6, 2.0), _P("length", "Length", 2.2, 1.0, 3.0),
                _P("motif", "Motif (1-4)", 1, 1, 4, 1, "", 0), _P("repeats", "Motif rows", 2, 1, 6, 1, "", 0),
                _P("sag", "Sag", 0.05, 0.0, 0.2, 0.01))),
-    ds.Design("iban_tikai_mat", KIND, "Rattan floor mat", "ground",
+    ds.Design("iban_tikai_mat", KIND, "Tikai rattan floor mat", "ground",
               "A tikai: an Iban floor mat plaited of rattan strips in black and natural, with diamond, zigzag or "
               "hook patterns, a plain border and one end rolled up if you like.",
               (_P("length", "Length", 2.4, 1.0, 4.0), _P("width", "Width", 1.8, 0.8, 3.0),

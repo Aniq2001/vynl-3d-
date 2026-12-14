@@ -1869,7 +1869,7 @@ DESIGNS = (
               (_P("width", "Width", 1.2, 0.8, 2.5, 0.05), _P("depth", "Depth", 1.0, 0.6, 2.0, 0.05),
                _P("tiers", "Rack tiers", 2, 0, 3, 1, "", 0), _P("top", "Top rack height", 1.8, 1.0, 2.5, 0.05),
                _P("count", "Hearths in a row", 1, 1, 30, 1, "", 0))),
-    ds.Design("iban_pantar_platform", KIND, "Pantar sleeping platform", "ground",
+    ds.Design("iban_pantar_platform", KIND, "Pantar sleeping deck", "ground",
               "Pantar (panggau): the raised plank platform along the ruai for sitting, sleeping and guests, with a "
               "front edge beam, a backrest rail and rattan mats",
               (_P("length", "Length", 5.0, 2.0, 200.0, 0.5), _P("depth", "Depth", 1.8, 0.8, 3.0, 0.1),

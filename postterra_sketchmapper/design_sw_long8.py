@@ -1792,7 +1792,7 @@ DESIGNS = (
               (_P("length", "Length", 6.0, 1.0, 20.0, 0.1), _P("width", "Width", 4.0, 1.0, 12.0, 0.1),
                _P("strip", "Strip width", 0.05, 0.03, 0.1, 0.005, "m", 3),
                _P("gap", "Gap", 0.015, 0.0, 0.04, 0.005, "m", 3), _P("angle", "Angle", 45, 0, 90, 5, "°", 0))),
-    ds.Design("melanau_sago_bark_wall", KIND, "Sago plank wall", "facade",
+    ds.Design("melanau_sago_bark_wall", KIND, "Sago-palm plank wall", "facade",
               "A Melanau wall of planks sliced from sago trunks, bark out, every board a little different, the "
               "joints covered by thin battens pegged to the rails between belian posts.",
               (_P("width", "Width", 4.0, 1.0, 12.0, 0.1), _P("height", "Height", 2.8, 1.5, 4.0, 0.1),
@@ -1823,7 +1823,7 @@ DESIGNS = (
               "running down split-bamboo chutes to a settling trough, with its ladder and bucket hoist.",
               (_P("length", "Length", 3.0, 2.0, 5.0, 0.1), _P("width", "Width", 2.0, 1.5, 3.0, 0.1),
                _P("height", "Height", 1.8, 1.0, 3.0, 0.1), _P("chute", "Chute length", 2.0, 1.0, 4.0, 0.1))),
-    ds.Design("melanau_stilt_frame", KIND, "Tall stilt frame", "ground",
+    ds.Design("melanau_stilt_frame", KIND, "Tall-house stilt frame", "ground",
               "The tall braced frame under a Melanau house: round belian stilts on sole pads tied by girts and "
               "X-braces in tiers, with bearers and joists on top for any house or platform.",
               (_P("length", "Length", 20.0, 4.0, 80.0, 0.5), _P("width", "Width", 10.0, 3.0, 16.0, 0.5),

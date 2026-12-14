@@ -2515,7 +2515,7 @@ DESIGNS = (
               (_P("length", "Length", 34.0, 10.0, 80.0, step=1.0, decimals=1), _P("width", "Width", 12.0, 8.0, 18.0),
                _P("stilt", "Stilt height", 2.0, 1.0, 3.0),
                _P("families", "Families", 10, 2, 30, step=1, unit="", decimals=0))),
-    ds.Design("kelabit_salt_spring_hut", KIND, "Salt-boiling hut", "ground",
+    ds.Design("kelabit_salt_spring_hut", KIND, "Salt-boiling shed", "ground",
               "Kelabit and Lun Bawang salt hut: halved oil drums of spring water boiling on a long clay hearth "
               "under an open shingled shelter, with its bamboo pipe line, spring well and racks of salt tubes.",
               (_P("length", "Length", 5.0, 3.0, 8.0), _P("width", "Width", 4.0, 3.0, 6.0),
@@ -2529,7 +2529,7 @@ DESIGNS = (
                _P("plot", "Plot size", 25.0, 10.0, 60.0, step=1.0, decimals=0),
                _P("bund", "Bund width", 0.45, 0.3, 0.6, step=0.05), _P("step", "Terrace step", 0.3, 0.0, 1.5),
                _P("hut", "Field hut", 0, 0, 1, step=1, unit="", decimals=0))),
-    ds.Design("kelabit_stone_urn_dolmen", KIND, "Stone jar dolmen", "ground",
+    ds.Design("kelabit_stone_urn_dolmen", KIND, "Jar burial dolmen", "ground",
               "Kelabit and Ngorek urn-dolmen: a rough-hewn stone burial jar up on river stones under a broad flat "
               "lid slab, from the central Borneo highlands.",
               (_P("jar_h", "Jar height", 1.1, 0.6, 1.6), _P("jar_d", "Jar diameter", 0.8, 0.5, 1.2),
@@ -2548,7 +2548,7 @@ DESIGNS = (
                                                                        step=0.05),
                _P("segments", "Carved segments", 4, 1, 8, step=1, unit="", decimals=0),
                _P("wingspan", "Hornbill wingspan", 1.5, 0.8, 2.5))),
-    ds.Design("kenyah_aso_roof_finial", KIND, "Twin-aso finial", "ground",
+    ds.Design("kenyah_aso_roof_finial", KIND, "Twin-aso roof finial", "ground",
               "Kenyah and Kayan roof finial: two aso dragon-dogs coiling up face to face in carved openwork, cut "
               "from one belian plank; click a pitched roof and it slots over the ridge.",
               (_P("width", "Width", 0.8, 0.4, 1.5, step=0.05), _P("height", "Height", 1.4, 0.6, 2.5, step=0.05),

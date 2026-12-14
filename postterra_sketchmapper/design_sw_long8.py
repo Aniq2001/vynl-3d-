@@ -33,6 +33,8 @@ EMBER = (214, 86, 34)  # glowing embers in a firebox
 WORDS = {SAGO_PITH: "sago pith", SAGO_PEARL: "sago pearls", EMBER: "embers"}
 
 SPIKES_PER_ROW = 22  # nails along one row of the rasp board (marut)
+THATCH_PIECE = 1.2  # no face of a roof's thatch, purlins or ridge members is longer than this along the roof (the
+# panel's tile picture sorts faces far to near by their middles: long faces would be drawn over the thatch)
 
 
 # =========================================================================== shared pieces
@@ -259,10 +261,11 @@ def _cone(r: float, h: float, n: int = 6, axis=Z):
 
 
 def _bamboo(m, p0, p1, r: float, node: float = 0.32, colour=sw.BAMBOO, piece="bamboo", nodes="bamboo nodes",
-            n: int = 12, rng=None):
-    """A bamboo pole from p0 to p1 with its node rings (a little proud) every *node* metres."""
+            n: int = 12, rng=None, seg: float | None = None):
+    """A bamboo pole from p0 to p1 with its node rings (a little proud) every *node* metres (the pole in lengths
+    of at most *seg*)."""
     p0, p1 = np.asarray(p0, float), np.asarray(p1, float)
-    m.add(colour, *_rod(p0, p1, r, n), piece=piece)
+    m.add(colour, *_rod(p0, p1, r, n, seg=seg), piece=piece)
     L = float(np.linalg.norm(p1 - p0))
     k = int(L / node)
     off = 0.0 if rng is None else float(rng.uniform(0.0, 0.5))
@@ -398,12 +401,17 @@ def _nibong_floor(m, v):
         m.add(sw.BELIAN, *_cbeam((s * xb, -yb + bw / 2, zt + bh / 2), (s * xb, yb - bw / 2, zt + bh / 2), bw, bh, Z,
                                  seg=seg),
               piece="edge battens")
+    # each inner joist end bound to the batten over it: a diagonal X of cane over the batten's top, down past the
+    # strips and round under the joist (it goes round both members, never through them)
+    top, bot = zt + bh, zj - rj
     for x in xs[1:-1]:
         for s in (-1, 1):
-            for dx in (-0.025, 0.025):
-                pts = _rounded_rect((x + dx, s * yb, (zj + zt + bh) / 2), Y, Z, bw / 2 + rr,
-                                    (zt + bh - zj) / 2 + rj / 2, 0.02, 3)
-                m.add(sw.RATTAN, *_loop(pts, X, rr, 4), piece="rattan lashing")
+            c = np.array([x, s * yb, (top + bot) / 2])
+            for e1 in (_unit((1.0, 1.0, 0.0)), _unit((1.0, -1.0, 0.0))):
+                pn = _unit(np.cross(e1, Z))
+                a = max(rj * math.sqrt(2.0), bw / math.sqrt(2.0)) + rr
+                pts = _rounded_rect(c, e1, Z, a, (top - bot) / 2 + rr, 0.6 * rj, 4)
+                m.add(sw.RATTAN, *_loop(pts, pn, rr, 4), piece="rattan lashing")
     for sx in (-1, 1):  # belian pegs pin the batten corners
         for sy in (-1, 1):
             m.add(sw.BELIAN, *_rod((sx * (L / 2 - 0.05), sy * yb, zs - 0.01),
@@ -565,20 +573,23 @@ def _sago_bark_wall(m, v):
     posts = np.linspace(-W / 2 + 0.06, W / 2 - 0.06, n)
     for x in posts:
         m.add(sw.BELIAN, *_cbeam((x, -0.06, 0.0), (x, -0.06, H), 0.12, 0.12, -Y), piece="posts")
-    # sill and top plates across the whole width
-    m.add(sw.BELIAN, *ds.block(-W / 2, -0.17, 0.0, W / 2, -0.12, 0.1), piece="plates")
-    m.add(sw.BELIAN, *ds.block(-W / 2, -0.17, H - 0.1, W / 2, -0.12, H), piece="plates")
+    # sill and top plates across the whole width (long members in short lengths, so the tile draws them in turn
+    # behind the boards)
+    for z in (0.05, H - 0.05):
+        m.add(sw.BELIAN, *_cbeam((-W / 2, -0.145, z), (W / 2, -0.145, z), 0.1, 0.05, -Y, 0.0, seg=0.5),
+              piece="plates")
     if vertical:
         rails = [z for z in np.linspace(0.1, H - 0.1, max(3, int(H / 0.9)) + 1)[1:-1]]
         for z in rails:  # girts the upright boards are pegged to
-            m.add(sw.BELIAN, *_cbeam((-W / 2 + 0.01, -0.145, z), (W / 2 - 0.01, -0.145, z), 0.05, 0.08, -Y),
-                  piece="rails")
+            m.add(sw.BELIAN, *_cbeam((-W / 2 + 0.01, -0.145, z), (W / 2 - 0.01, -0.145, z), 0.05, 0.08, -Y,
+                                     seg=0.5), piece="rails")
         _sago_wall(m, -W / 2 + 0.01, W / 2 - 0.01, 0.03, H - 0.03, pw, True, rng, widths=sago_planks(v), rails=rails,
                    ridges=0.28)
     else:
         rails = list(posts)
         for x in rails:  # nailing strips on the posts for the lying boards
-            m.add(sw.BELIAN, *_cbeam((x, -0.145, 0.1), (x, -0.145, H - 0.1), 0.06, 0.05, -Y), piece="rails")
+            m.add(sw.BELIAN, *_cbeam((x, -0.145, 0.1), (x, -0.145, H - 0.1), 0.06, 0.05, -Y, seg=0.5),
+                  piece="rails")
         _sago_wall(m, -W / 2 + 0.005, W / 2 - 0.005, 0.03, H - 0.03, pw, False, rng, widths=sago_planks(v),
                    rails=rails, ridges=0.28)
 
@@ -651,7 +662,9 @@ def _sago_log_raft(m, v):
 def _thatch_row(m, O, es, en, x0: float, x1: float, s0: float, s1: float, lift: float, thick: float, rng,
                 jag: float, piece="atap thatch", colour=sw.ATAP, eave: bool = False):
     """One row of atap (sago-leaf) thatch from s0 to s1 down a roof slope (from O along *es*, *en* out of the
-    roof), x0 to x1 along it: tucked in at its top, lifted *lift* at its ragged lower edge."""
+    roof), x0 to x1 along it: tucked in at its top, lifted *lift* at its ragged lower edge, which steps about
+    every *jag* (so no face of it is longer than that along the roof: the tile draws it in turn with the purlins
+    under it; split into separate panels its butt ends showed as bright stripes in the tile)."""
     K = max(2, int(math.ceil((x1 - x0) / jag)))
     xs = np.linspace(x0, x1, K + 1)
     rag = rng.uniform(-0.05, 0.035, K + 1)
@@ -669,7 +682,9 @@ def _thatch_row(m, O, es, en, x0: float, x1: float, s0: float, s1: float, lift: 
 
 def _gable_roof(m, x0: float, x1: float, yc: float, b: float, z_ridge: float, pitch_deg: float, rng,
                 rafter_step: float = 0.6, purlin_step: float = 0.38, expose: float = 0.3, jag: float = 0.12,
-                lash: bool = True, rr: float = 0.045, rp: float = 0.03, barge: bool = True, bind: float = 0.9):
+                lash: bool = True, rr: float = 0.045, rp: float = 0.03, barge: bool = True, bind: float = 0.9,
+                pn: int = 10, rafter_seg: float | None = None, jag_eave: float | None = None, eave: int = 3,
+                rn: int = 10):
     """A Melanau atap gable roof along x from x0 to x1: crossed round rafters (their tops at z_ridge over y = yc,
     reaching *b* out each side), bamboo purlins, layered rows of sago-leaf thatch with a thick ragged eave, a
     folded ridge cap with its bamboo ridge pole, barge boards at both gables. Returns the thatch's top at the
@@ -680,8 +695,9 @@ def _gable_roof(m, x0: float, x1: float, yc: float, b: float, z_ridge: float, pi
     nr = max(2, int(math.ceil((x1 - x0 - 0.3) / rafter_step)) + 1)
     rx = np.linspace(x0 + 0.15, x1 - 0.15, nr)
     top_ridge = None
-    m.add(sw.BELIAN, *_rod((x0 + 0.1, yc, z_ridge - rr / cp - 0.1), (x1 - 0.1, yc, z_ridge - rr / cp - 0.1), 0.07, 12),
-          piece="ridge beam")
+    cut = THATCH_PIECE
+    m.add(sw.BELIAN, *_rod((x0 + 0.1, yc, z_ridge - rr / cp - 0.1), (x1 - 0.1, yc, z_ridge - rr / cp - 0.1), 0.07, 12,
+                           seg=cut), piece="ridge beam")
     for side in (-1, 1):
         es = np.array([0.0, side * cp, -sp])
         en = np.array([0.0, side * sp, cp])
@@ -689,15 +705,15 @@ def _gable_roof(m, x0: float, x1: float, yc: float, b: float, z_ridge: float, pi
         for x in rx:  # rafters cross a little over the ridge
             a = R0 + x * X - 0.18 * es - rr * en
             e = R0 + x * X + S * es - rr * en
-            m.add(sw.BARK, *_rod(a, e, rr * (1 + rng.uniform(-0.08, 0.08)), 10), piece="rafters")
+            m.add(sw.BARK, *_rod(a, e, rr * (1 + rng.uniform(-0.08, 0.08)), rn, seg=rafter_seg), piece="rafters")
         ps = np.arange(0.22, S - 0.05, purlin_step)
         for s in ps:
-            c = R0 + s * es + rp * en
-            m.add(sw.BAMBOO, *_rod(c + (x0 + 0.04) * X, c + (x1 - 0.04) * X, rp, 10), piece="purlins")
-            if lash:
+            c = R0 + s * es + (rp - 0.012) * en  # sits a little into the rafters, well under the thatch
+            m.add(sw.BAMBOO, *_rod(c + (x0 + 0.04) * X, c + (x1 - 0.04) * X, rp, pn, seg=cut), piece="purlins")
+            if lash:  # every other purlin tied to every other rafter, staggered (the rest are tied on the inside)
                 for j, x in enumerate(rx):
-                    if (j + int(round(s / purlin_step))) % 2 == 0:
-                        _lash_cross(m, R0 + x * X + s * es + (rp - rr) * en, X, es, rp, rr, 0.005, 1, 1)
+                    if int(round(s / purlin_step)) % 2 == 0 and (j + int(round(s / purlin_step)) // 2) % 2 == 0:
+                        _lash_cross(m, R0 + x * X + s * es + (rp - 0.012 - rr) * en, X, es, rp, rr, 0.005, 1, 1)
         O = R0 + 2 * rp * en
         k = int(math.ceil((S + 0.05) / expose))
         for i in range(k):
@@ -705,7 +721,12 @@ def _gable_roof(m, x0: float, x1: float, yc: float, b: float, z_ridge: float, pi
             s0 = max(-0.04, s1 - 0.95)
             if s1 - s0 < 0.2:
                 s1 = s0 + 0.2
-            _thatch_row(m, O, es, en, x0, x1, s0, s1, 0.075, 0.03, rng, jag, eave=(i == 0))
+            if i == 0:  # the eave course: rows laid one over the other, each a little shorter, so the eave
+                for j in range(eave):  # shows a thick (15-20 cm) ragged, layered edge
+                    _thatch_row(m, O, es, en, x0, x1, s0, s1 - 0.035 * j, 0.06 + 0.09 * j / (eave - 1),
+                                0.045 if eave > 2 else 0.055, rng, jag_eave or jag)
+            else:
+                _thatch_row(m, O, es, en, x0, x1, s0, s1, 0.075, 0.03, rng, jag)
         # the ridge cap: sago leaves folded over the ridge and tied down
         Oc = O + 0.1 * en
         _thatch_row(m, Oc - 0.08 * es, es, en, x0 + 0.02, x1 - 0.02, 0.0, 0.5, 0.05, 0.035, rng, jag,
@@ -715,12 +736,12 @@ def _gable_roof(m, x0: float, x1: float, yc: float, b: float, z_ridge: float, pi
             for xb in (x0 + 0.03, x1 - 0.03):
                 a = R0 + xb * X - 0.05 * es + 0.16 * en
                 e = R0 + xb * X + (S + 0.02) * es + 0.16 * en
-                m.add(sw.BELIAN, *_cbeam(a, e, 0.035, 0.2, en), piece="barge boards")
+                m.add(sw.BELIAN, *_cbeam(a, e, 0.035, 0.2, en, seg=cut), piece="barge boards")
     zr = top_ridge + 0.06
     _bamboo(m, (x0 + 0.05, yc, zr), (x1 - 0.05, yc, zr), 0.045, max(0.4, bind * 0.45), piece="ridge pole",
-            nodes="ridge pole")
+            nodes="ridge pole", seg=cut)
     for x in np.arange(x0 + 0.4, x1 - 0.3, bind):
-        _wrap(m, (x, yc, zr), X, 0.045, 3, 0.008, 12)
+        _wrap(m, (x, yc, zr), X, 0.045, 3 if bind < 2 else 2, 0.008, 12)
     return zr + 0.045
 
 
@@ -779,6 +800,30 @@ def _lumps(m, c, spread: float, size: float, n: int, rng, colour=SAGO_PITH, piec
                                      s, s * rng.uniform(0.7, 1.1), s * 0.45, 10, 6), piece=piece)
 
 
+def _shreds(m, c, spread: float, peak: float, n: int, rng, colour=SAGO_PITH, piece="rasped pith"):
+    """A soft heap of rasped sago pith (pou) about *c*: a low mound *spread* across (radius) and *peak* high,
+    *n* thin curled slivers 3-8 cm long lying every one its own way on and over it."""
+    c = np.asarray(c, float)
+
+    def height(r):
+        return peak * max(0.0, 1.0 - (r / spread) ** 2) ** 1.5
+
+    rs = np.linspace(spread, 0.0, 9)[1:-1]
+    prof = [(0.0, 0.0), (spread, 0.0)] + [(float(r), height(r) * 0.8) for r in rs] + [(0.0, peak * 0.8)]
+    m.add(colour, *ds._moved(sw.lathe(prof, 20), *c), piece=piece)
+    for _ in range(n):
+        a, r = rng.uniform(0, 2 * math.pi), spread * 1.1 * math.sqrt(rng.uniform())
+        p = c + (r * math.cos(a), r * math.sin(a), height(r) * 0.8 + rng.uniform(0.0, 0.012))
+        ln, yaw, tilt = rng.uniform(0.03, 0.08), rng.uniform(0, math.pi), rng.uniform(-0.4, 0.4)
+        d = np.array([math.cos(yaw) * math.cos(tilt), math.sin(yaw) * math.cos(tilt), math.sin(tilt)])
+        q0, q2 = p - ln / 2 * d, p + ln / 2 * d
+        q0[2], q2[2] = max(q0[2], c[2] + 0.004), max(q2[2], c[2] + 0.004)
+        q1 = (q0 + q2) / 2 + (0.0, 0.0, 0.2 * ln * rng.uniform(0.2, 1.0))  # curled up a little
+        w = rng.uniform(0.008, 0.016)
+        for a_, b_ in ((q0, q1), (q1, q2)):
+            m.add(colour, *_cbeam(a_, b_, w, 0.003, Z, 0.0), piece=piece)
+
+
 # Ref: the log (tual) is split, then its pith rasped with a marut, a board studded with rows of nails, while it lies
 # in a cradle of crossed stakes; the shredded pith falls on a mat (Sibu Melanau Association demonstration, Borneo
 # Post 2016; Naim et al., The Sago Terminology among the Melanau of Sarawak).
@@ -788,23 +833,31 @@ def _rasping(m, x: float, y: float, Ln: float, D: float, H: float, rows: int, rn
     rs = 0.035
     phi = math.radians(35)
     zx = H + r - (r + rs) / math.sin(phi)
-    # the split log: bark half-round, the pith showing, scooped where it has been rasped
-    k = 9
-    a = np.linspace(math.pi, 2 * math.pi, k)
-    xs = np.linspace(-Ln / 2, Ln / 2, 9)
-    scoop = 0.35 * r * np.sin(np.linspace(0, math.pi, len(xs))) ** 2
-    S = [[(x + xx, y + r * math.cos(t), zc + r * math.sin(t)) for t in a] for xx in xs]
-    m.add(sw.BARK, *_loft(S), piece="split log")
-    ri = r - 0.022
+    # the split log: the debarked trunk's outer rind an open half-round shell (no lid), the white pith filling it
+    # a little proud of the rind's rim at the ends and scooped out where it has been rasped (Ref: the bark is
+    # taken off before the log is split and rasped: Sibu Melanau Association demonstration, Borneo Post 2016)
+    rind = 0.022
+    _arc_board(m, (x - Ln / 2, y, zc), X, Y, -Z, r - rind, 0.0, math.pi, rind, Ln, sw.TIMBER_LIGHT, "split log", 17)
+    for e in (-1, 1):  # the cut ends' rind a little darker and rough: rings of the rind's fibres
+        _arc_board(m, (x + e * (Ln / 2 - 0.035) - 0.012, y, zc), X, Y, -Z, r - 0.004, 0.08, math.pi - 0.08, 0.006,
+                   0.024, sw.BARK, "split log", 15)
+    ri = r - rind
+    k = 13
+    xs = np.linspace(-Ln / 2 + 0.004, Ln / 2 - 0.004, 11)
+    scoop = 0.25 * r * np.sin(np.linspace(0, math.pi, len(xs))) ** 2
     S = []
-    for xx, sc in zip(xs[1:-1], scoop[1:-1]):
-        top = zc + 0.004 - sc
-        sec = [(x + xx, y + ri * math.cos(t), zc + ri * math.sin(t)) for t in a if zc + ri * math.sin(t) < top - 0.005]
-        sec = [(x + xx, y - math.sqrt(max(ri ** 2 - (top - zc) ** 2, 1e-6)), top)] + sec[1:-1] + \
-              [(x + xx, y + math.sqrt(max(ri ** 2 - (top - zc) ** 2, 1e-6)), top)]
-        S.append(sec[::-1])
-    kk = min(len(s) for s in S)
-    S = [s[:kk - 1] + [s[-1]] if len(s) > kk else s for s in S]
+    for xx, sc in zip(xs, scoop):
+        top = zc + 0.008 - sc
+        if top >= zc:  # full lower half, its top a little crowned above the rim
+            arc = [(y + ri * math.cos(t), zc - ri * math.sin(t)) for t in np.linspace(0.0, math.pi, k)]
+            sec = arc + [(y - 0.97 * ri, top), (y + 0.97 * ri, top)]
+        else:  # the circle's segment below the scooped surface
+            h = (zc - top) / ri
+            t0 = math.asin(min(h, 0.999))
+            arc = [(y + ri * math.cos(t), zc - ri * math.sin(t)) for t in np.linspace(t0, math.pi - t0, k)]
+            yl, yr = arc[-1][0], arc[0][0]
+            sec = arc + [(yl + (yr - yl) / 3, top), (yl + 2 * (yr - yl) / 3, top)]
+        S.append([(x + xx, a_, b_) for a_, b_ in sec])
     m.add(SAGO_PITH, *_loft(S), piece="pith")
     # crossed stakes at both ends, lashed where they cross, joined by a rail
     for sx in (-1, 1):
@@ -821,13 +874,15 @@ def _rasping(m, x: float, y: float, Ln: float, D: float, H: float, rows: int, rn
               piece="stakes")
         for sx in (-1, 1):
             _wrap(m, (x + sx * (Ln / 2 - 0.12), yy, zx * 0.5), X, 0.025, 3, 0.006, 10)
-    # the marut leaning on the log's front, its nails out, as it is put down between strokes
+    # the marut put down on the mat in front of the log between strokes, its nails up
     bw_ = max(0.14, rows * 0.013 + 0.03)
-    _rasp_board(m, (x + 0.04 * Ln, y - r - 0.06, zc - 0.02), min(0.9, Ln * 0.85), bw_, rows, yaw=0.0,
-                tilt=math.radians(62))
     if mat:
         _woven_mat(m, x - Ln / 2 - 0.15, y - r - 0.45, x + Ln / 2 + 0.15, y + r + 0.45, 0.0)
-        _lumps(m, (x, y - r * 0.2, 0.0), r + 0.1, 0.07, 16, rng, z0=0.01)
+        _shreds(m, (x, y + 0.05, 0.012), r + 0.05, 0.13, 220, rng)
+        _rasp_board(m, (x + 0.05 * Ln, y - r - 0.3, 0.012 + 0.03), min(0.9, Ln * 0.85), bw_, rows, yaw=0.18)
+    else:
+        _rasp_board(m, (x + 0.04 * Ln, y - r - 0.06, zc - 0.02), min(0.9, Ln * 0.85), bw_, rows, yaw=0.0,
+                    tilt=math.radians(62))
 
 
 def _sago_rasping_cradle(m, v):
@@ -840,7 +895,7 @@ def _sago_rasping_cradle(m, v):
     m.add(sw.RATTAN, *ds._moved(sw.lathe(prof, 24), bx, by, 0.0), piece="basket")
     for z in (0.08, 0.16, 0.24):
         m.add(sw.BAMBOO, *_ring((bx, by, z), Z, 0.2 + 0.05 * z / 0.32 + 0.006, 0.006, 24, 4), piece="basket hoops")
-    _lumps(m, (bx, by, 0.0), 0.12, 0.06, 6, rng, z0=0.22)
+    _shreds(m, (bx, by, 0.22), 0.215, 0.12, 60, rng)
 
 
 # =========================================================================== the sago pearl roasting stove
@@ -920,6 +975,16 @@ def _sago_pearl_stove(m, v):
         top = [(r, zb + t + fill + 0.006 * math.sin(r * 60)) for r, _ in pts[::-1][:-1]]
         m.add(SAGO_PEARL, *ds._moved(sw.lathe(pts + top + [(0.0, zb + t + fill)], 36), x, 0.0, 0.0),
               piece="sago pearls")
+        # and the pearls themselves heaped on the bed: little granules (clumps of pearls) in a low bumpy mound,
+        # thicker in the middle where they are pushed together by the paddle
+        rt = top[0][0]
+        G = ds._ellipsoid(0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 6, 4)
+        for _ in range(300):
+            a, rr_ = rng.uniform(0, 2 * math.pi), rt * 0.95 * math.sqrt(rng.uniform())
+            g = rng.uniform(0.008, 0.015) * d
+            h = zb + t + fill + 0.006 * math.sin(rr_ * 60) + 0.012 * d * (1 - (rr_ / rt) ** 2) * rng.uniform(0.3, 1.0)
+            V = G[0] * (g, g * rng.uniform(0.8, 1.2), g * 0.75) + (x + rr_ * math.cos(a), rr_ * math.sin(a), h)
+            m.add(SAGO_PEARL, V, G[1], piece="sago pearls")
     # the chimney behind: a clay collar, an iron pipe with a rain cap on three stays
     xc = cx[-1] + 0.35 * d if n > 1 else 0.0
     xc = min(xc, L / 2 - 0.25)
@@ -960,7 +1025,7 @@ def post_grid(v) -> tuple:
 
 def _stilts(m, L: float, W: float, top: float, s: float | None, tiers: int, rng, grid=None, rp: float = 0.15,
             pegs: bool = True, lash: bool = True, every: int = 2, seg: int = 16, names=None, outer: bool = False,
-            cut: float | None = None):
+            cut: float | None = None, pad_c: float = 0.015):
     """A grid of round belian stilts on sole pads, tied by girts and X-braced in *tiers*, with bearers and joists
     on top: the tops of the joists at *top*, the frame exactly L x W; long members in lengths of at most *cut*.
     With *outer*, only the front and back lines are lashed (once round). Returns (xs, ys) of the post lines."""
@@ -977,7 +1042,7 @@ def _stilts(m, L: float, W: float, top: float, s: float | None, tiers: int, rng,
     zp = 0.08
     for x in xs:
         for y in ys:
-            m.add(sw.BELIAN, *_cbeam((x, y - hp, zp / 2), (x, y + hp, zp / 2), 2 * hp, zp, Z, 0.015),
+            m.add(sw.BELIAN, *_cbeam((x, y - hp, zp / 2), (x, y + hp, zp / 2), 2 * hp, zp, Z, pad_c),
                   piece=names["pads"])
             r = rp * (1 + rng.uniform(-0.06, 0.06))
             m.add(sw.BELIAN, *_rod((x + rng.uniform(-0.01, 0.01), y, zp), (x, y, zb), r, seg, r * 0.9, cut),
@@ -1091,7 +1156,7 @@ def _ladder(m, base, H: float, angle_deg: float, W: float, spacing: float, rng, 
         for s in (-1, 1):  # each joint: turns round the rail above and below the rung, and an X across it
             p = c + s * rails * X
             if light:
-                _wrap(m, p, d, rr, 1, 0.009, 10)
+                _wrap(m, p, d, rr, 1, 0.009, 8)
                 continue
             _wrap(m, p + 0.035 * d, d, rr, 2, 0.0065, 10)
             _wrap(m, p - 0.035 * d, d, rr, 2, 0.0065, 10)
@@ -1131,42 +1196,63 @@ def _tall_ladder(m, v):
     H, A, W = v["height"], math.radians(v["angle"]), v["width"]
     _ladder(m, (0.0, 0.0, 0.0), H, v["angle"], W, v["spacing"], np.random.default_rng(810),
             handrail=v["handrail"] >= 0.5)
-    # the doorway's belian sill the ladder's top leans on, and a piece of the gallery's crisscross nibong floor
-    # behind it (the landing the ladder brings you up to)
-    y = H / math.tan(A) + 0.045 / math.sin(A) + 0.1
-    sl = max(4.0, W + 2.0)  # a sill spans a bay between two of the house's posts
-    m.add(sw.BELIAN, *_cbeam((-sl / 2, y, H - 0.11), (sl / 2, y, H - 0.11), 0.2, 0.22, Z), piece="door sill")
-    rng = np.random.default_rng(8101)
-    _lattice(m, (-sl / 2, y + 0.1, sl / 2, y + 2.7), H - 0.062, 0.07, 0.015, 45, 0.022, rng, piece="landing")
-    for yy in (y + 0.6, y + 1.3, y + 2.0, y + 2.6):  # the gallery is 2.6 m deep, as on the tall house
-        m.add(sw.BARK, *_rod((-sl / 2, yy, H - 0.11), (sl / 2, yy, H - 0.11), 0.05, 12), piece="landing joists")
-    for s in (-1, 1):  # the door posts' feet standing on the sill
-        m.add(sw.BELIAN, *_cbeam((s * (sl / 2 - 0.2), y + 0.12, H - 0.22), (s * (sl / 2 - 0.2), y + 0.12, H),
-                                 0.14, 0.14, Y), piece="door sill")
+    # a short belian sill the rails' tops hook over (the doorway's threshold of whatever house it is leant on):
+    # no wider than the ladder, so it fits any house; the house itself is the user's
+    y = H / math.tan(A) + 0.045 / math.sin(A) + 0.07
+    sl = W + 0.1
+    m.add(sw.BELIAN, *_cbeam((-sl / 2, y, H - 0.08), (sl / 2, y, H - 0.08), 0.14, 0.16, Z), piece="door sill")
 
 
 # =========================================================================== the sago trampling platform
-def chute_length(v) -> float:
-    """The trampling platform's chute's length along its slope (its *chute* size)."""
-    return v["chute"]
+CHUTE_R, CHUTE_T = 0.058, 0.009  # the split bamboos of the chute: inner radius and wall
 
 
-def _chute_geometry(v):
-    C, H = v["chute"], v["height"]
+def _chute_line(v):
+    """(x0, z0, slope, run, drop) of the trampling platform's chute: its bamboos' axis starts at (x0, z0), just
+    inside the platform's +x edge with their undersides on the slats, and falls *drop* over *run* (its Chute
+    length C along the slope, at most 28 degrees, never lower than 0.45 m off the ground)."""
+    C, H, L = v["chute"], v["height"], v["length"]
     drop = min(C * math.sin(math.radians(28)), H - 0.45)
-    return C, drop, math.sqrt(max(C * C - drop * drop, 1e-6))
+    run = math.sqrt(max(C * C - drop * drop, 1e-6))
+    return L / 2 - 0.03, H + CHUTE_R + CHUTE_T, math.atan2(drop, run), run, drop
+
+
+def chute_trestles(v) -> list:
+    """Where (x) the trampling platform's chute rests on crossed trestles: one at its middle, two on a long chute;
+    none where it runs too low for one."""
+    x0, z0, _, run, drop = _chute_line(v)
+    out = []
+    for f in ((0.55,) if v["chute"] <= 2.5 else (0.35, 0.8)):
+        if z0 - f * drop - CHUTE_R > 0.35:
+            out.append(x0 + f * run)
+    return out
 
 
 def _arc_board(m, c, e_len, e_a, e_b, R: float, a0: float, a1: float, t: float, length: float, colour, piece,
-               k: int = 9):
-    """A board bent round an arc (a split bamboo, a dug-out trough's shell): radius R about the line through *c*
-    along *e_len*, angles a0..a1 in the plane (e_a, e_b), *t* thick, *length* long."""
+               k: int = 9, seg: float = 0.3):
+    """A board bent round an arc (a split bamboo, a dug-out trough's shell, a split log's rind): radius R about
+    the line through *c* along *e_len*, angles a0..a1 in the plane (e_a, e_b), *t* thick, *length* long (in
+    lengths of at most *seg*, so the tile draws it in turn with what lies in it)."""
     c, e_len, e_a, e_b = (np.asarray(q, float) for q in (c, e_len, e_a, e_b))
-    S = []
-    for q in np.linspace(a0, a1, k):
-        e = math.cos(q) * e_a + math.sin(q) * e_b
-        S.append([c + R * e, c + (R + t) * e, c + (R + t) * e + length * e_len, c + R * e + length * e_len])
-    m.add(colour, *_loft(S), piece=piece)
+    q = np.linspace(a0, a1, k)
+    e = np.cos(q)[:, None] * e_a + np.sin(q)[:, None] * e_b
+    ring = np.vstack([R * e, (R + t) * e[::-1]])  # inner arc a0 -> a1, outer arc back
+    n = max(1, int(math.ceil(length / seg)))
+    along = np.linspace(0.0, length, n + 1)
+    V = (c + along[:, None, None] * e_len + ring[None]).reshape(-1, 3)
+    k2 = 2 * k
+    F = []
+    for i in range(n):
+        for j in range(k2):
+            a, b = i * k2 + j, i * k2 + (j + 1) % k2
+            cc, d = (i + 1) * k2 + (j + 1) % k2, (i + 1) * k2 + j
+            F += [(a, b, cc), (a, cc, d)]
+    for off, rev in ((0, True), (n * k2, False)):  # the two ends: strips between the inner and outer arcs
+        for j in range(k - 1):
+            o0, o1, i1, i0 = off + j, off + j + 1, off + k2 - 2 - j, off + k2 - 1 - j
+            tri = [(o0, o1, i1), (o0, i1, i0)]
+            F += [x[::-1] for x in tri] if rev else tri
+    m.add(colour, *_fix(V, np.array(F, np.int64)), piece=piece)
 
 
 # Ref: trampling (menyak) is done on a raised platform over the river; the pith is trodden on a mat or fine sieve,
@@ -1175,7 +1261,7 @@ def _arc_board(m, c, e_len, e_a, e_b, R: float, a0: float, a1: float, t: float, 
 def _sago_trampling_platform(m, v):
     L, W, H = v["length"], v["width"], v["height"]
     rng = np.random.default_rng(807)
-    C, drop, run = _chute_geometry(v)
+    C = v["chute"]
     # stilts, bearers along x, bamboo joists across
     nx = max(2, int(math.ceil(L / 1.5)) + 1)
     xs = np.linspace(-L / 2 + 0.12, L / 2 - 0.12, nx)
@@ -1207,51 +1293,58 @@ def _sago_trampling_platform(m, v):
     # the sieve mat in a low rim of boards
     mx, my = 0.36 * L, 0.36 * W
     _woven_mat(m, -mx, -my, mx, my, H, 0.055, piece="sieve mat")
+    gap = CHUTE_R + CHUTE_T + 0.03  # the outlet notch in the +x rim, where the spout leads out
     for s in (-1, 1):
         m.add(sw.BELIAN, *_cbeam((-mx - 0.04, s * (my + 0.02), H + 0.05), (mx + 0.04, s * (my + 0.02), H + 0.05),
                                  0.03, 0.1, Z), piece="mat rim")
-        m.add(sw.BELIAN, *_cbeam((s * (mx + 0.02), -my, H + 0.05), (s * (mx + 0.02), my, H + 0.05), 0.03, 0.1, Z),
+        m.add(sw.BELIAN, *_cbeam((mx + 0.02, s * gap, H + 0.05), (mx + 0.02, s * my, H + 0.05), 0.03, 0.1, Z),
               piece="mat rim")
+    m.add(sw.BELIAN, *_cbeam((-(mx + 0.02), -my, H + 0.05), (-(mx + 0.02), my, H + 0.05), 0.03, 0.1, Z),
+          piece="mat rim")
     _lumps(m, (0.0, 0.0, 0.0), 0.25 * min(L, W), 0.08, 10, rng, z0=H + 0.012)
-    # the chute: three split bamboos side by side sloping down from the platform's +x edge
-    z_top = H - 0.06
-    sl = math.atan2(drop, run)
+    # the outlet: a notch in the mat rim on the +x side, a wide split bamboo spout lying on the slats from it to
+    # the platform's edge; then the chute: two split bamboos side by side sloping down to the settling trough,
+    # their node ridges every 40 cm, resting on lashed cross bars of crossed trestles
+    x0, z0, sl, _, _ = _chute_line(v)
+    R, t = CHUTE_R, CHUTE_T
     e_len = np.array([math.cos(sl), 0.0, -math.sin(sl)])
     e_up = np.array([math.sin(sl), 0.0, math.cos(sl)])
-    rb_ = 0.055
-    for k in (-1, 0, 1):
-        c = np.array([L / 2 - 0.05, k * 2.15 * rb_, z_top + rb_ - 0.02])
-        S = []
-        for q in np.linspace(math.radians(195), math.radians(345), 9):
-            e = math.cos(q) * Y + math.sin(q) * e_up
-            S.append([c + rb_ * e, c + (rb_ + 0.008) * e, c + (rb_ + 0.008) * e + C * e_len, c + rb_ * e + C * e_len])
-        m.add(sw.BAMBOO, *_loft(S), piece="chute")
-    # a bed pole under the chute and a crossed trestle at its middle
-    lo = np.array([L / 2 - 0.05, 0.0, z_top - 0.05]) + 0.5 * C * e_len
-    for s in (-1, 1):
-        m.add(sw.BAMBOO, *_rod((L / 2 - 0.1, s * 0.2, z_top - 0.06),
-                               (L / 2 - 0.1, s * 0.2, z_top - 0.06) + C * 0.95 * e_len,
-                               0.025, 10), piece="chute")
-    if lo[2] > 0.3:
-        for s in (-1, 1):
-            m.add(sw.BELIAN, *_rod((lo[0] - 0.25 * s, -0.3, 0.0),
-                                   (lo[0] + 0.25 * s * 0.3, 0.3, lo[2] - 0.08), 0.025, 8),
-                  piece="chute trestle")
-            m.add(sw.BELIAN, *_rod((lo[0] - 0.25 * s, 0.3, 0.0),
-                                   (lo[0] + 0.25 * s * 0.3, -0.3, lo[2] - 0.08), 0.025, 8),
-                  piece="chute trestle")
+    a0, a1 = math.radians(190), math.radians(350)
+    ws = 2 * (R + t) + 0.012
+    Rs = ws / 2 + 0.01  # the spout is one wide bamboo split open
+    _arc_board(m, (mx - 0.06, 0.0, H + Rs + t), X, Y, Z, Rs, a0, a1, t, x0 + 0.06 - (mx - 0.06), sw.BAMBOO,
+               "mat spout", 13)
+    for yk in (-(R + t + 0.006), R + t + 0.006):
+        c = np.array([x0, yk, z0])
+        _arc_board(m, c, e_len, Y, e_up, R, a0, a1, t, C, sw.BAMBOO, "chute", 11)
+        for d in np.arange(0.2, C - 0.1, 0.4):
+            _arc_board(m, c + (d - 0.01) * e_len, e_len, Y, e_up, R + t, a0 + 0.05, a1 - 0.05, 0.004, 0.02, sw.BAMBOO,
+                       "chute", 11, 1.0)
+    for xt in chute_trestles(v):
+        zl = z0 - (xt + (R + t) * math.sin(sl) - x0) * math.tan(sl) - (R + t) * math.cos(sl)  # chute's underside
+        rbar, rl = 0.025, 0.03
+        zb = zl - rbar - 0.002
+        zt = zb + 0.15
+        a, half = 0.4, 0.2
+        b = (half + a) * zt / zb - a
+        for sgn in (-1, 1):
+            m.add(sw.BELIAN, *_rod((xt, sgn * a, 0.0), (xt, -sgn * b, zt), rl, 10), piece="chute trestle")
+        m.add(sw.BELIAN, *_rod((xt, -half - 0.06, zb), (xt, half + 0.06, zb), rbar, 10, seg=0.1), piece="chute trestle")
+        zx = a * zt / (a + b)  # where the legs cross
+        lu, lv = _unit((0.0, -(a + b), zt)), _unit((0.0, a + b, zt))
+        _lash_cross(m, (xt + 0.0, 0.0, zx), X + 0.001 * Y, lu, rl, rl, 0.006, 2, 1)
+        for sgn in (-1, 1):
+            _lash_cross(m, (xt, sgn * half, zb), Y, lv if sgn > 0 else lu, rbar, rl, 0.005, 1)
     # the settling trough under the chute's end: a dug-out log shell with end boards, on legs if it is high
-    end = np.array([L / 2 - 0.05, 0.0, z_top]) + C * e_len
-    tr_top = end[2] - 0.08
+    end = np.array([x0, 0.0, z0]) + C * e_len
     R = 0.26
     tl = 2.2
-    zc = tr_top
+    zc = end[2] - (CHUTE_R + CHUTE_T) - 0.05
     cx = end[0] + 0.12
     _arc_board(m, (cx, -tl / 2, zc), Y, X, Z, R, math.radians(185), math.radians(355), 0.035, tl, sw.BELIAN,
                "settling trough", 11)
     for s in (-1, 1):
         half = ds.circle(0, 0, R + 0.03, 24).intersection(box(-1, -1, 1, 0))
-        geom = shapely.affinity.translate(half, cx, zc)
         VF = ds.front_profile(half, -0.02, 0.02)
         V, F = VF
         V = V + (cx, s * (tl / 2 - 0.02), zc)
@@ -1332,7 +1425,7 @@ def _sago_mill_shed(m, v):
                   piece="stilts")
             m.add(sw.BELIAN, *ds.block(x - 0.16, y - 0.16, 0.0, x + 0.16, y + 0.16, 0.05), piece="sole pads")
     for y in ys:
-        m.add(sw.BELIAN, *_rod((-bl / 2, y, zb), (bl / 2, y, zb), rb, 12), piece="bearers")
+        m.add(sw.BELIAN, *_rod((-bl / 2, y, zb), (bl / 2, y, zb), rb, 12, seg=1.0), piece="bearers")
     jx = np.linspace(-bl / 2 + 0.05, bl / 2 - 0.05, max(2, int(bl / 0.6)) + 1)
     for x in jx:
         m.add(sw.BARK, *_rod((x, -W / 2, zj), (x, W / 2, zj), rj, 10), piece="joists")
@@ -1343,18 +1436,18 @@ def _sago_mill_shed(m, v):
     a = -W / 2
     for wd in widths:
         x0, x1 = -bl / 2 + rng.uniform(0, 0.01), bl / 2 - rng.uniform(0, 0.01)
-        m.add(sw.TIMBER_LIGHT, *_cbeam((x0, a + wd / 2, F - tp / 2), (x1, a + wd / 2, F - tp / 2), wd, tp, Z, 0.004),
-              piece="floor planks")
+        m.add(sw.TIMBER_LIGHT, *_cbeam((x0, a + wd / 2, F - tp / 2), (x1, a + wd / 2, F - tp / 2), wd, tp, Z, 0.004,
+                                       seg=2.0), piece="floor planks")
         a += wd + 0.006
     # roof posts on the outer lines up to the wall plates, tie beams, king posts
     ze = F + 2.5
     for x in xs:
         for y in (ys[0], ys[-1]):
             m.add(sw.BELIAN, *_cbeam((x, y, F), (x, y, ze - 0.14), 0.14, 0.14, Y), piece="roof posts")
-        m.add(sw.BELIAN, *_cbeam((x, ys[0] - 0.1, ze - 0.2), (x, ys[-1] + 0.1, ze - 0.2), 0.1, 0.14, Z),
+        m.add(sw.BELIAN, *_cbeam((x, ys[0] - 0.1, ze - 0.2), (x, ys[-1] + 0.1, ze - 0.2), 0.1, 0.14, Z, seg=0.6),
               piece="tie beams")
     for y in (ys[0], ys[-1]):
-        m.add(sw.BELIAN, *_cbeam((-bl / 2 - 0.2, y, ze - 0.07), (bl / 2 + 0.2, y, ze - 0.07), 0.14, 0.14, Z),
+        m.add(sw.BELIAN, *_cbeam((-bl / 2 - 0.2, y, ze - 0.07), (bl / 2 + 0.2, y, ze - 0.07), 0.14, 0.14, Z, seg=0.6),
               piece="wall plates")
     pitch = 35.0
     tp_ = math.tan(math.radians(pitch))
@@ -1363,12 +1456,12 @@ def _sago_mill_shed(m, v):
     for x in (xs[0], xs[-1]):
         m.add(sw.BELIAN, *_cbeam((x, 0.0, ze - 0.13), (x, 0.0, z_ridge - 0.12), 0.12, 0.12, Y), piece="king posts")
     _gable_roof(m, -L / 2, L / 2, 0.0, half, z_ridge, pitch, rng, rafter_step=0.6, purlin_step=0.38, expose=0.3,
-                jag=max(0.1, L * 0.012), lash=True)
+                jag=0.12, lash=True, rafter_seg=1.0)
     # a low rail on the open sides (not where the ramp comes up)
     xr = -bl / 4
     for y in (ys[-1],):
-        m.add(sw.BELIAN, *_rod((-bl / 2 + 0.1, y - 0.12, F + 0.75), (bl / 2 - 0.1, y - 0.12, F + 0.75), 0.04, 10),
-              piece="side rail")
+        m.add(sw.BELIAN, *_rod((-bl / 2 + 0.1, y - 0.12, F + 0.75), (bl / 2 - 0.1, y - 0.12, F + 0.75), 0.04, 10,
+                               seg=1.0), piece="side rail")
     for x in np.linspace(-bl / 2 + 0.12, bl / 2 - 0.12, max(2, int(bl / 1.2)) + 1):
         m.add(sw.BELIAN, *_rod((x, ys[-1] - 0.12, F), (x, ys[-1] - 0.12, F + 0.79), 0.035, 8), piece="side rail")
     # the log ramp: round runner logs from the water up to the floor edge, cross skids lashed on
@@ -1478,11 +1571,84 @@ def _tall_heights(v):
     return hw, ze, ze + v["depth"] / 2 * math.tan(math.radians(v["pitch"]))
 
 
-def _boards_across(m, length: float, y0: float, y1: float, z: float, seed: int, piece: str):
+def tall_grid(v) -> tuple:
+    """(stilts along x, stilts along y) under the tall house at sizes *v*: about 3.3 m apart along it, 3 m across."""
+    bl = v["length"] - 1.6
+    return max(2, round(bl / 3.3) + 1), max(2, round(v["depth"] / 3.0) + 1)
+
+
+DOOR_HALF = 0.45  # half the doorway's clear width (it is 0.9 m wide, 1.9 m high, over the ladder at x = 0)
+
+
+def tall_windows(v) -> tuple:
+    """(front, back): the tall house's windows (x0, x1, z0, z1) in world x, one in each bay of every floor on the
+    front (every other bay on the upper floors and lofts), every other bay on the back; none in the doorway."""
+    S, floors = v["stilts"], int(round(v["floors"]))
+    bays = np.linspace(-(v["length"] - 1.6) / 2, (v["length"] - 1.6) / 2, tall_grid(v)[0])
+    levels = [S] + [S + 2.6 + 2.2 * k for k in range(floors - 1)]
+    front, back = [], []
+    for k, z0 in enumerate(levels):
+        for i, (a, b) in enumerate(zip(bays[:-1], bays[1:])):
+            c = (a + b) / 2
+            w = (c - 0.32, c + 0.32, z0 + 0.85, z0 + 1.6)
+            if i % 2 == 0:
+                back.append(w)
+            if k and i % 2:
+                continue  # the upper rooms and lofts have fewer windows
+            if k == 0 and abs(c) < DOOR_HALF + 0.32 + 0.25:
+                continue  # the doorway is here
+            front.append(w)
+    return front, back
+
+
+def _door(m, yf: float, S: float):
+    """The tall house's doorway in the front wall (its outside face at y = yf, facing -y) at x = 0: a belian
+    frame, a raised threshold, a ledged and braced plank door standing ajar into the house, a wooden latch."""
+    h, wj = 1.92, 0.1
+    xi = DOOR_HALF
+    zh = S + h + 0.21  # the head's middle
+    for s in (-1, 1):  # jambs, half in the wall's boards
+        xj = s * (xi + wj / 2)
+        m.add(sw.BELIAN, *_cbeam((xj, yf - 0.03, S), (xj, yf - 0.03, zh + 0.06), wj, 0.14, Y), piece="door frame")
+    m.add(sw.BELIAN, *_cbeam((-xi - 0.17, yf - 0.03, zh), (xi + 0.17, yf - 0.03, zh), 0.16, 0.12, Z),
+          piece="door frame")  # the head, its ends run past the jambs
+    for s in (-1, 1):  # pegs through the head into the jambs
+        xj = s * (xi + wj / 2)
+        m.add(sw.BELIAN, *_rod((xj, yf - 0.11, zh), (xj, yf + 0.03, zh), 0.013, 8), piece="door frame")
+    # the raised threshold you step over (it keeps the rain blown across the gallery out of the room)
+    m.add(sw.BELIAN, *_cbeam((-xi - 0.18, yf - 0.03, S + 0.075), (xi + 0.18, yf - 0.03, S + 0.075), 0.18, 0.15, Z),
+          piece="threshold")
+    # the leaf: four planks, two ledges and a brace on its inside, hung on the left jamb and swung in 65 degrees
+    a = math.radians(65)
+    u = np.array([math.cos(a), math.sin(a), 0.0])
+    n = np.array([-math.sin(a), math.cos(a), 0.0])
+    hinge = np.array([-xi + 0.01, yf + 0.03, 0.0])
+    lw, z0, z1 = 2 * xi - 0.02, S + 0.16, S + h + 0.13
+    k = 4
+    pw = (lw - 0.006 * (k - 1)) / k
+    for i in range(k):
+        c = hinge + (i * (pw + 0.006) + pw / 2) * u
+        m.add(sw.TIMBER_LIGHT, *_cbeam(c + z0 * Z, c + z1 * Z, pw, 0.03, n, 0.004), piece="door")
+    for z in (z0 + 0.3, z1 - 0.3):
+        p = hinge + 0.04 * u + 0.027 * n + z * Z
+        q = hinge + (lw - 0.04) * u + 0.027 * n + z * Z
+        m.add(sw.TIMBER_LIGHT, *_cbeam(p, q, 0.12, 0.025, n, 0.004), piece="door")
+    p = hinge + 0.1 * u + 0.027 * n + (z0 + 0.36) * Z
+    q = hinge + (lw - 0.1) * u + 0.027 * n + (z1 - 0.36) * Z
+    m.add(sw.TIMBER_LIGHT, *_cbeam(p, q, 0.1, 0.025, n, 0.004), piece="door")
+    for z in (z0 + 0.3, z1 - 0.3):  # wooden pegs through the ledges
+        for f in (0.15, 0.5, 0.85):
+            c = hinge + f * lw * u + z * Z
+            m.add(sw.BELIAN, *_rod(c - 0.02 * n, c + 0.045 * n, 0.009, 6), piece="door pegs")
+    c = hinge + (lw - 0.08) * u + (S + 1.05) * Z  # a belian turn-latch on the outside face
+    m.add(sw.BELIAN, *_cbeam(c - 0.07 * Z - 0.025 * n, c + 0.07 * Z - 0.025 * n, 0.04, 0.02, n, 0.0), piece="door pegs")
+
+
+def _boards_across(m, length: float, y0: float, y1: float, z: float, seed: int, piece: str, pw: float = 0.3):
     """A floor of boards about 0.3 m wide laid across from y0 to y1, side by side over *length* along x, their
     undersides at z."""
     a = -length / 2
-    for wd in _plank_widths(length, 0.3, seed):
+    for wd in _plank_widths(length, pw, seed):
         m.add(sw.TIMBER_LIGHT, *_cbeam((a + wd / 2, y0, z + 0.015), (a + wd / 2, y1, z + 0.015), wd, 0.03, Z, 0.0),
               piece=piece)
         a += wd + 0.006
@@ -1501,103 +1667,104 @@ def _tall_house(m, v):
     g = 2.6  # the front gallery's depth
     yf = -D / 2 + g
     # the stilt frame (its joists 44 mm under the floor's top)
-    grid = (max(2, round(bl / 3.3) + 1), max(2, round(D / 3.0) + 1))
+    grid = tall_grid(v)
     t = 1 if S < 9 else 2
     _stilts(m, bl, D, S - 0.046, None, t, rng, grid=grid, rp=0.16, pegs=False, lash=False, every=3,
-            seg=12, names={"posts": "stilts", "joists": "floor joists"}, outer=True)
-    # the living floor: two crossing layers of split nibong strips
+            seg=12, names={"posts": "stilts", "joists": "floor joists"}, outer=True, pad_c=0.0)
     # the living floor: on the open gallery two crossing layers of split nibong strips (the rooms' floors, out
     # of sight behind the walls, are wide boards)
-    _lattice(m, (-bl / 2, -D / 2, bl / 2, yf + 0.05), S - 0.046, 0.1, 0.02, 45, 0.022, rng, piece="nibong floor")
-    _boards_across(m, bl - 0.4, yf + 0.05, D / 2 - 0.05, S - 0.035, 8120, "room floor")
+    _lattice(m, (-bl / 2, -D / 2, bl / 2, yf + 0.05), S - 0.046, 0.15, 0.025, 45, 0.022, rng, piece="nibong floor")
+    _boards_across(m, bl - 0.4, yf + 0.05, D / 2 - 0.05, S - 0.035, 8120, "room floor", 0.5)
+    cut = THATCH_PIECE
     for s in (-1, 1):
         m.add(sw.BELIAN, *_cbeam((-bl / 2, s * (D / 2 - 0.05), S + 0.02), (bl / 2, s * (D / 2 - 0.05), S + 0.02),
                                  0.1, 0.06, Z), piece="floor battens")
     # sago-plank walls round the rooms, windows along the front and the back, floor plates outside each level
     levels = [S] + [S + 2.6 + 2.2 * k for k in range(floors - 1)]
-    tops = [lv + (2.6 if k == 0 else 2.2) for k, lv in enumerate(levels)]
-    bays = np.linspace(-bl / 2, bl / 2, grid[0])
-    win = []
-    for k, (z0, z1) in enumerate(zip(levels, tops)):
-        for i, (a, b) in enumerate(zip(bays[:-1], bays[1:])):
-            if k and i % 2:
-                continue  # the upper rooms and lofts have fewer windows
-            c = (a + b) / 2
-            win.append((c - 0.32, c + 0.32, z0 + 0.85, z0 + 1.6))
-    wid = 0.34
+    front_win, back_win = tall_windows(v)
+    wid = 0.4
+    xo, yo = bl / 2 + 0.05, 0.05  # the boards' outer faces stand about 5 cm out from the frame
 
     def wall(x0, x1, origin, angle, windows=(), top=None, z0=S + 0.02):
         place = _placer(origin, angle)
         _sago_wall(m, x0, x1, z0, top if top is not None else ze - 0.02, wid, True, rng, windows=windows,
                    place=place, names=("sago planks", "battens", "wall pegs"), k=3, plain=True)
-    # front wall (its outside faces -y) and back wall (faces +y)
-    wall(-bl / 2 + 0.1, bl / 2 - 0.1, (0.0, yf + 0.17, 0.0), 0.0, windows=win)
-    back = [w for i, w in enumerate(win) if i % 2 == 0]
-    wall(-bl / 2 + 0.1, bl / 2 - 0.1, (0.0, D / 2 - 0.17, 0.0), math.pi,
-         windows=[(-w[1], -w[0], w[2], w[3]) for w in back])
-    # end walls (their outsides face -x and +x) up to the eaves, the gables above them up to the roof
+    # front wall (its outside faces -y), with the doorway, and back wall (faces +y); both run out to the end
+    # walls' outer faces so the corners close
+    door = (-DOOR_HALF - 0.05, DOOR_HALF + 0.05, S - 0.1, S + 2.07)
+    wall(-xo, xo, (0.0, yf + 0.17, 0.0), 0.0, windows=list(front_win) + [door])
+    wall(-xo, xo, (0.0, D / 2 - 0.17, 0.0), math.pi, windows=[(-w[1], -w[0], w[2], w[3]) for w in back_win])
+    # end walls (their outsides face -x and +x, their backs on the frame's ends) from the front wall's outer face
+    # to the back wall's, up to the eaves; the gables above them, from a plate over the seam up under the roof
     pr = math.tan(math.radians(pitch))
     for sgn, ang in ((-1, -math.pi / 2), (1, math.pi / 2)):
-        xw = sgn * (bl / 2 - 0.17 + 0.2)
+        xw = sgn * (bl / 2 - 0.17)
         # in the wall's own axes x runs along it: for -x end, x_local = -y_world; for +x end, x_local = y_world
-        if sgn < 0:
-            wall(-D / 2 + 0.05, -yf, (xw, 0.0, 0.0), ang)
-            wall(-D / 2 + 0.05, D / 2 - 0.05, (xw, 0.0, 0.0), ang, top=lambda u: zr - 0.25 - abs(u) * pr, z0=ze - 0.05)
-        else:
-            wall(yf, D / 2 - 0.05, (xw, 0.0, 0.0), ang)
-            wall(-D / 2 + 0.05, D / 2 - 0.05, (xw, 0.0, 0.0), ang, top=lambda u: zr - 0.25 - abs(u) * pr, z0=ze - 0.05)
+        lo_, hi_ = (yf - yo, D / 2 + yo) if sgn > 0 else (-(D / 2 + yo), -(yf - yo))
+        wall(lo_, hi_, (xw, 0.0, 0.0), ang)
+        wall(-D / 2 - yo, D / 2 + yo, (xw, 0.0, 0.0), ang, top=lambda u: zr - 0.1 - abs(u) * pr, z0=ze - 0.02)
+        m.add(sw.BELIAN, *_cbeam((sgn * (bl / 2 + 0.09), -D / 2 + 0.05, ze - 0.02), (sgn * (bl / 2 + 0.09), D / 2 + 0.1,
+                                                                                   ze - 0.02),
+                                 0.08, 0.16, Z, seg=cut), piece="wall plates")
+        xc = sgn * (bl / 2 + 0.03)
+        for y in (yf - 0.025, D / 2 + 0.025):  # belian corner posts over the boards' meeting
+            m.add(sw.BELIAN, *_cbeam((xc, y, S), (xc, y, ze + 0.06), 0.16, 0.16, Y), piece="corner posts")
     for z in levels[1:] + [ze - 0.12]:
-        m.add(sw.BELIAN, *_cbeam((-bl / 2, yf - 0.02, z), (bl / 2, yf - 0.02, z), 0.1, 0.16, Z), piece="floor plates")
-        m.add(sw.BELIAN, *_cbeam((-bl / 2, D / 2 + 0.02, z), (bl / 2, D / 2 + 0.02, z), 0.1, 0.16, Z),
+        m.add(sw.BELIAN, *_cbeam((-bl / 2, yf - 0.1, z), (bl / 2, yf - 0.1, z), 0.1, 0.16, Z, seg=3.0),
+              piece="floor plates")
+        m.add(sw.BELIAN, *_cbeam((-bl / 2, D / 2 + 0.1, z), (bl / 2, D / 2 + 0.1, z), 0.1, 0.16, Z, seg=3.0),
               piece="floor plates")
     for k, z in enumerate(levels[1:]):  # upper floors and lofts inside
-        _boards_across(m, bl - 0.6, yf + 0.2, D / 2 - 0.2, z - 0.035, 8121 + k, "upper floors")
-    # windows: belian frames, top-hung shutters propped open
-    for wx0, wx1, wz0, wz1 in win + [(-w[1], -w[0], w[2], w[3]) for w in back]:
-        front = (wx0, wx1) in [(w[0], w[1]) for w in win]
-        ys, sgn = (yf, -1) if front and (wx0, wx1, wz0, wz1) in win else (D / 2, 1)
-        if sgn > 0:
-            wx0, wx1 = -wx1, -wx0
-        yo = ys + sgn * 0.22
-        for a, b in (((wx0, wz0), (wx1, wz0)), ((wx0, wz1), (wx1, wz1))):
-            m.add(sw.BELIAN, *_cbeam((a[0] - 0.06, yo, a[1]), (b[0] + 0.06, yo, b[1]), 0.06, 0.06, Y, 0.0),
-                  piece="window frames")
-        for x in (wx0, wx1):
-            m.add(sw.BELIAN, *_cbeam((x, yo, wz0), (x, yo, wz1), 0.06, 0.06, Y, 0.0), piece="window frames")
-        q = math.radians(50)
-        hinge = np.array([0.0, yo + sgn * 0.03, wz1])
-        dv = np.array([0.0, sgn * math.sin(q), -math.cos(q)])
-        hs = wz1 - wz0 + 0.04
-        for i in range(3):
-            x0 = wx0 - 0.02 + i * (wx1 - wx0 + 0.04) / 3
-            x1 = x0 + (wx1 - wx0 + 0.04) / 3 - 0.006
-            c = hinge + ((x0 + x1) / 2) * X
-            m.add(sw.TIMBER_LIGHT, *_cbeam(c, c + hs * dv, x1 - x0, 0.022, np.cross(X, dv), 0.0),
-                  piece="window shutters")
-        m.add(sw.BELIAN, *_cbeam(hinge + (wx0 - 0.02) * X + 0.3 * hs * dv, hinge + (wx1 + 0.02) * X + 0.3 * hs * dv,
-                                 0.04, 0.03, np.cross(X, dv), 0.0), piece="shutter props")
-        m.add(sw.BELIAN, *_rod((wx1 - 0.08, yo, wz0 + 0.02), hinge + (wx1 - 0.08) * X + hs * dv * 0.95, 0.012, 6),
-              piece="shutter props")
+        _boards_across(m, bl - 0.6, yf + 0.2, D / 2 - 0.2, z - 0.035, 8121 + k, "upper floors", 0.8)
+    _door(m, yf - 0.0, S)
+    # windows: belian frames on the boards' face, top-hung shutters propped open
+    for side, wins in ((-1, front_win), (1, back_win)):
+        ys = yf if side < 0 else D / 2
+        yo_ = ys + side * 0.08
+        for wx0, wx1, wz0, wz1 in wins:
+            for a, b in (((wx0, wz0), (wx1, wz0)), ((wx0, wz1), (wx1, wz1))):
+                m.add(sw.BELIAN, *_cbeam((a[0] - 0.06, yo_, a[1]), (b[0] + 0.06, yo_, b[1]), 0.06, 0.06, Y, 0.0),
+                      piece="window frames")
+            for x in (wx0, wx1):
+                m.add(sw.BELIAN, *_cbeam((x, yo_, wz0), (x, yo_, wz1), 0.06, 0.06, Y, 0.0), piece="window frames")
+            q = math.radians(50)
+            hinge = np.array([0.0, yo_ + side * 0.03, wz1])
+            dv = np.array([0.0, side * math.sin(q), -math.cos(q)])
+            hs = wz1 - wz0 + 0.04
+            for i in range(3):
+                x0 = wx0 - 0.02 + i * (wx1 - wx0 + 0.04) / 3
+                x1 = x0 + (wx1 - wx0 + 0.04) / 3 - 0.006
+                c = hinge + ((x0 + x1) / 2) * X
+                m.add(sw.TIMBER_LIGHT, *_cbeam(c, c + hs * dv, x1 - x0, 0.022, np.cross(X, dv), 0.0),
+                      piece="window shutters")
+            m.add(sw.BELIAN, *_cbeam(hinge + (wx0 - 0.02) * X + 0.3 * hs * dv,
+                                     hinge + (wx1 + 0.02) * X + 0.3 * hs * dv,
+                                     0.04, 0.03, np.cross(X, dv), 0.0), piece="shutter props")
+            m.add(sw.BELIAN, *_rod((wx1 - 0.08, yo_, wz0 + 0.02), hinge + (wx1 - 0.08) * X + hs * dv * 0.95, 0.012, 6),
+                  piece="shutter props")
     # the open gallery in front: posts to the eave plate, a railing with nibong balusters
     ngp = grid[0]
-    for x in np.linspace(-bl / 2 + 0.1, bl / 2 - 0.1, ngp):
+    xl = 0.9  # the ladder's landing: a gap in the railing, a gallery post either side of it
+    gxs = [x for x in np.linspace(-bl / 2 + 0.1, bl / 2 - 0.1, ngp) if abs(x) > xl + 0.3] + [-xl - 0.07, xl + 0.07]
+    for x in gxs:
         m.add(sw.BELIAN, *_cbeam((x, -D / 2 + 0.12, S + 0.03), (x, -D / 2 + 0.12, ze - 0.1), 0.14, 0.14, Y),
               piece="gallery posts")
-    m.add(sw.BELIAN, *_cbeam((-bl / 2, -D / 2 + 0.12, ze - 0.05), (bl / 2, -D / 2 + 0.12, ze - 0.05), 0.14, 0.14, Z),
-          piece="gallery posts")
-    xl = 0.9  # the ladder's landing: a gap in the railing
+    m.add(sw.BELIAN, *_cbeam((-bl / 2, -D / 2 + 0.12, ze - 0.05), (bl / 2, -D / 2 + 0.12, ze - 0.05), 0.14, 0.14, Z,
+                             seg=cut), piece="gallery posts")
     for z in (S + 0.95, S + 0.5):
         for a, b in ((-bl / 2 + 0.1, -xl), (xl, bl / 2 - 0.1)):
             m.add(sw.BELIAN, *_rod((a, -D / 2 + 0.22, z), (b, -D / 2 + 0.22, z), 0.035, 10), piece="gallery rail")
-    for x in np.arange(-bl / 2 + 0.2, bl / 2 - 0.1, 0.3 if bl < 45 else 0.36):
+    for x in np.arange(-bl / 2 + 0.2, bl / 2 - 0.1, 0.45):
         if abs(x) > xl:
             m.add(sw.BARK, *_rod((x, -D / 2 + 0.22, S + 0.03), (x, -D / 2 + 0.22, S + 0.93), 0.018, 6),
                   piece="balusters")
     # the roof
-    jag = max(0.18, L * 0.024)
-    _gable_roof(m, -L / 2, L / 2, 0.0, D / 2 + over, zr + 0.06, pitch, rng, rafter_step=0.9 if L < 50 else 1.1,
-                purlin_step=0.42, expose=0.52 if L < 50 else 0.56, jag=jag, lash=False, rr=0.05, rp=0.035,
-                bind=4.5)
+    # the ragged lower edges of the thatch rows step every 50 cm, the thick eave's every 30 cm, however long the
+    # house is (finer, or closer rows, would take the house's tile picture past its 3 s)
+    jag = 0.5
+    _gable_roof(m, -L / 2, L / 2, 0.0, D / 2 + over, zr + 0.06, pitch, rng, rafter_step=1.0 if L < 50 else 1.1,
+                purlin_step=2.0, expose=0.7, jag=jag, lash=False, rr=0.05, rp=0.035,
+                bind=6.0, pn=6, jag_eave=0.3, rafter_seg=4.5, eave=2, rn=8)
     # the tall entry ladder up to the gallery, and the hearth inside on the main floor
     _ladder(m, (0.0, -D / 2 - S / math.tan(math.radians(68)) + 0.02, 0.0), S, 68, 0.7, 0.36, rng, handrail=False,
             prefix="ladder ", rope=True, stones=True, light=True)

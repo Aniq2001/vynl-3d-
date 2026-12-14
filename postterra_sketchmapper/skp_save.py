@@ -30,12 +30,19 @@ from __future__ import annotations
 
 import io
 import logging
+import os
+import shutil
+import tempfile
+from contextlib import contextmanager
 from pathlib import Path
 
 import numpy as np
 
 log = logging.getLogger(__name__)
 
+BIG = 1_000_000  # triangles: saving more says how long it takes
+SECONDS_PER_TRIANGLE = 31e-6  # measured: a 4M-triangle design takes about 2 minutes ...
+BYTES_PER_TRIANGLE = 1.5e3  # ... and 6 GB of memory
 INCH = 0.0254  # metres
 TILE = 1.0 / INCH  # inches: one tile of a texture covers 1 m
 SAME_WAY = 0.999999  # dot product of two unit normals facing the same way
@@ -46,7 +53,8 @@ NO_AREA = 1e-8  # in²: twice a triangle's area, or its u/v determinant, below t
 
 def save(objects, path, offset=None) -> None:
     """Write SceneObjects (local metres, Z up) as a SketchUp 2017 file at *path*: one material and one named group per
-    item that has triangles, *offset* (metres) added to every corner."""
+    item that has triangles, *offset* (metres) added to every corner. The file is written beside *path* and then
+    replaces it, so a save that fails keeps the old file."""
     from .export import _safe, base_rgba
     from .third_party.openskp import create
 
@@ -73,12 +81,48 @@ def save(objects, path, offset=None) -> None:
             f, s, n = _write(group, mat, mesh, create.SkpWriteError)
         faces, split, lost = faces + f, split + s, lost + n
     data = builder.to_bytes()  # built whole before the file is touched
-    Path(path).write_bytes(data)
+    with replacing(path) as part:
+        part.write_bytes(data)
     log.debug("%s: %d faces in %d groups, %d flat areas written triangle by triangle.", Path(path).name, faces,
               len(items), split)
     if lost:
         log.warning("%s: %d triangle%s could not be written and %s left out.", Path(path).name, lost,
                     "s" if lost != 1 else "", "were" if lost != 1 else "was")
+
+
+@contextmanager
+def replacing(path):
+    """A new file beside *path* to write into (yielded as a Path), which then replaces *path* in one step: a save
+    that fails part way leaves the old file as it was, and nothing beside it."""
+    path = Path(path)
+    fd, part = tempfile.mkstemp(prefix=f"~{path.stem}.", suffix=path.suffix, dir=path.parent)
+    os.close(fd)
+    try:
+        yield Path(part)
+        if path.exists():  # the old file's permissions (mkstemp's own file is the owner's only)
+            shutil.copymode(path, part)
+        else:
+            os.chmod(part, 0o644)
+        os.replace(part, path)
+    except BaseException:
+        try:
+            os.chmod(part, 0o600)  # Windows won't remove a file left read-only (copied from a read-only old one)
+            os.unlink(part)
+        except OSError:
+            pass
+        raise
+
+
+def busy_label(label: str, project) -> str:
+    """The busy line for saving *project* as SketchUp: *label* ("Saving SKP…"), or for a design of over BIG triangles
+    (its models' triangles; drawn buildings are few) how many and about how long and how much memory it takes."""
+    n = sum(int(m.triangles) for m in getattr(project, "models", ()))
+    if n < BIG:
+        return label
+    minutes = max(1, round(n * SECONDS_PER_TRIANGLE / 60))
+    gb = max(1, round(n * BYTES_PER_TRIANGLE / 1e9))
+    return (f"{label.rstrip('…')}: {n:,} triangles, about {minutes} minute{'s' if minutes != 1 else ''} and {gb} GB "
+            "of memory…")
 
 
 def _png(image) -> bytes | None:

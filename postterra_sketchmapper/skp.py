@@ -545,7 +545,10 @@ def export_skp(objects, path, offset=None):
                 api("SUGroupSetName", group, str(o.name or f"Surface {i + 1}").encode("utf-8"))
                 api("SUGroupGetEntities", group, byref(inner))
                 _fill(api, inner, o, f, shift, mat, textured)
-        api("SUModelSaveToFile", model, _path_arg(path))
+        from .skp_save import replacing
+
+        with replacing(path) as part:  # written beside, then swapped in: a failed save keeps the old file
+            api("SUModelSaveToFile", model, _path_arg(part))
     finally:
         api.lib.SUModelRelease(byref(model))
 

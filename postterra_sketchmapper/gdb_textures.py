@@ -277,7 +277,7 @@ class Table:
         return i, 0
 
 
-def tables(folder) -> dict:
+def tables(folder, cache: dict | None = None) -> dict:
     """Lower-case table name -> its .gdbtable file, from the geodatabase's list of tables (a00000001)."""
     folder = Path(folder)
     t = Table.__new__(Table)  # the list has no shapes: read its rows' names directly
@@ -344,7 +344,7 @@ def tables(folder) -> dict:
                 if file.is_file():
                     out.setdefault(name.lower(), file)
     except (OSError, ValueError, IndexError, struct.error):
-        pass
+        _failed(cache)
     return out
 
 
@@ -382,6 +382,12 @@ def wears_something(head: bytes) -> bool:
     return (t & 0xFF) == GENERAL_MULTIPATCH and bool(t & HAS_MATERIALS)
 
 
+def _failed(cache: dict | None):
+    """Note that something couldn't be read, so what came out isn't kept (meshcache): it may read next time."""
+    if cache is not None:
+        cache["failed"] = True  # no picture's digest is a str
+
+
 def _picture(data: bytes, cache: dict):
     """A material's picture as an (H, W, 3) array (the same array for the same bytes); None if it can't be read."""
     key = hashlib.sha1(data).digest()
@@ -393,6 +399,7 @@ def _picture(data: bytes, cache: dict):
                 cache[key] = np.asarray(im.convert("RGB"))
         except Exception:
             cache[key] = None
+            _failed(cache)
     return cache[key]
 
 
@@ -549,7 +556,7 @@ def read_painted(folder, layers, cache: dict | None = None) -> tuple[dict, dict]
     """{(layer name, fid): Painted} for the MultiPatch features of *layers* (gdb_import's GdbLayers) that wear
     pictures or colours, and {layer name: how many shapes said they do but couldn't be read}."""
     cache = {} if cache is None else cache
-    names = tables(folder)
+    names = tables(folder, cache)
     out, unread = {}, {}
     for lay in layers:
         if not lay.features:
@@ -560,6 +567,7 @@ def read_painted(folder, layers, cache: dict | None = None) -> tuple[dict, dict]
         try:
             table = Table(path)
         except (OSError, ValueError, IndexError, struct.error):
+            _failed(cache)
             continue
         if table.geom_type != 9:
             continue
@@ -567,7 +575,9 @@ def read_painted(folder, layers, cache: dict | None = None) -> tuple[dict, dict]
             for feat in lay.features:
                 try:
                     blob = table.shape(feat.fid, f, need=wears_something)
-                except (OSError, ValueError, IndexError, struct.error):
+                except (OSError, ValueError, IndexError, struct.error) as e:
+                    if isinstance(e, OSError):
+                        _failed(cache)
                     unread[lay.name] = unread.get(lay.name, 0) + 1
                     continue
                 if blob is None:

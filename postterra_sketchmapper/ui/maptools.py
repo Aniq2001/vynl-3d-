@@ -1173,12 +1173,13 @@ class MapTools:
 
         def refresh():
             ready, message = skp.status()
-            if not ready and skp.downloaded_sdk_zips():
-                message = (f"{skp.downloaded_sdk_zips()[0].name} is in Downloads: click Install the downloaded SDK. "
-                           + message)
-            if skp_open and not ready:
-                dlg.state.setText("Optional, not set up. Everything works without it.")
+            zips = [] if ready else skp.downloaded_sdk_zips()
+            found = f"{zips[0].name} is in Downloads: click Install the downloaded SDK." if zips else ""
+            if skp_open and not ready:  # a file that could not be opened is not told that everything works
+                lines = ["Optional, not set up." + ("" if reason else " Everything works without it."), found]
+                dlg.state.setText("\n".join(line for line in lines if line))
             else:
+                message = f"{found} {message}" if found else message
                 dlg.state.setText(("✔ " if ready else "Not set up yet. ") + message)
             dlg.state.setStyleSheet("color: #2e7d32;" if ready else "")
 

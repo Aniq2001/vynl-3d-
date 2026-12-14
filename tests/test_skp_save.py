@@ -293,6 +293,106 @@ def test_a_project_saves_as_skp_without_the_sdk(on, design, tmp_path):
     assert took < 10.0
 
 
+# ---------------------------------------------------------------- a save that fails keeps the old file
+def test_a_failed_save_keeps_the_old_file(on, tmp_path, monkeypatch):
+    path = tmp_path / "design.skp"
+    path.write_bytes(b"the old design")
+    real = Path.write_bytes
+
+    def disk_full(self, data):
+        real(self, data[:len(data) // 2])
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(Path, "write_bytes", disk_full)
+    with pytest.raises(OSError, match="No space"):
+        skp_save.save([box_object("Box", (1, 1, 1))], path)
+    monkeypatch.setattr(Path, "write_bytes", real)
+    assert path.read_bytes() == b"the old design"
+    assert [p.name for p in tmp_path.iterdir()] == ["design.skp"]  # nothing left beside it
+    skp_save.save([box_object("Box", (1, 1, 1))], path)  # a save that works replaces it
+    assert model_area(skp.load_skp(path)) == pytest.approx(6.0, rel=1e-9)
+    assert [p.name for p in tmp_path.iterdir()] == ["design.skp"]
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows refuses to replace a read-only file; others don't")
+def test_a_read_only_old_file_stays_and_nothing_is_left_beside_it(on, tmp_path):
+    path = tmp_path / "locked.skp"
+    path.write_bytes(b"the old design")
+    path.chmod(0o444)
+    try:
+        with pytest.raises(PermissionError):
+            skp_save.save([box_object("Box", (1, 1, 1))], path)
+        assert path.read_bytes() == b"the old design" and [p.name for p in tmp_path.iterdir()] == ["locked.skp"]
+    finally:
+        path.chmod(0o644)
+
+
+class FakeSdk:
+    """Trimble's SDK writer standing in: SUModelSaveToFile writes to the path it is given, then fails when *fails*."""
+
+    def __init__(self, fails):
+        self.fails = fails
+        self.lib = SimpleNamespace(SUModelRelease=lambda *a: None)
+
+    def __call__(self, name, *args):
+        if name == "SUModelSaveToFile":
+            Path(args[1].decode("utf-8")).write_bytes(b"half a file" if self.fails else b"the new design")
+            if self.fails:
+                raise skp.SketchUpError("SketchUp could not save the file (error 7).")
+
+
+def test_a_failed_sdk_save_keeps_the_old_file(on, tmp_path, monkeypatch):
+    monkeypatch.setattr(skp, "status", lambda: (True, "SketchUp SDK found"))
+    path = tmp_path / "design.skp"
+    path.write_bytes(b"the old design")
+    monkeypatch.setattr(skp, "_api", lambda: FakeSdk(fails=True))
+    with pytest.raises(skp.SketchUpError):
+        skp.export_skp([], path)
+    assert path.read_bytes() == b"the old design" and [p.name for p in tmp_path.iterdir()] == ["design.skp"]
+    monkeypatch.setattr(skp, "_api", lambda: FakeSdk(fails=False))
+    skp.export_skp([], path)
+    assert path.read_bytes() == b"the new design" and [p.name for p in tmp_path.iterdir()] == ["design.skp"]
+
+
+# ---------------------------------------------------------------- a big design says how long saving takes
+BIG_LABEL = "Saving SKP: 4,000,000 triangles, about 2 minutes and 6 GB of memory…"
+
+
+def models(*triangles):
+    """A project standing in, with models of so many triangles."""
+    return SimpleNamespace(models=[SimpleNamespace(triangles=t) for t in triangles], source="")
+
+
+def test_a_big_design_says_how_long_saving_as_skp_takes():
+    assert skp_save.busy_label("Saving SKP…", models(600_000, 399_999)) == "Saving SKP…"
+    assert skp_save.busy_label("Saving SKP…", models(3_000_000, 1_000_000)) == BIG_LABEL
+    assert skp_save.busy_label("Exporting…", models(1_000_000)) == ("Exporting: 1,000,000 triangles, about 1 minute "
+                                                                    "and 2 GB of memory…")
+
+
+def test_save_as_and_export_say_it_while_they_save(on, monkeypatch, tmp_path):
+    from PySide6 import QtWidgets
+
+    from postterra_sketchmapper.ui import save_as
+    from postterra_sketchmapper.ui.cadtools import CadTools
+
+    labels = []
+    win = SimpleNamespace(sketchup_ready_or_explain=lambda: True, error=fail, project=models(4_000_000),
+                          run_task=lambda label, fn, done: labels.append(label), is_presenting=False,
+                          georef=SimpleNamespace(isChecked=lambda: False))
+    save_as.save_as(win, tmp_path / "big.skp")
+    save_as.save_as(win, tmp_path / "big.obj")
+    assert labels == [BIG_LABEL, "Saving OBJ…"]
+    labels.clear()
+    monkeypatch.setattr(QtWidgets.QFileDialog, "getSaveFileName",
+                        staticmethod(lambda *a, **k: (str(tmp_path / "big.skp"), "SketchUp (*.skp)")))
+    CadTools.export_model_dialog(win)
+    CadTools.export_all(win, {"folder": str(tmp_path), "name": "big", "kinds": [".obj", ".skp"]})
+    CadTools.export_all(win, {"folder": str(tmp_path), "name": "big", "kinds": [".obj"]})
+    big = "Exporting: 4,000,000 triangles, about 2 minutes and 6 GB of memory…"
+    assert labels == [big, big, "Exporting…"]
+
+
 def test_saving_skp_no_longer_asks_for_the_sdk(on):
     from postterra_sketchmapper.ui.maptools import MapTools
 

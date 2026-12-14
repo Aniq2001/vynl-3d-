@@ -155,6 +155,29 @@ def test_the_sketchup_dialog_says_how_to_set_up_and_remembers_the_chosen_folder(
     store.set_sketchup_sdk("")
 
 
+@pytest.fixture
+def built_in_reader(monkeypatch):
+    """The "skp_open" switch on (the built-in reader and writer) and no SDK set up."""
+    monkeypatch.setenv("POSTTERRA_FEATURES", "skp_open")
+    monkeypatch.setattr(skp, "status", lambda: (False, "SketchUpAPI.dll was not found."))
+    monkeypatch.setattr(skp, "downloaded_sdk_zips", lambda folder=None: [])
+
+
+def test_with_the_built_in_reader_a_file_it_could_not_open_is_not_told_everything_works(host, built_in_reader):
+    dlg = host.sketchup_setup_dialog()
+    assert dlg.state.text() == "Optional, not set up. Everything works without it."
+    dlg = host.sketchup_setup_dialog("SketchMapper could not open x.skp (odd).")
+    assert dlg.state.text() == "Optional, not set up."
+
+
+def test_with_the_built_in_reader_a_downloaded_sdk_zip_is_still_pointed_out(host, built_in_reader, monkeypatch,
+                                                                           tmp_path):
+    monkeypatch.setattr(skp, "downloaded_sdk_zips", lambda folder=None: [tmp_path / "SketchUp-SDK-2024.zip"])
+    lines = host.sketchup_setup_dialog().state.text().split("\n")
+    assert lines == ["Optional, not set up. Everything works without it.",
+                     "SketchUp-SDK-2024.zip is in Downloads: click Install the downloaded SDK."]
+
+
 # ---------------------------------------------------------------- the map in the Location dialog
 PLACES = json.dumps([
     {"display_name": "Kuching Waterfront, Kuching, Sarawak, Malaysia", "lat": "1.5604547", "lon": "110.342304",

@@ -13,7 +13,7 @@ from PIL import Image
 pytest.importorskip("pyproj")
 pytest.importorskip("pyogrio")
 
-from postterra_sketchmapper import gdb_import, meshcache, projectzip  # noqa: E402
+from postterra_sketchmapper import features, gdb_import, gdb_textures, meshcache, projectzip  # noqa: E402
 from postterra_sketchmapper.loaders import MeshPart  # noqa: E402
 from postterra_sketchmapper.project import ModelObject, Project  # noqa: E402
 from test_gdb_import import _design, _lonlat_square, _wkb_polygon, _write  # noqa: E402
@@ -24,6 +24,12 @@ TEXTURED = Path(__file__).parent / "data" / "arcgis_textured_gdb.zip"
 @pytest.fixture
 def speed(monkeypatch):
     monkeypatch.setenv("POSTTERRA_FEATURES", "speed")
+
+
+def _switch(monkeypatch, on):
+    """The "speed" switch, whatever its default."""
+    monkeypatch.setitem(features.DEFAULTS, "speed", False)
+    monkeypatch.setenv("POSTTERRA_FEATURES", "speed" if on else "")
 
 
 def _fresh():
@@ -94,9 +100,9 @@ def test_a_cached_textured_geodatabase_imports_the_same_from_folder_and_zip(tmp_
         z.extractall(folder)
     gdb = next(p.parent for p in folder.rglob("*.gdbtable"))
     for path in (gdb, TEXTURED):
-        monkeypatch.setenv("POSTTERRA_FEATURES", "")
+        _switch(monkeypatch, False)
         _prj, plain = _imported(path)
-        monkeypatch.setenv("POSTTERRA_FEATURES", "speed")
+        _switch(monkeypatch, True)
         _prj, first = _imported(path)
         with monkeypatch.context() as m:
             _no_reading(m)
@@ -121,10 +127,10 @@ def test_cached_pictures_shared_by_shapes_stay_one_picture(tmp_path, speed, monk
 
 def test_outlines_notes_place_and_the_height_asked_for_are_as_fresh(tmp_path, speed, monkeypatch):
     gdb = _town(tmp_path)
-    monkeypatch.setenv("POSTTERRA_FEATURES", "")
+    _switch(monkeypatch, False)
     plain7, plain3 = _imported(gdb, height=7.0)[1], _imported(gdb, height=3.0)[1]
     assert not _files()
-    monkeypatch.setenv("POSTTERRA_FEATURES", "speed")
+    _switch(monkeypatch, True)
     assert _imported(gdb, height=7.0)[1] == plain7
     _no_reading(monkeypatch)
     assert _imported(gdb, height=7.0)[1] == plain7
@@ -133,10 +139,10 @@ def test_outlines_notes_place_and_the_height_asked_for_are_as_fresh(tmp_path, sp
 
 def test_into_a_design_with_a_place_and_buildings_the_cache_gives_the_same(tmp_path, monkeypatch):
     gdb = _town(tmp_path)
-    monkeypatch.setenv("POSTTERRA_FEATURES", "")
+    _switch(monkeypatch, False)
     prj = _design(tmp_path)
     want = _state(prj, prj.import_gdb(gdb))
-    monkeypatch.setenv("POSTTERRA_FEATURES", "speed")
+    _switch(monkeypatch, True)
     _imported(gdb)  # fills the cache from an empty design
     _no_reading(monkeypatch)
     prj = _design(tmp_path)
@@ -172,6 +178,43 @@ def test_a_new_build_misses(tmp_path, speed, monkeypatch):
     before = meshcache.key(gdb)
     monkeypatch.setattr(meshcache, "_build", "another build")
     assert meshcache.key(gdb) != before
+
+
+def test_the_build_is_the_preparing_code_not_the_app_build(tmp_path, monkeypatch):
+    for name in meshcache._SOURCES:  # an installed copy has .pyc files and a BUILD.txt
+        (tmp_path / name).with_suffix(".pyc").write_bytes(name.encode())
+    monkeypatch.setattr(meshcache, "__file__", str(tmp_path / "meshcache.py"))
+
+    def built(stamp):
+        (tmp_path / "BUILD.txt").write_text(stamp)
+        monkeypatch.setattr(meshcache, "_build", None)
+        return meshcache.build()
+
+    first = built("build=1")
+    assert built("build=2") == first
+    (tmp_path / "gdb_textures.pyc").write_bytes(b"changed")
+    assert built("build=2") != first
+
+
+@pytest.mark.parametrize("failing", ["list of tables", "a table", "a picture", "a row"])
+def test_an_import_with_something_unread_is_not_kept(speed, monkeypatch, failing):
+    def fail(*a, **k):
+        raise OSError("in use by another program")
+
+    with monkeypatch.context() as m:
+        if failing == "list of tables":
+            real = Path.read_bytes
+            m.setattr(Path, "read_bytes", lambda p: fail() if p.name == "a00000001.gdbtable" else real(p))
+        elif failing == "a table":
+            m.setattr(gdb_textures, "Table", type("Locked", (gdb_textures.Table,), {
+                "__init__": lambda self, path: fail()}))
+        elif failing == "a picture":
+            m.setattr(Image, "open", fail)
+        else:
+            m.setattr(gdb_textures.Table, "shape", fail)
+        assert any(lay.partial for lay in meshcache.gdb_layers(TEXTURED))
+    assert not _files()
+    assert not any(lay.partial for lay in meshcache.gdb_layers(TEXTURED)) and len(_files()) == 1
 
 
 @pytest.mark.parametrize("damage", ["cut short", "rubbish", "empty", "another shape"])
@@ -227,7 +270,7 @@ def test_the_cap_removes_the_least_recently_used(speed, monkeypatch):
 
 
 def test_switched_off_nothing_is_written_or_read(tmp_path, monkeypatch):
-    monkeypatch.setenv("POSTTERRA_FEATURES", "")
+    _switch(monkeypatch, False)
     reads = _reads(monkeypatch)
     _imported(TEXTURED), _imported(TEXTURED)
     path = _project(tmp_path)

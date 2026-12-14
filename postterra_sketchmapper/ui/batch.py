@@ -11,14 +11,18 @@ the camera stops (before any click can land). They are made again only after a s
 changed. Left as they are: surfaces of more than SMALL_CELLS triangles (merging them saves nothing and would copy a
 lot: a huge SketchUp model stays as it is), surfaces cut by a section, moved by their own transform (copies that face
 the camera), shown in more than one view, or coloured by their own data; and a model of fewer than MIN_ACTORS
-surfaces, which draws fast enough as it is. Copies that share a mapper are never merged: ui/copy_glyphs.py."""
+surfaces, which draws fast enough as it is. Copies that share a mapper (ui/instancing.py) are merged like any other
+surface, at their own places, unless a glyph stands in for them (ui/copy_glyphs.py)."""
 from __future__ import annotations
 
 import numpy as np
-from vtkmodules.util.numpy_support import numpy_to_vtk
+from vtkmodules.util.numpy_support import numpy_to_vtk, vtk_to_numpy
+from vtkmodules.vtkCommonCore import vtkPoints
 from vtkmodules.vtkCommonDataModel import vtkPolyData
 from vtkmodules.vtkFiltersCore import vtkAppendPolyData
 from vtkmodules.vtkRenderingCore import vtkActor, vtkPolyDataMapper
+
+from .instancing import is_shared
 
 MIN_ACTORS = 40
 SMALL_CELLS = 50_000
@@ -60,9 +64,28 @@ def _eligible(actor) -> bool:
         return False
     if mapper.GetScalarVisibility() and data.GetCellData().GetScalars() is not None:
         return False
-    if not actor.GetMatrix().IsIdentity():  # placed by a transform of its own (position, turn, scale, user matrix)
+    # placed by a transform of its own (position, turn, scale, user matrix); a shared copy's is applied when merged
+    if not is_shared(actor) and not actor.GetMatrix().IsIdentity():
         return False
     return actor.GetNumberOfConsumers() <= 1  # in one view only (a split view's other renderer holds it too)
+
+
+def _placed(data, matrix) -> vtkPolyData:
+    """A shared copy's mesh (the part's own) at the copy's place: new points and normals, the rest shared. *matrix*
+    only turns, moves and scales evenly. (VTK's transform filter took twice as long on 1,500 small surfaces.)"""
+    turn = matrix[:3, :3]
+    out = vtkPolyData()
+    out.ShallowCopy(data)
+    points = vtkPoints()
+    points.SetData(numpy_to_vtk(vtk_to_numpy(data.GetPoints().GetData()) @ turn.T + matrix[:3, 3], deep=True))
+    out.SetPoints(points)
+    normals = data.GetPointData().GetNormals()
+    if normals is not None:
+        n = vtk_to_numpy(normals)
+        turned = numpy_to_vtk((n @ (turn.T / np.linalg.norm(turn[:, 0]))).astype(n.dtype), deep=True)
+        turned.SetName(normals.GetName())
+        out.GetPointData().SetNormals(turned)
+    return out
 
 
 def _quick_key(actors) -> tuple:
@@ -122,11 +145,10 @@ class MovingBatch:
 
     def stopped(self) -> None:
         """The camera stopped: the real surfaces are back (no new frame is needed: they look the same)."""
-        self.copies.stopped()
-        if not self._shown:
-            return
-        self._show(False)
-        self._still = _quick_key(self._actors)  # after showing them again (that changed their time stamps)
+        if self._shown:
+            self._show(False)
+            self._still = _quick_key(self._actors)  # after showing them again (that changed their time stamps)
+        self.copies.stopped()  # last: it notes the copies' time stamps, and showing them again changes those
 
     def _show(self, merged_on: bool) -> None:
         for merged, group in self._groups:
@@ -158,6 +180,8 @@ class MovingBatch:
             append = vtkAppendPolyData()
             for a in group:
                 data = a.GetMapper().GetInput()
+                if is_shared(a):
+                    data = _placed(data, a._pt_matrix)
                 if plain:  # its colour goes into its triangles (on a shallow copy: the surface itself is untouched)
                     copy = vtkPolyData()
                     copy.ShallowCopy(data)

@@ -1,4 +1,6 @@
 """Copies of a component share one mapper (ui/instancing.py) and move as glyphs (ui/copy_glyphs.py)."""
+from dataclasses import replace
+
 import numpy as np
 import pytest
 
@@ -271,8 +273,80 @@ def test_few_copies_and_cut_copies_stay_as_they_are(open_window):
     win.batch.moving(win.model_actors)
     assert not _glyphs(win) and all(a.GetVisibility() for a in win.model_actors)
     win.batch.stopped()
-    win.section_on = False
-    win.set_face_style("xray")  # see-through copies are not glyphed
+
+
+def _merged(win):
+    """Every corner the merged copies draw, as sorted (point, normal) rows."""
+    from vtkmodules.util.numpy_support import vtk_to_numpy
+
+    rows = []
+    for merged, _group in win.batch._groups:
+        data = merged.GetMapper().GetInput()
+        normals = data.GetPointData().GetNormals()
+        p = vtk_to_numpy(data.GetPoints().GetData()).astype(float)
+        n = np.zeros_like(p) if normals is None else vtk_to_numpy(normals).astype(float)
+        rows.append(np.hstack([p, n]))
+    rows = np.vstack(rows).round(4) + 0.0
+    return rows[np.lexsort(rows.T[::-1])]
+
+
+def test_copies_without_a_glyph_are_merged_as_with_the_switch_off(open_window, monkeypatch):
+    from postterra_sketchmapper.ui import batch
+
+    monkeypatch.setattr(batch, "MIN_ACTORS", 2)
+    drawn = []
+    for speed in (True, False):
+        win = open_window(5, speed=speed)
+        win.batch.moving(win.model_actors)
+        assert not _glyphs(win) and not any(a.GetVisibility() for a in win.model_actors)
+        drawn.append(_merged(win))
+        first = [m for m, _group in win.batch._groups]
+        win.batch.stopped()
+        assert all(a.GetVisibility() for a in win.model_actors)
+        win.batch.moving(win.model_actors)
+        assert [m for m, _group in win.batch._groups] == first  # nothing changed: not built again
+        win.batch.stopped()
+    assert drawn[0].shape == drawn[1].shape and np.allclose(drawn[0], drawn[1], atol=2e-4)
+
+
+def test_see_through_copies_are_merged(open_window):
+    win = open_window(30)
+    win.set_face_style("xray")
     win.batch.moving(win.model_actors)
-    assert not _glyphs(win) and all(a.GetVisibility() for a in win.model_actors)
+    assert not _glyphs(win) and win.batch.shown and not any(a.GetVisibility() for a in win.model_actors)
+    assert sum(len(group) for _m, group in win.batch._groups) == 60
     win.batch.stopped()
+    assert all(a.GetVisibility() for a in win.model_actors)
+
+
+def test_glyphed_copies_are_not_merged_and_the_rest_are(open_window, monkeypatch):
+    from postterra_sketchmapper.ui import batch
+
+    monkeypatch.setattr(batch, "MIN_ACTORS", 2)
+    win = open_window(25)
+    win.project.models[2].color = (10, 20, 30)  # its two surfaces are now looks of their own
+    win.render_model()
+    win.batch.moving(win.model_actors)
+    glyphed = {id(a) for _g, group in win.batch.copies._groups for a in group}
+    merged = {id(a) for _m, group in win.batch._groups for a in group}
+    assert len(glyphed) == 48 and merged == {id(a) for a in win.model_actors} - glyphed
+    glyphs, copies = _glyphs(win), [m for m, _group in win.batch._groups]
+    win.batch.stopped()
+    assert all(a.GetVisibility() for a in win.model_actors)
+    win.batch.moving(win.model_actors)
+    assert _glyphs(win) == glyphs and [m for m, _group in win.batch._groups] == copies
+    win.batch.stopped()
+
+
+def test_the_same_arrays_with_and_without_a_picture_do_not_share(open_window):
+    win = open_window(4)
+    for m in win.project.models[2:]:
+        m.parts[0] = replace(m.parts[0], image=None)
+    win.render_model()
+    plates = [_actors(win, mid)[0] for mid in _mids(win)]
+    assert _mapper(plates[0]) == _mapper(plates[1]) and _mapper(plates[2]) == _mapper(plates[3])
+    assert _mapper(plates[0]) != _mapper(plates[2])
+    for a, pictured in zip(plates, (True, True, False, False)):
+        assert (a.GetMapper().GetInput().GetPointData().GetTCoords() is not None) == pictured
+        assert (a.GetTexture() is not None) == pictured
+    _check_places(win)

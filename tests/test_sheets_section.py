@@ -149,10 +149,14 @@ def _solid_with_a_corner_hole(h=3.0):
 
 
 def test_a_hole_touching_its_shell_at_a_corner_in_one_solid():
+    from shapely.geometry import Polygon
     tris = _solid_with_a_corner_hole()
     c = cut([GeomItem(key=("m", 1), name="x", tris=tris, edges=None, base_z=0.0)], (0, 0, 1.2), Z_UP, _proj_plan())
-    assert len(c.regions) == 1 and len(c.regions[0].polygon.interiors) == 1
-    assert abs(c.regions[0].polygon.area - 96 * 100) < 1e-3
+    want = _mm(0, 0, 10, 10).difference(Polygon([(0, 0), (30, 10), (10, 30)]))  # the hole, in view mm
+    got = _filled(c)
+    assert abs(got.area - 96 * 100) < 1e-3 and got.symmetric_difference(want).area < 1e-3
+    # the narrow wedges beside the hole's corner are wall, the rest is mass
+    assert any(r.thin for r in c.regions) and any(not r.thin for r in c.regions)
 
 
 def test_a_doubled_segment_does_not_split_a_loop():
@@ -214,3 +218,15 @@ def test_island_in_a_courtyard_and_the_courtyard_hole():
     got = _filled(c)
     assert got.symmetric_difference(want).area < 1e-6
     assert len(c.regions) == 2 and sum(len(r.polygon.interiors) for r in c.regions) == 1
+
+
+def test_a_thick_pier_on_a_thin_wall_is_mass_and_the_wall_stays_a_wall():
+    """The classing runs on the joined shape, part by part: the pier (2 x 2.3 m) is hatched, the 0.3 m wall on
+    either side of it stays solid."""
+    import shapely
+    c = cut([_one_item(box_mesh(0, 0, 0, 10, 0.3, 3), box_mesh(4, -1, 0, 6, 1.3, 3))], (0, 0, 1.2), Z_UP,
+            _proj_plan())
+    mass = shapely.union_all([r.polygon for r in c.regions if not r.thin])
+    thin = shapely.union_all([r.polygon for r in c.regions if r.thin])
+    assert mass.symmetric_difference(_mm(4, -1, 6, 1.3)).area < 1e-3  # view mm^2 (the split is grown by SLIVER)
+    assert thin.symmetric_difference(_mm(0, 0, 4, 0.3).union(_mm(6, 0, 10, 0.3))).area < 1e-3

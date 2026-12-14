@@ -11,7 +11,7 @@ the camera stops (before any click can land). They are made again only after a s
 changed. Left as they are: surfaces of more than SMALL_CELLS triangles (merging them saves nothing and would copy a
 lot: a huge SketchUp model stays as it is), surfaces cut by a section, moved by their own transform (copies that face
 the camera), shown in more than one view, or coloured by their own data; and a model of fewer than MIN_ACTORS
-surfaces, which draws fast enough as it is."""
+surfaces, which draws fast enough as it is. Copies that share a mapper are never merged: ui/copy_glyphs.py."""
 from __future__ import annotations
 
 import numpy as np
@@ -87,6 +87,9 @@ class MovingBatch:
         self._sig = None
         self._shown = False
         self._still = None  # _quick_key of the surfaces when the copy was last put away: unchanged, it is reused as is
+        from .copy_glyphs import CopyGlyphs  # (it imports from this module)
+
+        self.copies = CopyGlyphs(renderer)  # copies that share a mapper are drawn by glyphs, never merged
 
     @property
     def shown(self) -> bool:
@@ -94,6 +97,7 @@ class MovingBatch:
 
     def moving(self, actors) -> None:
         """The camera started moving: show the merged copies (made first if anything changed)."""
+        actors = self.copies.moving(actors)
         if self._shown:
             return
         if self._still is not None and self._still == _quick_key(actors):  # nothing changed since the last time
@@ -118,6 +122,7 @@ class MovingBatch:
 
     def stopped(self) -> None:
         """The camera stopped: the real surfaces are back (no new frame is needed: they look the same)."""
+        self.copies.stopped()
         if not self._shown:
             return
         self._show(False)
@@ -133,6 +138,7 @@ class MovingBatch:
     def forget(self) -> None:
         """The model is being drawn again: the real surfaces are shown and the copies dropped."""
         self.stopped()
+        self.copies.forget()
         self._drop()
         self._sig = None
         self._still = None

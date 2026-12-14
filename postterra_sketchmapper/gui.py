@@ -97,6 +97,7 @@ from .ui.viewchip import ViewChip
 from .ui.sounds import Sounds
 from .ui.compare import CompareHandle, CompareSplit
 from .ui.batch import MovingBatch
+from .ui import instancing
 from .ui.lod import LIGHT_POINTS, LevelOfDetail, light_points
 from .ui import memorymeter
 from .ui import updatechip
@@ -2880,6 +2881,7 @@ class MainWindow(RoomTools, SurveyTools, SuKeys,RectAxes,ComponentTools, Compact
         textures, kept = {}, getattr(self, "_model_textures", {})
         shading = self._shading_kw()
         smooth = tuple(sorted(shading.items()))  # (smoothing changes the mesh itself; a face style only its look)
+        shared = instancing.Instancer(self)  # copies drawn with one mapper (switch "speed")
         for i, o in enumerate(self.model_objs):
             textured = o.uv is not None and o.image is not None and self.face_style == "textured"
             if textured:
@@ -2893,7 +2895,9 @@ class MainWindow(RoomTools, SurveyTools, SuKeys,RectAxes,ComponentTools, Compact
             cutout = getattr(o, "model_id", None) in cutouts
             drawn = (look, self.face_style)
             # copies that turn to face the camera always get actors of their own
-            key = None if owners[i] is not None else (piece_digest(o), cutout, smooth)
+            inst = o.instance if owners[i] is None else None
+            key = None if owners[i] is not None else (
+                piece_digest(o), cutout, smooth, None if inst is None else inst[1].tobytes())
             same = old.get(key) if key is not None else None
             if same:  # the same surface: one already drawn this way if there is one, else recoloured
                 k = next((k for k in range(len(same) - 1, -1, -1) if same[k][3] == drawn), len(same) - 1)
@@ -2903,18 +2907,29 @@ class MainWindow(RoomTools, SurveyTools, SuKeys,RectAxes,ComponentTools, Compact
                     actor.prop.color = "white" if textured else look[1]
                     actor.prop.opacity = 1.0
                     self._style_actor(actor)
+                if inst is not None:
+                    shared.keep(o, actor, smooth)
+                    full = actor.GetMapper().GetInput()
             else:
-                mesh = poly_mesh(o.vertices, o.faces, o.uv if o.image is not None else None)
                 name = f"model_{self._model_seq}"
                 self._model_seq += 1
+                actor = None if inst is None else shared.actor_for(
+                    o, tex[1] if textured else None, look[1], smooth, name)
+                made = actor is None
+                if made:
+                    mesh = (shared.local_mesh(o) if inst is not None
+                            else poly_mesh(o.vertices, o.faces, o.uv if o.image is not None else None))
                 # a name of its own: no need for pyvista to look it up among every actor in the view first (that
                 # look-up made a redraw of hundreds of models take seconds)
                 common = dict(name=name, reset_camera=False, ambient=0.25, diffuse=0.85,
                               remove_existing_actor=False, **shading)
-                if textured:
-                    actor = self.plotter.add_mesh(mesh, texture=tex[1], color="white", **common)
-                else:
-                    actor = self.plotter.add_mesh(mesh, color=look[1], **common)
+                if made:
+                    if textured:
+                        actor = self.plotter.add_mesh(mesh, texture=tex[1], color="white", **common)
+                    else:
+                        actor = self.plotter.add_mesh(mesh, color=look[1], **common)
+                    if inst is not None:
+                        shared.first(o, actor, textured, smooth)
                 self._style_actor(actor)
                 if cutout:
                     prop = actor.GetProperty()
@@ -2943,6 +2958,7 @@ class MainWindow(RoomTools, SurveyTools, SuKeys,RectAxes,ComponentTools, Compact
                 actor.GetProperty().SetOpacity(FADED_OPACITY)
                 self._faded_names.append(name)
         self._model_textures = textures
+        shared.done()
         self._turn_facecam()
         self.render_group_marks()
         self._sketch_after_render()
@@ -3624,7 +3640,7 @@ class MainWindow(RoomTools, SurveyTools, SuKeys,RectAxes,ComponentTools, Compact
         actors = [*self.model_actors, *self.sticker_actors.values()]
         if self.points_actor is not None and self.points_actor.GetVisibility():
             actors.append(self.points_actor)
-        boxes = [np.array(a.GetBounds()) for a in actors]
+        boxes = [np.array(instancing.bounds(a)) for a in actors]
         boxes = [b for b in boxes if np.all(np.isfinite(b)) and b[0] <= b[1]]
         if not boxes:
             b = np.array(self.plotter.renderer.ComputeVisiblePropBounds())

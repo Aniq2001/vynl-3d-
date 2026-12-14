@@ -1,5 +1,6 @@
 """Opening any .skp through OpenSKP (skp_open.py): the vendored OpenSKP parses the file, SketchMapper triangulates."""
 import io
+import time
 
 import numpy as np
 import pytest
@@ -62,6 +63,57 @@ def test_a_component_placed_inside_itself_is_left_out(tmp_path, monkeypatch):
     assert model_area(m) == pytest.approx(2 * 100 * IN2, rel=1e-9)  # once per placement in the model
     lo, hi = model_box(m)
     assert np.allclose(lo, 0.0) and np.allclose(hi, np.array([110.0, 10.0, 0.0]) * INCH)
+
+
+def _square(did, name, instances=()):
+    """A definition holding one 10 x 10 in square face, and *instances* of others."""
+    d = Definition(id=did, name=name, instances=list(instances))
+    for i, (x, y) in enumerate([(0, 0), (10, 0), (10, 10), (0, 10)], start=1):
+        d.vertices[i] = Vertex(i, x, y, 0.0)
+        d.edges[i] = Edge(i, i, i % 4 + 1)
+    d.faces[1] = Face(1, loops=[[(e, 1) for e in range(1, 5)]], normal=(0.0, 0.0, 1.0))
+    return d
+
+
+def _opened(model, tmp_path, monkeypatch, name="x.skp"):
+    monkeypatch.setattr(SkpFile, "parse", lambda self: model)
+    path = tmp_path / name
+    path.write_bytes(b"")
+    return skp_open.load(path)
+
+
+def test_a_file_read_in_part_says_how_many_items_are_missing(tmp_path, monkeypatch):
+    for name, unread in READ_IN_PART.items():
+        assert skp_open.load(DATA / name).note == f"{unread} items of the file could not be read"
+    model = SkpModel(definitions={1: _square(1, "Sq")}, root=Definition(name="ROOT", instances=[_placed(1)]))
+    model.unread_root_entities = 1
+    assert _opened(model, tmp_path, monkeypatch).note == "1 item of the file could not be read"
+    model.unread_root_entities = 0
+    assert _opened(model, tmp_path, monkeypatch).note == ""  # the whole file was read: nothing to say
+
+
+def _nested(levels):
+    """Definitions 1 .. levels, each placing the next twice, the last a square: 2 ** (levels - 1) squares from a few
+    records, as a crafted file can nest them."""
+    defs = {k: Definition(id=k, name=f"L{k}", instances=[_placed(k + 1), _placed(k + 1, x=20)])
+            for k in range(1, levels)}
+    defs[levels] = _square(levels, f"L{levels}")
+    return SkpModel(definitions=defs, root=Definition(name="ROOT", instances=[_placed(1)]))
+
+
+def test_copies_nested_past_the_cap_are_an_error_not_a_hang(tmp_path, monkeypatch):
+    assert skp_open.MAX_PLACEMENTS == _core.MAX_EXPANDED_INSTANCES  # OpenSKP's own cap
+    monkeypatch.setattr(skp_open, "MAX_PLACEMENTS", 10_000)
+    m = _opened(_nested(12), tmp_path, monkeypatch)  # 4,096 placements: under the cap, all of them come in
+    assert model_area(m) == pytest.approx(2 ** 11 * 100 * IN2, rel=1e-9)
+    monkeypatch.setattr(skp_open, "MAX_PLACEMENTS", 1_000)
+    with pytest.raises(skp_open.SkpOpenError, match="more than 1,000 times"):
+        _opened(_nested(12), tmp_path, monkeypatch)
+    monkeypatch.undo()
+    t0 = time.perf_counter()
+    with pytest.raises(skp_open.SkpOpenError, match="more than 50,000,000 times"):
+        _opened(_nested(60), tmp_path, monkeypatch)  # 2 ** 60 copies: counted, never placed
+    assert time.perf_counter() - t0 < 2.0
 
 
 def test_a_file_openskp_read_nothing_of_is_a_skp_open_error_not_no_faces(tmp_path, monkeypatch):

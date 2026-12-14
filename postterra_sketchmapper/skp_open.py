@@ -31,6 +31,8 @@ from .third_party.openskp.model import SkpFile
 
 log = logging.getLogger(__name__)
 MAX_DEPTH = 64  # groups and components inside each other, as skp_native and the SDK reader
+# copies placed in all (OpenSKP's own cap): a crafted file can nest copies so their number doubles at every level
+MAX_PLACEMENTS = _core.MAX_EXPANDED_INSTANCES
 
 
 class SkpOpenError(RuntimeError):
@@ -217,6 +219,26 @@ class _Assembler:
         return corners, np.arange(len(corners), dtype=np.int64).reshape(-1, 3), np.asarray(uv, float).reshape(-1, 2)
 
     # ------------------------------------------------------------------ the walk
+    def count(self, definition, depth=0, path=frozenset(), seen=None) -> int:
+        """How many copies place() would place from *definition* down, counted without placing them: each
+        definition once per depth it sits at, so 2 ** 60 copies from 60 records take 60 steps."""
+        if depth > MAX_DEPTH:
+            return 0
+        seen = {} if seen is None else seen
+        key = (id(definition), depth)
+        if key not in seen:
+            path = path | {id(definition)}
+            seen[key] = 1 + sum(self.count(child, depth + 1, path, seen) for _i, child in self.copies(definition, path))
+        return seen[key]
+
+    def copies(self, definition, path):
+        """(instance, its definition) of the visible copies inside *definition*; a copy of a definition in *path*
+        (a component inside itself: only a damaged file has one) is left out, it would never end."""
+        for inst in definition.instances:
+            child = self.model.definitions.get(inst.ref_idx)
+            if not inst.hidden and child is not None and id(child) not in path:
+                yield inst, child
+
     def place(self, definition, matrix, paint, depth, path=frozenset()):
         """Place a definition and, inside it, its visible copies of others. *path*: the definitions it sits in."""
         if depth > MAX_DEPTH:
@@ -226,11 +248,7 @@ class _Assembler:
             pts = corners @ matrix[:3, :3].T + matrix[:3, 3]
             self.out.setdefault(key, []).append((pts, tris[:, ::-1] if mirrored else tris, uv))
         path = path | {id(definition)}
-        for inst in definition.instances:
-            child = self.model.definitions.get(inst.ref_idx)
-            # a component inside itself (only a damaged file has one) is left out: it would never end
-            if inst.hidden or child is None or id(child) in path:
-                continue
+        for inst, child in self.copies(definition, path):
             own = self.material(inst.material_id)
             self.place(child, matrix @ _matrix(inst.matrix), own if own is not None else paint, depth + 1, path)
 
@@ -258,9 +276,10 @@ class _Assembler:
 def load(path):
     """A .skp file of any SketchUp version as a MeshModel (metres, Z up), read with OpenSKP.
 
-    Raises SkpOpenError when OpenSKP can't follow the file, or could read only part of it and that part has no faces;
-    ValueError when the whole file was read and nothing in it is visible. When OpenSKP could read only part of the
-    file, what it read opens and a warning is logged."""
+    Raises SkpOpenError when OpenSKP can't follow the file, could read only part of it and that part has no faces, or
+    the file places more than MAX_PLACEMENTS copies (counted before any is placed); ValueError when the whole file was
+    read and nothing in it is visible. When OpenSKP could read only part of the file, what it read opens, a warning is
+    logged and the model's note says how many items are missing."""
     from .loaders import MeshModel, _recentre_offset
 
     try:
@@ -270,10 +289,12 @@ def load(path):
     except Exception as e:
         raise SkpOpenError(_reason(e)) from e
     n = model.unread_root_entities
+    note = f"{n} item{'s' if n != 1 else ''} of the file could not be read" if n > 0 else ""
     if n > 0:
-        log.warning("%s: %d item%s of the file could not be read and %s left out.", Path(path).name, n,
-                    "s" if n != 1 else "", "were" if n != 1 else "was")
+        log.warning("%s: %s and %s left out.", Path(path).name, note, "were" if n != 1 else "was")
     work = _Assembler(model)
+    if work.count(model.root) > MAX_PLACEMENTS:
+        raise SkpOpenError(f"it places groups and components inside each other more than {MAX_PLACEMENTS:,} times")
     work.place(model.root, np.eye(4), None, 0)
     parts = work.parts()
     if not parts:
@@ -283,7 +304,7 @@ def load(path):
     off = _recentre_offset(np.vstack([p.vertices for p in parts]))
     for p in parts:
         p.vertices = p.vertices - off
-    return MeshModel(parts=parts, offset=off, source=str(path))
+    return MeshModel(parts=parts, offset=off, source=str(path), note=note)
 
 
 def load_any(path):

@@ -482,13 +482,13 @@ def _gable_roof(m, rng, x0, x1, yc, hw, zp, pitch, oh, plates="wall plates", bar
     return sides, z_ridge
 
 
+# Ref: nipa shingles laid in close rows, each tied to a batten, the closer the rows the longer the roof lasts;
+# leaf tips point down; slope at least 1:1.5 (Shelter Cluster nipa key messages; FAO roofing); Iban atap of
+# folded nipa sewn with rattan strips over a lath (sumai.org Iban); eaves 0.8-1.2 m past the walls
 def _roof_atap(m, v):
     """A steep gable roof of nipa palm thatch on its frame: wall plates, scissor rafters lashed over a ridge beam,
     a bamboo batten under every row, the rows overlapping down the slope with their leaf tips ragged, a thick
     ragged eave, and a folded ridge cap tied down with rattan."""
-    # Ref: nipa shingles laid in close rows, each tied to a batten, the closer the rows the longer the roof lasts;
-    # leaf tips point down; slope at least 1:1.5 (Shelter Cluster nipa key messages; FAO roofing); Iban atap of
-    # folded nipa sewn with rattan strips over a lath (sumai.org Iban); eaves 0.8-1.2 m past the walls
     L, W, pitch, oh = v["length"], v["width"], v["pitch"], v["overhang"]
     tmp = ds._Mesh()
     _gable_roof(tmp, np.random.default_rng(1010), -L / 2, L / 2, 0.0, W / 2, 0.3, pitch, oh)
@@ -884,7 +884,7 @@ def _baruk(m, v):
     rng = np.random.default_rng(1003)
     D, S, H = v["diameter"], v["stilt"], v["roof_h"]
     R = D / 2
-    g, Rw = _baruk_sizes(D)
+    _g, Rw = _baruk_sizes(D)
     W = BARUK_WALL
     za = S + W + H  # the thatch's tip
     n_p = baruk_posts(D)
@@ -1058,7 +1058,7 @@ def _baruk(m, v):
     hb = hornbill_shapes()
     sc = 0.85
     for geom, t2 in ((hb["body"], 0.025), (hb["relief"], 0.036)):
-        geom = affinity.translate(affinity.scale(geom, sc, sc, origin=(0, 0)), 0.04, za + 0.2)
+        geom = affinity.translate(affinity.scale(geom, sc, sc, origin=(0, 0)), 0.12, za + 0.2)  # perched by it
         _put(m, sw.BELIAN, geom, -t2, t2, "hornbill")
     # the hearth inside, three stones on it
     hx, hy = 0.75, 0.55
@@ -1272,6 +1272,7 @@ DESIGNS = (
                _P("relief", "Relief", 0.03, 0.02, 0.04, 0.005, "m", 3),
                _P("ground", "Ground (0 white, 1 yellow)", 0, 0, 1, 1, "", 0))),
 )
-BUILDERS: dict = {"longhouse_section": _longhouse_section, "roof_atap": _roof_atap, "baruk": _baruk, "panel_aso": _panel_aso}
+BUILDERS: dict = {"longhouse_section": _longhouse_section, "roof_atap": _roof_atap, "baruk": _baruk,
+                  "panel_aso": _panel_aso}
 
 sw.register(DESIGNS, BUILDERS)

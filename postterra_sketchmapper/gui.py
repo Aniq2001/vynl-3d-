@@ -2802,6 +2802,7 @@ class MainWindow(ScaleGrips, RoomTools, SurveyTools, SuKeys,RectAxes,ComponentTo
         self.selected_wall = None  # a wall of the old scene
         self._wall_bar_key = None
         self.render_measurements(render=False)  # the old scene's go; the project's own (none when new) stay
+        self.render_guides(render=False)  # so do its guides (ui/sketchup_extras.py)
 
     def render_points(self):
         self.lod.forget("points")
@@ -2966,6 +2967,7 @@ class MainWindow(ScaleGrips, RoomTools, SurveyTools, SuKeys,RectAxes,ComponentTo
         self.render_group_marks()
         self._sketch_after_render()
         self.render_measurements(render=False)  # after an undo: as the project has them (ui/labelpick.py)
+        self.render_guides(render=False)  # the Measure tool's guides too (ui/sketchup_extras.py)
         self.render_survey(render=False)  # survey points and contours (ui/survey_tools.py)
         self.render_rooms(render=False)  # rooms and their labels (ui/roomtool.py)
         self.render_ground(render=False)

@@ -248,6 +248,11 @@ def _similarity(m) -> bool:
                 and np.array_equal(m[3], (0.0, 0.0, 0.0, 1.0)))
 
 
+def _copy_guides(guides) -> list[dict]:
+    """Copies of Tape Measure guide lines {"p", "u", "z"} (for undo)."""
+    return [{"p": np.array(g["p"], float), "u": np.array(g["u"], float), "z": float(g["z"])} for g in guides]
+
+
 def _copy_sticker(st: Sticker) -> Sticker:
     return replace(st, center=np.array(st.center, float), normal=np.array(st.normal, float))
 
@@ -456,6 +461,8 @@ class Project(GroupOps):
         self.annotations: list[dict] = []  # text labels: {"text", "point": [x, y, z]}
         self.dimensions: list[dict] = []  # dimensions that stay in the model (dimensions.py)
         self.measurements: list[dict] = []  # the Measure tool's distances {"a", "b"}: undone, never saved
+        self.guides: list[dict] = []  # Tape Measure guide lines {"p": xy, "u": xy, "z"}: undone, never saved
+        self.guide_points: list = []  # ... and guide points (xyz arrays)
         self.attached: dict[int, int] = {}  # model id -> the building it was made on (curtain walls, pipes ...)
         self.scenes: list[dict] = []  # saved views: {"name", "camera": {position, focal_point, up, ...}}
         self.sheets: list[dict] = []  # drawing sheets (plain JSON-ready dicts), saved under "sheets"
@@ -491,6 +498,7 @@ class Project(GroupOps):
             "annotations": [dict(a, point=list(a["point"])) for a in self.annotations],
             "dimensions": [dims.copy_dimension(d) for d in self.dimensions],
             "measurements": [{"a": list(m["a"]), "b": list(m["b"])} for m in self.measurements],
+            "guides": _copy_guides(self.guides), "guide_points": [np.array(q, float) for q in self.guide_points],
             "attached": dict(self.attached),
             "groups": [g.copy() for g in self.groups],
             "definitions": [replace(d) for d in self.definitions],
@@ -517,6 +525,8 @@ class Project(GroupOps):
         self.annotations = [dict(a, point=list(a["point"])) for a in s.get("annotations", [])]
         self.dimensions = [dims.copy_dimension(d) for d in s.get("dimensions", [])]
         self.measurements = [{"a": list(m["a"]), "b": list(m["b"])} for m in s.get("measurements", [])]
+        self.guides = _copy_guides(s.get("guides", []))
+        self.guide_points = [np.array(q, float) for q in s.get("guide_points", [])]
         self.attached = dict(s.get("attached", {}))
         self.groups = [g.copy() for g in s.get("groups", [])]
         self.definitions = [replace(d) for d in s.get("definitions", [])]
@@ -672,6 +682,7 @@ class Project(GroupOps):
         self.annotations = []
         self.dimensions = []  # dimensions that stay in the model (dimensions.py)
         self.measurements = []  # the Measure tool's distances
+        self.guides, self.guide_points = [], []  # and its guides (a new or opened design has none)
         self.attached = {}
         self.scenes = []
         self.sheets = []
@@ -751,6 +762,33 @@ class Project(GroupOps):
             self._view_checkpoint()
         self.measurements = []
         return True
+
+    def add_guide(self, p, u, z) -> int:
+        """A Tape Measure guide line through plan point *p* along *u* at height *z* (one undo step)."""
+        self._view_checkpoint()
+        self.guides.append({"p": np.array(p, float)[:2], "u": np.array(u, float)[:2], "z": float(z)})
+        return len(self.guides) - 1
+
+    def add_guide_point(self, q) -> int:
+        self._view_checkpoint()
+        self.guide_points.append(np.array(q, float)[:3])
+        return len(self.guide_points) - 1
+
+    def remove_guide(self, index: int, point: bool = False):
+        """Guide line *index* (or guide point, *point*) goes: one undo step."""
+        items = self.guide_points if point else self.guides
+        if not 0 <= index < len(items):
+            raise ValueError("There is no such guide.")
+        self._view_checkpoint()
+        del items[index]
+
+    def clear_guides(self) -> int:
+        """Edit > Delete Guides: every guide goes (one undo step). Returns how many went."""
+        n = len(self.guides) + len(self.guide_points)
+        if n:
+            self._view_checkpoint()
+            self.guides, self.guide_points = [], []
+        return n
 
     def set_dimension_text(self, index: int, text: str):
         """The dimension's own text (empty: its length; <> in it stands for the length), one undo step."""

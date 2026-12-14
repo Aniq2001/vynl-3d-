@@ -25,7 +25,8 @@ MEASURE_FONT, DIMENSION_FONT, TEXT_FONT = 14, 13, 14  # the font sizes each kind
 LABEL_MARGIN = 3  # pixels round the text (pyvista's add_point_labels margin)
 PICK_PIXELS = 4  # a click this close to a label's box picks it
 LINE_PIXELS = 6  # ... or this close to a measurement's line
-KIND_NAMES = {"measure": "Measurement", "dimension": "Dimension", "text": "Text label"}
+KIND_NAMES = {"measure": "Measurement", "dimension": "Dimension", "text": "Text label", "guide": "Guide",
+              "gpoint": "Guide point"}  # guides: the Measure tool's construction lines and points
 
 
 def text_size(text: str, font_size: int, dpi: int) -> tuple[float, float]:
@@ -159,7 +160,8 @@ class LabelPick:
         from ..gui import _world_to_display
 
         items = self._label_items()
-        if not items:
+        guides = getattr(prj := self.project, "guides", None) or getattr(prj, "guide_points", None)
+        if not items and not guides:
             return None
         ren = self._renderer_at(x, y)
         rw = ren.GetRenderWindow()
@@ -183,7 +185,41 @@ class LabelPick:
                     score = (1, d, 0.0)
             if score is not None and (best is None or score < best[0]):
                 best = (score, (kind, i))
+        if best is None and guides:  # labels and measured lines first: guides run under everything
+            best = self._guide_hit(x, y, ren, LINE_PIXELS * ratio)
         return None if best is None else best[1]
+
+    def _guide_hit(self, x, y, ren, tol):
+        """(score, ("guide" | "gpoint", index)) of the guide drawn within *tol* pixels of (x, y), else None."""
+        from ..gui import _world_to_display
+
+        prj = self.project
+        o, d = self._display_ray(x, y)
+        best = None
+        for i, q in enumerate(getattr(prj, "guide_points", [])):
+            q = np.asarray(q, float)
+            if float(np.dot(q - o, d)) <= 0:
+                continue
+            gx, gy = _world_to_display(self.plotter, q, ren)
+            dd = math.hypot(x - gx, y - gy)
+            if dd <= tol + 3 and (best is None or (0, dd) < best[0]):
+                best = ((0, dd), ("gpoint", i))
+        for i, g in enumerate(getattr(prj, "guides", [])):
+            a = np.array([*np.asarray(g["p"], float)[:2], float(g["z"]) + 0.03])
+            u = np.array([*np.asarray(g["u"], float)[:2], 0.0])
+            b = float(u @ d)
+            if 1.0 - b * b < 1e-9:
+                continue  # seen end on
+            w = a - o
+            s = (b * float(d @ w) - float(u @ w)) / (1.0 - b * b)  # the guide's point nearest the mouse's ray
+            q = a + u * s
+            if float(np.dot(q - o, d)) <= 0:
+                continue
+            gx, gy = _world_to_display(self.plotter, q, ren)
+            dd = math.hypot(x - gx, y - gy)
+            if dd <= tol and (best is None or (1, dd) < best[0]):
+                best = ((1, dd), ("guide", i))
+        return best
 
     # ------------------------------------------------------------------ picking one
     def _label_key(self):
@@ -200,10 +236,13 @@ class LabelPick:
         if key != self._label_key() or self._has_selection():
             return None
         prj = self.project
-        n = {"measure": len(prj.measurements), "dimension": len(prj.dimensions), "text": len(prj.annotations)}[kind]
+        n = {"measure": len(prj.measurements), "dimension": len(prj.dimensions), "text": len(prj.annotations),
+             "guide": len(getattr(prj, "guides", ())), "gpoint": len(getattr(prj, "guide_points", ()))}[kind]
         return (kind, i) if 0 <= i < n else None
 
     def _label_text(self, kind, i) -> str:
+        if kind in ("guide", "gpoint"):
+            return ""
         return next((it[3] for it in self._label_items() if it[:2] == (kind, i)), "")
 
     def select_label(self, kind, i) -> bool:
@@ -239,6 +278,17 @@ class LabelPick:
         self.plotter.remove_actor("label_selection", render=False)
         sel = self.selected_label_now()
         item = None if sel is None else next((it for it in self._label_items() if it[:2] == sel), None)
+        if sel is not None and sel[0] in ("guide", "gpoint"):  # the picked guide in the selection colour
+            from ..gui import lines_mesh
+
+            if sel[0] == "guide":
+                g = self.project.guides[sel[1]]
+                segs = [self._guide_line_points(g["p"], g["u"], g["z"], self._guide_reach())]
+            else:
+                q = np.asarray(self.project.guide_points[sel[1]], float)
+                segs = [np.vstack([q - v, q + v]) for v in np.eye(3) * 0.35]
+            self.plotter.add_mesh(lines_mesh(segs), color=self.view_style.highlight, line_width=3,
+                                  name="label_selection", pickable=False, reset_camera=False, lighting=False)
         if item is not None:
             self.plotter.add_point_labels(np.array([item[2]]), [item[3]], name="label_selection", font_size=item[4],
                                           text_color="white", shape_color=self.view_style.highlight,
@@ -252,7 +302,10 @@ class LabelPick:
         """Remove label *i* of *kind* (one undo step)."""
         prj = self.project
         text = self._label_text(kind, i)
-        if kind == "measure":
+        if kind in ("guide", "gpoint"):
+            prj.remove_guide(i, point=kind == "gpoint")
+            self.render_guides()
+        elif kind == "measure":
             prj.remove_measurement(i)
             self.render_measurements()
         elif kind == "dimension":
@@ -296,6 +349,12 @@ class LabelPick:
             dm = prj.dimensions[i]
             form.addRow("Length", QtWidgets.QLabel(f"{dims.length(dm):.3f} m"))
             form.addRow("Label", QtWidgets.QLabel(dims.dimension_text(dm)))
+        elif kind == "guide":
+            g = prj.guides[i]
+            form.addRow("Height", QtWidgets.QLabel(f"{float(g['z']):.2f} m"))
+        elif kind == "gpoint":
+            q = np.asarray(prj.guide_points[i], float)
+            form.addRow("Point", QtWidgets.QLabel(f"{q[0]:.2f}, {q[1]:.2f}, {q[2]:.2f} m"))
         else:
             form.addRow("Text", QtWidgets.QLabel(str(prj.annotations[i]["text"])))
         note = QtWidgets.QLabel("Delete or the Eraser removes it · Ctrl+Z brings it back")

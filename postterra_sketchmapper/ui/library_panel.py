@@ -384,6 +384,12 @@ class LibraryPanel(QtWidgets.QWidget):
         width = self.grid.viewport().width()
         if width <= 0:
             return
+        area = self.parentWidget()  # the page's scroll area: its bar comes when the grid grows taller ...
+        while area is not None and not isinstance(area, QtWidgets.QAbstractScrollArea):
+            area = area.parentWidget()
+        bar = area.verticalScrollBar() if area is not None else None
+        if bar is not None and area.verticalScrollBarPolicy() == Qt.ScrollBarAsNeeded and not bar.isVisible():
+            width -= bar.sizeHint().width()  # ... so tiles sized as if it were there (else they flash, 12-14)
         cell = max(48, (width - 2) // COLUMNS)
         if self.grid.gridSize().width() != cell:
             self.grid.setGridSize(QtCore.QSize(cell, cell))

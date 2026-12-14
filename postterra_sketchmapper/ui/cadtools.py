@@ -766,8 +766,11 @@ class CadTools:
             except CadInputError as e:
                 self.cmd_bar.log(str(e))
                 return False
+        p = None
+        if mode == "tape" and base is not None and not any(c in text for c in ",<@") and hasattr(self, "_tape_toward"):
+            p = self._tape_toward(base, text)  # up the blue axis too, not only across the ground
         try:
-            p = self._typed_point(text, base)
+            p = self._typed_point(text, base) if p is None else p
         except CadInputError as e:
             self.cmd_bar.log(str(e))
             return False

@@ -103,7 +103,7 @@ def test_eraser_removes_a_guide_line_and_a_guide_point(win):
 
 def test_edit_delete_guides_is_one_undo_step(win):
     _guide(win)
-    edit = next(a.menu() for a in win.menuBar().actions() if a.menu() and a.text().replace("&", "") == "Edit")
+    edit = next(a.menu() for a in win.main_menu.actions() if a.menu() and a.text().replace("&", "") == "Edit")
     assert win.delete_guides_act in edit.actions()
     win.delete_guides_act.trigger()
     assert win.guides == []
@@ -162,33 +162,34 @@ def _red(w=16, h=8):
     return img
 
 
-def test_sticker_tiles_do_not_flash_when_the_panel_scroll_bar_comes_and_goes(qapp, tmp_path):
+def _settles(qapp, widgets, probe, rounds=14):
+    """The probe's readings over a few event-loop rounds after the layout had a moment: one value when it settled."""
+    seen = []
+    for _ in range(rounds):
+        qapp.processEvents()
+        seen.append(probe())
+    return len(set(seen[5:])) <= 1, seen
+
+
+def test_sticker_page_does_not_flash_after_a_new_picture(win, qapp):
+    """The real Stickers page: a picture added (and picked) at every window height, the page must settle."""
     from PySide6 import QtWidgets
 
-    from postterra_sketchmapper.library import StickerLibrary
-    from postterra_sketchmapper.ui.library_panel import LibraryPanel
-
-    store = StickerLibrary(tmp_path)
-    store.ensure_starters()
-    panel = LibraryPanel(store, QtWidgets.QListWidget())
-    panel.add_image("MAP_KECIK", _red(40, 30))  # the 7th tile: a third row
-    page = QtWidgets.QWidget()
-    lay = QtWidgets.QVBoxLayout(page)
-    lay.addWidget(panel)
-    lay.addStretch(1)
-    area = QtWidgets.QScrollArea()
-    area.setWidgetResizable(True)
-    area.setWidget(page)
-    area.show()
+    panel = win.library_panel
+    area = panel.parentWidget()
+    while area is not None and not isinstance(area, QtWidgets.QScrollArea):
+        area = area.parentWidget()
+    assert area is not None
+    win.tabs.setCurrentWidget(area)
+    win.show()
+    panel.add_image("MAP_KECIK", _red(40, 30))
+    bar = area.verticalScrollBar()
+    probe = lambda: (bar.isVisible(), panel.grid.gridSize().width(), panel.grid.height())  # noqa: E731
     flashing = []
-    for h in range(300, 900, 3):  # somewhere the page's height sits on the edge of needing the scroll bar
-        area.resize(300, h)
-        sizes = []
-        for _ in range(12):
-            qapp.processEvents()
-            sizes.append(panel.grid.gridSize().width())
-        if len(set(sizes[4:])) > 1:
-            flashing.append((h, sizes))
+    for h in range(420, 1300, 4):
+        win.resize(1500, h)
+        ok, seen = _settles(qapp, [area], probe)
+        if not ok:
+            flashing.append((h, seen))
             break
-    area.close()
-    assert not flashing, f"the tiles kept changing size: {flashing}"
+    assert not flashing, f"the sticker page kept changing: {flashing}"

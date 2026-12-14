@@ -8,8 +8,8 @@ The apartment is 12 x 9 m between wall centre lines: living, kitchen, hall, two 
 walls and doors. Exterior walls are 0.25 m, interior 0.12 m, filled black. Doors are a gap with a 2-px leaf line open at
 90 degrees and a 1-px quarter-circle swing; windows are a gap in an exterior wall with three 1-px lines (both faces and
 the middle). Furniture is outlined in 2-px lines, room names are text, and two dimension lines (1 px, ticks, a number)
-sit outside the walls. The kitchen has no door: a 6-room plan with 5 doors, one of them the entrance, cannot connect
-every room.
+sit outside the walls. The kitchen opens to the hall through a doorless passage (a gap with no leaf or swing; it
+counts as a door), so there are 6 doors, one of them the entrance.
 
 Truth: lengths in metres, x to the right, y DOWN, origin at the PNG's top-left pixel (pixel = metres * px_per_m).
 Wall pixels are rounded to whole pixels (the 0.12 m walls come out 7 px = 0.117 m at 60 px/m)."""
@@ -45,6 +45,7 @@ DOORS = [
     (6, 7.75, 0.9, -1, 0),   # hall -> bedroom 1, opens up
     (7, 5.0, 0.9, +1, 0),    # hall -> bedroom 2, opens right
     (8, 10.5, 0.8, +1, 0),   # bedroom 2 -> bath, opens down
+    (4, 7.25, 1.0, 0, 0),    # kitchen -> hall: a doorless passage (no leaf, no swing)
 ]
 WINDOWS = [
     (0, 3.25, 1.8), (2, 2.75, 1.2), (2, 7.25, 1.2), (0, 9.25, 1.6), (3, 5.25, 1.5),
@@ -128,6 +129,9 @@ def draw(png_path: str, json_path: str, px_per_m: float = 60) -> dict:
     for wi, centre, width, side, hinge_end in DOORS:
         w = WALLS[wi]
         d.rectangle(box(*gap_box(w, centre, width)), fill=(255, 255, 255))
+        if side == 0:  # doorless passage: only the gap
+            openings.append({"kind": "door", **_line(gap_line(w, centre, width), ox, oy), "width_m": width})
+            continue
         horizontal = w[1] == w[3]
         t = wall_t(w)
         lo, hi = centre - width / 2, centre + width / 2

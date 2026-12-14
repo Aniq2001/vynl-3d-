@@ -2,7 +2,7 @@
  "px_per_m": 60.0,
  "exterior_m": 0.25,
  "interior_m": 0.12,
- "doors": 5,
+ "doors": 6,
  "windows": 5,
  "walls": [
   {
@@ -109,6 +109,14 @@
    "x1": 12.025,
    "y1": 8.325,
    "width_m": 0.8
+  },
+  {
+   "kind": "door",
+   "x0": 7.625,
+   "y0": 8.575,
+   "x1": 7.625,
+   "y1": 9.575,
+   "width_m": 1.0
   },
   {
    "kind": "window",

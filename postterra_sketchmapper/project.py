@@ -1239,7 +1239,10 @@ class Project(GroupOps):
         again."""
         from . import roofs, wallcut
 
-        piece = roofs.build(spec, *roofs.walls_top(b.solid, b.polygon, b.roof_z))
+        if b.roof is not None and not b.roof.spec.locked:  # a free roof: where it is, not on the walls' top
+            piece = roofs.build(spec, b.roof.outline, b.roof.eave)
+        else:
+            piece = roofs.build(spec, *roofs.walls_top(b.solid, b.polygon, b.roof_z))
         zones = b.roof.solid.zones if b.roof is not None else None
         if not zones:
             return piece, 0, 0
@@ -1260,6 +1263,8 @@ class Project(GroupOps):
             b1, kept0, lost0 = self._walls_to_the_eaves(b0)
             note = ("The old roof couldn't be lifted off, so the walls were rebuilt up to the eaves with their doors, "
                     "windows and cuts; other wall edits were lost (Undo brings them back).")
+        if b0.roof is not None and b0.roof.spec.locked != spec.locked:  # a new type keeps the lock (or freedom)
+            spec = replace(spec, locked=b0.roof.spec.locked)
         piece, kept, lost = self._roof_from(b1, spec)
         out = self._put_roof(b0, replace(b1, roof=piece), checkpoint, note)
         self.last_recut = (kept0 + kept, lost0 + lost)
@@ -1330,6 +1335,59 @@ class Project(GroupOps):
             raise ValueError(f"Building #{b0.id} has no roof piece.")
         piece = b1.roof.with_solid(fn(b1.roof.solid))
         return self._put_roof(b0, replace(b1, roof=piece), checkpoint)
+
+    # ------------------------------------------------------------------ a roof of its own: free or locked (roof_alone.py)
+    def _roof_piece(self, bid: int, base=None) -> tuple:
+        """(building as it is, building with its roof piece): an old roof that is part of the walls lifted off."""
+        b0 = self._roof_target(bid, base)
+        b1 = self.lifted(b0)
+        if b1.roof is None:
+            raise ValueError(f"Building #{b0.id} has no roof piece.")
+        return b0, b1
+
+    def _with_roof(self, b1: Building, piece) -> Building:
+        walls_top_z = float(b1.solid.vertices[:, 2].max()) if b1.solid is not None else float(b1.roof_z)
+        return replace(b1, roof=piece, top_z=max(walls_top_z, piece.top()))  # as _refit_roofs sets it
+
+    def set_roof_locked(self, bid: int, locked: bool = True, checkpoint: bool = True) -> Building:
+        """Lock building *bid*'s roof to its walls (it is fitted on them now and whenever they change) or free it (it
+        stays where it is when they change, and Move, Scale and Push/Pull can work on it alone). One undo step."""
+        b0, b1 = self._roof_piece(bid)
+        r = b1.roof
+        return self._put_roof(b0, replace(b1, roof=replace(r, spec=replace(r.spec, locked=bool(locked)))), checkpoint)
+
+    def set_roof_size(self, bid: int, width=None, length=None, height=None, checkpoint: bool = True) -> Building:
+        """Building *bid*'s roof made *width* across its ridge and *length* along it (eaves to eaves), and *height*
+        high (roof_alone.height_of): one undo step; the walls stay as they are. A locked roof's width and length are
+        its walls': refused (roof_alone.LOCKED_SIZE)."""
+        from . import roof_alone
+
+        b0, b1 = self._roof_piece(bid)
+        if b1.roof.spec.locked and (width is not None or length is not None):
+            raise ValueError(roof_alone.LOCKED_SIZE)
+        piece = roof_alone.sized(b1.roof, width=width, length=length, height=height)
+        return self._put_roof(b0, self._with_roof(b1, piece), checkpoint)
+
+    def roof_pushed(self, bid: int, point, normal, distance: float, base=None) -> Building:
+        """Building *bid* with the face of its roof under *point* pushed out *distance* as Push/Pull does on a free
+        roof (roof_alone.pushed): the project left as it is (the drag draws it)."""
+        from . import roof_alone
+
+        _b0, b1 = self._roof_piece(bid, base)
+        f = b1.roof.solid.face_at(np.asarray(point, float), normal, tol=0.05)
+        if f is None:
+            raise FaceError("Click on a face of the roof.")
+        piece = roof_alone.pushed(b1.roof, f, distance,
+                                  hand=lambda s: self.pushed_face(s, point, normal, distance))
+        return self._with_roof(b1, piece)
+
+    def roof_pose(self, bid: int) -> dict:
+        """Building *bid*'s roof alone as a pose: pass it as *base* to move_items, rotate_items, scale_items or
+        stretch.stretch_items and they move, turn, scale or stretch the roof, not the walls."""
+        b = self.building(int(bid))
+        if b is None or b.roof is None:
+            raise ValueError(f"Building #{bid} has no roof piece.")
+        return {"roofs": {b.id: replace(b)}}
 
     # ------------------------------------------------------------------ which piece a face is in (roofs.py)
     def mark_edge(self, bid: int, a, b, kind, checkpoint: bool = True):
@@ -1505,6 +1563,8 @@ class Project(GroupOps):
         if f is None:
             return self._face_edit(bid, lambda s: self.pushed_face(s, point, normal, distance, soft, copy),
                                    checkpoint, base)
+        if not b0.roof.spec.locked:  # a free roof: the roof alone, its walls stay (roof_alone.pushed)
+            return self._put_roof(b0, self.roof_pushed(bid, point, normal, distance, base), checkpoint)
         if not self._flush(b0.roof, f):
             return self.roof_face_edit(bid, lambda s: self.pushed_face(s, point, normal, distance, soft), checkpoint,
                                        base)
@@ -2377,6 +2437,10 @@ class Project(GroupOps):
             a, b = m._bounds_for(matrix)
             lo.append(a)
             hi.append(b)
+        for bid, b in base.get("roofs", {}).items():  # a roof alone (roof_pose)
+            if bid not in lb and b.roof is not None:
+                lo.append(b.roof.solid.vertices.min(axis=0))
+                hi.append(b.roof.solid.vertices.max(axis=0))
         if not lo:
             return None
         return np.min(lo, axis=0), np.max(hi, axis=0)
@@ -2393,6 +2457,14 @@ class Project(GroupOps):
         for m in self.models:
             if m.id in base.get("models", {}) and m.id not in lm:
                 m.matrix = a @ base["models"][m.id]
+        if base.get("roofs"):  # a roof alone (roof_pose): its walls stay
+            from . import roof_alone
+
+            for i, b in enumerate(self.buildings):
+                b0 = base["roofs"].get(b.id)
+                if b0 is not None and b0.roof is not None and b.id not in lb:
+                    self.buildings[i] = self._with_roof(b, roof_alone.transformed(b0.roof, a))
+                    moved_buildings = True
         cutting = False
         for gid, matrix in base.get("groups", {}).items():
             g = self.group(gid)
@@ -2598,8 +2670,8 @@ class Project(GroupOps):
             r = b.roof
             if r is None:
                 continue
-            F, eave = roofs.walls_top(b.solid, b.polygon, b.roof_z)
-            if not r.fits(F, eave):
+            F, eave = roofs.walls_top(b.solid, b.polygon, b.roof_z) if r.spec.locked else (r.outline, r.eave)
+            if not r.fits(F, eave):  # (a free roof always fits: it stays where it is)
                 dz = eave - r.eave
                 new = None
                 if r.parametric:

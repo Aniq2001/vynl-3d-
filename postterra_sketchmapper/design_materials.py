@@ -139,11 +139,11 @@ def _sarawak_pattern(role: str, rng, s: int):
         p = 1.0 + 0.09 * _smooth(rng, s, 10) + 0.04 * _aniso(rng, s, 128, 2) + rng.normal(0, 0.015, (s, s))
         patina = np.clip(_smooth(rng, s, 14) - 1.0, 0, 1)
         if role == "gold":
-            return _mix(p, sw.GOLD, (120, 90, 40), patina)
+            return _mix(p, sw.GOLD, (170, 130, 50), patina * 0.45)  # only a faint tarnish
         return _mix(p, sw.COPPER, (90, 150, 120), patina * 1.4)
     if role == "lacquer":  # deep glossy red, faint brush marks, worn lighter at the edges of wear
         p = 1.0 + 0.04 * _smooth(rng, s, 4) + 0.025 * _aniso(rng, s, 96, 3) + rng.normal(0, 0.008, (s, s))
-        return _mix(p, sw.LACQUER_RED, (120, 40, 30), np.clip(_smooth(rng, s, 12) - 1.2, 0, 1))
+        return _mix(p, sw.LACQUER_RED, (150, 44, 34), 0.35 * np.clip(_smooth(rng, s, 12) - 1.2, 0, 1))
     if role == "glazed":  # courses of curved roof tiles: a shine along each tile, dark joints, some glaze darker
         rows, cols = 6, 8
         fx, fy = (x * cols + 0.5 * (np.floor(y * rows) % 2)) % 1.0, (y * rows) % 1.0

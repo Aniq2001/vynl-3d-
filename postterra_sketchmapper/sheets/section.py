@@ -11,9 +11,10 @@ stitched at edges three or more triangles share, doubled faces) are cut together
 corner with), as one.
 
 Every cut is taken ``NUDGE`` into the side the view removes, so a face lying in the stated plane (a window sill at
-the plan's cut height) is under the cut, not in it. A group of open surfaces whose cut still does not close there is
-also cut ``NUDGE`` on the kept side of the stated plane, and the loops that close there are filled too (a wall whose
-skin is open at its windows above the sill, as St Peter's annex walls are).
+the plan's cut height) is under the cut, not in it. When the open surfaces' cut does not close there, all of the
+item's open surfaces are cut again together ``NUDGE`` on the kept side of the stated plane, and a loop that closes
+there is filled too when the first cut runs along at least half of its outline (a wall whose skin is open at its
+windows above the sill, as St Peter's annex walls are; not a slab or counter whose top is at the cut height).
 
 A region is per item (one building or model), so two buildings that touch stay two regions. After the join, the
 parts of a filled shape that are thicker than twice ``THIN_HALF`` metres (what is left of it after shrinking by
@@ -35,6 +36,8 @@ KEY_ROUND = 1e-6  # m: corners closer than this are one point when chaining
 THIN_HALF = 0.4  # m: a region that vanishes when shrunk by this is a wall
 SLIVER = 1e-6  # m: a wall piece thinner than twice this, left between mass and the shape's edge, is float noise
 NUDGE = 0.0005  # m: how far into the removed side a cut is taken (and, for open surfaces, a retry on the kept side)
+ALONG = 0.1  # view mm: a retried loop's outline counts as followed by the first cut within this distance of it
+ALONG_SHARE = 0.5  # the share of a retried loop's outline the first cut must follow for the loop to be filled
 
 
 @dataclass
@@ -306,10 +309,29 @@ def _runs(idx, label):
     return np.split(idx, np.flatnonzero(np.diff(label[idx])) + 1)
 
 
+def _retried(T, open_tri, first, retry, normal, proj) -> list:
+    """The polygons the item's open surfaces (T[open_tri]) fill when cut through *retry*, all together: only loops
+    whose outline the first cut's segments (*first*, (S, 2, 3)) follow for at least ALONG_SHARE of its length."""
+    loops, _opens = chain_loops(plane_segments(T[open_tri], retry, normal))
+    if not loops or len(first) == 0:
+        return []
+    lines = shapely.linestrings(np.asarray(proj.to_view(first.reshape(-1, 3)), float).reshape(-1, 2, 2))
+    near = shapely.union_all(lines).buffer(ALONG)
+    keep = []
+    for l in loops:
+        v = np.asarray(proj.to_view(l), float)
+        if len(v) < 3:
+            continue
+        ring = shapely.LinearRing(v)
+        if ring.length > 0 and ring.intersection(near).length >= ALONG_SHARE * ring.length:
+            keep.append(v)
+    return _filled(keep)
+
+
 def _item_regions(it, origin, normal, proj, retry=None) -> list:
     """An item's regions (the plane through *origin*): each closed body filled on its own, every other body cut as
-    one with what it touches, then all joined and classed. A touching group whose cut does not close is also cut
-    through *retry* (a parallel plane), and what closes there is filled too."""
+    one with what it touches, then all joined and classed. When that cut of the open bodies does not close, they
+    are all cut again through *retry* (a parallel plane) as one (see _retried)."""
     T = np.asarray(it.tris, float).reshape(-1, 3, 3)
     seg, tri = _crossings(T, origin, normal)  # in the item's order
     if len(seg) == 0:
@@ -335,12 +357,14 @@ def _item_regions(it, origin, normal, proj, retry=None) -> list:
                 polys += got
     if pooled.any():
         group = _touching(corners)
+        unclosed = False
         for part in _runs(np.flatnonzero(pooled), group[tri]):
             got, opens = fill(seg[part])
             polys += got
-            if opens and retry is not None:
-                mine = np.flatnonzero(group == group[tri[part[0]]])
-                polys += fill(plane_segments(T[mine], retry, normal))[0]
+            unclosed |= opens
+        open_tri = ~closed[body]
+        if unclosed and retry is not None and open_tri.any():
+            polys += _retried(T, open_tri, seg[open_tri[tri]], retry, normal, proj)
     if len(polys) > 1:
         polys = [g for g in shapely.get_parts(shapely.union_all(polys))
                  if g.geom_type == "Polygon" and g.area >= 1e-9]

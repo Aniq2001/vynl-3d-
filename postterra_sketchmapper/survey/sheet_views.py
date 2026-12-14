@@ -196,8 +196,29 @@ def _has_profiles(prj) -> bool:
     return bool(sm.profiles_from_dicts(getattr(prj, "profiles", [])))
 
 
+def _profile_new_options(prj, items) -> dict:
+    """A new Long profile view shows the design's first profile (the sheets selection holds no profiles)."""
+    profiles = sm.profiles_from_dicts(getattr(prj, "profiles", []))
+    if not profiles:
+        return {}
+    p = profiles[0]
+    return {"profile": p.id, "exaggeration": _exaggeration(p.exaggeration), "step": 1.0}
+
+
+def _profile_extent(prj, spec):
+    """(length, height x exaggeration) in metres, for the suggested scale and Fit; None with nothing to draw."""
+    opts = spec.options or {}
+    p = _profile(prj, opts.get("profile"))
+    data = None if p is None else profile_data(prj, p, _step(opts.get("step")))
+    if data is None:
+        return None
+    z = data.z[np.isfinite(data.z)]
+    ex = _exaggeration(opts.get("exaggeration"), _exaggeration(p.exaggeration))
+    return float(data.chainage[-1]), max(float(z.max() - z.min()), 1.0) * ex
+
+
 PROFILE = kinds.ViewKind("profile", "Long profile", _profile_setup, _profile_build, _profile_title,
-                         available=_has_profiles)
+                         available=_has_profiles, new_options=_profile_new_options, extent=_profile_extent)
 
 
 # ---- site plan contributor ------------------------------------------------------------------------------------------
@@ -249,6 +270,25 @@ def _clip_line(pts, box):
     g = clip_by_rect(LineString(xy), x0, y0, x1, y1)
     geoms = getattr(g, "geoms", [g])
     return [np.asarray(q.coords, float)[:, :2] for q in geoms if not q.is_empty and len(q.coords) >= 2]
+
+
+def site_extent(prj, spec):
+    """(x0, y0, x1, y1) world XY of the survey a whole-design site plan draws, so its scale and Fit cover it; None
+    for a view of chosen items (it keeps to those) or with no visible survey."""
+    if spec.items:
+        return None
+    parts = [np.asarray(pts, float)[:, :2] for c in sm.contours_from_dicts(getattr(prj, "contours", []))
+             if _layer_shown(prj, c.layer) for _lv, pts in c.lines if len(pts)]
+    parts += [np.asarray(s.xyz, float)[:, :2] for s in sm.survey_points_from_dicts(getattr(prj, "survey_points", []))
+              if _layer_shown(prj, s.layer) and len(s.xyz)]
+    if not parts:
+        return None
+    p = np.concatenate(parts)
+    p = p[np.isfinite(p).all(1)]
+    if not len(p):
+        return None
+    lo, hi = p.min(0), p.max(0)
+    return float(lo[0]), float(lo[1]), float(hi[0]), float(hi[1])
 
 
 def draw_on_site(ctx) -> None:
@@ -311,7 +351,7 @@ def unregister() -> None:
 def register():
     """Register the profile view kind and the site plan contributor once; returns unregister."""
     if not _UNREG:
-        _UNREG.extend([kinds.register_view_kind(PROFILE), kinds.register_contributor(("site",), draw_on_site)])
+        _UNREG.extend([kinds.register_view_kind(PROFILE), kinds.register_contributor(("site",), draw_on_site, extent=site_extent)])
     return unregister
 
 

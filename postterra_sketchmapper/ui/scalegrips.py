@@ -24,6 +24,7 @@ from .redraw import one_redraw
 MODE = "scalebld"
 PRIORITY = 27.0  # before the Cut pencil (26), Walk (25), the camera (20) and the tools (10)
 PICK_PX = 10.0  # a press this near a grip takes it
+ON_LABEL_PX = 5.0  # ... on a size label, only this near (a click on the label types its size)
 MOVED_PX = 4.0  # a press and release this near each other is a click (click-move-click)
 GRIP_RGB, HOT_RGB, BOX_COLOR = (46, 204, 64), (255, 59, 48), "#f5c400"
 HINT = ("Scale: drag a green grip to stretch · Ctrl: about the middle · Shift: keep proportions · then type 2 or "
@@ -178,12 +179,15 @@ class ScaleGrips:
                     pickable=False, reset_camera=False, lighting=False, render=False)
 
     def _grip_pick(self, x, y):
-        """The key of the grip at screen (x, y), the nearest the eye when two are there, or None."""
+        """The key of the grip at screen (x, y), the nearest the eye when two are there, or None. On a size label
+        (typed into with a click: ui/sizeboxes.py) only a press right on a grip takes it."""
+        on_label = bool(getattr(self, "_size_boxes", None)) and self._size_box_at(x, y) is not None
+        reach = ON_LABEL_PX if on_label else PICK_PX
         best = None
         for k, p in self._grip_list:
             sx, sy, depth = (float(c) for c in self._grip_screen(p)[:3])
             dist = float(np.hypot(sx - x, sy - y))
-            if dist <= PICK_PX:
+            if dist <= reach:
                 rank = (round(dist / 3.0), depth)
                 if best is None or rank < best[0]:
                     best = (rank, k)

@@ -292,3 +292,52 @@ def test_a_wall_open_at_its_windows_with_the_sill_at_the_cut_is_still_filled():
     c = cut([GeomItem(key=("m", 1), name="x", tris=t[~reveal], edges=None, base_z=0.0)], (0, 0, 1.0), PLAN_DOWN,
             _proj_plan())
     assert _filled(c).symmetric_difference(_mm(0, 0, 6, 0.25)).area < 1e-3
+
+
+# ---- Task 11 fix round 3: the retry below the plane fills only what the first cut follows ---------------------------
+
+def _vface(p0, p1, z0, z1):
+    """One vertical face from p0 to p1 (x, y), z0..z1, as two triangles."""
+    (x0, y0), (x1, y1) = p0, p1
+    return [[(x0, y0, z0), (x1, y1, z0), (x1, y1, z1)], [(x0, y0, z0), (x1, y1, z1), (x0, y0, z1)]]
+
+
+def _plan_cut(tris, z=1.2):
+    it = GeomItem(key=("m", 1), name="x", tris=np.asarray(tris, float).reshape(-1, 3, 3), edges=None, base_z=0.0)
+    return cut([it], (0, 0, z), PLAN_DOWN, _proj_plan())
+
+
+def test_a_double_skin_wall_open_at_its_window_with_the_sill_at_the_cut_is_a_wall_not_a_block():
+    """R1: a 10 x 6 m room of two single-surface skins 0.3 m apart that share no corner, both open at a window
+    (x 4..6 m, sill exactly at the cut, head 2.2 m) and with no reveals: retried together, the inner skin is the
+    room's hole."""
+    tris = []
+    for off in (0.0, 0.3):
+        x0, y0, x1, y1 = off, off, 10 - off, 6 - off
+        tris += _vface((x0, y0), (4, y0), 0, 3) + _vface((6, y0), (x1, y0), 0, 3)
+        tris += _vface((4, y0), (6, y0), 0, 1.2) + _vface((4, y0), (6, y0), 2.2, 3)
+        tris += _vface((x1, y0), (x1, y1), 0, 3) + _vface((x1, y1), (x0, y1), 0, 3) + _vface((x0, y1), (x0, y0), 0, 3)
+    got = _filled(_plan_cut(tris))
+    want = _mm(0, 0, 10, 6).difference(_mm(0.3, 0.3, 9.7, 5.7))
+    assert got.symmetric_difference(want).area < 1e-3
+
+
+_SCREEN = _vface((0, 0), (3, 0), 0, 3)  # an open single face, sharing the corner (3, 0, 0) with what stands beside it
+
+
+def test_a_closed_counter_with_its_top_at_the_cut_is_not_cut_even_beside_an_open_screen():
+    """R3: a closed box 1.2 m tall touching an open screen, the plan cut at 1.2 m: the counter is under the cut."""
+    V, F = box_mesh(3, 0, 0, 5, 0.6, 1.2)
+    c = _plan_cut(_SCREEN + V[F].tolist())
+    assert not c.regions
+
+
+def test_an_open_slab_with_its_top_at_the_cut_is_not_cut_even_beside_an_open_screen():
+    """R4: a 2 x 2 m slab without a bottom face (top and sides only), top at the cut, touching an open screen: the
+    retry below closes its sides, but the first cut runs along none of them, so nothing is filled."""
+    s = [(3, 0), (5, 0), (5, 2), (3, 2)]
+    slab = [[(*s[0], 1.2), (*s[1], 1.2), (*s[2], 1.2)], [(*s[0], 1.2), (*s[2], 1.2), (*s[3], 1.2)]]
+    for a, b in zip(s, s[1:] + s[:1]):
+        slab += _vface(a, b, 0.0, 1.2)
+    c = _plan_cut(_SCREEN + slab)
+    assert not c.regions

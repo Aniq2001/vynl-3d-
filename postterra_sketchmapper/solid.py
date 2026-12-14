@@ -981,7 +981,7 @@ class Solid:
         zones = None if self.zones is None else [z.transformed(a) for z in self.zones]
         return Solid(v, faces, zones, self._moved_marks(lambda P: P @ a[:3, :3].T + a[:3, 3]))
 
-    def push_pull(self, f, distance: float, new_sides: bool = False) -> "Solid":
+    def push_pull(self, f, distance: float, new_sides: bool = False, through: bool = True) -> "Solid":
         """Move face *f* out along its normal (in, if negative). Neighbouring faces at right angles stretch with
         it; along other edges new side faces are made (a step, a bump-out or a recess). With *new_sides* (SketchUp's
         Ctrl) every edge gets a new side face: the faces round it stay as they were, with a line where it was.
@@ -995,7 +995,8 @@ class Solid:
             raise FaceError("Pick a face to push or pull.")
         if abs(d) < 1e-9:
             return self.copy()
-        if len(sel) == 1 and self._sweep_meets_others(sel[0], d):  # it would run into other faces: cut / add
+        through = through and len(sel) == 1  # through=False: refuse instead (the roof edge tool)
+        if through and self._sweep_meets_others(sel[0], d):  # it would run into other faces: cut / add
             return self._swept_push(sel[0], d)
         chosen = set(sel)
         normals = self.normals()  # read-only, worked out once for this shape
@@ -1051,7 +1052,7 @@ class Solid:
         raw = Solid(V, faces)
         for g in set(stretch.values()) | (chosen if len(sel) > 1 else set()):  # pushed through: inside out
             if float(np.dot(raw.normal(g), normals[g])) < 0.5 or np.linalg.norm(_newell(V[faces[g][0]])) < 1e-9:
-                if len(sel) == 1:  # past a neighbour's far edge: SketchUp cuts through (or adds), no limit
+                if through:  # past a neighbour's far edge: SketchUp cuts through (or adds), no limit
                     return self._swept_push(sel[0], d)
                 raise FaceError("Can't push that far: faces would pass through each other.")
         if len(sel) > 1:  # the ledge under a band of many facets is one ring face, not one strip a facet
@@ -1063,7 +1064,7 @@ class Solid:
         try:
             out._check("push that far")
         except FaceError:
-            if len(sel) != 1:
+            if not through:
                 raise
             return self._swept_push(sel[0], d)
         return out
@@ -1302,7 +1303,7 @@ class Solid:
                 band.append(h)
         if not band:
             raise FaceError("That roof edge has no wall under it to pull out.")
-        out = s.push_pull(band, distance)
+        out = s.push_pull(band, distance, through=False)
         return out.with_zones(self.zones) if self.zones else out
 
     def _z_range(self, f: int) -> tuple:

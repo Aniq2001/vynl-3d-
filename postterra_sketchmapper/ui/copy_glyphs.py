@@ -1,7 +1,6 @@
 """While the camera moves, many copies that share a mapper (ui/instancing.py) are drawn by one glyph actor per
 (mapper, look): one draw call for all of them and no merged copy of their triangles. Part of ``MovingBatch``
-(ui/batch.py), which hands it the surfaces and merges the others as before. Groups of fewer than MIN_COPIES are drawn
-as they are."""
+(ui/batch.py), which hands it the surfaces and merges those no glyph stands in for, copies among them, as before."""
 from __future__ import annotations
 
 from vtkmodules.vtkCommonCore import vtkDoubleArray, vtkMath, vtkPoints
@@ -34,18 +33,19 @@ class CopyGlyphs:
         self.shown = False
 
     def moving(self, actors) -> list:
-        """Show the glyph actors; returns the surfaces that are not sharing copies."""
+        """Show the glyph actors; returns the surfaces they do not stand in for."""
         if self.shown:
             return self._rest
         shared = [a for a in actors if is_shared(a)]
         if not shared:
             self._drop()
             return actors
-        self._rest = [a for a in actors if not is_shared(a)]
         if self._key != _quick_key(shared):
             self._drop()
             self._build(shared)
         self._shared = shared
+        glyphed = {id(a) for _glyph, group in self._groups for a in group}
+        self._rest = [a for a in actors if id(a) not in glyphed]
         self._show(True)
         return self._rest
 

@@ -2850,7 +2850,7 @@ class Project(GroupOps):
                                                color=color or self.colors[WALL], model_id=m.id))
                 if placed and len(f):
                     o = out[-1]
-                    key = (id(p.vertices), id(p.faces), id(o.uv))
+                    key = (id(p.vertices), id(p.faces), id(o.uv), o.image is not None)
                     uses.setdefault(key, set()).add(m.id)
                     marked.append((o, key, m.matrix, p))
         for o, key, matrix, p in marked:

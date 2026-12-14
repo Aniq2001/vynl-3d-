@@ -14,7 +14,9 @@ from scipy.sparse.csgraph import connected_components
 from postterra_sketchmapper import design_sw_long3 as l3
 from postterra_sketchmapper import designs as ds
 from postterra_sketchmapper.project import Project
-from shapely.geometry import Polygon
+from scipy.spatial import cKDTree
+from shapely import ops, unary_union
+from shapely.geometry import LineString, MultiPoint, MultiPolygon, Polygon
 
 KEYS = ("iban_kenyalang_pole", "iban_engkeramba_guardian_post", "iban_pua_motif_relief_panel", "iban_pandong_altar",
         "iban_langkau_farm_hut", "iban_bark_wall", "iban_bilik_door", "iban_drying_rack", "iban_lesung_mortar",
@@ -46,6 +48,98 @@ def _pieces(part) -> int:
 
 def _tris(parts) -> int:
     return sum(len(p.faces) for p in parts)
+
+
+def _components(part) -> list:
+    """The vertices of each separate closed piece of a part."""
+    V, F = np.asarray(part.vertices), np.asarray(part.faces)
+    uniq, inv = np.unique(np.round(V, 6), axis=0, return_inverse=True)
+    F = inv.ravel()[F]
+    e = np.vstack([F[:, [0, 1]], F[:, [1, 2]]])
+    n = len(uniq)
+    k, lab = connected_components(coo_matrix((np.ones(len(e)), (e[:, 0], e[:, 1])), shape=(n, n)), directed=False)
+    return [uniq[lab == i] for i in range(k)]
+
+
+def _holes(part) -> int:
+    """How many holes go through a part (its genus: V - E + F = 2 - 2g for one closed piece)."""
+    V, F = np.asarray(part.vertices), np.asarray(part.faces)
+    uniq, inv = np.unique(np.round(V, 6), axis=0, return_inverse=True)
+    F = inv.ravel()[F]
+    E = np.unique(np.sort(np.vstack([F[:, [0, 1]], F[:, [1, 2]], F[:, [2, 0]]]), axis=1), axis=0)
+    return (2 * _pieces(part) - (len(uniq) - len(E) + len(F))) // 2
+
+
+def _front(part):
+    """The part's front faces (those at its nearest y, facing -y) seen from the front, as one (x, z) shape."""
+    V, F = np.asarray(part.vertices), np.asarray(part.faces)
+    T = V[F]
+    n = np.cross(T[:, 1] - T[:, 0], T[:, 2] - T[:, 0])
+    near = (np.abs(T[:, :, 1] - V[:, 1].min()) < 1e-6).all(axis=1) & (n[:, 1] < 0)
+    return unary_union([Polygon(t[:, [0, 2]]).buffer(1e-7) for t in T[near]])
+
+
+def _section(part, z):
+    """(area, bounding box area) of a part's cut at height *z* (the largest closed loop of the cut)."""
+    V, F = np.asarray(part.vertices), np.asarray(part.faces)
+    T = V[F]
+    d = T[:, :, 2] - z
+    segs = []
+    for t, dd in zip(T, d):
+        pts = []
+        for i, j in ((0, 1), (1, 2), (2, 0)):
+            if (dd[i] < 0) != (dd[j] < 0):
+                s = dd[i] / (dd[i] - dd[j])
+                pts.append(tuple(np.round(t[i, :2] + s * (t[j, :2] - t[i, :2]), 7)))
+        if len(pts) == 2 and pts[0] != pts[1]:
+            segs.append(LineString(pts))
+    polys = list(ops.polygonize(ops.unary_union(segs)))
+    big = max(polys, key=lambda q: q.area)
+    x0, y0, x1, y1 = big.bounds
+    return big.area, (x1 - x0) * (y1 - y0)
+
+
+def _winding(part, P):
+    """How many times the closed pieces of *part* wind round each point of *P* (1 inside a piece, 0 outside)."""
+    T = part.vertices[part.faces]
+    out = []
+    for chunk in np.array_split(np.asarray(P, float), max(1, len(P) // 200)):
+        a, b, c = (T[None, :, k, :] - chunk[:, None, :] for k in range(3))
+        la, lb, lc = (np.linalg.norm(x, axis=2) for x in (a, b, c))
+        num = np.einsum("pti,pti->pt", a, np.cross(b, c))
+        den = (la * lb * lc + np.einsum("pti,pti->pt", a, b) * lc + np.einsum("pti,pti->pt", b, c) * la
+               + np.einsum("pti,pti->pt", c, a) * lb)
+        out.append(2 * np.arctan2(num, den).sum(axis=1) / (4 * math.pi))
+    return np.concatenate(out)
+
+
+def _wall_bleed(key) -> float:
+    """The share of a facade piece's drawing on its tile where the wall behind it is drawn over it instead."""
+    from postterra_sketchmapper.ui import designs_panel as dp
+
+    tris, cols = dp._scene(key)
+    n_model = sum(len(p.faces) for p in ds.build(key, ds.design(key).values()))
+    cols = cols.copy()
+    cols[:n_model] = (255, 0, 0)
+    cols[n_model:] = (0, 0, 255)
+    az, el = math.radians(-32.0), math.radians(20)
+    view = np.array([math.sin(az) * math.cos(el), math.cos(az) * math.cos(el), -math.sin(el)])
+    behind = tris.copy()
+    behind[n_model:] += 50.0 * view  # the same drawing, the wall pushed far back along the line of sight
+
+    def img(t):
+        from PySide6 import QtGui
+
+        q = dp.mesh_image(t, cols, dp.ICON, 2.0, -32.0).convertToFormat(QtGui.QImage.Format_RGB32)
+        a = np.frombuffer(q.constBits(), np.uint8).reshape(q.height(), q.bytesPerLine() // 4, 4)[:, :q.width()]
+        return a[..., [2, 1, 0]].astype(int)  # BGRA in memory
+
+    real, truth = img(tris), img(behind)
+    model = (truth[..., 0] > 120) & (truth[..., 2] < 60)
+    for _ in range(2):  # inside the drawing's outline (where the piece meets the wall the edge may go either way)
+        model = model & np.roll(model, 1, 0) & np.roll(model, -1, 0) & np.roll(model, 1, 1) & np.roll(model, -1, 1)
+    wall = (real[..., 2] > 120) & (real[..., 0] < 60)
+    return float((model & wall).sum()) / max(1, int(model.sum()))
 
 
 # the fewest triangles each piece has at its defaults: modelled in detail, not a simple stand-in
@@ -104,6 +198,32 @@ def test_each_piece_builds_at_its_ends_inside_the_budget(key):
             assert word and not word.startswith("part "), (key, p.name)
 
 
+@pytest.mark.parametrize("key", KEYS)
+def test_each_piece_is_closed_at_its_ends_and_every_choice(key):
+    """test_designs checks every model at its defaults; here every slider at its ends and every choice too."""
+    from collections import Counter
+
+    d = ds.design(key)
+    lo, hi = _ends(key)
+    cases = [lo, hi] + [dict(d.values(), **{p.key: float(c)}) for p in d.params if p.step == 1 and p.unit == ""
+                        for c in range(int(p.lo), int(p.hi) + 1)]
+    for vals in cases:
+        for part in ds.build(key, vals):
+            V, F = np.asarray(part.vertices), np.asarray(part.faces)
+            uniq, inv = np.unique(np.round(V, 6), axis=0, return_inverse=True)
+            F = inv.ravel()[F]
+            F = F[(F[:, 0] != F[:, 1]) & (F[:, 1] != F[:, 2]) & (F[:, 0] != F[:, 2])]
+            edges = Counter(map(tuple, np.vstack([F[:, [0, 1]], F[:, [1, 2]], F[:, [2, 0]]])))
+            assert all(edges[(b, a)] == k for (a, b), k in edges.items()), (key, vals, part.name)
+            n = len(uniq)
+            e = np.vstack([F[:, [0, 1]], F[:, [1, 2]]])
+            k, lab = connected_components(coo_matrix((np.ones(len(e)), (e[:, 0], e[:, 1])), shape=(n, n)),
+                                          directed=False)
+            T = uniq[F]
+            vol = np.einsum("ij,ij->i", T[:, 0], np.cross(T[:, 1], T[:, 2]))
+            assert (np.bincount(lab[F[:, 0]], weights=vol, minlength=k) > 0).all(), (key, vals, part.name)
+
+
 def test_the_same_sizes_give_the_same_model():
     for key in KEYS:  # irregular pieces come from a fixed seed
         a, b = _build(key), _build(key)
@@ -160,6 +280,36 @@ def test_the_kenyalang_pole_carries_its_hornbill_on_top():
     assert np.ptp(big[:, 0]) == pytest.approx(2.0, rel=0.02)
 
 
+def test_the_kenyalang_is_painted_all_over_and_sits_on_a_short_collar():
+    key = "iban_kenyalang_pole"
+    parts = _build(key, height=8.0, bird=1.5, poles=1, platform=0)
+    w = _by_word(key, parts)
+    bird = _all([w[k] for k in ("bird", "beak", "casque", "tail", "wings", "scrolls")])
+    low = bird[:, 2].min() - 0.01
+
+    def area(p):
+        T = p.vertices[p.faces]
+        return 0.5 * np.linalg.norm(np.cross(T[:, 1] - T[:, 0], T[:, 2] - T[:, 0]), axis=1).sum()
+
+    paints = {l3.sw.MOTIF_RED, l3.sw.MOTIF_YELLOW, l3.sw.MOTIF_WHITE, l3.sw.MOTIF_BLACK, l3.PAINT_GREEN,
+              l3.PAINT_BLUE}
+    up = [p for p in parts if p.vertices[:, 2].min() >= low and ds.part_word(ds.design(key).name, p) != "pole"]
+    painted = sum(area(p) for p in up if tuple(p.color) in paints)
+    wood = sum(area(p) for p in up if tuple(p.color) in (l3.sw.BELIAN, l3.sw.TIMBER_LIGHT))
+    assert painted >= 0.6 * (painted + wood), (painted, wood)  # fully polychrome, like the museum birds
+    assert len({tuple(p.color) for p in up} & paints) >= 5  # red, yellow, white, black and a green or blue
+    assert {"red paint", "yellow paint", "white paint", "black paint", "green paint"} <= set(w)
+    # the perch is a short carved collar under the bird, not a stump bigger than its body
+    perch = w["perch"].vertices
+    body = w["bird"].vertices
+    assert np.ptp(perch[:, 2]) <= 0.2 and np.ptp(perch[:, 0]) <= 0.6 * np.ptp(body[:, 1]) + 0.2
+    assert np.ptp(perch[:, 2]) < 0.5 * np.ptp(body[:, 2])
+    # the wings are folded along the body: no wider than it and no higher than its back
+    wings = w["wings"].vertices
+    assert np.abs(wings[:, 1]).max() <= np.abs(body[:, 1]).max() + 0.03
+    assert wings[:, 2].max() <= body[:, 2].max() + 0.02
+
+
 # ------------------------------------------------------------------ the engkeramba
 def test_the_engkeramba_is_a_post_with_a_stylised_figure_on_top():
     key = "iban_engkeramba_guardian_post"
@@ -175,9 +325,36 @@ def test_the_engkeramba_is_a_post_with_a_stylised_figure_on_top():
     assert _pieces(w["legs"]) == 2  # two legs with a gap between
     tall = _by_word(key, _build(key, height=2.5, figure=0.7))
     assert tall["post"].vertices[:, 2].max() == pytest.approx(2.5 * 0.3, abs=1e-6)
-    blocky = _build(key, style=1)
-    rounded = _build(key, style=2)
-    assert len(_all(rounded)) > len(_all(blocky))  # rounded corners and a round head
+
+
+def test_the_engkeramba_figure_is_carved_in_one_piece_and_style_two_is_round():
+    key = "iban_engkeramba_guardian_post"
+    v = dict(height=1.8, thick=0.25, figure=0.5)
+    blocky = _by_word(key, _build(key, **v, style=1))
+    rounded = _by_word(key, _build(key, **v, style=2))
+    z0, hf = 0.9, 0.9
+    for w in (blocky, rounded):
+        assert _pieces(w["figure"]) == 1  # hips, waist, chest, shoulders, neck and head: one carving, no seams
+        assert _pieces(w["arms"]) >= 2 and _pieces(w["legs"]) == 2
+        chest, chest_box = _section(w["figure"], z0 + 0.5 * hf)
+        neck, _b = _section(w["figure"], z0 + 0.665 * hf)
+        head, head_box = _section(w["figure"], z0 + 0.77 * hf)
+        assert neck < 0.5 * head and neck < 0.5 * chest  # a real neck between the shoulders and the head
+        arms = w["arms"].vertices
+        # the upper arms hang at the sides, the forearms come forward and in to the belly (bent elbows)
+        assert np.abs(arms[:, 0]).max() >= 0.38 * 0.25 and arms[:, 1].min() <= -0.3 * 0.25
+    c1, b1 = _section(blocky["figure"], z0 + 0.5 * hf)
+    c2, b2 = _section(rounded["figure"], z0 + 0.5 * hf)
+    h2, hb2 = _section(rounded["figure"], z0 + 0.77 * hf)
+    assert c2 <= 0.9 * b2 and h2 <= 0.9 * hb2  # style 2: a round body and an oval head
+    assert c1 / b1 >= c2 / b2 + 0.05  # style 1 squarer
+    for part, t in (("legs", 0.25), ("arms", 0.54)):  # the limbs too: square-cut, or round (thigh, upper arm)
+        a1, box1 = _section(blocky[part], z0 + t * hf)
+        a2, box2 = _section(rounded[part], z0 + t * hf)
+        assert a2 <= 0.9 * box2 and a1 / box1 >= a2 / box2 + 0.05, part
+    for part in ("legs", "figure"):  # the rounded style really moves the surface, not only a few corners
+        a, b = blocky[part].vertices, rounded[part].vertices
+        assert cKDTree(a).query(b)[0].mean() > 0.006, part
 
 
 # ------------------------------------------------------------------ the pua motif panel
@@ -190,9 +367,10 @@ def test_the_pua_panel_is_a_board_with_raised_motifs():
     assert np.ptp(V[:, 0]) == pytest.approx(2.4, rel=1e-3) and V[:, 2].min() == pytest.approx(0.0, abs=1e-6)
     assert V[:, 2].max() == pytest.approx(0.6, abs=1e-6)
     assert V[:, 1].max() <= 1e-9  # it hangs in front of the wall
-    assert w["motif"].vertices[:, 1].min() == pytest.approx(-(l3.BOARD + 0.02), abs=1e-6)
+    front = -(l3.STANDOFF + l3.BOARD)  # the board's face
+    assert w["motif"].vertices[:, 1].min() == pytest.approx(front - 0.02, abs=1e-6)
     flat = _by_word(key, _build(key, relief=0.0))
-    assert flat["motif"].vertices[:, 1].min() == pytest.approx(-(l3.BOARD + l3.PAINT), abs=1e-6)  # painted on
+    assert flat["motif"].vertices[:, 1].min() == pytest.approx(front - l3.PAINT, abs=1e-6)  # painted on
     assert len(l3.pua_cells(2.4, 0.6, 1, 3, 0)) == 3
     assert len(l3.pua_cells(2.4, 0.6, 1, 6, 0)) == 6
     assert len(l3.pua_cells(1.0, 4.0, 2, 2, 0)) > 2  # a tall panel gets rows too
@@ -209,6 +387,35 @@ def test_the_pua_panel_is_a_board_with_raised_motifs():
     assert len(set(shapes)) == 5  # five different motifs
 
 
+@pytest.mark.parametrize("motif", (1, 2, 3, 4, 5))
+def test_the_pua_motifs_fill_the_board_edge_to_edge(motif):
+    key = "iban_pua_motif_relief_panel"
+    w = _by_word(key, _build(key, width=2.4, height=0.6, relief=0.02, motif=motif, repeats=3, border=0))
+    face = _front(w["motif"])
+    inner_w, inner_h = 2.4 - 2 * l3.PANEL_FRAME, 0.6 - 2 * l3.PANEL_FRAME
+    assert face.area / (inner_w * inner_h) > 0.35, face.area / (inner_w * inner_h)  # space-filling, like real pua
+    if motif in (1, 5):  # the vine scroll and the stepped bands run unbroken along the whole board
+        polys = face.geoms if isinstance(face, MultiPolygon) else [face]
+        longest = max(q.bounds[2] - q.bounds[0] for q in polys)
+        assert longest >= 0.9 * inner_w, longest
+
+
+def test_the_pua_panel_stands_on_battens_off_the_wall():
+    key = "iban_pua_motif_relief_panel"
+    w = _by_word(key, _build(key))
+    assert "battens" in w and w["battens"].vertices[:, 1].max() == pytest.approx(0.0, abs=1e-9)
+    assert _pieces(w["battens"]) >= 2
+    assert w["board"].vertices[:, 1].max() <= -l3.STANDOFF + 1e-9 and l3.STANDOFF >= 0.05
+    board_face = w["board"].vertices[:, 1].min()
+    # the black ground is a real coat in front of the board, not a film that flickers with it
+    assert w["black paint"].vertices[:, 1].min() <= board_face - 0.0015
+
+
+@pytest.mark.parametrize("key", ("iban_pua_motif_relief_panel", "iban_bark_wall"))
+def test_the_wall_does_not_show_through_a_facade_tile(qapp, key):
+    assert _wall_bleed(key) < 0.01
+
+
 # ------------------------------------------------------------------ the pandong altar
 def test_the_pandong_is_tied_bamboo_poles_with_frayed_tops():
     key = "iban_pandong_altar"
@@ -222,6 +429,13 @@ def test_the_pandong_is_tied_bamboo_poles_with_frayed_tops():
     assert np.ptp(P[:, 0]) == pytest.approx(1.2, rel=0.02) and np.ptp(P[:, 1]) == pytest.approx(1.2, rel=0.02)
     assert _pieces(w["bamboo poles"]) == 4
     assert _pieces(w["frayed tops"]) == 4 * l3.FRAY
+    # the ikat pattern lies on the cloth's outer face, never through to its inside
+    cloth, pattern = w["pua cloth"], w["pua pattern"].vertices
+    assert np.abs(_winding(cloth, pattern[::9])).max() < 0.5  # no point of the pattern inside the cloth
+    near = cloth.vertices[cKDTree(cloth.vertices).query(pattern)[1]]
+    outward = np.maximum(np.abs(pattern[:, :2]).max(axis=1) - np.abs(near[:, :2]).max(axis=1), -0.01)
+    assert outward.mean() > 0.002  # on the outside
+    assert _pieces(w["pua pattern"]) >= 3 * 12  # hooks and diamonds, not a few patches
     six = _by_word(key, _build(key, poles=6, cloth=0, width=1.6))
     assert _pieces(six["bamboo poles"]) == 6 and "pua cloth" not in six
     assert np.ptp(six["bamboo poles"].vertices[:, 0]) == pytest.approx(1.6, rel=0.02)
@@ -247,6 +461,12 @@ def test_the_langkau_stands_on_stilts_under_a_steep_atap_roof():
     plat = w["platform"].vertices
     assert plat[:, 1].min() == pytest.approx(-3.5 / 2 - 1.2, abs=0.02)  # out in front of the hut
     assert _pieces(w["ladder"]) == 1
+    lad = w["ladder"].vertices
+    c = lad - lad.mean(axis=0)
+    axes = np.linalg.svd(c, full_matrices=False)[2]
+    across = MultiPoint(np.column_stack([c @ axes[1], c @ axes[2]])).convex_hull  # seen end on
+    x0, y0, x1, y1 = across.bounds
+    assert across.area < 0.86 * (x1 - x0) * (y1 - y0)  # a round log (a square plank would fill its box)
     assert l3.ladder_notches(1.5) >= 4 and l3.ladder_notches(2.5) > l3.ladder_notches(0.5)
     none = _by_word(key, _build(key, **dict(v, platform=0.0)))
     assert "platform" not in none and "ladder" in none
@@ -269,9 +489,14 @@ def test_bark_sheets_overlap_under_tied_battens():
     assert tall[0] == 10 and tall[1] == 2  # sheets over 2.5 m tall come in two rows
     b = _by_word(key, _build(key, width=6.0, height=4.0, sheet=0.6, batten=0.4))
     assert _pieces(b["bark sheets"]) == tall[0] * tall[1] and _pieces(b["battens"]) == tall[2]
-    # the sheets curl: they are not flat boards
-    S = w["bark sheets"].vertices
-    assert np.ptp(S[:, 1]) > 0.03
+    # every sheet curls: none is a flat board (its points stray from its own best plane)
+    for P in _components(w["bark sheets"]):
+        c = P - P.mean(axis=0)
+        normal = np.linalg.svd(c, full_matrices=False)[2][-1]
+        assert np.ptp(c @ normal) > 0.03
+    # the sheets are fixed on level wall rails standing out from the wall
+    assert "wall rails" in w and w["wall rails"].vertices[:, 1].max() == pytest.approx(0.0, abs=1e-9)
+    assert w["bark sheets"].vertices[:, 1].max() <= -0.05
 
 
 # ------------------------------------------------------------------ the bilik door
@@ -287,6 +512,14 @@ def test_the_bilik_door_has_its_high_threshold_and_motif():
     assert w["threshold"].vertices[:, 2].max() == pytest.approx(0.2, abs=1e-6)
     assert w["door planks"].vertices[:, 2].min() >= 0.2 - 1e-6  # the door is above its threshold
     assert _pieces(w["door planks"]) >= 4  # separate planks
+    leaf = w["door planks"].vertices[:, 2]
+    assert 1.7 <= np.ptp(leaf) <= 1.9  # a 1.7-1.9 m door over its sill
+    assert "vent" in w and _holes(w["vent"]) >= 4  # the pierced vent panel above it, at the default size
+    assert w["vent"].vertices[:, 2].min() >= leaf.max()
+    for low in (dict(v, height=1.6, threshold=0.35), dict(v, height=2.6, threshold=0.0)):
+        assert "vent" in _by_word(key, _build(key, **low))
+    panel = w["motif panel"].vertices[:, 1].min()
+    assert w["black paint"].vertices[:, 1].min() <= panel - 0.0015
     plain = _by_word(key, _build(key, **dict(v, motif=0, threshold=0.0)))
     assert "motif" not in plain and "threshold" not in plain
     looks = {len(_by_word(key, _build(key, **dict(v, motif=k)))["motif"].vertices) for k in (1, 2, 3, 4)}
@@ -334,6 +567,23 @@ def test_the_lesung_is_a_waisted_log_with_a_bowl_and_leaning_pestles():
     span = np.linalg.norm(one[:, None, :] - one[None, :, :], axis=2).max()
     assert span == pytest.approx(2.0, rel=0.02)
     assert "pestles" not in _by_word(key, _build(key, pestles=0))
+    # each alu is thick at both ends and slim at its grip
+    for P in _components(w["pestles"]):
+        c = P - P.mean(axis=0)
+        axis = np.linalg.svd(c, full_matrices=False)[2][0]
+        t = c @ axis
+        r = np.linalg.norm(c - np.outer(t, axis), axis=1)
+        L = np.ptp(t)
+
+        def thick(a, b):
+            return r[(t >= t.min() + a * L) & (t <= t.min() + b * L)].max()
+
+        mid = thick(0.45, 0.55)
+        assert thick(0.08, 0.15) > 1.3 * mid and thick(0.85, 0.92) > 1.3 * mid
+    # the chapan: a woven tray (over-under strips) with a bound rim, close beside the mortar
+    assert _pieces(w["tray weave"]) >= 16 and _pieces(w["rim binding"]) >= 12
+    tray = w["winnowing tray"].vertices
+    assert np.hypot(*tray[:, :2].mean(axis=0)) <= 0.25 + 0.4
 
 
 # ------------------------------------------------------------------ the roof frame

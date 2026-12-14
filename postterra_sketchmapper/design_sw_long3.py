@@ -34,8 +34,10 @@ OFFERING = (236, 226, 196)  # rice cakes, eggs and rice
 LEAF_GREEN = (92, 126, 58)  # betel leaves and leaf packets
 ASH = (96, 92, 88)  # hearth ash and earth
 CLOTH_BLUE = (52, 70, 110)  # a sarong drying on the rack
+PAINT_GREEN = (46, 128, 84)  # the green and blue accents on a painted kenyalang
+PAINT_BLUE = (40, 86, 150)
 WORDS = {PUA_CLOTH: "pua cloth", PUA_PATTERN: "pua pattern", OFFERING: "offerings", LEAF_GREEN: "leaves",
-         ASH: "ash", CLOTH_BLUE: "drying cloth"}
+         ASH: "ash", CLOTH_BLUE: "drying cloth", PAINT_GREEN: "green paint", PAINT_BLUE: "blue paint"}
 
 
 # =========================================================================== shared pieces
@@ -142,25 +144,26 @@ def _torus(c, axis, R, r, n=14, k=6):
     return _solid(V, F)
 
 
-def _lash(m, c, axis, r, wraps=3, thick=0.007, gap=None, piece="rattan ties", n=12):
-    """A rattan lashing: *wraps* rings tight round a member *r* in radius along *axis* at *c*."""
+def _lash(m, c, axis, r, wraps=3, thick=0.007, gap=None, piece="rattan ties", n=10):
+    """A rattan lashing: *wraps* rings tight round a member *r* in radius along *axis* at *c* (each cane a ring
+    *n* round and 4 across: lashings come by the hundred, so they stay light to draw)."""
     axis = np.asarray(axis, float) / np.linalg.norm(axis)
     gap = 2.3 * thick if gap is None else gap
     for i in range(wraps):
         s = (i - (wraps - 1) / 2) * gap
-        m.add(sw.RATTAN, *_torus(np.asarray(c, float) + s * axis, axis, r + 0.6 * thick, thick, n, 5), piece=piece)
+        m.add(sw.RATTAN, *_torus(np.asarray(c, float) + s * axis, axis, r + 0.6 * thick, thick, n, 4), piece=piece)
 
 
-def _cross_lash(m, c, a1, a2, r1, r2, thick=0.007, piece="rattan ties", n=12):
+def _cross_lash(m, c, a1, a2, r1, r2, thick=0.007, piece="rattan ties", n=10):
     """A rattan lashing where two members cross: wraps round each and two diagonal wraps round both."""
     a1, a2 = np.asarray(a1, float) / np.linalg.norm(a1), np.asarray(a2, float) / np.linalg.norm(a2)
     c = np.asarray(c, float)
     for s in (-1, 1):
-        m.add(sw.RATTAN, *_torus(c + s * (r2 + 1.5 * thick) * a1, a1, r1 + 0.6 * thick, thick, n, 5), piece=piece)
+        m.add(sw.RATTAN, *_torus(c + s * (r2 + 1.5 * thick) * a1, a1, r1 + 0.6 * thick, thick, n, 4), piece=piece)
     for diag in (a1 + a2, a1 - a2):
         if np.linalg.norm(diag) > 1e-6:
             m.add(sw.RATTAN, *_torus(c, np.cross(diag, np.cross(a1, a2)) if np.linalg.norm(np.cross(a1, a2)) > 1e-6
-                                     else a1, 0.75 * (r1 + r2) + thick, thick, n, 5), piece=piece)
+                                     else a1, 0.75 * (r1 + r2) + thick, thick, n, 4), piece=piece)
 
 
 def _sheet(P, thick):
@@ -183,11 +186,26 @@ def _sheet(P, thick):
     return _solid(V, np.vstack(F))
 
 
+def _manifold(geom, area=1e-8):
+    """The polygons of *geom*, any hole that touches the outline or another hole at a point opened out a hair
+    (a valid shape, but given depth such a point would join faces along one edge more than twice)."""
+    out = []
+    for poly in _polygons(shapely.make_valid(geom).buffer(0), area):
+        rings = list(poly.interiors)
+        bad = [h for i, h in enumerate(rings)
+               if h.distance(poly.exterior) < 1e-5 or any(h.distance(o) < 1e-5 for o in rings[:i] + rings[i + 1:])]
+        if bad:
+            poly = poly.difference(shapely.unary_union([Polygon(h).buffer(3e-5, 2) for h in bad]))
+            out += _polygons(poly, area)
+        else:
+            out.append(poly)
+    return out
+
+
 def _relief(m, colour, geom, y0, y1, piece, xform=None, at=(0.0, 0.0, 0.0)):
     """Every polygon of *geom* (drawn in (x, z) as seen from the front) given depth from y0 to y1 (y0 < y1), then
     moved by *xform* (a 4x4 matrix, if given) and *at*."""
-    geom = shapely.make_valid(geom).buffer(0)
-    for poly in _polygons(geom, 1e-8):
+    for poly in _manifold(geom):
         V, F = ds.front_profile(poly, y0, y1)
         if xform is not None:
             V = V @ xform[:3, :3].T + xform[:3, 3]
@@ -292,17 +310,40 @@ def _lesung(m, v):
         m.add(sw.TIMBER_LIGHT, *_round(bottom, top, pestle_profile(L, rp), 18), piece="pestles")
         for s in (0.42, 0.58):  # finger grooves bound with rattan at the grip
             _lash(m, bottom + d * L * s, d, rp * 0.62, wraps=4, thick=0.004, piece="rattan grips", n=14)
-    # the winnowing tray (chapan) on the deck beside it
-    tray = D / 2 + 0.55
-    c = np.array([-tray, -0.15, 0.0])
+    # the winnowing tray (chapan) on the deck close beside it: a shallow round tray of rattan strips woven over and
+    # under, its rim a rattan hoop bound on with wraps of split cane
     R = 0.32
+    c = np.array([-(D / 2 + R + 0.04), -0.12, 0.0])
     m.add(sw.RATTAN, *_moved_xyz(sw.lathe([(0.0, 0.0), (R * 0.95, 0.01), (R, 0.045), (R * 0.93, 0.05),
                                             (R * 0.93, 0.03), (0.0, 0.018)], 36), c), piece="winnowing tray")
-    m.add(sw.RATTAN, *_moved_xyz(_torus((0, 0, 0), ds.Z, R, 0.012, 36, 6), c + (0, 0, 0.045)), piece="tray rim")
-    for k in range(10):  # the woven square base frame on its underside
-        s = -R * 0.6 + k * R * 0.133
-        m.add(sw.BAMBOO, *_box_along(c + (s, -R * 0.62, 0.004), c + (s, R * 0.62, 0.004), 0.012, 0.006),
-              piece="tray weave")
+    m.add(sw.RATTAN, *_moved_xyz(_torus((0, 0, 0), ds.Z, R * 0.98, 0.012, 36, 6), c + (0, 0, 0.047)), piece="tray rim")
+    for k in range(28):  # the binding round the rim
+        a = 2 * math.pi * k / 28
+        d = np.array([math.cos(a), math.sin(a), 0.0])
+        m.add(sw.BAMBOO, *_torus(c + d * R * 0.98 + (0, 0, 0.047), np.cross(ds.Z, d), 0.016, 0.0028, 8, 4),
+              piece="rim binding")
+
+    def floor(rr):  # the tray's inside floor, rising to the rim
+        return 0.018 + 0.012 * min(1.0, rr / (0.93 * R))
+
+    pitch, sw_ = 0.04, 0.032
+    for axis in (0, 1):
+        for i in range(-6, 7):
+            o = i * pitch
+            half = math.sqrt(max((0.9 * R) ** 2 - o * o, 0.0))
+            if half < 0.05:
+                continue
+            u = np.linspace(-half, half, max(6, int(2 * half / 0.012)))
+            # over and under: each strip rises over one crossing strip and dips under the next, the crossing
+            # strips the other way round
+            lift = 0.0016 * np.cos(math.pi * (u / pitch + i + axis))
+            pts = []
+            for v in (-sw_ / 2, sw_ / 2):
+                xy = np.column_stack([u, np.full_like(u, o + v)]) if axis == 0 else np.column_stack(
+                    [np.full_like(u, o + v), u])
+                z = np.array([floor(math.hypot(*q)) for q in xy]) + 0.0022 + lift
+                pts.append(np.column_stack([xy, z]) + c)
+            m.add(sw.RATTAN, *_sheet(np.stack(pts, axis=1), 0.0024), piece="tray weave")
 
 
 def pestle_profile(L: float, r: float) -> list:
@@ -498,9 +539,11 @@ def _roof_frame(m, v):
 # figure is set on a tall pole put through a hole in its body, adorned with offerings and ornaments, then kept in the
 # loft (Met Museum 2007.359; NHB Singapore 1137932, a carving 79 x 99.7 cm). Carvings have a huge casque curling
 # up into an openwork spiral, a long beak, a long upturned tail, openwork scrolls on the back and behind the head,
-# and are painted red, yellow, white and black (Penn Museum 105576, 337348: "large openwork spiral for the horn",
-# "round openwork crest"; Horniman 5.498: white beak, red upper spiral).
-BIRD_WORDS = ("bird", "beak", "casque", "tail", "wings", "scrolls")
+# and are painted all over in red, yellow, white and black with green or blue touches (Penn Museum 105576, 337348:
+# "large openwork spiral for the horn", "round openwork crest"; Horniman 5.498: white beak, red upper spiral, painted
+# three-feather wings; MOA Vancouver: blue-black, orange-pink, mint green and yellow). The bird is shown perched,
+# its wings folded, on a short collar round the pole's top (Barbier-Mueller kenyalang).
+BIRD_WORDS = ("bird", "neck", "head", "beak", "casque", "tail", "wings", "scrolls")
 
 
 def _loft_x(xs, cz, ry, rz, cy=None, n=16):
@@ -523,24 +566,42 @@ def _loft_x(xs, cz, ry, rz, cy=None, n=16):
     return _solid(V, np.vstack(F))
 
 
-def _wing(side: int):
-    """(V, F) of one carved wing (side +1: the bird's left, -1: right): a fan of five feathers with hooked tips,
-    raised from the body."""
-    tip = np.array([-0.03, 0.19])
-    hull = Polygon([(-0.11, 0.0), (0.07, 0.0), (0.05, 0.05), (0.0, 0.14), tip, (-0.1, 0.12), (-0.13, 0.05)])
-    lobes = [Point(*(tip + t * (np.array([-0.135, 0.03]) - tip))).buffer(0.026 - 0.004 * t, 10)
-             for t in np.linspace(0.0, 1.0, 6)]
-    poly = hull.union(shapely.unary_union(lobes))
-    hooks = [_hook((0.0, 0.13), (0.03, 0.17), 0.035, 0.01, 1.1, cw=True, res=5)]
-    shape = _clean(shapely.unary_union([poly] + hooks), 3e-4)
-    poly = max(_polygons(shape), key=lambda p: p.area)
-    V, F = ds.extrude(poly, ds.X, ds.Y, -0.006, 0.006)
-    t = math.radians(14.0)
-    R = np.array([[1, 0, 0], [0, math.cos(t), -math.sin(t)], [0, math.sin(t), math.cos(t)]])
-    V = V @ R.T + (0.0, 0.05, 0.135)
-    if side < 0:
-        V = V * (1, -1, 1)
-    return _solid(V, F)
+def _body_at(x):
+    """(centre z, half-width, half-height) of the kenyalang's body at *x* (clamped to the body's length)."""
+    u = min(1.0, max(0.0, (x + 0.2) / 0.3))
+    f = math.sqrt(min(1.0, max(0.05, math.sin(math.pi * (0.08 + 0.84 * u)))))
+    return 0.1 + 0.02 * u, 0.064 * f, 0.074 * f
+
+
+def _wing_point(side, x, t, lift=0.0):
+    """A point on the folded wing (side +1: the bird's left) at *x* along the body, *t* (0 its lower, scalloped
+    edge, 1 its top edge) up it, *lift* out from its inner face: it hugs the body's side and runs back over the
+    tail."""
+    along = (0.06 - x) / 0.32
+    cz, ry, rz = _body_at(x)
+    feather = 0.18 * abs(math.sin(math.pi * along * 5))  # the scalloped ends of the primary feathers
+    lo = -0.35 + 0.8 * along + feather * (1 - along)
+    hi = 0.8 - 0.3 * along
+    z = cz + rz * (lo + t * (hi - lo))
+    q = min(0.97, abs(z - cz) / rz)
+    y = ry * math.sqrt(1 - q * q) if x >= -0.2 else 0.0
+    return np.array([x, side * (max(y, 0.022) + 0.004 + lift), z])
+
+
+def _wing(m, side: int):
+    """One folded wing: a carved green-painted sheet lying along the body, its primary feathers painted in yellow
+    stripes, a red shoulder patch."""
+    xs = np.linspace(0.06, -0.26, 28)
+    P = np.array([[_wing_point(side, x, t) for t in np.linspace(0.0, 1.0, 8)] for x in xs])
+    m.add(PAINT_GREEN, *_sheet(P, 0.008), piece="wings")
+    for k in range(3):  # the feathers' painted stripes, running back to the tips
+        t0 = 0.18 + 0.27 * k
+        P = np.array([[_wing_point(side, x, t, 0.0055) for t in np.linspace(t0, t0 + 0.09, 3)]
+                      for x in np.linspace(-0.02 - 0.03 * k, -0.24, 16)])
+        m.add(sw.MOTIF_YELLOW, *_sheet(P, 0.002), piece="yellow paint")
+    P = np.array([[_wing_point(side, x, t, 0.0055) for t in np.linspace(0.45, 0.95, 5)]
+                  for x in np.linspace(0.05, -0.04, 6)])
+    m.add(sw.MOTIF_RED, *_sheet(P, 0.002), piece="red paint")
 
 
 def bird_shapes() -> dict:
@@ -585,60 +646,79 @@ def bird_shapes() -> dict:
 
 
 def _bird(m):
-    """A kenyalang 1 long, beak towards +x, its feet's perch at about (−0.03, 0, 0)."""
+    """A kenyalang 1 long, beak towards +x, its feet's perch at about (-0.03, 0, 0), carved and painted all over:
+    a yellow body ringed in red and black with red carved scales, a red neck and head, a white beak banded in black,
+    a red casque with a yellow spiral, a red tail banded yellow with black feathers and white tips, green folded
+    wings and red openwork scrolls inlaid in green."""
     s = bird_shapes()
     # body, neck and head
     u = np.linspace(0.0, 1.0, 13)
     xs = -0.2 + 0.3 * u
     f = np.sqrt(np.clip(np.sin(math.pi * (0.08 + 0.84 * u)), 0.05, 1.0))
-    m.add(sw.BELIAN, *_loft_x(xs, 0.1 + 0.02 * u, 0.064 * f, 0.074 * f, n=20), piece="bird")
+    m.add(sw.MOTIF_YELLOW, *_loft_x(xs, 0.1 + 0.02 * u, 0.064 * f, 0.074 * f, n=20), piece="bird")
+    for x0, x1, col, pc in ((-0.13, -0.1, sw.MOTIF_RED, "red paint"), (-0.04, -0.01, sw.MOTIF_RED, "red paint"),
+                            (-0.095, -0.085, sw.MOTIF_BLACK, "black paint"), (-0.005, 0.005, sw.MOTIF_BLACK,
+                                                                               "black paint"),
+                            (0.05, 0.075, PAINT_BLUE, "blue paint")):  # painted rings round the body
+        xb = np.linspace(x0, x1, 3)
+        cz, ry, rz = zip(*[_body_at(x) for x in xb])
+        m.add(col, *_loft_x(xb, cz, np.array(ry) + 0.003, np.array(rz) + 0.003, n=20), piece=pc)
     un = np.linspace(0.0, 1.0, 8)
-    m.add(sw.BELIAN, *_loft_x(0.05 + 0.15 * un, 0.125 + 0.09 * un ** 1.2, 0.04 - 0.004 * un, 0.046 - 0.004 * un,
-                              n=18), piece="bird")
-    m.add(sw.BELIAN, *ds._ellipsoid(0.205, 0.0, 0.228, 0.066, 0.05, 0.062, 18, 10), piece="bird")
-    # the beak: upper and lower bills with a groove between, curving down to a point
+    m.add(sw.MOTIF_RED, *_loft_x(0.05 + 0.15 * un, 0.125 + 0.09 * un ** 1.2, 0.04 - 0.004 * un, 0.046 - 0.004 * un,
+                                 n=18), piece="neck")
+    xw = np.linspace(0.08, 0.1, 3)  # a white collar where the neck leaves the body
+    uw = (xw - 0.05) / 0.15
+    m.add(sw.MOTIF_WHITE, *_loft_x(xw, 0.125 + 0.09 * uw ** 1.2, 0.04 - 0.004 * uw + 0.003,
+                                   0.046 - 0.004 * uw + 0.003, n=18), piece="white paint")
+    m.add(sw.MOTIF_RED, *ds._ellipsoid(0.205, 0.0, 0.228, 0.066, 0.05, 0.062, 18, 10), piece="head")
+    # the beak: upper and lower bills with a groove between, curving down to a point, white banded in black
     ub = np.linspace(0.0, 1.0, 14)
     xb = 0.24 + 0.26 * ub
-    m.add(sw.BELIAN, *_loft_x(xb, 0.222 - 0.085 * ub ** 1.5, 0.028 * (1 - ub) + 0.003, 0.03 * (1 - ub) + 0.003,
-                              n=16), piece="beak")
+    m.add(sw.MOTIF_WHITE, *_loft_x(xb, 0.222 - 0.085 * ub ** 1.5, 0.028 * (1 - ub) + 0.003, 0.03 * (1 - ub) + 0.003,
+                                   n=16), piece="beak")
     ul = np.linspace(0.0, 1.0, 10)
-    m.add(sw.BELIAN, *_loft_x(0.24 + 0.19 * ul, 0.19 - 0.065 * ul ** 1.5, 0.024 * (1 - ul) + 0.003,
-                              0.014 * (1 - ul) + 0.002, n=14), piece="beak")
-    # the casque: a big openwork spiral rising off the beak
-    _relief(m, sw.BELIAN, s["casque"], -0.016, 0.016, "casque")
+    m.add(sw.MOTIF_WHITE, *_loft_x(0.24 + 0.19 * ul, 0.19 - 0.065 * ul ** 1.5, 0.024 * (1 - ul) + 0.003,
+                                   0.014 * (1 - ul) + 0.002, n=14), piece="beak")
+    for x0, x1, col, pc in ((0.25, 0.27, sw.MOTIF_YELLOW, "yellow paint"), (0.33, 0.35, sw.MOTIF_BLACK, "black paint"),
+                            (0.4, 0.415, sw.MOTIF_BLACK, "black paint"), (0.455, 0.465, sw.MOTIF_BLACK,
+                                                                           "black paint")):
+        xk = np.linspace(x0, x1, 3)
+        uk = (xk - 0.24) / 0.26
+        m.add(col, *_loft_x(xk, 0.222 - 0.085 * uk ** 1.5, 0.028 * (1 - uk) + 0.0055, 0.03 * (1 - uk) + 0.0055,
+                            n=16), piece=pc)
+    # the casque: a big openwork spiral rising off the beak, red with a yellow spiral painted along it
+    _relief(m, sw.MOTIF_RED, s["casque"], -0.016, 0.016, "casque")
     for y0, y1 in ((-0.019, -0.0155), (0.0155, 0.019)):
-        _relief(m, sw.MOTIF_RED, s["red"], y0, y1, "red paint")
-    # a white band round the beak's base, a black one near its tip
-    m.add(sw.MOTIF_WHITE, *_loft_x(np.linspace(0.27, 0.31, 3), 0.222 - 0.085 * ((np.linspace(0.27, 0.31, 3) - 0.24)
-                                                                                / 0.26) ** 1.5,
-                                   np.full(3, 0.0275), np.full(3, 0.0295), n=16), piece="white paint")
-    xk = np.linspace(0.43, 0.45, 3)
-    m.add(sw.MOTIF_BLACK, *_loft_x(xk, 0.222 - 0.085 * ((xk - 0.24) / 0.26) ** 1.5, 0.028 * (1 - (xk - 0.24) / 0.26)
-                                   + 0.0045, 0.03 * (1 - (xk - 0.24) / 0.26) + 0.0045, n=16), piece="black paint")
-    # the tail board with raised feather chevrons and painted bands on both faces
-    _relief(m, sw.BELIAN, s["tail"], -0.01, 0.01, "tail")
+        _relief(m, sw.MOTIF_YELLOW, s["red"], y0, y1, "yellow paint")
+    # the tail board: red, with raised black feather chevrons, yellow bands and white tips on both faces
+    _relief(m, sw.MOTIF_RED, s["tail"], -0.01, 0.01, "tail")
     for sg in (-1, 1):
         lo, hi = sorted((sg * 0.0095, sg * 0.0145))
-        _relief(m, sw.BELIAN, s["feathers"], lo, hi, "feather carving")
+        _relief(m, sw.MOTIF_BLACK, s["feathers"], lo, hi, "feather carving")
         lo, hi = sorted((sg * 0.0095, sg * 0.0125))
-        _relief(m, sw.MOTIF_BLACK, s["black"], lo, hi, "black paint")
+        _relief(m, sw.MOTIF_YELLOW, s["black"], lo, hi, "yellow paint")
         _relief(m, sw.MOTIF_WHITE, s["white"], lo, hi, "white paint")
-    # the wings
+        dots = shapely.unary_union([Point(x, 0.205 + 0.62 * (-0.15 - x) * 0.55).buffer(0.008, 8)
+                                    for x in (-0.205, -0.29, -0.375)]).intersection(s["tail"].buffer(-0.006))
+        _relief(m, PAINT_BLUE, dots, lo, hi, "blue paint")
+    # the wings, folded along the body
     for side in (-1, 1):
-        m.add(sw.BELIAN, *_wing(side), piece="wings")
-    # openwork scrolls on the back, under the belly, behind the head and on the neck
+        _wing(m, side)
+    # openwork scrolls on the back, under the belly, behind the head and on the neck: red, inlaid in green
     for sc in s["scrolls"]:
-        _relief(m, sw.BELIAN, sc, -0.008, 0.008, "scrolls")
-    # carved scales on the body: rows of little raised ovals
+        _relief(m, sw.MOTIF_RED, sc, -0.008, 0.008, "scrolls")
+        inlay = sc.buffer(-0.0035, 3)
+        for y0, y1 in ((-0.0105, -0.0075), (0.0075, 0.0105)):
+            _relief(m, PAINT_GREEN, inlay, y0, y1, "green paint")
+    # carved scales on the body: rows of little raised ovals, painted red
     for row in range(3):
         for k in range(6):
             x = -0.16 + k * 0.045 + 0.02 * (row % 2)
-            uu = (x + 0.2) / 0.3
-            ff = math.sqrt(max(0.05, math.sin(math.pi * (0.08 + 0.84 * uu))))
+            cz, ry, rz = _body_at(x)
             a = math.radians(-35 + row * 30)
             for sg in (-1, 1):
-                c = (x, sg * 0.064 * ff * math.cos(a) * 0.97, 0.1 + 0.02 * uu + 0.074 * ff * math.sin(a) * 0.97)
-                m.add(sw.BELIAN, *ds._ellipsoid(*c, 0.02, 0.008, 0.012, 8, 5), piece="feather carving")
+                c = (x, sg * ry * math.cos(a) * 0.97, cz + rz * math.sin(a) * 0.97)
+                m.add(sw.MOTIF_RED, *ds._ellipsoid(*c, 0.02, 0.008, 0.012, 8, 5), piece="scale carving")
     # the eyes: raised rings with painted white and black pupils
     for sg in (-1, 1):
         y0, y1 = sorted((sg * 0.036, sg * 0.054))
@@ -670,21 +750,22 @@ def _kenyalang_pole(m, v):
         # the pole: a long round pole, slightly swelling, its top in the bird
         prof = [(0.0, rp), (0.25 * H, rp * 0.97), (0.6 * H, rp * 0.88), (H - 0.01, rp * 0.78), (H, rp * 0.7)]
         m.add(sw.TIMBER_LIGHT, *_round((0, y, 0.0), (0, y, H), prof, 18), piece="pole")
-        # the carved perch: a socket the bird sits on, with collar rings, and the bird's feet gripping it
+        # the perch: a short carved collar round the pole's top, under the bird's belly, the feet gripping it
         body_low = lift + (0.1 - 0.074 * 0.6) * sc
-        zp = H - 0.25 - 0.05 * Lb
-        m.add(sw.BELIAN, *_round((0, y, zp), (0, y, body_low + 0.03 * sc),
-                                 [(0.0, rp * 1.05), (0.04, rp * 1.25), (0.08, rp * 1.05), (0.5 * (body_low - zp),
-                                                                                          rp * 0.95),
-                                  (body_low - zp + 0.03 * sc, rp * 1.15)], 18), piece="perch")
-        for k in range(2):
-            m.add(sw.MOTIF_RED, *_torus((0, y, zp + 0.11 + 0.035 * k), ds.Z, rp * 1.02, 0.008, 20, 5),
+        zc0, zc1 = body_low - 0.075, body_low + 0.02
+        rc = rp * 1.12
+        m.add(sw.BELIAN, *_round((0, y, zc0), (0, y, zc1),
+                                 [(0.0, rp * 0.92), (0.012, rc), (0.03, rc * 1.06), (0.05, rc), (zc1 - zc0, rp * 0.95)],
+                                 18), piece="perch")
+        for k in range(2):  # red-painted rings carved round it
+            m.add(sw.MOTIF_RED, *_torus((0, y, zc0 + 0.02 + 0.026 * k), ds.Z, rc * 1.01, 0.006, 20, 5),
                   piece="red paint")
+        zp = zc0 - 0.12  # where the ornaments hang from
         for sg in (-1, 1):
-            for t in (-0.6, 0.0, 0.6):  # three toes a foot, curled round the perch
+            for t in (-0.6, 0.0, 0.6):  # three toes a foot, curled round the collar
                 p0 = np.array([0.0, y + sg * 0.03 * sc, body_low + 0.01 * sc])
-                p1 = np.array([rp * 1.1 * math.cos(t), y + sg * (0.03 * sc + rp * 0.3) + rp * 1.1 * math.sin(t),
-                               body_low - 0.06])
+                p1 = np.array([rc * 1.05 * math.cos(t), y + sg * (0.03 * sc + rc * 0.3) + rc * 1.05 * math.sin(t),
+                               zc0 + 0.03])
                 m.add(sw.BELIAN, *_rod(p0, p1, 0.012 * sc ** 0.5, 0.006, 8), piece="feet")
         # the stand: two crossed belian sleepers and four raking props lashed to the pole
         for d in (ds.X, ds.Y):
@@ -699,10 +780,11 @@ def _kenyalang_pole(m, v):
             _lash(m, (0, y, z), ds.Z, rp * (1 - 0.1 * z / H) + (0.065 if z > 1 else 0.0), 4, 0.009)
         # ornaments: a ring of beaded tassels hanging from the perch (the bird is dressed for the feast)
         zr = zp + 0.02
-        m.add(sw.RATTAN, *_torus((0, y, zr), ds.Z, rp * 1.3, 0.01, 22, 6), piece="ornaments")
+        rk = rp * 0.8 + 0.012  # a rattan ring tied round the pole under the collar
+        m.add(sw.RATTAN, *_torus((0, y, zr), ds.Z, rk, 0.01, 22, 6), piece="ornaments")
         for k in range(8):
             a = k * math.pi / 4 + 0.2
-            c = np.array([rp * 1.3 * math.cos(a), y + rp * 1.3 * math.sin(a), zr])
+            c = np.array([rk * math.cos(a), y + rk * math.sin(a), zr])
             drop = 0.28 + 0.08 * (k % 3)
             m.add(sw.RATTAN, *_rod(c, c - (0, 0, drop), 0.004, 0.004, 6), piece="ornaments")
             for b in range(3):
@@ -762,28 +844,92 @@ def _offering_platform(m, y, z, rp):
 
 # =========================================================================== the engkeramba guardian post
 # Ref: the engkeramba is a guardian figure carved from belian at the entrance of rural Iban longhouses, about five to
-# six feet tall, standing beside the entrance steps to ward off evil spirits (DayakDaily, Rumah Sambau); Iban and
-# Dayak guardian figures (NHB Singapore 1082226, 1081557) are blocky and frontal: a big head, arms held against the
-# body with the hands on the belly, short bent legs, often a hornbill-feather headdress; the face is stylised (round
-# eyes, a bar mouth), never naturalistic.
-def _soft(poly, r, style):
-    """*poly* with its corners rounded by *r* (style 2) or left square (style 1), never bigger than it was."""
-    if style < 1.5:
-        return poly
-    return poly.buffer(-r, 8, join_style=1).buffer(r, 8, join_style=1)
+# six feet tall, standing beside the entrance steps to ward off evil spirits and to welcome visitors (DayakDaily,
+# Rumah Sambau); Iban and Dayak guardian figures (NHB Singapore 1082226, 1081380, 1081557) are frontal and squat: a big
+# head on a short neck, arms bent at the elbow with the hands on the belly, knees bent and forward, a loincloth,
+# often a hornbill-feather headdress; carved from one log, so the body flows from hips to head without joints; the
+# face is stylised (round eyes, a bar mouth), never naturalistic.
+def _superellipse(rx, ry, p, n):
+    """(n, 2) points round a superellipse rx x ry: p = 2 an ellipse, higher p squarer with rounded corners."""
+    a = np.linspace(0.0, 2 * math.pi, n, endpoint=False)
+    c, s = np.cos(a), np.sin(a)
+    e = 2.0 / p
+    return np.column_stack([rx * np.sign(c) * np.abs(c) ** e, ry * np.sign(s) * np.abs(s) ** e])
+
+
+def _rings_solid(rings, c0, c1):
+    """(V, F): one closed solid through the closed rings (k, n, 3) in order, capped at the points c0 and c1."""
+    rings = np.asarray(rings, float)
+    k, n = rings.shape[:2]
+    V = np.vstack([rings.reshape(-1, 3), [c0, c1]])
+    i = np.arange(n)
+    j = (i + 1) % n
+    F = []
+    for s in range(k - 1):
+        lo, hi = s * n, (s + 1) * n
+        F += [np.column_stack([lo + i, lo + j, hi + j]), np.column_stack([lo + i, hi + j, hi + i])]
+    F += [np.column_stack([np.full(n, k * n), j, i]), np.column_stack([np.full(n, k * n + 1), (k - 1) * n + i,
+                                                                       (k - 1) * n + j])]
+    return _solid(V, np.vstack(F))
+
+
+def _loft_z(levels, p, n=24):
+    """A closed carving through level superellipse sections: *levels* rows of (z, cx, cy, rx, ry), bottom up."""
+    L = np.asarray(levels, float)
+    rings = [np.column_stack([cx + q[:, 0], cy + q[:, 1], np.full(n, z)])
+             for (z, cx, cy, rx, ry), q in ((row, _superellipse(row[3], row[4], p, n)) for row in L)]
+    return _rings_solid(rings, L[0, :3][[1, 2, 0]], L[-1, :3][[1, 2, 0]])
+
+
+def _sweep(path, radii, p=2.0, n=16):
+    """A closed limb along *path* (k, 3) whose sections, square to it, are superellipses *radii* across (no twist:
+    each section's frame is carried along from the last)."""
+    P = np.asarray(path, float)
+    T = np.gradient(P, axis=0)
+    T /= np.linalg.norm(T, axis=1, keepdims=True)
+    e1 = np.cross(T[0], ds.Z if abs(T[0][2]) < 0.9 else ds.X)
+    e1 /= np.linalg.norm(e1)
+    q = _superellipse(1.0, 1.0, p, n)
+    rings = []
+    for pt, t, r in zip(P, T, radii):
+        e1 = e1 - np.dot(e1, t) * t
+        e1 /= np.linalg.norm(e1)
+        e2 = np.cross(t, e1)
+        rings.append(pt + r * (q[:, :1] * e1 + q[:, 1:] * e2))
+    return _rings_solid(rings, P[0] - T[0] * 0.3 * radii[0], P[-1] + T[-1] * 0.3 * radii[-1])
+
+
+def _figure_levels(T, style):
+    """(t, cy, rx, ry) up the engkeramba's body (t: the share of the figure's height, widths in post thicknesses):
+    hips, waist, belly, chest, broad shoulders, a short neck, the big head and its crown."""
+    rows = ((0.285, 0.0, 0.36, 0.3), (0.3, 0.0, 0.41, 0.35), (0.33, 0.0, 0.43, 0.37), (0.37, 0.0, 0.39, 0.34),
+            (0.41, 0.0, 0.34, 0.31), (0.46, -0.01, 0.35, 0.33), (0.52, -0.01, 0.37, 0.33), (0.57, 0.0, 0.41, 0.32),
+            (0.605, 0.0, 0.46, 0.31), (0.63, 0.0, 0.44, 0.28), (0.645, 0.0, 0.3, 0.22), (0.66, 0.0, 0.2, 0.19),
+            (0.675, -0.01, 0.2, 0.19), (0.69, -0.02, 0.32, 0.31), (0.715, -0.02, 0.39, 0.37),
+            (0.76, -0.02, 0.42, 0.4), (0.81, -0.02, 0.42, 0.4), (0.845, -0.02, 0.38, 0.36), (0.87, -0.01, 0.28, 0.26),
+            (0.885, 0.0, 0.1, 0.09))
+    out = []
+    for t, cy, rx, ry in rows:
+        if style >= 2 and t > 0.68:  # the rounded style: an oval head, taller than wide, its crown domed
+            rx, ry = rx * 0.93, ry * 0.95
+        out.append((t, cy * T, rx * T, ry * T))
+    return out
 
 
 def _engkeramba(m, v):
     H, T, f, style = v["height"], v["thick"], v["figure"], int(round(v["style"]))
     z0, hf = H * (1 - f), H * f
     rnd = style >= 2
+    p = 2.0 if rnd else 5.0  # the sections' shape: round, or a square with rounded corners
+    plump = 1.12 if rnd else 1.0  # the rounded style's limbs are fuller
 
     def zz(t):
         return z0 + t * hf
 
     # the post: a hewn belian post, its edges chamfered (rounded in the rounded style), carved bands on its faces
-    sec = _soft(box(-T / 2, -T / 2, T / 2, T / 2), 0.18 * T, style)
-    if not rnd:
+    if rnd:
+        sec = box(-T / 2, -T / 2, T / 2, T / 2).buffer(-0.18 * T, 8, join_style=1).buffer(0.18 * T, 8, join_style=1)
+    else:
         c = 0.06 * T
         sec = Polygon([(-T / 2 + c, -T / 2), (T / 2 - c, -T / 2), (T / 2, -T / 2 + c), (T / 2, T / 2 - c),
                        (T / 2 - c, T / 2), (-T / 2 + c, T / 2), (-T / 2, T / 2 - c), (-T / 2, -T / 2 + c)])
@@ -810,115 +956,131 @@ def _engkeramba(m, v):
         band.append(dm.difference(dm.buffer(-0.022 * T)))
     carving = _clean(shapely.unary_union(band).intersection(box(-0.45 * T, 0.05 * H, 0.45 * T, z0 - 0.01)))
     e = 0.012 + 0.03 * T  # how far the carving stands out
+    _relief(m, sw.BELIAN, carving, -T / 2 + 0.003 - e, -T / 2 + 0.003, "post carving")
+    _relief(m, sw.BELIAN, carving, T / 2 - 0.003, T / 2 - 0.003 + e, "post carving")
+
+    # the body: hips, waist, belly, chest, shoulders, neck and head carved as one flowing piece
+    levels = _figure_levels(T, style)
+    m.add(sw.BELIAN, *_loft_z([(zz(t), 0.0, cy, rx, ry) for t, cy, rx, ry in levels], p, 28), piece="figure")
+    lv = np.array(levels)
+
+    def at(t):
+        """(cy, rx, ry) of the body's section at *t*."""
+        return tuple(np.interp(t, lv[:, 0], lv[:, k]) for k in (1, 2, 3))
+
+    def front(x, t, out=0.0):
+        """The y of the body's front at *x* across and *t* up (*out* further forward)."""
+        cy, rx, ry = at(t)
+        u = min(0.98, abs(x) / rx)
+        return cy - ry * (1 - u ** p) ** (1 / p) - out
+
+    def on_front(xs, t, out=0.0):
+        return np.array([[x, front(x, t, out), zz(t)] for x in xs])
+
+    # the legs: bent at the knee, the knees forward, the feet flat on the post's top, a gap between them
     for sg in (-1, 1):
-        if sg < 0:
-            _relief(m, sw.BELIAN, carving, -T / 2 + 0.003 - e, -T / 2 + 0.003, "post carving")
-        else:
-            _relief(m, sw.BELIAN, carving, T / 2 - 0.003, T / 2 - 0.003 + e, "post carving")
-    # the legs: short and bent at the knee, feet flat on the post's top, a gap between them
-    leg = Polygon([(-0.46, 0.0), (0.32, 0.0), (0.32, 0.05), (0.16, 0.07), (0.22, 0.15), (0.36, 0.27), (0.3, 0.32),
-                   (-0.3, 0.32), (-0.38, 0.21), (-0.44, 0.15), (-0.3, 0.07), (-0.46, 0.05)])
-    leg = affinity.scale(leg, T, hf, origin=(0, 0))
-    leg = affinity.translate(_soft(leg, 0.05 * T, style), 0.0, z0)
-    for sg in (-1, 1):
-        x0, x1 = sorted((sg * 0.06 * T, sg * 0.44 * T))
-        m.add(sw.BELIAN, *ds.side_profile(leg, x0, x1), piece="legs")
-        for k in range(3):  # carved toes
-            x = sg * (0.13 + 0.11 * k) * T
-            m.add(sw.BELIAN, *_box_along((x, -0.4 * T, z0 + 0.004), (x, -0.5 * T + 0.01, z0 + 0.004), 0.08 * T,
-                                         0.05 * hf, 0.01 * T), piece="feet")
-        # bands round the calves
-        m.add(sw.BELIAN, *_box_along((x0 - 0.01 * T if sg < 0 else x0, -0.1 * T, zz(0.11)),
-                                     (x1 + (0.0 if sg < 0 else 0.0), -0.1 * T, zz(0.11)), 0.62 * T, 0.03 * hf,
-                                     0.01 * T), piece="leg bands")
-    # the body: hips with a loincloth, torso, shoulders, neck and a big head
-    hips = _soft(box(-0.44 * T, -0.4 * T, 0.44 * T, 0.4 * T), 0.12 * T, style)
-    m.add(sw.BELIAN, *ds.prism(hips, zz(0.3), zz(0.4)), piece="figure")
-    torso = _soft(box(-0.33 * T, -0.36 * T, 0.33 * T, 0.36 * T), 0.14 * T, style)
-    if rnd:
-        m.add(sw.BELIAN, *_moved_xyz(sw.lathe([(0, 0), (0.36 * T, 0), (0.37 * T, 0.13 * hf), (0.34 * T, 0.26 * hf),
-                                               (0, 0.26 * hf)], 24), (0, 0, zz(0.39))), piece="figure")
-    else:
-        m.add(sw.BELIAN, *ds.prism(torso, zz(0.39), zz(0.65)), piece="figure")
-    sh = _soft(box(-0.48 * T, -0.3 * T, 0.48 * T, 0.3 * T), 0.1 * T, style)
-    m.add(sw.BELIAN, *ds.prism(sh, zz(0.6), zz(0.66)), piece="figure")
-    m.add(sw.BELIAN, *ds.prism(ds.circle(0, 0, 0.2 * T, 28), zz(0.65), zz(0.69)), piece="figure")
-    # chest: raised ribs and a navel carved on the front
+        rows = ((0.0, 0.0, 0.13), (0.04, -0.01, 0.12), (0.08, -0.04, 0.14), (0.12, -0.1, 0.155), (0.165, -0.19, 0.16),
+                (0.2, -0.18, 0.165), (0.25, -0.12, 0.17), (0.3, -0.05, 0.17), (0.335, -0.02, 0.16))
+        m.add(sw.BELIAN, *_loft_z([(zz(t), sg * 0.25 * T, cy * T, r * T * plump, r * T * plump)
+                                   for t, cy, r in rows], p, 20), piece="legs")
+        # the foot: a flat rounded foot with three carved toes
+        m.add(sw.BELIAN, *_loft_z([(z0, sg * 0.25 * T, -0.12 * T, 0.13 * T, 0.24 * T),
+                                   (z0 + 0.025 * hf, sg * 0.25 * T, -0.12 * T, 0.13 * T, 0.24 * T),
+                                   (z0 + 0.04 * hf, sg * 0.25 * T, -0.08 * T, 0.1 * T, 0.16 * T)], p, 20),
+              piece="feet")
+        for k in range(3):
+            x = sg * (0.17 + 0.08 * k) * T
+            m.add(sw.BELIAN, *ds._ellipsoid(x, -0.35 * T, z0 + 0.018 * hf, 0.035 * T, 0.05 * T, 0.018 * hf, 10, 6),
+                  piece="feet")
+        # a band round each calf
+        m.add(sw.BELIAN, *_torus((sg * 0.25 * T, -0.06 * T, zz(0.1)), ds.Z, 0.15 * T * plump, 0.018 * T, 20, 5),
+              piece="leg bands")
+    # the loincloth (sirat) hanging in front between the knees, with a carved zigzag
+    yl = front(0.0, 0.33)
+    lc = box(-0.12 * T, zz(0.17), 0.12 * T, zz(0.36))
+    m.add(sw.BELIAN, *ds.front_profile(lc, yl - 0.08 * T, yl + 0.04 * T), piece="loincloth")
+    zz_line = LineString([(-0.08 * T + 0.16 * T * (k % 2), zz(0.2) + k * 0.03 * hf) for k in range(6)])
+    _relief(m, sw.BELIAN, zz_line.buffer(0.015 * T, 3), yl - 0.1 * T, yl - 0.079 * T, "loincloth")
+    # the belt: three coils of rattan round the waist, following its section
     for k in range(3):
-        m.add(sw.BELIAN, *_box_along((-0.24 * T, -0.36 * T, zz(0.5 + 0.035 * k)), (0.24 * T, -0.36 * T,
-                                                                                    zz(0.5 + 0.035 * k)),
-                                     0.02 * T + 0.006, 0.012 * hf, 0.0), piece="body carving")
-    m.add(sw.BELIAN, *_torus((0, -0.36 * T, zz(0.44)), ds.Y, 0.04 * T, 0.012 * T, 14, 5), piece="body carving")
-    # the loincloth (sirat) hanging in front with a carved zigzag
-    lc = box(-0.12 * T, zz(0.17), 0.12 * T, zz(0.39))
-    m.add(sw.BELIAN, *ds.front_profile(lc, -0.45 * T, -0.38 * T), piece="loincloth")
-    zz_line = LineString([(-0.08 * T + 0.16 * T * (k % 2), zz(0.2) + k * 0.035 * hf) for k in range(6)])
-    _relief(m, sw.BELIAN, zz_line.buffer(0.015 * T, 3), -0.47 * T, -0.449 * T, "loincloth")
-    # the head
-    head = _soft(box(-0.42 * T, -0.4 * T, 0.42 * T, 0.4 * T), 0.16 * T, style)
-    if rnd:  # a rounded head: soft corners and a domed crown
-        m.add(sw.BELIAN, *ds.prism(head, zz(0.68), zz(0.84)), piece="figure")
-        m.add(sw.BELIAN, *ds._ellipsoid(0, 0, zz(0.835), 0.41 * T, 0.39 * T, 0.04 * hf, 32, 10), piece="figure")
-    else:
-        m.add(sw.BELIAN, *ds.prism(head, zz(0.68), zz(0.86)), piece="figure")
-    # the stylised face: a brow ridge, round staring eyes, a flat nose and a bar mouth with teeth
-    yf = -0.4 * T
-    m.add(sw.BELIAN, *_box_along((-0.32 * T, yf, zz(0.815)), (0.32 * T, yf, zz(0.815)), 0.07 * T, 0.03 * hf,
-                                 0.01 * T), piece="face carving")
+        t = 0.355 + k * 0.022
+        cy, rx, ry = at(t)
+        ring = Polygon(_superellipse(rx + 0.03 * T, ry + 0.03 * T, p, 32)).difference(
+            Polygon(_superellipse(rx - 0.02 * T, ry - 0.02 * T, p, 32)))
+        m.add(sw.RATTAN, *ds._moved(ds.prism(ring, zz(t) - 0.008 * hf, zz(t) + 0.008 * hf), 0.0, cy), piece="belt")
+    # chest: raised ribs following the chest's curve, and a navel
+    for k in range(3):
+        t = 0.49 + 0.035 * k
+        xs = np.linspace(-0.25 * T, 0.25 * T, 9)
+        m.add(sw.BELIAN, *_sweep(on_front(xs, t, -0.004 * T), np.full(9, 0.018 * T), 4.0, 8), piece="body carving")
+    m.add(sw.BELIAN, *_torus((0, front(0.0, 0.44), zz(0.44)), ds.Y, 0.04 * T, 0.012 * T, 14, 5),
+          piece="body carving")
+    # the arms: upper arms down the sides, bent elbows tucked back, forearms forward with the hands on the belly
     for sg in (-1, 1):
-        c = (sg * 0.17 * T, yf - 0.004, zz(0.79))
+        sh = np.array([sg * 0.38 * T, 0.0, zz(0.6)])
+        el = np.array([sg * 0.42 * T, 0.05 * T, zz(0.47)])
+        hand = np.array([sg * 0.13 * T, front(0.13 * T, 0.445, 0.05 * T), zz(0.445)])
+        path = [sh, sh + (el - sh) * 0.5, el, el + (0, -0.12 * T, -0.01 * hf),
+                el + (hand - el) * 0.55 + (sg * 0.06 * T, 0, 0), hand]
+        radii = np.array([0.095, 0.085, 0.07, 0.068, 0.062, 0.055]) * T * plump
+        m.add(sw.BELIAN, *_sweep(path, radii, p, 16), piece="arms")
+        m.add(sw.BELIAN, *ds._ellipsoid(*(hand + (0, -0.01 * T, 0)), 0.08 * T * plump, 0.05 * T * plump,
+                                        0.06 * T * plump, 12, 7), piece="arms")
+        for k in range(3):  # carved fingers, square-cut or rounded
+            f0 = hand + (sg * (0.02 - 0.03 * k) * T, -0.05 * T * plump, -0.04 * T)
+            f1 = f0 + ((-sg) * 0.06 * T, 0.0, 0.0)
+            if rnd:
+                m.add(sw.BELIAN, *_round(f0, f1, [(0.0, 0.004 * T), (0.006 * T, 0.014 * T), (0.05 * T, 0.013 * T),
+                                                  (0.06 * T, 0.005 * T)], 10), piece="arms")
+            else:
+                m.add(sw.BELIAN, *_box_along(f0, f1, 0.02 * T, 0.03 * T, 0.004 * T), piece="arms")
+        # an armlet round each upper arm
+        m.add(sw.BELIAN, *_torus(sh + (el - sh) * 0.45, el - sh, 0.085 * T * plump, 0.012 * T, 14, 5),
+              piece="armlets")
+    # the stylised face on the head's front: a brow ridge, round staring eyes, a flat nose and a bar mouth with teeth
+    m.add(sw.BELIAN, *_sweep(on_front(np.linspace(-0.3 * T, 0.3 * T, 11), 0.815, -0.006 * T), np.full(11, 0.03 * T),
+                             4.0, 8), piece="face carving")
+    for sg in (-1, 1):
+        x = sg * 0.17 * T
+        c = np.array([x, front(x, 0.785), zz(0.785)])
         m.add(sw.BELIAN, *_torus(c, ds.Y, 0.075 * T, 0.022 * T, 18, 6), piece="face carving")
-        m.add(sw.BELIAN, *_rod(np.array(c) + (0, 0.02, 0), np.array(c) - (0, 0.025 * T, 0), 0.04 * T, 0.035 * T, 14),
+        m.add(sw.BELIAN, *_rod(c + (0, 0.03 * T, 0), c - (0, 0.03 * T, 0), 0.045 * T, 0.04 * T, 14),
               piece="face carving")
+        sp = _spiral(0.0, 0.0, 0.035 * T, 0.005 * T, 1.4, n=24)  # a spiral cut on each eyeball
+        groove = LineString(sp).buffer(0.006 * T, 3)
+        _relief(m, sw.MOTIF_WHITE, groove, c[1] - 0.03 * T - 0.002, c[1] - 0.03 * T + 0.002, "eye paint",
+                at=(x, 0.0, c[2]))
         # long earlobes with ear plugs, as Iban men wore them
-        ear = (sg * 0.42 * T, 0.0, zz(0.76))
-        m.add(sw.BELIAN, *_rod(np.array(ear) - (sg * 0.03 * T, 0, 0), np.array(ear) - (0, 0, 0.07 * hf),
-                               0.035 * T, 0.03 * T, 10), piece="ears")
-        m.add(sw.BELIAN, *_torus(np.array(ear) - (sg * 0.01 * T, 0, 0.07 * hf), ds.X, 0.03 * T, 0.01 * T, 12, 5),
-              piece="ears")
-    m.add(sw.BELIAN, *ds.side_profile(Polygon([(yf, zz(0.81)), (yf - 0.06 * T, zz(0.73)), (yf, zz(0.72))]),
-                                      -0.06 * T, 0.06 * T), piece="face carving")
-    m.add(sw.BELIAN, *_box_along((-0.2 * T, yf - 0.01, zz(0.705)), (0.2 * T, yf - 0.01, zz(0.705)), 0.04 * T,
-                                 0.04 * hf, 0.008 * T), piece="face carving")
+        _cy, rx, _ry = at(0.76)
+        ear = np.array([sg * (rx - 0.02 * T), _cy, zz(0.76)])
+        m.add(sw.BELIAN, *_rod(ear, ear - (0, 0, 0.07 * hf), 0.035 * T, 0.03 * T, 10), piece="ears")
+        m.add(sw.BELIAN, *_torus(ear + (sg * 0.02 * T, 0, -0.07 * hf), ds.X, 0.03 * T, 0.01 * T, 12, 5), piece="ears")
+    yf = front(0.0, 0.77)
+    m.add(sw.BELIAN, *ds.side_profile(Polygon([(yf + 0.02 * T, zz(0.81)), (front(0.0, 0.73) - 0.07 * T, zz(0.73)),
+                                               (front(0.0, 0.72) + 0.02 * T, zz(0.72))]), -0.06 * T, 0.06 * T),
+          piece="face carving")
+    m.add(sw.BELIAN, *_sweep(on_front(np.linspace(-0.2 * T, 0.2 * T, 9), 0.705, -0.004 * T), np.full(9, 0.022 * T),
+                             4.0, 8), piece="face carving")
     for k in range(6):
         x = -0.15 * T + k * 0.06 * T
-        m.add(sw.MOTIF_WHITE, *ds.block(x - 0.018 * T, yf - 0.032 * T, zz(0.69), x + 0.018 * T, yf - 0.012,
+        y = front(x, 0.705)
+        m.add(sw.MOTIF_WHITE, *ds.block(x - 0.018 * T, y - 0.032 * T, zz(0.69), x + 0.018 * T, y + 0.01 * T,
                                         zz(0.72)), piece="teeth")
-    # the arms: upper arms close at the sides, forearms bent so the hands rest on the belly
-    for sg in (-1, 1):
-        sh_p = np.array([sg * 0.41 * T, 0.0, zz(0.62)])
-        el = np.array([sg * 0.42 * T, 0.02 * T, zz(0.47)])
-        hand = np.array([sg * 0.13 * T, -0.39 * T, zz(0.45)])
-        if rnd:
-            m.add(sw.BELIAN, *_rod(sh_p, el, 0.075 * T, 0.065 * T, 14), piece="arms")
-            m.add(sw.BELIAN, *_rod(el, hand, 0.065 * T, 0.055 * T, 14), piece="arms")
-            m.add(sw.BELIAN, *ds._ellipsoid(*el, 0.07 * T, 0.07 * T, 0.07 * T, 12, 7), piece="arms")
-        else:
-            m.add(sw.BELIAN, *_box_along(sh_p + (0, 0, 0.02 * hf), el - (0, 0, 0.03 * hf), 0.14 * T, 0.14 * T,
-                                         0.02 * T), piece="arms")
-            m.add(sw.BELIAN, *_box_along(el, hand, 0.12 * T, 0.12 * T, 0.02 * T), piece="arms")
-        m.add(sw.BELIAN, *ds._ellipsoid(*(hand + (0, -0.01 * T, 0)), 0.08 * T, 0.05 * T, 0.06 * T, 10, 6),
-              piece="arms")
-        for k in range(3):  # carved fingers
-            m.add(sw.BELIAN, *_box_along(hand + (sg * (0.02 - 0.03 * k) * T, -0.05 * T, -0.04 * T),
-                                         hand + (sg * (0.02 - 0.03 * k) * T + (-sg) * 0.06 * T, -0.05 * T,
-                                                 -0.04 * T), 0.02 * T, 0.03 * T, 0.004 * T), piece="arms")
-        # an armlet round each upper arm
-        m.add(sw.BELIAN, *_torus(sh_p + (el - sh_p) * 0.45, el - sh_p, 0.072 * T, 0.012 * T, 14, 5),
-              piece="armlets")
     # the headdress: a band round the head and hornbill tail feathers standing up in a fan, the tallest at the top
-    m.add(sw.BELIAN, *ds.prism(_soft(box(-0.43 * T, -0.41 * T, 0.43 * T, 0.41 * T), 0.16 * T, style), zz(0.845),
-                               zz(0.885)), piece="headdress")
+    cyb, rxb, ryb = at(0.845)
+    hb = Polygon(_superellipse(rxb + 0.025 * T, ryb + 0.025 * T, p, 32))
+    m.add(sw.BELIAN, *ds._moved(ds.prism(hb, zz(0.84), zz(0.88)), 0.0, cyb), piece="headdress")
     for k in range(12):  # a row of beads round the band
         a = 2 * math.pi * k / 12
-        m.add(sw.MOTIF_YELLOW, *ds._ellipsoid(0.44 * T * math.cos(a), 0.42 * T * math.sin(a), zz(0.865), 0.02 * T,
-                                              0.02 * T, 0.02 * T, 8, 5), piece="beads")
+        q = _superellipse(rxb + 0.03 * T, ryb + 0.03 * T, p, 12)[k]
+        m.add(sw.MOTIF_YELLOW, *ds._ellipsoid(q[0], cyb + q[1], zz(0.86), 0.02 * T, 0.02 * T, 0.02 * T, 8, 5),
+              piece="beads")
     for k in range(5):
         t = (k - 2) / 2  # -1 .. 1
         top = H - (0.0 if k == 2 else 0.025 * hf * abs(t) + 0.01 * hf)
         xc = t * 0.3 * T
         fw = 0.08 * T
-        feather = Polygon([(xc - fw / 2, zz(0.87)), (xc + fw / 2, zz(0.87)),
+        feather = Polygon([(xc - fw / 2, zz(0.86)), (xc + fw / 2, zz(0.86)),
                            (xc + fw / 2 + t * 0.04 * T, top - 0.03 * hf), (xc + t * 0.05 * T, top),
                            (xc - fw / 2 + t * 0.04 * T, top - 0.03 * hf)])
         _relief(m, sw.BELIAN, feather, -0.012 * T - 0.01, 0.012 * T + 0.01, "headdress")
@@ -927,23 +1089,23 @@ def _engkeramba(m, v):
             bnd = feather.intersection(box(-T, zb2 - 0.008 * hf, T, zb2))
             col = sw.MOTIF_BLACK if b == 0 else sw.MOTIF_WHITE
             _relief(m, col, bnd, -0.012 * T - 0.013, -0.012 * T - 0.009, "black paint" if b == 0 else "white paint")
-    # bunga terung tattoo rosettes carved on the shoulders and the throat, a bead necklace and a rattan belt
+    # bunga terung tattoo rosettes carved on the shoulders and the throat, and a bead necklace
     ang = np.linspace(0, 2 * math.pi, 97)[:-1]
-    for c, R in (((-0.26 * T, zz(0.565)), 0.075 * T), ((0.26 * T, zz(0.565)), 0.075 * T), ((0.0, zz(0.655)),
-                                                                                             0.06 * T)):
+    for (cx, t), R in (((-0.24 * T, 0.56), 0.075 * T), ((0.24 * T, 0.56), 0.075 * T), ((0.0, 0.6), 0.06 * T)):
         rr = R * (0.78 + 0.22 * np.cos(8 * ang))
-        flower = Polygon(np.column_stack([c[0] + rr * np.cos(ang), c[1] + rr * np.sin(ang)]))
-        sp = LineString(_spiral(c[0], c[1], 0.5 * R, 0.08 * R, 1.6)).buffer(0.06 * R, 4)
+        flower = Polygon(np.column_stack([cx + rr * np.cos(ang), zz(t) + rr * np.sin(ang)]))
+        sp = LineString(_spiral(cx, zz(t), 0.5 * R, 0.08 * R, 1.6)).buffer(0.06 * R, 4)
         ring = flower.difference(flower.buffer(-0.16 * R)).union(sp)
-        yr = -0.36 * T if abs(c[0]) > 1e-9 else -0.3 * T
-        _relief(m, sw.BELIAN, _clean(ring, 1e-5), yr - 0.012 * T - 0.004, yr + 0.002, "tattoo carving")
+        yr = max(front(cx - R, t), front(cx + R, t), front(cx, t))  # the deepest point of the body under it
+        _relief(m, sw.BELIAN, _clean(ring, 1e-5), front(cx, t) - 0.012 * T, yr + 0.006 * T, "tattoo carving")
+    cyn, rxn, ryn = at(0.628)
     for k in range(15):
-        t = math.pi * (0.12 + 0.76 * k / 14)
-        c = (0.27 * T * math.cos(t), -0.27 * T * math.sin(t) - 0.03 * T, zz(0.645) - 0.012 * hf * math.sin(t))
+        a = math.pi * (0.12 + 0.76 * k / 14)
+        q = np.array([rxn * math.cos(a), -ryn * math.sin(a)])
+        q = q / max(1e-9, (abs(q[0] / rxn) ** p + abs(q[1] / ryn) ** p) ** (1 / p))  # on the section's outline
+        c = (q[0], cyn + q[1], zz(0.628) - 0.01 * hf * math.sin(a))
         m.add(sw.MOTIF_YELLOW if k % 2 else sw.MOTIF_WHITE, *ds._ellipsoid(*c, 0.03 * T, 0.03 * T, 0.03 * T, 10, 6),
               piece="beads" if k % 2 else "white beads")
-    for k in range(3):
-        m.add(sw.RATTAN, *_torus((0, 0, zz(0.37) + k * 0.018 * hf), ds.Z, 0.44 * T, 0.012 * T, 36, 6), piece="belt")
     # river stones packed round the foot of the post
     rng = _rng(H, T)
     for k in range(10):
@@ -959,32 +1121,88 @@ def _engkeramba(m, v):
 # diamonds with iron hooks (buah ginti) and stepped zigzag bands, with a border of tumpal triangles (ISEAS glossary;
 # Cornell pua with crocodile pattern; Logo Pusaka collection notes; WovenSouls motif guide). Carved bilik and gable
 # boards are cut in low relief, the ground often painted black with the motifs left light and touched with red.
-MOTIF_ASPECT = {1: 1.0, 2: 2.0, 3: 1.4, 4: 1.0, 5: 2.0}  # width / height of one motif's cell
+MOTIF_ASPECT = {1: 1.0, 2: 2.0, 3: 1.4, 4: 1.0, 5: 2.0}  # width / height of one motif's own cell
+MOTIF_GAP = 0.035  # the dark ground left between raised strokes, in cell heights
 
 
-def motif_shapes(kind: int) -> dict:
-    """One motif in a cell 1 high and MOTIF_ASPECT wide, centred on (0, 0): "raise" (the relief, its grooves cut
-    in as holes), "detail" (a second, higher layer: eyes, ridges, buds) and "paint" (red touches)."""
-    a = MOTIF_ASPECT[kind]
+def _scroll(c, r, start, width, turns=1.25, cw=False):
+    """A spiral scroll *r* round about *c*, its outer end at angle *start*, *width* thick, a knob at its heart:
+    the hooked tendril pua fills its spaces with."""
+    sp = _spiral(c[0], c[1], r, 0.16 * r, turns, start, n=max(10, int(15 * turns)), cw=cw)
+    return LineString(sp).buffer(width / 2, 3).union(Point(sp[-1]).buffer(width * 0.7, 6)), sp[-1]
+
+
+def _fill_gaps(geom, cell, gap=MOTIF_GAP, rmin=0.05, most=16):
+    """(scrolls, hearts, diamonds): the empty spaces round *geom* inside *cell* filled the way pua leaves no ground
+    bare: the biggest space first, a hooked scroll sprouting from the nearest stroke curls into each space big
+    enough; little diamonds (buah) go in the smaller ones left."""
+    free = cell.buffer(-gap, join_style=2).difference(geom.buffer(gap, 3))
+    scrolls, hearts, diamonds = [], [], []
+    for i in range(most + 10):
+        if free.is_empty:
+            break
+        (cx, cz), (bx, bz) = shapely.maximum_inscribed_circle(free, 0.004).coords
+        r = math.hypot(bx - cx, bz - cz)
+        if r < 0.45 * rmin:
+            break
+        if r >= rmin and len(scrolls) < most:
+            w = min(0.06, max(0.024, 0.3 * r))
+            s, heart = _scroll((cx, cz), r + gap + 0.3 * w, math.atan2(bz - cz, bx - cx), w, 1.1 + 0.3 * (i % 2),
+                               cw=bool(i % 2))
+            scrolls.append(s)
+            hearts.append(Point(heart).buffer(0.45 * w, 6))
+            free = free.difference(s.buffer(gap, 3))
+        else:
+            d = Polygon([(cx, cz - r), (cx + 0.8 * r, cz), (cx, cz + r), (cx - 0.8 * r, cz)])
+            diamonds.append(d.difference(d.buffer(-0.35 * r, join_style=2)).union(d.buffer(-0.6 * r, join_style=2)))
+            free = free.difference(d.buffer(gap, 3))
+    return scrolls, hearts, diamonds
+
+
+def _fit(g, a, w0, h0, fill=0.94):
+    """*g* (drawn w0 wide and h0 tall about the origin) scaled evenly to fill a cell *a* x 1."""
+    k = fill * min(a / w0, 1.0 / h0)
+    return affinity.scale(g, k, k, origin=(0, 0))
+
+
+def motif_shapes(kind: int, aspect: float | None = None) -> dict:
+    """One motif filling a cell *aspect* wide (its own MOTIF_ASPECT when not given) and 1 high, centred on (0, 0):
+    "raise" (the relief, its grooves cut in as holes), "detail" (a second, higher layer: eyes, ridges, buds, the
+    scrolls' hearts) and "paint" (red touches). The main figure fills about 90 % of the cell and hooked scrolls and
+    little diamonds fill the spaces round it, so the board is covered edge to edge like a real pua kumbu."""
+    a = float(aspect or MOTIF_ASPECT[kind])
     raise_, detail, paint = [], [], []
-    if kind == 1:  # a vine: an S stem with hooked tendrils, leaves and buds
-        t = np.linspace(-1.0, 1.0, 40)
-        stem = np.column_stack([0.42 * t, 0.3 * np.sin(math.pi * t) * 0.9])
-        raise_.append(LineString(stem).buffer(0.032, 6))
-        for k, (u, cw) in enumerate(((-0.75, False), (-0.35, True), (0.05, False), (0.45, True), (0.8, False))):
-            p = np.array([0.42 * u, 0.27 * math.sin(math.pi * u)])
-            q = p + (0.06, 0.18 if not cw else -0.18)
-            raise_.append(_hook(p, q, 0.14, 0.026, 1.25, cw=cw, res=6))
-            leaf_c = p + (-0.07, -0.1 if not cw else 0.1)
-            leaf = affinity.rotate(shapely.affinity.scale(Point(0, 0).buffer(0.05, 12), 1.0, 0.45),
-                                   35 if not cw else -35, origin=(0, 0))
-            leaf = affinity.translate(leaf, *leaf_c)
-            vein = LineString([(leaf_c[0] - 0.035, leaf_c[1]), (leaf_c[0] + 0.035, leaf_c[1])]).buffer(0.006)
-            raise_.append(leaf.union(LineString([p, leaf_c]).buffer(0.012)).difference(
-                affinity.rotate(vein, 35 if not cw else -35, origin=tuple(leaf_c))))
-            paint.append(Point(*(q + (0.0, 0.0))).buffer(0.018, 8))
-        for sg in (-1, 1):
-            detail.append(Point(sg * 0.42, 0.0).buffer(0.035, 10))  # buds at the stem's ends
+    if kind == 1:  # a vine: one meandering stem along the whole cell, scrolls hanging off it in mirrored pairs
+        A = 0.22
+
+        def zs(x):  # level at the cell's edges, so it runs on smoothly into the next cell (mirrored or not)
+            return A * np.cos(2 * math.pi * np.asarray(x) / a)
+
+        x = np.linspace(-a / 2 - 0.03, a / 2 + 0.03, 64)
+        raise_.append(LineString(np.column_stack([x, zs(x)])).buffer(0.032, 4))
+        for side in (-1, 1):
+            cw = side > 0
+            # a big scroll hanging off the crest, curling in under it
+            p, q = np.array([side * 0.05 * a, float(zs(side * 0.05 * a))]), np.array([side * 0.2 * a, -0.08])
+            raise_.append(_hook(p, q, 0.3, 0.052, 1.3, cw=cw, res=4))
+            a0 = math.atan2(*(q - p)[::-1]) + (-1 if cw else 1) * math.pi / 2
+            heart = q + 0.15 * np.array([math.cos(a0), math.sin(a0)])  # the scroll's heart (as _hook curls it)
+            detail.append(Point(*heart).buffer(0.032, 8))  # a bud there, touched with red
+            paint.append(Point(*heart).buffer(0.018, 6))
+            # a tendril rising off the stem's slope into the upper corner, and one dropping below the trough
+            t = side * 0.3 * a
+            p2 = np.array([t, float(zs(t))])
+            raise_.append(_hook(p2, p2 + (side * 0.1 * a, 0.2), 0.2, 0.04, 1.25, cw=not cw, res=4))
+            t = side * 0.42 * a
+            p3 = np.array([t, float(zs(t))])
+            raise_.append(_hook(p3, p3 + (-side * 0.06 * a, -0.14), 0.12, 0.032, 1.2, cw=not cw, res=4))
+            for t, dz in ((side * 0.13 * a, 0.09), (side * 0.36 * a, -0.08)):  # pointed leaves with cut veins
+                c = np.array([t, float(zs(t)) + dz])
+                ang = math.degrees(math.atan2(dz, side * 0.05))
+                leaf = affinity.rotate(affinity.scale(Point(0, 0).buffer(0.06, 10), 1.0, 0.42), ang, origin=(0, 0))
+                vein = affinity.rotate(LineString([(-0.045, 0.0), (0.045, 0.0)]), ang, origin=(0, 0))
+                raise_.append(affinity.translate(leaf.difference(vein.buffer(0.006, 2)), *c))
+        detail.append(Point(0.0, A).buffer(0.035, 8))  # a bud where the pair springs from the crest
     elif kind == 2:  # a crocodile: long body, open jaws with teeth, bent legs with claws, a hooked tail, scutes
         body = affinity.scale(Point(0, 0).buffer(0.5, 24), 0.95, 0.17)
         head = Polygon([(0.38, -0.08), (0.62, -0.06), (0.86, -0.02), (0.88, 0.0), (0.66, 0.02), (0.86, 0.06),
@@ -995,20 +1213,22 @@ def motif_shapes(kind: int) -> dict:
         for x0, up in ((0.22, 1), (-0.25, 1), (0.22, -1), (-0.25, -1)):
             knee = (x0 + 0.1, up * 0.25)
             foot = (x0 - 0.02, up * 0.4)
-            legs.append(LineString([(x0, up * 0.05), knee, foot]).buffer(0.04, 6))
+            legs.append(LineString([(x0, up * 0.05), knee, foot]).buffer(0.045, 6))
             for k in range(3):
-                legs.append(LineString([foot, (foot[0] - 0.07 + 0.07 * k, foot[1] + up * 0.07)]).buffer(0.014, 4))
+                legs.append(LineString([foot, (foot[0] - 0.07 + 0.07 * k, foot[1] + up * 0.07)]).buffer(0.016, 4))
         croc = shapely.unary_union([body, head, tail] + legs)
         teeth = [Polygon([(0.62 + 0.05 * k, 0.02), (0.645 + 0.05 * k, 0.05), (0.67 + 0.05 * k, 0.02)])
                  for k in range(4)]
         scales = [affinity.translate(Polygon([(0, -0.025), (0.03, 0), (0, 0.025), (-0.03, 0)]), x, 0.0)
                   for x in np.linspace(-0.32, 0.3, 9)]
-        raise_.append(croc.difference(shapely.unary_union(scales + [Point(0.52, 0.06).buffer(0.025, 10)]))
-                      .union(shapely.unary_union(teeth)))
-        detail.append(Point(0.52, 0.06).buffer(0.012, 10))
-        detail += [affinity.translate(Polygon([(-0.02, 0.0), (0.0, 0.045), (0.02, 0.0)]), x, 0.075)
-                   for x in np.linspace(-0.34, 0.32, 10)]
-        paint += [s.buffer(-0.008) for s in scales[::2]]
+        fig = croc.difference(shapely.unary_union(scales + [Point(0.52, 0.06).buffer(0.025, 10)]))
+        fig = fig.union(shapely.unary_union(teeth))
+        raise_.append(_fit(fig, a, 1.78, 0.96))
+        detail.append(_fit(shapely.unary_union(
+            [Point(0.52, 0.06).buffer(0.012, 10)] + [affinity.translate(Polygon([(-0.02, 0.0), (0.0, 0.045),
+                                                                                  (0.02, 0.0)]), x, 0.075)
+                                                     for x in np.linspace(-0.34, 0.32, 10)]), a, 1.78, 0.96))
+        paint.append(_fit(shapely.unary_union([s.buffer(-0.008) for s in scales[::2]]), a, 1.78, 0.96))
     elif kind == 3:  # a hornbill: body, head with the great casque spiral, long beak, banded tail, hooked wing
         body = affinity.scale(Point(0, 0).buffer(0.5, 24), 0.42, 0.26)
         head = Point(0.26, 0.2).buffer(0.08, 16)
@@ -1018,56 +1238,66 @@ def motif_shapes(kind: int) -> dict:
         tail = Polygon([(-0.18, 0.02), (-0.62, 0.3), (-0.68, 0.22), (-0.62, 0.12), (-0.18, -0.08)])
         bands = shapely.unary_union([box(x, -0.5, x + 0.025, 0.5) for x in (-0.36, -0.46, -0.56)])
         wing = _hook((-0.05, 0.05), (0.08, -0.2), 0.16, 0.05, 1.2, res=6)
-        legs = [LineString([(x, -0.1), (x - 0.02, -0.38)]).buffer(0.018, 4).union(
-            LineString([(x - 0.08, -0.4), (x + 0.06, -0.4)]).buffer(0.014, 4)) for x in (-0.04, 0.08)]
+        legs = [LineString([(x, -0.1), (x - 0.02, -0.38)]).buffer(0.02, 4).union(
+            LineString([(x - 0.08, -0.4), (x + 0.06, -0.4)]).buffer(0.016, 4)) for x in (-0.04, 0.08)]
         bird = shapely.unary_union([body, head, beak, casque, tail] + legs)
-        raise_.append(bird.difference(bands.intersection(tail)).difference(Point(0.27, 0.21).buffer(0.025, 10)))
-        detail += [wing.intersection(body.buffer(0.08)), Point(0.27, 0.21).buffer(0.012, 10)]
-        paint.append(casque.buffer(-0.012))
-        for k in range(3):  # hook scrolls round the bird
-            raise_.append(_hook((-0.25 + 0.25 * k, -0.42), (-0.32 + 0.25 * k, -0.34), 0.08, 0.018, 1.1, res=5))
+        fig = bird.difference(bands.intersection(tail)).difference(Point(0.27, 0.21).buffer(0.025, 10))
+        raise_.append(_fit(fig, a, 1.36, 0.9))
+        detail.append(_fit(shapely.unary_union([wing.intersection(body.buffer(0.08)),
+                                                Point(0.27, 0.21).buffer(0.012, 10)]), a, 1.36, 0.9))
+        paint.append(_fit(casque.buffer(-0.012), a, 1.36, 0.9))
     elif kind == 4:  # nested diamonds with iron hooks (buah ginti) along their sides and at their corners
         def diamond(r):
             return Polygon([(0, -r), (r, 0), (0, r), (-r, 0)])
-        raise_.append(diamond(0.48).difference(diamond(0.42)))
-        raise_.append(diamond(0.3).difference(diamond(0.24)))
-        raise_.append(diamond(0.11))
+        un = [diamond(0.48).difference(diamond(0.42)), diamond(0.3).difference(diamond(0.24)), diamond(0.11)]
+        dt = []
         for k in range(4):
             t = k * math.pi / 2
             d = np.array([math.cos(t), math.sin(t)])
             e = np.array([-d[1], d[0]])
-            raise_.append(_hook(d * 0.42, d * 0.42 + e * 0.12 + d * 0.02, 0.07, 0.022, 1.2, res=5))
+            un.append(_hook(d * 0.42, d * 0.42 + e * 0.12 + d * 0.02, 0.07, 0.022, 1.2, res=5))
             for s in (0.3, 0.6):  # hooks on the outer diamond's sides, pointing in
                 p = d * 0.45 * (1 - s) + e * 0.45 * s
-                raise_.append(_hook(p, p - (d + e) * 0.08, 0.06, 0.018, 1.1, cw=True, res=5))
-            detail.append(Point(*(d * 0.2)).buffer(0.025, 8))
-        paint.append(diamond(0.07))
-    else:  # one unit of a stepped warp band: a stepped chevron with hooked spirals in its hollows (symmetric)
-        steps = []
-        for sg in (-1, 1):
-            pts = [(0.0, 0.32)]
-            for k in range(4):
-                x = sg * (k + 1) * 0.24
-                pts += [(x - sg * 0.24, 0.32 - k * 0.16), (x, 0.32 - k * 0.16)]
-                pts.append((x, 0.32 - (k + 1) * 0.16))
-            steps.append(LineString(pts).buffer(0.04, 2, join_style=2))
-        raise_.append(shapely.unary_union(steps))
+                un.append(_hook(p, p - (d + e) * 0.08, 0.06, 0.018, 1.1, cw=True, res=5))
+            for s in (0.25, 0.75):  # and between the two diamonds, hooks curling round
+                p = d * 0.27 * (1 - s) + e * 0.27 * s
+                un.append(_hook(p, p + (d + e) * 0.06, 0.05, 0.016, 1.1, res=5))
+            dt.append(Point(*(d * 0.2)).buffer(0.025, 8))
+        stretch = a * 0.98  # the lozenge stretched to the cell's width, as woven diamonds are
+        raise_.append(affinity.scale(shapely.unary_union(un), stretch, 0.98, origin=(0, 0)))
+        detail.append(affinity.scale(shapely.unary_union(dt), stretch, 0.98, origin=(0, 0)))
+        paint.append(affinity.scale(diamond(0.07), stretch, 0.98, origin=(0, 0)))
+    else:  # one unit of a stepped warp band: a stepped zigzag along the whole cell, hooked spirals in its hollows
+        steps = 4
+        dx = (a / 2) / steps
+        pts = [(-a / 2 - 0.03, -0.26)]
+        for k in range(steps):  # up from the left edge to the middle in steps
+            x = -a / 2 + k * dx
+            z = -0.26 + k * 0.52 / steps
+            pts += [(x + dx, z), (x + dx, z + 0.52 / steps)]
+        half = np.array(pts)
+        line = np.vstack([half, (half * (-1, 1))[::-1][1:]])  # and down again to the right edge
+        raise_.append(LineString(line).buffer(0.055, 2, join_style=2))
+        raise_.append(LineString(line - (0, 0.24)).buffer(0.03, 2, join_style=2))  # a thinner echo below it
         raise_.append(box(-a / 2, 0.44, a / 2, 0.49))  # the band's warp lines, top and bottom
         raise_.append(box(-a / 2, -0.49, a / 2, -0.44))
         for sg in (-1, 1):
-            raise_.append(_hook((sg * 0.16, 0.44), (sg * 0.46, 0.3), 0.18, 0.045, 1.3, cw=sg > 0, res=6))
-            raise_.append(_hook((sg * 0.98, -0.44), (sg * 0.55, -0.2), 0.2, 0.045, 1.3, cw=sg < 0, res=6))
-            detail.append(Point(sg * 0.24, -0.05).buffer(0.03, 8))
-        detail.append(Polygon([(0, 0.08), (0.06, 0.16), (0, 0.24), (-0.06, 0.16)]))
-        paint.append(Polygon([(0, 0.11), (0.035, 0.16), (0, 0.21), (-0.035, 0.16)]))
+            raise_.append(_hook((sg * 0.16 * a, 0.44), (sg * 0.3 * a, 0.25), 0.18, 0.045, 1.3, cw=sg > 0, res=4))
+            detail.append(Point(sg * 0.24 * a, -0.05).buffer(0.03, 8))
+        detail.append(Polygon([(0, 0.32), (0.06, 0.38), (0, 0.44), (-0.06, 0.38)]))
+        paint.append(Polygon([(0, 0.345), (0.035, 0.38), (0, 0.415), (-0.035, 0.38)]))
     clip = box(-a / 2, -0.5, a / 2, 0.5)
-    out = {"raise": shapely.unary_union(raise_), "detail": shapely.unary_union(detail),
-           "paint": shapely.unary_union(paint)}
+    fig = shapely.unary_union(raise_)
+    scrolls, hearts, diamonds = _fill_gaps(fig, clip)
+    raise_ = shapely.unary_union([fig] + scrolls + diamonds)
+    detail = shapely.unary_union(detail + hearts)
+    paint = shapely.unary_union(paint + [h.buffer(-0.004) for h in hearts[::3]])
+    out = {"raise": raise_, "detail": detail, "paint": paint}
     if kind == 5:  # the unit mirrors about its middle: clean one half, then mirror it exactly
         half = box(0, -0.5, a / 2, 0.5)
-        out = {k: _clean(g.intersection(half), 4e-4) for k, g in out.items()}
+        out = {k: _clean(g.intersection(half), 8e-4) for k, g in out.items()}
         return {k: shapely.make_valid(g.union(affinity.scale(g, -1, 1, origin=(0, 0)))) for k, g in out.items()}
-    return {k: _clean(g.intersection(clip), 4e-4) for k, g in out.items()}
+    return {k: _clean(g.intersection(clip), 8e-4) for k, g in out.items()}
 
 
 def pua_cells(width: float, height: float, motif: int, repeats: int, border: int) -> list:
@@ -1101,7 +1331,9 @@ def pua_cells(width: float, height: float, motif: int, repeats: int, border: int
 
 PANEL_FRAME = 0.05  # m: the moulded frame round a pua panel
 BOARD = 0.03  # m: the board's thickness
-PAINT = 0.002  # m: a coat of paint
+STANDOFF = 0.06  # m: the battens the board is fixed on, between it and the wall
+PAINT = 0.003  # m: a motif painted on (no relief) stands this proud of the board
+COAT = 0.0015  # m: a coat of paint (the black ground, red touches)
 MAX_CELLS = 96
 
 
@@ -1109,32 +1341,30 @@ def border_h(height: float) -> float:
     return min(0.25, max(0.06, 0.14 * height))
 
 
-def _motif_meshes(kind, k, y_face, relief):
-    """[(colour, piece, V, F)] of one motif of *kind* scaled by *k*, standing *relief* out of the face at y =
-    *y_face* (painted on when 0): its relief, a higher detail layer and red paint on top."""
-    s = motif_shapes(kind)
+def _motif_meshes(kind, aspect, k, y_face, relief):
+    """[(colour, piece, V, F)] of one motif of *kind* filling a cell *aspect* x 1 scaled by *k*, standing *relief*
+    out of the face at y = *y_face* (painted on when 0): its relief, a higher detail layer and red paint on top."""
+    s = motif_shapes(kind, aspect)
     d = relief if relief > 1e-4 else PAINT
     hi = max(0.004, 0.35 * d)
     out = []
     for key, y0, y1, col, pc in (("raise", y_face - d, y_face, sw.TIMBER_LIGHT, "motif"),
                                  ("detail", y_face - d - hi, y_face - d + 1e-4, sw.TIMBER_LIGHT, "motif detail"),
-                                 ("paint", y_face - d - PAINT, y_face - d + 1e-4, sw.MOTIF_RED, "red paint")):
-        g = shapely.make_valid(affinity.scale(s[key], k, k, origin=(0, 0))).buffer(0)
-        for poly in _polygons(g, 1e-9):
+                                 ("paint", y_face - d - COAT, y_face - d + 1e-4, sw.MOTIF_RED, "red paint")):
+        for poly in _manifold(affinity.scale(s[key], k, k, origin=(0, 0)), 1e-9):
             V, F = ds.front_profile(poly, y0, y1)
             out.append((col, pc, V, F))
     return out
 
 
 def _motif_cells(m, cells, kind, y_face, relief):
-    """The motif of *kind* in every cell (cx, cz, w, h, mirrored) on the face at y = *y_face*."""
-    a = MOTIF_ASPECT[kind]
+    """The motif of *kind* filling every cell (cx, cz, w, h, mirrored) on the face at y = *y_face*."""
     cache = {}
     for cx, cz, cw, ch, mir in cells:
-        k = round(min(cw / a, ch) * 0.92, 9)
-        if k not in cache:
-            cache[k] = _motif_meshes(kind, k, y_face, relief)
-        for col, pc, V, F in cache[k]:
+        key = (round(cw, 9), round(ch, 9))
+        if key not in cache:
+            cache[key] = _motif_meshes(kind, cw / ch, ch, y_face, relief)
+        for col, pc, V, F in cache[key]:
             if mir:
                 m.add(col, V * (-1, 1, 1) + (cx, 0, cz), F[:, ::-1], piece=pc)
             else:
@@ -1160,23 +1390,33 @@ def _tumpal(width, bh, z0, up=True):
 # =========================================================================== the pua motif relief panel
 # Ref: carved and painted pua panels on modern Iban longhouse fronts (Sri Aman, Kapit), Sarawak Cultural Village
 # and Borneo Cultures Museum walls: a board in shallow relief 1-4 cm deep, motifs repeated and mirrored, a tumpal
-# border top and bottom; framed with a moulded edge (catalogue research).
+# border top and bottom; framed with a moulded edge (catalogue research). Real pua is covered edge to edge: its
+# figures interlock with hooked scrolls and small diamonds, and repeats mirror and turn (frieze geometry: Penn,
+# Horniman and Met pua; "Frieze patterns in Pua Kumbu", EAI 2021). The board is fixed on battens off the wall.
 def _pua_panel(m, v):
     W, H, rel, kind, n, border = (v["width"], v["height"], v["relief"], int(round(v["motif"])),
                                   int(round(v["repeats"])), int(round(v["border"])))
     fr = PANEL_FRAME
-    # the board, in vertical planks with thin joints, its ground painted black
+    face = -(STANDOFF + BOARD)  # the board's front
+    # the battens: level belian cleats pegged to the wall, the board fixed on them
+    zb = [fr + 0.05, H - fr - 0.05] if H < 1.2 else list(np.linspace(fr + 0.05, H - fr - 0.05,
+                                                                        int(math.ceil(H / 0.6)) + 1))
+    for z in zb:
+        m.add(sw.BELIAN, *_box_along((-W / 2 + fr + 0.02, -STANDOFF / 2, z), (W / 2 - fr - 0.02, -STANDOFF / 2, z),
+                                     0.05, STANDOFF, 0.004, up=ds.Y), piece="battens")
+    # the board, in vertical planks with thin joints over a backing, its ground painted black on each plank
     planks = max(1, int(math.ceil((W - 2 * fr) / 0.3)))
     pw = (W - 2 * fr) / planks
     for k in range(planks):
         x0 = -W / 2 + fr + k * pw
-        m.add(sw.BELIAN, *ds.block(x0 + 0.0015, -BOARD, fr - 0.01, x0 + pw - 0.0015, -0.004, H - fr + 0.01),
-              piece="board")
-    m.add(sw.BELIAN, *ds.block(-W / 2 + fr, -0.004, fr - 0.01, W / 2 - fr, 0.0, H - fr + 0.01), piece="board")
-    m.add(sw.MOTIF_BLACK, *ds.block(-W / 2 + fr, -BOARD - 0.0006, fr, W / 2 - fr, -BOARD + 0.0004, H - fr),
-          piece="black paint")
-    # the frame: a moulding round it, mitred, with a bead along its inner edge
-    ft = BOARD + max(rel, 0.006) + 0.012
+        m.add(sw.BELIAN, *ds.block(x0 + 0.0015, face, fr - 0.01, x0 + pw - 0.0015, -STANDOFF - 0.004,
+                                   H - fr + 0.01), piece="board")
+        m.add(sw.MOTIF_BLACK, *ds.block(x0 + 0.0015, face - COAT, fr, x0 + pw - 0.0015, face + 0.0004, H - fr),
+              piece="black paint")
+    m.add(sw.BELIAN, *ds.block(-W / 2 + fr, -STANDOFF - 0.004, fr - 0.01, W / 2 - fr, -STANDOFF, H - fr + 0.01),
+          piece="board")
+    # the frame: a deep moulded box frame back to the wall (hiding the battens), mitred, a bead along its inside
+    ft = STANDOFF + BOARD + max(rel, 0.006) + 0.012
     sides = (((-W / 2, 0), (W / 2, 0), (W / 2 - fr, fr), (-W / 2 + fr, fr)),
              ((W / 2, 0), (W / 2, H), (W / 2 - fr, H - fr), (W / 2 - fr, fr)),
              ((W / 2, H), (-W / 2, H), (-W / 2 + fr, H - fr), (W / 2 - fr, H - fr)),
@@ -1189,20 +1429,20 @@ def _pua_panel(m, v):
         _relief(m, sw.TIMBER_LIGHT, bead.intersection(trap.buffer(-0.001)), -ft - 0.005, -ft + 0.0102, "frame bead")
     # the motifs
     cells = pua_cells(W, H, kind, n, border)
-    _motif_cells(m, cells, kind, -BOARD, rel)
+    _motif_cells(m, cells, kind, face, rel)
     # the tumpal borders, top and bottom
     if border:
         bh = border_h(H)
         d = rel if rel > 1e-4 else PAINT
         for z0, up in ((fr, True), (H - fr - bh, False)):
-            _relief(m, sw.TIMBER_LIGHT, _tumpal(W - 2 * fr - 0.02, bh, z0, up), -BOARD - d, -BOARD, "border")
+            _relief(m, sw.TIMBER_LIGHT, _tumpal(W - 2 * fr - 0.02, bh, z0, up), face - d, face, "border")
             _relief(m, sw.MOTIF_WHITE, box(-W / 2 + fr, z0 + (bh - 0.008 if up else 0.0), W / 2 - fr,
-                                           z0 + (bh if up else 0.008)), -BOARD - 0.5 * d - PAINT, -BOARD,
+                                           z0 + (bh if up else 0.008)), face - 0.5 * d - PAINT, face,
                     "white paint")
-    # wooden pegs holding the board to the wall behind it
-    for zc in (0.25 * H, 0.75 * H):
+    # wooden pegs through the board into the battens
+    for zc in zb:
         for xc in (-W / 4, W / 4):
-            m.add(sw.BELIAN, *_rod((xc, -BOARD - 0.0035, zc), (xc, -BOARD + 0.001, zc), 0.009, 0.008, 10),
+            m.add(sw.BELIAN, *_rod((xc, face - 0.0035, zc), (xc, -STANDOFF + 0.01, zc), 0.009, 0.008, 10),
                   piece="pegs")
 
 
@@ -1213,6 +1453,8 @@ def _pua_panel(m, v):
 # sliding wooden latch, often with a carved or painted pua motif and a pierced vent panel above (Batang Ai and Kapit
 # longhouses, Sarawak Cultural Village; catalogue research).
 DOOR_FRAME = 0.07  # m: the jambs' and head's width
+TRANSOM = 0.04  # m: the rail between the leaf and the vent panel
+VENT_MIN, VENT_MAX = 0.12, 0.4  # m: the vent panel's height
 
 
 def _bilik_door(m, v):
@@ -1265,10 +1507,10 @@ def _bilik_door(m, v):
     t = min(0.03, 0.4 * dep)
     yb = yf + t
     avail = h - f - z_in
-    if avail - 1.85 > 0.15:
-        hd, vent_h = 1.85, avail - 1.85 - 0.05
-    else:
-        hd, vent_h = avail, 0.0
+    # the leaf about 1.8 m; the pierced vent panel over its transom takes what is left (at least VENT_MIN, at most
+    # VENT_MAX: a very tall opening gets a taller leaf)
+    vent_h = min(VENT_MAX, max(VENT_MIN, avail - 1.8 - TRANSOM))
+    hd = avail - vent_h - TRANSOM
     zb, zt = z_in + 0.006, z_in + hd - 0.006
     n = max(4, int(round(iw / 0.15)))
     pw = (iw - 0.01) / n
@@ -1322,23 +1564,26 @@ def _bilik_door(m, v):
         m.add(sw.BELIAN, *ds.block(-pw2 / 2, face, zc - ph / 2, pw2 / 2, yf + 0.001, zc + ph / 2), piece="motif panel")
         rel = min(0.008, 0.5 * face)
         _motif_cells(m, [(0.0, zc, pw2 * 0.9, ph * 0.86, False)], kind, face, rel)
-        m.add(sw.MOTIF_BLACK, *ds.block(-pw2 / 2 + 0.01, face - 0.0006, zc - ph / 2 + 0.01, pw2 / 2 - 0.01,
+        m.add(sw.MOTIF_BLACK, *ds.block(-pw2 / 2 + 0.01, face - COAT, zc - ph / 2 + 0.01, pw2 / 2 - 0.01,
                                         face + 0.0004, zc + ph / 2 - 0.01), piece="black paint")
-    # the vent panel above: a board pierced with diamonds and crosses
-    if vent_h > 0.0:
-        z0, z1 = z_in + hd + 0.05, h - f
-        m.add(sw.BELIAN, *ds.block(-iw / 2, 0.0, z_in + hd, iw / 2, dep * 0.7, z0), piece="transom")
-        board = box(-iw / 2 + 0.002, z0, iw / 2 - 0.002, z1)
-        holes = []
-        cols = max(2, int(iw / 0.11))
-        rows = max(1, int((z1 - z0 - 0.04) / 0.1))
-        for i in range(cols):
-            for j in range(rows):
-                cx = -iw / 2 + (i + 0.5) * iw / cols
-                cz = z0 + 0.02 + (j + 0.5) * (z1 - z0 - 0.04) / rows
-                r = min(0.035, 0.4 * (z1 - z0 - 0.04) / rows)
+    # the vent panel above: a transom rail, then a board pierced with diamonds and crosses in turn
+    z0, z1 = z_in + hd + TRANSOM, h - f
+    m.add(sw.BELIAN, *ds.block(-iw / 2, 0.0, z_in + hd, iw / 2, dep * 0.7, z0), piece="transom")
+    board = box(-iw / 2 + 0.002, z0, iw / 2 - 0.002, z1)
+    holes = []
+    cols = max(4, int(iw / 0.11))
+    rows = max(1, int((z1 - z0 - 0.03) / 0.1))
+    for i in range(cols):
+        for j in range(rows):
+            cx = -iw / 2 + (i + 0.5) * iw / cols
+            cz = z0 + 0.015 + (j + 0.5) * (z1 - z0 - 0.03) / rows
+            r = min(0.035, 0.4 * (z1 - z0 - 0.03) / rows, 0.4 * iw / cols)
+            if (i + j) % 2:  # a cross
+                holes.append(box(cx - 0.22 * r, cz - r, cx + 0.22 * r, cz + r).union(
+                    box(cx - 0.8 * r, cz - 0.22 * r, cx + 0.8 * r, cz + 0.22 * r)))
+            else:  # a diamond
                 holes.append(Polygon([(cx, cz - r), (cx + r * 0.8, cz), (cx, cz + r), (cx - r * 0.8, cz)]))
-        _relief(m, sw.TIMBER_LIGHT, board.difference(shapely.unary_union(holes)), yf, yb, "vent")
+    _relief(m, sw.TIMBER_LIGHT, board.difference(shapely.unary_union(holes)), yf, yb, "vent")
 
 
 # =========================================================================== the pandong festival altar
@@ -1485,23 +1730,40 @@ def _pua_drape(m, p, q, out, off, drop, seed=0):
         sag = 0.02 * math.sin(math.pi * s / L)
         return p + d * s + out * (off + fold + lift + 0.01 * t / drop) - (0, 0, t + sag * (1 - t / drop))
 
-    ns, nt = 40, 14
+    ns, nt = 64, 14  # fine enough across the folds that the cloth's facets stay close to its curve
     S, Tt = np.linspace(0.02, L - 0.02, ns), np.linspace(0.0, drop, nt)
     P = np.array([[at(s, t) for t in Tt] for s in S])
     m.add(PUA_CLOTH, *_sheet(P, 0.004), piece="pua cloth")
-    # the ikat diamonds: rows of lozenges with hooked ends, each a thin raised patch following the folds
-    rows = max(2, int(drop / 0.22))
-    cols = max(2, int(L / 0.2))
+
+    def stroke(path, width, lift=0.0055, thick=0.002):
+        """A woven line of the pattern along *path* ((s, t) points on the cloth), lying on its outer face (well
+        clear of the cloth's 4 mm, so it never shows through on the inside)."""
+        path = np.asarray(path, float)
+        d = np.gradient(path, axis=0)
+        n = np.column_stack([-d[:, 1], d[:, 0]]) / np.maximum(np.linalg.norm(d, axis=1, keepdims=True), 1e-9)
+        grid = [[at(*(q + n_ * v * width / 2), lift) for v in (-1.0, 1.0)] for q, n_ in zip(path, n)]
+        m.add(PUA_PATTERN, *_sheet(np.array(grid), thick), piece="pua pattern")
+
+    # the ikat pattern: rows of diamonds (buah) outlined in cream, an iron hook curling off each side corner and a
+    # small solid diamond at each heart
+    rows = max(2, int(drop / 0.3))
+    cols = max(2, int(L / 0.28))
     for i in range(cols):
         for j in range(rows):
             sc = 0.02 + (i + 0.5) * (L - 0.04) / cols
             tc = (j + 0.5) * drop / rows
-            hw, hh = 0.4 * (L - 0.04) / cols, 0.4 * drop / rows
-            grid = []
-            for u in np.linspace(-1, 1, 7):
-                half = hw * max(0.18, 1 - abs(u))
-                grid.append([at(sc + v * half, tc + u * hh, 0.0035) for v in np.linspace(-1, 1, 5)])
-            m.add(PUA_PATTERN, *_sheet(np.array(grid), 0.002), piece="pua pattern")
+            hw, hh = 0.36 * (L - 0.04) / cols, 0.36 * drop / rows
+            corners = [(sc, tc - hh), (sc + hw, tc), (sc, tc + hh), (sc - hw, tc)]
+            for k in range(4):  # the outline, one woven line a side
+                a, b = np.array(corners[k]), np.array(corners[(k + 1) % 4])
+                stroke(np.linspace(a - 0.04 * (b - a), b + 0.04 * (b - a), 5), 0.014)
+            for sg in (-1, 1):  # a hook off each side corner, curling out and back
+                c0 = np.array([sc + sg * hw, tc])
+                stroke(_spiral(c0[0] + sg * 0.035, c0[1] - 0.035, 0.0495, 0.008, 1.1,
+                               start=math.atan2(0.035, -sg * 0.035), n=12, cw=sg < 0), 0.011)
+            heart = [[at(sc + v * 0.3 * hw * max(0.15, 1 - abs(u)), tc + u * 0.3 * hh, 0.0055)
+                      for v in (-1.0, 0.0, 1.0)] for u in np.linspace(-1.0, 1.0, 5)]
+            m.add(PUA_PATTERN, *_sheet(np.array(heart), 0.002), piece="pua pattern")
     # its fringe along the bottom
     for i in range(int(L / 0.03)):
         s = 0.03 + i * 0.03
@@ -1512,12 +1774,13 @@ def _pua_drape(m, p, q, out, off, drop, seed=0):
 
 
 # =========================================================================== bark sheets (shared)
-def _bark_sheet(origin, es, et, en, w, h, seed, n0=0.006, curl=0.035, thick=0.008, rag_top=True, rag_bottom=True):
+def _bark_sheet(origin, es, et, en, w, h, seed, n0=0.006, curl=0.035, thick=0.008, rag_top=True, rag_bottom=True,
+                step=0.025):
     """(V, F): a sheet of tree bark *w* wide and *h* tall from *origin* in the plane (es across, et up), standing
     out along *en* by *n0* and curling out towards its long edges by up to *curl*, with fibre ridges down it and
-    ragged top and bottom edges (from *seed*)."""
+    ragged top and bottom edges (from *seed*); its points about *step* apart across it."""
     rng = np.random.default_rng(abs(int(seed)))
-    ns = max(8, int(w / 0.025) + 1)
+    ns = max(8, int(w / step) + 1)
     nt = max(6, int(h / 0.16) + 1)
     s = np.linspace(0.0, w, ns)
     jb = rng.uniform(0.0, 0.035, ns) * rag_bottom
@@ -1550,26 +1813,35 @@ def bark_layout(width: float, height: float, sheet: float, batten: float) -> tup
     return n, rows, battens
 
 
+RAIL_D = 0.06  # m: the wall rails the bark is fixed on, out from the wall behind
+
+
 def _bark_wall(m, v):
     W, H, sheet, bat = v["width"], v["height"], v["sheet"], v["batten"]
     n, rows, nb = bark_layout(W, H, sheet, bat)
     sw_ = W / n
     rh = H / rows
     lap = min(0.08, 0.3 * sw_)
+    # the wall rails: level round poles against the wall, the bark sheets fixed on their fronts
+    rr = RAIL_D / 2
+    nr = max(3, int(math.ceil(H / 0.8)) + 1)
+    for z in np.linspace(0.12, H - 0.12, nr):
+        m.add(sw.TIMBER_LIGHT, *_round((-W / 2, -rr, z), (W / 2, -rr, z), [(0.0, rr * 0.97), (W / 2, rr),
+                                                                          (W, rr * 0.93)], 12), piece="wall rails")
     for r in range(rows):
         z0 = r * rh - (0.1 if r > 0 else 0.0)
         z1 = (r + 1) * rh
         for k in range(n):
             x0 = max(-W / 2, -W / 2 + k * sw_ - lap / 2)
             x1 = min(W / 2, -W / 2 + (k + 1) * sw_ + lap / 2)
-            n0 = 0.02 + 0.012 * (k % 2) + 0.02 * r
+            n0 = RAIL_D + 0.02 + 0.012 * (k % 2) + 0.02 * r
             V, F = _bark_sheet((x0, 0.0, z0), ds.X, ds.Z, -ds.Y, x1 - x0, z1 - z0, seed=1000 * r + k, n0=n0,
                                rag_bottom=r > 0, rag_top=r < rows - 1)
             V[:, 2] = np.clip(V[:, 2], 0.0, H)  # the wall's bottom and top edges cut level
             m.add(sw.BARK, V, F, piece="bark sheets")
     # level battens: split poles across the whole width, tied with rattan at every sheet joint
     rb = 0.02
-    yb = -(0.02 + 0.012 + 0.02 * (rows - 1) + 0.008 + rb)
+    yb = -(RAIL_D + 0.02 + 0.012 + 0.02 * (rows - 1) + 0.008 + rb)
     for i in range(nb):
         z = (i + 0.5) * H / nb
         m.add(sw.TIMBER_LIGHT, *_round((-W / 2, yb, z), (W / 2, yb, z), [(0.0, rb * 0.95), (W / 2, rb), (W, rb * 0.9)],
@@ -1577,11 +1849,12 @@ def _bark_wall(m, v):
         for k in range(n + 1):
             x = min(W / 2 - 0.03, max(-W / 2 + 0.03, -W / 2 + k * sw_))
             _lash(m, (x, yb, z), ds.X, rb, 3, 0.005, n=10)
-        # a tie through the bark: a rattan stitch either side of the batten at the sheet's middles
+        # a tie through the bark: a rattan stitch either side of the batten at the sheet's middles, back to the rails
         for k in range(n):
             x = -W / 2 + (k + 0.5) * sw_
             for dz in (-1, 1):
-                m.add(sw.RATTAN, *_rod((x, yb + rb * 0.3, z + dz * (rb + 0.006)), (x, -0.004, z + dz * (rb + 0.006)),
+                m.add(sw.RATTAN, *_rod((x, yb + rb * 0.3, z + dz * (rb + 0.006)), (x, -RAIL_D + 0.004,
+                                                                                   z + dz * (rb + 0.006)),
                                        0.004, 0.004, 6), piece="rattan ties")
 
 
@@ -1708,7 +1981,7 @@ def _langkau(m, v):
             s1 = min(length, (k + 1) * w + lap / 2)
             o = origin + es * s0 + en * 0.04
             V, F = _bark_sheet(o, es, ds.Z, en, s1 - s0, WALL_H - 0.03, seed=500 + seed, n0=0.004 + 0.01 * (k % 2),
-                               curl=0.025, thick=0.008)
+                               curl=0.025, thick=0.008, step=0.035)
             seed += 1
             m.add(sw.BARK, V, F, piece="bark walls")
         for zb in (zf + 0.45, zf + 1.35):  # battens over the bark, tied at each post
@@ -1841,31 +2114,44 @@ def _langkau(m, v):
 
 
 def _notched_log(foot, head, d, w, notches, z_top):
-    """(V, F): a notched-log ladder from *foot* to *head* (in a plane x = const), *d* deep and *w* wide, a notch
-    cut for each step; one piece."""
+    """(V, F): a notched-log ladder (tangga): a round log from *foot* to *head* (in a plane x = const), *d* thick
+    up and down and *w* across, tapering a little, with a step notch adzed into its top for each rung (a sloping
+    cut in, a level tread, a short riser); one piece."""
     foot, head = np.asarray(foot, float), np.asarray(head, float)
-    ax = np.array([head[1] - foot[1], head[2] - foot[2]])
-    Lg = float(np.linalg.norm(ax))
-    ax /= Lg
-    nrm = np.array([-ax[1], ax[0]])  # towards the upper (step) side
-    if nrm[1] < 0:
+    ax = (head - foot) / np.linalg.norm(head - foot)
+    Lg = float(np.linalg.norm(head - foot))
+    nrm = np.cross(ds.X, ax)  # square to the log, towards its upper (step) side
+    if nrm[2] < 0:
         nrm = -nrm
-    f2 = np.array([foot[1], foot[2]])
+    r = d / 2
+    cuts = []
+    for i in range(1, notches + 1):
+        tz = z_top * i / (notches + 0.4)
+        t = (tz - foot[2]) / ax[2] if abs(ax[2]) > 1e-9 else Lg * i / (notches + 1)
+        cuts.append(min(max(t, 0.12), Lg - 0.1))
 
-    def at(t, o):
-        return f2 + ax * t + nrm * o
+    def cut(t):
+        """How far up from the log's axis the wood is left at *t* (r where there is no notch)."""
+        o = r
+        for tc in cuts:
+            o = min(o, float(np.interp(t, (tc - 0.09, tc - 0.02, tc + 0.025, tc + 0.03),
+                                       (r, r - 0.075, r - 0.075, r), left=r, right=r)))
+        return o
 
-    pts = [at(0.0, -d / 2), at(Lg, -d / 2), at(Lg, d / 2)]
-    for i in range(notches, 0, -1):  # down the top edge, cutting each notch
-        tz = (z_top * i / (notches + 0.4))
-        t = (tz - foot[2]) / ax[1] if abs(ax[1]) > 1e-9 else Lg * i / (notches + 1)
-        t = min(max(t, 0.12), Lg - 0.1)
-        a, b = at(t + 0.03, d / 2), at(t - 0.02, d / 2 - 0.08)
-        pts += [a, b, at(t - 0.09, d / 2)]  # the cut in, then the tread back out to the face
-    pts.append(at(0.0, d / 2))
-    poly = shapely.make_valid(Polygon([tuple(p) for p in pts])).buffer(0)
-    poly = max(_polygons(poly, 1e-8), key=lambda p: p.area)
-    return ds.side_profile(_clean(poly, 1e-4), foot[0] - w / 2, foot[0] + w / 2)
+    ts = set(np.linspace(0.0, Lg, int(Lg / 0.12) + 2))
+    for tc in cuts:
+        ts.update(tc + dt for dt in (-0.09, -0.065, -0.04, -0.02, 0.0, 0.025, 0.03))
+    ts = sorted(t for t in ts if 0.0 <= t <= Lg)
+    a = np.linspace(0.0, 2 * math.pi, 16, endpoint=False)
+    rng = np.random.default_rng(7)
+    rough = 1.0 + 0.025 * rng.standard_normal(len(a))  # adze facets round the log
+    rings = []
+    for t in ts:
+        k = (1.0 - 0.12 * t / Lg) * rough
+        across, up = 0.5 * w * k * np.cos(a), r * k * np.sin(a)
+        up = np.minimum(up, cut(t) * (1.0 - 0.12 * t / Lg))
+        rings.append(foot + ax * t + across[:, None] * ds.X + up[:, None] * nrm)
+    return _rings_solid(rings, foot - ax * 0.01, head + ax * 0.01)
 
 
 # =========================================================================== the pieces

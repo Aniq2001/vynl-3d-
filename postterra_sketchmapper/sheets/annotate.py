@@ -963,15 +963,34 @@ def _ridge(b):
     return None
 
 
+KEPT_EPS = 1e-6  # m: an item reaching less than this past a section's plane lies on its removed side
+
+
+def _kept(ctx, it) -> bool:
+    """A section (a level view with a clip plane) keeps what lies on its normal's side: an item wholly on the removed
+    side (or only touching the plane) has no levels there. Elevations and plans keep every item."""
+    if ctx.clip is None or not _looks_level(ctx):
+        return True
+    try:
+        o = np.asarray(ctx.clip[0], float).reshape(3)
+        n = np.asarray(ctx.clip[1], float).reshape(3)
+        d = (np.asarray(it.tris, float).reshape(-1, 3) - o) @ n
+    except (TypeError, ValueError):
+        return True
+    d = d[np.isfinite(d)]
+    return bool(len(d)) and float(d.max()) > KEPT_EPS
+
+
 def levels(ctx) -> list:
     """[(z, name)] low to high: each building's base "Ground", eaves "Eaves" and roof top "Ridge" ("Top" when flat);
     the other items' lowest base (a model's lowest point, a room level's floor) "Ground" and highest point "Top";
-    never the trees (scene.is_tree); merged within LEVEL_MERGE (the building's name wins), at most MAX_LEVELS."""
+    never the trees (scene.is_tree), and on a section only what it keeps (_kept); merged within LEVEL_MERGE (the
+    building's name wins), at most MAX_LEVELS."""
     bmap = {b.id: b for b in getattr(ctx.project, "buildings", None) or []}
     cand = []  # (z, priority, name)
     lows, highs = [], []
     for it in ctx.scene.items:
-        if it.door or _scene.is_tree(it):
+        if it.door or _scene.is_tree(it) or not _kept(ctx, it):
             continue
         b = bmap.get(it.key[1]) if it.key[0] == "b" else None
         if b is not None:

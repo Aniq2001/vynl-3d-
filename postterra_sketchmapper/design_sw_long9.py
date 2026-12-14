@@ -121,6 +121,19 @@ def _torus(c, axis, R: float, r: float, n1: int = 20, n2: int = 6):
     return _loft(P[:, None, :] + r * ring, closed=True)
 
 
+def _hoop(P, r: float, n: int = 6):
+    """A closed level loop of cord *r* thick along the closed path *P* (a lashing drawn tight round two poles)."""
+    P = np.asarray(P, float)
+    T = np.roll(P, -1, axis=0) - np.roll(P, 1, axis=0)
+    T /= np.linalg.norm(T, axis=1)[:, None]
+    N = np.cross(T, (0.0, 0.0, 1.0))
+    N /= np.linalg.norm(N, axis=1)[:, None]
+    a = np.linspace(0.0, 2.0 * math.pi, n, endpoint=False)
+    rings = P[:, None, :] + r * (np.cos(a)[None, :, None] * N[:, None, :] + np.sin(a)[None, :, None] *
+                                 np.array([0.0, 0.0, 1.0]))
+    return _loft(rings, closed=True)
+
+
 def _rot(axis, angle: float):
     """The 3 x 3 turn by *angle* about *axis*."""
     k = _unit(axis)
@@ -169,10 +182,10 @@ def _put(m, colour, geom, y0: float, y1: float, piece: str, R=None, at=(0.0, 0.0
         m.add(colour, *_xf(ds.front_profile(poly, y0, y1), R, at), piece=piece)
 
 
-def _mapped_meshes(geom, fn, n0: float, n1: float, strip: float = 0.05, tol: float = TOL) -> list:
+def _mapped_meshes(geom, fn, n0: float, n1: float, strip: float = 0.05, tol: float = TOL, seg=None) -> list:
     """[(V, F)]: *geom* drawn in a surface's own (s, t) given depth from n0 to n1 and laid on the surface by
     fn(s, t, n) -> (x, y, z) (a carving wrapped round a trunk, a painted band on a cone). Cut into strips *strip*
-    wide so it follows the curve."""
+    wide, its edges split every *seg* (default *strip*), so it follows the curve."""
     out = []
     for poly in _polygons(_clean(geom, tol), 1e-8):
         x0, y0, x1, y1 = poly.bounds
@@ -181,15 +194,15 @@ def _mapped_meshes(geom, fn, n0: float, n1: float, strip: float = 0.05, tol: flo
         for a, b in zip(cuts[:-1], cuts[1:]):
             part = poly if k == 1 else poly.intersection(box(a, y0 - 1.0, b, y1 + 1.0))
             for q in _polygons(_clean(part, tol * 0.5), 1e-8):
-                q = shapely.segmentize(q, strip)
+                q = shapely.segmentize(q, seg or strip)
                 V, F = ds.extrude(q, ds.X, ds.Y, n0, n1)
                 out.append(_orient(np.column_stack(fn(V[:, 0], V[:, 1], V[:, 2])), F))
     return out
 
 
-def _mapped(m, colour, geom, fn, n0: float, n1: float, piece: str, strip: float = 0.05, tol: float = TOL):
+def _mapped(m, colour, geom, fn, n0: float, n1: float, piece: str, strip: float = 0.05, tol: float = TOL, seg=None):
     """_mapped_meshes put in *m* as *piece*."""
-    for V, F in _mapped_meshes(geom, fn, n0, n1, strip, tol):
+    for V, F in _mapped_meshes(geom, fn, n0, n1, strip, tol, seg):
         m.add(colour, V, F, piece=piece)
 
 
@@ -225,7 +238,7 @@ def aso_unit(w: float, h: float) -> dict:
     """One unit of the Orang Ulu / Kajang aso curl carving, *w* wide and *h* tall, centred on (0, 0) in its own
     (s, z): "body" (a double spiral S-scroll with a groove down it), "hooks" (curled tendrils off its ends),
     "teeth" (a row of fangs along the jaw), "eyes" (a ring at each spiral's heart) and "detail" (the eye pupils and
-    scale dots: the second, higher level of the relief)."""
+    scale dots: the second, higher level of the relief; laid from the carved surface up, so they sit on it)."""
     lw = 0.085 * min(w, h)  # the carved line's width
     rr = 0.24 * min(w, 1.6 * h)  # a spiral's outer radius
     c1, c2 = (-0.24 * w, 0.06 * h), (0.24 * w, -0.06 * h)
@@ -249,11 +262,11 @@ def aso_unit(w: float, h: float) -> dict:
         x = -0.36 * w + 0.72 * w * k / (nt - 1)
         teeth.append(Polygon([(x - 0.035 * w, zt), (x + 0.035 * w, zt), (x, zt + 0.11 * h)]))
     jaw = box(-0.4 * w, zt - 0.03 * h, 0.4 * w, zt)
-    eyes = [Point(c).buffer(0.24 * rr, 16).difference(Point(c).buffer(0.13 * rr, 16)) for c in (c1, c2)]
-    detail = [Point(c).buffer(0.09 * rr, 12) for c in (c1, c2)]
+    eyes = [Point(c).buffer(0.24 * rr, 10).difference(Point(c).buffer(0.13 * rr, 8)) for c in (c1, c2)]
+    detail = [Point(c).buffer(0.155 * rr, 6) for c in (c1, c2)]  # the pupils, overlapping their rings' inner edge
     for k in range(5):
         x = -0.3 * w + 0.6 * w * k / 4
-        detail.append(Point(x, 0.4 * h).buffer(0.035 * min(w, h), 8))
+        detail.append(Point(x, 0.4 * h).buffer(0.035 * min(w, h), 3))
     lim = box(-w / 2, -h / 2, w / 2, h / 2)
     return {"body": body.intersection(lim), "hooks": shapely.unary_union(hooks).difference(body).intersection(lim),
             "teeth": shapely.unary_union(teeth + [jaw]).intersection(lim),
@@ -287,7 +300,7 @@ def _seraheng(m, v):
         a = 2 * math.pi * k / 3 + 0.4
         foot = np.array([0.42 * math.cos(a), 0.42 * math.sin(a), 0.0])
         head = np.array([0.045 * math.cos(a), 0.045 * math.sin(a), 0.62])
-        m.add(sw.BAMBOO, *_rod(foot + (0, 0, 0.012), head, 0.012, 8), piece="braces")
+        m.add(sw.BAMBOO, *_rod(foot + (0, 0, 0.006), head, 0.012, 8), piece="braces")  # its foot in the ground
     for z in (0.56, 0.6, 0.64):
         m.add(sw.RATTAN, *_torus((0, 0, z), ds.Z, r_pole(z) + 0.004, 0.005, 20, 5), piece="lashing")
 
@@ -301,8 +314,8 @@ def _seraheng(m, v):
     outer = [(Ri * i / k, float(zs(Ri * i / k))) for i in range(k + 1)]
     inner = [(Ri * i / k, float(zs(Ri * i / k)) + th) for i in range(k, -1, -2)]
     m.add(sw.ATAP, *sw.lathe(outer + inner, 56), piece="tray")
-    for r in np.arange(0.06, Ri - 0.02, 0.045):  # the woven rounds standing up on its inside
-        m.add(sw.ATAP, *_torus((0, 0, float(zs(r)) + th), ds.Z, r, 0.0035, 48, 4), piece="tray")
+    for r in np.arange(0.06, Ri - 0.02, 0.045):  # the woven rounds standing up on its inside (under the panels)
+        m.add(sw.ATAP, *_torus((0, 0, float(zs(r)) + th), ds.Z, r, 0.003, 48, 4), piece="tray")
     # split-bamboo spokes under the shell, from the pole's split top out to the rim hoop
     ns = 16
     for i in range(ns):
@@ -327,7 +340,9 @@ def _seraheng(m, v):
         z = zs(r) + th + n
         return r * np.cos(s), r * np.sin(s), z
 
-    red, yellow, black = [], [], []
+    # each colour is its own panel: the inner diamonds are cut out of the outer ones (with a hair of a gap) and
+    # stand 1.5 mm proud of them, so no colour lies hidden under another
+    red, yellow, black, inner_red, inner_yellow = [], [], [], [], []
     for i in range(8):
         c = 2 * math.pi * i / 8
         yellow.append(Polygon([(c - 0.26, 0.08), (c + 0.26, 0.08), (c, 0.24)]))
@@ -335,9 +350,10 @@ def _seraheng(m, v):
     nd = 12
     for i in range(nd):
         c = 2 * math.pi * i / nd
-        (red if i % 2 == 0 else black).append(Polygon([(c - 0.2, 0.4), (c, 0.29), (c + 0.2, 0.4), (c, 0.51)]))
+        outer_d = Polygon([(c - 0.2, 0.4), (c, 0.29), (c + 0.2, 0.4), (c, 0.51)])
         inner_d = Polygon([(c - 0.09, 0.4), (c, 0.35), (c + 0.09, 0.4), (c, 0.45)])
-        (yellow if i % 2 == 0 else red).append(inner_d)
+        (red if i % 2 == 0 else black).append(outer_d.difference(inner_d.buffer(0.004, join_style=2)))
+        (inner_yellow if i % 2 == 0 else inner_red).append(inner_d)
         black.append(Point(c + math.pi / nd, 0.4).buffer(0.035, 8))
     nz = 24
     h = math.pi / nz * 0.9
@@ -346,11 +362,12 @@ def _seraheng(m, v):
         (yellow if i % 2 == 0 else red).append(Polygon([(c - h, 0.58), (c + h, 0.58), (c, 0.84)]))
     black.append(box(0.0, 0.545, 2 * math.pi - 0.02, 0.565))
     black.append(box(0.0, 0.87, 2 * math.pi - 0.02, 0.895))
-    for colour, geoms, piece in ((sw.MOTIF_RED, red, "red weave"), (sw.MOTIF_YELLOW, yellow, "yellow weave"),
-                                 (sw.MOTIF_BLACK, black, "black weave")):
-        g = shapely.unary_union(geoms) if piece != "red weave" else shapely.unary_union(red).difference(
-            shapely.unary_union(yellow))
-        _mapped(m, colour, g, fn, -0.002, 0.003 if piece != "red weave" else 0.0025, piece, strip=0.12, tol=1e-4)
+    for colour, geoms, piece, n1 in ((sw.MOTIF_RED, red, "red weave", 0.005), (sw.MOTIF_YELLOW, yellow,
+                                                                               "yellow weave", 0.005),
+                                     (sw.MOTIF_BLACK, black, "black weave", 0.005),
+                                     (sw.MOTIF_RED, inner_red, "red weave", 0.0065),
+                                     (sw.MOTIF_YELLOW, inner_yellow, "yellow weave", 0.0065)):
+        _mapped(m, colour, shapely.unary_union(geoms), fn, -0.002, n1, piece, strip=0.12, tol=1e-4)
 
     # the tassels hanging round the rim: a cord, a bead and a fluted fringe each
     rt = R - 0.05
@@ -373,12 +390,25 @@ def _seraheng(m, v):
     def on_tray(r, lift):
         return float(zs(r)) + th + lift
 
+    # ketupat rice packets: little cubes woven of palm-leaf strips (a band of strips round each way, a crossing
+    # knot on top and the two loose strip ends), set on a corner of the tray's slope
     for i in range(6):
         a = 2 * math.pi * i / 6 + 0.3
         r = 0.42 * Ri
-        s = 0.055 * min(1.0, D / 1.0)
-        m.add(ds.LEAF, *ds._ellipsoid(r * math.cos(a), r * math.sin(a), on_tray(r, s * 0.8), s, s * 0.7, s * 0.8,
-                                      4, 2), piece="offerings")
+        sz = 0.06 * min(1.0, D / 1.0)
+        hs = sz / 2
+        meshes = [ds.block(-hs, -hs, 0.0, hs, hs, sz)]
+        for q in (-0.28, 0.28):  # the strips running round it, both ways, standing a little proud
+            meshes.append(ds.block(q * sz - 0.07 * sz, -hs - 0.003, -0.003, q * sz + 0.07 * sz, hs + 0.003, sz + 0.003))
+            meshes.append(ds.block(-hs - 0.003, q * sz - 0.07 * sz, -0.003, hs + 0.003, q * sz + 0.07 * sz, sz + 0.003))
+        meshes.append(ds.block(-0.14 * sz, -0.14 * sz, sz, 0.14 * sz, 0.14 * sz, sz + 0.008))  # the knot
+        for sgn in (-1.0, 1.0):  # the strip ends
+            V, F = _rod((0.0, 0.0, sz + 0.004), (sgn * 0.5 * sz, 0.25 * sz, sz + 0.7 * sz), 0.004, 6)
+            meshes.append((V, F))
+        Rk = _rot(ds.Z, a + 0.4 * i)
+        lift = on_tray(r, 0.0) - 0.004
+        for V, F in meshes:
+            m.add(ds.LEAF, *_xf((V, F), Rk, (r * math.cos(a), r * math.sin(a), lift)), piece="offerings")
     for i in range(3):
         a = 2 * math.pi * i / 3 + 1.0
         r = 0.22 * Ri
@@ -400,28 +430,36 @@ def _tibou(m, v):
     def leg_y(z, sy):
         return sy * (-a + a * z / zc)
 
+    def pole_at(pole, z):  # (centre, radius) of a pole at height z
+        zz, C, rr = pole
+        return np.array([np.interp(z, zz, C[:, i]) for i in range(3)]), float(np.interp(z, zz, rr))
+
     for sx in (-1.0, 1.0):
         x = sx * S / 2
+        poles = {}
         for sy in (-1.0, 1.0):
             zz = np.linspace(0.0, H, 16)
             crook = 0.05 * rng.uniform(-1, 1) * np.sin(math.pi * zz / H)
-            centres = [(x + c, leg_y(z, sy), z) for c, z in zip(crook, zz)]
-            m.add(sw.BELIAN, *_orient(*ds._tube(centres, list(0.15 - 0.055 * zz / H), 14)), piece="poles")
-        # two ties across the A-frame and rattan wraps where they meet the poles
+            C = np.array([(x + c, leg_y(z, sy), z) for c, z in zip(crook, zz)])
+            rr = 0.15 - 0.055 * zz / H
+            poles[sy] = (zz, C, rr)
+            m.add(sw.BELIAN, *_orient(*ds._tube([tuple(c) for c in C], list(rr), 14)), piece="poles")
+        # two ties across the A-frame, rattan wrapped tight round each pole above and below them
         for zt in (0.3 * H, 0.62 * H):
             y = abs(leg_y(zt, 1.0)) + 0.18
             m.add(sw.BELIAN, *_rod((x, -y, zt), (x, y, zt), 0.06, 10), piece="struts")
             for sy in (-1.0, 1.0):
-                yl = leg_y(zt, sy)
-                d = _unit((0.0, leg_y(zt + 1, sy) - yl, 1.0))
-                for dz in (-0.07, 0.0, 0.07):
-                    m.add(sw.RATTAN, *_torus((x, yl, zt + dz), d, 0.145 - 0.055 * zt / H + 0.008, 0.012, 18, 5),
-                          piece="lashings")
-        for k, dz in enumerate((-0.16, -0.08, 0.0, 0.08)):  # the crossing, bound fast
-            for sy in (-1.0, 1.0):
-                d = _unit((0.0, leg_y(zc + 1, sy) - leg_y(zc, sy), 1.0))
-                m.add(sw.RATTAN, *_torus((x, leg_y(zc + dz, sy), zc + dz), d, 0.125, 0.012, 18, 5),
-                      piece="lashings")
+                d = _unit((0.0, leg_y(zt + 1, sy) - leg_y(zt, sy), 1.0))
+                for dz in (-0.07, 0.07):
+                    c, r = pole_at(poles[sy], zt + dz)
+                    m.add(sw.RATTAN, *_torus(c, d, r + 0.009, 0.012, 20, 5), piece="lashings")
+        # the crossing, bound fast: turns of rattan round both poles together, drawn tight round their pair
+        for dz in (-0.16, -0.08, 0.0, 0.08):
+            (c1, r1), (c2, r2) = pole_at(poles[-1.0], zc + dz), pole_at(poles[1.0], zc + dz)
+            hull = shapely.unary_union([Point(c1[:2]).buffer(r1 + 0.009, 16), Point(c2[:2]).buffer(r2 + 0.009, 16)]
+                                       ).convex_hull
+            ring = np.asarray(hull.exterior.coords)[:-1]
+            m.add(sw.RATTAN, *_hoop(np.column_stack([ring, np.full(len(ring), zc + dz)]), 0.012, 5), piece="lashings")
     zb = zc + 0.22  # the crossbar lies in the crotches
     m.add(sw.BELIAN, *_rod((-S / 2 - 0.45, 0, zb), (S / 2 + 0.45, 0, zb), 0.12, 16), piece="crossbar")
     for sx in (-1.0, 1.0):
@@ -535,7 +573,13 @@ def _terendak(m, v):
     bt = colh + bh
     m.add(sw.BELIAN, *sw.lathe([(rc - 0.22, colh), (rc + 0.22, colh), (rc + 0.22, bt), (rc - 0.22, bt)], seg),
           piece="ring beam")
-    z0 = max(bt + 0.28 - (rise - t) * float(g(rc / R)), bt - 0.35)  # the rim's underside
+    # the frame under the shell: round radial rafters, slim ring purlins lying on them, the shell on the purlins,
+    # and a short strut from the ring beam up under every other rafter (over each column)
+    hr = min(0.3, 0.08 + 0.006 * D)
+    rr_ = 0.5 * hr  # a rafter's radius
+    hp = 0.6 * hr  # a purlin's depth
+    drop = hp + 2 * rr_  # from the shell's underside down to the rafters' underside
+    z0 = max(bt + 0.28 + drop - (rise - t) * float(g(rc / R)), bt - 0.35)  # the rim's underside
 
     def z_top(r):
         return z0 + t + (rise - t) * g(np.asarray(r) / R)
@@ -547,23 +591,21 @@ def _terendak(m, v):
     outer = [(R * i / k, float(z_top(R * i / k))) for i in range(k + 1)]
     inner = [(R * i / k, float(z_under(R * i / k))) for i in range(k, -1, -3)]
     m.add(sw.ATAP, *sw.lathe(outer + inner, seg), piece="roof")
-    # radial rafters and ring purlins carrying the shell, and short king posts from the ring beam
-    hr = min(0.3, 0.08 + 0.006 * D)
-    n_r = int(min(72, max(16, 2 * n_c)))
+    n_r = 2 * n_c
     for i in range(n_r):
-        a = 2 * math.pi * (i + 0.5) / n_r
+        a = 2 * math.pi * i / n_r
         rr = np.linspace(0.06 * R, 0.985 * R, 16)
-        P = np.column_stack([rr * math.cos(a), rr * math.sin(a), z_under(rr) - hr * 0.5])
-        m.add(sw.BELIAN, *_pipe(P, hr * 0.6, 4, phase=math.pi / 4), piece="rafters")
+        P = np.column_stack([rr * math.cos(a), rr * math.sin(a), z_under(rr) - hp - rr_ + 0.006])
+        m.add(sw.BELIAN, *_pipe(P, rr_, 12), piece="rafters")
     for r in np.arange(0.15 * R, 0.93 * R, max(1.0, R / 7)):
-        w = 0.06
-        m.add(sw.TIMBER_LIGHT, *sw.lathe([(r - w, float(z_under(r - w)) - hr - 0.08), (r + w, float(z_under(r + w))
-                                          - hr - 0.08), (r + w, float(z_under(r + w)) - 0.02),
-                                          (r - w, float(z_under(r - w)) - 0.02)], seg), piece="purlins")
+        w = 0.5 * hp
+        za_, zb_ = float(z_under(r - w)), float(z_under(r + w))
+        m.add(sw.TIMBER_LIGHT, *sw.lathe([(r - w, za_ - hp), (r + w, zb_ - hp), (r + w, zb_ + 0.005),
+                                          (r - w, za_ + 0.005)], seg), piece="purlins")
     for i in range(n_c):
         a = 2 * math.pi * i / n_c
-        top = float(z_under(rc)) - hr * 0.5
-        post = ds.block(-0.1, -0.1, bt, 0.1, 0.1, max(top, bt + 0.2))
+        top = float(z_under(rc)) - drop + 0.02
+        post = ds.block(-0.1, -0.1, bt - 0.01, 0.1, 0.1, max(top, bt + 0.2))
         m.add(sw.BELIAN, *_xf(post, _rot(ds.Z, a), (rc * math.cos(a), rc * math.sin(a), 0.0)), piece="struts")
     # the bamboo rim hoop, the painted bands and their motifs, the apex knob
     rim = [(R - 0.05 + 0.06 * math.cos(q), z0 + t / 2 + 0.07 * math.sin(q)) for q in np.linspace(0, 2 * math.pi, 10,
@@ -577,23 +619,31 @@ def _terendak(m, v):
 
         for i in range(nr):
             rb = R * (0.14 + 0.78 * (i + 0.5) / nr)
-            rr = np.linspace(rb - wb, rb + wb, 7)
+            rr = np.linspace(rb - wb, rb + wb, 4)
             prof = [(r, float(z_top(r)) + 0.035) for r in rr] + [(r, float(z_top(r)) - 0.01) for r in rr[::-1]]
             m.add(sw.MOTIF_RED, *sw.lathe(prof, seg), piece="bands")
             for re in (rb - wb, rb + wb):  # a black line along each edge
-                m.add(sw.MOTIF_BLACK, *_torus((0, 0, float(z_top(re)) + 0.03), ds.Z, re, 0.022, seg, 5),
+                m.add(sw.MOTIF_BLACK, *_torus((0, 0, float(z_top(re)) + 0.03), ds.Z, re, 0.022, seg, 4),
                       piece="band edges")
-            cnt = int(min(64, max(8, 2 * math.pi * rb / max(0.5, 5 * wb))))
+            hm = 0.78 * wb  # a diamond's half-width along the ring, in metres: the same as its half-height
+            cnt = int(min(160, max(8, 2 * math.pi * rb / (2.6 * hm))))
             dia, dots = [], []
-            ha = math.pi / cnt * 0.62
+            ha = hm / rb
             for j in range(cnt):
                 c = 2 * math.pi * j / cnt
                 dia.append(Polygon([(c - ha, rb), (c, rb - 0.78 * wb), (c + ha, rb), (c, rb + 0.78 * wb)]))
                 dots.append(box(c + math.pi / cnt - 0.18 * ha, rb - 0.2 * wb, c + math.pi / cnt + 0.18 * ha,
                                 rb + 0.2 * wb))
             _mapped(m, sw.MOTIF_YELLOW, shapely.unary_union(dia), fn, 0.02, 0.05, "band motifs", strip=0.08,
-                    tol=1e-5)
-            _mapped(m, sw.MOTIF_WHITE, shapely.unary_union(dots), fn, 0.02, 0.048, "band dots", strip=0.08, tol=1e-5)
+                    tol=1e-5, seg=1.0)  # small flat diamonds: their four corners are enough
+            _mapped(m, sw.MOTIF_WHITE, shapely.unary_union(dots), fn, 0.02, 0.048, "band dots", strip=0.08, tol=1e-5,
+                    seg=1.0)
+    # raised radial ribs (the hat's stiffening ribs) on the shell from the knob to the rim
+    for i in range(n_r):
+        a = 2 * math.pi * (i + 0.5) / n_r
+        rr = np.linspace(0.05 * R, R - 0.1, 18)
+        P = np.column_stack([rr * math.cos(a), rr * math.sin(a), z_top(rr) + 0.006])
+        m.add(sw.BAMBOO, *_pipe(P, 0.035, 6, squash=0.6), piece="ribs")
     s = min(1.0, 0.25 + 0.04 * D)
     za = z0 + rise
     knob = [(0.0, za - 0.1 * s), (0.32 * s, za - 0.1 * s), (0.32 * s, za + 0.02 * s), (0.2 * s, za + 0.06 * s),
@@ -676,18 +726,26 @@ def _medallion(m, v):
             dark.append(dot)
             heart = heart.difference(dot.buffer(gj / 2))
         yellow.append(heart)
-    elif style == 1:  # a compass star: long and short rays, each split light and dark
-        rb = 0.16 * rm
-        for k in range(npet):
-            c = 2 * math.pi * k / npet
-            rl = rm * (0.95 if k % 2 == 0 else 0.62)
-            o = (0.12 * rm * math.cos(c), 0.12 * rm * math.sin(c))
+    elif style == 1:  # a compass star: wide long rays, shorter rays between them, each split light and dark,
+        # round a ring and a rosette
+        rb = 0.42 * rm  # where the rays are widest
+        for k in range(2 * npet):  # each ray a kite from the ring out to its tip, clear of its neighbours
+            c = math.pi * k / npet
+            long_ = k % 2 == 0
+            rl = rm * (0.97 if long_ else 0.66)
+            half = hw * (0.62 if long_ else 0.36)
             tip = (rl * math.cos(c), rl * math.sin(c))
-            bl = (rb * math.cos(c + hw), rb * math.sin(c + hw))
-            br = (rb * math.cos(c - hw), rb * math.sin(c - hw))
-            red.append(Polygon([o, bl, tip]).buffer(-gj / 2, join_style=2))
-            dark.append(Polygon([o, tip, br]).buffer(-gj / 2, join_style=2))
-        yellow.append(Point(0, 0).buffer(0.1 * rm, 32))
+            bl = (rb * math.cos(c + half), rb * math.sin(c + half))
+            br = (rb * math.cos(c - half), rb * math.sin(c - half))
+            mid = (0.2 * rm * math.cos(c), 0.2 * rm * math.sin(c))
+            ring_cut = Point(0, 0).buffer(0.2 * rm + gj, 48)
+            red.append(Polygon([mid, bl, tip]).buffer(-gj / 2, join_style=2).difference(ring_cut))
+            dark.append(Polygon([mid, tip, br]).buffer(-gj / 2, join_style=2).difference(ring_cut))
+        dark.append(Point(0, 0).buffer(0.2 * rm, 48).difference(Point(0, 0).buffer(0.15 * rm + gj, 48)))
+        yellow.append(Point(0, 0).buffer(0.15 * rm, 32))
+        rays = shapely.unary_union(red + dark).buffer(gj, join_style=2)
+        band = Point(0, 0).buffer(0.62 * rm, 96).difference(Point(0, 0).buffer(0.54 * rm, 96))
+        dark += list(_polygons(band.difference(rays), 1e-6))  # the compass ring, cut round the rays
     else:  # Dayak spiral curls round a rosette
         for k in range(npet):
             c = 2 * math.pi * k / npet
@@ -700,11 +758,16 @@ def _medallion(m, v):
             red.append(Point(cx, cy).buffer(0.045 * s * rm, 12).difference(curl.buffer(gj / 2)))
         ros = Point(0, 0).buffer(0.13 * rm, 32)
         yellow.append(ros)
+    # the motif is cut from the chosen stones too: its red in red stone, its dark in black (or grey when there is
+    # no black), its heart in cream (or red, or grey)
+    words = dict(palette)
+    look = {"red": "red", "dark": "black" if "black" in words else "grey",
+            "heart": "cream" if "cream" in words else ("grey" if nc == 2 else "red")}
     motif = shapely.unary_union(red + dark + yellow)
-    for g, colour, piece in ((red, sw.TERRACOTTA, "red motif"), (dark, BASALT, "dark motif"),
-                             (yellow, sw.MOTIF_YELLOW, "yellow motif")):
+    for g, part in ((red, "red"), (dark, "dark"), (yellow, "heart")):
+        word = look[part]
         for poly in g:
-            _flat(m, colour, poly, 0.0, PAVE_TOP, piece, tol=1e-4)
+            _flat(m, words[word], poly, 0.0, PAVE_TOP, f"{word} motif", tol=1e-4)
     field = Point(0, 0).buffer(rm, 96).difference(motif.buffer(gj, join_style=2))
     nf = max(6, min(24, npet))
     for k in range(nf):  # the plain stones round the motif
@@ -720,27 +783,58 @@ def _medallion(m, v):
 # bollards by UNIMAS) (dayakdaily; Borneo Post "that big bird hornbill is its name"; Sarawak Tourism). A stepped base,
 # a cast pedestal with its service door, a tapered octagonal post wrapped in a pierced curl band, arms ending in
 # hornbill heads (or curled fern shoots) holding hexagonal lanterns.
-def hornbill_head(k: float) -> dict:
+def _beak_edge(beak: Polygon, x: float, lower: bool = True) -> float:
+    """The z of the beak's lower (or upper) edge at *x*."""
+    cut = beak.intersection(LineString([(x, -10.0), (x, 10.0)]))
+    zs = np.asarray(cut.coords)[:, 1] if not cut.is_empty else np.array([0.0])
+    return float(zs.min() if lower else zs.max())
+
+
+def hornbill_head(k: float) -> list:
     """A stylised rhinoceros-hornbill head *k* long, beak forward (+x) and down, in (x, z) from the back of its
-    head: "head" (head and beak, the eye cut through), "casque" (the upturned horn on the beak), "eye" (a ring round
-    the eye), "lines" (the casque's groove and the serrations along the beak)."""
-    head = Point(0.18 * k, 0.0).buffer(0.2 * k, 20)
+    head, carved in relief: [(outline, half thickness, layer)] for the layers "head" (head and neck, the rounded
+    crown standing above it and the crest feathers at its back), "beak" (the beak, its raised ridge), "teeth" (the
+    serrations along the beak's cutting edge, set into it), "casque" (the upturned horn and its raised, grooved
+    ridge), "eye" (the ring round the eye, standing above the crown) and "pupil" (set in the ring, the highest)."""
+    head = Point(0.18 * k, 0.0).buffer(0.2 * k, 24)
+    neck = box(-0.12 * k, -0.15 * k, 0.12 * k, 0.1 * k)
+    crest = Polygon([(-0.12 * k, 0.1 * k), (-0.2 * k, 0.16 * k), (-0.1 * k, 0.13 * k), (-0.17 * k, 0.21 * k),
+                     (-0.04 * k, 0.16 * k), (-0.08 * k, 0.24 * k), (0.04 * k, 0.19 * k), (0.06 * k, 0.12 * k)])
     beak = Polygon([(0.3 * k, 0.12 * k), (0.55 * k, 0.1 * k), (0.8 * k, 0.02 * k), (0.98 * k, -0.12 * k),
                     (1.04 * k, -0.26 * k), (0.96 * k, -0.2 * k), (0.78 * k, -0.1 * k), (0.52 * k, -0.04 * k),
                     (0.3 * k, -0.1 * k)])
-    neck = box(-0.12 * k, -0.15 * k, 0.12 * k, 0.1 * k)
     eye_c = Point(0.16 * k, 0.04 * k)
-    body = shapely.unary_union([head, beak, neck]).difference(eye_c.buffer(0.045 * k, 12))
+    crown = Point(0.16 * k, 0.03 * k).buffer(0.15 * k, 20)
+    ridge = LineString([(0.34 * k, 0.1 * k), (0.56 * k, 0.085 * k), (0.8 * k, 0.005 * k), (0.97 * k, -0.14 * k)]
+                       ).buffer(0.022 * k, 6).intersection(beak.buffer(-0.004 * k))
+    teeth = []
+    for i in range(7):  # serrations along the cutting edge, their roots inside the beak
+        x = 0.42 * k + 0.075 * k * i
+        z = _beak_edge(beak, x)
+        teeth.append(Polygon([(x - 0.025 * k, z + 0.03 * k), (x + 0.025 * k, z + 0.03 * k), (x + 0.012 * k,
+                                                                                            z - 0.035 * k)]))
     casque = Polygon([(0.24 * k, 0.12 * k), (0.42 * k, 0.27 * k), (0.66 * k, 0.29 * k), (0.84 * k, 0.24 * k),
                       (0.94 * k, 0.33 * k), (0.97 * k, 0.4 * k), (0.86 * k, 0.37 * k), (0.8 * k, 0.3 * k),
-                      (0.64 * k, 0.16 * k), (0.4 * k, 0.13 * k)])
-    eye = eye_c.buffer(0.075 * k, 16).difference(eye_c.buffer(0.045 * k, 12))
-    lines = [LineString([(0.36 * k, 0.17 * k), (0.62 * k, 0.215 * k), (0.84 * k, 0.29 * k)]).buffer(0.012 * k, 4)]
-    for i in range(5):
-        x = 0.4 * k + 0.1 * k * i
-        z = -0.06 * k - 0.05 * k * i * i / 4
-        lines.append(Polygon([(x, z), (x + 0.05 * k, z - 0.005 * k), (x + 0.025 * k, z - 0.04 * k)]))
-    return {"head": body, "casque": casque, "eye": eye, "lines": shapely.unary_union(lines)}
+                      (0.74 * k, 0.12 * k), (0.72 * k, 0.04 * k), (0.55 * k, 0.09 * k), (0.4 * k, 0.105 * k)])
+    grooves = shapely.unary_union([LineString([(0.36 * k, 0.17 * k), (0.62 * k, 0.215 * k), (0.84 * k, 0.29 * k)]),
+                                   LineString([(0.5 * k, 0.24 * k), (0.66 * k, 0.255 * k), (0.86 * k, 0.33 * k)])]
+                                  ).buffer(0.01 * k, 4)
+    casque_ridge = casque.buffer(-0.035 * k, join_style=2).difference(grooves)
+    eye = eye_c.buffer(0.075 * k, 20).difference(eye_c.buffer(0.04 * k, 16))
+    pupil = eye_c.buffer(0.05 * k, 16)
+    head_all = shapely.unary_union([head, neck, crest])
+    return [(head_all, 0.03, "head"), (crown, 0.042, "head"), (crest, 0.036, "head"),
+            (beak.difference(head_all), 0.022, "beak"), (ridge, 0.03, "beak"),
+            (shapely.unary_union(teeth).difference(head_all), 0.018, "teeth"),
+            (casque, 0.026, "casque"), (casque_ridge, 0.034, "casque"),
+            (eye, 0.046, "eye"), (pupil, 0.05, "pupil")]
+
+
+def hornbill_hang(k: float) -> tuple:
+    """(x, z): where a lantern chain's first link hangs through the beak, just behind its tip."""
+    beak = Polygon([(0.98 * k, -0.12 * k), (1.04 * k, -0.26 * k), (0.96 * k, -0.2 * k), (0.78 * k, -0.1 * k)])
+    x = 0.97 * k
+    return x, _beak_edge(beak, x) + 0.012
 
 
 def _lantern(m, c, rl: float, hl: float):
@@ -768,6 +862,10 @@ def _lantern(m, c, rl: float, hl: float):
         m.add(ds.GLASS, *_xf(pane, _rot(ds.Z, math.atan2(d[1], d[0])), (*(mid * 0.985 + np.array([cx, cy]) * 0.015),
                                                                          0.0)), piece="lantern glass")
     m.add(ds.LIGHT, *ds._ellipsoid(cx, cy, z0 + 0.45 * hl, 0.45 * rl, 0.45 * rl, 0.3 * hl, 12, 8), piece="lamps")
+    # the lamp's holder: a socket on a rod from the lantern's roof
+    zs = z0 + 0.45 * hl + 0.27 * hl
+    m.add(sw.CAST_IRON, *_rod((cx, cy, zs - 0.03), (cx, cy, z1 + 0.005), 0.008, 8), piece="lantern frames")
+    m.add(sw.CAST_IRON, *ds._moved(ds.frustum(0.03, 0.022, zs - 0.045, zs + 0.01, 12), cx, cy), piece="lantern frames")
 
 
 def _lamp_post(m, v):
@@ -778,7 +876,7 @@ def _lamp_post(m, v):
     m.add(sw.GRANITE, *ds._turned(ds.frustum(0.78 * b * math.sqrt(2), 0.56 * b * math.sqrt(2), 0.3, 0.38, 4),
                                    math.pi / 4), piece="base")
     rp0 = min(0.22, 0.5 * b)
-    zp0, zp1 = 0.38, 0.38 + min(1.0, 0.2 * H)
+    zp0, zp1 = 0.38, 0.38 + min(1.0, 0.15 * H)
     r_lo, r_hi = 0.1, 0.065
     Hp = H - 0.75  # the post's top (the finial goes on up to H)
 
@@ -790,18 +888,18 @@ def _lamp_post(m, v):
            (r_lo * 1.15, zp1), (0.0, zp1)]
     m.add(sw.CAST_IRON, *sw.lathe(ped, 32), piece="post")
     m.add(sw.CAST_IRON, *sw.lathe([(0.0, zp1 - 0.01), (r_lo, zp1 - 0.01), (r_hi, Hp), (0.0, Hp)], 8), piece="post")
-    dz0, dz1 = zp0 + 0.2, min(zp1 - 0.25, zp0 + 0.62)
+    dz0 = zp0 + 0.16
+    dz1 = max(dz0 + 0.12, min(zp1 - 0.12, zp0 + 0.62))
     yd = -0.8 * rp0
     m.add(sw.CAST_IRON, *ds.block(-0.075, yd - 0.016, dz0, 0.075, yd + 0.03, dz1), piece="door")
     m.add(ds.BRASS, *_rod((0.045, yd - 0.016, (dz0 + dz1) / 2), (0.045, yd - 0.032, (dz0 + dz1) / 2), 0.008, 8),
           piece="door handle")
-    # the motif band: a copper sleeve with pierced Orang Ulu curls standing on it
-    zb0 = zp1 + 0.45
-    room = Hp - 1.05 - zb0
-    bl = min(band, max(0.0, room))
-    if bl < band:
-        zb0 = max(zp1 + 0.12, Hp - 1.05 - band)
-        bl = min(band, Hp - 1.05 - zb0)
+    # the motif band: a copper sleeve wrapped in Orang Ulu curls, six units round in near-square cells, row on row
+    # (each row turned half a unit), the eyes' pupils and the scale dots standing higher; on a short post the band
+    # starts lower, just over the pedestal, so it keeps its length as far as the arms' braces allow
+    top_limit = Hp - 0.99  # under the arms' curled braces
+    zb0 = min(zp1 + 0.45, max(zp1 + 0.06, top_limit - band))
+    bl = max(0.0, min(band, top_limit - zb0))
     collars = [zp1 + 0.02, Hp - 0.04, Hp - 0.72]
     if bl > 0.05:
         zb1 = zb0 + bl
@@ -809,19 +907,19 @@ def _lamp_post(m, v):
         m.add(sw.COPPER, *sw.lathe([(0.0, zb0), (float(rs(zb0)), zb0), (float(rs(zb1)), zb1), (0.0, zb1)], 32),
               piece="motif band")
         r_ref = float(rs((zb0 + zb1) / 2))
-        circ = 2 * math.pi * r_ref
-        nu = 4
-        rows = max(1, int(round(bl / 0.4)))
-        uw, uh = circ / nu, bl / rows
+        nu = 6
+        uw = 2 * math.pi * r_ref / nu
+        rows = max(1, int(round(bl / uw)))
+        uh = bl / rows
         fn = _on_cylinder(r_ref, 0.0, zb0, radius=rs)
-        u = aso_unit(0.96 * uw, 0.9 * uh)
+        u = aso_unit(0.97 * uw, 0.94 * uh)
         body = shapely.unary_union([u[key] for key in ("body", "hooks", "teeth", "eyes")])
         for row in range(rows):  # one unit drawn, copied round (rows staggered by half a unit)
             off = 0.5 * (row % 2) * uw
-            one = _mapped_meshes(affinity.translate(body, off + uw / 2, (row + 0.5) * uh), fn, -0.002, 0.012, 0.05,
-                                 6e-4)
-            one += _mapped_meshes(affinity.translate(u["detail"], off + uw / 2, (row + 0.5) * uh), fn, 0.008, 0.016,
-                                  0.05, 6e-4)
+            one = _mapped_meshes(affinity.translate(body, off + uw / 2, (row + 0.5) * uh), fn, -0.002, 0.012, 0.3,
+                                 1.4e-3, 0.06)
+            one += _mapped_meshes(affinity.translate(u["detail"], off + uw / 2, (row + 0.5) * uh), fn, -0.002,
+                                  0.018, 0.3, 1.2e-3, 0.06)
             _round_copies(m, sw.COPPER, one, nu, "motif band", uw / r_ref)
         collars += [zb0 - 0.01, zb1 + 0.01]
     for z in collars:
@@ -844,27 +942,41 @@ def _lamp_post(m, v):
         R = _rot(ds.Z, a)
         if style == 0:
             k = 0.42
-            hh = hornbill_head(k)
             at = (Lr * ca, Lr * sa, ze)
-            _put(m, sw.MOTIF_BLACK, hh["head"], -0.028, 0.028, "hornbill heads", R, at)
-            _put(m, sw.MOTIF_YELLOW, hh["casque"], -0.022, 0.022, "casques", R, at)
-            _put(m, sw.MOTIF_WHITE, hh["eye"], -0.034, 0.034, "eyes", R, at)
-            _put(m, sw.MOTIF_RED, hh["lines"], -0.031, 0.031, "casques red", R, at)
-            tip = np.array([Lr + 1.0 * k, ze - 0.24 * k])
+            looks = {"head": (sw.MOTIF_BLACK, "hornbill heads"), "beak": (sw.MOTIF_YELLOW, "beaks"),
+                     "teeth": (sw.MOTIF_RED, "beak teeth"), "casque": (sw.MOTIF_RED, "casques"),
+                     "eye": (sw.MOTIF_WHITE, "eyes"), "pupil": (sw.MOTIF_BLACK, "pupils")}
+            for g, half, layer in hornbill_head(k):
+                colour, piece = looks[layer]
+                _put(m, colour, g, -half, half, piece, R, at, tol=3e-4)
+            # a carved collar where the head meets the arm: two rings and a band of feathers between them
+            axis = np.array([ca, sa, 0.0])
+            for dx in (-0.075, -0.025):
+                c = np.array([(Lr + dx) * ca, (Lr + dx) * sa, ze])
+                m.add(sw.GOLD, *_torus(c, axis, 0.034, 0.009, 20, 6), piece="neck collars")
+            for j in range(10):
+                q = 2 * math.pi * j / 10
+                feather = Polygon([(-0.07, -0.012), (-0.03, -0.014), (-0.015, 0.0), (-0.03, 0.014), (-0.07, 0.012)])
+                e = np.array([-sa * math.cos(q), ca * math.cos(q), math.sin(q)])  # out from the arm
+                V, F = ds.extrude(feather, axis, np.cross(e, axis), 0.026, 0.044)
+                m.add(sw.GOLD, *_orient(V + np.array([Lr * ca, Lr * sa, ze]), F), piece="neck collars")
+            hx, hz = hornbill_hang(k)
+            tip, top = Lr + hx, ze + hz
         else:
             sp = _spiral(Lr + 0.12, ze + 0.04, 0.025, 0.12, 1.4, a0=math.pi, sense=-1.0, n=34)
             path = np.vstack([[[Lr, ze]], sp[::-1]])
             r = np.linspace(0.03, 0.012, len(path))
             m.add(sw.CAST_IRON, *_pipe(np.column_stack([path[:, 0] * ca, path[:, 0] * sa, path[:, 1]]), r, 10),
                   piece="fern scrolls")
-            tip = np.array([Lr + 0.12, ze - 0.08])
-        hook_top = tip[1] - 0.02
-        for j in range(3):  # a short chain
-            zc = hook_top - 0.035 - 0.05 * j
+            low = int(np.argmin(path[:, 1] - r))
+            tip, top = float(path[low, 0]), float(path[low, 1] - r[low] + 0.006)
+        # a short chain, its first link through the beak (or round the scroll), the lantern on its last link
+        for j in range(3):
+            zc = top - 0.022 - 0.035 * j
             axis = (-sa, ca, 0.0) if j % 2 == 0 else (ca, sa, 0.0)
-            m.add(sw.CAST_IRON, *_torus((tip[0] * ca, tip[0] * sa, zc), axis, 0.022, 0.005, 12, 4),
+            m.add(sw.CAST_IRON, *_torus((tip * ca, tip * sa, zc), axis, 0.022, 0.005, 12, 4),
                   piece="lantern frames")
-        _lantern(m, (tip[0] * ca, tip[0] * sa, hook_top - 0.18), 0.12, 0.42)
+        _lantern(m, (tip * ca, tip * sa, top - 0.176), 0.12, 0.42)
     fin = [(0.0, Hp - 0.02), (0.11, Hp - 0.02), (0.11, Hp + 0.05), (0.07, Hp + 0.08), (0.07, Hp + 0.12)]
     for q in np.linspace(-0.5 * math.pi, 0.5 * math.pi, 9)[1:-1]:
         fin.append((0.09 * math.cos(q), Hp + 0.21 + 0.09 * math.sin(q)))
@@ -915,13 +1027,13 @@ def _gong_rack(m, v):
         for y in (-0.3, 0.3):
             m.add(sw.BELIAN, *_xf(ds._ellipsoid(0, 0, 0, 0.05, 0.035, 0.035, 10, 6), None, (sx * xp, y, 0.06)),
                   piece="feet")
-        m.add(sw.BELIAN, *_xf(sw.lathe([(0.0, 0.1), (0.058, 0.1), (0.058, Hb - 0.02), (0.0, Hb - 0.02)], 8), None,
+        m.add(sw.BELIAN, *_xf(sw.lathe([(0.0, 0.1), (0.058, 0.1), (0.058, Hb - 0.02), (0.0, Hb - 0.02)], 16), None,
                               (sx * xp, 0.0, 0.0)), piece="posts")
         # a curled fern-shoot top carved from the post
         sp = _spiral(-sx * 0.06 * hs / 0.28, 0.6 * hs, 0.02 * hs / 0.28, 0.1 * hs / 0.28, 1.25, a0=0.0 if sx > 0
                      else math.pi, sense=1.0 if sx > 0 else -1.0, n=30)
         stem = np.vstack([[[0.0, 0.0]], [[0.0, 0.25 * hs]], sp[::-1]])
-        g = LineString(stem).buffer(0.032 * hs / 0.28 + 0.01, 8)
+        g = LineString(stem).buffer(0.018 * hs / 0.28 + 0.004, 8)  # a slim carved line: the open curl shows
         x_0, z_0, x_1, z_1 = g.bounds
         g = affinity.translate(g, sx * xp, Hb - 0.02 - z_0 + (hs + 0.02 - (z_1 - z_0)))
         g = g.union(box(sx * xp - 0.04, Hb - 0.03, sx * xp + 0.04, Hb + 0.05))
@@ -940,17 +1052,25 @@ def _gong_rack(m, v):
             for y0, y1 in ((0.058, 0.074), (-0.074, -0.058)):
                 _put(m, sw.BELIAN, g, y0, y1, "carving", tol=1e-4)
         g = affinity.translate(u["detail"], -L / 2 + 0.2 + (k + 0.5) * uw, Hb - 0.065)
-        _put(m, sw.MOTIF_RED, g, 0.07, 0.078, "carving paint", tol=1e-4)
-    # the gongs: bronze, bossed, graduated in size, hung in two staggered rows on rattan loops
-    pitch = (L - 0.36) / n
-    room = Hb - 0.13 - 0.36
+        for y0, y1 in ((0.058, 0.078), (-0.078, -0.058)):  # the pupils and dots painted on, both faces
+            _put(m, sw.MOTIF_RED, g, y0, y1, "carving paint", tol=1e-4)
+    # the gongs: bronze, bossed, graduated in size, hung in two staggered rows on rattan loops; the largest is the
+    # slider's size, the rest step down, spaced so neighbours in a row clear each other (all shrunk alike only if
+    # the rack is too short for them)
+    d_all = np.array([big * (1.0 - 0.45 * i / max(1, n - 1)) for i in range(n)])
+    gap = 0.02
+    span = lambda d: float(d[0] / 2 + d[-1] / 2 + sum((d[i] + d[i + 1]) / 4 + gap / 2  # noqa: E731
+                                                       for i in range(n - 1)))
+    d_all *= min(1.0, (L - 0.3) / span(d_all), (Hb - 0.3) / d_all[0])
+    xg = [-span(d_all) / 2 + d_all[0] / 2]
+    for i in range(n - 1):
+        xg.append(xg[-1] + (d_all[i] + d_all[i + 1]) / 4 + gap / 2)
     for i in range(n):
-        x = -L / 2 + 0.18 + (i + 0.5) * pitch
+        x = xg[i]
         front = i % 2 == 0
-        d = big * (1.0 - 0.32 * i / max(1, n - 1))
-        d = min(d, (2 * pitch if n > 1 else L - 0.4) * 0.95, room)
-        yr = -0.17 if front else 0.17
-        zg = Hb - 0.13 - 0.12 - d / 2
+        d = float(d_all[i])
+        yr = (-1 if front else 1) * (0.065 + 0.16 * d + 0.01)  # its deep rim clears the stretcher
+        zg = Hb - 0.25 - d / 2
         tilt = 0.12
         R = _rot(ds.X, (1 if front else -1) * (math.pi / 2 - tilt))
         m.add(ds.BRASS, *_xf(sw.lathe(gong_profile(d), 48), R, (x, yr, zg)), piece="gongs")
@@ -967,9 +1087,9 @@ def _gong_rack(m, v):
         for dx in (-0.012, 0.012):
             m.add(sw.RATTAN, *_ellipse_loop(c + (dx, 0, 0), ds.Y, ds.Z, abs(top[1]) / 2 + 0.07, (zt - top[2]) / 2,
                                             0.006, 24, 5), piece="rattan loops")
-    for k, x in enumerate((-0.25, 0.25)):
-        p0 = np.array([x, -0.06, 0.335])  # leaning on the stretcher, its padded head on the floor
-        p1 = np.array([x + (0.12 if k else -0.12), -0.36, 0.05])
+    for sx in (-1.0, 1.0):  # a beater leaning on each post, its padded head on the floor
+        p0 = np.array([sx * (xp - 0.064), -0.04, 0.5])
+        p1 = np.array([sx * (xp - 0.3), -0.42, 0.045])
         m.add(sw.TIMBER_LIGHT, *_rod(p0, p1, 0.012, 8), piece="beaters")
         m.add(sw.RATTAN, *ds._ellipsoid(*p1, 0.05, 0.05, 0.045, 12, 8), piece="beater heads")
 
@@ -1021,14 +1141,25 @@ def _shingles(m, colour, plane, length: float, slope_len: float, shape, pitch_u:
             m.add(colour, *_orient(V + at, F), piece=piece)
 
 
-def _crooked(rng, p0, p1, r0: float, r1: float, bend: float = 0.04, k: int = 8):
-    """A crooked sapling pole from p0 to p1 (upright rings, so its foot stands flat)."""
+def _crooked(rng, p0, p1, r0: float, r1: float, bend: float = 0.04, k: int = 8, where=None):
+    """A crooked sapling pole from p0 to p1 (upright rings, so its foot stands flat). With *where* (a list), its
+    centre line and radii are put in it, so lashings can be bound tight round it."""
     p0, p1 = np.asarray(p0, float), np.asarray(p1, float)
     s = np.linspace(0.0, 1.0, k)
     off = bend * np.sin(math.pi * s)[:, None] * np.array([rng.uniform(-1, 1), rng.uniform(-1, 1), 0.0])
     off += 0.012 * np.sin(3 * math.pi * s)[:, None] * np.array([rng.uniform(-1, 1), rng.uniform(-1, 1), 0.0])
     C = p0 + s[:, None] * (p1 - p0) + off
-    return _orient(*ds._tube([tuple(c) for c in C], list(r0 + (r1 - r0) * s), 10))
+    radii = r0 + (r1 - r0) * s
+    if where is not None:
+        where[:] = [C, radii]
+    return _orient(*ds._tube([tuple(c) for c in C], list(radii), 10))
+
+
+def _at_height(where, z: float):
+    """(centre, radius) of a crooked pole (its _crooked *where*) at height z."""
+    C, radii = where
+    c = np.array([np.interp(z, C[:, 2], C[:, i]) for i in range(3)])
+    return c, float(np.interp(z, C[:, 2], radii))
 
 
 def _penan_hut(m, v):
@@ -1057,10 +1188,11 @@ def _penan_hut(m, v):
         for j, y in enumerate(ys):
             tall = j in (0, ny - 1)
             top = zr(y) - 0.07 if tall else zt_bearer - 0.02
-            m.add(sw.BARK, *_crooked(rng, (x, y, 0.0), (x, y, top), 0.055, 0.042), piece="posts")
-            for dz in (-0.03, 0.02):
-                m.add(sw.RATTAN, *_torus((x, y, zt_bearer - 0.04 + dz), ds.Z, 0.058, 0.008, 14, 5),
-                      piece="lashings")
+            where = []
+            m.add(sw.BARK, *_crooked(rng, (x, y, 0.0), (x, y, top), 0.055, 0.042, where=where), piece="posts")
+            for dz in (-0.03, 0.02):  # bound tight round the pole as it is at that height
+                c, r = _at_height(where, zt_bearer - 0.04 + dz)
+                m.add(sw.RATTAN, *_torus(c, ds.Z, r + 0.006, 0.008, 16, 5), piece="lashings")
     if gable:
         for x in (xs[0], xs[-1]):
             m.add(sw.BARK, *_crooked(rng, (x, 0.0, 0.0), (x, 0.0, z_ridge - 0.1), 0.06, 0.045), piece="posts")
@@ -1097,13 +1229,14 @@ def _penan_hut(m, v):
         for x in np.arange(xa + 0.1, xb, 0.55):
             a = top + (x, 0, 0) - 0.07 * np.array([0, 0, 1.0])
             m.add(sw.BAMBOO, *_rod(a, a + slope_len * down, 0.028, 8), piece="rafters")
-        for w in np.arange(0.12, slope_len, 0.42):
-            c = top + w * down - 0.03 * np.array([0, 0, 1.0])
+        # a batten under each row of leaves, the leaves' stems tied on it
+        for w in np.arange(0.0, slope_len - 0.25 + 1e-9, 0.2):
+            c = top + (w + 0.03) * down - 0.03 * np.array([0, 0, 1.0])
             m.add(sw.BAMBOO, *_rod(c + (xa, 0, 0), c + (xb, 0, 0), 0.022, 8), piece="purlins")
         plane = _roof_plane(top - (0, 0, 0.01), down)
         _shingles(m, sw.ATAP, plane, xb - xa, slope_len - 0.25, lambda r: affinity.scale(
             _leaf_fan(0.42, 6), float(r.uniform(0.9, 1.1)), float(r.uniform(0.9, 1.1)), origin=(0, 0)),
-                  0.3, 0.2, "leaves", 0.006, rng)
+                  0.3, 0.2, "leaves", 0.006, rng, lift=0.0)
     for y in (ys[0], ys[-1]):  # the wall plates on the tall posts
         m.add(sw.BARK, *_rod((xa + 0.2, y, zr(y) - 0.1), (xb - 0.2, y, zr(y) - 0.1), 0.04, 10), piece="purlins")
     if gable:
@@ -1146,16 +1279,16 @@ def _penan_hut(m, v):
     zr_ = z + 1.05
     for dx in (-0.4, 0.4):
         m.add(sw.BAMBOO, *_rod((hx + dx, hy - 0.4, zr_), (hx + dx, hy + 0.4, zr_), 0.018, 8), piece="rack")
-    for k in range(7):
-        x = hx - 0.42 + 0.84 * k / 6
-        m.add(sw.BAMBOO, *_rod((x, hy - 0.45, zr_ + 0.03), (x, hy + 0.45, zr_ + 0.03), 0.012, 6), piece="rack")
-    for dx in (-0.4, 0.4):
+    for k in range(7):  # slats across the two bars
+        y = hy - 0.36 + 0.72 * k / 6
+        m.add(sw.BAMBOO, *_rod((hx - 0.46, y, zr_ + 0.028), (hx + 0.46, y, zr_ + 0.028), 0.012, 8), piece="rack")
+    for dx in (-0.4, 0.4):  # hung by rattan cords tied up into the leaf roof
         for dy in (-0.38, 0.38):
-            m.add(sw.RATTAN, *_rod((hx + dx, hy + dy, zr_), (hx + dx, hy + dy, zr(hy + dy) - 0.1), 0.005, 5),
+            m.add(sw.RATTAN, *_rod((hx + dx, hy + dy, zr_), (hx + dx, hy + dy, zr(hy + dy) - 0.011), 0.005, 5),
                   piece="rack cords")
     # a rolled rattan mat and a spread one
     m.add(sw.RATTAN, *ds.block(-W / 2 + 0.25, Dp / 2 - 1.15, z, -W / 2 + 1.25, Dp / 2 - 0.25, z + 0.008), piece="mats")
-    m.add(sw.RATTAN, *_rod((-W / 2 + 0.3, -Dp / 2 + 0.45, z + 0.06), (-W / 2 + 1.1, -Dp / 2 + 0.45, z + 0.06), 0.06,
+    m.add(sw.RATTAN, *_rod((-W / 2 + 0.3, -Dp / 2 + 0.45, z + 0.056), (-W / 2 + 1.1, -Dp / 2 + 0.45, z + 0.056), 0.06,
                            14), piece="mats")
 
 
@@ -1164,14 +1297,70 @@ def _penan_hut(m, v):
 # Punan Bah of the Rejang and Belaga in the 1840s-1880s; the sections are carved in deep relief with protecting
 # spirits and curls, and under the capping stone an open-work section held the jar; fewer than 30 still stand
 # (Sarawak Museum "Perspectives on carving traditions"; dayakdaily "Klirieng: vanishing culture of the Punans";
-# Kuching In & Out "The vanishing monumental heritage of Sarawak"). Here: aso curls and notched rings all round,
-# an open-work chamber, crossed bearers and the overhanging belian capstone with its carved edge.
+# Kuching In & Out "The vanishing monumental heritage of Sarawak"); Kajang (Sekapan) posts are carved in deep relief,
+# high and low, with spirals and aso' (dragon-dog) curls covering the trunk (Sarawak Museum; UMS "Identification of
+# symbols and motifs in Sekapan burial ritual"). Here: tiers of interlocking aso units (8-12 round, 2+ tiers a
+# register) at three depths, V-notched rings, an open-work chamber, crossed bearers, the capstone's carved band.
+def kelirieng_tiers(v) -> dict:
+    """How the Kelirieng's trunk is carved: "registers" (the carved fields between its notched rings), "tiers" (rows
+    of curl units in each), "units" (curl units round each tier) and their sizes "zh" (a register's height with its
+    ring), "hz" (its carved height) and "ht" (a tier's height)."""
+    H, Dm = v["height"], v["diameter"]
+    R = Dm / 2
+    hc = max(0.45, 0.85 * Dm)
+    Ht = H - 0.2 - 0.18 - hc
+    nz = max(2, int(round((Ht - 0.6) / 1.3)))
+    zh = (Ht - 0.6) / nz
+    hz = zh - 0.18
+    tiers = max(2, int(round(hz / 0.55)))
+    ht = hz / tiers
+    units = int(min(12, max(8, round(2 * math.pi * R / (0.8 * ht)))))
+    return {"registers": nz, "tiers": tiers, "units": units, "zh": zh, "hz": hz, "ht": ht, "Ht": Ht, "hc": hc}
+
+
+def _aso_links(w: float, h: float) -> dict:
+    """What joins one aso unit (*w* x *h*, centred on (0, 0)) to the next one along: "links" (a tendril from this
+    unit's right spiral to the next unit's left one, with a small curl where they meet) and "hooks" (kelawit
+    hook-curls filling the gaps above and below that join)."""
+    lw = 0.085 * min(w, h)
+    rr = 0.24 * min(w, 1.6 * h)
+    xa, xb = 0.24 * w + 0.9 * rr, 0.76 * w - 0.9 * rr  # off this unit's right spiral, onto the next one's left
+    t = np.linspace(0.0, 1.0, 16)
+    xs = xa + (xb - xa) * t
+    zs = -0.06 * h + 0.12 * h * t + 0.1 * h * np.sin(2 * math.pi * t)
+    links = [LineString(np.column_stack([xs, zs])).buffer(lw * 0.36, 6)]
+    curl = _spiral(0.5 * w, 0.04 * h, 0.03 * rr, 0.26 * rr, 1.1, a0=0.0, sense=1.0, n=16)
+    links.append(LineString(np.vstack([[[0.5 * w, 0.0]], curl])).buffer(lw * 0.26, 5))
+    hooks = []
+    for sz in (1.0, -1.0):  # a hook curl above and one below the join, turning away from each other
+        cz = sz * 0.34 * h
+        sp = _spiral(0.5 * w, cz, 0.04 * rr, 0.3 * rr, 1.25, a0=-sz * 0.5 * math.pi, sense=sz, n=18)
+        hooks.append(LineString(np.vstack([[[0.5 * w - 0.32 * rr * sz, cz - sz * 0.2 * h]], sp[::-1]])).buffer(
+            lw * 0.3, 5))
+    return {"links": shapely.unary_union(links), "hooks": shapely.unary_union(hooks)}
+
+
+def _notched_ring(r_out: float, depth: float, count: int, half: float, shift: float = 0.0) -> Polygon:
+    """A round outline *r_out* across with *count* V-notches *depth* deep and 2 x *half* wide cut into its edge."""
+    pts = []
+    for j in range(count):
+        a = 2 * math.pi * (j + shift) / count
+        da = half / r_out
+        nxt = 2 * math.pi * (j + 1 + shift) / count
+        pts += [(r_out * math.cos(a - da), r_out * math.sin(a - da)),
+                ((r_out - depth) * math.cos(a), (r_out - depth) * math.sin(a)),
+                (r_out * math.cos(a + da), r_out * math.sin(a + da))]
+        for q in np.linspace(a + da, nxt - da, 4)[1:-1]:
+            pts.append((r_out * math.cos(q), r_out * math.sin(q)))
+    return Polygon(pts)
+
+
 def _kelirieng(m, v):
     H, Dm, cap, rel = v["height"], v["diameter"], v["cap"], v["relief"]
     R = Dm / 2
     tc, hb = 0.2, 0.18
-    hc = max(0.45, 0.85 * Dm)
-    Ht = H - tc - hb - hc  # the trunk's top
+    lay = kelirieng_tiers(v)
+    hc, Ht, nz, zh = lay["hc"], lay["Ht"], lay["registers"], lay["zh"]
     m.add(ds.SOIL, *sw.lathe([(0.0, 0.0), (R + 0.9, 0.0), (R + 0.75, 0.12), (R + 0.3, 0.3), (0.0, 0.3)], 48),
           piece="mound")
     for k in range(9):
@@ -1179,36 +1368,42 @@ def _kelirieng(m, v):
         m.add(sw.GRANITE, *ds._ellipsoid((R + 0.75) * math.cos(a), (R + 0.75) * math.sin(a), 0.1, 0.16, 0.12, 0.1,
                                          10, 6), piece="mound stones")
     m.add(sw.BELIAN, *sw.lathe([(0.0, 0.0), (R, 0.0), (R, Ht), (0.0, Ht)], 64), piece="trunk")
-    nz = max(2, int(round((Ht - 0.6) / 1.3)))
-    zh = (Ht - 0.6) / nz
+    # the rings between the carved registers: a band with V-notches cut all round, a plain bead above and below
     rr = R + 0.015 + 0.4 * rel
+    nn = int(max(16, min(40, 2 * math.pi * rr / 0.09)))
     for k in range(nz + 1):
         z = 0.4 + k * zh
-        m.add(sw.BELIAN, *sw.lathe([(R - 0.01, z), (rr, z), (rr, z + 0.1), (R - 0.01, z + 0.1)], 64), piece="rings")
-        nn = int(max(16, min(48, 2 * math.pi * rr / 0.09)))
-        for j in range(nn):  # the notches cut round each ring
-            a = 2 * math.pi * (j + 0.5 * (k % 2)) / nn
-            wedge = Polygon([(-0.018, 0.0), (0.018, 0.0), (0.0, 0.07)])
-            V, F = ds.extrude(wedge, (-math.sin(a), math.cos(a), 0.0), ds.Z, rr - 0.004, rr + 0.004)
-            V = V + (0, 0, 0)
-            # extrude's depth runs along es x et = the outward radial direction
-            m.add(sw.MOTIF_BLACK, *_orient(V + np.array([0.0, 0.0, z + 0.015]), F), piece="notches")
+        m.add(sw.BELIAN, *ds.prism(_notched_ring(rr, 0.025, nn, 0.022, 0.5 * (k % 2)), z + 0.015, z + 0.085),
+              piece="rings")
+        for z0, z1 in ((z, z + 0.015), (z + 0.085, z + 0.1)):
+            m.add(sw.BELIAN, *sw.lathe([(0.0, z0), (rr - 0.012, z0), (rr - 0.006, (z0 + z1) / 2), (rr - 0.012, z1),
+                                        (0.0, z1)], 48), piece="rings")
+    # the carved registers: tiers of interlocking aso curl units all round (each tier turned half a unit from the
+    # last and flipped), joined by tendrils with kelawit hooks in the gaps; the eye rings stand above the curls and
+    # the pupils above them, the deepest relief
     if rel > 1e-4:
+        nu, tiers, ht = lay["units"], lay["tiers"], lay["ht"]
+        uw = 2 * math.pi * R / nu
+        u = aso_unit(0.97 * uw, 0.94 * ht)
+        ln = _aso_links(0.97 * uw, 0.94 * ht)
+        base = R - 0.004
         for k in range(nz):
-            zb0 = 0.4 + k * zh + 0.14
-            zb1 = 0.4 + (k + 1) * zh - 0.04
-            hz = zb1 - zb0
-            nu = int(max(4, round(2 * math.pi * R / (1.1 * hz))))
-            uw = 2 * math.pi * R / nu
-            fn = _on_cylinder(R, 0.0, zb0)
-            u = aso_unit(0.97 * uw, 0.94 * hz)
-            flip = (lambda g: g) if k % 2 == 0 else (lambda g: affinity.scale(g, -1.0, -1.0, origin=(0, 0)))
-            body = shapely.unary_union([flip(u[key]) for key in ("body", "hooks", "teeth", "eyes")])
-            one = _mapped_meshes(affinity.translate(body, 0.5 * uw, hz / 2), fn, R - 0.004, R + rel, 0.1, 1.5e-3)
-            _round_copies(m, sw.BELIAN, one, nu, "carving", uw / R)
-            one = _mapped_meshes(affinity.translate(flip(u["detail"]), 0.5 * uw, hz / 2), fn, R + 0.5 * rel,
-                                 R + 1.35 * rel, 0.1, 1.5e-3)
-            _round_copies(m, sw.BELIAN, one, nu, "carving detail", uw / R)
+            for tr in range(tiers):
+                zb0 = 0.4 + k * zh + 0.14 + tr * ht
+                fn = _on_cylinder(R, 0.0, zb0)
+                flip = (lambda g: g) if (k + tr) % 2 == 0 else (lambda g: affinity.scale(g, -1.0, -1.0, origin=(0, 0)))
+                off = 0.5 * uw * (1 + (tr % 2))
+
+                def at(g):
+                    return affinity.translate(flip(g), off, ht / 2)
+
+                body = shapely.unary_union([u["body"], u["hooks"], u["teeth"], ln["links"], ln["hooks"]])
+                one = _mapped_meshes(at(body), fn, base, R + rel, 0.6, 4.5e-3, 0.08)  # thin lines: no strips
+                _round_copies(m, sw.BELIAN, one, nu, "carving", uw / R)
+                one = _mapped_meshes(at(u["eyes"]), fn, base, R + 1.25 * rel, 0.6, 2e-3, 0.06)
+                _round_copies(m, sw.BELIAN, one, nu, "carving eyes", uw / R)
+                one = _mapped_meshes(at(u["detail"]), fn, base, R + 1.6 * rel, 0.6, 2e-3, 0.06)
+                _round_copies(m, sw.BELIAN, one, nu, "carving detail", uw / R)
     # the open-work chamber on the trunk's top: staves round a hollow, rings above and below
     z0, z1 = Ht, Ht + hc
     m.add(sw.BELIAN, *sw.lathe([(0.0, z0), (1.02 * R, z0), (1.02 * R, z0 + 0.08), (0.0, z0 + 0.08)], 48),
@@ -1236,13 +1431,24 @@ def _kelirieng(m, v):
     for x in (-0.55 * R, 0.55 * R):
         for y in (-0.55 * R, 0.55 * R):
             m.add(sw.TIMBER_LIGHT, *_rod((x, y, zb - 0.05), (x, y, H), 0.025, 10), piece="pegs")
-    nt = max(6, int(cap / 0.16))
+    # the capstone's carved edge band: a raised border strip top and bottom, between them a row of 'bamboo shoot'
+    # teeth pointing up and down in turn, standing out further, each with a groove cut round inside it
+    nt = max(6, int(cap / 0.2))
     w = cap / nt
-    teeth = [Polygon([(-cap / 2 + i * w, H - tc + 0.02), (-cap / 2 + (i + 1) * w, H - tc + 0.02),
-                      (-cap / 2 + (i + 0.5) * w, H - 0.03)]).buffer(-0.006, join_style=2) for i in range(nt)]
-    edge = shapely.unary_union(teeth)
+    za, zc = H - tc + 0.03, H - 0.03
+    strips = shapely.unary_union([box(-cap / 2, H - tc, cap / 2, za), box(-cap / 2, zc, cap / 2, H)])
+    teeth = []
+    for i in range(nt):
+        x0 = -cap / 2 + i * w
+        up = i % 2 == 0
+        tri = Polygon([(x0, za if up else zc), (x0 + w, za if up else zc), (x0 + w / 2, zc if up else za)])
+        inner = affinity.scale(tri, 0.55, 0.55, origin=tri.centroid)
+        teeth.append(tri.buffer(-0.01, join_style=2).difference(inner.exterior.buffer(0.006)))
+    teeth = shapely.unary_union(teeth)
     for k in range(4):
-        _put(m, sw.BELIAN, edge, cap / 2, cap / 2 + 0.02, "edge carving", _rot(ds.Z, k * math.pi / 2), tol=1e-4)
+        R4 = _rot(ds.Z, k * math.pi / 2)
+        _put(m, sw.BELIAN, strips, cap / 2 - 0.004, cap / 2 + 0.03, "edge carving", R4, tol=1e-4)
+        _put(m, sw.BELIAN, teeth, cap / 2 - 0.004, cap / 2 + 0.05, "edge carving", R4, tol=1e-4)
 
 
 # =========================================================================== the Sarawak longboat
@@ -1250,7 +1456,9 @@ def _kelirieng(m, v):
 # built on frames, pointed and upswept at both ends, with thwart seats, often a light canopy and an outboard on a
 # bracket; the smaller kakap is planked and built with frames (Sarawak government; Wikipedia "Kakap (boat)",
 # "Austronesian vessels"; svcrystalblues "boatyard in Borneo": planks sawn in the forest, boats dried, scraped and
-# painted before launching). Hull of strakes on ribs, gunwales, painted bands and eyes, a carved curl at the prow.
+# painted before launching); Malayan and Bornean river boats have pointed bows and sterns, Rejang craft a strong rake
+# (Malayan boat studies; MarineLink "Sibu ferries"). A fine-lined hull closing to a raked, upswept point at each end,
+# strakes on ribs, floorboards on the ribs, gunwales, painted bands and eyes, a carved curl at the prow.
 class _Placed:
     """A _Mesh stand-in that turns, moves and renames what is added (a boat drawn inside its shed)."""
 
@@ -1268,17 +1476,21 @@ def _longboat(m, v, coarse: bool = False):
     t = 0.025  # the planking's thickness
     nx = int(min(161, max(41, L / (0.35 if coarse else 0.14)))) // 2 * 2 + 1
     nphi = 13 if coarse else 19
-    xs = np.linspace(-0.985 * h, 0.985 * h, nx)
+    # the stations run right out to the stems: the hull is fine-lined and closes to a point at each end, its keel
+    # rockered and then raked up into the stem, so bow and stern meet in a sharp upswept point
+    xs = h * np.sign(np.linspace(-1.0, 1.0, nx)) * np.abs(np.linspace(-1.0, 1.0, nx)) ** 0.8
 
     def half_b(x):
-        u = np.abs(np.asarray(x, float)) / h
-        return B / 2 * np.clip(1 - u ** 2.4, 1e-4, 1.0) ** 0.55
-
-    def keel(x):
-        return 0.12 * Dd * (np.abs(np.asarray(x, float)) / h) ** 3
+        u = np.clip(np.abs(np.asarray(x, float)) / h, 0.0, 1.0)
+        return np.maximum(B / 2 * (1 - u ** 2) ** 1.5, 0.006)
 
     def sheer(x):
         return Dd + sweep * (np.abs(np.asarray(x, float)) / h) ** 3.2
+
+    def keel(x):
+        u = np.clip(np.abs(np.asarray(x, float)) / h, 0.0, 1.0)
+        rake = np.clip((u - 0.78) / 0.22, 0.0, 1.0) ** 2.2
+        return 0.12 * Dd * u ** 3 + (Dd + sweep - 0.1 - 0.12 * Dd) * rake
 
     def surf(x, phi, inset=0.0):
         b0 = half_b(x)
@@ -1341,30 +1553,44 @@ def _longboat(m, v, coarse: bool = False):
         zs = float(sheer(x)) - 0.13
         y = float(y_in(x, zs - 0.035))
         m.add(sw.TIMBER_LIGHT, *ds.block(x - sw_ / 2, -y, zs - 0.035, x + sw_ / 2, y, zs), piece="seats")
-    # floorboards on the bottom between the ribs
-    zf = t + 0.05
+    # floorboards lying on the ribs, three planks with gaps, following the bottom's rocker
+    ph_f = np.linspace(0.0, math.pi / 2 - 0.1, 40)
+
+    def rib_top(x, y):  # the ribs' inner face at half-breadth y (None where the hull is narrower)
+        P = grid(np.array([x]), ph_f, t + 0.035)[0]
+        if P[:, 1].max() < y + 0.02:
+            return None
+        return float(np.interp(y, P[:, 1], P[:, 2]))
+
     for yk in (-0.15, 0.0, 0.15):
-        xx = np.linspace(-0.4 * L, 0.4 * L, 81)
-        ok = xx[y_in(xx, zf + keel(xx)) > abs(yk) + 0.07]
-        if len(ok) > 2:
-            x0, x1 = float(ok.min()), float(ok.max())
-            zz = zf + float(keel(max(abs(x0), abs(x1))))
-            m.add(sw.TIMBER_LIGHT, *ds.block(x0, yk - 0.06, zz, x1, yk + 0.06, zz + 0.02), piece="floorboards")
+        yq = abs(yk) + 0.06  # the plank's outer edge
+        xa = np.linspace(-0.42 * L, 0.42 * L, 85)
+        ok = [x for x in xa if rib_top(x, yq) is not None]
+        if len(ok) < 3:
+            continue
+        xx = np.linspace(min(ok), max(ok), 41)
+        bottom = np.array([rib_top(x, yq) for x in xx]) - 0.004
+        A = np.stack([np.column_stack([xx, np.full_like(xx, y), bottom + 0.02]) for y in (yk - 0.06, yk + 0.06)], 1)
+        Bm = np.stack([np.column_stack([xx, np.full_like(xx, y), bottom]) for y in (yk - 0.06, yk + 0.06)], 1)
+        m.add(sw.TIMBER_LIGHT, *_grid_solid(A, Bm), piece="floorboards")
     # the stem posts closing bow and stern, a carved curl on the prow, painted eyes
-    for sg in (-1.0, 1.0):
-        s = np.linspace(0.0, 1.0, 12)
-        x = sg * h * (0.9 + 0.1 * s) - sg * 0.045
-        zt = float(sheer(h)) + 0.06
-        z = keel(0.9 * h) + 0.04 + (zt - keel(0.9 * h) - 0.04) * s ** 1.6
-        m.add(sw.BELIAN, *_pipe(np.column_stack([x, np.zeros_like(x), z]), np.linspace(0.05, 0.035, 12), 8,
-                                squash=0.6), piece="stems")
+    for sg in (-1.0, 1.0):  # a stem piece along the raked keel to the point, then up past the sheer
+        xk = np.linspace(0.8 * h, h, 10)
+        P = [(sg * x, 0.0, float(keel(x)) + 0.012) for x in xk]
+        top = float(sheer(h))
+        for q in np.linspace(0.25, 1.0, 5):
+            P.append((sg * (h + 0.02 * q), 0.0, float(keel(h)) + 0.012 + (top + 0.08 - float(keel(h))) * q))
+        P = np.asarray(P)
+        m.add(sw.BELIAN, *_pipe(P, np.linspace(0.04, 0.03, len(P)), 10, squash=0.6), piece="stems")
     k = min(0.9, 0.25 + 0.04 * L)
     u = aso_unit(k, 0.55 * k)
     ztop = float(sheer(h))
     for key in ("body", "hooks", "eyes"):
         g = affinity.translate(u[key], h - 0.5 * k - 0.03, ztop + 0.05)
         _put(m, sw.BELIAN, g, -0.018, 0.018, "prow carving", tol=1e-4)
-    g = affinity.translate(u["detail"], h - 0.5 * k - 0.03, ztop + 0.05)
+    held = shapely.unary_union([u["body"], u["hooks"], u["eyes"]])
+    dots = [d for d in _polygons(u["detail"], 1e-8) if d.intersects(held)]  # only the paint on the carving itself
+    g = affinity.translate(shapely.unary_union(dots), h - 0.5 * k - 0.03, ztop + 0.05)
     _put(m, sw.MOTIF_RED, g, -0.026, 0.026, "prow paint", tol=1e-4)
     xe = 0.84 * h
     for sg in (-1.0, 1.0):
@@ -1424,79 +1650,73 @@ def _longboat(m, v, coarse: bool = False):
 # Ref: on the Rejang at Kapit and Belaga, longboats are hauled up the bank on log slipways with log rollers into
 # long open sheds of atap or zinc on posts; boats are dried there for days before being scraped, painted and
 # launched again (svcrystalblues "boatyard in Borneo"; Western Australian Museum "Building a longboat: an essay on
-# the culture and history of a Bornean people"; Cambridge heritage "the Borneo longhouse").
-def _shed_layout(v) -> dict:
-    L, W, eave, s = v["length"], v["width"], v["eave"], math.radians(v["slope"])
-    x_w = L / 2 + 2.2  # where the slipway meets the water
-    x_back = -L / 2 - 1.0
+# the culture and history of a Bornean people"; Cambridge heritage "the Borneo longhouse"). The shed stands level on
+# the low bank top; only the slipway's runners and rollers run on down the bank past its open river end.
+def shed_layout(v) -> dict:
+    """Where the shed's parts go: the bank's level top "hb" high (low: about 3 m of slipway at the slope), the
+    shed centred on x = 0 standing level on it, the bank's back "x_back", its river edge "x_edge" just past the
+    shed's open river end, and "x_w" where the slipway reaches the water."""
+    L, s = v["length"], math.radians(v["slope"])
     tan = math.tan(s)
-
-    def ground(x):
-        return np.maximum(0.0, (x_w - np.asarray(x, float)) * tan)
-
-    return {"L": L, "W": W, "eave": eave, "s": s, "x_w": x_w, "x_back": x_back, "ground": ground,
-            "plate_top": lambda x: ground(x) + eave}
-
-
-def shed_eave_height(v) -> float:
-    """The shed's eave (its wall plates' top) above the slipway's ground under it."""
-    lay = _shed_layout(v)
-    return float(lay["plate_top"](0.0) - lay["ground"](0.0))
+    hb = min(1.2, max(0.3, 3.0 * tan))
+    x_edge = L / 2 + 0.6
+    return {"hb": hb, "tan": tan, "x_back": -L / 2 - 0.8, "x_edge": x_edge, "x_w": x_edge + hb / tan}
 
 
 def _shed(m, v):
-    lay = _shed_layout(v)
-    L, W, eave, s, x_w, x_back, g = (lay[k] for k in ("L", "W", "eave", "s", "x_w", "x_back", "ground"))
+    L, W, eave, s = v["length"], v["width"], v["eave"], math.radians(v["slope"])
+    lay = shed_layout(v)
+    hb, tan, x_back, x_edge, x_w = (lay[k] for k in ("hb", "tan", "x_back", "x_edge", "x_w"))
     zinc, boat = int(round(v["roof"])) == 1, int(round(v["boat"])) == 1
     rng = _rng(31)
-    tan = math.tan(s)
-    # the river bank, sloping down the slipway into the water
-    xe = x_back - 1.5
-    bank = Polygon([(x_w, 0.0), (xe, 0.0), (xe, float(g(x_back))), (x_back, float(g(x_back)))])
+
+    def ground(x):
+        x = np.asarray(x, float)
+        return np.clip(np.minimum(hb, (x_w - x) * tan), 0.0, None)
+
+    # the low river bank: a level top under the shed, a gentle back, the slipway's slope down into the river
+    bank = Polygon([(x_back - 2.0 * hb, 0.0), (x_w, 0.0), (x_edge, hb), (x_back, hb)])
     m.add(ds.SOIL, *ds.front_profile(bank, -(W / 2 + 1.6), W / 2 + 1.6), piece="bank")
-    m.add(WATER, *ds.block(x_w - 0.4, -W / 2 - 4.0, -0.05, x_w + 6.0, W / 2 + 4.0, 0.0), piece="water")
-    # posts on the slope, wall plates and tie beams following it
+    m.add(WATER, *ds.block(x_w - 0.4, -W / 2 - 4.0, -0.05, x_w + 3.0, W / 2 + 4.0, 0.0), piece="water")
+    # posts standing level on the bank, wall plates and tie beams on them
     rp = 0.09
     nb = max(2, int(math.ceil(L / 3.2)))
     px = np.linspace(-L / 2 + rp, L / 2 - rp, nb + 1)
     yp = W / 2 - rp
+    top = hb + eave  # the wall plates' top
     for x in px:
-        gz = float(g(x))
         for y in (-yp, yp):
-            m.add(sw.BELIAN, *_rod((x, y, gz - 0.04), (x, y, gz + eave - 0.15), rp, 10), piece="posts")
-            m.add(sw.RATTAN, *_torus((x, y, gz + eave - 0.3), ds.Z, rp + 0.006, 0.01, 14, 4), piece="lashings")
-        m.add(sw.BELIAN, *_rod((x, -yp - 0.15, gz + eave - 0.32), (x, yp + 0.15, gz + eave - 0.32), 0.065, 10),
-              piece="tie beams")
+            m.add(sw.BELIAN, *_rod((x, y, hb - 0.04), (x, y, top - 0.15), rp, 12), piece="posts")
+            for dz in (-0.33, -0.3):
+                m.add(sw.RATTAN, *_torus((x, y, top + dz), ds.Z, rp + 0.006, 0.01, 16, 4), piece="lashings")
+        m.add(sw.BELIAN, *_rod((x, -yp - 0.15, top - 0.32), (x, yp + 0.15, top - 0.32), 0.065, 10), piece="tie beams")
     for y in (-yp, yp):
-        x0, x1 = -L / 2 - 0.25, L / 2 + 0.25
-        m.add(sw.BELIAN, *ds._beam((x0, y, float(g(x0)) + eave - 0.075), (x1, y, float(g(x1)) + eave - 0.075), 0.15),
+        m.add(sw.BELIAN, *ds.block(-L / 2 - 0.25, y - 0.075, top - 0.15, L / 2 + 0.25, y + 0.075, top),
               piece="wall plates")
-    # the gable roof (it follows the slope): rafters, purlins, ridge and atap or zinc
+    # the gable roof: rafters, purlins, ridge and atap or zinc
     p = math.radians(28.0)
     ov = 0.5
-    zr0 = eave + (W / 2) * math.tan(p) + 0.05  # the ridge above the ground
-
-    def ridge(x):
-        return np.array([x, 0.0, float(g(x)) + zr0])
-
+    zr0 = top + (W / 2) * math.tan(p) + 0.05  # the ridge
     xa, xb = -L / 2 - 0.45, L / 2 + 0.45
     run = W / 2 + ov
     slope_len = run / math.cos(p)
     for x in np.arange(xa + 0.05, xb, 0.6):
         for sg in (-1.0, 1.0):
             down = np.array([0.0, sg * math.cos(p), -math.sin(p)])
-            a = ridge(x) - (0, 0, 0.06)
+            a = np.array([x, 0.0, zr0 - 0.06])
             m.add(sw.BELIAN, *_rod(a, a + slope_len * down, 0.04, 8), piece="rafters")
-    m.add(sw.BELIAN, *_rod(ridge(xa) - (0, 0, 0.02), ridge(xb) - (0, 0, 0.02), 0.08, 12), piece="ridge")
-    es = np.array([1.0, 0.0, -tan])  # along the shed, down the slope
+    m.add(sw.BELIAN, *_rod((xa, 0.0, zr0 - 0.02), (xb, 0.0, zr0 - 0.02), 0.08, 12), piece="ridge")
+    m.add(sw.BELIAN, *_rod((xa, 0.0, zr0 - 0.06), (xa, 0.0, top - 0.32), 0.06, 10), piece="king posts")
+    m.add(sw.BELIAN, *_rod((xb, 0.0, zr0 - 0.06), (xb, 0.0, top - 0.32), 0.06, 10), piece="king posts")
+    es = np.array([1.0, 0.0, 0.0])
     for sg in (-1.0, 1.0):
         down = np.array([0.0, sg * math.cos(p), -math.sin(p)])
         for w in np.arange(0.15, slope_len, 0.55):
-            c0 = ridge(xa) + w * down - (0, 0, 0.0)
+            c0 = np.array([xa, 0.0, zr0]) + w * down
             m.add(sw.BELIAN, *_rod(c0, c0 + (xb - xa) * es, 0.035, 8), piece="purlins")
         n = _unit(np.cross(es, down))
         n = n if n[2] > 0 else -n
-        o = ridge(xa) + 0.04 * n
+        o = np.array([xa, 0.0, zr0]) + 0.025 * n
         if zinc:
             sheet_w = 0.86
             k = int(math.ceil((xb - xa) / (sheet_w - 0.06)))
@@ -1513,7 +1733,7 @@ def _shed(m, v):
                 m.add(ZINC, *_grid_solid(A, Bm), piece="zinc")
         else:
             def panel(r, length=1.6):
-                bot = np.arange(0.0, length + 1e-9, 0.08)
+                bot = np.arange(0.0, length + 1e-9, 0.1)
                 drop = 0.42 + r.uniform(-0.04, 0.03, len(bot))
                 drop[1::2] -= 0.04
                 return Polygon([(0.0, 0.0), (length, 0.0)] + list(zip(bot[::-1], drop[::-1]))).buffer(0)
@@ -1527,27 +1747,32 @@ def _shed(m, v):
                         continue
                     ew = math.cos(0.07) * down + math.sin(0.07) * n
                     V, F = ds.extrude(panel(rng), es, ew, -0.012, 0.012)
-                    m.add(sw.ATAP, *_orient(V + o + u * es + w * down + 0.02 * n, F), piece="atap")
-    # the ridge cap over the top
-    for x in np.arange(xa, xb - 0.1, 0.5 if zinc else 0.4):
-        chev = Polygon([(-0.34, -0.17), (0.0, 0.03), (0.34, -0.17), (0.31, -0.19), (0.0, 0.0), (-0.31, -0.19)])
+                    m.add(sw.ATAP, *_orient(V + o + u * es + w * down, F), piece="atap")
+    tp = math.tan(p)
+    for x in np.arange(xa, xb - 0.1, 0.5 if zinc else 0.4):  # the ridge cap, lying on the roof's two slopes
+        chev = Polygon([(-0.5, 0.035 - 0.5 * tp), (0.0, 0.035), (0.5, 0.035 - 0.5 * tp), (0.5, -0.5 * tp),
+                        (0.0, 0.0), (-0.5, -0.5 * tp)])
         V, F = ds.side_profile(chev, 0.0, 0.52 if zinc else 0.43)
-        V = V @ np.array([[1.0, 0, 0], [0, 1.0, 0], [-tan, 0, 1.0]]).T  # sheared to follow the slope
-        m.add(ZINC if zinc else sw.ATAP, *_orient(V + ridge(x) + (0, 0, 0.12), F), piece="ridge cap")
-    # the slipway: two log runners down the bank, log rollers across them
-    xr0, xr1 = x_back + 0.2, x_w
-    xx = np.arange(xr0, xr1 + 1e-9, 0.25)
+        m.add(ZINC if zinc else sw.ATAP, *_orient(V + np.array([x, 0.0, zr0 + 0.035]), F), piece="ridge cap")
+    # the slipway: two log runners, level through the shed, then down the bank's slope into the water; log rollers
+    # across them, one under the middle of the shed where the boat rests
+    xr = np.concatenate([np.arange(x_back + 0.2, x_edge - 0.3, 0.5), np.linspace(x_edge - 0.3, x_w + 0.8, 14)])
+    gz = ground(xr) + 0.06
     for y in (-0.45, 0.45):
-        P = np.column_stack([xx, np.full_like(xx, y), g(xx) + 0.06])
-        m.add(sw.BELIAN, *_pipe(P, 0.1, 10), piece="runners")
-    for x in np.arange(xr0 + 0.4, xr1 - 0.25, 0.9):
-        zc = float(g(x)) + 0.16 + 0.07
-        m.add(sw.TIMBER_LIGHT, *_rod((x, -0.72, zc), (x, 0.72, zc), 0.07, 12), piece="rollers")
+        m.add(sw.BELIAN, *_pipe(np.column_stack([xr, np.full_like(xr, y), gz]), 0.1, 12), piece="runners")
+    x0 = x_back + 0.6
+    first = -0.9 * math.floor(-x0 / 0.9)
+    for x in np.arange(first, x_w + 0.3, 0.9):
+        e = 0.05
+        k = (float(ground(x + e)) - float(ground(x - e))) / (2 * e)
+        nrm = np.array([-k, 0.0, 1.0]) / math.hypot(k, 1.0)
+        c = np.array([x, 0.0, float(ground(x)) + 0.06]) + nrm * (0.1 + 0.07 - 0.012)
+        m.add(sw.TIMBER_LIGHT, *_rod(c - (0, 0.72, 0), c + (0, 0.72, 0), 0.07, 12), piece="rollers")
     if boat:
         bl = min(14.0, 0.85 * L)
-        bv = {"length": bl, "beam": min(1.3, 0.3 * W), "sweep": 0.5, "seats": 6, "canopy": 0}
-        R = _rot(ds.Y, s)
-        _longboat(_Placed(m, R, (0.0, 0.0, float(g(0.0)) + 0.3), "boat "), bv, coarse=True)
+        bv = {"length": bl, "beam": min(1.3, 0.3 * W), "sweep": 0.4, "seats": 6, "canopy": 0}
+        z_keel = hb + 0.06 + (0.1 + 0.07 - 0.012) + 0.07 - 0.006  # on the roller under the shed's middle
+        _longboat(_Placed(m, np.eye(3), (0.0, 0.0, z_keel), "boat "), bv, coarse=True)
 
 
 # =========================================================================== the pieces
@@ -1585,7 +1810,7 @@ DESIGNS = (
               "A carved belian gong stand with curled fern tops, hung with bossed bronze tawak and agung gongs on "
               "rattan loops, beaters at its foot.",
               (_P("length", "Rack length", 2.0, 1.0, 4.0, 0.1), _P("gongs", "Gongs", 4, 1, 8, 1, "", 0),
-               _P("largest", "Largest gong", 0.7, 0.3, 1.0, 0.05), _P("height", "Rack height", 1.4, 0.8, 2.2, 0.1))),
+               _P("largest", "Largest gong", 0.7, 0.3, 1.0, 0.05), _P("height", "Rack height", 1.6, 0.8, 2.2, 0.1))),
     ds.Design("penan_lamin_hut", KIND, "Penan forest hut (lamin)", "ground",
               "A Penan lamin: a light forest hut on crooked sapling posts lashed with rattan, a split palm floor, a "
               "roof of overlapping palm fans, a hearth and a notched log ladder.",
@@ -1597,7 +1822,7 @@ DESIGNS = (
               "with an open-work chamber under a wide belian capstone.",
               (_P("height", "Height", 8.0, 4.0, 12.0, 0.1), _P("diameter", "Diameter", 1.0, 0.6, 1.4, 0.05),
                _P("cap", "Capstone width", 2.0, 1.0, 3.0, 0.1),
-               _P("relief", "Relief depth", 0.03, 0.0, 0.06, 0.005, "m", 3))),
+               _P("relief", "Relief depth", 0.04, 0.0, 0.06, 0.005, "m", 3))),
     ds.Design("river_longboat", KIND, "Sarawak longboat", "ground",
               "A Sarawak river longboat: a long plank hull on ribs with upswept bow and stern, thwart seats, painted "
               "bands, a carved prow and an outboard on its bracket.",

@@ -387,6 +387,19 @@ def _scale_of(a: np.ndarray) -> float:
     return abs(float(np.linalg.det(a[:3, :3]))) ** (1.0 / 3.0)
 
 
+def _sticker_scales(a: np.ndarray, normal, scale: float) -> tuple:
+    """How much a sticker facing *normal* grows across and up under *a*: *scale* both ways for a move, turn, mirror
+    or uniform scale (as before); along its own axes for a stretch (stretch.py)."""
+    m = np.asarray(a, float)[:3, :3]
+    g = m.T @ m
+    if np.allclose(g, g[0, 0] * np.eye(3), atol=1e-9 * max(abs(g[0, 0]), 1.0)):
+        return scale, scale
+    from .solid import face_axes
+
+    u, v = face_axes(np.asarray(normal, float))
+    return float(np.linalg.norm(m @ u)), float(np.linalg.norm(m @ v))
+
+
 def _count(value, what: str) -> int:
     x = _num(value, what)
     if x != int(x):
@@ -2394,7 +2407,8 @@ class Project(GroupOps):
                 continue
             st.center, st.normal = _transform_sticker_frame(a, c, n)
             if i in sizes:
-                st.width, st.height = sizes[i][0] * scale, sizes[i][1] * scale
+                kw, kh = _sticker_scales(a, n, scale)  # a stretch (stretch.py): along the sticker's own axes
+                st.width, st.height = sizes[i][0] * kw, sizes[i][1] * kh
             moved.add(i)
         for i, d0 in base.get("dimensions", {}).items():  # dimensions measuring these things go with them
             o = d0.get("owner")

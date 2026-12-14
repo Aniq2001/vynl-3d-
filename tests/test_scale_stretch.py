@@ -142,7 +142,7 @@ def test_a_room_stretches_in_its_own_axes_and_keeps_its_walls(prj):
     undo = len(prj._undo)
     new = st.stretch_room(prj, room.id, (1.5, 1.0, 1.0), (0.0, 0.0))  # about its west wall
     assert len(prj._undo) == undo + 1
-    lo, hi = np.min(new.outline, axis=0), np.max(new.outline, axis=0)
+    lo, hi = np.min(new.world_outline(), axis=0), np.max(new.world_outline(), axis=0)
     assert np.allclose((lo, hi), ((0.0, 0.0), (6.0, 3.0)))
     assert np.isclose(new.thickness, room.thickness) and np.isclose(new.height, room.height)
     assert rm.find(prj.rooms, room.id) == new

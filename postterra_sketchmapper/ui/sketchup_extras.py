@@ -510,6 +510,10 @@ class SketchUpExtras:
                                          "plane: use Right (red) or Left (green)")
             return True
         cur = self._axis_lock
+        if cur is not None and mode == "tape" and cur.get("base") is not None:  # a lock used from an earlier point
+            a = self._tape_start  # has let go (as SketchUp's at the next click): this arrow locks, not unlocks
+            if a is None or tuple(round(float(v), 6) for v in np.asarray(a, float)[:2]) != cur["base"]:
+                cur = self._axis_lock = None
         if axis is None or (cur is not None and cur["axis"] == axis):
             self._axis_lock = None
             msg = "Axis lock off"

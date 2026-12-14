@@ -51,11 +51,14 @@ class RoofSpec:
     ridge: tuple = ()
     extra: dict = field(default_factory=dict)
     from_kind: str = ""
+    locked: bool = False  # locked to its walls: fitted to them when they change; free (False) stays where it is
 
     def to_dict(self) -> dict:
         d = asdict(self)
         d["ridge"] = [list(map(float, p)) for p in self.ridge]
         d["extra"] = dict(self.extra)
+        if not self.locked:  # saved only when locked: a free roof saves as before the lock (old files: free)
+            del d["locked"]
         return d
 
     @classmethod

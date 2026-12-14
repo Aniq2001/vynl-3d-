@@ -19,11 +19,14 @@ SLAB = roofs.THICKNESS / math.cos(math.radians(30.0))  # the roof's thickness, u
 SOUTH_SLOPE = (0.0, -math.sin(math.radians(30.0)), math.cos(math.radians(30.0)))
 
 
-def _house():
-    """A 10 x 6 x 6 m house with a 30 deg gable roof flush on its walls: ridge along x, gable ends at x = 0 and 10."""
+def _house(locked=False):
+    """A 10 x 6 x 6 m house with a 30 deg gable roof flush on its walls: ridge along x, gable ends at x = 0 and 10.
+    *locked*: the roof locked to its walls (a free roof is pushed and pulled on its own: tests/test_free_roof.py)."""
     prj = Project()
     b = prj.add_building(box(0, 0, 10, 6), 6.0, base_z=0.0)
     prj.set_roof(b.id, RoofSpec("gable", overhang=0.0))
+    if locked:
+        prj.set_roof_locked(b.id, True)
     return prj, b.id
 
 
@@ -65,16 +68,16 @@ def test_roof_cuts_come_back_after_a_rebuild():
     assert roofs.whole(nb).is_closed()
 
 
-def test_push_pull_of_a_gable_triangle_pushes_the_end_wall():
-    prj, bid = _house()
+def test_push_pull_of_a_locked_gable_triangle_pushes_the_end_wall():
+    prj, bid = _house(locked=True)
     nb = prj.push_pull_face(bid, (0.0, 3.0, 6.5), WEST, 1.0)
     assert nb.polygon.bounds[0] == pytest.approx(-1.0)
     assert nb.roof.parametric and nb.roof.solid.vertices[:, 0].min() == pytest.approx(-1.0)  # refitted
     assert roofs.whole(nb).is_closed()
 
 
-def test_push_pull_of_a_hand_made_gable_pushes_the_wall_and_the_gable():
-    prj, bid = _house()
+def test_push_pull_of_a_locked_hand_made_gable_pushes_the_wall_and_the_gable():
+    prj, bid = _house(locked=True)
     prj.roof_face_edit(bid, lambda s: s)  # hand-made from here on
     nb = prj.push_pull_face(bid, (0.0, 3.0, 6.5), WEST, 1.0)
     assert nb.polygon.bounds[0] == pytest.approx(-1.0) and nb.roof.spec.kind == "custom"
@@ -82,8 +85,8 @@ def test_push_pull_of_a_hand_made_gable_pushes_the_wall_and_the_gable():
     assert roofs.whole(nb).is_closed()
 
 
-def test_push_pull_of_a_slope_is_a_roof_hand_edit():
-    prj, bid = _house()
+def test_push_pull_of_a_locked_slope_is_a_roof_hand_edit():
+    prj, bid = _house(locked=True)
     walls = prj.building(bid).solid
     z = 6.0 + 1.5 * T + SLAB
     nb = prj.push_pull_face(bid, (5.0, 1.5, z), SOUTH_SLOPE, 0.3)

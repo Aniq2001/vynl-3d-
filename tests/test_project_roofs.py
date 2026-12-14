@@ -87,8 +87,9 @@ def test_a_hand_made_roof_moves_with_its_walls():
 
 
 # =========================================================================== fitted again when the walls change
-def test_wall_height_change_refits_a_parametric_roof():
+def test_wall_height_change_refits_a_locked_parametric_roof():  # free roofs stay: tests/test_free_roof.py
     prj, b = _house()
+    prj.set_roof_locked(b.id, True)
     prj.set_building_height(b.id, 8.0)
     nb = prj.buildings[0]
     assert nb.roof.eave == pytest.approx(8.0) and nb.roof.spec.kind == "gable"
@@ -96,15 +97,17 @@ def test_wall_height_change_refits_a_parametric_roof():
     assert nb.top_z == pytest.approx(nb.roof.top())
 
 
-def test_a_wall_pushed_out_refits_the_roof():
+def test_a_wall_pushed_out_refits_a_locked_roof():
     prj, b = _house()
+    prj.set_roof_locked(b.id, True)
     prj.push_pull_wall(b.id, 0, _edge_at_x(b.polygon, 10.0), 2.0)
     r = prj.buildings[0].roof
     assert r.spec.kind == "gable" and r.solid.vertices[:, 0].max() == pytest.approx(12.0 + 0.4)
 
 
-def test_a_roof_that_no_longer_fits_stays_and_says_so():
+def test_a_locked_roof_that_no_longer_fits_stays_and_says_so():
     prj, b = _house(RoofSpec("drawn", ridge=((2, 3, 8.0), (8, 3, 8.0))))
+    prj.set_roof_locked(b.id, True)
     prj.push_pull_wall(b.id, 0, _edge_at_x(b.polygon, 10.0), -7.0)  # the east wall in past the ridge's end
     r = prj.buildings[0].roof
     assert r.spec.kind == "custom" and r.spec.from_kind == "drawn"
@@ -353,6 +356,7 @@ def test_a_courtyard_keeps_its_hole_under_a_type_roof():
 
 def test_a_hand_made_roof_that_still_fits_after_a_height_change_says_nothing():  # final review 8
     prj, b = _house()
+    prj.set_roof_locked(b.id, True)  # locked: it goes up with the eaves
     prj.roof_face_edit(b.id, lambda s: s)
     prj.set_building_height(b.id, 8.0)  # the eaves go up; the roof goes up with them and still fits
     nb = prj.building(b.id)

@@ -16,7 +16,7 @@ import numpy as np
 from . import compact as compacting
 from . import meshcache
 from .groups import ComponentDef, content_signature
-from .loaders import MeshPart
+from .loaders import MeshPart, drop_back_twins
 from .project import (DEFAULT_LAYER, ModelObject, Sticker, SurfaceTexture, _building_from_row, _building_row,
                       _free_name, _png_array, _png_bytes)
 
@@ -195,7 +195,7 @@ class ZipReader:
                     parts.append(MeshPart(vertices=v, faces=f, uv=uv, image=self._picture(img) if img else None,
                                           color=None if pinfo.get("color") is None else tuple(pinfo["color"]),
                                           name=pinfo.get("name", f"part{i}")))
-                arrays[fn] = parts
+                arrays[fn] = drop_back_twins(parts, keep_empty=True)  # a two-sided import saved before 14 Dec
             models.append(ModelObject(id=int(r["id"]), name=str(r.get("name", "Model")), parts=list(arrays[fn]),
                                       matrix=np.asarray(r["matrix"], float), layer=str(r.get("layer", DEFAULT_LAYER)),
                                       source=str(r.get("source", "")),

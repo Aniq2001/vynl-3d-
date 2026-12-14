@@ -37,11 +37,21 @@ LIME_WHITE = (244, 242, 236)  # lime-washed walls and plaster mouldings
 CAST_IRON = (48, 50, 54)
 MOTIF_BLACK, MOTIF_WHITE = (24, 24, 26), (240, 238, 230)  # Orang Ulu and Iban painted motifs
 MOTIF_YELLOW, MOTIF_RED = (232, 186, 40), (180, 40, 36)
+BARK = (112, 92, 70)  # tree-bark wall sheets
+RATTAN = (186, 150, 96)  # rattan lashings and woven mats
 WORDS = {
     BELIAN: "belian", TIMBER_LIGHT: "timber", ATAP: "atap thatch", BAMBOO: "bamboo", GOLD: "gold", COPPER: "copper",
     LACQUER_RED: "red lacquer", GLAZED_GREEN: "green tiles", GLAZED_YELLOW: "yellow tiles", GRANITE: "granite",
     TERRACOTTA: "terracotta", LIME_WHITE: "lime white", CAST_IRON: "cast iron", MOTIF_BLACK: "black paint",
-    MOTIF_WHITE: "white paint", MOTIF_YELLOW: "yellow paint", MOTIF_RED: "red paint",
+    MOTIF_WHITE: "white paint", MOTIF_YELLOW: "yellow paint", MOTIF_RED: "red paint", BARK: "bark",
+    RATTAN: "rattan",
+}
+# the kind of surface (design_materials.pattern) of each colour: its real texture when placed
+ROLES = {
+    BELIAN: "belian", TIMBER_LIGHT: "timber", ATAP: "thatch", BAMBOO: "bamboo", GOLD: "gold", COPPER: "copper",
+    LACQUER_RED: "lacquer", GLAZED_GREEN: "glazed", GLAZED_YELLOW: "glazed", GRANITE: "granite",
+    TERRACOTTA: "terracotta", LIME_WHITE: "plaster", CAST_IRON: "iron", MOTIF_BLACK: "paint", MOTIF_WHITE: "paint",
+    MOTIF_YELLOW: "paint", MOTIF_RED: "paint", BARK: "bark", RATTAN: "rattan",
 }
 COLOURS = tuple(WORDS)
 

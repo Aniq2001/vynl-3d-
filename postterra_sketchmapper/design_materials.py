@@ -20,6 +20,7 @@ from dataclasses import replace
 
 import numpy as np
 
+from . import design_sarawak as sw
 from . import designs as ds
 
 COPY_SIZE = 2.0  # metres: the square piece of a real surface that Sample Paint copies (a facade's pattern)
@@ -35,13 +36,20 @@ ROLE = {
     ds.CONCRETE: "concrete", ds.STONE: "stone", ds.PLASTER: "plaster",
     ds.LEAF: "leaves", ds.LEAF_LIGHT: "leaves", ds.LEAF_DARK: "leaves", (70, 128, 56): "leaves",
     ds.SOIL: "soil", ds.LEAD: "metal", ds.STAINED_GLASS: "stained",
+    **sw.ROLES,  # the Sarawak materials: belian, atap thatch, bamboo, granite, gold leaf ...
 }
 NAMES = {"timber": "Timber", "glass": "Glass", "metal": "Brushed metal", "paint": "Painted", "concrete": "Concrete",
          "stone": "Stone", "plaster": "Plaster", "leaves": "Leaves", "soil": "Soil",
-         "stained": "Stained glass"}
+         "stained": "Stained glass", "belian": "Belian ironwood", "thatch": "Atap thatch", "bamboo": "Bamboo",
+         "gold": "Gold leaf", "copper": "Copper", "lacquer": "Red lacquer", "glazed": "Glazed tiles",
+         "granite": "Granite", "terracotta": "Terracotta", "iron": "Cast iron", "bark": "Tree bark",
+         "rattan": "Rattan"}
 TILE = {"timber": (0.5, 1.0), "glass": (1.2, 1.8), "metal": (0.6, 0.6), "paint": (1.0, 1.0),
         "concrete": (2.0, 2.0), "stone": (1.0, 1.0), "plaster": (2.0, 2.0), "leaves": (0.8, 0.8), "soil": (0.6, 0.6),
-        "stained": (0.8, 0.8)}
+        "stained": (0.8, 0.8), "belian": (0.4, 1.2), "thatch": (1.2, 1.2), "bamboo": (0.3, 0.8),
+        "gold": (0.8, 0.8), "copper": (1.0, 1.0), "lacquer": (1.0, 1.0), "glazed": (1.2, 1.2),
+        "granite": (0.6, 0.6), "terracotta": (1.0, 1.0), "iron": (0.6, 0.6), "bark": (0.8, 1.2),
+        "rattan": (0.4, 0.4)}
 
 _PATTERNS: dict = {}
 _IMAGES: dict = {}  # (role, colour) -> picture; shared, so a project saves each picture once
@@ -81,11 +89,105 @@ def _stained_glass(rng, s: int, pieces: int = 64, line: float = 2.2) -> np.ndarr
     return np.ascontiguousarray(img / np.asarray(ds.STAINED_GLASS, np.float32), np.float32)
 
 
+def _aniso(rng, size: int, cx: int, cy: int) -> np.ndarray:
+    """Soft noise that tiles, *cx* blobs across and *cy* down (long streaks when cy is small)."""
+    from scipy.ndimage import zoom
+
+    z = zoom(rng.normal(0, 1, (cy, cx)), (size / cy, size / cx), order=3, mode="grid-wrap", grid_mode=True)
+    z = z[:size, :size]
+    return (z - z.mean()) / (z.std() + 1e-9)
+
+
+def _tint(base, colour) -> np.ndarray:
+    """Per-channel factors that turn *base* (a material's own colour) into *colour*."""
+    return np.asarray(colour, np.float32) / np.maximum(np.asarray(base, np.float32), 1.0)
+
+
+def _mix(p, base, colour, amount) -> np.ndarray:
+    """(s, s, 3): brightness *p* (s, s) over *base*, blended towards *colour* by *amount* (s, s) in 0..1."""
+    a = np.clip(amount, 0.0, 1.0)[..., None]
+    return p[..., None] * ((1.0 - a) + a * _tint(base, colour))
+
+
+def _sarawak_pattern(role: str, rng, s: int):
+    """The detailed pictures of the Sarawak materials, (s, s, 1) or (s, s, 3) around 1.0, all tiling."""
+    y, x = np.mgrid[0:s, 0:s] / s
+    tau = 2 * math.pi
+    if role == "belian":  # dense straight ironwood grain, silver-grey weathered streaks, a few fine checks
+        warp = _aniso(rng, s, 6, 2) * 0.01
+        grain = np.sin((x + warp) * tau * 48) * 0.5 + np.sin((x + warp * 2) * tau * 131) * 0.3
+        p = 1.0 + 0.08 * grain + 0.06 * _aniso(rng, s, 24, 3) + rng.normal(0, 0.02, (s, s))
+        checks = (np.abs(np.sin((x + warp) * tau * 7)) < 0.012) & (_aniso(rng, s, 4, 8) > 0.6)
+        p = np.where(checks, p * 0.55, p)
+        return _mix(p, sw.BELIAN, (104, 96, 86), 0.35 * np.clip(_aniso(rng, s, 10, 2) * 0.5 + 0.2, 0, 1))
+    if role == "thatch":  # rows of folded palm leaves: fibres down each row, a dark shadow where rows overlap
+        rows = 8
+        edge = 0.08 * _aniso(rng, s, 64, 1)  # each row's lower edge is ragged
+        f = (y * rows + edge) % 1.0
+        shade = 0.72 + 0.42 * np.sqrt(f)
+        fibres = 0.05 * np.sin(x * tau * 96 + 3 * np.floor(y * rows + edge)) + 0.06 * _aniso(rng, s, 128, 8)
+        p = shade + fibres + rng.normal(0, 0.03, (s, s))
+        return _mix(p, sw.ATAP, (118, 104, 70), np.clip(0.4 + 0.5 * _smooth(rng, s, 6), 0, 1))
+    if role == "bamboo":  # fibres along the culm, two node rings, a soft sheen across
+        f = (y * 2) % 1.0
+        ring = np.exp(-((f - 0.5) / 0.018) ** 2)
+        lip = np.exp(-((f - 0.53) / 0.01) ** 2)
+        p = (1.0 + 0.04 * np.sin(x * tau * 90) + 0.05 * _aniso(rng, s, 64, 2) + 0.07 * np.cos(x * tau)
+             - 0.38 * ring + 0.12 * lip + rng.normal(0, 0.012, (s, s)))
+        return _mix(p, sw.BAMBOO, (150, 150, 80), np.clip(0.25 + 0.4 * _smooth(rng, s, 4), 0, 1))
+    if role in ("gold", "copper"):  # beaten leaf / sheet: soft dents, brushed lines, dark or green patina
+        p = 1.0 + 0.09 * _smooth(rng, s, 10) + 0.04 * _aniso(rng, s, 128, 2) + rng.normal(0, 0.015, (s, s))
+        patina = np.clip(_smooth(rng, s, 14) - 1.0, 0, 1)
+        if role == "gold":
+            return _mix(p, sw.GOLD, (120, 90, 40), patina)
+        return _mix(p, sw.COPPER, (90, 150, 120), patina * 1.4)
+    if role == "lacquer":  # deep glossy red, faint brush marks, worn lighter at the edges of wear
+        p = 1.0 + 0.04 * _smooth(rng, s, 4) + 0.025 * _aniso(rng, s, 96, 3) + rng.normal(0, 0.008, (s, s))
+        return _mix(p, sw.LACQUER_RED, (120, 40, 30), np.clip(_smooth(rng, s, 12) - 1.2, 0, 1))
+    if role == "glazed":  # courses of curved roof tiles: a shine along each tile, dark joints, some glaze darker
+        rows, cols = 6, 8
+        fx, fy = (x * cols + 0.5 * (np.floor(y * rows) % 2)) % 1.0, (y * rows) % 1.0
+        tile = np.floor(x * cols + 0.5 * (np.floor(y * rows) % 2)) + 13 * np.floor(y * rows)
+        own = np.random.default_rng(5).normal(0, 0.06, 256)[(tile.astype(int)) % 256]
+        p = 0.92 + 0.22 * np.cos((fx - 0.5) * math.pi) ** 2 - 0.35 * (fy > 0.9) - 0.25 * (np.abs(fx - 0.5) > 0.47)
+        return (p + own + rng.normal(0, 0.012, (s, s)))[..., None]
+    if role == "granite":  # grey grains with black mica, white quartz and pink feldspar
+        from scipy.ndimage import zoom
+
+        g = zoom(rng.random((128, 128)), s / 128, order=0, mode="grid-wrap", grid_mode=True)[:s, :s]
+        p = 1.0 + 0.05 * _smooth(rng, s, 8) + rng.normal(0, 0.03, (s, s))
+        p = np.where(g > 0.86, 0.45, np.where(g < 0.1, 1.3, p))
+        return _mix(p, sw.GRANITE, (176, 140, 132), ((g > 0.45) & (g < 0.55)).astype(np.float32))
+    if role == "terracotta":  # fired clay: mottled, darker scorch marks
+        p = 1.0 + 0.07 * _smooth(rng, s, 8) + 0.04 * _smooth(rng, s, 40) + rng.normal(0, 0.03, (s, s))
+        return _mix(p, sw.TERRACOTTA, (120, 60, 40), np.clip(_smooth(rng, s, 10) - 1.1, 0, 1))
+    if role == "iron":  # dark painted cast iron with spots of rust
+        p = 1.0 + 0.06 * _smooth(rng, s, 12) + rng.normal(0, 0.03, (s, s))
+        return _mix(p, sw.CAST_IRON, (110, 62, 36), np.clip(_smooth(rng, s, 20) - 1.4, 0, 1) * 1.5)
+    if role == "bark":  # rough ridges running up the sheet, deep dark furrows
+        ridge = np.abs(np.sin((x + 0.02 * _aniso(rng, s, 8, 2)) * tau * 18))
+        p = 0.78 + 0.32 * ridge ** 0.6 + 0.08 * _aniso(rng, s, 64, 6) + rng.normal(0, 0.04, (s, s))
+        return p[..., None]
+    if role == "rattan":  # split rattan woven over and under: each strand bright in the middle, dark where it dips
+        n = 12
+        u, v = x * n, y * n
+        over = ((np.floor(u) + np.floor(v)) % 2) == 0
+        along = np.where(over, np.sin((v % 1.0) * math.pi), np.sin((u % 1.0) * math.pi))
+        p = 0.72 + 0.4 * along + 0.04 * _aniso(rng, s, 128, 128) + rng.normal(0, 0.02, (s, s))
+        return p[..., None]
+    return None
+
+
 def pattern(role: str) -> np.ndarray:
     """A tiling brightness pattern (H, W, 1) around 1.0 for a kind of surface (image row 0 is the top)."""
     if role in _PATTERNS:
         return _PATTERNS[role]
     rng = np.random.default_rng(17)
+    big = _sarawak_pattern(role, rng, 512)  # the Sarawak materials, in more detail
+    if big is not None:
+        out = np.ascontiguousarray(big if big.ndim == 3 else big[..., None], np.float32)
+        _PATTERNS[role] = out
+        return out
     s = 256
     y, x = np.mgrid[0:s, 0:s] / s
     if role == "timber":  # grain running up the part, with knots of darker wood

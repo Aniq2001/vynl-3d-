@@ -2,24 +2,28 @@
 
 The method (chain the cut segments into loops, then nest the loops so a loop inside an odd number of others is a
 hole) follows SketchCraft's ``core/src/section.rs`` (MIT, see LICENSE-sketchcraft.txt). The code is our own, written
-for triangle meshes with NumPy and shapely. A loop counts as inside another only when that one holds (almost) all of
-it: loops that merely overlap, such as a buttress modelled as its own solid against a wall of the same model, are
-both solid.
+for triangle meshes with NumPy and shapely. The nesting is done per *body*: the triangles of an item that hang
+together (share a corner, welded at ``edges.WELD``). The separate solids of one model (a wall, a buttress or pier
+against it or inside it, a cross wall) are separate bodies; each is filled on its own and the item's bodies are then
+joined, so one solid is never a hole in another.
 
-A region is per item (one building or model), so two buildings that touch stay two regions. A region that vanishes
-when shrunk by ``THIN_HALF`` metres is a wall (drawn solid); anything thicker is mass (drawn hatched).
+A region is per item (one building or model), so two buildings that touch stay two regions. A region (after the
+join) that vanishes when shrunk by ``THIN_HALF`` metres is a wall (drawn solid); anything thicker is mass (drawn
+hatched).
 """
 from __future__ import annotations
 
 from dataclasses import dataclass, field
 
 import numpy as np
+import shapely
 from shapely.geometry import Polygon
+
+from .edges import WELD
 
 ON_PLANE = 1e-9  # m: a corner this close to the plane counts as on the positive side
 KEY_ROUND = 1e-6  # m: corners closer than this are one point when chaining
 THIN_HALF = 0.4  # m: a region that vanishes when shrunk by this is a wall
-INSIDE_SHARE = 0.999  # a loop is inside another when that one holds this share of its area (odd depth: a hole)
 
 
 @dataclass
@@ -159,7 +163,28 @@ def _polygon(ring) -> Polygon | None:
     return p
 
 
-def _regions(key, loops2d, k) -> list:
+def bodies(tris) -> np.ndarray:
+    """(T,) the body of each triangle: triangles that share a corner (corners closer than WELD are one) are one body."""
+    T = np.asarray(tris, float).reshape(-1, 3, 3)
+    if len(T) == 0:
+        return np.zeros(0, np.int64)
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import connected_components
+
+    q = np.round(T.reshape(-1, 3) / WELD)
+    bad = ~np.isfinite(q).all(axis=1)
+    if bad.any():  # a corner that is not a number joins nothing
+        q[bad] = np.column_stack([np.full(bad.sum(), np.inf), np.arange(bad.sum()), np.zeros(bad.sum())])
+    _, inv = np.unique(q, axis=0, return_inverse=True)
+    inv = np.asarray(inv).reshape(-1, 3)
+    n = int(inv.max()) + 1
+    a, b = np.concatenate([inv[:, 0], inv[:, 1]]), np.concatenate([inv[:, 1], inv[:, 2]])
+    _, label = connected_components(coo_matrix((np.ones(len(a)), (a, b)), shape=(n, n)), directed=False)
+    return label[inv[:, 0]].astype(np.int64)
+
+
+def _filled(loops2d) -> list:
+    """The polygons one body's loops fill (view mm): a loop inside an odd number of the others is a hole."""
     # each loop's polygon; a part of a MultiPolygon from buffer(0) becomes its own shell and keeps its interiors
     shells, own = [], []
     for r in loops2d:
@@ -173,13 +198,11 @@ def _regions(key, loops2d, k) -> list:
     m = len(shells)
     if m == 0:
         return []
-    # a loop is inside another that is bigger and holds (almost) all of it; loops that only overlap (separate solids
-    # of one model, e.g. a buttress against its wall) are each solid, never a hole in the other
+    # a loop is inside another that is bigger and holds a point of it (its representative point); the loops of one
+    # body do not cross, so the point decides
     areas = [p.area for p in shells]
     probes = [p.representative_point() for p in shells]
-    inside = [[i != j and areas[i] < areas[j] and shells[j].contains(probes[i])
-               and shells[j].intersection(shells[i]).area >= INSIDE_SHARE * areas[i] for j in range(m)]
-              for i in range(m)]
+    inside = [[i != j and areas[i] < areas[j] and shells[j].contains(probes[i]) for j in range(m)] for i in range(m)]
     depth = [sum(row) for row in inside]
     out = []
     for i in range(m):
@@ -190,11 +213,42 @@ def _regions(key, loops2d, k) -> list:
         poly = Polygon(shells[i].exterior.coords, holes)
         if not poly.is_valid:
             poly = poly.buffer(0)
-        for part in (poly.geoms if poly.geom_type == "MultiPolygon" else [poly]):
-            if part.is_empty or part.area < 1e-9:
-                continue
-            out.append(Region(key, part, part.buffer(-THIN_HALF * k).is_empty))
+        out += [part for part in (poly.geoms if poly.geom_type == "MultiPolygon" else [poly])
+                if not part.is_empty and part.area >= 1e-9]
     return out
+
+
+def _thin(poly, k) -> bool:
+    return poly.buffer(-THIN_HALF * k).is_empty
+
+
+def _regions(key, loops2d, k) -> list:
+    """The regions of one body's loops (view mm, k paper mm per metre)."""
+    return [Region(key, p, _thin(p, k)) for p in _filled(loops2d)]
+
+
+def _item_regions(it, origin, normal, proj) -> list:
+    """An item's regions: each body crossing the plane filled on its own, the bodies joined, then classed."""
+    T = np.asarray(it.tris, float).reshape(-1, 3, 3)
+    n = np.asarray(normal, float)
+    d = (T - np.asarray(origin, float)) @ (n / np.linalg.norm(n))
+    neg = np.where(np.abs(d) < ON_PLANE, 0.0, d) < 0
+    crossing = np.flatnonzero(neg.any(axis=1) & ~neg.all(axis=1))  # plane_segments' own test
+    if len(crossing) == 0:
+        return []
+    body = bodies(T)[crossing]
+    crossing = crossing[np.argsort(body, kind="stable")]
+    body = np.sort(body, kind="stable")
+    polys = []
+    for idx in np.split(crossing, np.flatnonzero(np.diff(body)) + 1):
+        segs = plane_segments(T[idx], origin, normal)
+        if len(segs):
+            loops, _opens = chain_loops(segs)
+            polys += _filled([np.asarray(proj.to_view(l), float) for l in loops])
+    if len(polys) > 1:
+        polys = [g for g in shapely.get_parts(shapely.union_all(polys))
+                 if g.geom_type == "Polygon" and g.area >= 1e-9]
+    return [Region(it.key, p, _thin(p, proj.k)) for p in polys]
 
 
 def cut(items, origin, normal, proj) -> Cut:
@@ -205,10 +259,10 @@ def cut(items, origin, normal, proj) -> Cut:
         if len(segs) == 0:
             continue
         loops, opens = chain_loops(segs)
-        loops2d = [np.asarray(proj.to_view(l), float) for l in loops]
-        for l in loops2d:
-            res.lines.append(np.vstack([l, l[:1]]))
+        for l in loops:
+            l2 = np.asarray(proj.to_view(l), float)
+            res.lines.append(np.vstack([l2, l2[:1]]))
         for o in opens:
             res.lines.append(np.asarray(proj.to_view(o), float))
-        res.regions.extend(_regions(it.key, loops2d, proj.k))
+        res.regions.extend(_item_regions(it, origin, normal, proj))
     return res

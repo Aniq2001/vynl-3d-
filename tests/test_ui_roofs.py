@@ -80,7 +80,8 @@ def test_a_building_without_a_roof_piece_has_no_roof_to_select(qapp):
 
 def test_roof_labels_of_a_gable(host):
     labels = roof_labels(host.project.building(1).roof)
-    assert [t for _p, t in labels] == ["Gable roof", "pitch 30°", "ridge 1.73 m", "eaves 0.40 m"]
+    assert [t for _p, t in labels] == ["Gable roof", "pitch 30°", "ridge 1.73 m", "eaves 0.40 m", "width 6.80 m",
+                                       "length 10.80 m"]  # width and length: owner 14 Dec (tests/test_free_roof*)
     assert all(np.asarray(p, float).shape == (3,) for p, _t in labels)
 
 
@@ -89,7 +90,8 @@ def test_roof_labels_of_a_flat_roof_with_a_parapet():
     b = prj.add_building(box(0, 0, 10, 6), 6.0, base_z=0.0)
     nb = prj.set_roof(b.id, RoofSpec("flat", parapet=1.0))
     assert [t for _p, t in roof_labels(nb.roof)] == ["Flat roof", "thick 0.20 m", "parapet 1.00 m",
-                                                     f"eaves {nb.roof.spec.overhang:.2f} m"]
+                                                     f"eaves {nb.roof.spec.overhang:.2f} m", "width 6.00 m",
+                                                     "length 10.00 m"]
 
 
 def test_delete_selected_roof_takes_just_the_roof_off(host):

@@ -265,3 +265,13 @@ def test_entity_info_of_a_building_with_a_roof_locks_its_roof(win):
     check = next(w for w in _entity_widgets(win, QtWidgets.QCheckBox) if w.text() == "Roof locked to walls")
     check.click()
     assert _roof(win).spec.locked
+
+
+def test_selecting_a_roof_says_its_sizes_can_be_typed_and_whether_it_is_free(win):
+    said = []
+    win._hint = said.append
+    win.select_roof(win.bid)
+    assert "click a size to type it" in said[-1] and "free of its walls" in said[-1]
+    win.project.set_roof_locked(win.bid, True)
+    win.select_roof(win.bid)
+    assert "locked to its walls" in said[-1]

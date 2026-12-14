@@ -3,11 +3,14 @@
 A ViewKind turns a ViewSpec into a Drawing in view mm: `setup` picks the projection and the clip plane from the
 gathered scene, `build` draws into `ctx.drawing`, `title` names the view. build_view runs one view: scene, setup,
 the section cut (only when there is a clip plane; doors are left out of it), build, then every contributor
-registered for the kind.
-Every register_* call returns its own unregister function; calling it twice is harmless.
+registered for the kind. Two optional hooks serve the Drawing sheets window: `new_options` (the options of a view
+of the kind when it is added) and `extent` (its size in world metres, for the suggested scale and Fit).
+Every register_* call returns its own unregister function; calling it twice is harmless. An extension (contributor,
+chain-point source, hook) that raises is left out with one line on stderr.
 """
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Callable
 
@@ -56,6 +59,8 @@ class ViewKind:
     build: Callable  # (ctx) -> None, draws into ctx.drawing
     title: Callable  # (ctx) -> str
     available: Callable = lambda prj: True  # (prj) -> bool: can this project draw the kind at all
+    new_options: Callable | None = None  # (prj, items) -> dict: the options of a view of this kind when it is added
+    extent: Callable | None = None  # (prj, spec) -> (width_m, height_m) | None: what the view covers, for its scale
 
 
 @dataclass
@@ -72,6 +77,7 @@ class ViewResult:
 VIEW_KINDS: dict = {}  # name -> ViewKind (the most recently registered one of that name)
 _KIND_STACK: dict = {}  # name -> [(token, ViewKind)], oldest first
 _CONTRIBUTORS: list = []  # [(token, frozenset of kind names | None for every kind, fn)]
+_CONTRIBUTOR_EXTENTS: list = []  # [(token, frozenset of kind names | None, extent fn)]
 _CHAIN_SOURCES: list = []  # [(token, fn)]
 
 
@@ -102,14 +108,20 @@ def register_view_kind(kind: ViewKind) -> Callable[[], None]:
     return unregister
 
 
-def register_contributor(kinds, fn: Callable) -> Callable[[], None]:
-    """fn(ctx) draws into ctx.drawing after the kind's own build, for the kinds named ("*" for every kind)."""
+def register_contributor(kinds, fn: Callable, extent: Callable | None = None) -> Callable[[], None]:
+    """fn(ctx) draws into ctx.drawing after the kind's own build, for the kinds named ("*" for every kind).
+    extent(prj, spec) -> (x0, y0, x1, y1) world XY | None, optional: what fn draws, so a site plan's suggested scale
+    and Fit cover it."""
     names = frozenset((kinds,) if isinstance(kinds, str) else kinds)
     token = object()
-    _CONTRIBUTORS.append((token, None if "*" in names else names, fn))
+    names = None if "*" in names else names
+    _CONTRIBUTORS.append((token, names, fn))
+    if extent is not None:
+        _CONTRIBUTOR_EXTENTS.append((token, names, extent))
 
     def unregister():
         _remove(_CONTRIBUTORS, token)
+        _remove(_CONTRIBUTOR_EXTENTS, token)
 
     return unregister
 
@@ -141,9 +153,70 @@ def chain_points(ctx: ViewContext) -> np.ndarray:
                 continue
             p = p[:, :2]
             out.append(p[np.isfinite(p).all(1)])
-        except Exception:
-            pass  # a broken extension source must not stop a drawing
+        except Exception as e:  # a broken extension source must not stop a drawing
+            _scene.note(f"chain point source {_name(fn)} left out", e)
     return np.concatenate(out) if out else np.zeros((0, 2))
+
+
+def _name(fn) -> str:
+    return str(getattr(fn, "__name__", None) or fn)
+
+
+# ---- the window's hooks -------------------------------------------------------------------------------------------
+
+def new_options(prj, kind_name: str, items) -> dict:
+    """The options a new view of the kind starts with (its new_options hook), {} without one or when it fails."""
+    kind = VIEW_KINDS.get(kind_name)
+    if kind is None or kind.new_options is None:
+        return {}
+    try:
+        got = kind.new_options(prj, items)
+    except Exception as e:
+        _scene.note(f"new_options of the {kind_name} view kind left out", e)
+        return {}
+    return dict(got) if isinstance(got, dict) else {}
+
+
+def _size(got):
+    """(w, h) of finite non-negative numbers, else None."""
+    try:
+        w, h = (float(v) for v in got)
+    except (TypeError, ValueError):
+        return None
+    return (w, h) if math.isfinite(w) and math.isfinite(h) and w >= 0 and h >= 0 else None
+
+
+def contributor_boxes(prj, spec: ViewSpec) -> list:
+    """The world XY boxes (x0, y0, x1, y1) the contributors registered for spec's kind say they draw."""
+    out = []
+    for _token, names, fn in list(_CONTRIBUTOR_EXTENTS):
+        if names is not None and spec.kind not in names:
+            continue
+        try:
+            got = fn(prj, spec)
+            if got is None:
+                continue
+            x0, y0, x1, y1 = (float(v) for v in got)
+        except Exception as e:
+            _scene.note(f"contributor extent {_name(fn)} left out", e)
+            continue
+        if all(math.isfinite(v) for v in (x0, y0, x1, y1)):
+            out.append((min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1)))
+    return out
+
+
+def view_extent(prj, spec: ViewSpec):
+    """(width_m, height_m) the view covers by its kind's extent hook, or None (no hook, nothing, or it failed):
+    then the window measures the gathered scene."""
+    kind = VIEW_KINDS.get(spec.kind)
+    if kind is None or kind.extent is None:
+        return None
+    try:
+        got = kind.extent(prj, spec)
+    except Exception as e:
+        _scene.note(f"extent of the {spec.kind} view kind left out", e)
+        return None
+    return None if got is None else _size(got)
 
 
 # ---- building a view ----------------------------------------------------------------------------------------------
@@ -169,8 +242,8 @@ def run_view(prj, spec: ViewSpec) -> tuple[ViewResult, ViewContext | None]:
         if names is None or kind.name in names:
             try:
                 fn(ctx)
-            except Exception:
-                pass  # a broken extension must not stop a drawing
+            except Exception as e:  # a broken extension must not stop a drawing
+                _scene.note(f"contributor {_name(fn)} left out of the {kind.name} view", e)
     note = "" if ctx.drawing.prims else NOTE_EMPTY
     return ViewResult(ctx.drawing, spec.title or kind.title(ctx), kind.label, spec.scale, note), ctx
 

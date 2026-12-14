@@ -1,11 +1,17 @@
 """The Drawing sheets window (File > Drawing sheets...): sheets, their views, a live preview, PDF / DXF / PNG export.
 
 Every change goes through sheets.store.set_sheets (one undo step each); the window reloads itself when the project
-changed behind its back (Undo in the main window). Drawing, painting and DXF code is imported only when used, and a
-sheet that cannot be drawn shows its error in the warnings area instead of crashing the window.
+changed behind its back (Undo in the main window), and an edit that would land on a project changed since the window
+last loaded it (a spin box saved 600 ms after an Undo) is dropped for the reload instead of undoing the Undo. Drawing,
+painting and DXF code is imported only when used, and a sheet that cannot be drawn shows its error in the warnings
+area instead of crashing the window. Preview and export run with a wait cursor.
+
+The title block's project name is the open project file's (the main window's top bar shows its name: opening a
+project and Save as set it, New clears it), else the design's title, else its source file's name.
 """
 from __future__ import annotations
 
+import contextlib
 import datetime
 import math
 from pathlib import Path
@@ -24,6 +30,7 @@ FOLDER_KEY = "sheets/folder"
 PREVIEW_DPI = 60
 PREVIEW_DELAY_MS = 400
 NOT_AVAILABLE = "{kind} (not available in this copy)"
+PROJECT_EXTS = (".ptsm", ".vynl")  # gui.PROJECT_EXTS: what the top bar may show as the open project file
 
 
 def add_menu_entry(menu, win):
@@ -47,6 +54,16 @@ def open_sheets_window(win) -> "SheetsWindow":
     w.raise_()
     w.activateWindow()
     return w
+
+
+@contextlib.contextmanager
+def _waiting():
+    """A wait cursor while a sheet is drawn or written (it runs on the GUI thread)."""
+    QtWidgets.QApplication.setOverrideCursor(Qt.WaitCursor)
+    try:
+        yield
+    finally:
+        QtWidgets.QApplication.restoreOverrideCursor()
 
 
 def _items_count(items) -> int:
@@ -80,10 +97,20 @@ class SheetsWindow(QtWidgets.QDialog):
         return self._prj
 
     def _project_name(self) -> str:
-        path = getattr(self.win, "project_path", "") or ""
-        if path:
-            return Path(str(path)).stem
-        return getattr(self.prj, "title", "") or ""
+        """The open project file's name (without .ptsm), else the design's title, else its source file's; "" for
+        none (the title block then says "Untitled design")."""
+        label = getattr(getattr(self.win, "top_bar", None), "file_label", None)
+        try:
+            shown = Path(str(label.toolTip())) if label is not None else None
+        except Exception:
+            shown = None
+        if shown is not None and shown.suffix.lower() in PROJECT_EXTS and shown.stem:
+            return shown.stem
+        title = str(getattr(self.prj, "title", "") or "").strip()
+        if title:
+            return title
+        src = str(getattr(self.prj, "source", "") or "")
+        return Path(src).stem if src else ""
 
     def _selection_items(self):
         try:
@@ -317,6 +344,9 @@ class SheetsWindow(QtWidgets.QDialog):
     def _commit(self, preview: bool = True) -> bool:
         if self._project_switched():
             return False  # the edit was made on the old project's sheets: never written into the new one
+        if getattr(self.prj, "_rev", None) != self._rev:
+            self.reload_if_changed()  # changed behind the window (an Undo): the edit is dropped, the Undo stands
+            return False
         changed = store.set_sheets(self.prj, self._sheets)
         self._rev = getattr(self.prj, "_rev", None)
         if preview:
@@ -327,12 +357,33 @@ class SheetsWindow(QtWidgets.QDialog):
         sh = model.Sheet(name=model.next_sheet_name(self._sheets), drawn_by=store.last_drawn_by(),
                          number=str(len(self._sheets) + 1))
         if first_view:
-            sh.views.append(self._new_view("plan", sh))
+            sh.views.append(self._new_view(self._first_kind(), sh))
         return sh
 
+    def _first_kind(self) -> str:
+        """A plan; a site plan for a project with only terrain or survey data (nothing a plan could cut)."""
+        from ..sheets import kinds, scene
+
+        if "site" not in kinds.VIEW_KINDS:
+            return "plan"
+        items = self._selection_items()
+        try:
+            sc = scene.gather(self.prj, items)
+        except Exception:
+            return "plan"
+        if sc.items:
+            return "plan"
+        survey = any(getattr(self.prj, k, None) for k in ("survey_points", "contours"))
+        if sc.ground or survey or kinds.view_extent(self.prj, model.ViewSpec("site", 100, items=items)):
+            return "site"
+        return "plan"
+
     def _new_view(self, kind: str, sheet: model.Sheet) -> model.ViewSpec:
+        from ..sheets import kinds
+
         items = self._selection_items()
         spec = model.ViewSpec(kind=kind, scale=100, items=items)
+        spec.options = kinds.new_options(self.prj, kind, items)  # the kind's own (e.g. which profile)
         spec.scale = self._fit_for(sheet, spec) or 100
         return spec
 
@@ -569,18 +620,24 @@ class SheetsWindow(QtWidgets.QDialog):
         return x1 - x0, y1 - y0
 
     def _fit_for(self, sheet: model.Sheet, v: model.ViewSpec):
-        """The suggested scale of *v* on *sheet*'s paper, or None when there is nothing to measure."""
-        from ..sheets import scene
+        """The suggested scale of *v* on *sheet*'s paper, or None when there is nothing to measure: what the view's
+        kind says it covers (its extent hook; a site plan: the design, the ground and its contributors), else the
+        gathered design's size."""
+        from ..sheets import kinds, scene
 
-        try:
-            b = scene.gather(self.prj, v.items).bounds()
-        except Exception:
-            return None
-        if b is None:
-            return None
-        lo, hi = b
-        dx, dy, dz = (float(hi[0] - lo[0]), float(hi[1] - lo[1]), float(hi[2] - lo[2]))
-        w, h = (dx, dy) if v.kind in ("plan", "site") else (max(dx, dy), dz)
+        size = kinds.view_extent(self.prj, v)
+        if size is not None:
+            w, h = size
+        else:
+            try:
+                b = scene.gather(self.prj, v.items).bounds()
+            except Exception:
+                return None
+            if b is None:
+                return None
+            lo, hi = b
+            dx, dy, dz = (float(hi[0] - lo[0]), float(hi[1] - lo[1]), float(hi[2] - lo[2]))
+            w, h = (dx, dy) if v.kind in ("plan", "site") else (max(dx, dy), dz)
         try:
             aw, ah = self._view_area(sheet)
         except Exception:
@@ -660,8 +717,10 @@ class SheetsWindow(QtWidgets.QDialog):
         try:
             from ..sheets import layout, paint
 
-            sd = layout.compose(self.prj, sh, self._project_name(), datetime.date.today())
-            img = paint.render_drawing(sd, PREVIEW_DPI)
+            with _waiting():
+                sd = layout.compose(self.prj, sh, self._project_name(), datetime.date.today(),
+                                    first_section=layout.sections_before(self._sheets, self.sheet_list.currentRow()))
+                img = paint.render_drawing(sd, PREVIEW_DPI)
             self._preview_img = img
             self._warn(getattr(sd, "warnings", []) or [])
             self._show_image()
@@ -711,38 +770,41 @@ class SheetsWindow(QtWidgets.QDialog):
             return None
         if not path.lower().endswith(suffix):
             path += suffix
+        warnings: list = []
         try:
-            run(path)
+            with _waiting():
+                run(path, warnings)
         except Exception as ex:
             self._warn([f"Could not write the {what}: {type(ex).__name__}: {ex}"])
             return None
         self._remember_folder(path)
-        self._warn([f"Wrote {path}"])
+        self._warn([f"Wrote {path}"] + warnings)  # every sheet's warnings, each after its sheet's name
         return path
 
     def export_pdf(self):
-        def run(path):
+        def run(path, warnings):
             from ..sheets import paint
 
-            paint.export_pdf(self.prj, self._sheets, path, self._project_name())
+            paint.export_pdf(self.prj, self._sheets, path, self._project_name(), warnings=warnings)
 
         return self._export("Export PDF", ".pdf", "PDF (*.pdf)", "PDF", run)
 
     def export_dxf(self):
-        def run(path):
+        def run(path, warnings):
             from ..sheets import dxfout
 
-            dxfout.export_dxf(self.prj, self._sheets, path, self._project_name())
+            dxfout.export_dxf(self.prj, self._sheets, path, self._project_name(), warnings=warnings)
 
         return self._export("Export DXF", ".dxf", "DXF (*.dxf)", "DXF", run)
 
     def save_png(self):
         sh = self._cur_sheet()
 
-        def run(path):
-            from ..sheets import paint
+        def run(path, warnings):
+            from ..sheets import layout, paint
 
-            paint.render_png(self.prj, sh, path, 150, self._project_name())
+            first = layout.sections_before(self._sheets, self.sheet_list.currentRow())
+            paint.render_png(self.prj, sh, path, 150, self._project_name(), warnings=warnings, first_section=first)
 
         if sh is None:
             self._warn(["There is no sheet to save."])

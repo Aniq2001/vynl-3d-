@@ -2,10 +2,16 @@
 
 Buildings come from the building mesh, models from their world parts. Map photos, photo grounds, hidden layers and
 the scan's own data are left out; terrain goes to the ground list. An *items* selection is
-{"buildings": [ids], "models": [ids]}; ids that no longer exist are ignored.
+{"buildings": [ids], "models": [ids]} (other keys, such as "rooms", are for geometry sources); ids that no longer
+exist are ignored.
+
+The floor level (``SceneGeometry.lowest_base``, the ±0.00 of every view and 1.2 m below a plan's cut) is the lowest
+``base_z`` of the buildings and rooms (decision 5); without any, of the other items but the trees Auto 3D model
+makes (source "auto:trees"); with only trees, theirs.
 """
 from __future__ import annotations
 
+import sys
 import weakref
 from collections import OrderedDict
 from dataclasses import dataclass, field
@@ -16,15 +22,43 @@ import numpy as np
 from .edges import EdgeSet, feature_edges
 
 
+TREES = "auto:trees"  # the source of the trees model Auto 3D model makes
+
+
 @dataclass
 class GeomItem:
-    key: tuple  # ("b", id), ("m", id) or ("x", name)
+    key: tuple  # ("b", id), ("m", id) or ("x", name); ("x", "rooms:...") is a level of rooms
     name: str
     tris: np.ndarray  # (T, 3, 3) world
     edges: EdgeSet
     base_z: float
-    footprint: object = None
+    footprint: object = None  # a shapely Polygon (world XY) of what the item stands on, or None
     door: dict | None = None
+    source: str = ""  # a model's source (e.g. "design:door_panel", "auto:trees")
+
+
+def is_tree(item) -> bool:
+    """The trees model Auto 3D model makes: drawn, but never a floor level, a level mark or a chain stop."""
+    return str(getattr(item, "source", "") or "") == TREES
+
+
+def is_floor(item) -> bool:
+    """A typed building or a level of rooms: what a view's floor level (and so a plan's cut height) comes from."""
+    key = getattr(item, "key", None)
+    if not isinstance(key, tuple) or len(key) != 2:
+        return False
+    return key[0] == "b" or (key[0] == "x" and str(key[1]).startswith("rooms:"))
+
+
+def floor_level(items) -> float:
+    """The lowest base_z of the floors (buildings and rooms), else of the items but trees, else of all; 0 for none."""
+    items = list(items)
+    for pick in ([i for i in items if is_floor(i)], [i for i in items if not is_tree(i)], items):
+        zs = [float(i.base_z) for i in pick]
+        zs = [z for z in zs if np.isfinite(z)]
+        if zs:
+            return min(zs)
+    return 0.0
 
 
 @dataclass
@@ -52,7 +86,8 @@ class SceneGeometry:
 
     @property
     def lowest_base(self) -> float:
-        return float(min(i.base_z for i in self.items)) if self.items else 0.0
+        """The floor level (scene.floor_level): the ±0.00 of every view; a plan cuts 1.2 m above it."""
+        return floor_level(self.items)
 
 
 _SOURCES: list = []
@@ -70,6 +105,12 @@ def register_geometry_source(fn: Callable) -> Callable[[], None]:
         _CACHE.clear()
 
     return unregister
+
+
+def note(what: str, e: BaseException) -> None:
+    """One line on stderr for an extension (or annotation) that failed and was left out of a drawing."""
+    why = " ".join(str(e).split())
+    print(f"PostTerra sheets: {what}: {type(e).__name__}: {why}", file=sys.stderr)
 
 
 def default_cut_height(scene: SceneGeometry, above: float = 1.2) -> float:
@@ -152,13 +193,13 @@ def gather(prj, items: dict | None = None) -> SceneGeometry:
         if len(F) == 0:
             continue
         item = GeomItem(("m", m.id), m.name, V[F], feature_edges(V, F), float(V[F].reshape(-1, 3)[:, 2].min()),
-                        door={"design": src[7:]} if src.startswith("design:door_") else None)
+                        door={"design": src[7:]} if src.startswith("design:door_") else None, source=src)
         (out.ground if _is_terrain(m) else out.items).append(item)
     for fn in list(_SOURCES):
         try:
             out.items.extend(fn(prj, items) or [])
-        except Exception:
-            pass  # a broken extension source must not stop a drawing
+        except Exception as e:  # a broken extension source must not stop a drawing
+            note(f"geometry source {getattr(fn, '__name__', fn)!s} left out", e)
     for it in out.items + out.ground:
         _freeze(it)
     _CACHE[key] = (weakref.ref(prj), out)

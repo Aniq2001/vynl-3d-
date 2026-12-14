@@ -4,8 +4,9 @@ Each kind is registered with kinds.register_view_kind when the sheets package is
 one hidden-line call (linework.hidden_spans) over every item's feature edges, classed once (edges.edge_classes):
 outline where the surface turns away, detail where it carries on; hidden parts are drawn only with
 options["hidden"]. Cut faces (kinds.build_view computes the cut) are solid grey for walls and 45 degree hatching for
-anything thicker. Draw order: fills, hatch, detail, outline, hidden, cut; then the annotations (annotate.for_plan,
-for_side, for_site at the end of each build), then contributors.
+anything thicker, except a typed building's: it is a massing solid with no walls (real walls come from Rooms and
+models), so it shows its cut outline only. Draw order: fills, hatch, detail, outline, hidden, cut; then the
+annotations (annotate.for_plan, for_side, for_site at the end of each build), then contributors.
 
 Options read from ViewSpec.options:
 - plan: "cut_above" (m above the lowest base, default 1.2), "hidden".
@@ -106,13 +107,21 @@ def _all_tris(items) -> np.ndarray:
 
 # ---- drawing pieces -------------------------------------------------------------------------------------------------
 
+def _massing(key) -> bool:
+    """A typed building's region: a massing solid, drawn as its cut outline only (no poché, no hatching)."""
+    return isinstance(key, tuple) and key[:1] == ("b",)
+
+
 def _cut_faces(ctx) -> None:
-    """Walls (thin regions) solid grey, thicker cuts hatched at 45 degrees; all on the hatch class."""
+    """Walls (thin regions) solid grey, thicker cuts hatched at 45 degrees; all on the hatch class. Typed buildings'
+    regions are left white (_massing): a hatched block would cover the room walls drawn inside it."""
     cut = ctx.cut
     if cut is None or not cut.regions:
         return
     mass = []
     for r in cut.regions:
+        if _massing(r.key):
+            continue
         poly = r.polygon
         rings = [np.asarray(poly.exterior.coords, float)] + [np.asarray(h.coords, float) for h in poly.interiors]
         if r.thin:
@@ -346,6 +355,21 @@ def _site_setup(prj, spec, sc):
     return linework.Projection.plan(mid, spec.scale), None
 
 
+def _site_extent(prj, spec):
+    """(width, height) m a site plan covers: the items, the ground and what its contributors say they draw."""
+    from . import scene as _scene
+
+    sc = _scene.gather(prj, spec.items)
+    boxes = kinds.contributor_boxes(prj, spec)
+    b = _bounds([i.tris for i in sc.items] + [g.tris for g in sc.ground])
+    if b is not None:
+        boxes.append((b[0][0], b[0][1], b[1][0], b[1][1]))
+    if not boxes:
+        return None
+    a = np.asarray(boxes, float)
+    return float(a[:, 2].max() - a[:, 0].min()), float(a[:, 3].max() - a[:, 1].min())
+
+
 def _terrain_outline(sc) -> np.ndarray:
     """(M, 2, 3) boundary edges of the terrain."""
     es = EdgeSet.concat([g.edges for g in sc.ground])
@@ -365,8 +389,9 @@ def _site_build(ctx) -> None:
 # ---- registration ---------------------------------------------------------------------------------------------------
 
 PLAN = kinds.ViewKind("plan", "Plan", _plan_setup, _plan_build, _plan_title)
-SECTION = kinds.ViewKind("section", "Section", _section_setup, _section_build, lambda ctx: "SECTION A-A")
+SECTION = kinds.ViewKind("section", "Section", _section_setup, _section_build,
+                         lambda ctx: "SECTION A-A")  # a sheet letters its sections A, B, C... (layout.compose)
 ELEVATION = kinds.ViewKind("elevation", "Elevation", _elevation_setup, _elevation_build, _elevation_title)
-SITE = kinds.ViewKind("site", "Site plan", _site_setup, _site_build, lambda ctx: "SITE PLAN")
+SITE = kinds.ViewKind("site", "Site plan", _site_setup, _site_build, lambda ctx: "SITE PLAN", extent=_site_extent)
 
 _UNREGISTER = [kinds.register_view_kind(k) for k in (PLAN, SECTION, ELEVATION, SITE)]

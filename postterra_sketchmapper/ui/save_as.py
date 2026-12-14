@@ -89,6 +89,9 @@ def save_as(win, path, ext: str | None = None) -> None:
             win.project.save(path)
         except Exception as e:
             return win.error(str(e))
+        bar = getattr(win, "top_bar", None)
+        if bar is not None:  # the open file is now this one, as after opening it (drawing sheets name it)
+            bar.set_file_name(name)
         saved()
         return
     if ext in MAP_EXTS:

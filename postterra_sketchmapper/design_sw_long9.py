@@ -835,8 +835,9 @@ def _lamp_post(m, v):
         rho = np.linspace(0.04, Lr, 18)
         zz = za + 0.25 * np.sin(0.5 * math.pi * rho / Lr)
         m.add(sw.CAST_IRON, *_pipe(np.column_stack([rho * ca, rho * sa, zz]), 0.03, 10), piece="arms")
-        sp = _spiral(0.36, za - 0.12, 0.03, 0.13, 1.1, a0=-0.3, sense=1.0, n=26)
-        brace = np.vstack([[[0.04, za - 0.42]], [[0.14, za - 0.3]], sp[::-1]])
+        # a curled brace from the post up under the arm, its outer curl touching the arm
+        sp = _spiral(0.34, za + 0.04, 0.03, 0.12, 1.1, a0=-0.3, sense=1.0, n=26)
+        brace = np.vstack([[[0.04, za - 0.42]], [[0.14, za - 0.28]], sp[::-1]])
         m.add(sw.CAST_IRON, *_pipe(np.column_stack([brace[:, 0] * ca, brace[:, 0] * sa, brace[:, 1]]), 0.016, 8),
               piece="arms")
         ze = za + 0.25

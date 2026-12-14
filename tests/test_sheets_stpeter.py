@@ -132,8 +132,13 @@ def _trimesh_cut(prj, ctx):
 def _material_oracle(prj, ctx):
     """Cut material made independently (view mm): trimesh splits each drawn model into its connected bodies and
     sections each body with the view's plane; a body's closed loops are filled even-odd (a loop inside an odd number
-    of the body's other loops is a hole), and the bodies are joined."""
+    of the body's other loops is a hole), and the bodies are joined.
+
+    A face lying in the plane (St Peter's annex window sills sit exactly at the plan's cut height) is cut the way the
+    drawing cuts it: trimesh keeps a triangle's in-plane edge when its third corner is on the plane's positive side,
+    the drawing when it is on the side the view removes, so the oracle's plane faces the other way."""
     origin, normal = (np.asarray(v, float) for v in ctx.clip)
+    normal = -normal
     by_id = {m.id: m for m in prj.models}
     filled = []
     for it in ctx.scene.items:
@@ -260,5 +265,5 @@ def test_cut_material_is_all_filled(case):
     drawn = shapely.union_all([r.polygon for r in ctx.cut.regions])
     missing = want.difference(drawn)
     parts = sorted(shapely.get_parts(missing), key=lambda g: -g.area)
-    assert missing.area <= MISSING_MM2, (f"{missing.area:.1f} mm2 of {want.area:.0f} mm2 of cut material is not filled, "
-                                         f"e.g. at view mm {[np.round(g.centroid.coords[0], 1).tolist() for g in parts[:3]]}")
+    at = [np.round(g.representative_point().coords[0], 1).tolist() for g in parts[:3]]
+    assert missing.area <= MISSING_MM2, f"{missing.area:.1f} of {want.area:.0f} mm2 of cut material unfilled at {at}"

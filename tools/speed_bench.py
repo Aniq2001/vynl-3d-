@@ -220,7 +220,7 @@ def measure(scene: str, path: Path, phase: str, result: Path, profile_out: Path 
     first_frame_ms = frame()
     if not win.model_objs:
         return NO_MESH
-    out = {"scene": scene, "file": str(path), "features": sorted(n for n in features.NAMES if features.enabled(n)),
+    out = {"scene": scene, "file": path.name, "features": sorted(n for n in features.NAMES if features.enabled(n)),
            "open_s": round(open_s, 3), "load_s": round(spent["load"], 3),
            "draw_s": round(open_s - spent["load"], 3), "first_frame_ms": round(first_frame_ms, 1)}
     if phase == "first":
@@ -231,6 +231,8 @@ def measure(scene: str, path: Path, phase: str, result: Path, profile_out: Path 
         out["graphics"] = graphics.current().level
         out["view_px"] = list(ren_win.GetSize())
     result.write_text(json.dumps(out, indent=1), encoding="utf-8")
+    win.close()  # nothing to save (synchronous): closed now, not while Python shuts down
+    settle(0.3)
     return 0
 
 

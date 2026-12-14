@@ -398,7 +398,7 @@ def _nabang_ridge_cut(m, v):
         if abs(x) < 0.4:
             continue
         _tuft(m, x, y, height(x, y), 0.25 + 0.2 * rng.random(), rng)
-    for _ in range(26):  # ferns on the flanks beyond the cutting
+    for _ in range(18):  # ferns on the flanks beyond the cutting
         x = (1 if rng.random() < 0.5 else -1) * (L / 2 + rng.random() * M * 0.9)
         y = (rng.random() - 0.5) * 2 * Y * 0.9
         _fern(m, x, y, height(x, y), 0.6 + 0.4 * rng.random(), rng)
@@ -574,14 +574,14 @@ def _rack(m, x, y, z, w, d, h, rng, tiers=(0.95, 1.55)):
     r = 0.03
     corners = [(x - w / 2, y - d / 2), (x + w / 2, y - d / 2), (x + w / 2, y + d / 2), (x - w / 2, y + d / 2)]
     for cx, cy in corners:
-        _bamboo(m, (cx, cy, z), (cx, cy, z + h), r, piece="racks", n=10, every=0.5)
+        _bamboo(m, (cx, cy, z), (cx, cy, z + h), r, piece="racks", n=8, every=0.5)
     for t in tiers:
         zt = z + t
         for (ax, ay), (bx, by) in zip(corners, corners[1:] + corners[:1]):
             m.add(sw.BAMBOO, *_cyl((ax, ay, zt), (bx, by, zt), 0.022, 0.022, 8), piece="racks")
         for cx, cy in corners:
-            _lashing(m, (cx, cy, zt), (0.0, 0.0, 1.0), r, turns=2, n=8)
-        k = max(3, int(w / 0.12))
+            _lashing(m, (cx, cy, zt), (0.0, 0.0, 1.0), r, turns=1, n=8)
+        k = max(3, int(w / 0.15))
         for i in range(k):  # slats across, lying on the rails
             sx = x - w / 2 + (i + 0.5) * w / k
             m.add(sw.BAMBOO, *_cyl((sx, y - d / 2, zt + 0.035), (sx, y + d / 2, zt + 0.035), 0.014, 0.014, 6),
@@ -655,7 +655,7 @@ def _kelabit_longhouse(m, v):
             c = np.array([0.0, y, z]) - 0.035 * normal
             m.add(sw.BELIAN, *_bar(c - (L / 2 + LH_END, 0, 0), c + (L / 2 + LH_END, 0, 0), 0.06, 0.05, up=normal),
                   piece="purlins")
-        # zinc sheets, 76 cm wide with five ribs each, in rows overlapping down the slope
+        # zinc sheets, 76 cm wide with four ribs each, in rows overlapping down the slope
         Ls = (W / 2 + LH_EAVE) / math.cos(LH_PITCH)
         rows = max(1, math.ceil((Ls - 0.15) / 2.85))
         sl_len = (Ls + 0.15 * (rows - 1)) / rows
@@ -673,8 +673,8 @@ def _kelabit_longhouse(m, v):
                 c = top + down * (s0 + sl_len / 2) + normal * (0.003 + lift) + np.array([x, 0.0, 0.0])
                 m.add(ZINC, *_bar(c - down * sl_len / 2, c + down * sl_len / 2, sw_ - 0.008, 0.006, up=normal,
                                   seg=1.0), piece="roof")
-                for q in range(5):
-                    cq = c + np.array([x * 0 + (q - 2) * sw_ / 5, 0.0, 0.0]) + normal * 0.012
+                for q in range(4):  # its ribs
+                    cq = c + np.array([(q - 1.5) * sw_ / 4, 0.0, 0.0]) + normal * 0.012
                     m.add(ZINC, *_obox(cq, R, 0.012, sl_len / 2, 0.009), piece="roof")
         # fascia board along the eave
         m.add(sw.TIMBER_LIGHT, *_bar((-L / 2 - LH_END, y_eave + side * 0.02, ze - 0.1),
@@ -1252,6 +1252,795 @@ def _padi_field(m, v):
         _notched_log(m, (hx + 0.6, hy - hd / 2 - 0.9, 0.0), (hx + 0.6, hy - hd / 2 - 0.05, hf), 3, piece="hut ladder")
 
 
+# =========================================================================== the stone jar urn-dolmen
+# Ref: urn-dolmens of the Ngorek and the Kelabit-Kerayan borderland (Sellato's survey of about 70 urn-dolmen sites
+# round Pujungan; Punang Kelapang): a big rough-hewn stone jar for secondary burial, resting on four river stones
+# (or two slabs), covered by a large flat slab (BRIN "Batu Pun"; Sellato, "The Ngorek of the central highlands";
+# Jurnal Arkeologi Malaysia on stone jars of the Sarawak-Kalimantan border). Jars 0.6-1.6 m tall, 0.5-1.2 m across,
+# a thick rolled rim and often a raised band round the shoulder; lids 1-2 m across.
+def jar_profile(H, D) -> list:
+    """(r, z) round a stone jar *H* tall and *D* across from its foot's middle, up its outside to the thick rim and
+    down inside to the floor of its hollow."""
+    R = D / 2
+    return [(0.0, 0.0), (0.42 * R, 0.0), (0.5 * R, 0.035 * H), (0.78 * R, 0.16 * H), (0.95 * R, 0.33 * H),
+            (R, 0.47 * H), (0.97 * R, 0.6 * H), (0.9 * R, 0.7 * H), (0.93 * R, 0.72 * H), (0.93 * R, 0.76 * H),
+            (0.85 * R, 0.79 * H), (0.78 * R, 0.86 * H), (0.76 * R, 0.9 * H), (0.84 * R, 0.93 * H),
+            (0.86 * R, 0.97 * H), (0.82 * R, H), (0.62 * R, H), (0.58 * R, 0.96 * H), (0.6 * R, 0.86 * H),
+            (0.72 * R, 0.66 * H), (0.78 * R, 0.47 * H), (0.7 * R, 0.3 * H), (0.48 * R, 0.19 * H), (0.0, 0.16 * H)]
+
+
+def _urn_dolmen(m, v):
+    """A rough-hewn stone burial jar with a thick rim and a raised band round its shoulder, up on *stones* river
+    stones, a broad uneven lid slab *lid_w* across lying on its rim; moss on the lid, pebbles round its foot and
+    ferns growing beside it."""
+    H, D, lw, ns = v["jar_h"], v["jar_d"], v["lid_w"], int(v["stones"])
+    rng = np.random.default_rng(66)
+    z0 = 0.16  # the jar's foot, pressed onto its stones' tops
+    V, F = sw.lathe(jar_profile(H, D), 56)
+    r = np.hypot(V[:, 0], V[:, 1])
+    ang = np.arctan2(V[:, 1], V[:, 0])
+    bump = 1.0 + 0.02 * np.sin(5 * ang + 3 * V[:, 2]) + 0.012 * np.sin(11 * ang + 1.7) + 0.01 * (rng.random(len(V)) - 0.5)
+    V[:, 0], V[:, 1] = V[:, 0] * bump, V[:, 1] * bump  # hewn by hand: not quite round
+    V[:, 0] *= D / np.ptp(V[:, 0])
+    V[:, 1] *= D / np.ptp(V[:, 1]) * 0.98
+    V[:, 2] += z0
+    m.add(sw.GRANITE, V, F, piece="jar")
+    R = D / 2
+    for q in range(4):  # four lugs on the shoulder
+        a = math.pi / 4 + q * math.pi / 2
+        c = (0.96 * R * math.cos(a), 0.96 * R * math.sin(a), z0 + 0.66 * H)
+        m.add(sw.GRANITE, *_rock(c, 0.06 * D + 0.02, 0.05 * D + 0.02, 0.05 * H, rng, 8, 5, 0.1, yaw=a), piece="lugs")
+    for q in range(ns):  # the river stones it stands on
+        a = 2 * math.pi * q / ns + (math.pi / 4 if ns == 4 else 0.0)
+        c = (0.33 * R * math.cos(a) * 1.2, 0.33 * R * math.sin(a) * 1.2, 0.1)
+        m.add(sw.GRANITE, *_rock(c, 0.16 + 0.06 * D, 0.12 + 0.05 * D, 0.1, rng, 10, 6, 0.18), piece="stones")
+    zl = z0 + H
+    k = 30  # the slab's broken, chipped edge
+    a = np.linspace(0, 2 * math.pi, k, endpoint=False) + 0.1 * rng.random(k)
+    rr = 1.0 + 0.1 * np.sin(3 * a + 0.5) + 0.07 * (rng.random(k) - 0.5)
+    shape = Polygon(np.column_stack([rr * np.cos(a), 0.78 * rr * np.sin(a)]))
+    x0, _, x1, _ = shape.bounds
+    shape = affinity.scale(affinity.translate(shape, -(x0 + x1) / 2, 0.0), lw / (x1 - x0), lw / (x1 - x0), origin=(0, 0))
+    t = 0.12 + 0.06 * lw
+    m.add(sw.GRANITE, *ds.prism(shape, zl, zl + 0.7 * t), piece="lid")
+    m.add(sw.GRANITE, *ds.prism(shape.buffer(-0.07 * lw, join_style=2).simplify(0.01), zl + 0.7 * t - 1e-3, zl + t),
+          piece="lid")
+    for q in range(9):  # moss patches on the lid
+        pa = rng.random() * 2 * math.pi
+        pr = 0.25 * lw * rng.random()
+        m.add(MOSS, *_rock((pr * math.cos(pa), pr * math.sin(pa), zl + t), 0.08 + 0.1 * rng.random(),
+                           0.07 + 0.08 * rng.random(), 0.015, rng, 8, 3, 0.25), piece="moss")
+    for q in range(22):  # pebbles scattered round its foot
+        pa = rng.random() * 2 * math.pi
+        pr = R * (0.9 + 0.5 * rng.random())
+        sz = 0.04 + 0.05 * rng.random()
+        m.add(sw.GRANITE, *_rock((pr * math.cos(pa), pr * math.sin(pa), 0.4 * sz), sz, 0.8 * sz, 0.5 * sz, rng, 7, 4),
+              piece="pebbles")
+    for q in range(3):
+        pa = 2 * math.pi * q / 3 + 0.7
+        _fern(m, (R + 0.35) * math.cos(pa), (R + 0.35) * math.sin(pa), 0.0, 0.45, rng)
+    for q in range(10):
+        pa = rng.random() * 2 * math.pi
+        pr = R * (0.8 + 0.8 * rng.random())
+        _tuft(m, pr * math.cos(pa), pr * math.sin(pa), 0.0, 0.18, rng)
+
+
+# =========================================================================== the tree-of-life mural
+# Ref: the Kayu Pengudip murals painted in the Sarawak Museum in 1960 by Lepo' Tau Kenyah men from Long Nawang
+# (commissioned by Tom Harrisson after the originals in a Long Nawang longhouse): a central trunk standing for the
+# chief's line, branches and leaves for the villages and people, the rhinoceros hornbill (the bird of the upper
+# world) at the top, and the gaps filled with kelawit hook-and-spiral tendrils (decorative only, Mashman 1989),
+# small aso and hornbill figures; flat black, white, red and yellow on plank boards (DayakDaily "The murals of the
+# Sarawak Museum: luar biasa"; The Borneo Post "Nature in art"; Ding Explore "Long Nawang Kenyah murals").
+def _bezier(p0, p1, p2, p3, k=24):
+    t = np.linspace(0.0, 1.0, k)[:, None]
+    return ((1 - t) ** 3) * p0 + 3 * ((1 - t) ** 2) * t * p1 + 3 * (1 - t) * t * t * p2 + t ** 3 * p3
+
+
+def _hook(start, d, r0, turns, cw=True, k=None):
+    """Points of a kelawit spiral from *start* heading along *d*, curling *turns* times (clockwise or not) as its
+    radius closes from *r0* to a quarter of it."""
+    d = np.asarray(d, float) / np.linalg.norm(d)
+    th0 = math.atan2(d[0], -d[1]) if cw else math.atan2(-d[0], d[1])
+    c = np.asarray(start, float) - r0 * np.array([math.cos(th0), math.sin(th0)])
+    k = k or max(8, int(36 * turns))
+    t = np.linspace(0.0, 1.0, k)
+    th = th0 + (-1 if cw else 1) * turns * 2 * math.pi * t
+    r = r0 * (1.0 - 0.75 * t)
+    return c + np.column_stack([r * np.cos(th), r * np.sin(th)])
+
+
+def _ribbon(pts, w0, w1, dot=0.0):
+    """A band along *pts* tapering from *w0* to *w1* wide, as the union of its short lengths (it may wind round on
+    itself in a spiral without folding), a round dot of *dot* radius at its end."""
+    pts = np.asarray(pts, float)
+    d = np.gradient(pts, axis=0)
+    d /= np.maximum(np.linalg.norm(d, axis=1), 1e-12)[:, None]
+    nrm = np.column_stack([-d[:, 1], d[:, 0]])
+    w = np.linspace(w0, w1, len(pts))[:, None] / 2
+    L, R = pts + nrm * w, pts - nrm * w
+    geom = Polygon(np.vstack([L, R[::-1]]))
+    if not geom.is_valid:  # folded on itself in a tight curl: join its short lengths instead
+        rings = np.stack([L[:-1], L[1:], R[1:], R[:-1], L[:-1]], axis=1)
+        quads = shapely.make_valid(shapely.polygons(rings))
+        joints = shapely.buffer(shapely.points(pts[1:-1:3]), w[1:-1:3, 0], quad_segs=4)
+        geom = shapely.union_all(np.concatenate([quads, joints]))
+    if dot > 0:
+        geom = geom.union(Point(pts[-1]).buffer(dot, 12))
+    return geom
+
+
+def hornbill_shape(h: float, facing: float = -1.0) -> dict:
+    """A stylised rhinoceros hornbill seen from the side, *h* tall, its feet at (0, 0), facing left (-1) or right
+    (+1): "body" (body, head, tail, legs), "casque" (its upturned horn), "beak", "details" (feather scallops on the
+    wing, the tail bands and the eye ring) and "eye"."""
+    def P(pts):
+        return affinity.scale(Polygon(np.asarray(pts, float)), h * -facing, h, origin=(0, 0))
+
+    def S(g):
+        return affinity.scale(g, h * -facing, h, origin=(0, 0))
+
+    body = affinity.scale(Point(0.0, 0.0).buffer(1.0, 24), 0.4 * h, 0.22 * h, origin=(0, 0))
+    body = affinity.translate(affinity.rotate(body, 14 * facing, origin=(0, 0)), 0.1 * h * -facing, 0.48 * h)
+    head = S(Point(-0.32, 0.76).buffer(0.13, 18))
+    neck = P([(-0.2, 0.5), (-0.38, 0.7), (-0.22, 0.86), (-0.05, 0.6)])
+    tail = P([(0.38, 0.52), (0.98, 0.36), (1.06, 0.28), (1.0, 0.22), (0.4, 0.38)])
+    legs = S(shapely.unary_union([LineString([(0.0, 0.3), (-0.04, 0.02)]).buffer(0.025),
+                                  LineString([(0.14, 0.3), (0.16, 0.02)]).buffer(0.025),
+                                  box(-0.12, 0.0, 0.26, 0.035)]))
+    beak = P([(-0.4, 0.8), (-0.62, 0.76), (-0.82, 0.66), (-0.96, 0.5), (-0.84, 0.58), (-0.64, 0.66), (-0.43, 0.7)])
+    casque = P([(-0.36, 0.86), (-0.56, 0.86), (-0.76, 0.8), (-0.9, 0.86), (-0.96, 0.98), (-0.84, 0.96),
+                (-0.7, 0.94), (-0.5, 0.95), (-0.38, 0.92)])
+    eye = S(Point(-0.33, 0.78).buffer(0.035, 12))
+    scal = []
+    for i in range(5):  # feather scallops across the wing
+        cx = -0.12 + 0.11 * i
+        scal.append(S(Point(cx, 0.44 - 0.02 * i).buffer(0.06, 10).difference(Point(cx, 0.47 - 0.02 * i).buffer(0.05, 10))))
+    for i in range(3):  # bands across the tail
+        x = 0.6 + 0.14 * i
+        scal.append(P([(x, 0.47 - 0.16 * (x - 0.4)), (x + 0.04, 0.46 - 0.16 * (x - 0.4)),
+                       (x + 0.04, 0.33 - 0.1 * (x - 0.4)), (x, 0.34 - 0.1 * (x - 0.4))]))
+    scal.append(S(Point(-0.33, 0.78).buffer(0.06, 12).difference(Point(-0.33, 0.78).buffer(0.045, 12))))
+    return {"body": shapely.unary_union([body, head, neck, tail, legs]).difference(eye), "casque": casque,
+            "beak": beak, "details": shapely.unary_union(scal), "eye": eye}
+
+
+def aso_shape(s: float, facing: float = 1.0) -> dict:
+    """A stylised aso (the Orang Ulu dragon-dog) head and curling neck *s* across, facing right (+1) or left (-1):
+    "head" (head with its upturned spiral snout, curled-back lower jaw, crest curls and neck tendril), "teeth",
+    "eye"."""
+    def S(g):
+        return affinity.scale(g, s * facing, s, origin=(0, 0))
+
+    w = 0.07
+    parts = [Point(0.0, 0.0).buffer(0.22, 16),
+             _ribbon(np.vstack([[[0.1, 0.08]], _hook((0.38, 0.14), (1.0, 0.2), 0.12, 1.1, cw=False)]), 2 * w, 0.03, 0.03),
+             _ribbon(np.vstack([[[0.1, -0.1]], _hook((0.36, -0.2), (1.0, -0.3), 0.1, 1.0, cw=True)]), 1.6 * w, 0.03, 0.03)]
+    for i, (sx, sy) in enumerate(((-0.05, 0.2), (-0.18, 0.16), (-0.28, 0.06))):  # crest curls sweeping back
+        parts.append(_ribbon(np.vstack([[[sx, sy]], _hook((sx - 0.1, sy + 0.16 - 0.05 * i), (-0.6, 1.0), 0.07, 0.9,
+                                                         cw=False)]), w, 0.02, 0.02))
+    parts.append(_ribbon(np.vstack([[[-0.1, -0.15]], _hook((-0.3, -0.38), (-0.5, -1.0), 0.12, 1.2, cw=True)]),
+                         1.8 * w, 0.025, 0.03))  # the neck winding down into a tendril
+    teeth = [Polygon([(0.2 + 0.05 * i, 0.0), (0.23 + 0.05 * i, -0.05), (0.26 + 0.05 * i, 0.0)]) for i in range(3)]
+    eye = Point(0.02, 0.05).buffer(0.06, 12)
+    head = shapely.unary_union(parts).difference(eye.buffer(0.02))
+    return {"head": S(head), "teeth": S(shapely.unary_union(teeth)), "eye": S(eye)}
+
+
+def tree_shapes(W: float, H: float, levels: int, curl: float) -> dict:
+    """The tree of life of a mural *W* x *H* in its own (x, z) from its bottom middle: "trunk" (with its curling
+    roots and the perch at its top), "branches" (a list, two a level: each a branch curving out and up into a
+    kelawit spiral, with a hook up and a hook down from its middle; the left ones mirror the right), "hornbill" (the
+    bird at the top, a dict of hornbill_shape), "aso" (a list of aso_shape dicts placed in the gaps), "birds" (small
+    hornbills, the same way), "ends" (the spirals' eyes, for red dots), "field" (the painted field inside the
+    border) and "border" (its width)."""
+    levels = int(levels)
+    bw = min(0.08 * min(W, H), 0.22)  # the border
+    base, top = bw + 0.04 * H, 0.72 * H
+    gap = (top - base) / levels
+    wb = 0.085 * W if W < 5 else 0.07 * W
+    zz = np.linspace(base, top, 12)
+    hw = wb / 2 * (1.0 - 0.55 * (zz - base) / (top - base))
+    trunk = Polygon(np.vstack([np.column_stack([hw, zz]), np.column_stack([-hw[::-1], zz[::-1]])]))
+    reach0 = W / 2 - bw - 0.04 * W
+    turns = 0.3 + 1.5 * curl
+    parts = [trunk, box(-0.12 * W, top - 0.02 * H, 0.12 * W, top + 0.008 * H)]
+    root = _ribbon(np.vstack([[[0.3 * wb, base + 0.12 * H]], _bezier(
+        np.array([0.4 * wb, base + 0.08 * H]), np.array([0.9 * wb, base + 0.02 * H]),
+        np.array([1.6 * wb, base + 0.0 * H]), np.array([2.2 * wb, base + 0.03 * H]), 10)[1:],
+        _hook((2.25 * wb, base + 0.035 * H), (1.0, 0.3), 0.03 * H, 0.5 + 0.8 * curl, cw=False)[1:]]),
+        0.25 * wb, 0.012 * H, 0.012 * H)
+    parts += [root, affinity.scale(root, -1.0, 1.0, origin=(0, 0))]
+    trunk_all = shapely.unary_union(parts)
+    branches, ends = [], []
+    w0 = min(0.32 * wb, 0.04 * H)
+    for k in range(levels):
+        z = base + (k + 0.45) * gap
+        reach = reach0 * (1.0 - 0.38 * k / max(1, levels - 1)) if levels > 1 else reach0
+        r0 = min(0.09 * H, 0.42 * gap, 0.3 * reach)
+        end = np.array([reach - r0, z + 0.5 * gap])
+        p0 = np.array([0.2 * wb, z])
+        main = _bezier(p0, p0 + (0.3 * reach, 0.05 * gap), end - (0.35 * reach, 0.35 * gap), end, 22)
+        d_end = main[-1] - main[-2]
+        spiral = _hook(end, d_end, r0, turns, cw=True)
+        path = np.vstack([main, spiral[1:]])
+        b = _ribbon(path, w0, 0.18 * w0, 0.3 * w0)
+        mid = main[11]
+        up = _ribbon(np.vstack([[mid], _hook(mid + (0.04 * reach, 0.3 * gap), (0.5, 1.0), 0.32 * r0, turns, cw=False)]),
+                     0.55 * w0, 0.12 * w0, 0.2 * w0)
+        lo = main[16]
+        down = _ribbon(np.vstack([[lo], _hook(lo + (0.06 * reach, -0.22 * gap), (0.6, -1.0), 0.28 * r0, turns,
+                                              cw=True)]), 0.5 * w0, 0.12 * w0, 0.2 * w0)
+        near = main[6]  # a small hook up near the trunk
+        up2 = _ribbon(np.vstack([[near], _hook(near + (0.02 * reach, 0.22 * gap), (0.3, 1.0), 0.22 * r0, turns,
+                                               cw=True)]), 0.45 * w0, 0.1 * w0, 0.16 * w0)
+        right = shapely.unary_union([b, up, down, up2])
+        branches += [right, affinity.scale(right, -1.0, 1.0, origin=(0, 0))]
+        ends += [tuple(spiral[-1]), (-spiral[-1][0], spiral[-1][1])]
+    hb = H - bw - 0.03 * H - top
+    hs = min(hb, 0.42 * W / 1.06)
+    bird = {k: affinity.translate(g, 0.12 * hs, top + 0.008 * H) for k, g in hornbill_shape(hs, -1.0).items()}
+    aso, birds = [], []
+    for k in range(min(levels - 1, 3)):
+        z = base + (k + 1.05) * gap
+        reach = reach0 * (1.0 - 0.38 * (k + 0.5) / max(1, levels - 1))
+        sz = min(0.85 * gap, 0.32 * reach)
+        for f in (1.0, -1.0):
+            a = aso_shape(sz, -f)  # facing in, towards the trunk
+            aso.append({n: affinity.translate(g, f * 0.52 * reach, z) for n, g in a.items()})
+    bs = min(0.45 * gap, 0.16 * W)
+    for f in (1.0, -1.0):
+        b = hornbill_shape(bs, f)
+        birds.append({n: affinity.translate(g, f * 0.62 * reach0 * 0.7, top - 0.1 * gap) for n, g in b.items()})
+    return {"trunk": trunk_all, "branches": branches, "hornbill": bird, "aso": aso, "birds": birds,
+            "field": box(-W / 2 + bw, bw, W / 2 - bw, H - bw), "border": bw, "ends": ends, "w0": w0}
+
+
+def _kelawit_border(W, H, bw):
+    """The painted border: a running row of linked kelawit hooks all round the frame's face."""
+    out = []
+    for (x0, z0, x1, z1) in ((-W / 2, 0, W / 2, bw), (-W / 2, H - bw, W / 2, H), (-W / 2, bw, -W / 2 + bw, H - bw),
+                             (W / 2 - bw, bw, W / 2, H - bw)):
+        horiz = (x1 - x0) > (z1 - z0)
+        L = (x1 - x0) if horiz else (z1 - z0)
+        k = max(2, int(L / (1.6 * bw)))
+        u = L / k
+        for i in range(k):
+            a = (x0 + (i + 0.5) * u, (z0 + z1) / 2) if horiz else ((x0 + x1) / 2, z0 + (i + 0.5) * u)
+            d = (1.0, 0.0) if horiz else (0.0, 1.0)
+            st = np.array(a) - np.array(d) * 0.4 * u
+            hk = _hook(st + np.array(d) * 0.3 * u, d, 0.22 * bw, 0.9, cw=bool(i % 2))
+            out.append(_ribbon(np.vstack([[st], hk]), 0.12 * bw, 0.06 * bw, 0.07 * bw))
+    return shapely.unary_union(out).intersection(box(-W / 2 + 0.01, 0.01, W / 2 - 0.01, H - 0.01))
+
+
+def _inlay(m, layers, strips, gap=0.003, tol=dc.TOL):
+    """Paint layers [(colour, piece, geom, out)] laid on plank *strips* (x0, x1), topmost first: each layer keeps
+    only what the layers above it leave uncovered, and each is cut at the planks' joints, so no face hides behind
+    another (the Designs panel's flat pictures draw them in the right order) and the joints show through the paint.
+    Each piece stands from the wall (y = 0) out to its own *out* (y < 0)."""
+    taken = None
+    for colour, piece, geom, out in layers:
+        g = geom if taken is None else geom.difference(taken)
+        taken = geom if taken is None else taken.union(geom)
+        g = shapely.make_valid(g.simplify(tol)).buffer(0)
+        if g.is_empty:
+            continue
+        x0, z0, x1, z1 = g.bounds
+        cut = [box(a + gap / 2, z0 - 1, b - gap / 2, z1 + 1) for a, b in strips if b >= x0 and a <= x1]
+        shapely.prepare(g)
+        for part in shapely.intersection(g, np.array(cut, dtype=object)):
+            if not part.is_empty:
+                dc._put(m, colour, part, out, 0.0, piece)
+
+
+def _tree_of_life_mural(m, v):
+    """A Kenyah tree-of-life mural hung on a wall (all of it in front, y < 0): painted plank boards in a raised
+    belian frame with a running red kelawit pattern, a black ground, the white tree with a yellow line down the
+    middle of its trunk and branches and red dots in its spirals' eyes, the hornbill on top (red casque, yellow
+    beak, black feather marks), aso and small hornbills in the gaps. The colours stand a few millimetres proud of
+    each other like a lightly cut relief, and the plank joints show through the paint."""
+    W, H, levels, curl = v["width"], v["height"], int(v["levels"]), v["curl"]
+    s = tree_shapes(W, H, levels, curl)
+    bw = s["border"]
+    nb = max(4, int(round(W / 0.3)))
+    strips = [(-W / 2 + i * W / nb, -W / 2 + (i + 1) * W / nb) for i in range(nb)]
+    strips[0] = (-W / 2 - 0.01, strips[0][1])
+    strips[-1] = (strips[-1][0], W / 2 + 0.01)
+    F = s["field"]
+    whole = box(-W / 2, 0.0, W / 2, H)
+    frame = whole.difference(box(-W / 2 + 0.7 * bw, 0.7 * bw, W / 2 - 0.7 * bw, H - 0.7 * bw))
+    hb, aso, birds = s["hornbill"], s["aso"], s["birds"]
+    tree = shapely.unary_union([s["trunk"], *s["branches"]]).intersection(F)
+    inlay = tree.buffer(-s["w0"] * 0.3, join_style=1)
+    dots = shapely.unary_union([Point(p).buffer(0.014 * H, 12) for p in s["ends"]] +
+                               [g["eye"] for g in aso] + [hb["eye"]] + [g["eye"] for g in birds])
+    white = shapely.unary_union([tree, hb["body"]] + [g["head"] for g in aso] + [g["body"] for g in birds])
+    layers = [
+        (sw.MOTIF_RED, "border paint", _kelawit_border(W, H, 0.7 * bw), -0.054),
+        (sw.BELIAN, "border", frame, -0.05),
+        (sw.MOTIF_RED, "accents", dots.intersection(F), -0.039),
+        (sw.MOTIF_BLACK, "hornbill marks", hb["details"].intersection(hb["body"]), -0.037),
+        (sw.MOTIF_YELLOW, "tree inlay", inlay, -0.037),
+        (sw.MOTIF_RED, "casque", hb["casque"].intersection(F), -0.037),
+        (sw.MOTIF_YELLOW, "beak", hb["beak"].intersection(F), -0.035),
+        (sw.MOTIF_YELLOW, "aso teeth", shapely.unary_union([g["teeth"] for g in aso]).intersection(F), -0.036),
+        (sw.MOTIF_RED, "small hornbills", shapely.unary_union([g["casque"] for g in birds] +
+                                                              [g["beak"] for g in birds]).intersection(F), -0.036),
+        (sw.MOTIF_WHITE, "hornbill", hb["body"].intersection(F), -0.034),
+        (sw.MOTIF_WHITE, "aso figures", shapely.unary_union([g["head"] for g in aso]).intersection(F), -0.034),
+        (sw.MOTIF_WHITE, "small hornbills", shapely.unary_union([g["body"] for g in birds]).intersection(F), -0.034),
+        (sw.MOTIF_WHITE, "tree", white.intersection(F), -0.034),
+        (sw.MOTIF_BLACK, "ground paint", F, -0.03),
+        (sw.TIMBER_LIGHT, "boards", whole, -0.028),  # the bare planks between the frame and the painted field
+    ]
+    _inlay(m, layers, strips, tol=max(dc.TOL, 0.0005 * H))  # a millimetre or so: finer than the paint's edge
+
+
+# =========================================================================== the belawing hornbill pole
+# Ref: Kenyah and Kayan hornbill figures raised on tall poles at great feasts (Met Museum hornbill figure 2007.359
+# and Kenyah-Kayan carvings; Penn Museum and Cambridge MAA photographs of carved posts with a hornbill on top,
+# painted red, white, yellow and blue-black); Kenyah poles 6-18 m tall, 25-60 cm thick, carved in stacked bands
+# of aso heads, kelawit spirals and small hornbills between raised rings, kelawit hooks branching out under the
+# bird; the rhinoceros hornbill with its upturned red casque, yellow beak, white tail barred black and wings
+# spread 1-2.5 m.
+def _wrap(VF, r, th0, z0):
+    """A relief drawn flat (front_profile: x across, y out of the surface negative, z up) bent round a pole of
+    radius *r*: x runs round it from the angle *th0*, its back y = 0 lies on the pole."""
+    V, F = VF
+    rad = r - V[:, 1]
+    th = th0 + V[:, 0] / r
+    return np.column_stack([rad * np.cos(th), rad * np.sin(th), z0 + V[:, 2]]), F
+
+
+def _relief_on_pole(m, colour, geom, r, th0, z0, depth, piece):
+    """*geom* (x, z drawn flat, its middle at x = 0) carved standing *depth* proud of a pole of radius *r*."""
+    geom = shapely.segmentize(shapely.make_valid(geom.simplify(0.002)).buffer(0), 0.03)
+    for poly in _polygons(geom, 1e-7):
+        m.add(colour, *_wrap(ds.front_profile(poly, -depth, 0.01 * r), r, th0, z0), piece=piece)
+
+
+def _fit_box(g, w, h, z0=0.0):
+    """*g* scaled evenly to fill a box *w* x *h* (less a margin), its middle at x = 0, its box's bottom at *z0*."""
+    x0, a0, x1, a1 = g.bounds
+    k = min(0.9 * w / max(x1 - x0, 1e-9), 0.88 * h / max(a1 - a0, 1e-9))
+    g = affinity.scale(g, k, k, origin=((x0 + x1) / 2, (a0 + a1) / 2))
+    x0, a0, x1, a1 = g.bounds
+    return affinity.translate(g, -(x0 + x1) / 2, z0 + h / 2 - (a0 + a1) / 2)
+
+
+def _pole_motif(kind: int):
+    """One carved motif of a pole band, drawn at about a metre: an aso head, a kelawit S-scroll, a small hornbill or
+    a lozenge with its eye."""
+    if kind == 0:
+        a = aso_shape(1.0, 1.0)
+        return shapely.unary_union([a["head"], a["teeth"]])
+    if kind == 1:
+        s1 = _hook((0.0, 0.0), (1.0, 0.6), 0.3, 1.3, cw=True)
+        s2 = _hook((0.0, 0.0), (-1.0, -0.6), 0.3, 1.3, cw=True)
+        return _ribbon(np.vstack([s2[::-1], s1[1:]]), 0.09, 0.05, 0.06)
+    if kind == 2:
+        b = hornbill_shape(1.0, -1.0)
+        return shapely.unary_union([b["body"], b["casque"], b["beak"]])
+    q = Polygon([(0.0, -0.5), (0.35, 0.0), (0.0, 0.5), (-0.35, 0.0)])
+    return shapely.unary_union([q.difference(q.buffer(-0.07)), Point(0.0, 0.0).buffer(0.1, 10),
+                                LineString([(-0.35, 0.0), (-0.5, 0.0)]).buffer(0.03),
+                                LineString([(0.35, 0.0), (0.5, 0.0)]).buffer(0.03)])
+
+
+def _pole_band(kind: int, w: float, h: float):
+    """The carving on one face of one band of the pole, *w* wide and *h* tall from its bottom middle: its motif
+    repeated up the band, every other one mirrored."""
+    rows = max(1, int(round(h / (1.15 * w))))
+    cell = h / rows
+    motif = _pole_motif(kind)
+    out = []
+    for i in range(rows):
+        g = motif if i % 2 == 0 else affinity.scale(motif, -1.0, 1.0, origin=(0, 0))
+        out.append(_fit_box(g, w, cell, i * cell))
+    return shapely.unary_union(out)
+
+
+def _hornbill_3d(m, span):
+    """A carved and painted rhinoceros hornbill, its wings spread *span* across, standing on its perch at the
+    origin and facing the front (-y)."""
+    b = span
+    zb = 0.16 * b  # the body's middle
+    m.add(sw.MOTIF_BLACK, *ds._ellipsoid(0.0, 0.0, zb, 0.12 * b, 0.25 * b, 0.12 * b, 18, 10), piece="hornbill")
+    m.add(sw.MOTIF_BLACK, *_cyl((0.0, -0.18 * b, zb + 0.05 * b), (0.0, -0.27 * b, zb + 0.19 * b), 0.06 * b,
+                                0.05 * b, 14), piece="hornbill")
+    m.add(sw.MOTIF_BLACK, *ds._ellipsoid(0.0, -0.29 * b, zb + 0.22 * b, 0.07 * b, 0.08 * b, 0.07 * b, 16, 9),
+          piece="hornbill")
+    for sx in (-1.0, 1.0):  # white eye rings and red eyes
+        m.add(sw.MOTIF_WHITE, *ds._ellipsoid(sx * 0.062 * b, -0.31 * b, zb + 0.235 * b, 0.012 * b, 0.022 * b,
+                                             0.022 * b, 10, 6), piece="feather paint")
+        m.add(sw.MOTIF_RED, *ds._ellipsoid(sx * 0.07 * b, -0.31 * b, zb + 0.235 * b, 0.008 * b, 0.011 * b,
+                                           0.011 * b, 8, 5), piece="eyes")
+    t = np.linspace(0.0, 1.0, 9)  # the beak curving down, the casque curving up over it
+    beak = [(0.0, -0.33 * b - 0.32 * b * u, zb + 0.2 * b - 0.12 * b * u * u) for u in t]
+    m.add(sw.MOTIF_YELLOW, *_curved(beak, [0.045 * b * (1 - u) + 0.006 * b for u in t]), piece="beak")
+    casque = [(0.0, -0.33 * b - 0.26 * b * u, zb + 0.26 * b + 0.02 * b * u + 0.1 * b * u ** 3) for u in t]
+    m.add(sw.MOTIF_RED, *_curved(casque, [0.035 * b * (1 - 0.6 * u) + 0.006 * b for u in t]), piece="casque")
+    for i in range(3):  # its yellow ridges
+        u0 = 0.2 + 0.25 * i
+        c = casque[int(u0 * 8)]
+        m.add(sw.MOTIF_YELLOW, *_cyl((c[0] - 0.035 * b, c[1], c[2]), (c[0] + 0.035 * b, c[1], c[2]), 0.012 * b,
+                                     0.012 * b, 10), piece="casque")
+    # wings spread up and out in a shallow V, each a carved board with fingered tip feathers
+    half = span / 2
+    wing = Polygon([(0.06 * b, 0.0), (0.25 * half, 0.05 * b), (0.55 * half, 0.12 * b), (0.8 * half, 0.2 * b),
+                    (half, 0.3 * b), (0.97 * half, 0.24 * b), (0.9 * half, 0.25 * b), (0.88 * half, 0.17 * b),
+                    (0.8 * half, 0.18 * b), (0.78 * half, 0.1 * b), (0.68 * half, 0.1 * b), (0.66 * half, 0.03 * b),
+                    (0.55 * half, 0.02 * b), (0.4 * half, -0.06 * b), (0.2 * half, -0.08 * b), (0.06 * b, -0.07 * b)])
+    stripes = shapely.unary_union([box(f * half, -0.2 * b, (f + 0.05) * half, 0.4 * b) for f in (0.5, 0.62, 0.74)]
+                                  ).intersection(wing.buffer(-0.01 * b))
+    for sx in (-1.0, 1.0):
+        g, st = (wing, stripes) if sx > 0 else (affinity.scale(wing, -1, 1, origin=(0, 0)),
+                                                 affinity.scale(stripes, -1, 1, origin=(0, 0)))
+        _put_at(m, sw.MOTIF_BLACK, g.difference(st), -0.02 * b, 0.02 * b, "wings", (0.0, 0.02 * b, zb + 0.02 * b))
+        _put_at(m, sw.MOTIF_WHITE, st, -0.024 * b, 0.024 * b, "feather paint", (0.0, 0.02 * b, zb + 0.02 * b))
+    # the long tail: white, barred black, drooping behind
+    tail = Polygon([(0.15 * b, 0.05 * b), (0.62 * b, -0.06 * b), (0.66 * b, -0.02 * b), (0.68 * b, -0.1 * b),
+                    (0.6 * b, -0.13 * b), (0.14 * b, -0.04 * b)])
+    cuts = [0.0, 0.35, 0.39, 0.47, 0.51, 2.0]  # white, black bar, white, black bar, white (along the tail)
+    bands = [tail.intersection(box(cuts[i] * b, -0.3 * b, cuts[i + 1] * b, 0.3 * b)) for i in range(5)]
+    for g, colour, th, piece in ((shapely.unary_union(bands[0::2]), sw.MOTIF_WHITE, 0.035, "tail"),
+                                 (shapely.unary_union(bands[1::2]), sw.MOTIF_BLACK, 0.04, "feather paint")):
+        for poly in _polygons(g.simplify(1e-5), 1e-8):  # (no points left in the middle of a straight edge)
+            m.add(colour, *ds._moved(ds.side_profile(poly, -th * b / 2, th * b / 2), 0.0, 0.0, zb), piece=piece)
+    for sx in (-1.0, 1.0):  # legs gripping the perch
+        m.add(sw.MOTIF_YELLOW, *_cyl((sx * 0.05 * b, 0.0, zb - 0.08 * b), (sx * 0.05 * b, -0.01 * b, 0.02 * b),
+                                     0.014 * b, 0.012 * b, 8), piece="legs")
+
+
+def _curved(centres, radii, n=12):
+    """A round piece along a curved line of *centres* (any direction), its radius going through *radii*: rings
+    turned to follow the line, closed at both ends."""
+    C = np.asarray(centres, float)
+    k = len(C)
+    d = np.gradient(C, axis=0)
+    a = np.linspace(0, 2 * math.pi, n, endpoint=False)
+    rings = []
+    for i in range(k):
+        R = _frame_of(d[i])
+        rings.append(C[i] + radii[i] * (np.outer(np.cos(a), R[:, 0]) + np.outer(np.sin(a), R[:, 1])))
+    V = np.vstack(rings + [C[:1], C[-1:]])
+    i_ = np.arange(n)
+    j_ = (i_ + 1) % n
+    F = []
+    for s_ in range(k - 1):
+        lo, hi = s_ * n, (s_ + 1) * n
+        F += [np.column_stack([lo + i_, lo + j_, hi + j_]), np.column_stack([lo + i_, hi + j_, hi + i_])]
+    c0, c1 = k * n, k * n + 1
+    F += [np.column_stack([np.full(n, c0), j_, i_]), np.column_stack([np.full(n, c1), (k - 1) * n + i_,
+                                                                       (k - 1) * n + j_])]
+    F = np.vstack(F)
+    t_ = V[F]
+    if np.einsum("ij,ij->i", t_[:, 0], np.cross(t_[:, 1], t_[:, 2])).sum() < 0:
+        F = F[:, ::-1]
+    return V, F
+
+
+def _put_at(m, colour, geom, y0, y1, piece, at):
+    """dc._put with the shape moved to *at*."""
+    dc._put(m, colour, geom, y0, y1, piece, 0.0, at)
+
+
+def _belawing_pole(m, v):
+    """A belawing: a tall belian pole carved near its top in stacked bands (aso heads, kelawit S-scrolls, small
+    hornbills and lozenge lattices, four round each band) between raised red rings, kelawit hooks branching out
+    under the bird, a carved and painted rhinoceros hornbill with spread wings on top, stones packed round its
+    foot. *height* to the top of the bird."""
+    H, D, n, span = v["height"], v["diameter"], int(v["segments"]), v["wingspan"]
+    rng = np.random.default_rng(68)
+    bird = _Acc()
+    _hornbill_3d(bird, span)
+    zl = max(float(vv[:, 2].max()) for vs, _f in bird.groups.values() for vv in vs)
+    zt = H - zl - 0.12  # the pole's top (a perch block stands on it)
+    R = D / 2
+
+    def radius(z):
+        return R * (1.0 - 0.2 * z / zt)
+
+    seg = min(1.3, 0.5 * zt / n)
+    zc0 = zt - 0.5 - n * seg
+    cut = 0.8  # the carved zone is cut back to this share of the pole's radius; the figures stand out of it
+    m.add(sw.BELIAN, *sw.lathe([(0.0, 0.0), (R, 0.0), (radius(0.3 * zt), 0.3 * zt), (radius(zc0), zc0),
+                                (cut * radius(zc0), zc0 + 0.02), (cut * radius(zt - 0.5), zt - 0.52),
+                                (radius(zt - 0.5), zt - 0.5), (radius(zt), zt), (0.0, zt)], 24), piece="pole")
+    for k in range(n + 1):  # raised rings between the bands
+        z = zc0 + k * seg
+        r = radius(z)
+        m.add(sw.MOTIF_RED, *_lathe_at([(0.97 * r, -0.045), (1.1 * r, -0.03), (1.13 * r, 0.0), (1.1 * r, 0.03),
+                                        (0.97 * r, 0.045)], (0.0, 0.0, z), (0, 0, 1), 32), piece="rings")
+    for k in range(n):
+        z0 = zc0 + k * seg + 0.06
+        h = seg - 0.12
+        r = cut * radius(z0 + h / 2)
+        w = min(0.9 * r * math.pi / 2, 1.2 * h)
+        g = _pole_band(k % 4, w, h)
+        for q in range(4):  # four faces round the band
+            _relief_on_pole(m, sw.BELIAN, g, r, q * math.pi / 2 + (math.pi / 4 if k % 2 else 0.0), z0,
+                            (1.02 - cut) / cut * r, "carving")
+    zh = zt - 0.35  # kelawit hooks branching out under the bird
+    for q in range(4):
+        L = 0.9 * span / 2
+        path = np.vstack([[[radius(zh) * 0.6, 0.0]], _bezier(np.array([radius(zh), 0.0]), np.array([0.4 * L, 0.05]),
+                                                           np.array([0.75 * L, 0.25]), np.array([0.85 * L, 0.3]), 10)[1:]])
+        hook = _hook(path[-1], path[-1] - path[-2], 0.12 * L, 1.2, cw=True)
+        g = _ribbon(np.vstack([path, hook[1:]]), 0.09, 0.025, 0.03)
+        for poly in _polygons(g.simplify(0.003), 1e-8):
+            V, F = ds.extrude(poly, ds.X, ds.Z, -0.02, 0.02)
+            V, F = ds._turned((V, F), math.pi / 4 + q * math.pi / 2)
+            m.add(sw.BELIAN, V + (0.0, 0.0, zh), F, piece="hooks")
+    rt = radius(zt)
+    m.add(sw.BELIAN, *_box(-0.8 * rt, -0.8 * rt, zt - 0.02, 0.8 * rt, 0.8 * rt, zt + 0.12), piece="perch")
+    for (colour, piece), (vs, fs) in bird.groups.items():
+        for V, F in zip(vs, fs):
+            m.add(colour, V + (0.0, 0.0, zt + 0.12), F, piece=piece)
+    for q in range(11):  # stones packed round its foot
+        a = 2 * math.pi * q / 11
+        rr = R + 0.12
+        m.add(sw.GRANITE, *_rock((rr * math.cos(a), rr * math.sin(a), 0.06), 0.11, 0.09, 0.08, rng, 8, 4),
+              piece="base stones")
+
+
+# =========================================================================== the twin-aso roof finial
+# Ref: Met Museum 318911, an architectural carving (probably a roof finial) from a Kenyah-Kayan longhouse, 76 cm
+# high: two stylised aso locked together, one's forelimbs round the other's neck, its hind limbs gripping the
+# other's tail, the interlocking repeated at the base and tip of the tail; aso are dragon-dogs that keep disease and
+# evil away from the longhouse (Met "Guardians of the Longhouse: Art in Borneo"; Google Arts & Culture "Mythical
+# aso"; Horniman gable ornaments 5.497 / 5.498). Cut from a plank 5-20 cm thick in openwork, slotted over the
+# ridge beam at the gable peak.
+def _finial_half(curl: float):
+    """(shape, grooves) of the right-hand aso in unit (x, z) (x 0..0.5, z 0..1.2, about a tall finial's
+    proportions), facing the middle: its body rising in an S up the outside, its head with an upturned spiral snout
+    and open jaws, a forelimb reaching across to hold the other's neck, a hind limb on the base bar, a kelawit tail
+    curling at its foot and tendrils down its back; *grooves* are the cut lines along its body, round its eye and
+    in the scales of its back."""
+    turns = 0.35 + 1.4 * curl
+    body_path = np.vstack([_bezier(np.array([0.24, 0.08]), np.array([0.46, 0.16]), np.array([0.48, 0.4]),
+                                   np.array([0.3, 0.5]), 12),
+                           _bezier(np.array([0.3, 0.5]), np.array([0.16, 0.58]), np.array([0.18, 0.76]),
+                                   np.array([0.3, 0.86]), 10)[1:]])
+    body = _ribbon(body_path, 0.1, 0.075)
+    head_c = np.array([0.25, 1.02])
+    hs = 0.44
+    a = aso_shape(hs, -1.0)
+    head = affinity.translate(a["head"], *head_c)
+    teeth = affinity.translate(a["teeth"], *head_c)
+    neck = _ribbon(np.array([[0.3, 0.84], [0.29, 0.93], [0.24, 0.99]]), 0.09, 0.09)
+    tail = _ribbon(np.vstack([[[0.4, 0.13], [0.47, 0.09]], _hook((0.5, 0.085), (1.0, 0.1), 0.065, turns, cw=False)[1:]]),
+                   0.045, 0.008, 0.012)
+    limb = _ribbon(_bezier(np.array([0.24, 0.72]), np.array([0.16, 0.8]), np.array([0.08, 0.78]),
+                           np.array([0.0, 0.8]), 10), 0.05, 0.04)
+    claw = _ribbon(_hook((0.0, 0.8), (-1.0, -0.4), 0.035, 0.6 + 0.5 * curl, cw=False), 0.03, 0.008)
+    hind = _ribbon(np.array([[0.4, 0.3], [0.28, 0.26], [0.16, 0.18], [0.1, 0.08]]), 0.05, 0.045)
+    tendrils = []
+    for i, t0 in enumerate((0.25, 0.45, 0.8)):  # tendrils curling off its back
+        p0 = body_path[int(t0 * (len(body_path) - 1))]
+        d = (1.0, 0.3 + 0.3 * i)
+        st = p0 + np.array([0.07, 0.015])
+        tendrils.append(_ribbon(np.vstack([[p0], _hook(st, d, 0.045, turns, cw=bool(i % 2))]), 0.03, 0.006, 0.009))
+    bar = box(0.0, 0.0, 0.3, 0.08)
+    shape = shapely.unary_union([body, head, teeth, neck, tail, limb, claw, hind, bar] + tendrils)
+    grooves = [_ribbon(body_path[2:-2], 0.022, 0.016), _ribbon(np.array([[0.3, 0.85], [0.26, 0.96]]), 0.016, 0.016)]
+    eye = Point(head_c[0] - 0.02 * hs, head_c[1] + 0.05 * hs)
+    grooves.append(eye.buffer(0.06 * hs + 0.024).difference(eye.buffer(0.06 * hs + 0.012)))
+    for i in range(5):  # scale arcs along the body
+        c = body_path[2 + 4 * i]
+        grooves.append(Point(c).buffer(0.032, 10).difference(Point(c).buffer(0.022, 10)).intersection(
+            Point(c + (0.0, -0.02)).buffer(0.032, 10)))
+    return shape, shapely.unary_union(grooves).intersection(shape)
+
+
+def _fit_finial(g, W, H):
+    x0, z0, x1, z1 = g.bounds
+    return affinity.affine_transform(g, [W / (x1 - x0), 0, 0, H / (z1 - z0), -W * (x0 + x1) / 2 / (x1 - x0),
+                                         -H * z0 / (z1 - z0)])
+
+
+def finial_parts(W: float, H: float, curl: float) -> tuple:
+    """(shape, grooves) of a twin-aso finial *W* wide and *H* tall from its bottom middle: the two aso mirrored
+    face to face, joined where their forelimbs meet and by the base bar, the notch that slots over the ridge cut
+    from the bar's middle; *grooves* the cut lines on its faces."""
+    half, gr = _finial_half(curl)
+    shape = shapely.unary_union([half, affinity.scale(half, -1.0, 1.0, origin=(0, 0))])
+    grooves = shapely.unary_union([gr, affinity.scale(gr, -1.0, 1.0, origin=(0, 0))])
+    x0, z0, x1, z1 = shape.bounds
+    shape, grooves = _fit_finial(shape, W, H), affinity.affine_transform(
+        grooves, [W / (x1 - x0), 0, 0, H / (z1 - z0), -W * (x0 + x1) / 2 / (x1 - x0), -H * z0 / (z1 - z0)])
+    nw, nh = min(0.16, 0.22 * W), min(0.1, 0.07 * H)
+    notch = box(-nw / 2, -1.0, nw / 2, nh)
+    return shape.difference(notch), grooves.difference(notch)
+
+
+def finial_shape(W: float, H: float, curl: float):
+    """The outline of a twin-aso finial (finial_parts' shape)."""
+    return finial_parts(W, H, curl)[0]
+
+
+def _aso_finial(m, v):
+    """A Kenyah twin-aso roof finial: a belian plank *thick* cut in openwork into two aso coiling up face to face,
+    the carving's raised faces standing proud of cut-in grooves along their bodies, round their eyes and in the
+    scales of their backs; two pegs through the base bar where it slots over the ridge beam. Click a pitched roof
+    and it sits on the ridge."""
+    W, H, t, curl = v["width"], v["height"], v["thick"], v["curl"]
+    shape, grooves = finial_parts(W, H, curl)
+    dc._put(m, sw.BELIAN, shape.difference(grooves), -t / 2, t / 2, "relief")
+    dc._put(m, sw.BELIAN, grooves, -0.32 * t, 0.32 * t, "grooves")
+    nw = min(0.16, 0.22 * W)
+    hx0, hz0, hx1, hz1 = _finial_half(curl)[0].bounds
+    bar_h, bar_w = H * 0.08 / (hz1 - hz0), W * 0.3 / (2 * hx1)  # the base bar's height and half length, as fitted
+    for sx in (-1.0, 1.0):  # a peg through each foot of the bar
+        x = sx * (nw / 2 + bar_w) / 2
+        rp = min(0.012 + 0.08 * t, 0.3 * bar_h, 0.25 * (bar_w - nw / 2))
+        m.add(sw.BELIAN, *_cyl((x, -t / 2, 0.5 * bar_h), (x, t / 2, 0.5 * bar_h), rp, rp, 14), piece="pegs")
+
+
+# =========================================================================== the carved chief's door
+# Ref: carved doors marked the apartment of the chief or aristocrats in Kayan and Kenyah longhouses, the chief's
+# section in the middle of the house; their patterns showed rank, ordinary people did not use them (Smithsonian
+# Folklife 1991 "Longhouses of East Kalimantan"; Art of the Ancestors "Kayanic art" and "Gateways of entrance and
+# egress"; Met door board (jovo) 757056); a heavy single belian leaf turning on wooden pivot pins top and bottom,
+# a raised threshold, the face carved in a symmetrical aso face (great spiral eyes, fangs, curling snout and
+# crown) wrapped in kelawit tendrils, the jambs carved with running hooks, a projecting lintel with scroll ends.
+GAP = 0.01  # m round the leaf in its opening
+# The opening (and all of the door with it) starts this high over the bottom of the wall, as a door does: a wall
+# piece outside the Doors kind has its height snapped to 5 cm when it is placed, which would put a plain opening's
+# foot on the very bottom of the wall, where it cannot be cut.
+SILL = ds.THRESHOLD
+
+
+def _door_outline(w: float, h: float) -> np.ndarray:
+    """The chief's door's opening: a *w* x *h* rectangle from SILL up (x across, z up from the wall's bottom)."""
+    return np.array([[-w / 2, SILL], [w / 2, SILL], [w / 2, SILL + h], [-w / 2, SILL + h]])
+
+
+def aso_face(w: float, h: float) -> dict:
+    """A symmetrical aso face filling a door leaf *w* x *h* (x across from its middle, z up from its foot):
+    "raised" (the relief: a border band, the eyes' rings and brows curling out, the snout and nostril spirals, the
+    mouth band with fangs and up-curling tusks, a crown of hooks, kelawit tendrils filling the lower half), "eyes"
+    (their round pupils) and "fangs" (the teeth), every part mirrored about the middle."""
+    b = 0.06 * w
+    border = box(-w / 2, 0, w / 2, h).difference(box(-w / 2 + b, b, w / 2 - b, h - b))
+    u = min(w, 0.55 * h)  # the face's size
+    cz = 0.62 * h  # the eyes' height
+    right = []
+    ex, er = 0.2 * u, 0.12 * u
+    right.append(Point(ex, cz).buffer(er, 24).difference(Point(ex, cz).buffer(0.7 * er, 24)))  # the eye's ring
+    right.append(_ribbon(np.vstack([[[0.04 * u, cz + 1.25 * er]], _hook((0.2 * u, cz + 1.45 * er), (1.0, 0.2),
+                                                                         0.09 * u, 1.3, cw=True)]), 0.05 * u,
+                         0.015 * u, 0.02 * u))  # the brow sweeping out into a spiral
+    right.append(_ribbon(np.array([[0.0, cz + 0.1 * u], [0.03 * u, cz - 0.15 * u], [0.06 * u, cz - 0.26 * u]]),
+                         0.05 * u, 0.06 * u))  # the snout ridge
+    right.append(_ribbon(_hook((0.06 * u, cz - 0.27 * u), (1.0, 0.3), 0.05 * u, 1.2, cw=False), 0.035 * u,
+                         0.012 * u, 0.015 * u))  # a nostril spiral
+    mz = cz - 0.42 * u  # the mouth
+    right.append(box(0.0, mz - 0.03 * u, 0.32 * u, mz + 0.03 * u))
+    right.append(_ribbon(np.vstack([[[0.3 * u, mz]], _hook((0.38 * u, mz + 0.08 * u), (0.6, 1.0), 0.07 * u, 1.1,
+                                                          cw=True)]), 0.05 * u, 0.015 * u, 0.02 * u))  # tusk
+    for i in range(3):  # a crown of hooks over the brows
+        x0 = 0.05 * u + 0.12 * u * i
+        right.append(_ribbon(np.vstack([[[x0, cz + 0.3 * u]], _hook((x0 + 0.03 * u, cz + 0.42 * u + 0.03 * u * i),
+                                                                     (0.3, 1.0), 0.05 * u, 1.1, cw=True)]),
+                             0.035 * u, 0.012 * u, 0.015 * u))
+    zt = mz - 0.12 * u  # kelawit tendrils filling the lower half: a column of S-scrolls each side
+    rows = max(2, int((zt - b) / (0.22 * u)))
+    for i in range(rows):
+        z = b + (i + 0.5) * (zt - b) / rows
+        st = np.array([0.08 * w, z])
+        hk = _hook(st + (0.12 * w, 0.0), (1.0, 0.6 if i % 2 else -0.6), 0.07 * min(w, (zt - b) / rows * 2.5),
+                   1.2, cw=bool(i % 2))
+        right.append(_ribbon(np.vstack([[st], hk]), 0.035 * w, 0.012 * w, 0.015 * w))
+        right.append(box(0.0, z - 0.012 * w, 0.09 * w, z + 0.012 * w))
+    right.append(box(0.0, b, 0.02 * w, zt))  # the stem the tendrils grow from
+    half = shapely.unary_union(right).intersection(box(0.0, b, w / 2 - b, h - b))
+    raised = shapely.unary_union([half, affinity.scale(half, -1.0, 1.0, origin=(0, 0)), border])
+    eyes = shapely.unary_union([Point(sx * ex, cz).buffer(0.45 * er, 18) for sx in (-1, 1)])
+    fangs = shapely.unary_union([Polygon([(sx * (0.06 + 0.08 * i) * u, mz - 0.03 * u),
+                                          (sx * (0.1 + 0.08 * i) * u, mz - 0.03 * u),
+                                          (sx * (0.08 + 0.08 * i) * u, mz - 0.11 * u)])
+                                 for sx in (-1, 1) for i in range(3)])
+    return {"raised": raised, "eyes": eyes, "fangs": fangs}
+
+
+def _jamb_hooks(fw: float, h: float):
+    """The carving up a jamb *fw* wide and *h* tall (x across its middle): a running column of hooks, each curling
+    the other way, on a stem."""
+    out = [box(-0.06 * fw, 0.05 * h, 0.06 * fw, 0.95 * h)]
+    k = max(3, int(h / (1.3 * fw)))
+    for i in range(k):
+        z = 0.05 * h + (i + 0.5) * 0.9 * h / k
+        sx = 1.0 if i % 2 else -1.0
+        st = np.array([0.0, z])
+        hk = _hook(st + (sx * 0.2 * fw, 0.1 * fw), (sx, 0.5), 0.15 * fw, 1.3, cw=sx > 0)
+        out.append(_ribbon(np.vstack([[st], hk]), 0.12 * fw, 0.04 * fw, 0.05 * fw))
+    return shapely.unary_union(out).intersection(box(-0.45 * fw, 0.0, 0.45 * fw, h))
+
+
+def _lintel_shape(L: float, lh: float):
+    """The lintel's outline (x across its middle, z up from its foot), *L* long and *lh* deep, each end rolled up into
+    a scroll."""
+    core = box(-L / 2 + 0.6 * lh, 0.0, L / 2 - 0.6 * lh, lh)
+    ends = []
+    for sx in (-1.0, 1.0):
+        st = np.array([sx * (L / 2 - 0.6 * lh), 0.5 * lh])
+        hk = _hook(st + (0.0, 0.2 * lh), (sx, 0.0), 0.42 * lh, 1.25, cw=sx < 0)
+        ends.append(_ribbon(np.vstack([[st - (sx * 0.1 * lh, 0.2 * lh)], hk]), 0.5 * lh, 0.1 * lh, 0.09 * lh))
+    g = shapely.unary_union([core] + ends)
+    x0, z0, x1, z1 = g.bounds
+    return affinity.affine_transform(g, [L / (x1 - x0), 0, 0, 1.0, -L * (x0 + x1) / 2 / (x1 - x0), -z0])
+
+
+def _chief_door(m, v):
+    """The chief's door (_chief_door_at) raised to its opening's sill, its jambs carried down to the wall's foot."""
+    acc = _Acc()
+    _chief_door_at(acc, v)
+    for (colour, piece), (vs, fs) in acc.groups.items():
+        for V, F in zip(vs, fs):
+            m.add(colour, V + (0.0, 0.0, SILL), F, piece=piece)
+
+
+def _chief_door_at(m, v):
+    """A Kenyah chief's apartment door pushed into a wall: a raised belian threshold, one heavy belian leaf turning
+    on wooden pivot pins, its face carved in a symmetrical aso face wrapped in kelawit tendrils inside a raised
+    border (red eyes, white fangs), a bar latch; wide jambs on the wall face carved with running hooks, and a
+    projecting lintel with scroll ends carved along its face."""
+    w, h, fw, th, d = v["width"], v["height"], v["frame"], v["threshold"], v["depth"]
+    th = max(th, 0.0)
+    if th > 0.01:  # the threshold: a belian sill, its outer edge chamfered
+        prof = Polygon([(0.0, 0.0), (d, 0.0), (d, th), (0.03, th), (0.0, th - 0.03)] if th > 0.04 else
+                       [(0.0, 0.0), (d, 0.0), (d, th), (0.0, th)])
+        m.add(sw.BELIAN, *ds.side_profile(prof, -w / 2, w / 2), piece="threshold")
+    lw, lh_ = w - 2 * GAP, h - th - 2 * GAP  # the leaf
+    z0 = th + GAP
+    y0, y1 = max(0.02, 0.25 * d - 0.03), max(0.02, 0.25 * d - 0.03) + 0.07
+    face = aso_face(lw, lh_)
+    leaf = box(-lw / 2, 0.0, lw / 2, lh_)
+    nb = 3
+    strips = [(-lw / 2 + i * lw / nb, -lw / 2 + (i + 1) * lw / nb) for i in range(nb)]
+    strips[0], strips[-1] = (-lw / 2 - 0.01, strips[0][1]), (strips[-1][0], lw / 2 + 0.01)
+    layers = [(sw.MOTIF_RED, "eye paint", face["eyes"], -0.034), (sw.MOTIF_WHITE, "fangs", face["fangs"], -0.034),
+              (sw.BELIAN, "carving", face["raised"], -0.03), (sw.BELIAN, "leaf", leaf, -0.0)]
+    acc = _Acc()
+    _inlay(acc, layers[:3], strips, gap=0.0)
+    for (colour, piece), (vs, fs) in acc.groups.items():  # the relief stands out of the leaf's face
+        for V, F in zip(vs, fs):
+            m.add(colour, V + (0.0, y0 + 0.03, z0), F, piece=piece)
+    rest = leaf.difference(shapely.unary_union([face["eyes"], face["fangs"], face["raised"]]))
+    for poly in _polygons(rest.simplify(dc.TOL), 1e-7):  # the leaf's sunk ground between the carving
+        V, F = ds.front_profile(poly, 0.0, y1 - y0 - 0.03)
+        m.add(sw.BELIAN, V + (0.0, y0 + 0.03, z0), F, piece="leaf")
+    m.add(sw.BELIAN, *_box(-lw / 2, y0 + 0.03 + 0.012, z0, lw / 2, y1, z0 + lh_), piece="leaf")  # its back
+    xp = -w / 2 + GAP + 0.05  # the pivot pins on the hinge side, top and bottom
+    yp = (y0 + y1) / 2
+    m.add(sw.BELIAN, *_cyl((xp, yp, h - GAP - 0.04), (xp, yp, h + 0.06), 0.022, 0.02, 12), piece="pivot pins")
+    m.add(sw.BELIAN, *_cyl((xp, yp, max(0.0, th - 0.05)), (xp, yp, z0 + 0.04), 0.022, 0.02, 12), piece="pivot pins")
+    xl = w / 2 - GAP - 0.14  # the latch: a bar sliding in two staples
+    zl = z0 + 0.5 * lh_
+    m.add(sw.BELIAN, *_box(xl - 0.2, y0 - 0.025, zl - 0.025, xl + 0.12, y0 - 0.0 + 0.001, zl + 0.025), piece="latch")
+    for xs_ in (xl - 0.12, xl + 0.04):
+        m.add(sw.BELIAN, *_box(xs_ - 0.02, y0 - 0.04, zl - 0.04, xs_ + 0.02, y0 + 0.002, zl + 0.04), piece="latch")
+    # the jambs on the wall's face, carved (the carving and the jamb side by side, so no face hides behind another)
+    hooks = _jamb_hooks(fw, h)
+    for sx in (-1.0, 1.0):
+        xc = sx * (w / 2 + fw / 2)
+        jamb = box(-fw / 2, -SILL, fw / 2, h)
+        dc._put(m, sw.BELIAN, affinity.translate(jamb.difference(hooks), xc, 0.0), -0.06, 0.0, "frame")
+        dc._put(m, sw.BELIAN, affinity.translate(hooks, xc, 0.0), -0.085, 0.0, "frame carving")
+    L = w + 2 * fw + 0.3
+    lh = 0.12 + 0.5 * fw
+    lint = _lintel_shape(L, lh)
+    band = shapely.unary_union([_ribbon(np.vstack([[(x, 0.5 * lh)], _hook((x + 0.06, 0.5 * lh + 0.02), (1.0, 0.4),
+                                                                          0.18 * lh, 1.1, cw=bool(i % 2))]),
+                                        0.08 * lh, 0.03 * lh, 0.04 * lh)
+                                for i, x in enumerate(np.arange(-L / 2 + 0.9 * lh, L / 2 - 1.1 * lh, 0.7 * lh))])
+    band = band.intersection(lint.buffer(-0.12 * lh))
+    dc._put(m, sw.BELIAN, affinity.translate(lint.difference(band), 0.0, h), -0.14, 0.0, "lintel")
+    dc._put(m, sw.BELIAN, affinity.translate(band, 0.0, h), -0.165, 0.0, "lintel carving")
+
+
 # =========================================================================== the catalogue
 DESIGNS = (
     ds.Design("kelabit_nabang_ridge_cut", KIND, "Ridge cutting", "ground",
@@ -1286,11 +2075,45 @@ DESIGNS = (
                _P("plot", "Plot size", 25.0, 10.0, 60.0, step=1.0, decimals=0),
                _P("bund", "Bund width", 0.45, 0.3, 0.6, step=0.05), _P("step", "Terrace step", 0.3, 0.0, 1.5),
                _P("hut", "Field hut", 0, 0, 1, step=1, unit="", decimals=0))),
+    ds.Design("kelabit_stone_urn_dolmen", KIND, "Stone jar dolmen", "ground",
+              "Kelabit and Ngorek urn-dolmen: a rough-hewn stone burial jar up on river stones under a broad flat "
+              "lid slab, from the central Borneo highlands.",
+              (_P("jar_h", "Jar height", 1.1, 0.6, 1.6), _P("jar_d", "Jar diameter", 0.8, 0.5, 1.2),
+               _P("lid_w", "Lid width", 1.5, 1.0, 2.0),
+               _P("stones", "Support stones", 4, 2, 4, step=1, unit="", decimals=0))),
+    ds.Design("kenyah_tree_of_life_mural", KIND, "Tree of life mural", "facade",
+              "Kenyah kayu pengudip mural: a symmetrical tree of curling kelawit branches with the rhinoceros "
+              "hornbill on top and aso and hornbills in the gaps, painted black, white, red and yellow on boards.",
+              (_P("width", "Width", 4.0, 2.0, 8.0), _P("height", "Height", 3.0, 2.0, 4.0),
+               _P("levels", "Branch levels", 4, 2, 7, step=1, unit="", decimals=0),
+               _P("curl", "Tendril curl", 0.6, 0.0, 1.0, step=0.1, unit="x", decimals=1))),
+    ds.Design("kenyah_belawing_pole", KIND, "Hornbill pole", "ground",
+              "Kenyah belawing: a very tall ceremonial pole carved in stacked bands of aso, spirals and small "
+              "hornbills between raised rings, topped by a painted rhinoceros hornbill with spread wings.",
+              (_P("height", "Height", 12.0, 6.0, 18.0, step=0.5), _P("diameter", "Pole diameter", 0.4, 0.25, 0.6,
+                                                                       step=0.05),
+               _P("segments", "Carved segments", 4, 1, 8, step=1, unit="", decimals=0),
+               _P("wingspan", "Hornbill wingspan", 1.5, 0.8, 2.5))),
+    ds.Design("kenyah_aso_roof_finial", KIND, "Twin-aso finial", "ground",
+              "Kenyah and Kayan roof finial: two aso dragon-dogs coiling up face to face in carved openwork, cut "
+              "from one belian plank; click a pitched roof and it slots over the ridge.",
+              (_P("width", "Width", 0.8, 0.4, 1.5, step=0.05), _P("height", "Height", 1.4, 0.6, 2.5, step=0.05),
+               _P("thick", "Thickness", 0.1, 0.05, 0.2, step=0.01),
+               _P("curl", "Curl", 0.6, 0.0, 1.0, step=0.1, unit="x", decimals=1))),
+    ds.Design("kenyah_chief_door", KIND, "Chief's carved door", "wall",
+              "Kenyah and Kayan chief's apartment door: a heavy belian leaf carved with a symmetrical aso face and "
+              "kelawit tendrils, on pivot pins over a raised threshold, in carved jambs under a scrolled lintel.",
+              (_P("width", "Width", 0.9, 0.7, 1.2, step=0.05), _P("height", "Height", 1.9, 1.6, 2.3, step=0.05),
+               _P("frame", "Frame width", 0.2, 0.1, 0.4, step=0.02),
+               _P("threshold", "Threshold height", 0.25, 0.0, 0.5, step=0.05),
+               _P("depth", "Push in", 0.3, 0.1, 0.6, step=0.05))),
 )
 BUILDERS = {k: _built(f) for k, f in {
     "kelabit_nabang_ridge_cut": _nabang_ridge_cut, "kelabit_perupun_stone_mound": _perupun_stone_mound,
     "kelabit_ruma_kadang_gallery": _kelabit_longhouse, "kelabit_salt_spring_hut": _salt_hut,
-    "kelabit_padi_field_bunds": _padi_field,
+    "kelabit_padi_field_bunds": _padi_field, "kelabit_stone_urn_dolmen": _urn_dolmen,
+    "kenyah_tree_of_life_mural": _tree_of_life_mural, "kenyah_belawing_pole": _belawing_pole,
+    "kenyah_aso_roof_finial": _aso_finial, "kenyah_chief_door": _chief_door,
 }.items()}
 
-sw.register(DESIGNS, BUILDERS, words=WORDS)
+sw.register(DESIGNS, BUILDERS, outlines={"kenyah_chief_door": _door_outline}, doorlike=("kenyah_chief_door",), on_ridge=("kenyah_aso_roof_finial",), words=WORDS)

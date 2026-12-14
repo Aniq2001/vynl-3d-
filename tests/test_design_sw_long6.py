@@ -254,7 +254,9 @@ def test_the_mural_tree_is_symmetrical_with_a_pair_of_branches_each_level():
         tree = shapely.unary_union([s["trunk"], *s["branches"]])
         mirrored = shapely.affinity.scale(tree, -1.0, 1.0, origin=(0, 0))
         assert mirrored.symmetric_difference(tree).area < 0.01 * tree.area
-        assert s["hornbill"].bounds[3] <= 3.0 and s["hornbill"].bounds[1] > 1.5  # the hornbill on top
+        bird = shapely.unary_union(list(s["hornbill"].values()))
+        assert bird.bounds[3] <= 3.0 and bird.bounds[1] > 1.5  # the hornbill on top
+        assert len(s["ends"]) == 2 * levels  # a red dot in each spiral's eye
 
 
 def test_the_mural_hangs_on_the_wall_at_its_size():
@@ -320,11 +322,12 @@ def test_the_chief_door_fills_its_opening_with_a_carved_leaf():
         v = ds.design(key).values(v)
         ring = ds.opening_outline(key, v["width"], v["height"])
         assert Polygon(ring).area == pytest.approx(v["width"] * v["height"])
+        assert ring[:, 1].min() == pytest.approx(sl.SILL)  # off the wall's very bottom, as a door stands
         parts = ds.build(key, v)
         frame = _part(parts, key, "frame").vertices
         assert np.ptp(frame[:, 0]) == pytest.approx(v["width"] + 2 * v["frame"], rel=0.02)
         leaf = _part(parts, key, "leaf").vertices
-        assert leaf[:, 2].min() == pytest.approx(max(v["threshold"], 0.0) + sl.GAP, abs=0.005)
+        assert leaf[:, 2].min() == pytest.approx(sl.SILL + max(v["threshold"], 0.0) + sl.GAP, abs=0.005)
         assert leaf[:, 1].min() >= 0.0 and leaf[:, 1].max() <= v["depth"]  # inside the opening
         assert _all(parts)[:, 2].min() >= -1e-9
         names = {ds.part_word(ds.design(key).name, p) for p in parts}

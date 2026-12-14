@@ -29,6 +29,27 @@ PLACES = (  # source, label, tip
     ("designs", "Designs", "The app's own doors, windows, stairs, ready buildings, roofs and more"),
 )
 SKETCHUP_PAGE = "sketchup"
+KIND = "designs:"  # a place that shows one kind of the app's designs: "designs:Church", "designs:Longhouse"
+
+
+def kind_places() -> list:
+    """(source, label, tip, indented) of the kinds that get their own place under Designs: Church, then a Sarawak
+    heading (source None) over each Sarawak kind that has pieces yet."""
+    from .. import design_sarawak as sw
+    from .. import designs as ds
+
+    out = [(KIND + "Church", "Church", "Crosses, Gothic windows, buttresses and the other church pieces", False)]
+    built = [k for k in sw.KINDS if k in ds.CATEGORIES]
+    if built:
+        out.append((None, "Sarawak", "Ready-made pieces of Sarawak's buildings", False))
+        out += [(KIND + k, k, f"Sarawak's {k} pieces", True) for k in built]
+    return out
+
+
+def _place_label(source) -> str:
+    if isinstance(source, str) and source.startswith(KIND):
+        return source[len(KIND):]
+    return next((label for s, label, _t in PLACES if s == source), "")
 BADGE = {"polyhaven": "Poly Haven", "mine": "Mine", "files": "Downloaded", "folder": "Library", "designs": "Design"}
 
 
@@ -166,8 +187,14 @@ class WarehouseBrowser(QtWidgets.QWidget):
         self._typing.stop()
         self._stale = False
         q = self.search_edit.text().strip()
-        sources = None if self.source is None else (self.source,)
+        kind = self.source[len(KIND):] if isinstance(self.source, str) and self.source.startswith(KIND) else None
+        sources = None if self.source is None else ("designs",) if kind else (self.source,)
         items = self.host.warehouse.items(sources)
+        if kind:  # the kind as the Designs panel shows it (Church also shows the Gothic doors and windows)
+            from .. import designs as ds
+
+            keys = {f"design:{d.key}" for d in ds.in_category(kind)}
+            items = [it for it in items if it.key in keys]
         self._found = wh.search(items, q, sources)
         self.list.clear()
         self._items = {}
@@ -212,7 +239,7 @@ class WarehouseBrowser(QtWidgets.QWidget):
 
     def _say(self, q):
         n = len(self._found)
-        where = next((label for s, label, _t in PLACES if s == self.source), "")
+        where = _place_label(self.source)
         note = getattr(self.host, "_wh_list_note", "")
         if self.source == "polyhaven" and not self.host.warehouse.polyhaven_items():
             text = note or "Poly Haven's list is not here yet."
@@ -286,10 +313,25 @@ class WarehouseWindow(QtWidgets.QDialog):
             it.setData(Qt.UserRole, source)
             it.setToolTip(tip)
             self.places.addItem(it)
-        sep = QtWidgets.QListWidgetItem("")
-        sep.setFlags(Qt.NoItemFlags)
-        sep.setSizeHint(QtCore.QSize(10, 10))
-        self.places.addItem(sep)
+        def gap():
+            sep = QtWidgets.QListWidgetItem("")
+            sep.setFlags(Qt.NoItemFlags)
+            sep.setSizeHint(QtCore.QSize(10, 10))
+            self.places.addItem(sep)
+
+        gap()
+        for source, label, tip, indented in kind_places():
+            it = QtWidgets.QListWidgetItem(("      " if indented else "") + label)
+            it.setToolTip(tip)
+            if source is None:  # a heading over the kinds under it
+                it.setFlags(Qt.ItemIsEnabled)
+                font = it.font()
+                font.setBold(True)
+                it.setFont(font)
+            else:
+                it.setData(Qt.UserRole, source)
+            self.places.addItem(it)
+        gap()
         su = QtWidgets.QListWidgetItem("SketchUp 3D Warehouse ↗")
         su.setData(Qt.UserRole, SKETCHUP_PAGE)
         su.setToolTip("Trimble's 3D Warehouse: search it in your browser (or here) with your own Trimble ID; what "

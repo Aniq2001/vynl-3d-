@@ -47,7 +47,7 @@ def _wall_around(key, v):
     hole = Polygon(ds.opening_outline(key, w, h))
     if key == "window_shop":
         hole = Polygon(ds.opening_outline(key, w, h) + (0.0, 0.3))
-    low = 0.0 if ds.design(key).category == "Doors" else -0.6
+    low = 0.0 if ds.stands_on_floor(ds.design(key)) else -0.6
     wall = box(-w / 2 - 0.45, low, w / 2 + 0.45, hole.bounds[3] + 0.45).difference(hole)
     m = ds._Mesh()
     m.add(WALL, *ds.front_profile(wall, -0.02, d))
@@ -174,8 +174,15 @@ def _finer(tris, cols, parts: int = 10, rounds: int = 4):
     return tris, cols
 
 
+def _sarawak_files() -> tuple:
+    from .. import design_sarawak as dsw
+
+    return dsw.FILES
+
+
 # the code a tile's drawing comes from: a change to any of these draws the tiles again
 _DRAWN_BY = ("designs.py", "design_buildings.py", "design_materials.py", "design_gothic.py", "design_church.py",
+             *_sarawak_files(),
              "solid.py", "ui/designs_panel.py")
 
 

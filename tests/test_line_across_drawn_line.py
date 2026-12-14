@@ -69,6 +69,19 @@ def test_a_line_from_a_drawn_line_goes_on_either_face(win, end_x):
     assert _south_faces(win) == 3  # that side's face is split in two
 
 
+def test_near_the_edge_it_started_on_the_line_follows_the_mouse():
+    """Within the edge snap of the edge the line starts on, the snap took the end back to the first point: a line of
+    0.00 m that did not move. Now that point is inside the face (or, past the face, not on it)."""
+    from postterra_sketchmapper.ui.facetools import line_point_on_face
+
+    wall = box(0, 0, 6, 6)
+    assert line_point_on_face(wall, (3.0, 0.0), (3.0, 0.2), 0.4) == ((3.0, 0.2), "inside")  # up from the floor edge
+    assert line_point_on_face(wall, (6.0, 3.0), (5.7, 3.0), 0.4) == ((5.7, 3.0), "inside")  # in from a side
+    assert line_point_on_face(wall, (6.0, 3.0), (6.3, 3.0), 0.4) == (None, None)  # off the face
+    # further along an edge than the snap reaches back is still that edge, as before
+    assert line_point_on_face(wall, (0.0, 3.0), (5.8, 3.1), 0.4) == ((6.0, 3.0), "edge")
+
+
 def test_a_bent_line_stays_on_the_face_its_second_point_is_on(win):
     """Once a point inside a face is down, the line is that face's (it bends there): the other face refuses."""
     win.set_mode("line")

@@ -76,6 +76,7 @@ MAX_WARP_STRETCH = 50.0        # over the whole output picture, the warp's far c
 MIN_TURN_DEG = 0.05            # smaller turns are left alone
 SAFE_SHARE = 1e-9              # H[2, 2] above this share of H's size is safely positive (H is divided by it)
 WHITE = (255, 255, 255)        # the padding when even the background colour would count as a stroke
+FILL_SAMPLE = 200_000          # outside pixels looked at for the background colour, at most about this many
 
 NOTE_ANGLE = "Straightened: the picture was taken at an angle."
 NOTE_TURN = "Turned {:.1f}° to square it up."
@@ -434,18 +435,53 @@ def _fit_to_target(H0: np.ndarray, hull: np.ndarray, target: int) -> tuple[np.nd
     m = MARGIN_SHARE * float(target)
     S = np.array([[s, 0.0, m - s * lo[0]], [0.0, s, m - s * lo[1]], [0.0, 0.0, 1.0]])
     size = (int(math.ceil((hi[0] - lo[0]) * s + 2 * m)) + 1, int(math.ceil((hi[1] - lo[1]) * s + 2 * m)) + 1)
-    H = S @ H0
-    return H / H[2, 2], size
+    return _normalised(S @ H0), size
 
 
-def _warp(rgb: np.ndarray, outside: np.ndarray, H: np.ndarray, size: tuple[int, int], note: str) -> Straightened:
-    """Warp the picture (bilinear, background colour beyond it) and its outside mask (nearest, True beyond it)."""
-    border = np.concatenate([rgb[0], rgb[-1], rgb[:, 0], rgb[:, -1]])
-    fill = tuple(int(round(float(c))) for c in np.median(border, axis=0))
+def _normalised(H: np.ndarray) -> np.ndarray:
+    """H divided by H[2, 2] when that is safely positive, otherwise by H's size. Always by a positive number, so H
+    keeps the sign it was built with: the building's points in front (w > 0) and det(H) > 0."""
+    size = float(np.linalg.norm(H))
+    if H[2, 2] > SAFE_SHARE * size:
+        return H / H[2, 2]
+    return H / size
+
+
+def _pil_coefficients(H: np.ndarray, size: tuple[int, int]) -> tuple | None:
+    """Pillow's eight PERSPECTIVE numbers (output pixel → original pixel) for H; None when the map back runs off to
+    infinity over the output picture or stretches it beyond :data:`MAX_WARP_STRETCH`."""
     # Pillow maps each output pixel's centre (i + 0.5, j + 0.5) back into the input: shift by half a pixel both ways.
     half = np.array([[1.0, 0.0, 0.5], [0.0, 1.0, 0.5], [0.0, 0.0, 1.0]])
     back = half @ np.linalg.inv(H) @ np.linalg.inv(half)
-    coeffs = tuple(float(c) for c in (back / back[2, 2]).ravel()[:8])
+    w, h = size
+    corners = np.array([[0.0, w, 0.0, w], [0.0, 0.0, h, h], [1.0, 1.0, 1.0, 1.0]])
+    den = back[2] @ corners  # the division Pillow makes, at the output's corners (it is linear in between)
+    if not np.all(np.isfinite(den)) or den.min() * den.max() <= 0:
+        return None
+    if np.abs(den).max() > MAX_WARP_STRETCH * np.abs(den).min():
+        return None
+    return tuple(float(c) for c in (back / back[2, 2]).ravel()[:8])  # back[2, 2] is den at (0, 0): not near zero
+
+
+def _fill_colour(rgb: np.ndarray, outside: np.ndarray, threshold: float) -> tuple[int, int, int]:
+    """The colour of the padding: the picture's background (the outside's median colour; the border's when nothing
+    is outside). Never a stroke: when that colour is darker than ``threshold`` (a plan cropped along its walls, whose
+    border is mostly wall), the lighter of the outside's and the border's colours, or white."""
+    border = np.concatenate([rgb[0], rgb[-1], rgb[:, 0], rgb[:, -1]]).astype(float)
+    candidates = [np.median(border, axis=0)]
+    where = np.flatnonzero(outside)
+    if len(where):
+        where = where[::max(1, len(where) // FILL_SAMPLE)]
+        candidates.insert(0, np.median(rgb.reshape(-1, 3)[where].astype(float), axis=0))
+    for colour in (candidates[0], max(candidates, key=lambda c: float(c.mean()))):
+        if float(colour.mean()) >= threshold:
+            return tuple(int(round(float(c))) for c in colour)
+    return WHITE
+
+
+def _warp(rgb: np.ndarray, outside: np.ndarray, H: np.ndarray, size: tuple[int, int], coeffs: tuple,
+          fill: tuple[int, int, int], note: str) -> Straightened:
+    """Warp the picture (bilinear, ``fill`` beyond it) and its outside mask (nearest, True beyond it)."""
     img = Image.fromarray(rgb).transform(size, Image.PERSPECTIVE, coeffs, Image.BILINEAR, fillcolor=fill)
     out = Image.fromarray(outside.astype(np.uint8) * 255).transform(size, Image.PERSPECTIVE, coeffs, Image.NEAREST,
                                                                     fillcolor=255)

@@ -1,13 +1,1296 @@
-"""Longhouse pieces, part 6 of the Sarawak kinds (design_sarawak.py): Nabang / kawang ridge cutting, Perupun stone mound, Kelabit open longhouse with hearth row, Highland salt-boiling hut, Wet padi field with bunds and channels, Stone jar urn-dolmen, Kayu pengudip tree-of-life mural, Belawing ceremonial hornbill pole, Twin-aso roof finial, Carved chief's apartment door."""
+"""Longhouse pieces, part 6 of the Sarawak kinds (design_sarawak.py): Nabang / kawang ridge cutting, Perupun stone
+mound, Kelabit open longhouse with hearth row, Highland salt-boiling hut, Wet padi field with bunds and channels,
+Stone jar urn-dolmen, Kayu pengudip tree-of-life mural, Belawing ceremonial hornbill pole, Twin-aso roof finial,
+Carved chief's apartment door.
+
+Built like the rest of designs.py: closed pieces gathered by colour into named parts; x across, y away from the
+front (into the wall for the door), z up, from the piece's bottom (front-bottom) middle. Every post, plank, slat,
+shingle, stone and lashing is its own closed piece; small irregularities come from fixed seeds, so a piece is the
+same every time it is built."""
 from __future__ import annotations
 
+import math
+
+import numpy as np
+import shapely
+from shapely import affinity
+from shapely.geometry import LineString, Point, Polygon, box
+
+from . import design_church as dc
 from . import design_sarawak as sw
 from . import designs as ds
+from .solid import _polygons
 
 _P = ds.Param
 KIND = "Longhouse"
 
-DESIGNS: tuple = ()
-BUILDERS: dict = {}
+# colours of our own (each gets a word below, so its part is named for what it is)
+WATER = (104, 142, 150)  # muddy padi and spring water
+ZINC = (168, 172, 172)  # corrugated zinc roof sheets
+CLAY = (150, 104, 74)  # fired clay of hearths
+ASH = (96, 92, 88)  # ash and soot in a hearth
+EMBER = (226, 96, 40)  # glowing embers
+SALT = (236, 234, 226)
+GRASS = (104, 140, 66)
+MOSS = (84, 110, 56)
+WORDS = {WATER: "water", ZINC: "zinc", CLAY: "clay", ASH: "ash", EMBER: "embers", SALT: "salt", GRASS: "grass",
+         MOSS: "moss"}
 
-sw.register(DESIGNS, BUILDERS)
+
+# =========================================================================== shared helpers
+class _Acc:
+    """Pieces gathered like designs._Mesh, but joined only once at the end (flush): these pieces are made of
+    thousands of small pieces, and _Mesh counts its points again on every add."""
+
+    def __init__(self):
+        self.groups = {}
+
+    def add(self, colour, V, F, piece: str | None = None):
+        vs, fs = self.groups.setdefault((tuple(colour), piece), ([], []))
+        vs.append(np.asarray(V, float))
+        fs.append(np.asarray(F, np.int64))
+
+    def flush(self, m):
+        for (colour, piece), (vs, fs) in self.groups.items():
+            offs = np.cumsum([0] + [len(v) for v in vs[:-1]])
+            m.add(colour, np.vstack(vs), np.vstack([f + o for f, o in zip(fs, offs)]), piece=piece)
+
+
+def _built(fn):
+    """A builder drawing into an _Acc, handed on to the design's mesh at the end."""
+    def builder(m, v):
+        acc = _Acc()
+        fn(acc, v)
+        acc.flush(m)
+
+    builder.__doc__ = fn.__doc__
+    return builder
+
+
+def _cross3(a, b):
+    return np.array([a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]])
+
+
+_BOX_F = np.array([[0, 2, 1], [1, 2, 3], [4, 5, 6], [5, 7, 6], [0, 1, 4], [1, 5, 4], [2, 6, 3], [3, 6, 7],
+                   [0, 4, 2], [2, 4, 6], [1, 3, 5], [3, 7, 5]], np.int64)
+_UNIT = np.array([[(i & 1) * 2 - 1, ((i >> 1) & 1) * 2 - 1, ((i >> 2) & 1) * 2 - 1] for i in range(8)], float)
+
+
+def _box(x0, y0, z0, x1, y1, z1):
+    """(V, F): an upright box (fast: no triangulation), closed and facing outwards."""
+    xa, xb = sorted((x0, x1))
+    ya, yb = sorted((y0, y1))
+    za, zb = sorted((z0, z1))
+    V = np.array([[(xa, xb)[i & 1], (ya, yb)[(i >> 1) & 1], (za, zb)[(i >> 2) & 1]] for i in range(8)], float)
+    return V, _BOX_F.copy()
+
+
+def _frame_of(d):
+    """A turning (3 x 3, columns a, b, d) whose third axis is along *d*; a and b level-ish (a x b = d)."""
+    d = np.asarray(d, float)
+    d = d / np.linalg.norm(d)
+    a = np.array([d[1], -d[0], 0.0])  # d x Z
+    na = math.hypot(d[0], d[1])
+    a = a / na if na > 1e-9 else np.array([1.0, 0.0, 0.0])
+    return np.column_stack([a, _cross3(d, a), d])
+
+
+def _obox(c, R, hx, hy, hz):
+    """(V, F): a box centred at *c*, its sides along the columns of the turning *R*, half sizes hx, hy, hz."""
+    V = np.asarray(c, float) + (_UNIT * (hx, hy, hz)) @ np.asarray(R, float).T
+    return V, _BOX_F.copy()
+
+
+def _stick(p0, p1, w, t=None, up=None):
+    """(V, F): a squared timber from p0 to p1, *w* wide and *t* deep (*t* along *up* when given)."""
+    p0, p1 = np.asarray(p0, float), np.asarray(p1, float)
+    d = p1 - p0
+    L = float(np.linalg.norm(d))
+    d /= L
+    if up is None:
+        R = _frame_of(d)
+        a, b = R[:, 0], R[:, 1]
+    else:
+        b = np.asarray(up, float) - np.dot(up, d) * d
+        b /= np.linalg.norm(b)
+        a = _cross3(b, d)
+    R = np.column_stack([a, b, d])
+    return _obox((p0 + p1) / 2, R, w / 2, (w if t is None else t) / 2, L / 2)
+
+
+def _bar(p0, p1, w, t=None, up=None, seg=1.2):
+    """(V, F): like _stick, but cut into lengths of about *seg* (rings of points along it), so a long timber is drawn
+    in the right order against what lies over it in the Designs panel's flat pictures."""
+    p0, p1 = np.asarray(p0, float), np.asarray(p1, float)
+    L = float(np.linalg.norm(p1 - p0))
+    k = max(1, int(math.ceil(L / seg)))
+    V0, _ = _stick(p0, p1, w, t, up)  # corners: index i & 4 says which end
+    lo, hi = V0[[0, 1, 3, 2]], V0[[4, 5, 7, 6]]  # each end's four corners, round the same way
+    t = np.linspace(0.0, 1.0, k + 1)[:, None, None]
+    V = (lo[None] + (hi - lo)[None] * t).reshape(-1, 3)
+    return V, _bar_faces(k)
+
+
+_BAR_F: dict = {}
+
+
+def _bar_faces(k: int) -> np.ndarray:
+    """The faces of a _bar of *k* lengths (rings of four corners counter-clockwise about its length)."""
+    if k not in _BAR_F:
+        F = []
+        for j in range(k):
+            a, b = 4 * j, 4 * (j + 1)
+            for q in range(4):
+                q1 = (q + 1) % 4
+                F += [(a + q, a + q1, b + q1), (a + q, b + q1, b + q)]
+        F += [(0, 2, 1), (0, 3, 2), (4 * k, 4 * k + 1, 4 * k + 2), (4 * k, 4 * k + 2, 4 * k + 3)]
+        _BAR_F[k] = np.asarray(F, np.int64)
+    return _BAR_F[k].copy()
+
+
+def _xbar(x0, y0, z0, x1, y1, z1, seg=1.2):
+    """A long upright-sided timber between two corners, cut into lengths along its longest side (see _bar)."""
+    lo, hi = np.array([x0, y0, z0], float), np.array([x1, y1, z1], float)
+    lo, hi = np.minimum(lo, hi), np.maximum(lo, hi)
+    size = hi - lo
+    ax = int(np.argmax(size))
+    c = (lo + hi) / 2
+    p0, p1 = c.copy(), c.copy()
+    p0[ax], p1[ax] = lo[ax], hi[ax]
+    other = [i for i in range(3) if i != ax]
+    upv = np.zeros(3)
+    upv[other[1]] = 1.0
+    # _stick's width runs along up x direction, its depth along up
+    w = size[other[0]]
+    return _bar(p0, p1, w, size[other[1]], up=upv, seg=seg)
+
+
+_ROUND: dict = {}
+
+
+def _round_of(n: int):
+    """(cos, sin, faces) of an n-sided round piece (ds.frustum's layout: two rings, then the two end middles)."""
+    if n not in _ROUND:
+        V, F = ds.frustum(1.0, 1.0, 0.0, 1.0, n)
+        _ROUND[n] = (V[:n, 0].copy(), V[:n, 1].copy(), F)
+    return _ROUND[n]
+
+
+def _cyl(p0, p1, r0, r1=None, n=16):
+    """(V, F): a round member from p0 (radius r0) to p1 (radius r1), closed."""
+    p0, p1 = np.asarray(p0, float), np.asarray(p1, float)
+    d = p1 - p0
+    L = math.sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2])
+    r1 = r0 if r1 is None else r1
+    c, s_, F = _round_of(n)
+    V = np.empty((2 * n + 2, 3))
+    V[:n, 0], V[:n, 1], V[:n, 2] = r0 * c, r0 * s_, 0.0
+    V[n:2 * n, 0], V[n:2 * n, 1], V[n:2 * n, 2] = r1 * c, r1 * s_, L
+    V[2 * n] = (0.0, 0.0, 0.0)
+    V[2 * n + 1] = (0.0, 0.0, L)
+    return p0 + V @ _frame_of(d).T, F.copy()
+
+
+def _lathe_at(profile, p0, d, n=16):
+    """sw.lathe(*profile*) stood at p0 with its axis along *d*."""
+    V, F = sw.lathe(profile, n)
+    return np.asarray(p0, float) + V @ _frame_of(d).T, F
+
+
+def _rock(c, rx, ry, rz, rng, n_lon=8, n_lat=5, rough=0.22, yaw=None):
+    """(V, F): a rough stone round *c*: an ellipsoid with each point pushed in or out a little (star-shaped round
+    its middle, so still closed and facing outwards), turned about the upright."""
+    V, F = ds._ellipsoid(0.0, 0.0, 0.0, rx, ry, rz, n_lon, n_lat)
+    V = V * (1.0 + rough * (rng.random(len(V)) - 0.5))[:, None]
+    a = rng.random() * 2 * math.pi if yaw is None else yaw
+    V, F = ds._turned((V, F), a)
+    return V + np.asarray(c, float), F
+
+
+def _compact(V, F):
+    used = np.unique(F)
+    remap = np.full(len(V), -1, np.int64)
+    remap[used] = np.arange(len(used))
+    return V[used], remap[F]
+
+
+def _field(xs, ys, top, bot, mask):
+    """(V, F): the closed solid over the grid cells *mask* (nx-1, ny-1) between heights *bot* and *top* (nx, ny)
+    at the grid's points (a piece of ground, a skin of grass over it). *xs*, *ys*: the grid's lines, or (nx, ny)
+    arrays of its points for a bent grid."""
+    xs, ys = np.asarray(xs, float), np.asarray(ys, float)
+    if xs.ndim == 2:  # a bent grid: the points themselves (x growing with the first index, y with the second)
+        X, Y = xs, ys
+        nx, ny = X.shape
+    else:
+        nx, ny = len(xs), len(ys)
+        X, Y = np.meshgrid(xs, ys, indexing="ij")
+    V = np.vstack([np.column_stack([X.ravel(), Y.ravel(), np.asarray(top, float).ravel()]),
+                   np.column_stack([X.ravel(), Y.ravel(), np.asarray(bot, float).ravel()])])
+    N = nx * ny
+    ii, jj = np.nonzero(mask)
+    a, b, c, d = ii * ny + jj, (ii + 1) * ny + jj, (ii + 1) * ny + jj + 1, ii * ny + jj + 1
+    F = [np.column_stack([a, b, c]), np.column_stack([a, c, d]),
+         np.column_stack([a + N, c + N, b + N]), np.column_stack([a + N, d + N, c + N])]
+    M = np.zeros((nx + 1, ny + 1), bool)
+    M[1:-1, 1:-1] = mask
+    for (di, dj), (p, q) in (((0, -1), (a, b)), ((1, 0), (b, c)), ((0, 1), (c, d)), ((-1, 0), (d, a))):
+        open_ = ~M[ii + 1 + di, jj + 1 + dj]  # no cell across this edge: a side wall
+        p, q = p[open_], q[open_]
+        F += [np.column_stack([q, p, p + N]), np.column_stack([q, p + N, q + N])]
+    return _compact(V, np.vstack(F))
+
+
+def _sheet(m, colour, geom, origin, es, et, n0, n1, piece):
+    """Every polygon of *geom* (drawn in the plane of es, et) given depth from n0 to n1 along es x et, at *origin*."""
+    geom = shapely.make_valid(geom.simplify(dc.TOL)).buffer(0)
+    for poly in _polygons(geom, 1e-7):
+        V, F = ds.extrude(poly, es, et, n0, n1)
+        m.add(colour, V + np.asarray(origin, float), F, piece=piece)
+
+
+def _culm(p0, p1, r, every=0.38, n=12, taper=0.94):
+    """(V, F): a bamboo culm from p0 to p1 as one closed piece: slightly tapering, a swollen node ring every
+    *every* metres (the ring's lip and the groove above it)."""
+    p0, p1 = np.asarray(p0, float), np.asarray(p1, float)
+    L = float(np.linalg.norm(p1 - p0))
+    k = int(L / every)
+    prof = [(0.0, 0.0), (r, 0.0)]
+    for i in range(1, k + 1):
+        t = i * L / (k + 1)
+        rr = r * (1.0 - (1.0 - taper) * t / L)
+        h = 0.2 * r
+        prof += [(rr, t - h), (rr * 1.1, t - 0.3 * h), (rr * 1.1, t + 0.3 * h), (rr * 0.98, t + h)]
+    prof += [(r * taper, L), (0.0, L)]
+    return _lathe_at(prof, p0, p1 - p0, n)
+
+
+def _bamboo(m, p0, p1, r, piece="bamboo", n=12, every=0.38, colour=sw.BAMBOO):
+    """A bamboo pole from p0 to p1: its culm with a swollen node ring every *every* metres."""
+    m.add(colour, *_culm(p0, p1, r, every, n), piece=piece)
+
+
+def _lashing(m, p, d, r, turns=3, piece="lashings", n=12):
+    """Rattan lashing round a member *r* in radius at *p* (axis *d*): *turns* rounded bands side by side."""
+    d = np.asarray(d, float) / np.linalg.norm(d)
+    w = 0.012 + 0.08 * r  # a strip's width
+    for k in range(turns):
+        c = np.asarray(p, float) + d * (k - (turns - 1) / 2) * w * 1.05
+        prof = [(r * 1.01, -w / 2), (r * 1.01 + 0.45 * w, -w / 3), (r * 1.01 + 0.45 * w, w / 3), (r * 1.01, w / 2)]
+        m.add(sw.RATTAN, *_lathe_at(prof, c, d, n), piece=piece)
+
+
+def _turn_all(m, angle):
+    """Turn everything drawn so far *angle* about the upright through the origin."""
+    c, s_ = math.cos(angle), math.sin(angle)
+    for vs, _f in m.groups.values():
+        for i, v in enumerate(vs):
+            vs[i] = np.column_stack([c * v[:, 0] - s_ * v[:, 1], s_ * v[:, 0] + c * v[:, 1], v[:, 2]])
+
+
+def _tree(m, x, y, z, h, rng):
+    """A forest tree: a leaning trunk with buttress flare and a crown of three leafy masses."""
+    lean = (rng.random() - 0.5) * 0.08 * h
+    zs = np.linspace(0.0, 0.72 * h, 6)
+    m.add(sw.BARK, *ds._tube([(x + lean * (t / h), y, z - 0.05 + t) for t in zs],
+                             [0.05 * h * (1.0 - 0.5 * t / h) + (0.04 * h if t == 0 else 0.0) for t in zs], 12),
+          piece="trunks")
+    d = 0.42 * h
+    top = (x + 0.72 * lean, y, z + 0.72 * h)
+    for k, colour in enumerate((ds.LEAF, ds.LEAF_DARK, ds.LEAF_LIGHT)):
+        a = 2 * math.pi * k / 3 + rng.random()
+        m.add(colour, *ds._ellipsoid(top[0] + 0.22 * d * math.cos(a), top[1] + 0.22 * d * math.sin(a),
+                                     top[2] + 0.1 * d * k, 0.45 * d, 0.45 * d, 0.32 * d, 14, 7), piece="crowns")
+
+
+def _fit(m, axis, lo, hi):
+    """Stretch everything along *axis* so it runs exactly from *lo* to *hi* (irregular stones' ends)."""
+    allv = np.vstack([v for vs, _f in m.groups.values() for v in vs])
+    a, b = allv[:, axis].min(), allv[:, axis].max()
+    k = (hi - lo) / (b - a)
+    for vs, _f in m.groups.values():
+        for v in vs:
+            v[:, axis] = lo + (v[:, axis] - a) * k
+
+
+def _tuft(m, x, y, z, h, rng, colour=GRASS, piece="grass tufts", blades=5):
+    """A tuft of grass: thin three-sided blades leaning out from (x, y, z)."""
+    for k in range(blades):
+        a = 2 * math.pi * (k + rng.random() * 0.6) / blades
+        lean = 0.25 + 0.35 * rng.random()
+        hh = h * (0.7 + 0.5 * rng.random())
+        top = (x + lean * hh * math.cos(a), y + lean * hh * math.sin(a), z + hh)
+        m.add(colour, *_cyl((x, y, z - 0.01), top, 0.012 + 0.04 * h, 0.002, 3), piece=piece)
+
+
+def _fern(m, x, y, z, size, rng, piece="ferns", fronds=7):
+    """A fern clump: fronds arching out and down, each a chain of thin blades with leaflets along it."""
+    for k in range(fronds):
+        a = 2 * math.pi * (k + 0.4 * rng.random()) / fronds
+        L = size * (0.7 + 0.5 * rng.random())
+        c, s = math.cos(a), math.sin(a)
+        pts = [np.array([x, y, z])]
+        for i in range(1, 5):  # rises, then arches over
+            t = i / 4
+            pts.append(np.array([x + c * L * t, y + s * L * t, z + L * (0.75 * t - 0.65 * t * t)]))
+        for i in range(4):
+            w = 0.09 * size * (1.0 - 0.18 * i)
+            m.add(ds.LEAF_DARK, *_stick(pts[i], pts[i + 1], w, 0.006, up=(0.0, 0.0, 1.0)), piece=piece)
+            mid = (pts[i] + pts[i + 1]) / 2
+            for side in (-1.0, 1.0):  # a leaflet each side
+                tip = mid + np.array([-s * side, c * side, 0.1]) * 0.16 * size * (1.0 - 0.2 * i)
+                m.add(ds.LEAF, *_stick(mid, tip, 0.05 * size, 0.004, up=(0.0, 0.0, 1.0)), piece=piece)
+
+
+# =========================================================================== the nabang ridge cutting
+# Ref: kawang / nabang are Kelabit feast monuments cut into the land, not built of stone: a trench across a ridge
+# crest, seen against the skyline, made for a big irau (funeral feast) of an elite family; cuttings recorded by
+# Harrisson and by Janowski round Bario and Pa' Dalih are 1-8 m wide at the top and up to 5 m deep, the sides
+# grassed over at 30-60 degrees, a footpath along the ridge running through (Journal of Borneo-Kalimantan; Borneo
+# Languages "Marking the landscape" recordings; Sarawak Museum Kelabit megalith pages).
+def _ridge_ground(x, L, depth, M):
+    """The ridge's height along its fall (x): a round crest at x = 0 falling *depth* at the cutting's ends (L), then
+    on down the flanks to the model's ends (M beyond)."""
+    g = min(4.0 * depth / L, 0.7)
+    Hc = depth + g * M + 0.8
+    u = np.abs(2.0 * np.asarray(x, float) / L)
+    within = Hc - depth * u * u
+    beyond = Hc - depth - g * (np.abs(x) - L / 2)
+    return np.where(u <= 1.0, within, beyond), Hc
+
+
+def _nabang_ridge_cut(m, v):
+    """A grassed trench (nabang) across a ridge crest: its floor level at the crest less *depth*, its sides sloping
+    up at *slope* (steeper when a narrow deep cutting has no room for a floor: then a V), running *length* through
+    the crest (front to back, y); the ridge falls away either side of it. Tufts of grass along its lips, ferns on
+    the flanks, the forest left standing along the ridge and the ridge's footpath running through it."""
+    W, depth, L, slope = v["top_w"], v["depth"], v["length"], math.radians(v["slope"])
+    hb = max(0.15, W / 2 - depth / math.tan(slope))  # half the floor's width
+    M = max(3.0, 0.25 * L)
+    Y = W / 2 + max(6.0, 1.5 * W)
+    xs = np.unique(np.concatenate([np.linspace(-L / 2 - M, L / 2 + M, 73), [-L / 2, 0.0, L / 2, -0.35, 0.35]]))
+    ys = np.unique(np.concatenate([np.linspace(-Y, Y, 41), np.linspace(hb, W / 2, 7), -np.linspace(hb, W / 2, 7),
+                                   np.linspace(-hb, hb, 5)]))
+    rng = np.random.default_rng(61)
+    G, Hc = _ridge_ground(xs, L, depth, M)
+    u = np.clip(np.abs(2 * xs / L) - 1.0, 0.0, 1.0)  # beyond the cutting's ends the flanks are a little uneven
+    G = G[:, None] + (u[:, None] * 0.08 * depth) * np.sin(ys[None, :] * 0.9 + 1.3)
+    F = Hc - depth
+    T = F + np.clip(np.abs(ys) - hb, 0.0, None) * depth / (W / 2 - hb)
+    S = np.minimum(G, T[None, :])
+    cx, cy = (xs[1:] + xs[:-1]) / 2, (ys[1:] + ys[:-1]) / 2
+    floor = (np.abs(cx)[:, None] < L / 2) & (np.abs(cy)[None, :] < hb)
+    every = np.ones_like(floor)
+    m.add(ds.SOIL, *_field(xs, ys, S - 0.03, np.zeros_like(S), every), piece="soil")
+    m.add(GRASS, *_field(xs, ys, S, S - 0.06, ~floor), piece="grass")
+    m.add(ds.SOIL, *_field(xs, ys, S + 0.03, S, floor), piece="trench floor")
+    path = (np.abs(cx)[:, None] < 0.35) & np.ones((1, len(cy)), bool) & ~floor
+    m.add(ds.SOIL, *_field(xs, ys, S + 0.025, S - 0.01, path), piece="path")
+
+    def height(x, y):
+        g, _ = _ridge_ground(np.array([x]), L, depth, M)
+        return float(min(g[0], F + max(0.0, abs(y) - hb) * depth / (W / 2 - hb)))
+
+    for _ in range(260):  # tufts: most along the cutting's lips and sides
+        x = (rng.random() - 0.5) * (L + 2 * M) * 0.96
+        y = (rng.random() - 0.5) * 2 * Y * 0.96 if rng.random() < 0.4 else \
+            (1 if rng.random() < 0.5 else -1) * (hb + rng.random() * (W / 2 - hb + 0.8))
+        if abs(x) < 0.4:
+            continue
+        _tuft(m, x, y, height(x, y), 0.25 + 0.2 * rng.random(), rng)
+    for _ in range(26):  # ferns on the flanks beyond the cutting
+        x = (1 if rng.random() < 0.5 else -1) * (L / 2 + rng.random() * M * 0.9)
+        y = (rng.random() - 0.5) * 2 * Y * 0.9
+        _fern(m, x, y, height(x, y), 0.6 + 0.4 * rng.random(), rng)
+    for k in range(8):  # the forest left standing along the ridge either side of the cutting
+        y = (1 if k % 2 else -1) * (W / 2 + 2.0 + (Y - W / 2 - 3.0) * rng.random())
+        x = (rng.random() - 0.5) * (L + M)
+        _tree(m, x, y, height(x, y), 5.0 + 4.0 * rng.random(), rng)
+    _turn_all(m, math.pi / 2)  # the cutting runs away from the front, so its notch shows on the skyline
+
+
+# =========================================================================== the perupun stone mound
+# Ref: perupun are heaped stone mounds, seventeen recorded from Long Repun to Batu Patong (Lloyd-Smith 2012,
+# Sarawak Museum Journal), some about 2,500 years old; 3-15 m across, 1-3.5 m high, of river and field stones
+# 0.15-0.7 m, often with a low kerb of bigger stones round the foot; memorials and stores of an heirless elite's
+# wealth (Janowski, Pa' Dalih; Archaeology "The Landscape of Memory").
+MAX_STONES = 2600
+
+
+def _mound_profile(Rc, Hc, flat, k=14):
+    """(r, z) up the mound's core from its foot to its middle: a dome, flat on top over *flat* of its radius."""
+    rf = flat * 0.42 * Rc
+    pts = [(Rc, 0.0)]
+    for i in range(1, k):
+        t = i / k
+        r = Rc - t * (Rc - rf)
+        q = (r - rf) / (Rc - rf)
+        pts.append((r, Hc * (1.0 - q ** 2.2) ** 0.8))
+    pts.append((rf, Hc))
+    return pts, rf
+
+
+def _mound_plan(D, H, stone, flat):
+    """(core profile, stones [(x, y, z, size)], kerb stones [(x, y, z, size, yaw)]) of a mound."""
+    R = D / 2
+    ks = 1.25 * stone
+    Rc, Hc = R - 0.9 * ks, max(0.4 * H, H - 0.35 * stone)
+    prof, rf = _mound_profile(Rc, Hc, flat)
+    P = np.array(prof + ([(0.0, Hc)] if rf > 1e-9 else []))
+    seg = np.hypot(*np.diff(P, axis=0).T)
+    s_all = np.concatenate([[0.0], np.cumsum(seg)])
+    f = 1.0
+    while True:
+        gap = 0.85 * stone * f
+        rings = np.arange(0.5 * gap, s_all[-1] + 1e-9, gap)
+        stones = []
+        for j, s in enumerate(rings):
+            i = min(np.searchsorted(s_all, s, side="right") - 1, len(seg) - 1)
+            t = (s - s_all[i]) / max(seg[i], 1e-12)
+            r, z = P[i] + t * (P[i + 1] - P[i])
+            tang = (P[i + 1] - P[i]) / max(seg[i], 1e-12)
+            nrm = np.array([-tang[1], tang[0]])  # out of the mound (the profile runs foot to top)
+            if nrm[0] < 0 and nrm[1] < 0:
+                nrm = -nrm
+            r, z = r + 0.22 * stone * nrm[0], z + 0.22 * stone * nrm[1]
+            if r < 0.5 * stone * f:
+                stones.append((0.0, 0.0, z, stone))
+                continue
+            n = max(3, int(round(2 * math.pi * r / (0.92 * stone * f))))
+            off = 0.37 * j
+            for q in range(n):
+                h = ((j * 7 + q * 13) % 10) / 10, ((j * 3 + q * 11) % 7) / 7  # a fixed, uneven scatter
+                a = off + 2 * math.pi * (q + 0.35 * (h[1] - 0.5)) / n
+                rr = r + 0.18 * stone * (h[0] - 0.5)
+                stones.append((rr * math.cos(a), rr * math.sin(a), z + 0.1 * stone * (h[1] - 0.5),
+                               stone * (0.75 + 0.5 * h[0])))
+        if len(stones) <= MAX_STONES:
+            break
+        f *= 1.08
+    nk = max(12, int(round(2 * math.pi * (R - 0.55 * ks) / (1.05 * ks))))
+    kerb = [((R - 0.55 * ks) * math.cos(2 * math.pi * q / nk), (R - 0.55 * ks) * math.sin(2 * math.pi * q / nk),
+             0.5 * ks, ks, 2 * math.pi * q / nk) for q in range(nk)]
+    return prof, stones, kerb
+
+
+def mound_stone_count(D, H, stone, flat) -> int:
+    """How many stones lie over a perupun's core (MAX_STONES at most: smaller stones then spread out)."""
+    return len(_mound_plan(D, H, stone, flat)[1])
+
+
+def _perupun_stone_mound(m, v):
+    """A heap of river and field stones over an earth-and-stone core, a kerb of bigger upright stones round its
+    foot, moss on the stones and ferns growing out between them; *diameter* across the kerb, *height* to the top
+    stone, *flat* how wide its top is flattened."""
+    D, H, stone, flat = v["diameter"], v["height"], v["stone"], v["flat"]
+    prof, stones, kerb = _mound_plan(D, H, stone, flat)
+    rng = np.random.default_rng(62)
+    core = [(0.0, 0.0)] + prof + ([(0.0, prof[-1][1])] if prof[-1][0] > 1e-9 else [])
+    m.add(sw.GRANITE, *sw.lathe(core, 40), piece="mound")
+    for x, y, z, s in stones:
+        rx, ry = s / 2 * (0.8 + 0.4 * rng.random()), s / 2 * (0.7 + 0.3 * rng.random())
+        m.add(sw.GRANITE, *_rock((x, y, z), rx, ry, s * (0.26 + 0.1 * rng.random()), rng), piece="stones")
+        if rng.random() < 0.08:  # a patch of moss on its top
+            m.add(MOSS, *_rock((x, y, z + 0.2 * s), 0.6 * rx, 0.6 * ry, 0.1 * s, rng, 6, 3, 0.1), piece="moss")
+    for x, y, z, s, a in kerb:
+        m.add(sw.GRANITE, *_rock((x, y, z), 0.3 * s, 0.55 * s, 0.5 * s, rng, 7, 4, 0.18, yaw=a), piece="kerb")
+    R = D / 2
+    for k in range(9):  # ferns between the stones on the lower slopes
+        a = 2 * math.pi * (k + rng.random() * 0.5) / 9
+        r = R * (0.62 + 0.12 * rng.random())
+        z = float(np.interp(r, [p[0] for p in prof[::-1]], [p[1] for p in prof[::-1]]))
+        _fern(m, r * math.cos(a), r * math.sin(a), z + 0.05, 0.45 + 0.25 * rng.random(), rng)
+    _fit(m, 0, -R, R)  # the rough kerb stones' outer ends exactly on the diameter
+    _fit(m, 1, -R, R)
+    _fit(m, 2, 0.0, H)
+
+
+# =========================================================================== the Kelabit open longhouse
+# Ref: Bario Asal Lemba'a (Kelabit): all timber under a zinc roof, about 300 ft (90 m) long, 22-29 doors; no walls
+# between families inside: along the front the dapur, where each family has its own square clay hearth with a
+# drying rack and firewood above it, and the tawa', a wide gallery running the whole length for feasts (kelabit.net
+# "Longhouse"; Lonely Planet Bario Asal; Wikipedia Kelabit); raised on stout belian stilts; roof hatches opened over
+# the hearths for light and smoke; notched-log ladders up to the floor (Borneo Languages "Longhouses").
+LH_WALL = 2.3  # m from the floor up to the wall plates
+LH_PITCH = math.radians(28.0)
+LH_EAVE, LH_END = 0.8, 0.6  # the roof's overhang over the long walls and the gable ends
+
+
+def floor_planks(L) -> int:
+    """How many floor planks (each running across the house, about 25 cm wide) a longhouse *L* long has."""
+    return max(4, int(round(L / 0.25)))
+
+
+def rafter_count(L) -> int:
+    """Rafters down each side of a longhouse *L* long (about 60 cm apart, one at each gable)."""
+    return int(round((L + 2 * LH_END) / 0.6)) + 1
+
+
+def _minus(a, b, cuts):
+    """The pieces of [a, b] left when the (c0, c1) *cuts* are taken out."""
+    out = [(a, b)]
+    for c0, c1 in sorted(cuts):
+        nxt = []
+        for p, q in out:
+            if c1 <= p or c0 >= q:
+                nxt.append((p, q))
+                continue
+            if c0 > p:
+                nxt.append((p, c0))
+            if c1 < q:
+                nxt.append((c1, q))
+        out = nxt
+    return [(p, q) for p, q in out if q - p > 0.02]
+
+
+def _notched_log(m, foot, top, steps, colour=sw.BELIAN, piece="ladder", w=0.22):
+    """A notched-log ladder from *foot* to *top* (points; it climbs in their vertical plane): a log with *steps*
+    notches adzed into its upper face, the log rounded off by a narrower core standing proud at its sides."""
+    foot, top = np.asarray(foot, float), np.asarray(top, float)
+    d = top - foot
+    L = float(np.linalg.norm(d))
+    u = d / L
+    side = _cross3(u, (0.0, 0.0, 1.0))
+    side /= np.linalg.norm(side)
+    up = _cross3(side, u)
+    h = w / 2
+    pts = [(0.0, -h)]
+    pts.append((L, -h))
+    pts.append((L, h))
+    for k in range(steps, 0, -1):  # down the top face: each notch a flat tread and a back cut
+        uk = L * k / (steps + 1)
+        pts += [(uk + 0.02, h), (uk, 0.15 * h), (uk - 0.13, h)]
+    pts.append((0.0, h))
+    prof = Polygon(pts).buffer(0)
+    for poly, half in ((prof, 0.42 * w), (prof.buffer(-0.025, join_style=2), 0.62 * w)):
+        for pp in _polygons(poly, 1e-8):
+            V, F = ds.extrude(pp, u, up, -half, half)
+            m.add(colour, V + foot, F, piece=piece)
+
+
+def _rack(m, x, y, z, w, d, h, rng, tiers=(0.95, 1.55)):
+    """A hearth's drying rack: four bamboo posts, rails and bamboo slats lashed on at each tier, split firewood
+    piled on the top tier."""
+    r = 0.03
+    corners = [(x - w / 2, y - d / 2), (x + w / 2, y - d / 2), (x + w / 2, y + d / 2), (x - w / 2, y + d / 2)]
+    for cx, cy in corners:
+        _bamboo(m, (cx, cy, z), (cx, cy, z + h), r, piece="racks", n=10, every=0.5)
+    for t in tiers:
+        zt = z + t
+        for (ax, ay), (bx, by) in zip(corners, corners[1:] + corners[:1]):
+            m.add(sw.BAMBOO, *_cyl((ax, ay, zt), (bx, by, zt), 0.022, 0.022, 8), piece="racks")
+        for cx, cy in corners:
+            _lashing(m, (cx, cy, zt), (0.0, 0.0, 1.0), r, turns=2, n=8)
+        k = max(3, int(w / 0.12))
+        for i in range(k):  # slats across, lying on the rails
+            sx = x - w / 2 + (i + 0.5) * w / k
+            m.add(sw.BAMBOO, *_cyl((sx, y - d / 2, zt + 0.035), (sx, y + d / 2, zt + 0.035), 0.014, 0.014, 6),
+                  piece="racks")
+    zt = z + tiers[-1] + 0.05
+    for i in range(6):  # split firewood across the top tier
+        yy = y - d / 2 + 0.12 + (d - 0.24) * (i % 3) / 2
+        zz = zt + 0.04 + 0.07 * (i // 3)
+        L = w * (0.85 + 0.2 * rng.random())
+        m.add(sw.TIMBER_LIGHT, *_cyl((x - L / 2, yy, zz), (x + L / 2, yy + 0.03 * (rng.random() - 0.5), zz),
+                                     0.035, 0.032, 7), piece="firewood")
+
+
+def _kelabit_longhouse(m, v):
+    """A Kelabit longhouse: a long timber house raised on belian stilts, open inside with no walls between the
+    families; along the front gallery (dapur) a row of square clay hearths, one for each family, each with its
+    hearth stones, a cooking pot, a bamboo drying rack and firewood, and a roof hatch above it propped open for
+    light and smoke; behind them the wide gallery (tawa') with benches along its low back wall; a zinc gable roof
+    on rafters and purlins; notched-log ladders up to a landing at each door. The floor (plank by plank) is
+    *length* x *width*, *stilt* above the ground."""
+    L, W, S, n = v["length"], v["width"], v["stilt"], int(v["families"])
+    rng = np.random.default_rng(63)
+    Sf = S + 0.035  # the floor's top
+    zp = Sf + LH_WALL  # the wall plates
+    zr = zp + (W / 2) * math.tan(LH_PITCH)  # the ridge
+    nb = max(2, int(round(L / 2.7)))  # bays along the house
+    rp = 0.12  # a stilt's radius
+    xs = np.linspace(-L / 2 + rp, L / 2 - rp, nb + 1)
+    ys = np.linspace(rp, W - rp, 5)
+    # ---- stilts, footing stones, bearers, joists and the floor
+    for x in xs:
+        for y in ys:
+            m.add(sw.BELIAN, *_cyl((x, y, 0.0), (x, y, S), rp, rp * 0.92, 14), piece="stilts")
+            m.add(sw.GRANITE, *_rock((x, y, 0.04), 0.24, 0.22, 0.06, rng, 7, 3, 0.15), piece="footings")
+        m.add(sw.BELIAN, *_xbar(x - 0.08, 0.0, S - 0.32, x + 0.08, W, S - 0.12), piece="bearers")
+    nj = max(3, int(round(W / 0.6)))
+    for j in range(nj + 1):
+        y = 0.04 + j * (W - 0.08) / nj
+        m.add(sw.BELIAN, *_xbar(-L / 2, y - 0.04, S - 0.12, L / 2, y + 0.04, S, seg=2.5), piece="joists")
+    N = floor_planks(L)
+    pw = L / N
+    for i in range(N):
+        x0 = -L / 2 + i * pw + (0.005 if i else 0.0)
+        x1 = -L / 2 + (i + 1) * pw - (0.005 if i < N - 1 else 0.0)
+        m.add(sw.TIMBER_LIGHT, *_box(x0, 0.0, S, x1, W, Sf - 0.004 * rng.random()), piece="floor")
+    # ---- the frame above the floor: wall posts, king posts, tie beams, wall plates, ridge beam, purlins, rafters
+    for x in xs:
+        for y in (0.08, W - 0.08):
+            m.add(sw.BELIAN, *_box(x - 0.07, y - 0.07, Sf, x + 0.07, y + 0.07, zp), piece="posts")
+        m.add(sw.BELIAN, *_box(x - 0.08, W / 2 - 0.08, Sf, x + 0.08, W / 2 + 0.08, zr - 0.12), piece="posts")
+        m.add(sw.BELIAN, *_xbar(x - 0.06, 0.0, zp, x + 0.06, W, zp + 0.18), piece="tie beams")
+    for y in (0.08, W - 0.08):
+        m.add(sw.BELIAN, *_xbar(-L / 2, y - 0.08, zp - 0.02, L / 2, y + 0.08, zp + 0.14), piece="wall plates")
+    m.add(sw.BELIAN, *_xbar(-L / 2 - LH_END, W / 2 - 0.08, zr - 0.3, L / 2 + LH_END, W / 2 + 0.08, zr - 0.12),
+          piece="ridge beam")
+    t = math.tan(LH_PITCH)
+    ze = zp - LH_EAVE * t  # the eaves
+    nr = rafter_count(L)
+    for side in (-1.0, 1.0):
+        y_eave = W / 2 + side * (W / 2 + LH_EAVE)
+        normal = np.array([0.0, side * math.sin(LH_PITCH), math.cos(LH_PITCH)])
+        for i in range(nr):
+            x = -L / 2 - LH_END + 0.04 + i * (L + 2 * LH_END - 0.08) / (nr - 1)
+            a = np.array([x, y_eave, ze]) - 0.11 * normal
+            b = np.array([x, W / 2, zr]) - 0.11 * normal
+            m.add(sw.BELIAN, *_bar(a, b, 0.06, 0.1, up=normal, seg=0.9), piece="rafters")
+        for k in range(5):
+            f = (k + 0.3) / 5.3
+            y = y_eave + (W / 2 - y_eave) * f
+            z = ze + (zr - ze) * f
+            c = np.array([0.0, y, z]) - 0.035 * normal
+            m.add(sw.BELIAN, *_bar(c - (L / 2 + LH_END, 0, 0), c + (L / 2 + LH_END, 0, 0), 0.06, 0.05, up=normal),
+                  piece="purlins")
+        # zinc sheets, 76 cm wide with five ribs each, in rows overlapping down the slope
+        Ls = (W / 2 + LH_EAVE) / math.cos(LH_PITCH)
+        rows = max(1, math.ceil((Ls - 0.15) / 2.85))
+        sl_len = (Ls + 0.15 * (rows - 1)) / rows
+        down = np.array([0.0, side * math.cos(LH_PITCH), -math.sin(LH_PITCH)])  # down the slope
+        top = np.array([0.0, W / 2, zr])
+        ns = int(math.ceil((L + 2 * LH_END) / 0.76))
+        sw_ = (L + 2 * LH_END) / ns
+        R = np.column_stack([[1.0, 0.0, 0.0], down, normal]) if side > 0 else \
+            np.column_stack([[-1.0, 0.0, 0.0], down, normal])
+        for rrow in range(rows):
+            s0 = rrow * (sl_len - 0.15)
+            lift = 0.006 * rrow  # each row lies over the one above it
+            for i in range(ns):
+                x = -L / 2 - LH_END + (i + 0.5) * sw_
+                c = top + down * (s0 + sl_len / 2) + normal * (0.003 + lift) + np.array([x, 0.0, 0.0])
+                m.add(ZINC, *_bar(c - down * sl_len / 2, c + down * sl_len / 2, sw_ - 0.008, 0.006, up=normal,
+                                  seg=1.0), piece="roof")
+                for q in range(5):
+                    cq = c + np.array([x * 0 + (q - 2) * sw_ / 5, 0.0, 0.0]) + normal * 0.012
+                    m.add(ZINC, *_obox(cq, R, 0.012, sl_len / 2, 0.009), piece="roof")
+        # fascia board along the eave
+        m.add(sw.TIMBER_LIGHT, *_bar((-L / 2 - LH_END, y_eave + side * 0.02, ze - 0.1),
+                                     (L / 2 + LH_END, y_eave + side * 0.02, ze - 0.1), 0.03, 0.2,
+                                     up=(0.0, 0.0, 1.0)), piece="fascia")
+    for sgn in (-1.0, 1.0):  # the ridge cap: two bent strips meeting over the ridge
+        a = np.array([-L / 2 - LH_END, W / 2 + sgn * 0.14, zr - 0.14 * t + 0.02])
+        m.add(ZINC, *_bar(a, a + (L + 2 * LH_END, 0, 0), 0.02, 0.3,
+                            up=(0.0, -sgn * math.cos(LH_PITCH), math.sin(LH_PITCH))), piece="ridge cap")
+    for xg in (-L / 2 - LH_END, L / 2 + LH_END):  # barge boards up each gable
+        for side in (-1.0, 1.0):
+            a = (xg, W / 2 + side * (W / 2 + LH_EAVE), ze - 0.05)
+            b = (xg, W / 2, zr + 0.02)
+            m.add(sw.TIMBER_LIGHT, *_stick(a, b, 0.03, 0.22, up=(0.0, side * math.sin(LH_PITCH),
+                                                                 math.cos(LH_PITCH))), piece="fascia")
+    # ---- walls: weatherboards on the front and the gable ends; a low parapet along the back (the tawa')
+    seg = L / n
+    fam = [-L / 2 + (k + 0.5) * seg for k in range(n)]
+    hw = min(0.8, 0.5 * seg)
+    doors = [0.0] if L < 30 else [-L / 4, L / 4]
+    dw = min(0.9, 0.6 * seg)
+    rows_h = 0.24
+    nrow = int(LH_WALL / rows_h)
+    for r in range(nrow):
+        z0, z1 = Sf + r * rows_h + 0.005, Sf + (r + 1) * rows_h - 0.005
+        cuts = [(x - 0.07, x + 0.07) for x in xs]
+        if z1 > Sf + 0.85 and z0 < Sf + 1.65:
+            cuts += [(x - hw / 2, x + hw / 2) for x in fam]  # a window by each hearth
+        cuts += [(x - dw / 2, x + dw / 2) for x in doors]
+        for a, b in _minus(-L / 2, L / 2, cuts):
+            m.add(sw.TIMBER_LIGHT, *_box(a, -0.025 - 0.006 * (r % 2), z0, b, 0.005, z1), piece="walls")
+    for x in fam:  # window sills, heads and a shutter propped open below each
+        m.add(sw.BELIAN, *_box(x - hw / 2 - 0.05, -0.08, Sf + 0.80, x + hw / 2 + 0.05, 0.05, Sf + 0.86), piece="windows")
+        m.add(sw.BELIAN, *_box(x - hw / 2 - 0.05, -0.06, Sf + 1.64, x + hw / 2 + 0.05, 0.05, Sf + 1.70), piece="windows")
+        m.add(sw.TIMBER_LIGHT, *_obox((x, -0.30, Sf + 1.78), np.column_stack([[1, 0, 0], [0, math.cos(1.1), math.sin(1.1)],
+                                                                              [0, -math.sin(1.1), math.cos(1.1)]]),
+                                      hw / 2, 0.36, 0.015), piece="shutters")
+    for x in doors:  # door frames and the leaf standing open inside
+        for sx in (-1, 1):
+            m.add(sw.BELIAN, *_box(x + sx * dw / 2 - 0.05, -0.06, Sf, x + sx * dw / 2 + 0.05, 0.06, Sf + 2.0),
+                  piece="door frames")
+        m.add(sw.BELIAN, *_box(x - dw / 2 - 0.05, -0.06, Sf + 2.0, x + dw / 2 + 0.05, 0.06, Sf + 2.1),
+              piece="door frames")
+        m.add(sw.BELIAN, *_box(x - 0.04, 0.06 + 0.02, Sf + 0.02, x + 0.0, 0.06 + dw - 0.04, Sf + 1.95),
+              piece="doors")
+    for xg in (-L / 2, L / 2):  # gable ends: boards up to the roof line
+        inward = 1.0 if xg < 0 else -1.0
+        r = 0
+        z = Sf
+        while z < zr - 0.3:
+            z0, z1 = z + 0.005, z + rows_h - 0.005
+            half = W / 2 if z1 <= zp else (zr - z1) / t - 0.02
+            if half > 0.1:
+                m.add(sw.TIMBER_LIGHT, *_box(xg, W / 2 - half, z0, xg + inward * (0.025 + 0.006 * (r % 2)),
+                                             W / 2 + half, z1), piece="walls")
+            z += rows_h
+            r += 1
+    # back parapet of the tawa', its rail, balusters and benches inside
+    m.add(sw.TIMBER_LIGHT, *_box(-L / 2, W - 0.03, Sf, L / 2, W, Sf + 0.55), piece="verandah")
+    m.add(sw.BELIAN, *_box(-L / 2, W - 0.07, Sf + 0.88, L / 2, W + 0.01, Sf + 0.95), piece="verandah")
+    nbal = int(L / 0.3)
+    for i in range(nbal + 1):
+        x = -L / 2 + 0.05 + i * (L - 0.1) / nbal
+        m.add(sw.BELIAN, *_box(x - 0.02, W - 0.05, Sf + 0.55, x + 0.02, W - 0.01, Sf + 0.88), piece="verandah")
+    for x0 in np.arange(-L / 2 + 0.3, L / 2 - 1.5, 3.2):
+        m.add(sw.BELIAN, *_box(x0, W - 0.5, Sf + 0.38, x0 + 2.6, W - 0.1, Sf + 0.44), piece="benches")
+        for xl in (x0 + 0.15, x0 + 2.45):
+            m.add(sw.BELIAN, *_box(xl - 0.04, W - 0.45, Sf, xl + 0.04, W - 0.15, Sf + 0.38), piece="benches")
+    # ---- a hearth for each family along the dapur, a rack and a roof hatch above it
+    hs = min(1.2, 0.55 * seg)
+    yh = 0.28 * W
+    for k, x in enumerate(fam):
+        e = 0.06
+        for (a0, b0, a1, b1) in ((x - hs / 2, yh - hs / 2, x + hs / 2, yh - hs / 2 + e),
+                                 (x - hs / 2, yh + hs / 2 - e, x + hs / 2, yh + hs / 2),
+                                 (x - hs / 2, yh - hs / 2 + e, x - hs / 2 + e, yh + hs / 2 - e),
+                                 (x + hs / 2 - e, yh - hs / 2 + e, x + hs / 2, yh + hs / 2 - e)):
+            m.add(sw.BELIAN, *_box(a0, b0, Sf, a1, b1, Sf + 0.16), piece="hearth frames")
+        m.add(CLAY, *_box(x - hs / 2 + e, yh - hs / 2 + e, Sf, x + hs / 2 - e, yh + hs / 2 - e, Sf + 0.13),
+              piece="hearths")
+        m.add(ASH, *_rock((x, yh, Sf + 0.13), 0.3 * hs, 0.28 * hs, 0.03, rng, 8, 3, 0.2), piece="ash")
+        for q in range(3):  # three hearth stones, the pot on them
+            a = 2 * math.pi * q / 3 + 0.3
+            m.add(sw.GRANITE, *_rock((x + 0.14 * hs * math.cos(a), yh + 0.14 * hs * math.sin(a), Sf + 0.18),
+                                     0.06, 0.05, 0.07, rng, 7, 4), piece="hearth stones")
+            m.add(EMBER, *_rock((x + 0.07 * hs * math.cos(a + 1.0), yh + 0.07 * hs * math.sin(a + 1.0), Sf + 0.145),
+                                0.035, 0.03, 0.02, rng, 6, 3), piece="embers")
+        pr = min(0.16, 0.2 * hs)
+        m.add(sw.CAST_IRON, *_lathe_at([(0.6 * pr, 0.0), (pr, 0.35 * pr), (pr, 0.9 * pr), (0.85 * pr, 1.1 * pr),
+                                        (0.92 * pr, 1.18 * pr), (0.75 * pr, 1.18 * pr), (0.75 * pr, 0.4 * pr),
+                                        (0.5 * pr, 0.12 * pr)], (x, yh, Sf + 0.245), (0, 0, 1), 16), piece="pots")
+        _rack(m, x, yh, Sf + 0.16, hs, hs, 1.95, rng)
+        m.add(sw.RATTAN, *_box(x - 0.45 * min(seg, 2.2) + 0.05, yh + hs / 2 + 0.2, Sf, x + 0.45 * min(seg, 2.2) - 0.05,
+                               yh + hs / 2 + 1.1, Sf + 0.012), piece="mats")
+        # the hatch: a panel of the roof over the hearth, hinged at its top and propped open
+        normal = np.array([0.0, -math.sin(LH_PITCH), math.cos(LH_PITCH)])
+        up_slope = np.array([0.0, math.cos(LH_PITCH), math.sin(LH_PITCH)])
+        hl, hwid = 1.0, min(1.0, 0.7 * seg)
+        f = (yh - (-LH_EAVE)) / (W / 2 + LH_EAVE)
+        on_roof = np.array([x, yh, ze + (zr - ze) * f]) + normal * 0.03
+        hinge = on_roof + up_slope * hl / 2
+        op = math.radians(28.0)
+        dirn = -up_slope * math.cos(op) + normal * math.sin(op)  # from the hinge down to the lifted lower edge
+        nrm = _cross3((-1.0, 0.0, 0.0), dirn)  # out of the roof
+        R = np.column_stack([[-1.0, 0.0, 0.0], dirn, nrm / np.linalg.norm(nrm)])
+        m.add(ZINC, *_obox(hinge + dirn * hl / 2 + R[:, 2] * 0.02, R, hwid / 2, hl / 2, 0.012), piece="hatches")
+        for sx in (-1, 1):
+            m.add(sw.BELIAN, *_obox(on_roof + np.array([sx * (hwid / 2 + 0.03), 0, 0]),
+                                    np.column_stack([[1, 0, 0], up_slope, normal]), 0.03, hl / 2, 0.04),
+                  piece="hatch frames")
+        low = hinge + dirn * hl * 0.95
+        m.add(sw.BAMBOO, *_cyl(on_roof - up_slope * hl * 0.45 + normal * 0.03, low, 0.015, 0.015, 6),
+              piece="hatch props")
+    # ---- ladders up to a plank landing at each door, firewood stacked under the house
+    for x in doors:
+        m.add(sw.BELIAN, *_box(x - 0.9, -1.3, S - 0.15, x + 0.9, -0.0, S), piece="landing")
+        for i in range(8):
+            m.add(sw.TIMBER_LIGHT, *_box(x - 0.9 + i * 0.225 + 0.004, -1.3, S, x - 0.9 + (i + 1) * 0.225 - 0.004, 0.0, Sf),
+                  piece="landing")
+        for px in (x - 0.85, x + 0.85):
+            m.add(sw.BELIAN, *_cyl((px, -1.25, 0.0), (px, -1.25, S), 0.08, 0.075, 12), piece="landing")
+        steps = max(3, int(S / 0.3))
+        foot = (x, -1.3 - 0.45 * S, 0.0)
+        _notched_log(m, foot, (x, -1.25, S + 0.02), steps)
+        _bamboo(m, (x + 0.35, foot[1] + 0.05, 0.0), (x + 0.35, -1.2, S + 0.95), 0.03, piece="handrail", n=10)
+        _lashing(m, (x + 0.35, -1.2, S + 0.9), (0, 0, 1), 0.03, turns=3, n=8)
+    for x0 in fam[:: max(1, n // 4)]:
+        for i in range(10):
+            zz = 0.06 + 0.11 * (i // 4)
+            yy = W * 0.35 + 0.11 * (i % 4)
+            m.add(sw.TIMBER_LIGHT, *_cyl((x0 - 0.45, yy, zz), (x0 + 0.45, yy + 0.02, zz + 0.01), 0.05, 0.05, 8),
+                  piece="firewood")
+
+
+# =========================================================================== the highland salt-boiling hut
+# Ref: Kelabit and Lun Bawang salt (Bario, Pa' Umor, Buduk Bui at Ba Kelalan, Long Midang in Krayan): spring water
+# is boiled for three to four days in oil drums cut in half lengthwise, set over a long wood-fired hearth of stones
+# and clay under an open-sided shelter; the drums rust through in about three months; the wet salt is packed into
+# bamboo tubes and dried and smoked over the fire, then wrapped in leaves (The Borneo Post "The Lun Bawangs are
+# certainly worth their salt"; Kajo "A visit to a salt production house in Long Midang"; Slow Food "Krayan Highlands
+# Mountain Salt"). A 200 L drum is 58 cm across and 88 cm long.
+TUBES_PER_RACK = 10
+SH_EAVE = 2.0  # m up to the hut's eaves
+SH_PITCH = math.radians(24.0)
+
+
+def _trough(c, l, R, t, n=16, turn=0.0):
+    """(V, F): half an oil drum cut lengthwise, as one closed piece: its curved shell, both its ends and the cut rim,
+    *l* long (along x before *turn*), *R* in radius and *t* thick, its rim's middle at *c*."""
+    th = np.linspace(math.pi, 2 * math.pi, n + 1)
+    Ri, li = R - t, l / 2 - t
+
+    def ring(x, r):
+        return np.column_stack([np.full(n + 1, x), r * np.cos(th), r * np.sin(th)])
+
+    V = np.vstack([ring(-l / 2, R), ring(l / 2, R), ring(-li, Ri), ring(li, Ri)])
+    Oa, Ob, Ia, Ib = (np.arange(n + 1) + k * (n + 1) for k in range(4))
+    F = []
+    for i in range(n):
+        F += [(Oa[i], Oa[i + 1], Ob[i + 1]), (Oa[i], Ob[i + 1], Ob[i])]
+        F += [(Ia[i], Ib[i], Ib[i + 1]), (Ia[i], Ib[i + 1], Ia[i + 1])]
+    for i in range(1, n):
+        F += [(Oa[0], Oa[i + 1], Oa[i]), (Ob[0], Ob[i], Ob[i + 1]), (Ia[0], Ia[i], Ia[i + 1]),
+              (Ib[0], Ib[i + 1], Ib[i])]
+    for a, b, cc, d in ((Oa[0], Ob[0], Ib[0], Ia[0]), (Ia[n], Ib[n], Ob[n], Oa[n]), (Oa[0], Ia[0], Ia[n], Oa[n]),
+                        (Ib[0], Ob[0], Ob[n], Ib[n])):
+        F += [(a, b, cc), (a, cc, d)]
+    V, F = ds._turned((V, np.asarray(F, np.int64)), turn)
+    return V + np.asarray(c, float), F
+
+
+def _pipe_trough(p0, p1, R, t, n=10):
+    """(V, F): a split-bamboo half pipe from p0 to p1 (open side up), one closed piece with a node at each end."""
+    p0, p1 = np.asarray(p0, float), np.asarray(p1, float)
+    d = p1 - p0
+    l = float(np.linalg.norm(d))
+    V, F = _trough((0.0, 0.0, 0.0), l, R, t, n)
+    pitch = math.atan2(d[2], math.hypot(d[0], d[1]))
+    c, s_ = math.cos(pitch), math.sin(pitch)
+    V = np.column_stack([c * V[:, 0] - s_ * V[:, 2], V[:, 1], s_ * V[:, 0] + c * V[:, 2]])  # tilt about y
+    V, F = ds._turned((V, F), math.atan2(d[1], d[0]))
+    return V + (p0 + p1) / 2, F
+
+
+def _shingle_roof(m, x0, x1, y_ridge, z_ridge, half_span, pitch, rng, length=0.42, expo=0.16, width=0.12,
+                  colour=sw.BELIAN, piece="shingles"):
+    """Belian shingles nailed in courses down both slopes of a gable from its ridge (along x) to its eaves *half_span*
+    out: each course's joints staggered over the one below, each shingle a little different in length, width and
+    lie, the lowest course doubled at the eave."""
+    for side in (-1.0, 1.0):
+        normal = np.array([0.0, side * math.sin(pitch), math.cos(pitch)])
+        down = np.array([0.0, side * math.cos(pitch), -math.sin(pitch)])
+        xa = np.array([1.0, 0.0, 0.0]) if side > 0 else np.array([-1.0, 0.0, 0.0])
+        R = np.column_stack([xa, down, normal])
+        slope = half_span / math.cos(pitch)
+        courses = int(math.ceil((slope - length) / expo)) + 1
+        top = np.array([0.0, y_ridge, z_ridge])
+        for k in range(courses + 1):
+            s_end = min(slope, length + k * expo) if k < courses else slope  # the course's lower edge
+            lift = 0.012 + 0.009 * ((courses - k) % 2) + 0.004 * k / courses
+            off = 0.5 * width * (k % 2)
+            x = x0 - off
+            while x < x1 - 0.02:
+                w = width * (0.8 + 0.4 * rng.random())
+                xe = min(x + w, x1)
+                ln = length * (0.92 + 0.12 * rng.random())
+                ctr = top + down * (s_end - ln / 2) + normal * lift + np.array([(x + xe) / 2, 0.0, 0.0])
+                tw = (rng.random() - 0.5) * 0.04  # a little twist in its lie
+                Rt = R @ np.array([[math.cos(tw), -math.sin(tw), 0.0], [math.sin(tw), math.cos(tw), 0.0],
+                                   [0.0, 0.0, 1.0]])
+                m.add(colour, *_obox(ctr, Rt, (xe - x) / 2 - 0.005, ln / 2, 0.006), piece=piece)
+                x = xe
+
+
+def _salt_hut(m, v):
+    """An open-sided salt-boiling hut: belian posts under a low shingled gable; a long clay hearth with an arched
+    fire tunnel, a chimney at its far end and halved oil drums of brine set in a row on top; a split-bamboo pipe line
+    on lashed crutches bringing spring water *pipe* metres from a log-lined spring well; bamboo racks of salt tubes
+    smoking over the fire, firewood stacked by the hut and rattan baskets of salt."""
+    L, W, n, P, nr = v["length"], v["width"], int(v["pans"]), v["pipe"], int(v["racks"])
+    rng = np.random.default_rng(64)
+    rp = 0.09
+    # ---- posts, plates, tie beams, rafters, battens and the shingle roof
+    nx = 3 if L > 4.5 else 2
+    xs = np.linspace(-L / 2 + rp, L / 2 - rp, nx)
+    for x in xs:
+        for y in (-W / 2 + rp, W / 2 - rp):
+            m.add(sw.BELIAN, *_cyl((x, y, 0.0), (x, y, SH_EAVE + 0.05), rp, rp * 0.9, 14), piece="posts")
+            m.add(sw.GRANITE, *_rock((x, y, 0.03), 0.17, 0.16, 0.05, rng, 7, 3, 0.15), piece="footings")
+        m.add(sw.BELIAN, *_xbar(x - 0.05, -W / 2, SH_EAVE, x + 0.05, W / 2, SH_EAVE + 0.14), piece="tie beams")
+    ridge = SH_EAVE + (W / 2) * math.tan(SH_PITCH)
+    m.add(sw.BELIAN, *_cyl((xs[0], 0.0, SH_EAVE + 0.14), (xs[0], 0.0, ridge - 0.1), 0.06, 0.06, 10), piece="posts")
+    m.add(sw.BELIAN, *_cyl((xs[-1], 0.0, SH_EAVE + 0.14), (xs[-1], 0.0, ridge - 0.1), 0.06, 0.06, 10), piece="posts")
+    eave, gab = 0.5, 0.4
+    for y in (-W / 2 + rp, W / 2 - rp):
+        m.add(sw.BELIAN, *_xbar(-L / 2 - gab, y - 0.06, SH_EAVE - 0.02, L / 2 + gab, y + 0.06, SH_EAVE + 0.1),
+              piece="wall plates")
+    m.add(sw.BELIAN, *_xbar(-L / 2 - gab, -0.06, ridge - 0.22, L / 2 + gab, 0.06, ridge - 0.1), piece="ridge beam")
+    half = W / 2 + eave
+    ze = SH_EAVE - eave * math.tan(SH_PITCH)
+    nraf = int(round((L + 2 * gab) / 0.6)) + 1
+    for side in (-1.0, 1.0):
+        normal = np.array([0.0, side * math.sin(SH_PITCH), math.cos(SH_PITCH)])
+        for i in range(nraf):
+            x = -L / 2 - gab + 0.03 + i * (L + 2 * gab - 0.06) / (nraf - 1)
+            m.add(sw.BELIAN, *_bar(np.array([x, side * half, ze]) - 0.07 * normal,
+                                   np.array([x, 0.0, ridge]) - 0.07 * normal, 0.05, 0.08, up=normal, seg=0.8),
+                  piece="rafters")
+        nbat = int(half / math.cos(SH_PITCH) / 0.3)
+        for k in range(nbat):
+            f = (k + 0.4) / nbat
+            c = np.array([0.0, side * half * (1 - f), ze + (ridge - ze) * f]) - 0.015 * normal
+            m.add(sw.BELIAN, *_bar(c - (L / 2 + gab, 0, 0), c + (L / 2 + gab, 0, 0), 0.05, 0.025, up=normal),
+                  piece="battens")
+    _shingle_roof(m, -L / 2 - gab, L / 2 + gab, 0.0, ridge, half, SH_PITCH, rng)
+    for sgn in (-1.0, 1.0):
+        a = np.array([-L / 2 - gab - 0.03, sgn * 0.08, ridge + 0.035])
+        m.add(sw.BELIAN, *_bar(a, a + (L + 2 * gab + 0.06, 0, 0), 0.025, 0.2,
+                               up=(0.0, -sgn * math.cos(SH_PITCH), math.sin(SH_PITCH))), piece="ridge boards")
+    # ---- the hearth: pans in one row, or two when they do not fit
+    rows = 1 if n * 0.68 <= L - 0.8 else 2
+    cols = int(math.ceil(n / rows))
+    pitch = min(0.68, (L - 0.8) / cols)
+    Rp = min(0.29, (pitch - 0.08) / 2)  # a pan's radius (half a drum's width)
+    lp = 0.86  # its length, across the hearth
+    Lh, Wh, Hh = cols * pitch + 0.45, rows * (lp + 0.12) + 0.22, 0.55
+    yrow = [0.0] if rows == 1 else [-(lp + 0.12) / 2, (lp + 0.12) / 2]
+    arc = np.linspace(0.0, math.pi, 11)
+    hole = shapely.unary_union([Polygon([(y - 0.2, 0.04), (y + 0.2, 0.04)] + list(zip(
+        y + 0.2 * np.cos(arc), 0.24 + 0.14 * np.sin(arc)))) for y in yrow])  # the arched fire tunnels
+    body = box(-Wh / 2, 0.0, Wh / 2, Hh).difference(hole)
+    for poly in _polygons(body, 1e-8):
+        m.add(CLAY, *ds.side_profile(poly, -Lh / 2, Lh / 2), piece="hearth")
+    m.add(CLAY, *_box(-Lh / 2 - 0.05, -Wh / 2 - 0.05, Hh, Lh / 2 + 0.05, Wh / 2 + 0.05, Hh + 0.06), piece="hearth")
+    for y in yrow:  # the stoking mouth: embers, flames and logs pushed in
+        m.add(ASH, *_box(-Lh / 2 + 0.02, y - 0.18, 0.04, Lh / 2 - 0.02, y + 0.18, 0.07), piece="ash")
+        for q in range(5):
+            x = -Lh / 2 + 0.15 + q * (Lh - 0.3) / 4
+            m.add(EMBER, *_rock((x, y + 0.08 * (rng.random() - 0.5), 0.09), 0.08, 0.06, 0.035, rng, 6, 3), piece="fire")
+            m.add(EMBER, *_cyl((x, y, 0.08), (x + 0.03, y, 0.2 + 0.06 * rng.random()), 0.05, 0.008, 6), piece="fire")
+        for q in range(3):
+            yy = y + (q - 1) * 0.09
+            m.add(sw.TIMBER_LIGHT, *_cyl((-Lh / 2 - 0.7, yy, 0.12), (-Lh / 2 + 0.6, yy + 0.02, 0.1), 0.045, 0.04, 8),
+                  piece="firewood")
+    m.add(ZINC, *_cyl((Lh / 2 - 0.2, 0.0, Hh + 0.06), (Lh / 2 - 0.2, 0.0, ridge + 0.6), 0.11, 0.11, 14),
+          piece="chimney")
+    m.add(ZINC, *_cyl((Lh / 2 - 0.2, 0.0, ridge + 0.6), (Lh / 2 - 0.2, 0.0, ridge + 0.68), 0.2, 0.05, 14),
+          piece="chimney")
+    zt = Hh + 0.06 + 0.012
+    k = 0
+    for c in range(cols):
+        for y in yrow:
+            if k >= n:
+                break
+            x = -Lh / 2 + 0.22 + (c + 0.5) * pitch
+            m.add(sw.CAST_IRON, *_trough((x, y, zt), lp, Rp, 0.006, 16, turn=math.pi / 2), piece="pans")
+            fill = np.linspace(math.pi + 0.45, 2 * math.pi - 0.45, 12)
+            ri = Rp - 0.008
+            seg_ = Polygon(np.column_stack([ri * np.cos(fill), ri * np.sin(fill)]))
+            V, F = ds.side_profile(seg_, -(lp / 2 - 0.012), lp / 2 - 0.012)
+            V = np.column_stack([-V[:, 1], V[:, 0], V[:, 2]])  # the brine's length along y
+            m.add(WATER, V + (x, y, zt), F, piece="brine")
+            for q in range(2):  # a crust of salt crystals forming on the brine
+                m.add(SALT, *_rock((x + (q - 0.5) * 0.2 * Rp, y + (q - 0.5) * 0.3, zt + ri * math.sin(math.pi + 0.45)),
+                                   0.06, 0.05, 0.012, rng, 6, 3), piece="salt")
+            k += 1
+    # ---- smoking racks of salt tubes over the hearth's ends
+    for r in range(nr):
+        xc = (Lh / 2 - 0.65) if r == 0 else (-Lh / 2 + 0.65)
+        yw = Wh / 2 + 0.18
+        for sx in (-0.5, 0.5):
+            for sy in (-1, 1):
+                m.add(sw.BELIAN, *_cyl((xc + sx, sy * yw, 0.0), (xc + sx, sy * yw, 1.75), 0.04, 0.035, 10),
+                      piece="rack posts")
+        for sy in (-1, 1):
+            m.add(sw.BAMBOO, *_culm((xc - 0.55, sy * yw, 1.55), (xc + 0.55, sy * yw, 1.55), 0.025, 0.4, 8),
+                  piece="rack rails")
+            for sx in (-0.5, 0.5):
+                _lashing(m, (xc + sx, sy * yw, 1.55), (1, 0, 0), 0.03, turns=2, n=8)
+        for q in range(TUBES_PER_RACK):
+            x = xc - 0.45 + q * 0.9 / (TUBES_PER_RACK - 1)
+            m.add(sw.BAMBOO, *_culm((x, -yw - 0.05, 1.6), (x, yw + 0.05, 1.6), 0.035, 0.45, 10), piece="salt tubes")
+    # ---- the spring well and the bamboo pipe line
+    x_end = -L / 2 + 0.25
+    x_start = x_end - P
+    z_end, z_start = Hh + 0.55, Hh + 0.55 + min(0.8, 0.02 * P)
+    m.add(sw.BELIAN, *_box(x_end - 0.1, -0.25, Hh + 0.06, x_end + 0.45, 0.25, Hh + 0.4), piece="header tank")
+    nseg = max(1, int(math.ceil(P / 3.0)))
+    for i in range(nseg):
+        a, b = x_start + P * i / nseg, x_start + P * (i + 1) / nseg
+        za = z_start + (z_end - z_start) * (a - x_start) / P
+        zb = z_start + (z_end - z_start) * (b - x_start) / P
+        m.add(sw.BAMBOO, *_pipe_trough((a, 0.0, za), (b, 0.0, zb), 0.055, 0.009, 10), piece="bamboo pipe")
+    nsup = max(1, int(P / 1.5))
+    for i in range(nsup):
+        x = x_start + P * (i + 0.5) / nsup
+        z = z_start + (z_end - z_start) * (x - x_start) / P - 0.06
+        if -L / 2 < x < L / 2:
+            continue
+        for sy in (-1, 1):  # an X-crutch: two sticks crossing under the pipe
+            m.add(sw.TIMBER_LIGHT, *_cyl((x, sy * 0.35, 0.0), (x, -sy * 0.1, z + 0.12), 0.025, 0.02, 8),
+                  piece="pipe supports")
+        zc = (z + 0.12) * 0.35 / 0.45
+        _lashing(m, (x, 0.0, z - 0.02), (0, 0, 1), 0.03, turns=2, n=8)
+        m.add(sw.TIMBER_LIGHT, *_cyl((x, 0.0, zc - 0.05), (x, 0.0, z - 0.06), 0.012, 0.012, 6), piece="pipe supports")
+    wx = x_start - 0.7
+    for c in range(4):  # the log-lined spring well, notched at its corners
+        z0 = c * 0.16
+        for sy in (-1, 1):
+            m.add(sw.BELIAN, *_cyl((wx - 0.75, sy * 0.62, z0 + 0.08), (wx + 0.75, sy * 0.62, z0 + 0.08), 0.08, 0.08, 10),
+                  piece="spring well")
+            m.add(sw.BELIAN, *_cyl((wx + sy * 0.62, -0.75, z0 + 0.16), (wx + sy * 0.62, 0.75, z0 + 0.16), 0.08, 0.08,
+                                   10), piece="spring well")
+    m.add(WATER, *_box(wx - 0.54, -0.54, 0.0, wx + 0.54, 0.54, 0.52), piece="water")
+    m.add(sw.BAMBOO, *_pipe_trough((wx + 0.2, 0.0, 0.55), (x_start, 0.0, z_start), 0.05, 0.008, 8), piece="intake")
+    # ---- firewood stacked in a crib, baskets of salt
+    fx = L / 2 + 0.5
+    for layer in range(4):
+        for q in range(7):
+            if layer % 2 == 0:
+                a, b = (fx, -0.6 + q * 0.2, 0.06 + layer * 0.12), (fx + 1.0, -0.6 + q * 0.2, 0.06 + layer * 0.12)
+            else:
+                a, b = (fx + 0.05 + q * 0.15, -0.65, 0.06 + layer * 0.12), (fx + 0.05 + q * 0.15, 0.65, 0.06 + layer * 0.12)
+            m.add(sw.TIMBER_LIGHT, *_cyl(a, b, 0.055 * (0.85 + 0.3 * rng.random()), 0.05, 8), piece="firewood")
+    for q in range(2):
+        bx, by = L / 2 - 0.5 - 0.5 * q, W / 2 - 0.45
+        prof = [(0.12, 0.0), (0.2, 0.05), (0.24, 0.3), (0.26, 0.42), (0.24, 0.42), (0.22, 0.3), (0.18, 0.06),
+                (0.0, 0.06)]
+        m.add(sw.RATTAN, *_lathe_at([(0.0, 0.0)] + prof, (bx, by, 0.0), (0, 0, 1), 18), piece="baskets")
+        m.add(SALT, *_lathe_at([(0.0, 0.3), (0.23, 0.3), (0.15, 0.4), (0.0, 0.46)], (bx, by, 0.0), (0, 0, 1), 14),
+              piece="salt")
+
+
+# =========================================================================== the wet padi field
+# Ref: Bario's wet padi (the Kelabit "slow rice", grown in permanent flooded fields since the 1950s-60s): plots
+# divided by narrow earth bunds that follow the ground in curves and step down in terraces, water led in by
+# channels from dams through bamboo or log gates, single planks across the channels and a small field hut on posts
+# (NPR "Mechanization brings quick change to Borneo region known for slow rice"; Janowski "The wet and the dry";
+# Sarawak government Bario padi project news). Bunds 0.3-0.6 m wide and 0.2-0.5 m high, water a hand below their
+# tops, seedlings planted in rows about 25-30 cm apart.
+BUND_H = 0.35  # m from a plot's floor to the top of its bunds
+WATER_D = 0.1  # m of water in a plot
+RICE_ROWS = 4000  # the most seedling rows over the whole field (rows spread out on a very big field)
+
+
+MAX_PLOTS = 20  # plots each way at most (a very big field of small plots gets fewer, bigger ones)
+
+
+def plots_across(area, plot) -> int:
+    """How many plots each way a field *area* across with plots about *plot* across has (MAX_PLOTS at most)."""
+    return max(1, min(MAX_PLOTS, int(round(area / plot))))
+
+
+def _thatch_roof(m, x0, x1, y_ridge, z_ridge, half, pitch, rng, rows=None, piece="hut roof", colour=sw.ATAP):
+    """Atap thatch on both slopes of a gable (ridge along x): overlapping rows of sewn palm-leaf panels, each row a
+    thick slab with a ragged lower edge, lying over the row below; a thick bundle along the ridge."""
+    slope = half / math.cos(pitch)
+    rows = rows or max(3, int(slope / 0.2))
+    step = slope / rows
+    for side in (-1.0, 1.0):
+        down = np.array([0.0, side * math.cos(pitch), -math.sin(pitch)])
+        xa = np.array([1.0, 0.0, 0.0]) if side > 0 else np.array([-1.0, 0.0, 0.0])
+        top = np.array([0.0, y_ridge, z_ridge])
+        for k in range(rows):
+            s0, s1 = max(0.0, k * step - 1.6 * step), (k + 1) * step  # each row lies over the one above it
+            n = max(6, int((x1 - x0) / 0.08))
+            xs = np.linspace(x0 - 0.03, x1 + 0.03, n + 1)
+            rag = s1 + 0.035 * (rng.random(n + 1) - 0.3)  # the leaf tips' ragged edge
+            if side < 0:
+                xs = -xs[::-1]
+                rag = rag[::-1]
+            poly = Polygon([(xs[0], s0), (xs[-1], s0)] + list(zip(xs[::-1], rag[::-1])))
+            lift = 0.03 + 0.045 * (k % 2) + 0.01 * k / rows
+            for pp in _polygons(poly.buffer(0), 1e-8):  # given depth out of the slope (xa x down is its normal)
+                V, F = ds.extrude(pp, xa, down, lift, lift + 0.05)
+                m.add(colour, V + top, F, piece=piece)
+    m.add(colour, *_cyl((x0 - 0.05, y_ridge, z_ridge + 0.03), (x1 + 0.05, y_ridge, z_ridge + 0.03), 0.09, 0.09, 10),
+          piece=piece)
+
+
+def _padi_field(m, v):
+    """Flooded padi plots in a patchwork *area* across: earth bunds *bund* wide following the ground in curves and
+    stepping down *step* from terrace to terrace towards the front, a hand of water in each plot with rows of rice
+    seedlings, grass along the bunds; an irrigation channel down the left side, a bamboo gate into each terrace,
+    planks across the channel, and (with *hut*) a little field hut on posts under atap thatch."""
+    A, pl, w, st, hut = v["area"], v["plot"], v["bund"], v["step"], int(v["hut"])
+    n = plots_across(A, pl)
+    p = A / n
+    rng = np.random.default_rng(65)
+    K = int(np.clip(160 / n, 8, 40))
+    amp = 0.12 * p
+    phase = rng.random(n + 1) * 2 * math.pi
+    lam = A / (1.0 + rng.random(n + 1))
+    base = [j * st for j in range(n)]  # row j's floor (row 0 at the front)
+
+    def yb(j, x):  # the boundary between rows j - 1 and j (j = 0: the front, j = n: the back)
+        y0 = -A / 2 + j * p
+        return y0 if j in (0, n) else y0 + amp * np.sin(2 * math.pi * np.asarray(x) / lam[j] + phase[j])
+
+    def xc(i, y):
+        x0 = -A / 2 + i * p
+        return x0 if i in (0, n) else x0 + 0.06 * p * np.sin(2 * math.pi * np.asarray(y) / (0.8 * A) + phase[i])
+
+    xs = np.linspace(-A / 2, A / 2, K * n + 1)
+    ys = np.linspace(-A / 2, A / 2, K * n + 1)
+    big = box(-A / 2, -A / 2, A / 2, A / 2)
+
+    def row_strip(j):
+        lo = np.column_stack([xs, np.broadcast_to(yb(j, xs), xs.shape)])
+        hi = np.column_stack([xs, np.broadcast_to(yb(j + 1, xs), xs.shape)])
+        return Polygon(np.vstack([lo, hi[::-1]])).buffer(0)
+
+    def col_strip(i):
+        lo = np.column_stack([np.broadcast_to(xc(i, ys), ys.shape), ys])
+        hi = np.column_stack([np.broadcast_to(xc(i + 1, ys), ys.shape), ys])
+        return Polygon(np.vstack([lo, hi[::-1]])).buffer(0)
+
+    rows_ = [row_strip(j) for j in range(n)]
+    cols_ = [col_strip(i) for i in range(n)]
+
+    def bund(line, top):
+        g = line.buffer(w / 2, cap_style=2).intersection(big)
+        for poly in _polygons(g, 1e-7):
+            m.add(ds.SOIL, *ds.prism(poly, 0.0, top - 0.07), piece="bunds")
+        g2 = line.buffer(0.36 * w, cap_style=2).intersection(big)
+        for poly in _polygons(g2, 1e-7):
+            m.add(ds.SOIL, *ds.prism(poly, top - 0.07 - 1e-3, top), piece="bunds")
+
+    # ---- terraces, bunds, water and rice
+    kg = int(np.clip(48 / n, 3, 8))
+
+    def plot_grid(i, j, inset):
+        """(X, Y) a kg x kg grid of points over plot (i, j), *inset* in from its bunds' middles."""
+        u = np.linspace(0.0, 1.0, kg + 1)
+        yv = -A / 2 + (j + u) * p
+        xl, xr = np.broadcast_to(xc(i, yv), yv.shape) + inset, np.broadcast_to(xc(i + 1, yv), yv.shape) - inset
+        X = xl[None, :] + u[:, None] * (xr - xl)[None, :]
+        lo = np.broadcast_to(yb(j, X), X.shape) + inset
+        hi = np.broadcast_to(yb(j + 1, X), X.shape) - inset
+        return X, lo + u[None, :] * (hi - lo)
+
+    every = np.ones((kg, kg), bool)
+    for j in range(n):  # the terraces' earth, plot by plot
+        if base[j] > 1e-6:
+            for i in range(n):
+                X, Y = plot_grid(i, j, 0.0)
+                m.add(ds.SOIL, *_field(X, Y, np.full(X.shape, base[j]), np.zeros(X.shape), every), piece="terraces")
+    for j in range(n + 1):  # bunds across the field, each as high as the higher terrace beside it
+        top = base[min(j, n - 1)] + BUND_H
+        y = yb(j, xs)
+        if j == 0:
+            y = y + w / 2
+        elif j == n:
+            y = y - w / 2
+        line = np.column_stack([xs, np.broadcast_to(y, xs.shape)])
+        for i in range(n):  # in lengths of one plot
+            bund(LineString(line[i * K: (i + 1) * K + 1]), top)
+    wide = [r.buffer(w / 2, join_style=2) for r in rows_]
+    for i in range(n + 1):  # bunds along the field, row by row
+        for j in range(n):
+            yy = np.linspace(-A / 2 + j * p - amp, -A / 2 + (j + 1) * p + amp, K + 1)
+            x = np.broadcast_to(xc(i, yy), yy.shape) + (w / 2 if i == 0 else -w / 2 if i == n else 0.0)
+            seg = LineString(np.column_stack([x, yy])).intersection(wide[j])
+            if not seg.is_empty:
+                bund(seg, base[j] + BUND_H)
+    spacing = max(0.3, n * n * p / RICE_ROWS)
+    for j in range(n):
+        for i in range(n):
+            X, Y = plot_grid(i, j, 0.3 * w)
+            m.add(WATER, *_field(X, Y, np.full(X.shape, base[j] + WATER_D), np.full(X.shape, base[j]), every),
+                  piece="water")
+            if (i * 7 + j * 3) % 5 == 4 and n > 1:
+                continue  # one plot in five just flooded, not planted yet
+            x0, x1 = -A / 2 + i * p + 0.06 * p + w, -A / 2 + (i + 1) * p - 0.06 * p - w
+            grown = 0.14 + 0.1 * ((i * 5 + j * 11) % 4) / 3  # planted a week or two apart
+            for x in np.arange(x0 + spacing / 2, x1, spacing):
+                ya, yb_ = float(yb(j, x)) + w, float(yb(j + 1, x)) - w
+                if yb_ - ya > 0.3:
+                    h = grown + 0.03 * math.sin(3.1 * x + j)
+                    zc = base[j] + 0.03 + (WATER_D + h - 0.03) / 2
+                    m.add(GRASS, *_bar((x, ya, zc), (x, yb_, zc), 0.04, WATER_D + h - 0.03, up=(0.0, 0.0, 1.0),
+                                       seg=max(2.5, p / 6)), piece="rice")
+    ntuft = min(500, int(4 * n * A / 10))
+    for _ in range(ntuft):  # grass along the bunds across the field
+        j = int(rng.integers(1, n)) if n > 1 else 0
+        x = (rng.random() - 0.5) * A * 0.98
+        _tuft(m, x, float(yb(j, x)) + (rng.random() - 0.5) * 0.3 * w, base[min(j, n - 1)] + BUND_H - 0.02, 0.2, rng,
+              piece="grass", blades=4)
+    # ---- the channel down the left side, a gate into each terrace, planks across it
+    cx0, cx1 = -A / 2 - 1.5, -A / 2 - 0.05
+    for j in range(n):
+        y0, y1 = (-A / 2 + j * p, -A / 2 + (j + 1) * p)
+        top = base[j] + 0.4
+        m.add(ds.SOIL, *_box(cx0 - 0.4, y0, 0.0, cx0, y1, top), piece="channel")
+        m.add(ds.SOIL, *_box(cx1 - 0.35, y0, 0.0, cx1, y1, top), piece="channel")
+        if base[j] > 1e-6:
+            m.add(ds.SOIL, *_box(cx0, y0, 0.0, cx1 - 0.35, y1, base[j]), piece="channel")
+        m.add(WATER, *_box(cx0 + 0.01, y0 + 0.01, base[j], cx1 - 0.36, y1 - 0.01, base[j] + 0.22), piece="channel water")
+        if j:  # a little log weir where the channel steps down
+            m.add(sw.BELIAN, *_cyl((cx0, y0, base[j - 1] + 0.1), (cx1 - 0.35, y0, base[j - 1] + 0.1), 0.08, 0.08, 10),
+                  piece="weirs")
+        yg = -A / 2 + (j + 0.5) * p
+        m.add(sw.BAMBOO, *_culm((cx1 - 0.45, yg, base[j] + 0.12), (-A / 2 + w + 0.25, yg, base[j] + 0.12), 0.06, 0.35,
+                                10), piece="water gates")
+        if j % 2 == 0:
+            for q in range(2):  # two planks across the channel
+                yq = yg + 0.9 + q * 0.27
+                m.add(sw.TIMBER_LIGHT, *_box(cx0 - 0.45, yq, base[j] + 0.4, cx1 + 0.05, yq + 0.25, base[j] + 0.45),
+                      piece="planks")
+    # ---- the field hut
+    if hut:
+        hx, hy = -A / 2 - 4.5, -A / 2 + 2.5
+        hw, hd, hf = 2.6, 2.2, 1.2
+        for sx in (-1, 1):
+            for sy in (-1, 1):
+                m.add(sw.BELIAN, *_cyl((hx + sx * hw / 2, hy + sy * hd / 2, 0.0), (hx + sx * hw / 2, hy + sy * hd / 2,
+                                                                                hf + 1.9), 0.07, 0.065, 12),
+                      piece="hut posts")
+        for sy in (-1, 1):
+            m.add(sw.BELIAN, *_box(hx - hw / 2 - 0.1, hy + sy * hd / 2 - 0.05, hf - 0.15, hx + hw / 2 + 0.1,
+                                   hy + sy * hd / 2 + 0.05, hf - 0.03), piece="hut floor")
+        for k in range(int(hw / 0.09)):  # a split-bamboo floor
+            x = hx - hw / 2 + 0.05 + k * 0.09
+            m.add(sw.BAMBOO, *_cyl((x, hy - hd / 2 - 0.05, hf - 0.0), (x, hy + hd / 2 + 0.05, hf), 0.035, 0.035, 8),
+                  piece="hut floor")
+        ze, pitch = hf + 1.75, math.radians(35)
+        half = hd / 2 + 0.5
+        ridge = ze + half * math.tan(pitch)
+        m.add(sw.BELIAN, *_cyl((hx - hw / 2 - 0.4, hy, ridge - 0.12), (hx + hw / 2 + 0.4, hy, ridge - 0.12), 0.05,
+                               0.05, 10), piece="hut posts")
+        for sx in (-1, 1):
+            m.add(sw.BELIAN, *_cyl((hx + sx * hw / 2, hy, hf), (hx + sx * hw / 2, hy, ridge - 0.12), 0.05, 0.05, 10),
+                  piece="hut posts")
+        _thatch_roof(m, hx - hw / 2 - 0.4, hx + hw / 2 + 0.4, hy, ridge, half, pitch, rng)
+        _notched_log(m, (hx + 0.6, hy - hd / 2 - 0.9, 0.0), (hx + 0.6, hy - hd / 2 - 0.05, hf), 3, piece="hut ladder")
+
+
+# =========================================================================== the catalogue
+DESIGNS = (
+    ds.Design("kelabit_nabang_ridge_cut", KIND, "Ridge cutting", "ground",
+              "Kelabit nabang or kawang: a grassed trench cut across a ridge crest as a memorial of a great feast, "
+              "seen against the sky from far off.",
+              (_P("top_w", "Top width", 4.0, 1.0, 8.0), _P("depth", "Depth", 2.5, 0.5, 5.0),
+               _P("length", "Length", 20.0, 5.0, 50.0, step=1.0, decimals=1),
+               _P("slope", "Side slope", 45.0, 30.0, 60.0, step=1.0, unit="deg", decimals=0))),
+    ds.Design("kelabit_perupun_stone_mound", KIND, "Stone mound", "ground",
+              "Kelabit perupun: a great heap of hundreds of river stones with a kerb round its foot, a memorial "
+              "and store of an elite family's wealth.",
+              (_P("diameter", "Diameter", 8.0, 3.0, 15.0, step=0.5), _P("height", "Height", 2.0, 1.0, 3.5),
+               _P("stone", "Stone size", 0.35, 0.15, 0.7, step=0.05),
+               _P("flat", "Top flatness", 0.3, 0.0, 1.0, step=0.1, unit="x", decimals=1))),
+    ds.Design("kelabit_ruma_kadang_gallery", KIND, "Kelabit longhouse", "ground",
+              "Kelabit longhouse (ruma kadang): a long house on stilts, open inside with no family walls, a row of "
+              "family hearths with drying racks along the front gallery and a wide tawa' gallery behind.",
+              (_P("length", "Length", 40.0, 10.0, 80.0, step=1.0, decimals=1), _P("width", "Width", 12.0, 8.0, 18.0),
+               _P("stilt", "Stilt height", 2.0, 1.0, 3.0),
+               _P("families", "Families", 12, 2, 30, step=1, unit="", decimals=0))),
+    ds.Design("kelabit_salt_spring_hut", KIND, "Salt-boiling hut", "ground",
+              "Kelabit and Lun Bawang salt hut: halved oil drums of spring water boiling on a long clay hearth "
+              "under an open shingled shelter, with its bamboo pipe line, spring well and racks of salt tubes.",
+              (_P("length", "Length", 5.0, 3.0, 8.0), _P("width", "Width", 4.0, 3.0, 6.0),
+               _P("pans", "Pans", 4, 2, 8, step=1, unit="", decimals=0),
+               _P("pipe", "Pipe length", 10.0, 2.0, 40.0, step=1.0, decimals=1),
+               _P("racks", "Smoking racks", 1, 0, 2, step=1, unit="", decimals=0))),
+    ds.Design("kelabit_padi_field_bunds", KIND, "Wet padi field", "ground",
+              "Kelabit highland wet padi: flooded rice plots between curving earth bunds stepping down in "
+              "terraces, with their irrigation channel, bamboo water gates, plank crossings and a field hut.",
+              (_P("area", "Area", 100.0, 30.0, 400.0, step=5.0, decimals=0),
+               _P("plot", "Plot size", 25.0, 10.0, 60.0, step=1.0, decimals=0),
+               _P("bund", "Bund width", 0.45, 0.3, 0.6, step=0.05), _P("step", "Terrace step", 0.3, 0.0, 1.5),
+               _P("hut", "Field hut", 0, 0, 1, step=1, unit="", decimals=0))),
+)
+BUILDERS = {k: _built(f) for k, f in {
+    "kelabit_nabang_ridge_cut": _nabang_ridge_cut, "kelabit_perupun_stone_mound": _perupun_stone_mound,
+    "kelabit_ruma_kadang_gallery": _kelabit_longhouse, "kelabit_salt_spring_hut": _salt_hut,
+    "kelabit_padi_field_bunds": _padi_field,
+}.items()}
+
+sw.register(DESIGNS, BUILDERS, words=WORDS)

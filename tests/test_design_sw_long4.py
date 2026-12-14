@@ -7,6 +7,7 @@ import time
 
 import numpy as np
 import pytest
+import shapely
 from scipy.sparse import coo_matrix
 from scipy.sparse.csgraph import connected_components
 
@@ -44,6 +45,26 @@ def _pieces(part) -> int:
     return connected_components(coo_matrix((np.ones(len(e)), (e[:, 0], e[:, 1])), shape=(n, n)), directed=False)[0]
 
 
+def _bits(part) -> list:
+    """The vertices of each separate closed piece of a part (one array per piece)."""
+    V, F = np.asarray(part.vertices), np.asarray(part.faces)
+    uniq, inv = np.unique(np.round(V, 6), axis=0, return_inverse=True)
+    F = inv.ravel()[F]
+    e = np.vstack([F[:, [0, 1]], F[:, [1, 2]]])
+    n = len(uniq)
+    k, lab = connected_components(coo_matrix((np.ones(len(e)), (e[:, 0], e[:, 1])), shape=(n, n)), directed=False)
+    return [uniq[lab == i] for i in range(k)]
+
+
+def _normal_spread(part) -> float:
+    """How thick a roughly flat part is across its own plane (its points' spread along the plane's normal)."""
+    V = np.asarray(part.vertices, float)
+    V = V - V.mean(axis=0)
+    n = np.linalg.svd(V, full_matrices=False)[2][-1]
+    d = V @ n
+    return float(d.max() - d.min())
+
+
 def _tris(key, vals=None) -> int:
     return sum(len(p.faces) for p in ds.build(key, vals))
 
@@ -53,17 +74,18 @@ def _ends(key, end) -> dict:
 
 
 # ------------------------------------------------------------------ every piece
-def test_the_pieces_are_in_the_longhouse_kind():
+@pytest.mark.parametrize("key", KEYS)
+def test_each_piece_is_in_the_longhouse_kind(key):
     assert tuple(d.key for d in sw4.DESIGNS) == KEYS
-    for d in sw4.DESIGNS:
-        assert ds.design(d.key) is d and d.category == "Longhouse" and d.key in ds.BUILDERS
-        assert d.place in ("ground", "facade"), d.key
-        assert 2 <= len(d.params) <= 6, d.key
-        for p in d.params:
-            assert p.lo <= p.default <= p.hi, (d.key, p.key)
-            if p.step == 1:
-                assert p.unit == "" and p.decimals == 0, (d.key, p.key)
-        assert d.tip.endswith(".") and len(d.tip) > 30, d.key
+    d = ds.design(key)
+    assert d in sw4.DESIGNS and d.category == "Longhouse" and d.key in ds.BUILDERS
+    assert d.place in ("ground", "facade"), d.key
+    assert 2 <= len(d.params) <= 6, d.key
+    for p in d.params:
+        assert p.lo <= p.default <= p.hi, (d.key, p.key)
+        if p.step == 1:
+            assert p.unit == "" and p.decimals == 0, (d.key, p.key)
+    assert d.tip.endswith(".") and len(d.tip) > 30, d.key
 
 
 @pytest.mark.parametrize("key", KEYS)
@@ -86,7 +108,7 @@ def test_each_piece_builds_at_every_size_within_its_budget(key):
 
 
 # ------------------------------------------------------------------ the sadau loft
-def test_the_sadau_loft_sits_at_its_height_with_its_ladder():
+def test_iban_sadau_loft_sits_at_its_height_with_its_ladder():
     p = _parts("iban_sadau_loft")
     assert {"posts", "beams", "joists", "floor", "nodes", "floor ties", "edge beam", "ladder", "ladder head",
             "ladder lashing", "lashings", "rice bins", "bin hoops"} <= set(p)
@@ -124,7 +146,7 @@ def _steps(part) -> int:
 
 
 # ------------------------------------------------------------------ the split bamboo floor
-def test_the_split_bamboo_floor_is_strips_over_joists_tied_at_each_crossing():
+def test_iban_split_bamboo_floor_is_strips_over_joists_tied_at_each_crossing():
     p = _parts("iban_split_bamboo_floor")
     assert {"joists", "strips", "nodes", "ties", "battens"} <= set(p)
     s = _size(p["strips"])
@@ -144,7 +166,7 @@ def test_the_split_bamboo_floor_is_strips_over_joists_tied_at_each_crossing():
 
 
 # ------------------------------------------------------------------ the stilt frame
-def test_the_stilt_frame_has_a_post_grid_that_follows_its_bays():
+def test_iban_stilt_frame_has_a_post_grid_that_follows_its_bays():
     p = _parts("iban_stilt_frame")
     assert {"footing stones", "posts", "post forks", "pegs", "beams", "joists", "joist lashings", "tie beams",
             "braces"} <= set(p)
@@ -161,7 +183,7 @@ def test_the_stilt_frame_has_a_post_grid_that_follows_its_bays():
 
 
 # ------------------------------------------------------------------ the tibang rice bin
-def test_the_tibang_is_a_rolled_bark_bin_with_hoops():
+def test_iban_tibang_rice_bin_is_rolled_bark_with_hoops():
     p = _parts("iban_tibang_rice_bin")
     assert {"base", "bark", "seam", "stitches", "hoops", "bindings", "padi", "scoop"} <= set(p) and "lid" not in p
     s = _size(*p.values())
@@ -176,7 +198,7 @@ def test_the_tibang_is_a_rolled_bark_bin_with_hoops():
 
 
 # ------------------------------------------------------------------ the gong ensemble
-def test_the_gong_ensemble_has_its_gongs_on_cords_and_in_the_frame():
+def test_iban_gong_set_has_its_gongs_on_cords_and_in_the_frame():
     p = _parts("iban_gong_set")
     assert {"trough", "carving", "cords", "small gongs", "frame", "big gongs", "hangers", "beaters"} <= set(p)
     assert _pieces(p["small gongs"]) == 6 and _pieces(p["big gongs"]) == 1
@@ -193,7 +215,7 @@ def test_the_gong_ensemble_has_its_gongs_on_cords_and_in_the_frame():
 
 
 # ------------------------------------------------------------------ the log raft landing
-def test_the_log_raft_landing_has_its_logs_walkway_and_bath_hut():
+def test_iban_pengkalan_landing_has_its_logs_walkway_and_bath_hut():
     p = _parts("iban_pengkalan_landing")
     assert {"logs", "cross poles", "lashings", "deck", "walkway", "handrail", "bank", "stones", "mooring posts", "boat",
             "hut posts", "hut screen", "hut floor", "hut rafters", "hut roof", "jar"} <= set(p)
@@ -208,7 +230,7 @@ def test_the_log_raft_landing_has_its_logs_walkway_and_bath_hut():
 
 
 # ------------------------------------------------------------------ the gable with motifs
-def test_the_longhouse_gable_follows_its_width_and_pitch():
+def test_iban_longhouse_gable_front_follows_its_width_and_pitch():
     p = _parts("iban_longhouse_gable_front")
     assert {"infill", "motifs", "red motifs", "bargeboards", "board relief", "tie beam", "king post", "vent",
             "hornbill", "hornbill casque", "hornbill feathers"} <= set(p)
@@ -226,7 +248,7 @@ def test_the_longhouse_gable_follows_its_width_and_pitch():
 
 
 # ------------------------------------------------------------------ the backstrap loom
-def test_the_backstrap_loom_has_its_warps_sticks_and_part_woven_cloth():
+def test_iban_backstrap_loom_has_its_warps_sticks_and_part_woven_cloth():
     p = _parts("iban_backstrap_loom")
     assert {"post", "warp beam", "breast beam", "backstrap", "warps", "cloth", "cloth motif", "shed stick",
             "heddle rod", "heddle loops", "lease sticks", "beater sword", "shuttle", "ties"} <= set(p)
@@ -241,7 +263,7 @@ def test_the_backstrap_loom_has_its_warps_sticks_and_part_woven_cloth():
 
 
 # ------------------------------------------------------------------ the pua kumbu hanging
-def test_the_pua_kumbu_hangs_from_its_pole_with_motifs():
+def test_iban_pua_kumbu_hanging_hangs_from_its_pole_with_motifs():
     p = _parts("iban_pua_kumbu_hanging")
     assert {"pole", "nodes", "pegs", "hanging loops", "cloth", "borders", "border teeth", "outlines", "motif fill",
             "motif lines", "fillers", "fringe"} <= set(p)
@@ -265,7 +287,7 @@ def test_the_pua_kumbu_hangs_from_its_pole_with_motifs():
 
 
 # ------------------------------------------------------------------ the tikai mat
-def test_the_tikai_mat_has_its_pattern_and_rolled_end():
+def test_iban_tikai_mat_has_its_pattern_and_rolled_end():
     p = _parts("iban_tikai_mat")
     assert {"mat", "pattern", "border", "edge binding"} <= set(p) and "roll" not in p
     s = _size(*p.values())
@@ -280,18 +302,178 @@ def test_the_tikai_mat_has_its_pattern_and_rolled_end():
     assert _size(r["roll"])[1] == pytest.approx(1.8, rel=0.02) and _size(r["roll"])[2] > 0.05
 
 
+# ------------------------------------------------------------------ the details: lashings wrap, hoops touch
+def test_iban_split_bamboo_floor_ties_wrap_round_strip_and_joist():
+    p = _parts("iban_split_bamboo_floor")
+    joist_mid = 0.05  # the joists are 10 cm round poles on the ground
+    strip_top = _span(p["strips"])[1][2]
+    for v in _bits(p["ties"]):  # each tie goes over the strip and down under the joist's middle
+        assert v[:, 2].min() < joist_mid - 0.04 and v[:, 2].max() > strip_top - 0.004
+    poles = _parts("iban_split_bamboo_floor", poles=1)
+    pole_top = _span(poles["poles"])[1][2]
+    for v in _bits(poles["ties"]):
+        assert v[:, 2].min() < joist_mid - 0.04 and v[:, 2].max() >= pole_top - 0.01
+        assert np.ptp(v[:, 1]) > 0.1  # round the joist on both sides, not a peg through it
+    big = _parts("iban_split_bamboo_floor", length=30.0, width=12.0, strip=0.06, spacing=0.3)
+    assert 0 < _pieces(big["ties"]) < 30 * 12 / 0.06 / 0.3  # tied on fewer joists on the biggest floors
+
+
+def test_iban_sadau_loft_ties_wrap_its_joists_and_the_ladder_bears_on_the_edge():
+    p = _parts("iban_sadau_loft")
+    lo, hi = _span(p["joists"])
+    zj = (lo[2] + hi[2]) / 2  # the joists' middle under the slats
+    for v in _bits(p["floor ties"]):  # round under the joist (5 cm round), over the slat
+        assert v[:, 2].min() < zj - 0.04 and v[:, 2].max() > 2.4
+    front = _span(p["floor"])[0][1]
+    assert _span(p["ladder"])[1][1] >= front  # the pole's top leans on the floor's edge beam
+    # the rice bins are small tibangs: bark, seam, stitches and hoops
+    assert {"rice bins", "bin hoops", "bin seam", "bin stitches"} <= set(p)
+
+
+TIBANG_R = 0.6
+
+
+def _radius(V):
+    return np.hypot(V[:, 0], V[:, 1])
+
+
+def test_iban_tibang_rice_bin_bark_has_relief_and_hoops_bear_on_it():
+    p = _parts("iban_tibang_rice_bin")
+    bark = np.asarray(p["bark"].vertices)
+    ang = np.degrees(np.arctan2(bark[:, 1], bark[:, 0]))
+    seam = sw4.TIBANG_SEAM_DEG
+    away = np.abs((ang - seam + 180) % 360 - 180) > 45  # away from the seam's overlap
+    r = _radius(bark)
+    outer = r > np.median(r[away])
+    relief = []
+    for a0 in range(-180, 180, 5):  # in each 5 degree slice, the bark's ridges stand out 3-8 mm
+        sl = away & outer & (ang >= a0) & (ang < a0 + 5)
+        if sl.sum() > 4:
+            relief.append(np.ptp(r[sl]))
+    assert np.median(relief) >= 0.003
+    bark_out = np.percentile(r[away & outer], 90)
+    for v in _bits(p["hoops"]):
+        inner = _radius(v).min()
+        assert bark_out - 0.008 <= inner <= bark_out + 0.001  # each hoop bears on the bark, no gap
+    # the seam faces the front, where the tile and the default view see it
+    c = np.asarray(p["seam"].vertices).mean(axis=0)
+    assert c[1] < -0.4 * TIBANG_R
+    # the stitches cross over the batten (an X across its width), not dots inside it
+    seam_out = _radius(np.asarray(p["seam"].vertices)).max()
+    sts = _bits(p["stitches"])
+    assert len(sts) >= 16
+    for v in sts:
+        assert _radius(v).max() > seam_out
+        t = np.array([-c[1], c[0], 0.0]) / np.hypot(c[0], c[1])
+        assert np.ptp(v @ t) >= 0.025  # across the 3 cm batten
+    assert "rim" in p  # the bark's rolled top edge
+
+
+def test_iban_pengkalan_landing_lashings_wrap_pole_and_log():
+    p = _parts("iban_pengkalan_landing")
+    pole_top = _span(p["cross poles"])[1][2]
+    log_mid = _span(p["logs"])[1][2] / 2
+    bits = _bits(p["lashings"])
+    assert len(bits) >= 2 * 6 * 5  # two turns or more at each of the 6 logs x 5 poles
+    for v in bits:
+        assert v[:, 2].max() > pole_top and v[:, 2].min() < log_mid
+
+
+def test_iban_pengkalan_landing_bank_is_a_shaped_slope_with_steps_roots_and_grass():
+    p = _parts("iban_pengkalan_landing")
+    assert {"bank", "bank steps", "roots", "grass", "stones"} <= set(p)
+    bank = np.asarray(p["bank"].vertices)
+    assert len(p["bank"].faces) > 500
+    top = bank[bank[:, 2] > 1.0]
+    # the top edge is uneven: along x, the bank's top height wanders
+    xs = np.round(top[:, 0], 1)
+    tops = [top[xs == x, 2].max() for x in np.unique(xs)]
+    assert np.ptp(tops) > 0.05
+    assert _span(p["bank"])[1][2] <= 3.0 + 0.15
+    assert _pieces(p["bank steps"]) >= 4  # notched log steps up the worn path
+
+
+def test_iban_pengkalan_landing_hut_roof_is_thick_layered_atap():
+    p = _parts("iban_pengkalan_landing")
+    assert {"hut roof", "hut battens", "hut rafters"} <= set(p)
+    assert _normal_spread(p["hut roof"]) >= 0.07  # thick butts and overlapping courses, not a board
+    assert _pieces(p["hut roof"]) >= 8
+
+
+def test_iban_longhouse_gable_front_motifs_fill_the_infill():
+    p = _parts("iban_longhouse_gable_front")
+    Hg = 6.0 * math.tan(math.radians(35))
+    motif = [p[w] for w in ("motifs", "red motifs", "black motifs", "yellow motifs") if w in p]
+    V = np.vstack([np.asarray(m.vertices) for m in motif])
+    assert np.ptp(V[:, 2]) >= 0.7 * Hg  # the motifs climb most of the gable, not a band at its foot
+    from scipy.spatial import cKDTree
+
+    tree = cKDTree(V[:, [0, 2]])
+    xs, zs = np.meshgrid(np.linspace(-6, 6, 60), np.linspace(0.45 * Hg, 0.8 * Hg, 20))
+    pts = np.column_stack([xs.ravel(), zs.ravel()])
+    inside = np.abs(pts[:, 0]) < (Hg - pts[:, 1]) / math.tan(math.radians(35)) - 0.4
+    d, _ = tree.query(pts[inside])
+    assert (d < 0.35).mean() > 0.6  # the upper half is painted too
+    # the boards keep within the gable's width and stand on its foot; a backing board closes the plank gaps
+    lo, hi = _span(*p.values())
+    assert hi[0] - lo[0] == pytest.approx(12.0, abs=0.05) and lo[2] >= -1e-6
+    assert "backing" in p and _size(p["backing"])[0] == pytest.approx(12.0, rel=0.02)
+
+
+def test_iban_pua_kumbu_hanging_field_is_packed_and_starts_at_the_floor():
+    for motif in (1, 2, 3, 4):
+        outs, fills, inner, fillers = sw4._pua_field(1.0, 1.8, motif, 2, 0.0, 0.0)
+        area = shapely.unary_union([outs, fills, fillers]).area
+        assert area >= 0.4 * 1.0 * 1.8, motif
+    croc = sw4.crocodile_parts(wings=True)
+    assert croc["wings"].intersection(croc["legs"]).area < 1e-6  # the wings spring from the back, clear of the legs
+    p = _parts("iban_pua_kumbu_hanging")
+    assert _span(*p.values())[0][2] == pytest.approx(0.0, abs=0.003)  # the fringe's ends at the origin
+    assert "flying crocodile" in ds.design("iban_pua_kumbu_hanging").tip
+    sword = _parts("iban_backstrap_loom")["beater sword"]
+    assert len(sword.faces) > 100 and _size(sword)[0] > 1.0 + 0.3  # a bevelled blade with a handle
+
+
+def test_iban_tikai_mat_is_plaited_on_the_diagonal_with_hooks_and_a_hem():
+    p = _parts("iban_tikai_mat")
+    assert {"strips", "pattern", "border", "hem"} <= set(p)
+    for w in ("strips", "pattern"):  # the floats run at 45 degrees both ways (a 2/2 twill on the bias)
+        V, F = np.asarray(p[w].vertices), np.asarray(p[w].faces)
+        t = V[F]
+        n = np.cross(t[:, 1] - t[:, 0], t[:, 2] - t[:, 0])
+        n /= np.linalg.norm(n, axis=1)[:, None]
+        side = np.abs(n[:, 2]) < 0.3
+        diag = np.abs(np.abs(n[side, 0]) - np.abs(n[side, 1])) < 0.1
+        assert diag.mean() > 0.8, w
+        assert (n[side, 0] * n[side, 1] > 0.1).any() and (n[side, 0] * n[side, 1] < -0.1).any(), w
+    # the hem is a folded band 1-2 cm wide along the edge
+    hem = np.asarray(p["hem"].vertices)
+    long_edge = hem[(hem[:, 1] < -0.8) & (np.abs(hem[:, 0]) < 0.8)]
+    assert 0.01 <= np.ptp(long_edge[:, 1]) <= 0.03
+    # pattern 3 draws hooks: curls that wrap round a cell on all four sides
+    n = 48
+    I, J = np.meshgrid(np.arange(n), np.arange(n), indexing="ij")
+    mask = sw4.tikai_pattern(3, I, J, n, n)
+    curled = 0
+    for i in range(3, n - 3):
+        for j in range(3, n - 3):
+            if not mask[i, j] and mask[i + 1:i + 4, j].any() and mask[i - 3:i, j].any() and \
+                    mask[i, j + 1:j + 4].any() and mask[i, j - 3:j].any():
+                curled += 1
+    assert curled >= 8
+
+
 # ------------------------------------------------------------------ the panel
-def test_the_pieces_show_in_the_designs_panel(qapp):
+@pytest.mark.parametrize("key", KEYS)
+def test_each_piece_shows_in_the_designs_panel(qapp, key):
     from postterra_sketchmapper.ui.designs_panel import design_pixmap, tile_text
 
-    shown = [d.key for d in ds.in_category("Longhouse")]
-    for key in KEYS:
-        assert key in shown, key
-        for line in tile_text(ds.design(key).name).split("\n"):
-            assert len(line) <= 16, (key, line)
-        t = time.perf_counter()
-        img = design_pixmap(key).toImage()
-        assert time.perf_counter() - t < 3.0, key
-        alpha = np.array([img.pixelColor(x, y).alpha() for x in range(0, img.width(), 4)
-                          for y in range(0, img.height(), 4)])
-        assert (alpha > 0).mean() > 0.04, key  # something is drawn
+    assert key in [d.key for d in ds.in_category("Longhouse")], key
+    for line in tile_text(ds.design(key).name).split("\n"):
+        assert len(line) <= 16, (key, line)
+    t = time.perf_counter()
+    img = design_pixmap(key).toImage()
+    assert time.perf_counter() - t < 3.0, key
+    alpha = np.array([img.pixelColor(x, y).alpha() for x in range(0, img.width(), 4)
+                      for y in range(0, img.height(), 4)])
+    assert (alpha > 0).mean() > 0.04, key  # something is drawn

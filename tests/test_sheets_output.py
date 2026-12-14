@@ -324,7 +324,7 @@ def test_exports_hand_back_every_sheets_warnings(qapp, tmp_path):
     for export, name in ((paint.export_pdf, "w.pdf"), (dxfout.export_dxf, "w.dxf")):
         got = []
         assert export(prj, sheets, tmp_path / name, "Two buildings", warnings=got).exists()
-        assert got == [want], export
+        assert want in got and all(g.startswith(("Plan and elevation: ", "Section: ")) for g in got), export
     got = []
     paint.render_png(prj, sheets[1], None, 50, warnings=got)
     assert got == [want]

@@ -782,6 +782,7 @@ def test_view_extent_asks_the_kind(reg):
 
 
 def test_site_extent_covers_the_ground_and_contributors(reg):
+    assert kinds.view_extent(Project(), ViewSpec("site", 100)) is None  # nothing to cover
     prj = design_box()
     assert kinds.view_extent(prj, ViewSpec("site", 100)) == pytest.approx((10.0, 6.0))
     _terrain(prj, z=-0.5)  # -50 .. 60
@@ -789,7 +790,7 @@ def test_site_extent_covers_the_ground_and_contributors(reg):
     reg(register_contributor(("site",), lambda ctx: None, extent=lambda prj, spec: (-50.0, -50.0, 200.0, 0.0)))
     reg(register_contributor(("plan",), lambda ctx: None, extent=lambda prj, spec: (-900.0, 0.0, 0.0, 0.0)))
     assert kinds.view_extent(prj, ViewSpec("site", 100)) == pytest.approx((250.0, 110.0))
-    assert kinds.view_extent(Project(), ViewSpec("site", 100)) is None
+    assert kinds.view_extent(Project(), ViewSpec("site", 100)) == pytest.approx((250.0, 50.0))  # what it draws
 
 
 def test_broken_extensions_leave_a_note_on_stderr(reg, capsys):

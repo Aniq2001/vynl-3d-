@@ -375,20 +375,23 @@ def _windowed_skin(x, y, s=0.5):
         _vface((x, y + s), (x, y), 0, 3)
 
 
-def test_100_retried_loops_beside_1000_doubled_boxes_cut_in_under_a_second():
-    """100 such boxes beside the 1000 doubled ones, in one model: each of the 100 is cut again below the plane and
-    kept (the first cut runs along 1.7 of its 2 m), checked only against the first cut's segments near it, not
-    against all 16 thousand of the doubled boxes'."""
+def test_a_retried_loop_is_measured_only_against_the_first_cut_near_it():
+    """100 such boxes cut again below the plane, against the first cut of themselves and of 1000 doubled boxes beside
+    them (17 thousand segments, as _item_regions passes them): each loop is kept (the first cut runs along 1.7 of its
+    2 m), measured only against the segments within ALONG of it. Against all of them per loop this took 0.65 s."""
     import time
     import shapely
-    tris = np.concatenate([(lambda V, F: V[F])(*box_mesh(i % 32, i // 32, 0, i % 32 + 0.5, i // 32 + 0.5, 3))
-                           for i in range(1000)])
+    from postterra_sketchmapper.sheets import section
+    boxes = np.concatenate([(lambda V, F: V[F])(*box_mesh(i % 32, i // 32, 0, i % 32 + 0.5, i // 32 + 0.5, 3))
+                            for i in range(1000)])
+    boxes = np.concatenate([boxes, boxes[:, ::-1]])
     skins = np.array([t for j in range(100) for t in _windowed_skin(j % 32, -2 - j // 32)], float)
-    tris = np.concatenate([tris, tris[:, ::-1], skins])
+    tris = np.concatenate([boxes, skins])
+    again = np.r_[np.zeros(len(boxes), bool), np.ones(len(skins), bool)]
+    first = section._crossings(tris, (0, 0, 1.2 + section.NUDGE), PLAN_DOWN)[0]
     t = time.perf_counter()
-    c = _plan_cut(tris)
+    got = section._retried(tris, again, first, np.array([0, 0, 1.2 - section.NUDGE]), PLAN_DOWN, _proj_plan())
     took = time.perf_counter() - t
-    want = shapely.union_all([_grid_squares(1000)] + [_mm(j % 32, -2 - j // 32, j % 32 + 0.5, -1.5 - j // 32)
-                                                       for j in range(100)])
-    assert len(c.regions) == 1100 and _filled(c).symmetric_difference(want).area < 1e-3
-    assert took < 1.0, f"{took:.2f} s"
+    want = shapely.union_all([_mm(j % 32, -2 - j // 32, j % 32 + 0.5, -1.5 - j // 32) for j in range(100)])
+    assert len(got) == 100 and shapely.union_all(got).symmetric_difference(want).area < 1e-3
+    assert took < 0.3, f"{took:.2f} s"

@@ -263,17 +263,22 @@ def _filled(loops2d) -> list:
     if m == 0:
         return []
     # a loop is inside another that is bigger and holds a point of it (its representative point); the loops of one
-    # body do not cross, so the point decides
-    areas = [p.area for p in shells]
+    # body do not cross, so the point decides. The pairs (inner, outer) come from an STRtree, not from m x m tests.
+    areas = np.array([p.area for p in shells])
     probes = [p.representative_point() for p in shells]
-    inside = [[i != j and areas[i] < areas[j] and shells[j].contains(probes[i]) for j in range(m)] for i in range(m)]
-    depth = [sum(row) for row in inside]
+    inner, outer = shapely.STRtree(shells).query(probes, predicate="within") if m > 1 else np.zeros((2, 0), np.int64)
+    ok = (inner != outer) & (areas[inner] < areas[outer])
+    inner, outer = inner[ok], outer[ok]
+    depth = np.bincount(inner, minlength=m)
+    holes_of = [[] for _ in range(m)]  # each loop's holes, in loop order
+    for h, i in sorted(zip(inner.tolist(), outer.tolist())):
+        if depth[h] % 2 == 1 and depth[h] == depth[i] + 1:
+            holes_of[i].append(h)
     out = []
     for i in range(m):
         if depth[i] % 2:
             continue
-        holes = own[i] + [list(shells[h].exterior.coords) for h in range(m)
-                          if depth[h] % 2 == 1 and inside[h][i] and depth[h] == depth[i] + 1]
+        holes = own[i] + [list(shells[h].exterior.coords) for h in holes_of[i]]
         poly = Polygon(shells[i].exterior.coords, holes)
         if not poly.is_valid:
             poly = poly.buffer(0)

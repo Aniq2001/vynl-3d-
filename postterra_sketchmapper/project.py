@@ -963,8 +963,8 @@ class Project(GroupOps):
                              for i, st in enumerate(self.stickers) if st.building_id in ids}}
 
     def _apply_pose(self, base, poly_fn, sticker_fn, solid_fn=None, matrix=None):
-        """*matrix*: the 4x4 move the buildings make (a roof piece goes with them); without it a roof piece is
-        fitted to its changed walls again (_refit_roofs)."""
+        """*matrix*: the 4x4 move the buildings make (a roof piece goes with them); without it a roof piece locked
+        to its walls is fitted to them again (_refit_roofs), and a free one stays where it is."""
         for i, b in enumerate(self.buildings):
             if b.id in base["buildings"]:
                 b0 = base["buildings"][b.id]
@@ -2659,10 +2659,11 @@ class Project(GroupOps):
         return self.building_mesh
 
     def _refit_roofs(self):
-        """Each roof piece fitted to its walls again when they changed (a wall pushed, the height changed): a roof
-        made from settings is made again on them (its cuts made again); a roof edited by hand, or one its settings
-        can't make there, stays as it was, moved up or down with the eaves, and last_roof_note says so. Never
-        raises; also keeps each building's top_z (walls and roof together)."""
+        """Each roof piece locked to its walls (RoofSpec.locked) fitted to them again when they changed (a wall
+        pushed, the height changed): a roof made from settings is made again on them (its cuts made again); a roof
+        edited by hand, or one its settings can't make there, stays as it was, moved up or down with the eaves, and
+        last_roof_note says so. A free roof stays where it is (roof_alone.py). Never raises; also keeps each
+        building's top_z (walls and roof together)."""
         from . import roofs, wallcut
 
         self.last_roof_note = ""

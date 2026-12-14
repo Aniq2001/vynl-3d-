@@ -265,6 +265,6 @@ def test_cut_material_is_all_filled(case):
     assert want.area > 100
     drawn = shapely.union_all([r.polygon for r in ctx.cut.regions])
     missing = want.difference(drawn)
-    parts = sorted(shapely.get_parts(missing), key=lambda g: -g.area)
+    parts = sorted([g for g in shapely.get_parts(missing) if not g.is_empty], key=lambda g: -g.area)
     at = [np.round(g.representative_point().coords[0], 1).tolist() for g in parts[:3]]
     assert missing.area <= MISSING_MM2, f"{missing.area:.1f} of {want.area:.0f} mm2 of cut material unfilled at {at}"

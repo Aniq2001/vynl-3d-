@@ -2,9 +2,8 @@
 and of St Peter Church's plan (when the project is on this PC). When POSTTERRA_SHEETS_SHOTS names a folder, the PNGs
 are also saved there for a person to look at.
 
-Per picture: the page size; a sensible share of dark pixels; ink inside the title block and inside every placed
-view; every view the layout did not warn about inside the view area; nothing at all between the page edge and the
-frame."""
+Per picture: no layout warnings; the page size; a sensible share of dark pixels; ink inside the title block and
+inside every placed view; every view inside the view area; nothing at all between the page edge and the frame."""
 import os
 from pathlib import Path
 
@@ -24,8 +23,9 @@ EDGE_CLEAR = 0.6  # mm inside the frame line's middle that the clear border stop
 
 
 def _sample_sheets():
-    """Task 10's two sample sheets (tests/test_sheets_output.py _real)."""
-    s1 = Sheet(name="Plan and elevation", paper="A3", landscape=True, title="GROUND FLOOR PLAN", number="1",
+    """Task 10's two sample sheets (tests/test_sheets_output.py _real). Sheet 1 is on A2: the plan and the elevation
+    at 1:100 with their dimension chains do not both fit on A3 (the layout warns and the elevation overprints)."""
+    s1 = Sheet(name="Plan and elevation", paper="A2", landscape=True, title="GROUND FLOOR PLAN", number="1",
                views=[ViewSpec("plan", 100), ViewSpec("elevation", 100, options={"side": "S"})])
     s2 = Sheet(name="Section", paper="A4", landscape=False, title="SECTION", number="2",
                views=[ViewSpec("section", 100, options={"origin": [5, 3, 0], "normal": [1, 0, 0]})])
@@ -86,6 +86,7 @@ def test_sheet_picture(qapp, name):
     prj, sheet = make(), sheet_of()
     img = paint.render_png(prj, sheet, None, DPI, project_name)
     sd = layout.compose(prj, sheet, project_name)  # the same layout, for where the views and title block sit
+    assert sd.warnings == []  # a sample sheet fits: no view overprints the notes, the scale bar or the title block
     shots = os.environ.get("POSTTERRA_SHEETS_SHOTS")
     if shots:
         Path(shots).mkdir(parents=True, exist_ok=True)
@@ -115,11 +116,9 @@ def test_sheet_picture(qapp, name):
         assert _ink(_region(rgb, h, (x0, y0 + layout.VIEW_TITLE_BAND, x1, y1))) > 100, spec.kind
         assert _ink(_region(rgb, h, (x0, y0, x1, y0 + layout.VIEW_TITLE_BAND))) > 20, f"{spec.kind} title"
 
-    # a view the layout did not warn about stays inside the view area (off the title block and the notes)
+    # every view stays inside the view area (off the title block and the notes)
     ax0, ay0, ax1, ay1 = layout.view_area(sheet)
     for res_title, (x0, y0, x1, y1) in zip(_titles(prj, sheet), sd.boxes):
-        if any(wn.startswith(res_title) for wn in sd.warnings):
-            continue
         assert ax0 - 1e-6 <= x0 and x1 <= ax1 + 1e-6 and ay0 - 1e-6 <= y0 and y1 <= ay1 + 1e-6, \
             (res_title, (x0, y0, x1, y1), (ax0, ay0, ax1, ay1))
 

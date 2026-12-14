@@ -159,7 +159,7 @@ def test_one_copy_moved_painted_hidden_or_deleted_leaves_the_others(open_window)
     win.render_model()
     assert not _actors(win, b) and len(win.model_actors) == 6
     win.hidden_models = set()
-    prj.delete_items([], [d])
+    prj.remove_models([d])
     win.render_model()
     assert len(win.model_actors) == 6
     _check_places(win)
@@ -212,7 +212,7 @@ def _glyphs(win):
 def _glyph_points(glyph):
     """Every point the glyph actor draws."""
     from vtkmodules.util.numpy_support import vtk_to_numpy
-    from vtkmodules.vtkCommonMath import vtkMath
+    from vtkmodules.vtkCommonCore import vtkMath
 
     mapper = glyph.GetMapper()
     data = mapper.GetInputDataObject(0, 0)

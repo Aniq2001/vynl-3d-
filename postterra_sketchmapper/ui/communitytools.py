@@ -89,49 +89,53 @@ class CommunityTools:
         panel = getattr(self, "designs_panel", None)
         return panel.community if panel is not None else None
 
+    def _community_views(self) -> list:
+        """Every Community view open: the Designs panel's Community kind and the 3D Warehouse's Community page."""
+        views = [self._community_view(), getattr(getattr(self, "_wh_window", None), "community_page", None)]
+        return [v for v in views if v is not None]
+
     def refresh_community(self, force: bool = False):
         """Fetch the list of shared presets (at most once an hour, unless *force*) and show it."""
         self.community.refresh(self._community_listed, force=force)
 
     def _community_listed(self, entries, status):
-        view = self._community_view()
-        if view is None:
+        views = self._community_views()
+        if not views:
             return
         c = self.community
         entries = [e for e in entries if e.kind != "theme"]  # themes are in the Theme studio
         if status == "offline":
             entries = [e for e in entries if c.downloaded(e)]
-        view.show_entries(entries, status, downloaded={e.id for e in entries if c.downloaded(e)})
+        for view in views:
+            view.show_entries(entries, status, downloaded={e.id for e in entries if c.downloaded(e)})
         for e in entries:
             c.thumb(e, lambda png, eid=e.id: self._community_thumb(eid, png))
 
     def _community_thumb(self, eid, png):
-        view = self._community_view()
-        if view is None or png is None:
+        if png is None:
             return
         pm = QtGui.QPixmap()
         if pm.loadFromData(png, "PNG"):
-            view.set_picture(eid, pm)
+            for view in self._community_views():
+                view.set_picture(eid, pm)
 
     def _remove_community_download(self, entry):
         self.community.remove_download(entry)
-        view = self._community_view()
-        if view is not None:
+        for view in self._community_views():
             view.set_downloaded(entry.id, False)
         self.statusBar().showMessage(f"Removed the download of {entry.name}: a click fetches it again")
 
     # ------------------------------------------------------------------ placing a preset
     def start_preset(self, entry) -> None:
         """A Community tile was clicked: download the preset once (checked), then place it."""
-        view = self._community_view()
-        if view is not None and not self.community.downloaded(entry):
-            view.set_note(entry.id, "Downloading…")
+        if not self.community.downloaded(entry):
+            for view in self._community_views():
+                view.set_note(entry.id, "Downloading…")
         self.community.download(entry, lambda preset, status: self._preset_got(entry, preset, status))
 
     def _preset_got(self, entry, preset, status):
-        view = self._community_view()
         notes = {"newer": pr.NEWER, "bad": "Could not be checked", "offline": "No internet"}
-        if view is not None:
+        for view in self._community_views():
             view.set_note(entry.id, notes.get(status, ""))
             view.set_downloaded(entry.id, self.community.downloaded(entry))
         if status == "ok" and preset is not None:

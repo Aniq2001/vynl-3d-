@@ -151,10 +151,6 @@ def _view_poly(ctx, poly) -> list:
     return out
 
 
-def _door_keys(ctx) -> set:
-    return {it.key for it in ctx.scene.items if it.door}
-
-
 def swings(item) -> bool:
     """True for a door drawn as a swing on plans (panel, double, glass, arched ...); sliding doors, shutters and
     garage doors keep their own geometry."""
@@ -232,29 +228,6 @@ def arrow_dimension(a, b, out, text, rgb=INK) -> Drawing:
 
 
 # ---- what a plan's chains go round ------------------------------------------------------------------------------------
-
-def plan_outline(ctx):
-    """The union of the building footprints and the cut regions in view mm (doors left out), corners on straight
-    walls dropped; None when there is nothing."""
-    doors = _door_keys(ctx)
-    parts = []
-    for it in ctx.scene.items:
-        if it.door or getattr(it, "footprint", None) is None:
-            continue
-        parts.extend(_view_poly(ctx, it.footprint))
-    if ctx.cut is not None:
-        for r in ctx.cut.regions:
-            if r.key not in doors:
-                parts.extend(_polys(r.polygon))
-    if not parts:
-        return None
-    try:
-        u = unary_union(parts).simplify(SIMPLIFY * _k(ctx), preserve_topology=True)
-    except Exception:
-        return None
-    ps = _polys(u)
-    return unary_union(ps) if ps else None
-
 
 def _linear(g):
     """Every ring and line of a geometry."""

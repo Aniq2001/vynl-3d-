@@ -98,6 +98,9 @@ class MeshModel:
     # a glTF in Earth-centred coordinates (CESIUM_RTC / 3D Tiles), turned to east / north / up metres: where its
     # (0, 0, 0) is, {lat, lon, h (above the WGS 84 ellipsoid), how}; None for other models
     earth: dict | None = None
+    # what the reader has to say about the file, shown when it is imported ("65 items of the file could not be
+    # read"); "" when nothing
+    note: str = ""
 
     def combined(self):
         """All parts merged into one (vertices, faces) pair."""

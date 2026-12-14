@@ -280,6 +280,13 @@ def _lashing(m, p, d, r, turns=3, piece="lashings", n=12):
         m.add(sw.RATTAN, *_lathe_at(prof, c, d, n), piece=piece)
 
 
+def _shift_all(m, d):
+    """Move everything drawn so far by *d*."""
+    for vs, _f in m.groups.values():
+        for i, v in enumerate(vs):
+            vs[i] = v + np.asarray(d, float)
+
+
 def _turn_all(m, angle):
     """Turn everything drawn so far *angle* about the upright through the origin."""
     c, s_ = math.cos(angle), math.sin(angle)
@@ -289,18 +296,47 @@ def _turn_all(m, angle):
 
 
 def _tree(m, x, y, z, h, rng):
-    """A forest tree: a leaning trunk with buttress flare and a crown of three leafy masses."""
+    """A hill-forest tree: a leaning trunk flaring into plank buttresses at its foot, five or six branches forking
+    up and out from its upper third, each ending in a layered crown of leaf clusters (shaded under, sunlit on top),
+    and a cluster on the leader."""
     lean = (rng.random() - 0.5) * 0.08 * h
-    zs = np.linspace(0.0, 0.72 * h, 6)
-    m.add(sw.BARK, *ds._tube([(x + lean * (t / h), y, z - 0.05 + t) for t in zs],
-                             [0.05 * h * (1.0 - 0.5 * t / h) + (0.04 * h if t == 0 else 0.0) for t in zs], 12),
+    zs = np.linspace(0.0, 0.72 * h, 7)
+    rt = 0.045 * h
+
+    def axis(t):  # the trunk's middle at height t over its foot
+        return np.array([x + lean * (t / h), y, z - 0.05 + t])
+
+    m.add(sw.BARK, *ds._tube([tuple(axis(t)) for t in zs], [rt * (1.0 - 0.5 * t / h) for t in zs], 14),
           piece="trunks")
-    d = 0.42 * h
-    top = (x + 0.72 * lean, y, z + 0.72 * h)
-    for k, colour in enumerate((ds.LEAF, ds.LEAF_DARK, ds.LEAF_LIGHT)):
-        a = 2 * math.pi * k / 3 + rng.random()
-        m.add(colour, *ds._ellipsoid(top[0] + 0.22 * d * math.cos(a), top[1] + 0.22 * d * math.sin(a),
-                                     top[2] + 0.1 * d * k, 0.45 * d, 0.45 * d, 0.32 * d, 14, 7), piece="crowns")
+    for k in range(4):  # plank buttresses: thin fins running out from the trunk's foot
+        a = 2 * math.pi * (k + 0.3 * rng.random()) / 4
+        d = np.array([math.cos(a), math.sin(a)])
+        reach, high = (2.2 + 0.8 * rng.random()) * rt, (2.5 + 1.0 * rng.random()) * rt
+        fin = Polygon([(0.0, -0.05), (reach, -0.05), (0.35 * reach, 0.25 * high), (0.0, high)])
+        V, F = ds.extrude(fin, np.array([d[0], d[1], 0.0]), np.array([0.0, 0.0, 1.0]), -0.22 * rt, 0.22 * rt)
+        m.add(sw.BARK, V + axis(0.0) + (0.0, 0.0, 0.05), F, piece="buttress roots")
+    nb = 5 + int(rng.random() < 0.5)
+    top = axis(0.72 * h)
+    tips = [top + np.array([0.0, 0.0, 0.14 * h])]
+    for k in range(nb):  # branches forking up and out, each ending in a crown cluster
+        a = 2 * math.pi * (k + 0.4 * rng.random()) / nb
+        z0 = 0.5 * h + 0.2 * h * k / nb
+        p0 = axis(z0)
+        out = (0.22 + 0.1 * rng.random()) * h
+        p1 = p0 + np.array([out * math.cos(a), out * math.sin(a), (0.2 + 0.12 * rng.random()) * h])
+        m.add(sw.BARK, *_cyl(p0, p1, 0.4 * rt, 0.15 * rt, 8), piece="branches")
+        tips.append(p1)
+    for k, c in enumerate(tips):  # each crown: a shaded underlayer, a mass of clusters, sunlit tops
+        d = (0.2 + 0.05 * rng.random()) * h
+        m.add(ds.LEAF_DARK, *ds._ellipsoid(c[0], c[1], c[2] - 0.15 * d, 1.1 * d, 1.1 * d, 0.32 * d, 12, 6),
+              piece="shaded leaves")
+        for q in range(3):
+            a = 2 * math.pi * (q + rng.random() * 0.5) / 3
+            m.add(ds.LEAF, *ds._ellipsoid(c[0] + 0.55 * d * math.cos(a), c[1] + 0.55 * d * math.sin(a),
+                                          c[2] + 0.12 * d * rng.random(), 0.62 * d, 0.58 * d, 0.38 * d, 10, 6),
+                  piece="crowns")
+        m.add(ds.LEAF_LIGHT, *ds._ellipsoid(c[0], c[1], c[2] + 0.28 * d, 0.6 * d, 0.6 * d, 0.3 * d, 10, 6),
+              piece="sunlit leaves")
 
 
 def _fit(m, axis, lo, hi):
@@ -324,22 +360,30 @@ def _tuft(m, x, y, z, h, rng, colour=GRASS, piece="grass tufts", blades=5):
 
 
 def _fern(m, x, y, z, size, rng, piece="ferns", fronds=7):
-    """A fern clump: fronds arching out and down, each a chain of thin blades with leaflets along it."""
+    """A fern clump: fronds arching out and down from a tight crown, each a midrib of six lengths with a pair of
+    leaflets (pinnae) off every length, long near the frond's base and shortening to its tip, each pinna tapering
+    and angled forward along the frond."""
     for k in range(fronds):
         a = 2 * math.pi * (k + 0.4 * rng.random()) / fronds
         L = size * (0.7 + 0.5 * rng.random())
         c, s = math.cos(a), math.sin(a)
         pts = [np.array([x, y, z])]
-        for i in range(1, 5):  # rises, then arches over
-            t = i / 4
+        for i in range(1, 7):  # rises, then arches over
+            t = i / 6
             pts.append(np.array([x + c * L * t, y + s * L * t, z + L * (0.75 * t - 0.65 * t * t)]))
-        for i in range(4):
-            w = 0.09 * size * (1.0 - 0.18 * i)
-            m.add(ds.LEAF_DARK, *_stick(pts[i], pts[i + 1], w, 0.006, up=(0.0, 0.0, 1.0)), piece=piece)
+        for i in range(6):
+            w = 0.05 * size * (1.0 - 0.12 * i)
+            m.add(ds.LEAF_DARK, *_stick(pts[i], pts[i + 1], w, 0.006, up=(0.0, 0.0, 1.0)), piece="fern stems")
+            if i == 0:
+                continue
             mid = (pts[i] + pts[i + 1]) / 2
-            for side in (-1.0, 1.0):  # a leaflet each side
-                tip = mid + np.array([-s * side, c * side, 0.1]) * 0.16 * size * (1.0 - 0.2 * i)
-                m.add(ds.LEAF, *_stick(mid, tip, 0.05 * size, 0.004, up=(0.0, 0.0, 1.0)), piece=piece)
+            along = (pts[i + 1] - pts[i]) / np.linalg.norm(pts[i + 1] - pts[i])
+            for side in (-1.0, 1.0):  # a tapering pinna each side, swept forward
+                ln = 0.2 * size * (1.0 - 0.13 * i)
+                tip = mid + np.array([-s * side, c * side, 0.0]) * ln + along * 0.45 * ln + (0.0, 0.0, -0.1 * ln)
+                V, F = _stick(mid, tip, 0.06 * size * (1.0 - 0.1 * i), 0.004, up=(0.0, 0.0, 1.0))
+                V[4:] = tip + (V[4:] - tip) * 0.25  # narrowing to its point
+                m.add(ds.LEAF, V, F, piece=piece)
 
 
 # =========================================================================== the nabang ridge cutting
@@ -348,6 +392,30 @@ def _fern(m, x, y, z, size, rng, piece="ferns", fronds=7):
 # Harrisson and by Janowski round Bario and Pa' Dalih are 1-8 m wide at the top and up to 5 m deep, the sides
 # grassed over at 30-60 degrees, a footpath along the ridge running through (Journal of Borneo-Kalimantan; Borneo
 # Languages "Marking the landscape" recordings; Sarawak Museum Kelabit megalith pages).
+CUT_GRASS = (78, 104, 52)  # the short dark turf grown over a cutting's faces
+CUT_STEEP = math.radians(72.0)  # the steepest the upper faces of a deep narrow cutting stand
+WORDS[CUT_GRASS] = "short grass"
+
+
+def cut_section(W: float, depth: float, slope: float) -> list:
+    """(y, z) up one side of a cutting from the middle of its floor (0, 0) to its lip (W / 2, depth): its faces rise
+    at *slope* (degrees) from the floor. When a face at that slope would not reach the lip, the lower part of the
+    face keeps the slope and its upper part stands steeper (up to CUT_STEEP; steeper only if even that is too
+    shallow), as a deep cut through a narrow crest is dug: so the floor's width, and the whole section, still
+    follow the slope."""
+    a = depth / math.tan(math.radians(slope))  # the face's run at the slider's slope
+    if W / 2 - a >= 0.15:
+        return [(0.0, 0.0), (W / 2 - a, 0.0), (W / 2, depth)]
+    b = depth / math.tan(CUT_STEEP)
+    f = 0.5  # the share of the depth the lower face climbs
+    hb = W / 2 - f * a - (1.0 - f) * b
+    if hb < 0.15:
+        hb = 0.15
+        f = (W / 2 - hb - b) / max(a - b, 1e-9)
+    f = max(1e-3, min(f, 0.5, (W / 2 - 0.05 - hb) / a))
+    return [(0.0, 0.0), (hb, 0.0), (hb + f * a, f * depth), (W / 2, depth)]
+
+
 def _ridge_ground(x, L, depth, M):
     """The ridge's height along its fall (x): a round crest at x = 0 falling *depth* at the cutting's ends (L), then
     on down the flanks to the model's ends (M beyond)."""
@@ -359,46 +427,62 @@ def _ridge_ground(x, L, depth, M):
     return np.where(u <= 1.0, within, beyond), Hc
 
 
+# Ref: a nabang is "a cutting through a ridge" seen from far off on the skyline (Janowski, Pa' Dalih; Harrisson's
+# 1958 notes): its faces grass over in short dark turf with bare earth showing where it slumps; old cuttings are
+# lined by the hill forest left standing on the ridge (buttressed dipterocarps and oaks of the Kelabit highlands).
 def _nabang_ridge_cut(m, v):
-    """A grassed trench (nabang) across a ridge crest: its floor level at the crest less *depth*, its sides sloping
-    up at *slope* (steeper when a narrow deep cutting has no room for a floor: then a V), running *length* through
-    the crest (front to back, y); the ridge falls away either side of it. Tufts of grass along its lips, ferns on
-    the flanks, the forest left standing along the ridge and the ridge's footpath running through it."""
-    W, depth, L, slope = v["top_w"], v["depth"], v["length"], math.radians(v["slope"])
-    hb = max(0.15, W / 2 - depth / math.tan(slope))  # half the floor's width
+    """A grassed trench (nabang) across a ridge crest: its floor level at the crest less *depth*, its faces rising
+    at *slope* (a deep cutting through a narrow crest steepens near its lips, see cut_section), running *length*
+    through the crest (front to back, y); the ridge falls away either side of it. Short dark turf with patches of
+    bare earth on its faces, tufts of grass along its lips, ferns on the flanks, the buttressed hill forest left
+    standing along the ridge and the ridge's footpath running through it."""
+    W, depth, L = v["top_w"], v["depth"], v["length"]
+    sec = np.asarray(cut_section(W, depth, v["slope"]))
+    hb = float(sec[1, 0])  # half the floor's width
     M = max(3.0, 0.25 * L)
     Y = W / 2 + max(6.0, 1.5 * W)
+    side = np.concatenate([np.linspace(sec[i, 0], sec[i + 1, 0], 6) for i in range(1, len(sec) - 1)])
     xs = np.unique(np.concatenate([np.linspace(-L / 2 - M, L / 2 + M, 73), [-L / 2, 0.0, L / 2, -0.35, 0.35]]))
-    ys = np.unique(np.concatenate([np.linspace(-Y, Y, 41), np.linspace(hb, W / 2, 7), -np.linspace(hb, W / 2, 7),
-                                   np.linspace(-hb, hb, 5)]))
+    ys = np.unique(np.round(np.concatenate([np.linspace(-Y, Y, 41), side, -side, np.linspace(-hb, hb, 5)]), 9))
     rng = np.random.default_rng(61)
     G, Hc = _ridge_ground(xs, L, depth, M)
     u = np.clip(np.abs(2 * xs / L) - 1.0, 0.0, 1.0)  # beyond the cutting's ends the flanks are a little uneven
     G = G[:, None] + (u[:, None] * 0.08 * depth) * np.sin(ys[None, :] * 0.9 + 1.3)
     F = Hc - depth
-    T = F + np.clip(np.abs(ys) - hb, 0.0, None) * depth / (W / 2 - hb)
+
+    def trench(y):
+        return F + np.interp(np.abs(y), sec[:, 0], sec[:, 1], right=1e9)
+
+    T = trench(ys)
     S = np.minimum(G, T[None, :])
     cx, cy = (xs[1:] + xs[:-1]) / 2, (ys[1:] + ys[:-1]) / 2
+    Gc, _ = _ridge_ground(cx, L, depth, M)
+    cut = (Gc[:, None] > trench(cy)[None, :] + 0.02) & (np.abs(cx)[:, None] < L / 2)  # cells dug out
     floor = (np.abs(cx)[:, None] < L / 2) & (np.abs(cy)[None, :] < hb)
+    faces = cut & ~floor
+    cut = cut | floor
+    bare = faces & (np.sin(3.1 * cx[:, None] + 1.7 * np.abs(cy)[None, :]) * np.cos(1.3 * cx[:, None]) > 0.45)
     every = np.ones_like(floor)
     m.add(ds.SOIL, *_field(xs, ys, S - 0.03, np.zeros_like(S), every), piece="soil")
-    m.add(GRASS, *_field(xs, ys, S, S - 0.06, ~floor), piece="grass")
+    m.add(GRASS, *_field(xs, ys, S, S - 0.06, ~cut), piece="grass")
+    m.add(CUT_GRASS, *_field(xs, ys, S, S - 0.06, faces & ~bare), piece="cut faces")
+    m.add(ds.SOIL, *_field(xs, ys, S + 0.01, S - 0.06, bare), piece="bare earth")
     m.add(ds.SOIL, *_field(xs, ys, S + 0.03, S, floor), piece="trench floor")
     path = (np.abs(cx)[:, None] < 0.35) & np.ones((1, len(cy)), bool) & ~floor
     m.add(ds.SOIL, *_field(xs, ys, S + 0.025, S - 0.01, path), piece="path")
 
     def height(x, y):
         g, _ = _ridge_ground(np.array([x]), L, depth, M)
-        return float(min(g[0], F + max(0.0, abs(y) - hb) * depth / (W / 2 - hb)))
+        return float(min(g[0], trench(np.array([y]))[0]))
 
-    for _ in range(260):  # tufts: most along the cutting's lips and sides
+    for _ in range(260):  # tufts: most along the cutting's lips and faces
         x = (rng.random() - 0.5) * (L + 2 * M) * 0.96
         y = (rng.random() - 0.5) * 2 * Y * 0.96 if rng.random() < 0.4 else \
             (1 if rng.random() < 0.5 else -1) * (hb + rng.random() * (W / 2 - hb + 0.8))
         if abs(x) < 0.4:
             continue
         _tuft(m, x, y, height(x, y), 0.25 + 0.2 * rng.random(), rng)
-    for _ in range(18):  # ferns on the flanks beyond the cutting
+    for _ in range(12):  # ferns on the flanks beyond the cutting
         x = (1 if rng.random() < 0.5 else -1) * (L / 2 + rng.random() * M * 0.9)
         y = (rng.random() - 0.5) * 2 * Y * 0.9
         _fern(m, x, y, height(x, y), 0.6 + 0.4 * rng.random(), rng)
@@ -431,69 +515,109 @@ def _mound_profile(Rc, Hc, flat, k=14):
 
 
 def _mound_plan(D, H, stone, flat):
-    """(core profile, stones [(x, y, z, size)], kerb stones [(x, y, z, size, yaw)]) of a mound."""
+    """(core profile, kerb stones [(x, y, z, size, yaw)]) of a mound *D* across and *H* high."""
     R = D / 2
     ks = 1.25 * stone
     Rc, Hc = R - 0.9 * ks, max(0.4 * H, H - 0.35 * stone)
-    prof, rf = _mound_profile(Rc, Hc, flat)
-    P = np.array(prof + ([(0.0, Hc)] if rf > 1e-9 else []))
-    seg = np.hypot(*np.diff(P, axis=0).T)
-    s_all = np.concatenate([[0.0], np.cumsum(seg)])
-    f = 1.0
-    while True:
-        gap = 0.85 * stone * f
-        rings = np.arange(0.5 * gap, s_all[-1] + 1e-9, gap)
-        stones = []
-        for j, s in enumerate(rings):
-            i = min(np.searchsorted(s_all, s, side="right") - 1, len(seg) - 1)
-            t = (s - s_all[i]) / max(seg[i], 1e-12)
-            r, z = P[i] + t * (P[i + 1] - P[i])
-            tang = (P[i + 1] - P[i]) / max(seg[i], 1e-12)
-            nrm = np.array([-tang[1], tang[0]])  # out of the mound (the profile runs foot to top)
-            if nrm[0] < 0 and nrm[1] < 0:
-                nrm = -nrm
-            r, z = r + 0.22 * stone * nrm[0], z + 0.22 * stone * nrm[1]
-            if r < 0.5 * stone * f:
-                stones.append((0.0, 0.0, z, stone))
-                continue
-            n = max(3, int(round(2 * math.pi * r / (0.92 * stone * f))))
-            off = 0.37 * j
-            for q in range(n):
-                h = ((j * 7 + q * 13) % 10) / 10, ((j * 3 + q * 11) % 7) / 7  # a fixed, uneven scatter
-                a = off + 2 * math.pi * (q + 0.35 * (h[1] - 0.5)) / n
-                rr = r + 0.18 * stone * (h[0] - 0.5)
-                stones.append((rr * math.cos(a), rr * math.sin(a), z + 0.1 * stone * (h[1] - 0.5),
-                               stone * (0.75 + 0.5 * h[0])))
-        if len(stones) <= MAX_STONES:
-            break
-        f *= 1.08
+    prof, _rf = _mound_profile(Rc, Hc, flat)
     nk = max(12, int(round(2 * math.pi * (R - 0.55 * ks) / (1.05 * ks))))
     kerb = [((R - 0.55 * ks) * math.cos(2 * math.pi * q / nk), (R - 0.55 * ks) * math.sin(2 * math.pi * q / nk),
              0.5 * ks, ks, 2 * math.pi * q / nk) for q in range(nk)]
-    return prof, stones, kerb
+    return prof, kerb
+
+
+def mound_stones(D, H, stone, flat) -> list:
+    """The stones heaped over a perupun's core: [(x, y, z, size, tilt, layer)], *tilt* how far (radians) a stone's
+    flat face is tipped from level, *layer* 0 for the stones bedded on the core and 1 for those piled into the gaps
+    between them. Scattered (from a fixed seed) rather than set in rows: each stone jostled along and round the
+    mound, sizes from half to one and a half *stone*, tipped to lie on the slope and then a little every way.
+    MAX_STONES at most (smaller stones then spread out)."""
+    prof, _kerb = _mound_plan(D, H, stone, flat)
+    Hc = prof[-1][1]
+    P = np.array(prof + ([(0.0, Hc)] if prof[-1][0] > 1e-9 else []))
+    seg = np.hypot(*np.diff(P, axis=0).T)
+    s_all = np.concatenate([[0.0], np.cumsum(seg)])
+
+    def at(s):  # (r, z, outward normal) on the core's profile *s* along it from the foot
+        i = min(max(np.searchsorted(s_all, s, side="right") - 1, 0), len(seg) - 1)
+        t = (s - s_all[i]) / max(seg[i], 1e-12)
+        r, z = P[i] + t * (P[i + 1] - P[i])
+        tang = (P[i + 1] - P[i]) / max(seg[i], 1e-12)
+        nrm = np.array([-tang[1], tang[0]])
+        if nrm[0] < 0 and nrm[1] < 0:
+            nrm = -nrm
+        if nrm[1] < 0:
+            nrm = -nrm
+        return r, z, nrm
+
+    f = 1.0
+    while True:
+        rng = np.random.default_rng(620)
+        gap = 0.78 * stone * f
+        out = []
+        for layer, (s0, lift) in enumerate(((0.45 * gap, 0.18), (0.95 * gap, 0.5))):
+            for j, s in enumerate(np.arange(s0, s_all[-1] + 1e-9, gap)):
+                n_ring = max(1, int(round(2 * math.pi * at(s)[0] / (0.85 * stone * f))))
+                off = rng.random() * 2 * math.pi
+                for q in range(n_ring):
+                    if layer == 1 and rng.random() < 0.25:
+                        continue  # the upper layer leaves some of the gaps open
+                    sj = min(max(s + (rng.random() - 0.5) * 0.7 * gap, 0.2 * gap), s_all[-1])
+                    r, z, nrm = at(sj)
+                    size = stone * f * (0.5 + rng.random())
+                    a = off + 2 * math.pi * (q + (rng.random() - 0.5) * 0.7 + 0.5 * layer) / n_ring
+                    rr = r + lift * size * nrm[0]
+                    zz = z + lift * size * nrm[1]
+                    if rr < 0.3 * stone:
+                        rr = 0.0
+                    tilt = math.atan2(abs(nrm[0]), nrm[1]) + (rng.random() - 0.5) * 0.7
+                    out.append((rr * math.cos(a), rr * math.sin(a), zz, size, tilt, layer))
+        if len(out) <= MAX_STONES:
+            return out
+        f *= max(1.02, 1.01 * math.sqrt(len(out) / MAX_STONES))
 
 
 def mound_stone_count(D, H, stone, flat) -> int:
     """How many stones lie over a perupun's core (MAX_STONES at most: smaller stones then spread out)."""
-    return len(_mound_plan(D, H, stone, flat)[1])
+    return len(mound_stones(D, H, stone, flat))
 
 
+def _tipped(VF, tilt, toward):
+    """A piece turned *tilt* (radians) about the level line at right angles to the direction *toward* (radians):
+    its top leans that way."""
+    V, F = VF
+    c, s_ = math.cos(tilt), math.sin(tilt)
+    ux, uy = math.cos(toward), math.sin(toward)
+    a = V[:, 0] * ux + V[:, 1] * uy  # along *toward*
+    b = -V[:, 0] * uy + V[:, 1] * ux
+    a2, z2 = c * a + s_ * V[:, 2], -s_ * a + c * V[:, 2]
+    return np.column_stack([a2 * ux - b * uy, a2 * uy + b * ux, z2]), F
+
+
+# Ref: Bario's perupun (Lloyd-Smith, Sarawak Museum Journal 2012; Janowski "Stones alive!"): river cobbles and
+# field stones piled loose by the hundred into a rough dome, no rows or coursing, the gaps between them dark with
+# soil and moss; a ring of bigger stones set upright round the foot.
 def _perupun_stone_mound(m, v):
-    """A heap of river and field stones over an earth-and-stone core, a kerb of bigger upright stones round its
-    foot, moss on the stones and ferns growing out between them; *diameter* across the kerb, *height* to the top
-    stone, *flat* how wide its top is flattened."""
+    """A jumbled heap of river and field stones over a dark earth-and-stone core: a first layer bedded on it, a
+    second piled into its gaps, each stone tipped and turned its own way; a kerb of bigger upright stones round
+    its foot, moss on the stones and ferns growing out between them; *diameter* across the kerb, *height* to the
+    top stone, *flat* how wide its top is flattened."""
     D, H, stone, flat = v["diameter"], v["height"], v["stone"], v["flat"]
-    prof, stones, kerb = _mound_plan(D, H, stone, flat)
+    prof, kerb = _mound_plan(D, H, stone, flat)
+    stones = mound_stones(D, H, stone, flat)
     rng = np.random.default_rng(62)
     core = [(0.0, 0.0)] + prof + ([(0.0, prof[-1][1])] if prof[-1][0] > 1e-9 else [])
-    m.add(sw.GRANITE, *sw.lathe(core, 40), piece="mound")
-    for x, y, z, s in stones:
-        rx, ry = s / 2 * (0.8 + 0.4 * rng.random()), s / 2 * (0.7 + 0.3 * rng.random())
-        m.add(sw.GRANITE, *_rock((x, y, z), rx, ry, s * (0.26 + 0.1 * rng.random()), rng), piece="stones")
+    m.add(ASH, *sw.lathe(core, 40), piece="mound")
+    for x, y, z, sz, tilt, _layer in stones:
+        rx, ry = sz / 2 * (0.75 + 0.45 * rng.random()), sz / 2 * (0.6 + 0.35 * rng.random())
+        rz = sz * (0.22 + 0.16 * rng.random())
+        V, F = _rock((0.0, 0.0, 0.0), rx, ry, rz, rng, 7, 5)
+        V, F = _tipped((V, F), tilt, math.atan2(y, x) if x or y else rng.random() * 6.3)
+        m.add(sw.GRANITE, V + (x, y, z), F, piece="stones")
         if rng.random() < 0.08:  # a patch of moss on its top
-            m.add(MOSS, *_rock((x, y, z + 0.2 * s), 0.6 * rx, 0.6 * ry, 0.1 * s, rng, 6, 3, 0.1), piece="moss")
-    for x, y, z, s, a in kerb:
-        m.add(sw.GRANITE, *_rock((x, y, z), 0.3 * s, 0.55 * s, 0.5 * s, rng, 7, 4, 0.18, yaw=a), piece="kerb")
+            m.add(MOSS, *_rock((x, y, z + 0.6 * rz), 0.6 * rx, 0.6 * ry, 0.1 * sz, rng, 6, 3, 0.1), piece="moss")
+    for x, y, z, s_, a in kerb:
+        m.add(sw.GRANITE, *_rock((x, y, z), 0.3 * s_, 0.55 * s_, 0.5 * s_, rng, 7, 4, 0.18, yaw=a), piece="kerb")
     R = D / 2
     for k in range(9):  # ferns between the stones on the lower slopes
         a = 2 * math.pi * (k + rng.random() * 0.5) / 9
@@ -514,6 +638,15 @@ def _perupun_stone_mound(m, v):
 LH_WALL = 2.3  # m from the floor up to the wall plates
 LH_PITCH = math.radians(28.0)
 LH_EAVE, LH_END = 0.8, 0.6  # the roof's overhang over the long walls and the gable ends
+# from the wall plates' foot up to the roof over the wall line: the tie beams (18 cm) under the rafters (10 cm deep
+# square to the slope, 16 cm under the zinc with the purlins), so nothing of the frame pokes through the roof
+LH_SEAT = 0.18 + 0.16 / math.cos(LH_PITCH) + 0.004
+
+
+def roof_at_walls(stilt: float) -> float:
+    """The height of a longhouse's roof (the underside of its zinc) over its long walls: the rafters sit on the
+    tie beams' ends over the wall plates, so the roof clears every timber of the frame."""
+    return stilt + 0.035 + LH_WALL + LH_SEAT
 
 
 def floor_planks(L) -> int:
@@ -547,13 +680,17 @@ def _notched_log(m, foot, top, steps, colour=sw.BELIAN, piece="ladder", w=0.22):
     """A notched-log ladder from *foot* to *top* (points; it climbs in their vertical plane): a log with *steps*
     notches adzed into its upper face, the log rounded off by a narrower core standing proud at its sides."""
     foot, top = np.asarray(foot, float), np.asarray(top, float)
+    h = w / 2
+    u = (top - foot) / np.linalg.norm(top - foot)
+    side = _cross3(u, (0.0, 0.0, 1.0))
+    side /= np.linalg.norm(side)
+    foot = foot + (0.0, 0.0, h * _cross3(side, u)[2])  # its foot's lower edge, not its middle, on the ground
     d = top - foot
     L = float(np.linalg.norm(d))
     u = d / L
     side = _cross3(u, (0.0, 0.0, 1.0))
     side /= np.linalg.norm(side)
     up = _cross3(side, u)
-    h = w / 2
     pts = [(0.0, -h)]
     pts.append((L, -h))
     pts.append((L, h))
@@ -574,17 +711,17 @@ def _rack(m, x, y, z, w, d, h, rng, tiers=(0.95, 1.55)):
     r = 0.03
     corners = [(x - w / 2, y - d / 2), (x + w / 2, y - d / 2), (x + w / 2, y + d / 2), (x - w / 2, y + d / 2)]
     for cx, cy in corners:
-        _bamboo(m, (cx, cy, z), (cx, cy, z + h), r, piece="racks", n=8, every=0.5)
+        _bamboo(m, (cx, cy, z), (cx, cy, z + h), r, piece="racks", n=7, every=0.5)
     for t in tiers:
         zt = z + t
         for (ax, ay), (bx, by) in zip(corners, corners[1:] + corners[:1]):
-            m.add(sw.BAMBOO, *_cyl((ax, ay, zt), (bx, by, zt), 0.022, 0.022, 8), piece="racks")
+            m.add(sw.BAMBOO, *_cyl((ax, ay, zt), (bx, by, zt), 0.022, 0.022, 6), piece="racks")
         for cx, cy in corners:
-            _lashing(m, (cx, cy, zt), (0.0, 0.0, 1.0), r, turns=1, n=8)
+            _lashing(m, (cx, cy, zt), (0.0, 0.0, 1.0), r, turns=1, n=6)
         k = max(3, int(w / 0.15))
         for i in range(k):  # slats across, lying on the rails
             sx = x - w / 2 + (i + 0.5) * w / k
-            m.add(sw.BAMBOO, *_cyl((sx, y - d / 2, zt + 0.035), (sx, y + d / 2, zt + 0.035), 0.014, 0.014, 6),
+            m.add(sw.BAMBOO, *_cyl((sx, y - d / 2, zt + 0.035), (sx, y + d / 2, zt + 0.035), 0.014, 0.014, 5),
                   piece="racks")
     zt = z + tiers[-1] + 0.05
     for i in range(6):  # split firewood across the top tier
@@ -606,7 +743,8 @@ def _kelabit_longhouse(m, v):
     rng = np.random.default_rng(63)
     Sf = S + 0.035  # the floor's top
     zp = Sf + LH_WALL  # the wall plates
-    zr = zp + (W / 2) * math.tan(LH_PITCH)  # the ridge
+    zw = roof_at_walls(S)  # the roof over the wall lines
+    zr = zw + (W / 2) * math.tan(LH_PITCH)  # the ridge
     nb = max(2, int(round(L / 2.7)))  # bays along the house
     rp = 0.12  # a stilt's radius
     xs = np.linspace(-L / 2 + rp, L / 2 - rp, nb + 1)
@@ -638,7 +776,7 @@ def _kelabit_longhouse(m, v):
     m.add(sw.BELIAN, *_xbar(-L / 2 - LH_END, W / 2 - 0.08, zr - 0.3, L / 2 + LH_END, W / 2 + 0.08, zr - 0.12),
           piece="ridge beam")
     t = math.tan(LH_PITCH)
-    ze = zp - LH_EAVE * t  # the eaves
+    ze = zw - LH_EAVE * t  # the eaves
     nr = rafter_count(L)
     for side in (-1.0, 1.0):
         y_eave = W / 2 + side * (W / 2 + LH_EAVE)
@@ -647,7 +785,7 @@ def _kelabit_longhouse(m, v):
             x = -L / 2 - LH_END + 0.04 + i * (L + 2 * LH_END - 0.08) / (nr - 1)
             a = np.array([x, y_eave, ze]) - 0.11 * normal
             b = np.array([x, W / 2, zr]) - 0.11 * normal
-            m.add(sw.BELIAN, *_bar(a, b, 0.06, 0.1, up=normal, seg=0.9), piece="rafters")
+            m.add(sw.BELIAN, *_bar(a, b, 0.06, 0.1, up=normal, seg=1.6), piece="rafters")
         for k in range(5):
             f = (k + 0.3) / 5.3
             y = y_eave + (W / 2 - y_eave) * f
@@ -665,6 +803,7 @@ def _kelabit_longhouse(m, v):
         sw_ = (L + 2 * LH_END) / ns
         R = np.column_stack([[1.0, 0.0, 0.0], down, normal]) if side > 0 else \
             np.column_stack([[-1.0, 0.0, 0.0], down, normal])
+        rib = Polygon([(-0.022, 0.0), (0.022, 0.0), (0.0, 0.02)])
         for rrow in range(rows):
             s0 = rrow * (sl_len - 0.15)
             lift = 0.006 * rrow  # each row lies over the one above it
@@ -673,9 +812,10 @@ def _kelabit_longhouse(m, v):
                 c = top + down * (s0 + sl_len / 2) + normal * (0.003 + lift) + np.array([x, 0.0, 0.0])
                 m.add(ZINC, *_bar(c - down * sl_len / 2, c + down * sl_len / 2, sw_ - 0.008, 0.006, up=normal,
                                   seg=1.0), piece="roof")
-                for q in range(4):  # its ribs
-                    cq = c + np.array([(q - 1.5) * sw_ / 4, 0.0, 0.0]) + normal * 0.012
-                    m.add(ZINC, *_obox(cq, R, 0.012, sl_len / 2, 0.009), piece="roof")
+                for q in range(4):  # its ribs: pressed-up ridges of trapezoid section
+                    cq = c + np.array([(q - 1.5) * sw_ / 4, 0.0, 0.0]) + normal * 0.002
+                    V, F = ds.extrude(rib, R[:, 0], R[:, 2], -sl_len / 2, sl_len / 2)
+                    m.add(ZINC, V + cq, F, piece="roof")
         # fascia board along the eave
         m.add(sw.TIMBER_LIGHT, *_bar((-L / 2 - LH_END, y_eave + side * 0.02, ze - 0.1),
                                      (L / 2 + LH_END, y_eave + side * 0.02, ze - 0.1), 0.03, 0.2,
@@ -693,7 +833,7 @@ def _kelabit_longhouse(m, v):
     # ---- walls: weatherboards on the front and the gable ends; a low parapet along the back (the tawa')
     seg = L / n
     fam = [-L / 2 + (k + 0.5) * seg for k in range(n)]
-    hw = min(0.8, 0.5 * seg)
+    hw = min(2.4, 0.6 * seg)  # a wide window by each hearth, so the hearth row shows from outside
     doors = [0.0] if L < 30 else [-L / 4, L / 4]
     dw = min(0.9, 0.6 * seg)
     rows_h = 0.24
@@ -701,17 +841,22 @@ def _kelabit_longhouse(m, v):
     for r in range(nrow):
         z0, z1 = Sf + r * rows_h + 0.005, Sf + (r + 1) * rows_h - 0.005
         cuts = [(x - 0.07, x + 0.07) for x in xs]
-        if z1 > Sf + 0.85 and z0 < Sf + 1.65:
+        if z1 > Sf + 0.85 and z0 < Sf + 1.95:
             cuts += [(x - hw / 2, x + hw / 2) for x in fam]  # a window by each hearth
         cuts += [(x - dw / 2, x + dw / 2) for x in doors]
         for a, b in _minus(-L / 2, L / 2, cuts):
             m.add(sw.TIMBER_LIGHT, *_box(a, -0.025 - 0.006 * (r % 2), z0, b, 0.005, z1), piece="walls")
     for x in fam:  # window sills, heads and a shutter propped open below each
         m.add(sw.BELIAN, *_box(x - hw / 2 - 0.05, -0.08, Sf + 0.80, x + hw / 2 + 0.05, 0.05, Sf + 0.86), piece="windows")
-        m.add(sw.BELIAN, *_box(x - hw / 2 - 0.05, -0.06, Sf + 1.64, x + hw / 2 + 0.05, 0.05, Sf + 1.70), piece="windows")
-        m.add(sw.TIMBER_LIGHT, *_obox((x, -0.30, Sf + 1.78), np.column_stack([[1, 0, 0], [0, math.cos(1.1), math.sin(1.1)],
-                                                                              [0, -math.sin(1.1), math.cos(1.1)]]),
-                                      hw / 2, 0.36, 0.015), piece="shutters")
+        m.add(sw.BELIAN, *_box(x - hw / 2 - 0.05, -0.06, Sf + 1.94, x + hw / 2 + 0.05, 0.05, Sf + 2.0), piece="windows")
+        m.add(sw.BELIAN, *_box(x - 0.03, -0.05, Sf + 0.86, x + 0.03, 0.04, Sf + 1.94), piece="windows")  # mullion
+        for sx in (-1.0, 1.0):  # two shutters, each propped open on a stick from its foot
+            c = np.array([x + sx * hw / 4, -0.30, Sf + 2.08])
+            m.add(sw.TIMBER_LIGHT, *_obox(c, np.column_stack([[1, 0, 0], [0, math.cos(1.1), math.sin(1.1)],
+                                                              [0, -math.sin(1.1), math.cos(1.1)]]),
+                                          hw / 4 - 0.02, 0.36, 0.015), piece="shutters")
+            m.add(sw.BAMBOO, *_cyl((x + sx * hw / 4, -0.04, Sf + 1.96), (x + sx * hw / 4, -0.6, Sf + 2.2), 0.012,
+                                   0.012, 6), piece="shutter props")
     for x in doors:  # door frames and the leaf standing open inside
         for sx in (-1, 1):
             m.add(sw.BELIAN, *_box(x + sx * dw / 2 - 0.05, -0.06, Sf, x + sx * dw / 2 + 0.05, 0.06, Sf + 2.0),
@@ -726,20 +871,20 @@ def _kelabit_longhouse(m, v):
         z = Sf
         while z < zr - 0.3:
             z0, z1 = z + 0.005, z + rows_h - 0.005
-            half = W / 2 if z1 <= zp else (zr - z1) / t - 0.02
+            half = min(W / 2, (zr - z1) / t - 0.02)
             if half > 0.1:
                 m.add(sw.TIMBER_LIGHT, *_box(xg, W / 2 - half, z0, xg + inward * (0.025 + 0.006 * (r % 2)),
                                              W / 2 + half, z1), piece="walls")
             z += rows_h
             r += 1
     # back parapet of the tawa', its rail, balusters and benches inside
-    m.add(sw.TIMBER_LIGHT, *_box(-L / 2, W - 0.03, Sf, L / 2, W, Sf + 0.55), piece="verandah")
+    m.add(sw.TIMBER_LIGHT, *_box(-L / 2, W - 0.03, Sf, L / 2, W, Sf + 0.55), piece="parapet")
     m.add(sw.BELIAN, *_box(-L / 2, W - 0.07, Sf + 0.88, L / 2, W + 0.01, Sf + 0.95), piece="verandah")
     nbal = int(L / 0.3)
     for i in range(nbal + 1):
         x = -L / 2 + 0.05 + i * (L - 0.1) / nbal
         m.add(sw.BELIAN, *_box(x - 0.02, W - 0.05, Sf + 0.55, x + 0.02, W - 0.01, Sf + 0.88), piece="verandah")
-    for x0 in np.arange(-L / 2 + 0.3, L / 2 - 1.5, 3.2):
+    for x0 in np.arange(-L / 2 + 0.3, L / 2 - 2.89, 3.2):  # (each bench 2.6 m, kept inside the house)
         m.add(sw.BELIAN, *_box(x0, W - 0.5, Sf + 0.38, x0 + 2.6, W - 0.1, Sf + 0.44), piece="benches")
         for xl in (x0 + 0.15, x0 + 2.45):
             m.add(sw.BELIAN, *_box(xl - 0.04, W - 0.45, Sf, xl + 0.04, W - 0.15, Sf + 0.38), piece="benches")
@@ -765,7 +910,7 @@ def _kelabit_longhouse(m, v):
         pr = min(0.16, 0.2 * hs)
         m.add(sw.CAST_IRON, *_lathe_at([(0.6 * pr, 0.0), (pr, 0.35 * pr), (pr, 0.9 * pr), (0.85 * pr, 1.1 * pr),
                                         (0.92 * pr, 1.18 * pr), (0.75 * pr, 1.18 * pr), (0.75 * pr, 0.4 * pr),
-                                        (0.5 * pr, 0.12 * pr)], (x, yh, Sf + 0.245), (0, 0, 1), 16), piece="pots")
+                                        (0.5 * pr, 0.12 * pr)], (x, yh, Sf + 0.245), (0, 0, 1), 12), piece="pots")
         _rack(m, x, yh, Sf + 0.16, hs, hs, 1.95, rng)
         m.add(sw.RATTAN, *_box(x - 0.45 * min(seg, 2.2) + 0.05, yh + hs / 2 + 0.2, Sf, x + 0.45 * min(seg, 2.2) - 0.05,
                                yh + hs / 2 + 1.1, Sf + 0.012), piece="mats")
@@ -793,7 +938,7 @@ def _kelabit_longhouse(m, v):
         m.add(sw.BELIAN, *_box(x - 0.9, -1.3, S - 0.15, x + 0.9, -0.0, S), piece="landing")
         for i in range(8):
             m.add(sw.TIMBER_LIGHT, *_box(x - 0.9 + i * 0.225 + 0.004, -1.3, S, x - 0.9 + (i + 1) * 0.225 - 0.004, 0.0, Sf),
-                  piece="landing")
+                  piece="landing planks")
         for px in (x - 0.85, x + 0.85):
             m.add(sw.BELIAN, *_cyl((px, -1.25, 0.0), (px, -1.25, S), 0.08, 0.075, 12), piece="landing")
         steps = max(3, int(S / 0.3))
@@ -807,6 +952,7 @@ def _kelabit_longhouse(m, v):
             yy = W * 0.35 + 0.11 * (i % 4)
             m.add(sw.TIMBER_LIGHT, *_cyl((x0 - 0.45, yy, zz), (x0 + 0.45, yy + 0.02, zz + 0.01), 0.05, 0.05, 8),
                   piece="firewood")
+    _shift_all(m, (0.0, -W / 2, 0.0))  # its floor centred on the origin, so it turns and snaps about its middle
 
 
 # =========================================================================== the highland salt-boiling hut
@@ -891,9 +1037,10 @@ def _shingle_roof(m, x0, x1, y_ridge, z_ridge, half_span, pitch, rng, length=0.4
 
 def _salt_hut(m, v):
     """An open-sided salt-boiling hut: belian posts under a low shingled gable; a long clay hearth with an arched
-    fire tunnel, a chimney at its far end and halved oil drums of brine set in a row on top; a split-bamboo pipe line
-    on lashed crutches bringing spring water *pipe* metres from a log-lined spring well; bamboo racks of salt tubes
-    smoking over the fire, firewood stacked by the hut and rattan baskets of salt."""
+    fire tunnel, a chimney at its far end and halved oil drums of brine set in holes in its clay top, their shells
+    standing proud and brimming, a salt crust forming; a split-bamboo pipe line on lashed crutches falling *pipe*
+    metres from a log-lined spring well up on its bank to a board trough on legs, a bamboo spout from it to the
+    pans; bamboo racks of salt tubes smoking over the fire, firewood stacked by the hut and rattan baskets of salt."""
     L, W, n, P, nr = v["length"], v["width"], int(v["pans"]), v["pipe"], int(v["racks"])
     rng = np.random.default_rng(64)
     rp = 0.09
@@ -935,52 +1082,64 @@ def _salt_hut(m, v):
         m.add(sw.BELIAN, *_bar(a, a + (L + 2 * gab + 0.06, 0, 0), 0.025, 0.2,
                                up=(0.0, -sgn * math.cos(SH_PITCH), math.sin(SH_PITCH))), piece="ridge boards")
     # ---- the hearth: pans in one row, or two when they do not fit
+    # Ref: "iron drums are placed over wood encased in clay" (The Borneo Post, Ba Kelalan): each halved drum sits in a
+    # hole in the clay top over the fire tunnel, its shell standing a hand or two proud, clay packed round its rim.
     rows = 1 if n * 0.68 <= L - 0.8 else 2
     cols = int(math.ceil(n / rows))
     pitch = min(0.68, (L - 0.8) / cols)
     Rp = min(0.29, (pitch - 0.08) / 2)  # a pan's radius (half a drum's width)
     lp = 0.86  # its length, across the hearth
     Lh, Wh, Hh = cols * pitch + 0.45, rows * (lp + 0.12) + 0.22, 0.55
+    Ht = Hh + 0.06  # the clay top
+    rise = min(0.2, 0.75 * Rp)  # how far the drums' rims stand over the clay top
+    zt = Ht + rise  # the rims
     yrow = [0.0] if rows == 1 else [-(lp + 0.12) / 2, (lp + 0.12) / 2]
-    arc = np.linspace(0.0, math.pi, 11)
-    hole = shapely.unary_union([Polygon([(y - 0.2, 0.04), (y + 0.2, 0.04)] + list(zip(
-        y + 0.2 * np.cos(arc), 0.24 + 0.14 * np.sin(arc)))) for y in yrow])  # the arched fire tunnels
+    arc = np.linspace(0.0, math.pi, 13)
+    hole = shapely.unary_union([Polygon([(y - 0.24, 0.04), (y + 0.24, 0.04)] + list(zip(
+        y + 0.24 * np.cos(arc), 0.3 + 0.2 * np.sin(arc)))) for y in yrow])  # the arched fire tunnels under the drums
     body = box(-Wh / 2, 0.0, Wh / 2, Hh).difference(hole)
     for poly in _polygons(body, 1e-8):
         m.add(CLAY, *ds.side_profile(poly, -Lh / 2, Lh / 2), piece="hearth")
-    m.add(CLAY, *_box(-Lh / 2 - 0.05, -Wh / 2 - 0.05, Hh, Lh / 2 + 0.05, Wh / 2 + 0.05, Hh + 0.06), piece="hearth")
+    seats = []
+    k = 0
+    for c in range(cols):
+        for y in yrow:
+            if k < n:
+                seats.append((-Lh / 2 + 0.22 + (c + 0.5) * pitch, y))
+            k += 1
+    hw_ = math.sqrt(max(Rp * Rp - rise * rise, 1e-6)) - 0.004  # the drum's half width where it meets the clay top
+    holes = shapely.unary_union([box(x - hw_, y - lp / 2 + 0.01, x + hw_, y + lp / 2 - 0.01) for x, y in seats])
+    top = box(-Lh / 2 - 0.05, -Wh / 2 - 0.05, Lh / 2 + 0.05, Wh / 2 + 0.05).difference(holes)
+    for poly in _polygons(top, 1e-8):
+        m.add(CLAY, *ds.prism(poly, Hh, Ht), piece="hearth")
+    collars = holes.buffer(0.05, join_style=2).difference(holes).intersection(top)
+    for poly in _polygons(collars, 1e-8):  # clay packed round each drum's rim
+        m.add(CLAY, *ds.prism(poly, Ht - 0.001, Ht + 0.04), piece="hearth")
     for y in yrow:  # the stoking mouth: embers, flames and logs pushed in
-        m.add(ASH, *_box(-Lh / 2 + 0.02, y - 0.18, 0.04, Lh / 2 - 0.02, y + 0.18, 0.07), piece="ash")
+        m.add(ASH, *_box(-Lh / 2 + 0.02, y - 0.2, 0.04, Lh / 2 - 0.02, y + 0.2, 0.07), piece="ash")
         for q in range(5):
             x = -Lh / 2 + 0.15 + q * (Lh - 0.3) / 4
             m.add(EMBER, *_rock((x, y + 0.08 * (rng.random() - 0.5), 0.09), 0.08, 0.06, 0.035, rng, 6, 3), piece="fire")
-            m.add(EMBER, *_cyl((x, y, 0.08), (x + 0.03, y, 0.2 + 0.06 * rng.random()), 0.05, 0.008, 6), piece="fire")
+            m.add(EMBER, *_cyl((x, y, 0.08), (x + 0.03, y, 0.24 + 0.08 * rng.random()), 0.05, 0.008, 6), piece="fire")
         for q in range(3):
             yy = y + (q - 1) * 0.09
             m.add(sw.TIMBER_LIGHT, *_cyl((-Lh / 2 - 0.7, yy, 0.12), (-Lh / 2 + 0.6, yy + 0.02, 0.1), 0.045, 0.04, 8),
                   piece="firewood")
-    m.add(ZINC, *_cyl((Lh / 2 - 0.2, 0.0, Hh + 0.06), (Lh / 2 - 0.2, 0.0, ridge + 0.6), 0.11, 0.11, 14),
+    m.add(ZINC, *_cyl((Lh / 2 - 0.2, 0.0, Ht), (Lh / 2 - 0.2, 0.0, ridge + 0.6), 0.11, 0.11, 14),
           piece="chimney")
     m.add(ZINC, *_cyl((Lh / 2 - 0.2, 0.0, ridge + 0.6), (Lh / 2 - 0.2, 0.0, ridge + 0.68), 0.2, 0.05, 14),
           piece="chimney")
-    zt = Hh + 0.06 + 0.012
-    k = 0
-    for c in range(cols):
-        for y in yrow:
-            if k >= n:
-                break
-            x = -Lh / 2 + 0.22 + (c + 0.5) * pitch
-            m.add(sw.CAST_IRON, *_trough((x, y, zt), lp, Rp, 0.006, 16, turn=math.pi / 2), piece="pans")
-            fill = np.linspace(math.pi + 0.45, 2 * math.pi - 0.45, 12)
-            ri = Rp - 0.008
-            seg_ = Polygon(np.column_stack([ri * np.cos(fill), ri * np.sin(fill)]))
-            V, F = ds.side_profile(seg_, -(lp / 2 - 0.012), lp / 2 - 0.012)
-            V = np.column_stack([-V[:, 1], V[:, 0], V[:, 2]])  # the brine's length along y
-            m.add(WATER, V + (x, y, zt), F, piece="brine")
-            for q in range(2):  # a crust of salt crystals forming on the brine
-                m.add(SALT, *_rock((x + (q - 0.5) * 0.2 * Rp, y + (q - 0.5) * 0.3, zt + ri * math.sin(math.pi + 0.45)),
-                                   0.06, 0.05, 0.012, rng, 6, 3), piece="salt")
-            k += 1
+    ri = Rp - 0.008
+    fill = Point(0.0, 0.0).buffer(ri, 32).intersection(box(-ri, -ri, ri, -0.025))  # brimming a little under the rim
+    for x, y in seats:
+        m.add(sw.CAST_IRON, *_trough((x, y, zt), lp, Rp, 0.006, 16, turn=math.pi / 2), piece="pans")
+        V, F = ds.side_profile(fill, -(lp / 2 - 0.012), lp / 2 - 0.012)
+        V = np.column_stack([-V[:, 1], V[:, 0], V[:, 2]])  # the brine's length along y
+        m.add(WATER, V + (x, y, zt), F, piece="brine")
+        for q in range(4):  # a crust of salt crystals forming on the brine
+            m.add(SALT, *_rock((x + (rng.random() - 0.5) * 0.9 * hw_, y + (rng.random() - 0.5) * 0.6 * lp,
+                                zt - 0.026), 0.05 + 0.03 * rng.random(), 0.04 + 0.02 * rng.random(), 0.008, rng, 6, 3),
+                  piece="salt crust")
     # ---- smoking racks of salt tubes over the hearth's ends
     for r in range(nr):
         xc = (Lh / 2 - 0.65) if r == 0 else (-Lh / 2 + 0.65)
@@ -997,17 +1156,37 @@ def _salt_hut(m, v):
         for q in range(TUBES_PER_RACK):
             x = xc - 0.45 + q * 0.9 / (TUBES_PER_RACK - 1)
             m.add(sw.BAMBOO, *_culm((x, -yw - 0.05, 1.6), (x, yw + 0.05, 1.6), 0.035, 0.45, 10), piece="salt tubes")
-    # ---- the spring well and the bamboo pipe line
-    x_end = -L / 2 + 0.25
+    # ---- the spring well up on its bank, the bamboo pipe line falling from it to a header trough by the hearth
+    x_end = -Lh / 2 - 0.4  # the trough stands on its legs past the hearth's stoking end
     x_start = x_end - P
-    z_end, z_start = Hh + 0.55, Hh + 0.55 + min(0.8, 0.02 * P)
-    m.add(sw.BELIAN, *_box(x_end - 0.1, -0.25, Hh + 0.06, x_end + 0.45, 0.25, Hh + 0.4), piece="header tank")
+    zT = Ht + 0.45  # the trough's top
+    z_end = zT + 0.06  # the pipe pours in over its rim
+    z_start = z_end + max(0.25, 0.03 * P)  # falling steadily all the way from the spring
+    tl, tw = 0.6, 0.36
+    for sx in (-1, 1):  # the trough: a bottom, two sides and two ends of belian boards on four legs
+        xe = x_end + sx * tl / 2
+        m.add(sw.BELIAN, *_box(xe, -tw / 2, zT - 0.32, xe - sx * 0.025, tw / 2, zT), piece="header tank")
+        m.add(sw.BELIAN, *_box(x_end - tl / 2 + 0.02, sx * tw / 2, zT - 0.32, x_end + tl / 2 - 0.02,
+                               sx * (tw / 2 - 0.025), zT - 0.01), piece="header tank")
+        for sy in (-1, 1):
+            m.add(sw.BELIAN, *_box(x_end + sx * (tl / 2 - 0.05) - 0.03, sy * (tw / 2 - 0.05) - 0.03, 0.0,
+                                   x_end + sx * (tl / 2 - 0.05) + 0.03, sy * (tw / 2 - 0.05) + 0.03, zT - 0.33),
+                  piece="trough legs")
+    m.add(sw.BELIAN, *_box(x_end - tl / 2 - 0.01, -tw / 2 - 0.01, zT - 0.345, x_end + tl / 2 + 0.01, tw / 2 + 0.01,
+                           zT - 0.31), piece="header tank")
+    m.add(WATER, *_box(x_end - tl / 2 + 0.025, -tw / 2 + 0.025, zT - 0.3, x_end + tl / 2 - 0.025, tw / 2 - 0.025,
+                       zT - 0.06), piece="tank water")
+    xp = seats[0][0]  # a split-bamboo spout from the trough over the first pan
+    m.add(sw.BAMBOO, *_pipe_trough((x_end + tl / 2 - 0.05, 0.0, zT - 0.08), (xp, seats[0][1] * 0.5, zt + 0.08),
+                                   0.03, 0.006, 8), piece="spout")
     nseg = max(1, int(math.ceil(P / 3.0)))
     for i in range(nseg):
         a, b = x_start + P * i / nseg, x_start + P * (i + 1) / nseg
         za = z_start + (z_end - z_start) * (a - x_start) / P
         zb = z_start + (z_end - z_start) * (b - x_start) / P
         m.add(sw.BAMBOO, *_pipe_trough((a, 0.0, za), (b, 0.0, zb), 0.055, 0.009, 10), piece="bamboo pipe")
+        if i:  # each length lashed to the next
+            _lashing(m, (a, 0.0, za), (b - a, 0.0, zb - za), 0.055, turns=3, n=10)
     nsup = max(1, int(P / 1.5))
     for i in range(nsup):
         x = x_start + P * (i + 0.5) / nsup
@@ -1020,16 +1199,26 @@ def _salt_hut(m, v):
         zc = (z + 0.12) * 0.35 / 0.45
         _lashing(m, (x, 0.0, z - 0.02), (0, 0, 1), 0.03, turns=2, n=8)
         m.add(sw.TIMBER_LIGHT, *_cyl((x, 0.0, zc - 0.05), (x, 0.0, z - 0.06), 0.012, 0.012, 6), piece="pipe supports")
+    zw = z_start + 0.08  # the spring's water stands over the pipe's mouth
+    zb = zw - 0.52  # the bank the log-lined well is dug into
     wx = x_start - 0.7
+    bank = np.array([[wx + (-1.6, 1.6)[i & 1] - (0.0, 0.0)[0], (-1.4, 1.4)[(i >> 1) & 1], 0.0] for i in range(4)] +
+                    [[wx + (-0.95, 0.95)[i & 1], (-0.85, 0.85)[(i >> 1) & 1], zb] for i in range(4)])
+    bank[:4, :2] += np.sign(bank[:4, :2]) * zb * 0.9  # its sides falling at about 48 degrees
+    m.add(ds.SOIL, bank, _BOX_F.copy(), piece="spring bank")
+    for q in range(14):  # grass on the bank
+        a = 2 * math.pi * q / 14
+        _tuft(m, wx + 1.15 * math.cos(a), 1.05 * math.sin(a), zb - 0.04, 0.22, rng, piece="grass tufts", blades=4)
     for c in range(4):  # the log-lined spring well, notched at its corners
-        z0 = c * 0.16
+        z0 = zb + c * 0.16
         for sy in (-1, 1):
             m.add(sw.BELIAN, *_cyl((wx - 0.75, sy * 0.62, z0 + 0.08), (wx + 0.75, sy * 0.62, z0 + 0.08), 0.08, 0.08, 10),
                   piece="spring well")
             m.add(sw.BELIAN, *_cyl((wx + sy * 0.62, -0.75, z0 + 0.16), (wx + sy * 0.62, 0.75, z0 + 0.16), 0.08, 0.08,
                                    10), piece="spring well")
-    m.add(WATER, *_box(wx - 0.54, -0.54, 0.0, wx + 0.54, 0.54, 0.52), piece="water")
-    m.add(sw.BAMBOO, *_pipe_trough((wx + 0.2, 0.0, 0.55), (x_start, 0.0, z_start), 0.05, 0.008, 8), piece="intake")
+    m.add(WATER, *_box(wx - 0.54, -0.54, zb - 0.3, wx + 0.54, 0.54, zw), piece="water")
+    m.add(sw.BAMBOO, *_pipe_trough((wx + 0.2, 0.0, zw - 0.03), (x_start, 0.0, z_start), 0.05, 0.008, 8),
+          piece="intake")
     # ---- firewood stacked in a crib, baskets of salt
     fx = L / 2 + 0.5
     for layer in range(4):
@@ -1057,7 +1246,7 @@ def _salt_hut(m, v):
 # tops, seedlings planted in rows about 25-30 cm apart.
 BUND_H = 0.35  # m from a plot's floor to the top of its bunds
 WATER_D = 0.1  # m of water in a plot
-RICE_ROWS = 4000  # the most seedling rows over the whole field (rows spread out on a very big field)
+RICE_CLUMPS = 1200  # the most seedling clumps planted out (a strip of the plot by the hut's corner, being planted)
 
 
 MAX_PLOTS = 20  # plots each way at most (a very big field of small plots gets fewer, bigger ones)
@@ -1093,6 +1282,59 @@ def _thatch_roof(m, x0, x1, y_ridge, z_ridge, half, pitch, rng, rows=None, piece
                 m.add(colour, V + top, F, piece=piece)
     m.add(colour, *_cyl((x0 - 0.05, y_ridge, z_ridge + 0.03), (x1 + 0.05, y_ridge, z_ridge + 0.03), 0.09, 0.09, 10),
           piece=piece)
+
+
+def bund_section(w: float, h: float) -> list:
+    """(offset across, height) round a bund *w* wide at its foot and *h* high over the plots: earth banked up with
+    rounded shoulders, its crown about a third of its foot's width (counter-clockwise from its foot)."""
+    return [(-w / 2, 0.0), (w / 2, 0.0), (0.44 * w, 0.35 * h), (0.34 * w, 0.7 * h), (0.2 * w, 0.92 * h),
+            (0.07 * w, h), (-0.07 * w, h), (-0.2 * w, 0.92 * h), (-0.34 * w, 0.7 * h), (-0.44 * w, 0.35 * h)]
+
+
+def _sweep(pts, section, n_min=2):
+    """(V, F): the closed solid swept along the level line *pts* (k, 2) by *section* [(offset left of the line,
+    z)], a convex outline; capped at both ends."""
+    pts = np.asarray(pts, float)
+    d = np.gradient(pts, axis=0)
+    d /= np.maximum(np.linalg.norm(d, axis=1), 1e-12)[:, None]
+    nrm = np.column_stack([-d[:, 1], d[:, 0]])
+    S = np.asarray(section, float)
+    m_, k = len(S), len(pts)
+    V = np.empty((k * m_ + 2, 3))
+    for i in range(k):
+        V[i * m_:(i + 1) * m_, :2] = pts[i] + np.outer(S[:, 0], nrm[i])
+        V[i * m_:(i + 1) * m_, 2] = S[:, 1]
+    c = S.mean(axis=0)
+    V[k * m_] = (*(pts[0] + c[0] * nrm[0]), c[1])
+    V[k * m_ + 1] = (*(pts[-1] + c[0] * nrm[-1]), c[1])
+    j = np.arange(m_)
+    j1 = (j + 1) % m_
+    F = [np.column_stack([i * m_ + j, i * m_ + j1, (i + 1) * m_ + j1]) for i in range(k - 1)]
+    F += [np.column_stack([i * m_ + j, (i + 1) * m_ + j1, (i + 1) * m_ + j]) for i in range(k - 1)]
+    F += [np.column_stack([np.full(m_, k * m_), j1, j]),
+          np.column_stack([np.full(m_, k * m_ + 1), (k - 1) * m_ + j, (k - 1) * m_ + j1])]
+    F = np.vstack(F)
+    t = V[F]
+    if np.einsum("ij,ij->i", t[:, 0], np.cross(t[:, 1], t[:, 2])).sum() < 0:
+        F = F[:, ::-1]
+    return V, F
+
+
+def _clump(x, y, z, h, rng):
+    """(V, F): a clump of rice seedlings standing in the water at (x, y, z): its blades fanning out from one
+    foot, every other point of its top a blade's tip, the rest the notches between them."""
+    n = 8
+    V, F = ds.frustum(1.0, 1.0, 0.0, 1.0, n)
+    a = np.linspace(0, 2 * math.pi, n, endpoint=False) + rng.random() * 6.3
+    tip = np.arange(n) % 2 == 0
+    r = np.where(tip, 0.07 + 0.04 * rng.random(n), 0.02)
+    hz = np.where(tip, h * (0.8 + 0.35 * rng.random(n)), 0.45 * h)
+    V = V.copy()
+    V[:n] = np.column_stack([0.018 * np.cos(a), 0.018 * np.sin(a), np.zeros(n)])
+    V[n:2 * n] = np.column_stack([r * np.cos(a + 0.15), r * np.sin(a + 0.15), hz])
+    V[2 * n] = (0.0, 0.0, 0.0)
+    V[2 * n + 1] = (0.0, 0.0, 0.5 * h)
+    return V + (x, y, z), F
 
 
 def _padi_field(m, v):
@@ -1136,12 +1378,16 @@ def _padi_field(m, v):
     cols_ = [col_strip(i) for i in range(n)]
 
     def bund(line, top):
-        g = line.buffer(w / 2, cap_style=2).intersection(big)
-        for poly in _polygons(g, 1e-7):
-            m.add(ds.SOIL, *ds.prism(poly, 0.0, top - 0.07), piece="bunds")
-        g2 = line.buffer(0.36 * w, cap_style=2).intersection(big)
-        for poly in _polygons(g2, 1e-7):
-            m.add(ds.SOIL, *ds.prism(poly, top - 0.07 - 1e-3, top), piece="bunds")
+        sec = [(o, z + top - BUND_H) for o, z in bund_section(w, BUND_H)]
+        if top - BUND_H > 0.01:  # standing on the lower terrace: its foot goes down to the ground
+            sec = [(-w / 2, 0.0), (w / 2, 0.0)] + sec[1:] + [(-w / 2, top - BUND_H)]
+        for g in getattr(line, "geoms", [line]):
+            pts = np.asarray(g.coords)[:, :2]
+            pts = np.vstack([pts[:-1:2], pts[-1:]])  # (every other point: the curve stays smooth)
+            if len(pts) < 2 or LineString(pts).length < 0.05:
+                continue
+            pts = np.clip(pts, -A / 2 + w / 2 - 1e-6, A / 2 - w / 2 + 1e-6)
+            m.add(ds.SOIL, *_sweep(pts, sec), piece="bunds")
 
     # ---- terraces, bunds, water and rice
     kg = int(np.clip(48 / n, 3, 8))
@@ -1180,23 +1426,47 @@ def _padi_field(m, v):
             seg = LineString(np.column_stack([x, yy])).intersection(wide[j])
             if not seg.is_empty:
                 bund(seg, base[j] + BUND_H)
-    spacing = max(0.3, n * n * p / RICE_ROWS)
-    for j in range(n):
-        for i in range(n):
-            X, Y = plot_grid(i, j, 0.3 * w)
-            m.add(WATER, *_field(X, Y, np.full(X.shape, base[j] + WATER_D), np.full(X.shape, base[j]), every),
-                  piece="water")
-            if (i * 7 + j * 3) % 5 == 4 and n > 1:
-                continue  # one plot in five just flooded, not planted yet
-            x0, x1 = -A / 2 + i * p + 0.06 * p + w, -A / 2 + (i + 1) * p - 0.06 * p - w
-            grown = 0.14 + 0.1 * ((i * 5 + j * 11) % 4) / 3  # planted a week or two apart
-            for x in np.arange(x0 + spacing / 2, x1, spacing):
-                ya, yb_ = float(yb(j, x)) + w, float(yb(j + 1, x)) - w
-                if yb_ - ya > 0.3:
-                    h = grown + 0.03 * math.sin(3.1 * x + j)
-                    zc = base[j] + 0.03 + (WATER_D + h - 0.03) / 2
-                    m.add(GRASS, *_bar((x, ya, zc), (x, yb_, zc), 0.04, WATER_D + h - 0.03, up=(0.0, 0.0, 1.0),
-                                       seg=max(2.5, p / 6)), piece="rice")
+    # Ref: Bario wet rice is transplanted by hand in rows about 25-30 cm apart, three to five seedlings to a clump;
+    # plots are planted a week or two apart, so the field shows every stage (NPR "slow rice"; Janowski).
+    planted = [(i, j) for j in range(n) for i in range(n) if not ((i * 7 + j * 3) % 5 == 4 and n > 1)]
+    young = min(planted, key=lambda ij: (ij[1], ij[0]))  # the front-left plot is being planted now
+    for i, j in ((i, j) for j in range(n) for i in range(n)):
+        X, Y = plot_grid(i, j, 0.3 * w)
+        m.add(WATER, *_field(X, Y, np.full(X.shape, base[j] + WATER_D), np.full(X.shape, base[j]), every),
+              piece="water")
+        if (i, j) not in planted or (i, j) == young:
+            continue
+        # grown rice: a carpet of plants in rows, a furrow of water-shadow between each row, tufted on top
+        grown = 0.22 + 0.16 * ((i * 5 + j * 11) % 4) / 3  # planted a week or two apart
+        nu = int(np.clip(p / 0.5, 8, 48))
+        nv = int(np.clip(p / 3.0, 4, 10))
+        u = np.linspace(0.0, 1.0, nu + 1)
+        vv = np.linspace(0.0, 1.0, nv + 1)
+        ins = 0.3 * w + 0.12
+        yv = -A / 2 + (j + vv) * p
+        xl = np.broadcast_to(xc(i, yv), yv.shape) + ins
+        xr = np.broadcast_to(xc(i + 1, yv), yv.shape) - ins
+        X = xl[None, :] + u[:, None] * (xr - xl)[None, :]
+        lo = np.broadcast_to(yb(j, X), X.shape) + ins
+        hi = np.broadcast_to(yb(j + 1, X), X.shape) - ins
+        Y = lo + vv[None, :] * (hi - lo)
+        ridge = np.where(np.arange(nu + 1) % 2 == 0, 1.0, 0.72)[:, None]
+        top = base[j] + WATER_D + grown * ridge * (0.9 + 0.2 * rng.random(X.shape))
+        m.add(GRASS, *_field(X, Y, top, np.full(X.shape, base[j] + 0.03), np.ones((nu, nv), bool)), piece="rice")
+    # seedlings planted out in rows across the front of the young plot, clump by clump, from its front bund back
+    i, j = young
+    x0, x1 = xc(i, -A / 2 + j * p) + 0.3 * w + 0.15, xc(i + 1, -A / 2 + j * p) - 0.3 * w - 0.15
+    per_row = max(1, int((x1 - x0) / 0.25))
+    rows_ = max(1, min(int((p - 0.6 * w - 0.4) / 0.3), RICE_CLUMPS // per_row))
+    for r in range(rows_):
+        for q in range(per_row):
+            x = x0 + (q + 0.5) * (x1 - x0) / per_row + 0.03 * (rng.random() - 0.5)
+            y = float(yb(j, x)) + 0.3 * w + 0.25 + r * 0.3 + 0.03 * (rng.random() - 0.5)
+            m.add(ds.LEAF_LIGHT, *_clump(x, y, base[j] + 0.02, 0.16 + 0.06 * rng.random(), rng), piece="seedlings")
+    for q in range(6):  # bundles of seedlings waiting on the bund
+        x = x0 + 0.5 + q * 0.5
+        y = float(yb(j, x)) + 0.02
+        m.add(ds.LEAF_LIGHT, *_clump(x, y, BUND_H + base[j] - 0.02, 0.22, rng), piece="seedlings")
     ntuft = min(500, int(4 * n * A / 10))
     for _ in range(ntuft):  # grass along the bunds across the field
         j = int(rng.integers(1, n)) if n > 1 else 0
@@ -1235,7 +1505,7 @@ def _padi_field(m, v):
                       piece="hut posts")
         for sy in (-1, 1):
             m.add(sw.BELIAN, *_box(hx - hw / 2 - 0.1, hy + sy * hd / 2 - 0.05, hf - 0.15, hx + hw / 2 + 0.1,
-                                   hy + sy * hd / 2 + 0.05, hf - 0.03), piece="hut floor")
+                                   hy + sy * hd / 2 + 0.05, hf - 0.03), piece="hut bearers")
         for k in range(int(hw / 0.09)):  # a split-bamboo floor
             x = hx - hw / 2 + 0.05 + k * 0.09
             m.add(sw.BAMBOO, *_cyl((x, hy - hd / 2 - 0.05, hf - 0.0), (x, hy + hd / 2 + 0.05, hf), 0.035, 0.035, 8),
@@ -1277,14 +1547,30 @@ def _urn_dolmen(m, v):
     rng = np.random.default_rng(66)
     z0 = 0.16  # the jar's foot, pressed onto its stones' tops
     V, F = sw.lathe(jar_profile(H, D), 56)
-    r = np.hypot(V[:, 0], V[:, 1])
     ang = np.arctan2(V[:, 1], V[:, 0])
-    bump = 1.0 + 0.02 * np.sin(5 * ang + 3 * V[:, 2]) + 0.012 * np.sin(11 * ang + 1.7) + 0.01 * (rng.random(len(V)) - 0.5)
-    V[:, 0], V[:, 1] = V[:, 0] * bump, V[:, 1] * bump  # hewn by hand: not quite round
+    zr = V[:, 2] / H
+    # Ref: the Kelabit-Kerayan jars are pecked out of sandstone and conglomerate with stone and iron tools (Sellato;
+    # Jurnal Arkeologi Malaysia): out of round, chisel facets showing, the rim thicker on one side and not level.
+    facets = 0.025 * np.abs(np.sin(7 * ang + 2.1 * zr)) + 0.015 * np.abs(np.sin(13 * ang - 5.0 * zr + 0.7))
+    bump = 1.0 + 0.03 * np.sin(3 * ang + 1.1) + facets + 0.025 * (rng.random(len(V)) - 0.5)
+    V[:, 0], V[:, 1] = V[:, 0] * bump, V[:, 1] * bump  # pecked by hand: out of round, faceted
+    V[:, 2] += 0.04 * H * np.clip(zr - 0.75, 0.0, None) / 0.25 * (np.cos(ang - 0.6) + 0.3 * (rng.random(len(V)) - 0.5))
+    V[:, 2] -= V[:, 2].min()
+    V[:, 2] *= H / np.ptp(V[:, 2])
     V[:, 0] *= D / np.ptp(V[:, 0])
     V[:, 1] *= D / np.ptp(V[:, 1]) * 0.98
     V[:, 2] += z0
     m.add(sw.GRANITE, V, F, piece="jar")
+    for q in range(7):  # dark weathering streaks and lichen on its sides
+        a = 2 * math.pi * q / 7 + rng.random()
+        zz = z0 + H * (0.25 + 0.5 * rng.random())
+        near = (np.abs(np.angle(np.exp(1j * (np.arctan2(V[:, 1], V[:, 0]) - a)))) < 0.12) & \
+            (np.abs(V[:, 2] - zz) < 0.06 * H)
+        rr = float(np.hypot(V[near, 0], V[near, 1]).max()) - 0.002 if near.any() else 0.47 * D
+        P = _rock((0.0, 0.0, 0.0), 0.008, 0.04 + 0.05 * rng.random(), 0.05 + 0.1 * rng.random(), rng, 8, 4, 0.3,
+                  yaw=0.0)
+        Vp, Fp = ds._turned(P, a)
+        m.add(ASH, Vp + (rr * math.cos(a), rr * math.sin(a), zz), Fp, piece="weathering")
     R = D / 2
     for q in range(4):  # four lugs on the shoulder
         a = math.pi / 4 + q * math.pi / 2
@@ -1360,11 +1646,15 @@ def _ribbon(pts, w0, w1, dot=0.0):
     w = np.linspace(w0, w1, len(pts))[:, None] / 2
     L, R = pts + nrm * w, pts - nrm * w
     geom = Polygon(np.vstack([L, R[::-1]]))
-    if not geom.is_valid:  # folded on itself in a tight curl: join its short lengths instead
-        rings = np.stack([L[:-1], L[1:], R[1:], R[:-1], L[:-1]], axis=1)
-        quads = shapely.make_valid(shapely.polygons(rings))
-        joints = shapely.buffer(shapely.points(pts[1:-1:3]), w[1:-1:3, 0], quad_segs=4)
-        geom = shapely.union_all(np.concatenate([quads, joints]))
+    if not geom.is_valid:  # folded on itself in a tight curl: join a few round-ended lengths instead, each a
+        # little narrower than the last (the taper in steps too small to see)
+        k = len(pts)
+        cuts = np.unique(np.linspace(0, k - 1, min(7, k)).round().astype(int))
+        lines = [pts[a:b + 1] for a, b in zip(cuts[:-1], cuts[1:]) if b > a]
+        widths = [float(w[(a + b) // 2, 0]) for a, b in zip(cuts[:-1], cuts[1:]) if b > a]
+        geom = shapely.union_all(shapely.buffer(shapely.linestrings(lines) if len({len(x) for x in lines}) == 1
+                                                else np.array([LineString(x) for x in lines], dtype=object),
+                                                np.asarray(widths), quad_segs=4))
     if dot > 0:
         geom = geom.union(Point(pts[-1]).buffer(dot, 12))
     return geom
@@ -1416,7 +1706,7 @@ def aso_shape(s: float, facing: float = 1.0) -> dict:
     parts = [Point(0.0, 0.0).buffer(0.22, 16),
              _ribbon(np.vstack([[[0.1, 0.08]], _hook((0.38, 0.14), (1.0, 0.2), 0.12, 1.1, cw=False)]), 2 * w, 0.03, 0.03),
              _ribbon(np.vstack([[[0.1, -0.1]], _hook((0.36, -0.2), (1.0, -0.3), 0.1, 1.0, cw=True)]), 1.6 * w, 0.03, 0.03)]
-    for i, (sx, sy) in enumerate(((-0.05, 0.2), (-0.18, 0.16), (-0.28, 0.06))):  # crest curls sweeping back
+    for i, (sx, sy) in enumerate(((-0.05, 0.2), (-0.15, 0.15), (-0.19, 0.07))):  # crest curls sweeping back
         parts.append(_ribbon(np.vstack([[[sx, sy]], _hook((sx - 0.1, sy + 0.16 - 0.05 * i), (-0.6, 1.0), 0.07, 0.9,
                                                          cw=False)]), w, 0.02, 0.02))
     parts.append(_ribbon(np.vstack([[[-0.1, -0.15]], _hook((-0.3, -0.38), (-0.5, -1.0), 0.12, 1.2, cw=True)]),
@@ -1452,7 +1742,7 @@ def tree_shapes(W: float, H: float, levels: int, curl: float) -> dict:
         0.25 * wb, 0.012 * H, 0.012 * H)
     parts += [root, affinity.scale(root, -1.0, 1.0, origin=(0, 0))]
     trunk_all = shapely.unary_union(parts)
-    branches, ends = [], []
+    branches, ends, tendrils = [], [], []
     w0 = min(0.32 * wb, 0.04 * H)
     for k in range(levels):
         z = base + (k + 0.45) * gap
@@ -1477,6 +1767,11 @@ def tree_shapes(W: float, H: float, levels: int, curl: float) -> dict:
         right = shapely.unary_union([b, up, down, up2])
         branches += [right, affinity.scale(right, -1.0, 1.0, origin=(0, 0))]
         ends += [tuple(spiral[-1]), (-spiral[-1][0], spiral[-1][1])]
+        for t_i, sgn in ((3, 1.0), (9, -1.0), (14, 1.0), (19, -1.0)):  # secondary tendrils off the branch
+            st = main[t_i]
+            hk = _hook(st + (0.05 * reach, sgn * 0.2 * gap), (0.4, sgn), 0.2 * r0, turns + 0.3, cw=sgn < 0)
+            t_ = _ribbon(np.vstack([[st], hk]), 0.4 * w0, 0.1 * w0, 0.14 * w0)
+            tendrils += [t_, affinity.scale(t_, -1.0, 1.0, origin=(0, 0))]
     hb = H - bw - 0.03 * H - top
     hs = min(hb, 0.42 * W / 1.06)
     bird = {k: affinity.translate(g, 0.12 * hs, top + 0.008 * H) for k, g in hornbill_shape(hs, -1.0).items()}
@@ -1484,7 +1779,7 @@ def tree_shapes(W: float, H: float, levels: int, curl: float) -> dict:
     for k in range(min(levels - 1, 3)):
         z = base + (k + 1.05) * gap
         reach = reach0 * (1.0 - 0.38 * (k + 0.5) / max(1, levels - 1))
-        sz = min(0.85 * gap, 0.32 * reach)
+        sz = min(1.05 * gap, 0.4 * reach)
         for f in (1.0, -1.0):
             a = aso_shape(sz, -f)  # facing in, towards the trunk
             aso.append({n: affinity.translate(g, f * 0.52 * reach, z) for n, g in a.items()})
@@ -1492,8 +1787,31 @@ def tree_shapes(W: float, H: float, levels: int, curl: float) -> dict:
     for f in (1.0, -1.0):
         b = hornbill_shape(bs, f)
         birds.append({n: affinity.translate(g, f * 0.62 * reach0 * 0.7, top - 0.1 * gap) for n, g in b.items()})
+    # kelawit hooks filling what black ground is left: a small curl wherever there is room for one
+    field = box(-W / 2 + bw, bw, W / 2 - bw, H - bw)
+    taken = shapely.unary_union([trunk_all, *branches, *tendrils] + [g for a_ in aso for g in a_.values()] +
+                                [g for b_ in [bird, *birds] for g in b_.values()])
+    cell = max(0.06 * H, 0.14)
+    room = field.buffer(-0.5 * cell).difference(taken.buffer(0.42 * cell))
+    rng = np.random.default_rng(67)
+    gx, gz = np.meshgrid(np.arange(0.5 * cell, W / 2 - bw, 0.8 * cell), np.arange(bw + 0.5 * cell, H - bw, 0.8 * cell))
+    cand = np.column_stack([gx.ravel() + 0.15 * cell * (rng.random(gx.size) - 0.5), gz.ravel()])
+    cand = cand[shapely.contains_xy(room, cand[:, 0], cand[:, 1])]
+    paths = []
+    for c in cand:
+        if any(np.hypot(*(c - q)) < 0.75 * cell for q in paths[-40:]):
+            continue
+        paths.append(c)
+    hooks = []
+    for c in paths:
+        sg = 1.0 if rng.random() < 0.5 else -1.0
+        hk = _hook(c + (0.18 * cell, 0.0), (sg * 0.3, 1.0), 0.17 * cell, turns + 0.2, cw=sg > 0, k=24)
+        hooks.append(np.vstack([[c - (0.2 * cell, 0.1 * cell * sg)], [c], hk]))
+    if hooks:
+        g = shapely.union_all(shapely.buffer(shapely.linestrings(hooks), 0.07 * w0, quad_segs=3))
+        tendrils += [g, affinity.scale(g, -1.0, 1.0, origin=(0, 0))]
     return {"trunk": trunk_all, "branches": branches, "hornbill": bird, "aso": aso, "birds": birds,
-            "field": box(-W / 2 + bw, bw, W / 2 - bw, H - bw), "border": bw, "ends": ends, "w0": w0}
+            "field": field, "border": bw, "ends": ends, "w0": w0, "tendrils": tendrils}
 
 
 def _kelawit_border(W, H, bw):
@@ -1514,32 +1832,39 @@ def _kelawit_border(W, H, bw):
     return shapely.unary_union(out).intersection(box(-W / 2 + 0.01, 0.01, W / 2 - 0.01, H - 0.01))
 
 
-def _inlay(m, layers, strips, gap=0.003, tol=dc.TOL):
+def _inlay(m, layers, strips, gap=0.003, tol=dc.TOL, base=0.0):
     """Paint layers [(colour, piece, geom, out)] laid on plank *strips* (x0, x1), topmost first: each layer keeps
     only what the layers above it leave uncovered, and each is cut at the planks' joints, so no face hides behind
     another (the Designs panel's flat pictures draw them in the right order) and the joints show through the paint.
-    Each piece stands from the wall (y = 0) out to its own *out* (y < 0)."""
+    Each piece stands from the wall (y = *base*) out to its own *out* beyond it (out < 0)."""
     taken = None
     for colour, piece, geom, out in layers:
-        g = geom if taken is None else geom.difference(taken)
+        geom = geom.simplify(tol)
+        g = geom.difference(taken) if taken is not None else geom
         taken = geom if taken is None else taken.union(geom)
-        g = shapely.make_valid(g.simplify(tol)).buffer(0)
+        if not g.is_valid:
+            g = shapely.make_valid(g).buffer(0)
         if g.is_empty:
             continue
         x0, z0, x1, z1 = g.bounds
         cut = [box(a + gap / 2, z0 - 1, b - gap / 2, z1 + 1) for a, b in strips if b >= x0 and a <= x1]
         shapely.prepare(g)
         for part in shapely.intersection(g, np.array(cut, dtype=object)):
-            if not part.is_empty:
-                dc._put(m, colour, part, out, 0.0, piece)
+            for poly in _polygons(part, 1e-7):  # (already valid: given depth straight away)
+                m.add(colour, *ds.front_profile(poly, base + out, base), piece=piece)
+
+
+MURAL_OFF = 0.13  # m the painted boards stand off the wall on their battens (a deep frame boxes them in)
 
 
 def _tree_of_life_mural(m, v):
     """A Kenyah tree-of-life mural hung on a wall (all of it in front, y < 0): painted plank boards in a raised
     belian frame with a running red kelawit pattern, a black ground, the white tree with a yellow line down the
     middle of its trunk and branches and red dots in its spirals' eyes, the hornbill on top (red casque, yellow
-    beak, black feather marks), aso and small hornbills in the gaps. The colours stand a few millimetres proud of
-    each other like a lightly cut relief, and the plank joints show through the paint."""
+    beak, black feather marks), aso and small hornbills in the gaps, secondary tendrils off every branch and
+    kelawit hooks filling the ground. The colours stand a few millimetres proud of each other like a lightly cut
+    relief, the plank joints show through the paint, and the boards stand on battens off the wall, boxed in by a
+    deep frame."""
     W, H, levels, curl = v["width"], v["height"], int(v["levels"]), v["curl"]
     s = tree_shapes(W, H, levels, curl)
     bw = s["border"]
@@ -1551,30 +1876,39 @@ def _tree_of_life_mural(m, v):
     whole = box(-W / 2, 0.0, W / 2, H)
     frame = whole.difference(box(-W / 2 + 0.7 * bw, 0.7 * bw, W / 2 - 0.7 * bw, H - 0.7 * bw))
     hb, aso, birds = s["hornbill"], s["aso"], s["birds"]
-    tree = shapely.unary_union([s["trunk"], *s["branches"]]).intersection(F)
-    inlay = tree.buffer(-s["w0"] * 0.3, join_style=1)
+    tree = shapely.unary_union([s["trunk"], *s["branches"], *s["tendrils"]]).intersection(F)
+    inlay = shapely.unary_union([s["trunk"], *s["branches"]]).intersection(F).buffer(-s["w0"] * 0.3, join_style=1)
     dots = shapely.unary_union([Point(p).buffer(0.014 * H, 12) for p in s["ends"]] +
                                [g["eye"] for g in aso] + [hb["eye"]] + [g["eye"] for g in birds])
     white = shapely.unary_union([tree, hb["body"]] + [g["head"] for g in aso] + [g["body"] for g in birds])
+    # each paint stands 6-7 mm over the one under it (they sort cleanly in the panel's flat pictures)
     layers = [
-        (sw.MOTIF_RED, "border paint", _kelawit_border(W, H, 0.7 * bw), -0.054),
-        (sw.BELIAN, "border", frame, -0.05),
-        (sw.MOTIF_RED, "accents", dots.intersection(F), -0.039),
-        (sw.MOTIF_BLACK, "hornbill marks", hb["details"].intersection(hb["body"]), -0.037),
-        (sw.MOTIF_YELLOW, "tree inlay", inlay, -0.037),
-        (sw.MOTIF_RED, "casque", hb["casque"].intersection(F), -0.037),
-        (sw.MOTIF_YELLOW, "beak", hb["beak"].intersection(F), -0.035),
-        (sw.MOTIF_YELLOW, "aso teeth", shapely.unary_union([g["teeth"] for g in aso]).intersection(F), -0.036),
-        (sw.MOTIF_RED, "small hornbills", shapely.unary_union([g["casque"] for g in birds] +
-                                                              [g["beak"] for g in birds]).intersection(F), -0.036),
-        (sw.MOTIF_WHITE, "hornbill", hb["body"].intersection(F), -0.034),
-        (sw.MOTIF_WHITE, "aso figures", shapely.unary_union([g["head"] for g in aso]).intersection(F), -0.034),
-        (sw.MOTIF_WHITE, "small hornbills", shapely.unary_union([g["body"] for g in birds]).intersection(F), -0.034),
-        (sw.MOTIF_WHITE, "tree", white.intersection(F), -0.034),
-        (sw.MOTIF_BLACK, "ground paint", F, -0.03),
+        (sw.MOTIF_RED, "border paint", _kelawit_border(W, H, 0.7 * bw), -0.072),
+        (sw.BELIAN, "border", frame, -0.066),
+        (sw.MOTIF_RED, "accents", dots.intersection(F), -0.052),
+        (sw.MOTIF_BLACK, "hornbill marks", hb["details"].intersection(hb["body"]), -0.046),
+        (sw.MOTIF_YELLOW, "tree inlay", inlay, -0.046),
+        (sw.MOTIF_RED, "casque", hb["casque"].intersection(F), -0.046),
+        (sw.MOTIF_YELLOW, "beak", hb["beak"].intersection(F), -0.046),
+        (sw.MOTIF_YELLOW, "aso teeth", shapely.unary_union([g["teeth"] for g in aso]).intersection(F), -0.046),
+        (sw.MOTIF_RED, "small hornbill beaks", shapely.unary_union([g["casque"] for g in birds] +
+                                                                   [g["beak"] for g in birds]).intersection(F), -0.046),
+        (sw.MOTIF_WHITE, "hornbill", hb["body"].intersection(F), -0.04),
+        (sw.MOTIF_WHITE, "aso figures", shapely.unary_union([g["head"] for g in aso]).intersection(F), -0.04),
+        (sw.MOTIF_WHITE, "small hornbills", shapely.unary_union([g["body"] for g in birds]).intersection(F), -0.04),
+        (sw.MOTIF_WHITE, "tree", white.intersection(F), -0.04),
+        (sw.MOTIF_BLACK, "ground paint", F, -0.034),
         (sw.TIMBER_LIGHT, "boards", whole, -0.028),  # the bare planks between the frame and the painted field
     ]
-    _inlay(m, layers, strips, tol=max(dc.TOL, 0.0005 * H))  # a millimetre or so: finer than the paint's edge
+    _inlay(m, layers, strips, tol=max(dc.TOL, 0.0015 * H), base=-MURAL_OFF)
+    # Ref: museum murals are painted on boards fixed to battens off the wall, a frame boxing their edges in
+    for z in np.linspace(0.12 * H, 0.88 * H, 4):  # the battens behind the boards (in short lengths: see _bar)
+        m.add(sw.BELIAN, *_xbar(-W / 2 + 0.06, -MURAL_OFF, z - 0.04, W / 2 - 0.06, -0.001, z + 0.04, seg=0.3),
+              piece="battens")
+    fb = 0.6 * bw  # the frame boxed back to the wall round all four sides
+    for x0, z0, x1, z1 in ((-W / 2, 0.0, W / 2, fb), (-W / 2, H - fb, W / 2, H), (-W / 2, fb, -W / 2 + fb, H - fb),
+                           (W / 2 - fb, fb, W / 2, H - fb)):
+        m.add(sw.BELIAN, *_xbar(x0, -MURAL_OFF - 0.002, z0, x1, 0.0, z1, seg=0.3), piece="frame sides")
 
 
 # =========================================================================== the belawing hornbill pole
@@ -1593,11 +1927,18 @@ def _wrap(VF, r, th0, z0):
     return np.column_stack([rad * np.cos(th), rad * np.sin(th), z0 + V[:, 2]]), F
 
 
-def _relief_on_pole(m, colour, geom, r, th0, z0, depth, piece):
-    """*geom* (x, z drawn flat, its middle at x = 0) carved standing *depth* proud of a pole of radius *r*."""
-    geom = shapely.segmentize(shapely.make_valid(geom.simplify(0.002)).buffer(0), 0.03)
-    for poly in _polygons(geom, 1e-7):
-        m.add(colour, *_wrap(ds.front_profile(poly, -depth, 0.01 * r), r, th0, z0), piece=piece)
+def _flat_relief(geom, r, depth, tol=0.002):
+    """[(V, F)] of *geom* (x, z drawn flat) given *depth* out of its back (front_profile), ready to bend round a pole
+    of radius *r* with _wrap (its edges cut into short lengths so they follow the round)."""
+    geom = shapely.segmentize(shapely.make_valid(geom.simplify(tol)).buffer(0), 0.05)
+    return [ds.front_profile(poly, -depth, 0.01 * r) for poly in _polygons(geom, 1e-7)]
+
+
+def _relief_on_pole(m, colour, flat, r, th0, z0, piece):
+    """The flat relief pieces *flat* (_flat_relief) carved standing out of a pole of radius *r* from the angle
+    *th0*, their foot at *z0*."""
+    for VF in flat:
+        m.add(colour, *_wrap(VF, r, th0, z0), piece=piece)
 
 
 def _fit_box(g, w, h, z0=0.0):
@@ -1643,7 +1984,10 @@ def _pole_band(kind: int, w: float, h: float):
 
 def _hornbill_3d(m, span):
     """A carved and painted rhinoceros hornbill, its wings spread *span* across, standing on its perch at the
-    origin and facing the front (-y)."""
+    origin and facing the front (-y): a black body with white eye rings and red eyes, the yellow beak curving down
+    and the red casque curving up over it, rolled at its front into a carved yellow scroll with ridges along it;
+    the wings in layers (a covert board striped white, a scalloped row of feathers over its edge, five long
+    primaries fanned out to the tip); a fan of seven white tail feathers barred black near their tips."""
     b = span
     zb = 0.16 * b  # the body's middle
     m.add(sw.MOTIF_BLACK, *ds._ellipsoid(0.0, 0.0, zb, 0.12 * b, 0.25 * b, 0.12 * b, 18, 10), piece="hornbill")
@@ -1653,7 +1997,7 @@ def _hornbill_3d(m, span):
           piece="hornbill")
     for sx in (-1.0, 1.0):  # white eye rings and red eyes
         m.add(sw.MOTIF_WHITE, *ds._ellipsoid(sx * 0.062 * b, -0.31 * b, zb + 0.235 * b, 0.012 * b, 0.022 * b,
-                                             0.022 * b, 10, 6), piece="feather paint")
+                                             0.022 * b, 10, 6), piece="eye rings")
         m.add(sw.MOTIF_RED, *ds._ellipsoid(sx * 0.07 * b, -0.31 * b, zb + 0.235 * b, 0.008 * b, 0.011 * b,
                                            0.011 * b, 8, 5), piece="eyes")
     t = np.linspace(0.0, 1.0, 9)  # the beak curving down, the casque curving up over it
@@ -1665,29 +2009,52 @@ def _hornbill_3d(m, span):
         u0 = 0.2 + 0.25 * i
         c = casque[int(u0 * 8)]
         m.add(sw.MOTIF_YELLOW, *_cyl((c[0] - 0.035 * b, c[1], c[2]), (c[0] + 0.035 * b, c[1], c[2]), 0.012 * b,
-                                     0.012 * b, 10), piece="casque")
-    # wings spread up and out in a shallow V, each a carved board with fingered tip feathers
+                                     0.012 * b, 10), piece="casque ridges")
+    # the casque's front rolled up into a carved scroll (Kenyah hornbills curl it into a kelawit spiral)
+    tip = np.array(casque[-1][1:])
+    roll = _hook(tip, tip - np.array(casque[-2][1:]), 0.07 * b, 1.3, cw=False)
+    scroll = _ribbon(np.vstack([[casque[-3][1:]], roll]), 0.05 * b, 0.012 * b, 0.016 * b)
+    for poly in _polygons(scroll.simplify(1e-4), 1e-9):
+        m.add(sw.MOTIF_YELLOW, *ds.extrude(poly, np.array([0.0, 1.0, 0.0]), np.array([0.0, 0.0, 1.0]), -0.022 * b,
+                                           0.022 * b), piece="casque scroll")
+    # the wings, spread up and out in a shallow V, carved in layers
     half = span / 2
-    wing = Polygon([(0.06 * b, 0.0), (0.25 * half, 0.05 * b), (0.55 * half, 0.12 * b), (0.8 * half, 0.2 * b),
-                    (half, 0.3 * b), (0.97 * half, 0.24 * b), (0.9 * half, 0.25 * b), (0.88 * half, 0.17 * b),
-                    (0.8 * half, 0.18 * b), (0.78 * half, 0.1 * b), (0.68 * half, 0.1 * b), (0.66 * half, 0.03 * b),
-                    (0.55 * half, 0.02 * b), (0.4 * half, -0.06 * b), (0.2 * half, -0.08 * b), (0.06 * b, -0.07 * b)])
-    stripes = shapely.unary_union([box(f * half, -0.2 * b, (f + 0.05) * half, 0.4 * b) for f in (0.5, 0.62, 0.74)]
-                                  ).intersection(wing.buffer(-0.01 * b))
+    covert = Polygon([(0.06 * b, -0.07 * b), (0.06 * b, 0.0), (0.25 * half, 0.05 * b), (0.45 * half, 0.1 * b),
+                      (0.62 * half, 0.15 * b), (0.66 * half, 0.04 * b), (0.55 * half, -0.02 * b),
+                      (0.4 * half, -0.06 * b), (0.2 * half, -0.08 * b)])
+    scallops = shapely.unary_union([Point(f * half, -0.045 * b + 0.12 * b * (f - 0.15)).buffer(0.055 * b, 10)
+                                    for f in np.linspace(0.15, 0.6, 6)]).intersection(covert.buffer(0.03 * b))
+    stripes = shapely.unary_union([box(f * half, -0.2 * b, (f + 0.04) * half, 0.4 * b) for f in (0.3, 0.42, 0.54)]
+                                  ).intersection(covert.buffer(-0.01 * b))
+    primaries = []
+    for k in range(5):  # long primaries fanned out to the wing's tip
+        p0 = np.array([0.5 * half, (0.0 + 0.035 * k) * b])
+        p1 = np.array([half * (0.84 + 0.04 * k) - 0.024 * b, (0.06 + 0.06 * k) * b])
+        primaries.append(_ribbon(np.vstack([p0, (p0 + p1) / 2 + (0.0, 0.01 * b), p1]), 0.07 * b, 0.045 * b,
+                                 0.022 * b))
+    at = (0.0, 0.02 * b, zb + 0.02 * b)
     for sx in (-1.0, 1.0):
-        g, st = (wing, stripes) if sx > 0 else (affinity.scale(wing, -1, 1, origin=(0, 0)),
-                                                 affinity.scale(stripes, -1, 1, origin=(0, 0)))
-        _put_at(m, sw.MOTIF_BLACK, g.difference(st), -0.02 * b, 0.02 * b, "wings", (0.0, 0.02 * b, zb + 0.02 * b))
-        _put_at(m, sw.MOTIF_WHITE, st, -0.024 * b, 0.024 * b, "feather paint", (0.0, 0.02 * b, zb + 0.02 * b))
-    # the long tail: white, barred black, drooping behind
-    tail = Polygon([(0.15 * b, 0.05 * b), (0.62 * b, -0.06 * b), (0.66 * b, -0.02 * b), (0.68 * b, -0.1 * b),
-                    (0.6 * b, -0.13 * b), (0.14 * b, -0.04 * b)])
-    cuts = [0.0, 0.35, 0.39, 0.47, 0.51, 2.0]  # white, black bar, white, black bar, white (along the tail)
-    bands = [tail.intersection(box(cuts[i] * b, -0.3 * b, cuts[i + 1] * b, 0.3 * b)) for i in range(5)]
-    for g, colour, th, piece in ((shapely.unary_union(bands[0::2]), sw.MOTIF_WHITE, 0.035, "tail"),
-                                 (shapely.unary_union(bands[1::2]), sw.MOTIF_BLACK, 0.04, "feather paint")):
-        for poly in _polygons(g.simplify(1e-5), 1e-8):  # (no points left in the middle of a straight edge)
-            m.add(colour, *ds._moved(ds.side_profile(poly, -th * b / 2, th * b / 2), 0.0, 0.0, zb), piece=piece)
+        def side(g):
+            return g if sx > 0 else affinity.scale(g, -1, 1, origin=(0, 0))
+        _put_at(m, sw.MOTIF_BLACK, side(covert.difference(stripes)), -0.02 * b, 0.02 * b, "wings", at)
+        _put_at(m, sw.MOTIF_WHITE, side(stripes), -0.024 * b, 0.024 * b, "feather paint", at)
+        for k, g in enumerate(primaries):  # each its own board, alternately a little in front and behind
+            off = (0.008 if k % 2 else -0.008) * b
+            _put_at(m, sw.MOTIF_BLACK, side(g), -0.012 * b + off, 0.012 * b + off, "wings", at)
+        _put_at(m, sw.MOTIF_BLACK, side(scallops.difference(stripes.buffer(0.004 * b))), -0.034 * b, -0.016 * b,
+                "wings", at)
+    # the tail: a fan of seven feathers from the rump, white, a black bar near each tip
+    rump = np.array([0.0, 0.2 * b, zb - 0.02 * b])
+    for k in range(7):
+        a = math.radians(-36 + 12 * k)
+        d = np.array([math.sin(a), math.cos(a), -0.28])
+        d /= np.linalg.norm(d)
+        L = 0.5 * b * (1.0 - 0.04 * abs(k - 3))
+        p = [rump + d * L * f for f in (0.0, 0.72, 0.84, 1.0)]
+        up = np.array([0.0, 0.28, 1.0])
+        m.add(sw.MOTIF_WHITE, *_stick(p[0], p[1], 0.06 * b, 0.012 * b, up=up), piece="tail")
+        m.add(sw.MOTIF_BLACK, *_stick(p[1], p[2], 0.062 * b, 0.013 * b, up=up), piece="tail bars")
+        m.add(sw.MOTIF_WHITE, *_stick(p[2], p[3], 0.058 * b, 0.012 * b, up=up), piece="tail")
     for sx in (-1.0, 1.0):  # legs gripping the perch
         m.add(sw.MOTIF_YELLOW, *_cyl((sx * 0.05 * b, 0.0, zb - 0.08 * b), (sx * 0.05 * b, -0.01 * b, 0.02 * b),
                                      0.014 * b, 0.012 * b, 8), piece="legs")
@@ -1727,10 +2094,12 @@ def _put_at(m, colour, geom, y0, y1, piece, at):
 
 
 def _belawing_pole(m, v):
-    """A belawing: a tall belian pole carved near its top in stacked bands (aso heads, kelawit S-scrolls, small
-    hornbills and lozenge lattices, four round each band) between raised red rings, kelawit hooks branching out
-    under the bird, a carved and painted rhinoceros hornbill with spread wings on top, stones packed round its
-    foot. *height* to the top of the bird."""
+    """A belawing: a tall belian pole carved over most of its height in stacked bands (aso heads, kelawit
+    S-scrolls, small hornbills and lozenge lattices, four faces round each band) between raised red rings: the
+    figures stand at the pole's full round, the ground between them is cut back, and low kelawit hooks fill the
+    ground between the figures (three depths); kelawit hooks branching out under the bird, a carved and painted
+    rhinoceros hornbill with spread wings on top, stones packed round its foot. *height* to the top of the bird;
+    *segments* bands share the carved height between them."""
     H, D, n, span = v["height"], v["diameter"], int(v["segments"]), v["wingspan"]
     rng = np.random.default_rng(68)
     bird = _Acc()
@@ -1742,12 +2111,16 @@ def _belawing_pole(m, v):
     def radius(z):
         return R * (1.0 - 0.2 * z / zt)
 
-    seg = min(1.3, 0.5 * zt / n)
-    zc0 = zt - 0.5 - n * seg
+    zc0 = max(0.6, 0.1 * zt)  # the carving starts a little over head height off the ground ...
+    zc1 = zt - 0.5  # ... and runs up to the collar under the hooks
+    seg = (zc1 - zc0) / n
     cut = 0.8  # the carved zone is cut back to this share of the pole's radius; the figures stand out of it
-    m.add(sw.BELIAN, *sw.lathe([(0.0, 0.0), (R, 0.0), (radius(0.3 * zt), 0.3 * zt), (radius(zc0), zc0),
-                                (cut * radius(zc0), zc0 + 0.02), (cut * radius(zt - 0.5), zt - 0.52),
-                                (radius(zt - 0.5), zt - 0.5), (radius(zt), zt), (0.0, zt)], 24), piece="pole")
+    m.add(sw.BELIAN, *sw.lathe([(0.0, 0.0), (R, 0.0), (radius(0.5 * zc0), 0.5 * zc0), (radius(zc0), zc0),
+                                (0.0, zc0)], 24), piece="pole")
+    m.add(sw.BELIAN, *sw.lathe([(0.0, zc1), (radius(zc1), zc1), (radius(zt), zt), (0.0, zt)], 24), piece="pole")
+    zs = np.linspace(zc0, zc1, 2 * n + 1)
+    m.add(sw.BELIAN, *sw.lathe([(0.0, zc0 - 0.01)] + [(cut * radius(z), z) for z in zs] + [(0.0, zc1 + 0.01)], 24),
+          piece="sunk ground")
     for k in range(n + 1):  # raised rings between the bands
         z = zc0 + k * seg
         r = radius(z)
@@ -1757,11 +2130,16 @@ def _belawing_pole(m, v):
         z0 = zc0 + k * seg + 0.06
         h = seg - 0.12
         r = cut * radius(z0 + h / 2)
-        w = min(0.9 * r * math.pi / 2, 1.2 * h)
+        w = 0.92 * r * math.pi / 2  # each face nearly a quarter of the way round
         g = _pole_band(k % 4, w, h)
+        fill = _scroll_fill(-w / 2, 0.0, w / 2, h, max(0.09, w / 2.5), max(0.014, 0.05 * w), 1.2).difference(
+            g.buffer(max(0.008, 0.03 * w)))
+        depth = (1.02 - cut) / cut * r
+        figures, low = _flat_relief(g, r, depth, 0.003), _flat_relief(fill, r, 0.45 * depth, 0.006)
         for q in range(4):  # four faces round the band
-            _relief_on_pole(m, sw.BELIAN, g, r, q * math.pi / 2 + (math.pi / 4 if k % 2 else 0.0), z0,
-                            (1.02 - cut) / cut * r, "carving")
+            th = q * math.pi / 2 + (math.pi / 4 if k % 2 else 0.0)
+            _relief_on_pole(m, sw.BELIAN, figures, r, th, z0, "carving")
+            _relief_on_pole(m, sw.BELIAN, low, r, th, z0, "carving fill")
     zh = zt - 0.35  # kelawit hooks branching out under the bird
     for q in range(4):
         L = 0.9 * span / 2
@@ -1792,46 +2170,73 @@ def _belawing_pole(m, v):
 # evil away from the longhouse (Met "Guardians of the Longhouse: Art in Borneo"; Google Arts & Culture "Mythical
 # aso"; Horniman gable ornaments 5.497 / 5.498). Cut from a plank 5-20 cm thick in openwork, slotted over the
 # ridge beam at the gable peak.
+FIN_BAR_H, FIN_BAR_X = 0.12, 0.42  # the base bar's height and half length in _finial_half's units
+
+
 def _finial_half(curl: float):
-    """(shape, grooves) of the right-hand aso in unit (x, z) (x 0..0.5, z 0..1.2, about a tall finial's
-    proportions), facing the middle: its body rising in an S up the outside, its head with an upturned spiral snout
-    and open jaws, a forelimb reaching across to hold the other's neck, a hind limb on the base bar, a kelawit tail
-    curling at its foot and tendrils down its back; *grooves* are the cut lines along its body, round its eye and
-    in the scales of its back."""
+    """(shape, grooves) of the right-hand aso in unit (x, z) (x about 0..0.55, z 0..1.25, a tall finial's
+    proportions), facing the middle: its thick body coiling up the outside in an S from the base bar, its tail
+    rolled into a spiral at its foot, its head with an upturned spiral snout, open jaws and crest curls; a forelimb
+    reaching across to grip the other's neck and a hind limb gripping the middle stem, both ending in hooked claws;
+    the middle stem the two share, kelawit hooks curling off it and off the body to fill the openwork, tendrils
+    down its back. Everything reaching the middle runs a little past x = 0, so the two mirrored halves are one
+    plank. *grooves* are the cut lines along its body, round its eye, across its belly scales and limbs."""
     turns = 0.35 + 1.4 * curl
-    body_path = np.vstack([_bezier(np.array([0.24, 0.08]), np.array([0.46, 0.16]), np.array([0.48, 0.4]),
-                                   np.array([0.3, 0.5]), 12),
-                           _bezier(np.array([0.3, 0.5]), np.array([0.16, 0.58]), np.array([0.18, 0.76]),
-                                   np.array([0.3, 0.86]), 10)[1:]])
-    body = _ribbon(body_path, 0.1, 0.075)
-    head_c = np.array([0.25, 1.02])
-    hs = 0.44
+    body_path = np.vstack([_bezier(np.array([0.27, 0.1]), np.array([0.5, 0.2]), np.array([0.48, 0.42]),
+                                   np.array([0.3, 0.52]), 14),
+                           _bezier(np.array([0.3, 0.52]), np.array([0.14, 0.6]), np.array([0.16, 0.78]),
+                                   np.array([0.28, 0.88]), 12)[1:]])
+    body = _ribbon(body_path, 0.16, 0.11)
+    head_c = np.array([0.24, 1.03])
+    hs = 0.5
     a = aso_shape(hs, -1.0)
     head = affinity.translate(a["head"], *head_c)
     teeth = affinity.translate(a["teeth"], *head_c)
-    neck = _ribbon(np.array([[0.3, 0.84], [0.29, 0.93], [0.24, 0.99]]), 0.09, 0.09)
-    tail = _ribbon(np.vstack([[[0.4, 0.13], [0.47, 0.09]], _hook((0.5, 0.085), (1.0, 0.1), 0.065, turns, cw=False)[1:]]),
-                   0.045, 0.008, 0.012)
-    limb = _ribbon(_bezier(np.array([0.24, 0.72]), np.array([0.16, 0.8]), np.array([0.08, 0.78]),
-                           np.array([0.0, 0.8]), 10), 0.05, 0.04)
-    claw = _ribbon(_hook((0.0, 0.8), (-1.0, -0.4), 0.035, 0.6 + 0.5 * curl, cw=False), 0.03, 0.008)
-    hind = _ribbon(np.array([[0.4, 0.3], [0.28, 0.26], [0.16, 0.18], [0.1, 0.08]]), 0.05, 0.045)
+    neck = _ribbon(np.array([[0.29, 0.84], [0.28, 0.94], [0.24, 1.0]]), 0.14, 0.13)
+    tail_turns = 1.0 + 0.5 * curl  # its tail rolled up into a spiral of 1 to 1.5 turns
+    tail = _ribbon(np.vstack([[[0.36, 0.11], [0.46, 0.14]], _hook((0.5, 0.17), (1.0, 0.5), 0.085, tail_turns,
+                                                                   cw=False)[1:]]), 0.09, 0.03, 0.03)
+    limb = _ribbon(_bezier(np.array([0.24, 0.74]), np.array([0.16, 0.84]), np.array([0.06, 0.8]),
+                           np.array([-0.03, 0.82]), 10), 0.085, 0.065)
+    claw = _ribbon(np.vstack([[[0.0, 0.82]], _hook((0.02, 0.86), (0.3, 1.0), 0.04, 0.7 + 0.6 * curl, cw=True)]),
+                   0.04, 0.012, 0.014)
+    hind = _ribbon(_bezier(np.array([0.36, 0.34]), np.array([0.24, 0.36]), np.array([0.12, 0.28]),
+                           np.array([-0.03, 0.3]), 10), 0.085, 0.07)
+    hclaw = _ribbon(np.vstack([[[0.0, 0.3]], _hook((0.02, 0.25), (0.4, -1.0), 0.04, 0.7 + 0.6 * curl, cw=False)]),
+                    0.04, 0.012, 0.014)
+    stem = box(-0.03, 0.05, 0.035, 0.9)
+    fill = []
+    for i, z in enumerate((0.17, 0.42, 0.56, 0.68)):  # kelawit hooks off the stem into the openwork
+        up = i % 2 == 0
+        st = np.array([0.03, z])
+        hk = _hook(st + (0.08, 0.03 if up else -0.03), (1.0, 0.5 if up else -0.5), 0.045, turns + 0.4, cw=not up)
+        fill.append(_ribbon(np.vstack([[st], hk]), 0.04, 0.012, 0.014))
+    for t0, d in ((0.2, (-1.0, 0.6)), (0.45, (-1.0, -0.4)), (0.7, (-1.0, 0.3))):  # and hooks off the body, inwards
+        p0 = body_path[int(t0 * (len(body_path) - 1))]
+        st = p0 + np.array([-0.08, 0.0])
+        fill.append(_ribbon(np.vstack([[p0], _hook(st, d, 0.04, turns + 0.3, cw=d[1] > 0)]), 0.038, 0.01, 0.013))
     tendrils = []
-    for i, t0 in enumerate((0.25, 0.45, 0.8)):  # tendrils curling off its back
+    for i, t0 in enumerate((0.3, 0.5, 0.85)):  # tendrils curling off its back
         p0 = body_path[int(t0 * (len(body_path) - 1))]
         d = (1.0, 0.3 + 0.3 * i)
-        st = p0 + np.array([0.07, 0.015])
-        tendrils.append(_ribbon(np.vstack([[p0], _hook(st, d, 0.045, turns, cw=bool(i % 2))]), 0.03, 0.006, 0.009))
-    bar = box(0.0, 0.0, 0.3, 0.08)
-    shape = shapely.unary_union([body, head, teeth, neck, tail, limb, claw, hind, bar] + tendrils)
-    grooves = [_ribbon(body_path[2:-2], 0.022, 0.016), _ribbon(np.array([[0.3, 0.85], [0.26, 0.96]]), 0.016, 0.016)]
-    eye = Point(head_c[0] - 0.02 * hs, head_c[1] + 0.05 * hs)
-    grooves.append(eye.buffer(0.06 * hs + 0.024).difference(eye.buffer(0.06 * hs + 0.012)))
-    for i in range(5):  # scale arcs along the body
-        c = body_path[2 + 4 * i]
-        grooves.append(Point(c).buffer(0.032, 10).difference(Point(c).buffer(0.022, 10)).intersection(
-            Point(c + (0.0, -0.02)).buffer(0.032, 10)))
-    return shape, shapely.unary_union(grooves).intersection(shape)
+        st = p0 + np.array([0.09, 0.015])
+        tendrils.append(_ribbon(np.vstack([[p0], _hook(st, d, 0.05, turns, cw=bool(i % 2))]), 0.045, 0.01, 0.014))
+    bar = box(-0.03, 0.0, FIN_BAR_X, FIN_BAR_H)
+    shape = shapely.unary_union([body, head, teeth, neck, tail, limb, claw, hind, hclaw, stem, bar] + fill + tendrils)
+    grooves = [_ribbon(body_path[2:-2], 0.03, 0.02), _ribbon(np.array([[0.29, 0.86], [0.26, 0.97]]), 0.02, 0.02),
+               _ribbon(_bezier(np.array([0.17, 0.81]), np.array([0.12, 0.83]), np.array([0.07, 0.8]),
+                               np.array([0.02, 0.82]), 8), 0.018, 0.014),
+               _ribbon(_bezier(np.array([0.34, 0.33]), np.array([0.24, 0.35]), np.array([0.12, 0.28]),
+                               np.array([0.02, 0.3]), 8), 0.018, 0.014),
+               box(-0.0, 0.14, 0.012, 0.86)]  # the stem's middle line
+    eye_c = head_c + np.array([0.02, 0.05]) * hs * np.array([-1.0, 1.0])
+    rh = 0.08 * hs  # the eye's hole (aso_shape cuts it through)
+    grooves.append(Point(eye_c).buffer(rh + 0.03).difference(Point(eye_c).buffer(rh + 0.014)))
+    for i in range(7):  # scale arcs along the belly
+        c = body_path[2 + 3 * i]
+        grooves.append(Point(c).buffer(0.042, 10).difference(Point(c).buffer(0.03, 10)).intersection(
+            Point(c + (0.0, -0.025)).buffer(0.042, 10)))
+    return shape, shapely.unary_union(grooves).intersection(shape.buffer(-0.008))
 
 
 def _fit_finial(g, W, H):
@@ -1871,7 +2276,7 @@ def _aso_finial(m, v):
     dc._put(m, sw.BELIAN, grooves, -0.32 * t, 0.32 * t, "grooves")
     nw = min(0.16, 0.22 * W)
     hx0, hz0, hx1, hz1 = _finial_half(curl)[0].bounds
-    bar_h, bar_w = H * 0.08 / (hz1 - hz0), W * 0.3 / (2 * hx1)  # the base bar's height and half length, as fitted
+    bar_h, bar_w = H * FIN_BAR_H / (hz1 - hz0), W * FIN_BAR_X / (2 * hx1)  # the base bar's height, half length
     for sx in (-1.0, 1.0):  # a peg through each foot of the bar
         x = sx * (nw / 2 + bar_w) / 2
         rp = min(0.012 + 0.08 * t, 0.3 * bar_h, 0.25 * (bar_w - nw / 2))
@@ -1897,52 +2302,95 @@ def _door_outline(w: float, h: float) -> np.ndarray:
     return np.array([[-w / 2, SILL], [w / 2, SILL], [w / 2, SILL + h], [-w / 2, SILL + h]])
 
 
+def _scroll_fill(x0, z0, x1, z1, cell, wd, turns=1.25):
+    """Kelawit S-scrolls packed in a grid over the box (x0, z0)-(x1, z1), *cell* apart: each a stem with a hook
+    curling off each end the other way, the next one turned over, so the ground is filled with interlocking curls."""
+    out = []
+    nx, nz = max(1, int(round((x1 - x0) / cell))), max(1, int(round((z1 - z0) / cell)))
+    cx, cz = (x1 - x0) / nx, (z1 - z0) / nz
+    for i in range(nx):
+        for j in range(nz):
+            c = np.array([x0 + (i + 0.5) * cx, z0 + (j + 0.5) * cz])
+            sg = 1.0 if (i + j) % 2 else -1.0
+            r = 0.24 * min(cx, cz)
+            k = max(10, int(22 * turns))
+            a_ = _hook(c + (0.3 * cx, sg * 0.12 * cz), (0.2, sg), r, turns, cw=sg > 0, k=k)
+            b_ = _hook(c - (0.3 * cx, sg * 0.12 * cz), (-0.2, -sg), r, turns, cw=sg > 0, k=k)
+            out.append(np.vstack([b_[::-1], [c], a_]))
+    lines = shapely.buffer(shapely.linestrings(out), wd / 2, quad_segs=3)
+    return shapely.union_all(lines).intersection(box(x0, z0, x1, z1))
+
+
 def aso_face(w: float, h: float) -> dict:
-    """A symmetrical aso face filling a door leaf *w* x *h* (x across from its middle, z up from its foot):
-    "raised" (the relief: a border band, the eyes' rings and brows curling out, the snout and nostril spirals, the
-    mouth band with fangs and up-curling tusks, a crown of hooks, kelawit tendrils filling the lower half), "eyes"
-    (their round pupils) and "fangs" (the teeth), every part mirrored about the middle."""
-    b = 0.06 * w
-    border = box(-w / 2, 0, w / 2, h).difference(box(-w / 2 + b, b, w / 2 - b, h - b))
+    """The carving that covers a chief's door leaf *w* x *h* (x across from its middle, z up from its foot), every
+    part mirrored about the middle: a raised border; a great aso face, its big eyes rings with a spiral curling
+    in to the pupil, brows sweeping out into spirals, scrolls off the eyes' sides and cheeks, a ridged snout ending
+    in nostril spirals, a mouth band with tusks curling up; its forelimbs reaching out from under the jaw and ending
+    in hooked claws; over the brows a crown of interlocking kelawit hooks up to the top, and below the limbs the
+    lower leaf packed with S-scrolls. "raised" is the carving's body, "rims" the raised rims standing a little
+    prouder round every motif (the outline the carver leaves sharp), "white" the white-painted eye rings and fangs,
+    "eyes" the red pupils."""
+    b = 0.05 * w
     u = min(w, 0.55 * h)  # the face's size
-    cz = 0.62 * h  # the eyes' height
-    right = []
-    ex, er = 0.2 * u, 0.12 * u
-    right.append(Point(ex, cz).buffer(er, 24).difference(Point(ex, cz).buffer(0.7 * er, 24)))  # the eye's ring
-    right.append(_ribbon(np.vstack([[[0.04 * u, cz + 1.25 * er]], _hook((0.2 * u, cz + 1.45 * er), (1.0, 0.2),
-                                                                         0.09 * u, 1.3, cw=True)]), 0.05 * u,
-                         0.015 * u, 0.02 * u))  # the brow sweeping out into a spiral
-    right.append(_ribbon(np.array([[0.0, cz + 0.1 * u], [0.03 * u, cz - 0.15 * u], [0.06 * u, cz - 0.26 * u]]),
-                         0.05 * u, 0.06 * u))  # the snout ridge
-    right.append(_ribbon(_hook((0.06 * u, cz - 0.27 * u), (1.0, 0.3), 0.05 * u, 1.2, cw=False), 0.035 * u,
-                         0.012 * u, 0.015 * u))  # a nostril spiral
+    cz = 0.6 * h  # the eyes' height
+    wd = 0.032 * w  # a scroll's width
+    right = [box(-w / 2, 0.0, w / 2, h).difference(box(-w / 2 + b, b, w / 2 - b, h - b))]
+    ex, er = 0.21 * u, 0.13 * u
+    ring = Point(ex, cz).buffer(er, 32).difference(Point(ex, cz).buffer(0.74 * er, 32))
+    right.append(ring)
+    right.append(_ribbon(_hook((ex, cz + 0.74 * er), (1.0, 0.0), 0.5 * er, 1.1, cw=True), 0.13 * er, 0.05 * er))
+    right.append(_ribbon(np.vstack([[[0.03 * u, cz + 1.2 * er]], _hook((0.22 * u, cz + 1.5 * er), (1.0, 0.25),
+                                                                        0.1 * u, 1.4, cw=True)]), 0.06 * u,
+                         0.018 * u, 0.022 * u))  # the brow sweeping out into a spiral
+    right.append(_ribbon(np.vstack([[[ex + 0.9 * er, cz]], _hook((ex + 1.35 * er, cz - 0.02 * u), (0.6, -1.0),
+                                                                0.075 * u, 1.3, cw=True)]), 0.05 * u, 0.015 * u,
+                         0.02 * u))  # a scroll off the eye's side
+    right.append(_ribbon(np.vstack([[[ex, cz - 0.95 * er]], _hook((ex + 0.05 * u, cz - 0.24 * u), (1.0, -0.3),
+                                                                 0.06 * u, 1.2, cw=False)]), 0.045 * u, 0.014 * u,
+                         0.018 * u))  # a cheek scroll
+    right.append(_ribbon(np.array([[0.0, cz + 0.12 * u], [0.035 * u, cz - 0.15 * u], [0.06 * u, cz - 0.27 * u]]),
+                         0.07 * u, 0.075 * u))  # the snout ridge
+    right.append(_ribbon(_hook((0.07 * u, cz - 0.28 * u), (1.0, 0.3), 0.06 * u, 1.4, cw=False), 0.04 * u,
+                         0.012 * u, 0.016 * u))  # a nostril spiral
     mz = cz - 0.42 * u  # the mouth
-    right.append(box(0.0, mz - 0.03 * u, 0.32 * u, mz + 0.03 * u))
-    right.append(_ribbon(np.vstack([[[0.3 * u, mz]], _hook((0.38 * u, mz + 0.08 * u), (0.6, 1.0), 0.07 * u, 1.1,
-                                                          cw=True)]), 0.05 * u, 0.015 * u, 0.02 * u))  # tusk
-    for i in range(3):  # a crown of hooks over the brows
-        x0 = 0.05 * u + 0.12 * u * i
-        right.append(_ribbon(np.vstack([[[x0, cz + 0.3 * u]], _hook((x0 + 0.03 * u, cz + 0.42 * u + 0.03 * u * i),
-                                                                     (0.3, 1.0), 0.05 * u, 1.1, cw=True)]),
-                             0.035 * u, 0.012 * u, 0.015 * u))
-    zt = mz - 0.12 * u  # kelawit tendrils filling the lower half: a column of S-scrolls each side
-    rows = max(2, int((zt - b) / (0.22 * u)))
-    for i in range(rows):
-        z = b + (i + 0.5) * (zt - b) / rows
-        st = np.array([0.08 * w, z])
-        hk = _hook(st + (0.12 * w, 0.0), (1.0, 0.6 if i % 2 else -0.6), 0.07 * min(w, (zt - b) / rows * 2.5),
-                   1.2, cw=bool(i % 2))
-        right.append(_ribbon(np.vstack([[st], hk]), 0.035 * w, 0.012 * w, 0.015 * w))
-        right.append(box(0.0, z - 0.012 * w, 0.09 * w, z + 0.012 * w))
-    right.append(box(0.0, b, 0.02 * w, zt))  # the stem the tendrils grow from
-    half = shapely.unary_union(right).intersection(box(0.0, b, w / 2 - b, h - b))
-    raised = shapely.unary_union([half, affinity.scale(half, -1.0, 1.0, origin=(0, 0)), border])
-    eyes = shapely.unary_union([Point(sx * ex, cz).buffer(0.45 * er, 18) for sx in (-1, 1)])
-    fangs = shapely.unary_union([Polygon([(sx * (0.06 + 0.08 * i) * u, mz - 0.03 * u),
-                                          (sx * (0.1 + 0.08 * i) * u, mz - 0.03 * u),
-                                          (sx * (0.08 + 0.08 * i) * u, mz - 0.11 * u)])
+    right.append(box(0.0, mz - 0.035 * u, 0.34 * u, mz + 0.035 * u))
+    right.append(_ribbon(np.vstack([[[0.32 * u, mz]], _hook((0.4 * u, mz + 0.08 * u), (0.6, 1.0), 0.075 * u, 1.3,
+                                                          cw=True)]), 0.055 * u, 0.016 * u, 0.02 * u))  # a tusk
+    zl = mz - 0.12 * u  # the forelimbs, from under the jaw out to hooked claws
+    xl = w / 2 - b - 0.1 * w
+    right.append(_ribbon(_bezier(np.array([0.05 * u, mz - 0.03 * u]), np.array([0.2 * u, zl]),
+                                 np.array([0.6 * xl, zl - 0.02 * u]), np.array([xl, zl + 0.02 * u]), 14),
+                         0.07 * u, 0.05 * u))
+    for k in range(3):  # three claws
+        st = np.array([xl, zl + 0.02 * u]) + (0.0, (k - 1) * 0.035 * u)
+        right.append(_ribbon(np.vstack([[st], _hook(st + (0.03 * u, 0.0), (1.0, -0.2 * (k - 1)), 0.03 * u, 0.9,
+                                                    cw=k != 2)]), 0.025 * u, 0.008 * u))
+    top0 = cz + 1.5 * er + 0.12 * u  # the crown of hooks over the brows, up to the border
+    if h - b - top0 > 0.08 * w:
+        right.append(_scroll_fill(0.0, top0, w / 2 - b, h - b, max(0.15 * w, (h - b - top0) / 3), wd, 1.5))
+    right.append(_ribbon(np.array([[0.0, top0 - 0.13 * u], [0.12 * u, top0 - 0.02 * u], [0.3 * u, top0 - 0.04 * u]]),
+                         0.04 * u, 0.03 * u))  # a band tying the crown to the brows
+    low1 = zl - 0.12 * u  # the lower leaf packed with S-scrolls
+    if low1 - b > 0.08 * w:
+        right.append(_scroll_fill(0.0, b, w / 2 - b, low1, 0.16 * w, wd, 1.5))
+        right.append(box(0.0, b, 0.02 * w, low1 + 0.04 * u))  # the stem up the middle the scrolls grow from
+    for sz in np.linspace(cz - 0.1 * u, cz + 0.2 * u, 3):  # hooks filling the cheeks' outer edge
+        st = np.array([w / 2 - b, sz])
+        right.append(_ribbon(np.vstack([[st], _hook(st + (-0.05 * w, 0.02 * w), (-1.0, 0.4), 0.04 * w, 1.2,
+                                                    cw=False)]), wd, 0.3 * wd, 0.4 * wd))
+    half = shapely.unary_union(right).intersection(box(0.0, 0.0, w / 2, h))
+    motif = shapely.unary_union([half, affinity.scale(half, -1.0, 1.0, origin=(0, 0))])
+    eyes = shapely.unary_union([Point(sx * ex, cz).buffer(0.3 * er, 18) for sx in (-1, 1)])
+    fangs = shapely.unary_union([Polygon([(sx * (0.06 + 0.08 * i) * u, mz - 0.035 * u),
+                                          (sx * (0.1 + 0.08 * i) * u, mz - 0.035 * u),
+                                          (sx * (0.08 + 0.08 * i) * u, mz - 0.12 * u)])
                                  for sx in (-1, 1) for i in range(3)])
-    return {"raised": raised, "eyes": eyes, "fangs": fangs}
+    white = shapely.unary_union([ring, affinity.scale(ring, -1.0, 1.0, origin=(0, 0)), fangs])
+    motif = motif.difference(eyes)
+    rw = 0.012 * w
+    body = motif.buffer(-rw, join_style=2)
+    rims = motif.difference(body)
+    return {"raised": body, "rims": rims, "white": white, "eyes": eyes, "fangs": fangs, "motif": motif}
 
 
 def _jamb_hooks(fw: float, h: float):
@@ -1984,9 +2432,10 @@ def _chief_door(m, v):
 
 def _chief_door_at(m, v):
     """A Kenyah chief's apartment door pushed into a wall: a raised belian threshold, one heavy belian leaf turning
-    on wooden pivot pins, its face carved in a symmetrical aso face wrapped in kelawit tendrils inside a raised
-    border (red eyes, white fangs), a bar latch; wide jambs on the wall face carved with running hooks, and a
-    projecting lintel with scroll ends carved along its face."""
+    on wooden pivot pins, its whole face carved (aso_face) in relief at three depths: sharp raised rims round every
+    motif, the motifs' bodies, and the blackened ground cut back between them; white eye rings and fangs, red
+    eyes; a bar latch on its inside face; wide jambs on the wall face carved with running hooks, and a projecting
+    lintel with scroll ends carved along its face."""
     w, h, fw, th, d = v["width"], v["height"], v["frame"], v["threshold"], v["depth"]
     th = max(th, 0.0)
     if th > 0.01:  # the threshold: a belian sill, its outer edge chamfered
@@ -2001,27 +2450,32 @@ def _chief_door_at(m, v):
     nb = 3
     strips = [(-lw / 2 + i * lw / nb, -lw / 2 + (i + 1) * lw / nb) for i in range(nb)]
     strips[0], strips[-1] = (-lw / 2 - 0.01, strips[0][1]), (strips[-1][0], lw / 2 + 0.01)
-    layers = [(sw.MOTIF_RED, "eye paint", face["eyes"], -0.034), (sw.MOTIF_WHITE, "fangs", face["fangs"], -0.034),
-              (sw.BELIAN, "carving", face["raised"], -0.03), (sw.BELIAN, "leaf", leaf, -0.0)]
+    # Ref: Kayan and Kenyah chief's doors (Art of the Ancestors "Gateways of entrance and egress"; Sarawak Museum
+    # Berawan and Kejaman chief's doors): the whole leaf carved in low relief, a symmetrical aso face among
+    # interlocking kelawit scrolls, the outlines left sharp and proud, the ground cut back and blackened, eye rings
+    # and fangs picked out in white, red eyes.
+    layers = [(sw.MOTIF_RED, "eye paint", face["eyes"], -0.036), (sw.MOTIF_WHITE, "white paint", face["white"], -0.04),
+              (sw.BELIAN, "carving rims", face["rims"], -0.04), (sw.BELIAN, "carving", face["raised"], -0.03)]
     acc = _Acc()
-    _inlay(acc, layers[:3], strips, gap=0.0)
+    _inlay(acc, layers, strips, gap=0.0)
     for (colour, piece), (vs, fs) in acc.groups.items():  # the relief stands out of the leaf's face
         for V, F in zip(vs, fs):
             m.add(colour, V + (0.0, y0 + 0.03, z0), F, piece=piece)
-    rest = leaf.difference(shapely.unary_union([face["eyes"], face["fangs"], face["raised"]]))
-    for poly in _polygons(rest.simplify(dc.TOL), 1e-7):  # the leaf's sunk ground between the carving
-        V, F = ds.front_profile(poly, 0.0, y1 - y0 - 0.03)
-        m.add(sw.BELIAN, V + (0.0, y0 + 0.03, z0), F, piece="leaf")
-    m.add(sw.BELIAN, *_box(-lw / 2, y0 + 0.03 + 0.012, z0, lw / 2, y1, z0 + lh_), piece="leaf")  # its back
+    rest = leaf.difference(shapely.unary_union([face["motif"], face["eyes"], face["white"]]))
+    for poly in _polygons(rest.simplify(dc.TOL), 1e-7):  # the sunk ground between the carving, blackened
+        V, F = ds.front_profile(poly, 0.0, 0.012)
+        m.add(sw.MOTIF_BLACK, V + (0.0, y0 + 0.03, z0), F, piece="black paint")
+    m.add(sw.BELIAN, *_box(-lw / 2, y0 + 0.03 + 0.012, z0, lw / 2, y1, z0 + lh_), piece="leaf")  # its body
     xp = -w / 2 + GAP + 0.05  # the pivot pins on the hinge side, top and bottom
     yp = (y0 + y1) / 2
     m.add(sw.BELIAN, *_cyl((xp, yp, h - GAP - 0.04), (xp, yp, h + 0.06), 0.022, 0.02, 12), piece="pivot pins")
     m.add(sw.BELIAN, *_cyl((xp, yp, max(0.0, th - 0.05)), (xp, yp, z0 + 0.04), 0.022, 0.02, 12), piece="pivot pins")
-    xl = w / 2 - GAP - 0.14  # the latch: a bar sliding in two staples
+    xl = w / 2 - GAP - 0.14  # the latch, on the leaf's inside face: a bar sliding in two staples
     zl = z0 + 0.5 * lh_
-    m.add(sw.BELIAN, *_box(xl - 0.2, y0 - 0.025, zl - 0.025, xl + 0.12, y0 - 0.0 + 0.001, zl + 0.025), piece="latch")
+    tk = max(0.006, min(0.025, d - y1 - 0.004))
+    m.add(sw.BELIAN, *_box(xl - 0.2, y1, zl - 0.025, xl + 0.12, y1 + tk, zl + 0.025), piece="latch")
     for xs_ in (xl - 0.12, xl + 0.04):
-        m.add(sw.BELIAN, *_box(xs_ - 0.02, y0 - 0.04, zl - 0.04, xs_ + 0.02, y0 + 0.002, zl + 0.04), piece="latch")
+        m.add(sw.BELIAN, *_box(xs_ - 0.02, y1, zl - 0.04, xs_ + 0.02, y1 + tk + 0.006, zl + 0.04), piece="latch")
     # the jambs on the wall's face, carved (the carving and the jamb side by side, so no face hides behind another)
     hooks = _jamb_hooks(fw, h)
     for sx in (-1.0, 1.0):
@@ -2058,9 +2512,9 @@ DESIGNS = (
     ds.Design("kelabit_ruma_kadang_gallery", KIND, "Kelabit longhouse", "ground",
               "Kelabit longhouse (ruma kadang): a long house on stilts, open inside with no family walls, a row of "
               "family hearths with drying racks along the front gallery and a wide tawa' gallery behind.",
-              (_P("length", "Length", 40.0, 10.0, 80.0, step=1.0, decimals=1), _P("width", "Width", 12.0, 8.0, 18.0),
+              (_P("length", "Length", 34.0, 10.0, 80.0, step=1.0, decimals=1), _P("width", "Width", 12.0, 8.0, 18.0),
                _P("stilt", "Stilt height", 2.0, 1.0, 3.0),
-               _P("families", "Families", 12, 2, 30, step=1, unit="", decimals=0))),
+               _P("families", "Families", 10, 2, 30, step=1, unit="", decimals=0))),
     ds.Design("kelabit_salt_spring_hut", KIND, "Salt-boiling hut", "ground",
               "Kelabit and Lun Bawang salt hut: halved oil drums of spring water boiling on a long clay hearth "
               "under an open shingled shelter, with its bamboo pipe line, spring well and racks of salt tubes.",

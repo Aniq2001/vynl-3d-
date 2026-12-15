@@ -80,6 +80,7 @@ from .ui.freerect import SHAPE_KINDS, FreeRectangles
 from .ui.clipboard_tools import ClipboardTools
 from .ui.model_texture_tools import ModelTextureTools
 from .ui.escalator_anim_tools import EscalatorAnimTools
+from .ui.present_explore_tools import PresentExploreTools
 from .ui.freemove_tools import FreeMoveTools
 from .ui.rectaxes import RectAxes
 from . import rectdraw
@@ -461,7 +462,7 @@ class TextStickerDialog(QtWidgets.QDialog):
 
 
 # =========================================================================== main window
-class MainWindow(EscalatorAnimTools, ModelTextureTools, ManualFramingTools, SmartAutomationTools, ShowcaseTools, ClipboardTools, FreeMoveTools, ScaleGrips, RoomTools, SurveyTools, SuKeys,RectAxes,ComponentTools, CompactTools, NavigationTools, SketchUpExtras, ExtensionTools, TurnTools, SketchUpTools, LargeToolSet, DefaultTray, TrayPanels, SketchTools, CadTools, MapTools, MapLayer,
+class MainWindow(PresentExploreTools, EscalatorAnimTools, ModelTextureTools, ManualFramingTools, SmartAutomationTools, ShowcaseTools, ClipboardTools, FreeMoveTools, ScaleGrips, RoomTools, SurveyTools, SuKeys,RectAxes,ComponentTools, CompactTools, NavigationTools, SketchUpExtras, ExtensionTools, TurnTools, SketchUpTools, LargeToolSet, DefaultTray, TrayPanels, SketchTools, CadTools, MapTools, MapLayer,
                  MapPaintTools, FaceTools, CutTools, FacadeTools, OrnamentTools, KhubaibTools, DesignTools, CommunityTools,
                  WarehouseTools, LabelPick, SelectMove, RoofSelect, RoofObject, RoofTools, SizeBoxes, FreeRectangles,
                  SkylineTools, ThreePointArc, StickerTools, QtWidgets.QMainWindow):
@@ -695,6 +696,8 @@ class MainWindow(EscalatorAnimTools, ModelTextureTools, ManualFramingTools, Smar
         ov.saveClicked.connect(self.save_picture)
         ov.fullClicked.connect(self.toggle_full_screen)
         self._sc_init()
+        if hasattr(self, "_explore_init"):
+            self._explore_init()
         self._turn_timer = QtCore.QTimer(self, interval=30, timeout=self._turn_step)
         self.present_act = QtGui.QAction("Present to a customer", self, shortcut=QtGui.QKeySequence(Qt.Key_F5),
                                          toolTip="Show the design big, without the editing panels (F5)")
@@ -786,6 +789,8 @@ class MainWindow(EscalatorAnimTools, ModelTextureTools, ManualFramingTools, Smar
             return
         self._turn_timer.stop()
         self._sc_stop_all()
+        if hasattr(self, "stop_present_explore"):
+            self.stop_present_explore(restore_camera=False)
         ov = self.present_overlay
         ov.title_card.cancel_editing()
         ov.hide()
@@ -942,9 +947,11 @@ class MainWindow(EscalatorAnimTools, ModelTextureTools, ManualFramingTools, Smar
         self.present_overlay.set_full_screen(self.isFullScreen())
 
     def _present_escape(self):
-        """Esc in Present: stop editing the title, else leave full screen, else leave Present."""
+        """Esc in Present: stop editing the title, else exit Explore, else leave full screen, else leave Present."""
         if self.present_overlay.title_card.is_editing():
             self.present_overlay.title_card.cancel_editing()
+        elif getattr(self, "is_exploring", False):
+            self.stop_present_explore(restore_camera=False)
         elif self.isFullScreen():
             self.toggle_full_screen()
         else:
@@ -1061,6 +1068,8 @@ class MainWindow(EscalatorAnimTools, ModelTextureTools, ManualFramingTools, Smar
         if self.is_presenting:
             self.plotter.set_background(vs.sky_bottom, top=vs.sky_top)
         self.present_overlay.retint(name)
+        if hasattr(self, "_explore_retint"):
+            self._explore_retint(name)
         if hasattr(self, "showcase_card"):
             self.showcase_card.retint(name)
         self.render_handles()
@@ -6085,6 +6094,8 @@ class MainWindow(EscalatorAnimTools, ModelTextureTools, ManualFramingTools, Smar
             self._save_panel_layout()  # each side open or folded, and its width, for the next start
         except Exception:  # never let a settings problem stop the window from closing
             pass
+        if hasattr(self, "stop_present_explore"):
+            self.stop_present_explore(restore_camera=False)
         if hasattr(self, "stop_escalator_animations"):
             self.stop_escalator_animations()
         self.plotter.close()

@@ -561,6 +561,8 @@ import postterra_sketchmapper.model_texture
 import postterra_sketchmapper.ui.model_texture_tools
 import postterra_sketchmapper.escalator_anim
 import postterra_sketchmapper.ui.escalator_anim_tools
+import postterra_sketchmapper.present_explore
+import postterra_sketchmapper.ui.present_explore_tools
 import postterra_sketchmapper._dev_credits
 print(f"imports {time.perf_counter() - t:.1f} s")
 top = os.path.dirname(sys.executable).lower()

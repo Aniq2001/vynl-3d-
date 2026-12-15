@@ -29,6 +29,10 @@ _BLUE_HOVER = "#1d4ed8"
 _INDIGO = "#6366f1"
 _INDIGO_LIGHT_TEXT = "#4338ca"
 _INDIGO_DARK_LABEL = "#a5b4fc"
+_EMERALD = "#10b981"
+_EMERALD_HOVER = "#059669"
+_EMERALD_BORDER = "#047857"
+_EMERALD_TEXT = "#ffffff"
 
 # 24h sky gradient: night -> dawn -> day -> golden hour -> dusk -> night
 _SUN_GROOVE_GRAD = (
@@ -225,11 +229,16 @@ class PresentBar(QtWidgets.QFrame):
         self.tour_btn.setObjectName("PresentTour")
         self.tour_btn.setToolTip("Fly to the next building and open its property card")
 
+        self.explore_btn = QtWidgets.QToolButton(text="Explore", checkable=True)
+        self.explore_btn.setObjectName("PresentExplore")
+        self.explore_btn.setToolTip("Walk or fly around the map and models like a game (WASD + Mouse drag)")
+        self.explore_btn.toggled.connect(self._sync_explore_icon)
+
         self.save_btn = QtWidgets.QToolButton(text="Save picture")
         self.save_btn.setObjectName("PresentSave")
         self.save_btn.setToolTip("Save the 3D view as a PNG picture (without these controls)")
 
-        for b in (self.turn_btn, self.tour_btn, self.save_btn):
+        for b in (self.turn_btn, self.tour_btn, self.explore_btn, self.save_btn):
             b.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
             b.setCursor(Qt.PointingHandCursor)
             b.setIconSize(QtCore.QSize(16, 16))
@@ -237,6 +246,7 @@ class PresentBar(QtWidgets.QFrame):
         row_top.addWidget(self.turn_btn)
         row_top.addWidget(self.before_after)
         row_top.addWidget(self.tour_btn)
+        row_top.addWidget(self.explore_btn)
         row_top.addStretch(1)
         row_top.addWidget(self.save_btn)
         root.addLayout(row_top)
@@ -317,6 +327,15 @@ class PresentBar(QtWidgets.QFrame):
     def _sync_turn_icon(self, turning: bool) -> None:
         fg = _AMBER_DARK_TEXT if turning else self._palette["text"]
         self.turn_btn.setIcon(th.icon("rotate-360", fg, 16))
+
+    def _sync_explore_icon(self, exploring: bool) -> None:
+        fg = _EMERALD_TEXT if exploring else self._palette["text"]
+        ic = QtGui.QIcon()
+        for name in ("compass", "su-walk", "walk", "navigation", "eye"):
+            ic = th.icon(name, fg, 16)
+            if not ic.isNull():
+                break
+        self.explore_btn.setIcon(ic)
 
     def _sync_sun_labels(self, value: int) -> None:
         sky = sky_and_sun_for_time(value / 4.0)
@@ -409,15 +428,21 @@ class PresentBar(QtWidgets.QFrame):
             f" background: {bar_bg}; border: 1px solid {bar_bd}; border-radius: 18px;"
             f"}}"
             f"QFrame#PresentDivider {{ background: {div_col}; border: none; }}"
-            f"QToolButton#PresentTurn, QToolButton#PresentTour {{"
+            f"QToolButton#PresentTurn, QToolButton#PresentTour, QToolButton#PresentExplore {{"
             f" color: {p['text']}; background: {btn_bg}; border: 1px solid {btn_bd};"
             f" border-radius: 9px; padding: 4px 10px; font-size: 12px; font-weight: 600;"
             f"}}"
-            f"QToolButton#PresentTurn:hover, QToolButton#PresentTour:hover {{"
+            f"QToolButton#PresentTurn:hover, QToolButton#PresentTour:hover, QToolButton#PresentExplore:hover {{"
             f" background: {btn_hover}; border-color: {p['accent']};"
             f"}}"
             f"QToolButton#PresentTurn:checked {{"
             f" background: {_AMBER}; color: {_AMBER_DARK_TEXT}; border-color: {_AMBER_HOVER};"
+            f"}}"
+            f"QToolButton#PresentExplore:checked {{"
+            f" background: {_EMERALD}; color: {_EMERALD_TEXT}; border-color: {_EMERALD_HOVER};"
+            f"}}"
+            f"QToolButton#PresentExplore:checked:hover {{"
+            f" background: {_EMERALD_HOVER}; border-color: {_EMERALD_BORDER};"
             f"}}"
             f"QToolButton#PresentSave {{"
             f" color: #ffffff;"
@@ -444,6 +469,7 @@ class PresentBar(QtWidgets.QFrame):
         )
 
         self._sync_turn_icon(self.turn_btn.isChecked())
+        self._sync_explore_icon(self.explore_btn.isChecked())
         self._refresh_sun_styles()
 
 
@@ -456,6 +482,7 @@ class PresentOverlay(QtWidgets.QWidget):
     sunChanged = QtCore.Signal(int)
     sunPlayToggled = QtCore.Signal(bool)
     tourNextClicked = QtCore.Signal()
+    exploreToggled = QtCore.Signal(bool)
     saveClicked = QtCore.Signal()
     fullClicked = QtCore.Signal()
 
@@ -478,6 +505,7 @@ class PresentOverlay(QtWidgets.QWidget):
         self.bar.sun_slider.valueChanged.connect(self.sunChanged.emit)
         self.bar.sun_play_btn.toggled.connect(self.sunPlayToggled.emit)
         self.bar.tour_btn.clicked.connect(self.tourNextClicked.emit)
+        self.bar.explore_btn.toggled.connect(self.exploreToggled.emit)
         self.bar.save_btn.clicked.connect(self.saveClicked.emit)
         self.full_btn.clicked.connect(self.fullClicked.emit)
         view.installEventFilter(self)
@@ -519,6 +547,13 @@ class PresentOverlay(QtWidgets.QWidget):
         self.bar.turn_btn.setChecked(turning)
         self.bar.turn_btn.blockSignals(False)
         self.bar._sync_turn_icon(turning)
+
+    def set_exploring(self, on: bool) -> None:
+        exploring = bool(on)
+        self.bar.explore_btn.blockSignals(True)
+        self.bar.explore_btn.setChecked(exploring)
+        self.bar.explore_btn.blockSignals(False)
+        self.bar._sync_explore_icon(exploring)
 
     def set_full_screen(self, on: bool) -> None:
         self.full_btn.setToolTip("Leave full screen (Esc)" if on else "Full screen")

@@ -145,8 +145,8 @@ class CommunityView(QtWidgets.QWidget):
         self.share_btn.clicked.connect(self.share_clicked.emit)
         row.addWidget(self.share_btn)
         self.online_btn = QtWidgets.QToolButton()
-        self.online_btn.setText("Online setup…")
-        self.online_btn.setToolTip("Connect an online GitHub community catalog or build the starter catalog")
+        self.online_btn.setText("Connect…")
+        self.online_btn.setToolTip("Connect to an online community library or paste a team link")
         self.online_btn.clicked.connect(self.online_setup_clicked.emit)
         row.addWidget(self.online_btn)
         lay.addLayout(row)
@@ -199,13 +199,13 @@ class CommunityView(QtWidgets.QWidget):
                 self.status.setText(f"No internet: showing the {n} preset{'s' if n != 1 else ''} you downloaded.")
         elif status == "unavailable":
             if not n:
-                self.status.setText("Online community catalog isn't reachable right now. Select a model and press "
-                                    "Share… to add one on this PC, or try Refresh later.")
+                self.status.setText("Online community library isn't reachable right now. Select a model and press "
+                                    "Share… to add one on this PC, or click Connect… to change libraries.")
             elif local_n == n:
-                self.status.setText(f"Online catalog isn't reachable right now — showing {n} "
+                self.status.setText(f"Online community library isn't reachable right now — showing {n} "
                                     f"preset{'s' if n != 1 else ''} you shared on this PC.")
             else:
-                self.status.setText(f"Online catalog isn't reachable right now — showing {n} "
+                self.status.setText(f"Online community library isn't reachable right now — showing {n} "
                                     f"preset{'s' if n != 1 else ''} saved on this PC.")
         elif n:
             if local_n and remote_n:

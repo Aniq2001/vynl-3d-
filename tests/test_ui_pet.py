@@ -374,8 +374,8 @@ def test_every_pet_has_its_own_toy(kind, qapp):
     assert sum(1 for x in range(32) for y in range(32) if img.pixelColor(x, y).alpha() > 0) > 60
 
 
-def test_esdeath_waifu_stays_inside_canvas_and_shows_gold_and_ice_details(qapp):
-    """The cap stays inside the top edge, dark outlines adapt, and poses stay visually distinct."""
+def test_esdeath_waifu_stays_inside_canvas_and_shows_style_b_details(qapp):
+    """Cap and hair stay clear of the top edge across poses, dark outlines adapt, and Style B details show."""
     def shot(pose, dark=False, happy=False):
         img = QtGui.QImage(128, 96, QtGui.QImage.Format_ARGB32_Premultiplied)
         img.fill(Qt.transparent)
@@ -390,18 +390,22 @@ def test_esdeath_waifu_stays_inside_canvas_and_shows_gold_and_ice_details(qapp):
     sit_dark = shot("sit", dark=True)
     play = shot("play")
     hop = shot("hop", happy=True)
-    assert all(sit_light.pixelColor(x, 0).alpha() == 0 for x in range(128))
+    for pose in ("sit", "walk", "run", "play", "hop", "sleep"):
+        img = shot(pose, happy=(pose == "hop"))
+        assert all(img.pixelColor(x, 0).alpha() == 0 for x in range(128)), pose
     assert sit_light != sit_dark
     assert len({sit_light.constBits().tobytes(), play.constBits().tobytes(), hop.constBits().tobytes()}) == 3
 
-    gold_px = ice_px = 0
+    ice_px = black_px = blush_px = 0
     for y in range(96):
         for x in range(128):
             c = sit_light.pixelColor(x, y)
-            if c.alpha() < 180:
-                continue
-            if c.red() > 210 and c.green() > 165 and c.blue() < 110:
-                gold_px += 1
-            if c.blue() > 205 and c.blue() - c.red() > 35:
-                ice_px += 1
-    assert gold_px >= 25 and ice_px >= 400
+            if c.alpha() >= 180:
+                if c.blue() > 205 and c.blue() - c.red() > 35:
+                    ice_px += 1
+                if c.red() < 55 and c.green() < 55 and c.blue() < 65:
+                    black_px += 1
+            hc = hop.pixelColor(x, y)
+            if hc.alpha() >= 160 and hc.red() > 215 and hc.green() < 165 and hc.blue() < 185:
+                blush_px += 1
+    assert ice_px >= 400 and black_px >= 150 and blush_px >= 60

@@ -20,6 +20,7 @@ from .. import designs as ds
 from .. import preset_use as pu
 from .. import presets as pr
 from . import store
+from . import theme as th
 from .designs_panel import COMMUNITY, design_pixmap, mesh_pixmap
 from .share_dialog import ShareDialog
 
@@ -89,7 +90,7 @@ class CommunityTools:
         view.remove_clicked.connect(self._remove_community_download)
 
     def open_community_online_setup(self) -> QtWidgets.QDialog:
-        """Open the Online Community Catalog setup dialog (test live status, set repo/URL, build starter catalog)."""
+        """Open the Community Library connection window."""
         dlg = CommunityOnlineDialog(self, parent=self)
         dlg.exec()
         return dlg
@@ -450,10 +451,15 @@ class CommunityTools:
             self.error(f"{info['name']} can't be shared: {e}")
             return
         if dlg.choice == "file":
-            path, _ = QtWidgets.QFileDialog.getSaveFileName(self, "Save preset file", f"{info['name']}{pr.SUFFIX}",
+            safe_name = "".join("_" if ch in '<>:"/\\|?*' else ch for ch in info["name"]).strip() or "preset"
+            path, _ = QtWidgets.QFileDialog.getSaveFileName(self, "Save preset file", f"{safe_name}{pr.SUFFIX}",
                                                             PRESET_FILTER)
             if path:
-                Path(path).write_bytes(data)
+                try:
+                    Path(path).write_bytes(data)
+                except OSError as e:
+                    self.error(f"Could not write {Path(path).name}: {e}")
+                    return
                 self.statusBar().showMessage(f"Saved {Path(path).name}: File › Import preset file… opens it")
             return
         meta = pr.read_preset(data, pu.catalogue())[0].meta
@@ -565,7 +571,7 @@ class CommunityTools:
 
 
 class CommunityOnlineDialog(QtWidgets.QDialog):
-    """Configure, test, and publish the online 3D Warehouse Community catalog (GitHub + Cloudflare relay)."""
+    """Connect SketchMapper's Community Library to the official library or a team link."""
 
     def __init__(self, win, parent=None):
         qparent = parent if isinstance(parent, QtWidgets.QWidget) else (
@@ -573,85 +579,195 @@ class CommunityOnlineDialog(QtWidgets.QDialog):
         )
         super().__init__(qparent)
         self._win = win
-        self.setWindowTitle("3D Warehouse Community — Online Catalog Setup")
+        self._dark = th.qcolor(th.palette()["backdrop"]).lightness() <= 128
+        self.setWindowTitle("Community Library — Connection")
         self.setMinimumWidth(560)
 
         lay = QtWidgets.QVBoxLayout(self)
-        lay.setContentsMargins(16, 14, 16, 14)
-        lay.setSpacing(10)
+        lay.setContentsMargins(18, 16, 18, 16)
+        lay.setSpacing(12)
 
-        title = QtWidgets.QLabel("Online Community Catalog")
-        title.setStyleSheet("font-size: 15px; font-weight: 700;")
+        title = QtWidgets.QLabel("Community Library")
+        title.setStyleSheet("font-size: 16px; font-weight: 700;")
         lay.addWidget(title)
 
-        info = QtWidgets.QLabel(
-            "Connect SketchMapper's Community tab to any public GitHub repository (e.g. "
-            "<b>Anthony03s/sketchmapper-community</b>) or HTTPS catalog URL hosting <code>index.json</code>."
+        muted = "#a8b8cc" if self._dark else "#475569"
+        subtitle = QtWidgets.QLabel(
+            "Browse and share 3D models with other SketchMapper users. If your team gave you a library "
+            "link, paste it below — or leave it blank to use the official library. Models you share also "
+            "stay saved right on this PC."
         )
-        info.setWordWrap(True)
-        lay.addWidget(info)
+        subtitle.setWordWrap(True)
+        subtitle.setStyleSheet(f"color: {muted}; font-size: 12px;")
+        lay.addWidget(subtitle)
 
-        self.status_lbl = QtWidgets.QLabel("Click 'Test Connection' to check the live catalog URL.")
+        self.status_lbl = QtWidgets.QLabel()
         self.status_lbl.setWordWrap(True)
-        self.status_lbl.setStyleSheet("padding: 8px 10px; border-radius: 8px; background: rgba(128,128,128,0.12);")
+        self._set_status("Ready — click Check Connection to test, or press Save & Connect.")
         lay.addWidget(self.status_lbl)
 
-        form = QtWidgets.QFormLayout()
-        form.setSpacing(8)
         cur_cat = str(store.settings().value(cm.CATALOG_KEY, "") or "")
         cur_relay = str(store.settings().value(cm.RELAY_KEY, "") or cm.RELAY_URL or "")
 
+        link_row = QtWidgets.QHBoxLayout()
+        link_row.setSpacing(8)
+        link_lbl = QtWidgets.QLabel("Library link:")
+        link_lbl.setStyleSheet("font-weight: 600;")
         self.catalog_edit = QtWidgets.QLineEdit(cur_cat)
-        self.catalog_edit.setPlaceholderText("Anthony03s/sketchmapper-community  (or https://.../)")
-        self.relay_edit = QtWidgets.QLineEdit(cur_relay)
-        self.relay_edit.setPlaceholderText("https://sketchmapper-community-relay.<name>.workers.dev (optional)")
-        form.addRow("Catalog repo / URL:", self.catalog_edit)
-        form.addRow("Share relay URL:", self.relay_edit)
-        lay.addLayout(form)
+        self.catalog_edit.setPlaceholderText("Paste a team link, or leave blank for official")
+        self.official_btn = QtWidgets.QPushButton("Use Official Library")
+        self.official_btn.setCursor(QtCore.Qt.PointingHandCursor)
+        self.official_btn.setToolTip("Clear any custom link and use the official SketchMapper library")
+        self.official_btn.clicked.connect(self._use_official)
+        link_row.addWidget(link_lbl)
+        link_row.addWidget(self.catalog_edit, 1)
+        link_row.addWidget(self.official_btn)
+        lay.addLayout(link_row)
 
-        # Quick helper box for first-time publishing
-        box = QtWidgets.QGroupBox("Publish your online catalog in 2 steps")
-        bl = QtWidgets.QVBoxLayout(box)
-        bl.setSpacing(6)
-        hint = QtWidgets.QLabel(
-            "1. Create a public GitHub repo named <b>sketchmapper-community</b>.<br>"
-            "2. Click <b>Build Starter Catalog Folder…</b> to generate 8 ready-to-use architectural presets "
-            "(<code>index.json</code>, thumbnails &amp; <code>publish_to_github.ps1</code>) and push them to GitHub."
+        tip_bg = "rgba(255, 255, 255, 14)" if self._dark else "rgba(15, 23, 42, 10)"
+        tip_bd = "rgba(255, 255, 255, 24)" if self._dark else "rgba(15, 23, 42, 18)"
+        tip = QtWidgets.QLabel(
+            "Tip: You can also share models without a website — use File › Export / Import preset file "
+            "(.ptpreset) to send them by WhatsApp, email, or USB."
         )
-        hint.setWordWrap(True)
-        bl.addWidget(hint)
+        tip.setWordWrap(True)
+        tip.setStyleSheet(
+            f"background: {tip_bg}; border: 1px solid {tip_bd}; border-radius: 9px;"
+            f" padding: 8px 11px; color: {muted}; font-size: 11.5px;"
+        )
+        lay.addWidget(tip)
+
+        self.advanced_toggle = QtWidgets.QToolButton()
+        self.advanced_toggle.setText("▸  Advanced (for team admins)")
+        self.advanced_toggle.setCheckable(True)
+        self.advanced_toggle.setChecked(False)
+        self.advanced_toggle.setCursor(QtCore.Qt.PointingHandCursor)
+        self.advanced_toggle.setStyleSheet(
+            f"QToolButton {{ border: none; background: transparent; color: {muted};"
+            f" font-weight: 600; font-size: 12px; padding: 2px 0px; text-align: left; }}"
+            f"QToolButton:hover {{ color: {'#e2e8f0' if self._dark else '#0f172a'}; }}"
+        )
+        self.advanced_toggle.toggled.connect(self._toggle_advanced)
+        lay.addWidget(self.advanced_toggle)
+
+        self.advanced_box = QtWidgets.QFrame()
+        adv_bg = "rgba(255, 255, 255, 10)" if self._dark else "rgba(15, 23, 42, 8)"
+        self.advanced_box.setStyleSheet(
+            f"QFrame {{ background: {adv_bg}; border: 1px solid {tip_bd}; border-radius: 10px; }}"
+            f"QLabel {{ background: transparent; border: none; }}"
+        )
+        adv_lay = QtWidgets.QVBoxLayout(self.advanced_box)
+        adv_lay.setContentsMargins(12, 10, 12, 12)
+        adv_lay.setSpacing(8)
+
+        relay_row = QtWidgets.QHBoxLayout()
+        relay_row.setSpacing(8)
+        relay_lbl = QtWidgets.QLabel("Share submission link:")
+        self.relay_edit = QtWidgets.QLineEdit(cur_relay)
+        self.relay_edit.setPlaceholderText("Optional link for sending models for team review")
+        relay_row.addWidget(relay_lbl)
+        relay_row.addWidget(self.relay_edit, 1)
+        adv_lay.addLayout(relay_row)
+
+        admin_hint = QtWidgets.QLabel(
+            "Hosting a library for your studio or team? Create a free public web page for your models, "
+            "then generate a starter pack folder with 8 ready-to-use architectural models."
+        )
+        admin_hint.setWordWrap(True)
+        admin_hint.setStyleSheet(f"color: {muted}; font-size: 11.5px;")
+        adv_lay.addWidget(admin_hint)
+
         quick_row = QtWidgets.QHBoxLayout()
-        self.github_btn = QtWidgets.QPushButton("1. Create GitHub Repo ↗")
+        quick_row.setSpacing(8)
+        self.github_btn = QtWidgets.QPushButton("1. Create Free Library Page ↗")
+        self.github_btn.setCursor(QtCore.Qt.PointingHandCursor)
         self.github_btn.clicked.connect(self._open_github_new)
-        self.starter_btn = QtWidgets.QPushButton("2. Build Starter Catalog Folder…")
+        self.starter_btn = QtWidgets.QPushButton("2. Create Starter Pack Folder…")
+        self.starter_btn.setCursor(QtCore.Qt.PointingHandCursor)
         self.starter_btn.clicked.connect(self._build_starter)
         quick_row.addWidget(self.github_btn)
         quick_row.addWidget(self.starter_btn)
-        bl.addLayout(quick_row)
-        lay.addWidget(box)
+        adv_lay.addLayout(quick_row)
+
+        self.advanced_box.hide()
+        lay.addWidget(self.advanced_box)
 
         btns = QtWidgets.QHBoxLayout()
-        self.test_btn = QtWidgets.QPushButton("Test Connection")
+        btns.setSpacing(8)
+        self.test_btn = QtWidgets.QPushButton("Check Connection")
+        self.test_btn.setCursor(QtCore.Qt.PointingHandCursor)
         self.test_btn.clicked.connect(self._test_connection)
         btns.addWidget(self.test_btn)
         btns.addStretch(1)
         cancel_btn = QtWidgets.QPushButton("Cancel")
+        cancel_btn.setCursor(QtCore.Qt.PointingHandCursor)
         cancel_btn.clicked.connect(self.reject)
-        self.save_btn = QtWidgets.QPushButton("Save & Go Online")
+        self.save_btn = QtWidgets.QPushButton("Save && Connect")
+        self.save_btn.setProperty("primary", True)
+        self.save_btn.setCursor(QtCore.Qt.PointingHandCursor)
         self.save_btn.setDefault(True)
+        self.save_btn.setStyleSheet(
+            "QPushButton { color: #ffffff; font-weight: 600; border: 1px solid #2563eb;"
+            " border-radius: 9px; padding: 6px 15px;"
+            " background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #3b82f6, stop:1 #2563eb); }"
+            "QPushButton:hover { background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #60a5fa, stop:1 #1d4ed8); }"
+            "QPushButton:pressed { background: #1d4ed8; }"
+        )
         self.save_btn.clicked.connect(self._save_and_connect)
         btns.addWidget(cancel_btn)
         btns.addWidget(self.save_btn)
         lay.addLayout(btns)
 
+    def _toggle_advanced(self, shown: bool) -> None:
+        self.advanced_toggle.setText("▾  Advanced (for team admins)" if shown else "▸  Advanced (for team admins)")
+        self.advanced_box.setVisible(shown)
+        self.adjustSize()
+
+    def _use_official(self) -> None:
+        self.catalog_edit.clear()
+        self._set_status("Using the official SketchMapper library — click Check Connection or Save & Connect.", "info")
+
+    def _set_status(self, text: str, tone: str = "neutral") -> None:
+        if self._dark:
+            tones = {
+                "neutral": "background: rgba(255, 255, 255, 16); border: 1px solid rgba(255, 255, 255, 26); color: #e2e8f0;",
+                "ok": "background: rgba(34, 197, 94, 42); border: 1px solid rgba(74, 222, 128, 110); color: #86efac; font-weight: 600;",
+                "warn": "background: rgba(245, 158, 11, 40); border: 1px solid rgba(251, 191, 36, 110); color: #fde68a; font-weight: 600;",
+                "error": "background: rgba(239, 68, 68, 40); border: 1px solid rgba(248, 113, 113, 110); color: #fca5a5; font-weight: 600;",
+                "info": "background: rgba(59, 130, 246, 40); border: 1px solid rgba(96, 165, 250, 110); color: #93c5fd; font-weight: 600;",
+            }
+        else:
+            tones = {
+                "neutral": "background: rgba(15, 23, 42, 12); border: 1px solid rgba(15, 23, 42, 22); color: #334155;",
+                "ok": "background: rgba(34, 197, 94, 30); border: 1px solid rgba(22, 163, 74, 85); color: #15803d; font-weight: 600;",
+                "warn": "background: rgba(245, 158, 11, 32); border: 1px solid rgba(217, 119, 6, 95); color: #b45309; font-weight: 600;",
+                "error": "background: rgba(239, 68, 68, 28); border: 1px solid rgba(220, 38, 38, 85); color: #b91c1c; font-weight: 600;",
+                "info": "background: rgba(37, 99, 235, 26); border: 1px solid rgba(37, 99, 235, 85); color: #1d4ed8; font-weight: 600;",
+            }
+        self.status_lbl.setStyleSheet(f"padding: 9px 12px; border-radius: 9px; font-size: 12px; {tones[tone]}")
+        self.status_lbl.setText(text)
+
     def _test_connection(self) -> dict:
         res = cm.probe_catalog_url(self.catalog_edit.text().strip())
         if res["ok"]:
-            self.status_lbl.setStyleSheet("padding: 8px 10px; border-radius: 8px; background: rgba(34,197,94,0.18); color: #16a34a; font-weight: 600;")
-            self.status_lbl.setText(f"● {res['reason']}\n{res['url']}")
+            n = int(res.get("preset_count", 0))
+            self._set_status(f"● Connected — {n} community model{'s' if n != 1 else ''} ready to browse.", "ok")
+        elif res.get("status_code") == 404:
+            self._set_status(
+                "● That community library isn't online yet. Ask your team for their link, "
+                "or keep sharing models right on this PC.",
+                "warn",
+            )
+        elif res.get("status_code") == 0:
+            self._set_status("● No internet right now. Models already saved on this PC still work offline.", "warn")
+        elif res.get("status_code") is None:
+            self._set_status(
+                "● That doesn't look like a valid library link. Paste the link your team gave you, "
+                "or click Use Official Library.",
+                "warn",
+            )
         else:
-            self.status_lbl.setStyleSheet("padding: 8px 10px; border-radius: 8px; background: rgba(245,158,11,0.18); color: #b45309; font-weight: 600;")
-            self.status_lbl.setText(f"● {res['reason']}\n{res['url']}")
+            self._set_status(f"● {res['reason']}", "warn")
         return res
 
     def _open_github_new(self) -> None:
@@ -659,21 +775,34 @@ class CommunityOnlineDialog(QtWidgets.QDialog):
         QtGui.QDesktopServices.openUrl(url)
 
     def _build_starter(self) -> None:
-        folder = QtWidgets.QFileDialog.getExistingDirectory(self, "Choose folder for starter online catalog")
+        folder = QtWidgets.QFileDialog.getExistingDirectory(self, "Choose folder for starter pack")
         if not folder:
             return
         author = str(store.settings().value(cm.AUTHOR_KEY, "") or "PostTerra Team")
         raw_slug = self.catalog_edit.text().strip()
-        slug = raw_slug if "/" in raw_slug and not raw_slug.startswith("http") else "Anthony03s/sketchmapper-community"
-        res = cm.build_starter_catalog(folder, author=author, repo_slug=slug)
-        self.status_lbl.setStyleSheet("padding: 8px 10px; border-radius: 8px; background: rgba(37,99,235,0.16); color: #1d4ed8; font-weight: 600;")
-        self.status_lbl.setText(
-            f"Built {res['count']} validated presets + index.json + publish_to_github.ps1 in:\n{res['folder']}"
+        m = cm._GH_SHORT.match(raw_slug) or cm._GH_URL.match(raw_slug)
+        slug = f"{m.group(1)}/{m.group(2)}" if m else "Anthony03s/sketchmapper-community"
+        try:
+            res = cm.build_starter_catalog(folder, author=author, repo_slug=slug)
+        except OSError as e:
+            self._set_status(f"● Could not create starter pack folder: {e}", "error")
+            return
+        n = int(res["count"])
+        self._set_status(
+            f"● Starter pack created with {n} ready-to-use model{'s' if n != 1 else ''} in:\n{res['folder']}",
+            "info",
         )
 
     def _save_and_connect(self) -> None:
         raw_cat = self.catalog_edit.text().strip()
         raw_relay = self.relay_edit.text().strip()
+        if raw_cat and not cm.normalize_catalog_base(raw_cat):
+            self._set_status(
+                "● That doesn't look like a valid library link. Paste the link your team gave you, "
+                "or click Use Official Library.",
+                "warn",
+            )
+            return
         box = store.settings()
         box.setValue(cm.CATALOG_KEY, raw_cat)
         box.setValue(cm.RELAY_KEY, raw_relay)

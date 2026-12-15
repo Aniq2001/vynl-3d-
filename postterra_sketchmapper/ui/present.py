@@ -17,6 +17,32 @@ MONTHS = ("January", "February", "March", "April", "May", "June", "July", "Augus
           "November", "December")
 MARGIN = 18  # px between the floating controls and the edge of the view
 
+# Accent colours for the bar, sun pill, and time presets
+_AMBER = "#f59e0b"
+_AMBER_HOVER = "#fbbf24"
+_AMBER_DARK_TEXT = "#0f172a"
+_AMBER_LIGHT_TEXT = "#b45309"
+_AMBER_DARK_LABEL = "#fcd34d"
+_BLUE = "#2563eb"
+_BLUE_TOP = "#3b82f6"
+_BLUE_HOVER = "#1d4ed8"
+_INDIGO = "#6366f1"
+_INDIGO_LIGHT_TEXT = "#4338ca"
+_INDIGO_DARK_LABEL = "#a5b4fc"
+
+# 24h sky gradient: night -> dawn -> day -> golden hour -> dusk -> night
+_SUN_GROOVE_GRAD = (
+    "qlineargradient(x1:0, y1:0, x2:1, y2:0,"
+    " stop:0.00 #1e293b,"
+    " stop:0.22 #c96a42,"
+    " stop:0.36 #38bdf8,"
+    " stop:0.55 #bae6fd,"
+    " stop:0.74 #fbbf24,"
+    " stop:0.84 #ea580c,"
+    " stop:0.93 #312e81,"
+    " stop:1.00 #1e293b)"
+)
+
 
 def present_subtitle(day: _dt.date) -> str:
     """"Vinyl design · 3 December 2026" (English month names whatever the system language)."""
@@ -26,6 +52,36 @@ def present_subtitle(day: _dt.date) -> str:
 def quarter_time(q: int) -> str:
     """The sun slider counts quarter hours: 60 → "15:00"."""
     return f"{q // 4:02d}:{q % 4 * 15:02d}"
+
+
+def _is_dark(p: dict) -> bool:
+    return th.qcolor(p["backdrop"]).lightness() <= 128
+
+
+def _nearest_time_preset(quarter: int) -> str:
+    """Return the TIME_PRESETS label closest to *quarter* on the 24-hour clock."""
+    q = int(quarter) % 96
+
+    def _dist(preset_q: int) -> int:
+        d = abs(q - (preset_q % 96))
+        return min(d, 96 - d)
+
+    return min(TIME_PRESETS, key=lambda item: _dist(item[1]))[0]
+
+
+def _phase_accent(phase: str, dark: bool) -> tuple[str, str, str, str]:
+    """Return (fill, border, text, handle_border) colours for a sky phase."""
+    if phase in ("golden", "dawn"):
+        if dark:
+            return "rgba(245, 158, 11, 36)", "rgba(251, 191, 36, 130)", _AMBER_DARK_LABEL, _AMBER
+        return "rgba(245, 158, 11, 28)", "rgba(217, 119, 6, 115)", _AMBER_LIGHT_TEXT, _AMBER
+    if phase in ("dusk", "night"):
+        if dark:
+            return "rgba(99, 102, 241, 40)", "rgba(129, 140, 248, 120)", _INDIGO_DARK_LABEL, "#818cf8"
+        return "rgba(99, 102, 241, 22)", "rgba(99, 102, 241, 95)", _INDIGO_LIGHT_TEXT, _INDIGO
+    if dark:
+        return "rgba(56, 189, 248, 32)", "rgba(56, 189, 248, 110)", "#7dd3fc", "#38bdf8"
+    return "rgba(37, 99, 235, 20)", "rgba(37, 99, 235, 90)", "#1d4ed8", _BLUE
 
 
 class TitleEditor(QtWidgets.QLineEdit):
@@ -55,7 +111,7 @@ class TitleCard(QtWidgets.QFrame):
         self.setObjectName("PresentTitle")
         self.setAttribute(Qt.WA_StyledBackground, True)
         v = QtWidgets.QVBoxLayout(self)
-        v.setContentsMargins(16, 10, 18, 12)
+        v.setContentsMargins(16, 10, 18, 11)
         v.setSpacing(2)
         self.title = QtWidgets.QLabel()
         self.title.setObjectName("PresentTitleText")
@@ -72,6 +128,7 @@ class TitleCard(QtWidgets.QFrame):
             v.addWidget(w)
         self._editing = False
         self._full = ""  # the whole title (the label may show it shortened)
+        self.apply_palette(th.palette("light"))
 
     def set_title(self, text: str) -> None:
         self._full = str(text)
@@ -107,6 +164,23 @@ class TitleCard(QtWidgets.QFrame):
         self.cancel_editing()
         self.titleEdited.emit(text)  # empty: the window falls back to the file name
 
+    def apply_palette(self, p: dict) -> None:
+        dark = _is_dark(p)
+        bg = "rgba(18, 24, 38, 206)" if dark else "rgba(255, 255, 255, 212)"
+        border = "rgba(255, 255, 255, 36)" if dark else "rgba(15, 23, 42, 24)"
+        edit_bg = "rgba(12, 16, 26, 220)" if dark else "rgba(248, 250, 252, 240)"
+        self.setStyleSheet(
+            f"QFrame#PresentTitle {{"
+            f" background: {bg}; border: 1px solid {border}; border-radius: 16px;"
+            f"}}"
+            f"QLabel#PresentTitleText {{ color: {p['text']}; font-size: 18px; font-weight: 700; }}"
+            f"QLabel#PresentSubtitle {{ color: {p['muted']}; font-size: 11px; font-weight: 500; }}"
+            f"QLineEdit#PresentTitleEdit {{"
+            f" color: {p['text']}; background: {edit_bg}; border: 1px solid {p['accent']};"
+            f" border-radius: 8px; padding: 3px 8px; font-size: 16px; font-weight: 600;"
+            f"}}"
+        )
+
     def mouseDoubleClickEvent(self, e):
         if not self._editing:
             self.start_editing()
@@ -118,32 +192,43 @@ LOOK_LABELS = ("Before", "Compare", "After")
 
 
 class PresentBar(QtWidgets.QFrame):
-    """Two-row floating presentation bar: Turn around · Before | Compare | After · Tour · Save picture on top,
-    and Play/Pause · 24h sun timeline · sky phase · Morning / Noon / Sunset / Night presets underneath."""
+    """Two-row floating bar: Turn around · Before | Compare | After · Tour · Save picture on top,
+    and Play/Pause · 24h sun timeline · time/phase pill · Morning / Noon / Sunset / Night presets below."""
 
     def __init__(self, sun_range=(16, 80), parent=None):
         super().__init__(parent)
         self.setObjectName("PresentBar")
         self.setAttribute(Qt.WA_StyledBackground, True)
+        self._palette: dict = th.palette("light")
+        self._active_preset: str = ""
+        self._phase: str = "day"
+
         root = QtWidgets.QVBoxLayout(self)
-        root.setContentsMargins(12, 7, 12, 7)
-        root.setSpacing(5)
+        root.setContentsMargins(14, 9, 14, 9)
+        root.setSpacing(7)
 
         row_top = QtWidgets.QHBoxLayout()
         row_top.setContentsMargins(0, 0, 0, 0)
         row_top.setSpacing(8)
 
         self.turn_btn = QtWidgets.QToolButton(text="Turn around", checkable=True)
+        self.turn_btn.setObjectName("PresentTurn")
         self.turn_btn.setToolTip("Slowly turn around the buildings")
+        self.turn_btn.toggled.connect(self._sync_turn_icon)
+
         self.before_after = Segmented(list(LOOK_LABELS))
         self.before_after.setToolTip("Before: the buildings as they are, without stickers and materials · "
                                      "Compare: before on the left of a line you can drag, after on the right")
         self.before_after.set_index(LOOKS.index("after"))
+
         self.tour_btn = QtWidgets.QToolButton(text="Tour")
         self.tour_btn.setObjectName("PresentTour")
         self.tour_btn.setToolTip("Fly to the next building and open its property card")
+
         self.save_btn = QtWidgets.QToolButton(text="Save picture")
+        self.save_btn.setObjectName("PresentSave")
         self.save_btn.setToolTip("Save the 3D view as a PNG picture (without these controls)")
+
         for b in (self.turn_btn, self.tour_btn, self.save_btn):
             b.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
             b.setCursor(Qt.PointingHandCursor)
@@ -156,37 +241,54 @@ class PresentBar(QtWidgets.QFrame):
         row_top.addWidget(self.save_btn)
         root.addLayout(row_top)
 
+        self._divider = QtWidgets.QFrame(self)
+        self._divider.setObjectName("PresentDivider")
+        self._divider.setFixedHeight(1)
+        root.addWidget(self._divider)
+
         row_sun = QtWidgets.QHBoxLayout()
         row_sun.setContentsMargins(0, 0, 0, 0)
-        row_sun.setSpacing(6)
+        row_sun.setSpacing(7)
 
         self.sun_play_btn = QtWidgets.QToolButton(text="▶", checkable=True)
         self.sun_play_btn.setObjectName("PresentSunPlay")
         self.sun_play_btn.setToolTip("Play or pause the day–night sun timeline")
         self.sun_play_btn.setCursor(Qt.PointingHandCursor)
-        self.sun_play_btn.setFixedSize(26, 24)
+        self.sun_play_btn.setFixedSize(26, 26)
         self.sun_play_btn.toggled.connect(self._update_sun_play_glyph)
 
-        self.sun_icon = QtWidgets.QLabel()
-        self.sun_icon.setFixedSize(16, 16)
         self.sun_slider = QtWidgets.QSlider(Qt.Horizontal)
+        self.sun_slider.setObjectName("PresentSunSlider")
         self.sun_slider.setRange(*sun_range)
-        self.sun_slider.setFixedWidth(136)
+        self.sun_slider.setFixedWidth(156)
+        self.sun_slider.setCursor(Qt.PointingHandCursor)
         self.sun_slider.setToolTip("Time of day: moves the sun, shadows and sky")
-        self.sun_label = QtWidgets.QLabel()
-        self.sun_label.setMinimumWidth(38)
+
+        self.sun_pill = QtWidgets.QFrame(self)
+        self.sun_pill.setObjectName("PresentSunPill")
+        pill_lay = QtWidgets.QHBoxLayout(self.sun_pill)
+        pill_lay.setContentsMargins(8, 3, 9, 3)
+        pill_lay.setSpacing(4)
+        self.sun_icon = QtWidgets.QLabel(self.sun_pill)
+        self.sun_icon.setFixedSize(15, 15)
+        self.sun_label = QtWidgets.QLabel(self.sun_pill)
+        self.sun_label.setObjectName("PresentSunTime")
+        self.sun_label.setMinimumWidth(32)
         self.sun_label.setSizePolicy(QtWidgets.QSizePolicy.Fixed, QtWidgets.QSizePolicy.Preferred)
-        self.sun_phase_label = QtWidgets.QLabel()
+        self._sun_dot = QtWidgets.QLabel("·", self.sun_pill)
+        self._sun_dot.setObjectName("PresentSunDot")
+        self.sun_phase_label = QtWidgets.QLabel(self.sun_pill)
         self.sun_phase_label.setObjectName("PresentSunPhase")
-        self.sun_phase_label.setMinimumWidth(72)
+        self.sun_phase_label.setMinimumWidth(64)
         self.sun_phase_label.setSizePolicy(QtWidgets.QSizePolicy.Fixed, QtWidgets.QSizePolicy.Preferred)
+        for w in (self.sun_icon, self.sun_label, self._sun_dot, self.sun_phase_label):
+            pill_lay.addWidget(w)
+
         self.sun_slider.valueChanged.connect(self._sync_sun_labels)
 
         row_sun.addWidget(self.sun_play_btn)
-        row_sun.addWidget(self.sun_icon)
         row_sun.addWidget(self.sun_slider)
-        row_sun.addWidget(self.sun_label)
-        row_sun.addWidget(self.sun_phase_label)
+        row_sun.addWidget(self.sun_pill)
         row_sun.addStretch(1)
 
         self.time_presets: dict[str, QtWidgets.QToolButton] = {}
@@ -194,6 +296,7 @@ class PresentBar(QtWidgets.QFrame):
             chip = QtWidgets.QToolButton(text=name)
             chip.setObjectName(f"PresentTimePreset_{name}")
             chip.setProperty("presentPreset", True)
+            chip.setProperty("activePreset", False)
             chip.setCursor(Qt.PointingHandCursor)
             chip.setToolTip(f"Jump to {name} ({quarter_time(q)})")
             chip.clicked.connect(lambda _checked=False, target_q=q: self._jump_to_preset(target_q))
@@ -202,43 +305,146 @@ class PresentBar(QtWidgets.QFrame):
 
         root.addLayout(row_sun)
         self._sync_sun_labels(self.sun_slider.value())
-        self.apply_palette(th.palette("light"))
+        self.apply_palette(self._palette)
+
+    def active_preset(self) -> str:
+        """Name of the currently highlighted time preset (nearest to the sun slider)."""
+        return self._active_preset
 
     def _update_sun_play_glyph(self, playing: bool) -> None:
         self.sun_play_btn.setText("⏸" if playing else "▶")
 
+    def _sync_turn_icon(self, turning: bool) -> None:
+        fg = _AMBER_DARK_TEXT if turning else self._palette["text"]
+        self.turn_btn.setIcon(th.icon("rotate-360", fg, 16))
+
     def _sync_sun_labels(self, value: int) -> None:
+        sky = sky_and_sun_for_time(value / 4.0)
         self.sun_label.setText(quarter_time(value))
-        self.sun_phase_label.setText(sky_and_sun_for_time(value / 4.0).label)
+        self.sun_phase_label.setText(sky.label)
+        phase_changed = sky.phase != self._phase
+        self._phase = sky.phase
+        nearest = _nearest_time_preset(value)
+        preset_changed = nearest != self._active_preset
+        self._active_preset = nearest
+        if phase_changed or preset_changed:
+            self._refresh_sun_styles()
 
     def _jump_to_preset(self, quarter: int) -> None:
         lo, hi = self.sun_slider.minimum(), self.sun_slider.maximum()
         self.sun_slider.setValue(max(lo, min(hi, int(quarter))))
 
-    def apply_palette(self, p: dict) -> None:
-        """Tint the sky phase caption, play toggle and time preset chips for the active theme."""
-        self.sun_phase_label.setStyleSheet(
-            f"color: {p['muted']}; font-size: 11px; font-weight: 500;"
+    def _refresh_sun_styles(self) -> None:
+        p = self._palette
+        dark = _is_dark(p)
+        fill, border, fg, handle_border = _phase_accent(self._phase, dark)
+
+        self.sun_icon.setPixmap(th.icon("sun", fg, 15).pixmap(15, 15))
+        self.sun_pill.setStyleSheet(
+            f"QFrame#PresentSunPill {{"
+            f" background: {fill}; border: 1px solid {border}; border-radius: 9px;"
+            f"}}"
+            f"QLabel#PresentSunTime {{ color: {p['text']}; font-size: 11px; font-weight: 700; }}"
+            f"QLabel#PresentSunDot {{ color: {fg}; font-size: 11px; font-weight: 700; }}"
+            f"QLabel#PresentSunPhase {{ color: {fg}; font-size: 11px; font-weight: 600; }}"
         )
+
+        self.sun_slider.setStyleSheet(
+            f"QSlider#PresentSunSlider::groove:horizontal {{"
+            f" height: 6px; border-radius: 3px; background: {_SUN_GROOVE_GRAD};"
+            f"}}"
+            f"QSlider#PresentSunSlider::sub-page:horizontal {{ background: transparent; }}"
+            f"QSlider#PresentSunSlider::add-page:horizontal {{ background: transparent; }}"
+            f"QSlider#PresentSunSlider::handle:horizontal {{"
+            f" background: #ffffff; border: 2px solid {handle_border};"
+            f" width: 12px; height: 12px; margin: -5px 0; border-radius: 8px;"
+            f"}}"
+            f"QSlider#PresentSunSlider::handle:horizontal:hover {{"
+            f" border-color: {_AMBER_HOVER if self._phase in ('golden', 'dawn') else p['accent']};"
+            f"}}"
+        )
+
+        idle_bg = "rgba(255, 255, 255, 16)" if dark else "rgba(15, 23, 42, 10)"
+        idle_border = "rgba(255, 255, 255, 26)" if dark else "rgba(15, 23, 42, 22)"
+        hover_bg = "rgba(255, 255, 255, 28)" if dark else p["glass_hover"]
+
+        for name, chip in self.time_presets.items():
+            active = name == self._active_preset
+            chip.setProperty("activePreset", active)
+            if active:
+                if name == "Sunset":
+                    a_bg, a_fg, a_bd = _AMBER, _AMBER_DARK_TEXT, _AMBER_HOVER
+                elif name == "Night":
+                    a_bg, a_fg, a_bd = _INDIGO, "#ffffff", "#818cf8"
+                else:
+                    a_bg, a_fg, a_bd = _BLUE, "#ffffff", _BLUE_TOP
+                chip.setStyleSheet(
+                    f"QToolButton {{"
+                    f" color: {a_fg}; background: {a_bg}; border: 1px solid {a_bd};"
+                    f" border-radius: 8px; padding: 3px 9px; font-size: 11px; font-weight: 700;"
+                    f"}}"
+                )
+            else:
+                chip.setStyleSheet(
+                    f"QToolButton {{"
+                    f" color: {p['text']}; background: {idle_bg}; border: 1px solid {idle_border};"
+                    f" border-radius: 8px; padding: 3px 9px; font-size: 11px; font-weight: 500;"
+                    f"}}"
+                    f"QToolButton:hover {{ background: {hover_bg}; border-color: {p['accent']}; }}"
+                )
+
+    def apply_palette(self, p: dict) -> None:
+        """Tint the floating bar, action pills, sun slider and time presets for the active theme."""
+        self._palette = p
+        dark = _is_dark(p)
+        bar_bg = "rgba(16, 22, 34, 214)" if dark else "rgba(255, 255, 255, 218)"
+        bar_bd = "rgba(255, 255, 255, 36)" if dark else "rgba(15, 23, 42, 24)"
+        div_col = "rgba(255, 255, 255, 22)" if dark else "rgba(15, 23, 42, 18)"
+        btn_bg = "rgba(255, 255, 255, 16)" if dark else "rgba(15, 23, 42, 10)"
+        btn_bd = "rgba(255, 255, 255, 26)" if dark else "rgba(15, 23, 42, 22)"
+        btn_hover = "rgba(255, 255, 255, 30)" if dark else p["glass_hover"]
+
+        self.setStyleSheet(
+            f"QFrame#PresentBar {{"
+            f" background: {bar_bg}; border: 1px solid {bar_bd}; border-radius: 18px;"
+            f"}}"
+            f"QFrame#PresentDivider {{ background: {div_col}; border: none; }}"
+            f"QToolButton#PresentTurn, QToolButton#PresentTour {{"
+            f" color: {p['text']}; background: {btn_bg}; border: 1px solid {btn_bd};"
+            f" border-radius: 9px; padding: 4px 10px; font-size: 12px; font-weight: 600;"
+            f"}}"
+            f"QToolButton#PresentTurn:hover, QToolButton#PresentTour:hover {{"
+            f" background: {btn_hover}; border-color: {p['accent']};"
+            f"}}"
+            f"QToolButton#PresentTurn:checked {{"
+            f" background: {_AMBER}; color: {_AMBER_DARK_TEXT}; border-color: {_AMBER_HOVER};"
+            f"}}"
+            f"QToolButton#PresentSave {{"
+            f" color: #ffffff;"
+            f" background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 {_BLUE_TOP}, stop:1 {_BLUE});"
+            f" border: 1px solid {_BLUE}; border-radius: 9px; padding: 4px 12px;"
+            f" font-size: 12px; font-weight: 600;"
+            f"}}"
+            f"QToolButton#PresentSave:hover {{"
+            f" background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #60a5fa, stop:1 {_BLUE_HOVER});"
+            f" border-color: {_BLUE_HOVER};"
+            f"}}"
+            f"QToolButton#PresentSave:pressed {{ background: {_BLUE_HOVER}; }}"
+        )
+
         self.sun_play_btn.setStyleSheet(
             f"QToolButton#PresentSunPlay {{"
-            f" color: {p['text']}; background: transparent; border: 1px solid {p['glass_line']};"
-            f" border-radius: 8px; padding: 0px; font-size: 11px;"
+            f" color: {p['text']}; background: {btn_bg}; border: 1px solid {btn_bd};"
+            f" border-radius: 8px; padding: 0px; font-size: 11px; font-weight: 600;"
             f"}}"
-            f"QToolButton#PresentSunPlay:hover {{ background: {p['glass_hover']}; }}"
+            f"QToolButton#PresentSunPlay:hover {{ background: {btn_hover}; border-color: {p['accent']}; }}"
             f"QToolButton#PresentSunPlay:checked {{"
-            f" background: {p['accent_soft']}; color: {p['accent_text']}; border-color: {p['accent']};"
+            f" background: {_AMBER}; color: {_AMBER_DARK_TEXT}; border-color: {_AMBER_HOVER};"
             f"}}"
         )
-        chip_qss = (
-            f"QToolButton {{"
-            f" color: {p['text']}; background: transparent; border: 1px solid {p['glass_line']};"
-            f" border-radius: 8px; padding: 2px 7px; font-size: 11px;"
-            f"}}"
-            f"QToolButton:hover {{ background: {p['glass_hover']}; border-color: {p['accent']}; }}"
-        )
-        for chip in self.time_presets.values():
-            chip.setStyleSheet(chip_qss)
+
+        self._sync_turn_icon(self.turn_btn.isChecked())
+        self._refresh_sun_styles()
 
 
 class PresentOverlay(QtWidgets.QWidget):
@@ -308,9 +514,11 @@ class PresentOverlay(QtWidgets.QWidget):
         self.bar.before_after.set_index(LOOKS.index(look) if look in LOOKS else LOOKS.index("after"))
 
     def set_turning(self, on: bool) -> None:
+        turning = bool(on)
         self.bar.turn_btn.blockSignals(True)
-        self.bar.turn_btn.setChecked(bool(on))
+        self.bar.turn_btn.setChecked(turning)
         self.bar.turn_btn.blockSignals(False)
+        self.bar._sync_turn_icon(turning)
 
     def set_full_screen(self, on: bool) -> None:
         self.full_btn.setToolTip("Leave full screen (Esc)" if on else "Full screen")
@@ -338,14 +546,24 @@ class PresentOverlay(QtWidgets.QWidget):
 
     def retint(self, theme_name: str) -> None:
         p = th.palette(theme_name)
-        self.bar.turn_btn.setIcon(th.icon("rotate-360", p["text"], 16))
-        self.bar.tour_btn.setIcon(th.icon("focus-2", p["text"], 16))
-        self.bar.save_btn.setIcon(th.icon("camera", p["text"], 16))
-        self.bar.sun_icon.setPixmap(th.icon("sun", p["muted"], 16).pixmap(16, 16))
+        dark = _is_dark(p)
+        self.title_card.apply_palette(p)
         self.bar.apply_palette(p)
+        self.bar.tour_btn.setIcon(th.icon("focus-2", p["text"], 16))
+        self.bar.save_btn.setIcon(th.icon("camera", "#ffffff", 16))
         self.full_btn.setIcon(th.icon("maximize", p["text"], 18))
         if self.full_btn.icon().isNull():
             self.full_btn.setText("⛶")
+        bg = "rgba(18, 24, 38, 206)" if dark else "rgba(255, 255, 255, 212)"
+        bd = "rgba(255, 255, 255, 36)" if dark else "rgba(15, 23, 42, 24)"
+        hover = "rgba(32, 42, 64, 224)" if dark else p["glass_hover"]
+        self.full_btn.setStyleSheet(
+            f"QToolButton#PresentFull {{"
+            f" color: {p['text']}; background: {bg}; border: 1px solid {bd};"
+            f" border-radius: 12px; padding: 8px;"
+            f"}}"
+            f"QToolButton#PresentFull:hover {{ background: {hover}; border-color: {p['accent']}; }}"
+        )
 
     def relayout(self) -> None:
         if self._laying_out:
@@ -413,15 +631,18 @@ class PresentOverlay(QtWidgets.QWidget):
         super().showEvent(e)
         self.relayout()
         self.raise_()
+        if motion.enabled():
+            for w in (self.title_card, self.full_btn, self.bar):
+                motion.fade_in(w, ms=220)
 
     def float_in(self, done=None) -> None:
         """The controls drift into place with a spring and fade in as Present starts; *done* runs when the bar has
         arrived (the window then re-reads the glass behind them)."""
         self.relayout()
         for w, dy in ((self.title_card, -16), (self.full_btn, -16), (self.bar, 26)):
-            motion.fade_in(w, ms=320)
+            motion.fade_in(w, ms=300)
             at = w.pos()
-            motion.animate(w, b"pos", at, ms=560, start=at + QtCore.QPoint(0, dy),
+            motion.animate(w, b"pos", at, ms=520, start=at + QtCore.QPoint(0, dy),
                            done=done if w is self.bar else None)
 
     def eventFilter(self, obj, e):

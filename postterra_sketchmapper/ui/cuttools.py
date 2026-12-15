@@ -13,6 +13,9 @@ then push it in, pull it out or open it right through (wallcut.py).
 """
 from __future__ import annotations
 
+import math
+import re
+
 import numpy as np
 import pyvista as pv
 from PySide6 import QtCore, QtWidgets
@@ -23,29 +26,70 @@ from ..solid import FaceError
 from . import store
 from .widgets import Segmented
 
-CUT_SHAPES = ("square", "circle", "curve", "free")
-CUT_LABELS = {"square": "Square", "circle": "Circle", "curve": "Curve", "free": "Free draw"}
+CUT_SHAPES = ("square", "circle", "curve", "free", "line")
+CUT_LABELS = {
+    "square": "Square",
+    "circle": "Circle",
+    "curve": "Curve",
+    "free": "Free draw",
+    "line": "Line / Slice",
+}
 SHAPE_KEY = "cut/shape"
 DRAG_PX = 4  # a press that moves further than this (screen pixels) is a pencil stroke, not a click
 CLOSE_M = 0.15  # a click this near the first point (metres) closes a curve or free shape
 LIFT = 0.03  # the preview is drawn this far in front of the face
 CHIP_TOP = 12  # the chip row's gap from the top of the view
 SHAPE_HINTS = {
-    "square": "Click a corner on a wall, then the opposite corner, or type width,height · Shift: a square",
-    "circle": "Click the middle on a wall, then click or type the radius",
-    "curve": "Click points on a wall: the shape bends through them · L: the next side straight, A: curved · click the "
-             "first point or press Enter to close",
-    "free": "Press on a wall and draw like a pencil: letting go closes the shape · clicks place corners",
+    "square": "Click a corner on a wall or roof, then the opposite corner, or type width,height · Shift: a square · S: separate part",
+    "circle": "Click the middle on a wall or roof, then click or type the radius · S: separate part",
+    "curve": "Click points on a wall or roof: the shape bends through them · L: straight, A: curved · click the first "
+             "point or press Enter to close · S: separate part",
+    "free": "Press on a wall or roof and draw like a pencil: letting go closes the shape · clicks place corners · S: separate part",
+    "line": "Click two points on a wall or roof, or type length @angle (e.g. 4 @30) · Shift: 0°/45°/90° · X or Slice block: slice whole block",
 }
 
 
 class CutChips(Segmented):
-    """The Cut tool's shapes, a row of glass chips over the top of the 3D view."""
+    """The Cut tool's shapes, a row of glass chips over the top of the 3D view, plus contextual toggles for
+    **Slice block** (Line / Slice mode) and **Separate part** (closed cut shapes)."""
+
+    slice_toggled = QtCore.Signal(bool)
+    separate_toggled = QtCore.Signal(bool)
 
     def __init__(self, parent=None):
         super().__init__([CUT_LABELS[k] for k in CUT_SHAPES], parent)
         self.setToolTip("The shape the Cut tool draws · Tab: the next one")
+        lay = self.layout()
+        self._opt_sep = QtWidgets.QFrame(self)
+        self._opt_sep.setFrameShape(QtWidgets.QFrame.VLine)
+        self._opt_sep.setFixedWidth(1)
+        lay.addWidget(self._opt_sep)
+
+        self.slice_btn = QtWidgets.QToolButton(self)
+        self.slice_btn.setText("Slice block")
+        self.slice_btn.setCheckable(True)
+        self.slice_btn.setCursor(Qt.PointingHandCursor)
+        self.slice_btn.setToolTip("Slice the entire building through into 2 separate editable blocks (X)")
+        self.slice_btn.toggled.connect(self.slice_toggled.emit)
+        lay.addWidget(self.slice_btn)
+
+        self.separate_btn = QtWidgets.QToolButton(self)
+        self.separate_btn.setText("Separate part")
+        self.separate_btn.setCheckable(True)
+        self.separate_btn.setCursor(Qt.PointingHandCursor)
+        self.separate_btn.setToolTip("Detach the cut shape as its own independent editable building (S)")
+        self.separate_btn.toggled.connect(self.separate_toggled.emit)
+        lay.addWidget(self.separate_btn)
+
+        self.sync_mode(CUT_SHAPES[0])
         self.hide()
+
+    def sync_mode(self, kind: str) -> None:
+        """Show Slice block in Line / Slice mode, and Separate part for closed cut shapes."""
+        is_line = kind == "line"
+        self.slice_btn.setVisible(is_line)
+        self.separate_btn.setVisible(not is_line)
+        self.adjustSize()
 
     def choose(self, i: int) -> None:
         """As a click on chip *i*."""
@@ -57,17 +101,30 @@ class CutChips(Segmented):
 
 
 class _CutKeys(QtCore.QObject):
-    """Tab in the 3D view while Cut is the tool: the next shape."""
+    """Keyboard shortcuts in the 3D view while Cut is active:
+    Tab cycles shapes; X toggles Slice block in Line / Slice mode; S toggles Separate part for closed shapes."""
 
     def __init__(self, win):
         super().__init__(win)
         self.win = win
 
     def eventFilter(self, obj, e):
-        if (e.type() == QtCore.QEvent.KeyPress and e.key() == Qt.Key_Tab and self.win.click_mode == "cut"
-                and not e.modifiers() & (Qt.ControlModifier | Qt.AltModifier)):
+        if e.type() != QtCore.QEvent.KeyPress or self.win.click_mode != "cut":
+            return False
+        mods = e.modifiers()
+        if mods & (Qt.ControlModifier | Qt.AltModifier):
+            return False
+        key = e.key()
+        if key == Qt.Key_Tab:
             self.win.next_cut_shape()
             return True
+        if key == Qt.Key_X and not (mods & Qt.ShiftModifier) and self.win.cut_shape_kind == "line":
+            self.win.toggle_cut_slice_block()
+            return True
+        if key == Qt.Key_S and not (mods & Qt.ShiftModifier) and self.win.cut_shape_kind != "line":
+            if getattr(self.win, "_cut", None) is not None:
+                self.win.toggle_cut_separate_part()
+                return True
         return False
 
 

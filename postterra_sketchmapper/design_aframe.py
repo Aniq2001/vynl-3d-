@@ -21,6 +21,7 @@ from __future__ import annotations
 import math
 
 import numpy as np
+import shapely
 from shapely.geometry import Polygon, box
 
 from . import design_sarawak as sw
@@ -89,35 +90,38 @@ def _box(x0: float, y0: float, z0: float, x1: float, y1: float, z1: float):
     return V, _BOX_F
 
 
-def _bar(p0, p1, w: float, h: float, up=Z):
-    """Closed outward-facing rectangular bar from *p0* to *p1*, *w* wide across and *h* deep along *up*."""
-    p0, p1 = np.asarray(p0, float), np.asarray(p1, float)
-    d = p1 - p0
-    L = float(np.linalg.norm(d))
-    if L < 1e-7 or w < 1e-7 or h < 1e-7:
-        return np.zeros((0, 3)), np.zeros((0, 3), np.int64)
-    t = d / L
-    u = np.cross(t, np.asarray(up, float))
-    if np.linalg.norm(u) < 1e-6:
-        u = np.cross(t, X if abs(t[0]) < 0.9 else Y)
-    u = u / np.linalg.norm(u)
-    wv = np.cross(u, t)  # right-handed frame [u, t, wv] has det = +1
-    hw, hh = w / 2.0, h / 2.0
-    local = np.array([
-        (-hw, 0.0, -hh), (hw, 0.0, -hh), (hw, L, -hh), (-hw, L, -hh),
-        (-hw, 0.0, hh), (hw, 0.0, hh), (hw, L, hh), (-hw, L, hh),
-    ], dtype=float)
-    V = p0 + local @ np.vstack([u, t, wv])
-    return V, _BOX_F
+def _add_seg_box(c: _Collect, colour, x0: float, y0: float, z0: float, x1: float, y1: float, z1: float,
+                 piece: str, max_x: float = 1.6, max_y: float = 1.6):
+    """Add an axis-aligned box subdivided into clean segments along long x/y spans for crisp depth sorting."""
+    xa, xb = (x0, x1) if x0 <= x1 else (x1, x0)
+    ya, yb = (y0, y1) if y0 <= y1 else (y1, y0)
+    nx = max(1, int(math.ceil((xb - xa) / max_x))) if max_x > 0 else 1
+    ny = max(1, int(math.ceil((yb - ya) / max_y))) if max_y > 0 else 1
+    xs = np.linspace(xa, xb, nx + 1)
+    ys = np.linspace(ya, yb, ny + 1)
+    for ix in range(nx):
+        for iy in range(ny):
+            c.add(colour, *_box(float(xs[ix]), float(ys[iy]), z0, float(xs[ix + 1]), float(ys[iy + 1]), z1),
+                  piece=piece)
 
 
-def _add_front(c: _Collect, colour, geom, y0: float, y1: float, piece: str):
-    """Extrude every valid polygon of *geom* in (x, z) across y in [y0, y1]."""
+def _add_front(c: _Collect, colour, geom, y0: float, y1: float, piece: str, max_y: float = 0.0):
+    """Extrude every valid polygon of *geom* in (x, z) across y in [y0, y1] (optionally split into *max_y* runs)."""
     ya, yb = (y0, y1) if y0 <= y1 else (y1, y0)
     if yb - ya < 1e-7 or geom is None or geom.is_empty:
         return
-    for poly in _polygons(geom, 1e-7):
-        c.add(colour, *ds.front_profile(poly, ya, yb), piece=piece)
+    polys = _polygons(geom, 1e-7)
+    if not polys:
+        return
+    if max_y > 0 and (yb - ya) > max_y:
+        n = max(1, int(math.ceil((yb - ya) / max_y)))
+        ys = np.linspace(ya, yb, n + 1)
+        for a, b in zip(ys[:-1], ys[1:]):
+            for poly in polys:
+                c.add(colour, *ds.front_profile(poly, float(a), float(b)), piece=piece)
+    else:
+        for poly in polys:
+            c.add(colour, *ds.front_profile(poly, ya, yb), piece=piece)
 
 
 def _triangle_xz(half_w: float, z0: float, z1: float) -> Polygon:
@@ -211,42 +215,45 @@ def _add_platform(c: _Collect, width: float, total_len: float, pier_h: float, sp
         for y in ys_p:
             _add_pier(c, float(x), float(y), pier_h)
 
-    # Primary longitudinal bearers resting on piers
+    # Primary longitudinal bearers resting on piers (subdivided along y for crisp painter depth sorting)
     bw = 0.10
     for x in xs_p:
-        c.add(ds.WOOD_DARK, *_box(float(x) - bw / 2, 0.04, pier_h, float(x) + bw / 2, total_len - 0.04, z_bearer_top),
-              piece="sill beams")
+        _add_seg_box(c, ds.WOOD_DARK, float(x) - bw / 2, 0.04, pier_h,
+                     float(x) + bw / 2, total_len - 0.04, z_bearer_top, piece="sill beams", max_x=2.0, max_y=1.6)
 
     # Perimeter rim fascia wrapping bearers + joists cleanly
     fascia_t = 0.045
     z_f0 = pier_h + 0.02
     z_f1 = z_floor - 0.005
-    c.add(ds.WOOD_DARK, *_box(-hw, 0.0, z_f0, hw, fascia_t, z_f1), piece="fascia")
-    c.add(ds.WOOD_DARK, *_box(-hw, total_len - fascia_t, z_f0, hw, total_len, z_f1), piece="fascia")
-    c.add(ds.WOOD_DARK, *_box(-hw, fascia_t, z_f0, -hw + fascia_t, total_len - fascia_t, z_f1), piece="fascia")
-    c.add(ds.WOOD_DARK, *_box(hw - fascia_t, fascia_t, z_f0, hw, total_len - fascia_t, z_f1), piece="fascia")
+    _add_seg_box(c, ds.WOOD_DARK, -hw, 0.0, z_f0, hw, fascia_t, z_f1, piece="fascia", max_x=1.6, max_y=1.6)
+    _add_seg_box(c, ds.WOOD_DARK, -hw, total_len - fascia_t, z_f0, hw, total_len, z_f1, piece="fascia", max_x=1.6, max_y=1.6)
+    _add_seg_box(c, ds.WOOD_DARK, -hw, fascia_t, z_f0, -hw + fascia_t, total_len - fascia_t, z_f1, piece="fascia", max_x=1.6, max_y=1.6)
+    _add_seg_box(c, ds.WOOD_DARK, hw - fascia_t, fascia_t, z_f0, hw, total_len - fascia_t, z_f1, piece="fascia", max_x=1.6, max_y=1.6)
 
-    # Transverse floor joists at *spacing* + longitudinal rim joists
+    # Transverse floor joists at *spacing* + central longitudinal stiffening joist
     if include_joists:
         jw = 0.05
         ys_j = _grid_positions(fascia_t + jw / 2, total_len - fascia_t - jw / 2, spacing, min_count=3)
         for y in ys_j:
-            c.add(ds.WOOD, *_box(-hw + fascia_t, float(y) - jw / 2, z_bearer_top,
-                                 hw - fascia_t, float(y) + jw / 2, z_joist_top), piece="floor joists")
-        # Central longitudinal stiffening joist
-        c.add(ds.WOOD, *_box(-jw / 2, fascia_t, z_bearer_top, jw / 2, total_len - fascia_t, z_joist_top),
-              piece="floor joists")
+            _add_seg_box(c, ds.WOOD, -hw + fascia_t, float(y) - jw / 2, z_bearer_top,
+                         hw - fascia_t, float(y) + jw / 2, z_joist_top, piece="floor joists", max_x=1.6, max_y=1.6)
+        _add_seg_box(c, ds.WOOD, -jw / 2, fascia_t, z_bearer_top,
+                     jw / 2, total_len - fascia_t, z_joist_top, piece="floor joists", max_x=1.6, max_y=1.6)
 
-    # Timber decking planks running across x with crisp plank gaps
+    # Timber decking planks running across x (board segments along x prevent long-triangle z-sorting over piers)
     if deck_planks:
-        plank_pitch = 0.155
+        plank_pitch = 0.16
         gap = 0.012
         n_planks = max(4, int(round(total_len / plank_pitch)))
         step = total_len / n_planks
         pw = max(0.04, step - gap)
+        nx = max(2, int(math.ceil(width / 1.4)))
+        xs_b = np.linspace(-hw, hw, nx + 1)
         for i in range(n_planks):
             y0 = i * step + 0.5 * (step - pw)
-            c.add(sw.TIMBER_LIGHT, *_box(-hw, y0, z_joist_top, hw, y0 + pw, z_floor), piece="decking")
+            for ix in range(nx):
+                c.add(sw.TIMBER_LIGHT, *_box(float(xs_b[ix]), y0, z_joist_top, float(xs_b[ix + 1]), y0 + pw, z_floor),
+                      piece="decking")
 
     return z_floor
 
@@ -275,7 +282,8 @@ def _aframe_frame(c: _Collect, v: dict):
     sole_w, sole_h = 0.11, 0.055
     for sx in (-1.0, 1.0):
         x0 = sx * (hw - sole_w) if sx > 0 else -hw
-        c.add(ds.WOOD_DARK, *_box(x0, deck_d, z_floor, x0 + sole_w, total_len, z_floor + sole_h), piece="sill beams")
+        _add_seg_box(c, ds.WOOD_DARK, x0, deck_d, z_floor, x0 + sole_w, total_len, z_floor + sole_h,
+                     piece="sill beams", max_x=1.5, max_y=1.5)
 
     # Collar tie heights (main loft beam + upper apex tie)
     z_loft = z_floor + min(2.60, 0.44 * rise)
@@ -304,20 +312,19 @@ def _aframe_frame(c: _Collect, v: dict):
     led_w, led_h = 0.09, 0.14
     for sx in (-1.0, 1.0):
         lx = sx * max(0.2, hw_loft - rafter_d * slope / rise - led_w / 2)
-        c.add(ds.WOOD_DARK, *_box(lx - led_w / 2, deck_d, z_loft - collar_h - led_h + 0.04,
-                                  lx + led_w / 2, total_len, z_loft - collar_h + 0.04), piece="collar ties")
+        _add_seg_box(c, ds.WOOD_DARK, lx - led_w / 2, deck_d, z_loft - collar_h - led_h + 0.04,
+                     lx + led_w / 2, total_len, z_loft - collar_h + 0.04, piece="collar ties", max_x=1.5, max_y=1.5)
 
     # Continuous ridge beam tucked right under the rafter apex
     ridge_w = 0.08
     ridge_h = min(0.22, 0.12 * rise)
-    c.add(ds.WOOD_DARK, *_box(-ridge_w / 2, deck_d, z_peak - ridge_h - 0.06,
-                              ridge_w / 2, total_len, z_peak - 0.06), piece="ridge beam")
+    _add_seg_box(c, ds.WOOD_DARK, -ridge_w / 2, deck_d, z_peak - ridge_h - 0.06,
+                 ridge_w / 2, total_len, z_peak - 0.06, piece="ridge beam", max_x=1.5, max_y=1.5)
 
     # Horizontal roof purlins running along both slopes (outside the rafters)
     n_purlins = max(3, min(8, int(round(slope / 1.15))))
     pw, pd = 0.06, 0.045  # width along slope, depth outward
     for side in (-1.0, 1.0):
-        # Unit tangent up the slope and outward normal
         tx, tz = -side * hw / slope, rise / slope
         nx, nz = side * rise / slope, hw / slope
         for i in range(1, n_purlins + 1):
@@ -325,7 +332,6 @@ def _aframe_frame(c: _Collect, v: dict):
             s_pos = frac * slope
             px = side * hw + s_pos * tx + (pd / 2 - 0.006) * nx
             pz = z_floor + s_pos * tz + (pd / 2 - 0.006) * nz
-            # Build closed purlin cross-section aligned with the slope
             cx = np.array([px, pz])
             t_vec = np.array([tx, tz])
             n_vec = np.array([nx, nz])
@@ -335,7 +341,7 @@ def _aframe_frame(c: _Collect, v: dict):
                 tuple(cx + 0.5 * pw * t_vec + 0.5 * pd * n_vec),
                 tuple(cx - 0.5 * pw * t_vec + 0.5 * pd * n_vec),
             ]
-            _add_front(c, ds.WOOD, Polygon(corners), deck_d, total_len, piece="purlins")
+            _add_front(c, ds.WOOD, Polygon(corners), deck_d, total_len, piece="purlins", max_y=1.5)
 
 
 # =========================================================================== 2. A-Frame Cabin (Finished)
@@ -358,116 +364,140 @@ def _aframe_cabin(c: _Collect, v: dict):
     y_roof_1 = total_len + ov_rear
     roof_len = y_roof_1 - y_roof_0
 
-    # Roof geometry: matte black standing-seam metal outer shell extending slightly past deck top as drip edge
+    # Roof geometry: matte black standing-seam metal outer shell split cleanly into ~0.52 m sheet pans
     z_eave = max(pier_h + 0.04, z_floor - 0.04)
     roof_t = min(0.085, 0.04 * slope)
     outer_roof = _triangle_xz(hw, z_eave, z_peak)
     inner_roof, _rhw, _rpk = _inset_triangle(hw, z_eave, z_peak, roof_t)
     roof_shell = outer_roof.difference(inner_roof)
-    _add_front(c, sw.MATTE_BLACK, roof_shell, y_roof_0, y_roof_1, piece="standing seam roof")
 
-    # Raised vertical standing-seam ribs along BOTH roof slopes
-    rib_h = 0.036
-    rib_w = 0.030
-    rib_outer = _triangle_xz(hw + rib_h * slope / rise, z_eave + 0.01, z_peak + rib_h * slope / hw)
-    rib_inner, _, _ = _inset_triangle(hw, z_eave + 0.01, z_peak, 0.012)
-    rib_poly = rib_outer.difference(rib_inner)
-    # Trim ribs cleanly at z_peak so they sit cleanly beneath the ridge cap
-    rib_poly = rib_poly.intersection(box(-hw - 0.2, z_eave + 0.01, hw + 0.2, z_peak - 0.01))
     n_panels = max(4, int(round(roof_len / 0.52)))
+    panel_ys = np.linspace(y_roof_0, y_roof_1, n_panels + 1)
+    # Split roof shell vertically into 2 slope bands as well so no long diagonal roof triangles skew painter sorting
+    z_mid = z_eave + 0.5 * (z_peak - z_eave)
+    shell_lo = roof_shell.intersection(box(-hw - 0.2, z_eave - 0.05, hw + 0.2, z_mid))
+    shell_hi = roof_shell.intersection(box(-hw - 0.2, z_mid, hw + 0.2, z_peak + 0.05))
+    for ya, yb in zip(panel_ys[:-1], panel_ys[1:]):
+        _add_front(c, sw.MATTE_BLACK, shell_lo, float(ya), float(yb), piece="standing seam roof")
+        _add_front(c, sw.MATTE_BLACK, shell_hi, float(ya), float(yb), piece="standing seam roof")
+
+    # Raised vertical standing-seam ribs along BOTH roof slopes (at every sheet seam)
+    rib_h = 0.040
+    rib_w = 0.032
+    rib_outer = _triangle_xz(hw + rib_h * slope / rise, z_eave + 0.01, z_peak + rib_h * slope / hw)
+    rib_poly = rib_outer.difference(outer_roof)
+    rib_poly = rib_poly.intersection(box(-hw - 0.2, z_eave + 0.01, hw + 0.2, z_peak - 0.015))
+    rib_lo = rib_poly.intersection(box(-hw - 0.2, z_eave, hw + 0.2, z_mid))
+    rib_hi = rib_poly.intersection(box(-hw - 0.2, z_mid, hw + 0.2, z_peak))
     seam_ys = np.linspace(y_roof_0 + 0.06, y_roof_1 - 0.06, n_panels + 1)
     for y in seam_ys:
-        _add_front(c, sw.MATTE_BLACK, rib_poly, float(y) - rib_w / 2, float(y) + rib_w / 2, piece="standing seams")
+        _add_front(c, ds.DARK, rib_lo, float(y) - rib_w / 2, float(y) + rib_w / 2, piece="standing seams")
+        _add_front(c, ds.DARK, rib_hi, float(y) - rib_w / 2, float(y) + rib_w / 2, piece="standing seams")
 
     # Crisp folded ridge cap along the apex
     cap_drop = min(0.18, 0.08 * rise)
     cap_half = hw * (cap_drop / rise) + 0.04
-    cap_outer = _triangle_xz(cap_half + 0.03, z_peak - cap_drop, z_peak + 0.048)
-    cap_inner = _triangle_xz(max(0.02, cap_half - 0.02), z_peak - cap_drop, z_peak - 0.015)
+    cap_outer = _triangle_xz(cap_half + 0.032, z_peak - cap_drop, z_peak + 0.048)
+    cap_inner = _triangle_xz(max(0.02, cap_half - 0.018), z_peak - cap_drop, z_peak - 0.005)
     cap_poly = cap_outer.difference(cap_inner)
-    _add_front(c, ds.DARK, cap_poly, y_roof_0 - 0.01, y_roof_1 + 0.01, piece="ridge cap")
+    _add_front(c, ds.DARK, cap_poly, y_roof_0 - 0.01, y_roof_1 + 0.01, piece="ridge cap", max_y=1.2)
 
-    # Warm timber gable trim & recessed soffit surround (inside the black metal shell)
+    # Warm timber gable trim & recessed soffit surround (strictly inside the black metal roof shell)
     trim_t = min(0.16, 0.06 * slope)
+    trim_outer, _, _ = _inset_triangle(hw, z_floor, z_peak, roof_t + 0.012)
     inner_gable, ihw, inner_peak = _inset_triangle(hw, z_floor, z_peak, roof_t + trim_t)
-    gable_ring = inner_roof.intersection(box(-hw, z_floor, hw, z_peak)).difference(inner_gable)
-    # Front and rear deep timber gable hoods (creates the warm wooden A-frame silhouette around the glazing)
+    gable_ring = trim_outer.difference(inner_gable)
     _add_front(c, sw.TIMBER_LIGHT, gable_ring, y_roof_0 + 0.02, deck_d + 0.22, piece="gable trim")
     _add_front(c, sw.TIMBER_LIGHT, gable_ring, total_len - 0.22, y_roof_1 - 0.02, piece="gable trim")
 
-    # Warm timber interior sloping ceiling liner + recessed interior loft floor slab
-    liner_inner, _, _ = _inset_triangle(hw, z_floor, z_peak, roof_t + 0.055)
-    liner_shell = inner_roof.intersection(box(-hw, z_floor, hw, z_peak)).difference(liner_inner)
-    _add_front(c, ds.WOOD, liner_shell, deck_d + 0.20, total_len - 0.20, piece="interior lining")
-
+    # Interior warm timber loft floor slab (recessed deep inside cabin)
     inner_rise = max(inner_peak - z_floor, 0.5)
     z_transom = z_floor + min(2.35, 0.48 * inner_rise)
     z_transom = min(z_transom, inner_peak - 0.35)
     if L >= 2.6 and z_transom - z_floor >= 1.5:
         loft_slab = inner_gable.intersection(box(-ihw, z_transom - 0.14, ihw, z_transom))
-        _add_front(c, ds.WOOD, loft_slab, deck_d + 0.42 * L, total_len - 0.20, piece="interior lining")
+        _add_front(c, ds.WOOD, loft_slab, deck_d + 0.45 * L, total_len - 0.22, piece="interior lining", max_y=1.4)
 
-    # Recessed glazed front & rear gable walls (with mullions, double French doors, & upper triangle window)
-    mull = 0.075  # timber mullion width
-    mull_d = 0.09  # mullion depth along y
+    # Recessed glazed front & rear gable walls:
+    # Build mullions/frames cleanly first, then subtract them from inner_gable so glass panes NEVER overlap timber!
+    mull = 0.085
+    mull_d = 0.095
     glass_d = 0.024
     hw_trans = ihw * max(0.05, (inner_peak - z_transom) / inner_rise)
-    door_w = min(1.80, 1.15 * hw_trans)  # fits cleanly inside sloping walls at transom level
+    door_w = min(1.80, 1.15 * hw_trans)
     z_upper = z_transom + 0.54 * (inner_peak - z_transom)
     has_upper = (inner_peak - z_transom) > 1.25
 
     def add_gable_glazing(y_center: float, front_face: bool):
-        # Full-triangle glass sheet tucked inside the recessed gable frame
-        _add_front(c, ds.GLASS, inner_gable, y_center - glass_d / 2, y_center + glass_d / 2, piece="glazing")
-
         y0, y1 = y_center - mull_d / 2, y_center + mull_d / 2
+        frame_pieces = []
+
         # Main horizontal transom beam + bottom threshold sill
-        _add_front(c, ds.WOOD, inner_gable.intersection(box(-ihw, z_transom - 0.09, ihw, z_transom + 0.03)),
-                   y0, y1, piece="window frames")
-        _add_front(c, ds.WOOD_DARK, inner_gable.intersection(box(-ihw, z_floor, ihw, z_floor + 0.055)),
-                   y0 - 0.01, y1 + 0.01, piece="window frames")
+        transom_bar = inner_gable.intersection(box(-ihw, z_transom - 0.095, ihw, z_transom + 0.03))
+        sill_bar = inner_gable.intersection(box(-ihw, z_floor, ihw, z_floor + 0.06))
+        _add_front(c, ds.WOOD, transom_bar, y0, y1, piece="window frames")
+        _add_front(c, ds.WOOD_DARK, sill_bar, y0 - 0.01, y1 + 0.01, piece="window frames")
+        frame_pieces += [transom_bar, sill_bar]
 
-        # Upper horizontal transom creating the clean top triangular loft window
+        # Upper horizontal transom + central vertical loft mullion
         if has_upper:
-            _add_front(c, ds.WOOD, inner_gable.intersection(box(-ihw, z_upper - mull / 2, ihw, z_upper + mull / 2)),
-                       y0, y1, piece="window frames")
-            # Central vertical loft mullion between main transom and upper transom
-            _add_front(c, ds.WOOD, inner_gable.intersection(box(-mull / 2, z_transom, mull / 2, z_upper)),
-                       y0, y1, piece="window frames")
+            up_bar = inner_gable.intersection(box(-ihw, z_upper - mull / 2, ihw, z_upper + mull / 2))
+            mid_bar = inner_gable.intersection(box(-mull / 2, z_transom, mull / 2, z_upper))
+            _add_front(c, ds.WOOD, up_bar, y0, y1, piece="window frames")
+            _add_front(c, ds.WOOD, mid_bar, y0, y1, piece="window frames")
+            frame_pieces += [up_bar, mid_bar]
         else:
-            _add_front(c, ds.WOOD, inner_gable.intersection(box(-mull / 2, z_transom, mull / 2, inner_peak)),
-                       y0, y1, piece="window frames")
+            mid_bar = inner_gable.intersection(box(-mull / 2, z_transom, mull / 2, inner_peak))
+            _add_front(c, ds.WOOD, mid_bar, y0, y1, piece="window frames")
+            frame_pieces.append(mid_bar)
 
-        # Ground-level double French door jambs & central meeting stiles + flanking window mullions
+        # Ground-level double French door jambs
         for x_j in (-door_w / 2, door_w / 2):
-            _add_front(c, ds.WOOD, inner_gable.intersection(box(x_j - mull / 2, z_floor, x_j + mull / 2, z_transom)),
-                       y0, y1, piece="window frames")
-        # Double door leaves: outer stiles, meeting stile pair, bottom & top rails
-        leaf_rail = 0.09
+            jamb = inner_gable.intersection(box(x_j - mull / 2, z_floor, x_j + mull / 2, z_transom))
+            _add_front(c, ds.WOOD, jamb, y0, y1, piece="window frames")
+            frame_pieces.append(jamb)
+
+        # Double French door leaves: outer stiles, central meeting stiles, top/bottom rails
+        leaf_rail = 0.10
         for side in (-1.0, 1.0):
             xa = 0.008 if side > 0 else -door_w / 2 + mull / 2
             xb = door_w / 2 - mull / 2 if side > 0 else -0.008
-            if xb - xa > 0.16:
-                st = 0.06
-                leaf_box = box(xa, z_floor + 0.05, xb, z_transom - 0.09)
-                leaf_hole = box(xa + st, z_floor + 0.05 + leaf_rail, xb - st, z_transom - 0.09 - st)
-                _add_front(c, sw.TIMBER_LIGHT, inner_gable.intersection(leaf_box.difference(leaf_hole)),
-                           y0 + 0.01, y1 - 0.01, piece="door frames")
-        # Door handles on the front double French doors
+            if xb - xa > 0.18:
+                st = 0.065
+                leaf_box = box(xa, z_floor + 0.055, xb, z_transom - 0.095)
+                leaf_hole = box(xa + st, z_floor + 0.055 + leaf_rail, xb - st, z_transom - 0.095 - st)
+                leaf_frame = inner_gable.intersection(leaf_box.difference(leaf_hole))
+                _add_front(c, sw.TIMBER_LIGHT, leaf_frame, y0 + 0.008, y1 - 0.008, piece="door frames")
+                frame_pieces.append(leaf_frame)
+        # Central gap strip between the two French doors
+        center_gap = inner_gable.intersection(box(-0.012, z_floor + 0.055, 0.012, z_transom - 0.095))
+        frame_pieces.append(center_gap)
+
+        # Door handles on front French doors
         if front_face and door_w > 0.7:
             zh = z_floor + min(1.02, 0.48 * (z_transom - z_floor))
             for sx in (-1.0, 1.0):
                 hx = sx * 0.055
-                c.add(ds.BRASS, *_box(hx - 0.01, y0 - 0.025, zh - 0.07, hx + 0.01, y0 + 0.005, zh + 0.07),
+                c.add(ds.BRASS, *_box(hx - 0.012, y0 - 0.028, zh - 0.08, hx + 0.012, y0 + 0.006, zh + 0.08),
                       piece="hardware")
 
-        # Outer vertical mullions flanking the doors (when wide enough)
+        # Flanking vertical window mullions (when cabin is wide enough)
         if ihw - door_w / 2 > 0.95:
             x_flank = 0.5 * (door_w / 2 + hw_trans)
             for sx in (-1.0, 1.0):
                 xf = sx * x_flank
-                _add_front(c, ds.WOOD, inner_gable.intersection(box(xf - mull / 2, z_floor, xf + mull / 2, z_transom)),
-                           y0, y1, piece="window frames")
+                flank = inner_gable.intersection(box(xf - mull / 2, z_floor, xf + mull / 2, z_transom))
+                _add_front(c, ds.WOOD, flank, y0, y1, piece="window frames")
+                frame_pieces.append(flank)
+
+        # Clean non-overlapping glass panes recessed inside every bay (inner_gable minus mullions/frames)
+        # Small miter buffer closes hairline seams between adjacent frame bars so no degenerate sliver panes form
+        used = shapely.unary_union([g for g in frame_pieces if not g.is_empty]).buffer(0.002, join_style=2)
+        panes = shapely.make_valid(inner_gable.difference(used)).buffer(0)
+        g_shift = 0.012 if front_face else -0.012
+        for poly in _polygons(panes, 1e-4):
+            c.add(ds.GLASS, *ds.front_profile(poly, y_center + g_shift - glass_d / 2,
+                                              y_center + g_shift + glass_d / 2), piece="glazing")
 
     add_gable_glazing(deck_d + 0.14, front_face=True)
     add_gable_glazing(total_len - 0.14, front_face=False)
@@ -479,7 +509,6 @@ def _aframe_truss(c: _Collect, v: dict):
     W, H, z_col_req, md = v["width"], v["peak_height"], v["collar_height"], v["member_depth"]
     hw = W / 2.0
     mw = max(0.045, 0.5 * md)  # thickness along y
-    slope = math.hypot(hw, H)
     d = min(md, 0.18 * hw, 0.18 * H)
 
     # Bottom chord (z = 0 .. d)
@@ -499,15 +528,12 @@ def _aframe_truss(c: _Collect, v: dict):
         _add_front(c, sw.GALV_STEEL, collar_poly, 0.004, mw - 0.004, piece="collar tie")
 
     # Steel gusset plates on front & back faces at apex, heels, and collar-tie joints
-    gt = 0.008  # plate thickness proud on each side
-    gp_size = min(0.32, max(0.16, 1.8 * d))
-    # Apex gusset plate
-    apex_plate = outer_tri.intersection(box(-gp_size, H - 1.55 * gp_size, gp_size, H - 0.01))
-    # Heel gusset plates (left & right)
-    heel_l = outer_tri.intersection(box(-hw + 0.01, 0.005, -hw + 1.45 * gp_size, 1.15 * gp_size))
-    heel_r = outer_tri.intersection(box(hw - 1.45 * gp_size, 0.005, hw - 0.01, 1.15 * gp_size))
+    gt = 0.010
+    gp_size = min(0.36, max(0.18, 2.0 * d))
+    apex_plate = outer_tri.intersection(box(-gp_size, H - 1.6 * gp_size, gp_size, H - 0.01))
+    heel_l = outer_tri.intersection(box(-hw + 0.01, 0.005, -hw + 1.5 * gp_size, 1.2 * gp_size))
+    heel_r = outer_tri.intersection(box(hw - 1.5 * gp_size, 0.005, hw - 0.01, 1.2 * gp_size))
     plates = [apex_plate, heel_l, heel_r]
-    # Collar joint gusset plates
     if inner_peak - z_col > 0.22 and z_col - d > 0.15:
         x_col = hw * (H - z_col) / H
         for sx in (-1.0, 1.0):
@@ -559,30 +585,30 @@ def _pier_deck_grid(c: _Collect, v: dict):
     for x in xs_b:
         for y in ys_p:
             _add_pier(c, float(x), float(y), pier_h, shaft=0.18, foot=0.26)
-            # Steel base anchor plate on top of each pier
             c.add(ds.DARK, *_box(float(x) - 0.07, float(y) - 0.07, pier_h,
                                  float(x) + 0.07, float(y) + 0.07, z_bp), piece="base plates")
 
     # Primary 2"x4" galvanized C-purlin bearers running along y over every pier column
     for x in xs_b:
         prof = _cpurlin_profile(cp_w, cp_d, cp_t, x0=float(x) - cp_w / 2, z0=z_bp, ribs=False)
-        _add_front(c, sw.GALV_STEEL, prof, 0.0, L, piece="C-purlin bearers")
+        _add_front(c, sw.GALV_STEEL, prof, 0.0, L, piece="C-purlin bearers", max_y=1.6)
 
     # Front and rear perimeter 2"x4" rim beams tying the bearer ends together
     for y_rim in (cp_w / 2, L - cp_w / 2):
-        c.add(sw.GALV_STEEL, *_box(-hw, y_rim - cp_w / 2, z_bp, hw, y_rim + cp_w / 2, z_cp_top),
-              piece="C-purlin bearers")
+        _add_seg_box(c, sw.GALV_STEEL, -hw, y_rim - cp_w / 2, z_bp, hw, y_rim + cp_w / 2, z_cp_top,
+                     piece="C-purlin bearers", max_x=1.6, max_y=1.6)
 
     # Secondary 1.5"x3" hollow steel joists running across x at *spacing* (2 ft = 0.61 m)
     ys_j = _grid_positions(hs_w / 2, L - hs_w / 2, sp, min_count=3)
     for y in ys_j:
-        c.add(ds.STEEL, *_box(-hw, float(y) - hs_w / 2, z_cp_top, hw, float(y) + hs_w / 2, z_hs_top),
-              piece="steel joists")
+        _add_seg_box(c, ds.STEEL, -hw, float(y) - hs_w / 2, z_cp_top, hw, float(y) + hs_w / 2, z_hs_top,
+                     piece="steel joists", max_x=1.6, max_y=1.6)
 
     # Left and right longitudinal edge channels capping the secondary joist ends
     for sx in (-1.0, 1.0):
         x0 = -hw if sx < 0 else hw - hs_w
-        c.add(ds.STEEL, *_box(x0, hs_w, z_cp_top, x0 + hs_w, L - hs_w, z_hs_top), piece="steel joists")
+        _add_seg_box(c, ds.STEEL, x0, hs_w, z_cp_top, x0 + hs_w, L - hs_w, z_hs_top,
+                     piece="steel joists", max_x=1.6, max_y=1.6)
 
 
 # =========================================================================== registration

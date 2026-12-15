@@ -372,3 +372,36 @@ def test_every_pet_has_its_own_toy(kind, qapp):
     finally:
         p.end()
     assert sum(1 for x in range(32) for y in range(32) if img.pixelColor(x, y).alpha() > 0) > 60
+
+
+def test_esdeath_waifu_stays_inside_canvas_and_shows_gold_and_ice_details(qapp):
+    """The cap stays inside the top edge, dark outlines adapt, and poses stay visually distinct."""
+    def shot(pose, dark=False, happy=False):
+        img = QtGui.QImage(128, 96, QtGui.QImage.Format_ARGB32_Premultiplied)
+        img.fill(Qt.transparent)
+        p = QtGui.QPainter(img)
+        try:
+            pet_art.paint(p, "waifu", QtCore.QRectF(0, 0, 128, 96), pose, t=0.4, facing=1, dark=dark, happy=happy)
+        finally:
+            p.end()
+        return img
+
+    sit_light = shot("sit", dark=False)
+    sit_dark = shot("sit", dark=True)
+    play = shot("play")
+    hop = shot("hop", happy=True)
+    assert all(sit_light.pixelColor(x, 0).alpha() == 0 for x in range(128))
+    assert sit_light != sit_dark
+    assert len({sit_light.constBits().tobytes(), play.constBits().tobytes(), hop.constBits().tobytes()}) == 3
+
+    gold_px = ice_px = 0
+    for y in range(96):
+        for x in range(128):
+            c = sit_light.pixelColor(x, y)
+            if c.alpha() < 180:
+                continue
+            if c.red() > 210 and c.green() > 165 and c.blue() < 110:
+                gold_px += 1
+            if c.blue() > 205 and c.blue() - c.red() > 35:
+                ice_px += 1
+    assert gold_px >= 25 and ice_px >= 400

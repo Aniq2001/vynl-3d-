@@ -17,6 +17,11 @@ def about_text(entry) -> str:
     """What the tile's About says: name, kind, category, author, description and the licence."""
     kind = KIND_WORDS.get(entry.kind, entry.kind)
     lines = [f"{entry.name} · {kind} · {entry.category}", f"by {entry.author or 'someone who left no name'}"]
+    local = getattr(entry, "local", "")
+    if local == "pending":
+        lines.append("Status: sent for review (visible here on this PC while waiting for approval).")
+    elif local == "local":
+        lines.append("Status: saved in Community on this PC (online sharing is not set up yet).")
     if entry.description:
         lines += ["", entry.description]
     if entry.tags:
@@ -42,7 +47,9 @@ class CommunityTile(QtWidgets.QWidget):
         self.button.setCursor(Qt.PointingHandCursor)
         self.button.setSizePolicy(QtWidgets.QSizePolicy.Ignored, QtWidgets.QSizePolicy.Fixed)  # width: the grid's
         self.button.setMinimumWidth(ICON + 12)
-        self.button.setToolTip(f"{entry.name} by {entry.author or '?'}: click it, then click where it goes")
+        local = getattr(entry, "local", "")
+        extra = " (waiting for review)" if local == "pending" else " (saved on this PC)" if local == "local" else ""
+        self.button.setToolTip(f"{entry.name} by {entry.author or '?'}{extra}: click it, then click where it goes")
         lay.addWidget(self.button)
         self.more = QtWidgets.QToolButton(self.button)
         self.more.setObjectName("CommunityTileMore")
@@ -50,10 +57,11 @@ class CommunityTile(QtWidgets.QWidget):
         self.more.setAutoRaise(True)
         self.more.setCursor(Qt.PointingHandCursor)
         self.more.setPopupMode(QtWidgets.QToolButton.InstantPopup)
-        self.more.setToolTip("About this preset, or remove its download")
+        self.more.setToolTip("About this preset, or remove it from this PC" if local
+                              else "About this preset, or remove its download")
         self.menu = QtWidgets.QMenu(self.more)
         self.about_act = self.menu.addAction("About")
-        self.remove_act = self.menu.addAction("Remove download")
+        self.remove_act = self.menu.addAction("Remove from this PC" if local else "Remove download")
         self.remove_act.setEnabled(False)
         self.more.setMenu(self.menu)
         self._note = ""
@@ -65,8 +73,14 @@ class CommunityTile(QtWidgets.QWidget):
         self._show_text()
 
     def _lines(self) -> list:
-        by = f"by {self.entry.author}" if self.entry.author else ""
-        return [t for t in (self.entry.name, self._note or by) if t]
+        local = getattr(self.entry, "local", "")
+        if local == "pending":
+            sub = "Waiting for review"
+        elif local == "local":
+            sub = "Shared on this PC"
+        else:
+            sub = f"by {self.entry.author}" if self.entry.author else ""
+        return [t for t in (self.entry.name, self._note or sub) if t]
 
     def _show_text(self):
         """Each line shortened with … to the tile's width: a long name or author never widens the panel (the
@@ -168,11 +182,32 @@ class CommunityView(QtWidgets.QWidget):
             self.tiles[e.id] = t
             self._order.append(e.id)
         n = len(entries)
+        local_n = sum(1 for e in entries if getattr(e, "local", ""))
+        remote_n = n - local_n
         if status == "offline":
-            self.status.setText("No internet: " + (f"showing the {n} preset{'s' if n != 1 else ''} you downloaded."
-                                                  if n else "nothing downloaded yet. Refresh when you are online."))
+            if not n:
+                self.status.setText("No internet: nothing downloaded yet. Refresh when you are online.")
+            elif local_n == n:
+                self.status.setText(f"No internet: showing {n} preset{'s' if n != 1 else ''} saved on this PC.")
+            else:
+                self.status.setText(f"No internet: showing the {n} preset{'s' if n != 1 else ''} you downloaded.")
+        elif status == "unavailable":
+            if not n:
+                self.status.setText("Online community catalog isn't reachable right now. Select a model and press "
+                                    "Share… to add one on this PC, or try Refresh later.")
+            elif local_n == n:
+                self.status.setText(f"Online catalog isn't reachable right now — showing {n} "
+                                    f"preset{'s' if n != 1 else ''} you shared on this PC.")
+            else:
+                self.status.setText(f"Online catalog isn't reachable right now — showing {n} "
+                                    f"preset{'s' if n != 1 else ''} saved on this PC.")
         elif n:
-            self.status.setText(f"{n} preset{'s' if n != 1 else ''} shared by SketchMapper users.")
+            if local_n and remote_n:
+                self.status.setText(f"{n} presets ({remote_n} community, {local_n} shared on this PC).")
+            elif local_n:
+                self.status.setText(f"{n} preset{'s' if n != 1 else ''} shared on this PC.")
+            else:
+                self.status.setText(f"{n} preset{'s' if n != 1 else ''} shared by SketchMapper users.")
         else:
             self.status.setText("Nothing shared yet: select something you made and press Share.")
         self._lay_out()

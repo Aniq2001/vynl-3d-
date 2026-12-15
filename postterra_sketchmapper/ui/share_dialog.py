@@ -23,7 +23,7 @@ class ShareDialog(QtWidgets.QDialog):
     *thumb*: its picture; *author*: the name shared under last time; *name*: a first name for it."""
 
     def __init__(self, parent, kind: str, categories, thumb: QtGui.QPixmap, author: str = "", name: str = "",
-                 category: str = ""):
+                 category: str = "", online_ready: bool = True):
         super().__init__(parent)
         self.kind = kind
         self.choice = None  # "send" or "file" once a button was pressed
@@ -67,12 +67,17 @@ class ShareDialog(QtWidgets.QDialog):
         self.cc0 = QtWidgets.QCheckBox(CC0_TEXT)
         self.cc0.setObjectName("ShareCC0")
         lay.addWidget(self.cc0)
-        note = QtWidgets.QLabel("Anthony or Aniq looks at every preset before it shows in Community.")
+        note = QtWidgets.QLabel(
+            "Anthony or Aniq looks at every preset before it shows for everyone — it appears in your Community "
+            "tab right away as waiting for review." if online_ready else
+            "Online sharing isn't set up yet: this saves the preset to your Community tab on this PC (use Save "
+            "as file… to send it to someone else).")
         note.setWordWrap(True)
         note.setProperty("muted", True)
         lay.addWidget(note)
         buttons = QtWidgets.QDialogButtonBox()
-        self.send_btn = buttons.addButton("Send for review", QtWidgets.QDialogButtonBox.AcceptRole)
+        self.send_btn = buttons.addButton("Send for review" if online_ready else "Save to Community",
+                                          QtWidgets.QDialogButtonBox.AcceptRole)
         self.file_btn = buttons.addButton("Save as file…", QtWidgets.QDialogButtonBox.ActionRole)
         cancel = buttons.addButton(QtWidgets.QDialogButtonBox.Cancel)
         self.send_btn.clicked.connect(lambda: self._done("send"))

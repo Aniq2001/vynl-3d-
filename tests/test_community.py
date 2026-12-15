@@ -148,8 +148,11 @@ def test_failed_download_leaves_no_cache_file(tmp_path):
     pages = _site(("teak-1a2b3c", data))
     c, f, _clock = _community(tmp_path, pages)
     entries, _status = _refresh(c)
-    del f.pages[RAW + entries[0].file]
+    f.offline = True
     assert _download(c, entries[0]) == (None, "offline")
+    f.offline = False
+    del f.pages[RAW + entries[0].file]
+    assert _download(c, entries[0]) == (None, "unavailable")
     folder = tmp_path / "community" / "presets"
     assert not folder.exists() or not list(folder.iterdir())
     f.pages = pages  # back online: trying again works
@@ -253,6 +256,58 @@ class _Relay(http.server.BaseHTTPRequestHandler):
 
     def log_message(self, *args):
         pass
+
+
+def test_missing_or_bad_index_while_online_reports_unavailable(tmp_path):
+    c, f, _clock = _community(tmp_path, {})  # HTTP 404 while online
+    entries, status = _refresh(c)
+    assert entries == [] and status == "unavailable"
+    f.pages[RAW + "index.json"] = b"<html>404</html>"
+    entries, status = _refresh(c, force=True)
+    assert entries == [] and status == "unavailable"
+    f.offline = True
+    entries, status = _refresh(c, force=True)
+    assert entries == [] and status == "offline"
+
+
+def test_local_shared_presets_persist_survive_takedown_and_dedup_on_publish(tmp_path):
+    teak, oak = _material_bytes("Teak"), _material_bytes("Oak")
+    c, f, _clock = _community(tmp_path, _site(("oak-4d5e6f", oak)))
+    # 1) Submitted preset (pending review) is immediately kept locally and usable
+    got = []
+    meta = {"name": "Teak", "author": "Ali", "kind": "material", "category": "Materials", "tags": ["wood"]}
+    c.submit(teak, meta, _thumb(), lambda pid, msg: got.append((pid, msg)))
+    assert got == [("teak-1a2b3c", cm.SENT)]
+    # 2) Local-only preset (e.g. when relay is not set up)
+    local_only = c.save_local(_material_bytes("Meranti"),
+                              {"name": "Meranti", "author": "Aniq", "kind": "material", "category": "Materials"},
+                              _thumb(), state="local")
+    assert local_only.local == "local" and c.downloaded(local_only)
+    # Survives reload from disk and remote refresh (never wiped by _forget_taken_down)
+    reloaded = cm.Community(f, tmp_path / "community", RELAY)
+    entries, status = _refresh(reloaded, force=True)
+    assert status == "online"
+    assert [e.id for e in entries] == [local_only.id, "teak-1a2b3c", "oak-4d5e6f"]
+    assert [e.local for e in entries] == ["local", "pending", ""]
+    assert reloaded.my_shared()[0]["approved"] is False
+    # Thumbnail and preset load directly from disk with zero network fetches
+    gets_before = len(f.gets)
+    pics = []
+    reloaded.thumb(entries[0], pics.append)
+    assert pics == [_thumb()]
+    preset, dstatus = _download(reloaded, entries[0])
+    assert dstatus == "ok" and preset.name == "Meranti" and len(f.gets) == gets_before
+    # Once the submitted preset is published in index.json, it is deduplicated cleanly
+    f.pages = _site(("oak-4d5e6f", oak), ("teak-1a2b3c", teak))
+    entries, status = _refresh(reloaded, force=True)
+    assert status == "online"
+    assert [e.id for e in entries] == [local_only.id, "oak-4d5e6f", "teak-1a2b3c"]
+    assert next(e for e in entries if e.id == "teak-1a2b3c").local == ""
+    assert reloaded.my_shared()[0]["approved"] is True
+    # Removing a local preset deletes it from entries and disk
+    reloaded.remove_download(local_only)
+    assert local_only.id not in [e.id for e in reloaded.entries()]
+    assert not (tmp_path / "community" / "local" / f"{local_only.id}{pr.SUFFIX}").exists()
 
 
 def test_network_fetcher_post_reaches_a_local_server(qapp, tmp_path):

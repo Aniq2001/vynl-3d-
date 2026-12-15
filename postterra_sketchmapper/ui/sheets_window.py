@@ -254,9 +254,13 @@ class SheetsWindow(QtWidgets.QDialog):
         bottom = QtWidgets.QHBoxLayout()
         self.pdf_btn = QtWidgets.QPushButton("Export PDF…")
         self.dxf_btn = QtWidgets.QPushButton("Export DXF…")
+        self.dwg_btn = QtWidgets.QPushButton("Export DWG…")
+        self.dwg_btn.setToolTip(
+            "Export as binary AutoCAD DWG (uses installed ODA File Converter, LibreDWG, or QCAD)"
+        )
         self.png_btn = QtWidgets.QPushButton("Save picture (PNG)…")
         self.close_btn = QtWidgets.QPushButton("Close")
-        for b in (self.pdf_btn, self.dxf_btn, self.png_btn):
+        for b in (self.pdf_btn, self.dxf_btn, self.dwg_btn, self.png_btn):
             bottom.addWidget(b)
         bottom.addStretch(1)
         bottom.addWidget(self.close_btn)
@@ -295,6 +299,7 @@ class SheetsWindow(QtWidgets.QDialog):
         self.hidden.clicked.connect(lambda checked=False: self._set_option("hidden", bool(checked)))
         self.pdf_btn.clicked.connect(lambda *_: self.export_pdf())
         self.dxf_btn.clicked.connect(lambda *_: self.export_dxf())
+        self.dwg_btn.clicked.connect(lambda *_: self.export_dwg())
         self.png_btn.clicked.connect(lambda *_: self.save_png())
         self.close_btn.clicked.connect(self.close)
         self._fill_add_menu()
@@ -796,6 +801,36 @@ class SheetsWindow(QtWidgets.QDialog):
             dxfout.export_dxf(self.prj, self._sheets, path, self._project_name(), warnings=warnings)
 
         return self._export("Export DXF", ".dxf", "DXF (*.dxf)", "DXF", run)
+
+    def export_dwg(self):
+        self.flush_spin()
+        if not self._sheets:
+            self._warn(["There is no sheet to export."])
+            return None
+
+        from .dwg_dialog import configured_converter, ensure_dwg_converter
+
+        choice = ensure_dwg_converter(self, offer_dxf_fallback=True, mode="write")
+        if choice == "dxf":
+            return self.export_dxf()
+        if choice != "ready":
+            return None
+
+        conv = configured_converter()
+
+        def run(path, warnings):
+            from ..sheets import dxfout
+
+            dxfout.export_dwg(
+                self.prj,
+                self._sheets,
+                path,
+                self._project_name(),
+                warnings=warnings,
+                converter=conv,
+            )
+
+        return self._export("Export DWG", ".dwg", "AutoCAD DWG (*.dwg)", "DWG", run)
 
     def save_png(self):
         sh = self._cur_sheet()

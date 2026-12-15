@@ -803,13 +803,19 @@ class FloorPlanDialog(QtWidgets.QDialog):
         export_row = QtWidgets.QHBoxLayout()
         self.save_dxf_btn = QtWidgets.QPushButton("Save DXF…")
         self.save_dxf_btn.clicked.connect(lambda *_: self.save_dxf())
+        self.save_dwg_btn = QtWidgets.QPushButton("Save DWG…")
+        self.save_dwg_btn.setToolTip(
+            "Save as binary AutoCAD DWG (uses installed ODA File Converter, LibreDWG, or QCAD)"
+        )
+        self.save_dwg_btn.clicked.connect(lambda *_: self.save_dwg())
         self.add_model_btn = QtWidgets.QPushButton("Add to 3D model")
         self.add_model_btn.clicked.connect(self.add_to_model)
         self._has_3d = self._can_add_to_3d()
         self.add_model_btn.setVisible(self._has_3d)
         export_row.addWidget(self.save_dxf_btn)
-        export_row.addWidget(self.add_model_btn)
+        export_row.addWidget(self.save_dwg_btn)
         right.addLayout(export_row)
+        right.addWidget(self.add_model_btn)
 
         outer.addWidget(panel)
 
@@ -1193,6 +1199,45 @@ class FloorPlanDialog(QtWidgets.QDialog):
         self._refresh_ui()
         return True
 
+    def save_dwg(self, path: str | Path | None = None) -> bool:
+        if self.plan is None:
+            self._status_note = "Load a floor plan picture first."
+            self._refresh_ui()
+            return False
+
+        from .. import dwg
+        from ..planpic.dxf import write_dwg
+        from .dwg_dialog import configured_converter, ensure_dwg_converter
+
+        from_dialog = False
+        if path is None:
+            choice = ensure_dwg_converter(self, offer_dxf_fallback=True, mode="write")
+            if choice == "dxf":
+                return self.save_dxf()
+            if choice != "ready":
+                return False
+            from_dialog = True
+            stem = self._source_path.stem if self._source_path is not None else "floorplan"
+            start = str(Path(_last_folder() or str(Path.home())) / f"{stem}.dwg")
+            chosen, _ = QtWidgets.QFileDialog.getSaveFileName(self, "Save DWG", start, "AutoCAD DWG (*.dwg)")
+            if not chosen:
+                return False
+            path = chosen if chosen.lower().endswith(".dwg") else chosen + ".dwg"
+
+        try:
+            with _waiting():
+                written = write_dwg(self.plan, path, converter=configured_converter())
+        except (dwg.DwgUnavailable, OSError, RuntimeError, ValueError, ImportError) as exc:
+            self._status_note = f"Couldn't save DWG: {exc}"
+            self._refresh_ui()
+            return False
+
+        if from_dialog:
+            _remember_folder(written)
+        self._status_note = f"Saved DWG: {written}"
+        self._refresh_ui()
+        return True
+
     def add_to_model(self) -> bool:
         if self.plan is None:
             self._status_note = "Load a floor plan picture first."
@@ -1257,6 +1302,7 @@ class FloorPlanDialog(QtWidgets.QDialog):
         has_plan = self.plan is not None
         self.find_again_btn.setEnabled(self._source_rgb is not None or self._source_path is not None)
         self.save_dxf_btn.setEnabled(has_plan)
+        self.save_dwg_btn.setEnabled(has_plan)
         self.add_model_btn.setVisible(self._can_add_to_3d())
         self.add_model_btn.setEnabled(has_plan and getattr(self.win, "project", None) is not None)
 

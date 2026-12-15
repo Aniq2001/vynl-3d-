@@ -20,6 +20,9 @@ OUTSIDE_TOLERANCE = 12.0       # grey levels around the background that still co
 LIGHT_BACKGROUND = 128.0       # a background at or above this grey is "light" (paper), below it "dark" (a render)
 LIGHT_THRESHOLD_CAP = 140.0    # on paper, strokes are never lighter than this
 DARK_PERCENTILE = 1.0          # on a dark background: the building's darkest 1 % sets the ink level
+UNEVEN_BG_SPREAD = 18.0        # p95 - p05 of local paper brightness above which lighting is considered uneven
+UNEVEN_BG_MIN_P10 = 60.0       # minimum 10th-percentile local paper level (keeps dark renders untouched)
+BG_GRID_MAX = 140              # coarse grid long side for fast illumination-field estimation
 ERROR_START = "Can't read that picture"
 
 

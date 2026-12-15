@@ -17,10 +17,17 @@ DOG = {"body": "#d4a272", "dark": "#8b5a33", "light": "#f7e9d4", "line": "#5e3a1
        "eye": "#2b2118", "tongue": "#e8788a"}
 PENGUIN = {"body": "#2f3a48", "belly": "#f4f6f8", "beak": "#f2a93b", "line": "#141b24", "line_dark": "#7f91a6",
            "eye": "#11161c", "cheek": "#f4a3b4"}
-WAIFU = {"hair": "#93b6f2", "hair_dark": "#6a8bd6", "hair_light": "#c4d8fa", "skin": "#fde8dc",
-         "coat": "#f6f7fa", "coat_shade": "#d9dee8", "dark": "#2e3040", "line": "#3a3c55", "line_dark": "#9aa3c2",
-         "eye": "#4a7ff0", "eye_dark": "#2a4cb4", "pupil": "#1b2a66", "cheek": "#f6a9b8", "mouth": "#d06a7c",
-         "badge": "#bfe3ff"}
+WAIFU = {
+    "hair": "#8ec5fb", "hair_mid": "#6aa8ee", "hair_dark": "#4778c8", "hair_light": "#d8eeff",
+    "skin": "#feece0", "skin_shade": "#f5d2be",
+    "coat": "#f8faff", "coat_shade": "#d5dfee", "lining": "#27375c",
+    "navy": "#1f2b47", "navy_light": "#394d7a",
+    "gold": "#efc253", "gold_dark": "#b88622",
+    "line": "#28324d", "line_dark": "#8ca0c9",
+    "eye_top": "#1c449c", "eye_mid": "#3f8df5", "eye_glow": "#9ce6ff", "pupil": "#142254",
+    "cheek": "#f89eb2", "mouth": "#d86b82",
+    "ice": "#b9ecff", "ice_deep": "#4c9ae6", "steel": "#dce7f5",
+}
 WOLF = {"hair": "#1b110a", "hair_hi": "#4a301f", "ear_inner": "#824e28", "ear_inner_hi": "#a16536",
         "tail_tip": "#5a3720", "skin": "#cf964e", "cheek": "#d87d5e", "body": "#301e14", "body_hi": "#462d1e",
         "emblem": "#faf7f2", "ink": "#160d08", "line": "#120a06", "line_dark": "#aa8c70",
@@ -329,16 +336,15 @@ def _penguin(p, pose, t, blink, look, happy, dark):
 
 
 # ---------------------------------------------------------------------------------------------- waifu
-# a chibi girl in an original "ice general" look: the head and its big peaked cap are half her height, long light-blue
-# hair falls behind her to the ground like a cape, a small white coat with a dark belt, white sleeves with dark cuffs,
-# tall white boots; the cap's badge is a snowflake. Drawn with thinner outlines than the animals (she has more small
-# parts, and the animals' outline would swallow them).
-W_LINE = 0.5
+# Esdeath chibi: white peaked cap with navy band and gold crest, long ice-blue hair, white/navy
+# coat with gold epaulettes, tall boots, frost glints, and a rapier when playing. Drawn with a
+# thinner outline than the animals so the smaller details stay readable.
+W_LINE = 0.48
 
 
-def _wfill(p, path, fill, line):
-    p.setBrush(QtGui.QColor(fill))
-    p.setPen(_pen(line, W_LINE) if line else Qt.NoPen)
+def _wfill(p, path, fill, line, width=W_LINE):
+    p.setBrush(fill if isinstance(fill, QtGui.QBrush) else QtGui.QColor(fill))
+    p.setPen(_pen(line, width) if line else Qt.NoPen)
     p.drawPath(path)
 
 
@@ -350,243 +356,454 @@ def _wstroke(p, path, color, width, line):
     p.drawPath(path)
 
 
-def _waifu_hair(p, c, hx, hy, sway, end_y=23.6):
-    """The long hair behind her head and body, down to *end_y*, its ends swung back by *sway*."""
-    tip = min(end_y - 2.4, hy + 11.0)
-    hair = QtGui.QPainterPath(QPointF(hx - 4.6, hy - 3.2))
-    hair.cubicTo(QPointF(hx - 8.8, hy + 0.4), QPointF(hx - 8.6 + 0.4 * sway, hy + 8.0),
-                 QPointF(hx - 10.0 + sway, end_y))
-    hair.quadTo(QPointF(hx - 8.4 + sway, end_y - 1.0), QPointF(hx - 6.8 + sway, end_y))
-    hair.quadTo(QPointF(hx - 5.8 + 0.5 * sway, hy + 8.4), QPointF(hx - 2.0, hy + 5.0))
-    hair.lineTo(QPointF(hx + 2.0, hy + 5.0))
-    hair.quadTo(QPointF(hx + 5.0, hy + 8.0), QPointF(hx + 6.0 + 0.4 * sway, tip))
-    hair.cubicTo(QPointF(hx + 7.6, hy + 6.4), QPointF(hx + 7.0, hy - 1.0), QPointF(hx + 4.6, hy - 3.2))
+def _rect(x: float, y: float, w: float, h: float) -> QtGui.QPainterPath:
+    path = QtGui.QPainterPath()
+    path.addRect(QtCore.QRectF(x, y, w, h))
+    return path
+
+
+def _rrect(x: float, y: float, w: float, h: float, r: float) -> QtGui.QPainterPath:
+    path = QtGui.QPainterPath()
+    path.addRoundedRect(QtCore.QRectF(x, y, w, h), r, r)
+    return path
+
+
+def _ice_sparkle(p, x, y, r, alpha=0.9):
+    """Four-point frost glint."""
+    if r <= 0.15 or alpha <= 0.05:
+        return
+    a = max(0.0, min(1.0, alpha))
+    k = r * 0.28
+    star = _poly(
+        (x, y - r), (x + k, y - k), (x + r, y), (x + k, y + k),
+        (x, y + r), (x - k, y + k), (x - r, y), (x - k, y - k),
+    )
+    col = QtGui.QColor(WAIFU["ice"])
+    col.setAlphaF(a)
+    p.setPen(Qt.NoPen)
+    p.setBrush(col)
+    p.drawPath(star)
+    p.setBrush(QtGui.QColor(255, 255, 255, int(235 * a)))
+    p.drawEllipse(QPointF(x, y), r * 0.30, r * 0.30)
+
+
+def _waifu_aura(p, t, pose, happy):
+    """Drifting frost glints around her; brighter on hop or play."""
+    boost = 1.25 if (happy or pose in ("hop", "play")) else (0.55 if pose == "sleep" else 0.9)
+    spots = (
+        (5.4, 7.6, 0.95, 0.0),
+        (27.2, 6.4, 0.85, 2.1),
+        (26.4, 15.8, 0.72, 4.2),
+    )
+    if happy or pose == "hop":
+        spots = spots + ((8.0, 3.2, 0.9, 1.0), (24.6, 2.8, 0.95, 3.3))
+    for bx, by, base_r, ph in spots:
+        pulse = 0.5 + 0.5 * math.sin(t * 3.4 + ph)
+        dy = -0.7 * math.sin(t * 2.0 + ph)
+        dx = 0.4 * math.cos(t * 1.6 + ph) - (1.6 if pose == "run" else 0.0)
+        _ice_sparkle(p, bx + dx, by + dy, base_r * (0.65 + 0.45 * pulse) * boost, (0.45 + 0.5 * pulse) * min(1.0, boost))
+
+
+def _waifu_hair_back(p, c, hx, hy, sway, end_y=23.4):
+    """Long hair behind her head and body down to *end_y*, swung back by *sway*."""
+    tip_r = min(end_y - 2.6, hy + 10.6)
+    hair = QtGui.QPainterPath(QPointF(hx - 4.4, hy - 2.6))
+    hair.cubicTo(QPointF(hx - 8.6, hy + 0.4), QPointF(hx - 9.4 + 0.45 * sway, hy + 7.4),
+                 QPointF(hx - 10.4 + sway, end_y - 0.2))
+    hair.quadTo(QPointF(hx - 8.6 + 0.9 * sway, end_y - 1.6), QPointF(hx - 7.6 + 0.85 * sway, end_y + 0.1))
+    hair.quadTo(QPointF(hx - 6.2 + 0.7 * sway, end_y - 1.5), QPointF(hx - 4.8 + 0.65 * sway, end_y - 0.3))
+    hair.quadTo(QPointF(hx - 3.6 + 0.35 * sway, hy + 9.2), QPointF(hx - 1.4, hy + 5.6))
+    hair.lineTo(QPointF(hx + 2.0, hy + 5.4))
+    hair.quadTo(QPointF(hx + 3.8, hy + 7.2), QPointF(hx + 4.4 + 0.3 * sway, min(tip_r, hy + 8.0)))
+    hair.quadTo(QPointF(hx + 5.7 + 0.2 * sway, hy + 5.6), QPointF(hx + 5.6, hy + 0.2))
+    hair.quadTo(QPointF(hx + 5.3, hy - 1.8), QPointF(hx + 4.2, hy - 2.6))
     hair.closeSubpath()
-    _wfill(p, hair, c["hair"], c["line"])
+
+    grad = QtGui.QLinearGradient(hx - 5.0, hy - 2.0, hx - 7.0 + sway, end_y)
+    grad.setColorAt(0.0, QtGui.QColor(c["hair"]))
+    grad.setColorAt(0.55, QtGui.QColor(c["hair_mid"]))
+    grad.setColorAt(1.0, QtGui.QColor(c["hair_dark"]))
+    _wfill(p, hair, QtGui.QBrush(grad), c["outline"])
+
+    p.save()
+    p.setClipPath(hair, Qt.IntersectClip)
     p.setBrush(Qt.NoBrush)
-    p.setPen(_pen(c["hair_light"], 0.7))
-    shine = QtGui.QPainterPath(QPointF(hx - 6.8, hy + 2.0))
-    shine.quadTo(QPointF(hx - 7.6 + 0.5 * sway, hy + 7.0), QPointF(hx - 8.4 + 0.8 * sway, end_y - 3.0))
+    p.setPen(_pen(c["hair_light"], 0.85))
+    shine = QtGui.QPainterPath(QPointF(hx - 6.6, hy + 1.2))
+    shine.quadTo(QPointF(hx - 7.9 + 0.45 * sway, hy + 6.8), QPointF(hx - 8.7 + 0.85 * sway, end_y - 2.4))
     p.drawPath(shine)
-    p.setPen(_pen(c["hair_dark"], 0.4))
-    for k in (-5.2, -3.4):
-        strand = QtGui.QPainterPath(QPointF(hx + k, hy + 5.0))
-        strand.quadTo(QPointF(hx + k - 1.4 + 0.5 * sway, hy + 9.0), QPointF(hx + k - 2.2 + 0.8 * sway, end_y - 1.0))
+    p.setPen(_pen(c["hair_light"], 0.48))
+    shine2 = QtGui.QPainterPath(QPointF(hx + 4.8, hy + 1.6))
+    shine2.quadTo(QPointF(hx + 5.6, hy + 5.2), QPointF(hx + 5.3 + 0.25 * sway, tip_r - 1.4))
+    p.drawPath(shine2)
+    p.setPen(_pen(c["hair_dark"], 0.42))
+    for k in (-5.6, -3.5):
+        strand = QtGui.QPainterPath(QPointF(hx + k, hy + 4.2))
+        strand.quadTo(QPointF(hx + k - 1.3 + 0.5 * sway, hy + 8.8), QPointF(hx + k - 2.2 + 0.8 * sway, end_y - 0.6))
         p.drawPath(strand)
+    p.restore()
 
 
 def _waifu_eyes(p, c, spots, blink, happy, closed):
+    ink = WAIFU["line"]  # keep facial lines dark even on dark themes
     if closed or blink or happy:
-        p.setPen(_pen(c["line"], 0.6))
+        p.setPen(_pen(ink, 0.68))
         p.setBrush(Qt.NoBrush)
         for x, y in spots:
-            arc = QtGui.QPainterPath(QPointF(x - 1.0, y))
-            if happy and not closed and not blink:  # ^ ^
-                arc.quadTo(QPointF(x, y - 1.3), QPointF(x + 1.0, y))
+            arc = QtGui.QPainterPath(QPointF(x - 1.05, y + (0.15 if happy else -0.1)))
+            if happy and not closed and not blink:
+                arc.quadTo(QPointF(x, y - 1.25), QPointF(x + 1.05, y + 0.15))
             else:
-                arc.quadTo(QPointF(x, y + 0.9), QPointF(x + 1.0, y))
+                arc.quadTo(QPointF(x, y + 0.95), QPointF(x + 1.05, y - 0.1))
             p.drawPath(arc)
         return
-    for x, y in spots:  # big chibi eyes: the blue, darker above, the pupil, two shines, a lash line
+    for idx, (x, y) in enumerate(spots):
         p.setPen(Qt.NoPen)
-        p.setBrush(QtGui.QColor(c["eye"]))
-        p.drawEllipse(QPointF(x, y), 0.95, 1.3)
-        p.setBrush(QtGui.QColor(c["eye_dark"]))
-        p.drawChord(QtCore.QRectF(x - 0.95, y - 1.3, 1.9, 2.6), 20 * 16, 140 * 16)
+        p.setBrush(QtGui.QColor("#ffffff"))
+        p.drawEllipse(QPointF(x, y + 0.05), 1.05, 1.32)
+        iris_grad = QtGui.QLinearGradient(x, y - 1.25, x, y + 1.25)
+        iris_grad.setColorAt(0.0, QtGui.QColor(c["eye_top"]))
+        iris_grad.setColorAt(0.55, QtGui.QColor(c["eye_mid"]))
+        iris_grad.setColorAt(1.0, QtGui.QColor(c["eye_glow"]))
+        p.setBrush(QtGui.QBrush(iris_grad))
+        p.drawEllipse(QPointF(x, y + 0.05), 0.92, 1.22)
         p.setBrush(QtGui.QColor(c["pupil"]))
-        p.drawEllipse(QPointF(x, y + 0.2), 0.45, 0.65)
-        p.setBrush(QtGui.QColor(255, 255, 255, 240))
-        p.drawEllipse(QPointF(x - 0.35, y - 0.45), 0.4, 0.4)
-        p.drawEllipse(QPointF(x + 0.4, y + 0.6), 0.2, 0.2)
-        p.setPen(_pen(c["line"], 0.6))
+        p.drawEllipse(QPointF(x, y + 0.12), 0.44, 0.62)
+        p.setBrush(QtGui.QColor(c["eye_glow"]))
+        p.drawEllipse(QPointF(x + 0.05, y + 0.78), 0.46, 0.24)
+        p.setBrush(QtGui.QColor(255, 255, 255, 245))
+        p.drawEllipse(QPointF(x - 0.34, y - 0.45), 0.38, 0.38)
+        p.drawEllipse(QPointF(x + 0.38, y + 0.56), 0.19, 0.19)
+        wing = 0.28 if idx == 1 else -0.22
+        lash = QtGui.QPainterPath(QPointF(x - 1.12, y - 0.55))
+        lash.quadTo(QPointF(x, y - 1.55), QPointF(x + 1.15 + wing * 0.6, y - 0.65))
+        p.setPen(_pen(ink, 0.72))
         p.setBrush(Qt.NoBrush)
-        p.drawArc(QtCore.QRectF(x - 1.15, y - 1.45, 2.3, 2.6), 15 * 16, 150 * 16)
+        p.drawPath(lash)
+        brow = QtGui.QPainterPath(QPointF(x - 0.85, y - 1.85))
+        brow.quadTo(QPointF(x, y - 2.18), QPointF(x + 0.9, y - 1.75))
+        p.setPen(_pen(c["hair_dark"], 0.38))
+        p.drawPath(brow)
 
 
-def _waifu_head(p, c, hx, hy, blink, look, happy, closed=False):
-    """The face, the fringe and side locks, and the big white peaked cap (its peak facing forward)."""
-    dx = 0.6 * look
-    _wfill(p, _ellipse(hx, hy, 5.0, 4.6), c["skin"], c["line"])
-    _waifu_eyes(p, c, ((hx + 0.3 + dx, hy + 1.2), (hx + 3.1 + dx, hy + 1.2)), blink, happy, closed)
-    for x in (hx - 0.9, hx + 4.0):
-        _wfill(p, _ellipse(x, hy + 2.9, 0.8, 0.4), c["cheek"], None)
-    mouth = QtGui.QPainterPath(QPointF(hx + 1.4, hy + 3.4))
-    p.setPen(_pen(c["line"], 0.4))
+def _waifu_cap(p, c, hx, hy):
+    """Peaked white cap with navy band, gold cord, visor, and emblem."""
+    # Crown stays within y >= 0.8 so it never clips at the top edge
+    crown = QtGui.QPainterPath(QPointF(hx - 5.9, hy - 2.5))
+    crown.cubicTo(QPointF(hx - 7.9, hy - 6.4), QPointF(hx - 4.2, hy - 8.7), QPointF(hx + 0.3, hy - 8.6))
+    crown.cubicTo(QPointF(hx + 4.6, hy - 8.4), QPointF(hx + 7.4, hy - 5.9), QPointF(hx + 6.2, hy - 3.5))
+    crown.quadTo(QPointF(hx + 5.9, hy - 2.6), QPointF(hx + 5.1, hy - 2.5))
+    crown.closeSubpath()
+
+    crown_grad = QtGui.QLinearGradient(hx - 5.0, hy - 8.6, hx + 4.0, hy - 2.5)
+    crown_grad.setColorAt(0.0, QtGui.QColor("#ffffff"))
+    crown_grad.setColorAt(0.68, QtGui.QColor(c["coat"]))
+    crown_grad.setColorAt(1.0, QtGui.QColor(c["coat_shade"]))
+    _wfill(p, crown, QtGui.QBrush(crown_grad), c["outline"])
+
+    p.setBrush(Qt.NoBrush)
+    p.setPen(_pen(c["coat_shade"], 0.55))
+    fold = QtGui.QPainterPath(QPointF(hx - 5.1, hy - 4.4))
+    fold.quadTo(QPointF(hx - 3.0, hy - 7.4), QPointF(hx + 0.8, hy - 7.8))
+    p.drawPath(fold)
+    p.setPen(_pen(c["navy_light"], 0.30))
+    piping = QtGui.QPainterPath(QPointF(hx - 6.2, hy - 5.2))
+    piping.quadTo(QPointF(hx - 0.5, hy - 8.0), QPointF(hx + 6.2, hy - 5.0))
+    p.drawPath(piping)
+
+    band = QtGui.QPainterPath(QPointF(hx - 5.8, hy - 2.2))
+    band.quadTo(QPointF(hx + 0.1, hy - 3.4), QPointF(hx + 5.5, hy - 2.5))
+    band.lineTo(QPointF(hx + 6.0, hy - 3.8))
+    band.quadTo(QPointF(hx + 0.1, hy - 4.6), QPointF(hx - 6.2, hy - 3.5))
+    band.closeSubpath()
+    _wfill(p, band, c["navy"], c["outline"])
+
+    cord = QtGui.QPainterPath(QPointF(hx - 5.2, hy - 2.7))
+    cord.quadTo(QPointF(hx + 0.2, hy - 3.7), QPointF(hx + 5.3, hy - 2.9))
+    p.setPen(_pen(c["gold"], 0.60))
+    p.setBrush(Qt.NoBrush)
+    p.drawPath(cord)
+    _wfill(p, _ellipse(hx - 4.5, hy - 2.8, 0.42, 0.42), c["gold"], c["gold_dark"], 0.25)
+
+    peak = QtGui.QPainterPath(QPointF(hx + 1.0, hy - 2.7))
+    peak.quadTo(QPointF(hx + 6.2, hy - 3.2), QPointF(hx + 8.5, hy - 1.2))
+    peak.quadTo(QPointF(hx + 5.0, hy - 1.5), QPointF(hx + 1.0, hy - 2.1))
+    peak.closeSubpath()
+    _wfill(p, peak, c["navy"], c["outline"])
+    p.setPen(_pen("#7c96c9", 0.36))
+    p.drawLine(QPointF(hx + 3.6, hy - 2.45), QPointF(hx + 6.5, hy - 1.8))
+
+    bx, by = hx + 2.0, hy - 5.8
+    _wfill(p, _ellipse(bx, by, 1.6, 1.5), c["gold"], c["gold_dark"], 0.35)
+    _wfill(p, _ellipse(bx, by, 1.1, 1.04), c["navy"], None)
+    p.setPen(_pen(c["ice"], 0.38))
+    for k in range(4):
+        a = math.pi / 4 * k
+        r = 0.82 if k % 2 == 0 else 0.52
+        p.drawLine(QPointF(bx - r * math.cos(a), by - r * math.sin(a)),
+                   QPointF(bx + r * math.cos(a), by + r * math.sin(a)))
+    _wfill(p, _ellipse(bx, by, 0.30, 0.30), "#ffffff", None)
+
+
+def _waifu_head(p, c, hx, hy, blink, look, happy, closed=False, sway=0.0):
+    """Face, eyes, bangs, side locks, and peaked cap."""
+    dx = 0.55 * look
+    ink = WAIFU["line"]
+    face = QtGui.QPainterPath(QPointF(hx - 4.4, hy - 1.8))
+    face.cubicTo(QPointF(hx - 4.6, hy + 2.6), QPointF(hx - 1.8, hy + 4.4), QPointF(hx + 0.8, hy + 4.35))
+    face.cubicTo(QPointF(hx + 3.4, hy + 4.3), QPointF(hx + 4.6, hy + 2.2), QPointF(hx + 4.5, hy - 1.8))
+    face.cubicTo(QPointF(hx + 4.2, hy - 4.4), QPointF(hx - 4.0, hy - 4.4), QPointF(hx - 4.4, hy - 1.8))
+    face.closeSubpath()
+    _wfill(p, face, c["skin"], c["outline"])
+
+    for x in (hx - 0.95, hx + 3.85):
+        col = QtGui.QColor(c["cheek"])
+        col.setAlpha(215 if happy else 145)
+        p.setPen(Qt.NoPen)
+        p.setBrush(col)
+        p.drawEllipse(QPointF(x, hy + 2.55), 0.78, 0.38)
+    _waifu_eyes(p, c, ((hx + 0.25 + dx, hy + 1.05), (hx + 2.95 + dx, hy + 1.05)), blink, happy, closed)
+
+    mouth = QtGui.QPainterPath(QPointF(hx + 1.25, hy + 3.15))
+    p.setPen(_pen(ink, 0.38))
     if happy and not closed:
-        mouth.quadTo(QPointF(hx + 1.9, hy + 4.4), QPointF(hx + 2.4, hy + 3.4))
+        mouth.quadTo(QPointF(hx + 1.85, hy + 4.15), QPointF(hx + 2.45, hy + 3.1))
         mouth.closeSubpath()
         p.setBrush(QtGui.QColor(c["mouth"]))
+    elif closed:
+        mouth.quadTo(QPointF(hx + 1.8, hy + 3.45), QPointF(hx + 2.25, hy + 3.25))
+        p.setBrush(Qt.NoBrush)
     else:
-        mouth.quadTo(QPointF(hx + 1.9, hy + 3.8), QPointF(hx + 2.4, hy + 3.4))
+        mouth.quadTo(QPointF(hx + 1.9, hy + 3.65), QPointF(hx + 2.5, hy + 3.0))
         p.setBrush(Qt.NoBrush)
     p.drawPath(mouth)
-    fringe = QtGui.QPainterPath(QPointF(hx - 5.2, hy - 2.8))
-    fringe.lineTo(QPointF(hx + 5.2, hy - 2.8))
-    for x, y in ((hx + 5.4, hy + 3.8), (hx + 4.4, hy + 0.6), (hx + 3.8, hy - 0.4), (hx + 2.9, hy - 1.6),
-                 (hx + 1.8, hy - 0.2), (hx + 1.0, hy - 1.7), (hx - 0.4, hy + 0.0), (hx - 1.2, hy - 1.6),
-                 (hx - 2.6, hy - 0.4), (hx - 3.6, hy + 0.8), (hx - 4.4, hy + 4.2), (hx - 5.6, hy + 1.0)):
-        fringe.lineTo(QPointF(x, y))
+
+    # Bangs stay parted above the lashes and clear of the shoulder epaulettes
+    fringe = QtGui.QPainterPath(QPointF(hx - 5.0, hy - 2.9))
+    fringe.lineTo(QPointF(hx + 4.9, hy - 2.9))
+    fringe.cubicTo(QPointF(hx + 5.3, hy - 0.6), QPointF(hx + 5.2 + 0.15 * sway, hy + 2.4),
+                   QPointF(hx + 4.4 + 0.2 * sway, hy + 4.2))
+    fringe.quadTo(QPointF(hx + 4.0, hy + 1.6), QPointF(hx + 4.0, hy - 0.8))
+    fringe.quadTo(QPointF(hx + 3.2, hy - 1.8), QPointF(hx + 2.35, hy - 0.35))
+    fringe.quadTo(QPointF(hx + 1.9, hy - 1.6), QPointF(hx + 1.15, hy - 2.0))
+    fringe.quadTo(QPointF(hx + 0.35, hy - 0.55), QPointF(hx - 0.45, hy - 0.15))
+    fringe.quadTo(QPointF(hx - 1.0, hy - 1.6), QPointF(hx - 1.75, hy - 2.0))
+    fringe.quadTo(QPointF(hx - 2.55, hy - 0.6), QPointF(hx - 2.95, hy + 0.5))
+    fringe.cubicTo(QPointF(hx - 3.3, hy + 2.2), QPointF(hx - 3.7 + 0.25 * sway, hy + 3.9),
+                   QPointF(hx - 4.6 + 0.3 * sway, hy + 4.9))
+    fringe.cubicTo(QPointF(hx - 5.4 + 0.15 * sway, hy + 2.8), QPointF(hx - 5.5, hy - 0.4), QPointF(hx - 5.0, hy - 2.9))
     fringe.closeSubpath()
-    _wfill(p, fringe, c["hair"], c["line"])
-    crown = QtGui.QPainterPath(QPointF(hx - 6.6, hy - 2.4))
-    crown.cubicTo(QPointF(hx - 8.0, hy - 8.4), QPointF(hx + 3.2, hy - 10.6), QPointF(hx + 6.8, hy - 4.4))
-    crown.quadTo(QPointF(hx + 6.6, hy - 3.0), QPointF(hx + 5.6, hy - 2.8))
-    crown.closeSubpath()
-    _wfill(p, crown, c["coat"], c["line"])
-    p.setPen(_pen(c["coat_shade"], 0.6))
+
+    bang_grad = QtGui.QLinearGradient(hx, hy - 3.0, hx, hy + 5.4)
+    bang_grad.setColorAt(0.0, QtGui.QColor(c["hair_mid"]))
+    bang_grad.setColorAt(0.42, QtGui.QColor(c["hair"]))
+    bang_grad.setColorAt(1.0, QtGui.QColor(c["hair_light"]))
+    _wfill(p, fringe, QtGui.QBrush(bang_grad), c["outline"])
+
     p.setBrush(Qt.NoBrush)
-    fold = QtGui.QPainterPath(QPointF(hx - 5.4, hy - 4.6))
-    fold.quadTo(QPointF(hx - 3.6, hy - 8.0), QPointF(hx + 0.4, hy - 8.6))
-    p.drawPath(fold)
-    band = QtGui.QPainterPath(QPointF(hx - 6.6, hy - 2.4))
-    band.quadTo(QPointF(hx, hy - 3.6), QPointF(hx + 5.8, hy - 2.9))
-    band.lineTo(QPointF(hx + 6.2, hy - 4.0))
-    band.quadTo(QPointF(hx, hy - 4.8), QPointF(hx - 6.9, hy - 3.5))
-    band.closeSubpath()
-    _wfill(p, band, c["dark"], c["line"])
-    peak = QtGui.QPainterPath(QPointF(hx + 1.6, hy - 3.0))
-    peak.quadTo(QPointF(hx + 6.4, hy - 3.6), QPointF(hx + 8.6, hy - 1.6))
-    peak.quadTo(QPointF(hx + 5.0, hy - 2.0), QPointF(hx + 1.6, hy - 2.4))
-    peak.closeSubpath()
-    _wfill(p, peak, c["dark"], c["line"])
-    x, y = hx + 2.2, hy - 6.4  # the badge: a snowflake on a dark disc
-    _wfill(p, _ellipse(x, y, 1.45, 1.45), c["dark"], c["line"])
-    p.setPen(_pen(c["badge"], 0.4))
-    for k in range(3):
-        a = math.pi / 3 * k + math.pi / 2
-        p.drawLine(QPointF(x - 0.95 * math.cos(a), y - 0.95 * math.sin(a)),
-                   QPointF(x + 0.95 * math.cos(a), y + 0.95 * math.sin(a)))
+    p.setPen(_pen(c["hair_light"], 0.65))
+    halo = QtGui.QPainterPath(QPointF(hx - 3.8, hy - 1.7))
+    halo.quadTo(QPointF(hx, hy - 2.2), QPointF(hx + 3.8, hy - 1.6))
+    p.drawPath(halo)
+
+    _waifu_cap(p, c, hx, hy)
 
 
-def _waifu_arm(p, c, sx, sy, angle, length=3.6):
-    """A white sleeve from the shoulder (*sx*, *sy*), *angle* degrees forward of hanging straight down, a dark cuff
-    and a hand."""
+def _waifu_arm(p, c, sx, sy, angle, length=3.5, ice_palm=False, t=0.0):
+    """Sleeve from (*sx*, *sy*), navy cuff with gold trim, hand, and optional frost glint."""
     a = math.radians(angle)
     ux, uy = math.sin(a), math.cos(a)
     end = QPointF(sx + length * ux, sy + length * uy)
     sleeve = QtGui.QPainterPath(QPointF(sx, sy))
     sleeve.lineTo(end)
-    _wstroke(p, sleeve, c["coat"], 1.5, c["line"])
-    cuff = QtGui.QPainterPath(QPointF(sx + (length - 0.6) * ux, sy + (length - 0.6) * uy))
+    _wstroke(p, sleeve, c["coat"], 1.45, c["outline"])
+    cuff = QtGui.QPainterPath(QPointF(sx + (length - 0.65) * ux, sy + (length - 0.65) * uy))
     cuff.lineTo(end)
-    _wstroke(p, cuff, c["dark"], 1.5, c["line"])
-    _wfill(p, _ellipse(end.x() + 0.5 * ux, end.y() + 0.5 * uy, 0.7, 0.7), c["skin"], c["line"])
+    _wstroke(p, cuff, c["navy"], 1.5, c["outline"])
+    p.setPen(_pen(c["gold"], 0.34))
+    p.drawLine(QPointF(sx + (length - 0.65) * ux - 0.55 * uy, sy + (length - 0.65) * uy + 0.55 * ux),
+               QPointF(sx + (length - 0.65) * ux + 0.55 * uy, sy + (length - 0.65) * uy - 0.55 * ux))
+    hx_end, hy_end = end.x() + 0.48 * ux, end.y() + 0.48 * uy
+    _wfill(p, _ellipse(hx_end, hy_end, 0.65, 0.65), c["skin"], c["outline"])
+    if ice_palm:
+        pulse = 0.8 + 0.25 * math.sin(t * 4.5)
+        _ice_sparkle(p, hx_end + 1.0, hy_end - 1.0 - 0.25 * math.sin(t * 3.0), 1.05 * pulse, 0.92)
+
+
+def _waifu_rapier(p, c, hx, hy, angle_deg):
+    """Rapier with basket guard and ice-tipped blade."""
+    a = math.radians(angle_deg)
+    ux, uy = math.cos(a), math.sin(a)
+    px, py = -uy, ux
+    tip = QPointF(hx + 7.4 * ux, hy + 7.4 * uy)
+    pommel = QPointF(hx - 1.2 * ux, hy - 1.2 * uy)
+    blade = _poly(
+        (hx + 0.5 * ux + 0.32 * px, hy + 0.5 * uy + 0.32 * py),
+        (tip.x(), tip.y()),
+        (hx + 0.5 * ux - 0.32 * px, hy + 0.5 * uy - 0.32 * py),
+    )
+    bgrad = QtGui.QLinearGradient(hx, hy, tip.x(), tip.y())
+    bgrad.setColorAt(0.0, QtGui.QColor(c["steel"]))
+    bgrad.setColorAt(0.7, QtGui.QColor("#ffffff"))
+    bgrad.setColorAt(1.0, QtGui.QColor(c["ice"]))
+    _wfill(p, blade, QtGui.QBrush(bgrad), c["outline"], 0.32)
+    p.setPen(_pen(c["navy"], 0.65))
+    p.drawLine(pommel, QPointF(hx + 0.4 * ux, hy + 0.4 * uy))
+    guard = QtGui.QPainterPath(QPointF(hx + 0.45 * ux - 1.25 * px, hy + 0.45 * uy - 1.25 * py))
+    guard.lineTo(QPointF(hx + 0.45 * ux + 1.25 * px, hy + 0.45 * uy + 1.25 * py))
+    guard.quadTo(QPointF(hx - 0.45 * ux + 1.35 * px, hy - 0.45 * uy + 1.35 * py), pommel)
+    p.setPen(_pen(c["gold"], 0.52))
+    p.setBrush(Qt.NoBrush)
+    p.drawPath(guard)
+    _wfill(p, _ellipse(pommel.x(), pommel.y(), 0.4, 0.4), c["gold"], c["gold_dark"], 0.22)
+    _ice_sparkle(p, tip.x(), tip.y(), 1.25, 0.96)
 
 
 def _waifu_legs(p, c, xs, top, phase, swing):
-    """Thin legs in tall white boots from *top* to the ground; *phase*: walking, None: standing."""
+    """Tall white boots with navy cuffs and soles."""
     for k, x in enumerate(xs):
         dx = 0.0 if phase is None else swing * math.sin(phase + (math.pi if k % 2 else 0.0))
-        boot = QtGui.QPainterPath()
-        boot.addRoundedRect(QtCore.QRectF(x + dx, top, 1.5, 23.5 - top), 0.6, 0.6)
-        _wfill(p, boot, c["coat"], c["line"])
-        _wfill(p, _ellipse(x + dx + 1.0, 23.3, 1.2, 0.55), c["coat"], c["line"])
-        band = QtGui.QPainterPath()
-        band.addRect(QtCore.QRectF(x + dx, top + 0.3, 1.5, 0.6))
-        _wfill(p, band, c["dark"], None)
+        lift = 0.0 if phase is None else max(0.0, math.cos(phase + (math.pi if k % 2 else 0.0))) * 0.55
+        bx = x + dx
+        bot = 23.6 - lift
+        _wfill(p, _rrect(bx, top, 1.48, bot - top, 0.55), c["coat"], c["outline"])
+        _wfill(p, _rect(bx + 0.08, top + 0.25, 1.32, 0.62), c["navy"], None)
+        p.setPen(_pen(c["gold"], 0.26))
+        p.drawLine(QPointF(bx + 0.1, top + 0.88), QPointF(bx + 1.38, top + 0.88))
+        _wfill(p, _ellipse(bx + 1.02, bot - 0.25, 1.15, 0.5), c["coat"], c["outline"])
+        p.setPen(_pen(c["navy"], 0.42))
+        p.drawLine(QPointF(bx - 0.05, bot + 0.05), QPointF(bx + 2.05, bot + 0.05))
 
 
-def _waifu_coat(p, c, cx, top, hem):
-    """The small white coat from the shoulders (*top*) to *hem*: a dark choker, a belt with a pale buckle."""
-    coat = QtGui.QPainterPath(QPointF(cx - 2.0, top))
-    coat.lineTo(QPointF(cx + 2.0, top))
-    coat.quadTo(QPointF(cx + 2.8, top + 2.0), QPointF(cx + 3.6, hem - 0.4))
-    coat.quadTo(QPointF(cx, hem + 0.4), QPointF(cx - 3.6, hem - 0.4))
-    coat.quadTo(QPointF(cx - 2.8, top + 2.0), QPointF(cx - 2.0, top))
-    _wfill(p, coat, c["coat"], c["line"])
+def _waifu_coat(p, c, cx, top, hem, flare=0.0):
+    """White uniform coat with navy lining, belt, buttons, collar, and gold epaulettes."""
+    lining = _poly(
+        (cx - 3.6 - flare, hem - 0.1),
+        (cx + 3.5 + flare * 0.5, hem - 0.1),
+        (cx + 3.2 + flare * 0.4, hem + 0.85),
+        (cx - 4.1 - flare, hem + 0.9),
+    )
+    _wfill(p, lining, c["lining"], c["outline"])
+
+    coat = QtGui.QPainterPath(QPointF(cx - 2.05, top))
+    coat.lineTo(QPointF(cx + 2.05, top))
+    coat.cubicTo(QPointF(cx + 2.5, top + 2.2), QPointF(cx + 3.1, hem - 2.0), QPointF(cx + 3.8 + flare * 0.5, hem - 0.1))
+    coat.quadTo(QPointF(cx + 0.4, hem + 0.55), QPointF(cx - 3.9 - flare, hem - 0.05))
+    coat.cubicTo(QPointF(cx - 3.2, hem - 2.0), QPointF(cx - 2.5, top + 2.2), QPointF(cx - 2.05, top))
+    coat.closeSubpath()
+    _wfill(p, coat, c["coat"], c["outline"])
+
     p.save()
     p.setClipPath(coat, Qt.IntersectClip)
-    _wfill(p, _ellipse(cx - 3.6, (top + hem) / 2, 1.6, hem - top), c["coat_shade"], None)
-    belt = QtGui.QPainterPath()
-    belt.addRect(QtCore.QRectF(cx - 4.0, top + (hem - top) * 0.45, 8.0, 0.8))
-    _wfill(p, belt, c["dark"], None)
+    _wfill(p, _ellipse(cx - 3.7, (top + hem) / 2, 1.75, hem - top), c["coat_shade"], None)
+    belt_y = top + (hem - top) * 0.46
+    _wfill(p, _rect(cx - 4.5, belt_y, 9.0, 0.88), c["navy"], None)
+    _wfill(p, _rect(cx - 5.0, hem - 0.42, 10.0, 0.6), c["navy_light"], None)
     p.restore()
-    _wfill(p, _ellipse(cx + 0.8, top + (hem - top) * 0.45 + 0.4, 0.5, 0.4), c["badge"], None)
-    p.setPen(_pen(c["coat_shade"], 0.4))
-    p.drawLine(QPointF(cx + 0.8, top + 0.6), QPointF(cx + 0.8, hem - 0.2))
-    choker = QtGui.QPainterPath()
-    choker.addRoundedRect(QtCore.QRectF(cx - 1.2, top - 0.5, 2.4, 0.7), 0.3, 0.3)
-    _wfill(p, choker, c["dark"], None)
+
+    _wfill(p, _rrect(cx + 0.25, belt_y + 0.08, 1.05, 0.72, 0.2), c["gold"], c["gold_dark"], 0.25)
+    p.setPen(_pen(c["coat_shade"], 0.36))
+    p.drawLine(QPointF(cx + 0.78, top + 0.8), QPointF(cx + 0.78, hem - 0.3))
+    for by in (top + 1.25, top + 2.15):
+        for bx in (cx - 0.35, cx + 1.35):
+            _wfill(p, _ellipse(bx, by, 0.26, 0.26), c["gold"], None)
+
+    _wfill(p, _rrect(cx - 1.35, top - 0.55, 2.7, 0.82, 0.3), c["navy"], c["outline"], 0.35)
+    _wfill(p, _poly((cx + 0.4, top - 0.1), (cx + 1.05, top + 0.35), (cx + 0.4, top + 0.9), (cx - 0.25, top + 0.35)),
+           c["ice"], c["ice_deep"], 0.22)
+
+    for sx in (cx - 2.15, cx + 2.15):
+        _wfill(p, _rrect(sx - 0.75, top - 0.15, 1.5, 0.75, 0.35), c["gold"], c["gold_dark"], 0.28)
 
 
-def _waifu_seated(p, c, t, hx, hy, sway):
-    """Sitting on the ground, the coat spread round her (playing and napping)."""
-    _waifu_hair(p, c, hx, hy, sway)
-    cx, top = hx - 0.4, hy + 4.4
-    _wfill(p, _ellipse(cx - 5.4, 23.2, 1.3, 0.55), c["coat"], c["line"])  # a boot tip behind her
+def _waifu_seated(p, c, hx, hy, sway):
+    """Sitting on the ground with her coat flared around her."""
+    _waifu_hair_back(p, c, hx, hy, sway)
+    cx, top = hx - 0.4, hy + 4.2
+    _wfill(p, _ellipse(cx - 5.2, 23.1, 1.25, 0.52), c["coat"], c["outline"])
     skirt = QtGui.QPainterPath(QPointF(cx - 2.0, top))
     skirt.lineTo(QPointF(cx + 2.0, top))
-    skirt.quadTo(QPointF(cx + 3.4, top + 3.6), QPointF(cx + 5.6, 23.5))
-    skirt.quadTo(QPointF(cx, 24.0), QPointF(cx - 5.6, 23.5))
-    skirt.quadTo(QPointF(cx - 3.4, top + 3.6), QPointF(cx - 2.0, top))
-    _wfill(p, skirt, c["coat"], c["line"])
+    skirt.quadTo(QPointF(cx + 3.6, top + 3.6), QPointF(cx + 5.7, 23.4))
+    skirt.quadTo(QPointF(cx, 23.9), QPointF(cx - 5.7, 23.4))
+    skirt.quadTo(QPointF(cx - 3.6, top + 3.6), QPointF(cx - 2.0, top))
+    _wfill(p, skirt, c["coat"], c["outline"])
     p.save()
     p.setClipPath(skirt, Qt.IntersectClip)
-    _wfill(p, _ellipse(cx - 5.4, 22.0, 2.4, 6.0), c["coat_shade"], None)
-    belt = QtGui.QPainterPath()
-    belt.addRect(QtCore.QRectF(cx - 5.0, top + 2.2, 10.0, 0.8))
-    _wfill(p, belt, c["dark"], None)
+    _wfill(p, _ellipse(cx - 5.2, 21.8, 2.3, 6.0), c["coat_shade"], None)
+    _wfill(p, _rect(cx - 5.2, top + 2.2, 10.4, 0.85), c["navy"], None)
+    _wfill(p, _rect(cx - 6.0, 23.0, 12.0, 0.9), c["navy_light"], None)
     p.restore()
+    _wfill(p, _rrect(cx + 0.3, top + 2.28, 1.0, 0.68, 0.2), c["gold"], c["gold_dark"], 0.24)
+    _wfill(p, _rrect(cx - 1.3, top - 0.5, 2.6, 0.78, 0.3), c["navy"], c["outline"], 0.35)
+    for sx in (cx - 2.05, cx + 2.05):
+        _wfill(p, _rrect(sx - 0.72, top - 0.12, 1.44, 0.72, 0.32), c["gold"], c["gold_dark"], 0.26)
     return cx, top
 
 
 def _waifu(p, pose, t, blink, look, happy, dark):
-    c = dict(WAIFU, line=WAIFU["line_dark"]) if dark else WAIFU
-    if pose == "sleep":  # dozing where she sits, her head nodding, the cap tipped forward
-        nod = 0.25 * math.sin(t * 1.6)
-        hx, hy = 16.0, 12.0 + nod
-        cx, top = _waifu_seated(p, c, t, hx, hy, 0.0)
-        _waifu_arm(p, c, cx - 1.8, top + 0.8, 40.0, 3.0)
-        _waifu_arm(p, c, cx + 1.8, top + 0.8, -20.0, 3.0)
+    c = dict(WAIFU, outline=WAIFU["line_dark"] if dark else WAIFU["line"])
+    _waifu_aura(p, t, pose, happy)
+    if pose == "sleep":  # dozing where she sits, cap tipped over her brow
+        nod = 0.28 * math.sin(t * 1.6)
+        hx, hy = 15.8, 12.1 + nod
+        cx, top = _waifu_seated(p, c, hx, hy, 0.25 * math.sin(t * 1.1))
+        _waifu_arm(p, c, cx - 1.9, top + 0.8, 36.0, 3.0)
+        _waifu_arm(p, c, cx + 1.9, top + 0.8, -22.0, 3.0)
         p.save()
         p.translate(hx, hy + 4.0)
-        p.rotate(10.0)
+        p.rotate(9.0 + 1.8 * math.sin(t * 1.6))
         p.translate(-hx, -(hy + 4.0))
         _waifu_head(p, c, hx, hy, False, 0.0, False, closed=True)
         p.restore()
         return
-    if pose == "play":  # sitting, one hand patting the toy
-        pat = max(0.0, math.sin(t * 9.0)) * 2.0
-        hx, hy = 16.0, 12.0 + 0.2 * math.sin(t * 9.0)
-        cx, top = _waifu_seated(p, c, t, hx, hy, 0.6 * math.sin(t * 3.0))
-        _waifu_arm(p, c, cx - 1.8, top + 0.8, -20.0, 3.0)
-        reach = QtGui.QPainterPath(QPointF(cx + 1.8, top + 0.8))
-        reach.quadTo(QPointF(cx + 5.6, top + 1.4), QPointF(cx + 8.6, 22.0 - pat))
-        _wstroke(p, reach, c["coat"], 1.5, c["line"])
-        _wfill(p, _ellipse(cx + 9.1, 22.2 - pat, 0.7, 0.7), c["skin"], c["line"])
-        _waifu_head(p, c, hx, hy, blink, look, True)
+    if pose == "play":  # lunge forward with a rapier flick toward the toy
+        flourish = math.sin(t * 10.0)
+        hx, hy = 14.4, 9.9 + 0.25 * abs(flourish)
+        top, hem, legs_top = hy + 4.1, 20.0, 19.4
+        _waifu_hair_back(p, c, hx, hy, -2.0 + 0.6 * flourish, 22.9)
+        _waifu_arm(p, c, hx - 2.1, top + 0.7, -36.0 - 10.0 * flourish, 3.3)
+        _waifu_legs(p, c, (hx - 2.0, hx + 0.5), legs_top, None, 0.0)
+        _waifu_coat(p, c, hx, top, hem, flare=0.6)
+        arm_ang = 80.0 - 18.0 * max(0.0, flourish)
+        a = math.radians(arm_ang)
+        sx, sy, alen = hx + 2.0, top + 0.7, 3.6
+        hand_x, hand_y = sx + (alen + 0.48) * math.sin(a), sy + (alen + 0.48) * math.cos(a)
+        _waifu_rapier(p, c, hand_x, hand_y, 12.0 - 20.0 * max(0.0, flourish))
+        _waifu_arm(p, c, sx, sy, arm_ang, alen)
+        _waifu_head(p, c, hx, hy, blink, 0.85, False, sway=-1.2)
         return
-    hx, hy = 16.6, 9.4
-    top, hem, legs_top = hy + 4.4, 19.8, 19.2
+    hx, hy = 16.4, 9.6
+    top, hem, legs_top = hy + 4.1, 20.0, 19.4
     if pose in ("walk", "run"):
         run = pose == "run"
         phase = t * (17.0 if run else 9.0)
-        bob = (0.5 if run else 0.3) * abs(math.sin(phase))
-        swing = (40.0 if run else 22.0) * math.sin(phase)
-        sway = (-2.6 if run else -0.8) - 0.4 * math.sin(phase * 2)
-        if run:  # leaning into the chase, the hair streaming
+        bob = (0.55 if run else 0.3) * abs(math.sin(phase))
+        swing = (42.0 if run else 22.0) * math.sin(phase)
+        sway = (-2.8 if run else -0.9) - 0.5 * math.sin(phase * 2)
+        if run:  # leaning into the run, hair streaming behind
             p.save()
-            p.translate(17.0, 24.0)
-            p.rotate(8.0)
-            p.translate(-17.0, -24.0)
-        _waifu_hair(p, c, hx, hy - bob, sway, 21.6 if run else 23.4)
-        _waifu_arm(p, c, hx - 2.2, top + 0.7 - bob, -14.0 - swing)
-        _waifu_legs(p, c, (hx - 1.9, hx + 0.4), legs_top - bob, phase, 1.6 if run else 1.0)
-        _waifu_coat(p, c, hx, top - bob, hem - bob)
-        _waifu_arm(p, c, hx + 2.2, top + 0.7 - bob, 16.0 + swing)
-        _waifu_head(p, c, hx, hy - bob, blink, look, happy)
+            p.translate(16.8, 24.0)
+            p.rotate(8.5)
+            p.translate(-16.8, -24.0)
+        _waifu_hair_back(p, c, hx, hy - bob, sway, 21.4 if run else 23.3)
+        _waifu_arm(p, c, hx - 2.1, top + 0.7 - bob, -14.0 - swing)
+        _waifu_legs(p, c, (hx - 1.9, hx + 0.4), legs_top - bob, phase, 1.65 if run else 1.05)
+        _waifu_coat(p, c, hx, top - bob, hem - bob, flare=0.8 if run else 0.25)
+        _waifu_arm(p, c, hx + 2.1, top + 0.7 - bob, 18.0 + swing)
+        _waifu_head(p, c, hx, hy - bob, blink, look, happy, sway=sway * 0.4)
         if run:
             p.restore()
         return
-    # sit (standing at ease, swaying a little) and hop (both arms out, cheering)
+    # sit (standing at ease with a frost glint) and hop (jump)
     hop = pose == "hop"
-    sway = 0.5 * math.sin(t * 1.8)
-    _waifu_hair(p, c, hx, hy, sway)
-    _waifu_arm(p, c, hx - 2.2, top + 0.7, -125.0 if hop else -14.0)
+    sway = (-1.1 if hop else 0.65 * math.sin(t * 1.8))
+    _waifu_hair_back(p, c, hx, hy, sway, 22.4 if hop else 23.5)
+    _waifu_arm(p, c, hx - 2.1, top + 0.7, -126.0 if hop else -16.0)
     _waifu_legs(p, c, (hx - 1.9, hx + 0.4), legs_top, None, 0.0)
-    _waifu_coat(p, c, hx, top, hem)
-    _waifu_arm(p, c, hx + 2.2, top + 0.7, 125.0 if hop else 16.0 + 4.0 * math.sin(t * 1.4))
-    _waifu_head(p, c, hx, hy, blink, look, happy or hop)
+    _waifu_coat(p, c, hx, top, hem, flare=0.55 if hop else 0.1)
+    _waifu_arm(p, c, hx + 2.1, top + 0.7, 126.0 if hop else 32.0 + 5.0 * math.sin(t * 1.4),
+               ice_palm=not hop, t=t)
+    _waifu_head(p, c, hx, hy, blink, look, happy or hop, sway=sway * 0.35)
 
 
 # ---------------------------------------------------------------------------------------------- wolf chibi
@@ -1015,6 +1232,40 @@ TOYS = {"cat": ("#ec7fa0", "#a8405f"), "dog": ("#cfe24a", "#6f7f17"), "penguin":
         "waifu": ("#bfe3ff", "#4f86c6"), "wolf": ("#e29737", "#6e3b14")}
 
 
+def _paint_ice_toy(p: QtGui.QPainter, r: float) -> None:
+    halo = QtGui.QRadialGradient(QPointF(0.0, 0.0), r)
+    halo.setColorAt(0.0, QtGui.QColor("#eaf8ff"))
+    halo.setColorAt(0.75, QtGui.QColor("#a8e2ff"))
+    halo.setColorAt(1.0, QtGui.QColor(96, 174, 240, 210))
+    p.setBrush(QtGui.QBrush(halo))
+    p.setPen(_pen("#5ca8ec", max(0.75, r * 0.12)))
+    p.drawEllipse(QPointF(0.0, 0.0), r, r)
+
+    grad = QtGui.QRadialGradient(QPointF(-r * 0.22, -r * 0.24), r * 1.1)
+    grad.setColorAt(0.0, QtGui.QColor("#ffffff"))
+    grad.setColorAt(0.5, QtGui.QColor("#b8ecff"))
+    grad.setColorAt(1.0, QtGui.QColor("#4f9be8"))
+    p.setBrush(QtGui.QBrush(grad))
+    p.setPen(_pen("#2b6cb8", max(0.75, r * 0.13)))
+    hr = r * 0.86
+    p.drawPath(_poly(*((hr * math.cos(math.pi / 3 * k), hr * math.sin(math.pi / 3 * k)) for k in range(6))))
+
+    p.setPen(_pen("#ffffff", max(0.65, r * 0.12)))
+    for k in range(3):
+        a = math.pi / 3 * k
+        ca, sa = math.cos(a), math.sin(a)
+        p.drawLine(QPointF(-hr * 0.72 * ca, -hr * 0.72 * sa), QPointF(hr * 0.72 * ca, hr * 0.72 * sa))
+        for sgn in (-1.0, 1.0):
+            bx, by = sgn * hr * 0.46 * ca, sgn * hr * 0.46 * sa
+            for da in (-0.65, 0.65):
+                p.drawLine(QPointF(bx, by),
+                           QPointF(bx + sgn * hr * 0.24 * math.cos(a + da),
+                                   by + sgn * hr * 0.24 * math.sin(a + da)))
+    p.setPen(Qt.NoPen)
+    p.setBrush(QtGui.QColor(255, 255, 255, 235))
+    p.drawEllipse(QPointF(-r * 0.26, -r * 0.30), r * 0.2, r * 0.16)
+
+
 def paint_toy(p: QtGui.QPainter, kind: str, centre: QPointF, r: float, spin: float = 0.0, alpha: float = 1.0) -> None:
     """The *kind* pet's toy, a ball of radius *r* pixels at *centre*, turned by *spin* (radians) as it rolls: a ball of
     yarn for the cat, a tennis ball for the dog, a snowball for the penguin, an ice ball with a
@@ -1061,6 +1312,9 @@ def paint_toy(p: QtGui.QPainter, kind: str, centre: QPointF, r: float, spin: flo
             p.setBrush(Qt.NoBrush)
             p.drawPath(strand)
         p.rotate(math.degrees(spin))
+        if kind == "waifu":
+            _paint_ice_toy(p, r)
+            return
         p.setBrush(QtGui.QColor(fill))
         p.setPen(_pen(line, max(0.9, r * 0.18)))
         p.drawEllipse(QPointF(0.0, 0.0), r, r)
@@ -1074,12 +1328,6 @@ def paint_toy(p: QtGui.QPainter, kind: str, centre: QPointF, r: float, spin: flo
             p.setBrush(Qt.NoBrush)
             p.drawArc(QtCore.QRectF(-r * 1.7, -r * 0.8, r * 1.6, r * 1.6), -55 * 16, 110 * 16)
             p.drawArc(QtCore.QRectF(r * 0.1, -r * 0.8, r * 1.6, r * 1.6), 125 * 16, 110 * 16)
-        elif kind == "waifu":
-            p.setPen(_pen("#ffffff", max(0.7, r * 0.15)))
-            for k in range(3):
-                a = math.pi / 3 * k
-                p.drawLine(QPointF(-r * 0.6 * math.cos(a), -r * 0.6 * math.sin(a)),
-                           QPointF(r * 0.6 * math.cos(a), r * 0.6 * math.sin(a)))
         else:
             p.setPen(Qt.NoPen)
             p.setBrush(QtGui.QColor("#d6e4f1"))

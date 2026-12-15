@@ -81,8 +81,11 @@ def find_walls(mask: np.ndarray, thickness: float) -> list[Wall]:
         return []
 
     line_len = max(3, int(round(LINE_OPEN_SHARE * T)))
-    h_mask = ndimage.binary_opening(clean, np.ones((1, line_len), dtype=bool))
-    v_mask = ndimage.binary_opening(clean, np.ones((line_len, 1), dtype=bool))
+    # Bridge 1-2 px pinches along thin wall tops (safe now that thin drawing lines are already gone).
+    h_clean = ndimage.binary_closing(clean, np.ones((1, 3), dtype=bool))
+    v_clean = ndimage.binary_closing(clean, np.ones((3, 1), dtype=bool))
+    h_mask = ndimage.binary_opening(h_clean, np.ones((1, line_len), dtype=bool))
+    v_mask = ndimage.binary_opening(v_clean, np.ones((line_len, 1), dtype=bool))
 
     hor = _extract_horizontal(h_mask, T)
     ver = [_transpose_wall(w) for w in _extract_horizontal(v_mask.T, T)]
@@ -91,9 +94,10 @@ def find_walls(mask: np.ndarray, thickness: float) -> list[Wall]:
     ver = _merge_collinear(ver, T, JOIN_GAP_T * T)
 
     hor, ver = _snap_corners(hor, ver, T)
+    hor, ver = _snap_corners(hor, ver, T)
 
-    hor = _merge_collinear(hor, T, OVERLAP_JOIN_T * T)
-    ver = _merge_collinear(ver, T, OVERLAP_JOIN_T * T)
+    hor = _merge_collinear(hor, T, OVERLAP_JOIN_T * T, thick_ratio=2.6)
+    ver = _merge_collinear(ver, T, OVERLAP_JOIN_T * T, thick_ratio=2.6)
     return hor + ver
 
 
@@ -202,7 +206,7 @@ def _extract_horizontal(mask: np.ndarray, T: float) -> list[Wall]:
     return walls
 
 
-def _merge_collinear(walls: list[Wall], T: float, max_gap: float) -> list[Wall]:
+def _merge_collinear(walls: list[Wall], T: float, max_gap: float, thick_ratio: float = THICK_RATIO_MAX) -> list[Wall]:
     """Join collinear walls of similar orientation and thickness whose gap is at most ``max_gap``."""
     if len(walls) < 2:
         return list(walls)
@@ -238,7 +242,7 @@ def _merge_collinear(walls: list[Wall], T: float, max_gap: float) -> list[Wall]:
                 bt = items[j].thickness
                 if abs(ap - bp) > tol_pos:
                     continue
-                if max(at, bt) > THICK_RATIO_MAX * min(at, bt):
+                if max(at, bt) > thick_ratio * min(at, bt):
                     continue
                 gap = max(a0, b0) - min(a1, b1)
                 if gap <= max_gap:

@@ -23,7 +23,7 @@ from .model import Opening, Scale, Wall
 COLLINEAR_MIN_M = 0.45
 COLLINEAR_MAX_M = 3.0
 END_TO_FACE_MIN_M = 0.45
-END_TO_FACE_MAX_M = 2.1          # allows ~1.0-1.3 m doors even when guessed wall-thickness scale runs ~1.5x high
+END_TO_FACE_MAX_M = 2.6          # allows ~1.0-1.6 m doors even when guessed wall-thickness scale runs ~1.6x high
 
 # Wall alignment and exterior probing (multiples of typical thickness T)
 COLLINEAR_TOL_T = 0.6            # two walls share a line when their centre lines are within this * T

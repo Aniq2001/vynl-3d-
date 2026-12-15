@@ -813,10 +813,11 @@ def _capped(solid: Solid, part, up: bool) -> Solid:
     return Solid._cleaned(np.vstack(verts), faces, drop_degenerate=True)
 
 
-def _seam_faces(s: Solid, walls: Solid, roof: Solid) -> set:
-    """The faces of *s* (walls and roof welded) that lie on one plane with a neighbour from the other piece (a gable
-    triangle over its wall): only those join into one face. A shape drawn on a wall or on the roof stays its own face
-    (owner, 14 Dec: "After applying roof model, cannot draw shape on the sides anymore")."""
+def _seam_pairs(s: Solid, walls: Solid, roof: Solid) -> set:
+    """The 1-to-1 coplanar face pairs (min(f, g), max(f, g)) across the seam between *walls* and *roof* (a gable
+    triangle over an undivided wall): only those pairs join into one face. A shape or line drawn on a wall or on the
+    roof stays its own face even when it touches the eaves (splitting one side into multiple faces meeting the same
+    neighbour across the seam) (owner, 14 Dec: "After applying roof model, cannot draw shape on the sides anymore")."""
     N = s.normals()
     cos = math.cos(math.radians(0.5))
     origin = {}
@@ -830,16 +831,20 @@ def _seam_faces(s: Solid, walls: Solid, roof: Solid) -> set:
                          1 if roof.face_at(p, N[f], tol=1e-4) is not None else 2)
         return origin[f]
 
-    out = set()
+    partners = {}
     for fs in s._edge_faces().values():
         if len(fs) != 2 or fs[0] == fs[1]:
             continue
         f, g = fs
         if N[f] @ N[g] < cos or abs(float(N[f] @ (s.vertices[s.faces[f][0][0]] - s.vertices[s.faces[g][0][0]]))) >= 1e-3:
             continue
-        if piece(f) != piece(g):
-            out |= {f, g}
-    return out
+        pf, pg = piece(f), piece(g)
+        if pf in (0, 1) and pg in (0, 1) and pf != pg:
+            partners.setdefault(f, set()).add(g)
+            partners.setdefault(g, set()).add(f)
+    return {(min(f, g), max(f, g))
+            for f, gs in partners.items() if len(gs) == 1
+            for g in gs if len(partners[g]) == 1}
 
 
 def joined(walls: Solid, roof: Solid) -> Solid:
@@ -888,7 +893,7 @@ def joined(walls: Solid, roof: Solid) -> Solid:
                 n += len(xy)
             faces.append(face)
     out = Solid._cleaned(np.vstack(verts), faces, drop_degenerate=True)
-    out = out.merged_coplanar(only=_seam_faces(out, walls, roof))
+    out = out.merged_coplanar(pairs=_seam_pairs(out, walls, roof))
     if not out.is_closed() or abs(out.volume() - walls.volume() - roof.volume()) > 1e-6 * max(1.0, out.volume()):
         return two_shells
     return out if zones is None else out.with_zones(zones)

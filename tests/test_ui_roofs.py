@@ -219,17 +219,20 @@ def test_roof_tool_in_tools_rail_and_key():
 
 
 def test_chips_and_tab_cycle_and_are_remembered(tool):
-    assert ROOF_CHIPS == roofs.KINDS + ("drawn",)
-    assert tool.roof_chips.texts() == [roofs.LABELS[k] for k in roofs.KINDS] + ["Draw"]
+    assert ROOF_CHIPS == roofs.KINDS + ("drawn", "dormer", "hip_dormer", "cupola", "autofold")
+    assert tool.roof_chips.texts() == [roofs.LABELS[k] for k in roofs.KINDS] + [
+        "Draw", "Dormer", "Hip Dormer", "Cupola", "Fold / Pull",
+    ]
     tool.choose_roof_kind("hip")
     assert store.settings().value("roof/kind") == "hip" and tool.roof_chips.lit_text() == "Hip"
     tab = QtGui.QKeyEvent(QtCore.QEvent.KeyPress, Qt.Key_Tab, Qt.NoModifier)
     assert tool._roof_keys.eventFilter(tool, tab)
     assert tool.roof_kind == "pyramid" and store.settings().value("roof/kind") == "pyramid"
-    tool.choose_roof_kind("sawtooth")
+    tool.choose_roof_kind("cupola")
     tool.next_roof_kind()
+    assert tool.roof_kind == "autofold"
     tool.next_roof_kind()
-    assert tool.roof_kind == "flat"  # round past Draw
+    assert tool.roof_kind == "flat"  # round past Fold / Pull
 
 
 def test_click_puts_the_lit_type_on_and_edits_it(tool):

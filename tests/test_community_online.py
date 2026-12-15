@@ -262,3 +262,71 @@ def test_builtin_community_catalog_folder_and_subfolder_probe(tmp_path):
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_stream_only_mode_saves_zero_files_and_clear_cache_preserves_user_models(qapp, tmp_path):
+    from postterra_sketchmapper import warehouse as wh
+
+    pub_dir = tmp_path / "pub"
+    res = cm.build_starter_catalog(pub_dir, author="PostTerra QA")
+    assert res["count"] >= 6
+
+    pages = {}
+    for p in pub_dir.rglob("*"):
+        if p.is_file():
+            rel = p.relative_to(pub_dir).as_posix()
+            pages[f"https://example.test/cat/{rel}"] = p.read_bytes()
+
+    class _MemFetcher:
+        def get(self, url, done):
+            done(pages.get(url), False)
+
+        def post(self, url, body, ct, done):
+            done(None, 0, True)
+
+    comm_dir = tmp_path / "comm_stream"
+    client = cm.Community(_MemFetcher(), comm_dir, raw_base="https://example.test/cat/", stream_only=True)
+    listed = []
+    client.refresh(lambda entries, st: listed.append((entries, st)), force=True)
+    entries, status = listed[0]
+    assert status == "online" and len(entries) == res["count"]
+
+    thumbs = []
+    client.thumb(entries[0], lambda png: thumbs.append(png))
+    assert thumbs and thumbs[0].startswith(b"\x89PNG")
+
+    got = []
+    client.download(entries[0], lambda preset, st: got.append((preset, st)))
+    assert got[0][1] == "ok" and got[0][0] is not None
+
+    # Zero disk files written in stream_only mode
+    assert not comm_dir.exists() or list(comm_dir.rglob("*")) == []
+
+    # Warehouse clear_cache removes only re-downloadable caches, preserving user's mine/ and files/
+    wh_dir = tmp_path / "wh"
+    (wh_dir / "thumbs").mkdir(parents=True)
+    (wh_dir / "thumbs" / "a.png").write_bytes(b"x" * 2048)
+    (wh_dir / "web_cache").mkdir(parents=True)
+    (wh_dir / "web_cache" / "b.bin").write_bytes(b"y" * 4096)
+    (wh_dir / "mine").mkdir(parents=True)
+    (wh_dir / "mine" / "my_chair.ptpreset").write_bytes(b"keep-me")
+    wh_store = wh.Warehouse(wh_dir, None, stream_only=True)
+
+    class _Host:
+        def __init__(self):
+            self.community = client
+            self._warehouse = wh_store
+            self.refreshed = 0
+
+        def refresh_community(self, force=False):
+            self.refreshed += 1
+
+    dlg = CommunityOnlineDialog(_Host())
+    assert dlg.stream_only_box.isChecked() is True
+    assert dlg.clear_cache_btn.isEnabled() is True
+    dlg.clear_cache_btn.click()
+    assert dlg.clear_cache_btn.isEnabled() is False
+    assert (wh_dir / "mine" / "my_chair.ptpreset").is_file()
+    assert not (wh_dir / "thumbs" / "a.png").exists()
+    assert not (wh_dir / "web_cache" / "b.bin").exists()
+    dlg.close()

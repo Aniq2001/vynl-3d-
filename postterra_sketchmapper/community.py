@@ -31,6 +31,7 @@ from . import presets as pr
 RAW_BASE = "https://raw.githubusercontent.com/Aniq2001/vynl-3d-/main/community_catalog/"
 DEFAULT_REPO_URL = "https://github.com/Aniq2001/vynl-3d-/tree/main/community_catalog"
 CATALOG_KEY = "community/catalog_url"  # settings: custom GitHub repo (owner/repo) or HTTPS base URL
+STREAM_ONLY_KEY = "community/stream_only"  # settings: True = stream online without saving cache files to disk
 RELAY_URL = ""  # the relay's address once it is deployed (community_service/SETUP.md); a setting overrides it
 RELAY_KEY = "community/relay_url"  # settings: the relay's address ("" = sharing not set up)
 AUTHOR_KEY = "community/author"  # settings: the name the user shares under (remembered)
@@ -225,12 +226,16 @@ class Community:
     """The community's presets as this computer knows them, kept in *folder* (index.json, presets/<id>.ptpreset,
     thumbs/<id>.png, shared.json). *relay_url* "" = sharing is not set up. *now*: the clock (tests)."""
 
-    def __init__(self, fetcher, folder, relay_url: str = "", now=time.time, raw_base: str = ""):
+    def __init__(self, fetcher, folder, relay_url: str = "", now=time.time, raw_base: str = "",
+                 stream_only: bool = False):
         self.fetcher = fetcher
         self.folder = Path(folder)
         self.relay_url = str(relay_url or "").strip().rstrip("/")
         self._raw_base = normalize_catalog_base(raw_base)
         self.now = now
+        self.stream_only = bool(stream_only)
+        self._mem_index: dict = {}
+        self._mem_thumbs: dict[str, bytes] = {}
         self._catalogue = None
 
     @property
@@ -243,15 +248,72 @@ class Community:
         new_base = normalize_catalog_base(catalog_url)
         if new_base != self._raw_base:
             self._raw_base = new_base
+            self._mem_index = {}
+            self._mem_thumbs.clear()
             self._index_path().unlink(missing_ok=True)
         if relay_url is not None:
             self.relay_url = str(relay_url or "").strip().rstrip("/")
+
+    def set_stream_only(self, enabled: bool, clear_existing: bool = False) -> tuple[int, int]:
+        """Switch between zero-storage online streaming and disk caching."""
+        self.stream_only = bool(enabled)
+        if clear_existing and self.stream_only:
+            return self.clear_cache(include_local=False)
+        return (0, 0)
+
+    def _cache_targets(self, include_local: bool = False) -> list[Path]:
+        targets = [
+            self.folder / "presets",
+            self.folder / "thumbs",
+            self.folder / "web_cache",
+            self._index_path(),
+        ]
+        if include_local:
+            targets += [self.folder / "local", self._local_path()]
+        return targets
+
+    def cache_stats(self, include_local: bool = False) -> tuple[int, int]:
+        """Return ``(file_count, total_bytes)`` currently stored in re-downloadable cache files."""
+        files, total = 0, 0
+        for p in self._cache_targets(include_local=include_local):
+            if p.is_file():
+                try:
+                    total += p.stat().st_size
+                    files += 1
+                except OSError:
+                    pass
+            elif p.is_dir():
+                for child in p.rglob("*"):
+                    if child.is_file():
+                        try:
+                            total += child.stat().st_size
+                            files += 1
+                        except OSError:
+                            pass
+        return files, total
+
+    def clear_cache(self, include_local: bool = False) -> tuple[int, int]:
+        """Remove re-downloadable cache files from disk and return ``(files_removed, bytes_freed)``."""
+        files, total = self.cache_stats(include_local=include_local)
+        self._mem_index = {}
+        self._mem_thumbs.clear()
+        for p in self._cache_targets(include_local=include_local):
+            try:
+                if p.is_dir():
+                    shutil.rmtree(p, ignore_errors=True)
+                elif p.is_file():
+                    p.unlink(missing_ok=True)
+            except OSError:
+                pass
+        return files, total
 
     # ------------------------------------------------------------------ the list
     def _index_path(self) -> Path:
         return self.folder / "index.json"
 
     def _cached(self) -> dict:
+        if self._mem_index:
+            return self._mem_index
         try:
             doc = json.loads(self._index_path().read_text(encoding="utf-8"))
             return doc if isinstance(doc, dict) else {}
@@ -319,7 +381,10 @@ class Community:
             if not isinstance(index, dict) or not isinstance(index.get("presets"), list):
                 done(self.entries(), "offline" if offline else "unavailable")
                 return
-            _write_atomic(self._index_path(), json.dumps({"fetched": self.now(), "index": index}).encode("utf-8"))
+            payload = {"fetched": self.now(), "index": index}
+            self._mem_index = payload
+            if not self.stream_only:
+                _write_atomic(self._index_path(), json.dumps(payload).encode("utf-8"))
             remote = self._remote_entries()
             self._forget_taken_down({e.id for e in remote})
             self._prune_published_local({e.id for e in remote}, {e.sha256 for e in remote})
@@ -352,10 +417,14 @@ class Community:
 
     # ------------------------------------------------------------------ pictures and files
     def thumb(self, entry: Entry, done) -> None:
-        """done(PNG bytes or None): the tile picture, from the folder or fetched once."""
+        """done(PNG bytes or None): the tile picture, from memory/folder or fetched once."""
         if entry.local:
             path = self.folder / "local" / f"{entry.id}.png"
             done(path.read_bytes() if path.is_file() else None)
+            return
+        mem = self._mem_thumbs.get(entry.id)
+        if mem is not None:
+            done(mem)
             return
         path = self.folder / "thumbs" / f"{entry.id}.png"
         if path.is_file():
@@ -369,8 +438,14 @@ class Community:
             if data is None or len(data) > MAX_THUMB or not bytes(data).startswith(b"\x89PNG"):
                 done(None)
                 return
-            _write_atomic(path, bytes(data))
-            done(bytes(data))
+            png = bytes(data)
+            if self.stream_only:
+                if len(self._mem_thumbs) >= 120:
+                    self._mem_thumbs.pop(next(iter(self._mem_thumbs)))
+                self._mem_thumbs[entry.id] = png
+            else:
+                _write_atomic(path, png)
+            done(png)
 
         self.fetcher.get(self.catalog_base + entry.thumb, got)
 
@@ -460,7 +535,7 @@ class Community:
                 done(None, "bad")
                 return
             preset, status = self._checked(data)
-            if preset is not None:
+            if preset is not None and not self.stream_only:
                 _write_atomic(path, data)
             done(preset, status)
 

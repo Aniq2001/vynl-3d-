@@ -632,11 +632,17 @@ class RoofTools(LiveBuilding):
         return out
 
     def _roof_handles_draw(self, b) -> None:
-        """The handles of building *b*'s roof (lines; the ridge's ends and a peak as dots), or none."""
+        """The handles of building *b*'s roof (lines; the ridge's ends and a peak as dots), or none.
+        In Autofold mode, shows top vertices and edges (plus flat-roof center apex) even on custom roofs."""
         plotter = self.plotter
         plotter.remove_actor("roof_handles", render=False)
         plotter.remove_actor("roof_handle_dots", render=False)
-        if b is None or b.roof is None or not b.roof.parametric or getattr(self, "is_presenting", False):
+        if b is None or b.roof is None or getattr(self, "is_presenting", False):
+            return
+        if self.roof_kind == "autofold":
+            self._roof_autofold_handles_draw(b.roof)
+            return
+        if not b.roof.parametric:
             return
         import pyvista as pv
 
@@ -682,6 +688,10 @@ class RoofTools(LiveBuilding):
     # ------------------------------------------------------------------ dragging a handle
     def _roof_press(self, x, y) -> bool:
         """A press on a handle of the roof being edited starts a drag (nothing changes until the mouse moves)."""
+        if self.roof_kind == "autofold":
+            return self._roof_autofold_press(x, y)
+        if self.roof_kind in ADDON_MODES:
+            return False
         h = self._roof_handle_at(x, y)
         if h is None:
             return False
@@ -783,14 +793,23 @@ class RoofTools(LiveBuilding):
         """New, or another project opened: a drag or drawing under way is dropped and no roof is being edited (the
         building ids start again, so the old one would be another building)."""
         self._roof_interrupted()
+        self._roof_addon_preview_clear()
         self.roof_editing = None
         self._roof_last = None
+        self._roof_autofold_last = None
         self._roof_bar_update()
 
     def _roof_interrupted(self) -> bool:
-        """Undo, Redo or another project: a drag or a drawing under way is dropped (nothing is undone then), and a
-        typed value no longer replaces the last drag. Whether one was dropped."""
+        """Undo, Redo or another project: a drag, autofold or drawing under way is dropped (nothing is undone then),
+        and a typed value no longer replaces the last drag. Whether one was dropped."""
         self._roof_last = None
+        self._roof_autofold_last = None
+        if getattr(self, "_roof_autofold", None) is not None:
+            self._roof_autofold_drop()
+            self._roof_bar_update()
+            self.plotter.render()
+            self._hint("The roof autofold was cancelled")
+            return True
         if getattr(self, "_roof_draw", None) is not None:
             self._roof_draw_drop()
             self.plotter.render()
@@ -823,12 +842,24 @@ class RoofTools(LiveBuilding):
         if self._roof_draw is not None and self.click_mode == "roof":  # the line follows the mouse; the view still can
             self._roof_draw_move(*obj.GetEventPosition())
             return
-        if self._roof_drag is None:
+        if getattr(self, "_roof_autofold", None) is not None:
+            if self._roof_autofold_move(*obj.GetEventPosition()):
+                self._roof_abort("move")
             return
-        if self._roof_drag_move(*obj.GetEventPosition()):
-            self._roof_abort("move")
+        if self._roof_drag is not None:
+            if self._roof_drag_move(*obj.GetEventPosition()):
+                self._roof_abort("move")
+            return
+        if self.click_mode == "roof" and self.roof_kind in ADDON_MODES:
+            x, y = obj.GetEventPosition()
+            if self._roof_in_view(x, y):
+                self._roof_addon_hover(x, y)
 
     def _roof_vtk_release(self, obj, _event):
+        if getattr(self, "_roof_autofold", None) is not None:
+            if self._roof_autofold_release(*obj.GetEventPosition()):
+                self._roof_abort("release")
+            return
         if self._roof_drag is None:
             return
         if self._roof_release(*obj.GetEventPosition()):
@@ -1024,3 +1055,510 @@ class RoofTools(LiveBuilding):
         self._roof_draw = None
         self._live_clear()
         self.plotter.remove_actor("roof_draw", render=False)
+
+    # ------------------------------------------------------------------ Architectural add-ons (Dormer / Hip Dormer / Cupola)
+    def _roof_addon_size(self, mode: str | None = None) -> tuple[float, float, float]:
+        mode = mode or self.roof_kind
+        dims = self._roof_addon_dims.get(mode, list(ADDON_DEFAULTS["dormer"]))
+        return float(dims[0]), float(dims[1]), float(dims[2])
+
+    def _roof_addon_bar_changed(self) -> None:
+        if self.roof_kind not in ADDON_MODES:
+            return
+        w, d, h = self.roof_bar.addon_values()
+        self._roof_addon_dims[self.roof_kind] = [w, d, h]
+        self._roof_addon_cache = None
+        if self._roof_addon_hover_pos is not None and self.click_mode == "roof":
+            self._roof_addon_hover(*self._roof_addon_hover_pos)
+
+    def _roof_addon_typed(self, text: str) -> bool:
+        """VCB input in Dormer / Hip Dormer / Cupola mode: ``width, height``, ``width, depth, height``, or ``width``."""
+        if not text:
+            return False
+        from .. import cad
+
+        parts = [p.strip() for p in text.replace("×", ",").replace("x", ",").replace("X", ",").split(",") if p.strip()]
+        try:
+            vals = [float(cad.parse_length(p)) for p in parts]
+        except ValueError:
+            self._hint(f"{CHIP_TEXT[self.roof_kind]}: type width,height (e.g. 2.4,1.6) or width,depth,height")
+            return True
+        if not vals or any(v <= 0 for v in vals):
+            self._hint(f"{CHIP_TEXT[self.roof_kind]}: enter positive dimensions (e.g. 2.4,1.6)")
+            return True
+        w, d, h = self._roof_addon_size(self.roof_kind)
+        if len(vals) == 1:
+            w = max(0.4, vals[0])
+            if self.roof_kind == "cupola":
+                d = w
+        elif len(vals) == 2:
+            w = max(0.4, vals[0])
+            h = max(0.5, vals[1])
+            if self.roof_kind == "cupola":
+                d = w
+        else:
+            w = max(0.4, vals[0])
+            d = max(0.4, vals[1])
+            h = max(0.5, vals[2])
+        self._roof_addon_dims[self.roof_kind] = [w, d, h]
+        self.roof_bar.set_addon_values(w, d, h)
+        self._roof_addon_cache = None
+        if self._roof_addon_hover_pos is not None:
+            self._roof_addon_hover(*self._roof_addon_hover_pos)
+        self._hint(f"{CHIP_TEXT[self.roof_kind]} size {w:.2f} × {d:.2f} × {h:.2f} m · click a roof to place")
+        return True
+
+    def _roof_addon_preview_clear(self) -> None:
+        self._roof_addon_cache = None
+        self._roof_addon_hover_pos = None
+        plotter = getattr(self, "plotter", None)
+        if plotter is None:
+            return
+        plotter.remove_actor("roof_addon_preview", render=False)
+        plotter.remove_actor("roof_addon_preview_edges", render=False)
+
+    def _roof_addon_hover(self, x, y) -> None:
+        """Live hover ghost preview of the active dormer or cupola snapped onto the roof under the cursor."""
+        self._roof_addon_hover_pos = (x, y)
+        try:
+            hit = self._model_hit(x, y)
+        except Exception:
+            hit = None
+        bid = None if hit is None else hit.get("bid")
+        if bid is None:
+            if self._roof_addon_cache is not None:
+                self._roof_addon_preview_clear()
+                self.plotter.render()
+            return
+        b = self.project.building(int(bid))
+        if b is None or b.roof is None:
+            if self._roof_addon_cache is not None:
+                self._roof_addon_preview_clear()
+                self.plotter.render()
+            return
+        pos = hit.get("pos")
+        if pos is None:
+            rp = b.roof.outline.representative_point()
+            xy = (float(rp.x), float(rp.y))
+        else:
+            xy = (float(pos[0]), float(pos[1]))
+        addon_kind = ADDON_MODE_TO_KIND[self.roof_kind]
+        snapped_xy, heading = roof_complex.snap_addon_to_roof(b.roof, xy, addon_kind)
+        w, d, h = self._roof_addon_size(self.roof_kind)
+        key = (b.id, addon_kind, round(snapped_xy[0], 2), round(snapped_xy[1], 2), round(heading, 3),
+               round(w, 2), round(d, 2), round(h, 2))
+        if key == self._roof_addon_cache:
+            return
+        entry = {
+            "kind": addon_kind,
+            "xy": [float(snapped_xy[0]), float(snapped_xy[1])],
+            "heading": float(heading),
+            "width": w,
+            "depth": d,
+            "height": h,
+            "overhang": 0.25,
+        }
+        try:
+            solid = roof_complex.build_addon_solid(b.roof, entry)
+        except (FaceError, ValueError):
+            self._roof_addon_preview_clear()
+            return
+        self._roof_addon_cache = key
+        self._roof_addon_draw_ghost(solid)
+
+    def _roof_addon_draw_ghost(self, solid) -> None:
+        import pyvista as pv
+
+        from ..gui import lines_mesh
+
+        plotter = self.plotter
+        plotter.remove_actor("roof_addon_preview", render=False)
+        plotter.remove_actor("roof_addon_preview_edges", render=False)
+        colour = getattr(getattr(self, "view_style", None), "highlight", HANDLE_COLOUR)
+        V, F, _owner = solid.triangles()
+        if len(F):
+            faces_pv = np.hstack([np.full((len(F), 1), 3, dtype=np.int64), F.astype(np.int64)]).ravel()
+            mesh = pv.PolyData(np.asarray(V, float), faces_pv)
+            plotter.add_mesh(mesh, color=colour, opacity=0.42, name="roof_addon_preview",
+                             pickable=False, reset_camera=False)
+        edge_lines = [np.array([solid.vertices[a], solid.vertices[b]], float) for a, b in solid.edges()]
+        if edge_lines:
+            plotter.add_mesh(lines_mesh(edge_lines), color=colour, line_width=2.5, name="roof_addon_preview_edges",
+                             pickable=False, reset_camera=False, lighting=False)
+        plotter.render()
+
+    def _roof_commit_piece(self, b0, b1, piece, message: str, *, checkpoint: bool = True):
+        """Commit an updated RoofPiece *piece* on building *b0*/*b1* in one undo step (or amend when checkpoint=False)."""
+        if b1.roof is not None and b1.roof.solid.zones and not piece.solid.zones:
+            from .. import wallcut
+            import math
+            s, _kept, _lost = wallcut.recut(piece.solid, b1.roof.solid.zones, floor=-math.inf)
+            piece = replace(piece, solid=s)
+        nb = self.project._put_roof(b0, self.project._with_roof(b1, piece), checkpoint)
+        self.roof_editing = nb.id if self.click_mode == "roof" else self.roof_editing
+        self._after_model_change(select=[nb.id])
+        self._roof_bar_update()
+        self._roof_say(message)
+        return nb
+
+    def _roof_addon_click(self, b, x, y, hit) -> bool:
+        """Place the active dormer or cupola snapped to building *b*'s roof in one clean undo step."""
+        addon_kind = ADDON_MODE_TO_KIND[self.roof_kind]
+        try:
+            b0 = self.project._roof_target(b.id)
+            b1 = self.project.lifted(b0)
+        except (FaceError, ValueError) as e:
+            self._roof_say(str(e))
+            return True
+        base_piece = b1.roof
+        if base_piece is None:
+            try:
+                base_piece = roofs.build(RoofSpec("flat", overhang=0.0),
+                                         *roofs.walls_top(b1.solid, b1.polygon, b1.roof_z))
+            except (FaceError, ValueError) as e:
+                self._roof_say(str(e))
+                return True
+        pos = None if hit is None else hit.get("pos")
+        if pos is not None:
+            xy = (float(pos[0]), float(pos[1]))
+        else:
+            p2 = self._roof_plane_point(x, y, base_piece.eave)
+            if p2 is not None:
+                xy = (float(p2[0]), float(p2[1]))
+            else:
+                rp = base_piece.outline.representative_point()
+                xy = (float(rp.x), float(rp.y))
+        snapped_xy, heading = roof_complex.snap_addon_to_roof(base_piece, xy, addon_kind)
+        w, d, h = self._roof_addon_size(self.roof_kind)
+        try:
+            piece = roof_complex.add_roof_addon(
+                base_piece, addon_kind, snapped_xy, heading=heading, width=w, depth=d, height=h, overhang=0.25
+            )
+        except (FaceError, ValueError) as e:
+            self._roof_say(str(e))
+            return True
+        self._roof_addon_preview_clear()
+        self._roof_last = None
+        self._roof_autofold_last = None
+        label = roof_complex.ADDON_LABELS.get(addon_kind, CHIP_TEXT[self.roof_kind])
+        self._roof_commit_piece(b0, b1, piece, f"{label} added to building #{b0.id} · Ctrl+Z to undo")
+        return True
+
+    def clear_edited_roof_addons(self) -> bool:
+        """Remove all dormers and cupolas from the currently edited/selected roof in one undo step."""
+        b = self._roof_edited_building()
+        if b is None or b.roof is None or not b.roof.spec.extra.get("addons"):
+            return False
+        try:
+            b0 = self.project._roof_target(b.id)
+            piece = roof_complex.clear_roof_addons(b0.roof)
+        except (FaceError, ValueError) as e:
+            self._roof_say(str(e))
+            return False
+        self._roof_addon_preview_clear()
+        self._roof_last = None
+        self._roof_autofold_last = None
+        self._roof_commit_piece(b0, b0, piece, f"Cleared dormers and cupolas on building #{b0.id} · Ctrl+Z to undo")
+        return True
+
+    # ------------------------------------------------------------------ SketchUp-style Autofold (Fold / Pull)
+    @staticmethod
+    def _roof_top_geometry(piece):
+        """Return ``(top_vertices (k, 3), top_edges [(p, q)])`` for *piece*'s upward-facing roof surfaces."""
+        solid = piece.solid
+        N = solid.normals()
+        V = np.asarray(solid.vertices, float)
+        top_faces = [f for f in range(len(solid.faces)) if N[f][2] > 0.05]
+        vid_set = set()
+        edge_set = set()
+        for f in top_faces:
+            for loop in solid.faces[f]:
+                m = len(loop)
+                for i in range(m):
+                    a, b = loop[i], loop[(i + 1) % m]
+                    vid_set.add(a)
+                    edge_set.add((min(a, b), max(a, b)))
+        # Keep highest vertex per XY column so fascia undersides don't duplicate top dots
+        by_xy = {}
+        for i in sorted(vid_set):
+            key = (round(float(V[i, 0]), 4), round(float(V[i, 1]), 4))
+            if key not in by_xy or V[i, 2] > V[by_xy[key], 2]:
+                by_xy[key] = i
+        verts = [V[i] for i in by_xy.values()]
+        edges = [(V[a], V[b]) for a, b in sorted(edge_set)]
+        # On a flat roof (all top vertices at one Z), add a center apex dot to invite pulling up a peak
+        if verts:
+            zs = [float(p[2]) for p in verts]
+            if max(zs) - min(zs) < 1e-3:
+                rp = piece.outline.representative_point()
+                verts.append(np.array([float(rp.x), float(rp.y), max(zs)], float))
+        return verts, edges
+
+    def _roof_autofold_handles_draw(self, piece) -> None:
+        import pyvista as pv
+
+        from ..gui import lines_mesh
+
+        plotter = self.plotter
+        verts, edges = self._roof_top_geometry(piece)
+        colour = getattr(getattr(self, "view_style", None), "highlight", HANDLE_COLOUR)
+        if edges:
+            lines = [np.array([p, q], float) for p, q in edges]
+            plotter.add_mesh(lines_mesh(lines), color=colour, line_width=3, name="roof_handles",
+                             pickable=False, reset_camera=False, lighting=False)
+        if verts:
+            plotter.add_mesh(pv.PolyData(np.asarray(verts, float)), color=colour, point_size=11,
+                             render_points_as_spheres=True, name="roof_handle_dots",
+                             pickable=False, reset_camera=False, lighting=False)
+
+    def _roof_autofold_target(self, x, y):
+        """Find the Autofold vertex or ridge/edge target at screen (x, y) on the edited or clicked building."""
+        editable = getattr(self, "_editable", None)
+
+        def pick_on_piece(b, piece, hit_pos=None):
+            # 1. Check parametric ridge line first (higher priority for clean ridge pulling)
+            ridge = piece.ridge_line() if piece.parametric and piece.spec.kind != "drawn" else None
+            if ridge is not None and len(ridge) >= 1:
+                rpts = np.asarray(ridge, float)
+                rpx = [np.asarray(self._roof_screen(p), float) for p in rpts]
+                # Check ridge endpoints first
+                best_rv = None
+                for p, sp in zip(rpts, rpx):
+                    dist = float(np.linalg.norm(sp - (x, y)))
+                    if dist <= AUTOFOLD_GRAB_PX and (best_rv is None or dist < best_rv[0]):
+                        best_rv = (dist, p)
+                if best_rv is not None:
+                    p = best_rv[1]
+                    return {"bid": b.id, "mode": "vertex", "xy": p[:2].copy(), "anchor": p.copy(), "base_piece": piece}
+                # Then ridge segments
+                if len(rpts) >= 2:
+                    best_re = None
+                    for i in range(len(rpts) - 1):
+                        dist = _segment_px((x, y), rpx[i], rpx[i + 1])
+                        if dist <= AUTOFOLD_GRAB_PX and (best_re is None or dist < best_re[0]):
+                            best_re = (dist, rpts[i], rpts[i + 1])
+                    if best_re is not None:
+                        _, p, q = best_re
+                        return {"bid": b.id, "mode": "edge", "p_xy": p[:2].copy(), "q_xy": q[:2].copy(),
+                                "anchor": 0.5 * (p + q), "base_piece": piece}
+
+            # 2. Check top vertices and edges of the solid (works on custom/autofolded and complex hip roofs too)
+            verts, edges = self._roof_top_geometry(piece)
+            best_v = None
+            for p in verts:
+                sp = np.asarray(self._roof_screen(p), float)
+                dist = float(np.linalg.norm(sp - (x, y)))
+                if dist <= AUTOFOLD_GRAB_PX and (best_v is None or (dist - 0.1 * p[2]) < best_v[0]):
+                    best_v = (dist - 0.1 * p[2], p)
+            if best_v is not None:
+                p = best_v[1]
+                return {"bid": b.id, "mode": "vertex", "xy": p[:2].copy(), "anchor": p.copy(), "base_piece": piece}
+
+            best_e = None
+            for p, q in edges:
+                sp = np.asarray(self._roof_screen(p), float)
+                sq = np.asarray(self._roof_screen(q), float)
+                dist = _segment_px((x, y), sp, sq)
+                if dist <= AUTOFOLD_GRAB_PX and (best_e is None or dist < best_e[0]):
+                    best_e = (dist, p, q)
+            if best_e is not None:
+                _, p, q = best_e
+                return {"bid": b.id, "mode": "edge", "p_xy": p[:2].copy(), "q_xy": q[:2].copy(),
+                        "anchor": 0.5 * (p + q), "base_piece": piece}
+
+            # 3. Clicked on an open roof surface (e.g. flat roof): insert & pull up a new apex at the click point!
+            if hit_pos is not None:
+                p = np.asarray(hit_pos, float)
+                return {"bid": b.id, "mode": "vertex", "xy": p[:2].copy(), "anchor": p.copy(), "base_piece": piece}
+            return None
+
+        # First try grabbing handles directly on the currently edited building
+        b_ed = self._roof_edited_building()
+        if b_ed is not None and b_ed.roof is not None and (editable is None or editable(b_ed.id)):
+            t = pick_on_piece(b_ed, b_ed.roof, hit_pos=None)
+            if t is not None:
+                return t
+
+        # Otherwise raycast the building under the cursor
+        try:
+            hit = self._model_hit(x, y)
+        except Exception:
+            hit = None
+        bid = None if hit is None else hit.get("bid")
+        if bid is None:
+            return None
+        b = self.project.building(int(bid))
+        if b is None or (editable is not None and not editable(b.id)):
+            return None
+        piece = b.roof
+        if piece is None:
+            try:
+                b1 = self.project.lifted(b)
+                piece = b1.roof
+                if piece is None:
+                    piece = roofs.build(RoofSpec("flat", overhang=0.0),
+                                        *roofs.walls_top(b1.solid, b1.polygon, b1.roof_z))
+            except (FaceError, ValueError):
+                return None
+        pos = hit.get("pos")
+        if pos is None:
+            rp = piece.outline.representative_point()
+            pos = np.array([float(rp.x), float(rp.y), piece.top()], float)
+        return pick_on_piece(b, piece, hit_pos=pos)
+
+    def _roof_autofold_press(self, x, y) -> bool:
+        target = self._roof_autofold_target(x, y)
+        if target is None:
+            return False
+        bid = target["bid"]
+        try:
+            self.project._roof_target(bid)
+        except ValueError as e:
+            self._roof_say(str(e))
+            return True
+        self.roof_editing = bid
+        self._roof_autofold = {
+            **target,
+            "x0": float(x),
+            "y0": float(y),
+            "base": self.project.building_pose([bid]),
+            "axis": None,
+            "dir": None,
+            "dz": 0.0,
+            "dxy": (0.0, 0.0),
+            "dist": 0.0,
+            "piece": None,
+        }
+        return True
+
+    def _roof_autofold_move(self, x, y) -> bool:
+        d = self._roof_autofold
+        if d is None:
+            return False
+        move = np.array([x - d["x0"], y - d["y0"]], float)
+        if d["axis"] is None and np.linalg.norm(move) < DECIDE_PX:
+            return True
+        anchor = np.asarray(d["anchor"], float)
+        base_piece = d["base_piece"]
+
+        if d["axis"] is None:
+            up = np.array([0.0, 0.0, 1.0], float)
+            _c, along2, across2, _l, _w = base_piece.axes()
+            across = np.array([float(across2[0]), float(across2[1]), 0.0], float)
+            along = np.array([float(along2[0]), float(along2[1]), 0.0], float)
+
+            def lean(w):
+                s = np.subtract(self._roof_screen(anchor + w), self._roof_screen(anchor))
+                n = float(np.linalg.norm(s) * np.linalg.norm(move))
+                return abs(float(np.dot(s, move))) / n if n > 1e-9 else 0.0
+
+            score_z = lean(up)
+            score_ac = lean(across)
+            score_al = lean(along)
+            # Bias gently toward vertical +Z pull so dragging upward feels natural like SketchUp Autofold
+            if score_z >= 0.55 * max(score_ac, score_al, 1e-6):
+                d["axis"] = "z"
+                d["dir"] = up
+            elif score_ac >= score_al:
+                d["axis"] = "xy"
+                d["dir"] = across
+            else:
+                d["axis"] = "xy"
+                d["dir"] = along
+
+        s = np.subtract(self._roof_screen(anchor + d["dir"]), self._roof_screen(anchor))
+        if float(np.dot(s, s)) < 1e-9:
+            return True
+        dist = round(float(np.dot(move, s) / np.dot(s, s)), 3)
+        if abs(dist) < 1e-3:
+            return True
+        if d["axis"] == "z":
+            dz, dxy = dist, (0.0, 0.0)
+        else:
+            dz, dxy = 0.0, (float(d["dir"][0] * dist), float(d["dir"][1] * dist))
+
+        try:
+            if d["mode"] == "edge":
+                piece = roof_complex.autofold_lift_edge(base_piece, d["p_xy"], d["q_xy"], dz, dxy)
+            else:
+                piece = roof_complex.autofold_lift_vertex(base_piece, d["xy"], dz, dxy)
+        except (FaceError, ValueError) as e:
+            self._hint(str(e))
+            return True
+
+        d["dz"], d["dxy"], d["dist"], d["piece"] = dz, dxy, dist, piece
+        b0 = d["base"]["buildings"][d["bid"]]
+        nb = self.project._with_roof(b0, piece)
+        self._roof_live(nb)
+        verb = f"lifted {dz:+.2f} m" if d["axis"] == "z" else f"shifted {dist:+.2f} m"
+        self._hint(f"Fold / Pull {verb} · let go to keep, then type an exact distance")
+        return True
+
+    def _roof_autofold_release(self, x, y) -> bool:
+        d = self._roof_autofold
+        if d is None:
+            return False
+        self._roof_autofold = None
+        self._live_clear()
+        bid = d["bid"]
+        if d["piece"] is None:
+            self.roof_editing = bid
+            self._roof_bar_update()
+            self.plotter.render()
+            self._hint("Fold / Pull · drag any highlighted roof vertex or ridge up/sideways")
+            return True
+        try:
+            b0 = self.project._roof_target(bid)
+            b1 = self.project.lifted(b0)
+        except (FaceError, ValueError) as e:
+            self._roof_say(str(e))
+            self._roof_bar_update()
+            self.plotter.render()
+            return True
+        self._roof_last = None
+        self._roof_autofold_last = {
+            "bid": bid, "mode": d["mode"], "xy": d.get("xy"), "p_xy": d.get("p_xy"), "q_xy": d.get("q_xy"),
+            "axis": d["axis"], "dir": d["dir"], "base": d["base"], "base_piece": d["base_piece"],
+        }
+        verb = f"{d['dz']:+.2f} m" if d["axis"] == "z" else f"shifted {d['dist']:+.2f} m"
+        self._roof_commit_piece(b0, b1, d["piece"],
+                                f"Autofold roof on building #{bid} ({verb}) · type an exact value or Ctrl+Z to undo")
+        return True
+
+    def _roof_autofold_typed(self, text: str) -> bool:
+        """Replace the last Autofold drag distance with an exact typed VCB length (in the same undo step)."""
+        last = self._roof_autofold_last
+        b = self._roof_edited_building()
+        if last is None or b is None or b.id != last["bid"]:
+            return False
+        from .. import cad
+
+        try:
+            val = float(cad.parse_length(text))
+        except ValueError:
+            self._hint("Fold / Pull: type a distance in metres (e.g. 2.0 or -0.5)")
+            return True
+        if last["axis"] == "z":
+            dz, dxy = val, (0.0, 0.0)
+        else:
+            dz, dxy = 0.0, (float(last["dir"][0] * val), float(last["dir"][1] * val))
+        try:
+            if last["mode"] == "edge":
+                piece = roof_complex.autofold_lift_edge(last["base_piece"], last["p_xy"], last["q_xy"], dz, dxy)
+            else:
+                piece = roof_complex.autofold_lift_vertex(last["base_piece"], last["xy"], dz, dxy)
+            b0 = self.project._roof_target(b.id, base=last["base"])
+            b1 = self.project.lifted(b0)
+        except (FaceError, ValueError) as e:
+            self._roof_say(str(e))
+            return True
+        verb = f"{val:+.2f} m" if last["axis"] == "z" else f"shifted {val:+.2f} m"
+        self._roof_commit_piece(b0, b1, piece,
+                                f"Autofold roof on building #{b.id} ({verb}) · Ctrl+Z to undo", checkpoint=False)
+        return True
+
+    def _roof_autofold_drop(self) -> None:
+        if getattr(self, "_roof_autofold", None) is None:
+            return
+        self._roof_autofold = None
+        self._live_clear()

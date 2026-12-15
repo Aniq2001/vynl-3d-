@@ -7,15 +7,17 @@ its outside mask and the current pixel-to-metre scale, :func:`find_openings` fin
 2. End-to-face gaps between a free wall end and the face of a perpendicular wall ahead of it (0.45 to 2.1 m wide,
    covering standard doors even when the guessed wall-thickness scale overstates pixel sizes slightly).
 
-It also marks each wall's ``exterior`` flag (outside on one side, building on the other). An exterior gap with
-something drawn across at least 25 % of its length inside the wall band (glazing lines or a dark window cut) is a
-``"window"``; every other gap is a ``"door"``. No Qt here.
+It also marks each wall's ``exterior`` flag (outside on one side, building on the other). An exterior gap with a
+quarter-circle door swing arc stays a ``"door"`` even when a thin threshold line crosses the wall band; otherwise an
+exterior gap with something drawn across at least 25 % of its length inside the wall band (glazing lines or a dark
+window cut) is a ``"window"``; every other gap is a ``"door"``. No Qt here.
 """
 from __future__ import annotations
 
 import math
 
 import numpy as np
+from scipy import ndimage
 
 from .model import Opening, Scale, Wall
 
@@ -38,6 +40,12 @@ OUTSIDE_SAMPLES = 15
 # Window vs door classification
 WINDOW_DRAWN_SHARE = 0.25        # fraction of the gap's length with drawn pixels inside the wall band
 WINDOW_DARK_DELTA = 30.0         # grey levels darker than the adjacent room floor to count as drawn
+DOOR_SWING_OUTSIDE_PAPER = 180.0 # outside grey level at or above which out-swinging exterior doors are checked
+DOOR_SWING_ANGLES = 20           # number of angle samples along the quarter-circle swing arc
+DOOR_SWING_INNER_MAX = 0.35      # max hit share on the 0.55*R interior control ring (rejects solid fills)
+DOOR_SWING_ARC_STRONG = 0.65     # arc hit share that confirms a door swing on its own
+DOOR_SWING_ARC_WITH_LEAF = 0.45  # arc hit share that confirms a door swing together with a door leaf
+DOOR_SWING_LEAF_MIN = 0.45       # perpendicular door-leaf hit share required with DOOR_SWING_ARC_WITH_LEAF
 
 
 def find_openings(
@@ -362,11 +370,169 @@ def _make_opening(
     kind = "door"
     if exterior:
         inside_sign = +1 if o_neg else -1
-        if _has_window_drawing(horiz, pos, g0, g1, thick, inside_sign, gray, mask, T):
-            kind = "window"
+        if not _has_door_swing(horiz, pos, g0, g1, thick, inside_sign, gray, mask, wall_map, T):
+            if _has_window_drawing(horiz, pos, g0, g1, thick, inside_sign, gray, mask, T):
+                kind = "window"
     if horiz:
         return Opening(kind, g0, pos, g1, pos, thick, exterior=exterior)
     return Opening(kind, pos, g0, pos, g1, thick, exterior=exterior)
+
+
+def _side_floor_level(
+    horiz: bool,
+    pos: float,
+    a: int,
+    b: int,
+    half: float,
+    sign: int,
+    gray: np.ndarray,
+    T: float,
+) -> float:
+    """Median grey level of the strip adjacent to the wall band on side ``sign``."""
+    h, wd = gray.shape
+    flr_a = int(round(pos + sign * (half + 2.0)))
+    flr_b = int(round(pos + sign * (half + 2.0 + max(T, 4.0))))
+    if flr_a > flr_b:
+        flr_a, flr_b = flr_b, flr_a
+    if horiz:
+        flr_a, flr_b = max(0, flr_a), min(h, flr_b)
+        strip = gray[flr_a:flr_b, a:b]
+    else:
+        flr_a, flr_b = max(0, flr_a), min(wd, flr_b)
+        strip = gray[a:b, flr_a:flr_b]
+    return float(np.median(strip)) if strip.size else 255.0
+
+
+def _has_door_swing(
+    horiz: bool,
+    pos: float,
+    g0: float,
+    g1: float,
+    thick: float,
+    inside_sign: int,
+    gray: np.ndarray,
+    mask: np.ndarray,
+    wall_map: np.ndarray,
+    T: float,
+) -> bool:
+    """True when the opening has a thin quarter-circle door swing arc (and optional perpendicular leaf)."""
+    R = float(g1 - g0)
+    if R < 8.0:
+        return False
+    h, wd = gray.shape
+    half = max(1.0, thick / 2.0)
+    r_tol = max(2, int(round(0.05 * R)))
+    flank_gap = max(3, int(round(0.04 * R)))
+
+    a_lim = wd if horiz else h
+    a_clamped = max(0, int(round(g0)))
+    b_clamped = min(a_lim, int(round(g1)))
+    if b_clamped <= a_clamped:
+        return False
+
+    inside_level = _side_floor_level(horiz, pos, a_clamped, b_clamped, half, inside_sign, gray, T)
+    outside_level = _side_floor_level(horiz, pos, a_clamped, b_clamped, half, -inside_sign, gray, T)
+    signs = [inside_sign]
+    if outside_level >= DOOR_SWING_OUTSIDE_PAPER:
+        signs.append(-inside_sign)
+
+    # Local ROI covering all candidate arcs/leaves; pad wall_map by 2 px before dilation to avoid border artefacts.
+    pad = r_tol + flank_gap + 3
+    if horiz:
+        x_lo = max(0, int(math.floor(g0)) - pad)
+        x_hi = min(wd, int(math.ceil(g1)) + pad + 1)
+        y_lo = max(0, int(math.floor(pos - half - R)) - pad)
+        y_hi = min(h, int(math.ceil(pos + half + R)) + pad + 1)
+    else:
+        y_lo = max(0, int(math.floor(g0)) - pad)
+        y_hi = min(h, int(math.ceil(g1)) + pad + 1)
+        x_lo = max(0, int(math.floor(pos - half - R)) - pad)
+        x_hi = min(wd, int(math.ceil(pos + half + R)) + pad + 1)
+    if x_hi <= x_lo or y_hi <= y_lo:
+        return False
+
+    wx0, wx1 = max(0, x_lo - 2), min(wd, x_hi + 2)
+    wy0, wy1 = max(0, y_lo - 2), min(h, y_hi + 2)
+    wall_dil = ndimage.binary_dilation(wall_map[wy0:wy1, wx0:wx1], structure=np.ones((5, 5), dtype=bool))
+    wall_dil_roi = wall_dil[y_lo - wy0 : y_hi - wy0, x_lo - wx0 : x_hi - wx0]
+    mask_roi = mask[y_lo:y_hi, x_lo:x_hi]
+    gray_roi = gray[y_lo:y_hi, x_lo:x_hi]
+    rh, rw = mask_roi.shape
+
+    arc_angles = np.deg2rad(np.linspace(15.0, 78.0, DOOR_SWING_ANGLES))
+    arc_cos = np.cos(arc_angles)
+    arc_sin = np.sin(arc_angles)
+    drs = np.arange(-r_tol, r_tol + 1, dtype=np.float64)
+    dts = np.array([-0.75, 0.0, 0.75], dtype=np.float64)
+
+    inner_angles = np.deg2rad(np.linspace(20.0, 75.0, 18))
+    in_cos = np.cos(inner_angles)
+    in_sin = np.sin(inner_angles)
+    in_drs = np.array([-1.0, 0.0, 1.0], dtype=np.float64)
+
+    leaf_ts = np.linspace(0.15 * R, 0.95 * R, DOOR_SWING_ANGLES)
+    r_flank_in = R - r_tol - flank_gap
+    r_flank_out = R + r_tol + flank_gap
+
+    def _sample(drawn_roi: np.ndarray, aa: np.ndarray, pp: np.ndarray) -> np.ndarray:
+        if horiz:
+            rr = np.rint(pp).astype(np.intp) - y_lo
+            cc = np.rint(aa).astype(np.intp) - x_lo
+        else:
+            rr = np.rint(aa).astype(np.intp) - y_lo
+            cc = np.rint(pp).astype(np.intp) - x_lo
+        ok = (rr >= 0) & (rr < rh) & (cc >= 0) & (cc < rw)
+        out = np.zeros(rr.shape, dtype=bool)
+        out[ok] = drawn_roi[rr[ok], cc[ok]]
+        return out
+
+    for sign in signs:
+        side_level = inside_level if sign == inside_sign else outside_level
+        drawn_roi = (mask_roi | (gray_roi < side_level - WINDOW_DARK_DELTA)) & ~wall_dil_roi
+        if not drawn_roi.any():
+            continue
+        for h_along, dir_along in ((g0, 1.0), (g1, -1.0)):
+            for h_perp in (pos, pos + sign * half):
+                # 1. Reject solid dark fills / carpets / furniture blocks via the 0.55 * R interior ring.
+                r_in = 0.55 * R + in_drs[None, :]
+                aa_in = h_along + dir_along * (r_in * in_cos[:, None])
+                pp_in = h_perp + sign * (r_in * in_sin[:, None])
+                inner_hit = float(_sample(drawn_roi, aa_in, pp_in).any(axis=1).mean())
+                if inner_hit >= DOOR_SWING_INNER_MAX:
+                    continue
+
+                # 2. Sample the quarter-circle arc, requiring thin-stroke flanks on both radial sides.
+                r_arc = R + drs[None, :, None]
+                c = arc_cos[:, None, None]
+                s = arc_sin[:, None, None]
+                dt = dts[None, None, :]
+                aa_arc = h_along + dir_along * (r_arc * c - dt * s)
+                pp_arc = h_perp + sign * (r_arc * s + dt * c)
+                on_arc = _sample(drawn_roi, aa_arc, pp_arc).any(axis=(1, 2))
+                flank_in = _sample(
+                    drawn_roi,
+                    h_along + dir_along * r_flank_in * arc_cos,
+                    h_perp + sign * r_flank_in * arc_sin,
+                )
+                flank_out = _sample(
+                    drawn_roi,
+                    h_along + dir_along * r_flank_out * arc_cos,
+                    h_perp + sign * r_flank_out * arc_sin,
+                )
+                arc_hit = float((on_arc & ~(flank_in | flank_out)).mean())
+                if arc_hit >= DOOR_SWING_ARC_STRONG:
+                    return True
+                if arc_hit < DOOR_SWING_ARC_WITH_LEAF:
+                    continue
+
+                # 3. Check the perpendicular door leaf line from the hinge along t in [0.15*R, 0.95*R].
+                aa_lf = np.broadcast_to(h_along + drs[None, :], (len(leaf_ts), len(drs)))
+                pp_lf = np.broadcast_to(h_perp + sign * leaf_ts[:, None], (len(leaf_ts), len(drs)))
+                leaf_hit = float(_sample(drawn_roi, aa_lf, pp_lf).any(axis=1).mean())
+                if leaf_hit >= DOOR_SWING_LEAF_MIN:
+                    return True
+
+    return False
 
 
 def _has_window_drawing(
@@ -385,39 +551,32 @@ def _has_window_drawing(
     half = max(1.0, thick / 2.0)
     a = int(round(g0))
     b = int(round(g1))
-    # Trim 2 px at each jamb so wall-end antialiasing doesn't count as glazing.
-    if b - a > 6:
-        a += 2
-        b -= 2
+    # Trim proportionally at each jamb so wall-end antialiasing doesn't count as glazing.
+    trim = min(6, max(2, int(round(0.06 * (b - a)))))
+    if b - a > 2 * trim + 2:
+        a += trim
+        b -= trim
     p0 = int(math.floor(pos - half))
     p1 = int(math.ceil(pos + half))
-    flr_a = int(round(pos + inside_sign * (half + 2.0)))
-    flr_b = int(round(pos + inside_sign * (half + 2.0 + max(T, 4.0))))
-    if flr_a > flr_b:
-        flr_a, flr_b = flr_b, flr_a
 
     if horiz:
         a, b = max(0, a), min(wd, b)
         p0, p1 = max(0, p0), min(h, p1)
-        flr_a, flr_b = max(0, flr_a), min(h, flr_b)
         if b <= a or p1 <= p0:
             return False
         band_g = gray[p0:p1, a:b]
         band_m = mask[p0:p1, a:b]
-        floor = gray[flr_a:flr_b, a:b]
         axis = 0
     else:
         a, b = max(0, a), min(h, b)
         p0, p1 = max(0, p0), min(wd, p1)
-        flr_a, flr_b = max(0, flr_a), min(wd, flr_b)
         if b <= a or p1 <= p0:
             return False
         band_g = gray[a:b, p0:p1]
         band_m = mask[a:b, p0:p1]
-        floor = gray[a:b, flr_a:flr_b]
         axis = 1
 
-    floor_level = float(np.median(floor)) if floor.size else 255.0
+    floor_level = _side_floor_level(horiz, pos, a, b, half, inside_sign, gray, T)
     drawn = band_m | (band_g < floor_level - WINDOW_DARK_DELTA)
     return float(drawn.any(axis=axis).mean()) >= WINDOW_DRAWN_SHARE
 

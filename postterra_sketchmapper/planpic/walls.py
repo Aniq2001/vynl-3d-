@@ -361,3 +361,409 @@ def _snap_corners(hor: list[Wall], ver: list[Wall], T: float) -> tuple[list[Wall
             y1 = best_bot[1]
         new_ver.append(Wall(x, y0, x, y1, th, exterior=v.exterior))
     return new_hor, new_ver
+
+
+def _wall_span(w: Wall, horiz: bool) -> tuple[float, float, float]:
+    """Return ``(start, end, axis_pos)`` for a horizontal or vertical wall."""
+    if horiz:
+        return w.x0, w.x1, w.y0
+    return w.y0, w.y1, w.x0
+
+
+def _weighted_median(values: np.ndarray, weights: np.ndarray) -> float:
+    """Weighted median of 1-D arrays *values* and non-negative *weights*."""
+    order = np.argsort(values)
+    v = values[order]
+    w = weights[order]
+    cum = np.cumsum(w)
+    half = 0.5 * float(cum[-1])
+    idx = int(np.searchsorted(cum, half))
+    return float(v[min(idx, len(v) - 1)])
+
+
+def _cavity_fill(
+    mask: np.ndarray,
+    horiz: bool,
+    p_lo: float,
+    t_lo: float,
+    p_hi: float,
+    t_hi: float,
+    s_lo: float,
+    s_hi: float,
+) -> float | None:
+    """Fraction of dark stroke pixels strictly inside the cavity between two parallel outlines."""
+    c0 = int(math.ceil(p_lo + 0.5 * t_lo))
+    c1 = int(math.floor(p_hi - 0.5 * t_hi))
+    if c1 <= c0:
+        return None
+    if c1 - c0 >= 4:
+        c0 += 1
+        c1 -= 1
+    h, w = mask.shape
+    perp_max = h if horiz else w
+    along_max = w if horiz else h
+    c0 = max(0, min(perp_max, c0))
+    c1 = max(0, min(perp_max, c1))
+    s0 = max(0, min(along_max, int(math.ceil(s_lo))))
+    s1 = max(0, min(along_max, int(math.floor(s_hi))))
+    if c1 <= c0 or s1 <= s0:
+        return None
+    region = mask[c0:c1, s0:s1] if horiz else mask[s0:s1, c0:c1]
+    return float(region.mean())
+
+
+def _collect_hollow_candidates(
+    walls: list[Wall],
+    mask: np.ndarray,
+    horiz: bool,
+    T: float,
+    sep_min: float,
+    sep_max: float,
+    max_line_t: float,
+) -> list[tuple[int, int, float, float, float, float]]:
+    """Collect parallel thin-outline candidate pairs ``(i, j, sep, ov_lo, ov_hi, ov)`` with ``pos_i < pos_j``."""
+    n = len(walls)
+    if n < 2:
+        return []
+    spans = [_wall_span(w, horiz) for w in walls]
+    order = sorted(range(n), key=lambda k: spans[k][2])
+    min_cavity = max(1.0, 0.5 * T)
+    cands: list[tuple[int, int, float, float, float, float]] = []
+    for a_pos in range(n):
+        i = order[a_pos]
+        wi = walls[i]
+        ti = wi.thickness
+        if ti > max_line_t:
+            continue
+        a0, a1, pi = spans[i]
+        len_i = a1 - a0
+        for b_pos in range(a_pos + 1, n):
+            j = order[b_pos]
+            b0, b1, pj = spans[j]
+            sep = pj - pi
+            if sep > sep_max:
+                break
+            if sep < sep_min:
+                continue
+            wj = walls[j]
+            tj = wj.thickness
+            if tj > max_line_t:
+                continue
+            if max(ti, tj) > 2.2 * min(ti, tj):
+                continue
+            if sep - 0.5 * (ti + tj) < min_cavity:
+                continue
+            ov_lo = max(a0, b0)
+            ov_hi = min(a1, b1)
+            ov = ov_hi - ov_lo
+            len_j = b1 - b0
+            if ov < max(2.0 * T, 0.35 * min(len_i, len_j)):
+                continue
+            fill = _cavity_fill(mask, horiz, pi, ti, pj, tj, ov_lo, ov_hi)
+            if fill is None or fill > HOLLOW_MAX_FILL:
+                continue
+            cands.append((i, j, sep, ov_lo, ov_hi, ov))
+    return cands
+
+
+def _match_hollow_pairs(
+    cands: list[tuple[int, int, float, float, float, float]],
+    W_sep: float,
+    T: float,
+) -> tuple[list[tuple[int, int, float, float, float, float]], dict[int, list[tuple[float, float]]]]:
+    """Greedy 1-to-many pairing along each outline's single wall side with non-overlapping spans."""
+    ranked = sorted(cands, key=lambda c: (-c[5], abs(c[2] - W_sep)))
+    side: dict[int, int] = {}
+    spans: dict[int, list[tuple[float, float]]] = {}
+    matched: list[tuple[int, int, float, float, float, float]] = []
+    ov_tol = max(2.0, 0.5 * T)
+
+    for cand in ranked:
+        i, j, sep, ov_lo, ov_hi, ov = cand
+        if side.get(i, 1) != 1 or side.get(j, -1) != -1:
+            continue
+        if any(min(ov_hi, s1) - max(ov_lo, s0) > ov_tol for s0, s1 in spans.get(i, ())):
+            continue
+        if any(min(ov_hi, s1) - max(ov_lo, s0) > ov_tol for s0, s1 in spans.get(j, ())):
+            continue
+        side[i] = 1
+        side[j] = -1
+        spans.setdefault(i, []).append((ov_lo, ov_hi))
+        spans.setdefault(j, []).append((ov_lo, ov_hi))
+        matched.append(cand)
+    return matched, spans
+
+
+def _emit_consolidated_walls(
+    walls: list[Wall],
+    matched: list[tuple[int, int, float, float, float, float]],
+    spans: dict[int, list[tuple[float, float]]],
+    horiz: bool,
+    W_sep: float,
+    T_eff: float,
+) -> list[Wall]:
+    """Turn matched outline pairs into thick walls (with L-corner overhang extension) and drop thin unpaired lines."""
+    out: list[Wall] = []
+    paired: set[int] = set()
+    max_overhang = HOLLOW_OVERHANG_W * W_sep
+
+    for i, j, _sep, ov_lo, ov_hi, _ov in matched:
+        paired.add(i)
+        paired.add(j)
+        wi, wj = walls[i], walls[j]
+        a0_i, a1_i, pos_i = _wall_span(wi, horiz)
+        a0_j, a1_j, pos_j = _wall_span(wj, horiz)
+        c_lo, c_hi = ov_lo, ov_hi
+
+        # Extend an overhanging outer face at a free L-corner end when overhang <= HOLLOW_OVERHANG_W * W_sep.
+        if a0_i < ov_lo and (ov_lo - a0_i) <= max_overhang:
+            if not any(s0 < ov_lo - 1e-6 for s0, _ in spans.get(i, ())):
+                c_lo = a0_i
+        elif a0_j < ov_lo and (ov_lo - a0_j) <= max_overhang:
+            if not any(s0 < ov_lo - 1e-6 for s0, _ in spans.get(j, ())):
+                c_lo = a0_j
+
+        if a1_i > ov_hi and (a1_i - ov_hi) <= max_overhang:
+            if not any(s1 > ov_hi + 1e-6 for _, s1 in spans.get(i, ())):
+                c_hi = a1_i
+        elif a1_j > ov_hi and (a1_j - ov_hi) <= max_overhang:
+            if not any(s1 > ov_hi + 1e-6 for _, s1 in spans.get(j, ())):
+                c_hi = a1_j
+
+        pos = 0.5 * (pos_i + pos_j)
+        thick = abs(pos_j - pos_i) + 0.5 * (wi.thickness + wj.thickness)
+        if horiz:
+            out.append(Wall(c_lo, pos, c_hi, pos, thick, exterior=False))
+        else:
+            out.append(Wall(pos, c_lo, pos, c_hi, thick, exterior=False))
+
+    min_keep_t = HOLLOW_KEEP_THICK_SHARE * T_eff
+    for k, w in enumerate(walls):
+        if k not in paired and w.thickness >= min_keep_t:
+            out.append(w)
+    return out
+
+
+def _consolidate_hollow_walls(
+    hor: list[Wall],
+    ver: list[Wall],
+    mask: np.ndarray,
+    T: float,
+) -> tuple[list[Wall], list[Wall], float]:
+    """Detect and consolidate double-line hollow CAD walls into single solid walls of true thickness.
+
+    Returns ``(hor, ver, T_eff)`` where ``T_eff`` equals ``W_sep + median_line_t`` when consolidation runs,
+    or the original ``(hor, ver, T)`` unchanged when the plan is not a hollow-wall drawing.
+    """
+    if T > HOLLOW_MAX_T or not hor or not ver:
+        return hor, ver, T
+
+    all_walls = hor + ver
+    xs = [w.x0 for w in all_walls] + [w.x1 for w in all_walls]
+    ys = [w.y0 for w in all_walls] + [w.y1 for w in all_walls]
+    plan_w = max(xs) - min(xs)
+    plan_h = max(ys) - min(ys)
+    if plan_w <= 0 or plan_h <= 0:
+        return hor, ver, T
+
+    max_dim = float(max(mask.shape[:2]))
+    sep_min = max(4.0, 1.8 * T)
+    sep_max = min(60.0, max(24.0, 0.06 * max_dim), HOLLOW_MAX_PLAN_SHARE * min(plan_w, plan_h))
+    if sep_max < sep_min:
+        return hor, ver, T
+
+    max_line_t = max(2.2 * T, T + 3.0)
+    h_cands = _collect_hollow_candidates(hor, mask, True, T, sep_min, sep_max, max_line_t)
+    v_cands = _collect_hollow_candidates(ver, mask, False, T, sep_min, sep_max, max_line_t)
+    if not h_cands or not v_cands:
+        return hor, ver, T
+
+    # Find the globally dominant separation cluster that appears in both horizontal and vertical walls.
+    all_cands = h_cands + v_cands
+    best_score = 0.0
+    best_center = 0.0
+    for c in all_cands:
+        s = c[2]
+        win = max(2.5, 0.25 * s)
+        h_wt = sum(x[5] for x in h_cands if abs(x[2] - s) <= win)
+        if h_wt <= 0.0:
+            continue
+        v_wt = sum(x[5] for x in v_cands if abs(x[2] - s) <= win)
+        if v_wt <= 0.0:
+            continue
+        score = h_wt + v_wt
+        if score > best_score:
+            best_score = score
+            best_center = s
+    if best_score <= 0.0:
+        return hor, ver, T
+
+    win0 = max(2.5, 0.25 * best_center)
+    cluster0 = [c for c in all_cands if abs(c[2] - best_center) <= win0]
+    W_sep = _weighted_median(
+        np.array([c[2] for c in cluster0], dtype=np.float64),
+        np.array([c[5] for c in cluster0], dtype=np.float64),
+    )
+    if not (sep_min <= W_sep <= sep_max):
+        return hor, ver, T
+
+    tol_sep = max(2.5, 0.28 * W_sep)
+    h_in = [c for c in h_cands if abs(c[2] - W_sep) <= tol_sep]
+    v_in = [c for c in v_cands if abs(c[2] - W_sep) <= tol_sep]
+    h_matched, h_spans = _match_hollow_pairs(h_in, W_sep, T)
+    v_matched, v_spans = _match_hollow_pairs(v_in, W_sep, T)
+
+    if len(h_matched) < 1 or len(v_matched) < 1 or (len(h_matched) + len(v_matched)) < HOLLOW_MIN_PAIRS:
+        return hor, ver, T
+
+    total_len = sum(w.length for w in all_walls)
+    matched_len = sum(2.0 * c[5] for c in h_matched) + sum(2.0 * c[5] for c in v_matched)
+    if total_len <= 0.0 or matched_len < HOLLOW_MIN_COVERAGE * total_len:
+        return hor, ver, T
+
+    matched_all = h_matched + v_matched
+    m_seps = np.array([c[2] for c in matched_all], dtype=np.float64)
+    m_ovs = np.array([c[5] for c in matched_all], dtype=np.float64)
+    W_sep = _weighted_median(m_seps, m_ovs)
+    if not (sep_min <= W_sep <= sep_max):
+        return hor, ver, T
+    mad = _weighted_median(np.abs(m_seps - W_sep), m_ovs)
+    if mad > max(2.0, 0.20 * W_sep):
+        return hor, ver, T
+
+    paired_h = {idx for i, j, *_ in h_matched for idx in (i, j)}
+    paired_v = {idx for i, j, *_ in v_matched for idx in (i, j)}
+    line_thicks = [hor[idx].thickness for idx in paired_h] + [ver[idx].thickness for idx in paired_v]
+    median_line_t = float(np.median(line_thicks))
+    T_eff = W_sep + median_line_t
+
+    new_hor = _emit_consolidated_walls(hor, h_matched, h_spans, True, W_sep, T_eff)
+    new_ver = _emit_consolidated_walls(ver, v_matched, v_spans, False, W_sep, T_eff)
+
+    new_hor = _merge_collinear(new_hor, T_eff, JOIN_GAP_T * T_eff)
+    new_ver = _merge_collinear(new_ver, T_eff, JOIN_GAP_T * T_eff)
+
+    new_hor, new_ver = _snap_corners(new_hor, new_ver, T_eff)
+    new_hor, new_ver = _snap_corners(new_hor, new_ver, T_eff)
+
+    new_hor = _merge_collinear(new_hor, T_eff, OVERLAP_JOIN_T * T_eff, thick_ratio=2.6)
+    new_ver = _merge_collinear(new_ver, T_eff, OVERLAP_JOIN_T * T_eff, thick_ratio=2.6)
+    return new_hor, new_ver, T_eff
+
+
+def _align_wall_axes(walls: list[Wall], T: float) -> list[Wall]:
+    """Align non-overlapping collinear wall segments within ``min(3.0, 0.30 * T)`` and compatible thickness
+    onto a length-weighted common axis so T-junctions and door gaps line up cleanly."""
+    tol = min(ALIGN_MAX_PX, ALIGN_MAX_T * T)
+    if len(walls) < 2 or tol <= 0.0:
+        return list(walls)
+
+    horiz = walls[0].horizontal
+    spans = [_wall_span(w, horiz) for w in walls]
+    lengths = [s[1] - s[0] for s in spans]
+    order = sorted(range(len(walls)), key=lambda i: -lengths[i])
+
+    # Each cluster: [member_indices, weighted_axis, total_weight]
+    clusters: list[list] = []
+    for idx in order:
+        a0, a1, ap = spans[idx]
+        alen = lengths[idx]
+        at = walls[idx].thickness
+        best_c: list | None = None
+        best_d = tol + 1.0
+        for cl in clusters:
+            d = abs(ap - cl[1])
+            if d > tol or d >= best_d:
+                continue
+            members: list[int] = cl[0]
+            # Require compatible thickness and non-overlapping spans with every existing member.
+            if any(
+                max(at, walls[m].thickness) > THICK_RATIO_MAX * min(at, walls[m].thickness)
+                for m in members
+            ):
+                continue
+            if any(min(a1, spans[m][1]) - max(a0, spans[m][0]) > 0.0 for m in members):
+                continue
+            new_w = cl[2] + alen
+            new_axis = (cl[1] * cl[2] + ap * alen) / new_w
+            if abs(ap - new_axis) > tol or any(abs(spans[m][2] - new_axis) > tol for m in members):
+                continue
+            best_d = d
+            best_c = cl
+        if best_c is not None:
+            best_c[0].append(idx)
+            new_w = best_c[2] + alen
+            best_c[1] = (best_c[1] * best_c[2] + ap * alen) / new_w
+            best_c[2] = new_w
+        else:
+            clusters.append([[idx], ap, alen])
+
+    aligned_pos: dict[int, float] = {}
+    for members, axis, _ in clusters:
+        if len(members) >= 2:
+            for m in members:
+                aligned_pos[m] = axis
+
+    out: list[Wall] = []
+    for idx, w in enumerate(walls):
+        if idx not in aligned_pos:
+            out.append(w)
+        else:
+            pos = aligned_pos[idx]
+            if horiz:
+                out.append(Wall(w.x0, pos, w.x1, pos, w.thickness, exterior=w.exterior))
+            else:
+                out.append(Wall(pos, w.y0, pos, w.y1, w.thickness, exterior=w.exterior))
+    return out
+
+
+def _drop_isolated_stubs(hor: list[Wall], ver: list[Wall], T: float) -> tuple[list[Wall], list[Wall]]:
+    """Conservatively drop tiny floating stubs (< 3.5 * T) that touch no perpendicular wall (within 2.5 * T)
+    and have no collinear neighbor within opening reach (<= 18 * T). Active only when total walls >= 6."""
+    if len(hor) + len(ver) < STUB_MIN_WALLS:
+        return hor, ver
+
+    max_stub_len = STUB_MAX_LEN_T * T
+    perp_tol = STUB_PERP_DIST_T * T
+    collinear_gap = STUB_COLLINEAR_GAP_T * T
+
+    def _touches_perp(w: Wall, perps: list[Wall], horiz: bool) -> bool:
+        if horiz:
+            hx0, hx1, hy, hhalf = w.x0, w.x1, w.y0, 0.5 * w.thickness
+            for v in perps:
+                vx, vhalf, vy0, vy1 = v.x0, 0.5 * v.thickness, v.y0, v.y1
+                dx = max(0.0, hx0 - (vx + vhalf), (vx - vhalf) - hx1)
+                dy = max(0.0, (hy - hhalf) - vy1, vy0 - (hy + hhalf))
+                if dx <= perp_tol and dy <= perp_tol:
+                    return True
+        else:
+            vx, vhalf, vy0, vy1 = w.x0, 0.5 * w.thickness, w.y0, w.y1
+            for h in perps:
+                hx0, hx1, hy, hhalf = h.x0, h.x1, h.y0, 0.5 * h.thickness
+                dx = max(0.0, hx0 - (vx + vhalf), (vx - vhalf) - hx1)
+                dy = max(0.0, (hy - hhalf) - vy1, vy0 - (hy + hhalf))
+                if dx <= perp_tol and dy <= perp_tol:
+                    return True
+        return False
+
+    def _has_collinear_neighbor(idx: int, same: list[Wall], horiz: bool) -> bool:
+        w = same[idx]
+        a0, a1, ap = _wall_span(w, horiz)
+        for j, other in enumerate(same):
+            if j == idx:
+                continue
+            b0, b1, bp = _wall_span(other, horiz)
+            pos_tol = max(COLLINEAR_OFFSET_T * T, 0.5 * max(w.thickness, other.thickness))
+            if abs(ap - bp) <= pos_tol and (max(a0, b0) - min(a1, b1)) <= collinear_gap:
+                return True
+        return False
+
+    kept_hor = [
+        w for i, w in enumerate(hor)
+        if w.length >= max_stub_len or _touches_perp(w, ver, True) or _has_collinear_neighbor(i, hor, True)
+    ]
+    kept_ver = [
+        w for i, w in enumerate(ver)
+        if w.length >= max_stub_len or _touches_perp(w, hor, False) or _has_collinear_neighbor(i, ver, False)
+    ]
+    return kept_hor, kept_ver

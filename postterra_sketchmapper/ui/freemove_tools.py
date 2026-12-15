@@ -578,56 +578,62 @@ class FreeMoveBar(QtWidgets.QWidget):
 
     def apply_theme(self) -> None:
         """Apply crisp theme-aware styling matching PostTerra SketchMapper's glass cards."""
-        pal = th.palette()
-        text = pal["text"]
-        muted = pal["muted"]
-        accent = pal["accent"]
-        on_accent = pal["on_accent"]
-        chip = pal["glass_strong"]
-        hover = pal["glass_hover"]
-        edge = pal["glass_edge"]
-        line = pal["glass_line"]
-        self.setStyleSheet(f"""
-            QWidget#FreeMoveBar {{ background: transparent; }}
-            QLabel#FreeMoveLabel {{
-                color: {muted}; font-size: 11px; font-weight: 600;
-                background: transparent; border: none; padding: 0 1px;
-            }}
-            QFrame#FreeMoveDivider {{ background: {line}; border: none; }}
-            QDoubleSpinBox#FreeMoveSpin {{
-                background: {chip}; color: {text}; border: 1px solid {line};
-                border-radius: 7px; padding: 2px 5px; font-size: 11px; min-height: 22px;
-            }}
-            QDoubleSpinBox#FreeMoveSpin:focus {{ border-color: {accent}; }}
-            QToolButton#FreeMoveToggle {{
-                background: {chip}; color: {text}; border: 1px solid {edge};
-                border-radius: 8px; padding: 3px 9px; font-size: 11px; font-weight: 600; min-height: 22px;
-            }}
-            QToolButton#FreeMoveToggle:checked {{
-                background: {accent}; color: {on_accent}; border-color: {accent};
-            }}
-            QToolButton#FreeMoveToggle:hover {{ border-color: {accent}; }}
-            QToolButton#FreeMoveChip, QToolButton#FreeMovePreset {{
-                background: {chip}; color: {text}; border: 1px solid {line};
-                border-radius: 7px; padding: 2px 6px; font-size: 11px; font-weight: 500; min-height: 22px;
-            }}
-            QToolButton#FreeMoveChip:hover, QToolButton#FreeMovePreset:hover {{
-                background: {hover}; border-color: {accent};
-            }}
-            QToolButton#FreeMoveAxis_x, QToolButton#FreeMoveAxis_y, QToolButton#FreeMoveAxis_z {{
-                background: {chip}; color: {muted}; border: 1px solid {line};
-                border-radius: 6px; padding: 2px 2px; font-size: 10px; font-weight: 700; min-height: 22px;
-            }}
-            QToolButton#FreeMoveAxis_x:checked {{
-                background: {AXIS_COLORS['x']}; color: #ffffff; border-color: {AXIS_COLORS['x']};
-            }}
-            QToolButton#FreeMoveAxis_y:checked {{
-                background: {AXIS_COLORS['y']}; color: #ffffff; border-color: {AXIS_COLORS['y']};
-            }}
-            QToolButton#FreeMoveAxis_z:checked {{
-                background: {AXIS_COLORS['z']}; color: #ffffff; border-color: {AXIS_COLORS['z']};
-            }}
-        """)
+        if getattr(self, "_applying_theme", False):
+            return
+        self._applying_theme = True
+        try:
+            pal = th.palette()
+            text = pal["text"]
+            muted = pal["muted"]
+            accent = pal["accent"]
+            on_accent = pal["on_accent"]
+            chip = pal["glass_strong"]
+            hover = pal["glass_hover"]
+            edge = pal["glass_edge"]
+            line = pal["glass_line"]
+            self.setStyleSheet(f"""
+                QWidget#FreeMoveBar {{ background: transparent; }}
+                QLabel#FreeMoveLabel {{
+                    color: {muted}; font-size: 11px; font-weight: 600;
+                    background: transparent; border: none; padding: 0 1px;
+                }}
+                QFrame#FreeMoveDivider {{ background: {line}; border: none; }}
+                QDoubleSpinBox#FreeMoveSpin {{
+                    background: {chip}; color: {text}; border: 1px solid {line};
+                    border-radius: 7px; padding: 2px 5px; font-size: 11px; min-height: 22px;
+                }}
+                QDoubleSpinBox#FreeMoveSpin:focus {{ border-color: {accent}; }}
+                QToolButton#FreeMoveToggle {{
+                    background: {chip}; color: {text}; border: 1px solid {edge};
+                    border-radius: 8px; padding: 3px 9px; font-size: 11px; font-weight: 600; min-height: 22px;
+                }}
+                QToolButton#FreeMoveToggle:checked {{
+                    background: {accent}; color: {on_accent}; border-color: {accent};
+                }}
+                QToolButton#FreeMoveToggle:hover {{ border-color: {accent}; }}
+                QToolButton#FreeMoveChip, QToolButton#FreeMovePreset {{
+                    background: {chip}; color: {text}; border: 1px solid {line};
+                    border-radius: 7px; padding: 2px 6px; font-size: 11px; font-weight: 500; min-height: 22px;
+                }}
+                QToolButton#FreeMoveChip:hover, QToolButton#FreeMovePreset:hover {{
+                    background: {hover}; border-color: {accent};
+                }}
+                QToolButton#FreeMoveAxis_x, QToolButton#FreeMoveAxis_y, QToolButton#FreeMoveAxis_z {{
+                    background: {chip}; color: {muted}; border: 1px solid {line};
+                    border-radius: 6px; padding: 2px 2px; font-size: 10px; font-weight: 700; min-height: 22px;
+                }}
+                QToolButton#FreeMoveAxis_x:checked {{
+                    background: {AXIS_COLORS['x']}; color: #ffffff; border-color: {AXIS_COLORS['x']};
+                }}
+                QToolButton#FreeMoveAxis_y:checked {{
+                    background: {AXIS_COLORS['y']}; color: #ffffff; border-color: {AXIS_COLORS['y']};
+                }}
+                QToolButton#FreeMoveAxis_z:checked {{
+                    background: {AXIS_COLORS['z']}; color: #ffffff; border-color: {AXIS_COLORS['z']};
+                }}
+            """)
+        finally:
+            self._applying_theme = False
 
     def paintEvent(self, event):
         if not self._glass_attached:
@@ -640,7 +646,7 @@ class FreeMoveBar(QtWidgets.QWidget):
 
     def changeEvent(self, event):
         super().changeEvent(event)
-        if event.type() in (QtCore.QEvent.PaletteChange, QtCore.QEvent.StyleChange):
+        if event.type() == QtCore.QEvent.PaletteChange and not getattr(self, "_applying_theme", False):
             self.apply_theme()
 
     # ---- state getters / setters

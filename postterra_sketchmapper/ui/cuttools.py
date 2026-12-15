@@ -213,15 +213,41 @@ class LiveBuilding:
         self._style_actor(actor)
 
 
+def _parse_line_typed(text: str) -> tuple[float, float | None]:
+    """Parse ``length`` or ``length @angle`` (also ``length <angle`` or ``length, angle``) for Line / Slice mode."""
+    from .. import cad
+
+    raw = (text or "").strip()
+    if not raw:
+        raise ValueError("Type a length or length @angle, e.g. 4 @30")
+    m = re.match(r"^(.+?)\s*[@<]\s*(.+)$", raw)
+    if m:
+        length = cad.parse_length(m.group(1).strip())
+        angle = cad.parse_angle(m.group(2).strip())
+        return abs(length), angle
+    if "," in raw:
+        parts = [p.strip() for p in raw.split(",", 1)]
+        if len(parts) == 2 and parts[1]:
+            length = cad.parse_length(parts[0])
+            angle = cad.parse_angle(parts[1])
+            return abs(length), angle
+    return abs(cad.parse_length(raw)), None
+
+
 class CutTools(LiveBuilding):
     def _init_cut_tools(self):
         kind = str(store.settings().value(SHAPE_KEY, "square") or "square")
         self.cut_shape_kind = kind if kind in CUT_SHAPES else "square"
+        self.cut_slice_block = False
+        self.cut_separate_part = False
         self._cut = None  # the shape under way: {"stage": "draw" | "push", "fd", "shape", "pts", "straight", ...}
         host = self.plotter.interactor.parentWidget() if hasattr(self.plotter, "interactor") else self
         self.cut_chips = CutChips(host)
         self.cut_chips.set_index(CUT_SHAPES.index(self.cut_shape_kind))
+        self.cut_chips.sync_mode(self.cut_shape_kind)
         self.cut_chips.changed.connect(lambda i: self.choose_cut_shape(CUT_SHAPES[i]))
+        self.cut_chips.slice_toggled.connect(self.set_cut_slice_block)
+        self.cut_chips.separate_toggled.connect(self.set_cut_separate_part)
         glass = getattr(self, "glass", None)
         if glass is not None:
             glass.attach(self.cut_chips, 12, blur_radius=10)
@@ -236,9 +262,47 @@ class CutTools(LiveBuilding):
             self._cut_keys = _CutKeys(self)
             self.plotter.interactor.installEventFilter(self._cut_keys)
 
-    # ------------------------------------------------------------------ the shape chosen
+    # ------------------------------------------------------------------ the shape chosen & option toggles
+    def set_cut_slice_block(self, on: bool) -> None:
+        """Toggle whether Line / Slice mode slices the entire building block through into 2 separate buildings."""
+        on = bool(on)
+        self.cut_slice_block = on
+        chips = getattr(self, "cut_chips", None)
+        if chips is not None and chips.slice_btn.isChecked() != on:
+            chips.slice_btn.blockSignals(True)
+            chips.slice_btn.setChecked(on)
+            chips.slice_btn.blockSignals(False)
+        if self.click_mode == "cut" and self.cut_shape_kind == "line":
+            msg = ("Slice block ON: the line slices the whole block into 2 editable buildings · X: face cut only"
+                   if on else "Slice block OFF: the line splits the face only · X: slice whole block")
+            self._hint(msg)
+            self._cut_say(msg)
+
+    def toggle_cut_slice_block(self) -> bool:
+        self.set_cut_slice_block(not getattr(self, "cut_slice_block", False))
+        return self.cut_slice_block
+
+    def set_cut_separate_part(self, on: bool) -> None:
+        """Toggle whether finishing a closed Cut detaches the cut shape as its own independent editable Building."""
+        on = bool(on)
+        self.cut_separate_part = on
+        chips = getattr(self, "cut_chips", None)
+        if chips is not None and chips.separate_btn.isChecked() != on:
+            chips.separate_btn.blockSignals(True)
+            chips.separate_btn.setChecked(on)
+            chips.separate_btn.blockSignals(False)
+        if self.click_mode == "cut":
+            msg = ("Separate part ON: finishing this cut detaches it as its own editable building · S: normal cut"
+                   if on else "Separate part OFF: normal cut into the building · S: detach as separate part")
+            self._hint(msg)
+            self._cut_say(msg)
+
+    def toggle_cut_separate_part(self) -> bool:
+        self.set_cut_separate_part(not getattr(self, "cut_separate_part", False))
+        return self.cut_separate_part
+
     def choose_cut_shape(self, kind: str) -> None:
-        """Draw *kind* ("square", "circle", "curve" or "free") from now on (a shape half drawn is dropped)."""
+        """Draw *kind* ("square", "circle", "curve", "free" or "line") from now on (a shape half drawn is dropped)."""
         if kind not in CUT_SHAPES:
             return
         if self._cut is not None and self._cut["stage"] == "draw":
@@ -247,7 +311,9 @@ class CutTools(LiveBuilding):
         store.settings().setValue(SHAPE_KEY, kind)
         if self.cut_chips.index() != CUT_SHAPES.index(kind):
             self.cut_chips.set_index(CUT_SHAPES.index(kind))
+        self.cut_chips.sync_mode(kind)
         if self.click_mode == "cut":
+            self._place_cut_chips()
             self._hint(f"Cut · {CUT_LABELS[kind]}: {SHAPE_HINTS[kind]} · Tab: the next shape")
 
     def next_cut_shape(self) -> None:
@@ -266,6 +332,7 @@ class CutTools(LiveBuilding):
         if chips is None:
             return
         if mode == "cut":
+            chips.sync_mode(self.cut_shape_kind)
             self._place_cut_chips()
             chips.show()
             chips.raise_()
@@ -285,10 +352,20 @@ class CutTools(LiveBuilding):
                           size.width(), size.height())
 
     def _cut_key(self, mode) -> bool:
-        """L / A (the Line and Curve keys) while a Curve is being drawn: the next side straight or curved again."""
+        """Tool-key intercepts while Cut is active:
+        - L / A while drawing a Curve: next side straight / curved;
+        - X (text tool key) in Line / Slice mode: toggle Slice block;
+        - S (scale tool key) while cutting / pushing a closed shape: toggle Separate part."""
+        if self.click_mode != "cut":
+            return False
         c = getattr(self, "_cut", None)
-        if (self.click_mode != "cut" or c is None or c["stage"] != "draw" or c["shape"] != "curve"
-                or mode not in ("line", "curve")):
+        if mode == "text" and self.cut_shape_kind == "line":
+            self.toggle_cut_slice_block()
+            return True
+        if mode == "scalebld" and c is not None and c["shape"] != "line":
+            self.toggle_cut_separate_part()
+            return True
+        if c is None or c["stage"] != "draw" or c["shape"] != "curve" or mode not in ("line", "curve"):
             return False
         side = max(len(c["pts"]) - 1, 0)
         if mode == "line":
@@ -300,8 +377,8 @@ class CutTools(LiveBuilding):
         return True
 
     def _cut_typed(self, text) -> bool:
-        """A value typed (or Enter) while drawing: width,height of a square, a circle's radius; Enter closes a curve
-        or a free shape."""
+        """A value typed (or Enter) while drawing: width,height of a square, a circle's radius, length @angle for
+        Line / Slice; Enter closes a curve or a free shape."""
         c = getattr(self, "_cut", None)
         if self.click_mode != "cut" or c is None:
             return False
@@ -311,6 +388,27 @@ class CutTools(LiveBuilding):
 
         text = text.strip()
         try:
+            if c["shape"] == "line":
+                if not text:
+                    return False
+                if text.lower() in ("x", "slice"):
+                    self.toggle_cut_slice_block()
+                    return True
+                if not c["pts"]:
+                    return False
+                length, angle_deg = _parse_line_typed(text)
+                if length < wc.SMALLEST:
+                    raise ValueError("Type a cut length of at least 1 cm.")
+                if angle_deg is not None:
+                    ca, sa = cad._cos_sin(angle_deg)
+                    direction = np.array([ca, sa], float)
+                else:
+                    direction = np.asarray(c.get("last_dir", (1.0, 0.0)), float)
+                    norm = float(np.hypot(*direction))
+                    direction = direction / norm if norm > 1e-9 else np.array([1.0, 0.0])
+                p0 = c["pts"][0]
+                p1 = p0 + length * direction
+                return self._cut_finish_line(p0, p1) or True
             if c["shape"] in ("curve", "free"):
                 if text:
                     return False
@@ -334,7 +432,7 @@ class CutTools(LiveBuilding):
     def _cut_start(self, fd) -> dict:
         _poly, o, u, v = fd["solid"].polygon2d(fd["face"])
         self._cut = {"stage": "draw", "fd": fd, "shape": self.cut_shape_kind, "pts": [], "straight": set(),
-                     "o": o, "u": u, "v": v, "stroked": False, "down": None}
+                     "o": o, "u": u, "v": v, "stroked": False, "down": None, "last_dir": np.array([1.0, 0.0])}
         return self._cut
 
     def _cut_xy(self, p) -> np.ndarray:
@@ -351,6 +449,17 @@ class CutTools(LiveBuilding):
         """The closed shape's outline as 3D points on the face."""
         return self._cut_3d(self._cut["outline"])
 
+    def _cut_lock_line(self, p0: np.ndarray, q: np.ndarray) -> np.ndarray:
+        """With Shift held in Line / Slice mode, lock the line direction to 0°/45°/90° increments."""
+        if not self._cut_shift():
+            return q
+        d = np.asarray(q, float) - np.asarray(p0, float)
+        length = float(np.hypot(*d))
+        if length < 1e-9:
+            return q
+        snapped = round(math.atan2(d[1], d[0]) / (math.pi / 4.0)) * (math.pi / 4.0)
+        return np.asarray(p0, float) + length * np.array([math.cos(snapped), math.sin(snapped)])
+
     def _cut_point(self, x, y):
         """The face-plane point (face axes) under the mouse, snapped to whole steps from the first point."""
         p = self._on_face_plane(x, y, self._cut["fd"])
@@ -359,7 +468,7 @@ class CutTools(LiveBuilding):
         q = self._cut_xy(p)
         step = self._snap_step()
         pts = self._cut["pts"]
-        if step and pts and self._cut["shape"] in ("square", "circle"):
+        if step and pts and self._cut["shape"] in ("square", "circle", "line"):
             q = pts[0] + np.round((q - pts[0]) / step) * step
         return q
 
@@ -388,6 +497,16 @@ class CutTools(LiveBuilding):
         last point of a curve or free shape closes it and pushes it the last Cut's depth at once (*again*)."""
         c = self._cut
         pts = c["pts"]
+        if c["shape"] == "line":
+            q = np.asarray(q, float)
+            if not pts:
+                pts.append(q)
+                mode_str = "Slice block" if self.cut_slice_block else "Face line cut"
+                self._hint(f"{mode_str}: click the second point, or type length @angle (e.g. 4 @30) · Shift: 0°/45°/90° "
+                           "· X: toggle Slice block · Esc cancels")
+                return True
+            q2 = self._cut_lock_line(pts[0], q)
+            return self._cut_finish_line(pts[0], q2)
         if c["shape"] in ("square", "circle"):
             pts.append(np.asarray(q, float))
             if len(pts) == 1:
@@ -401,6 +520,36 @@ class CutTools(LiveBuilding):
             return self._cut_close(repeat=True) if again and len(pts) >= 3 else False
         pts.append(np.asarray(q, float))
         self._hint(f"{len(pts)} point(s) · click the first point or press Enter to close · Esc cancels")
+        return True
+
+    def _cut_finish_line(self, p0_2d, p1_2d, slice_block: bool | None = None) -> bool:
+        """Finish a Line / Slice cut: either split the face along p0..p1, or slice the entire building block into
+        two separate editable Building objects (one undo step)."""
+        c = self._cut
+        fd = c["fd"]
+        p0_2d, p1_2d = np.asarray(p0_2d, float), np.asarray(p1_2d, float)
+        if float(np.hypot(*(p1_2d - p0_2d))) < wc.SMALLEST:
+            self._hint("Draw a longer cut line (at least 1 cm).")
+            return False
+        pts3 = self._cut_3d(np.vstack([p0_2d, p1_2d]))
+        p0, p1 = pts3[0], pts3[1]
+        do_slice = self.cut_slice_block if slice_block is None else bool(slice_block)
+        self._cut_drop()
+        try:
+            if do_slice:
+                bid_a, bid_b = wc.slice_building(self.project, fd["bid"], p0, p1, fd["normal"], checkpoint=True)
+                self._after_model_change(select=[bid_a, bid_b])
+                msg = f"Block sliced into 2 separate editable buildings (#{bid_a} and #{bid_b})"
+            else:
+                b = wc.line_cut_building(self.project, fd["bid"], fd["pos"], fd["normal"], p0, p1, checkpoint=True)
+                self._after_model_change(select=[b.id])
+                msg = "Face split along the line: each half can be edited or detached separately"
+        except ValueError as e:
+            self._hint(str(e))
+            self._cut_say(str(e))
+            return False
+        self._hint(msg + " · Ctrl+Z takes it back")
+        self._cut_say(msg + " (Ctrl+Z to undo)")
         return True
 
     @staticmethod
@@ -457,8 +606,9 @@ class CutTools(LiveBuilding):
             if last == "through" and plan.through_reason is None:
                 return self._cut_finish(0.0, True)
             return self._cut_finish(-plan.max_depth if last == "through" else float(last), False)
+        sep_note = "Separate part ON (S)" if self.cut_separate_part else "S: detach as separate part"
         self._hint("Move the mouse to push the shape in or pull it out, then click · type a depth, or t for through "
-                   "· a click without moving keeps it as a face · Esc cancels")
+                   f"· {sep_note} · a click without moving keeps it as a face · Esc cancels")
         return True
 
     # ------------------------------------------------------------------ the push: in, out or through
@@ -504,6 +654,8 @@ class CutTools(LiveBuilding):
             msg = f"Pushed in {abs(t):.2f} m · type a depth, or t for through"
         else:
             msg = f"Pulled out {t:.2f} m · type a distance"
+        if self.cut_separate_part:
+            msg += " · Separate part ON"
         try:
             V, F, K = c["pv"].mesh(t, through)
         except FaceError as e:
@@ -529,13 +681,20 @@ class CutTools(LiveBuilding):
         return self._cut_finish(c["depth"], c["through"])
 
     def _cut_push_typed(self, text) -> bool:
-        """While pushing: a depth (along the way the mouse went; minus turns it), t / through, or Enter: done."""
+        """While pushing: a depth (along the way the mouse went; minus turns it), t / through, s / separate to toggle
+        detaching as a separate part, detach to detach right away, or Enter: done."""
         from .. import cad
 
         c = self._cut
         text = text.strip().lower()
         if not text:
             return self._cut_push_click(0, 0) or True
+        if text in ("s", "separate"):
+            self.toggle_cut_separate_part()
+            return True
+        if text == "detach":
+            self.set_cut_separate_part(True)
+            return self._cut_finish(c["depth"], c["through"]) or True
         if text in ("t", "through"):
             if c["plan"].through_reason is not None:
                 self._hint(c["plan"].through_reason)
@@ -549,14 +708,33 @@ class CutTools(LiveBuilding):
         return self._cut_finish(value * c.get("sign", -1.0), False) or True
 
     def _cut_finish(self, depth: float, through: bool) -> bool:
-        """Make the cut (one undo step) and draw the building again."""
+        """Make the cut (one undo step) and draw the building again. When Separate part is enabled, detaches the
+        cut shape as its own independent editable Building while keeping the cut on the parent."""
         c = self._cut
         fd, plan = c["fd"], c["plan"]
         depth = float(depth)
         if depth < 0 and not through:
             depth = max(depth, -plan.max_depth)
         pts = self._cut_points3d()
+        separate = bool(getattr(self, "cut_separate_part", False))
         self._cut_drop()
+        if separate:
+            try:
+                new_bid = wc.detach_cut_part(
+                    self.project, fd["bid"], plan, depth=depth, through=through,
+                    separate_only=False, checkpoint=True,
+                )
+            except ValueError as e:
+                self._hint(str(e))
+                self._cut_say(str(e))
+                return False
+            if through or abs(depth) > 1e-9:
+                self._last_cut_depth = "through" if through else depth
+            self._after_model_change(select=[new_bid])
+            msg = f"Detached cut as separate editable part (Building #{new_bid})"
+            self._hint(msg + " · select, move, rotate or paint it independently · Ctrl+Z takes it back")
+            self._cut_say(msg + " (Ctrl+Z to undo)")
+            return True
         try:
             b = self.project.cut_shape(fd["bid"], fd["pos"], fd["normal"], pts, depth, through)
         except ValueError as e:
@@ -575,6 +753,39 @@ class CutTools(LiveBuilding):
         self._hint(msg + " · Ctrl+Z takes it back · double-click the last point of the next shape to repeat")
         self._cut_say(msg + " (Ctrl+Z to undo)")
         return True
+
+    def detach_selected_cut_face(self, bid: int, face_index: int,
+                                 thickness: float = wc.DEFAULT_DETACH_THICKNESS) -> int | None:
+        """Turn any cut/drawn face on a wall or roof into its own standalone editable Building (one undo step).
+        Returns the new building id, or None on error."""
+        try:
+            new_bid = wc.detach_cut_part(
+                self.project, int(bid), int(face_index),
+                depth=float(thickness), separate_only=True, checkpoint=True,
+            )
+        except ValueError as e:
+            self._hint(str(e))
+            self._cut_say(str(e))
+            return None
+        self._after_model_change(select=[new_bid])
+        msg = f"Detached face as separate editable part (Building #{new_bid})"
+        self._hint(msg + " · select, move, rotate or paint it independently · Ctrl+Z takes it back")
+        self._cut_say(msg + " (Ctrl+Z to undo)")
+        return new_bid
+
+    def _cut_context_items(self, menu, hit) -> None:
+        """Right-click menu hook for any building face: adds 'Detach face as separate part'."""
+        if hit is None or hit.get("bid") is None or hit.get("mid") is not None:
+            return
+        bid = int(hit["bid"])
+        if self.project.building(bid) is None:
+            return
+        s = self.project.view_solid(bid)
+        f = s.face_at(hit["pos"], hit.get("normal"), tol=0.05)
+        if f is None:
+            return
+        menu.addAction("Detach face as separate part",
+                       lambda bid=bid, f=int(f): self.detach_selected_cut_face(bid, f))
 
     def _cut_drop(self):
         """Forget the shape under way (Esc, another tool, another shape): the building is drawn as it is again."""
@@ -602,6 +813,18 @@ class CutTools(LiveBuilding):
             return
         q = self._cut_point(x, y)
         if q is None:
+            return
+        if c["shape"] == "line":
+            q = self._cut_lock_line(c["pts"][0], q)
+            d = q - c["pts"][0]
+            length = float(np.hypot(*d))
+            if length > 1e-6:
+                c["last_dir"] = d / length
+            ang = math.degrees(math.atan2(d[1], d[0])) if length > 1e-6 else 0.0
+            tag = "Slice" if self.cut_slice_block else "Cut"
+            label = f"{tag} {length:.2f} m · {ang:.0f}°"
+            line = self._cut_3d(np.vstack([c["pts"][0], q])) + c["fd"]["normal"] * LIFT
+            self._show_preview([line], [self._cut_3d(q)[0] + c["fd"]["normal"] * LIFT], [label])
             return
         pts = [*c["pts"], q]
         label = ""

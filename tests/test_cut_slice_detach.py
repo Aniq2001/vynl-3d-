@@ -125,10 +125,11 @@ def test_slice_pitched_roof_building_and_single_undo():
     assert prj.building_textures[bid_b]["walls"] is tex
 
     # Both halves are independently editable (move one without affecting the other)
-    bx_before = ba.solid.vertices[:, 0].mean()
+    ba_x = ba.solid.vertices[:, 0].mean()
+    bb_x = bb.solid.vertices[:, 0].mean()
     prj.move_buildings([bid_b], 3.0, 0.0)
-    assert prj.building(bid_a).solid.vertices[:, 0].mean() == pytest.approx(bx_before)
-    assert prj.building(bid_b).solid.vertices[:, 0].mean() > bx_before + 2.0
+    assert prj.building(bid_a).solid.vertices[:, 0].mean() == pytest.approx(ba_x)
+    assert prj.building(bid_b).solid.vertices[:, 0].mean() == pytest.approx(bb_x + 3.0)
 
     # Undo move, then single undo of slice restores original building cleanly
     assert prj.undo()

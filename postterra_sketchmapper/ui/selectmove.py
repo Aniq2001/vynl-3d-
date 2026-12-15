@@ -67,20 +67,22 @@ class _NudgeKeys(QtCore.QObject):
         return False
 
 
+def _alt_held(win) -> bool:
+    """True when Alt is currently held on *win*'s 3D interactor or keyboard."""
+    try:
+        if win.plotter.iren.interactor.GetAltKey():
+            return True
+    except AttributeError:
+        pass
+    app = QtWidgets.QApplication.instance()
+    return bool(app is not None and (QtWidgets.QApplication.keyboardModifiers() & Qt.AltModifier))
+
+
 class SelectMove:
     def _init_select_move(self):
         self._nudge_undo = None  # (undo length, the selection) after the last nudge: the next one adds to it
         self._nudge_keys = _NudgeKeys(self)
         self.plotter.interactor.installEventFilter(self._nudge_keys)
-
-    def _select_move_alt_held(self) -> bool:
-        try:
-            if self.plotter.iren.interactor.GetAltKey():
-                return True
-        except AttributeError:
-            pass
-        app = QtWidgets.QApplication.instance()
-        return bool(app is not None and (QtWidgets.QApplication.keyboardModifiers() & Qt.AltModifier))
 
     def _select_move_alt_lock(self, pressed: bool) -> bool:
         """Hold Alt during an active Move drag to lock smoothly along vertical Z; release Alt to let go."""
@@ -126,7 +128,7 @@ class SelectMove:
             "kind": "selmove",
             "press": (x, y),
             "pos": np.asarray(hit["pos"], float),
-            "alt": self._select_move_alt_held(),
+            "alt": _alt_held(self),
         }
         return True
 
@@ -145,7 +147,7 @@ class SelectMove:
         self.project.checkpoint()
         pose = getattr(self, "_pose_for", None)  # a selected free roof moves alone (ui/roofobject.py)
         free_3d = bool(getattr(self, "_free_3d", True))
-        alt_vert = bool(d.get("alt")) or self._select_move_alt_held()
+        alt_vert = bool(d.get("alt")) or _alt_held(self)
         drag = {
             "kind": "move",
             "ids": list(bids),

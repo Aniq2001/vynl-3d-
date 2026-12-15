@@ -1,5 +1,5 @@
 """A small pet living in the status row (Customize theme… › Extras): a cat, a dog, a penguin, a chibi girl (the
-waifu) or a chibi cat-girl (the neko). Off unless the person switches it on (store.pet). It has the free stretch between the status message and the right corner to itself (never
+waifu) or a chibi wolf-girl (Wolf Chibi). Off unless the person switches it on (store.pet). It has the free stretch between the status message and the right corner to itself (never
 the memory reading, the message, the festive props or the size grip): it walks left and right along it, sits and looks
 round, plays with its toy (a ball of yarn, a tennis ball, a snowball, an ice ball, a chicken drumstick: a play bow, a pat, then a chase; the penguin
 chases on its belly), naps after a while, looks at the pointer when it comes near and hops with a heart when clicked.
@@ -18,7 +18,7 @@ from PySide6.QtCore import Qt
 from . import motion, pet_art
 from . import theme as th
 
-KINDS = [("cat", "Cat"), ("dog", "Dog"), ("penguin", "Penguin"), ("waifu", "Waifu"), ("neko", "Neko")]
+KINDS = [("cat", "Cat"), ("dog", "Dog"), ("penguin", "Penguin"), ("waifu", "Waifu"), ("wolf", "Wolf Chibi")]
 FPS = 15
 ART_H = 28  # the pet's drawing height (px)
 ROW_H = 34  # the status row is at least this tall while the pet shows
@@ -26,7 +26,7 @@ ROOM = 12  # room beside the drawing for the heart and the "z"
 GAP = 14  # kept clear of the message text and of what stands on the right
 CORNER = 110  # the end of the status row kept for it: messages and the tool's hint line are cut short before it
 WALK_SPEED = 22.0  # px a second
-RUN_SPEED = {"cat": 50.0, "dog": 54.0, "penguin": 60.0, "waifu": 48.0, "neko": 52.0}  # chasing the toy (the penguin slides)
+RUN_SPEED = {"cat": 50.0, "dog": 54.0, "penguin": 60.0, "waifu": 48.0, "wolf": 52.0}  # chasing the toy (the penguin slides)
 WALK_PX = (60.0, 350.0)  # how far one stroll goes
 SIT_S = (2.5, 6.0)
 NAP_AFTER_S = (35.0, 55.0)  # awake this long, it naps ...

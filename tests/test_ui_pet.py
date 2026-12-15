@@ -1,4 +1,4 @@
-"""The pet in the status row: off by default, cat / dog / penguin / waifu / neko, kept out of the way, still without animations."""
+"""The pet in the status row: off by default, cat / dog / penguin / waifu / wolf, kept out of the way, still without animations."""
 import random
 
 import pytest
@@ -62,8 +62,8 @@ def test_the_pet_is_off_until_switched_on_and_kept():
 
 
 def test_four_pets_to_choose_from():
-    assert [k for k, _ in KINDS] == ["cat", "dog", "penguin", "waifu", "neko"]
-    assert [t for _, t in KINDS] == ["Cat", "Dog", "Penguin", "Waifu", "Neko"]
+    assert [k for k, _ in KINDS] == ["cat", "dog", "penguin", "waifu", "wolf"]
+    assert [t for _, t in KINDS] == ["Cat", "Dog", "Penguin", "Waifu", "Wolf Chibi"]
     assert set(store.PET_KINDS) == {k for k, _ in KINDS}  # every pet in the list can be kept
 
 

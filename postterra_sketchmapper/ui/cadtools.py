@@ -497,6 +497,8 @@ class CadTools:
                 return
             if hasattr(self, "_grip_typed") and self._grip_typed(text):  # a Scale grip's 2, 2,1,1 or 9m
                 return
+            if hasattr(self, "_photo_typed") and self._photo_typed(text):  # a ground photo's exact width or W,H
+                return
             if not text:
                 if hasattr(self, "_ext_finish") and self._ext_finish():  # ends a Pipe / Copy Along Path path
                     return
@@ -1762,12 +1764,16 @@ class CadTools:
         self.render_model()
         self.render_stickers()
         self._sync_model_box()
+        if hasattr(self, "render_photo_grips"):
+            self.render_photo_grips()
 
     def set_model_hidden(self, mid, hidden=True):
         (self.hidden_models.add if hidden else self.hidden_models.discard)(mid)
         self.render_model()
         self.render_stickers()
         self._sync_model_box()
+        if hasattr(self, "render_photo_grips"):
+            self.render_photo_grips()
 
     # ---- layers
     def _build_layers_box(self):
@@ -1930,6 +1936,8 @@ class CadTools:
         self.render_model()
         self.render_stickers()
         self.render_outlines()
+        if hasattr(self, "render_photo_grips"):
+            self.render_photo_grips()
         self._tree_timer.start()
         if message:
             self.statusBar().showMessage(message + " (Ctrl+Z to undo)")

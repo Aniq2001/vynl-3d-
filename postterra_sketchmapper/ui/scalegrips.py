@@ -389,13 +389,15 @@ class ScaleGrips:
         return not getattr(self, "is_presenting", False) and (view_at is None or view_at(x, y) is self.main_view)
 
     def _grip_vtk_press(self, obj, _event):
-        if self.click_mode != MODE:
+        if self.click_mode != MODE or getattr(self, "_photo_place", None) is not None:
             return
         x, y = obj.GetEventPosition()
         if self._grip_in_view(x, y) and self._grip_press(x, y):
             self._grip_abort("press")
 
     def _grip_vtk_move(self, obj, _event):
+        if getattr(self, "_photo_place", None) is not None:
+            return
         if self.click_mode != MODE and self._grip is None:
             return
         x, y = obj.GetEventPosition()
@@ -403,6 +405,8 @@ class ScaleGrips:
             self._grip_abort("move")
 
     def _grip_vtk_release(self, obj, _event):
+        if getattr(self, "_photo_place", None) is not None:
+            return
         if self._grip is None and not self._grip_eat_release:
             return
         if self._grip_release(*obj.GetEventPosition()):

@@ -869,9 +869,12 @@ class FreeMoveTools:
             axis_lock = "z"
             alt_vertical = True
 
+        from .photo_grips import is_only_photo_grounds
+
         in_plan = hasattr(self, "_in_plan") and self._in_plan(x, y)
         has_models = bool(d.get("mids"))
-        free_3d = has_models and bool(d.get("free_3d", self.is_free_3d())) and not in_plan
+        photo_only = is_only_photo_grounds(self.project, d.get("ids", ()), d.get("mids", ()))
+        free_3d = has_models and bool(d.get("free_3d", self.is_free_3d())) and not in_plan and not photo_only
         snap_pos = None
         if free_3d and axis_lock is None:
             ex_bids = set(d.get("ids", ())) | set((d.get("base") or {}).get("roofs", ()))

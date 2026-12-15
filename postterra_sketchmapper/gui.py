@@ -76,6 +76,8 @@ from .ui.su_keys import SuKeys  # SketchUp's Quick Reference Card keys the other
 from .ui.arc3 import ThreePointArc  # SketchUp's 3 Point Arc
 from .ui.facetools import FaceTools
 from .ui.freerect import SHAPE_KINDS, FreeRectangles
+from .ui.clipboard_tools import ClipboardTools
+from .ui.freemove_tools import FreeMoveTools
 from .ui.rectaxes import RectAxes
 from . import rectdraw
 from .ui.selectmove import SelectMove
@@ -453,7 +455,7 @@ class TextStickerDialog(QtWidgets.QDialog):
 
 
 # =========================================================================== main window
-class MainWindow(ScaleGrips, RoomTools, SurveyTools, SuKeys,RectAxes,ComponentTools, CompactTools, NavigationTools, SketchUpExtras, ExtensionTools, TurnTools, SketchUpTools, LargeToolSet, DefaultTray, TrayPanels, SketchTools, CadTools, MapTools, MapLayer,
+class MainWindow(ClipboardTools, FreeMoveTools, ScaleGrips, RoomTools, SurveyTools, SuKeys,RectAxes,ComponentTools, CompactTools, NavigationTools, SketchUpExtras, ExtensionTools, TurnTools, SketchUpTools, LargeToolSet, DefaultTray, TrayPanels, SketchTools, CadTools, MapTools, MapLayer,
                  MapPaintTools, FaceTools, CutTools, FacadeTools, OrnamentTools, KhubaibTools, DesignTools, CommunityTools,
                  WarehouseTools, LabelPick, SelectMove, RoofSelect, RoofObject, RoofTools, SizeBoxes, FreeRectangles,
                  SkylineTools, ThreePointArc, StickerTools, QtWidgets.QMainWindow):
@@ -601,10 +603,12 @@ class MainWindow(ScaleGrips, RoomTools, SurveyTools, SuKeys,RectAxes,ComponentTo
         self._init_faces()
         self._init_free_rect()  # Move / Rotate a shape drawn on a face, Tab: a turned Rectangle (ui/freerect.py)
         self._init_select_move()  # Select: drag what is selected to move it, arrow keys nudge it (ui/selectmove.py)
+        self._init_freemove_tools()  # Free 3D Move (X/Y/Z + 3D snap) & 3D Tilt/Elevation bar (ui/freemove_tools.py)
         self._init_components()
         self._init_navigation()  # the wheel, middle button and SketchUp's camera keys
         self._init_map_paint()  # the Paint Bucket's map materials and Roofs from the map
         self._init_sketchup_extras()  # Ctrl copies and arrays with Move / Rotate, and more of SketchUp's ways
+        self._init_clipboard_tools()  # Copy (Ctrl+C), Paste (Ctrl+V), Duplicate (Ctrl+D) + Edit menu actions
         self._init_sketchup_tools()  # Follow Me, 3D Text, Walk / Look Around / Position Camera, Protractor ...
         self._init_extension_tools()  # Lasso, Dimension, Solid Tools, Extensions menu ... (ui/extension_tools.py)
         self._init_su_keys()  # Shift / Alt held: an axis lock; the Zoom and Orbit keys (ui/su_keys.py)
@@ -2375,6 +2379,7 @@ class MainWindow(ScaleGrips, RoomTools, SurveyTools, SuKeys,RectAxes,ComponentTo
         self._place_cut_chips()  # the Cut tool's shape chips, at the top of the free part of the view
         self._place_roof_chips()  # the Roof tool's type chips and value bar (ui/rooftools.py)
         self._place_rect_chips()  # Rectangle | Any angle | Turn axes (ui/rectaxes.py)
+        self._place_freemove_bar()  # Free 3D Move & Tilt floating glass bar (ui/freemove_tools.py)
         if not chip.isVisible():
             return
         # a chip that just appeared or grew past the glass read behind it needs one more frame to read it again
@@ -4542,6 +4547,7 @@ class MainWindow(ScaleGrips, RoomTools, SurveyTools, SuKeys,RectAxes,ComponentTo
         self._nav_mode_changed(mode)
         self._sticker_mode_changed(mode)  # the Stickers page's Done button (ui/stickertools.py)
         self._grips_mode_changed(mode)  # Scale's grips (ui/scalegrips.py)
+        self._freemove_mode_changed(mode)  # Free 3D Move & Tilt bar (ui/freemove_tools.py)
 
     def _width_changed(self, *_):
         aspect = self._current_aspect()
@@ -5337,6 +5343,10 @@ class MainWindow(ScaleGrips, RoomTools, SurveyTools, SuKeys,RectAxes,ComponentTo
             elif d["kind"] in SHAPE_KINDS:  # a shape drawn on a face, moved or turned there (ui/freerect.py): it
                 self.statusBar().showMessage(self._shape_drag_update(d, o, ray, snap))  # drew that building itself
                 return
+            elif d["kind"] == "move" and hasattr(self, "_freemove_drag_update"):
+                msg = self._freemove_drag_update(d, x, y, o, ray, snap)
+                if msg is None:
+                    return
             elif d["kind"] == "move" and self._move_lock(d):  # SketchUp's arrow keys: along one axis only
                 msg = self._locked_move(d, o, ray, snap)
             elif d["kind"] == "rotate" and d.get("axis", "z") != "z":  # tilting models round red / green

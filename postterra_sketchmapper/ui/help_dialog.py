@@ -577,7 +577,7 @@ SHORTCUT_GROUPS: list[tuple[str, list[tuple[str, str, str]]]] = [
             ("Ctrl+K / Shift+S", "Search Tools", "Focus the top-bar Find a tool… search box"),
             ("Ctrl+Space", "Command Bar", "Focus the bottom CAD Command & Measurements bar"),
             ("F1", "User Manual", "Open this searchable User Manual & Keyboard Shortcuts window"),
-            ("Shift+? / Ctrl+/", "Keyboard Shortcuts", "Jump directly to the Keyboard Shortcuts & CAD Commands reference"),
+            ("Ctrl+/", "Keyboard Shortcuts", "Jump directly to the Keyboard Shortcuts & CAD Commands reference"),
             ("Ctrl+N / Ctrl+O / Ctrl+S", "New / Open / Save", "Start a new model, open a project, or save the active project"),
             ("Ctrl+Shift+O / Ctrl+I", "Open Scan / Import 3D", "Open LAS/LAZ/BIN/OBJ scan (Ctrl+Shift+O) or import 3D model (Ctrl+I)"),
             ("Ctrl+E / Ctrl+Alt+E", "Export / Export 3D", "Open Export dialog (Ctrl+E) or Export 3D Model directly (Ctrl+Alt+E)"),
@@ -1408,7 +1408,7 @@ class HelpDialog(QtWidgets.QDialog):
         self.nav_list.itemClicked.connect(self._on_nav_item_clicked)
         nav_v.addWidget(self.nav_list, 1)
 
-        nav_hint = QtWidgets.QLabel("F1 Manual · Shift+? Shortcuts · Ctrl+F Search")
+        nav_hint = QtWidgets.QLabel("F1 Manual · Ctrl+/ Shortcuts · Ctrl+F Search")
         nav_hint.setObjectName("HelpNavHint")
         nav_hint.setWordWrap(True)
         nav_v.addWidget(nav_hint)

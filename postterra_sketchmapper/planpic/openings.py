@@ -24,6 +24,7 @@ COLLINEAR_MIN_M = 0.45
 COLLINEAR_MAX_M = 3.0
 END_TO_FACE_MIN_M = 0.45
 END_TO_FACE_MAX_M = 2.6          # allows ~1.0-1.6 m doors even when guessed wall-thickness scale runs ~1.6x high
+CORNER_GAP_MAX_M = 1.6           # max leg length of an exterior L-corner opening (corner window / cutaway balcony)
 
 # Wall alignment and exterior probing (multiples of typical thickness T)
 COLLINEAR_TOL_T = 0.6            # two walls share a line when their centre lines are within this * T
@@ -142,6 +143,41 @@ def find_openings(
                 if not _overlaps_existing(op, openings, T):
                     openings.append(op)
                     used_ends.add((wid, side))
+
+    # 3. Exterior L-corner gaps (corner windows / cutaway balcony corners where two exterior walls stop short of meeting)
+    hor_ext = [w for w in walls if w.horizontal and w.exterior]
+    ver_ext = [w for w in walls if not w.horizontal and w.exterior]
+    hor_all = [w for w in walls if w.horizontal]
+    ver_all = [w for w in walls if not w.horizontal]
+    for h in hor_ext:
+        hid = id_of[id(h)]
+        for h_side, hx in (("lo", h.x0), ("hi", h.x1)):
+            if (hid, h_side) in used_ends or _end_touches_perp(True, h.y0, hx, h.thickness, ver_all, touch):
+                continue
+            for v in ver_ext:
+                vid = id_of[id(v)]
+                for v_side, vy in (("lo", v.y0), ("hi", v.y1)):
+                    if (vid, v_side) in used_ends or _end_touches_perp(False, v.x0, vy, v.thickness, hor_all, touch):
+                        continue
+                    dx = (hx - v.x0) if h_side == "lo" else (v.x0 - hx)
+                    dy = (vy - h.y0) if v_side == "lo" else (h.y0 - vy)
+                    if not (END_TO_FACE_MIN_M <= dx * scale.sx <= CORNER_GAP_MAX_M
+                            and END_TO_FACE_MIN_M <= dy * scale.sy <= CORNER_GAP_MAX_M):
+                        continue
+                    hx0, hx1 = (v.x0, hx) if h_side == "lo" else (hx, v.x0)
+                    vy0, vy1 = (h.y0, vy) if v_side == "lo" else (vy, h.y0)
+                    if _span_has_collinear_wall(h, hor_all, True, h.y0, hx0, hx1, COLLINEAR_TOL_T * T):
+                        continue
+                    if _span_has_collinear_wall(v, ver_all, False, v.x0, vy0, vy1, COLLINEAR_TOL_T * T):
+                        continue
+                    op_h = _make_opening(True, h.y0, hx0, hx1, h.thickness, gray, mask_b, out_b, wall_map, T)
+                    op_v = _make_opening(False, v.x0, vy0, vy1, v.thickness, gray, mask_b, out_b, wall_map, T)
+                    if not _overlaps_existing(op_h, openings, T):
+                        openings.append(op_h)
+                        used_ends.add((hid, h_side))
+                    if not _overlaps_existing(op_v, openings, T):
+                        openings.append(op_v)
+                        used_ends.add((vid, v_side))
 
     return openings
 

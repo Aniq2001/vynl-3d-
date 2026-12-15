@@ -2158,6 +2158,7 @@ class MainWindow(ModelTextureTools, ManualFramingTools, SmartAutomationTools, Sh
                 from .ui import floorplan_dialog
                 floorplan_dialog.open_floorplan_dialog(self)
             m.addAction("Floor plan from a picture… (to DXF)", _open_floorplan)
+        m.addAction("Auto Floor Plan Generator…", lambda *_: self.open_smart_automations(initial_search="Floor Plan"))
         def _open_bom(*_):
             from .ui import bom_dialog
             bom_dialog.open_bom_dialog(self)

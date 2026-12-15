@@ -109,6 +109,71 @@ class _AutomationCard(QtWidgets.QFrame):
             w.setObjectName("AutoParamLbl")
             return w
 
+        if spec.key == "auto_floorplan":
+            from .. import auto_floorplan as afp
+
+            wrap = QtWidgets.QVBoxLayout()
+            wrap.setSpacing(4)
+            wrap.setContentsMargins(0, 2, 0, 0)
+
+            r1 = QtWidgets.QHBoxLayout()
+            r1.setSpacing(6)
+            r1.addWidget(_lbl("Preset:"))
+            cb = QtWidgets.QComboBox()
+            cb.addItems(list(afp.PRESETS.keys()))
+            cur_preset = str(spec.params.get("preset", afp.DEFAULT_PRESET))
+            idx = cb.findText(cur_preset)
+            if idx >= 0:
+                cb.setCurrentIndex(idx)
+            self._controls["preset"] = cb
+            r1.addWidget(cb, 1)
+
+            r1.addWidget(_lbl("Floors:"))
+            fl = QtWidgets.QSpinBox()
+            fl.setRange(1, 3)
+            fl.setValue(int(spec.params.get("floors", 1)))
+            self._controls["floors"] = fl
+            r1.addWidget(fl)
+            wrap.addLayout(r1)
+
+            r2 = QtWidgets.QHBoxLayout()
+            r2.setSpacing(6)
+            r2.addWidget(_lbl("W:"))
+            sw = QtWidgets.QDoubleSpinBox()
+            sw.setRange(4.5, 40.0)
+            sw.setSingleStep(0.5)
+            sw.setDecimals(1)
+            sw.setSuffix(" m")
+            sw.setValue(float(spec.params.get("width_m", 12.0)))
+            self._controls["width_m"] = sw
+            r2.addWidget(sw)
+
+            r2.addWidget(_lbl("D:"))
+            sd = QtWidgets.QDoubleSpinBox()
+            sd.setRange(4.0, 40.0)
+            sd.setSingleStep(0.5)
+            sd.setDecimals(1)
+            sd.setSuffix(" m")
+            sd.setValue(float(spec.params.get("depth_m", 10.0)))
+            self._controls["depth_m"] = sd
+            r2.addWidget(sd)
+
+            chk = QtWidgets.QCheckBox("Doors & Windows")
+            chk.setChecked(bool(spec.params.get("add_openings", True)))
+            self._controls["add_openings"] = chk
+            r2.addWidget(chk)
+            r2.addStretch(1)
+            wrap.addLayout(r2)
+
+            def _sync_preset_size(name: str):
+                info = afp.PRESETS.get(name)
+                if info:
+                    sw.setValue(float(info["width_m"]))
+                    sd.setValue(float(info["depth_m"]))
+
+            cb.currentTextChanged.connect(_sync_preset_size)
+            return wrap
+
         if spec.key == "align_space":
             row.addWidget(_lbl("Gap:"))
             sp = QtWidgets.QDoubleSpinBox()
@@ -232,7 +297,7 @@ class _AutomationCard(QtWidgets.QFrame):
 class SmartAutomationDialog(QtWidgets.QDialog):
     """Searchable, categorized 1-click Smart Automations Hub (Zero AI · 100% Offline)."""
 
-    def __init__(self, win: Any, parent: QtWidgets.QWidget | None = None):
+    def __init__(self, win: Any, parent: QtWidgets.QWidget | None = None, initial_search: str = ""):
         super().__init__(parent or (win if isinstance(win, QtWidgets.QWidget) else None))
         self._win = win
         self._active_category = "All"
@@ -249,6 +314,8 @@ class SmartAutomationDialog(QtWidgets.QDialog):
         self._build_ui()
         self._apply_styles()
         self._refresh_scope_badge()
+        if initial_search and hasattr(self, "search_edit"):
+            self.search_edit.setText(str(initial_search))
         self._apply_filter()
 
     def _build_ui(self) -> None:
@@ -647,8 +714,8 @@ class SmartAutomationDialog(QtWidgets.QDialog):
         sb.setValue(sb.maximum())
         self._refresh_scope_badge()
 
-        # If launching Golden Hour Present mode, close the modal hub so the user sees the 3D showcase immediately
-        if res.open_dialog == "present_golden":
+        # If launching Golden Hour Present or Plan+3D floor plan, close the modal hub so the user sees it immediately
+        if res.open_dialog in ("present_golden", "plan_3d"):
             self.accept()
 
     def _on_undo(self) -> None:
@@ -672,10 +739,11 @@ def add_menu_entry(menu: QtWidgets.QMenu, win: Any) -> QtGui.QAction:
 class SmartAutomationTools:
     """MainWindow mixin wiring the Smart Automations Hub & 1-click actions."""
 
-    def open_smart_automations(self) -> SmartAutomationDialog:
+    def open_smart_automations(self, initial_search: str = "") -> SmartAutomationDialog:
         """Open the Smart Automations Hub dialog."""
-        dlg = SmartAutomationDialog(self, parent=self)
-        dlg.exec()
+        dlg = SmartAutomationDialog(self, parent=self, initial_search=initial_search)
+        if not getattr(self, "synchronous", False):
+            dlg.exec()
         return dlg
 
     def _sa_run_automation(self, key: str, params: dict[str, Any] | None = None) -> sa.AutomationResult:
@@ -726,6 +794,17 @@ class SmartAutomationTools:
                 bom_dialog.FramingBomDialog(self.project, parent=self).exec()
             except Exception:
                 pass
+        elif res.open_dialog == "plan_3d":
+            if hasattr(self, "choose_layout"):
+                try:
+                    self.choose_layout(2)  # Plan + 3D side-by-side
+                except Exception:
+                    pass
+            if hasattr(self, "zoom_extents"):
+                try:
+                    self.zoom_extents()
+                except Exception:
+                    pass
         elif res.open_dialog == "present_golden":
             if hasattr(self, "enter_present") and not getattr(self, "is_presenting", False):
                 self.enter_present()

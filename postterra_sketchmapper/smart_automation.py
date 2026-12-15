@@ -59,6 +59,20 @@ AUTOMATIONS: tuple[AutomationSpec, ...] = (
         featured=True,
     ),
     AutomationSpec(
+        key="auto_floorplan",
+        title="Auto Floor Plan Generator",
+        category="Layout & Modeling",
+        summary="Generates a complete labeled 2D + 3D floor plan (rooms, shared walls, doors & windows) from presets or fits a selected building.",
+        icon="layout-columns",
+        params={
+            "preset": "3-Bed Bungalow",
+            "width_m": 12.0,
+            "depth_m": 10.0,
+            "floors": 1,
+            "add_openings": True,
+        },
+    ),
+    AutomationSpec(
         key="snap_ground",
         title="Snap All to Ground",
         category="Layout & Modeling",
@@ -875,6 +889,55 @@ def run_project_audit(prj, **_kw) -> AutomationResult:
     )
 
 
+def run_auto_floorplan(
+    prj,
+    selected_bids=(),
+    selected_mids=(),
+    preset: str = "3-Bed Bungalow",
+    width_m: float | None = None,
+    depth_m: float | None = None,
+    height_m: float = 3.0,
+    floors: int = 1,
+    add_openings: bool = True,
+    **_kw,
+) -> AutomationResult:
+    """One-click procedural 2D + 3D Floor Plan Generator (rooms + real cut-through doors & windows)."""
+    from . import auto_floorplan as afp
+
+    target_bid = int(selected_bids[0]) if len(selected_bids) == 1 else None
+    res = afp.generate_floor_plan(
+        prj,
+        preset=str(preset),
+        width_m=width_m,
+        depth_m=depth_m,
+        height_m=height_m,
+        floors=int(floors),
+        add_openings=bool(add_openings),
+        target_building_id=target_bid,
+    )
+    where = f"inside building #{target_bid}" if target_bid is not None else f"{res.width_m:g} × {res.depth_m:g} m"
+    floor_txt = f" across {res.floors} floors" if res.floors > 1 else ""
+    summary = (
+        f"Generated {res.preset} ({where}{floor_txt}): "
+        f"{len(res.room_ids)} rooms, {res.doors} doors, {res.windows} windows "
+        f"({res.total_area_m2:.1f} m² inside)."
+    )
+    details = [
+        f"Rooms: {', '.join(res.room_names[:8])}" + (" …" if len(res.room_names) > 8 else ""),
+        f"Openings placed: {res.doors} door(s), {res.windows} window(s)",
+        "Switched view to Plan + 3D (Ctrl+Z undoes the whole floor plan)",
+    ]
+    return AutomationResult(
+        "auto_floorplan",
+        "Auto Floor Plan Generator",
+        True,
+        summary,
+        details=details,
+        open_dialog="plan_3d",
+        needs_render=True,
+    )
+
+
 def run_client_ready_pipeline(prj, selected_bids=(), selected_mids=(), **_kw) -> AutomationResult:
     """One-click macro pipeline: Audit → Square → Ground Snap → Build Stages → Showcase Cards → 4 Camera Scenes."""
     steps = [
@@ -905,6 +968,7 @@ def run_client_ready_pipeline(prj, selected_bids=(), selected_mids=(), **_kw) ->
 
 _DISPATCH = {
     "client_ready_pipeline": run_client_ready_pipeline,
+    "auto_floorplan": run_auto_floorplan,
     "snap_ground": run_snap_ground,
     "align_space": run_align_space,
     "linear_array": run_linear_array,

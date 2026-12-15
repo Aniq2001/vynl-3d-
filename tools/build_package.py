@@ -554,6 +554,7 @@ import postterra_sketchmapper.build_stages
 import postterra_sketchmapper.community
 import postterra_sketchmapper.ui.showcase_overlay
 import postterra_sketchmapper.ui.automation_dialog
+import postterra_sketchmapper.auto_floorplan
 import postterra_sketchmapper.manual_framing
 import postterra_sketchmapper.ui.manual_framing_dialog
 import postterra_sketchmapper.model_texture

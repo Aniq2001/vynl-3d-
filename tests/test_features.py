@@ -7,7 +7,7 @@ from postterra_sketchmapper import features, open_source
 
 def test_every_feature_starts_off(monkeypatch):
     monkeypatch.delenv("POSTTERRA_FEATURES", raising=False)
-    assert features.NAMES == ("skp_open", "sheets", "survey", "rooms", "speed")
+    assert features.NAMES == ("skp_open", "sheets", "survey", "rooms", "speed", "floorplan")
     assert not any(features.enabled(n) for n in features.NAMES if not features.DEFAULTS[n])
 
 

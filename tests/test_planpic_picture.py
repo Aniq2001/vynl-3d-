@@ -97,3 +97,33 @@ def test_strokes_threshold_override():
 def test_strokes_blank_page_has_no_strokes():
     s = picture.strokes(np.full((60, 80, 3), 255, np.uint8))
     assert not s.mask.any() and s.outside.all()
+
+
+def test_load_uint16_and_float_0_1(tmp_path):
+    u16 = np.full((20, 20), 65535, dtype=np.uint16)
+    u16[5:15, 5:15] = 0
+    rgb_arr = picture.load(u16)
+    assert tuple(rgb_arr[0, 0]) == (255, 255, 255) and tuple(rgb_arr[10, 10]) == (0, 0, 0)
+
+    p16 = tmp_path / "gray16.png"
+    Image.fromarray(u16, mode="I;16").save(p16)
+    rgb_file = picture.load(str(p16))
+    assert tuple(rgb_file[0, 0]) == (255, 255, 255) and tuple(rgb_file[10, 10]) == (0, 0, 0)
+
+    flt = np.ones((20, 20, 3), dtype=np.float32)
+    flt[5:15, 5:15] = 0.0
+    rgb_flt = picture.load(flt)
+    assert tuple(rgb_flt[0, 0]) == (255, 255, 255) and tuple(rgb_flt[10, 10]) == (0, 0, 0)
+
+
+def test_strokes_tightly_cropped_plan():
+    img = np.full((120, 140, 3), 255, dtype=np.uint8)
+    img[:10, :] = 0
+    img[-10:, :] = 0
+    img[:, :10] = 0
+    img[:, -10:] = 0
+    s = picture.strokes(img)
+    assert not s.dark_background
+    assert not s.outside.any()
+    assert s.mask[5, 50] and not s.mask[60, 70]
+

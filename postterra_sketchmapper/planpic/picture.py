@@ -51,6 +51,8 @@ def _open(path) -> np.ndarray:
         raise ValueError(f"{ERROR_START}: the file {os.path.basename(str(path))!r} is not there.")
     with Image.open(path) as im:
         im = ImageOps.exif_transpose(im)  # phone photos are stored turned; this turns them upright
+        if im.mode.startswith("I;16") or im.mode == "F":
+            return _from_array(np.asarray(im))
         has_alpha = im.mode in ("RGBA", "LA", "PA") or "transparency" in im.info
         if has_alpha:
             rgba = im.convert("RGBA")
@@ -65,8 +67,13 @@ def _from_array(arr) -> np.ndarray:
         a = a[:, :, None]
     if a.ndim != 3 or a.shape[2] not in (1, 3, 4) or a.shape[0] < 1 or a.shape[1] < 1:
         raise ValueError(f"{ERROR_START}: the picture has an unusual shape.")
-    if a.dtype != np.uint8:
-        a = np.clip(np.rint(a.astype(float)), 0, 255).astype(np.uint8)
+    if a.dtype == np.uint16:
+        a = np.rint(a.astype(np.float64) * (255.0 / 65535.0)).astype(np.uint8)
+    elif a.dtype != np.uint8:
+        f = np.nan_to_num(a.astype(np.float64), nan=0.0)
+        if np.issubdtype(a.dtype, np.floating) and f.size and f.min() >= 0.0 and f.max() <= 1.0:
+            f = f * 255.0
+        a = np.clip(np.rint(f), 0, 255).astype(np.uint8)
     if a.shape[2] == 1:
         return np.repeat(a, 3, axis=2)
     if a.shape[2] == 4:
@@ -106,6 +113,12 @@ def strokes(rgb: np.ndarray, threshold: float | None = None) -> Strokes:
     background = float(np.median(border))
     outside = _outside(gray, background)
     inside = gray[~outside]
+    # A line plan cropped right along its outer black walls has a pure-black border taken as background:
+    # recognise bright paper inside and drop the bogus outside mask so the outer walls stay strokes.
+    if background <= OUTSIDE_TOLERANCE and inside.size > 0 and float(np.median(inside)) >= LIGHT_BACKGROUND:
+        outside = np.zeros_like(outside)
+        inside = gray.ravel()
+        background = float(np.median(inside))
     dark = background < LIGHT_BACKGROUND
     if threshold is None:
         threshold = _auto_threshold(inside, background, dark)

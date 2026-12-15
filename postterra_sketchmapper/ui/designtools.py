@@ -28,6 +28,7 @@ from .. import design_church as dc
 from .. import design_gothic as dg
 from .. import design_materials as dm
 from .. import designs as ds
+from ..escalator_anim import ESCALATOR_KEYS, set_anim_config
 
 
 @lru_cache(maxsize=64)
@@ -438,6 +439,13 @@ class DesignTools:
         elif d.place == "ground":
             group, _model = ds.place_model(prj, key, position, values, turn_deg, textured=tx, variant=variant,
                                            scale=scale)
+            if key in ESCALATOR_KEYS:
+                panel = getattr(self, "designs_panel", None)
+                if panel is not None and hasattr(panel, "escalator_anim_config"):
+                    cfg = panel.escalator_anim_config()
+                    set_anim_config(prj, group, cfg)
+                    if cfg.enabled and hasattr(self, "sync_escalator_animations"):
+                        self.sync_escalator_animations()
             done = f"{name} placed" + (f" at {scale * 100:.0f} %" if scale != 1 else "")
         elif d.place == "wall":
             b, group, _model = ds.place_in_wall(prj, key, bid, point, normal, values, textured=tx, variant=variant)

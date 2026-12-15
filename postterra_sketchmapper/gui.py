@@ -79,6 +79,7 @@ from .ui.facetools import FaceTools
 from .ui.freerect import SHAPE_KINDS, FreeRectangles
 from .ui.clipboard_tools import ClipboardTools
 from .ui.model_texture_tools import ModelTextureTools
+from .ui.escalator_anim_tools import EscalatorAnimTools
 from .ui.freemove_tools import FreeMoveTools
 from .ui.rectaxes import RectAxes
 from . import rectdraw
@@ -460,7 +461,7 @@ class TextStickerDialog(QtWidgets.QDialog):
 
 
 # =========================================================================== main window
-class MainWindow(ModelTextureTools, ManualFramingTools, SmartAutomationTools, ShowcaseTools, ClipboardTools, FreeMoveTools, ScaleGrips, RoomTools, SurveyTools, SuKeys,RectAxes,ComponentTools, CompactTools, NavigationTools, SketchUpExtras, ExtensionTools, TurnTools, SketchUpTools, LargeToolSet, DefaultTray, TrayPanels, SketchTools, CadTools, MapTools, MapLayer,
+class MainWindow(EscalatorAnimTools, ModelTextureTools, ManualFramingTools, SmartAutomationTools, ShowcaseTools, ClipboardTools, FreeMoveTools, ScaleGrips, RoomTools, SurveyTools, SuKeys,RectAxes,ComponentTools, CompactTools, NavigationTools, SketchUpExtras, ExtensionTools, TurnTools, SketchUpTools, LargeToolSet, DefaultTray, TrayPanels, SketchTools, CadTools, MapTools, MapLayer,
                  MapPaintTools, FaceTools, CutTools, FacadeTools, OrnamentTools, KhubaibTools, DesignTools, CommunityTools,
                  WarehouseTools, LabelPick, SelectMove, RoofSelect, RoofObject, RoofTools, SizeBoxes, FreeRectangles,
                  SkylineTools, ThreePointArc, StickerTools, QtWidgets.QMainWindow):
@@ -2847,6 +2848,8 @@ class MainWindow(ModelTextureTools, ManualFramingTools, SmartAutomationTools, Sh
 
     # ------------------------------------------------------------------ rendering
     def _clear_scene(self):
+        if hasattr(self, "stop_escalator_animations"):
+            self.stop_escalator_animations()
         ren = self.plotter.renderer
         removed = False
         for a in [self.points_actor, self.outline_actor, self.highlight_actor, *self.model_actors,
@@ -3048,6 +3051,8 @@ class MainWindow(ModelTextureTools, ManualFramingTools, SmartAutomationTools, Sh
         self._model_textures = textures
         shared.done()
         self._turn_facecam()
+        if hasattr(self, "sync_escalator_animations"):
+            self.sync_escalator_animations()
         self.render_group_marks()
         self._sketch_after_render()
         self.render_measurements(render=False)  # after an undo: as the project has them (ui/labelpick.py)
@@ -6080,6 +6085,8 @@ class MainWindow(ModelTextureTools, ManualFramingTools, SmartAutomationTools, Sh
             self._save_panel_layout()  # each side open or folded, and its width, for the next start
         except Exception:  # never let a settings problem stop the window from closing
             pass
+        if hasattr(self, "stop_escalator_animations"):
+            self.stop_escalator_animations()
         self.plotter.close()
         super().closeEvent(e)
 

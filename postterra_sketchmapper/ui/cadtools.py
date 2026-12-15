@@ -106,7 +106,8 @@ class CommandLineEdit(QtWidgets.QLineEdit):
         super().__init__(parent)
         self.history: list[str] = []
         self._hist_pos = 0
-        names = sorted({c.name for c in cad.COMMANDS} | {a for c in cad.COMMANDS for a in c.aliases})
+        names = sorted({c.name for c in cad.COMMANDS} | {a for c in cad.COMMANDS for a in c.aliases}
+                       | {"escanim", "escalatoranim"})
         comp = QtWidgets.QCompleter(names, self)
         comp.setCaseSensitivity(Qt.CaseInsensitive)
         comp.setCompletionMode(QtWidgets.QCompleter.InlineCompletion)
@@ -357,6 +358,17 @@ class CadTools:
     def run_command(self, text) -> bool:
         """Start a command by name or alias (command line, menus, self-test)."""
         text = str(text).strip()
+        head_parts = text.split(None, 1)
+        if head_parts and head_parts[0].lower() in ("escanim", "escalatoranim"):
+            if self.is_presenting:
+                return False
+            self.cancel_command(quiet=True)
+            self._last_cmd = "escanim"
+            arg = head_parts[1].strip() if len(head_parts) > 1 else ""
+            self.cmd_bar.log("Command: ESCANIM" + (f" {arg}" if arg else ""))
+            self._cmd_escanim(arg)
+            self._cmd_finished()
+            return True
         spec = cad.resolve_command(text)
         args = ()
         if spec is None and " " in text:  # "LOCATE Jalan Padungan": a command that takes the rest of the line
@@ -1130,12 +1142,94 @@ class CadTools:
     def _cmd_grid(self):
         self._set_toggle("GRID", not self.show_ground.isChecked())
 
+    def _escanim_targets(self):
+        """Selected escalators (from selected groups or models), or all escalators in the project if none selected."""
+        from ..escalator_anim import all_escalators, resolve_escalator
+
+        prj = self.project
+        targets = []
+        seen = set()
+        sel_groups = self.selected_group_ids() if hasattr(self, "selected_group_ids") else []
+        for gid in sel_groups:
+            g = prj.group(gid)
+            if g is not None:
+                _grp, m = resolve_escalator(prj, g)
+                if m is not None and m.id not in seen:
+                    seen.add(m.id)
+                    targets.append(m)
+        for mid in sorted(getattr(self, "selected_models", set())):
+            m = prj.model(mid)
+            if m is not None:
+                _grp, em = resolve_escalator(prj, m)
+                if em is not None and em.id not in seen:
+                    seen.add(em.id)
+                    targets.append(em)
+        if not targets:
+            for _g, m, _k, _v, _c in all_escalators(prj):
+                if m.id not in seen:
+                    seen.add(m.id)
+                    targets.append(m)
+        return targets
+
+    def _cmd_escanim(self, arg: str = ""):
+        """Control live 3D escalator / travelator animation from the command line."""
+        raw = str(arg or "").strip()
+        word = raw.lower()
+        if not raw:
+            state = self.toggle_escalator_animation()
+            self.cmd_bar.log(f"Escalator animation {'on' if state else 'off'}.")
+        elif word in ("on", "start"):
+            self.toggle_escalator_animation(enabled=True)
+            self.cmd_bar.log("Escalator animation on.")
+        elif word in ("off", "stop"):
+            self.toggle_escalator_animation(enabled=False)
+            self.cmd_bar.log("Escalator animation off.")
+        elif word in ("reverse", "flip"):
+            n = self.reverse_escalator_direction()
+            self.cmd_bar.log(f"Reversed direction on {n} escalator(s)." if n else "No escalators in the project.")
+        elif word in ("up", "down"):
+            targets = self._escanim_targets()
+            if not targets:
+                self.cmd_bar.log("No escalators or travelators in the project.")
+                return
+            for m in targets:
+                self.set_escalator_animation(m, enabled=True, direction=word)
+            self.cmd_bar.log(f"Escalator animation {word.upper()} ({len(targets)} unit(s)).")
+        else:
+            num_text = word[:-3].strip() if word.endswith("m/s") else word
+            try:
+                speed = float(num_text)
+            except ValueError:
+                self.cmd_bar.log("Usage: ESCANIM [ON|OFF|REVERSE|UP|DOWN|<speed m/s>] (e.g. ESCANIM 0.8)")
+                return
+            if not math.isfinite(speed) or speed <= 0:
+                self.cmd_bar.log("Speed must be a positive number in m/s (e.g. ESCANIM 0.8).")
+                return
+            targets = self._escanim_targets()
+            if not targets:
+                self.cmd_bar.log("No escalators or travelators in the project.")
+                return
+            last_cfg = None
+            for m in targets:
+                last_cfg = self.set_escalator_animation(m, speed=speed)
+            shown = last_cfg.speed if last_cfg is not None else speed
+            self.cmd_bar.log(f"Escalator speed set to {shown:.2f} m/s ({len(targets)} unit(s)).")
+        if hasattr(self, "_tray_sig"):
+            self._tray_sig.pop("entity", None)
+        if hasattr(self, "refresh"):
+            try:
+                self.refresh()
+            except Exception:
+                pass
+
     def _cmd_help(self):
         self.cmd_bar.show_history(True)  # a long list: the messages open above the command row
         self.cmd_bar.log("Commands (short form in brackets):")
         for c in cad.COMMANDS:
             short = f" ({', '.join(c.aliases)})" if c.aliases else ""
             self.cmd_bar.log(f"  {c.name.upper()}{short} - {c.help}")
+        self.cmd_bar.log("  ESCANIM (escalatoranim) - Animate escalators/travelators: "
+                         "ON, OFF, REVERSE, UP, DOWN, or speed in m/s (e.g. ESCANIM 0.8).")
         self.cmd_bar.log("Points: 10,5 absolute · @3,4 from the last point · @10<30 distance<angle · "
                          "or a length in the direction of the mouse")
 

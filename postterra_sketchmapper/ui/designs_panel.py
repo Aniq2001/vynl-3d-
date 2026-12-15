@@ -25,8 +25,10 @@ from PySide6.QtCore import Qt
 from .. import designs as ds
 from ..design_sizes import linked_keys
 from ..design_sizes import summary as size_summary
+from ..escalator_anim import EscalatorAnimConfig
 from ..sourcehash import code_bytes
 from .community_panel import CommunityView
+from .escalator_anim_tools import EscalatorPlaceOptions
 from .sizes_editor import TIPS as SIZE_TIPS
 from .sizes_editor import settle_boxes
 
@@ -584,6 +586,8 @@ class DesignsPanel(QtWidgets.QWidget):
         self.form.setContentsMargins(0, 0, 0, 0)
         self.form.setSpacing(4)
         lay.addWidget(self.form_box)
+        self.escalator_anim_opts = EscalatorPlaceOptions()
+        lay.addWidget(self.escalator_anim_opts)
         self.real = QtWidgets.QCheckBox("Real textures: timber, glass, metal, stone…")
         self.real.setObjectName("DesignRealTextures")
         self.real.setChecked(True)
@@ -729,6 +733,7 @@ class DesignsPanel(QtWidgets.QWidget):
             self._show_tiles([])
             for w in self._design_widgets():
                 w.hide()
+            self.escalator_anim_opts.hide()
             self.found.hide()
             self.community.show()
             self.kind = COMMUNITY
@@ -740,6 +745,7 @@ class DesignsPanel(QtWidgets.QWidget):
             self.community.hide()
             for w in self._design_widgets():
                 w.show()
+            self.escalator_anim_opts.set_design_key(self.key)
             self.search.setPlaceholderText(f"Search {len(ds.DESIGNS)} designs: house, door, roof, tree…")
         self._show_tiles(ds.in_category(kind))
         self.kind = kind
@@ -835,6 +841,7 @@ class DesignsPanel(QtWidgets.QWidget):
             self.size_note.setProperty("muted", True)
             self.form.addRow(self.size_note)
             self._update_size_note()
+        self.escalator_anim_opts.set_design_key(key)
         self.selected.emit(key)
 
     def _size_typed(self, key: str):
@@ -1045,3 +1052,7 @@ class DesignsPanel(QtWidgets.QWidget):
     def real_textures(self) -> bool:
         """Do models come with real textures (timber, glass, metal ...), or plain colours?"""
         return self.real.isChecked()
+
+    def escalator_anim_config(self) -> EscalatorAnimConfig:
+        """Animation settings (enabled, direction, speed) for newly placed escalators and travelators."""
+        return self.escalator_anim_opts.config()

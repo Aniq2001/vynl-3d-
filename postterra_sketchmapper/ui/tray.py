@@ -22,6 +22,7 @@ from .designs_panel import DesignsPanel
 from .floatpanel import FloatPanel
 from .shapes import ShapesPanel
 from .sizes_editor import sizes_editor_for
+from .escalator_anim_tools import escalator_anim_widget_for
 from .toolrail import RailBar, ToolRail
 
 PANELS = (  # key, title, Tabler icon, tooltip
@@ -522,6 +523,9 @@ class TrayPanels:
                 trow.addWidget(cbtn)
                 trow.addWidget(pbtn)
                 box.addLayout(trow)
+            esc_ui = escalator_anim_widget_for(self, m)
+            if esc_ui is not None:
+                box.addWidget(esc_ui)
             if pieces > 1:
                 explode = QtWidgets.QPushButton("Explode")
                 explode.setToolTip("Make each part a model of its own, in the same place (Ctrl+Shift+G)")
@@ -565,6 +569,10 @@ class TrayPanels:
         sizes = sizes_editor_for(self, g) if d is not None else None  # a placed design (stairs, a ladder ...)
         if sizes is not None:
             box.insertWidget(box.indexOf(title) + 1, sizes)
+        esc_ui = escalator_anim_widget_for(self, g)
+        if esc_ui is not None:
+            anchor = sizes if sizes is not None else title
+            box.insertWidget(box.indexOf(anchor) + 1, esc_ui)
         name = QtWidgets.QLineEdit(g.name)
         name.setPlaceholderText("Instance name" if d is not None else "Group name")
         name.editingFinished.connect(lambda: (prj.rename_group(g.id, name.text()), self._tree_timer.start())

@@ -532,55 +532,664 @@ def _point_in_polygon(poly, x: float, y: float) -> bool:
         return False
 
 
+def _safe_id_set(items) -> set[int]:
+    out: set[int] = set()
+    if not items:
+        return out
+    for it in items:
+        try:
+            out.add(int(it))
+        except (TypeError, ValueError):
+            continue
+    return out
+
+
+def _building_fallback_triangles(b) -> np.ndarray | None:
+    """Build world-space top, bottom, and side triangles from ``b.polygon`` at ``[base_z, top_z]``."""
+    poly = getattr(b, "polygon", None)
+    if poly is None or getattr(poly, "is_empty", True):
+        return None
+    bz = float(getattr(b, "base_z", 0.0))
+    rz_raw = getattr(b, "roof_z", None)
+    if rz_raw is None:
+        rz = bz + float(getattr(b, "height", 0.0))
+    else:
+        rz = float(rz_raw)
+    tz_raw = getattr(b, "top_z", None)
+    top_z = max(rz, float(tz_raw)) if (tz_raw is not None and math.isfinite(float(tz_raw))) else rz
+    if not (math.isfinite(bz) and math.isfinite(top_z)):
+        return None
+    z0, z1 = (bz, top_z) if bz <= top_z else (top_z, bz)
+
+    polys = list(poly.geoms) if hasattr(poly, "geoms") else [poly]
+    chunks: list[np.ndarray] = []
+
+    for sub in polys:
+        if sub is None or getattr(sub, "is_empty", True) or not hasattr(sub, "exterior"):
+            continue
+        rings = [sub.exterior] + list(getattr(sub, "interiors", ()))
+        for ring in rings:
+            coords = np.asarray(ring.coords, dtype=np.float64)
+            if len(coords) < 2 or z1 - z0 <= 1e-6:
+                continue
+            p0 = coords[:-1, :2]
+            p1 = coords[1:, :2]
+            n_seg = len(p0)
+            t1 = np.empty((n_seg, 3, 3), dtype=np.float64)
+            t2 = np.empty((n_seg, 3, 3), dtype=np.float64)
+            t1[:, 0, :2], t1[:, 0, 2] = p0, z0
+            t1[:, 1, :2], t1[:, 1, 2] = p1, z0
+            t1[:, 2, :2], t1[:, 2, 2] = p1, z1
+            t2[:, 0, :2], t2[:, 0, 2] = p0, z0
+            t2[:, 1, :2], t2[:, 1, 2] = p1, z1
+            t2[:, 2, :2], t2[:, 2, 2] = p0, z1
+            chunks.append(t1)
+            chunks.append(t2)
+
+        tris_2d = None
+        try:
+            from .outlines import triangulate_polygon
+
+            tris_2d = np.asarray(triangulate_polygon(sub), dtype=np.float64)
+        except Exception:
+            try:
+                import shapely
+
+                parts = shapely.get_parts(shapely.constrained_delaunay_triangles(sub))
+                if len(parts):
+                    tris_2d = shapely.get_coordinates(parts).reshape(len(parts), 4, 2)[:, :3]
+            except Exception:
+                tris_2d = None
+
+        if tris_2d is not None and len(tris_2d) > 0:
+            nt = len(tris_2d)
+            top_t = np.empty((nt, 3, 3), dtype=np.float64)
+            top_t[:, :, :2] = tris_2d
+            top_t[:, :, 2] = z1
+            chunks.append(top_t)
+            if z1 - z0 > 1e-6:
+                bot_t = np.empty((nt, 3, 3), dtype=np.float64)
+                bot_t[:, :, :2] = tris_2d[:, ::-1, :]
+                bot_t[:, :, 2] = z0
+                chunks.append(bot_t)
+
+    if not chunks:
+        return None
+    return np.vstack(chunks)
+
+
+class SceneCollider:
+    """Fast, 100% offline, pure-NumPy cached triangle collider for Present Walk mode.
+
+    Builds world-space walkable (floors, roofs, stairs, escalator steps, ramps, terrain)
+    and wall (facades, balustrades, vertical partitions) triangle sets from all visible
+    buildings and 3D models in a project.
+    """
+
+    def __init__(self, prj, *, hidden_buildings=(), hidden_models=()) -> None:
+        self._prj = prj
+        self._has_point_cloud_ground = bool(getattr(prj, "is_point_cloud", False)) if prj is not None else False
+        self.base_ground_z: float = float(_project_ground_z(prj))
+
+        hidden_b = _safe_id_set(hidden_buildings)
+        hidden_m = _safe_id_set(hidden_models)
+        hidden_layers = _hidden_layers(prj) if prj is not None else set()
+
+        tri_chunks: list[np.ndarray] = []
+
+        # 1. Visible 3D models (escalators, stairs, travelators, platforms, terrain, imports)
+        if prj is not None:
+            for m in getattr(prj, "models", ()) or ():
+                mid = getattr(m, "id", None)
+                if mid is not None:
+                    try:
+                        if int(mid) in hidden_m:
+                            continue
+                    except (TypeError, ValueError):
+                        pass
+                if str(getattr(m, "layer", "")) in hidden_layers:
+                    continue
+                try:
+                    for _name, v, f, *_ in m.world_parts():
+                        v_arr = np.asarray(v, dtype=np.float64)
+                        f_arr = np.asarray(f, dtype=np.int64)
+                        if v_arr.ndim == 2 and v_arr.shape[1] >= 3 and len(v_arr) > 0 and f_arr.size > 0:
+                            f_arr = f_arr.reshape(-1, 3)
+                            valid = (f_arr >= 0).all(axis=1) & (f_arr < len(v_arr)).all(axis=1)
+                            if np.any(valid):
+                                tri_chunks.append(v_arr[f_arr[valid], :3])
+                except Exception:
+                    continue
+
+            # 2. Visible buildings (solid mesh via prj.view_solid with polygon extrusion fallback)
+            view_solid_fn = getattr(prj, "view_solid", None)
+            for b in getattr(prj, "buildings", ()) or ():
+                bid = getattr(b, "id", None)
+                if bid is not None:
+                    try:
+                        if int(bid) in hidden_b:
+                            continue
+                    except (TypeError, ValueError):
+                        pass
+                if str(getattr(b, "layer", "")) in hidden_layers:
+                    continue
+
+                b_tris: np.ndarray | None = None
+                if callable(view_solid_fn) and bid is not None:
+                    try:
+                        solid = view_solid_fn(bid)
+                        if solid is not None:
+                            V, F, *_ = solid.triangles()
+                            v_arr = np.asarray(V, dtype=np.float64)
+                            f_arr = np.asarray(F, dtype=np.int64)
+                            if v_arr.ndim == 2 and v_arr.shape[1] >= 3 and len(v_arr) > 0 and f_arr.size > 0:
+                                f_arr = f_arr.reshape(-1, 3)
+                                valid = (f_arr >= 0).all(axis=1) & (f_arr < len(v_arr)).all(axis=1)
+                                if np.any(valid):
+                                    b_tris = v_arr[f_arr[valid], :3]
+                    except Exception:
+                        b_tris = None
+
+                if b_tris is None:
+                    try:
+                        b_tris = _building_fallback_triangles(b)
+                    except Exception:
+                        b_tris = None
+
+                if b_tris is not None and len(b_tris) > 0:
+                    tri_chunks.append(b_tris)
+
+        if tri_chunks:
+            all_tris = np.ascontiguousarray(np.vstack(tri_chunks), dtype=np.float64)
+            finite_mask = np.all(np.isfinite(all_tris), axis=(1, 2))
+            if not np.all(finite_mask):
+                all_tris = all_tris[finite_mask]
+        else:
+            all_tris = np.zeros((0, 3, 3), dtype=np.float64)
+
+        if len(all_tris) > 0:
+            e1 = all_tris[:, 1] - all_tris[:, 0]
+            e2 = all_tris[:, 2] - all_tris[:, 0]
+            cross = np.cross(e1, e2)
+            area2 = np.linalg.norm(cross, axis=1)
+            non_deg = area2 > 1e-10
+            all_tris = all_tris[non_deg]
+            normals = cross[non_deg] / area2[non_deg, None]
+        else:
+            normals = np.zeros((0, 3), dtype=np.float64)
+
+        # Use |nz| >= WALKABLE_NZ so flat slabs / imported models with flipped winding stay walkable.
+        is_walk = np.abs(normals[:, 2]) >= WALKABLE_NZ if len(normals) else np.zeros((0,), dtype=bool)
+        is_wall = ~is_walk
+
+        # ---- Walkable triangle acceleration arrays
+        walk_tris = np.ascontiguousarray(all_tris[is_walk], dtype=np.float64)
+        if len(walk_tris) > 0:
+            ax = np.ascontiguousarray(walk_tris[:, 0, 0])
+            ay = np.ascontiguousarray(walk_tris[:, 0, 1])
+            v0x = np.ascontiguousarray(walk_tris[:, 2, 0] - ax)
+            v0y = np.ascontiguousarray(walk_tris[:, 2, 1] - ay)
+            v1x = np.ascontiguousarray(walk_tris[:, 1, 0] - ax)
+            v1y = np.ascontiguousarray(walk_tris[:, 1, 1] - ay)
+            denom = v0x * v1y - v0y * v1x
+            good_w = np.abs(denom) > 1e-12
+            if not np.all(good_w):
+                walk_tris = np.ascontiguousarray(walk_tris[good_w], dtype=np.float64)
+                ax = np.ascontiguousarray(ax[good_w])
+                ay = np.ascontiguousarray(ay[good_w])
+                v0x = np.ascontiguousarray(v0x[good_w])
+                v0y = np.ascontiguousarray(v0y[good_w])
+                v1x = np.ascontiguousarray(v1x[good_w])
+                v1y = np.ascontiguousarray(v1y[good_w])
+                denom = np.ascontiguousarray(denom[good_w])
+            self.walk_tris = walk_tris
+            self.walk_xy_min = np.ascontiguousarray(walk_tris[:, :, :2].min(axis=1), dtype=np.float64)
+            self.walk_xy_max = np.ascontiguousarray(walk_tris[:, :, :2].max(axis=1), dtype=np.float64)
+            self.walk_z_min = np.ascontiguousarray(walk_tris[:, :, 2].min(axis=1), dtype=np.float64)
+            self.walk_z_max = np.ascontiguousarray(walk_tris[:, :, 2].max(axis=1), dtype=np.float64)
+            self._w_ax = ax
+            self._w_ay = ay
+            self._w_az = np.ascontiguousarray(walk_tris[:, 0, 2])
+            self._w_bz = np.ascontiguousarray(walk_tris[:, 1, 2])
+            self._w_cz = np.ascontiguousarray(walk_tris[:, 2, 2])
+            self._w_v0x = v0x
+            self._w_v0y = v0y
+            self._w_v1x = v1x
+            self._w_v1y = v1y
+            self._w_denom = denom
+        else:
+            self.walk_tris = np.zeros((0, 3, 3), dtype=np.float64)
+            self.walk_xy_min = np.zeros((0, 2), dtype=np.float64)
+            self.walk_xy_max = np.zeros((0, 2), dtype=np.float64)
+            self.walk_z_min = np.zeros((0,), dtype=np.float64)
+            self.walk_z_max = np.zeros((0,), dtype=np.float64)
+            self._w_ax = self._w_ay = self._w_az = self._w_bz = self._w_cz = np.zeros((0,), dtype=np.float64)
+            self._w_v0x = self._w_v0y = self._w_v1x = self._w_v1y = self._w_denom = np.zeros((0,), dtype=np.float64)
+
+        # ---- Wall triangle acceleration arrays (vertices pre-sorted by Z ascending for O(1) horizontal slicing)
+        wall_tris = np.ascontiguousarray(all_tris[is_wall], dtype=np.float64)
+        wall_n_raw = normals[is_wall, :2] if len(wall_tris) else np.zeros((0, 2), dtype=np.float64)
+        if len(wall_tris) > 0:
+            order = np.argsort(wall_tris[:, :, 2], axis=1)
+            rows = np.arange(len(wall_tris))[:, None]
+            wall_sorted = wall_tris[rows, order]
+            z_span = wall_sorted[:, 2, 2] - wall_sorted[:, 0, 2]
+            good_v = z_span > 1e-6
+            if not np.all(good_v):
+                wall_tris = np.ascontiguousarray(wall_tris[good_v], dtype=np.float64)
+                wall_sorted = wall_sorted[good_v]
+                wall_n_raw = wall_n_raw[good_v]
+
+            n_len = np.linalg.norm(wall_n_raw, axis=1, keepdims=True)
+            wall_n_xy = np.where(n_len > 1e-9, wall_n_raw / np.maximum(n_len, 1e-9), np.array([1.0, 0.0]))
+
+            self.wall_tris = wall_tris
+            self.wall_min = np.ascontiguousarray(wall_tris.min(axis=1), dtype=np.float64)
+            self.wall_max = np.ascontiguousarray(wall_tris.max(axis=1), dtype=np.float64)
+            self.wall_normals_xy = np.ascontiguousarray(wall_n_xy, dtype=np.float64)
+            self._wall_a = np.ascontiguousarray(wall_sorted[:, 0, :], dtype=np.float64)
+            self._wall_b = np.ascontiguousarray(wall_sorted[:, 1, :], dtype=np.float64)
+            self._wall_c = np.ascontiguousarray(wall_sorted[:, 2, :], dtype=np.float64)
+        else:
+            self.wall_tris = np.zeros((0, 3, 3), dtype=np.float64)
+            self.wall_min = np.zeros((0, 3), dtype=np.float64)
+            self.wall_max = np.zeros((0, 3), dtype=np.float64)
+            self.wall_normals_xy = np.zeros((0, 2), dtype=np.float64)
+            self._wall_a = np.zeros((0, 3), dtype=np.float64)
+            self._wall_b = np.zeros((0, 3), dtype=np.float64)
+            self._wall_c = np.zeros((0, 3), dtype=np.float64)
+
+    def _base_ground_at(self, x: float, y: float) -> float:
+        if self._has_point_cloud_ground and self._prj is not None:
+            return _project_ground_z(self._prj, x, y)
+        return self.base_ground_z
+
+    def _sample_walkable_points(self, pts_xy: np.ndarray, max_z: float) -> float | None:
+        if len(self.walk_tris) == 0:
+            return None
+        eps = 1e-5
+        qx0 = float(pts_xy[:, 0].min())
+        qx1 = float(pts_xy[:, 0].max())
+        qy0 = float(pts_xy[:, 1].min())
+        qy1 = float(pts_xy[:, 1].max())
+
+        cand = np.flatnonzero(
+            (self.walk_xy_min[:, 0] <= qx1 + eps)
+            & (self.walk_xy_max[:, 0] >= qx0 - eps)
+            & (self.walk_xy_min[:, 1] <= qy1 + eps)
+            & (self.walk_xy_max[:, 1] >= qy0 - eps)
+            & (self.walk_z_min <= max_z + 1e-4)
+        )
+        if len(cand) == 0:
+            return None
+
+        px = pts_xy[:, 0:1] - self._w_ax[cand][None, :]
+        py = pts_xy[:, 1:2] - self._w_ay[cand][None, :]
+        d = self._w_denom[cand][None, :]
+        u = (px * self._w_v1y[cand][None, :] - py * self._w_v1x[cand][None, :]) / d  # C weight
+        v = (self._w_v0x[cand][None, :] * py - self._w_v0y[cand][None, :] * px) / d  # B weight
+        w = 1.0 - u - v                                                               # A weight
+
+        inside = (u >= -1e-5) & (v >= -1e-5) & (w >= -1e-5)
+        if not np.any(inside):
+            return None
+
+        zs = (
+            w * self._w_az[cand][None, :]
+            + v * self._w_bz[cand][None, :]
+            + u * self._w_cz[cand][None, :]
+        )
+        valid = inside & (zs <= max_z + 1e-4) & np.isfinite(zs)
+        if not np.any(valid):
+            return None
+        return float(np.max(zs[valid]))
+
+    def ground_z(
+        self,
+        x: float,
+        y: float,
+        foot_z: float,
+        *,
+        step_up: float = STEP_UP_M,
+        foot_radius: float = 0.14,
+    ) -> float:
+        """Highest walkable surface ``z <= foot_z + step_up`` under the foot disk, floored by map ground."""
+        fx, fy = float(x), float(y)
+        base = self._base_ground_at(fx, fy)
+        max_z = float(foot_z) + float(step_up)
+        r = max(0.0, float(foot_radius))
+        if r > 1e-6:
+            pts = np.array(
+                [
+                    [fx, fy],
+                    [fx + r, fy],
+                    [fx - r, fy],
+                    [fx, fy + r],
+                    [fx, fy - r],
+                ],
+                dtype=np.float64,
+            )
+        else:
+            pts = np.array([[fx, fy]], dtype=np.float64)
+
+        best = self._sample_walkable_points(pts, max_z)
+        if best is None or not math.isfinite(best):
+            return base
+        return max(best, base)
+
+    def surface_below(self, x: float, y: float, max_z: float) -> float:
+        """Highest walkable surface ``z <= max_z`` directly below ``(x, y)``, floored by map ground."""
+        fx, fy = float(x), float(y)
+        base = self._base_ground_at(fx, fy)
+        pts = np.array([[fx, fy]], dtype=np.float64)
+        best = self._sample_walkable_points(pts, float(max_z))
+        if best is None or not math.isfinite(best):
+            return base
+        return max(best, base)
+
+    def _slice_wall_tris(self, idx: np.ndarray, zp: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """Exact horizontal plane intersection segment ``(P_xy, Q_xy)`` for sorted wall triangles *idx* at *zp*."""
+        a = self._wall_a[idx]
+        b = self._wall_b[idx]
+        c = self._wall_c[idx]
+        za = a[:, 2]
+        zb = b[:, 2]
+        zc = c[:, 2]
+
+        t_ac = np.clip((zp - za) / np.maximum(zc - za, 1e-12), 0.0, 1.0)
+        p_xy = a[:, :2] + t_ac[:, None] * (c[:, :2] - a[:, :2])
+
+        low = zp <= zb
+        dab = zb - za
+        dbc = zc - zb
+        t_ab = np.where(dab > 1e-12, np.clip((zp - za) / np.maximum(dab, 1e-12), 0.0, 1.0), 1.0)
+        q_low = a[:, :2] + t_ab[:, None] * (b[:, :2] - a[:, :2])
+        t_bc = np.where(dbc > 1e-12, np.clip((zp - zb) / np.maximum(dbc, 1e-12), 0.0, 1.0), 0.0)
+        q_hi = b[:, :2] + t_bc[:, None] * (c[:, :2] - b[:, :2])
+        q_xy = np.where(low[:, None], q_low, q_hi)
+        return p_xy, q_xy
+
+    def resolve_horizontal(
+        self,
+        x: float,
+        y: float,
+        nx: float,
+        ny: float,
+        foot_z: float,
+        *,
+        radius: float = PLAYER_RADIUS_M,
+        step_up: float = STEP_UP_M,
+        eye_height: float = EYE_HEIGHT_M,
+    ) -> tuple[float, float]:
+        """Collide & slide a horizontal player circle from ``(x, y)`` to ``(nx, ny)`` against solid walls."""
+        fx, fy = float(x), float(y)
+        tx, ty = float(nx), float(ny)
+        r = float(radius)
+        if len(self.wall_tris) == 0 or r <= 1e-6:
+            return tx, ty
+
+        z_min_body = float(foot_z) + float(step_up) + 0.02
+        z_max_body = max(z_min_body + 0.10, float(foot_z) + float(eye_height) + 0.05)
+
+        pad = r + 0.05
+        qx0 = min(fx, tx) - pad
+        qx1 = max(fx, tx) + pad
+        qy0 = min(fy, ty) - pad
+        qy1 = max(fy, ty) + pad
+
+        cand = np.flatnonzero(
+            (self.wall_max[:, 0] >= qx0)
+            & (self.wall_min[:, 0] <= qx1)
+            & (self.wall_max[:, 1] >= qy0)
+            & (self.wall_min[:, 1] <= qy1)
+            & (self.wall_max[:, 2] >= z_min_body)
+            & (self.wall_min[:, 2] <= z_max_body)
+        )
+        if len(cand) == 0:
+            return tx, ty
+
+        za = self._wall_a[cand, 2]
+        zc = self._wall_c[cand, 2]
+        z_lo = min(z_max_body, float(foot_z) + float(step_up) + 0.08)
+        z_hi = max(z_min_body, float(foot_z) + float(eye_height) - 0.15)
+
+        p_list: list[np.ndarray] = []
+        q_list: list[np.ndarray] = []
+        idx_list: list[np.ndarray] = []
+
+        hit_lo = (za <= z_lo) & (zc >= z_lo)
+        if np.any(hit_lo):
+            ci = cand[hit_lo]
+            p, q = self._slice_wall_tris(ci, np.full(len(ci), z_lo, dtype=np.float64))
+            p_list.append(p)
+            q_list.append(q)
+            idx_list.append(ci)
+
+        hit_hi = (za <= z_hi) & (zc >= z_hi)
+        if abs(z_hi - z_lo) > 1e-3 and np.any(hit_hi):
+            ci = cand[hit_hi]
+            p, q = self._slice_wall_tris(ci, np.full(len(ci), z_hi, dtype=np.float64))
+            p_list.append(p)
+            q_list.append(q)
+            idx_list.append(ci)
+
+        hit_mid = ~(hit_lo | hit_hi)
+        if np.any(hit_mid):
+            ci = cand[hit_mid]
+            ov_lo = np.maximum(za[hit_mid], z_min_body)
+            ov_hi = np.minimum(zc[hit_mid], z_max_body)
+            z_mid = 0.5 * (ov_lo + ov_hi)
+            p, q = self._slice_wall_tris(ci, z_mid)
+            p_list.append(p)
+            q_list.append(q)
+            idx_list.append(ci)
+
+        if not p_list:
+            return tx, ty
+
+        seg_p = np.vstack(p_list)
+        seg_q = np.vstack(q_list)
+        seg_idx = np.concatenate(idx_list)
+        pq = seg_q - seg_p
+        len2 = pq[:, 0] ** 2 + pq[:, 1] ** 2
+        inv_len2 = np.where(len2 > 1e-12, 1.0 / np.maximum(len2, 1e-12), 0.0)
+
+        dx = tx - fx
+        dy = ty - fy
+        move_dist = math.hypot(dx, dy)
+        max_step = max(0.05, 0.45 * r)
+        n_sub = max(1, min(16, int(math.ceil(move_dist / max_step)))) if move_dist > max_step else 1
+
+        cx, cy = fx, fy
+        r2 = r * r
+        step_x = dx / n_sub
+        step_y = dy / n_sub
+
+        for _ in range(n_sub):
+            prev_x, prev_y = cx, cy
+            cx += step_x
+            cy += step_y
+
+            # Up to 4 pushout iterations resolve corners cleanly with smooth sliding.
+            for _it in range(4):
+                cpx = cx - seg_p[:, 0]
+                cpy = cy - seg_p[:, 1]
+                t = np.clip((cpx * pq[:, 0] + cpy * pq[:, 1]) * inv_len2, 0.0, 1.0)
+                clx = seg_p[:, 0] + t * pq[:, 0]
+                cly = seg_p[:, 1] + t * pq[:, 1]
+                diffx = cx - clx
+                diffy = cy - cly
+                dist2 = diffx * diffx + diffy * diffy
+
+                k = int(np.argmin(dist2))
+                min_d2 = float(dist2[k])
+                if min_d2 >= r2 - 1e-9:
+                    break
+
+                dist = math.sqrt(max(0.0, min_d2))
+                if dist > 1e-7:
+                    nx_p = float(diffx[k]) / dist
+                    ny_p = float(diffy[k]) / dist
+                else:
+                    # Fallback to horizontal wall normal oriented toward previous position.
+                    wn = self.wall_normals_xy[seg_idx[k]]
+                    nx_p, ny_p = float(wn[0]), float(wn[1])
+                    if (prev_x - float(clx[k])) * nx_p + (prev_y - float(cly[k])) * ny_p < 0.0:
+                        nx_p, ny_p = -nx_p, -ny_p
+
+                pen = (r - dist) + 1e-4
+                cx += nx_p * pen
+                cy += ny_p * pen
+
+        return float(cx), float(cy)
+
+
+# --------------------------------------------------------------------------- escalator / travelator riding
+def escalator_carry_velocity(prj, x: float, y: float, foot_z: float) -> tuple[np.ndarray, bool]:
+    """Return ``(world_vel_xyz, riding)`` if ``(x, y, foot_z)`` stands on a running escalator or travelator."""
+    zero = np.zeros(3, dtype=np.float64)
+    if prj is None:
+        return zero, False
+    try:
+        from . import escalator_anim
+    except Exception:
+        return zero, False
+
+    try:
+        items = escalator_anim.all_escalators(prj)
+    except Exception:
+        return zero, False
+    if not items:
+        return zero, False
+
+    hidden = _hidden_layers(prj)
+    world_p = np.array([float(x), float(y), float(foot_z)], dtype=np.float64)
+
+    for _g, model, key, vals, cfg in items:
+        if cfg is None or not getattr(cfg, "enabled", False):
+            continue
+        if str(getattr(model, "layer", "")) in hidden:
+            continue
+        try:
+            M = np.asarray(model.matrix, dtype=np.float64).reshape(4, 4)
+            R = M[:3, :3]
+            if abs(float(np.linalg.det(R))) < 1e-12:
+                continue
+            local_p = np.linalg.solve(R, world_p - M[:3, 3])
+            lx, ly, lz = float(local_p[0]), float(local_p[1]), float(local_p[2])
+        except Exception:
+            continue
+
+        v_dict = vals or {}
+        w = float(v_dict.get("width", 1.0))
+        half_w = w / 2.0 + 0.08
+        speed = float(getattr(cfg, "speed", 0.5))
+        up_main = str(getattr(cfg, "direction", "up")).strip().lower() != "down"
+
+        if key in ("escalator", "escalator_pair"):
+            h = float(v_dict.get("height", 4.0))
+            angle_deg = 30.0 if key == "escalator_pair" else float(v_dict.get("angle", 30.0))
+            a = math.radians(angle_deg)
+            tan_a = math.tan(a)
+            if abs(tan_a) < 1e-6:
+                continue
+            lb = 1.4
+            h0 = 0.05
+            run = h / tan_a
+            y_lo = lb - 0.1
+            y_hi = lb + run + 0.1
+            if ly < y_lo or ly > y_hi:
+                continue
+            t = _clamp((ly - lb) / max(run, 1e-6), 0.0, 1.0)
+            z_lane = h0 + t * (h - h0)
+            if abs(lz - z_lane) > 0.55:
+                continue
+
+            if key == "escalator":
+                lanes = ((0.0, up_main),)
+            else:
+                gap = w + 0.6
+                lanes = ((-gap / 2.0, up_main), (gap / 2.0, not up_main))
+
+            for x0, lane_up in lanes:
+                if abs(lx - x0) <= half_w:
+                    sgn = 1.0 if lane_up else -1.0
+                    local_dir = np.array([0.0, sgn * math.cos(a), sgn * math.sin(a)], dtype=np.float64)
+                    v_raw = R @ local_dir
+                    v_norm = float(np.linalg.norm(v_raw))
+                    if v_norm > 1e-9:
+                        return (v_raw / v_norm) * speed, True
+
+        elif key == "travelator":
+            L = float(v_dict.get("length", 12.0))
+            h0 = 0.12
+            y_lo = 0.15
+            y_hi = max(y_lo + 0.10, L - 0.15)
+            z_lane = h0 + 0.02
+            if abs(lx) <= half_w and y_lo <= ly <= y_hi and abs(lz - z_lane) <= 0.55:
+                sgn = 1.0 if up_main else -1.0
+                local_dir = np.array([0.0, sgn, 0.0], dtype=np.float64)
+                v_raw = R @ local_dir
+                v_norm = float(np.linalg.norm(v_raw))
+                if v_norm > 1e-9:
+                    return (v_raw / v_norm) * speed, True
+
+    return zero, False
+
+
+# --------------------------------------------------------------------------- cached collider & ground sampling
+def _collider_signature(prj) -> tuple:
+    hidden = tuple(sorted(_hidden_layers(prj)))
+    b_sig = tuple(
+        (
+            id(b),
+            getattr(b, "id", None),
+            str(getattr(b, "layer", "")),
+            float(getattr(b, "base_z", 0.0)),
+            float(getattr(b, "roof_z", 0.0)),
+            getattr(b, "top_z", None),
+            id(getattr(b, "solid", None)),
+            id(getattr(b, "roof", None)),
+            id(getattr(b, "polygon", None)),
+        )
+        for b in (getattr(prj, "buildings", ()) or ())
+    )
+    m_sig = tuple(
+        (
+            id(m),
+            getattr(m, "id", None),
+            str(getattr(m, "layer", "")),
+            _terrain_signature(m),
+        )
+        for m in (getattr(prj, "models", ()) or ())
+    )
+    return (hidden, _project_ground_z(prj), b_sig, m_sig)
+
+
+def _get_scene_collider(prj) -> SceneCollider:
+    pid = id(prj)
+    sig = _collider_signature(prj)
+    cached = _COLLIDER_CACHE.get(pid)
+    if cached is not None and cached[0] == sig:
+        return cached[1]
+    collider = SceneCollider(prj)
+    if len(_COLLIDER_CACHE) >= _COLLIDER_CACHE_LIMIT:
+        _COLLIDER_CACHE.clear()
+    _COLLIDER_CACHE[pid] = (sig, collider)
+    return collider
+
+
 def sample_ground_z(prj, x: float, y: float, cur_eye_z: float) -> float:
-    """Return the walkable ground/floor elevation under ``(x, y)`` quickly and safely."""
+    """Return the walkable ground/floor/roof/model elevation under ``(x, y)`` quickly and safely."""
     fx, fy = float(x), float(y)
     base_gz = _project_ground_z(prj, fx, fy)
     if prj is None:
         return base_gz
 
     try:
-        hidden = _hidden_layers(prj)
+        collider = _get_scene_collider(prj)
         foot_z = float(cur_eye_z) - EYE_HEIGHT_M
-        max_step_z = foot_z + _WALKABLE_FLOOR_CLEARANCE
-
-        gz = base_gz
-
-        # 1. Check terrain models (sandbox / auto-generated terrain)
-        terrain_hits: list[float] = []
-        for m in getattr(prj, "models", ()) or ():
-            if not _is_terrain_model(m):
-                continue
-            if str(getattr(m, "layer", "")) in hidden:
-                continue
-            try:
-                tz = _sample_terrain_model(m, fx, fy)
-                if tz is not None:
-                    terrain_hits.append(tz)
-            except Exception:
-                continue
-        if terrain_hits:
-            gz = max(terrain_hits)
-
-        # 2. Check walkable building floor slabs / bases
-        for b in getattr(prj, "buildings", ()) or ():
-            if str(getattr(b, "layer", "")) in hidden:
-                continue
-            poly = getattr(b, "polygon", None)
-            if poly is None or getattr(poly, "is_empty", True):
-                continue
-            try:
-                bz = float(getattr(b, "base_z", gz))
-                if not math.isfinite(bz) or bz <= gz or bz > max_step_z:
-                    continue
-                bx0, by0, bx1, by1 = poly.bounds
-                if fx < bx0 or fx > bx1 or fy < by0 or fy > by1:
-                    continue
-                if _point_in_polygon(poly, fx, fy):
-                    gz = bz
-            except Exception:
-                continue
-
+        gz = collider.ground_z(fx, fy, foot_z)
         return gz if math.isfinite(gz) else base_gz
     except Exception:
         return base_gz
@@ -700,7 +1309,10 @@ def scene_spawn(
         return from_camera_vectors(pos, center, mode="fly")
 
     base_gz = _project_ground_z(prj, float(spawn_xy[0]), float(spawn_xy[1]))
-    gz = sample_ground_z(prj, float(spawn_xy[0]), float(spawn_xy[1]), base_gz + EYE_HEIGHT_M)
+    try:
+        gz = _get_scene_collider(prj).surface_below(float(spawn_xy[0]), float(spawn_xy[1]), float(hi[2]) + 10.0)
+    except Exception:
+        gz = sample_ground_z(prj, float(spawn_xy[0]), float(spawn_xy[1]), base_gz + EYE_HEIGHT_M)
     eye_z = gz + EYE_HEIGHT_M
     pos = np.array([spawn_xy[0], spawn_xy[1], eye_z], dtype=np.float64)
     target = np.array([center[0], center[1], eye_z], dtype=np.float64)

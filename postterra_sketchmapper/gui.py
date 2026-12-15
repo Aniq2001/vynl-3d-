@@ -939,7 +939,8 @@ class MainWindow(ScaleGrips, RoomTools, SurveyTools, SuKeys,RectAxes,ComponentTo
         self.redo_act.setEnabled(idle and self.project.can_redo)
         self.delete_act.setEnabled(not self.is_presenting and (self._has_selection()
                                                                or self.current_sticker() is not None
-                                                               or self.selected_label_now() is not None))
+                                                               or self.selected_label_now() is not None
+                                                               or any(self.selected_guides_now())))
         self.refresh_steps()  # stickers, undo and redo change which steps are done
         if hasattr(self, "make_group_act"):
             self._sync_group_actions()
@@ -2804,6 +2805,12 @@ class MainWindow(ScaleGrips, RoomTools, SurveyTools, SuKeys,RectAxes,ComponentTo
         self._model_meta = []
         self.sticker_actors = {}
         self._draw_pts, self._tape_start = [], None
+        self._guide = None
+        if getattr(self, "_axis_lock", None) is not None:
+            self._axis_lock = None
+        if hasattr(self, "_clear_lock_line"):
+            self._clear_lock_line()
+        self.drop_label_pick(render=False)
         self.selected_wall = None  # a wall of the old scene
         self._wall_bar_key = None
         self.render_measurements(render=False)  # the old scene's go; the project's own (none when new) stay
@@ -4650,6 +4657,8 @@ class MainWindow(ScaleGrips, RoomTools, SurveyTools, SuKeys,RectAxes,ComponentTo
             self._abort("press")
         elif self.click_mode == "room" and self._room_press(x, y):  # a room's box or a Wall pull (ui/roomtool.py)
             self._abort("press")
+        elif self.click_mode == "eraser" and self._begin_eraser_drag(x, y):  # click or drag-erase guides/labels
+            self._abort("press")
         elif self._size_box_press(x, y):  # Move / Rotate / Scale: a size label, typed into (ui/sizeboxes.py)
             self._abort("press")
         elif self.click_mode in DRAG_TOOLS and self._begin_drag(x, y):
@@ -5059,6 +5068,11 @@ class MainWindow(ScaleGrips, RoomTools, SurveyTools, SuKeys,RectAxes,ComponentTo
 
     def _cancel_drawing(self):
         self._draw_pts, self._tape_start = [], None
+        if getattr(self, "_guide", None) is not None:
+            self._guide = None
+        lock = getattr(self, "_axis_lock", None)
+        if lock is not None and lock.get("mode") == "tape" and lock.get("base") is not None:
+            self._axis_lock = None
         self._poly_arc, self._poly_tangent = False, None  # the next Polygon starts with straight sides
         self._face_draw = None
         for name in ("preview", "preview_label"):
@@ -5132,6 +5146,8 @@ class MainWindow(ScaleGrips, RoomTools, SurveyTools, SuKeys,RectAxes,ComponentTo
             self._hint("Click the second point · Esc cancels")
             return True
         a = self._tape_start
+        if getattr(self, "_axis_lock", None) is not None and self._axis_lock.get("mode") == "tape":
+            self._axis_lock = None
         self._cancel_drawing()
         self._add_measurement(a, p)
         self._hint("tape")
@@ -5276,6 +5292,8 @@ class MainWindow(ScaleGrips, RoomTools, SurveyTools, SuKeys,RectAxes,ComponentTo
             d = self._drag
         if d["kind"] == "box":
             return self._box_drag_to(x, y)
+        if d["kind"] == "eraser":
+            return self._eraser_drag_to(x, y)
         if d["kind"] in ("handle", "sticker"):  # a sticker's grip, or the sticker moved (ui/stickertools.py)
             return self._sticker_drag_update(x, y)
         if d["kind"] == "section":
@@ -5400,6 +5418,8 @@ class MainWindow(ScaleGrips, RoomTools, SurveyTools, SuKeys,RectAxes,ComponentTo
             return self._ext_turn_end(d)
         if d["kind"] == "box":
             return self._end_box(d)
+        if d["kind"] == "eraser":
+            return self._end_eraser_drag(d)
         if d["kind"] == "selmove":  # pressed on the selection, never moved: a click
             return self._end_select_move(d)
         if d["kind"] == "section":

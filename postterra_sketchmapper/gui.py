@@ -44,6 +44,7 @@ from .ui import appearance, festive, floatpanel, graphics, motion, splash, store
 from .ui import theme as th
 from .ui import welcome_tour
 from .ui import feedback_dialog  # Help › Send feedback…
+from .ui import help_dialog  # Help › User Manual & Keyboard Shortcuts
 from .ui import toolfinder  # the top bar's "Find a tool…" box
 from .ui.library_panel import LibraryPanel
 from .ui.framemeter import FrameMeter  # View › Frame rate
@@ -1077,6 +1078,11 @@ class MainWindow(PresentExploreTools, EscalatorAnimTools, ModelTextureTools, Man
             self._explore_retint(name)
         if hasattr(self, "showcase_card"):
             self.showcase_card.retint(name)
+        if getattr(self, "_help_dialog", None) is not None:
+            try:
+                self._help_dialog.apply_theme(name)
+            except RuntimeError:
+                self._help_dialog = None
         self.render_handles()
         self.render_photo_grips()
         for v in self.extra_views:
@@ -2250,6 +2256,17 @@ class MainWindow(PresentExploreTools, EscalatorAnimTools, ModelTextureTools, Man
         m.addAction("Auto 3D model from the scan", lambda: self.auto_model())
         m.addAction("Roofs from the map (each roof takes the map's photo of its place)",
                     lambda: self.paint_roofs_from_map())
+        def _open_manual_roof(*_):
+            self.set_mode("roof")
+            if hasattr(self, "choose_roof_kind"):
+                self.choose_roof_kind("wing")
+        self.manual_roof_act = m.addAction(
+            "Manual Roof Sculpting (Wing / Profile / Split)…",
+            _open_manual_roof,
+        )
+        self.manual_roof_act.setToolTip(
+            "Draw independent multi-height roof wings, extrude 3D roof profiles, or split roof faces (Shift+R)"
+        )
         m.addAction("Facade from photos… (the real design onto a wall)", lambda: self.open_facade_dialog())
         m.addAction("Ornament from a photo… (rose windows, grilles, carved panels, railings in 3D)",
                     lambda: self.open_ornament_dialog())
@@ -2356,7 +2373,22 @@ class MainWindow(PresentExploreTools, EscalatorAnimTools, ModelTextureTools, Man
         m.addAction("Import preset file…", lambda: self.import_preset_dialog())
         m.addAction("Export preset file…", lambda: self.export_preset_dialog())
         m = mb.addMenu("&Help")
-        m.addAction("Quick guide", self.show_guide, QtGui.QKeySequence.HelpContents)
+        self.user_manual_act = m.addAction(
+            "User Manual && Shortcuts…",
+            lambda *_: self.show_guide("manual"),
+            QtGui.QKeySequence.HelpContents,
+        )
+        self.user_manual_act.setToolTip(
+            "Searchable offline User Manual, SketchUp roof sculpting guide, and Keyboard Shortcuts (F1)"
+        )
+        self.shortcuts_act = m.addAction(
+            "Keyboard Shortcuts…",
+            lambda *_: self.open_keyboard_shortcuts(),
+            QtGui.QKeySequence("Ctrl+/"),
+        )
+        self.shortcuts_act.setToolTip(
+            "Keyboard shortcuts, mouse navigation, and CAD Command Bar reference (Ctrl+/)"
+        )
         self.welcome_tour_act = m.addAction("Welcome tour…", lambda: welcome_tour.open_tour(self))
         self.welcome_tour_act.setToolTip("Khubaib shows you the basics, step by step (new users see it once at their first start)")
         self.feedback_act = m.addAction("Send feedback…", lambda: feedback_dialog.open_feedback(self))  # ui/feedback_dialog.py
@@ -6038,45 +6070,18 @@ class MainWindow(PresentExploreTools, EscalatorAnimTools, ModelTextureTools, Man
             self.statusBar().showMessage(f"Source file not found: {prj.source} (outlines and stickers kept)")
 
     # ------------------------------------------------------------------ misc
-    def show_guide(self):
-        QtWidgets.QMessageBox.information(self, "Quick guide", (
-            "The steps along the top lead the way: Open file > Buildings > Stickers > Export. Click one to see its page\n"
-            "on the left; a tick means it has something in it. Each page ends with a hint and a Next button.\n\n"
-            "1. Open file: a LAS/LAZ point cloud, a .bin scan (KITTI-style float32) or an OBJ/PLY/GLB mesh.\n"
-            "   A CloudCompare / Cloud Mapper .bin with saved building outlines opens straight as 3D blocks\n"
-            "   (with its scan and mesh, if saved in the same file). Big coordinates are recentred.\n\n"
-            "2. Buildings: Find outlines in a scan or mesh. Select wrong ones and delete them; fix heights if needed.\n"
-            "   Build 3D blocks turns the outlines into a solid model (meshes can be decorated directly).\n\n"
-            "3. Stickers: click a sticker in the library, then click a wall or roof (or drag it onto the 3D view).\n"
-            "   Upload image / Add text add your own, or copy any picture and press Ctrl+V to paste it in. The\n"
-            "   library is kept for next time. With Select on, drag a\n"
-            "   sticker's corners to resize it, the handle above it to turn it, or its middle to move it.\n"
-            "   Surface material tiles a texture over walls or roofs (sizes in metres), on all or selected buildings.\n\n"
-            "4. Export: outlines to GeoJSON/DXF, the decorated model to GLB/OBJ, a screenshot, or the project.\n\n"
-            "Tool rail (left; ☰ > File > New empty scene starts from nothing):\n"
-            "   Select (Space): click a building (Ctrl+click for more) or a sticker.\n"
-            "   Rectangle (R) / Line (L) / Polygon (Shift+L): click corners on the ground to draw a building.\n"
-            "   Push/Pull (P): drag a roof up/down, or a wall in/out.   Move (M) / Rotate (Q) / Scale (S).\n"
-            "   Measure (T): click two points.   Paint (B): click a wall or roof to give it the chosen material\n"
-            "   (Alt+click takes a face's material; the Satellite photo material gives a roof the map's photo).\n"
-            "   Place sticker (D) / Move sticker (J).   Sun: sunlight and shadows (date, time and latitude on the right).\n"
-            "   Snap and New height are on the right while drawing (15° steps when rotating).\n\n"
-            "Right: the Scene list (select, tick to hide, double-click to rename, right-click to zoom to / delete),\n"
-            "   then the selected sticker or building. Panels: drag by the title, or ☰ > View > Panels.\n"
-            "Views: 3D | Plan + 3D | 3 views (Ctrl+1/2/3); each view has 3D/Plan/Front/... and ◀ ▶ to move it.\n"
-            "   Click a building or a wall in the plan. The wall bar under the views turns the 3D view to a wall.\n"
-            "Present (F5): a clean view for customers with a title, Turn around, Before/After, the sun and Save picture.\n"
-            "   Esc leaves full screen, then Present.   The moon / sun button switches between light and dark.\n\n"
-            "Mouse, as in SketchUp: the wheel zooms at the mouse, with no limit (it goes on through faces) ·\n"
-            "   middle-drag orbits about the point under the mouse · Shift+middle-drag pans · double-click the middle\n"
-            "   button to centre there · right-drag moves the view right, left, up and down (pan) ·\n"
-            "   left-drag on empty space orbits too (Shift: pan).\n"
-            "Keys, as in SketchUp: Space Select · L Line · R Rectangle · C Circle · A Arc/Curve · P Push/Pull ·\n"
-            "   F Offset · M Move · Q Rotate · S Scale · E Eraser · B Paint · T Tape measure · G Make Component ·\n"
-            "   O Orbit · H Pan · Z Zoom · Shift+Z Zoom Extents · Ctrl+Shift+W Zoom Window · K Back edges ·\n"
-            "   Shift+S Search · Ctrl+A / Ctrl+T select all / none · Esc cancel · Ctrl+Z / Ctrl+Y undo / redo.\n"
-            "   Also: Enter finish polygon · Delete erase · V top view · Shift+P points · Shift+O outlines ·\n"
-            "   Ctrl+Space command line · F5 Present · F1 this guide."))
+    def show_guide(self, tab: str = "manual"):
+        """Open the searchable offline User Manual & Keyboard Shortcuts dialog on *tab*."""
+        target = tab if isinstance(tab, str) and tab.strip() else "manual"
+        return help_dialog.open_help_dialog(self, tab=target)
+
+    def open_help_manual(self):
+        """Open the searchable offline User Manual dialog."""
+        return self.show_guide("manual")
+
+    def open_keyboard_shortcuts(self):
+        """Open the searchable Help dialog directly on Keyboard Shortcuts & CAD Commands."""
+        return self.show_guide("shortcuts")
 
     def dragEnterEvent(self, e):
         if e.mimeData().hasUrls() or e.source() is self.lib_list or e.mimeData().hasFormat(SHAPE_MIME):

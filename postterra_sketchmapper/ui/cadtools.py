@@ -422,6 +422,56 @@ class CadTools:
             getattr(self, f"_cmd_{cmd_key}")(arg)
             self._cmd_finished()
             return True
+        if head_parts and head_parts[0].lower() in ("roofwing", "manualroof"):
+            if self.is_presenting:
+                return False
+            self.cancel_command(quiet=True)
+            self._last_cmd = "roofwing"
+            arg = head_parts[1].strip() if len(head_parts) > 1 else ""
+            self.cmd_bar.log("Command: ROOFWING" + (f" {arg}" if arg else ""))
+            self._cmd_roofwing(arg)
+            self._cmd_finished()
+            return True
+        if head_parts and head_parts[0].lower() == "roofextrude":
+            if self.is_presenting:
+                return False
+            self.cancel_command(quiet=True)
+            self._last_cmd = "roofextrude"
+            arg = head_parts[1].strip() if len(head_parts) > 1 else ""
+            self.cmd_bar.log("Command: ROOFEXTRUDE" + (f" {arg}" if arg else ""))
+            self._cmd_roofextrude(arg)
+            self._cmd_finished()
+            return True
+        if head_parts and head_parts[0].lower() == "roofsplit":
+            if self.is_presenting:
+                return False
+            self.cancel_command(quiet=True)
+            self._last_cmd = "roofsplit"
+            arg = head_parts[1].strip() if len(head_parts) > 1 else ""
+            self.cmd_bar.log("Command: ROOFSPLIT" + (f" {arg}" if arg else ""))
+            self._cmd_roofsplit(arg)
+            self._cmd_finished()
+            return True
+        if head_parts and head_parts[0].lower() in ("manual", "usermanual"):
+            if self.is_presenting:
+                return False
+            self.cancel_command(quiet=True)
+            self._last_cmd = "manual"
+            arg = head_parts[1].strip() if len(head_parts) > 1 else ""
+            self.cmd_bar.log("Command: MANUAL" + (f" {arg}" if arg else ""))
+            self._cmd_manual(arg)
+            self._cmd_finished()
+            return True
+        if head_parts and head_parts[0].lower() in ("shortcuts", "keys"):
+            if self.is_presenting:
+                return False
+            self.cancel_command(quiet=True)
+            self._last_cmd = "shortcuts"
+            arg = head_parts[1].strip() if len(head_parts) > 1 else ""
+            self.cmd_bar.log("Command: SHORTCUTS" + (f" {arg}" if arg else ""))
+            self._cmd_shortcuts(arg)
+            self._cmd_finished()
+            return True
         spec = cad.resolve_command(text)
         args = ()
         if spec is None and " " in text:  # "LOCATE Jalan Padungan": a command that takes the rest of the line
@@ -1342,6 +1392,47 @@ class CadTools:
             self.choose_roof_kind("multi_tier")
         self.cmd_bar.log("Roof tool · Multi-Tier: click a building to apply a multi-tier roof.")
 
+    def _cmd_roofwing(self, arg: str = ""):
+        """Switch to the Roof tool in Draw Wing manual sculpting mode."""
+        self.set_mode("roof")
+        if hasattr(self, "choose_roof_kind"):
+            self.choose_roof_kind("wing")
+        self.cmd_bar.log("Roof tool · Draw Wing: click corners for an independent roof wing, then Enter.")
+
+    def _cmd_roofextrude(self, arg: str = ""):
+        """Switch to the Roof tool in Extrude Profile 3D roof mode."""
+        self.set_mode("roof")
+        if hasattr(self, "choose_roof_kind"):
+            self.choose_roof_kind("extrude")
+        self.cmd_bar.log("Roof tool · Extrude Profile: click span start & end, set ridge rise, then pull depth.")
+
+    def _cmd_roofsplit(self, arg: str = ""):
+        """Switch to the Roof tool in Split Face mode."""
+        self.set_mode("roof")
+        if hasattr(self, "choose_roof_kind"):
+            self.choose_roof_kind("split")
+        self.cmd_bar.log("Roof tool · Split Face: click two points across a roof face to cut a fold line.")
+
+    def _cmd_manual(self, arg: str = ""):
+        """Open the searchable offline User Manual dialog."""
+        topic = str(arg or "").strip()
+        if topic:
+            from . import help_dialog
+            key = topic.lower()
+            if key in getattr(help_dialog, "_SECTION_ALIASES", {}):
+                self.show_guide(key)
+            else:
+                help_dialog.open_help_dialog(self, tab="manual", query=topic)
+            self.cmd_bar.log(f"Opened User Manual ({topic}).")
+        else:
+            self.show_guide("manual")
+            self.cmd_bar.log("Opened User Manual & Keyboard Shortcuts (F1).")
+
+    def _cmd_shortcuts(self, arg: str = ""):
+        """Open the searchable Help dialog directly on Keyboard Shortcuts & CAD Commands."""
+        self.open_keyboard_shortcuts()
+        self.cmd_bar.log("Opened Keyboard Shortcuts & CAD Commands (Ctrl+/).")
+
     def _cmd_help(self):
         self.cmd_bar.show_history(True)  # a long list: the messages open above the command row
         self.cmd_bar.log("Commands (short form in brackets):")
@@ -1358,6 +1449,11 @@ class CadTools:
         self.cmd_bar.log("  DORMER [hip] - Place a gable or hip dormer add-on on a roof slope.")
         self.cmd_bar.log("  CUPOLA - Place a cupola/lantern add-on on a roof ridge or peak.")
         self.cmd_bar.log("  MULTITIER - Switch Roof tool to Multi-Tier complex roof.")
+        self.cmd_bar.log("  ROOFWING (manualroof) - Switch Roof tool to Draw Wing (multi-height manual roof wings).")
+        self.cmd_bar.log("  ROOFEXTRUDE - Switch Roof tool to Extrude Profile (3D gable/shed/butterfly roof extrusion).")
+        self.cmd_bar.log("  ROOFSPLIT - Switch Roof tool to Split Face (draw fold lines on a roof for Fold / Pull).")
+        self.cmd_bar.log("  MANUAL (usermanual) - Open the searchable offline User Manual (F1).")
+        self.cmd_bar.log("  SHORTCUTS (keys) - Open the Keyboard Shortcuts & CAD Commands cheat-sheet (Ctrl+/).")
         self.cmd_bar.log("Points: 10,5 absolute · @3,4 from the last point · @10<30 distance<angle · "
                          "or a length in the direction of the mouse")
 

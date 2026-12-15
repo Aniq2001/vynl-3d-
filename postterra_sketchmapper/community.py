@@ -44,7 +44,8 @@ _PATH = re.compile(r"^[A-Za-z0-9_-]+(?:/[A-Za-z0-9_.-]+)*$")
 
 @dataclass
 class Entry:
-    """One approved preset in index.json (thumb and file are paths under RAW_BASE)."""
+    """One preset in Community: an approved one from index.json (local="") or one shared on this PC
+    (local="pending" while waiting for review, or local="local" when online sharing is not set up)."""
     id: str
     kind: str
     name: str
@@ -57,6 +58,7 @@ class Entry:
     size: int = 0
     sha256: str = ""
     created: str = ""
+    local: str = ""
 
     @classmethod
     def from_dict(cls, d) -> "Entry | None":
@@ -79,6 +81,11 @@ class Entry:
 
     def to_dict(self) -> dict:
         return asdict(self)
+
+
+def _local_id(name: str, digest: str) -> str:
+    slug = re.sub(r"[^a-z0-9]+", "-", str(name or "").lower()).strip("-")[:32] or "preset"
+    return f"{slug}-{digest[:6]}"
 
 
 def _write_atomic(path: Path, data: bytes) -> None:
@@ -114,7 +121,7 @@ class Community:
         except (OSError, ValueError):
             return {}
 
-    def entries(self) -> list[Entry]:
+    def _remote_entries(self) -> list[Entry]:
         """The approved presets in the cached index.json (none before the first refresh)."""
         rows = self._cached().get("index", {}).get("presets", [])
         out, seen = [], set()
@@ -125,9 +132,40 @@ class Community:
                 out.append(e)
         return out
 
+    def _local_path(self) -> Path:
+        return self.folder / "local.json"
+
+    def local_entries(self) -> list[Entry]:
+        """Presets shared from this PC (waiting for review, or kept locally when online sharing is not set up)."""
+        try:
+            rows = json.loads(self._local_path().read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return []
+        out, seen = [], set()
+        for row in rows if isinstance(rows, list) else []:
+            e = Entry.from_dict(row)
+            if e is None or e.id in seen:
+                continue
+            state = str(row.get("local", "local"))
+            e.local = state if state in ("local", "pending") else "local"
+            if not (self.folder / "local" / f"{e.id}{pr.SUFFIX}").is_file():
+                continue
+            seen.add(e.id)
+            out.append(e)
+        return out
+
+    def entries(self) -> list[Entry]:
+        """Presets to show in Community: locally shared ones not yet published, then approved online ones."""
+        remote = self._remote_entries()
+        listed_ids = {e.id for e in remote}
+        listed_hashes = {e.sha256 for e in remote}
+        local = [e for e in self.local_entries() if e.id not in listed_ids and e.sha256 not in listed_hashes]
+        return local + remote
+
     def refresh(self, done, force: bool = False) -> None:
-        """done(entries, status): "online" (fetched now), "cached" (fetched less than an hour ago) or "offline"
-        (couldn't fetch: the cached list). After a fetch, presets no longer listed (taken down) are deleted here."""
+        """done(entries, status): "online" (fetched now), "cached" (fetched less than an hour ago), "offline"
+        (no internet) or "unavailable" (online, but the community catalog could not be read). After an online
+        fetch, remote presets no longer listed (taken down) are deleted here; locally shared ones stay."""
         fetched = self._cached().get("fetched")
         if not force and isinstance(fetched, (int, float)) and 0 <= self.now() - fetched < INDEX_AGE:
             done(self.entries(), "cached")
@@ -141,14 +179,27 @@ class Community:
                 except (UnicodeDecodeError, ValueError):
                     index = None
             if not isinstance(index, dict) or not isinstance(index.get("presets"), list):
-                done(self.entries(), "offline")
+                done(self.entries(), "offline" if offline else "unavailable")
                 return
             _write_atomic(self._index_path(), json.dumps({"fetched": self.now(), "index": index}).encode("utf-8"))
-            entries = self.entries()
-            self._forget_taken_down({e.id for e in entries})
-            done(entries, "online")
+            remote = self._remote_entries()
+            self._forget_taken_down({e.id for e in remote})
+            self._prune_published_local({e.id for e in remote}, {e.sha256 for e in remote})
+            done(self.entries(), "online")
 
         self.fetcher.get(RAW_BASE + "index.json", got)
+
+    def _prune_published_local(self, listed_ids: set, listed_hashes: set) -> None:
+        """Drop locally kept pending/shared copies once the same preset is live in the approved catalog."""
+        current = self.local_entries()
+        kept = [e for e in current if e.id not in listed_ids and e.sha256 not in listed_hashes]
+        if len(kept) == len(current):
+            return
+        for e in current:
+            if e.id in listed_ids or e.sha256 in listed_hashes:
+                (self.folder / "local" / f"{e.id}{pr.SUFFIX}").unlink(missing_ok=True)
+                (self.folder / "local" / f"{e.id}.png").unlink(missing_ok=True)
+        _write_atomic(self._local_path(), json.dumps([e.to_dict() for e in kept], indent=1).encode("utf-8"))
 
     def _forget_taken_down(self, listed: set) -> None:
         for sub, suffix in (("presets", ".ptpreset"), ("thumbs", ".png")):
@@ -164,6 +215,10 @@ class Community:
     # ------------------------------------------------------------------ pictures and files
     def thumb(self, entry: Entry, done) -> None:
         """done(PNG bytes or None): the tile picture, from the folder or fetched once."""
+        if entry.local:
+            path = self.folder / "local" / f"{entry.id}.png"
+            done(path.read_bytes() if path.is_file() else None)
+            return
         path = self.folder / "thumbs" / f"{entry.id}.png"
         if path.is_file():
             done(path.read_bytes())
@@ -182,13 +237,57 @@ class Community:
         self.fetcher.get(RAW_BASE + entry.thumb, got)
 
     def _preset_path(self, entry: Entry) -> Path:
-        return self.folder / "presets" / f"{entry.id}{pr.SUFFIX}"
+        sub = "local" if entry.local else "presets"
+        return self.folder / sub / f"{entry.id}{pr.SUFFIX}"
 
     def downloaded(self, entry: Entry) -> bool:
         return self._preset_path(entry).is_file()
 
     def remove_download(self, entry: Entry) -> None:
+        if entry.local:
+            self.remove_local(entry.id)
+            return
         self._preset_path(entry).unlink(missing_ok=True)
+
+    def save_local(self, data: bytes, meta: dict, thumb_png: bytes = b"", pid: str = "",
+                   state: str = "local") -> Entry:
+        """Keep a preset shared from this PC so it shows in Community right away (even while awaiting review or
+        before online sharing is configured)."""
+        blob = bytes(data)
+        digest = hashlib.sha256(blob).hexdigest()
+        eid = pid if isinstance(pid, str) and _ID.match(pid) else _local_id(meta.get("name", ""), digest)
+        _write_atomic(self.folder / "local" / f"{eid}{pr.SUFFIX}", blob)
+        png = bytes(thumb_png or b"")
+        has_thumb = bool(png) and len(png) <= MAX_THUMB and png.startswith(b"\x89PNG")
+        if has_thumb:
+            _write_atomic(self.folder / "local" / f"{eid}.png", png)
+        entry = Entry(
+            id=eid,
+            kind=str(meta.get("kind", "")),
+            name=str(meta.get("name", ""))[:pr.MAX_NAME],
+            category=str(meta.get("category", "")),
+            author=str(meta.get("author", ""))[:pr.MAX_AUTHOR],
+            tags=[str(t)[:pr.MAX_TAG] for t in meta.get("tags", []) if isinstance(t, str)][:pr.MAX_TAGS],
+            description=str(meta.get("description", ""))[:pr.MAX_DESCRIPTION],
+            thumb=f"local/{eid}.png" if has_thumb else "",
+            file=f"local/{eid}{pr.SUFFIX}",
+            size=len(blob),
+            sha256=digest,
+            created=datetime.date.today().isoformat(),
+            local=state if state in ("local", "pending") else "local",
+        )
+        rows = [e.to_dict() for e in self.local_entries() if e.id != eid]
+        _write_atomic(self._local_path(), json.dumps([entry.to_dict()] + rows, indent=1).encode("utf-8"))
+        return entry
+
+    def remove_local(self, eid: str) -> None:
+        """Delete a locally shared preset kept on this PC."""
+        if not isinstance(eid, str) or not _ID.match(eid):
+            return
+        (self.folder / "local" / f"{eid}{pr.SUFFIX}").unlink(missing_ok=True)
+        (self.folder / "local" / f"{eid}.png").unlink(missing_ok=True)
+        kept = [e.to_dict() for e in self.local_entries() if e.id != eid]
+        _write_atomic(self._local_path(), json.dumps(kept, indent=1).encode("utf-8"))
 
     def catalogue(self) -> dict:
         if self._catalogue is None:
@@ -199,18 +298,24 @@ class Community:
 
     def download(self, entry: Entry, done) -> None:
         """done(preset or None, status): "ok", "newer" (needs a newer SketchMapper), "bad" (changed on the way or
-        breaks a rule; nothing is kept) or "offline" (couldn't fetch it; nothing is kept, try again later)."""
+        breaks a rule; nothing is kept), "offline" (no internet) or "unavailable" (server could not serve it)."""
         path = self._preset_path(entry)
         if path.is_file():
             data = path.read_bytes()
             if hashlib.sha256(data).hexdigest() == entry.sha256:
                 done(*self._checked(data))
                 return
+            if entry.local:
+                done(None, "bad")
+                return
             path.unlink(missing_ok=True)  # changed since (a new version): fetch it again
+        if entry.local:
+            done(None, "bad")
+            return
 
-        def got(data, _offline):
+        def got(data, offline):
             if data is None:
-                done(None, "offline")
+                done(None, "offline" if offline else "unavailable")
                 return
             data = bytes(data)
             if hashlib.sha256(data).hexdigest() != entry.sha256:
@@ -256,6 +361,7 @@ class Community:
             pid = doc.get("id")
             if status == 200 and isinstance(pid, str) and _ID.match(pid):
                 self._remember(pid, str(meta.get("name", "")))
+                self.save_local(data, meta, thumb_png, pid=pid, state="pending")
                 done(pid, SENT)
                 return
             error = doc.get("error")
@@ -280,7 +386,7 @@ class Community:
 
     def my_shared(self) -> list[dict]:
         """What this computer sent ({id, name, date}), each with "approved": listed in the community now."""
-        listed = {e.id for e in self.entries()}
+        listed = {e.id for e in self._remote_entries()}
         return [dict(r, approved=r["id"] in listed) for r in self._shared()]
 
 

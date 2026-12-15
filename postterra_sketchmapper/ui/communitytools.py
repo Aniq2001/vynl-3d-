@@ -99,12 +99,13 @@ class CommunityTools:
         self.community.refresh(self._community_listed, force=force)
 
     def _community_listed(self, entries, status):
+        self._community_status = status
         views = self._community_views()
         if not views:
             return
         c = self.community
         entries = [e for e in entries if e.kind != "theme"]  # themes are in the Theme studio
-        if status == "offline":
+        if status in ("offline", "unavailable"):
             entries = [e for e in entries if c.downloaded(e)]
         for view in views:
             view.show_entries(entries, status, downloaded={e.id for e in entries if c.downloaded(e)})
@@ -121,6 +122,10 @@ class CommunityTools:
 
     def _remove_community_download(self, entry):
         self.community.remove_download(entry)
+        if getattr(entry, "local", ""):
+            self._community_listed(self.community.entries(), getattr(self, "_community_status", "cached"))
+            self.statusBar().showMessage(f"Removed {entry.name} from Community on this PC")
+            return
         for view in self._community_views():
             view.set_downloaded(entry.id, False)
         self.statusBar().showMessage(f"Removed the download of {entry.name}: a click fetches it again")
@@ -134,7 +139,8 @@ class CommunityTools:
         self.community.download(entry, lambda preset, status: self._preset_got(entry, preset, status))
 
     def _preset_got(self, entry, preset, status):
-        notes = {"newer": pr.NEWER, "bad": "Could not be checked", "offline": "No internet"}
+        notes = {"newer": pr.NEWER, "bad": "Could not be checked", "offline": "No internet",
+                 "unavailable": "Not available"}
         for view in self._community_views():
             view.set_note(entry.id, notes.get(status, ""))
             view.set_downloaded(entry.id, self.community.downloaded(entry))
@@ -144,6 +150,8 @@ class CommunityTools:
             self._hint(f"{entry.name}: {pr.NEWER}. Update SketchMapper to use it.")
         elif status == "offline":
             self._hint(f"{entry.name} could not be downloaded: no internet. Try again when you are online.")
+        elif status == "unavailable":
+            self._hint(f"{entry.name} could not be downloaded from the community server. Try Refresh later.")
         else:
             self._hint(f"{entry.name} changed on the way or breaks a rule, so it was not kept. Try Refresh.")
 
@@ -416,7 +424,8 @@ class CommunityTools:
                          lambda info, png: pu.make_theme_preset(theme, info, png))
 
     def _open_share(self, kind, categories, thumb, name, category, build):
-        dlg = ShareDialog(self, kind, categories, thumb, self._community_author(), name=name, category=category)
+        dlg = ShareDialog(self, kind, categories, thumb, self._community_author(), name=name, category=category,
+                          online_ready=self.community.sharing_ready())
         self._share_dialog = dlg
         dlg.accepted.connect(lambda: self._share_chosen(dlg, build, thumb))
         dlg.open()
@@ -439,17 +448,33 @@ class CommunityTools:
                 self.statusBar().showMessage(f"Saved {Path(path).name}: File › Import preset file… opens it")
             return
         meta = pr.read_preset(data, pu.catalogue())[0].meta
-        self.statusBar().showMessage(f"Sending {info['name']}…")
-        self.community.submit(data, meta, png, self._share_sent)
+        self.statusBar().showMessage(f"Sending {info['name']}…" if self.community.sharing_ready()
+                                     else f"Saving {info['name']} to Community…")
+        self.community.submit(data, meta, png,
+                              lambda pid, message: self._share_sent(pid, message, data, meta, png))
 
-    def _share_sent(self, pid, message):
+    def _share_sent(self, pid, message, data=None, meta=None, png=b""):
+        saved = pid is not None
+        if pid is None and message == cm.NOT_SET_UP and data is not None and meta is not None:
+            self.community.save_local(data, meta, png, state="local")
+            saved = True
+            name = meta.get("name") or "Preset"
+            message = f"Saved {name} to your Community tab on this PC. {cm.NOT_SET_UP}"
+        if saved:
+            self._community_listed(self.community.entries(), getattr(self, "_community_status", "cached"))
         self.statusBar().showMessage(message)
         self._hint(message)
 
     def _my_shared_lines(self) -> list:
-        """A line per preset this computer sent: its name, when, and approved or still waiting."""
-        return [f"{r['name']} · sent {r['date']} · {'approved' if r['approved'] else 'waiting for review'}"
-                for r in self.community.my_shared()]
+        """A line per preset this computer sent or kept locally in Community."""
+        sent = self.community.my_shared()
+        sent_ids = {r["id"] for r in sent}
+        lines = [f"{r['name']} · sent {r['date']} · {'approved' if r['approved'] else 'waiting for review'}"
+                 for r in sent]
+        for e in self.community.local_entries():
+            if e.local == "local" and e.id not in sent_ids:
+                lines.append(f"{e.name} · saved {e.created} · on this PC")
+        return lines
 
     def _fill_my_shared_menu(self, menu):
         """What this computer sent, as (greyed) menu lines."""

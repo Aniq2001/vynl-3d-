@@ -522,3 +522,80 @@ def test_failed_placing_leaves_the_model_as_it_was(make_host, files, tmp_path, m
         h.place_preset(preset, position=(0.0, 0.0, 0.0))
     assert [b.id for b in prj.buildings] == [mine.id] and not prj.groups and not prj.models
     assert len(prj.definitions) == defs and len(prj._undo) == steps
+
+
+def test_online_404_does_not_say_no_internet(make_host, tmp_path):
+    """When the user is online but the remote index returns 404 (not published yet / server error), Community must
+    not falsely say 'No internet'."""
+    c, f = _community(tmp_path, pages={})
+    h = make_host(Project(), c)
+    view = _open_community(h)
+    assert view.shown() == []
+    assert "No internet" not in view.status.text()
+    assert "reachable" in view.status.text().lower()
+    f.offline = True
+    h.refresh_community(force=True)
+    assert "No internet" in view.status.text()
+
+
+def test_sharing_without_relay_shows_preset_in_community_and_places(make_host, tmp_path):
+    """Even when the online relay is not configured and the remote catalog is 404, sharing a model saves it to
+    Community on this PC, displays its tile immediately, survives Refresh, places cleanly, and can be removed."""
+    prj, bid = _block()
+    m = _painted_door(prj, bid)
+    c, _f = _community(tmp_path, pages={}, relay="")
+    h = make_host(prj, c)
+    view = _open_community(h)
+    assert view.shown() == [] and "No internet" not in view.status.text()
+
+    dlg = _share_door(h, m, name="My Sarawak door")
+    assert dlg.send_btn.text() == "Save to Community"
+    assert cm.NOT_SET_UP in h.statusBar().text and "Community" in h.statusBar().text
+    shown = view.shown()
+    assert len(shown) == 1
+    pid = shown[0]
+    tile = view.tiles[pid]
+    assert tile.has_picture() and "My Sarawak door" in tile.text() and "Shared on this PC" in tile.text()
+    assert "No internet" not in view.status.text() and "1 preset" in view.status.text()
+
+    # Survives Refresh even when remote index is still 404
+    h.refresh_community(force=True)
+    assert view.shown() == [pid] and view.tiles[pid].has_picture()
+
+    # Clicking the tile places it right away with its painted texture intact
+    view.tiles[pid].click()
+    assert h.click_mode == "preset"
+    h.face = {"pos": np.array([8.0, 0.0, 1.0]), "normal": np.array([0.0, -1.0, 0.0]), "bid": bid}
+    assert h._preset_click(10, 10)
+    assert np.array_equal(np.asarray(prj.models[-1].parts[TIMBER].image)[..., :3], _stripes())
+
+    # About and Remove from this PC both work
+    acts = {a.text(): a for a in view.tiles[pid].menu.actions()}
+    acts["About"].trigger()
+    assert "My Sarawak door" in view.about.text() and "saved in Community on this PC" in view.about.text()
+    acts["Remove from this PC"].trigger()
+    assert view.shown() == []
+
+
+def test_sharing_with_relay_shows_pending_tile_until_approved(make_host, files, tmp_path):
+    """When the relay accepts a share, the preset appears immediately in Community as Waiting for review, then
+    transitions cleanly into the approved online entry with no duplicate once published."""
+    prj, bid = _block()
+    m = _painted_door(prj, bid)
+    c, f = _community(tmp_path, _site(files, ids=(DOOR,)))
+    h = make_host(prj, c)
+    view = _open_community(h)
+    assert view.shown() == [DOOR]
+
+    _share_door(h, m, name="Teak door")
+    assert view.shown() == ["teak-door-1a2b3c", DOOR]
+    pending = view.tiles["teak-door-1a2b3c"]
+    assert pending.has_picture() and "Waiting for review" in pending.text()
+
+    # Publish it in the remote catalog and refresh: single approved tile, no duplicate
+    f.pages.update(_site(files, ids=(DOOR, "teak-door-1a2b3c")))
+    h.refresh_community(force=True)
+    assert sorted(view.shown()) == sorted([DOOR, "teak-door-1a2b3c"])
+    assert len(view.shown()) == 2
+    assert "Waiting for review" not in view.tiles["teak-door-1a2b3c"].text()
+    assert "by Ali" in view.tiles["teak-door-1a2b3c"].text()

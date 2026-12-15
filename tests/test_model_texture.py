@@ -13,7 +13,7 @@ from postterra_sketchmapper.project import MeshPart, ModelObject, Project
 
 
 def _add_model(prj: Project, name: str, parts: list[MeshPart], layer: str = "0") -> ModelObject:
-    m = ModelObject(id=prj._next_model_id(), name=name, parts=list(parts), layer=layer)
+    m = ModelObject(id=prj._next_model_id(), name=name, parts=list(parts), matrix=np.eye(4), layer=layer)
     prj.models.append(m)
     return m
 
@@ -140,6 +140,7 @@ def test_mainwindow_copy_paste_and_external_clipboard_image():
     from postterra_sketchmapper.gui import MainWindow
 
     win = MainWindow()
+    win.synchronous = True
     try:
         # 1. Add two models: m1 has texture A, m2 is plain
         img_a = _pattern_img(77)
@@ -190,5 +191,6 @@ def test_mainwindow_copy_paste_and_external_clipboard_image():
         assert any("Copy texture" in t for t in labels)
         assert any("Paste texture" in t for t in labels)
     finally:
+        win._may_close = lambda: True
         win.close()
         app.processEvents()

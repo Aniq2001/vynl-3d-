@@ -182,8 +182,8 @@ def test_community_dialog_official_button_and_advanced_toggle(qapp, tmp_path):
     dlg.advanced_toggle.click()
     assert dlg.advanced_toggle.isChecked() is True
     assert dlg.advanced_box.isHidden() is False
-    assert dlg.github_btn.text() == "1. Create Free Library Page ↗"
-    assert dlg.starter_btn.text() == "2. Create Starter Pack Folder…"
+    assert dlg.github_btn.text() == "Open Existing Library on GitHub ↗"
+    assert dlg.starter_btn.text() == "Export Starter Pack Folder…"
     assert dlg.relay_edit.isHidden() is False
 
     dlg.advanced_toggle.click()
@@ -228,3 +228,37 @@ def test_community_dialog_friendly_connection_checks_and_validation(qapp, tmp_pa
     assert host.refreshed == 0
     assert "valid library link" in dlg.status_lbl.text()
     dlg.close()
+
+
+def test_builtin_community_catalog_folder_and_subfolder_probe(tmp_path):
+    from pathlib import Path
+    import json
+    from postterra_sketchmapper import presets as pr, preset_use as pu
+
+    assert cm.RAW_BASE == "https://raw.githubusercontent.com/Aniq2001/vynl-3d-/main/community_catalog/"
+    repo_root = Path(__file__).resolve().parent.parent
+    cat_dir = repo_root / "community_catalog"
+    index_path = cat_dir / "index.json"
+    assert index_path.is_file()
+    doc = json.loads(index_path.read_text(encoding="utf-8"))
+    assert len(doc["presets"]) >= 6
+    cat = pu.catalogue()
+    for row in doc["presets"]:
+        blob = (cat_dir / row["file"]).read_bytes()
+        assert (cat_dir / row["thumb"]).is_file()
+        pr.read_preset(blob, cat)
+
+    # Probe pointing at repo root should automatically detect community_catalog/index.json
+    handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=str(repo_root))
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        res = cm.probe_catalog_url(f"http://127.0.0.1:{port}/", timeout=4.0)
+        assert res["ok"] is True
+        assert res["preset_count"] == len(doc["presets"])
+        assert res["resolved_base"].endswith("/community_catalog/")
+    finally:
+        server.shutdown()
+        server.server_close()

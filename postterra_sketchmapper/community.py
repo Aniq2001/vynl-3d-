@@ -28,7 +28,8 @@ from pathlib import Path
 
 from . import presets as pr
 
-RAW_BASE = "https://raw.githubusercontent.com/Anthony03s/sketchmapper-community/main/"
+RAW_BASE = "https://raw.githubusercontent.com/Aniq2001/vynl-3d-/main/community_catalog/"
+DEFAULT_REPO_URL = "https://github.com/Aniq2001/vynl-3d-/tree/main/community_catalog"
 CATALOG_KEY = "community/catalog_url"  # settings: custom GitHub repo (owner/repo) or HTTPS base URL
 RELAY_URL = ""  # the relay's address once it is deployed (community_service/SETUP.md); a setting overrides it
 RELAY_KEY = "community/relay_url"  # settings: the relay's address ("" = sharing not set up)
@@ -66,11 +67,28 @@ def normalize_catalog_base(raw: str) -> str:
     return ""
 
 
-def probe_catalog_url(catalog_url: str = "", timeout: float = 6.0) -> dict:
-    """Check whether a Community library address is reachable online."""
+def _fetch_catalog_index(url: str, timeout: float) -> tuple[int, dict | None, str]:
+    """Fetch and parse one ``index.json`` URL. Returns ``(status_code, doc_or_none, error_kind)``."""
     import urllib.error
     import urllib.request
 
+    req = urllib.request.Request(url, headers={"User-Agent": "PostTerra-SketchMapper/1.0"})
+    try:
+        with urllib.request.urlopen(req, timeout=float(timeout)) as resp:
+            code = int(getattr(resp, "status", 200))
+            body = resp.read(2 * 1024 * 1024)
+        doc = json.loads(body.decode("utf-8"))
+        if not isinstance(doc, dict) or not isinstance(doc.get("presets"), list):
+            return code, None, "invalid_format"
+        return code, doc, "ok"
+    except urllib.error.HTTPError as e:
+        return int(e.code), None, "not_found" if e.code == 404 else "error"
+    except Exception:
+        return 0, None, "offline"
+
+
+def probe_catalog_url(catalog_url: str = "", timeout: float = 6.0) -> dict:
+    """Check whether a Community library address is reachable online."""
     raw = str(catalog_url or "").strip()
     if raw:
         base = normalize_catalog_base(raw)
@@ -85,58 +103,65 @@ def probe_catalog_url(catalog_url: str = "", timeout: float = 6.0) -> dict:
             }
     else:
         base = RAW_BASE
+
     url = base + "index.json"
-    req = urllib.request.Request(url, headers={"User-Agent": "PostTerra-SketchMapper/1.0"})
-    try:
-        with urllib.request.urlopen(req, timeout=float(timeout)) as resp:
-            code = int(getattr(resp, "status", 200))
-            body = resp.read(2 * 1024 * 1024)
-        doc = json.loads(body.decode("utf-8"))
-        if not isinstance(doc, dict) or not isinstance(doc.get("presets"), list):
-            return {
-                "ok": False,
-                "status_code": code,
-                "status": "invalid_format",
-                "url": url,
-                "preset_count": 0,
-                "reason": "That link responded, but it doesn't look like a SketchMapper community library.",
-            }
+    code, doc, kind = _fetch_catalog_index(url, timeout)
+
+    # If a user pasted the root of a repository that hosts its catalog under community_catalog/,
+    # check that subfolder automatically so they don't need a separate repo.
+    if kind == "not_found" and raw and not base.rstrip("/").endswith("/community_catalog"):
+        sub_base = base + "community_catalog/"
+        sub_url = sub_base + "index.json"
+        sub_code, sub_doc, sub_kind = _fetch_catalog_index(sub_url, timeout)
+        if sub_kind == "ok" and sub_doc is not None:
+            base, url, code, doc, kind = sub_base, sub_url, sub_code, sub_doc, sub_kind
+
+    if kind == "ok" and doc is not None:
         count = len(doc["presets"])
         return {
             "ok": True,
             "status_code": code,
             "status": "online",
             "url": url,
+            "resolved_base": base,
             "preset_count": count,
             "reason": f"Connected — {count} community model{'s' if count != 1 else ''} ready to browse.",
         }
-    except urllib.error.HTTPError as e:
-        if e.code == 404:
-            return {
-                "ok": False,
-                "status_code": 404,
-                "status": "not_found",
-                "url": url,
-                "preset_count": 0,
-                "reason": "That community library isn't online yet. Ask your team for their link, or keep sharing models right on this PC.",
-            }
+    if kind == "invalid_format":
         return {
             "ok": False,
-            "status_code": int(e.code),
+            "status_code": code,
+            "status": "invalid_format",
+            "url": url,
+            "preset_count": 0,
+            "reason": "That link responded, but it doesn't look like a SketchMapper community library.",
+        }
+    if kind == "not_found":
+        return {
+            "ok": False,
+            "status_code": 404,
+            "status": "not_found",
+            "url": url,
+            "preset_count": 0,
+            "reason": "That community library isn't online yet. Ask your team for their link, or keep sharing models right on this PC.",
+        }
+    if kind == "error":
+        return {
+            "ok": False,
+            "status_code": code,
             "status": "error",
             "url": url,
             "preset_count": 0,
             "reason": "That community library couldn't be reached right now. Try again in a moment.",
         }
-    except Exception:
-        return {
-            "ok": False,
-            "status_code": 0,
-            "status": "offline",
-            "url": url,
-            "preset_count": 0,
-            "reason": "No internet right now. Models already saved on this PC still work offline.",
-        }
+    return {
+        "ok": False,
+        "status_code": 0,
+        "status": "offline",
+        "url": url,
+        "preset_count": 0,
+        "reason": "No internet right now. Models already saved on this PC still work offline.",
+    }
 
 
 @dataclass
@@ -617,7 +642,7 @@ STARTER_PRESETS: tuple[tuple[str, str, str, list[str]], ...] = (
 
 
 def build_starter_catalog(output_dir, author: str = "PostTerra Team",
-                          repo_slug: str = "Anthony03s/sketchmapper-community") -> dict:
+                          repo_slug: str = "Aniq2001/vynl-3d-") -> dict:
     """Build a complete, publish-ready public GitHub Community catalog folder containing ``index.json``,
     ``README.md``, validated ``.ptpreset`` files, 256px PNG thumbnails, and ``publish_to_github.ps1``."""
     import io

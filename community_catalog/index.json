@@ -1,0 +1,114 @@
+{
+  "format": 1,
+  "updated": "2026-12-15T06:10:16Z",
+  "presets": [
+    {
+      "id": "a-frame-cabin-finished-db21ff",
+      "kind": "design",
+      "name": "A-Frame Cabin (Finished)",
+      "category": "A-Frame & Framing",
+      "author": "PostTerra Team",
+      "tags": [
+        "cabin",
+        "aframe",
+        "timber"
+      ],
+      "description": "Timber & matte-black metal A-Frame cabin on raised piers with front deck.",
+      "thumb": "presets/a-frame-cabin-finished-db21ff/thumb.png",
+      "file": "presets/a-frame-cabin-finished-db21ff/a-frame-cabin-finished-db21ff.ptpreset",
+      "size": 8167,
+      "sha256": "db21ff3adf42bf860e559bae62cc3f722ad6c559794f36e64f0c9cba194975bb",
+      "created": "2026-12-15"
+    },
+    {
+      "id": "a-frame-cabin-frame-stage-6f9119",
+      "kind": "design",
+      "name": "A-Frame Cabin Frame Stage",
+      "category": "A-Frame & Framing",
+      "author": "PostTerra Team",
+      "tags": [
+        "aframe",
+        "frame",
+        "structure"
+      ],
+      "description": "Structural timber & C-purlin A-Frame skeleton for stage-by-stage framing.",
+      "thumb": "presets/a-frame-cabin-frame-stage-6f9119/thumb.png",
+      "file": "presets/a-frame-cabin-frame-stage-6f9119/a-frame-cabin-frame-stage-6f9119.ptpreset",
+      "size": 14870,
+      "sha256": "6f9119c8573338541fe24ba6e315ec70b6ba658b9ee4db73e8691c4ff3e6c7b9",
+      "created": "2026-12-15"
+    },
+    {
+      "id": "galvanized-c-purlin-2x4-f9a556",
+      "kind": "design",
+      "name": "Galvanized C-Purlin (2x4)",
+      "category": "A-Frame & Framing",
+      "author": "PostTerra Team",
+      "tags": [
+        "steel",
+        "purlin",
+        "framing"
+      ],
+      "description": "Cold-formed galvanized steel lipped C-purlin channel for roof & wall framing.",
+      "thumb": "presets/galvanized-c-purlin-2x4-f9a556/thumb.png",
+      "file": "presets/galvanized-c-purlin-2x4-f9a556/galvanized-c-purlin-2x4-f9a556.ptpreset",
+      "size": 1828,
+      "sha256": "f9a556becd391b1364d2b4be382a7ed1f23a533e808d9e297ddee1ef58dd9828",
+      "created": "2026-12-15"
+    },
+    {
+      "id": "malay-stilt-house-8bc9b7",
+      "kind": "design",
+      "name": "Malay Stilt House",
+      "category": "Mosque & Malay",
+      "author": "PostTerra Team",
+      "tags": [
+        "malay",
+        "house",
+        "heritage"
+      ],
+      "description": "Traditional elevated timber Malay stilt house with pitched roof and veranda.",
+      "thumb": "presets/malay-stilt-house-8bc9b7/thumb.png",
+      "file": "presets/malay-stilt-house-8bc9b7/malay-stilt-house-8bc9b7.ptpreset",
+      "size": 8938,
+      "sha256": "8bc9b718e005c1fd538bd33072f87a642870afac55ff67de8e30f89372bd628a",
+      "created": "2026-12-15"
+    },
+    {
+      "id": "iban-longhouse-section-160520",
+      "kind": "design",
+      "name": "Iban Longhouse Section",
+      "category": "Longhouse",
+      "author": "PostTerra Team",
+      "tags": [
+        "longhouse",
+        "sarawak",
+        "heritage"
+      ],
+      "description": "Modular Borneo longhouse structural bay on raised timber stilts.",
+      "thumb": "presets/iban-longhouse-section-160520/thumb.png",
+      "file": "presets/iban-longhouse-section-160520/iban-longhouse-section-160520.ptpreset",
+      "size": 25865,
+      "sha256": "160520017c5d1518fcfe315ff4b9fc3eaf2e6046762f7598490ffd4cd743a686",
+      "created": "2026-12-15"
+    },
+    {
+      "id": "garden-timber-pergola-e47eaa",
+      "kind": "design",
+      "name": "Garden Timber Pergola",
+      "category": "Outdoor",
+      "author": "PostTerra Team",
+      "tags": [
+        "pergola",
+        "outdoor",
+        "timber"
+      ],
+      "description": "Open timber shade pergola for courtyards, decks, and resort pathways.",
+      "thumb": "presets/garden-timber-pergola-e47eaa/thumb.png",
+      "file": "presets/garden-timber-pergola-e47eaa/garden-timber-pergola-e47eaa.ptpreset",
+      "size": 4560,
+      "sha256": "e47eaaeafc2bed158c98f8ce4425152d5222966e6af93c5afdd4d2852db6e34f",
+      "created": "2026-12-15"
+    }
+  ]
+}

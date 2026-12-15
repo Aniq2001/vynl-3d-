@@ -639,7 +639,7 @@ DESIGNS = (
         ),
     ),
     ds.Design(
-        "aframe_truss", KIND, "A-Frame Structural Truss", "ground",
+        "aframe_truss", KIND, "A-Frame Truss", "ground",
         "Standalone galvanized steel A-frame roof truss with rafters, bottom chord, collar tie and gusset plates",
         (
             _P("width", "Span width", 6.3, 2.4, 12.0, 0.1),
@@ -649,7 +649,7 @@ DESIGNS = (
         ),
     ),
     ds.Design(
-        "steel_cpurlin", KIND, 'Galvanized C-Purlin (2"x4")', "ground",
+        "steel_cpurlin", KIND, 'Steel C-Purlin (2"x4")', "ground",
         "Cold-formed galvanized steel lipped C-purlin channel with return lips and web stiffening ribs",
         (
             _P("length", "Length", 6.0, 1.0, 12.0, 0.5),
@@ -659,7 +659,7 @@ DESIGNS = (
         ),
     ),
     ds.Design(
-        "steel_hollow", KIND, 'Hollow Steel Section (1.5"x3")', "ground",
+        "steel_hollow", KIND, 'Hollow Steel (1.5"x3")', "ground",
         "Galvanized rectangular hollow steel section (RHS) for secondary floor joists, wall framing and purlins",
         (
             _P("length", "Length", 6.0, 1.0, 12.0, 0.5),

@@ -191,10 +191,50 @@ def _scene_bounds(prj) -> tuple[np.ndarray, np.ndarray]:
     return np.array([min(xs), min(ys), min(zs)], float), np.array([max(xs), max(ys), max(zs)], float)
 
 
+def _restore_holes(outer: Polygon, holes: list) -> Polygon:
+    """Re-attach valid interior rings (such as courtyards) that still lie inside *outer*."""
+    if not holes:
+        return outer
+    kept = []
+    for ring in holes:
+        try:
+            hole = Polygon(ring)
+        except Exception:
+            continue
+        if hole.is_valid and not hole.is_empty and outer.contains(hole):
+            kept.append(ring)
+    if not kept:
+        return outer
+    cand = Polygon(outer.exterior.coords, kept)
+    return cand if cand.is_valid and not cand.is_empty else outer
+
+
+def _repair_polygon(poly: Polygon | None) -> Polygon | None:
+    """Repair a self-intersecting or invalid polygon, returning the largest valid Polygon or None."""
+    if poly is None or poly.is_empty:
+        return None
+    if poly.is_valid:
+        return poly
+    try:
+        fixed = shapely.make_valid(poly)
+    except Exception:
+        fixed = poly.buffer(0)
+    if fixed is None or fixed.is_empty:
+        return None
+    if isinstance(fixed, Polygon):
+        return fixed if fixed.is_valid and not fixed.is_empty else None
+    geoms = getattr(fixed, "geoms", ())
+    polys = [g for g in geoms if isinstance(g, Polygon) and g.is_valid and not g.is_empty]
+    if not polys:
+        return None
+    return max(polys, key=lambda g: float(g.area))
+
+
 def _square_polygon_ring(poly: Polygon, angle_tol_deg: float = 6.0) -> Polygon:
-    """Clean collinear jitter and square near-90° corners on an exterior polygon ring."""
+    """Clean collinear jitter and square near-90° corners on an exterior polygon ring while keeping holes."""
     if poly is None or poly.is_empty:
         return poly
+    holes = [list(ring.coords) for ring in poly.interiors]
     cleaned = poly.simplify(0.03, preserve_topology=True)
     if not isinstance(cleaned, Polygon) or cleaned.is_empty:
         return poly
@@ -205,7 +245,7 @@ def _square_polygon_ring(poly: Polygon, angle_tol_deg: float = 6.0) -> Polygon:
     pts = [np.array(c[:2], dtype=float) for c in coords]
     n = len(pts)
 
-    # For 4-corner near-rectangles, compute dominant edge angle and fit an exact axis-aligned rectangle in that frame
+    # For 4-corner near-rectangles, fit an exact rectangle aligned to the longest edge
     if n == 4:
         edges = [pts[(i + 1) % 4] - pts[i] for i in range(4)]
         lens = [float(np.linalg.norm(e)) for e in edges]
@@ -218,7 +258,6 @@ def _square_polygon_ring(poly: Polygon, angle_tol_deg: float = 6.0) -> Polygon:
                 deg = math.degrees(math.acos(cos_a))
                 angles.append(abs(deg - 90.0))
             if max(angles) <= max(angle_tol_deg, 1.0):
-                # Align to longest edge
                 k = int(np.argmax(lens))
                 e0 = edges[k] / lens[k]
                 e1 = np.array([-e0[1], e0[0]])
@@ -236,14 +275,14 @@ def _square_polygon_ring(poly: Polygon, angle_tol_deg: float = 6.0) -> Polygon:
                 ]
                 cand = Polygon([(float(p[0]), float(p[1])) for p in rect_pts])
                 if cand.is_valid and cand.area > 1e-3:
-                    return cand
+                    return _restore_holes(cand, holes)
 
-    # General polygon: snap sequential edges that are within angle_tol_deg of 90°/180° relative to dominant edge
+    # General polygon: snap edges within angle_tol_deg of 90°/180° relative to the dominant edge
     longest_i = max(range(n), key=lambda i: float(np.linalg.norm(pts[(i + 1) % n] - pts[i])))
     base_e = pts[(longest_i + 1) % n] - pts[longest_i]
     base_len = float(np.linalg.norm(base_e))
     if base_len <= 1e-6:
-        return cleaned
+        return _restore_holes(cleaned, holes)
     theta0 = math.atan2(base_e[1], base_e[0])
     cos_t, sin_t = math.cos(-theta0), math.sin(-theta0)
     rot = np.array([[cos_t, -sin_t], [sin_t, cos_t]])
@@ -261,11 +300,11 @@ def _square_polygon_ring(poly: Polygon, angle_tol_deg: float = 6.0) -> Polygon:
         ang = math.atan2(dv[1], dv[0])
         nearest = round(ang / (math.pi / 2.0)) * (math.pi / 2.0)
         if abs(ang - nearest) <= tol_rad:
-            if abs(math.sin(nearest)) < 0.5:  # horizontal in local frame
+            if abs(math.sin(nearest)) < 0.5:
                 avg_y = 0.5 * (local[i, 1] + local[j, 1])
                 local[i, 1] = avg_y
                 local[j, 1] = avg_y
-            else:  # vertical in local frame
+            else:
                 avg_x = 0.5 * (local[i, 0] + local[j, 0])
                 local[i, 0] = avg_x
                 local[j, 0] = avg_x
@@ -273,8 +312,8 @@ def _square_polygon_ring(poly: Polygon, angle_tol_deg: float = 6.0) -> Polygon:
     snapped = [origin + inv @ p for p in local]
     cand = Polygon([(float(p[0]), float(p[1])) for p in snapped]).buffer(0)
     if isinstance(cand, Polygon) and cand.is_valid and cand.area > 0.25 * poly.area:
-        return cand
-    return cleaned
+        return _restore_holes(cand, holes)
+    return _restore_holes(cleaned, holes)
 
 
 # ---------------------------------------------------------------------------
@@ -302,51 +341,41 @@ def run_snap_ground(prj, selected_bids=(), selected_mids=(), **_kw) -> Automatio
 
     moved_b = 0
     moved_m = 0
-    new_buildings = []
     checkpointed = False
 
-    for b in prj.buildings:
-        if b.id in target_bids and not b.polygon.is_empty:
-            c = b.polygon.centroid
-            gz = _gz((c.x, c.y))
-            dz = gz - float(b.base_z)
+    for bid in [b.id for b in prj.buildings if b.id in target_bids]:
+        b = prj.building(bid)
+        if b is None or b.polygon is None or b.polygon.is_empty:
+            continue
+        c = b.polygon.centroid
+        gz = _gz((c.x, c.y))
+        dz = gz - float(b.base_z)
+        if abs(dz) > 1e-4:
+            if not checkpointed:
+                prj.checkpoint()
+                checkpointed = True
+            prj.move_items([bid], [], 0.0, 0.0, dz, checkpoint=False)
+            moved_b += 1
+
+    for mid in [m.id for m in prj.models if m.id in target_mids]:
+        m = prj.model(mid)
+        if m is None:
+            continue
+        try:
+            lo, hi = m.bounds()
+            cx, cy = 0.5 * (lo[0] + hi[0]), 0.5 * (lo[1] + hi[1])
+            gz = _gz((cx, cy))
+            dz = gz - float(lo[2])
             if abs(dz) > 1e-4:
                 if not checkpointed:
                     prj.checkpoint()
                     checkpointed = True
-                nb = replace(b, base_z=gz, roof_z=float(b.roof_z) + dz)
-                if nb.solid is not None:
-                    nb = replace(nb, solid=nb.solid.translated(0.0, 0.0, dz))
-                if nb.roof is not None and nb.roof.solid is not None:
-                    nb = replace(nb, roof=replace(nb.roof, solid=nb.roof.solid.translated(0.0, 0.0, dz),
-                                                  eave=float(nb.roof.eave) + dz))
-                new_buildings.append(nb)
-                moved_b += 1
-                continue
-        new_buildings.append(b)
-
-    for m in prj.models:
-        if m.id in target_mids:
-            try:
-                lo, hi = m.bounds()
-                cx, cy = 0.5 * (lo[0] + hi[0]), 0.5 * (lo[1] + hi[1])
-                gz = _gz((cx, cy))
-                dz = gz - float(lo[2])
-                if abs(dz) > 1e-4:
-                    if not checkpointed:
-                        prj.checkpoint()
-                        checkpointed = True
-                    mat = np.array(m.matrix, float)
-                    mat[2, 3] += dz
-                    m.matrix = mat
-                    m._bounds_cache = None
-                    moved_m += 1
-            except Exception:
-                pass
+                prj.move_items([], [mid], 0.0, 0.0, dz, checkpoint=False)
+                moved_m += 1
+        except Exception:
+            pass
 
     if checkpointed:
-        prj.buildings = new_buildings
-        prj._rebuild()
         return AutomationResult(
             "snap_ground", "Snap All to Ground", True,
             f"Snapped {moved_b} building(s) and {moved_m} model(s) cleanly to ground level.",
@@ -462,21 +491,24 @@ def run_linear_array(prj, selected_bids=(), selected_mids=(), count: int = 4, sp
     dy = step if ax == "Y" else 0.0
     dz = step if ax == "Z" else 0.0
 
-    # Use Project.copy_items for each offset under a single clean undo checkpoint
-    prj.checkpoint()
-    created_b, created_m = 0, 0
+    # Build all offset transforms and pass them to _copy_with so the entire array is one undo step
+    mats = []
     for i in range(1, cnt):
-        # _copy_with creates a checkpoint inside copy_items — call internal _copy_with if present, else copy_items
-        if hasattr(prj, "_copy_with"):
-            mat = np.eye(4)
-            mat[0, 3], mat[1, 3], mat[2, 3] = dx * i, dy * i, dz * i
-            nb, nm = prj._copy_with(bids, mids, [mat], checkpoint=False) if "checkpoint" in prj._copy_with.__code__.co_varnames else prj.copy_items(bids, mids, dx * i, dy * i, dz * i)
-        else:
-            nb, nm = prj.copy_items(bids, mids, dx * i, dy * i, dz * i)
-        created_b += len(nb)
-        created_m += len(nm)
+        mat = np.eye(4)
+        mat[0, 3], mat[1, 3], mat[2, 3] = dx * i, dy * i, dz * i
+        mats.append(mat)
 
-    prj._rebuild()
+    created_b, created_m = 0, 0
+    if hasattr(prj, "_copy_with"):
+        nb, nm = prj._copy_with(bids, mids, mats)
+        created_b, created_m = len(nb), len(nm)
+    else:
+        prj.checkpoint()
+        for i in range(1, cnt):
+            nb, nm = prj.copy_items(bids, mids, dx * i, dy * i, dz * i)
+            created_b += len(nb)
+            created_m += len(nm)
+        prj._rebuild()
     return AutomationResult(
         "linear_array", "Quick Linear Array Copy", True,
         f"Created {cnt - 1} arrayed copy set(s) ({created_b} building(s), {created_m} model(s)) at {step:.2f} m along {ax}.",
@@ -627,11 +659,10 @@ def run_framing_bom(prj, **_kw) -> AutomationResult:
     """Compute structural framing takeoff & RM cost summary and request BOM dialog."""
     from . import framing_bom as fb
 
-    report = fb.estimate_from_project(prj) if hasattr(fb, "estimate_from_project") else None
-    if report is not None:
-        total_rm = getattr(report, "grand_total_rm", getattr(report, "total_rm", 0.0))
-        lines = len(getattr(report, "lines", ()))
-        summary = f"Estimated {lines} structural line item(s) · Total RM {float(total_rm):,.2f}."
+    report = fb.calculate_project_bom(prj) if hasattr(fb, "calculate_project_bom") else None
+    if report is not None and report.lines:
+        cur = report.currency or "RM"
+        summary = f"Estimated {len(report.lines)} structural line item(s) · Total {cur} {float(report.grand_total):,.2f}."
     else:
         n_items = len(prj.buildings) + len(prj.models)
         summary = f"Ready to calculate framing BOM & RM cost for {n_items} scene item(s)."
@@ -757,25 +788,45 @@ def run_golden_showcase(prj, **_kw) -> AutomationResult:
 
 
 def run_project_audit(prj, **_kw) -> AutomationResult:
-    """Clean degenerate polygons, name unnamed buildings sequentially, and report project health."""
+    """Repair invalid polygons, drop degenerate ones, name unnamed buildings, and fix collapsed heights."""
     fixes: list[str] = []
     checkpointed = False
 
-    # 1. Remove zero-area / invalid polygons
+    # 1. Repair self-intersecting polygons and remove empty or zero-area outlines
     valid_buildings = []
     removed = 0
+    repaired_polys = 0
     for b in prj.buildings:
-        if b.polygon is None or b.polygon.is_empty or float(b.polygon.area) < 1e-4:
+        poly = b.polygon
+        if poly is None or poly.is_empty:
+            if not checkpointed:
+                prj.checkpoint()
+                checkpointed = True
+            removed += 1
+            continue
+        if not poly.is_valid:
+            fixed = _repair_polygon(poly)
+            if not checkpointed:
+                prj.checkpoint()
+                checkpointed = True
+            if fixed is None or float(fixed.area) < 1e-4:
+                removed += 1
+                continue
+            b = replace(b, polygon=fixed, solid=None)
+            repaired_polys += 1
+        elif float(poly.area) < 1e-4:
             if not checkpointed:
                 prj.checkpoint()
                 checkpointed = True
             removed += 1
             continue
         valid_buildings.append(b)
+    if repaired_polys:
+        fixes.append(f"Repaired {repaired_polys} invalid/self-intersecting building polygon(s)")
     if removed:
         fixes.append(f"Removed {removed} degenerate/empty building outline(s)")
 
-    # 2. Name unnamed buildings cleanly
+    # 2. Name unnamed buildings sequentially
     named = 0
     final_buildings = []
     for idx, b in enumerate(valid_buildings, start=1):
@@ -790,23 +841,26 @@ def run_project_audit(prj, **_kw) -> AutomationResult:
     if named:
         fixes.append(f"Assigned clean names to {named} unnamed building(s)")
 
-    # 3. Ensure non-negative building heights
-    fixed_h = 0
-    repaired_buildings = []
-    for b in final_buildings:
-        if float(b.height) < 0.3:
-            if not checkpointed:
-                prj.checkpoint()
-                checkpointed = True
-            repaired_buildings.append(replace(b, roof_z=float(b.base_z) + 3.0))
-            fixed_h += 1
-        else:
-            repaired_buildings.append(b)
-    if fixed_h:
-        fixes.append(f"Repaired {fixed_h} collapsed building height(s) to 3.0 m")
+    # 3. Repair collapsed building heights cleanly (preserving solids/roofs via set_building_height)
+    low_ids = [b.id for b in final_buildings if float(b.height) < 0.3]
+    if low_ids and not checkpointed:
+        prj.checkpoint()
+        checkpointed = True
 
     if checkpointed:
-        prj.buildings = repaired_buildings
+        prj.buildings = final_buildings
+        fixed_h = 0
+        for bid in low_ids:
+            if hasattr(prj, "set_building_height"):
+                prj.set_building_height(bid, 3.0, checkpoint=False)
+            else:
+                prj.buildings = [
+                    replace(b, roof_z=float(b.base_z) + 3.0) if b.id == bid else b
+                    for b in prj.buildings
+                ]
+            fixed_h += 1
+        if fixed_h:
+            fixes.append(f"Repaired {fixed_h} collapsed building height(s) to 3.0 m")
         prj._rebuild()
         return AutomationResult(
             "project_audit", "Audit & Auto-Fix Project Health", True,

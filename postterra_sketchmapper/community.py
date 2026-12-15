@@ -67,33 +67,76 @@ def normalize_catalog_base(raw: str) -> str:
 
 
 def probe_catalog_url(catalog_url: str = "", timeout: float = 6.0) -> dict:
-    """Live-check whether a Community catalog's ``index.json`` is reachable online."""
+    """Check whether a Community library address is reachable online."""
     import urllib.error
     import urllib.request
 
-    base = normalize_catalog_base(catalog_url) or RAW_BASE
+    raw = str(catalog_url or "").strip()
+    if raw:
+        base = normalize_catalog_base(raw)
+        if not base:
+            return {
+                "ok": False,
+                "status_code": None,
+                "status": "invalid",
+                "url": raw,
+                "preset_count": 0,
+                "reason": "Invalid catalog address — paste the link your team gave you, or leave it blank for the official library.",
+            }
+    else:
+        base = RAW_BASE
     url = base + "index.json"
     req = urllib.request.Request(url, headers={"User-Agent": "PostTerra-SketchMapper/1.0"})
     try:
         with urllib.request.urlopen(req, timeout=float(timeout)) as resp:
             code = int(getattr(resp, "status", 200))
-            raw = resp.read(2 * 1024 * 1024)
-        doc = json.loads(raw.decode("utf-8"))
+            body = resp.read(2 * 1024 * 1024)
+        doc = json.loads(body.decode("utf-8"))
         if not isinstance(doc, dict) or not isinstance(doc.get("presets"), list):
-            return {"ok": False, "status_code": code, "url": url, "preset_count": 0,
-                    "reason": "Connected, but index.json does not contain a valid presets list."}
+            return {
+                "ok": False,
+                "status_code": code,
+                "status": "invalid_format",
+                "url": url,
+                "preset_count": 0,
+                "reason": "That link responded, but it doesn't look like a SketchMapper community library.",
+            }
         count = len(doc["presets"])
-        return {"ok": True, "status_code": code, "url": url, "preset_count": count,
-                "reason": f"Online — {count} preset{'s' if count != 1 else ''} ready to download."}
+        return {
+            "ok": True,
+            "status_code": code,
+            "status": "online",
+            "url": url,
+            "preset_count": count,
+            "reason": f"Connected — {count} community model{'s' if count != 1 else ''} ready to browse.",
+        }
     except urllib.error.HTTPError as e:
         if e.code == 404:
-            return {"ok": False, "status_code": 404, "url": url, "preset_count": 0,
-                    "reason": "Catalog repository or index.json was not found on GitHub yet (HTTP 404)."}
-        return {"ok": False, "status_code": int(e.code), "url": url, "preset_count": 0,
-                "reason": f"Server returned HTTP {e.code}."}
-    except Exception as e:
-        return {"ok": False, "status_code": None, "url": url, "preset_count": 0,
-                "reason": f"Could not reach server ({type(e).__name__}). Check your internet connection."}
+            return {
+                "ok": False,
+                "status_code": 404,
+                "status": "not_found",
+                "url": url,
+                "preset_count": 0,
+                "reason": "That community library isn't online yet. Ask your team for their link, or keep sharing models right on this PC.",
+            }
+        return {
+            "ok": False,
+            "status_code": int(e.code),
+            "status": "error",
+            "url": url,
+            "preset_count": 0,
+            "reason": "That community library couldn't be reached right now. Try again in a moment.",
+        }
+    except Exception:
+        return {
+            "ok": False,
+            "status_code": 0,
+            "status": "offline",
+            "url": url,
+            "preset_count": 0,
+            "reason": "No internet right now. Models already saved on this PC still work offline.",
+        }
 
 
 @dataclass
@@ -192,7 +235,8 @@ class Community:
 
     def _remote_entries(self) -> list[Entry]:
         """The approved presets in the cached index.json (none before the first refresh)."""
-        rows = self._cached().get("index", {}).get("presets", [])
+        idx = self._cached().get("index")
+        rows = idx.get("presets", []) if isinstance(idx, dict) else []
         out, seen = [], set()
         for row in rows if isinstance(rows, list) else []:
             e = Entry.from_dict(row)

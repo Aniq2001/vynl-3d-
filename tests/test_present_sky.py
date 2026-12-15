@@ -445,3 +445,90 @@ def test_render_present_sky_bar_verification_png(qapp):
     VERIFY_PNG.parent.mkdir(parents=True, exist_ok=True)
     assert img.save(str(VERIFY_PNG))
     assert VERIFY_PNG.is_file() and VERIFY_PNG.stat().st_size > 2000
+
+
+def test_present_studio_active_preset_highlighting_and_sun_pill(qapp):
+    host = QtWidgets.QWidget()
+    view = QtWidgets.QWidget(host)
+    ov = PresentOverlay(host, view, sun_range=(0, 95))
+    bar = ov.bar
+
+    assert bar.sun_pill.objectName() == "PresentSunPill"
+    assert "qlineargradient" in bar.sun_slider.styleSheet()
+
+    bar.time_presets["Sunset"].click()
+    assert bar.active_preset() == "Sunset"
+    assert bar.time_presets["Sunset"].property("activePreset") is True
+    assert "#f59e0b" in bar.time_presets["Sunset"].styleSheet()
+    assert bar.time_presets["Noon"].property("activePreset") is False
+    assert bar.sun_label.text() == "18:00"
+    assert bar.sun_phase_label.text() == "Golden Hour"
+
+    seen: list[int] = []
+    ov.sunChanged.connect(seen.append)
+    ov.set_sun(50)  # 12:30 -> nearest is Noon (52)
+    assert seen == []
+    assert bar.active_preset() == "Noon"
+    assert bar.time_presets["Noon"].property("activePreset") is True
+    assert bar.time_presets["Sunset"].property("activePreset") is False
+
+    ov.set_sun(2)  # 00:30 -> nearest is Night (86)
+    assert bar.active_preset() == "Night"
+    assert bar.time_presets["Night"].property("activePreset") is True
+    host.close()
+
+
+def test_present_studio_palette_switching_and_turn_amber_state(qapp):
+    host = QtWidgets.QWidget()
+    view = QtWidgets.QWidget(host)
+    ov = PresentOverlay(host, view, sun_range=(0, 95))
+    bar = ov.bar
+
+    ov.retint("dark")
+    assert "rgba(16, 22, 34" in bar.styleSheet()
+    assert "rgba(18, 24, 38" in ov.title_card.styleSheet()
+    assert "rgba(18, 24, 38" in ov.full_btn.styleSheet()
+    assert "#2563eb" in bar.styleSheet()
+    assert "#f59e0b" in bar.styleSheet()
+
+    ov.retint("light")
+    assert "rgba(255, 255, 255" in bar.styleSheet()
+    assert "rgba(255, 255, 255" in ov.title_card.styleSheet()
+    assert "rgba(255, 255, 255" in ov.full_btn.styleSheet()
+
+    # Silent set_turning keeps checked state synced without emitting turnToggled
+    toggled: list[bool] = []
+    ov.turnToggled.connect(toggled.append)
+    ov.set_turning(True)
+    assert bar.turn_btn.isChecked()
+    assert toggled == []
+    ov.set_turning(False)
+    assert not bar.turn_btn.isChecked()
+    assert toggled == []
+    host.close()
+
+
+def test_present_studio_entrance_respects_motion_setting_and_mask(qapp):
+    from postterra_sketchmapper.ui import motion
+
+    was_on = motion.enabled()
+    try:
+        motion.set_enabled(False)
+        host = QtWidgets.QWidget()
+        host.resize(960, 640)
+        view = QtWidgets.QWidget(host)
+        view.setGeometry(0, 0, 960, 640)
+        ov = PresentOverlay(host, view, sun_range=(0, 95))
+        host.show()
+        ov.show()
+        qapp.processEvents()
+
+        # Motion off leaves no opacity effect behind and keeps center click-through
+        for w in (ov.title_card, ov.bar, ov.full_btn):
+            assert w.graphicsEffect() is None
+            assert ov.mask().contains(w.geometry().center())
+        assert not ov.mask().contains(QtCore.QPoint(480, 320))
+        host.close()
+    finally:
+        motion.set_enabled(was_on)
+

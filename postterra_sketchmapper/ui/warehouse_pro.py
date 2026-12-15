@@ -55,6 +55,22 @@ PLACE_TAG = {
     "material": "Material",
     "site": "Building",
 }
+SKETCHUP_CHIPS = ("Bench", "Palm Tree", "Car", "Lamp Post", "Malay Roof", "Office Chair")
+SKETCHUP_CATEGORIES = (
+    ("furniture", "Furniture", "#2563eb"),
+    ("vehicles", "Vehicles", "#7c3aed"),
+    ("landscape", "Landscape", "#059669"),
+    ("lighting", "Lighting", "#d97706"),
+    ("people", "People", "#0284c7"),
+    ("architecture", "Architecture", "#db2777"),
+)
+SKETCHUP_FORMATS = (
+    (".skp 2021+", True),
+    (".dae", False),
+    (".kmz", False),
+    (".glb / .obj", False),
+    (".zip", False),
+)
 
 _DENSITY_KEYS = {d[0] for d in DENSITIES}
 _SORT_KEYS = {s[0] for s in SORT_MODES}
@@ -276,6 +292,13 @@ def warehouse_stylesheet(p: StudioPalette) -> str:
     chip_border = "#2d3b50" if p.dark else "#dde4ee"
     ghost_hover = "#232e40" if p.dark else "#f1f5f9"
     badge_bg = "qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #2563eb, stop:1 #4f46e5)"
+    hero_top = "#182334" if p.dark else "#f5f9ff"
+    hero_border = "#283a56" if p.dark else "#d6e4fa"
+    live_bg = "rgba(16, 185, 129, 0.16)" if p.dark else "#ecfdf5"
+    live_border = "rgba(52, 211, 153, 0.42)" if p.dark else "#a7f3d0"
+    live_ink = "#34d399" if p.dark else "#047857"
+    step_bg = "rgba(59, 130, 246, 0.18)" if p.dark else "#eff6ff"
+    step_ink = "#60a5fa" if p.dark else p.accent
     down_arrow = th.control_icon("down", p.muted)
     return f"""
     QDialog#WarehouseWindow {{
@@ -509,6 +532,159 @@ def warehouse_stylesheet(p: StudioPalette) -> str:
         border: 1px solid {p.border};
         border-radius: 12px;
     }}
+    QFrame#SketchUpHeroCard {{
+        background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 {hero_top}, stop:1 {p.surface});
+        border: 1px solid {hero_border};
+        border-radius: 14px;
+    }}
+    QLabel#SketchUpTitle {{
+        color: {p.ink};
+        font-size: 16px;
+        font-weight: 700;
+        background: transparent;
+    }}
+    QLabel#SketchUpSubtitle, QLabel[suMuted="true"] {{
+        color: {p.muted};
+        font-size: 12px;
+        background: transparent;
+    }}
+    QLabel#SketchUpStatus {{
+        color: {p.accent};
+        font-size: 12px;
+        font-weight: 500;
+        background: transparent;
+    }}
+    QLabel#SketchUpWatchPill[suWatchState="on"],
+    QLabel#SketchUpWatcherStatus[suWatchState="on"] {{
+        background: {live_bg};
+        color: {live_ink};
+        border: 1px solid {live_border};
+        border-radius: 11px;
+        min-height: 16px;
+        padding: 4px 11px;
+        font-size: 11px;
+        font-weight: 600;
+    }}
+    QLabel#SketchUpWatchPill[suWatchState="off"],
+    QLabel#SketchUpWatcherStatus[suWatchState="off"] {{
+        background: {p.pill_bg};
+        color: {p.muted};
+        border: 1px solid {p.border};
+        border-radius: 11px;
+        min-height: 16px;
+        padding: 4px 11px;
+        font-size: 11px;
+        font-weight: 600;
+    }}
+    QPushButton#SketchUpInBrowser {{
+        background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 {p.accent}, stop:1 {p.accent_hover});
+        color: #ffffff;
+        border: 1px solid {p.accent_pressed};
+        border-radius: 10px;
+        font-size: 12px;
+        font-weight: 700;
+        padding: 7px 15px;
+    }}
+    QPushButton#SketchUpInBrowser:hover {{
+        background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #3b82f6, stop:1 {p.accent});
+    }}
+    QPushButton#SketchUpInBrowser:pressed {{
+        background: {p.accent_pressed};
+    }}
+    QPushButton[suChip="true"] {{
+        background: {p.surface};
+        color: {p.pill_ink};
+        border: 1px solid {chip_border};
+        border-radius: 11px;
+        min-height: 16px;
+        padding: 3px 11px;
+        font-size: 11px;
+        font-weight: 600;
+    }}
+    QPushButton[suChip="true"]:hover {{
+        color: {p.accent};
+        border-color: {p.accent};
+        background: {p.card_selected};
+    }}
+    QFrame[suBentoCard="true"] {{
+        background: {p.card};
+        border: 1px solid {p.border};
+        border-radius: 14px;
+    }}
+    QLabel[suKicker="true"] {{
+        color: {p.accent};
+        font-size: 10px;
+        font-weight: 700;
+        letter-spacing: 0.7px;
+        background: transparent;
+    }}
+    QLabel[suCardTitle="true"] {{
+        color: {p.ink};
+        font-size: 14px;
+        font-weight: 700;
+        background: transparent;
+    }}
+    QFrame#SketchUpFolderBox, QFrame#SketchUpImportBox {{
+        background: {p.canvas};
+        border: 1px solid {p.border};
+        border-radius: 10px;
+    }}
+    QLabel#SketchUpFolderPath {{
+        color: {p.ink};
+        font-size: 11px;
+        font-weight: 600;
+        background: transparent;
+    }}
+    QCheckBox#WatchDownloads {{
+        color: {p.ink};
+        font-size: 12px;
+        font-weight: 600;
+        spacing: 8px;
+        background: transparent;
+    }}
+    QLabel[suStepBadge="true"] {{
+        background: {step_bg};
+        color: {step_ink};
+        border-radius: 10px;
+        font-size: 10px;
+        font-weight: 700;
+    }}
+    QPushButton[suCatBtn="true"] {{
+        background: {p.canvas};
+        color: {p.ink};
+        border: 1px solid {p.border};
+        border-radius: 10px;
+        padding: 9px 10px;
+        font-size: 12px;
+        font-weight: 600;
+        text-align: left;
+    }}
+    QPushButton[suCatBtn="true"]:hover {{
+        background: {p.card_hover};
+        border-color: {p.accent};
+        color: {p.accent};
+    }}
+    QPushButton[suCatBtn="true"]:pressed {{
+        background: {p.card_selected};
+    }}
+    QLabel[suFormatPill="true"] {{
+        background: {p.pill_bg};
+        color: {p.pill_ink};
+        border: 1px solid {p.border};
+        border-radius: 9px;
+        padding: 4px 9px;
+        font-size: 11px;
+        font-weight: 600;
+    }}
+    QLabel[suFormatNative="true"] {{
+        background: {live_bg};
+        color: {live_ink};
+        border: 1px solid {live_border};
+        border-radius: 9px;
+        padding: 4px 9px;
+        font-size: 11px;
+        font-weight: 700;
+    }}
     QDialog#WarehouseWindow QScrollBar:vertical {{
         background: transparent;
         width: 8px;
@@ -642,6 +818,89 @@ def draw_place_icon(painter: QtGui.QPainter, rect: QtCore.QRectF, source, ink: Q
             painter.setBrush(col)
         painter.drawPolygon(poly)
     painter.restore()
+
+
+def draw_globe_emblem(size: int = 36, *, dark: bool = False) -> QtGui.QPixmap:
+    """Rounded globe badge for the SketchUp 3D Warehouse header."""
+    dpr = 2.0
+    pm = QtGui.QPixmap(int(size * dpr), int(size * dpr))
+    pm.setDevicePixelRatio(dpr)
+    pm.fill(Qt.transparent)
+    p = QtGui.QPainter(pm)
+    p.setRenderHint(QtGui.QPainter.Antialiasing)
+    box = QtCore.QRectF(1.0, 1.0, size - 2.0, size - 2.0)
+    grad = QtGui.QLinearGradient(box.topLeft(), box.bottomRight())
+    if dark:
+        grad.setColorAt(0.0, QtGui.QColor("#1e2f4b"))
+        grad.setColorAt(1.0, QtGui.QColor("#17253d"))
+        border, stroke = QtGui.QColor("#334c75"), QtGui.QColor("#60a5fa")
+    else:
+        grad.setColorAt(0.0, QtGui.QColor("#eff6ff"))
+        grad.setColorAt(1.0, QtGui.QColor("#dbeafe"))
+        border, stroke = QtGui.QColor("#bfdbfe"), QtGui.QColor("#2563eb")
+    p.setPen(QtGui.QPen(border, 1.0))
+    p.setBrush(grad)
+    p.drawRoundedRect(box, 10.0, 10.0)
+
+    cx, cy, r = size / 2.0, size / 2.0, size * 0.27
+    p.setPen(QtGui.QPen(stroke, 1.5, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+    p.setBrush(Qt.NoBrush)
+    p.drawEllipse(QtCore.QPointF(cx, cy), r, r)
+    p.drawEllipse(QtCore.QPointF(cx, cy), r * 0.48, r)
+    p.drawLine(QtCore.QPointF(cx - r * 0.96, cy), QtCore.QPointF(cx + r * 0.96, cy))
+    p.end()
+    return pm
+
+
+def draw_category_icon(kind: str, color: str, *, dark: bool = False, size: int = 24) -> QtGui.QIcon:
+    """Small tinted vector icon for SketchUp category starter buttons."""
+    dpr = 2.0
+    pm = QtGui.QPixmap(int(size * dpr), int(size * dpr))
+    pm.setDevicePixelRatio(dpr)
+    pm.fill(Qt.transparent)
+    p = QtGui.QPainter(pm)
+    p.setRenderHint(QtGui.QPainter.Antialiasing)
+
+    base = QtGui.QColor(color)
+    tint = QtGui.QColor(base)
+    tint.setAlpha(46 if dark else 28)
+    stroke = base.lighter(135) if dark else base
+
+    p.setPen(Qt.NoPen)
+    p.setBrush(tint)
+    p.drawRoundedRect(QtCore.QRectF(1.0, 1.0, size - 2.0, size - 2.0), 7.0, 7.0)
+
+    cx, cy = size / 2.0, size / 2.0
+    pt = lambda dx, dy: QtCore.QPointF(cx + dx, cy + dy)
+    p.setPen(QtGui.QPen(stroke, 1.45, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+    p.setBrush(Qt.NoBrush)
+    if kind == "furniture":
+        p.drawRoundedRect(QtCore.QRectF(cx - 5, cy - 5, 10, 6), 1.8, 1.8)
+        p.drawLine(pt(-6, 1), pt(6, 1))
+        p.drawLine(pt(-4.5, 1), pt(-4.5, 6))
+        p.drawLine(pt(4.5, 1), pt(4.5, 6))
+    elif kind == "vehicles":
+        p.drawRoundedRect(QtCore.QRectF(cx - 6.5, cy - 1, 13, 5), 1.6, 1.6)
+        p.drawPolygon(QtGui.QPolygonF([pt(-4.2, -1), pt(-2.5, -5), pt(2.5, -5), pt(4.2, -1)]))
+        p.drawEllipse(pt(-3.6, 4.8), 1.6, 1.6)
+        p.drawEllipse(pt(3.6, 4.8), 1.6, 1.6)
+    elif kind == "landscape":
+        p.drawEllipse(pt(0, -2.5), 5.0, 4.6)
+        p.drawLine(pt(0, 2.1), pt(0, 6.2))
+        p.drawLine(pt(-3.0, 6.2), pt(3.0, 6.2))
+    elif kind == "lighting":
+        p.drawEllipse(pt(0, -2.0), 4.2, 4.2)
+        p.drawLine(pt(-2.2, 3.4), pt(2.2, 3.4))
+        p.drawLine(pt(-1.6, 5.6), pt(1.6, 5.6))
+    elif kind == "people":
+        p.drawEllipse(pt(0, -3.6), 2.6, 2.6)
+        p.drawArc(QtCore.QRectF(cx - 5.4, cy + 0.5, 10.8, 8.4), 20 * 16, 140 * 16)
+    elif kind == "architecture":
+        p.drawPolygon(QtGui.QPolygonF([pt(0, -6.0), pt(6.0, -1.2), pt(-6.0, -1.2)]))
+        p.drawRect(QtCore.QRectF(cx - 4.8, cy - 1.2, 9.6, 7.0))
+        p.drawLine(pt(0, 1.6), pt(0, 5.8))
+    p.end()
+    return QtGui.QIcon(pm)
 
 
 # ------------------------------------------------------------------ 3D orbit preview

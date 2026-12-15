@@ -17,6 +17,7 @@ from . import walls as _walls
 from .model import DEFAULT_WALL_M, Plan, Scale, rooms_from
 
 MIN_WALLS = 3  # fewer walls than this means the picture does not hold a readable floor plan
+MIN_PLAN_LEN_SHARE = 1.2  # without any room, total wall length must reach this * long side to count as a floor plan
 NO_WALLS_MSG = (
     "No walls found in this picture. Is it a floor plan? "
     "Try a clearer picture, or move the Wall darkness slider."
@@ -69,6 +70,10 @@ def convert(source, settings: Settings | None = None) -> Plan:
     origin_px = (float(wall_bounds[0]), float(wall_bounds[3]))  # left edge, bottom edge (y down) -> metres (0, 0)
 
     found_rooms = rooms_from(found_walls, found_openings, outside, scale)
+    long_side = float(max(out_rgb.shape[:2]))
+    total_wall_len = sum(w.length for w in found_walls)
+    if not found_rooms and total_wall_len < MIN_PLAN_LEN_SHARE * long_side:
+        raise ValueError(NO_WALLS_MSG)
 
     doors = sum(1 for o in found_openings if o.kind == "door")
     windows = sum(1 for o in found_openings if o.kind == "window")

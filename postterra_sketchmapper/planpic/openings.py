@@ -1,0 +1,403 @@
+"""Finding doors and windows (gaps in the walls) and marking exterior walls.
+
+Given the square walls from :mod:`~postterra_sketchmapper.planpic.walls`, the straightened picture, its stroke mask,
+its outside mask and the current pixel-to-metre scale, :func:`find_openings` finds two kinds of wall gaps:
+
+1. Collinear gaps between two walls on the same line (0.45 to 3.0 m wide).
+2. End-to-face gaps between a free wall end and the face of a perpendicular wall ahead of it (0.45 to 2.1 m wide,
+   covering standard doors even when the guessed wall-thickness scale overstates pixel sizes slightly).
+
+It also marks each wall's ``exterior`` flag (outside on one side, building on the other). An exterior gap with
+something drawn across at least 25 % of its length inside the wall band (glazing lines or a dark window cut) is a
+``"window"``; every other gap is a ``"door"``. No Qt here.
+"""
+from __future__ import annotations
+
+import math
+
+import numpy as np
+
+from .model import Opening, Scale, Wall
+
+# Gap geometry limits (metres, evaluated at detection-time scale)
+COLLINEAR_MIN_M = 0.45
+COLLINEAR_MAX_M = 3.0
+END_TO_FACE_MIN_M = 0.45
+END_TO_FACE_MAX_M = 2.1          # allows ~1.0-1.3 m doors even when guessed wall-thickness scale runs ~1.5x high
+
+# Wall alignment and exterior probing (multiples of typical thickness T)
+COLLINEAR_TOL_T = 0.6            # two walls share a line when their centre lines are within this * T
+THICK_RATIO_MAX = 1.8            # collinear walls pair up when their thicknesses are within this factor
+TOUCH_TOL_T = 0.6                # a wall end within this * T of a perpendicular wall is already joined, not free
+OUTSIDE_PROBE_T = 1.5            # immediate outside probe distance (from wall face)
+OUTSIDE_FACADE_T = 7.0           # max march distance across a render's white exterior wall side to reach outside
+OUTSIDE_SHARE = 0.5              # fraction of sample rays that must reach outside for a side to count as outside
+OUTSIDE_SAMPLES = 15
+
+# Window vs door classification
+WINDOW_DRAWN_SHARE = 0.25        # fraction of the gap's length with drawn pixels inside the wall band
+WINDOW_DARK_DELTA = 30.0         # grey levels darker than the adjacent room floor to count as drawn
+
+
+def find_openings(
+    walls: list[Wall],
+    rgb: np.ndarray,
+    mask: np.ndarray,
+    outside: np.ndarray,
+    scale: Scale,
+) -> list[Opening]:
+    """Find doors and windows in ``walls`` and update each wall's ``exterior`` flag in place."""
+    if not walls:
+        return []
+    arr = np.asarray(rgb, dtype=np.float64)
+    gray = arr.mean(axis=2) if arr.ndim == 3 else arr
+    mask_b = np.asarray(mask, dtype=bool)
+    out_b = np.asarray(outside, dtype=bool)
+    T = float(np.median([w.thickness for w in walls])) or 1.0
+    wall_map = _rasterise_walls(walls, mask_b.shape)
+
+    for w in walls:
+        o_neg, o_pos = _both_sides_outside(w.horizontal, w.y0 if w.horizontal else w.x0,
+                                           w.x0 if w.horizontal else w.y0,
+                                           w.x1 if w.horizontal else w.y1,
+                                           w.thickness, out_b, wall_map, T)
+        w.exterior = o_neg != o_pos
+
+    openings: list[Opening] = []
+    used_ends: set[tuple[int, str]] = set()
+    id_of = {id(w): idx for idx, w in enumerate(walls)}
+
+    # 1. Collinear gaps
+    for horiz in (True, False):
+        group = [w for w in walls if w.horizontal == horiz]
+        perp = [w for w in walls if w.horizontal != horiz]
+        sc = scale.sx if horiz else scale.sy
+        collinear_tol = COLLINEAR_TOL_T * T
+
+        # Sort by perpendicular position then start along the line.
+        for i in range(len(group)):
+            for j in range(i + 1, len(group)):
+                a, b = group[i], group[j]
+                pa = a.y0 if horiz else a.x0
+                pb = b.y0 if horiz else b.x0
+                if abs(pa - pb) > collinear_tol:
+                    continue
+                if max(a.thickness, b.thickness) > THICK_RATIO_MAX * min(a.thickness, b.thickness):
+                    continue
+                a0, a1 = (a.x0, a.x1) if horiz else (a.y0, a.y1)
+                b0, b1 = (b.x0, b.x1) if horiz else (b.y0, b.y1)
+                if a0 > b0:
+                    a, b, a0, a1, b0, b1 = b, a, b0, b1, a0, a1
+                gap = b0 - a1
+                gap_m = gap * sc
+                if not (COLLINEAR_MIN_M <= gap_m <= COLLINEAR_MAX_M):
+                    continue
+                pos = 0.5 * (pa + pb)
+                th = 0.5 * (a.thickness + b.thickness)
+                if _collinear_blocked(a, b, group, perp, horiz, pos, a1, b0, collinear_tol):
+                    continue
+                op = _make_opening(horiz, pos, a1, b0, th, gray, mask_b, out_b, wall_map, T)
+                if not _overlaps_existing(op, openings, T):
+                    openings.append(op)
+                    used_ends.add((id_of[id(a)], "hi"))
+                    used_ends.add((id_of[id(b)], "lo"))
+
+    # 2. End-to-face gaps (free wall ends facing a perpendicular wall)
+    touch = TOUCH_TOL_T * T
+    for horiz in (True, False):
+        same = [w for w in walls if w.horizontal == horiz]
+        perp = [w for w in walls if w.horizontal != horiz]
+        sc = scale.sx if horiz else scale.sy
+        collinear_tol = COLLINEAR_TOL_T * T
+
+        for w in same:
+            wid = id_of[id(w)]
+            pos = w.y0 if horiz else w.x0
+            w0, w1 = (w.x0, w.x1) if horiz else (w.y0, w.y1)
+            for side, end in (("lo", w0), ("hi", w1)):
+                if (wid, side) in used_ends:
+                    continue
+                if _end_touches_perp(horiz, pos, end, w.thickness, perp, touch):
+                    continue
+                best = None
+                for p in perp:
+                    pp = p.x0 if horiz else p.y0
+                    p0, p1 = (p.y0, p.y1) if horiz else (p.x0, p.x1)
+                    if not (p0 - p.thickness / 2.0 - touch <= pos <= p1 + p.thickness / 2.0 + touch):
+                        continue
+                    face = (pp + p.thickness / 2.0) if side == "lo" else (pp - p.thickness / 2.0)
+                    gap = (end - face) if side == "lo" else (face - end)
+                    if gap > 0 and (best is None or gap < best[0]):
+                        best = (gap, face, p)
+                if best is None:
+                    continue
+                gap, face, _ = best
+                gap_m = gap * sc
+                if not (END_TO_FACE_MIN_M <= gap_m <= END_TO_FACE_MAX_M):
+                    continue
+                g0, g1 = (face, end) if side == "lo" else (end, face)
+                if _span_has_collinear_wall(w, same, horiz, pos, g0, g1, collinear_tol):
+                    continue
+                op = _make_opening(horiz, pos, g0, g1, w.thickness, gray, mask_b, out_b, wall_map, T)
+                if not _overlaps_existing(op, openings, T):
+                    openings.append(op)
+                    used_ends.add((wid, side))
+
+    return openings
+
+
+def _rasterise_walls(walls: list[Wall], shape: tuple[int, int]) -> np.ndarray:
+    """Boolean image of all wall bodies, used to stop outside-probing rays at walls."""
+    h, wd = shape
+    img = np.zeros((h, wd), dtype=bool)
+    for w in walls:
+        x0, y0, x1, y1 = w.polygon().bounds
+        img[max(0, int(math.floor(y0))):min(h, int(math.ceil(y1))),
+            max(0, int(math.floor(x0))):min(wd, int(math.ceil(x1)))] = True
+    return img
+
+
+def _side_outside(
+    horiz: bool,
+    pos: float,
+    lo: float,
+    hi: float,
+    thick: float,
+    sign: int,
+    outside: np.ndarray,
+    wall_map: np.ndarray,
+    T: float,
+) -> bool:
+    """Whether moving in direction ``sign`` (-1 or +1) from a horizontal/vertical segment reaches ``outside``
+    without crossing another wall."""
+    h, wd = outside.shape
+    span = hi - lo
+    if span <= 1.0:
+        return False
+    pad = min(0.1 * span, 4.0)
+    samples = np.linspace(lo + pad, hi - pad, OUTSIDE_SAMPLES)
+    d_near = thick / 2.0 + OUTSIDE_PROBE_T * T
+    d_start = max(1, int(math.ceil(thick / 2.0 + 2.0)))
+    d_max = max(d_start + 1, int(math.ceil(thick / 2.0 + OUTSIDE_FACADE_T * T)))
+
+    # Fast check at the standard 1.5 * T probe distance.
+    c_near = int(round(pos + sign * d_near))
+    if horiz:
+        if c_near < 0 or c_near >= h:
+            return True
+        xs = np.clip(samples.astype(int), 0, wd - 1)
+        if float(outside[c_near, xs].mean()) >= OUTSIDE_SHARE:
+            return True
+    else:
+        if c_near < 0 or c_near >= wd:
+            return True
+        ys = np.clip(samples.astype(int), 0, h - 1)
+        if float(outside[ys, c_near].mean()) >= OUTSIDE_SHARE:
+            return True
+
+    # March outward across a 3D render's white exterior wall side, stopping at any wall body.
+    reached = 0
+    for s in samples:
+        si = int(round(s))
+        if horiz:
+            if not (0 <= si < wd):
+                continue
+            for d in range(d_start, d_max + 1):
+                y = int(round(pos + sign * d))
+                if y < 0 or y >= h:
+                    reached += 1
+                    break
+                if outside[y, si]:
+                    reached += 1
+                    break
+                if d > d_start + 3 and wall_map[y, si]:
+                    break
+        else:
+            if not (0 <= si < h):
+                continue
+            for d in range(d_start, d_max + 1):
+                x = int(round(pos + sign * d))
+                if x < 0 or x >= wd:
+                    reached += 1
+                    break
+                if outside[si, x]:
+                    reached += 1
+                    break
+                if d > d_start + 3 and wall_map[si, x]:
+                    break
+    return reached >= OUTSIDE_SHARE * len(samples)
+
+
+def _both_sides_outside(
+    horiz: bool,
+    pos: float,
+    lo: float,
+    hi: float,
+    thick: float,
+    outside: np.ndarray,
+    wall_map: np.ndarray,
+    T: float,
+) -> tuple[bool, bool]:
+    o_neg = _side_outside(horiz, pos, lo, hi, thick, -1, outside, wall_map, T)
+    o_pos = _side_outside(horiz, pos, lo, hi, thick, +1, outside, wall_map, T)
+    return o_neg, o_pos
+
+
+def _collinear_blocked(
+    a: Wall,
+    b: Wall,
+    same: list[Wall],
+    perp: list[Wall],
+    horiz: bool,
+    pos: float,
+    g0: float,
+    g1: float,
+    tol: float,
+) -> bool:
+    """True when another wall of similar thickness sits in the collinear gap or a perpendicular wall crosses it."""
+    max_ab = max(a.thickness, b.thickness)
+    for c in same:
+        if c is a or c is b:
+            continue
+        pc = c.y0 if horiz else c.x0
+        if abs(pc - pos) > tol:
+            continue
+        c0, c1 = (c.x0, c.x1) if horiz else (c.y0, c.y1)
+        if c1 > g0 + 2.0 and c0 < g1 - 2.0:
+            # A much thicker isolated bar between two thinner exterior walls (e.g. dark glass cut in a 3D render)
+            # is the window itself, not a wall splitting the gap.
+            if c.thickness > THICK_RATIO_MAX * max_ab and c0 > g0 + 2.0 and c1 < g1 - 2.0:
+                continue
+            return True
+    for p in perp:
+        pp = p.x0 if horiz else p.y0
+        if not (g0 + 2.0 < pp < g1 - 2.0):
+            continue
+        p0, p1 = (p.y0, p.y1) if horiz else (p.x0, p.x1)
+        if p0 - p.thickness / 2.0 <= pos <= p1 + p.thickness / 2.0:
+            return True
+    return False
+
+
+def _end_touches_perp(
+    horiz: bool, pos: float, end: float, thick: float, perp: list[Wall], touch: float
+) -> bool:
+    """True when wall end ``(end, pos)`` already sits on or within ``touch`` of a perpendicular wall."""
+    for p in perp:
+        pp = p.x0 if horiz else p.y0
+        p0, p1 = (p.y0, p.y1) if horiz else (p.x0, p.x1)
+        if not (p0 - p.thickness / 2.0 - touch <= pos <= p1 + p.thickness / 2.0 + touch):
+            continue
+        if abs(end - pp) <= p.thickness / 2.0 + touch:
+            return True
+    return False
+
+
+def _span_has_collinear_wall(
+    w: Wall, same: list[Wall], horiz: bool, pos: float, g0: float, g1: float, tol: float
+) -> bool:
+    """True when any other collinear wall overlaps the proposed end-to-face gap."""
+    for c in same:
+        if c is w:
+            continue
+        pc = c.y0 if horiz else c.x0
+        if abs(pc - pos) > tol:
+            continue
+        c0, c1 = (c.x0, c.x1) if horiz else (c.y0, c.y1)
+        if c1 > g0 + 2.0 and c0 < g1 - 2.0:
+            return True
+    return False
+
+
+def _make_opening(
+    horiz: bool,
+    pos: float,
+    g0: float,
+    g1: float,
+    thick: float,
+    gray: np.ndarray,
+    mask: np.ndarray,
+    outside: np.ndarray,
+    wall_map: np.ndarray,
+    T: float,
+) -> Opening:
+    o_neg, o_pos = _both_sides_outside(horiz, pos, g0, g1, thick, outside, wall_map, T)
+    exterior = o_neg != o_pos
+    kind = "door"
+    if exterior:
+        inside_sign = +1 if o_neg else -1
+        if _has_window_drawing(horiz, pos, g0, g1, thick, inside_sign, gray, mask, T):
+            kind = "window"
+    if horiz:
+        return Opening(kind, g0, pos, g1, pos, thick, exterior=exterior)
+    return Opening(kind, pos, g0, pos, g1, thick, exterior=exterior)
+
+
+def _has_window_drawing(
+    horiz: bool,
+    pos: float,
+    g0: float,
+    g1: float,
+    thick: float,
+    inside_sign: int,
+    gray: np.ndarray,
+    mask: np.ndarray,
+    T: float,
+) -> bool:
+    """True when at least :data:`WINDOW_DRAWN_SHARE` of the gap's length has drawn pixels inside the wall band."""
+    h, wd = gray.shape
+    half = max(1.0, thick / 2.0)
+    a = int(round(g0))
+    b = int(round(g1))
+    # Trim 2 px at each jamb so wall-end antialiasing doesn't count as glazing.
+    if b - a > 6:
+        a += 2
+        b -= 2
+    p0 = int(math.floor(pos - half))
+    p1 = int(math.ceil(pos + half))
+    flr_a = int(round(pos + inside_sign * (half + 2.0)))
+    flr_b = int(round(pos + inside_sign * (half + 2.0 + max(T, 4.0))))
+    if flr_a > flr_b:
+        flr_a, flr_b = flr_b, flr_a
+
+    if horiz:
+        a, b = max(0, a), min(wd, b)
+        p0, p1 = max(0, p0), min(h, p1)
+        flr_a, flr_b = max(0, flr_a), min(h, flr_b)
+        if b <= a or p1 <= p0:
+            return False
+        band_g = gray[p0:p1, a:b]
+        band_m = mask[p0:p1, a:b]
+        floor = gray[flr_a:flr_b, a:b]
+        axis = 0
+    else:
+        a, b = max(0, a), min(h, b)
+        p0, p1 = max(0, p0), min(wd, p1)
+        flr_a, flr_b = max(0, flr_a), min(wd, flr_b)
+        if b <= a or p1 <= p0:
+            return False
+        band_g = gray[a:b, p0:p1]
+        band_m = mask[a:b, p0:p1]
+        floor = gray[a:b, flr_a:flr_b]
+        axis = 1
+
+    floor_level = float(np.median(floor)) if floor.size else 255.0
+    drawn = band_m | (band_g < floor_level - WINDOW_DARK_DELTA)
+    return float(drawn.any(axis=axis).mean()) >= WINDOW_DRAWN_SHARE
+
+
+def _overlaps_existing(op: Opening, existing: list[Opening], T: float) -> bool:
+    """True when ``op`` substantially overlaps an opening already recorded on the same line."""
+    tol = COLLINEAR_TOL_T * T
+    for e in existing:
+        if e.horizontal != op.horizontal:
+            continue
+        p1 = op.y0 if op.horizontal else op.x0
+        p2 = e.y0 if e.horizontal else e.x0
+        if abs(p1 - p2) > tol:
+            continue
+        a0, a1 = (op.x0, op.x1) if op.horizontal else (op.y0, op.y1)
+        b0, b1 = (e.x0, e.x1) if e.horizontal else (e.y0, e.y1)
+        if min(a1, b1) - max(a0, b0) > 0.25 * min(a1 - a0, b1 - b0):
+            return True
+    return False

@@ -41,14 +41,16 @@ def hop_lift(t: float) -> float:
 
 
 class RailButton(QtWidgets.QToolButton):
-    """A tool bar button that can hop (Bounce): while its hop runs, its whole face is drawn lift() pixels higher. The
-    button itself stays put, so the layout, the glass pill and the other buttons don't move."""
+    """A tool bar button that can hop (Bounce) and yields gently on press: while its hop or press runs, its face
+    translates without shifting the layout, the glass pill or neighboring buttons."""
 
     HOP_MS = 680  # about 350 ms up and down, then two quick small bounces
+    PRESS_PX = 1.25  # subtle tactile press-down feel
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self._hop = 1.0  # how far through its hop (1: resting)
+        self._press = 0.0  # tactile press progress (0: resting, 1: pressed)
 
     def _get_hop(self) -> float:
         return self._hop
@@ -58,6 +60,15 @@ class RailButton(QtWidgets.QToolButton):
         self.update()
 
     hop = QtCore.Property(float, _get_hop, _set_hop)
+
+    def _get_press(self) -> float:
+        return self._press
+
+    def _set_press(self, v: float) -> None:
+        self._press = float(v)
+        self.update()
+
+    press = QtCore.Property(float, _get_press, _set_press)
 
     def lift(self) -> float:
         return hop_lift(self._hop) if 0.0 < self._hop < 1.0 else 0.0
@@ -69,13 +80,28 @@ class RailButton(QtWidgets.QToolButton):
         if motion.bounces():
             self.start_hop()
 
+    def mousePressEvent(self, e) -> None:
+        if e.button() == Qt.LeftButton and motion.enabled():
+            motion.animate(self, b"press", 1.0, ms=80, curve=motion.SNAPPY)
+        super().mousePressEvent(e)
+
+    def mouseReleaseEvent(self, e) -> None:
+        if self._press > 0.0 or motion.is_running(self, b"press"):
+            motion.animate(self, b"press", 0.0, ms=140, curve=motion.DECEL)
+        super().mouseReleaseEvent(e)
+
+    def leaveEvent(self, e) -> None:
+        if self._press > 0.0 or motion.is_running(self, b"press"):
+            motion.animate(self, b"press", 0.0, ms=140, curve=motion.DECEL)
+        super().leaveEvent(e)
+
     def paintEvent(self, e) -> None:
-        lift = self.lift()
-        if not lift:
+        dy = self._press * self.PRESS_PX - self.lift()
+        if not dy:
             super().paintEvent(e)
             return
         p = QtWidgets.QStylePainter(self)
-        p.translate(0, -lift)
+        p.translate(0, dy)
         opt = QtWidgets.QStyleOptionToolButton()
         self.initStyleOption(opt)
         p.drawComplexControl(QtWidgets.QStyle.CC_ToolButton, opt)
@@ -85,7 +111,7 @@ class RailSpotlight(QtWidgets.QWidget):
     """Spotlight: a soft round light that follows the mouse along a bar. It lies over the glass pill and under the
     buttons, fades in where the mouse comes in and fades out when it leaves."""
 
-    RADIUS = 30
+    RADIUS = 34
 
     def __init__(self, rail: QtWidgets.QWidget):
         super().__init__(rail)
@@ -116,14 +142,20 @@ class RailSpotlight(QtWidgets.QWidget):
         """Light the bar at *at* (the bar's own coordinates)."""
         self._at = QtCore.QPointF(at)
         self.setGeometry(self.parentWidget().rect())
-        if not self.isVisible() or motion.running(self, b"strength") is not None:
+        if not self.isVisible():
             self.show()
-            motion.animate(self, b"strength", 1.0, ms=160, curve=motion.SMOOTH)
+            motion.animate(self, b"strength", 1.0, ms=150, curve=motion.SMOOTH)
+        elif self._strength < 0.99 and not motion.is_running(self, b"strength"):
+            motion.animate(self, b"strength", 1.0, ms=150, curve=motion.SMOOTH)
+        elif motion.is_running(self, b"strength"):
+            anim = motion.running(self, b"strength")
+            if anim is not None and float(anim.endValue()) < 1.0:
+                motion.animate(self, b"strength", 1.0, ms=150, curve=motion.SMOOTH)
         self.update()
 
     def fade(self) -> None:
         if self.isVisible():
-            motion.animate(self, b"strength", 0.0, ms=260, curve=motion.SMOOTH, done=self._faded)
+            motion.animate(self, b"strength", 0.0, ms=240, curve=motion.DECEL, done=self._faded)
 
     def _faded(self) -> None:
         if self._strength <= 0.0:
@@ -133,10 +165,15 @@ class RailSpotlight(QtWidgets.QWidget):
         if self._strength <= 0.0:
             return
         glow = QtGui.QRadialGradient(self._at, self.RADIUS)
-        core, rim = QtGui.QColor(self._colour), QtGui.QColor(self._colour)
-        core.setAlphaF(core.alphaF() * self._strength)
+        core = QtGui.QColor(self._colour)
+        mid = QtGui.QColor(self._colour)
+        rim = QtGui.QColor(self._colour)
+        alpha = core.alphaF() * self._strength
+        core.setAlphaF(alpha)
+        mid.setAlphaF(alpha * 0.42)
         rim.setAlpha(0)
         glow.setColorAt(0.0, core)
+        glow.setColorAt(0.45, mid)
         glow.setColorAt(1.0, rim)
         p = QtGui.QPainter(self)
         p.setRenderHint(QtGui.QPainter.Antialiasing)
@@ -412,6 +449,7 @@ class ToolRail(QtWidgets.QWidget):
             tint = QtGui.QColor(active)
             light = QtGui.QColor.fromHsl(tint.hslHue(), min(255, tint.hslSaturation() + 40), 175, 90)
         self.spotlight.set_colour(light)
+        self.pill.widget.update()
 
 
 
@@ -435,6 +473,8 @@ class RailBar(QtWidgets.QToolBar):
         self.rail = rail
         self.addWidget(rail)
         self._grip = QtGui.QColor("#8a8a8a")
+        self._grip_hover = False
+        self.setAttribute(Qt.WA_Hover, True)
         self.orientationChanged.connect(rail.set_orientation)
 
     def set_place(self, place: str) -> None:
@@ -471,22 +511,37 @@ class RailBar(QtWidgets.QToolBar):
         menu.deleteLater()
         e.accept()
 
+    def event(self, e) -> bool:
+        t = e.type()
+        if t in (QtCore.QEvent.HoverEnter, QtCore.QEvent.HoverMove):
+            over = self.grip_rect().contains(e.position().toPoint())
+            if over != self._grip_hover:
+                self._grip_hover = over
+                self.update()
+        elif t == QtCore.QEvent.HoverLeave and self._grip_hover:
+            self._grip_hover = False
+            self.update()
+        return super().event(e)
+
     def paintEvent(self, e) -> None:
         super().paintEvent(e)
-        if not self.isMovable():
+        if not self.isMovable() or self._grip.alpha() == 0:
             return
         g = self.grip_rect()
         if g.isEmpty():
             return
         # six dots: across the bar's thickness three by two (standing) or two by three (lying)
         cols, rows = (2, 3) if self.orientation() == Qt.Horizontal else (3, 2)
-        step, dot = 4.0, 2.2
+        step, dot = 4.0, 2.3 if self._grip_hover else 2.2
         x0 = g.center().x() + 0.5 - ((cols - 1) * step + dot) / 2
         y0 = g.center().y() + 0.5 - ((rows - 1) * step + dot) / 2
+        colour = QtGui.QColor(self._grip)
+        if self._grip_hover:
+            colour.setAlpha(min(255, int(colour.alpha() * 1.35)))
         p = QtGui.QPainter(self)
         p.setRenderHint(QtGui.QPainter.Antialiasing)
         p.setPen(Qt.NoPen)
-        p.setBrush(self._grip)
+        p.setBrush(colour)
         for i in range(cols):
             for j in range(rows):
                 p.drawEllipse(QtCore.QRectF(x0 + i * step, y0 + j * step, dot, dot))

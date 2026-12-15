@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import hashlib
 import math
+import time
 from functools import lru_cache
 from pathlib import Path
 
@@ -32,6 +33,8 @@ from .sizes_editor import settle_boxes
 COLUMNS = 3
 COMMUNITY = "Community"  # the kind button of shared presets (after the built-in kinds)
 ICON = 52  # px, the drawing on a tile
+TILE_BUDGET_MS = 12.0  # max ms spent synchronously drawing tiles per event-loop turn (keeps UI at ~60 fps)
+TILE_SCROLL_MAX_H = 336  # max viewport height for large 40-100 tile kinds so Sizes/Scale stay immediately reachable
 WALL, WALL_DARK, SKY = (214, 208, 196), (150, 144, 134), (236, 240, 244)
 PLACE_WORDS = {"ground": "then click the ground or a floor", "wall": "then click a wall: it is pushed in",
                "facade": "then click a wall: it hangs on it", "roof": "then click a building",
@@ -319,6 +322,52 @@ def tile_text(name: str, limit: int = TILE_LINE) -> str:
     return name[:i] + "\n" + name[i + 1:]
 
 
+@lru_cache(maxsize=1)
+def _tile_placeholder() -> QtGui.QIcon:
+    """A soft rounded placeholder icon for a tile whose 3D drawing is queued on the next frame (prevents layout jump
+    and avoids UI freezes when opening large 90+ piece Sarawak kinds)."""
+    dpr = 2.0
+    pm = QtGui.QPixmap(int(ICON * dpr), int(ICON * dpr))
+    pm.setDevicePixelRatio(dpr)
+    pm.fill(Qt.transparent)
+    p = QtGui.QPainter(pm)
+    p.setRenderHint(QtGui.QPainter.Antialiasing)
+    r = QtCore.QRectF(4.0, 4.0, ICON - 8.0, ICON - 8.0)
+    p.setPen(QtGui.QPen(QtGui.QColor(156, 168, 184, 105), 1.0))
+    p.setBrush(QtGui.QColor(214, 222, 232, 130))
+    p.drawRoundedRect(r, 8.0, 8.0)
+    p.end()
+    return QtGui.QIcon(pm)
+
+
+class _TileScrollArea(QtWidgets.QScrollArea):
+    """Scrollable viewport for the design tile grid: scrolls smoothly per pixel for 40-100 tile categories while
+    preserving the grid's minimum width so neither the panel nor the Community tab shifts width."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setObjectName("DesignTileScroll")
+        self.setWidgetResizable(True)
+        self.setFrameShape(QtWidgets.QFrame.NoFrame)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.verticalScrollBar().setSingleStep(22)
+
+    def minimumSizeHint(self) -> QtCore.QSize:
+        base = super().minimumSizeHint()
+        w = self.widget()
+        if w is None:
+            return base
+        return QtCore.QSize(max(base.width(), w.minimumSizeHint().width()), base.height())
+
+    def sizeHint(self) -> QtCore.QSize:
+        base = super().sizeHint()
+        w = self.widget()
+        if w is None:
+            return base
+        wh = w.sizeHint()
+        return QtCore.QSize(max(base.width(), wh.width()), min(wh.height() + 4, TILE_SCROLL_MAX_H))
+
+
 class DesignTile(QtWidgets.QToolButton):
     def __init__(self, d: ds.Design, parent=None):
         super().__init__(parent)
@@ -333,6 +382,11 @@ class DesignTile(QtWidgets.QToolButton):
         self.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Fixed)
         self.setToolTip(f"{d.name}: {d.tip} · click it, {PLACE_WORDS[d.place]}")
         self._drawn = False
+
+    def ensure_placeholder(self):
+        """Give an un-drawn tile a lightweight placeholder icon so its size is final while queued to draw."""
+        if not self._drawn and self.icon().isNull():
+            self.setIcon(_tile_placeholder())
 
     def ensure_icon(self):
         """Draw its picture the first time it is shown (a whole kind of drawings at once would be slow)."""
@@ -428,8 +482,10 @@ class DesignsPanel(QtWidgets.QWidget):
         self.search = QtWidgets.QLineEdit()
         self.search.setObjectName("DesignSearch")
         self.search.setPlaceholderText(f"Search {len(ds.DESIGNS)} designs: house, door, roof, tree…")
+        self.search.setToolTip("Search all designs by name, kind or keyword (Esc to clear)")
         self.search.setClearButtonEnabled(True)
         self.search.textChanged.connect(self._search)
+        self.search.installEventFilter(self)
         lay.addWidget(self.search)
         self.photo_btn = QtWidgets.QPushButton("From a photo… (rose window, grille, carved panel, railing)")
         self.photo_btn.setObjectName("DesignFromPhoto")
@@ -474,20 +530,29 @@ class DesignsPanel(QtWidgets.QWidget):
         self.kind_buttons[COMMUNITY] = b
         lay.addLayout(kinds)
 
-        self.grid = QtWidgets.QGridLayout()
+        from .warehouse_window import SmoothWheelScroller
+
+        self.tile_scroll = _TileScrollArea()
+        self.tile_box = QtWidgets.QWidget()
+        self.tile_box.setObjectName("DesignTileGrid")
+        self.grid = QtWidgets.QGridLayout(self.tile_box)
         self.grid.setContentsMargins(0, 0, 0, 0)
         self.grid.setSpacing(2)
         for c in range(COLUMNS):
             self.grid.setColumnStretch(c, 1)
-        lay.addLayout(self.grid)
+        self.tile_scroll.setWidget(self.tile_box)
+        self._tile_scroller = SmoothWheelScroller(self.tile_scroll, step_px=72.0)
+        self.tile_scroll.verticalScrollBar().valueChanged.connect(lambda _v: self._schedule_waiting())
+        lay.addWidget(self.tile_scroll)
         self.community = CommunityView()
         self.community.hide()
         lay.addWidget(self.community)
         self.tiles = {}
+        self._shown = []
         self._tile_group = QtWidgets.QButtonGroup(self)
         self._tile_group.setExclusive(True)
         for d in ds.DESIGNS:
-            t = DesignTile(d)
+            t = DesignTile(d, self.tile_box)
             t.clicked.connect(lambda _=False, k=d.key: self.pick(k))
             self._tile_group.addButton(t)
             t.hide()
@@ -530,40 +595,110 @@ class DesignsPanel(QtWidgets.QWidget):
         self.key = None
         self.kind = None
         self._sizes = {}  # sizes set for each design (and its "_turn", "_scale"), kept while the app runs
-        self._waiting = []  # tiles of the first kind still to draw: drawn once the panel shows (start-up stays quick)
+        self._waiting = []  # tiles still to draw: drawn incrementally inside a frame budget so the UI never freezes
+        self._wait_timer = QtCore.QTimer(self, singleShot=True, interval=0, timeout=self._draw_waiting)
         self._lazy = True
         self.show_kind(ds.CATEGORIES[0])
         self._lazy = False
 
+    def eventFilter(self, obj, e):
+        if obj is self.search and e.type() == QtCore.QEvent.KeyPress and e.key() == Qt.Key_Escape:
+            if self.search.text():
+                self.search.clear()
+                return True
+        return super().eventFilter(obj, e)
+
     def showEvent(self, e):
         super().showEvent(e)
-        if self._waiting:
-            QtCore.QTimer.singleShot(0, self._draw_waiting)
+        self._schedule_waiting()
+
+    def _schedule_waiting(self):
+        if self._waiting and self.isVisible() and not self._wait_timer.isActive():
+            self._wait_timer.start()
+
+    def _next_waiting_tile(self):
+        """Prefer a waiting tile currently inside the scrollable viewport so visible tiles render first."""
+        if not self._waiting:
+            return None
+        if self.tile_scroll.isVisible():
+            vp = self.tile_scroll.viewport()
+            view_rect = vp.rect()
+            for idx, t in enumerate(self._waiting):
+                if t._drawn:
+                    continue
+                if not t.isHidden():
+                    pos = t.mapTo(vp, QtCore.QPoint(0, 0))
+                    if view_rect.intersects(QtCore.QRect(pos, t.size())):
+                        return self._waiting.pop(idx)
+        return self._waiting.pop(0)
 
     def _draw_waiting(self):
-        """Draw one waiting tile, then come back for the next on the event loop's next pass."""
+        """Draw waiting tiles within a small frame budget (~12 ms), always making forward progress by at least one
+        tile per event-loop turn so switching into 90+ piece Sarawak kinds stays responsive."""
+        t0 = time.perf_counter()
+        drawn_any = False
         while self._waiting:
-            t = self._waiting.pop(0)
-            if not t._drawn:
-                t.ensure_icon()
+            t = self._next_waiting_tile()
+            if t is None:
                 break
+            if t._drawn:
+                continue
+            t.ensure_icon()
+            drawn_any = True
+            if (time.perf_counter() - t0) * 1000.0 >= TILE_BUDGET_MS:
+                break
+        if drawn_any:
+            self._waiting = [t for t in self._waiting if not t._drawn]
         if self._waiting and self.isVisible():
-            QtCore.QTimer.singleShot(0, self._draw_waiting)
+            self._wait_timer.start()
+
+    def _update_tile_scroll_height(self, count: int):
+        if count <= 0:
+            self.tile_scroll.hide()
+            return
+        self.tile_scroll.show()
+        self.grid.activate()
+        content_h = max(1, self.tile_box.sizeHint().height()) + 4
+        target_h = min(content_h, TILE_SCROLL_MAX_H)
+        self.tile_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded if content_h > TILE_SCROLL_MAX_H
+                                                    else Qt.ScrollBarAlwaysOff)
+        self.tile_scroll.setMinimumHeight(target_h)
+        self.tile_scroll.setMaximumHeight(target_h)
+        self.tile_scroll.updateGeometry()
 
     # ---- kinds and tiles
     def _show_tiles(self, designs):
-        for t in self.tiles.values():
-            self.grid.removeWidget(t)
-            t.hide()
-        for i, d in enumerate(designs):
-            t = self.tiles[d.key]
-            if not getattr(self, "_lazy", False):
-                t.ensure_icon()
-            elif not t.kept_icon():
-                self._waiting.append(t)
-            self.grid.addWidget(t, i // COLUMNS, i % COLUMNS)
-            t.show()
-        self._shown = [d.key for d in designs]
+        self._wait_timer.stop()
+        self._waiting.clear()
+        self._tile_scroller.stop()
+        self.tile_box.setUpdatesEnabled(False)
+        try:
+            for key in self._shown:
+                t = self.tiles[key]
+                self.grid.removeWidget(t)
+                t.hide()
+            lazy = getattr(self, "_lazy", False)
+            t0 = time.perf_counter()
+            for i, d in enumerate(designs):
+                t = self.tiles[d.key]
+                if lazy:
+                    if not t.kept_icon():
+                        self._waiting.append(t)
+                elif not t._drawn:
+                    elapsed_ms = (time.perf_counter() - t0) * 1000.0
+                    if elapsed_ms < TILE_BUDGET_MS:
+                        t.ensure_icon()
+                    else:
+                        t.ensure_placeholder()
+                        self._waiting.append(t)
+                self.grid.addWidget(t, i // COLUMNS, i % COLUMNS)
+                t.show()
+            self._shown = [d.key for d in designs]
+            self._update_tile_scroll_height(len(designs))
+            self.tile_scroll.verticalScrollBar().setValue(0)
+        finally:
+            self.tile_box.setUpdatesEnabled(True)
+        self._schedule_waiting()
 
     def shown(self) -> list:
         """Keys of the tiles on show, in order."""

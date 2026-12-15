@@ -24,7 +24,7 @@ import numpy as np
 from PySide6 import QtCore, QtGui, QtWidgets
 from PySide6.QtCore import Qt
 
-from . import graphics
+from . import graphics, motion
 from .su_keys import free_orbit_camera  # Orbit with Alt held: no gravity
 
 ZOOM_STEP = 0.2  # a wheel notch goes this part of the way to what is under the mouse
@@ -35,6 +35,8 @@ MIN_SCALE, MAX_SCALE = 1e-3, 1e7  # half the height of a flat (parallel) view, i
 REUSE_PX = 3  # wheel notches this close to the last one zoom on to the same point without looking again
 REUSE_SECONDS = 0.8
 WHEEL_REST_MS = 250  # the turning wheel counts as moving the camera until it has rested this long (as ui/lod.py)
+WHEEL_TAU = 0.045  # seconds: exponential smoothing time constant for discrete mouse-wheel zoom (~130 ms settle)
+TRANSITION_MS = 190  # ms: smooth camera glide for middle-double-click centre and Zoom Window
 CAMERA_MODES = ("orbit", "pan", "zoom", "zoomwin")
 CAMERA_CURSORS = {"orbit": Qt.SizeAllCursor, "pan": Qt.OpenHandCursor, "zoom": Qt.SizeVerCursor,
                   "zoomwin": Qt.CrossCursor}
@@ -53,10 +55,11 @@ class FramePacer(QtCore.QObject):
     def __init__(self, parent, render, fps: float):
         super().__init__(parent)
         self._render = render
-        self._interval = 1.0 / fps
+        self._interval = 1.0 / max(1.0, float(fps))
         self._last = None
         self._pending = False
         self._timer = QtCore.QTimer(self, singleShot=True, timeout=self._draw_pending)
+        self._timer.setTimerType(Qt.PreciseTimer)
 
     def request(self) -> None:
         now = time.perf_counter()
@@ -73,8 +76,19 @@ class FramePacer(QtCore.QObject):
         if self._pending:
             self._draw()
 
+    def cancel(self) -> None:
+        """Drop any queued render without drawing."""
+        self._timer.stop()
+        self._pending = False
+
+    def mark_drawn(self) -> None:
+        """Note that an external render just occurred, avoiding a redundant back-to-back frame."""
+        self._timer.stop()
+        self._pending = False
+        self._last = time.perf_counter()
+
     def set_fps(self, fps: float) -> None:
-        self._interval = 1.0 / fps
+        self._interval = 1.0 / max(1.0, float(fps))
 
     def _draw_pending(self) -> None:
         if self._pending:
@@ -209,6 +223,153 @@ def zoom_window_camera(cam, point, fraction: float):
     return True
 
 
+def camera_state(cam) -> dict:
+    """Snapshot a vtkCamera's pose so it can be smoothly interpolated."""
+    return {
+        "pos": np.array(cam.GetPosition(), float),
+        "focal": np.array(cam.GetFocalPoint(), float),
+        "up": _unit(np.array(cam.GetViewUp(), float)),
+        "parallel": bool(cam.GetParallelProjection()),
+        "scale": float(cam.GetParallelScale()),
+    }
+
+
+def interpolate_camera(cam, start: dict, end: dict, t: float, ease: bool = True) -> None:
+    """Blend *cam* from *start* to *end* at progress *t* in [0, 1] (OutCubic eased by default)."""
+    u = min(1.0, max(0.0, float(t)))
+    if ease and 0.0 < u < 1.0:
+        inv = 1.0 - u
+        u = 1.0 - inv * inv * inv
+    pos = start["pos"] + (end["pos"] - start["pos"]) * u
+    focal = start["focal"] + (end["focal"] - start["focal"]) * u
+    up = _unit(start["up"] + (end["up"] - start["up"]) * u)
+    _place(cam, pos, focal)
+    if float(np.linalg.norm(up)) > 1e-9:
+        cam.SetViewUp(*map(float, up))
+    cam.OrthogonalizeViewUp()
+    if end.get("parallel") or cam.GetParallelProjection():
+        s0 = max(MIN_SCALE, float(start["scale"]))
+        s1 = max(MIN_SCALE, float(end["scale"]))
+        scale = s0 * ((s1 / s0) ** u)
+        cam.SetParallelScale(min(max(scale, MIN_SCALE), MAX_SCALE))
+
+
+class SmoothWheelZoom(QtCore.QObject):
+    """Glides discrete mouse-wheel notches into smooth 60 fps zoom steps without altering zoom_at()'s exact math."""
+
+    def __init__(self, win):
+        super().__init__(win)
+        self.win = win
+        self._remaining = 0.0
+        self._pos = (0, 0)
+        self._last_t = None
+        self._timer = QtCore.QTimer(self, interval=16, timeout=self._tick)
+        self._timer.setTimerType(Qt.PreciseTimer)
+
+    def is_active(self) -> bool:
+        return self._timer.isActive()
+
+    def push(self, x: int, y: int, notches: float) -> None:
+        # Reversing scroll direction cancels residual momentum immediately for crisp control
+        if self._remaining and (self._remaining > 0) != (notches > 0):
+            self._remaining = 0.0
+        self._pos = (x, y)
+        self._remaining += float(notches)
+        if not self._timer.isActive():
+            self._last_t = time.perf_counter()
+            # Apply the initial slice immediately so the first frame responds with zero input lag
+            step = self._remaining * 0.34
+            self._remaining -= step
+            self.win.zoom_at(x, y, step)
+            if abs(self._remaining) >= 0.015:
+                self._timer.start()
+            else:
+                if abs(self._remaining) > 1e-6:
+                    self.win.zoom_at(x, y, self._remaining)
+                self._remaining = 0.0
+
+    def stop(self) -> None:
+        self._timer.stop()
+        self._remaining = 0.0
+        self._last_t = None
+
+    def _tick(self) -> None:
+        if abs(self._remaining) < 0.015:
+            rem = self._remaining
+            self.stop()
+            if abs(rem) > 1e-6:
+                self.win.zoom_at(self._pos[0], self._pos[1], rem)
+            return
+        now = time.perf_counter()
+        dt = min(0.05, max(0.004, now - (self._last_t or now)))
+        self._last_t = now
+        alpha = 1.0 - math.exp(-dt / WHEEL_TAU)
+        step = self._remaining * alpha
+        self._remaining -= step
+        self.win.zoom_at(self._pos[0], self._pos[1], step)
+
+
+class CameraAnimator(QtCore.QObject):
+    """Smooth, interruptible OutCubic camera transitions (middle double-click centre, Zoom Window)."""
+
+    def __init__(self, win):
+        super().__init__(win)
+        self.win = win
+        self._ren = None
+        self._start = None
+        self._end = None
+        self._t0 = 0.0
+        self._duration = TRANSITION_MS / 1000.0
+        self._ahead = None
+        self._timer = QtCore.QTimer(self, interval=16, timeout=self._tick)
+        self._timer.setTimerType(Qt.PreciseTimer)
+
+    def is_active(self) -> bool:
+        return self._timer.isActive()
+
+    def animate_to(self, ren, end_state: dict, ms: int = TRANSITION_MS, ahead=None) -> None:
+        self.cancel()
+        cam = ren.GetActiveCamera()
+        if not motion.enabled() or ms <= 0 or graphics.current().level == "low":
+            interpolate_camera(cam, camera_state(cam), end_state, 1.0, ease=False)
+            self.win._nav_done(ren, ahead)
+            return
+        self._ren = ren
+        self._start = camera_state(cam)
+        self._end = end_state
+        self._ahead = ahead
+        self._duration = max(0.016, float(ms) / 1000.0)
+        self._t0 = time.perf_counter()
+        self.win._camera_moving(True)
+        self._timer.start()
+        self._tick()
+
+    def cancel(self) -> None:
+        was_active = self._timer.isActive()
+        self._timer.stop()
+        self._ren = self._start = self._end = self._ahead = None
+        if was_active:
+            self.win._camera_moving(False)
+
+    def _tick(self) -> None:
+        if self._ren is None or self._start is None or self._end is None:
+            self.cancel()
+            return
+        t = (time.perf_counter() - self._t0) / self._duration
+        cam = self._ren.GetActiveCamera()
+        if t >= 1.0:
+            ren, end, ahead = self._ren, self._end, self._ahead
+            self._timer.stop()
+            self._ren = self._start = self._end = self._ahead = None
+            interpolate_camera(cam, end, end, 1.0, ease=False)
+            self.win._camera_moving(False)
+            self.win._nav_done(ren, ahead)
+            self.win._nav_pacer.flush()
+            return
+        interpolate_camera(cam, self._start, self._end, t, ease=True)
+        self.win._nav_done(self._ren, self._ahead)
+
+
 def _addr(obj) -> str:
     return obj.GetAddressAsString("vtkObject")
 
@@ -236,6 +397,8 @@ class NavigationTools:
         self._nav_drawn = {}  # renderer -> its camera's modified time when the last frame was drawn
         self._nav_band = None
         self._nav_pacer = FramePacer(self, self.plotter.render, FRAME_RATES[graphics.current().level])
+        self._wheel_smooth = SmoothWheelZoom(self)
+        self._nav_anim = CameraAnimator(self)
         self._wheel_rest = QtCore.QTimer(self, singleShot=True, interval=WHEEL_REST_MS, timeout=self._wheel_rested)
         iren = self.plotter.iren.interactor
         for event in ("MouseMoveEvent", "LeftButtonPressEvent", "MiddleButtonPressEvent", "RightButtonPressEvent"):
@@ -417,11 +580,22 @@ class NavigationTools:
         notches = e.angleDelta().y() / 120.0
         if not notches:
             return
+        anim = getattr(self, "_nav_anim", None)
+        if anim is not None and anim.is_active():
+            anim.cancel()
         x, y = self._qt_to_display(e.position())
+        # Discrete mouse wheels glide smoothly; precision trackpads (pixelDelta) zoom 1:1 immediately
+        if (e.pixelDelta().isNull() and motion.enabled() and graphics.current().level != "low"
+                and getattr(self, "_wheel_smooth", None) is not None):
+            self._wheel_smooth.push(x, y, notches)
+            return
         self.zoom_at(x, y, notches)
 
     def zoom_at(self, x, y, notches: float):
         """Zoom the view under display point (x, y) towards what is there (notches > 0) or away (< 0)."""
+        anim = getattr(self, "_nav_anim", None)
+        if anim is not None and anim.is_active():
+            anim.cancel()
         ren = self._renderer_at(x, y)
         cam = ren.GetActiveCamera()
         floor = self._nav_floor(ren)
@@ -440,6 +614,10 @@ class NavigationTools:
 
     # ------------------------------------------------------------------ dragging the camera
     def _nav_begin(self, kind, obj, button):
+        if getattr(self, "_wheel_smooth", None) is not None:
+            self._wheel_smooth.stop()
+        if getattr(self, "_nav_anim", None) is not None:
+            self._nav_anim.cancel()
         x, y = obj.GetEventPosition()
         ren = self._renderer_at(x, y)
         view = self._view_at(x, y)
@@ -492,8 +670,16 @@ class NavigationTools:
         x, y = obj.GetEventPosition()
         if obj.GetRepeatCount():  # a double click with the middle button: centre the view there
             ren = self._renderer_at(x, y)
-            if centre_camera(ren.GetActiveCamera(), self._nav_point(ren, x, y)):
-                self._nav_done(ren)
+            cam = ren.GetActiveCamera()
+            before = camera_state(cam)
+            if centre_camera(cam, self._nav_point(ren, x, y)):
+                after = camera_state(cam)
+                anim = getattr(self, "_nav_anim", None)
+                if anim is not None and motion.enabled() and graphics.current().level != "low":
+                    interpolate_camera(cam, before, before, 0.0, ease=False)
+                    anim.animate_to(ren, after)
+                else:
+                    self._nav_done(ren)
         else:
             self._nav_begin("pan" if obj.GetShiftKey() else "orbit", obj, "middle")
         self._abort_nav("middle")
@@ -554,8 +740,9 @@ class NavigationTools:
     def _view_moving(self):
         """While the camera is dragged (orbit, pan, zoom, Walk, Look) or the wheel turns, many small parts are drawn
         merged (ui/batch.py) and the glass panels follow the view 10 times a second (ui/glass.py)."""
+        anim = getattr(self, "_nav_anim", None)
         moving = (self._nav is not None or getattr(self, "_walk", None) is not None
-                  or self._wheel_rest.isActive())
+                  or self._wheel_rest.isActive() or (anim is not None and anim.is_active()))
         batch = getattr(self, "batch", None)
         if batch is not None:
             batch.moving(self.model_actors) if moving else batch.stopped()
@@ -569,6 +756,8 @@ class NavigationTools:
     def _wheel_stop_now(self, *_):
         """The mouse moves or a button goes down: the wheel has rested, so snapping, picking and clicks see the real
         parts (the merged copy can't be picked)."""
+        if getattr(self, "_wheel_smooth", None) is not None:
+            self._wheel_smooth.stop()
         if self._wheel_rest.isActive():
             self._wheel_rest.stop()
             self._view_moving()
@@ -592,5 +781,14 @@ class NavigationTools:
             return
         ren = nav["ren"]
         point = self._nav_point(ren, (x + sx) / 2.0, (y + sy) / 2.0)
-        if zoom_window_camera(ren.GetActiveCamera(), point, max(bw / max(w, 1), bh / max(h, 1))):
-            self._nav_done(ren, float(np.linalg.norm(point - np.array(ren.GetActiveCamera().GetPosition()))))
+        cam = ren.GetActiveCamera()
+        before = camera_state(cam)
+        if zoom_window_camera(cam, point, max(bw / max(w, 1), bh / max(h, 1))):
+            after = camera_state(cam)
+            ahead = float(np.linalg.norm(point - after["pos"]))
+            anim = getattr(self, "_nav_anim", None)
+            if anim is not None and motion.enabled() and graphics.current().level != "low":
+                interpolate_camera(cam, before, before, 0.0, ease=False)
+                anim.animate_to(ren, after, ahead=ahead)
+            else:
+                self._nav_done(ren, ahead)

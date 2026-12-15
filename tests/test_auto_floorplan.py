@@ -8,6 +8,7 @@ from shapely.geometry import Polygon
 from postterra_sketchmapper import auto_floorplan as afp
 from postterra_sketchmapper import rectpoly as rp
 from postterra_sketchmapper import room_ops
+from postterra_sketchmapper import rooms as rm
 from postterra_sketchmapper import smart_automation as sa
 from postterra_sketchmapper.project import Project
 
@@ -51,7 +52,7 @@ def test_multistorey_and_second_plan_shifts_clear():
     first_max_x = max(rp.bbox(r.world_outline())[2] for r in prj.rooms)
 
     r2 = afp.generate_floor_plan(prj, preset="Studio", floors=1)
-    second_min_x = min(rp.bbox(prj.room(rid).world_outline())[0] for rid in r2.room_ids)
+    second_min_x = min(rp.bbox(rm.find(prj.rooms, rid).world_outline())[0] for rid in r2.room_ids)
     assert second_min_x > first_max_x
 
 

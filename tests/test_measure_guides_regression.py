@@ -223,7 +223,7 @@ def test_new_scene_clears_guides_selection_and_pending_guide_state(win):
 
 
 def test_open_project_and_load_scan_clear_guides_and_actors(win):
-    from postterra_sketchmapper.io_loaders import PointCloud
+    from postterra_sketchmapper.loaders import PointCloud
     from postterra_sketchmapper.project import Project
 
     win.project.add_guide((0.0, 2.0), (1.0, 0.0), 0.0)

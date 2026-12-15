@@ -21,6 +21,7 @@ MAX_RUN_PX = 60                  # longest dark run considered for wall thicknes
 MIN_THIN_DROP_T = 4.0            # below this thickness, skip the square thin-line opening
 THIN_OPEN_SHARE = 0.35           # square opening side = this * T (drops drawing lines, keeps thinner interior walls)
 LINE_OPEN_SHARE = 1.8            # 1 x L line opening length = this * T (extracts straight wall runs)
+MIN_WALL_THICK_T = 0.25          # drop 1-px edge slivers left along a wall boundary by a line opening
 MAX_WALL_THICK_T = 2.8           # runs thicker than this * T are crossings or solid blobs, not a wall cross-section
 JUMP_T = 0.5                     # split a ribbon where its middle or thickness jumps by more than this * T
 MIN_WALL_LEN_T = 1.5             # drop wall pieces shorter than this * T
@@ -187,13 +188,14 @@ def _extract_horizontal(mask: np.ndarray, T: float) -> list[Wall]:
     for rib in active:
         finished.append((rib[3], rib[4], rib[5]))
 
+    min_thick = MIN_WALL_THICK_T * T
     walls: list[Wall] = []
     for xs, ms, ts in finished:
         x0 = float(xs[0])
         x1 = float(xs[-1] + 1)
         length = x1 - x0
         thick = float(np.median(ts))
-        if length < min_len or length < MIN_ASPECT * thick:
+        if thick < min_thick or length < min_len or length < MIN_ASPECT * thick:
             continue
         y = float(np.median(ms))
         walls.append(Wall(x0, y, x1, y, thick, exterior=False))

@@ -208,12 +208,12 @@ class PresentBar(QtWidgets.QFrame):
         self._phase: str = "day"
 
         root = QtWidgets.QVBoxLayout(self)
-        root.setContentsMargins(14, 9, 14, 9)
-        root.setSpacing(7)
+        root.setContentsMargins(12, 8, 12, 8)
+        root.setSpacing(6)
 
         row_top = QtWidgets.QHBoxLayout()
         row_top.setContentsMargins(0, 0, 0, 0)
-        row_top.setSpacing(8)
+        row_top.setSpacing(5)
 
         self.turn_btn = QtWidgets.QToolButton(text="Turn around", checkable=True)
         self.turn_btn.setObjectName("PresentTurn")
@@ -241,7 +241,7 @@ class PresentBar(QtWidgets.QFrame):
         for b in (self.turn_btn, self.tour_btn, self.explore_btn, self.save_btn):
             b.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
             b.setCursor(Qt.PointingHandCursor)
-            b.setIconSize(QtCore.QSize(16, 16))
+            b.setIconSize(QtCore.QSize(15, 15))
 
         row_top.addWidget(self.turn_btn)
         row_top.addWidget(self.before_after)
@@ -430,7 +430,7 @@ class PresentBar(QtWidgets.QFrame):
             f"QFrame#PresentDivider {{ background: {div_col}; border: none; }}"
             f"QToolButton#PresentTurn, QToolButton#PresentTour, QToolButton#PresentExplore {{"
             f" color: {p['text']}; background: {btn_bg}; border: 1px solid {btn_bd};"
-            f" border-radius: 9px; padding: 4px 10px; font-size: 12px; font-weight: 600;"
+            f" border-radius: 9px; padding: 3px 7px; font-size: 11px; font-weight: 600;"
             f"}}"
             f"QToolButton#PresentTurn:hover, QToolButton#PresentTour:hover, QToolButton#PresentExplore:hover {{"
             f" background: {btn_hover}; border-color: {p['accent']};"
@@ -444,11 +444,14 @@ class PresentBar(QtWidgets.QFrame):
             f"QToolButton#PresentExplore:checked:hover {{"
             f" background: {_EMERALD_HOVER}; border-color: {_EMERALD_BORDER};"
             f"}}"
+            f"QWidget#Segmented QToolButton {{"
+            f" padding: 3px 7px; font-size: 11px;"
+            f"}}"
             f"QToolButton#PresentSave {{"
             f" color: #ffffff;"
             f" background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 {_BLUE_TOP}, stop:1 {_BLUE});"
-            f" border: 1px solid {_BLUE}; border-radius: 9px; padding: 4px 12px;"
-            f" font-size: 12px; font-weight: 600;"
+            f" border: 1px solid {_BLUE}; border-radius: 9px; padding: 3px 9px;"
+            f" font-size: 11px; font-weight: 600;"
             f"}}"
             f"QToolButton#PresentSave:hover {{"
             f" background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #60a5fa, stop:1 {_BLUE_HOVER});"

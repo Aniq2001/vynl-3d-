@@ -219,9 +219,12 @@ def test_roof_tool_in_tools_rail_and_key():
 
 
 def test_chips_and_tab_cycle_and_are_remembered(tool):
-    assert ROOF_CHIPS == roofs.KINDS + ("drawn", "dormer", "hip_dormer", "cupola", "autofold")
+    assert ROOF_CHIPS == roofs.KINDS + (
+        "drawn", "dormer", "hip_dormer", "cupola", "autofold", "wing", "extrude", "split",
+    )
     assert tool.roof_chips.texts() == [roofs.LABELS[k] for k in roofs.KINDS] + [
         "Draw", "Dormer", "Hip Dormer", "Cupola", "Fold / Pull",
+        "Draw Wing", "Extrude Profile", "Split Face",
     ]
     tool.choose_roof_kind("hip")
     assert store.settings().value("roof/kind") == "hip" and tool.roof_chips.lit_text() == "Hip"
@@ -232,7 +235,13 @@ def test_chips_and_tab_cycle_and_are_remembered(tool):
     tool.next_roof_kind()
     assert tool.roof_kind == "autofold"
     tool.next_roof_kind()
-    assert tool.roof_kind == "flat"  # round past Fold / Pull
+    assert tool.roof_kind == "wing"
+    tool.next_roof_kind()
+    assert tool.roof_kind == "extrude"
+    tool.next_roof_kind()
+    assert tool.roof_kind == "split"
+    tool.next_roof_kind()
+    assert tool.roof_kind == "flat"  # round past Split Face
 
 
 def test_click_puts_the_lit_type_on_and_edits_it(tool):

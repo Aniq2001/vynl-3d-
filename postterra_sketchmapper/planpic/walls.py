@@ -30,8 +30,8 @@ MIN_ASPECT = 1.5                 # drop blob-like pieces whose length is less th
 # Joining and corner closing (multiples of T)
 COLLINEAR_OFFSET_T = 0.5         # two pieces count as on the same line when their centres are within this * T
 THICK_RATIO_MAX = 1.8            # collinear pieces merge only when their thicknesses are within this factor
-JOIN_GAP_T = 0.6                 # collinear pieces closer than this * T are joined (noise / crack)
-SNAP_DIST_T = 1.5                # stretch a free wall end to a perpendicular wall's far face when within this * T
+JOIN_GAP_T = 1.7                 # collinear pieces closer than this * T are joined (still well below 0.45 m doors)
+SNAP_DIST_T = 2.0                # stretch a free wall end to a perpendicular wall's far face when within this * T
 OVERLAP_JOIN_T = 0.1             # after corner stretching, collinear pieces that meet or overlap merge into one
 
 

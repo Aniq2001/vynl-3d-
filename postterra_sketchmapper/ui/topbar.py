@@ -130,6 +130,7 @@ class FestiveIcon(QtWidgets.QWidget):
 
 class TopBar(QtWidgets.QWidget):
     presentToggled = QtCore.Signal(bool)
+    automationClicked = QtCore.Signal()
     themeToggled = QtCore.Signal()
     exportClicked = QtCore.Signal()
 
@@ -185,6 +186,14 @@ class TopBar(QtWidgets.QWidget):
         self.mode_seg = Segmented(["Design", "Present"])
         self.mode_seg.setToolTip("Present: show the design to a customer (F5)")
         self.mode_seg.changed.connect(lambda i: self.presentToggled.emit(i == 1))
+        self.auto_btn = QtWidgets.QToolButton(toolTip="Smart Automations: 1-click offline layout, roofing, staging & showcase (Ctrl+Shift+A)")
+        self.auto_btn.setObjectName("AutoButton")
+        self.auto_btn.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+        self.auto_btn.setText("Automate")
+        self.auto_btn.setIconSize(QtCore.QSize(18, 18))
+        self.auto_btn.setMinimumHeight(30)
+        self.auto_btn.setCursor(Qt.PointingHandCursor)
+        self.auto_btn.clicked.connect(self.automationClicked.emit)
         self.theme_btn = QtWidgets.QToolButton(toolTip="Themes: pick a theme or make your own")
         self.theme_btn.setObjectName("ThemeButton")
         self.theme_btn.setIconSize(QtCore.QSize(20, 20))
@@ -216,7 +225,7 @@ class TopBar(QtWidgets.QWidget):
         # "Find a tool…": every tool and command by a few words (Ctrl+K); the panel buttons go between it and Undo
         self.find_box = FindBox()
         lay.addWidget(self.find_box)
-        for w in (self.undo_btn, self.redo_btn, self.mode_seg, self.theme_btn, self.export_btn):
+        for w in (self.undo_btn, self.redo_btn, self.mode_seg, self.auto_btn, self.theme_btn, self.export_btn):
             lay.addWidget(w)
         self.retint("light")
 
@@ -343,6 +352,13 @@ class TopBar(QtWidgets.QWidget):
         self.theme_btn.setIcon(th.icon("palette", p["text"]))
         if self.theme_btn.icon().isNull():
             self.theme_btn.setText("Theme")
+        self.auto_btn.setIcon(th.icon("sparkles", p.get("accent_text", p["accent"]), 18))
+        self.auto_btn.setStyleSheet(
+            f"QToolButton#AutoButton {{ padding: 0 9px; border-radius: 8px; "
+            f"background: {p.get('accent_soft', p['field'])}; color: {p.get('accent_text', p['accent'])}; "
+            f"font-weight: 600; font-size: 12px; }}"
+            f"QToolButton#AutoButton:hover {{ background: {p['accent']}; color: {p.get('on_accent', '#ffffff')}; }}"
+        )
         self.export_btn.setIcon(th.icon("download", p.get("on_accent", "#ffffff"), 16))
         self.step_bar.set_palette(p)
         for act, name in zip(getattr(self, "_panel_acts", ()), ("layout-sidebar", "layout-sidebar-right")):

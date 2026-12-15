@@ -331,7 +331,10 @@ class PresentOverlay(QtWidgets.QWidget):
 
     def _unregister_floating(self, widget: QtWidgets.QWidget) -> None:
         self._floating = [(w, a) for (w, a) in self._floating if w is not widget]
-        self.relayout()
+        try:
+            self.relayout()
+        except RuntimeError:
+            pass
 
     def retint(self, theme_name: str) -> None:
         p = th.palette(theme_name)
@@ -349,7 +352,10 @@ class PresentOverlay(QtWidgets.QWidget):
             return
         self._laying_out = True
         try:
-            r = self._view.geometry()
+            try:
+                r = self._view.geometry()
+            except RuntimeError:
+                return
             self.setGeometry(r)
             for w in (self.title_card, self.bar, self.full_btn):
                 w.adjustSize()

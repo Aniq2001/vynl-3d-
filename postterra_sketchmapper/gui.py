@@ -2129,6 +2129,16 @@ class MainWindow(ScaleGrips, RoomTools, SurveyTools, SuKeys,RectAxes,ComponentTo
             floorplan_dialog.add_menu_entry(m, self)
         except Exception as exc:  # a floor-plan fault must never break the File menu
             print("Floor plan menu:", exc, file=sys.stderr)
+        try:  # structural framing & BOM cost calculator
+            from .ui import bom_dialog
+            bom_dialog.add_menu_entry(m, self)
+        except Exception as exc:
+            print("Framing BOM menu:", exc, file=sys.stderr)
+        try:  # step-by-step build stages & construction guide
+            from .ui import stages_dialog
+            stages_dialog.add_menu_entry(m, self)
+        except Exception as exc:
+            print("Build stages menu:", exc, file=sys.stderr)
         m.addSeparator()
         m.addAction("SketchUp files (.skp)…", lambda: self.sketchup_setup_dialog().exec())
         m.addAction("Try the demo scan", self.generate_demo)

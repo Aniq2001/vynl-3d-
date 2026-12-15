@@ -334,7 +334,7 @@ class SmartAutomationDialog(QtWidgets.QDialog):
         for cat in sa.CATEGORIES:
             b = QtWidgets.QToolButton()
             b.setObjectName("HubCatBtn")
-            b.setText(cat)
+            b.setText(cat.replace("&", "&&"))
             b.setCheckable(True)
             b.setChecked(cat == "All")
             b.setCursor(Qt.PointingHandCursor)
@@ -475,7 +475,7 @@ class SmartAutomationDialog(QtWidgets.QDialog):
                 padding: 0 14px;
             }}
             QPushButton#HubHeroBtn:hover {{
-                opacity: 0.92;
+                background: {p.get("accent_hover", accent)};
             }}
             QToolButton#HubCatBtn {{
                 background: {panel};
@@ -602,6 +602,8 @@ class SmartAutomationDialog(QtWidgets.QDialog):
             if show:
                 visible_cards.append(card)
 
+        for r in range(self._grid.rowCount()):
+            self._grid.setRowStretch(r, 0)
         for idx, card in enumerate(visible_cards):
             self._grid.addWidget(card, idx // 2, idx % 2)
         self._grid.setRowStretch((len(visible_cards) + 1) // 2, 1)
@@ -721,7 +723,7 @@ class SmartAutomationTools:
         if res.open_dialog == "bom":
             try:
                 from . import bom_dialog
-                bom_dialog.FramingBOMDialog(self.project, parent=self).exec()
+                bom_dialog.FramingBomDialog(self.project, parent=self).exec()
             except Exception:
                 pass
         elif res.open_dialog == "present_golden":

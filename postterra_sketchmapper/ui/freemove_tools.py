@@ -870,10 +870,12 @@ class FreeMoveTools:
             alt_vertical = True
 
         in_plan = hasattr(self, "_in_plan") and self._in_plan(x, y)
-        free_3d = bool(d.get("free_3d", self.is_free_3d())) and not in_plan
+        has_models = bool(d.get("mids"))
+        free_3d = has_models and bool(d.get("free_3d", self.is_free_3d())) and not in_plan
         snap_pos = None
         if free_3d and axis_lock is None:
-            snap_pos = self._freemove_pick_other_surface(x, y, d.get("ids", ()), d.get("mids", ()))
+            ex_bids = set(d.get("ids", ())) | set((d.get("base") or {}).get("roofs", ()))
+            snap_pos = self._freemove_pick_other_surface(x, y, ex_bids, d.get("mids", ()))
 
         cam = self.plotter.camera
         view_dir = np.asarray(cam.focal_point, float) - np.asarray(cam.position, float)

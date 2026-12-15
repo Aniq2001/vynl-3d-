@@ -146,7 +146,7 @@ class SelectMove:
             return
         self.project.checkpoint()
         pose = getattr(self, "_pose_for", None)  # a selected free roof moves alone (ui/roofobject.py)
-        free_3d = bool(getattr(self, "_free_3d", True))
+        free_3d = bool(mids) and bool(getattr(self, "_free_3d", True))
         alt_vert = bool(d.get("alt")) or _alt_held(self)
         drag = {
             "kind": "move",

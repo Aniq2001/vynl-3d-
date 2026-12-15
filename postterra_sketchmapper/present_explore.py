@@ -1,8 +1,10 @@
 """First-person Walk & Fly game-style exploration camera engine for Present mode.
 
 100% offline, pure-NumPy kinematic camera controller supporting:
-- Walk mode: eye-level horizontal movement with inertia, jump & gravity, and smooth
-  ground/floor/terrain following.
+- Walk mode: eye-level horizontal movement with inertia, jump & gravity, solid
+  triangle collision (walkable roofs/floors/stairs/escalators/ramps + smooth
+  wall-slide against solid walls/facades/balustrades), and escalator/travelator
+  riding when animated.
 - Fly mode: unconstrained 3D free flight along the look direction plus vertical
   climb/dive, smooth mouse-look, and sprint.
 """
@@ -28,11 +30,18 @@ JUMP_SPEED_MPS = 5.4
 ACCEL_RATE = 14.0
 DAMP_RATE = 12.0
 
-_STEP_UP_RATE = 16.0  # smooth vertical lerp rate for stairs/ramps/terrain in Walk mode
-_DROP_STEP_MAX = 0.75  # drops larger than this transition to gravity free-fall
-_WALKABLE_FLOOR_CLEARANCE = 0.65  # max building base height above feet to step onto
+STEP_UP_M = 0.65       # max step height the walker climbs seamlessly (stairs, escalators, curbs)
+PLAYER_RADIUS_M = 0.30 # horizontal capsule radius against solid walls/facades/balustrades
+WALKABLE_NZ = 0.45     # triangle |normal_z| >= this is a walkable floor/roof/ramp/step (~63 deg max slope)
+
+_STEP_UP_RATE = 22.0   # smooth vertical lerp rate for stairs/ramps/terrain in Walk mode
+_DROP_STEP_MAX = 0.75  # drops larger than this transition to gravity free-fall (non-collider mode)
+_COLLIDER_DROP_STEP_MAX = 0.35  # drops larger than this transition to gravity free-fall (solid collider mode)
+_WALKABLE_FLOOR_CLEARANCE = STEP_UP_M
 _TERRAIN_CACHE: dict[int, tuple] = {}
 _TERRAIN_CACHE_LIMIT = 32
+_COLLIDER_CACHE: dict[int, tuple] = {}
+_COLLIDER_CACHE_LIMIT = 16
 
 
 def _wrap_deg(angle: float) -> float:
@@ -138,6 +147,9 @@ class ExploreCamera:
             if ground_z is not None and math.isfinite(float(ground_z)):
                 self.pos[2] = float(ground_z) + self.eye_height
                 self.on_ground = True
+            else:
+                # Preserve pos[2] and let gravity/ground landing drop smoothly onto whatever surface is below.
+                self.on_ground = False
         else:
             self.on_ground = False
 
@@ -152,6 +164,9 @@ class ExploreCamera:
         inp: ExploreInput | None,
         dt: float,
         ground_z_fn: Callable[[float, float, float], float] | None = None,
+        *,
+        collider: "SceneCollider | None" = None,
+        carry_vel: np.ndarray | None = None,
     ) -> bool:
         """Advance camera kinematics by ``dt`` seconds. Returns ``True`` if state changed."""
         dt = max(0.0, min(float(dt), 0.10))
@@ -163,6 +178,18 @@ class ExploreCamera:
         prev_pos = self.pos.copy()
         prev_vel = self.vel.copy()
         prev_vz = self.vz_jump
+
+        carry: np.ndarray | None = None
+        has_carry = False
+        if carry_vel is not None:
+            try:
+                c_arr = np.asarray(carry_vel, dtype=np.float64).reshape(-1)
+                if c_arr.size >= 3 and np.all(np.isfinite(c_arr[:3])):
+                    carry = c_arr[:3]
+                    has_carry = float(np.linalg.norm(carry)) > 1e-6
+            except Exception:
+                carry = None
+                has_carry = False
 
         max_speed = self.speed * (SPRINT_MULT if inp.sprint else 1.0)
 
@@ -181,16 +208,64 @@ class ExploreCamera:
             if mag <= 1e-6 and float(np.linalg.norm(self.vel[:2])) < 1e-4:
                 self.vel[:2] = 0.0
 
-            self.pos[:2] = self.pos[:2] + self.vel[:2] * dt
+            disp_xy = self.vel[:2] * dt
+            if has_carry and carry is not None:
+                disp_xy = disp_xy + carry[:2] * dt
 
-            gz = 0.0
-            if ground_z_fn is not None:
-                try:
-                    sampled = float(ground_z_fn(float(self.pos[0]), float(self.pos[1]), float(self.pos[2])))
-                    if math.isfinite(sampled):
-                        gz = sampled
-                except Exception:
-                    gz = 0.0
+            if collider is not None:
+                cur_foot_z = float(self.pos[2]) - self.eye_height
+                disp_len = float(np.linalg.norm(disp_xy))
+                n_sub = max(1, min(8, int(math.ceil(disp_len / 0.30)))) if disp_len > 0.30 else 1
+                cx = float(self.pos[0])
+                cy = float(self.pos[1])
+                sub_foot_z = cur_foot_z
+                blocked_push = np.zeros(2, dtype=np.float64)
+                step_dx = float(disp_xy[0]) / n_sub
+                step_dy = float(disp_xy[1]) / n_sub
+                for _ in range(n_sub):
+                    tx = cx + step_dx
+                    ty = cy + step_dy
+                    rx, ry = collider.resolve_horizontal(
+                        cx,
+                        cy,
+                        tx,
+                        ty,
+                        sub_foot_z,
+                        radius=PLAYER_RADIUS_M,
+                        step_up=STEP_UP_M,
+                        eye_height=self.eye_height,
+                    )
+                    blocked_push[0] += rx - tx
+                    blocked_push[1] += ry - ty
+                    cx, cy = rx, ry
+                    if self.on_ground and n_sub > 1:
+                        sub_gz = collider.ground_z(cx, cy, sub_foot_z)
+                        if sub_gz > sub_foot_z:
+                            sub_foot_z = sub_gz
+
+                self.pos[0] = cx
+                self.pos[1] = cy
+                push_len = float(np.linalg.norm(blocked_push))
+                if push_len > 1e-6:
+                    n_push = blocked_push / push_len
+                    vn = float(np.dot(self.vel[:2], n_push))
+                    if vn < 0.0:
+                        self.vel[:2] = self.vel[:2] - vn * n_push
+
+                gz = collider.ground_z(float(self.pos[0]), float(self.pos[1]), sub_foot_z)
+                drop_max = _COLLIDER_DROP_STEP_MAX
+            else:
+                self.pos[:2] = self.pos[:2] + disp_xy
+                gz = 0.0
+                if ground_z_fn is not None:
+                    try:
+                        sampled = float(ground_z_fn(float(self.pos[0]), float(self.pos[1]), float(self.pos[2])))
+                        if math.isfinite(sampled):
+                            gz = sampled
+                    except Exception:
+                        gz = 0.0
+                drop_max = _DROP_STEP_MAX
+
             target_z = gz + self.eye_height
 
             if inp.jump and self.on_ground:
@@ -204,11 +279,27 @@ class ExploreCamera:
                     self.pos[2] = target_z
                     self.vz_jump = 0.0
                     self.on_ground = True
+            elif has_carry and carry is not None and abs(float(carry[2])) > 1e-5:
+                # Smoothly ride a sloped animated escalator/travelator along its exact velocity vector,
+                # tethered to the solid static step collider so walking while riding or exiting landings is seamless.
+                self.pos[2] += float(carry[2]) * dt
+                dz = target_z - float(self.pos[2])
+                if dz < -0.55:
+                    self.on_ground = False
+                    self.vz_jump = -GRAVITY_MPS2 * dt
+                    self.pos[2] += self.vz_jump * dt
+                    if self.pos[2] <= target_z:
+                        self.pos[2] = target_z
+                        self.vz_jump = 0.0
+                        self.on_ground = True
+                elif abs(dz) > 0.22:
+                    step_alpha = 1.0 - math.exp(-_STEP_UP_RATE * dt)
+                    self.pos[2] += dz * step_alpha
             else:
                 dz = target_z - float(self.pos[2])
                 if abs(dz) <= 1e-4:
                     self.pos[2] = target_z
-                elif dz < -_DROP_STEP_MAX:
+                elif dz < -drop_max:
                     self.on_ground = False
                     self.vz_jump = -GRAVITY_MPS2 * dt
                     self.pos[2] += self.vz_jump * dt
@@ -219,6 +310,8 @@ class ExploreCamera:
                 else:
                     step_alpha = 1.0 - math.exp(-_STEP_UP_RATE * dt)
                     self.pos[2] += dz * step_alpha
+                    if collider is not None and dz > 0.0 and (target_z - float(self.pos[2])) > 0.18:
+                        self.pos[2] = target_z - 0.18
                     if abs(target_z - float(self.pos[2])) < 1e-3:
                         self.pos[2] = target_z
 
@@ -249,7 +342,11 @@ class ExploreCamera:
         pos_moved = float(np.linalg.norm(self.pos - prev_pos)) > 1e-6
         vel_changed = float(np.linalg.norm(self.vel - prev_vel)) > 1e-6
         vz_changed = abs(self.vz_jump - prev_vz) > 1e-6
-        still_active = float(np.linalg.norm(self.vel)) > 1e-5 or (self.mode == "walk" and not self.on_ground)
+        still_active = (
+            float(np.linalg.norm(self.vel)) > 1e-5
+            or (self.mode == "walk" and not self.on_ground)
+            or (self.mode == "walk" and has_carry)
+        )
         return bool(pos_moved or vel_changed or vz_changed or still_active)
 
 

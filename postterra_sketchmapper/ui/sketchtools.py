@@ -597,6 +597,47 @@ class SketchTools:
                 best = (d, i)
         return None if best is None else best[1]
 
+    def _begin_eraser_drag(self, x, y) -> bool:
+        """Left press in Eraser (without Ctrl/Alt/Shift): a click erases what is under it, a drag sweeps across
+        guidelines, guide points and labels to erase every one it touches."""
+        if self.click_mode != "eraser" or getattr(self, "is_presenting", False):
+            return False
+        iren = self.plotter.iren.interactor
+        if iren.GetControlKey() or iren.GetShiftKey() or (hasattr(self, "_su_alt_held") and self._su_alt_held()):
+            return False
+        self._drag = {"kind": "eraser", "press": (float(x), float(y)), "last": (float(x), float(y)),
+                      "moved": False, "erased": 0}
+        return True
+
+    def _eraser_drag_to(self, x, y):
+        d = self._drag
+        x, y = float(x), float(y)
+        px, py = d["press"]
+        if not d["moved"]:
+            if abs(x - px) + abs(y - py) <= 4:
+                return
+            d["moved"] = True
+        lx, ly = d["last"]
+        dist = math.hypot(x - lx, y - ly)
+        steps = max(1, min(64, int(math.ceil(dist / 4.0))))
+        for k in range(1, steps + 1):
+            sx = lx + (x - lx) * (k / steps)
+            sy = ly + (y - ly) * (k / steps)
+            for _ in range(8):  # several guides may cross at the same pixel
+                if not (hasattr(self, "erase_label_at") and self.erase_label_at(sx, sy)):
+                    break
+                d["erased"] += 1
+        d["last"] = (x, y)
+
+    def _end_eraser_drag(self, d):
+        if not d["moved"]:
+            x, y = d["press"]
+            ctrl = bool(self.plotter.iren.interactor.GetControlKey())
+            QtCore.QTimer.singleShot(0, lambda: self.click_at(x, y, ctrl))
+            return
+        if d["erased"] > 1:
+            self.statusBar().showMessage(f"{d['erased']} item(s) erased (Ctrl+Z to undo)")
+
     def _erase_at(self, x, y):
         if hasattr(self, "erase_label_at") and self.erase_label_at(x, y):  # a label drawn on top (ui/labelpick.py)
             return True

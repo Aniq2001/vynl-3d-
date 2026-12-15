@@ -566,7 +566,7 @@ class WelcomeTour(QtCore.QObject):
         self.go(index)
         self._timer.start()
         for ms in (0, 300, 900):  # the window may still be settling (maximizing, the cards being placed)
-            QtCore.QTimer.singleShot(ms, self.relayout)
+            QtCore.QTimer.singleShot(ms, self, self.relayout)
 
     def close(self) -> None:
         self.is_open = False
@@ -618,7 +618,7 @@ class WelcomeTour(QtCore.QObject):
     def act(self) -> None:
         step = self.step
         if step.do is not None:
-            QtCore.QTimer.singleShot(0, lambda: self._safe(step.do, None))
+            QtCore.QTimer.singleShot(0, self, lambda: self._safe(step.do, None))
 
     def _safe(self, fn, default):
         try:

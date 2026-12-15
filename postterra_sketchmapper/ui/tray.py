@@ -17,7 +17,7 @@ from PySide6 import QtCore, QtGui, QtWidgets
 from PySide6.QtCore import Qt
 
 from ..groups import GLUE_CHOICES, GLUE_LABELS
-from . import store
+from . import motion, store
 from .designs_panel import DesignsPanel
 from .floatpanel import FloatPanel
 from .shapes import ShapesPanel
@@ -223,14 +223,15 @@ class TrayPanels:
             inner = QtWidgets.QWidget()
             inner.setObjectName("TrayPage")
             lay = QtWidgets.QVBoxLayout(inner)
-            lay.setContentsMargins(8, 6, 8, 8)
-            lay.setSpacing(6)
+            lay.setContentsMargins(10, 8, 10, 10)
+            lay.setSpacing(7)
             builders[key](lay)
             lay.addStretch(1)
             scroll = QtWidgets.QScrollArea()
             scroll.setWidgetResizable(True)
             scroll.setFrameShape(QtWidgets.QFrame.NoFrame)
             scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+            scroll.verticalScrollBar().setSingleStep(16)
             scroll.setWidget(inner)
             self.tray_stack.addWidget(scroll)
             self.tray_pages[key] = scroll
@@ -277,9 +278,12 @@ class TrayPanels:
             return
         if on:
             title = dict((k, t) for k, t, *_ in PANELS)[key]
-            self.tray_stack.setCurrentWidget(self.tray_pages[key])
+            page = self.tray_pages[key]
+            was_visible = self.tray_dock.isVisibleTo(self)
+            prev = self.tray_stack.currentWidget()
+            self.tray_stack.setCurrentWidget(page)
             self.tray_dock.setWindowTitle(title)
-            if not self.tray_dock.isVisibleTo(self):
+            if not was_visible:
                 # the panel takes the Scene's place in the column (never a second column beside it: that left the
                 # 3D view a narrow strip) and keeps the column's width
                 width = getattr(self, "_panel_widths", {}).get("right", 256)
@@ -293,6 +297,8 @@ class TrayPanels:
                 self.tray_dock.set_width(self._tray_page_need(key))  # a wider page
             self._tray_sig.pop(key, None)
             self.refresh()
+            if (not was_visible or prev is not page) and page.widget() is not None and page.isVisible():
+                motion.reveal_panel(page.widget(), ms=190, rise=5)
         elif not any(a.isChecked() for a in self.tray_actions.values()):
             self.tray_dock.hide()
 
@@ -659,6 +665,7 @@ class TrayPanels:
         lay.addWidget(get)
         lay.addWidget(QtWidgets.QLabel("In Model"))
         self.comp_list = QtWidgets.QListWidget()
+        self.comp_list.setVerticalScrollMode(QtWidgets.QAbstractItemView.ScrollPerPixel)
         self.comp_list.setMinimumHeight(110)
         self.comp_list.setMaximumHeight(200)
         self.comp_list.currentRowChanged.connect(lambda *_: self._fill_component_details())
@@ -800,6 +807,7 @@ class TrayPanels:
         from ..gui import thumb_icon
 
         self.mat_list = QtWidgets.QListWidget()
+        self.mat_list.setVerticalScrollMode(QtWidgets.QAbstractItemView.ScrollPerPixel)
         self.mat_list.setViewMode(QtWidgets.QListView.IconMode)
         self.mat_list.setIconSize(QtCore.QSize(56, 56))
         self.mat_list.setResizeMode(QtWidgets.QListView.Adjust)
@@ -902,25 +910,27 @@ class TrayPanels:
     def _tray_styles(self, lay):
         from .sketchtools import FACE_STYLES
 
-        g = QtWidgets.QGroupBox("Face style")
-        v = QtWidgets.QVBoxLayout(g)
+        face_sec = motion.CollapsibleSection("Face style", open_=True)
         self.style_buttons = {}
         for key, label in FACE_STYLES:
             b = QtWidgets.QRadioButton(label)
+            b.setCursor(Qt.PointingHandCursor)
             b.setChecked(key == self.face_style)
             b.toggled.connect(lambda on, k=key: self.set_face_style(k) if on and self.face_style != k else None)
-            v.addWidget(b)
+            face_sec.body_layout.addWidget(b)
             self.style_buttons[key] = b
-        lay.addWidget(g)
-        g = QtWidgets.QGroupBox("Edges and background")
-        v = QtWidgets.QVBoxLayout(g)
-        v.addWidget(_mirror_check(QtWidgets.QCheckBox("Edges"), self.show_outlines))
+        self.style_face_section = face_sec
+        lay.addWidget(face_sec)
+
+        edge_sec = motion.CollapsibleSection("Edges and background", open_=True)
+        edge_sec.body_layout.addWidget(_mirror_check(QtWidgets.QCheckBox("Edges"), self.show_outlines))
         dark = QtWidgets.QCheckBox("Dark background")
         dark.setChecked(self.theme_name != "light")
         dark.toggled.connect(lambda on: self.set_theme("dark" if on else "light"))
-        v.addWidget(dark)
+        edge_sec.body_layout.addWidget(dark)
         self.style_dark = dark
-        lay.addWidget(g)
+        self.style_edges_section = edge_sec
+        lay.addWidget(edge_sec)
 
     def _fill_styles(self):
         for key, b in self.style_buttons.items():
@@ -997,6 +1007,7 @@ class TrayPanels:
     # ------------------------------------------------------------------ Scenes
     def _tray_scenes(self, lay):
         self.scene_list = QtWidgets.QListWidget()
+        self.scene_list.setVerticalScrollMode(QtWidgets.QAbstractItemView.ScrollPerPixel)
         self.scene_list.setMinimumHeight(140)
         self.scene_list.itemDoubleClicked.connect(lambda it: self.go_to_scene(self.scene_list.row(it)))
         lay.addWidget(self.scene_list)
@@ -1146,16 +1157,20 @@ class TrayPanels:
         f.addRow("Location", self.mi_loc)
         f.addRow("", loc)
         lay.addLayout(f)
-        lay.addWidget(QtWidgets.QLabel("<b>Statistics</b>"))
-        lay.addWidget(self.mi_stats)
+        stats_sec = motion.CollapsibleSection("Statistics & maintenance", open_=True)
+        stats_sec.body_layout.addWidget(self.mi_stats)
         purge = QtWidgets.QPushButton("Purge unused components")
+        purge.setCursor(Qt.PointingHandCursor)
         purge.clicked.connect(self._purge_components)
-        lay.addWidget(purge)
+        stats_sec.body_layout.addWidget(purge)
         small = QtWidgets.QPushButton("Make the model compact…")
+        small.setCursor(Qt.PointingHandCursor)
         small.setToolTip("A smaller file and a lighter model for slower PCs, with the textures locked")
         small.clicked.connect(lambda: self.compact_dialog())
-        lay.addWidget(small)
-        lay.addWidget(self.mi_file)
+        stats_sec.body_layout.addWidget(small)
+        stats_sec.body_layout.addWidget(self.mi_file)
+        self.mi_stats_section = stats_sec
+        lay.addWidget(stats_sec)
 
     def _model_name_changed(self):
         self.project.title = self.mi_name.text().strip()

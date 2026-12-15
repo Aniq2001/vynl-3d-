@@ -7,6 +7,8 @@ import io
 import itertools
 import json
 import math
+import os
+import tempfile
 import zipfile
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
@@ -3170,18 +3172,36 @@ class Project(GroupOps):
             doc["rooms"] = room_ops.rooms_to_doc(self.rooms)
         from .projectzip import ZipWriter
 
-        with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
-            w = ZipWriter(z, compact=self.compact)  # copies share their parts: geometry and images written once
-            for k, t in self.textures.items():
-                doc["textures"][k] = w.texture(t)
-            for bid, overrides in self.building_textures.items():
-                doc["building_textures"][str(bid)] = {k: w.texture(t) for k, t in overrides.items()}
-            doc["stickers"] = [w.sticker(st) for st in self.stickers]
-            doc["models"] = [w.model(m) for m in self.models]
-            doc["definitions"] = [w.definition(d) for d in self.definitions]
-            for k, v in self.extra_doc.items():  # keys from a copy with more features: kept, never over ours
-                doc.setdefault(k, v)
-            z.writestr("project.json", json.dumps(doc, indent=1))
+        def _write_zip(target):
+            with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as z:
+                w = ZipWriter(z, compact=self.compact)  # copies share their parts: geometry and images written once
+                for k, t in self.textures.items():
+                    doc["textures"][k] = w.texture(t)
+                for bid, overrides in self.building_textures.items():
+                    doc["building_textures"][str(bid)] = {k: w.texture(t) for k, t in overrides.items()}
+                doc["stickers"] = [w.sticker(st) for st in self.stickers]
+                doc["models"] = [w.model(m) for m in self.models]
+                doc["definitions"] = [w.definition(d) for d in self.definitions]
+                for k, v in self.extra_doc.items():  # keys from a copy with more features: kept, never over ours
+                    doc.setdefault(k, v)
+                z.writestr("project.json", json.dumps(doc, indent=1))
+
+        if isinstance(path, (str, os.PathLike)):
+            dest = Path(path)
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            fd, tmp_name = tempfile.mkstemp(prefix=f".{dest.name}.", suffix=".tmp", dir=str(dest.parent))
+            os.close(fd)
+            try:
+                _write_zip(tmp_name)
+                os.replace(tmp_name, dest)
+            except BaseException:
+                try:
+                    os.unlink(tmp_name)
+                except OSError:
+                    pass
+                raise
+        else:
+            _write_zip(path)
         self._saved_rev = self._rev
 
     @classmethod

@@ -2319,7 +2319,7 @@ class MainWindow(ScaleGrips, RoomTools, SurveyTools, SuKeys,RectAxes,ComponentTo
         """Fit the chip's text to the 3D view's width (re-checked before every frame, as views change size)."""
         if not getattr(self, "_chip_queued", False):  # the glass chip follows once this frame is drawn
             self._chip_queued = True
-            QtCore.QTimer.singleShot(0, self._place_view_chip)
+            QtCore.QTimer.singleShot(0, self, self._place_view_chip)
         if self.is_presenting:  # Present shows only the design
             if self.status_chip.GetVisibility():
                 self.status_chip.SetVisibility(False)
@@ -3741,7 +3741,7 @@ class MainWindow(ScaleGrips, RoomTools, SurveyTools, SuKeys,RectAxes,ComponentTo
     def _queue_place_panels(self, *_):
         if not getattr(self, "_place_queued", False):
             self._place_queued = True
-            QtCore.QTimer.singleShot(0, self._place_float_panels)
+            QtCore.QTimer.singleShot(0, self, self._place_float_panels)
 
     def _place_float_panels(self):
         """Put the shown cards over the 3D view, move the axes and the hint chip into the free part between them,
@@ -4698,7 +4698,7 @@ class MainWindow(ScaleGrips, RoomTools, SurveyTools, SuKeys,RectAxes,ComponentTo
         if abs(x - px) + abs(y - py) > 4:  # it was a drag (rotating the view)
             return
         ctrl = bool(iren.GetControlKey())
-        QtCore.QTimer.singleShot(0, lambda: self.click_at(x, y, ctrl))
+        QtCore.QTimer.singleShot(0, self, lambda: self.click_at(x, y, ctrl))
 
     # ---- what is under the mouse
     def _pick(self, x, y, actors):
@@ -5818,7 +5818,10 @@ class MainWindow(ScaleGrips, RoomTools, SurveyTools, SuKeys,RectAxes,ComponentTo
             return
         files = []
         for url in e.mimeData().urls():
-            p = Path(url.toLocalFile())
+            local = url.toLocalFile()
+            if not local:
+                continue
+            p = Path(local)
             ext = p.suffix.lower()
             if ext in IMAGE_EXTS and not (ext in GEOTIFF_EXTS and photo_has_place(p)):  # a GeoTIFF map: the ground
                 self._guard(lambda p=p: self.add_library_image(p.stem, load_image(p)))

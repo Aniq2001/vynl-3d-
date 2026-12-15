@@ -22,6 +22,7 @@ import weakref
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
+import shiboken6
 from PySide6 import QtCore, QtGui, QtSvg, QtWidgets
 from PySide6.QtCore import Qt
 
@@ -317,7 +318,7 @@ class StartCard(QtWidgets.QWidget):
 
         def call():
             card = ref()
-            if card is not None:
+            if card is not None and shiboken6.isValid(card):
                 getattr(card, method)()
 
         return call
@@ -383,7 +384,7 @@ class StartCard(QtWidgets.QWidget):
     def finish(self, window: QtWidgets.QWidget) -> None:
         """Go away once *window* is up, but not before MIN_SHOW_MS have passed since the card appeared."""
         shown = self._shown.elapsed() if self._shown.isValid() else MIN_SHOW_MS
-        QtCore.QTimer.singleShot(max(0, MIN_SHOW_MS - shown), self._fade_out)
+        QtCore.QTimer.singleShot(max(0, MIN_SHOW_MS - shown), self, self._fade_out)
 
     def _fade_out(self):
         if self._closing:

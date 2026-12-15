@@ -56,9 +56,16 @@ ROLES = {
 COLOURS = tuple(WORDS)
 
 # the modules of the pieces, in the catalogue's order (each calls register() at its end)
-GROUPS: tuple = tuple(f"design_sw_long{i}" for i in range(1, 11))  # Longhouse
+GROUPS: tuple = (
+    *tuple(f"design_sw_long{i}" for i in range(1, 11)),      # Longhouse (93)
+    *tuple(f"design_sw_malay{i}" for i in range(1, 6)),      # Mosque & Malay (98)
+    *tuple(f"design_sw_chinese{i}" for i in range(1, 6)),    # Chinese (96)
+    *tuple(f"design_sw_colonial{i}" for i in range(1, 3)),   # Colonial (41)
+    *tuple(f"design_sw_church{i}" for i in range(1, 4)),     # Church additions (59)
+    *tuple(f"design_sw_modern{i}" for i in range(1, 3)),     # Modern (32)
+)
 # the files whose code draws the Sarawak tiles (ui/designs_panel.py redraws them when one changes)
-FILES = ("design_sarawak.py",) + tuple(g.replace(".", "/") + ".py" for g in GROUPS)
+FILES = ("design_sarawak.py", "design_sw_geo.py") + tuple(g.replace(".", "/") + ".py" for g in GROUPS)
 
 
 def lathe(profile, n: int = 32):

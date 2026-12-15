@@ -401,7 +401,7 @@ class LibraryPanel(QtWidgets.QWidget):
 
     def eventFilter(self, obj, e):
         if obj is self.grid.viewport() and e.type() == QtCore.QEvent.Resize:
-            QtCore.QTimer.singleShot(0, self._fit_grid)
+            QtCore.QTimer.singleShot(0, self, self._fit_grid)
         return super().eventFilter(obj, e)
 
     # -- picking ----------------------------------------------------------------------------------------------

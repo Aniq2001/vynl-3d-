@@ -53,7 +53,7 @@ class RightPanel(QtWidgets.QWidget):
             w.setVisible(key in names)
         self._shown = names
         self._scroll.setVisible(bool(names))
-        QtCore.QTimer.singleShot(0, self._fit)
+        QtCore.QTimer.singleShot(0, self, self._fit)
         self._fit()
         for key in names:
             if key not in before:  # a section that just appeared fades in

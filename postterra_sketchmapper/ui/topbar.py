@@ -147,6 +147,7 @@ class TopBar(QtWidgets.QWidget):
         self._theme = "light"
         self.menu_btn = QtWidgets.QToolButton(toolTip="Menu")
         self.menu_btn.setIconSize(QtCore.QSize(20, 20))
+        self.menu_btn.setFixedSize(30, 30)
         self.menu_btn.setCursor(Qt.PointingHandCursor)
         self.menu_btn.clicked.connect(lambda: self.open_menu())
         if not th.icon("menu-2", "#000000").isNull():
@@ -179,15 +180,20 @@ class TopBar(QtWidgets.QWidget):
         for b in (self.undo_btn, self.redo_btn):
             b.setToolButtonStyle(Qt.ToolButtonIconOnly)
             b.setIconSize(QtCore.QSize(20, 20))
+            b.setFixedSize(30, 30)
+            b.setCursor(Qt.PointingHandCursor)
         self.mode_seg = Segmented(["Design", "Present"])
         self.mode_seg.setToolTip("Present: show the design to a customer (F5)")
         self.mode_seg.changed.connect(lambda i: self.presentToggled.emit(i == 1))
         self.theme_btn = QtWidgets.QToolButton(toolTip="Themes: pick a theme or make your own")
         self.theme_btn.setObjectName("ThemeButton")
         self.theme_btn.setIconSize(QtCore.QSize(20, 20))
+        self.theme_btn.setFixedSize(30, 30)
+        self.theme_btn.setCursor(Qt.PointingHandCursor)
         self.theme_btn.clicked.connect(self.themeToggled.emit)
         self.export_btn = QtWidgets.QPushButton("Export")
         self.export_btn.setProperty("primary", True)
+        self.export_btn.setMinimumHeight(30)
         self.export_btn.setCursor(Qt.PointingHandCursor)
         self.export_btn.clicked.connect(self.exportClicked.emit)
         lay.addWidget(self.menu_btn)
@@ -243,6 +249,7 @@ class TopBar(QtWidgets.QWidget):
             b.setDefaultAction(act)
             b.setToolButtonStyle(Qt.ToolButtonIconOnly)
             b.setIconSize(QtCore.QSize(20, 20))
+            b.setFixedSize(30, 30)
             b.setCursor(Qt.PointingHandCursor)
             lay.insertWidget(at + i, b)
             self.panel_btns.append(b)
@@ -292,18 +299,30 @@ class TopBar(QtWidgets.QWidget):
         return super().event(e)
 
     def set_file_name(self, name: str) -> None:
-        self.file_label.setText(elide(name, 40))
+        short = elide(name, 40)
+        changed = short != self.file_label.text()
+        self.file_label.setText(short)
         self.file_label.setToolTip(name)
+        if changed and short and self.file_label.isVisible():
+            motion.fade_in(self.file_label, ms=180)
 
     def set_present(self, on: bool) -> None:
         self.mode_seg.set_index(1 if on else 0)
 
     def set_star(self, on: bool) -> None:
-        self.star.setVisible(bool(on))
+        want = bool(on)
+        was = self.star.isVisible()
+        self.star.setVisible(want)
+        if want and not was and self.isVisible():
+            motion.fade_in(self.star, ms=200)
 
     def set_moon(self, on: bool) -> None:
         """Show the Hari Raya moon and star or hide it."""
-        self.moon.setVisible(bool(on))
+        want = bool(on)
+        was = self.moon.isVisible()
+        self.moon.setVisible(want)
+        if want and not was and self.isVisible():
+            motion.fade_in(self.moon, ms=200)
 
     def resizeEvent(self, e):
         super().resizeEvent(e)

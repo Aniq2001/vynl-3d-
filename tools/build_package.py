@@ -565,6 +565,8 @@ import postterra_sketchmapper.present_explore
 import postterra_sketchmapper.ui.present_explore_tools
 import postterra_sketchmapper.tiff_studio
 import postterra_sketchmapper.ui.tiff_studio_dialog
+import postterra_sketchmapper.roof_complex
+import postterra_sketchmapper.map_texture_copy
 import postterra_sketchmapper._dev_credits
 print(f"imports {time.perf_counter() - t:.1f} s")
 top = os.path.dirname(sys.executable).lower()

@@ -43,13 +43,13 @@ NAMES = {"timber": "Timber", "glass": "Glass", "metal": "Brushed metal", "paint"
          "stained": "Stained glass", "belian": "Belian ironwood", "thatch": "Atap thatch", "bamboo": "Bamboo",
          "gold": "Gold leaf", "copper": "Copper", "lacquer": "Red lacquer", "glazed": "Glazed tiles",
          "granite": "Granite", "terracotta": "Terracotta", "iron": "Cast iron", "bark": "Tree bark",
-         "rattan": "Rattan"}
+         "rattan": "Rattan", "standing_seam": "Standing-seam metal", "galvanized": "Galvanized steel"}
 TILE = {"timber": (0.5, 1.0), "glass": (1.2, 1.8), "metal": (0.6, 0.6), "paint": (1.0, 1.0),
         "concrete": (2.0, 2.0), "stone": (1.0, 1.0), "plaster": (2.0, 2.0), "leaves": (0.8, 0.8), "soil": (0.6, 0.6),
         "stained": (0.8, 0.8), "belian": (0.4, 1.2), "thatch": (1.2, 1.2), "bamboo": (0.3, 0.8),
         "gold": (0.8, 0.8), "copper": (1.0, 1.0), "lacquer": (1.0, 1.0), "glazed": (1.2, 1.2),
         "granite": (0.6, 0.6), "terracotta": (1.0, 1.0), "iron": (0.6, 0.6), "bark": (0.8, 1.2),
-        "rattan": (0.4, 0.4)}
+        "rattan": (0.4, 0.4), "standing_seam": (0.55, 1.5), "galvanized": (0.4, 0.8)}
 
 _PATTERNS: dict = {}
 _IMAGES: dict = {}  # (role, colour) -> picture; shared, so a project saves each picture once
@@ -174,6 +174,29 @@ def _sarawak_pattern(role: str, rng, s: int):
         over = ((np.floor(u) + np.floor(v)) % 2) == 0
         along = np.where(over, np.sin((v % 1.0) * math.pi), np.sin((u % 1.0) * math.pi))
         p = 0.72 + 0.4 * along + 0.04 * _aniso(rng, s, 128, 128) + rng.normal(0, 0.02, (s, s))
+        return p[..., None]
+    if role == "standing_seam":  # matte black architectural metal sheets with subtle seam shadow and fine finish
+        fx = (x * 4) % 1.0
+        seam = np.exp(-((fx - 0.04) / 0.015) ** 2)
+        lip = np.exp(-((fx - 0.065) / 0.01) ** 2)
+        pan = 0.04 * np.sin(fx * math.pi)
+        p = 0.99 + pan - 0.24 * seam + 0.14 * lip + 0.03 * _aniso(rng, s, 32, 3) + rng.normal(0, 0.015, (s, s))
+        return p[..., None]
+    if role == "galvanized":  # bright zinc-coated steel with crystalline spangle facets and roll-forming sheen
+        from scipy.ndimage import zoom
+
+        g = 128
+        seeds = rng.random((56, 2)) * g
+        gy, gx = np.mgrid[0:g, 0:g]
+        d = np.empty((len(seeds), g, g), np.float32)
+        for k, (sx, sy) in enumerate(seeds):
+            dx = np.abs(gx - sx)
+            dy = np.abs(gy - sy)
+            d[k] = np.hypot(np.minimum(dx, g - dx), np.minimum(dy, g - dy))
+        cell = np.argmin(d, axis=0)
+        shades = rng.uniform(0.9, 1.1, len(seeds)).astype(np.float32)[cell]
+        spangle = zoom(shades, s / g, order=0, mode="grid-wrap", grid_mode=True)[:s, :s]
+        p = spangle + 0.035 * _aniso(rng, s, 96, 2) + 0.02 * _smooth(rng, s, 8) + rng.normal(0, 0.012, (s, s))
         return p[..., None]
     return None
 

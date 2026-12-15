@@ -19,7 +19,7 @@ from . import designs as ds
 
 # the Sarawak kinds, in the order they come after Church in the Designs panel (register() adds each one when its
 # first piece is registered)
-KINDS = ("Longhouse", "Mosque & Malay", "Chinese", "Colonial", "Modern")
+KINDS = ("Longhouse", "Mosque & Malay", "Chinese", "Colonial", "Modern", "A-Frame & Framing")
 
 # the colours of Sarawak building materials and motifs (each has a word, so its part is named for what it is)
 BELIAN = (78, 52, 36)  # ironwood, dark with age
@@ -39,12 +39,14 @@ MOTIF_BLACK, MOTIF_WHITE = (24, 24, 26), (240, 238, 230)  # Orang Ulu and Iban p
 MOTIF_YELLOW, MOTIF_RED = (232, 186, 40), (180, 40, 36)
 BARK = (112, 92, 70)  # tree-bark wall sheets
 RATTAN = (186, 150, 96)  # rattan lashings and woven mats
+MATTE_BLACK = (42, 46, 52)  # matte black standing-seam metal cladding
+GALV_STEEL = (194, 200, 206)  # bright galvanized C-purlin and hollow structural steel
 WORDS = {
     BELIAN: "belian", TIMBER_LIGHT: "timber", ATAP: "atap thatch", BAMBOO: "bamboo", GOLD: "gold", COPPER: "copper",
     LACQUER_RED: "red lacquer", GLAZED_GREEN: "green tiles", GLAZED_YELLOW: "yellow tiles", GRANITE: "granite",
     TERRACOTTA: "terracotta", LIME_WHITE: "lime white", CAST_IRON: "cast iron", MOTIF_BLACK: "black paint",
     MOTIF_WHITE: "white paint", MOTIF_YELLOW: "yellow paint", MOTIF_RED: "red paint", BARK: "bark",
-    RATTAN: "rattan",
+    RATTAN: "rattan", MATTE_BLACK: "matte black steel", GALV_STEEL: "galvanized steel",
 }
 # the kind of surface (design_materials.pattern) of each colour: its real texture when placed
 ROLES = {
@@ -52,6 +54,7 @@ ROLES = {
     LACQUER_RED: "lacquer", GLAZED_GREEN: "glazed", GLAZED_YELLOW: "glazed", GRANITE: "granite",
     TERRACOTTA: "terracotta", LIME_WHITE: "plaster", CAST_IRON: "iron", MOTIF_BLACK: "paint", MOTIF_WHITE: "paint",
     MOTIF_YELLOW: "paint", MOTIF_RED: "paint", BARK: "bark", RATTAN: "rattan",
+    MATTE_BLACK: "standing_seam", GALV_STEEL: "galvanized",
 }
 COLOURS = tuple(WORDS)
 

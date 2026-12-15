@@ -664,14 +664,14 @@ class CommunityOnlineDialog(QtWidgets.QDialog):
         relay_row.setSpacing(8)
         relay_lbl = QtWidgets.QLabel("Share submission link:")
         self.relay_edit = QtWidgets.QLineEdit(cur_relay)
-        self.relay_edit.setPlaceholderText("Optional link for sending models for team review")
+        self.relay_edit.setPlaceholderText("Optional web relay address (leave blank — not your repo link)")
         relay_row.addWidget(relay_lbl)
         relay_row.addWidget(self.relay_edit, 1)
         adv_lay.addLayout(relay_row)
 
         admin_hint = QtWidgets.QLabel(
-            "Hosting a library for your studio or team? Create a free public web page for your models, "
-            "then generate a starter pack folder with 8 ready-to-use architectural models."
+            "Community models are already hosted inside your existing GitHub repository "
+            "(Aniq2001/vynl-3d-, folder community_catalog/) — no new repo needed."
         )
         admin_hint.setWordWrap(True)
         admin_hint.setStyleSheet(f"color: {muted}; font-size: 11.5px;")
@@ -679,10 +679,10 @@ class CommunityOnlineDialog(QtWidgets.QDialog):
 
         quick_row = QtWidgets.QHBoxLayout()
         quick_row.setSpacing(8)
-        self.github_btn = QtWidgets.QPushButton("1. Create Free Library Page ↗")
+        self.github_btn = QtWidgets.QPushButton("Open Existing Library on GitHub ↗")
         self.github_btn.setCursor(QtCore.Qt.PointingHandCursor)
         self.github_btn.clicked.connect(self._open_github_new)
-        self.starter_btn = QtWidgets.QPushButton("2. Create Starter Pack Folder…")
+        self.starter_btn = QtWidgets.QPushButton("Export Starter Pack Folder…")
         self.starter_btn.setCursor(QtCore.Qt.PointingHandCursor)
         self.starter_btn.clicked.connect(self._build_starter)
         quick_row.addWidget(self.github_btn)
@@ -725,6 +725,9 @@ class CommunityOnlineDialog(QtWidgets.QDialog):
 
     def _use_official(self) -> None:
         self.catalog_edit.clear()
+        relay = self.relay_edit.text().strip()
+        if relay.endswith(".git") or "github.com/" in relay.lower():
+            self.relay_edit.clear()
         self._set_status("Using the official SketchMapper library — click Check Connection or Save & Connect.", "info")
 
     def _set_status(self, text: str, tone: str = "neutral") -> None:
@@ -771,8 +774,7 @@ class CommunityOnlineDialog(QtWidgets.QDialog):
         return res
 
     def _open_github_new(self) -> None:
-        url = QtCore.QUrl("https://github.com/new?name=sketchmapper-community&visibility=public")
-        QtGui.QDesktopServices.openUrl(url)
+        QtGui.QDesktopServices.openUrl(QtCore.QUrl(cm.DEFAULT_REPO_URL))
 
     def _build_starter(self) -> None:
         folder = QtWidgets.QFileDialog.getExistingDirectory(self, "Choose folder for starter pack")
@@ -781,7 +783,7 @@ class CommunityOnlineDialog(QtWidgets.QDialog):
         author = str(store.settings().value(cm.AUTHOR_KEY, "") or "PostTerra Team")
         raw_slug = self.catalog_edit.text().strip()
         m = cm._GH_SHORT.match(raw_slug) or cm._GH_URL.match(raw_slug)
-        slug = f"{m.group(1)}/{m.group(2)}" if m else "Anthony03s/sketchmapper-community"
+        slug = f"{m.group(1)}/{m.group(2)}" if m else "Aniq2001/vynl-3d-"
         try:
             res = cm.build_starter_catalog(folder, author=author, repo_slug=slug)
         except OSError as e:
@@ -796,13 +798,19 @@ class CommunityOnlineDialog(QtWidgets.QDialog):
     def _save_and_connect(self) -> None:
         raw_cat = self.catalog_edit.text().strip()
         raw_relay = self.relay_edit.text().strip()
-        if raw_cat and not cm.normalize_catalog_base(raw_cat):
-            self._set_status(
-                "● That doesn't look like a valid library link. Paste the link your team gave you, "
-                "or click Use Official Library.",
-                "warn",
-            )
-            return
+        if raw_cat:
+            norm = cm.normalize_catalog_base(raw_cat)
+            if not norm:
+                self._set_status(
+                    "● That doesn't look like a valid library link. Paste the link your team gave you, "
+                    "or click Use Official Library.",
+                    "warn",
+                )
+                return
+            if norm.lower() == "https://raw.githubusercontent.com/aniq2001/vynl-3d-/main/":
+                raw_cat = ""
+        if raw_relay.endswith(".git") or "github.com/" in raw_relay.lower():
+            raw_relay = ""
         box = store.settings()
         box.setValue(cm.CATALOG_KEY, raw_cat)
         box.setValue(cm.RELAY_KEY, raw_relay)

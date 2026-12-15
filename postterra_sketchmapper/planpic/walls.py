@@ -19,9 +19,9 @@ MAX_RUN_PX = 60                  # longest dark run considered for wall thicknes
 
 # Morphology and piece filtering (multiples of typical thickness T)
 MIN_THIN_DROP_T = 4.0            # below this thickness, skip the square thin-line opening
-THIN_OPEN_SHARE = 0.28           # square opening side = this * T (drops drawing lines, keeps thinner walls)
+THIN_OPEN_SHARE = 0.24           # square opening side = this * T (drops drawing lines, keeps thinner walls)
 LINE_OPEN_SHARE = 1.8            # 1 x L line opening length = this * T (extracts straight wall runs)
-MIN_WALL_THICK_T = 0.25          # drop 1-px edge slivers left along a wall boundary by a line opening
+MIN_WALL_THICK_T = 0.20          # drop 1-2 px edge slivers left along a wall boundary by a line opening
 MAX_WALL_THICK_T = 2.8           # runs thicker than this * T are crossings or solid blobs, not a wall cross-section
 JUMP_T = 0.5                     # split a ribbon where its middle or thickness jumps by more than this * T
 MIN_WALL_LEN_T = 1.5             # drop wall pieces shorter than this * T

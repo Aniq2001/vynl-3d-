@@ -481,8 +481,8 @@ def project_crop_for_bounds(
     if not (math.isfinite(ppm_x) and math.isfinite(ppm_y) and ppm_x > 0 and ppm_y > 0):
         return None
 
-    raw_w = max(2, int(math.ceil(dx * ppm_x)))
-    raw_h = max(2, int(math.ceil(dy * ppm_y)))
+    raw_w = max(2, int(math.ceil(dx * ppm_x - 1e-6)))
+    raw_h = max(2, int(math.ceil(dy * ppm_y - 1e-6)))
     cap = max(2, int(max_px))
     if max(raw_w, raw_h) > cap:
         scale = cap / float(max(raw_w, raw_h))

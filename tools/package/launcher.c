@@ -33,6 +33,7 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <shellapi.h>
+#include <shobjidl.h>
 #include <stdlib.h>
 #include <string.h>
 #include <wchar.h>
@@ -390,6 +391,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show)
         return swap_only ? 1 : fail(L"The command line could not be read.", L"");
     int app_start = !(argc > 1 && python_flag(argv[1]));
     if (app_start) {
+        SetCurrentProcessExplicitAppUserModelID(L"PostTerra.SketchMapper");
         update_folders(here); /* a staged update goes in, one that keeps failing goes out; never stops the start */
         hold_app_mutex();     /* (done already) the app is running from now on: other starts leave app\ alone */
         wchar_t ms[16];

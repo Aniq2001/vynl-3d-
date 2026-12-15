@@ -27,6 +27,7 @@ from shapely.geometry import Polygon
 from . import _vtk as vtk
 from . import demo_data
 from . import handoff  # files from a second start (dropped on the icon) come to this window
+from .qt_env import set_windows_app_id
 from . import warehouse as wh
 from .cad import OutlineCorners  # the snap grid's corners, kept until an outline changes
 from .loaders import POINT_EXTS, SUPPORTED_EXTS, OutlineFile, PointCloud, load_file
@@ -480,6 +481,8 @@ class MainWindow(SmartAutomationTools, ShowcaseTools, ClipboardTools, FreeMoveTo
     def __init__(self):
         super().__init__()
         self.setWindowTitle(APP_NAME)
+        if APP_ICON.exists():
+            self.setWindowIcon(QtGui.QIcon(str(APP_ICON)))
         self.resize(1560, 940)  # the size when not maximized (main() opens the window maximized)
         self._maximized_before_full = True
         self.setAcceptDrops(True)
@@ -5974,14 +5977,95 @@ APP_ICON = Path(__file__).resolve().parent / "icons" / "app.ico"
 
 def setup_app_icon(app) -> None:
     """The app's own icon for its windows, and on Windows its own taskbar button (not Python's)."""
-    if sys.platform == "win32":
-        try:
-            import ctypes
-            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("PostTerra.SketchMapper")
-        except (AttributeError, OSError):
-            pass
+    set_windows_app_id()
     if APP_ICON.exists():
         app.setWindowIcon(QtGui.QIcon(str(APP_ICON)))
+
+
+def apply_window_taskbar_icon(win: QtWidgets.QWidget) -> None:
+    """Ensure *win* displays APP_ICON in both the title bar and Windows taskbar/Alt-Tab."""
+    if not APP_ICON.exists():
+        return
+    icon = QtGui.QIcon(str(APP_ICON))
+    if not icon.isNull():
+        win.setWindowIcon(icon)
+    if sys.platform != "win32":
+        return
+    # Skip native Win32 handle calls under offscreen/minimal test platforms
+    app = QtWidgets.QApplication.instance()
+    if app is not None and app.platformName().lower() in ("offscreen", "minimal"):
+        return
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        hwnd = int(win.winId())
+        if not hwnd:
+            return
+        user32 = ctypes.windll.user32
+        user32.GetSystemMetrics.argtypes = [ctypes.c_int]
+        user32.GetSystemMetrics.restype = ctypes.c_int
+        user32.LoadImageW.argtypes = [
+            wintypes.HINSTANCE, wintypes.LPCWSTR, wintypes.UINT,
+            ctypes.c_int, ctypes.c_int, wintypes.UINT,
+        ]
+        user32.LoadImageW.restype = wintypes.HANDLE
+        user32.SendMessageW.argtypes = [
+            wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM,
+        ]
+        user32.SendMessageW.restype = ctypes.c_ssize_t
+        user32.DestroyIcon.argtypes = [wintypes.HICON]
+        user32.DestroyIcon.restype = wintypes.BOOL
+
+        IMAGE_ICON = 1
+        LR_LOADFROMFILE = 0x0010
+        WM_SETICON = 0x0080
+        ICON_SMALL = 0
+        ICON_BIG = 1
+        SM_CXICON, SM_CYICON = 11, 12
+        SM_CXSMICON, SM_CYSMICON = 49, 50
+
+        big_w = max(32, user32.GetSystemMetrics(SM_CXICON))
+        big_h = max(32, user32.GetSystemMetrics(SM_CYICON))
+        sm_w = max(16, user32.GetSystemMetrics(SM_CXSMICON))
+        sm_h = max(16, user32.GetSystemMetrics(SM_CYSMICON))
+        ico_path = str(APP_ICON)
+
+        h_big = user32.LoadImageW(None, ico_path, IMAGE_ICON, big_w, big_h, LR_LOADFROMFILE)
+        h_small = user32.LoadImageW(None, ico_path, IMAGE_ICON, sm_w, sm_h, LR_LOADFROMFILE)
+
+        old_handles = getattr(win, "_win32_icon_handles", ())
+        new_handles = []
+        if h_big:
+            user32.SendMessageW(hwnd, WM_SETICON, ICON_BIG, h_big)
+            new_handles.append(h_big)
+        if h_small:
+            user32.SendMessageW(hwnd, WM_SETICON, ICON_SMALL, h_small)
+            new_handles.append(h_small)
+        win._win32_icon_handles = tuple(new_handles)
+        for old in old_handles:
+            try:
+                user32.DestroyIcon(old)
+            except OSError:
+                pass
+        if new_handles and not getattr(win, "_win32_icon_cleanup_wired", False):
+            win._win32_icon_cleanup_wired = True
+            handles_box = [tuple(new_handles)]
+            win._win32_icon_handles_box = handles_box
+
+            def _cleanup(_obj=None, _box=handles_box):
+                for h in _box[0]:
+                    try:
+                        user32.DestroyIcon(h)
+                    except OSError:
+                        pass
+                _box[0] = ()
+
+            win.destroyed.connect(_cleanup)
+        elif hasattr(win, "_win32_icon_handles_box"):
+            win._win32_icon_handles_box[0] = tuple(new_handles)
+    except (AttributeError, OSError, RuntimeError, ValueError):
+        pass
 
 
 def _selftest_themes(win) -> None:
@@ -6105,6 +6189,7 @@ def selftest(screenshot: str) -> int:
     """Drive the whole workflow on demo data and save a screenshot (used for verification)."""
     os.environ["POSTTERRA_HOME"] = str(Path(tempfile.mkdtemp(prefix="postterra_home_")))  # keep the user's settings
     os.environ.setdefault("POSTTERRA_TODAY", "2027-07-15")  # no festival's month: the checks start in the light theme
+    set_windows_app_id()
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication(sys.argv)
     setup_app_icon(app)
     assert not app.windowIcon().isNull(), "the app icon did not load"
@@ -6981,6 +7066,7 @@ def main(argv=None, start_card=None) -> int:
             os.environ[graphics.ENV] = a.split("=", 1)[1].strip().lower()
     # a new user or one from before: decided once, before the theme or the window can write a setting
     judged = welcome_tour.judge()
+    set_windows_app_id()
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication(argv)
     app.setApplicationName(APP_NAME)
     setup_app_icon(app)
@@ -6998,6 +7084,7 @@ def main(argv=None, start_card=None) -> int:
         return 1
     win = MainWindow()
     win.showMaximized()  # opens filling the screen (the title bar and taskbar stay); F5 Present goes full screen
+    apply_window_taskbar_icon(win)
     win.listen_for_handoff()  # a model dropped on PostTerra's icon from now on comes here, not to a second copy
     win.new_scene()  # a modeller starts with an empty scene to draw in
     if not checking:

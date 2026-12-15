@@ -132,7 +132,8 @@ class StickerLibrary:
                 self.add(name, make(), category)
                 made += 1
         self.root.mkdir(parents=True, exist_ok=True)
-        marker.write_text("The starter stickers were added once; delete this file to add them again.\n")
+        marker.write_text("The starter stickers were added once; delete this file to add them again.\n",
+                          encoding="utf-8")
         return made
 
 

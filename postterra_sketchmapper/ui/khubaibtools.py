@@ -199,7 +199,10 @@ class KhubaibTools:
         self.render_model()
         self._refresh_tray()
         if delay_ms:
-            QtCore.QTimer.singleShot(delay_ms, lambda: self._greet(model.id))
+            if isinstance(self, QtCore.QObject):
+                QtCore.QTimer.singleShot(delay_ms, self, lambda: self._greet(model.id))
+            else:
+                QtCore.QTimer.singleShot(delay_ms, lambda: self._greet(model.id))
         else:
             self._greet(model.id)
         return True

@@ -7,6 +7,7 @@ start follows Windows' own "Animation effects" setting.
 from __future__ import annotations
 
 import sys
+import weakref
 
 import shiboken6
 from PySide6 import QtCore, QtGui, QtWidgets
@@ -35,6 +36,11 @@ def _bouncy_curve() -> QtCore.QEasingCurve:
 
 BOUNCY = _bouncy_curve()
 SMOOTH = QtCore.QEasingCurve(QtCore.QEasingCurve.OutCubic)
+DECEL = QtCore.QEasingCurve(QtCore.QEasingCurve.OutQuart)
+SNAPPY = QtCore.QEasingCurve(QtCore.QEasingCurve.OutExpo)
+GENTLE = QtCore.QEasingCurve(QtCore.QEasingCurve.InOutCubic)
+
+QWIDGETSIZE_MAX = 16777215
 
 _enabled: bool | None = None
 
@@ -69,10 +75,29 @@ def set_enabled(on: bool, remember: bool = True) -> None:
         store.set_motion(_enabled)
 
 
+def _cancel_anim(anim: QtCore.QPropertyAnimation | None) -> None:
+    """Stop *anim* and drop its callback references so stopping never creates parent/child destructor cycles."""
+    if anim is None or not shiboken6.isValid(anim):
+        return
+    slot = getattr(anim, "_motion_slot", None)
+    if slot is not None:
+        slot[0] = None
+        try:
+            anim.finished.disconnect()
+        except (RuntimeError, TypeError):
+            pass
+    try:
+        anim.stop()
+    except RuntimeError:  # already deleted by Qt
+        pass
+
+
 def animate(target: QtCore.QObject, prop: bytes, end, ms: int = 380, curve: QtCore.QEasingCurve | None = None,
             start=None, done=None) -> QtCore.QPropertyAnimation | None:
     """Glide *target*'s property *prop* to *end*. A newer glide of the same property takes over from an older one.
     With motion off the property is set at once and None is returned. *done* runs when it has arrived."""
+    if not shiboken6.isValid(target):
+        return None
     running = getattr(target, "_motion_anims", None)
     if running is None:
         running = {}
@@ -81,11 +106,7 @@ def animate(target: QtCore.QObject, prop: bytes, end, ms: int = 380, curve: QtCo
         except AttributeError:
             pass
     old = running.pop(prop, None)
-    if old is not None:
-        try:
-            old.stop()
-        except RuntimeError:  # already deleted by Qt
-            pass
+    _cancel_anim(old)
     if not enabled() or ms <= 0:
         target.setProperty(prop.decode(), end)
         if done is not None:
@@ -98,11 +119,21 @@ def animate(target: QtCore.QObject, prop: bytes, end, ms: int = 380, curve: QtCo
         anim.setStartValue(start)
     anim.setEndValue(end)
 
+    target_ref = weakref.ref(target)
+    anim_ref = weakref.ref(anim)
+    slot = [done]
+    anim._motion_slot = slot
+
     def finished():
-        if running.get(prop) is anim:
-            running.pop(prop, None)
-        if done is not None:
-            done()
+        t = target_ref()
+        a = anim_ref()
+        anims = getattr(t, "_motion_anims", None) if t is not None else None
+        if anims is not None and anims.get(prop) is a:
+            anims.pop(prop, None)
+        cb = slot[0]
+        slot[0] = None
+        if cb is not None and t is not None and shiboken6.isValid(t):
+            cb()
 
     anim.finished.connect(finished)
     running[prop] = anim
@@ -168,8 +199,16 @@ def stop(target: QtCore.QObject, prop: bytes) -> None:
     """Stop the glide of *target*'s *prop*, if any (Qt then deletes it, so it is forgotten first)."""
     anims = getattr(target, "_motion_anims", None)
     anim = anims.pop(prop, None) if anims else None
-    if anim is not None and shiboken6.isValid(anim):
-        anim.stop()
+    _cancel_anim(anim)
+
+
+def stop_all(target: QtCore.QObject) -> None:
+    """Stop and forget every running animation on *target* safely."""
+    anims = getattr(target, "_motion_anims", None)
+    if not anims:
+        return
+    for prop in list(anims):
+        _cancel_anim(anims.pop(prop, None))
 
 
 def is_running(target: QtCore.QObject, prop: bytes) -> bool:
@@ -178,22 +217,289 @@ def is_running(target: QtCore.QObject, prop: bytes) -> bool:
     return anim is not None and anim.state() == QtCore.QAbstractAnimation.Running
 
 
-def fade_in(widget: QtWidgets.QWidget, ms: int = 260, rise: int = 0) -> None:
-    """Fade *widget* in (and lift it by *rise* pixels on the way); the fade effect is removed when it is done."""
-    if not enabled() or not widget.isVisible():
+def fade_in(widget: QtWidgets.QWidget, ms: int = 260, rise: int = 0, slide_x: int = 0,
+            curve: QtCore.QEasingCurve | None = None) -> None:
+    """Fade *widget* in (and optionally lift by *rise* px / shift by *slide_x* px); the fade effect is removed
+    when done. Safe to call rapidly: reuses an active fade effect and preserves the true resting position."""
+    if not shiboken6.isValid(widget):
         return
-    effect = QtWidgets.QGraphicsOpacityEffect(widget)
-    effect.setOpacity(0.0)
-    widget.setGraphicsEffect(effect)
+    if not enabled() or ms <= 0 or not widget.isVisible():
+        rest = getattr(widget, "_motion_rest_pos", None)
+        if rest is not None:
+            stop(widget, b"pos")
+            widget.move(rest)
+            delattr(widget, "_motion_rest_pos")
+        eff = widget.graphicsEffect()
+        if eff is not None and getattr(eff, "_motion_fade", False):
+            stop(eff, b"opacity")
+            widget.setGraphicsEffect(None)
+        return
 
-    def clean():
-        if widget.graphicsEffect() is effect:
+    existing = widget.graphicsEffect()
+    if isinstance(existing, QtWidgets.QGraphicsOpacityEffect) and getattr(existing, "_motion_fade", False):
+        effect = existing
+        start_opacity = float(effect.opacity())
+    else:
+        effect = QtWidgets.QGraphicsOpacityEffect(widget)
+        effect._motion_fade = True
+        effect.setOpacity(0.0)
+        widget.setGraphicsEffect(effect)
+        start_opacity = 0.0
+
+    def _drop_effect():
+        if (shiboken6.isValid(widget) and shiboken6.isValid(effect)
+                and widget.graphicsEffect() is effect and not is_running(effect, b"opacity")):
             widget.setGraphicsEffect(None)
 
-    animate(effect, b"opacity", 1.0, ms=ms, curve=SMOOTH, start=0.0, done=clean)
-    if rise:
-        at = widget.pos()
-        animate(widget, b"pos", at, ms=ms + 120, start=at + QtCore.QPoint(0, rise))
+    def clean():
+        # Defer clearing the graphics effect until after QPropertyAnimation::finished returns,
+        # because setGraphicsEffect(None) deletes *effect* synchronously (which owns the animation).
+        if shiboken6.isValid(widget):
+            QtCore.QTimer.singleShot(0, widget, _drop_effect)
+
+    animate(effect, b"opacity", 1.0, ms=ms, curve=curve or SMOOTH, start=start_opacity, done=clean)
+    if rise or slide_x:
+        rest = getattr(widget, "_motion_rest_pos", None)
+        if rest is None:
+            rest = QtCore.QPoint(widget.pos())
+            widget._motion_rest_pos = rest
+
+        def clear_rest():
+            if shiboken6.isValid(widget) and getattr(widget, "_motion_rest_pos", None) == rest:
+                delattr(widget, "_motion_rest_pos")
+
+        animate(widget, b"pos", rest, ms=ms + 80, curve=curve or DECEL,
+                start=rest + QtCore.QPoint(int(slide_x), int(rise)), done=clear_rest)
+
+
+def reveal_panel(widget: QtWidgets.QWidget, ms: int = 200, rise: int = 6, slide_x: int = 0) -> None:
+    """Gentle slide + fade reveal for panel pages and cards using a silky OutQuart deceleration curve."""
+    fade_in(widget, ms=ms, rise=rise, slide_x=slide_x, curve=DECEL)
+
+
+def animate_height(widget: QtWidgets.QWidget, target_height: int, ms: int = 200,
+                   curve: QtCore.QEasingCurve | None = None, done=None,
+                   hide_on_zero: bool = False, restore_max: bool = False) -> QtCore.QPropertyAnimation | None:
+    """Smoothly glide *widget*'s ``maximumHeight`` to *target_height* (interruptible).
+
+    When *hide_on_zero* is True and *target_height* is 0, the widget hides once collapsed and restores its maximum
+    height so a later plain ``show()`` works. When *restore_max* is True and *target_height* > 0, the cap is lifted
+    to ``QWIDGETSIZE_MAX`` on arrival so layouts remain flexible."""
+    if not shiboken6.isValid(widget):
+        return None
+    target_h = max(0, int(target_height))
+    if not enabled() or ms <= 0:
+        stop(widget, b"maximumHeight")
+        if target_h == 0 and hide_on_zero:
+            widget.hide()
+            widget.setMaximumHeight(QWIDGETSIZE_MAX)
+        else:
+            if target_h > 0 and not widget.isVisible():
+                widget.show()
+            widget.setMaximumHeight(QWIDGETSIZE_MAX if restore_max and target_h > 0 else target_h)
+        if done is not None:
+            done()
+        return None
+
+    if target_h > 0 and not widget.isVisible():
+        widget.setMaximumHeight(0)
+        widget.show()
+        start_h = 0
+    else:
+        cur_max = widget.maximumHeight()
+        start_h = widget.height() if cur_max >= QWIDGETSIZE_MAX // 2 else cur_max
+
+    def finished():
+        if not shiboken6.isValid(widget):
+            return
+        if target_h == 0 and hide_on_zero:
+            widget.hide()
+            widget.setMaximumHeight(QWIDGETSIZE_MAX)
+        elif restore_max and target_h > 0:
+            widget.setMaximumHeight(QWIDGETSIZE_MAX)
+        if done is not None:
+            done()
+
+    return animate(widget, b"maximumHeight", target_h, ms=ms, curve=curve or DECEL, start=start_h, done=finished)
+
+
+def animate_width(widget: QtWidgets.QWidget, target_width: int, ms: int = 200,
+                  curve: QtCore.QEasingCurve | None = None, done=None,
+                  restore_max: bool = False) -> QtCore.QPropertyAnimation | None:
+    """Smoothly glide *widget*'s ``maximumWidth`` to *target_width* (interruptible)."""
+    if not shiboken6.isValid(widget):
+        return None
+    target_w = max(0, int(target_width))
+    if not enabled() or ms <= 0:
+        stop(widget, b"maximumWidth")
+        widget.setMaximumWidth(QWIDGETSIZE_MAX if restore_max and target_w > 0 else target_w)
+        if done is not None:
+            done()
+        return None
+    cur_max = widget.maximumWidth()
+    start_w = widget.width() if cur_max >= QWIDGETSIZE_MAX // 2 else cur_max
+
+    def finished():
+        if not shiboken6.isValid(widget):
+            return
+        if restore_max and target_w > 0:
+            widget.setMaximumWidth(QWIDGETSIZE_MAX)
+        if done is not None:
+            done()
+
+    return animate(widget, b"maximumWidth", target_w, ms=ms, curve=curve or DECEL, start=start_w, done=finished)
+
+
+class CollapsibleSection(QtWidgets.QWidget):
+    """A clean collapsible card section with a clickable header and smooth interruptible expand/collapse."""
+
+    toggled = QtCore.Signal(bool)
+
+    def __init__(self, title: str, content: QtWidgets.QWidget | None = None, open_: bool = True,
+                 ms: int = 190, parent=None):
+        super().__init__(parent)
+        self.setObjectName("TrayFold")
+        self._ms = int(ms)
+        self._open = bool(open_)
+        root = QtWidgets.QVBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(4)
+
+        self.header = QtWidgets.QToolButton(self)
+        self.header.setObjectName("TrayFoldHeader")
+        self.header.setText(title)
+        self.header.setCheckable(True)
+        self.header.setChecked(self._open)
+        self.header.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+        self.header.setArrowType(Qt.DownArrow if self._open else Qt.RightArrow)
+        self.header.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Fixed)
+        self.header.setCursor(Qt.PointingHandCursor)
+        self.header.toggled.connect(self._on_toggled)
+        root.addWidget(self.header)
+
+        self.body = QtWidgets.QWidget(self)
+        self.body.setObjectName("TrayFoldBody")
+        self.body_layout = QtWidgets.QVBoxLayout(self.body)
+        self.body_layout.setContentsMargins(2, 2, 2, 4)
+        self.body_layout.setSpacing(6)
+        if content is not None:
+            self.body_layout.addWidget(content)
+        root.addWidget(self.body)
+
+        if not self._open:
+            self.body.hide()
+
+    def is_open(self) -> bool:
+        return self._open
+
+    def set_open(self, on: bool, animate_change: bool = True) -> None:
+        want = bool(on)
+        if want == self._open and self.header.isChecked() == want:
+            return
+        self._animate_next = animate_change
+        try:
+            self.header.setChecked(want)
+        finally:
+            self._animate_next = True
+
+    def _on_toggled(self, on: bool) -> None:
+        self._open = bool(on)
+        self.header.setArrowType(Qt.DownArrow if self._open else Qt.RightArrow)
+        ms = self._ms if getattr(self, "_animate_next", True) else 0
+        if self._open:
+            self.body_layout.activate()
+            hint_h = max(1, self.body.sizeHint().height())
+            animate_height(self.body, hint_h, ms=ms, curve=DECEL, restore_max=True)
+        else:
+            animate_height(self.body, 0, ms=ms, curve=DECEL, hide_on_zero=True)
+        self.toggled.emit(self._open)
+
+
+class HoverElevation(QtCore.QObject):
+    """Tracks smooth hover (0..1) and press (0..1) progress for a widget, repaints on change without altering layout."""
+
+    def __init__(self, widget: QtWidgets.QWidget, hover_ms: int = 140, press_ms: int = 90):
+        super().__init__(widget)
+        self._widget = widget
+        self._hover = 0.0
+        self._press = 0.0
+        self._hover_ms = hover_ms
+        self._press_ms = press_ms
+        widget.setAttribute(Qt.WA_Hover, True)
+        widget.installEventFilter(self)
+
+    def _get_hover(self) -> float:
+        return self._hover
+
+    def _set_hover(self, v: float) -> None:
+        self._hover = float(v)
+        if shiboken6.isValid(self._widget):
+            self._widget.update()
+
+    hover = QtCore.Property(float, _get_hover, _set_hover)
+
+    def _get_press(self) -> float:
+        return self._press
+
+    def _set_press(self, v: float) -> None:
+        self._press = float(v)
+        if shiboken6.isValid(self._widget):
+            self._widget.update()
+
+    press = QtCore.Property(float, _get_press, _set_press)
+
+    def eventFilter(self, obj, e):
+        if obj is not self._widget:
+            return False
+        t = e.type()
+        if t == QtCore.QEvent.HoverEnter:
+            animate(self, b"hover", 1.0, ms=self._hover_ms, curve=SMOOTH)
+        elif t == QtCore.QEvent.HoverLeave:
+            animate(self, b"hover", 0.0, ms=self._hover_ms + 40, curve=SMOOTH)
+            if self._press > 0.0:
+                animate(self, b"press", 0.0, ms=self._press_ms, curve=SNAPPY)
+        elif t == QtCore.QEvent.MouseButtonPress:
+            animate(self, b"press", 1.0, ms=self._press_ms, curve=SNAPPY)
+        elif t == QtCore.QEvent.MouseButtonRelease:
+            animate(self, b"press", 0.0, ms=self._press_ms + 30, curve=DECEL)
+        return False
+
+
+class _PillWidget(QtWidgets.QWidget):
+    """The sliding glass pill; when ``accent`` is True (tool rail / tray rail), paints a crisp accent edge indicator."""
+
+    def __init__(self, parent: QtWidgets.QWidget, accent: bool = False):
+        super().__init__(parent)
+        self._accent = bool(accent)
+        self.setObjectName("GlassPill")
+        self.setProperty("accent", self._accent)
+        self.setAttribute(Qt.WA_StyledBackground, True)
+        self.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+
+    def paintEvent(self, e) -> None:
+        opt = QtWidgets.QStyleOption()
+        opt.initFrom(self)
+        p = QtGui.QPainter(self)
+        try:
+            self.style().drawPrimitive(QtWidgets.QStyle.PE_Widget, opt, p, self)
+            if self._accent and self.width() >= 12 and self.height() >= 12:
+                from . import theme as th
+
+                p.setRenderHint(QtGui.QPainter.Antialiasing, True)
+                p.setPen(Qt.NoPen)
+                p.setBrush(th.qcolor(th.palette()["accent"]))
+                parent = self.parentWidget()
+                horizontal = callable(getattr(parent, "orientation", None)) and parent.orientation() == Qt.Horizontal
+                if horizontal:
+                    bar_w = max(8.0, self.width() * 0.48)
+                    x = (self.width() - bar_w) / 2.0
+                    p.drawRoundedRect(QtCore.QRectF(x, self.height() - 3.5, bar_w, 2.5), 1.25, 1.25)
+                else:
+                    bar_h = max(8.0, self.height() * 0.54)
+                    y = (self.height() - bar_h) / 2.0
+                    p.drawRoundedRect(QtCore.QRectF(1.5, y, 2.5, bar_h), 1.25, 1.25)
+        finally:
+            p.end()
 
 
 class SlidingPill(QtCore.QObject):
@@ -210,11 +516,7 @@ class SlidingPill(QtCore.QObject):
         self._lively = lively  # a tool bar's pill: lands with a bounce when the bars bounce
         self._chooser = current
         self._buttons = list(buttons)
-        self.widget = QtWidgets.QWidget(container)
-        self.widget.setObjectName("GlassPill")
-        self.widget.setProperty("accent", bool(accent))
-        self.widget.setAttribute(Qt.WA_StyledBackground, True)
-        self.widget.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        self.widget = _PillWidget(container, accent=accent)
         self.widget.hide()
         self.widget.lower()
         self._current = None
@@ -257,9 +559,9 @@ class SlidingPill(QtCore.QObject):
             return
         self._current = b
         if self._lively and bounces():
-            animate(self.widget, b"geometry", b.geometry(), ms=640, curve=BOUNCY)
+            animate(self.widget, b"geometry", b.geometry(), ms=540, curve=BOUNCY)
         else:
-            animate(self.widget, b"geometry", b.geometry(), ms=420)
+            animate(self.widget, b"geometry", b.geometry(), ms=280, curve=SPRING)
 
     def snap(self, button=None) -> None:
         """Put the pill under *button* (or else the checked one) at once."""

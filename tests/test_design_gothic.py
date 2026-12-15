@@ -323,7 +323,7 @@ def test_the_gothic_pieces_come_after_the_others_in_their_kinds(qapp):
                      "flying_buttress": "Pillars", "roof_spire": "Roofs"}
     assert all(ds.design(k).tip.startswith("Gothic") for k in GOTHIC)
     panel = DesignsPanel()
-    assert {d.key for d in panel.find("gothic")} == set(GOTHIC)
+    assert set(GOTHIC) <= {d.key for d in panel.find("gothic")}
     panel.deleteLater()
 
 

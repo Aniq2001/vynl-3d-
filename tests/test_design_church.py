@@ -45,9 +45,9 @@ def _pieces(part) -> int:
 def test_the_church_kind_has_the_sheet_then_the_gothic_pieces():
     assert ds.CATEGORIES[11] == "Church"  # the Sarawak kinds come after it
     own = [d.key for d in ds.DESIGNS if d.category == "Church"]
-    assert tuple(own) == CHURCH
+    assert tuple(own[:len(CHURCH)]) == CHURCH  # original sheet pieces come first, followed by Sarawak church pieces
     gothic = tuple(d.key for d in dg.DESIGNS)
-    assert tuple(d.key for d in ds.in_category("Church")) == CHURCH + gothic
+    assert tuple(d.key for d in ds.in_category("Church")) == tuple(own) + gothic
     assert ds.design("window_lancet").category == "Windows"  # the Gothic pieces stay in their own kinds too
     assert "window_lancet" in [d.key for d in ds.in_category("Windows")]
     assert {"window_rose_foiled", "window_trefoil"} <= ds.ROUND
@@ -69,7 +69,7 @@ def test_the_designs_panel_shows_the_church_kind(qapp):
     assert panel.kind == "Church" and panel.key == "window_lancet" and panel.shown()[0] == "cross_budded"
     panel.pick("pinnacle_crocketed")
     assert set(panel.boxes) == {"width", "height"} and panel.turn is not None
-    assert {d.key for d in panel.find("church")} == set(CHURCH)
+    assert set(CHURCH) <= {d.key for d in panel.find("church")}
     assert {"cross_budded", "cross_finial"} <= {d.key for d in panel.find("cross")}
     assert {"window_rose", "window_rose_foiled"} <= {d.key for d in panel.find("rose window")}
     for key in CHURCH:

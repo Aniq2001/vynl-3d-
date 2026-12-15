@@ -7,6 +7,7 @@ are only noted; the plans and the 3D view are drawn once when the block ends.
 from __future__ import annotations
 
 import hashlib
+import time
 from contextlib import contextmanager
 
 import numpy as np
@@ -58,6 +59,10 @@ def one_redraw(win):
             win.render_plan()
         if due["view"] or due["plan"]:
             plotter.render()
+            pacer = getattr(win, "_nav_pacer", None)
+            mark = getattr(pacer, "mark_drawn", None)
+            if mark is not None:
+                mark()
 
 
 def _restore(obj, name, old):
@@ -65,6 +70,77 @@ def _restore(obj, name, old):
         obj.__dict__.pop(name, None)
     else:
         setattr(obj, name, old)
+
+
+class RedrawCoalescer:
+    """Coalesce bursts of view/plan redraw requests onto a single precise-timer frame tick.
+
+    Rapid slider drags or property edits can ask for many redraws inside one 16 ms frame; this batches them into at
+    most one ``render_plan`` + one ``plotter.render`` per frame budget. Inside ``with one_redraw(win):`` requests
+    hand straight off to the held block so nothing is scheduled twice.
+    """
+
+    def __init__(self, win, fps: float = 60.0):
+        from PySide6 import QtCore
+        from PySide6.QtCore import Qt
+
+        self._win = win
+        self._interval = 1.0 / max(1.0, float(fps))
+        self._last = None
+        self._view = False
+        self._plan = False
+        parent = win if isinstance(win, QtCore.QObject) else None
+        self._timer = QtCore.QTimer(parent, singleShot=True, timeout=self.flush)
+        self._timer.setTimerType(Qt.PreciseTimer)
+
+    def set_fps(self, fps: float) -> None:
+        self._interval = 1.0 / max(1.0, float(fps))
+
+    def is_pending(self) -> bool:
+        return self._view or self._plan
+
+    def request_view(self) -> None:
+        if getattr(self._win, "_redraw_held", False):
+            self._win.plotter.render()
+            return
+        self._view = True
+        self._schedule()
+
+    def request_plan(self) -> None:
+        if getattr(self._win, "_redraw_held", False):
+            self._win.render_plan()
+            return
+        self._plan = True
+        self._schedule()
+
+    def _schedule(self) -> None:
+        now = time.perf_counter()
+        if self._last is None or now - self._last >= self._interval:
+            self.flush()
+            return
+        if not self._timer.isActive():
+            wait_ms = max(1, round((self._interval - (now - self._last)) * 1000.0))
+            self._timer.start(wait_ms)
+
+    def flush(self) -> None:
+        self._timer.stop()
+        if not (self._view or self._plan):
+            return
+        plan, view = self._plan, self._view
+        self._plan = self._view = False
+        self._last = time.perf_counter()
+        if plan:
+            self._win.render_plan()
+        if view or plan:
+            self._win.plotter.render()
+            pacer = getattr(self._win, "_nav_pacer", None)
+            mark = getattr(pacer, "mark_drawn", None)
+            if mark is not None:
+                mark()
+
+    def cancel(self) -> None:
+        self._timer.stop()
+        self._view = self._plan = False
 
 
 def set_point_labels(actor, points, labels) -> bool:

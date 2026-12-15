@@ -16,7 +16,7 @@ DEFAULTS: dict[str, bool] = {
     "survey": True,  # survey points, ground from points or a height map, contours, path and long profile
     "rooms": True,  # Room tool, room labels and Wall pull
     "speed": True,  # component copies share geometry; disk cache for imported GDBs and project pictures
-    "floorplan": False,  # floor plan from a picture: walls, doors, windows and rooms to DXF and the 3D model
+    "floorplan": True,  # floor plan from a picture: walls, doors, windows and rooms to DXF and the 3D model
 }
 NAMES = tuple(DEFAULTS)
 

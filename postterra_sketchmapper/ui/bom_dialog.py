@@ -266,12 +266,14 @@ class FramingGridWidget(QtWidgets.QWidget):
                 f"Deck ({deck_m:.2f} m / {m_to_ft(deck_m):.1f} ft)",
             )
 
-        # Bottom width dimension text
+        # Bottom width dimension text (use full plan panel width so text never clips)
         p.setPen(c["text"])
         p.drawText(
-            QtCore.QRectF(ox, oy + draw_h + 6, draw_w, 16),
+            QtCore.QRectF(rect.left() + 8, oy + draw_h + 6, plan_right - 16, 16),
             Qt.AlignmentFlag.AlignCenter,
-            f"Width: {w_m:.2f} m ({m_to_ft(w_m):.1f} ft) · Spacing {float(grid.get('spacing_m', 0.61)):.2f} m",
+            f"Width: {w_m:.2f} m ({m_to_ft(w_m):.1f} ft) · Cabin {cabin_l_m:.2f} m"
+            + (f" + Deck {deck_m:.2f} m" if deck_m > 1e-6 else "")
+            + f" · Grid {float(grid.get('spacing_m', 0.61)):.2f} m",
         )
 
         # Right side: A-frame elevation schematic + legend
@@ -358,42 +360,42 @@ class FramingGridWidget(QtWidgets.QWidget):
 
 def _populate_bom_table(table: QtWidgets.QTableWidget, report: BomReport) -> None:
     cur = report.currency.strip() or "RM"
-    table.setColumnCount(8)
+    table.setColumnCount(7)
     table.setHorizontalHeaderLabels([
         "Category",
         "Item",
-        "Specification",
         "Qty",
         "Unit",
         f"Rate ({cur})",
         f"Subtotal ({cur})",
-        "Notes",
+        "Specification & Notes",
     ])
     table.setRowCount(len(report.lines))
     for row, line in enumerate(report.lines):
         qty_s = f"{int(round(line.qty)):,}" if abs(line.qty - round(line.qty)) < 1e-6 else f"{line.qty:,.1f}"
+        detail = " · ".join(p for p in (line.spec, line.notes) if p)
         cells = [
             (line.category, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter),
             (line.item, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter),
-            (line.spec, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter),
             (qty_s, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter),
             (line.unit, Qt.AlignmentFlag.AlignCenter),
             (f"{line.unit_rate:,.2f}", Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter),
             (f"{line.subtotal:,.2f}", Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter),
-            (line.notes, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter),
+            (detail, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter),
         ]
         for col, (text, align) in enumerate(cells):
             item = QtWidgets.QTableWidgetItem(text)
             item.setTextAlignment(align)
             item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsEditable)
-            if col == 6:
+            if col == 5:
                 font = item.font()
                 font.setBold(True)
                 item.setFont(font)
             table.setItem(row, col, item)
-    table.resizeColumnsToContents()
     hdr = table.horizontalHeader()
-    hdr.setStretchLastSection(True)
+    for col in range(6):
+        hdr.setSectionResizeMode(col, QtWidgets.QHeaderView.ResizeMode.ResizeToContents)
+    hdr.setSectionResizeMode(6, QtWidgets.QHeaderView.ResizeMode.Stretch)
 
 
 class FramingBomDialog(QtWidgets.QDialog):
@@ -412,8 +414,8 @@ class FramingBomDialog(QtWidgets.QDialog):
         self._project_report: BomReport | None = None
 
         self.setWindowTitle("Structural Framing & BOM Cost Calculator")
-        self.resize(1120, 740)
-        self.setMinimumSize(860, 580)
+        self.resize(1180, 760)
+        self.setMinimumSize(920, 600)
 
         self._build_ui()
         self._recalculate_aframe()
@@ -451,11 +453,11 @@ class FramingBomDialog(QtWidgets.QDialog):
 
         # Tabs
         self.tabs = QtWidgets.QTabWidget()
-        self.tabs.currentChanged.connect(lambda *_: self._update_grand_total_banner())
         root.addWidget(self.tabs, 1)
 
         self._build_aframe_tab()
         self._build_project_tab()
+        self.tabs.currentChanged.connect(lambda *_: self._update_grand_total_banner())
 
         # Grand total banner + action bar
         footer_frame = QtWidgets.QFrame()
@@ -537,19 +539,22 @@ class FramingBomDialog(QtWidgets.QDialog):
         scroll = QtWidgets.QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QtWidgets.QFrame.Shape.NoFrame)
-        scroll.setFixedWidth(330)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll.setFixedWidth(340)
 
         left_box = QtWidgets.QWidget()
         left_lay = QtWidgets.QVBoxLayout(left_box)
-        left_lay.setContentsMargins(0, 0, 6, 0)
-        left_lay.setSpacing(10)
+        left_lay.setContentsMargins(0, 0, 8, 0)
+        left_lay.setSpacing(8)
 
         defaults = AFrameBomSpec()
 
         # Group 1: Geometry & Framing Grid
-        g_dim = QtWidgets.QGroupBox("Dimensions & Framing Grid")
+        g_dim = QtWidgets.QGroupBox("Dimensions && Grid")
         f_dim = QtWidgets.QFormLayout(g_dim)
-        f_dim.setSpacing(6)
+        f_dim.setContentsMargins(10, 10, 10, 10)
+        f_dim.setHorizontalSpacing(8)
+        f_dim.setVerticalSpacing(5)
 
         self.spin_width = self._make_dspin(defaults.width_m, 1.5, 30.0, 0.1, 2, " m")
         self.spin_length = self._make_dspin(defaults.length_m, 1.5, 40.0, 0.1, 2, " m")
@@ -558,15 +563,17 @@ class FramingBomDialog(QtWidgets.QDialog):
         self.spin_spacing = self._make_dspin(defaults.joist_spacing_m, 0.3, 2.0, 0.05, 2, " m")
         self.spin_stock = self._make_dspin(defaults.stock_length_m, 2.0, 12.0, 0.1, 2, " m")
         self.spin_waste = self._make_dspin(defaults.waste_pct, 0.0, 50.0, 1.0, 1, " %")
+        for sb in (self.spin_width, self.spin_length, self.spin_peak, self.spin_deck, self.spin_spacing, self.spin_stock, self.spin_waste):
+            sb.setMinimumWidth(92)
 
         self.ft_labels: dict[str, QtWidgets.QLabel] = {}
         dim_rows = [
-            ("width", "Base Width:", self.spin_width),
+            ("width", "Width:", self.spin_width),
             ("length", "Cabin Length:", self.spin_length),
             ("peak", "Peak Height:", self.spin_peak),
-            ("deck", "Front Deck Depth:", self.spin_deck),
+            ("deck", "Front Deck:", self.spin_deck),
             ("spacing", "Joist Spacing:", self.spin_spacing),
-            ("stock", "Steel Bar Length:", self.spin_stock),
+            ("stock", "Bar Length:", self.spin_stock),
         ]
         for key, label, sb in dim_rows:
             row_w = QtWidgets.QWidget()
@@ -574,18 +581,20 @@ class FramingBomDialog(QtWidgets.QDialog):
             row_l.setContentsMargins(0, 0, 0, 0)
             row_l.setSpacing(6)
             ft_lbl = QtWidgets.QLabel(f"({m_to_ft(sb.value()):.1f} ft)")
-            ft_lbl.setMinimumWidth(62)
+            ft_lbl.setMinimumWidth(58)
             self.ft_labels[key] = ft_lbl
             row_l.addWidget(sb, 1)
             row_l.addWidget(ft_lbl)
             f_dim.addRow(label, row_w)
-        f_dim.addRow("Waste Allowance:", self.spin_waste)
+        f_dim.addRow("Waste:", self.spin_waste)
         left_lay.addWidget(g_dim)
 
         # Group 2: Unit Rates & Currency
-        g_rate = QtWidgets.QGroupBox("Unit Rates & Currency")
+        g_rate = QtWidgets.QGroupBox("Unit Rates && Currency")
         f_rate = QtWidgets.QFormLayout(g_rate)
-        f_rate.setSpacing(6)
+        f_rate.setContentsMargins(10, 10, 10, 10)
+        f_rate.setHorizontalSpacing(8)
+        f_rate.setVerticalSpacing(5)
 
         self.edit_currency = QtWidgets.QLineEdit(defaults.currency)
         self.edit_currency.setMaxLength(8)
@@ -603,11 +612,11 @@ class FramingBomDialog(QtWidgets.QDialog):
         f_rate.addRow("Currency:", self.edit_currency)
         f_rate.addRow('2"x4" C-Purlin / bar:', self.spin_cpurlin_rate)
         f_rate.addRow('1.5"x3" Hollow / bar:', self.spin_hollow_rate)
-        f_rate.addRow("Wall+Roof Lining / sqft:", self.spin_lining_rate)
-        f_rate.addRow("Atap Roofing / sqft:", self.spin_atap_rate)
-        f_rate.addRow("Lantai Floor / sqft:", self.spin_lantai_rate)
-        f_rate.addRow("Concrete Pier / pc:", self.spin_pier_rate)
-        f_rate.addRow("Labour (lump sum):", self.spin_labour)
+        f_rate.addRow("Wall+Roof / sqft:", self.spin_lining_rate)
+        f_rate.addRow("Atap Roof / sqft:", self.spin_atap_rate)
+        f_rate.addRow("Lantai / sqft:", self.spin_lantai_rate)
+        f_rate.addRow("Pier / pc:", self.spin_pier_rate)
+        f_rate.addRow("Labour (lump):", self.spin_labour)
         left_lay.addWidget(g_rate)
         left_lay.addStretch(1)
 
@@ -635,7 +644,7 @@ class FramingBomDialog(QtWidgets.QDialog):
         right_col.addWidget(self.aframe_table, 5)
 
         split.addLayout(right_col, 1)
-        self.tabs.addTab(tab, "A-Frame & Steel Calculator")
+        self.tabs.addTab(tab, "A-Frame && Steel Calculator")
 
     def _build_project_tab(self) -> None:
         tab = QtWidgets.QWidget()
@@ -742,6 +751,8 @@ class FramingBomDialog(QtWidgets.QDialog):
         self._update_grand_total_banner()
 
     def _update_grand_total_banner(self) -> None:
+        if self._aframe_report is None and self._project_report is None:
+            return
         rep = self.active_report()
         cur = rep.currency.strip() or "RM"
         self.grand_total_label.setText(f"Grand Total: {cur} {rep.grand_total:,.2f}")

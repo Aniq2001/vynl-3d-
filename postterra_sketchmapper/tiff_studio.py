@@ -463,56 +463,116 @@ def _edge_preserving_denoise(rgb: np.ndarray, strength_0_100: float) -> np.ndarr
     sigma_s = 0.7 + 1.8 * s
     blurred = gaussian_filter(rgb, sigma=(sigma_s, sigma_s, 0.0))
 
-    luma = 0.2126 * rgb[..., 0] + 0.7152 * rgb[..., 1] + 0.0722 * rgb[..., 2]
-    gx = np.zeros_like(luma)
-    gy = np.zeros_like(luma)
+    luma = (
+        np.float32(0.2126) * rgb[..., 0]
+        + np.float32(0.7152) * rgb[..., 1]
+        + np.float32(0.0722) * rgb[..., 2]
+    )
+    grad_sq = np.zeros_like(luma)
     if luma.shape[1] >= 3:
-        gx[:, 1:-1] = 0.5 * np.abs(luma[:, 2:] - luma[:, :-2])
+        gx = luma[:, 2:] - luma[:, :-2]
+        grad_sq[:, 1:-1] += np.float32(0.25) * (gx * gx)
     if luma.shape[0] >= 3:
-        gy[1:-1, :] = 0.5 * np.abs(luma[2:, :] - luma[:-2, :])
-    grad_sq = gx * gx + gy * gy
+        gy = luma[2:, :] - luma[:-2, :]
+        grad_sq[1:-1, :] += np.float32(0.25) * (gy * gy)
 
-    sigma_r = 0.04 + 0.14 * s
-    inv_sr2 = 1.0 / (sigma_r * sigma_r)
-    diff_sq = np.mean((rgb - blurred) ** 2, axis=-1)
-    edge_weight = np.exp(-grad_sq * inv_sr2 - 0.5 * diff_sq * inv_sr2)
-    blend = ((0.35 + 0.65 * s) * edge_weight)[..., None]
-    return np.clip(rgb * (1.0 - blend) + blurred * blend, 0.0, 1.0)
+    sigma_r = np.float32(0.04 + 0.14 * s)
+    inv_sr2 = np.float32(1.0) / (sigma_r * sigma_r)
+    diff = rgb - blurred
+    diff_sq = np.float32(1.0 / 3.0) * (
+        diff[..., 0] * diff[..., 0]
+        + diff[..., 1] * diff[..., 1]
+        + diff[..., 2] * diff[..., 2]
+    )
+    edge_weight = np.exp(-grad_sq * inv_sr2 - np.float32(0.5) * diff_sq * inv_sr2)
+    blend = (np.float32(0.35 + 0.65 * s) * edge_weight)[..., None]
+    # rgb = rgb - blend * (rgb - blurred) in-place on diff
+    diff *= blend
+    rgb -= diff
+    np.clip(rgb, np.float32(0.0), np.float32(1.0), out=rgb)
+    return rgb
 
 
 def _auto_enhance(rgb: np.ndarray, alpha: np.ndarray) -> np.ndarray:
     """1-99% contrast stretch + gentle white-balance mix on opaque pixels."""
-    opaque = alpha > 128
-    if not np.any(opaque):
-        return rgb
+    h, w = alpha.shape
+    stride = max(1, int(math.sqrt((h * w) / 65536.0)))
+    sub_a = alpha[::stride, ::stride]
+    opaque_sub = sub_a > 128
+    if np.any(opaque_sub):
+        samples = rgb[::stride, ::stride][opaque_sub]
+    else:
+        opaque_full = alpha > 128
+        if not np.any(opaque_full):
+            return rgb
+        samples = rgb[opaque_full]
+        if samples.shape[0] > 65536:
+            samples = samples[:: max(1, samples.shape[0] // 65536)]
 
-    samples = rgb[opaque]
-    n = samples.shape[0]
-    if n > 200_000:
-        step = max(1, n // 200_000)
-        samples = samples[::step]
-
-    # Per-channel 1st & 99th percentiles + luminance percentiles
     lo_c = np.percentile(samples, 1.0, axis=0).astype(np.float32)
     hi_c = np.percentile(samples, 99.0, axis=0).astype(np.float32)
-    span_c = np.maximum(hi_c - lo_c, 1e-4)
+    span_c = np.maximum(hi_c - lo_c, np.float32(1e-4))
 
-    luma_s = 0.2126 * samples[:, 0] + 0.7152 * samples[:, 1] + 0.0722 * samples[:, 2]
+    luma_s = (
+        np.float32(0.2126) * samples[:, 0]
+        + np.float32(0.7152) * samples[:, 1]
+        + np.float32(0.0722) * samples[:, 2]
+    )
     lo_l, hi_l = np.percentile(luma_s, [1.0, 99.0])
-    lo_l = float(lo_l)
-    span_l = max(float(hi_l) - lo_l, 1e-4)
+    lo_l = np.float32(lo_l)
+    span_l = np.float32(max(float(hi_l) - float(lo_l), 1e-4))
 
-    # 70% luminance-preserving contrast stretch (keeps natural aerial vegetation hue)
-    rgb_luma = (rgb - lo_l) / span_l
-
-    # 30% per-channel stretch + bounded gray-world white balance
-    rgb_ch = (rgb - lo_c) / span_c
     mean_c = np.mean(samples, axis=0).astype(np.float32)
-    mean_gray = float(np.mean(mean_c))
-    wb_gain = np.clip(mean_gray / np.maximum(mean_c, 1e-3), 0.85, 1.18).astype(np.float32)
-    rgb_wb = rgb_ch * wb_gain
+    mean_gray = np.float32(np.mean(mean_c))
+    wb_gain = np.clip(mean_gray / np.maximum(mean_c, np.float32(1e-3)), np.float32(0.85), np.float32(1.18))
 
-    return np.clip(0.70 * rgb_luma + 0.30 * rgb_wb, 0.0, 1.0)
+    # Fuse 0.70 * (rgb - lo_l)/span_l + 0.30 * ((rgb - lo_c)/span_c) * wb_gain
+    # into a single per-channel affine transform: rgb * slope + offset
+    slope_l = np.float32(0.70) / span_l
+    slope_wb = np.float32(0.30) * wb_gain / span_c
+    slope = slope_l + slope_wb
+    offset = -(slope_l * lo_l + slope_wb * lo_c)
+
+    rgb *= slope
+    rgb += offset
+    np.clip(rgb, np.float32(0.0), np.float32(1.0), out=rgb)
+    return rgb
+
+
+def _apply_tone_curve(rgb: np.ndarray, gamma: float, brightness: float, contrast: float) -> np.ndarray:
+    """Apply gamma, brightness, and contrast in a single fused pass."""
+    has_gamma = abs(gamma - 1.0) > 1e-4
+    has_bright = abs(brightness) > 1e-4
+    has_contrast = abs(contrast) > 1e-4
+    if not (has_gamma or has_bright or has_contrast):
+        return rgb
+
+    b_shift = brightness / 200.0 if has_bright else 0.0
+    if has_contrast:
+        c = contrast / 100.0
+        c_factor = (1.0 + c) if c < 0.0 else (1.0 + 1.8 * c)
+    else:
+        c_factor = 1.0
+
+    if not has_gamma:
+        # Pure linear affine in-place: (rgb + b_shift - 0.5) * c_factor + 0.5
+        if has_bright and not has_contrast:
+            rgb += np.float32(b_shift)
+        else:
+            rgb *= np.float32(c_factor)
+            rgb += np.float32((b_shift - 0.5) * c_factor + 0.5)
+        np.clip(rgb, np.float32(0.0), np.float32(1.0), out=rgb)
+        return rgb
+
+    # Fused 4096-entry float32 LUT for gamma -> brightness -> contrast (12-bit precision, ~10x faster than np.power)
+    x = np.linspace(0.0, 1.0, 4096, dtype=np.float32)
+    y = np.power(x, np.float32(1.0 / gamma))
+    if has_bright:
+        y = np.clip(y + np.float32(b_shift), np.float32(0.0), np.float32(1.0))
+    if has_contrast:
+        y = np.clip((y - np.float32(0.5)) * np.float32(c_factor) + np.float32(0.5), np.float32(0.0), np.float32(1.0))
+    idx = np.clip((rgb * np.float32(4095.0)).astype(np.int32), 0, 4095)
+    return y[idx]
 
 
 def apply_recipe(
@@ -599,21 +659,10 @@ def apply_recipe(
         if recipe.auto_enhance:
             rgb = _auto_enhance(rgb, alpha)
 
-        # Gamma
-        if abs(gamma - 1.0) > 1e-4:
-            rgb = np.power(np.clip(rgb, 0.0, 1.0), np.float32(1.0 / gamma))
+        # Gamma + Brightness + Contrast (fused)
+        rgb = _apply_tone_curve(rgb, gamma, brightness, contrast)
 
-        # Brightness (-100..+100 -> -0.5..+0.5 lift)
-        if abs(brightness) > 1e-4:
-            rgb = np.clip(rgb + np.float32(brightness / 200.0), 0.0, 1.0)
-
-        # Contrast (-100..+100 around 0.5)
-        if abs(contrast) > 1e-4:
-            c = contrast / 100.0
-            factor = np.float32(1.0 + c if c < 0.0 else 1.0 + 1.8 * c)
-            rgb = np.clip((rgb - np.float32(0.5)) * factor + np.float32(0.5), 0.0, 1.0)
-
-        # Saturation (-100..+100 using Rec.709 luma)
+        # Saturation (-100..+100 using Rec.709 luma, in-place)
         if abs(saturation) > 1e-4:
             luma = (
                 np.float32(0.2126) * rgb[..., 0]
@@ -621,16 +670,24 @@ def apply_recipe(
                 + np.float32(0.0722) * rgb[..., 2]
             )[..., None]
             sat_factor = np.float32(1.0 + saturation / 100.0)
-            rgb = np.clip(luma + (rgb - luma) * sat_factor, 0.0, 1.0)
+            rgb -= luma
+            rgb *= sat_factor
+            rgb += luma
+            np.clip(rgb, np.float32(0.0), np.float32(1.0), out=rgb)
 
-        # Unsharp Mask (0..200)
+        # Unsharp Mask (0..200, in-place)
         if sharpness > 0.0:
             amount = np.float32((sharpness / 100.0) * 1.25)
             blurred = gaussian_filter(rgb, sigma=(1.1, 1.1, 0.0))
-            rgb = np.clip(rgb + amount * (rgb - blurred), 0.0, 1.0)
+            blurred -= rgb
+            blurred *= amount
+            rgb -= blurred
+            np.clip(rgb, np.float32(0.0), np.float32(1.0), out=rgb)
 
         out = np.empty((out_h, out_w, 4), dtype=np.uint8)
-        out[..., :3] = np.clip(np.rint(rgb * np.float32(255.0)), 0.0, 255.0).astype(np.uint8)
+        rgb *= np.float32(255.0)
+        np.rint(rgb, out=rgb)
+        out[..., :3] = rgb.astype(np.uint8)
         out[..., 3] = alpha
         arr = out
 

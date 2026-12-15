@@ -4,8 +4,10 @@ from __future__ import annotations
 import numpy as np
 import pytest
 from PySide6 import QtWidgets
-from shapely.geometry import Polygon
+from shapely.geometry import Polygon, box
 
+from postterra_sketchmapper import designs, escalator_anim
+from postterra_sketchmapper.escalator_anim import EscalatorAnimConfig
 from postterra_sketchmapper.present_explore import (
     EYE_HEIGHT_M,
     MODES,
@@ -14,6 +16,8 @@ from postterra_sketchmapper.present_explore import (
     SPEED_PRESETS,
     ExploreCamera,
     ExploreInput,
+    SceneCollider,
+    escalator_carry_velocity,
     from_camera_vectors,
     sample_ground_z,
     scene_spawn,
@@ -321,6 +325,205 @@ def test_present_explore_ui_walk_fly_and_escape_flow():
         assert not win.is_presenting
         assert not win.explore_hud.isVisible()
         assert not win.present_overlay.bar.explore_btn.isChecked()
+    finally:
+        win._may_close = lambda: True
+        win.close()
+        app.processEvents()
+
+
+def test_walk_up_solid_escalator_and_ride_when_animated():
+    prj = Project()
+    g, _m = designs.place_model(
+        prj,
+        "escalator",
+        (0.0, 0.0, 0.0),
+        {"width": 1.0, "height": 4.0, "angle": 30.0},
+    )
+
+    collider = SceneCollider(prj)
+    cam = ExploreCamera(
+        pos=np.array([0.0, -0.8, EYE_HEIGHT_M], dtype=float),
+        yaw_deg=0.0,
+        pitch_deg=0.0,
+        mode="walk",
+        speed=3.3,
+    )
+    assert cam.horizontal_forward()[1] > 0.99
+
+    # Walk forward up the solid escalator from bottom landing to the 4.0 m top landing.
+    peak_foot_z = 0.0
+    for _ in range(60):
+        cam.step(ExploreInput(forward=1.0), 0.05, collider=collider)
+        foot_z = float(cam.pos[2]) - cam.eye_height
+        if peak_foot_z > 0.4:
+            assert foot_z >= peak_foot_z - 0.35, (
+                f"Walker fell through escalator steps: foot_z={foot_z:.3f}, peak={peak_foot_z:.3f}"
+            )
+        peak_foot_z = max(peak_foot_z, foot_z)
+        if cam.pos[1] >= 9.0:
+            break
+
+    # Let vertical step smoothing settle cleanly on the top landing.
+    for _ in range(6):
+        cam.step(ExploreInput(), 0.05, collider=collider)
+
+    final_foot_z = float(cam.pos[2]) - cam.eye_height
+    assert final_foot_z >= 3.5
+    assert final_foot_z == pytest.approx(4.0, abs=0.25)
+    assert cam.on_ground is True
+
+    # Enable escalator animation and verify standing STILL mid-escalator rides smoothly UP.
+    assert escalator_anim.set_anim_config(
+        prj,
+        g,
+        EscalatorAnimConfig(enabled=True, direction="up", speed=0.75),
+    ) is True
+
+    mid_y = 4.8
+    mid_z = collider.surface_below(0.0, mid_y, 3.5)
+    assert 1.5 <= mid_z <= 2.6
+
+    ride_cam = ExploreCamera(
+        pos=np.array([0.0, mid_y, mid_z + EYE_HEIGHT_M], dtype=float),
+        yaw_deg=0.0,
+        pitch_deg=0.0,
+        mode="walk",
+        on_ground=True,
+    )
+    start_y = float(ride_cam.pos[1])
+    start_z = float(ride_cam.pos[2])
+
+    carry_vel, riding = escalator_carry_velocity(
+        prj,
+        float(ride_cam.pos[0]),
+        float(ride_cam.pos[1]),
+        float(ride_cam.pos[2]) - ride_cam.eye_height,
+    )
+    assert riding is True
+    assert float(carry_vel[1]) > 0.0
+    assert float(carry_vel[2]) > 0.0
+
+    for _ in range(20):
+        cur_foot_z = float(ride_cam.pos[2]) - ride_cam.eye_height
+        carry_vel, riding = escalator_carry_velocity(
+            prj,
+            float(ride_cam.pos[0]),
+            float(ride_cam.pos[1]),
+            cur_foot_z,
+        )
+        assert riding is True
+        moved = ride_cam.step(ExploreInput(), 0.05, collider=collider, carry_vel=carry_vel)
+        assert moved is True
+
+    assert float(ride_cam.pos[1]) > start_y + 0.35
+    assert float(ride_cam.pos[2]) > start_z + 0.15
+    assert ride_cam.on_ground is True
+
+
+def test_solid_building_wall_collision_and_roof_standing():
+    prj = Project()
+    prj.add_building(box(5.0, 5.0, 15.0, 15.0), height=6.0, base_z=0.0)
+
+    collider = SceneCollider(prj)
+
+    # Wall collision: walker outside at x=2.5 walking +X toward wall at x=5.0 stops cleanly outside.
+    cam = ExploreCamera(
+        pos=np.array([2.5, 10.0, EYE_HEIGHT_M], dtype=float),
+        yaw_deg=90.0,
+        pitch_deg=0.0,
+        mode="walk",
+    )
+    assert cam.forward_vector()[0] > 0.9
+
+    for _ in range(40):
+        cam.step(ExploreInput(forward=1.0), 0.05, collider=collider)
+
+    assert float(cam.pos[0]) > 3.5
+    assert float(cam.pos[0]) < 5.0 - 0.2
+    assert abs((float(cam.pos[2]) - EYE_HEIGHT_M) - 0.0) < 0.15
+
+    # Standing on roof: surface_below reports ~6.0 m and walking on the roof stays solidly at 6.0 m.
+    roof_z = collider.surface_below(10.0, 10.0, 10.0)
+    assert roof_z == pytest.approx(6.0, abs=0.15)
+
+    roof_cam = ExploreCamera(
+        pos=np.array([10.0, 10.0, 6.0 + EYE_HEIGHT_M], dtype=float),
+        yaw_deg=0.0,
+        pitch_deg=0.0,
+        mode="walk",
+        on_ground=True,
+    )
+    for _ in range(10):
+        roof_cam.step(ExploreInput(forward=1.0), 0.05, collider=collider)
+
+    assert float(roof_cam.pos[1]) > 11.0
+    assert abs((float(roof_cam.pos[2]) - EYE_HEIGHT_M) - 6.0) < 0.15
+    assert roof_cam.on_ground is True
+
+
+def test_mainwindow_fly_to_walk_lands_on_building_roof_and_solid_toggle():
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    from postterra_sketchmapper.gui import MainWindow
+
+    win = MainWindow()
+    win._may_close = lambda: True
+    win.synchronous = True
+    try:
+        win.resize(1280, 800)
+        win.show()
+        app.processEvents()
+
+        win.project.add_building(box(0.0, 0.0, 10.0, 10.0), height=6.0, base_z=0.0)
+        win.render_model()
+
+        win.enter_present()
+        app.processEvents()
+        assert win.is_presenting is True
+
+        started = win.start_present_explore("fly")
+        app.processEvents()
+        assert started is True
+        assert win.is_exploring is True
+        assert win._explore_cam is not None
+        assert win._explore_cam.mode == "fly"
+
+        # Hover in Fly mode above the 6.0 m building roof.
+        win._explore_cam.pos[:] = [5.0, 5.0, 10.0]
+        win._explore_cam.vel[:] = 0.0
+        win._explore_apply_camera(render=True)
+        app.processEvents()
+
+        # Verify ExploreSolidBtn is present and checked by default.
+        solid_btn = win.explore_hud.findChild(QtWidgets.QAbstractButton, "ExploreSolidBtn")
+        assert solid_btn is not None
+        assert solid_btn.isCheckable()
+        assert solid_btn.isChecked() is True
+        assert win._explore_solid is True
+
+        # Switch Fly -> Walk and step: character lands and stands solidly ON TOP of the 6.0 m roof.
+        win.set_explore_mode("walk")
+        app.processEvents()
+        assert win._explore_cam.mode == "walk"
+
+        for _ in range(16):
+            win.step_present_explore(0.05, ExploreInput())
+        app.processEvents()
+
+        assert float(win._explore_cam.pos[2]) >= 6.0 + 1.0
+        assert abs((float(win._explore_cam.pos[2]) - EYE_HEIGHT_M) - 6.0) < 0.25
+        vtk_cam = win.main_view.renderer.GetActiveCamera()
+        assert float(vtk_cam.GetPosition()[2]) >= 6.0 + 1.0
+
+        # Solid toggle updates state and button cleanly.
+        win.set_explore_solid(False)
+        app.processEvents()
+        assert win._explore_solid is False
+        assert solid_btn.isChecked() is False
+
+        solid_btn.click()
+        app.processEvents()
+        assert win._explore_solid is True
+        assert solid_btn.isChecked() is True
     finally:
         win._may_close = lambda: True
         win.close()

@@ -9,6 +9,7 @@ Provides:
 """
 from __future__ import annotations
 
+import math
 import time
 from typing import Any
 
@@ -23,6 +24,8 @@ from ..present_explore import (
     SPEED_PRESETS,
     ExploreCamera,
     ExploreInput,
+    SceneCollider,
+    escalator_carry_velocity,
     from_camera_vectors,
     sample_ground_z,
     scene_spawn,
@@ -33,6 +36,9 @@ from .widgets import Segmented
 _EMERALD = "#10b981"
 _EMERALD_HOVER = "#059669"
 _EMERALD_TEXT = "#ffffff"
+_SKY = "#0284c7"
+_SKY_HOVER = "#0369a1"
+_SKY_TEXT = "#ffffff"
 _ROSE_BG_DARK = "rgba(239, 68, 68, 38)"
 _ROSE_BD_DARK = "rgba(248, 113, 113, 120)"
 _ROSE_FG_DARK = "#fca5a5"
@@ -115,6 +121,7 @@ class ExploreHud(QtWidgets.QFrame):
 
     modeChanged = QtCore.Signal(str)
     speedChanged = QtCore.Signal(float)
+    solidToggled = QtCore.Signal(bool)
     exitClicked = QtCore.Signal()
 
     def __init__(self, parent: QtWidgets.QWidget | None = None):
@@ -126,6 +133,8 @@ class ExploreHud(QtWidgets.QFrame):
         self._speed: float = float(SPEED_PRESETS[1][1]) if len(SPEED_PRESETS) > 1 else 5.5
         self._altitude: float = float(EYE_HEIGHT_M)
         self._ground_z: float | None = 0.0
+        self._solid: bool = True
+        self._riding: bool = False
         self._active_preset: str = _nearest_speed_preset(self._speed)
         self._last_stats_text: str = ""
 
@@ -142,6 +151,18 @@ class ExploreHud(QtWidgets.QFrame):
         self.mode_switch.setToolTip("Switch between eye-level Walk mode and free 3D Fly mode (F)")
         self.mode_switch.changed.connect(self._on_mode_index)
         row_top.addWidget(self.mode_switch)
+
+        self.solid_btn = QtWidgets.QToolButton(self)
+        self.solid_btn.setText("Solid")
+        self.solid_btn.setObjectName("ExploreSolidBtn")
+        self.solid_btn.setCheckable(True)
+        self.solid_btn.setChecked(True)
+        self.solid_btn.setCursor(Qt.PointingHandCursor)
+        self.solid_btn.setToolTip(
+            "Stand and walk on buildings, stairs, escalators and roofs; collide with walls"
+        )
+        self.solid_btn.toggled.connect(self._on_solid_toggled)
+        row_top.addWidget(self.solid_btn)
 
         self.speed_btns: dict[str, QtWidgets.QToolButton] = {}
         for name, spd in SPEED_PRESETS:
@@ -181,10 +202,17 @@ class ExploreHud(QtWidgets.QFrame):
         self.keys_label.setObjectName("ExploreKeys")
         self.keys_label.setTextFormat(Qt.PlainText)
         self.keys_label.setWordWrap(True)
-        self.keys_label.setMaximumWidth(440)
+        self.keys_label.setMaximumWidth(480)
         root.addWidget(self.keys_label)
 
-        self.set_state(self._mode, self._speed, self._altitude, ground_z=self._ground_z)
+        self.set_stats(
+            self._mode,
+            self._speed,
+            self._altitude,
+            floor_z=self._ground_z,
+            solid=self._solid,
+            riding=self._riding,
+        )
         self.apply_palette(self._palette)
 
     def _on_mode_index(self, idx: int) -> None:
@@ -194,24 +222,47 @@ class ExploreHud(QtWidgets.QFrame):
     def _on_speed_clicked(self, speed: float) -> None:
         self.speedChanged.emit(float(speed))
 
-    def set_state(
+    def _on_solid_toggled(self, on: bool) -> None:
+        self._solid = bool(on)
+        self.solidToggled.emit(self._solid)
+
+    def set_solid(self, on: bool) -> None:
+        """Update the Solid collision toggle button without emitting ``solidToggled``."""
+        val = bool(on)
+        self._solid = val
+        if self.solid_btn.isChecked() != val:
+            self.solid_btn.blockSignals(True)
+            self.solid_btn.setChecked(val)
+            self.solid_btn.blockSignals(False)
+
+    def set_stats(
         self,
         mode: str,
         speed: float,
-        altitude_m: float,
+        eye_z: float,
         *,
-        ground_z: float | None = None,
+        floor_z: float | None = None,
+        solid: bool = True,
+        riding: bool = False,
     ) -> None:
-        """Update mode switch, active speed preset pill, and live telemetry readout."""
+        """Update mode switch, Solid toggle, active speed pill, and live telemetry readout."""
         m = mode if mode in MODES else "walk"
         spd = max(float(SPEED_MIN), min(float(SPEED_MAX), float(speed)))
-        alt = float(altitude_m)
-        gz = 0.0 if ground_z is None else float(ground_z)
+        alt = float(eye_z)
+        fz = (alt - float(EYE_HEIGHT_M)) if floor_z is None else float(floor_z)
+        if abs(alt) < 0.05:
+            alt = 0.0
+        if abs(fz) < 0.05:
+            fz = 0.0
+        sol = bool(solid)
+        ride = bool(riding) and m == "walk" and sol
 
         self._mode = m
         self._speed = spd
         self._altitude = alt
-        self._ground_z = gz
+        self._ground_z = fz
+        self._solid = sol
+        self._riding = ride
 
         target_idx = MODES.index(m)
         if self.mode_switch.index() != target_idx:
@@ -219,9 +270,18 @@ class ExploreHud(QtWidgets.QFrame):
             self.mode_switch.set_index(target_idx)
             self.mode_switch.blockSignals(False)
 
+        if self.solid_btn.isChecked() != sol:
+            self.solid_btn.blockSignals(True)
+            self.solid_btn.setChecked(sol)
+            self.solid_btn.blockSignals(False)
+
         if m == "walk":
-            eye_rel = alt - gz
-            text = f"Walk · {spd:.1f} m/s · Eye {eye_rel:.1f} m"
+            if ride:
+                text = f"Walk · Riding Escalator · Floor {fz:.1f} m"
+            elif sol:
+                text = f"Walk · Solid · {spd:.1f} m/s · Floor {fz:.1f} m"
+            else:
+                text = f"Walk · Noclip · {spd:.1f} m/s · Floor {fz:.1f} m"
         else:
             text = f"Fly · {spd:.1f} m/s · Alt {alt:.1f} m"
         if text != self._last_stats_text:
@@ -232,6 +292,26 @@ class ExploreHud(QtWidgets.QFrame):
         if nearest != self._active_preset:
             self._active_preset = nearest
             self._refresh_speed_styles()
+
+    def set_state(
+        self,
+        mode: str,
+        speed: float,
+        altitude_m: float,
+        *,
+        ground_z: float | None = None,
+        solid: bool | None = None,
+        riding: bool = False,
+    ) -> None:
+        """Backwards-compatible alias for :meth:`set_stats`."""
+        self.set_stats(
+            mode,
+            speed,
+            altitude_m,
+            floor_z=ground_z,
+            solid=self._solid if solid is None else bool(solid),
+            riding=riding,
+        )
 
     def retint(self, theme_name: str) -> None:
         self.apply_palette(th.palette(theme_name))
@@ -274,6 +354,9 @@ class ExploreHud(QtWidgets.QFrame):
         exit_fg = _ROSE_FG_DARK if dark else _ROSE_FG_LIGHT
         exit_hover = "rgba(239, 68, 68, 72)" if dark else "rgba(239, 68, 68, 42)"
         stats_col = "#6ee7b7" if dark else "#047857"
+        idle_bg = "rgba(255, 255, 255, 16)" if dark else "rgba(15, 23, 42, 10)"
+        idle_bd = "rgba(255, 255, 255, 26)" if dark else "rgba(15, 23, 42, 22)"
+        hover_bg = "rgba(255, 255, 255, 30)" if dark else p["glass_hover"]
 
         self.setStyleSheet(
             f"QFrame#ExploreHud {{"
@@ -285,6 +368,16 @@ class ExploreHud(QtWidgets.QFrame):
             f"QLabel#ExploreKeys {{"
             f" color: {p['muted']}; font-size: 10.5px; font-weight: 500;"
             f"}}"
+            f"QToolButton#ExploreSolidBtn {{"
+            f" color: {p['text']}; background: {idle_bg}; border: 1px solid {idle_bd};"
+            f" border-radius: 8px; padding: 3px 9px; font-size: 11px; font-weight: 600;"
+            f"}}"
+            f"QToolButton#ExploreSolidBtn:hover {{ background: {hover_bg}; border-color: {p['accent']}; }}"
+            f"QToolButton#ExploreSolidBtn:checked {{"
+            f" color: {_SKY_TEXT}; background: {_SKY}; border: 1px solid {_SKY_HOVER};"
+            f" font-weight: 700;"
+            f"}}"
+            f"QToolButton#ExploreSolidBtn:checked:hover {{ background: {_SKY_HOVER}; }}"
             f"QToolButton#ExploreExitBtn {{"
             f" color: {exit_fg}; background: {exit_bg}; border: 1px solid {exit_bd};"
             f" border-radius: 8px; padding: 3px 10px; font-size: 11px; font-weight: 700;"
@@ -451,6 +544,9 @@ class PresentExploreTools:
         """Create the floating ExploreHud, 60 fps movement timer, and signal wiring."""
         self._explore_active: bool = False
         self._explore_cam: ExploreCamera | None = None
+        self._explore_solid: bool = True
+        self._explore_collider: SceneCollider | None = None
+        self._explore_riding: bool = False
         self._explore_keys: set[int] = set()
         self._explore_jump_queued: bool = False
         self._explore_dragging: bool = False
@@ -482,6 +578,7 @@ class PresentExploreTools:
 
         self.explore_hud.modeChanged.connect(self.set_explore_mode)
         self.explore_hud.speedChanged.connect(self.set_explore_speed)
+        self.explore_hud.solidToggled.connect(self.set_explore_solid)
         self.explore_hud.exitClicked.connect(self.stop_present_explore)
 
     def _on_explore_toggled(self, on: bool) -> None:
@@ -544,6 +641,34 @@ class PresentExploreTools:
             except RuntimeError:
                 pass
 
+    def rebuild_explore_collider(self) -> SceneCollider:
+        """Build and cache a solid :class:`SceneCollider` for visible buildings and 3D models."""
+        self._explore_collider = SceneCollider(
+            self.project,
+            hidden_buildings=getattr(self, "hidden_ids", ()),
+            hidden_models=getattr(self, "hidden_models", ()),
+        )
+        return self._explore_collider
+
+    def set_explore_solid(self, on: bool) -> None:
+        """Enable or disable solid surface/wall collision and escalator riding in Walk mode."""
+        val = bool(on)
+        self._explore_solid = val
+        if not val:
+            self._explore_riding = False
+        elif self.is_exploring and getattr(self, "_explore_collider", None) is None:
+            self.rebuild_explore_collider()
+        hud = getattr(self, "explore_hud", None)
+        if hud is not None:
+            hud.set_solid(val)
+        self._explore_sync_hud()
+        interactor = getattr(getattr(self, "plotter", None), "interactor", None)
+        if interactor is not None:
+            try:
+                interactor.setFocus()
+            except Exception:
+                pass
+
     def _explore_ground_z(self, x: float, y: float, cur_eye_z: float) -> float:
         try:
             return float(sample_ground_z(self.project, float(x), float(y), float(cur_eye_z)))
@@ -555,9 +680,18 @@ class PresentExploreTools:
         cam = getattr(self, "_explore_cam", None)
         if hud is None or cam is None:
             return
-        x, y, z = float(cam.pos[0]), float(cam.pos[1]), float(cam.pos[2])
-        gz = self._explore_ground_z(x, y, z) if cam.mode == "walk" else 0.0
-        hud.set_state(cam.mode, cam.speed, z, ground_z=gz)
+        z = float(cam.pos[2])
+        floor_z = z - float(cam.eye_height)
+        solid = bool(getattr(self, "_explore_solid", True))
+        riding = bool(getattr(self, "_explore_riding", False)) if (cam.mode == "walk" and solid) else False
+        hud.set_stats(
+            cam.mode,
+            cam.speed,
+            z,
+            floor_z=floor_z,
+            solid=solid,
+            riding=riding,
+        )
 
     def _explore_apply_camera(self, *, render: bool = True) -> None:
         cam_state = getattr(self, "_explore_cam", None)
@@ -626,12 +760,27 @@ class PresentExploreTools:
         except Exception:
             pass
 
+        collider = self.rebuild_explore_collider()
+        self._explore_riding = False
+
         self._explore_cam = scene_spawn(
             self.project,
             mode=m,
             current_pos=cur_pos,
             current_focal=cur_focal,
         )
+        if m == "walk" and getattr(self, "_explore_solid", True) and collider is not None:
+            try:
+                px = float(self._explore_cam.pos[0])
+                py = float(self._explore_cam.pos[1])
+                foot_z = float(self._explore_cam.pos[2]) - float(self._explore_cam.eye_height)
+                gz = float(collider.ground_z(px, py, foot_z))
+                if math.isfinite(gz):
+                    self._explore_cam.pos[2] = gz + float(self._explore_cam.eye_height)
+                    self._explore_cam.on_ground = True
+                    self._explore_cam.vz_jump = 0.0
+            except Exception:
+                pass
 
         self._explore_clear_inputs()
         self._explore_last_t = time.monotonic()
@@ -669,6 +818,8 @@ class PresentExploreTools:
         self._explore_clear_inputs()
         self._explore_last_t = None
         self._explore_active = False
+        self._explore_collider = None
+        self._explore_riding = False
 
         hud = getattr(self, "explore_hud", None)
         if hud is not None:
@@ -710,13 +861,25 @@ class PresentExploreTools:
                 self.start_present_explore(mode=m)
             return
         gz = None
+        self._explore_riding = False
         if m == "walk":
             x, y, z = (
                 float(self._explore_cam.pos[0]),
                 float(self._explore_cam.pos[1]),
                 float(self._explore_cam.pos[2]),
             )
-            gz = self._explore_ground_z(x, y, z)
+            if getattr(self, "_explore_solid", True):
+                collider = getattr(self, "_explore_collider", None)
+                if collider is None:
+                    collider = self.rebuild_explore_collider()
+                try:
+                    sampled = float(collider.surface_below(x, y, z - 0.2))
+                    if math.isfinite(sampled):
+                        gz = sampled
+                except Exception:
+                    gz = self._explore_ground_z(x, y, z)
+            else:
+                gz = self._explore_ground_z(x, y, z)
         self._explore_cam.set_mode(m, ground_z=gz)
         self._explore_apply_camera(render=True)
         self._explore_sync_hud()
@@ -759,11 +922,42 @@ class PresentExploreTools:
             sprint = Qt.Key_Shift in keys
             jump = bool(self._explore_jump_queued or (Qt.Key_Space in keys))
             self._explore_jump_queued = False
-            inp = ExploreInput(forward=fwd, right=right, up=up, sprint=sprint, jump=jump)
+            eff_inp = ExploreInput(forward=fwd, right=right, up=up, sprint=sprint, jump=jump)
+        else:
+            eff_inp = inp
 
-        moved = bool(self._explore_cam.step(inp, dt, ground_z_fn=self._explore_ground_z))
+        if getattr(self, "_explore_collider", None) is None:
+            self.rebuild_explore_collider()
+
+        cam = self._explore_cam
+        prev_riding = bool(getattr(self, "_explore_riding", False))
+        riding = False
+        if cam.mode == "walk" and getattr(self, "_explore_solid", True):
+            pos = cam.pos
+            foot_z = float(pos[2]) - float(cam.eye_height)
+            carry_vel = None
+            try:
+                carry_vel, riding = escalator_carry_velocity(
+                    self.project, float(pos[0]), float(pos[1]), foot_z
+                )
+            except Exception:
+                carry_vel, riding = None, False
+            moved = bool(
+                cam.step(
+                    eff_inp,
+                    dt,
+                    collider=self._explore_collider,
+                    carry_vel=carry_vel,
+                )
+            )
+        else:
+            moved = bool(cam.step(eff_inp, dt, ground_z_fn=self._explore_ground_z))
+
+        self._explore_riding = bool(riding)
         if moved:
             self._explore_apply_camera(render=True)
+            self._explore_sync_hud()
+        elif self._explore_riding != prev_riding:
             self._explore_sync_hud()
         return moved
 

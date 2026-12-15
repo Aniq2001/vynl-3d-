@@ -625,6 +625,8 @@ class FaceTools:
         fd = self._face_draw
         if fd is None:
             return False
+        if hasattr(self, "_face_angle_typed") and self._face_angle_typed(text):
+            return True
         from .. import cad
 
         try:

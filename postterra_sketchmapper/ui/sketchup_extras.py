@@ -914,6 +914,10 @@ class SketchUpExtras:
                 self._roof_lock_menu_item(menu, roof)
             menu.addSeparator()
         if bids or mids:
+            if hasattr(self, "copy_selection"):
+                from .clipboard_tools import add_clipboard_menu_actions
+                add_clipboard_menu_actions(menu, self)
+                menu.addSeparator()
             menu.addAction("Erase", lambda: self.delete_items(*self._selection()))
             menu.addAction(self.hide_act)
             menu.addAction(self.hide_others_act)
@@ -929,8 +933,15 @@ class SketchUpExtras:
             menu.addAction(self.zoom_selection_act)
             if hasattr(self, "_ext_context_items"):  # Select same material / tag, Show only (ui/extension_tools.py)
                 self._ext_context_items(menu)
+            if hit is not None and hit.get("bid") is not None and hasattr(self, "_cut_context_items"):
+                self._cut_context_items(menu, hit)
+            from . import angle_edit
+            angle_edit.add_context_action(menu, self, hit=hit)
             if hasattr(self, "share_selection"):  # ui/communitytools.py
                 menu.addAction("Share to the community…", self.share_selection)
+            menu.addSeparator()
+        elif hasattr(self, "has_clipboard") and self.has_clipboard():
+            menu.addAction(self.paste_act)
             menu.addSeparator()
         if self.hidden_ids or self.hidden_models:
             unhide = menu.addMenu("Unhide")

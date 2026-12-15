@@ -141,10 +141,10 @@ def host(qapp):
 
 def test_tab_cycles_the_shapes_and_is_remembered(host):
     seen = [host.cut_shape_kind]
-    for _ in range(4):
+    for _ in range(5):
         host.next_cut_shape()
         seen.append(host.cut_shape_kind)
-    assert seen == ["square", "circle", "curve", "free", "square"]
+    assert seen == ["square", "circle", "curve", "free", "line", "square"]
     host.next_cut_shape()
     again = Host(host.project)
     assert again.cut_shape_kind == "circle"

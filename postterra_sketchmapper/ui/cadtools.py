@@ -1400,6 +1400,48 @@ class CadTools:
         row.addWidget(colour)
         row.addWidget(own)
         v.addLayout(row)
+        # ---- Copy & Paste texture (1-click transfer between models or from clipboard images)
+        tex_preview = QtWidgets.QHBoxLayout()
+        tex_preview.setSpacing(6)
+        self.mdl_tex_thumb = QtWidgets.QLabel()
+        self.mdl_tex_thumb.setFixedSize(24, 24)
+        self.mdl_tex_thumb.setScaledContents(True)
+        self.mdl_tex_thumb.setStyleSheet("border: 1px solid rgba(255,255,255,0.22); border-radius: 4px;")
+        self.mdl_tex_thumb.setVisible(False)
+        self.mdl_tex_label = QtWidgets.QLabel("Tip: Copy texture, or paste any image (Win+Shift+S / Copy image)")
+        self.mdl_tex_label.setWordWrap(True)
+        self.mdl_tex_label.setProperty("muted", True)
+        tex_preview.addWidget(self.mdl_tex_thumb)
+        tex_preview.addWidget(self.mdl_tex_label, 1)
+        v.addLayout(tex_preview)
+        tex_row = QtWidgets.QHBoxLayout()
+        copy_tex = QtWidgets.QPushButton("Copy texture")
+        copy_tex.setToolTip("Copy this model's texture so you can paste it onto other models (Ctrl+Shift+C)")
+        copy_tex.clicked.connect(lambda: self.copy_model_texture())
+        paste_tex = QtWidgets.QPushButton("Paste texture")
+        paste_tex.setToolTip("Paste the copied texture — or any image copied from your browser, screenshot "
+                             "(Win+Shift+S), or File Explorer — onto the selected model(s) (Ctrl+Shift+V)")
+        paste_tex.clicked.connect(lambda: self.paste_model_texture())
+        tex_row.addWidget(copy_tex)
+        tex_row.addWidget(paste_tex)
+        v.addLayout(tex_row)
+        tex_row2 = QtWidgets.QHBoxLayout()
+        tex_file = QtWidgets.QPushButton("Texture file…")
+        tex_file.setToolTip("Pick a PNG/JPG/WebP image file and apply it directly as this model's texture")
+        tex_file.clicked.connect(lambda: self.pick_texture_file_for_models())
+        open_mats = QtWidgets.QPushButton("Materials…")
+        open_mats.setToolTip("Open the Materials panel (presets, ambientCG, Paste from clipboard)")
+        open_mats.clicked.connect(lambda: self.open_panel("materials"))
+        tex_row2.addWidget(tex_file)
+        tex_row2.addWidget(open_mats)
+        v.addLayout(tex_row2)
+        self.mdl_tex_fit = QtWidgets.QCheckBox("Fit photo to faces (instead of tiling)")
+        self.mdl_tex_fit.setToolTip("When checked, pasted textures stretch once across each face instead of "
+                                    "repeating by Tile width × height.")
+        v.addWidget(self.mdl_tex_fit)
+        self.mdl_copy_tex_btn = copy_tex
+        self.mdl_paste_tex_btn = paste_tex
+        self.mdl_tex_file_btn = tex_file
         row = QtWidgets.QHBoxLayout()
         hide = QtWidgets.QPushButton("Hide")
         hide.clicked.connect(self._toggle_selected_models_hidden)
@@ -1425,6 +1467,8 @@ class CadTools:
             return
         mids = sorted(self.selected_models)
         self.model_box.setVisible(bool(mids))
+        if hasattr(self, "_sync_model_texture_ui"):
+            self._sync_model_texture_ui()
         if not mids:
             return
         models = [self.project.model(i) for i in mids]
@@ -1445,6 +1489,8 @@ class CadTools:
         self._fill_layer_combo(self.mdl_layer, one.layer if one is not None else None)
         hidden = all(m.id in self.hidden_models for m in models)
         self.mdl_hide_btn.setText("Show" if hidden else "Hide")
+        if hasattr(self, "_sync_model_texture_ui"):
+            self._sync_model_texture_ui()
 
     def _rename_selected_model(self):
         if len(self.selected_models) == 1:

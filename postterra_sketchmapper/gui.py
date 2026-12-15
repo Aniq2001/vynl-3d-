@@ -78,6 +78,7 @@ from .ui.arc3 import ThreePointArc  # SketchUp's 3 Point Arc
 from .ui.facetools import FaceTools
 from .ui.freerect import SHAPE_KINDS, FreeRectangles
 from .ui.clipboard_tools import ClipboardTools
+from .ui.model_texture_tools import ModelTextureTools
 from .ui.freemove_tools import FreeMoveTools
 from .ui.rectaxes import RectAxes
 from . import rectdraw
@@ -459,7 +460,7 @@ class TextStickerDialog(QtWidgets.QDialog):
 
 
 # =========================================================================== main window
-class MainWindow(ManualFramingTools, SmartAutomationTools, ShowcaseTools, ClipboardTools, FreeMoveTools, ScaleGrips, RoomTools, SurveyTools, SuKeys,RectAxes,ComponentTools, CompactTools, NavigationTools, SketchUpExtras, ExtensionTools, TurnTools, SketchUpTools, LargeToolSet, DefaultTray, TrayPanels, SketchTools, CadTools, MapTools, MapLayer,
+class MainWindow(ModelTextureTools, ManualFramingTools, SmartAutomationTools, ShowcaseTools, ClipboardTools, FreeMoveTools, ScaleGrips, RoomTools, SurveyTools, SuKeys,RectAxes,ComponentTools, CompactTools, NavigationTools, SketchUpExtras, ExtensionTools, TurnTools, SketchUpTools, LargeToolSet, DefaultTray, TrayPanels, SketchTools, CadTools, MapTools, MapLayer,
                  MapPaintTools, FaceTools, CutTools, FacadeTools, OrnamentTools, KhubaibTools, DesignTools, CommunityTools,
                  WarehouseTools, LabelPick, SelectMove, RoofSelect, RoofObject, RoofTools, SizeBoxes, FreeRectangles,
                  SkylineTools, ThreePointArc, StickerTools, QtWidgets.QMainWindow):
@@ -615,6 +616,7 @@ class MainWindow(ManualFramingTools, SmartAutomationTools, ShowcaseTools, Clipbo
         self._init_map_paint()  # the Paint Bucket's map materials and Roofs from the map
         self._init_sketchup_extras()  # Ctrl copies and arrays with Move / Rotate, and more of SketchUp's ways
         self._init_clipboard_tools()  # Copy (Ctrl+C), Paste (Ctrl+V), Duplicate (Ctrl+D) + Edit menu actions
+        self._init_model_texture_tools()  # Copy texture (Ctrl+Shift+C), Paste texture (Ctrl+Shift+V) for models
         self._init_sketchup_tools()  # Follow Me, 3D Text, Walk / Look Around / Position Camera, Protractor ...
         self._init_extension_tools()  # Lasso, Dimension, Solid Tools, Extensions menu ... (ui/extension_tools.py)
         self._init_su_keys()  # Shift / Alt held: an axis lock; the Zoom and Orbit keys (ui/su_keys.py)
@@ -5282,15 +5284,18 @@ class MainWindow(ManualFramingTools, SmartAutomationTools, ShowcaseTools, Clipbo
             if len(hb) + len(hm) > 1 or self._group_target(*(("model", hit["mid"]) if hit.get("mid") is not None
                                                              else ("building", hit.get("bid")))) is not None:
                 return self._paint_group(hb, hm, hit)
-        if hit is not None and hit.get("mid") is not None:  # models take the material's colour
+        if hit is not None and hit.get("mid") is not None:  # fallback: paint the whole model with the real texture
             mat = self._current_material()
             if mat is None:
-                self.error("Choose a material first (Stickers step → Surface material).")
+                self.error("Choose a material first (Materials panel, or Stickers step → Surface material).")
                 return False
-            rgb = tuple(int(c) for c in np.asarray(mat[1])[..., :3].reshape(-1, 3).mean(axis=0))
-            self.project.set_model_color(hit["mid"], rgb)
+            from . import design_materials as dm
+
+            name, img = mat
+            dm.paint_models(self.project, [hit["mid"]], img, (self.t_w.value(), self.t_h.value()),
+                            fit=self._paint_fits())
             self.render_model()
-            self.statusBar().showMessage(f"Painted the model in the colour of {mat[0]} (Ctrl+Z to undo)")
+            self.statusBar().showMessage(f"Painted the model with {name} (Ctrl+Z to undo)")
             return True
         if hit is None or hit["bid"] is None:
             self._hint("Click a wall or roof of a building, or a model")

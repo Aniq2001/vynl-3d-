@@ -46,3 +46,6 @@ dist/
 
 # the Rust engine build stamp (tools/build_rust.py)
 postterra_sketchmapper/_core.pyd.stamp
+
+# git filter-branch scratch folder
+.git-rewrite/

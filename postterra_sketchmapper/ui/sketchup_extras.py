@@ -917,6 +917,10 @@ class SketchUpExtras:
             if hasattr(self, "copy_selection"):
                 from .clipboard_tools import add_clipboard_menu_actions
                 add_clipboard_menu_actions(menu, self)
+                if mids and hasattr(self, "copy_model_texture"):
+                    from .model_texture_tools import add_model_texture_context_actions
+                    menu.addSeparator()
+                    add_model_texture_context_actions(menu, self, hit=hit)
                 menu.addSeparator()
             menu.addAction("Erase", lambda: self.delete_items(*self._selection()))
             menu.addAction(self.hide_act)

@@ -130,6 +130,7 @@ class FestiveIcon(QtWidgets.QWidget):
 
 class TopBar(QtWidgets.QWidget):
     presentToggled = QtCore.Signal(bool)
+    framingClicked = QtCore.Signal()
     automationClicked = QtCore.Signal()
     themeToggled = QtCore.Signal()
     exportClicked = QtCore.Signal()
@@ -186,6 +187,16 @@ class TopBar(QtWidgets.QWidget):
         self.mode_seg = Segmented(["Design", "Present"])
         self.mode_seg.setToolTip("Present: show the design to a customer (F5)")
         self.mode_seg.changed.connect(lambda i: self.presentToggled.emit(i == 1))
+        self.frame_btn = QtWidgets.QToolButton(
+            toolTip="Manual Framing Builder: draw beams, rafters, piers, joists & arrays manually (Ctrl+Shift+F)"
+        )
+        self.frame_btn.setObjectName("FrameButton")
+        self.frame_btn.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+        self.frame_btn.setText("Frame")
+        self.frame_btn.setIconSize(QtCore.QSize(18, 18))
+        self.frame_btn.setMinimumHeight(30)
+        self.frame_btn.setCursor(Qt.PointingHandCursor)
+        self.frame_btn.clicked.connect(self.framingClicked.emit)
         self.auto_btn = QtWidgets.QToolButton(toolTip="Smart Automations: 1-click offline layout, roofing, staging & showcase (Ctrl+Shift+A)")
         self.auto_btn.setObjectName("AutoButton")
         self.auto_btn.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
@@ -225,7 +236,7 @@ class TopBar(QtWidgets.QWidget):
         # "Find a tool…": every tool and command by a few words (Ctrl+K); the panel buttons go between it and Undo
         self.find_box = FindBox()
         lay.addWidget(self.find_box)
-        for w in (self.undo_btn, self.redo_btn, self.mode_seg, self.auto_btn, self.theme_btn, self.export_btn):
+        for w in (self.undo_btn, self.redo_btn, self.mode_seg, self.frame_btn, self.auto_btn, self.theme_btn, self.export_btn):
             lay.addWidget(w)
         self.retint("light")
 
@@ -352,6 +363,13 @@ class TopBar(QtWidgets.QWidget):
         self.theme_btn.setIcon(th.icon("palette", p["text"]))
         if self.theme_btn.icon().isNull():
             self.theme_btn.setText("Theme")
+        self.frame_btn.setIcon(th.icon("ruler-measure", p["text"], 18))
+        self.frame_btn.setStyleSheet(
+            f"QToolButton#FrameButton {{ padding: 0 9px; border-radius: 8px; "
+            f"background: {p['field']}; color: {p['text']}; border: 1px solid {p['line']}; "
+            f"font-weight: 600; font-size: 12px; }}"
+            f"QToolButton#FrameButton:hover {{ border-color: {p['accent']}; color: {p.get('accent_text', p['accent'])}; }}"
+        )
         self.auto_btn.setIcon(th.icon("sparkles", p.get("accent_text", p["accent"]), 18))
         self.auto_btn.setStyleSheet(
             f"QToolButton#AutoButton {{ padding: 0 9px; border-radius: 8px; "

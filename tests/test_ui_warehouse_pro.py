@@ -11,7 +11,7 @@ from postterra_sketchmapper import warehouse as wh
 from postterra_sketchmapper.project import Project
 from postterra_sketchmapper.ui import motion
 from postterra_sketchmapper.ui import warehouse_pro as wp
-from postterra_sketchmapper.ui.warehouse_window import WarehouseWindow, _TileDelegate
+from postterra_sketchmapper.ui.warehouse_window import SKETCHUP_PAGE, WarehouseWindow, _TileDelegate
 
 from test_ui_warehouse import Host, settle, web_pages  # noqa: E402
 from test_warehouse import FakeFetcher  # noqa: E402
@@ -247,3 +247,101 @@ def test_festive_themes_do_not_bleed_through_warehouse_window(pro_window, qapp):
     finally:
         theme.apply_theme(qapp, "light")
         QtWidgets.QApplication.processEvents()
+
+
+def test_sketchup_studio_quick_chips_and_category_starters(pro_window, monkeypatch):
+    h, win, _prefs = pro_window
+    win.open_place(SKETCHUP_PAGE)
+    assert win.su_browser_btn.text() == "Search in my browser"
+    assert win.su_browser_btn.property("primary") is True
+    assert set(win.su_quick_chips) == set(wp.SKETCHUP_CHIPS)
+    assert set(win.su_category_buttons) == {k for k, _lbl, _col in wp.SKETCHUP_CATEGORIES}
+
+    queries, dialogs = [], []
+    monkeypatch.setattr(h, "open_sketchup_warehouse", lambda q="": queries.append(q) or "")
+    monkeypatch.setattr(h, "bring_in_warehouse_file_dialog", lambda: dialogs.append(1))
+
+    win.su_quick_chips["Palm Tree"].click()
+    assert win.su_search.text() == "Palm Tree"
+    assert queries[-1] == "Palm Tree"
+
+    win.su_category_buttons["architecture"].click()
+    assert win.su_search.text() == "Architecture"
+    assert queries[-1] == "Architecture"
+
+    win.su_import_btn.click()
+    assert dialogs == [1]
+
+
+def test_sketchup_studio_watcher_pill_sync_and_theme_switching(pro_window):
+    h, win, _prefs = pro_window
+    win.open_place(SKETCHUP_PAGE)
+
+    win.set_watch_text(h._wh_downloads, True)
+    assert win.watch_box.isChecked()
+    assert win.su_folder_label.text() == str(h._wh_downloads)
+    assert win.su_watch_pill.property("suWatchState") == "on"
+    assert win.su_watcher_status.property("suWatchState") == "on"
+    assert "active" in win.su_watch_pill.text().lower()
+
+    win.watch_box.setChecked(False)
+    assert win.su_watch_pill.property("suWatchState") == "off"
+    assert win.su_watcher_status.property("suWatchState") == "off"
+    assert "paused" in win.su_watch_pill.text().lower()
+
+    win.watch_box.setChecked(True)
+    assert win.su_watch_pill.property("suWatchState") == "on"
+
+    dark_pal = QtGui.QPalette()
+    dark_pal.setColor(QtGui.QPalette.Window, QtGui.QColor("#141922"))
+    dark_pal.setColor(QtGui.QPalette.WindowText, QtGui.QColor("#f1f5f9"))
+    win.setPalette(dark_pal)
+    assert "#182334" in win.styleSheet()
+
+    light_pal = QtGui.QPalette()
+    light_pal.setColor(QtGui.QPalette.Window, QtGui.QColor("#f5f7fa"))
+    light_pal.setColor(QtGui.QPalette.WindowText, QtGui.QColor("#0f172a"))
+    win.setPalette(light_pal)
+    assert "#f5f9ff" in win.styleSheet()
+
+
+def test_sketchup_studio_collapses_bento_when_web_opens_and_restores(pro_window, monkeypatch):
+    from postterra_sketchmapper.ui import warehouse_web as web
+
+    class FakeWeb(QtWidgets.QWidget):
+        downloaded = QtCore.Signal(object)
+        note = QtCore.Signal(str)
+
+        def __init__(self, folder, url, parent=None):
+            super().__init__(parent)
+            self.urls = [url]
+
+        def go(self, url):
+            self.urls.append(url)
+
+    _h, win, _prefs = pro_window
+    win.open_place(SKETCHUP_PAGE)
+    assert win.su_bento.isVisible()
+    assert win.su_chips_bar.isVisible()
+    assert win.su_note.isVisible()
+    assert not win.su_back_btn.isVisible()
+
+    monkeypatch.setattr(web, "available", lambda: True)
+    monkeypatch.setattr(web, "WarehouseWeb", FakeWeb)
+
+    assert win.show_web("park bench") is True
+    assert win.web is not None and win.web.isVisible()
+    assert not win.su_bento.isVisible()
+    assert not win.su_chips_bar.isVisible()
+    assert not win.su_note.isVisible()
+    assert win.su_back_btn.isVisible()
+
+    assert win.show_web("lamp post") is True
+    assert "lamp%20post" in win.web.urls[-1]
+
+    win.su_back_btn.click()
+    assert not win.web.isVisible()
+    assert win.su_bento.isVisible()
+    assert win.su_chips_bar.isVisible()
+    assert win.su_note.isVisible()
+    assert not win.su_back_btn.isVisible()

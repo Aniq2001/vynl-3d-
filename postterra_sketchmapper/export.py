@@ -261,10 +261,10 @@ def base_rgba(o: SceneObject) -> tuple:
         rgb = (small[..., :3] if ch >= 3 else np.repeat(small[..., :1], 3, axis=2)).reshape(-1, 3)
         w = small[..., 3 if ch == 4 else 1].reshape(-1) if ch in (2, 4) else None
         mean = (rgb * w[:, None]).sum(0) / w.sum() if w is not None and w.sum() > 0 else rgb.mean(0)
-        tint = np.asarray(o.color if o.color is not None else (255, 255, 255), float) / 255.0
+        tint = np.asarray((o.color if o.color is not None else (255, 255, 255))[:3], float) / 255.0
         r, g, b = (int(round(c)) for c in np.clip(mean * tint, 0, 255))
         return r, g, b, alpha
-    r, g, b = (int(c) for c in (o.color if o.color is not None else (200, 200, 200)))
+    r, g, b = (int(c) for c in (o.color if o.color is not None else (200, 200, 200))[:3])
     return r, g, b, alpha
 
 

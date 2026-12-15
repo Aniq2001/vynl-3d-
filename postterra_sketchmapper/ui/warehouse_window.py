@@ -160,6 +160,12 @@ def _scale_font(widget: QtWidgets.QWidget, factor: float, *, bold: bool = False)
     widget.setFont(f)
 
 
+class _AutoHideLabel(QtWidgets.QLabel):
+    def setText(self, text: str) -> None:
+        super().setText(text)
+        self.setVisible(bool(text and text.strip()))
+
+
 # ------------------------------------------------------------------ smooth wheel scrolling
 class SmoothWheelScroller(QtCore.QObject):
     """Smooths discrete mouse-wheel ticks into a gentle 60 fps pixel glide while passing precision trackpad
@@ -1349,6 +1355,7 @@ class WarehouseWindow(QtWidgets.QDialog):
             self.setStyleSheet(wp.warehouse_stylesheet(pal))
             self.browser.apply_palette(pal)
             self.preview_stage.apply_palette(pal)
+            self._refresh_sketchup_icons(pal)
             link_col = "#60a5fa" if pal.dark else pal.accent
             self.credit.setText(
                 f'<a href="{wh.PH_SITE}" style="color:{link_col}; text-decoration:none;">{wh.PH_CREDIT}</a>'
@@ -1529,66 +1536,304 @@ class WarehouseWindow(QtWidgets.QDialog):
         page.setObjectName("WarehouseSketchUp")
         self.su_layout = v = QtWidgets.QVBoxLayout(page)
         v.setContentsMargins(6, 4, 6, 4)
-        v.setSpacing(8)
+        v.setSpacing(10)
+
+        hero = QtWidgets.QFrame()
+        hero.setObjectName("SketchUpHeroCard")
+        hl = QtWidgets.QVBoxLayout(hero)
+        hl.setContentsMargins(16, 14, 16, 14)
+        hl.setSpacing(10)
+
+        top_row = QtWidgets.QHBoxLayout()
+        top_row.setSpacing(12)
+        self._su_emblem = QtWidgets.QLabel()
+        self._su_emblem.setFixedSize(36, 36)
+        top_row.addWidget(self._su_emblem)
+
+        title_col = QtWidgets.QVBoxLayout()
+        title_col.setContentsMargins(0, 0, 0, 0)
+        title_col.setSpacing(2)
         head = QtWidgets.QLabel("SketchUp 3D Warehouse")
-        _scale_font(head, 1.3, bold=True)
-        v.addWidget(head)
-        text = QtWidgets.QLabel(
-            "Trimble's 3D Warehouse holds millions of SketchUp models. Other apps can't search it, and its downloads "
-            "need your own Trimble ID, so SketchMapper opens it for you and takes in what you download: pick "
-            "Download on a model's page (a SketchUp .skp, Collada .dae, Google Earth .kmz or .zip) and it comes in "
-            "under Downloaded, ready to place.")
-        text.setWordWrap(True)
-        v.addWidget(text)
-        row = QtWidgets.QHBoxLayout()
+        head.setObjectName("SketchUpTitle")
+        title_col.addWidget(head)
+        self.su_subtitle = QtWidgets.QLabel(
+            "Search Trimble's library with your Trimble ID — downloads auto-import ready to place."
+        )
+        self.su_subtitle.setObjectName("SketchUpSubtitle")
+        self.su_subtitle.setWordWrap(True)
+        title_col.addWidget(self.su_subtitle)
+        top_row.addLayout(title_col, 1)
+
+        self.su_back_btn = _ghost_button(
+            "← Studio",
+            "Return to the quick-launch cards",
+            self._hide_sketchup_web,
+            auto_default=False,
+            name="SketchUpBackStudio",
+        )
+        self.su_back_btn.setVisible(False)
+        top_row.addWidget(self.su_back_btn, 0, Qt.AlignVCenter)
+
+        self.su_watch_pill = QtWidgets.QLabel("● Auto-import active")
+        self.su_watch_pill.setObjectName("SketchUpWatchPill")
+        self.su_watch_pill.setProperty("suWatchState", "on")
+        top_row.addWidget(self.su_watch_pill, 0, Qt.AlignVCenter)
+        hl.addLayout(top_row)
+
+        search_row = QtWidgets.QHBoxLayout()
+        search_row.setSpacing(8)
         self.su_search = QtWidgets.QLineEdit()
         self.su_search.setObjectName("SketchUpSearch")
-        self.su_search.setPlaceholderText("Search 3D Warehouse: bench, car, tree, lamp post…")
+        self.su_search.setMinimumHeight(38)
+        self.su_search.setPlaceholderText("Search 3D Warehouse: bench, palm tree, car, lamp post…")
         self.su_search.setClearButtonEnabled(True)
         self.su_search.returnPressed.connect(lambda: self.host.open_sketchup_warehouse(self.su_search.text()))
-        row.addWidget(self.su_search, 1)
-        self.su_browser_btn = _ghost_button(
-            "Search in my browser",
-            "Opens the search in your own browser, where you are signed in to Trimble",
-            lambda: self.host.open_sketchup_warehouse(self.su_search.text()),
-            name="SketchUpInBrowser",
-        )
-        row.addWidget(self.su_browser_btn)
+        search_row.addWidget(self.su_search, 1)
+
+        self.su_browser_btn = QtWidgets.QPushButton("Search in my browser")
+        self.su_browser_btn.setObjectName("SketchUpInBrowser")
+        self.su_browser_btn.setProperty("primary", True)
+        self.su_browser_btn.setAutoDefault(False)
+        self.su_browser_btn.setCursor(Qt.PointingHandCursor)
+        self.su_browser_btn.setMinimumHeight(38)
+        self.su_browser_btn.setToolTip("Opens the search in your own browser, where you are signed in to Trimble")
+        self.su_browser_btn.clicked.connect(lambda: self.host.open_sketchup_warehouse(self.su_search.text()))
+        search_row.addWidget(self.su_browser_btn)
+
         self.su_inside_btn = _ghost_button(
             "Show it here",
             "3D Warehouse inside SketchMapper: sign in with your own Trimble ID; a download comes straight in. "
             "If signing in doesn't work here, use your browser.",
             lambda: self.show_web(self.su_search.text()),
+            auto_default=False,
             name="SketchUpInside",
         )
+        self.su_inside_btn.setMinimumHeight(38)
         self.su_inside_btn.setVisible(web.available())
-        row.addWidget(self.su_inside_btn)
-        v.addLayout(row)
-        self.watch_box = QtWidgets.QCheckBox()
-        self.watch_box.setObjectName("WatchDownloads")
-        self.watch_box.setChecked(True)
-        self.watch_box.toggled.connect(lambda on: self.host._wh_watch_box(on))
-        v.addWidget(self.watch_box)
-        self.su_note = QtWidgets.QLabel(
-            "SketchUp 2021 and newer .skp files open as they are. For an older model pick Collada (.dae) or Google "
-            "Earth (.kmz) when you download, or set up the SketchUp SDK (☰ File › SketchUp files…).")
-        self.su_note.setWordWrap(True)
-        self.su_note.setProperty("muted", True)
-        v.addWidget(self.su_note)
-        self.su_status = QtWidgets.QLabel("")
+        search_row.addWidget(self.su_inside_btn)
+        hl.addLayout(search_row)
+
+        self.su_chips_bar = QtWidgets.QWidget()
+        chips_lay = QtWidgets.QHBoxLayout(self.su_chips_bar)
+        chips_lay.setContentsMargins(0, 2, 0, 0)
+        chips_lay.setSpacing(6)
+        pop_lbl = QtWidgets.QLabel("Popular:")
+        pop_lbl.setProperty("suMuted", True)
+        chips_lay.addWidget(pop_lbl)
+        self.su_quick_chips: dict[str, QtWidgets.QPushButton] = {}
+        for label in wp.SKETCHUP_CHIPS:
+            chip = QtWidgets.QPushButton(label)
+            chip.setProperty("suChip", True)
+            chip.setAutoDefault(False)
+            chip.setCursor(Qt.PointingHandCursor)
+            chip.clicked.connect(lambda _c=False, q=label: self._launch_sketchup_query(q))
+            self.su_quick_chips[label] = chip
+            chips_lay.addWidget(chip)
+        chips_lay.addStretch(1)
+        hl.addWidget(self.su_chips_bar)
+        v.addWidget(hero)
+
+        self.su_status = _AutoHideLabel("")
         self.su_status.setObjectName("SketchUpStatus")
         self.su_status.setWordWrap(True)
+        self.su_status.setSizePolicy(QtWidgets.QSizePolicy.Preferred, QtWidgets.QSizePolicy.Maximum)
+        self.su_status.setVisible(False)
         v.addWidget(self.su_status)
+
+        self.su_bento = QtWidgets.QWidget()
+        self.su_bento.setObjectName("SketchUpBento")
+        bento = QtWidgets.QHBoxLayout(self.su_bento)
+        bento.setContentsMargins(0, 0, 0, 0)
+        bento.setSpacing(10)
+        bento.addWidget(self._make_su_watcher_card(), 1)
+        bento.addWidget(self._make_su_categories_card(), 1)
+        bento.addWidget(self._make_su_formats_card(), 1)
+        v.addWidget(self.su_bento, 1)
+
         self.su_holder = QtWidgets.QVBoxLayout()
-        v.addLayout(self.su_holder, 1)
-        v.addStretch(0)
+        self.su_holder.setContentsMargins(0, 0, 0, 0)
+        v.addLayout(self.su_holder, 0)
+        self._refresh_sketchup_icons(self._studio_palette)
         return page
+
+    @staticmethod
+    def _su_bento_card(name: str, kicker: str, title: str) -> tuple[QtWidgets.QFrame, QtWidgets.QVBoxLayout]:
+        card = QtWidgets.QFrame()
+        card.setObjectName(name)
+        card.setProperty("suBentoCard", True)
+        lay = QtWidgets.QVBoxLayout(card)
+        lay.setContentsMargins(16, 14, 16, 14)
+        lay.setSpacing(9)
+        for text, prop in ((kicker, "suKicker"), (title, "suCardTitle")):
+            lbl = QtWidgets.QLabel(text)
+            lbl.setProperty(prop, True)
+            lay.addWidget(lbl)
+        return card, lay
+
+    def _make_su_watcher_card(self) -> QtWidgets.QFrame:
+        card, wl = self._su_bento_card("SketchUpWatcherCard", "LIVE DOWNLOADS WATCHER", "Auto-Import Downloads")
+
+        self.watch_box = QtWidgets.QCheckBox("Watch Downloads && auto-import")
+        self.watch_box.setObjectName("WatchDownloads")
+        self.watch_box.setChecked(True)
+        self.watch_box.setCursor(Qt.PointingHandCursor)
+        self.watch_box.toggled.connect(lambda on: self.host._wh_watch_box(on))
+        wl.addWidget(self.watch_box)
+
+        folder_box = QtWidgets.QFrame()
+        folder_box.setObjectName("SketchUpFolderBox")
+        fl = QtWidgets.QVBoxLayout(folder_box)
+        fl.setContentsMargins(10, 8, 10, 8)
+        fl.setSpacing(2)
+        f_kicker = QtWidgets.QLabel("WATCHING FOLDER")
+        f_kicker.setProperty("suMuted", True)
+        _scale_font(f_kicker, 0.78, bold=True)
+        fl.addWidget(f_kicker)
+        self.su_folder_label = QtWidgets.QLabel("")
+        self.su_folder_label.setObjectName("SketchUpFolderPath")
+        self.su_folder_label.setWordWrap(True)
+        self.su_folder_label.setSizePolicy(QtWidgets.QSizePolicy.Ignored, QtWidgets.QSizePolicy.Maximum)
+        fl.addWidget(self.su_folder_label)
+        wl.addWidget(folder_box)
+
+        steps = (
+            ("1", "Search & Download", "Pick Download on Trimble 3D Warehouse"),
+            ("2", "Auto-Detected", "Watcher catches new model files"),
+            ("3", "Click to Place", "Lands on cursor & under Downloaded"),
+        )
+        for num, heading, desc in steps:
+            srow = QtWidgets.QHBoxLayout()
+            srow.setSpacing(8)
+            badge = QtWidgets.QLabel(num)
+            badge.setProperty("suStepBadge", True)
+            badge.setAlignment(Qt.AlignCenter)
+            badge.setFixedSize(20, 20)
+            srow.addWidget(badge, 0, Qt.AlignTop)
+            stext = QtWidgets.QLabel(f"<b>{heading}</b> — {desc}")
+            stext.setProperty("suMuted", True)
+            stext.setWordWrap(True)
+            srow.addWidget(stext, 1)
+            wl.addLayout(srow)
+
+        wl.addStretch(1)
+        self.su_watcher_status = QtWidgets.QLabel("● Listening for new models")
+        self.su_watcher_status.setObjectName("SketchUpWatcherStatus")
+        self.su_watcher_status.setProperty("suWatchState", "on")
+        wl.addWidget(self.su_watcher_status)
+        return card
+
+    def _make_su_categories_card(self) -> QtWidgets.QFrame:
+        card, cl = self._su_bento_card("SketchUpCategoriesCard", "QUICK CATEGORY STARTERS", "Jump into a topic")
+        cat_sub = QtWidgets.QLabel("One click opens pre-filtered results in Trimble 3D Warehouse.")
+        cat_sub.setProperty("suMuted", True)
+        cat_sub.setWordWrap(True)
+        cl.addWidget(cat_sub)
+
+        cat_grid = QtWidgets.QGridLayout()
+        cat_grid.setHorizontalSpacing(8)
+        cat_grid.setVerticalSpacing(10)
+        self.su_category_buttons: dict[str, QtWidgets.QPushButton] = {}
+        for i, (key, label, _color) in enumerate(wp.SKETCHUP_CATEGORIES):
+            btn = QtWidgets.QPushButton(label)
+            btn.setProperty("suCatBtn", True)
+            btn.setAutoDefault(False)
+            btn.setCursor(Qt.PointingHandCursor)
+            btn.setMinimumHeight(52)
+            btn.setIconSize(QtCore.QSize(24, 24))
+            btn.clicked.connect(lambda _c=False, q=label: self._launch_sketchup_query(q))
+            self.su_category_buttons[key] = btn
+            cat_grid.addWidget(btn, i // 2, i % 2)
+        cl.addLayout(cat_grid)
+        cl.addStretch(1)
+        cat_tip = QtWidgets.QLabel("Tip: download any model and it appears under Downloaded automatically.")
+        cat_tip.setProperty("suMuted", True)
+        cat_tip.setWordWrap(True)
+        cl.addWidget(cat_tip)
+        return card
+
+    def _make_su_formats_card(self) -> QtWidgets.QFrame:
+        card, ml = self._su_bento_card("SketchUpFormatsCard", "FORMATS & LOCAL IMPORT", "Supported file formats")
+
+        fmt_grid = QtWidgets.QGridLayout()
+        fmt_grid.setSpacing(6)
+        for i, (label, is_native) in enumerate(wp.SKETCHUP_FORMATS):
+            pill = QtWidgets.QLabel(f"✓ {label}")
+            pill.setProperty("suFormatNative" if is_native else "suFormatPill", True)
+            pill.setAlignment(Qt.AlignCenter)
+            fmt_grid.addWidget(pill, i // 2, i % 2)
+        ml.addLayout(fmt_grid)
+
+        self.su_note = QtWidgets.QLabel(
+            "SketchUp 2021 and newer .skp files open as they are. For an older model pick Collada (.dae) or Google "
+            "Earth (.kmz) when you download, or set up the SketchUp SDK (☰ File › SketchUp files…)."
+        )
+        self.su_note.setWordWrap(True)
+        self.su_note.setProperty("muted", True)
+        self.su_note.setProperty("suMuted", True)
+        ml.addWidget(self.su_note)
+
+        ml.addStretch(1)
+        import_box = QtWidgets.QFrame()
+        import_box.setObjectName("SketchUpImportBox")
+        il = QtWidgets.QVBoxLayout(import_box)
+        il.setContentsMargins(10, 10, 10, 10)
+        il.setSpacing(6)
+        imp_lbl = QtWidgets.QLabel("Already have a 3D model file on disk?")
+        imp_lbl.setProperty("suMuted", True)
+        imp_lbl.setWordWrap(True)
+        il.addWidget(imp_lbl)
+        self.su_import_btn = _ghost_button(
+            "Bring in a file…",
+            "Add a local model file (.skp, .dae, .kmz, .glb, .obj, .zip …) to Downloaded and place it",
+            lambda: self.host.bring_in_warehouse_file_dialog(),
+            auto_default=False,
+            name="SketchUpBringInFile",
+        )
+        il.addWidget(self.su_import_btn)
+        ml.addWidget(import_box)
+        return card
+
+    def _refresh_sketchup_icons(self, pal: wp.StudioPalette) -> None:
+        if hasattr(self, "_su_emblem"):
+            self._su_emblem.setPixmap(wp.draw_globe_emblem(36, dark=pal.dark))
+        for key, _label, color in wp.SKETCHUP_CATEGORIES:
+            btn = getattr(self, "su_category_buttons", {}).get(key)
+            if btn is not None:
+                btn.setIcon(wp.draw_category_icon(key, color, dark=pal.dark, size=24))
+
+    def _launch_sketchup_query(self, query: str) -> None:
+        self.su_search.setText(query)
+        self.host.open_sketchup_warehouse(query)
+
+    def _set_sketchup_web_mode(self, open_web: bool) -> None:
+        self.su_bento.setVisible(not open_web)
+        self.su_chips_bar.setVisible(not open_web)
+        self.su_subtitle.setVisible(not open_web)
+        self.su_note.setVisible(not open_web)
+        self.su_back_btn.setVisible(open_web)
+        self.su_layout.setStretchFactor(self.su_bento, 0 if open_web else 1)
+        self.su_layout.setStretchFactor(self.su_holder, 1 if open_web else 0)
+
+    def _hide_sketchup_web(self) -> None:
+        if self.web is not None:
+            self.web.hide()
+        self._set_sketchup_web_mode(False)
 
     def set_watch_text(self, folder, on: bool):
         self.watch_box.blockSignals(True)
         self.watch_box.setChecked(on)
         self.watch_box.blockSignals(False)
-        self.watch_box.setText(f"Watch my Downloads folder ({folder}) and bring in new models")
+        self.watch_box.setText("Watch Downloads && auto-import")
+        self.watch_box.setToolTip(f"Watch my Downloads folder ({folder}) and bring in new models")
+        self.su_folder_label.setText(str(folder))
+        state = "on" if on else "off"
+        self.su_watch_pill.setText("● Auto-import active" if on else "○ Auto-import paused")
+        self.su_watcher_status.setText("● Listening for new models" if on else "○ Auto-import paused")
+        for pill in (self.su_watch_pill, self.su_watcher_status):
+            pill.setProperty("suWatchState", state)
+            pill.style().unpolish(pill)
+            pill.style().polish(pill)
+            pill.update()
 
     def show_web(self, query: str = "") -> bool:
         """3D Warehouse inside the window (Qt WebEngine); False when not installed."""
@@ -1601,9 +1846,9 @@ class WarehouseWindow(QtWidgets.QDialog):
             self.web.downloaded.connect(lambda path: self.host.bring_in_warehouse_file(path, wh.SKETCHUP))
             self.web.note.connect(self.su_status.setText)
             self.su_holder.addWidget(self.web, 1)
-            self.su_note.setVisible(False)
         else:
             self.web.go(web.search_url(query))
+        self._set_sketchup_web_mode(True)
         self.web.show()
         return True
 

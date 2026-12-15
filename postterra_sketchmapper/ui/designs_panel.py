@@ -315,13 +315,17 @@ TILE_LINE = 16  # characters a tile's name may take on one line; a longer name g
 
 
 def tile_text(name: str, limit: int = TILE_LINE) -> str:
-    """A tile's caption: *name* as it is, or broken at the space that leaves the shorter longest line (a long
-    name on one line would make its column, and so the whole panel, wider than the room it has)."""
+    """Wrap *name* at spaces so no line exceeds *limit* characters when it can be split; otherwise a long
+    caption would widen its column and the whole panel."""
     if len(name) <= limit or " " not in name:
         return name
     cuts = [i for i, ch in enumerate(name) if ch == " "]
     i = min(cuts, key=lambda c: (max(c, len(name) - c - 1), abs(c - len(name) / 2)))
-    return name[:i] + "\n" + name[i + 1:]
+    left, right = name[:i], name[i + 1:]
+    if max(len(left), len(right)) > limit:
+        left = tile_text(left, limit)
+        right = tile_text(right, limit)
+    return left + "\n" + right
 
 
 @lru_cache(maxsize=1)

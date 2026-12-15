@@ -155,7 +155,7 @@ def load_las(path) -> PointCloud:
     colors = None
     if {"red", "green", "blue"} <= dims:
         rgb = np.column_stack([np.asarray(las.red), np.asarray(las.green), np.asarray(las.blue)])
-        if rgb.max() > 255:
+        if rgb.size and rgb.max() > 255:
             rgb = rgb // 257
         colors = rgb.astype(np.uint8) if rgb.any() else None
 
@@ -220,6 +220,8 @@ def load_bin(path, layout: str = "auto") -> PointCloud:
 
 def load_xyz_text(path) -> PointCloud:
     arr = np.loadtxt(path, comments="//", ndmin=2, usecols=None)
+    if arr.size == 0 or arr.shape[1] < 3:
+        raise ValueError(f"{Path(path).name} has no valid XYZ points.")
     xyz = arr[:, :3].astype(np.float64)
     colors = None
     if arr.shape[1] >= 6 and arr[:, 3:6].max() <= 255:

@@ -117,3 +117,114 @@ def test_community_online_setup_button_and_dialog(qapp, tmp_path):
     assert host.community.catalog_base == "https://raw.githubusercontent.com/Anthony03s/sketchmapper-community/main/"
     dlg.close()
     view.close()
+
+
+def test_community_button_and_unavailable_copy(qapp):
+    view = CommunityView()
+    assert view.online_btn.text() == "Connect…"
+    assert "GitHub" not in view.online_btn.toolTip()
+
+    local_entry = cm.Entry(
+        id="local-1",
+        kind="component",
+        name="Courtyard Bench",
+        category="Furniture",
+        author="Studio",
+        local="local",
+    )
+    view.show_entries([local_entry], "unavailable", downloaded={"local-1"})
+    assert "No internet" not in view.status.text()
+    assert "1 preset" in view.status.text()
+    assert "HTTP" not in view.status.text()
+    view.close()
+
+
+def test_community_dialog_default_view_is_non_it(qapp, tmp_path):
+    class _StubHost:
+        def __init__(self):
+            self.community = cm.Community(None, tmp_path / "comm")
+
+        def refresh_community(self, force=False):
+            pass
+
+    dlg = CommunityOnlineDialog(_StubHost())
+    assert dlg.windowTitle() == "Community Library — Connection"
+    assert dlg.advanced_toggle.isChecked() is False
+    assert dlg.advanced_box.isHidden() is True
+    assert dlg.save_btn.text() == "Save && Connect"
+    assert dlg.test_btn.text() == "Check Connection"
+    assert dlg.official_btn.text() == "Use Official Library"
+
+    visible_text = "\n".join(
+        lbl.text() for lbl in dlg.findChildren(QtWidgets.QLabel)
+        if not lbl.isHidden() and not dlg.advanced_box.isAncestorOf(lbl)
+    )
+    for jargon in ("index.json", "HTTP 404", "workers.dev", "GitHub", ".ps1", "raw.githubusercontent"):
+        assert jargon.lower() not in visible_text.lower()
+    dlg.close()
+
+
+def test_community_dialog_official_button_and_advanced_toggle(qapp, tmp_path):
+    class _StubHost:
+        def __init__(self):
+            self.community = cm.Community(None, tmp_path / "comm")
+
+        def refresh_community(self, force=False):
+            pass
+
+    dlg = CommunityOnlineDialog(_StubHost())
+    dlg.catalog_edit.setText("https://example.com/team-library")
+    dlg.official_btn.click()
+    assert dlg.catalog_edit.text() == ""
+    assert "official" in dlg.status_lbl.text().lower()
+
+    assert dlg.advanced_box.isHidden() is True
+    dlg.advanced_toggle.click()
+    assert dlg.advanced_toggle.isChecked() is True
+    assert dlg.advanced_box.isHidden() is False
+    assert dlg.github_btn.text() == "1. Create Free Library Page ↗"
+    assert dlg.starter_btn.text() == "2. Create Starter Pack Folder…"
+    assert dlg.relay_edit.isHidden() is False
+
+    dlg.advanced_toggle.click()
+    assert dlg.advanced_toggle.isChecked() is False
+    assert dlg.advanced_box.isHidden() is True
+    dlg.close()
+
+
+def test_community_dialog_friendly_connection_checks_and_validation(qapp, tmp_path, monkeypatch):
+    class _StubHost:
+        def __init__(self):
+            self.refreshed = 0
+            self.community = cm.Community(None, tmp_path / "comm")
+
+        def refresh_community(self, force=False):
+            self.refreshed += 1
+
+    host = _StubHost()
+    dlg = CommunityOnlineDialog(host)
+
+    cases = [
+        ({"ok": True, "status_code": 200, "status": "online", "url": "https://example.com/index.json",
+          "preset_count": 8, "reason": "Connected"}, "8 community models"),
+        ({"ok": False, "status_code": 404, "status": "not_found", "url": "https://example.com/index.json",
+          "preset_count": 0, "reason": "Not online"}, "isn't online yet"),
+        ({"ok": False, "status_code": 0, "status": "offline", "url": "https://example.com/index.json",
+          "preset_count": 0, "reason": "Offline"}, "No internet right now"),
+        ({"ok": False, "status_code": None, "status": "invalid", "url": "",
+          "preset_count": 0, "reason": "Invalid catalog address"}, "valid library link"),
+    ]
+    for payload, expected in cases:
+        monkeypatch.setattr(cm, "probe_catalog_url", lambda _raw, p=payload: p)
+        dlg.test_btn.click()
+        text = dlg.status_lbl.text()
+        assert expected in text
+        assert "HTTP 404" not in text
+        assert "index.json" not in text
+        assert "https://example.com" not in text
+
+    dlg.catalog_edit.setText("not-a-valid-link")
+    dlg.save_btn.click()
+    assert host.refreshed == 0
+    assert "valid library link" in dlg.status_lbl.text()
+    dlg.close()

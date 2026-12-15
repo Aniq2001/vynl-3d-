@@ -28,6 +28,7 @@ from PySide6.QtCore import Qt
 
 from . import motion, store
 from . import theme as th
+from ..qt_env import set_windows_app_id
 
 APP_NAME = "PostTerra SketchMapper"
 ICONS = Path(__file__).resolve().parent.parent / "icons"
@@ -451,11 +452,16 @@ class StartCard(QtWidgets.QWidget):
 
 def show_start_card() -> StartCard:
     """Make the QApplication (if there is none yet), show the card in the saved theme and paint it at once."""
+    set_windows_app_id()  # must run before QApplication / first window so Windows taskbar shows our icon
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication(sys.argv)
     app.setApplicationName(APP_NAME)
+    if APP_ICON.exists():
+        app.setWindowIcon(QtGui.QIcon(str(APP_ICON)))
     name = store.theme()
     th.apply_theme(app, name)
     card = StartCard(name, animate=motion.enabled())
+    if APP_ICON.exists():
+        card.setWindowIcon(app.windowIcon())
     card.show_card()
     for _ in range(3):
         app.processEvents()

@@ -245,3 +245,24 @@ def configure_qt_env(
         target["QT_QPA_PLATFORM"] = cleaned_default
 
     return target
+
+
+APP_USER_MODEL_ID = "PostTerra.SketchMapper"
+
+
+def set_windows_app_id(app_id: str = APP_USER_MODEL_ID) -> bool:
+    """Register the Windows AppUserModelID before QApplication or any window is created.
+
+    Without this call before the first window/QApplication, Windows groups Python-launched
+    windows under python.exe / pythonw.exe and displays the Python icon on the taskbar.
+    """
+    if sys.platform != "win32":
+        return False
+    try:
+        import ctypes
+        shell32 = ctypes.windll.shell32
+        shell32.SetCurrentProcessExplicitAppUserModelID.argtypes = [ctypes.c_wchar_p]
+        shell32.SetCurrentProcessExplicitAppUserModelID.restype = ctypes.c_long
+        return shell32.SetCurrentProcessExplicitAppUserModelID(app_id) == 0
+    except (AttributeError, OSError):
+        return False

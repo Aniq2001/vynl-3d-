@@ -1,4 +1,4 @@
-"""The pets' drawings: a cat, a dog, a penguin, a chibi girl (the waifu) and a chibi cat-girl (the neko), each sitting, walking, sleeping or hopping, in the app's flat style
+"""The pets' drawings: a cat, a dog, a penguin, a chibi girl (the waifu) and a chibi wolf-girl (Wolf Chibi), each sitting, walking, sleeping or hopping, in the app's flat style
 with a thin outline (readable on light and dark themes). Drawn with QPainter in a 32 x 24 unit box, standing on its
 bottom edge and facing right (:func:`paint` mirrors it to face left)."""
 from __future__ import annotations
@@ -21,8 +21,8 @@ WAIFU = {"hair": "#93b6f2", "hair_dark": "#6a8bd6", "hair_light": "#c4d8fa", "sk
          "coat": "#f6f7fa", "coat_shade": "#d9dee8", "dark": "#2e3040", "line": "#3a3c55", "line_dark": "#9aa3c2",
          "eye": "#4a7ff0", "eye_dark": "#2a4cb4", "pupil": "#1b2a66", "cheek": "#f6a9b8", "mouth": "#d06a7c",
          "badge": "#bfe3ff"}
-NEKO = {"hair": "#1b110a", "hair_hi": "#4a301f", "ear_inner": "#824e28", "ear_inner_hi": "#a16536",
-        "skin": "#cf964e", "cheek": "#d87d5e", "body": "#301e14", "body_hi": "#462d1e",
+WOLF = {"hair": "#1b110a", "hair_hi": "#4a301f", "ear_inner": "#824e28", "ear_inner_hi": "#a16536",
+        "tail_tip": "#5a3720", "skin": "#cf964e", "cheek": "#d87d5e", "body": "#301e14", "body_hi": "#462d1e",
         "emblem": "#faf7f2", "ink": "#160d08", "line": "#120a06", "line_dark": "#aa8c70",
         "body_line_dark": "#80654e", "mouth_open": "#b95c4e"}
 
@@ -589,29 +589,68 @@ def _waifu(p, pose, t, blink, look, happy, dark):
     _waifu_head(p, c, hx, hy, blink, look, happy or hop)
 
 
-# ---------------------------------------------------------------------------------------------- neko
-# a chibi dark-espresso cat-girl: tall pointy ears with warm chestnut inner tufts, lush layered dark hair fanning out
-# behind her, warm golden-tan face with iconic big round hollow-outlined eyes (tiny outer lash ticks) and a tiny ^
-# mouth, dark-espresso chibi bodysuit with a tiny white chest puff, and a golden chicken drumstick toy.
-N_LINE = 0.52
+# ---------------------------------------------------------------------------------------------- wolf chibi
+# a chibi dark-espresso wolf-girl: tall fluffy pointy wolf ears with warm chestnut inner tufts, bushy wagging dark wolf
+# tail, lush layered dark hair fanning out behind her, warm golden-tan face with iconic big round hollow-outlined eyes
+# (tiny outer lash ticks) and a tiny ^ mouth, dark-espresso chibi bodysuit with a tiny white chest puff, and a golden
+# chicken drumstick toy.
+WOLF_LINE = 0.52
 
 
-def _nfill(p, path, fill, line, width=N_LINE):
+def _wffill(p, path, fill, line, width=WOLF_LINE):
     p.setBrush(QtGui.QColor(fill))
     p.setPen(_pen(line, width) if line else Qt.NoPen)
     p.drawPath(path)
 
 
-def _nstroke(p, path, color, width, line):
+def _wfstroke(p, path, color, width, line):
     p.setBrush(Qt.NoBrush)
     if line:
-        p.setPen(_pen(line, width + 2 * N_LINE))
+        p.setPen(_pen(line, width + 2 * WOLF_LINE))
         p.drawPath(path)
     p.setPen(_pen(color, width))
     p.drawPath(path)
 
 
-def _neko_hair_back_path(hx, hy, sway, end_y=22.4) -> QtGui.QPainterPath:
+def _wolf_tail(p, c, bx, by, t, pose, happy):
+    """Bushy fluffy dark-espresso wolf tail peeking out behind her on the left, wagging with mood."""
+    if pose == "sleep":
+        # curled snugly low beside her as she sleeps
+        tail = QtGui.QPainterPath(QPointF(bx, by))
+        tail.cubicTo(QPointF(bx - 3.6, by + 0.8), QPointF(bx - 6.8, by - 0.6), QPointF(bx - 7.8, by - 3.0))
+        tail.quadTo(QPointF(bx - 6.0, by - 3.4), QPointF(bx - 5.2, by - 2.4))
+        tail.quadTo(QPointF(bx - 4.0, by - 3.5), QPointF(bx - 1.6, by - 2.2))
+        tail.quadTo(QPointF(bx - 0.4, by - 1.2), QPointF(bx, by))
+        tail.closeSubpath()
+        _wffill(p, tail, c["hair"], c["line"])
+        p.setPen(_pen(c["tail_tip"], 0.48))
+        p.setBrush(Qt.NoBrush)
+        p.drawLine(QPointF(bx - 5.8, by - 1.8), QPointF(bx - 3.6, by - 1.1))
+        return
+    fast = happy or pose in ("run", "play", "bow", "hop", "happy")
+    wag = math.sin(t * (14.0 if fast else 4.2)) * (16.0 if fast else 7.5)
+    base_ang = -10.0 if pose == "run" else (12.0 if pose in ("play", "bow", "hop", "happy") else 0.0)
+    p.save()
+    p.translate(bx, by)
+    p.rotate(base_ang + wag)
+    # plush tufted wolf tail silhouette curving upward-left
+    tail = QtGui.QPainterPath(QPointF(0.0, 0.4))
+    tail.cubicTo(QPointF(-3.4, 0.8), QPointF(-6.4, -1.6), QPointF(-7.2, -5.2))
+    tail.quadTo(QPointF(-5.6, -5.6), QPointF(-4.6, -4.6))
+    tail.quadTo(QPointF(-5.2, -6.2), QPointF(-3.8, -6.8))
+    tail.cubicTo(QPointF(-2.2, -5.2), QPointF(-1.8, -2.6), QPointF(0.4, -1.4))
+    tail.closeSubpath()
+    _wffill(p, tail, c["hair"], c["line"])
+    # subtle warm chestnut-espresso fur tuft sheen near tail tip
+    p.setBrush(Qt.NoBrush)
+    p.setPen(_pen(c["tail_tip"], 0.55))
+    tuft = QtGui.QPainterPath(QPointF(-5.8, -4.4))
+    tuft.quadTo(QPointF(-4.4, -3.0), QPointF(-2.6, -2.0))
+    p.drawPath(tuft)
+    p.restore()
+
+
+def _wolf_hair_back_path(hx, hy, sway, end_y=22.4) -> QtGui.QPainterPath:
     """Long layered dark-espresso hair fanning out behind her head and body with jagged chibi tips."""
     s = sway
     y_mid = hy + 5.8
@@ -619,10 +658,10 @@ def _neko_hair_back_path(hx, hy, sway, end_y=22.4) -> QtGui.QPainterPath:
     hair.cubicTo(QPointF(hx - 7.8, hy + 0.6), QPointF(hx - 7.6, hy + 2.6), QPointF(hx - 9.2 + 0.25 * s, hy + 3.4))
     hair.quadTo(QPointF(hx - 7.4 + 0.2 * s, hy + 4.4), QPointF(hx - 7.8 + 0.3 * s, y_mid))
     hair.cubicTo(QPointF(hx - 9.4 + 0.5 * s, hy + 8.6), QPointF(hx - 10.6 + 0.8 * s, end_y - 2.8),
-                 QPointF(hx - 11.4 + s, end_y - 1.6))
-    hair.quadTo(QPointF(hx - 9.4 + 0.9 * s, end_y - 0.6), QPointF(hx - 8.4 + 0.85 * s, end_y))
-    hair.quadTo(QPointF(hx - 6.8 + 0.75 * s, end_y - 1.3), QPointF(hx - 5.4 + 0.65 * s, end_y + 0.2))
-    hair.quadTo(QPointF(hx - 3.6 + 0.4 * s, end_y - 1.4), QPointF(hx - 1.2 + 0.2 * s, end_y - 0.8))
+                 QPointF(hx - 11.2 + s, end_y - 1.6))
+    hair.quadTo(QPointF(hx - 9.2 + 0.9 * s, end_y - 0.6), QPointF(hx - 8.2 + 0.85 * s, end_y))
+    hair.quadTo(QPointF(hx - 6.6 + 0.75 * s, end_y - 1.3), QPointF(hx - 5.2 + 0.65 * s, end_y + 0.2))
+    hair.quadTo(QPointF(hx - 3.4 + 0.4 * s, end_y - 1.4), QPointF(hx - 1.2 + 0.2 * s, end_y - 0.8))
     hair.lineTo(QPointF(hx + 2.0 + 0.2 * s, end_y - 0.8))
     hair.quadTo(QPointF(hx + 4.2 + 0.35 * s, end_y - 1.3), QPointF(hx + 5.6 + 0.55 * s, end_y - 0.1))
     hair.quadTo(QPointF(hx + 7.2 + 0.6 * s, end_y - 1.2), QPointF(hx + 8.8 + 0.75 * s, end_y - 1.4))
@@ -634,11 +673,11 @@ def _neko_hair_back_path(hx, hy, sway, end_y=22.4) -> QtGui.QPainterPath:
     return hair
 
 
-def _neko_hair_back(p, c, hx, hy, sway, end_y=22.4):
+def _wolf_hair_back(p, c, hx, hy, sway, end_y=22.4):
     """Draw the fanning layered back hair with subtle warm-espresso layer strokes."""
     s = sway
-    hair = _neko_hair_back_path(hx, hy, sway, end_y)
-    _nfill(p, hair, c["hair"], c["line"])
+    hair = _wolf_hair_back_path(hx, hy, sway, end_y)
+    _wffill(p, hair, c["hair"], c["line"])
     p.setBrush(Qt.NoBrush)
     p.setPen(_pen(c["hair_hi"], 0.42))
     for k, dx_end in ((-6.8, -1.6), (-4.8, -0.9), (5.2, 1.0)):
@@ -648,32 +687,34 @@ def _neko_hair_back(p, c, hx, hy, sway, end_y=22.4):
         p.drawPath(strand)
 
 
-def _neko_ear_paths(hx, hy, droop=0.0):
-    """Outer ear silhouettes and warm chestnut fluffy inner ear tuft paths."""
-    le = QtGui.QPainterPath(QPointF(hx - 5.5, hy - 2.4))
-    le.quadTo(QPointF(hx - 6.1, hy - 6.2 + droop), QPointF(hx - 5.1, hy - 8.9 + droop))
-    le.quadTo(QPointF(hx - 2.7, hy - 7.1 + droop * 0.6), QPointF(hx - 1.2, hy - 4.7))
+def _wolf_ear_paths(hx, hy, droop=0.0):
+    """Tall fluffy pointy wolf ears and scalloped warm chestnut inner ear tuft paths."""
+    le = QtGui.QPainterPath(QPointF(hx - 5.6, hy - 2.3))
+    le.quadTo(QPointF(hx - 6.4, hy - 6.0 + droop), QPointF(hx - 5.2, hy - 9.0 + droop))
+    le.quadTo(QPointF(hx - 2.6, hy - 7.2 + droop * 0.6), QPointF(hx - 1.1, hy - 4.7))
     le.closeSubpath()
-    li = QtGui.QPainterPath(QPointF(hx - 4.8, hy - 3.4))
-    li.quadTo(QPointF(hx - 5.1, hy - 5.8 + droop * 0.8), QPointF(hx - 4.4, hy - 7.2 + droop * 0.9))
-    li.lineTo(QPointF(hx - 3.6, hy - 6.1 + droop * 0.7))
-    li.lineTo(QPointF(hx - 3.2, hy - 6.7 + droop * 0.7))
-    li.lineTo(QPointF(hx - 2.0, hy - 4.7))
+    li = QtGui.QPainterPath(QPointF(hx - 4.9, hy - 3.3))
+    li.quadTo(QPointF(hx - 5.3, hy - 5.8 + droop * 0.8), QPointF(hx - 4.5, hy - 7.3 + droop * 0.9))
+    li.lineTo(QPointF(hx - 3.7, hy - 6.1 + droop * 0.7))
+    li.lineTo(QPointF(hx - 3.2, hy - 6.8 + droop * 0.7))
+    li.lineTo(QPointF(hx - 2.7, hy - 5.8 + droop * 0.5))
+    li.lineTo(QPointF(hx - 1.9, hy - 4.7))
     li.closeSubpath()
-    re = QtGui.QPainterPath(QPointF(hx + 1.2, hy - 4.7))
-    re.quadTo(QPointF(hx + 2.9, hy - 7.1 + droop * 0.6), QPointF(hx + 5.1, hy - 8.9 + droop))
-    re.quadTo(QPointF(hx + 6.1, hy - 6.2 + droop), QPointF(hx + 5.5, hy - 2.4))
+    re = QtGui.QPainterPath(QPointF(hx + 1.1, hy - 4.7))
+    re.quadTo(QPointF(hx + 2.8, hy - 7.2 + droop * 0.6), QPointF(hx + 5.2, hy - 9.0 + droop))
+    re.quadTo(QPointF(hx + 6.4, hy - 6.0 + droop), QPointF(hx + 5.6, hy - 2.3))
     re.closeSubpath()
-    ri = QtGui.QPainterPath(QPointF(hx + 2.0, hy - 4.7))
-    ri.lineTo(QPointF(hx + 3.2, hy - 6.7 + droop * 0.7))
-    ri.lineTo(QPointF(hx + 3.6, hy - 6.1 + droop * 0.7))
-    ri.lineTo(QPointF(hx + 4.4, hy - 7.2 + droop * 0.9))
-    ri.quadTo(QPointF(hx + 5.1, hy - 5.8 + droop * 0.8), QPointF(hx + 4.8, hy - 3.4))
+    ri = QtGui.QPainterPath(QPointF(hx + 1.9, hy - 4.7))
+    ri.lineTo(QPointF(hx + 2.7, hy - 5.8 + droop * 0.5))
+    ri.lineTo(QPointF(hx + 3.2, hy - 6.8 + droop * 0.7))
+    ri.lineTo(QPointF(hx + 3.7, hy - 6.1 + droop * 0.7))
+    ri.lineTo(QPointF(hx + 4.5, hy - 7.3 + droop * 0.9))
+    ri.quadTo(QPointF(hx + 5.3, hy - 5.8 + droop * 0.8), QPointF(hx + 4.9, hy - 3.3))
     ri.closeSubpath()
     return le, li, re, ri
 
 
-def _neko_eyes(p, c, spots, blink, happy, closed):
+def _wolf_eyes(p, c, spots, blink, happy, closed):
     """Signature big round hollow/outlined cartoon eyes filled with skin tone + tiny outer lash ticks."""
     ink = c["ink"]
     if closed or blink or happy:
@@ -700,10 +741,10 @@ def _neko_eyes(p, c, spots, blink, happy, closed):
         p.drawLine(QPointF(x + side * 1.0, y - 1.15), QPointF(x + side * 1.55, y - 1.62))
 
 
-def _neko_head(p, c, hx, hy, blink, look, happy, closed=False, droop=0.0):
-    """Ears, unified outer hair silhouette (seam-free on dark themes), golden-tan face, hollow eyes + ^ mouth, bangs."""
+def _wolf_head(p, c, hx, hy, blink, look, happy, closed=False, droop=0.0):
+    """Fluffy wolf ears, unified outer hair silhouette (seam-free on dark themes), golden-tan face, hollow eyes + ^ mouth, bangs."""
     dx = 0.55 * look
-    le, li, re, ri = _neko_ear_paths(hx, hy, droop=droop)
+    le, li, re, ri = _wolf_ear_paths(hx, hy, droop=droop)
     hood = QtGui.QPainterPath(QPointF(hx - 5.6, hy - 2.4))
     hood.cubicTo(QPointF(hx - 4.4, hy - 5.6), QPointF(hx + 4.4, hy - 5.6), QPointF(hx + 5.6, hy - 2.4))
     hood.cubicTo(QPointF(hx + 6.8, hy + 0.0), QPointF(hx + 6.9, hy + 2.0), QPointF(hx + 8.0, hy + 2.8))
@@ -712,32 +753,25 @@ def _neko_head(p, c, hx, hy, blink, look, happy, closed=False, droop=0.0):
     hood.quadTo(QPointF(hx - 6.2, hy + 3.6), QPointF(hx - 8.2, hy + 2.8))
     hood.cubicTo(QPointF(hx - 6.9, hy + 1.8), QPointF(hx - 6.8, hy + 0.0), QPointF(hx - 5.6, hy - 2.4))
     hood.closeSubpath()
-    # unify ears + hood into one silhouette so the outer rim has zero internal seam across ear bases
     silhouette = hood.united(le).united(re)
-    _nfill(p, silhouette, c["hair"], c["line"])
-    # warm chestnut fluffy inner ear tufts (with subtle lighter center tuft)
-    _nfill(p, li, c["ear_inner"], None)
-    _nfill(p, ri, c["ear_inner"], None)
-    # subtle crown sheen arc
+    _wffill(p, silhouette, c["hair"], c["line"])
+    _wffill(p, li, c["ear_inner"], None)
+    _wffill(p, ri, c["ear_inner"], None)
     p.setBrush(Qt.NoBrush)
     p.setPen(_pen(c["hair_hi"], 0.45))
     hi = QtGui.QPainterPath(QPointF(hx - 3.6, hy - 3.5))
     hi.quadTo(QPointF(hx, hy - 4.6), QPointF(hx + 3.6, hy - 3.5))
     p.drawPath(hi)
-    # warm golden-tan chibi face (generous rounded cheeks)
     face = QtGui.QPainterPath(QPointF(hx - 5.1, hy + 0.3))
     face.cubicTo(QPointF(hx - 5.2, hy - 3.6), QPointF(hx + 5.2, hy - 3.6), QPointF(hx + 5.2, hy + 0.3))
     face.cubicTo(QPointF(hx + 5.3, hy + 3.8), QPointF(hx + 2.8, hy + 4.7), QPointF(hx + 0.2, hy + 4.7))
     face.cubicTo(QPointF(hx - 2.6, hy + 4.7), QPointF(hx - 5.1, hy + 3.8), QPointF(hx - 5.1, hy + 0.3))
     face.closeSubpath()
-    _nfill(p, face, c["skin"], c["ink"], 0.44)
-    # rosy cheek blush when happy
+    _wffill(p, face, c["skin"], c["ink"], 0.44)
     if happy and not closed:
         for bx in (hx - 2.9 + dx * 0.45, hx + 3.7 + dx * 0.45):
-            _nfill(p, _ellipse(bx, hy + 2.75, 0.82, 0.4), c["cheek"], None)
-    # signature hollow eyes (cleanly positioned below forehead arches)
-    _neko_eyes(p, c, ((hx - 1.45 + dx, hy + 1.05), (hx + 2.35 + dx, hy + 1.05)), blink, happy, closed)
-    # signature tiny inverted-V ^ mouth (or tiny joyful open smile when happy)
+            _wffill(p, _ellipse(bx, hy + 2.75, 0.82, 0.4), c["cheek"], None)
+    _wolf_eyes(p, c, ((hx - 1.45 + dx, hy + 1.05), (hx + 2.35 + dx, hy + 1.05)), blink, happy, closed)
     mx, my = hx + 0.45 + dx * 0.35, hy + 3.35
     p.setPen(_pen(c["ink"], 0.48))
     if happy and not closed:
@@ -749,39 +783,38 @@ def _neko_head(p, c, hx, hy, blink, look, happy, closed=False, droop=0.0):
     else:
         p.setBrush(Qt.NoBrush)
         p.drawPolyline([QPointF(mx - 0.52, my + 0.32), QPointF(mx, my - 0.22), QPointF(mx + 0.52, my + 0.32)])
-    # pointed forehead bangs curving cleanly above the big eyes + center pointed lock dipping between them
     bangs = QtGui.QPainterPath(QPointF(hx - 5.4, hy - 2.3))
     bangs.cubicTo(QPointF(hx - 4.0, hy - 5.0), QPointF(hx + 4.0, hy - 5.0), QPointF(hx + 5.4, hy - 2.3))
     for x, y in (
             (hx + 5.9, hy + 2.4),
             (hx + 5.1, hy + 0.9),
             (hx + 4.5, hy - 0.9),
-            (hx + 2.8, hy - 3.0),  # clean high arch over right eye
+            (hx + 2.8, hy - 3.0),
             (hx + 1.3, hy - 0.8),
-            (hx + 0.45, hy + 0.65),  # signature pointed center bang between the eyes
+            (hx + 0.45, hy + 0.65),
             (hx - 0.35, hy - 0.1),
             (hx - 0.85, hy - 1.0),
-            (hx - 2.2, hy - 3.0),  # clean high arch over left eye
+            (hx - 2.2, hy - 3.0),
             (hx - 4.0, hy - 0.9),
             (hx - 4.9, hy + 0.9),
             (hx - 5.8, hy + 2.4),
     ):
         bangs.lineTo(QPointF(x, y))
     bangs.closeSubpath()
-    _nfill(p, bangs, c["hair"], None)
+    _wffill(p, bangs, c["hair"], None)
 
 
-def _neko_arm(p, c, sx, sy, angle, length=3.4):
+def _wolf_arm(p, c, sx, sy, angle, length=3.4):
     """Cute tapered dark-espresso chibi arm from (*sx*, *sy*) at *angle* degrees forward of straight down."""
     a = math.radians(angle)
     ux, uy = math.sin(a), math.cos(a)
     end = QPointF(sx + length * ux, sy + length * uy)
     arm = QtGui.QPainterPath(QPointF(sx, sy))
     arm.lineTo(end)
-    _nstroke(p, arm, c["body"], 1.38, c["body_line"])
+    _wfstroke(p, arm, c["body"], 1.38, c["body_line"])
 
 
-def _neko_legs(p, c, xs, top, phase, swing, lift=0.0):
+def _wolf_legs(p, c, xs, top, phase, swing, lift=0.0):
     """Cute tapered chibi dark-espresso legs/feet from *top* to ground."""
     for k, x in enumerate(xs):
         dx = 0.0 if phase is None else swing * math.sin(phase + (math.pi if k % 2 else 0.0))
@@ -792,17 +825,17 @@ def _neko_legs(p, c, xs, top, phase, swing, lift=0.0):
         leg.quadTo(QPointF(x + dx, foot_y + 0.3), QPointF(x + dx - 0.55, foot_y))
         leg.quadTo(QPointF(x + dx - 0.85, (top + foot_y) * 0.5), QPointF(x + dx - 0.92, top))
         leg.closeSubpath()
-        _nfill(p, leg, c["body"], c["body_line"])
+        _wffill(p, leg, c["body"], c["body_line"])
 
 
-def _neko_emblem(p, c, ex, ey):
+def _wolf_emblem(p, c, ex, ey):
     """Tiny white chest tuft/puff emblem."""
     puff = _ellipse(ex, ey, 0.72, 0.62).united(_ellipse(ex - 0.32, ey - 0.2, 0.42, 0.42)).united(
         _ellipse(ex + 0.32, ey - 0.2, 0.42, 0.42))
-    _nfill(p, puff, c["emblem"], None)
+    _wffill(p, puff, c["emblem"], None)
 
 
-def _neko_body(p, c, cx, top, hem):
+def _wolf_body(p, c, cx, top, hem):
     """Cute pear-shaped chibi dark-espresso bodysuit with tiny white chest puff."""
     body = QtGui.QPainterPath(QPointF(cx - 1.7, top))
     body.lineTo(QPointF(cx + 1.7, top))
@@ -810,114 +843,118 @@ def _neko_body(p, c, cx, top, hem):
     body.quadTo(QPointF(cx, hem + 0.7), QPointF(cx - 2.9, hem))
     body.cubicTo(QPointF(cx - 3.2, hem - 1.8), QPointF(cx - 2.3, top + 1.8), QPointF(cx - 1.7, top))
     body.closeSubpath()
-    _nfill(p, body, c["body"], c["body_line"])
-    _neko_emblem(p, c, cx + 0.35, top + 2.05)
+    _wffill(p, body, c["body"], c["body_line"])
+    _wolf_emblem(p, c, cx + 0.35, top + 2.05)
 
 
-def _neko_seated(p, c, hx, hy, sway):
-    """Seated cozy posture with fanning hair draped around her and cute tucked chibi body."""
-    _neko_hair_back(p, c, hx, hy, sway, end_y=23.5)
+def _wolf_seated(p, c, hx, hy, sway, t, pose, happy):
+    """Seated cozy posture with bushy wolf tail, fanning hair draped around her, and cute tucked chibi body."""
+    _wolf_tail(p, c, hx - 7.8, 22.0, t, pose, happy)
+    _wolf_hair_back(p, c, hx, hy, sway, end_y=23.5)
     cx, top = hx - 0.2, hy + 4.3
-    _nfill(p, _ellipse(cx - 2.2, 23.2, 1.3, 0.72), c["body"], c["body_line"])
-    _nfill(p, _ellipse(cx + 2.6, 23.2, 1.3, 0.72), c["body"], c["body_line"])
+    _wffill(p, _ellipse(cx - 2.2, 23.2, 1.3, 0.72), c["body"], c["body_line"])
+    _wffill(p, _ellipse(cx + 2.6, 23.2, 1.3, 0.72), c["body"], c["body_line"])
     torso = QtGui.QPainterPath(QPointF(cx - 1.8, top))
     torso.lineTo(QPointF(cx + 1.8, top))
     torso.cubicTo(QPointF(cx + 2.8, top + 2.0), QPointF(cx + 3.8, 22.8), QPointF(cx + 3.2, 23.4))
     torso.quadTo(QPointF(cx, 23.9), QPointF(cx - 3.2, 23.4))
     torso.cubicTo(QPointF(cx - 3.8, 22.8), QPointF(cx - 2.8, top + 2.0), QPointF(cx - 1.8, top))
     torso.closeSubpath()
-    _nfill(p, torso, c["body"], c["body_line"])
-    _neko_emblem(p, c, cx + 0.35, top + 2.0)
+    _wffill(p, torso, c["body"], c["body_line"])
+    _wolf_emblem(p, c, cx + 0.35, top + 2.0)
     return cx, top
 
 
-def _neko(p, pose, t, blink, look, happy, dark):
-    c = dict(NEKO, line=NEKO["line_dark"], body_line=NEKO["body_line_dark"]) if dark else dict(NEKO, body_line=NEKO["line"])
-    if pose == "sleep":  # seated, dozing peacefully with head gently nodding
+def _wolf(p, pose, t, blink, look, happy, dark):
+    c = dict(WOLF, line=WOLF["line_dark"], body_line=WOLF["body_line_dark"]) if dark else dict(WOLF, body_line=WOLF["line"])
+    if pose == "sleep":  # seated, dozing peacefully with curled wolf tail and head gently nodding
         nod = 0.28 * math.sin(t * 1.6)
-        hx, hy = 16.0, 12.2 + nod
-        cx, top = _neko_seated(p, c, hx, hy, 0.0)
-        _neko_arm(p, c, cx - 1.8, top + 0.9, 36.0, 2.8)
-        _neko_arm(p, c, cx + 1.8, top + 0.9, -22.0, 2.8)
+        hx, hy = 16.8, 12.2 + nod
+        cx, top = _wolf_seated(p, c, hx, hy, 0.0, t, pose, False)
+        _wolf_arm(p, c, cx - 1.8, top + 0.9, 36.0, 2.8)
+        _wolf_arm(p, c, cx + 1.8, top + 0.9, -22.0, 2.8)
         p.save()
         p.translate(hx, hy + 4.0)
         p.rotate(9.0)
         p.translate(-hx, -(hy + 4.0))
-        _neko_head(p, c, hx, hy, False, 0.0, False, closed=True, droop=0.9)
+        _wolf_head(p, c, hx, hy, False, 0.0, False, closed=True, droop=0.9)
         p.restore()
         return
-    if pose in ("play", "bow"):  # playful bow/crouch patting toward her golden chicken drumstick
+    if pose in ("play", "bow"):  # playful bow/crouch wagging tail and patting toward her golden chicken drumstick
         pat = max(0.0, math.sin(t * 9.0)) * 2.1
-        hx, hy = 15.8, 11.6 + 0.22 * math.sin(t * 9.0)
-        cx, top = _neko_seated(p, c, hx, hy, -0.7 + 0.6 * math.sin(t * 3.5))
-        _neko_arm(p, c, cx - 1.8, top + 0.9, -28.0, 3.0)
+        hx, hy = 16.4, 11.6 + 0.22 * math.sin(t * 9.0)
+        cx, top = _wolf_seated(p, c, hx, hy, -0.7 + 0.6 * math.sin(t * 3.5), t, pose, True)
+        _wolf_arm(p, c, cx - 1.8, top + 0.9, -28.0, 3.0)
         reach = QtGui.QPainterPath(QPointF(cx + 1.8, top + 0.9))
         reach.quadTo(QPointF(cx + 5.6, top + 1.8), QPointF(cx + 8.6, 22.0 - pat))
-        _nstroke(p, reach, c["body"], 1.38, c["body_line"])
+        _wfstroke(p, reach, c["body"], 1.38, c["body_line"])
         p.save()
         p.translate(hx, hy + 3.8)
         p.rotate(6.0)
         p.translate(-hx, -(hy + 3.8))
-        _neko_head(p, c, hx, hy, blink, look, True)
+        _wolf_head(p, c, hx, hy, blink, look, True)
         p.restore()
         return
-    hx, hy = 16.2, 9.9
+    hx, hy = 17.0, 9.9
     top, hem, legs_top = hy + 4.3, 20.1, 19.3
     if pose in ("walk", "run"):
         run = pose == "run"
         phase = t * (17.0 if run else 9.0)
         bob = (0.55 if run else 0.32) * abs(math.sin(phase))
         swing = (42.0 if run else 24.0) * math.sin(phase)
-        sway = (-2.7 if run else -0.9) - 0.4 * math.sin(phase * 2)
+        sway = (-2.4 if run else -0.8) - 0.35 * math.sin(phase * 2)
         if run:
             p.save()
-            p.translate(16.5, 24.0)
+            p.translate(17.2, 24.0)
             p.rotate(9.0)
-            p.translate(-16.5, -24.0)
-        _neko_hair_back(p, c, hx, hy - bob, sway, 21.4 if run else 22.4)
-        _neko_arm(p, c, hx - 2.0, top + 0.9 - bob, -22.0 - swing, 3.3)
-        _neko_legs(p, c, (hx - 1.35, hx + 1.35), legs_top - bob, phase, 1.55 if run else 0.95)
-        _neko_body(p, c, hx, top - bob, hem - bob)
-        _neko_arm(p, c, hx + 2.0, top + 0.9 - bob, 22.0 + swing, 3.3)
-        _neko_head(p, c, hx, hy - bob, blink, look, happy)
+            p.translate(-17.2, -24.0)
+        _wolf_tail(p, c, hx - 7.8, 19.8 - bob, t, pose, happy or run)
+        _wolf_hair_back(p, c, hx, hy - bob, sway, 21.4 if run else 22.4)
+        _wolf_arm(p, c, hx - 2.0, top + 0.9 - bob, -22.0 - swing, 3.3)
+        _wolf_legs(p, c, (hx - 1.35, hx + 1.35), legs_top - bob, phase, 1.55 if run else 0.95)
+        _wolf_body(p, c, hx, top - bob, hem - bob)
+        _wolf_arm(p, c, hx + 2.0, top + 0.9 - bob, 22.0 + swing, 3.3)
+        _wolf_head(p, c, hx, hy - bob, blink, look, happy)
         if run:
             p.restore()
         return
-    if pose == "happy":  # joyful bouncy cheer
+    if pose == "happy":  # joyful bouncy cheer with fast-wagging wolf tail
         bounce = 0.45 * abs(math.sin(t * 7.0))
         tilt = 4.0 * math.sin(t * 7.0)
         wave = 16.0 * math.sin(t * 10.0)
         p.save()
-        p.translate(16.2, 23.6)
+        p.translate(17.0, 23.6)
         p.rotate(tilt)
-        p.translate(-16.2, -23.6)
-        _neko_hair_back(p, c, hx, hy - bounce, 0.7 * math.sin(t * 7.0), 22.0)
-        _neko_arm(p, c, hx - 2.0, top + 0.8 - bounce, -118.0 + wave, 3.5)
-        _neko_legs(p, c, (hx - 1.35, hx + 1.35), legs_top - bounce, None, 0.0, lift=0.2)
-        _neko_body(p, c, hx, top - bounce, hem - bounce)
-        _neko_arm(p, c, hx + 2.0, top + 0.8 - bounce, 118.0 - wave, 3.5)
-        _neko_head(p, c, hx, hy - bounce, False, look, True)
+        p.translate(-17.0, -23.6)
+        _wolf_tail(p, c, hx - 7.8, 20.0 - bounce, t, pose, True)
+        _wolf_hair_back(p, c, hx, hy - bounce, 0.7 * math.sin(t * 7.0), 22.0)
+        _wolf_arm(p, c, hx - 2.0, top + 0.8 - bounce, -118.0 + wave, 3.5)
+        _wolf_legs(p, c, (hx - 1.35, hx + 1.35), legs_top - bounce, None, 0.0, lift=0.2)
+        _wolf_body(p, c, hx, top - bounce, hem - bounce)
+        _wolf_arm(p, c, hx + 2.0, top + 0.8 - bounce, 118.0 - wave, 3.5)
+        _wolf_head(p, c, hx, hy - bounce, False, look, True)
         p.restore()
         return
-    # sit (iconic standing chibi pose, gently swaying) and hop (both arms raised in delight)
+    # sit (iconic standing chibi pose, gently wagging wolf tail) and hop (both arms raised in delight)
     hop = pose == "hop"
     sway = 0.45 * math.sin(t * 1.8)
-    _neko_hair_back(p, c, hx, hy, sway, 21.8 if hop else 22.5)
-    _neko_arm(p, c, hx - 2.0, top + 0.9, -128.0 if hop else -34.0, 3.4)
-    _neko_legs(p, c, (hx - 1.35, hx + 1.35), legs_top, None, 0.0, lift=0.5 if hop else 0.0)
-    _neko_body(p, c, hx, top, hem)
-    _neko_arm(p, c, hx + 2.0, top + 0.9, 128.0 if hop else 34.0 + 3.5 * math.sin(t * 1.4), 3.4)
-    _neko_head(p, c, hx, hy, blink, look, happy or hop)
+    _wolf_tail(p, c, hx - 7.8, 20.2 - (0.5 if hop else 0.0), t, pose, happy or hop)
+    _wolf_hair_back(p, c, hx, hy, sway, 21.8 if hop else 22.5)
+    _wolf_arm(p, c, hx - 2.0, top + 0.9, -128.0 if hop else -34.0, 3.4)
+    _wolf_legs(p, c, (hx - 1.35, hx + 1.35), legs_top, None, 0.0, lift=0.5 if hop else 0.0)
+    _wolf_body(p, c, hx, top, hem)
+    _wolf_arm(p, c, hx + 2.0, top + 0.9, 128.0 if hop else 34.0 + 3.5 * math.sin(t * 1.4), 3.4)
+    _wolf_head(p, c, hx, hy, blink, look, happy or hop)
 
 
 # ---------------------------------------------------------------------------------------------- the one entry
 def paint(p: QtGui.QPainter, kind: str, rect: QtCore.QRectF, pose: str, t: float = 0.0, facing: int = 1,
           blink: bool = False, look: float = 0.0, dark: bool = False, happy: bool = False) -> None:
-    """Draw the *kind* pet ("cat", "dog", "penguin", "waifu", "neko") in *pose* ("sit", "walk", "run", "play", "bow",
+    """Draw the *kind* pet ("cat", "dog", "penguin", "waifu", "wolf") in *pose* ("sit", "walk", "run", "play", "bow",
     "sleep", "hop", "happy"; a penguin runs on its belly) standing on the bottom
     of *rect*, centred across it and as large as it fits. *t*: the animation time (tail, legs, breathing); *facing*:
     1 right, -1 left; *blink*: eyes shut a moment; *look*: -1..1, the eyes turned back .. forward; *dark*: a dark
-    backdrop (the penguin's, the waifu's and the neko's outlines lighten); *happy*: just played with (smiling eyes, a dog's tongue and fast wag)."""
+    backdrop (the penguin's, the waifu's and Wolf Chibi's outlines lighten); *happy*: just played with (smiling eyes, a dog's tongue and fast wag)."""
     s = min(rect.width() / UNIT_W, rect.height() / UNIT_H)
     p.save()
     try:
@@ -933,8 +970,8 @@ def paint(p: QtGui.QPainter, kind: str, rect: QtCore.QRectF, pose: str, t: float
             _penguin(p, pose, t, blink, look, happy, dark)
         elif kind == "waifu":
             _waifu(p, pose, t, blink, look, happy, dark)
-        elif kind == "neko":
-            _neko(p, pose, t, blink, look, happy, dark)
+        elif kind == "wolf":
+            _wolf(p, pose, t, blink, look, happy, dark)
         else:
             _cat(p, pose, t, blink, look, happy)
     finally:
@@ -975,20 +1012,20 @@ def paint_z(p: QtGui.QPainter, at: QPointF, size: float, alpha: float, color: st
 
 
 TOYS = {"cat": ("#ec7fa0", "#a8405f"), "dog": ("#cfe24a", "#6f7f17"), "penguin": ("#f6f9fc", "#7f95ab"),
-        "waifu": ("#bfe3ff", "#4f86c6"), "neko": ("#e29737", "#6e3b14")}
+        "waifu": ("#bfe3ff", "#4f86c6"), "wolf": ("#e29737", "#6e3b14")}
 
 
 def paint_toy(p: QtGui.QPainter, kind: str, centre: QPointF, r: float, spin: float = 0.0, alpha: float = 1.0) -> None:
     """The *kind* pet's toy, a ball of radius *r* pixels at *centre*, turned by *spin* (radians) as it rolls: a ball of
     yarn for the cat, a tennis ball for the dog, a snowball for the penguin, an ice ball with a
-    snowflake for the waifu, a golden chicken drumstick for the neko."""
+    snowflake for the waifu, a golden chicken drumstick for Wolf Chibi."""
     fill, line = TOYS.get(kind, TOYS["cat"])
     p.save()
     try:
         p.setRenderHint(QtGui.QPainter.Antialiasing, True)
         p.setOpacity(p.opacity() * max(0.0, min(1.0, alpha)))
         p.translate(centre)
-        if kind == "neko":  # cute golden chicken drumstick
+        if kind == "wolf":  # cute golden chicken drumstick
             p.rotate(math.degrees(spin) - 25.0)
             lw = max(0.8, r * 0.16)
             # bone handle with two little knuckle bumps on the left

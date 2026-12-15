@@ -550,10 +550,11 @@ class Solid:
                     faces.append(loops)
         return cls._cleaned(V, faces, drop_degenerate=True).merged_coplanar()
 
-    def merged_coplanar(self, angle_deg: float = 0.5, dist: float = 1e-3, only=None) -> "Solid":
+    def merged_coplanar(self, angle_deg: float = 0.5, dist: float = 1e-3, only=None, pairs=None) -> "Solid":
         """Neighbouring faces on one plane become one face, as when SketchUp erases the edge between them: a gable
         end is one wall, not one piece each side of the ridge. With *only* (face indices), only those faces are
-        joined, to each other."""
+        joined, to each other. With *pairs* (collection of (min(f, g), max(f, g)) pairs), only those face pairs
+        are joined across their shared edge."""
         nf = len(self.faces)
         normals = self.normals()  # read-only, worked out once for this shape
         offsets = [float(normals[f] @ self.vertices[self.faces[f][0][0]]) for f in range(nf)]
@@ -570,6 +571,8 @@ class Solid:
             if len(fs) == 2 and fs[0] != fs[1]:
                 f, g = fs
                 if only is not None and (f not in only or g not in only):
+                    continue
+                if pairs is not None and (min(f, g), max(f, g)) not in pairs:
                     continue
                 if normals[f] @ normals[g] >= cos and abs(offsets[f] - offsets[g]) < dist:
                     parent[find(g)] = find(f)

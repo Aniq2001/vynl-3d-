@@ -1486,16 +1486,24 @@ class Project(GroupOps):
         P = [np.asarray(point, float)] if pts is None else [np.asarray(q, float) for q in pts]
         in_roof = [rs.face_at(q, n, tol=0.05) is not None for q in P]
         in_walls = [ws.face_at(q, n, tol=0.05) is not None for q in P]
-        if all(in_walls) and (not all(in_roof) or all(q[2] <= b.roof.eave + 1e-6 for q in P)):
+        below_eave = all(q[2] <= b.roof.eave + 1e-6 for q in P)
+        above_eave = all(q[2] >= b.roof.eave - 1e-6 for q in P)
+        if all(in_walls) and (not all(in_roof) or below_eave):
             piece, s = "walls", ws
         elif all(in_roof):
+            piece, s = "roof", rs
+        elif any(in_walls) and below_eave:
+            piece, s = "walls", ws
+        elif any(in_roof) and (above_eave or not any(in_walls)):
             piece, s = "roof", rs
         elif any(in_roof) and any(in_walls):
             raise FaceError("Draw it on the wall or on the roof, not across the eaves.")
         else:
             return "walls", point  # the walls' own check says what is wrong
         mid = np.mean(P, axis=0)
-        rep = next((q for q in (np.asarray(point, float), mid) if s.face_at(q, n, tol=0.05) is not None), P[0])
+        cands = (np.asarray(point, float), mid, *P)
+        rep = next((q for q in cands if s.face_at(q, n) is not None),
+                   next((q for q in cands if s.face_at(q, n, tol=0.05) is not None), P[0]))
         return piece, rep
 
     def _edit_drawn(self, bid: int, point, normal, pts, fn, checkpoint: bool = True):

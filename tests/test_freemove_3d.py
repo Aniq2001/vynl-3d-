@@ -336,11 +336,14 @@ def test_freemove_tools_vcb_typed_and_zero_mainwindow_clashes():
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
 
-    # Verify mixing FreeMoveTools at the front of MainWindow introduces ZERO method clashes!
-    class _PreviewMainWindow(FreeMoveTools, gui.MainWindow):
-        __module__ = "postterra_sketchmapper.gui"
+    # Verify mixing FreeMoveTools into MainWindow introduces ZERO method clashes!
+    if FreeMoveTools in gui.MainWindow.__mro__:
+        assert mod._clashes(gui.MainWindow) == {}
+    else:
+        class _PreviewMainWindow(FreeMoveTools, gui.MainWindow):
+            __module__ = "postterra_sketchmapper.gui"
 
-    assert mod._clashes(_PreviewMainWindow) == {}
+        assert mod._clashes(_PreviewMainWindow) == {}
 
     # Test VCB typed 3D delta ("0, 0, 2.5") and exact elevation ("z=4.2") via FreeMoveTools._freemove_typed
     prj = Project()

@@ -33,17 +33,29 @@ def _rect(normal, centre, w=1.0, h=1.5):
 
 
 def _has_line(lines, a, b):
+    a, b = np.asarray(a, float), np.asarray(b, float)
+    d = b - a
+    L = float(np.linalg.norm(d))
+    if L < 1e-12:
+        return True
+    u = d / L
+    spans = []
     for poly in lines:
-        P = np.asarray(poly)
+        P = np.asarray(poly, float)
         for p, q in zip(P[:-1], P[1:]):
-            for x, y in ((a, b), (b, a)):
-                d = q - p
-                t = np.clip(np.dot(x - p, d) / max(np.dot(d, d), 1e-12), 0, 1)
-                if np.linalg.norm(p + t * d - x) < 1e-6:
-                    t2 = np.clip(np.dot(y - p, d) / max(np.dot(d, d), 1e-12), 0, 1)
-                    if np.linalg.norm(p + t2 * d - y) < 1e-6:
-                        return True
-    return False
+            # segment [p, q] lies on line (a, u)
+            tp, tq = float(np.dot(p - a, u)), float(np.dot(q - a, u))
+            if (np.linalg.norm(p - (a + tp * u)) < 1e-6 and np.linalg.norm(q - (a + tq * u)) < 1e-6):
+                lo, hi = max(0.0, min(tp, tq)), min(L, max(tp, tq))
+                if hi - lo > 1e-9:
+                    spans.append((lo, hi))
+    spans.sort()
+    cov = 0.0
+    for lo, hi in spans:
+        if lo > cov + 1e-6:
+            return False
+        cov = max(cov, hi)
+    return cov >= L - 1e-6
 
 
 @pytest.mark.parametrize("kind", [None, "flat", "gable", "hip"])

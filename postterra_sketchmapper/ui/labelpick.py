@@ -25,6 +25,7 @@ MEASURE_FONT, DIMENSION_FONT, TEXT_FONT = 14, 13, 14  # the font sizes each kind
 LABEL_MARGIN = 3  # pixels round the text (pyvista's add_point_labels margin)
 PICK_PIXELS = 4  # a click this close to a label's box picks it
 LINE_PIXELS = 6  # ... or this close to a measurement's line
+GUIDE_PIXELS = 8  # ... or this close to a thin dashed guide line / guide point
 KIND_NAMES = {"measure": "Measurement", "dimension": "Dimension", "text": "Text label", "guide": "Guide",
               "gpoint": "Guide point"}  # guides: the Measure tool's construction lines and points
 
@@ -74,6 +75,7 @@ class LabelPick:
     (ui/sketchtools.py) and Entity Info (ui/tray.py) ask it first."""
 
     _label_pick = None  # (kind, index, the undo state it was picked in): any change or undo lets it go
+    _guide_picks = None  # (line_indices, point_indices, undo key): several guides selected by a box / lasso
 
     # ------------------------------------------------------------------ the Measure tool's distances
     @property
@@ -186,7 +188,7 @@ class LabelPick:
             if score is not None and (best is None or score < best[0]):
                 best = (score, (kind, i))
         if best is None and guides:  # labels and measured lines first: guides run under everything
-            best = self._guide_hit(x, y, ren, LINE_PIXELS * ratio)
+            best = self._guide_hit(x, y, ren, GUIDE_PIXELS * ratio)
         return None if best is None else best[1]
 
     def _guide_hit(self, x, y, ren, tol):
@@ -207,6 +209,10 @@ class LabelPick:
         for i, g in enumerate(getattr(prj, "guides", [])):
             a = np.array([*np.asarray(g["p"], float)[:2], float(g["z"]) + 0.03])
             u = np.array([*np.asarray(g["u"], float)[:2], 0.0])
+            un = float(np.linalg.norm(u))
+            if un < 1e-9:
+                continue
+            u = u / un
             b = float(u @ d)
             if 1.0 - b * b < 1e-9:
                 continue  # seen end on
@@ -220,6 +226,49 @@ class LabelPick:
             if dd <= tol and (best is None or (1, dd) < best[0]):
                 best = ((1, dd), ("guide", i))
         return best
+
+    def guides_in_box(self, ren, rect, crossing: bool = False) -> tuple[list[int], list[int]]:
+        """(guide line indices, guide point indices) hit by selection box *rect* (x0, y0, x1, y1) or Lasso polygon.
+        Guide lines extend to infinity, so any guide line passing through the box is picked."""
+        from shapely.geometry import LineString, Point, box
+        from ..gui import _world_to_display
+
+        prj = self.project
+        guides = getattr(prj, "guides", [])
+        gpoints = getattr(prj, "guide_points", [])
+        if not guides and not gpoints:
+            return [], []
+        b = rect if hasattr(rect, "covers") else box(*rect)
+        cam = ren.GetActiveCamera()
+        parallel = bool(cam.GetParallelProjection())
+        eye = np.asarray(cam.GetPosition(), float)
+        ahead = np.asarray(cam.GetDirectionOfProjection(), float)
+        near = 0.05
+        reach = self._guide_reach() if guides else 0.0
+        hit_lines, hit_points = [], []
+        for i, g in enumerate(guides):
+            pa, pb = self._guide_line_points(g["p"], g["u"], g["z"], reach)
+            if not parallel:
+                da = float(np.dot(pa - eye, ahead)) - near
+                db = float(np.dot(pb - eye, ahead)) - near
+                if da <= 0.0 and db <= 0.0:
+                    continue
+                if da < 0.0:
+                    pa = pa + (pb - pa) * (-da / (db - da))
+                elif db < 0.0:
+                    pb = pb + (pa - pb) * (-db / (da - db))
+            sa = _world_to_display(self.plotter, pa, ren)
+            sb = _world_to_display(self.plotter, pb, ren)
+            if b.intersects(LineString([sa, sb])):
+                hit_lines.append(i)
+        for i, q in enumerate(gpoints):
+            q = np.asarray(q, float)
+            if not parallel and float(np.dot(q - eye, ahead)) <= near:
+                continue
+            gx, gy = _world_to_display(self.plotter, q, ren)
+            if b.covers(Point(gx, gy)) or (crossing and b.intersects(Point(gx, gy).buffer(4.0))):
+                hit_points.append(i)
+        return hit_lines, hit_points
 
     # ------------------------------------------------------------------ picking one
     def _label_key(self):
@@ -240,6 +289,26 @@ class LabelPick:
              "guide": len(getattr(prj, "guides", ())), "gpoint": len(getattr(prj, "guide_points", ()))}[kind]
         return (kind, i) if 0 <= i < n else None
 
+    def selected_guides_now(self) -> tuple[list[int], list[int]]:
+        """Selected (guide line indices, guide point indices), whether picked by click or selection box."""
+        sel = self.selected_label_now()
+        if sel is not None:
+            if sel[0] == "guide":
+                return [sel[1]], []
+            if sel[0] == "gpoint":
+                return [], [sel[1]]
+            return [], []
+        picks = getattr(self, "_guide_picks", None)
+        if picks is None:
+            return [], []
+        lines, points, key = picks
+        if key != self._label_key() or self._has_selection():
+            return [], []
+        prj = self.project
+        ng = len(getattr(prj, "guides", ()))
+        np_ = len(getattr(prj, "guide_points", ()))
+        return [i for i in lines if 0 <= i < ng], [i for i in points if 0 <= i < np_]
+
     def _label_text(self, kind, i) -> str:
         if kind in ("guide", "gpoint"):
             return ""
@@ -250,11 +319,35 @@ class LabelPick:
         self.selected_roof = None
         self.bld_list.clearSelection()
         self._clear_model_selection()
+        self._guide_picks = None
         self._label_pick = (kind, int(i), self._label_key())
         self._show_label_pick()
         self._update_edit_actions()  # Delete is greyed out with nothing selected
         self.statusBar().showMessage(f"Selected {KIND_NAMES[kind].lower()} {self._label_text(kind, i)} · Delete or "
                                      "the Eraser removes it")
+        return True
+
+    def select_guides(self, line_indices, point_indices=()) -> bool:
+        """Pick one or more guides / guide points (e.g. from a selection box): nothing else stays selected."""
+        prj = self.project
+        lines = sorted({int(i) for i in line_indices if 0 <= int(i) < len(getattr(prj, "guides", ()))})
+        points = sorted({int(i) for i in point_indices if 0 <= int(i) < len(getattr(prj, "guide_points", ()))})
+        if not lines and not points:
+            self.drop_label_pick()
+            return False
+        if len(lines) == 1 and not points:
+            return self.select_label("guide", lines[0])
+        if not lines and len(points) == 1:
+            return self.select_label("gpoint", points[0])
+        self.selected_roof = None
+        self.bld_list.clearSelection()
+        self._clear_model_selection()
+        self._label_pick = None
+        self._guide_picks = (tuple(lines), tuple(points), self._label_key())
+        self._show_label_pick()
+        self._update_edit_actions()
+        n = len(lines) + len(points)
+        self.statusBar().showMessage(f"Selected {n} guide(s) · Delete removes them")
         return True
 
     def select_label_at(self, x, y) -> bool:
@@ -268,25 +361,29 @@ class LabelPick:
 
     def drop_label_pick(self, render=True):
         """No label picked any more (a click elsewhere, Present)."""
-        if self._label_pick is not None:
+        if self._label_pick is not None or getattr(self, "_guide_picks", None) is not None:
             self._label_pick = None
+            self._guide_picks = None
             self._show_label_pick(render)
             self._update_edit_actions()
 
     def _show_label_pick(self, render=True):
-        """The picked label drawn over itself in the selection colour."""
+        """The picked label (or guide(s)) drawn over itself in the selection colour."""
         self.plotter.remove_actor("label_selection", render=False)
         sel = self.selected_label_now()
+        gl, gp = self.selected_guides_now()
         item = None if sel is None else next((it for it in self._label_items() if it[:2] == sel), None)
-        if sel is not None and sel[0] in ("guide", "gpoint"):  # the picked guide in the selection colour
+        if gl or gp:  # the picked guide(s) in the selection colour
             from ..gui import lines_mesh
 
-            if sel[0] == "guide":
-                g = self.project.guides[sel[1]]
-                segs = [self._guide_line_points(g["p"], g["u"], g["z"], self._guide_reach())]
-            else:
-                q = np.asarray(self.project.guide_points[sel[1]], float)
-                segs = [np.vstack([q - v, q + v]) for v in np.eye(3) * 0.35]
+            reach = self._guide_reach() if gl else 0.0
+            segs = []
+            for idx in gl:
+                g = self.project.guides[idx]
+                segs.append(self._guide_line_points(g["p"], g["u"], g["z"], reach))
+            for idx in gp:
+                q = np.asarray(self.project.guide_points[idx], float)
+                segs.extend(np.vstack([q - v, q + v]) for v in np.eye(3) * 0.35)
             self.plotter.add_mesh(lines_mesh(segs), color=self.view_style.highlight, line_width=3,
                                   name="label_selection", pickable=False, reset_camera=False, lighting=False)
         if item is not None:
@@ -315,15 +412,27 @@ class LabelPick:
             prj.remove_annotation(i)
             self.render_annotations()
         self._label_pick = None
+        self._guide_picks = None
         self._show_label_pick()
         self._update_edit_actions()
         self.statusBar().showMessage(f"{KIND_NAMES[kind]} {text} erased (Ctrl+Z to undo)")
         return True
 
     def delete_selected_label(self) -> bool:
-        """Delete key: the picked label, if one is."""
+        """Delete key: the picked label or guide(s), if any."""
         sel = self.selected_label_now()
-        return sel is not None and self.delete_label(*sel)
+        if sel is not None:
+            return self.delete_label(*sel)
+        gl, gp = self.selected_guides_now()
+        if not gl and not gp:
+            return False
+        n = self.project.remove_guides(gl, gp)
+        self._guide_picks = None
+        self.render_guides()
+        self._show_label_pick()
+        self._update_edit_actions()
+        self.statusBar().showMessage(f"{n} guide(s) erased (Ctrl+Z to undo)")
+        return True
 
     def erase_label_at(self, x, y) -> bool:
         """The Eraser's click on a label, or on a measurement's line."""
@@ -332,10 +441,25 @@ class LabelPick:
 
     # ------------------------------------------------------------------ Entity Info
     def _fill_entity_label(self, title, form, box) -> bool:
-        """Entity Info for the picked label (ui/tray.py asks here first); False when no label is picked."""
+        """Entity Info for the picked label or guides (ui/tray.py asks here first); False when none is picked."""
         sel = self.selected_label_now()
         if sel is None:
-            return False
+            gl, gp = self.selected_guides_now()
+            if not gl and not gp:
+                return False
+            title.setText("Guides")
+            form.addRow("Selected", QtWidgets.QLabel(f"{len(gl) + len(gp)} guide(s)"))
+            note = QtWidgets.QLabel("Delete removes them · Ctrl+Z brings them back")
+            note.setWordWrap(True)
+            note.setProperty("muted", True)
+            box.addWidget(note)
+            row = QtWidgets.QHBoxLayout()
+            delete = QtWidgets.QPushButton("Delete")
+            delete.clicked.connect(lambda *_: self.delete_selected_label())
+            row.addWidget(delete)
+            row.addStretch(1)
+            box.addLayout(row)
+            return True
         kind, i = sel
         prj = self.project
         title.setText(KIND_NAMES[kind])

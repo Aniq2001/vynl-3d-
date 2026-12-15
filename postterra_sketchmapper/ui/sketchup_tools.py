@@ -987,7 +987,7 @@ class SketchUpTools(SandboxTools):
         """A guide line through *centre* at *degrees* from the base line direction *base_u*."""
         c = np.asarray(centre, float)
         u = turn(np.asarray(base_u, float) / np.linalg.norm(base_u), degrees)
-        self.guides.append({"p": c[:2].copy(), "u": u, "z": float(c[2])})
+        self.project.add_guide(c[:2].copy(), u, float(c[2]))
         self._su_state = None
         self._cancel_drawing()
         self._snap_cache = None

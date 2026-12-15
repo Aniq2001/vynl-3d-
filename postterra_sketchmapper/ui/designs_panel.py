@@ -370,12 +370,17 @@ class _TileScrollArea(QtWidgets.QScrollArea):
         return QtCore.QSize(max(base.width(), wh.width()), min(wh.height() + 4, TILE_SCROLL_MAX_H))
 
 
+def qt_button_text(text: str) -> str:
+    """Escape '&' as '&&' for Qt button labels so '&' renders literally instead of becoming a mnemonic underscore."""
+    return str(text).replace("&", "&&")
+
+
 class DesignTile(QtWidgets.QToolButton):
     def __init__(self, d: ds.Design, parent=None):
         super().__init__(parent)
         self.key, self.name = d.key, d.name
         self.setObjectName("DesignTile")
-        self.setText(tile_text(d.name))
+        self.setText(qt_button_text(tile_text(d.name)))
         self.setCheckable(True)
         self.setToolButtonStyle(Qt.ToolButtonTextUnderIcon)
         self.setIconSize(QtCore.QSize(ICON, ICON))
@@ -509,7 +514,7 @@ class DesignsPanel(QtWidgets.QWidget):
         for i, kind in enumerate(ds.CATEGORIES):
             b = QtWidgets.QToolButton()
             b.setObjectName("DesignKind")
-            b.setText(kind)
+            b.setText(qt_button_text(kind))
             b.setCheckable(True)
             b.setCursor(Qt.PointingHandCursor)
             b.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Fixed)
@@ -520,7 +525,7 @@ class DesignsPanel(QtWidgets.QWidget):
             self.kind_buttons[kind] = b
         b = QtWidgets.QToolButton()
         b.setObjectName("DesignKind")
-        b.setText(COMMUNITY)
+        b.setText(qt_button_text(COMMUNITY))
         b.setCheckable(True)
         b.setCursor(Qt.PointingHandCursor)
         b.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Fixed)

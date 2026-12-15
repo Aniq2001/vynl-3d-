@@ -74,18 +74,36 @@ class Footprint:
 
 
 # ---------------------------------------------------------------------- reading
-def read_dxf(path) -> DxfDrawing:
-    """Every closed outline and open line of the drawing at *path* (blocks placed where they are inserted)."""
+def read_dxf(path, *, converter=None) -> DxfDrawing:
+    """Every closed outline and open line of the DXF or DWG drawing at *path* (blocks placed where they are inserted)."""
+    import tempfile
     import ezdxf
     from ezdxf import recover, units
 
     path = Path(path)
+    tmp_dir = None
+    src = path
     try:
-        doc, _auditor = recover.readfile(str(path))
-    except IOError as e:
-        raise ValueError(f"Could not open {path.name}: {e}") from e
-    except ezdxf.DXFStructureError as e:
-        raise ValueError(f"{path.name} is not a DXF drawing AutoCAD could read ({e}).") from e
+        if path.suffix.lower() == ".dwg":
+            from . import dwg
+
+            tmp_dir = tempfile.TemporaryDirectory(prefix="pt_dwg_in_")
+            src = Path(tmp_dir.name) / "drawing.dxf"
+            try:
+                dwg.dwg_to_dxf(path, src, converter=converter)
+            except dwg.DwgUnavailable:
+                raise
+            except (OSError, RuntimeError) as e:
+                raise ValueError(f"Could not convert {path.name}: {e}") from e
+        try:
+            doc, _auditor = recover.readfile(str(src))
+        except IOError as e:
+            raise ValueError(f"Could not open {path.name}: {e}") from e
+        except (ezdxf.DXFError, UnicodeDecodeError) as e:
+            raise ValueError(f"{path.name} is not a DXF/DWG drawing AutoCAD could read ({e}).") from e
+    finally:
+        if tmp_dir is not None:
+            tmp_dir.cleanup()
     drawing = DxfDrawing(path=str(path))
     code = int(doc.units or 0)
     if code:

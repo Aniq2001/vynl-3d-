@@ -136,3 +136,35 @@ def export_dxf(prj, sheets, path, project_name="", warnings: list | None = None)
     sheets = list(sheets)
     sds = layout.compose_all(prj, sheets, project_name, warnings)
     return write_dxf(sds, [s.name for s in sheets], path)
+
+
+def write_dwg(sds, names, path, *, version: str | None = None, converter=None) -> Path:
+    """Write composed sheets to a binary AutoCAD DWG at *path* via the local DWG converter."""
+    import tempfile
+
+    from .. import dwg
+
+    out = Path(path)
+    with tempfile.TemporaryDirectory(prefix="pt_sheet_dwg_") as tmp:
+        tmp_dxf = Path(tmp) / "sheets.dxf"
+        write_dxf(sds, names, tmp_dxf)
+        return dwg.dxf_to_dwg(tmp_dxf, out, version=version or dwg.DEFAULT_VERSION, converter=converter)
+
+
+def export_dwg(
+    prj,
+    sheets,
+    path,
+    project_name="",
+    warnings: list | None = None,
+    *,
+    version: str | None = None,
+    converter=None,
+) -> Path:
+    """Export drawing sheets to binary AutoCAD DWG (one layout per sheet)."""
+    import postterra_sketchmapper.sheets  # noqa: F401  (registers the built-in views)
+    from . import layout
+
+    sheets = list(sheets)
+    sds = layout.compose_all(prj, sheets, project_name, warnings)
+    return write_dwg(sds, [s.name for s in sheets], path, version=version, converter=converter)

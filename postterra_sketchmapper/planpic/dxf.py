@@ -354,3 +354,22 @@ def write_dxf(plan: Plan, path: str | Path) -> Path:
     doc = plan_document(plan)
     doc.saveas(str(out))
     return out
+
+
+def write_dwg(
+    plan: Plan,
+    path: str | Path,
+    *,
+    version: str | None = None,
+    converter=None,
+) -> Path:
+    """Write ``plan`` to a binary AutoCAD DWG file at ``path`` via the local DWG converter."""
+    import tempfile
+
+    from .. import dwg
+
+    out = Path(path)
+    with tempfile.TemporaryDirectory(prefix="pt_plan_dwg_") as tmp:
+        tmp_dxf = Path(tmp) / "floorplan.dxf"
+        write_dxf(plan, tmp_dxf)
+        return dwg.dxf_to_dwg(tmp_dxf, out, version=version or dwg.DEFAULT_VERSION, converter=converter)

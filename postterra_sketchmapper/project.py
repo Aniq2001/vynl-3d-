@@ -784,6 +784,19 @@ class Project(GroupOps):
         self._view_checkpoint()
         del items[index]
 
+    def remove_guides(self, line_indices=(), point_indices=()) -> int:
+        """Several guide lines and/or guide points go together (one undo step). Returns how many went."""
+        lines = sorted({int(i) for i in line_indices if 0 <= int(i) < len(self.guides)}, reverse=True)
+        points = sorted({int(i) for i in point_indices if 0 <= int(i) < len(self.guide_points)}, reverse=True)
+        if not lines and not points:
+            return 0
+        self._view_checkpoint()
+        for i in lines:
+            del self.guides[i]
+        for i in points:
+            del self.guide_points[i]
+        return len(lines) + len(points)
+
     def clear_guides(self) -> int:
         """Edit > Delete Guides: every guide goes (one undo step). Returns how many went."""
         n = len(self.guides) + len(self.guide_points)

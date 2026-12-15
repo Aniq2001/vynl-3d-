@@ -29,11 +29,18 @@ import numpy as np
 from PySide6 import QtCore, QtWidgets
 from PySide6.QtCore import Qt
 
-from .. import roof_complex, roofs
+from .. import roof_complex, roof_manual, roofs
 from ..roofs import RoofSpec
 from ..solid import FaceError
 from . import motion, store
 from .cuttools import LiveBuilding
+from .roof_manual_tools import (
+    MANUAL_BAR_MODES,
+    MANUAL_CHIP_TEXT,
+    MANUAL_KIND_HINTS,
+    MANUAL_MODES,
+    RoofManualTools,
+)
 from .widgets import Segmented
 
 ADDON_MODES = ("dormer", "hip_dormer", "cupola")
@@ -47,7 +54,7 @@ ADDON_DEFAULTS = {
     "hip_dormer": (2.4, 2.6, 1.6),
     "cupola": (2.0, 2.0, 1.8),
 }
-INTERACTIVE_MODES = ("drawn", "dormer", "hip_dormer", "cupola", "autofold")
+INTERACTIVE_MODES = ("drawn", "dormer", "hip_dormer", "cupola", "autofold") + MANUAL_MODES
 ROOF_CHIPS = roofs.KINDS + INTERACTIVE_MODES
 CHIP_TEXT = {
     **{k: roofs.LABELS[k] for k in roofs.KINDS},
@@ -56,6 +63,7 @@ CHIP_TEXT = {
     "hip_dormer": "Hip Dormer",
     "cupola": "Cupola",
     "autofold": "Fold / Pull",
+    **MANUAL_CHIP_TEXT,
 }
 SHAPE_KEY = "roof/kind"
 CHIP_TOP = 12  # the chip row's gap from the top of the view (as the Cut tool's)
@@ -80,6 +88,7 @@ KIND_HINTS = {
     "hip_dormer": "click a roof slope to place a hipped dormer (type width,height or width,depth,height)",
     "cupola": "click a roof ridge or peak to place a cupola (type width,height or width,depth,height)",
     "autofold": "drag any roof vertex or ridge (or flat roof) up or sideways to auto-fold",
+    **MANUAL_KIND_HINTS,
 }
 # value bar box -> RoofSpec field it sets
 FIELDS = {"pitch": "pitch", "ridge": "rise", "overhang": "overhang", "thickness": "thickness", "parapet": "parapet"}
@@ -143,26 +152,25 @@ class RoofChips(Segmented):
         if self._last_max_w == max_w:
             return
         self._last_max_w = max_w
-        # Prefer the semantic 2-row split (roof kinds on row 1, interactive tools on row 2) when it fits
+        # Keep semantic split (roof kinds first, interactive tools below), wrapping each group cleanly within max_w
         r1 = self._buttons[:len(roofs.KINDS)]
         r2 = self._buttons[len(roofs.KINDS):]
-        w1 = sum(b.sizeHint().width() for b in r1) + 2 * max(0, len(r1) - 1)
-        w2 = sum(b.sizeHint().width() for b in r2) + 2 * max(0, len(r2) - 1)
-        if w1 <= max_w and w2 <= max_w:
-            rows = [r1, r2]
-        else:
-            rows = []
-            cur, cur_w = [], 0
-            for b in self._buttons:
+
+        def _pack(group):
+            packed, cur, cur_w = [], [], 0
+            for b in group:
                 bw = b.sizeHint().width()
                 if cur and cur_w + 2 + bw > max_w:
-                    rows.append(cur)
+                    packed.append(cur)
                     cur, cur_w = [b], bw
                 else:
                     cur.append(b)
                     cur_w = bw if not cur_w else cur_w + 2 + bw
             if cur:
-                rows.append(cur)
+                packed.append(cur)
+            return packed
+
+        rows = _pack(r1) + _pack(r2)
         self._apply_rows(rows)
         self._outer.activate()
         self.adjustSize()
@@ -184,6 +192,8 @@ class RoofBar(QtWidgets.QWidget):
 
     edited = QtCore.Signal(str, float)
     addon_changed = QtCore.Signal()
+    manual_changed = QtCore.Signal()
+    manual_flip_clicked = QtCore.Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -194,6 +204,8 @@ class RoofBar(QtWidgets.QWidget):
         lay.setSpacing(6)
         self._labels = {}
         self._addon_labels = {}
+        self._manual_labels = {}
+        self._manual_mode_key: str | None = None
 
         def box(name, label, lo, hi, step, decimals, suffix, tip):
             sb = QtWidgets.QDoubleSpinBox()
@@ -252,6 +264,52 @@ class RoofBar(QtWidgets.QWidget):
         self.clear_addons_btn.clicked.connect(lambda: self.edited.emit("clear_addons", 1.0))
         lay.addWidget(self.clear_addons_btn)
 
+        # Compact Manual Roof controls (shown ONLY in "wing" or "extrude" mode)
+        self.manual_title = QtWidgets.QLabel("")
+        self.manual_title.setObjectName("ManualRoofTitle")
+        lay.addWidget(self.manual_title)
+
+        kind_lab = QtWidgets.QLabel("Type")
+        self.wing_kind = QtWidgets.QComboBox()
+        self.wing_kind.setObjectName("ManualRoofKindCombo")
+        self.wing_kind.setToolTip("Manual roof wing / profile type")
+        self.wing_kind.currentIndexChanged.connect(lambda _i: self.manual_changed.emit())
+        lay.addWidget(kind_lab)
+        lay.addWidget(self.wing_kind)
+        self._manual_labels["wing_kind"] = kind_lab
+
+        def manual_box(name, obj_name, label, lo, hi, step, decimals, suffix, val, tip):
+            sb = QtWidgets.QDoubleSpinBox()
+            sb.setObjectName(obj_name)
+            sb.setRange(lo, hi)
+            sb.setSingleStep(step)
+            sb.setDecimals(decimals)
+            sb.setSuffix(suffix)
+            sb.setValue(val)
+            sb.setKeyboardTracking(False)
+            sb.setToolTip(tip)
+            sb.valueChanged.connect(lambda _v: self.manual_changed.emit())
+            lab = QtWidgets.QLabel(label)
+            lay.addWidget(lab)
+            lay.addWidget(sb)
+            self._manual_labels[name] = lab
+            setattr(self, name, sb)
+            return sb
+
+        manual_box("wing_pitch", "ManualRoofPitchSpin", "Pitch", 1.0, 75.0, 1.0, 1, "°", 28.0,
+                   "Manual roof pitch (degrees · typed: 30° or 30d)")
+        manual_box("wing_overhang", "ManualRoofOverhangSpin", "Eaves", 0.0, 5.0, 0.05, 2, " m", 0.45,
+                   "Overhang / cantilevered eaves distance (m)")
+        manual_box("wing_eave_z", "ManualRoofEaveZSpin", "Eave Z", -100.0, 500.0, 0.1, 2, " m", 3.0,
+                   "Eave elevation Z (auto-filled from first clicked surface; typed: z=4.5)")
+
+        self.wing_flip_btn = QtWidgets.QToolButton(text="Flip / Turn")
+        self.wing_flip_btn.setObjectName("ManualRoofFlipBtn")
+        self.wing_flip_btn.setToolTip("Cycle slope edge (Shed), turn ridge 90° (Gable/Half-Hip), or flip profile slope")
+        self.wing_flip_btn.setCursor(Qt.PointingHandCursor)
+        self.wing_flip_btn.clicked.connect(self.manual_flip_clicked.emit)
+        lay.addWidget(self.wing_flip_btn)
+
         self.note = QtWidgets.QLabel(roofs.HAND_MADE)
         lay.addWidget(self.note)
         self.hide()
@@ -268,24 +326,77 @@ class RoofBar(QtWidgets.QWidget):
             sb.setValue(float(val))
             sb.blockSignals(False)
 
-    def show_piece(self, piece, addon_mode: str | None = None) -> None:
+    def set_manual_mode(
+        self,
+        mode: str,
+        *,
+        kind: str,
+        pitch: float,
+        overhang: float,
+        eave_z: float,
+    ) -> None:
+        """Populate manual roof wing/profile controls without firing change signals."""
+        items = (
+            [(k, roof_manual.WING_LABELS[k]) for k in roof_manual.WING_KINDS]
+            if mode == "wing"
+            else [(k, roof_manual.PROFILE_LABELS[k]) for k in roof_manual.PROFILE_KINDS]
+        )
+        self.wing_kind.blockSignals(True)
+        if self._manual_mode_key != mode or self.wing_kind.count() != len(items):
+            self.wing_kind.clear()
+            for key, label in items:
+                self.wing_kind.addItem(label, key)
+            self._manual_mode_key = mode
+        idx = self.wing_kind.findData(kind)
+        if idx >= 0:
+            self.wing_kind.setCurrentIndex(idx)
+        self.wing_kind.blockSignals(False)
+
+        for sb, val in (
+            (self.wing_pitch, pitch),
+            (self.wing_overhang, overhang),
+            (self.wing_eave_z, eave_z),
+        ):
+            sb.blockSignals(True)
+            sb.setValue(float(val))
+            sb.blockSignals(False)
+        self.wing_pitch.setEnabled(not (mode == "wing" and kind == "flat"))
+
+    def manual_values(self) -> dict:
+        return {
+            "kind": str(self.wing_kind.currentData() or "gable"),
+            "pitch": float(self.wing_pitch.value()),
+            "overhang": float(self.wing_overhang.value()),
+            "eave_z": float(self.wing_eave_z.value()),
+        }
+
+    def show_piece(self, piece, addon_mode: str | None = None, manual_mode: str | None = None) -> None:
         """Fill the boxes from roof *piece*, showing those its type has; in *addon_mode* (dormer/hip_dormer/cupola)
-        show compact Width/Depth/Height controls instead."""
+        show compact Width/Depth/Height controls; in *manual_mode* (wing/extrude) show compact manual roof controls."""
         has_addons = piece is not None and bool(piece.spec.extra.get("addons"))
-        in_addon = addon_mode in ADDON_MODES
+        in_manual = manual_mode in MANUAL_BAR_MODES
+        in_addon = (not in_manual) and (addon_mode in ADDON_MODES)
+
+        self.manual_title.setText(f"{CHIP_TEXT[manual_mode]}:" if in_manual else "")
+        self.manual_title.setVisible(in_manual)
+        for name in ("wing_kind", "wing_pitch", "wing_overhang", "wing_eave_z"):
+            getattr(self, name).setVisible(in_manual)
+            self._manual_labels[name].setVisible(in_manual)
+        self.wing_flip_btn.setVisible(in_manual)
+
         self.addon_title.setText(f"{CHIP_TEXT[addon_mode]}:" if in_addon else "")
         self.addon_title.setVisible(in_addon)
         for name in ("addon_width", "addon_depth", "addon_height"):
             getattr(self, name).setVisible(in_addon)
             self._addon_labels[name].setVisible(in_addon)
 
-        if in_addon or piece is None:
+        if in_manual or in_addon or piece is None:
             for name in FIELDS:
                 getattr(self, name).setVisible(False)
                 self._labels[name].setVisible(False)
             self.turn_btn.setVisible(False)
             self.note.setVisible(False)
-            self.clear_addons_btn.setVisible(has_addons)
+            self.clear_addons_btn.setVisible((not in_manual) and has_addons)
             self.adjustSize()
             return
 
@@ -335,7 +446,7 @@ def _segment_px(p, a, b) -> float:
     return float(np.linalg.norm(p - (a + t * ab)))
 
 
-class RoofTools(LiveBuilding):
+class RoofTools(LiveBuilding, RoofManualTools):
     def _init_roof_tools(self):
         kind = str(store.settings().value(SHAPE_KEY, "gable") or "gable")
         self.roof_kind = kind if kind in ROOF_CHIPS else "gable"
@@ -348,6 +459,7 @@ class RoofTools(LiveBuilding):
         self._roof_addon_hover_pos = None  # last (x, y) screen position hovered in add-on mode
         self._roof_autofold = None  # Autofold drag under way
         self._roof_autofold_last = None  # last Autofold drag, amendable by typing an exact distance in VCB
+        self._init_manual_roof_tools()
         host = self.plotter.interactor.parentWidget() if hasattr(self.plotter, "interactor") else self
         self.roof_chips = RoofChips(host)
         self.roof_chips.set_index(ROOF_CHIPS.index(self.roof_kind))
@@ -355,8 +467,12 @@ class RoofTools(LiveBuilding):
         self.roof_bar = RoofBar(host)
         self.roof_bar.edited.connect(self._roof_bar_edited)
         self.roof_bar.addon_changed.connect(self._roof_addon_bar_changed)
+        self.roof_bar.manual_changed.connect(self._manual_roof_bar_changed)
+        self.roof_bar.manual_flip_clicked.connect(self._manual_roof_flip)
         if self.roof_kind in ADDON_MODES:
             self.roof_bar.set_addon_values(*self._roof_addon_dims[self.roof_kind])
+        elif self.roof_kind in MANUAL_BAR_MODES:
+            self._manual_roof_sync_bar()
         glass = getattr(self, "glass", None)
         if glass is not None:
             glass.attach(self.roof_chips, 12, blur_radius=10)
@@ -385,12 +501,16 @@ class RoofTools(LiveBuilding):
             self._roof_addon_preview_clear()
         if kind != "autofold":
             self._roof_autofold_drop()
+        if kind != self.roof_kind:
+            self._manual_roof_drop()
         self.roof_kind = kind
         store.settings().setValue(SHAPE_KEY, kind)
         if self.roof_chips.index() != ROOF_CHIPS.index(kind):
             self.roof_chips.set_index(ROOF_CHIPS.index(kind))
         if kind in ADDON_MODES:
             self.roof_bar.set_addon_values(*self._roof_addon_dims[kind])
+        elif kind in MANUAL_BAR_MODES:
+            self._manual_roof_sync_bar()
         if self.click_mode == "roof":
             self._hint(f"Roof · {CHIP_TEXT[kind]}: {KIND_HINTS[kind]} · click a building · Tab: the next type")
         b = self._roof_edited_building() if apply and self.click_mode == "roof" else None
@@ -411,6 +531,7 @@ class RoofTools(LiveBuilding):
         self._roof_draw_drop()
         self._roof_addon_preview_clear()
         self._roof_autofold_drop()
+        self._manual_roof_drop()
         self._roof_last = None
         self._roof_autofold_last = None
         self.roof_editing = None
@@ -446,11 +567,12 @@ class RoofTools(LiveBuilding):
             bar.setGeometry(free.left() + max(0, (free.width() - w) // 2), top, w, size.height())
 
     def _roof_busy(self) -> bool:
-        """Esc stops editing (or drawing/autofolding) first (navigation._tool_busy)."""
+        """Esc stops editing (or drawing/autofolding/manual sculpting) first (navigation._tool_busy)."""
         return self.click_mode == "roof" and (
             self.roof_editing is not None
             or self._roof_draw is not None
             or getattr(self, "_roof_autofold", None) is not None
+            or self._manual_roof_busy()
         )
 
     def escape_roof(self) -> None:
@@ -459,6 +581,7 @@ class RoofTools(LiveBuilding):
         self._roof_draw_drop()
         self._roof_addon_preview_clear()
         self._roof_autofold_drop()
+        self._manual_roof_drop()
         self._roof_last = None
         self._roof_autofold_last = None
         self.roof_editing = None
@@ -478,16 +601,24 @@ class RoofTools(LiveBuilding):
         return None
 
     def _roof_bar_update(self) -> None:
-        """Show the value bar for the roof being edited (or selected), or add-on size controls in add-on modes."""
+        """Show the value bar for the roof being edited (or selected), manual wing/extrude controls, or add-on size controls."""
         bar = getattr(self, "roof_bar", None)
         if bar is None:
             return
         b = self._roof_edited_building()
         self._roof_handles_draw(b if self.click_mode == "roof" else None)
+        manual_mode = self.roof_kind if (self.click_mode == "roof" and self.roof_kind in MANUAL_BAR_MODES) else None
+        if manual_mode is not None:
+            self._manual_roof_sync_bar()
+            bar.show_piece(None, addon_mode=None, manual_mode=manual_mode)
+            bar.show()
+            bar.raise_()
+            self._place_roof_chips()
+            return
         addon_mode = self.roof_kind if (self.click_mode == "roof" and self.roof_kind in ADDON_MODES) else None
         if addon_mode is not None:
             bar.set_addon_values(*self._roof_addon_dims[addon_mode])
-            bar.show_piece(b.roof if b is not None else None, addon_mode=addon_mode)
+            bar.show_piece(b.roof if b is not None else None, addon_mode=addon_mode, manual_mode=None)
             bar.show()
             bar.raise_()
             self._place_roof_chips()
@@ -495,7 +626,7 @@ class RoofTools(LiveBuilding):
         if b is None or b.roof is None:
             bar.hide()
             return
-        bar.show_piece(b.roof, addon_mode=None)
+        bar.show_piece(b.roof, addon_mode=None, manual_mode=None)
         bar.show()
         bar.raise_()
         self._place_roof_chips()
@@ -527,6 +658,8 @@ class RoofTools(LiveBuilding):
         """A click in the Roof tool: the building under the mouse gets the lit type and becomes the one edited."""
         if self._roof_draw is not None:  # the next point of a drawn ridge, or its height
             return self._roof_draw_click(x, y, None)
+        if self.roof_kind in MANUAL_MODES or self._manual_roof_busy():
+            return self._manual_roof_click(x, y, ctrl)
         hit = self._model_hit(x, y)
         bid = None if hit is None else hit.get("bid")
         if bid is None:
@@ -596,6 +729,8 @@ class RoofTools(LiveBuilding):
         last dragged); in Dormer/Hip Dormer/Cupola mode: width,height or width,depth,height; after Autofold: dz."""
         if self._roof_draw is not None:  # Enter ends the points; a number is the height
             return self._roof_draw_typed(text)
+        if self.click_mode == "roof" and (self.roof_kind in MANUAL_MODES or self._manual_roof_busy()):
+            return self._manual_roof_typed(text)
         text = text.strip()
         if self.click_mode == "roof" and self.roof_kind in ADDON_MODES:
             return self._roof_addon_typed(text)
@@ -731,7 +866,7 @@ class RoofTools(LiveBuilding):
         """A press on a handle of the roof being edited starts a drag (nothing changes until the mouse moves)."""
         if self.roof_kind == "autofold":
             return self._roof_autofold_press(x, y)
-        if self.roof_kind in ADDON_MODES:
+        if self.roof_kind in ADDON_MODES or self.roof_kind in MANUAL_MODES:
             return False
         h = self._roof_handle_at(x, y)
         if h is None:
@@ -835,16 +970,19 @@ class RoofTools(LiveBuilding):
         building ids start again, so the old one would be another building)."""
         self._roof_interrupted()
         self._roof_addon_preview_clear()
+        self._manual_roof_drop()
         self.roof_editing = None
         self._roof_last = None
         self._roof_autofold_last = None
         self._roof_bar_update()
 
     def _roof_interrupted(self) -> bool:
-        """Undo, Redo or another project: a drag, autofold or drawing under way is dropped (nothing is undone then),
-        and a typed value no longer replaces the last drag. Whether one was dropped."""
+        """Undo, Redo or another project: a drag, autofold, manual sculpting or drawing under way is dropped (nothing
+        is undone then), and a typed value no longer replaces the last drag. Whether one was dropped."""
         self._roof_last = None
         self._roof_autofold_last = None
+        if self._manual_roof_interrupted():
+            return True
         if getattr(self, "_roof_autofold", None) is not None:
             self._roof_autofold_drop()
             self._roof_bar_update()
@@ -882,6 +1020,9 @@ class RoofTools(LiveBuilding):
     def _roof_vtk_move(self, obj, _event):
         if self._roof_draw is not None and self.click_mode == "roof":  # the line follows the mouse; the view still can
             self._roof_draw_move(*obj.GetEventPosition())
+            return
+        if self.click_mode == "roof" and self._manual_roof_busy():
+            self._manual_roof_move(*obj.GetEventPosition())
             return
         if getattr(self, "_roof_autofold", None) is not None:
             if self._roof_autofold_move(*obj.GetEventPosition()):

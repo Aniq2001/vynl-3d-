@@ -554,6 +554,8 @@ import postterra_sketchmapper.build_stages
 import postterra_sketchmapper.community
 import postterra_sketchmapper.ui.showcase_overlay
 import postterra_sketchmapper.ui.automation_dialog
+import postterra_sketchmapper.manual_framing
+import postterra_sketchmapper.ui.manual_framing_dialog
 print(f"imports {time.perf_counter() - t:.1f} s")
 top = os.path.dirname(sys.executable).lower()
 print("python", sys.version.split()[0], "from", sys.executable)

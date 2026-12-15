@@ -109,6 +109,7 @@ from .ui import updatechip
 from .ui.present import PresentOverlay, present_subtitle
 from .ui.showcase_overlay import ShowcaseTools
 from .ui.automation_dialog import SmartAutomationTools
+from .ui.manual_framing_dialog import ManualFramingTools
 from .ui.widgets import Fold, HintCard, OkCard, card, elide
 from .photo_ground import GEOTIFF_EXTS as PHOTO_GEOTIFF_EXTS, has_place as photo_has_place
 from .walls import ROOF as ON_ROOF
@@ -458,7 +459,7 @@ class TextStickerDialog(QtWidgets.QDialog):
 
 
 # =========================================================================== main window
-class MainWindow(SmartAutomationTools, ShowcaseTools, ClipboardTools, FreeMoveTools, ScaleGrips, RoomTools, SurveyTools, SuKeys,RectAxes,ComponentTools, CompactTools, NavigationTools, SketchUpExtras, ExtensionTools, TurnTools, SketchUpTools, LargeToolSet, DefaultTray, TrayPanels, SketchTools, CadTools, MapTools, MapLayer,
+class MainWindow(ManualFramingTools, SmartAutomationTools, ShowcaseTools, ClipboardTools, FreeMoveTools, ScaleGrips, RoomTools, SurveyTools, SuKeys,RectAxes,ComponentTools, CompactTools, NavigationTools, SketchUpExtras, ExtensionTools, TurnTools, SketchUpTools, LargeToolSet, DefaultTray, TrayPanels, SketchTools, CadTools, MapTools, MapLayer,
                  MapPaintTools, FaceTools, CutTools, FacadeTools, OrnamentTools, KhubaibTools, DesignTools, CommunityTools,
                  WarehouseTools, LabelPick, SelectMove, RoofSelect, RoofObject, RoofTools, SizeBoxes, FreeRectangles,
                  SkylineTools, ThreePointArc, StickerTools, QtWidgets.QMainWindow):
@@ -2102,6 +2103,7 @@ class MainWindow(SmartAutomationTools, ShowcaseTools, ClipboardTools, FreeMoveTo
         self.addToolBar(Qt.TopToolBarArea, tb)
         self.top_bar_holder = tb
         self.top_bar.step_bar.stepClicked.connect(self._show_step)
+        self.top_bar.framingClicked.connect(self.open_manual_framing)
         self.top_bar.automationClicked.connect(self.open_smart_automations)
         self.top_bar.exportClicked.connect(lambda: self._show_step(3))
         self.top_bar.themeToggled.connect(self.show_theme_picker)
@@ -2173,6 +2175,12 @@ class MainWindow(SmartAutomationTools, ShowcaseTools, ClipboardTools, FreeMoveTo
             self.addAction(self.smart_auto_act)
         except Exception as exc:
             print("Smart Automations menu:", exc, file=sys.stderr)
+        try:  # Manual 3D Framing Builder (Ctrl+Shift+F)
+            from .ui import manual_framing_dialog
+            self.manual_frame_act = manual_framing_dialog.add_menu_entry(m, self)
+            self.addAction(self.manual_frame_act)
+        except Exception as exc:
+            print("Manual Framing menu:", exc, file=sys.stderr)
         m.addSeparator()
         m.addAction("SketchUp files (.skp)…", lambda: self.sketchup_setup_dialog().exec())
         m.addAction("Try the demo scan", self.generate_demo)
@@ -4561,6 +4569,15 @@ class MainWindow(SmartAutomationTools, ShowcaseTools, ClipboardTools, FreeMoveTo
         """Switch the tool used by the left mouse button (tool rail, ☰ Tools menu and shortcuts)."""
         if self.is_presenting:
             return
+        if getattr(self, "click_mode", None) == "frame_draw" and mode != "frame_draw" and hasattr(self, "_mf_stop_draw"):
+            self._mf_p0 = None
+            self._mf_clear_preview()
+            dlg = getattr(self, "_manual_framing_dialog", None)
+            if dlg is not None and dlg.draw_toggle_btn.isChecked():
+                dlg.draw_toggle_btn.blockSignals(True)
+                dlg.draw_toggle_btn.setChecked(False)
+                dlg.draw_toggle_btn.setText("Draw Beam / Rafter in 3D View (Click A → B)")
+                dlg.draw_toggle_btn.blockSignals(False)
         self._cancel_drawing()
         self._circle_center = None
         self._last_drag = None
@@ -4767,6 +4784,7 @@ class MainWindow(SmartAutomationTools, ShowcaseTools, ClipboardTools, FreeMoveTo
             self._arc3_move(x, y)  # 3 Point Arc (ui/arc3.py)
             self._cut_move(x, y)
             self._room_move(x, y)  # the Room tool's second corner (ui/roomtool.py)
+            self._mf_mouse_move(x, y)  # Manual 3D Framing stick preview (ui/manual_framing_dialog.py)
 
     def _on_left_release(self, obj, _event):
         """Release seen by the interactor: ends drags (the camera never had the mouse then)."""
@@ -4939,6 +4957,8 @@ class MainWindow(SmartAutomationTools, ShowcaseTools, ClipboardTools, FreeMoveTo
             if hasattr(self, "_sc_present_click"):
                 self._sc_present_click(x, y)
             return False
+        if mode == "frame_draw":
+            return self._mf_click(x, y, ctrl)
         if self._cad_click(x, y, ctrl):  # a running command takes the click
             return True
         if self._axes_pick is not None:  # Set Component Axes: the origin, then the red axis

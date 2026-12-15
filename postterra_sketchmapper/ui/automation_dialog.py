@@ -561,6 +561,18 @@ class SmartAutomationDialog(QtWidgets.QDialog):
                 font-size: 12px;
                 font-weight: 600;
             }}
+            QSpinBox, QDoubleSpinBox, QComboBox {{
+                background: {field};
+                color: {text};
+                border: 1px solid {line};
+                border-radius: 6px;
+                padding: 2px 6px;
+                font-size: 11px;
+            }}
+            QCheckBox {{
+                color: {text};
+                font-size: 11px;
+            }}
             """
         )
 

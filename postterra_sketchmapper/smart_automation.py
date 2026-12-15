@@ -599,15 +599,17 @@ def run_auto_stages(prj, **_kw) -> AutomationResult:
     """Auto-classify every building & model into Phase 1/2/3 construction stages."""
     from . import build_stages as bs
 
-    plan = bs.auto_assign_stages(prj)
-    bs.save_stage_plan(prj, plan)
     counts = {1: 0, 2: 0, 3: 0}
-    for s in plan.building_stages.values():
-        counts[int(s)] = counts.get(int(s), 0) + 1
-    for s in plan.model_stages.values():
-        counts[int(s)] = counts.get(int(s), 0) + 1
+    for b in getattr(prj, "buildings", ()):
+        st = int(bs.infer_stage(b))
+        bs.set_item_stage(prj, "building", b.id, st)
+        counts[st] = counts.get(st, 0) + 1
+    for m in getattr(prj, "models", ()):
+        st = int(bs.infer_stage(m))
+        bs.set_item_stage(prj, "model", m.id, st)
+        counts[st] = counts.get(st, 0) + 1
     total = sum(counts.values())
-    if hasattr(prj, "dirty"):
+    if total and hasattr(prj, "dirty"):
         prj.dirty = True
     return AutomationResult(
         "auto_stages", "Auto-Assign Build Stages", total > 0,

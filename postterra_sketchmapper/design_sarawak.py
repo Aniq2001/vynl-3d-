@@ -59,7 +59,7 @@ ROLES = {
 COLOURS = tuple(WORDS)
 
 # the modules of the pieces, in the catalogue's order (each calls register() at its end)
-GROUPS: tuple = tuple(f"design_sw_long{i}" for i in range(1, 11))  # Longhouse
+GROUPS: tuple = tuple(f"design_sw_long{i}" for i in range(1, 11)) + ("design_aframe",)  # Longhouse + A-Frame & Framing
 # the files whose code draws the Sarawak tiles (ui/designs_panel.py redraws them when one changes)
 FILES = ("design_sarawak.py",) + tuple(g.replace(".", "/") + ".py" for g in GROUPS)
 

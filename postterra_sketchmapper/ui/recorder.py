@@ -182,7 +182,7 @@ class ProblemRecorder(QtCore.QObject):
         self._clock.start()
         self._pending = (0, first)
         self._timer.start()
-        QtCore.QTimer.singleShot(0, self._send)
+        QtCore.QTimer.singleShot(0, self, self._send)
         return True
 
     def _grab(self) -> None:

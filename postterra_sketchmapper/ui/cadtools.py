@@ -1625,7 +1625,10 @@ class CadTools:
                 self._layers_changed(f"Layer renamed to {text}", later=True)
         except ValueError as e:
             self.statusBar().showMessage(str(e))
-            QtCore.QTimer.singleShot(0, self._refresh_layers)
+            if isinstance(self, QtCore.QObject):
+                QtCore.QTimer.singleShot(0, self, self._refresh_layers)
+            else:
+                QtCore.QTimer.singleShot(0, self._refresh_layers)
 
     def _layers_changed(self, message="", later=False):
         """Redraw after a layer change. *later*: the change came from a row of the Layers list, which Qt is still
@@ -1633,7 +1636,10 @@ class CadTools:
         can crash the app)."""
         self._snap_cache = None
         if later:
-            QtCore.QTimer.singleShot(0, self._refresh_layers)
+            if isinstance(self, QtCore.QObject):
+                QtCore.QTimer.singleShot(0, self, self._refresh_layers)
+            else:
+                QtCore.QTimer.singleShot(0, self._refresh_layers)
         else:
             self._refresh_layers()
         self.render_model()

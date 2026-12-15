@@ -88,7 +88,10 @@ class MapTools:
         """In the command log now, and in the status bar once the window's own message for the same step is out."""
         self.cmd_bar.log(text)
         if hasattr(self, "statusBar"):
-            QtCore.QTimer.singleShot(0, lambda: self.statusBar().showMessage(text, 20000))
+            if isinstance(self, QtCore.QObject):
+                QtCore.QTimer.singleShot(0, self, lambda: self.statusBar().showMessage(text, 20000))
+            else:
+                QtCore.QTimer.singleShot(0, lambda: self.statusBar().showMessage(text, 20000))
 
     def _tell_file_place(self):
         """Say what an opened or imported file told about its place; for real-world coordinates with no system
@@ -108,7 +111,10 @@ class MapTools:
             self._say(f"{offer['what']} has the placemark '{offer['pin']}': check the new place on the map; OK moves "
                       "the design there (Location on Earth).")
             if not getattr(self, "synchronous", False):
-                QtCore.QTimer.singleShot(150, lambda o=offer: self._confirm_location_offer(o))
+                if isinstance(self, QtCore.QObject):
+                    QtCore.QTimer.singleShot(150, self, lambda o=offer: self._confirm_location_offer(o))
+                else:
+                    QtCore.QTimer.singleShot(150, lambda o=offer: self._confirm_location_offer(o))
         guess = getattr(prj, "location_guess", None)
         if guess:
             prj.location_guess = None
@@ -117,7 +123,10 @@ class MapTools:
             self._say(f"{guess.get('what', 'The file')} has real-world coordinates but doesn't say which coordinate "
                       "system: check where it is on the map (Location on Earth).")
             if not getattr(self, "synchronous", False):
-                QtCore.QTimer.singleShot(150, self._confirm_location_guess)
+                if isinstance(self, QtCore.QObject):
+                    QtCore.QTimer.singleShot(150, self, self._confirm_location_guess)
+                else:
+                    QtCore.QTimer.singleShot(150, self._confirm_location_guess)
 
     def _guess_hint(self):
         """Where to look for systems that fit: the design's own place, else where the user last worked."""

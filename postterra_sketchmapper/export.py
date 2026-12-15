@@ -49,7 +49,7 @@ def export_geojson(buildings, path, offset=(0, 0, 0)):
                 "area": round(float(b.area), 2),
             },
         })
-    Path(path).write_text(json.dumps({"type": "FeatureCollection", "features": feats}, indent=1))
+    Path(path).write_text(json.dumps({"type": "FeatureCollection", "features": feats}, indent=1), encoding="utf-8")
 
 
 def export_dxf(buildings, path, offset=(0, 0, 0), layer: str = "BUILDINGS"):
@@ -64,7 +64,7 @@ def export_dxf(buildings, path, offset=(0, 0, 0), layer: str = "BUILDINGS"):
                 out += ["0", "VERTEX", "8", layer, "10", f"{x + ox:.3f}", "20", f"{y + oy:.3f}", "30", f"{z:.3f}"]
             out += ["0", "SEQEND", "8", layer]
     out += ["0", "ENDSEC", "0", "EOF"]
-    Path(path).write_text("\n".join(out) + "\n")
+    Path(path).write_text("\n".join(out) + "\n", encoding="utf-8")
 
 
 def outline_3d_lines(b, offset=(0, 0, 0)) -> dict:
@@ -119,7 +119,7 @@ def export_dxf_3d(buildings, path, offset=(0, 0, 0)):
             out += ["0", "LINE", "8", "EDGES", "10", f"{x1:.3f}", "20", f"{y1:.3f}", "30", f"{z1:.3f}",
                     "11", f"{x2:.3f}", "21", f"{y2:.3f}", "31", f"{z2:.3f}"]
     out += ["0", "ENDSEC", "0", "EOF"]
-    Path(path).write_text("\n".join(out) + "\n")
+    Path(path).write_text("\n".join(out) + "\n", encoding="utf-8")
 
 
 def export_geojson_3d(buildings, path, offset=(0, 0, 0)):
@@ -142,7 +142,7 @@ def export_geojson_3d(buildings, path, offset=(0, 0, 0)):
                 "area": round(float(b.area), 2),
             },
         })
-    Path(path).write_text(json.dumps({"type": "FeatureCollection", "features": feats}, indent=1))
+    Path(path).write_text(json.dumps({"type": "FeatureCollection", "features": feats}, indent=1), encoding="utf-8")
 
 
 # =========================================================================== 3D
@@ -194,8 +194,8 @@ def export_obj(objects, path, offset=None, y_up: bool = True):
         else:
             obj_lines += [f"f {a} {b} {c}" for a, b, c in f]
         vbase += len(v)
-    path.write_text("\n".join(obj_lines) + "\n")
-    (path.parent / f"{stem}.mtl").write_text("\n".join(mtl_lines) + "\n")
+    path.write_text("\n".join(obj_lines) + "\n", encoding="utf-8")
+    (path.parent / f"{stem}.mtl").write_text("\n".join(mtl_lines) + "\n", encoding="utf-8")
 
 
 def _gltf_scene(objects, offset=None, y_up: bool = True):
@@ -215,7 +215,7 @@ def _gltf_scene(objects, offset=None, y_up: bool = True):
                               baseColorFactor=[255, 255, 255, alpha])
             visual = trimesh.visual.TextureVisuals(uv=np.asarray(o.uv), material=mat)
         else:
-            rgb = list(o.color if o.color is not None else (200, 200, 200))
+            rgb = list(o.color if o.color is not None else (200, 200, 200))[:3]
             mat = PBRMaterial(baseColorFactor=rgb + [alpha], metallicFactor=0.0, roughnessFactor=0.9,
                               alphaMode="BLEND" if o.opacity < 1 else "OPAQUE")
             visual = trimesh.visual.TextureVisuals(material=mat)
@@ -305,7 +305,7 @@ def _export_off(objects, path, offset):
     lines = ["OFF", f"{len(v)} {len(f)} 0"]
     lines += [f"{x:.6f} {y:.6f} {z:.6f}" for x, y, z in v]
     lines += [f"3 {a} {b} {cc} {r} {g} {bl} {al}" for (a, b, cc), (r, g, bl, al) in zip(f, c)]
-    Path(path).write_text("\n".join(lines) + "\n")
+    Path(path).write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
 _3MF_CONTENT_TYPES = (

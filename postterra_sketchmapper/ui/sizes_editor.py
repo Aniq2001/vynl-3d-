@@ -162,7 +162,7 @@ class SizesEditor(QtWidgets.QFrame):
             self.applied.emit(sizes, self.every is not None and self.every.isChecked())
 
     def _enter(self):
-        QtCore.QTimer.singleShot(0, self.apply)  # (after the box has taken what was typed)
+        QtCore.QTimer.singleShot(0, self, self.apply)  # (after the box has taken what was typed)
 
 
 def sizes_editor_for(win, g):
@@ -173,8 +173,13 @@ def sizes_editor_for(win, g):
     editor = SizesEditor(info)
     gid = g.id
     # later: Entity Info is filled again by the change, which takes this editor away
-    editor.applied.connect(lambda sizes, every: QtCore.QTimer.singleShot(
-        0, lambda: apply_sizes(win, gid, sizes, every)))
+    def _on_apply(sizes, every):
+        if isinstance(win, QtCore.QObject):
+            QtCore.QTimer.singleShot(0, win, lambda: apply_sizes(win, gid, sizes, every))
+        else:
+            QtCore.QTimer.singleShot(0, lambda: apply_sizes(win, gid, sizes, every))
+
+    editor.applied.connect(_on_apply)
     return editor
 
 

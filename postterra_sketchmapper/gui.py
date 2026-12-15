@@ -107,6 +107,7 @@ from .ui import memorymeter
 from .ui import updatechip
 from .ui.present import PresentOverlay, present_subtitle
 from .ui.showcase_overlay import ShowcaseTools
+from .ui.automation_dialog import SmartAutomationTools
 from .ui.widgets import Fold, HintCard, OkCard, card, elide
 from .photo_ground import GEOTIFF_EXTS as PHOTO_GEOTIFF_EXTS, has_place as photo_has_place
 from .walls import ROOF as ON_ROOF
@@ -456,7 +457,7 @@ class TextStickerDialog(QtWidgets.QDialog):
 
 
 # =========================================================================== main window
-class MainWindow(ShowcaseTools, ClipboardTools, FreeMoveTools, ScaleGrips, RoomTools, SurveyTools, SuKeys,RectAxes,ComponentTools, CompactTools, NavigationTools, SketchUpExtras, ExtensionTools, TurnTools, SketchUpTools, LargeToolSet, DefaultTray, TrayPanels, SketchTools, CadTools, MapTools, MapLayer,
+class MainWindow(SmartAutomationTools, ShowcaseTools, ClipboardTools, FreeMoveTools, ScaleGrips, RoomTools, SurveyTools, SuKeys,RectAxes,ComponentTools, CompactTools, NavigationTools, SketchUpExtras, ExtensionTools, TurnTools, SketchUpTools, LargeToolSet, DefaultTray, TrayPanels, SketchTools, CadTools, MapTools, MapLayer,
                  MapPaintTools, FaceTools, CutTools, FacadeTools, OrnamentTools, KhubaibTools, DesignTools, CommunityTools,
                  WarehouseTools, LabelPick, SelectMove, RoofSelect, RoofObject, RoofTools, SizeBoxes, FreeRectangles,
                  SkylineTools, ThreePointArc, StickerTools, QtWidgets.QMainWindow):
@@ -708,6 +709,7 @@ class MainWindow(ShowcaseTools, ClipboardTools, FreeMoveTools, ScaleGrips, RoomT
         the top bar's "Find a tool" box and panel buttons."""
         return (self.dock, self.scene_dock, self.rail_bar, self.view_bar_widget, self.view_bar, self.wall_bar,
                 self.top_bar.step_bar, self.statusBar(), self.cmd_bar, self.top_bar.find_box,
+                self.top_bar.auto_btn,
                 *getattr(self.top_bar, "panel_btns", ()),
                 *([self.view_tools_bar] if hasattr(self, "view_tools_bar") else []),
                 *([self.tray_dock] if hasattr(self, "tray_dock") else []),
@@ -2093,6 +2095,7 @@ class MainWindow(ShowcaseTools, ClipboardTools, FreeMoveTools, ScaleGrips, RoomT
         self.addToolBar(Qt.TopToolBarArea, tb)
         self.top_bar_holder = tb
         self.top_bar.step_bar.stepClicked.connect(self._show_step)
+        self.top_bar.automationClicked.connect(self.open_smart_automations)
         self.top_bar.exportClicked.connect(lambda: self._show_step(3))
         self.top_bar.themeToggled.connect(self.show_theme_picker)
         self.tabs.currentChanged.connect(lambda *_: self.refresh_steps())
@@ -2156,6 +2159,12 @@ class MainWindow(ShowcaseTools, ClipboardTools, FreeMoveTools, ScaleGrips, RoomT
             showcase_overlay.add_menu_entry(m, self)
         except Exception as exc:
             print("Showcase cards menu:", exc, file=sys.stderr)
+        try:  # 1-click offline Smart Automations hub (Ctrl+Shift+A)
+            from .ui import automation_dialog
+            self.smart_auto_act = automation_dialog.add_menu_entry(m, self)
+            self.addAction(self.smart_auto_act)
+        except Exception as exc:
+            print("Smart Automations menu:", exc, file=sys.stderr)
         m.addSeparator()
         m.addAction("SketchUp files (.skp)…", lambda: self.sketchup_setup_dialog().exec())
         m.addAction("Try the demo scan", self.generate_demo)

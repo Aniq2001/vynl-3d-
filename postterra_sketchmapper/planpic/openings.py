@@ -144,17 +144,17 @@ def find_openings(
                     openings.append(op)
                     used_ends.add((wid, side))
 
-    # 3. Exterior L-corner gaps (corner windows / cutaway balcony corners where two exterior walls stop short of meeting)
-    hor_ext = [w for w in walls if w.horizontal and w.exterior]
-    ver_ext = [w for w in walls if not w.horizontal and w.exterior]
+    # 3. Exterior L-corner gaps (corner windows / cutaway balcony corners where two perpendicular walls stop short)
     hor_all = [w for w in walls if w.horizontal]
     ver_all = [w for w in walls if not w.horizontal]
-    for h in hor_ext:
+    for h in hor_all:
         hid = id_of[id(h)]
         for h_side, hx in (("lo", h.x0), ("hi", h.x1)):
             if (hid, h_side) in used_ends or _end_touches_perp(True, h.y0, hx, h.thickness, ver_all, touch):
                 continue
-            for v in ver_ext:
+            for v in ver_all:
+                if not (h.exterior or v.exterior):
+                    continue
                 vid = id_of[id(v)]
                 for v_side, vy in (("lo", v.y0), ("hi", v.y1)):
                     if (vid, v_side) in used_ends or _end_touches_perp(False, v.x0, vy, v.thickness, hor_all, touch):

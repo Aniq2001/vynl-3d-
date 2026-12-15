@@ -437,7 +437,7 @@ class FreeMoveBar(QtWidgets.QWidget):
         # ---- Row 1: Free 3D toggle | Z Height | Drop to Ground | Quick tilt presets & ±15°
         row1 = QtWidgets.QHBoxLayout()
         row1.setContentsMargins(0, 0, 0, 0)
-        row1.setSpacing(5)
+        row1.setSpacing(4)
 
         self.free_3d_btn = QtWidgets.QToolButton(self)
         self.free_3d_btn.setObjectName("FreeMoveToggle")
@@ -464,7 +464,7 @@ class FreeMoveBar(QtWidgets.QWidget):
         self.z_spin.setSingleStep(0.1)
         self.z_spin.setDecimals(2)
         self.z_spin.setSuffix(" m")
-        self.z_spin.setFixedWidth(84)
+        self.z_spin.setFixedWidth(78)
         self.z_spin.setKeyboardTracking(False)
         self.z_spin.setToolTip("Bottom Z elevation (m) of the selected model(s) · or type z=3.0")
         self.z_spin.valueChanged.connect(lambda v: self.elevationChanged.emit(float(v)))
@@ -513,7 +513,7 @@ class FreeMoveBar(QtWidgets.QWidget):
         # ---- Row 2: Pitch X | Roll Y | Yaw Z | Active axis selector | Level button
         row2 = QtWidgets.QHBoxLayout()
         row2.setContentsMargins(0, 0, 0, 0)
-        row2.setSpacing(5)
+        row2.setSpacing(4)
 
         def make_angle_spin(axis: str, title: str, tip: str) -> QtWidgets.QDoubleSpinBox:
             row2.addWidget(_axis_dot(AXIS_COLORS[axis], self))
@@ -527,7 +527,7 @@ class FreeMoveBar(QtWidgets.QWidget):
             sb.setSingleStep(5.0)
             sb.setDecimals(1)
             sb.setSuffix("°")
-            sb.setFixedWidth(74)
+            sb.setFixedWidth(70)
             sb.setKeyboardTracking(False)
             sb.setToolTip(tip)
             sb.valueChanged.connect(lambda v, ax=axis: self._on_spin_changed(ax, float(v)))
@@ -591,8 +591,9 @@ class FreeMoveBar(QtWidgets.QWidget):
             hover = pal["glass_hover"]
             edge = pal["glass_edge"]
             line = pal["glass_line"]
+            font_fam = th.active().font_family
             self.setStyleSheet(f"""
-                QWidget#FreeMoveBar {{ background: transparent; }}
+                QWidget#FreeMoveBar {{ background: transparent; font-family: "{font_fam}", "Segoe UI", Arial; }}
                 QLabel#FreeMoveLabel {{
                     color: {muted}; font-size: 11px; font-weight: 600;
                     background: transparent; border: none; padding: 0 1px;
@@ -600,12 +601,12 @@ class FreeMoveBar(QtWidgets.QWidget):
                 QFrame#FreeMoveDivider {{ background: {line}; border: none; }}
                 QDoubleSpinBox#FreeMoveSpin {{
                     background: {chip}; color: {text}; border: 1px solid {line};
-                    border-radius: 7px; padding: 2px 5px; font-size: 11px; min-height: 22px;
+                    border-radius: 7px; padding: 2px 4px; font-size: 11px; min-height: 22px;
                 }}
                 QDoubleSpinBox#FreeMoveSpin:focus {{ border-color: {accent}; }}
                 QToolButton#FreeMoveToggle {{
                     background: {chip}; color: {text}; border: 1px solid {edge};
-                    border-radius: 8px; padding: 3px 9px; font-size: 11px; font-weight: 600; min-height: 22px;
+                    border-radius: 8px; padding: 3px 8px; font-size: 11px; font-weight: 600; min-height: 22px;
                 }}
                 QToolButton#FreeMoveToggle:checked {{
                     background: {accent}; color: {on_accent}; border-color: {accent};

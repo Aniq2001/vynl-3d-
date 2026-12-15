@@ -328,14 +328,19 @@ def test_select_move_alt_vertical_drag_and_fine_z_nudge():
 
 
 def test_freemove_tools_vcb_typed_and_zero_mainwindow_clashes():
+    import importlib.util
+
     from postterra_sketchmapper import gui
-    from tests.test_window_parts import _clashes
+
+    spec = importlib.util.spec_from_file_location("_test_window_parts", Path(__file__).with_name("test_window_parts.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
 
     # Verify mixing FreeMoveTools at the front of MainWindow introduces ZERO method clashes!
     class _PreviewMainWindow(FreeMoveTools, gui.MainWindow):
         __module__ = "postterra_sketchmapper.gui"
 
-    assert _clashes(_PreviewMainWindow) == {}
+    assert mod._clashes(_PreviewMainWindow) == {}
 
     # Test VCB typed 3D delta ("0, 0, 2.5") and exact elevation ("z=4.2") via FreeMoveTools._freemove_typed
     prj = Project()
@@ -369,19 +374,88 @@ def test_freemove_tools_vcb_typed_and_zero_mainwindow_clashes():
     assert host._freemove_typed("not_a_3d_move") is False
 
 
+def test_freemove_drag_update_snaps_cpurlin_onto_aframe_truss_excluding_self():
+    prj = Project()
+    prj.new_scene()
+    _gt, truss = ds.place_model(prj, "aframe_truss", (0.0, 0.0, 0.0))
+    _gp, purlin = ds.place_model(prj, "steel_cpurlin", (4.0, 0.0, 0.0))
+
+    picked_actors = []
+    truss_actor = object()
+    purlin_actor = object()
+    rafter_pt = np.array([1.2, 0.0, 3.6])
+
+    class _DragHost(FreeMoveTools):
+        def __init__(self):
+            self.project = prj
+            self._free_3d = True
+            self.ortho_on = False
+            self.model_actors = [truss_actor, purlin_actor]
+            self.model_objs = [
+                SimpleNamespace(model_id=truss.id, building_ids=None),
+                SimpleNamespace(model_id=purlin.id, building_ids=None),
+            ]
+            self.plotter = SimpleNamespace(
+                camera=SimpleNamespace(focal_point=(0.0, 0.0, 2.0), position=(0.0, -12.0, 5.0)),
+                iren=SimpleNamespace(interactor=SimpleNamespace(GetAltKey=lambda: 0)),
+            )
+
+        def _snap_step(self):
+            return 0.1
+
+        def _move_lock(self, d):
+            return d.get("lock")
+
+        def _pick(self, x, y, actors):
+            picked_actors.clear()
+            picked_actors.extend(actors)
+            return (truss_actor, 0, rafter_pt, np.array([0.0, 0.0, 1.0]))
+
+    host = _DragHost()
+    start_pos = np.array([4.0, 0.0, 0.05])
+    d = {
+        "kind": "move",
+        "ids": [],
+        "mids": [purlin.id],
+        "pos": start_pos,
+        "base": prj.item_pose([], [purlin.id]),
+        "lock": None,
+        "copy": None,
+    }
+    msg = host._freemove_drag_update(
+        d, 200, 150,
+        np.array([0.0, -12.0, 5.0]),
+        np.array([0.1, 1.0, -0.1]),
+        lambda v: v,
+    )
+    # Must have excluded the dragged purlin actor so it only snaps to the truss!
+    assert picked_actors == [truss_actor]
+    assert "Snapped 3D" in msg
+    assert purlin.bounds()[0][2] == pytest.approx(3.55, abs=1e-5)  # lifted onto rafter!
+
+
 # =========================================================================== 6. Offscreen FreeMoveBar widget + shot
 def test_freemove_bar_widget_signals_and_offscreen_screenshot(qapp):
+    # Ensure crisp TrueType font rendering under Windows offscreen Qt
+    for font_file in (r"C:\Windows\Fonts\segoeui.ttf", r"C:\Windows\Fonts\segoeuib.ttf",
+                      r"C:\Windows\Fonts\arial.ttf"):
+        if Path(font_file).exists():
+            QtGui.QFontDatabase.addApplicationFont(font_file)
+    qapp.setFont(QtGui.QFont("Segoe UI", 9))
+
     # Render in dark theme matching the app's dark workspace
     th.set_active(theme_preset("dark"))
     container = QtWidgets.QWidget()
-    container.setFixedSize(640, 140)
-    container.setStyleSheet("background: #232833;")
+    container.setObjectName("ShotCanvas")
+    container.setStyleSheet(th.stylesheet("dark") + "\nQWidget#ShotCanvas { background: #232833; }")
 
     bar = FreeMoveBar(container)
     bar.set_free_3d(True)
     bar.set_active_axis("y")
     bar.set_values(z_bottom=3.00, pitch=0.0, roll=67.0, yaw=0.0, enabled=True)
     bar.adjustSize()
+    sz = bar.sizeHint()
+    container.setFixedSize(max(640, sz.width() + 48), max(124, sz.height() + 40))
     bar.move((container.width() - bar.width()) // 2, (container.height() - bar.height()) // 2)
     bar.show()
     container.show()
@@ -428,7 +502,7 @@ def test_freemove_bar_widget_signals_and_offscreen_screenshot(qapp):
     shot_dir.mkdir(parents=True, exist_ok=True)
     shot_path = shot_dir / "freemove_bar.png"
     pix = container.grab()
-    assert not pix.isNull() and pix.width() == 640 and pix.height() == 140
+    assert not pix.isNull() and pix.width() >= 640 and pix.height() >= 124
     assert pix.save(str(shot_path))
     assert shot_path.exists() and shot_path.stat().st_size > 1000
     container.close()

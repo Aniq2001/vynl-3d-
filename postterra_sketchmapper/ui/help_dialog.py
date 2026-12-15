@@ -423,7 +423,7 @@ MANUAL_SECTIONS: list[tuple[str, str, str, list[dict[str, Any]]]] = [
                     "stairs, and moving escalators in first person."
                 ),
                 "items": [
-                    "<b>Move</b>: Press [[W]], [[A]], [[S]], [[D]] or [[Arrow Keys]] to move forward, backward, and strafe. "
+                    "<b>Move (WASD)</b>: Press [[WASD]] ([[W]], [[A]], [[S]], [[D]]) or [[Arrow Keys]] to move forward, backward, and strafe. "
                     "<b>Mouse Drag</b> looks around smoothly in 360°.",
                     "<b>Sprint &amp; Speed</b>: Hold [[Shift]] to sprint; scroll the [[Mouse Wheel]] (or pick HUD speed "
                     "presets) to dial in walking or fast aerial fly speed.",
@@ -558,7 +558,7 @@ SHORTCUT_GROUPS: list[tuple[str, list[tuple[str, str, str]]]] = [
         "Present Mode & Walk/Fly Explore",
         [
             ("F5", "Present Mode", "Enter or exit clean full-bleed Customer Present Mode"),
-            ("W / A / S / D", "Walk / Fly Move", "Move forward, strafe left, backward, and strafe right (Arrow keys also work)"),
+            ("WASD / Arrows", "Walk / Fly Move", "Move forward, strafe left, backward, and strafe right (W, A, S, D or Arrow keys)"),
             ("Mouse Drag", "Look Around", "Smooth first-person 360° camera look while exploring"),
             ("Shift", "Sprint", "Hold while walking or flying to move faster"),
             ("Space / E", "Move Up / Jump", "Ascend in Fly mode or step/jump upward in Walk mode"),

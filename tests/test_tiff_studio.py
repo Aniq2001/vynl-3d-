@@ -302,7 +302,11 @@ def test_tiff_studio_dialog_apply_to_scene_and_wiring(tmp_path: Path):
         win.open_panel("entity")
         win._fill_entity()
         app.processEvents()
-        edit_btn = win.findChild(QtWidgets.QPushButton, "EntityEditTiffBtn")
+        entity_body = win.tray_page_body("entity") if hasattr(win, "tray_page_body") else win
+        edit_btn = (
+            entity_body.findChild(QtWidgets.QPushButton, "EntityEditTiffBtn")
+            or win.findChild(QtWidgets.QPushButton, "EntityEditTiffBtn")
+        )
         assert edit_btn is not None
 
         # Verify typed CAD command TIFFSTUDIO runs cleanly without error.
@@ -312,12 +316,10 @@ def test_tiff_studio_dialog_apply_to_scene_and_wiring(tmp_path: Path):
         app.processEvents()
         cmd_dlg = getattr(win, "_tiff_studio_dlg", None)
         assert cmd_dlg is not None
-        if cmd_dlg is not dlg:
-            cmd_dlg.close()
-            app.processEvents()
     finally:
-        if dlg is not None:
-            dlg.close()
+        for d in {dlg, getattr(win, "_tiff_studio_dlg", None)}:
+            if d is not None:
+                d.close()
         win._may_close = lambda: True
         win.close()
         app.processEvents()

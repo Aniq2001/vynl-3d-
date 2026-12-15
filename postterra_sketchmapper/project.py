@@ -505,10 +505,10 @@ class Project(GroupOps):
             "groups": [g.copy() for g in self.groups],
             "definitions": [replace(d) for d in self.definitions],
             "compact": self.compact,
-            "sheets": copy.deepcopy(self.sheets),
-            "survey_points": copy.deepcopy(self.survey_points),
-            "contours": copy.deepcopy(self.contours),
-            "profiles": copy.deepcopy(self.profiles),
+            "sheets": copy.deepcopy(self.sheets) if self.sheets else [],
+            "survey_points": copy.deepcopy(self.survey_points) if self.survey_points else [],
+            "contours": copy.deepcopy(self.contours) if self.contours else [],
+            "profiles": copy.deepcopy(self.profiles) if self.profiles else [],
             "rooms": list(self.rooms),
             "scan_turn": getattr(self.data, "turned", None),  # Turn the scan (turning.py): the matrix, not the points
             "rev": self._rev,
@@ -533,10 +533,10 @@ class Project(GroupOps):
         self.groups = [g.copy() for g in s.get("groups", [])]
         self.definitions = [replace(d) for d in s.get("definitions", [])]
         self.compact = s.get("compact")
-        self.sheets = copy.deepcopy(s.get("sheets", []))
-        self.survey_points = copy.deepcopy(s.get("survey_points", []))
-        self.contours = copy.deepcopy(s.get("contours", []))
-        self.profiles = copy.deepcopy(s.get("profiles", []))
+        self.sheets = copy.deepcopy(s["sheets"]) if s.get("sheets") else []
+        self.survey_points = copy.deepcopy(s["survey_points"]) if s.get("survey_points") else []
+        self.contours = copy.deepcopy(s["contours"]) if s.get("contours") else []
+        self.profiles = copy.deepcopy(s["profiles"]) if s.get("profiles") else []
         self.rooms = list(s.get("rooms", []))
         self._put_scan_turn(s.get("scan_turn"))
         self._rev = s.get("rev", self._rev)

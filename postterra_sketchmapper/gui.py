@@ -912,10 +912,14 @@ class MainWindow(SmartAutomationTools, ShowcaseTools, ClipboardTools, FreeMoveTo
         self.plotter.render()
 
     def _present_sun(self, value):
-        """The bar's sun slider: the time of day, with sun, shadows and dynamic day–night sky."""
-        self.sun_time.setValue(int(value))
-        if not self.sun_on.isChecked():
-            self.sun_on.setChecked(True)
+        """The bar's sun slider: the time of day, with sun, shadows and dynamic day–night sky (single render)."""
+        self._suppress_sun_render = True
+        try:
+            self.sun_time.setValue(int(value))
+            if not self.sun_on.isChecked():
+                self.sun_on.setChecked(True)
+        finally:
+            self._suppress_sun_render = False
         self._sc_apply_dynamic_sky(int(value))
 
     def _present_title_edited(self, text):
@@ -2137,26 +2141,27 @@ class MainWindow(SmartAutomationTools, ShowcaseTools, ClipboardTools, FreeMoveTo
         m.addAction("Export…", lambda: self.export_dialog(), QtGui.QKeySequence("Ctrl+E"))
         m.addAction("Export 3D model…", lambda: self.export_model_dialog(), QtGui.QKeySequence("Ctrl+Alt+E"))
         m.addAction("Export preset file… (the selection, to pass by hand)", lambda: self.export_preset_dialog())
-        try:  # drawing sheets: only while the "sheets" feature is switched on
-            from .ui import sheets_window
-            sheets_window.add_menu_entry(m, self)
-        except Exception as exc:  # a sheets fault must never break the File menu
-            print("Drawing sheets menu:", exc, file=sys.stderr)
-        try:  # floor plan from a picture: only while the "floorplan" feature is switched on
-            from .ui import floorplan_dialog
-            floorplan_dialog.add_menu_entry(m, self)
-        except Exception as exc:  # a floor-plan fault must never break the File menu
-            print("Floor plan menu:", exc, file=sys.stderr)
-        try:  # structural framing & BOM cost calculator
+        # Lazy-import optional dialog modules only when clicked (keeps startup fast & avoids loading scipy upfront)
+        from . import features as _features
+
+        if _features.enabled("sheets"):
+            def _open_sheets(*_):
+                from .ui import sheets_window
+                sheets_window.open_sheets_window(self)
+            m.addAction("Drawing sheets…", _open_sheets)
+        if _features.enabled("floorplan"):
+            def _open_floorplan(*_):
+                from .ui import floorplan_dialog
+                floorplan_dialog.open_floorplan_dialog(self)
+            m.addAction("Floor plan from a picture… (to DXF)", _open_floorplan)
+        def _open_bom(*_):
             from .ui import bom_dialog
-            bom_dialog.add_menu_entry(m, self)
-        except Exception as exc:
-            print("Framing BOM menu:", exc, file=sys.stderr)
-        try:  # step-by-step build stages & construction guide
+            bom_dialog.open_bom_dialog(self)
+        m.addAction("Framing & BOM Calculator…", _open_bom)
+        def _open_stages(*_):
             from .ui import stages_dialog
-            stages_dialog.add_menu_entry(m, self)
-        except Exception as exc:
-            print("Build stages menu:", exc, file=sys.stderr)
+            stages_dialog.open_stages_dialog(self)
+        m.addAction("Build Stages & Guide…", _open_stages)
         try:  # 3D property showcase cards & offline photo/floorplan gallery
             from .ui import showcase_overlay
             showcase_overlay.add_menu_entry(m, self)
@@ -2831,18 +2836,34 @@ class MainWindow(SmartAutomationTools, ShowcaseTools, ClipboardTools, FreeMoveTo
 
     # ------------------------------------------------------------------ rendering
     def _clear_scene(self):
+        ren = self.plotter.renderer
+        removed = False
         for a in [self.points_actor, self.outline_actor, self.highlight_actor, *self.model_actors,
                   *self.sticker_actors.values()]:
             if a is not None:
-                self.plotter.remove_actor(a, render=False)
+                ren.RemoveActor(a)
+                removed = True
+        if getattr(self, "_shadow_actor", None) is not None:
+            ren.RemoveActor(self._shadow_actor)
+            self._shadow_actor = None
+            removed = True
         for name in ("ground", "grid", "dims", "preview", "preview_label", "shadows"):
             self.plotter.remove_actor(name, render=False)
+        if removed:
+            ren.update_bounds_axes()
+            ren.Modified()
         self._clear_handles()
         self.points_actor = self.outline_actor = self.highlight_actor = None
         self.hidden_ids = set()
         self.model_actors = []
         self.model_objs = []
         self._model_meta = []
+        self._model_textures = {}
+        self._shadow_cache_key = None
+        if hasattr(self, "_outline_cache"):
+            self._outline_cache.clear()
+        if hasattr(self, "_plan_tri_cache"):
+            self._plan_tri_cache.clear()
         self.sticker_actors = {}
         self._draw_pts, self._tape_start = [], None
         self._guide = None
@@ -4711,6 +4732,23 @@ class MainWindow(SmartAutomationTools, ShowcaseTools, ClipboardTools, FreeMoveTo
             self._drag_update(x, y)
             self._abort("move")
             return
+        self._last_mouse = (x, y)
+        # Fast path when moving the cursor idly in passive modes with no active drawing/handles/CAD prompt:
+        # avoids context-manager and glass-hold churn at 60-120 Hz.
+        if (
+            self.click_mode in ("select", "present", "orbit", "pan", "zoom", "look", "walk",
+                                "paint", "place", "eraser", "text", "roof")
+            and not self._draw_pts
+            and self._tape_start is None
+            and self._face_draw is None
+            and self._handles_key is None
+            and getattr(self, "_ask", None) is None
+            and getattr(self, "_cut", None) is None
+            and getattr(self, "_su_state", None) is None
+            and getattr(self, "_axes_pick", None) is None
+            and getattr(self, "_placing", None) is None
+        ):
+            return
         # the preview, axis guide, snap marker and ghosts below each drew a frame of their own (up to four a move):
         # one at the end is enough. The glass panels read that frame once the mouse rests (a preview changes nothing
         # they show, and each read waits for the graphics card).
@@ -5541,38 +5579,92 @@ class MainWindow(SmartAutomationTools, ShowcaseTools, ClipboardTools, FreeMoveTo
         """Light the scene from the sun and draw the buildings' shadows on the ground."""
         self._update_sun_labels()
         p = self.plotter
+        want_render = not getattr(self, "_suppress_sun_render", False)
         if not self.sun_on.isChecked():
             if self._shadows_on:
-                p.remove_actor("shadows", render=False)
+                if getattr(self, "_shadow_actor", None) is not None:
+                    p.renderer.RemoveActor(self._shadow_actor)
+                    self._shadow_actor = None
+                else:
+                    p.remove_actor("shadows", render=False)
+                self._shadow_cache_key = None
+                self._sun_scene_light = None
+                self._sun_fill_light = None
                 p.remove_all_lights()
                 p.enable_lightkit()
                 self._shadows_on = False
-                p.render()
+                if want_render:
+                    p.render()
             return
         lat, doy, hour = self._sun_params()
         vec, el, _az = sun_direction(lat, doy, hour)
         b = np.array(p.bounds)
         center = (b[::2] + b[1::2]) / 2
         size = max(10.0, float(np.max(b[1::2] - b[::2])))
-        p.remove_all_lights()
-        if el > 0:
-            p.add_light(pv.Light(position=tuple(center + vec * size * 3), focal_point=tuple(center), color="white",
-                                 intensity=0.85, light_type="scene light"))
-        p.add_light(pv.Light(light_type="headlight", intensity=0.35 if el > 0 else 0.6))  # soft fill
+        sun_l = getattr(self, "_sun_scene_light", None)
+        fill_l = getattr(self, "_sun_fill_light", None)
+        lights_live = False
+        if self._shadows_on and fill_l is not None and (el <= 0 or sun_l is not None):
+            try:
+                rl = p.renderer.GetLights()
+                lights_live = bool(rl.IsItemPresent(fill_l)) and (el <= 0 or bool(rl.IsItemPresent(sun_l)))
+            except Exception:
+                lights_live = False
+        # Reuse active VTK lights in place during sun scrubbing / 24h playback instead of tearing down lights each tick
+        if lights_live:
+            if el > 0 and sun_l is not None:
+                sun_l.position = tuple(center + vec * size * 3)
+                sun_l.focal_point = tuple(center)
+                sun_l.intensity = 0.85
+                sun_l.switch_on()
+            elif sun_l is not None:
+                sun_l.switch_off()
+            fill_l.intensity = 0.35 if el > 0 else 0.6
+        else:
+            p.remove_all_lights()
+            sun_l = None
+            if el > 0:
+                sun_l = pv.Light(position=tuple(center + vec * size * 3), focal_point=tuple(center), color="white",
+                                 intensity=0.85, light_type="scene light")
+                p.add_light(sun_l)
+            fill_l = pv.Light(light_type="headlight", intensity=0.35 if el > 0 else 0.6)  # soft fill
+            p.add_light(fill_l)
+            self._sun_scene_light = sun_l
+            self._sun_fill_light = fill_l
         self._shadows_on = True
         self._sun_vec = vec if el > 0 else None
-        self.render_shadows()
+        self.render_shadows(render=want_render)
 
     def render_shadows(self, render=True):
         """Shadows of the 3D blocks on the ground (exact for flat-roofed blocks)."""
-        self.plotter.remove_actor("shadows", render=False)
         vec = getattr(self, "_sun_vec", None)
         prj = self.project
         facecam = self.facecam_groups() if prj.groups else []
         from . import khubaib as kb
 
         outfit = self._outfit()  # Khubaib's shadow is his costume's
-        if self._shadows_on and vec is not None and ((prj.buildings and prj.building_mesh is not None) or facecam):
+        want_shadows = bool(
+            self._shadows_on and vec is not None and ((prj.buildings and prj.building_mesh is not None) or facecam)
+        )
+        cache_key = None
+        if want_shadows:
+            cache_key = (
+                round(float(vec[0]), 4), round(float(vec[1]), 4), round(float(vec[2]), 4),
+                getattr(prj, "_rev", 0), id(prj.building_mesh), len(prj.buildings),
+                frozenset(self.hidden_ids), frozenset(self.hidden_models),
+                outfit, len(facecam),
+            )
+            if cache_key == getattr(self, "_shadow_cache_key", None) and getattr(self, "_shadow_actor", None) is not None:
+                if render:
+                    self.plotter.render()
+                return
+        if getattr(self, "_shadow_actor", None) is not None:
+            self.plotter.renderer.RemoveActor(self._shadow_actor)
+            self._shadow_actor = None
+        else:
+            self.plotter.remove_actor("shadows", render=False)
+        self._shadow_cache_key = None
+        if want_shadows:
             by_level = {}
             turned = {}  # building id -> (origin, angle): copies that face the camera, or the sun
             for g in facecam:
@@ -5607,8 +5699,11 @@ class MainWindow(SmartAutomationTools, ShowcaseTools, ClipboardTools, FreeMoveTo
                     faces.append(np.arange(k).reshape(-1, 3) + n0)
                     n0 += k
             if verts:
-                self.plotter.add_mesh(poly_mesh(np.vstack(verts), np.vstack(faces)), color="black", opacity=0.45,
-                                      lighting=False, pickable=False, name="shadows", reset_camera=False)
+                self._shadow_actor = self.plotter.add_mesh(
+                    poly_mesh(np.vstack(verts), np.vstack(faces)), color="black", opacity=0.45,
+                    lighting=False, pickable=False, name="shadows", reset_camera=False,
+                )
+                self._shadow_cache_key = cache_key
         if render:
             self.plotter.render()
 

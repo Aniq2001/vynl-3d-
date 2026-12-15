@@ -106,6 +106,7 @@ from .ui.lod import LIGHT_POINTS, LevelOfDetail, light_points
 from .ui import memorymeter
 from .ui import updatechip
 from .ui.present import PresentOverlay, present_subtitle
+from .ui.showcase_overlay import ShowcaseTools
 from .ui.widgets import Fold, HintCard, OkCard, card, elide
 from .photo_ground import GEOTIFF_EXTS as PHOTO_GEOTIFF_EXTS, has_place as photo_has_place
 from .walls import ROOF as ON_ROOF
@@ -455,7 +456,7 @@ class TextStickerDialog(QtWidgets.QDialog):
 
 
 # =========================================================================== main window
-class MainWindow(ClipboardTools, FreeMoveTools, ScaleGrips, RoomTools, SurveyTools, SuKeys,RectAxes,ComponentTools, CompactTools, NavigationTools, SketchUpExtras, ExtensionTools, TurnTools, SketchUpTools, LargeToolSet, DefaultTray, TrayPanels, SketchTools, CadTools, MapTools, MapLayer,
+class MainWindow(ShowcaseTools, ClipboardTools, FreeMoveTools, ScaleGrips, RoomTools, SurveyTools, SuKeys,RectAxes,ComponentTools, CompactTools, NavigationTools, SketchUpExtras, ExtensionTools, TurnTools, SketchUpTools, LargeToolSet, DefaultTray, TrayPanels, SketchTools, CadTools, MapTools, MapLayer,
                  MapPaintTools, FaceTools, CutTools, FacadeTools, OrnamentTools, KhubaibTools, DesignTools, CommunityTools,
                  WarehouseTools, LabelPick, SelectMove, RoofSelect, RoofObject, RoofTools, SizeBoxes, FreeRectangles,
                  SkylineTools, ThreePointArc, StickerTools, QtWidgets.QMainWindow):
@@ -681,8 +682,11 @@ class MainWindow(ClipboardTools, FreeMoveTools, ScaleGrips, RoomTools, SurveyToo
         self.compare_handle.hide()
         self.compare_handle.moved.connect(self._compare_moved)
         ov.sunChanged.connect(self._present_sun)
+        ov.sunPlayToggled.connect(self._sc_set_sun_playing)
+        ov.tourNextClicked.connect(lambda: self._sc_tour_step(1))
         ov.saveClicked.connect(self.save_picture)
         ov.fullClicked.connect(self.toggle_full_screen)
+        self._sc_init()
         self._turn_timer = QtCore.QTimer(self, interval=30, timeout=self._turn_step)
         self.present_act = QtGui.QAction("Present to a customer", self, shortcut=QtGui.QKeySequence(Qt.Key_F5),
                                          toolTip="Show the design big, without the editing panels (F5)")
@@ -772,6 +776,7 @@ class MainWindow(ClipboardTools, FreeMoveTools, ScaleGrips, RoomTools, SurveyToo
             self.top_bar.set_present(False)
             return
         self._turn_timer.stop()
+        self._sc_stop_all()
         ov = self.present_overlay
         ov.title_card.cancel_editing()
         ov.hide()
@@ -902,10 +907,11 @@ class MainWindow(ClipboardTools, FreeMoveTools, ScaleGrips, RoomTools, SurveyToo
         self.plotter.render()
 
     def _present_sun(self, value):
-        """The bar's sun slider: the time of day, with sun and shadows on."""
+        """The bar's sun slider: the time of day, with sun, shadows and dynamic day–night sky."""
         self.sun_time.setValue(int(value))
         if not self.sun_on.isChecked():
             self.sun_on.setChecked(True)
+        self._sc_apply_dynamic_sky(int(value))
 
     def _present_title_edited(self, text):
         self.project.title = text
@@ -1042,6 +1048,8 @@ class MainWindow(ClipboardTools, FreeMoveTools, ScaleGrips, RoomTools, SurveyToo
         if self.is_presenting:
             self.plotter.set_background(vs.sky_bottom, top=vs.sky_top)
         self.present_overlay.retint(name)
+        if hasattr(self, "showcase_card"):
+            self.showcase_card.retint(name)
         self.render_handles()
         for v in self.extra_views:
             self._renderer_colours(v.renderer)
@@ -1990,7 +1998,7 @@ class MainWindow(ClipboardTools, FreeMoveTools, ScaleGrips, RoomTools, SurveyToo
         self.sun_date.setCalendarPopup(True)
         self.sun_date.setDisplayFormat("d MMMM")
         self.sun_time = QtWidgets.QSlider(Qt.Horizontal)
-        self.sun_time.setRange(4 * 4, 20 * 4)  # quarter hours
+        self.sun_time.setRange(0, 24 * 4 - 1)  # full 24h in quarter hours (00:00..23:45)
         self.sun_time.setValue(14 * 4)
         self.sun_time_label = QtWidgets.QLabel()
         self.sun_info = QtWidgets.QLabel()
@@ -2143,6 +2151,11 @@ class MainWindow(ClipboardTools, FreeMoveTools, ScaleGrips, RoomTools, SurveyToo
             stages_dialog.add_menu_entry(m, self)
         except Exception as exc:
             print("Build stages menu:", exc, file=sys.stderr)
+        try:  # 3D property showcase cards & offline photo/floorplan gallery
+            from .ui import showcase_overlay
+            showcase_overlay.add_menu_entry(m, self)
+        except Exception as exc:
+            print("Showcase cards menu:", exc, file=sys.stderr)
         m.addSeparator()
         m.addAction("SketchUp files (.skp)…", lambda: self.sketchup_setup_dialog().exec())
         m.addAction("Try the demo scan", self.generate_demo)
@@ -4873,6 +4886,8 @@ class MainWindow(ClipboardTools, FreeMoveTools, ScaleGrips, RoomTools, SurveyToo
             if done is not None:
                 return done
         if mode == "present":
+            if hasattr(self, "_sc_present_click"):
+                self._sc_present_click(x, y)
             return False
         if self._cad_click(x, y, ctrl):  # a running command takes the click
             return True

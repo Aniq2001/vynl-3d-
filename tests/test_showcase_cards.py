@@ -398,11 +398,15 @@ def test_showcase_tools_mixin_behavior_and_zero_clashes(qapp):
     import inspect
     from postterra_sketchmapper import gui
 
-    class _Combined(ShowcaseTools, gui.MainWindow):
-        __module__ = "postterra_sketchmapper.gui"
+    if ShowcaseTools in gui.MainWindow.__mro__:
+        target_cls = gui.MainWindow
+    else:
+        class _Combined(ShowcaseTools, gui.MainWindow):
+            __module__ = "postterra_sketchmapper.gui"
+        target_cls = _Combined
 
     owners: dict[str, list[type]] = {}
-    for cls in _Combined.__mro__:
+    for cls in target_cls.__mro__:
         if not cls.__module__.startswith("postterra_sketchmapper"):
             continue
         for name, value in cls.__dict__.items():

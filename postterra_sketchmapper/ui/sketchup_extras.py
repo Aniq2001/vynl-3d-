@@ -937,6 +937,12 @@ class SketchUpExtras:
                 self._cut_context_items(menu, hit)
             from . import angle_edit
             angle_edit.add_context_action(menu, self, hit=hit)
+            b_ctx = hit.get("bid") if (hit is not None and hit.get("bid") is not None) else (
+                bids[0] if len(bids) == 1 else None
+            )
+            if b_ctx is not None and hasattr(self, "open_showcase_editor"):
+                from . import showcase_overlay
+                showcase_overlay.add_context_action(menu, self, b_ctx)
             if hasattr(self, "share_selection"):  # ui/communitytools.py
                 menu.addAction("Share to the community…", self.share_selection)
             menu.addSeparator()

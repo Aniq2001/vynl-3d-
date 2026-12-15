@@ -619,6 +619,7 @@ class MainWindow(PresentExploreTools, EscalatorAnimTools, ModelTextureTools, Man
         self._init_sketchup_extras()  # Ctrl copies and arrays with Move / Rotate, and more of SketchUp's ways
         self._init_clipboard_tools()  # Copy (Ctrl+C), Paste (Ctrl+V), Duplicate (Ctrl+D) + Edit menu actions
         self._init_model_texture_tools()  # Copy texture (Ctrl+Shift+C), Paste texture (Ctrl+Shift+V) for models
+        self._init_map_texture_actions()  # Unified Map/Face Copy & Paste Texture (Ctrl+Shift+C / Ctrl+Shift+V)
         self._init_sketchup_tools()  # Follow Me, 3D Text, Walk / Look Around / Position Camera, Protractor ...
         self._init_extension_tools()  # Lasso, Dimension, Solid Tools, Extensions menu ... (ui/extension_tools.py)
         self._init_su_keys()  # Shift / Alt held: an axis lock; the Zoom and Orbit keys (ui/su_keys.py)
@@ -4605,6 +4606,8 @@ class MainWindow(PresentExploreTools, EscalatorAnimTools, ModelTextureTools, Man
             dlg.show()
         if self.command_running:  # picking another tool stops a typed command
             self.cancel_command()
+        if mode != "paint" and getattr(self, "_sample_pick_mode", False):
+            self.set_sample_pick_mode(False, quiet=True)
         self.click_mode = mode
         act = self.tool_actions.get(mode)
         if act is not None and not act.isChecked():
@@ -5286,10 +5289,14 @@ class MainWindow(PresentExploreTools, EscalatorAnimTools, ModelTextureTools, Man
         return self._custom_texture
 
     def _paint_click(self, x, y):
-        if self._alt_held():  # SketchUp's Sample Paint: Alt+click takes the face's material
-            return self.sample_at(x, y)
+        if self._alt_held() or getattr(self, "_sample_pick_mode", False):  # SketchUp's Sample Paint (Alt+click or Eyedropper)
+            was_pick = bool(getattr(self, "_sample_pick_mode", False))
+            ok = self.sample_at(x, y)
+            if was_pick and ok:
+                self.set_sample_pick_mode(False, quiet=True)
+            return ok
         hit = self._model_hit(x, y)
-        if self.map_material_chosen() is not None:  # the map's photo: the roof takes the piece under it
+        if self.is_projected_map_paint_active():  # copied GeoTIFF/ground map or online map: projects onto roofs & 3D models
             return self._paint_map_click(hit)
         if hit is not None and hit.get("mid") is not None and self._paint_part_click(hit):
             return True  # a door's leaf, a window's glass ...: that part takes the picture (ui/designtools.py)
@@ -5803,6 +5810,7 @@ class MainWindow(PresentExploreTools, EscalatorAnimTools, ModelTextureTools, Man
 
     # ------------------------------------------------------------------ surface materials
     def _texture_source_changed(self, *_):
+        self._paint_projected_active = False
         name = self.t_source.currentText()
         if name in PRESETS:
             _img, tw, th = preset_texture(name)

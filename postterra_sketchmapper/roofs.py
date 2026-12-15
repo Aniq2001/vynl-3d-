@@ -967,15 +967,21 @@ def face_kinds(solid: Solid, outline: Polygon, thickness: float) -> np.ndarray:
     out = np.full(len(solid.faces), ROOF, dtype=np.int8)
     edge = outline.boundary
     tall = max(0.5, 2.0 * float(thickness))
+    inner_tall = max(0.28, 1.45 * float(thickness))
     normals = solid.normals()
     for f, face in enumerate(solid.faces):
         if abs(normals[f][2]) > 0.01:
             continue
         pts = solid.vertices[face[0]]
-        if float(pts[:, 2].max() - pts[:, 2].min()) > tall:
+        h = float(pts[:, 2].max() - pts[:, 2].min())
+        if h > tall:
             out[f] = WALL
         elif all(edge.distance(Point(x, y)) < 0.01 for x, y in pts[:, :2]):
             out[f] = WALL
+        elif h > inner_tall:
+            mid = pts[:, :2].mean(axis=0)
+            if outline.contains(Point(float(mid[0]), float(mid[1]))):
+                out[f] = WALL
     if solid.zones:  # a Cut's sides look like the face it was cut from, as in the walls (Solid.roof_faces)
         is_roof = out == ROOF
         solid._zone_looks(is_roof)

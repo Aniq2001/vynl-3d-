@@ -656,10 +656,10 @@ def dutch_gable_facets(spec, F: Polygon, eave: float, grow: float) -> list[tuple
     frac = float(np.clip(spec.extra.get("break", 0.65), 0.25, 0.85))
     pitch_deg = math.degrees(math.atan(rise / max(Wd, 1e-6)))
 
-    # Complex footprint path: straight-skeleton lower skirt + recessed upper gable(s)
+    # Complex footprint path: straight-skeleton lower skirt + recessed wing-end gablets / upper gable
     if is_complex_footprint(F) and abs(s) < 1e-6:
         try:
-            edge_meta, _fp_full, _rem_full, t_max = _run_straight_skeleton(F)
+            edge_meta_f, fp_full, _rem_full, t_max = _run_straight_skeleton(F)
             if t_max > 0.35:
                 t_break = frac * t_max
                 edge_meta_b, fp_skirt, rem_cycles, _ = _run_straight_skeleton(F, stop_t=t_break)
@@ -679,13 +679,86 @@ def dutch_gable_facets(spec, F: Polygon, eave: float, grow: float) -> list[tuple
                     inner_union = shapely.unary_union(inners)
                     if skirt_inside and abs(sum(p.area for p, _ in skirt_inside) + inner_union.area - F.area) < 0.04 * F.area:
                         skirt_ext = _extend_facets_outward(F, skirt_inside, edge_meta_b, grow) if grow > 0 else skirt_inside
-                        # Ensure skirt never invades inner plateau
                         facets = []
                         for sp, abc in skirt_ext:
                             diff = sp.difference(inner_union)
                             for part in _polygons(diff, 1e-8):
                                 facets.append((orient(part, 1.0), abc))
-                        # Upper gable cap on each inner plateau component
+
+                        # Build full-skeleton upper pieces clipped to inner_union and convert wing-end hip
+                        # triangles into recessed Dutch gablets by extending their two opposing wing slopes!
+                        full_planes = {
+                            eid: _plane_from_edge(edge_meta_f[eid][0], edge_meta_f[eid][2], slope, eave)
+                            for eid in range(len(edge_meta_f))
+                        }
+                        upper_pieces: dict[int, Polygon] = {}
+                        for eid, polys in fp_full.items():
+                            if not polys:
+                                continue
+                            u_geom = shapely.unary_union(polys).intersection(inner_union)
+                            parts = _polygons(u_geom, 1e-7)
+                            if parts:
+                                upper_pieces[eid] = shapely.unary_union(parts)
+
+                        # Detect wing-end hip triangles inside inner_union:
+                        # an end-hip touches exactly 2 opposing side-slope facets (n1 @ n2 < -0.5),
+                        # and extending those 2 slopes over the end-hip stays cleanly in [z_break, z_max].
+                        z_max = eave + slope * t_max
+                        x0, y0, x1, y1 = F.bounds
+                        cx_f, cy_f = (x0 + x1) * 0.5, (y0 + y1) * 0.5
+                        big_f = max(x1 - x0, y1 - y0) * 6.0 + 20.0
+                        replaced = set()
+                        gablet_facets = []
+                        eids_up = list(upper_pieces.keys())
+                        up_buf = {eid: upper_pieces[eid].buffer(1e-3) for eid in eids_up}
+
+                        def _plane_in_range(parts, abc) -> bool:
+                            pa, pb, pc = abc
+                            for poly in parts:
+                                for x, y in np.asarray(poly.exterior.coords, float):
+                                    zv = pa * x + pb * y + pc
+                                    if zv < z_break - 2e-3 or zv > z_max + 2e-3:
+                                        return False
+                            return True
+
+                        for eid in eids_up:
+                            g = upper_pieces[eid]
+                            gb = up_buf[eid]
+                            nbrs = [
+                                other for other in eids_up
+                                if other != eid and gb.intersects(up_buf[other])
+                                and gb.intersection(up_buf[other]).area > 2e-5
+                            ]
+                            if len(nbrs) == 2:
+                                n1 = edge_meta_f[nbrs[0]][2]
+                                n2 = edge_meta_f[nbrs[1]][2]
+                                ne = edge_meta_f[eid][2]
+                                if float(n1 @ n2) < -0.5 and abs(float(ne @ n1)) < 0.5 and abs(float(ne @ n2)) < 0.5:
+                                    # Split end-hip triangle along ridge where plane(nbr0) == plane(nbr1)
+                                    # Lower plane wins on its own side of the ridge: p1 <= p2 <=> (p2 - p1) >= 0
+                                    p1, p2 = full_planes[nbrs[0]], full_planes[nbrs[1]]
+                                    da, db, dc = p2[0] - p1[0], p2[1] - p1[1], p2[2] - p1[2]
+                                    if math.hypot(da, db) > 1e-12:
+                                        hp1 = _halfplane_poly(da, db, dc, cx_f, cy_f, big_f)
+                                        parts1 = [orient(part, 1.0) for part in _polygons(g.intersection(hp1), 1e-8)]
+                                        parts2 = [orient(part, 1.0) for part in _polygons(g.difference(hp1), 1e-8)]
+                                        if parts1 and parts2 and _plane_in_range(parts1, p1) and _plane_in_range(parts2, p2):
+                                            gablet_facets.extend((part, p1) for part in parts1)
+                                            gablet_facets.extend((part, p2) for part in parts2)
+                                            replaced.add(eid)
+
+                        if replaced:
+                            for eid, g in upper_pieces.items():
+                                if eid in replaced:
+                                    continue
+                                abc = full_planes[eid]
+                                for part in _polygons(g, 1e-8):
+                                    facets.append((orient(part, 1.0), abc))
+                            facets.extend(gablet_facets)
+                            return facets
+
+                        # Fallback for round/octagon/star shapes with no wing ends: 2-slope gablet cap
+                        up_rise = slope * max(0.1, t_max - t_break)
                         for pin in inners:
                             ci, ai, bi, Li, Wi = _axes(pin, spec.turn, spec.flip)
                             if Wi < 0.05 or Li < 0.05:
@@ -695,8 +768,9 @@ def dutch_gable_facets(spec, F: Polygon, eave: float, grow: float) -> list[tuple
                                                  for x, y in ((-pad, 0.0), (pad, 0.0), (pad, pad), (-pad, pad))])
                             south_box = Polygon([tuple(ci + x * ai + y * bi)
                                                  for x, y in ((-pad, -pad), (pad, -pad), (pad, 0.0), (-pad, 0.0))])
-                            pl_n = _plane_through(ci + Wi * bi, -bi, slope, z_break)
-                            pl_s = _plane_through(ci - Wi * bi, bi, slope, z_break)
+                            sl_cap = up_rise / max(Wi, 1e-6)
+                            pl_n = _plane_through(ci + Wi * bi, -bi, sl_cap, z_break)
+                            pl_s = _plane_through(ci - Wi * bi, bi, sl_cap, z_break)
                             for part in _polygons(pin.intersection(north_box), 1e-8):
                                 facets.append((orient(part, 1.0), pl_n))
                             for part in _polygons(pin.intersection(south_box), 1e-8):

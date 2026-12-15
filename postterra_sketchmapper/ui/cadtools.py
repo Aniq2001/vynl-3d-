@@ -107,7 +107,9 @@ class CommandLineEdit(QtWidgets.QLineEdit):
         self.history: list[str] = []
         self._hist_pos = 0
         names = sorted({c.name for c in cad.COMMANDS} | {a for c in cad.COMMANDS for a in c.aliases}
-                       | {"escanim", "escalatoranim", "tiffstudio", "photoshop"})
+                       | {"escanim", "escalatoranim", "tiffstudio", "photoshop",
+                          "copytex", "sampletex", "pastetex", "maptex",
+                          "dormer", "cupola", "multitier"})
         comp = QtWidgets.QCompleter(names, self)
         comp.setCaseSensitivity(Qt.CaseInsensitive)
         comp.setCompletionMode(QtWidgets.QCompleter.InlineCompletion)
@@ -377,6 +379,47 @@ class CadTools:
             arg = head_parts[1].strip() if len(head_parts) > 1 else ""
             self.cmd_bar.log("Command: TIFFSTUDIO" + (f" {arg}" if arg else ""))
             self._cmd_tiffstudio(arg)
+            self._cmd_finished()
+            return True
+        if head_parts and head_parts[0].lower() in ("copytex", "sampletex"):
+            if self.is_presenting:
+                return False
+            self.cancel_command(quiet=True)
+            self._last_cmd = "copytex"
+            arg = head_parts[1].strip() if len(head_parts) > 1 else ""
+            self.cmd_bar.log("Command: COPYTEX" + (f" {arg}" if arg else ""))
+            self._cmd_copytex(arg)
+            self._cmd_finished()
+            return True
+        if head_parts and head_parts[0].lower() == "pastetex":
+            if self.is_presenting:
+                return False
+            self.cancel_command(quiet=True)
+            self._last_cmd = "pastetex"
+            arg = head_parts[1].strip() if len(head_parts) > 1 else ""
+            self.cmd_bar.log("Command: PASTETEX" + (f" {arg}" if arg else ""))
+            self._cmd_pastetex(arg)
+            self._cmd_finished()
+            return True
+        if head_parts and head_parts[0].lower() == "maptex":
+            if self.is_presenting:
+                return False
+            self.cancel_command(quiet=True)
+            self._last_cmd = "maptex"
+            arg = head_parts[1].strip() if len(head_parts) > 1 else ""
+            self.cmd_bar.log("Command: MAPTEX" + (f" {arg}" if arg else ""))
+            self._cmd_maptex(arg)
+            self._cmd_finished()
+            return True
+        if head_parts and head_parts[0].lower() in ("dormer", "cupola", "multitier"):
+            if self.is_presenting:
+                return False
+            self.cancel_command(quiet=True)
+            cmd_key = head_parts[0].lower()
+            self._last_cmd = cmd_key
+            arg = head_parts[1].strip() if len(head_parts) > 1 else ""
+            self.cmd_bar.log(f"Command: {cmd_key.upper()}" + (f" {arg}" if arg else ""))
+            getattr(self, f"_cmd_{cmd_key}")(arg)
             self._cmd_finished()
             return True
         spec = cad.resolve_command(text)
@@ -1259,6 +1302,44 @@ class CadTools:
         else:
             self.open_tiff_studio()
 
+    def _cmd_copytex(self, arg: str = ""):
+        """Copy texture from the selected map/GeoTIFF/building/model, or enter Paint Eyedropper mode."""
+        self.copy_texture_from_selection(allow_pick=True)
+
+    def _cmd_pastetex(self, arg: str = ""):
+        """Paste the copied texture (projected map or material) onto the selected buildings and/or 3D models."""
+        surf = str(arg or "").strip().lower()
+        surface = surf if surf in ("roof", "wall", "walls", "floor", "all") else "roof"
+        self.paste_texture_to_selection(surface=surface)
+
+    def _cmd_maptex(self, arg: str = ""):
+        """1-click project the scene's GeoTIFF / ground photo or map plate onto selected buildings and/or 3D models."""
+        surf = str(arg or "").strip().lower()
+        surface = surf if surf in ("roof", "wall", "walls", "floor", "all") else "roof"
+        self.retexture_selected_from_map(surface=surface)
+
+    def _cmd_dormer(self, arg: str = ""):
+        """Switch to the Roof tool in Dormer (or Hip Dormer) placement mode."""
+        kind = "hip_dormer" if str(arg or "").strip().lower().startswith("hip") else "dormer"
+        self.set_mode("roof")
+        if hasattr(self, "choose_roof_kind"):
+            self.choose_roof_kind(kind)
+        self.cmd_bar.log(f"Roof tool · {'Hip Dormer' if kind == 'hip_dormer' else 'Dormer'}: click a roof slope to place.")
+
+    def _cmd_cupola(self, arg: str = ""):
+        """Switch to the Roof tool in Cupola placement mode."""
+        self.set_mode("roof")
+        if hasattr(self, "choose_roof_kind"):
+            self.choose_roof_kind("cupola")
+        self.cmd_bar.log("Roof tool · Cupola: click a roof ridge or peak to place.")
+
+    def _cmd_multitier(self, arg: str = ""):
+        """Switch to the Roof tool in Multi-Tier complex roof mode."""
+        self.set_mode("roof")
+        if hasattr(self, "choose_roof_kind"):
+            self.choose_roof_kind("multi_tier")
+        self.cmd_bar.log("Roof tool · Multi-Tier: click a building to apply a multi-tier roof.")
+
     def _cmd_help(self):
         self.cmd_bar.show_history(True)  # a long list: the messages open above the command row
         self.cmd_bar.log("Commands (short form in brackets):")
@@ -1269,6 +1350,12 @@ class CadTools:
                          "ON, OFF, REVERSE, UP, DOWN, or speed in m/s (e.g. ESCANIM 0.8).")
         self.cmd_bar.log("  TIFFSTUDIO (photoshop) - Open TIFF / GeoTIFF Photo Studio to cut and enhance "
                          "TIFF or ground photo imagery (optional file path).")
+        self.cmd_bar.log("  COPYTEX (sampletex) - Copy texture from selected map/GeoTIFF/face, or turn on Paint Eyedropper.")
+        self.cmd_bar.log("  PASTETEX - Paste copied texture or projected map onto selected buildings and 3D models.")
+        self.cmd_bar.log("  MAPTEX - 1-click retexture selected buildings and 3D models directly from the scene's map/GeoTIFF.")
+        self.cmd_bar.log("  DORMER [hip] - Place a gable or hip dormer add-on on a roof slope.")
+        self.cmd_bar.log("  CUPOLA - Place a cupola/lantern add-on on a roof ridge or peak.")
+        self.cmd_bar.log("  MULTITIER - Switch Roof tool to Multi-Tier complex roof.")
         self.cmd_bar.log("Points: 10,5 absolute · @3,4 from the last point · @10<30 distance<angle · "
                          "or a length in the direction of the mouse")
 

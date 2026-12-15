@@ -33,7 +33,7 @@ from ..cad import CadInputError
 from ..solid import FaceError, Solid, _polygons
 
 QUICK_ANGLES = (0.0, 15.0, 30.0, 45.0, 60.0, 90.0)
-_ANGLE_MARK_RE = re.compile(r"(°|\bdeg\b|\brad\b|\bd\b|:)", re.IGNORECASE)
+_ANGLE_MARK_RE = re.compile(r"(°|deg\b|rad\b|\d\s*d\b|:)", re.IGNORECASE)
 _CROSS_SPLIT_RE = re.compile(r"\s*[x×]\s*", re.IGNORECASE)
 
 
@@ -458,25 +458,34 @@ def _resolve_piece_face(prj, bid: int, face_idx: int) -> tuple[str, int, np.ndar
         raise ValueError(f"There is no building #{bid}.")
     f = int(face_idx)
     ws = _solid_of(b)
-    if b.roof is not None:
-        rs = b.roof.solid
-        n_walls = len(ws.faces)
-        if f >= n_walls:
-            rf = f - n_walls
-            if not 0 <= rf < len(rs.faces):
-                raise ValueError(f"Face index {f} out of range for building #{bid}.")
-            return "roof", rf, rs.normal(rf)
-        # If f < n_walls, prefer walls if it's a drawn shape on walls; otherwise fallback to roof if direct index.
-        if 0 <= f < n_walls and drawnshape.is_drawn_shape(ws, f):
-            return "walls", f, ws.normal(f)
-        if 0 <= f < len(rs.faces) and drawnshape.is_drawn_shape(rs, f):
-            return "roof", f, rs.normal(f)
-        if 0 <= f < n_walls:
-            return "walls", f, ws.normal(f)
-        raise ValueError(f"Face index {f} out of range for building #{bid}.")
-    if not 0 <= f < len(ws.faces):
-        raise ValueError(f"Face index {f} out of range for building #{bid}.")
-    return "walls", f, ws.normal(f)
+    s_view = prj.view_solid(int(bid))
+
+    if 0 <= f < len(s_view.faces):
+        pt = s_view.centroid(f)
+        n = s_view.normal(f)
+        if b.roof is not None:
+            rs = b.roof.solid
+            rf = rs.face_at(pt, n, tol=0.05)
+            wf = ws.face_at(pt, n, tol=0.05)
+            if rf is not None and drawnshape.is_drawn_shape(rs, rf):
+                return "roof", int(rf), rs.normal(int(rf))
+            if wf is not None and drawnshape.is_drawn_shape(ws, wf):
+                return "walls", int(wf), ws.normal(int(wf))
+            if rf is not None and wf is None:
+                return "roof", int(rf), rs.normal(int(rf))
+            if wf is not None:
+                return "walls", int(wf), ws.normal(int(wf))
+        else:
+            wf = ws.face_at(pt, n, tol=0.05)
+            local_f = int(wf) if wf is not None else f
+            return "walls", local_f, ws.normal(local_f)
+
+    # Fallback: direct local index into b.roof.solid or walls
+    if b.roof is not None and 0 <= f < len(b.roof.solid.faces):
+        return "roof", f, b.roof.solid.normal(f)
+    if 0 <= f < len(ws.faces):
+        return "walls", f, ws.normal(f)
+    raise ValueError(f"Face index {f} out of range for building #{bid}.")
 
 
 def edit_drawn_shape(
@@ -846,6 +855,7 @@ class ShapeAngleBar(QtWidgets.QFrame):
         self._height_label = QtWidgets.QLabel("Height / Length (m)" if depth is None else "Height (m)")
         self._height_label.setObjectName("ShapeAngleFieldLabel")
         h_col = QtWidgets.QVBoxLayout()
+        h_col.setContentsMargins(0, 0, 0, 0)
         h_col.setSpacing(2)
         h_col.addWidget(self._height_label)
         h_col.addWidget(self.height_spin)

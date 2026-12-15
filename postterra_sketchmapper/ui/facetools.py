@@ -26,13 +26,17 @@
 from __future__ import annotations
 
 import math
+import re
+from dataclasses import replace
 
 import numpy as np
 import shapely
+from PySide6 import QtCore
+from PySide6.QtCore import Qt
 from shapely.geometry import LineString, Point
 
 from ..modeling import line_ray_param
-from ..solid import Solid, face_axes, mark_key
+from ..solid import FaceError, Solid, face_axes, mark_key
 
 EDGE_PICK_PX = 8  # how near (screen pixels) the mouse must be to grab an edge with Move
 POINT_PICK_PX = 7  # ... and to grab a point (it wins over the edges through it)
@@ -148,9 +152,155 @@ def solid_edge_lines(s: Solid, soft_deg: float = 20.0, lift: float = 0.0) -> lis
     return lines
 
 
+_PUSH_ANGLE_RE = re.compile(r"^(.*?)\s*@\s*([+-]?\d+(?:\.\d+)?)\s*(?:°|deg)?\s*$", re.I)
+_PUSH_VERT_RE = re.compile(r"^(.*?)(?:\s+|\b)(v|vert|vertical|up)\s*$", re.I)
+_PUSH_NORM_RE = re.compile(r"^(.*?)(?:\s+|\b)(n|norm|normal|perp|perpendicular)\s*$", re.I)
+_PUSH_NUM_V_RE = re.compile(r"^([+-]?\d+(?:\.\d+)?)\s*v\s*$", re.I)
+_PUSH_COPY_RE = re.compile(r"\bcopy\b", re.I)
+
+
+def push_direction_for_angle(normal, angle_deg: float) -> np.ndarray:
+    """Unit 3D extrusion vector tilted *angle_deg* degrees from vertical (+Z, or -Z for an underside) toward the
+    face's horizontal downhill direction. ``angle_deg = 0`` is straight up ``(0, 0, 1)``; on a 25° roof slope
+    ``angle_deg = 25`` matches the face normal exactly. Raises :class:`FaceError` when the angle is too flat
+    against the face (``direction @ normal <= 0.15``)."""
+    n = np.asarray(normal, float).reshape(3)
+    nn = float(np.linalg.norm(n))
+    if nn < 1e-9:
+        raise FaceError("Face has no normal.")
+    n = n / nn
+    up = np.array([0.0, 0.0, -1.0]) if float(n[2]) < -0.15 else np.array([0.0, 0.0, 1.0])
+    h = np.array([n[0], n[1], 0.0], float)
+    hn = float(np.linalg.norm(h))
+    h = h / hn if hn > 1e-6 else np.array([1.0, 0.0, 0.0])
+    rad = math.radians(float(angle_deg))
+    vec = math.cos(rad) * up + math.sin(rad) * h
+    vec = vec / max(float(np.linalg.norm(vec)), 1e-12)
+    if float(np.dot(vec, n)) <= 0.15:
+        raise FaceError(f"Push/Pull angle {angle_deg:g}° is too flat against that face.")
+    return vec
+
+
+def parse_push_pull_input(text: str) -> dict | None:
+    """Parse VCB Push/Pull input carrying a vertical/angle direction or ``copy`` keyword:
+    ``3 @0`` (3 m straight up, 0° from vertical), ``3 @25`` (3 m at 25° from vertical), ``3 v`` / ``3v`` (3 m
+    vertical), ``3 n`` (perpendicular), ``3 @15 copy``, ``3 v copy``, ``3 copy``, or ``@0`` / ``@15`` (reuse
+    previous distance at that angle). Returns ``None`` for plain numbers or unrelated text."""
+    from .. import cad
+
+    s = (text or "").strip()
+    if not s or "," in s:
+        return None
+    copy_flag = None
+    if _PUSH_COPY_RE.search(s):
+        copy_flag = True
+        s = re.sub(r"\s+", " ", _PUSH_COPY_RE.sub(" ", s)).strip()
+        if not s:
+            return None  # bare "copy" is the CAD COPY command, not a Push/Pull distance
+    mode = None
+    angle_deg = None
+    dist_part = s
+    m = _PUSH_ANGLE_RE.match(s)
+    if m:
+        dist_part = m.group(1).strip()
+        mode = "angle"
+        angle_deg = float(m.group(2))
+    else:
+        m = _PUSH_NUM_V_RE.match(s)
+        if m:
+            dist_part = m.group(1).strip()
+            mode = "vertical"
+            angle_deg = 0.0
+        else:
+            m = _PUSH_VERT_RE.match(s)
+            if m and m.group(1).strip():
+                dist_part = m.group(1).strip()
+                mode = "vertical"
+                angle_deg = 0.0
+            else:
+                m = _PUSH_NORM_RE.match(s)
+                if m and m.group(1).strip():
+                    dist_part = m.group(1).strip()
+                    mode = "normal"
+    if mode is None and copy_flag is None:
+        return None  # plain distance (e.g. "3" or "2.5m") -> normal _typed_after_drag
+    dist = None
+    if dist_part:
+        try:
+            dist = float(cad.parse_length(dist_part))
+        except cad.CadInputError:
+            return None
+    elif mode != "angle":
+        return None
+    return {"distance": dist, "mode": mode, "angle_deg": angle_deg, "copy": copy_flag}
+
+
+def push_solid_face(s: Solid, point, normal, distance: float, soft: float | None = None,
+                    copy: bool = False, direction=None) -> Solid:
+    """Push/Pull the face of *s* under *point* along its normal or *direction*, updating any CutZones."""
+    f = s.face_at(point, normal)
+    if f is None:
+        f = s.face_at(point, normal, tol=0.05)
+    if f is None:
+        raise FaceError("Click on a face of the building.")
+    n = s.normal(f)
+    targets = f if direction is not None else (s.wall_run(f, soft) if soft else f)
+    out = s.push_pull(targets, distance, copy=bool(copy), direction=direction)
+    if s.zones:
+        from .. import wallcut
+
+        if direction is not None:
+            dv = np.asarray(direction, float)
+            dv = dv / max(float(np.linalg.norm(dv)), 1e-12)
+            eff_d = float(distance) * float(np.dot(dv, n))
+        else:
+            eff_d = float(distance)
+        out = out.with_zones(wallcut.follow_push(s, f, eff_d, s.zones))
+    return out
+
+
+class _FacePushKeys(QtCore.QObject):
+    """Up arrow or V in Push/Pull toggles Straight Up (+Z) vs Perpendicular extrusion on sloped faces."""
+
+    def __init__(self, win):
+        super().__init__(win)
+        self.win = win
+
+    def eventFilter(self, obj, e):
+        t = e.type()
+        if t not in (QtCore.QEvent.ShortcutOverride, QtCore.QEvent.KeyPress):
+            return False
+        if self.win.click_mode != "pushpull" or getattr(self.win, "is_presenting", False):
+            return False
+        if e.modifiers() & (Qt.ControlModifier | Qt.AltModifier):
+            return False
+        if e.key() not in (Qt.Key_Up, Qt.Key_V):
+            return False
+        if t == QtCore.QEvent.ShortcutOverride:
+            e.accept()
+            return True
+        if e.isAutoRepeat():
+            return True
+        return bool(self.win.toggle_push_vertical())
+
+
 class FaceTools:
     def _init_faces(self):
         self._face_draw = None  # the Rectangle / Line / Offset on a face under way: {"mode", "bid", "solid", ...}
+        self._push_vertical = False
+        plotter = getattr(self, "plotter", None)
+        interactor = getattr(plotter, "interactor", None) if plotter is not None else None
+        if interactor is not None:
+            self._face_push_keys = _FacePushKeys(self)
+            interactor.installEventFilter(self._face_push_keys)
+        orig_typed = getattr(self, "_typed_after_drag", None)
+        if orig_typed is not None and not getattr(orig_typed, "_face_push_wrapped", False):
+            def _wrapped_typed_after_drag(text, _orig=orig_typed):
+                if self._face_push_typed_text(text):
+                    return True
+                return _orig(text)
+            _wrapped_typed_after_drag._face_push_wrapped = True
+            self._typed_after_drag = _wrapped_typed_after_drag
 
     # ------------------------------------------------------------------ finding faces and edges
     def _face_under(self, x, y):
@@ -551,7 +701,7 @@ class FaceTools:
 
     # ------------------------------------------------------------------ drags: Push/Pull a face, Move an edge
     def _begin_face_drag(self, hit, b):
-        """Push/Pull on a shaped building: the face under the mouse, along its normal."""
+        """Push/Pull on a shaped building: the face under the mouse, along its normal (or straight up when toggled)."""
         s = self.project.view_solid(b.id)  # its walls and its roof piece (roofs.py)
         f = s.face_at(hit["pos"], hit["normal"], tol=0.1)
         if f is None:
@@ -560,13 +710,82 @@ class FaceTools:
         soft = float(getattr(self, "soften_angle", 20.0))  # a curved wall's facets (or its band) move as one
         d = {"kind": "face", "ids": [b.id], "pos": np.asarray(hit["pos"], float), "normal": n, "dir": n,
              "soft": soft, "run": len(s.wall_run(f, soft))}
-        mark = getattr(self, "_roof_push_marked", None)  # a free roof's face: the roof alone (ui/roofobject.py)
-        return mark(d, b, hit) if mark is not None else d
+        mark = getattr(self, "_roof_push_marked", None)  # roof face routing (ui/roofobject.py)
+        d = mark(d, b, hit) if mark is not None else d
+        if d is not None and not d.get("roofpush") and getattr(self, "_push_vertical", False):
+            if 0.15 < float(n[2]) < 0.999:
+                d["push_vertical"] = True
+                d["push_dir"] = np.array([0.0, 0.0, 1.0])
+                d["dir"] = np.array([0.0, 0.0, 1.0])
+                d["push_angle_deg"] = 0.0
+                d["run"] = 1
+        return d
+
+    def toggle_push_vertical(self) -> bool:
+        """Up arrow / V in Push/Pull: toggle Straight Up (+Z) vs Perpendicular extrusion on sloped faces."""
+        d = getattr(self, "_drag", None)
+        if d is not None and d.get("kind") == "face" and not d.get("roofedge"):
+            n = np.asarray(d["normal"], float)
+            if float(n[2]) <= 0.15:
+                msg = "Straight Up (vertical) Push/Pull works on sloped roof faces · this face is vertical"
+                self._hint(msg)
+                self.statusBar().showMessage(msg)
+                return True
+            on = not bool(d.get("push_vertical", False))
+            d["push_vertical"] = on
+            if on:
+                if d.get("roofpush"):
+                    d["roofpush"] = False
+                    d["roof_solid"] = True
+                d["push_dir"] = np.array([0.0, 0.0, 1.0])
+                d["dir"] = np.array([0.0, 0.0, 1.0])
+                d["push_angle_deg"] = 0.0
+                d["run"] = 1
+                msg = ("Push/Pull: Straight Up (vertical, 0°) · press Up or V for Perpendicular · "
+                       "or type distance @angle (e.g. 3 @0, 3 @25, 3 v)")
+            else:
+                d["push_dir"] = None
+                d["dir"] = n
+                d["push_angle_deg"] = None
+                msg = "Push/Pull: Perpendicular to face · press Up or V for Straight Up (vertical)"
+            if "_last_ray" in d:
+                try:
+                    self._face_drag_update(d, *d["_last_ray"])
+                except ValueError:
+                    pass
+            self._hint(msg)
+            self.statusBar().showMessage(msg)
+            return True
+        if self.click_mode != "pushpull":
+            return False
+        on = not bool(getattr(self, "_push_vertical", False))
+        self._push_vertical = on
+        msg = ("Straight Up (vertical) Push/Pull ON · drag a sloped roof face straight up · "
+               "press Up or V again for Perpendicular"
+               if on else "Push/Pull: Perpendicular to face · press Up or V for Straight Up (vertical)")
+        self._hint(msg)
+        self.statusBar().showMessage(msg)
+        return True
 
     @staticmethod
     def _face_moved(d, t, exactly=""):
         what = f"Band of {d['run']} faces" if d.get("run", 1) > 1 else "Face"
+        if d.get("push_dir") is not None:
+            ang = d.get("push_angle_deg")
+            if d.get("push_vertical") or (ang is not None and abs(float(ang)) < 1e-6):
+                verb = "pulled straight up" if t >= 0 else "pushed straight down"
+                return f"{what} {verb} {exactly}{abs(t):.2f} m (vertical, 0°)"
+            if ang is not None:
+                return f"{what} {'pulled out' if t >= 0 else 'pushed in'} {exactly}{abs(t):.2f} m (at {ang:g}° from vertical)"
         return f"{what} {'pulled out' if t >= 0 else 'pushed in'} {exactly}{abs(t):.2f} m"
+
+    def _face_push_status(self, d, t) -> str:
+        n = np.asarray(d["normal"], float)
+        base = self._face_moved(d, t)
+        if 0.15 < float(n[2]) < 0.999:
+            toggle = "Up/V: perpendicular" if d.get("push_vertical") else "Up/V: vertical"
+            return f"{base} · {toggle} · type e.g. 3 @0, 3 @25 or 3 v"
+        return base + " · type a distance to make it exact"
 
     def _begin_edge_drag(self, x, y, hit):
         """Move near an edge of a shaped building: raise or lower that edge."""
@@ -679,29 +898,95 @@ class FaceTools:
         self._live_show(bid, *solid_mesh(s), solid=s)
         return self._roof_edge_moved(t) + note + " · type a distance to make it exact"
 
+    def _roof_solid_push_update(self, d, t) -> str:
+        """Live preview for true Solid.push_pull on ``b.roof.solid`` (never wipes out roof cuts/extrusions)."""
+        from .. import roofs
+        from ..outlines import extrude_buildings
+
+        bid = d["ids"][0]
+        b0 = d["base"]["buildings"].get(bid) if d.get("base") else self.project.building(bid)
+        if b0 is None or b0.roof is None:
+            raise FaceError("Click on a face of the roof.")
+        rs = push_solid_face(b0.roof.solid, d["pos"], d["normal"], t, soft=None,
+                             copy=d.get("pushcopy", False), direction=d.get("push_dir"))
+        nb = replace(b0, roof=b0.roof.with_solid(rs))
+        d["t"] = t
+        if t:
+            d["sign"] = 1.0 if t > 0 else -1.0
+        bm = extrude_buildings([nb])
+        self._live_show(nb.id, bm.vertices, bm.faces, bm.kinds, solid=roofs.whole(nb))
+        return self._face_push_status(d, t)
+
     def _face_drag_update(self, d, o, ray, snap):
         prj = self.project
+        d["_last_ray"] = (o, ray, snap)
         t = snap(line_ray_param(d["pos"], d["dir"], o, ray))
         if d.get("roofedge"):
             return self._roof_edge_update(d, t)
         if d.get("roofpush"):  # a free roof pushed or pulled alone (ui/roofobject.py)
             return self._roof_push_update(d, t)
+        if d.get("roof_solid"):  # solid push/pull directly on b.roof.solid (edited/cut/vertical/angled roof face)
+            return self._roof_solid_push_update(d, t)
         if d["kind"] == "face":  # only drawn while the mouse moves (one building); _face_drag_commit makes it
             from ..outlines import solid_mesh
 
             bid = d["ids"][0]
             s0 = prj.view_solid(bid, base=d["base"])  # its walls and its roof piece, as before the drag
-            s = prj.pushed_face(s0, d["pos"], d["normal"], t, d.get("soft"), copy=d.get("pushcopy", False))
+            if d.get("push_dir") is not None:
+                s = push_solid_face(s0, d["pos"], d["normal"], t, soft=None,
+                                    copy=d.get("pushcopy", False), direction=d.get("push_dir"))
+            else:
+                s = prj.pushed_face(s0, d["pos"], d["normal"], t, d.get("soft"), copy=d.get("pushcopy", False))
             if s.zones is None and s0.zones:  # the Cut tool's shapes keep their look (wallcut.py)
                 s = s.with_zones(s0.zones)
             d["t"] = t
             if t:
                 d["sign"] = 1.0 if t > 0 else -1.0  # a typed distance goes the way the face was dragged
             self._live_show(bid, *solid_mesh(s), solid=s)
-            return self._face_moved(d, t) + " · type a distance to make it exact"
+            return self._face_push_status(d, t)
         prj.move_edge(d["ids"][0], d["a"], d["b"], (0.0, 0.0, t), checkpoint=False, base=d["base"])
         what = "Point" if d.get("point") else "Edge"
         return f"{what} {'raised' if t >= 0 else 'lowered'} {abs(t):.2f} m · type a height to make it exact"
+
+    def _apply_face_push(self, d, value: float, exactly: str = "") -> str:
+        """Commit a face Push/Pull for *d* by *value* (routes edited/vertical/angled roof pushes to roof_face_edit)."""
+        bid = d["ids"][0]
+        copy = bool(d.get("pushcopy", False))
+        direction = d.get("push_dir")
+        if d.get("roof_solid"):
+            self.project.roof_face_edit(
+                bid,
+                lambda s: push_solid_face(s, d["pos"], d["normal"], value, soft=None,
+                                          copy=copy, direction=direction),
+                checkpoint=False, base=d["base"],
+            )
+        elif direction is not None:
+            self.project._face_edit(
+                bid,
+                lambda s: push_solid_face(s, d["pos"], d["normal"], value, soft=None,
+                                          copy=copy, direction=direction),
+                checkpoint=False, base=d["base"],
+            )
+        else:
+            self.project.push_pull_face(bid, d["pos"], d["normal"], value, checkpoint=False, base=d["base"],
+                                        soft=d.get("soft"), copy=copy)
+        d["t"] = value
+        return self._face_moved(d, value, exactly)
+
+    def _commit_roof_push(self, d, value: float, exactly: str = "") -> str:
+        """Commit a parametric free-roof push, falling back to solid push if parametric rebuild would drop cuts."""
+        bid = d["ids"][0]
+        nb = self.project.roof_pushed(bid, d["pos"], d["normal"], value, base=d["base"])
+        preserves = getattr(self, "_roof_push_preserves_cuts", lambda _d, _nb: True)
+        if not preserves(d, nb):
+            d["roofpush"] = False
+            d["roof_solid"] = True
+            return self._apply_face_push(d, value, exactly)
+        self.project.push_pull_face(bid, d["pos"], d["normal"], value, checkpoint=False, base=d["base"],
+                                    soft=d.get("soft"), copy=False)
+        d["t"] = value
+        words = getattr(self, "_roof_push_words", None)
+        return words(d, value, exactly) if words is not None else self._face_moved(d, value, exactly)
 
     def _face_drag_commit(self, d):
         """gui._end_drag: the face drag's one real change (the mouse moves only drew that building)."""
@@ -714,8 +999,10 @@ class FaceTools:
                 self.project.pull_roof_edge(d["ids"][0], d["pos"], t, checkpoint=False, base=d["base"],
                                             soft=d.get("soft"))
                 return
-            self.project.push_pull_face(d["ids"][0], d["pos"], d["normal"], t, checkpoint=False, base=d["base"],
-                                        soft=d.get("soft"), copy=d.get("pushcopy", False))
+            if d.get("roofpush") and not d.get("pushcopy") and d.get("push_dir") is None:
+                self._commit_roof_push(d, t)
+                return
+            self._apply_face_push(d, t)
         except ValueError as e:
             d["t"] = 0.0
             self.statusBar().showMessage(str(e))
@@ -729,12 +1016,71 @@ class FaceTools:
             return self._roof_edge_moved(value, "exactly ")
         if d["kind"] == "face":
             value *= d.get("sign", 1.0)  # as SketchUp: along the drag (a face dragged in goes in), minus turns it
-            self.project.push_pull_face(d["ids"][0], d["pos"], d["normal"], value, checkpoint=False, base=d["base"],
-                                        soft=d.get("soft"), copy=d.get("pushcopy", False))
-            d["t"] = value
-            return self._face_moved(d, value, "exactly ")
+            if d.get("roofpush") and not d.get("pushcopy") and d.get("push_dir") is None:
+                return self._commit_roof_push(d, value, "exactly ")
+            return self._apply_face_push(d, value, "exactly ")
         self.project.move_edge(d["ids"][0], d["a"], d["b"], (0.0, 0.0, value), checkpoint=False, base=d["base"])
         return f"{'Point' if d.get('point') else 'Edge'} {'raised' if value >= 0 else 'lowered'} exactly {abs(value):.2f} m"
+
+    def _face_push_typed_text(self, text: str) -> bool:
+        """Handle angled / vertical / copy VCB input right after a face Push/Pull drag (e.g. ``3 @0``, ``3 @25``,
+        ``3 v``, ``3 @15 copy``)."""
+        d = getattr(self, "_last_drag", None)
+        if d is None or len(self.project._undo) != getattr(self, "_last_drag_undo", -1):
+            return False
+        if d.get("kind") != "face" or d.get("roofedge"):
+            return False
+        spec = parse_push_pull_input(text)
+        if spec is None:
+            return False
+        dist = spec["distance"]
+        if dist is None:
+            dist = abs(float(d.get("t", 0.0)))
+            if dist < 1e-9:
+                self.cmd_bar.log("Type a distance and angle, e.g. 3 @0 or 3 @25")
+                return True
+        dist *= d.get("sign", 1.0)
+        old = (d.get("push_dir"), d.get("dir"), d.get("push_vertical"), d.get("push_angle_deg"),
+               d.get("pushcopy"), d.get("roofpush"), d.get("roof_solid"))
+        try:
+            n = np.asarray(d["normal"], float)
+            if spec["copy"] is not None:
+                d["pushcopy"] = bool(spec["copy"])
+            mode = spec["mode"]
+            if mode == "vertical":
+                vec = push_direction_for_angle(n, 0.0)
+                d["push_dir"] = vec
+                d["dir"] = vec
+                d["push_vertical"] = True
+                d["push_angle_deg"] = 0.0
+                d["run"] = 1
+            elif mode == "angle":
+                vec = push_direction_for_angle(n, spec["angle_deg"])
+                d["push_dir"] = vec
+                d["dir"] = vec
+                d["push_vertical"] = abs(float(spec["angle_deg"])) < 1e-6
+                d["push_angle_deg"] = float(spec["angle_deg"])
+                d["run"] = 1
+            elif mode == "normal":
+                d["push_dir"] = None
+                d["dir"] = n
+                d["push_vertical"] = False
+                d["push_angle_deg"] = None
+            if d.get("roofpush"):
+                d["roofpush"] = False
+                d["roof_solid"] = True
+            msg = self._apply_face_push(d, dist, "exactly ")
+        except ValueError as e:
+            (d["push_dir"], d["dir"], d["push_vertical"], d["push_angle_deg"],
+             d["pushcopy"], d["roofpush"], d["roof_solid"]) = old
+            self.cmd_bar.log(str(e))
+            return True
+        self._note_pushpull(d)
+        self._after_model_change()
+        self._last_drag_undo = len(self.project._undo)
+        self.cmd_bar.log(msg)
+        self.statusBar().showMessage(msg + " (Ctrl+Z to undo)")
+        return True
 
     # ------------------------------------------------------------------ Auto 3D model
     def auto_model(self):

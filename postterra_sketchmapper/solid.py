@@ -984,10 +984,13 @@ class Solid:
         zones = None if self.zones is None else [z.transformed(a) for z in self.zones]
         return Solid(v, faces, zones, self._moved_marks(lambda P: P @ a[:3, :3].T + a[:3, 3]))
 
-    def push_pull(self, f, distance: float, new_sides: bool = False, through: bool = True) -> "Solid":
-        """Move face *f* out along its normal (in, if negative). Neighbouring faces at right angles stretch with
-        it; along other edges new side faces are made (a step, a bump-out or a recess). With *new_sides* (SketchUp's
-        Ctrl) every edge gets a new side face: the faces round it stay as they were, with a line where it was.
+    def push_pull(self, f, distance: float, new_sides: bool = False, through: bool = True,
+                  copy: bool = False, direction=None) -> "Solid":
+        """Move face *f* out along its normal (in, if negative), or along unit 3D vector *direction* when given
+        (must satisfy ``direction @ normal > 0.15``, e.g. ``(0, 0, 1)`` to extrude straight up from a sloped roof).
+        Neighbouring faces parallel to the move direction stretch with it; along other edges new side faces are made
+        (a step, a bump-out or a recess). With *new_sides* or *copy* (SketchUp's Ctrl) every edge gets a new side
+        face: the faces round it stay as they were, with a line where it was.
 
         *f* may also be a list of faces that move together, each *distance* along its own normal: where two of
         them meet, the corner goes to where both moved planes cross (a mitre), so a band round a many-sided wall
@@ -998,11 +1001,23 @@ class Solid:
             raise FaceError("Pick a face to push or pull.")
         if abs(d) < 1e-9:
             return self.copy()
-        through = through and len(sel) == 1  # through=False: refuse instead (the roof edge tool)
-        if through and self._sweep_meets_others(sel[0], d):  # it would run into other faces: cut / add
-            return self._swept_push(sel[0], d)
-        chosen = set(sel)
+        new_sides = bool(new_sides) or (bool(copy) and d > 0)
         normals = self.normals()  # read-only, worked out once for this shape
+        dir_vec = None
+        if direction is not None:
+            dv = np.asarray(direction, float).reshape(3)
+            dn = float(np.linalg.norm(dv))
+            if dn < 1e-9:
+                raise FaceError("Push/Pull direction can't be zero.")
+            dv = dv / dn
+            for k in sel:
+                if float(np.dot(dv, normals[k])) <= 0.15:
+                    raise FaceError("Push/Pull direction is too flat against that face.")
+            dir_vec = dv
+        through = through and len(sel) == 1  # through=False: refuse instead (the roof edge tool)
+        if through and self._sweep_meets_others(sel[0], d, dir_vec):  # it would run into other faces: cut / add
+            return self._swept_push(sel[0], d, dir_vec)
+        chosen = set(sel)
         faces = [[list(loop) for loop in face] for face in self.faces]
         owner = {}
         for g, face in enumerate(faces):
@@ -1012,19 +1027,21 @@ class Solid:
         stretch, side = {}, []
         for k in sel:
             n = normals[k]
+            move_dir = dir_vec if dir_vec is not None else n
             for loop in faces[k]:
                 for a, b in _pairs(loop):
                     g = owner.get((b, a))
                     if g is not None and g != k and g in chosen:
                         continue  # between two faces that move together
-                    if g is not None and g != k and not new_sides and abs(float(np.dot(normals[g], n))) < PERPENDICULAR:
+                    if (g is not None and g != k and not new_sides
+                            and abs(float(np.dot(normals[g], move_dir))) < PERPENDICULAR):
                         stretch[(a, b)] = g
                     else:
                         side.append((a, b))
         on_side = {v for e in side for v in e}
         fverts = sorted({v for k in sel for loop in faces[k] for v in loop})
         new = {v: len(self.vertices) + k for k, v in enumerate(fverts)}
-        V = np.vstack([self.vertices, self.vertices[fverts] + self._push_offsets(sel, fverts, stretch, d)])
+        V = np.vstack([self.vertices, self.vertices[fverts] + self._push_offsets(sel, fverts, stretch, d, dir_vec)])
         moved = {v for v in fverts if v not in on_side}
         for g, face in enumerate(faces):
             if g not in chosen:
@@ -1056,7 +1073,7 @@ class Solid:
         for g in set(stretch.values()) | (chosen if len(sel) > 1 else set()):  # pushed through: inside out
             if float(np.dot(raw.normal(g), normals[g])) < 0.5 or np.linalg.norm(_newell(V[faces[g][0]])) < 1e-9:
                 if through:  # past a neighbour's far edge: SketchUp cuts through (or adds), no limit
-                    return self._swept_push(sel[0], d)
+                    return self._swept_push(sel[0], d, dir_vec)
                 raise FaceError("Can't push that far: faces would pass through each other.")
         if len(sel) > 1:  # the ledge under a band of many facets is one ring face, not one strip a facet
             twice_area = np.linalg.norm(_newells(V, [face[0] for face in faces[first_side:]]), axis=1)
@@ -1069,42 +1086,56 @@ class Solid:
         except FaceError:
             if not through:
                 raise
-            return self._swept_push(sel[0], d)
+            return self._swept_push(sel[0], d, dir_vec)
         return out
 
-    def _sweep_box(self, f: int, d: float) -> tuple:
+    def _sweep_box(self, f: int, d: float, direction=None) -> tuple:
         P = self.vertices[sorted({v for loop in self.faces[f] for v in loop})]
-        Q = np.vstack([P, P + self.normal(f) * d])
+        v = self.normal(f) if direction is None else np.asarray(direction, float)
+        Q = np.vstack([P, P + v * d])
         return Q.min(axis=0), Q.max(axis=0)
 
-    def _sweep_meets_others(self, f: int, d: float) -> bool:
-        """Might face *f* moved *d* along its normal run into a face that isn't next to it (one sharing none of
-        its corners)? A quick box test: when it might, push_pull cuts or adds the swept block instead
-        (_swept_push), which is right either way."""
-        lo, hi = self._sweep_box(f, d)
+    def _sweep_meets_others(self, f: int, d: float, direction=None) -> bool:
+        """Might face *f* moved *d* along its normal (or *direction*) run into a face that isn't next to it (one
+        sharing none of its corners)? A quick box + half-space test: when it might, push_pull cuts or adds the
+        swept block instead (_swept_push), which is right either way."""
+        lo, hi = self._sweep_box(f, d, direction)
         lo, hi = lo + 1e-6, hi - 1e-6
+        o = self.vertices[self.faces[f][0][0]]
+        n = self.normal(f)
+        move_dir = n if direction is None else np.asarray(direction, float)
+        dn = d * float(np.dot(move_dir, n))
         mine = {v for loop in self.faces[f] for v in loop}
         for g, face in enumerate(self.faces):
             if g == f or mine.intersection(face[0]):
                 continue
             P = self.vertices[face[0]]
-            if (P.min(axis=0) < hi).all() and (P.max(axis=0) > lo).all():
-                return True
+            if not ((P.min(axis=0) < hi).all() and (P.max(axis=0) > lo).all()):
+                continue
+            proj = (P - o) @ n
+            if d > 0:
+                if float(proj.max()) <= 1e-6 or float(proj.min()) > dn + 1e-6:
+                    continue
+            else:
+                if float(proj.min()) >= -1e-6 or float(proj.max()) < dn - 1e-6:
+                    continue
+            return True
         return False
 
-    def _swept_push(self, f: int, d: float) -> "Solid":
-        """Push/Pull with no limit, as SketchUp does: the block face *f* sweeps moving *d* along its normal is
-        added (pulled out) or cut away (pushed in). Pushed flush with a face behind, that part goes (the faces
-        merge); through the far side it is a hole, however far past it."""
+    def _swept_push(self, f: int, d: float, direction=None) -> "Solid":
+        """Push/Pull with no limit, as SketchUp does: the block face *f* sweeps moving *d* along its normal (or
+        *direction*) is added (pulled out) or cut away (pushed in). Pushed flush with a face behind, that part goes
+        (the faces merge); through the far side it is a hole, however far past it."""
         from . import csg
         from .solid_ops import solid_from_mesh
 
         poly, o, u, v = self.polygon2d(f)
         n = self.normal(f)
+        move_dir = n if direction is None else np.asarray(direction, float)
         behind = -np.sign(d) * 1e-3  # the block starts just behind the face: no faces lying on each other
         block = Solid.from_prism(poly, min(behind, d), max(behind, d))
         B = block.vertices
-        block = Solid(o + B[:, :1] * u + B[:, 1:2] * v + B[:, 2:3] * n, block.faces)
+        block = Solid(o + B[:, :1] * u + B[:, 1:2] * v + B[:, 2:3] * move_dir, block.faces)
         meshes = []
         for s in (self, block):
             V, F, _ = s.triangles()
@@ -1117,11 +1148,15 @@ class Solid:
         except FaceError:
             raise FaceError("Can't push that far: the shape would come apart there. Try a shorter push.") from None
 
-    def _push_offsets(self, sel, fverts, stretch, d) -> np.ndarray:
-        """How far each vertex of the pushed faces *sel* goes: *d* along the normal of every pushed face it is on,
-        and none across a face that stretches (the smallest such move: a mitre where pushed faces meet)."""
+    def _push_offsets(self, sel, fverts, stretch, d, direction=None) -> np.ndarray:
+        """How far each vertex of the pushed faces *sel* goes: *d* along the normal (or *direction*) of every pushed
+        face it is on, and none across a face that stretches (the smallest such move: a mitre where pushed faces
+        meet)."""
         if len(sel) == 1:
-            return np.tile(self.normal(sel[0]) * d, (len(fverts), 1))  # one face: exactly along its normal
+            v = self.normal(sel[0]) if direction is None else np.asarray(direction, float)
+            return np.tile(v * d, (len(fverts), 1))  # one face: exactly along its normal or custom direction
+        if direction is not None:
+            return np.tile(np.asarray(direction, float) * d, (len(fverts), 1))
         rows = {v: [] for v in fverts}
         for k in sel:
             n = self.normal(k)

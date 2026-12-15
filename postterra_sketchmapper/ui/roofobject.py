@@ -23,6 +23,31 @@ FREE_WORDS = ("Roof free of its walls: it stays where it is when they change, an
               "it alone")
 
 
+def roof_face_is_solid_push(piece, f: int, copy: bool = False, custom_dir: bool = False) -> bool:
+    """Whether Push/Pull on face *f* of a free roof *piece* must run ``Solid.push_pull`` directly on
+    ``piece.solid`` instead of parametric ridge/side resizing (``roof_alone.pushed``).
+
+    Returns True whenever the roof is hand-made (drawn shapes / lines / offsets / previous solid edits),
+    when Ctrl-copy or a vertical/angled direction is active, when *f* has holes or lies inside a CutZone,
+    or when ``piece.solid`` has a slope cut or extruded protrusion that a parametric rebuild would erase."""
+    if piece is None:
+        return False
+    if copy or custom_dir or not piece.parametric:
+        return True
+    s = piece.solid
+    if 0 <= int(f) < len(s.faces) and len(s.faces[int(f)]) > 1:
+        return True
+    zones = s.zones
+    if zones:
+        c = s.centroid(int(f))
+        for z in zones:
+            if z.holds(c):
+                return True
+            if abs(float(z.normal[2])) > roof_alone.UP or float(z.depth) > 0.0:
+                return True
+    return False
+
+
 class RoofObject:
     # ------------------------------------------------------------------ the roof alone
     def _roof_alone(self):
@@ -95,16 +120,34 @@ class RoofObject:
 
     # ------------------------------------------------------------------ Push/Pull on a free roof
     def _roof_push_marked(self, drag, b, hit):
-        """facetools._begin_face_drag: a press on a face of a free roof pushes or pulls the roof alone
-        (Project.push_pull_face, roof_alone.pushed); a face looking up goes up or down."""
-        if drag is None or getattr(b, "roof", None) is None or b.roof.spec.locked:
+        """facetools._begin_face_drag: classify a Push/Pull press on a roof piece's face.
+
+        * Unedited parametric free roof (normal drag): parametric ridge/side push (``roofpush``).
+        * Edited / cut / extruded / hand-made roof face (or copy / vertical direction, or non-flush locked roof
+          face): direct ``Solid.push_pull`` on ``b.roof.solid`` (``roof_solid``), never wiping out roof edits."""
+        if drag is None or getattr(b, "roof", None) is None:
             return drag
-        n = np.asarray(hit["normal"], float)
-        if self.project._roof_face(b, np.asarray(hit["pos"], float), n) is None:
+        pos = np.asarray(hit["pos"], float)
+        n = np.asarray(drag["normal"], float)
+        rf = self.project._roof_face(b, pos, n)
+        if rf is None:
+            rf = self.project._roof_face(b, pos, np.asarray(hit["normal"], float))
+        if rf is None:
+            return drag
+        if b.roof.spec.locked:
+            if not self.project._flush(b.roof, rf):
+                drag["roof_solid"] = True
+                drag["run"] = 1
+            return drag
+        copy = bool(drag.get("pushcopy") or getattr(self, "_pushpull_copy", lambda: False)())
+        want_vert = bool(getattr(self, "_push_vertical", False)) and 0.15 < float(n[2]) < 0.999
+        if roof_face_is_solid_push(b.roof, rf, copy=copy, custom_dir=want_vert):
+            drag["roof_solid"] = True
+            drag["run"] = 1
             return drag
         drag["roofpush"] = True
         drag["run"] = 1
-        if float(drag["normal"][2]) > roof_alone.UP:  # the top: its height, measured straight up
+        if float(n[2]) > roof_alone.UP:  # the top: its height, measured straight up
             drag["dir"] = np.array([0.0, 0.0, 1.0])
         return drag
 
@@ -119,15 +162,36 @@ class RoofObject:
             return f"Roof's underside {'pulled out' if t >= 0 else 'pushed in'} {exactly}{abs(t):.2f} m"
         return f"Roof's side {'pulled out' if t >= 0 else 'pushed in'} {exactly}{abs(t):.2f} m"
 
+    def _roof_push_preserves_cuts(self, d, nb) -> bool:
+        """True when parametric roof push *nb* did not silently drop any user-made cuts on ``b.roof.solid``."""
+        bid = d["ids"][0]
+        b0 = d["base"]["buildings"].get(bid) if d.get("base") else self.project.building(bid)
+        if b0 is None or b0.roof is None:
+            return True
+        before = len(b0.roof.solid.zones or ())
+        if not before:
+            return True
+        after = len(nb.roof.solid.zones or ()) if nb.roof is not None else 0
+        return after >= before
+
     def _roof_push_update(self, d, t) -> str:
         """facetools._face_drag_update: draw the roof pushed *t* (the project changes at the release)."""
         from ..outlines import extrude_buildings
 
+        if d.get("pushcopy") or d.get("push_dir") is not None:
+            d["roofpush"] = False
+            d["roof_solid"] = True
+            return self._roof_solid_push_update(d, t)
         bid = d["ids"][0]
         try:
             nb = self.project.roof_pushed(bid, d["pos"], d["normal"], t, base=d["base"])
         except ValueError as e:
             return str(e)
+        if not self._roof_push_preserves_cuts(d, nb):
+            d["roofpush"] = False
+            d["roof_solid"] = True
+            d["dir"] = np.asarray(d["normal"], float)
+            return self._roof_solid_push_update(d, t)
         d["t"] = t
         if t:
             d["sign"] = 1.0 if t > 0 else -1.0  # a typed distance goes the way it was dragged

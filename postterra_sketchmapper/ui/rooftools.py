@@ -86,49 +86,88 @@ FIELDS = {"pitch": "pitch", "ridge": "rise", "overhang": "overhang", "thickness"
 
 
 class RoofChips(Segmented):
-    """The Roof tool's types and interactive sculpting/add-on chips, compactly arranged in two centered rows
-    over the top of the 3D view so they never clip off-screen."""
+    """The Roof tool's types and interactive sculpting/add-on chips, arranged in compact centered rows
+    over the top of the 3D view that automatically wrap to fit the viewport width without clipping."""
 
     def __init__(self, parent=None):
         QtWidgets.QWidget.__init__(self, parent)
         self.setObjectName("Segmented")
         self.setAttribute(Qt.WA_StyledBackground, True)
         self.setSizePolicy(QtWidgets.QSizePolicy.Maximum, QtWidgets.QSizePolicy.Fixed)
-        self.setStyleSheet("QToolButton { padding: 3px 8px; }")
-        outer = QtWidgets.QVBoxLayout(self)
-        outer.setContentsMargins(4, 3, 4, 3)
-        outer.setSpacing(2)
-        row1 = QtWidgets.QHBoxLayout()
-        row1.setContentsMargins(0, 0, 0, 0)
-        row1.setSpacing(2)
-        row2 = QtWidgets.QHBoxLayout()
-        row2.setContentsMargins(0, 0, 0, 0)
-        row2.setSpacing(2)
-        row2.addStretch(1)
+        self.setStyleSheet("QToolButton { padding: 3px 7px; }")
+        self._outer = QtWidgets.QVBoxLayout(self)
+        self._outer.setContentsMargins(4, 3, 4, 3)
+        self._outer.setSpacing(2)
+        self._row_layouts: list[QtWidgets.QHBoxLayout] = []
+        self._last_max_w: int | None = None
 
         self._group = QtWidgets.QButtonGroup(self)
         self._group.setExclusive(True)
         self._buttons = []
-        split_at = len(roofs.KINDS)
         for i, key in enumerate(ROOF_CHIPS):
             b = QtWidgets.QToolButton(self, text=CHIP_TEXT[key], checkable=True)
             b.setCursor(Qt.PointingHandCursor)
             b.setToolTip(f"{CHIP_TEXT[key]}: {KIND_HINTS.get(key, '')}")
             self._group.addButton(b, i)
-            if i < split_at:
-                row1.addWidget(b)
-            else:
-                row2.addWidget(b)
             self._buttons.append(b)
-        row2.addStretch(1)
-        outer.addLayout(row1)
-        outer.addLayout(row2)
+        self._apply_rows([self._buttons[:len(roofs.KINDS)], self._buttons[len(roofs.KINDS):]])
         self.pill = motion.SlidingPill(self, self._buttons)
         if self._buttons:
             self._buttons[0].setChecked(True)
         self._group.idClicked.connect(self.changed.emit)
         self.setToolTip("The roof type or sculpting tool · Tab: the next one")
         self.hide()
+
+    def _apply_rows(self, rows: list[list[QtWidgets.QToolButton]]) -> None:
+        for rl in self._row_layouts:
+            while rl.count():
+                rl.takeAt(0)
+            self._outer.removeItem(rl)
+        self._row_layouts = []
+        for row_btns in rows:
+            if not row_btns:
+                continue
+            rl = QtWidgets.QHBoxLayout()
+            rl.setContentsMargins(0, 0, 0, 0)
+            rl.setSpacing(2)
+            rl.addStretch(1)
+            for b in row_btns:
+                rl.addWidget(b)
+            rl.addStretch(1)
+            self._outer.addLayout(rl)
+            self._row_layouts.append(rl)
+
+    def reflow(self, max_width: int) -> None:
+        """Pack chips into centered rows that fit within *max_width* px so no button clips off-screen."""
+        max_w = max(240, int(max_width) - 10)
+        if self._last_max_w == max_w:
+            return
+        self._last_max_w = max_w
+        # Prefer the semantic 2-row split (roof kinds on row 1, interactive tools on row 2) when it fits
+        r1 = self._buttons[:len(roofs.KINDS)]
+        r2 = self._buttons[len(roofs.KINDS):]
+        w1 = sum(b.sizeHint().width() for b in r1) + 2 * max(0, len(r1) - 1)
+        w2 = sum(b.sizeHint().width() for b in r2) + 2 * max(0, len(r2) - 1)
+        if w1 <= max_w and w2 <= max_w:
+            rows = [r1, r2]
+        else:
+            rows = []
+            cur, cur_w = [], 0
+            for b in self._buttons:
+                bw = b.sizeHint().width()
+                if cur and cur_w + 2 + bw > max_w:
+                    rows.append(cur)
+                    cur, cur_w = [b], bw
+                else:
+                    cur.append(b)
+                    cur_w = bw if not cur_w else cur_w + 2 + bw
+            if cur:
+                rows.append(cur)
+        self._apply_rows(rows)
+        self._outer.activate()
+        self.adjustSize()
+        if hasattr(self, "pill"):
+            self.pill.snap()
 
     def texts(self) -> list:
         return [b.text() for b in self._buttons]
@@ -395,6 +434,8 @@ class RoofTools(LiveBuilding):
         free = self.free_view_rect()
         top = free.top() + CHIP_TOP
         if self.click_mode == "roof":
+            if hasattr(chips, "reflow"):
+                chips.reflow(max(240, free.width() - 16))
             size = chips.sizeHint()
             w = min(size.width(), max(1, free.width() - 8))
             chips.setGeometry(free.left() + max(0, (free.width() - w) // 2), top, w, size.height())

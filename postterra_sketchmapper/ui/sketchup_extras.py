@@ -1330,6 +1330,7 @@ class SketchUpExtras:
                     return None
                 n = np.array([-g["u"][1], g["u"][0]])
                 d = float((np.asarray(q[:2], float) - g["a"]) @ n)
+            g["_raw_val"] = float(d)
             step = self._snap_step()
             return round(d / step) * step if step else d
         q = self._tape_locked(self._tape_point(x, y), x, y)
@@ -1355,9 +1356,10 @@ class SketchUpExtras:
             return
         record = not getattr(self, "_suppress_preview_record", False)
         if g["kind"] == "line":
-            if record and abs(float(v)) > 1e-3:
+            raw = float(g.get("_raw_val", v))
+            if record and abs(raw) > 1e-3:
                 g["last_up"] = bool(g.get("up"))
-                g["last_val"] = float(v)
+                g["last_val"] = raw
             anchor = self._guide_anchor(g)
             n = np.zeros(2) if g.get("up") else np.array([-g["u"][1], g["u"][0]])
             p = anchor + n * v

@@ -17,19 +17,21 @@ from shapely.geometry.polygon import orient
 from .outlines import ROOF, WALL
 from .solid import FaceError, Solid, _polygons
 
-KINDS = ("flat", "shed", "gable", "hip", "pyramid", "mansard", "gambrel", "butterfly", "sawtooth")
+KINDS = ("flat", "shed", "gable", "hip", "pyramid", "mansard", "gambrel", "butterfly", "sawtooth",
+         "dutch_gable", "multi_tier")
 LABELS = {"flat": "Flat", "shed": "Shed", "gable": "Gable", "hip": "Hip", "pyramid": "Pyramid", "mansard": "Mansard",
-          "gambrel": "Gambrel", "butterfly": "Butterfly", "sawtooth": "Saw-tooth", "spire": "Spire", "drawn": "Drawn",
-          "custom": "Hand-made"}
+          "gambrel": "Gambrel", "butterfly": "Butterfly", "sawtooth": "Saw-tooth", "dutch_gable": "Dutch Gable",
+          "multi_tier": "Multi-Tier", "spire": "Spire", "drawn": "Drawn", "custom": "Hand-made"}
 DEFAULT_PITCH = {"shed": 10.0, "gable": 30.0, "hip": 25.0, "pyramid": 30.0, "mansard": 20.0, "gambrel": 25.0,
-                 "butterfly": 10.0, "sawtooth": 25.0}
+                 "butterfly": 10.0, "sawtooth": 25.0, "dutch_gable": 28.0, "multi_tier": 25.0}
 LOWER_PITCH = {"mansard": 70.0, "gambrel": 60.0}  # the steep lower slopes; `pitch` is the low slope on top
 THICKNESS = 0.2
 OVERHANG = 0.4
 FLAT_OVERHANG = 0.3
+MULTI_TIER_OVERHANG = 0.6
 PARAPET_THICK = 0.2
 RIDGE_SNAP = 0.3
-RIDGED = ("gable", "hip", "pyramid", "mansard", "gambrel", "butterfly")  # kinds whose ridge (or valley) can move across
+RIDGED = ("gable", "hip", "pyramid", "mansard", "gambrel", "butterfly", "dutch_gable")  # kinds whose ridge (or valley) can move across
 HAND_MADE = "Hand-made roof · pick a type to start again from settings (your hand edits will go)"
 
 
@@ -56,7 +58,10 @@ class RoofSpec:
     def to_dict(self) -> dict:
         d = asdict(self)
         d["ridge"] = [list(map(float, p)) for p in self.ridge]
-        d["extra"] = dict(self.extra)
+        extra = dict(self.extra)
+        if "addons" in extra and extra["addons"]:
+            extra["addons"] = [dict(a, xy=[float(a["xy"][0]), float(a["xy"][1])]) for a in extra["addons"]]
+        d["extra"] = extra
         if not self.locked:  # saved only when locked: a free roof saves as before the lock (old files: free)
             del d["locked"]
         return d
@@ -65,7 +70,10 @@ class RoofSpec:
     def from_dict(cls, d) -> "RoofSpec":
         d = dict(d)
         d["ridge"] = tuple(tuple(float(v) for v in p) for p in d.get("ridge") or ())
-        d["extra"] = dict(d.get("extra") or {})
+        extra = dict(d.get("extra") or {})
+        if "addons" in extra and extra["addons"]:
+            extra["addons"] = [dict(a, xy=[float(a["xy"][0]), float(a["xy"][1])]) for a in extra["addons"]]
+        d["extra"] = extra
         known = cls.__dataclass_fields__
         return cls(**{k: v for k, v in d.items() if k in known})
 
@@ -249,14 +257,15 @@ def build(spec: RoofSpec, outline: Polygon, eave: float) -> RoofPiece:
     if kind == "custom":
         raise FaceError(HAND_MADE)
     if kind == "spire":
-        return _spire(spec, F, eave)
+        piece = _spire(spec, F, eave)
+        return apply_addons(piece) if spec.extra.get("addons") else piece
     if kind not in KINDS and kind != "drawn":
         raise FaceError(f"There is no {kind} roof.")
     parapet = max(0.0, float(spec.parapet)) if kind == "flat" else 0.0
     if parapet > 0:
         over = 0.0
     elif spec.overhang is None:
-        over = FLAT_OVERHANG if kind == "flat" else OVERHANG
+        over = FLAT_OVERHANG if kind == "flat" else MULTI_TIER_OVERHANG if kind == "multi_tier" else OVERHANG
     else:
         over = max(0.0, float(spec.overhang))
     thick = float(spec.thickness)
@@ -266,19 +275,26 @@ def build(spec: RoofSpec, outline: Polygon, eave: float) -> RoofPiece:
     if kind == "flat":
         resolved = replace(spec, pitch=None, rise=None, overhang=over, parapet=parapet)
         solid = _flat(F, O, eave, thick, parapet, spec.extra.get("ring", PARAPET_THICK))
-        return RoofPiece(resolved, solid, F, eave)
+        piece = RoofPiece(resolved, solid, F, eave)
+        return apply_addons(piece) if spec.extra.get("addons") else piece
     if kind == "drawn":
         facets = drawn_facets(F, eave, spec.ridge)
         rise = max(float(p[2]) for p in spec.ridge) - eave
         resolved = replace(spec, pitch=None, rise=rise, overhang=over)
         facets = _one_facet_a_plane(_carried_out(F, facets, over))
-        return RoofPiece(resolved, _layered(F, O, eave, thick, facets), F, eave)
+        piece = RoofPiece(resolved, _layered(F, O, eave, thick, facets), F, eave)
+        return apply_addons(piece) if spec.extra.get("addons") else piece
     rise = _rise_of(spec, F)
     resolved = replace(spec, pitch=None, rise=rise, overhang=over)
+    if kind == "multi_tier":
+        solid = build_multi_tier_solid(resolved, F, O, eave, over, thick)
+        piece = RoofPiece(resolved, solid, F, eave)
+        return apply_addons(piece) if spec.extra.get("addons") else piece
     if kind in LOWER_PITCH:
         resolved = replace(resolved, extra={**spec.extra, "lower": float(spec.extra.get("lower", LOWER_PITCH[kind]))})
     facets = _type_facets(resolved, F, eave, over + 1.0)
-    return RoofPiece(resolved, _layered(F, O, eave, thick, facets), F, eave)
+    piece = RoofPiece(resolved, _layered(F, O, eave, thick, facets), F, eave)
+    return apply_addons(piece) if spec.extra.get("addons") else piece
 
 
 def _axes(F: Polygon, turn: bool, flip: bool = False):
@@ -296,6 +312,8 @@ def _spec_transformed(spec: RoofSpec, F0: Polygon, F1: Polygon, a) -> RoofSpec:
     steps), so that building it again from its settings gives the same roof."""
     m = np.asarray(a, float)[:2, :2]
     sxy, sz = math.sqrt(abs(float(np.linalg.det(m)))), abs(float(a[2, 2]))
+    if spec.extra.get("addons"):
+        spec = replace(spec, extra={**spec.extra, "addons": transform_addons(spec.extra["addons"], a)})
     if abs(sxy - 1.0) > 1e-12 or abs(sz - 1.0) > 1e-12:
         sc = lambda v, k: None if v is None else float(v) * k  # noqa: E731
         spec = replace(spec, rise=sc(spec.rise, sz), overhang=sc(spec.overhang, sxy), shift=spec.shift * sxy,
@@ -426,7 +444,15 @@ def _type_facets(spec: RoofSpec, F: Polygon, eave: float, grow: float) -> list:
     if kind == "gable":
         return gable(Wd, W2, eave, rise, s)
     if kind == "hip":
+        if abs(s) < 1e-6 and is_complex_footprint(F):
+            try:
+                pitch_deg = math.degrees(math.atan(rise / max(Wd, 1e-6)))
+                return straight_skeleton_facets(F, eave, pitch_deg, grow)
+            except (FaceError, ValueError):
+                pass
         return hip(L, Wd, eave, rise, s, True)
+    if kind == "dutch_gable":
+        return dutch_gable_facets(spec, F, eave, grow)
     if kind == "pyramid":
         A = (0.0, s)
         NE, NW, SE, SW = (L, Wd), (-L, Wd), (L, -Wd), (-L, -Wd)
@@ -666,7 +692,7 @@ def _ridge_line(spec: RoofSpec, F: Polygon, eave: float):
     kind = spec.kind
     if kind == "drawn":
         return np.array([(float(x), float(y), float(z) + float(spec.thickness)) for x, y, z in spec.ridge])
-    if kind not in RIDGED and kind != "shed" or spec.rise is None:
+    if kind not in RIDGED and kind not in ("shed", "multi_tier") or spec.rise is None:
         return None
     c, a, b, L, Wd = _axes(F, spec.turn, spec.flip)
     s, rise, t = float(spec.shift), float(spec.rise), float(spec.thickness)
@@ -687,6 +713,21 @@ def _ridge_line(spec: RoofSpec, F: Polygon, eave: float):
         d = _lower_run(Wd)
         up = rise - math.tan(math.radians(spec.extra.get("lower", LOWER_PITCH[kind]))) * d
         return at([(-L, s), (L, s)], eave + rise, [up / (Wd - d - s), up / (Wd - d + s)])
+    if kind == "dutch_gable":
+        frac = float(np.clip(spec.extra.get("break", 0.65), 0.25, 0.85))
+        d = min(frac * Wd, L - 0.15)
+        Li = max(0.0, L - d)
+        return at([(-Li, s), (Li, s)], eave + rise, [rise / (Wd - s), rise / (Wd + s)])
+    if kind == "multi_tier":
+        slope = rise / max(Wd, 1e-6)
+        lower_frac = float(np.clip(spec.extra.get("lower_frac", 0.42), 0.2, 0.6))
+        band_frac = float(np.clip(spec.extra.get("band_frac", 0.24), 0.12, 0.4))
+        d1 = min(lower_frac * Wd, L - 0.35, Wd - 0.35)
+        Li, Wi = max(0.1, L - d1), max(0.1, Wd - d1)
+        band_h = max(0.55 if rise >= 1.2 else 0.25 * rise, band_frac * rise)
+        z_top = eave + slope * d1 + t * math.sqrt(1.0 + slope * slope) + band_h + slope * Wi
+        r = max(0.0, Li - Wi)
+        return at([(-r, 0.0), (r, 0.0)], z_top, [slope])
     Lh, Wh, up = L, Wd, rise
     if kind == "mansard":
         d = _lower_run(Wd)
@@ -940,3 +981,21 @@ def face_kinds(solid: Solid, outline: Polygon, thickness: float) -> np.ndarray:
         solid._zone_looks(is_roof)
         out = np.where(is_roof, ROOF, WALL).astype(np.int8)
     return out
+
+
+from .roof_complex import (  # noqa: E402, F401
+    ADDON_KINDS,
+    ADDON_LABELS,
+    add_roof_addon,
+    apply_addons,
+    autofold_lift_edge,
+    autofold_lift_ridge,
+    autofold_lift_vertex,
+    build_multi_tier_solid,
+    clear_roof_addons,
+    dutch_gable_facets,
+    is_complex_footprint,
+    snap_addon_to_roof,
+    straight_skeleton_facets,
+    transform_addons,
+)

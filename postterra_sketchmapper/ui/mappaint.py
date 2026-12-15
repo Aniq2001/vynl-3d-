@@ -26,6 +26,7 @@ from PySide6 import QtWidgets
 from PySide6.QtCore import Qt
 
 from .. import design_materials as dm
+from .. import map_texture_copy as mtc
 from .. import mapphoto
 from ..geo import GeoFrame, LocationError
 from . import store
@@ -44,12 +45,112 @@ def _flag(value, default: bool) -> bool:
     return bool(value)
 
 
+def _rgb_swatch_pixmap(arr: np.ndarray, size: int = 32):
+    from PySide6 import QtGui
+
+    rgb = np.ascontiguousarray(np.asarray(arr)[..., :3], dtype=np.uint8)
+    h, w = rgb.shape[:2]
+    qimg = QtGui.QImage(rgb.data, w, h, 3 * w, QtGui.QImage.Format_RGB888).copy()
+    pix = QtGui.QPixmap.fromImage(qimg)
+    return pix.scaled(size, size, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation)
+
+
+def _text_input_focused() -> bool:
+    w = QtWidgets.QApplication.focusWidget()
+    return isinstance(w, (QtWidgets.QLineEdit, QtWidgets.QTextEdit, QtWidgets.QPlainTextEdit,
+                          QtWidgets.QAbstractSpinBox))
+
+
 class MapPaintTools:
     def _init_map_paint(self):
         self._map_photos = {}  # (source, place) -> the MapPhoto fetched last, for more roofs without the web
         self._map_job_n = 0  # the newest fetch; an older one's tiles are dropped when they come
         self._own_map_fetcher = None
         self.map_paint_busy = False
+        self._copied_texture: mtc.MapTextureSample | None = None
+        self._sample_pick_mode: bool = False
+        self._paint_projected_active: bool = False
+
+    def _init_map_texture_actions(self):
+        """Wire Ctrl+Shift+C / Ctrl+Shift+V and Edit/Tools menu entries to SketchUp-style Map/Face copy & paste."""
+        from PySide6 import QtGui
+
+        copy_act = getattr(self, "copy_texture_act", None)
+        if copy_act is None:
+            copy_act = QtGui.QAction(
+                "Copy Texture (from Map / Face)",
+                self,
+                shortcut=QtGui.QKeySequence("Ctrl+Shift+C"),
+            )
+            copy_act.setShortcutContext(Qt.WindowShortcut)
+            self.addAction(copy_act)
+            self.copy_texture_act = copy_act
+        else:
+            copy_act.setText("Copy Texture (from Map / Face)")
+            try:
+                copy_act.triggered.disconnect()
+            except Exception:
+                pass
+        copy_act.setToolTip(
+            "Copy projected map texture or material from the selected map/GeoTIFF, building, or 3D model (Ctrl+Shift+C)"
+        )
+        copy_act.triggered.connect(lambda: (not _text_input_focused()) and self.copy_texture_from_selection())
+
+        paste_act = getattr(self, "paste_texture_act", None)
+        if paste_act is None:
+            paste_act = QtGui.QAction(
+                "Paste Texture (to Building / Model)",
+                self,
+                shortcut=QtGui.QKeySequence("Ctrl+Shift+V"),
+            )
+            paste_act.setShortcutContext(Qt.WindowShortcut)
+            self.addAction(paste_act)
+            self.paste_texture_act = paste_act
+        else:
+            paste_act.setText("Paste Texture (to Building / Model)")
+            try:
+                paste_act.triggered.disconnect()
+            except Exception:
+                pass
+        paste_act.setToolTip(
+            "Paste copied projected map texture or material onto selected buildings and/or 3D models (Ctrl+Shift+V)"
+        )
+        paste_act.triggered.connect(lambda: (not _text_input_focused()) and self.paste_texture_to_selection())
+
+        self.retexture_map_act = QtGui.QAction(
+            "Retexture Selected from Map (GeoTIFF / Map Plate)",
+            self,
+            toolTip="Automatically project the scene's GeoTIFF / ground photo or map plate onto selected buildings "
+                    "and 3D models (MAPTEX)",
+            triggered=lambda: self.retexture_selected_from_map(),
+        )
+
+        main_menu = getattr(self, "main_menu", None)
+        if main_menu is not None:
+            tools = next(
+                (a.menu() for a in main_menu.actions()
+                 if a.menu() is not None and a.text().replace("&", "") == "Tools"),
+                None,
+            )
+            if tools is not None:
+                existing = set(tools.actions())
+                roofs_act = next(
+                    (a for a in tools.actions() if "Roofs from the map" in a.text()),
+                    None,
+                )
+                to_add = [a for a in (copy_act, paste_act, self.retexture_map_act) if a not in existing]
+                if roofs_act is not None and to_add:
+                    acts = tools.actions()
+                    idx = acts.index(roofs_act)
+                    after = acts[idx + 1] if idx + 1 < len(acts) else None
+                    for a in to_add:
+                        if after is not None:
+                            tools.insertAction(after, a)
+                        else:
+                            tools.addAction(a)
+                else:
+                    for a in to_add:
+                        tools.addAction(a)
 
     # ------------------------------------------------------------------ settings
     def map_paint_source(self) -> str:
@@ -226,37 +327,337 @@ class MapPaintTools:
     def _alt_held(self) -> bool:
         return bool(QtWidgets.QApplication.keyboardModifiers() & Qt.AltModifier)
 
+    def _shift_held(self) -> bool:
+        return bool(QtWidgets.QApplication.keyboardModifiers() & Qt.ShiftModifier)
+
     def map_material_chosen(self) -> str | None:
         """'satellite' / 'streets' when the current material is a map, else None."""
         return MAP_MATERIALS.get(self.t_source.currentText())
 
-    def _paint_map_click(self, hit) -> bool:
-        source = self.map_material_chosen()
-        if hit is None:
-            self._hint("Click a building's roof: it takes the map's photo of what is under it")
-            return False
-        if hit.get("mid") is not None:
-            m = self.project.model(hit["mid"])
-            if m is not None and str(m.source).startswith(mapphoto.SOURCE_PREFIX):
-                self._hint("This is the map itself · click a building's roof to give it the photo under it")
+    def _active_projected_sample(self) -> mtc.MapTextureSample | None:
+        """The copied projected map sample when it is actively loaded on the Paint Bucket."""
+        sample = getattr(self, "_copied_texture", None)
+        if getattr(self, "_paint_projected_active", False) and sample is not None and sample.is_projected:
+            return sample
+        return None
+
+    def is_projected_map_paint_active(self) -> bool:
+        """True when Paint Bucket clicks should project map pixels (copied GeoTIFF/plate OR online map material)."""
+        return self._active_projected_sample() is not None or self.map_material_chosen() is not None
+
+    def set_sample_pick_mode(self, on: bool, *, quiet: bool = False) -> bool:
+        """Toggle one-click Eyedropper mode for Paint Bucket (no need to remember Alt+Click)."""
+        on = bool(on)
+        if on and getattr(self, "click_mode", None) != "paint" and hasattr(self, "set_mode"):
+            self.set_mode("paint")
+        self._sample_pick_mode = on
+        self._sync_copied_texture_ui()
+        if not quiet:
+            if on:
+                msg = ("Eyedropper on · click any Map, GeoTIFF, building face, or 3D model to copy its texture "
+                       "(then click a building or 3D model to paste)")
+                self.statusBar().showMessage(msg)
+                if hasattr(self, "_hint"):
+                    self._hint(msg)
             else:
-                self._hint("The map photo goes on buildings' roofs · models keep their own look")
+                if hasattr(self, "_hint") and getattr(self, "click_mode", None) == "paint":
+                    self._hint("paint")
+        return self._sample_pick_mode
+
+    def _ground_map_hit_at(self, x, y):
+        """Fallback raycast onto visible ground map / GeoTIFF models (even inside locked or faded groups)."""
+        prj = self.project
+        ground_models = mtc.find_ground_map_models(prj)
+        if not ground_models:
+            return None
+        hidden_m = set(getattr(self, "hidden_models", ()))
+        visible = [m for m in ground_models if m.id not in hidden_m]
+        if not visible:
+            return None
+        try:
+            if hasattr(self, "_in_plan") and self._in_plan(x, y):
+                p = self._ground_point(x, y)
+                if p is None:
+                    return None
+                for m in visible:
+                    lo, hi = m.bounds()
+                    if lo[0] - 1e-4 <= p[0] <= hi[0] + 1e-4 and lo[1] - 1e-4 <= p[1] <= hi[1] + 1e-4:
+                        return {
+                            "bid": None,
+                            "mid": m.id,
+                            "pos": np.array([float(p[0]), float(p[1]), float(lo[2])], dtype=float),
+                            "normal": np.array([0.0, 0.0, 1.0], dtype=float),
+                            "obj": None,
+                            "cell": None,
+                            "part": 0,
+                            "roof": False,
+                        }
+                return None
+            origin, direction = self._display_ray(x, y)
+        except Exception:
+            return None
+        if abs(float(direction[2])) < 1e-9:
+            return None
+        for m in visible:
+            lo, hi = m.bounds()
+            z = 0.5 * (float(lo[2]) + float(hi[2]))
+            t = (z - float(origin[2])) / float(direction[2])
+            if t < 0:
+                continue
+            pt = origin + t * direction
+            if lo[0] - 1e-4 <= pt[0] <= hi[0] + 1e-4 and lo[1] - 1e-4 <= pt[1] <= hi[1] + 1e-4:
+                return {
+                    "bid": None,
+                    "mid": m.id,
+                    "pos": np.asarray(pt, dtype=float),
+                    "normal": np.array([0.0, 0.0, 1.0], dtype=float),
+                    "obj": None,
+                    "cell": None,
+                    "part": 0,
+                    "roof": False,
+                }
+        return None
+
+    def _selection_with_groups(self) -> tuple[list[int], list[int]]:
+        """Selected building and model IDs, expanding any selected groups (including locked ground-photo groups)."""
+        bids = list(self._selected_building_ids()) if hasattr(self, "_selected_building_ids") else []
+        mids = list(sorted(getattr(self, "selected_models", set())))
+        seen_b, seen_m = set(bids), set(mids)
+        if hasattr(self, "selected_group_ids"):
+            for gid in self.selected_group_ids():
+                gb, gm = self.project.group_items(gid)
+                for bid in sorted(gb):
+                    if bid not in seen_b:
+                        seen_b.add(bid)
+                        bids.append(bid)
+                for mid in sorted(gm):
+                    if mid not in seen_m:
+                        seen_m.add(mid)
+                        mids.append(mid)
+        return bids, mids
+
+    def _activate_copied_sample(self, sample: mtc.MapTextureSample, *, sync_bucket: bool = True) -> None:
+        """Store *sample* in self._copied_texture and synchronize Paint Bucket + Materials UI."""
+        self._copied_texture = sample
+        if sample.is_projected:
+            if sync_bucket:
+                if sample.source_key in mapphoto.NAMES:
+                    map_name = mapphoto.NAMES[sample.source_key]
+                    self._set_material(map_name)
+                elif sample.image is not None:
+                    self._set_material(sample.label, sample.image, sample.tile)
+            self._paint_projected_active = True
+            if sample.source_key in mapphoto.NAMES and sample.image is not None:
+                self._map_material_thumb_image(mapphoto.NAMES[sample.source_key], sample.image)
+            note = getattr(self, "mat_note", None)
+            if note is not None:
+                note.setText(
+                    f"Projected map from {sample.label} · click any building roof or 3D model to paste "
+                    "(Ctrl+Shift+V pastes to selection)."
+                )
+        else:
+            self._paint_projected_active = False
+            if sync_bucket:
+                if sample.kind == "material" and sample.image is not None:
+                    self._set_material(sample.label, sample.image, sample.tile, fit=sample.fit)
+                elif sample.color is not None:
+                    self._set_colour_material(sample.color)
+        self._sync_copied_texture_ui()
+
+    def _sample_from_current_bucket(self, name: str, *, color=None) -> mtc.MapTextureSample | None:
+        """Build a non-projected MapTextureSample matching the Paint Bucket's current material."""
+        tile = (
+            max(float(self.t_w.value()), 0.05) if hasattr(self, "t_w") else 2.0,
+            max(float(self.t_h.value()), 0.05) if hasattr(self, "t_h") else 2.0,
+        )
+        if color is not None:
+            rgb = tuple(int(c) for c in list(color)[:3])
+            return mtc.MapTextureSample(kind="color", label=name, image=None, tile=tile, color=rgb)
+        mat = self._current_material() if hasattr(self, "_current_material") else None
+        if mat is not None:
+            mname, img = mat
+            return mtc.MapTextureSample(
+                kind="material",
+                label=str(name or mname),
+                image=np.ascontiguousarray(np.asarray(img)[..., :3], dtype=np.uint8),
+                tile=tile,
+                fit=bool(self._paint_fits()),
+            )
+        return None
+
+    def _apply_projected_to_targets(
+        self,
+        sample: mtc.MapTextureSample,
+        bids: list[int],
+        mids: list[int],
+        *,
+        part_index: int | None = None,
+        all_parts: bool = False,
+        note: str = "",
+    ) -> bool:
+        """Apply a projected MapTextureSample onto building(s) and/or 3D model(s) in one undo step."""
+        prj = self.project
+        if not bids and len(mids) == 1:
+            mid = mids[0]
+            m = prj.model(mid)
+            if m is None:
+                return False
+            if not mtc.apply_sample_to_model(prj, mid, sample, part_index=part_index, all_parts=all_parts,
+                                             checkpoint=True):
+                self._hint("That 3D model is on a locked layer or locked group: unlock it to paste a texture.")
+                return False
+            self._after_model_change()
+            part_note = (f" (part {int(part_index) + 1} · Shift+click pastes whole model)"
+                         if not all_parts and part_index is not None and len(m.parts) > 1 else "")
+            msg = f"Projected '{sample.label}' onto '{m.name}'{part_note} (Ctrl+Z to undo)"
+            self.statusBar().showMessage(msg)
+            if hasattr(self, "cmd_bar"):
+                self.cmd_bar.log(msg)
+            return True
+
+        res = mtc.apply_sample_to_selection(prj, bids=bids, mids=mids, sample=sample, surface="roof", checkpoint=True)
+        if res["buildings"] == 0 and res["models"] == 0:
+            self._hint("Those objects are locked: unlock their layer or group to paste the map texture.")
             return False
+        self._after_model_change()
+        bits = []
+        if res["buildings"]:
+            if res["buildings"] == 1 and len(bids) == 1 and not res["models"]:
+                bits.append(f"the roof of building #{bids[0]}")
+            else:
+                nb = res["buildings"]
+                bits.append(f"{nb} roof{'s' if nb != 1 else ''}")
+        if res["models"]:
+            nm = res["models"]
+            bits.append(f"{nm} 3D model{'s' if nm != 1 else ''}")
+        msg = f"Projected '{sample.label}' onto {' and '.join(bits)}{note} (Ctrl+Z to undo)"
+        self.statusBar().showMessage(msg)
+        if hasattr(self, "cmd_bar"):
+            self.cmd_bar.log(msg)
+        return True
+
+    def _paint_map_click(self, hit) -> bool:
+        sample = self._active_projected_sample()
+        source = self.map_material_chosen()
+        if sample is None and source is None:
+            return False
+        if hit is None:
+            self._hint("Click a building roof or 3D model to project the map texture onto it")
+            return False
+
+        prj = self.project
+        if hit.get("mid") is not None:
+            m = prj.model(hit["mid"])
+            if m is None:
+                return False
+            if mtc.is_ground_map_model(m):
+                self._hint("This is the map itself · click any building roof or 3D model to paste the map onto it")
+                return False
+
+            shift = self._shift_held()
+            hb, hm = ([], [m.id])
+            if prj.groups:
+                hb, hm = self._hit_items(None, m.id)
+                hb = sorted(hb)
+                hm = [i for i in sorted(hm) if not mtc.is_ground_map_model(prj.model(i))]
+                if not hb and not hm:
+                    hm = [m.id]
+            single_model = (not hb and hm == [m.id])
+            all_parts = (not single_model) or shift or len(m.parts) <= 1 or hit.get("part") is None
+            part_idx = None if all_parts else hit.get("part")
+
+            # Compute target XY bounds to check local coverage
+            t_bounds = mtc._model_xy_bounds(m, None if all_parts else [int(part_idx)])
+            if not single_model:
+                xs0, ys0, xs1, ys1 = [], [], [], []
+                for bid in hb:
+                    bb = mtc._building_roof_bounds(prj.building(bid))
+                    if bb is not None:
+                        xs0.append(bb[0]); ys0.append(bb[1]); xs1.append(bb[2]); ys1.append(bb[3])
+                for mid in hm:
+                    mb = mtc._model_xy_bounds(prj.model(mid))
+                    if mb is not None:
+                        xs0.append(mb[0]); ys0.append(mb[1]); xs1.append(mb[2]); ys1.append(mb[3])
+                if xs0:
+                    t_bounds = (min(xs0), min(ys0), max(xs1), max(ys1))
+
+            # 1. Offline / sampled GeoTIFF or ground plate
+            if sample is not None and sample.is_projected:
+                is_online_source = source is not None and sample.source_key == source and source in SOURCES
+                if not is_online_source or (t_bounds is not None and sample.covers_xy(t_bounds)) or not prj.location.is_set:
+                    return self._apply_projected_to_targets(sample, hb, hm, part_index=part_idx, all_parts=all_parts)
+
+            # 2. Online map material ("Satellite photo" / "Street map") onto 3D model
+            if source is not None and t_bounds is not None:
+                photo = self._photo_at_hand(source, t_bounds)
+                if photo is not None:
+                    s = mtc.sample_from_map_photo(photo)
+                    if s is not None:
+                        return self._apply_projected_to_targets(s, hb, hm, part_index=part_idx, all_parts=all_parts)
+                if prj.location.is_set:
+                    pad = mapphoto.EDGE
+                    fetch_bounds = (t_bounds[0] - pad, t_bounds[1] - pad, t_bounds[2] + pad, t_bounds[3] + pad)
+
+                    def _apply_fetched(fetched_photo):
+                        s = mtc.sample_from_map_photo(fetched_photo)
+                        if s is not None:
+                            self._map_material_thumb(fetched_photo)
+                            self._apply_projected_to_targets(s, hb, hm, part_index=part_idx, all_parts=all_parts)
+
+                    try:
+                        self.set_map_paint_source(source)
+                        self.fetch_map_photo(fetch_bounds, source, _apply_fetched,
+                                             what=f"the {SOURCES[source]['name'].lower()} map for {m.name}")
+                    except (LocationError, ValueError) as e:
+                        self.error(str(e))
+                        return False
+                    return True
+                # No online location: fall back to any local GeoTIFF / ground photo in the scene
+                grounds = mtc.find_ground_map_models(prj)
+                if grounds:
+                    s = mtc.sample_from_ground_model(grounds[0])
+                    if s is not None:
+                        return self._apply_projected_to_targets(s, hb, hm, part_index=part_idx, all_parts=all_parts)
+                self.error(NEED_PLACE)
+                return False
+            return False
+
         bid = hit.get("bid")
         if bid is None:
-            self._hint("Click a building's roof: it takes the map's photo of what is under it")
+            self._hint("Click a building roof or 3D model to project the map texture onto it")
             return False
         ids = [bid]
-        if self.project.groups:  # a closed group takes it on every roof, as other materials
-            hb, _hm = self._hit_items(bid, None)
+        mids_in_group = []
+        if prj.groups:  # a closed group takes it on every roof (and model), as other materials
+            hb, hm = self._hit_items(bid, None)
             ids = sorted(hb) or ids
+            mids_in_group = [i for i in sorted(hm) if not mtc.is_ground_map_model(prj.model(i))]
         note = "" if hit["normal"][2] > 0.5 else " (a photo from above shows roofs, so the roof took it)"
-        self.set_map_paint_source(source)
-        return self.paint_roofs_from_map(ids, source, ground=False, note=note)
+
+        if sample is not None and sample.is_projected:
+            b_bounds = None
+            xs0, ys0, xs1, ys1 = [], [], [], []
+            for i in ids:
+                bb = mtc._building_roof_bounds(prj.building(i))
+                if bb is not None:
+                    xs0.append(bb[0]); ys0.append(bb[1]); xs1.append(bb[2]); ys1.append(bb[3])
+            if xs0:
+                b_bounds = (min(xs0), min(ys0), max(xs1), max(ys1))
+            is_online_source = source is not None and sample.source_key == source and source in SOURCES
+            if not is_online_source or (b_bounds is not None and sample.covers_xy(b_bounds)) or not prj.location.is_set:
+                return self._apply_projected_to_targets(sample, ids, mids_in_group, note=note)
+
+        if source is not None:
+            self.set_map_paint_source(source)
+            return self.paint_roofs_from_map(ids, source, ground=False, note=note)
+        return False
 
     def sample_at(self, x, y) -> bool:
-        """SketchUp's Sample Paint (Alt+click with the Paint Bucket) at display coordinates (x, y)."""
-        return self.sample_material(self._model_hit(x, y))
+        """SketchUp's Sample Paint (Alt+click or Eyedropper with Paint Bucket) at display coordinates (x, y)."""
+        hit = self._model_hit(x, y)
+        if hit is None:
+            hit = self._ground_map_hit_at(x, y)
+        return self.sample_material(hit)
 
     def sample_material(self, hit) -> bool:
         """Take the material of the face *hit* (a _model_hit result) as the current one, staying in Paint."""
@@ -265,19 +666,35 @@ class MapPaintTools:
 
         prj = self.project
         if hit is None:
-            self._hint("Alt+click a wall, roof or model to take its material")
+            self._hint("Alt+click a map, wall, roof or 3D model to copy its texture")
             return False
         name = None
+        sampled_color = None
         if hit.get("mid") is not None:
             m = prj.model(hit["mid"])
             if m is None:
                 return False
+            if mtc.is_ground_map_model(m):
+                sample = mtc.sample_from_ground_model(m)
+                if sample is not None:
+                    self._activate_copied_sample(sample, sync_bucket=True)
+                    msg = (f"Copied projected map texture from {sample.label} · click any building roof or 3D model "
+                           "to paste it (Ctrl+Shift+V pastes to selection)")
+                    self.statusBar().showMessage(msg)
+                    if hasattr(self, "cmd_bar"):
+                        self.cmd_bar.log(msg)
+                    return True
             if str(m.source).startswith(mapphoto.SOURCE_PREFIX):
                 name = self._set_material(mapphoto.NAMES.get(m.source[len(mapphoto.SOURCE_PREFIX):], "Satellite photo"))
             elif m.color is not None:
+                sampled_color = m.color
                 name = self._set_colour_material(m.color)
             else:
                 name = self._sample_model_part(m, hit)
+                k = hit.get("part")
+                part = m.parts[k] if (k is not None and 0 <= k < len(m.parts)) else (m.parts[0] if m.parts else None)
+                if part is not None and part.image is None and part.color is not None:
+                    sampled_color = part.color
         elif hit.get("bid") is not None:
             kind = prj.surface_kind_at(hit["bid"], hit["pos"], hit["normal"])  # a spire is roof
             tex = prj.building_textures.get(int(hit["bid"]), {}).get(kind) or prj.textures.get(kind)
@@ -286,9 +703,17 @@ class MapPaintTools:
                 pass
             elif tex is None:
                 code = {v: k for k, v in KIND_NAMES.items()}[kind]
-                name = self._set_colour_material(prj.colors.get(code, (200, 200, 200)))
+                sampled_color = prj.colors.get(code, (200, 200, 200))
+                name = self._set_colour_material(sampled_color)
             elif mapphoto.material_source(tex.name):
-                name = self._set_material(mapphoto.NAMES[mapphoto.material_source(tex.name)])
+                src_key = mapphoto.material_source(tex.name)
+                name = self._set_material(mapphoto.NAMES[src_key])
+                for gm in mtc.find_ground_map_models(prj):
+                    if str(gm.source) == mapphoto.SOURCE_PREFIX + src_key:
+                        gs = mtc.sample_from_ground_model(gm)
+                        if gs is not None:
+                            self._activate_copied_sample(gs, sync_bucket=False)
+                            break
             elif tex.name in PRESETS:
                 name = self._set_material(tex.name, tile=(tex.tile_w, tex.tile_h))
             else:
@@ -296,11 +721,239 @@ class MapPaintTools:
         elif hit.get("obj") is not None:  # the opened scan's own textured surface
             name = self._copy_surface(hit, "the scan")
         if name is None:
-            self._hint("Alt+click a wall, roof or model to take its material")
+            self._hint("Alt+click a map, wall, roof or 3D model to copy its texture")
             return False
+
+        # Store non-projected sample in self._copied_texture so Ctrl+Shift+V / Paste works seamlessly across
+        # buildings AND 3D models.
+        if not (self._copied_texture is not None and self._copied_texture.is_projected and self._paint_projected_active):
+            self._paint_projected_active = False
+            sample = self._sample_from_current_bucket(name, color=sampled_color)
+            if sample is not None:
+                self._copied_texture = sample
+                self._sync_copied_texture_ui()
+
         fits = " · it fits each part of a model you click" if self._paint_fits() else ""
         self.statusBar().showMessage(f"Took {name} · click faces to paint with it{fits} (Alt+click takes another)")
         return True
+
+    def copy_texture_from_selection(self, *, allow_pick: bool = False) -> bool:
+        """Copy texture/projected map from the selected ground map/GeoTIFF, 3D model, or building (Ctrl+Shift+C).
+
+        When *allow_pick* is True (e.g. clicking 'Copy from Map / Face'), toggles Eyedropper pick mode if nothing is
+        selected (or turns Eyedropper mode off if it was already active).
+        """
+        if allow_pick and getattr(self, "_sample_pick_mode", False):
+            self.set_sample_pick_mode(False)
+            return False
+
+        prj = self.project
+        bids, mids = self._selection_with_groups()
+
+        # 1. Selected ground map / GeoTIFF (even inside a locked group!)
+        for mid in mids:
+            m = prj.model(mid)
+            if m is not None and mtc.is_ground_map_model(m):
+                sample = mtc.sample_from_ground_model(m)
+                if sample is not None:
+                    self._sample_pick_mode = False
+                    self._activate_copied_sample(sample, sync_bucket=True)
+                    msg = (f"Copied projected map texture from {sample.label} · click any building roof or 3D model "
+                           "to paste it (Ctrl+Shift+V pastes to selection)")
+                    self.statusBar().showMessage(msg)
+                    if hasattr(self, "cmd_bar"):
+                        self.cmd_bar.log(msg)
+                    return True
+
+        # 2. Selected regular 3D model
+        for mid in mids:
+            m = prj.model(mid)
+            if m is not None:
+                sample = mtc.sample_from_model(m)
+                if sample is not None:
+                    self._sample_pick_mode = False
+                    self._activate_copied_sample(sample, sync_bucket=True)
+                    if hasattr(self, "copy_model_texture"):
+                        try:
+                            self.copy_model_texture(mid=m.id)
+                        except Exception:
+                            pass
+                    msg = (f"Copied texture '{sample.label}' from '{m.name}' · select buildings or 3D models and "
+                           "press Ctrl+Shift+V to paste")
+                    self.statusBar().showMessage(msg)
+                    return True
+
+        # 3. Selected building (prefer roof if textured, else walls, else roof default)
+        if bids:
+            bid = bids[0]
+            btex = prj.building_textures.get(int(bid), {})
+            surf = "roof" if "roof" in btex else ("walls" if "walls" in btex else "roof")
+            sample = mtc.sample_from_building(prj, bid, surface=surf)
+            if sample is not None:
+                self._sample_pick_mode = False
+                self._activate_copied_sample(sample, sync_bucket=True)
+                msg = (f"Copied texture '{sample.label}' from building #{bid} · select buildings or 3D models and "
+                       "press Ctrl+Shift+V to paste")
+                self.statusBar().showMessage(msg)
+                return True
+
+        # 4. Nothing selected -> Eyedropper pick mode if allow_pick, else auto-copy ground map if one exists
+        if allow_pick:
+            return self.set_sample_pick_mode(True)
+
+        grounds = mtc.find_ground_map_models(prj)
+        if grounds:
+            sample = mtc.sample_from_ground_model(grounds[0])
+            if sample is not None:
+                self._sample_pick_mode = False
+                self._activate_copied_sample(sample, sync_bucket=True)
+                msg = (f"Copied projected map texture from {sample.label} · click any building roof or 3D model "
+                       "to paste it (Ctrl+Shift+V pastes to selection)")
+                self.statusBar().showMessage(msg)
+                if hasattr(self, "cmd_bar"):
+                    self.cmd_bar.log(msg)
+                return True
+
+        if hasattr(self, "copy_model_texture"):
+            return self.copy_model_texture()
+        self.statusBar().showMessage("Select a map, building, or 3D model first — or Alt+Click with Paint Bucket (B)")
+        return False
+
+    def paste_texture_to_selection(self, bids=None, mids=None, *, surface: str = "roof") -> bool:
+        """Paste the copied texture (projected map, material, or colour) onto selected buildings & 3D models (Ctrl+Shift+V)."""
+        if bids is None and mids is None:
+            bids, mids = self._selection_with_groups()
+        else:
+            bids = list(bids or ())
+            mids = list(mids or ())
+
+        sample = getattr(self, "_copied_texture", None)
+        if sample is not None:
+            # Prefer a brand-new external OS clipboard image (screenshot / browser Copy image) if one arrived
+            if hasattr(self, "_clipboard_image_texture") and mids and not bids:
+                try:
+                    ext_tex, _ = self._clipboard_image_texture(only_if_new=True)
+                except Exception:
+                    ext_tex = None
+                if ext_tex is not None and hasattr(self, "paste_model_texture"):
+                    return self.paste_model_texture(mids)
+
+            if not bids and not mids:
+                self.statusBar().showMessage("Select one or more buildings or 3D models first, then Paste Texture (Ctrl+Shift+V)")
+                return False
+
+            res = mtc.apply_sample_to_selection(self.project, bids=bids, mids=mids, sample=sample,
+                                                surface=surface, checkpoint=True)
+            if res["buildings"] == 0 and res["models"] == 0:
+                self.statusBar().showMessage("Nothing could be pasted: select an unlocked building or 3D model (not the map itself)")
+                return False
+            self._after_model_change()
+            self._sync_copied_texture_ui()
+            if hasattr(self, "_sync_model_texture_ui"):
+                self._sync_model_texture_ui()
+            parts = []
+            if res["buildings"]:
+                nb = res["buildings"]
+                parts.append(f"{nb} building{'s' if nb != 1 else ''}")
+            if res["models"]:
+                nm = res["models"]
+                parts.append(f"{nm} 3D model{'s' if nm != 1 else ''}")
+            verb = "Projected map texture" if sample.is_projected else "Pasted texture"
+            msg = f"{verb} '{sample.label}' onto {' and '.join(parts)} (Ctrl+Z to undo)"
+            self.statusBar().showMessage(msg)
+            if hasattr(self, "cmd_bar"):
+                self.cmd_bar.log(msg)
+            return True
+
+        if self.map_material_chosen() is not None and (bids or mids):
+            return self.retexture_selected_from_map(bids=bids, mids=mids, surface=surface)
+        if hasattr(self, "paste_model_texture"):
+            return self.paste_model_texture(mids if mids else None)
+        self.statusBar().showMessage("No texture copied yet · Alt+Click a map or face, or press Ctrl+Shift+C")
+        return False
+
+    def retexture_selected_from_map(self, bids=None, mids=None, *, surface: str = "roof") -> bool:
+        """1-click shortcut: find GeoTIFF/ground photo or map plate in the scene and project onto selected buildings/models."""
+        prj = self.project
+        if bids is None and mids is None:
+            bids, raw_mids = self._selection_with_groups()
+            mids = [mid for mid in raw_mids if not mtc.is_ground_map_model(prj.model(mid))]
+            if not bids and not mids:
+                bids = [b.id for b in prj.buildings]
+                mids = [m.id for m in prj.models if not mtc.is_ground_map_model(m)]
+        else:
+            bids = list(bids or ())
+            mids = [int(mid) for mid in (mids or ()) if not mtc.is_ground_map_model(prj.model(int(mid)))]
+
+        if not bids and not mids:
+            msg = "Draw or select a building or 3D model first to retexture from the map"
+            self.statusBar().showMessage(msg)
+            return False
+
+        # 1. Offline-first: use any GeoTIFF / ground photo / map plate already in the scene
+        grounds = mtc.find_ground_map_models(prj)
+        if grounds:
+            res = mtc.retexture_selection_from_map(prj, bids=bids, mids=mids, surface=surface, checkpoint=True)
+            primary = mtc.sample_from_ground_model(grounds[0])
+            if primary is not None:
+                self._activate_copied_sample(primary, sync_bucket=True)
+            if res["buildings"] == 0 and res["models"] == 0:
+                self.statusBar().showMessage("Selected objects are locked: unlock them to retexture from the map")
+                return False
+            self._after_model_change()
+            parts = []
+            if res["buildings"]:
+                nb = res["buildings"]
+                parts.append(f"{nb} building{'s' if nb != 1 else ''}")
+            if res["models"]:
+                nm = res["models"]
+                parts.append(f"{nm} 3D model{'s' if nm != 1 else ''}")
+            msg = f"Retextured {' and '.join(parts)} from map '{res['source']}' (Ctrl+Z to undo)"
+            self.statusBar().showMessage(msg)
+            if hasattr(self, "cmd_bar"):
+                self.cmd_bar.log(msg)
+            return True
+
+        # 2. Online fallback when no ground photo is in the scene yet
+        if prj.location.is_set:
+            xs0, ys0, xs1, ys1 = [], [], [], []
+            for bid in bids:
+                bb = mtc._building_roof_bounds(prj.building(bid))
+                if bb is not None:
+                    xs0.append(bb[0]); ys0.append(bb[1]); xs1.append(bb[2]); ys1.append(bb[3])
+            for mid in mids:
+                mb = mtc._model_xy_bounds(prj.model(mid))
+                if mb is not None:
+                    xs0.append(mb[0]); ys0.append(mb[1]); xs1.append(mb[2]); ys1.append(mb[3])
+            if not xs0:
+                return False
+            pad = mapphoto.EDGE
+            bounds = (min(xs0) - pad, min(ys0) - pad, max(xs1) + pad, max(ys1) + pad)
+            source = self.map_paint_source()
+
+            def _apply_online(photo):
+                sample = mtc.sample_from_map_photo(photo)
+                if sample is None:
+                    return
+                self._activate_copied_sample(sample, sync_bucket=True)
+                self._map_material_thumb(photo)
+                self._apply_projected_to_targets(sample, bids, mids)
+
+            photo = self._photo_at_hand(source, bounds)
+            if photo is not None:
+                _apply_online(photo)
+                return True
+            try:
+                self.fetch_map_photo(bounds, source, _apply_online,
+                                     what=f"the {SOURCES[source]['name'].lower()} map")
+            except (LocationError, ValueError) as e:
+                self.error(str(e))
+                return False
+            return True
+
+        self.error("No GeoTIFF / ground photo or map location found. Drop a GeoTIFF onto the 3D view, or set a "
+                   "Location on Earth first.")
+        return False
 
     def _sample_model_part(self, m, hit) -> str:
         """Sample Paint on a model: the clicked part's own material (a design's timber, glass ...), else the real
@@ -370,7 +1023,7 @@ class MapPaintTools:
             self.t_h.setValue(float(tile[1]))
         note = getattr(self, "mat_note", None)
         if note is not None:
-            note.setText(f"Painting with {name}: click a wall or roof (Alt+click takes a face's material).")
+            note.setText(f"Painting with {name}: click a wall, roof or 3D model (Alt+click takes a face's material).")
         return name
 
     def _set_colour_material(self, rgb) -> str:
@@ -385,27 +1038,122 @@ class MapPaintTools:
         for key, name in mapphoto.NAMES.items():
             it = QtWidgets.QListWidgetItem(thumb_icon(mapphoto.thumbnail(key), 56), name)
             it.setData(Qt.UserRole, name)
-            it.setToolTip(f"The {SOURCES[key]['name'].lower()} map of the place: click a roof to give it the "
-                          "picture of what is under it (the design must be on the map)")
+            it.setToolTip(f"The {SOURCES[key]['name'].lower()} map of the place: click a building roof or 3D model "
+                          "to project the map picture under it")
             mat_list.addItem(it)
 
-    def _map_material_thumb(self, photo):
-        """Show a piece of the real photo on the material's tile once one has come."""
+    def _map_material_thumb_image(self, material_name: str, image: np.ndarray) -> None:
         mat_list = getattr(self, "mat_list", None)
-        if mat_list is None:
+        if mat_list is None or image is None:
             return
         from ..gui import thumb_icon
 
-        h, w = photo.image.shape[:2]
+        h, w = image.shape[:2]
         s = min(h, w)
-        piece = photo.image[(h - s) // 2:(h + s) // 2, (w - s) // 2:(w + s) // 2]
+        if s < 1:
+            return
+        piece = image[(h - s) // 2:(h + s) // 2, (w - s) // 2:(w + s) // 2]
         for i in range(mat_list.count()):
             it = mat_list.item(i)
-            if it.data(Qt.UserRole) == photo.name:
+            if it.data(Qt.UserRole) == material_name:
                 it.setIcon(thumb_icon(np.ascontiguousarray(piece), 56))
 
+    def _map_material_thumb(self, photo):
+        """Show a piece of the real photo on the material's tile once one has come."""
+        self._map_material_thumb_image(photo.name, photo.image)
+
+    def _sync_copied_texture_ui(self) -> None:
+        """Update the Materials panel's copied-texture thumbnail, label, and Eyedropper button state."""
+        sample = getattr(self, "_copied_texture", None)
+        thumb = getattr(self, "copied_tex_thumb", None)
+        label = getattr(self, "copied_tex_label", None)
+        if thumb is not None and label is not None:
+            if sample is not None:
+                try:
+                    thumb.setPixmap(_rgb_swatch_pixmap(sample.preview_image(56), 32))
+                    thumb.setVisible(True)
+                except Exception:
+                    thumb.setVisible(False)
+                if sample.is_projected:
+                    label.setText(f"Copied map: {sample.label} (Projected)")
+                    label.setToolTip(
+                        f"Projected map texture from '{sample.label}' · click any building roof or 3D model, "
+                        "or click Paste to Selected (Ctrl+Shift+V)"
+                    )
+                else:
+                    label.setText(f"Copied: {sample.label}")
+                    label.setToolTip(f"Copied '{sample.label}' · click Paste to Selected (Ctrl+Shift+V)")
+            else:
+                thumb.clear()
+                thumb.setVisible(False)
+                label.setText("No texture copied yet · Alt+Click any map or face")
+                label.setToolTip("Click 'Copy from Map / Face' (or Alt+Click with Paint Bucket) on any GeoTIFF, "
+                                 "map plate, building face, or 3D model.")
+        btn = getattr(self, "copy_tex_btn", None)
+        if btn is not None:
+            picking = bool(getattr(self, "_sample_pick_mode", False))
+            if btn.isChecked() != picking:
+                btn.blockSignals(True)
+                btn.setChecked(picking)
+                btn.blockSignals(False)
+
     def _map_paint_card(self, lay):
-        """The Materials panel's 'From the map' part: the automation's button and its choices."""
+        """The Materials panel's SketchUp Copy/Paste Map Texture controls and 'Roofs from the map' card."""
+        # ---- Copy / Paste Map Texture card (SketchUp-style 1-click workflow)
+        cg = QtWidgets.QGroupBox("Copy / Paste Map Texture")
+        cv = QtWidgets.QVBoxLayout(cg)
+        cv.setSpacing(6)
+
+        preview_row = QtWidgets.QHBoxLayout()
+        preview_row.setSpacing(6)
+        self.copied_tex_thumb = QtWidgets.QLabel()
+        self.copied_tex_thumb.setObjectName("CopiedTexThumb")
+        self.copied_tex_thumb.setFixedSize(32, 32)
+        self.copied_tex_thumb.setScaledContents(True)
+        self.copied_tex_thumb.setStyleSheet("border: 1px solid rgba(255,255,255,0.22); border-radius: 4px;")
+        self.copied_tex_thumb.setVisible(False)
+        self.copied_tex_label = QtWidgets.QLabel("No texture copied yet · Alt+Click any map or face")
+        self.copied_tex_label.setObjectName("CopiedTexLabel")
+        self.copied_tex_label.setWordWrap(True)
+        self.copied_tex_label.setProperty("muted", True)
+        preview_row.addWidget(self.copied_tex_thumb)
+        preview_row.addWidget(self.copied_tex_label, 1)
+        cv.addLayout(preview_row)
+
+        btn_row = QtWidgets.QHBoxLayout()
+        btn_row.setSpacing(4)
+        self.copy_tex_btn = QtWidgets.QPushButton("Copy from Map / Face")
+        self.copy_tex_btn.setObjectName("CopyTexBtn")
+        self.copy_tex_btn.setCheckable(True)
+        self.copy_tex_btn.setToolTip(
+            "Copy texture from the selected map/GeoTIFF, building, or 3D model — or turn on 1-click Eyedropper "
+            "mode to click any map or face in the 3D view (Ctrl+Shift+C / Alt+Click)."
+        )
+        self.copy_tex_btn.clicked.connect(lambda _=False: self.copy_texture_from_selection(allow_pick=True))
+        btn_row.addWidget(self.copy_tex_btn)
+
+        self.paste_tex_btn = QtWidgets.QPushButton("Paste to Selected")
+        self.paste_tex_btn.setObjectName("PasteTexBtn")
+        self.paste_tex_btn.setToolTip(
+            "Paste the copied projected map or material onto all selected buildings and 3D models in one undo step "
+            "(Ctrl+Shift+V)."
+        )
+        self.paste_tex_btn.clicked.connect(lambda: self.paste_texture_to_selection())
+        btn_row.addWidget(self.paste_tex_btn)
+        cv.addLayout(btn_row)
+
+        self.map_retex_btn = QtWidgets.QPushButton("Retexture from Map")
+        self.map_retex_btn.setObjectName("MapRetexBtn")
+        self.map_retex_btn.setToolTip(
+            "1-click shortcut: automatically finds the GeoTIFF / ground photo or map plate in the scene and projects "
+            "it directly onto the selected building(s) and 3D model(s) — zero extra steps (MAPTEX)."
+        )
+        self.map_retex_btn.clicked.connect(lambda: self.retexture_selected_from_map())
+        cv.addWidget(self.map_retex_btn)
+        lay.addWidget(cg)
+        self._sync_copied_texture_ui()
+
+        # ---- Roofs from the map card (online tile fetch + ground plate)
         g = QtWidgets.QGroupBox("Roofs from the map")
         v = QtWidgets.QVBoxLayout(g)
         row = QtWidgets.QHBoxLayout()

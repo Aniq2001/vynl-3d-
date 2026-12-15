@@ -558,6 +558,7 @@ import postterra_sketchmapper.manual_framing
 import postterra_sketchmapper.ui.manual_framing_dialog
 import postterra_sketchmapper.model_texture
 import postterra_sketchmapper.ui.model_texture_tools
+import postterra_sketchmapper._dev_credits
 print(f"imports {time.perf_counter() - t:.1f} s")
 top = os.path.dirname(sys.executable).lower()
 print("python", sys.version.split()[0], "from", sys.executable)

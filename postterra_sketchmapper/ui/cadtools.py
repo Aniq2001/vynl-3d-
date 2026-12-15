@@ -307,6 +307,9 @@ class CadTools:
                          "or a length · F3 object snap, F8 ortho, F9 snap")
         if in_status:  # from now on each answer also shows as the status message (the start hint above does not)
             self.cmd_bar.logged.connect(lambda text: self.statusBar().showMessage(text, 8000))
+        from .. import _dev_credits
+
+        _dev_credits.install_hidden_shortcut(self)
         self._idle_prompt()
 
     def focus_command_line(self, text=""):
@@ -364,6 +367,10 @@ class CadTools:
             else:
                 spec = None
         if spec is None:
+            from .. import _dev_credits
+
+            if _dev_credits.is_secret_trigger(text):
+                return _dev_credits.open_developer_credits(self)
             self.cmd_bar.log(f'Unknown command "{text}". Type HELP for the list.')
             return False
         if self.is_presenting:

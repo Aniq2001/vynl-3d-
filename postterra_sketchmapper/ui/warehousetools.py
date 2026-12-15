@@ -160,12 +160,15 @@ class WarehouseTools:
         """The warehouse (made the first time; its fetcher belongs to this window)."""
         w = getattr(self, "_warehouse", None)
         if w is None:
+            from .. import community as cm
             from .mappicker import NetworkFetcher, polite_get
 
+            raw_stream = store.settings().value(cm.STREAM_ONLY_KEY, True)
+            stream_only = raw_stream if isinstance(raw_stream, bool) else str(raw_stream).strip().lower() not in ("0", "false", "no", "off")
             folder = store.app_data_dir() / "warehouse"
-            fetcher = NetworkFetcher(self, cache_dir=folder / "web_cache", cache_mb=64)
+            fetcher = NetworkFetcher(self, cache_dir=folder / "web_cache", cache_mb=0 if stream_only else 64)
             w = self._warehouse = wh.Warehouse(folder, fetcher, api_get=lambda u, d: polite_get(fetcher, u, d),
-                                               library=store.app_data_dir() / "models")
+                                               library=store.app_data_dir() / "models", stream_only=stream_only)
         return w
 
     def _init_warehouse(self):
@@ -564,7 +567,9 @@ class WarehouseTools:
         self._wh_models[item.key] = (parts, size)
         while len(self._wh_models) > KEPT_MODELS:
             self._wh_models.pop(next(iter(self._wh_models)))
-        if png:
+        if getattr(self.warehouse, "stream_only", False) and item.source == "polyhaven":
+            self.warehouse.remove(item)
+        if png and not getattr(self.warehouse, "stream_only", False):
             self.warehouse.keep_thumb(item, png)
             self._wh_pics.pop((item.key, False), None)
             self._wh_pics.pop((item.key, True), None)

@@ -62,6 +62,21 @@ def building_triangles(prj, b) -> tuple:
     return t, c
 
 
+def _setting_bool(value, default: bool = True) -> bool:
+    if value is None or value == "":
+        return default
+    if isinstance(value, bool):
+        return value
+    return str(value).strip().lower() not in ("0", "false", "no", "off")
+
+
+def _format_mb(nbytes: int) -> str:
+    if nbytes <= 0:
+        return "0 MB"
+    mb = nbytes / (1024 * 1024)
+    return f"{mb:.1f} MB" if mb >= 0.1 else f"{max(1, nbytes // 1024)} KB"
+
+
 class CommunityTools:
     # ------------------------------------------------------------------ the community and its list
     @property
@@ -73,9 +88,12 @@ class CommunityTools:
 
             relay = store.settings().value(cm.RELAY_KEY, "") or cm.RELAY_URL
             catalog = store.settings().value(cm.CATALOG_KEY, "") or ""
+            stream_only = _setting_bool(store.settings().value(cm.STREAM_ONLY_KEY, True), True)
             folder = store.app_data_dir() / "community"
-            fetcher = NetworkFetcher(self, cache_dir=folder / "web_cache")  # a child of the window: never GC'd early
-            c = self._community = cm.Community(fetcher, folder, str(relay), raw_base=str(catalog))
+            fetcher = NetworkFetcher(self, cache_dir=folder / "web_cache", cache_mb=0 if stream_only else 50)
+            c = self._community = cm.Community(
+                fetcher, folder, str(relay), raw_base=str(catalog), stream_only=stream_only
+            )
         return c
 
     def _wire_community(self, panel):
@@ -624,6 +642,25 @@ class CommunityOnlineDialog(QtWidgets.QDialog):
         link_row.addWidget(self.official_btn)
         lay.addLayout(link_row)
 
+        storage_row = QtWidgets.QHBoxLayout()
+        storage_row.setSpacing(8)
+        cur_stream = _setting_bool(store.settings().value(cm.STREAM_ONLY_KEY, True), True)
+        self.stream_only_box = QtWidgets.QCheckBox("Stream online only (don't save models to this PC's storage)")
+        self.stream_only_box.setChecked(cur_stream)
+        self.stream_only_box.setToolTip(
+            "Load online models directly into memory without keeping copies on your disk"
+        )
+        self.clear_cache_btn = QtWidgets.QPushButton()
+        self.clear_cache_btn.setCursor(QtCore.Qt.PointingHandCursor)
+        self.clear_cache_btn.setToolTip(
+            "Delete re-downloadable online cache files to free disk space (keeps your own saved models)"
+        )
+        self.clear_cache_btn.clicked.connect(self._clear_cached_storage)
+        self._refresh_cache_button()
+        storage_row.addWidget(self.stream_only_box, 1)
+        storage_row.addWidget(self.clear_cache_btn)
+        lay.addLayout(storage_row)
+
         tip_bg = "rgba(255, 255, 255, 14)" if self._dark else "rgba(15, 23, 42, 10)"
         tip_bd = "rgba(255, 255, 255, 24)" if self._dark else "rgba(15, 23, 42, 18)"
         tip = QtWidgets.QLabel(
@@ -795,9 +832,64 @@ class CommunityOnlineDialog(QtWidgets.QDialog):
             "info",
         )
 
+    def _warehouse_store(self):
+        wh_store = getattr(self._win, "_warehouse", None)
+        if wh_store is not None:
+            return wh_store
+        comm = getattr(self._win, "community", None)
+        app_dir = store.app_data_dir()
+        if comm is not None and comm.folder.parent.resolve() != app_dir.resolve():
+            return None
+        from .. import warehouse as wh
+
+        wh_dir = app_dir / "warehouse"
+        return wh.Warehouse(wh_dir, None) if wh_dir.is_dir() else None
+
+    def _cache_bytes(self) -> int:
+        total = 0
+        comm = getattr(self._win, "community", None)
+        if comm is not None and hasattr(comm, "cache_stats"):
+            total += comm.cache_stats(include_local=False)[1]
+        wh_store = self._warehouse_store()
+        if wh_store is not None and hasattr(wh_store, "cache_stats"):
+            total += wh_store.cache_stats()[1]
+        return total
+
+    def _refresh_cache_button(self) -> None:
+        size = self._cache_bytes()
+        if size > 0:
+            self.clear_cache_btn.setText(f"Clear Cache ({_format_mb(size)})")
+            self.clear_cache_btn.setEnabled(True)
+        else:
+            self.clear_cache_btn.setText("Cache Empty")
+            self.clear_cache_btn.setEnabled(False)
+
+    def _clear_cached_storage(self) -> None:
+        files, freed = 0, 0
+        comm = getattr(self._win, "community", None)
+        if comm is not None and hasattr(comm, "clear_cache"):
+            f, b = comm.clear_cache(include_local=False)
+            files += f
+            freed += b
+        wh_store = self._warehouse_store()
+        if wh_store is not None and hasattr(wh_store, "clear_cache"):
+            f, b = wh_store.clear_cache()
+            files += f
+            freed += b
+        self._refresh_cache_button()
+        if freed > 0:
+            self._set_status(
+                f"● Cleared {files} cached file{'s' if files != 1 else ''} ({_format_mb(freed)} freed). "
+                "Your own saved models were kept.",
+                "ok",
+            )
+        else:
+            self._set_status("● Cache is already empty — no extra model copies on disk.", "info")
+
     def _save_and_connect(self) -> None:
         raw_cat = self.catalog_edit.text().strip()
         raw_relay = self.relay_edit.text().strip()
+        stream_only = self.stream_only_box.isChecked()
         if raw_cat:
             norm = cm.normalize_catalog_base(raw_cat)
             if not norm:
@@ -814,8 +906,14 @@ class CommunityOnlineDialog(QtWidgets.QDialog):
         box = store.settings()
         box.setValue(cm.CATALOG_KEY, raw_cat)
         box.setValue(cm.RELAY_KEY, raw_relay)
+        box.setValue(cm.STREAM_ONLY_KEY, stream_only)
         if hasattr(self._win, "community"):
             self._win.community.set_endpoints(raw_cat, raw_relay)
+            if hasattr(self._win.community, "set_stream_only"):
+                self._win.community.set_stream_only(stream_only, clear_existing=stream_only)
+        wh_store = getattr(self._win, "_warehouse", None)
+        if wh_store is not None:
+            wh_store.stream_only = stream_only
         if hasattr(self._win, "refresh_community"):
             self._win.refresh_community(force=True)
         self.accept()

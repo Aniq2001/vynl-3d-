@@ -512,17 +512,50 @@ class Warehouse:
     *fetcher*.get(url, done(data, offline)) fetches; *api_get* (url, done) is used for Poly Haven's API (the app
     spaces those requests out); *library*: the Model library folder; *now*: the clock (tests)."""
 
-    def __init__(self, folder, fetcher, api_get=None, library=None, now=time.time):
+    def __init__(self, folder, fetcher, api_get=None, library=None, now=time.time, stream_only: bool = False):
         self.folder = Path(folder)
         self.fetcher = fetcher
-        self.api_get = api_get or fetcher.get
+        self.api_get = api_get or (fetcher.get if fetcher is not None else None)
         self.library = Path(library) if library else None
         self.now = now
+        self.stream_only = bool(stream_only)
         self._ph: list | None = None
         self._ph_fetched = 0.0  # when the list in memory was fetched from Poly Haven
         self._busy: dict = {}  # item key -> callbacks waiting for its download
         self._seen: dict = {}  # file -> ((modified, size), its Item): saved and brought-in models read once
         self._library: tuple = (-1.0, [])  # (when looked at, items): the Model library folder
+
+    def _cache_targets(self) -> list[Path]:
+        """Re-downloadable cache folders (never touches user-owned mine/ or files/)."""
+        return [
+            self.folder / "polyhaven",
+            self.folder / "thumbs",
+            self.folder / "web_cache",
+            self.folder / "web_profile_cache",
+        ]
+
+    def cache_stats(self) -> tuple[int, int]:
+        """Return ``(file_count, total_bytes)`` used by re-downloadable 3D Warehouse caches."""
+        files, total = 0, 0
+        for p in self._cache_targets():
+            if not p.is_dir():
+                continue
+            for child in p.rglob("*"):
+                if child.is_file():
+                    try:
+                        total += child.stat().st_size
+                        files += 1
+                    except OSError:
+                        pass
+        return files, total
+
+    def clear_cache(self) -> tuple[int, int]:
+        """Clear re-downloadable 3D Warehouse cache files (keeps My warehouse and Downloaded files)."""
+        files, total = self.cache_stats()
+        for p in self._cache_targets():
+            if p.is_dir():
+                shutil.rmtree(p, ignore_errors=True)
+        return files, total
 
     # ------------------------------------------------------------------ Poly Haven's list
     def _ph_list_path(self) -> Path:
@@ -559,11 +592,12 @@ class Warehouse:
             if not fresh:
                 done(list(self._ph or []), "offline" if offline else "failed")
                 return
-            try:
-                raw = json.loads(bytes(data).decode("utf-8"))
-                _write_atomic(self._ph_list_path(), json.dumps({"fetched": self.now(), "models": raw}).encode())
-            except (OSError, ValueError):
-                pass  # not kept: fetched again next time
+            if not self.stream_only:
+                try:
+                    raw = json.loads(bytes(data).decode("utf-8"))
+                    _write_atomic(self._ph_list_path(), json.dumps({"fetched": self.now(), "models": raw}).encode())
+                except (OSError, ValueError):
+                    pass  # not kept: fetched again next time
             self._ph, self._ph_fetched = fresh, self.now()
             done(list(fresh), "ok")
 
@@ -595,10 +629,11 @@ class Warehouse:
 
         def got(data, _offline):
             if data is not None and 0 < len(data) <= MAX_THUMB:
-                try:
-                    _write_atomic(self._thumb_path(item), bytes(data))
-                except OSError:
-                    pass
+                if not self.stream_only:
+                    try:
+                        _write_atomic(self._thumb_path(item), bytes(data))
+                    except OSError:
+                        pass
                 done(bytes(data))
             else:
                 done(None)

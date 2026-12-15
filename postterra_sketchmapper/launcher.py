@@ -34,6 +34,8 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 from urllib.request import ProxyHandler, Request, build_opener
 
+from .qt_env import configure_qt_env
+
 PKG = Path(__file__).resolve().parent
 REPO = PKG.parent
 PAGE = PKG / "launcher.html"
@@ -401,9 +403,10 @@ class Launcher:
     def _start_app(self, args: list) -> AppRun:
         self.error = ""
         log = self.work_dir / f"app-{time.strftime('%Y%m%d-%H%M%S')}-{secrets.token_hex(2)}.log"
+        env = configure_qt_env(dict(os.environ))
         with open(log, "wb") as out:
             proc = subprocess.Popen(self.app_prefix + args, cwd=self.repo, stdin=subprocess.DEVNULL, stdout=out,
-                                    stderr=subprocess.STDOUT, creationflags=NO_WINDOW)
+                                    stderr=subprocess.STDOUT, creationflags=NO_WINDOW, env=env)
         run = AppRun(proc=proc, file=next((a for a in args if not a.startswith("--")), None), log=log)
         with self.lock:
             self.apps.append(run)
@@ -450,7 +453,7 @@ class Launcher:
     def _run_task(self, name: str, cmd: list):
         task = self.tasks[name]
         lines = collections.deque(maxlen=300)
-        env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUNBUFFERED="1")
+        env = configure_qt_env(dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUNBUFFERED="1"))
         try:
             proc = subprocess.Popen(cmd, cwd=self.repo, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                     stderr=subprocess.STDOUT, creationflags=NO_WINDOW, env=env,

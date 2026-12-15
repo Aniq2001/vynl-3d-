@@ -11,15 +11,17 @@ counter-clockwise outlines with no repeated last point:
 """
 from __future__ import annotations
 
+from collections import Counter
+from dataclasses import dataclass, field, replace
 import math
-from dataclasses import dataclass, field
 
 import numpy as np
 import shapely
-from shapely.geometry import Polygon
+from shapely.geometry import LineString, Point, Polygon
 from shapely.geometry.polygon import orient
+from shapely.ops import split as shapely_split
 
-from .solid import FaceError, _polygons
+from .solid import FaceError, Solid, _newell, _polygons, face_axes
 
 SIDE = 0.04  # m: about how long one side of a round shape is
 MIN_SIDES = 48  # a full circle has at least this many sides ...
@@ -32,6 +34,7 @@ KEEP = 0.02  # m: free draw keeps a point only this far from the last one kept
 SMOOTH_PASSES = 2  # Chaikin passes over a free-drawn stroke
 SIMPLIFY = 0.005  # m: then points this near the smoothed line are dropped
 SMALLEST = 0.01  # m: a shape smaller than this across is refused
+DEFAULT_DETACH_THICKNESS = 0.25  # m: default slab thickness when detaching a cut face as a separate part
 
 
 def _tiny():
@@ -516,3 +519,523 @@ class CutPreview:
                  (*_flat_mesh(gp.difference(hole), go, gu, gv), self._face_kinds[g]),
                  self._sides(self._ring, ring_back)]
         return self._join(parts)
+
+
+# =========================================================================== straight line face cut & block slice
+def line_cut_face(s: Solid, f: int, p0, p1, extend_to_boundary: bool = True) -> Solid:
+    """Split face *f* of *s* along the straight line from *p0* to *p1* (3D points on or near the face plane).
+    With *extend_to_boundary* (default True), a line drawn inside the face is extended to the face's edges so the
+    face splits cleanly into two independently editable halves."""
+    poly, o, u, v = s.polygon2d(f)
+    if not poly.is_valid:
+        poly = _largest(poly.buffer(0))
+        if poly is None:
+            raise FaceError("That face can't be split.")
+    q0, q1 = np.asarray(p0, float)[:3] - o, np.asarray(p1, float)[:3] - o
+    a2 = np.array([float(q0 @ u), float(q0 @ v)])
+    b2 = np.array([float(q1 @ u), float(q1 @ v)])
+    d2 = b2 - a2
+    length = float(np.hypot(*d2))
+    if length < SMALLEST:
+        raise FaceError("Draw a longer cut line (at least 1 cm).")
+    dir2 = d2 / length
+    parts = _polygons(shapely_split(poly, LineString([a2 - dir2 * 1e-4, b2 + dir2 * 1e-4])))
+    if len(parts) < 2 and extend_to_boundary:
+        bx0, by0, bx1, by1 = poly.bounds
+        span = math.hypot(bx1 - bx0, by1 - by0) + 10.0
+        parts = _polygons(shapely_split(poly, LineString([a2 - dir2 * span, b2 + dir2 * span])))
+    if len(parts) < 2:
+        raise FaceError("Draw the line across the face to split it.")
+    out = s._replace_face(f, parts)
+    if s.zones:
+        out = out.with_zones(s.zones)
+    if s.marks:
+        out = out.with_marks(out.carried_marks(s.marks))
+    return out
+
+
+def line_cut_building(prj, bid: int, point, normal, p0, p1, checkpoint: bool = True):
+    """Split the face of building *bid* under *point* along the straight line *p0*..*p1* (one undo step).
+    Works on both wall faces and roof faces (including separate RoofPiece roofs)."""
+    return prj._edit_drawn(int(bid), point, normal, (p0, p1), lambda s, f: line_cut_face(s, f, p0, p1),
+                           checkpoint=checkpoint)
+
+
+def _connected_shells(s: Solid) -> list[Solid]:
+    """Connected components of *s* sharing edges: [s] for a single closed solid, or one Solid per closed shell
+    (e.g. walls + overhanging roof piece from roofs.whole)."""
+    nf = len(s.faces)
+    if nf <= 1:
+        return [s]
+    parent = list(range(nf))
+
+    def find(i: int) -> int:
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    for fs in s._edge_faces().values():
+        if len(fs) >= 2:
+            r0 = find(fs[0])
+            for g in fs[1:]:
+                parent[find(g)] = r0
+    groups: dict[int, list[int]] = {}
+    for f in range(nf):
+        groups.setdefault(find(f), []).append(f)
+    if len(groups) == 1:
+        return [s]
+    return [Solid(s.vertices, [s.faces[f] for f in members])._compact() for members in groups.values()]
+
+
+def _extract_cap_loops(vertices: np.ndarray, cap_edges: list[tuple[int, int]], origin: np.ndarray,
+                       u_c: np.ndarray, v_c: np.ndarray) -> list[list[int]]:
+    """Trace directed boundary edges on the slicing plane into simple closed vertex-index loops."""
+    if not cap_edges:
+        return []
+    outgoing: dict[int, list[int]] = {}
+    xy: dict[int, tuple[float, float]] = {}
+    for ei, (a, b) in enumerate(cap_edges):
+        outgoing.setdefault(a, []).append(ei)
+        for vi in (a, b):
+            if vi not in xy:
+                d = vertices[vi] - origin
+                xy[vi] = (float(d @ u_c), float(d @ v_c))
+    used = [False] * len(cap_edges)
+    loops: list[list[int]] = []
+    limit = len(cap_edges) + 2
+    for start_ei, (a, b) in enumerate(cap_edges):
+        if used[start_ei]:
+            continue
+        used[start_ei] = True
+        loop = [a]
+        prev, curr = a, b
+        steps = 0
+        while curr != a and steps < limit:
+            loop.append(curr)
+            cands = [ei for ei in outgoing.get(curr, ()) if not used[ei]]
+            if not cands:
+                break
+            if len(cands) == 1:
+                nxt_ei = cands[0]
+            else:
+                px, py = xy[prev]
+                cx, cy = xy[curr]
+                back_ang = math.atan2(py - cy, px - cx)
+
+                def _turn(ei: int) -> float:
+                    nx, ny = xy[cap_edges[ei][1]]
+                    ang = (math.atan2(ny - cy, nx - cx) - back_ang) % (2.0 * math.pi)
+                    return ang if ang > 1e-12 else 2.0 * math.pi
+
+                nxt_ei = max(cands, key=_turn)
+            used[nxt_ei] = True
+            prev, curr = curr, cap_edges[nxt_ei][1]
+            steps += 1
+        if curr == a and len(loop) >= 3:
+            loops.append(loop)
+    return loops
+
+
+def _cap_faces_from_edges(vertices: np.ndarray, cap_edges: list[tuple[int, int]], origin: np.ndarray,
+                          cap_normal: np.ndarray) -> list[list[list[int]]]:
+    """Build planar cap face(s) [outer_loop, hole_loop...] facing *cap_normal* from unmatched boundary edges."""
+    u_c, v_c = face_axes(cap_normal)
+    loops = _extract_cap_loops(vertices, cap_edges, origin, u_c, v_c)
+    if not loops:
+        return []
+    outers = []  # (Polygon, loop)
+    holes = []  # (Point, loop)
+    for lp in loops:
+        pts = vertices[lp] - origin
+        xy = np.column_stack([pts @ u_c, pts @ v_c])
+        area = 0.5 * float(np.dot(xy[:, 0], np.roll(xy[:, 1], -1)) - np.dot(np.roll(xy[:, 0], -1), xy[:, 1]))
+        if area > 1e-9:
+            outers.append((Polygon(xy), lp))
+        elif area < -1e-9:
+            hp = Polygon(xy)
+            rep = hp.representative_point() if not hp.is_empty else Point(float(xy[0, 0]), float(xy[0, 1]))
+            holes.append((rep, lp))
+    if not outers:
+        return []
+    nested: list[list[list[int]]] = [[lp] for _poly, lp in outers]
+    for rep, hlp in holes:
+        owners = [(poly.area, idx) for idx, (poly, _lp) in enumerate(outers) if poly.buffer(1e-6).covers(rep)]
+        if owners:
+            nested[min(owners)[1]].append(hlp)
+    return nested
+
+
+def _clip_single_shell(s: Solid, origin: np.ndarray, normal: np.ndarray) -> Solid | None:
+    """Clip a single closed shell *s* against the half-space ``(X - origin) · normal >= 0`` and cap the cut."""
+    tol = 1e-7
+    snap = 1e-6
+    dists = (s.vertices - origin) @ normal
+    if float(dists.max()) <= tol:
+        return None
+    if float(dists.min()) >= -tol:
+        return s.copy()
+
+    V_chunks = []
+    v_count = 0
+    kept_faces = []
+
+    def _add_pts(pts3d: np.ndarray) -> list[int]:
+        nonlocal v_count
+        pts3d = np.asarray(pts3d, float).reshape(-1, 3).copy()
+        d = (pts3d - origin) @ normal
+        near = np.abs(d) < snap
+        if np.any(near):
+            pts3d[near] -= d[near, None] * normal
+        V_chunks.append(pts3d)
+        idx = list(range(v_count, v_count + len(pts3d)))
+        v_count += len(pts3d)
+        return idx
+
+    for f, face in enumerate(s.faces):
+        ids = [i for loop in face for i in loop]
+        vd = dists[ids]
+        if float(vd.max()) <= tol:
+            continue
+        if float(vd.min()) >= -tol:
+            kept_faces.append([_add_pts(s.vertices[loop]) for loop in face])
+            continue
+        poly, o, u, v = s.polygon2d(f)
+        if not poly.is_valid:
+            poly = shapely.make_valid(poly)
+        a, b = float(u @ normal), float(v @ normal)
+        c = float((o - origin) @ normal)
+        L = math.hypot(a, b)
+        if L < 1e-12:
+            if c > tol:
+                kept_faces.append([_add_pts(s.vertices[loop]) for loop in face])
+            continue
+        nx, ny, off = a / L, b / L, c / L
+        bx0, by0, bx1, by1 = poly.bounds
+        cx, cy = 0.5 * (bx0 + bx1), 0.5 * (by0 + by1)
+        big = max(bx1 - bx0, by1 - by0, 1.0) * 10.0 + 100.0
+        dc = nx * cx + ny * cy + off
+        px, py = cx - nx * dc, cy - ny * dc
+        tx, ty = -ny, nx
+        half = Polygon([
+            (px - tx * big, py - ty * big),
+            (px + tx * big, py + ty * big),
+            (px + tx * big + nx * big, py + ty * big + ny * big),
+            (px - tx * big + nx * big, py - ty * big + ny * big),
+        ])
+        for kp in _polygons(poly.intersection(half), min_area=1e-9):
+            kp = orient(kp, 1.0)
+            loops = []
+            for ring in [kp.exterior, *kp.interiors]:
+                xy = np.asarray(ring.coords)[:-1, :2]
+                if len(xy) >= 3:
+                    loops.append(_add_pts(o + xy[:, :1] * u + xy[:, 1:2] * v))
+            if loops:
+                kept_faces.append(loops)
+
+    if not kept_faces:
+        return None
+    shell = Solid._cleaned(np.vstack(V_chunks), kept_faces, drop_degenerate=True)
+    if not shell.faces:
+        return None
+
+    edge_counts: Counter[tuple[int, int]] = Counter()
+    for face in shell.faces:
+        for loop in face:
+            m = len(loop)
+            for k in range(m):
+                edge_counts[(loop[k], loop[(k + 1) % m])] += 1
+    cap_edges: list[tuple[int, int]] = []
+    for (a, b), cnt in edge_counts.items():
+        diff = cnt - edge_counts.get((b, a), 0)
+        if diff > 0:
+            cap_edges.extend([(b, a)] * diff)
+    if not cap_edges:
+        return shell if shell.is_closed() and shell.volume() > 1e-6 else None
+
+    caps = _cap_faces_from_edges(shell.vertices, cap_edges, origin, -normal)
+    if not caps:
+        return None
+    out = Solid._cleaned(shell.vertices, shell.faces + caps, drop_degenerate=True).merged_coplanar()
+    if not out.is_closed() or out.volume() <= 1e-6:
+        return None
+    return out
+
+
+def _join_shells(shells: list[Solid], template: Solid) -> Solid | None:
+    if not shells:
+        return None
+    if len(shells) == 1:
+        out = shells[0]
+    else:
+        V, faces, off = [], [], 0
+        for sh in shells:
+            V.append(sh.vertices)
+            faces.extend([[[i + off for i in lp] for lp in face] for face in sh.faces])
+            off += len(sh.vertices)
+        out = Solid(np.vstack(V), faces)
+    if template.zones:
+        kept_z = tuple(z for z in template.zones if z.near(out.vertices))
+        if kept_z:
+            out = out.with_zones(kept_z)
+    if template.marks:
+        out = out.with_marks(out.carried_marks(template.marks))
+    return out
+
+
+def slice_solid_by_plane(s: Solid, plane_origin, plane_normal) -> tuple[Solid, Solid]:
+    """Slice closed solid *s* into two closed, outward-facing solids ``(solid_a, solid_b)`` along the plane through
+    *plane_origin* with normal *plane_normal* (``solid_a`` is the positive half-space, ``solid_b`` the negative)."""
+    origin = np.asarray(plane_origin, float)[:3]
+    n = np.asarray(plane_normal, float)[:3]
+    norm = float(np.linalg.norm(n))
+    if norm < 1e-12:
+        raise FaceError("The slice plane normal can't be zero.")
+    n = n / norm
+    pos_shells, neg_shells = [], []
+    for sh in _connected_shells(s):
+        a = _clip_single_shell(sh, origin, n)
+        b = _clip_single_shell(sh, origin, -n)
+        if a is not None:
+            pos_shells.append(a)
+        if b is not None:
+            neg_shells.append(b)
+    solid_a = _join_shells(pos_shells, s)
+    solid_b = _join_shells(neg_shells, s)
+    if solid_a is None or solid_b is None:
+        raise FaceError("The slice line doesn't cut through the building.")
+    if not solid_a.is_closed() or not solid_b.is_closed():
+        raise FaceError("Couldn't slice the building cleanly along that line.")
+    return solid_a, solid_b
+
+
+def slice_solid(s: Solid, p0, p1, face_normal) -> tuple[Solid, Solid]:
+    """Slice closed solid *s* completely through along the plane defined by the drawn line ``p0 -> p1`` and the face
+    normal *face_normal*. Returns ``(solid_a, solid_b)``: two closed, outward-facing Solids with positive volume."""
+    p0 = np.asarray(p0, float)[:3]
+    p1 = np.asarray(p1, float)[:3]
+    fn = np.asarray(face_normal, float)[:3]
+    fn_len = float(np.linalg.norm(fn))
+    if fn_len < 1e-12:
+        raise FaceError("Pick a face to slice through.")
+    fn = fn / fn_len
+    d = p1 - p0
+    d = d - float(d @ fn) * fn
+    if float(np.linalg.norm(d)) < SMALLEST:
+        raise FaceError("Draw a longer slice line (at least 1 cm).")
+    plane_n = np.cross(d, fn)
+    if float(np.linalg.norm(plane_n)) < 1e-12:
+        raise FaceError("Draw a longer slice line on the face.")
+    return slice_solid_by_plane(s, p0, plane_n)
+
+
+def _building_from_solid(template, solid: Solid, *, new_id: int | None = None, name: str | None = None):
+    """Build a standalone Building from *solid*, preserving *template*'s layer (and optional id/name)."""
+    poly = solid.footprint()
+    if poly.is_empty or poly.area < 1e-6:
+        raise FaceError("That piece has no valid footprint.")
+    base, roof, top = solid.heights()
+    return replace(
+        template,
+        id=template.id if new_id is None else int(new_id),
+        name=template.name if name is None else str(name),
+        polygon=poly,
+        base_z=base,
+        roof_z=roof,
+        top_z=top,
+        solid=solid,
+        roof=None,
+    )
+
+
+def slice_building(prj, bid: int, p0, p1, face_normal, checkpoint: bool = True) -> tuple[int, int]:
+    """Slice building *bid* cleanly through along the plane defined by *p0*, *p1* and *face_normal*, creating two
+    separate editable Building objects in *prj* in a single undo step. Preserves textures and layer.
+    Returns ``(bid_a, bid_b)``."""
+    bid = int(bid)
+    b0 = prj.building(bid)
+    if b0 is None:
+        raise ValueError(f"There is no building #{bid}.")
+    if bid in prj.locked_items()[0]:
+        raise ValueError(f"Building #{bid} is on a locked layer.")
+    whole = prj.view_solid(bid)
+    sa, sb = slice_solid(whole, p0, p1, face_normal)
+    new_id = max((x.id for x in prj.buildings), default=0) + 1
+    b_a = _building_from_solid(b0, sa)
+    b_b = _building_from_solid(b0, sb, new_id=new_id, name=f"{b0.name} (2)" if b0.name else "")
+    if checkpoint:
+        prj.checkpoint()
+    prj.buildings = [b_a if b.id == bid else b for b in prj.buildings] + [b_b]
+    if bid in prj.building_textures:
+        prj.building_textures[new_id] = dict(prj.building_textures[bid])
+    prj._rebuild()
+    return b_a.id, b_b.id
+
+
+# =========================================================================== separate part / detach after cut
+def extrude_polygon_solid(poly: Polygon, o, u, v, n, z0: float, z1: float, kind: str | None = None) -> Solid:
+    """Create a closed, outward-facing Solid by extruding 2D *poly* in face frame ``(o, u, v)`` from *z0* to *z1*
+    along outward normal *n* (with ``z1 > z0``). When *kind* is ``"roof"``, tags a CutZone so faces keep the roof
+    material look."""
+    from .solid import CutZone
+
+    z0, z1 = float(z0), float(z1)
+    if z1 - z0 < 1e-4:
+        raise FaceError("The detached part must have positive thickness.")
+    poly = _largest(shapely.make_valid(poly))
+    if poly is None or poly.area < 1e-6:
+        raise _tiny()
+    prism = Solid.from_prism(orient(poly, 1.0), z0, z1)
+    o = np.asarray(o, float)[:3]
+    u = np.asarray(u, float)[:3]
+    v = np.asarray(v, float)[:3]
+    n = np.asarray(n, float)[:3]
+    n = n / max(float(np.linalg.norm(n)), 1e-12)
+    B = prism.vertices
+    V = o + B[:, :1] * u + B[:, 1:2] * v + B[:, 2:3] * n
+    out = Solid(V, prism.faces)
+    if not out.is_closed() or out.volume() <= 1e-7:
+        raise FaceError("Couldn't build a closed solid for the detached part.")
+    if kind == "roof":
+        ring2d = _ccw(poly.exterior.coords)
+        base_ring = o + ring2d[:, :1] * u + ring2d[:, 1:2] * v + z0 * n
+        out = out.with_zones((CutZone(base_ring, n.copy(), z1 - z0, False, "roof"),))
+    return out
+
+
+def detach_cut_part(prj, bid: int, face_or_loop, depth: float | None = None, separate_only: bool = False, *,
+                    normal=None, through: bool = False, checkpoint: bool = True) -> int:
+    """Detach a cut shape (or an existing face) on building *bid* into its own independent editable Building in a
+    single undo step, returning the new building's id.
+
+    *face_or_loop* may be:
+    - an ``int`` face index on the building's solid (or view solid);
+    - a :class:`CutPlan` produced by :func:`plan_cut`;
+    - a sequence of 3D points ``(N, 3)`` outlining the shape on a wall or roof face.
+
+    When *separate_only* is False:
+    - ``depth < 0`` (or *through*): cuts the recess/hole into the parent building and creates the exact detached plug
+      spanning ``[d_in, 0]`` along the face normal;
+    - ``depth >= 0`` (or ``None``): draws the outline on the parent face (for loops/plans) and extrudes the detached
+      part outward ``[0, depth or DEFAULT_DETACH_THICKNESS]``.
+    When *separate_only* is True:
+    - leaves the parent building untouched and creates the standalone detached slab/block matching the face/loop."""
+    bid = int(bid)
+    b0 = prj.building(bid)
+    if b0 is None:
+        raise ValueError(f"There is no building #{bid}.")
+    if bid in prj.locked_items()[0]:
+        raise ValueError(f"Building #{bid} is on a locked layer.")
+
+    s_whole = prj.view_solid(bid)
+    parent_update = None  # updated Building for bid, or None if parent stays untouched
+    kind = "wall"
+
+    if isinstance(face_or_loop, (int, np.integer)):
+        f_idx = int(face_or_loop)
+        if not 0 <= f_idx < len(s_whole.faces):
+            raise FaceError(f"There is no face #{f_idx} on building #{bid}.")
+        poly, o, u, v = s_whole.polygon2d(f_idx)
+        n = s_whole.normal(f_idx)
+        kind = "roof" if bool(s_whole.roof_faces()[f_idx]) else "wall"
+        mid = s_whole.centroid(f_idx)
+        d_val = DEFAULT_DETACH_THICKNESS if (depth is None or abs(float(depth)) < 1e-6) else float(depth)
+        if d_val < 0 and not separate_only:
+            z0, z1 = d_val, 0.0
+            piece = prj.piece_at(bid, mid, n) if b0.roof is not None else "walls"
+            if piece == "roof":
+                rs = b0.roof.solid
+                rf = rs.face_at(mid, n, tol=0.05)
+                if rf is None:
+                    raise FaceError("Couldn't locate that face on the roof.")
+                parent_update = replace(b0, roof=b0.roof.with_solid(rs.push_pull(rf, d_val)))
+            else:
+                ws = b0.solid if b0.solid is not None else Solid.from_prism(b0.polygon, b0.base_z, b0.roof_z)
+                wf = ws.face_at(mid, n, tol=0.05)
+                if wf is None:
+                    raise FaceError("Couldn't locate that face on the building.")
+                ns = ws.push_pull(wf, d_val)
+                if ws.zones:
+                    ns = ns.with_zones(follow_push(ws, wf, d_val, ws.zones))
+                parent_update = _building_from_solid(b0, ns) if b0.roof is None else replace(
+                    _building_from_solid(b0, ns), roof=b0.roof)
+        else:
+            z0, z1 = 0.0, abs(d_val)
+        shape_poly = poly
+    else:
+        if isinstance(face_or_loop, CutPlan):
+            pts3d = face_or_loop.points3d()
+            mid = face_or_loop.middle3d()
+            n_hint = face_or_loop.n
+        else:
+            pts3d = np.asarray(face_or_loop, float).reshape(-1, 3)
+            if len(pts3d) < 3:
+                raise _tiny()
+            mid = pts3d.mean(axis=0)
+            if normal is not None:
+                n_hint = np.asarray(normal, float)[:3]
+                n_hint = n_hint / max(float(np.linalg.norm(n_hint)), 1e-12)
+            else:
+                raw_n = _newell(pts3d)
+                n_len = float(np.linalg.norm(raw_n))
+                n_hint = raw_n / n_len if n_len > 1e-12 else None
+
+        piece = "walls"
+        target_s = b0.solid if b0.solid is not None else Solid.from_prism(b0.polygon, b0.base_z, b0.roof_z)
+        floor = None
+        if b0.roof is not None:
+            piece, mid = prj._drawn_on(b0, mid, n_hint, pts3d)
+            if piece == "roof":
+                target_s = b0.roof.solid
+                floor = -math.inf
+
+        f_target = target_s.face_at(mid, n_hint, tol=0.05)
+        if f_target is None and n_hint is not None:
+            f_target = target_s.face_at(mid, -n_hint, tol=0.05)
+        if f_target is None:
+            f_target = target_s.face_at(mid, None, tol=0.05)
+        if f_target is None:
+            raise FaceError("Click on a wall or roof face of the building.")
+
+        plan = plan_cut(target_s, f_target, pts3d, floor=floor)
+        o, u, v, n, kind = plan.o, plan.u, plan.v, plan.n, plan.kind
+        shape_poly = Polygon(plan.outline)
+
+        if through:
+            if plan.through_reason is not None:
+                raise FaceError(plan.through_reason)
+            z0, z1 = -float(plan.thickness), 0.0
+            new_parent_s = None if separate_only else cut(target_s, plan, 0.0, through=True)
+        elif depth is not None and float(depth) < -1e-6:
+            d_in = max(float(depth), -plan.max_depth)
+            if d_in > -1e-6:
+                raise FaceError("There's no room behind that face to push into.")
+            z0, z1 = d_in, 0.0
+            new_parent_s = None if separate_only else cut(target_s, plan, d_in, through=False)
+        else:
+            t = float(depth) if (depth is not None and float(depth) > 1e-6) else DEFAULT_DETACH_THICKNESS
+            z0, z1 = 0.0, t
+            new_parent_s = None if separate_only else cut(target_s, plan, 0.0, through=False)
+
+        if new_parent_s is not None:
+            if piece == "roof":
+                parent_update = replace(b0, roof=b0.roof.with_solid(new_parent_s))
+            else:
+                if target_s.marks and new_parent_s.marks is None:
+                    new_parent_s = new_parent_s.with_marks(new_parent_s.carried_marks(target_s.marks))
+                nb = _building_from_solid(b0, new_parent_s)
+                parent_update = replace(nb, roof=b0.roof) if b0.roof is not None else nb
+
+    part_solid = extrude_polygon_solid(shape_poly, o, u, v, n, z0, z1, kind=kind)
+    new_id = max((x.id for x in prj.buildings), default=0) + 1
+    new_b = _building_from_solid(b0, part_solid, new_id=new_id, name=f"{b0.name} (part)" if b0.name else "")
+
+    if checkpoint:
+        prj.checkpoint()
+    if parent_update is not None:
+        prj.buildings = [parent_update if b.id == bid else b for b in prj.buildings]
+    prj.buildings.append(new_b)
+    if bid in prj.building_textures:
+        prj.building_textures[new_id] = dict(prj.building_textures[bid])
+    prj._rebuild()
+    return new_b.id

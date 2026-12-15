@@ -19,12 +19,14 @@ from __future__ import annotations
 import math
 
 import numpy as np
-from PySide6 import QtCore
+from PySide6 import QtCore, QtWidgets
 from PySide6.QtCore import Qt
+from shapely.geometry import Polygon
 
 from .. import drawnshape
 from ..modeling import rectangle
 from ..solid import FaceError, face_axes
+from . import angle_edit
 
 SHAPE_KINDS = ("shape", "shapeturn")  # the drags of a shape on its face: moved, turned
 TURN_STEP = 15.0  # degrees: Rotate's steps while snapping is on
@@ -52,6 +54,7 @@ class FreeRectangles:
 
     def _init_free_rect(self):
         self._rect_keys = None
+        self._shape_angle_bar = None
         it = getattr(getattr(self, "plotter", None), "interactor", None)
         if it is not None:
             self._rect_keys = _RectKeys(self)
@@ -119,8 +122,22 @@ class FreeRectangles:
 
     def _rect_typed_size(self, text):
         """ui/cadtools._tool_typed: ``20,40`` after the first point is the width and height (SketchUp), out from the
-        first corner the way the mouse is (minus turns that side round); from the centre the whole size. None when
-        it is something else (``@12,8``, ``10<30``, a bare length)."""
+        first corner the way the mouse is (minus turns that side round); from the centre the whole size.
+        Also supports angled sizes like ``4, 2 @30``, ``4x2 @45``, or ``4,2,30°`` to immediately place a rotated
+        rectangle at that exact angle. Returns None when it is something else (``@12,8``, ``10<30``, a bare length)."""
+        parsed = angle_edit.parse_rect_angle(text)
+        if parsed is not None and parsed[2] is not None:
+            w, h, ang = parsed
+            first = np.asarray(self._draw_pts[0], float)[:2]
+            base_ang = self._rect_frame() if (hasattr(self, "_rect_is_turned") and self._rect_is_turned()) else 0.0
+            corners = angle_edit.rotated_rect_2d(
+                first, w, h, base_ang + ang, centred=bool(getattr(self, "_rect_from_centre", False))
+            )
+            poly = Polygon(corners)
+            self.cmd_bar.log(f"Rectangle: {w:g} × {h:g} m @ {ang:g}°")
+            self._last_pt = (float(corners[2, 0]), float(corners[2, 1]), float(self.project.ground_z()))
+            self._cancel_drawing()
+            return poly.area >= 0.01 and self._create_building(poly)
         if hasattr(self, "_rect_is_turned") and self._rect_is_turned():  # turned axes or edge (ui/rectaxes.py)
             return self._turned_rect_typed_size(text)
         from .. import cad
@@ -145,6 +162,53 @@ class FreeRectangles:
         self.cmd_bar.log(f"Rectangle: {text} (width, height)")
         self._last_pt = (float(corner[0]), float(corner[1]), float(self.project.ground_z()))
         return self._rect_xy(corner)
+
+    def _finish_face_rect_angled(self, width: float, height: float, angle_deg: float) -> bool:
+        """Finish a Rectangle drawn on a face at an explicit *width*, *height*, and *angle_deg*."""
+        fd = getattr(self, "_face_draw", None)
+        if fd is None or fd.get("mode") != "rect":
+            return False
+        if abs(width) < 0.01 or abs(height) < 0.01:
+            return False
+        u, v = face_axes(fd["normal"])
+        start = np.asarray(fd["start"], float)
+        pts2 = angle_edit.rotated_rect_2d((0.0, 0.0), abs(width), abs(height), float(angle_deg),
+                                          centred=bool(fd.get("centre", False)))
+        corners = [start + float(du) * u + float(dv) * v for du, dv in pts2]
+        self._cancel_drawing()
+        return self._face_edit(
+            lambda: self.project.draw_on_face(fd["bid"], fd["pos"], fd["normal"], corners),
+            f"{abs(width):.2f} × {abs(height):.2f} m @ {float(angle_deg):g}° drawn on the face · "
+            "Push/Pull (P) it in or out, or Move (M) or Rotate (Q) it on the face",
+        )
+
+    def _face_angle_typed(self, text: str) -> bool:
+        """Handle angled VCB input while drawing a Rectangle (``4, 2 @30``, ``4x2 @45``, ``4,2,30°``)
+        or Line (``5.2 @35``, ``3.5, 60°``) on a building face. Returns False when *text* has no explicit angle
+        so normal ``facetools._face_typed`` handling runs unchanged."""
+        fd = getattr(self, "_face_draw", None)
+        if fd is None:
+            return False
+        mode = fd.get("mode")
+        if mode == "rect":
+            parsed = angle_edit.parse_rect_angle(text)
+            if parsed is None or parsed[2] is None:
+                return False
+            w, h, ang = parsed
+            return self._finish_face_rect_angled(w, h, ang) or True
+        if mode == "line":
+            parsed = angle_edit.parse_line_angle(text)
+            if parsed is None or parsed[1] is None:
+                return False
+            length, ang = parsed
+            path = fd.get("path") or []
+            if not path:
+                return False
+            u, v = face_axes(fd["normal"])
+            du, dv = angle_edit.line_end_2d((0.0, 0.0), length, ang)
+            q = np.asarray(path[-1], float) + float(du) * u + float(dv) * v
+            return bool(self._line_click(fd, q)) or True
+        return False
 
     # ------------------------------------------------------------------ Move / Rotate a shape drawn on a face
     def _begin_shape_drag(self, x, y, hit):
@@ -176,11 +240,19 @@ class FreeRectangles:
         pos = pos - n * float(np.dot(pos - centre, n))  # exactly on its plane
         q = pos - centre
         turn = self.click_mode == "rotatebld"
-        self._hint("Turn the shape on its face · then type an angle to make it exact" if turn else
-                   "Drag the shape over its face · then type a distance to make it exact")
+        self._hint("Turn the shape on its face (Alt: free angle) · then type any angle (e.g. 27.5) to make it exact"
+                   if turn else "Drag the shape over its face · then type a distance to make it exact")
         return {"kind": "shapeturn" if turn else "shape", "ids": [int(bid)], "pos": pos, "point": centre,
                 "centre": centre, "normal": n, "u": u, "v": v, "a0": math.atan2(float(q @ v), float(q @ u)),
                 "delta": np.zeros(3), "angle": 0.0}
+
+    def _shape_alt_held(self) -> bool:
+        """True while Alt is held to disable 15° snapping for smooth free-angle shape rotation."""
+        if hasattr(self, "_alt_held") and self._alt_held():
+            return True
+        if hasattr(self, "_su_alt_held") and self._su_alt_held():
+            return True
+        return bool(QtWidgets.QApplication.keyboardModifiers() & Qt.AltModifier)
 
     def _shape_moved(self, s0, d, delta, angle):
         f = s0.face_at(d["point"], d["normal"], tol=0.05)
@@ -194,7 +266,9 @@ class FreeRectangles:
     @staticmethod
     def _shape_msg(d, exactly="") -> str:
         if d["kind"] == "shapeturn":
-            return f"Shape turned {exactly}{d['angle']:.1f}° on its face"
+            ang = float(d["angle"])
+            fmt = f"{ang:.1f}" if abs(ang * 10.0 - round(ang * 10.0)) < 1e-6 else f"{ang:.2f}"
+            return f"Shape turned {exactly}{fmt}° on its face"
         return f"Shape moved {exactly}{float(np.linalg.norm(d['delta'])):.2f} m on its face"
 
     def _shape_drag_update(self, d, o, ray, snap) -> str:
@@ -217,7 +291,7 @@ class FreeRectangles:
             q = p - d["centre"]
             angle = math.degrees(math.atan2(float(q @ v), float(q @ u)) - d["a0"])
             angle = (angle + 180.0) % 360.0 - 180.0
-            if self._snap_step():
+            if self._snap_step() and not self._shape_alt_held():
                 angle = round(angle / TURN_STEP) * TURN_STEP
         bid = d["ids"][0]
         try:
@@ -226,7 +300,7 @@ class FreeRectangles:
             return f"{e} · {self._shape_msg(d)}"
         d["delta"], d["angle"] = delta, angle
         self._live_show(bid, *solid_mesh(s), solid=s)
-        return self._shape_msg(d) + (" · type an angle to make it exact" if d["kind"] == "shapeturn"
+        return self._shape_msg(d) + (" · Alt: free angle · type any angle to make it exact" if d["kind"] == "shapeturn"
                                      else " · type a distance to make it exact")
 
     def _shape_drag_commit(self, d):
@@ -244,14 +318,114 @@ class FreeRectangles:
         self.statusBar().showMessage(self._shape_msg(d) + " (Ctrl+Z to undo)")
 
     def _shape_drag_typed(self, d, value) -> str:
-        """ui/sketchtools._typed_after_drag: a distance (Move) or an angle (Rotate) typed after the drag."""
+        """ui/sketchtools._typed_after_drag: a distance (Move) or any angle including decimals (Rotate) typed
+        after the drag."""
+        from .. import cad
+
         if d["kind"] == "shapeturn":
-            delta, angle = np.zeros(3), float(value)
+            ang = cad.parse_angle(value) if isinstance(value, str) else float(value)
+            delta, angle = np.zeros(3), float(ang)
         else:
+            dist = cad.parse_length(value) if isinstance(value, str) else float(value)
             length = float(np.linalg.norm(d["delta"]))
             way = d["delta"] / length if length > 1e-9 else d["u"]  # the way it was dragged
-            delta, angle = way * float(value), 0.0
+            delta, angle = way * float(dist), 0.0
         self.project.move_drawn(d["ids"][0], d["point"], d["normal"], delta, angle, d["centre"], checkpoint=False,
                                 base=d["base"])
         d["delta"], d["angle"] = delta, angle
         return self._shape_msg(d, "exactly ")
+
+    # ------------------------------------------------------------------ Floating ShapeAngleBar editor
+    def _close_shape_angle_bar(self):
+        bar = getattr(self, "_shape_angle_bar", None)
+        if bar is not None:
+            self._shape_angle_bar = None
+            bar.hide()
+            bar.deleteLater()
+
+    def open_shape_angle_bar(self, bid: int | None = None, face_idx: int | None = None, *,
+                             point=None, normal=None):
+        """Open the compact floating ShapeAngleBar to edit a drawn face shape's or building's exact width,
+        height/length, depth, and angle in degrees."""
+        self._close_shape_angle_bar()
+        prj = self.project
+        if bid is None:
+            ids = list(self._selected_building_ids()) if hasattr(self, "_selected_building_ids") else []
+            if len(ids) != 1:
+                self.statusBar().showMessage("Select a building or right-click a drawn shape to edit size & angle")
+                return None
+            bid = int(ids[0])
+        bid = int(bid)
+        if prj.building(bid) is None:
+            return None
+
+        if face_idx is None and point is not None and normal is not None:
+            s = prj.view_solid(bid)
+            f = s.face_at(point, normal, tol=0.1)
+            if f is not None and drawnshape.is_drawn_shape(s, f):
+                face_idx = int(f)
+
+        host = self.plotter.interactor.parentWidget() if hasattr(getattr(self, "plotter", None), "interactor") else self
+        state = {"face_idx": face_idx}
+
+        if face_idx is not None:
+            info = angle_edit.measure_drawn_shape(prj.view_solid(bid), face_idx)
+
+            def _apply_shape(vals):
+                state["face_idx"] = angle_edit.edit_drawn_shape(
+                    prj, bid, state["face_idx"],
+                    width=vals["width"], height=vals["height"], angle_deg=vals["angle_deg"],
+                )
+                if hasattr(self, "_after_model_change"):
+                    self._after_model_change(select=[bid])
+                self.statusBar().showMessage(
+                    f"Shape edited to {vals['width']:.2f} × {vals['height']:.2f} m @ {vals['angle_deg']:.1f}° "
+                    "(Ctrl+Z to undo)"
+                )
+
+            bar = angle_edit.ShapeAngleBar(
+                host,
+                width=info["width"],
+                height=info["height"],
+                angle_deg=info["angle_deg"],
+                title="Edit Shape Size & Angle",
+                subtitle=f"Drawn face shape on building #{bid}",
+                on_apply=_apply_shape,
+            )
+        else:
+            info = angle_edit.measure_building(prj, bid)
+
+            def _apply_building(vals):
+                angle_edit.edit_building_dimensions(
+                    prj, bid,
+                    width=vals["width"], depth=vals["depth"], height=vals["height"],
+                    angle_deg=vals["angle_deg"],
+                )
+                if hasattr(self, "_after_model_change"):
+                    self._after_model_change(select=[bid])
+                self.statusBar().showMessage(
+                    f"Building #{bid} edited to {vals['width']:.2f} × {vals['depth']:.2f} × "
+                    f"{vals['height']:.2f} m @ {vals['angle_deg']:.1f}° (Ctrl+Z to undo)"
+                )
+
+            bar = angle_edit.ShapeAngleBar(
+                host,
+                width=info["width"],
+                height=info["height"],
+                depth=info["depth"],
+                angle_deg=info["angle_deg"],
+                title="Edit Building Size & Angle",
+                subtitle=f"Building #{bid}",
+                on_apply=_apply_building,
+            )
+
+        bar.cancelled.connect(self._close_shape_angle_bar)
+        self._shape_angle_bar = bar
+        bar.adjustSize()
+        if hasattr(self, "free_view_rect"):
+            free = self.free_view_rect()
+            sz = bar.sizeHint()
+            bar.move(max(free.left() + 12, free.right() - sz.width() - 16), free.top() + 16)
+        bar.show()
+        bar.raise_()
+        return bar

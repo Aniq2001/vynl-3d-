@@ -1,20 +1,22 @@
 """Select tool: move what is already selected without picking the Move tool (a mixin for the main window).
 
-* **Drag it.** Press on a building or model that is selected (highlighted in the view or in the Scene list) and drag:
-  it moves over the ground with the mouse, with its stickers. Snap and Ortho work as in Move; while dragging, the
-  arrow keys lock it to an axis as in SketchUp (Right = red, Left = green, Up = straight up or down; the same arrow
-  again or Down lets go). Then type a distance to make the move exact. One undo step. A press on something that is
-  not selected still draws a selection box, and a click without moving still selects.
+* **Drag it (Free 3D + Z snap).** Press on a building or model that is selected (highlighted in the view or in the
+  Scene list) and drag: with Free 3D on it moves in 3D and snaps onto trusses, rafters and buildings at any height;
+  hold **Alt** to lift/lower strictly along Z; Snap and Ortho work as in Move; while dragging, the arrow keys lock it
+  to an axis as in SketchUp (Right = red, Left = green, Up = straight up or down; the same arrow again or Down lets
+  go). Then type a distance, ``dx,dy,dz`` or ``z=height`` to make the move exact. One undo step. A press on something
+  that is not selected still draws a selection box, and a click without moving still selects.
 * **Nudge it with the keys** while the 3D view has the keyboard: Left / Right / Up / Down move the selection one Snap
   step (0.1 m with Snap off) left, right, away or nearer as the view looks; Shift moves ten steps; Ctrl+Up / Ctrl+Down
-  raise and lower it (Page Up / Page Down stay the Scenes keys). Presses one after another are one undo step.
+  (or Alt+Up / Alt+Down) raise and lower it smoothly along Z, and Ctrl+Alt+Up / Down nudge by 0.1× step for fine
+  elevation alignment (Page Up / Page Down stay the Scenes keys). Presses one after another are one undo step.
 """
 from __future__ import annotations
 
 import math
 
 import numpy as np
-from PySide6 import QtCore
+from PySide6 import QtCore, QtWidgets
 from PySide6.QtCore import Qt
 
 SELECT_MOVE_PX = 4  # the mouse moves this far (pixels) before a press on the selection becomes a move
@@ -25,7 +27,7 @@ NUDGE_KEYS = (Qt.Key_Left, Qt.Key_Right, Qt.Key_Up, Qt.Key_Down)
 def nudge_vector(key, view_dir, step: float, vertical: bool = False) -> tuple:
     """(dx, dy, dz) one press of *key* moves the selection, with the camera looking along *view_dir*: Left / Right
     along the screen's sideways direction on the ground, Up / Down away from / towards the viewer (straight north /
-    south when looking straight down); with *vertical* (Ctrl held) Up / Down go straight up / down."""
+    south when looking straight down); with *vertical* (Ctrl or Alt held) Up / Down go straight up / down."""
     if vertical and key in (Qt.Key_Up, Qt.Key_Down):
         return 0.0, 0.0, step if key == Qt.Key_Up else -step
     f = np.array([float(view_dir[0]), float(view_dir[1])])
@@ -44,18 +46,24 @@ def nudge_vector(key, view_dir, step: float, vertical: bool = False) -> tuple:
 
 
 class _NudgeKeys(QtCore.QObject):
-    """The arrow keys (Shift: ten steps, Ctrl+Up / Down: up and down) on the 3D view, for SelectMove.nudge_selection."""
+    """Arrow-key nudging (Shift: 10×, Ctrl/Alt+Up/Down: vertical Z, Ctrl+Alt: fine Z) and held Alt vertical drag."""
 
     def __init__(self, win):
         super().__init__(win)
         self.win = win
 
     def eventFilter(self, obj, e):
-        if e.type() == QtCore.QEvent.KeyPress and e.key() in NUDGE_KEYS:
-            shift = bool(e.modifiers() & Qt.ShiftModifier)
-            ctrl = bool(e.modifiers() & Qt.ControlModifier)
-            if self.win.nudge_selection(e.key(), 10 if shift else 1, vertical=ctrl):
+        t = e.type()
+        if t == QtCore.QEvent.KeyPress and e.key() in NUDGE_KEYS:
+            mods = e.modifiers()
+            shift = bool(mods & Qt.ShiftModifier)
+            ctrl = bool(mods & Qt.ControlModifier)
+            alt = bool(mods & Qt.AltModifier)
+            if self.win.nudge_selection(e.key(), 10 if shift else 1, vertical=(ctrl or alt), fine=(ctrl and alt)):
                 return True
+        elif t in (QtCore.QEvent.KeyPress, QtCore.QEvent.KeyRelease) and e.key() == Qt.Key_Alt and not e.isAutoRepeat():
+            if self.win._select_move_alt_lock(t == QtCore.QEvent.KeyPress):
+                return False
         return False
 
 
@@ -64,6 +72,39 @@ class SelectMove:
         self._nudge_undo = None  # (undo length, the selection) after the last nudge: the next one adds to it
         self._nudge_keys = _NudgeKeys(self)
         self.plotter.interactor.installEventFilter(self._nudge_keys)
+
+    def _select_move_alt_held(self) -> bool:
+        try:
+            if self.plotter.iren.interactor.GetAltKey():
+                return True
+        except AttributeError:
+            pass
+        app = QtWidgets.QApplication.instance()
+        return bool(app is not None and (QtWidgets.QApplication.keyboardModifiers() & Qt.AltModifier))
+
+    def _select_move_alt_lock(self, pressed: bool) -> bool:
+        """Hold Alt during an active Move drag to lock smoothly along vertical Z; release Alt to let go."""
+        d = getattr(self, "_drag", None)
+        if d is None or d.get("kind") != "move":
+            return False
+        if pressed:
+            if d.get("lock") is not None:
+                return False
+            d["lock"] = "z"
+            d["alt_vertical"] = True
+        else:
+            if not d.get("alt_vertical"):
+                return False
+            d["lock"] = None
+            d.pop("alt_vertical", None)
+            if hasattr(self, "_clear_lock_line"):
+                self._clear_lock_line()
+        try:
+            x, y = self.plotter.iren.interactor.GetEventPosition()
+            self._drag_update(x, y)
+        except AttributeError:
+            pass
+        return True
 
     # ------------------------------------------------------------------ dragging the selection
     def _begin_select_move(self, x, y) -> bool:
@@ -81,7 +122,12 @@ class SelectMove:
         bid, mid = hit.get("bid"), hit.get("mid")
         if not ((mid is not None and mid in mids) or (mid is None and bid is not None and bid in bids)):
             return False
-        self._drag = {"kind": "selmove", "press": (x, y), "pos": np.asarray(hit["pos"], float)}
+        self._drag = {
+            "kind": "selmove",
+            "press": (x, y),
+            "pos": np.asarray(hit["pos"], float),
+            "alt": self._select_move_alt_held(),
+        }
         return True
 
     def _select_move_to(self, x, y):
@@ -98,11 +144,32 @@ class SelectMove:
             return
         self.project.checkpoint()
         pose = getattr(self, "_pose_for", None)  # a selected free roof moves alone (ui/roofobject.py)
-        self._drag = {"kind": "move", "ids": list(bids), "mids": list(mids), "pos": d["pos"], "copy": None,
-                      "origin": np.asarray(d["pos"][:2], float), "a0": 0.0, "r0": 1.0, "selmove": True,
-                      "base": (pose or self.project.item_pose)(list(bids), list(mids))}
-        self._hint("Moving the selection · arrow keys lock it: Right = red, Left = green, Up = up or down · then type "
-                   "a distance to make it exact")
+        free_3d = bool(getattr(self, "_free_3d", True))
+        alt_vert = bool(d.get("alt")) or self._select_move_alt_held()
+        drag = {
+            "kind": "move",
+            "ids": list(bids),
+            "mids": list(mids),
+            "pos": d["pos"],
+            "copy": None,
+            "origin": np.asarray(d["pos"][:2], float),
+            "a0": 0.0,
+            "r0": 1.0,
+            "selmove": True,
+            "free_3d": free_3d,
+            "base": (pose or self.project.item_pose)(list(bids), list(mids)),
+        }
+        if alt_vert:
+            drag["lock"] = "z"
+            drag["alt_vertical"] = True
+        self._drag = drag
+        self._hint(
+            "Moving the selection · Free 3D snap on · hold Alt to lift/lower (Z) · arrow keys lock it: "
+            "Right = red, Left = green, Up = up or down · type distance, dx,dy,dz or z=height"
+            if free_3d else
+            "Moving the selection · arrow keys lock it: Right = red, Left = green, Up = up or down · "
+            "hold Alt to lift/lower (Z) · type a distance to make it exact"
+        )
         self._drag_update(x, y)
 
     def _end_select_move(self, d):
@@ -112,17 +179,18 @@ class SelectMove:
         QtCore.QTimer.singleShot(0, lambda: self.click_at(x, y, ctrl))
 
     # ------------------------------------------------------------------ arrow keys
-    def nudge_selection(self, key, times: int = 1, vertical: bool = False) -> bool:
-        """Move the selection one Snap step (times *times*) for an arrow key (*vertical*: Ctrl+Up / Down, straight up
-        or down), in the Select tool with nothing being dragged or drawn. True when it moved (or said why it could
-        not)."""
+    def nudge_selection(self, key, times: int = 1, vertical: bool = False, fine: bool = False) -> bool:
+        """Move the selection one Snap step (times *times*, or 0.1× when *fine* is True) for an arrow key
+        (*vertical*: Ctrl/Alt+Up or Down, straight up or down), in the Select tool with nothing being dragged or
+        drawn. True when it moved (or said why it could not)."""
         if (self.click_mode != "select" or self._drag is not None or getattr(self, "is_presenting", False)
                 or getattr(self, "command_running", False) or self._draw_pts):
             return False
         bids, mids = self._selection()
         if not bids and not mids:
             return False
-        step = (self._snap_step() or NUDGE_STEP) * max(1, int(times))
+        base_step = self._snap_step() or NUDGE_STEP
+        step = base_step * (0.1 if fine else 1.0) * max(1, int(times))
         cam = self.plotter.camera
         view = np.asarray(cam.focal_point, float) - np.asarray(cam.position, float)
         dx, dy, dz = nudge_vector(key, view, step, vertical)
@@ -139,7 +207,16 @@ class SelectMove:
         self._nudge_undo = (len(prj._undo), mark)
         self._after_model_change()
         self._set_selection(set(bids), set(mids))
+        if hasattr(self, "_freemove_bar_update"):
+            self._freemove_bar_update()
         what = ("raised" if dz > 0 else "lowered") if dz else "moved"
-        self.statusBar().showMessage(f"Selection {what} {step:.2f} m · arrow keys move it, Shift 10 steps, Ctrl+Up / "
-                                     "Ctrl+Down raise or lower it (Ctrl+Z to undo)")
+        z_note = ""
+        if dz:
+            bounds = prj._items_bounds(set(bids), set(mids)) if hasattr(prj, "_items_bounds") else None
+            if bounds is not None:
+                z_note = f" (Z = {float(bounds[0][2]):.2f} m)"
+        self.statusBar().showMessage(
+            f"Selection {what} {step:.2f} m{z_note} · arrow keys move it, Shift 10×, "
+            "Ctrl/Alt+Up or Down raise/lower it, Ctrl+Alt fine Z (Ctrl+Z to undo)"
+        )
         return True

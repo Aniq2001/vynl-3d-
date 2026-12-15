@@ -316,7 +316,7 @@ def size_of(key: str, values=None) -> tuple:
     return np.asarray(p.footprint.exterior.coords)[:, :2], p.height
 
 
-@lru_cache(maxsize=None)
+@lru_cache(maxsize=64)
 def _texture(key: str):
     """A wall design's texture, one for all the ready buildings (a project saves its picture once)."""
     from .project import SurfaceTexture
@@ -325,7 +325,7 @@ def _texture(key: str):
     return SurfaceTexture(img, tw, th, ds.design(key).name)
 
 
-@lru_cache(maxsize=None)
+@lru_cache(maxsize=16)
 def _roof_texture(roof):
     """A real roof for a ready building: clay tiles on a pitched roof, concrete on a flat one."""
     from .project import SurfaceTexture

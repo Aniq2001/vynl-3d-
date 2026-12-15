@@ -14,7 +14,6 @@ from dataclasses import dataclass
 
 import numpy as np
 from PIL import Image, ImageOps
-from scipy import ndimage
 
 MAX_SIDE = 2400                # pictures with a longer side are shrunk to this
 OUTSIDE_TOLERANCE = 12.0       # grey levels around the background that still count as background
@@ -128,6 +127,8 @@ def strokes(rgb: np.ndarray, threshold: float | None = None) -> Strokes:
 
 def _outside(gray: np.ndarray, background: float) -> np.ndarray:
     """Background-coloured pixels that touch the border, directly or through other background pixels."""
+    from scipy import ndimage
+
     labels, n = ndimage.label(np.abs(gray - background) <= OUTSIDE_TOLERANCE)
     edge = np.concatenate([labels[0], labels[-1], labels[:, 0], labels[:, -1]])
     touches = np.zeros(n + 1, bool)

@@ -140,9 +140,15 @@ def test_hollow_double_line_cad_plan():
     _fill_rect(img, 832, 540, 834, 906, black)
     _fill_rect(img, 846, 540, 848, 906, black)
 
-    # Glazed window: two 1-px parallel glazing lines across the top wall gap (spaced 5 px apart, not 14 px)
-    _fill_rect(img, 360, 125, 480, 126, black)
-    _fill_rect(img, 360, 130, 480, 131, black)
+    # Jamb end-caps sealing the hollow wall cavity at window and door jambs (standard CAD drafting)
+    _fill_rect(img, 358, 120, 360, 136, black)
+    _fill_rect(img, 480, 120, 482, 136, black)
+    _fill_rect(img, 832, 458, 848, 460, black)
+    _fill_rect(img, 832, 540, 848, 542, black)
+
+    # Glazed window: two 2-px parallel glazing lines connecting jamb to jamb (spaced 5 px apart, not 14 px)
+    _fill_rect(img, 360, 125, 480, 127, black)
+    _fill_rect(img, 360, 130, 480, 132, black)
 
     # Thin 2-px furniture boxes inside both rooms (must NOT become walls)
     furniture = [

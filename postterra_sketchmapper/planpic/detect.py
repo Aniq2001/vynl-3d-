@@ -49,8 +49,9 @@ def convert(source, settings: Settings | None = None) -> Plan:
         outside = warped.outside
         H = warped.H
         straighten_note = warped.note
-        # Re-threshold the straightened picture with the same threshold; keep the warped outside mask (Ruling R3).
-        mask = out_rgb.astype(np.float64).mean(axis=2) < st0.threshold
+        # Re-threshold the straightened picture with the same threshold (and illumination normalisation when active);
+        # keep the warped outside mask (Ruling R3).
+        mask = _picture.stroke_mask(out_rgb, st0)
     else:
         out_rgb = rgb
         outside = st0.outside
@@ -62,6 +63,11 @@ def convert(source, settings: Settings | None = None) -> Plan:
     found_walls = _walls.find_walls(mask, T) if T > 0 else []
     if len(found_walls) < MIN_WALLS:
         raise ValueError(NO_WALLS_MSG)
+
+    # When hollow/double-line CAD walls were consolidated into solid walls, use their true wall thickness for scale.
+    wall_T = float(np.median([w.thickness for w in found_walls]))
+    if wall_T > 1.5 * T:
+        T = wall_T
 
     scale = Scale.from_thickness(T, cfg.wall_m, guessed=True)
     found_openings = _openings.find_openings(found_walls, out_rgb, mask, outside, scale)

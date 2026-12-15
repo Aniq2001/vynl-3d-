@@ -470,28 +470,51 @@ def _match_hollow_pairs(
     cands: list[tuple[int, int, float, float, float, float]],
     W_sep: float,
     T: float,
-) -> tuple[list[tuple[int, int, float, float, float, float]], dict[int, list[tuple[float, float]]]]:
+    side: dict[int, int] | None = None,
+    spans: dict[int, list[tuple[float, float]]] | None = None,
+) -> tuple[list[tuple[int, int, float, float, float, float]], dict[int, int], dict[int, list[tuple[float, float]]]]:
     """Greedy 1-to-many pairing along each outline's single wall side with non-overlapping spans."""
     ranked = sorted(cands, key=lambda c: (-c[5], abs(c[2] - W_sep)))
-    side: dict[int, int] = {}
-    spans: dict[int, list[tuple[float, float]]] = {}
+    side_map: dict[int, int] = {} if side is None else side
+    span_map: dict[int, list[tuple[float, float]]] = {} if spans is None else spans
     matched: list[tuple[int, int, float, float, float, float]] = []
     ov_tol = max(2.0, 0.5 * T)
 
     for cand in ranked:
         i, j, sep, ov_lo, ov_hi, ov = cand
-        if side.get(i, 1) != 1 or side.get(j, -1) != -1:
+        if side_map.get(i, 1) != 1 or side_map.get(j, -1) != -1:
             continue
-        if any(min(ov_hi, s1) - max(ov_lo, s0) > ov_tol for s0, s1 in spans.get(i, ())):
+        if any(min(ov_hi, s1) - max(ov_lo, s0) > ov_tol for s0, s1 in span_map.get(i, ())):
             continue
-        if any(min(ov_hi, s1) - max(ov_lo, s0) > ov_tol for s0, s1 in spans.get(j, ())):
+        if any(min(ov_hi, s1) - max(ov_lo, s0) > ov_tol for s0, s1 in span_map.get(j, ())):
             continue
-        side[i] = 1
-        side[j] = -1
-        spans.setdefault(i, []).append((ov_lo, ov_hi))
-        spans.setdefault(j, []).append((ov_lo, ov_hi))
+        side_map[i] = 1
+        side_map[j] = -1
+        span_map.setdefault(i, []).append((ov_lo, ov_hi))
+        span_map.setdefault(j, []).append((ov_lo, ov_hi))
         matched.append(cand)
-    return matched, spans
+    return matched, side_map, span_map
+
+
+def _drop_buried_walls(hor: list[Wall], ver: list[Wall]) -> tuple[list[Wall], list[Wall]]:
+    """Drop walls whose entire span lies inside a perpendicular wall's body (e.g. cavity hatching)."""
+    def _buried_h(h: Wall) -> bool:
+        hy_lo, hy_hi = h.y0 - 0.5 * h.thickness, h.y0 + 0.5 * h.thickness
+        for v in ver:
+            vx_lo, vx_hi = v.x0 - 0.5 * v.thickness, v.x0 + 0.5 * v.thickness
+            if h.x0 >= vx_lo - 1.5 and h.x1 <= vx_hi + 1.5 and hy_hi >= v.y0 and hy_lo <= v.y1:
+                return True
+        return False
+
+    def _buried_v(v: Wall) -> bool:
+        vx_lo, vx_hi = v.x0 - 0.5 * v.thickness, v.x0 + 0.5 * v.thickness
+        for h in hor:
+            hy_lo, hy_hi = h.y0 - 0.5 * h.thickness, h.y0 + 0.5 * h.thickness
+            if v.y0 >= hy_lo - 1.5 and v.y1 <= hy_hi + 1.5 and vx_hi >= h.x0 and vx_lo <= h.x1:
+                return True
+        return False
+
+    return [h for h in hor if not _buried_h(h)], [v for v in ver if not _buried_v(v)]
 
 
 def _emit_consolidated_walls(
@@ -610,8 +633,8 @@ def _consolidate_hollow_walls(
     tol_sep = max(2.5, 0.28 * W_sep)
     h_in = [c for c in h_cands if abs(c[2] - W_sep) <= tol_sep]
     v_in = [c for c in v_cands if abs(c[2] - W_sep) <= tol_sep]
-    h_matched, h_spans = _match_hollow_pairs(h_in, W_sep, T)
-    v_matched, v_spans = _match_hollow_pairs(v_in, W_sep, T)
+    h_matched, h_side, h_spans = _match_hollow_pairs(h_in, W_sep, T)
+    v_matched, v_side, v_spans = _match_hollow_pairs(v_in, W_sep, T)
 
     if len(h_matched) < 1 or len(v_matched) < 1 or (len(h_matched) + len(v_matched)) < HOLLOW_MIN_PAIRS:
         return hor, ver, T
@@ -631,6 +654,15 @@ def _consolidate_hollow_walls(
     if mad > max(2.0, 0.20 * W_sep):
         return hor, ver, T
 
+    # Once hollow-wall mode is confirmed, match across [0.55 * W_sep, 1.45 * W_sep] so thinner interior
+    # partitions and thicker exterior walls also pair cleanly (longer real overlaps beat short hatch slivers).
+    sec_lo = max(sep_min, 0.55 * W_sep)
+    sec_hi = min(sep_max, 1.45 * W_sep)
+    h_all_in = [c for c in h_cands if sec_lo <= c[2] <= sec_hi]
+    v_all_in = [c for c in v_cands if sec_lo <= c[2] <= sec_hi]
+    h_matched, _h_side, h_spans = _match_hollow_pairs(h_all_in, W_sep, T)
+    v_matched, _v_side, v_spans = _match_hollow_pairs(v_all_in, W_sep, T)
+
     paired_h = {idx for i, j, *_ in h_matched for idx in (i, j)}
     paired_v = {idx for i, j, *_ in v_matched for idx in (i, j)}
     line_thicks = [hor[idx].thickness for idx in paired_h] + [ver[idx].thickness for idx in paired_v]
@@ -642,6 +674,7 @@ def _consolidate_hollow_walls(
 
     new_hor = _merge_collinear(new_hor, T_eff, JOIN_GAP_T * T_eff)
     new_ver = _merge_collinear(new_ver, T_eff, JOIN_GAP_T * T_eff)
+    new_hor, new_ver = _drop_buried_walls(new_hor, new_ver)
 
     new_hor, new_ver = _snap_corners(new_hor, new_ver, T_eff)
     new_hor, new_ver = _snap_corners(new_hor, new_ver, T_eff)

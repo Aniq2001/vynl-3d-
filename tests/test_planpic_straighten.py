@@ -215,7 +215,8 @@ def test_tight_crop_padding_is_not_a_stroke(line, threshold):
     x0, y0, x1, y1 = (round(v) for v in _wall_corners_px(truth)[[0, 2]].ravel())  # centre-line corners TL, BR
     tight = np.ascontiguousarray(turned[y0:y1, x0:x1])
     s = picture.strokes(tight, threshold=threshold)
-    assert s.background < 128 and s.mask.any()  # the case at hand: walls along most of the border
+    border = np.concatenate([tight[0], tight[-1], tight[:, 0], tight[:, -1]])
+    assert float(np.median(border)) < 128 and s.mask.any()  # the case at hand: walls along most of the border
     st = straighten.straighten(tight, s)
     assert st.note.startswith("Turned"), st.note
     gray = st.rgb.astype(float).mean(axis=2)

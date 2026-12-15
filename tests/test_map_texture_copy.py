@@ -455,7 +455,7 @@ def test_mainwindow_locked_geotiff_sample_paint_shortcuts_and_maptex_cmd(qapp, t
         # 6. MAPTEX CAD command (1-click auto-find GeoTIFF & project onto selection)
         win._select_building(b_ne.id)
         win.selected_models = {m_sw.id}
-        assert win._on_cmd("MAPTEX") is True
+        assert win.run_command("MAPTEX") is True
         _assert_close_rgb(
             np.asarray(win.project.building_textures[b_ne.id]["roof"].image).mean(axis=(0, 1)),
             GREEN,

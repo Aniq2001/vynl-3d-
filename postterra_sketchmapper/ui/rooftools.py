@@ -29,19 +29,39 @@ import numpy as np
 from PySide6 import QtCore, QtWidgets
 from PySide6.QtCore import Qt
 
-from .. import roofs
+from .. import roof_complex, roofs
 from ..roofs import RoofSpec
 from ..solid import FaceError
-from . import store
+from . import motion, store
 from .cuttools import LiveBuilding
 from .widgets import Segmented
 
-ROOF_CHIPS = roofs.KINDS + ("drawn",)
-CHIP_TEXT = {**{k: roofs.LABELS[k] for k in roofs.KINDS}, "drawn": "Draw"}
+ADDON_MODES = ("dormer", "hip_dormer", "cupola")
+ADDON_MODE_TO_KIND = {
+    "dormer": "gable_dormer",
+    "hip_dormer": "hip_dormer",
+    "cupola": "cupola",
+}
+ADDON_DEFAULTS = {
+    "dormer": (2.4, 2.6, 1.6),
+    "hip_dormer": (2.4, 2.6, 1.6),
+    "cupola": (2.0, 2.0, 1.8),
+}
+INTERACTIVE_MODES = ("drawn", "dormer", "hip_dormer", "cupola", "autofold")
+ROOF_CHIPS = roofs.KINDS + INTERACTIVE_MODES
+CHIP_TEXT = {
+    **{k: roofs.LABELS[k] for k in roofs.KINDS},
+    "drawn": "Draw",
+    "dormer": "Dormer",
+    "hip_dormer": "Hip Dormer",
+    "cupola": "Cupola",
+    "autofold": "Fold / Pull",
+}
 SHAPE_KEY = "roof/kind"
 CHIP_TOP = 12  # the chip row's gap from the top of the view (as the Cut tool's)
 BAR_GAP = 6  # between the chips and the value bar
 GRAB_PX = 8  # how near (screen pixels) the mouse must be to grab a handle
+AUTOFOLD_GRAB_PX = 12  # comfortable screen radius (pixels) to grab a top vertex or ridge edge in Autofold
 MIDDLE_SNAP = 0.15  # Draw: a ridge point this near (metres) the walls' middle line goes onto it
 SQUARE_SNAP = 3.0  # Draw: a ridge side this near square to the walls (degrees) is made square
 DECIDE_PX = 6  # the first pixels of a ridge drag decide: up or down (its height) or across (moved over)
@@ -49,21 +69,65 @@ HANDLE_COLOUR = "#ff8c1a"
 DRAG_WORDS = {"rise": "ridge {:.2f} m above the eaves", "shift": "ridge moved {:+.2f} m",
               "overhang": "eaves {:.2f} m out"}
 KIND_HINTS = {
-    "flat": "a flat roof slab", "shed": "one slope", "gable": "two slopes and gable ends", "hip": "slopes on every side",
+    "flat": "a flat roof slab", "shed": "one slope", "gable": "two slopes and gable ends",
+    "hip": "slopes on every side (straight-skeleton on L/T/U/H buildings)",
     "pyramid": "slopes up to one peak", "mansard": "steep lower slopes and a low top", "gambrel": "a barn roof",
     "butterfly": "two slopes down to a middle valley", "sawtooth": "a row of saw-tooth ridges",
+    "dutch_gable": "hipped lower skirt with an upper gablet",
+    "multi_tier": "two-tier hipped roof with recessed clerestory band",
     "drawn": "click the ridge points on top of the walls, then Enter",
+    "dormer": "click a roof slope to place a gable dormer (type width,height or width,depth,height)",
+    "hip_dormer": "click a roof slope to place a hipped dormer (type width,height or width,depth,height)",
+    "cupola": "click a roof ridge or peak to place a cupola (type width,height or width,depth,height)",
+    "autofold": "drag any roof vertex or ridge (or flat roof) up or sideways to auto-fold",
 }
 # value bar box -> RoofSpec field it sets
 FIELDS = {"pitch": "pitch", "ridge": "rise", "overhang": "overhang", "thickness": "thickness", "parapet": "parapet"}
 
 
 class RoofChips(Segmented):
-    """The Roof tool's types, a row of glass chips over the top of the 3D view."""
+    """The Roof tool's types and interactive sculpting/add-on chips, compactly arranged in two centered rows
+    over the top of the 3D view so they never clip off-screen."""
 
     def __init__(self, parent=None):
-        super().__init__([CHIP_TEXT[k] for k in ROOF_CHIPS], parent)
-        self.setToolTip("The roof type the Roof tool puts on · Tab: the next one")
+        QtWidgets.QWidget.__init__(self, parent)
+        self.setObjectName("Segmented")
+        self.setAttribute(Qt.WA_StyledBackground, True)
+        self.setSizePolicy(QtWidgets.QSizePolicy.Maximum, QtWidgets.QSizePolicy.Fixed)
+        self.setStyleSheet("QToolButton { padding: 3px 8px; }")
+        outer = QtWidgets.QVBoxLayout(self)
+        outer.setContentsMargins(4, 3, 4, 3)
+        outer.setSpacing(2)
+        row1 = QtWidgets.QHBoxLayout()
+        row1.setContentsMargins(0, 0, 0, 0)
+        row1.setSpacing(2)
+        row2 = QtWidgets.QHBoxLayout()
+        row2.setContentsMargins(0, 0, 0, 0)
+        row2.setSpacing(2)
+        row2.addStretch(1)
+
+        self._group = QtWidgets.QButtonGroup(self)
+        self._group.setExclusive(True)
+        self._buttons = []
+        split_at = len(roofs.KINDS)
+        for i, key in enumerate(ROOF_CHIPS):
+            b = QtWidgets.QToolButton(self, text=CHIP_TEXT[key], checkable=True)
+            b.setCursor(Qt.PointingHandCursor)
+            b.setToolTip(f"{CHIP_TEXT[key]}: {KIND_HINTS.get(key, '')}")
+            self._group.addButton(b, i)
+            if i < split_at:
+                row1.addWidget(b)
+            else:
+                row2.addWidget(b)
+            self._buttons.append(b)
+        row2.addStretch(1)
+        outer.addLayout(row1)
+        outer.addLayout(row2)
+        self.pill = motion.SlidingPill(self, self._buttons)
+        if self._buttons:
+            self._buttons[0].setChecked(True)
+        self._group.idClicked.connect(self.changed.emit)
+        self.setToolTip("The roof type or sculpting tool · Tab: the next one")
         self.hide()
 
     def texts(self) -> list:
@@ -75,10 +139,12 @@ class RoofChips(Segmented):
 
 
 class RoofBar(QtWidgets.QWidget):
-    """The roof being edited's settings: Pitch °, Ridge m, Eaves m, Thick m, Parapet m (flat roofs) and Turn ridge.
-    *edited(name, value)* says a box was changed ("turn" for the button)."""
+    """The roof being edited's settings: Pitch °, Ridge m, Eaves m, Thick m, Parapet m (flat roofs), Turn ridge,
+    contextual Dormer/Cupola Width/Depth/Height controls, and Clear Dormers.
+    *edited(name, value)* says a box was changed ("turn" / "clear_addons" for buttons)."""
 
     edited = QtCore.Signal(str, float)
+    addon_changed = QtCore.Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -88,6 +154,7 @@ class RoofBar(QtWidgets.QWidget):
         lay.setContentsMargins(8, 4, 8, 4)
         lay.setSpacing(6)
         self._labels = {}
+        self._addon_labels = {}
 
         def box(name, label, lo, hi, step, decimals, suffix, tip):
             sb = QtWidgets.QDoubleSpinBox()
@@ -105,6 +172,23 @@ class RoofBar(QtWidgets.QWidget):
             setattr(self, name, sb)
             return sb
 
+        def addon_box(name, label, lo, hi, step, val, tip):
+            sb = QtWidgets.QDoubleSpinBox()
+            sb.setRange(lo, hi)
+            sb.setSingleStep(step)
+            sb.setDecimals(2)
+            sb.setSuffix(" m")
+            sb.setValue(val)
+            sb.setKeyboardTracking(False)
+            sb.setToolTip(tip)
+            sb.valueChanged.connect(lambda _v: self.addon_changed.emit())
+            lab = QtWidgets.QLabel(label)
+            lay.addWidget(lab)
+            lay.addWidget(sb)
+            self._addon_labels[name] = lab
+            setattr(self, name, sb)
+            return sb
+
         box("pitch", "Pitch", 1.0, 75.0, 1.0, 1, "°", "The slope of the roof · typed: 30° or 30d")
         box("ridge", "Ridge", 0.05, 40.0, 0.1, 2, " m", "How high the ridge is above the eaves")
         box("overhang", "Eaves", 0.0, 5.0, 0.05, 2, " m", "How far the roof hangs out past the walls")
@@ -115,6 +199,20 @@ class RoofBar(QtWidgets.QWidget):
         self.turn_btn.setCursor(Qt.PointingHandCursor)
         self.turn_btn.clicked.connect(lambda: self.edited.emit("turn", 1.0))
         lay.addWidget(self.turn_btn)
+
+        self.addon_title = QtWidgets.QLabel("")
+        lay.addWidget(self.addon_title)
+        addon_box("addon_width", "Width", 0.4, 20.0, 0.2, 2.4, "Add-on width (or type width,height)")
+        addon_box("addon_depth", "Depth", 0.4, 20.0, 0.2, 2.6, "Add-on depth (or type width,depth,height)")
+        addon_box("addon_height", "Height", 0.5, 15.0, 0.1, 1.6, "Add-on height (or type width,height)")
+
+        self.clear_addons_btn = QtWidgets.QToolButton(text="Clear Dormers")
+        self.clear_addons_btn.setObjectName("ClearAddonsBtn")
+        self.clear_addons_btn.setToolTip("Remove all dormers and cupolas from this roof (one undo step)")
+        self.clear_addons_btn.setCursor(Qt.PointingHandCursor)
+        self.clear_addons_btn.clicked.connect(lambda: self.edited.emit("clear_addons", 1.0))
+        lay.addWidget(self.clear_addons_btn)
+
         self.note = QtWidgets.QLabel(roofs.HAND_MADE)
         lay.addWidget(self.note)
         self.hide()
@@ -122,8 +220,36 @@ class RoofBar(QtWidgets.QWidget):
     def boxes(self) -> list:
         return [getattr(self, n) for n in FIELDS]
 
-    def show_piece(self, piece) -> None:
-        """Fill the boxes from roof *piece*, showing those its type has; a hand-made roof: the sentence instead."""
+    def addon_values(self) -> tuple[float, float, float]:
+        return (float(self.addon_width.value()), float(self.addon_depth.value()), float(self.addon_height.value()))
+
+    def set_addon_values(self, width: float, depth: float, height: float) -> None:
+        for sb, val in ((self.addon_width, width), (self.addon_depth, depth), (self.addon_height, height)):
+            sb.blockSignals(True)
+            sb.setValue(float(val))
+            sb.blockSignals(False)
+
+    def show_piece(self, piece, addon_mode: str | None = None) -> None:
+        """Fill the boxes from roof *piece*, showing those its type has; in *addon_mode* (dormer/hip_dormer/cupola)
+        show compact Width/Depth/Height controls instead."""
+        has_addons = piece is not None and bool(piece.spec.extra.get("addons"))
+        in_addon = addon_mode in ADDON_MODES
+        self.addon_title.setText(f"{CHIP_TEXT[addon_mode]}:" if in_addon else "")
+        self.addon_title.setVisible(in_addon)
+        for name in ("addon_width", "addon_depth", "addon_height"):
+            getattr(self, name).setVisible(in_addon)
+            self._addon_labels[name].setVisible(in_addon)
+
+        if in_addon or piece is None:
+            for name in FIELDS:
+                getattr(self, name).setVisible(False)
+                self._labels[name].setVisible(False)
+            self.turn_btn.setVisible(False)
+            self.note.setVisible(False)
+            self.clear_addons_btn.setVisible(has_addons)
+            self.adjustSize()
+            return
+
         spec = piece.spec
         hand = not piece.parametric
         flat = spec.kind == "flat"
@@ -142,6 +268,7 @@ class RoofBar(QtWidgets.QWidget):
             sb.setVisible(shown[name] and not hand)
             self._labels[name].setVisible(shown[name] and not hand)
         self.turn_btn.setVisible(not hand and spec.kind not in ("flat", "pyramid", "drawn"))
+        self.clear_addons_btn.setVisible(has_addons)
         self.note.setVisible(hand)
         self.adjustSize()
 
@@ -177,12 +304,20 @@ class RoofTools(LiveBuilding):
         self._roof_drag = None  # a handle being dragged: {"h", "x0", "y0", "base", "field", "dir", "v0", "value"}
         self._roof_last = None  # the drag just made, which a typed value replaces: {"bid", "field", "base"}
         self._roof_draw = None  # Draw under way: {"bid", "pts": [xy], "stage": "points" | "lift", "F", "eave", "z"}
+        self._roof_addon_dims = {k: list(v) for k, v in ADDON_DEFAULTS.items()}
+        self._roof_addon_cache = None  # hover preview cache key so unchanged positions don't rebuild geometry
+        self._roof_addon_hover_pos = None  # last (x, y) screen position hovered in add-on mode
+        self._roof_autofold = None  # Autofold drag under way
+        self._roof_autofold_last = None  # last Autofold drag, amendable by typing an exact distance in VCB
         host = self.plotter.interactor.parentWidget() if hasattr(self.plotter, "interactor") else self
         self.roof_chips = RoofChips(host)
         self.roof_chips.set_index(ROOF_CHIPS.index(self.roof_kind))
         self.roof_chips.changed.connect(lambda i: self.choose_roof_kind(ROOF_CHIPS[i]))
         self.roof_bar = RoofBar(host)
         self.roof_bar.edited.connect(self._roof_bar_edited)
+        self.roof_bar.addon_changed.connect(self._roof_addon_bar_changed)
+        if self.roof_kind in ADDON_MODES:
+            self.roof_bar.set_addon_values(*self._roof_addon_dims[self.roof_kind])
         glass = getattr(self, "glass", None)
         if glass is not None:
             glass.attach(self.roof_chips, 12, blur_radius=10)
@@ -207,15 +342,23 @@ class RoofTools(LiveBuilding):
             return
         if kind != "drawn":
             self._roof_draw_drop()
+        if kind not in ADDON_MODES:
+            self._roof_addon_preview_clear()
+        if kind != "autofold":
+            self._roof_autofold_drop()
         self.roof_kind = kind
         store.settings().setValue(SHAPE_KEY, kind)
         if self.roof_chips.index() != ROOF_CHIPS.index(kind):
             self.roof_chips.set_index(ROOF_CHIPS.index(kind))
+        if kind in ADDON_MODES:
+            self.roof_bar.set_addon_values(*self._roof_addon_dims[kind])
         if self.click_mode == "roof":
             self._hint(f"Roof · {CHIP_TEXT[kind]}: {KIND_HINTS[kind]} · click a building · Tab: the next type")
         b = self._roof_edited_building() if apply and self.click_mode == "roof" else None
-        if b is not None and kind != "drawn" and (b.roof is None or b.roof.spec.kind != kind):
+        if b is not None and kind in roofs.KINDS and (b.roof is None or b.roof.spec.kind != kind):
             self._roof_put(b, kind)
+        else:
+            self._roof_bar_update()
 
     def next_roof_kind(self) -> None:
         """Tab: the next type, put on the roof being edited."""
@@ -227,7 +370,10 @@ class RoofTools(LiveBuilding):
         """set_mode: editing stops; the chips show while Roof is the tool."""
         self._roof_drop()
         self._roof_draw_drop()
+        self._roof_addon_preview_clear()
+        self._roof_autofold_drop()
         self._roof_last = None
+        self._roof_autofold_last = None
         self.roof_editing = None
         chips = getattr(self, "roof_chips", None)
         if chips is None:
@@ -250,23 +396,30 @@ class RoofTools(LiveBuilding):
         top = free.top() + CHIP_TOP
         if self.click_mode == "roof":
             size = chips.sizeHint()
-            chips.setGeometry(free.left() + max(0, (free.width() - size.width()) // 2), top, size.width(),
-                              size.height())
+            w = min(size.width(), max(1, free.width() - 8))
+            chips.setGeometry(free.left() + max(0, (free.width() - w) // 2), top, w, size.height())
             top += size.height() + BAR_GAP
         if bar is not None and bar.isVisible():
             size = bar.sizeHint()
-            bar.setGeometry(free.left() + max(0, (free.width() - size.width()) // 2), top, size.width(),
-                            size.height())
+            w = min(size.width(), max(1, free.width() - 8))
+            bar.setGeometry(free.left() + max(0, (free.width() - w) // 2), top, w, size.height())
 
     def _roof_busy(self) -> bool:
-        """Esc stops editing (or drawing) first (navigation._tool_busy)."""
-        return self.click_mode == "roof" and (self.roof_editing is not None or self._roof_draw is not None)
+        """Esc stops editing (or drawing/autofolding) first (navigation._tool_busy)."""
+        return self.click_mode == "roof" and (
+            self.roof_editing is not None
+            or self._roof_draw is not None
+            or getattr(self, "_roof_autofold", None) is not None
+        )
 
     def escape_roof(self) -> None:
-        """Esc: stop editing the roof (the tool stays); a drag or a drawing under way is dropped."""
+        """Esc: stop editing the roof (the tool stays); a drag, autofold, preview or drawing under way is dropped."""
         self._roof_drop()
         self._roof_draw_drop()
+        self._roof_addon_preview_clear()
+        self._roof_autofold_drop()
         self._roof_last = None
+        self._roof_autofold_last = None
         self.roof_editing = None
         self._roof_bar_update()
 
@@ -284,16 +437,24 @@ class RoofTools(LiveBuilding):
         return None
 
     def _roof_bar_update(self) -> None:
-        """Show the value bar for the roof being edited (or selected), filled from it; else hide it."""
+        """Show the value bar for the roof being edited (or selected), or add-on size controls in add-on modes."""
         bar = getattr(self, "roof_bar", None)
         if bar is None:
             return
         b = self._roof_edited_building()
         self._roof_handles_draw(b if self.click_mode == "roof" else None)
+        addon_mode = self.roof_kind if (self.click_mode == "roof" and self.roof_kind in ADDON_MODES) else None
+        if addon_mode is not None:
+            bar.set_addon_values(*self._roof_addon_dims[addon_mode])
+            bar.show_piece(b.roof if b is not None else None, addon_mode=addon_mode)
+            bar.show()
+            bar.raise_()
+            self._place_roof_chips()
+            return
         if b is None or b.roof is None:
             bar.hide()
             return
-        bar.show_piece(b.roof)
+        bar.show_piece(b.roof, addon_mode=None)
         bar.show()
         bar.raise_()
         self._place_roof_chips()
@@ -339,6 +500,14 @@ class RoofTools(LiveBuilding):
         if self.roof_kind == "drawn":
             draw = getattr(self, "_roof_draw_click", None)
             return bool(draw(x, y, hit)) if draw is not None else False
+        if self.roof_kind in ADDON_MODES:
+            return self._roof_addon_click(b, x, y, hit)
+        if self.roof_kind == "autofold":
+            self.roof_editing = b.id
+            self._after_model_change(select=[b.id])
+            self._roof_bar_update()
+            self._hint("Fold / Pull · drag any roof vertex or ridge up/sideways to auto-fold")
+            return True
         was = self.roof_editing
         if was != b.id:
             self._roof_last = None
@@ -374,22 +543,29 @@ class RoofTools(LiveBuilding):
         b = self._roof_edited_building()
         if b is None or b.roof is None:
             return
-        if name == "turn":
+        if name == "clear_addons":
+            self.clear_edited_roof_addons()
+        elif name == "turn":
             self._roof_change(b, turn=not b.roof.spec.turn)
         else:
             self._roof_change(b, **{FIELDS[name]: float(value)})
 
     def _roof_typed(self, text) -> bool:
         """A value typed while a roof is edited: 30° / 30d the pitch, a plain number the ridge height (or what was
-        last dragged)."""
+        last dragged); in Dormer/Hip Dormer/Cupola mode: width,height or width,depth,height; after Autofold: dz."""
         if self._roof_draw is not None:  # Enter ends the points; a number is the height
             return self._roof_draw_typed(text)
+        text = text.strip()
+        if self.click_mode == "roof" and self.roof_kind in ADDON_MODES:
+            return self._roof_addon_typed(text)
+        if (self.click_mode == "roof" and self.roof_kind == "autofold"
+                and getattr(self, "_roof_autofold_last", None) is not None and text):
+            return self._roof_autofold_typed(text)
         b = self._roof_edited_building()
         if b is None or b.roof is None:
             return False
         from .. import cad
 
-        text = text.strip()
         if not text:
             return False
         last = self._roof_last if self._roof_last is not None and self._roof_last["bid"] == b.id else None

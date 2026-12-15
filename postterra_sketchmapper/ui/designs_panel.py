@@ -85,6 +85,8 @@ def _scene(key: str):
         v = d.values()
         if key in ("colonnade", "arcade"):
             v["count"] = 3
+        elif key in ("steel_cpurlin", "steel_hollow"):
+            v["length"] = min(v["length"], 0.6)  # show the section profile clearly on the square tile
         for p in ds.build(key, v):
             add(p.vertices, p.faces, p.color)
         if d.place == "wall":

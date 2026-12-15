@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import numpy as np
 import pytest
-from PySide6 import QtCore, QtWidgets
+from PySide6 import QtCore, QtGui, QtWidgets
 from PySide6.QtCore import Qt
 
 from postterra_sketchmapper.library import StickerLibrary
@@ -222,7 +222,7 @@ def test_resize_coalescing_and_safe_teardown(qapp, tmp_path):
     for w in (310, 320, 330, 340):
         QtWidgets.QApplication.sendEvent(
             grid.viewport(),
-            QtCore.QResizeEvent(QtCore.QSize(w, 200), QtCore.QSize(w - 10, 200)),
+            QtGui.QResizeEvent(QtCore.QSize(w, 200), QtCore.QSize(w - 10, 200)),
         )
     assert panel._fit_timer.isActive()
     qapp.processEvents()
@@ -231,7 +231,7 @@ def test_resize_coalescing_and_safe_teardown(qapp, tmp_path):
     # Queue another fit then immediately delete the panel: must not crash on next event-loop tick.
     QtWidgets.QApplication.sendEvent(
         grid.viewport(),
-        QtCore.QResizeEvent(QtCore.QSize(350, 200), QtCore.QSize(340, 200)),
+        QtGui.QResizeEvent(QtCore.QSize(350, 200), QtCore.QSize(340, 200)),
     )
     panel.close()
     panel.deleteLater()

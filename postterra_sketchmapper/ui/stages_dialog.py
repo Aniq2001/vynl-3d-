@@ -17,6 +17,38 @@ from PySide6.QtCore import Qt
 from .. import build_stages as bs
 
 PHASE_ALL = 4  # Slider/button index representing "Show All" (all 3 phases visible)
+_OFFSCREEN_FONTS_LOADED = False
+
+
+def _ensure_ui_font(widget: QtWidgets.QWidget) -> None:
+    """Register a system TrueType font when Qt runs offscreen without platform fonts."""
+    global _OFFSCREEN_FONTS_LOADED
+    app = QtWidgets.QApplication.instance()
+    if app is None:
+        return
+    platform = app.platformName().lower()
+    if platform == "offscreen" and not _OFFSCREEN_FONTS_LOADED:
+        _OFFSCREEN_FONTS_LOADED = True
+        for fpath in (
+            "C:/Windows/Fonts/segoeui.ttf",
+            "C:/Windows/Fonts/segoeuib.ttf",
+            "C:/Windows/Fonts/arial.ttf",
+            "C:/Windows/Fonts/arialbd.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+        ):
+            if Path(fpath).exists():
+                QtGui.QFontDatabase.addApplicationFont(fpath)
+        fams = QtGui.QFontDatabase.families()
+        for preferred in ("Segoe UI", "Arial", "DejaVu Sans"):
+            if preferred in fams:
+                app.setFont(QtGui.QFont(preferred, 9))
+                break
+    fams = QtGui.QFontDatabase.families()
+    for preferred in ("Segoe UI", "Arial", "DejaVu Sans"):
+        if preferred in fams:
+            widget.setFont(QtGui.QFont(preferred, 9))
+            break
 
 
 def _pil_to_qpixmap(im) -> QtGui.QPixmap:
@@ -144,6 +176,7 @@ class BuildStagesDialog(QtWidgets.QDialog):
         self.setMinimumSize(940, 620)
         self.resize(1040, 690)
 
+        _ensure_ui_font(self)
         self._build_ui()
         self._apply_styles()
         self.set_phase(PHASE_ALL, notify=False)
@@ -186,7 +219,7 @@ class BuildStagesDialog(QtWidgets.QDialog):
         btn_row = QtWidgets.QHBoxLayout()
         btn_row.setSpacing(8)
 
-        self.prev_btn = QtWidgets.QPushButton("◀")
+        self.prev_btn = QtWidgets.QPushButton("<")
         self.prev_btn.setFixedWidth(34)
         self.prev_btn.setToolTip("Previous phase")
         self.prev_btn.clicked.connect(self.step_prev)
@@ -213,7 +246,7 @@ class BuildStagesDialog(QtWidgets.QDialog):
 
         self.phase_group.idClicked.connect(self._on_phase_button_clicked)
 
-        self.next_btn = QtWidgets.QPushButton("▶")
+        self.next_btn = QtWidgets.QPushButton(">")
         self.next_btn.setFixedWidth(34)
         self.next_btn.setToolTip("Next phase")
         self.next_btn.clicked.connect(self.step_next)
@@ -384,6 +417,9 @@ class BuildStagesDialog(QtWidgets.QDialog):
         forest_text = "#1e3a2d" if bg.lower() in ("#ffffff", "#fafaf8") else "#b9dfca"
 
         self.setStyleSheet(f"""
+            QDialog, QWidget {{
+                font-family: "Segoe UI", "Arial", "DejaVu Sans", sans-serif;
+            }}
             QDialog {{
                 background: {bg};
                 color: {text};
@@ -603,8 +639,8 @@ class BuildStagesDialog(QtWidgets.QDialog):
             img = bs.render_phase_preview(
                 self.project,
                 max_stage=stage_for_preview,
-                width=540,
-                height=340,
+                width=560,
+                height=390,
                 annotate_dims=True,
             )
         self._last_preview_img = img

@@ -281,6 +281,10 @@ class LibraryPanel(QtWidgets.QWidget):
         self._items: list[LibraryItem] = []
         self._icons: dict = {}
         self._pressed_row = None
+        self._fit_timer = QtCore.QTimer(self)
+        self._fit_timer.setSingleShot(True)
+        self._fit_timer.setInterval(0)
+        self._fit_timer.timeout.connect(self._fit_grid)
 
         lay = QtWidgets.QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
@@ -381,9 +385,17 @@ class LibraryPanel(QtWidgets.QWidget):
 
     def _fit_grid(self) -> None:
         """Three tiles per row, as wide as the panel allows; up to three rows show before the grid scrolls."""
-        width = self.grid.viewport().width()
+        need = math.ceil(len(self._items) / COLUMNS)
+        inner_scroll = need > MAX_ROWS
+        policy = Qt.ScrollBarAlwaysOn if inner_scroll else Qt.ScrollBarAlwaysOff
+        if self.grid.verticalScrollBarPolicy() != policy:
+            self.grid.setVerticalScrollBarPolicy(policy)
+        width = self.grid.contentsRect().width()
         if width <= 0:
             return
+        if inner_scroll:
+            gbar = self.grid.verticalScrollBar()
+            width -= gbar.width() if gbar.isVisible() else gbar.sizeHint().width()
         area = self.parentWidget()  # the page's scroll area: its bar comes when the grid grows taller ...
         while area is not None and not isinstance(area, QtWidgets.QAbstractScrollArea):
             area = area.parentWidget()
@@ -394,14 +406,15 @@ class LibraryPanel(QtWidgets.QWidget):
         if self.grid.gridSize().width() != cell:
             self.grid.setGridSize(QtCore.QSize(cell, cell))
             self.grid.setIconSize(QtCore.QSize(cell - 10, cell - 10))
-        need = math.ceil(len(self._items) / COLUMNS)
-        self.grid.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded if need > MAX_ROWS else Qt.ScrollBarAlwaysOff)
         rows = max(1, min(MAX_ROWS, need))
-        self.grid.setFixedHeight(rows * cell + 2 * self.grid.frameWidth() + 6)
+        height = rows * cell + 2 * self.grid.frameWidth() + 6
+        if self.grid.minimumHeight() != height or self.grid.maximumHeight() != height:
+            self.grid.setFixedHeight(height)
 
     def eventFilter(self, obj, e):
         if obj is self.grid.viewport() and e.type() == QtCore.QEvent.Resize:
-            QtCore.QTimer.singleShot(0, self._fit_grid)
+            if not self._fit_timer.isActive():
+                self._fit_timer.start()
         return super().eventFilter(obj, e)
 
     # -- picking ----------------------------------------------------------------------------------------------

@@ -1,8 +1,9 @@
 """Shared test setup: widgets are created off-screen, and the app never writes to the real profile."""
-import os
 import sys
 
-os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+from postterra_sketchmapper.qt_env import configure_qt_env
+
+configure_qt_env(default_platform="offscreen")
 
 import pytest  # noqa: E402
 import shiboken6  # noqa: E402

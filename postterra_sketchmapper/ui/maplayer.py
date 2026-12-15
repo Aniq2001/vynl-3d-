@@ -360,17 +360,20 @@ class MapLayer:
             self.plotter.render()
 
     # ------------------------------------------------------------------ your own photo
-    def add_photo_ground_dialog(self, path=None, max_side=None):
+    def add_photo_ground_dialog(self, path=None, max_side=None, interactive=None):
         """Put aerial photos or GeoTIFF maps under the design: each exactly where its world file or its GeoTIFF tags
-        say (turned into the design's coordinate system), else under the design to line up. Several can be picked at
+        say (turned into the design's coordinate system), else placed interactively on the ground (2-click or drag)
+        when picked from a dialog, or placed under the design when called programmatically. Several can be picked at
         once (Ctrl+A: the tiles of one big map); then each is made smaller so all of them fit the graphics card. The
         file is read on a helper thread. Returns the new model when it is made straight away (the self-test)."""
+        picked_via_dialog = path is None
+        use_interactive = picked_via_dialog if interactive is None else bool(interactive)
         if path is None:
             paths = self._ask_open_paths("Put aerial photos or GeoTIFF maps under the design (Ctrl+A picks all)",
                                          PHOTO_FILTER)
             if len(paths) > 1:
                 side = side_for_many(len(paths))
-                self.open_many(paths, lambda p: self.add_photo_ground_dialog(p, max_side=side))
+                self.open_many(paths, lambda p: self.add_photo_ground_dialog(p, max_side=side, interactive=False))
                 return None
             if not paths:
                 return None
@@ -397,18 +400,26 @@ class MapLayer:
             place, corners, image, err = result
             if err is not None:
                 return self.error(f"Could not read the photo {Path(path).name}: {err}")
+            if corners is None and use_interactive and hasattr(self, "begin_photo_place"):
+                self.begin_photo_place(path, image)
+                return
             try:
                 m = self.project.add_photo_ground(path, corners, epsg=place.epsg, image=image)
             except ValueError as e:
                 return self.error(str(e))
             made.append(m)
             self._after_model_change()
-            self.selected_models = {m.id}
-            self._model_selection_changed()
+            if hasattr(self, "_set_selection"):
+                self._set_selection(set(), {m.id})
+            else:
+                if hasattr(self, "bld_list"):
+                    self.bld_list.clearSelection()
+                self.selected_models = {m.id}
+                self._model_selection_changed()
             if corners is not None:
                 self.reset_view()  # where its file says: maybe far from what was in view
             how = (f"Placed by {place.how}" if corners is not None
-                   else "Move, rotate and scale it to line it up, then Lock its layer")
+                   else "Drag a corner grip to resize, drag inside to move, or Lock its layer")
             self.statusBar().showMessage(f"{m.name}: {how} (Ctrl+Z to undo)")
             self.cmd_bar.log(f"Aerial photo '{m.name}' · {how}")
 

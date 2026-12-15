@@ -145,8 +145,11 @@ class SelectMove:
             self.statusBar().showMessage("Part of the selection is on a locked layer: unlock it to move it")
             return
         self.project.checkpoint()
+        from .photo_grips import is_only_photo_grounds
+
         pose = getattr(self, "_pose_for", None)  # a selected free roof moves alone (ui/roofobject.py)
-        free_3d = bool(mids) and bool(getattr(self, "_free_3d", True))
+        photo_only = is_only_photo_grounds(self.project, bids, mids)
+        free_3d = bool(mids) and bool(getattr(self, "_free_3d", True)) and not photo_only
         alt_vert = bool(d.get("alt")) or _alt_held(self)
         drag = {
             "kind": "move",

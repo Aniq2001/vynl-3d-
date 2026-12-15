@@ -1970,14 +1970,16 @@ class Project(GroupOps):
             self.location_guess = {"what": name}
         return xy - np.asarray(self.offset, float)[:2]
 
-    def add_photo_ground(self, image_path, corners=None, epsg=None, image=None) -> ModelObject:
+    def add_photo_ground(self, image_path, corners=None, epsg=None, image=None, local_corners=None) -> ModelObject:
         """Lay an aerial photo flat on the ground as a model (one undo step), just above the ground so the
         buildings stand on it.
 
         *corners* (upper left, upper right, lower right, lower left, in real-world X, Y as a world file or a GeoTIFF
-        gives them, in EPSG:*epsg* when the file says) place it exactly (see _photo_local). Without them it lies
-        under the middle of the design, its longest side 1.3 x the design's longest side (20 m in an empty scene),
-        for the user to move, turn and scale into place. *image* is the photo already read (photo_ground.load_photo)."""
+        gives them, in EPSG:*epsg* when the file says) place it exactly (see _photo_local). *local_corners* (four
+        scene-local X, Y points in the same order) place a non-georeferenced photo at an exact spot without touching
+        the project's location or offset. Without either it lies under the middle of the design, its longest side
+        1.3 x the design's longest side (20 m in an empty scene), for the user to move, turn and scale into place.
+        *image* is the photo already read (photo_ground.load_photo)."""
         from .photo_ground import ground_part, load_photo
 
         path = Path(image_path)
@@ -1987,7 +1989,17 @@ class Project(GroupOps):
             except Exception as e:
                 raise ValueError(f"Could not read the photo {path.name}: {e}") from e
         h, w = image.shape[:2]
-        if corners is not None:
+        if local_corners is not None:
+            local = np.asarray(local_corners, float)
+            if local.shape != (4, 2) or not np.all(np.isfinite(local)):
+                raise ValueError("local_corners must be four finite (X, Y) ground points.")
+            a1 = abs(float((local[1, 0] - local[0, 0]) * (local[2, 1] - local[0, 1])
+                           - (local[1, 1] - local[0, 1]) * (local[2, 0] - local[0, 0])))
+            a2 = abs(float((local[2, 0] - local[0, 0]) * (local[3, 1] - local[0, 1])
+                           - (local[2, 1] - local[0, 1]) * (local[3, 0] - local[0, 0])))
+            if 0.5 * (a1 + a2) <= 1e-8:
+                raise ValueError("local_corners must enclose a non-zero area.")
+        elif corners is not None:
             local = self._photo_local(corners, epsg, path.name)
         else:
             sb = self.scene_bounds()

@@ -461,6 +461,11 @@ class NavigationTools:
         back to Select; in Select, close the group or component being edited."""
         if self.is_presenting:
             return
+        if getattr(self, "_photo_place", None) is not None:
+            self.cancel_photo_place()
+            return
+        if hasattr(self, "_photo_grip_cancel_active_drag") and self._photo_grip_cancel_active_drag():
+            return
         mode = self.click_mode
         if (self.command_running or getattr(self, "_placing", None) is not None
                 or getattr(self, "_axes_pick", None) is not None or mode == "shape"):
@@ -483,6 +488,7 @@ class NavigationTools:
                     or getattr(self, "_su_state", None) is not None or getattr(self, "_cut", None) is not None
                     or getattr(self, "_room_first", None) is not None  # a room's first corner (ui/roomtool.py)
                     or getattr(self, "_grip", None) is not None  # a Scale grip's stretch (ui/scalegrips.py)
+                    or getattr(self, "_photo_place", None) is not None  # 2-click photo placement (ui/photo_grips.py)
                     or (hasattr(self, "_roof_busy") and self._roof_busy()))  # a roof being edited (ui/rooftools.py)
 
     def toggle_back_edges(self):

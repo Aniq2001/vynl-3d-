@@ -72,6 +72,7 @@ from .ui.extension_tools import EXT_CLICK_TOOLS, ExtensionTools
 from .ui.survey_tools import SurveyTools
 from .ui.roomtool import RoomTools
 from .ui.scalegrips import ScaleGrips
+from .ui.photo_grips import PhotoGrips, is_only_photo_grounds
 from .ui.turntools import TurnTools
 from .ui.su_keys import SuKeys  # SketchUp's Quick Reference Card keys the other tools don't cover
 from .ui.arc3 import ThreePointArc  # SketchUp's 3 Point Arc
@@ -459,7 +460,7 @@ class TextStickerDialog(QtWidgets.QDialog):
 
 
 # =========================================================================== main window
-class MainWindow(ManualFramingTools, SmartAutomationTools, ShowcaseTools, ClipboardTools, FreeMoveTools, ScaleGrips, RoomTools, SurveyTools, SuKeys,RectAxes,ComponentTools, CompactTools, NavigationTools, SketchUpExtras, ExtensionTools, TurnTools, SketchUpTools, LargeToolSet, DefaultTray, TrayPanels, SketchTools, CadTools, MapTools, MapLayer,
+class MainWindow(ManualFramingTools, SmartAutomationTools, ShowcaseTools, ClipboardTools, PhotoGrips, FreeMoveTools, ScaleGrips, RoomTools, SurveyTools, SuKeys,RectAxes,ComponentTools, CompactTools, NavigationTools, SketchUpExtras, ExtensionTools, TurnTools, SketchUpTools, LargeToolSet, DefaultTray, TrayPanels, SketchTools, CadTools, MapTools, MapLayer,
                  MapPaintTools, FaceTools, CutTools, FacadeTools, OrnamentTools, KhubaibTools, DesignTools, CommunityTools,
                  WarehouseTools, LabelPick, SelectMove, RoofSelect, RoofObject, RoofTools, SizeBoxes, FreeRectangles,
                  SkylineTools, ThreePointArc, StickerTools, QtWidgets.QMainWindow):
@@ -639,6 +640,7 @@ class MainWindow(ManualFramingTools, SmartAutomationTools, ShowcaseTools, Clipbo
         self.arrange_tools_menu()  # ☰ Tools in SketchUp's order, the Extensions menu filled (ui/extension_tools.py)
         self._init_room_tool()  # Room tool (Shift+M) after Roof, behind features "rooms" (ui/roomtool.py)
         self._init_scale_grips()  # Scale's stretch grips, as SketchUp's (ui/scalegrips.py)
+        self._init_photo_grips()  # Ground photo direct resize/rotate grips & 2-click placement (ui/photo_grips.py)
         self._init_large_tool_set()  # SketchUp's Large Tool Set, ☰ View › Toolbars (ui/large_toolset.py)
         self._init_default_tray()  # SketchUp's Default Tray, ☰ Window › Default Tray (ui/default_tray.py)
         self.apply_ui_theme(self._start_theme, by_calendar=self._calendar_pid is not None)
@@ -748,6 +750,8 @@ class MainWindow(ManualFramingTools, SmartAutomationTools, ShowcaseTools, Clipbo
         self.escape_act.setEnabled(False)
         self.present_esc_act.setEnabled(True)
         self.click_mode = "present"
+        self.cancel_photo_place(quiet=True)
+        self._clear_photo_grips()
         self.render_handles(render=False)
         self.set_view_count(1)
         if mv.kind != "3D":  # Present is a 3D look
@@ -1061,6 +1065,7 @@ class MainWindow(ManualFramingTools, SmartAutomationTools, ShowcaseTools, Clipbo
         if hasattr(self, "showcase_card"):
             self.showcase_card.retint(name)
         self.render_handles()
+        self.render_photo_grips()
         for v in self.extra_views:
             self._renderer_colours(v.renderer)
         pal = th.palette(name)
@@ -2686,7 +2691,8 @@ class MainWindow(ManualFramingTools, SmartAutomationTools, ShowcaseTools, Clipbo
 
     def _busy_opening(self) -> bool:
         """True while a file is still being read or asked about, so the next one of open_many waits."""
-        placing = getattr(self, "click_mode", None) == "warehouse" and getattr(self, "_wh_place", None) is not None
+        placing = ((getattr(self, "click_mode", None) == "warehouse" and getattr(self, "_wh_place", None) is not None)
+                   or getattr(self, "_photo_place", None) is not None)
         return bool(self._tasks or getattr(self, "_importing", False) or placing  # Esc or another tool: done
                     or QtWidgets.QApplication.activeModalWidget() is not None)
 
@@ -2731,8 +2737,8 @@ class MainWindow(ManualFramingTools, SmartAutomationTools, ShowcaseTools, Clipbo
             return self.import_3dml_file(path)
         if ext in PRESET_EXTS:
             return self.import_preset_file(path)
-        if ext in GEOTIFF_EXTS:  # a map (GeoTIFF orthophoto): on the ground where it says, else to line up
-            return self.add_photo_ground_dialog(path)
+        if ext in GEOTIFF_EXTS:  # a map (GeoTIFF orthophoto): on the ground where it says, else interactive placement
+            return self.add_photo_ground_dialog(path, interactive=not getattr(self, "synchronous", False))
         return self.error(f"{APP_NAME} can't open {Path(path).name}. It opens projects (.ptsm), scans "
                           f"({', '.join(e[1:].upper() for e in sorted(SCAN_EXTS))}), AutoCAD drawings (DXF, DWG), "
                           "Google Earth files (KMZ, KML), File Geodatabases (GDB), ArcGIS scene layer packages (SLPK), "
@@ -2861,6 +2867,9 @@ class MainWindow(ManualFramingTools, SmartAutomationTools, ShowcaseTools, Clipbo
             ren.update_bounds_axes()
             ren.Modified()
         self._clear_handles()
+        self._clear_photo_grips()
+        self.cancel_photo_place(quiet=True)
+        self._photo_grip_last = None
         self.points_actor = self.outline_actor = self.highlight_actor = None
         self.hidden_ids = set()
         self.model_actors = []
@@ -4095,6 +4104,7 @@ class MainWindow(ManualFramingTools, SmartAutomationTools, ShowcaseTools, Clipbo
         if names != self.right_panel.shown():
             self.right_panel.show_sections(names)
         self.render_handles()
+        self.render_photo_grips()
         n = len(self.project.buildings)
         self.scene_note.setText(f"{n} building{'s' if n != 1 else ''} · tick = visible · double-click a name to "
                                 "rename · right-click for more")
@@ -4392,6 +4402,8 @@ class MainWindow(ManualFramingTools, SmartAutomationTools, ShowcaseTools, Clipbo
             self.selected_wall = None
         self._sync_selected_building_box(ids)
         self.render_outlines()
+        if hasattr(self, "render_photo_grips"):
+            self.render_photo_grips()
 
     def _sync_selected_building_box(self, ids=None):
         """The "Selected building" part of the Buildings page: name, height, Delete and Hide / Show."""
@@ -4582,6 +4594,7 @@ class MainWindow(ManualFramingTools, SmartAutomationTools, ShowcaseTools, Clipbo
         self._circle_center = None
         self._last_drag = None
         self._placing = None
+        self.cancel_photo_place(quiet=True)
         if self._axes_pick is not None:  # Esc while setting component axes: back to the box
             dlg, self._axes_pick = self._axes_pick["dialog"], None
             dlg.show()
@@ -4610,6 +4623,7 @@ class MainWindow(ManualFramingTools, SmartAutomationTools, ShowcaseTools, Clipbo
         self._nav_mode_changed(mode)
         self._sticker_mode_changed(mode)  # the Stickers page's Done button (ui/stickertools.py)
         self._grips_mode_changed(mode)  # Scale's grips (ui/scalegrips.py)
+        self._photo_grips_mode_changed(mode)  # Ground photo direct resize/rotate grips (ui/photo_grips.py)
         self._freemove_mode_changed(mode)  # Free 3D Move & Tilt bar (ui/freemove_tools.py)
 
     def _width_changed(self, *_):
@@ -4726,7 +4740,11 @@ class MainWindow(ManualFramingTools, SmartAutomationTools, ShowcaseTools, Clipbo
     def _on_left_press(self, obj, _event):
         x, y = obj.GetEventPosition()
         self._press_pos = (x, y)
-        if self.click_mode == "select" and self._begin_select_drag(x, y):
+        if self._photo_place_press(x, y):
+            self._abort("press")
+        elif self.click_mode in ("select", "movebld") and self._begin_photo_grip_drag(x, y):
+            self._abort("press")
+        elif self.click_mode == "select" and self._begin_select_drag(x, y):
             self._abort("press")
         elif self.click_mode == "select" and self._begin_select_move(x, y):  # on what is selected: a drag moves it
             self._abort("press")
@@ -4749,6 +4767,9 @@ class MainWindow(ManualFramingTools, SmartAutomationTools, ShowcaseTools, Clipbo
             self._drag_update(x, y)
             self._abort("move")
             return
+        if self._photo_place_move(x, y):
+            self._abort("move")
+            return
         self._last_mouse = (x, y)
         # Fast path when moving the cursor idly in passive modes with no active drawing/handles/CAD prompt:
         # avoids context-manager and glass-hold churn at 60-120 Hz.
@@ -4759,6 +4780,8 @@ class MainWindow(ManualFramingTools, SmartAutomationTools, ShowcaseTools, Clipbo
             and self._tape_start is None
             and self._face_draw is None
             and self._handles_key is None
+            and getattr(self, "_photo_grip_key", None) is None
+            and getattr(self, "_photo_place", None) is None
             and getattr(self, "_ask", None) is None
             and getattr(self, "_cut", None) is None
             and getattr(self, "_su_state", None) is None
@@ -4772,6 +4795,8 @@ class MainWindow(ManualFramingTools, SmartAutomationTools, ShowcaseTools, Clipbo
         with self.glass.held(), one_redraw(self):
             if self._draw_pts or self._tape_start is not None or self._face_draw is not None:
                 self._update_preview(x, y)  # (a Line, Rectangle or Offset on a wall follows the mouse too)
+            elif getattr(self, "_photo_grip_key", None) is not None and self._photo_grip_cursor(x, y):
+                pass
             elif self._handles_key is not None:
                 self._handle_cursor(x, y)
             self._cad_mouse_move(x, y)
@@ -4788,6 +4813,9 @@ class MainWindow(ManualFramingTools, SmartAutomationTools, ShowcaseTools, Clipbo
 
     def _on_left_release(self, obj, _event):
         """Release seen by the interactor: ends drags (the camera never had the mouse then)."""
+        if self._photo_place_release(*obj.GetEventPosition()):
+            self._abort("release")
+            return
         if self._drag is not None:
             self._end_drag()
             self._abort("release")
@@ -5168,6 +5196,8 @@ class MainWindow(ManualFramingTools, SmartAutomationTools, ShowcaseTools, Clipbo
         self._show_roof_note()  # a roof that no longer fits its walls says so (ui/roofsel.py)
 
     def _cancel_drawing(self):
+        if hasattr(self, "_photo_grip_cancel_active_drag"):
+            self._photo_grip_cancel_active_drag()
         self._draw_pts, self._tape_start = [], None
         if getattr(self, "_guide", None) is not None:
             self._guide = None
@@ -5381,6 +5411,8 @@ class MainWindow(ManualFramingTools, SmartAutomationTools, ShowcaseTools, Clipbo
 
     def _drag_update(self, x, y):
         d = self._drag
+        if d["kind"] == "photo_grip":  # direct corner/side/rotate handle on a ground photo (ui/photo_grips.py)
+            return self._photo_grip_drag_to(x, y)
         if d.get("room"):  # a room's box or a Wall pull (ui/roomtool.py)
             return self._room_drag_to(x, y)
         if d.get("turn"):  # Rotate turning one dimension, guide, sticker or the section plane (ui/turntools.py)
@@ -5474,6 +5506,10 @@ class MainWindow(ManualFramingTools, SmartAutomationTools, ShowcaseTools, Clipbo
             self.render_model()
             self.render_stickers()
             self.render_outlines()
+            if hasattr(self, "render_photo_grips"):
+                self.render_photo_grips(render=False)
+            if self.click_mode == "scalebld" and d["kind"] == "move" and hasattr(self, "_grip_refresh"):
+                self._grip_refresh(force=True)
         self.statusBar().showMessage(msg)
 
     def _begin_item_drag(self, hit):
@@ -5498,6 +5534,10 @@ class MainWindow(ManualFramingTools, SmartAutomationTools, ShowcaseTools, Clipbo
             lo, hi = np.minimum(lo, a[:2]), np.maximum(hi, b[:2])
         ctr, pos = (lo + hi) / 2, hit["pos"]
         kind = {"movebld": "move", "rotatebld": "rotate", "scalebld": "scale"}[self.click_mode]
+        photo_only = is_only_photo_grounds(self.project, bids, mids)
+        if kind == "scale" and photo_only:
+            # In Scale mode, pressing inside a flat ground photo away from its green grips moves it immediately
+            kind = "move"
         if kind == "scale":  # SketchUp: a corner holds the opposite corner still, Ctrl the middle
             ctr = self._scale_origin(lo, hi, pos, ctr)
         copy = None
@@ -5511,12 +5551,16 @@ class MainWindow(ManualFramingTools, SmartAutomationTools, ShowcaseTools, Clipbo
                       "axis": self._turn_axis_now() if kind == "rotate" else "z",  # arrows tilt (ui/turntools.py)
                       "r0": max(0.1, math.hypot(pos[0] - ctr[0], pos[1] - ctr[1])),
                       "base": self.project.item_pose(list(bids), list(mids))}
+        if photo_only:
+            self._drag["free_3d"] = False
         return True
 
     def _end_drag(self):
         d, self._drag = self._drag, None
         self._press_pos = None
         self._clear_lock_line()  # an arrow key's axis lock lasts one drag
+        if d["kind"] == "photo_grip":  # direct corner/side/rotate handle on a ground photo (ui/photo_grips.py)
+            return self._photo_grip_drag_end(d)
         if d.get("room"):  # a room's box or a Wall pull (ui/roomtool.py)
             return self._room_drag_end(d)
         if d.get("turn"):  # one dimension, guide, sticker or the section plane turned (ui/turntools.py)
@@ -5538,6 +5582,9 @@ class MainWindow(ManualFramingTools, SmartAutomationTools, ShowcaseTools, Clipbo
             self._shape_drag_commit(d)  # the drag only drew the building: the shape moved or turned now (freerect)
         repeated = self._pushpull_end(d) if d["kind"] in ("roof", "wall", "face") else None  # double click: again
         self._after_model_change()
+        self._photo_grip_last = None
+        if self.click_mode == "scalebld" and d["kind"] == "move" and hasattr(self, "_grip_refresh"):
+            self._grip_refresh(force=True)
         self._remember_drag(d)
         if repeated:
             self.statusBar().showMessage(repeated)
@@ -5755,6 +5802,9 @@ class MainWindow(ManualFramingTools, SmartAutomationTools, ShowcaseTools, Clipbo
     def _undo_redo(self, fn, done, nothing):
         if self._drag is not None:
             return
+        if getattr(self, "_photo_place", None) is not None:
+            self.cancel_photo_place()
+            return
         if self._cut_interrupted():  # Ctrl+Z while a Cut is under way cancels that shape only (ui/cuttools.py)
             self.statusBar().showMessage("The Cut under way was cancelled; nothing was undone")
             return
@@ -5766,6 +5816,7 @@ class MainWindow(ManualFramingTools, SmartAutomationTools, ShowcaseTools, Clipbo
         if not fn():
             self.statusBar().showMessage(nothing)
             return
+        self._photo_grip_last = None
         if getattr(self.project.data, "turned", None) is not scan:
             self._scan_moved()
         self._sync_color_buttons()

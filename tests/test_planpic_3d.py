@@ -7,10 +7,11 @@ import os
 
 import numpy as np
 import pytest
-from shapely.geometry import Point, Polygon, box
+from shapely.geometry import Polygon, box
 
 from postterra_sketchmapper import designs as ds
 from postterra_sketchmapper import rectpoly as rp
+from postterra_sketchmapper import room_ops
 from postterra_sketchmapper import rooms as rm
 from postterra_sketchmapper.planpic import convert
 from postterra_sketchmapper.planpic.model import Opening, Plan, Room, Scale, Wall
@@ -83,6 +84,9 @@ def test_line_plan_into_rooms():
 
     solid = prj.rooms_solid()
     assert solid is not None and solid.is_closed()
+    # Every placed opening group stands in at least one imported room wall.
+    placed_gids = {gid for r in prj.rooms for gid in prj.room_openings(r.id)}
+    assert placed_gids == {g.id for g in prj.groups}
 
 
 def test_one_undo_step():
@@ -189,15 +193,17 @@ def test_door_and_window_designs_and_skipped():
     plan = Plan(walls=walls, openings=openings, rooms=[room], scale=scale, thickness=20.0, origin_px=(0.0, 420.0))
 
     prj = _prj()
+    prj.layers.append(type(prj.layers[0])("Imported"))
+    prj.current_layer = "Imported"
     res = add_to_project(prj, plan, height=3.0)
     assert len(res.rooms) == 1
     assert res.doors == 2
     assert res.windows == 1
     assert res.skipped == 1
     assert prj.rooms[0].height == pytest.approx(3.0)
+    assert prj.rooms[0].layer == "Imported"
 
-    placed = [(key, np.asarray(g.matrix, float)[:3, 3]) for g, key, _vals in
-              __import__("postterra_sketchmapper.room_ops", fromlist=["wall_designs"]).wall_designs(prj)]
+    placed = [(key, np.asarray(g.matrix, float)[:3, 3]) for g, key, _vals in room_ops.wall_designs(prj)]
     keys = [k for k, _ in placed]
     assert keys.count("door_panel") == 1
     assert keys.count("door_sliding") == 1
@@ -207,6 +213,12 @@ def test_door_and_window_designs_and_skipped():
             assert origin[2] == pytest.approx(0.9)
         else:
             assert origin[2] == pytest.approx(ds.THRESHOLD)
+
+    # Low wall height (0.5 m): rooms still added, all openings cleanly skipped.
+    prj_low = _prj()
+    res_low = add_to_project(prj_low, plan, height=0.5)
+    assert len(res_low.rooms) == 1
+    assert res_low.doors == 0 and res_low.windows == 0 and res_low.skipped == len(openings)
 
 
 def test_render_plan_into_rooms():
@@ -220,3 +232,6 @@ def test_render_plan_into_rooms():
         assert rp.signed_area(r.outline) > 0.0
     solid = prj.rooms_solid()
     assert solid is not None and solid.is_closed()
+    # Every placed opening group stands in at least one imported room wall.
+    placed_gids = {gid for r in prj.rooms for gid in prj.room_openings(r.id)}
+    assert placed_gids == {g.id for g in prj.groups}

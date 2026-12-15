@@ -209,6 +209,21 @@ def test_add_to_model_button_hidden_when_rooms_off(qapp, monkeypatch):
     assert dlg.add_model_btn.isHidden()
 
 
+def test_add_to_model_adds_rooms(qapp):
+    from postterra_sketchmapper.project import Project
+
+    prj = Project()
+    prj.new_scene()
+    host = _DummyWin(project=prj)
+    dlg = fpd.FloorPlanDialog(host)
+    assert dlg.load_picture(LINE_PLAN) is True
+    assert dlg.add_to_model() is True
+    assert len(prj.rooms) == 6
+    assert host.refreshed is True
+    assert "6 rooms" in dlg.notes_label.text()
+    dlg.close()
+
+
 def test_open_floorplan_dialog_reuses_one_window(qapp):
     host = _DummyWin()
     d1 = fpd.open_floorplan_dialog(host, path=str(LINE_PLAN))

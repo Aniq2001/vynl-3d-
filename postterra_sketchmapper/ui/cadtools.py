@@ -1197,25 +1197,37 @@ class CadTools:
         self._suggest_compact()  # a heavy model: say how to make it lighter
 
     def import_dxf_dialog(self, path=None):
-        """Import an AutoCAD drawing: its closed outlines become buildings, on layers named after its layers. A
-        window first asks which layers, the height for outlines without one, and the drawing's unit."""
+        """Import an AutoCAD DXF or DWG drawing: its closed outlines become buildings, on layers named after its
+        layers. A window first asks which layers, the height for outlines without one, and the drawing's unit."""
         from .. import dxf_import
+        from .dwg_dialog import configured_converter, ensure_dwg_converter
 
         if self.is_presenting:
             self.leave_present()
         if not dxf_import.available():
-            return self.error("Importing DXF drawings needs the ezdxf package. Install it with:  "
+            return self.error("Importing AutoCAD drawings needs the ezdxf package. Install it with:  "
                               "python -m pip install ezdxf")
         if path is None:  # several can be picked: each asks for its layers in turn
-            paths = self._ask_open_paths("Import DXF drawings", "AutoCAD drawings (*.dxf);;All files (*)")
+            paths = self._ask_open_paths("Import AutoCAD drawings (DXF / DWG)",
+                                         "AutoCAD drawings (*.dxf *.dwg);;All files (*)")
             if len(paths) > 1:
+                if any(p.lower().endswith(".dwg") for p in paths):
+                    if ensure_dwg_converter(self, offer_dxf_fallback=False, mode="read") != "ready":
+                        paths = [p for p in paths if not p.lower().endswith(".dwg")]
+                        if not paths:
+                            return
                 return self.open_many(paths, self.import_dxf_dialog)
             path = paths[0] if paths else ""
             if not path:
                 return
         path = str(path)
+        conv = None
+        if path.lower().endswith(".dwg"):
+            if ensure_dwg_converter(self, offer_dxf_fallback=False, mode="read") != "ready":
+                return
+            conv = configured_converter()
         self.cancel_command(quiet=True)
-        self.run_task(f"Reading {Path(path).name}…", lambda: dxf_import.read_dxf(path),
+        self.run_task(f"Reading {Path(path).name}…", lambda: dxf_import.read_dxf(path, converter=conv),
                       lambda drawing: self._dxf_read(drawing, path))
 
     def _dxf_read(self, drawing, path):

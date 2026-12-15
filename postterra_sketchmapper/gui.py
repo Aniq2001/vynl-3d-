@@ -124,18 +124,18 @@ PROJECT_EXTS = (".ptsm", ".vynl")  # .vynl: projects saved before the rename sti
 MODEL_EXTS = set(model_exts())
 SCAN_EXTS = set(POINT_EXTS)  # point clouds (and CloudCompare / Cloud Mapper .bin) always open as a scan
 _SCAN_GLOBS = " ".join(f"*{e}" for e in sorted(SCAN_EXTS))
-DRAWING_EXTS = {".dxf"}  # AutoCAD drawings: their closed outlines are imported as buildings
+DRAWING_EXTS = {".dxf", ".dwg"}  # AutoCAD drawings: their closed outlines are imported as buildings
 EARTH_EXTS = {".kmz", ".kml"}  # Google Earth: models at their place, outlines as buildings, a pin as the place
 SLPK_EXTS = {".slpk"}  # ArcGIS scene layer packages: textured 3D models at their place
 SKYLINE_EXTS = {".3dml"}  # Skyline TerraExplorer 3D mesh layers: read through Skyline's converter (skyline3dml.py)
 PRESET_EXTS = {".ptpreset"}  # community presets: a door, a building, a material or a theme someone shared
 GEOTIFF_EXTS = set(PHOTO_GEOTIFF_EXTS)  # maps (GeoTIFF orthophotos): on the ground where they say
-_ALL_GLOBS = " ".join(["*.ptsm", "*.vynl", _SCAN_GLOBS, "*.dxf", "*.kmz", "*.kml", "*.slpk", "*.3dml", "*.gdbtable", "gdb",
+_ALL_GLOBS = " ".join(["*.ptsm", "*.vynl", _SCAN_GLOBS, "*.dxf", "*.dwg", "*.kmz", "*.kml", "*.slpk", "*.3dml", "*.gdbtable", "gdb",
                        "*.ptpreset", "*.tif", "*.tiff"]
                       + [f"*{e}" for e in sorted(MODEL_EXTS)])
 # the Open dialog: projects, scans, drawings and 3D models (both imported into the scene)
 OPEN_FILTER = (f"Everything it opens ({_ALL_GLOBS});;PostTerra SketchMapper project (*.ptsm *.vynl);;"
-               f"Scans: LAS, LAZ, BIN, XYZ, PTS ({_SCAN_GLOBS});;AutoCAD drawings (*.dxf);;"
+               f"Scans: LAS, LAZ, BIN, XYZ, PTS ({_SCAN_GLOBS});;AutoCAD drawings (*.dxf *.dwg);;"
                "Google Earth (*.kmz *.kml);;ArcGIS scene layer package (*.slpk);;Skyline 3D mesh layer (*.3dml);;"
                "Esri File Geodatabase: any file in the .gdb folder, or a .zip (*.gdbtable *.gdbtablx gdb *.zip);;"
                "SketchMapper preset (*.ptpreset);;GeoTIFF maps (*.tif *.tiff);;" + model_filter())
@@ -1593,7 +1593,7 @@ class MainWindow(ManualFramingTools, SmartAutomationTools, ShowcaseTools, Clipbo
                         "(Ctrl+Shift+O)")
         scan.clicked.connect(lambda: self.open_scan())
         v.addWidget(scan)
-        dxf = QtWidgets.QPushButton("Import a DXF drawing… (AutoCAD)")
+        dxf = QtWidgets.QPushButton("Import a DXF / DWG drawing… (AutoCAD)")
         dxf.setMinimumHeight(34)
         dxf.setCursor(Qt.PointingHandCursor)
         dxf.setToolTip("The closed outlines in an AutoCAD drawing become buildings, on layers named after the "
@@ -2136,7 +2136,7 @@ class MainWindow(ManualFramingTools, SmartAutomationTools, ShowcaseTools, Clipbo
         m.addSeparator()
         m.addAction("Open a scan… (LAS, LAZ, BIN, OBJ)", lambda: self.open_scan(), QtGui.QKeySequence("Ctrl+Shift+O"))
         m.addAction("Import 3D model…", lambda: self.import_model_dialog(), QtGui.QKeySequence("Ctrl+I"))
-        m.addAction("Import DXF drawing… (AutoCAD outlines)", lambda: self.import_dxf_dialog())
+        m.addAction("Import DXF / DWG drawing… (AutoCAD outlines)", lambda: self.import_dxf_dialog())
         m.addAction("Import preset file… (a shared door, building, material or theme)",
                     lambda: self.import_preset_dialog())
         m.addSeparator()
@@ -2734,7 +2734,7 @@ class MainWindow(ManualFramingTools, SmartAutomationTools, ShowcaseTools, Clipbo
         if ext in GEOTIFF_EXTS:  # a map (GeoTIFF orthophoto): on the ground where it says, else to line up
             return self.add_photo_ground_dialog(path)
         return self.error(f"{APP_NAME} can't open {Path(path).name}. It opens projects (.ptsm), scans "
-                          f"({', '.join(e[1:].upper() for e in sorted(SCAN_EXTS))}), AutoCAD drawings (DXF), "
+                          f"({', '.join(e[1:].upper() for e in sorted(SCAN_EXTS))}), AutoCAD drawings (DXF, DWG), "
                           "Google Earth files (KMZ, KML), File Geodatabases (GDB), ArcGIS scene layer packages (SLPK), "
                           "Skyline 3DML, GeoTIFF maps (TIF), community presets (.ptpreset) "
                           f"and 3D models ({', '.join(e[1:].upper() for e in sorted(MODEL_EXTS))}).")

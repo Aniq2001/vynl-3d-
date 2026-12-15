@@ -8,6 +8,7 @@ import numpy as np
 import pytest
 from PIL import Image, ImageDraw
 from PySide6 import QtCore, QtGui, QtWidgets
+from PySide6.QtCore import Qt
 from shapely.geometry import Polygon
 
 from postterra_sketchmapper import showcase as sc
@@ -393,14 +394,33 @@ def test_showcase_editor_dialog_and_screenshot(qapp, tmp_path):
 
 
 def test_showcase_tools_mixin_behavior_and_zero_clashes(qapp):
-    # Verify zero method clashes against gui.MainWindow
+    # Verify zero method clashes against gui.MainWindow (same rule as test_window_parts.py)
+    import inspect
     from postterra_sketchmapper import gui
-    from tests.test_window_parts import _clashes
 
     class _Combined(ShowcaseTools, gui.MainWindow):
         __module__ = "postterra_sketchmapper.gui"
 
-    assert _clashes(_Combined) == {}
+    owners: dict[str, list[type]] = {}
+    for cls in _Combined.__mro__:
+        if not cls.__module__.startswith("postterra_sketchmapper"):
+            continue
+        for name, value in cls.__dict__.items():
+            if not name.startswith("__") and callable(value):
+                owners.setdefault(name, []).append(cls)
+
+    def _hands_on(cls: type, name: str) -> bool:
+        try:
+            return f"super().{name}(" in inspect.getsource(cls.__dict__[name])
+        except (OSError, TypeError):
+            return False
+
+    clashes = {
+        n: [f"{c.__module__}.{c.__name__}" for c in parts]
+        for n, parts in owners.items()
+        if len(parts) > 1 and not all(_hands_on(c, n) for c in parts[:-1])
+    }
+    assert clashes == {}
 
     # Functional smoke test of ShowcaseTools on a lightweight Qt host
     class _MockCamera:
@@ -481,6 +501,8 @@ def test_showcase_tools_mixin_behavior_and_zero_clashes(qapp):
             self._sun_calls.append(int(val))
 
     win = _MockWin()
+    win.present_overlay.show()
+    qapp.processEvents()
     assert len(win.present_overlay.registered) == 1
     assert win.present_overlay.registered[0][1] == "top_right"
 
@@ -516,3 +538,87 @@ def test_showcase_tools_mixin_behavior_and_zero_clashes(qapp):
     assert not win.showcase_card.isVisible()
     assert win.present_overlay.sun_playing is False
     win.close()
+
+
+def test_showcase_dynamic_sky_integration(qapp):
+    """Verify ShowcaseTools._sc_apply_dynamic_sky drives gradient sky, compare & lights."""
+    class _MockLight:
+        def __init__(self, head: bool):
+            self._head = head
+            self.color = None
+            self.intensity = None
+
+        def LightTypeIsHeadlight(self):
+            return self._head
+
+        def SetColor(self, r, g, b):
+            self.color = (r, g, b)
+
+        def SetIntensity(self, val):
+            self.intensity = val
+
+    class _MockLightColl:
+        def __init__(self, items):
+            self._items = list(items)
+            self._idx = 0
+
+        def InitTraversal(self):
+            self._idx = 0
+
+        def GetNextItem(self):
+            if self._idx >= len(self._items):
+                return None
+            it = self._items[self._idx]
+            self._idx += 1
+            return it
+
+    class _MockRen:
+        def __init__(self):
+            self.grad = False
+            self.bg = None
+            self.bg2 = None
+            self.sun_light = _MockLight(False)
+            self.fill_light = _MockLight(True)
+
+        def SetGradientBackground(self, on):
+            self.grad = bool(on)
+
+        def SetBackground(self, r, g, b):
+            self.bg = (r, g, b)
+
+        def SetBackground2(self, r, g, b):
+            self.bg2 = (r, g, b)
+
+        def GetLights(self):
+            return _MockLightColl([self.sun_light, self.fill_light])
+
+    class _MockCompare:
+        def __init__(self):
+            self.active = True
+            self.bg = None
+
+        def set_background(self, bot, top):
+            self.bg = (bot, top)
+
+    class _Host(ShowcaseTools):
+        def __init__(self):
+            self.main_view = type("MV", (), {"renderer": _MockRen()})()
+            self.compare = _MockCompare()
+            self.renders = 0
+            self.plotter = type("PL", (), {"render": lambda _s: setattr(self, "renders", self.renders + 1)})()
+            self._sc_dynamic_sky = False
+
+        def _sun_params(self):
+            return (3.14, 172, 18.0)
+
+    host = _Host()
+    host._sc_apply_dynamic_sky(18 * 4)  # 18:00 Sunset / Golden Hour
+    assert host._sc_dynamic_sky is True
+    assert host.main_view.renderer.grad is True
+    assert host.main_view.renderer.bg is not None
+    assert host.main_view.renderer.bg2 is not None
+    assert host.compare.bg == (host.main_view.renderer.bg, host.main_view.renderer.bg2)
+    assert host.main_view.renderer.sun_light.color is not None
+    assert host.main_view.renderer.fill_light.intensity is not None
+    assert host.renders == 1
+

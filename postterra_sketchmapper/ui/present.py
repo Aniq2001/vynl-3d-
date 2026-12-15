@@ -4,6 +4,7 @@ time and Save picture. Everywhere else the mouse goes straight to the 3D view, s
 from __future__ import annotations
 
 import datetime as _dt
+from pathlib import Path
 
 from PySide6 import QtCore, QtGui, QtWidgets
 from PySide6.QtCore import Qt
@@ -46,6 +47,36 @@ _SUN_GROOVE_GRAD = (
     " stop:0.93 #312e81,"
     " stop:1.00 #1e293b)"
 )
+
+
+_OFFSCREEN_FONTS_LOADED = False
+
+
+def _ensure_offscreen_font(widget: QtWidgets.QWidget) -> None:
+    """Load a crisp TrueType UI font when Qt runs offscreen without platform fonts."""
+    global _OFFSCREEN_FONTS_LOADED
+    app = QtWidgets.QApplication.instance()
+    if app is None or app.platformName().lower() != "offscreen":
+        return
+    if not _OFFSCREEN_FONTS_LOADED:
+        _OFFSCREEN_FONTS_LOADED = True
+        for fpath in (
+            "C:/Windows/Fonts/segoeui.ttf",
+            "C:/Windows/Fonts/segoeuib.ttf",
+            "C:/Windows/Fonts/arial.ttf",
+            "C:/Windows/Fonts/arialbd.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+        ):
+            if Path(fpath).exists():
+                QtGui.QFontDatabase.addApplicationFont(fpath)
+    fams = QtGui.QFontDatabase.families()
+    for preferred in ("Segoe UI", "Arial", "DejaVu Sans"):
+        if preferred in fams:
+            font = QtGui.QFont(preferred, 9)
+            app.setFont(font)
+            widget.setFont(font)
+            break
 
 
 def present_subtitle(day: _dt.date) -> str:
@@ -203,6 +234,7 @@ class PresentBar(QtWidgets.QFrame):
         super().__init__(parent)
         self.setObjectName("PresentBar")
         self.setAttribute(Qt.WA_StyledBackground, True)
+        _ensure_offscreen_font(self)
         self._palette: dict = th.palette("light")
         self._active_preset: str = ""
         self._phase: str = "day"
@@ -213,7 +245,7 @@ class PresentBar(QtWidgets.QFrame):
 
         row_top = QtWidgets.QHBoxLayout()
         row_top.setContentsMargins(0, 0, 0, 0)
-        row_top.setSpacing(5)
+        row_top.setSpacing(6)
 
         self.turn_btn = QtWidgets.QToolButton(text="Turn around", checkable=True)
         self.turn_btn.setObjectName("PresentTurn")
@@ -430,7 +462,7 @@ class PresentBar(QtWidgets.QFrame):
             f"QFrame#PresentDivider {{ background: {div_col}; border: none; }}"
             f"QToolButton#PresentTurn, QToolButton#PresentTour, QToolButton#PresentExplore {{"
             f" color: {p['text']}; background: {btn_bg}; border: 1px solid {btn_bd};"
-            f" border-radius: 9px; padding: 3px 7px; font-size: 11px; font-weight: 600;"
+            f" border-radius: 9px; padding: 4px 8px; font-size: 11.5px; font-weight: 600;"
             f"}}"
             f"QToolButton#PresentTurn:hover, QToolButton#PresentTour:hover, QToolButton#PresentExplore:hover {{"
             f" background: {btn_hover}; border-color: {p['accent']};"
@@ -445,13 +477,13 @@ class PresentBar(QtWidgets.QFrame):
             f" background: {_EMERALD_HOVER}; border-color: {_EMERALD_BORDER};"
             f"}}"
             f"QWidget#Segmented QToolButton {{"
-            f" padding: 3px 7px; font-size: 11px;"
+            f" padding: 3px 7px; font-size: 11.5px;"
             f"}}"
             f"QToolButton#PresentSave {{"
             f" color: #ffffff;"
             f" background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 {_BLUE_TOP}, stop:1 {_BLUE});"
-            f" border: 1px solid {_BLUE}; border-radius: 9px; padding: 3px 9px;"
-            f" font-size: 11px; font-weight: 600;"
+            f" border: 1px solid {_BLUE}; border-radius: 9px; padding: 4px 10px;"
+            f" font-size: 11.5px; font-weight: 600;"
             f"}}"
             f"QToolButton#PresentSave:hover {{"
             f" background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #60a5fa, stop:1 {_BLUE_HOVER});"

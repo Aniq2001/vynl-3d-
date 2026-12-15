@@ -22,6 +22,7 @@ MIN_ROOM_M2 = 0.8  # smaller free spaces are not rooms (a shaft, a gap between t
 SKIRT_M = 0.9  # a strip narrower than this along the picture's outside is not a room (a render's white wall sides)
 _OUTSIDE_SHARE = 0.30  # how much of a strip's edge must touch the outside for it to be dropped
 _OUTSIDE_NEAR_PX = 2.0  # "touches the outside" means within this many pixels of it
+_SEAL_GAP_PX = 0.75  # mitred close radius (px) that seals <= 1.5 px wall/opening hairline leaks without rounding corners
 
 
 def _body(x0: float, y0: float, x1: float, y1: float, thickness: float) -> Polygon:
@@ -180,7 +181,19 @@ def rooms_from(walls: list[Wall], openings: list[Opening], outside: np.ndarray |
     if not bodies:
         return []
     mass = shapely.union_all(bodies)
-    filled = shapely.union_all([Polygon(p.exterior) for p in _polys(mass)])
+    # Seal sub-pixel / ~1 px hairline gaps between wall and opening faces (axis-aligned mitred close preserves exact
+    # 90-degree corners and room areas while preventing a 1 px jamb or corner leak from emptying or merging rooms).
+    expanded = mass.buffer(_SEAL_GAP_PX, join_style="mitre")
+    sealed = expanded.buffer(-_SEAL_GAP_PX, join_style="mitre")
+    if not sealed.is_valid:
+        sealed = sealed.buffer(0)
+    filled_exp = shapely.union_all([Polygon(p.exterior) for p in _polys(expanded)])
+    filled = filled_exp.buffer(-_SEAL_GAP_PX, join_style="mitre")
+    if not filled.is_valid:
+        filled = filled.buffer(0)
+    if sealed.is_empty or filled.is_empty:
+        sealed = mass
+        filled = shapely.union_all([Polygon(p.exterior) for p in _polys(mass)])
     out_geom = None
     footprint = filled
     if outside is not None and outside.any():
@@ -192,7 +205,7 @@ def rooms_from(walls: list[Wall], openings: list[Opening], outside: np.ndarray |
     m2_per_px2 = scale.sx * scale.sy
     m_per_px = math.sqrt(m2_per_px2)
     kept: list[tuple[Polygon, bool]] = []
-    for part in _polys(footprint.difference(mass)):
+    for part in _polys(footprint.difference(sealed)):
         if part.area * m2_per_px2 < MIN_ROOM_M2:
             continue
         if near_out is not None:

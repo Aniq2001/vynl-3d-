@@ -8,6 +8,8 @@ joins tiny breaks along the same line, and stretches wall ends to close corners 
 """
 from __future__ import annotations
 
+import math
+
 import numpy as np
 from scipy import ndimage
 
@@ -16,6 +18,12 @@ from .model import Wall
 # Typical thickness
 MIN_RUN_PX = 2                   # shortest dark run considered for wall thickness
 MAX_RUN_PX = 60                  # longest dark run considered for wall thickness
+THIN_PEAK_MAX = 3                # if the primary thickness peak is <= this, check for a distinct thick-wall peak
+THICK_PEAK_MIN = 5               # earliest run length considered for a structural wall peak over thin clutter
+THICK_PEAK_REL = 0.35            # thick peak height must be at least this fraction of the thin peak
+THICK_WEIGHT_SHARE = 0.35        # thick runs (>= THICK_PEAK_MIN) must carry at least this share of total run weight
+THICK_PEAK_SHARPNESS = 3.0       # thick peak must exceed this * median of smooth[THICK_PEAK_MIN:MAX_RUN_PX]
+THICK_VALLEY_RATIO = 0.75        # a valley below this * thick peak must separate thin and thick peaks
 
 # Morphology and piece filtering (multiples of typical thickness T)
 MIN_THIN_DROP_T = 4.0            # below this thickness, skip the square thin-line opening
@@ -34,11 +42,29 @@ JOIN_GAP_T = 1.7                 # collinear pieces closer than this * T are joi
 SNAP_DIST_T = 2.0                # stretch a free wall end to a perpendicular wall's far face when within this * T
 OVERLAP_JOIN_T = 0.1             # after corner stretching, collinear pieces that meet or overlap merge into one
 
+# Hollow / double-line CAD wall consolidation
+HOLLOW_MAX_T = 8.0               # only test for double-line hollow walls when T <= this
+HOLLOW_MIN_PAIRS = 4             # minimum matched parallel pairs across H and V
+HOLLOW_MIN_COVERAGE = 0.35       # matched pairs must cover at least this share of total extracted wall length
+HOLLOW_MAX_FILL = 0.65           # maximum dark-pixel ratio inside the cavity between paired outlines
+HOLLOW_MAX_PLAN_SHARE = 0.08     # W_sep must be <= this * min(plan_w, plan_h) so narrow rooms are not merged
+HOLLOW_OVERHANG_W = 1.6          # extend consolidated wall to an overhanging outer end when overhang <= this * W_sep
+HOLLOW_KEEP_THICK_SHARE = 0.55   # unpaired lines thinner than this * T_eff are dropped; thick solid walls stay
+
+# Sub-thickness collinear axis alignment and isolated stub suppression
+ALIGN_MAX_PX = 3.0               # cap on collinear axis alignment shift in pixels
+ALIGN_MAX_T = 0.30               # collinear axis alignment tolerance as a multiple of T
+STUB_MIN_WALLS = 6               # only drop isolated stubs when total wall count reaches at least this
+STUB_MAX_LEN_T = 3.5             # floating pieces shorter than this * T are stub candidates
+STUB_PERP_DIST_T = 2.5           # stub is kept if any perpendicular wall lies within this * T
+STUB_COLLINEAR_GAP_T = 18.0      # stub is kept if any collinear wall lies within opening reach (this * T)
+
 
 def typical_thickness(mask: np.ndarray) -> float:
     """The typical wall thickness in pixels: the dominant dark-run length in :data:`MIN_RUN_PX`..:data:`MAX_RUN_PX`
     across rows and columns, weighted by the pixels each run length accounts for (so thick walls beat thin drawing
-    lines). Returns ``0.0`` when the mask has no runs in range."""
+    lines). When heavy 2-3 px text/hatching/furniture dominates the histogram over a distinct sharp structural-wall
+    peak at >= 5 px, the structural peak is chosen. Returns ``0.0`` when the mask has no runs in range."""
     m = np.asarray(mask, dtype=bool)
     if m.ndim != 2 or not m.any():
         return 0.0
@@ -53,11 +79,23 @@ def typical_thickness(mask: np.ndarray) -> float:
         if lens.size:
             counts += np.bincount(lens, minlength=MAX_RUN_PX + 1)
     weights = counts * np.arange(MAX_RUN_PX + 1, dtype=np.float64)
-    if weights[MIN_RUN_PX:].sum() <= 0:
+    total_weight = float(weights[MIN_RUN_PX:].sum())
+    if total_weight <= 0:
         return 0.0
     # Smooth lightly over +/-1 px so anti-aliased edge jitter merges into one peak.
     smooth = np.convolve(weights, np.array([0.25, 0.5, 0.25]), mode="same")
     peak = int(np.argmax(smooth[MIN_RUN_PX:])) + MIN_RUN_PX
+    if peak <= THIN_PEAK_MAX and MAX_RUN_PX >= THICK_PEAK_MIN:
+        peak_thick = int(np.argmax(smooth[THICK_PEAK_MIN:MAX_RUN_PX + 1])) + THICK_PEAK_MIN
+        bg_med = float(np.median(smooth[THICK_PEAK_MIN:MAX_RUN_PX]))
+        valley = float(np.min(smooth[peak:peak_thick])) if peak_thick > peak else float(smooth[peak_thick])
+        if (
+            smooth[peak_thick] >= THICK_PEAK_REL * smooth[peak]
+            and float(weights[THICK_PEAK_MIN:].sum()) >= THICK_WEIGHT_SHARE * total_weight
+            and smooth[peak_thick] >= THICK_PEAK_SHARPNESS * bg_med
+            and valley < THICK_VALLEY_RATIO * smooth[peak_thick]
+        ):
+            peak = peak_thick
     lo = max(MIN_RUN_PX, peak - 1)
     hi = min(MAX_RUN_PX, peak + 1)
     win = weights[lo:hi + 1]
@@ -98,6 +136,14 @@ def find_walls(mask: np.ndarray, thickness: float) -> list[Wall]:
 
     hor = _merge_collinear(hor, T, OVERLAP_JOIN_T * T, thick_ratio=2.6)
     ver = _merge_collinear(ver, T, OVERLAP_JOIN_T * T, thick_ratio=2.6)
+
+    hor, ver, T_eff = _consolidate_hollow_walls(hor, ver, m, T)
+
+    hor = _align_wall_axes(hor, T_eff)
+    ver = _align_wall_axes(ver, T_eff)
+
+    hor, ver = _drop_isolated_stubs(hor, ver, T_eff)
+
     return hor + ver
 
 

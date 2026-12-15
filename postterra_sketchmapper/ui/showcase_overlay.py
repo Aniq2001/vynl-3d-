@@ -279,7 +279,7 @@ class ShowcaseCardOverlay(QtWidgets.QFrame):
         nav_row.setSpacing(6)
         self.prev_media_btn = QtWidgets.QToolButton()
         self.prev_media_btn.setObjectName("ShowcaseMediaNavBtn")
-        self.prev_media_btn.setText("◀")
+        self.prev_media_btn.setText("‹")
         self.prev_media_btn.setFixedSize(26, 24)
         self.prev_media_btn.setCursor(Qt.PointingHandCursor)
         self.prev_media_btn.clicked.connect(self.prev_media)
@@ -290,7 +290,7 @@ class ShowcaseCardOverlay(QtWidgets.QFrame):
 
         self.next_media_btn = QtWidgets.QToolButton()
         self.next_media_btn.setObjectName("ShowcaseMediaNavBtn")
-        self.next_media_btn.setText("▶")
+        self.next_media_btn.setText("›")
         self.next_media_btn.setFixedSize(26, 24)
         self.next_media_btn.setCursor(Qt.PointingHandCursor)
         self.next_media_btn.clicked.connect(self.next_media)
@@ -349,14 +349,14 @@ class ShowcaseCardOverlay(QtWidgets.QFrame):
         foot.setSpacing(8)
         self.prev_bldg_btn = QtWidgets.QToolButton()
         self.prev_bldg_btn.setObjectName("ShowcaseTourBtn")
-        self.prev_bldg_btn.setText("◀ Prev")
+        self.prev_bldg_btn.setText("‹ Prev")
         self.prev_bldg_btn.setCursor(Qt.PointingHandCursor)
         self.prev_bldg_btn.setToolTip("Fly to previous building")
         self.prev_bldg_btn.clicked.connect(self.prevBuildingRequested.emit)
 
         self.next_bldg_btn = QtWidgets.QToolButton()
         self.next_bldg_btn.setObjectName("ShowcaseTourBtn")
-        self.next_bldg_btn.setText("Next ▶")
+        self.next_bldg_btn.setText("Next ›")
         self.next_bldg_btn.setCursor(Qt.PointingHandCursor)
         self.next_bldg_btn.setToolTip("Fly to next building")
         self.next_bldg_btn.clicked.connect(self.nextBuildingRequested.emit)
@@ -436,6 +436,8 @@ class ShowcaseCardOverlay(QtWidgets.QFrame):
             item = self._units_rows_lay.takeAt(0)
             w = item.widget()
             if w is not None:
+                w.hide()
+                w.setParent(None)
                 w.deleteLater()
 
         if not units:
@@ -484,12 +486,16 @@ class ShowcaseCardOverlay(QtWidgets.QFrame):
         self._media_index = 0
 
         for btn in self.thumb_buttons:
+            btn.hide()
+            btn.setParent(None)
             btn.deleteLater()
         self.thumb_buttons.clear()
         while self._thumb_lay.count():
             item = self._thumb_lay.takeAt(0)
             w = item.widget()
             if w is not None:
+                w.hide()
+                w.setParent(None)
                 w.deleteLater()
 
         if not media:
@@ -652,7 +658,7 @@ class ShowcaseCardOverlay(QtWidgets.QFrame):
             }}
             QToolButton#ShowcaseMediaNavBtn {{
                 padding: 0px;
-                font-size: 10px;
+                font-size: 14px;
                 border-radius: 7px;
             }}
             QToolButton#ShowcaseEditBtn:hover, QToolButton#ShowcaseCloseBtn:hover,
@@ -895,7 +901,7 @@ class ShowcaseEditorDialog(QtWidgets.QDialog):
 
         # Units section
         units_head = QtWidgets.QHBoxLayout()
-        units_lbl = QtWidgets.QLabel("UNITS & PRICING SCHEDULE")
+        units_lbl = QtWidgets.QLabel("UNITS & PRICING")
         units_lbl.setObjectName("sectionLabel")
         units_head.addWidget(units_lbl)
         units_head.addStretch(1)
@@ -1214,7 +1220,9 @@ class ShowcaseEditorDialog(QtWidgets.QDialog):
             if not pix.isNull():
                 w = max(240, self.preview_label.width() - 8)
                 h = max(160, self.preview_label.height() - 8)
-                self.preview_label.setPixmap(_rounded_fit_pixmap(pix, w, h, radius=8.0, bg_color="#111622"))
+                pal = _palette_colors()
+                bg = "#f4f7fb" if item.kind == "floorplan" else pal["panel"]
+                self.preview_label.setPixmap(_rounded_fit_pixmap(pix, w, h, radius=8.0, bg_color=bg))
                 self.preview_label.setText("")
             else:
                 self.preview_label.setPixmap(QtGui.QPixmap())
@@ -1353,7 +1361,7 @@ class ShowcaseTools:
                 return
 
         card = getattr(self, "showcase_card", None)
-        if card is not None and card.isVisible():
+        if card is not None and not card.isHidden():
             self._sc_hide_card()
 
     def _sc_focus_building(self, bid: int, fly: bool = True) -> None:

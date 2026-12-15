@@ -29,6 +29,7 @@ from pathlib import Path
 from . import presets as pr
 
 RAW_BASE = "https://raw.githubusercontent.com/Anthony03s/sketchmapper-community/main/"
+CATALOG_KEY = "community/catalog_url"  # settings: custom GitHub repo (owner/repo) or HTTPS base URL
 RELAY_URL = ""  # the relay's address once it is deployed (community_service/SETUP.md); a setting overrides it
 RELAY_KEY = "community/relay_url"  # settings: the relay's address ("" = sharing not set up)
 AUTHOR_KEY = "community/author"  # settings: the name the user shares under (remembered)
@@ -40,6 +41,59 @@ NOT_SET_UP = ("Sharing is not set up yet: the community's relay address is missi
 OFFLINE = "No internet: the preset was not sent. Try again when you are online."
 _ID = re.compile(r"^[a-z0-9-]{1,48}$")
 _PATH = re.compile(r"^[A-Za-z0-9_-]+(?:/[A-Za-z0-9_.-]+)*$")
+_GH_SHORT = re.compile(r"^([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)(?:@([A-Za-z0-9_./-]+))?$")
+_GH_URL = re.compile(r"^https?://github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\.git)?(?:/tree/([A-Za-z0-9_./-]+))?/?$")
+
+
+def normalize_catalog_base(raw: str) -> str:
+    """Turn a GitHub shorthand (``owner/repo`` or ``owner/repo@branch``), a GitHub repo URL, or an HTTPS URL
+    into a normalized raw catalog base URL ending with ``/`` (or ``""`` when empty/invalid)."""
+    s = str(raw or "").strip()
+    if not s:
+        return ""
+    m = _GH_SHORT.match(s)
+    if m:
+        owner, repo, branch = m.group(1), m.group(2), m.group(3) or "main"
+        return f"https://raw.githubusercontent.com/{owner}/{repo}/{branch}/"
+    m = _GH_URL.match(s)
+    if m:
+        owner, repo, branch = m.group(1), m.group(2), m.group(3) or "main"
+        return f"https://raw.githubusercontent.com/{owner}/{repo}/{branch}/"
+    if s.startswith(("https://", "http://127.0.0.1", "http://localhost")):
+        if s.endswith("/index.json"):
+            s = s[:-len("index.json")]
+        return s if s.endswith("/") else s + "/"
+    return ""
+
+
+def probe_catalog_url(catalog_url: str = "", timeout: float = 6.0) -> dict:
+    """Live-check whether a Community catalog's ``index.json`` is reachable online."""
+    import urllib.error
+    import urllib.request
+
+    base = normalize_catalog_base(catalog_url) or RAW_BASE
+    url = base + "index.json"
+    req = urllib.request.Request(url, headers={"User-Agent": "PostTerra-SketchMapper/1.0"})
+    try:
+        with urllib.request.urlopen(req, timeout=float(timeout)) as resp:
+            code = int(getattr(resp, "status", 200))
+            raw = resp.read(2 * 1024 * 1024)
+        doc = json.loads(raw.decode("utf-8"))
+        if not isinstance(doc, dict) or not isinstance(doc.get("presets"), list):
+            return {"ok": False, "status_code": code, "url": url, "preset_count": 0,
+                    "reason": "Connected, but index.json does not contain a valid presets list."}
+        count = len(doc["presets"])
+        return {"ok": True, "status_code": code, "url": url, "preset_count": count,
+                "reason": f"Online — {count} preset{'s' if count != 1 else ''} ready to download."}
+    except urllib.error.HTTPError as e:
+        if e.code == 404:
+            return {"ok": False, "status_code": 404, "url": url, "preset_count": 0,
+                    "reason": "Catalog repository or index.json was not found on GitHub yet (HTTP 404)."}
+        return {"ok": False, "status_code": int(e.code), "url": url, "preset_count": 0,
+                "reason": f"Server returned HTTP {e.code}."}
+    except Exception as e:
+        return {"ok": False, "status_code": None, "url": url, "preset_count": 0,
+                "reason": f"Could not reach server ({type(e).__name__}). Check your internet connection."}
 
 
 @dataclass
@@ -103,12 +157,27 @@ class Community:
     """The community's presets as this computer knows them, kept in *folder* (index.json, presets/<id>.ptpreset,
     thumbs/<id>.png, shared.json). *relay_url* "" = sharing is not set up. *now*: the clock (tests)."""
 
-    def __init__(self, fetcher, folder, relay_url: str = "", now=time.time):
+    def __init__(self, fetcher, folder, relay_url: str = "", now=time.time, raw_base: str = ""):
         self.fetcher = fetcher
         self.folder = Path(folder)
         self.relay_url = str(relay_url or "").strip().rstrip("/")
+        self._raw_base = normalize_catalog_base(raw_base)
         self.now = now
         self._catalogue = None
+
+    @property
+    def catalog_base(self) -> str:
+        """The active online catalog base URL (custom setting if configured, else module RAW_BASE)."""
+        return self._raw_base or RAW_BASE
+
+    def set_endpoints(self, catalog_url: str = "", relay_url: str | None = None) -> None:
+        """Update the online catalog base URL and/or relay URL live (clears stale index cache if URL changed)."""
+        new_base = normalize_catalog_base(catalog_url)
+        if new_base != self._raw_base:
+            self._raw_base = new_base
+            self._index_path().unlink(missing_ok=True)
+        if relay_url is not None:
+            self.relay_url = str(relay_url or "").strip().rstrip("/")
 
     # ------------------------------------------------------------------ the list
     def _index_path(self) -> Path:
@@ -187,7 +256,7 @@ class Community:
             self._prune_published_local({e.id for e in remote}, {e.sha256 for e in remote})
             done(self.entries(), "online")
 
-        self.fetcher.get(RAW_BASE + "index.json", got)
+        self.fetcher.get(self.catalog_base + "index.json", got)
 
     def _prune_published_local(self, listed_ids: set, listed_hashes: set) -> None:
         """Drop locally kept pending/shared copies once the same preset is live in the approved catalog."""
@@ -234,7 +303,7 @@ class Community:
             _write_atomic(path, bytes(data))
             done(bytes(data))
 
-        self.fetcher.get(RAW_BASE + entry.thumb, got)
+        self.fetcher.get(self.catalog_base + entry.thumb, got)
 
     def _preset_path(self, entry: Entry) -> Path:
         sub = "local" if entry.local else "presets"
@@ -326,7 +395,7 @@ class Community:
                 _write_atomic(path, data)
             done(preset, status)
 
-        self.fetcher.get(RAW_BASE + entry.file, got)
+        self.fetcher.get(self.catalog_base + entry.file, got)
 
     def _checked(self, data: bytes) -> tuple:
         try:
@@ -413,14 +482,204 @@ def export_checks(folder) -> None:
     (folder / "catalogue" / "designs.json").write_text(json.dumps(catalogue(), indent=1), encoding="utf-8")
 
 
+def _render_starter_thumb(parts, size: int = pr.THUMB) -> bytes:
+    """Render a crisp deterministic isometric PNG thumbnail (256x256) from design MeshParts (zero Qt)."""
+    import io
+    import numpy as np
+    from PIL import Image, ImageDraw
+
+    im = Image.new("RGBA", (size, size), (240, 244, 250, 255))
+    draw = ImageDraw.Draw(im)
+    # Soft vertical sky backdrop
+    for y in range(size):
+        t = y / max(1, size - 1)
+        r = int(230 + 18 * t)
+        g = int(237 + 13 * t)
+        b = int(247 + 6 * t)
+        draw.line([(0, y), (size, y)], fill=(r, g, b, 255))
+
+    tris = []
+    cols = []
+    for p in parts:
+        v = np.asarray(p.vertices, float)
+        f = np.asarray(p.faces, np.int64)
+        if not len(v) or not len(f):
+            continue
+        col = tuple(int(c) for c in (p.color if p.color is not None else (160, 175, 195)))[:3]
+        t_arr = v[f]
+        tris.append(t_arr)
+        cols.append(np.tile(np.array(col, float), (len(t_arr), 1)))
+
+    if tris:
+        T = np.concatenate(tris, axis=0)
+        C = np.concatenate(cols, axis=0)
+        # Keep render fast if huge mesh
+        if len(T) > 4500:
+            step = max(1, len(T) // 4500)
+            T = T[::step]
+            C = C[::step]
+        # Isometric projection (azimuth 38 deg, elevation 26 deg)
+        az = np.radians(38.0)
+        el = np.radians(26.0)
+        ca, sa = np.cos(az), np.sin(az)
+        ce, se = np.cos(el), np.sin(el)
+        right = np.array([ca, sa, 0.0])
+        up = np.array([-sa * se, ca * se, ce])
+        view = np.array([sa * ce, -ca * ce, se])
+
+        px = T @ right
+        py = T @ up
+        pz = T @ view
+        lo_x, hi_x = float(px.min()), float(px.max())
+        lo_y, hi_y = float(py.min()), float(py.max())
+        span = max(hi_x - lo_x, hi_y - lo_y, 1e-3)
+        pad = size * 0.12
+        scale = (size - 2.0 * pad) / span
+        ox = 0.5 * size - 0.5 * (lo_x + hi_x) * scale
+        oy = 0.5 * size + 0.5 * (lo_y + hi_y) * scale
+
+        # Simple directional shading
+        n = np.cross(T[:, 1] - T[:, 0], T[:, 2] - T[:, 0])
+        nl = np.linalg.norm(n, axis=1, keepdims=True) + 1e-12
+        n = n / nl
+        light = np.array([0.45, -0.55, 0.70])
+        light /= np.linalg.norm(light)
+        shade = 0.52 + 0.48 * np.abs(n @ light)
+        order = np.argsort(pz.mean(axis=1))
+        for idx in order:
+            pts = [
+                (float(px[idx, k] * scale + ox), float(-py[idx, k] * scale + oy))
+                for k in range(3)
+            ]
+            s = float(shade[idx])
+            rgb = tuple(max(0, min(255, int(C[idx, k] * s))) for k in range(3)) + (255,)
+            draw.polygon(pts, fill=rgb)
+
+    buf = io.BytesIO()
+    im.convert("RGB").save(buf, format="PNG")
+    return buf.getvalue()
+
+
+STARTER_PRESETS: tuple[tuple[str, str, str, list[str]], ...] = (
+    ("aframe_cabin", "A-Frame Cabin (Finished)", "Timber & matte-black metal A-Frame cabin on raised piers with front deck.", ["cabin", "aframe", "timber"]),
+    ("aframe_frame", "A-Frame Cabin Frame Stage", "Structural timber & C-purlin A-Frame skeleton for stage-by-stage framing.", ["aframe", "frame", "structure"]),
+    ("steel_cpurlin", "Galvanized C-Purlin (2x4)", "Cold-formed galvanized steel lipped C-purlin channel for roof & wall framing.", ["steel", "purlin", "framing"]),
+    ("house_malay", "Malay Stilt House", "Traditional elevated timber Malay stilt house with pitched roof and veranda.", ["malay", "house", "heritage"]),
+    ("shophouse", "Heritage Shophouse", "Two-storey shophouse bay with five-foot walkway and pitched clay roof.", ["shophouse", "commercial", "heritage"]),
+    ("villa", "Modern Tropical Villa", "Contemporary architectural villa with clean massing and generous glazing.", ["villa", "modern", "residential"]),
+    ("longhouse_section", "Iban Longhouse Section", "Modular Borneo longhouse structural bay on raised timber stilts.", ["longhouse", "sarawak", "heritage"]),
+    ("pergola", "Garden Timber Pergola", "Open timber shade pergola for courtyards, decks, and resort pathways.", ["pergola", "outdoor", "timber"]),
+)
+
+
+def build_starter_catalog(output_dir, author: str = "PostTerra Team",
+                          repo_slug: str = "Anthony03s/sketchmapper-community") -> dict:
+    """Build a complete, publish-ready public GitHub Community catalog folder containing ``index.json``,
+    ``README.md``, validated ``.ptpreset`` files, 256px PNG thumbnails, and ``publish_to_github.ps1``."""
+    import io
+    import zipfile
+    from . import designs as ds
+    from .preset_use import catalogue as _build_catalogue
+
+    out = Path(output_dir)
+    out.mkdir(parents=True, exist_ok=True)
+    cat = _build_catalogue()
+    by_key = {d.key: d for d in ds.DESIGNS}
+    today = datetime.date.today().isoformat()
+    now_iso = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    rows: list[dict] = []
+    for design_key, title, desc, tags in STARTER_PRESETS:
+        d = by_key.get(design_key)
+        if d is None or design_key not in ds.BUILDERS:
+            continue
+        parts = ds.build(design_key)
+        thumb_png = _render_starter_thumb(parts)
+        values = {p.key: float(p.default) for p in d.params}
+        meta = {
+            "format": pr.FORMAT,
+            "kind": "design",
+            "name": title[:pr.MAX_NAME],
+            "category": d.category,
+            "author": str(author or "PostTerra Team")[:pr.MAX_AUTHOR],
+            "description": desc[:pr.MAX_DESCRIPTION],
+            "tags": list(tags)[:pr.MAX_TAGS],
+            "licence": pr.LICENCE,
+            "created": today,
+            "design": {"key": design_key, "values": values, "parts": {}},
+        }
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as z:
+            z.writestr("preset.json", json.dumps(meta, indent=1))
+            z.writestr("thumb.png", thumb_png)
+        blob = buf.getvalue()
+        # Validate every single generated preset with SketchMapper's strict checker
+        pr.read_preset(blob, cat)
+        digest = hashlib.sha256(blob).hexdigest()
+        pid = _local_id(title, digest)
+        pdir = out / "presets" / pid
+        pdir.mkdir(parents=True, exist_ok=True)
+        rel_file = f"presets/{pid}/{pid}{pr.SUFFIX}"
+        rel_thumb = f"presets/{pid}/thumb.png"
+        _write_atomic(out / rel_file, blob)
+        _write_atomic(out / rel_thumb, thumb_png)
+        rows.append({
+            "id": pid,
+            "kind": "design",
+            "name": meta["name"],
+            "category": meta["category"],
+            "author": meta["author"],
+            "tags": meta["tags"],
+            "description": meta["description"],
+            "thumb": rel_thumb,
+            "file": rel_file,
+            "size": len(blob),
+            "sha256": digest,
+            "created": today,
+        })
+
+    index_doc = {"format": 1, "updated": now_iso, "presets": rows}
+    _write_atomic(out / "index.json", json.dumps(index_doc, indent=2).encode("utf-8"))
+
+    # Copy public README if available
+    src_readme = Path(__file__).resolve().parent.parent / "community_service" / "public" / "README.md"
+    if src_readme.is_file():
+        shutil.copyfile(src_readme, out / "README.md")
+
+    # Write a 1-click PowerShell publish script for GitHub
+    ps1 = (
+        f"# Publish PostTerra SketchMapper Community Catalog to GitHub\n"
+        f"# 1. Create an empty PUBLIC repo at: https://github.com/new?name={repo_slug.split('/')[-1]}&visibility=public\n"
+        f"# 2. Run this script in PowerShell from this folder.\n"
+        f"$ErrorActionPreference = 'Stop'\n"
+        f"if (-not (Test-Path .git)) {{ git init -b main }}\n"
+        f"git add -A\n"
+        f"git commit -m 'Publish SketchMapper online community catalog ({len(rows)} starter presets)'\n"
+        f"git remote remove origin 2>$null\n"
+        f"git remote add origin https://github.com/{repo_slug}.git\n"
+        f"git push -u origin main\n"
+        f"Write-Host 'Done! Your Community catalog is now LIVE online at https://raw.githubusercontent.com/{repo_slug}/main/index.json'\n"
+    )
+    _write_atomic(out / "publish_to_github.ps1", ps1.encode("utf-8"))
+    return {"folder": str(out), "count": len(rows), "index_path": str(out / "index.json"), "presets": rows}
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(prog="python -m postterra_sketchmapper.community",
-                                     description="Community presets: files for the review jobs.")
-    parser.add_argument("--export-checks", metavar="DIR", required=True,
-                        help="write tools/presets.py and catalogue/designs.json into DIR (the intake checkout)")
+                                     description="Community presets: review jobs and starter online catalog.")
+    group = parser.add_mutually_exclusive_group(required=True)
+    group.add_argument("--export-checks", metavar="DIR",
+                       help="write tools/presets.py and catalogue/designs.json into DIR (the intake checkout)")
+    group.add_argument("--build-starter", metavar="DIR",
+                       help="build a publish-ready online catalog (index.json + starter .ptpreset files) in DIR")
+    parser.add_argument("--author", default="PostTerra Team", help="Author name for --build-starter presets")
     args = parser.parse_args(argv)
-    export_checks(args.export_checks)
-    print(f"Wrote tools/presets.py and catalogue/designs.json in {args.export_checks}")
+    if args.export_checks:
+        export_checks(args.export_checks)
+        print(f"Wrote tools/presets.py and catalogue/designs.json in {args.export_checks}")
+    else:
+        res = build_starter_catalog(args.build_starter, author=args.author)
+        print(f"Built online starter catalog with {res['count']} presets in {res['folder']}")
     return 0
 
 

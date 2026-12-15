@@ -120,6 +120,7 @@ class CommunityView(QtWidgets.QWidget):
     chosen = QtCore.Signal(object)  # the Entry clicked
     share_clicked = QtCore.Signal()
     refresh_clicked = QtCore.Signal()
+    online_setup_clicked = QtCore.Signal()
     remove_clicked = QtCore.Signal(object)  # the Entry whose download goes
 
     def __init__(self, parent=None):
@@ -143,6 +144,11 @@ class CommunityView(QtWidgets.QWidget):
         self.share_btn.setToolTip("Share what is selected with everyone (Anthony or Aniq looks at it first)")
         self.share_btn.clicked.connect(self.share_clicked.emit)
         row.addWidget(self.share_btn)
+        self.online_btn = QtWidgets.QToolButton()
+        self.online_btn.setText("Online setup…")
+        self.online_btn.setToolTip("Connect an online GitHub community catalog or build the starter catalog")
+        self.online_btn.clicked.connect(self.online_setup_clicked.emit)
+        row.addWidget(self.online_btn)
         lay.addLayout(row)
         self.grid = QtWidgets.QGridLayout()
         self.grid.setContentsMargins(0, 0, 0, 0)

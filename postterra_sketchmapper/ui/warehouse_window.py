@@ -1130,6 +1130,8 @@ class WarehouseWindow(QtWidgets.QDialog):
         self.community_page.refresh_clicked.connect(lambda: host.refresh_community(force=True))
         self.community_page.chosen.connect(lambda e: host.start_preset(e))
         self.community_page.share_clicked.connect(lambda: host.share_selection())
+        if hasattr(self.community_page, "online_setup_clicked") and hasattr(host, "open_community_online_setup"):
+            self.community_page.online_setup_clicked.connect(lambda: host.open_community_online_setup())
         self.community_page.remove_clicked.connect(lambda e: host._remove_community_download(e))
         self.stack.addWidget(self.community_page)
         gal_lay.addWidget(self.stack)

@@ -71,9 +71,10 @@ class CommunityTools:
             from .mappicker import NetworkFetcher
 
             relay = store.settings().value(cm.RELAY_KEY, "") or cm.RELAY_URL
+            catalog = store.settings().value(cm.CATALOG_KEY, "") or ""
             folder = store.app_data_dir() / "community"
             fetcher = NetworkFetcher(self, cache_dir=folder / "web_cache")  # a child of the window: never GC'd early
-            c = self._community = cm.Community(fetcher, folder, str(relay))
+            c = self._community = cm.Community(fetcher, folder, str(relay), raw_base=str(catalog))
         return c
 
     def _wire_community(self, panel):
@@ -83,7 +84,15 @@ class CommunityTools:
         view.refresh_clicked.connect(lambda: self.refresh_community(force=True))
         view.chosen.connect(self.start_preset)
         view.share_clicked.connect(self.share_selection)
+        if hasattr(view, "online_setup_clicked"):
+            view.online_setup_clicked.connect(self.open_community_online_setup)
         view.remove_clicked.connect(self._remove_community_download)
+
+    def open_community_online_setup(self) -> QtWidgets.QDialog:
+        """Open the Online Community Catalog setup dialog (test live status, set repo/URL, build starter catalog)."""
+        dlg = CommunityOnlineDialog(self, parent=self)
+        dlg.exec()
+        return dlg
 
     def _community_view(self):
         panel = getattr(self, "designs_panel", None)
@@ -553,3 +562,123 @@ class CommunityTools:
         panel = getattr(self, "designs_panel", None)
         if panel is not None:
             panel.show_kind(COMMUNITY, clear_search=True)
+
+
+class CommunityOnlineDialog(QtWidgets.QDialog):
+    """Configure, test, and publish the online 3D Warehouse Community catalog (GitHub + Cloudflare relay)."""
+
+    def __init__(self, win, parent=None):
+        qparent = parent if isinstance(parent, QtWidgets.QWidget) else (
+            win if isinstance(win, QtWidgets.QWidget) else None
+        )
+        super().__init__(qparent)
+        self._win = win
+        self.setWindowTitle("3D Warehouse Community — Online Catalog Setup")
+        self.setMinimumWidth(560)
+
+        lay = QtWidgets.QVBoxLayout(self)
+        lay.setContentsMargins(16, 14, 16, 14)
+        lay.setSpacing(10)
+
+        title = QtWidgets.QLabel("Online Community Catalog")
+        title.setStyleSheet("font-size: 15px; font-weight: 700;")
+        lay.addWidget(title)
+
+        info = QtWidgets.QLabel(
+            "Connect SketchMapper's Community tab to any public GitHub repository (e.g. "
+            "<b>Anthony03s/sketchmapper-community</b>) or HTTPS catalog URL hosting <code>index.json</code>."
+        )
+        info.setWordWrap(True)
+        lay.addWidget(info)
+
+        self.status_lbl = QtWidgets.QLabel("Click 'Test Connection' to check the live catalog URL.")
+        self.status_lbl.setWordWrap(True)
+        self.status_lbl.setStyleSheet("padding: 8px 10px; border-radius: 8px; background: rgba(128,128,128,0.12);")
+        lay.addWidget(self.status_lbl)
+
+        form = QtWidgets.QFormLayout()
+        form.setSpacing(8)
+        cur_cat = str(store.settings().value(cm.CATALOG_KEY, "") or "")
+        cur_relay = str(store.settings().value(cm.RELAY_KEY, "") or cm.RELAY_URL or "")
+
+        self.catalog_edit = QtWidgets.QLineEdit(cur_cat)
+        self.catalog_edit.setPlaceholderText("Anthony03s/sketchmapper-community  (or https://.../)")
+        self.relay_edit = QtWidgets.QLineEdit(cur_relay)
+        self.relay_edit.setPlaceholderText("https://sketchmapper-community-relay.<name>.workers.dev (optional)")
+        form.addRow("Catalog repo / URL:", self.catalog_edit)
+        form.addRow("Share relay URL:", self.relay_edit)
+        lay.addLayout(form)
+
+        # Quick helper box for first-time publishing
+        box = QtWidgets.QGroupBox("Publish your online catalog in 2 steps")
+        bl = QtWidgets.QVBoxLayout(box)
+        bl.setSpacing(6)
+        hint = QtWidgets.QLabel(
+            "1. Create a public GitHub repo named <b>sketchmapper-community</b>.<br>"
+            "2. Click <b>Build Starter Catalog Folder…</b> to generate 8 ready-to-use architectural presets "
+            "(<code>index.json</code>, thumbnails &amp; <code>publish_to_github.ps1</code>) and push them to GitHub."
+        )
+        hint.setWordWrap(True)
+        bl.addWidget(hint)
+        quick_row = QtWidgets.QHBoxLayout()
+        self.github_btn = QtWidgets.QPushButton("1. Create GitHub Repo ↗")
+        self.github_btn.clicked.connect(self._open_github_new)
+        self.starter_btn = QtWidgets.QPushButton("2. Build Starter Catalog Folder…")
+        self.starter_btn.clicked.connect(self._build_starter)
+        quick_row.addWidget(self.github_btn)
+        quick_row.addWidget(self.starter_btn)
+        bl.addLayout(quick_row)
+        lay.addWidget(box)
+
+        btns = QtWidgets.QHBoxLayout()
+        self.test_btn = QtWidgets.QPushButton("Test Connection")
+        self.test_btn.clicked.connect(self._test_connection)
+        btns.addWidget(self.test_btn)
+        btns.addStretch(1)
+        cancel_btn = QtWidgets.QPushButton("Cancel")
+        cancel_btn.clicked.connect(self.reject)
+        self.save_btn = QtWidgets.QPushButton("Save & Go Online")
+        self.save_btn.setDefault(True)
+        self.save_btn.clicked.connect(self._save_and_connect)
+        btns.addWidget(cancel_btn)
+        btns.addWidget(self.save_btn)
+        lay.addLayout(btns)
+
+    def _test_connection(self) -> dict:
+        res = cm.probe_catalog_url(self.catalog_edit.text().strip())
+        if res["ok"]:
+            self.status_lbl.setStyleSheet("padding: 8px 10px; border-radius: 8px; background: rgba(34,197,94,0.18); color: #16a34a; font-weight: 600;")
+            self.status_lbl.setText(f"● {res['reason']}\n{res['url']}")
+        else:
+            self.status_lbl.setStyleSheet("padding: 8px 10px; border-radius: 8px; background: rgba(245,158,11,0.18); color: #b45309; font-weight: 600;")
+            self.status_lbl.setText(f"● {res['reason']}\n{res['url']}")
+        return res
+
+    def _open_github_new(self) -> None:
+        url = QtCore.QUrl("https://github.com/new?name=sketchmapper-community&visibility=public")
+        QtGui.QDesktopServices.openUrl(url)
+
+    def _build_starter(self) -> None:
+        folder = QtWidgets.QFileDialog.getExistingDirectory(self, "Choose folder for starter online catalog")
+        if not folder:
+            return
+        author = str(store.settings().value(cm.AUTHOR_KEY, "") or "PostTerra Team")
+        raw_slug = self.catalog_edit.text().strip()
+        slug = raw_slug if "/" in raw_slug and not raw_slug.startswith("http") else "Anthony03s/sketchmapper-community"
+        res = cm.build_starter_catalog(folder, author=author, repo_slug=slug)
+        self.status_lbl.setStyleSheet("padding: 8px 10px; border-radius: 8px; background: rgba(37,99,235,0.16); color: #1d4ed8; font-weight: 600;")
+        self.status_lbl.setText(
+            f"Built {res['count']} validated presets + index.json + publish_to_github.ps1 in:\n{res['folder']}"
+        )
+
+    def _save_and_connect(self) -> None:
+        raw_cat = self.catalog_edit.text().strip()
+        raw_relay = self.relay_edit.text().strip()
+        box = store.settings()
+        box.setValue(cm.CATALOG_KEY, raw_cat)
+        box.setValue(cm.RELAY_KEY, raw_relay)
+        if hasattr(self._win, "community"):
+            self._win.community.set_endpoints(raw_cat, raw_relay)
+        if hasattr(self._win, "refresh_community"):
+            self._win.refresh_community(force=True)
+        self.accept()

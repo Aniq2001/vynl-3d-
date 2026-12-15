@@ -542,7 +542,7 @@ def _escalator_lane_parts(
     z_low_raw = h0 + t * step_h - 0.015
     z_top_raw = h0 + (t + 1.0) * step_h + 0.008
     sz0 = np.clip(z_low_raw, h0, h)
-    sz1 = np.maximum(sz0, np.minimum(h + 0.012, z_top_raw))
+    sz1 = np.maximum(sz0, np.minimum(h + 0.008, z_top_raw))
     # Collapse completely hidden slots at comb seams to zero thickness.
     sz1 = np.where(active, sz1, sz0)
 
@@ -563,10 +563,12 @@ def _escalator_lane_parts(
 
     # Crisp safety-yellow step-nose demarcation strips moving with each step.
     nose_depth = min(0.042, 0.15 * g)
+    comb_z = h0 + 0.02
+    nose_active = active & ((sz1 + 0.005) > (comb_z + 1e-5))
     ny0 = sy0
-    ny1 = np.minimum(sy1, sy0 + nose_depth)
-    nz0 = np.where(active, np.maximum(sz0, sz1 - 0.012), sz0)
-    nz1 = np.where(active, sz1 + 0.005, sz0)
+    ny1 = np.where(nose_active, np.minimum(sy1, sy0 + nose_depth), sy0)
+    nz0 = np.where(nose_active, np.maximum(comb_z, np.maximum(sz0, sz1 - 0.012)), comb_z)
+    nz1 = np.where(nose_active, np.maximum(nz0, sz1 + 0.005), comb_z)
     nx0 = np.full(len(k), x0 - w / 2 + 0.008, dtype=np.float64)
     nx1 = np.full(len(k), x0 + w / 2 - 0.008, dtype=np.float64)
     nose_vf = _boxes_mesh(nx0, nx1, ny0, ny1, nz0, nz1)

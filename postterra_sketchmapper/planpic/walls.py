@@ -1,0 +1,311 @@
+"""Finding straight horizontal and vertical walls in the straightened stroke mask.
+
+The straightened picture has every wall aligned with the pixel grid, alongside thin drawing lines (furniture, text,
+door swings, window glazing, dimension lines) and small blobs. This module measures the typical wall thickness from
+run lengths of dark strokes, strips thin lines and short blobs, turns horizontal and vertical runs into square
+:class:`~postterra_sketchmapper.planpic.model.Wall` rectangles (splitting wherever a wall steps or changes thickness),
+joins tiny breaks along the same line, and stretches wall ends to close corners and T-junctions. No Qt here.
+"""
+from __future__ import annotations
+
+import numpy as np
+from scipy import ndimage
+
+from .model import Wall
+
+# Typical thickness
+MIN_RUN_PX = 2                   # shortest dark run considered for wall thickness
+MAX_RUN_PX = 60                  # longest dark run considered for wall thickness
+
+# Morphology and piece filtering (multiples of typical thickness T)
+MIN_THIN_DROP_T = 4.0            # below this thickness, skip the square thin-line opening
+THIN_OPEN_SHARE = 0.35           # square opening side = this * T (drops drawing lines, keeps thinner interior walls)
+LINE_OPEN_SHARE = 1.8            # 1 x L line opening length = this * T (extracts straight wall runs)
+MAX_WALL_THICK_T = 2.8           # runs thicker than this * T are crossings or solid blobs, not a wall cross-section
+JUMP_T = 0.5                     # split a ribbon where its middle or thickness jumps by more than this * T
+MIN_WALL_LEN_T = 1.5             # drop wall pieces shorter than this * T
+MIN_ASPECT = 1.5                 # drop blob-like pieces whose length is less than this * their own thickness
+
+# Joining and corner closing (multiples of T)
+COLLINEAR_OFFSET_T = 0.5         # two pieces count as on the same line when their centres are within this * T
+THICK_RATIO_MAX = 1.8            # collinear pieces merge only when their thicknesses are within this factor
+JOIN_GAP_T = 0.6                 # collinear pieces closer than this * T are joined (noise / crack)
+SNAP_DIST_T = 1.5                # stretch a free wall end to a perpendicular wall's far face when within this * T
+OVERLAP_JOIN_T = 0.1             # after corner stretching, collinear pieces that meet or overlap merge into one
+
+
+def typical_thickness(mask: np.ndarray) -> float:
+    """The typical wall thickness in pixels: the dominant dark-run length in :data:`MIN_RUN_PX`..:data:`MAX_RUN_PX`
+    across rows and columns, weighted by the pixels each run length accounts for (so thick walls beat thin drawing
+    lines). Returns ``0.0`` when the mask has no runs in range."""
+    m = np.asarray(mask, dtype=bool)
+    if m.ndim != 2 or not m.any():
+        return 0.0
+    counts = np.zeros(MAX_RUN_PX + 1, dtype=np.int64)
+    for arr in (m, m.T):
+        padded = np.pad(arr, ((0, 0), (1, 1)), constant_values=False)
+        diff = np.diff(padded.astype(np.int8), axis=1)
+        starts = np.flatnonzero(diff == 1)
+        ends = np.flatnonzero(diff == -1)
+        lens = ends - starts
+        lens = lens[(lens >= MIN_RUN_PX) & (lens <= MAX_RUN_PX)]
+        if lens.size:
+            counts += np.bincount(lens, minlength=MAX_RUN_PX + 1)
+    weights = counts * np.arange(MAX_RUN_PX + 1, dtype=np.float64)
+    if weights[MIN_RUN_PX:].sum() <= 0:
+        return 0.0
+    # Smooth lightly over +/-1 px so anti-aliased edge jitter merges into one peak.
+    smooth = np.convolve(weights, np.array([0.25, 0.5, 0.25]), mode="same")
+    peak = int(np.argmax(smooth[MIN_RUN_PX:])) + MIN_RUN_PX
+    lo = max(MIN_RUN_PX, peak - 1)
+    hi = min(MAX_RUN_PX, peak + 1)
+    win = weights[lo:hi + 1]
+    if win.sum() <= 0:
+        return float(peak)
+    return float(np.dot(np.arange(lo, hi + 1, dtype=np.float64), win) / win.sum())
+
+
+def find_walls(mask: np.ndarray, thickness: float) -> list[Wall]:
+    """Extract horizontal and vertical :class:`Wall` rectangles from a straightened stroke mask."""
+    m = np.asarray(mask, dtype=bool)
+    if m.ndim != 2 or thickness <= 0 or not m.any():
+        return []
+    T = float(thickness)
+    if T >= MIN_THIN_DROP_T:
+        thin_sz = max(2, int(round(THIN_OPEN_SHARE * T)))
+        clean = ndimage.binary_opening(m, np.ones((thin_sz, thin_sz), dtype=bool))
+    else:
+        clean = m
+    if not clean.any():
+        return []
+
+    line_len = max(3, int(round(LINE_OPEN_SHARE * T)))
+    h_mask = ndimage.binary_opening(clean, np.ones((1, line_len), dtype=bool))
+    v_mask = ndimage.binary_opening(clean, np.ones((line_len, 1), dtype=bool))
+
+    hor = _extract_horizontal(h_mask, T)
+    ver = [_transpose_wall(w) for w in _extract_horizontal(v_mask.T, T)]
+
+    hor = _merge_collinear(hor, T, JOIN_GAP_T * T)
+    ver = _merge_collinear(ver, T, JOIN_GAP_T * T)
+
+    hor, ver = _snap_corners(hor, ver, T)
+
+    hor = _merge_collinear(hor, T, OVERLAP_JOIN_T * T)
+    ver = _merge_collinear(ver, T, OVERLAP_JOIN_T * T)
+    return hor + ver
+
+
+def _transpose_wall(w: Wall) -> Wall:
+    return Wall(w.y0, w.x0, w.y1, w.x1, w.thickness, exterior=w.exterior)
+
+
+def _extract_horizontal(mask: np.ndarray, T: float) -> list[Wall]:
+    """Turn horizontal wall strips into rectangles, splitting wherever the middle or thickness jumps by > 0.5 T."""
+    if not mask.any():
+        return []
+    # Find every vertical True-run (col, y0, y1) across the mask in one vectorised pass.
+    h, w = mask.shape
+    padded = np.pad(mask, ((1, 1), (0, 0)), constant_values=False)
+    diff = np.diff(padded.astype(np.int8), axis=0)
+    cols_s, rows_s = np.nonzero(diff.T == 1)
+    cols_e, rows_e = np.nonzero(diff.T == -1)
+    if cols_s.size == 0:
+        return []
+
+    max_thick = MAX_WALL_THICK_T * T
+    jump = JUMP_T * T
+    min_len = MIN_WALL_LEN_T * T
+
+    # Group runs by column index.
+    thicks = (rows_e - rows_s).astype(np.float64)
+    keep = thicks <= max_thick
+    cols_s = cols_s[keep]
+    rows_s = rows_s[keep]
+    rows_e = rows_e[keep]
+    thicks = thicks[keep]
+    if cols_s.size == 0:
+        return []
+    mids = 0.5 * (rows_s + rows_e)
+
+    # Track active ribbons across consecutive columns.
+    # Each ribbon: [last_col, ref_mid, ref_thick, xs_list, mids_list, thicks_list]
+    active: list[list] = []
+    finished: list[tuple[list[int], list[float], list[float]]] = []
+
+    col_changes = np.flatnonzero(np.diff(cols_s)) + 1
+    starts = np.r_[0, col_changes]
+    ends = np.r_[col_changes, cols_s.size]
+
+    prev_col = -2
+    for s0, e0 in zip(starts, ends):
+        col = int(cols_s[s0])
+        if col != prev_col + 1:
+            for rib in active:
+                finished.append((rib[3], rib[4], rib[5]))
+            active.clear()
+        col_runs = [(float(mids[i]), float(thicks[i]), float(rows_s[i]), float(rows_e[i])) for i in range(s0, e0)]
+        used_runs = [False] * len(col_runs)
+        next_active: list[list] = []
+
+        for rib in active:
+            ref_mid, ref_thick = rib[1], rib[2]
+            best_j = -1
+            best_err = jump + 1.0
+            for j, (mid, th, y0, y1) in enumerate(col_runs):
+                if used_runs[j]:
+                    continue
+                dm = abs(mid - ref_mid)
+                dt = abs(th - ref_thick)
+                if dm <= jump and dt <= jump:
+                    err = dm + dt
+                    if err < best_err:
+                        best_err = err
+                        best_j = j
+            if best_j >= 0:
+                used_runs[best_j] = True
+                mid, th, _, _ = col_runs[best_j]
+                rib[0] = col
+                rib[3].append(col)
+                rib[4].append(mid)
+                rib[5].append(th)
+                # Update reference from the recent tail so gentle 1-px drift stays together while real steps split.
+                tail = min(len(rib[4]), 16)
+                rib[1] = float(np.median(rib[4][-tail:]))
+                rib[2] = float(np.median(rib[5][-tail:]))
+                next_active.append(rib)
+            else:
+                finished.append((rib[3], rib[4], rib[5]))
+
+        for j, (mid, th, _, _) in enumerate(col_runs):
+            if not used_runs[j]:
+                next_active.append([col, mid, th, [col], [mid], [th]])
+
+        active = next_active
+        prev_col = col
+
+    for rib in active:
+        finished.append((rib[3], rib[4], rib[5]))
+
+    walls: list[Wall] = []
+    for xs, ms, ts in finished:
+        x0 = float(xs[0])
+        x1 = float(xs[-1] + 1)
+        length = x1 - x0
+        thick = float(np.median(ts))
+        if length < min_len or length < MIN_ASPECT * thick:
+            continue
+        y = float(np.median(ms))
+        walls.append(Wall(x0, y, x1, y, thick, exterior=False))
+    return walls
+
+
+def _merge_collinear(walls: list[Wall], T: float, max_gap: float) -> list[Wall]:
+    """Join collinear walls of similar orientation and thickness whose gap is at most ``max_gap``."""
+    if len(walls) < 2:
+        return list(walls)
+    horiz = walls[0].horizontal
+    tol_pos = COLLINEAR_OFFSET_T * T
+
+    def _span(w: Wall) -> tuple[float, float, float]:
+        if horiz:
+            return w.x0, w.x1, w.y0
+        return w.y0, w.y1, w.x0
+
+    def _make(a0: float, a1: float, pos: float, th: float) -> Wall:
+        if horiz:
+            return Wall(a0, pos, a1, pos, th, exterior=False)
+        return Wall(pos, a0, pos, a1, th, exterior=False)
+
+    items = sorted(walls, key=lambda w: (_span(w)[2], _span(w)[0]))
+    changed = True
+    while changed:
+        changed = False
+        out: list[Wall] = []
+        used = [False] * len(items)
+        for i in range(len(items)):
+            if used[i]:
+                continue
+            a0, a1, ap = _span(items[i])
+            at = items[i].thickness
+            alen = a1 - a0
+            for j in range(i + 1, len(items)):
+                if used[j]:
+                    continue
+                b0, b1, bp = _span(items[j])
+                bt = items[j].thickness
+                if abs(ap - bp) > tol_pos:
+                    continue
+                if max(at, bt) > THICK_RATIO_MAX * min(at, bt):
+                    continue
+                gap = max(a0, b0) - min(a1, b1)
+                if gap <= max_gap:
+                    blen = b1 - b0
+                    wsum = alen + blen
+                    ap = (ap * alen + bp * blen) / wsum
+                    at = (at * alen + bt * blen) / wsum
+                    a0 = min(a0, b0)
+                    a1 = max(a1, b1)
+                    alen = a1 - a0
+                    used[j] = True
+                    changed = True
+            out.append(_make(a0, a1, ap, at))
+        items = out
+    return items
+
+
+def _snap_corners(hor: list[Wall], ver: list[Wall], T: float) -> tuple[list[Wall], list[Wall]]:
+    """Stretch free wall ends to the far face of a perpendicular wall within :data:`SNAP_DIST_T` * T."""
+    snap = SNAP_DIST_T * T
+    new_hor: list[Wall] = []
+    for h in hor:
+        x0, x1, y, th = h.x0, h.x1, h.y0, h.thickness
+        best_left: tuple[float, float] | None = None
+        best_right: tuple[float, float] | None = None
+        for v in ver:
+            if not (v.y0 - snap <= y <= v.y1 + snap):
+                continue
+            near_l = v.x0 + v.thickness / 2.0
+            far_l = v.x0 - v.thickness / 2.0
+            d_l = x0 - near_l
+            if -v.thickness <= d_l <= snap and far_l < x0:
+                if best_left is None or abs(d_l) < best_left[0]:
+                    best_left = (abs(d_l), far_l)
+            near_r = v.x0 - v.thickness / 2.0
+            far_r = v.x0 + v.thickness / 2.0
+            d_r = near_r - x1
+            if -v.thickness <= d_r <= snap and far_r > x1:
+                if best_right is None or abs(d_r) < best_right[0]:
+                    best_right = (abs(d_r), far_r)
+        if best_left is not None:
+            x0 = best_left[1]
+        if best_right is not None:
+            x1 = best_right[1]
+        new_hor.append(Wall(x0, y, x1, y, th, exterior=h.exterior))
+
+    new_ver: list[Wall] = []
+    for v in ver:
+        y0, y1, x, th = v.y0, v.y1, v.x0, v.thickness
+        best_top: tuple[float, float] | None = None
+        best_bot: tuple[float, float] | None = None
+        for h in new_hor:
+            if not (h.x0 - snap <= x <= h.x1 + snap):
+                continue
+            near_t = h.y0 + h.thickness / 2.0
+            far_t = h.y0 - h.thickness / 2.0
+            d_t = y0 - near_t
+            if -h.thickness <= d_t <= snap and far_t < y0:
+                if best_top is None or abs(d_t) < best_top[0]:
+                    best_top = (abs(d_t), far_t)
+            near_b = h.y0 - h.thickness / 2.0
+            far_b = h.y0 + h.thickness / 2.0
+            d_b = near_b - y1
+            if -h.thickness <= d_b <= snap and far_b > y1:
+                if best_bot is None or abs(d_b) < best_bot[0]:
+                    best_bot = (abs(d_b), far_b)
+        if best_top is not None:
+            y0 = best_top[1]
+        if best_bot is not None:
+            y1 = best_bot[1]
+        new_ver.append(Wall(x, y0, x, y1, th, exterior=v.exterior))
+    return new_hor, new_ver

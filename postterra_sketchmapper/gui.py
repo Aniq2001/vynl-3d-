@@ -2123,6 +2123,11 @@ class MainWindow(ScaleGrips, RoomTools, SurveyTools, SuKeys,RectAxes,ComponentTo
             sheets_window.add_menu_entry(m, self)
         except Exception as exc:  # a sheets fault must never break the File menu
             print("Drawing sheets menu:", exc, file=sys.stderr)
+        try:  # floor plan from a picture: only while the "floorplan" feature is switched on
+            from .ui import floorplan_dialog
+            floorplan_dialog.add_menu_entry(m, self)
+        except Exception as exc:  # a floor-plan fault must never break the File menu
+            print("Floor plan menu:", exc, file=sys.stderr)
         m.addSeparator()
         m.addAction("SketchUp files (.skp)…", lambda: self.sketchup_setup_dialog().exec())
         m.addAction("Try the demo scan", self.generate_demo)

@@ -55,7 +55,7 @@ def open_bom_dialog(win) -> "FramingBomDialog":
         if key not in designs.BY_KEY:
             return False
         designs.place_model(p, key, (0.0, 0.0, 0.0), values=params)
-        for hook in ("refresh_scene", "refresh", "_rebuild_scene"):
+        for hook in ("_after_model_change", "refresh_scene", "refresh", "_rebuild_scene"):
             fn = getattr(win, hook, None)
             if callable(fn):
                 try:

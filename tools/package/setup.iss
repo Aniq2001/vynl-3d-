@@ -54,9 +54,9 @@ Type: filesandordirs; Name: "{app}\updates"
 Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubdirs ignoreversion
 
 [Icons]
-Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#AppExe}"
-Name: "{autoprograms}\{#AppName} (safe graphics)"; Filename: "{app}\{#AppName} (safe graphics).exe"; Comment: "For old or weak graphics, virtual machines and Remote Desktop"
-Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; Tasks: desktopicon
+Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#AppExe}"; IconFilename: "{app}\{#AppExe}"; AppUserModelID: "PostTerra.SketchMapper"
+Name: "{autoprograms}\{#AppName} (safe graphics)"; Filename: "{app}\{#AppName} (safe graphics).exe"; IconFilename: "{app}\{#AppName} (safe graphics).exe"; AppUserModelID: "PostTerra.SketchMapper"; Comment: "For old or weak graphics, virtual machines and Remote Desktop"
+Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; IconFilename: "{app}\{#AppExe}"; AppUserModelID: "PostTerra.SketchMapper"; Tasks: desktopicon
 
 [Registry]
 ; .ptsm projects open with a double-click; the uninstaller takes these keys away again

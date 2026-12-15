@@ -544,6 +544,16 @@ import numpy, scipy.spatial, shapely, pyproj, pyogrio, laspy, trimesh, ezdxf, PI
 import vtkmodules.vtkRenderingOpenGL2, pyvista, pyvistaqt
 from PySide6 import QtWidgets, QtSvg, QtNetwork, QtMultimedia
 import postterra_sketchmapper.gui
+import postterra_sketchmapper.qt_env
+import postterra_sketchmapper.planpic
+import postterra_sketchmapper.sky_lighting
+import postterra_sketchmapper.showcase
+import postterra_sketchmapper.smart_automation
+import postterra_sketchmapper.framing_bom
+import postterra_sketchmapper.build_stages
+import postterra_sketchmapper.community
+import postterra_sketchmapper.ui.showcase_overlay
+import postterra_sketchmapper.ui.automation_dialog
 print(f"imports {time.perf_counter() - t:.1f} s")
 top = os.path.dirname(sys.executable).lower()
 print("python", sys.version.split()[0], "from", sys.executable)

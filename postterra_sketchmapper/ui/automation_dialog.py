@@ -239,8 +239,11 @@ class SmartAutomationDialog(QtWidgets.QDialog):
         self._cards: list[_AutomationCard] = []
 
         self.setWindowTitle("Smart Automations — PostTerra SketchMapper")
-        self.setMinimumSize(780, 580)
-        self.resize(860, 660)
+        self.setMinimumSize(820, 600)
+        self.resize(920, 680)
+        f = QtGui.QFont("Segoe UI", 9)
+        f.setStyleHint(QtGui.QFont.SansSerif)
+        self.setFont(f)
 
         self._pal = _theme_palette(win)
         self._build_ui()
@@ -353,6 +356,7 @@ class SmartAutomationDialog(QtWidgets.QDialog):
         scroll = QtWidgets.QScrollArea()
         scroll.setObjectName("HubScroll")
         scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         scroll.setFrameShape(QtWidgets.QFrame.NoFrame)
 
         grid_host = QtWidgets.QWidget()
@@ -414,6 +418,7 @@ class SmartAutomationDialog(QtWidgets.QDialog):
             QDialog {{
                 background: {bg};
                 color: {text};
+                font-family: "Segoe UI", "Inter", sans-serif;
             }}
             QLabel#HubTitle {{
                 font-size: 18px;

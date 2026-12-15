@@ -189,15 +189,16 @@ def test_mainwindow_help_dialog_triggers_sections_search_and_themes(qapp):
         assert dark_html and "Draw Wing" in dark_html
         assert dark_html != light_html
 
+        from postterra_sketchmapper.ui import appearance
+
         if hasattr(win, "apply_ui_theme"):
-            win.apply_ui_theme("light")
+            win.apply_ui_theme(appearance.preset("light"), by_calendar=True)
             qapp.processEvents()
             assert dlg.is_dark_theme() is False
-            win.apply_ui_theme("dark")
+            win.apply_ui_theme(appearance.preset("dark"), by_calendar=True)
             qapp.processEvents()
             assert dlg.is_dark_theme() is True
-            # Restore light theme cleanly
-            win.apply_ui_theme("light")
+            win.apply_ui_theme(appearance.preset("light"), by_calendar=True)
             qapp.processEvents()
     finally:
         if getattr(win, "_help_dialog", None) is not None:

@@ -523,6 +523,15 @@ class TrayPanels:
                 trow.addWidget(cbtn)
                 trow.addWidget(pbtn)
                 box.addLayout(trow)
+            is_photo = (len(m.parts) == 1 and getattr(m.parts[0], "name", "") == "photo"
+                        and getattr(m.parts[0], "image", None) is not None) or str(
+                            getattr(m, "source", "")).lower().endswith((".tif", ".tiff"))
+            if is_photo and hasattr(self, "open_tiff_studio"):
+                ebtn = QtWidgets.QPushButton("Edit / Enhance TIFF…")
+                ebtn.setObjectName("EntityEditTiffBtn")
+                ebtn.setToolTip("Open in TIFF / GeoTIFF Photo Studio to cut, enhance pixels, and keep location locked")
+                ebtn.clicked.connect(lambda _c=False, mdl=m: self.open_tiff_studio(model=mdl))
+                box.addWidget(ebtn)
             esc_ui = escalator_anim_widget_for(self, m)
             if esc_ui is not None:
                 box.addWidget(esc_ui)
@@ -607,6 +616,20 @@ class TrayPanels:
         self._entity_hidden_row(form, *[sorted(s) for s in prj.group_items(g.id)])
         if d is not None:
             self._behaviour_rows(form, d)
+        gb, gm = prj.group_items(g.id)
+        if not gb and len(gm) == 1 and hasattr(self, "open_tiff_studio"):
+            m = prj.model(next(iter(gm)))
+            if m is not None:
+                is_photo = (len(m.parts) == 1 and getattr(m.parts[0], "name", "") == "photo"
+                            and getattr(m.parts[0], "image", None) is not None) or str(
+                                getattr(m, "source", "")).lower().endswith((".tif", ".tiff"))
+                if is_photo:
+                    ebtn = QtWidgets.QPushButton("Edit / Enhance TIFF…")
+                    ebtn.setObjectName("EntityEditTiffBtn")
+                    ebtn.setToolTip(
+                        "Open in TIFF / GeoTIFF Photo Studio to cut, enhance pixels, and keep location locked")
+                    ebtn.clicked.connect(lambda _c=False, mdl=m: self.open_tiff_studio(model=mdl))
+                    box.addWidget(ebtn)
         row = QtWidgets.QHBoxLayout()
         for text, fn, ok in (("Edit", lambda: self.open_group(g.id), not g.locked),
                              ("Explode", self.explode_selected, not g.locked),

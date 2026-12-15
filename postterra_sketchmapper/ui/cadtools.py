@@ -107,7 +107,7 @@ class CommandLineEdit(QtWidgets.QLineEdit):
         self.history: list[str] = []
         self._hist_pos = 0
         names = sorted({c.name for c in cad.COMMANDS} | {a for c in cad.COMMANDS for a in c.aliases}
-                       | {"escanim", "escalatoranim"})
+                       | {"escanim", "escalatoranim", "tiffstudio", "photoshop"})
         comp = QtWidgets.QCompleter(names, self)
         comp.setCaseSensitivity(Qt.CaseInsensitive)
         comp.setCompletionMode(QtWidgets.QCompleter.InlineCompletion)
@@ -367,6 +367,16 @@ class CadTools:
             arg = head_parts[1].strip() if len(head_parts) > 1 else ""
             self.cmd_bar.log("Command: ESCANIM" + (f" {arg}" if arg else ""))
             self._cmd_escanim(arg)
+            self._cmd_finished()
+            return True
+        if head_parts and head_parts[0].lower() in ("tiffstudio", "photoshop"):
+            if self.is_presenting:
+                return False
+            self.cancel_command(quiet=True)
+            self._last_cmd = "tiffstudio"
+            arg = head_parts[1].strip() if len(head_parts) > 1 else ""
+            self.cmd_bar.log("Command: TIFFSTUDIO" + (f" {arg}" if arg else ""))
+            self._cmd_tiffstudio(arg)
             self._cmd_finished()
             return True
         spec = cad.resolve_command(text)
@@ -1222,6 +1232,33 @@ class CadTools:
             except Exception:
                 pass
 
+    def _cmd_tiffstudio(self, arg: str = ""):
+        """Open the TIFF / GeoTIFF Photo Studio (optional file path, or active ground-photo / TIFF selection)."""
+        path_arg = str(arg or "").strip().strip('"').strip("'")
+        if path_arg:
+            self.open_tiff_studio(path=path_arg)
+            return
+        mids = list(sorted(getattr(self, "selected_models", set())))
+        if not mids and hasattr(self, "selected_group_ids"):
+            for gid in self.selected_group_ids():
+                _gb, gm = self.project.group_items(gid)
+                mids.extend(sorted(gm))
+        photo_model = None
+        for mid in mids:
+            m = self.project.model(mid)
+            if m is None:
+                continue
+            is_photo = (len(m.parts) == 1 and getattr(m.parts[0], "name", "") == "photo"
+                        and getattr(m.parts[0], "image", None) is not None) or str(
+                            getattr(m, "source", "")).lower().endswith((".tif", ".tiff"))
+            if is_photo:
+                photo_model = m
+                break
+        if photo_model is not None:
+            self.open_tiff_studio(model=photo_model)
+        else:
+            self.open_tiff_studio()
+
     def _cmd_help(self):
         self.cmd_bar.show_history(True)  # a long list: the messages open above the command row
         self.cmd_bar.log("Commands (short form in brackets):")
@@ -1230,6 +1267,8 @@ class CadTools:
             self.cmd_bar.log(f"  {c.name.upper()}{short} - {c.help}")
         self.cmd_bar.log("  ESCANIM (escalatoranim) - Animate escalators/travelators: "
                          "ON, OFF, REVERSE, UP, DOWN, or speed in m/s (e.g. ESCANIM 0.8).")
+        self.cmd_bar.log("  TIFFSTUDIO (photoshop) - Open TIFF / GeoTIFF Photo Studio to cut and enhance "
+                         "TIFF or ground photo imagery (optional file path).")
         self.cmd_bar.log("Points: 10,5 absolute · @3,4 from the last point · @10<30 distance<angle · "
                          "or a length in the direction of the mouse")
 

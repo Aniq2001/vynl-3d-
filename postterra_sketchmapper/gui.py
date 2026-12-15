@@ -2169,6 +2169,7 @@ class MainWindow(PresentExploreTools, EscalatorAnimTools, ModelTextureTools, Man
                 floorplan_dialog.open_floorplan_dialog(self)
             m.addAction("Floor plan from a picture… (to DXF)", _open_floorplan)
         m.addAction("Auto Floor Plan Generator…", lambda *_: self.open_smart_automations(initial_search="Floor Plan"))
+        m.addAction("TIFF / GeoTIFF Photo Studio… (Cut & Enhance)", lambda *_: self.open_tiff_studio())
         def _open_bom(*_):
             from .ui import bom_dialog
             bom_dialog.open_bom_dialog(self)
@@ -5924,6 +5925,12 @@ class MainWindow(PresentExploreTools, EscalatorAnimTools, ModelTextureTools, Man
         elif not self.synchronous:
             QtCore.QTimer.singleShot(0, dlg.choose_photo)  # straight on to the photo
         return dlg
+
+    def open_tiff_studio(self, path=None, model=None):
+        """Open the TIFF / GeoTIFF Photo Studio dialog to cut and enhance TIFF or ground-photo imagery."""
+        from .ui.tiff_studio_dialog import open_tiff_studio_dialog
+
+        return open_tiff_studio_dialog(self, path=path, model=model)
 
     def save_project(self):
         """Save as: the project (.ptsm), or the design as GDB, SLPK, OBJ, KMZ, DAE or SKP (ui/save_as.py)."""

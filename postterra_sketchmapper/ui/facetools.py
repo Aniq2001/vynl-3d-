@@ -982,10 +982,49 @@ class FaceTools:
         if d.get("roof_solid"):  # solid push/pull directly on b.roof.solid (edited/cut/vertical/angled roof face)
             return self._roof_solid_push_update(d, t)
         if d["kind"] == "face":  # only drawn while the mouse moves (one building); _face_drag_commit makes it
-            from ..outlines import solid_mesh
+            from .. import roofs
+            from ..outlines import extrude_buildings, solid_mesh
+            from ..project import _solid_of, _with_solid
 
             bid = d["ids"][0]
-            s0 = prj.view_solid(bid, base=d["base"])  # its walls and its roof piece, as before the drag
+            b0 = d["base"]["buildings"].get(bid) if d.get("base") else prj.building(bid)
+            if b0 is not None and b0.roof is not None:
+                w0 = _solid_of(b0)
+                rf = prj._roof_face(b0, d["pos"], d["normal"])
+                flush_roof = rf is not None and b0.roof.spec.locked and prj._flush(b0.roof, rf)
+                if flush_roof:
+                    wall_n = b0.roof.solid.normal(rf)
+                    wall_pos = np.asarray(d["pos"], float).copy()
+                    wall_pos[2] = b0.roof.eave - 0.01
+                else:
+                    wall_n = d["normal"]
+                    wall_pos = d["pos"]
+                if d.get("push_dir") is not None:
+                    walls = push_solid_face(w0, wall_pos, wall_n, t, soft=None,
+                                            copy=d.get("pushcopy", False), direction=d.get("push_dir"))
+                else:
+                    walls = prj.pushed_face(w0, wall_pos, wall_n, t, d.get("soft"),
+                                            copy=d.get("pushcopy", False))
+                if walls.zones is None and w0.zones:
+                    walls = walls.with_zones(w0.zones)
+                nb = _with_solid(b0, walls)
+                if b0.roof.spec.locked:
+                    F, eave = roofs.walls_top(walls, nb.polygon, nb.roof_z)
+                    if flush_roof and not b0.roof.parametric:
+                        rs = prj.pushed_face(b0.roof.solid, d["pos"], wall_n, t)
+                        preview_roof = replace(b0.roof, solid=rs, outline=F, eave=eave)
+                    else:
+                        preview_roof, _note = prj._refit_roof_piece(b0.roof, F, eave)
+                else:
+                    preview_roof = b0.roof
+                preview_b = prj._with_roof(nb, preview_roof)
+                d["t"] = t
+                if t:
+                    d["sign"] = 1.0 if t > 0 else -1.0  # a typed distance goes the way the face was dragged
+                bm = extrude_buildings([preview_b])
+                self._live_show(bid, bm.vertices, bm.faces, bm.kinds, solid=roofs.whole(preview_b))
+                return self._face_push_status(d, t)
+            s0 = prj.view_solid(bid, base=d["base"])  # no roof piece: walls alone
             if d.get("push_dir") is not None:
                 s = push_solid_face(s0, d["pos"], d["normal"], t, soft=None,
                                     copy=d.get("pushcopy", False), direction=d.get("push_dir"))

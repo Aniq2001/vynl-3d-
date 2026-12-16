@@ -223,20 +223,31 @@ class InferenceTools:
         return cad._segment_array(segs), centers
 
     def _infer_snap_axis_step(self, raw_xy, base, res: inf.InferenceResult) -> inf.InferenceResult:
-        """For pure axis_x / axis_y inference without a From-Point cross, honour the grid snap step."""
+        """On one line only (an axis, an edge's extension, parallel or perpendicular): honour the grid snap step."""
         step = self._snap_step() if hasattr(self, "_snap_step") else 0.0
-        if not step or base is None or len(res.guides) != 1 or res.kind not in ("axis_x", "axis_y"):
+        if not step or len(res.guides) != 1:
             return res
         angle = self._infer_axes_angle()
-        b = np.asarray(base, float)[:2]
         r = np.asarray(raw_xy, float)[:2]
-        if abs(angle) < 1e-9:
+        if res.kind in ("extension", "parallel", "perpendicular"):  # on the line: a round length from its start
+            start, p = np.asarray(res.guides[0].start, float)[:2], np.asarray(res.point, float)[:2]
+            far = float(np.linalg.norm(p - start))
+            n = round(far / step)
+            if n < 1:
+                return res
+            p = start + (p - start) * (n * step / far)
+            pt = (float(p[0]), float(p[1]))
+        elif base is None or res.kind not in ("axis_x", "axis_y"):
+            return res
+        elif abs(angle) < 1e-9:
+            b = np.asarray(base, float)[:2]
             if res.kind == "axis_x":
                 pt = (round(float(r[0]) / step) * step, float(b[1]))
             else:
                 pt = (float(b[0]), round(float(r[1]) / step) * step)
         else:
             red, green = rd.axis_dirs(angle)
+            b = np.asarray(base, float)[:2]
             u = red if res.kind == "axis_x" else green
             t = float(np.dot(r - b, u))
             t_snapped = round(t / step) * step

@@ -1406,7 +1406,7 @@ def check_festive_decorations_take_clicks_safely(win, files):
         win.apply_ui_theme(ap.preset("cny"))
         _settle(500)
         stage = win._festive_stage
-        assert stage.isVisible() and len(stage.items()) >= 2, f"lanterns to click: {stage.items()}"
+        assert stage.isVisible() and stage.items(), "no lantern to click"  # two, or one where the bars are full
         stage._bursts.clear()
         r0 = stage.items()[0][1]
         under = click(stage.mapToGlobal(r0.center()))
@@ -1437,11 +1437,13 @@ def check_festive_decorations_take_clicks_safely(win, files):
         assert stage.bursts() == [] and not stage.eventFilter(under, press), \
             f"a click on the bar beside a lantern ({under}) was kept: {stage.bursts()}"
 
-        r1 = stage.items()[1][1]
-        festive._cursor_pos = lambda: stage.mapToGlobal(r1.center())  # the pointer comes onto the second lantern
+        last = len(stage.items()) - 1
+        r1 = stage.items()[last][1]
+        stage._pokes.clear()
+        festive._cursor_pos = lambda: stage.mapToGlobal(r1.center())  # the pointer comes onto the last lantern
         stage.hover(None, c.time())
         c._tick()
-        assert stage.swing_at(1, c.time() + 0.15) != 0.0, "the pointer over a lantern did not set it swinging"
+        assert stage.swing_at(last, c.time() + 0.15) != 0.0, "the pointer over a lantern did not set it swinging"
         festive._cursor_pos = real_cursor
 
         win.apply_ui_theme(ap.preset("christmas"))
@@ -2190,7 +2192,9 @@ def check_sketchup_ways_from_the_tutorials(win, files):
     # the Up arrow holds Move to the blue axis: straight up, then a typed height makes it exact
     win._set_selection({a.id}, set())
     key(Qt.Key_Up)
-    mouse("left", px((3, 2, 3)), px((3, 2, 9)))
+    spot = next((x, y) for x in (3, 4, 5, 2, 1) for y in (2, 3, 1)  # a press on a size label types into it
+                if win._size_box_at(*(int(v) for v in px((x, y, 3)))) is None)
+    mouse("left", px((*spot, 3)), px((*spot, 9)))
     lifted = prj.building(a.id)
     assert lifted.polygon.bounds[:2] == (0.0, 0.0) and lifted.base_z > 2.0, \
         f"Move with Up went to base {lifted.base_z:.2f} at {lifted.polygon.bounds[:2]}, not straight up"
@@ -2202,7 +2206,7 @@ def check_sketchup_ways_from_the_tutorials(win, files):
     # ... and with Ctrl the copy goes up: a typed 3 makes it 3 m, then 4x stacks four storeys
     win._set_selection({a.id}, set())
     key(Qt.Key_Up)
-    mouse("left", px((3, 2, 3)), px((3, 2, 9)), ctrl=1)
+    mouse("left", px((*spot, 3)), px((*spot, 9)), ctrl=1)
     win._cmd_submit("3")
     win._cmd_submit("4x")
     stack = sorted(round(bl.base_z, 6) for bl in prj.buildings
@@ -2526,7 +2530,7 @@ def check_the_cut_tool_draws_and_pushes_on_walls(win, files):
     for _ in CUT_SHAPES:  # Tab in the view cycles the chips
         shown.append(win.cut_chips.lit_text())
         _send_key(win, Qt.Key_Tab)
-    assert shown == ["Square", "Circle", "Curve", "Free draw"] and win.cut_chips.lit_text() == shown[0], \
+    assert shown == ["Square", "Circle", "Curve", "Free draw", "Line / Slice"] and win.cut_chips.lit_text() == shown[0], \
         f"Tab did not cycle the shapes ({shown})"
 
     # 1. a square, two clicks, pushed in by the mouse, then exactly 0.3 m typed
@@ -3592,7 +3596,8 @@ def check_sandbox_terrain_scale_grips_and_tape_resize(win, files):
                       and act.menu().title().replace("&", "") == "Tools")
     assert any(act.menu() is win.sandbox_menu for act in tools_menu.actions()), "Tools has no Sandbox menu"
     names = [act.text() for act in win.sandbox_menu.actions() if not act.isSeparator()]
-    assert names == ["From Scratch", "From Contours", "Smoove", "Stamp", "Drape (sit on the terrain)"], names
+    assert names == ["From Scratch", "From Contours", "Smoove", "Stamp", "Drape (sit on the terrain)",
+                     "Add Detail", "Flip Edge"], names
     for word, mode in (("terrain", "sbscratch"), ("sm", "smoove"), ("stp", "stamp")):
         win.run_command(word)
         _settle(20)

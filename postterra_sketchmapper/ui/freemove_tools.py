@@ -717,17 +717,18 @@ class FreeMoveTools:
             glass.attach(self.freemove_bar, 12, blur_radius=10)
             self.freemove_bar._glass_attached = True
 
-        # Hotkeys: Alt+3 toggles the floating Free 3D Move & Tilt bar; F3 toggles Free 3D snap/move
+        # Hotkeys: Alt+Shift+3 toggles the floating Free 3D Move & Tilt bar; Shift+F3 toggles Free 3D snap/move
+        # (Alt+3 is the Stickers step and F3 is OSNAP: a key on two commands works for neither)
         self.freemove_bar_act = QtGui.QAction("3D Move && Tilt Bar", self, checkable=True)
-        self.freemove_bar_act.setShortcut(QtGui.QKeySequence("Alt+3"))
-        self.freemove_bar_act.setToolTip("Show or hide the floating 3D Free Move & Tilt bar (Alt+3)")
+        self.freemove_bar_act.setShortcut(QtGui.QKeySequence("Alt+Shift+3"))
+        self.freemove_bar_act.setToolTip("Show or hide the floating 3D Free Move & Tilt bar (Alt+Shift+3)")
         self.freemove_bar_act.triggered.connect(lambda *_: self.toggle_freemove_bar())
         self.addAction(self.freemove_bar_act)
 
         self.free3d_toggle_act = QtGui.QAction("Free 3D Move", self, checkable=True)
         self.free3d_toggle_act.setChecked(True)
-        self.free3d_toggle_act.setShortcut(QtGui.QKeySequence("F3"))
-        self.free3d_toggle_act.setToolTip("Toggle Free 3D Move & 3D surface snapping (F3)")
+        self.free3d_toggle_act.setShortcut(QtGui.QKeySequence("Shift+F3"))
+        self.free3d_toggle_act.setToolTip("Toggle Free 3D Move & 3D surface snapping (Shift+F3)")
         self.free3d_toggle_act.triggered.connect(lambda *_: self.toggle_free_3d())
         self.addAction(self.free3d_toggle_act)
 

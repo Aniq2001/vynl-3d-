@@ -206,7 +206,7 @@ class SketchUpExtras:
         self._guide, self._guide_mode = None, False
         self._tape_last_dir = None
         self._suppress_preview_record = False
-        self._pp_last = self._pp_click = self._last_offset = None
+        self._pushpull_last = self._pp_click = self._last_offset = None  # (_pp_last is pinpoint's)
         self._ctrl_tap = _CtrlTap(self)
         self.plotter.interactor.installEventFilter(self._ctrl_tap)
         iren = self.plotter.iren.interactor
@@ -1043,7 +1043,7 @@ class SketchUpExtras:
         else:
             return
         if t:
-            self._pp_last = float(t)
+            self._pushpull_last = float(t)
 
     def _pushpull_end(self, d):
         """The end of a Push/Pull press. One that moved is remembered; one that did not is a click, and the second
@@ -1059,7 +1059,7 @@ class SketchUpExtras:
             self._note_pushpull(d)
             return None
         first, self._pp_click = getattr(self, "_pp_click", None), self._click_stamp(x, y)
-        t = getattr(self, "_pp_last", None)
+        t = getattr(self, "_pushpull_last", None)
         if not t or not self._clicked_again(first, x, y):
             return None
         self._pp_click = None

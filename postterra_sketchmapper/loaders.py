@@ -218,14 +218,74 @@ def load_bin(path, layout: str = "auto") -> PointCloud:
     return PointCloud(points=xyz - off, offset=off, source=str(path))
 
 
+def _text_heading(path, code: str) -> tuple:
+    """(lines to skip before the points, how many lines hold just a count: 0, 1, or 2 for "more than one")."""
+    def number(word):
+        try:
+            float(word)
+            return True
+        except ValueError:
+            return False
+
+    skip = counts = 0
+    count = None
+    with open(path, encoding=code) as f:
+        for line in f:
+            words = line.split("//", 1)[0].split()
+            if len(words) == 1 and number(words[0]):
+                counts, count = counts + 1, float(words[0])
+            elif words and all(number(w) for w in words):
+                break
+            elif words and skip + 1 > 20:  # not a heading: let the reader say what is wrong
+                return 0, 0
+            skip += 1
+        if count is not None:  # another scan may follow the first one's points: its count line stands right there
+            for _ in range(int(min(max(count - 1.0, 0.0), 1e12))):
+                if not f.readline():
+                    break
+            for line in f:
+                if line.split():
+                    counts += len(line.split()) == 1
+                    break
+    return skip, min(counts, 2)
+
+
+def _colour_column(arr, pts: bool) -> int | None:
+    """The column where red, green, blue start in a text scan's numbers, or None: colours are whole numbers from 0 to
+    255. With seven columns or more one of them is the intensity, before the colours (as .pts files have it) or
+    after them: the column that goes least with its neighbours."""
+    def colours(at):
+        c = arr[:, at:at + 3]
+        return bool(c.shape[1] == 3 and c.min() >= 0 and c.max() <= 255 and np.all(c == np.floor(c)))
+
+    if arr.shape[1] < 6:
+        return None
+    if arr.shape[1] == 6:
+        return 3 if colours(3) else None
+    first, second = colours(3), colours(4)
+    if first and second and not pts:
+        before = float(np.abs(arr[:, 3] - arr[:, 4]).mean())
+        after = float(np.abs(arr[:, 5] - arr[:, 6]).mean())
+        return 4 if before >= after else 3
+    return 4 if second else 3 if first and not pts else None
+
+
 def load_xyz_text(path) -> PointCloud:
-    arr = np.loadtxt(path, comments="//", ndmin=2, usecols=None)
+    """A scan as text (.xyz, .pts): x y z, then nothing, r g b, or an intensity and r g b. Lines with one number
+    (a .pts file's number of points, once or before each of its scans) and a line of column names are left out."""
+    with open(path, "rb") as f:
+        code = "utf-8-sig" if f.read(3) == b"\xef\xbb\xbf" else "latin-1"  # latin-1: no byte is wrong
+    skip, counts = _text_heading(path, code)
+    if counts > 1:  # several scans in one file: their count lines are between the points
+        with open(path, encoding=code) as f:
+            arr = np.loadtxt((line for line in f if len(line.split(None, 2)) > 1), comments="//", ndmin=2)
+    else:
+        arr = np.loadtxt(path, comments="//", ndmin=2, skiprows=skip, encoding=code)
     if arr.size == 0 or arr.shape[1] < 3:
         raise ValueError(f"{Path(path).name} has no valid XYZ points.")
     xyz = arr[:, :3].astype(np.float64)
-    colors = None
-    if arr.shape[1] >= 6 and arr[:, 3:6].max() <= 255:
-        colors = arr[:, 3:6].astype(np.uint8)
+    at = _colour_column(arr, Path(path).suffix.lower() == ".pts")
+    colors = None if at is None else arr[:, at:at + 3].astype(np.uint8)
     off = _recentre_offset(xyz)
     return PointCloud(points=xyz - off, offset=off, colors=colors, source=str(path))
 

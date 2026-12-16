@@ -3436,6 +3436,7 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
         self._back_edges_sync()  # Present hides them (ui/back_edges.py)
         show = (self.show_outlines.isChecked() or self.face_style in EDGE_STYLES or self.back_edges) \
             and not presenting
+        dashed = []
         if saved and show:  # the lines exactly as saved, in their own colours
             default = QtGui.QColor(vs.outline).getRgb()[:3]
             self.outline_actor = self.plotter.add_mesh(saved_lines_mesh(saved, self.theme_name, default),
@@ -3449,20 +3450,26 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
             kept.keep_only({b.id for b in blds})
             soft = float(getattr(self, "soften_angle", 20.0))
             blocks, cols, by_layer = [], [], {}
+            dashes = self._dashed_tags()  # tags with a dash style: their edges apart (ui/tag_dashes.py)
             for b in blds:
                 if b.id in on_hidden_layers:
                     continue
-                blocks.append(kept.get(b, self._live_solid(b), soft, lambda b=b: self._outline_polylines([b])))
+                block = kept.get(b, self._live_solid(b), soft, lambda b=b: self._outline_polylines([b]))
                 layer = getattr(b, "layer", "0")
                 if layer not in by_layer:
                     c = self._layer_outline_colour(layer)
                     by_layer[layer] = default if c is None else c
+                if layer in dashes:
+                    dashed.append((dashes[layer], *block, by_layer[layer]))
+                    continue
+                blocks.append(block)
                 cols.append(by_layer[layer])
             mesh = joined(blocks, cols)
             if mesh is not None:
                 self.outline_actor = self.plotter.add_mesh(mesh, scalars="rgb", rgb=True, line_width=2,
                                                            pickable=False, name="outlines", reset_camera=False,
                                                            lighting=False)
+        self._draw_tag_dashes(dashed if show else None)
         sel = set(self._selected_building_ids())
         hb = [b for b in blds if b.id in sel]
         rb = self.selected_roof_building()  # a roof piece selected on its own (ui/roofsel.py): just its lines

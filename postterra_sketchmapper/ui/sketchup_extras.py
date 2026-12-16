@@ -869,6 +869,7 @@ class SketchUpExtras:
     def _camera_settled(self):
         state = self._cam_seen
         self._back_edges_settled()  # dashes as long as before on the screen (ui/back_edges.py)
+        self._tag_dashes_settled()  # and those of the tags (ui/tag_dashes.py)
         if getattr(self, "_two_point_active", False):  # orbited, or another view: the uprights lean again
             cam = self._main_camera()
             if abs(cam.GetDirectionOfProjection()[2]) > 1e-3 or cam.GetParallelProjection():

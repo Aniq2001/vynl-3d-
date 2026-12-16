@@ -8,6 +8,7 @@ import itertools
 import json
 import math
 import os
+import shutil
 import tempfile
 import zipfile
 from dataclasses import asdict, dataclass, field, replace
@@ -20,6 +21,7 @@ from shapely.geometry.polygon import orient
 
 from . import compact as compacting
 from . import dimensions as dims
+from . import dims_follow
 from . import export as exp
 from . import features
 from . import mapphoto
@@ -50,7 +52,7 @@ KNOWN_KEYS = frozenset({
     "version", "source", "title", "description", "up_axis", "bin_layout", "offset", "location", "earth_dz",
     "map_size", "map_terrain", "axes", "outline_params", "buildings", "built_3d", "colors", "textures", "building_textures",
     "stickers", "layers", "current_layer", "tag_folders", "fog", "annotations", "scenes", "models", "groups",
-    "definitions", "dimensions", "guides", "scan_turn", "attached", "compact", "sheets", "survey_points", "contours",
+    "definitions", "dimensions", "guides", "guide_points", "scan_turn", "attached", "compact", "sheets", "survey_points", "contours",
     "profiles", "rooms",
 })
 DEFAULT_LAYER = "0"
@@ -288,6 +290,20 @@ def _copy_guides(guides) -> list[dict]:
     return out
 
 
+def _keep_backup(dest: Path, backup: Path) -> None:
+    """Copy the file at *dest* to *backup* whole or not at all. No room or no right to write there: no backup, and
+    the save goes on."""
+    part = backup.with_name(backup.name + ".part")
+    try:
+        shutil.copy2(dest, part)
+        os.replace(part, backup)
+    except OSError:
+        try:
+            part.unlink()
+        except OSError:
+            pass
+
+
 def _guide_to_doc(g: dict) -> dict:
     """Serialize a 2D or 3D guide line to a plain JSON-friendly dict."""
     row = {
@@ -299,6 +315,19 @@ def _guide_to_doc(g: dict) -> dict:
         row["p3"] = [float(c) for c in np.asarray(g["p3"], float)[:3]]
         row["u3"] = [float(c) for c in np.asarray(g["u3"], float)[:3]]
     return row
+
+
+def _guide_points_from(rows) -> list:
+    """The guide points of project.json; anything that isn't three numbers is left out."""
+    out = []
+    for q in rows if isinstance(rows, list) else ():
+        try:
+            q = np.asarray(q, float)
+        except (TypeError, ValueError):
+            continue
+        if q.shape == (3,) and np.all(np.isfinite(q)):
+            out.append(q)
+    return out
 
 
 def _guide_from_doc(d) -> dict | None:
@@ -576,8 +605,21 @@ class Project(GroupOps):
         # which state the project is in: each change (checkpoint) takes a new number, undo and redo bring back the
         # number of the state they bring back; what was saved or opened is _saved_rev (has_unsaved_changes)
         self._rev = self._saved_rev = 0
+        self._dims_seen = None  # buildings with dimensions on them, as they last were (dims_follow.py)
+        self.file_path = None  # the project file this design was opened from or saved to (the window's Save)
+        self._saved_side = self._side_state()
 
     # ------------------------------------------------------------------ undo / redo
+    def _side_state(self) -> str:
+        """What the file keeps but undo steps don't count as a change: scenes, fog, guides."""
+        fog = self.fog if self.fog and self.fog.get("enabled") else {}
+        return json.dumps([self.scenes, fog, [_guide_to_doc(g) for g in self.guides],
+                           [np.asarray(q, float).tolist() for q in self.guide_points]], sort_keys=True, default=str)
+
+    def mark_saved(self):
+        """What the project is now is what is on the disk (has_unsaved_changes: False)."""
+        self._saved_rev, self._saved_side = self._rev, self._side_state()
+
     def _state(self) -> dict:
         return {
             "buildings": [replace(b) for b in self.buildings],
@@ -636,6 +678,7 @@ class Project(GroupOps):
         self.rooms = list(s.get("rooms", []))
         self._put_scan_turn(s.get("scan_turn"))
         self._rev = s.get("rev", self._rev)
+        self._dims_seen = None  # these dimensions fit these buildings
 
     def _put_scan_turn(self, matrix):
         """Undo / redo of Turn the scan: the points turned to where *matrix* has them (turning.py)."""
@@ -645,6 +688,7 @@ class Project(GroupOps):
 
     def checkpoint(self):
         """Remember the current state so the next change can be undone."""
+        dims_follow.look(self)
         self._undo.append(self._state())
         del self._undo[:-UNDO_LIMIT]
         self._redo.clear()
@@ -653,7 +697,7 @@ class Project(GroupOps):
     @property
     def has_unsaved_changes(self) -> bool:
         """True when the project changed since it was opened or last saved (undo back to that state: False)."""
-        return self._rev != self._saved_rev
+        return self._rev != self._saved_rev or self._side_state() != self._saved_side
 
     @property
     def can_undo(self) -> bool:
@@ -793,6 +837,9 @@ class Project(GroupOps):
         self.profiles = []
         self.rooms = []
         self.extra_doc = {}
+        self._dims_seen = None
+        self.file_path = None  # a new design: Save asks for its name
+        self._saved_side = self._side_state()
 
     # ------------------------------------------------------------------ text labels and scenes
     def add_annotation(self, text: str, point) -> int:
@@ -2955,6 +3002,7 @@ class Project(GroupOps):
         self._refit_roofs()
         self.building_mesh = self._building_mesh_now()
         self._refresh_stickers()
+        dims_follow.follow(self)  # dimensions go with the corners they measure
         return self.building_mesh
 
     def _refit_roofs(self):
@@ -3416,6 +3464,8 @@ class Project(GroupOps):
             doc["dimensions"] = copy.deepcopy(self.dimensions)
         if self.guides:
             doc["guides"] = [_guide_to_doc(g) for g in self.guides]
+        if self.guide_points:
+            doc["guide_points"] = [np.asarray(q, float).tolist() for q in self.guide_points]
         turned = getattr(self.data, "turned", None)
         if turned is not None:  # Turn the scan: the scan is read again from its file and turned as it was
             doc["scan_turn"] = np.asarray(turned, float).tolist()
@@ -3476,6 +3526,7 @@ class Project(GroupOps):
         raw_guides = doc.get("guides")
         prj.guides = [g for row in (raw_guides if isinstance(raw_guides, list) else ())
                       if (g := _guide_from_doc(row)) is not None]
+        prj.guide_points = _guide_points_from(doc.get("guide_points"))
         prj.attached = {int(m): int(b) for m, b in doc.get("attached", [])}
         prj.scenes = [{"name": str(s["name"]), "camera": _plain(s.get("camera", {}))}
                       for s in doc.get("scenes", [])]
@@ -3493,12 +3544,13 @@ class Project(GroupOps):
         prj._tidy_groups()
         if prj.building_mesh is not None and prj.groups:
             prj.building_mesh = prj._building_mesh_now()
-        prj._saved_rev = prj._rev
+        prj.mark_saved()
         return prj
 
-    def save(self, path):
+    def save(self, path, backup=None):
         """Save the project (zip, version 3): settings in project.json, images as PNG, each model's geometry
-        as models/model_<id>.npz, so the project does not need the original model files."""
+        as models/model_<id>.npz, so the project does not need the original model files. With *backup* (a path beside
+        it) the file that was at *path* is kept there."""
         doc = self.to_dict()
         from .projectzip import ZipWriter
 
@@ -3523,6 +3575,8 @@ class Project(GroupOps):
             os.close(fd)
             try:
                 _write_zip(tmp_name)
+                if backup is not None and dest.is_file():
+                    _keep_backup(dest, Path(backup))
                 os.replace(tmp_name, dest)
             except BaseException:
                 try:
@@ -3532,7 +3586,7 @@ class Project(GroupOps):
                 raise
         else:
             _write_zip(path)
-        self._saved_rev = self._rev
+        self.mark_saved()
 
     @classmethod
     def open(cls, path):
@@ -3599,6 +3653,7 @@ class Project(GroupOps):
             raw_guides = doc.get("guides")
             prj.guides = [g for row in (raw_guides if isinstance(raw_guides, list) else ())
                           if (g := _guide_from_doc(row)) is not None]
+            prj.guide_points = _guide_points_from(doc.get("guide_points"))
             prj.attached = {int(m): int(b) for m, b in doc.get("attached", [])}
             prj.scenes = [{"name": str(s["name"]), "camera": _plain(s.get("camera", {}))}
                           for s in doc.get("scenes", [])]
@@ -3626,7 +3681,7 @@ class Project(GroupOps):
                     st.model_id = prj._model_at(st.center)
                 prj.stickers.append(st)
         prj._refresh_stickers()
-        prj._saved_rev = prj._rev  # what was just opened is what is saved
+        prj.mark_saved()  # what was just opened is what is saved
         return prj
 
     def _add_legacy_model(self, path, up_axis: str):

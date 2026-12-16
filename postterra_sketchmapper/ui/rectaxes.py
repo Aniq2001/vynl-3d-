@@ -44,7 +44,7 @@ GUIDE_WORDS = {"x": "on the red axis", "y": "on the green axis", "parallel": "pa
 AXES_HINT = ("Turn axes: click the new origin, then a point along the new red axis (3D faces/vertices snap), or type "
              "an angle · 0 puts them back · Esc cancels")
 AXES3D_HINT = ("3D Axes (1/3): click the new origin on the ground or any 3D face/vertex · Esc cancels")
-AXES_PREVIEW_ACTORS = ("axes_preview_red", "axes_preview_green", "axes_preview_blue")
+AXES_PREVIEW_ACTORS = ("axes_preview_red", "axes_preview_green", "axes_preview_blue", "axes_preview_label")
 
 
 def orthonormal_frame(origin, x_dir, y_dir=None, z_dir=None):
@@ -591,9 +591,25 @@ class RectAxes:
             self.plotter.add_mesh(_lines([np.array([o, o + d * scale])]), color=colour, line_width=3,
                                   pickable=False, name=name, reset_camera=False, lighting=False, render=False)
         if label:
-            self._show_preview([], [o + x_ax * L], [label])
+            try:
+                self.plotter.add_point_labels(
+                    np.array([o + x_ax * L], float),
+                    [label],
+                    name="axes_preview_label",
+                    font_size=11,
+                    text_color="white",
+                    shape_color="#1f2937",
+                    shape_opacity=0.88,
+                    show_points=False,
+                    always_visible=True,
+                    reset_camera=False,
+                    render=False,
+                )
+            except Exception:
+                pass
         else:
-            self.plotter.render()
+            self.plotter.remove_actor("axes_preview_label", render=False)
+        self.plotter.render()
 
     def _draw_axes_click(self, x, y) -> bool:
         mode = self.click_mode if self.click_mode in ("drawaxes", "axes3d") else "drawaxes"

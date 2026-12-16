@@ -545,7 +545,10 @@ MANUAL_SECTIONS: list[tuple[str, str, str, list[dict[str, Any]]]] = [
                 ],
                 "tip": (
                     "Use <b>Save Project</b> ([[Ctrl+S]]) to keep all buildings, custom manual roofs, projected map "
-                    "textures, stickers, escalator animations, and GeoTIFF layers together in one file."
+                    "textures, stickers, escalator animations, and GeoTIFF layers together in one file. "
+                    "After the first time it saves straight to that file and keeps the version before as "
+                    "<b>name.backup.ptsm</b>; [[Ctrl+Shift+S]] saves under another name. Unsaved work is also copied "
+                    "about every 2 minutes and offered again after a crash."
                 ),
             },
         ],
@@ -687,6 +690,7 @@ SHORTCUT_GROUPS: list[tuple[str, list[tuple[str, str, str]]]] = [
             ("F1", "User Manual", "Open this searchable User Manual & Keyboard Shortcuts window"),
             ("Ctrl+/", "Keyboard Shortcuts", "Jump directly to the Keyboard Shortcuts & CAD Commands reference"),
             ("Ctrl+N / Ctrl+O / Ctrl+S", "New / Open / Save", "Start a new model, open a project, or save the active project"),
+            ("Ctrl+Shift+S", "Save as", "Save under another name, or as GDB, SLPK, OBJ, KMZ, DAE, SKP or 3DML"),
             ("Ctrl+Shift+O / Ctrl+I", "Open Scan / Import 3D", "Open LAS/LAZ/BIN/OBJ scan (Ctrl+Shift+O) or import 3D model (Ctrl+I)"),
             ("Ctrl+E / Ctrl+Alt+E", "Export / Export 3D", "Open Export dialog (Ctrl+E) or Export 3D Model directly (Ctrl+Alt+E)"),
             ("Ctrl+Shift+A", "Smart Automations", "Open the 1-click offline Smart Automations hub (Floor Plans, Roofs, Site)"),

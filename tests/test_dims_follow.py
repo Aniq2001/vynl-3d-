@@ -67,3 +67,31 @@ def test_moving_the_whole_building_moves_it_once():
     prj.set_building_height(bid, 7.0)
     assert _ends(prj, i) == ([5, 0, 0], [5, 0, 7])
 
+
+
+def test_push_pull_of_a_wall_and_of_the_roof():
+    prj, bid = _house()
+    i = _add(prj, (0, 0, 0), (10, 0, 0))
+    j = _add(prj, (10, 0, 0), (10, 0, 6), (1, 0, 0))
+    base = prj.item_pose([bid], [])
+    prj.checkpoint()
+    for step in (0.5, 1.0, 3.0):  # a drag: every step from where the wall was
+        prj.push_pull_face(bid, (10, 4, 3), (1, 0, 0), step, checkpoint=False, base=base)
+    assert _ends(prj, i) == ([0, 0, 0], [13, 0, 0]) and _ends(prj, j) == ([13, 0, 0], [13, 0, 6])
+    prj.push_pull_face(bid, (5, 4, 6), (0, 0, 1), 2.0)
+    assert _ends(prj, j) == ([13, 0, 0], [13, 0, 8])
+    prj.undo()
+    prj.undo()
+    assert _ends(prj, i) == ([0, 0, 0], [10, 0, 0]) and _ends(prj, j) == ([10, 0, 0], [10, 0, 6])
+
+
+def test_a_shaped_roof_goes_up_with_its_walls():
+    from postterra_sketchmapper.roofs import RoofSpec
+
+    prj, bid = _house()
+    prj.set_roof(bid, RoofSpec("gable", pitch=30.0, locked=True))
+    top = prj.building(bid).roof.solid.vertices
+    ridge = top[np.argmax(top[:, 2])]
+    i = _add(prj, (0, 0, 0), ridge)
+    prj.set_building_height(bid, 9.0)
+    assert np.allclose(prj.dimensions[i]["b"], ridge + (0, 0, 3)) and prj.dimensions[i]["a"] == [0, 0, 0]

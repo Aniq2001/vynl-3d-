@@ -36,6 +36,15 @@ Freehand, Arc, Pie, Outliner, Two-Point Perspective, Hidden Objects and the Fog 
 - Your protractor dial (Protractor, Rotate, Rotated Rectangle): a mouse move takes 14 to 17 ms at 2,000 buildings, fine.
   The 4-pin texture and image-on-a-face tools were not timed.
 
+## Done, 2026-12-16, by Claude: six faults and safe saving
+- `ui/safe_save.py` (mixin `SafeSave`): Ctrl+S goes to `project.file_path`, `save_project_as()` (Ctrl+Shift+S) asks;
+  `name.backup.ptsm`; `Autosaver`, started only by `gui.main`. Tests: `tests/test_safe_save.py`.
+- What replaces the design must ask first: `if not self._may_close(name): return`.
+- A new list kept in the file but not in an undo step that counts (as scenes and guides are) goes in
+  `Project._side_state()`, or closing gives no warning. A new top-level key still goes in `KNOWN_KEYS`.
+- `dims_follow.py`: dimensions follow a building that changes shape, from `checkpoint()` and `_rebuild()`.
+- `ui/tag_dashes.py`: the dash style of a tag in the 3D view.
+
 ## Pushing: to `origin` only (asked for by Aniq's session, 2026-12-16)
 - Push to `origin` (Anthony03s/postterra-sketchmapper) only. Aniq's auto-sync copies it to Aniq's own copy.
 - Do not push the same work to Aniq's copy separately: it arrives there as a second commit and that sync gets stuck.

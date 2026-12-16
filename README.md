@@ -287,7 +287,7 @@ sticker · **J** Move sticker. SketchUp's Shift+Space (Lasso) and I (Image Igloo
 Other keys: **Ctrl+Z / Ctrl+Y** undo / redo · **Delete** removes the selection · **Enter** finishes a polygon ·
 **Ctrl+I** import · **Ctrl+E** export · **V** top view · **Shift+P** points on/off · **Shift+O** edges on/off ·
 **Ctrl+1 / 2 / 3** views · **F2** rename in the Scene list · **F5** Present · **Ctrl+N** new · **Ctrl+O** open ·
-**Ctrl+S** save · **F1** quick guide · **F3 / F7 / F8 / F9** object snap, grid, ortho, snap · **Ctrl+B / Ctrl+Alt+B**
+**Ctrl+S** save · **Ctrl+Shift+S** save as · **F1** quick guide · **F3 / F7 / F8 / F9** object snap, grid, ortho, snap · **Ctrl+B / Ctrl+Alt+B**
 fold the left / right panels · **Ctrl+Space** command line.
 
 ### More of SketchUp's ways (what its tutorials teach first)
@@ -318,7 +318,7 @@ fold the left / right panels · **Ctrl+Space** command line.
 * **Tape Measure guides**: in Measure tap **Ctrl** (or hold it on the first click). Click by a building's edge, then
   where the guide goes or type its distance: a dashed guide line parallel to the edge. Click by a corner for a guide
   point (an arrow key holds its direction). Drawing snaps to guides, to where they cross walls and each other, and to
-  guide points; Edit › Delete Guides removes them (guides are not saved in the file).
+  guide points; Edit › Delete Guides removes them. Guides are saved with the design.
 
 ### Follow Me, 3D Text, Walk, Sandbox and more SketchUp tools
 
@@ -657,7 +657,8 @@ tray shows scrolls to its section. The tray takes the Scene's place on its side 
 is hidden; showing the Scene hides the tray).
 
 * **Tags** has SketchUp's head: *Add tag* (a new tag ready to name), a search box, *Details* (the tag menu), and
-  columns *Name* (with an eye to show or hide), *Locked* and *Dashes*.
+  columns *Name* (with an eye to show or hide), *Locked* and *Dashes* (the edges of everything on the tag are drawn
+  that way in the 3D view; drawing sheets keep whole lines).
 * **Materials** has a swatch and the material's name at the top, *Select* / *Edit* tabs (Edit holds the size and
   sharing), back / forward / home arrows and a library box (*In this app*, Brick, Stone, Concrete, Wood, Tiles,
   Roofing, Glass, Metal, Ground, Map pictures) that filters the list and searches the free textures.
@@ -940,6 +941,17 @@ for pixel.
   the open model (one Ctrl+Z undoes it), and its later saves stay compact. After a model of more than 2 million
   triangles comes in, the status bar says so and points here.
 
+## Saving safely
+
+* **Ctrl+S** saves straight to the project file that is open; only a design without a file asks for a name. **Save as…**
+  (Ctrl+Shift+S, or type `SAVEAS`) writes it under another name, or as GDB, SLPK, OBJ, KMZ, DAE, SKP or 3DML.
+* **The version before** stays beside the file: saving `house.ptsm` keeps the last one as `house.backup.ptsm`. Open it like
+  any project; Ctrl+S there asks for a name, so the backup is never saved over by hand.
+* **Automatic copy**: while there is unsaved work, a copy is written about every 2 minutes (less often for a design that
+  takes long to write), in the app's own folder, never over your file. After a crash or a power cut the next start offers
+  it: *Open it*, *Not now* (it asks again next time) or *Delete the copy*.
+* Closing, *New*, *Open* and *Open a scan* ask first when work isn't saved. Scenes, fog and guides count as work too.
+
 ## Present mode
 
 For showing a design to a customer: **Design | Present** in the top bar, ☰ View → *Present to a customer*, or **F5**.
@@ -1204,7 +1216,8 @@ single faces). Opening an older `.skp` file before the SDK is there opens the sa
   can sticker right away (Cloud Mapper Base Z / Eave Z metadata, PostTerra ground outline and roof edge, or any closed
   level polylines); a scan or mesh saved in the same file is shown too.
 * **`.bin`** (other): raw binary points, float32 X Y Z I (KITTI/Velodyne), float32 X Y Z, float64 X Y Z or X Y Z I.
-* **`.xyz` / `.pts`**: text point clouds (X Y Z [R G B]).
+* **`.xyz` / `.pts`**: text point clouds (X Y Z, with R G B or an intensity and R G B when they are there). The line with
+  the number of points at the start of a `.pts` file is fine, also when it holds several scans.
 * **Meshes** (OBJ, PLY, STL, GLB/glTF, OFF, 3MF, DAE) opened with *Open a scan…* are used to find outlines in
   (footprint or a section through the walls); with *Import 3D model…* they become movable models instead.
 * Large projected coordinates (UTM etc.) are moved near 0,0 for display; outline exports put them back.

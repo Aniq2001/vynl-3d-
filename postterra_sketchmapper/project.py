@@ -1630,6 +1630,43 @@ class Project(GroupOps):
         the edge from *a* to *b* of the building's walls (the Eraser with Ctrl / Alt). A block becomes faces."""
         return self._face_edit(bid, lambda s: s.marked(a, b, kind), checkpoint)
 
+    def erase_face_edge(self, bid: int, a, b, *, roof_part: bool = False, checkpoint: bool = True) -> bool:
+        """Erase an interior coplanar split edge *(a, b)* on building *bid* (or its roof piece when *roof_part*
+        is True) and heal the two coplanar faces back into one surface. Returns True when an edge was erased."""
+        bid = int(bid)
+        bld = self.building(bid)
+        if bld is None or bid in self.locked_items()[0]:
+            return False
+        if roof_part:
+            if bld.roof is None or bld.roof.solid is None:
+                return False
+            s = bld.roof.solid
+            ns = s.erase_coplanar_edge(a, b)
+            if ns is None or len(ns.faces) >= len(s.faces):
+                return False
+            if s.marks and ns.marks is None:
+                ns = ns.with_marks(ns.carried_marks(s.marks))
+            if checkpoint:
+                self.checkpoint()
+            nb = replace(bld, roof=bld.roof.with_solid(ns))
+            self.buildings = [nb if x.id == bid else x for x in self.buildings]
+            self._rebuild()
+            return True
+        if bld.solid is None:
+            return False
+        s = bld.solid
+        ns = s.erase_coplanar_edge(a, b)
+        if ns is None or len(ns.faces) >= len(s.faces):
+            return False
+        if s.marks and ns.marks is None:
+            ns = ns.with_marks(ns.carried_marks(s.marks))
+        nb = _with_solid(bld, ns)
+        if checkpoint:
+            self.checkpoint()
+        self.buildings = [nb if x.id == bid else x for x in self.buildings]
+        self._rebuild()
+        return True
+
     def view_solid(self, bid: int, base=None) -> Solid:
         """Building *bid* as one solid, its walls and its roof piece (roofs.whole): where the face tools find faces
         and edges, and what they draw while the mouse moves."""

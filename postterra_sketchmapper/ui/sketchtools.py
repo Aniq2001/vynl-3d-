@@ -759,36 +759,107 @@ class SketchTools(EqualPolygon, BackEdges, TagDashes):
                 best = (d, i)
         return None if best is None else best[1]
 
+    def _coplanar_edge_at(self, x, y, px_tol: float = 10.0, hit=None):
+        """Return ``(bid, a3, b3, roof_part)`` when display point *(x, y)* lies within *px_tol* pixels of a
+        visible front-facing interior coplanar split edge on the building under the cursor, else ``None``."""
+        from ..gui import _world_to_display
+
+        if hasattr(self, "_in_plan") and self._in_plan(x, y):
+            return None
+        if hit is None:
+            hit = self._model_hit(x, y)
+        if hit is None or hit.get("bid") is None:
+            return None
+        bid = int(hit["bid"])
+        hb = self._hidden_now()[0] if hasattr(self, "_hidden_now") else set(getattr(self, "hidden_ids", ()))
+        if bid in hb:
+            return None
+        b = self.project.building(bid)
+        if b is None:
+            return None
+        roof_part = bool(hit.get("roof"))
+        s = (b.roof.solid if b.roof is not None else None) if roof_part else b.solid
+        if s is None:
+            return None
+        edges = s.coplanar_split_edges()
+        if not edges:
+            return None
+        ren = self._renderer_at(x, y)
+        cam = ren.GetActiveCamera()
+        parallel = bool(cam.GetParallelProjection())
+        cam_pos = np.asarray(cam.GetPosition(), float)
+        ahead = np.asarray(cam.GetDirectionOfProjection(), float)
+        tol = float(px_tol) * self.plotter.interactor.devicePixelRatioF()
+        m = np.array([float(x), float(y)], float)
+        hit_pos = None if hit.get("pos") is None else np.asarray(hit["pos"], float)[:3]
+        normals = s.normals()
+        best = None
+        for u, v, f, _g in edges:
+            pa = s.vertices[u]
+            pb = s.vertices[v]
+            sa = np.asarray(_world_to_display(self.plotter, pa, ren), float)
+            sb = np.asarray(_world_to_display(self.plotter, pb, ren), float)
+            seg = sb - sa
+            seg2 = float(seg @ seg)
+            t = 0.0 if seg2 < 1e-12 else float(np.clip(float((m - sa) @ seg) / seg2, 0.0, 1.0))
+            px = float(np.linalg.norm(m - (sa + t * seg)))
+            if px > tol:
+                continue
+            q3 = pa + t * (pb - pa)
+            n = normals[f]
+            if parallel:
+                if float(np.dot(n, -ahead)) <= 1e-3:
+                    continue
+            else:
+                if float(np.dot(n, cam_pos - q3)) <= 1e-3:
+                    continue
+                if float(np.dot(q3 - cam_pos, ahead)) <= 0.0:
+                    continue
+            if hit_pos is not None and float(np.dot(q3 - hit_pos, ahead)) > 0.25:
+                continue  # occluded behind the picked surface
+            if best is None or px < best[0]:
+                best = (px, bid, pa.copy(), pb.copy(), roof_part)
+        return None if best is None else best[1:]
+
     def _begin_eraser_drag(self, x, y) -> bool:
         """Left press in Eraser (without Ctrl/Alt/Shift): a click erases what is under it, a drag sweeps across
-        guidelines, guide points and labels to erase every one it touches."""
+        guidelines, guide points, labels and interior coplanar split edges to erase every one it touches."""
         if self.click_mode != "eraser" or getattr(self, "is_presenting", False):
             return False
         iren = self.plotter.iren.interactor
         if iren.GetControlKey() or iren.GetShiftKey() or (hasattr(self, "_su_alt_held") and self._su_alt_held()):
             return False
         self._drag = {"kind": "eraser", "press": (float(x), float(y)), "last": (float(x), float(y)),
-                      "moved": False, "erased": 0}
+                      "moved": False, "erased": 0, "erased_edge": False}
         return True
 
     def _eraser_drag_to(self, x, y):
         d = self._drag
         x, y = float(x), float(y)
         px, py = d["press"]
+        first_move = False
         if not d["moved"]:
             if abs(x - px) + abs(y - py) <= 4:
                 return
             d["moved"] = True
+            first_move = True
         lx, ly = d["last"]
         dist = math.hypot(x - lx, y - ly)
         steps = max(1, min(64, int(math.ceil(dist / 4.0))))
-        for k in range(1, steps + 1):
+        for k in range(0 if first_move else 1, steps + 1):
             sx = lx + (x - lx) * (k / steps)
             sy = ly + (y - ly) * (k / steps)
             for _ in range(8):  # several guides may cross at the same pixel
                 if not (hasattr(self, "erase_label_at") and self.erase_label_at(sx, sy)):
                     break
                 d["erased"] += 1
+            edge = self._coplanar_edge_at(sx, sy)
+            if edge is not None:
+                bid, a3, b3, roof_part = edge
+                if self.project.erase_face_edge(bid, a3, b3, roof_part=roof_part):
+                    d["erased"] += 1
+                    d["erased_edge"] = True
+                    self._after_model_change()
         d["last"] = (x, y)
 
     def _end_eraser_drag(self, d):
@@ -799,6 +870,8 @@ class SketchTools(EqualPolygon, BackEdges, TagDashes):
             return
         if d["erased"] > 1:
             self.statusBar().showMessage(f"{d['erased']} item(s) erased (Ctrl+Z to undo)")
+        elif d.get("erased_edge"):
+            self.statusBar().showMessage("Erased face edge and healed surface (Ctrl+Z to undo)")
 
     def _erase_at(self, x, y):
         if hasattr(self, "erase_label_at") and self.erase_label_at(x, y):  # a label drawn on top (ui/labelpick.py)
@@ -820,6 +893,19 @@ class SketchTools(EqualPolygon, BackEdges, TagDashes):
         if hasattr(self, "_room_erase_click") and self._room_erase_click(x, y):  # a room (ui/roomtool.py)
             return True
         hit = self._model_hit(x, y)
+        if hit is not None and hit.get("bid") is not None:
+            iren = getattr(getattr(self.plotter, "iren", None), "interactor", None)
+            mod_held = bool(iren is not None and iren.GetControlKey()) or (
+                hasattr(self, "_su_alt_held") and self._su_alt_held()
+            )
+            if not mod_held:
+                edge = self._coplanar_edge_at(x, y, hit=hit)
+                if edge is not None:
+                    bid, a3, b3, roof_part = edge
+                    if self.project.erase_face_edge(bid, a3, b3, roof_part=roof_part):
+                        self._after_model_change()
+                        self.statusBar().showMessage("Erased face edge and healed surface (Ctrl+Z to undo)")
+                        return True
         if hit is not None and (hit.get("mid") is not None or hit.get("bid") is not None):
             if hasattr(self, "_hit_items"):  # a thing in a group: the whole group goes
                 return self.delete_items(*self._hit_items(hit.get("bid"), hit.get("mid")))

@@ -618,11 +618,21 @@ class CadTools:
         z0 = float(base[2]) if base is not None and len(base) > 2 else self.project.ground_z()
         if base is not None and not any(c in text for c in ",<@"):
             length = cad.parse_length(text)
-            toward = self._cursor_xy if self._cursor_xy is not None else (base[0] + 1.0, base[1])
-            x, y = cad.direction_point(base[:2], toward, length)
+            b2 = np.asarray(base, float)[:2]
+            toward = self._cursor_xy if self._cursor_xy is not None else (b2[0] + 1.0, b2[1])
+            infer_lock = getattr(self, "_infer_lock", None) if getattr(self, "inference_on", True) else None
+            if infer_lock is not None and not self.ortho_on:
+                u = np.asarray(infer_lock.direction, float)[:2]
+                un = float(np.linalg.norm(u))
+                if un > 1e-9 and np.all(np.isfinite(u)):
+                    u = u / un
+                    t = float(np.dot(np.asarray(toward, float)[:2] - b2, u))
+                    sign = -1.0 if t < -1e-9 else 1.0
+                    toward = (float(b2[0] + sign * u[0]), float(b2[1] + sign * u[1]))
+            x, y = cad.direction_point(b2, toward, length)
             if self.ortho_on:
-                x, y = cad.ortho(base[:2], (x, y))
-                x, y = cad.direction_point(base[:2], (x, y), length)
+                x, y = self._ortho_xy(b2, (x, y))
+                x, y = cad.direction_point(b2, (x, y), length)
             return np.array([x, y, z0])
         last = self._last_pt if self._last_pt is not None else (tuple(base) if base is not None else None)
         x, y, z = cad.parse_point(text, last=last)
@@ -662,13 +672,19 @@ class CadTools:
         return True
 
     def _cad_mouse_move(self, x, y):
-        """Snap marker and the command's rubber band follow the mouse."""
+        """Snap marker, smart inference guides and the command's rubber band follow the mouse."""
         drawing = self.click_mode in ("rect", "poly", "circle", "shape")
         ask = self._ask
         wants_point = ask is not None and ask.kind in ("point", "points", "angle")
         if not (drawing or wants_point):
+            changed = False
             if self._marker_key is not None:
                 self._clear_marker()
+                changed = True
+            if getattr(self, "_infer_render_key", None) is not None and hasattr(self, "_infer_clear"):
+                self._infer_clear(render=False)
+                changed = True
+            if changed:
                 self.plotter.render()
             return
         g = self._ground_point(x, y)
@@ -683,8 +699,25 @@ class CadTools:
         else:
             base = np.array([*self._draw_pts[-1], g[2]]) if self._draw_pts else None
         xy, snap = self._cad_xy(g[:2], base, (x, y))
-        changed = self._show_marker(snap, g[2], (x, y))
-        changed = self._show_axis_guide(base, xy, g[2]) or changed
+        self._cursor_xy = np.asarray(xy[:2], float)
+        infer_res = getattr(self, "_infer_result", None) if getattr(self, "inference_on", True) else None
+        if infer_res is not None and hasattr(self, "_infer_render"):
+            changed = False
+            if self._marker_key is not None:
+                self._clear_marker()
+                changed = True
+            if getattr(self, "_axis_key", None) is not None:
+                self._axis_key = None
+                for name in ("axis_guide", "axis_label"):
+                    self.plotter.remove_actor(name, render=False)
+                changed = True
+            changed = self._infer_render(infer_res, g[2], (x, y)) or changed
+        else:
+            changed = False
+            if hasattr(self, "_infer_render"):
+                changed = self._infer_render(None, g[2], (x, y)) or changed
+            changed = self._show_marker(snap, g[2], (x, y)) or changed
+            changed = self._show_axis_guide(base, xy, g[2]) or changed
         if wants_point and ask.base is not None:
             b = np.asarray(ask.base, float)
             a = np.array([xy[0], xy[1], b[2]])
@@ -704,31 +737,85 @@ class CadTools:
         return np.array([xy[0], xy[1], g[2]])
 
     def _cad_xy(self, xy, base=None, screen=None):
-        """Where a click at ground point *xy* really goes: object snap, else grid snap, then Ortho from *base*."""
+        """Where a click at ground point *xy* really goes: smart inference / object snap, else grid snap & Ortho."""
         snap = None
         self._axis_hit = None
-        if self.osnap_on:
-            segs, centers = self._snap_geometry()
-            if len(segs) or len(centers):
-                snap = cad.find_snap(tuple(xy[:2]), segs, centers, tolerance=self._pick_tolerance(screen),
-                                     kinds=self.osnap_kinds,
-                                     base=None if base is None else tuple(np.asarray(base, float)[:2]))
-        if snap is not None:
-            out = np.array(snap.point, float)
-        elif base is not None and self.ortho_on:
-            out = np.asarray(self._snap_xy(xy), float)
-            out = np.array(self._ortho_xy(base, out), float)  # along X or Y (turned axes: ui/rectaxes.py)
-        elif base is not None and not (getattr(self, "click_mode", None) == "rect" and not self.command_running):
-            out = self._along_axis(xy, base)  # SketchUp-style inference: nearly along X or Y snaps onto that axis
-            # (never a Rectangle's far corner from its first: its diagonal is not meant to be on an axis, and a thin
-            # strip drawn out along X first would be flattened into a line)
-        else:
-            out = np.asarray(self._snap_xy(xy), float)
         lock = self._axis_lock_now(base) if base is not None and hasattr(self, "_axis_lock_now") else None
+        infer_res = None
+        is_rect_far = base is not None and getattr(self, "click_mode", None) == "rect" and not self.command_running
+
+        if getattr(self, "inference_on", True) and hasattr(self, "_infer_resolve_ground"):
+            prev_dir = None
+            if (
+                not self.command_running
+                and getattr(self, "click_mode", None) == "poly"
+                and len(getattr(self, "_draw_pts", ())) >= 2
+            ):
+                prev_dir = np.asarray(self._draw_pts[-1], float) - np.asarray(self._draw_pts[-2], float)
+            if lock is not None and hasattr(self, "_infer_lock"):
+                self._infer_lock = None
+            infer_res = self._infer_resolve_ground(
+                xy,
+                base=base,
+                screen=screen,
+                allow_axis=(not is_rect_far and not self.ortho_on and lock is None),
+                allow_parallel=(not is_rect_far and not self.ortho_on and lock is None),
+                allow_from_point=(lock is None and (not self.ortho_on or base is None)),
+                allow_perp=(lock is None and not self.ortho_on),
+                allow_lock=(lock is None and not self.ortho_on),
+                allow_on_edge=(not self.ortho_on or base is None),
+                prev_dir=prev_dir,
+            )
+            if infer_res is not None:
+                _cad_kind = {
+                    "end": cad.ENDPOINT,
+                    "mid": cad.MIDPOINT,
+                    "cen": cad.CENTER,
+                    "int": cad.INTERSECTION,
+                    "perp": cad.PERPENDICULAR,
+                    "on_edge": cad.NEAREST,
+                }.get(infer_res.kind)
+                if _cad_kind is not None:
+                    snap = cad.Snap(kind=_cad_kind, point=infer_res.point)
+                if infer_res.kind == "axis_x":
+                    self._axis_hit = "x"
+                elif infer_res.kind == "axis_y":
+                    self._axis_hit = "y"
+                out = np.array(infer_res.point, float)
+            elif base is not None and self.ortho_on:
+                out = np.asarray(self._snap_xy(xy), float)
+                out = np.array(self._ortho_xy(base, out), float)
+            elif base is not None and not is_rect_far:
+                out = self._along_axis(xy, base)
+            else:
+                out = np.asarray(self._snap_xy(xy), float)
+        else:
+            if hasattr(self, "_infer_result"):
+                self._infer_result = None
+            if self.osnap_on:
+                segs, centers = self._snap_geometry()
+                if len(segs) or len(centers):
+                    snap = cad.find_snap(tuple(xy[:2]), segs, centers, tolerance=self._pick_tolerance(screen),
+                                         kinds=self.osnap_kinds,
+                                         base=None if base is None else tuple(np.asarray(base, float)[:2]))
+            if snap is not None:
+                out = np.array(snap.point, float)
+            elif base is not None and self.ortho_on:
+                out = np.asarray(self._snap_xy(xy), float)
+                out = np.array(self._ortho_xy(base, out), float)  # along X or Y (turned axes: ui/rectaxes.py)
+            elif base is not None and not is_rect_far:
+                out = self._along_axis(xy, base)  # SketchUp-style inference: nearly along X or Y snaps onto that axis
+                # (never a Rectangle's far corner from its first: its diagonal is not meant to be on an axis, and a thin
+                # strip drawn out along X first would be flattened into a line)
+            else:
+                out = np.asarray(self._snap_xy(xy), float)
+
         if lock is not None:  # SketchUp's arrow keys: the point stays on the red or green line from the last one
             out = np.array(self._on_axis_line(base, out, lock), float)  # turned axes: ui/rectaxes.py
             self._axis_hit = lock
-        elif snap is None and getattr(self, "guides", None):  # On Guide: near a Tape Measure guide goes onto it
+            if hasattr(self, "_infer_result"):
+                self._infer_result = None
+        elif snap is None and infer_res is None and getattr(self, "guides", None):  # On Guide: near a Tape Measure guide
             out = np.asarray(self._on_guide(out, self._pick_tolerance(screen)), float)
         self._snap_hit = snap
         return out, snap
@@ -858,6 +945,10 @@ class CadTools:
 
     def _clear_cmd_preview(self):
         self._clear_marker()
+        if hasattr(self, "_infer_clear"):
+            self._infer_lock = None
+            self._infer_result = None
+            self._infer_clear(render=False)
         for name in ("cmd_preview", "cmd_preview_label", "cmd_area"):
             self.plotter.remove_actor(name, render=False)
         self.plotter.render()

@@ -67,6 +67,11 @@ def _actions_of(rail) -> list[QtGui.QAction]:
     return [b.defaultAction() for b in rail.buttons()]
 
 
+def _tool_actions_of(rail) -> list[QtGui.QAction]:
+    bottom = {b.defaultAction() for b in getattr(rail, "_bottom", ())}
+    return [b.defaultAction() for b in rail.buttons() if b.defaultAction() not in bottom]
+
+
 def _button_for(rail, action: QtGui.QAction) -> QtWidgets.QToolButton:
     matches = [b for b in rail.buttons() if b.defaultAction() is action]
     assert len(matches) == 1, f"Expected 1 button for {action.text()!r}, found {len(matches)}"
@@ -193,21 +198,23 @@ def test_drawing_tools_reorder_preserves_clicks_and_sliding_pill(win):
 
 
 def test_drawing_tools_hide_and_keep_at_least_one_visible(win):
-    to_hide = ["paint", "erase", "tape"]
+    to_hide = ["paint", "eraser", "tape"]
     win.apply_toolbar_customization("rail", [], to_hide)
     _settle()
 
-    visible_acts = _actions_of(win.rail)
+    visible_acts = _tool_actions_of(win.rail)
     for key in to_hide:
         assert win.tool_actions[key] not in visible_acts
 
-    # Attempting to hide every single tool still keeps at least 1 tool visible
+    # Attempting to hide every single tool still keeps at least 1 tool visible (plus bottom Sun action)
     all_keys = [entry["key"] for entry in win._tbc_rail_catalog()]
     win.apply_toolbar_customization("rail", all_keys, all_keys)
     _settle()
 
-    assert len(win.rail.buttons()) == 1
-    assert win.rail.buttons()[0].defaultAction() is win._tbc_rail_actions[all_keys[0]]
+    remaining_tools = _tool_actions_of(win.rail)
+    assert len(remaining_tools) == 1
+    assert remaining_tools[0] is win._tbc_rail_actions[all_keys[0]]
+    assert win.sun_act in _actions_of(win.rail)
 
 
 def test_drawing_tools_add_optional_sketchup_tools_live_with_svgs_and_clicks(win):
@@ -334,7 +341,8 @@ def test_persistence_reload_on_fresh_window_and_reset_to_default(win):
         assert win2.rail.icon_px() == 16
         assert win2.tray_rail.icon_px() == 16
         assert win2.lts_rail.icon_px() == 16
-        assert _actions_of(win2.rail) == [win2._tbc_rail_actions[k] for k in win2._tbc_stock_rail_keys]
+        assert _tool_actions_of(win2.rail) == [win2._tbc_rail_actions[k] for k in win2._tbc_stock_rail_keys]
+        assert win2.sun_act in _actions_of(win2.rail)
         assert _actions_of(win2.tray_rail) == [win2._tbc_tray_actions[k] for k in win2._tbc_stock_tray_keys]
     finally:
         win2._may_close = lambda *a: True
@@ -488,16 +496,27 @@ def test_context_menus_button_right_click_view_menu_and_find_a_tool(win, monkeyp
     # 2. Right-clicking directly on an icon button on either pill bar reaches RailBar's menu
     opened_action_texts: list[list[str]] = []
 
-    def _fake_exec(menu_self, *args, **kwargs):
-        opened_action_texts.append([a.text() for a in menu_self.actions() if a.text()])
-        return None
+    def _intercept_bar_menu(bar):
+        real_place_menu = bar.place_menu
 
-    monkeypatch.setattr(QtWidgets.QMenu, "exec", _fake_exec)
+        def _wrapped():
+            m = real_place_menu()
+            m.exec = lambda *args, **kwargs: (
+                opened_action_texts.append([a.text() for a in m.actions() if a.text()]),
+                None,
+            )[1]
+            return m
+
+        monkeypatch.setattr(bar, "place_menu", _wrapped)
+
+    _intercept_bar_menu(win.rail_bar)
+    _intercept_bar_menu(win.tray_bar)
 
     for btn in (win.rail.buttons()[0], win.tray_rail.buttons()[0]):
         pos = btn.rect().center()
         ev = QtGui.QContextMenuEvent(QtGui.QContextMenuEvent.Mouse, pos, btn.mapToGlobal(pos))
         QtWidgets.QApplication.sendEvent(btn, ev)
+        assert ev.isAccepted()
         _settle(2)
 
     assert len(opened_action_texts) == 2

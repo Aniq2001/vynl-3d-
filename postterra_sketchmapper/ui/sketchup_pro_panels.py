@@ -85,15 +85,101 @@ def _hex_to_rgb_f(hex_color: str, fallback=(0.93, 0.94, 0.96)) -> tuple[float, f
 
 
 class _OutlinerTree(QtWidgets.QTreeWidget):
-    """The Outliner's list: *shown*() is called when its panel is opened."""
+    """The Outliner's list: *shown*() is called when its panel is opened, with drag-and-drop reparenting."""
 
-    def __init__(self, shown):
+    def __init__(self, shown, *, can_drop=None, on_drop=None):
         super().__init__()
         self._shown = shown
+        self._can_drop = can_drop
+        self._on_drop = on_drop
 
     def showEvent(self, e):
         super().showEvent(e)
         self._shown()
+
+    @staticmethod
+    def _event_pos(event) -> QtCore.QPoint:
+        return event.position().toPoint() if hasattr(event, "position") else event.pos()
+
+    def _dragged_items(self) -> list[tuple[str, int]]:
+        selected = self.selectedItems()
+        sel_ids = {id(it) for it in selected}
+        out: list[tuple[str, int]] = []
+        for it in selected:
+            anc = it.parent()
+            skip = False
+            while anc is not None:
+                if id(anc) in sel_ids:
+                    skip = True
+                    break
+                anc = anc.parent()
+            if skip:
+                continue
+            data = it.data(0, Qt.UserRole)
+            if isinstance(data, tuple) and len(data) == 2:
+                out.append((str(data[0]), int(data[1])))
+        return out
+
+    @staticmethod
+    def _parent_group_id(item: QtWidgets.QTreeWidgetItem | None) -> int | None:
+        if item is None:
+            return None
+        p = item.parent()
+        if p is None:
+            return None
+        pdata = p.data(0, Qt.UserRole)
+        if isinstance(pdata, tuple) and len(pdata) == 2 and pdata[0] in ("group", "component"):
+            return int(pdata[1])
+        return None
+
+    def _resolve_drop_target(self, pos: QtCore.QPoint) -> int | None:
+        target_item = self.itemAt(pos)
+        if target_item is None:
+            return None
+        indicator = self.dropIndicatorPosition()
+        if indicator in (QtWidgets.QAbstractItemView.AboveItem, QtWidgets.QAbstractItemView.BelowItem):
+            return self._parent_group_id(target_item)
+        data = target_item.data(0, Qt.UserRole)
+        if isinstance(data, tuple) and len(data) == 2 and data[0] in ("group", "component"):
+            return int(data[1])
+        return self._parent_group_id(target_item)
+
+    def dragEnterEvent(self, event):
+        if event.source() is not self:
+            event.ignore()
+            return
+        super().dragEnterEvent(event)
+
+    def dragMoveEvent(self, event):
+        if event.source() is not self:
+            event.ignore()
+            return
+        super().dragMoveEvent(event)
+        items = self._dragged_items()
+        if not items:
+            event.ignore()
+            return
+        target_gid = self._resolve_drop_target(self._event_pos(event))
+        if self._can_drop is not None and not self._can_drop(items, target_gid):
+            event.ignore()
+            return
+        event.setDropAction(Qt.MoveAction)
+        event.accept()
+
+    def dropEvent(self, event):
+        if event.source() is not self:
+            event.ignore()
+            return
+        items = self._dragged_items()
+        if not items or self._on_drop is None:
+            event.ignore()
+            return
+        target_gid = self._resolve_drop_target(self._event_pos(event))
+        if self._on_drop(items, target_gid):
+            event.setDropAction(Qt.MoveAction)
+            event.accept()
+        else:
+            event.ignore()
 
 
 class SketchUpProPanels:
@@ -173,7 +259,11 @@ class SketchUpProPanels:
         bar.addWidget(self.outliner_refresh_btn)
         lay.addLayout(bar)
 
-        tree = _OutlinerTree(self._outliner_shown)
+        tree = _OutlinerTree(
+            self._outliner_shown,
+            can_drop=self._supro_outliner_can_drop,
+            on_drop=self.outliner_reparent,
+        )
         tree.setObjectName("OutlinerTree")
         tree.setColumnCount(1)
         tree.setHeaderHidden(True)
@@ -181,6 +271,11 @@ class SketchUpProPanels:
         tree.setMinimumHeight(180)
         tree.setSelectionMode(QtWidgets.QAbstractItemView.ExtendedSelection)
         tree.setVerticalScrollMode(QtWidgets.QAbstractItemView.ScrollPerPixel)
+        tree.setDragEnabled(True)
+        tree.setAcceptDrops(True)
+        tree.setDropIndicatorShown(True)
+        tree.setDragDropMode(QtWidgets.QAbstractItemView.InternalMove)
+        tree.setDefaultDropAction(Qt.MoveAction)
         tree.setContextMenuPolicy(Qt.CustomContextMenu)
         tree.customContextMenuRequested.connect(self._supro_outliner_menu)
         tree.itemSelectionChanged.connect(self._supro_outliner_selection_changed)
@@ -283,6 +378,7 @@ class SketchUpProPanels:
             label = f"[Building] {name}{_format_flags(is_hid, is_lck)}"
             it = QtWidgets.QTreeWidgetItem([label])
             it.setData(0, Qt.UserRole, ("building", b.id))
+            it.setFlags((it.flags() | Qt.ItemIsDragEnabled) & ~Qt.ItemIsDropEnabled)
             it.setIcon(0, self._supro_outliner_icon("building", muted=is_hid))
             it.setToolTip(0, f"Building #{b.id}: {name}\n"
                              f"Area {b.area:,.1f} m² · Height {b.height:.2f} m · Tag: {b.layer}")
@@ -300,6 +396,7 @@ class SketchUpProPanels:
             label = f"[Model] {name}{_format_flags(is_hid, is_lck)}"
             it = QtWidgets.QTreeWidgetItem([label])
             it.setData(0, Qt.UserRole, ("model", m.id))
+            it.setFlags((it.flags() | Qt.ItemIsDragEnabled) & ~Qt.ItemIsDropEnabled)
             it.setIcon(0, self._supro_outliner_icon("model", muted=is_hid))
             it.setToolTip(0, f"3D Model #{m.id}: {name}\n"
                              f"Triangles: {m.triangles:,} · Tag: {m.layer}")
@@ -334,6 +431,7 @@ class SketchUpProPanels:
             label = f"[{badge}] {glabel}{_format_flags(is_hid, is_lck)}"
             it = QtWidgets.QTreeWidgetItem([label])
             it.setData(0, Qt.UserRole, (kind, g.id))
+            it.setFlags(it.flags() | Qt.ItemIsDragEnabled | Qt.ItemIsDropEnabled)
             it.setIcon(0, self._supro_outliner_icon(kind, muted=is_hid))
             f = it.font(0)
             f.setBold(True)
@@ -459,6 +557,57 @@ class SketchUpProPanels:
 
         for i in range(tree.topLevelItemCount()):
             _visit(tree.topLevelItem(i))
+
+    def _supro_outliner_can_drop(self, items, target_gid: int | None) -> bool:
+        """Check whether *items* can be reparented into *target_gid* (None: top level) without cycles or locks."""
+        prj = getattr(self, "project", None)
+        if prj is None or not hasattr(prj, "can_reparent"):
+            return False
+        any_valid = False
+        for entry in items or ():
+            if not isinstance(entry, (tuple, list)) or len(entry) != 2:
+                continue
+            ok, reason = prj.can_reparent(entry[0], entry[1], target_gid)
+            if ok:
+                any_valid = True
+            elif reason != "noop":
+                return False
+        return any_valid
+
+    def outliner_reparent(self, items, target_gid: int | None = None) -> bool:
+        """Reparent Outliner *items* into *target_gid* (None: un-nest to top level) with undo/redo & UI refresh."""
+        prj = getattr(self, "project", None)
+        if prj is None or not hasattr(prj, "reparent_items"):
+            return False
+        try:
+            moved = prj.reparent_items(items, target_gid, checkpoint=True)
+        except ValueError as e:
+            if hasattr(self, "statusBar"):
+                self.statusBar().showMessage(str(e))
+            if hasattr(self, "_hint"):
+                self._hint(str(e))
+            return False
+        if not moved:
+            return False
+        if hasattr(self, "_trim_context"):
+            self._trim_context()
+        if hasattr(self, "_after_model_change"):
+            self._after_model_change()
+        else:
+            if hasattr(self, "render_model"):
+                self.render_model()
+            if hasattr(self, "render_outlines"):
+                self.render_outlines()
+        if hasattr(self, "_sync_group_actions"):
+            self._sync_group_actions()
+        self.refresh_outliner()
+        if hasattr(self, "_refresh_tray"):
+            self._refresh_tray()
+        if hasattr(self, "statusBar"):
+            dest = f"'{prj.group_label(target_gid)}'" if target_gid is not None else "top level"
+            noun = "item" if moved == 1 else "items"
+            self.statusBar().showMessage(f"Moved {moved} {noun} to {dest} (Ctrl+Z to undo)")
+        return True
 
     def _supro_outliner_selection_changed(self):
         if getattr(self, "_supro_outliner_busy", False):

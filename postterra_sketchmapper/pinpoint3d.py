@@ -416,6 +416,27 @@ def _guide_intersections_3d(
 
 
 # --------------------------------------------------------------------------- scene extraction
+def _is_flat_ground_model(m) -> bool:
+    """True when *m* is a flat ground photo (GeoTIFF / image) or map ground plate."""
+    if m is None:
+        return False
+    if str(getattr(m, "source", "") or "").startswith("map-photo:"):
+        return True
+    parts = getattr(m, "parts", None)
+    if not parts or len(parts) != 1:
+        return False
+    p = parts[0]
+    if getattr(p, "name", "") != "photo" or getattr(p, "image", None) is None:
+        return False
+    verts = np.asarray(getattr(p, "vertices", ()), dtype=np.float64)
+    faces = np.asarray(getattr(p, "faces", ()), dtype=np.int64)
+    if verts.shape != (4, 3) or len(faces) != 2:
+        return False
+    if not np.all(np.isfinite(verts)):
+        return False
+    return float(np.max(np.abs(verts[:, 2]))) <= 1e-3
+
+
 def extract_scene_snap_3d(project, hidden_bids=(), hidden_mids=()) -> SceneSnap3D:
     """Extract all 3D pinpoint snap targets from *project* (buildings, roofs, models, guides)."""
     from .roofs import whole
@@ -493,7 +514,7 @@ def extract_scene_snap_3d(project, hidden_bids=(), hidden_mids=()) -> SceneSnap3
     # 2. Imported 3D models (full feature edges for clean meshes <= 2000 verts; oriented box for huge meshes)
     for m in getattr(project, "models", ()) or ():
         mid = getattr(m, "id", None)
-        if mid in hm:
+        if mid in hm or _is_flat_ground_model(m):
             continue
         owner = ("m", int(mid)) if mid is not None else ("m", 0)
         try:

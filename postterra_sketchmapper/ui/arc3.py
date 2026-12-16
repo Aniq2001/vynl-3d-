@@ -204,9 +204,9 @@ class ThreePointArc:
         if fd is not None:
             lift = np.asarray(fd["normal"], float) * 0.02
         else:
-            gz = float(pts[0][2])
-            dz = (self._ground_preview_z(gz) - gz) if hasattr(self, "_ground_preview_z") else 0.05
-            lift = np.array([0.0, 0.0, dz])
+            base_z = float(pts[0][2])
+            z = self._ground_overlay_z(base_z, 0.002) if hasattr(self, "_ground_overlay_z") else base_z + 0.002
+            lift = np.array([0.0, 0.0, max(0.002, z - base_z)], dtype=float)
         if len(pts) == 1:
             line = np.array([pts[0], q]) + lift
             self._show_preview([line], [line[1]], [f"{np.linalg.norm(q - pts[0]):.2f} m"])

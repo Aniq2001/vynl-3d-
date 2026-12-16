@@ -209,6 +209,7 @@ def _find_direct_point_snap(
     centers,
     tolerance: float,
     kinds: set[str] | None = None,
+    exclude_point: np.ndarray | None = None,
 ) -> tuple[tuple[float, float], str, tuple[float, float, float, float] | None] | None:
     """Fast priority point snap: end > mid > int > cen (returns ``(point, kind, ref_edge)``)."""
     allow = kinds if kinds is not None else {"end", "mid", "int", "cen"}
@@ -225,6 +226,9 @@ def _find_direct_point_snap(
         if "end" in allow:
             da = np.hypot(a[:, 0] - xy[0], a[:, 1] - xy[1])
             db = np.hypot(b[:, 0] - xy[0], b[:, 1] - xy[1])
+            if exclude_point is not None:
+                da = np.where(np.hypot(a[:, 0] - exclude_point[0], a[:, 1] - exclude_point[1]) < 1e-4, np.inf, da)
+                db = np.where(np.hypot(b[:, 0] - exclude_point[0], b[:, 1] - exclude_point[1]) < 1e-4, np.inf, db)
             ia = int(np.argmin(da))
             ib = int(np.argmin(db))
             if da[ia] <= db[ib]:
@@ -237,6 +241,12 @@ def _find_direct_point_snap(
         if "mid" in allow and best is None:
             mids = 0.5 * (a + b)
             dm = np.hypot(mids[:, 0] - xy[0], mids[:, 1] - xy[1])
+            if exclude_point is not None:
+                dm = np.where(
+                    np.hypot(mids[:, 0] - exclude_point[0], mids[:, 1] - exclude_point[1]) < 1e-4,
+                    np.inf,
+                    dm,
+                )
             im = int(np.argmin(dm))
             if float(dm[im]) <= tol:
                 best = (1, float(dm[im]), (float(mids[im, 0]), float(mids[im, 1])), "mid", tuple(float(v) for v in seg[im]))
@@ -268,6 +278,8 @@ def _find_direct_point_snap(
                     if -1e-6 <= t <= 1.0 + 1e-6 and -1e-6 <= u <= 1.0 + 1e-6:
                         ix = float(p1[0] + t * r[0])
                         iy = float(p1[1] + t * r[1])
+                        if exclude_point is not None and math.hypot(ix - exclude_point[0], iy - exclude_point[1]) < 1e-4:
+                            continue
                         d = math.hypot(ix - xy[0], iy - xy[1])
                         if d <= tol and (best is None or (2, d) < best[:2]):
                             best = (2, d, (ix, iy), "int", tuple(float(v) for v in s1))
@@ -277,6 +289,8 @@ def _find_direct_point_snap(
         c = c[np.all(np.isfinite(c), axis=1)] if len(c) else c
         if len(c):
             dc = np.hypot(c[:, 0] - xy[0], c[:, 1] - xy[1])
+            if exclude_point is not None:
+                dc = np.where(np.hypot(c[:, 0] - exclude_point[0], c[:, 1] - exclude_point[1]) < 1e-4, np.inf, dc)
             ic = int(np.argmin(dc))
             if float(dc[ic]) <= tol:
                 best = (3, float(dc[ic]), (float(c[ic, 0]), float(c[ic, 1])), "cen", None)
@@ -290,6 +304,7 @@ def _find_on_edge_snap(
     tolerance: float,
     base: np.ndarray | None = None,
     allow_perp: bool = True,
+    exclude_point: np.ndarray | None = None,
 ) -> tuple[tuple[float, float], str, tuple[float, float, float, float]] | None:
     """Find perpendicular foot (if *base* given) or nearest point on any segment within *tolerance*."""
     seg = _as_segments(seg)
@@ -325,6 +340,8 @@ def _find_on_edge_snap(
     pts = a + t[:, None] * ab
     d = np.hypot(pts[:, 0] - xy[0], pts[:, 1] - xy[1])
     d = np.where(valid, d, np.inf)
+    if exclude_point is not None:
+        d = np.where(np.hypot(pts[:, 0] - exclude_point[0], pts[:, 1] - exclude_point[1]) < 1e-4, np.inf, d)
     i = int(np.argmin(d))
     if float(d[i]) <= tolerance:
         return (float(pts[i, 0]), float(pts[i, 1])), "on_edge", tuple(float(v) for v in seg[i])
@@ -405,30 +422,57 @@ def _from_point_candidates(
     axes_angle: float,
     tolerance: float,
     exclude_point: np.ndarray | None = None,
+    extra_points=(),
+    extra_edges=(),
 ) -> list[tuple[float, InferenceGuide, tuple[float, float], np.ndarray]]:
     """Return all active From-Point guides matching *xy* within *tolerance*.
 
     Each entry is ``(perp_dist, guide, origin_xy, unit_dir)``.
     """
-    if memory is None or not memory.points or tolerance <= 0:
+    if tolerance <= 0:
         return []
+    pts_to_check: list[tuple[float, float]] = []
+    if memory is not None and memory.points:
+        pts_to_check.extend(reversed(memory.points))
+    for p in reversed(tuple(extra_points or ())):
+        px, py = float(p[0]), float(p[1])
+        if math.isfinite(px) and math.isfinite(py) and all(
+            math.hypot(px - q[0], py - q[1]) > 1e-3 for q in pts_to_check
+        ):
+            pts_to_check.append((px, py))
+    if not pts_to_check:
+        return []
+
     red, green = rd.axis_dirs(axes_angle)
     dirs: list[tuple[str, np.ndarray, tuple[float, float, float, float] | None]] = [
         ("from_x", red, None),
         ("from_y", green, None),
     ]
-    # Also include directions of taught edges (angled road alignment!)
-    for edge in reversed(memory.edges):
+    # Also include directions of taught / active edges (angled road or rotated building alignment!)
+    edges_to_check: list[tuple[float, float, float, float]] = []
+    if memory is not None and memory.edges:
+        edges_to_check.extend(reversed(memory.edges))
+    for e in reversed(tuple(extra_edges or ())):
+        if len(e) >= 4:
+            et = (float(e[0]), float(e[1]), float(e[2]), float(e[3]))
+            if all(math.isfinite(v) for v in et):
+                edges_to_check.append(et)
+    seen_angs: list[float] = []
+    for edge in edges_to_check:
         u = _unit2((edge[2] - edge[0], edge[3] - edge[1]))
         if u is None:
             continue
         ang = math.degrees(math.atan2(u[1], u[0]))
-        if abs(rd.fold90(ang - axes_angle)) >= 1.0:
-            dirs.append(("from_edge", u, edge))
-            dirs.append(("from_edge", np.array([-u[1], u[0]]), edge))
+        if abs(rd.fold90(ang - axes_angle)) < 1.0:
+            continue
+        if any(abs(rd.fold90(ang - prev_a)) < 0.5 for prev_a in seen_angs):
+            continue
+        seen_angs.append(ang)
+        dirs.append(("from_edge", u, edge))
+        dirs.append(("from_edge", np.array([-u[1], u[0]]), edge))
 
     hits: list[tuple[float, InferenceGuide, tuple[float, float], np.ndarray]] = []
-    for raw_pt in reversed(memory.points):
+    for raw_pt in pts_to_check:
         pt = np.asarray(raw_pt, float)
         if exclude_point is not None and float(np.linalg.norm(pt - exclude_point)) < 1e-3:
             continue
@@ -582,6 +626,8 @@ def resolve_inference(
     tol_deg: float = INFER_TOL_DEG,
     prev_dir=None,
     lock: InferenceLock | None = None,
+    extra_points=(),
+    extra_edges=(),
 ) -> InferenceResult | None:
     """Resolve SketchUp-style smart inference for cursor position *raw_xy* on the ground plane."""
     xy = np.asarray(raw_xy, float).ravel()[:2]
@@ -642,7 +688,7 @@ def resolve_inference(
             )
 
     # 1. Direct point snaps (Endpoint > Midpoint > Intersection > Center)
-    direct = _find_direct_point_snap(xy, seg, centers, tolerance, allow)
+    direct = _find_direct_point_snap(xy, seg, centers, tolerance, allow, exclude_point=base_xy)
     if direct is not None:
         pt, kind, ref_edge = direct
         guides: list[InferenceGuide] = []
@@ -700,7 +746,17 @@ def resolve_inference(
     ref_pts = [xy] if base_xy is None else [base_xy, xy]
     edges = _candidate_edges(seg, ref_pts, memory, reach=max(tolerance * 50.0, 25.0)) if allow_parallel else []
     from_hits = (
-        _from_point_candidates(xy, memory, axes_angle, tolerance, exclude_point=base_xy) if allow_from_point else []
+        _from_point_candidates(
+            xy,
+            memory,
+            axes_angle,
+            tolerance,
+            exclude_point=base_xy,
+            extra_points=extra_points,
+            extra_edges=extra_edges,
+        )
+        if allow_from_point
+        else []
     )
 
     # 3. Directional inference from base (Axis / Parallel / Perpendicular) + optional From-Point intersection!
@@ -721,7 +777,11 @@ def resolve_inference(
                 u_main = np.asarray(dir_res.line_dir, float)
                 for _d, f_guide, f_origin, f_dir in from_hits:
                     inter = _line_intersection(base_xy, u_main, np.asarray(f_origin, float), f_dir)
-                    if inter is not None and float(np.linalg.norm(inter - xy)) <= tolerance * 1.4:
+                    if (
+                        inter is not None
+                        and float(np.linalg.norm(inter - base_xy)) > 1e-4
+                        and float(np.linalg.norm(inter - xy)) <= tolerance * 1.4
+                    ):
                         ipt = (float(inter[0]), float(inter[1]))
                         g1 = InferenceGuide(
                             kind=dir_res.kind,
@@ -758,7 +818,11 @@ def resolve_inference(
             for j in range(i + 1, len(from_hits)):
                 _d2, g2, o2, u2 = from_hits[j]
                 inter = _line_intersection(np.asarray(o1, float), u1, np.asarray(o2, float), u2)
-                if inter is not None and float(np.linalg.norm(inter - xy)) <= tolerance * 1.5:
+                if (
+                    inter is not None
+                    and (base_xy is None or float(np.linalg.norm(inter - base_xy)) > 1e-4)
+                    and float(np.linalg.norm(inter - xy)) <= tolerance * 1.5
+                ):
                     ipt = (float(inter[0]), float(inter[1]))
                     ga = InferenceGuide(g1.kind, g1.start, ipt, g1.color, True, g1.ref_edge)
                     gb = InferenceGuide(g2.kind, g2.start, ipt, g2.color, True, g2.ref_edge)
@@ -792,7 +856,7 @@ def resolve_inference(
 
     # 7. On Edge snap (lowest priority so endpoints, midpoints, and guides win first)
     if "near" in allow:
-        edge_hit = _find_on_edge_snap(xy, seg, tolerance, base=None, allow_perp=False)
+        edge_hit = _find_on_edge_snap(xy, seg, tolerance, base=None, allow_perp=False, exclude_point=base_xy)
         if edge_hit is not None:
             pt, _k, ref_edge = edge_hit
             return InferenceResult(

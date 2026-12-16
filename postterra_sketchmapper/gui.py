@@ -5415,7 +5415,11 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
             return False
         return self._is_ground_model(self.project.model(hit["mid"]))
 
-    def _ground_overlay_z(self, base_z=None, lift: float = 0.05) -> float:
+    def _ground_surface_z(self) -> float:
+        """Visible ground surface elevation (top of any visible ground photo, else ground_z)."""
+        return self._ground_overlay_z(self.project.ground_z(), lift=0.0)
+
+    def _ground_overlay_z(self, base_z=None, lift: float = 0.002) -> float:
         """Elevation for ground drawing previews and snap markers, kept above any visible ground photo."""
         z = float(self.project.ground_z() if base_z is None else base_z)
         hidden_m = self._hidden_now()[1] if hasattr(self, "_hidden_now") else set(getattr(self, "hidden_models", ()))
@@ -5441,7 +5445,10 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
 
     def _ground_point(self, x, y):
         o, d = self._display_ray(x, y)
-        return ray_plane_z(o, d, self.project.ground_z())
+        hit = ray_plane_z(o, d, self._ground_surface_z())
+        if hit is None:
+            return None
+        return np.array([hit[0], hit[1], float(self.project.ground_z())], dtype=float)
 
     def _snap_step(self) -> float:
         return float(self.snap.currentData() or 0.0)
@@ -5723,7 +5730,7 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
             self.plotter.remove_actor(name, render=False)
         self.plotter.render()
 
-    def _ground_preview_z(self, base_z=None, offset: float = 0.05) -> float:
+    def _ground_preview_z(self, base_z=None, offset: float = 0.002) -> float:
         """Z elevation for ground drawing previews so cyan lines stay cleanly above any visible GeoTIFF / photo ground."""
         return self._ground_overlay_z(base_z, lift=offset)
 
@@ -5761,7 +5768,7 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
         p = self._ground_point(x, y)
         if p is None or not self._draw_pts:
             return
-        z = self._ground_overlay_z(p[2], 0.05)
+        z = self._ground_overlay_z(p[2], 0.002)
         anchor = self._draw_pts[0] if self.click_mode == "rect" else self._draw_pts[-1]
         cur = self._cad_xy(p[:2], np.array([*anchor, p[2]]), (x, y))[0]
         first = self._draw_pts[0]

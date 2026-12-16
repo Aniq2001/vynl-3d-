@@ -206,8 +206,9 @@ class InferenceTools:
             segs += cad.polygon_segments(b.polygon)
             c = b.polygon.centroid
             centers.append((c.x, c.y))
+        is_ground = getattr(self, "_is_ground_model", None)
         for m in getattr(self.project, "models", []):
-            if m.id in hidden_m or m.id in ex_m:
+            if m.id in hidden_m or m.id in ex_m or (callable(is_ground) and is_ground(m)):
                 continue
             lo, hi = m.bounds()
             corners = [(lo[0], lo[1]), (hi[0], lo[1]), (hi[0], hi[1]), (lo[0], hi[1])]
@@ -282,6 +283,30 @@ class InferenceTools:
             self._infer_result = None
             return None
         segs, centers = cached_geom if cached_geom is not None else self._snap_geometry()
+        extra_points = ()
+        extra_edges = ()
+        if (
+            cached_geom is None
+            and not getattr(self, "command_running", False)
+            and getattr(self, "click_mode", None) == "poly"
+        ):
+            draw_pts = getattr(self, "_draw_pts", ()) or ()
+            if len(draw_pts) >= 2:
+                active_segs = np.array(
+                    [
+                        [
+                            float(draw_pts[i][0]),
+                            float(draw_pts[i][1]),
+                            float(draw_pts[i + 1][0]),
+                            float(draw_pts[i + 1][1]),
+                        ]
+                        for i in range(len(draw_pts) - 1)
+                    ],
+                    dtype=float,
+                )
+                segs = np.vstack([segs, active_segs]) if len(segs) else active_segs
+                extra_points = tuple((float(p[0]), float(p[1])) for p in draw_pts[:-1])
+                extra_edges = tuple(tuple(float(v) for v in row) for row in active_segs)
         tol = self._pick_tolerance(screen) if hasattr(self, "_pick_tolerance") else 0.5
         osnap_on = bool(getattr(self, "osnap_on", True))
         if osnap_on:
@@ -307,6 +332,8 @@ class InferenceTools:
             allow_perp=allow_perp and osnap_on,
             prev_dir=prev_dir,
             lock=getattr(self, "_infer_lock", None) if allow_lock else None,
+            extra_points=extra_points,
+            extra_edges=extra_edges,
         )
         if res is not None and not res.locked:
             res = self._infer_snap_axis_step(raw_xy, base, res)
@@ -376,8 +403,8 @@ class InferenceTools:
             t_lines = []
             ts = s * 0.55
             for tx, ty in taught_pts:
-                t_lines.append(np.array([[tx - ts, ty, z + 0.055], [tx + ts, ty, z + 0.055]], float))
-                t_lines.append(np.array([[tx, ty - ts, z + 0.055], [tx, ty + ts, z + 0.055]], float))
+                t_lines.append(np.array([[tx - ts, ty, z + 0.0025], [tx + ts, ty, z + 0.0025]], float))
+                t_lines.append(np.array([[tx, ty - ts, z + 0.0025], [tx, ty + ts, z + 0.0025]], float))
             actor = self.plotter.add_mesh(
                 _lines(t_lines),
                 color="#f59e0b",
@@ -397,12 +424,12 @@ class InferenceTools:
         # Guides (each in its own SketchUp colour; thickened solid when Shift-locked)
         for idx, g in enumerate(res.guides[:MAX_GUIDE_ACTORS]):
             ext = 2.0 if not g.dashed else 0.0
-            segs = _infer_guide_segments(g, z + 0.045, extend_m=ext)
+            segs = _infer_guide_segments(g, z + 0.002, extend_m=ext)
             if not segs and not g.dashed and res.line_dir is not None and np.allclose(g.start, g.end, atol=1e-6):
                 u = np.asarray(res.line_dir, float)[:2]
                 a = np.asarray(g.start, float)[:2]
                 p0, p1 = a - u * 1.0, a + u * 2.0
-                segs = [np.array([[p0[0], p0[1], z + 0.045], [p1[0], p1[1], z + 0.045]], float)]
+                segs = [np.array([[p0[0], p0[1], z + 0.002], [p1[0], p1[1], z + 0.002]], float)]
             if not segs:
                 continue
             actor = self.plotter.add_mesh(
@@ -421,7 +448,7 @@ class InferenceTools:
         # Highlight reference edge (e.g. angled wall we are Parallel / Perpendicular / Extending from)
         if res.ref_edge is not None and res.kind in ("parallel", "perpendicular", "extension", "perp", "from_edge"):
             x0, y0, x1, y1 = res.ref_edge
-            edge_line = [np.array([[x0, y0, z + 0.055], [x1, y1, z + 0.055]], float)]
+            edge_line = [np.array([[x0, y0, z + 0.0025], [x1, y1, z + 0.0025]], float)]
             actor = self.plotter.add_mesh(
                 _lines(edge_line),
                 color=inf.INFER_COLORS["parallel"],
@@ -436,7 +463,7 @@ class InferenceTools:
                 self._pull_line_in_front(actor)
 
         # Colour-coded marker dot/symbol & tooltip badge
-        mlines = _infer_marker_lines(res.kind, res.point[0], res.point[1], z + 0.065, s)
+        mlines = _infer_marker_lines(res.kind, res.point[0], res.point[1], z + 0.003, s)
         actor = self.plotter.add_mesh(
             _lines(mlines),
             color=res.color,
@@ -450,7 +477,7 @@ class InferenceTools:
         if hasattr(self, "_pull_line_in_front"):
             self._pull_line_in_front(actor)
         self.plotter.add_point_labels(
-            np.array([[res.point[0], res.point[1], z + 0.07]], float),
+            np.array([[res.point[0], res.point[1], z + 0.0035]], float),
             [res.label],
             name="infer_label",
             font_size=11,

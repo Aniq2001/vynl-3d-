@@ -902,7 +902,7 @@ class CadTools:
         if wants_point and ask.base is not None:
             b = np.asarray(ask.base, float)
             a = np.array([xy[0], xy[1], b[2]])
-            z_line = self._ground_overlay_z(b[2], 0.05) if hasattr(self, "_ground_overlay_z") else float(b[2]) + 0.05
+            z_line = self._ground_overlay_z(b[2], 0.002) if hasattr(self, "_ground_overlay_z") else float(b[2]) + 0.002
             b_draw = np.array([b[0], b[1], z_line], float)
             a_draw = np.array([a[0], a[1], z_line], float)
             lines = [np.vstack([b_draw, a_draw])]
@@ -1066,8 +1066,9 @@ class CadTools:
                 segs += cad.polygon_segments(b.polygon)
                 c = b.polygon.centroid
                 centers.append((c.x, c.y))
+            is_ground = getattr(self, "_is_ground_model", None)
             for m in getattr(self.project, "models", []):
-                if m.id in hidden_m:
+                if m.id in hidden_m or (callable(is_ground) and is_ground(m)):
                     continue
                 lo, hi = m.bounds()
                 corners = [(lo[0], lo[1]), (hi[0], lo[1]), (hi[0], hi[1]), (lo[0], hi[1])]
@@ -1103,12 +1104,12 @@ class CadTools:
         self.plotter.remove_actor("osnap_label", render=False)
         if snap is not None:
             s = self._pick_tolerance(screen, 7)
-            actor = self.plotter.add_mesh(_lines(_marker(snap.kind, *snap.point, z + 0.06, s)), color=SNAP_COLOUR,
+            actor = self.plotter.add_mesh(_lines(_marker(snap.kind, *snap.point, z + 0.003, s)), color=SNAP_COLOUR,
                                           line_width=3, pickable=False, name="osnap_marker", reset_camera=False,
                                           lighting=False)
             if hasattr(self, "_pull_line_in_front"):
                 self._pull_line_in_front(actor)
-            self.plotter.add_point_labels(np.array([[snap.point[0], snap.point[1], z + 0.06]]),
+            self.plotter.add_point_labels(np.array([[snap.point[0], snap.point[1], z + 0.003]]),
                                           [cad.SNAP_LABELS.get(snap.kind, snap.kind)], name="osnap_label",
                                           font_size=11, text_color="white", shape_color=SNAP_COLOUR,
                                           shape_opacity=0.9, show_points=False, always_visible=True,

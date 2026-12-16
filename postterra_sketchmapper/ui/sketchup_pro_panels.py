@@ -84,6 +84,18 @@ def _hex_to_rgb_f(hex_color: str, fallback=(0.93, 0.94, 0.96)) -> tuple[float, f
     return tuple(float(c) for c in fallback)
 
 
+class _OutlinerTree(QtWidgets.QTreeWidget):
+    """The Outliner's list: *shown*() is called when its panel is opened."""
+
+    def __init__(self, shown):
+        super().__init__()
+        self._shown = shown
+
+    def showEvent(self, e):
+        super().showEvent(e)
+        self._shown()
+
+
 class SketchUpProPanels:
     """Mixed into MainWindow: Outliner, Fog, Two-Point Perspective, Hide/Unhide & Hidden Objects."""
 
@@ -161,7 +173,7 @@ class SketchUpProPanels:
         bar.addWidget(self.outliner_refresh_btn)
         lay.addLayout(bar)
 
-        tree = QtWidgets.QTreeWidget()
+        tree = _OutlinerTree(self._outliner_shown)
         tree.setObjectName("OutlinerTree")
         tree.setColumnCount(1)
         tree.setHeaderHidden(True)
@@ -198,6 +210,21 @@ class SketchUpProPanels:
             "model": "cube",
         }
         return th.icon(icon_map.get(kind, "cube"), color, 15)
+
+    def _outliner_follow(self):
+        """After a change: the Outliner is made again if it shows, else when it is next opened (in a big design that
+        took longer than the edit itself)."""
+        tree = getattr(self, "outliner_tree", None)
+        if tree is None:
+            return
+        self._outliner_stale = True
+        if self.synchronous or tree.isVisible():
+            self._outliner_shown()
+
+    def _outliner_shown(self):
+        if getattr(self, "_outliner_stale", False):
+            self._outliner_stale = False
+            self.refresh_outliner()
 
     def refresh_outliner(self):
         """Rebuild the Outliner hierarchy tree from `self.project`."""

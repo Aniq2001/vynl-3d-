@@ -80,6 +80,7 @@ from .ui.su_keys import SuKeys  # SketchUp's Quick Reference Card keys the other
 from .ui.arc3 import ThreePointArc  # SketchUp's 3 Point Arc
 from .ui.sketchup_draw_tools import SU_DRAW_MODES, SketchUpDrawTools  # Freehand, Arc (from its centre), Pie
 from .ui.sketchup_pro_panels import SketchUpProPanels  # Outliner, Fog, Two-Point Perspective, Hidden Objects
+from .ui.edge_blocks import EdgeBlocks, joined
 from .ui.facetools import FaceTools
 from .ui.freerect import SHAPE_KINDS, FreeRectangles
 from .ui.clipboard_tools import ClipboardTools
@@ -3059,6 +3060,8 @@ class MainWindow(PresentExploreTools, EscalatorAnimTools, ModelTextureTools, Pro
         self._shadow_cache_key = None
         if hasattr(self, "_outline_cache"):
             self._outline_cache.clear()
+        if hasattr(self, "_edge_blocks"):
+            self._edge_blocks.clear()
         if hasattr(self, "_plan_tri_cache"):
             self._plan_tri_cache.clear()
         self.sticker_actors = {}
@@ -3377,17 +3380,21 @@ class MainWindow(PresentExploreTools, EscalatorAnimTools, ModelTextureTools, Pro
         elif blds and show:
             on_hidden_layers = self._hidden_now()[0] | set(getattr(self, "_drag_hidden_bids", ()))
             default = np.array(QtGui.QColor(self._edge_colour_hex(vs.outline)).getRgbF()[:3])
-            polys, cols = [], []
+            kept = self.__dict__.setdefault("_edge_blocks", EdgeBlocks())  # each building's lines (ui/edge_blocks.py)
+            kept.keep_only({b.id for b in blds})
+            soft = float(getattr(self, "soften_angle", 20.0))
+            blocks, cols, by_layer = [], [], {}
             for b in blds:
                 if b.id in on_hidden_layers:
                     continue
-                pl = self._outline_polylines([b])
-                c = self._layer_outline_colour(getattr(b, "layer", "0"))
-                polys += pl
-                cols += [np.tile(default if c is None else c, (len(p), 1)) for p in pl]
-            if polys:
-                mesh = lines_mesh(polys)
-                mesh["rgb"] = (np.vstack(cols) * 255).astype(np.uint8)
+                blocks.append(kept.get(b, self._live_solid(b), soft, lambda b=b: self._outline_polylines([b])))
+                layer = getattr(b, "layer", "0")
+                if layer not in by_layer:
+                    c = self._layer_outline_colour(layer)
+                    by_layer[layer] = default if c is None else c
+                cols.append(by_layer[layer])
+            mesh = joined(blocks, cols)
+            if mesh is not None:
                 self.outline_actor = self.plotter.add_mesh(mesh, scalars="rgb", rgb=True, line_width=2,
                                                            pickable=False, name="outlines", reset_camera=False,
                                                            lighting=False)
@@ -4399,8 +4406,8 @@ class MainWindow(PresentExploreTools, EscalatorAnimTools, ModelTextureTools, Pro
             if kind == "sticker" and key == current_sticker:
                 it.setSelected(True)
         tree.blockSignals(False)
-        if hasattr(self, "refresh_outliner"):
-            self.refresh_outliner()
+        if hasattr(self, "_outliner_follow"):
+            self._outliner_follow()
 
     def _tree_selection_changed(self):
         if self._tree_busy:
@@ -5551,7 +5558,7 @@ class MainWindow(PresentExploreTools, EscalatorAnimTools, ModelTextureTools, Pro
             self._update_info()
             self._refresh_layers()
             self._model_selection_changed()
-            if hasattr(self, "refresh_outliner"):
+            if self.synchronous and hasattr(self, "refresh_outliner"):  # else _refresh_scene_tree does it in a moment
                 self.refresh_outliner()
         self._show_roof_note()  # a roof that no longer fits its walls says so (ui/roofsel.py)
 

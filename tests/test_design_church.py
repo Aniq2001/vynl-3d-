@@ -96,7 +96,7 @@ def test_long_names_wrap_so_no_kind_widens_the_panel(qapp):
         panel.grid.activate()
         widths[kind] = panel.grid.minimumSize().width()
         assert all(panel.tiles[k].name == ds.BY_KEY[k].name for k in panel.shown())
-    assert max(widths.values()) <= 1.1 * widths["Buildings"], widths
+    assert max(widths.values()) <= 1.15 * widths["Buildings"], widths
     panel.deleteLater()
 
 

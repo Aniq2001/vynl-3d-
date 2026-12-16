@@ -112,7 +112,8 @@ class CommandLineEdit(QtWidgets.QLineEdit):
                           "dormer", "cupola", "multitier",
                           "freehand", "arccenter", "pie", "outliner", "fog",
                           "twopoint", "2pp", "hide", "unhide", "unhideall",
-                          "tagfolder", "sketchup", "sketchupmode"})
+                          "tagfolder", "sketchup", "sketchupmode",
+                          "postex", "texpos", "importimg", "placeimg"})
         comp = QtWidgets.QCompleter(names, self)
         comp.setCaseSensitivity(Qt.CaseInsensitive)
         comp.setCompletionMode(QtWidgets.QCompleter.InlineCompletion)
@@ -591,6 +592,27 @@ class CadTools:
             self._cmd_sketchup(arg)
             self._cmd_finished()
             return True
+        if head_parts and head_parts[0].lower() in ("postex", "texpos"):
+            if self.is_presenting:
+                return False
+            self.cancel_command(quiet=True)
+            self._last_cmd = "postex"
+            self.cmd_bar.log("Command: POSTEX")
+            self._cmd_finished()
+            if hasattr(self, "begin_texture_position"):
+                self.begin_texture_position()
+            return True
+        if head_parts and head_parts[0].lower() in ("importimg", "placeimg"):
+            if self.is_presenting:
+                return False
+            self.cancel_command(quiet=True)
+            self._last_cmd = "importimg"
+            arg = head_parts[1].strip().strip('"').strip("'") if len(head_parts) > 1 else ""
+            self.cmd_bar.log("Command: IMPORTIMG" + (f" {arg}" if arg else ""))
+            self._cmd_finished()
+            if hasattr(self, "import_image_on_face"):
+                self.import_image_on_face(arg or None)
+            return True
         spec = cad.resolve_command(text)
         args = ()
         if spec is None and " " in text:  # "LOCATE Jalan Padungan": a command that takes the rest of the line
@@ -667,6 +689,8 @@ class CadTools:
             if hasattr(self, "_grip_typed") and self._grip_typed(text):  # a Scale grip's 2, 2,1,1 or 9m
                 return
             if hasattr(self, "_photo_typed") and self._photo_typed(text):  # a ground photo's exact width or W,H
+                return
+            if hasattr(self, "is_placing_image") and self.is_placing_image() and hasattr(self, "_imgplace_typed") and self._imgplace_typed(text):
                 return
             if not text:
                 if hasattr(self, "_ext_finish") and self._ext_finish():  # ends a Pipe / Copy Along Path path

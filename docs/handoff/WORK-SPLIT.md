@@ -26,6 +26,10 @@ Freehand, Arc, Pie, Outliner, Two-Point Perspective, Hidden Objects and the Fog 
 - `terrain_edit.py` + `ui/terrain_tools.py` (modes `adddetail`, `flipedge`); `mapheights.py` + `ui/maplayer.py`
   (`project.map_terrain`, action `terrain_act`). Tests: `tests/test_terrain_edit.py`.
 
+## Pushing: to `origin` only (asked for by Aniq's session, 2026-12-16)
+- Push to `origin` (Anthony03s/postterra-sketchmapper) only. Aniq's auto-sync copies it to Aniq's own copy.
+- Do not push the same work to Aniq's copy separately: it arrives there as a second commit and that sync gets stuck.
+
 ## Open, for Antigravity: make Fog fade with distance
 File: `ui/sketchup_pro_panels.py`, `_supro_apply_fog`. Today it only recolours the sky and the ambient light: far
 buildings look the same with Fog on and off.

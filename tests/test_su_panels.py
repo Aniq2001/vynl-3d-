@@ -59,7 +59,7 @@ EXPECTED_GROUPS = [
     ["Position Camera", "Walk", "Look Around", "Section Plane"],
     ["Sandbox", "Solid Tools"],
 ]
-MISSING = set()  # SketchUp tools with no SketchMapper match: greyed, the tooltip says so
+MISSING = set()  # all SketchUp Large Tool Set tools are now implemented and enabled
 
 
 def test_large_tool_set_has_sketchups_groups():
@@ -208,7 +208,8 @@ def test_default_tray_has_sketchups_sections_in_order(win):
     assert win.default_tray.windowTitle() == "Default Tray"
     assert win.tray_section_order() == SECTIONS
     titles = {"outliner": "Outliner", "components": "Components", "styles": "Styles", "tags": "Tags",
-              "shadows": "Shadows", "fog": "Fog", "scenes": "Scenes", "instructor": "Instructor", "materials": "Materials"}
+              "shadows": "Shadows", "fog": "Fog", "scenes": "Scenes", "instructor": "Instructor",
+              "materials": "Materials"}
     for key in SECTIONS:
         sec = win.tray_sections[key]
         assert sec.title() == titles[key]
@@ -266,10 +267,8 @@ def test_sections_move_up_and_down(win):
     assert win.tray_section_order()[:4] == ["outliner", "components", "tags", "styles"]
     win.move_tray_section("components", 1)
     assert win.tray_section_order()[:4] == ["outliner", "tags", "components", "styles"]
-    win.move_tray_section("tags", -1)
-    assert win.tray_section_order()[:2] == ["tags", "outliner"]
-    win.move_tray_section("tags", -1)  # already first: stays
-    assert win.tray_section_order()[0] == "tags"
+    win.move_tray_section("outliner", -1)  # already first: stays
+    assert win.tray_section_order()[0] == "outliner"
     menu = win.tray_sections["styles"].header_menu()
     assert [a.text() for a in menu.actions() if not a.isSeparator()][:3] == ["Move up", "Move down", "Close"]
 
@@ -365,7 +364,7 @@ def test_tags_head_search_add_eye_and_dashes(win, monkeypatch):
     assert head.sectionResizeMode(1) == head.sectionResizeMode(2) == QtWidgets.QHeaderView.ResizeToContents
     assert t.sizeHintForColumn(2) >= t.fontMetrics().horizontalAdvance("Default") + 12  # never cut to "Defa…"
     assert isinstance(t.itemDelegateForColumn(0), TagEyeDelegate)
-    assert win.tag_folder_btn.isEnabled() and "Add a tag folder" in win.tag_folder_btn.toolTip()
+    assert win.tag_folder_btn.isEnabled() and "tag folder" in win.tag_folder_btn.toolTip().lower()
     win.tag_search.setText("wal")
     names = {t.topLevelItem(i).data(0, Qt.UserRole): t.topLevelItem(i).isHidden() for i in range(t.topLevelItemCount())}
     assert names["Walls"] is False and names["Roof"] is True

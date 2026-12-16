@@ -164,7 +164,7 @@ def test_large_tool_set_all_tools_enabled(win):
 
     # With a building selected, Make Component also unlocks -> 100% (42/42) Large Tool Set actions enabled
     b = win.project.add_building(box(0, 0, 4, 4), 4.0)
-    win._set_selection({b.id}, set())
+    win._after_model_change(select=[b.id])
     _settle()
     disabled = [slug for slug, act in win.lts_actions.items() if not act.isEnabled()]
     assert disabled == [], f"Found disabled Large Tool Set tools: {disabled}"
@@ -268,6 +268,7 @@ def test_outliner_hierarchy_search_and_selection(win):
     b_beta.name = "Beta Pavilion"
     mid = _add_test_model(prj, name="Cedar Tree", x=18.0, y=-4.0)
     grp = prj.make_group([b_alpha.id], [], "North Wing")
+    win._after_model_change()
 
     win.run_command("OUTLINER")
     win.refresh_outliner()
@@ -400,6 +401,7 @@ def test_hide_unhide_lifo_and_show_hidden_objects(win):
     b1.name = "House 1"
     b2 = win.project.add_building(box(10, 0, 15, 5), 6.0)
     b2.name = "House 2"
+    win._after_model_change()
 
     # Hide building 1, then hide building 2
     win._set_selection({b1.id}, set())

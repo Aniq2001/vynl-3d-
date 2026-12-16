@@ -223,6 +223,7 @@ On a short screen (1366 x 768, or a laptop scaled to 125 % or more) the rail's b
 | **Rectangle** | R | Click two corners on the ground, or type them: `0,0` then `@12,8`. Started on a building's face (a roof, a wall) it draws on that face instead: click the opposite corner or type `width,height`; the rectangle becomes a face of its own. |
 | **Polygon** | Shift+L | Click or type the corners (`@10<90` = 10 m at 90°); click the first corner or press Enter to finish. Press **A** and the next side is **curved**: an arc that carries on smoothly from the side before (the first side becomes a half circle); **L** makes the sides straight again (typing `a` / `l` in the command line does the same, as in AutoCAD's PLINE). |
 | **Circle** | C | Click the centre, then click or type the radius: a round building of the New height, drawn with *Circle sides* straight sides (Drawing section). |
+| **Equal-sided Polygon** | | SketchUp's Polygon: click the centre, then click a corner or type the radius. Type `8s` for 8 sides (3 to 96), before or right after. The **Polygon** tool (Shift+L) still draws any outline, corner by corner. |
 | **Curve** | A | Press on a wall (or near a roof edge) and drag out or in: the wall bends into an arc. Type the exact bulge after the drag (`2`, or `-1.5` to bend it in); the status bar shows the arc's radius. The building keeps its colours and textures, and a bend so deep that walls would cross is refused. Works on plain blocks (a shaped roof first needs *Make block*). |
 | **Shapes** | | Opens the **Shapes** panel (below): ready building shapes to drop in, like Canva's shapes. |
 | **Line** | L | Click an edge of a face, then another edge of the same face: the line splits the face in two (corners and edge middles snap). Clicked on open ground it draws a new building's outline instead, as SketchUp's Line closes into a face (it carries on as Polygon). |
@@ -279,7 +280,7 @@ tool only takes the mouse when you press on a building or model; dragging anywhe
 SketchUp's default keys: **Space** Select · **L** Line · **R** Rectangle · **C** Circle · **A** Arc (Curve) ·
 **P** Push/Pull · **F** Offset · **M** Move · **Q** Rotate · **S** Scale · **E** Eraser · **B** Paint · **T** Tape
 measure · **G** Make Component · **O / H / Z** Orbit / Pan / Zoom · **Shift+Z** Zoom Extents · **K** Back edges
-(X-ray on/off) · **Shift+S** search the commands · **Ctrl+A / Ctrl+T** select all / nothing.
+(the edges behind the faces, dashed) · **Shift+S** search the commands · **Ctrl+A / Ctrl+T** select all / nothing.
 Tools SketchUp has no key for keep this app's own: **Shift+L** Polygon · **X** Text · **Y** Section · **D** Place
 sticker · **J** Move sticker. SketchUp's Shift+Space (Lasso) and I (Image Igloo) have no tool here.
 

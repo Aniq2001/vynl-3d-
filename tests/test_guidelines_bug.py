@@ -427,8 +427,8 @@ def test_a_roof_edge_guide_goes_out_not_up_when_seen_from_above(win, monkeypatch
 
     win.project.add_building(box(0, 0, 6, 4), 3.0, base_z=0.0)
     win._after_model_change(select=[])
-    px = _camera_view(win, monkeypatch, pos=(3.0, 1.9, 60.0), focal=(3.0, 2.0, 0.0))
+    _camera_view(win, monkeypatch, pos=(3.0, 1.9, 60.0), focal=(3.0, 2.0, 0.0))
     g = win._guide = {"kind": "line", "a": np.array([0.0, 0.0]), "u": np.array([1.0, 0.0]), "z": 3.0}
     win._tape_start = np.array([3.0, 0.0, 3.0])
-    x, y = px((3.0, -3.0, 0.0))[:2]
+    x, y = _screen(win, (3.0, -3.0, 0.0))[:2]
     assert win._guide_rise(g, x, y) is None

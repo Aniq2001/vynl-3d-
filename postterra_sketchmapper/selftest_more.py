@@ -1759,9 +1759,9 @@ def check_the_camera_and_keys_work_like_sketchup(win, files):
         QTest.keyClick(it, key)
         assert win.click_mode == mode, f"{QtGui.QKeySequence(key).toString()} gave {win.click_mode}, not {mode}"
     QTest.keyClick(it, QtCore.Qt.Key_K)
-    assert win.face_style == "xray", "K did not show the back edges"
+    assert win.back_edges, "K did not show the back edges"
     QTest.keyClick(it, QtCore.Qt.Key_K)
-    assert win.face_style != "xray", "K again did not hide the back edges"
+    assert not win.back_edges, "K again did not hide the back edges"
     QTest.keyClick(it, QtCore.Qt.Key_A, QtCore.Qt.ControlModifier)
     assert win._selected_building_ids() == [b.id], "Ctrl+A did not select everything"
     QTest.keyClick(it, QtCore.Qt.Key_T, QtCore.Qt.ControlModifier)

@@ -40,7 +40,7 @@ def win(qapp, tmp_path, monkeypatch):
     w._view_at = lambda x, y: w.main_view
     w.snap.setCurrentIndex(max(0, w.snap.findData(0.0)))
     b = w.project.add_building(box(0, 0, 10, 6), 6.0)
-    w.project.set_roof(b.id, RoofSpec("gable"))
+    w.project.set_roof(b.id, RoofSpec("gable", locked=False))
     w._after_model_change()
     w.bid = b.id
     w.hit = {"bid": b.id, "mid": None, "pos": np.array([5.0, 1.5, 7.1]), "normal": SLOPE, "roof": True}

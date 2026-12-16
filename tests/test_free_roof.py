@@ -16,8 +16,7 @@ def _house(spec=RoofSpec("gable"), locked=False):
     prj = Project()
     b = prj.add_building(box(0, 0, 10, 6), 6.0, base_z=0.0)
     prj.set_roof(b.id, spec)
-    if locked:
-        prj.set_roof_locked(b.id, True)
+    prj.set_roof_locked(b.id, bool(locked))
     return prj, prj.building(b.id)
 
 
@@ -59,9 +58,11 @@ def _span(piece, axis):
 
 
 # =========================================================================== the lock
-def test_a_new_roof_is_free():
-    _prj, b = _house()
-    assert b.roof.spec.locked is False
+def test_a_new_roof_is_locked_by_default():
+    prj = Project()
+    b = prj.add_building(box(0, 0, 10, 6), 6.0, base_z=0.0)
+    nb = prj.set_roof(b.id, RoofSpec("gable"))
+    assert nb.roof.spec.locked is True
 
 
 def test_a_free_roof_stays_where_it_is_when_the_walls_are_raised():
@@ -119,22 +120,26 @@ def test_a_building_without_a_roof_piece_has_no_roof_to_lock():
 def test_a_new_type_keeps_the_lock():
     prj, b = _house(locked=True)
     assert prj.set_roof(b.id, RoofSpec("hip")).roof.spec.locked is True
+    prj2, b2 = _house(locked=False)
+    assert prj2.set_roof(b2.id, RoofSpec("hip")).roof.spec.locked is False
 
 
-def test_a_free_roof_saves_as_before_and_a_locked_one_says_so():
-    _prj, b = _house()
-    assert "locked" not in _building_row(b)["roof"]["spec"]
+def test_free_and_locked_roofs_round_trip_through_save_rows():
+    _prj, fb = _house(locked=False)
+    frow = _building_row(fb)
+    assert frow["roof"]["spec"]["locked"] is False
+    assert _building_from_row(frow).roof.spec.locked is False
     _prj, lb = _house(locked=True)
-    row = _building_row(lb)
-    assert row["roof"]["spec"]["locked"] is True
-    assert _building_from_row(row).roof.spec.locked is True
+    lrow = _building_row(lb)
+    assert lrow["roof"]["spec"]["locked"] is True
+    assert _building_from_row(lrow).roof.spec.locked is True
 
 
-def test_old_files_open_with_free_roofs(tmp_path):
+def test_old_files_without_locked_open_aligned(tmp_path):
     prj, b = _house(locked=True)
     row = _building_row(b)
-    del row["roof"]["spec"]["locked"]  # as saved before the lock
-    assert _building_from_row(row).roof.spec.locked is False
+    del row["roof"]["spec"]["locked"]  # legacy file without locked key
+    assert _building_from_row(row).roof.spec.locked is True
 
 
 def test_moving_the_whole_building_takes_a_free_roof_along():

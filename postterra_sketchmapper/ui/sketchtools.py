@@ -1126,6 +1126,15 @@ class SketchTools(EqualPolygon, BackEdges, TagDashes):
             limit = self._sketch_face_push_limit(d, s0)
             if limit is not None and t < 0 and t <= limit + 1e-4:
                 try:
+                    b0 = d["base"]["buildings"].get(bid) if d.get("base") else prj.building(bid)
+                    if d.get("push_dir") is None and b0 is not None and b0.roof is not None:
+                        v, f, k, s = prj.face_push_preview(bid, d["pos"], d["normal"], limit, base=d["base"],
+                                                           soft=d.get("soft"), copy=d.get("pushcopy", False))
+                        d["t"] = limit
+                        d["sign"] = -1.0
+                        d["limited"] = True
+                        self._live_show(bid, v, f, k, solid=s)
+                        return f"Offset limited to {limit:.2f} m (carved through)"
                     if d.get("push_dir") is not None:
                         s = push_solid_face(s0, d["pos"], d["normal"], limit, soft=None,
                                             copy=d.get("pushcopy", False), direction=d.get("push_dir"))

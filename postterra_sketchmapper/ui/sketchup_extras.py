@@ -1069,7 +1069,8 @@ class SketchUpExtras:
             elif d["kind"] == "wall":
                 prj.push_pull_wall(bid, d["ring"], d["edge"], t, checkpoint=False, base=d["base"])
             else:
-                prj.push_pull_face(bid, d["pos"], d["normal"], t, checkpoint=False, base=d["base"], soft=d.get("soft"))
+                prj.push_pull_face(bid, d["pos"], d["normal"], t, checkpoint=False, base=d["base"], soft=d.get("soft"),
+                                   roof_alone=bool(d.get("roof_alone") or d.get("roofpush")))
         except ValueError as e:
             return str(e)
         d["t"] = t
@@ -1148,13 +1149,23 @@ class SketchUpExtras:
             for k in ("walls", "roof", "floor"):
                 all_k = by_kind.get(k, [])
                 if all_k:
-                    matched = [fk for fk in all_k if self._face_mat_key(i, fk, k) == key]
-                    if len(matched) == len(all_k):
+                    matched_list = [fk for fk in all_k if self._face_mat_key(i, fk, k) == key]
+                    if matched_list and hasattr(prj, "merged_face_keys"):
+                        all_k_set = set(all_k)
+                        expanded = list(matched_list)
+                        seen = set(expanded)
+                        for fk in matched_list:
+                            for mk in prj.merged_face_keys(i, fk):
+                                if mk in all_k_set and mk not in seen:
+                                    seen.add(mk)
+                                    expanded.append(mk)
+                        matched_list = expanded
+                    if len(matched_list) == len(all_k):
                         plan.append(("surface", i, k, all_k))
                         face_count += len(all_k)
-                    elif matched:
-                        plan.append(("faces", i, k, matched))
-                        face_count += len(matched)
+                    elif matched_list:
+                        plan.append(("faces", i, k, matched_list))
+                        face_count += len(matched_list)
                 elif self._surface_key(i, k) == key:
                     plan.append(("surface", i, k, []))
                     face_count += 1

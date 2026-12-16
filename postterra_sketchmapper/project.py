@@ -1207,10 +1207,13 @@ class Project(GroupOps):
                 "face_textures": {bid: dict(self.building_face_textures[bid])
                                   for bid in ids if bid in self.building_face_textures}}
 
-    def _apply_pose(self, base, poly_fn, sticker_fn, solid_fn=None, matrix=None):
+    def _apply_pose(self, base, poly_fn, sticker_fn, solid_fn=None, matrix=None,
+                    follow_roof: bool = False, roof_fn=None):
         """*matrix*: the 4x4 move the buildings make (a roof piece goes with them); without it a roof piece locked
-        to its walls is fitted to them again (_refit_roofs), and a free one stays where it is."""
+        to its walls (or sitting flush when *follow_roof* is True) is fitted to them again, and a free detached one
+        stays where it is."""
         base_ft = base.get("face_textures") or {}
+        roof_note = ""
         for i, b in enumerate(self.buildings):
             if b.id in base["buildings"]:
                 b0 = base["buildings"][b.id]
@@ -1218,17 +1221,29 @@ class Project(GroupOps):
                     nb = _with_solid(b0, solid_fn(b0))
                 else:
                     nb = replace(b0, polygon=poly_fn(b0))
-                if b0.roof is not None and matrix is not None:
-                    nb = replace(nb, roof=b0.roof.transformed(matrix))
+                if b0.roof is not None:
+                    if matrix is not None:
+                        nb = replace(nb, roof=b0.roof.transformed(matrix))
+                    elif roof_fn is not None:
+                        new_roof = roof_fn(b0, nb)
+                        if new_roof is not None:
+                            nb = replace(nb, roof=new_roof)
+                    elif follow_roof or b0.roof.spec.locked:
+                        nb, note = self._refit_one_roof(nb, force=follow_roof)
+                        if note:
+                            roof_note = note
                 self.buildings[i] = nb
                 if matrix is None:
                     src_ft = base_ft.get(b0.id) if b0.id in base_ft else self.building_face_textures.get(b0.id)
                     if src_ft:
                         self._migrate_face_textures(b0, nb, source_textures=src_ft, target_id=b0.id)
+                        self._sync_merged_face_textures(b0.id)
         for i, (c, n) in base["stickers"].items():
             if i < len(self.stickers):
                 self.stickers[i].center, self.stickers[i].normal = sticker_fn(c.copy(), n.copy())
         self._rebuild()
+        if roof_note:
+            self.last_roof_note = roof_note
 
     def move_buildings(self, ids, dx: float, dy: float, checkpoint: bool = True, base=None):
         if checkpoint:
@@ -1274,6 +1289,7 @@ class Project(GroupOps):
             base[follow] = ([x[1:] for x in found], room_ops.group_pose(self, [x[0] for x in found]))
         recesses, group_pose = base[follow]
         solid_fn = None
+        w_fk = f"wall:{ring}:{edge}"
         if b0.solid is not None:  # a shaped building: push the wall face standing on that edge
             mid = (np.asarray(p) + np.asarray(q)) / 2
             point = (mid[0], mid[1], b0.base_z + 0.25 * max(b0.roof_z - b0.base_z, 0.1))
@@ -1282,9 +1298,27 @@ class Project(GroupOps):
                 raise FaceError("Push/Pull that wall's face in the 3D view.")
             moved = room_ops.push_wall_face(b0.solid, f, distance, recesses)  # raises before anything changes
             solid_fn = lambda b: moved  # noqa: E731
+            w_fk = f"solid:{int(f)}"
             new_poly = None
         else:
             new_poly = push_pull_polygon(b0.polygon, ring, edge, distance)  # raises before anything changes
+        sits_flush = self._roof_sits_flush(b0)
+        follow_roof = bool(sits_flush and b0.roof is not None and b0.roof.parametric)
+        roof_fn = None
+        if sits_flush and b0.roof is not None and not b0.roof.parametric:
+            partner = self._merged_partner_for(b0, w_fk)
+            if partner and partner.startswith("roof_solid:"):
+                rf = int(partner.split(":", 1)[1])
+                try:
+                    pushed_rs = b0.roof.solid.push_pull(rf, distance)
+                except FaceError:
+                    pushed_rs = None
+                if pushed_rs is not None:
+                    def roof_fn(_b0, nb, _rs=pushed_rs):
+                        from . import roofs
+
+                        F, eave = roofs.walls_top(nb.solid, nb.polygon, nb.roof_z)
+                        return replace(_b0.roof, solid=_rs, outline=F, eave=eave)
         if checkpoint:
             self.checkpoint()
         seg = shapely.LineString([p, q])
@@ -1295,7 +1329,8 @@ class Project(GroupOps):
             return c, nn
 
         room_ops.move_groups(self, group_pose, (n[0] * distance, n[1] * distance))
-        self._apply_pose(base, lambda b: new_poly, move_sticker, solid_fn)
+        self._apply_pose(base, lambda b: new_poly, move_sticker, solid_fn,
+                         follow_roof=follow_roof, roof_fn=roof_fn)
 
     # ------------------------------------------------------------------ rooms (room_ops.py)
     def add_room(self, a, b, mode: str = "new", base_z: float = 0.0, thickness: float = 0.15, angle=None):
@@ -1430,7 +1465,7 @@ class Project(GroupOps):
         return self.building(b.id)
 
     # ------------------------------------------------------------------ SketchUp-style face editing
-    def _face_edit(self, bid: int, fn, checkpoint: bool = True, base=None) -> Building:
+    def _face_edit(self, bid: int, fn, checkpoint: bool = True, base=None, follow_roof: bool = False) -> Building:
         """Change a building's faces: *fn(solid)* returns the new Solid (a block becomes faces first). With *base*
         (building_pose, for drags) it starts from that copy every time. Raises before anything changes."""
         bid = int(bid)
@@ -1444,12 +1479,18 @@ class Project(GroupOps):
         if s0.marks and out.marks is None:  # softened / hardened lines that are still there stay so
             out = out.with_marks(out.carried_marks(s0.marks))
         nb = _with_solid(b0, out)
+        roof_note = ""
+        if nb.roof is not None and (follow_roof or nb.roof.spec.locked):
+            nb, roof_note = self._refit_one_roof(nb, force=follow_roof)
         if checkpoint:
             self.checkpoint()
         self.buildings = [nb if b.id == bid else b for b in self.buildings]
         src_ft = base.get("face_textures", {}).get(bid) if base else None
         self._migrate_face_textures(b0, nb, source_textures=src_ft)
+        self._sync_merged_face_textures(bid)
         self._rebuild()
+        if roof_note:
+            self.last_roof_note = roof_note
         return self.building(bid)  # as rebuilt: its roof piece fitted to the walls again
 
     # ------------------------------------------------------------------ roof pieces (roofs.py)
@@ -1477,11 +1518,13 @@ class Project(GroupOps):
         F, eave = roofs.walls_top(walls, nb.polygon, nb.roof_z)
         return replace(nb, roof=roofs.RoofPiece(roofs.RoofSpec("custom"), lid, F, eave))
 
-    def _put_roof(self, b0: Building, nb: Building, checkpoint: bool, note: str = "") -> Building:
+    def _put_roof(self, b0: Building, nb: Building, checkpoint: bool, note: str = "",
+                  source_textures: dict | None = None) -> Building:
         if checkpoint:
             self.checkpoint()
         self.buildings = [nb if b.id == b0.id else b for b in self.buildings]
-        self._migrate_face_textures(b0, nb)
+        self._migrate_face_textures(b0, nb, source_textures=source_textures)
+        self._sync_merged_face_textures(b0.id)
         self._rebuild()
         if note:
             self.last_roof_note = note
@@ -1794,7 +1837,19 @@ class Project(GroupOps):
             nb = replace(nb, roof=replace(b0.roof, solid=solids["roof"]))
         return self._put_roof(b0, nb, checkpoint)
 
-    def _push_both(self, b0, wall_point, roof_point, normal, distance: float, soft, checkpoint: bool):
+    @staticmethod
+    def _roof_sits_flush(b: Building | None) -> bool:
+        """Whether building *b* has a roof piece sitting flush on its walls (locked, or unlocked and still fitted
+        to the walls' top outline and eave height)."""
+        if b is None or b.roof is None:
+            return False
+        if b.roof.spec.locked:
+            return True
+        from . import roofs
+
+        return bool(b.roof.fits(*roofs.walls_top(b.solid, b.polygon, b.roof_z)))
+
+    def _push_both(self, b0, wall_point, roof_point, normal, distance: float, soft, checkpoint: bool, base=None):
         """A hand-made roof's face flush on a wall pushed with it: the wall under it and that face, by *distance*."""
         from . import roofs
 
@@ -1802,7 +1857,9 @@ class Project(GroupOps):
         nb = _with_solid(b0, walls)
         F, eave = roofs.walls_top(walls, nb.polygon, nb.roof_z)
         rs = self.pushed_face(b0.roof.solid, roof_point, normal, distance)
-        return self._put_roof(b0, replace(nb, roof=replace(b0.roof, solid=rs, outline=F, eave=eave)), checkpoint)
+        src_ft = base.get("face_textures", {}).get(b0.id) if base else None
+        return self._put_roof(b0, replace(nb, roof=replace(b0.roof, solid=rs, outline=F, eave=eave)), checkpoint,
+                              source_textures=src_ft)
 
     @staticmethod
     def _face(s: Solid, point, normal) -> int:
@@ -1811,30 +1868,121 @@ class Project(GroupOps):
             raise FaceError("Click on a face of the building.")
         return f
 
-    def push_pull_face(self, bid: int, point, normal, distance: float, checkpoint: bool = True, base=None,
-                       soft: float | None = None, copy: bool = False):
-        """Push/Pull the face under *point*: out along its normal (in, if *distance* is negative). With *soft* (the
-        Soften angle) the other facets of the curved or many-sided wall (or band) it is part of move with it, as one
-        surface with mitred corners (Solid.wall_run).
-        On a roof piece (roofs.py) it is a hand edit of the roof, except on a roof face standing flush on a wall (a
-        gable triangle): that pushes the wall, and the roof goes with it (made again from its settings, or a
-        hand-made roof's face pushed as far)."""
-        b0 = self._roof_target(bid, base)
-        f = self._roof_face(b0, point, normal)
-        if f is None:
-            return self._face_edit(bid, lambda s: self.pushed_face(s, point, normal, distance, soft, copy),
-                                   checkpoint, base)
-        if not b0.roof.spec.locked:  # a free roof: the roof alone, its walls stay (roof_alone.pushed)
-            return self._put_roof(b0, self.roof_pushed(bid, point, normal, distance, base), checkpoint)
-        if not self._flush(b0.roof, f):
-            return self.roof_face_edit(bid, lambda s: self.pushed_face(s, point, normal, distance, soft), checkpoint,
-                                       base)
+    def _wall_point_below_roof_face(self, b0: Building, f: int, point) -> np.ndarray:
+        """A point on *b0*'s lower wall face directly beneath flush roof face *f*."""
         n = b0.roof.solid.normal(f)
         q = np.asarray(point, float).copy()
         q[2] = b0.roof.eave - 0.01  # the wall under it, on the same plane
+        ws = _solid_of(b0)
+        if ws.face_at(q, n) is not None:
+            return q
+        partner = self._merged_partner_for(b0, f"roof_solid:{int(f)}")
+        if partner:
+            for fk, _k, _fn, fc, *_ in self._face_records(b0):
+                if fk == partner and ws.face_at(fc, n) is not None:
+                    return np.asarray(fc, float)
+        return q
+
+    def _flush_roof_partner_of_wall(self, b0: Building, point, normal):
+        """(roof_face_index, roof_face_centroid, normal) when the lower wall under *point*/*normal* has a 1-to-1
+        flush merged roof-wall face above it, else None."""
+        w_fk = self._face_key_for_building(b0, point, normal, roof_part=False)
+        if not w_fk or w_fk.startswith("roof_solid:"):
+            return None
+        partner = self._merged_partner_for(b0, w_fk)
+        if not partner or not partner.startswith("roof_solid:"):
+            return None
+        rf = int(partner.split(":", 1)[1])
+        rs = b0.roof.solid
+        if 0 <= rf < len(rs.faces):
+            pts = rs.vertices[rs.faces[rf][0]]
+            return rf, pts.mean(axis=0), rs.normal(rf)
+        return None
+
+    def face_push_preview(self, bid: int, point, normal, distance: float, base=None,
+                          soft: float | None = None, copy: bool = False):
+        """(V, F, kinds, view_solid) preview of ``push_pull_face`` on building *bid* with a roof piece, matching
+        the final commit (sitting-flush roof follows live; detached free roof stays put)."""
+        from . import roofs
+
+        b0 = self._roof_target(bid, base)
+        if b0.roof is None:
+            return None
+        sits_flush = self._roof_sits_flush(b0)
+        f = self._roof_face(b0, point, normal)
+        if f is None:
+            if sits_flush and not b0.roof.parametric and not copy:
+                hit_r = self._flush_roof_partner_of_wall(b0, point, normal)
+                if hit_r is not None:
+                    _rf, rpt, rn = hit_r
+                    walls = self.pushed_face(_solid_of(b0), point, normal, distance, soft)
+                    nb = _with_solid(b0, walls)
+                    F, eave = roofs.walls_top(walls, nb.polygon, nb.roof_z)
+                    rs = self.pushed_face(b0.roof.solid, rpt, rn, distance)
+                    nb = replace(nb, roof=replace(b0.roof, solid=rs, outline=F, eave=eave))
+                    bm = extrude_buildings([nb])
+                    return bm.vertices, bm.faces, bm.kinds, roofs.whole(nb)
+            walls = self.pushed_face(_solid_of(b0), point, normal, distance, soft, copy)
+            nb = _with_solid(b0, walls)
+            if sits_flush and (b0.roof.parametric or b0.roof.spec.locked):
+                nb, _ = self._refit_one_roof(nb, force=True)
+            bm = extrude_buildings([nb])
+            return bm.vertices, bm.faces, bm.kinds, roofs.whole(nb)
+        # Flush merged roof-wall face (gable triangle, shed/parapet wall, etc.)
+        n = b0.roof.solid.normal(f)
+        q = self._wall_point_below_roof_face(b0, f, point)
         if b0.roof.parametric:
-            return self._face_edit(bid, lambda s: self.pushed_face(s, q, n, distance, soft), checkpoint, base)
-        return self._push_both(b0, q, point, n, distance, soft, checkpoint)
+            walls = self.pushed_face(_solid_of(b0), q, n, distance, soft, copy)
+            nb = _with_solid(b0, walls)
+            nb, _ = self._refit_one_roof(nb, force=True)
+        else:
+            walls = self.pushed_face(_solid_of(b0), q, n, distance, soft)
+            nb = _with_solid(b0, walls)
+            F, eave = roofs.walls_top(walls, nb.polygon, nb.roof_z)
+            rs = self.pushed_face(b0.roof.solid, point, n, distance)
+            nb = replace(nb, roof=replace(b0.roof, solid=rs, outline=F, eave=eave))
+        bm = extrude_buildings([nb])
+        return bm.vertices, bm.faces, bm.kinds, roofs.whole(nb)
+
+    def push_pull_face(self, bid: int, point, normal, distance: float, checkpoint: bool = True, base=None,
+                       soft: float | None = None, copy: bool = False, roof_alone: bool = False):
+        """Push/Pull the face under *point*: out along its normal (in, if *distance* is negative). With *soft* (the
+        Soften angle) the other facets of the curved or many-sided wall (or band) it is part of move with it, as one
+        surface with mitred corners (Solid.wall_run).
+        When a roof sits flush on its walls (locked, or unlocked and still fitted to the walls' top), pushing a lower
+        wall or a flush merged roof-wall face (e.g. gable triangle, unless *roof_alone* is True) moves the wall and
+        updates the roof together while keeping roof slopes, overhangs, barge boards, and roof-only selection free."""
+        b0 = self._roof_target(bid, base)
+        sits_flush = self._roof_sits_flush(b0)
+        f = self._roof_face(b0, point, normal)
+        if f is None:
+            if sits_flush and b0.roof is not None and not b0.roof.parametric and not copy:
+                hit_r = self._flush_roof_partner_of_wall(b0, point, normal)
+                if hit_r is not None:
+                    _rf, rpt, rn = hit_r
+                    return self._push_both(b0, point, rpt, rn, distance, soft, checkpoint, base=base)
+            follow = bool(sits_flush and b0.roof is not None and b0.roof.parametric)
+            return self._face_edit(bid, lambda s: self.pushed_face(s, point, normal, distance, soft, copy),
+                                   checkpoint, base, follow_roof=follow)
+        is_flush_merged = (
+            not roof_alone
+            and sits_flush
+            and self._flush(b0.roof, f)
+            and (b0.roof.spec.locked or self._merged_partner_for(b0, f"roof_solid:{int(f)}") is not None)
+        )
+        if not is_flush_merged:
+            if not b0.roof.spec.locked:  # free roof (slope/overhang/barge, detached, or roof_alone): roof only
+                src_ft = base.get("face_textures", {}).get(b0.id) if base else None
+                return self._put_roof(b0, self.roof_pushed(bid, point, normal, distance, base), checkpoint,
+                                      source_textures=src_ft)
+            return self.roof_face_edit(bid, lambda s: self.pushed_face(s, point, normal, distance, soft), checkpoint,
+                                       base)
+        n = b0.roof.solid.normal(f)
+        q = self._wall_point_below_roof_face(b0, f, point)
+        if b0.roof.parametric:
+            return self._face_edit(bid, lambda s: self.pushed_face(s, q, n, distance, soft, copy), checkpoint, base,
+                                   follow_roof=True)
+        return self._push_both(b0, q, point, n, distance, soft, checkpoint, base=base)
 
     def pushed_face(self, s: Solid, point, normal, distance: float, soft: float | None = None,
                     copy: bool = False) -> Solid:
@@ -3040,48 +3188,66 @@ class Project(GroupOps):
         dims_follow.follow(self)  # dimensions go with the corners they measure
         return self.building_mesh
 
+    @staticmethod
+    def _refit_one_roof(b: Building, force: bool = False) -> tuple[Building, str]:
+        """Refit *b*'s roof piece onto *b*'s walls when locked or when *force* is True (e.g. a sitting-flush roof
+        following a merged wall Push/Pull). Preserves ``spec.locked``, preserves roof cuts via ``wallcut.recut``,
+        and updates ``top_z``. Returns ``(updated_building, note)``."""
+        from . import roofs, wallcut
+
+        r = b.roof
+        if r is None:
+            return b, ""
+        note = ""
+        F, eave = roofs.walls_top(b.solid, b.polygon, b.roof_z) if (r.spec.locked or force) else (r.outline, r.eave)
+        if not r.fits(F, eave):  # (an unforced free roof always fits: it stays where it is)
+            dz = eave - r.eave
+            new = None
+            if r.parametric:
+                spec = r.spec
+                if spec.kind == "drawn":  # its ridge goes up and down with the eaves
+                    spec = replace(spec, ridge=tuple((x, y, z + dz) for x, y, z in spec.ridge))
+                try:
+                    new = roofs.build(spec, F, eave)
+                    if r.solid.zones:
+                        up = _translation(0.0, 0.0, dz)
+                        s, _kept, _lost = wallcut.recut(new.solid, [c.transformed(up) for c in r.solid.zones],
+                                                        floor=-math.inf)
+                        new = replace(new, solid=s)
+                except (FaceError, ValueError):
+                    new = None
+            if new is None:
+                moved = r.moved_z(dz)
+                if r.parametric or not moved.fits(F, eave):  # a hand-made roof just moved with the eaves fits
+                    note = ("The roof no longer fits the walls, so it stays as it was. Pick a "
+                            "roof type to fit it again.")
+                new = replace(moved if not moved.parametric else moved.with_solid(moved.solid), outline=F,
+                              eave=eave)
+            r = new
+        walls_top_z = float(b.solid.vertices[:, 2].max()) if b.solid is not None else float(b.roof_z)
+        top = max(walls_top_z, r.top())
+        if r is not b.roof or b.top_z is None or abs(b.top_z - top) > 1e-9:
+            return replace(b, roof=r, top_z=top), note
+        return b, note
+
     def _refit_roofs(self):
         """Each roof piece locked to its walls (RoofSpec.locked) fitted to them again when they changed (a wall
         pushed, the height changed): a roof made from settings is made again on them (its cuts made again); a roof
         edited by hand, or one its settings can't make there, stays as it was, moved up or down with the eaves, and
         last_roof_note says so. A free roof stays where it is (roof_alone.py). Never raises; also keeps each
         building's top_z (walls and roof together)."""
-        from . import roofs, wallcut
-
         self.last_roof_note = ""
         for i, b in enumerate(self.buildings):
-            r = b.roof
-            if r is None:
+            if b.roof is None:
                 continue
-            F, eave = roofs.walls_top(b.solid, b.polygon, b.roof_z) if r.spec.locked else (r.outline, r.eave)
-            if not r.fits(F, eave):  # (a free roof always fits: it stays where it is)
-                dz = eave - r.eave
-                new = None
-                if r.parametric:
-                    spec = r.spec
-                    if spec.kind == "drawn":  # its ridge goes up and down with the eaves
-                        spec = replace(spec, ridge=tuple((x, y, z + dz) for x, y, z in spec.ridge))
-                    try:
-                        new = roofs.build(spec, F, eave)
-                        if r.solid.zones:
-                            up = _translation(0.0, 0.0, dz)
-                            s, _kept, _lost = wallcut.recut(new.solid, [c.transformed(up) for c in r.solid.zones],
-                                                            floor=-math.inf)
-                            new = replace(new, solid=s)
-                    except (FaceError, ValueError):
-                        new = None
-                if new is None:
-                    moved = r.moved_z(dz)
-                    if r.parametric or not moved.fits(F, eave):  # a hand-made roof just moved with the eaves fits
-                        self.last_roof_note = ("The roof no longer fits the walls, so it stays as it was. Pick a "
-                                               "roof type to fit it again.")
-                    new = replace(moved if not moved.parametric else moved.with_solid(moved.solid), outline=F,
-                                  eave=eave)
-                r = new
-            walls_top_z = float(b.solid.vertices[:, 2].max()) if b.solid is not None else float(b.roof_z)
-            top = max(walls_top_z, r.top())
-            if r is not b.roof or b.top_z is None or abs(b.top_z - top) > 1e-9:
-                self.buildings[i] = replace(b, roof=r, top_z=top)
+            nb, note = self._refit_one_roof(b, force=False)
+            if note:
+                self.last_roof_note = note
+            if nb is not b:
+                self.buildings[i] = nb
+                if nb.roof is not b.roof and b.id in self.building_face_textures:
+                    self._migrate_face_textures(b, nb)
+                    self._sync_merged_face_textures(nb.id)
 
     def build_3d(self):
         self.checkpoint()
@@ -3280,14 +3446,19 @@ class Project(GroupOps):
     def face_key_at(self, bid: int, point, normal, roof_part: bool = False) -> str | None:
         """Canonical face key (`"wall:<ring>:<edge>"`, `"roof:0"`, `"floor:0"`, `"solid:<fi>"`, `"roof_solid:<fi>"`)
         for the single face of building *bid* under *point* / *normal*, or None."""
+        b = self.building(int(bid)) if bid is not None else None
+        return self._face_key_for_building(b, point, normal, roof_part=roof_part)
+
+    @staticmethod
+    def _face_key_for_building(b: Building | None, point, normal, roof_part: bool = False) -> str | None:
+        """Canonical face key for the single face of building *b* under *point* / *normal*, or None."""
+        if b is None:
+            return None
         n = np.asarray(normal, float).ravel()[:3]
         nlen = float(np.linalg.norm(n))
         if nlen > 1e-12:
             n = n / nlen
         p = np.asarray(point, float).ravel()[:3]
-        b = self.building(int(bid)) if bid is not None else None
-        if b is None:
-            return None
 
         def _match_roof():
             if b.roof is None:
@@ -3347,6 +3518,165 @@ class Project(GroupOps):
 
         return None
 
+    @classmethod
+    def _merged_seam_pairs(cls, b: Building | None) -> list[tuple[str, str]]:
+        """[(wall_face_key, roof_face_key)] for 1-to-1 coplanar flush wall / roof-wall pairs across *b*'s eaves
+        seam, matching ``roofs._seam_pairs``: only undivided 1-to-1 pairs merge."""
+        if b is None or b.roof is None:
+            return []
+        from .outlines import solid_kinds
+
+        roof = b.roof
+        eave = float(roof.eave)
+        tol_z = 1e-3
+        tol_plane = 1e-3
+        tol_end = 1e-2
+        cos_tol = math.cos(math.radians(0.5))
+
+        def _eave_edges(verts, loop):
+            edges = []
+            m = len(loop)
+            for i in range(m):
+                p = verts[loop[i]]
+                q = verts[loop[(i + 1) % m]]
+                if abs(float(p[2]) - eave) <= tol_z and abs(float(q[2]) - eave) <= tol_z:
+                    if float(np.hypot(q[0] - p[0], q[1] - p[1])) > 1e-4:
+                        edges.append((p, q))
+            return edges
+
+        # 1. Flush vertical roof-wall faces at z ≈ eave
+        rs = roof.solid
+        rnorms = rs.normals()
+        rk = roof.kinds()
+        roof_faces = []  # (r_fk, n, p0, edges)
+        for rf in range(len(rs.faces)):
+            if KIND_NAMES[int(rk[rf])] != "walls" or not cls._flush(roof, rf):
+                continue
+            rn = np.asarray(rnorms[rf], float)
+            edges = _eave_edges(rs.vertices, rs.faces[rf][0])
+            if not edges:
+                continue
+            roof_faces.append((f"roof_solid:{rf}", rn, edges[0][0], edges))
+        if not roof_faces:
+            return []
+
+        # 2. Vertical lower wall faces touching z ≈ eave
+        wall_faces = []  # (w_fk, n, p0, edges)
+        if b.solid is not None:
+            ws = b.solid
+            wnorms = ws.normals()
+            wk = solid_kinds(ws)
+            for wf in range(len(ws.faces)):
+                if KIND_NAMES[int(wk[wf])] != "walls":
+                    continue
+                wn = np.asarray(wnorms[wf], float)
+                if abs(float(wn[2])) > 0.01:
+                    continue
+                edges = _eave_edges(ws.vertices, ws.faces[wf][0])
+                if not edges:
+                    continue
+                wall_faces.append((f"solid:{wf}", wn, edges[0][0], edges))
+        else:
+            if abs(float(b.roof_z) - eave) <= tol_z:
+                poly = orient(b.polygon, 1.0)
+                for ring_idx, ring in enumerate([poly.exterior, *poly.interiors]):
+                    coords = np.asarray(ring.coords)[:, :2]
+                    for e in range(len(coords) - 1):
+                        a, c = coords[e], coords[e + 1]
+                        dc = c - a
+                        L = float(np.hypot(dc[0], dc[1]))
+                        if L <= 1e-4:
+                            continue
+                        wn = np.array([dc[1] / L, -dc[0] / L, 0.0], float)
+                        pa = np.array([float(a[0]), float(a[1]), eave], float)
+                        pc = np.array([float(c[0]), float(c[1]), eave], float)
+                        wall_faces.append((f"wall:{ring_idx}:{e}", wn, pa, [(pa, pc)]))
+        if not wall_faces:
+            return []
+
+        # 3. Match overlapping coplanar eave edges using a shared local tangent axis per wall face
+        w_partners: dict[str, set[str]] = {}
+        r_partners: dict[str, set[str]] = {}
+        pair_spans: dict[tuple[str, str], tuple[float, float, float, float]] = {}
+
+        for w_fk, wn, wp0, wedges in wall_faces:
+            u = np.array([-float(wn[1]), float(wn[0]), 0.0], float)
+            ul = float(np.linalg.norm(u))
+            if ul < 1e-12:
+                continue
+            u /= ul
+            w_segs = []
+            for p, q in wedges:
+                a, c = float(np.dot(p - wp0, u)), float(np.dot(q - wp0, u))
+                w_segs.append((a, c) if a <= c else (c, a))
+            w_lo = min(s[0] for s in w_segs)
+            w_hi = max(s[1] for s in w_segs)
+            for r_fk, rn, rp0, redges in roof_faces:
+                if float(np.dot(wn, rn)) < cos_tol:
+                    continue
+                if abs(float(np.dot(rp0 - wp0, wn))) >= tol_plane:
+                    continue
+                r_segs = []
+                for p, q in redges:
+                    a, c = float(np.dot(p - wp0, u)), float(np.dot(q - wp0, u))
+                    r_segs.append((a, c) if a <= c else (c, a))
+                if any(min(wh, rh) - max(wl, rl) > 1e-3 for wl, wh in w_segs for rl, rh in r_segs):
+                    w_partners.setdefault(w_fk, set()).add(r_fk)
+                    r_partners.setdefault(r_fk, set()).add(w_fk)
+                    pair_spans[(w_fk, r_fk)] = (w_lo, w_hi, min(s[0] for s in r_segs), max(s[1] for s in r_segs))
+
+        pairs = []
+        for w_fk, rset in w_partners.items():
+            if len(rset) != 1:
+                continue
+            r_fk = next(iter(rset))
+            if len(r_partners.get(r_fk, ())) != 1:
+                continue
+            wl, wh, rl, rh = pair_spans[(w_fk, r_fk)]
+            if abs(wl - rl) <= tol_end and abs(wh - rh) <= tol_end:
+                pairs.append((w_fk, r_fk))
+        return pairs
+
+    @classmethod
+    def _merged_partner_for(cls, b: Building | None, face_key: str) -> str | None:
+        """The 1-to-1 flush coplanar seam partner of *face_key* on building *b*, or None."""
+        fk = str(face_key or "")
+        if not fk or b is None or b.roof is None:
+            return None
+        for w_fk, r_fk in cls._merged_seam_pairs(b):
+            if w_fk == fk:
+                return r_fk
+            if r_fk == fk:
+                return w_fk
+        return None
+
+    def merged_face_keys(self, bid: int, face_key: str) -> list[str]:
+        """[*face_key*] plus any 1-to-1 flush coplanar wall / roof-wall seam partner on building *bid*
+        (matching ``roofs._seam_pairs``). Split faces and detached roofs return ``[face_key]`` alone."""
+        fk = str(face_key or "")
+        if not fk:
+            return []
+        b = self.building(int(bid))
+        partner = self._merged_partner_for(b, fk)
+        return [fk, partner] if partner is not None else [fk]
+
+    def _sync_merged_face_textures(self, bid: int):
+        """Ensure 1-to-1 flush merged wall / roof-wall seam pairs share the same per-face texture when
+        either partner has one (e.g. a wall painted before a gable roof is placed, or a roof refitted)."""
+        slot = self.building_face_textures.get(int(bid))
+        if not slot:
+            return
+        b = self.building(int(bid))
+        if b is None or b.roof is None:
+            return
+        for w_fk, r_fk in self._merged_seam_pairs(b):
+            wt = slot.get(w_fk)
+            rt = slot.get(r_fk)
+            if wt is not None and rt is None:
+                slot[r_fk] = wt
+            elif rt is not None and wt is None:
+                slot[w_fk] = rt
+
     def face_texture_at(self, bid: int, point=None, normal=None, roof_part: bool = False,
                         face_key: str | None = None) -> SurfaceTexture | None:
         """Resolved texture on building *bid*'s clicked face: per-face -> per-building -> all-buildings -> None."""
@@ -3369,29 +3699,35 @@ class Project(GroupOps):
         return self.textures.get(kind)
 
     def set_face_texture(self, bid: int, face_key: str, image, tile_w: float, tile_h: float | None = None,
-                         name: str = "", checkpoint: bool = True) -> SurfaceTexture:
-        """Tile *image* over one single face (*face_key*) of building *bid* (SketchUp-style Paint Bucket)."""
+                         name: str = "", checkpoint: bool = True, include_merged: bool = True) -> SurfaceTexture:
+        """Tile *image* over one single face (*face_key*) of building *bid* (SketchUp-style Paint Bucket).
+        When *include_merged* is True (default), any 1-to-1 flush coplanar wall / roof-wall seam partner is painted
+        with the same SurfaceTexture instance in the same undo step."""
         bid = int(bid)
         if self.building(bid) is None:
             raise ValueError(f"There is no building #{bid}.")
         fk = str(face_key)
         if not fk:
             raise ValueError("A face key is required.")
+        keys = self.merged_face_keys(bid, fk) if include_merged else [fk]
         if checkpoint:
             self.checkpoint()
         tex = SurfaceTexture(image, float(tile_w), float(tile_h or tile_w), name)
-        self.building_face_textures.setdefault(bid, {})[fk] = tex
+        slot = self.building_face_textures.setdefault(bid, {})
+        for k in keys:
+            slot[k] = tex
         return tex
 
     def clear_face_texture(self, bid: int, face_key: str | None = None, kind: str | None = None,
-                           checkpoint: bool = True):
+                           checkpoint: bool = True, include_merged: bool = True):
         """Clear per-face texture override(s) on building *bid* (one *face_key*, one surface *kind*, or all)."""
         bid = int(bid)
         slot = self.building_face_textures.get(bid)
         if not slot:
             return
         if face_key is not None:
-            keys = [str(face_key)] if str(face_key) in slot else []
+            cand = self.merged_face_keys(bid, str(face_key)) if include_merged else [str(face_key)]
+            keys = [k for k in cand if k in slot]
         elif kind is not None:
             b = self.building(bid)
             kinds = set(["walls", "roof", "floor"] if kind == "all" else _kinds_of(kind))
@@ -3458,9 +3794,11 @@ class Project(GroupOps):
         # Second pass: faces translated along their own normal (e.g. Push/Pull on a painted wall/roof)
         remaining_old = [row for row in painted_old if row[0] not in matched_old]
         if remaining_old and unmatched_new:
-            for nfk, _nk, nn, nc, _nlo, _nhi, nroof in unmatched_new:
+            still_unmatched = []
+            for rec in unmatched_new:
+                nfk, nk, nn, nc, _nlo, _nhi, nroof = rec
                 best = None
-                for _ofk, _ok, on, oc, olo, ohi, oroof, otex in remaining_old:
+                for ofk, ok, on, oc, olo, ohi, oroof, otex in remaining_old:
                     if oroof != nroof or float(np.dot(on, nn)) <= 0.96:
                         continue
                     proj = nc - float(np.dot(nc - oc, on)) * on
@@ -3470,9 +3808,28 @@ class Project(GroupOps):
                     ndist = abs(float(np.dot(nc - oc, on)))
                     score = tdist + 0.05 * ndist
                     if best is None or score < best[0]:
-                        best = (score, otex)
+                        best = (score, otex, ofk)
                 if best is not None:
                     migrated[nfk] = best[1]
+                    matched_old.add(best[2])
+                else:
+                    still_unmatched.append(rec)
+            # Third pass (refitted roof slopes/faces whose bbox shifted further than 0.15 m when walls resized)
+            remaining_roof = [row for row in painted_old if row[0] not in matched_old and row[6]]
+            if remaining_roof and still_unmatched:
+                for nfk, nk, nn, nc, _nlo, _nhi, nroof in still_unmatched:
+                    if not nroof:
+                        continue
+                    best = None
+                    for ofk, ok, on, oc, _olo, _ohi, _oroof, otex in remaining_roof:
+                        if ok != nk or float(np.dot(on, nn)) <= 0.98:
+                            continue
+                        score = float(np.linalg.norm(nc - oc))
+                        if best is None or score < best[0]:
+                            best = (score, otex, ofk)
+                    if best is not None:
+                        migrated[nfk] = best[1]
+                        matched_old.add(best[2])
         if migrated:
             self.building_face_textures[dst_id] = migrated
         elif dst_id in self.building_face_textures:
@@ -3589,6 +3946,21 @@ class Project(GroupOps):
                     hit = valid & align & pdist & in_box & (fks == "")
                     if hit.any():
                         fks[hit] = fk
+                # Second pass: triangles on faces translated along their own normal during a live Push/Pull drag
+                unmatched = valid & (fks == "")
+                if unmatched.any():
+                    for fk, _k, fn, fc, flo, fhi, _rf in recs:
+                        align = unmatched & ((tn @ fn) > 0.96)
+                        if not align.any():
+                            continue
+                        idx = np.nonzero(align)[0]
+                        proj = tc[idx] - ((tc[idx] - fc) @ fn)[:, None] * fn
+                        in_box = np.all((proj >= flo - 0.15) & (proj <= fhi + 0.15), axis=1)
+                        if in_box.any():
+                            fks[idx[in_box]] = fk
+                            unmatched = valid & (fks == "")
+                            if not unmatched.any():
+                                break
         bm = BuildingMesh(V, F, np.asarray(kinds, np.uint8), np.full(len(F), bid, np.int32), face_keys=fks)
         return self._mesh_objects(bm)
 

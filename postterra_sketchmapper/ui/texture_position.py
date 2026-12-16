@@ -512,10 +512,16 @@ class TexturePositionTools:
         elif f_overrides and surface not in prj.building_textures.get(bid, {}) and hasattr(prj, "_face_key_kind"):
             face_key = next((fk for fk in f_overrides if prj._face_key_kind(bid, fk) == surface), None)
 
+        merged_keys = None
+        orig_merged = None
         if face_key is not None:
             orig_had_override = True
             orig_tex = f_overrides.get(face_key)
             tex = orig_tex
+            merged_keys = (
+                prj.merged_face_keys(bid, face_key) if hasattr(prj, "merged_face_keys") else [face_key]
+            )
+            orig_merged = {k: (k in f_overrides, f_overrides.get(k)) for k in merged_keys}
         else:
             overrides = prj.building_textures.get(bid, {})
             orig_had_override = surface in overrides
@@ -554,6 +560,8 @@ class TexturePositionTools:
                 "bid": bid,
                 "surface": surface,
                 "face_key": face_key,
+                "merged_keys": merged_keys,
+                "orig_merged": orig_merged,
                 "src_image": src_image,
                 "tex_name": tex_name,
                 "orig_had_override": orig_had_override,
@@ -590,6 +598,8 @@ class TexturePositionTools:
             "bid": bid,
             "surface": surface,
             "face_key": face_key,
+            "merged_keys": merged_keys,
+            "orig_merged": orig_merged,
             "src_image": src_image,
             "tex_name": tex_name,
             "orig_had_override": orig_had_override,
@@ -846,7 +856,9 @@ class TexturePositionTools:
             tex = SurfaceTexture(rolled, w_m, h_m, st["tex_name"])
             face_key = st.get("face_key")
             if face_key:
-                prj.building_face_textures.setdefault(bid, {})[face_key] = tex
+                slot = prj.building_face_textures.setdefault(bid, {})
+                for k in (st.get("merged_keys") or [face_key]):
+                    slot[k] = tex
             else:
                 prj.building_textures.setdefault(bid, {})[surface] = tex
         else:
@@ -875,13 +887,26 @@ class TexturePositionTools:
             surface = st["surface"]
             face_key = st.get("face_key")
             if face_key:
-                fslot = prj.building_face_textures.get(bid)
-                if st["orig_had_override"]:
-                    prj.building_face_textures.setdefault(bid, {})[face_key] = st["orig_tex"]
-                elif fslot is not None:
-                    fslot.pop(face_key, None)
-                    if not fslot:
+                orig_merged = st.get("orig_merged")
+                if orig_merged:
+                    for k, (had_ov, old_t) in orig_merged.items():
+                        if had_ov:
+                            prj.building_face_textures.setdefault(bid, {})[k] = old_t
+                        else:
+                            fslot = prj.building_face_textures.get(bid)
+                            if fslot is not None:
+                                fslot.pop(k, None)
+                    fslot = prj.building_face_textures.get(bid)
+                    if fslot is not None and not fslot:
                         prj.building_face_textures.pop(bid, None)
+                else:
+                    fslot = prj.building_face_textures.get(bid)
+                    if st["orig_had_override"]:
+                        prj.building_face_textures.setdefault(bid, {})[face_key] = st["orig_tex"]
+                    elif fslot is not None:
+                        fslot.pop(face_key, None)
+                        if not fslot:
+                            prj.building_face_textures.pop(bid, None)
             else:
                 slot = prj.building_textures.get(bid)
                 if st["orig_had_override"]:

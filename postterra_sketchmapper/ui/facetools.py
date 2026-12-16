@@ -985,6 +985,15 @@ class FaceTools:
             from ..outlines import solid_mesh
 
             bid = d["ids"][0]
+            b0 = d["base"]["buildings"].get(bid) if d.get("base") else prj.building(bid)
+            if d.get("push_dir") is None and b0 is not None and b0.roof is not None:
+                v, f, k, s = prj.face_push_preview(bid, d["pos"], d["normal"], t, base=d["base"],
+                                                   soft=d.get("soft"), copy=d.get("pushcopy", False))
+                d["t"] = t
+                if t:
+                    d["sign"] = 1.0 if t > 0 else -1.0  # a typed distance goes the way the face was dragged
+                self._live_show(bid, v, f, k, solid=s)
+                return self._face_push_status(d, t)
             s0 = prj.view_solid(bid, base=d["base"])  # its walls and its roof piece, as before the drag
             if d.get("push_dir") is not None:
                 s = push_solid_face(s0, d["pos"], d["normal"], t, soft=None,
@@ -1023,7 +1032,7 @@ class FaceTools:
             )
         else:
             self.project.push_pull_face(bid, d["pos"], d["normal"], value, checkpoint=False, base=d["base"],
-                                        soft=d.get("soft"), copy=copy)
+                                        soft=d.get("soft"), copy=copy, roof_alone=bool(d.get("roof_alone", False)))
         d["t"] = value
         return self._face_moved(d, value, exactly)
 
@@ -1037,7 +1046,7 @@ class FaceTools:
             d["roof_solid"] = True
             return self._apply_face_push(d, value, exactly)
         self.project.push_pull_face(bid, d["pos"], d["normal"], value, checkpoint=False, base=d["base"],
-                                    soft=d.get("soft"), copy=False)
+                                    soft=d.get("soft"), copy=False, roof_alone=True)
         d["t"] = value
         words = getattr(self, "_roof_push_words", None)
         return words(d, value, exactly) if words is not None else self._face_moved(d, value, exactly)

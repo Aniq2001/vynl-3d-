@@ -90,6 +90,12 @@ MANUAL_SECTIONS: list[tuple[str, str, str, list[dict[str, Any]]]] = [
                     "layers so you never accidentally move them.",
                     "<b>Themes &amp; Glass Studio</b>: Switch between Light, Dark, High Contrast, and custom Liquid Glass "
                     "presets from the top bar theme button or <b>View › Theme studio…</b>.",
+                    "<b>Customize Icons &amp; Size (px)</b>: Resize Drawing Tools and Panel Icons live from "
+                    "<code>12 px</code> to <code>36 px</code>, drag-and-drop or pin favorite icons to the top, show or "
+                    "hide individual tools and panels, or add extra SketchUp tools to the bar. Open anytime by "
+                    "<b>Right-clicking any icons bar</b> (Drawing Tools or Panel Icons), choosing "
+                    "<b>☰ View › Tool bar › Customize icons &amp; size…</b>, searching <i>Customize icons</i> in "
+                    "<b>Find a tool…</b> ([[Ctrl+K]]), or opening <b>Theme studio › Layout</b>.",
                     "<b>Full Undo / Redo</b>: Every modeling, roof, texture, and transform action supports single-step "
                     "Undo ([[Ctrl+Z]]) and Redo ([[Ctrl+Y]]).",
                 ],

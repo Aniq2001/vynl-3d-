@@ -53,6 +53,7 @@ from .gdb_import import is_gdb_path
 from .ui.shapes import SHAPE_MIME
 from .ui.rightpanel import RightPanel, visible_sections
 from .ui.toolrail import RailBar, ToolRail
+from .ui.toolbar_customize import ToolbarCustomizeTools
 from .ui.topbar import TopBar
 from .ui.viewbar import ViewBar
 from .ui.wallbar import WallBar
@@ -478,7 +479,7 @@ class TextStickerDialog(QtWidgets.QDialog):
 
 
 # =========================================================================== main window
-class MainWindow(PresentExploreTools, EscalatorAnimTools, ModelTextureTools, ProtractorGizmoTools, TexturePositionTools, ImagePlaceTools, ManualFramingTools, SmartAutomationTools, ShowcaseTools, ClipboardTools, PhotoGrips, FreeMoveTools, ScaleGrips, RoomTools, SurveyTools, InferenceTools, PinpointTools, SuKeys,RectAxes,ComponentTools, CompactTools, NavigationTools, SketchUpExtras, ExtensionTools, TurnTools, SketchUpTools, LargeToolSet, DefaultTray, TrayPanels, SketchTools, CadTools, MapTools, MapLayer,
+class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools, ModelTextureTools, ProtractorGizmoTools, TexturePositionTools, ImagePlaceTools, ManualFramingTools, SmartAutomationTools, ShowcaseTools, ClipboardTools, PhotoGrips, FreeMoveTools, ScaleGrips, RoomTools, SurveyTools, InferenceTools, PinpointTools, SuKeys,RectAxes,ComponentTools, CompactTools, NavigationTools, SketchUpExtras, ExtensionTools, TurnTools, SketchUpTools, LargeToolSet, DefaultTray, TrayPanels, SketchTools, CadTools, MapTools, MapLayer,
                  MapPaintTools, FaceTools, CutTools, FacadeTools, OrnamentTools, KhubaibTools, DesignTools, CommunityTools,
                  WarehouseTools, LabelPick, SelectMove, RoofSelect, RoofObject, RoofTools, SizeBoxes, FreeRectangles,
                  SkylineTools, ThreePointArc, SketchUpDrawTools, SketchUpProPanels, StickerTools,
@@ -662,6 +663,7 @@ class MainWindow(PresentExploreTools, EscalatorAnimTools, ModelTextureTools, Pro
         self._init_warehouse()  # ☰ › 3D Warehouse: ready-made models (ui/warehousetools.py)
         self._init_survey_tools()  # ☰ Tools › Survey, File › Import survey points… (ui/survey_tools.py)
         self._init_tray()
+        self.tray_bar.customizeWanted.connect(lambda: self.open_toolbar_customizer("tray"))
         self._init_compact()  # File › Make the model compact…
         self._init_find_box()  # the top bar's "Find a tool…" (ui/toolfinder.py): needs the menu, rail and tray
         # mirrored, card spacing, icon size (Theme studio › Layout): before the panels are folded as they were left,
@@ -678,6 +680,7 @@ class MainWindow(PresentExploreTools, EscalatorAnimTools, ModelTextureTools, Pro
         self._init_photo_grips()  # Ground photo direct resize/rotate grips & 2-click placement (ui/photo_grips.py)
         self._init_large_tool_set()  # SketchUp's Large Tool Set, ☰ View › Toolbars (ui/large_toolset.py)
         self._init_default_tray()  # SketchUp's Default Tray, ☰ Window › Default Tray (ui/default_tray.py)
+        self._init_toolbar_customizer()  # Custom icon size (px) & icon arrangement (ui/toolbar_customize.py)
         self.apply_ui_theme(self._start_theme, by_calendar=self._calendar_pid is not None)
         # a window left open over the change of month follows the calendar (the festive themes)
         self._calendar_timer = QtCore.QTimer(self, interval=10 * 60 * 1000, timeout=self.follow_calendar)
@@ -1122,6 +1125,8 @@ class MainWindow(PresentExploreTools, EscalatorAnimTools, ModelTextureTools, Pro
             self._renderer_colours(v.renderer)
         pal = th.palette(name)
         self.rail.retint(pal["text"], pal["accent_text"])
+        if getattr(self, "customize_toolbar_act", None) is not None:
+            self.customize_toolbar_act.setIcon(th.icon("adjustments", pal["text"]))
         for bar in self._bars().values():
             bar.retint_grip(pal["muted"])
         if hasattr(self, "tray_rail"):
@@ -1211,19 +1216,20 @@ class MainWindow(PresentExploreTools, EscalatorAnimTools, ModelTextureTools, Pro
         picker.popup(btn.mapToGlobal(QtCore.QPoint(btn.width() - picker.sizeHint().width(), btn.height() + 4)))
 
     def ui_layout(self) -> dict:
-        """The layout switches as they are now: mirror, spacing, icons (store.ui_layout), tool_names and the pet in
-        the status row (pet: on or off, pet_kind: cat, dog, penguin or waifu)."""
+        """The layout switches as they are now: mirror, spacing, icons (store.ui_layout), tool_names, icon_px and the
+        pet in the status row (pet: on or off, pet_kind: cat, dog, penguin or waifu)."""
         layout = store.ui_layout()
         layout["tool_names"] = self.rail.labels()
         pet = store.pet()
         layout["pet"], layout["pet_kind"] = pet["on"], pet["kind"]
+        layout["icon_px"] = store.icon_px()
         return layout
 
     def apply_ui_layout(self, layout: dict) -> None:
         """Set the layout switches given in *layout* (the others stay) and keep them for the next start: mirror puts
         the tray rail and its panels on the left (every panel changes side) and a tool bar on the left or right edge on
         the other side (one on the top or bottom stays); spacing is the room around the cards; icons the rail icons'
-        size; tool_names the words under them."""
+        size; icon_px an exact pixel size (12..36); tool_names the words under them."""
         now = store.ui_layout()
         mirror = bool(layout.get("mirror", now["mirror"]))
         spacing = layout.get("spacing", now["spacing"])
@@ -1245,15 +1251,42 @@ class MainWindow(PresentExploreTools, EscalatorAnimTools, ModelTextureTools, Pro
             self.tray_dock.set_side("left" if mirror else "right")
             self._sync_panel_actions()
         floatpanel.set_spacing(spacing)
-        for rail in (self.rail, getattr(self, "tray_rail", None), getattr(self, "lts_rail", None)):
-            if rail is not None:
-                rail.set_icon_size(icons)
+        rails = [r for r in (self.rail, getattr(self, "tray_rail", None), getattr(self, "lts_rail", None))
+                 if r is not None]
+        store.set_ui_layout(mirror=mirror, spacing=spacing, icons=icons)
+        if "icon_px" in layout:
+            raw_px = layout["icon_px"]
+            if raw_px is not None and int(raw_px) > 0:
+                self.set_rail_icon_px(int(raw_px), persist=True)
+            else:
+                self.set_rail_icon_px(None, persist=True)
+        else:
+            icons_explicit = ("icons" in layout) and (layout["icons"] != now["icons"] or set(layout.keys()) == {"icons"})
+            if icons_explicit:
+                store.set_icon_px(None)
+                for rail in rails:
+                    rail.set_icon_size(icons)
+                dlg = getattr(self, "_tbc_dialog", None)
+                if dlg is not None and rails:
+                    try:
+                        dlg.sync_icon_px(rails[0].icon_px())
+                    except RuntimeError:
+                        pass
+            else:
+                saved_px = store.icon_px()
+                for rail in rails:
+                    if saved_px > 0:
+                        rail.set_icon_px(saved_px)
+                    else:
+                        rail.set_icon_size(icons)
         if "tool_names" in layout and bool(layout["tool_names"]) != self.rail.labels():
             self.set_rail_labels(bool(layout["tool_names"]))
         if "pet" in layout or "pet_kind" in layout:
             store.set_pet(on=layout.get("pet"), kind=layout.get("pet_kind"))
             self._sync_pet()
-        store.set_ui_layout(mirror=mirror, spacing=spacing, icons=icons)
+        studio = getattr(self, "_theme_studio", None)
+        if studio is not None and studio.isVisible() and rails and hasattr(studio, "_sync_icon_px_controls"):
+            studio._sync_icon_px_controls(rails[0].icon_px())
         self._queue_place_panels()
         festive.relayout(self)  # the 3D view may have moved: the festive stage follows it
 
@@ -1455,7 +1488,8 @@ class MainWindow(PresentExploreTools, EscalatorAnimTools, ModelTextureTools, Pro
             return studio
         if studio is None:  # one window, kept: deleting a closed one before a restyle faults Qt at exit
             studio = ThemeStudio(self, self.apply_ui_theme, self.ui_layout, self.apply_ui_layout, th.active(),
-                                 community=self.community, share=self.share_theme)
+                                 community=self.community, share=self.share_theme,
+                                 customize_toolbar=lambda: self.open_toolbar_customizer("rail"))
             self._theme_studio = studio
         else:
             studio.restart(th.active())  # opened anew: Undo changes goes back to what shows now
@@ -2188,6 +2222,7 @@ class MainWindow(PresentExploreTools, EscalatorAnimTools, ModelTextureTools, Pro
         self.addToolBar(Qt.LeftToolBarArea, tb)
         tb.set_place("left")
         tb.placeWanted.connect(self.place_rail)
+        tb.customizeWanted.connect(lambda: self.open_toolbar_customizer("rail"))
         tb.topLevelChanged.connect(lambda *_: QtCore.QTimer.singleShot(0, self, self._rail_moved))
         tb.orientationChanged.connect(lambda *_: QtCore.QTimer.singleShot(0, self, self._rail_moved))
         self.rail_bar = tb
@@ -2390,10 +2425,25 @@ class MainWindow(PresentExploreTools, EscalatorAnimTools, ModelTextureTools, Pro
         for _text, key in RailBar.PLACES:
             act = bar_menu.addAction(f"Tool bar on the {key}", lambda k=key: self.place_rail(k))
             act.setToolTip(f"Put the drawing tools on the {key} edge of the window")
+        bar_menu.addSeparator()
+        self.customize_toolbar_act = QtGui.QAction(
+            "Customize icons && size…",
+            self,
+            toolTip="Adjust icon size (px) and arrange or show/hide tools and panel icons",
+        )
+        self.customize_toolbar_act.setProperty("tablerIcon", "adjustments")
+        self.customize_toolbar_act.triggered.connect(lambda _=False: self.open_toolbar_customizer("rail"))
+        bar_menu.addAction(self.customize_toolbar_act)
         tray_menu = m.addMenu("Panel icons")  # or drag their grip; right-click them for the same four edges
         for _text, key in RailBar.PLACES:
             act = tray_menu.addAction(f"Panel icons on the {key}", lambda k=key: self.place_tray(k))
             act.setToolTip(f"Put the panel icons (Scene, Entity info, Designs…) on the {key} edge of the window")
+        tray_menu.addSeparator()
+        tray_cust_act = tray_menu.addAction(
+            "Customize panel icons && size…",
+            lambda _=False: self.open_toolbar_customizer("tray"),
+        )
+        tray_cust_act.setToolTip("Adjust icon size (px) and arrange or show/hide panel icons")
         panels = m.addMenu("Panels")
         self.scene_side_actions, self.workflow_side_actions = {}, {}
         for dock, title, acts in ((self.scene_dock, "Scene tree", self.scene_side_actions),

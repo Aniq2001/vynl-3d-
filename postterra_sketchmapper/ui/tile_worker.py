@@ -18,6 +18,7 @@ import os
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 
 import shiboken6
@@ -40,6 +41,8 @@ class Painter:
         self.proc = None
         self.lock = threading.Lock()  # one picture at a time
         self.closed = self.broken = False
+        self.used = 0.0  # when it last drew something (time.monotonic)
+        self.timer = None  # the one waiting to see whether it can stop
 
     def draw(self, key: str, size: int, dpr: float) -> QtGui.QImage | None:
         """The picture of piece *key*, or None when the helper can't make it."""
@@ -54,6 +57,8 @@ class Painter:
             else:
                 self.broken = not self.closed  # twice without an answer: not tried for every picture to come
                 return None
+            self.used = time.monotonic()
+            self._rest_later()
         img = QtGui.QImage.fromData(base64.b64decode(answer.get("png", "")))
         if img.isNull():
             return None
@@ -90,6 +95,24 @@ class Painter:
             return None
         finally:
             watch.cancel()
+
+    def _rest_later(self, wait: float | None = None) -> None:
+        """Have _rest look in later (one timer at a time, however many pictures are drawn)."""
+        if wait is None and self.timer is not None:
+            return
+        self.timer = threading.Timer(IDLE_S if wait is None else wait, self._rest)
+        self.timer.daemon = True
+        self.timer.start()
+
+    def _rest(self) -> None:
+        """Nothing was drawn for a while: the helper stops (it holds about 150 MB), and starts again when needed."""
+        with self.lock:
+            left = self.used + IDLE_S - time.monotonic()
+            if left > 0.05 and not self.closed:
+                self._rest_later(left)
+                return
+            self.timer = None
+            self._stop()
 
     def _stop(self) -> None:
         proc, self.proc = self.proc, None
@@ -176,28 +199,17 @@ def later(key: str, size: int, dpr: float, done) -> None:
 
 # ---------------------------------------------------------------- the helper program itself
 def serve() -> None:
-    """The helper's loop: draws what it is asked until there is nothing for IDLE_S, or the app is gone."""
-    import queue
-
+    """The helper's loop: draws what it is asked, until the app closes the pipe (or is gone). One thread only: on
+    Windows, while a thread waits on the pipe, anything else that looks at it waits too, and some libraries do as
+    they load."""
     say = os.fdopen(os.dup(sys.stdout.fileno()), "wb")
     sys.stdout = open(os.devnull, "w")  # noqa: SIM115 - whatever a library prints must not look like an answer
-    asked: queue.Queue = queue.Queue()
-
-    def listen():
-        for line in sys.stdin.buffer:
-            asked.put(line)
-        asked.put(None)  # the app closed, or stopped without a word
-
-    threading.Thread(target=listen, daemon=True).start()
     app = QtGui.QGuiApplication.instance() or QtGui.QGuiApplication(["tiles"])  # noqa: F841 - kept while drawing
     from .designs_panel import _draw_design
 
     while True:
-        try:
-            line = asked.get(timeout=IDLE_S)
-        except queue.Empty:
-            break
-        if line is None:
+        line = sys.stdin.buffer.readline()
+        if not line:
             break
         try:
             q = json.loads(line)
@@ -210,5 +222,3 @@ def serve() -> None:
             answer = {"error": f"{type(e).__name__}: {e}"}
         say.write(json.dumps(answer).encode() + b"\n")
         say.flush()
-    say.flush()
-    os._exit(0)  # the listening thread is still inside a read

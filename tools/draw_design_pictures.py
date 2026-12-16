@@ -20,7 +20,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 QUALITY = 75  # WebP: about 7 KB a picture, 4 MB for all
-SAME = 1.5  # the mean difference (of 255) under which a new drawing looks the same: the file is left alone
+SAME = 3.0  # the mean difference (of 255) under which a drawing looks the same (saving it costs up to 2): left alone
 
 
 def _app():

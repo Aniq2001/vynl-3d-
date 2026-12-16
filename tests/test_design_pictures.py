@@ -100,11 +100,13 @@ def test_the_stamp_is_the_same_from_source_and_from_a_packaged_file(tmp_path):
     src.write_bytes(b"A = 1\r\nB = 2\r\n")
     crlf = dp._source_stamp(src)
     src.write_bytes(b"A = 1\nB = 2\n")
+    dp._source_stamp.cache_clear()
     out = py_compile.compile(str(src), cfile=str(tmp_path / "mod.pyc"),
                              invalidation_mode=py_compile.PycInvalidationMode.UNCHECKED_HASH)
     assert dp._source_stamp(src) == crlf == dp._source_stamp(tmp_path / "mod.pyc")
     assert crlf == importlib.util.source_hash(b"A = 1\nB = 2\n").hex() and out
     src.unlink()
+    dp._source_stamp.cache_clear()
     assert dp._source_stamp(src) == crlf  # only mod.pyc is there, as in the packaged app
 
 
@@ -134,6 +136,15 @@ def test_a_helper_that_stops_is_started_again(painter):
     painter.proc.kill()
     painter.proc.wait(10)
     assert in_thread(lambda: painter.draw("bench", 52, 2.0)) is not None
+
+
+def test_a_helper_with_nothing_to_do_stops(painter, monkeypatch):
+    monkeypatch.setattr(tw, "IDLE_S", 0.4)
+    assert in_thread(lambda: painter.draw("bench", 52, 2.0)) is not None
+    proc = painter.proc
+    assert proc.wait(10) is not None
+    monkeypatch.setattr(tw, "IDLE_S", 60.0)
+    assert in_thread(lambda: painter.draw("bench", 52, 2.0)) is not None  # and starts again when needed
 
 
 def test_without_a_helper_the_picture_is_drawn_here(painter, monkeypatch):

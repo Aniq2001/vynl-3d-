@@ -301,12 +301,10 @@ def _source_stamp(path: Path) -> str:
     """The same for a .py file and for the compiled file the packaged app has in its place (which carries the hash
     of its source, Python's own), whatever the line ends."""
     path = Path(path)
-    if path.exists():
+    if path.suffix == ".py" and path.exists():
         return importlib.util.source_hash(path.read_bytes().replace(b"\r\n", b"\n")).hex()
-    if path.suffix == ".pyc":
-        return ""
-    data = code_bytes(path.with_name(path.name + "c"))
-    return data.hex() if len(data) == 8 else ""
+    data = code_bytes(path if path.suffix == ".pyc" else path.with_name(path.name + "c"))
+    return data.hex() if len(data) == 8 else ""  # not a compiled file that carries its source's hash
 
 
 def design_stamp(key: str) -> str:

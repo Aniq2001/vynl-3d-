@@ -71,6 +71,7 @@ from .ui.mappaint import MAP_MATERIALS, MapPaintTools
 from .ui.sketchup_extras import SketchUpExtras, parse_array
 from .ui.sketchup_tools import CLICK_TOOLS as SU_CLICK_TOOLS, SketchUpTools
 from .ui.extension_tools import EXT_CLICK_TOOLS, ExtensionTools
+from .ui.extension_manager import ExtensionManagerTools
 from .ui.survey_tools import SurveyTools
 from .ui.roomtool import RoomTools
 from .ui.scalegrips import ScaleGrips
@@ -480,7 +481,7 @@ class TextStickerDialog(QtWidgets.QDialog):
 
 
 # =========================================================================== main window
-class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools, ModelTextureTools, ProtractorGizmoTools, TexturePositionTools, ImagePlaceTools, ManualFramingTools, SmartAutomationTools, ShowcaseTools, ClipboardTools, PhotoGrips, FreeMoveTools, ScaleGrips, RoomTools, SurveyTools, InferenceTools, PinpointTools, SuKeys,RectAxes,ComponentTools, CompactTools, NavigationTools, SketchUpExtras, ExtensionTools, TurnTools, SketchUpTools, LargeToolSet, DefaultTray, TrayPanels, SketchTools, CadTools, MapTools, MapLayer,
+class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools, ModelTextureTools, ProtractorGizmoTools, TexturePositionTools, ImagePlaceTools, ManualFramingTools, SmartAutomationTools, ShowcaseTools, ClipboardTools, PhotoGrips, FreeMoveTools, ScaleGrips, RoomTools, SurveyTools, InferenceTools, PinpointTools, SuKeys,RectAxes,ComponentTools, CompactTools, NavigationTools, SketchUpExtras, ExtensionTools, ExtensionManagerTools, TurnTools, SketchUpTools, LargeToolSet, DefaultTray, TrayPanels, SketchTools, CadTools, MapTools, MapLayer,
                  MapPaintTools, FaceTools, CutTools, FacadeTools, OrnamentTools, KhubaibTools, DesignTools, CommunityTools,
                  WarehouseTools, LabelPick, SelectMove, RoofSelect, RoofObject, RoofTools, SizeBoxes, FreeRectangles,
                  SafeSave, SkylineTools, ThreePointArc, SketchUpDrawTools, SketchUpProPanels, StickerTools,
@@ -676,6 +677,7 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
                 self._place_bar(which, place)  # the edge the user dragged the tool bar / panel icons to last time
         self._init_panel_layout()
         self.arrange_tools_menu()  # ☰ Tools in SketchUp's order, the Extensions menu filled (ui/extension_tools.py)
+        self._init_extension_manager()  # Extension Manager, built-in plugin pack & Python Console (ui/extension_manager.py)
         self._init_room_tool()  # Room tool (Shift+M) after Roof, behind features "rooms" (ui/roomtool.py)
         self._init_scale_grips()  # Scale's stretch grips, as SketchUp's (ui/scalegrips.py)
         self._init_photo_grips()  # Ground photo direct resize/rotate grips & 2-click placement (ui/photo_grips.py)
@@ -1128,6 +1130,8 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
         self.rail.retint(pal["text"], pal["accent_text"])
         if getattr(self, "customize_toolbar_act", None) is not None:
             self.customize_toolbar_act.setIcon(th.icon("adjustments", pal["text"]))
+        if hasattr(self, "_em_retint"):
+            self._em_retint(name)
         for bar in self._bars().values():
             bar.retint_grip(pal["muted"])
         if hasattr(self, "tray_rail"):

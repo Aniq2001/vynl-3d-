@@ -114,7 +114,19 @@ class CommandLineEdit(QtWidgets.QLineEdit):
                           "twopoint", "2pp", "hide", "unhide", "unhideall",
                           "tagfolder", "sketchup", "sketchupmode",
                           "postex", "texpos", "importimg", "placeimg"})
+        self._base_commands = list(names)
         comp = QtWidgets.QCompleter(names, self)
+        comp.setCaseSensitivity(Qt.CaseInsensitive)
+        comp.setCompletionMode(QtWidgets.QCompleter.InlineCompletion)
+        self.setCompleter(comp)
+
+    def set_extra_commands(self, extra_names) -> None:
+        """Refresh inline command autocomplete with active plugin CAD commands."""
+        merged = sorted(
+            set(self._base_commands)
+            | {str(n).strip().lower() for n in (extra_names or ()) if str(n).strip()}
+        )
+        comp = QtWidgets.QCompleter(merged, self)
         comp.setCaseSensitivity(Qt.CaseInsensitive)
         comp.setCompletionMode(QtWidgets.QCompleter.InlineCompletion)
         self.setCompleter(comp)
@@ -631,6 +643,23 @@ class CadTools:
 
             if _dev_credits.is_secret_trigger(text):
                 return _dev_credits.open_developer_credits(self)
+            if head_parts and hasattr(self, "_em_run_plugin_command"):
+                if self.is_presenting:
+                    return False
+                cmd_key = head_parts[0].strip()
+                cmd_arg = head_parts[1].strip() if len(head_parts) > 1 else ""
+                has_cmd = (
+                    self._em_has_plugin_command(cmd_key)
+                    if hasattr(self, "_em_has_plugin_command")
+                    else True
+                )
+                if has_cmd:
+                    self.cancel_command(quiet=True)
+                    self._last_cmd = cmd_key.lower()
+                    self.cmd_bar.log(f"Command: {cmd_key.upper()}" + (f" {cmd_arg}" if cmd_arg else ""))
+                    if self._em_run_plugin_command(cmd_key, cmd_arg):
+                        self._cmd_finished()
+                        return True
             self.cmd_bar.log(f'Unknown command "{text}". Type HELP for the list.')
             return False
         if self.is_presenting:

@@ -671,7 +671,11 @@ class ExtensionManagerDialog(QtWidgets.QDialog):
             created_dir = self.manager.create_sample_plugin(name.strip())
             self.manager.reload_all()
             rec = next(
-                (r for r in self.manager.records() if Path(r.source_path).resolve() == created_dir.resolve()),
+                (
+                    r
+                    for r in self.manager.records()
+                    if r.source_path and Path(r.source_path).resolve() == created_dir.resolve()
+                ),
                 None,
             )
             if rec is not None and not rec.enabled:
@@ -1221,7 +1225,11 @@ class ExtensionManagerTools:
             created_dir = self.plugin_manager.create_sample_plugin(name.strip())
             self.plugin_manager.reload_all()
             rec = next(
-                (r for r in self.plugin_manager.records() if Path(r.source_path).resolve() == created_dir.resolve()),
+                (
+                    r
+                    for r in self.plugin_manager.records()
+                    if r.source_path and Path(r.source_path).resolve() == created_dir.resolve()
+                ),
                 None,
             )
             if rec is not None and not rec.enabled:

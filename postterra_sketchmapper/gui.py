@@ -7602,7 +7602,7 @@ def selftest(screenshot: str) -> int:
         return np.round(win.project.buildings[0].polygon.bounds, 2)
 
     win.new_scene()
-    win.snap.setCurrentIndex(3)  # 1 m
+    win.snap.setCurrentIndex(win.snap.findData(1.0))
     look((6, 4, 0))
     win.set_mode("rect")
     assert win.drawing_box.isVisibleTo(win), "Snap / New height should show while drawing"

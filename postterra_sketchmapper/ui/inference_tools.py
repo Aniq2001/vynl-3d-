@@ -561,7 +561,12 @@ class InferenceTools:
         )
         self._infer_render(res, z, screen)
         if res is not None:
-            return float(res.point[0] - p0[0]), float(res.point[1] - p0[1]), res
+            v = np.asarray(res.point, float)[:2] - p0
+            step = float(self._snap_step()) if hasattr(self, "_snap_step") else 0.0
+            far = float(np.linalg.norm(v))
+            if step > 0 and far > 1e-9 and res.kind in ("axis_x", "axis_y", "parallel", "perpendicular"):
+                v = v * (round(far / step) * step / far)  # only its direction is held: how far still snaps
+            return float(v[0]), float(v[1]), res
         return float(raw_xy[0] - p0[0]), float(raw_xy[1] - p0[1]), None
 
     def _infer_lock_from_result(self, res: inf.InferenceResult | None) -> inf.InferenceLock | None:

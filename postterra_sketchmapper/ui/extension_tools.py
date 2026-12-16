@@ -1080,7 +1080,7 @@ class ExtensionTools:
             [ta.get("dimension"), item("Text"), item("3D Text…")],
             [item("Section")],
             [item("Rectangle"), item("Rotated Rectangle"), item("Polygon"), item("Circle"), item("3 Point Arc"),
-             item("Curve"), item("Line"), item("Cut"), item("Roof"), ta.get("room")],
+             item("Arc"), item("Pie"), item("Curve"), item("Line"), item("Freehand"), item("Cut"), item("Roof"), ta.get("room")],
             [item("Sandbox")],
             [item("Place sticker"), item("Move sticker")],
         ]

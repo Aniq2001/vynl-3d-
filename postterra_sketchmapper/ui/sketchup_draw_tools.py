@@ -387,8 +387,8 @@ class SketchUpDrawTools:
         if fd is not None:
             return _unit_normal(fd["normal"]) * 0.02
         base_z = float(self.project.ground_z()) if hasattr(self, "project") else 0.0
-        z = self._ground_overlay_z(base_z, 0.05) if hasattr(self, "_ground_overlay_z") else base_z + 0.05
-        return np.array([0.0, 0.0, max(0.05, z - base_z)], dtype=float)
+        z = self._ground_overlay_z(base_z, 0.002) if hasattr(self, "_ground_overlay_z") else base_z + 0.002
+        return np.array([0.0, 0.0, max(0.002, z - base_z)], dtype=float)
 
     def _su_draw_log(self, msg: str):
         bar = getattr(self, "cmd_bar", None)

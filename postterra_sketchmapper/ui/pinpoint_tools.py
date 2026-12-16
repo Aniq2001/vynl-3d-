@@ -35,6 +35,8 @@ _PP_HOVER_MODES = frozenset({
     "text",
 })
 
+_GROUND_OUTLINE_MODES = frozenset({"poly", "rect", "circle", "ngon", "shape"})
+
 _DOT_PAD = 10     # logical px margin around pinpoint marker center
 _DOT_RADIUS = 5.0
 _GAP_TO_PILL = 11  # logical px from marker center to pill edge
@@ -523,6 +525,19 @@ class PinpointTools:
             self._pp_clear()
             return None
 
+        mode = getattr(self, "click_mode", None)
+        ask = getattr(self, "_ask", None)
+        wants_ground_point = ask is not None and getattr(ask, "kind", None) in ("point", "points", "angle")
+        in_ground_outline = mode in _GROUND_OUTLINE_MODES and getattr(self, "_face_draw", None) is None
+        ground_infer_active = (
+            getattr(self, "_infer_result", None) is not None
+            or getattr(self, "_snap_hit", None) is not None
+            or getattr(self, "_axis_hit", None) is not None
+        )
+        if (in_ground_outline or wants_ground_point) and ground_infer_active:
+            self._pp_clear()
+            return None
+
         hit_pos = None
         in_plan = bool(hasattr(self, "_in_plan") and self._in_plan(x, y))
         if not in_plan and hasattr(self, "_pick"):
@@ -536,7 +551,7 @@ class PinpointTools:
                     a for a, o in zip(actors, objs)
                     if getattr(o, "model_id", None) is None or not is_ground(prj.model(o.model_id))
                 ]
-            if getattr(self, "click_mode", None) == "tape":
+            if mode == "tape":
                 st_actors = getattr(self, "sticker_actors", None)
                 if isinstance(st_actors, dict) and st_actors:
                     actors = actors + list(st_actors.values())
@@ -548,8 +563,11 @@ class PinpointTools:
                 except Exception:
                     hit_pos = None
 
+        if mode == "line" and getattr(self, "_face_draw", None) is None and hit_pos is None and ground_infer_active:
+            self._pp_clear()
+            return None
+
         base = None
-        mode = getattr(self, "click_mode", None)
         if mode == "tape":
             base = getattr(self, "_tape_start", None)
         elif getattr(self, "_draw_pts", None):
@@ -557,7 +575,7 @@ class PinpointTools:
             if len(pts):
                 base = pts[-1]
 
-        return self.pinpoint_pick_3d(x, y, base=base, hit=hit_pos, allow_face=True, show=True)
+        return self.pinpoint_pick_3d(x, y, base=base, hit=hit_pos, allow_face=not in_ground_outline, show=True)
 
     def _pp_clear(self) -> None:
         """Hide the live pinpoint dot overlay immediately and clear last hit state."""

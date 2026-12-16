@@ -509,7 +509,7 @@ class SketchTools(EqualPolygon, BackEdges, TagDashes):
             return
         self._ngon_aim(xy)
         ring = np.asarray(self._round_outline(c, r).exterior.coords)
-        z = self._ground_overlay_z(p[2], 0.05) if hasattr(self, "_ground_overlay_z") else p[2] + 0.05
+        z = self._ground_overlay_z(p[2], 0.002) if hasattr(self, "_ground_overlay_z") else p[2] + 0.002
         self._show_preview([np.column_stack([ring, np.full(len(ring), z)]), np.array([[*c, z], [*xy, z]])],
                            [[*(c + xy) / 2, z]], [f"r = {r:.2f} m"])
 
@@ -685,7 +685,7 @@ class SketchTools(EqualPolygon, BackEdges, TagDashes):
             return
         xy = self._cad_xy(p[:2], None, (x, y))[0]
         poly = self._shape_poly(xy)
-        z0 = self._ground_overlay_z(p[2], 0.05) if hasattr(self, "_ground_overlay_z") else p[2] + 0.05
+        z0 = self._ground_overlay_z(p[2], 0.002) if hasattr(self, "_ground_overlay_z") else p[2] + 0.002
         z1 = p[2] + float(self.new_h.value())
         lines = []
         for r in [poly.exterior, *poly.interiors]:
@@ -717,7 +717,7 @@ class SketchTools(EqualPolygon, BackEdges, TagDashes):
         if length < 1e-6:
             return True
         far = b + d / length * (length * 1.3 + 2.0)
-        gz = self._ground_overlay_z(z, 0.04) if hasattr(self, "_ground_overlay_z") else z + 0.04
+        gz = self._ground_overlay_z(z, 0.002) if hasattr(self, "_ground_overlay_z") else z + 0.002
         dashes = []
         for t in np.arange(0.0, 1.0, 0.04):
             a0, a1 = b + (far - b) * t, b + (far - b) * min(1.0, t + 0.025)

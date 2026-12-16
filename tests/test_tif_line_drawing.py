@@ -195,26 +195,26 @@ def test_drawing_previews_and_inference_sit_strictly_above_geotiff(win, tmp_path
     win.set_mode("line")
     assert win.click_at(*p1) is True
     win._update_preview(*p2)
-    assert _actor_min_z(win, "preview") > photo_top_z + 0.01
+    assert _actor_min_z(win, "preview") > photo_top_z + 0.0005
 
     # 2. Smart inference guide/marker on ground sits above photo_top_z
     win._cad_mouse_move(*p2)
     for name in ("infer_guide_0", "infer_marker", "axis_guide"):
         if name in win.plotter.actors:
-            assert _actor_min_z(win, name) > photo_top_z + 0.01
+            assert _actor_min_z(win, name) > photo_top_z + 0.0005
 
     # 3. Circle preview sits above photo_top_z
     win.set_mode("circle")
     assert win.click_at(*p1) is True
     win._sketch_mouse_move(*p2)
-    assert _actor_min_z(win, "preview") > photo_top_z + 0.01
+    assert _actor_min_z(win, "preview") > photo_top_z + 0.0005
 
     # 4. CAD command rubber band (cmd_preview) sits above photo_top_z
     win.set_mode("select")
     win.run_command("DIST")
     assert win._cad_click(*p1) is True
     win._cad_mouse_move(*p2)
-    assert _actor_min_z(win, "cmd_preview") > photo_top_z + 0.01
+    assert _actor_min_z(win, "cmd_preview") > photo_top_z + 0.0005
     win.cancel_command()
 
 

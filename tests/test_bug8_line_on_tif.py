@@ -113,7 +113,7 @@ def test_line_tool_draws_building_directly_on_geotiff(win, locked_group):
     _move(win, 200, 40)  # (10, 2) m
     pts = _preview_points(win)
     photo_z = float(win._test_photo.bounds()[1][2])
-    assert float(pts[:, 2].min()) > photo_z + 0.01
+    assert float(pts[:, 2].min()) > photo_z + 0.0005
 
     # Trace remaining corners over the GeoTIFF and close back to the first corner
     assert win.click_at(200, 40)   # (10, 2)
@@ -138,7 +138,7 @@ def test_preview_stays_above_raised_geotiff(win):
     assert win.click_at(40, 40)
     _move(win, 200, 40)
     pts = _preview_points(win)
-    assert float(pts[:, 2].min()) > photo_z + 0.02
+    assert float(pts[:, 2].min()) > photo_z + 0.0005
 
 
 def test_line_tool_still_splits_building_face_when_geotiff_present(win):
@@ -184,7 +184,7 @@ def test_rectangle_circle_polygon_rrect_work_on_locked_geotiff(win):
     win.set_mode("rect")
     assert win.click_at(20, 20)   # (1, 1)
     _move(win, 100, 80)           # (5, 4)
-    assert float(_preview_points(win)[:, 2].min()) > photo_z + 0.01
+    assert float(_preview_points(win)[:, 2].min()) > photo_z + 0.0005
     assert win.click_at(100, 80)
     assert len(win.project.buildings) == 1
     assert win.project.buildings[-1].polygon.area == pytest.approx(12.0, abs=0.2)
@@ -193,7 +193,7 @@ def test_rectangle_circle_polygon_rrect_work_on_locked_geotiff(win):
     win.set_mode("poly")
     assert win.click_at(140, 20)  # (7, 1)
     _move(win, 220, 20)           # (11, 1)
-    assert float(_preview_points(win)[:, 2].min()) > photo_z + 0.01
+    assert float(_preview_points(win)[:, 2].min()) > photo_z + 0.0005
     assert win.click_at(220, 20)
     assert win.click_at(220, 80)  # (11, 4)
     assert win.click_at(140, 80)  # (7, 4)
@@ -205,7 +205,7 @@ def test_rectangle_circle_polygon_rrect_work_on_locked_geotiff(win):
     win.set_mode("circle")
     assert win.click_at(200, 200)  # centre (10, 10)
     _move(win, 260, 200)           # radius 3 m
-    assert float(_preview_points(win)[:, 2].min()) > photo_z + 0.01
+    assert float(_preview_points(win)[:, 2].min()) > photo_z + 0.0005
     assert win.click_at(260, 200)
     assert len(win.project.buildings) == 3
     assert win.project.buildings[-1].polygon.area > 20.0
@@ -214,7 +214,7 @@ def test_rectangle_circle_polygon_rrect_work_on_locked_geotiff(win):
     win.set_mode("rrect")
     assert win.click_at(320, 40)   # (16, 2)
     _move(win, 400, 40)            # (20, 2)
-    assert float(_preview_points(win)[:, 2].min()) > photo_z + 0.01
+    assert float(_preview_points(win)[:, 2].min()) > photo_z + 0.0005
     assert win.click_at(400, 40)
     assert win.click_at(400, 100)  # width 3 m -> 4 x 3 = 12 m²
     assert len(win.project.buildings) == 4
@@ -230,7 +230,7 @@ def test_arc3_freehand_arc_center_pie_work_on_locked_geotiff(win):
     win.set_mode("arc3")
     assert win.click_at(40, 40)    # (2, 2)
     _move(win, 100, 100)           # (5, 5)
-    assert float(_preview_points(win)[:, 2].min()) > photo_z + 0.01
+    assert float(_preview_points(win)[:, 2].min()) > photo_z + 0.0005
     assert win.click_at(100, 100)
     assert win.click_at(160, 40)   # (8, 2)
     assert win.click_mode == "poly"
@@ -244,7 +244,7 @@ def test_arc3_freehand_arc_center_pie_work_on_locked_geotiff(win):
     assert win.click_at(300, 40)   # (15, 2)
     assert win.click_at(300, 120)  # (15, 6)
     _move(win, 220, 120)           # (11, 6)
-    assert float(_preview_points(win)[:, 2].min()) > photo_z + 0.01
+    assert float(_preview_points(win)[:, 2].min()) > photo_z + 0.0005
     assert win.click_at(220, 120)
     assert win.finish_polygon()
     assert len(win.project.buildings) == 2
@@ -254,7 +254,7 @@ def test_arc3_freehand_arc_center_pie_work_on_locked_geotiff(win):
     assert win.click_at(100, 260)  # centre (5, 13)
     assert win.click_at(160, 260)  # start (8, 13), r = 3 m
     _move(win, 100, 320)           # 90 deg sweep
-    assert float(_preview_points(win)[:, 2].min()) > photo_z + 0.01
+    assert float(_preview_points(win)[:, 2].min()) > photo_z + 0.0005
     assert win.click_at(100, 320)
     assert win.click_mode == "poly"
     assert win.finish_polygon()
@@ -265,7 +265,7 @@ def test_arc3_freehand_arc_center_pie_work_on_locked_geotiff(win):
     assert win.click_at(300, 260)  # centre (15, 13)
     assert win.click_at(360, 260)  # start (18, 13), r = 3 m
     _move(win, 300, 320)           # 90 deg sweep
-    assert float(_preview_points(win)[:, 2].min()) > photo_z + 0.01
+    assert float(_preview_points(win)[:, 2].min()) > photo_z + 0.0005
     assert win.click_at(300, 320)
     assert len(win.project.buildings) == 4
 

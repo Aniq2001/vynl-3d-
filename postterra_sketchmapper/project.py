@@ -1691,6 +1691,181 @@ class Project(GroupOps):
         the edge from *a* to *b* of the building's walls (the Eraser with Ctrl / Alt). A block becomes faces."""
         return self._face_edit(bid, lambda s: s.marked(a, b, kind), checkpoint)
 
+    # ------------------------------------------------------------------ Intersect Faces & Reverse / Orient Faces
+    def intersect_faces(self, bids, scope: str = "model", checkpoint: bool = True) -> dict:
+        """Non-destructively imprint intersection lines onto faces of *bids* from overlapping buildings/roofs/models.
+
+        *scope* is ``"model"`` (intersect against every other building, roof, and imported 3D model in the project)
+        or ``"selection"`` (intersect only against other buildings/roofs within *bids*). Neither target nor cutter
+        solids are deleted; full undo/redo is supported.
+        """
+        from .solid import intersect_faces as _intersect_solid
+
+        scope = str(scope or "model").lower()
+        if scope not in ("model", "selection"):
+            raise ValueError(f"Unknown intersect_faces scope {scope!r}; expected 'model' or 'selection'.")
+        seen: set[int] = set()
+        target_ids: list[int] = []
+        for raw in (bids or ()):
+            i = int(raw)
+            if i not in seen and self.building(i) is not None:
+                seen.add(i)
+                target_ids.append(i)
+        if not target_ids:
+            raise ValueError("Select at least one building to intersect faces.")
+
+        pool_buildings = list(self.buildings) if scope == "model" else [self.building(i) for i in target_ids]
+        pool_buildings = [b for b in pool_buildings if b is not None]
+        wall_solids = {b.id: _solid_of(b) for b in pool_buildings}
+        roof_solids = {b.id: b.roof.solid for b in pool_buildings if b.roof is not None and b.roof.solid is not None}
+        model_meshes = [m.world_mesh() for m in self.models] if scope == "model" else []
+
+        updates: dict[int, tuple[Solid | None, Solid | None, int]] = {}
+        for bid in target_ids:
+            b = self.building(bid)
+            if b is None:
+                continue
+            w_cur = wall_solids[bid]
+            w_cutters = [s for oid, s in wall_solids.items() if oid != bid]
+            w_cutters.extend(roof_solids.values())
+            w_cutters.extend(model_meshes)
+            w_new = _intersect_solid(w_cur, w_cutters)
+            w_changed = (len(w_new.faces) != len(w_cur.faces) or len(w_new.vertices) != len(w_cur.vertices))
+
+            r_new = None
+            r_changed = False
+            if bid in roof_solids:
+                r_cur = roof_solids[bid]
+                r_cutters = list(wall_solids.values())
+                r_cutters.extend(s for oid, s in roof_solids.items() if oid != bid)
+                r_cutters.extend(model_meshes)
+                r_new = _intersect_solid(r_cur, r_cutters)
+                r_changed = (len(r_new.faces) != len(r_cur.faces) or len(r_new.vertices) != len(r_cur.vertices))
+
+            if w_changed or r_changed:
+                added = (len(w_new.faces) - len(w_cur.faces) if w_changed else 0) + (
+                    len(r_new.faces) - len(roof_solids[bid].faces) if r_changed else 0
+                )
+                updates[bid] = (w_new if w_changed else None, r_new if r_changed else None, max(0, added))
+
+        if not updates:
+            return {"modified": [], "faces_added": 0, "scope": scope}
+        if checkpoint:
+            self.checkpoint()
+        total_added = 0
+        modified: list[int] = []
+        for idx, b in enumerate(self.buildings):
+            if b.id not in updates:
+                continue
+            w_new, r_new, added = updates[b.id]
+            nb = b
+            if w_new is not None:
+                if w_new.zones is None and b.solid is not None and b.solid.zones:
+                    w_new = w_new.with_zones(b.solid.zones)
+                nb = replace(nb, solid=w_new)
+            if r_new is not None and nb.roof is not None:
+                nb = replace(nb, roof=nb.roof.with_solid(r_new))
+            self.buildings[idx] = nb
+            modified.append(b.id)
+            total_added += added
+        self._rebuild()
+        return {"modified": modified, "faces_added": total_added, "scope": scope}
+
+    def reverse_face(self, bid: int, point=None, normal=None, face: int | None = None,
+                     checkpoint: bool = True, roof_part: bool = False) -> Building:
+        """Flip the winding / outward normal of a single picked face on building *bid* (with undo/redo)."""
+        b = self.building(int(bid))
+        if b is None:
+            raise ValueError(f"There is no building #{bid}.")
+        idx = self.buildings.index(b)
+        use_roof = bool(roof_part and b.roof is not None and b.roof.solid is not None)
+        s = b.roof.solid if use_roof else _solid_of(b)
+        if face is not None:
+            fi = int(face)
+        else:
+            if point is None:
+                raise FaceError("Provide a face index or a 3D point on the face to reverse.")
+            p = np.asarray(point, float)[:3]
+            fi = s.face_at(p, normal, tol=0.05)
+            if fi is None:
+                fi = s.face_at(p, None, tol=0.05)
+            if fi is None:
+                raise FaceError("Click directly on a face of the building to reverse it.")
+        new_s = s.reverse_face(fi)
+        if checkpoint:
+            self.checkpoint()
+        if use_roof:
+            nb = replace(b, roof=b.roof.with_solid(new_s))
+        else:
+            if new_s.zones is None and b.solid is not None and b.solid.zones:
+                new_s = new_s.with_zones(b.solid.zones)
+            nb = replace(b, solid=new_s)
+        self.buildings[idx] = nb
+        self._rebuild()
+        return nb
+
+    def reverse_faces(self, bids, faces=None, checkpoint: bool = True) -> list[int]:
+        """Flip the winding / normals of *faces* (or all faces if None) on every building in *bids*."""
+        seen: set[int] = set()
+        target_ids: list[int] = []
+        for raw in (bids or ()):
+            i = int(raw)
+            if i not in seen and self.building(i) is not None:
+                seen.add(i)
+                target_ids.append(i)
+        if not target_ids:
+            raise ValueError("Select at least one building to reverse faces.")
+        prepared = []
+        for bid in target_ids:
+            b = self.building(bid)
+            s = _solid_of(b).reverse_faces(faces)
+            if s.zones is None and b.solid is not None and b.solid.zones:
+                s = s.with_zones(b.solid.zones)
+            new_roof = b.roof.with_solid(b.roof.solid.reverse_faces()) if (
+                faces is None and b.roof is not None and b.roof.solid is not None
+            ) else b.roof
+            prepared.append((bid, s, new_roof))
+        if checkpoint:
+            self.checkpoint()
+        by_id = {bid: (s, r) for bid, s, r in prepared}
+        for idx, b in enumerate(self.buildings):
+            if b.id in by_id:
+                s, r = by_id[b.id]
+                self.buildings[idx] = replace(b, solid=s, roof=r)
+        self._rebuild()
+        return target_ids
+
+    def orient_faces(self, bids, checkpoint: bool = True) -> list[int]:
+        """Consistently orient all faces of each building in *bids* outward (so exterior faces face out cleanly)."""
+        seen: set[int] = set()
+        target_ids: list[int] = []
+        for raw in (bids or ()):
+            i = int(raw)
+            if i not in seen and self.building(i) is not None:
+                seen.add(i)
+                target_ids.append(i)
+        if not target_ids:
+            raise ValueError("Select at least one building to orient faces.")
+        prepared = []
+        for bid in target_ids:
+            b = self.building(bid)
+            s = _solid_of(b).orient_faces()
+            if s.zones is None and b.solid is not None and b.solid.zones:
+                s = s.with_zones(b.solid.zones)
+            new_roof = b.roof.with_solid(b.roof.solid.orient_faces()) if (
+                b.roof is not None and b.roof.solid is not None
+            ) else b.roof
+            prepared.append((bid, s, new_roof))
+        if checkpoint:
+            self.checkpoint()
+        by_id = {bid: (s, r) for bid, s, r in prepared}
+        for idx, b in enumerate(self.buildings):
+            if b.id in by_id:
+                s, r = by_id[b.id]
+                self.buildings[idx] = replace(b, solid=s, roof=r)
+        self._rebuild()
+        return target_ids
+
     def view_solid(self, bid: int, base=None) -> Solid:
         """Building *bid* as one solid, its walls and its roof piece (roofs.whole): where the face tools find faces
         and edges, and what they draw while the mouse moves."""

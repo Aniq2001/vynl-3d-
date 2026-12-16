@@ -31,6 +31,7 @@ from PySide6.QtCore import Qt
 
 from .. import sketchup_shapes as ss
 from .followme_own import OWN, OWN_LABEL, FollowMeOwn
+from .protractor_gizmo import plane_basis, ray_plane_intersect, rotate_in_plane, signed_angle_in_plane
 from .sandbox_tools import SANDBOX_HINTS, SANDBOX_INSTRUCTOR, SANDBOX_LABELS, SandboxTools
 
 EYE_HEIGHT = 1.676  # m: SketchUp's 5' 6"
@@ -296,6 +297,9 @@ class _WalkKeys(QtCore.QObject):
         if e.type() == QtCore.QEvent.KeyPress and self.win.click_mode == "followme" and e.key() == Qt.Key_Tab:
             self.win.next_followme_profile()
             return True
+        if e.type() == QtCore.QEvent.KeyPress and self.win.click_mode in ("protractor", "rrect"):
+            if hasattr(self.win, "_pg_arrow_key") and self.win._pg_arrow_key(e.key()):
+                return True
         return False
 
 
@@ -375,6 +379,8 @@ class SketchUpTools(FollowMeOwn, SandboxTools):
     def _su_tools_mode_changed(self, mode):
         """set_mode: the clicks a tool had made so far are dropped."""
         self._su_state = None
+        if hasattr(self, "_pg_mode_changed"):
+            self._pg_mode_changed(mode)
         if mode not in DRAG_CAMERA_TOOLS:
             self._walk_stop()
         if mode in ("poscam", "walk", "look"):
@@ -422,6 +428,8 @@ class SketchUpTools(FollowMeOwn, SandboxTools):
             return self._flipedge_move(x, y)
         st = self._su_state
         if st is None or st.get("mode") != self.click_mode:
+            if self.click_mode in ("protractor", "rrect", "rotatebld") and hasattr(self, "_pg_hover_move"):
+                self._pg_hover_move(x, y)
             return
         if st["mode"] == "followme":
             self._own_move(x, y)
@@ -954,64 +962,139 @@ class SketchUpTools(FollowMeOwn, SandboxTools):
             out = self._rrect_inferred(x, y, base, out)
         return out
 
+    def _protractor_plane_point(self, x, y, centre, normal):
+        """Point on the active protractor plane *(centre, normal)* under screen *(x, y)*."""
+        c = np.asarray(centre, float)[:3]
+        n = np.asarray(normal, float)[:3]
+        if abs(n[2]) >= 0.999:
+            return self._plan_point(x, y, c)
+        if hasattr(self, "_display_ray"):
+            try:
+                o, d = self._display_ray(x, y)
+                hit = ray_plane_intersect(o, d, c, n)
+                if hit is not None:
+                    return hit
+            except Exception:
+                pass
+        p = self._tape_point(x, y) if hasattr(self, "_tape_point") else None
+        if p is not None:
+            p3 = np.asarray(p, float)[:3]
+            return p3 - n * float(np.dot(p3 - c, n))
+        return None
+
     def _protractor_click(self, x, y) -> bool:
         st = self._su_state
         if st is None or st.get("mode") != "protractor":
-            p = self._plan_point(x, y)
+            plane = self._pg_hover_plane(x, y) if hasattr(self, "_pg_hover_plane") else None
+            if plane is not None:
+                p, normal, label = plane
+                if abs(normal[2]) >= 0.999 and label == "On Blue Axis":
+                    snapped = self._plan_point(x, y)
+                    if snapped is not None:
+                        p = snapped
+            else:
+                p = self._plan_point(x, y)
+                normal = np.array([0.0, 0.0, 1.0], float)
+                label = "On Blue Axis"
             if p is None:
                 return False
-            self._su_state = {"mode": "protractor", "c": p, "u": None}
-            self._hint("Protractor: click a point on the base line, or type an angle (from the red axis) · Esc cancels")
+            self._su_state = {"mode": "protractor", "c": np.asarray(p, float)[:3], "n": np.asarray(normal, float)[:3],
+                              "label": label, "u": None, "u3": None}
+            if hasattr(self, "_pg_show"):
+                locked = getattr(self, "_pg_locked_plane", None) is not None
+                self._pg_show(p, normal, label=label, locked=locked)
+            self._hint("Protractor: click a point on the base line, or type an angle (30, -45, or 4:12) · Esc cancels")
             return True
-        c = st["c"]
-        q = self._plan_point(x, y, c)
+        c = np.asarray(st["c"], float)[:3]
+        n = np.asarray(st.get("n", (0.0, 0.0, 1.0)), float)[:3]
+        q = self._protractor_plane_point(x, y, c, n)
         if q is None:
             return False
         if st["u"] is None:
-            d = q[:2] - c[:2]
-            if np.linalg.norm(d) < 1e-6:
+            d3 = np.asarray(q, float)[:3] - c
+            d3 = d3 - n * float(np.dot(d3, n))
+            d3n = float(np.linalg.norm(d3))
+            if d3n < 1e-6:
                 return False
-            st["u"] = d / np.linalg.norm(d)
-            self._hint("Protractor: click or type the angle (30, -45, or a slope 1:2) · Esc cancels")
+            u3 = d3 / d3n
+            st["u3"] = u3
+            u2 = u3[:2]
+            u2n = float(np.linalg.norm(u2))
+            st["u"] = (u2 / u2n) if u2n > 1e-9 else np.array([1.0, 0.0])
+            if hasattr(self, "_pg_show"):
+                self._pg_show(c, n, label=st.get("label", "On Face"), base_u=u3)
+            self._hint("Protractor: click or type the angle (30, -45, or a slope 4:12) · Esc cancels")
             return True
-        return self.add_angle_guide(c, st["u"], self._protractor_angle(q))
+        ang = self._protractor_angle(q)
+        if abs(n[2]) >= 0.999:
+            return self.add_angle_guide(c, st["u"], ang)
+        return self.add_3d_angle_guide(c, n, st["u3"], ang)
 
     def _protractor_angle(self, q) -> float:
         st = self._su_state
-        a = signed_angle(st["u"], q[:2] - st["c"][:2])
+        n = np.asarray(st.get("n", (0.0, 0.0, 1.0)), float)[:3]
+        if abs(n[2]) >= 0.999 and st.get("u3") is None:
+            a = signed_angle(st["u"], q[:2] - st["c"][:2])
+        else:
+            u3 = st.get("u3")
+            if u3 is None:
+                u3 = np.array([st["u"][0], st["u"][1], 0.0], float)
+            a = signed_angle_in_plane(u3, np.asarray(q, float)[:3] - np.asarray(st["c"], float)[:3], n)
         if self._snap_step():
             a = round(a / 15.0) * 15.0
         return a
 
     def _protractor_preview(self, x, y):
         st = self._su_state
-        c = st["c"]
-        q = self._plan_point(x, y, c)
+        c = np.asarray(st["c"], float)[:3]
+        n = np.asarray(st.get("n", (0.0, 0.0, 1.0)), float)[:3]
+        q = self._protractor_plane_point(x, y, c, n)
         if q is None:
             return
-        z = c[2] + 0.03
+        q = np.asarray(q, float)[:3]
+        lift = n * 0.03
+        label_name = st.get("label", "On Face")
         if st["u"] is None:
-            ang = signed_angle((1.0, 0.0), q[:2] - c[:2])
-            self._show_preview([np.vstack([c + (0, 0, 0.03), [q[0], q[1], z]])], [[q[0], q[1], z]],
-                               [f"Base line {ang:.1f}°"])
+            d3 = (q - c) - n * float(np.dot(q - c, n))
+            _n2, ref_u, _v = plane_basis(n)
+            ang = signed_angle_in_plane(ref_u, d3, n) if float(np.linalg.norm(d3)) > 1e-6 else 0.0
+            if hasattr(self, "_pg_show"):
+                self._pg_show(c, n, label=label_name, base_u=d3 if float(np.linalg.norm(d3)) > 1e-6 else None,
+                              render=False)
+            self._show_preview([np.vstack([c + lift, q + lift])], [q + lift], [f"Base line {ang:.1f}°"])
             return
         a = self._protractor_angle(q)
-        r = max(float(np.linalg.norm(q[:2] - c[:2])), 0.5)
-        u = st["u"]
-        v = turn(u, a)
+        u3 = st.get("u3")
+        if u3 is None:
+            u3 = np.array([st["u"][0], st["u"][1], 0.0], float)
+        d_in = (q - c) - n * float(np.dot(q - c, n))
+        r = max(float(np.linalg.norm(d_in)), 0.5)
+        v3 = rotate_in_plane(u3, n, a)
         reach = self._guide_reach() if hasattr(self, "_guide_reach") else 100.0
-        arc = [np.array([*(c[:2] + turn(u, a * k / 24) * r * 0.6), z]) for k in range(25)]
-        lines = [np.array([[*c[:2], z], [*(c[:2] + u * r), z]]),
-                 np.array([[*(c[:2] - v * reach), z], [*(c[:2] + v * reach), z]]), np.vstack(arc)]
-        self._show_preview(lines, [[*(c[:2] + turn(u, a / 2) * r * 0.7), z]], [f"{a:.1f}°"])
+        arc = [c + lift + rotate_in_plane(u3, n, a * k / 24.0) * (r * 0.6) for k in range(25)]
+        lines = [
+            np.vstack([c + lift, c + lift + u3 * r]),
+            np.vstack([c + lift - v3 * reach, c + lift + v3 * reach]),
+            np.vstack(arc),
+        ]
+        if hasattr(self, "_pg_show"):
+            self._pg_show(c, n, label=label_name, base_u=u3, angle_deg=a, render=False)
+        lbl_pt = c + lift + rotate_in_plane(u3, n, a * 0.5) * (r * 0.7)
+        self._show_preview(lines, [lbl_pt], [f"{a:.1f}°"])
 
     def _protractor_typed(self, text) -> bool:
         st = self._su_state
         a = parse_angle(text)
         if a is None:
             return False
-        u = st["u"] if st["u"] is not None else np.array([1.0, 0.0])
-        return self.add_angle_guide(st["c"], u, a)
+        n = np.asarray(st.get("n", (0.0, 0.0, 1.0)), float)[:3]
+        if abs(n[2]) >= 0.999:
+            u = st["u"] if st["u"] is not None else np.array([1.0, 0.0])
+            return self.add_angle_guide(st["c"], u, a)
+        u3 = st.get("u3")
+        if u3 is None:
+            _n2, u3, _v = plane_basis(n)
+        return self.add_3d_angle_guide(st["c"], n, u3, a)
 
     def add_angle_guide(self, centre, base_u, degrees: float) -> bool:
         """A guide line through *centre* at *degrees* from the base line direction *base_u*."""
@@ -1020,11 +1103,43 @@ class SketchUpTools(FollowMeOwn, SandboxTools):
         self.project.add_guide(c[:2].copy(), u, float(c[2]))
         self._su_state = None
         self._cancel_drawing()
+        if hasattr(self, "_pg_clear"):
+            self._pg_clear(render=False)
         self._snap_cache = None
         self.render_guides()
         self._hint("protractor")
         self.statusBar().showMessage(f"Guide line at {degrees:.1f}° · drawing snaps to it · Edit > Delete Guides "
                                      "removes guides")
+        return True
+
+    def add_3d_angle_guide(self, centre, normal, base_u, degrees: float) -> bool:
+        """Place a true 3D angled guide line through *centre* on the plane *(centre, normal)* at *degrees* from *base_u*."""
+        if self.click_mode == "protractor" and getattr(self, "_protractor_measure", False):
+            self._su_state = None
+            self._cancel_drawing()
+            if hasattr(self, "_pg_clear"):
+                self._pg_clear(render=False)
+            msg = f"Angle {float(degrees):.1f}° (measured only, no guide · tap Ctrl to make guides again)"
+            if hasattr(self, "cmd_bar"):
+                self.cmd_bar.log(msg)
+            self.statusBar().showMessage(msg)
+            return True
+        c3 = np.asarray(centre, float).ravel()[:3]
+        n, u_base, _v = plane_basis(normal, base_u=base_u)
+        u3 = rotate_in_plane(u_base, n, float(degrees))
+        u3n = float(np.linalg.norm(u3))
+        if u3n < 1e-12:
+            return False
+        u3 = u3 / u3n
+        self.project.add_guide(c3.copy(), u3.copy())
+        self._su_state = None
+        self._cancel_drawing()
+        if hasattr(self, "_pg_clear"):
+            self._pg_clear(render=False)
+        self._snap_cache = None
+        self.render_guides()
+        self._hint("protractor")
+        self.statusBar().showMessage(f"3D guide line at {float(degrees):.1f}° on face · Edit > Delete Guides removes guides")
         return True
 
     # ------------------------------------------------------------------ Rotated Rectangle
@@ -1035,6 +1150,8 @@ class SketchUpTools(FollowMeOwn, SandboxTools):
             if p is None:
                 return False
             self._su_state = {"mode": "rrect", "pts": [p]}
+            if hasattr(self, "_pg_show"):
+                self._pg_show(p, np.array([0.0, 0.0, 1.0]), label="On Blue Axis")
             self._hint("Rotated Rectangle: click the end of the first side, or type its length · Esc cancels")
             return True
         q = self._plan_point(x, y, st["pts"][-1])
@@ -1051,6 +1168,8 @@ class SketchUpTools(FollowMeOwn, SandboxTools):
             pts.append(np.asarray(q, float))
             if hasattr(self, "_rrect_side_done"):  # its guide goes (ui/rectaxes.py)
                 self._rrect_side_done()
+            if hasattr(self, "_pg_clear"):
+                self._pg_clear(render=False)
             self._hint("Rotated Rectangle: click or type the width (minus: the other side) · Esc cancels")
             return True
         w = side_offset(pts[0], pts[1], q)
@@ -1061,6 +1180,8 @@ class SketchUpTools(FollowMeOwn, SandboxTools):
     def _rrect_finish(self, width) -> bool:
         if hasattr(self, "_clear_rect_guide"):  # ui/rectaxes.py
             self._clear_rect_guide()
+        if hasattr(self, "_pg_clear"):
+            self._pg_clear(render=False)
         a, b = self._su_state["pts"][:2]
         poly = rotated_rectangle(a, b, width)
         self._su_state = None
@@ -1079,6 +1200,9 @@ class SketchUpTools(FollowMeOwn, SandboxTools):
         z = pts[0][2] + 0.05
         if len(pts) == 1:
             d = q[:2] - pts[0][:2]
+            if hasattr(self, "_pg_show"):
+                bu = np.array([d[0], d[1], 0.0], float) if float(np.linalg.norm(d)) > 1e-6 else None
+                self._pg_show(pts[0], np.array([0.0, 0.0, 1.0]), label="On Blue Axis", base_u=bu, render=False)
             label = f"{np.linalg.norm(d):.2f} m at {signed_angle((1, 0), d):.1f}°"
             if hasattr(self, "_rrect_side_label"):  # from the red axis, "parallel to the edge" (ui/rectaxes.py)
                 label = self._rrect_side_label(d)

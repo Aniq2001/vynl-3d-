@@ -18,6 +18,7 @@ from shapely.geometry import LineString, Point
 from .. import _vtk as vtk
 from .. import cad
 from ..cad import CadInputError
+from ..line_align import classify_line_alignment, solid_face_edge_dirs
 from ..modeling import (SHAPE_NAMES, edge_geometry, hard_corners, line_ray_param, nearest_edge, preset_shape,
                         tangent_arc)
 from ..solid import FaceError, face_axes
@@ -591,9 +592,67 @@ class SketchTools(EqualPolygon, BackEdges, TagDashes):
     def _poly_preview(self, cur, z):
         new, _t, radius = self._poly_side(cur)
         pts = np.vstack([*self._draw_pts, *new])
-        label = (f"r = {radius:.2f} m" if radius is not None
-                 else f"{np.linalg.norm(np.asarray(cur) - self._draw_pts[-1]):.2f} m")
-        self._show_preview([np.column_stack([pts, np.full(len(pts), z)])], [[*cur, z]], [label])
+        pts3 = np.column_stack([pts, np.full(len(pts), z)])
+        if radius is not None:
+            self._preview_alignment = None
+            self._show_preview([pts3], [[*cur, z]], [f"r = {radius:.2f} m"])
+            return
+
+        cur_xy = np.asarray(cur, float)[:2]
+        start_xy = np.asarray(self._draw_pts[-1], float)[:2]
+        axes_angle = self._infer_axes_angle() if hasattr(self, "_infer_axes_angle") else 0.0
+        infer_res = getattr(self, "_infer_result", None)
+        axis_hit = getattr(self, "_axis_hit", None)
+        infer_kind = None
+        if infer_res is not None:
+            if infer_res.kind in ("axis_x", "axis_y", "axis_z", "parallel", "perpendicular", "perp"):
+                infer_kind = infer_res.kind
+            elif getattr(infer_res, "guides", ()):
+                for g in infer_res.guides:
+                    if g.kind in ("axis_x", "axis_y", "axis_z", "parallel", "perpendicular", "perp"):
+                        if float(np.hypot(g.start[0] - start_xy[0], g.start[1] - start_xy[1])) < 1e-3:
+                            infer_kind = g.kind
+                            break
+        if infer_kind is None and axis_hit in ("x", "y", "z"):
+            infer_kind = f"axis_{axis_hit}"
+
+        ref_dirs = []
+        if len(self._draw_pts) >= 2:
+            for p_a, p_b in zip(self._draw_pts, self._draw_pts[1:]):
+                ref_dirs.append(np.asarray(p_b, float)[:2] - np.asarray(p_a, float)[:2])
+        if infer_res is not None and getattr(infer_res, "ref_edge", None) is not None:
+            re_seg = infer_res.ref_edge
+            if len(re_seg) >= 4:
+                ref_dirs.append(np.array([re_seg[2] - re_seg[0], re_seg[3] - re_seg[1]], float))
+
+        align = classify_line_alignment(
+            start_xy,
+            cur_xy,
+            axes_angle=axes_angle,
+            infer_kind=infer_kind,
+            ref_dirs=ref_dirs or None,
+        )
+        self._preview_alignment = align
+        length = float(np.linalg.norm(cur_xy - start_xy))
+        label = f"{length:.2f} m · {align.label}" if align.aligned and align.label else f"{length:.2f} m"
+        if len(self._draw_pts) == 1:
+            self._show_preview(
+                [pts3],
+                [[*cur_xy, z]],
+                [label],
+                color=align.color,
+                label_color=align.badge_color,
+            )
+        else:
+            self._show_preview(
+                [pts3],
+                [[*cur_xy, z]],
+                [label],
+                color="#00e5ff",
+                label_color=align.badge_color,
+                active_line=[np.vstack([pts3[-2], pts3[-1]])],
+                active_color=align.color,
+            )
 
     def _poly_key(self, mode) -> bool:
         """A (Curve) or L (Line; Shift+L Polygon) while a Polygon is being drawn: the next side curved, or straight
@@ -864,7 +923,20 @@ class SketchTools(EqualPolygon, BackEdges, TagDashes):
             self.plotter.render()
 
     # ------------------------------------------------------------------ Wall Line snapping & Push/Pull carving limit
-    def _sketch_show_face_snap(self, fd, pt, label: str, extra_lines=None, label_pos=None, text=None):
+    def _sketch_show_face_snap(
+        self,
+        fd,
+        pt,
+        label: str,
+        extra_lines=None,
+        label_pos=None,
+        text=None,
+        *,
+        color: str = "#00e5ff",
+        label_color: str = "#00718a",
+        active_line=None,
+        active_color: str | None = None,
+    ):
         """Draw a crisp snap diamond on face *fd* at *pt* with its Endpoint / Midpoint / On Edge badge."""
         u, v = face_axes(fd["normal"])
         lift = np.asarray(fd["normal"], float) * 0.03
@@ -873,7 +945,15 @@ class SketchTools(EqualPolygon, BackEdges, TagDashes):
         marker = np.array([c + r * u, c + r * v, c - r * u, c - r * v, c + r * u], float)
         lines = [*(extra_lines or []), marker]
         pos = c if label_pos is None else np.asarray(label_pos, float)
-        self._show_preview(lines, [pos], [label if text is None else text])
+        self._show_preview(
+            lines,
+            [pos],
+            [label if text is None else text],
+            color=color,
+            label_color=label_color,
+            active_line=active_line,
+            active_color=active_color,
+        )
 
     def _line_point(self, fd, p, prev):
         """SketchUp-style Line snapping on building faces: Endpoint, Midpoint, On Edge, and On Face."""
@@ -888,9 +968,10 @@ class SketchTools(EqualPolygon, BackEdges, TagDashes):
         return o + xy[0] * u + xy[1] * v, kind
 
     def _face_preview(self, x, y):
-        """Face drawing preview: adds live Endpoint / Midpoint / On Edge markers & labels for Line on faces."""
+        """Face drawing preview: live alignment colors plus Endpoint / Midpoint / On Edge markers for Line on faces."""
         fd = getattr(self, "_face_draw", None)
         if fd is None or fd.get("mode") != "line":
+            self._preview_alignment = None
             return super()._face_preview(x, y)
         self._line_onto_face_under(fd, x, y)
         p = self._on_face_plane(x, y, fd)
@@ -904,12 +985,59 @@ class SketchTools(EqualPolygon, BackEdges, TagDashes):
         pts = np.vstack([*path, end]) + lift
         a, b = pts[-2], pts[-1]
         length = float(np.linalg.norm(b - a))
+
+        axes_angle = self._infer_axes_angle() if hasattr(self, "_infer_axes_angle") else 0.0
+        ref_dirs = solid_face_edge_dirs(fd.get("solid"), fd.get("face"))
+        if len(path) >= 2:
+            ref_dirs.append(np.asarray(path[-1], float) - np.asarray(path[-2], float))
+        align = classify_line_alignment(
+            path[-1],
+            end,
+            axes_angle=axes_angle,
+            ref_dirs=ref_dirs or None,
+        )
+        self._preview_alignment = align
+
         snap_label = fd.get("snap_label")
+        parts = [f"{length:.2f} m"]
         if snap_label in ("Endpoint", "Midpoint", "On Edge"):
-            text = f"{length:.2f} m · {snap_label}"
-            self._sketch_show_face_snap(fd, end, snap_label, extra_lines=[pts], label_pos=(a + b) / 2.0, text=text)
+            parts.append(snap_label)
+        if align.aligned and align.label:
+            parts.append(align.label)
+        text = " · ".join(parts)
+
+        if len(path) == 1:
+            line_color = align.color
+            active_line = None
+            active_color = None
         else:
-            self._show_preview([pts], [(a + b) / 2.0], [f"{length:.2f} m"])
+            line_color = "#00e5ff"
+            active_line = [np.vstack([a, b])]
+            active_color = align.color
+
+        if snap_label in ("Endpoint", "Midpoint", "On Edge"):
+            self._sketch_show_face_snap(
+                fd,
+                end,
+                snap_label,
+                extra_lines=[pts],
+                label_pos=(a + b) / 2.0,
+                text=text,
+                color=line_color,
+                label_color=align.badge_color,
+                active_line=active_line,
+                active_color=active_color,
+            )
+        else:
+            self._show_preview(
+                [pts],
+                [(a + b) / 2.0],
+                [text],
+                color=line_color,
+                label_color=align.badge_color,
+                active_line=active_line,
+                active_color=active_color,
+            )
 
     def _sketch_face_push_limit(self, d, s0):
         """Cached inward Push/Pull opposite-wall carving limit (< 0) for a single-face drag, or None."""

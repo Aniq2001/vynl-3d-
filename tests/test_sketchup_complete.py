@@ -155,13 +155,19 @@ def test_large_tool_set_all_tools_enabled(win):
     assert all(how is not None for group in LARGE_TOOL_SET for _slug, _label, how in group)
     assert len(win.lts_actions) == total_spec
 
-    disabled = [slug for slug, act in win.lts_actions.items() if not act.isEnabled()]
-    assert disabled == [], f"Found disabled Large Tool Set tools: {disabled}"
-
-    # Newly unlocked SketchUp tools are wired directly to MainWindow tool actions
+    # Newly unlocked SketchUp tools are always enabled even on an empty scene
+    for slug in ("freehand", "arc", "pie"):
+        assert win.lts_actions[slug].isEnabled(), f"{slug} should be enabled"
     assert win.lts_actions["freehand"] is win.tool_actions["freehand"]
     assert win.lts_actions["arc"] is win.tool_actions["arc_center"]
     assert win.lts_actions["pie"] is win.tool_actions["pie"]
+
+    # With a building selected, Make Component also unlocks -> 100% (42/42) Large Tool Set actions enabled
+    b = win.project.add_building(box(0, 0, 4, 4), 4.0)
+    win._set_selection({b.id}, set())
+    _settle()
+    disabled = [slug for slug, act in win.lts_actions.items() if not act.isEnabled()]
+    assert disabled == [], f"Found disabled Large Tool Set tools: {disabled}"
 
 
 # ------------------------------------------------------------------ 3. Freehand, Center-Point Arc, and Pie in MainWindow
@@ -199,8 +205,7 @@ def test_center_arc_commit_cad_commands_and_vcb_24s(win, monkeypatch):
     assert win.click_mode == "arc_center"
 
     # VCB typing "24s" via command bar submit routes into _su_draw_typed
-    win.cmd_bar.edit.setText("24s")
-    win._cmd_submit()
+    win._cmd_submit("24s")
     assert win._su_draw_pieces == 24
 
     # Interactive click + VCB typed radius & sweep hands off to poly with 24 segments (25 pts)
@@ -208,10 +213,8 @@ def test_center_arc_commit_cad_commands_and_vcb_24s(win, monkeypatch):
     monkeypatch.setattr(win, "_plan_point", lambda x, y, base=None: np.array([x / 10.0, y / 10.0, 0.0]))
     assert win._su_draw_click(0, 0)  # centre at (0, 0)
     win._last_mouse = (50, 0)
-    win.cmd_bar.edit.setText("5")
-    win._cmd_submit()
-    win.cmd_bar.edit.setText("180")
-    win._cmd_submit()
+    win._cmd_submit("5")
+    win._cmd_submit("180")
     assert win.click_mode == "poly"
     assert len(win._draw_pts) == 25  # 24 segments + start point
 
@@ -233,8 +236,7 @@ def test_pie_commit_undo_and_cad_command(win):
     assert win.click_mode == "pie"
     assert win.tool_actions["pie"].isChecked()
 
-    win.cmd_bar.edit.setText("24s")
-    win._cmd_submit()
+    win._cmd_submit("24s")
     assert win._su_draw_pieces == 24
 
     before = len(win.project.buildings)
@@ -260,8 +262,10 @@ def test_pie_commit_undo_and_cad_command(win):
 # ------------------------------------------------------------------ 4. Outliner Panel
 def test_outliner_hierarchy_search_and_selection(win):
     prj = win.project
-    b_alpha = prj.add_building(box(0, 0, 4, 4), 4.0, name="Alpha Tower")
-    b_beta = prj.add_building(box(8, 0, 12, 4), 5.0, name="Beta Pavilion")
+    b_alpha = prj.add_building(box(0, 0, 4, 4), 4.0)
+    b_alpha.name = "Alpha Tower"
+    b_beta = prj.add_building(box(8, 0, 12, 4), 5.0)
+    b_beta.name = "Beta Pavilion"
     mid = _add_test_model(prj, name="Cedar Tree", x=18.0, y=-4.0)
     grp = prj.make_group([b_alpha.id], [], "North Wing")
 
@@ -392,8 +396,10 @@ def test_two_point_perspective_camera_leveling_and_cad_commands(win):
 
 # ------------------------------------------------------------------ 7. Hide / Unhide Last / Unhide All + Hidden Objects
 def test_hide_unhide_lifo_and_show_hidden_objects(win):
-    b1 = win.project.add_building(box(0, 0, 5, 5), 4.0, name="House 1")
-    b2 = win.project.add_building(box(10, 0, 15, 5), 6.0, name="House 2")
+    b1 = win.project.add_building(box(0, 0, 5, 5), 4.0)
+    b1.name = "House 1"
+    b2 = win.project.add_building(box(10, 0, 15, 5), 6.0)
+    b2.name = "House 2"
 
     # Hide building 1, then hide building 2
     win._set_selection({b1.id}, set())
@@ -519,11 +525,13 @@ def test_sketchup_workspace_cad_command_and_help_manual(win):
     dlg = win.show_guide()
     _settle()
     assert isinstance(dlg, HelpDialog)
+    browser = dlg.findChild(QtWidgets.QTextBrowser, "HelpContentBrowser")
+    assert browser is not None
     plain_all = []
     for k in section_keys:
         dlg.select_section(k)
         _settle()
-        plain_all.append(dlg._browser.toPlainText())
+        plain_all.append(browser.toPlainText())
     full_plain = "\n".join(plain_all)
     for kw in required:
         assert kw in full_plain, f"Expected {kw!r} in rendered HelpDialog plain text"

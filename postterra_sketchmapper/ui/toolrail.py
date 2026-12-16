@@ -236,6 +236,7 @@ class ToolRail(QtWidgets.QWidget):
         if orientation == self._orientation:
             return
         self._orientation = orientation
+        self.layout().setHorizontalSpacing(0 if orientation == Qt.Horizontal else 1)
         for line in self._lines:
             if orientation == Qt.Horizontal:
                 line.setMinimumHeight(0)

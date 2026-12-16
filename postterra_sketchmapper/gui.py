@@ -1273,8 +1273,9 @@ class MainWindow(PresentExploreTools, EscalatorAnimTools, ModelTextureTools, Pro
 
     def _init_find_box(self) -> None:
         """What the top bar's "Find a tool…" box searches: every ☰ command (the drawing tools are in Tools, the camera
-        tools in View › Camera), plus Shapes, the Sun and the side panels, which live only on the rails."""
-        extras = [(self.shapes_act, "Tool"), (self.sun_act, "Tool"), (self.scene_act, "Panel")]
+        tools in View › Camera), plus Shapes, Position Texture, the Sun and the side panels, which live only on the rails."""
+        extras = [(self.shapes_act, "Tool"), (self.position_texture_act, "Tool"),
+                  (self.sun_act, "Tool"), (self.scene_act, "Panel")]
         extras += [(act, "Panel") for act in self.tray_actions.values()]
         box = self.top_bar.find_box
         box.set_source(lambda: toolfinder.collect(self.main_menu, extras))
@@ -2115,6 +2116,40 @@ class MainWindow(PresentExploreTools, EscalatorAnimTools, ModelTextureTools, Pro
                                         "oval, L, U, star and more (like Canva's shapes)")
         self.shapes_act.setProperty("tablerIcon", "shapes")
         self.shapes_act.triggered.connect(lambda: self.open_panel("shapes", toggle=True))
+        # Protractor (3D On-Face): created here so the rail, ☰ Tools and Large Tool Set share the exact same QAction
+        protractor_act = QtGui.QAction(
+            "Protractor", self, checkable=True,
+            toolTip="Protractor · 3D On-Face angle compass & guide lines on walls and sloped roofs (Shift/Alt locks plane)",
+        )
+        protractor_act.setProperty("tablerIcon", th.TOOL_ICONS["protractor"])
+        protractor_act.triggered.connect(lambda _=False: self._tool_chosen("protractor"))
+        group.addAction(protractor_act)
+        self.tool_actions["protractor"] = protractor_act
+        # Position Texture (4 Pins)
+        self.position_texture_act = QtGui.QAction(
+            "Position Texture (4 Pins)", self,
+            toolTip="Position Texture (4 Pins) · Move, scale, rotate, shear, or perspective-warp a face texture (Shift = Free Pins, Enter = Apply)",
+        )
+        self.position_texture_act.setProperty("tablerIcon", "pin-texture")
+        self.position_texture_act.triggered.connect(lambda _=False: self.begin_texture_position())
+        # Import Image on Face: shared by the rail and File › Import Image on Face…
+        self.import_image_face_act = QtGui.QAction(
+            "Import Image on Face…", self,
+            toolTip="Import Image on Face · Click 1st point on any wall, roof, or ground and drag to live-scale an image",
+        )
+        self.import_image_face_act.setProperty("tablerIcon", "image-face")
+        self.import_image_face_act.triggered.connect(lambda _=False: self.import_image_on_face())
+        # Floor Plan from a Picture: shared by the rail and File › Floor plan from a picture… (to DXF)
+        def _open_floorplan(*_):
+            from .ui import floorplan_dialog
+            floorplan_dialog.open_floorplan_dialog(self)
+        self.floorplan_pic_act = QtGui.QAction(
+            "Floor plan from a picture… (to DXF)", self,
+            toolTip="Floor Plan from a Picture · Trace walls/rooms from an image, flip doors (F / Shift+F), and export to 3D or DXF",
+        )
+        self.floorplan_pic_act.setProperty("tablerIcon", "floorplan")
+        self.floorplan_pic_act.triggered.connect(_open_floorplan)
+        from . import features as _features
         for mode, label, key, tip in TOOLS + CAMERA_TOOLS:
             act = QtGui.QAction(label, self, checkable=True)
             act.setShortcut(QtGui.QKeySequence(key))
@@ -2130,6 +2165,13 @@ class MainWindow(PresentExploreTools, EscalatorAnimTools, ModelTextureTools, Pro
             rail_actions.append(act)
             if mode == "curve":
                 rail_actions.append(self.shapes_act)
+            if mode == "tape":
+                rail_actions.append(protractor_act)
+            if mode == "paint":
+                rail_actions.append(self.position_texture_act)
+                rail_actions.append(self.import_image_face_act)
+                if _features.enabled("floorplan"):
+                    rail_actions.append(self.floorplan_pic_act)
             if mode in ("eraser", "section"):
                 rail_actions.append(None)
         self.tool_actions["select"].setChecked(True)
@@ -2194,8 +2236,7 @@ class MainWindow(PresentExploreTools, EscalatorAnimTools, ModelTextureTools, Pro
         m.addSeparator()
         m.addAction("Open a scan… (LAS, LAZ, BIN, OBJ)", lambda: self.open_scan(), QtGui.QKeySequence("Ctrl+Shift+O"))
         m.addAction("Import 3D model…", lambda: self.import_model_dialog(), QtGui.QKeySequence("Ctrl+I"))
-        self.import_image_face_act = m.addAction("Import Image on Face…", lambda: self.import_image_on_face())
-        self.import_image_face_act.setToolTip("Place an image flat onto any face or ground with 2 clicks (IMPORTIMG)")
+        m.addAction(self.import_image_face_act)
         m.addAction("Import DXF / DWG drawing… (AutoCAD outlines)", lambda: self.import_dxf_dialog())
         m.addAction("Import preset file… (a shared door, building, material or theme)",
                     lambda: self.import_preset_dialog())
@@ -2212,10 +2253,7 @@ class MainWindow(PresentExploreTools, EscalatorAnimTools, ModelTextureTools, Pro
                 sheets_window.open_sheets_window(self)
             m.addAction("Drawing sheets…", _open_sheets)
         if _features.enabled("floorplan"):
-            def _open_floorplan(*_):
-                from .ui import floorplan_dialog
-                floorplan_dialog.open_floorplan_dialog(self)
-            m.addAction("Floor plan from a picture… (to DXF)", _open_floorplan)
+            m.addAction(self.floorplan_pic_act)
         m.addAction("Auto Floor Plan Generator…", lambda *_: self.open_smart_automations(initial_search="Floor Plan"))
         m.addAction("TIFF / GeoTIFF Photo Studio… (Cut & Enhance)", lambda *_: self.open_tiff_studio())
         def _open_bom(*_):

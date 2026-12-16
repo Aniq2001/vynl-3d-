@@ -335,11 +335,15 @@ class SketchUpTools(FollowMeOwn, SandboxTools):
     def _su_tool_actions(self):
         group = self.tool_actions["select"].actionGroup()
         for mode, label in TOOL_LABELS.items():
-            act = QtGui.QAction(label, self, checkable=True, toolTip=f"{label} · {TOOL_HINTS[mode]}")
-            act.triggered.connect(lambda _=False, m=mode: self._tool_chosen(m))
-            if group is not None:
+            act = self.tool_actions.get(mode)
+            if act is None:
+                act = QtGui.QAction(label, self, checkable=True, toolTip=f"{label} · {TOOL_HINTS[mode]}")
+                act.triggered.connect(lambda _=False, m=mode: self._tool_chosen(m))
+                if group is not None:
+                    group.addAction(act)
+                self.tool_actions[mode] = act
+            elif group is not None and act.actionGroup() is None:
                 group.addAction(act)
-            self.tool_actions[mode] = act
         self.text3d_act = QtGui.QAction("3D Text…", self, toolTip="3D Text: letters as a 3D model, on a wall or lying "
                                                                   "on a roof or the ground")
         self.text3d_act.triggered.connect(lambda *_: self.open_3d_text())

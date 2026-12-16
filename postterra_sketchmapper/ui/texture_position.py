@@ -447,9 +447,23 @@ class TexturePositionTools:
                 bid = int(hit["bid"])
                 surf = _normalize_surface_name(hit.get("surface"))
                 if not surf:
-                    if hit.get("roof"):
+                    fk = hit.get("face_key")
+                    if (not fk and hit.get("pos") is not None and hit.get("normal") is not None
+                            and hasattr(prj, "face_key_at")):
+                        try:
+                            fk = prj.face_key_at(bid, hit["pos"], hit["normal"],
+                                                 roof_part=bool(hit.get("roof", False)))
+                        except Exception:
+                            fk = None
+                    if fk and hasattr(prj, "_face_key_kind"):
+                        try:
+                            surf = _normalize_surface_name(prj._face_key_kind(bid, fk))
+                        except Exception:
+                            surf = ""
+                    if not surf and hit.get("roof"):
                         surf = "roof"
-                    elif hit.get("pos") is not None and hit.get("normal") is not None and hasattr(prj, "surface_kind_at"):
+                    elif (not surf and hit.get("pos") is not None and hit.get("normal") is not None
+                          and hasattr(prj, "surface_kind_at")):
                         try:
                             surf = _normalize_surface_name(prj.surface_kind_at(bid, hit["pos"], hit["normal"]))
                         except Exception:

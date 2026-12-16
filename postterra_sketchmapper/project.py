@@ -3763,18 +3763,18 @@ class Project(GroupOps):
         matched_old: set[str] = set()
         unmatched_new: list = []
         for rec in new_recs:
-            nfk, _nk, nn, nc, nlo, nhi, nroof = rec
-            # Fast exact-key match when geometry family and normal stayed the same
+            nfk, nk, nn, nc, nlo, nhi, nroof = rec
+            # Fast exact-key match when geometry family, kind, and normal stayed the same
             same = old_by_key.get(nfk)
-            if (same is not None and nfk in old_map and same[6] == nroof
+            if (same is not None and nfk in old_map and same[6] == nroof and same[1] == nk
                     and float(np.dot(same[2], nn)) > 0.96
                     and abs(float(np.dot(nc - same[3], same[2]))) <= 0.15):
                 migrated[nfk] = old_map[nfk]
                 matched_old.add(nfk)
                 continue
             best = None
-            for ofk, _ok, on, oc, olo, ohi, oroof, otex in painted_old:
-                if oroof != nroof:
+            for ofk, ok, on, oc, olo, ohi, oroof, otex in painted_old:
+                if oroof != nroof or ok != nk:
                     continue
                 if float(np.dot(on, nn)) <= 0.96:
                     continue
@@ -3799,7 +3799,7 @@ class Project(GroupOps):
                 nfk, nk, nn, nc, _nlo, _nhi, nroof = rec
                 best = None
                 for ofk, ok, on, oc, olo, ohi, oroof, otex in remaining_old:
-                    if oroof != nroof or float(np.dot(on, nn)) <= 0.96:
+                    if oroof != nroof or ok != nk or float(np.dot(on, nn)) <= 0.96:
                         continue
                     proj = nc - float(np.dot(nc - oc, on)) * on
                     if not (np.all(proj >= olo - 0.15) and np.all(proj <= ohi + 0.15)):

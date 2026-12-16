@@ -247,6 +247,52 @@ def test_texture_position_4pin_stays_in_sync_across_merged_wall_and_gable():
     assert prj.face_texture_at(b.id, face_key=gable_fk) is orig_tex
 
 
+def test_texture_position_4pin_from_upper_flush_gable_hit_uses_vertical_wall_plane():
+    from postterra_sketchmapper.ui.texture_position import TexturePositionTools
+
+    class DummyWin(TexturePositionTools):
+        def __init__(self, project):
+            self.project = project
+            self._init_texture_position()
+
+    prj, b = _house("gable")
+    low_fk = _wall_key_on(prj, b.id, (10.0, 3.0, 3.0), (1, 0, 0), roof_part=False)
+    gable_fk = _wall_key_on(prj, b.id, (10.0, 3.0, 6.8), (1, 0, 0), roof_part=True)
+    orig_tex = prj.set_face_texture(b.id, gable_fk, _img((190, 90, 60)), 2.0, 2.0, "Brick")
+
+    win = DummyWin(prj)
+    # Right-click hit directly on the upper flush gable triangle (roof=True, no explicit surface)
+    hit = {"bid": b.id, "pos": np.array([10.0, 3.0, 6.8]), "normal": np.array([1.0, 0.0, 0.0]),
+           "roof": True, "face_key": gable_fk}
+    assert win.begin_texture_position(hit)
+    st = win._texpos_state
+    assert st["surface"] == "walls"
+    assert st["plane_mode"] == "ortho"
+    assert abs(float(st["normal"][2])) < 1e-6
+    assert abs(float(st["normal"][0])) > 0.99
+    assert set(st["merged_keys"]) == {gable_fk, low_fk}
+
+    p0 = st["pin_state"].pins_2d[0]
+    assert win.drag_texture_pin(0, (p0[0] + 0.4, p0[1] + 0.2))
+    assert win.finish_texture_position()
+    fin_low = prj.face_texture_at(b.id, face_key=low_fk)
+    fin_gable = prj.face_texture_at(b.id, face_key=gable_fk)
+    assert fin_low is fin_gable and fin_low is not orig_tex
+
+
+def test_shrinking_gable_past_square_does_not_bleed_wall_texture_onto_roof_fascia():
+    prj, b = _house("gable")
+    low_fk = _wall_key_on(prj, b.id, (10.0, 3.0, 3.0), (1, 0, 0), roof_part=False)
+    prj.set_face_texture(b.id, low_fk, _img((190, 80, 60)), 2.0, 2.0, "Brick")
+
+    # Shrink X span from 10 m to 4 m (< Y span 6 m), flipping the gable ridge 90 degrees
+    prj.push_pull_face(b.id, (10.0, 3.0, 3.0), (1, 0, 0), -6.0)
+    nb = prj.building(b.id)
+    for fk, kind in prj.building_face_keys(nb.id):
+        if kind == "roof":
+            assert prj.face_texture_at(nb.id, face_key=fk) is None
+
+
 # =========================================================================== Part B: Auto Roof Follow on Push/Pull
 def test_push_pull_lower_gable_wall_follows_roof_and_preserves_face_textures():
     prj, b = _house("gable")

@@ -7,9 +7,10 @@ are SketchUp's (SKETCHUP_SECTIONS, the order of the user's screenshot); any pane
 click on a panel icon while the Default Tray holds that panel unfolds its section there instead of opening the page a
 second time beside it.
 
-The Tags panel gets SketchUp's head (add tag, add folder (greyed), search, more) and an eye and a Dashes column in its
-list; the Materials panel a swatch and the name of the material in use, Select / Edit tabs, Back / Forward / Home and
-a library box over its thumbnails (ui/tray_heads.py). Both show the same in the panel tray.
+The Tags panel gets SketchUp's head (add tag, add tag folder, search, more), collapsible tag folders with folder-level
+show/hide eyes, an eye per tag, and an editable Dashes column; the Materials panel gets a swatch and the name of the
+material in use, Select / Edit tabs, Back / Forward / Home and a library box over its thumbnails (ui/tray_heads.py).
+Both show the same in the panel tray.
 
 Options (☰ Window › Default Tray): show or hide it, a tick for every section, dock on the left, dock on the right or
 float (a window of its own), reset to SketchUp's sections. A section folds when its header is clicked and closes with
@@ -34,10 +35,10 @@ from . import store
 from . import theme as th
 from .floatpanel import RADIUS, FloatPanel
 from .tray import PANELS
-from .tray_heads import (HOME_LIBRARY, MATERIAL_LIBRARIES, DashesDelegate, LibraryHistory, TagEyeDelegate,
-                         layout_widgets)
+from .tray_heads import (DASH_PATTERNS, FOLDER_ROLE, HOME_LIBRARY, MATERIAL_LIBRARIES, DashesDelegate, LibraryHistory,
+                         TagEyeDelegate, layout_widgets)
 
-SKETCHUP_SECTIONS = ("components", "styles", "tags", "shadows", "scenes", "instructor", "materials")
+SKETCHUP_SECTIONS = ("outliner", "components", "styles", "tags", "shadows", "fog", "scenes", "instructor", "materials")
 TRAY_PLACES = ("left", "right", "float")
 TRAY_WIDTH = 300
 
@@ -215,6 +216,8 @@ class DefaultTray:
         self._dt_swatch_key = None
         self._dt_head_buttons = []
         self._dt_icon_cache = {}
+        self._dt_collapsed_folders: set[str] = set()
+        self._dt_folder_visible: dict[str, bool] = {}
         panel = FloatPanel("Default Tray", self.plotter.interactor.parentWidget(), "right", "DefaultTray")
         panel.setMinimumWidth(240)
         panel.close_btn.setToolTip("Hide the Default Tray (☰ Window › Default Tray brings it back)")
@@ -417,7 +420,8 @@ class DefaultTray:
     def _dt_lend_all(self) -> None:
         for key in self._dt_order:
             self._dt_lend(key)
-        need = max((self._dt_bodies[k].minimumSizeHint().width() for k in self._dt_order), default=0)
+        need = max((self._dt_bodies[k].minimumSizeHint().width() for k in self._dt_order if k in self._dt_bodies),
+                   default=0)
         need += self.dt_scroll.verticalScrollBar().sizeHint().width() + 30
         if self.default_tray.wanted_width() < need:
             self.default_tray.set_width(need)
@@ -546,7 +550,7 @@ class DefaultTray:
                 self.close_tray_section(key)
         for key in SKETCHUP_SECTIONS:
             self._dt_add(key, save=False)
-        self._dt_order = list(SKETCHUP_SECTIONS)
+        self._dt_order = [k for k in SKETCHUP_SECTIONS if k in self.tray_sections]
         for sec in self.tray_sections.values():
             sec.set_open(True)
         self._dt_relayout()
@@ -556,9 +560,15 @@ class DefaultTray:
     def _dt_relayout(self) -> None:
         lay = self._dt_column
         for key in self._dt_order:
-            lay.removeWidget(self.tray_sections[key])
-        for i, key in enumerate(self._dt_order):
-            lay.insertWidget(i, self.tray_sections[key])
+            sec = self.tray_sections.get(key)
+            if sec is not None:
+                lay.removeWidget(sec)
+        idx = 0
+        for key in self._dt_order:
+            sec = self.tray_sections.get(key)
+            if sec is not None:
+                lay.insertWidget(idx, sec)
+                idx += 1
 
     def _dt_fold_changed(self, key, on) -> None:
         if on:
@@ -569,7 +579,10 @@ class DefaultTray:
     def _dt_save_sections(self) -> None:
         s = store.settings()
         s.setValue("su/tray/sections", ",".join(self._dt_order))
-        s.setValue("su/tray/folded", ",".join(k for k in self._dt_order if not self.tray_sections[k].is_open()))
+        s.setValue(
+            "su/tray/folded",
+            ",".join(k for k in self._dt_order if k in self.tray_sections and not self.tray_sections[k].is_open()),
+        )
         s.sync()
 
     # ------------------------------------------------------------------ filled while open
@@ -582,7 +595,8 @@ class DefaultTray:
         if not self._dt_visible():
             return
         for key in self._dt_order:
-            if not self.tray_sections[key].is_open():
+            sec = self.tray_sections.get(key)
+            if sec is None or not sec.is_open():
                 continue
             fill = getattr(self, f"_fill_{key}", None)
             if fill is None:
@@ -602,8 +616,8 @@ class DefaultTray:
         acts = {}
         show = tray.addAction("Show Default Tray")
         show.setCheckable(True)
-        show.setToolTip("SketchUp's Default Tray: Components, Styles, Tags, Shadows, Scenes, Instructor and Materials "
-                        "in one card of folding sections")
+        show.setToolTip("SketchUp's Default Tray: Outliner, Components, Styles, Tags, Shadows, Fog, Scenes, "
+                        "Instructor and Materials in one card of folding sections")
         show.triggered.connect(lambda on: self.show_default_tray(on))
         acts["show"] = show
         tray.addSeparator()
@@ -644,7 +658,8 @@ class DefaultTray:
             return
         acts["show"].setChecked(self._dt_wanted)
         for key, _title, _icon, _tip in PANELS:
-            acts[key].setChecked(key in self.tray_sections)
+            if key in acts:
+                acts[key].setChecked(key in self.tray_sections)
         acts[self._dt_place].setChecked(True)
 
     # ------------------------------------------------------------------ Tags: SketchUp's head, the eye, Dashes
@@ -672,8 +687,11 @@ class DefaultTray:
         h.setSpacing(2)
         self.tag_add_btn = self._dt_head_button("su-tag-add", "Add a tag, then type its name", self._dt_add_tag)
         self.tag_folder_btn = self._dt_head_button(
-            "su-folder-add", "Add a tag folder: not in SketchMapper yet (tags have no folders)")
-        self.tag_folder_btn.setEnabled(False)
+            "su-folder-add",
+            "Add a tag folder (group tags and show/hide them together)",
+            self.add_tag_folder_interactive,
+        )
+        self.tag_folder_btn.setEnabled(True)
         self.tag_search = QtWidgets.QLineEdit()
         self.tag_search.setPlaceholderText("Search")
         self.tag_search.setClearButtonEnabled(True)
@@ -681,7 +699,7 @@ class DefaultTray:
         self.tag_search.textChanged.connect(lambda *_: self._dt_filter_tags())
         self.tag_details_btn = self._dt_head_button(
             "su-details", "More for the selected tag: zoom to it, select what is on it, make it current, colour, "
-                          "rename, delete", self._dt_tag_details)
+                          "folder, dash style, rename, delete", self._dt_tag_details)
         h.addWidget(self.tag_add_btn)
         h.addWidget(self.tag_folder_btn)
         h.addWidget(self.tag_search, 1)
@@ -689,8 +707,9 @@ class DefaultTray:
         body.layout().insertWidget(0, head)
         for label in body.findChildren(QtWidgets.QLabel):
             if label.text().startswith("Tags are the app's layers"):
-                label.setText("Tags are the app's layers: click the eye to show or hide one, Locked keeps things "
-                              "still, double-click a name to rename it.")
+                label.setText("Tags are the app's layers: click the eye to show or hide one (or a whole folder), "
+                              "Locked keeps things still, click Dashes to pick a line style, double-click a name to "
+                              "rename it.")
         t.setColumnCount(3)
         t.setHeaderLabels(["Name", "Locked", "Dashes"])
         head = t.header()  # the name gets the room, Locked and Dashes only what they need
@@ -700,8 +719,12 @@ class DefaultTray:
         head.setSectionResizeMode(2, QtWidgets.QHeaderView.ResizeToContents)
         t.setItemDelegateForColumn(0, TagEyeDelegate(t, self._dt_eye_icons))
         t.setItemDelegateForColumn(2, DashesDelegate(t))
+        t.itemClicked.connect(self._dt_tag_item_clicked)
+        t.itemCollapsed.connect(self._dt_folder_collapsed)
+        t.itemExpanded.connect(self._dt_folder_expanded)
         self._dt_tag_timer = QtCore.QTimer(self, singleShot=True, interval=0, timeout=self._dt_filter_tags)
         t.model().rowsInserted.connect(lambda *_: self._dt_tag_timer.start())
+        self._dt_rebuild_tag_tree()
 
     def _dt_eye_icons(self):
         pal = th.palette(self.theme_name)
@@ -709,8 +732,339 @@ class DefaultTray:
         icons = self._dt_icon_cache.get(key)
         if icons is None:
             icons = (th.icon("eye", pal["text"], 18), th.icon("eye-off", pal["muted"], 18))
-            self._dt_icon_cache = {key: icons}
+            self._dt_icon_cache[key] = icons
         return icons
+
+    def _dt_folder_icon(self) -> QtGui.QIcon:
+        pal = th.palette(self.theme_name)
+        key = ("folder-open", pal["text"])
+        icon = self._dt_icon_cache.get(key)
+        if icon is None:
+            icon = th.icon("folder-open", pal["text"], 14)
+            self._dt_icon_cache[key] = icon
+        return icon
+
+    # ------------------------------------------------------------------ Tag Folders & Dashes
+    def _dt_next_folder_name(self) -> str:
+        taken = {f.lower() for f in getattr(self.project, "tag_folders", ())}
+        name, n = "Tag Folder", 1
+        while name.lower() in taken:
+            name, n = f"Tag Folder {n}", n + 1
+        return name
+
+    def add_tag_folder(self, name: str = "") -> str:
+        """Create a tag folder (or auto-name if *name* is blank) and refresh the Tags tree."""
+        clean = str(name or "").strip() or self._dt_next_folder_name()
+        canon = self.project.add_tag_folder(clean)
+        self._dt_folder_visible.setdefault(canon, True)
+        self._layers_changed(f"Tag folder {canon} added")
+        return canon
+
+    def add_tag_folder_interactive(self) -> str | None:
+        """Add a new tag folder and start inline editing its name in the Tags list."""
+        name = self.add_tag_folder("")
+        t = getattr(self, "layer_tree", None)
+        if t is not None:
+            it = self._dt_find_folder_item(name)
+            if it is not None:
+                t.setCurrentItem(it)
+                t.scrollToItem(it)
+                t.editItem(it, 0)
+        return name
+
+    def rename_tag_folder(self, old: str, new: str) -> bool:
+        """Rename a tag folder and update all tags inside it."""
+        clean = str(new or "").strip()
+        cur = self.project._find_tag_folder(old) if hasattr(self.project, "_find_tag_folder") else None
+        if cur is None or not self.project.rename_tag_folder(cur, clean):
+            return False
+        if cur in self._dt_collapsed_folders:
+            self._dt_collapsed_folders.discard(cur)
+            self._dt_collapsed_folders.add(clean)
+        if cur in self._dt_folder_visible:
+            self._dt_folder_visible[clean] = self._dt_folder_visible.pop(cur)
+        self._layers_changed(f"Tag folder renamed to {clean}")
+        return True
+
+    def delete_tag_folder(self, name: str) -> bool:
+        """Delete a tag folder and ungroup its tags cleanly back to top-level."""
+        cur = self.project._find_tag_folder(name) if hasattr(self.project, "_find_tag_folder") else name
+        if not self.project.delete_tag_folder(name):
+            return False
+        self._dt_collapsed_folders.discard(cur)
+        self._dt_folder_visible.pop(cur, None)
+        self._layers_changed(f"Tag folder {cur} deleted (tags moved to top level)")
+        return True
+
+    def set_tag_folder(self, layer_name: str, folder: str) -> bool:
+        """Move *layer_name* into *folder* (or top-level when *folder* is empty)."""
+        if not self.project.set_layer_folder(layer_name, folder):
+            return False
+        lay = self.project.layer(layer_name)
+        target = lay.folder if lay is not None else ""
+        if target:
+            self._dt_folder_visible.setdefault(target, True)
+            msg = f"Tag {layer_name} moved to folder {target}"
+        else:
+            msg = f"Tag {layer_name} moved to top level"
+        self._layers_changed(msg)
+        return True
+
+    def _dt_set_folder_visible(self, folder: str, visible: bool | None = None, *, later: bool = False) -> bool:
+        cur = self.project._find_tag_folder(folder) if hasattr(self.project, "_find_tag_folder") else None
+        if cur is None:
+            return False
+        kids = [lay for lay in self.project.layers if lay.folder == cur]
+        if visible is None:
+            target = (not any(lay.visible for lay in kids)) if kids else (not self._dt_folder_visible.get(cur, True))
+        else:
+            target = bool(visible)
+        self._dt_folder_visible[cur] = target
+        self.project.set_tag_folder_visible(cur, target)
+        self._layers_changed(f"Tag folder {cur} {'shown' if target else 'hidden'}", later=later)
+        return True
+
+    def toggle_tag_folder_visible(self, folder: str, visible: bool | None = None) -> bool:
+        """Show or hide all tags inside *folder* in one click (returns True if folder exists)."""
+        return self._dt_set_folder_visible(folder, visible, later=False)
+
+    def set_tag_dash(self, layer_name: str, dash: str) -> bool:
+        """Set a tag's dash line style (Default, Dashed, Dotted, Dash-Dot, Long Dash)."""
+        if not self.project.set_layer_dash(layer_name, dash):
+            return False
+        lay = self.project.layer(layer_name)
+        actual = lay.dash if lay is not None else dash
+        self._layers_changed(f"Tag {layer_name} dash style: {actual}")
+        return True
+
+    def _dt_find_folder_item(self, folder: str):
+        t = getattr(self, "layer_tree", None)
+        if t is None:
+            return None
+        for i in range(t.topLevelItemCount()):
+            it = t.topLevelItem(i)
+            if it.data(0, FOLDER_ROLE) == folder:
+                return it
+        return None
+
+    def _dt_find_tag_item(self, name: str):
+        t = getattr(self, "layer_tree", None)
+        if t is None:
+            return None
+        for i in range(t.topLevelItemCount()):
+            it = t.topLevelItem(i)
+            if it.data(0, FOLDER_ROLE):
+                for j in range(it.childCount()):
+                    ch = it.child(j)
+                    if ch.data(0, Qt.UserRole) == name:
+                        return ch
+            elif it.data(0, Qt.UserRole) == name:
+                return it
+        return None
+
+    def _dt_tag_item_clicked(self, item, col: int) -> None:
+        if item is not None and col == 2 and not item.data(0, FOLDER_ROLE):
+            self.layer_tree.editItem(item, 2)
+
+    def _dt_folder_collapsed(self, item) -> None:
+        folder = item.data(0, FOLDER_ROLE) if item is not None else None
+        if folder:
+            self._dt_collapsed_folders.add(folder)
+            self._dt_fit_tag_tree()
+
+    def _dt_folder_expanded(self, item) -> None:
+        folder = item.data(0, FOLDER_ROLE) if item is not None else None
+        if folder:
+            self._dt_collapsed_folders.discard(folder)
+            self._dt_fit_tag_tree()
+
+    def _dt_fit_tag_tree(self) -> None:
+        t = getattr(self, "layer_tree", None)
+        if t is None:
+            return
+        count = 0
+        for i in range(t.topLevelItemCount()):
+            it = t.topLevelItem(i)
+            if it.isHidden():
+                continue
+            count += 1
+            if it.data(0, FOLDER_ROLE) and it.isExpanded():
+                for j in range(it.childCount()):
+                    if not it.child(j).isHidden():
+                        count += 1
+        row = t.sizeHintForRow(0) if t.topLevelItemCount() else t.fontMetrics().height() + 6
+        rows = min(max(count, 1), 8)
+        t.setFixedHeight(t.header().sizeHint().height() + rows * max(row, 1) + 2 * t.frameWidth() + 4)
+
+    def _dt_make_tag_item(self, layer) -> QtWidgets.QTreeWidgetItem:
+        current = layer.name == self.project.current_layer
+        dash = getattr(layer, "dash", "Default") or "Default"
+        it = QtWidgets.QTreeWidgetItem([layer.name + ("  (current)" if current else ""), "", dash])
+        it.setData(0, Qt.UserRole, layer.name)
+        it.setData(0, FOLDER_ROLE, None)
+        it.setFlags(it.flags() | Qt.ItemIsUserCheckable | Qt.ItemIsEditable)
+        it.setCheckState(0, Qt.Checked if layer.visible else Qt.Unchecked)
+        it.setCheckState(1, Qt.Checked if layer.locked else Qt.Unchecked)
+        pm = QtGui.QPixmap(12, 12)
+        pm.fill(QtGui.QColor(*layer.color))
+        it.setIcon(0, QtGui.QIcon(pm))
+        if current:
+            font = it.font(0)
+            font.setBold(True)
+            it.setFont(0, font)
+        return it
+
+    def _dt_rebuild_tag_tree(self, selected_folder: str | None = None) -> None:
+        t = getattr(self, "layer_tree", None)
+        if t is None or not hasattr(self.project, "layers") or t.columnCount() < 3:
+            return
+        keep_layer = self._current_layer_item_name()
+        folders = list(getattr(self.project, "tag_folders", ()))
+        for lay in self.project.layers:
+            f = getattr(lay, "folder", "")
+            if f and f not in folders:
+                folders.append(f)
+        t.blockSignals(True)
+        t.clear()
+        folder_items: dict[str, QtWidgets.QTreeWidgetItem] = {}
+        # Layer "0" (Untagged) stays first at top level when ungrouped
+        zero = next((lay for lay in self.project.layers if lay.name == "0" and not getattr(lay, "folder", "")), None)
+        if zero is not None:
+            zit = self._dt_make_tag_item(zero)
+            t.addTopLevelItem(zit)
+            if selected_folder is None and keep_layer == "0":
+                t.setCurrentItem(zit)
+        # Collapsible tag folders
+        for fname in folders:
+            members = [lay for lay in self.project.layers if getattr(lay, "folder", "") == fname]
+            vis = any(lay.visible for lay in members) if members else self._dt_folder_visible.get(fname, True)
+            self._dt_folder_visible[fname] = vis
+            fit = QtWidgets.QTreeWidgetItem([fname, "", ""])
+            fit.setData(0, Qt.UserRole, ("folder", fname))
+            fit.setData(0, FOLDER_ROLE, fname)
+            fit.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable | Qt.ItemIsUserCheckable | Qt.ItemIsEditable)
+            fit.setCheckState(0, Qt.Checked if vis else Qt.Unchecked)
+            fit.setIcon(0, self._dt_folder_icon())
+            font = fit.font(0)
+            font.setBold(True)
+            fit.setFont(0, font)
+            t.addTopLevelItem(fit)
+            fit.setExpanded(fname not in self._dt_collapsed_folders)
+            folder_items[fname] = fit
+            if selected_folder == fname:
+                t.setCurrentItem(fit)
+        # Remaining tags (inside their folder or at top level)
+        for layer in self.project.layers:
+            if layer is zero:
+                continue
+            it = self._dt_make_tag_item(layer)
+            parent = folder_items.get(getattr(layer, "folder", ""))
+            if parent is not None:
+                parent.addChild(it)
+            else:
+                t.addTopLevelItem(it)
+            if selected_folder is None and layer.name == keep_layer:
+                t.setCurrentItem(it)
+        t.setRootIsDecorated(bool(folder_items))
+        t.blockSignals(False)
+        self._dt_filter_tags()
+        self._dt_fit_tag_tree()
+
+    def _refresh_layers(self):
+        selected_folder = None
+        t = getattr(self, "layer_tree", None)
+        if t is not None and t.currentItem() is not None:
+            selected_folder = t.currentItem().data(0, FOLDER_ROLE)
+        super()._refresh_layers()
+        self._dt_rebuild_tag_tree(selected_folder=selected_folder)
+
+    def _current_layer_item_name(self):
+        name = super()._current_layer_item_name()
+        return None if isinstance(name, tuple) else name
+
+    def _make_layer_current(self, item):
+        if item is None or item.data(0, FOLDER_ROLE):
+            return
+        super()._make_layer_current(item)
+
+    def _layer_item_changed(self, item, col):
+        folder = item.data(0, FOLDER_ROLE) if item is not None else None
+        if folder:
+            if col == 0:
+                checked = item.checkState(0) == Qt.Checked
+                if checked != self._dt_folder_visible.get(folder, True):
+                    self._dt_set_folder_visible(folder, checked, later=True)
+                    return
+                text = item.text(0).strip()
+                if text and text != folder:
+                    if self.project.rename_tag_folder(folder, text):
+                        if folder in self._dt_collapsed_folders:
+                            self._dt_collapsed_folders.discard(folder)
+                            self._dt_collapsed_folders.add(text)
+                        if folder in self._dt_folder_visible:
+                            self._dt_folder_visible[text] = self._dt_folder_visible.pop(folder)
+                        self._layers_changed(f"Tag folder renamed to {text}", later=True)
+                    else:
+                        self.statusBar().showMessage(f"Could not rename tag folder to {text!r}", 4000)
+                        QtCore.QTimer.singleShot(0, self, self._refresh_layers)
+            return
+        if item is not None and col == 2:
+            name = item.data(0, Qt.UserRole)
+            layer = self.project.layer(name) if isinstance(name, str) else None
+            if layer is not None:
+                dash = item.text(2).strip() or "Default"
+                if dash != (getattr(layer, "dash", "Default") or "Default"):
+                    if self.project.set_layer_dash(name, dash):
+                        self._layers_changed(f"Tag {name} dash style: {layer.dash}", later=True)
+                    else:
+                        QtCore.QTimer.singleShot(0, self, self._refresh_layers)
+            return
+        super()._layer_item_changed(item, col)
+
+    def _dt_move_tag_to_new_folder(self, layer_name: str) -> None:
+        default = self._dt_next_folder_name()
+        text, ok = QtWidgets.QInputDialog.getText(self, "New Tag Folder", "Folder name", text=default)
+        if ok and text.strip():
+            self.set_tag_folder(layer_name, text.strip())
+
+    def layer_menu_for(self, item) -> QtWidgets.QMenu:
+        folder = item.data(0, FOLDER_ROLE) if item is not None else None
+        if folder:
+            menu = QtWidgets.QMenu(self)
+            vis = self._dt_folder_visible.get(folder, True)
+            menu.addAction(
+                "Hide all tags in folder" if vis else "Show all tags in folder",
+                lambda f=folder, v=not vis: self.toggle_tag_folder_visible(f, v),
+            )
+            menu.addSeparator()
+            menu.addAction("Rename Folder", lambda it=item: self.layer_tree.editItem(it, 0))
+            menu.addAction("Delete Folder", lambda f=folder: self.delete_tag_folder(f))
+            return menu
+        menu = super().layer_menu_for(item)
+        name = item.data(0, Qt.UserRole) if item is not None else None
+        layer = self.project.layer(name) if isinstance(name, str) else None
+        if layer is not None:
+            menu.addSeparator()
+            folder_menu = menu.addMenu("Move to Folder")
+            top_act = folder_menu.addAction("(No folder / Top-level)", lambda n=name: self.set_tag_folder(n, ""))
+            top_act.setCheckable(True)
+            top_act.setChecked(not getattr(layer, "folder", ""))
+            folders = list(getattr(self.project, "tag_folders", ()))
+            if folders:
+                folder_menu.addSeparator()
+                for fname in folders:
+                    act = folder_menu.addAction(fname, lambda n=name, f=fname: self.set_tag_folder(n, f))
+                    act.setCheckable(True)
+                    act.setChecked(getattr(layer, "folder", "") == fname)
+            folder_menu.addSeparator()
+            folder_menu.addAction("New Folder…", lambda n=name: self._dt_move_tag_to_new_folder(n))
+            dash_menu = menu.addMenu("Set Dash Style")
+            cur_dash = getattr(layer, "dash", "Default") or "Default"
+            for pat in DASH_PATTERNS:
+                act = dash_menu.addAction(pat, lambda n=name, p=pat: self.set_tag_dash(n, p))
+                act.setCheckable(True)
+                act.setChecked(cur_dash == pat)
+        return menu
 
     def _dt_filter_tags(self) -> None:
         t = getattr(self, "layer_tree", None)
@@ -720,10 +1074,26 @@ class DefaultTray:
         text = search.text().strip().lower()
         for i in range(t.topLevelItemCount()):
             it = t.topLevelItem(i)
-            name = str(it.data(0, Qt.UserRole) or it.text(0)).lower()
-            hide = bool(text) and text not in name
-            if it.isHidden() != hide:
-                it.setHidden(hide)
+            folder = it.data(0, FOLDER_ROLE)
+            if folder:
+                folder_match = (not text) or (text in str(folder).lower())
+                any_child_visible = False
+                for j in range(it.childCount()):
+                    ch = it.child(j)
+                    cname = str(ch.data(0, Qt.UserRole) or ch.text(0)).lower()
+                    ch_hide = bool(text) and (not folder_match) and (text not in cname)
+                    if ch.isHidden() != ch_hide:
+                        ch.setHidden(ch_hide)
+                    if not ch_hide:
+                        any_child_visible = True
+                f_hide = bool(text) and (not folder_match) and (not any_child_visible)
+                if it.isHidden() != f_hide:
+                    it.setHidden(f_hide)
+            else:
+                name = str(it.data(0, Qt.UserRole) or it.text(0)).lower()
+                hide = bool(text) and text not in name
+                if it.isHidden() != hide:
+                    it.setHidden(hide)
 
     def _dt_add_tag(self) -> None:
         """SketchUp's ⊕: a new tag called Tag (Tag 1, Tag 2 … when taken), its name ready to type."""
@@ -738,13 +1108,11 @@ class DefaultTray:
             return
         self._layers_changed(f"Tag {name} added: type its name")
         t = self.layer_tree
-        for i in range(t.topLevelItemCount()):
-            it = t.topLevelItem(i)
-            if it.data(0, Qt.UserRole) == name:
-                t.setCurrentItem(it)
-                t.scrollToItem(it)
-                t.editItem(it, 0)
-                break
+        it = self._dt_find_tag_item(name)
+        if it is not None:
+            t.setCurrentItem(it)
+            t.scrollToItem(it)
+            t.editItem(it, 0)
 
     def _dt_tag_details(self) -> None:
         item = self.layer_tree.currentItem()
@@ -938,6 +1306,14 @@ class DefaultTray:
         for b in self._dt_head_buttons:
             b.setIcon(th.icon(b.property("suIcon"), pal["text"], 18))
         if getattr(self, "layer_tree", None) is not None:
-            self.layer_tree.viewport().update()
+            ficon = self._dt_folder_icon()
+            t = self.layer_tree
+            t.blockSignals(True)
+            for i in range(t.topLevelItemCount()):
+                it = t.topLevelItem(i)
+                if it.data(0, FOLDER_ROLE):
+                    it.setIcon(0, ficon)
+            t.blockSignals(False)
+            t.viewport().update()
         if getattr(self, "mat_tabs", None) is not None:  # High contrast draws tabs from a style sheet: give them room
             self.mat_tabs.setStyleSheet("QTabBar::tab { padding: 3px 14px; }" if th.is_contrast(th.active()) else "")

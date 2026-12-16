@@ -257,3 +257,16 @@ def test_tab_still_goes_through_the_ready_made_shapes(win):
         win.next_followme_profile()
         seen.add(win.fm_profile)
     assert seen == {"own", *ss.SWEEP_PROFILES, *ss.LATHE_PROFILES}
+
+
+def test_the_point_that_rides_is_a_real_corner_or_the_middle():
+    def at(poly, x, y):
+        return tuple(np.round(fm.nearest_corner(poly, np.zeros(3), X, Y, (x, y, 0)), 6))
+
+    curve = [(1 + math.sin(a), 1 - math.cos(a)) for a in np.linspace(0, math.pi / 2, 9)]
+    moulding = Polygon([(0, 0), *curve, (2, 3), (0, 3)])
+    assert at(moulding, 0.2, 0.1) == (0, 0, 0)
+    assert at(moulding, 1.7, 0.4) not in {tuple(np.round((*c, 0), 6)) for c in curve[1:-1]}  # not a point of the curve
+    assert at(box(0, 0, 1, 1), 0.45, 0.52) == (0.5, 0.5, 0)
+    assert at(box(0, 0, 1, 1), 0.9, 0.1) == (1, 0, 0)
+    assert at(Point(2, 3).buffer(1, 16), 2.8, 3.1) == (2, 3, 0)  # a round rail rides by its middle

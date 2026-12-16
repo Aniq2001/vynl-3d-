@@ -1,8 +1,8 @@
 """Follow Me with a shape and a path of your own (a part of SketchUpTools; the geometry is followme.py).
 
-☰ Tools > Follow Me > Your own shape and path: click the face that is the shape (the corner nearest the click rides on
-the path), then click the path's points and press Enter, or click the first point again to close it. Alt+click a face
-instead: the shape runs all the way round its edge (a roof, or a door or window drawn on a wall). A length typed while
+☰ Tools > Follow Me > Your own shape and path: click the face that is the shape (its corner, or its middle,
+nearest the click rides on the path), then click the path's points and press Enter, or click the first point again to
+close it. Alt+click a face instead: the shape runs all the way round its edge (a roof, or a door or window drawn on a wall). A length typed while
 the path is being drawn places its next point; a number typed afterwards makes the result that many times as big, and
 Tab puts it on the other side of the path.
 """
@@ -17,8 +17,8 @@ from .. import followme as fm
 
 OWN = "own"
 OWN_LABEL = "Your own shape and path"
-HINT_SHAPE = ("Follow Me · your own shape: click the face that is the shape, by the corner that should ride on the path "
-              "· Tab: ready-made shapes")
+HINT_SHAPE = ("Follow Me · your own shape: click the face that is the shape, by the corner (or the middle) "
+              "that should ride on the path · Tab: ready-made shapes")
 HINT_PATH = ("Now click the path's points, then Enter (the first point again closes it) · Alt+click a face: round its "
              "edge · type a length for the next point · Esc: another shape")
 HINT_MADE = "type a size like 2 to change it · Tab: the other side of the path · Ctrl+Z takes it away"
@@ -73,7 +73,7 @@ class FollowMeOwn:
         return False
 
     def own_take_shape(self, poly, origin, u, v, normal, at) -> bool:
-        """The face that is the shape; its corner nearest *at* rides on the path."""
+        """The face that is the shape; its corner or middle nearest *at* rides on the path."""
         try:
             shape = fm.Shape.from_face(poly, origin, u, v, normal, fm.nearest_corner(poly, origin, u, v, at))
         except ValueError as e:

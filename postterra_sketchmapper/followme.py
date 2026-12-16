@@ -14,12 +14,13 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 import numpy as np
-from shapely.geometry import Point, Polygon
+from shapely.geometry import Polygon
 
 from .pathtools import MITRE_LIMIT, _carry, _clean, _first_normal, _unit
 
 Z = np.array([0.0, 0.0, 1.0])
 _PARALLEL = 0.999  # cosine: two directions count as the same
+CORNER_DEG = 30.0  # a smaller turn is a curve drawn in pieces, not a corner
 
 
 @dataclass
@@ -194,9 +195,21 @@ def follow_round(shape: Shape, ring, normal, scale: float = 1.0, flip: bool = Fa
 
 
 def nearest_corner(poly: Polygon, origin, u, v, at) -> np.ndarray:
-    """The corner of the face nearest the world point *at*: the point of the shape that rides on the path."""
+    """The point of the shape that rides on the path: of the face's corners and its middle, the one nearest the world
+    point *at*. The points along a drawn curve are not corners."""
     o, u, v, at = (np.asarray(a, float) for a in (origin, u, v, at))
-    q = Point(float((at - o) @ u), float((at - o) @ v))
-    xy = np.vstack([np.asarray(r.coords, float)[:-1, :2] for r in (poly.exterior, *poly.interiors)])
-    c = xy[int(np.argmin(np.hypot(xy[:, 0] - q.x, xy[:, 1] - q.y)))]
+    q = np.array([float((at - o) @ u), float((at - o) @ v)])
+    cands = []
+    for r in (poly.exterior, *poly.interiors):
+        xy = np.asarray(r.coords, float)[:-1, :2]
+        a, b = xy - np.roll(xy, 1, 0), np.roll(xy, -1, 0) - xy
+        turn = np.abs(np.arctan2(a[:, 0] * b[:, 1] - a[:, 1] * b[:, 0], np.einsum("ij,ij->i", a, b)))
+        cands.append(xy[turn > np.radians(CORNER_DEG)])
+    c = poly.centroid
+    if poly.contains(c) or any(Polygon(r).contains(c) for r in poly.interiors):  # a tube rides by its middle too
+        cands.append(np.array([[c.x, c.y]]))
+    xy = np.vstack(cands)
+    if not len(xy):
+        xy = np.asarray(poly.exterior.coords, float)[:-1, :2]
+    c = xy[int(np.argmin(np.linalg.norm(xy - q, axis=1)))]
     return o + c[0] * u + c[1] * v

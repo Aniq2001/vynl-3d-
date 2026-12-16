@@ -1618,12 +1618,20 @@ def check_the_camera_and_keys_work_like_sketchup(win, files):
         x, y = project(p)
         return win._qt_to_display(QtCore.QPointF(win._display_to_qt(x, y)))
 
+    def glided():
+        """Wait until the view has glided to where a notch, a double click or Zoom Window sends it."""
+        for _ in range(60):
+            _settle(30)
+            if not (win._wheel_smooth.is_active() or win._nav_anim.is_active()):
+                return
+
     def wheel(x, y, notches=1):
         pos = QtCore.QPointF(win._display_to_qt(x, y))
         e = QtGui.QWheelEvent(pos, QtCore.QPointF(it.mapToGlobal(pos.toPoint())), QtCore.QPoint(0, 0),
                               QtCore.QPoint(0, int(round(120 * notches))), QtCore.Qt.NoButton, QtCore.Qt.NoModifier,
                               QtCore.Qt.NoScrollPhase, False)
         QtWidgets.QApplication.sendEvent(it, e)
+        glided()
 
     # the wheel zooms towards what is under the mouse, which stays under the mouse
     x, y = pixel_on((15.0, 7.0, 8.0))  # on the roof, off the middle of the view
@@ -1666,7 +1674,7 @@ def check_the_camera_and_keys_work_like_sketchup(win, files):
     scale0 = cam.GetParallelScale()
     for _ in range(3):
         wheel(x, y)
-    assert abs(cam.GetParallelScale() / scale0 - 0.8 ** 3) < 1e-6, "the plan did not zoom by the notches"
+    assert abs(cam.GetParallelScale() / scale0 - 0.8 ** 3) < 1e-6, f"three notches in the plan: {cam.GetParallelScale() / scale0:.4f}, not {0.8 ** 3:.4f}"
     assert np.linalg.norm(project(corner) - (x, y)) < 2.5, "the plan's point under the mouse moved away from it"
     win._set_view_kind(win.main_view, "3D")
     _settle()
@@ -1716,6 +1724,7 @@ def check_the_camera_and_keys_work_like_sketchup(win, files):
     x, y = pixel_on((2.0, 2.0, 8.0))
     p = win._nav_point(ren, x, y)
     drag("middle", (x, y), None, repeat=1)
+    glided()
     assert np.linalg.norm(project(p) - (w / 2.0, h / 2.0)) < 2.5, "the double click did not centre the view"
 
     # Orbit as a tool: the left button orbits, and a click selects nothing
@@ -1736,6 +1745,7 @@ def check_the_camera_and_keys_work_like_sketchup(win, files):
     p = win._nav_point(ren, x, y)
     far = np.linalg.norm(np.array(cam.GetPosition()) - p)
     drag("left", (x - 40, y - 30), (x + 40, y + 30))
+    glided()
     assert np.linalg.norm(project(p) - (w / 2.0, h / 2.0)) < 3.0, "Zoom Window did not centre the box"
     assert np.linalg.norm(np.array(cam.GetPosition()) - p) < 0.3 * far, "Zoom Window did not zoom in"
     QTest.keyClick(it, QtCore.Qt.Key_Z, QtCore.Qt.ShiftModifier)  # Zoom Extents
@@ -2196,8 +2206,11 @@ def check_sketchup_ways_from_the_tutorials(win, files):
     # the Up arrow holds Move to the blue axis: straight up, then a typed height makes it exact
     win._set_selection({a.id}, set())
     key(Qt.Key_Up)
-    spot = next((x, y) for x in (3, 4, 5, 2, 1) for y in (2, 3, 1)  # a press on a size label types into it
-                if win._size_box_at(*(int(v) for v in px((x, y, 3)))) is None)
+    _settle()
+    spots = [(x, y) for x in (3, 4, 5, 5.7, 2, 1, 0.3) for y in (2, 3, 3.7, 1, 0.3)]  # (a size label takes the press)
+    taken = [win._size_box_at(*(int(v) for v in px((x, y, 3)))) is not None for x, y in spots]
+    assert not all(taken), f"size labels cover the whole roof: {[b.text for b in win._size_boxes]}"
+    spot = spots[taken.index(False)]
     mouse("left", px((*spot, 3)), px((*spot, 9)))
     lifted = prj.building(a.id)
     assert lifted.polygon.bounds[:2] == (0.0, 0.0) and lifted.base_z > 2.0, \
@@ -3291,12 +3304,14 @@ def check_sketchup_repeats_paint_keys_and_guides(win, files):
     assert len(names) == 3, "fewer than 3 ready materials to paint with"
     p1, p2, p3 = names
 
-    def wall(bid):
-        t = prj.building_textures.get(bid, {}).get("walls")
+    def wall(bid):  # its north wall: a plain click paints that wall only
+        x = {a.id: 3.0, b.id: 9.0, c.id: 33.0}[bid]
+        t = prj.face_texture_at(bid, (x, 4.0, 1.5), (0.0, 1.0, 0.0))
         return None if t is None else t.name
 
     def roof(bid):
-        t = prj.building_textures.get(bid, {}).get("roof")
+        x = {a.id: 3.0, b.id: 9.0, c.id: 33.0}[bid]
+        t = prj.face_texture_at(bid, (x, 2.0, 3.0), (0.0, 0.0, 1.0))
         return None if t is None else t.name
 
     win.set_mode("paint")

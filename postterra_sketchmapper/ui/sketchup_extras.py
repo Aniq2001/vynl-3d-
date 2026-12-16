@@ -1395,6 +1395,10 @@ class SketchUpExtras:
         # 1) ray points into open sky above the horizon (q is None),
         # 2) continuing an upward drag past the top of a wall into open air, or
         # 3) dragging upward above an elevated edge (e.g. a roof edge) when the ray misses the roof and hits lower ground.
+        cam = self.plotter.camera
+        look = np.asarray(cam.focal_point, float) - np.asarray(cam.position, float)
+        if look[2] < -0.9 * float(np.linalg.norm(look)):  # from above (Top): the mouse shows out, never up
+            return None
         open_air = (
             q is None
             or (g.get("last_up") and float(g.get("last_val", 0.0)) > 0.05)

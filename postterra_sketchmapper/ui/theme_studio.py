@@ -19,6 +19,7 @@ from PySide6 import QtCore, QtGui, QtWidgets
 from PySide6.QtCore import Qt
 
 from . import appearance as ap
+from . import store, toolrail
 from . import theme as th
 from .theme_picker import same_theme, swatch_icon
 
@@ -95,7 +96,8 @@ class ThemeStudio(QtWidgets.QDialog):
 
     def __init__(self, parent, apply: Callable[[ap.Theme], None], get_layout: Callable[[], dict],
                  set_layout: Callable[[dict], None], current: ap.Theme, community=None,
-                 share: Callable[[ap.Theme], None] | None = None):
+                 share: Callable[[ap.Theme], None] | None = None,
+                 customize_toolbar: Callable[[], object] | None = None):
         super().__init__(parent)
         self.setObjectName("ThemeStudio")
         self.setWindowTitle("Theme studio")
@@ -103,6 +105,7 @@ class ThemeStudio(QtWidgets.QDialog):
         self._apply = apply
         self._get_layout = get_layout
         self._set_layout = set_layout
+        self._customize_toolbar = customize_toolbar
         self.current = current
         self._start = current
         self._start_layout: dict = {}
@@ -325,17 +328,51 @@ class ThemeStudio(QtWidgets.QDialog):
         mirror.setToolTip("The tool rail goes right, the tray rail and the panels go left")
         mirror.toggled.connect(lambda on: self._set_layout({"mirror": bool(on)}))
         form.addRow(mirror)
-        for name, label, choices in (("spacing", "Card spacing", SPACINGS), ("icons", "Rail icons", ICON_SIZES)):
-            combo = QtWidgets.QComboBox()
-            combo.setObjectName(f"layout_{name}")
-            for key, text in choices:
-                combo.addItem(text, key)
-            combo.currentIndexChanged.connect(lambda i, w=combo, n=name: self._set_layout({n: w.itemData(i)}))
-            form.addRow(label, combo)
+        spacing_combo = QtWidgets.QComboBox()
+        spacing_combo.setObjectName("layout_spacing")
+        for key, text in SPACINGS:
+            spacing_combo.addItem(text, key)
+        spacing_combo.currentIndexChanged.connect(
+            lambda i, w=spacing_combo: self._set_layout({"spacing": w.itemData(i)})
+        )
+        form.addRow("Card spacing", spacing_combo)
+        icons_combo = QtWidgets.QComboBox()
+        icons_combo.setObjectName("layout_icons")
+        for key, text in ICON_SIZES:
+            icons_combo.addItem(text, key)
+        icons_combo.currentIndexChanged.connect(
+            lambda i, w=icons_combo: self._on_icon_preset_changed(w.itemData(i))
+        )
+        form.addRow("Rail icons", icons_combo)
+        px_row = QtWidgets.QHBoxLayout()
+        px_row.setSpacing(8)
+        px_slider = QtWidgets.QSlider(Qt.Horizontal)
+        px_slider.setObjectName("layout_icon_px_slider")
+        px_slider.setRange(store.ICON_PX_MIN, store.ICON_PX_MAX)
+        px_slider.setSingleStep(1)
+        px_slider.setPageStep(4)
+        px_slider.setToolTip("Adjust toolbar and panel icon size live in pixels (12 px to 36 px)")
+        px_spin = QtWidgets.QSpinBox()
+        px_spin.setObjectName("layout_icon_px_spin")
+        px_spin.setRange(store.ICON_PX_MIN, store.ICON_PX_MAX)
+        px_spin.setSuffix(" px")
+        px_spin.setFixedWidth(78)
+        px_spin.setToolTip("Exact toolbar and panel icon size in pixels (12 px to 36 px)")
+        px_slider.valueChanged.connect(self._on_icon_px_slider_changed)
+        px_spin.valueChanged.connect(self._on_icon_px_spin_changed)
+        px_row.addWidget(px_slider, 1)
+        px_row.addWidget(px_spin)
+        form.addRow("Icon size (px)", px_row)
         names = QtWidgets.QCheckBox("Tool names under the rail icons")
         names.setObjectName("layout_tool_names")
         names.toggled.connect(lambda on: self._set_layout({"tool_names": bool(on)}))
         form.addRow(names)
+        customize_btn = QtWidgets.QPushButton("Customize toolbar icons…")
+        customize_btn.setObjectName("layout_customize_toolbar")
+        customize_btn.setAutoDefault(False)
+        customize_btn.setToolTip("Arrange, pin, show, or hide Drawing Tools and Panel Icons and tune icon size (px)")
+        customize_btn.clicked.connect(self._open_toolbar_customizer)
+        form.addRow("", customize_btn)
         return page
 
     def _extras_page(self) -> QtWidgets.QWidget:
@@ -618,6 +655,71 @@ class ThemeStudio(QtWidgets.QDialog):
         self._buttons["reset"].setEnabled(own and bool(t.preset))
         self._buttons["share"].setEnabled(own and not fixed and self._share is not None)
 
+    def _effective_icon_px(self, layout: dict) -> int:
+        raw_px = layout.get("icon_px")
+        if raw_px is not None and int(raw_px) > 0:
+            px = int(raw_px)
+        else:
+            saved_px = store.icon_px() if "icon_px" not in layout else 0
+            if saved_px > 0:
+                px = saved_px
+            else:
+                preset = layout.get("icons", "normal")
+                px = toolrail.ICON_SIZES.get(preset, toolrail.ICON_SIZES["normal"])[0]
+        return max(store.ICON_PX_MIN, min(store.ICON_PX_MAX, int(px)))
+
+    def _sync_icon_px_controls(self, px: int) -> None:
+        px = max(store.ICON_PX_MIN, min(store.ICON_PX_MAX, int(px)))
+        for cls, obj_name in ((QtWidgets.QSlider, "layout_icon_px_slider"),
+                              (QtWidgets.QSpinBox, "layout_icon_px_spin")):
+            w = self.findChild(cls, obj_name)
+            if w is not None:
+                w.blockSignals(True)
+                try:
+                    w.setValue(px)
+                finally:
+                    w.blockSignals(False)
+
+    def _sync_icon_px_from_layout(self, *_args) -> None:
+        self._sync_icon_px_controls(self._effective_icon_px(self._get_layout()))
+
+    def _on_icon_preset_changed(self, preset: str) -> None:
+        px = toolrail.ICON_SIZES.get(preset, toolrail.ICON_SIZES["normal"])[0]
+        self._sync_icon_px_controls(px)
+        self._set_layout({"icons": preset})
+
+    def _on_icon_px_slider_changed(self, value: int) -> None:
+        spin = self.findChild(QtWidgets.QSpinBox, "layout_icon_px_spin")
+        if spin is not None and spin.value() != value:
+            spin.blockSignals(True)
+            try:
+                spin.setValue(value)
+            finally:
+                spin.blockSignals(False)
+        self._set_layout({"icon_px": int(value)})
+
+    def _on_icon_px_spin_changed(self, value: int) -> None:
+        slider = self.findChild(QtWidgets.QSlider, "layout_icon_px_slider")
+        if slider is not None and slider.value() != value:
+            slider.blockSignals(True)
+            try:
+                slider.setValue(value)
+            finally:
+                slider.blockSignals(False)
+        self._set_layout({"icon_px": int(value)})
+
+    def _open_toolbar_customizer(self) -> None:
+        dlg = None
+        if self._customize_toolbar is not None:
+            dlg = self._customize_toolbar()
+        elif self.parent() is not None and hasattr(self.parent(), "open_toolbar_customizer"):
+            dlg = self.parent().open_toolbar_customizer("rail")
+        if dlg is not None and hasattr(dlg, "finished"):
+            try:
+                dlg.finished.connect(self._sync_icon_px_from_layout)
+            except (RuntimeError, TypeError):
+                pass
+
     def _sync_layout(self, layout: dict) -> None:
         for name, w in ((n, self.findChild(QtWidgets.QWidget, f"layout_{n}"))
                         for n in ("mirror", "spacing", "icons", "tool_names", "pet", "pet_kind")):
@@ -630,6 +732,7 @@ class ThemeStudio(QtWidgets.QDialog):
             finally:
                 w.blockSignals(False)
         self.findChild(QtWidgets.QComboBox, "layout_pet_kind").setEnabled(bool(layout.get("pet", False)))
+        self._sync_icon_px_controls(self._effective_icon_px(layout))
 
     # ------------------------------------------------------------------ changes
     def set_value(self, field: str, value) -> None:

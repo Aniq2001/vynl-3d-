@@ -740,4 +740,4 @@ def test_a_report_about_a_shared_preset_starts_the_message(dlg):
     dlg.message_edit.setPlainText("The snow is too slow")
     fd._start_message(dlg, "Community preset: Teak door")
     assert dlg.message_edit.toPlainText() == "The snow is too slow\n\nCommunity preset: Teak door"
-    assert not dlg.sender.sent  # nothing goes before Send
+    assert not dlg.feedback_sender.sent  # nothing goes before Send

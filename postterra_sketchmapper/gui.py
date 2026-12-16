@@ -7346,8 +7346,9 @@ def selftest(screenshot: str) -> int:
     assert "Mesh scan" in win.info.text()
     print("scans: raw .bin, CloudCompare outline .bin and an OBJ mesh scan all give their buildings")
 
-    # the new frame: one rail button per tool plus Shapes and Sun, and the light / dark switch recolours the 3D view
-    assert len(win.rail.buttons()) == len(TOOLS) + 2, len(win.rail.buttons())
+    # the new frame: one rail button per tool, plus Shapes, Sun, Protractor, Position Texture, Import Image on Face and
+    # Floor Plan from a Picture; and the light / dark switch recolours the 3D view
+    assert len(win.rail.buttons()) == len(TOOLS) + 6, len(win.rail.buttons())
     win.set_theme("dark")
     bg = QtGui.QColor.fromRgbF(*win.plotter.renderer.GetBackground()).name()
     assert bg == "#1d2127", bg

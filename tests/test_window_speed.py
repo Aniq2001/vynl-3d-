@@ -62,7 +62,8 @@ def test_the_window_outline_under_the_mouse_is_drawn_in_one_frame():
     plotter = SimpleNamespace(add_mesh=lambda *a, **k: asked.append(k.get("render", True)),
                               add_point_labels=lambda *a, **k: asked.append(k.get("render", True)),
                               render=lambda: frames.append(1))
-    gui.MainWindow._show_preview(SimpleNamespace(plotter=plotter), [np.array([[0.0, 0, 0], [1, 0, 0]])],
+    win = SimpleNamespace(plotter=plotter, _pull_line_in_front=lambda _actor: None)
+    gui.MainWindow._show_preview(win, [np.array([[0.0, 0, 0], [1, 0, 0]])],
                                  [(0.5, 0.0, 0.0)], ["1.00 m"])
     assert asked == [False, False] and len(frames) == 1  # one frame, not one per piece drawn
 

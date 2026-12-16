@@ -754,9 +754,9 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
         return getattr(self, "_present_state", None) is not None
 
     def _present_widgets(self):
-        """What Present hides: the rail, both docks, the view bars, the wall bar, the step bar, the status bar and
-        the top bar's "Find a tool" box and panel buttons."""
-        return (self.dock, self.scene_dock, self.rail_bar, self.view_bar_widget, self.view_bar, self.wall_bar,
+        """What Present hides: the rail, the right-side dock, the view bars, the wall bar, the step bar, the status bar
+        and the top bar's "Find a tool" box and panel buttons."""
+        return (self.scene_dock, self.rail_bar, self.view_bar_widget, self.view_bar, self.wall_bar,
                 self.top_bar.step_bar, self.statusBar(), self.cmd_bar, self.top_bar.find_box,
                 self.top_bar.auto_btn,
                 *getattr(self.top_bar, "panel_btns", ()),
@@ -1022,16 +1022,50 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
 
     # ------------------------------------------------------------------ steps and theme
     def go_to_step(self, i):
-        """Show the page of step *i* (0 Open file, 1 Buildings, 2 Stickers, 3 Export)."""
-        self.tabs.setCurrentIndex(int(i))
+        """Select step *i* (0 Open file, 1 Buildings, 2 Stickers, 3 Export). Stickers lives in the right Scene panel."""
+        i = int(i)
+        self.tabs.setCurrentIndex(i)
+        if i == 2:
+            self.show_sticker_workflow()
+        elif hasattr(self, "right_panel") and self.right_panel.active_page() == "stickers":
+            self.right_panel.set_page("scene")
 
-    def _show_step(self, i):
-        """A click on a step or on Export: leave Present and open the step panel if it was closed, then show the
-        step's page (a page in a hidden panel would show nothing)."""
+    def show_sticker_workflow(self):
+        """Show and focus the combined Sticker workflow in the right-side Scene panel (never the removed Workflow dock)."""
+        if hasattr(self, "tabs") and self.tabs.currentIndex() != 2:
+            self.tabs.setCurrentIndex(2)
+        if not hasattr(self, "right_panel"):
+            return
+        self.right_panel.set_page("stickers")
+        if not self.is_presenting and hasattr(self, "scene_dock"):
+            key = self.current_panel() if hasattr(self, "current_panel") else None
+            if key is not None and hasattr(self, "tray_dock") and self._same_column(self.scene_dock, self.tray_dock):
+                self._scene_return = False
+                self.tray_actions[key].setChecked(False)
+            if self.scene_dock.isHidden():
+                self.scene_dock.show()
+            self.scene_dock.raise_()
+
+    def _scene_panel_page_changed(self, page: str):
+        """Keep the internal step index and Ctrl+V sticker paste in sync with the right panel's Scene | Stickers switch."""
+        if not hasattr(self, "tabs"):
+            return
+        if page == "stickers":
+            if self.tabs.currentIndex() != 2:
+                self.tabs.setCurrentIndex(2)
+        elif self.tabs.currentIndex() == 2:
+            self.tabs.setCurrentIndex(1)
+
+    def _export_clicked(self):
+        """Top bar Export button: leave Present and open the Export dialog."""
         if self.is_presenting:
             self.leave_present()
-        if not self.dock.isVisible():
-            self.dock.show()
+        self.export_dialog()
+
+    def _show_step(self, i):
+        """A click on a workflow step: leave Present, then go to the step (never re-opening the removed Workflow dock)."""
+        if self.is_presenting:
+            self.leave_present()
         self.go_to_step(i)
 
     def refresh_steps(self):
@@ -1614,12 +1648,13 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
         self.tabs.addTab(self._scroll(self._outline_tab()), "2 · Outlines")
         self.tabs.addTab(self._scroll(self._sticker_tab()), "3 · Stickers")
         self.tabs.addTab(self._scroll(self._export_tab()), "4 · Export")
-        self.tabs.tabBar().hide()  # the step bar in the top bar picks the page
-        # a card of liquid glass floating over the 3D view's left side (× folds it; the top bar's button brings it back)
+        self.tabs.tabBar().hide()
+        # Kept hidden in memory for internal state compatibility; the left floating Workflow window is removed and
+        # the Sticker workflow lives in the right-side Scene panel (self.scene_dock).
         dock = FloatPanel("Workflow", self.plotter.interactor.parentWidget(), "left", "workflow")
         dock.setWidget(self.tabs)
         dock.setMinimumWidth(250)
-        dock.show()
+        dock.hide()
         self.dock = dock
 
     # ------------------------------------------------------------------ step pages
@@ -1940,9 +1975,14 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
         self._page_end(v, 1, "Stickers")
         return w
 
-    def _sticker_tab(self):
+    def _build_sticker_workflow(self):
+        """Combined Sticker workflow (library, upload, text, paste box, Done placing, Facade from photos, hint),
+        hosted inside the right-side Scene panel window."""
         w = QtWidgets.QWidget()
+        w.setObjectName("StickerWorkflow")
         v = QtWidgets.QVBoxLayout(w)
+        v.setContentsMargins(8, 6, 8, 8)
+        v.setSpacing(8)
         v.addWidget(self._heading("Add stickers", "Logos, signs and pictures, placed on the walls and roofs."))
 
         # the sticker library, kept on disk between sessions (starter stickers on the very first run)
@@ -1970,6 +2010,14 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
         v.addWidget(self.facade_btn)
         self.step_hints[2] = HintCard()
         v.addWidget(self.step_hints[2])
+        v.addStretch(1)
+        return w
+
+    def _sticker_tab(self):
+        w = QtWidgets.QWidget()
+        v = QtWidgets.QVBoxLayout(w)
+        # Build the visible Sticker workflow container for self.scene_dock (right panel window)
+        self.sticker_workflow = self._build_sticker_workflow()
 
         # Select / Place / Move sticker: kept in step with the tool rail, which is the visible way to choose
         g = QtWidgets.QGroupBox("Mouse click on the model")
@@ -2249,7 +2297,7 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
         self.top_bar.step_bar.stepClicked.connect(self._show_step)
         self.top_bar.framingClicked.connect(self.open_manual_framing)
         self.top_bar.automationClicked.connect(self.open_smart_automations)
-        self.top_bar.exportClicked.connect(lambda: self._show_step(3))
+        self.top_bar.exportClicked.connect(self._export_clicked)
         self.top_bar.themeToggled.connect(self.show_theme_picker)
         self.tabs.currentChanged.connect(lambda *_: self.refresh_steps())
         self.tabs.currentChanged.connect(lambda *_: motion.fade_in(self.tabs.currentWidget(), rise=8))
@@ -2452,31 +2500,35 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
         tray_cust_act.setToolTip("Adjust icon size (px) and arrange or show/hide panel icons")
         panels = m.addMenu("Panels")
         self.scene_side_actions, self.workflow_side_actions = {}, {}
-        for dock, title, acts in ((self.scene_dock, "Scene tree", self.scene_side_actions),
-                                  (self.dock, "Workflow panel", self.workflow_side_actions)):
+        for dock, title, acts, in_menu in ((self.scene_dock, "Scene tree", self.scene_side_actions, True),
+                                           (self.dock, "Workflow panel", self.workflow_side_actions, False)):
             g = QtGui.QActionGroup(self)
             for side in ("left", "right"):
                 act = QtGui.QAction(f"{title} on the {side}", self, checkable=True)
                 act.triggered.connect(lambda _=False, d=dock, s=side: self.set_panel_side(d, s))
                 g.addAction(act)
-                panels.addAction(act)
+                if in_menu:
+                    panels.addAction(act)
                 acts[side] = act
-            panels.addSeparator()
+            if in_menu:
+                panels.addSeparator()
         panels.addAction("Swap left and right", self.swap_panels)
         panels.addSeparator()
-        # fold a side away to give the 3D view the room (the two buttons before Undo in the top bar)
+        # fold the right-side Scene/Stickers panel away to give the 3D view the room (button before Undo in the top bar)
         self.side_panel_actions = {}
-        for side, key in (("left", "Ctrl+B"), ("right", "Ctrl+Alt+B")):
-            act = QtGui.QAction(f"Show the {side} panels", self, checkable=True, checked=True,
-                                shortcut=QtGui.QKeySequence(key),
+        for side, key, in_menu in (("left", "Ctrl+B", False), ("right", "Ctrl+Alt+B", True)):
+            act = QtGui.QAction(f"Show the {side} panels", self, checkable=True, checked=in_menu,
+                                shortcut=QtGui.QKeySequence(key) if in_menu else QtGui.QKeySequence(),
                                 toolTip=f"Show or hide the {side} panels: more room for the 3D view ({key})")
-            act.triggered.connect(lambda _=False, s=side: self.toggle_side_panels(s))
-            self.addAction(act)
-            panels.addAction(act)
+            act.triggered.connect(
+                lambda _=False, s=side: self.toggle_side_panels(self.scene_dock.side if s == "right" else s)
+            )
+            if in_menu:
+                self.addAction(act)
+                panels.addAction(act)
             self.side_panel_actions[side] = act
         panels.addSeparator()
         panels.addAction(self.scene_dock.toggleViewAction())
-        panels.addAction(self.dock.toggleViewAction())
         m.addAction("Toggle points", lambda: self.show_points.toggle(), "Shift+P")  # P is Push/Pull
         m.addAction("Toggle edges", lambda: self.show_outlines.toggle(), "Shift+O")  # O is Orbit
         self.show_ground = QtGui.QAction("Ground and grid", self, checkable=True, checked=True)
@@ -4100,7 +4152,8 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
     def swap_panels(self):
         left = self.scene_dock.side == "left"
         self.set_panel_side(self.scene_dock, "right" if left else "left")
-        self.set_panel_side(self.dock, "left" if left else "right")
+        self.dock.set_side("left" if left else "right")
+        self._sync_panel_actions()
 
     def _sync_panel_actions(self, *_):
         for dock, acts in ((self.scene_dock, self.scene_side_actions), (self.dock, self.workflow_side_actions)):
@@ -4158,7 +4211,7 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
     PANEL_WIDTHS = {"left": 0, "right": 256}  # left: as narrow as its pages allow; both can be dragged wider
 
     def _panel_docks(self):
-        return [d for d in (self.dock, self.scene_dock, getattr(self, "tray_dock", None),
+        return [d for d in (self.scene_dock, getattr(self, "tray_dock", None),
                             getattr(self, "default_tray", None)) if d is not None]  # + ui/default_tray.py
 
     def _side_docks(self, side):
@@ -4195,7 +4248,7 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
     def _unfold_side(self, side):
         docks, key, scene_return = self._folded.pop(side, None) or (None, None, False)
         if docks is None:  # nothing folded on this side yet: bring its usual panels
-            docks = [d for d in (self.dock, self.scene_dock) if d in self._side_docks(side)]
+            docks = [d for d in (self.scene_dock,) if d in self._side_docks(side)]
         docks = [d for d in docks if d in self._side_docks(side)]  # still on this side
         for d in docks:
             d.show()
@@ -4207,25 +4260,26 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
                 d.set_width(self._panel_widths[side])
 
     def _sync_side_buttons(self, *_):
-        """The top bar's two panel buttons (and their ☰ View › Panels entries) follow what each side shows."""
+        """The top bar's panel toggle button (and its ☰ View › Panels entry) follows the right-side Scene/tray panel."""
         acts = getattr(self, "side_panel_actions", None)
         if not acts or not hasattr(self, "tray_dock"):
             return
         for side, act in acts.items():
-            act.setChecked(self.side_shown(side))
+            target = self.scene_dock.side if side == "right" else side
+            act.setChecked(self.side_shown(target))
 
     def _init_panel_layout(self):
-        """Narrow side panels, kept as they were left: each side open or folded, and its width."""
+        """Narrow right-side Scene panel, kept as it was left: open or folded, and its width."""
         self._folded = {}
         self._panel_widths = dict(self.PANEL_WIDTHS)
-        need = self._workflow_need()
-        self.dock.setMinimumWidth(need)  # every step page fits: no sideways scrolling, no cut-off buttons
-        self._panel_widths["left"] = need
+        need = self._scene_need()
+        self.scene_dock.setMinimumWidth(need)  # the Scene tree and combined Stickers workflow fit without sideways scrolling
+        self._panel_widths["right"] = max(self._panel_widths["right"], need)
         saved = store.panel_layout()
         for side in ("left", "right"):
             w = saved[f"{side}_width"]
             if w:
-                self._panel_widths[side] = min(max(w, need if side == "left" else 220), 640)
+                self._panel_widths[side] = min(max(w, need), 640)
         for side in ("left", "right"):
             for d in self._side_docks(side):
                 d.set_width(self._panel_widths[side])
@@ -4241,11 +4295,20 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
         for side in ("left", "right"):
             if not saved[side] and self.side_shown(side):
                 self._fold_side(side)
-        self.top_bar.add_panel_toggles(self.side_panel_actions["left"], self.side_panel_actions["right"])
+        self.top_bar.add_panel_toggles(None, self.side_panel_actions["right"])
         self._sync_side_buttons()
 
+    def _scene_need(self) -> int:
+        """The narrowest the Scene panel can be with the Stickers workflow still fitting beside its scroll bar."""
+        wf = getattr(self, "sticker_workflow", None)
+        if wf is None:
+            return 220
+        scroll = getattr(self.right_panel, "_sticker_scroll", None)
+        bar = scroll.verticalScrollBar().sizeHint().width() if scroll is not None else 12
+        return max(220, wf.minimumSizeHint().width() + bar + 22)
+
     def _workflow_need(self) -> int:
-        """The narrowest the Workflow panel can be with every step page still fitting beside its scroll bar."""
+        """Legacy helper: width needed for the hidden Workflow tabs."""
         widest = max(self.tabs.widget(i).widget().minimumSizeHint().width() for i in range(self.tabs.count()))
         bar = self.tabs.widget(0).verticalScrollBar().sizeHint().width()
         return widest + bar + 22  # + the card's margins and edge
@@ -4292,7 +4355,9 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
         self.right_panel = RightPanel(w, {"sticker": self._build_sticker_box(),
                                           "building": self._build_building_box(),
                                           "drawing": self._build_drawing_box(),
-                                          "sun": self._build_sun_box()})
+                                          "sun": self._build_sun_box()},
+                                      sticker_workflow=self.sticker_workflow)
+        self.right_panel.pageChanged.connect(self._scene_panel_page_changed)
         dock = FloatPanel("Scene", self.plotter.interactor.parentWidget(), "right", "scene")  # glass card, right side
         dock.setWidget(self.right_panel)
         dock.setMinimumWidth(220)

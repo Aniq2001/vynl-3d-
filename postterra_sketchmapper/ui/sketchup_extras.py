@@ -229,6 +229,12 @@ class SketchUpExtras:
         self.hide_others_act = action("Hide Others", self.hide_others, tip="Hide everything but what is selected")
         self.unhide_last_act = action("Unhide Last", self.unhide_last)
         self.unhide_all_act = action("Unhide All", self.unhide_all)
+        self.show_hidden_act = action(
+            "Hidden Objects", lambda: self.set_show_hidden_objects(self.show_hidden_act.isChecked()),
+            tip="Show what is hidden as see-through shapes", checkable=True)
+        self.two_point_act = action(
+            "Two-Point Perspective", lambda: self.set_two_point_perspective(self.two_point_act.isChecked()),
+            tip="Upright edges stay upright, until you orbit", checkable=True)
         self.delete_guides_act = action("Delete Guides", self.delete_guides, tip="Remove every Tape Measure guide")
         self.zoom_selection_act = action("Zoom Selection", self.zoom_selection, ["Shift+W"],
                                          "Zoom Selection (Shift+W): fill the view with what is selected")
@@ -256,6 +262,8 @@ class SketchUpExtras:
             unhide.addAction(self.unhide_all_act)
             edit.addAction(self.delete_guides_act)
         view = menus.get("View")
+        if view is not None:
+            view.addAction(self.show_hidden_act)
         cam = next((a.menu() for a in view.actions() if a.menu() is not None
                     and a.menu().title().replace("&", "") == "Camera"), None) if view is not None else None
         if cam is not None:
@@ -268,6 +276,7 @@ class SketchUpExtras:
             cam.addSeparator()
             cam.addAction(self.parallel_act)
             cam.addAction(self.perspective_act)
+            cam.addAction(self.two_point_act)
             cam.addAction(self.fov_act)
 
     def _standard_views_menu(self, parent):
@@ -776,6 +785,8 @@ class SketchUpExtras:
         """Camera > Parallel Projection (no perspective: lines stay parallel, sizes read true) or Perspective. The
         view keeps showing the same part of the model."""
         on = bool(on)
+        if getattr(self, "_two_point_active", False):
+            self.set_two_point_perspective(False)
         self.parallel_3d = on
         (self.parallel_act if on else self.perspective_act).setChecked(True)
         view = self.main_view
@@ -843,6 +854,10 @@ class SketchUpExtras:
 
     def _camera_settled(self):
         state = self._cam_seen
+        if getattr(self, "_two_point_active", False):  # orbited, or another view: the uprights lean again
+            cam = self._main_camera()
+            if abs(cam.GetDirectionOfProjection()[2]) > 1e-3 or cam.GetParallelProjection():
+                self.set_two_point_perspective(False)
         if state is None or (self._cam_history and self._cam_history[self._cam_at] == state):
             return
         del self._cam_history[self._cam_at + 1:]

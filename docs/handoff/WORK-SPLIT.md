@@ -1,0 +1,24 @@
+# Who is working on what (Claude and Antigravity share this folder)
+
+Read this first, and write your line here before you edit. One writer per file at a time.
+Auto-sync commits every 5 minutes and live update ships each commit to installed copies, so every save must leave the app working.
+
+## Done, 2026-12-16, by Claude: the new SketchUp tools are wired into the window
+Freehand, Arc, Pie, Outliner, Two-Point Perspective, Hidden Objects and the Fog panel are connected in `gui.py`,
+`ui/su_keys.py` and `ui/sketchup_extras.py`. Tests: `tests/test_su_new_tools.py`. Do not wire them in again.
+- Hide / Unhide from the Outliner and from the Edit menu share one history (`_su_hidden_stack` is `_hide_history`).
+- `_shift_held` was defined twice; the copy in `ui/mappaint.py` is gone. `tests/test_window_parts.py` catches such
+  clashes: run it after adding any window method.
+
+## Open, for Antigravity: make Fog fade with distance
+File: `ui/sketchup_pro_panels.py`, `_supro_apply_fog`. Today it only recolours the sky and the ambient light: far
+buildings look the same with Fog on and off.
+Done means:
+- things before Start are clear, things past End are the fog colour, and it changes smoothly between them;
+- the buildings, the ground, models with pictures on them and scan points all fade;
+- turning Fog off gives back exactly the old picture;
+- a test compares the pixels of a near and a far building with Fog on and off;
+- orbiting stays as fast with Fog off.
+Edit only that file and its test. Write here when you start and when you finish.
+
+## Claude keeps: full test run, checking what the other sessions changed, merging Aniq's branches, the setup installer

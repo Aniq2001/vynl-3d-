@@ -108,6 +108,8 @@ class SketchUpProPanels:
             self.hidden_ids = set()
         if not hasattr(self, "hidden_models"):
             self.hidden_models = set()
+        if isinstance(getattr(self, "_hide_history", None), list):
+            self._su_hidden_stack = self._hide_history  # one history with Edit > Hide / Unhide Last
 
     def _supro_ensure_state(self):
         if not hasattr(self, "_fog_state") or not hasattr(self, "_su_hidden_stack"):
@@ -1004,7 +1006,7 @@ class SketchUpProPanels:
             return 0
         hidden_b.update(new_b)
         hidden_m.update(new_m)
-        self._su_hidden_stack.append((new_b, new_m))
+        self._su_hidden_stack.append((set(new_b), set(new_m)))
 
         if hasattr(self, "_set_selection") and hasattr(self, "_selected_building_ids"):
             rem_b = set(self._selected_building_ids()) - set(new_b)

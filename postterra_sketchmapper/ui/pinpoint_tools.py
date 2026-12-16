@@ -118,7 +118,7 @@ class PinpointDotOverlay(QtWidgets.QWidget):
 
         if self.x() != wx or self.y() != wy:
             self.move(wx, wy)
-        if not self.isVisible():
+        if self.isHidden() or not self.isVisible():
             self.show()
             self.raise_()
 
@@ -412,7 +412,7 @@ class PinpointTools:
         """Update and display the live pinpoint dot + pill badge at *hit*'s 3D world position."""
         if hit is None:
             overlay = getattr(self, "_pp_overlay", None)
-            if overlay is not None and overlay.isVisible():
+            if overlay is not None and not overlay.isHidden():
                 overlay.hide()
             return
         if ren is None:
@@ -424,13 +424,13 @@ class PinpointTools:
         xy, front = proj(np.asarray(hit.point, dtype=np.float64).reshape(1, 3))
         if not len(front) or not bool(front[0]) or not np.all(np.isfinite(xy[0])):
             overlay = getattr(self, "_pp_overlay", None)
-            if overlay is not None and overlay.isVisible():
+            if overlay is not None and not overlay.isHidden():
                 overlay.hide()
             return
         pos, bounds = self._pp_display_to_parent(float(xy[0, 0]), float(xy[0, 1]), ren)
         if pos is None:
             overlay = getattr(self, "_pp_overlay", None)
-            if overlay is not None and overlay.isVisible():
+            if overlay is not None and not overlay.isHidden():
                 overlay.hide()
             return
         overlay = self._pp_ensure_overlay()
@@ -554,5 +554,5 @@ class PinpointTools:
         """Hide the live pinpoint dot overlay immediately and clear last hit state."""
         self._pp_last = None
         overlay = getattr(self, "_pp_overlay", None)
-        if overlay is not None and overlay.isVisible():
+        if overlay is not None and not overlay.isHidden():
             overlay.hide()

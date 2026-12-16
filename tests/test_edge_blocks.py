@@ -3,6 +3,7 @@ import numpy as np
 import pytest
 from shapely.geometry import Polygon, box
 
+from postterra_sketchmapper.roofs import RoofSpec
 from postterra_sketchmapper.ui.edge_blocks import EdgeBlocks, joined
 
 
@@ -27,7 +28,15 @@ def win(qapp, tmp_path, monkeypatch):
     monkeypatch.setenv("POSTTERRA_HOME", str(tmp_path / "home"))
     from postterra_sketchmapper import gui
 
+    made = []  # the meshes as they are handed to the view
+
+    def keep(blocks, colours):
+        made.append(joined(blocks, colours))
+        return made[-1]
+
+    monkeypatch.setattr(gui, "joined", keep)
     w = gui.MainWindow()
+    w.made = made
     w.synchronous = True
     w._create_building(box(0, 0, 10, 6))
     w._create_building(box(20, 0, 26, 8))
@@ -38,7 +47,8 @@ def win(qapp, tmp_path, monkeypatch):
 
 
 def _drawn(w):
-    return w.outline_actor.GetMapper().GetInput()
+    assert w.outline_actor is not None
+    return w.made[-1]
 
 
 def _fresh(w):
@@ -68,7 +78,7 @@ def test_every_change_shows_in_the_edges(win):
     prj.move_items([b], [], 3.0, 1.0, 0.5)  # a move
     win._after_model_change()
     assert _same(win)
-    win.project.add_roof(c, "gable") if hasattr(win.project, "add_roof") else None
+    prj.set_roof(a, RoofSpec(kind="gable"))
     win._after_model_change()
     assert _same(win)
     win.set_building_hidden(a, True)
@@ -90,7 +100,7 @@ def test_a_click_works_out_no_line_again(win, monkeypatch):
     a = win.project.buildings[0].id
     win._set_selection({a}, set())
     assert asked and all(x == [a] for x in asked), "the other buildings' edges were worked out again"
-    assert win.highlight_actor is not None and _drawn(win).GetNumberOfPoints() > 0
+    assert win.highlight_actor is not None and _drawn(win).n_points > 0
 
 
 def test_tag_colours_still_follow(win):

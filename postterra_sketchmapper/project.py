@@ -52,10 +52,12 @@ KNOWN_KEYS = frozenset({
     "version", "source", "title", "description", "up_axis", "bin_layout", "offset", "location", "earth_dz",
     "map_size", "map_terrain", "axes", "outline_params", "buildings", "built_3d", "colors", "textures",
     "building_textures", "building_face_textures",
-    "stickers", "layers", "current_layer", "tag_folders", "fog", "annotations", "scenes", "models", "groups",
-    "definitions", "dimensions", "guides", "guide_points", "scan_turn", "attached", "compact", "sheets", "survey_points", "contours",
-    "profiles", "rooms",
+    "stickers", "layers", "current_layer", "tag_folders", "fog", "annotations", "text_labels", "scenes", "models",
+    "groups", "definitions", "dimensions", "guides", "guide_points", "scan_turn", "attached", "compact", "sheets",
+    "survey_points", "contours", "profiles", "rooms",
+    "section_planes", "section_plane", "section_fill_enabled", "section_fill_color",
 })
+DEFAULT_SECTION_FILL_COLOR = "#262b33"
 DEFAULT_LAYER = "0"
 LAYER_DASHES = ("Default", "Dashed", "Dotted", "Dash-Dot", "Long Dash")
 LAYER_PALETTE = [(231, 111, 81), (42, 157, 143), (233, 196, 106), (69, 123, 157), (244, 162, 97),
@@ -498,6 +500,174 @@ def _xy_matrix(m2x3) -> np.ndarray:
     return a
 
 
+def _norm_hex_color(color, default: str = DEFAULT_SECTION_FILL_COLOR) -> str:
+    """Normalize a hex string or RGB tuple/list to ``#rrggbb``."""
+    if isinstance(color, str):
+        s = color.strip()
+        if s.startswith("#"):
+            h = s[1:]
+            if len(h) == 3 and all(c in "0123456789abcdefABCDEF" for c in h):
+                return "#" + "".join(c * 2 for c in h.lower())
+            if len(h) == 6 and all(c in "0123456789abcdefABCDEF" for c in h):
+                return "#" + h.lower()
+        return default
+    try:
+        vals = list(color)
+        if len(vals) >= 3:
+            rgb = [max(0, min(255, int(round(float(v) * 255.0 if isinstance(v, float) and 0.0 <= v <= 1.0
+                                             and any(0.0 < x < 1.0 for x in vals[:3]) else float(v)))))
+                   for v in vals[:3]]
+            return f"#{rgb[0]:02x}{rgb[1]:02x}{rgb[2]:02x}"
+    except (TypeError, ValueError):
+        pass
+    return default
+
+
+def _section_symbol_for_index(idx: int) -> str:
+    """0 -> 'A', ..., 25 -> 'Z', 26 -> 'AA', ..."""
+    n = max(0, int(idx))
+    chars = []
+    while True:
+        chars.append(chr(ord("A") + (n % 26)))
+        n = n // 26 - 1
+        if n < 0:
+            break
+    return "".join(reversed(chars))
+
+
+def _norm_vec3(v, name: str) -> list[float]:
+    arr = np.asarray(v, dtype=float).reshape(-1)
+    if len(arr) < 3 or not np.all(np.isfinite(arr[:3])):
+        raise ValueError(f"Invalid 3D vector for {name}.")
+    return [float(arr[0]), float(arr[1]), float(arr[2])]
+
+
+def _norm_unit3(v) -> list[float]:
+    arr = np.asarray(v, dtype=float).reshape(-1)
+    if len(arr) < 3 or not np.all(np.isfinite(arr[:3])):
+        raise ValueError("Invalid section plane normal.")
+    vec = arr[:3]
+    L = float(np.linalg.norm(vec))
+    if not math.isfinite(L) or L < 1e-12:
+        raise ValueError("Section plane normal cannot be zero.")
+    vec = vec / L
+    return [float(vec[0]), float(vec[1]), float(vec[2])]
+
+
+def _copy_section_plane(sp: dict) -> dict:
+    return {
+        "id": int(sp["id"]),
+        "name": str(sp["name"]),
+        "symbol": str(sp["symbol"]),
+        "origin": [float(c) for c in sp["origin"][:3]],
+        "normal": [float(c) for c in sp["normal"][:3]],
+        "active": bool(sp.get("active", True)),
+        "visible": bool(sp.get("visible", True)),
+    }
+
+
+def _section_plane_from_doc(raw, fallback_id: int = 1, fallback_symbol: str = "A") -> dict | None:
+    if not isinstance(raw, dict):
+        return None
+    try:
+        origin = _norm_vec3(raw["origin"], "origin")
+        normal = _norm_unit3(raw["normal"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    try:
+        sid = int(raw.get("id", fallback_id))
+    except (TypeError, ValueError):
+        sid = fallback_id
+    if sid <= 0:
+        sid = fallback_id
+    sym = str(raw.get("symbol", "") or fallback_symbol).strip()[:8] or fallback_symbol
+    name = str(raw.get("name", "") or f"Section {sym}").strip() or f"Section {sym}"
+    return {
+        "id": sid,
+        "name": name,
+        "symbol": sym,
+        "origin": origin,
+        "normal": normal,
+        "active": bool(raw.get("active", True)),
+        "visible": bool(raw.get("visible", True)),
+    }
+
+
+def _load_section_planes_doc(doc: dict) -> list[dict]:
+    raw_list = doc.get("section_planes")
+    out: list[dict] = []
+    if isinstance(raw_list, list):
+        used_ids: set[int] = set()
+        for idx, item in enumerate(raw_list):
+            fb_id = max(used_ids, default=0) + 1
+            sp = _section_plane_from_doc(item, fallback_id=fb_id, fallback_symbol=_section_symbol_for_index(idx))
+            if sp is None:
+                continue
+            if sp["id"] in used_ids:
+                sp["id"] = fb_id
+            used_ids.add(sp["id"])
+            out.append(sp)
+        return out
+    # Backward compatibility with legacy single top-level "section_plane" dict
+    legacy = _section_plane_from_doc(doc.get("section_plane"), fallback_id=1, fallback_symbol="A")
+    if legacy is not None:
+        return [legacy]
+    return []
+
+
+def _copy_annotation(a: dict) -> dict:
+    out = {"text": str(a["text"]), "point": [float(c) for c in a["point"][:3]]}
+    if a.get("owner"):
+        out["owner"] = [str(a["owner"][0]), int(a["owner"][1])]
+    if a.get("anchor") is not None:
+        out["anchor"] = [float(c) for c in a["anchor"][:3]]
+    if a.get("leader_end") is not None:
+        out["leader_end"] = [float(c) for c in a["leader_end"][:3]]
+    if a.get("auto_kind"):
+        out["auto_kind"] = str(a["auto_kind"])
+    return out
+
+
+def _annotation_from_doc(a) -> dict | None:
+    if not isinstance(a, dict) or "text" not in a:
+        return None
+    pt_raw = a.get("point", a.get("leader_end", a.get("anchor")))
+    if pt_raw is None:
+        return None
+    try:
+        pt = _norm_vec3(pt_raw, "point")
+    except (TypeError, ValueError):
+        return None
+    out: dict = {"text": str(a["text"]), "point": pt}
+    if a.get("owner") and isinstance(a["owner"], (list, tuple)) and len(a["owner"]) >= 2:
+        try:
+            out["owner"] = [str(a["owner"][0]), int(a["owner"][1])]
+        except (TypeError, ValueError):
+            pass
+    if a.get("anchor") is not None:
+        try:
+            out["anchor"] = _norm_vec3(a["anchor"], "anchor")
+        except (TypeError, ValueError):
+            pass
+    if a.get("leader_end") is not None:
+        try:
+            out["leader_end"] = _norm_vec3(a["leader_end"], "leader_end")
+        except (TypeError, ValueError):
+            pass
+    if a.get("auto_kind"):
+        out["auto_kind"] = str(a["auto_kind"])
+    return out
+
+
+def _load_annotations_doc(doc: dict) -> list[dict]:
+    raw = doc.get("annotations")
+    if not isinstance(raw, list):
+        raw = doc.get("text_labels")
+    if not isinstance(raw, list):
+        return []
+    return [item for row in raw if (item := _annotation_from_doc(row)) is not None]
+
+
 def _labels_of(prj, bids, mids) -> dict:
     """The text labels on these buildings or models, for a pose (turning.py)."""
     from . import turning
@@ -583,7 +753,10 @@ class Project(GroupOps):
         self.building_textures: dict[int, dict[str, SurfaceTexture]] = {}  # building id -> overrides
         self.building_face_textures: dict[int, dict[str, SurfaceTexture]] = {}  # building id -> {face_key: tex}
         self.stickers: list[Sticker] = []
-        self.annotations: list[dict] = []  # text labels: {"text", "point": [x, y, z]}
+        self.annotations: list[dict] = []  # text labels / leader callouts
+        self.section_planes: list[dict] = []  # SketchUp named section planes
+        self.section_fill_enabled: bool = True
+        self.section_fill_color: str = DEFAULT_SECTION_FILL_COLOR
         self.dimensions: list[dict] = []  # dimensions that stay in the model (dimensions.py)
         self.measurements: list[dict] = []  # the Measure tool's distances {"a", "b"}: undone, never saved
         self.guides: list[dict] = []  # Tape Measure guide lines {"p": xy, "u": xy, "z"}: undone, never saved
@@ -649,7 +822,10 @@ class Project(GroupOps):
             "current_layer": self.current_layer,
             "tag_folders": list(self.tag_folders),
             "fog": copy.deepcopy(self.fog) if self.fog else {},
-            "annotations": [dict(a, point=list(a["point"])) for a in self.annotations],
+            "annotations": [_copy_annotation(a) for a in self.annotations],
+            "section_planes": [_copy_section_plane(sp) for sp in self.section_planes],
+            "section_fill_enabled": bool(self.section_fill_enabled),
+            "section_fill_color": str(self.section_fill_color),
             "dimensions": [dims.copy_dimension(d) for d in self.dimensions],
             "measurements": [{"a": list(m["a"]), "b": list(m["b"])} for m in self.measurements],
             "guides": _copy_guides(self.guides), "guide_points": [np.array(q, float) for q in self.guide_points],
@@ -679,7 +855,10 @@ class Project(GroupOps):
         self.current_layer = s.get("current_layer", DEFAULT_LAYER)
         self.tag_folders = list(s.get("tag_folders", []))
         self.fog = copy.deepcopy(s["fog"]) if s.get("fog") else {}
-        self.annotations = [dict(a, point=list(a["point"])) for a in s.get("annotations", [])]
+        self.annotations = [_copy_annotation(a) for a in s.get("annotations", [])]
+        self.section_planes = [_copy_section_plane(sp) for sp in s.get("section_planes", [])]
+        self.section_fill_enabled = bool(s.get("section_fill_enabled", True))
+        self.section_fill_color = str(s.get("section_fill_color", DEFAULT_SECTION_FILL_COLOR))
         self.dimensions = [dims.copy_dimension(d) for d in s.get("dimensions", [])]
         self.measurements = [{"a": list(m["a"]), "b": list(m["b"])} for m in s.get("measurements", [])]
         self.guides = _copy_guides(s.get("guides", []))
@@ -845,6 +1024,9 @@ class Project(GroupOps):
         self.tag_folders = []
         self.fog = {}
         self.annotations = []
+        self.section_planes = []
+        self.section_fill_enabled = True
+        self.section_fill_color = DEFAULT_SECTION_FILL_COLOR
         self.dimensions = []  # dimensions that stay in the model (dimensions.py)
         self.measurements = []  # the Measure tool's distances
         self.guides, self.guide_points = [], []  # and its guides (a new or opened design has none)
@@ -860,22 +1042,266 @@ class Project(GroupOps):
         self.file_path = None  # a new design: Save asks for its name
         self._saved_side = self._side_state()
 
+    # ------------------------------------------------------------------ section planes
+    @property
+    def section_plane(self) -> dict | None:
+        """Backward-compatible single active section plane (or None if none active)."""
+        for sp in self.section_planes:
+            if sp.get("active", True):
+                return sp
+        return None
+
+    @section_plane.setter
+    def section_plane(self, value):
+        if value is None:
+            self.section_planes = []
+            return
+        sp = _section_plane_from_doc(value, fallback_id=1, fallback_symbol="A")
+        if sp is None:
+            raise ValueError("Invalid section plane.")
+        self.section_planes = [sp]
+
+    def _next_section_id(self) -> int:
+        return max((int(sp["id"]) for sp in self.section_planes), default=0) + 1
+
+    def _next_section_symbol(self) -> str:
+        used = {str(sp.get("symbol", "")).upper() for sp in self.section_planes}
+        idx = 0
+        while True:
+            sym = _section_symbol_for_index(idx)
+            if sym not in used:
+                return sym
+            idx += 1
+
+    def section_plane_by_id(self, sid: int) -> dict | None:
+        sid = int(sid)
+        for sp in self.section_planes:
+            if int(sp["id"]) == sid:
+                return sp
+        return None
+
+    def active_section_planes(self) -> list[dict]:
+        return [sp for sp in self.section_planes if sp.get("active", True)]
+
+    def add_section_plane(
+        self,
+        origin,
+        normal,
+        name: str | None = None,
+        symbol: str | None = None,
+        *,
+        active: bool = True,
+        visible: bool = True,
+        checkpoint: bool = True,
+    ) -> dict:
+        """Add a named section plane (one undo step unless *checkpoint* is False). Returns its dict."""
+        o = _norm_vec3(origin, "origin")
+        n = _norm_unit3(normal)
+        sym = (str(symbol).strip()[:8] if symbol is not None else "") or self._next_section_symbol()
+        nm = (str(name).strip() if name is not None else "") or f"Section {sym}"
+        if checkpoint:
+            self.checkpoint()
+        sp = {
+            "id": self._next_section_id(),
+            "name": nm,
+            "symbol": sym,
+            "origin": o,
+            "normal": n,
+            "active": bool(active),
+            "visible": bool(visible),
+        }
+        self.section_planes.append(sp)
+        return sp
+
+    def update_section_plane(
+        self,
+        sid: int,
+        *,
+        name: str | None = None,
+        symbol: str | None = None,
+        origin=None,
+        normal=None,
+        active: bool | None = None,
+        visible: bool | None = None,
+        checkpoint: bool = True,
+    ) -> dict:
+        """Modify an existing section plane by id (one undo step unless *checkpoint* is False)."""
+        sp = self.section_plane_by_id(sid)
+        if sp is None:
+            raise ValueError(f"There is no section plane #{sid}.")
+        new_o = _norm_vec3(origin, "origin") if origin is not None else None
+        new_n = _norm_unit3(normal) if normal is not None else None
+        if checkpoint:
+            self.checkpoint()
+            sp = self.section_plane_by_id(sid)
+        if name is not None and str(name).strip():
+            sp["name"] = str(name).strip()
+        if symbol is not None and str(symbol).strip():
+            sp["symbol"] = str(symbol).strip()[:8]
+        if new_o is not None:
+            sp["origin"] = new_o
+        if new_n is not None:
+            sp["normal"] = new_n
+        if active is not None:
+            sp["active"] = bool(active)
+        if visible is not None:
+            sp["visible"] = bool(visible)
+        return sp
+
+    def set_section_plane_active(self, sid: int, active: bool, *, checkpoint: bool = True) -> dict:
+        return self.update_section_plane(sid, active=bool(active), checkpoint=checkpoint)
+
+    def set_section_plane_visible(self, sid: int, visible: bool, *, checkpoint: bool = True) -> dict:
+        return self.update_section_plane(sid, visible=bool(visible), checkpoint=checkpoint)
+
+    def reverse_section_plane(self, sid: int, *, checkpoint: bool = True) -> dict:
+        sp = self.section_plane_by_id(sid)
+        if sp is None:
+            raise ValueError(f"There is no section plane #{sid}.")
+        rev = [-float(c) for c in sp["normal"][:3]]
+        return self.update_section_plane(sid, normal=rev, checkpoint=checkpoint)
+
+    def remove_section_plane(self, sid: int, *, checkpoint: bool = True) -> dict:
+        sid = int(sid)
+        idx = next((i for i, sp in enumerate(self.section_planes) if int(sp["id"]) == sid), None)
+        if idx is None:
+            raise ValueError(f"There is no section plane #{sid}.")
+        if checkpoint:
+            self.checkpoint()
+        return self.section_planes.pop(idx)
+
+    def clear_section_planes(self, *, checkpoint: bool = True) -> int:
+        n = len(self.section_planes)
+        if not n:
+            return 0
+        if checkpoint:
+            self.checkpoint()
+        self.section_planes = []
+        return n
+
+    def set_section_fill(self, enabled: bool | None = None, color=None, *, checkpoint: bool = True):
+        """Toggle live 3D section cut fill and/or set its poche colour (one undo step)."""
+        new_enabled = self.section_fill_enabled if enabled is None else bool(enabled)
+        new_color = self.section_fill_color if color is None else _norm_hex_color(color, self.section_fill_color)
+        if new_enabled == self.section_fill_enabled and new_color == self.section_fill_color:
+            return
+        if checkpoint:
+            self.checkpoint()
+        self.section_fill_enabled = new_enabled
+        self.section_fill_color = new_color
+
+    def set_section(self, origin, normal, *, checkpoint: bool = True) -> dict:
+        """Backward-compatible single-section helper: updates the active/first plane or creates Section A."""
+        target = self.section_plane or (self.section_planes[0] if self.section_planes else None)
+        if target is None:
+            return self.add_section_plane(origin, normal, active=True, visible=True, checkpoint=checkpoint)
+        return self.update_section_plane(target["id"], origin=origin, normal=normal, active=True, checkpoint=checkpoint)
+
     # ------------------------------------------------------------------ text labels and scenes
-    def add_annotation(self, text: str, point) -> int:
-        """A text label at a point (one undo step). Returns its index. A label put on a building or a model goes
-        with it when it is moved, turned, scaled or mirrored (turning.py)."""
+    @property
+    def text_labels(self) -> list[dict]:
+        """Backward-compatible alias for :attr:`annotations`."""
+        return self.annotations
+
+    def add_annotation(
+        self,
+        text: str,
+        point,
+        *,
+        anchor=None,
+        leader_end=None,
+        auto_kind: str | None = None,
+        owner=None,
+    ) -> int:
+        """A text label or leader-arrow callout (one undo step). Returns its index. A label put on a building or
+        a model goes with it when it is moved, turned, scaled or mirrored (turning.py)."""
         from . import turning
 
         text = str(text).strip()
         if not text:
             raise ValueError("A text label needs some text.")
+        pt = _norm_vec3(leader_end if leader_end is not None else point, "point")
+        anc = _norm_vec3(anchor, "anchor") if anchor is not None else None
+        lend = _norm_vec3(leader_end, "leader_end") if leader_end is not None else (
+            list(pt) if anc is not None else None
+        )
         self.checkpoint()
-        label = {"text": text, "point": [float(c) for c in np.asarray(point, float)[:3]]}
-        owner = turning.label_owner(self, label["point"])
+        label: dict = {"text": text, "point": pt}
+        if anc is not None:
+            label["anchor"] = anc
+        if lend is not None:
+            label["leader_end"] = lend
+        if auto_kind:
+            label["auto_kind"] = str(auto_kind)
         if owner is not None:
-            label["owner"] = owner
+            label["owner"] = [str(owner[0]), int(owner[1])]
+        else:
+            found_owner = turning.label_owner(self, anc if anc is not None else pt)
+            if found_owner is not None:
+                label["owner"] = found_owner
         self.annotations.append(label)
         return len(self.annotations) - 1
+
+    def add_text_callout(
+        self,
+        text: str,
+        anchor,
+        leader_end=None,
+        *,
+        auto_kind: str | None = None,
+        normal=None,
+        owner=None,
+    ) -> int:
+        """Add a SketchUp-style leader-arrow text callout anchored on geometry (one undo step)."""
+        from . import section_fill as sf
+
+        anc = _norm_vec3(anchor, "anchor")
+        lend = _norm_vec3(leader_end, "leader_end") if leader_end is not None else sf.default_leader_end(
+            anc, normal=normal
+        ).tolist()
+        return self.add_annotation(
+            text,
+            lend,
+            anchor=anc,
+            leader_end=lend,
+            auto_kind=auto_kind or "note",
+            owner=owner,
+        )
+
+    def update_annotation(
+        self,
+        index: int,
+        text: str | None = None,
+        *,
+        anchor=None,
+        leader_end=None,
+        point=None,
+    ) -> dict:
+        """Edit the text or leader endpoints of an existing text label/callout (one undo step)."""
+        if not 0 <= index < len(self.annotations):
+            raise ValueError("There is no such text label.")
+        new_text = None
+        if text is not None:
+            new_text = str(text).strip()
+            if not new_text:
+                raise ValueError("A text label needs some text.")
+        new_anc = _norm_vec3(anchor, "anchor") if anchor is not None else None
+        new_lend = _norm_vec3(leader_end, "leader_end") if leader_end is not None else None
+        new_pt = _norm_vec3(point, "point") if point is not None else None
+        self.checkpoint()
+        a = self.annotations[index]
+        if new_text is not None:
+            a["text"] = new_text
+        if new_anc is not None:
+            a["anchor"] = new_anc
+        if new_lend is not None:
+            a["leader_end"] = new_lend
+            a["point"] = list(new_lend)
+        elif new_pt is not None:
+            a["point"] = new_pt
+            if "leader_end" in a:
+                a["leader_end"] = list(new_pt)
+        return a
 
     def remove_annotation(self, index: int):
         if not 0 <= index < len(self.annotations):
@@ -4224,6 +4650,11 @@ class Project(GroupOps):
             doc["tag_folders"] = list(self.tag_folders)
         if self.fog:
             doc["fog"] = copy.deepcopy(self.fog)
+        if self.section_planes:
+            doc["section_planes"] = [_copy_section_plane(sp) for sp in self.section_planes]
+        if self.section_planes or (not self.section_fill_enabled) or self.section_fill_color != DEFAULT_SECTION_FILL_COLOR:
+            doc["section_fill_enabled"] = bool(self.section_fill_enabled)
+            doc["section_fill_color"] = str(self.section_fill_color)
         if self.dimensions:  # only when there are some: files without dimensions stay as they were
             doc["dimensions"] = copy.deepcopy(self.dimensions)
         if self.guides:
@@ -4283,9 +4714,10 @@ class Project(GroupOps):
         raw_fog = doc.get("fog")
         prj.fog = copy.deepcopy(raw_fog) if isinstance(raw_fog, dict) else {}
         prj._tidy_layers(doc.get("current_layer", DEFAULT_LAYER))
-        prj.annotations = [{"text": str(a["text"]), "point": [float(c) for c in a["point"]],
-                            **({"owner": [str(a["owner"][0]), int(a["owner"][1])]} if a.get("owner") else {})}
-                           for a in doc.get("annotations", [])]
+        prj.annotations = _load_annotations_doc(doc)
+        prj.section_planes = _load_section_planes_doc(doc)
+        prj.section_fill_enabled = bool(doc.get("section_fill_enabled", True))
+        prj.section_fill_color = _norm_hex_color(doc.get("section_fill_color"), DEFAULT_SECTION_FILL_COLOR)
         prj.dimensions = [dims.copy_dimension(d) for d in doc.get("dimensions", [])]
         raw_guides = doc.get("guides")
         prj.guides = [g for row in (raw_guides if isinstance(raw_guides, list) else ())
@@ -4418,9 +4850,10 @@ class Project(GroupOps):
             if legacy_model is not None:
                 prj._add_legacy_model(legacy_model, doc.get("up_axis", "auto"))
             prj._tidy_layers(doc.get("current_layer", DEFAULT_LAYER))
-            prj.annotations = [{"text": str(a["text"]), "point": [float(c) for c in a["point"]],
-                                **({"owner": [str(a["owner"][0]), int(a["owner"][1])]} if a.get("owner") else {})}
-                               for a in doc.get("annotations", [])]
+            prj.annotations = _load_annotations_doc(doc)
+            prj.section_planes = _load_section_planes_doc(doc)
+            prj.section_fill_enabled = bool(doc.get("section_fill_enabled", True))
+            prj.section_fill_color = _norm_hex_color(doc.get("section_fill_color"), DEFAULT_SECTION_FILL_COLOR)
             prj.dimensions = [dims.copy_dimension(d) for d in doc.get("dimensions", [])]
             raw_guides = doc.get("guides")
             prj.guides = [g for row in (raw_guides if isinstance(raw_guides, list) else ())

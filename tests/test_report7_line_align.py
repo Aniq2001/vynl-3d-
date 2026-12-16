@@ -248,13 +248,12 @@ def test_rotated_building_90deg_alignment_and_geotiff_snap_exclusion(win, tmp_pa
         dtype=int,
     )
     real_3d = ModelObject(
-        id=win.project._next_model_id,
+        id=win.project._next_model_id(),
         name="Real3D",
         parts=[MeshPart(name="box", vertices=verts, faces=faces)],
         matrix=np.eye(4),
         source="real_box.obj",
     )
-    win.project._next_model_id += 1
     win.project.models.append(real_3d)
     win._after_model_change()
 
@@ -300,12 +299,13 @@ def test_rotated_building_90deg_alignment_and_geotiff_snap_exclusion(win, tmp_pa
     angle_12 = math.degrees(math.acos(np.clip(np.dot(e1, e2) / (np.linalg.norm(e1) * np.linalg.norm(e2)), -1.0, 1.0)))
     assert angle_12 == pytest.approx(90.0, abs=1e-4)
 
-    # Edge 3: aim slightly off exact c3 (1.1 deg off -u and 0.08 m off alignment with c0)
-    # Must snap exact 90.00 deg perpendicular to edge 2 AND align with pts[0] so corner 3 lands on exact c3!
-    raw_c3 = c3_exact + 0.08 * u + 0.10 * v
+    # Edge 3: aim slightly off exact closing corner (p0 + e2) along -u and v.
+    # Must snap exact 90.00 deg perpendicular to edge 2 AND align with pts[0] so corner 3 lands on exact (p0 + e2)!
+    expected_c3 = p0 + e2
+    raw_c3 = expected_c3 + 0.08 * u + 0.10 * v
     assert win._poly_click(raw_c3[0] * px_scale, raw_c3[1] * px_scale) is True
     p3 = np.asarray(win._draw_pts[-1], float)
-    assert np.allclose(p3, c3_exact, atol=1e-3), f"Expected exact corner c3={c3_exact}, got {p3}"
+    assert np.allclose(p3, expected_c3, atol=1e-6), f"Expected exact corner p0+e2={expected_c3}, got {p3}"
 
     e3 = p3 - p2
     angle_23 = math.degrees(math.acos(np.clip(np.dot(e2, e3) / (np.linalg.norm(e2) * np.linalg.norm(e3)), -1.0, 1.0)))

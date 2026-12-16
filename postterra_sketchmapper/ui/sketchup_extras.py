@@ -230,7 +230,7 @@ class SketchUpExtras:
         self.unhide_last_act = action("Unhide Last", self.unhide_last)
         self.unhide_all_act = action("Unhide All", self.unhide_all)
         self.delete_guides_act = action("Delete Guides", self.delete_guides, tip="Remove every Tape Measure guide")
-        self.zoom_selection_act = action("Zoom Selection", self.zoom_selection, ["Shift+W"],
+        self.zoom_selection_act = action("Zoom Selection", lambda: self.zoom_selection(animate=True), ["Shift+W"],
                                          "Zoom Selection (Shift+W): fill the view with what is selected")
         self.previous_view_act = action("Previous", self.previous_view, tip="Back to the view before")
         self.next_view_act = action("Next", self.next_view, tip="Forward again after Previous")
@@ -241,7 +241,7 @@ class SketchUpExtras:
         for a in (self.parallel_act, self.perspective_act):
             g.addAction(a)
         self.perspective_act.setChecked(True)
-        self.standard_view_acts = {name: action(name, lambda n=name: self.standard_view(n),
+        self.standard_view_acts = {name: action(name, lambda n=name: self.standard_view(n, animate=True),
                                                 tip=f"Look at the model from the {name.lower()}" if name != "Iso"
                                                 else "Look at the model from above a corner")
                                    for name in STANDARD_VIEWS}
@@ -748,7 +748,7 @@ class SketchUpExtras:
     def _main_camera(self):
         return self.main_view.renderer.GetActiveCamera()
 
-    def standard_view(self, name):
+    def standard_view(self, name, animate: bool = False):
         """Camera > Standard Views: look at the whole model from the top, a side or above a corner. The main view
         keeps its projection (parallel or perspective)."""
         view = self.main_view
@@ -761,15 +761,22 @@ class SketchUpExtras:
         b = np.asarray(self._content_bounds(), float)
         c = (b[::2] + b[1::2]) / 2.0
         size = max(float(np.max(b[1::2] - b[::2])), 1.0)
-        cam = self._main_camera()
-        cam.SetFocalPoint(*c)
-        cam.SetPosition(*(c + d * size * 3.0))
-        cam.SetViewUp(*up)
-        cam.SetParallelProjection(self.parallel_3d)
-        view.renderer.ResetCamera(*b)
-        view.renderer.ResetCameraClippingRange()
-        view.fitted = True
-        self.plotter.render()
+
+        def _apply():
+            cam = self._main_camera()
+            cam.SetFocalPoint(*c)
+            cam.SetPosition(*(c + d * size * 3.0))
+            cam.SetViewUp(*up)
+            cam.SetParallelProjection(self.parallel_3d)
+            view.renderer.ResetCamera(*b)
+            view.renderer.ResetCameraClippingRange()
+            view.fitted = True
+
+        if animate and hasattr(self, "_animate_main_camera"):
+            self._animate_main_camera(_apply, animate=True)
+        else:
+            _apply()
+            self.plotter.render()
         self.statusBar().showMessage(f"{name} view")
 
     def set_parallel_projection(self, on: bool):
@@ -810,7 +817,7 @@ class SketchUpExtras:
         if ok:
             self.set_field_of_view(deg)
 
-    def zoom_selection(self) -> bool:
+    def zoom_selection(self, animate: bool = False) -> bool:
         """Fill the main view with what is selected, looking the same way."""
         bids, mids = self._selection()
         if not bids and not mids:
@@ -821,9 +828,16 @@ class SketchUpExtras:
             return False
         pad = 0.08 * max(float(np.max(hi - lo)), 1.0)
         ren = self.main_view.renderer
-        ren.ResetCamera(lo[0] - pad, hi[0] + pad, lo[1] - pad, hi[1] + pad, lo[2] - pad, hi[2] + pad)
-        ren.ResetCameraClippingRange()
-        self.plotter.render()
+
+        def _apply():
+            ren.ResetCamera(lo[0] - pad, hi[0] + pad, lo[1] - pad, hi[1] + pad, lo[2] - pad, hi[2] + pad)
+            ren.ResetCameraClippingRange()
+
+        if animate and hasattr(self, "_animate_main_camera"):
+            self._animate_main_camera(_apply, animate=True)
+        else:
+            _apply()
+            self.plotter.render()
         return True
 
     # ---- Previous / Next: the camera's history (a move counts once the camera has rested for a moment)

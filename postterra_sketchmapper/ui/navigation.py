@@ -240,9 +240,35 @@ def interpolate_camera(cam, start: dict, end: dict, t: float, ease: bool = True)
     if ease and 0.0 < u < 1.0:
         inv = 1.0 - u
         u = 1.0 - inv * inv * inv
-    pos = start["pos"] + (end["pos"] - start["pos"]) * u
     focal = start["focal"] + (end["focal"] - start["focal"]) * u
-    up = _unit(start["up"] + (end["up"] - start["up"]) * u)
+    v0 = start["pos"] - start["focal"]
+    v1 = end["pos"] - end["focal"]
+    r0 = float(np.linalg.norm(v0))
+    r1 = float(np.linalg.norm(v1))
+    pos = start["pos"] + (end["pos"] - start["pos"]) * u
+    if r0 > 1e-9 and r1 > 1e-9 and 0.0 < u < 1.0:
+        d0 = v0 / r0
+        d1 = v1 / r1
+        dot = float(np.clip(np.dot(d0, d1), -1.0, 1.0))
+        if dot < -0.95:
+            # Nearly opposite views (e.g. Front <-> Back, Left <-> Right, Top <-> Bottom):
+            # swing smoothly around the focal point instead of collapsing through pos == focal.
+            if dot > -1.0 + 1e-6:
+                omega = math.acos(dot)
+                sin_o = math.sin(omega)
+                d = (math.sin((1.0 - u) * omega) * d0 + math.sin(u * omega) * d1) / sin_o
+            else:
+                if abs(float(d0[2])) < 0.9:
+                    perp = _unit(np.cross(np.array([0.0, 0.0, 1.0]), d0))
+                else:
+                    perp = _unit(np.cross(start["up"], d0))
+                    if float(np.linalg.norm(perp)) < 1e-6:
+                        perp = np.array([1.0, 0.0, 0.0])
+                theta = math.pi * u
+                d = math.cos(theta) * d0 + math.sin(theta) * perp
+            pos = focal + d * (r0 + (r1 - r0) * u)
+    up_raw = start["up"] + (end["up"] - start["up"]) * u
+    up = _unit(up_raw) if float(np.linalg.norm(up_raw)) > 1e-6 else _unit(start["up"])
     _place(cam, pos, focal)
     if float(np.linalg.norm(up)) > 1e-9:
         cam.SetViewUp(*map(float, up))
@@ -430,7 +456,8 @@ class NavigationTools:
 
         self.escape_act = action("Cancel", ["Esc"], self.escape_pressed,
                                  "Esc: stop what the tool is doing (again: back to Select)")
-        self.zoom_extents_act = action("Zoom Extents", ["Shift+Z", "Ctrl+Shift+E", "Home"], self.reset_view,
+        self.zoom_extents_act = action("Zoom Extents", ["Shift+Z", "Ctrl+Shift+E", "Home"],
+                                       lambda: self.reset_view(animate=True),
                                        "Zoom Extents (Shift+Z): fit everything in the view")
         self.back_edges_act = action("Back Edges (X-ray)", ["K"], self.toggle_back_edges,
                                      "Back Edges (K): see the edges behind the faces")
@@ -473,6 +500,10 @@ class NavigationTools:
         if mode != "select" and self._tool_busy():
             self.set_mode(mode)  # choosing the tool again drops what it was doing
             self.statusBar().showMessage("Cancelled · Esc again goes back to Select")
+            return
+        if mode == "select" and self._tool_busy():
+            self.set_mode("select")
+            self.statusBar().showMessage("Cancelled")
             return
         if mode == "select" and getattr(self, "edit_path", None):
             self.close_group()
@@ -736,6 +767,45 @@ class NavigationTools:
         if self._nav is not None and self._nav["button"] != "left":
             self._nav_end(obj)
         self._abort_nav(event)
+
+    def _animate_main_camera(self, apply_target, *, animate: bool = True, ms: int = TRANSITION_MS) -> None:
+        """Compute a target camera pose via *apply_target* and glide smoothly to it (OutCubic, interruptible).
+
+        Falls back to an instant jump when *animate* is False, motion is disabled, graphics quality is Low,
+        or the projection mode (perspective <-> parallel) changes.
+        """
+        ren = self.main_view.renderer
+        cam = ren.GetActiveCamera()
+        anim = getattr(self, "_nav_anim", None)
+        if anim is not None:
+            anim.cancel()
+        want_glide = (
+            bool(animate)
+            and anim is not None
+            and motion.enabled()
+            and ms > 0
+            and graphics.current().level != "low"
+        )
+        if not want_glide:
+            apply_target()
+            self.plotter.render()
+            return
+        start = camera_state(cam)
+        apply_target()
+        end = camera_state(cam)
+        if bool(start["parallel"]) != bool(end["parallel"]):
+            self.plotter.render()
+            return
+        if (
+            np.allclose(start["pos"], end["pos"], atol=1e-6)
+            and np.allclose(start["focal"], end["focal"], atol=1e-6)
+            and np.allclose(start["up"], end["up"], atol=1e-6)
+            and abs(float(start["scale"]) - float(end["scale"])) <= 1e-6
+        ):
+            self.plotter.render()
+            return
+        interpolate_camera(cam, start, start, 0.0, ease=False)
+        anim.animate_to(ren, end, ms=ms)
 
     def _camera_moving(self, on: bool):
         lod = getattr(self, "lod", None)

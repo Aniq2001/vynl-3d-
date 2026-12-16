@@ -2701,7 +2701,10 @@ class Project(GroupOps):
             from . import turning
 
             turning.move_labels(self, base, a, lb, lm)
-        if moved_buildings:
+        defer = getattr(self, "_defer_rebuild", None)
+        if defer is not None:
+            defer.note_deferred(moved_buildings, moved)
+        elif moved_buildings:
             self._rebuild()
         else:
             self._refresh_stickers(only=moved)

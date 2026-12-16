@@ -630,6 +630,7 @@ class MainWindow(PresentExploreTools, EscalatorAnimTools, ModelTextureTools, Man
         self._init_sketchup_tools()  # Follow Me, 3D Text, Walk / Look Around / Position Camera, Protractor ...
         self._init_extension_tools()  # Lasso, Dimension, Solid Tools, Extensions menu ... (ui/extension_tools.py)
         self._init_su_keys()  # Shift / Alt held: an axis lock; the Zoom and Orbit keys (ui/su_keys.py)
+        self._init_ngon()  # the equal-sided Polygon, in Tools after Polygon (ui/ngon.py)
         self._init_arc3()  # 3 Point Arc, in Tools by Rotated Rectangle (ui/arc3.py)
         self._init_su_draw_tools()  # Freehand, Arc and Pie (ui/sketchup_draw_tools.py)
         self._init_su_pro_panels()  # Outliner, Fog, Two-Point Perspective, Hidden Objects
@@ -3245,7 +3246,8 @@ class MainWindow(PresentExploreTools, EscalatorAnimTools, ModelTextureTools, Man
         vs = self.view_style
         saved = self.project.data.lines if self.project.is_outline_file else []
         presenting = self.is_presenting  # Present shows the buildings only, no editing marks
-        show = (self.show_outlines.isChecked() or self.face_style in EDGE_STYLES) and not presenting
+        self._back_edges_sync()  # Present hides them (ui/back_edges.py)
+        show = (self.show_outlines.isChecked() or self.face_style in EDGE_STYLES or self.back_edges) and not presenting
         if saved and show:  # the lines exactly as saved, in their own colours
             default = QtGui.QColor(vs.outline).getRgb()[:3]
             self.outline_actor = self.plotter.add_mesh(saved_lines_mesh(saved, self.theme_name, default),
@@ -5112,7 +5114,7 @@ class MainWindow(PresentExploreTools, EscalatorAnimTools, ModelTextureTools, Man
                 return False
             if mode == "select":
                 return self._plan_select(x, y, ctrl)
-        if mode in ("circle", "eraser", "text", "shape"):
+        if mode in ("circle", "ngon", "eraser", "text", "shape"):
             return self._sketch_click(mode, x, y, ctrl)
         if mode == "rect":
             return self._rect_click(x, y)

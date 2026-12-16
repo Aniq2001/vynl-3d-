@@ -10,6 +10,13 @@ Freehand, Arc, Pie, Outliner, Two-Point Perspective, Hidden Objects and the Fog 
 - `_shift_held` was defined twice; the copy in `ui/mappaint.py` is gone. `tests/test_window_parts.py` catches such
   clashes: run it after adding any window method.
 
+## Done, 2026-12-16, by Claude: Follow Me with your own shape, and three fixes
+- `followme.py` (geometry) and `ui/followme_own.py` (the tool). Tests: `tests/test_followme_own.py`.
+- Manual Framing Builder: Array never worked from the window (it asked for the selection through a method that does not
+  exist). Use `win._selection()` for what is selected.
+- `test_mainwindow_manual_framing_e2e` froze the whole test run: it closed a changed design, and the question "save?"
+  waited for ever. A test that closes a window sets `win._may_close = lambda: True` first.
+
 ## Open, for Antigravity: make Fog fade with distance
 File: `ui/sketchup_pro_panels.py`, `_supro_apply_fog`. Today it only recolours the sky and the ambient light: far
 buildings look the same with Fog on and off.

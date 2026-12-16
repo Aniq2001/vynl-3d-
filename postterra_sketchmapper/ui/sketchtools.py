@@ -19,7 +19,9 @@ from ..cad import CadInputError
 from ..modeling import (SHAPE_NAMES, edge_geometry, hard_corners, line_ray_param, nearest_edge, preset_shape,
                         regular_polygon, tangent_arc)
 from . import store
+from .back_edges import BackEdges
 from .cadtools import _Ask, _lines
+from .ngon import ROUND_MODES, EqualPolygon
 from .sketchup_extras import parse_array
 
 FACE_STYLES = (("textured", "Shaded with textures"), ("shaded", "Shaded"), ("mono", "Monochrome"),
@@ -33,7 +35,7 @@ DRAG_UNITS = {"roof": "height (m)", "wall": "distance (m)", "move": "distance (m
               "shape": "distance (m)", "shapeturn": "angle (°)"}  # a shape on a face (ui/freerect.py)
 
 
-class SketchTools:
+class SketchTools(EqualPolygon, BackEdges):
     """Mixed into MainWindow (see the module docstring)."""
 
     # ------------------------------------------------------------------ state and setup
@@ -62,6 +64,7 @@ class SketchTools:
         self.circle_sides.setToolTip("How many straight sides the Circle tool uses (like SketchUp, circles are "
                                      "drawn as polygons)")
         form.addRow("Circle sides", self.circle_sides)
+        self._ngon_row(form)  # the equal-sided Polygon (ui/ngon.py)
 
     def _init_sketch(self):
         """The scene tabs over the 3D view and the View menu entries (after the rest of the window is built)."""
@@ -174,10 +177,19 @@ class SketchTools:
         return default
 
     def _render_style_edges(self):
-        """Model edges (where faces fold by more than the Soften angle) for Hidden line, Wireframe and X-ray."""
+        """Model edges for Hidden line, Wireframe and X-ray, and with Back Edges on."""
         self.plotter.remove_actor("style_edges", render=False)
-        if self.face_style not in EDGE_STYLES:
+        if self.face_style not in EDGE_STYLES and not self._back_edges_wanted():
             return
+        polys = self._model_edge_meshes()
+        if polys:
+            edges = polys[0].merge(polys[1:]) if len(polys) > 1 else polys[0]
+            colour = self._edge_colour_hex(self.view_style.outline)
+            self.plotter.add_mesh(edges, color=colour, line_width=1.5, pickable=False, name="style_edges",
+                                  reset_camera=False, lighting=False)
+
+    def _model_edge_meshes(self) -> list:
+        """The edges of every model shown: where its faces fold by more than the Soften angle."""
         from .. import khubaib as kb
 
         hb, hm = self._hidden_now()
@@ -197,12 +209,7 @@ class SketchTools:
                 self._edge_cache[key] = mesh.extract_feature_edges(feature_angle=angle, boundary_edges=True,
                                                                    non_manifold_edges=False, manifold_edges=False)
             polys.append(self._edge_cache[key])
-        polys = [p for p in polys if p.n_points]
-        if polys:
-            edges = polys[0].merge(polys[1:]) if len(polys) > 1 else polys[0]
-            colour = self._edge_colour_hex(self.view_style.outline)
-            self.plotter.add_mesh(edges, color=colour, line_width=1.5, pickable=False, name="style_edges",
-                                  reset_camera=False, lighting=False)
+        return [p for p in polys if p.n_points]
 
     def _sketch_after_render(self):
         """render_model() calls this: edges for the face style, the section cut, text labels and the scene tabs."""
@@ -215,6 +222,7 @@ class SketchTools:
             self.plotter.remove_actor("section_plane", render=False)
             self.plotter.remove_actor("section_fill", render=False)
         self._render_style_edges()
+        self._render_back_edges()
         self.render_annotations(render=False)
         self._apply_section()
         if hasattr(self, "scenes_bar"):
@@ -256,7 +264,7 @@ class SketchTools:
             plane.SetOrigin(*self.section["origin"])
             plane.SetNormal(*self.section["normal"])
         actors = [*self.model_actors, *self.sticker_actors.values(), self.points_actor, self.outline_actor,
-                  self.highlight_actor, self.plotter.actors.get("style_edges")]
+                  self.highlight_actor, self.plotter.actors.get("style_edges"), self.plotter.actors.get("back_edges")]
         for a in actors:
             if a is None:
                 continue
@@ -322,6 +330,7 @@ class SketchTools:
             self._circle_center = xy
             self._hint("Click or type the radius (e.g. 6) · Esc cancels")
             return True
+        self._ngon_aim(xy)
         return self._circle_radius(float(np.linalg.norm(xy - self._circle_center)))
 
     def _circle_radius(self, radius):
@@ -330,7 +339,7 @@ class SketchTools:
         if radius < 0.05:
             self._hint("The radius is too small: click further out or type it")
             return False
-        poly = regular_polygon(self._circle_center, radius, sides=self.circle_sides.value())
+        poly = self._round_outline(self._circle_center, radius)
         self._circle_center = None
         self._cancel_drawing()
         return self._create_building(poly)
@@ -340,7 +349,7 @@ class SketchTools:
         self._last_mouse = (x, y)
         if self.click_mode == "shape" and getattr(self, "_shape_key", None) is not None:
             return self._shape_preview(x, y)
-        if self.click_mode != "circle" or self._circle_center is None:
+        if self.click_mode not in ROUND_MODES or self._circle_center is None:
             return
         p = self._ground_point(x, y)
         if p is None:
@@ -350,7 +359,8 @@ class SketchTools:
         r = float(np.linalg.norm(xy - c))
         if r < 0.05:
             return
-        ring = np.asarray(regular_polygon(c, r, sides=self.circle_sides.value()).exterior.coords)
+        self._ngon_aim(xy)
+        ring = np.asarray(self._round_outline(c, r).exterior.coords)
         z = p[2] + 0.05
         self._show_preview([np.column_stack([ring, np.full(len(ring), z)]), np.array([[*c, z], [*xy, z]])],
                            [[*(c + xy) / 2, z]], [f"r = {r:.2f} m"])
@@ -572,7 +582,7 @@ class SketchTools:
 
     # ------------------------------------------------------------------ eraser and text
     def _sketch_click(self, mode, x, y, ctrl=False):
-        if mode == "circle":
+        if mode in ROUND_MODES:
             return self._circle_click(x, y)
         if mode == "eraser":
             if hasattr(self, "_soften_click") and self._soften_click(x, y, ctrl):  # Ctrl softens, Alt unsoftens

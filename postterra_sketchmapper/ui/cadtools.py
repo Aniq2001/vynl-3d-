@@ -564,7 +564,7 @@ class CadTools:
             if self._typed_after_drag(text):  # a number right after a drag makes it exact
                 return
             drawing = self._draw_pts or getattr(self, "_circle_center", None) is not None
-            if self.click_mode in ("rect", "poly", "tape", "circle") and (text[0] in TYPE_KEYS or drawing):
+            if self.click_mode in ("rect", "poly", "tape", "circle", "ngon") and (text[0] in TYPE_KEYS or drawing):
                 return self._tool_typed(text)
             self.run_command(text)
             return
@@ -673,7 +673,7 @@ class CadTools:
 
     def _cad_mouse_move(self, x, y):
         """Snap marker, smart inference guides and the command's rubber band follow the mouse."""
-        drawing = self.click_mode in ("rect", "poly", "circle", "shape")
+        drawing = self.click_mode in ("rect", "poly", "circle", "ngon", "shape")
         ask = self._ask
         wants_point = ask is not None and ask.kind in ("point", "points", "angle")
         if not (drawing or wants_point):
@@ -693,7 +693,7 @@ class CadTools:
         self._cursor_xy = np.asarray(g[:2], float)
         if wants_point:
             base = ask.base
-        elif self.click_mode == "circle":
+        elif self.click_mode in ("circle", "ngon"):
             c = getattr(self, "_circle_center", None)
             base = None if c is None else np.array([*c, g[2]])
         else:
@@ -976,8 +976,8 @@ class CadTools:
                 return done
         if base is not None:  # "@" counts from the last point, clicked or typed (a clicked corner set no _last_pt)
             self._last_pt = tuple(float(c) for c in base)
-        self.cmd_bar.log(f"{dict(rect='Rectangle', poly='Polygon', tape='Measure', circle='Circle')[mode]}: {text}")
-        if mode == "circle" and self._circle_center is not None and not any(c in text for c in ",<@"):
+        self.cmd_bar.log(f"{dict(rect='Rectangle', poly='Polygon', tape='Measure', circle='Circle', ngon='Polygon')[mode]}: {text}")
+        if mode in ("circle", "ngon") and self._circle_center is not None and not any(c in text for c in ",<@"):
             try:  # a bare number after the centre is the radius
                 return self._circle_radius(cad.parse_length(text))
             except CadInputError as e:
@@ -996,7 +996,7 @@ class CadTools:
             return self._rect_xy(p[:2])
         if mode == "poly":
             return self._poly_xy(p[:2])
-        if mode == "circle":
+        if mode in ("circle", "ngon"):
             return self._circle_xy(p[:2])
         return self._tape_at(p)
 

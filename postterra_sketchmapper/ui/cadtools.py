@@ -109,7 +109,10 @@ class CommandLineEdit(QtWidgets.QLineEdit):
         names = sorted({c.name for c in cad.COMMANDS} | {a for c in cad.COMMANDS for a in c.aliases}
                        | {"escanim", "escalatoranim", "tiffstudio", "photoshop",
                           "copytex", "sampletex", "pastetex", "maptex",
-                          "dormer", "cupola", "multitier"})
+                          "dormer", "cupola", "multitier",
+                          "freehand", "arccenter", "pie", "outliner", "fog",
+                          "twopoint", "2pp", "hide", "unhide", "unhideall",
+                          "tagfolder", "sketchup", "sketchupmode"})
         comp = QtWidgets.QCompleter(names, self)
         comp.setCaseSensitivity(Qt.CaseInsensitive)
         comp.setCompletionMode(QtWidgets.QCompleter.InlineCompletion)
@@ -472,6 +475,122 @@ class CadTools:
             self._cmd_shortcuts(arg)
             self._cmd_finished()
             return True
+        if head_parts and head_parts[0].lower() == "freehand":
+            if self.is_presenting:
+                return False
+            self.cancel_command(quiet=True)
+            self._last_cmd = "freehand"
+            self.cmd_bar.log("Command: FREEHAND")
+            if hasattr(self, "_cmd_freehand"):
+                self._cmd_freehand()
+            elif "freehand" in getattr(self, "tool_actions", {}):
+                self.tool_actions["freehand"].trigger()
+            self._cmd_finished()
+            return True
+        if head_parts and head_parts[0].lower() in ("arc", "arccenter"):
+            if self.is_presenting:
+                return False
+            self.cancel_command(quiet=True)
+            self._last_cmd = "arccenter"
+            self.cmd_bar.log("Command: ARC")
+            if hasattr(self, "_cmd_arc_center"):
+                self._cmd_arc_center()
+            elif "arc_center" in getattr(self, "tool_actions", {}):
+                self.tool_actions["arc_center"].trigger()
+            self._cmd_finished()
+            return True
+        if head_parts and head_parts[0].lower() == "pie":
+            if self.is_presenting:
+                return False
+            self.cancel_command(quiet=True)
+            self._last_cmd = "pie"
+            self.cmd_bar.log("Command: PIE")
+            if hasattr(self, "_cmd_pie"):
+                self._cmd_pie()
+            elif "pie" in getattr(self, "tool_actions", {}):
+                self.tool_actions["pie"].trigger()
+            self._cmd_finished()
+            return True
+        if head_parts and head_parts[0].lower() == "outliner":
+            if self.is_presenting:
+                return False
+            self.cancel_command(quiet=True)
+            self._last_cmd = "outliner"
+            arg = head_parts[1].strip() if len(head_parts) > 1 else ""
+            self.cmd_bar.log("Command: OUTLINER" + (f" {arg}" if arg else ""))
+            self._cmd_outliner(arg)
+            self._cmd_finished()
+            return True
+        if head_parts and head_parts[0].lower() == "fog":
+            if self.is_presenting:
+                return False
+            self.cancel_command(quiet=True)
+            self._last_cmd = "fog"
+            arg = head_parts[1].strip() if len(head_parts) > 1 else ""
+            self.cmd_bar.log("Command: FOG" + (f" {arg}" if arg else ""))
+            self._cmd_fog(arg)
+            self._cmd_finished()
+            return True
+        if head_parts and head_parts[0].lower() in ("twopoint", "2pp"):
+            if self.is_presenting:
+                return False
+            self.cancel_command(quiet=True)
+            self._last_cmd = "twopoint"
+            arg = head_parts[1].strip() if len(head_parts) > 1 else ""
+            self.cmd_bar.log("Command: TWOPOINT" + (f" {arg}" if arg else ""))
+            self._cmd_twopoint(arg)
+            self._cmd_finished()
+            return True
+        if head_parts and head_parts[0].lower() == "hide":
+            if self.is_presenting:
+                return False
+            self.cancel_command(quiet=True)
+            self._last_cmd = "hide"
+            arg = head_parts[1].strip() if len(head_parts) > 1 else ""
+            self.cmd_bar.log("Command: HIDE" + (f" {arg}" if arg else ""))
+            self._cmd_hide(arg)
+            self._cmd_finished()
+            return True
+        if head_parts and head_parts[0].lower() == "unhide":
+            if self.is_presenting:
+                return False
+            self.cancel_command(quiet=True)
+            self._last_cmd = "unhide"
+            arg = head_parts[1].strip() if len(head_parts) > 1 else ""
+            self.cmd_bar.log("Command: UNHIDE" + (f" {arg}" if arg else ""))
+            self._cmd_unhide(arg)
+            self._cmd_finished()
+            return True
+        if head_parts and head_parts[0].lower() == "unhideall":
+            if self.is_presenting:
+                return False
+            self.cancel_command(quiet=True)
+            self._last_cmd = "unhideall"
+            arg = head_parts[1].strip() if len(head_parts) > 1 else ""
+            self.cmd_bar.log("Command: UNHIDEALL" + (f" {arg}" if arg else ""))
+            self._cmd_unhideall(arg)
+            self._cmd_finished()
+            return True
+        if head_parts and head_parts[0].lower() == "tagfolder":
+            if self.is_presenting:
+                return False
+            self.cancel_command(quiet=True)
+            self._last_cmd = "tagfolder"
+            arg = head_parts[1].strip() if len(head_parts) > 1 else ""
+            self.cmd_bar.log("Command: TAGFOLDER" + (f" {arg}" if arg else ""))
+            self._cmd_tagfolder(arg)
+            self._cmd_finished()
+            return True
+        if head_parts and head_parts[0].lower() in ("sketchup", "sketchupmode"):
+            if self.is_presenting:
+                return False
+            self.cancel_command(quiet=True)
+            self._last_cmd = "sketchup"
+            arg = head_parts[1].strip() if len(head_parts) > 1 else ""
+            self.cmd_bar.log("Command: SKETCHUP" + (f" {arg}" if arg else ""))
+            self._cmd_sketchup(arg)
+            self._cmd_finished()
+            return True
         spec = cad.resolve_command(text)
         args = ()
         if spec is None and " " in text:  # "LOCATE Jalan Padungan": a command that takes the rest of the line
@@ -552,12 +671,16 @@ class CadTools:
             if not text:
                 if hasattr(self, "_ext_finish") and self._ext_finish():  # ends a Pipe / Copy Along Path path
                     return
+                if self.click_mode == "freehand" and hasattr(self, "_su_draw_finish") and self._su_draw_finish():
+                    return
                 if self._last_cmd:
                     self.run_command(self._last_cmd)
                 return
             if getattr(self, "_face_draw", None) is not None and self._face_typed(text):
                 return  # the size of a rectangle on a face, or an Offset distance
             if hasattr(self, "_su_typed") and self._su_typed(text):  # Follow Me size, eye height, guides ...
+                return
+            if hasattr(self, "_su_draw_typed") and self._su_draw_typed(text):  # Freehand, Arc, Pie radius/angle/24s
                 return
             if hasattr(self, "_su_keys_typed") and self._su_keys_typed(text):  # 24s, 5r, 10m, Zoom's field of view
                 return
@@ -1526,6 +1649,85 @@ class CadTools:
         self.open_keyboard_shortcuts()
         self.cmd_bar.log("Opened Keyboard Shortcuts & CAD Commands (Ctrl+/).")
 
+    def _cmd_outliner(self, arg: str = ""):
+        """Open and refresh the SketchUp Outliner panel."""
+        if hasattr(self, "open_panel") and "outliner" in getattr(self, "tray_actions", {}):
+            self.open_panel("outliner")
+        if hasattr(self, "refresh_outliner"):
+            self.refresh_outliner()
+        self.cmd_bar.log("Opened Outliner panel.")
+
+    def _cmd_fog(self, arg: str = ""):
+        """Open the SketchUp Fog panel, or toggle fog with FOG ON / FOG OFF."""
+        token = str(arg or "").strip().lower()
+        if token in ("on", "true", "1", "enable"):
+            if hasattr(self, "set_fog"):
+                self.set_fog(True)
+            self.cmd_bar.log("Fog enabled.")
+            return
+        if token in ("off", "false", "0", "disable"):
+            if hasattr(self, "set_fog"):
+                self.set_fog(False)
+            self.cmd_bar.log("Fog disabled.")
+            return
+        if hasattr(self, "open_panel") and "fog" in getattr(self, "tray_actions", {}):
+            self.open_panel("fog")
+        self.cmd_bar.log("Opened Fog panel (use FOG ON / FOG OFF to toggle directly).")
+
+    def _cmd_twopoint(self, arg: str = ""):
+        """Activate (or deactivate with OFF) SketchUp Two-Point Perspective camera mode."""
+        token = str(arg or "").strip().lower()
+        on = token not in ("off", "false", "0", "disable")
+        if hasattr(self, "set_two_point_perspective"):
+            self.set_two_point_perspective(on)
+        self.cmd_bar.log("Two-Point Perspective enabled." if on else "Two-Point Perspective disabled.")
+
+    def _cmd_hide(self, arg: str = ""):
+        """Hide selected buildings and models (SketchUp Edit › Hide)."""
+        n = self.su_hide_selection() if hasattr(self, "su_hide_selection") else 0
+        self.cmd_bar.log(f"Hidden {n} object(s)." if n else "Nothing selected to hide.")
+
+    def _cmd_unhide(self, arg: str = ""):
+        """Unhide last hidden batch (or UNHIDE ALL / UNHIDE SELECTED)."""
+        token = str(arg or "").strip().lower()
+        if token == "all":
+            return self._cmd_unhideall("")
+        if token in ("selected", "sel"):
+            n = self.su_unhide_selected() if hasattr(self, "su_unhide_selected") else 0
+            self.cmd_bar.log(f"Unhid {n} selected object(s)." if n else "No selected hidden objects to unhide.")
+            return
+        n = self.su_unhide_last() if hasattr(self, "su_unhide_last") else 0
+        self.cmd_bar.log(f"Unhid last {n} object(s)." if n else "Nothing hidden to unhide.")
+
+    def _cmd_unhideall(self, arg: str = ""):
+        """Restore all hidden buildings and models."""
+        n = self.su_unhide_all() if hasattr(self, "su_unhide_all") else 0
+        self.cmd_bar.log(f"Unhid all {n} object(s)." if n else "Nothing was hidden.")
+
+    def _cmd_tagfolder(self, arg: str = ""):
+        """Create a SketchUp Tag Folder (interactive prompt if no name is given)."""
+        name = str(arg or "").strip()
+        if name:
+            if hasattr(self, "add_tag_folder"):
+                created = self.add_tag_folder(name)
+                self.cmd_bar.log(f"Added tag folder '{created}'.")
+        elif hasattr(self, "add_tag_folder_interactive"):
+            created = self.add_tag_folder_interactive()
+            if created:
+                self.cmd_bar.log(f"Added tag folder '{created}'.")
+
+    def _cmd_sketchup(self, arg: str = ""):
+        """Activate SketchUp workspace layout (Large Tool Set + Default Tray), or SKETCHUP OFF to restore."""
+        token = str(arg or "").strip().lower()
+        if token in ("off", "postterra", "default"):
+            if hasattr(self, "use_postterra_layout"):
+                self.use_postterra_layout()
+            self.cmd_bar.log("Restored PostTerra workspace layout.")
+            return
+        if hasattr(self, "use_sketchup_layout"):
+            self.use_sketchup_layout()
+        self.cmd_bar.log("Activated SketchUp workspace layout (Large Tool Set + Default Tray).")
+
     def _cmd_help(self):
         self.cmd_bar.show_history(True)  # a long list: the messages open above the command row
         self.cmd_bar.log("Commands (short form in brackets):")
@@ -1547,6 +1749,15 @@ class CadTools:
         self.cmd_bar.log("  ROOFSPLIT - Switch Roof tool to Split Face (draw fold lines on a roof for Fold / Pull).")
         self.cmd_bar.log("  MANUAL (usermanual) - Open the searchable offline User Manual (F1).")
         self.cmd_bar.log("  SHORTCUTS (keys) - Open the Keyboard Shortcuts & CAD Commands cheat-sheet (Ctrl+/).")
+        self.cmd_bar.log("  FREEHAND - Switch to the SketchUp Freehand drawing tool.")
+        self.cmd_bar.log("  ARC (arccenter) - Switch to the Center-Point Arc drawing tool (type radius, angle, or 24s).")
+        self.cmd_bar.log("  PIE - Switch to the Center-Point Pie / Sector drawing tool (type radius, angle, or 24s).")
+        self.cmd_bar.log("  OUTLINER - Open the hierarchical SketchUp Outliner panel.")
+        self.cmd_bar.log("  FOG [ON|OFF] - Open the Fog panel or toggle distance fog on/off.")
+        self.cmd_bar.log("  TWOPOINT (2pp) [OFF] - Enable or disable Two-Point Perspective camera mode.")
+        self.cmd_bar.log("  HIDE / UNHIDE / UNHIDEALL - Hide selection, restore last hidden batch, or restore all hidden objects.")
+        self.cmd_bar.log("  TAGFOLDER [name] - Create a SketchUp Tag Folder to group and toggle tags together.")
+        self.cmd_bar.log("  SKETCHUP (sketchupmode) [OFF] - Switch to the SketchUp layout (Large Tool Set + Default Tray).")
         self.cmd_bar.log("Points: 10,5 absolute · @3,4 from the last point · @10<30 distance<angle · "
                          "or a length in the direction of the mouse")
 

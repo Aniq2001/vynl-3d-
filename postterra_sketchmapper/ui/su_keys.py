@@ -183,7 +183,7 @@ class SuKeys:
             return self._typed_curve(d, text, n)
         if d is not None and d["kind"] == "scale" and has_length_unit(text):
             return self._typed_scale_length(d, text)
-        if n is not None and self.click_mode == "circle":
+        if n is not None and self.click_mode in ("circle", "ngon"):
             return self._typed_circle_sides(n)
         return False
 
@@ -198,19 +198,21 @@ class SuKeys:
         return bool(d is not None and d.get("copy") and d["kind"] in ("move", "rotate"))
 
     def _typed_circle_sides(self, n: int) -> bool:
-        box = self.circle_sides
+        box = self._round_sides_box()  # the Circle's or the equal-sided Polygon's (ui/ngon.py)
+        what = "Polygon" if self.click_mode == "ngon" else "Circle"
         sides = min(max(n, box.minimum()), box.maximum())
         box.setValue(sides)
-        note = "" if sides == n else f" (circles have {box.minimum()} to {box.maximum()})"
+        note = "" if sides == n else f" ({what.lower()}s have {box.minimum()} to {box.maximum()})"
         last = getattr(self, "_su_circle", None)
-        if last is not None and len(self.project._undo) == last[2] and self.project.building(last[3]) is not None:
+        if (last is not None and last[4] == self.click_mode and self._circle_center is None  # no new centre clicked
+                and len(self.project._undo) == last[2] and self.project.building(last[3]) is not None):
             center, radius = last[0], last[1]
             self.undo()  # the circle just drawn goes, and comes back with its new sides: one undo step still
             self._circle_center = np.asarray(center, float)
             self._circle_radius(radius)
-            msg = f"Circle made again with {sides} sides{note}"
+            msg = f"{what} made again with {sides} sides{note}"
         else:
-            msg = f"Circles now have {sides} sides{note}"
+            msg = f"{what}s now have {sides} sides{note}"
         self.cmd_bar.log(msg)
         self.statusBar().showMessage(msg)
         return True
@@ -221,7 +223,8 @@ class SuKeys:
         center = None if center is None else np.array(center, float)
         done = super()._circle_radius(radius)
         if done and center is not None and self.project.buildings:
-            self._su_circle = (center, float(radius), len(self.project._undo), self.project.buildings[-1].id)
+            self._su_circle = (center, float(radius), len(self.project._undo), self.project.buildings[-1].id,
+                               self.click_mode)
         return done
 
     def _typed_curve(self, d, text, n) -> bool:

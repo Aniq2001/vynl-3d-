@@ -1019,6 +1019,12 @@ class TrayPanels:
 
         edge_sec = motion.CollapsibleSection("Edges and background", open_=True)
         edge_sec.body_layout.addWidget(_mirror_check(QtWidgets.QCheckBox("Edges"), self.show_outlines))
+        back = QtWidgets.QCheckBox("Back edges (dashed)")
+        back.setToolTip("The edges behind the faces, as dashed lines (K)")
+        back.setChecked(self.back_edges)
+        back.toggled.connect(lambda on: self.set_back_edges(on) if on != self.back_edges else None)
+        edge_sec.body_layout.addWidget(back)
+        self.style_back_edges = back
         dark = QtWidgets.QCheckBox("Dark background")
         dark.setChecked(self.theme_name != "light")
         dark.toggled.connect(lambda on: self.set_theme("dark" if on else "light"))

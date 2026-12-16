@@ -569,6 +569,8 @@ import postterra_sketchmapper.roof_complex
 import postterra_sketchmapper.roof_manual
 import postterra_sketchmapper.ui.roof_manual_tools
 import postterra_sketchmapper.ui.help_dialog
+import postterra_sketchmapper.ui.sketchup_draw_tools
+import postterra_sketchmapper.ui.sketchup_pro_panels
 import postterra_sketchmapper.map_texture_copy
 import postterra_sketchmapper._dev_credits
 print(f"imports {time.perf_counter() - t:.1f} s")

@@ -13,7 +13,8 @@ from PySide6 import QtGui, QtWidgets
 
 ROUND_MODES = ("circle", "ngon")  # drawn from a centre and a radius
 NGON_LABEL = "Equal-sided Polygon"
-NGON_HINT = ("Equal-sided Polygon: click the centre, then click a corner or type the radius · 8s: 8 sides · Esc cancels")
+NGON_HINT = ("Equal-sided Polygon: click the centre, then click a corner or type the radius · 8s: 8 sides · "
+             "Esc cancels")
 NGON_INSTRUCTOR = ("Draw a building with equal sides (SketchUp's Polygon).",
                    ["Type the number of sides, like 8s (3 to 96).", "Click the centre.",
                     "Click where a corner goes, or type the radius."],

@@ -7,18 +7,22 @@ drawn when its kind is first shown. The Community kind shows presets other users
 Under the sizes, Scale makes the whole design bigger or smaller (designs.scaled); a preview card beside the panel
 shows it in 3D as it will go in (ui/design_preview.py).
 
-The drawings are kept on disk (<app data>/design_tiles), so they are made once, not at every start: drawing the
-eleven ready buildings took 4-9 s of the window's start-up. The tiles of the first kind wait until the panel is
-first shown, and are then drawn one per pass of the event loop."""
+A picture of each design ships with the app (icons/design_pictures). One whose code has changed since is drawn again
+by a helper program (ui/tile_worker.py) and kept on disk (<app data>/design_tiles), so the window never waits for a
+drawing. The tiles of the first kind wait until the panel is first shown, and then take a few at a time."""
 from __future__ import annotations
 
 import hashlib
+import importlib.util
+import json
 import math
+import threading
 import time
 from functools import lru_cache
 from pathlib import Path
 
 import numpy as np
+import shiboken6
 from PySide6 import QtCore, QtGui, QtWidgets
 from PySide6.QtCore import Qt
 
@@ -227,15 +231,19 @@ def design_pixmap(key: str, size: int = ICON, dpr: float = 2.0) -> QtGui.QPixmap
 
 
 def design_image(key: str, size: int = ICON, dpr: float = 2.0) -> QtGui.QImage:
-    """design_pixmap's drawing as a QImage: safe on any thread (kept on disk once drawn)."""
+    """design_pixmap's drawing as a QImage: safe on any thread. From disk when it was drawn before, else the picture
+    that ships with the app, else drawn now and kept: on a background thread by the helper program
+    (ui/tile_worker.py), so the window stays free."""
+    img = _quick_image(key, size, dpr)
+    if img is not None:
+        return img
+    if threading.current_thread() is not threading.main_thread():
+        from . import tile_worker
+
+        img = tile_worker.draw(key, size, dpr)
+    if img is None:
+        img = _draw_design(key, size, dpr)
     files = _tile_files(key, size, dpr)
-    for path in files:
-        if path.is_file():
-            img = QtGui.QImage(str(path))
-            if not img.isNull() and img.width() == int(size * dpr):
-                img.setDevicePixelRatio(dpr)
-                return img
-    img = _draw_design(key, size, dpr)
     try:
         files[-1].parent.mkdir(parents=True, exist_ok=True)
         part = files[-1].with_name(f"{files[-1].stem}-{id(img):x}.part.png")  # two threads may draw the same tile
@@ -244,6 +252,89 @@ def design_image(key: str, size: int = ICON, dpr: float = 2.0) -> QtGui.QImage:
     except Exception:  # a read-only or full disk: it is simply drawn again next time
         pass
     return img
+
+
+def _quick_image(key: str, size: int, dpr: float) -> QtGui.QImage | None:
+    """The drawing when it needs no drawing (a few ms): kept on this PC, or shipped with the app."""
+    px = int(size * dpr)
+    for path in _tile_files(key, size, dpr):
+        if path.is_file():
+            img = QtGui.QImage(str(path))
+            if not img.isNull() and img.width() == px:
+                img.setDevicePixelRatio(dpr)
+                return img
+    if px > READY_PX:
+        return None
+    img = ready_picture(key)
+    if img is None:
+        return None
+    if img.width() != px:
+        img = img.scaled(px, px, Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
+    img.setDevicePixelRatio(dpr)
+    return img
+
+
+# ---- the pictures that ship with the app (tools/draw_design_pictures.py draws them)
+READY = Path(__file__).resolve().parent.parent / "icons" / "design_pictures"  # <key>.webp, and index.json
+READY_PX = 480  # pixels each side: the biggest one shown (240 px in the 3D Warehouse's details, on a sharp screen)
+
+
+@lru_cache(maxsize=1)
+def ready_index() -> dict:
+    """{piece: design_stamp of the code its shipped picture was drawn from}."""
+    try:
+        return dict(json.loads((READY / "index.json").read_text(encoding="utf-8")))
+    except (OSError, ValueError):
+        return {}
+
+
+def design_source(key: str) -> str:
+    """The file piece *key* is built in."""
+    build = ds.BUILDERS.get(key)
+    if build is not None:
+        return build.__module__.rsplit(".", 1)[-1] + ".py"
+    return "design_buildings.py" if ds.design(key).place == "site" else "designs.py"
+
+
+@lru_cache(maxsize=None)
+def _source_stamp(path: Path) -> str:
+    """The same for a .py file and for the compiled file the packaged app has in its place (which carries the hash
+    of its source, Python's own), whatever the line ends."""
+    path = Path(path)
+    if path.exists():
+        return importlib.util.source_hash(path.read_bytes().replace(b"\r\n", b"\n")).hex()
+    if path.suffix == ".pyc":
+        return ""
+    data = code_bytes(path.with_name(path.name + "c"))
+    return data.hex() if len(data) == 8 else ""
+
+
+def design_stamp(key: str) -> str:
+    """A fingerprint of the file piece *key* is built in: a shipped picture is used while it is the same. What the
+    pieces share (designs.py, solid.py, the drawing itself) isn't in it, or every change there would draw all the
+    pictures again on every PC; tools/draw_design_pictures.py renews those that really look different."""
+    return _source_stamp(Path(__file__).resolve().parent.parent / design_source(key))
+
+
+def ready_picture(key: str) -> QtGui.QImage | None:
+    """The picture of piece *key* that ships with the app, READY_PX each side; None when there is none, or the
+    piece's code has changed since it was drawn."""
+    stamp = ready_index().get(key)
+    if not stamp or stamp != design_stamp(key):
+        return None
+    path = READY / f"{key}.webp"
+    img = QtGui.QImage(str(path))
+    if img.isNull():  # a Qt without its WebP reader
+        try:
+            from PIL import Image
+
+            with Image.open(path) as im:
+                rgba = im.convert("RGBA")
+            img = QtGui.QImage(rgba.tobytes(), rgba.width, rgba.height, rgba.width * 4,
+                               QtGui.QImage.Format_RGBA8888).copy()
+        except Exception:  # noqa: BLE001 - missing or damaged: drawn instead
+            return None
+    return img if img.width() == img.height() == READY_PX else None
 
 
 def _draw_design(key: str, size: int, dpr: float) -> QtGui.QImage:
@@ -403,9 +494,21 @@ class DesignTile(QtWidgets.QToolButton):
 
     def ensure_icon(self):
         """Draw its picture the first time it is shown (a whole kind of drawings at once would be slow)."""
-        if not self._drawn:
-            self._drawn = True
+        if self._drawn:
+            return
+        self._drawn = True
+        if _quick_image(self.key, ICON, 2.0) is not None:
             self.setIcon(QtGui.QIcon(design_pixmap(self.key)))
+            return
+        from . import tile_worker  # a piece changed since its picture was drawn: the window doesn't wait for it
+
+        if self.icon().isNull():
+            self.setIcon(_tile_placeholder())
+        tile_worker.later(self.key, ICON, 2.0, self._take_picture)
+
+    def _take_picture(self, img: QtGui.QImage):
+        if shiboken6.isValid(self):
+            self.setIcon(QtGui.QIcon(_pixmap_of(img, 2.0)))
 
     def kept_icon(self) -> bool:
         """Take its picture from disk if it was drawn before (quick); False when it still has to be drawn."""

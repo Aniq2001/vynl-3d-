@@ -272,6 +272,8 @@ def apply_map_photo(prj, roofs: dict, name: str, plate: tuple | None = None) -> 
     prj.checkpoint()
     for bid, (img, tw, th) in roofs.items():
         prj.building_textures.setdefault(int(bid), {})["roof"] = SurfaceTexture(img, float(tw), float(th), name)
+        if hasattr(prj, "clear_face_texture"):
+            prj.clear_face_texture(int(bid), kind="roof", checkpoint=False)
     plate_id = None
     if plate is not None:
         photo, z = plate

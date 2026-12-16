@@ -2030,8 +2030,12 @@ def check_the_paint_bucket_takes_the_map_photo(win, files):
 
         # Sample Paint (Alt+click): a brick wall gives Brick, the ground plate gives the map photo
         win.choose_material("Brick")
-        x, y = pixel_on((10.0, 10.0 if north_side else 0.0, 4.0))
-        assert win.click_at(x, y) and prj.building_textures[a.id]["walls"].name == "Brick"
+        wall_pt = (10.0, 10.0 if north_side else 0.0, 4.0)
+        wall_n = (0.0, 1.0 if north_side else -1.0, 0.0)
+        x, y = pixel_on(wall_pt)
+        assert win.click_at(x, y)
+        wall_tex = prj.face_texture_at(a.id, wall_pt, wall_n) or prj.building_textures.get(a.id, {}).get("walls")
+        assert wall_tex is not None and wall_tex.name == "Brick"
         win.choose_material("Concrete")
         assert win.sample_at(x, y) and win.t_source.currentText() == "Brick" and win.click_mode == "paint"
         x, y = pixel_on((26.0, 34.0 if north_side else -15.0, 0.01))
@@ -3284,7 +3288,13 @@ def check_sketchup_repeats_paint_keys_and_guides(win, files):
     p1, p2, p3 = names
 
     def wall(bid):
-        t = prj.building_textures.get(bid, {}).get("walls")
+        t = (prj.face_texture_at(bid, (3 if bid == a.id else 9 if bid == b.id else 33, 4, 1.5), (0, 1, 0))
+             or prj.building_textures.get(bid, {}).get("walls"))
+        return None if t is None else t.name
+
+    def south_wall(bid):
+        t = (prj.face_texture_at(bid, (3 if bid == a.id else 9 if bid == b.id else 33, 0, 1.5), (0, -1, 0))
+             or prj.building_textures.get(bid, {}).get("walls"))
         return None if t is None else t.name
 
     def roof(bid):
@@ -3295,6 +3305,7 @@ def check_sketchup_repeats_paint_keys_and_guides(win, files):
     win.t_source.setCurrentText(p1)
     click((3, 4, 1.5))
     assert (wall(a.id), wall(b.id), wall(c.id)) == (p1, None, None), "a plain click painted more than one building"
+    assert south_wall(a.id) is None, "a plain click painted other walls of the same building"
     win.t_source.setCurrentText(p2)
     click((9, 4, 1.5), shift=1)  # Shift: every plain wall in the model
     assert (wall(a.id), wall(b.id), wall(c.id)) == (p1, p2, p2), \

@@ -1098,7 +1098,7 @@ class SketchUpExtras:
         return seen
 
     def _paint_with_keys(self, hit) -> bool:
-        """Paint Bucket with SketchUp's keys: Shift paints every surface in the model that has the clicked surface's
+        """Paint Bucket with SketchUp's keys: Shift paints every surface in the model that has the clicked face's
         material, Ctrl those of the buildings connected to it (touching), Ctrl+Shift those of this building."""
         iren = self.plotter.iren.interactor
         ctrl, shift = bool(iren.GetControlKey()), bool(iren.GetShiftKey())
@@ -1110,24 +1110,49 @@ class SketchUpExtras:
         from ..project import SurfaceTexture
 
         prj = self.project
-        bid = hit["bid"]
+        bid = int(hit["bid"])
         kind = prj.surface_kind_at(bid, hit["pos"], hit["normal"])  # a spire is roof
-        key = self._surface_key(bid, kind)
+        face_ref = ((1 if hit.get("roof") else 0, int(hit["face"]))
+                    if hit.get("face") is not None
+                    else prj.face_ref_at(bid, hit["pos"], hit["normal"], roof_part=hit.get("roof")))
+        ftex = prj.face_texture_at(bid, face_ref=face_ref) if face_ref is not None else None
+        if ftex is not None:
+            key = ("named", ftex.name) if ftex.name else ("picture", id(ftex.image))
+        else:
+            key = self._surface_key(bid, kind)
         if shift and not ctrl:
             scope, where = [b.id for b in prj.buildings], "in the whole model"
         elif ctrl and not shift:
             scope, where = sorted(self._connected_buildings(bid)), "on the connected buildings"
         else:
             scope, where = [bid], f"on building #{bid}"
-        targets = [(i, k) for i in scope for k in ("walls", "roof", "floor") if self._surface_key(i, k) == key]
+        base_targets = [(i, k) for i in scope for k in ("walls", "roof", "floor") if self._surface_key(i, k) == key]
+        face_targets = []
+        for i in scope:
+            for ref, t in prj.face_textures.get(int(i), {}).items():
+                tkey = ("named", t.name) if t.name else ("picture", id(t.image))
+                if tkey == key:
+                    face_targets.append((int(i), ref))
+        if not base_targets and not face_targets:
+            return False
         name, img = mat
         tex = SurfaceTexture(img, float(self.t_w.value()), float(self.t_h.value()), name)
         prj.checkpoint()
-        for i, k in targets:
+        base_set = set(base_targets)
+        for i, k in base_targets:
             prj.building_textures.setdefault(int(i), {})[k] = tex
+        extra_faces = 0
+        for i, ref in face_targets:
+            fk = prj._face_kind_of(i, ref)
+            if (i, fk) in base_set:
+                prj.clear_face_texture(i, face_ref=ref, checkpoint=False)
+            else:
+                prj.face_textures.setdefault(int(i), {})[ref] = tex
+                extra_faces += 1
         self.render_model()
-        n = len({i for i, _ in targets})
-        self.statusBar().showMessage(f"{name} on {len(targets)} surface(s) of {n} building(s) that had the same "
+        total = len(base_targets) + extra_faces
+        n = len({i for i, _ in base_targets} | {i for i, _ in face_targets})
+        self.statusBar().showMessage(f"{name} on {total} surface(s) of {n} building(s) that had the same "
                                      f"material {where} (Ctrl+Z to undo)")
         return True
 

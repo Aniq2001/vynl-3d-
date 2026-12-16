@@ -5340,7 +5340,7 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
         if hit is None:
             return None
         actor, cell, pos, n = hit
-        bid, mid, addr, found, part, roof = None, None, _addr(actor), None, None, False
+        bid, mid, addr, found, part, roof, face = None, None, _addr(actor), None, None, False, None
         for i, (a, obj) in enumerate(zip(self.model_actors, self.model_objs)):
             if _addr(a) != addr:
                 continue
@@ -5349,13 +5349,16 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
                 bid = int(obj.building_ids[cell])
                 rp = getattr(obj, "roof_part", None)  # a triangle of the building's roof piece (roofs.py)
                 roof = rp is not None and 0 <= cell < len(rp) and bool(rp[cell])
+                fids = getattr(obj, "face_ids", None)
+                if fids is not None and 0 <= cell < len(fids):
+                    face = int(fids[cell])
             if getattr(obj, "model_id", None) is not None:
                 mid = int(obj.model_id)
                 # which of its parts (a door's leaf, frame, glass ...): a model is drawn one surface per part
                 part = sum(1 for o in self.model_objs[:i] if getattr(o, "model_id", None) == mid)
         # obj / cell: the surface and triangle clicked (Sample Paint copies the real picture there)
         return {"bid": bid, "mid": mid, "pos": pos, "normal": n, "obj": found, "cell": cell, "part": part,
-                "roof": roof}
+                "roof": roof, "face": face}
 
     def _footprint_at(self, xy):
         """The visible building whose footprint holds the point (the smallest one, e.g. a tower on a roof)."""
@@ -5875,6 +5878,18 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
             self.error("Choose a material first (Stickers step → Surface material).")
             return False
         name, img = mat
+        face_ref = ((1 if hit.get("roof") else 0, int(hit["face"]))
+                    if hit.get("face") is not None
+                    else self.project.face_ref_at(hit["bid"], hit["pos"], hit["normal"],
+                                                  roof_part=hit.get("roof")))
+        if face_ref is not None:
+            self.project.set_face_texture(hit["bid"], face_ref, img, self.t_w.value(), self.t_h.value(), name)
+            self.render_model()
+            self.statusBar().showMessage(
+                f"Painted face of building #{hit['bid']} with {name} "
+                "(Ctrl+Z to undo · Ctrl+Shift+click paints matching faces)"
+            )
+            return True
         kind = self.project.surface_kind_at(hit["bid"], hit["pos"], hit["normal"])  # a spire is roof
         self.project.set_surface_texture(kind, img, self.t_w.value(), self.t_h.value(), name,
                                          building_ids=[hit["bid"]])
@@ -7638,8 +7653,10 @@ def selftest(screenshot: str) -> int:
     win.set_mode("paint")
     click((16, 2.5, 10))
     bid = win.project.buildings[0].id
-    assert win.project.building_textures[bid]["roof"].name == "Brick"
-    print("paint bucket: roof painted with Brick")
+    tex = (win.project.face_texture_at(bid, (16, 2.5, 10), (0, 0, 1))
+           or win.project.building_textures.get(bid, {}).get("roof"))
+    assert tex is not None and tex.name == "Brick"
+    print("paint bucket: roof face painted with Brick")
 
     look((-15, 6, 0))
     win.set_mode("poly")

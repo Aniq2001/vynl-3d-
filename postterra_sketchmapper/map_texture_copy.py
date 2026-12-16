@@ -628,6 +628,8 @@ def apply_sample_to_building(
     slot = project.building_textures.setdefault(int(b.id), {})
     for k in surfs:
         slot[k] = tex
+        if hasattr(project, "clear_face_texture"):
+            project.clear_face_texture(int(b.id), kind=k, checkpoint=False)
     return True
 
 

@@ -693,8 +693,14 @@ class MapPaintTools:
                 if part is not None and part.image is None and part.color is not None:
                     sampled_color = part.color
         elif hit.get("bid") is not None:
-            kind = prj.surface_kind_at(hit["bid"], hit["pos"], hit["normal"])  # a spire is roof
-            tex = prj.building_textures.get(int(hit["bid"]), {}).get(kind) or prj.textures.get(kind)
+            bid = int(hit["bid"])
+            kind = prj.surface_kind_at(bid, hit["pos"], hit["normal"])  # a spire is roof
+            face_ref = ((1 if hit.get("roof") else 0, int(hit["face"]))
+                        if hit.get("face") is not None else None)
+            tex = (prj.face_texture_at(bid, hit["pos"], hit["normal"], face_ref=face_ref,
+                                       roof_part=hit.get("roof"))
+                   or prj.building_textures.get(bid, {}).get(kind)
+                   or prj.textures.get(kind))
             name = self._sample_photo(hit)  # a photo stuck on the wall is what shows there: take that
             if name is not None:
                 pass

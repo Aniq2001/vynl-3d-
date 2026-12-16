@@ -551,7 +551,7 @@ class MapPaintTools:
                 self._hint("This is the map itself · click any building roof or 3D model to paste the map onto it")
                 return False
 
-            shift = self._shift_held()  # SuKeys'
+            shift = self._shift_held()
             hb, hm = ([], [m.id])
             if prj.groups:
                 hb, hm = self._hit_items(None, m.id)

@@ -953,6 +953,14 @@ class Project(GroupOps):
             self.guides.append({"p": p_arr[:2].copy(), "u": u_arr[:2].copy(), "z": float(z)})
         return len(self.guides) - 1
 
+    def add_guide_3d(self, p3, u3) -> int:
+        """A full 3D Tape Measure / wall ruler guide line through *p3* along direction *u3* (one undo step)."""
+        p_arr = np.asarray(p3, float).ravel()
+        u_arr = np.asarray(u3, float).ravel()
+        if len(p_arr) < 3 or len(u_arr) < 3:
+            raise ValueError("3D guide requires 3D point and direction.")
+        return self.add_guide(p_arr[:3], u_arr[:3])
+
     def add_guide_point(self, q) -> int:
         self._view_checkpoint()
         self.guide_points.append(np.array(q, float)[:3])

@@ -17,6 +17,11 @@ Freehand, Arc, Pie, Outliner, Two-Point Perspective, Hidden Objects and the Fog 
 - `test_mainwindow_manual_framing_e2e` froze the whole test run: it closed a changed design, and the question "save?"
   waited for ever. A test that closes a window sets `win._may_close = lambda: True` first.
 
+## Done, 2026-12-16, by Claude: equal-sided Polygon and dashed Back Edges
+- `ui/ngon.py` (tool mode `ngon`; it shares the Circle's clicks) and `ui/back_edges.py` (K; no longer the X-ray style).
+  Tests: `tests/test_ngon_back_edges.py`.
+- `tests/test_su_panels.py` belongs to Aniq's session today: leave it alone.
+
 ## Open, for Antigravity: make Fog fade with distance
 File: `ui/sketchup_pro_panels.py`, `_supro_apply_fog`. Today it only recolours the sky and the ambient light: far
 buildings look the same with Fog on and off.

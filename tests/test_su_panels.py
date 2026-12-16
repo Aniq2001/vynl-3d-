@@ -59,7 +59,7 @@ EXPECTED_GROUPS = [
     ["Position Camera", "Walk", "Look Around", "Section Plane"],
     ["Sandbox", "Solid Tools"],
 ]
-MISSING = {"Freehand", "Arc", "Pie"}  # SketchUp tools with no SketchMapper match: greyed, the tooltip says so
+MISSING = set()  # all SketchUp Large Tool Set tools are now implemented and enabled
 
 
 def test_large_tool_set_has_sketchups_groups():
@@ -194,7 +194,7 @@ def test_large_tool_set_right_click_can_hide_it(win):
 
 
 # ---------------------------------------------------------------------------------------------- Default Tray
-SECTIONS = ["components", "styles", "tags", "shadows", "scenes", "instructor", "materials"]
+SECTIONS = ["outliner", "components", "styles", "tags", "shadows", "fog", "scenes", "instructor", "materials"]
 
 
 def test_default_tray_has_sketchups_sections_in_order(win):
@@ -207,8 +207,9 @@ def test_default_tray_has_sketchups_sections_in_order(win):
     assert win.default_tray_shown() and win.default_tray.isVisibleTo(win)
     assert win.default_tray.windowTitle() == "Default Tray"
     assert win.tray_section_order() == SECTIONS
-    titles = {"components": "Components", "styles": "Styles", "tags": "Tags", "shadows": "Shadows",
-              "scenes": "Scenes", "instructor": "Instructor", "materials": "Materials"}
+    titles = {"outliner": "Outliner", "components": "Components", "styles": "Styles", "tags": "Tags",
+              "shadows": "Shadows", "fog": "Fog", "scenes": "Scenes", "instructor": "Instructor",
+              "materials": "Materials"}
     for key in SECTIONS:
         sec = win.tray_sections[key]
         assert sec.title() == titles[key]
@@ -263,11 +264,11 @@ def test_window_menu_has_the_default_tray_options(win):
 def test_sections_move_up_and_down(win):
     win.show_default_tray(True)
     win.move_tray_section("tags", -1)
-    assert win.tray_section_order()[:3] == ["components", "tags", "styles"]
+    assert win.tray_section_order()[:4] == ["outliner", "components", "tags", "styles"]
     win.move_tray_section("components", 1)
-    assert win.tray_section_order()[:3] == ["tags", "components", "styles"]
-    win.move_tray_section("tags", -1)  # already first: stays
-    assert win.tray_section_order()[0] == "tags"
+    assert win.tray_section_order()[:4] == ["outliner", "tags", "components", "styles"]
+    win.move_tray_section("outliner", -1)  # already first: stays
+    assert win.tray_section_order()[0] == "outliner"
     menu = win.tray_sections["styles"].header_menu()
     assert [a.text() for a in menu.actions() if not a.isSeparator()][:3] == ["Move up", "Move down", "Close"]
 
@@ -363,7 +364,7 @@ def test_tags_head_search_add_eye_and_dashes(win, monkeypatch):
     assert head.sectionResizeMode(1) == head.sectionResizeMode(2) == QtWidgets.QHeaderView.ResizeToContents
     assert t.sizeHintForColumn(2) >= t.fontMetrics().horizontalAdvance("Default") + 12  # never cut to "Defa…"
     assert isinstance(t.itemDelegateForColumn(0), TagEyeDelegate)
-    assert not win.tag_folder_btn.isEnabled() and "not in SketchMapper" in win.tag_folder_btn.toolTip()
+    assert win.tag_folder_btn.isEnabled() and "tag folder" in win.tag_folder_btn.toolTip().lower()
     win.tag_search.setText("wal")
     names = {t.topLevelItem(i).data(0, Qt.UserRole): t.topLevelItem(i).isHidden() for i in range(t.topLevelItemCount())}
     assert names["Walls"] is False and names["Roof"] is True

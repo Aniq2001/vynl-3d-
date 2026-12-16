@@ -253,12 +253,12 @@ def test_texture_uv_four_fixed_pins_free_pins_and_bake():
     uvs = compute_face_uvs(np.asarray(st_free.pins_2d, float), st_free)
     assert np.allclose(uvs, np.asarray(st_free.source_uvs, float), atol=1e-6)
 
-    # bake_warped_face_image produces valid RGB output at requested resolution
+    # bake_warped_face_image produces valid RGB output preserving 4:2 face aspect at requested max dim
     src = _make_checkered_image(128, 64)
     baked_id = bake_warped_face_image(src, bounds_st, st0, out_px=64, repeat=True)
-    assert baked_id.shape == (64, 64, 3) and baked_id.dtype == np.uint8
+    assert baked_id.shape == (32, 64, 3) and baked_id.dtype == np.uint8
     baked_warp = bake_warped_face_image(src, bounds_st, st_free, out_px=64, repeat=True)
-    assert baked_warp.shape == (64, 64, 3) and not np.array_equal(baked_id, baked_warp)
+    assert baked_warp.shape == (32, 64, 3) and not np.array_equal(baked_id, baked_warp)
 
 
 def test_mainwindow_texture_position_session_context_menu_and_undo(qapp):
@@ -345,8 +345,8 @@ def test_placed_image_model_horizontal_vertical_and_map_sampling(tmp_path, qapp)
 
     # Sample the horizontally placed image with map_texture_copy.sample_from_ground_model!
     sample = map_texture_copy.sample_from_ground_model(horiz)
-    assert sample is not None
-    assert sample.world_bounds == pytest.approx((0.0, 20.0, 0.0, 10.0), abs=1e-4)
+    assert sample is not None and sample.is_projected
+    assert sample.bounds == pytest.approx((0.0, 0.0, 20.0, 10.0), abs=1e-4)
     assert sample.image.shape[:2] == (100, 200)
     # Top-left pixel (row 0, col 0) is Red; bottom-right pixel (row -1, col -1) is Yellow
     assert tuple(sample.image[5, 5, :3]) == (230, 40, 40)

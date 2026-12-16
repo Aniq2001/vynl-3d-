@@ -49,11 +49,12 @@ PROJECT_VERSION = 3
 KNOWN_KEYS = frozenset({
     "version", "source", "title", "description", "up_axis", "bin_layout", "offset", "location", "earth_dz",
     "map_size", "axes", "outline_params", "buildings", "built_3d", "colors", "textures", "building_textures",
-    "stickers", "layers", "current_layer", "annotations", "scenes", "models", "groups", "definitions",
-    "dimensions", "scan_turn", "attached", "compact", "sheets", "survey_points", "contours", "profiles",
-    "rooms",
+    "stickers", "layers", "current_layer", "tag_folders", "fog", "annotations", "scenes", "models", "groups",
+    "definitions", "dimensions", "scan_turn", "attached", "compact", "sheets", "survey_points", "contours",
+    "profiles", "rooms",
 })
 DEFAULT_LAYER = "0"
+LAYER_DASHES = ("Default", "Dashed", "Dotted", "Dash-Dot", "Long Dash")
 LAYER_PALETTE = [(231, 111, 81), (42, 157, 143), (233, 196, 106), (69, 123, 157), (244, 162, 97),
                  (138, 106, 176), (106, 153, 78), (214, 110, 140), (96, 165, 205), (190, 140, 90)]
 MODEL_GAP = 2.0  # metres between the scene and a newly imported model
@@ -68,6 +69,30 @@ class Layer:
     color: tuple = (120, 120, 120)
     visible: bool = True
     locked: bool = False
+    folder: str = ""
+    dash: str = "Default"
+
+    def to_dict(self) -> dict:
+        row = {"name": self.name, "color": list(self.color), "visible": self.visible, "locked": self.locked}
+        if self.folder:
+            row["folder"] = self.folder
+        if self.dash and self.dash != "Default":
+            row["dash"] = self.dash
+        return row
+
+    @classmethod
+    def from_dict(cls, d: dict) -> "Layer":
+        folder = str(d.get("folder", "") or "").strip()
+        raw_dash = str(d.get("dash", "Default") or "Default").strip()
+        dash = next((p for p in LAYER_DASHES if p.lower() == raw_dash.lower()), "Default")
+        return cls(
+            name=str(d["name"]),
+            color=tuple(d.get("color", (120, 120, 120))),
+            visible=bool(d.get("visible", True)),
+            locked=bool(d.get("locked", False)),
+            folder=folder,
+            dash=dash,
+        )
 
 
 @dataclass(eq=False)
@@ -457,6 +482,8 @@ class Project(GroupOps):
         self.definitions: list[ComponentDef] = []  # components: what their copies share
         self.layers: list[Layer] = [Layer(DEFAULT_LAYER)]  # always includes "0"
         self.current_layer: str = DEFAULT_LAYER  # where new buildings and models go
+        self.tag_folders: list[str] = []  # SketchUp Tag Folders (ordered list of folder names)
+        self.fog: dict = {}  # SketchUp Fog settings {"enabled", "start", "end", "use_bg", "color"}
         self.textures: dict[str, SurfaceTexture] = {}  # surface name -> texture, all buildings
         self.building_textures: dict[int, dict[str, SurfaceTexture]] = {}  # building id -> overrides
         self.stickers: list[Sticker] = []
@@ -497,6 +524,8 @@ class Project(GroupOps):
             "models": [_copy_model(m) for m in self.models],
             "layers": [replace(lay) for lay in self.layers],
             "current_layer": self.current_layer,
+            "tag_folders": list(self.tag_folders),
+            "fog": copy.deepcopy(self.fog) if self.fog else {},
             "annotations": [dict(a, point=list(a["point"])) for a in self.annotations],
             "dimensions": [dims.copy_dimension(d) for d in self.dimensions],
             "measurements": [{"a": list(m["a"]), "b": list(m["b"])} for m in self.measurements],
@@ -524,6 +553,8 @@ class Project(GroupOps):
         self.models = [_copy_model(m) for m in s.get("models", [])]
         self.layers = [replace(lay) for lay in s.get("layers", [Layer(DEFAULT_LAYER)])]
         self.current_layer = s.get("current_layer", DEFAULT_LAYER)
+        self.tag_folders = list(s.get("tag_folders", []))
+        self.fog = copy.deepcopy(s["fog"]) if s.get("fog") else {}
         self.annotations = [dict(a, point=list(a["point"])) for a in s.get("annotations", [])]
         self.dimensions = [dims.copy_dimension(d) for d in s.get("dimensions", [])]
         self.measurements = [{"a": list(m["a"]), "b": list(m["b"])} for m in s.get("measurements", [])]
@@ -681,6 +712,8 @@ class Project(GroupOps):
         self.definitions = []
         self.layers = [Layer(DEFAULT_LAYER)]
         self.current_layer = DEFAULT_LAYER
+        self.tag_folders = []
+        self.fog = {}
         self.annotations = []
         self.dimensions = []  # dimensions that stay in the model (dimensions.py)
         self.measurements = []  # the Measure tool's distances
@@ -2434,6 +2467,107 @@ class Project(GroupOps):
     def set_layer_color(self, name, rgb):
         self._set_layer_attr(name, "color", _rgb(rgb))
 
+    def _find_tag_folder(self, name: str) -> str | None:
+        clean = str(name or "").strip()
+        if not clean:
+            return None
+        for f in self.tag_folders:
+            if f == clean:
+                return f
+        low = clean.lower()
+        return next((f for f in self.tag_folders if f.lower() == low), None)
+
+    def add_tag_folder(self, name: str) -> str:
+        """Add a tag folder (one undo step). Returns its canonical name."""
+        clean = str(name or "").strip()
+        if not clean:
+            raise ValueError("Give the tag folder a name.")
+        existing = self._find_tag_folder(clean)
+        if existing is not None:
+            return existing
+        self.checkpoint()
+        self.tag_folders.append(clean)
+        return clean
+
+    def rename_tag_folder(self, old: str, new: str) -> bool:
+        """Rename a tag folder and update every tag inside it (one undo step)."""
+        cur = self._find_tag_folder(old)
+        clean = str(new or "").strip()
+        if cur is None or not clean:
+            return False
+        if clean == cur:
+            return False
+        conflict = self._find_tag_folder(clean)
+        if conflict is not None and conflict != cur:
+            return False
+        self.checkpoint()
+        idx = self.tag_folders.index(cur)
+        self.tag_folders[idx] = clean
+        for lay in self.layers:
+            if lay.folder == cur:
+                lay.folder = clean
+        return True
+
+    def delete_tag_folder(self, name: str) -> bool:
+        """Delete a tag folder and ungroup its tags cleanly back to top-level (one undo step)."""
+        cur = self._find_tag_folder(name)
+        if cur is None:
+            return False
+        self.checkpoint()
+        self.tag_folders = [f for f in self.tag_folders if f != cur]
+        for lay in self.layers:
+            if lay.folder == cur:
+                lay.folder = ""
+        return True
+
+    def set_layer_folder(self, layer_name: str, folder: str) -> bool:
+        """Assign *layer_name* to *folder* (empty string moves it back to top-level; one undo step)."""
+        lay = self.layer(layer_name)
+        if lay is None:
+            return False
+        clean = str(folder or "").strip()
+        if clean:
+            canon = self._find_tag_folder(clean) or clean
+        else:
+            canon = ""
+        need_add = bool(canon) and self._find_tag_folder(canon) is None
+        if lay.folder == canon and not need_add:
+            return True
+        self.checkpoint()
+        if need_add:
+            self.tag_folders.append(canon)
+        self._need_layer(layer_name).folder = canon
+        return True
+
+    def set_layer_dash(self, layer_name: str, dash: str) -> bool:
+        """Set a tag's dash line style (one of LAYER_DASHES; one undo step)."""
+        lay = self.layer(layer_name)
+        if lay is None:
+            return False
+        raw = str(dash or "Default").strip() or "Default"
+        canon = next((p for p in LAYER_DASHES if p.lower() == raw.lower()), None)
+        if canon is None:
+            return False
+        if lay.dash == canon:
+            return True
+        self.checkpoint()
+        self._need_layer(layer_name).dash = canon
+        return True
+
+    def set_tag_folder_visible(self, folder: str, visible: bool) -> bool:
+        """Show or hide every tag inside *folder* together in one undo step."""
+        cur = self._find_tag_folder(folder)
+        if cur is None:
+            return False
+        target = bool(visible)
+        members = [lay for lay in self.layers if lay.folder == cur]
+        if any(lay.visible != target for lay in members):
+            self.checkpoint()
+            for lay in self.layers:
+                if lay.folder == cur:
+                    lay.visible = target
+        return True
+
     def set_current_layer(self, name):
         """Where new buildings and models go (not an undo step of its own)."""
         self.current_layer = self._need_layer(name).name
@@ -3151,9 +3285,8 @@ class Project(GroupOps):
         return gis_export.export_gdb(path, frame, self.buildings, mesh, self.models, overwrite=overwrite)
 
     # ------------------------------------------------------------------ save / open
-    def save(self, path):
-        """Save the project (zip, version 3): settings in project.json, images as PNG, each model's geometry
-        as models/model_<id>.npz, so the project does not need the original model files."""
+    def to_dict(self) -> dict:
+        """Plain JSON-serializable dict of the project's document state (used by save() and in-memory round-trips)."""
         doc = {
             "version": PROJECT_VERSION,
             "source": self.source,
@@ -3174,17 +3307,20 @@ class Project(GroupOps):
             "textures": {},
             "building_textures": {},
             "stickers": [],
-            "layers": [{"name": lay.name, "color": list(lay.color), "visible": lay.visible, "locked": lay.locked}
-                       for lay in self.layers],
+            "layers": [lay.to_dict() for lay in self.layers],
             "current_layer": self.current_layer,
-            "annotations": self.annotations,
-            "scenes": self.scenes,
+            "annotations": copy.deepcopy(self.annotations),
+            "scenes": copy.deepcopy(self.scenes),
             "models": [],
             "groups": [g.to_dict() for g in self.groups],
             "definitions": [],
         }
+        if self.tag_folders:
+            doc["tag_folders"] = list(self.tag_folders)
+        if self.fog:
+            doc["fog"] = copy.deepcopy(self.fog)
         if self.dimensions:  # only when there are some: files without dimensions stay as they were
-            doc["dimensions"] = self.dimensions
+            doc["dimensions"] = copy.deepcopy(self.dimensions)
         turned = getattr(self.data, "turned", None)
         if turned is not None:  # Turn the scan: the scan is read again from its file and turned as it was
             doc["scan_turn"] = np.asarray(turned, float).tolist()
@@ -3203,6 +3339,68 @@ class Project(GroupOps):
             from . import room_ops
 
             doc["rooms"] = room_ops.rooms_to_doc(self.rooms)
+        return doc
+
+    @classmethod
+    def from_dict(cls, doc: dict) -> "Project":
+        """Build a Project from a JSON document dict (the inverse of to_dict())."""
+        prj = cls()
+        doc = doc if isinstance(doc, dict) else {}
+        prj.source = doc.get("source")
+        prj.title = str(doc.get("title", "") or "")
+        prj.description = str(doc.get("description", "") or "")
+        saving = doc.get("compact")
+        prj.compact = ({"lock_textures": bool(saving.get("lock_textures", True)),
+                        "texture_size": int(saving.get("texture_size", 2048))}
+                       if isinstance(saving, dict) else None)
+        prj.up_axis = doc.get("up_axis", "auto")
+        prj.bin_layout = doc.get("bin_layout", "auto")
+        prj.offset = np.asarray(doc.get("offset", [0, 0, 0]), float)
+        prj.location = Location.from_dict(doc.get("location"))
+        dz = doc.get("earth_dz")
+        prj.earth_dz = float(dz) if isinstance(dz, (int, float)) and math.isfinite(dz) else None
+        prj.axes = _axes_from(doc.get("axes"))
+        size = doc.get("map_size")
+        prj.map_size = (min(float(size), MAX_MAP_SIZE)
+                        if isinstance(size, (int, float)) and math.isfinite(size) and size > 0 else 0.0)
+        prj.outline_params = OutlineParams(**doc.get("outline_params", {}))
+        prj.colors = {NAME_KINDS[k]: tuple(v) for k, v in doc.get("colors", {}).items()} or dict(DEFAULT_COLORS)
+        prj.buildings = [_building_from_row(b) for b in doc.get("buildings", [])]
+        prj.building_mesh = extrude_buildings(prj.buildings) if doc.get("built_3d") else None
+        prj.layers = [Layer.from_dict(lay) for lay in doc.get("layers", []) if isinstance(lay, dict) and "name" in lay]
+        raw_folders = doc.get("tag_folders")
+        prj.tag_folders = _clean_tag_folders(raw_folders)
+        raw_fog = doc.get("fog")
+        prj.fog = copy.deepcopy(raw_fog) if isinstance(raw_fog, dict) else {}
+        prj._tidy_layers(doc.get("current_layer", DEFAULT_LAYER))
+        prj.annotations = [{"text": str(a["text"]), "point": [float(c) for c in a["point"]],
+                            **({"owner": [str(a["owner"][0]), int(a["owner"][1])]} if a.get("owner") else {})}
+                           for a in doc.get("annotations", [])]
+        prj.dimensions = [dims.copy_dimension(d) for d in doc.get("dimensions", [])]
+        prj.attached = {int(m): int(b) for m, b in doc.get("attached", [])}
+        prj.scenes = [{"name": str(s["name"]), "camera": _plain(s.get("camera", {}))}
+                      for s in doc.get("scenes", [])]
+        sheets = doc.get("sheets")
+        prj.sheets = [copy.deepcopy(s) for s in sheets if isinstance(s, dict)] if isinstance(sheets, list) else []
+        for key in ("survey_points", "contours", "profiles"):
+            items = doc.get(key)
+            setattr(prj, key, [copy.deepcopy(s) for s in items if isinstance(s, dict)]
+                    if isinstance(items, list) else [])
+        from . import room_ops
+
+        prj.rooms = room_ops.rooms_from_doc(doc.get("rooms"))
+        prj.extra_doc = {k: copy.deepcopy(v) for k, v in doc.items() if k not in KNOWN_KEYS}
+        prj.groups = [Group.from_dict(g) for g in doc.get("groups", [])]
+        prj._tidy_groups()
+        if prj.building_mesh is not None and prj.groups:
+            prj.building_mesh = prj._building_mesh_now()
+        prj._saved_rev = prj._rev
+        return prj
+
+    def save(self, path):
+        """Save the project (zip, version 3): settings in project.json, images as PNG, each model's geometry
+        as models/model_<id>.npz, so the project does not need the original model files."""
+        doc = self.to_dict()
         from .projectzip import ZipWriter
 
         def _write_zip(target):
@@ -3286,9 +3484,10 @@ class Project(GroupOps):
             for bid, overrides in doc.get("building_textures", {}).items():
                 prj.building_textures[int(bid)] = {k: reader.texture(t) for k, t in overrides.items()}
 
-            prj.layers = [Layer(str(lay["name"]), tuple(lay.get("color", (120, 120, 120))),
-                                bool(lay.get("visible", True)), bool(lay.get("locked", False)))
-                          for lay in doc.get("layers", [])]
+            prj.layers = [Layer.from_dict(lay) for lay in doc.get("layers", []) if isinstance(lay, dict) and "name" in lay]
+            prj.tag_folders = _clean_tag_folders(doc.get("tag_folders"))
+            raw_fog = doc.get("fog")
+            prj.fog = copy.deepcopy(raw_fog) if isinstance(raw_fog, dict) else {}
             prj.models = reader.models(doc.get("models", []))
             if legacy_model is not None:
                 prj._add_legacy_model(legacy_model, doc.get("up_axis", "auto"))
@@ -3347,7 +3546,32 @@ class Project(GroupOps):
         for name in [b.layer for b in self.buildings] + [m.layer for m in self.models]:
             if self.layer(name) is None:
                 self.layers.append(Layer(name, self._next_layer_color()))
+        self.tag_folders = _clean_tag_folders(self.tag_folders)
+        seen = {f.lower(): f for f in self.tag_folders}
+        for lay in self.layers:
+            if lay.folder:
+                canon = seen.get(lay.folder.lower())
+                if canon is None:
+                    self.tag_folders.append(lay.folder)
+                    seen[lay.folder.lower()] = lay.folder
+                else:
+                    lay.folder = canon
         self.current_layer = current if self.layer(current) is not None else DEFAULT_LAYER
+
+
+def _clean_tag_folders(raw) -> list[str]:
+    """Ordered, deduplicated non-empty tag folder names from a project file."""
+    if not isinstance(raw, list):
+        return []
+    out: list[str] = []
+    seen: set[str] = set()
+    for item in raw:
+        if isinstance(item, str):
+            clean = item.strip()
+            if clean and clean.lower() not in seen:
+                out.append(clean)
+                seen.add(clean.lower())
+    return out
 
 
 def _axes_from(value):

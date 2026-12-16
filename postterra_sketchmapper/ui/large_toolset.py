@@ -3,9 +3,9 @@ the main window).
 
 The buttons are the window's own actions (the tool actions, Make Component, Zoom Extents, Previous view), so a tool
 picked here is the tool picked on the rail, in ☰ Tools and by its key. Flip, Sandbox and Solid Tools open their menus
-beside the button; Mirror and Axes run their commands; 2 Point Arc is the Curve tool. Freehand, Arc (from the centre)
-and Pie have no SketchMapper tool: their buttons are greyed and the tooltip says so (never a gap). The icons are our
-own line drawings (icons/su-*.svg) or the app's, never SketchUp's art.
+beside the button; Mirror and Axes run their commands; 2 Point Arc is the Curve tool; Freehand, Arc (from the centre)
+and Pie live in ui/sketchup_draw_tools.py, so every single Large Tool Set button is live. The icons are our own line
+drawings (icons/su-*.svg) or the app's, never SketchUp's art.
 
 Options (☰ View › Toolbars): the Large Tool Set, the drawing tools rail and the panel icons each on or off, the
 SketchUp layout (Large Tool Set + Default Tray) and the PostTerra layout in one click, and the tool's one-line
@@ -32,10 +32,10 @@ LARGE_TOOL_SET = (
     (("select", "Select", "tool:select"), ("lasso", "Lasso", "tool:lasso"), ("paint", "Paint Bucket", "tool:paint"),
      ("eraser", "Eraser", "tool:eraser"), ("tag", "Tag", "tool:tagtool"),
      ("make_component", "Make Component", "act:make_component_act")),
-    (("line", "Line", "tool:line"), ("freehand", "Freehand", None), ("rect", "Rectangle", "tool:rect"),
+    (("line", "Line", "tool:line"), ("freehand", "Freehand", "tool:freehand"), ("rect", "Rectangle", "tool:rect"),
      ("rrect", "Rotated Rectangle", "tool:rrect"), ("circle", "Circle", "tool:circle"),
-     ("polygon", "Polygon", "tool:poly"), ("arc", "Arc", None), ("arc2", "2 Point Arc", "tool:curve"),
-     ("arc3", "3 Point Arc", "tool:arc3"), ("pie", "Pie", None)),
+     ("polygon", "Polygon", "tool:poly"), ("arc", "Arc", "tool:arc_center"), ("arc2", "2 Point Arc", "tool:curve"),
+     ("arc3", "3 Point Arc", "tool:arc3"), ("pie", "Pie", "tool:pie")),
     (("move", "Move", "tool:movebld"), ("pushpull", "Push/Pull", "tool:pushpull"),
      ("rotate", "Rotate", "tool:rotatebld"), ("followme", "Follow Me", "tool:followme"),
      ("scale", "Scale", "tool:scalebld"), ("offset", "Offset", "tool:offset"),
@@ -65,12 +65,8 @@ ICONS = {
     "look": "su-look-around", "section": "section", "sandbox": "su-sandbox", "solid": "su-solid-tools",
 }
 
-# what to use instead, for the tools SketchMapper doesn't have
-MISSING_HINTS = {
-    "freehand": "Draw with Line (L) or Polygon (Shift+L) instead.",
-    "arc": "Use 2 Point Arc (the Curve tool, A) or 3 Point Arc instead.",
-    "pie": "Draw a Circle (C), then cut it with Line (L).",
-}
+# what to use instead, for any tools SketchMapper doesn't have (now empty: all Large Tool Set tools are live)
+MISSING_HINTS = {}
 
 OWN_TIPS = {  # buttons of our own (the tool and window actions keep their own tooltips)
     "flip": "Flip: turn the selection over along the red, green or blue direction",
@@ -89,8 +85,11 @@ STATUS_LINES = {
     "poly": "Click each corner. Click the first corner again, or press Enter, to finish.",
     "circle": "Click the centre, then click or type the radius.",
     "curve": "Press on a wall and drag out or in to bend it. Then type the exact bulge.",
+    "arc_center": "Click the centre, click or type the radius, then click or type the sweep angle. 24s = 24 segments.",
     "arc3": "Click the start, then a point on the arc, then the end.",
+    "pie": "Click the centre, click or type the radius, then click or type the sweep angle for a closed wedge. 24s = 24 segments.",
     "line": "Click an edge of a face, then another edge, to split the face.",
+    "freehand": "Press and drag to sketch a freehand curve (or click points and press Enter). Type a tolerance to smooth.",
     "offset": "Click a face, move inwards and click, or type the distance.",
     "cut": "Draw a shape on a wall, then push it in or pull it out. Tab = next shape.",
     "roof": "Pick a roof type, then click a building. Tab = next type.",

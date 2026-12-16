@@ -67,9 +67,11 @@ MANUAL_SECTIONS: list[tuple[str, str, str, list[dict[str, Any]]]] = [
                     "Left-drag on empty background orbits too. Hold [[Alt]] in Orbit ([[O]]) for free gravity-free tilt.",
                     "<b>Pan</b>: [[Shift+Middle-drag]] or [[Right-drag]] slides the camera in any tool (or press [[H]]). "
                     "[[Double-click Middle]] centers the view on the point under the cursor.",
-                    "<b>Multi-View Layouts</b>: Switch instantly between <b>3D</b> ([[Ctrl+1]]), <b>Plan + 3D</b> "
-                    "([[Ctrl+2]]), and <b>3 Views</b> ([[Ctrl+3]]). Press [[V]] for Top / Plan view, [[K]] for Back Edges "
-                    "(X-ray), [[Shift+P]] for points, and [[Shift+O]] for edges.",
+                    "<b>Multi-View Layouts &amp; Two-Point Perspective</b>: Switch instantly between <b>3D</b> ([[Ctrl+1]]), "
+                    "<b>Plan + 3D</b> ([[Ctrl+2]]), and <b>3 Views</b> ([[Ctrl+3]]). Use <b>View › Camera › Two-Point "
+                    "Perspective</b> (<code>TWOPOINT</code> / <code>2PP</code>) to level the horizon so all vertical edges "
+                    "stay razor-straight. Press [[V]] for Top / Plan view, [[K]] for Back Edges (X-ray), [[Shift+P]] for "
+                    "points, and [[Shift+O]] for edges.",
                 ],
                 "tip": (
                     "Need maximum canvas space? Toggle the left panels with [[Ctrl+B]] and right panels with "
@@ -96,12 +98,43 @@ MANUAL_SECTIONS: list[tuple[str, str, str, list[dict[str, Any]]]] = [
                     "[[Ctrl+Space]] to jump straight to the CAD Command Bar."
                 ),
             },
+            {
+                "title": "SketchUp Pro Workspace, Outliner, Fog & Tag Folders",
+                "badge": "SKETCHUP PRO",
+                "intro": (
+                    "Full SketchUp Pro workspace parity with all 38/38 Large Tool Set tools enabled, collapsible "
+                    "Default Tray panels, hierarchical Outliner, atmospheric Fog, Tag Folders, and Hide/Unhide controls."
+                ),
+                "items": [
+                    "<b>One-Click SketchUp Workspace Layout</b>: Choose <b>View › Toolbars › SketchUp layout</b> or type "
+                    "<code>SKETCHUP</code> (<code>SKETCHUPMODE</code>) to display SketchUp's complete <b>38/38 Large Tool Set</b> "
+                    "and collapsible <b>Default Tray</b> together.",
+                    "<b>Outliner Panel</b> (<code>OUTLINER</code>): Inspect and navigate a live hierarchical tree of every "
+                    "<b>Group, Component, Building, and 3D Model</b>. Filter instantly with the search box, expand or collapse "
+                    "branches, double-click to edit groups or zoom, and right-click for Edit Group, Hide/Unhide, Lock/Unlock, "
+                    "Explode, Zoom To, or Delete.",
+                    "<b>Fog Panel</b> (<code>FOG</code>): Add atmospheric distance fog to the 3D viewport. Toggle "
+                    "<b>Display Fog</b>, tune Start and End distance sliders, match the viewport background or pick a custom "
+                    "fog color—all saved automatically in your project.",
+                    "<b>Tag Folders &amp; Dashes</b> (<code>TAGFOLDER</code>): Organize Tags into collapsible <b>Tag Folders</b> "
+                    "with a one-click folder eye icon to show/hide entire tag groups together, and assign per-tag <b>Dashes</b> "
+                    "line styles (<code>Default</code>, <code>Dashed</code>, <code>Dotted</code>, <code>Dash-Dot</code>, "
+                    "<code>Long Dash</code>).",
+                    "<b>Hide / Unhide &amp; View Hidden Objects</b>: Hide selected items via <b>Edit › Hide</b> (<code>HIDE</code>), "
+                    "restore them via <b>Edit › Unhide › Selected / Last / All</b> (<code>UNHIDE</code> / <code>UNHIDEALL</code>), "
+                    "and toggle <b>View › Hidden Objects</b> to preview hidden geometry as translucent ghosts.",
+                ],
+                "tip": (
+                    "Combine <b>Two-Point Perspective</b> (<code>TWOPOINT</code> / <code>2PP</code>), <b>Shadows</b>, "
+                    "and <b>Fog</b> for crisp architectural elevation presentations."
+                ),
+            },
         ],
     ),
     (
         "modeling",
         "Drawing & SketchUp 3D Modeling",
-        "Core drawing tools, Push/Pull, Offset, Move/Rotate/Scale, Tape Measure guidelines & VCB exact typing",
+        "All 38/38 SketchUp Large Tool Set tools: Freehand, Arc, Pie, Push/Pull, Offset, Move/Rotate/Scale, Guides & VCB",
         [
             {
                 "title": "Drawing Shapes & Faces",
@@ -115,9 +148,15 @@ MANUAL_SECTIONS: list[tuple[str, str, str, list[dict[str, Any]]]] = [
                     "Press [[R]] while drawing on a wall to run a level band around every wall.",
                     "<b>Rectangle</b> ([[R]]): Click two corners or type exact <code>width,height</code> (e.g. "
                     "<code>8,12</code>). Hold [[Alt]] at the first click to draw from center; press [[Tab]] for a rotated rectangle.",
-                    "<b>Circle</b> ([[C]]), <b>Curve / Arc</b> ([[A]]), <b>Polygon</b> ([[Shift+L]]): Type <code>24s</code> "
-                    "for segments or <code>5r</code> for arc radius. While drawing a Polygon, press [[A]] for curved sides "
-                    "and [[L]] for straight sides; press [[Enter]] to finish.",
+                    "<b>Circle</b> ([[C]]), <b>Curve / 2-Point Arc</b> ([[A]]), <b>3-Point Arc</b>, <b>Polygon</b> "
+                    "([[Shift+L]]): Type <code>24s</code> for segments or <code>5r</code> for arc radius. While drawing a "
+                    "Polygon, press [[A]] for curved sides and [[L]] for straight sides; press [[Enter]] to finish.",
+                    "<b>Freehand</b> (<code>FREEHAND</code>), <b>Arc (Center-Point)</b> (<code>ARC</code> / "
+                    "<code>ARCCENTER</code>), <b>Pie</b> (<code>PIE</code>): All <b>38/38 SketchUp Large Tool Set</b> tools "
+                    "are live! Drag-draw organic outlines on the ground or faces with <b>Freehand</b> (or click points + "
+                    "[[Enter]]); click center, start radius, and sweep angle (e.g. <code>90</code>, <code>180</code>, "
+                    "<code>-45</code>, <code>24s</code>) with <b>Arc (Center-Point)</b> or close a wedge solid instantly "
+                    "with <b>Pie</b>.",
                 ],
                 "tip": (
                     "Just start typing numbers while drawing or right after any drag—values flow directly into the "
@@ -472,8 +511,11 @@ SHORTCUT_GROUPS: list[tuple[str, list[tuple[str, str, str]]]] = [
             ("L", "Line", "Split wall/roof faces edge-to-edge or draw ground outlines (R on wall = level band)"),
             ("R", "Rectangle", "Click two corners or type width,height (Alt = from center, Tab = rotated)"),
             ("C", "Circle", "Click center + radius; type 24s to change circle segment count"),
-            ("A", "Curve / Arc", "Bend a wall into an arc; type bulge, 5r (radius), or 12s (segments)"),
+            ("A", "Curve / 2-Point Arc", "Bend a wall into an arc; type bulge, 5r (radius), or 12s (segments)"),
             ("Shift+L", "Polygon", "Click corners to draw a custom footprint (A curved, L straight, Enter finishes)"),
+            ("FREEHAND", "Freehand (Command / LTS)", "Drag-draw freeform shapes on ground or faces; simplifies cleanly into a solid"),
+            ("ARC / ARCCENTER", "Arc (Center-Point)", "Click center, radius start, and sweep angle (type degrees like 90 or 24s segments)"),
+            ("PIE", "Pie (Sector / Wedge)", "Click center, radius start, and sweep angle to build a closed pie wedge solid"),
             ("P", "Push/Pull", "Drag roofs up/down or walls in/out; tap/hold Ctrl for Copy-Pull; type exact distance"),
             ("F", "Offset", "Inset or outset a face's boundary cleanly; type exact offset distance"),
             ("M", "Move", "Move buildings, models, faces, edges, or vertices; Ctrl copies; x5 or /5 arrays"),
@@ -506,6 +548,7 @@ SHORTCUT_GROUPS: list[tuple[str, list[tuple[str, str, str]]]] = [
             ("Shift+W", "Zoom Selection", "Fill the viewport with the currently selected object(s)"),
             ("Ctrl+Shift+W", "Zoom Window", "Drag a zoom box around the exact region to inspect"),
             ("V", "Top / Plan View", "Snap the main view straight to overhead Top / Plan perspective"),
+            ("TWOPOINT / 2PP", "Two-Point Perspective", "Level the camera horizon (View › Camera › Two-Point Perspective) so verticals stay straight"),
             ("Shift+P", "Toggle Points", "Show or hide point cloud points"),
             ("Shift+O", "Toggle Edges", "Show or hide building edge outlines"),
         ],
@@ -542,6 +585,7 @@ SHORTCUT_GROUPS: list[tuple[str, list[tuple[str, str, str]]]] = [
             ("Ctrl+Shift+G", "Explode", "Explode a Group or Component back into individual editable objects"),
             ("Ctrl+J", "Merge into One", "Merge selected solids into a single unified building solid"),
             ("K", "Back Edges (X-Ray)", "Toggle SketchUp-style dashed back edges to see hidden geometry"),
+            ("HIDE / UNHIDE", "Hide & Unhide Stack", "Edit › Hide, Unhide (Selected / Last / All), and View › Hidden Objects ghost preview"),
         ],
     ),
     (
@@ -588,6 +632,17 @@ SHORTCUT_GROUPS: list[tuple[str, list[tuple[str, str, str]]]] = [
 ]
 
 CAD_COMMANDS_GUIDE: list[tuple[str, str, str]] = [
+    ("FREEHAND", "Draw", "Activate Freehand tool — drag-draw organic footprints on ground or curves on faces (38/38 Large Tool Set)"),
+    ("ARC", "ARCCENTER", "Activate Center-Point Arc tool — click center, start (radius), and sweep angle (supports degrees & 24s)"),
+    ("PIE", "Draw", "Activate Pie tool — click center, start (radius), and sweep angle to create a closed wedge/sector 3D solid"),
+    ("OUTLINER", "Panels", "Open the Outliner hierarchical tree panel for all Groups, Components, Buildings, and 3D Models"),
+    ("FOG", "FOG ON / OFF", "Open the Fog atmospheric distance panel, or switch fog on/off directly via 'FOG ON' / 'FOG OFF'"),
+    ("TAGFOLDER", "Tags", "Create a Tag Folder (e.g. 'TAGFOLDER Structure') to organize Tags with folder visibility & Dash styles"),
+    ("TWOPOINT", "2PP", "Switch camera to SketchUp Two-Point Perspective so vertical architectural edges stay razor-straight"),
+    ("HIDE", "Visibility", "Hide selected buildings or 3D models (recorded on SketchUp's LIFO Unhide Last stack)"),
+    ("UNHIDE", "Visibility", "Restore the most recently hidden batch of objects (see also Edit › Unhide › Selected / Last / All)"),
+    ("UNHIDEALL", "Visibility", "Unhide all hidden buildings and 3D models in the scene at once"),
+    ("SKETCHUP", "SKETCHUPMODE", "Activate one-click SketchUp Workspace Layout (View › Toolbars › SketchUp layout): Large Tool Set + Default Tray"),
     ("ROOFWING", "MANUALROOF", "Enter Roof mode on Draw Wing — draw independent multi-height Gable/Hip/Shed/Half-Hip/Flat roof wings"),
     ("ROOFEXTRUDE", "Roof", "Enter Roof mode on Extrude Profile — draw a vertical 3D roof cross-section and Push/Pull extrude it"),
     ("ROOFSPLIT", "Roof", "Enter Roof mode on Split Face — draw a ridge/valley cut line across any roof face for Fold / Pull Autofold"),
@@ -614,10 +669,19 @@ _SECTION_ALIASES: dict[str, str] = {
     "quick": "quickstart",
     "quickstart": "quickstart",
     "interface": "quickstart",
+    "outliner": "quickstart",
+    "fog": "quickstart",
+    "tagfolder": "quickstart",
+    "tags": "quickstart",
+    "twopoint": "quickstart",
+    "2pp": "quickstart",
     "modeling": "modeling",
     "model": "modeling",
     "draw": "modeling",
     "drawing": "modeling",
+    "freehand": "modeling",
+    "arc": "modeling",
+    "pie": "modeling",
     "sketchup": "modeling",
     "tools": "modeling",
     "tape": "modeling",

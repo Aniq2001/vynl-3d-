@@ -1,6 +1,6 @@
 """The panel tray down the right edge: one icon per panel, the open panel in a dock beside it.
 
-Entity Info, Components, Instructor, 3D Warehouse, Materials, Styles, Tags, Shadows, Scenes, Display,
+Entity Info, Outliner, Components, Instructor, 3D Warehouse, Materials, Styles, Tags, Shadows, Fog, Scenes, Display,
 Soften / Smooth and Model Info. Most panels are new views of things the app already does (the Paint tool's
 materials, layers, the sun, saved views, face styles); they are refreshed when the selection, the tool or the
 project changes (TrayPanels.refresh is cheap when nothing changed).
@@ -27,6 +27,7 @@ from .toolrail import RailBar, ToolRail
 
 PANELS = (  # key, title, Tabler icon, tooltip
     ("entity", "Entity Info", "info-circle", "What is selected: name, tag, size, group and component settings"),
+    ("outliner", "Outliner", "list-tree", "Tree of every group, component, building and model"),
     ("shapes", "Shapes", "shapes", "Ready building shapes to drop in: circle, oval, L, U, star and more"),
     ("designs", "Designs", "stairs", "Ready buildings, stairs, lifts, pillars, doors, windows, balconies, roofs, "
                                      "wall designs and outdoor things"),
@@ -40,6 +41,7 @@ PANELS = (  # key, title, Tabler icon, tooltip
     ("styles", "Styles", "brush", "Face style, edges, background"),
     ("tags", "Tags", "tag", "Tags (layers): show, hide, lock and colour groups of things"),
     ("shadows", "Shadows", "shadow", "Sun and shadows for a place, day and time"),
+    ("fog", "Fog", "sun", "Atmospheric distance fog for the 3D view"),
     ("scenes", "Scenes", "movie", "Saved views: add, update, rename, go to"),
     ("display", "Display", "eyeglass", "What the 3D view shows: axes, ground, edges, section, points"),
     ("soften", "Soften / Smooth", "sphere", "Hide fold edges and shade curved surfaces smoothly"),
@@ -91,6 +93,22 @@ INSTRUCTOR = {  # tool -> (what it does, steps, keys)
                   ["Ctrl+click: place more copies", "Esc: cancel", "Ctrl+Z: take it back"]),
     "circle": ("Draw a round building.", ["Click the centre.", "Click or type the radius."],
                ["24s: 24 sides (right after a circle: it is made again)", "Esc: cancel"]),
+    "freehand": ("Draw a freehand shape on the ground or on a face.",
+                 ["Press and drag along the ground or a wall/roof face to sketch a freehand curve.",
+                  "Release to simplify and close the shape (or click points and press Enter)."],
+                 ["Type a tolerance (e.g. 0.15) to adjust smoothing", "Esc: cancel", "Ctrl+Z: undo"]),
+    "arc_center": ("Draw an arc from its centre point.",
+                   ["Click the centre point on the ground or on a face.",
+                    "Click the start point (or type the radius and press Enter).",
+                    "Move round and click the end point, or type an angle like 90 or -45."],
+                   ["Type 24s for 24 arc segments", "Type a radius or sweep angle in degrees",
+                    "Enter: finish", "Esc: cancel"]),
+    "pie": ("Draw a closed pie / wedge sector from its centre.",
+            ["Click the centre point on the ground or on a face.",
+             "Click the start point (or type the radius and press Enter).",
+             "Move round and click the end point (or type an angle like 90 or 270) to close the wedge."],
+            ["Type 24s for 24 arc segments", "Type a radius or sweep angle in degrees",
+             "Esc: cancel", "Ctrl+Z: undo"]),
     "line": ("Split a face with a line.", ["Click an edge of a face (clicks inside bend the line).",
                                            "Click another edge: the face is split.",
                                            "Then Push/Pull the new part in or out, or Move it."],
@@ -214,12 +232,13 @@ class TrayPanels:
 
         self.tray_stack = QtWidgets.QStackedWidget()
         self.tray_pages = {}
-        builders = {"entity": self._tray_entity, "shapes": self._tray_shapes, "designs": self._tray_designs,
+        builders = {"entity": self._tray_entity, "outliner": self._tray_outliner,
+                    "shapes": self._tray_shapes, "designs": self._tray_designs,
                     "components": self._tray_components, "stickers": self._tray_stickers,  # ui/stickertools.py
                     "instructor": self._tray_instructor, "library": self._tray_library,
                     "materials": self._tray_materials, "styles": self._tray_styles, "tags": self._tray_tags,
-                    "shadows": self._tray_shadows, "scenes": self._tray_scenes, "display": self._tray_display,
-                    "soften": self._tray_soften, "modelinfo": self._tray_modelinfo}
+                    "shadows": self._tray_shadows, "fog": self._tray_fog, "scenes": self._tray_scenes,
+                    "display": self._tray_display, "soften": self._tray_soften, "modelinfo": self._tray_modelinfo}
         for key, title, _icon, _tip in PANELS:
             inner = QtWidgets.QWidget()
             inner.setObjectName("TrayPage")
@@ -384,6 +403,18 @@ class TrayPanels:
             label = getattr(self, "selected_label_now", lambda: None)()  # a picked label (ui/labelpick.py)
             return base + sel + (tuple(sorted(self.hidden_ids)), tuple(sorted(self.hidden_models)), label,
                                  getattr(self, "selected_roof", None))  # a roof selected on its own (roofsel.py)
+        if key == "outliner":
+            return base + sel + (
+                tuple(sorted(getattr(self, "hidden_ids", ()))),
+                tuple(sorted(getattr(self, "hidden_buildings", ()))),
+                tuple(sorted(getattr(self, "hidden_models", ()))),
+                tuple((g.id, g.name, g.definition, g.parent, g.locked,
+                       tuple(g.buildings), tuple(g.models)) for g in prj.groups),
+                tuple((b.id, b.name, getattr(b, "locked", False)) for b in prj.buildings),
+                tuple((m.id, m.name, getattr(m, "locked", False)) for m in prj.models),
+            )
+        if key == "fog":
+            return base + (repr(getattr(self, "_fog_state", None)), repr(getattr(prj, "fog", None)))
         if key == "components":
             return base + sel + (tuple(d.name for d in prj.definitions),)
         if key == "stickers":  # every placed sticker (ui/stickertools.py)
@@ -1256,3 +1287,34 @@ class TrayPanels:
                  ("Text labels", len(prj.annotations))]
         self.mi_stats.setText("<br>".join(f"{k}: <b>{v}</b>" for k, v in stats))
         self.mi_file.setText(f"Data file: {prj.source}" if prj.source else "")
+
+    # ------------------------------------------------------------------ Outliner & Fog (ui/sketchup_pro_panels.py)
+    def _tray_outliner(self, lay):
+        builder = getattr(self, "_build_outliner_panel", None)
+        if callable(builder):
+            builder(lay)
+            return
+        note = QtWidgets.QLabel("Outliner: hierarchical tree of every group, component, building and 3D model.")
+        note.setWordWrap(True)
+        note.setProperty("muted", True)
+        lay.addWidget(note)
+
+    def _fill_outliner(self):
+        fn = getattr(self, "refresh_outliner", None)
+        if callable(fn):
+            fn()
+
+    def _tray_fog(self, lay):
+        builder = getattr(self, "_build_fog_panel", None)
+        if callable(builder):
+            builder(lay)
+            return
+        note = QtWidgets.QLabel("Fog: atmospheric distance fog controls for the 3D viewport.")
+        note.setWordWrap(True)
+        note.setProperty("muted", True)
+        lay.addWidget(note)
+
+    def _fill_fog(self):
+        fn = getattr(self, "_supro_sync_fog_widgets", None)
+        if callable(fn):
+            fn()

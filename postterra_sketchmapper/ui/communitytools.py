@@ -1,12 +1,12 @@
 """The community in the main window: the Community kind of the Designs panel, placing a shared preset with the
 mouse (the "preset" mode), the Share window, and preset files.
 
-* Community kind: the list of approved presets (community.py) with pictures; a click downloads the preset once,
+* Community kind: the list of published presets (community.py) with pictures; a click downloads the preset once,
   checks it, and starts placing it: a design preset like a built-in design (pushed into a wall, on the ground ...,
   with its own sizes and paint), a component preset where it glues (the ground, a floor, a wall). Ctrl+click places
   more; Esc cancels; each placing is one undo step. A material preset becomes the Paint Bucket's material.
 * Share (right-click › Share to the community…, the Community kind's Share…, Materials › Share…, the Theme
-  studio): the Share window, then the .ptpreset goes to the relay for review, or into a file.
+  studio): the Share window, then the .ptpreset goes to the relay to be checked and published, or into a file.
 * File › Import / Export preset file… (.ptpreset, no internet); ☰ Community › My shared presets."""
 from __future__ import annotations
 
@@ -128,6 +128,7 @@ class CommunityTools:
         if hasattr(view, "online_setup_clicked"):
             view.online_setup_clicked.connect(self.open_community_online_setup)
         view.remove_clicked.connect(self._remove_community_download)
+        view.report_clicked.connect(self.report_preset)
 
     def open_community_online_setup(self) -> QtWidgets.QDialog:
         """Open the Community Library connection window."""
@@ -441,6 +442,14 @@ class CommunityTools:
         p.end()
         return pm
 
+    def report_preset(self, entry) -> None:
+        """A tile's ⋯ › Report…: the Send feedback window with the preset named. Nothing is sent until Send."""
+        from . import feedback_dialog
+
+        feedback_dialog.open_feedback(self, f"Community preset that should not be there: {entry.name} by "
+                                            f"{entry.author or 'someone who left no name'} (id {entry.id})\n"
+                                            "What is wrong with it: ")
+
     def share_selection(self) -> None:
         """Right-click › Share to the community… (and the Community kind's Share…): the selection as a preset."""
         bids, mids = self._selection()
@@ -525,7 +534,7 @@ class CommunityTools:
         """A line per preset this computer sent or kept locally in Community."""
         sent = self.community.my_shared()
         sent_ids = {r["id"] for r in sent}
-        lines = [f"{r['name']} · sent {r['date']} · {'approved' if r['approved'] else 'waiting for review'}"
+        lines = [f"{r['name']} · sent {r['date']} · {'published' if r['approved'] else 'being checked'}"
                  for r in sent]
         for e in self.community.local_entries():
             if e.local == "local" and e.id not in sent_ids:

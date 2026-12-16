@@ -395,7 +395,7 @@ def test_share_selection_posts_to_relay(make_host, tmp_path):
     url, body, content_type = f.posts[-1]
     assert url == RELAY + "/submit" and content_type.startswith("multipart/form-data")
     assert b'name="preset"' in body and b"preset.json" in body and b'name="thumb"' in body
-    assert h.statusBar().text == "Sent. Anthony or Aniq will look at it; it shows in Community once approved."
+    assert h.statusBar().text == cm.SENT
     assert store.settings().value(cm.AUTHOR_KEY) == "Ali"
     assert [r["name"] for r in c.my_shared()] == ["Teak door"]
     c2, f2 = _community(tmp_path / "two", relay="")  # not set up: nothing is sent, and the user is told
@@ -459,6 +459,25 @@ def test_tile_menu_about_and_remove_download(make_host, files, tmp_path):
     assert not shop["Remove download"].isEnabled()
 
 
+def test_a_shared_preset_can_be_reported(qapp, monkeypatch):
+    """Presets go out without anyone approving them, so anyone must be able to say that one is bad."""
+    from postterra_sketchmapper.ui import feedback_dialog as fd
+
+    h = object()
+    opened = []
+    monkeypatch.setattr(fd, "open_feedback", lambda win, text="": opened.append((win, text)))
+    entry = cm.Entry(id="teak-door-1a2b3c", kind="design", name="Teak door", category="Doors", author="Ali")
+    CommunityTools.report_preset(h, entry)
+    assert opened[0][0] is h and "teak-door-1a2b3c" in opened[0][1] and "Teak door" in opened[0][1]
+    from postterra_sketchmapper.ui.community_panel import CommunityTile
+
+    tile = CommunityTile(entry)
+    assert "Report…" in [a.text() for a in tile.menu.actions()]
+    mine = cm.Entry(id="x-1a2b3c", kind="design", name="Mine", category="Doors", author="Ali", local="local")
+    own = CommunityTile(mine)
+    assert "Report…" not in [a.text() for a in own.menu.actions()]
+
+
 def test_my_shared_marks_approved(make_host, files, tmp_path):
     prj, bid = _block()
     m = _painted_door(prj, bid)
@@ -469,12 +488,12 @@ def test_my_shared_marks_approved(make_host, files, tmp_path):
     h._fill_my_shared_menu(menu)
     texts = [a.text() for a in menu.actions()]
     today = datetime.date.today().isoformat()
-    assert texts == [f"Teak door · sent {today} · waiting for review"]
+    assert texts == [f"Teak door · sent {today} · being checked"]
     f.pages.update(_site(files, ids=(DOOR, "teak-door-1a2b3c")))
     h.refresh_community(force=True)
     menu = QtWidgets.QMenu()
     h._fill_my_shared_menu(menu)
-    assert [a.text() for a in menu.actions()] == [f"Teak door · sent {today} · approved"]
+    assert [a.text() for a in menu.actions()] == [f"Teak door · sent {today} · published"]
 
 
 def test_long_names_do_not_widen_the_designs_panel(qapp):
@@ -578,7 +597,7 @@ def test_sharing_without_relay_shows_preset_in_community_and_places(make_host, t
 
 
 def test_sharing_with_relay_shows_pending_tile_until_approved(make_host, files, tmp_path):
-    """When the relay accepts a share, the preset appears immediately in Community as Waiting for review, then
+    """When the relay accepts a share, the preset appears immediately in Community as Being checked, then
     transitions cleanly into the approved online entry with no duplicate once published."""
     prj, bid = _block()
     m = _painted_door(prj, bid)
@@ -590,12 +609,12 @@ def test_sharing_with_relay_shows_pending_tile_until_approved(make_host, files, 
     _share_door(h, m, name="Teak door")
     assert view.shown() == ["teak-door-1a2b3c", DOOR]
     pending = view.tiles["teak-door-1a2b3c"]
-    assert pending.has_picture() and "Waiting for review" in pending.text()
+    assert pending.has_picture() and "Being checked" in pending.text()
 
     # Publish it in the remote catalog and refresh: single approved tile, no duplicate
     f.pages.update(_site(files, ids=(DOOR, "teak-door-1a2b3c")))
     h.refresh_community(force=True)
     assert sorted(view.shown()) == sorted([DOOR, "teak-door-1a2b3c"])
     assert len(view.shown()) == 2
-    assert "Waiting for review" not in view.tiles["teak-door-1a2b3c"].text()
+    assert "Being checked" not in view.tiles["teak-door-1a2b3c"].text()
     assert "by Ali" in view.tiles["teak-door-1a2b3c"].text()

@@ -1,6 +1,6 @@
 """The Share window: name, category, description, tags and the author's name for a preset shared with the
-community, its picture, and the CC0 tick box. Send for review sends it to the relay (Anthony or Aniq looks at it
-first); Save as file… writes the same .ptpreset to pass by hand. Both stay off until the box is ticked and the
+community, its picture, and the CC0 tick box. Share sends it to the relay (it is checked by itself, and then
+shows for everyone); Save as file… writes the same .ptpreset to pass by hand. Both stay off until the box is ticked and the
 preset has a name."""
 from __future__ import annotations
 
@@ -68,15 +68,15 @@ class ShareDialog(QtWidgets.QDialog):
         self.cc0.setObjectName("ShareCC0")
         lay.addWidget(self.cc0)
         note = QtWidgets.QLabel(
-            "Anthony or Aniq looks at every preset before it shows for everyone — it appears in your Community "
-            "tab right away as waiting for review." if online_ready else
+            "It is checked automatically and then shows for everyone, usually within a few minutes. Your own "
+            "Community tab shows it right away." if online_ready else
             "Online sharing isn't set up yet: this saves the preset to your Community tab on this PC (use Save "
             "as file… to send it to someone else).")
         note.setWordWrap(True)
         note.setProperty("muted", True)
         lay.addWidget(note)
         buttons = QtWidgets.QDialogButtonBox()
-        self.send_btn = buttons.addButton("Send for review" if online_ready else "Save to Community",
+        self.send_btn = buttons.addButton("Share" if online_ready else "Save to Community",
                                           QtWidgets.QDialogButtonBox.AcceptRole)
         self.file_btn = buttons.addButton("Save as file…", QtWidgets.QDialogButtonBox.ActionRole)
         cancel = buttons.addButton(QtWidgets.QDialogButtonBox.Cancel)

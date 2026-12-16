@@ -214,6 +214,54 @@ def test_check_saves_the_file_for_the_owner_to_open(jobs, tmp_path):
     assert ok and keep.read_bytes() == data and "Import preset file" in comment
 
 
+def _workflow(name):
+    import yaml
+
+    wf = yaml.safe_load((JOBS.parents[1] / ".github" / "workflows" / name).read_text(encoding="utf-8"))
+    wf["on"] = wf.pop(True)  # YAML reads the word on as yes
+    return wf
+
+
+def test_a_preset_that_passes_the_check_is_published_by_itself():
+    """Anthony's choice of 2026-12-14: no approving by hand. A merge made by a workflow starts no other workflow, so
+    the check's own run publishes, and then merges; the repository variable AUTO_PUBLISH = off goes back to
+    approving by hand."""
+    check, publish = _workflow("check.yml"), _workflow("publish.yml")
+    job = check["jobs"]["publish"]
+    assert job["needs"] == "check" and job["uses"] == "./.github/workflows/publish.yml"
+    assert job["if"] == "vars.AUTO_PUBLISH != 'off'" and job["secrets"] == "inherit"
+    assert job["permissions"] == {"contents": "write", "pull-requests": "write"}
+    assert "workflow_call" in publish["on"] and publish["on"]["pull_request"]["types"] == ["closed"]
+    rule = publish["jobs"]["publish"]["if"]
+    assert "github.event.action != 'closed'" in rule and "merged == true" in rule and "submit/" in rule
+    steps = {s.get("name"): s for s in publish["jobs"]["publish"]["steps"]}
+    names = list(steps)
+    merge = steps["Merge the pull request"]
+    assert names.index("Publish") < names.index("Merge the pull request")
+    assert merge["if"] == "github.event.action != 'closed'" and "--match-head-commit" in merge["run"]
+
+
+def test_what_is_published_is_what_was_checked():
+    """Both jobs take the submission from the very commit the run is about, not from whatever the branch holds by
+    then, and the tools always from main."""
+    for name, job in (("check.yml", "check"), ("publish.yml", "publish")):
+        steps = _workflow(name)["jobs"][job]["steps"]
+        take = next(s for s in steps if s.get("name") == "Take the submission from the pull request")
+        assert take["env"]["HEAD_SHA"] == "${{ github.event.pull_request.head.sha }}"
+        assert 'git show "$HEAD_SHA:submissions/$ID.json"' in take["run"] and "pr/head" not in take["run"]
+        assert "pull_request.head" not in str(steps[0]["with"]["ref"])
+
+
+def test_the_comment_says_whether_it_goes_out_by_itself(jobs, tmp_path):
+    data = _material("Teak")
+    sub = _submission(tmp_path, "teak-1a2b3c", data)
+    ok, by_hand = jobs.check(sub, lambda url: data)
+    assert ok and "**Merge** to publish it" in by_hand
+    ok, by_itself = jobs.check(sub, lambda url: data, auto=True)
+    assert ok and "Merge" not in by_itself and "published now" in by_itself
+    assert "Take down preset" in by_itself and "`teak-1a2b3c`" in by_itself
+
+
 def test_publish_runs_are_never_dropped():
     """Merging presets back to back: GitHub keeps only one waiting run per concurrency group and cancels the rest,
     so publish.yml has no group; runs that cross push again on top of each other (publishing is the same however

@@ -470,6 +470,8 @@ class SketchUpTools(FollowMeOwn, SandboxTools):
         if hasattr(self, "_ext_typed") and self._ext_typed(text):  # Pipe radius, Round Corner ... (extension_tools)
             return True
         mode = self.click_mode
+        if mode == "rotatebld" and getattr(self, "_fold_rot", None) is not None and self._fold_rot_typed(text):
+            return True
         if mode == "followme" and self._followme_typed(text):
             return True
         if mode == "protractor" and self._su_state is not None and self._protractor_typed(text):

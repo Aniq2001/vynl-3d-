@@ -536,7 +536,12 @@ class RectAxes:
         Returns ``(point_3d, is_3d_surface, surface_normal_or_None)``."""
         hit = self._model_hit(x, y) if (hasattr(self, "_model_hit") and not self._in_plan(x, y)) else None
         if hit is not None and not (hasattr(self, "_is_ground_model_hit") and self._is_ground_model_hit(hit)):
-            pt = np.asarray(hit["point"], float)[:3]
+            raw_pt = hit.get("pos") if hit.get("pos") is not None else hit.get("point")
+            if raw_pt is None:
+                raw_pt = self._ground_point(x, y)
+            if raw_pt is None:
+                return None, False, None
+            pt = np.asarray(raw_pt, float)[:3]
             normal = np.asarray(hit["normal"], float)[:3] if hit.get("normal") is not None else None
             if normal is not None and np.linalg.norm(normal) > 1e-9:
                 normal = normal / float(np.linalg.norm(normal))
@@ -548,11 +553,13 @@ class RectAxes:
                 b = self.project.building(bid)
                 if b is not None:
                     verts = []
-                    s = self.project._solid_of(b) if hasattr(self.project, "_solid_of") else b.solid
-                    if s is not None and len(s.V):
-                        verts.append(np.asarray(s.V, float))
-                    if b.roof is not None and b.roof.solid is not None and len(b.roof.solid.V):
-                        verts.append(np.asarray(b.roof.solid.V, float))
+                    from ..project import _solid_of
+
+                    s = _solid_of(b)
+                    if s is not None and len(s.vertices):
+                        verts.append(np.asarray(s.vertices, float))
+                    if b.roof is not None and b.roof.solid is not None and len(b.roof.solid.vertices):
+                        verts.append(np.asarray(b.roof.solid.vertices, float))
                     if verts:
                         V = np.vstack(verts)
                         dists = np.linalg.norm(V - pt, axis=1)

@@ -5762,6 +5762,8 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
             self._infer_reset(render=False)
         if hasattr(self, "_clear_axes_3d_preview"):
             self._clear_axes_3d_preview()
+        if hasattr(self, "_fold_rot_cancel"):
+            self._fold_rot_cancel(revert=True)
         if hasattr(self, "_pg_clear"):
             self._pg_clear(render=False)
         if hasattr(self, "_pp_clear"):

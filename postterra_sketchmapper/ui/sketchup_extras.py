@@ -767,11 +767,12 @@ class SketchUpExtras:
             self.statusBar().showMessage("Select a building to reverse faces")
             return False
         try:
+            hit_pt = None if hit is None else (hit.get("pos") if hit.get("pos") is not None else hit.get("point"))
             if (not all_faces and hit is not None and len(bids) == 1
-                    and hit.get("bid") == bids[0] and hit.get("point") is not None):
+                    and hit.get("bid") == bids[0] and hit_pt is not None):
                 self.project.reverse_face(
                     bids[0],
-                    point=hit["point"],
+                    point=hit_pt,
                     normal=hit.get("normal"),
                     roof_part=bool(hit.get("roof")),
                 )

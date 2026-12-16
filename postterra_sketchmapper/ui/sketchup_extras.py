@@ -442,9 +442,17 @@ class SketchUpExtras:
             rect = (min(px, x), min(py, y), max(px, x), max(py, y))
             area = rect
             bids, mids = self.items_in_box(d["ren"], rect, crossing=crossing)
-        if not bids and not mids and not (ctrl or alt or shift) and hasattr(self, "guides_in_box"):
-            gl, gp = self.guides_in_box(d["ren"], area, crossing=crossing)
-            if gl or gp:
+        if not bids and not mids and not (ctrl or alt or shift):
+            ms = self.measures_in_box(d["ren"], area, crossing=crossing) if hasattr(self, "measures_in_box") else []
+            gl, gp = (self.guides_in_box(d["ren"], area, crossing=crossing)
+                      if hasattr(self, "guides_in_box") else ([], []))
+            if ms and (gl or gp) and hasattr(self, "select_measurements_and_guides"):
+                self.select_measurements_and_guides(ms, gl, gp)
+                return
+            if ms and hasattr(self, "select_measurements"):
+                self.select_measurements(ms)
+                return
+            if (gl or gp) and hasattr(self, "select_guides"):
                 self.select_guides(gl, gp)
                 return
         if hasattr(self, "drop_label_pick"):
@@ -1006,8 +1014,9 @@ class SketchUpExtras:
             unhide = menu.addMenu("Unhide")
             unhide.addAction(self.unhide_last_act)
             unhide.addAction(self.unhide_all_act)
-        if (hasattr(self, "selected_label_now") and self.selected_label_now() is not None) or (
-                hasattr(self, "selected_guides_now") and any(self.selected_guides_now())):
+        if ((hasattr(self, "selected_label_now") and self.selected_label_now() is not None)
+                or (hasattr(self, "selected_measurements_now") and bool(self.selected_measurements_now()))
+                or (hasattr(self, "selected_guides_now") and any(self.selected_guides_now()))):
             menu.addAction("Erase", self.delete_selected_label)
         if self.guides or self.guide_points:
             menu.addAction(self.delete_guides_act)
@@ -1511,7 +1520,12 @@ class SketchUpExtras:
         reach = self._guide_reach() if self.guides else 0.0
         dashes = []
         for gl in self.guides:
-            a, b = self._guide_line_points(gl["p"], gl["u"], gl["z"], reach)
+            if gl.get("p3") is not None and gl.get("u3") is not None:
+                from ..project import guide_endpoints_3d
+
+                a, b = guide_endpoints_3d(gl, reach=reach)
+            else:
+                a, b = self._guide_line_points(gl["p"], gl["u"], gl["z"], reach)
             n = 160
             for k in range(n):
                 t0, t1 = k / n, (k + 0.55) / n

@@ -281,11 +281,23 @@ def _copy_guides(guides) -> list[dict]:
     """Copies of Tape Measure / Protractor guide lines {"p", "u", "z"} (plus optional 3D "p3", "u3") for undo."""
     out = []
     for g in guides:
-        row = {"p": np.array(g["p"], float)[:2], "u": np.array(g["u"], float)[:2], "z": float(g["z"])}
+        row = {}
+        if "p" in g and "u" in g:
+            row["p"] = np.array(g["p"], float)[:2]
+            row["u"] = np.array(g["u"], float)[:2]
+            row["z"] = float(g.get("z", 0.0))
         if g.get("p3") is not None:
             row["p3"] = np.array(g["p3"], float)[:3]
         if g.get("u3") is not None:
             row["u3"] = np.array(g["u3"], float)[:3]
+        if "p" not in row and "p3" in row:
+            p3 = row["p3"]
+            u3 = row.get("u3", np.array([1.0, 0.0, 0.0], float))
+            u2 = u3[:2].copy()
+            u2n = float(np.linalg.norm(u2))
+            row["p"] = p3[:2].copy()
+            row["u"] = (u2 / u2n) if u2n > 1e-9 else np.array([1.0, 0.0], float)
+            row["z"] = float(p3[2])
         out.append(row)
     return out
 
@@ -916,6 +928,32 @@ class Project(GroupOps):
         self._view_checkpoint()
         del self.measurements[index]
 
+    def remove_measurements(self, indices) -> int:
+        """Several measurements go together (one undo step). Returns how many went."""
+        idxs = sorted({int(i) for i in indices if 0 <= int(i) < len(self.measurements)}, reverse=True)
+        if not idxs:
+            return 0
+        self._view_checkpoint()
+        for i in idxs:
+            del self.measurements[i]
+        return len(idxs)
+
+    def remove_measurements_and_guides(self, measure_indices=(), line_indices=(), point_indices=()) -> int:
+        """Several measurements and/or guides go together in one undo step. Returns how many went."""
+        ms = sorted({int(i) for i in measure_indices if 0 <= int(i) < len(self.measurements)}, reverse=True)
+        lines = sorted({int(i) for i in line_indices if 0 <= int(i) < len(self.guides)}, reverse=True)
+        points = sorted({int(i) for i in point_indices if 0 <= int(i) < len(self.guide_points)}, reverse=True)
+        if not ms and not lines and not points:
+            return 0
+        self._view_checkpoint()
+        for i in ms:
+            del self.measurements[i]
+        for i in lines:
+            del self.guides[i]
+        for i in points:
+            del self.guide_points[i]
+        return len(ms) + len(lines) + len(points)
+
     def clear_measurements(self, undo: bool = True) -> bool:
         """Every measurement goes (one undo step, or none: *undo* False when a change of its own was just made)."""
         if not self.measurements:
@@ -952,6 +990,10 @@ class Project(GroupOps):
         else:
             self.guides.append({"p": p_arr[:2].copy(), "u": u_arr[:2].copy(), "z": float(z)})
         return len(self.guides) - 1
+
+    def add_guide_3d(self, p3, u3) -> int:
+        """A 3D on-face / wall / protractor guide line through *p3* along *u3* (one undo step)."""
+        return self.add_guide(np.asarray(p3, float).ravel()[:3], np.asarray(u3, float).ravel()[:3])
 
     def add_guide_point(self, q) -> int:
         self._view_checkpoint()

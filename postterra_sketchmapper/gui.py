@@ -84,6 +84,9 @@ from .ui.facetools import FaceTools
 from .ui.freerect import SHAPE_KINDS, FreeRectangles
 from .ui.clipboard_tools import ClipboardTools
 from .ui.model_texture_tools import ModelTextureTools
+from .ui.protractor_gizmo import ProtractorGizmoTools
+from .ui.texture_position import TexturePositionTools
+from .ui.image_place_tools import ImagePlaceTools
 from .ui.escalator_anim_tools import EscalatorAnimTools
 from .ui.present_explore_tools import PresentExploreTools
 from .ui.freemove_tools import FreeMoveTools
@@ -467,7 +470,7 @@ class TextStickerDialog(QtWidgets.QDialog):
 
 
 # =========================================================================== main window
-class MainWindow(PresentExploreTools, EscalatorAnimTools, ModelTextureTools, ManualFramingTools, SmartAutomationTools, ShowcaseTools, ClipboardTools, PhotoGrips, FreeMoveTools, ScaleGrips, RoomTools, SurveyTools, InferenceTools, SuKeys,RectAxes,ComponentTools, CompactTools, NavigationTools, SketchUpExtras, ExtensionTools, TurnTools, SketchUpTools, LargeToolSet, DefaultTray, TrayPanels, SketchTools, CadTools, MapTools, MapLayer,
+class MainWindow(PresentExploreTools, EscalatorAnimTools, ModelTextureTools, ProtractorGizmoTools, TexturePositionTools, ImagePlaceTools, ManualFramingTools, SmartAutomationTools, ShowcaseTools, ClipboardTools, PhotoGrips, FreeMoveTools, ScaleGrips, RoomTools, SurveyTools, InferenceTools, SuKeys,RectAxes,ComponentTools, CompactTools, NavigationTools, SketchUpExtras, ExtensionTools, TurnTools, SketchUpTools, LargeToolSet, DefaultTray, TrayPanels, SketchTools, CadTools, MapTools, MapLayer,
                  MapPaintTools, FaceTools, CutTools, FacadeTools, OrnamentTools, KhubaibTools, DesignTools, CommunityTools,
                  WarehouseTools, LabelPick, SelectMove, RoofSelect, RoofObject, RoofTools, SizeBoxes, FreeRectangles,
                  SkylineTools, ThreePointArc, SketchUpDrawTools, SketchUpProPanels, StickerTools,
@@ -627,6 +630,9 @@ class MainWindow(PresentExploreTools, EscalatorAnimTools, ModelTextureTools, Man
         self._init_clipboard_tools()  # Copy (Ctrl+C), Paste (Ctrl+V), Duplicate (Ctrl+D) + Edit menu actions
         self._init_model_texture_tools()  # Copy texture (Ctrl+Shift+C), Paste texture (Ctrl+Shift+V) for models
         self._init_map_texture_actions()  # Unified Map/Face Copy & Paste Texture (Ctrl+Shift+C / Ctrl+Shift+V)
+        self._init_protractor_gizmo()  # Live 3D On-Face Protractor & Rotate gizmo (ui/protractor_gizmo.py)
+        self._init_texture_position()  # SketchUp 4-Pin Texture Positioner (ui/texture_position.py)
+        self._init_image_place()  # Interactive 2-click On-Face Image Import (ui/image_place_tools.py)
         self._init_sketchup_tools()  # Follow Me, 3D Text, Walk / Look Around / Position Camera, Protractor ...
         self._init_extension_tools()  # Lasso, Dimension, Solid Tools, Extensions menu ... (ui/extension_tools.py)
         self._init_su_keys()  # Shift / Alt held: an axis lock; the Zoom and Orbit keys (ui/su_keys.py)
@@ -2169,6 +2175,8 @@ class MainWindow(PresentExploreTools, EscalatorAnimTools, ModelTextureTools, Man
         m.addSeparator()
         m.addAction("Open a scan… (LAS, LAZ, BIN, OBJ)", lambda: self.open_scan(), QtGui.QKeySequence("Ctrl+Shift+O"))
         m.addAction("Import 3D model…", lambda: self.import_model_dialog(), QtGui.QKeySequence("Ctrl+I"))
+        self.import_image_face_act = m.addAction("Import Image on Face…", lambda: self.import_image_on_face())
+        self.import_image_face_act.setToolTip("Place an image flat onto any face or ground with 2 clicks (IMPORTIMG)")
         m.addAction("Import DXF / DWG drawing… (AutoCAD outlines)", lambda: self.import_dxf_dialog())
         m.addAction("Import preset file… (a shared door, building, material or theme)",
                     lambda: self.import_preset_dialog())
@@ -4671,6 +4679,8 @@ class MainWindow(PresentExploreTools, EscalatorAnimTools, ModelTextureTools, Man
         self._last_drag = None
         self._placing = None
         self.cancel_photo_place(quiet=True)
+        if self.is_texture_positioning():
+            self.cancel_texture_position()
         if self._axes_pick is not None:  # Esc while setting component axes: back to the box
             dlg, self._axes_pick = self._axes_pick["dialog"], None
             dlg.show()
@@ -4704,6 +4714,84 @@ class MainWindow(PresentExploreTools, EscalatorAnimTools, ModelTextureTools, Man
         self._grips_mode_changed(mode)  # Scale's grips (ui/scalegrips.py)
         self._photo_grips_mode_changed(mode)  # Ground photo direct resize/rotate grips (ui/photo_grips.py)
         self._freemove_mode_changed(mode)  # Free 3D Move & Tilt bar (ui/freemove_tools.py)
+        self._imgplace_mode_changed(mode)  # Interactive 2-click On-Face Image Import (ui/image_place_tools.py)
+        self._pg_mode_changed(mode)  # Live 3D On-Face Protractor gizmo (ui/protractor_gizmo.py)
+
+    def render_guides(self, render=True):
+        """Render both legacy 2D (p, u, z) guides and 3D (p3, u3) on-face angled guides cleanly."""
+        super().render_guides(render=False)
+        self._pg_render_3d_guides(render=render)
+
+    def view_menu_at(self, x, y):
+        """Right-click menu: adds SketchUp Texture -> Position (4 Pins) & Reset Position on buildings and models."""
+        menu = super().view_menu_at(x, y)
+        hit = self._model_hit(x, y)
+        bids, mids = self._selection()
+        has_target = (
+            (hit is not None and (hit.get("bid") is not None or hit.get("mid") is not None))
+            or bool(bids)
+            or bool(mids)
+        )
+        if has_target and hasattr(self, "begin_texture_position"):
+            tex_menu = None
+            for act in menu.actions():
+                sub = act.menu()
+                if sub is not None and sub.title().replace("&", "") == "Texture":
+                    tex_menu = sub
+                    break
+            if tex_menu is None:
+                tex_menu = QtWidgets.QMenu("Texture", menu)
+                first_sep = next((a for a in menu.actions() if a.isSeparator()), None)
+                if first_sep is not None:
+                    menu.insertMenu(first_sep, tex_menu)
+                else:
+                    menu.addMenu(tex_menu)
+            pos_act = tex_menu.addAction(
+                "Position (4 Pins)",
+                lambda _=False, h=hit: self.begin_texture_position(h),
+            )
+            pos_act.setToolTip("SketchUp 4-Pin Texture Positioner: Move, Scale/Rotate, Shear, Distort (POSTEX)")
+
+            def _reset_tex(h=hit):
+                if self.is_texture_positioning():
+                    self.reset_texture_position()
+                elif self.begin_texture_position(h):
+                    self.reset_texture_position()
+                    self.finish_texture_position()
+
+            reset_act = tex_menu.addAction("Reset Position", _reset_tex)
+            reset_act.setToolTip("Reset texture alignment back to 1:1 face fit")
+        return menu
+
+    def escape_pressed(self):
+        if self.is_texture_positioning():
+            self.cancel_texture_position()
+            return
+        if self.is_placing_image():
+            self._imgplace_cancel()
+            return
+        super().escape_pressed()
+
+    def _tool_chosen(self, mode):
+        if mode == "rect" and self.is_texture_positioning():
+            if self._texpos_key("R"):
+                act = self.tool_actions.get(self.click_mode)
+                if act is not None:
+                    act.setChecked(True)
+                return
+        super()._tool_chosen(mode)
+
+    def _hold_lock_on(self, key) -> bool:
+        if self.is_texture_positioning() and key == Qt.Key_Shift:
+            return self._texpos_key(key)
+        if self.click_mode in ("protractor", "rotatebld", "rrect") and key in (Qt.Key_Shift, Qt.Key_Alt):
+            return self._pg_toggle_plane_lock(True)
+        return super()._hold_lock_on(key)
+
+    def _hold_lock_off(self, key) -> bool:
+        if self.click_mode in ("protractor", "rotatebld", "rrect") and key in (Qt.Key_Shift, Qt.Key_Alt):
+            return self._pg_toggle_plane_lock(False)
+        return super()._hold_lock_off(key)
 
     def _width_changed(self, *_):
         aspect = self._current_aspect()
@@ -4804,10 +4892,23 @@ class MainWindow(PresentExploreTools, EscalatorAnimTools, ModelTextureTools, Man
         self.plotter.render()
 
     def keyPressEvent(self, e):
+        if self.is_texture_positioning() and self._texpos_key(e):
+            e.accept()
+            return
+        if self.click_mode in ("protractor", "rotatebld", "rrect") and e.key() in (Qt.Key_Shift, Qt.Key_Alt) and not e.isAutoRepeat():
+            self._pg_toggle_plane_lock(True)
+        if self.click_mode in ("protractor", "rrect") and self._pg_arrow_key(e.key()):
+            e.accept()
+            return
         if e.key() == Qt.Key_Delete and self.placed_list.hasFocus():
             self.delete_sticker()
         else:
             super().keyPressEvent(e)
+
+    def keyReleaseEvent(self, e):
+        if self.click_mode in ("protractor", "rotatebld", "rrect") and e.key() in (Qt.Key_Shift, Qt.Key_Alt) and not e.isAutoRepeat():
+            self._pg_toggle_plane_lock(False)
+        super().keyReleaseEvent(e)
 
     # ------------------------------------------------------------------ mouse on the 3D view
     # A click (press + release without moving) is a tool action: select, draw, measure, paint or place.
@@ -4819,7 +4920,9 @@ class MainWindow(PresentExploreTools, EscalatorAnimTools, ModelTextureTools, Man
     def _on_left_press(self, obj, _event):
         x, y = obj.GetEventPosition()
         self._press_pos = (x, y)
-        if self._photo_place_press(x, y):
+        if self.is_texture_positioning() and self._texpos_press(x, y):
+            self._abort("press")
+        elif self._photo_place_press(x, y):
             self._abort("press")
         elif self.click_mode in ("select", "movebld") and self._begin_photo_grip_drag(x, y):
             self._abort("press")
@@ -4850,6 +4953,16 @@ class MainWindow(PresentExploreTools, EscalatorAnimTools, ModelTextureTools, Man
             return
         if self._photo_place_move(x, y):
             self._abort("move")
+            return
+        if self.is_texture_positioning():
+            self._last_mouse = (x, y)
+            if self._texpos_move(x, y):
+                self._abort("move")
+            return
+        if self.is_placing_image():
+            self._last_mouse = (x, y)
+            with self.glass.held(), one_redraw(self):
+                self._imgplace_move(x, y)
             return
         self._last_mouse = (x, y)
         # Fast path when moving the cursor idly in passive modes with no active drawing/handles/CAD prompt:
@@ -4895,6 +5008,10 @@ class MainWindow(PresentExploreTools, EscalatorAnimTools, ModelTextureTools, Man
 
     def _on_left_release(self, obj, _event):
         """Release seen by the interactor: ends drags (the camera never had the mouse then)."""
+        if self.is_texture_positioning() and self._texpos_release(*obj.GetEventPosition()):
+            self._press_pos = None
+            self._abort("release")
+            return
         if self._photo_place_release(*obj.GetEventPosition()):
             self._abort("release")
             return
@@ -5071,6 +5188,12 @@ class MainWindow(PresentExploreTools, EscalatorAnimTools, ModelTextureTools, Man
             if hasattr(self, "_sc_present_click"):
                 self._sc_present_click(x, y)
             return False
+        if self.is_texture_positioning():
+            return False
+        if self.is_placing_image():
+            double = self._clicked_again(getattr(self, "_imgplace_click_stamp", None), x, y)
+            self._imgplace_click_stamp = self._click_stamp(x, y)
+            return self._imgplace_click(x, y, double=double)
         if mode == "frame_draw":
             return self._mf_click(x, y, ctrl)
         if self._cad_click(x, y, ctrl):  # a running command takes the click
@@ -5241,6 +5364,8 @@ class MainWindow(PresentExploreTools, EscalatorAnimTools, ModelTextureTools, Man
         return self._poly_point(xy)  # a straight side, or a curved one after A (ui/sketchtools.py)
 
     def finish_polygon(self):
+        if self.is_texture_positioning():
+            return self.finish_texture_position()
         if self.command_running:  # Enter also answers a running command (e.g. ends a selection)
             self._cmd_submit("")
             return True
@@ -5304,6 +5429,8 @@ class MainWindow(PresentExploreTools, EscalatorAnimTools, ModelTextureTools, Man
         self._face_draw = None
         if hasattr(self, "_infer_reset"):
             self._infer_reset(render=False)
+        if hasattr(self, "_pg_clear"):
+            self._pg_clear(render=False)
         for name in ("preview", "preview_label"):
             self.plotter.remove_actor(name, render=False)
         self.plotter.render()

@@ -193,6 +193,12 @@ MANUAL_SECTIONS: list[tuple[str, str, str, list[dict[str, Any]]]] = [
                     "to toggle <b>Guide Mode</b>—drag parallel from any wall, roof edge, or corner (upward [[+Z]] or "
                     "sideways into open air), then type the exact offset distance (e.g. <code>2.5</code> or "
                     "<code>120cm</code>) and press [[Enter]].",
+                    "<b>Live 3D &ldquo;On Face&rdquo; Protractor &amp; Rotate Gizmo</b>: Hovering with <b>Protractor</b>, "
+                    "<b>Rotate</b> ([[Q]]), or <b>Rotated Rectangle</b> shows a live color-coded 3D compass dial that "
+                    "auto-aligns to any face—<b>Blue</b> (horizontal), <b>Green</b> (Y wall), <b>Red</b> (X wall), or "
+                    "<b>Black</b> (sloped roof). Hold [[Shift]] to lock the current plane, press arrow keys for "
+                    "Red/Green/Blue/Auto, and type angles (<code>30</code>) or slopes (<code>4:12</code>) to place "
+                    "true 3D angled guidelines directly on vertical walls and sloped roofs.",
                     "<b>Arrow Key Axis Locks</b>: Press [[Right Arrow]] to lock Red (X), [[Left Arrow]] to lock Green "
                     "(Y), [[Up Arrow]] to lock Blue (Z / vertical), and [[Down Arrow]] to release the lock.",
                     "<b>Held Inference Locks</b>: Hold [[Shift]] during a Move drag or [[Shift]]/[[Alt]] while drawing "
@@ -256,6 +262,11 @@ MANUAL_SECTIONS: list[tuple[str, str, str, list[dict[str, Any]]]] = [
                     "and click two points across any roof face to cut a ridge, valley, or fold line. Then switch to "
                     "<b>Fold / Pull</b> (Autofold) and drag any roof vertex or ridge edge upward ([[+Z]]) or sideways "
                     "(or type an exact distance) to sculpt custom pitches!",
+                    "<b>4. Manual Wall-Triangle Push/Pull Roof Carving</b>: Draw [[L]] (<b>Line</b>) diagonals on a "
+                    "gable wall using live <b>Endpoint / Midpoint / On Edge</b> snapping, then use [[P]] "
+                    "(<b>Push/Pull</b>) to push each upper triangle cleanly back to the opposite wall—inward pushes "
+                    "auto-clamp cleanly to carve watertight gable or shed roofs, and you can Push/Pull the resulting "
+                    "sloped roof faces and eaves outward.",
                 ],
                 "tip": (
                     "Each Draw Wing or Extrude Profile creates an independent 3D Roof object that you can Move ([[M]]), "
@@ -315,6 +326,32 @@ MANUAL_SECTIONS: list[tuple[str, str, str, list[dict[str, Any]]]] = [
                 ),
             },
             {
+                "title": "4-Pin Texture Positioner & Interactive On-Face Image Import",
+                "badge": "POSITION & IMAGE",
+                "intro": (
+                    "Fine-tune any texture directly on a building wall, roof, or 3D model with SketchUp's 4 color pins, "
+                    "or import and scale reference images flat onto any 3D surface in 2 clicks."
+                ),
+                "items": [
+                    "<b>4-Pin Texture Positioner</b> (<code>POSTEX</code> / <code>TEXPOS</code> or <b>Right-click › "
+                    "Texture › Position (4 Pins)</b>): Adjust any textured face live with 4 Fixed Pins—<b>Red</b> "
+                    "(Move), <b>Green</b> (Scale / Rotate), <b>Blue</b> (Shear / V-Scale), and <b>Yellow</b> "
+                    "(Distort / Perspective). Press [[Shift]] to toggle <b>Free Pins</b> (4 independent corner pins), "
+                    "[[R]] to reset (or <b>Right-click › Texture › Reset Position</b>), [[Enter]] to apply in one "
+                    "undo step, and [[Esc]] to cancel.",
+                    "<b>Interactive 2-Click On-Face Image Import</b> (<code>IMPORTIMG</code> / <code>PLACEIMG</code> "
+                    "or <b>File › Import Image on Face…</b>): Hover over the ground, a GeoTIFF map plate, a wall, or a "
+                    "sloped roof (snaps flat with <b>On Face in Image</b>), click the first corner (or double-click to "
+                    "drop at natural size), then move and click the second corner to scale. Hold [[Ctrl]] for "
+                    "<b>By Center</b> scaling, [[Shift]] for <b>Non-Uniform</b> stretch, or type exact dimensions "
+                    "(<code>12</code> or <code>12,8</code>) in the Measurement box.",
+                ],
+                "tip": (
+                    "Horizontally placed images via <b>Import Image on Face…</b> work immediately with [[B]] + "
+                    "[[Alt+Click]] (Copy Projected Map Texture) to project imagery straight onto roofs!"
+                ),
+            },
+            {
                 "title": "Wall Stickers & Photo Decals",
                 "badge": "STICKERS",
                 "intro": "Decorate storefronts, facades, signs, and billboards directly on 3D surfaces.",
@@ -365,8 +402,10 @@ MANUAL_SECTIONS: list[tuple[str, str, str, list[dict[str, Any]]]] = [
                 "badge": "FLOOR PLANS",
                 "intro": "Turn 2D floor plan images and blueprints into clean 3D walls, rooms, doors, and CAD outlines.",
                 "items": [
-                    "<b>Floor Plan from Picture</b>: Open <b>File › Floor plan from a picture… (to DXF)</b> to trace "
-                    "and vectorize floor plan images with scale calibration.",
+                    "<b>Floor Plan from Picture &amp; Flip Door</b>: Open <b>File › Floor plan from a picture… "
+                    "(to DXF)</b> to trace and vectorize floor plan images with scale calibration. Select any door "
+                    "and press [[F]] (<b>Flip Door</b>) to flip its swing In/Out, or [[Shift+F]] (<b>Flip Hinge</b>) "
+                    "to flip its hinge Left/Right along the wall (also in the right-click menu; synced 1:1 with DXF).",
                     "<b>Auto Floor Plan Generator</b>: Open <b>Smart Automations</b> ([[Ctrl+Shift+A]]) or "
                     "<b>File › Auto Floor Plan Generator…</b> to automatically detect walls, rooms, doors, and windows "
                     "and convert them into editable 3D models in one click.",
@@ -596,6 +635,15 @@ SHORTCUT_GROUPS: list[tuple[str, list[tuple[str, str, str]]]] = [
             ("Ctrl+Shift+C", "Copy Texture", "Copy projected map texture or material from selection (or toggle Eyedropper)"),
             ("Ctrl+Shift+V", "Paste Texture", "Paste copied projected map texture onto all selected buildings & 3D models"),
             ("Shift+Click (Paint)", "Paint Whole Model", "Apply sampled texture/material to all parts of a 3D model at once"),
+            ("POSTEX / TEXPOS", "4-Pin Texture Positioner", "Right-click › Texture › Position (4 Pins): Red Move, Green Scale/Rotate, Blue Shear, Yellow Distort (Shift = Free Pins, R = Reset, Enter = Done)"),
+            ("IMPORTIMG / PLACEIMG", "Import Image on Face", "File › Import Image on Face…: 2-click on-face image placement (Ctrl = By Center, Shift = Non-Uniform, Double-click = Drop)"),
+        ],
+    ),
+    (
+        "Floor Plan Editor (Picture to DXF)",
+        [
+            ("F", "Flip Door Swing", "Flip the selected door's swing inward / outward (synced 1:1 with DXF export)"),
+            ("Shift+F", "Flip Door Hinge", "Flip the selected door's hinge left / right along its wall"),
         ],
     ),
     (
@@ -652,6 +700,8 @@ CAD_COMMANDS_GUIDE: list[tuple[str, str, str]] = [
     ("COPYTEX", "SAMPLETEX", "Copy/sample projected map texture from a GeoTIFF/map plate or face (same as Ctrl+Shift+C)"),
     ("PASTETEX", "Textures", "Paste copied projected map texture onto all selected buildings & 3D models (same as Ctrl+Shift+V)"),
     ("MAPTEX", "Textures", "One-click Retexture Selected from Map — auto-finds GeoTIFF/ground photo and projects onto selection"),
+    ("POSTEX", "TEXPOS", "Start SketchUp 4-Pin Texture Positioner on selected/clicked face (Red Move, Green Scale/Rotate, Blue Shear, Yellow Distort; Shift = Free Pins)"),
+    ("IMPORTIMG", "PLACEIMG", "Import Image on Face — 2-click interactive on-face image placement (Ctrl = By Center, Shift = Non-Uniform)"),
     ("MAPROOFS", "Textures", "Paint every building roof in the scene from the underlying map / aerial photo"),
     ("TIFFSTUDIO", "PHOTOSHOP", "Open the Location-Locked TIFF / GeoTIFF Photo Studio (Crop, Polygon Cutout, Enhance, Upscale)"),
     ("ESCANIM", "ESCALATORANIM", "Toggle or configure live 30 fps 3D Escalator & Travelator Animation"),

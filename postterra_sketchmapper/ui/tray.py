@@ -989,6 +989,7 @@ class TrayPanels:
         rgb = tuple(int(v) for v in rgb[:3])
         name = "Colour #%02x%02x%02x" % rgb
         self._custom_texture = (name, np.full((8, 8, 3), rgb, np.uint8))
+        self._paint_projected_active = False
         self.t_source.blockSignals(True)
         self.t_source.setCurrentIndex(self.t_source.count() - 1)  # "Custom image…" without asking for a file
         self.t_source.blockSignals(False)

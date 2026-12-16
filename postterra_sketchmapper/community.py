@@ -617,13 +617,13 @@ def _multipart(boundary: str, parts) -> bytes:
 # ---------------------------------------------------------------------------------------------- for the jobs
 def export_checks(folder) -> None:
     """Write <folder>/tools/presets.py (a byte copy of presets.py) and <folder>/catalogue/designs.json."""
-    from .preset_use import catalogue
+    from .preset_use import full_catalogue
 
     folder = Path(folder)
     (folder / "tools").mkdir(parents=True, exist_ok=True)
     (folder / "catalogue").mkdir(parents=True, exist_ok=True)
     shutil.copyfile(pr.__file__, folder / "tools" / "presets.py")
-    (folder / "catalogue" / "designs.json").write_text(json.dumps(catalogue(), indent=1), encoding="utf-8")
+    (folder / "catalogue" / "designs.json").write_text(json.dumps(full_catalogue(), indent=1), encoding="utf-8")
 
 
 def _render_starter_thumb(parts, size: int = pr.THUMB) -> bytes:

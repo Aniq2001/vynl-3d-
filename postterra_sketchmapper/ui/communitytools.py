@@ -21,7 +21,7 @@ from .. import preset_use as pu
 from .. import presets as pr
 from . import store
 from . import theme as th
-from .designs_panel import COMMUNITY, design_pixmap, mesh_pixmap
+from .designs_panel import COMMUNITY, design_image, design_pixmap, mesh_image
 from .share_dialog import ShareDialog
 
 PRESET_FILTER = f"SketchMapper preset (*{pr.SUFFIX})"
@@ -29,11 +29,33 @@ WALL, ROOF = (214, 208, 196), (176, 150, 132)
 THUMB_TRIANGLES = 30000  # a component's picture draws at most this many (the biggest)
 
 
-def _png_of(pixmap: QtGui.QPixmap) -> bytes:
+def _png(image: QtGui.QImage) -> bytes:
     buf = QtCore.QBuffer()
     buf.open(QtCore.QIODevice.WriteOnly)
-    pixmap.toImage().save(buf, "PNG")
+    image.save(buf, "PNG")
     return bytes(buf.data())
+
+
+def _png_of(pixmap: QtGui.QPixmap) -> bytes:
+    return _png(pixmap.toImage())
+
+
+def _selection_image(tris: list, cols: list, size: int) -> QtGui.QImage:
+    """The tile picture of a selection's triangles (CommunityTools._selection_triangles); safe on any thread."""
+    out = QtGui.QImage(size, size, QtGui.QImage.Format_RGB32)
+    if not tris:
+        out.fill(QtGui.QColor(*WALL))
+        return out
+    tris, cols = np.concatenate(tris), np.concatenate(cols)
+    if len(tris) > THUMB_TRIANGLES:  # the biggest triangles say what it looks like
+        area = np.linalg.norm(np.cross(tris[:, 1] - tris[:, 0], tris[:, 2] - tris[:, 0]), axis=1)
+        keep = np.argsort(-area)[:THUMB_TRIANGLES]
+        tris, cols = tris[keep], cols[keep]
+    out.fill(QtGui.QColor(236, 240, 244))
+    p = QtGui.QPainter(out)
+    p.drawImage(0, 0, mesh_image(tris, cols, size, 1.0))
+    p.end()
+    return out
 
 
 def _mean_colour(img, fallback) -> tuple:
@@ -355,6 +377,21 @@ class CommunityTools:
         return self._selection_pixmap(bids, mids, size)
 
     def _selection_pixmap(self, bids, mids, size) -> QtGui.QPixmap:
+        return QtGui.QPixmap.fromImage(_selection_image(*self._selection_triangles(bids, mids), size))
+
+    def _share_picture(self, kind, bids, mids):
+        """_share_thumb in two steps: this one reads the project; the draw() -> PNG bytes it returns is safe on any
+        thread."""
+        size = pr.THUMB
+        found = pu._design_copy(self.project, bids, mids) if kind == "design" else None
+        if found is not None:
+            key = found[2]
+            return lambda: _png(design_image(key, size, 1.0))
+        tris, cols = self._selection_triangles(bids, mids)
+        return lambda: _png(_selection_image(tris, cols, size))
+
+    def _selection_triangles(self, bids, mids) -> tuple:
+        """([triangles (n, 3, 3) of each part], [their colours]) of the selection, groups and all."""
         prj = self.project
         all_b, all_m = set(bids), set(mids)
         try:
@@ -384,21 +421,7 @@ class CommunityTools:
                 c = _mean_colour(image, color if color is not None else (170, 170, 170))
                 tris.append(np.asarray(V, float)[F])
                 cols.append(np.tile(np.asarray(c, float), (len(F), 1)))
-        pm = QtGui.QPixmap(size, size)
-        if not tris:
-            pm.fill(QtGui.QColor(*WALL))
-            return pm
-        tris, cols = np.concatenate(tris), np.concatenate(cols)
-        if len(tris) > THUMB_TRIANGLES:  # the biggest triangles say what it looks like
-            area = np.linalg.norm(np.cross(tris[:, 1] - tris[:, 0], tris[:, 2] - tris[:, 0]), axis=1)
-            keep = np.argsort(-area)[:THUMB_TRIANGLES]
-            tris, cols = tris[keep], cols[keep]
-        pic = mesh_pixmap(tris, cols, size, 1.0)
-        pm.fill(QtGui.QColor(236, 240, 244))
-        p = QtGui.QPainter(pm)
-        p.drawPixmap(0, 0, pic)
-        p.end()
-        return pm
+        return tris, cols
 
     @staticmethod
     def _theme_swatch(theme, size) -> QtGui.QPixmap:

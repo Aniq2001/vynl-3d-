@@ -5149,7 +5149,10 @@ class MainWindow(PresentExploreTools, EscalatorAnimTools, ModelTextureTools, Pro
             return
         if self.is_placing_image():
             self._last_mouse = (x, y)
-            self._hover_pacer.push(x, y)
+            if self.synchronous:
+                self._hover_update_paced(x, y)
+            else:
+                self._hover_pacer.push(x, y)
             return
         self._last_mouse = (x, y)
         # Fast path when moving the cursor idly in passive modes with no active drawing/handles/CAD prompt:
@@ -5170,7 +5173,10 @@ class MainWindow(PresentExploreTools, EscalatorAnimTools, ModelTextureTools, Pro
             and getattr(self, "_placing", None) is None
         ):
             return
-        self._hover_pacer.push(x, y)
+        if self.synchronous:
+            self._hover_update_paced(x, y)
+        else:
+            self._hover_pacer.push(x, y)
 
     def _on_left_release(self, obj, _event):
         """Release seen by the interactor: ends drags (the camera never had the mouse then)."""

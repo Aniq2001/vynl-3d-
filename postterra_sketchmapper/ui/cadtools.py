@@ -1014,7 +1014,7 @@ class CadTools:
         self._axis_held = (b, axis) if axis else None
         return out
 
-    def _pick_tolerance(self, screen, pixels=9) -> float:
+    def _pick_tolerance(self, screen, pixels=10) -> float:
         if screen is None:
             return 0.5
         a, b = self._ground_point(*screen), self._ground_point(screen[0] + pixels, screen[1])

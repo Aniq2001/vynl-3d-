@@ -33,7 +33,8 @@ Freehand, Arc, Pie, Outliner, Two-Point Perspective, Hidden Objects and the Fog 
   on the building (as all the code does now), or the old shape stays on the screen.
 - The Outliner is made again only when it shows (`_outliner_follow`). After a change call `_tree_timer.start()` or
   `_outliner_follow()`, not `refresh_outliner()`.
-- Your tools of 10:23 (4-pin texture, image on a face, protractor dial): mouse moves 14 to 17 ms at 2,000 buildings, fine.
+- Your protractor dial (Protractor, Rotate, Rotated Rectangle): a mouse move takes 14 to 17 ms at 2,000 buildings, fine.
+  The 4-pin texture and image-on-a-face tools were not timed.
 
 ## Pushing: to `origin` only (asked for by Aniq's session, 2026-12-16)
 - Push to `origin` (Anthony03s/postterra-sketchmapper) only. Aniq's auto-sync copies it to Aniq's own copy.

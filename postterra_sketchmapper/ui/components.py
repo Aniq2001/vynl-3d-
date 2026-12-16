@@ -258,6 +258,8 @@ class ComponentTools:
         self._axes_pick = None  # {"dialog", "points"} while Set Component Axes waits for clicks
         self._facecam = {}  # actor address -> group id, for copies that face the camera
         self._facecam_angles = {}
+        self.hide_rest_of_model: bool = False
+        self.hide_similar_components: bool = False
 
     def _init_components(self):
         self._components_state()
@@ -299,6 +301,29 @@ class ComponentTools:
                         self.lock_act):
                 edit.addAction(act)
         for act in (self.make_group_act, self.make_component_act, self.explode_act, self.merge_act):
+            self.addAction(act)
+        self.hide_rest_act = QtGui.QAction(
+            "Hide Rest of Model", self, checkable=True, shortcut=QtGui.QKeySequence("Ctrl+Alt+H"),
+            toolTip="Completely hide geometry outside the open group or component while editing (Ctrl+Alt+H)",
+        )
+        self.hide_rest_act.setChecked(bool(getattr(self, "hide_rest_of_model", False)))
+        self.hide_rest_act.toggled.connect(lambda on: self.set_hide_rest_of_model(on))
+        self.hide_similar_act = QtGui.QAction(
+            "Hide Similar Components", self, checkable=True,
+            toolTip="Completely hide other instances of the same component while editing inside one",
+        )
+        self.hide_similar_act.setChecked(bool(getattr(self, "hide_similar_components", False)))
+        self.hide_similar_act.toggled.connect(lambda on: self.set_hide_similar_components(on))
+        view = next((a.menu() for a in self.main_menu.actions()
+                     if a.menu() is not None and a.text().replace("&", "") == "View"), None)
+        if view is not None:
+            comp_edit = next((a.menu() for a in view.actions()
+                              if a.menu() is not None and a.text().replace("&", "") == "Component Edit"), None)
+            if comp_edit is None:
+                comp_edit = view.addMenu("Component Edit")
+            comp_edit.addAction(self.hide_rest_act)
+            comp_edit.addAction(self.hide_similar_act)
+        for act in (self.hide_rest_act, self.hide_similar_act):
             self.addAction(act)
         self.plotter.renderer.AddObserver("StartEvent", self._turn_facecam)
         self.plotter.iren.add_observer("EndInteractionEvent", lambda *_: self._facecam_shadows())
@@ -442,7 +467,9 @@ class ComponentTools:
         self.edit_path = prj.group_chain(gid)[::-1]
         self._known_items = ({b.id for b in prj.buildings}, {m.id for m in prj.models})
         self._set_selection(set(), set())
+        self._snap_cache = None
         self.render_model()
+        self.render_stickers()
         self.render_outlines()
         self._sync_group_actions()
         what = "component" if g.is_component else "group"
@@ -492,6 +519,93 @@ class ComponentTools:
             return set(), set()
         inb, inm = self.project.group_items(self.edit_context)
         return ({b.id for b in self.project.buildings} - inb, {m.id for m in self.project.models} - inm)
+
+    def similar_component_items(self) -> tuple:
+        """(building ids, model ids) in OTHER instances of the open component definition (empty for plain groups)."""
+        if not self.edit_path:
+            return set(), set()
+        prj = self.project
+        edit_gid = self.edit_context
+        g = prj.group(edit_gid)
+        if g is None or not g.is_component:
+            return set(), set()
+        around = set(prj.group_chain(edit_gid))
+        inside = {x.id for x in prj.subtree(edit_gid)}
+        sb, sm = set(), set()
+        for other in prj.instances(g.definition):
+            if other.id in around or other.id in inside:
+                continue
+            ob, om = prj.group_items(other.id)
+            sb |= ob
+            sm |= om
+        return sb, sm
+
+    def edit_hidden_context(self) -> tuple:
+        """(building ids, model ids) completely hidden during component/group edit isolation."""
+        if not self.edit_path:
+            return set(), set()
+        hide_rest = bool(getattr(self, "hide_rest_of_model", False))
+        hide_sim = bool(getattr(self, "hide_similar_components", False))
+        if not hide_rest and not hide_sim:
+            return set(), set()
+        out_b, out_m = self.outside_context()
+        sim_b, sim_m = self.similar_component_items()
+        sim_b &= out_b
+        sim_m &= out_m
+        rest_b, rest_m = out_b - sim_b, out_m - sim_m
+        hb = (rest_b if hide_rest else set()) | (sim_b if hide_sim else set())
+        hm = (rest_m if hide_rest else set()) | (sim_m if hide_sim else set())
+        return hb, hm
+
+    def faded_context(self) -> tuple:
+        """(building ids, model ids) outside the open group that remain visible as dimmed/faded actors."""
+        out_b, out_m = self.outside_context()
+        if not out_b and not out_m:
+            return set(), set()
+        hid_b, hid_m = self.edit_hidden_context()
+        return out_b - hid_b, out_m - hid_m
+
+    def set_hide_rest_of_model(self, on: bool) -> bool:
+        """Toggle SketchUp's View › Component Edit › Hide Rest of Model."""
+        on = bool(on)
+        self.hide_rest_of_model = on
+        act = getattr(self, "hide_rest_act", None)
+        if act is not None and act.isChecked() != on:
+            act.blockSignals(True)
+            act.setChecked(on)
+            act.blockSignals(False)
+        self._snap_cache = None
+        if self.edit_path:
+            self.render_model()
+            self.render_stickers()
+            self.render_outlines()
+        if hasattr(self, "statusBar"):
+            self.statusBar().showMessage(
+                "Hide Rest of Model: ON (only active group/component visible while editing)"
+                if on else "Hide Rest of Model: OFF"
+            )
+        return on
+
+    def set_hide_similar_components(self, on: bool) -> bool:
+        """Toggle SketchUp's View › Component Edit › Hide Similar Components."""
+        on = bool(on)
+        self.hide_similar_components = on
+        act = getattr(self, "hide_similar_act", None)
+        if act is not None and act.isChecked() != on:
+            act.blockSignals(True)
+            act.setChecked(on)
+            act.blockSignals(False)
+        self._snap_cache = None
+        if self.edit_path:
+            self.render_model()
+            self.render_stickers()
+            self.render_outlines()
+        if hasattr(self, "statusBar"):
+            self.statusBar().showMessage(
+                "Hide Similar Components: ON (other copies hidden while editing a component)"
+                if on else "Hide Similar Components: OFF"
+            )
+        return on
 
     # ------------------------------------------------------------------ the naming boxes
     def make_group_dialog(self, name=None) -> bool:

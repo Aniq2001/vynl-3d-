@@ -826,6 +826,7 @@ class WarehouseBrowser(QtWidgets.QWidget):
             return
         self._hovered_key = key
         if not motion.enabled():
+            self._hover_timer.stop()  # one still easing from before motion was turned off
             self._hover_vals.clear()
             if key is not None:
                 self._hover_vals[key] = 1.0

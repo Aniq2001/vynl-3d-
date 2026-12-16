@@ -133,14 +133,14 @@ def test_colonial_wall_cuts_clean_opening(key):
 
 
 def test_colonial_tile_pixmaps_render_fast_and_full(qapp):
-    from postterra_sketchmapper.ui.designs_panel import ICON, design_pixmap
+    from postterra_sketchmapper.ui.designs_panel import ICON, _draw_design
 
     for key in ALL_KEYS:
         t0 = time.perf_counter()
-        pm = design_pixmap(key)
+        pm = _draw_design(key, ICON, 2.0)
         dt = time.perf_counter() - t0
         assert dt < 1.5, (key, f"{dt:.2f}s")
-        img = pm.toImage()
+        img = pm
         assert pm.width() == ICON * 2 and not img.isNull(), key
         alpha = np.array([img.pixelColor(x, y).alpha()
                           for x in range(0, img.width(), 4)

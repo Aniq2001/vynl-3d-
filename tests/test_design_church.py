@@ -58,7 +58,7 @@ def test_the_church_kind_has_the_sheet_then_the_gothic_pieces():
 
 
 def test_the_designs_panel_shows_the_church_kind(qapp):
-    from postterra_sketchmapper.ui.designs_panel import DesignsPanel, design_pixmap
+    from postterra_sketchmapper.ui.designs_panel import ICON, DesignsPanel, _draw_design
 
     panel = DesignsPanel()
     assert "Church" in panel.kind_buttons
@@ -73,7 +73,7 @@ def test_the_designs_panel_shows_the_church_kind(qapp):
     assert {"cross_budded", "cross_finial"} <= {d.key for d in panel.find("cross")}
     assert {"window_rose", "window_rose_foiled"} <= {d.key for d in panel.find("rose window")}
     for key in CHURCH:
-        img = design_pixmap(key).toImage()
+        img = _draw_design(key, ICON, 2.0)
         alpha = np.array([img.pixelColor(x, y).alpha() for x in range(0, img.width(), 4)
                           for y in range(0, img.height(), 4)])
         assert (alpha > 0).mean() > 0.04, key  # something is drawn

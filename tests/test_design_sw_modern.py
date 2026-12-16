@@ -149,13 +149,13 @@ def test_modern_wall_pieces_cut_cleanly_into_12x8x9_building(key):
 
 @pytest.mark.parametrize("key", KEYS)
 def test_modern_tile_rendering_speed_and_coverage(qapp, key):
-    from postterra_sketchmapper.ui.designs_panel import design_pixmap
+    from postterra_sketchmapper.ui.designs_panel import ICON, _draw_design
 
     t0 = time.thread_time()  # its own work: a busy PC does not count
-    pm = design_pixmap(key)
+    pm = _draw_design(key, ICON, 2.0)
     dt = time.thread_time() - t0
     assert dt < 1.0, (key, f"slow tile render: {dt:.3f}s")
-    img = pm.toImage()
+    img = pm
     assert not img.isNull(), key
     alpha = np.array([img.pixelColor(x, y).alpha()
                       for x in range(0, img.width(), 4)

@@ -163,21 +163,21 @@ def test_the_same_sizes_build_the_same_model(key):
 
 
 def test_the_designs_panel_shows_the_pieces(qapp):
-    from postterra_sketchmapper.ui.designs_panel import design_pixmap, tile_text
+    from postterra_sketchmapper.ui.designs_panel import ICON, _draw_design, tile_text
 
     shown = [d.key for d in ds.in_category("Longhouse")]
     for key in KEYS:
         assert key in shown
         assert max(len(s) for s in tile_text(ds.design(key).name).split("\n")) <= 16, key
         t0 = time.perf_counter()
-        img = design_pixmap(key).toImage()
+        img = _draw_design(key, ICON, 2.0)
         assert time.perf_counter() - t0 < 3.0, key
         alpha = np.array([img.pixelColor(x, y).alpha() for x in range(0, img.width(), 4)
                           for y in range(0, img.height(), 4)])
         assert (alpha > 0).mean() > 0.04, key  # something is drawn
         if ds.design(key).place in ("facade", "wall"):  # and the piece itself shows, not just the wall behind it
             assert _own_pixels(img) > 0.04, (key, _own_pixels(img))
-    img = design_pixmap("ou_kelawit_scroll_frieze").toImage()  # the frieze's motifs read against its dark ground
+    img = _draw_design("ou_kelawit_scroll_frieze", ICON, 2.0)  # the frieze's motifs read against its dark ground
     px = [img.pixelColor(x, y) for x in range(0, img.width(), 2) for y in range(0, img.height(), 2)]
     px = [(c.red(), c.green(), c.blue()) for c in px if c.alpha() > 128]
     wood = sum(r / max(b, 1) > 1.6 and r > 30 for r, g, b in px) / len(px)

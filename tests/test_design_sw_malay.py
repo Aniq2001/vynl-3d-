@@ -140,11 +140,11 @@ def test_wall_placement_cuts_closed_solid(key: str):
 
 
 def test_all_98_tiles_render_fast_and_visible(qapp):
-    from postterra_sketchmapper.ui.designs_panel import design_pixmap
+    from postterra_sketchmapper.ui.designs_panel import ICON, _draw_design
 
     for key in ALL_KEYS:
         t0 = time.thread_time()  # its own work: a busy PC does not count
-        img = design_pixmap(key).toImage()
+        img = _draw_design(key, ICON, 2.0)
         dt = time.thread_time() - t0
         assert dt < 1.0, (key, dt)
         alpha = np.array([

@@ -138,10 +138,10 @@ def test_wall_pieces_cut_closed_solid_in_test_building(key):
 # ------------------------------------------------------------------ tile rendering
 @pytest.mark.parametrize("key", ALL_KEYS)
 def test_tile_pixmap_renders_fast_with_good_coverage(qapp, key):
-    from postterra_sketchmapper.ui.designs_panel import design_pixmap
+    from postterra_sketchmapper.ui.designs_panel import ICON, _draw_design
 
     t0 = time.perf_counter()
-    img = design_pixmap(key).toImage()
+    img = _draw_design(key, ICON, 2.0)
     elapsed = time.perf_counter() - t0
     assert elapsed < 1.5, (key, elapsed)
     alpha = np.array([img.pixelColor(x, y).alpha() for x in range(0, img.width(), 4)

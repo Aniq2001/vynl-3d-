@@ -2963,7 +2963,7 @@ def check_the_map_opens_by_itself_under_the_design(win, files):
         _settle(1300)
         actor = win.plotter.actors.get(MAP_NAME)
         assert actor is not None and actor.GetVisibility(), "the map did not come by itself"
-        assert win.map_credit.GetVisibility() and "Esri" in win.map_credit.GetInput(), "the imagery is not credited"
+        assert not win.map_credit.GetVisibility(), "the map credit banner should stay hidden"
         grid = win.plotter.actors.get("grid")
         assert grid is None or not grid.GetVisibility(), "the grid shows over the map"
         calls = fake.calls
@@ -2979,10 +2979,9 @@ def check_the_map_opens_by_itself_under_the_design(win, files):
         win.render_model()
         _settle(1300)
         assert fake.calls == calls, "a building moved by a metre fetched the map again"
-        before = win.map_credit.GetTextProperty().GetColor()
         start = win.theme_name
         win.set_theme("dark" if start != "dark" else "light")
-        assert win.map_credit.GetTextProperty().GetColor() != before, "the credit kept the old theme's colour"
+        assert not win.map_credit.GetVisibility(), "switching themes showed the hidden map credit banner"
         win.set_theme(start)
         # Roofs from the map lays the map photo on the ground as a model: then that plate is the map, not two maps
         from .loaders import MeshPart

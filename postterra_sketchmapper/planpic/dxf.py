@@ -23,7 +23,7 @@ import ezdxf
 from ezdxf.enums import TextEntityAlignment
 from shapely.geometry import Point, Polygon
 
-from .model import Opening, Plan, Room, _polys
+from .model import Opening, Plan, Room, _polys, door_swing_sign_px
 
 LAYERS: dict[str, int] = {
     "WALLS": 7,
@@ -116,64 +116,9 @@ def _add_wall_axes(msp, plan: Plan, extents: _Extents) -> None:
         extents.add(p1)
 
 
-def _room_on_side(plan: Plan, op: Opening, sign_px: int) -> Room | None:
-    """The room immediately on side ``sign_px`` (-1 or +1) of ``op`` in straightened-picture pixels, or None."""
-    mx = 0.5 * (op.x0 + op.x1)
-    my = 0.5 * (op.y0 + op.y1)
-    half_t = 0.5 * op.thickness
-    probes = (
-        half_t + max(1.0, 0.25 * op.thickness),
-        half_t + max(2.0, op.thickness),
-    )
-    for d in probes:
-        pt = Point(mx, my + sign_px * d) if op.horizontal else Point(mx + sign_px * d, my)
-        hits = [r for r in plan.rooms if r.polygon.covers(pt)]
-        if hits:
-            return max(hits, key=lambda r: r.polygon.area)
-    return None
-
-
-def _side_is_outside(plan: Plan, op: Opening, sign_px: int) -> bool:
-    """True when probing outward from ``op`` in direction ``sign_px`` lands in ``plan.outside`` (or off-image)."""
-    if plan.outside is None:
-        return False
-    h, w = plan.outside.shape
-    mx = 0.5 * (op.x0 + op.x1)
-    my = 0.5 * (op.y0 + op.y1)
-    d = 0.5 * op.thickness + max(2.0, 1.5 * max(plan.thickness, op.thickness, 1.0))
-    px = int(round(mx)) if op.horizontal else int(round(mx + sign_px * d))
-    py = int(round(my + sign_px * d)) if op.horizontal else int(round(my))
-    if px < 0 or px >= w or py < 0 or py >= h:
-        return True
-    return bool(plan.outside[py, px])
-
-
 def _door_swing_sign_px(plan: Plan, op: Opening) -> int:
-    """Choose which side of ``op`` (-1 or +1 in picture pixels) the door swings into.
-
-    Swings into the room (away from outside); for inner doors between two rooms, swings into the larger room.
-    """
-    r_neg = _room_on_side(plan, op, -1)
-    r_pos = _room_on_side(plan, op, +1)
-
-    if r_neg is not None and r_pos is None:
-        return -1
-    if r_pos is not None and r_neg is None:
-        return +1
-    if r_neg is not None and r_pos is not None:
-        if op.exterior:
-            out_neg = _side_is_outside(plan, op, -1)
-            out_pos = _side_is_outside(plan, op, +1)
-            if out_neg != out_pos:
-                return +1 if out_neg else -1
-        return +1 if plan.room_area_m2(r_pos) > plan.room_area_m2(r_neg) else -1
-
-    # Fallback when no rooms are adjacent (e.g. partial plans without rooms): stay away from outside.
-    out_neg = _side_is_outside(plan, op, -1)
-    out_pos = _side_is_outside(plan, op, +1)
-    if out_neg != out_pos:
-        return +1 if out_neg else -1
-    return -1 if op.horizontal else +1
+    """Effective side of ``op`` (-1 or +1 in picture pixels) the door swings into, honoring ``op.swing``."""
+    return door_swing_sign_px(plan, op)
 
 
 def _add_door_leaf(
@@ -216,27 +161,29 @@ def _add_door(msp, plan: Plan, op: Opening, extents: _Extents) -> None:
     half_t = 0.5 * op.thickness
     if op.horizontal:
         y_face = op.y0 + sign_px * half_t
-        p0 = plan.to_metres(min(op.x0, op.x1), y_face)
-        p1 = plan.to_metres(max(op.x0, op.x1), y_face)
-        width_m = abs(p1[0] - p0[0])
+        p_start = plan.to_metres(min(op.x0, op.x1), y_face)
+        p_end = plan.to_metres(max(op.x0, op.x1), y_face)
+        width_m = abs(p_end[0] - p_start[0])
         u = (1.0, 0.0)
         n = (0.0, -float(sign_px))  # pixel y-down flips to DXF y-up
     else:
         x_face = op.x0 + sign_px * half_t
-        p0 = plan.to_metres(x_face, max(op.y0, op.y1))  # larger pixel y = smaller DXF y
-        p1 = plan.to_metres(x_face, min(op.y0, op.y1))  # smaller pixel y = larger DXF y
-        width_m = abs(p1[1] - p0[1])
-        u = (0.0, 1.0)
+        p_start = plan.to_metres(x_face, min(op.y0, op.y1))  # opening start a (top in picture, higher DXF y)
+        p_end = plan.to_metres(x_face, max(op.y0, op.y1))    # opening end b (bottom in picture, lower DXF y)
+        width_m = abs(p_start[1] - p_end[1])
+        u = (0.0, -1.0)  # from p_start (top) toward p_end (bottom) in DXF y-up
         n = (float(sign_px), 0.0)
 
     if width_m <= 1e-9:
         return
     if width_m > DOUBLE_DOOR_M:
         r = 0.5 * width_m
-        _add_door_leaf(msp, p0, u, n, r, extents)
-        _add_door_leaf(msp, p1, (-u[0], -u[1]), n, r, extents)
+        _add_door_leaf(msp, p_start, u, n, r, extents)
+        _add_door_leaf(msp, p_end, (-u[0], -u[1]), n, r, extents)
+    elif op.hinge:
+        _add_door_leaf(msp, p_end, (-u[0], -u[1]), n, width_m, extents)
     else:
-        _add_door_leaf(msp, p0, u, n, width_m, extents)
+        _add_door_leaf(msp, p_start, u, n, width_m, extents)
 
 
 def _add_window(msp, plan: Plan, op: Opening, extents: _Extents) -> None:

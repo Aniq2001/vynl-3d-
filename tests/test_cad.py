@@ -308,7 +308,7 @@ EXPECTED_COMMANDS = {
     "followme": ("fm", "follow"), "3dtext": ("t3d",), "walk": ("wk",), "lookaround": ("look", "lk"),
     "camera": ("poscam", "pc"), "angle": ("protractor", "prot"), "box": ("rotrect", "rr"), "axes": (),
     "terrain": ("fromscratch", "scratch"), "contours": ("fromcontours",), "smoove": ("sm",), "stamp": ("stp",),
-    "drape": ("dp",),
+    "drape": ("dp",), "adddetail": (), "flipedge": (), "toggleterrain": (),
     "maproofs": ("mr", "maproof"),
     "locate": ("loc", "find", "where"), "compact": ("cpt",),
     "lasso": (), "tag": (), "dimension": ("dim",), "pipe": (), "copypath": ("cpath",), "curtain": ("cw",),

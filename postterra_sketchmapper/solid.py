@@ -1015,6 +1015,10 @@ class Solid:
                     raise FaceError("Push/Pull direction is too flat against that face.")
             dir_vec = dv
         through = through and len(sel) == 1  # through=False: refuse instead (the roof edge tool)
+        if through and d < 0:
+            limit = self.push_limit(sel[0], dir_vec)
+            if limit is not None and d <= limit + 1e-5:  # flush with or past opposite wall: clamp & carve cleanly
+                return self._swept_push(sel[0], limit, dir_vec, through_limit=True)
         if through and self._sweep_meets_others(sel[0], d, dir_vec):  # it would run into other faces: cut / add
             return self._swept_push(sel[0], d, dir_vec)
         chosen = set(sel)
@@ -1122,29 +1126,125 @@ class Solid:
             return True
         return False
 
-    def _swept_push(self, f: int, d: float, direction=None) -> "Solid":
+    def push_limit(self, f: int, direction=None) -> float | None:
+        """Inward Push/Pull limit (a negative distance in metres) where pushing face *f* along its normal (or
+        *direction*) reaches an opposite parallel bounding face (e.g. carving a gable or shed triangle on a front wall
+        all the way to the opposite back wall, or punching through a slab). Returns ``None`` when no opposite parallel
+        face covers *f*'s swept projection."""
+        f = int(f)
+        if not 0 <= f < len(self.faces):
+            return None
+        normals = self.normals()
+        n = normals[f]
+        if direction is None:
+            move_dir = n
+        else:
+            dv = np.asarray(direction, float).reshape(3)
+            dn = float(np.linalg.norm(dv))
+            if dn < 1e-9:
+                return None
+            move_dir = dv / dn
+        dn_dir = float(np.dot(move_dir, n))
+        if dn_dir <= 0.15:
+            return None
+        opp = np.flatnonzero(normals @ n < -0.999)
+        if not len(opp):
+            return None
+        poly_f, o, u, v = self.polygon2d(f)
+        if not poly_f.is_valid:
+            poly_f = poly_f.buffer(0)
+        area_f = float(poly_f.area)
+        if area_f < 1e-9:
+            return None
+        hits = []
+        for g in opp.tolist():
+            if g == f:
+                continue
+            face_g = self.faces[g]
+            p0 = self.vertices[face_g[0][0]]
+            t_g = float(np.dot(p0 - o, n)) / dn_dir
+            if t_g >= -1e-6:
+                continue
+            rings = []
+            for loop in face_g:
+                q = (self.vertices[loop] - o) - t_g * move_dir
+                rings.append(np.column_stack([q @ u, q @ v]))
+            poly_g = Polygon(rings[0], rings[1:])
+            if not poly_g.is_valid:
+                poly_g = poly_g.buffer(0)
+            if poly_g.is_empty:
+                continue
+            inter = poly_f.intersection(poly_g)
+            if inter.area > 1e-6:
+                hits.append((t_g, inter))
+        if not hits:
+            return None
+        hits.sort(key=lambda item: -item[0])  # nearest opposite face first (least negative t)
+        planes = []
+        for t_g, geom in hits:
+            if planes and abs(t_g - planes[-1][0]) < 1e-4:
+                planes[-1][1].append(geom)
+            else:
+                planes.append((t_g, [geom]))
+        covered = Polygon()
+        tol_area = max(1e-5, 1e-4 * area_f)
+        for t_g, geoms in planes:
+            covered = shapely.union_all([covered, *geoms]) if not covered.is_empty else shapely.union_all(geoms)
+            if poly_f.difference(covered).area <= tol_area:
+                return float(t_g)
+        return None
+
+    def _carve_past_margin(self, f: int, limit: float, move_dir: np.ndarray) -> float:
+        """Small punch-through margin (<= 1 mm) past an opposite bounding face at *limit* so BSP subtract cleanly
+        eliminates the coplanar back face without touching any geometry behind a courtyard gap."""
+        n = self.normal(f)
+        dn_dir = float(np.dot(move_dir, n))
+        o = self.vertices[self.faces[f][0][0]]
+        gap = 1e-3
+        for g, face in enumerate(self.faces):
+            if g == f:
+                continue
+            proj = ((self.vertices[face[0]] - o) @ n) / dn_dir
+            behind = proj[proj < limit - 1e-4]
+            if len(behind):
+                nearest_gap = float(limit - behind.max())
+                if nearest_gap > 1e-6:
+                    gap = min(gap, 0.25 * nearest_gap)
+        return max(gap, 1e-5)
+
+    def _swept_push(self, f: int, d: float, direction=None, through_limit: bool = False) -> "Solid":
         """Push/Pull with no limit, as SketchUp does: the block face *f* sweeps moving *d* along its normal (or
         *direction*) is added (pulled out) or cut away (pushed in). Pushed flush with a face behind, that part goes
-        (the faces merge); through the far side it is a hole, however far past it."""
+        (the faces merge); through the far side it is a hole, clamped cleanly at the opposite wall while preserving
+        existing user-drawn split lines on untouched faces."""
         from . import csg
-        from .solid_ops import solid_from_mesh
+        from .solid_ops import _welded, solid_from_mesh
 
         poly, o, u, v = self.polygon2d(f)
         n = self.normal(f)
         move_dir = n if direction is None else np.asarray(direction, float)
         behind = -np.sign(d) * 1e-3  # the block starts just behind the face: no faces lying on each other
-        block = Solid.from_prism(poly, min(behind, d), max(behind, d))
+        d_end = d - self._carve_past_margin(f, d, move_dir) if (through_limit and d < 0) else d
+        block = Solid.from_prism(poly, min(behind, d_end), max(behind, d_end))
         B = block.vertices
         block = Solid(o + B[:, :1] * u + B[:, 1:2] * v + B[:, 2:3] * move_dir, block.faces)
-        meshes = []
-        for s in (self, block):
-            V, F, _ = s.triangles()
-            meshes.append((V, F, None, np.zeros(len(F), np.int64)))
-        V, F, _, _ = csg.csg("union" if d > 0 else "subtract", *meshes)
+        Vs, Fs, owner = self.triangles()
+        Vb, Fb, _ = block.triangles()
+        nf = len(self.faces)
+        V, F, _, tag = csg.csg("union" if d > 0 else "subtract",
+                               (Vs, Fs, None, owner),
+                               (Vb, Fb, None, np.full(len(Fb), nf, np.int64)))
         if len(F) == 0:
             raise FaceError("That would push the whole building away: use Erase to delete it.")
         try:
-            return solid_from_mesh(V, F)
+            Vw, Fw = _welded(np.asarray(V, float), F, 1e-7)
+            keep = (Fw[:, 0] != Fw[:, 1]) & (Fw[:, 1] != Fw[:, 2]) & (Fw[:, 0] != Fw[:, 2])
+            Fw, tw = Fw[keep], np.asarray(tag, np.int64)[keep]
+            faces = _flat_faces_tagged(Vw, Fw, tw, {int(f), nf})
+            out = Solid._cleaned(Vw, faces, drop_degenerate=True)._strip_collinear()
+            if out.is_closed():
+                return out
+            return solid_from_mesh(V, F)._strip_collinear()
         except FaceError:
             raise FaceError("Can't push that far: the shape would come apart there. Try a shorter push.") from None
 
@@ -1547,8 +1647,125 @@ class Solid:
             solid = Solid(V, [face for face, a in zip(solid.faces, twice_area) if a > 1e-9])
         return solid._compact()
 
+    def _strip_collinear(self, tol: float = 1e-6) -> "Solid":
+        """Drop redundant degree-2 strictly collinear mid-edge vertices (e.g. triangulation/BSP split artifacts on a
+        straight gable edge) without touching corners or T-junctions (degree >= 3)."""
+        V = self.vertices
+        faces = [[list(lp) for lp in fc] for fc in self.faces]
+        while True:
+            nbrs = {}
+            for fc in faces:
+                for lp in fc:
+                    for a, b in _pairs(lp):
+                        nbrs.setdefault(a, set()).add(b)
+                        nbrs.setdefault(b, set()).add(a)
+            drop = []
+            for v, ns in nbrs.items():
+                if len(ns) != 2:
+                    continue
+                a, b = tuple(ns)
+                ab = V[b] - V[a]
+                L = float(np.linalg.norm(ab))
+                if L < 1e-12:
+                    continue
+                av = V[v] - V[a]
+                t = float(av @ ab) / (L * L)
+                if 0.0 < t < 1.0 and float(np.linalg.norm(av - t * ab)) < tol:
+                    drop.append(v)
+            if not drop:
+                break
+            removed = False
+            for v in sorted(drop):
+                if all(len(lp) > 3 for fc in faces for lp in fc if v in lp):
+                    for fc in faces:
+                        for lp in fc:
+                            if v in lp:
+                                lp[:] = [i for i in lp if i != v]
+                    removed = True
+            if not removed:
+                break
+        return Solid(V, faces)._compact()
+
     def _compact(self) -> "Solid":
         used = sorted({i for face in self.faces for loop in face for i in loop})
         remap = {old: k for k, old in enumerate(used)}
         return Solid(self.vertices[used] if used else np.zeros((0, 3)),
                      [[[remap[i] for i in loop] for loop in face] for face in self.faces])
+
+
+def _flat_faces_tagged(V: np.ndarray, F: np.ndarray, tags: np.ndarray, merge_tags: set,
+                       angle_deg: float = 0.5, dist: float = 1e-3) -> list:
+    """Merge coplanar adjacent triangles into planar face loops while preserving boundaries between distinct
+    untouched source faces (e.g. user-drawn split lines on a wall survive carving an adjacent face through)."""
+    F = np.asarray(F, np.int64).reshape(-1, 3)
+    if not len(F):
+        return []
+    tags = np.asarray(tags, np.int64).reshape(-1)
+    a, b, c = V[F[:, 0]], V[F[:, 1]], V[F[:, 2]]
+    n = np.cross(b - a, c - a)
+    n /= np.maximum(np.linalg.norm(n, axis=1), 1e-300)[:, None]
+    off = np.einsum("ij,ij->i", n, a)
+    parent = np.arange(len(F))
+
+    def find(i):
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    ef = {}
+    for fi, tri in enumerate(F):
+        for k in range(3):
+            u, v = int(tri[k]), int(tri[(k + 1) % 3])
+            ef.setdefault((min(u, v), max(u, v)), []).append((fi, (u, v)))
+    cos = math.cos(math.radians(angle_deg))
+    for uses in ef.values():
+        if len(uses) == 2:
+            f, g = uses[0][0], uses[1][0]
+            tf, tg = int(tags[f]), int(tags[g])
+            if tf != tg and tf not in merge_tags and tg not in merge_tags:
+                continue
+            if n[f] @ n[g] >= cos and abs(off[f] - off[g]) < dist:
+                parent[find(g)] = find(f)
+    groups = {}
+    for fi in range(len(F)):
+        groups.setdefault(find(fi), []).append(fi)
+    faces = []
+    for members in groups.values():
+        if len(members) == 1:
+            faces.append([[int(i) for i in F[members[0]]]])
+            continue
+        own = {(int(F[fi, k]), int(F[fi, (k + 1) % 3])) for fi in members for k in range(3)}
+        nxt = {}
+        simple = True
+        for u, v in own:
+            if (v, u) not in own:
+                if u in nxt:
+                    simple = False
+                    break
+                nxt[u] = v
+        loops, seen = [], set()
+        for start in (list(nxt) if simple else []):
+            if start in seen:
+                continue
+            loop, u = [], start
+            while u not in seen:
+                seen.add(u)
+                loop.append(u)
+                u = nxt.get(u)
+                if u is None:
+                    simple = False
+                    break
+            if not simple or u != start:
+                simple = False
+                break
+            loops.append(loop)
+        normal = n[members].sum(axis=0)
+        normal /= max(np.linalg.norm(normal), 1e-300)
+        signed = [float(np.cross(V[lp], np.roll(V[lp], -1, axis=0)).sum(axis=0) @ normal) for lp in loops]
+        outer = [k for k, s in enumerate(signed) if s > 0]
+        if not simple or len(outer) != 1:
+            faces.extend([[int(i) for i in F[fi]]] for fi in members)
+            continue
+        faces.append([loops[outer[0]]] + [lp for k, lp in enumerate(loops) if k != outer[0]])
+    return faces

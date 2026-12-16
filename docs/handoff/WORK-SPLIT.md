@@ -22,6 +22,10 @@ Freehand, Arc, Pie, Outliner, Two-Point Perspective, Hidden Objects and the Fog 
   Tests: `tests/test_ngon_back_edges.py`.
 - `tests/test_su_panels.py` belongs to Aniq's session today: leave it alone.
 
+## Done, 2026-12-16, by Claude: Add Detail, Flip Edge and Toggle Terrain
+- `terrain_edit.py` + `ui/terrain_tools.py` (modes `adddetail`, `flipedge`); `mapheights.py` + `ui/maplayer.py`
+  (`project.map_terrain`, action `terrain_act`). Tests: `tests/test_terrain_edit.py`.
+
 ## Open, for Antigravity: make Fog fade with distance
 File: `ui/sketchup_pro_panels.py`, `_supro_apply_fog`. Today it only recolours the sky and the ambient light: far
 buildings look the same with Fog on and off.

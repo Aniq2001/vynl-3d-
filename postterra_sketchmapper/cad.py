@@ -469,6 +469,10 @@ COMMANDS: tuple[CommandSpec, ...] = (
     _cmd("smoove", "sm", "Hills and hollows: press on a terrain and drag up or down (type the radius first).", "Smoove"),
     _cmd("stamp", "stp", "Sink a building into a terrain: a level pad under it and a smooth slope round it.", "Stamp"),
     _cmd("drape", "dp", "Sit the selected buildings and models on the terrain under them.", "Drape"),
+    _cmd("adddetail", "", "Cut a terrain's triangles finer where you click (type the radius first; all: the whole "
+                          "terrain).", "Add Detail"),
+    _cmd("flipedge", "", "Turn the edge between two triangles of a terrain: a ridge becomes a valley.", "Flip Edge"),
+    _cmd("toggleterrain", "", "The map under the design flat, or with the place's real hills.", "Toggle Terrain"),
     _cmd("maproofs", "mr maproof", "Paint the roofs (the selected buildings, else all) with the map's "
                                             "satellite photo of their place and lay the map on the ground, in one "
                                             "undo step. The design must be on the map (LOCATE) first.",

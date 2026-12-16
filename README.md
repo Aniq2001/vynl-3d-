@@ -366,7 +366,13 @@ fold the left / right panels · **Ctrl+Space** command line.
   radius first (5 m to start, or `r8` any time) and a height afterwards to make it exact. **Stamp** (`STP`): click a
   building standing on a terrain: the ground under it becomes a level pad at its foot, sloping smoothly to the old
   ground within the offset (type it first, 2 m to start). **Drape** (`DP`): the selected buildings and models sit
-  down (or come up) onto the terrain under them.
+  down (or come up) onto the terrain under them. **Add Detail** (`ADDDETAIL`): click a terrain and the triangles shown
+  within the radius are cut in four, so Smoove can shape that spot finer (type the radius first; `all` cuts the whole
+  terrain). **Flip Edge** (`FLIPEDGE`): click near the edge between two triangles to turn it; the dashed line shows
+  where it goes.
+* **Toggle Terrain** (Map menu or the view's Show list, or `TOGGLETERRAIN`): the satellite map flat, or with the
+  place's real hills and valleys, level with the design at its Location. The heights are free ones (Terrain Tiles on
+  AWS, about one every 30 m): hills show, kerbs and drains do not. The choice is saved with the design.
 * **Scale grips**: with Scale, press near a corner of what is selected and the opposite corner stays still (as when
   you drag SketchUp's corner grip); press elsewhere, or hold **Ctrl**, and it scales about the middle.
 * **Resize the model with the Tape**: measure something whose real length you know, then type that length (with
@@ -451,6 +457,7 @@ and press Enter.
 | FOLLOWME / 3DTEXT | FM, FOLLOW / T3D | Follow Me (a profile round a building, a dome on a roof) / the 3D Text box |
 | WALK / LOOKAROUND / CAMERA | WK / LOOK, LK / POSCAM, PC | walk through the model / turn your head / stand where you click |
 | ANGLE / BOX | PROTRACTOR, PROT / ROTRECT, RR | a guide line at an angle (Protractor) / a rectangle at any angle |
+| ADDDETAIL / FLIPEDGE / TOGGLETERRAIN | | cut a terrain finer, turn an edge, the map flat or with real hills |
 | TERRAIN / CONTOURS / SMOOVE / STAMP / DRAPE | FROMSCRATCH / FROMCONTOURS / SM / STP / DP | the Sandbox tools (terrain) |
 | SCENE / STYLE | SCN / STY | add, go to or step through scenes / pick a face style |
 | DISTANCE / AREA | DI / AA | measure between two points / inside clicked corners |

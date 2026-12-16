@@ -19,6 +19,7 @@ import numpy as np
 from .. import cad, turning
 from ..cad import CadInputError
 from ..handles import rotation_from_point
+from ..project import guide_endpoints_3d
 from .cadtools import _Ask
 
 TURN_PIXELS = 10  # how near (screen pixels) a press must be to a dimension, guide or section edge to turn it
@@ -41,15 +42,21 @@ class TurnTools:
         if (self.click_mode != "rotatebld" or key not in ARROW_AXES or getattr(self, "is_presenting", False)
                 or getattr(self, "command_running", False)):
             return False
-        axis = ARROW_AXES[key] or "z"
+        raw_axis = ARROW_AXES[key]
+        axis = raw_axis or "z"
+        released = False
         if axis == self._turn_axis_now():
             axis = "z"  # the same arrow again lets go
+            released = True
         d = self._drag
         if d is not None and axis != "z" and d.get("kind") == "rotate" and d.get("ids"):
             self.statusBar().showMessage("Buildings stay upright: only models tilt round the "
                                          f"{turning.AXIS_WORDS[axis]} axis")
             return True
         self._turn_axis = axis
+        if hasattr(self, "_pg_set_axis"):
+            pg_axis = None if (raw_axis is None or (released and raw_axis != "z")) else axis
+            self._pg_set_axis(pg_axis)
         if d is not None and (d.get("kind") == "rotate" or d.get("turn") in ("dim", "section")):
             self._turn_restart(d, axis)
         else:
@@ -65,6 +72,9 @@ class TurnTools:
         if d.get("kind") == "rotate":
             prj._apply_transform(d["base"], np.eye(4))
             d["centre3"] = turning.items_middle(prj, d["base"])
+            sess = d.get("_gpu_session")
+            if sess is not None and sess.active:
+                sess.apply(np.eye(4))
         else:
             self._turn_apply(d, 0.0)
         d["axis"], d["start3"], d["angle"] = axis, None, 0.0
@@ -109,6 +119,18 @@ class TurnTools:
             a = round(a / STEP_DEGREES) * STEP_DEGREES
         turning.turn_items(prj, [], d.get("mids", []), a, axis, centre=d["centre3"], checkpoint=False, base=d["base"])
         d["angle"] = a
+        if hasattr(self, "_pg_show"):
+            n_ax = np.asarray(turning.AXES[axis], float)
+            bu = np.asarray(d["start3"], float) - np.asarray(d["centre3"], float)
+            self._pg_show(
+                d["centre3"],
+                n_ax,
+                label=f"On {turning.AXIS_WORDS[axis].title()} Axis",
+                locked=True,
+                base_u=bu if float(np.linalg.norm(bu)) > 1e-6 else None,
+                angle_deg=a,
+                render=False,
+            )
         return (f"Tilted {a:.0f}° round the {turning.AXIS_WORDS[axis]} axis · type an angle to make it exact"
                 + (" · 6x or /6 for more copies" if d.get("copy") else ""))
 
@@ -197,7 +219,10 @@ class TurnTools:
         reach = self._guide_reach()
         best = None
         for i, g in enumerate(guides):
-            a, b = self._guide_line_points(g["p"], g["u"], g["z"], reach)
+            if g.get("p3") is not None and g.get("u3") is not None:
+                a, b = guide_endpoints_3d(g, reach=reach)
+            else:
+                a, b = self._guide_line_points(g["p"], g["u"], g["z"], reach)
             gap = self._screen_gap(x, y, a, b, ren)
             if gap <= tol and (best is None or gap < best[0]):
                 best = (gap, i)
@@ -269,6 +294,22 @@ class TurnTools:
         except ValueError as e:
             self.statusBar().showMessage(str(e))
             return
+        if hasattr(self, "_pg_show"):
+            if d["turn"] == "sticker":
+                st = d["st"]
+                self._pg_show(st.center, st.normal, label="On Face", angle_deg=a, render=False)
+            elif d.get("centre3") is not None:
+                ax = d.get("axis", "z")
+                n_ax = np.asarray(turning.AXES.get(ax, (0.0, 0.0, 1.0)), float)
+                bu = (np.asarray(d["start3"], float) - np.asarray(d["centre3"], float)) if d.get("start3") is not None else None
+                self._pg_show(
+                    d["centre3"],
+                    n_ax,
+                    label=f"On {turning.AXIS_WORDS.get(ax, 'blue').title()} Axis",
+                    base_u=bu if bu is not None and float(np.linalg.norm(bu)) > 1e-6 else None,
+                    angle_deg=a,
+                    render=False,
+                )
         self.statusBar().showMessage(f"Turned {a:.0f}° · type an angle to make it exact")
 
     def _turn_apply(self, d, a: float):
@@ -296,6 +337,8 @@ class TurnTools:
 
     def _ext_turn_end(self, d):
         """gui._end_drag: the turn is done; a number typed next makes it exact."""
+        if hasattr(self, "_pg_clear"):
+            self._pg_clear(render=False)
         if d["turn"] == "sticker":
             self._stickers_changed()
         self._last_drag = d

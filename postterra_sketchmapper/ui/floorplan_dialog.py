@@ -21,7 +21,7 @@ from shapely.geometry import Point
 from .. import features
 from ..planpic import detect
 from ..planpic import picture as _picture
-from ..planpic.model import DEFAULT_WALL_M, Opening, Plan, Room, Scale, Wall
+from ..planpic.model import DEFAULT_WALL_M, Opening, Plan, Room, Scale, Wall, door_swing_sign_px
 from .facade_dialog import PHOTO_FILTER, qimage
 
 MENU_LABEL = "Floor plan from a picture… (to DXF)"
@@ -130,44 +130,8 @@ def _seg_hit_dist(px: float, py: float, x0: float, y0: float, x1: float, y1: flo
 
 
 def _door_swing_sign(plan: Plan, op: Opening) -> float:
-    """Choose +1 or -1 along the opening's perpendicular axis so the door swings into the room (away from outside,
-    or into the larger adjacent room for interior doors)."""
-    mx = (op.x0 + op.x1) / 2.0
-    my = (op.y0 + op.y1) / 2.0
-    probe = op.thickness / 2.0 + max(4.0, op.width * 0.25)
-    if op.horizontal:
-        p_pos = (mx, my + probe)
-        p_neg = (mx, my - probe)
-    else:
-        p_pos = (mx + probe, my)
-        p_neg = (mx - probe, my)
-
-    def _room_area_at(pt: tuple[float, float]) -> float:
-        gp = Point(pt)
-        best = 0.0
-        for r in plan.rooms:
-            if r.polygon.covers(gp):
-                best = max(best, float(r.polygon.area))
-        return best
-
-    a_pos = _room_area_at(p_pos)
-    a_neg = _room_area_at(p_neg)
-    if a_pos > 0.0 or a_neg > 0.0:
-        return 1.0 if a_pos >= a_neg else -1.0
-
-    if plan.outside is not None:
-        h, w = plan.outside.shape[:2]
-
-        def _is_out(pt: tuple[float, float]) -> bool:
-            ix, iy = int(round(pt[0])), int(round(pt[1]))
-            if ix < 0 or iy < 0 or ix >= w or iy >= h:
-                return True
-            return bool(plan.outside[iy, ix])
-
-        out_pos, out_neg = _is_out(p_pos), _is_out(p_neg)
-        if out_pos != out_neg:
-            return -1.0 if out_pos else 1.0
-    return 1.0
+    """Choose +1 or -1 along the opening's perpendicular axis, honoring ``op.swing`` and matching DXF export."""
+    return float(door_swing_sign_px(plan, op))
 
 
 class PlanCanvas(QtWidgets.QWidget):
@@ -178,6 +142,7 @@ class PlanCanvas(QtWidgets.QWidget):
     openingDrawn = QtCore.Signal(object, object, str)
     measured = QtCore.Signal(object, object)
     roomDoubleClicked = QtCore.Signal(object)
+    doorContextMenuRequested = QtCore.Signal(object, QtCore.QPoint)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -199,6 +164,9 @@ class PlanCanvas(QtWidgets.QWidget):
         self._pan: QtCore.QPointF = QtCore.QPointF(0.0, 0.0)
         self._pan_start: QtCore.QPointF | None = None
         self._pan_origin: QtCore.QPointF = QtCore.QPointF(0.0, 0.0)
+        self._right_press_pos: QtCore.QPointF | None = None
+        self._right_dragged: bool = False
+        self._suppress_context_menu: bool = False
         self._drag_start: tuple[float, float] | None = None
         self._drag_end: tuple[float, float] | None = None
 
@@ -313,10 +281,19 @@ class PlanCanvas(QtWidgets.QWidget):
 
     def mousePressEvent(self, e: QtGui.QMouseEvent) -> None:
         self.setFocus()
-        if e.button() in (Qt.MiddleButton, Qt.RightButton):
+        if e.button() == Qt.MiddleButton:
             self._pan_start = e.position()
             self._pan_origin = QtCore.QPointF(self._pan)
+            self._right_press_pos = None
+            self._right_dragged = False
             self.setCursor(Qt.ClosedHandCursor)
+            return
+        if e.button() == Qt.RightButton:
+            self._pan_start = e.position()
+            self._pan_origin = QtCore.QPointF(self._pan)
+            self._right_press_pos = e.position()
+            self._right_dragged = False
+            self._suppress_context_menu = False
             return
         if e.button() != Qt.LeftButton or self.plan is None:
             return
@@ -331,6 +308,12 @@ class PlanCanvas(QtWidgets.QWidget):
     def mouseMoveEvent(self, e: QtGui.QMouseEvent) -> None:
         if self._pan_start is not None:
             delta = e.position() - self._pan_start
+            if self._right_press_pos is not None:
+                if not self._right_dragged and delta.manhattanLength() < 4.0:
+                    return
+                if not self._right_dragged:
+                    self._right_dragged = True
+                    self.setCursor(Qt.ClosedHandCursor)
             self._pan = QtCore.QPointF(self._pan_origin.x() + delta.x(), self._pan_origin.y() + delta.y())
             self.update()
             return
@@ -340,6 +323,10 @@ class PlanCanvas(QtWidgets.QWidget):
 
     def mouseReleaseEvent(self, e: QtGui.QMouseEvent) -> None:
         if self._pan_start is not None and e.button() in (Qt.MiddleButton, Qt.RightButton):
+            if e.button() == Qt.RightButton:
+                self._suppress_context_menu = self._right_dragged
+                self._right_press_pos = None
+                self._right_dragged = False
             self._pan_start = None
             self.setCursor(Qt.ArrowCursor if self.tool == "select" else Qt.CrossCursor)
             return
@@ -358,6 +345,25 @@ class PlanCanvas(QtWidgets.QWidget):
             self.openingDrawn.emit(a, b, self.tool)
         elif self.tool == "measure":
             self.measured.emit(a, b)
+
+    def contextMenuEvent(self, e: QtGui.QContextMenuEvent) -> None:
+        if self._suppress_context_menu:
+            self._suppress_context_menu = False
+            e.accept()
+            return
+        if self.plan is None:
+            return
+        hit = self.item_at(*self.to_picture(e.pos()))
+        door: Opening | None = None
+        if isinstance(hit, Opening) and hit.kind == "door":
+            self.set_selected(hit)
+            door = hit
+        elif isinstance(self.selected, Opening) and self.selected.kind == "door":
+            if e.reason() != QtGui.QContextMenuEvent.Mouse or hit is None or isinstance(hit, Room):
+                door = self.selected
+        if door is not None:
+            self.doorContextMenuRequested.emit(door, e.globalPos())
+            e.accept()
 
     def mouseDoubleClickEvent(self, e: QtGui.QMouseEvent) -> None:
         if e.button() != Qt.LeftButton or self.plan is None:
@@ -459,17 +465,49 @@ class PlanCanvas(QtWidgets.QWidget):
             else:
                 self._paint_window(p, op, sel)
 
+    def _door_leaf_specs(
+        self, op: Opening
+    ) -> list[tuple[tuple[float, float], tuple[float, float], tuple[float, float]]]:
+        """Return ``[(hinge_px, closed_end_px, open_tip_px), ...]`` for *op* in straightened-picture pixels."""
+        assert self.plan is not None
+        sign = _door_swing_sign(self.plan, op)
+        half_t = 0.5 * op.thickness
+        if op.horizontal:
+            y_face = op.y0 + sign * half_t
+            p_start = (min(op.x0, op.x1), y_face)
+            p_end = (max(op.x0, op.x1), y_face)
+            nx, ny = (0.0, sign)
+            width_m = op.width * self.plan.scale.sx
+        else:
+            x_face = op.x0 + sign * half_t
+            p_start = (x_face, min(op.y0, op.y1))
+            p_end = (x_face, max(op.y0, op.y1))
+            nx, ny = (sign, 0.0)
+            width_m = op.width * self.plan.scale.sy
+
+        def _leaf(
+            hpt: tuple[float, float], cpt: tuple[float, float]
+        ) -> tuple[tuple[float, float], tuple[float, float], tuple[float, float]]:
+            rad = math.hypot(cpt[0] - hpt[0], cpt[1] - hpt[1])
+            tpt = (hpt[0] + nx * rad, hpt[1] + ny * rad)
+            return (hpt, cpt, tpt)
+
+        if width_m > _DOUBLE_DOOR_M:
+            mid = ((p_start[0] + p_end[0]) * 0.5, (p_start[1] + p_end[1]) * 0.5)
+            return [_leaf(p_start, mid), _leaf(p_end, mid)]
+        if op.hinge:
+            return [_leaf(p_end, p_start)]
+        return [_leaf(p_start, p_end)]
+
     def _paint_door(self, p: QtGui.QPainter, op: Opening, selected: bool) -> None:
         assert self.plan is not None
         h = op.thickness / 2.0
         if op.horizontal:
             r0 = self.to_widget(min(op.x0, op.x1), op.y0 - h)
             r1 = self.to_widget(max(op.x0, op.x1), op.y0 + h)
-            width_m = op.width * self.plan.scale.sx
         else:
             r0 = self.to_widget(op.x0 - h, min(op.y0, op.y1))
             r1 = self.to_widget(op.x0 + h, max(op.y0, op.y1))
-            width_m = op.width * self.plan.scale.sy
 
         p.setBrush(QtGui.QColor(255, 209, 102, 95) if selected else QtGui.QColor(34, 197, 94, 48))
         p.setPen(Qt.NoPen)
@@ -480,14 +518,7 @@ class PlanCanvas(QtWidgets.QWidget):
         p.setPen(pen)
         p.setBrush(Qt.NoBrush)
 
-        sign = _door_swing_sign(self.plan, op)
-        nx, ny = (0.0, sign) if op.horizontal else (sign, 0.0)
-        x0, y0, x1, y1 = op.x0, op.y0, op.x1, op.y1
-        double = width_m > _DOUBLE_DOOR_M
-
-        def _draw_leaf(hx: float, hy: float, cx: float, cy: float) -> None:
-            rad = math.hypot(cx - hx, cy - hy)
-            tx, ty = hx + nx * rad, hy + ny * rad
+        for (hx, hy), (cx, cy), (tx, ty) in self._door_leaf_specs(op):
             wh = self.to_widget(hx, hy)
             wc = self.to_widget(cx, cy)
             wt = self.to_widget(tx, ty)
@@ -499,13 +530,6 @@ class PlanCanvas(QtWidgets.QWidget):
                 span = ((a_open - a_closed + 180.0) % 360.0) - 180.0
                 arc_rect = QtCore.QRectF(wh.x() - rw, wh.y() - rw, 2.0 * rw, 2.0 * rw)
                 p.drawArc(arc_rect, int(round(a_closed * 16.0)), int(round(span * 16.0)))
-
-        if double:
-            mx, my = (x0 + x1) / 2.0, (y0 + y1) / 2.0
-            _draw_leaf(x0, y0, mx, my)
-            _draw_leaf(x1, y1, mx, my)
-        else:
-            _draw_leaf(x0, y0, x1, y1)
 
     def _paint_window(self, p: QtGui.QPainter, op: Opening, selected: bool) -> None:
         h = op.thickness / 2.0
@@ -646,6 +670,7 @@ class FloorPlanDialog(QtWidgets.QDialog):
         self.canvas.openingDrawn.connect(self._on_opening_drawn)
         self.canvas.measured.connect(self._on_measured)
         self.canvas.roomDoubleClicked.connect(self._on_room_double_clicked)
+        self.canvas.doorContextMenuRequested.connect(self._on_door_context_menu)
         outer.addWidget(self.canvas, 1)
 
         # Right: control panel
@@ -760,6 +785,19 @@ class FloorPlanDialog(QtWidgets.QDialog):
         edit_row.addWidget(self.delete_btn)
         right.addLayout(edit_row)
 
+        door_row = QtWidgets.QHBoxLayout()
+        self.flip_door_swing_btn = QtWidgets.QPushButton("Flip Door")
+        self.flip_door_swing_btn.setObjectName("FlipDoorSwingBtn")
+        self.flip_door_swing_btn.setToolTip("Flip door swing inward / outward (F)")
+        self.flip_door_swing_btn.clicked.connect(self.flip_door_swing_selected)
+        self.flip_door_hinge_btn = QtWidgets.QPushButton("Flip Hinge")
+        self.flip_door_hinge_btn.setObjectName("FlipDoorHingeBtn")
+        self.flip_door_hinge_btn.setToolTip("Flip door hinge left / right along wall (Shift+F)")
+        self.flip_door_hinge_btn.clicked.connect(self.flip_door_hinge_selected)
+        door_row.addWidget(self.flip_door_swing_btn)
+        door_row.addWidget(self.flip_door_hinge_btn)
+        right.addLayout(door_row)
+
         hist_row = QtWidgets.QHBoxLayout()
         self.undo_btn = QtWidgets.QPushButton("Undo")
         self.undo_btn.setToolTip("Undo (Ctrl+Z)")
@@ -845,6 +883,24 @@ class FloorPlanDialog(QtWidgets.QDialog):
         self._sc_del = QtGui.QShortcut(QtGui.QKeySequence(Qt.Key_Delete), self.canvas)
         self._sc_del.setContext(Qt.WidgetShortcut)
         self._sc_del.activated.connect(self.delete_selected)
+        self._sc_flip_swing = QtGui.QShortcut(QtGui.QKeySequence("F"), self)
+        self._sc_flip_swing.setContext(Qt.WidgetWithChildrenShortcut)
+        self._sc_flip_swing.activated.connect(self.flip_door_swing_selected)
+        self._sc_flip_hinge = QtGui.QShortcut(QtGui.QKeySequence("Shift+F"), self)
+        self._sc_flip_hinge.setContext(Qt.WidgetWithChildrenShortcut)
+        self._sc_flip_hinge.activated.connect(self.flip_door_hinge_selected)
+
+    def keyPressEvent(self, e: QtGui.QKeyEvent) -> None:
+        if e.key() == Qt.Key_F and (e.modifiers() & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier)) == Qt.NoModifier:
+            if e.modifiers() & Qt.ShiftModifier:
+                if self.flip_door_hinge_selected():
+                    e.accept()
+                    return
+            else:
+                if self.flip_door_swing_selected():
+                    e.accept()
+                    return
+        super().keyPressEvent(e)
 
     def _ask_confirm(self, message: str) -> bool:
         ans = QtWidgets.QMessageBox.question(
@@ -1054,6 +1110,49 @@ class FloorPlanDialog(QtWidgets.QDialog):
         self._status_note = None
         self._refresh_ui()
         return True
+
+    def flip_door_swing_selected(self) -> bool:
+        item = self.canvas.selected
+        if self.plan is None or not isinstance(item, Opening) or item.kind != "door":
+            return False
+        self._push_undo(mark_edited=True)
+        self.plan.flip_door_swing(item)
+        self._status_note = None
+        self._refresh_ui()
+        return True
+
+    def flip_door_hinge_selected(self) -> bool:
+        item = self.canvas.selected
+        if self.plan is None or not isinstance(item, Opening) or item.kind != "door":
+            return False
+        self._push_undo(mark_edited=True)
+        self.plan.flip_door_hinge(item)
+        self._status_note = None
+        self._refresh_ui()
+        return True
+
+    def create_door_context_menu(self, door: Opening) -> QtWidgets.QMenu:
+        menu = QtWidgets.QMenu(self)
+        menu.setObjectName("DoorContextMenu")
+        act_swing = menu.addAction("Flip Swing (In / Out)")
+        act_swing.setShortcut(QtGui.QKeySequence("F"))
+        act_swing.triggered.connect(self.flip_door_swing_selected)
+        act_hinge = menu.addAction("Flip Hinge (Left / Right)")
+        act_hinge.setShortcut(QtGui.QKeySequence("Shift+F"))
+        act_hinge.triggered.connect(self.flip_door_hinge_selected)
+        menu.addSeparator()
+        act_win = menu.addAction("Switch to Window")
+        act_win.triggered.connect(self.flip_selected)
+        act_del = menu.addAction("Delete")
+        act_del.triggered.connect(self.delete_selected)
+        return menu
+
+    def _on_door_context_menu(self, door: Opening, global_pos: QtCore.QPoint) -> None:
+        if self.plan is None or door.kind != "door":
+            return
+        self.canvas.set_selected(door)
+        menu = self.create_door_context_menu(door)
+        menu.exec(global_pos)
 
     def rename_room(self, room: Room, name: str) -> bool:
         if self.plan is None or room is None:
@@ -1293,7 +1392,10 @@ class FloorPlanDialog(QtWidgets.QDialog):
     def _sync_action_buttons(self) -> None:
         has_plan = self.plan is not None
         sel = self.canvas.selected
+        is_door = has_plan and isinstance(sel, Opening) and sel.kind == "door"
         self.flip_btn.setEnabled(has_plan and isinstance(sel, Opening))
+        self.flip_door_swing_btn.setEnabled(is_door)
+        self.flip_door_hinge_btn.setEnabled(is_door)
         self.delete_btn.setEnabled(has_plan and sel is not None)
         self.undo_btn.setEnabled(has_plan and bool(self._undo_stack))
         self.redo_btn.setEnabled(has_plan and bool(self._redo_stack))

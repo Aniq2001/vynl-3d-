@@ -74,6 +74,7 @@ from .ui.survey_tools import SurveyTools
 from .ui.roomtool import RoomTools
 from .ui.scalegrips import ScaleGrips
 from .ui.photo_grips import PhotoGrips, is_only_photo_grounds
+from .ui.inference_tools import InferenceTools
 from .ui.turntools import TurnTools
 from .ui.su_keys import SuKeys  # SketchUp's Quick Reference Card keys the other tools don't cover
 from .ui.arc3 import ThreePointArc  # SketchUp's 3 Point Arc
@@ -464,7 +465,7 @@ class TextStickerDialog(QtWidgets.QDialog):
 
 
 # =========================================================================== main window
-class MainWindow(PresentExploreTools, EscalatorAnimTools, ModelTextureTools, ManualFramingTools, SmartAutomationTools, ShowcaseTools, ClipboardTools, PhotoGrips, FreeMoveTools, ScaleGrips, RoomTools, SurveyTools, SuKeys,RectAxes,ComponentTools, CompactTools, NavigationTools, SketchUpExtras, ExtensionTools, TurnTools, SketchUpTools, LargeToolSet, DefaultTray, TrayPanels, SketchTools, CadTools, MapTools, MapLayer,
+class MainWindow(PresentExploreTools, EscalatorAnimTools, ModelTextureTools, ManualFramingTools, SmartAutomationTools, ShowcaseTools, ClipboardTools, PhotoGrips, FreeMoveTools, ScaleGrips, RoomTools, SurveyTools, InferenceTools, SuKeys,RectAxes,ComponentTools, CompactTools, NavigationTools, SketchUpExtras, ExtensionTools, TurnTools, SketchUpTools, LargeToolSet, DefaultTray, TrayPanels, SketchTools, CadTools, MapTools, MapLayer,
                  MapPaintTools, FaceTools, CutTools, FacadeTools, OrnamentTools, KhubaibTools, DesignTools, CommunityTools,
                  WarehouseTools, LabelPick, SelectMove, RoofSelect, RoofObject, RoofTools, SizeBoxes, FreeRectangles,
                  SkylineTools, ThreePointArc, StickerTools, QtWidgets.QMainWindow):
@@ -610,6 +611,7 @@ class MainWindow(PresentExploreTools, EscalatorAnimTools, ModelTextureTools, Man
         self._sync_panel_actions()
         self._build_view_bar()
         self._init_cad()
+        self._init_inference_tools()  # SketchUp-style smart inference guides, hover-to-teach & Shift lock
         self._init_sketch()
         self._init_faces()
         self._init_free_rect()  # Move / Rotate a shape drawn on a face, Tab: a turned Rectangle (ui/freerect.py)
@@ -2810,6 +2812,8 @@ class MainWindow(PresentExploreTools, EscalatorAnimTools, ModelTextureTools, Man
     def _data_loaded(self, data, path, up, layout):
         prj = self.project
         prj.set_data(data, path, up, layout)
+        if hasattr(self, "_infer_reset"):
+            self._infer_reset(render=False)
         self.selected_models, self.hidden_models = set(), set()
         self._refresh_layers()
         self.top_bar.set_file_name(Path(path).name)
@@ -2901,6 +2905,10 @@ class MainWindow(PresentExploreTools, EscalatorAnimTools, ModelTextureTools, Man
             self.stop_escalator_animations()
         ren = self.plotter.renderer
         removed = False
+        if hasattr(self, "_infer_clear"):
+            self._infer_lock = None
+            self._infer_result = None
+            self._infer_clear(render=False)
         for a in [self.points_actor, self.outline_actor, self.highlight_actor, *self.model_actors,
                   *self.sticker_actors.values()]:
             if a is not None:
@@ -2919,6 +2927,8 @@ class MainWindow(PresentExploreTools, EscalatorAnimTools, ModelTextureTools, Man
         self._clear_photo_grips()
         self.cancel_photo_place(quiet=True)
         self._photo_grip_last = None
+        if hasattr(self, "_infer_reset"):
+            self._infer_reset(render=False)
         self.points_actor = self.outline_actor = self.highlight_actor = None
         self.hidden_ids = set()
         self.model_actors = []
@@ -5179,6 +5189,8 @@ class MainWindow(PresentExploreTools, EscalatorAnimTools, ModelTextureTools, Man
     def _rect_xy(self, xy):
         """A corner of the Rectangle tool, clicked or typed in the command line."""
         xy = np.asarray(xy, float)[:2]
+        if hasattr(self, "_infer_teach_point"):
+            self._infer_teach_point(xy)
         if not self._draw_pts:
             self._draw_pts = [xy]
             self._hint(self._rect_started(xy))  # Alt held: from the centre; "@" counts from here (ui/freerect.py)
@@ -5199,6 +5211,8 @@ class MainWindow(PresentExploreTools, EscalatorAnimTools, ModelTextureTools, Man
 
     def _poly_xy(self, xy):
         """A corner of the Polygon tool, clicked or typed in the command line."""
+        if hasattr(self, "_infer_teach_point"):
+            self._infer_teach_point(xy)
         return self._poly_point(xy)  # a straight side, or a curved one after A (ui/sketchtools.py)
 
     def finish_polygon(self):
@@ -5259,6 +5273,8 @@ class MainWindow(PresentExploreTools, EscalatorAnimTools, ModelTextureTools, Man
             self._axis_lock = None
         self._poly_arc, self._poly_tangent = False, None  # the next Polygon starts with straight sides
         self._face_draw = None
+        if hasattr(self, "_infer_reset"):
+            self._infer_reset(render=False)
         for name in ("preview", "preview_label"):
             self.plotter.remove_actor(name, render=False)
         self.plotter.render()
@@ -5535,12 +5551,21 @@ class MainWindow(PresentExploreTools, EscalatorAnimTools, ModelTextureTools, Man
                 if p is None:
                     return
                 if d["kind"] == "move":
-                    dx, dy = snap(p[0] - d["pos"][0]), snap(p[1] - d["pos"][1])
-                    if self.ortho_on:  # only along X or along Y
-                        dx, dy = (dx, 0.0) if abs(dx) >= abs(dy) else (0.0, dy)
+                    infer_res = None
+                    if hasattr(self, "_infer_move_snap"):
+                        dx, dy, infer_res = self._infer_move_snap(
+                            d, p[:2], float(d["pos"][2]), (x, y), allow_axis=not self.ortho_on
+                        )
+                    else:
+                        dx, dy = p[0] - d["pos"][0], p[1] - d["pos"][1]
+                    if infer_res is None:
+                        dx, dy = snap(dx), snap(dy)
+                        if self.ortho_on:  # only along X or along Y
+                            dx, dy = (dx, 0.0) if abs(dx) >= abs(dy) else (0.0, dy)
                     prj.move_items(d["ids"], d.get("mids", []), dx, dy, checkpoint=False, base=d["base"])
                     d["last"] = (dx, dy)
-                    msg = f"Moved {math.hypot(dx, dy):.2f} m · type a distance to make it exact" + (
+                    hint = f" · {infer_res.label}" if infer_res is not None else ""
+                    msg = f"Moved {math.hypot(dx, dy):.2f} m{hint} · type a distance to make it exact" + (
                         ", or 5x or /5 for more copies" if d.get("copy") else "")
                 elif d["kind"] == "scale":
                     r = math.hypot(p[0] - d["origin"][0], p[1] - d["origin"][1])
@@ -5619,6 +5644,10 @@ class MainWindow(PresentExploreTools, EscalatorAnimTools, ModelTextureTools, Man
         d, self._drag = self._drag, None
         self._press_pos = None
         self._clear_lock_line()  # an arrow key's axis lock lasts one drag
+        if hasattr(self, "_infer_clear"):
+            self._infer_lock = None
+            self._infer_result = None
+            self._infer_clear(render=True)
         if d["kind"] == "photo_grip":  # direct corner/side/rotate handle on a ground photo (ui/photo_grips.py)
             return self._photo_grip_drag_end(d)
         if d.get("room"):  # a room's box or a Wall pull (ui/roomtool.py)
@@ -5877,6 +5906,8 @@ class MainWindow(PresentExploreTools, EscalatorAnimTools, ModelTextureTools, Man
             self.statusBar().showMessage(nothing)
             return
         self._photo_grip_last = None
+        if hasattr(self, "_infer_reset"):
+            self._infer_reset(render=False)
         if getattr(self.project.data, "turned", None) is not scan:
             self._scan_moved()
         self._sync_color_buttons()
@@ -6047,6 +6078,10 @@ class MainWindow(PresentExploreTools, EscalatorAnimTools, ModelTextureTools, Man
 
     def _project_opened(self, prj, path=None):
         self.cancel_command(quiet=True)
+        if hasattr(self, "_infer_reset"):
+            self._infer_reset(render=False)
+        if hasattr(self, "_infer_reset"):
+            self._infer_reset(render=False)
         self._cut_interrupted()  # a shape under way belongs to the old project's building
         self._roof_project_changed()  # so does a roof handle drag, and no roof is being edited (ui/rooftools.py)
         self.project = prj

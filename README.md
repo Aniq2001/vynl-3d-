@@ -370,7 +370,7 @@ fold the left / right panels · **Ctrl+Space** command line.
   within the radius are cut in four, so Smoove can shape that spot finer (type the radius first; `all` cuts the whole
   terrain). **Flip Edge** (`FLIPEDGE`): click near the edge between two triangles to turn it; the dashed line shows
   where it goes.
-* **Toggle Terrain** (☰ View, under *Map under the design*, or `TOGGLETERRAIN`): the satellite map flat, or with the
+* **Toggle Terrain** (Map menu or the view's Show list, or `TOGGLETERRAIN`): the satellite map flat, or with the
   place's real hills and valleys, level with the design at its Location. The heights are free ones (Terrain Tiles on
   AWS, about one every 30 m): hills show, kerbs and drains do not. The choice is saved with the design.
 * **Scale grips**: with Scale, press near a corner of what is selected and the opposite corner stays still (as when

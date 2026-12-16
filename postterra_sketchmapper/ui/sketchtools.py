@@ -10,14 +10,17 @@ import math
 
 import numpy as np
 import pyvista as pv
+import shapely
 from PySide6 import QtCore, QtWidgets
 from PySide6.QtCore import Qt
+from shapely.geometry import LineString, Point
 
 from .. import _vtk as vtk
 from .. import cad
 from ..cad import CadInputError
 from ..modeling import (SHAPE_NAMES, edge_geometry, hard_corners, line_ray_param, nearest_edge, preset_shape,
                         tangent_arc)
+from ..solid import FaceError, face_axes
 from . import store
 from .back_edges import BackEdges
 from .cadtools import _Ask, _lines
@@ -33,6 +36,129 @@ AXIS_NAMES = {"x": "On Red Axis", "y": "On Green Axis"}
 DRAG_UNITS = {"roof": "height (m)", "wall": "distance (m)", "move": "distance (m)", "rotate": "angle (°)",
               "scale": "factor", "face": "distance (m)", "edge": "height (m)", "curve": "bulge (m)",
               "shape": "distance (m)", "shapeturn": "angle (°)"}  # a shape on a face (ui/freerect.py)
+
+
+def classify_face_line_snap(poly, prev, q, tol: float, step: float = 0.0, lock_deg: float = 10.0):
+    """SketchUp-style Line snapping on a building face (especially vertical walls) in face-local 2D coordinates.
+
+    Checks the raw cursor point *q* against face edges FIRST (before grid-step rounding can pull a point off a
+    wall edge or non-grid midpoint), prioritizing **Endpoint**, then **Midpoint**, then **On Edge** (with H/V
+    axis-lock intersections when *prev* is given), and finally **On Face** inside the polygon.
+
+    Returns ``((x, y), kind, label)`` where *kind* is ``"edge"`` | ``"inside"`` | ``None`` and *label* is
+    ``"Endpoint"`` | ``"Midpoint"`` | ``"On Edge"`` | ``"On Face"`` | ``None``.
+    """
+    q_raw = np.asarray(q, float)
+    prev_arr = None if prev is None else np.asarray(prev, float)
+    edges = poly.boundary
+    rings = [np.asarray(r.coords, float)[:, :2] for r in [poly.exterior, *poly.interiors]]
+    endpoints = np.vstack([r[:-1] for r in rings if len(r) > 1]) if rings else np.zeros((0, 2))
+    midpoints = np.vstack([(r[:-1] + r[1:]) / 2.0 for r in rings if len(r) > 1]) if rings else np.zeros((0, 2))
+
+    def _not_prev(pt):
+        return prev_arr is None or float(np.hypot(*(pt - prev_arr))) > 1e-6
+
+    def _axis_lock(pt):
+        if prev_arr is None:
+            return None
+        d = pt - prev_arr
+        if float(np.hypot(*d)) <= 1e-9:
+            return None
+        ang = math.degrees(math.atan2(abs(d[1]), abs(d[0])))
+        if ang <= lock_deg:
+            return np.array([1.0, 0.0])
+        if ang >= 90.0 - lock_deg:
+            return np.array([0.0, 1.0])
+        return None
+
+    def _snap_on_boundary(pt_ref):
+        s = np.asarray(edges.interpolate(edges.project(Point(*pt_ref))).coords[0][:2], float)
+        best_end = None
+        if len(endpoints):
+            ed = np.hypot(endpoints[:, 0] - s[0], endpoints[:, 1] - s[1])
+            order = np.argsort(ed)
+            for idx in order:
+                if ed[idx] > tol:
+                    break
+                if _not_prev(endpoints[idx]):
+                    best_end = (float(ed[idx]), endpoints[idx])
+                    break
+        best_mid = None
+        if len(midpoints):
+            md = np.hypot(midpoints[:, 0] - s[0], midpoints[:, 1] - s[1])
+            order = np.argsort(md)
+            for idx in order:
+                if md[idx] > tol:
+                    break
+                if _not_prev(midpoints[idx]):
+                    best_mid = (float(md[idx]), midpoints[idx])
+                    break
+        if best_end is not None and (best_mid is None or best_end[0] <= best_mid[0] + 0.15 * tol):
+            c = best_end[1]
+            return (float(c[0]), float(c[1])), "edge", "Endpoint"
+        if best_mid is not None:
+            c = best_mid[1]
+            return (float(c[0]), float(c[1])), "edge", "Midpoint"
+        axis = _axis_lock(pt_ref)
+        if axis is not None:
+            x0, y0, x1, y1 = poly.bounds
+            far = 4.0 * max(x1 - x0, y1 - y0, 1.0)
+            hits = shapely.get_coordinates(LineString([prev_arr - axis * far, prev_arr + axis * far]).intersection(edges))
+            hits = [h for h in hits if _not_prev(h)]
+            if hits:
+                h = min(hits, key=lambda h: float(np.hypot(*(h - pt_ref))))
+                if float(np.hypot(*(h - pt_ref))) <= 2.0 * tol:
+                    return (float(h[0]), float(h[1])), "edge", "On Edge"
+        if step:  # snap along the nearest edge segment while keeping the point strictly on that edge
+            best_seg = None
+            for r in rings:
+                for i in range(len(r) - 1):
+                    a, b = r[i], r[i + 1]
+                    ab = b - a
+                    L = float(np.hypot(*ab))
+                    if L < 1e-9:
+                        continue
+                    t = float(np.clip(np.dot(s - a, ab) / (L * L), 0.0, 1.0))
+                    proj = a + t * ab
+                    dseg = float(np.hypot(*(s - proj)))
+                    if best_seg is None or dseg < best_seg[0]:
+                        best_seg = (dseg, a, ab, L, t * L)
+            if best_seg is not None and best_seg[0] <= 1e-6:
+                _ds, a, ab, L, along = best_seg
+                snapped_along = float(np.clip(round(along / step) * step, 0.0, L))
+                cand = a + (snapped_along / L) * ab
+                if _not_prev(cand):
+                    s = cand
+        if _not_prev(s):
+            return (float(s[0]), float(s[1])), "edge", "On Edge"
+        return None
+
+    # 1. Check raw cursor against edges FIRST (so Endpoint / Midpoint / On Edge never miss due to grid step)
+    if edges.distance(Point(*q_raw)) <= tol:
+        res = _snap_on_boundary(q_raw)
+        if res is not None:
+            return res
+
+    # 2. Interior / axis-locked / grid-stepped point
+    q_cur = q_raw.copy()
+    if prev_arr is None:
+        if step:
+            q_cur = np.round(q_cur / step) * step
+    else:
+        d = q_cur - prev_arr
+        axis = _axis_lock(q_cur)
+        if axis is not None:
+            d = axis * float(np.dot(d, axis))
+        if step:
+            d = np.round(d / step) * step
+        q_cur = prev_arr + d
+    if edges.distance(Point(*q_cur)) <= tol:
+        res = _snap_on_boundary(q_cur)
+        if res is not None:
+            return res
+    if poly.buffer(1e-9).covers(Point(*q_cur)):
+        return (float(q_cur[0]), float(q_cur[1])), "inside", "On Face"
+    return None, None, None
 
 
 class SketchTools(EqualPolygon, BackEdges):
@@ -345,10 +471,26 @@ class SketchTools(EqualPolygon, BackEdges):
         return self._create_building(poly)
 
     def _sketch_mouse_move(self, x, y):
-        """Live preview of the circle being drawn, or of the ready shape about to be placed."""
+        """Live preview of the circle being drawn, ready shapes, or Line Endpoint/Midpoint/On Edge hover on faces."""
         self._last_mouse = (x, y)
         if self.click_mode == "shape" and getattr(self, "_shape_key", None) is not None:
             return self._shape_preview(x, y)
+        if (self.click_mode == "line" and getattr(self, "_face_draw", None) is None
+                and not getattr(self, "_draw_pts", None)):
+            fd = self._face_under(x, y) if hasattr(self, "_face_under") else None
+            if fd is not None:
+                pt, kind = self._line_point(fd, fd["pos"], None)
+                label = fd.get("snap_label")
+                if pt is not None and label in ("Endpoint", "Midpoint", "On Edge"):
+                    self._sketch_show_face_snap(fd, pt, label)
+                    self._line_hover_shown = True
+                    return
+            if getattr(self, "_line_hover_shown", False):
+                self._line_hover_shown = False
+                if hasattr(self, "_clear_preview"):
+                    self._clear_preview()
+        elif getattr(self, "_line_hover_shown", False):
+            self._line_hover_shown = False
         if self.click_mode not in ROUND_MODES or self._circle_center is None:
             return
         p = self._ground_point(x, y)
@@ -705,6 +847,118 @@ class SketchTools(EqualPolygon, BackEdges):
                                           reset_camera=False)
         if render:
             self.plotter.render()
+
+    # ------------------------------------------------------------------ Wall Line snapping & Push/Pull carving limit
+    def _sketch_show_face_snap(self, fd, pt, label: str, extra_lines=None, label_pos=None, text=None):
+        """Draw a crisp snap diamond on face *fd* at *pt* with its Endpoint / Midpoint / On Edge badge."""
+        u, v = face_axes(fd["normal"])
+        lift = np.asarray(fd["normal"], float) * 0.03
+        c = np.asarray(pt, float) + lift
+        r = 0.14
+        marker = np.array([c + r * u, c + r * v, c - r * u, c - r * v, c + r * u], float)
+        lines = [*(extra_lines or []), marker]
+        pos = c if label_pos is None else np.asarray(label_pos, float)
+        self._show_preview(lines, [pos], [label if text is None else text])
+
+    def _line_point(self, fd, p, prev):
+        """SketchUp-style Line snapping on building faces: Endpoint, Midpoint, On Edge, and On Face."""
+        if fd is None or "solid" not in fd or "face" not in fd:
+            return super()._line_point(fd, p, prev)
+        poly, o, u, v, q = self._face_2d(fd, p)
+        prev2 = None if prev is None else np.array([(prev - o) @ u, (prev - o) @ v])
+        xy, kind, label = classify_face_line_snap(poly, prev2, (q.x, q.y), self._line_tol(fd), self._snap_step())
+        fd["snap_label"] = label
+        if xy is None:
+            return None, None
+        return o + xy[0] * u + xy[1] * v, kind
+
+    def _face_preview(self, x, y):
+        """Face drawing preview: adds live Endpoint / Midpoint / On Edge markers & labels for Line on faces."""
+        fd = getattr(self, "_face_draw", None)
+        if fd is None or fd.get("mode") != "line":
+            return super()._face_preview(x, y)
+        self._line_onto_face_under(fd, x, y)
+        p = self._on_face_plane(x, y, fd)
+        if p is None:
+            return
+        path = fd["path"]
+        end, _kind = self._line_point(fd, p, path[-1])
+        if end is None:
+            end = p
+        lift = np.asarray(fd["normal"], float) * 0.03
+        pts = np.vstack([*path, end]) + lift
+        a, b = pts[-2], pts[-1]
+        length = float(np.linalg.norm(b - a))
+        snap_label = fd.get("snap_label")
+        if snap_label in ("Endpoint", "Midpoint", "On Edge"):
+            text = f"{length:.2f} m · {snap_label}"
+            self._sketch_show_face_snap(fd, end, snap_label, extra_lines=[pts], label_pos=(a + b) / 2.0, text=text)
+        else:
+            self._show_preview([pts], [(a + b) / 2.0], [f"{length:.2f} m"])
+
+    def _sketch_face_push_limit(self, d, s0):
+        """Cached inward Push/Pull opposite-wall carving limit (< 0) for a single-face drag, or None."""
+        if "_push_limit" in d:
+            return d["_push_limit"]
+        limit = None
+        if d.get("run", 1) <= 1 and not d.get("pushcopy", False):
+            f = s0.face_at(d["pos"], d["normal"], tol=0.1)
+            if f is not None:
+                limit = s0.push_limit(f, d.get("push_dir"))
+        d["_push_limit"] = limit
+        return limit
+
+    def _face_drag_update(self, d, o, ray, snap):
+        """Interactive Push/Pull drag: smoothly clamp inward wall carving at the opposite wall with SketchUp's
+        'Offset limited to X.XX m (carved through)' status hint instead of flashing an error."""
+        if (d.get("kind") == "face" and not d.get("roofedge") and not d.get("roofpush")
+                and not d.get("roof_solid")):
+            from ..outlines import solid_mesh
+            from .facetools import push_solid_face
+
+            prj = self.project
+            d["_last_ray"] = (o, ray, snap)
+            t = snap(line_ray_param(d["pos"], d["dir"], o, ray))
+            bid = d["ids"][0]
+            s0 = prj.view_solid(bid, base=d["base"])
+            limit = self._sketch_face_push_limit(d, s0)
+            if limit is not None and t < 0 and t <= limit + 1e-4:
+                try:
+                    if d.get("push_dir") is not None:
+                        s = push_solid_face(s0, d["pos"], d["normal"], limit, soft=None,
+                                            copy=d.get("pushcopy", False), direction=d.get("push_dir"))
+                    else:
+                        s = prj.pushed_face(s0, d["pos"], d["normal"], limit, d.get("soft"),
+                                            copy=d.get("pushcopy", False))
+                except FaceError:
+                    d["limited"] = False
+                else:
+                    if s.zones is None and s0.zones:
+                        s = s.with_zones(s0.zones)
+                    d["t"] = limit
+                    d["sign"] = -1.0
+                    d["limited"] = True
+                    self._live_show(bid, *solid_mesh(s), solid=s)
+                    return f"Offset limited to {limit:.2f} m (carved through)"
+            d["limited"] = False
+        return super()._face_drag_update(d, o, ray, snap)
+
+    def _face_drag_typed(self, d, value):
+        """Exact VCB distance after a face Push/Pull drag: reports 'Offset limited to X.XX m (carved through)'
+        when clamped cleanly at the opposite wall."""
+        limit = None
+        eff_val = None
+        if (d.get("kind") == "face" and not d.get("roofedge") and not d.get("roofpush")
+                and not d.get("roof_solid")):
+            eff_val = float(value) * d.get("sign", 1.0)
+            s0 = self.project.view_solid(d["ids"][0], base=d.get("base"))
+            limit = self._sketch_face_push_limit(d, s0)
+        msg = super()._face_drag_typed(d, value)
+        if limit is not None and eff_val is not None and eff_val <= limit + 1e-4:
+            d["t"] = limit
+            d["limited"] = True
+            return f"Offset limited to {limit:.2f} m (carved through)"
+        return msg
 
     # ------------------------------------------------------------------ typed exact values after a drag
     def _remember_drag(self, d):

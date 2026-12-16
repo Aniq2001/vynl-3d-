@@ -512,50 +512,85 @@ def bake_warped_face_image(
     H_local = H_inv @ T_shift
 
     # Pixel centres relative to (s0, t0) (row 0 = top t1 -> dt=h_m, col 0 = left s0 -> ds=0)
-    ds = ((np.arange(out_w, dtype=np.float32) + np.float32(0.5)) * np.float32(w_m / out_w))[None, :]
-    dt = (np.float32(h_m) - (np.arange(out_h, dtype=np.float32) + np.float32(0.5)) * np.float32(h_m / out_h))[:, None]
+    ds = (np.arange(out_w, dtype=np.float32) + np.float32(0.5)) * np.float32(w_m / out_w)
+    dt = np.float32(h_m) - (np.arange(out_h, dtype=np.float32) + np.float32(0.5)) * np.float32(h_m / out_h)
 
     h00, h01, h02 = np.float32(H_local[0, 0]), np.float32(H_local[0, 1]), np.float32(H_local[0, 2])
     h10, h11, h12 = np.float32(H_local[1, 0]), np.float32(H_local[1, 1]), np.float32(H_local[1, 2])
     h20, h21, h22 = np.float32(H_local[2, 0]), np.float32(H_local[2, 1]), np.float32(H_local[2, 2])
 
-    den = h20 * ds + h21 * dt + h22
-    den = np.where(np.abs(den) < np.float32(1e-7), np.float32(1e-7), den)
-    inv_den = np.float32(1.0) / den
-    u = (h00 * ds + h01 * dt + h02) * inv_den
-    v = (h10 * ds + h11 * dt + h12) * inv_den
+    # Pre-scale numerator terms in 1D before 2D broadcasting (saves 6 full-frame ops)
+    is_affine = abs(float(h20)) < 1e-8 and abs(float(h21)) < 1e-8
+    if is_affine:
+        inv_d = np.float32(1.0 / (float(h22) if abs(float(h22)) > 1e-7 else 1e-7))
+        u_col = (h00 * inv_d) * ds
+        u_row = (h01 * inv_d) * dt + (h02 * inv_d)
+        v_col = (h10 * inv_d) * ds
+        v_row = (h11 * inv_d) * dt + (h12 * inv_d)
+        sc = (u_col * np.float32(src_w))[None, :] + (u_row * np.float32(src_w) - np.float32(0.5))[:, None]
+        sr = (-v_col * np.float32(src_h))[None, :] + ((np.float32(1.0) - v_row) * np.float32(src_h) - np.float32(0.5))[:, None]
+    else:
+        den = (h20 * ds)[None, :] + (h21 * dt + h22)[:, None]
+        den = np.where(np.abs(den) < np.float32(1e-7), np.float32(1e-7), den)
+        inv_den = np.float32(1.0) / den
+        u = ((h00 * ds)[None, :] + (h01 * dt + h02)[:, None]) * inv_den
+        v = ((h10 * ds)[None, :] + (h11 * dt + h12)[:, None]) * inv_den
+        sc = u * np.float32(src_w) - np.float32(0.5)
+        sr = (np.float32(1.0) - v) * np.float32(src_h) - np.float32(0.5)
 
     if repeat:
-        sc = np.mod(u * np.float32(src_w) - np.float32(0.5), np.float32(src_w))
-        sr = np.mod((np.float32(1.0) - v) * np.float32(src_h) - np.float32(0.5), np.float32(src_h))
-        c0 = np.floor(sc).astype(np.intp) % src_w
-        r0 = np.floor(sr).astype(np.intp) % src_h
-        c1 = (c0 + 1) % src_w
-        r1 = (r0 + 1) % src_h
-        fc = (sc - np.floor(sc))[..., None]
-        fr = (sr - np.floor(sr))[..., None]
+        fc_f = np.floor(sc)
+        fr_f = np.floor(sr)
+        fc = (sc - fc_f).ravel()[:, None]
+        fr = (sr - fr_f).ravel()[:, None]
+        c0 = (fc_f.astype(np.int32) % src_w).ravel()
+        r0 = (fr_f.astype(np.int32) % src_h).ravel()
+        c1 = c0 + 1
+        c1[c1 == src_w] = 0
+        r1 = r0 + 1
+        r1[r1 == src_h] = 0
     else:
-        sc = np.clip(u * np.float32(src_w) - np.float32(0.5), np.float32(0.0), np.float32(src_w - 1))
-        sr = np.clip((np.float32(1.0) - v) * np.float32(src_h) - np.float32(0.5), np.float32(0.0), np.float32(src_h - 1))
-        c0 = np.floor(sc).astype(np.intp)
-        r0 = np.floor(sr).astype(np.intp)
+        np.clip(sc, np.float32(0.0), np.float32(src_w - 1), out=sc)
+        np.clip(sr, np.float32(0.0), np.float32(src_h - 1), out=sr)
+        fc_f = np.floor(sc)
+        fr_f = np.floor(sr)
+        fc = (sc - fc_f).ravel()[:, None]
+        fr = (sr - fr_f).ravel()[:, None]
+        c0 = fc_f.astype(np.int32).ravel()
+        r0 = fr_f.astype(np.int32).ravel()
         c1 = np.minimum(c0 + 1, src_w - 1)
         r1 = np.minimum(r0 + 1, src_h - 1)
-        fc = (sc - c0)[..., None]
-        fr = (sr - r0)[..., None]
 
-    one_fc = np.float32(1.0) - fc
-    one_fr = np.float32(1.0) - fr
+    r0 *= src_w
+    r1 *= src_w
+    src_f = src.reshape(-1, 3).astype(np.float32)
 
-    w00 = one_fr * one_fc
-    w01 = one_fr * fc
-    w10 = fr * one_fc
-    w11 = fr * fc
+    n_px = out_h * out_w
+    top = np.empty((n_px, 3), dtype=np.float32)
+    bot = np.empty((n_px, 3), dtype=np.float32)
+    tmp = np.empty((n_px, 3), dtype=np.float32)
+    idx = np.empty(n_px, dtype=np.int32)
 
-    out_f = (
-        src[r0, c0] * w00
-        + src[r0, c1] * w01
-        + src[r1, c0] * w10
-        + src[r1, c1] * w11
-    )
-    return np.ascontiguousarray(np.clip(out_f + np.float32(0.5), 0.0, 255.0).astype(np.uint8))
+    np.add(r0, c0, out=idx)
+    np.take(src_f, idx, axis=0, out=top)
+    np.add(r0, c1, out=idx)
+    np.take(src_f, idx, axis=0, out=tmp)
+    tmp -= top
+    tmp *= fc
+    top += tmp
+
+    np.add(r1, c0, out=idx)
+    np.take(src_f, idx, axis=0, out=bot)
+    np.add(r1, c1, out=idx)
+    np.take(src_f, idx, axis=0, out=tmp)
+    tmp -= bot
+    tmp *= fc
+    bot += tmp
+
+    bot -= top
+    bot *= fr
+    top += bot
+
+    top += np.float32(0.5)
+    np.clip(top, 0.0, 255.0, out=top)
+    return np.ascontiguousarray(top.astype(np.uint8).reshape(out_h, out_w, 3))

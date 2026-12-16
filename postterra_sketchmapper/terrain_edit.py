@@ -43,12 +43,24 @@ def _edge_distance(V, F, xy) -> np.ndarray:
     return np.linalg.norm(A + d * t[..., None] - p, axis=2)
 
 
+def _round(V, F, xy, r: float) -> np.ndarray:
+    """The triangles whose box in plan comes within *r* of *xy*: the only ones worth a closer look."""
+    keep = np.arange(len(F))
+    for axis in (0, 1):
+        c = np.ascontiguousarray(V[:, axis])
+        a, b, d = c[F[keep, 0]], c[F[keep, 1]], c[F[keep, 2]]
+        p = float(xy[axis])
+        keep = keep[(np.minimum(np.minimum(a, b), d) <= p + r) & (np.maximum(np.maximum(a, b), d) >= p - r)]
+    return keep
+
+
 def faces_near(V, F, xy, radius: float) -> np.ndarray:
     """The triangles (numbers) the circle round plan point *xy* touches: at least the one under the point, if any."""
-    F = np.asarray(F, np.int64)
+    V, F = np.asarray(V, float), np.asarray(F, np.int64)
     if not len(F):
         return np.zeros(0, np.int64)
-    return np.nonzero(_holding(V, F, xy) | (_edge_distance(V, F, xy).min(axis=1) < float(radius)))[0]
+    at = _round(V, F, xy, float(radius) + 1e-6)
+    return at[_holding(V, F[at], xy) | (_edge_distance(V, F[at], xy).min(axis=1) < float(radius))]
 
 
 def edges_of(F) -> np.ndarray:
@@ -128,7 +140,8 @@ def edge_at(V, F, xy, ids=None) -> Edge | None:
     """The terrain's edge nearest plan point *xy*, looked for in the triangle there (None: no triangle there).
     *ids*: weld(V), when it is known already."""
     V, F = np.asarray(V, float), np.asarray(F, np.int64).reshape(-1, 3)
-    inside = np.nonzero(_holding(V, F, xy))[0] if len(F) else []
+    inside = _round(V, F, xy, 1e-6) if len(F) else np.zeros(0, np.int64)
+    inside = inside[_holding(V, F[inside], xy)]
     if not len(inside):
         return None
     d = _edge_distance(V, F[inside], xy)

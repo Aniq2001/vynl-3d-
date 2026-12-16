@@ -861,7 +861,9 @@ class CadTools:
             if self._marker_key is not None:
                 self._clear_marker()
                 changed = True
-            if getattr(self, "_infer_render_key", None) is not None and hasattr(self, "_infer_clear"):
+            if ((getattr(self, "_infer_render_key", None) is not None
+                 or "infer_label-labels" in self.plotter.actors)
+                    and hasattr(self, "_infer_clear")):
                 self._infer_clear(render=False)
                 changed = True
             if changed:
@@ -889,7 +891,7 @@ class CadTools:
                 changed = True
             if getattr(self, "_axis_key", None) is not None:
                 self._axis_key = None
-                for name in ("axis_guide", "axis_label"):
+                for name in ("axis_guide", "axis_label", "axis_label-labels"):
                     self.plotter.remove_actor(name, render=False)
                 changed = True
             changed = self._infer_render(infer_res, z_surf, (x, y)) or changed
@@ -924,9 +926,66 @@ class CadTools:
         """Where a click at ground point *xy* really goes: smart inference / object snap, else grid snap & Ortho."""
         snap = None
         self._axis_hit = None
+        self._poly_closing = False
         lock = self._axis_lock_now(base) if base is not None and hasattr(self, "_axis_lock_now") else None
         infer_res = None
         is_rect_far = base is not None and getattr(self, "click_mode", None) == "rect" and not self.command_running
+
+        close_pt = self._poly_close_hit(xy, screen) if hasattr(self, "_poly_close_hit") else None
+        if close_pt is not None and lock is not None and base is not None:
+            on_lock = np.asarray(self._on_axis_line(base, close_pt, lock), float)[:2]
+            if float(np.linalg.norm(on_lock - close_pt)) > 1e-3:
+                close_pt = None
+        if close_pt is not None:
+            infer_lock = getattr(self, "_infer_lock", None)
+            if infer_lock is not None and not self.ortho_on and lock is None:
+                lo = np.asarray(infer_lock.origin, float)[:2]
+                ld = np.asarray(infer_lock.direction, float)[:2]
+                proj_p = lo + ld * float(np.dot(close_pt - lo, ld))
+                if float(np.linalg.norm(proj_p - close_pt)) > 1e-3:
+                    close_pt = None
+        if close_pt is not None:
+            self._poly_closing = True
+            pt = (float(close_pt[0]), float(close_pt[1]))
+            out = np.array(pt, float)
+            snap = cad.Snap(kind=cad.ENDPOINT, point=pt)
+            if getattr(self, "inference_on", True) and hasattr(self, "_infer_result"):
+                from .. import inference as inf
+
+                guides = ()
+                if base is not None:
+                    b2 = np.asarray(base, float)[:2]
+                    d = out - b2
+                    dist = float(np.linalg.norm(d))
+                    if dist > 1e-6:
+                        u_dir = d / dist
+                        tol_sin = math.sin(math.radians(inf.INFER_TOL_DEG))
+                        ang = self._infer_axes_angle() if hasattr(self, "_infer_axes_angle") else 0.0
+                        rad = math.radians(ang)
+                        ux = np.array([math.cos(rad), math.sin(rad)], float)
+                        uy = np.array([-math.sin(rad), math.cos(rad)], float)
+                        if abs(float(u_dir[0] * ux[1] - u_dir[1] * ux[0])) <= tol_sin:
+                            guides = (inf.InferenceGuide("axis_x", (float(b2[0]), float(b2[1])), pt, inf.INFER_COLORS["axis_x"]),)
+                        elif abs(float(u_dir[0] * uy[1] - u_dir[1] * uy[0])) <= tol_sin:
+                            guides = (inf.InferenceGuide("axis_y", (float(b2[0]), float(b2[1])), pt, inf.INFER_COLORS["axis_y"]),)
+                        elif len(getattr(self, "_draw_pts", ())) >= 2:
+                            prev_vec = np.asarray(self._draw_pts[-1], float)[:2] - np.asarray(self._draw_pts[-2], float)[:2]
+                            plen = float(np.linalg.norm(prev_vec))
+                            if plen > 1e-6:
+                                p_unit = prev_vec / plen
+                                if abs(float(np.dot(u_dir, p_unit))) <= tol_sin:
+                                    guides = (inf.InferenceGuide("perpendicular", (float(b2[0]), float(b2[1])), pt, inf.INFER_COLORS["perpendicular"]),)
+                self._infer_result = inf.InferenceResult(
+                    point=pt,
+                    kind="end",
+                    label="Start Point · Close",
+                    color=inf.INFER_COLORS["end"],
+                    guides=guides,
+                )
+            elif hasattr(self, "_infer_result"):
+                self._infer_result = None
+            self._snap_hit = snap
+            return out, snap
 
         if getattr(self, "inference_on", True) and hasattr(self, "_infer_resolve_ground"):
             prev_dir = None
@@ -1096,24 +1155,29 @@ class CadTools:
         return hb, hm
 
     def _show_marker(self, snap, z, screen) -> bool:
-        key = None if snap is None else (snap.kind, round(snap.point[0], 4), round(snap.point[1], 4))
+        closing = bool(getattr(self, "_poly_closing", False))
+        label = None if snap is None else ("Start Point · Close" if closing else cad.SNAP_LABELS.get(snap.kind, snap.kind))
+        key = None if snap is None else (snap.kind, round(snap.point[0], 4), round(snap.point[1], 4), label)
         if key == self._marker_key:
             return False
         self._marker_key = key
         self.plotter.remove_actor("osnap_marker", render=False)
         self.plotter.remove_actor("osnap_label", render=False)
+        if "osnap_label-labels" in self.plotter.actors:
+            self.plotter.remove_actor("osnap_label-labels", render=False)
         if snap is not None:
             s = self._pick_tolerance(screen, 7)
-            actor = self.plotter.add_mesh(_lines(_marker(snap.kind, *snap.point, z + 0.003, s)), color=SNAP_COLOUR,
+            colour = "#22c55e" if closing else SNAP_COLOUR
+            actor = self.plotter.add_mesh(_lines(_marker(snap.kind, *snap.point, z + 0.003, s)), color=colour,
                                           line_width=3, pickable=False, name="osnap_marker", reset_camera=False,
-                                          lighting=False)
+                                          lighting=False, render=False)
             if hasattr(self, "_pull_line_in_front"):
                 self._pull_line_in_front(actor)
             self.plotter.add_point_labels(np.array([[snap.point[0], snap.point[1], z + 0.003]]),
-                                          [cad.SNAP_LABELS.get(snap.kind, snap.kind)], name="osnap_label",
-                                          font_size=11, text_color="white", shape_color=SNAP_COLOUR,
+                                          [label], name="osnap_label",
+                                          font_size=11, text_color="white", shape_color=colour,
                                           shape_opacity=0.9, show_points=False, always_visible=True,
-                                          reset_camera=False)
+                                          reset_camera=False, render=False)
             sounds = getattr(self, "sounds", None)
             if sounds is not None:
                 sounds.play("tick")
@@ -1123,6 +1187,8 @@ class CadTools:
         self._marker_key = None
         self.plotter.remove_actor("osnap_marker", render=False)
         self.plotter.remove_actor("osnap_label", render=False)
+        if "osnap_label-labels" in self.plotter.actors:
+            self.plotter.remove_actor("osnap_label-labels", render=False)
 
     def _show_cmd_preview(self, lines, label_at, label):
         actor = self.plotter.add_mesh(_lines(lines), color="#00e5ff", line_width=3, pickable=False, name="cmd_preview",

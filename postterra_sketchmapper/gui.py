@@ -5160,6 +5160,10 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
     def _on_mouse_leave(self, _obj, _event):
         if hasattr(self, "_pp_clear"):
             self._pp_clear()
+        if hasattr(self, "_infer_clear"):
+            actors = getattr(getattr(self, "plotter", None), "actors", {})
+            if getattr(self, "_infer_render_key", None) is not None or "infer_label-labels" in actors:
+                self._infer_clear(render=True)
 
     def _drag_update_paced(self, x, y):
         if self._drag is not None:
@@ -5645,7 +5649,8 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
         base = np.array([*self._draw_pts[-1], p[2]]) if self._draw_pts else None
         if not self._poly_xy(self._cad_xy(p[:2], base, (x, y))[0]):
             return False
-        self._update_preview(x, y)
+        if self._draw_pts:
+            self._update_preview(x, y)
         return True
 
     def _poly_xy(self, xy):
@@ -5719,7 +5724,10 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
         if lock is not None and lock.get("mode") == "tape" and lock.get("base") is not None:
             self._axis_lock = None
         self._poly_arc, self._poly_tangent = False, None  # the next Polygon starts with straight sides
+        self._poly_closing = False
         self._face_draw = None
+        if hasattr(self, "_clear_poly_start_marker"):
+            self._clear_poly_start_marker()
         if hasattr(self, "_infer_reset"):
             self._infer_reset(render=False)
         if hasattr(self, "_pg_clear"):
@@ -5779,7 +5787,7 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
             self._show_preview([np.column_stack([r, np.full(len(r), z)])], [[(x0 + x1) / 2, (y0 + y1) / 2, z]],
                                [self._rect_label(cur)])  # its own sides, turned or not (ui/rectaxes.py)
         else:
-            self._poly_preview(cur, z)  # the side to the cursor, straight or curved (ui/sketchtools.py)
+            self._poly_preview(cur, z, screen=(x, y))  # the side to the cursor, straight or curved (ui/sketchtools.py)
 
     # ---- tape measure
     def _tape_point(self, x, y):

@@ -406,6 +406,9 @@ class InferenceTools:
         for name in _INFER_ACTORS:
             if name in actors:
                 self.plotter.remove_actor(name, render=False)
+            label_name = f"{name}-labels"
+            if label_name in actors:
+                self.plotter.remove_actor(label_name, render=False)
 
         s = self._pick_tolerance(screen, 7) if hasattr(self, "_pick_tolerance") else 0.35
 
@@ -514,10 +517,16 @@ class InferenceTools:
         had = self._infer_render_key is not None
         self._infer_render_key = None
         actors = self.plotter.actors
+        removed = False
         for name in _INFER_ACTORS:
             if name in actors:
                 self.plotter.remove_actor(name, render=False)
-        if render and had:
+                removed = True
+            label_name = f"{name}-labels"
+            if label_name in actors:
+                self.plotter.remove_actor(label_name, render=False)
+                removed = True
+        if render and (had or removed):
             self.plotter.render()
 
     def _infer_reset(self, render: bool = False) -> None:

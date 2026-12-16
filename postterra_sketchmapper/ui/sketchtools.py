@@ -17,7 +17,7 @@ from .. import _vtk as vtk
 from .. import cad
 from ..cad import CadInputError
 from ..modeling import (SHAPE_NAMES, edge_geometry, hard_corners, line_ray_param, nearest_edge, preset_shape,
-                        regular_polygon, tangent_arc)
+                        tangent_arc)
 from . import store
 from .back_edges import BackEdges
 from .cadtools import _Ask, _lines

@@ -634,6 +634,7 @@ class MainWindow(PresentExploreTools, EscalatorAnimTools, ModelTextureTools, Man
         self._init_arc3()  # 3 Point Arc, in Tools by Rotated Rectangle (ui/arc3.py)
         self._init_su_draw_tools()  # Freehand, Arc and Pie (ui/sketchup_draw_tools.py)
         self._init_su_pro_panels()  # Outliner, Fog, Two-Point Perspective, Hidden Objects
+        self._wire_su_pro_menu_actions()  # Edit › Hide / Unhide (Selected/Last/All), View › Hidden Objects / 2PP
         self._init_cut_tools()  # Cut: a square, circle, curve or free shape pushed into a wall (ui/cuttools.py)
         self._init_rect_axes()  # Rectangle | Any angle | Turn axes chips, turned drawing axes (ui/rectaxes.py)
         self._init_roof_select()  # Select: a click on a roof piece picks just the roof (ui/roofsel.py)
@@ -3247,7 +3248,8 @@ class MainWindow(PresentExploreTools, EscalatorAnimTools, ModelTextureTools, Man
         saved = self.project.data.lines if self.project.is_outline_file else []
         presenting = self.is_presenting  # Present shows the buildings only, no editing marks
         self._back_edges_sync()  # Present hides them (ui/back_edges.py)
-        show = (self.show_outlines.isChecked() or self.face_style in EDGE_STYLES or self.back_edges) and not presenting
+        show = (self.show_outlines.isChecked() or self.face_style in EDGE_STYLES or self.back_edges) \
+            and not presenting
         if saved and show:  # the lines exactly as saved, in their own colours
             default = QtGui.QColor(vs.outline).getRgb()[:3]
             self.outline_actor = self.plotter.add_mesh(saved_lines_mesh(saved, self.theme_name, default),
@@ -4272,6 +4274,8 @@ class MainWindow(PresentExploreTools, EscalatorAnimTools, ModelTextureTools, Man
             if kind == "sticker" and key == current_sticker:
                 it.setSelected(True)
         tree.blockSignals(False)
+        if hasattr(self, "refresh_outliner"):
+            self.refresh_outliner()
 
     def _tree_selection_changed(self):
         if self._tree_busy:
@@ -5282,6 +5286,8 @@ class MainWindow(PresentExploreTools, EscalatorAnimTools, ModelTextureTools, Man
             self._update_info()
             self._refresh_layers()
             self._model_selection_changed()
+            if hasattr(self, "refresh_outliner"):
+                self.refresh_outliner()
         self._show_roof_note()  # a roof that no longer fits its walls says so (ui/roofsel.py)
 
     def _cancel_drawing(self):
@@ -6127,11 +6133,78 @@ class MainWindow(PresentExploreTools, EscalatorAnimTools, ModelTextureTools, Man
         self.reset_view()
         self._hide_history.clear()  # it names the old project's things
         self.sync_fog_from_project()
+        if hasattr(self, "refresh_outliner"):
+            self.refresh_outliner()
         self._suggest_compact()  # a heavy model: say how to make it lighter
         if prj.data is None and prj.source and Path(prj.source).suffix.lower() in MODEL_EXTS:
             self.statusBar().showMessage(f"Source file not found: {prj.source} (outlines and stickers kept)")
 
     # ------------------------------------------------------------------ misc
+    def _wire_su_pro_menu_actions(self):
+        """Ensure SketchUp Pro Hide/Unhide (Selected/Last/All), Hidden Objects, and Two-Point Perspective menu actions
+        are wired cleanly without duplicating actions already added by SketchUpExtras."""
+        menus = {a.menu().title().replace("&", ""): a.menu() for a in self.main_menu.actions() if a.menu()}
+        edit = menus.get("Edit")
+        if hasattr(self, "hide_act") and self.hide_act is not None:
+            self.su_hide_act = self.hide_act
+        else:
+            self.su_hide_act = QtGui.QAction("Hide", self, toolTip="Hide selected objects")
+            self.su_hide_act.triggered.connect(lambda *_: self.su_hide_selection())
+            self.addAction(self.su_hide_act)
+            if edit is not None:
+                edit.addSeparator()
+                edit.addAction(self.su_hide_act)
+        if edit is not None:
+            unhide = next(
+                (a.menu() for a in edit.actions()
+                 if a.menu() is not None and a.menu().title().replace("&", "") == "Unhide"),
+                None,
+            )
+            if unhide is None:
+                unhide = edit.addMenu("Unhide")
+                self.unhide_selected_act = unhide.addAction("Selected", lambda *_: self.su_unhide_selected())
+                unhide.addAction("Last", lambda *_: self.su_unhide_last())
+                unhide.addAction("All", lambda *_: self.su_unhide_all())
+            else:
+                has_selected = any(a.text().replace("&", "").strip().lower() == "selected" for a in unhide.actions())
+                if not has_selected:
+                    self.unhide_selected_act = QtGui.QAction(
+                        "Selected", self, toolTip="Unhide selected hidden objects (e.g. from Outliner)"
+                    )
+                    self.unhide_selected_act.triggered.connect(lambda *_: self.su_unhide_selected())
+                    first = unhide.actions()[0] if unhide.actions() else None
+                    if first is not None:
+                        unhide.insertAction(first, self.unhide_selected_act)
+                    else:
+                        unhide.addAction(self.unhide_selected_act)
+        view = menus.get("View")
+        if not hasattr(self, "show_hidden_act") or self.show_hidden_act is None:
+            self.show_hidden_act = QtGui.QAction(
+                "Hidden Objects", self, checkable=True, toolTip="Show hidden objects as translucent ghosts"
+            )
+            self.show_hidden_act.triggered.connect(
+                lambda *_: self.set_show_hidden_objects(self.show_hidden_act.isChecked())
+            )
+            self.addAction(self.show_hidden_act)
+            if view is not None:
+                view.addAction(self.show_hidden_act)
+        if not hasattr(self, "two_point_act") or self.two_point_act is None:
+            self.two_point_act = QtGui.QAction(
+                "Two-Point Perspective", self, checkable=True,
+                toolTip="Keep vertical edges strictly upright until you orbit",
+            )
+            self.two_point_act.triggered.connect(
+                lambda *_: self.set_two_point_perspective(self.two_point_act.isChecked())
+            )
+            self.addAction(self.two_point_act)
+            cam = next(
+                (a.menu() for a in view.actions()
+                 if a.menu() is not None and a.menu().title().replace("&", "") == "Camera"),
+                None,
+            ) if view is not None else None
+            if cam is not None:
+                cam.addAction(self.two_point_act)
+
     def show_guide(self, tab: str = "manual"):
         """Open the searchable offline User Manual & Keyboard Shortcuts dialog on *tab*."""
         target = tab if isinstance(tab, str) and tab.strip() else "manual"

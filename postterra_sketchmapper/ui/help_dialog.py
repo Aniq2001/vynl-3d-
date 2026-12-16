@@ -70,7 +70,7 @@ MANUAL_SECTIONS: list[tuple[str, str, str, list[dict[str, Any]]]] = [
                     "<b>Multi-View Layouts &amp; Two-Point Perspective</b>: Switch instantly between <b>3D</b> ([[Ctrl+1]]), "
                     "<b>Plan + 3D</b> ([[Ctrl+2]]), and <b>3 Views</b> ([[Ctrl+3]]). Use <b>View › Camera › Two-Point "
                     "Perspective</b> (<code>TWOPOINT</code> / <code>2PP</code>) to level the horizon so all vertical edges "
-                    "stay razor-straight. Press [[V]] for Top / Plan view, [[K]] for Back Edges (X-ray), [[Shift+P]] for "
+                    "stay razor-straight. Press [[V]] for Top / Plan view, [[K]] for Back Edges (dashed), [[Shift+P]] for "
                     "points, and [[Shift+O]] for edges.",
                 ],
                 "tip": (
@@ -584,7 +584,7 @@ SHORTCUT_GROUPS: list[tuple[str, list[tuple[str, str, str]]]] = [
             ("G", "Make Component", "Create a reusable linked Component from the selection"),
             ("Ctrl+Shift+G", "Explode", "Explode a Group or Component back into individual editable objects"),
             ("Ctrl+J", "Merge into One", "Merge selected solids into a single unified building solid"),
-            ("K", "Back Edges (X-Ray)", "Toggle SketchUp-style dashed back edges to see hidden geometry"),
+            ("K", "Back Edges", "Toggle SketchUp-style dashed back edges to see hidden geometry"),
             ("HIDE / UNHIDE", "Hide & Unhide Stack", "Edit › Hide, Unhide (Selected / Last / All), and View › Hidden Objects ghost preview"),
         ],
     ),

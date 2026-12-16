@@ -527,6 +527,15 @@ class PinpointTools:
         in_plan = bool(hasattr(self, "_in_plan") and self._in_plan(x, y))
         if not in_plan and hasattr(self, "_pick"):
             actors = list(getattr(self, "model_actors", ()) or ())
+            objs = getattr(self, "model_objs", None)
+            is_ground = getattr(self, "_is_ground_model", None)
+            prj = getattr(self, "project", None)
+            if callable(is_ground) and prj is not None and objs and len(objs) == len(actors):
+                # Flat ground photos and map plates act as ground, not 3D building faces
+                actors = [
+                    a for a, o in zip(actors, objs)
+                    if getattr(o, "model_id", None) is None or not is_ground(prj.model(o.model_id))
+                ]
             if getattr(self, "click_mode", None) == "tape":
                 st_actors = getattr(self, "sticker_actors", None)
                 if isinstance(st_actors, dict) and st_actors:

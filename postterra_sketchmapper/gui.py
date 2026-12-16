@@ -5403,6 +5403,42 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
         d = pts[1] - pts[0]
         return pts[0], d / np.linalg.norm(d)
 
+    def _is_ground_model(self, m) -> bool:
+        """True when *m* is a flat ground photo (GeoTIFF / image) or map ground plate."""
+        if m is None:
+            return False
+        return is_photo_ground(m) or str(getattr(m, "source", "") or "").startswith("map-photo:")
+
+    def _is_ground_model_hit(self, hit) -> bool:
+        """True when *_model_hit* landed on a flat ground photo or map ground plate rather than a 3D solid."""
+        if hit is None or hit.get("bid") is not None or hit.get("mid") is None:
+            return False
+        return self._is_ground_model(self.project.model(hit["mid"]))
+
+    def _ground_overlay_z(self, base_z=None, lift: float = 0.05) -> float:
+        """Elevation for ground drawing previews and snap markers, kept above any visible ground photo."""
+        z = float(self.project.ground_z() if base_z is None else base_z)
+        hidden_m = self._hidden_now()[1] if hasattr(self, "_hidden_now") else set(getattr(self, "hidden_models", ()))
+        for m in getattr(self.project, "models", ()) or ():
+            if m.id in hidden_m or not self._is_ground_model(m):
+                continue
+            try:
+                top = float(m.bounds()[1][2])
+            except Exception:
+                continue
+            if np.isfinite(top) and top > z and (top - z) <= 5.0:
+                z = top
+        return z + float(lift)
+
+    @staticmethod
+    def _pull_line_in_front(actor) -> None:
+        """Give preview and snap line actors depth priority over coplanar ground photos and faces."""
+        mapper = None if actor is None else getattr(actor, "mapper", None)
+        if mapper is None and actor is not None and hasattr(actor, "GetMapper"):
+            mapper = actor.GetMapper()
+        if mapper is not None and hasattr(mapper, "SetRelativeCoincidentTopologyLineOffsetParameters"):
+            mapper.SetRelativeCoincidentTopologyLineOffsetParameters(-2.0, -8.0)
+
     def _ground_point(self, x, y):
         o, d = self._display_ray(x, y)
         return ray_plane_z(o, d, self.project.ground_z())
@@ -5480,7 +5516,7 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
             return self._cut_click(x, y, ctrl)
         if mode == "line" and self._face_draw is None:
             hit = None if (self._in_plan(x, y) or not self.model_actors) else self._model_hit(x, y)
-            if hit is None or hit.get("bid") is None or hit.get("mid") is not None:
+            if hit is None or hit.get("bid") is None or self._is_ground_model_hit(hit):
                 self.set_mode("poly")  # SketchUp's Line on open ground / GeoTIFF: closes into a new building
                 self._hint("Line on the ground draws a new building · click the corners, then the first corner or Enter")
                 return self._poly_click(x, y)
@@ -5689,24 +5725,7 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
 
     def _ground_preview_z(self, base_z=None, offset: float = 0.05) -> float:
         """Z elevation for ground drawing previews so cyan lines stay cleanly above any visible GeoTIFF / photo ground."""
-        z = float(self.project.ground_z() if base_z is None else base_z)
-        top = z
-        hidden = set(getattr(self, "hidden_models", ()))
-        if hasattr(self, "_hidden_now"):
-            try:
-                hidden |= set(self._hidden_now()[1])
-            except Exception:
-                pass
-        for m in getattr(self.project, "models", ()):
-            if m.id in hidden or not is_photo_ground(m):
-                continue
-            try:
-                hi_z = float(m.bounds()[1][2])
-                if np.isfinite(hi_z) and hi_z > top:
-                    top = hi_z
-            except Exception:
-                pass
-        return top + float(offset)
+        return self._ground_overlay_z(base_z, lift=offset)
 
     def _show_preview(self, lines, label_pts, labels):
         mesh = lines_mesh(lines)
@@ -5720,9 +5739,7 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
         else:  # both pieces first, then one frame (each add would otherwise draw a whole frame of its own)
             line = self.plotter.add_mesh(mesh, color="#00e5ff", line_width=3, pickable=False, name="preview",
                                          reset_camera=False, lighting=False, render=False)
-            mapper = line.GetMapper()
-            if mapper is not None and hasattr(mapper, "SetRelativeCoincidentTopologyLineOffsetParameters"):
-                mapper.SetRelativeCoincidentTopologyLineOffsetParameters(-2.0, -8.0)
+            self._pull_line_in_front(line)
             label = self.plotter.add_point_labels(np.asarray(label_pts, float), labels, name="preview_label",
                                                   font_size=13, text_color="white", shape_color="#00718a",
                                                   shape_opacity=0.85, show_points=False, always_visible=True,
@@ -5744,7 +5761,7 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
         p = self._ground_point(x, y)
         if p is None or not self._draw_pts:
             return
-        z = self._ground_preview_z(p[2])
+        z = self._ground_overlay_z(p[2], 0.05)
         anchor = self._draw_pts[0] if self.click_mode == "rect" else self._draw_pts[-1]
         cur = self._cad_xy(p[:2], np.array([*anchor, p[2]]), (x, y))[0]
         first = self._draw_pts[0]

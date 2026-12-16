@@ -1201,7 +1201,7 @@ class SketchUpTools(FollowMeOwn, SandboxTools):
         q = self._plan_point(x, y, pts[-1])
         if q is None:
             return
-        z = self._ground_preview_z(pts[0][2]) if hasattr(self, "_ground_preview_z") else pts[0][2] + 0.05
+        z = self._ground_overlay_z(pts[0][2], 0.05) if hasattr(self, "_ground_overlay_z") else pts[0][2] + 0.05
         if len(pts) == 1:
             d = q[:2] - pts[0][:2]
             if hasattr(self, "_pg_show"):

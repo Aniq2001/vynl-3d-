@@ -509,7 +509,7 @@ class SketchTools(EqualPolygon, BackEdges, TagDashes):
             return
         self._ngon_aim(xy)
         ring = np.asarray(self._round_outline(c, r).exterior.coords)
-        z = self._ground_preview_z(p[2]) if hasattr(self, "_ground_preview_z") else p[2] + 0.05
+        z = self._ground_overlay_z(p[2], 0.05) if hasattr(self, "_ground_overlay_z") else p[2] + 0.05
         self._show_preview([np.column_stack([ring, np.full(len(ring), z)]), np.array([[*c, z], [*xy, z]])],
                            [[*(c + xy) / 2, z]], [f"r = {r:.2f} m"])
 
@@ -685,7 +685,7 @@ class SketchTools(EqualPolygon, BackEdges, TagDashes):
             return
         xy = self._cad_xy(p[:2], None, (x, y))[0]
         poly = self._shape_poly(xy)
-        z0 = self._ground_preview_z(p[2]) if hasattr(self, "_ground_preview_z") else p[2] + 0.05
+        z0 = self._ground_overlay_z(p[2], 0.05) if hasattr(self, "_ground_overlay_z") else p[2] + 0.05
         z1 = p[2] + float(self.new_h.value())
         lines = []
         for r in [poly.exterior, *poly.interiors]:
@@ -717,13 +717,15 @@ class SketchTools(EqualPolygon, BackEdges, TagDashes):
         if length < 1e-6:
             return True
         far = b + d / length * (length * 1.3 + 2.0)
-        gz = self._ground_preview_z(z, offset=0.04) if hasattr(self, "_ground_preview_z") else z + 0.04
+        gz = self._ground_overlay_z(z, 0.04) if hasattr(self, "_ground_overlay_z") else z + 0.04
         dashes = []
         for t in np.arange(0.0, 1.0, 0.04):
             a0, a1 = b + (far - b) * t, b + (far - b) * min(1.0, t + 0.025)
             dashes.append(np.array([[*a0, gz], [*a1, gz]]))
-        self.plotter.add_mesh(_lines(dashes), color=AXIS_COLOURS[axis], line_width=2, pickable=False,
-                              name="axis_guide", reset_camera=False, lighting=False)
+        actor = self.plotter.add_mesh(_lines(dashes), color=AXIS_COLOURS[axis], line_width=2, pickable=False,
+                                      name="axis_guide", reset_camera=False, lighting=False)
+        if hasattr(self, "_pull_line_in_front"):
+            self._pull_line_in_front(actor)
         self.plotter.add_point_labels(np.array([[*xy, gz]]), [AXIS_NAMES[axis]], name="axis_label",
                                       font_size=11, text_color="white", shape_color=AXIS_COLOURS[axis],
                                       shape_opacity=0.9, show_points=False, always_visible=True,

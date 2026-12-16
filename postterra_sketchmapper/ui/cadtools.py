@@ -881,6 +881,7 @@ class CadTools:
         xy, snap = self._cad_xy(g[:2], base, (x, y))
         self._cursor_xy = np.asarray(xy[:2], float)
         infer_res = getattr(self, "_infer_result", None) if getattr(self, "inference_on", True) else None
+        z_surf = self._ground_overlay_z(g[2], 0.0) if hasattr(self, "_ground_overlay_z") else float(g[2])
         if infer_res is not None and hasattr(self, "_infer_render"):
             changed = False
             if self._marker_key is not None:
@@ -891,21 +892,24 @@ class CadTools:
                 for name in ("axis_guide", "axis_label"):
                     self.plotter.remove_actor(name, render=False)
                 changed = True
-            changed = self._infer_render(infer_res, g[2], (x, y)) or changed
+            changed = self._infer_render(infer_res, z_surf, (x, y)) or changed
         else:
             changed = False
             if hasattr(self, "_infer_render"):
-                changed = self._infer_render(None, g[2], (x, y)) or changed
-            changed = self._show_marker(snap, g[2], (x, y)) or changed
-            changed = self._show_axis_guide(base, xy, g[2]) or changed
+                changed = self._infer_render(None, z_surf, (x, y)) or changed
+            changed = self._show_marker(snap, z_surf, (x, y)) or changed
+            changed = self._show_axis_guide(base, xy, z_surf) or changed
         if wants_point and ask.base is not None:
             b = np.asarray(ask.base, float)
             a = np.array([xy[0], xy[1], b[2]])
-            lines = [np.vstack([b, a])]
+            z_line = self._ground_overlay_z(b[2], 0.05) if hasattr(self, "_ground_overlay_z") else float(b[2]) + 0.05
+            b_draw = np.array([b[0], b[1], z_line], float)
+            a_draw = np.array([a[0], a[1], z_line], float)
+            lines = [np.vstack([b_draw, a_draw])]
             label = cad.format_length(float(np.linalg.norm(a[:2] - b[:2])))
             if ask.kind == "angle":
                 label = f"{math.degrees(math.atan2(a[1] - b[1], a[0] - b[0])):.1f}°"
-            self._show_cmd_preview(lines, (a + b) / 2, label)
+            self._show_cmd_preview(lines, (a_draw + b_draw) / 2, label)
         elif changed:
             self.plotter.render()
 
@@ -1099,9 +1103,11 @@ class CadTools:
         self.plotter.remove_actor("osnap_label", render=False)
         if snap is not None:
             s = self._pick_tolerance(screen, 7)
-            self.plotter.add_mesh(_lines(_marker(snap.kind, *snap.point, z + 0.06, s)), color=SNAP_COLOUR,
-                                  line_width=3, pickable=False, name="osnap_marker", reset_camera=False,
-                                  lighting=False)
+            actor = self.plotter.add_mesh(_lines(_marker(snap.kind, *snap.point, z + 0.06, s)), color=SNAP_COLOUR,
+                                          line_width=3, pickable=False, name="osnap_marker", reset_camera=False,
+                                          lighting=False)
+            if hasattr(self, "_pull_line_in_front"):
+                self._pull_line_in_front(actor)
             self.plotter.add_point_labels(np.array([[snap.point[0], snap.point[1], z + 0.06]]),
                                           [cad.SNAP_LABELS.get(snap.kind, snap.kind)], name="osnap_label",
                                           font_size=11, text_color="white", shape_color=SNAP_COLOUR,
@@ -1118,8 +1124,10 @@ class CadTools:
         self.plotter.remove_actor("osnap_label", render=False)
 
     def _show_cmd_preview(self, lines, label_at, label):
-        self.plotter.add_mesh(_lines(lines), color="#00e5ff", line_width=3, pickable=False, name="cmd_preview",
-                              reset_camera=False, lighting=False)
+        actor = self.plotter.add_mesh(_lines(lines), color="#00e5ff", line_width=3, pickable=False, name="cmd_preview",
+                                      reset_camera=False, lighting=False)
+        if hasattr(self, "_pull_line_in_front"):
+            self._pull_line_in_front(actor)
         self.plotter.add_point_labels(np.asarray([label_at], float), [label], name="cmd_preview_label",
                                       font_size=13, text_color="white", shape_color="#00718a", shape_opacity=0.85,
                                       show_points=False, always_visible=True, reset_camera=False)

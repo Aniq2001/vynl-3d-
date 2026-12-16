@@ -378,7 +378,7 @@ class InferenceTools:
             for tx, ty in taught_pts:
                 t_lines.append(np.array([[tx - ts, ty, z + 0.055], [tx + ts, ty, z + 0.055]], float))
                 t_lines.append(np.array([[tx, ty - ts, z + 0.055], [tx, ty + ts, z + 0.055]], float))
-            self.plotter.add_mesh(
+            actor = self.plotter.add_mesh(
                 _lines(t_lines),
                 color="#f59e0b",
                 line_width=2,
@@ -388,6 +388,8 @@ class InferenceTools:
                 lighting=False,
                 render=False,
             )
+            if hasattr(self, "_pull_line_in_front"):
+                self._pull_line_in_front(actor)
 
         if res is None:
             return True
@@ -403,7 +405,7 @@ class InferenceTools:
                 segs = [np.array([[p0[0], p0[1], z + 0.045], [p1[0], p1[1], z + 0.045]], float)]
             if not segs:
                 continue
-            self.plotter.add_mesh(
+            actor = self.plotter.add_mesh(
                 _lines(segs),
                 color=g.color,
                 line_width=3.5 if not g.dashed else 2.2,
@@ -413,12 +415,14 @@ class InferenceTools:
                 lighting=False,
                 render=False,
             )
+            if hasattr(self, "_pull_line_in_front"):
+                self._pull_line_in_front(actor)
 
         # Highlight reference edge (e.g. angled wall we are Parallel / Perpendicular / Extending from)
         if res.ref_edge is not None and res.kind in ("parallel", "perpendicular", "extension", "perp", "from_edge"):
             x0, y0, x1, y1 = res.ref_edge
             edge_line = [np.array([[x0, y0, z + 0.055], [x1, y1, z + 0.055]], float)]
-            self.plotter.add_mesh(
+            actor = self.plotter.add_mesh(
                 _lines(edge_line),
                 color=inf.INFER_COLORS["parallel"],
                 line_width=4.0,
@@ -428,10 +432,12 @@ class InferenceTools:
                 lighting=False,
                 render=False,
             )
+            if hasattr(self, "_pull_line_in_front"):
+                self._pull_line_in_front(actor)
 
         # Colour-coded marker dot/symbol & tooltip badge
         mlines = _infer_marker_lines(res.kind, res.point[0], res.point[1], z + 0.065, s)
-        self.plotter.add_mesh(
+        actor = self.plotter.add_mesh(
             _lines(mlines),
             color=res.color,
             line_width=3.0,
@@ -441,6 +447,8 @@ class InferenceTools:
             lighting=False,
             render=False,
         )
+        if hasattr(self, "_pull_line_in_front"):
+            self._pull_line_in_front(actor)
         self.plotter.add_point_labels(
             np.array([[res.point[0], res.point[1], z + 0.07]], float),
             [res.label],

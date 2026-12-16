@@ -394,7 +394,12 @@ class MapLayer:
 
     def _draw_map(self):
         mesh, tex = self._map_drawn
-        self.plotter.add_mesh(mesh, texture=tex, lighting=False, pickable=False, name=MAP_NAME, reset_camera=False)
+        actor = self.plotter.add_mesh(mesh, texture=tex, lighting=False, pickable=False, name=MAP_NAME,
+                                      reset_camera=False)
+        # Keep the background map slightly behind ground photos so GeoTIFFs never z-fight from afar
+        mapper = getattr(actor, "mapper", None) or (actor.GetMapper() if hasattr(actor, "GetMapper") else None)
+        if mapper is not None and hasattr(mapper, "SetRelativeCoincidentTopologyPolygonOffsetParameters"):
+            mapper.SetRelativeCoincidentTopologyPolygonOffsetParameters(2.0, 8.0)
         grid = self.plotter.actors.get("grid")
         if grid is not None:
             grid.SetVisibility(False)

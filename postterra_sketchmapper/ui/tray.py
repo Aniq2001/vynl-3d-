@@ -427,7 +427,20 @@ class TrayPanels:
             return base + tuple((lay.name, lay.visible, lay.locked, lay.color) for lay in prj.layers) + (
                 prj.current_layer,)
         if key == "scenes":
-            return base + tuple(s["name"] for s in prj.scenes)
+            return base + (getattr(self, "_current_scene", None),) + tuple(
+                (
+                    s.get("id", ""),
+                    s["name"],
+                    bool(s.get("include_camera", True)),
+                    bool(s.get("include_hidden", True)),
+                    bool(s.get("include_tags", True)),
+                    bool(s.get("include_section", True)),
+                    bool(s.get("include_style", True)),
+                    bool(s.get("include_shadows", True)),
+                    bool(s.get("include_axes", True)),
+                )
+                for s in prj.scenes
+            )
         if key == "modelinfo":
             return base + (prj.title, prj.description, len(prj.buildings), len(prj.models), len(prj.groups),
                            str(prj.location.to_dict()))
@@ -1107,36 +1120,109 @@ class TrayPanels:
 
     # ------------------------------------------------------------------ Scenes
     def _tray_scenes(self, lay):
+        self._scene_props_busy = False
         self.scene_list = QtWidgets.QListWidget()
+        self.scene_list.setObjectName("ScenesListWidget")
         self.scene_list.setVerticalScrollMode(QtWidgets.QAbstractItemView.ScrollPerPixel)
-        self.scene_list.setMinimumHeight(140)
+        self.scene_list.setMinimumHeight(120)
         self.scene_list.itemDoubleClicked.connect(lambda it: self.go_to_scene(self.scene_list.row(it)))
+        self.scene_list.currentRowChanged.connect(lambda _row: self._sync_scene_prop_checks())
         lay.addWidget(self.scene_list)
         grid = QtWidgets.QGridLayout()
-        buttons = (("Add", lambda: (self.add_scene_now(), self._scenes_changed()), "Save this view as a scene"),
-                   ("Go to", lambda: self._scene_do(self.go_to_scene), "Show the scene (or double-click it)"),
-                   ("Update", lambda: self._scene_do(self._update_scene), "Save this view into the scene"),
-                   ("Rename…", lambda: self._scene_do(self._rename_scene), ""),
-                   ("Move up", lambda: self._scene_move(-1), ""), ("Move down", lambda: self._scene_move(1), ""),
-                   ("Delete", lambda: self._scene_do(self._delete_scene), ""))
+        grid.setSpacing(4)
+        buttons = (("Add", lambda: (self.add_scene_now(), self._scenes_changed()), "Save current state as a new scene"),
+                   ("Go to", lambda: self._scene_do(self.go_to_scene), "Switch to the selected scene (or double-click it)"),
+                   ("Update", lambda: self._scene_do(self._update_scene),
+                    "Recapture enabled properties into the selected scene (Ctrl+Z to undo)"),
+                   ("Rename…", lambda: self._scene_do(self._rename_scene), "Rename the selected scene"),
+                   ("Move up", lambda: self._scene_move(-1), "Move scene earlier in the tab bar"),
+                   ("Move down", lambda: self._scene_move(1), "Move scene later in the tab bar"),
+                   ("Delete", lambda: self._scene_do(self._delete_scene), "Delete the selected scene"))
         for i, (text, fn, tip) in enumerate(buttons):
             b = QtWidgets.QPushButton(text)
             b.setToolTip(tip)
+            b.setCursor(Qt.PointingHandCursor)
             b.clicked.connect(fn)
+            if text == "Update":
+                b.setObjectName("SceneUpdateBtn")
+                self.scene_update_btn = b
             grid.addWidget(b, i // 2, i % 2)
         lay.addLayout(grid)
 
+        props_sec = motion.CollapsibleSection("Properties to save", open_=True)
+        props_grid = QtWidgets.QGridLayout()
+        props_grid.setContentsMargins(0, 2, 0, 2)
+        props_grid.setHorizontalSpacing(8)
+        props_grid.setVerticalSpacing(3)
+        prop_specs = (
+            ("include_camera", "Camera", "Save and restore camera location & projection"),
+            ("include_hidden", "Hidden", "Save and restore hidden buildings, models & roofs"),
+            ("include_tags", "Tags", "Save and restore tag (layer) visibility states"),
+            ("include_section", "Section", "Save and restore active section plane & cut state"),
+            ("include_style", "Style / Fog", "Save and restore face style, X-Ray, Back Edges & Fog"),
+            ("include_shadows", "Shadows", "Save and restore shadows on/off, sun date, time & latitude"),
+            ("include_axes", "Axes", "Save and restore active drawing axes"),
+        )
+        self.scene_prop_checks = {}
+        for idx, (flag, label, tip) in enumerate(prop_specs):
+            chk = QtWidgets.QCheckBox(label)
+            chk.setObjectName(f"SceneProp_{flag}")
+            chk.setToolTip(tip)
+            chk.setChecked(True)
+            chk.setEnabled(False)
+            chk.toggled.connect(lambda on, f=flag: self._scene_prop_toggled(f, on))
+            props_grid.addWidget(chk, idx // 2, idx % 2)
+            self.scene_prop_checks[flag] = chk
+        props_sec.body_layout.addLayout(props_grid)
+        self.scene_props_section = props_sec
+        lay.addWidget(props_sec)
+
+    def _sync_scene_prop_checks(self):
+        checks = getattr(self, "scene_prop_checks", None)
+        if not checks:
+            return
+        row = self.scene_list.currentRow() if hasattr(self, "scene_list") else -1
+        scenes = getattr(self.project, "scenes", [])
+        has_scene = 0 <= row < len(scenes)
+        scene = scenes[row] if has_scene else None
+        self._scene_props_busy = True
+        try:
+            for flag, chk in checks.items():
+                chk.setEnabled(has_scene)
+                chk.setChecked(bool(scene.get(flag, True)) if scene is not None else True)
+            if getattr(self, "scene_update_btn", None) is not None:
+                self.scene_update_btn.setEnabled(has_scene)
+        finally:
+            self._scene_props_busy = False
+
+    def _scene_prop_toggled(self, flag: str, on: bool):
+        if getattr(self, "_scene_props_busy", False):
+            return
+        row = self.scene_list.currentRow()
+        scenes = getattr(self.project, "scenes", [])
+        if 0 <= row < len(scenes):
+            self.project.update_scene(row, **{flag: bool(on)})
+
     def _fill_scenes(self):
         row = self.scene_list.currentRow()
-        self.scene_list.clear()
-        for s in self.project.scenes:
-            self.scene_list.addItem(s["name"])
-        if self.scene_list.count():
-            self.scene_list.setCurrentRow(min(max(row, 0), self.scene_list.count() - 1))
+        if row < 0 and getattr(self, "_current_scene", None) is not None:
+            row = int(self._current_scene)
+        self.scene_list.blockSignals(True)
+        try:
+            self.scene_list.clear()
+            for s in self.project.scenes:
+                self.scene_list.addItem(s["name"])
+            if self.scene_list.count():
+                self.scene_list.setCurrentRow(min(max(row, 0), self.scene_list.count() - 1))
+        finally:
+            self.scene_list.blockSignals(False)
+        self._sync_scene_prop_checks()
 
     def _scenes_changed(self):
         self._tray_sig.pop("scenes", None)
         self.refresh()
+        if hasattr(self, "_fill_scenes") and hasattr(self, "scene_list") and not self.tray_dock.isVisible():
+            self._fill_scenes()
 
     def _scene_do(self, fn):
         i = self.scene_list.currentRow()

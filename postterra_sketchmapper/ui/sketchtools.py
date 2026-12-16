@@ -1270,10 +1270,262 @@ class SketchTools(EqualPolygon, BackEdges, TagDashes):
         self.plotter.reset_camera_clipping_range()
         self.plotter.render()
 
-    def add_scene_now(self, name=""):
-        scene = self.project.add_scene(self._camera_state(), name)
+    def _capture_scene_state(self) -> dict:
+        """Capture a full SketchUp-style architectural state snapshot of the viewport and project."""
+        prj = self.project
+        hidden = {
+            "buildings": sorted(int(i) for i in getattr(self, "hidden_ids", ())),
+            "models": sorted(int(i) for i in getattr(self, "hidden_models", ())),
+            "roofs": sorted(int(i) for i in getattr(self, "hidden_roofs", ())),
+        }
+        tags = {lay.name: bool(lay.visible) for lay in getattr(prj, "layers", ())}
+        if self.section is not None:
+            section = {
+                "active": True,
+                "origin": [float(c) for c in self.section["origin"]],
+                "normal": [float(c) for c in self.section["normal"]],
+                "section_on": bool(getattr(self, "section_on", True)),
+                "plane_shown": bool(getattr(self, "section_plane_shown", True)),
+            }
+        else:
+            section = {
+                "active": False,
+                "origin": None,
+                "normal": None,
+                "section_on": bool(getattr(self, "section_on", True)),
+                "plane_shown": bool(getattr(self, "section_plane_shown", True)),
+            }
+        if hasattr(self, "fog_settings"):
+            fog = self.fog_settings()
+        else:
+            raw_fog = getattr(prj, "fog", None)
+            fog = dict(raw_fog) if isinstance(raw_fog, dict) and raw_fog else {
+                "enabled": False, "start": 25.0, "end": 180.0, "use_bg": True, "color": [210, 222, 234],
+            }
+        fs = str(getattr(self, "face_style", "textured"))
+        style = {
+            "face_style": fs,
+            "xray": fs == "xray",
+            "back_edges": bool(getattr(self, "back_edges", False)),
+            "fog": fog,
+        }
+        sun_on = bool(self.sun_on.isChecked()) if hasattr(self, "sun_on") else bool(getattr(self, "_shadows_on", False))
+        lat = float(self.sun_lat.value()) if hasattr(self, "sun_lat") else 40.0
+        qdate = self.sun_date.date() if hasattr(self, "sun_date") else QtCore.QDate.currentDate()
+        time_step = int(self.sun_time.value()) if hasattr(self, "sun_time") else 14 * 4
+        shadows = {
+            "enabled": sun_on,
+            "latitude": lat,
+            "date": qdate.toString("yyyy-MM-dd"),
+            "day_of_year": int(qdate.dayOfYear()),
+            "time_step": time_step,
+            "hour": float(time_step) / 4.0,
+        }
+        ax = getattr(prj, "axes", None)
+        if isinstance(ax, dict):
+            axes = {"angle": float(ax.get("angle", 0.0)), "origin": [float(c) for c in ax.get("origin", (0.0, 0.0))][:2]}
+        else:
+            axes = {"angle": 0.0, "origin": [0.0, 0.0]}
+        return {
+            "camera": self._camera_state(),
+            "hidden": hidden,
+            "tags": tags,
+            "section": section,
+            "style": style,
+            "shadows": shadows,
+            "axes": axes,
+        }
+
+    def _apply_scene_state(self, scene: dict):
+        """Apply all enabled non-camera architectural state snapshots stored on *scene*."""
+        prj = self.project
+        need_render = False
+        need_section_redraw = False
+
+        if scene.get("include_tags", True) and isinstance(scene.get("tags"), dict):
+            tags = scene["tags"]
+            for lay in getattr(prj, "layers", ()):
+                if lay.name in tags:
+                    lay.visible = bool(tags[lay.name])
+            if hasattr(self, "_refresh_layers"):
+                self._refresh_layers()
+            need_render = True
+
+        if scene.get("include_hidden", True) and isinstance(scene.get("hidden"), dict):
+            hid = scene["hidden"]
+            self.hidden_ids = {int(i) for i in hid.get("buildings", ())}
+            self.hidden_models = {int(i) for i in hid.get("models", ())}
+            if "roofs" in hid and (hasattr(self, "hidden_roofs") or hid.get("roofs")):
+                self.hidden_roofs = {int(i) for i in hid.get("roofs", ())}
+            need_render = True
+
+        if scene.get("include_style", True) and isinstance(scene.get("style"), dict):
+            st = scene["style"]
+            fs = st.get("face_style")
+            if st.get("xray") and fs not in dict(FACE_STYLES):
+                fs = "xray"
+            if fs in dict(FACE_STYLES) and fs != self.face_style:
+                self.face_style = fs
+                act = getattr(self, "face_style_actions", {}).get(fs)
+                if act is not None and not act.isChecked():
+                    act.blockSignals(True)
+                    act.setChecked(True)
+                    act.blockSignals(False)
+                btn = getattr(self, "style_buttons", {}).get(fs)
+                if btn is not None and not btn.isChecked():
+                    btn.blockSignals(True)
+                    btn.setChecked(True)
+                    btn.blockSignals(False)
+                need_render = True
+            if "back_edges" in st and bool(st["back_edges"]) != bool(getattr(self, "back_edges", False)):
+                self.set_back_edges(bool(st["back_edges"]))
+            if isinstance(st.get("fog"), dict) and hasattr(self, "set_fog"):
+                f = st["fog"]
+                self.set_fog(
+                    f.get("enabled", False),
+                    start=f.get("start"),
+                    end=f.get("end"),
+                    use_bg=f.get("use_bg"),
+                    color=f.get("color"),
+                )
+
+        if scene.get("include_section", True) and isinstance(scene.get("section"), dict):
+            sec = scene["section"]
+            self.section_on = bool(sec.get("section_on", True))
+            self.section_plane_shown = bool(sec.get("plane_shown", True))
+            for act, val in (
+                (getattr(self, "section_cut_act", None), self.section_on),
+                (getattr(self, "section_plane_act", None), self.section_plane_shown),
+            ):
+                if act is not None and act.isChecked() != val:
+                    act.blockSignals(True)
+                    act.setChecked(val)
+                    act.blockSignals(False)
+            if sec.get("active") and sec.get("origin") is not None and sec.get("normal") is not None:
+                n = np.asarray(sec["normal"], float)
+                n = n / max(np.linalg.norm(n), 1e-12)
+                self.section = {"origin": np.asarray(sec["origin"], float), "normal": n}
+            else:
+                self.section = None
+            need_section_redraw = True
+
+        if scene.get("include_shadows", True) and isinstance(scene.get("shadows"), dict):
+            sh = scene["shadows"]
+            if hasattr(self, "sun_on"):
+                widgets = [w for w in (
+                    getattr(self, "sun_on", None),
+                    getattr(self, "sun_lat", None),
+                    getattr(self, "sun_date", None),
+                    getattr(self, "sun_time", None),
+                    getattr(self, "sh_lat", None),
+                    getattr(self, "sh_date", None),
+                    getattr(self, "sh_time", None),
+                ) if w is not None]
+                for w in widgets:
+                    w.blockSignals(True)
+                try:
+                    if "latitude" in sh and hasattr(self, "sun_lat"):
+                        lat = float(sh["latitude"])
+                        self.sun_lat.setValue(lat)
+                        if hasattr(self, "sh_lat"):
+                            self.sh_lat.setValue(lat)
+                    qdate = None
+                    if sh.get("date"):
+                        parsed = QtCore.QDate.fromString(str(sh["date"]), "yyyy-MM-dd")
+                        if parsed.isValid():
+                            qdate = parsed
+                    if qdate is None and "day_of_year" in sh:
+                        yr = self.sun_date.date().year() if hasattr(self, "sun_date") else QtCore.QDate.currentDate().year()
+                        qdate = QtCore.QDate(yr, 1, 1).addDays(max(0, int(sh["day_of_year"]) - 1))
+                    if qdate is not None and qdate.isValid() and hasattr(self, "sun_date"):
+                        self.sun_date.setDate(qdate)
+                        if hasattr(self, "sh_date"):
+                            self.sh_date.setDate(qdate)
+                    step = None
+                    if "time_step" in sh:
+                        step = int(sh["time_step"])
+                    elif "hour" in sh:
+                        step = int(round(float(sh["hour"]) * 4.0))
+                    if step is not None and hasattr(self, "sun_time"):
+                        step = max(self.sun_time.minimum(), min(self.sun_time.maximum(), step))
+                        self.sun_time.setValue(step)
+                        if hasattr(self, "sh_time"):
+                            self.sh_time.setValue(step)
+                        if hasattr(self, "sh_time_label"):
+                            self.sh_time_label.setText(f"{step // 4:02d}:{(step % 4) * 15:02d}")
+                    self.sun_on.setChecked(bool(sh.get("enabled", False)))
+                finally:
+                    for w in widgets:
+                        w.blockSignals(False)
+                if hasattr(self, "apply_sun"):
+                    self.apply_sun()
+
+        if scene.get("include_axes", True) and "axes" in scene:
+            ax = scene.get("axes")
+            if hasattr(self, "set_draw_axes"):
+                if isinstance(ax, dict):
+                    self.set_draw_axes(float(ax.get("angle", 0.0)), ax.get("origin", (0.0, 0.0)))
+                else:
+                    self.set_draw_axes(0.0, (0.0, 0.0))
+
+        if need_render:
+            self._snap_cache = None
+            self.render_model()
+            self.render_stickers()
+            self.render_outlines()
+            if hasattr(self, "show_hidden_objects") and self.show_hidden_objects():
+                if hasattr(self, "_supro_render_hidden_ghosts"):
+                    self._supro_render_hidden_ghosts()
+            if hasattr(self, "refresh_outliner"):
+                self.refresh_outliner()
+            if hasattr(self, "_tree_timer"):
+                self._tree_timer.start()
+
+        if need_section_redraw:
+            self._apply_section()
+            self._draw_section_plane()
+            self.plotter.render()
+
+    def add_scene_now(self, name="", **flags):
+        snap = self._capture_scene_state()
+        scene = self.project.add_scene(
+            snap["camera"],
+            name,
+            hidden=snap["hidden"],
+            tags=snap["tags"],
+            section=snap["section"],
+            style=snap["style"],
+            shadows=snap["shadows"],
+            axes=snap["axes"],
+            **flags,
+        )
+        self._current_scene = len(self.project.scenes) - 1
         self._refresh_scenes_bar(force=True)
+        if hasattr(self, "_scenes_changed"):
+            self._scenes_changed()
         self.statusBar().showMessage(f"{scene['name']} saved · click its tab to come back to this view")
+        return scene
+
+    def update_scene_now(self, index_or_id, **flags):
+        """Recapture current viewport/project state into an existing Scene (with undo/redo)."""
+        snap = self._capture_scene_state()
+        scene = self.project.update_scene(
+            index_or_id,
+            camera=snap["camera"],
+            hidden=snap["hidden"],
+            tags=snap["tags"],
+            section=snap["section"],
+            style=snap["style"],
+            shadows=snap["shadows"],
+            axes=snap["axes"],
+            respect_flags=True,
+            checkpoint=True,
+            **flags,
+        )
+        self._refresh_scenes_bar(force=True)
+        if hasattr(self, "_scenes_changed"):
+            self._scenes_changed()
+        self.statusBar().showMessage(f"{scene['name']} updated to current state (Ctrl+Z to undo)")
         return scene
 
     def go_to_scene(self, index, animate=True):
@@ -1281,37 +1533,43 @@ class SketchTools(EqualPolygon, BackEdges, TagDashes):
         if not 0 <= index < len(scenes):
             return
         self._current_scene = index
-        target = scenes[index]["camera"]
-        if self._scene_timer is not None:
-            self._scene_timer.stop()
-        if not animate or self.synchronous:
-            self._set_camera(target)
-        else:
-            start = self._camera_state()
-            steps, k = 24, [0]
+        scene = scenes[index]
+        self._apply_scene_state(scene)
+        target = scene.get("camera") or {}
+        has_cam = all(k in target for k in ("position", "focal_point", "up"))
+        if scene.get("include_camera", True) and has_cam:
+            if self._scene_timer is not None:
+                self._scene_timer.stop()
+            if not animate or self.synchronous:
+                self._set_camera(target)
+            else:
+                start = self._camera_state()
+                steps, k = 24, [0]
 
-            def frame():
-                k[0] += 1
-                t = k[0] / steps
-                t = t * t * (3 - 2 * t)  # ease in and out
-                mix = {}
-                for key in ("position", "focal_point", "up"):
-                    a, b = np.asarray(start[key], float), np.asarray(target[key], float)
-                    mix[key] = list(a + (b - a) * t)
-                up = np.asarray(mix["up"])
-                mix["up"] = list(up / max(np.linalg.norm(up), 1e-9))
-                mix["parallel"] = target.get("parallel", False) if t >= 1 else start["parallel"]
-                mix["parallel_scale"] = start["parallel_scale"] + (target.get("parallel_scale", 1.0)
-                                                                   - start["parallel_scale"]) * t
-                mix["view_angle"] = start["view_angle"] + (target.get("view_angle", 30.0) - start["view_angle"]) * t
-                self._set_camera(mix)
-                if k[0] >= steps:
-                    self._scene_timer.stop()
+                def frame():
+                    k[0] += 1
+                    t = k[0] / steps
+                    t = t * t * (3 - 2 * t)  # ease in and out
+                    mix = {}
+                    for key in ("position", "focal_point", "up"):
+                        a, b = np.asarray(start[key], float), np.asarray(target[key], float)
+                        mix[key] = list(a + (b - a) * t)
+                    up = np.asarray(mix["up"])
+                    mix["up"] = list(up / max(np.linalg.norm(up), 1e-9))
+                    mix["parallel"] = target.get("parallel", False) if t >= 1 else start["parallel"]
+                    mix["parallel_scale"] = start["parallel_scale"] + (target.get("parallel_scale", 1.0)
+                                                                       - start["parallel_scale"]) * t
+                    mix["view_angle"] = start["view_angle"] + (target.get("view_angle", 30.0) - start["view_angle"]) * t
+                    self._set_camera(mix)
+                    if k[0] >= steps:
+                        self._scene_timer.stop()
 
-            self._scene_timer = QtCore.QTimer(self, interval=25, timeout=frame)
-            self._scene_timer.start()
+                self._scene_timer = QtCore.QTimer(self, interval=25, timeout=frame)
+                self._scene_timer.start()
         self._refresh_scenes_bar(force=True)
-        self.statusBar().showMessage(scenes[index]["name"])
+        if hasattr(self, "_scenes_changed"):
+            self._scenes_changed()
+        self.statusBar().showMessage(scene["name"])
 
     def step_scene(self, step):
         n = len(self.project.scenes)
@@ -1347,8 +1605,7 @@ class SketchTools(EqualPolygon, BackEdges, TagDashes):
         menu.exec(global_pos)
 
     def _update_scene(self, i):
-        self.project.scenes[i]["camera"] = self._camera_state()
-        self.statusBar().showMessage(f"{self.project.scenes[i]['name']} updated to this view")
+        self.update_scene_now(i)
 
     def _rename_scene(self, i):
         name, ok = QtWidgets.QInputDialog.getText(self, "Rename scene", "Name:", text=self.project.scenes[i]["name"])

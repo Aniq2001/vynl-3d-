@@ -252,6 +252,159 @@ def _plain(value):
     return value
 
 
+SCENE_FLAG_KEYS = (
+    "include_camera",
+    "include_hidden",
+    "include_tags",
+    "include_section",
+    "include_style",
+    "include_shadows",
+    "include_axes",
+)
+_SCENE_UNSET = object()
+
+
+def _normalize_scene_hidden(raw) -> dict:
+    if not isinstance(raw, dict):
+        return {"buildings": [], "models": [], "roofs": []}
+
+    def _ids(vals):
+        out = set()
+        for v in vals or ():
+            try:
+                out.add(int(v))
+            except (TypeError, ValueError):
+                pass
+        return sorted(out)
+
+    return {
+        "buildings": _ids(raw.get("buildings")),
+        "models": _ids(raw.get("models")),
+        "roofs": _ids(raw.get("roofs")),
+    }
+
+
+def _normalize_scene_tags(raw) -> dict:
+    if not isinstance(raw, dict):
+        return {}
+    return {str(k): bool(v) for k, v in raw.items()}
+
+
+def _normalize_scene_section(raw) -> dict:
+    if not isinstance(raw, dict):
+        return {"active": False, "origin": None, "normal": None, "section_on": True, "plane_shown": True}
+    origin = raw.get("origin")
+    normal = raw.get("normal")
+    orig_l = [float(c) for c in origin][:3] if isinstance(origin, (list, tuple, np.ndarray)) and len(origin) >= 3 else None
+    norm_l = [float(c) for c in normal][:3] if isinstance(normal, (list, tuple, np.ndarray)) and len(normal) >= 3 else None
+    active = bool(raw.get("active", orig_l is not None and norm_l is not None))
+    if not active or orig_l is None or norm_l is None:
+        active, orig_l, norm_l = False, None, None
+    return {
+        "active": active,
+        "origin": orig_l,
+        "normal": norm_l,
+        "section_on": bool(raw.get("section_on", True)),
+        "plane_shown": bool(raw.get("plane_shown", True)),
+    }
+
+
+def _normalize_scene_style(raw) -> dict:
+    if not isinstance(raw, dict):
+        return {"face_style": "textured", "xray": False, "back_edges": False}
+    face_style = str(raw.get("face_style", "textured") or "textured")
+    xray = bool(raw.get("xray", face_style == "xray"))
+    if xray and face_style not in ("textured", "shaded", "mono", "hidden", "wire", "xray"):
+        face_style = "xray"
+    out = {
+        "face_style": face_style,
+        "xray": xray,
+        "back_edges": bool(raw.get("back_edges", False)),
+    }
+    fog = raw.get("fog")
+    if isinstance(fog, dict):
+        col = fog.get("color", [210, 222, 234])
+        try:
+            rgb = [max(0, min(255, int(round(float(c))))) for c in list(col)[:3]]
+            if len(rgb) < 3:
+                rgb = [210, 222, 234]
+        except (TypeError, ValueError):
+            rgb = [210, 222, 234]
+        out["fog"] = {
+            "enabled": bool(fog.get("enabled", False)),
+            "start": float(fog.get("start", 25.0)),
+            "end": float(fog.get("end", 180.0)),
+            "use_bg": bool(fog.get("use_bg", True)),
+            "color": rgb,
+        }
+    return out
+
+
+def _normalize_scene_shadows(raw) -> dict:
+    if not isinstance(raw, dict):
+        return {"enabled": False, "latitude": 40.0, "date": "", "day_of_year": 172, "time_step": 56, "hour": 14.0}
+    out = {"enabled": bool(raw.get("enabled", False))}
+    if "latitude" in raw and raw["latitude"] is not None:
+        out["latitude"] = float(raw["latitude"])
+    if "date" in raw and raw["date"] is not None:
+        out["date"] = str(raw["date"])
+    if "day_of_year" in raw and raw["day_of_year"] is not None:
+        out["day_of_year"] = int(raw["day_of_year"])
+    if "time_step" in raw and raw["time_step"] is not None:
+        out["time_step"] = int(raw["time_step"])
+    if "hour" in raw and raw["hour"] is not None:
+        out["hour"] = float(raw["hour"])
+    elif "time_step" in out:
+        out["hour"] = float(out["time_step"]) / 4.0
+    if "angle" in raw and raw["angle"] is not None:
+        out["angle"] = float(raw["angle"])
+    return out
+
+
+def _normalize_scene_axes(raw) -> dict:
+    if not isinstance(raw, dict):
+        return {"angle": 0.0, "origin": [0.0, 0.0]}
+    try:
+        angle = float(raw.get("angle", 0.0))
+        origin = [float(c) for c in raw.get("origin", (0.0, 0.0))][:2]
+        if len(origin) < 2:
+            origin = [0.0, 0.0]
+    except (TypeError, ValueError):
+        return {"angle": 0.0, "origin": [0.0, 0.0]}
+    if not all(math.isfinite(c) for c in (angle, *origin)):
+        return {"angle": 0.0, "origin": [0.0, 0.0]}
+    return {"angle": (angle + 180.0) % 360.0 - 180.0 if abs(angle) >= 1e-9 else 0.0, "origin": origin}
+
+
+def normalize_scene(raw: dict, default_id: str = "") -> dict:
+    """Normalize a scene dict loaded from disk or created in memory, 100% backward-compatible with legacy
+    camera-only scenes (missing state snapshot keys stay absent so legacy scenes do not clobber live state)."""
+    if not isinstance(raw, dict):
+        raw = {}
+    scene = {
+        "name": str(raw.get("name", "Scene") or "Scene"),
+        "camera": _plain(raw.get("camera", {})),
+    }
+    sid = str(raw.get("id") or default_id or "").strip()
+    if sid:
+        scene["id"] = sid
+    for flag in SCENE_FLAG_KEYS:
+        scene[flag] = bool(raw.get(flag, True))
+    if "hidden" in raw and raw["hidden"] is not None:
+        scene["hidden"] = _normalize_scene_hidden(raw["hidden"])
+    if "tags" in raw and raw["tags"] is not None:
+        scene["tags"] = _normalize_scene_tags(raw["tags"])
+    if "section" in raw:
+        scene["section"] = _normalize_scene_section(raw["section"])
+    if "style" in raw and raw["style"] is not None:
+        scene["style"] = _normalize_scene_style(raw["style"])
+    if "shadows" in raw and raw["shadows"] is not None:
+        scene["shadows"] = _normalize_scene_shadows(raw["shadows"])
+    if "axes" in raw:
+        scene["axes"] = _normalize_scene_axes(raw["axes"])
+    return scene
+
+
 def _building_row(b: Building) -> dict:
     row = {"id": b.id, "wkt": b.polygon.wkt, "base_z": b.base_z, "roof_z": b.roof_z, "top_z": b.top_z,
            "name": b.name, "layer": b.layer, "solid": None if b.solid is None else b.solid.to_dict()}
@@ -657,6 +810,7 @@ class Project(GroupOps):
             "groups": [g.copy() for g in self.groups],
             "definitions": [replace(d) for d in self.definitions],
             "compact": self.compact,
+            "scenes": copy.deepcopy(self.scenes),
             "sheets": copy.deepcopy(self.sheets) if self.sheets else [],
             "survey_points": copy.deepcopy(self.survey_points) if self.survey_points else [],
             "contours": copy.deepcopy(self.contours) if self.contours else [],
@@ -688,6 +842,8 @@ class Project(GroupOps):
         self.groups = [g.copy() for g in s.get("groups", [])]
         self.definitions = [replace(d) for d in s.get("definitions", [])]
         self.compact = s.get("compact")
+        if "scenes" in s:
+            self.scenes = copy.deepcopy(s["scenes"])
         self.sheets = copy.deepcopy(s["sheets"]) if s.get("sheets") else []
         self.survey_points = copy.deepcopy(s["survey_points"]) if s.get("survey_points") else []
         self.contours = copy.deepcopy(s["contours"]) if s.get("contours") else []
@@ -1040,14 +1196,139 @@ class Project(GroupOps):
                 out.append(i)
         return out
 
-    def add_scene(self, camera: dict, name: str = "") -> dict:
-        """Remember a view (camera position, target, up, zoom) as a named scene."""
+    def _next_scene_id(self) -> str:
+        taken = {str(s.get("id", "")) for s in self.scenes}
+        n = len(self.scenes) + 1
+        while f"scene-{n}" in taken:
+            n += 1
+        return f"scene-{n}"
+
+    def _find_scene_index(self, index_or_id) -> int:
+        if isinstance(index_or_id, int) and not isinstance(index_or_id, bool):
+            if 0 <= index_or_id < len(self.scenes):
+                return index_or_id
+            raise IndexError(f"Scene index {index_or_id} is out of range.")
+        key = str(index_or_id)
+        for i, s in enumerate(self.scenes):
+            if str(s.get("id", "")) == key or s.get("name") == key:
+                return i
+        raise KeyError(f"No scene matching {index_or_id!r}.")
+
+    def add_scene(
+        self,
+        camera: dict,
+        name: str = "",
+        *,
+        hidden: dict | None = _SCENE_UNSET,
+        tags: dict | None = _SCENE_UNSET,
+        section: dict | None = _SCENE_UNSET,
+        style: dict | None = _SCENE_UNSET,
+        shadows: dict | None = _SCENE_UNSET,
+        axes: dict | None = _SCENE_UNSET,
+        include_camera: bool = True,
+        include_hidden: bool = True,
+        include_tags: bool = True,
+        include_section: bool = True,
+        include_style: bool = True,
+        include_shadows: bool = True,
+        include_axes: bool = True,
+        checkpoint: bool = False,
+    ) -> dict:
+        """Remember a view (camera plus architectural scene states: hidden, tags, section, style/fog, shadows, axes)."""
+        if checkpoint:
+            self.checkpoint()
         taken = {s["name"] for s in self.scenes}
         n = len(self.scenes) + 1
         while not name and f"Scene {n}" in taken:
             n += 1
-        scene = {"name": str(name).strip() or f"Scene {n}", "camera": _plain(camera)}
+        raw = {
+            "id": self._next_scene_id(),
+            "name": str(name).strip() or f"Scene {n}",
+            "camera": _plain(camera),
+            "include_camera": bool(include_camera),
+            "include_hidden": bool(include_hidden),
+            "include_tags": bool(include_tags),
+            "include_section": bool(include_section),
+            "include_style": bool(include_style),
+            "include_shadows": bool(include_shadows),
+            "include_axes": bool(include_axes),
+        }
+        if hidden is not _SCENE_UNSET:
+            raw["hidden"] = _normalize_scene_hidden(hidden)
+        if tags is not _SCENE_UNSET:
+            raw["tags"] = _normalize_scene_tags(tags)
+        else:
+            raw["tags"] = {lay.name: bool(lay.visible) for lay in self.layers}
+        if section is not _SCENE_UNSET:
+            raw["section"] = _normalize_scene_section(section)
+        if style is not _SCENE_UNSET:
+            raw["style"] = _normalize_scene_style(style)
+        if shadows is not _SCENE_UNSET:
+            raw["shadows"] = _normalize_scene_shadows(shadows)
+        if axes is not _SCENE_UNSET:
+            raw["axes"] = _normalize_scene_axes(axes)
+        else:
+            raw["axes"] = _normalize_scene_axes(self.axes)
+        scene = normalize_scene(raw, default_id=raw["id"])
         self.scenes.append(scene)
+        return scene
+
+    def update_scene(
+        self,
+        index_or_id,
+        *,
+        name: str | None = None,
+        camera: dict | None = _SCENE_UNSET,
+        hidden: dict | None = _SCENE_UNSET,
+        tags: dict | None = _SCENE_UNSET,
+        section: dict | None = _SCENE_UNSET,
+        style: dict | None = _SCENE_UNSET,
+        shadows: dict | None = _SCENE_UNSET,
+        axes: dict | None = _SCENE_UNSET,
+        include_camera: bool | None = None,
+        include_hidden: bool | None = None,
+        include_tags: bool | None = None,
+        include_section: bool | None = None,
+        include_style: bool | None = None,
+        include_shadows: bool | None = None,
+        include_axes: bool | None = None,
+        respect_flags: bool = True,
+        checkpoint: bool = True,
+    ) -> dict:
+        """Recapture viewport/project state or update property flags on an existing Scene (one undo step)."""
+        idx = self._find_scene_index(index_or_id)
+        if checkpoint:
+            self.checkpoint()
+        scene = self.scenes[idx]
+        for flag, val in (
+            ("include_camera", include_camera),
+            ("include_hidden", include_hidden),
+            ("include_tags", include_tags),
+            ("include_section", include_section),
+            ("include_style", include_style),
+            ("include_shadows", include_shadows),
+            ("include_axes", include_axes),
+        ):
+            if val is not None:
+                scene[flag] = bool(val)
+            else:
+                scene.setdefault(flag, True)
+        if name is not None and str(name).strip():
+            scene["name"] = str(name).strip()
+        if camera is not _SCENE_UNSET and (not respect_flags or scene.get("include_camera", True)):
+            scene["camera"] = _plain(camera)
+        if hidden is not _SCENE_UNSET and (not respect_flags or scene.get("include_hidden", True)):
+            scene["hidden"] = _normalize_scene_hidden(hidden)
+        if tags is not _SCENE_UNSET and (not respect_flags or scene.get("include_tags", True)):
+            scene["tags"] = _normalize_scene_tags(tags)
+        if section is not _SCENE_UNSET and (not respect_flags or scene.get("include_section", True)):
+            scene["section"] = _normalize_scene_section(section)
+        if style is not _SCENE_UNSET and (not respect_flags or scene.get("include_style", True)):
+            scene["style"] = _normalize_scene_style(style)
+        if shadows is not _SCENE_UNSET and (not respect_flags or scene.get("include_shadows", True)):
+            scene["shadows"] = _normalize_scene_shadows(shadows)
+        if axes is not _SCENE_UNSET and (not respect_flags or scene.get("include_axes", True)):
+            scene["axes"] = _normalize_scene_axes(axes)
         return scene
 
     def ground_z(self, xy=None) -> float:
@@ -4292,8 +4573,8 @@ class Project(GroupOps):
                       if (g := _guide_from_doc(row)) is not None]
         prj.guide_points = _guide_points_from(doc.get("guide_points"))
         prj.attached = {int(m): int(b) for m, b in doc.get("attached", [])}
-        prj.scenes = [{"name": str(s["name"]), "camera": _plain(s.get("camera", {}))}
-                      for s in doc.get("scenes", [])]
+        prj.scenes = [normalize_scene(s, default_id=f"scene-{i + 1}")
+                      for i, s in enumerate(doc.get("scenes", [])) if isinstance(s, dict)]
         sheets = doc.get("sheets")
         prj.sheets = [copy.deepcopy(s) for s in sheets if isinstance(s, dict)] if isinstance(sheets, list) else []
         for key in ("survey_points", "contours", "profiles"):
@@ -4427,8 +4708,8 @@ class Project(GroupOps):
                           if (g := _guide_from_doc(row)) is not None]
             prj.guide_points = _guide_points_from(doc.get("guide_points"))
             prj.attached = {int(m): int(b) for m, b in doc.get("attached", [])}
-            prj.scenes = [{"name": str(s["name"]), "camera": _plain(s.get("camera", {}))}
-                          for s in doc.get("scenes", [])]
+            prj.scenes = [normalize_scene(s, default_id=f"scene-{i + 1}")
+                          for i, s in enumerate(doc.get("scenes", [])) if isinstance(s, dict)]
 
             sheets = doc.get("sheets")  # drawing sheets: anything but a list (e.g. null) is none
             prj.sheets = [copy.deepcopy(s) for s in sheets if isinstance(s, dict)] if isinstance(sheets, list) else []

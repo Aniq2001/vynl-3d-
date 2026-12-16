@@ -364,8 +364,10 @@ class InferenceTools:
         )
         self._infer_render_key = key
 
+        actors = self.plotter.actors
         for name in _INFER_ACTORS:
-            self.plotter.remove_actor(name, render=False)
+            if name in actors:
+                self.plotter.remove_actor(name, render=False)
 
         s = self._pick_tolerance(screen, 7) if hasattr(self, "_pick_tolerance") else 0.35
 
@@ -465,8 +467,10 @@ class InferenceTools:
         """Remove all smart-inference viewport actors without wiping memory."""
         had = self._infer_render_key is not None
         self._infer_render_key = None
+        actors = self.plotter.actors
         for name in _INFER_ACTORS:
-            self.plotter.remove_actor(name, render=False)
+            if name in actors:
+                self.plotter.remove_actor(name, render=False)
         if render and had:
             self.plotter.render()
 
